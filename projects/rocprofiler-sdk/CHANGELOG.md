@@ -52,6 +52,7 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 - `rocprofv3` takes the OMPT tool role only when it was asked to collect OMPT, so another OMPT tool such as TAU or Score-P can hold the role while `rocprofv3` continues tracing everything else it was asked for.
 - `rocprofv3` collects OMPT only when rocprofiler-sdk is initialized before the OpenMP runtime; otherwise a warning is emitted and the OMPT tool role is handed to the next tool.
 - `rocprofiler_ompt_start_tool()` now returns `NULL` unless a registered client subscribes to OMPT tracing. A tool deferring to rocprofiler-sdk for OMPT must be prepared to keep the OMPT tool role.
+- Improved `rocpd` capability to convert sampling data from `rocprofiler-systems` database to Perfetto trace.
 
 ### Resolved issues
 
@@ -309,6 +310,21 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
   - SPM API reference guide (`api-reference/spm.rst`).
   - SPM usage guide for `rocprofv3` (`how-to/using-spm.rst`).
   - `--spm-config` documentation to `rocprofv3-avail` usage guide.
+
+### Changed
+- Bump rocpd schema to version 3.0.1 which supports NIC agent types.
+- Bump rocpd schema to version 3.0.2 for HIP graph per-node attribution (`graph_exec_id`/`graph_node_id` columns on `rocpd_kernel_dispatch`/`rocpd_memory_copy` and the new `rocpd_graph_launch` table). The pre-graph-attribution 3.0.1 schema is now frozen under `versions/3.0.1/` per the rocpd schema versioning scheme.
+- Bump rocpd schema to version 3.0.3 for SPM support. The pre-spm-support 3.0.2 schema is now frozen under `versions/3.0.2/` per the rocpd schema versioning scheme.
+- Improved `rocpd` capability to convert sampling data from `rocprofiler-systems` database to Perfetto trace.
+
+### Removed
+
+
+## ROCprofiler-SDK 1.3.5
+
+### Added
+- HipFile API tracing support
+
 
 ## ROCprofiler-SDK 1.3.0 for ROCm release 7.2.4
 
