@@ -45,12 +45,17 @@ cmake_minimum_required ( VERSION 3.7 )
 # Import target 'clang'
 find_package(Clang REQUIRED HINTS ${CMAKE_PREFIX_PATH}/llvm PATHS /opt/rocm/llvm )
 
-# Determine the target devices if not specified
+# Determine the target devices if not specified. Generic targets need COV 6.
+# GFX12.5 is omitted: Isa::HasImageSupport() is false for it.
+# gfx1170/gfx1171 keep specific objects: the ISA registry's generic name for
+# that family, gfx11-7-generic, is not a target LLVM accepts.
+# Keep in sync with GetPatchedBlitObject() in image/blit_kernel.cpp.
 if (NOT DEFINED TARGET_DEVICES)
-  set (TARGET_DEVICES "gfx900;gfx902;gfx904;gfx906;gfx908;gfx909;gfx90a;gfx90c;gfx942;gfx950"
-                      "gfx1010;gfx1011;gfx1012;gfx1013;gfx1030;gfx1031;gfx1032;gfx1033;gfx1034;gfx1035;gfx1036"
-                      "gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1152;gfx1153;gfx1170;gfx1171"
-                      "gfx1200;gfx1201"
+  set (TARGET_DEVICES "gfx908;gfx90a;gfx1170;gfx1171"
+                      "gfx9-generic;gfx9-4-generic"
+                      "gfx10-1-generic;gfx10-3-generic"
+                      "gfx11-generic"
+                      "gfx12-generic"
                       "gfx1310")
 endif()
 set( TARGET_DEVICES ${TARGET_DEVICES} CACHE STRING "Build targets" FORCE )
@@ -71,9 +76,10 @@ function(gen_kernel_bc TARGET_ID INPUT_FILE OUTPUT_FILE)
   if(WIN32)
     set (WIN_CL_COMPILE_OPTION "-fshort-wchar")
   endif()
+  # Use COV 6 for generic target support
   separate_arguments(CLANG_ARG_LIST UNIX_COMMAND
     "-O2 -x cl -Xclang -finclude-default-header -cl-denorms-are-zero -cl-std=CL2.0
-    -target amdgcn-amd-amdhsa -mcpu=${TARGET_ID} -mcode-object-version=4 ${WIN_CL_COMPILE_OPTION}
+    -target amdgcn-amd-amdhsa -mcpu=${TARGET_ID} -mcode-object-version=6 ${WIN_CL_COMPILE_OPTION}
     -o ${OUTPUT_FILE} ${INPUT_FILE}")
 
   ## Add custom command to produce a code object file.

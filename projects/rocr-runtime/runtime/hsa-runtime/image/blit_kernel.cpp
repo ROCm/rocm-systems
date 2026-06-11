@@ -62,51 +62,37 @@ namespace image {
 
 extern uint8_t blit_object_gfx9xx[15432];
 
-extern uint8_t ocl_blit_object_gfx900[];
-extern uint8_t ocl_blit_object_gfx902[];
-extern uint8_t ocl_blit_object_gfx904[];
-extern uint8_t ocl_blit_object_gfx906[];
+// Targets with no generic family in the ISA registry keep a specific code object.
 extern uint8_t ocl_blit_object_gfx908[];
-extern uint8_t ocl_blit_object_gfx909[];
 extern uint8_t ocl_blit_object_gfx90a[];
-extern uint8_t ocl_blit_object_gfx90c[];
-extern uint8_t ocl_blit_object_gfx942[];
-extern uint8_t ocl_blit_object_gfx950[];
-extern uint8_t ocl_blit_object_gfx1010[];
-extern uint8_t ocl_blit_object_gfx1011[];
-extern uint8_t ocl_blit_object_gfx1012[];
-extern uint8_t ocl_blit_object_gfx1013[];
-extern uint8_t ocl_blit_object_gfx1030[];
-extern uint8_t ocl_blit_object_gfx1031[];
-extern uint8_t ocl_blit_object_gfx1032[];
-extern uint8_t ocl_blit_object_gfx1033[];
-extern uint8_t ocl_blit_object_gfx1034[];
-extern uint8_t ocl_blit_object_gfx1035[];
-extern uint8_t ocl_blit_object_gfx1036[];
-extern uint8_t ocl_blit_object_gfx1100[];
-extern uint8_t ocl_blit_object_gfx1101[];
-extern uint8_t ocl_blit_object_gfx1102[];
-extern uint8_t ocl_blit_object_gfx1103[];
-extern uint8_t ocl_blit_object_gfx1150[];
-extern uint8_t ocl_blit_object_gfx1151[];
-extern uint8_t ocl_blit_object_gfx1152[];
-extern uint8_t ocl_blit_object_gfx1153[];
+
+// gfx1170/gfx1171 keep specific objects too: the ISA registry's generic name
+// for that family, gfx11-7-generic, is not a target LLVM accepts.
 extern uint8_t ocl_blit_object_gfx1170[];
 extern uint8_t ocl_blit_object_gfx1171[];
-extern uint8_t ocl_blit_object_gfx1200[];
-extern uint8_t ocl_blit_object_gfx1201[];
+
+// Generic targets (COV 6+), one per generic family in core/runtime/isa.cpp.
+extern uint8_t ocl_blit_object_gfx9_generic[];
+extern uint8_t ocl_blit_object_gfx9_4_generic[];
+extern uint8_t ocl_blit_object_gfx10_1_generic[];
+extern uint8_t ocl_blit_object_gfx10_3_generic[];
+extern uint8_t ocl_blit_object_gfx11_generic[];
+extern uint8_t ocl_blit_object_gfx12_generic[];
+
+// gfx13 has no generic family, so it keeps a specific object.
 extern uint8_t ocl_blit_object_gfx1310[];
 
-// Arguments inserted by OCL compiler, all zero here.
-struct OCLHiddenArgs {
-  uint64_t offset_x;
-  uint64_t offset_y;
-  uint64_t offset_z;
-  void* printf_buffer;
-  void* enqueue;
-  void* enqueue2;
-  void* multi_grid;
+// Code object v5+ implicit kernel arguments; only the dispatch fields are set.
+struct ImplicitArgs {
+  uint32_t block_count[3];
+  uint16_t group_size[3];
+  uint16_t remainder[3];
+  uint64_t reserved0[2];
+  uint64_t global_offset[3];
+  uint16_t grid_dims;
+  uint8_t reserved1[190];
 };
+static_assert(sizeof(ImplicitArgs) == 256, "Implicit kernel arguments must be 256 bytes");
 
 static void* Allocate(hsa_agent_t agent, size_t size) {
   //use the host accessible kernarg pool
@@ -127,6 +113,30 @@ static void* Allocate(hsa_agent_t agent, size_t size) {
     return NULL;
   }
   return ptr;
+}
+
+// Allocates a zeroed kernarg segment and fills the implicit arguments, which take
+// its last 256 bytes, from the packet set up by CalcWorkingSize().
+static void* AllocateKernarg(hsa_agent_t agent, const BlitCodeInfo& code, size_t explicit_size,
+                             const hsa_kernel_dispatch_packet_t& packet) {
+  const size_t size = code.kernarg_segment_size_;
+  if (size < explicit_size + sizeof(ImplicitArgs)) return NULL;
+
+  char* kernarg = static_cast<char*>(Allocate(agent, size));
+  if (kernarg == NULL) return NULL;
+  memset(kernarg, 0, size);
+
+  ImplicitArgs* implicit = reinterpret_cast<ImplicitArgs*>(kernarg + size - sizeof(ImplicitArgs));
+  const uint32_t grid[3] = {packet.grid_size_x, packet.grid_size_y, packet.grid_size_z};
+  const uint16_t group[3] = {packet.workgroup_size_x, packet.workgroup_size_y,
+                             packet.workgroup_size_z};
+  for (int i = 0; i < 3; ++i) {
+    implicit->block_count[i] = grid[i] / group[i];
+    implicit->group_size[i] = group[i];
+    implicit->remainder[i] = grid[i] % group[i];
+  }
+  implicit->grid_dims = (packet.setup >> HSA_KERNEL_DISPATCH_PACKET_SETUP_DIMENSIONS) & 0x3;
+  return kernarg;
 }
 
 BlitKernel::BlitKernel() {
@@ -281,12 +291,14 @@ hsa_status_t BlitKernel::CopyBufferToImage(
     uint32_t format[4];
     uint64_t pitch;
     uint64_t slice_pitch;
-    OCLHiddenArgs ocl;
   };
 
-  KernelArgs* args = (KernelArgs*)Allocate(dst_image_view->component, sizeof(KernelArgs));
+  // Setup packet dimension and working size.
+  CalcWorkingSize(*dst_image_view, image_region.range, packet);
+
+  KernelArgs* args = (KernelArgs*)AllocateKernarg(dst_image_view->component, blit_code,
+                                                   sizeof(KernelArgs), packet);
   assert(args != NULL);
-  memset(args, 0, sizeof(KernelArgs));
   args->buffer = src_memory;
   for(auto& img : args->image)
     img = dst_image_view->Convert();
@@ -323,9 +335,6 @@ hsa_status_t BlitKernel::CopyBufferToImage(
   args->slice_pitch = buffer_pitch[1];
 
   packet.kernarg_address = args;
-
-  // Setup packet dimension and working size.
-  CalcWorkingSize(*dst_image_view, image_region.range, packet);
 
   status = LaunchKernel(blit_queue, packet);
 
@@ -389,12 +398,14 @@ hsa_status_t BlitKernel::CopyImageToBuffer(
     uint32_t format[4];
     uint64_t pitch;
     uint64_t slice_pitch;
-    OCLHiddenArgs ocl;
   };
 
-  KernelArgs* args = (KernelArgs*)Allocate(src_image_view->component, sizeof(KernelArgs));
+  // Setup packet dimension and working size.
+  CalcWorkingSize(*src_image_view, image_region.range, packet);
+
+  KernelArgs* args = (KernelArgs*)AllocateKernarg(src_image_view->component, blit_code,
+                                                   sizeof(KernelArgs), packet);
   assert(args != NULL);
-  memset(args, 0, sizeof(KernelArgs));
   for(auto &img : args->image)
     img = src_image_view->Convert();
   args->buffer = dst_memory;
@@ -431,9 +442,6 @@ hsa_status_t BlitKernel::CopyImageToBuffer(
   args->slice_pitch = buffer_pitch[1];
 
   packet.kernarg_address = args;
-
-  // Setup packet dimension and working size.
-  CalcWorkingSize(*src_image_view, image_region.range, packet);
 
   status = LaunchKernel(blit_queue, packet);
 
@@ -506,12 +514,14 @@ hsa_status_t BlitKernel::CopyImage(
     int32_t dstOrigin[4];
     int32_t srcFormat;
     int32_t dstFormat;
-    OCLHiddenArgs ocl;
   };
 
-  KernelArgs* args = (KernelArgs*)Allocate(dst_image_view->component, sizeof(KernelArgs));
+  // Setup packet dimension and working size.
+  CalcWorkingSize(*src_image_view, *dst_image_view, size, packet);
+
+  KernelArgs* args = (KernelArgs*)AllocateKernarg(dst_image_view->component, *blit_code,
+                                                   sizeof(KernelArgs), packet);
   assert(args != NULL);
-  memset(args, 0, sizeof(KernelArgs));
 
   for(auto& img : args->src)
     img = src_image_view->Convert();
@@ -528,9 +538,6 @@ hsa_status_t BlitKernel::CopyImage(
   args->dstOrigin[2] = dst_origin.z;
 
   packet.kernarg_address = args;
-
-  // Setup packet dimension and working size.
-  CalcWorkingSize(*src_image_view, *dst_image_view, size, packet);
 
   hsa_status_t status = LaunchKernel(blit_queue, packet);
 
@@ -568,12 +575,14 @@ hsa_status_t BlitKernel::FillImage(
     uint32_t type;
     uint32_t data[4];
     int32_t origin[4];
-    OCLHiddenArgs ocl;
   };
 
-  KernelArgs* args = (KernelArgs*)Allocate(image.component, sizeof(KernelArgs));
+  // Setup packet dimension and working size.
+  CalcWorkingSize(image, region.range, packet);
+
+  KernelArgs* args = (KernelArgs*)AllocateKernarg(image.component, blit_code,
+                                                   sizeof(KernelArgs), packet);
   assert(args != NULL);
-  memset(args, 0, sizeof(KernelArgs));
 
   for(auto &img : args->image)
     img = image.Convert();
@@ -586,9 +595,6 @@ hsa_status_t BlitKernel::FillImage(
   args->type = GetImageAccessType(image);
 
   packet.kernarg_address = args;
-
-  // Setup packet dimension and working size.
-  CalcWorkingSize(image, region.range, packet);
 
   hsa_status_t status = LaunchKernel(blit_queue, packet);
 
@@ -657,6 +663,14 @@ hsa_status_t BlitKernel::PopulateKernelCode(
     status = HSA::hsa_executable_symbol_get_info(
         kernel_symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_PRIVATE_SEGMENT_SIZE,
         &blit_code.private_segment_size_);
+    if (HSA_STATUS_SUCCESS != status) {
+      blit_code_catalog.clear();
+      return status;
+    }
+
+    status = HSA::hsa_executable_symbol_get_info(
+        kernel_symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_SIZE,
+        &blit_code.kernarg_segment_size_);
     if (HSA_STATUS_SUCCESS != status) {
       blit_code_catalog.clear();
       return status;
@@ -979,75 +993,53 @@ hsa_status_t BlitKernel::GetPatchedBlitObject(const char* agent_name,
                                               uint8_t** blit_code_object) {
   std::string sname(agent_name);
 
-  if (sname == "gfx900") {
-    *blit_code_object = ocl_blit_object_gfx900;
-  } else if (sname == "gfx902") {
-    *blit_code_object = ocl_blit_object_gfx902;
-  } else if (sname == "gfx904") {
-    *blit_code_object = ocl_blit_object_gfx904;
-  } else if (sname == "gfx906") {
-    *blit_code_object = ocl_blit_object_gfx906;
-  } else if (sname == "gfx908") {
+  // gfx908 and gfx90a have no generic family, so Isa::IsCompatible() would
+  // reject a gfx9-generic object on them; they keep a specific object.
+  if (sname == "gfx908") {
     *blit_code_object = ocl_blit_object_gfx908;
-  } else if (sname == "gfx909") {
-    *blit_code_object = ocl_blit_object_gfx909;
   } else if (sname == "gfx90a") {
     *blit_code_object = ocl_blit_object_gfx90a;
-  } else if (sname == "gfx90c") {
-    *blit_code_object = ocl_blit_object_gfx90c;
-  } else if (sname == "gfx942") {
-    *blit_code_object = ocl_blit_object_gfx942;
-  } else if (sname == "gfx950") {
-    *blit_code_object = ocl_blit_object_gfx950;
-  } else if (sname == "gfx1010") {
-    *blit_code_object = ocl_blit_object_gfx1010;
-  } else if (sname == "gfx1011") {
-    *blit_code_object = ocl_blit_object_gfx1011;
-  } else if (sname == "gfx1012") {
-    *blit_code_object = ocl_blit_object_gfx1012;
-  } else if (sname == "gfx1013") {
-    *blit_code_object = ocl_blit_object_gfx1013;
-  } else if (sname == "gfx1030") {
-    *blit_code_object = ocl_blit_object_gfx1030;
-  } else if (sname == "gfx1031") {
-    *blit_code_object = ocl_blit_object_gfx1031;
-  } else if (sname == "gfx1032") {
-    *blit_code_object = ocl_blit_object_gfx1032;
-  } else if (sname == "gfx1033") {
-    *blit_code_object = ocl_blit_object_gfx1033;
-  } else if (sname == "gfx1034") {
-    *blit_code_object = ocl_blit_object_gfx1034;
-  } else if (sname == "gfx1035") {
-    *blit_code_object = ocl_blit_object_gfx1035;
-  } else if (sname == "gfx1036") {
-    *blit_code_object = ocl_blit_object_gfx1036;
-  } else if (sname == "gfx1100") {
-    *blit_code_object = ocl_blit_object_gfx1100;
-  } else if (sname == "gfx1101") {
-    *blit_code_object = ocl_blit_object_gfx1101;
-  } else if (sname == "gfx1102") {
-    *blit_code_object = ocl_blit_object_gfx1102;
-  } else if (sname == "gfx1103") {
-    *blit_code_object = ocl_blit_object_gfx1103;
-  } else if (sname == "gfx1150") {
-    *blit_code_object = ocl_blit_object_gfx1150;
-  } else if (sname == "gfx1151") {
-    *blit_code_object = ocl_blit_object_gfx1151;
-  } else if (sname == "gfx1152") {
-    *blit_code_object = ocl_blit_object_gfx1152;
-  } else if (sname == "gfx1153") {
-    *blit_code_object = ocl_blit_object_gfx1153;
-  } else if (sname == "gfx1170") {
+  }
+  // gfx1170/gfx1171 keep specific objects: gfx11-7-generic, their ISA registry
+  // generic name, is not a target LLVM accepts.
+  else if (sname == "gfx1170") {
     *blit_code_object = ocl_blit_object_gfx1170;
   } else if (sname == "gfx1171") {
     *blit_code_object = ocl_blit_object_gfx1171;
-  } else if (sname == "gfx1200") {
-    *blit_code_object = ocl_blit_object_gfx1200;
-  } else if (sname == "gfx1201") {
-    *blit_code_object = ocl_blit_object_gfx1201;
-  } else if (sname == "gfx1310") {
+  }
+  // gfx9-generic family
+  else if (sname == "gfx900" || sname == "gfx902" || sname == "gfx904" || sname == "gfx906" ||
+           sname == "gfx909" || sname == "gfx90c") {
+    *blit_code_object = ocl_blit_object_gfx9_generic;
+  }
+  // gfx9-4-generic family
+  else if (sname == "gfx942" || sname == "gfx950") {
+    *blit_code_object = ocl_blit_object_gfx9_4_generic;
+  }
+  // gfx10-1-generic family
+  else if (sname == "gfx1010" || sname == "gfx1011" || sname == "gfx1012" || sname == "gfx1013") {
+    *blit_code_object = ocl_blit_object_gfx10_1_generic;
+  }
+  // gfx10-3-generic family
+  else if (sname == "gfx1030" || sname == "gfx1031" || sname == "gfx1032" || sname == "gfx1033" ||
+           sname == "gfx1034" || sname == "gfx1035" || sname == "gfx1036") {
+    *blit_code_object = ocl_blit_object_gfx10_3_generic;
+  }
+  // gfx11-generic family
+  else if (sname == "gfx1100" || sname == "gfx1101" || sname == "gfx1102" || sname == "gfx1103" ||
+           sname == "gfx1150" || sname == "gfx1151" || sname == "gfx1152" || sname == "gfx1153") {
+    *blit_code_object = ocl_blit_object_gfx11_generic;
+  }
+  // gfx12-generic family
+  else if (sname == "gfx1200" || sname == "gfx1201") {
+    *blit_code_object = ocl_blit_object_gfx12_generic;
+  }
+  // gfx13 has no generic family, so it keeps a specific object.
+  else if (sname == "gfx1310") {
     *blit_code_object = ocl_blit_object_gfx1310;
-  } else {
+  }
+  // GFX12.5 has no image blit object: Isa::HasImageSupport() is false for it.
+  else {
     return HSA_STATUS_ERROR_INVALID_ISA_NAME;
   }
 
