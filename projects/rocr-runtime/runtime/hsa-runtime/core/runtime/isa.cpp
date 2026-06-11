@@ -86,14 +86,19 @@ bool Isa::IsCompatible(const Isa &code_object_isa,
     code_obj_isa_is_generic = true;
   }
 
-  assert(code_object_isa.IsSrameccSupported() == agent_isa.IsSrameccSupported()
-                                 && agent_isa.GetSramecc() != IsaFeature::Any);
+  // A generic code object's recorded feature flags describe only the first
+  // chip that registered the family, not every chip the family covers.
+  assert(code_obj_isa_is_generic ||
+         (code_object_isa.IsSrameccSupported() == agent_isa.IsSrameccSupported()
+                                 && agent_isa.GetSramecc() != IsaFeature::Any));
   if ((code_object_isa.GetSramecc() == IsaFeature::Enabled ||
         code_object_isa.GetSramecc() == IsaFeature::Disabled) &&
       code_object_isa.GetSramecc() != agent_isa.GetSramecc())
     return false;
 
-  assert(code_object_isa.IsXnackSupported() == agent_isa.IsXnackSupported() && agent_isa.GetXnack() != IsaFeature::Any);
+  assert(code_obj_isa_is_generic ||
+         (code_object_isa.IsXnackSupported() == agent_isa.IsXnackSupported()
+                                 && agent_isa.GetXnack() != IsaFeature::Any));
   if ((code_object_isa.GetXnack() == IsaFeature::Enabled ||
         code_object_isa.GetXnack() == IsaFeature::Disabled) &&
       code_object_isa.GetXnack() != agent_isa.GetXnack())
