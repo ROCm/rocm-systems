@@ -78,6 +78,7 @@
 #include "suites/negative/queue_validation.h"
 #include "suites/stress/memory_concurrent_tests.h"
 #include "suites/stress/queue_write_index_concurrent_tests.h"
+#include "suites/functional/memory_copy_concurrency.h"
 #include "suites/test_common/test_case_template.h"
 #include "suites/functional/test_fault_example.h"
 #include "suites/test_common/main.h"
@@ -1172,6 +1173,20 @@ TEST(rocrtstStress, Queue_LoadStore_Write_Index_ConcurrentTest) {
     if (!RunCustomTestProlog(&Qw)) return;
     Qw.QueueLoadStoreWriteIndexAtomic();
     RunCustomTestEpilog(&Qw);
+}
+
+TEST(rocrtstFunc, Basic_Memory_Copy_Test) {
+  MemoryCopyConcurrencyTest mc;
+  if (!RunCustomTestProlog(&mc)) return;
+  mc.BasicMemoryCopyTest();
+  RunCustomTestEpilog(&mc);
+}
+
+TEST(rocrtstStress, Multithreaded_Memory_Copy_Test) {
+  MemoryCopyConcurrencyTest mc;
+  if (!RunCustomTestProlog(&mc)) return;
+  mc.MultithreadedMemoryCopyTest();
+  RunCustomTestEpilog(&mc);
 }
 
 TEST(rocrtstPerf, Memory_Async_Copy) {
