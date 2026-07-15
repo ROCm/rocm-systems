@@ -46,6 +46,7 @@
 #define HSA_RUNTIME_CORE_INC_AMD_GPU_AGENT_H_
 
 #include <atomic>
+#include <cassert>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -1048,6 +1049,40 @@ class GpuAgent : public GpuAgentInt {
   //   - Per-XCC mutex serializes XCC thread vs consumer thread for each XCC's buffer
   //   - Consumer thread aggregates data and delivers callbacks when SUM(pending) >= buffer_size
   //   - Callbacks contain data from whichever XCCs have pending samples at threshold time
+
+  // Atomic bitmask of XCCs with pending flushed data, used by the per-XCC flush
+  // threads to wake the consumer thread. Each producer sets its own bit with
+  // fetch_or; the consumer takes and clears the whole mask with a single
+  // exchange. There is no reservation step, so unlike a bounded ring there is
+  // nothing for a slow producer to strand - every call always succeeds.
+  //
+  // The mask is also a per-XCC record, not just an edge: the bit position
+  // still identifies which XCCs had data pending at wakeup time, so a future
+  // consumer can read it instead of rescanning every XCC.
+  //
+  // Width must cover the maximum XCC count this runtime supports. Bump the
+  // underlying type (and MAX_XCC_COUNT) if that bound is ever raised.
+  static constexpr uint32_t MAX_XCC_COUNT = 64;
+
+  struct xcc_pending_mask_t {
+    std::atomic<uint64_t> bits{0};
+
+    // Mark one XCC pending - called by multiple producer threads (XCC flush threads).
+    void Set(uint32_t xcc_id) {
+      assert(xcc_id < MAX_XCC_COUNT && "XCC id exceeds pending-mask width");
+      bits.fetch_or(uint64_t{1} << xcc_id, std::memory_order_release);
+    }
+
+    // Take and clear the whole mask - called by the single consumer thread.
+    uint64_t TakeAll() { return bits.exchange(0, std::memory_order_acquire); }
+
+    // Check if any XCC is pending - called by consumer to check before sleeping.
+    bool HasPending() const { return bits.load(std::memory_order_acquire) != 0; }
+
+    // Reset to empty - must be called before starting a new session.
+    void Reset() { bits.store(0, std::memory_order_relaxed); }
+  };
+
   struct alignas(64) per_xcc_pcs_data_t {
     pcs_sampling_data_t* device_data;         // This XCC's device buffer region
     os::Thread thread;                        // Thread handle for this XCC's flush thread
@@ -1092,10 +1127,10 @@ class GpuAgent : public GpuAgentInt {
 
     /* Consumer thread for aggregated callback delivery */
     std::thread consumer_thread;            // Aggregates data and delivers callbacks
-    std::mutex consumer_mutex;              // Protects consumer_cv, pending_flush_count, consumer_exit (for notify)
+    xcc_pending_mask_t flush_pending_mask;  // Atomic bitmask of XCCs with pending data
+    std::mutex consumer_wakeup_mutex;       // Protects consumer_cv (minimal lock for wakeup only)
     std::condition_variable consumer_cv;    // Wakes consumer when XCC threads have new data
-    std::atomic<bool> consumer_exit;        // Signal consumer thread to exit (atomic for lockless loop check)
-    uint32_t pending_flush_count;           // How many XCCs have notified consumer (protected by consumer_mutex)
+    std::atomic<bool> consumer_exit;        // Signal consumer thread to exit
     std::mutex delivery_mutex;              // Serializes callback delivery (consumer vs Flush)
 
     pcs::PcsRuntime::PcSamplingSession* session;

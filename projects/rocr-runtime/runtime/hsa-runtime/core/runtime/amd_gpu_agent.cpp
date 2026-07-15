@@ -4090,6 +4090,15 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
                                                // sizes.
 
   // Initialize per-XCC structures
+  //
+  // The flush notification carries one bit per XCC, so an agent reporting more
+  // XCCs than the mask is wide cannot be sampled correctly. Reject it here,
+  // where the session can still be refused, rather than letting the shift in
+  // xcc_pending_mask_t::Set run off the end of the mask.
+  if (properties_.NumXcc > MAX_XCC_COUNT) {
+    debug_warning("PC Sampling: agent reports more XCCs than the flush mask is wide");
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
   pcs_data->num_xcc = properties_.NumXcc;
 
   // Detect if we need PM4 fallback (non-large-BAR systems cannot use CPU atomics on VRAM)
@@ -4655,8 +4664,8 @@ hsa_status_t GpuAgent::PcSamplingStart(pcs::PcsRuntime::PcSamplingSession& sessi
     HSA::hsa_signal_store_screlease(pcs_data->xcc_data[xcc_id].done_sig0, 1);
     HSA::hsa_signal_store_screlease(pcs_data->xcc_data[xcc_id].done_sig1, 1);
   }
-  pcs_data->consumer_exit.store(false, std::memory_order_relaxed);
-  pcs_data->pending_flush_count = 0;
+  pcs_data->consumer_exit.store(false, std::memory_order_release);
+  pcs_data->flush_pending_mask.Reset();  // Clear any stale state from a previous session
 
   struct ThreadData {
     GpuAgent* agent;
@@ -4686,8 +4695,9 @@ hsa_status_t GpuAgent::PcSamplingStart(pcs::PcsRuntime::PcSamplingSession& sessi
 
             // Create thread name with XCC ID for easier debugging
             char thread_name[64];
-            int written = snprintf(thread_name, sizeof(thread_name), "%s_XCC%u",
-                                   thread_data->thread_name_base, xcc_id);
+            [[maybe_unused]] int written =
+                snprintf(thread_name, sizeof(thread_name), "%s_XCC%u",
+                         thread_data->thread_name_base, xcc_id);
             assert(written > 0 && (size_t)written < sizeof(thread_name));
 
             agent->PcSamplingThreadPerXCC(*pcs_data, xcc_id, thread_name);
@@ -4757,7 +4767,7 @@ hsa_status_t GpuAgent::PcSamplingStart(pcs::PcsRuntime::PcSamplingSession& sessi
   // 1. Consumer is waiting: we set exit flag, then notify wakes it up
   // 2. Consumer checks predicate: it sees exit=true and doesn't wait
   {
-    std::lock_guard<std::mutex> lock(pcs_data->consumer_mutex);
+    std::lock_guard<std::mutex> lock(pcs_data->consumer_wakeup_mutex);
     pcs_data->consumer_exit.store(true, std::memory_order_relaxed);
     pcs_data->consumer_cv.notify_one();
   }
@@ -4828,7 +4838,7 @@ hsa_status_t GpuAgent::PcSamplingStop(pcs::PcsRuntime::PcSamplingSession& sessio
   // 1. Consumer is waiting: we set exit flag, then notify wakes it up
   // 2. Consumer checks predicate: it sees exit=true and doesn't wait
   {
-    std::lock_guard<std::mutex> lock(pcs_data->consumer_mutex);
+    std::lock_guard<std::mutex> lock(pcs_data->consumer_wakeup_mutex);
     pcs_data->consumer_exit.store(true, std::memory_order_relaxed);
     pcs_data->consumer_cv.notify_one();
   }
@@ -5296,15 +5306,21 @@ void GpuAgent::PcSamplingThreadPerXCC(pcs_data_t& pcs_data, uint32_t xcc_id,
           done_sig[cur], HSA_SIGNAL_CONDITION_LT, 1, UINT64_MAX, HSA_WAIT_STATE_BLOCKED);
 
       if (val == -1) {
-        // Exit signal received - notify consumer and exit.
-        // Increment + notify must be under same lock to prevent lost-wakeup race.
-        // The consumer's wait() predicate checks pending_flush_count under this same lock, so either:
-        // 1. Consumer is waiting: we increment, then notify wakes it up
-        // 2. Consumer checks predicate: it sees our incremented count and doesn't wait
+        // Exit signal received - set this XCC's bit to notify consumer and exit.
+        pcs_data.flush_pending_mask.Set(xcc_id);
         {
-          std::lock_guard<std::mutex> lock(pcs_data.consumer_mutex);
-          pcs_data.pending_flush_count++;
-          pcs_data.consumer_cv.notify_one();
+          // Guard the notify with consumer_exit: the Start() failure path joins the
+          // consumer thread before signalling the XCC threads, so without this guard
+          // a notification here would target a consumer that is already gone.
+          // The check still has to happen under consumer_wakeup_mutex, not outside
+          // it: the mask bit above is published without holding this mutex, and the
+          // consumer's wait() re-reads that predicate only while holding the same
+          // mutex, so taking the mutex here is what prevents the notify from landing
+          // between the waiter's predicate check and the point it actually blocks.
+          std::lock_guard<std::mutex> lock(pcs_data.consumer_wakeup_mutex);
+          if (!pcs_data.consumer_exit.load(std::memory_order_relaxed)) {
+            pcs_data.consumer_cv.notify_one();
+          }
         }
         break;
       } else if (val != 0) {
@@ -5329,15 +5345,16 @@ void GpuAgent::PcSamplingThreadPerXCC(pcs_data_t& pcs_data, uint32_t xcc_id,
         }
       }
 
-      // Notify consumer thread that new data is available.
-      // Increment + notify must be under same lock to prevent lost-wakeup race.
-      // The consumer's wait() predicate checks pending_flush_count under this same lock, so either:
-      // 1. Consumer is waiting: we increment, then notify wakes it up
-      // 2. Consumer checks predicate: it sees our incremented count and doesn't wait
+      // Notify consumer thread that this XCC has new data via the atomic pending mask.
+      pcs_data.flush_pending_mask.Set(xcc_id);
       {
-        std::lock_guard<std::mutex> lock(pcs_data.consumer_mutex);
-        pcs_data.pending_flush_count++;
-        pcs_data.consumer_cv.notify_one();
+        // See the exit-path comment above: guard against notifying a consumer that
+        // Start()'s failure path has already joined, and keep the notify under
+        // consumer_wakeup_mutex since the mask bit above is published outside it.
+        std::lock_guard<std::mutex> lock(pcs_data.consumer_wakeup_mutex);
+        if (!pcs_data.consumer_exit.load(std::memory_order_relaxed)) {
+          pcs_data.consumer_cv.notify_one();
+        }
       }
     }
 
@@ -5430,24 +5447,29 @@ void GpuAgent::PcSamplingConsumerThread(pcs_data_t& pcs_data) {
     pcs::PcsRuntime::PcSamplingSession& session = *pcs_data.session;
 
     while (!pcs_data.consumer_exit.load(std::memory_order_acquire)) {
-      // Wait for XCC threads to notify us of new data
+      // Wait for XCC threads to notify us of new data via the pending-XCC bitmask
       {
-        std::unique_lock<std::mutex> lock(pcs_data.consumer_mutex);
+        std::unique_lock<std::mutex> lock(pcs_data.consumer_wakeup_mutex);
         pcs_data.consumer_cv.wait(lock, [&pcs_data]() {
-          // pending_flush_count is protected by consumer_mutex, plain read is safe.
-          // consumer_exit uses relaxed because the mutex provides synchronization.
-          return pcs_data.pending_flush_count > 0 ||
-                 pcs_data.consumer_exit.load(std::memory_order_relaxed);
+          return pcs_data.flush_pending_mask.HasPending() ||
+                 pcs_data.consumer_exit.load(std::memory_order_acquire);
         });
-        // Reset pending count - we'll check all XCCs
-        pcs_data.pending_flush_count = 0;
       }
 
       if (pcs_data.consumer_exit.load(std::memory_order_acquire)) {
         break;
       }
 
-      // Try to deliver aggregated samples (threshold check is inside)
+      // Take and clear the pending mask. The bit positions identify which XCCs had
+      // data pending, but aggregation below still rescans every XCC, so only
+      // emptiness of the mask is used here.
+      const uint64_t pending_mask = pcs_data.flush_pending_mask.TakeAll();
+
+      if (pending_mask == 0) {
+        continue;  // Spurious wakeup
+      }
+
+      // Deliver aggregated samples (threshold check is inside)
       PcSamplingDeliverAggregatedSamples(pcs_data, session);
     }
 
