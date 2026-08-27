@@ -335,63 +335,51 @@ __device__ int rocshmem_alltoallmem_wave(rocshmem_team_t team, void* dest, const
 __device__ ATTR_NO_INLINE void rocshmem_float_alltoallv_wg(
     rocshmem_team_t team, float* dest, const size_t dest_nelems[], const size_t dest_displs[],
     float* source, const size_t source_nelems[], const size_t source_displs[]);
-
 __device__ ATTR_NO_INLINE void rocshmem_double_alltoallv_wg(
     rocshmem_team_t team, double* dest, const size_t dest_nelems[], const size_t dest_displs[],
     double* source, const size_t source_nelems[], const size_t source_displs[]);
-
 __device__ ATTR_NO_INLINE void rocshmem_char_alltoallv_wg(rocshmem_team_t team, char* dest,
                                                           const size_t dest_nelems[],
                                                           const size_t dest_displs[], char* source,
                                                           const size_t source_nelems[],
                                                           const size_t source_displs[]);
-
 __device__ ATTR_NO_INLINE void rocshmem_schar_alltoallv_wg(
     rocshmem_team_t team, signed char* dest, const size_t dest_nelems[], const size_t dest_displs[],
     signed char* source, const size_t source_nelems[], const size_t source_displs[]);
-
 __device__ ATTR_NO_INLINE void rocshmem_short_alltoallv_wg(
     rocshmem_team_t team, short* dest, const size_t dest_nelems[], const size_t dest_displs[],
     short* source, const size_t source_nelems[], const size_t source_displs[]);
-
 __device__ ATTR_NO_INLINE void rocshmem_int_alltoallv_wg(rocshmem_team_t team, int* dest,
                                                          const size_t dest_nelems[],
                                                          const size_t dest_displs[], int* source,
                                                          const size_t source_nelems[],
                                                          const size_t source_displs[]);
-
 __device__ ATTR_NO_INLINE void rocshmem_long_alltoallv_wg(rocshmem_team_t team, long* dest,
                                                           const size_t dest_nelems[],
                                                           const size_t dest_displs[], long* source,
                                                           const size_t source_nelems[],
                                                           const size_t source_displs[]);
-
 __device__ ATTR_NO_INLINE void rocshmem_longlong_alltoallv_wg(
     rocshmem_team_t team, long long* dest, const size_t dest_nelems[], const size_t dest_displs[],
     long long* source, const size_t source_nelems[], const size_t source_displs[]);
-
 __device__ ATTR_NO_INLINE void rocshmem_uchar_alltoallv_wg(
     rocshmem_team_t team, unsigned char* dest, const size_t dest_nelems[],
     const size_t dest_displs[], unsigned char* source, const size_t source_nelems[],
     const size_t source_displs[]);
-
 __device__ ATTR_NO_INLINE void rocshmem_ushort_alltoallv_wg(
     rocshmem_team_t team, unsigned short* dest, const size_t dest_nelems[],
     const size_t dest_displs[], unsigned short* source, const size_t source_nelems[],
     const size_t source_displs[]);
-
 __device__ ATTR_NO_INLINE void rocshmem_uint_alltoallv_wg(rocshmem_team_t team, unsigned int* dest,
                                                           const size_t dest_nelems[],
                                                           const size_t dest_displs[],
                                                           unsigned int* source,
                                                           const size_t source_nelems[],
                                                           const size_t source_displs[]);
-
 __device__ ATTR_NO_INLINE void rocshmem_ulong_alltoallv_wg(
     rocshmem_team_t team, unsigned long* dest, const size_t dest_nelems[],
     const size_t dest_displs[], unsigned long* source, const size_t source_nelems[],
     const size_t source_displs[]);
-
 __device__ ATTR_NO_INLINE void rocshmem_ulonglong_alltoallv_wg(
     rocshmem_team_t team, unsigned long long* dest, const size_t dest_nelems[],
     const size_t dest_displs[], unsigned long long* source, const size_t source_nelems[],
