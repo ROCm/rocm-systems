@@ -167,6 +167,25 @@ __host__ void rocshmem_ctx_ulonglong_put(rocshmem_ctx_t ctx, unsigned long long*
 __host__ void rocshmem_ulonglong_put(unsigned long long* dest, const unsigned long long* source,
                                      size_t nelems, int pe);
 
+__device__ ATTR_NO_INLINE void rocshmem_ctx_half_put(rocshmem_ctx_t ctx, __half* dest,
+                                                     const __half* source, size_t nelems, int pe);
+__device__ ATTR_NO_INLINE void rocshmem_half_put(__half* dest, const __half* source, size_t nelems,
+                                                 int pe);
+__host__ void rocshmem_ctx_half_put(rocshmem_ctx_t ctx, __half* dest, const __half* source,
+                                    size_t nelems, int pe);
+__host__ void rocshmem_half_put(__half* dest, const __half* source, size_t nelems, int pe);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_bfloat16_put(rocshmem_ctx_t ctx, __hip_bfloat16* dest,
+                                                         const __hip_bfloat16* source,
+                                                         size_t nelems, int pe);
+__device__ ATTR_NO_INLINE void rocshmem_bfloat16_put(__hip_bfloat16* dest,
+                                                     const __hip_bfloat16* source, size_t nelems,
+                                                     int pe);
+__host__ void rocshmem_ctx_bfloat16_put(rocshmem_ctx_t ctx, __hip_bfloat16* dest,
+                                        const __hip_bfloat16* source, size_t nelems, int pe);
+__host__ void rocshmem_bfloat16_put(__hip_bfloat16* dest, const __hip_bfloat16* source,
+                                    size_t nelems, int pe);
+
 /**
  * @brief Writes contiguous data of \p nelems bytes from \p source on the
  * calling PE to \p dest at \p pe. The caller will block until the operation
@@ -312,6 +331,20 @@ __host__ void rocshmem_ctx_ulonglong_p(rocshmem_ctx_t ctx, unsigned long long* d
                                        unsigned long long value, int pe);
 __host__ void rocshmem_ulonglong_p(unsigned long long* dest, unsigned long long value, int pe);
 
+__device__ ATTR_NO_INLINE void rocshmem_ctx_half_p(rocshmem_ctx_t ctx, __half* dest, __half value,
+                                                   int pe);
+__device__ ATTR_NO_INLINE void rocshmem_half_p(__half* dest, __half value, int pe);
+__host__ void rocshmem_ctx_half_p(rocshmem_ctx_t ctx, __half* dest, __half value, int pe);
+__host__ void rocshmem_half_p(__half* dest, __half value, int pe);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_bfloat16_p(rocshmem_ctx_t ctx, __hip_bfloat16* dest,
+                                                       __hip_bfloat16 value, int pe);
+__device__ ATTR_NO_INLINE void rocshmem_bfloat16_p(__hip_bfloat16* dest, __hip_bfloat16 value,
+                                                   int pe);
+__host__ void rocshmem_ctx_bfloat16_p(rocshmem_ctx_t ctx, __hip_bfloat16* dest,
+                                      __hip_bfloat16 value, int pe);
+__host__ void rocshmem_bfloat16_p(__hip_bfloat16* dest, __hip_bfloat16 value, int pe);
+
 __device__ ATTR_NO_INLINE void rocshmem_ctx_int64_p(rocshmem_ctx_t ctx, int64_t* dest,
                                                     int64_t value, int pe);
 __device__ ATTR_NO_INLINE void rocshmem_int64_p(int64_t* dest, int64_t value, int pe);
@@ -455,6 +488,25 @@ __host__ void rocshmem_ctx_ulonglong_get(rocshmem_ctx_t ctx, unsigned long long*
 __host__ void rocshmem_ulonglong_get(unsigned long long* dest, const unsigned long long* source,
                                      size_t nelems, int pe);
 
+__device__ ATTR_NO_INLINE void rocshmem_ctx_half_get(rocshmem_ctx_t ctx, __half* dest,
+                                                     const __half* source, size_t nelems, int pe);
+__device__ ATTR_NO_INLINE void rocshmem_half_get(__half* dest, const __half* source, size_t nelems,
+                                                 int pe);
+__host__ void rocshmem_ctx_half_get(rocshmem_ctx_t ctx, __half* dest, const __half* source,
+                                    size_t nelems, int pe);
+__host__ void rocshmem_half_get(__half* dest, const __half* source, size_t nelems, int pe);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_bfloat16_get(rocshmem_ctx_t ctx, __hip_bfloat16* dest,
+                                                         const __hip_bfloat16* source,
+                                                         size_t nelems, int pe);
+__device__ ATTR_NO_INLINE void rocshmem_bfloat16_get(__hip_bfloat16* dest,
+                                                     const __hip_bfloat16* source, size_t nelems,
+                                                     int pe);
+__host__ void rocshmem_ctx_bfloat16_get(rocshmem_ctx_t ctx, __hip_bfloat16* dest,
+                                        const __hip_bfloat16* source, size_t nelems, int pe);
+__host__ void rocshmem_bfloat16_get(__hip_bfloat16* dest, const __hip_bfloat16* source,
+                                    size_t nelems, int pe);
+
 /**
  * @brief Reads contiguous data of \p nelems bytes from \p source on \p pe
  * to \p dest on the calling PE. The calling work-group will block until the
@@ -597,6 +649,20 @@ __device__ ATTR_NO_INLINE unsigned long long rocshmem_ulonglong_g(const unsigned
 __host__ unsigned long long rocshmem_ctx_ulonglong_g(rocshmem_ctx_t ctx,
                                                      const unsigned long long* source, int pe);
 __host__ unsigned long long rocshmem_ulonglong_g(const unsigned long long* source, int pe);
+
+__device__ ATTR_NO_INLINE __half rocshmem_ctx_half_g(rocshmem_ctx_t ctx, const __half* source,
+                                                     int pe);
+__device__ ATTR_NO_INLINE __half rocshmem_half_g(const __half* source, int pe);
+__host__ __half rocshmem_ctx_half_g(rocshmem_ctx_t ctx, const __half* source, int pe);
+__host__ __half rocshmem_half_g(const __half* source, int pe);
+
+__device__ ATTR_NO_INLINE __hip_bfloat16 rocshmem_ctx_bfloat16_g(rocshmem_ctx_t ctx,
+                                                                 const __hip_bfloat16* source,
+                                                                 int pe);
+__device__ ATTR_NO_INLINE __hip_bfloat16 rocshmem_bfloat16_g(const __hip_bfloat16* source, int pe);
+__host__ __hip_bfloat16 rocshmem_ctx_bfloat16_g(rocshmem_ctx_t ctx, const __hip_bfloat16* source,
+                                                int pe);
+__host__ __hip_bfloat16 rocshmem_bfloat16_g(const __hip_bfloat16* source, int pe);
 
 /**
  * @name SHMEM_PUT_NBI
@@ -744,6 +810,27 @@ __host__ void rocshmem_ctx_ulonglong_put_nbi(rocshmem_ctx_t ctx, unsigned long l
                                              int pe);
 __host__ void rocshmem_ulonglong_put_nbi(unsigned long long* dest, const unsigned long long* source,
                                          size_t nelems, int pe);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_half_put_nbi(rocshmem_ctx_t ctx, __half* dest,
+                                                         const __half* source, size_t nelems,
+                                                         int pe);
+__device__ ATTR_NO_INLINE void rocshmem_half_put_nbi(__half* dest, const __half* source,
+                                                     size_t nelems, int pe);
+__host__ void rocshmem_ctx_half_put_nbi(rocshmem_ctx_t ctx, __half* dest, const __half* source,
+                                        size_t nelems, int pe);
+__host__ void rocshmem_half_put_nbi(__half* dest, const __half* source, size_t nelems, int pe);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_bfloat16_put_nbi(rocshmem_ctx_t ctx,
+                                                             __hip_bfloat16* dest,
+                                                             const __hip_bfloat16* source,
+                                                             size_t nelems, int pe);
+__device__ ATTR_NO_INLINE void rocshmem_bfloat16_put_nbi(__hip_bfloat16* dest,
+                                                         const __hip_bfloat16* source,
+                                                         size_t nelems, int pe);
+__host__ void rocshmem_ctx_bfloat16_put_nbi(rocshmem_ctx_t ctx, __hip_bfloat16* dest,
+                                            const __hip_bfloat16* source, size_t nelems, int pe);
+__host__ void rocshmem_bfloat16_put_nbi(__hip_bfloat16* dest, const __hip_bfloat16* source,
+                                        size_t nelems, int pe);
 
 /**
  * @brief Writes contiguous data of \p nelems bytes from \p source on the
@@ -934,6 +1021,27 @@ __host__ void rocshmem_ctx_ulonglong_get_nbi(rocshmem_ctx_t ctx, unsigned long l
                                              int pe);
 __host__ void rocshmem_ulonglong_get_nbi(unsigned long long* dest, const unsigned long long* source,
                                          size_t nelems, int pe);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_half_get_nbi(rocshmem_ctx_t ctx, __half* dest,
+                                                         const __half* source, size_t nelems,
+                                                         int pe);
+__device__ ATTR_NO_INLINE void rocshmem_half_get_nbi(__half* dest, const __half* source,
+                                                     size_t nelems, int pe);
+__host__ void rocshmem_ctx_half_get_nbi(rocshmem_ctx_t ctx, __half* dest, const __half* source,
+                                        size_t nelems, int pe);
+__host__ void rocshmem_half_get_nbi(__half* dest, const __half* source, size_t nelems, int pe);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_bfloat16_get_nbi(rocshmem_ctx_t ctx,
+                                                             __hip_bfloat16* dest,
+                                                             const __hip_bfloat16* source,
+                                                             size_t nelems, int pe);
+__device__ ATTR_NO_INLINE void rocshmem_bfloat16_get_nbi(__hip_bfloat16* dest,
+                                                         const __hip_bfloat16* source,
+                                                         size_t nelems, int pe);
+__host__ void rocshmem_ctx_bfloat16_get_nbi(rocshmem_ctx_t ctx, __hip_bfloat16* dest,
+                                            const __hip_bfloat16* source, size_t nelems, int pe);
+__host__ void rocshmem_bfloat16_get_nbi(__hip_bfloat16* dest, const __hip_bfloat16* source,
+                                        size_t nelems, int pe);
 
 /**
  * @brief Reads contiguous data of \p nelems bytes from \p source on \p pe
