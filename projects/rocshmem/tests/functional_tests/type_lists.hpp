@@ -44,39 +44,22 @@
 
 // team_broadcast, team_fcollect, fcollect_wave, team_alltoall, team_alltoallv
 // Note: int64_t is an alias of long on LP64, so it is covered by X(long, ...).
-#define ROCSHMEM_COLL_TYPES_FULL(X)   \
-  X(float, "float")                   \
-  X(double, "double")                 \
-  X(char, "char")                     \
-  X(signed char, "signed char")       \
-  X(short, "short")                   \
-  X(int, "int")                       \
-  X(long, "long")                     \
-  X(long long, "long long")           \
-  X(unsigned char, "unsigned char")   \
-  X(unsigned short, "unsigned short") \
-  X(unsigned int, "unsigned int")     \
-  X(unsigned long, "unsigned long")   \
-  X(unsigned long long, "unsigned long long")
-
-// broadcast_wave
-#define ROCSHMEM_BCAST_WAVE_TYPES_FULL(X) \
-  X(float, "float")                       \
-  X(double, "double")                     \
-  X(short, "short")                       \
-  X(int, "int")                           \
-  X(long, "long")                         \
-  X(long long, "long long")
-
-// alltoall_wave
-#define ROCSHMEM_ALLTOALL_WAVE_TYPES_FULL(X) \
-  X(float, "float")                          \
-  X(double, "double")                        \
-  X(char, "char")                            \
-  X(short, "short")                          \
-  X(int, "int")                              \
-  X(long, "long")                            \
-  X(long long, "long long")
+#define ROCSHMEM_COLL_TYPES_FULL(X)           \
+  X(float, "float")                           \
+  X(double, "double")                         \
+  X(char, "char")                             \
+  X(signed char, "signed char")               \
+  X(short, "short")                           \
+  X(int, "int")                               \
+  X(long, "long")                             \
+  X(long long, "long long")                   \
+  X(unsigned char, "unsigned char")           \
+  X(unsigned short, "unsigned short")         \
+  X(unsigned int, "unsigned int")             \
+  X(unsigned long, "unsigned long")           \
+  X(unsigned long long, "unsigned long long") \
+  X(__half, "half")                           \
+  X(__hip_bfloat16, "bfloat16")
 
 // ---------------------------------------------------------------------------
 // AMO type lists
