@@ -91,6 +91,9 @@ add_subdirectory(rocpd)
 # rocprofv3 validation tests
 add_subdirectory(rocprofv3)
 
+# duplicate rocprofiler-sdk initialization validation test
+add_subdirectory(duplicate-sdk-initialization)
+
 # python bindings
 add_subdirectory(python-bindings)
 add_subdirectory(rocprofv3-avail)
