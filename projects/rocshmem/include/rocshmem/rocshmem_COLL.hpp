@@ -123,6 +123,14 @@ __device__ ATTR_NO_INLINE void rocshmem_ctx_int16_alltoall_wg(rocshmem_ctx_t ctx
                                                               rocshmem_team_t team, int16_t* dest,
                                                               const int16_t* source, int nelems);
 
+__device__ ATTR_NO_INLINE void rocshmem_ctx_int32_alltoall_wg(rocshmem_ctx_t ctx,
+                                                              rocshmem_team_t team, int32_t* dest,
+                                                              const int32_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_int64_alltoall_wg(rocshmem_ctx_t ctx,
+                                                              rocshmem_team_t team, int64_t* dest,
+                                                              const int64_t* source, int nelems);
+
 __device__ ATTR_NO_INLINE void rocshmem_ctx_uint8_alltoall_wg(rocshmem_ctx_t ctx,
                                                               rocshmem_team_t team, uint8_t* dest,
                                                               const uint8_t* source, int nelems);
@@ -130,6 +138,21 @@ __device__ ATTR_NO_INLINE void rocshmem_ctx_uint8_alltoall_wg(rocshmem_ctx_t ctx
 __device__ ATTR_NO_INLINE void rocshmem_ctx_uint16_alltoall_wg(rocshmem_ctx_t ctx,
                                                                rocshmem_team_t team, uint16_t* dest,
                                                                const uint16_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_uint32_alltoall_wg(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, uint32_t* dest,
+                                                               const uint32_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_uint64_alltoall_wg(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, uint64_t* dest,
+                                                               const uint64_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_size_alltoall_wg(rocshmem_ctx_t ctx,
+                                                             rocshmem_team_t team, size_t* dest,
+                                                             const size_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_ptrdiff_alltoall_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, ptrdiff_t* dest, const ptrdiff_t* source, int nelems);
 
 __device__ ATTR_NO_INLINE void rocshmem_float_alltoall_wg(rocshmem_team_t team, float* dest,
                                                           const float* source, int nelems);
@@ -188,11 +211,29 @@ __device__ ATTR_NO_INLINE void rocshmem_int8_alltoall_wg(rocshmem_team_t team, i
 __device__ ATTR_NO_INLINE void rocshmem_int16_alltoall_wg(rocshmem_team_t team, int16_t* dest,
                                                           const int16_t* source, int nelems);
 
+__device__ ATTR_NO_INLINE void rocshmem_int32_alltoall_wg(rocshmem_team_t team, int32_t* dest,
+                                                          const int32_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE void rocshmem_int64_alltoall_wg(rocshmem_team_t team, int64_t* dest,
+                                                          const int64_t* source, int nelems);
+
 __device__ ATTR_NO_INLINE void rocshmem_uint8_alltoall_wg(rocshmem_team_t team, uint8_t* dest,
                                                           const uint8_t* source, int nelems);
 
 __device__ ATTR_NO_INLINE void rocshmem_uint16_alltoall_wg(rocshmem_team_t team, uint16_t* dest,
                                                            const uint16_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE void rocshmem_uint32_alltoall_wg(rocshmem_team_t team, uint32_t* dest,
+                                                           const uint32_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE void rocshmem_uint64_alltoall_wg(rocshmem_team_t team, uint64_t* dest,
+                                                           const uint64_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE void rocshmem_size_alltoall_wg(rocshmem_team_t team, size_t* dest,
+                                                         const size_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE void rocshmem_ptrdiff_alltoall_wg(rocshmem_team_t team, ptrdiff_t* dest,
+                                                            const ptrdiff_t* source, int nelems);
 
 /**
  * @name ROCSHMEM_ALLTOALLMEM_WG
@@ -347,6 +388,14 @@ __device__ ATTR_NO_INLINE int rocshmem_ctx_int16_alltoall_wave(rocshmem_ctx_t ct
                                                                rocshmem_team_t team, int16_t* dest,
                                                                const int16_t* source, int nelems);
 
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_alltoall_wave(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, int32_t* dest,
+                                                               const int32_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_alltoall_wave(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, int64_t* dest,
+                                                               const int64_t* source, int nelems);
+
 __device__ ATTR_NO_INLINE int rocshmem_ctx_uint8_alltoall_wave(rocshmem_ctx_t ctx,
                                                                rocshmem_team_t team, uint8_t* dest,
                                                                const uint8_t* source, int nelems);
@@ -355,6 +404,23 @@ __device__ ATTR_NO_INLINE int rocshmem_ctx_uint16_alltoall_wave(rocshmem_ctx_t c
                                                                 rocshmem_team_t team,
                                                                 uint16_t* dest,
                                                                 const uint16_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_alltoall_wave(rocshmem_ctx_t ctx,
+                                                                rocshmem_team_t team,
+                                                                uint32_t* dest,
+                                                                const uint32_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_alltoall_wave(rocshmem_ctx_t ctx,
+                                                                rocshmem_team_t team,
+                                                                uint64_t* dest,
+                                                                const uint64_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_alltoall_wave(rocshmem_ctx_t ctx,
+                                                              rocshmem_team_t team, size_t* dest,
+                                                              const size_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_alltoall_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, ptrdiff_t* dest, const ptrdiff_t* source, int nelems);
 
 /**
  * @name ROCSHMEM_ALLTOALLMEM_WAVE
@@ -477,6 +543,14 @@ __device__ ATTR_NO_INLINE void rocshmem_int16_alltoallv_wg(
     rocshmem_team_t team, int16_t* dest, const size_t dest_nelems[], const size_t dest_displs[],
     int16_t* source, const size_t source_nelems[], const size_t source_displs[]);
 
+__device__ ATTR_NO_INLINE void rocshmem_int32_alltoallv_wg(
+    rocshmem_team_t team, int32_t* dest, const size_t dest_nelems[], const size_t dest_displs[],
+    int32_t* source, const size_t source_nelems[], const size_t source_displs[]);
+
+__device__ ATTR_NO_INLINE void rocshmem_int64_alltoallv_wg(
+    rocshmem_team_t team, int64_t* dest, const size_t dest_nelems[], const size_t dest_displs[],
+    int64_t* source, const size_t source_nelems[], const size_t source_displs[]);
+
 __device__ ATTR_NO_INLINE void rocshmem_uint8_alltoallv_wg(
     rocshmem_team_t team, uint8_t* dest, const size_t dest_nelems[], const size_t dest_displs[],
     uint8_t* source, const size_t source_nelems[], const size_t source_displs[]);
@@ -484,6 +558,22 @@ __device__ ATTR_NO_INLINE void rocshmem_uint8_alltoallv_wg(
 __device__ ATTR_NO_INLINE void rocshmem_uint16_alltoallv_wg(
     rocshmem_team_t team, uint16_t* dest, const size_t dest_nelems[], const size_t dest_displs[],
     uint16_t* source, const size_t source_nelems[], const size_t source_displs[]);
+
+__device__ ATTR_NO_INLINE void rocshmem_uint32_alltoallv_wg(
+    rocshmem_team_t team, uint32_t* dest, const size_t dest_nelems[], const size_t dest_displs[],
+    uint32_t* source, const size_t source_nelems[], const size_t source_displs[]);
+
+__device__ ATTR_NO_INLINE void rocshmem_uint64_alltoallv_wg(
+    rocshmem_team_t team, uint64_t* dest, const size_t dest_nelems[], const size_t dest_displs[],
+    uint64_t* source, const size_t source_nelems[], const size_t source_displs[]);
+
+__device__ ATTR_NO_INLINE void rocshmem_size_alltoallv_wg(
+    rocshmem_team_t team, size_t* dest, const size_t dest_nelems[], const size_t dest_displs[],
+    size_t* source, const size_t source_nelems[], const size_t source_displs[]);
+
+__device__ ATTR_NO_INLINE void rocshmem_ptrdiff_alltoallv_wg(
+    rocshmem_team_t team, ptrdiff_t* dest, const size_t dest_nelems[], const size_t dest_displs[],
+    ptrdiff_t* source, const size_t source_nelems[], const size_t source_displs[]);
 
 /**
  * @name SHMEM_BROADCAST
@@ -733,6 +823,26 @@ __host__ void rocshmem_ctx_int16_broadcast(rocshmem_ctx_t ctx, int16_t* dest, co
 __host__ void rocshmem_ctx_int16_broadcast(rocshmem_ctx_t ctx, rocshmem_team_t team, int16_t* dest,
                                            const int16_t* source, int nelems, int pe_root);
 
+__device__ ATTR_NO_INLINE void rocshmem_ctx_int32_broadcast_wg(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, int32_t* dest,
+                                                               const int32_t* source, int nelems,
+                                                               int pe_root);
+__host__ void rocshmem_ctx_int32_broadcast(rocshmem_ctx_t ctx, int32_t* dest, const int32_t* source,
+                                           int nelems, int pe_root, int pe_start, int log_pe_stride,
+                                           int pe_size, long* p_sync);
+__host__ void rocshmem_ctx_int32_broadcast(rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest,
+                                           const int32_t* source, int nelems, int pe_root);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_int64_broadcast_wg(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, int64_t* dest,
+                                                               const int64_t* source, int nelems,
+                                                               int pe_root);
+__host__ void rocshmem_ctx_int64_broadcast(rocshmem_ctx_t ctx, int64_t* dest, const int64_t* source,
+                                           int nelems, int pe_root, int pe_start, int log_pe_stride,
+                                           int pe_size, long* p_sync);
+__host__ void rocshmem_ctx_int64_broadcast(rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest,
+                                           const int64_t* source, int nelems, int pe_root);
+
 __device__ ATTR_NO_INLINE void rocshmem_ctx_uint8_broadcast_wg(rocshmem_ctx_t ctx,
                                                                rocshmem_team_t team, uint8_t* dest,
                                                                const uint8_t* source, int nelems,
@@ -755,6 +865,55 @@ __host__ void rocshmem_ctx_uint16_broadcast(rocshmem_ctx_t ctx, uint16_t* dest,
 __host__ void rocshmem_ctx_uint16_broadcast(rocshmem_ctx_t ctx, rocshmem_team_t team,
                                             uint16_t* dest, const uint16_t* source, int nelems,
                                             int pe_root);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_uint32_broadcast_wg(rocshmem_ctx_t ctx,
+                                                                rocshmem_team_t team,
+                                                                uint32_t* dest,
+                                                                const uint32_t* source, int nelems,
+                                                                int pe_root);
+__host__ void rocshmem_ctx_uint32_broadcast(rocshmem_ctx_t ctx, uint32_t* dest,
+                                            const uint32_t* source, int nelems, int pe_root,
+                                            int pe_start, int log_pe_stride, int pe_size,
+                                            long* p_sync);
+__host__ void rocshmem_ctx_uint32_broadcast(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                            uint32_t* dest, const uint32_t* source, int nelems,
+                                            int pe_root);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_uint64_broadcast_wg(rocshmem_ctx_t ctx,
+                                                                rocshmem_team_t team,
+                                                                uint64_t* dest,
+                                                                const uint64_t* source, int nelems,
+                                                                int pe_root);
+__host__ void rocshmem_ctx_uint64_broadcast(rocshmem_ctx_t ctx, uint64_t* dest,
+                                            const uint64_t* source, int nelems, int pe_root,
+                                            int pe_start, int log_pe_stride, int pe_size,
+                                            long* p_sync);
+__host__ void rocshmem_ctx_uint64_broadcast(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                            uint64_t* dest, const uint64_t* source, int nelems,
+                                            int pe_root);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_size_broadcast_wg(rocshmem_ctx_t ctx,
+                                                              rocshmem_team_t team, size_t* dest,
+                                                              const size_t* source, int nelems,
+                                                              int pe_root);
+__host__ void rocshmem_ctx_size_broadcast(rocshmem_ctx_t ctx, size_t* dest, const size_t* source,
+                                          int nelems, int pe_root, int pe_start, int log_pe_stride,
+                                          int pe_size, long* p_sync);
+__host__ void rocshmem_ctx_size_broadcast(rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest,
+                                          const size_t* source, int nelems, int pe_root);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_ptrdiff_broadcast_wg(rocshmem_ctx_t ctx,
+                                                                 rocshmem_team_t team,
+                                                                 ptrdiff_t* dest,
+                                                                 const ptrdiff_t* source,
+                                                                 int nelems, int pe_root);
+__host__ void rocshmem_ctx_ptrdiff_broadcast(rocshmem_ctx_t ctx, ptrdiff_t* dest,
+                                             const ptrdiff_t* source, int nelems, int pe_root,
+                                             int pe_start, int log_pe_stride, int pe_size,
+                                             long* p_sync);
+__host__ void rocshmem_ctx_ptrdiff_broadcast(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                             ptrdiff_t* dest, const ptrdiff_t* source, int nelems,
+                                             int pe_root);
 
 /**
  * @name ROCSHMEM_CTX_BROADCASTMEM_WG
@@ -900,6 +1059,14 @@ __device__ int rocshmem_ctx_int16_broadcast_wave(rocshmem_ctx_t ctx, rocshmem_te
                                                  int16_t* dest, const int16_t* source, int nelems,
                                                  int PE_root);
 
+__device__ int rocshmem_ctx_int32_broadcast_wave(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                 int32_t* dest, const int32_t* source, int nelems,
+                                                 int PE_root);
+
+__device__ int rocshmem_ctx_int64_broadcast_wave(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                 int64_t* dest, const int64_t* source, int nelems,
+                                                 int PE_root);
+
 __device__ int rocshmem_ctx_uint8_broadcast_wave(rocshmem_ctx_t ctx, rocshmem_team_t team,
                                                  uint8_t* dest, const uint8_t* source, int nelems,
                                                  int PE_root);
@@ -907,6 +1074,22 @@ __device__ int rocshmem_ctx_uint8_broadcast_wave(rocshmem_ctx_t ctx, rocshmem_te
 __device__ int rocshmem_ctx_uint16_broadcast_wave(rocshmem_ctx_t ctx, rocshmem_team_t team,
                                                   uint16_t* dest, const uint16_t* source,
                                                   int nelems, int PE_root);
+
+__device__ int rocshmem_ctx_uint32_broadcast_wave(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                  uint32_t* dest, const uint32_t* source,
+                                                  int nelems, int PE_root);
+
+__device__ int rocshmem_ctx_uint64_broadcast_wave(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                  uint64_t* dest, const uint64_t* source,
+                                                  int nelems, int PE_root);
+
+__device__ int rocshmem_ctx_size_broadcast_wave(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                size_t* dest, const size_t* source, int nelems,
+                                                int PE_root);
+
+__device__ int rocshmem_ctx_ptrdiff_broadcast_wave(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                   ptrdiff_t* dest, const ptrdiff_t* source,
+                                                   int nelems, int PE_root);
 
 /**
  * @name ROCSHMEM_CTX_BROADCASTMEM_WAVE
@@ -1029,6 +1212,14 @@ __device__ ATTR_NO_INLINE void rocshmem_ctx_int16_fcollect_wg(rocshmem_ctx_t ctx
                                                               rocshmem_team_t team, int16_t* dest,
                                                               const int16_t* source, int nelems);
 
+__device__ ATTR_NO_INLINE void rocshmem_ctx_int32_fcollect_wg(rocshmem_ctx_t ctx,
+                                                              rocshmem_team_t team, int32_t* dest,
+                                                              const int32_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_int64_fcollect_wg(rocshmem_ctx_t ctx,
+                                                              rocshmem_team_t team, int64_t* dest,
+                                                              const int64_t* source, int nelems);
+
 __device__ ATTR_NO_INLINE void rocshmem_ctx_uint8_fcollect_wg(rocshmem_ctx_t ctx,
                                                               rocshmem_team_t team, uint8_t* dest,
                                                               const uint8_t* source, int nelems);
@@ -1036,6 +1227,21 @@ __device__ ATTR_NO_INLINE void rocshmem_ctx_uint8_fcollect_wg(rocshmem_ctx_t ctx
 __device__ ATTR_NO_INLINE void rocshmem_ctx_uint16_fcollect_wg(rocshmem_ctx_t ctx,
                                                                rocshmem_team_t team, uint16_t* dest,
                                                                const uint16_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_uint32_fcollect_wg(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, uint32_t* dest,
+                                                               const uint32_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_uint64_fcollect_wg(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, uint64_t* dest,
+                                                               const uint64_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_size_fcollect_wg(rocshmem_ctx_t ctx,
+                                                             rocshmem_team_t team, size_t* dest,
+                                                             const size_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE void rocshmem_ctx_ptrdiff_fcollect_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, ptrdiff_t* dest, const ptrdiff_t* source, int nelems);
 
 /**
  * @name ROCSHMEM_CTX_FCOLLECTMEM_WG
@@ -1153,6 +1359,14 @@ __device__ ATTR_NO_INLINE int rocshmem_ctx_int16_fcollect_wave(rocshmem_ctx_t ct
                                                                rocshmem_team_t team, int16_t* dest,
                                                                const int16_t* source, int nelems);
 
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_fcollect_wave(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, int32_t* dest,
+                                                               const int32_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_fcollect_wave(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, int64_t* dest,
+                                                               const int64_t* source, int nelems);
+
 __device__ ATTR_NO_INLINE int rocshmem_ctx_uint8_fcollect_wave(rocshmem_ctx_t ctx,
                                                                rocshmem_team_t team, uint8_t* dest,
                                                                const uint8_t* source, int nelems);
@@ -1161,6 +1375,23 @@ __device__ ATTR_NO_INLINE int rocshmem_ctx_uint16_fcollect_wave(rocshmem_ctx_t c
                                                                 rocshmem_team_t team,
                                                                 uint16_t* dest,
                                                                 const uint16_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_fcollect_wave(rocshmem_ctx_t ctx,
+                                                                rocshmem_team_t team,
+                                                                uint32_t* dest,
+                                                                const uint32_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_fcollect_wave(rocshmem_ctx_t ctx,
+                                                                rocshmem_team_t team,
+                                                                uint64_t* dest,
+                                                                const uint64_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_fcollect_wave(rocshmem_ctx_t ctx,
+                                                              rocshmem_team_t team, size_t* dest,
+                                                              const size_t* source, int nelems);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_fcollect_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, ptrdiff_t* dest, const ptrdiff_t* source, int nelems);
 
 /**
  * @name ROCSHMEM_CTX_FCOLLECTMEM_WAVE
@@ -1519,6 +1750,34 @@ __device__ ATTR_NO_INLINE int rocshmem_ctx_int16_and_reduce_scatter_wg(
     rocshmem_ctx_t ctx, rocshmem_team_t team, int16_t* dest, const int16_t* source, int nreduce);
 __device__ ATTR_NO_INLINE int rocshmem_ctx_int16_xor_reduce_scatter_wg(
     rocshmem_ctx_t ctx, rocshmem_team_t team, int16_t* dest, const int16_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_sum_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest, const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_min_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest, const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_max_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest, const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_prod_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest, const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_or_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest, const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_and_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest, const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_xor_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest, const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_sum_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest, const int64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_min_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest, const int64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_max_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest, const int64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_prod_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest, const int64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_or_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest, const int64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_and_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest, const int64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_xor_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest, const int64_t* source, int nreduce);
 __device__ ATTR_NO_INLINE int rocshmem_ctx_uint8_sum_reduce_scatter_wg(
     rocshmem_ctx_t ctx, rocshmem_team_t team, uint8_t* dest, const uint8_t* source, int nreduce);
 __device__ ATTR_NO_INLINE int rocshmem_ctx_uint8_min_reduce_scatter_wg(
@@ -1547,6 +1806,83 @@ __device__ ATTR_NO_INLINE int rocshmem_ctx_uint16_and_reduce_scatter_wg(
     rocshmem_ctx_t ctx, rocshmem_team_t team, uint16_t* dest, const uint16_t* source, int nreduce);
 __device__ ATTR_NO_INLINE int rocshmem_ctx_uint16_xor_reduce_scatter_wg(
     rocshmem_ctx_t ctx, rocshmem_team_t team, uint16_t* dest, const uint16_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_sum_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_min_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_max_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_prod_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_or_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_and_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_xor_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_sum_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_min_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_max_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_prod_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_or_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_and_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_xor_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_sum_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest, const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_min_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest, const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_max_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest, const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_prod_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest, const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_or_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest, const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_and_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest, const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_xor_reduce_scatter_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest, const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_sum_reduce_scatter_wg(rocshmem_ctx_t ctx,
+                                                                         rocshmem_team_t team,
+                                                                         ptrdiff_t* dest,
+                                                                         const ptrdiff_t* source,
+                                                                         int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_min_reduce_scatter_wg(rocshmem_ctx_t ctx,
+                                                                         rocshmem_team_t team,
+                                                                         ptrdiff_t* dest,
+                                                                         const ptrdiff_t* source,
+                                                                         int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_max_reduce_scatter_wg(rocshmem_ctx_t ctx,
+                                                                         rocshmem_team_t team,
+                                                                         ptrdiff_t* dest,
+                                                                         const ptrdiff_t* source,
+                                                                         int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_prod_reduce_scatter_wg(rocshmem_ctx_t ctx,
+                                                                          rocshmem_team_t team,
+                                                                          ptrdiff_t* dest,
+                                                                          const ptrdiff_t* source,
+                                                                          int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_or_reduce_scatter_wg(rocshmem_ctx_t ctx,
+                                                                        rocshmem_team_t team,
+                                                                        ptrdiff_t* dest,
+                                                                        const ptrdiff_t* source,
+                                                                        int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_and_reduce_scatter_wg(rocshmem_ctx_t ctx,
+                                                                         rocshmem_team_t team,
+                                                                         ptrdiff_t* dest,
+                                                                         const ptrdiff_t* source,
+                                                                         int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_xor_reduce_scatter_wg(rocshmem_ctx_t ctx,
+                                                                         rocshmem_team_t team,
+                                                                         ptrdiff_t* dest,
+                                                                         const ptrdiff_t* source,
+                                                                         int nreduce);
 __device__ ATTR_NO_INLINE int rocshmem_ctx_float_sum_reduce_scatter_wg(
     rocshmem_ctx_t ctx, rocshmem_team_t team, float* dest, const float* source, int nreduce);
 __device__ ATTR_NO_INLINE int rocshmem_ctx_float_min_reduce_scatter_wg(
@@ -1877,6 +2213,34 @@ __device__ ATTR_NO_INLINE int rocshmem_ctx_int16_and_reduce_scatter_wave(
     rocshmem_ctx_t ctx, rocshmem_team_t team, int16_t* dest, const int16_t* source, int nreduce);
 __device__ ATTR_NO_INLINE int rocshmem_ctx_int16_xor_reduce_scatter_wave(
     rocshmem_ctx_t ctx, rocshmem_team_t team, int16_t* dest, const int16_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_sum_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest, const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_min_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest, const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_max_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest, const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_prod_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest, const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_or_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest, const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_and_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest, const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_xor_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest, const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_sum_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest, const int64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_min_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest, const int64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_max_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest, const int64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_prod_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest, const int64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_or_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest, const int64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_and_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest, const int64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_xor_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest, const int64_t* source, int nreduce);
 __device__ ATTR_NO_INLINE int rocshmem_ctx_uint8_sum_reduce_scatter_wave(
     rocshmem_ctx_t ctx, rocshmem_team_t team, uint8_t* dest, const uint8_t* source, int nreduce);
 __device__ ATTR_NO_INLINE int rocshmem_ctx_uint8_min_reduce_scatter_wave(
@@ -1905,6 +2269,83 @@ __device__ ATTR_NO_INLINE int rocshmem_ctx_uint16_and_reduce_scatter_wave(
     rocshmem_ctx_t ctx, rocshmem_team_t team, uint16_t* dest, const uint16_t* source, int nreduce);
 __device__ ATTR_NO_INLINE int rocshmem_ctx_uint16_xor_reduce_scatter_wave(
     rocshmem_ctx_t ctx, rocshmem_team_t team, uint16_t* dest, const uint16_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_sum_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_min_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_max_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_prod_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_or_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_and_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_xor_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_sum_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_min_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_max_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_prod_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_or_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_and_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_xor_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_sum_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest, const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_min_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest, const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_max_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest, const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_prod_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest, const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_or_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest, const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_and_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest, const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_xor_reduce_scatter_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest, const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_sum_reduce_scatter_wave(rocshmem_ctx_t ctx,
+                                                                           rocshmem_team_t team,
+                                                                           ptrdiff_t* dest,
+                                                                           const ptrdiff_t* source,
+                                                                           int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_min_reduce_scatter_wave(rocshmem_ctx_t ctx,
+                                                                           rocshmem_team_t team,
+                                                                           ptrdiff_t* dest,
+                                                                           const ptrdiff_t* source,
+                                                                           int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_max_reduce_scatter_wave(rocshmem_ctx_t ctx,
+                                                                           rocshmem_team_t team,
+                                                                           ptrdiff_t* dest,
+                                                                           const ptrdiff_t* source,
+                                                                           int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_prod_reduce_scatter_wave(rocshmem_ctx_t ctx,
+                                                                            rocshmem_team_t team,
+                                                                            ptrdiff_t* dest,
+                                                                            const ptrdiff_t* source,
+                                                                            int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_or_reduce_scatter_wave(rocshmem_ctx_t ctx,
+                                                                          rocshmem_team_t team,
+                                                                          ptrdiff_t* dest,
+                                                                          const ptrdiff_t* source,
+                                                                          int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_and_reduce_scatter_wave(rocshmem_ctx_t ctx,
+                                                                           rocshmem_team_t team,
+                                                                           ptrdiff_t* dest,
+                                                                           const ptrdiff_t* source,
+                                                                           int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_xor_reduce_scatter_wave(rocshmem_ctx_t ctx,
+                                                                           rocshmem_team_t team,
+                                                                           ptrdiff_t* dest,
+                                                                           const ptrdiff_t* source,
+                                                                           int nreduce);
 __device__ ATTR_NO_INLINE int rocshmem_ctx_float_sum_reduce_scatter_wave(
     rocshmem_ctx_t ctx, rocshmem_team_t team, float* dest, const float* source, int nreduce);
 __device__ ATTR_NO_INLINE int rocshmem_ctx_float_min_reduce_scatter_wave(
@@ -2192,6 +2633,48 @@ __host__ int rocshmem_ctx_int16_and_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_
 __host__ int rocshmem_ctx_int16_xor_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
                                                    int16_t* dest, const int16_t* source,
                                                    int nreduce);
+__host__ int rocshmem_ctx_int32_sum_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                   int32_t* dest, const int32_t* source,
+                                                   int nreduce);
+__host__ int rocshmem_ctx_int32_min_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                   int32_t* dest, const int32_t* source,
+                                                   int nreduce);
+__host__ int rocshmem_ctx_int32_max_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                   int32_t* dest, const int32_t* source,
+                                                   int nreduce);
+__host__ int rocshmem_ctx_int32_prod_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                    int32_t* dest, const int32_t* source,
+                                                    int nreduce);
+__host__ int rocshmem_ctx_int32_or_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                  int32_t* dest, const int32_t* source,
+                                                  int nreduce);
+__host__ int rocshmem_ctx_int32_and_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                   int32_t* dest, const int32_t* source,
+                                                   int nreduce);
+__host__ int rocshmem_ctx_int32_xor_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                   int32_t* dest, const int32_t* source,
+                                                   int nreduce);
+__host__ int rocshmem_ctx_int64_sum_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                   int64_t* dest, const int64_t* source,
+                                                   int nreduce);
+__host__ int rocshmem_ctx_int64_min_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                   int64_t* dest, const int64_t* source,
+                                                   int nreduce);
+__host__ int rocshmem_ctx_int64_max_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                   int64_t* dest, const int64_t* source,
+                                                   int nreduce);
+__host__ int rocshmem_ctx_int64_prod_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                    int64_t* dest, const int64_t* source,
+                                                    int nreduce);
+__host__ int rocshmem_ctx_int64_or_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                  int64_t* dest, const int64_t* source,
+                                                  int nreduce);
+__host__ int rocshmem_ctx_int64_and_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                   int64_t* dest, const int64_t* source,
+                                                   int nreduce);
+__host__ int rocshmem_ctx_int64_xor_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                   int64_t* dest, const int64_t* source,
+                                                   int nreduce);
 __host__ int rocshmem_ctx_uint8_sum_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
                                                    uint8_t* dest, const uint8_t* source,
                                                    int nreduce);
@@ -2234,6 +2717,83 @@ __host__ int rocshmem_ctx_uint16_and_reduce_scatter(rocshmem_ctx_t ctx, rocshmem
 __host__ int rocshmem_ctx_uint16_xor_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
                                                     uint16_t* dest, const uint16_t* source,
                                                     int nreduce);
+__host__ int rocshmem_ctx_uint32_sum_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                    uint32_t* dest, const uint32_t* source,
+                                                    int nreduce);
+__host__ int rocshmem_ctx_uint32_min_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                    uint32_t* dest, const uint32_t* source,
+                                                    int nreduce);
+__host__ int rocshmem_ctx_uint32_max_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                    uint32_t* dest, const uint32_t* source,
+                                                    int nreduce);
+__host__ int rocshmem_ctx_uint32_prod_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                     uint32_t* dest, const uint32_t* source,
+                                                     int nreduce);
+__host__ int rocshmem_ctx_uint32_or_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                   uint32_t* dest, const uint32_t* source,
+                                                   int nreduce);
+__host__ int rocshmem_ctx_uint32_and_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                    uint32_t* dest, const uint32_t* source,
+                                                    int nreduce);
+__host__ int rocshmem_ctx_uint32_xor_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                    uint32_t* dest, const uint32_t* source,
+                                                    int nreduce);
+__host__ int rocshmem_ctx_uint64_sum_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                    uint64_t* dest, const uint64_t* source,
+                                                    int nreduce);
+__host__ int rocshmem_ctx_uint64_min_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                    uint64_t* dest, const uint64_t* source,
+                                                    int nreduce);
+__host__ int rocshmem_ctx_uint64_max_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                    uint64_t* dest, const uint64_t* source,
+                                                    int nreduce);
+__host__ int rocshmem_ctx_uint64_prod_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                     uint64_t* dest, const uint64_t* source,
+                                                     int nreduce);
+__host__ int rocshmem_ctx_uint64_or_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                   uint64_t* dest, const uint64_t* source,
+                                                   int nreduce);
+__host__ int rocshmem_ctx_uint64_and_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                    uint64_t* dest, const uint64_t* source,
+                                                    int nreduce);
+__host__ int rocshmem_ctx_uint64_xor_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                    uint64_t* dest, const uint64_t* source,
+                                                    int nreduce);
+__host__ int rocshmem_ctx_size_sum_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                  size_t* dest, const size_t* source, int nreduce);
+__host__ int rocshmem_ctx_size_min_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                  size_t* dest, const size_t* source, int nreduce);
+__host__ int rocshmem_ctx_size_max_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                  size_t* dest, const size_t* source, int nreduce);
+__host__ int rocshmem_ctx_size_prod_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                   size_t* dest, const size_t* source, int nreduce);
+__host__ int rocshmem_ctx_size_or_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                 size_t* dest, const size_t* source, int nreduce);
+__host__ int rocshmem_ctx_size_and_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                  size_t* dest, const size_t* source, int nreduce);
+__host__ int rocshmem_ctx_size_xor_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                  size_t* dest, const size_t* source, int nreduce);
+__host__ int rocshmem_ctx_ptrdiff_sum_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                     ptrdiff_t* dest, const ptrdiff_t* source,
+                                                     int nreduce);
+__host__ int rocshmem_ctx_ptrdiff_min_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                     ptrdiff_t* dest, const ptrdiff_t* source,
+                                                     int nreduce);
+__host__ int rocshmem_ctx_ptrdiff_max_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                     ptrdiff_t* dest, const ptrdiff_t* source,
+                                                     int nreduce);
+__host__ int rocshmem_ctx_ptrdiff_prod_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                      ptrdiff_t* dest, const ptrdiff_t* source,
+                                                      int nreduce);
+__host__ int rocshmem_ctx_ptrdiff_or_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                    ptrdiff_t* dest, const ptrdiff_t* source,
+                                                    int nreduce);
+__host__ int rocshmem_ctx_ptrdiff_and_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                     ptrdiff_t* dest, const ptrdiff_t* source,
+                                                     int nreduce);
+__host__ int rocshmem_ctx_ptrdiff_xor_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                     ptrdiff_t* dest, const ptrdiff_t* source,
+                                                     int nreduce);
 __host__ int rocshmem_ctx_float_sum_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
                                                    float* dest, const float* source, int nreduce);
 __host__ int rocshmem_ctx_float_min_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
@@ -2981,6 +3541,90 @@ __device__ ATTR_NO_INLINE int rocshmem_ctx_int16_xor_reduce_wg(rocshmem_ctx_t ct
 __host__ int rocshmem_ctx_int16_xor_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, int16_t* dest,
                                            const int16_t* source, int nreduce);
 
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_sum_reduce_wg(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, int32_t* dest,
+                                                               const int32_t* source, int nreduce);
+__host__ int rocshmem_ctx_int32_sum_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest,
+                                           const int32_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_min_reduce_wg(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, int32_t* dest,
+                                                               const int32_t* source, int nreduce);
+__host__ int rocshmem_ctx_int32_min_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest,
+                                           const int32_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_max_reduce_wg(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, int32_t* dest,
+                                                               const int32_t* source, int nreduce);
+__host__ int rocshmem_ctx_int32_max_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest,
+                                           const int32_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_prod_reduce_wg(rocshmem_ctx_t ctx,
+                                                                rocshmem_team_t team, int32_t* dest,
+                                                                const int32_t* source, int nreduce);
+__host__ int rocshmem_ctx_int32_prod_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest,
+                                            const int32_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_or_reduce_wg(rocshmem_ctx_t ctx,
+                                                              rocshmem_team_t team, int32_t* dest,
+                                                              const int32_t* source, int nreduce);
+__host__ int rocshmem_ctx_int32_or_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest,
+                                          const int32_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_and_reduce_wg(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, int32_t* dest,
+                                                               const int32_t* source, int nreduce);
+__host__ int rocshmem_ctx_int32_and_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest,
+                                           const int32_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_xor_reduce_wg(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, int32_t* dest,
+                                                               const int32_t* source, int nreduce);
+__host__ int rocshmem_ctx_int32_xor_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest,
+                                           const int32_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_sum_reduce_wg(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, int64_t* dest,
+                                                               const int64_t* source, int nreduce);
+__host__ int rocshmem_ctx_int64_sum_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest,
+                                           const int64_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_min_reduce_wg(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, int64_t* dest,
+                                                               const int64_t* source, int nreduce);
+__host__ int rocshmem_ctx_int64_min_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest,
+                                           const int64_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_max_reduce_wg(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, int64_t* dest,
+                                                               const int64_t* source, int nreduce);
+__host__ int rocshmem_ctx_int64_max_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest,
+                                           const int64_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_prod_reduce_wg(rocshmem_ctx_t ctx,
+                                                                rocshmem_team_t team, int64_t* dest,
+                                                                const int64_t* source, int nreduce);
+__host__ int rocshmem_ctx_int64_prod_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest,
+                                            const int64_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_or_reduce_wg(rocshmem_ctx_t ctx,
+                                                              rocshmem_team_t team, int64_t* dest,
+                                                              const int64_t* source, int nreduce);
+__host__ int rocshmem_ctx_int64_or_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest,
+                                          const int64_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_and_reduce_wg(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, int64_t* dest,
+                                                               const int64_t* source, int nreduce);
+__host__ int rocshmem_ctx_int64_and_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest,
+                                           const int64_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_xor_reduce_wg(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, int64_t* dest,
+                                                               const int64_t* source, int nreduce);
+__host__ int rocshmem_ctx_int64_xor_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest,
+                                           const int64_t* source, int nreduce);
+
 __device__ ATTR_NO_INLINE int rocshmem_ctx_uint8_sum_reduce_wg(rocshmem_ctx_t ctx,
                                                                rocshmem_team_t team, uint8_t* dest,
                                                                const uint8_t* source, int nreduce);
@@ -3058,6 +3702,177 @@ __device__ ATTR_NO_INLINE int rocshmem_ctx_uint16_xor_reduce_wg(
     rocshmem_ctx_t ctx, rocshmem_team_t team, uint16_t* dest, const uint16_t* source, int nreduce);
 __host__ int rocshmem_ctx_uint16_xor_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team,
                                             uint16_t* dest, const uint16_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_sum_reduce_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__host__ int rocshmem_ctx_uint32_sum_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                            uint32_t* dest, const uint32_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_min_reduce_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__host__ int rocshmem_ctx_uint32_min_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                            uint32_t* dest, const uint32_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_max_reduce_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__host__ int rocshmem_ctx_uint32_max_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                            uint32_t* dest, const uint32_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_prod_reduce_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__host__ int rocshmem_ctx_uint32_prod_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                             uint32_t* dest, const uint32_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_or_reduce_wg(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, uint32_t* dest,
+                                                               const uint32_t* source, int nreduce);
+__host__ int rocshmem_ctx_uint32_or_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest,
+                                           const uint32_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_and_reduce_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__host__ int rocshmem_ctx_uint32_and_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                            uint32_t* dest, const uint32_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_xor_reduce_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__host__ int rocshmem_ctx_uint32_xor_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                            uint32_t* dest, const uint32_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_sum_reduce_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__host__ int rocshmem_ctx_uint64_sum_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                            uint64_t* dest, const uint64_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_min_reduce_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__host__ int rocshmem_ctx_uint64_min_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                            uint64_t* dest, const uint64_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_max_reduce_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__host__ int rocshmem_ctx_uint64_max_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                            uint64_t* dest, const uint64_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_prod_reduce_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__host__ int rocshmem_ctx_uint64_prod_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                             uint64_t* dest, const uint64_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_or_reduce_wg(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, uint64_t* dest,
+                                                               const uint64_t* source, int nreduce);
+__host__ int rocshmem_ctx_uint64_or_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest,
+                                           const uint64_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_and_reduce_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__host__ int rocshmem_ctx_uint64_and_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                            uint64_t* dest, const uint64_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_xor_reduce_wg(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__host__ int rocshmem_ctx_uint64_xor_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                            uint64_t* dest, const uint64_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_sum_reduce_wg(rocshmem_ctx_t ctx,
+                                                              rocshmem_team_t team, size_t* dest,
+                                                              const size_t* source, int nreduce);
+__host__ int rocshmem_ctx_size_sum_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest,
+                                          const size_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_min_reduce_wg(rocshmem_ctx_t ctx,
+                                                              rocshmem_team_t team, size_t* dest,
+                                                              const size_t* source, int nreduce);
+__host__ int rocshmem_ctx_size_min_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest,
+                                          const size_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_max_reduce_wg(rocshmem_ctx_t ctx,
+                                                              rocshmem_team_t team, size_t* dest,
+                                                              const size_t* source, int nreduce);
+__host__ int rocshmem_ctx_size_max_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest,
+                                          const size_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_prod_reduce_wg(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, size_t* dest,
+                                                               const size_t* source, int nreduce);
+__host__ int rocshmem_ctx_size_prod_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest,
+                                           const size_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_or_reduce_wg(rocshmem_ctx_t ctx,
+                                                             rocshmem_team_t team, size_t* dest,
+                                                             const size_t* source, int nreduce);
+__host__ int rocshmem_ctx_size_or_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest,
+                                         const size_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_and_reduce_wg(rocshmem_ctx_t ctx,
+                                                              rocshmem_team_t team, size_t* dest,
+                                                              const size_t* source, int nreduce);
+__host__ int rocshmem_ctx_size_and_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest,
+                                          const size_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_xor_reduce_wg(rocshmem_ctx_t ctx,
+                                                              rocshmem_team_t team, size_t* dest,
+                                                              const size_t* source, int nreduce);
+__host__ int rocshmem_ctx_size_xor_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, size_t* dest,
+                                          const size_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_sum_reduce_wg(rocshmem_ctx_t ctx,
+                                                                 rocshmem_team_t team,
+                                                                 ptrdiff_t* dest,
+                                                                 const ptrdiff_t* source,
+                                                                 int nreduce);
+__host__ int rocshmem_ctx_ptrdiff_sum_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                             ptrdiff_t* dest, const ptrdiff_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_min_reduce_wg(rocshmem_ctx_t ctx,
+                                                                 rocshmem_team_t team,
+                                                                 ptrdiff_t* dest,
+                                                                 const ptrdiff_t* source,
+                                                                 int nreduce);
+__host__ int rocshmem_ctx_ptrdiff_min_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                             ptrdiff_t* dest, const ptrdiff_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_max_reduce_wg(rocshmem_ctx_t ctx,
+                                                                 rocshmem_team_t team,
+                                                                 ptrdiff_t* dest,
+                                                                 const ptrdiff_t* source,
+                                                                 int nreduce);
+__host__ int rocshmem_ctx_ptrdiff_max_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                             ptrdiff_t* dest, const ptrdiff_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_prod_reduce_wg(rocshmem_ctx_t ctx,
+                                                                  rocshmem_team_t team,
+                                                                  ptrdiff_t* dest,
+                                                                  const ptrdiff_t* source,
+                                                                  int nreduce);
+__host__ int rocshmem_ctx_ptrdiff_prod_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                              ptrdiff_t* dest, const ptrdiff_t* source,
+                                              int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_or_reduce_wg(rocshmem_ctx_t ctx,
+                                                                rocshmem_team_t team,
+                                                                ptrdiff_t* dest,
+                                                                const ptrdiff_t* source,
+                                                                int nreduce);
+__host__ int rocshmem_ctx_ptrdiff_or_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                            ptrdiff_t* dest, const ptrdiff_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_and_reduce_wg(rocshmem_ctx_t ctx,
+                                                                 rocshmem_team_t team,
+                                                                 ptrdiff_t* dest,
+                                                                 const ptrdiff_t* source,
+                                                                 int nreduce);
+__host__ int rocshmem_ctx_ptrdiff_and_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                             ptrdiff_t* dest, const ptrdiff_t* source, int nreduce);
+
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_xor_reduce_wg(rocshmem_ctx_t ctx,
+                                                                 rocshmem_team_t team,
+                                                                 ptrdiff_t* dest,
+                                                                 const ptrdiff_t* source,
+                                                                 int nreduce);
+__host__ int rocshmem_ctx_ptrdiff_xor_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                             ptrdiff_t* dest, const ptrdiff_t* source, int nreduce);
 
 __device__ ATTR_NO_INLINE int rocshmem_ctx_float_sum_reduce_wg(rocshmem_ctx_t ctx,
                                                                rocshmem_team_t team, float* dest,
@@ -3535,6 +4350,36 @@ __device__ ATTR_NO_INLINE int rocshmem_ctx_int16_and_reduce_wave(
     rocshmem_ctx_t ctx, rocshmem_team_t team, int16_t* dest, const int16_t* source, int nreduce);
 __device__ ATTR_NO_INLINE int rocshmem_ctx_int16_xor_reduce_wave(
     rocshmem_ctx_t ctx, rocshmem_team_t team, int16_t* dest, const int16_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_sum_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest, const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_min_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest, const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_max_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest, const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_prod_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest, const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_or_reduce_wave(rocshmem_ctx_t ctx,
+                                                                rocshmem_team_t team, int32_t* dest,
+                                                                const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_and_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest, const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int32_xor_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int32_t* dest, const int32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_sum_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest, const int64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_min_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest, const int64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_max_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest, const int64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_prod_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest, const int64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_or_reduce_wave(rocshmem_ctx_t ctx,
+                                                                rocshmem_team_t team, int64_t* dest,
+                                                                const int64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_and_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest, const int64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_int64_xor_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, int64_t* dest, const int64_t* source, int nreduce);
 __device__ ATTR_NO_INLINE int rocshmem_ctx_uint8_sum_reduce_wave(
     rocshmem_ctx_t ctx, rocshmem_team_t team, uint8_t* dest, const uint8_t* source, int nreduce);
 __device__ ATTR_NO_INLINE int rocshmem_ctx_uint8_min_reduce_wave(
@@ -3564,6 +4409,90 @@ __device__ ATTR_NO_INLINE int rocshmem_ctx_uint16_and_reduce_wave(
     rocshmem_ctx_t ctx, rocshmem_team_t team, uint16_t* dest, const uint16_t* source, int nreduce);
 __device__ ATTR_NO_INLINE int rocshmem_ctx_uint16_xor_reduce_wave(
     rocshmem_ctx_t ctx, rocshmem_team_t team, uint16_t* dest, const uint16_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_sum_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_min_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_max_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_prod_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_or_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_and_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint32_xor_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint32_t* dest, const uint32_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_sum_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_min_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_max_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_prod_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_or_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_and_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_uint64_xor_reduce_wave(
+    rocshmem_ctx_t ctx, rocshmem_team_t team, uint64_t* dest, const uint64_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_sum_reduce_wave(rocshmem_ctx_t ctx,
+                                                                rocshmem_team_t team, size_t* dest,
+                                                                const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_min_reduce_wave(rocshmem_ctx_t ctx,
+                                                                rocshmem_team_t team, size_t* dest,
+                                                                const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_max_reduce_wave(rocshmem_ctx_t ctx,
+                                                                rocshmem_team_t team, size_t* dest,
+                                                                const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_prod_reduce_wave(rocshmem_ctx_t ctx,
+                                                                 rocshmem_team_t team, size_t* dest,
+                                                                 const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_or_reduce_wave(rocshmem_ctx_t ctx,
+                                                               rocshmem_team_t team, size_t* dest,
+                                                               const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_and_reduce_wave(rocshmem_ctx_t ctx,
+                                                                rocshmem_team_t team, size_t* dest,
+                                                                const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_size_xor_reduce_wave(rocshmem_ctx_t ctx,
+                                                                rocshmem_team_t team, size_t* dest,
+                                                                const size_t* source, int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_sum_reduce_wave(rocshmem_ctx_t ctx,
+                                                                   rocshmem_team_t team,
+                                                                   ptrdiff_t* dest,
+                                                                   const ptrdiff_t* source,
+                                                                   int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_min_reduce_wave(rocshmem_ctx_t ctx,
+                                                                   rocshmem_team_t team,
+                                                                   ptrdiff_t* dest,
+                                                                   const ptrdiff_t* source,
+                                                                   int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_max_reduce_wave(rocshmem_ctx_t ctx,
+                                                                   rocshmem_team_t team,
+                                                                   ptrdiff_t* dest,
+                                                                   const ptrdiff_t* source,
+                                                                   int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_prod_reduce_wave(rocshmem_ctx_t ctx,
+                                                                    rocshmem_team_t team,
+                                                                    ptrdiff_t* dest,
+                                                                    const ptrdiff_t* source,
+                                                                    int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_or_reduce_wave(rocshmem_ctx_t ctx,
+                                                                  rocshmem_team_t team,
+                                                                  ptrdiff_t* dest,
+                                                                  const ptrdiff_t* source,
+                                                                  int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_and_reduce_wave(rocshmem_ctx_t ctx,
+                                                                   rocshmem_team_t team,
+                                                                   ptrdiff_t* dest,
+                                                                   const ptrdiff_t* source,
+                                                                   int nreduce);
+__device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_xor_reduce_wave(rocshmem_ctx_t ctx,
+                                                                   rocshmem_team_t team,
+                                                                   ptrdiff_t* dest,
+                                                                   const ptrdiff_t* source,
+                                                                   int nreduce);
 __device__ ATTR_NO_INLINE int rocshmem_ctx_float_sum_reduce_wave(rocshmem_ctx_t ctx,
                                                                  rocshmem_team_t team, float* dest,
                                                                  const float* source, int nreduce);
@@ -4298,6 +5227,64 @@ ATTR_NO_INLINE int rocshmem_ctx_int16_xor_reduce_on_stream(rocshmem_ctx_t ctx, r
                                                            int16_t* dest, const int16_t* source,
                                                            int nreduce, hipStream_t stream);
 
+ATTR_NO_INLINE int rocshmem_ctx_int32_sum_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                           int32_t* dest, const int32_t* source,
+                                                           int nreduce, hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_int32_min_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                           int32_t* dest, const int32_t* source,
+                                                           int nreduce, hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_int32_max_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                           int32_t* dest, const int32_t* source,
+                                                           int nreduce, hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_int32_prod_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                            rocshmem_team_t team, int32_t* dest,
+                                                            const int32_t* source, int nreduce,
+                                                            hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_int32_or_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                          int32_t* dest, const int32_t* source,
+                                                          int nreduce, hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_int32_and_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                           int32_t* dest, const int32_t* source,
+                                                           int nreduce, hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_int32_xor_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                           int32_t* dest, const int32_t* source,
+                                                           int nreduce, hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_int64_sum_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                           int64_t* dest, const int64_t* source,
+                                                           int nreduce, hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_int64_min_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                           int64_t* dest, const int64_t* source,
+                                                           int nreduce, hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_int64_max_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                           int64_t* dest, const int64_t* source,
+                                                           int nreduce, hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_int64_prod_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                            rocshmem_team_t team, int64_t* dest,
+                                                            const int64_t* source, int nreduce,
+                                                            hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_int64_or_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                          int64_t* dest, const int64_t* source,
+                                                          int nreduce, hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_int64_and_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                           int64_t* dest, const int64_t* source,
+                                                           int nreduce, hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_int64_xor_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                           int64_t* dest, const int64_t* source,
+                                                           int nreduce, hipStream_t stream);
+
 ATTR_NO_INLINE int rocshmem_ctx_uint8_sum_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
                                                            uint8_t* dest, const uint8_t* source,
                                                            int nreduce, hipStream_t stream);
@@ -4360,6 +5347,137 @@ ATTR_NO_INLINE int rocshmem_ctx_uint16_xor_reduce_on_stream(rocshmem_ctx_t ctx,
                                                             rocshmem_team_t team, uint16_t* dest,
                                                             const uint16_t* source, int nreduce,
                                                             hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_uint32_sum_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                            rocshmem_team_t team, uint32_t* dest,
+                                                            const uint32_t* source, int nreduce,
+                                                            hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_uint32_min_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                            rocshmem_team_t team, uint32_t* dest,
+                                                            const uint32_t* source, int nreduce,
+                                                            hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_uint32_max_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                            rocshmem_team_t team, uint32_t* dest,
+                                                            const uint32_t* source, int nreduce,
+                                                            hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_uint32_prod_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                             rocshmem_team_t team, uint32_t* dest,
+                                                             const uint32_t* source, int nreduce,
+                                                             hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_uint32_or_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                           uint32_t* dest, const uint32_t* source,
+                                                           int nreduce, hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_uint32_and_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                            rocshmem_team_t team, uint32_t* dest,
+                                                            const uint32_t* source, int nreduce,
+                                                            hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_uint32_xor_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                            rocshmem_team_t team, uint32_t* dest,
+                                                            const uint32_t* source, int nreduce,
+                                                            hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_uint64_sum_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                            rocshmem_team_t team, uint64_t* dest,
+                                                            const uint64_t* source, int nreduce,
+                                                            hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_uint64_min_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                            rocshmem_team_t team, uint64_t* dest,
+                                                            const uint64_t* source, int nreduce,
+                                                            hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_uint64_max_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                            rocshmem_team_t team, uint64_t* dest,
+                                                            const uint64_t* source, int nreduce,
+                                                            hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_uint64_prod_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                             rocshmem_team_t team, uint64_t* dest,
+                                                             const uint64_t* source, int nreduce,
+                                                             hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_uint64_or_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                           uint64_t* dest, const uint64_t* source,
+                                                           int nreduce, hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_uint64_and_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                            rocshmem_team_t team, uint64_t* dest,
+                                                            const uint64_t* source, int nreduce,
+                                                            hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_uint64_xor_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                            rocshmem_team_t team, uint64_t* dest,
+                                                            const uint64_t* source, int nreduce,
+                                                            hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_size_sum_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                          size_t* dest, const size_t* source,
+                                                          int nreduce, hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_size_min_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                          size_t* dest, const size_t* source,
+                                                          int nreduce, hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_size_max_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                          size_t* dest, const size_t* source,
+                                                          int nreduce, hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_size_prod_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                           size_t* dest, const size_t* source,
+                                                           int nreduce, hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_size_or_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                         size_t* dest, const size_t* source,
+                                                         int nreduce, hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_size_and_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                          size_t* dest, const size_t* source,
+                                                          int nreduce, hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_size_xor_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                          size_t* dest, const size_t* source,
+                                                          int nreduce, hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_sum_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                             rocshmem_team_t team, ptrdiff_t* dest,
+                                                             const ptrdiff_t* source, int nreduce,
+                                                             hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_min_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                             rocshmem_team_t team, ptrdiff_t* dest,
+                                                             const ptrdiff_t* source, int nreduce,
+                                                             hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_max_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                             rocshmem_team_t team, ptrdiff_t* dest,
+                                                             const ptrdiff_t* source, int nreduce,
+                                                             hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_prod_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                              rocshmem_team_t team, ptrdiff_t* dest,
+                                                              const ptrdiff_t* source, int nreduce,
+                                                              hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_or_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                            rocshmem_team_t team, ptrdiff_t* dest,
+                                                            const ptrdiff_t* source, int nreduce,
+                                                            hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_and_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                             rocshmem_team_t team, ptrdiff_t* dest,
+                                                             const ptrdiff_t* source, int nreduce,
+                                                             hipStream_t stream);
+
+ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_xor_reduce_on_stream(rocshmem_ctx_t ctx,
+                                                             rocshmem_team_t team, ptrdiff_t* dest,
+                                                             const ptrdiff_t* source, int nreduce,
+                                                             hipStream_t stream);
 
 ATTR_NO_INLINE int rocshmem_ctx_float_sum_reduce_on_stream(rocshmem_ctx_t ctx, rocshmem_team_t team,
                                                            float* dest, const float* source,
