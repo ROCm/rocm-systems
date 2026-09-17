@@ -2443,9 +2443,10 @@ interposition_init(CoreApiTable* core_table, bool enabled)
 
     // Dynamic queue discovery: when enabled, the write-index wrappers create QueueState on
     // first encounter for queues we did not observe at hsa_queue_create. Enabled only when
-    // attachment is not supported; in attachment mode this has been observed to deadlock.
+    // rocattach HSA interception is inactive; combining the two has been observed to deadlock.
     // TODO(rocprofiler-sdk): root-cause the attachment-mode deadlock so it can be enabled there.
-    s_intercept_dynamic.store(!registration::supports_attachment(), std::memory_order_release);
+    s_intercept_dynamic.store(!registration::uses_rocattach_hsa_interception(),
+                              std::memory_order_release);
 
     // mark that intercept has been installed
     s_intercept_installed.store(true, std::memory_order_release);
