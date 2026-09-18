@@ -76,8 +76,6 @@ using stable_context_vec_t   = common::container::stable_vector<context_ptr_t, 8
 using active_context_vec_t   = common::container::stable_vector<std::atomic<const context*>, 8>;
 using context_snapshot_ptr_t = std::shared_ptr<const registered_context_storage>;
 
-constexpr auto invalid_client_idx = std::numeric_limits<uint32_t>::max();
-
 uint64_t
 get_contexts_offset()
 {
