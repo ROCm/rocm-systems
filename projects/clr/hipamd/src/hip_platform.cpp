@@ -158,15 +158,12 @@ struct __CudaFatBinaryWrapper {
 };
 
 // Forward declarations
-hipError_t ihipModuleLaunchKernel(hipFunction_t f, LaunchConfig& config,
-                                  hipStream_t hStream, void** kernelParams, void* const* extra,
-                                  hipEvent_t startEvent, hipEvent_t stopEvent,
-                                  uint32_t flags = 0, uint32_t params = 0,
-                                  uint32_t gridId = 0, uint32_t numGrids = 0,
-                                  uint64_t prevGridSum = 0, uint64_t allGridSum = 0,
-                                  uint32_t firstDevice = 0,
-                                  const amd::DynDataPrefetchConfig* dynDataPrefetchConfig = nullptr,
-                                  bool clusterDimsSpecified = false);
+hipError_t ihipModuleLaunchKernel(
+    hipFunction_t f, LaunchConfig& config, hipStream_t hStream, void** kernelParams,
+    void* const* extra, hipEvent_t startEvent, hipEvent_t stopEvent, uint32_t flags = 0,
+    uint32_t params = 0, uint32_t gridId = 0, uint32_t numGrids = 0, uint64_t prevGridSum = 0,
+    uint64_t allGridSum = 0, uint32_t firstDevice = 0,
+    const amd::DynDataPrefetchConfig* dynDataPrefetchConfig = nullptr);
 
 // ================================================================================================
 void** __hipRegisterFatBinary(const void* data) {
@@ -421,8 +418,7 @@ hipError_t hipLaunchByPtr(const void* hostFunction) {
       MakeLaunchConfigFromGrid(exec.gridDim_, exec.blockDim_, exec.sharedMem_, *device);
   HIP_RETURN_ONFAIL(config.Status(kLaunchByPtrRules));
 
-  HIP_RETURN(
-      ihipModuleLaunchKernel(func, config, exec.hStream_, nullptr, extra, nullptr, nullptr));
+  HIP_RETURN(ihipModuleLaunchKernel(func, config, exec.hStream_, nullptr, extra, nullptr, nullptr));
 }
 
 // ================================================================================================
@@ -713,7 +709,8 @@ hipError_t ihipLaunchKernel(const void* hostFunction, dim3 gridDim, dim3 blockDi
   }
 
   LaunchConfig config =
-      MakeLaunchConfigFromGrid(gridDim, blockDim, sharedMemBytes, *device, clusterDim);
+      MakeLaunchConfigFromGrid(gridDim, blockDim, sharedMemBytes, *device, clusterDim,
+                               kNoRemainder, clusterDimsSpecified);
   IHIP_RETURN_ONFAIL(config.Status(kUnlaunchableConfigRules));
 
   return ihipModuleLaunchKernel(func, config, stream, args, nullptr, startEvent, stopEvent, flags,
