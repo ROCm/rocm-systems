@@ -159,7 +159,7 @@ struct __CudaFatBinaryWrapper {
 
 // Forward declarations
 hipError_t ihipModuleLaunchKernel(hipFunction_t f, LaunchConfig& config,
-                                  hipStream_t hStream, void** kernelParams, void** extra,
+                                  hipStream_t hStream, void** kernelParams, void* const* extra,
                                   hipEvent_t startEvent, hipEvent_t stopEvent,
                                   uint32_t flags = 0, uint32_t params = 0,
                                   uint32_t gridId = 0, uint32_t numGrids = 0,
