@@ -484,8 +484,15 @@ if(HIP_PLATFORM MATCHES "amd")
   target_link_libraries(hipFatBinMismatch_exe ${GPGPU_LINKER_LIBRARIES})
   add_dependencies(ModuleTest hipFatBinMismatch_exe)
   set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS hipFatBinMismatch_exe)
+  # TODO - Rock build failure from clang
+  if(NOT WIN32)
+    add_dependencies(ModuleTest addKernel_spv)
+    add_dependencies(ModuleTest addKernel-bundle_spv)
+  endif()
   add_dependencies(ModuleTest copyKernelCompressed_code)
   add_dependencies(ModuleTest anyOrderLaunch_code)
+  add_dependencies(ModuleTest copyKernelGenericTarget_code)
+  add_dependencies(ModuleTest copyKernelGenericTargetCompressed_code)
 
   if(UNIX)
     add_dependencies(ModuleTest copiousArgKernel_code copiousArgKernel0_code copiousArgKernel1_code copiousArgKernel2_code
