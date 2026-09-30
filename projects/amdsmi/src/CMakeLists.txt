@@ -29,6 +29,7 @@ set(SRC_LIST
     "${SRC_DIR}/amd_smi.cc"
     "${SRC_DIR}/fwupd_carveout.cc"
     "${SRC_DIR}/fwupd_carveout_parse.cc"
+    "${SRC_DIR}/amd_smi_addc.cc"
     "${SRC_DIR}/amd_smi_cper.cc"
     "${SRC_DIR}/amd_smi_common.cc"
     "${SRC_DIR}/amd_smi_drm.cc"
@@ -97,6 +98,11 @@ set(UALOE_LIB_INC_DIR "${PROJECT_SOURCE_DIR}/include/${UALOE_LIB}")
 add_subdirectory("ualoe_lib")
 set(SRC_LIST ${SRC_LIST} ${UALOE_SOURCES})
 set(INC_LIST ${INC_LIST} ${UALOE_HEADERS})
+
+# addc-base decodes CPER records into the JSON event report. The snapshot in
+# third_party/addc-base is always the one built (see its README.md): amd_smi_addc is one static
+# archive whose only usage requirement is the C header path, so libamd_smi stays C++17.
+add_subdirectory("${PROJECT_SOURCE_DIR}/third_party/addc-base" "${CMAKE_CURRENT_BINARY_DIR}/addc-base")
 
 if(ENABLE_ESMI_LIB)
     list(APPEND INC_LIST ${ESMI_INC_DIR}/e_smi/e_smi.h)
@@ -262,12 +268,15 @@ if(BUILD_BOTH_LIBS)
     add_library(${AMD_SMI} SHARED ${SRC_LIST} ${INC_LIST})
     add_library(${AMD_SMI}_static STATIC ${SRC_LIST} ${INC_LIST})
     set(AMD_SMI_TARGET ${AMD_SMI}_static PARENT_SCOPE)
-    set(AMD_SMI_EXPORT_TARGETS ${AMD_SMI} ${AMD_SMI}_static amdsminic PARENT_SCOPE)
+    set(AMD_SMI_EXPORT_TARGETS ${AMD_SMI} ${AMD_SMI}_static amdsminic amd_smi_addc PARENT_SCOPE)
     set(_AMD_SMI_ALL_TARGETS ${AMD_SMI} ${AMD_SMI}_static)
 else()
     add_library(${AMD_SMI} ${SRC_LIST} ${INC_LIST})
     set(AMD_SMI_TARGET ${AMD_SMI} PARENT_SCOPE)
     set(AMD_SMI_EXPORT_TARGETS ${AMD_SMI} amdsminic PARENT_SCOPE)
+    if(NOT BUILD_SHARED_LIBS)
+        set(AMD_SMI_EXPORT_TARGETS ${AMD_SMI} amdsminic amd_smi_addc PARENT_SCOPE)
+    endif()
     set(_AMD_SMI_ALL_TARGETS ${AMD_SMI})
 endif()
 
@@ -279,7 +288,7 @@ endif()
 function(amdsmi_configure_common_target _TARGET)
     target_link_libraries(
         ${_TARGET}
-        PRIVATE rt Threads::Threads ${CMAKE_DL_LIBS} amdsminic ${FILESYSTEM_LIB} ${UALOE_LINK_LIBRARIES}
+        PRIVATE rt Threads::Threads ${CMAKE_DL_LIBS} amdsminic amd_smi_addc ${FILESYSTEM_LIB} ${UALOE_LINK_LIBRARIES}
     )
 
     if(ENABLE_WSL_BACKEND)
@@ -450,6 +459,10 @@ set(_INSTALL_TARGETS ${AMD_SMI} amdsminic)
 if(BUILD_BOTH_LIBS)
     list(APPEND _INSTALL_TARGETS ${AMD_SMI}_static)
 endif()
+# Only a static amd_smi needs the addc archive at link time; a shared library carries it.
+if(BUILD_BOTH_LIBS OR NOT BUILD_SHARED_LIBS)
+    list(APPEND _INSTALL_TARGETS amd_smi_addc)
+endif()
 install(
     TARGETS ${_INSTALL_TARGETS}
     EXPORT amd_smiTargets
@@ -473,6 +486,7 @@ install(
 # both of amd_smi_cper.h's declarations).
 set(INSTALL_IMPL_HEADERS ${IMPL_HEADERS})
 list(FILTER INSTALL_IMPL_HEADERS EXCLUDE REGEX "_test")
+list(FILTER INSTALL_IMPL_HEADERS EXCLUDE REGEX "amd_smi_addc")
 list(FILTER INSTALL_IMPL_HEADERS EXCLUDE REGEX "amd_smi_container_id_parser")
 list(FILTER INSTALL_IMPL_HEADERS EXCLUDE REGEX "amd_smi_cper")
 list(FILTER INSTALL_IMPL_HEADERS EXCLUDE REGEX "amd_smi_fdinfo")
