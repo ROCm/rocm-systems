@@ -1915,6 +1915,7 @@ add_executable(
     rdna_swmmac_float_test.cpp
     atomic_semantics_and_decode_test.cpp
     scalar_atomic_test.cpp
+    graphics_export_test.cpp
     isa_target_registry_test.cpp
     pseudo_scalar_exec_test.cpp
     rdna4_scalar_test.cpp
@@ -4366,9 +4367,11 @@ set(_rj_interposer_pm4_tests
     SubmissionFenceQueryRetiresOldHistory
     TransferWaitsForSubmissionWithoutWaitingForCompletion
     GraphicsRegistersRetainAllPacketForms
+    IndexedIndirectDrawsReadStridedArgumentsAndClampCount
     ContextMaskedUpdatesAndTranslationPrefetchPreserveOtherState
     DispatchInterleaveShadowIsQualifiedForGfx12
     ComputeTranslationPrefetchIgnoresPfpSelector
+    OcclusionQuerySamplesOnlyEnabledInstances
     StreamoutQuerySamplesAllFourMemoryCounterPairs
     StreamoutQueryEventMarksZeroCounterSamplesValid
     InterleavedDispatchExecutesDirectAndIndirectShaders

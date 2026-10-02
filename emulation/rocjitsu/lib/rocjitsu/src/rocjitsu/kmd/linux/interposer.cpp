@@ -5936,6 +5936,8 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
       case AMDGPU_INFO_DEV_INFO: {
         drm_amdgpu_info_device dev{};
         dev.device_id = gpu->device_id;
+        if (major == 11 || gpu->gfx_target_version / 100 == 1200)
+          dev.ids_flags |= AMDGPU_IDS_FLAGS_CONFORMANT_TRUNC_COORD;
         dev.chip_rev = gpu->revision_id;
         dev.external_rev = rocjitsu::kmd::external_rev_id_for_gfx_target_version(
             gpu->gfx_target_version, gpu->revision_id);

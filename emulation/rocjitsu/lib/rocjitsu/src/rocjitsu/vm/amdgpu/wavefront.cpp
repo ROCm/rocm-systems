@@ -148,6 +148,14 @@ bool Wavefront::export_shader_data(const ShaderExportOperands &operands) {
     break;
   }
 
+  if (is_graphics_wave()) {
+    const auto &src = operands.sources;
+    export_graphics(operands.target, operands.components, {src[0], src[1], src[2], src[3]},
+                    operands.row_from_m0);
+    if (operands.done)
+      set_status_raw(status_raw() & ~(1u << 27));
+    return true;
+  }
   const uint64_t lanes = operands.source_lanes(exec());
   const uint8_t row = operands.row_from_m0 ? static_cast<uint8_t>(m0()) : 0;
   auto previous = std::ranges::find_if(shader_exports_, [&](const ShaderExportRow &entry) {

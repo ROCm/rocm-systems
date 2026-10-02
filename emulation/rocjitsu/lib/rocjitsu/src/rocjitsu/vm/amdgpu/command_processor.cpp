@@ -11,6 +11,7 @@
 #include "rocjitsu/vm/amdgpu/hsa_clock.h"
 #include "rocjitsu/vm/amdgpu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4_packet_processor.h"
+#include "rocjitsu/vm/graphics/graphics_stage.h"
 
 #include "rocjitsu/base/rj_compiler.h"
 RJ_DIAGNOSTIC_PUSH
@@ -647,6 +648,11 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
                                                       uint32_t global_wg_id,
                                                       uint32_t wf_index_in_wg) {
   using namespace rocjitsu::amdhsa;
+  if (pkt.graphics_stage) {
+    wf->set_graphics_stage(pkt.graphics_stage);
+    pkt.graphics_stage->initialize(*wf, global_wg_id, wf_index_in_wg);
+    return init_wavefront_scratch(cu, wf, pkt, global_wg_id, wf_index_in_wg, -1, 0);
+  }
   uint32_t sbase = wf->sgpr_alloc().base;
   uint32_t kcp = pkt.kernel_code_properties;
   wf->set_accum_vgpr_base(pkt.accum_vgpr_base);
@@ -878,6 +884,17 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
     }
   }
 
+  return init_wavefront_scratch(cu, wf, pkt, global_wg_id, wf_index_in_wg, flat_scratch_init_sgpr,
+                                sys_idx);
+}
+
+VmAccessOutcome CommandProcessor::init_wavefront_scratch(
+    ComputeUnitCore *cu, Wavefront *wf, const DispatchEntry &pkt, uint32_t global_wg_id,
+    uint32_t wf_index_in_wg, int flat_scratch_init_sgpr, uint32_t sys_idx) {
+  using namespace rocjitsu::amdhsa;
+  const auto arch = cu->arch();
+  const auto properties = isa_properties(arch);
+  const uint32_t sbase = wf->sgpr_alloc().base;
   // Scratch (private segment) setup.
   // Runtime queues use their provisioned XCC/SE/scoreboard slots and byte
   // stride. Synthetic queues use dispatch-wide logical slots. Both keep each
@@ -2784,6 +2801,13 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     return {.dispatched = 0, .outcome = VmAccessOutcome::Complete};
   }
 
+  // Graphics WGs rotate across shader engines as well as CUs within each SPI.
+  // Keep the established placement for observers and debugger-controlled waves.
+  const bool rotate_graphics_spis =
+      entry.graphics_stage && !entry.has_workgroup_clusters() && spis_.size() > 1 &&
+      plugin_group_->empty() &&
+      std::ranges::none_of(cus_, [](const auto *cu) { return cu->debug_active(); });
+
   // All waves in one workgroup currently land on one physical CU so the
   // existing barrier implementation remains local. WGP mode additionally
   // reserves that CU's sibling and binds the waves to their shared LDS pool.
@@ -3030,9 +3054,12 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     // SPI selects the CU or sibling-CU WGP based on descriptor mode and
     // resource availability.
     std::optional<ShaderProcessorInput::WorkgroupPlacement> placement;
+    size_t selected_spi = 0;
     if (!spis_.empty()) {
-      for (auto *spi : spis_) {
-        placement = spi->allocate_workgroup(entry, global_wg_id);
+      const size_t first_spi = rotate_graphics_spis ? entry.graphics_spi_cursor : 0;
+      for (size_t attempt = 0; attempt < spis_.size(); ++attempt) {
+        selected_spi = rotate_graphics_spis ? (first_spi + attempt) % spis_.size() : attempt;
+        placement = spis_[selected_spi]->allocate_workgroup(entry, global_wg_id);
         if (placement) {
           break;
         }
@@ -3067,6 +3094,8 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     if (placement_outcome != VmAccessOutcome::Complete) {
       return {.dispatched = dispatched, .outcome = placement_outcome};
     }
+    if (rotate_graphics_spis)
+      entry.graphics_spi_cursor = (selected_spi + 1) % spis_.size();
   }
   return {.dispatched = dispatched, .outcome = VmAccessOutcome::Complete};
 }
@@ -3706,6 +3735,51 @@ bool CommandProcessor::submit_pm4(uint32_t queue_id, uint32_t process_id,
   return true;
 }
 
+util::Result CommandProcessor::init_pm4_scratch(util::DiagnosticEmitter emit_error,
+                                                DispatchEntry &dp, uint32_t ring_size,
+                                                uint32_t base_lo, uint32_t base_hi) {
+  const auto arch = cus_[0]->arch();
+  const bool gfx10 = arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2;
+  const uint32_t waves = ring_size & 0xfff;
+  const auto properties = isa_properties(arch);
+  const uint32_t wave_bytes =
+      ((ring_size >> 12) & util::mask<uint32_t>(properties.compute_tmpring_wavesize_bits)) *
+      properties.compute_tmpring_wavesize_granule;
+  // PAL can enable graphics scratch even when the shader has no spills.
+  if (!wave_bytes && dp.graphics_stage)
+    return util::Result::success();
+  if (!waves || !wave_bytes) {
+    return emit_error.emit() << "PM4 scratch enabled with an empty descriptor";
+  }
+  dp.private_segment_fixed_size = wave_bytes / dp.kernel_wave_size;
+  // COMPUTE_TMPRING_SIZE.WAVES is device-wide on GFX10 and per SE on GFX11+.
+  dp.pm4_scratch_slots =
+      gfx10 ? waves : waves * std::max(scratch_wave_divisor_, scratch_shader_engine_count_);
+  dp.pm4_scratch_pool = std::make_shared<Pm4ScratchPool>(dp.pm4_scratch_slots);
+  if (!gfx10) {
+    const uint64_t scratch = ((uint64_t{base_hi} << 32) | base_lo) << 8;
+    dp.scratch_backing_addr = static_cast<uint64_t>(static_cast<int64_t>(scratch << 16) >> 16);
+  }
+  if (dp.pm4_scratch_pool && dp.total_wgs) {
+    if (!dp.pm4_scratch_pool->available(dp.wfs_per_workgroup)) {
+      return emit_error.emit() << "PM4 scratch cannot accommodate one workgroup";
+    }
+    // On GFX10 the backing address is shader data. Its memory instructions
+    // check the mapping when they use it. Zero also conservatively serializes
+    // scratch dispatches across queues that may share this unknown allocation.
+    if (!gfx10) {
+      const uint64_t bytes =
+          uint64_t{dp.pm4_scratch_slots} * dp.private_segment_fixed_size * dp.kernel_wave_size;
+      const auto access = snapshot_gpu_access(dp.address_space);
+      if (!access || access->query_access(dp.scratch_backing_addr, bytes, VmAccessKind::Atomic) !=
+                         VmAccessOutcome::Complete) {
+        return emit_error.emit() << "PM4 scratch descriptor exceeds its mapped buffer";
+      }
+    }
+  }
+  return util::Result::success();
+}
+
 util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4DispatchState &qs,
                                             const std::array<uint32_t, 4> &dimensions,
                                             util::DiagnosticEmitter emit_error) {
@@ -3751,24 +3825,6 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
   }
   if (RJ_AMDHSA_BITS_GET(rsrc2, COMPUTE_PGM_RSRC2_ENABLE_PRIVATE_SEGMENT)) {
     dp.enable_private_segment = true;
-    const uint32_t waves = regs[kPm4ComputeTmpringSize] & 0xfff;
-    const auto properties = isa_properties(arch);
-    const uint32_t wave_bytes = ((regs[kPm4ComputeTmpringSize] >> 12) &
-                                 util::mask<uint32_t>(properties.compute_tmpring_wavesize_bits)) *
-                                properties.compute_tmpring_wavesize_granule;
-    if (!waves || !wave_bytes) {
-      return emit_error.emit() << "PM4 scratch enabled with an empty descriptor";
-    }
-    dp.private_segment_fixed_size = wave_bytes / dp.kernel_wave_size;
-    // COMPUTE_TMPRING_SIZE.WAVES is device-wide on GFX10 and per SE on GFX11+.
-    dp.pm4_scratch_slots =
-        gfx10 ? waves : waves * std::max(scratch_wave_divisor_, scratch_shader_engine_count_);
-    dp.pm4_scratch_pool = std::make_shared<Pm4ScratchPool>(dp.pm4_scratch_slots);
-    if (!gfx10) {
-      const uint64_t scratch =
-          ((uint64_t{regs[kPm4ComputeScratchHi]} << 32) | regs[kPm4ComputeScratchLo]) << 8;
-      dp.scratch_backing_addr = static_cast<uint64_t>(static_cast<int64_t>(scratch << 16) >> 16);
-    }
   }
   // Program addresses have 256-byte granularity and are sign-extended from 48 bits.
   uint64_t pc = ((uint64_t{regs[kPm4ComputePgmHi]} << 32) | regs[kPm4ComputePgmLo]) << 8;
@@ -3861,23 +3917,11 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
     total *= counts[i];
   }
   dp.total_wgs = total;
-  if (dp.pm4_scratch_pool && dp.total_wgs) {
-    if (!dp.pm4_scratch_pool->available(dp.wfs_per_workgroup)) {
-      return emit_error.emit() << "PM4 scratch cannot accommodate one workgroup";
-    }
-    // On GFX10 the backing address is shader data. Its memory instructions
-    // check the mapping when they use it. Zero also conservatively serializes
-    // scratch dispatches across queues that may share this unknown allocation.
-    if (!gfx10) {
-      const uint64_t bytes =
-          uint64_t{dp.pm4_scratch_slots} * dp.private_segment_fixed_size * dp.kernel_wave_size;
-      const auto access = snapshot_gpu_access(queue.address_space);
-      if (!access || access->query_access(dp.scratch_backing_addr, bytes, VmAccessKind::Atomic) !=
-                         VmAccessOutcome::Complete) {
-        return emit_error.emit() << "PM4 scratch descriptor exceeds its mapped buffer";
-      }
-    }
-  }
+  if (dp.enable_private_segment &&
+      init_pm4_scratch(emit_error, dp, regs[kPm4ComputeTmpringSize], regs[kPm4ComputeScratchLo],
+                       regs[kPm4ComputeScratchHi])
+          .failed())
+    return util::Result::failure();
   if (!thread_dimensions && ((dp.grid_wgs_x && dp.workgroup_size_x > UINT32_MAX / dp.grid_wgs_x) ||
                              (dp.grid_wgs_y && dp.workgroup_size_y > UINT32_MAX / dp.grid_wgs_y) ||
                              (dp.grid_wgs_z && dp.workgroup_size_z > UINT32_MAX / dp.grid_wgs_z))) {
@@ -4014,6 +4058,7 @@ void CommandProcessor::complete_failed_queue(ComputeQueueRecord &queue) {
     }
   }
   queue.commands.submissions.clear();
+  reset_graphics_pm4(queue.commands);
   queue.command_access.reset();
 }
 
@@ -4058,6 +4103,19 @@ void CommandProcessor::fetch_pm4(ComputeQueueRecord &queue, Pm4DispatchState &qs
               },
           .fault_queue = [this, &queue, &qs] { fail_pm4_queue(queue, qs); },
           .reset_gds_wave_id = [this, &queue] { reset_ordered_ids(queue); },
+          .advance_graphics =
+              [this, &queue, &qs](util::DiagnosticEmitter emit_error, const GpuVmAccess &access) {
+                return advance_graphics_pm4(emit_error, queue, qs, access);
+              },
+          .advance_indirect_graphics =
+              [this, &queue, &qs](util::DiagnosticEmitter emit_error, const GpuVmAccess &access) {
+                return advance_indirect_graphics_pm4(emit_error, queue, qs, access);
+              },
+          .execute_graphics =
+              [this, &queue, &qs](util::DiagnosticEmitter emit_error, const GpuVmAccess &access,
+                                  uint32_t opcode, std::vector<uint32_t> &words) {
+                return execute_graphics_pm4(emit_error, queue, qs, access, opcode, words);
+              },
       });
 }
 

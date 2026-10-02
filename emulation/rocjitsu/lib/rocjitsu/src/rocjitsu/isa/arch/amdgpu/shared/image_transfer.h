@@ -56,6 +56,8 @@ inline bool uses_native_2d_sampler(const Wavefront &wf, uint32_t resource, uint3
 
 inline bool use_linear_image_path(Wavefront &wf, uint32_t resource, uint32_t sampler, uint32_t dim,
                                   bool unorm, bool sample) {
+  if (wf.uses_graphics_images())
+    return false;
   const RegisterAccess registers(wf);
   return !(sample && uses_native_2d_sampler(wf, resource, sampler, dim, unorm)) &&
          use_linear_image_path(
@@ -184,9 +186,13 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
                                 RegisterAccess(wf).scalar_control_value(sampler + 2).value_or(0));
   if (descriptor.linked_resource || (!query && descriptor.uav3d) ||
       (sampler != ~0u && !query &&
-       descriptor.has_unqualified_sample_controls(arch, resident_mip)) ||
+       descriptor.has_unqualified_sample_controls(arch,
+                                                  resident_mip || wf.uses_graphics_images())) ||
       (!query && descriptor.compressed && !compressed) ||
-      !image_dim_has_resource_layer(dim, type)) {
+      (!image_dim_has_resource_layer(dim, type) &&
+       !(wf.uses_graphics_images() && ((dim == kImageDim2d && type == kImage2dArray) ||
+                                       (dim == kImageDim1d && type == kImage1dArray) ||
+                                       (dim == kImageDim2dArray && type == kImageCube))))) {
     wf.report_instruction_execution_error(InstructionExecutionError::UnimplementedInstruction);
     return util::Result::failure();
   }
@@ -394,7 +400,8 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
       sampler_words[i] = read_scalar_selector(wf, sampler + i);
     }
     const ImageSampler decoded_sampler = decode_image_sampler(sampler_words, arch);
-    if (has_unimplemented_image_sampler_controls(decoded_sampler)) {
+    if (decoded_sampler.derivative_adjust ||
+        (decoded_sampler.aniso_override && !wf.uses_graphics_images())) {
       wf.report_instruction_execution_error(InstructionExecutionError::UnimplementedInstruction);
       return util::Result::failure();
     }
@@ -553,6 +560,7 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
   // uncompressed 2D surfaces.
   const bool shared_2d = (type == kImage2d || type == kImage2dArray) && !compressed && !bc;
   if (!query && swizzle &&
+      !(wf.uses_graphics_images() && (gfx12 || address_config.gb_addr_config == 0x545)) &&
       (shared_2d ||
        (!gfx12 && ((volume && !compressed) || address_config.gb_addr_config != 0x545)))) {
     // The captured DCC/HTILE and multisample equations below describe 0x545 only.
@@ -1059,7 +1067,8 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
           const double raw_y = y0 + (linear && !controls.horizontal ? (texel >> 1) & 1 : 0);
           std::optional<uint32_t> tx, ty;
           uint32_t selected_layer = layer;
-          if (seamless_cube) {
+          // Only filtering across texels crosses a cube face boundary.
+          if (seamless_cube && linear) {
             const bool corner =
                 (raw_x < 0 || raw_x >= selected->width) && (raw_y < 0 || raw_y >= selected->height);
             const double cx = std::clamp(raw_x, 0.0, double(selected->width - 1));

@@ -15,6 +15,9 @@
 #include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
+#if defined(__SSE__)
+#include <xmmintrin.h>
+#endif
 
 namespace {
 
@@ -38,6 +41,17 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
   };
   // Exact requests repair NaN blocks through the inherited model. Loose lets the
   // same SIMD arithmetic publish native results without a NaN fallback.
+#if defined(__SSE__)
+  // The native FMA path requires round-to-nearest, gradual underflow and masked exceptions.
+  // The guest path can also use SIMD. Isolate it from non-default host controls.
+  const unsigned saved = _mm_getcsr();
+  if ((saved & 0xffc0u) != 0x1f80u) {
+    _mm_setcsr(0x1f80u);
+    const int result = guest(exec_mask);
+    _mm_setcsr(saved);
+    return result;
+  }
+#endif
   if (flags & rocjitsu::arith::interp_round_denorm_flags) {
     return guest(exec_mask);
   }

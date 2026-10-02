@@ -73,6 +73,10 @@ inline void execute_lds_parameter_load(Instruction &inst, Wavefront &wf, uint32_
   if (!wf.exec()) {
     return;
   }
+  if (wf.is_graphics_wave() && dst >= wf.num_vgprs()) {
+    wf.set_exec(0);
+    return;
+  }
   if ((wf.m0() & 0x8000007f) || attribute > 32) {
     wf.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;

@@ -2665,6 +2665,14 @@ class Rdna3Profile(_AmdgpuProfileBase):
     - Reserved field omissions (version 1.0.0): synthesized by the parser.
     """
 
+    @property
+    def semantic_class_overrides(self) -> dict[str, str]:
+        return {
+            **super().semantic_class_overrides,
+            'DS_ADD_GS_REG_RTN': 'ds_gs_reg',
+            'DS_SUB_GS_REG_RTN': 'ds_gs_reg',
+        }
+
     gfx11_memory_cache_policy = True
     gfx11_buffer_tfe = True
     check_buffer_load_result_bounds = True
@@ -2952,8 +2960,6 @@ class Rdna3_5Profile(Rdna3Profile):
     def semantic_class_overrides(self) -> dict[str, str]:
         return {
             **super().semantic_class_overrides,
-            'DS_ADD_GS_REG_RTN': 'ds_gs_reg',
-            'DS_SUB_GS_REG_RTN': 'ds_gs_reg',
             'DS_ORDERED_COUNT': 'ds_ordered_count',
             'S_ATC_PROBE': 'atc_probe',
             'S_ATC_PROBE_BUFFER': 'atc_probe',

@@ -9,6 +9,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/gfx12_cache_flags.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_access.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_resource.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/image_transfer.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/data_types.h"
@@ -23,23 +24,46 @@ namespace rocjitsu {
 namespace rdna4 {
 
 void ImageLoadVimage::execute_impl(amdgpu::Wavefront &wf) {
+  if (!wf.uses_graphics_images()) {
+    std::unique_ptr<amdgpu::VectorMemState> d =
+        acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+    d->is_load = true;
+    d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
+    d->wait_counter_type = amdgpu::WaitCounterType::LOADCNT;
+    d->dst_reg_base = wf.vgpr_alloc().base + 0u + inst_.vdata;
+    if (amdgpu::prepare_image_access(wf, *d, inst_.rsrc,
+                                     amdgpu::gfx12_image_address_registers(inst_),
+                                     {.dmask = inst_.dmask,
+                                      .dim = inst_.dim,
+                                      .a16 = bool(inst_.a16),
+                                      .d16 = bool(inst_.d16),
+                                      .r128 = bool(inst_.r128),
+                                      .tfe = bool(inst_.tfe),
+                                      .da = true,
+                                      .unorm = true,
+                                      .mip = false,
+                                      .gather = false})
+            .failed()) {
+      return;
+    }
+    set_data(std::move(d));
+    return;
+  }
   std::unique_ptr<amdgpu::VectorMemState> d =
       acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
   d->is_load = true;
   d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
   d->wait_counter_type = amdgpu::WaitCounterType::LOADCNT;
-  d->dst_reg_base = wf.vgpr_alloc().base + 0u + inst_.vdata;
-  if (amdgpu::prepare_image_access(wf, *d, inst_.rsrc, amdgpu::gfx12_image_address_registers(inst_),
-                                   {.dmask = inst_.dmask,
-                                    .dim = inst_.dim,
-                                    .a16 = bool(inst_.a16),
-                                    .d16 = bool(inst_.d16),
-                                    .r128 = bool(inst_.r128),
-                                    .tfe = bool(inst_.tfe),
-                                    .da = true,
-                                    .unorm = true,
-                                    .mip = false,
-                                    .gather = false})
+  if (amdgpu::prepare_image_transfer(wf, *d, inst_.rsrc, inst_.vdata,
+                                     amdgpu::gfx12_image_address_registers(inst_),
+                                     {.dmask = uint32_t(inst_.dmask),
+                                      .dim = uint32_t(inst_.dim),
+                                      .a16 = bool(inst_.a16),
+                                      .d16 = bool(inst_.d16),
+                                      .r128 = bool(inst_.r128),
+                                      .tfe = bool(inst_.tfe),
+                                      .unorm = true},
+                                     ~0u, amdgpu::ImageSampleMode::Implicit)
           .failed()) {
     return;
   }
@@ -47,23 +71,46 @@ void ImageLoadVimage::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void ImageLoadMipVimage::execute_impl(amdgpu::Wavefront &wf) {
+  if (!wf.uses_graphics_images()) {
+    std::unique_ptr<amdgpu::VectorMemState> d =
+        acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+    d->is_load = true;
+    d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
+    d->wait_counter_type = amdgpu::WaitCounterType::LOADCNT;
+    d->dst_reg_base = wf.vgpr_alloc().base + 0u + inst_.vdata;
+    if (amdgpu::prepare_image_access(wf, *d, inst_.rsrc,
+                                     amdgpu::gfx12_image_address_registers(inst_),
+                                     {.dmask = inst_.dmask,
+                                      .dim = inst_.dim,
+                                      .a16 = bool(inst_.a16),
+                                      .d16 = bool(inst_.d16),
+                                      .r128 = bool(inst_.r128),
+                                      .tfe = bool(inst_.tfe),
+                                      .da = true,
+                                      .unorm = true,
+                                      .mip = true,
+                                      .gather = false})
+            .failed()) {
+      return;
+    }
+    set_data(std::move(d));
+    return;
+  }
   std::unique_ptr<amdgpu::VectorMemState> d =
       acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
   d->is_load = true;
   d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
   d->wait_counter_type = amdgpu::WaitCounterType::LOADCNT;
-  d->dst_reg_base = wf.vgpr_alloc().base + 0u + inst_.vdata;
-  if (amdgpu::prepare_image_access(wf, *d, inst_.rsrc, amdgpu::gfx12_image_address_registers(inst_),
-                                   {.dmask = inst_.dmask,
-                                    .dim = inst_.dim,
-                                    .a16 = bool(inst_.a16),
-                                    .d16 = bool(inst_.d16),
-                                    .r128 = bool(inst_.r128),
-                                    .tfe = bool(inst_.tfe),
-                                    .da = true,
-                                    .unorm = true,
-                                    .mip = true,
-                                    .gather = false})
+  if (amdgpu::prepare_image_transfer(
+          wf, *d, inst_.rsrc, inst_.vdata, amdgpu::gfx12_image_address_registers(inst_),
+          {.dmask = uint32_t(inst_.dmask),
+           .dim = uint32_t(inst_.dim),
+           .a16 = bool(inst_.a16),
+           .d16 = bool(inst_.d16),
+           .r128 = bool(inst_.r128),
+           .tfe = bool(inst_.tfe),
+           .unorm = true},
+          ~0u, amdgpu::ImageSampleMode::Implicit, nullptr, amdgpu::ImageTransferMode::Mip)
           .failed()) {
     return;
   }
@@ -173,50 +220,96 @@ void ImageLoadMipPckSgnVimage::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void ImageStoreVimage::execute_impl(amdgpu::Wavefront &wf) {
+  if (!wf.uses_graphics_images()) {
+    std::unique_ptr<amdgpu::VectorMemState> d =
+        acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+    d->is_load = false;
+    d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
+    d->wait_counter_type = amdgpu::WaitCounterType::STORECNT;
+    if (amdgpu::prepare_image_access(wf, *d, inst_.rsrc,
+                                     amdgpu::gfx12_image_address_registers(inst_),
+                                     {.dmask = inst_.dmask,
+                                      .dim = inst_.dim,
+                                      .a16 = bool(inst_.a16),
+                                      .d16 = bool(inst_.d16),
+                                      .r128 = bool(inst_.r128),
+                                      .tfe = bool(inst_.tfe),
+                                      .da = true,
+                                      .unorm = true,
+                                      .mip = false,
+                                      .gather = false})
+            .failed()) {
+      return;
+    }
+    amdgpu::capture_buffer_format_store(wf, *d, wf.vgpr_alloc().base + 0u + inst_.vdata);
+    set_data(std::move(d));
+    return;
+  }
   std::unique_ptr<amdgpu::VectorMemState> d =
       acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
   d->is_load = false;
   d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
   d->wait_counter_type = amdgpu::WaitCounterType::STORECNT;
-  if (amdgpu::prepare_image_access(wf, *d, inst_.rsrc, amdgpu::gfx12_image_address_registers(inst_),
-                                   {.dmask = inst_.dmask,
-                                    .dim = inst_.dim,
-                                    .a16 = bool(inst_.a16),
-                                    .d16 = bool(inst_.d16),
-                                    .r128 = bool(inst_.r128),
-                                    .tfe = bool(inst_.tfe),
-                                    .da = true,
-                                    .unorm = true,
-                                    .mip = false,
-                                    .gather = false})
+  if (amdgpu::prepare_image_transfer(wf, *d, inst_.rsrc, inst_.vdata,
+                                     amdgpu::gfx12_image_address_registers(inst_),
+                                     {.dmask = uint32_t(inst_.dmask),
+                                      .dim = uint32_t(inst_.dim),
+                                      .a16 = bool(inst_.a16),
+                                      .d16 = bool(inst_.d16),
+                                      .r128 = bool(inst_.r128),
+                                      .tfe = bool(inst_.tfe),
+                                      .unorm = true},
+                                     ~0u, amdgpu::ImageSampleMode::Implicit)
           .failed()) {
     return;
   }
-  amdgpu::capture_buffer_format_store(wf, *d, wf.vgpr_alloc().base + 0u + inst_.vdata);
   set_data(std::move(d));
 }
 
 void ImageStoreMipVimage::execute_impl(amdgpu::Wavefront &wf) {
+  if (!wf.uses_graphics_images()) {
+    std::unique_ptr<amdgpu::VectorMemState> d =
+        acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+    d->is_load = false;
+    d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
+    d->wait_counter_type = amdgpu::WaitCounterType::STORECNT;
+    if (amdgpu::prepare_image_access(wf, *d, inst_.rsrc,
+                                     amdgpu::gfx12_image_address_registers(inst_),
+                                     {.dmask = inst_.dmask,
+                                      .dim = inst_.dim,
+                                      .a16 = bool(inst_.a16),
+                                      .d16 = bool(inst_.d16),
+                                      .r128 = bool(inst_.r128),
+                                      .tfe = bool(inst_.tfe),
+                                      .da = true,
+                                      .unorm = true,
+                                      .mip = true,
+                                      .gather = false})
+            .failed()) {
+      return;
+    }
+    amdgpu::capture_buffer_format_store(wf, *d, wf.vgpr_alloc().base + 0u + inst_.vdata);
+    set_data(std::move(d));
+    return;
+  }
   std::unique_ptr<amdgpu::VectorMemState> d =
       acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
   d->is_load = false;
   d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
   d->wait_counter_type = amdgpu::WaitCounterType::STORECNT;
-  if (amdgpu::prepare_image_access(wf, *d, inst_.rsrc, amdgpu::gfx12_image_address_registers(inst_),
-                                   {.dmask = inst_.dmask,
-                                    .dim = inst_.dim,
-                                    .a16 = bool(inst_.a16),
-                                    .d16 = bool(inst_.d16),
-                                    .r128 = bool(inst_.r128),
-                                    .tfe = bool(inst_.tfe),
-                                    .da = true,
-                                    .unorm = true,
-                                    .mip = true,
-                                    .gather = false})
+  if (amdgpu::prepare_image_transfer(
+          wf, *d, inst_.rsrc, inst_.vdata, amdgpu::gfx12_image_address_registers(inst_),
+          {.dmask = uint32_t(inst_.dmask),
+           .dim = uint32_t(inst_.dim),
+           .a16 = bool(inst_.a16),
+           .d16 = bool(inst_.d16),
+           .r128 = bool(inst_.r128),
+           .tfe = bool(inst_.tfe),
+           .unorm = true},
+          ~0u, amdgpu::ImageSampleMode::Implicit, nullptr, amdgpu::ImageTransferMode::Mip)
           .failed()) {
     return;
   }
-  amdgpu::capture_buffer_format_store(wf, *d, wf.vgpr_alloc().base + 0u + inst_.vdata);
   set_data(std::move(d));
 }
 

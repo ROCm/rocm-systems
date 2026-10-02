@@ -355,10 +355,10 @@ prepare_image_resource(Wavefront &wf, VectorMemState &state, uint32_t resource_r
         image_load_selectors(state.buffer_selectors, state.decoded_buffer_format);
   }
 
-  const bool layered_view =
-      gfx10 && (resource.type == kImage1dArray || resource.type == kImage2dArray ||
-                resource.type == kImage2dMsaaArray || resource.type == kImageCube);
-  if (resource.linked_resource || (!gfx10 && resource.type == kImageCube) ||
+  const bool layered_view = (gfx10 || wf.uses_graphics_images()) &&
+                            (resource.type == kImage1dArray || resource.type == kImage2dArray ||
+                             resource.type == kImage2dMsaaArray || resource.type == kImageCube);
+  if (resource.linked_resource || (!layered_view && resource.type == kImageCube) ||
       (resource.type > kImage2dArray && !msaa) || resource.array_pitch ||
       (resource.base_array && !layered_view) ||
       (layered_view && resource.base_array >= resource.depth)) {
@@ -453,7 +453,8 @@ inline util::Result prepare_image_access(Wavefront &wf, VectorMemState &state,
       image_transfer_coordinate_count(resource.type, has_y, has_slice, slice_coordinate);
   if (!gfx9) {
     const uint32_t dim = fields.dim & 7u;
-    if (!image_dim_has_resource_layer(dim, resource.type)) {
+    if (!image_dim_has_resource_layer(dim, resource.type) &&
+        !(wf.uses_graphics_images() && dim == kImageDim2dArray && resource.type == kImageCube)) {
       return fail(InstructionExecutionError::UnimplementedInstruction);
     }
     uint32_t dim_spatial_coordinates = 0;

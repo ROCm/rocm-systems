@@ -154,6 +154,24 @@ void process_pm4_packets(ComputeQueueRecord &queue, GpuVm *gpu_vm,
           return util::Result::success();
         }
       }
+      if (submission.graphics_engine && state.graphics && context.advance_graphics) {
+        util::StringDiagnostic error;
+        auto stage = context.advance_graphics(error.emitter(), *access);
+        if (stage.failed())
+          return fail(error.message());
+        if (stage.value())
+          return util::Result::success();
+        if (context.advance_indirect_graphics) {
+          auto indirect = context.advance_indirect_graphics(error.emitter(), *access);
+          if (indirect.failed())
+            return fail(error.message());
+          if (indirect.value()) {
+            if (!queue.dispatches.entries.empty())
+              return util::Result::success();
+            continue;
+          }
+        }
+      }
       if (submission.buffers.empty()) {
         if (flush_caches().failed()) {
           return util::Result::failure();
@@ -828,7 +846,26 @@ void process_pm4_packets(ComputeQueueRecord &queue, GpuVm *gpu_vm,
           return util::Result::failure();
         }
         break;
+      case Pm4Opcode::DrawIndexAuto:
+      case Pm4Opcode::DrawIndex2:
+      case Pm4Opcode::DrawIndexIndirect:
+      case Pm4Opcode::DrawIndexIndirectMulti:
+      case Pm4Opcode::NumInstances:
+      case Pm4Opcode::IndexBase:
+      case Pm4Opcode::IndexBufferSize:
+      case Pm4Opcode::EventWriteZpass:
       case Pm4Opcode::EventWrite: {
+        if (submission.graphics_engine && context.execute_graphics) {
+          util::StringDiagnostic error;
+          auto handled = context.execute_graphics(error.emitter(), *access, opcode, words);
+          if (handled.failed())
+            return fail(error.message());
+          if (handled.value())
+            break;
+        }
+        if (opcode != uint32_t(Pm4Opcode::EventWrite))
+          return fail("unsupported PM4 graphics packet");
+
         const uint32_t event = words[0] & 0x3f;
         const uint32_t event_index = (words[0] >> 8) & 15;
         if (event == 15 && event_index >= 8 && event_index <= 11) {

@@ -4,6 +4,7 @@
 #include "rocjitsu/vm/amdgpu/memory_pipeline.h"
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/vm/graphics/gs_registers.h"
 
 #include "rocjitsu/isa/arch/amdgpu/shared/ds_transpose.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/fp_mode.h"
@@ -2849,6 +2850,19 @@ VmAccessOutcome LocalMemPipeline::initiate_access(Instruction &inst, Wavefront &
     if (d.ds2_active) {
       d.ds2_response_data.resize(d.wf_size * d.num_elems * d.elem_size);
     }
+  }
+  if (d.gds_register && !d.gds_register->ordered && wf.is_graphics_wave()) {
+    const auto counters = wf.graphics_gs_registers();
+    if (!counters)
+      return VmAccessOutcome::Malformed;
+    if (d.exec_mask) {
+      const auto &reg = *d.gds_register;
+      const uint64_t old = counters->modify(reg.index, reg.operand, reg.subtract);
+      d.response_data.resize(d.wf_size * d.elem_size);
+      std::memcpy(d.response_data.data() + std::countr_zero(d.exec_mask) * d.elem_size, &old,
+                  d.elem_size);
+    }
+    return VmAccessOutcome::Complete;
   }
   if (d.gds) {
     return wf.raw_cu().gws_device().execute_gds(d, wf);

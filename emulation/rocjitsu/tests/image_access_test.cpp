@@ -11399,7 +11399,8 @@ TEST_P(ImageSamplerControlTest, SignedTexelOffsetUsesItsOwnAddressRegister) {
   }
   wf_->clear_instruction_execution_error();
   if (arch() == rocjitsu::IsaFamily::Rdna1 || arch() == rocjitsu::IsaFamily::Rdna2 ||
-      (arch() == rocjitsu::IsaFamily::Rdna3 || arch() == rocjitsu::IsaFamily::Rdna3_5)) {
+      arch() == rocjitsu::IsaFamily::Rdna3 || arch() == rocjitsu::IsaFamily::Rdna3_5 ||
+      arch() == rocjitsu::IsaFamily::Rdna4) {
     Image image;
     image.width = 4;
     bind_sample_image(image);

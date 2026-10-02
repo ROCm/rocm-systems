@@ -470,6 +470,36 @@ struct AtomicLoadResult {
   uint64_t value = 0;
 };
 
+/// @brief Contiguous GPU virtual-address envelope for private RAM admission.
+struct VmRamRange {
+  uint64_t address;
+  std::size_t size;
+};
+
+/// @brief One selected DWORD copied into caller-owned storage outside guest RAM.
+struct VmRamWordRead {
+  uint64_t address;
+  uint32_t *destination;
+};
+
+/// One or two disjoint contiguous private RAM spans, valid until destruction. The
+/// caller must join all users before destruction and must not invoke arbitrary
+/// callbacks while holding it. Admission never publishes a fault or mutates RAM.
+class VmRamLease {
+public:
+  static constexpr std::size_t kMaxRanges = 2;
+  virtual ~VmRamLease() = default;
+  [[nodiscard]] virtual std::span<std::byte> bytes(std::size_t index = 0) const = 0;
+};
+
+/// Prepared without any operation locks, so allocation cannot reenter a pinned
+/// address space. Implementations must acquire without allocation or callbacks.
+class VmRamLeaseRequest : public VmRamLease {
+public:
+  [[nodiscard]] virtual bool try_acquire() = 0;
+  virtual void release() = 0;
+};
+
 /// @brief One ordered DWORD store from caller-owned, non-guest source storage.
 struct VmRamDwordStore {
   static constexpr std::size_t kMaxBatch = 32;
@@ -998,6 +1028,25 @@ public:
   try_read_local_uc_words(const VmLocalGrantView &grant, uint64_t address, std::span<uint32_t> dst,
                           Mtype instruction_mtype,
                           const std::function<void(uint64_t)> &count_word) const;
+
+  /// Negative-only immutable capability check, without locks or callbacks.
+  [[nodiscard]] bool supports_ram_word_reads() const;
+  /// Fault-free selected DWORD reads, without allocation. The caller supplies
+  /// disjoint host destinations and an envelope containing every complete word.
+  /// The admission pins mappings, not data; this is not an atomic RAM snapshot.
+  [[nodiscard]] bool try_read_ram_words(VmRamRange envelope,
+                                        std::span<const VmRamWordRead> words) const;
+  /// Optional fault-free private RAM transaction. Refusal has no guest effects;
+  /// callers must retain their original ordered access path as fallback.
+  [[nodiscard]] std::unique_ptr<VmRamLease> try_lease_ram(uint64_t address, std::size_t size) const;
+  [[nodiscard]] std::unique_ptr<VmRamLease> try_lease_ram(std::span<const VmRamRange> ranges) const;
+  /// Allocate an unlocked private-RAM request. Acquire once at the original
+  /// operation boundary; release ends all admissions without destroying storage.
+  /// Failed acquisition releases its guards and has no guest effects. Destroy
+  /// the request outside any caller-owned locks: destruction may deallocate.
+  [[nodiscard]] std::unique_ptr<VmRamLeaseRequest>
+  prepare_ram_lease(std::span<const VmRamRange> ranges) const;
+
   /// No-effect refusal; sources must not overlap the admitted guest destination.
   [[nodiscard]] bool try_write_private_dwords(std::span<const VmRamDwordStore> stores,
                                               Mtype instruction_mtype, Mtype expected_mtype) const;

@@ -404,6 +404,19 @@ util::Result pack_buffer_format(uint32_t format, uint32_t selectors,
   return util::Result::success();
 }
 
+util::Result pack_color_format(uint32_t format, uint32_t selectors,
+                               std::span<const uint32_t> components, std::span<uint8_t> bytes) {
+  const auto decoded = decode(format, BufferFormatEncoding::Gfx11);
+  if (decoded.failed() || components.empty() || components.size() > 4)
+    return util::Result::failure();
+  // The color block supplies the physical component swap. Shader buffer-store
+  // selector qualification does not apply to fixed-function color exports.
+  pack_format(decoded.value(), selectors, components, bytes,
+              BufferStoreMissingChannel::ReplicateFirst, BufferFormatEncoding::Gfx11,
+              (1u << components.size()) - 1u);
+  return util::Result::success();
+}
+
 util::FailureOr<bool> prepare_buffer_format_state(VectorMemState &d) {
   const auto decoded = decode(d.buffer_format, d.buffer_format_encoding);
   if (decoded.failed()) {

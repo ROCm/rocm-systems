@@ -68,6 +68,16 @@ bool GwsDevice::prepare_register_access(Wavefront &wf, VectorMemState &d, uint8_
   // RDNA3.5 section 13.4.3 defines one VDST and a B32 return even for ADD
   // to a 64-bit streamout target. The GS register instructions return both words.
   const uint32_t words = ordered || index < 8 ? 1u : 2u;
+  if (!ordered && wf.is_graphics_wave()) {
+    if (!wf.graphics_gs_registers()) {
+      wf.report_instruction_execution_error(InstructionExecutionError::MissingExecutionBackend);
+      return false;
+    }
+    if (!wf.vgpr_alloc().contains(src, 1) || !wf.vgpr_alloc().contains(dst, words)) {
+      wf.report_instruction_execution_error(InstructionExecutionError::InvalidRegisterAccess);
+      return false;
+    }
+  }
   const uint64_t exec = ordered || wf.vgpr_alloc().contains(dst, words) ? wf.exec() : 0;
   // An empty ordered wave sends ADD(0) regardless of the encoded operation.
   // Preserve release/done and the walker step, without requiring a WRAP ring.

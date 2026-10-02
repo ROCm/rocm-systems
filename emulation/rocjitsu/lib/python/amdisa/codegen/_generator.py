@@ -598,8 +598,6 @@ class CodeGenerator:
         ),
     }
 
-    _RDNA4_GATHER_OPS = {'IMAGE_GATHER4', 'IMAGE_GATHER4_L'}
-
     # Shared scalar execution uses these encoding values without including one
     # ISA's generated operand enums. Validate the corresponding OPR_SSRC
     # contract for every generated ISA so ISA description changes cannot
@@ -708,7 +706,11 @@ class CodeGenerator:
             )
         if arch in ('rdna1', 'rdna2') and self._image_sample_form(name):
             return True
-        if arch == 'rdna4' and name in self._RDNA4_GATHER_OPS:
+        if (
+            arch == 'rdna4'
+            and (form := self._graphics_image_form(name))
+            and form.sampled
+        ):
             return True
         return (
             arch in self._IMAGE_MEMORY_ARCHITECTURES
@@ -778,9 +780,13 @@ class CodeGenerator:
         if form := self._image_pixel_form(name):
             return form
         arch = self.isa_spec.arch_name
-        if arch in ('rdna1', 'rdna2') or (
-            arch == 'rdna4' and name in self._RDNA4_GATHER_OPS
+        if (
+            arch == 'rdna4'
+            and (form := self._graphics_image_form(name))
+            and form.sampled
         ):
+            return form
+        if arch in ('rdna1', 'rdna2'):
             if form := self._image_sample_form(name):
                 return form
         return self._IMAGE_INSTRUCTION_FORMS[name]
@@ -8516,6 +8522,13 @@ class CodeGenerator:
                     f'{self._ordinary_image_encoding()} && {allocation}'
                     f'amdgpu::use_linear_image_path(wf, {resource}, {sampler}, inst_.dim, inst_.unorm, {str(sample).lower()})'
                 )
+            elif self.isa_spec.arch_name == 'rdna4' and inst.name in (
+                'IMAGE_LOAD',
+                'IMAGE_LOAD_MIP',
+                'IMAGE_STORE',
+                'IMAGE_STORE_MIP',
+            ):
+                ordinary = '!wf.uses_graphics_images()'
             else:
                 return '\n'.join(L)
             linear_body = (
@@ -8532,8 +8545,11 @@ class CodeGenerator:
             '{.dmask = uint32_t(inst_.dmask), .dim = uint32_t(inst_.dim), '
             '.a16 = bool(inst_.a16), .d16 = bool(inst_.d16), '
             '.r128 = bool(inst_.r128), .tfe = bool(inst_.tfe), '
-            '.lwe = bool(inst_.lwe), .unorm = bool(inst_.unorm)'
         )
+        if self.isa_spec.arch_name == 'rdna4' and cls in ('image_load', 'image_store'):
+            image_controls += '.unorm = true'
+        else:
+            image_controls += '.lwe = bool(inst_.lwe), .unorm = bool(inst_.unorm)'
         if self._uses_gfx11_image_transfer_atomic(sem):
             resource = 'inst_.srsrc * 4'
             sc0, _, _ = self._coherency_exprs()
@@ -8553,17 +8569,26 @@ class CodeGenerator:
             return '\n'.join(L)
         gfx12_sample = (
             self.isa_spec.arch_name == 'rdna4'
-            and cls == 'image_sample'
+            and (cls == 'image_sample' or image_name == 'IMAGE_GET_LOD')
             and self._uses_image_access_or_sample(image_name)
         )
+        gfx12_transfer = (
+            self.isa_spec.arch_name == 'rdna4'
+            and not gfx12_sample
+            and bool(linear_body)
+        )
         if (
-            self.isa_spec.profile.has_gfx11_image_address_extension or gfx12_sample
+            self.isa_spec.profile.has_gfx11_image_address_extension
+            or gfx12_sample
+            or gfx12_transfer
         ) and (form := self._graphics_image_form(image_name)):
             transfer_mode = form.transfer_mode
             query = image_name == 'IMAGE_GET_LOD'
             sample = form.sampled
             load = not image_name.startswith('IMAGE_STORE')
-            resource = 'inst_.rsrc' if gfx12_sample else 'inst_.srsrc * 4'
+            resource = (
+                'inst_.rsrc' if gfx12_sample or gfx12_transfer else 'inst_.srsrc * 4'
+            )
             sampler = 'inst_.samp' if gfx12_sample else 'inst_.ssamp * 4'
             coords = self._image_coordinates()
             if query:
@@ -9103,6 +9128,8 @@ class CodeGenerator:
         return None
 
     def _uses_lds_parameter_load(self, name: str) -> bool:
+        if self.isa_spec.arch_name == 'rdna4':
+            return name == 'DS_PARAM_LOAD'
         return name == 'LDS_PARAM_LOAD' and self.isa_spec.arch_name in (
             'rdna3',
             'rdna3_5',
@@ -14732,7 +14759,7 @@ class CodeGenerator:
                     if _mem_sem and (
                         self._uses_first_gds_lane(_mem_sem.semantic_class)
                         or (
-                            self.isa_spec.arch_name == 'rdna3_5'
+                            self.isa_spec.arch_name in ('rdna3', 'rdna3_5')
                             and _mem_sem.semantic_class == 'ds_gs_reg'
                         )
                     ):
@@ -16485,9 +16512,9 @@ class CodeGenerator:
                     cpp_includes.append(('rocjitsu/vm/amdgpu/buffer_format.h', False))
                 if any(i.name.upper().startswith('DS_BVH_STACK') for i in all_insts):
                     cpp_includes.append(('rocjitsu/vm/amdgpu/lds_stack.h', False))
-                if (
-                    self.isa_spec.arch_name == 'rdna4'
-                    and enc.enc_name.upper() == 'ENC_VSAMPLE'
+                if self.isa_spec.arch_name == 'rdna4' and enc.enc_name.upper() in (
+                    'ENC_VSAMPLE',
+                    'ENC_VIMAGE',
                 ):
                     cpp_includes.append(
                         ('rocjitsu/isa/arch/amdgpu/shared/image_transfer.h', False)

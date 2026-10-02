@@ -82,6 +82,10 @@ util::FailureOr<bool> prepare_buffer_format(Wavefront &wf, VectorMemState &state
 void capture_buffer_format_store(Wavefront &wf, VectorMemState &state, uint32_t data_base,
                                  bool raw = false);
 void complete_buffer_format_load(Wavefront &wf, ComputeUnitCore &cu, const VectorMemState &state);
+/// Pack fixed-function exports using the physical color component swap.
+util::Result pack_color_format(uint32_t format, uint32_t selectors,
+                               std::span<const uint32_t> components, std::span<uint8_t> bytes);
+
 } // namespace rocjitsu::amdgpu
 
 #endif // ROCJITSU_VM_AMDGPU_BUFFER_FORMAT_H_

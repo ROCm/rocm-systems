@@ -15,6 +15,7 @@
 #include <cassert>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <span>
 #include <thread>
@@ -91,27 +92,24 @@ public:
     const uint32_t worker_goal =
         std::min<uint32_t>(threads - 1, static_cast<uint32_t>(workers_.size()));
     Submission submission(tasks, results, worker_goal);
-    if (worker_goal != 0) {
-      std::lock_guard lock(mutex_);
-      enqueue(submission);
-      wake_workers(worker_goal);
-    }
-
-    drain_tasks(submission, 0);
-
-    std::unique_lock lock(mutex_);
-    // The caller has exhausted the task index, so every CU has been claimed.
-    // Cancel unused worker assignments and join only workers holding this batch.
-    // The final worker notifies while holding mutex_, before this stack object
-    // can be destroyed by its caller.
-    cancel_pending_assignments(submission);
-    submission.done_cv.wait(lock, [&] { return submission.active_workers == 0; });
-    lock.unlock();
+    run_submission(submission, worker_goal);
     FunctionalQuantumResult result;
     for (const auto &task_result : results) {
       result.merge(task_result);
     }
     return result;
+  }
+
+  /// Run independent raster jobs. All borrowed captures remain live until workers join.
+  void run_indexed(size_t count, uint32_t threads, const std::function<void(size_t)> &job) {
+    if (!count)
+      return;
+    const auto workers =
+        static_cast<uint32_t>(std::min<size_t>(std::clamp(threads, 1u, thread_count()), count) - 1);
+    Submission submission({}, {}, workers);
+    submission.job = &job;
+    submission.count = count;
+    run_submission(submission, workers);
   }
 
 private:
@@ -129,6 +127,8 @@ private:
 
     const std::span<ComputeUnitCore *> tasks;
     const std::span<FunctionalQuantumResult> results;
+    size_t count = tasks.size();
+    const std::function<void(size_t)> *job = nullptr;
     const bool prefer_local;
     std::atomic<uint64_t> available;
     std::atomic<size_t> next_task{0};
@@ -140,6 +140,25 @@ private:
     Submission *next = nullptr;
     bool queued = false;
   };
+
+  void run_submission(Submission &submission, uint32_t worker_goal) {
+    if (worker_goal != 0) {
+      std::lock_guard lock(mutex_);
+      enqueue(submission);
+      wake_workers(worker_goal);
+    }
+
+    drain_tasks(submission, 0);
+
+    std::unique_lock lock(mutex_);
+    // The caller has exhausted the task index, so every CU has been claimed.
+    // Cancel unused worker assignments and join only workers holding this batch.
+    // The final worker notifies while holding mutex_, before this stack object
+    // can be destroyed by its caller.
+    cancel_pending_assignments(submission);
+    submission.done_cv.wait(lock, [&] { return submission.active_workers == 0; });
+    lock.unlock();
+  }
 
   // Intrusive links keep publication and cancellation allocation-free. The
   // queue contains only submissions with unclaimed worker assignments.
@@ -175,7 +194,7 @@ private:
   // Called under mutex_ after a drain has claimed every CU. Active workers
   // retain their assignments and must still finish before the caller returns.
   void cancel_pending_assignments(Submission &submission) {
-    assert(submission.next_task.load(std::memory_order_relaxed) >= submission.tasks.size());
+    assert(submission.next_task.load(std::memory_order_relaxed) >= submission.count);
     if (submission.queued) {
       unlink(submission);
     }
@@ -203,8 +222,12 @@ private:
   void drain_tasks(Submission &submission, unsigned preferred) noexcept {
     while (true) {
       size_t i = submission.next_task.fetch_add(1, std::memory_order_relaxed);
-      if (i >= submission.tasks.size()) {
+      if (i >= submission.count) {
         return;
+      }
+      if (submission.job) {
+        (*submission.job)(i);
+        continue;
       }
       if (submission.prefer_local) {
         i = claim_local(submission, preferred);

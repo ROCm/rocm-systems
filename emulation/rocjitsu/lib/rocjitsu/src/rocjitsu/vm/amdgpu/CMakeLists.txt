@@ -17,6 +17,9 @@ rj_add_object_library(rocjitsu_vm_amdgpu
     ../graphics/bvh_intersection.cpp
     ../graphics/image_completion.cpp
     ../graphics/image_memory.cpp
+    ../graphics/command_processor.cpp
+    ../graphics/graphics_draw.cpp
+    ../graphics/shader_io.cpp
     ../graphics/image_msaa.cpp
     buffer_format.cpp
     cluster_lds_multicast.cpp

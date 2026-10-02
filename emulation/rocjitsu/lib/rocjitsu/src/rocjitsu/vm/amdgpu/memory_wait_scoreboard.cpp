@@ -640,7 +640,7 @@ std::array<ImageSourceBytes, 12> image_sample_source_bytes(const RegisterModifie
       !native_filter &&
       (compute_feedback || (volume && !sample.query) ||
        ((!gfx11 && arch != rocjitsu::IsaFamily::Rdna4) ||
-        (sample.linear_candidate &&
+        (sample.linear_candidate && !wf.uses_graphics_images() &&
          use_linear_image_path(arch, resource, sample.sampler, sample.dim, true, read, backed))));
   const bool gradients =
       sample.mode == ImageSampleMode::Derivatives || sample.mode == ImageSampleMode::Derivatives16;
@@ -906,7 +906,9 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
       const auto backed = [&](uint32_t index, uint32_t count) {
         return scalar_selector_range_is_backed(wf, index, count);
       };
-      if (!gfx11 || use_linear_image_path(wf.cu().arch(), resource, 0, *dim, false, read, backed)) {
+      if (!wf.uses_graphics_images() &&
+          (!gfx11 ||
+           use_linear_image_path(wf.cu().arch(), resource, 0, *dim, false, read, backed))) {
         const uint32_t type = read(resource + 3) >> 28;
         const auto shape = image_coordinate_shape(type, true);
         const uint32_t slice = image_transfer_slice_coordinate(type, *dim, false, shape.has_y);

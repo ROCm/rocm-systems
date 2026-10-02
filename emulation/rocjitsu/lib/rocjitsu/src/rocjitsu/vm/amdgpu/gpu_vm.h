@@ -74,6 +74,29 @@ class VmLocalGrants;
 /// @brief Address-space policy separated from the physical backing transport.
 class AddressSpaceTranslator {
 public:
+  /// @brief Immutable backend capability; every copy still needs live admission.
+  /// @details Reading this flag cannot invoke a translator callback or inspect mappings.
+  bool supports_ram_word_reads() const { return supports_ram_word_reads_; }
+
+  /// @brief Optional ordered DWORD reads under one private RAM admission.
+  /// @details Implementations must qualify the exact transport and complete
+  /// envelope before reading any word. No allocation, fault publication or
+  /// foreign callback is permitted.
+  /// False leaves every destination unchanged; repeated addresses remain reads.
+  [[nodiscard]] virtual bool try_read_ram_words(PhysicalMemoryAccess &, VmRamRange,
+                                                std::span<const VmRamWordRead>) const {
+    return false;
+  }
+
+  /// @brief Optional private, stable RAM capability.
+  /// @details Unknown/translated/device backings decline. The returned request is
+  /// still unlocked; acquire checks permissions, mapping lifetime and backing
+  /// stability without touching guest data.
+  [[nodiscard]] virtual std::unique_ptr<VmRamLeaseRequest>
+  prepare_ram_lease(PhysicalMemoryAccess &, std::span<const VmRamRange>) const {
+    return nullptr;
+  }
+
   /// @brief Classify a data span before a CU cache or local backing path.
   /// @details Implementations must make this a bounded, nonblocking policy
   /// query with no backing effect. Deferred requires tokenized access, while
@@ -240,6 +263,13 @@ public:
                           std::span<uint32_t>, Mtype, const std::function<void(uint64_t)> &) const {
     return VmAccessOutcome::Complete;
   }
+
+protected:
+  explicit AddressSpaceTranslator(bool supports_ram_word_reads = false)
+      : supports_ram_word_reads_(supports_ram_word_reads) {}
+
+private:
+  const bool supports_ram_word_reads_;
 };
 
 /// @brief Flat internal address space that maps GPU virtual addresses to the

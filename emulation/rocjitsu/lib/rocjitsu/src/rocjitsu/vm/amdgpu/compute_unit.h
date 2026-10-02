@@ -495,6 +495,8 @@ public:
   }
   /// Deliver a scalar message with its issuing wave and live M0/EXEC payload.
   bool handle_sendmsg(Wavefront &wf, uint32_t message) {
+    if (message == 9 && wf.allocate_graphics_exports(wf.m0() & 0x3ff, (wf.m0() >> 12) & 0x7ff))
+      return true;
     return sendmsg_handler_ && sendmsg_handler_(wf, message);
   }
 
