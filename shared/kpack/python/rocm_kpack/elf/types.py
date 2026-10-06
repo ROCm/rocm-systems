@@ -23,6 +23,7 @@ ELF_MAGIC = b"\x7fELF"
 EM_X86_64 = 62
 EM_PPC64 = 21
 EM_RISCV = 243
+EM_AARCH64 = 183
 
 # ELF header offsets (for direct byte access)
 E_IDENT_OFFSET = 0
@@ -110,6 +111,9 @@ R_PPC64_RELATIVE = 22  # Used for PIE/shared library pointer adjustments
 
 # Relocation types (riscv64)
 R_RISCV_RELATIVE = 3  # Used for PIE/shared library pointer adjustments
+
+# Relocation types (aarch64)
+R_AARCH64_RELATIVE = 1027  # Used for PIE/shared library pointer adjustments
 
 # Dynamic section tags (d_tag)
 DT_NULL = 0
@@ -587,6 +591,7 @@ _ARCH_CONFIGS: dict[int, ArchConfig] = {
     EM_X86_64: ArchConfig(page_size=0x1000, r_relative=R_X86_64_RELATIVE),
     EM_PPC64: ArchConfig(page_size=0x10000, r_relative=R_PPC64_RELATIVE),
     EM_RISCV: ArchConfig(page_size=0x1000, r_relative=R_RISCV_RELATIVE),
+    EM_AARCH64: ArchConfig(page_size=0x1000, r_relative=R_AARCH64_RELATIVE),
 }
 
 
