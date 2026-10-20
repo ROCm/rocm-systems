@@ -32,6 +32,12 @@ uint32_t ProcessCmdline(AMDSMITstGlobals* test, int arg_cnt, char** arg_list);
 uint32_t GetTestVerbosity();
 void SetTestVerbosity(uint32_t verbosity);
 
+// Path of a data file a test reads. The tests package installs it in <test binary
+// dir>/<installed_subdir>/<name>, which is preferred; otherwise this returns `source_path`, the
+// build-tree location, for runs from the build directory.
+std::string FindTestDataFile(const std::string& installed_subdir, const std::string& name,
+                             const std::string& source_path);
+
 // True when the global verbosity is at least STANDARD. For helpers and plain TEST() cases, which
 // have no TestBase to supply VERB().
 inline bool IsVerbose() { return GetTestVerbosity() >= TestBase::VERBOSE_STANDARD; }
