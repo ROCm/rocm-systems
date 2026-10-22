@@ -435,6 +435,37 @@ private:
   /// Read and publish only from the serving thread while holding vfu_mutex_.
   void refresh_peer_bar_window();
   std::optional<simdojo::PciBarAddressDecoder::Window> last_published_peer_bar_;
+
+  /// @brief An eventfd the client handed over for one of its own registers.
+  /// @details Writing to @c fd makes the client perform a @c size byte write
+  /// of @c datamatch at @c gpa, without a message on the socket.
+  struct HostDoorbell {
+    uint64_t gpa;
+    uint64_t datamatch;
+    uint32_t size;
+    int fd; ///< Owned here; closed on disconnect and on destruction.
+  };
+  /// Guarded by state_mutex_.
+  std::vector<HostDoorbell> host_doorbells_;
+
+  /// @brief Take ownership of a doorbell eventfd the client sent.
+  /// @details Called on the serving thread, from the library callback. A
+  /// doorbell with the same address, value and width is replaced.
+  void register_host_doorbell(uint64_t gpa, uint64_t datamatch, uint32_t size, int fd);
+
+  /// @brief Close every doorbell eventfd. Requires state_mutex_.
+  void close_host_doorbells_locked();
+
+  /// @brief Write to a register the client owns, outside every shared window.
+  /// @param[in] guest_phys Guest-physical address of the register.
+  /// @param[in] src The value; 1, 2, 4 or 8 bytes.
+  /// @retval true The client performed, or was signalled to perform, the write.
+  /// @retval false The span is not such a register access, or the client
+  ///         refused it.
+  /// @details Rings a matching doorbell eventfd if the client registered one,
+  /// and otherwise asks over the socket. Guest memory is never written here:
+  /// @ref copy_guest_memory owns that, and this is what remains when it faults.
+  [[nodiscard]] bool device_write(uint64_t guest_phys, std::span<const std::byte> src);
 };
 
 } // namespace rocjitsu
