@@ -61,9 +61,10 @@ set(DISABLE_WERROR ON CACHE BOOL "" FORCE)
 
 FetchContent_Declare(
     libvfio-user
-    GIT_REPOSITORY https://github.com/nutanix/libvfio-user.git
-    # Upstream #885 preserves upper address bits of small 64-bit BARs.
-    GIT_TAG 5b9c7220647e45a0bbfc2a22bef05bbfd56e5742
+    GIT_REPOSITORY https://github.com/sbates130272/libvfio-user.git
+    # Upstream 5b9c722 (which carries #885, preserving the upper address bits of
+    # small 64-bit BARs) plus vfu_setup_host_doorbell_cb() and vfu_mmio_write().
+    GIT_TAG a4c08b2cd33e0f7a1f03173d4dc43c8708dc02c9
 )
 
 # json-c reads two variables that belong to the enclosing project:

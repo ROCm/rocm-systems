@@ -41,6 +41,7 @@ extern "C" {
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cerrno>
 #include <cstring>
 #include <format>
@@ -385,6 +386,8 @@ VfioDeviceHost::~VfioDeviceHost() {
     vfu_destroy_ctx(ctx_);
     ctx_ = nullptr;
   }
+  const std::lock_guard state_lock(state_mutex_);
+  close_host_doorbells_locked();
 }
 
 void VfioDeviceHost::detach() {
@@ -901,6 +904,15 @@ bool VfioDeviceHost::build() {
     util::Logger::warn(std::format("vfu: cannot set up DMA: {}", std::strerror(errno)));
     return false;
   }
+
+  if (vfu_setup_host_doorbell_cb(
+          ctx_, [](vfu_ctx_t *ctx, uint64_t gpa, uint64_t datamatch, uint32_t size, int fd) {
+            host_of(ctx).register_host_doorbell(gpa, datamatch, size, fd);
+          }) < 0) {
+    util::Logger::warn(std::format("vfu: cannot set up host doorbells: {}", std::strerror(errno)));
+    return false;
+  }
+
   if (target_grants_ != nullptr) {
     vfu_setup_device_quiesce_cb(ctx_, &quiesce_trampoline);
   }
@@ -982,7 +994,7 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
     }
     if ((waits[1].revents & POLLIN) != 0) {
       uint64_t completed = 0;
-      (void)::read(quiesce_wake_->fd(), &completed, sizeof(completed));
+      [[maybe_unused]] ssize_t n = ::read(quiesce_wake_->fd(), &completed, sizeof(completed));
     }
     if (ready <= 0 && !quiesce_pending_) {
       continue;
@@ -1086,6 +1098,7 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
       }
       if (disconnected) {
         clear_guest_regions_locked();
+        close_host_doorbells_locked();
         declined_regions = declined_regions_;
         declined_bytes = declined_bytes_;
         stop_after_disconnect = single_client_;
@@ -1246,16 +1259,21 @@ simdojo::DmaAccessOutcome VfioDeviceHost::write_outcome(uint64_t guest_phys,
   const simdojo::DmaAccessOutcome outcome =
       copy_guest_memory(guest_phys, const_cast<std::byte *>(src.data()), src.size(),
                         /*to_guest=*/true);
-  if (outcome != simdojo::DmaAccessOutcome::Complete) {
-    return outcome;
+  if (outcome == simdojo::DmaAccessOutcome::Complete) {
+    // DmaEngine::write() promises the bytes are guest-visible on return, and that
+    // writes become visible in the order they return. The copy above lands in
+    // memory the guest has mapped, so completeness is already met; this is what
+    // makes the ORDER hold, and it belongs here because this is the code that owns
+    // the transfer -- a caller cannot order stores on its behalf.
+    std::atomic_thread_fence(std::memory_order_release);
+    return simdojo::DmaAccessOutcome::Complete;
   }
-  // DmaEngine::write() promises the bytes are guest-visible on return, and that
-  // writes become visible in the order they return. The copy above lands in
-  // memory the guest has mapped, so completeness is already met; this is what
-  // makes the ORDER hold, and it belongs here because this is the code that owns
-  // the transfer -- a caller cannot order stores on its behalf.
-  std::atomic_thread_fence(std::memory_order_release);
-  return simdojo::DmaAccessOutcome::Complete;
+  // A fault here may only mean the address is no guest memory at all but a
+  // register the client owns, such as an emulated NVMe queue doorbell.
+  if (outcome == simdojo::DmaAccessOutcome::Faulted && device_write(guest_phys, src)) {
+    return simdojo::DmaAccessOutcome::Complete;
+  }
+  return outcome;
 }
 
 simdojo::DmaAccessOutcome VfioDeviceHost::atomic_destination(uint64_t guest_phys, uint32_t width,
@@ -1496,6 +1514,73 @@ simdojo::DmaAccessOutcome VfioDeviceHost::copy_guest_memory(uint64_t guest_phys,
     gap.mapping->copy(bytes + (gap.iova - guest_phys), to_guest);
   }
   return simdojo::DmaAccessOutcome::Complete;
+}
+
+void VfioDeviceHost::register_host_doorbell(uint64_t gpa, uint64_t datamatch, uint32_t size,
+                                            int fd) {
+  const std::lock_guard lock(state_mutex_);
+  const auto same = std::ranges::find_if(host_doorbells_, [&](const HostDoorbell &doorbell) {
+    return doorbell.gpa == gpa && doorbell.datamatch == datamatch && doorbell.size == size;
+  });
+  if (same != host_doorbells_.end()) {
+    (void)::close(same->fd);
+    same->fd = fd;
+  } else {
+    host_doorbells_.push_back({.gpa = gpa, .datamatch = datamatch, .size = size, .fd = fd});
+  }
+  util::Logger::debug_print([&](std::ostringstream &b) {
+    b << std::format("vfu: host doorbell gpa={:#x} datamatch={:#x} size={} fd={}", gpa, datamatch,
+                     size, fd);
+  });
+}
+
+void VfioDeviceHost::close_host_doorbells_locked() {
+  for (const HostDoorbell &doorbell : host_doorbells_) {
+    (void)::close(doorbell.fd);
+  }
+  host_doorbells_.clear();
+}
+
+bool VfioDeviceHost::device_write(uint64_t guest_phys, std::span<const std::byte> src) {
+  // Only what a register access can be. Anything else that faulted was aimed
+  // at guest memory and stays a fault.
+  if (!std::has_single_bit(src.size()) || src.size() > sizeof(uint64_t)) {
+    return false;
+  }
+  const std::lock_guard lock(vfu_mutex_);
+  const std::lock_guard state_lock(state_mutex_);
+  // A grouped host reaches a peer's registers through its target grants, and
+  // a refusal from those must stand.
+  if (ctx_ == nullptr || !attached_ || quiescing_ || target_grants_ != nullptr) {
+    return false;
+  }
+  // A byte inside a shared window was refused for a reason -- its access
+  // rights, or a mapping shorter than the window -- that the client's register
+  // path must not be used to get around.
+  if (guest_regions_.bytes_until_end(guest_phys) != 0 ||
+      guest_regions_.bytes_until_end(guest_phys + src.size() - 1) != 0) {
+    return false;
+  }
+
+  // Ringing the eventfd makes the client write datamatch, whatever was asked
+  // for here, so it stands in only for a write of exactly that value.
+  uint64_t value = 0;
+  std::memcpy(&value, src.data(), src.size());
+  for (const HostDoorbell &doorbell : host_doorbells_) {
+    if (doorbell.gpa != guest_phys || doorbell.size != src.size() || doorbell.datamatch != value) {
+      continue;
+    }
+    const uint64_t one = 1;
+    ssize_t written = 0;
+    do {
+      written = ::write(doorbell.fd, &one, sizeof(one));
+    } while (written < 0 && errno == EINTR);
+    if (written == sizeof(one)) {
+      return true;
+    }
+    break;
+  }
+  return vfu_mmio_write(ctx_, guest_phys, src.data(), src.size()) == 0;
 }
 
 } // namespace rocjitsu
