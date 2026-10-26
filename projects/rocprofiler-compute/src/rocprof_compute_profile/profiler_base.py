@@ -335,6 +335,8 @@ class RocProfCompute_Base:
             arch=self._soc.get_arch(),
             ml_api_trace_enabled=args.trace_ml_api is not None,
             retain_rocpd_output=args.retain_rocpd_output,
+            agent_arch=self._soc.get_arch(),
+            sdk_tool_path=getattr(args, "rocprofiler_sdk_tool_path", None),
         )
 
         end_time = time.time()
