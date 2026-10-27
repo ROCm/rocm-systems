@@ -129,8 +129,12 @@ during development; earlier versions are not guaranteed to work.
 * CMake (v3.20.0 or later) -- `python3 -m pip install cmake`
 * g++ (v5.4.0 or later)
 * libdrm-dev (for Ubuntu and Debian)
+* libmnl-dev (for Ubuntu and Debian)
+* libnl-3-dev (for Ubuntu and Debian)
 * libssl-dev (for Ubuntu and Debian)
 * libdrm-devel (for RPM-based distributions)
+* libmnl-devel (for RPM-based distributions)
+* libnl3-devel (for RPM-based distributions)
 * openssl-devel (for RPM-based distributions)
 
 In order to build the AMD SMI Python package, the following components are required:
@@ -208,6 +212,24 @@ make -j $(nproc)
 
 Once the tests are [built](#build-the-tests), you can run them by executing the `amdsmitst` program. The executable can
 be found at `build/tests/amd_smi_test/`.
+
+### Build the examples
+
+To invoke and test the basic functionality a specific C++ API on your system, you can update,
+build and run the available sample code[examples in the repository](https://github.com/ROCm/rocm-systems/tree/develop/projects/amdsmi/examples). Follow
+these steps to build the examples:
+
+```bash
+mkdir -p build
+cd build
+cmake -DBUILD_EXAMPLES=ON ..
+make -j $(nproc)
+```
+
+#### Run the examples
+
+Once the examples are [built](#build-the-examples), you can run them by executing the respective elf. The executable can
+be found at `build/examples/`.
 
 ### Build the docs
 
