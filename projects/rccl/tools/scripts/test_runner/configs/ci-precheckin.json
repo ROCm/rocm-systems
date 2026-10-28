@@ -167,6 +167,7 @@
         {"name": "RasDiagnostics.RunsAtEveryCommInit", "description": "NCCL_RUN_RAS_DIAGNOSTICS report after re-init and ncclCommSplit", "test_filter": "RasDiagnostics.RunsAtEveryCommInit", "timeout": 300},
         {"name": "RasDiagnostics.OnDemandClientRequest", "description": "RAS client DIAGNOSTICS request (rcclras -D), text only", "test_filter": "RasDiagnostics.OnDemandClientRequest", "timeout": 300},
         {"name": "RasDiagnostics.EnvMismatchAcrossProcesses", "description": "RAS environment check reports an NCCL_* mismatch between two processes", "test_filter": "RasDiagnostics.EnvMismatchAcrossProcesses", "timeout": 240},
+        {"name": "RasDiagnostics.ReportIncludesPciChecks", "description": "RAS client report includes PCI checks without tool errors in unavailable results", "test_filter": "RasDiagnostics.ReportIncludesPciChecks", "timeout": 240},
         {"name": "RasDiagnostics.RasDisabledRunsNoChecks", "description": "NCCL_RUN_RAS_DIAGNOSTICS with NCCL_RAS_ENABLE=0 runs no check", "test_filter": "RasDiagnostics.RasDisabledRunsNoChecks", "timeout": 240},
         {"name": "RasDiagnostics.ReportParserOnFixedCapture", "description": "RAS diagnostics report parser on a fixed capture (no GPU)", "test_filter": "RasDiagnostics.ReportParserOnFixedCapture", "timeout": 60},
         {"name": "Diagnostics.DisabledByDefault", "description": "NCCL_RUN_DIAGNOSTICS unset or 0 prints no report", "test_filter": "Diagnostics.DisabledByDefault", "timeout": 300},

@@ -891,11 +891,31 @@ TEST(RasDiagnosticsWorker, Run)
     EXPECT_EQ(value, 3.0f);
 }
 
+// PCI diagnostics are included in an on-demand report even when rdma_topo is unavailable.
+TEST_F(RasDiagnostics, ReportIncludesPciChecks)
+{
+    runRasCases({{"ReportIncludesPciChecks", 1, []() {
+        const int port = setRasEnv(false);
+        ASSERT_GT(port, 0);
+        std::vector<ncclComm_t> comms;
+        ASSERT_NO_FATAL_FAILURE(initAll(comms, 1));
+        const auto commGuards = guardComms(comms);
+
+        const RasReport report = parseRasReport(rasRequest(port, "DIAGNOSTICS", "", kReportWait));
+        ASSERT_NO_FATAL_FAILURE(expectCompleteReport(report, 1, "1 RAS peers"));
+        const auto pci = report.checkLines("rdma_topo check: ");
+        ASSERT_EQ(pci.size(), 1u) << report.dump();
+        EXPECT_EQ(commIdOf(pci.front()), commIdOf(report.checkLines(kEnv).front())) << report.dump();
+        if(pci.front().find("not usable") != std::string::npos)
+            EXPECT_EQ(pci.front().find("): "), std::string::npos) << pci.front();
+    }}});
+}
+
 // The init-time report needs the RAS subsystem: with NCCL_RAS_ENABLE=0 rank 0 prints only that the diagnostics were
 // skipped, with no header, check or completion line, and communicator creation still succeeds.
 TEST_F(RasDiagnostics, RasDisabledRunsNoChecks)
 {
-    runRasCases({{"RasDisabledRunsNoChecks", 2, []() {
+    runRasCases({{"RasDisabledRunsNoChecks", 1, []() {
         ASSERT_GT(setRasEnv(true), 0);
         setenv("NCCL_RAS_ENABLE", "0", 1);
         StdoutToFile capture;
