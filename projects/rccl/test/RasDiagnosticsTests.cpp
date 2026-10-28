@@ -788,6 +788,31 @@ TEST_F(RasDiagnostics, OnDemandClientRequest)
     runRasCases({{"Text", 2, text}, {"JsonRejected", 2, json}});
 }
 
+// A one-rank communicator reports only self; two ranks also report how they reach their peer.
+TEST_F(RasDiagnostics, ReportsCommunicatorPathTypes)
+{
+    auto check = [](int nGpus) {
+        return [nGpus]() {
+            const int port = setRasEnv(false);
+            ASSERT_GT(port, 0);
+            std::vector<ncclComm_t> comms;
+            ASSERT_NO_FATAL_FAILURE(initAll(comms, nGpus));
+            const auto commGuards = guardComms(comms);
+
+            const RasReport report = parseRasReport(rasRequest(port, "DIAGNOSTICS", "", kReportWait));
+            ASSERT_NO_FATAL_FAILURE(expectCompleteReport(report, nGpus, "1 RAS peers"));
+            const auto paths = report.checkLines("Paths: ");
+            ASSERT_EQ(paths.size(), 1u) << report.dump();
+            EXPECT_EQ(commIdOf(paths.front()), commIdOf(report.checkLines(kEnv).front())) << report.dump();
+            const std::string scope = " across " + std::to_string(nGpus) + " ranks in comm 0x";
+            EXPECT_NE(paths.front().find(scope), std::string::npos) << paths.front();
+            EXPECT_NE(paths.front().find(nGpus == 1 ? "Paths: self across" : "Paths: self+"), std::string::npos)
+                << paths.front();
+        };
+    };
+    runRasCases({{"PathsOneRank", 1, check(1)}, {"PathsTwoRanks", 2, check(2)}});
+}
+
 // The environment check compares every NCCL_* variable across the ranks of a communicator. Two processes, one rank
 // each, differ in one variable: the report names the variable, the value of each rank and the number of differing
 // variables, and the other checks still pass.

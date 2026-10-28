@@ -165,6 +165,7 @@
         {"name": "RasDiagnostics.InitTimeReportCompletes", "description": "NCCL_RUN_RAS_DIAGNOSTICS report covers every check and rank", "test_filter": "RasDiagnostics.InitTimeReportCompletes", "timeout": 240},
         {"name": "RasDiagnostics.CommUsableAfterRasDiagnostics", "description": "AllReduce after the RAS diagnostics report", "test_filter": "RasDiagnostics.CommUsableAfterRasDiagnostics", "timeout": 240},
         {"name": "RasDiagnostics.RunsAtEveryCommInit", "description": "NCCL_RUN_RAS_DIAGNOSTICS report after re-init and ncclCommSplit", "test_filter": "RasDiagnostics.RunsAtEveryCommInit", "timeout": 300},
+        {"name": "RasDiagnostics.ReportsCommunicatorPathTypes", "description": "RAS client report identifies self and peer paths for one- and two-rank communicators", "test_filter": "RasDiagnostics.ReportsCommunicatorPathTypes", "timeout": 300},
         {"name": "RasDiagnostics.OnDemandClientRequest", "description": "RAS client DIAGNOSTICS request (rcclras -D), text only", "test_filter": "RasDiagnostics.OnDemandClientRequest", "timeout": 300},
         {"name": "RasDiagnostics.EnvMismatchAcrossProcesses", "description": "RAS environment check reports an NCCL_* mismatch between two processes", "test_filter": "RasDiagnostics.EnvMismatchAcrossProcesses", "timeout": 240},
         {"name": "RasDiagnostics.RasDisabledRunsNoChecks", "description": "NCCL_RUN_RAS_DIAGNOSTICS with NCCL_RAS_ENABLE=0 runs no check", "test_filter": "RasDiagnostics.RasDisabledRunsNoChecks", "timeout": 240},
