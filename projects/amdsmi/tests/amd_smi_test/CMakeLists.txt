@@ -138,6 +138,8 @@ target_link_libraries(
     amdsminic
     ${FILESYSTEM_LIB}
 )
+# Routes every ioctl() in the statically linked library to ScopedFakeIoctl (test_fixture_utils.h).
+target_link_options(${TEST} PRIVATE -Wl,--wrap=ioctl)
 
 # NIC telemetry suite: injected fakes and a tmpdir hwmon tree, so it needs no NIC or root. The
 # tools that need a live interface stay in tests/nic/build_tests.sh. -fno-rtti matches amdsminic.

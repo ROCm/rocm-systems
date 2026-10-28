@@ -119,6 +119,14 @@ Reusable test infrastructure (not RAS-specific) lives in
   real GPU: render minor `128 + index` and a `renderD<minor>` symlink beside the card
   directory (removed on exit), so files written under the card path resolve through
   either name.
+- `ScopedFakeIoctl`: fakes the `ioctl()` calls product code issues, per request
+  code (`fake.RegisterHandler<ArgStruct>(REQ, [](auto& args) { ...; return 0; })`). See
+  "Faking ioctl and libdrm" below.
+- `ScopedFakeKfdEventStream`: built on `ScopedFakeIoctl` and a fake `/dev/kfd`
+  path, so the real `amdsmi_init/set_mask/get/stop_gpu_event_notification()` run
+  without hardware. It starts with an empty event mask, as the kernel does.
+  Examples: `unit/gpu/kfd_event_formats_test.cc` (wraps the stream and a synthetic GPU in its
+  own `FakeGpuWithKfdEvents` helper) and `unit/system/fake_ioctl_test.cc` (the fake ioctl alone).
 - `FakeKfdTopology` with `WriteGpuNode()`, `WriteCpuNode()` and `WriteIoLink()`: run
   the real `amdsmi_init()` GPU discovery over a `FakeSysfsTree` holding a fake KFD
   topology and DRM entries, and hand out the discovered processor handles by KFD node
@@ -145,6 +153,8 @@ The one piece that must live in production code (compiled into
   read-only `rocmsmi_boot_*` files there, which later real runs on the same host read
   as the boot state. `FakeKfdTopology` points the hook at its tree, so tests neither
   leave those files behind nor read another run's.
+- The KFD device hook: `KfdDevicePath()` (called by `rsmi_event_notification_init()`)
+  and `SetKfdDevicePath()`, default `/dev/kfd`, with the same split.
 
 Each test uses the `FakeSysfsTree` fixture helper to build a real, temporary,
 hardware-inert file tree, and constructs a real `AMDSmiDrm` + `AMDSmiGPUDevice`
@@ -152,6 +162,40 @@ pointing at it. Combined with the layer-1 processor-registration guard and the
 layer-2 sysfs-root guard, a test can call the real, unmodified public
 `amdsmi_get_gpu_total_ecc_count()` directly and observe its actual failure-handling
 behavior — the thing this fix changed — with no real hardware involved.
+
+## Faking ioctl and libdrm
+
+**ioctl** needs no product hook. `amdsmitst` is linked with `-Wl,--wrap=ioctl`
+(`tests/amd_smi_test/CMakeLists.txt`), so the linker rewrites every `ioctl()`
+call in the statically linked library -- C++ and the vendored C sources (ESMI
+HSMP, ualoe) alike -- to a wrapper in `test_fixture_utils.cc`. While a
+`ScopedFakeIoctl` is alive the wrapper hands the request to its handlers; with
+none alive it calls the real `ioctl()`.
+
+To fake another ioctl in a new test:
+1. Register the processor/device as usual (`ScopedProcessorRegistration`, ...).
+2. Create a `ScopedFakeIoctl fake;` and add a handler per request:
+   `fake.RegisterHandler<ArgStruct>(REQ, [](auto& args) { args.field = ...; return 0; });`.
+   Return what the kernel would (0, or -1 with `errno` set) and fill the
+   argument's output fields; `fake.CallCount(REQ)` reports how often it ran.
+3. Call the public API and assert on its result.
+
+An unhandled request fails with `ENOTTY` and never reaches a device. Fakes nest
+(an inner one passes what it doesn't handle to the outer one), so independent
+fixtures compose. A handler can keep state in the lambda and can return a real
+fd (`ScopedFakeKfdEventStream` returns one end of a socket pair), so the
+product's later `read`/`write`/`poll` work for real. If the code under test
+first `open()`s a device node, point its path at a placeholder file with a path
+hook above.
+
+Limit: only code linked into the test binary is rewritten. ioctls issued inside
+a shared library are not. libdrm is the main case: amd-smi `dlopen`s
+`libdrm_amdgpu` and resolves each function through
+`AMDSmiLibraryLoader::load_symbol()`, so the right seam there is the libdrm API
+(`amdgpu_query_info`, ...), not the ioctl beneath it. Not built yet; the plan is
+one hook in the loader (when a test resolver is installed, skip the real
+`dlopen` and let it supply function pointers by name) plus a `ScopedFakeLibdrm`
+fixture that registers plain C functions per symbol name.
 
 ## Why this is safe to ship (verified, not assumed)
 

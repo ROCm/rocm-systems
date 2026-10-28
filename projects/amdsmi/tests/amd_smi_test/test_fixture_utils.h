@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <limits>
 #include <map>
@@ -17,6 +18,7 @@
 #include <utility>
 
 #include "amd_smi/amdsmi.h"
+#include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "rocm_smi/rocm_smi_kfd.h"
 
 namespace amd::smi {
@@ -29,7 +31,11 @@ namespace amd::smi::test_hooks {
 void SetSysfsDrmRoot(const std::string& root);
 void SetKfdNodesPathRoot(const std::string& root);
 void SetAppTmpDir(const std::string& dir);
+void SetKfdDevicePath(const std::string& path);
 }  // namespace amd::smi::test_hooks
+
+// Linker-wrapped ioctl(); see ScopedFakeIoctl. Not for tests to call.
+extern "C" int __wrap_ioctl(int fd, unsigned long request, ...);
 
 // Generic (not RAS-specific) fake-sysfs fixture tree, reusable by any unit
 // test that needs a real, temporary, hardware-inert file tree -- e.g. for
@@ -104,6 +110,49 @@ class ScopedOverride {
  private:
   std::function<void(const T&)> setter_;
   T old_value_;
+};
+
+// RAII: fakes the ioctl() calls product code issues, per request code. The test binary is linked
+// with -Wl,--wrap=ioctl (tests/amd_smi_test/CMakeLists.txt), so every ioctl() in the library -- C++
+// and the vendored C sources alike -- reaches the active fake with no change to product code. While
+// a fake is active, a request no handler claims fails with ENOTTY and never reaches a real device;
+// with none active, ioctl() behaves as usual. Fakes nest: an inner fake answers the requests it has
+// handlers for and passes the rest to the outer one, so independent fixtures compose. Only code
+// linked into the test binary is reached; ioctls issued inside a shared library (libdrm) are not.
+class ScopedFakeIoctl {
+ public:
+  // Returns what ioctl() returns, setting errno when it returns -1. `arg` is the request's
+  // argument.
+  using Handler = std::function<int(void* arg)>;
+
+  ScopedFakeIoctl();
+  ~ScopedFakeIoctl();
+
+  ScopedFakeIoctl(const ScopedFakeIoctl&) = delete;
+  ScopedFakeIoctl& operator=(const ScopedFakeIoctl&) = delete;
+
+  // Answers ioctl `request` with `handler`; a later call for the same request replaces it.
+  void RegisterHandler(unsigned long request, Handler handler);
+
+  // Same, with the argument as its real type:
+  // RegisterHandler<kfd_ioctl_get_version_args>(REQ, [](auto& args) { ...; return 0; });
+  template <typename Arg, typename Fn>
+  void RegisterHandler(unsigned long request, Fn fn) {
+    RegisterHandler(
+        request, Handler([fn = std::move(fn)](void* arg) { return fn(*static_cast<Arg*>(arg)); }));
+  }
+
+  // How many times this fake's handler for `request` has run.
+  int CallCount(unsigned long request) const;
+
+ private:
+  friend int ::__wrap_ioctl(int fd, unsigned long request, ...);
+  static int Dispatch(unsigned long request, void* arg);
+  static ScopedFakeIoctl* active_;
+
+  std::map<unsigned long, Handler> handlers_;
+  std::map<unsigned long, int> calls_;
+  ScopedFakeIoctl* previous_active_;
 };
 
 // RAII: sets an environment variable for the life of one test body and restores the previous
@@ -242,6 +291,34 @@ class ScopedAmdsmiInit {
 
   ScopedAmdsmiInit(const ScopedAmdsmiInit&) = delete;
   ScopedAmdsmiInit& operator=(const ScopedAmdsmiInit&) = delete;
+};
+
+// RAII: stands in for /dev/kfd and the KFD SMI event stream it hands out, so the real
+// amdsmi_init_gpu_event_notification(), amdsmi_set_gpu_event_notification_mask(),
+// amdsmi_get_gpu_event_notification() and amdsmi_stop_gpu_event_notification() run without
+// hardware. Built on ScopedFakeIoctl. Like the kernel, the stream starts with an empty event mask
+// and only queues events whose bit the library has written with the mask call. Declare it after
+// the ScopedRocmSmiDevice it serves; the test must call init before and stop after the other calls.
+class ScopedFakeKfdEventStream {
+ public:
+  explicit ScopedFakeKfdEventStream(uint32_t rocm_smi_device_index);
+  ~ScopedFakeKfdEventStream();
+
+  ScopedFakeKfdEventStream(const ScopedFakeKfdEventStream&) = delete;
+  ScopedFakeKfdEventStream& operator=(const ScopedFakeKfdEventStream&) = delete;
+
+  // Queues one line as the kernel writes it ("<event number in hex> <payload>\n"), unless the mask
+  // written so far excludes `event`. Event numbers outside 1..64 have no mask bit and always queue.
+  void Write(uint32_t event, const std::string& payload);
+
+ private:
+  uint32_t device_index_;
+  FakeSysfsTree kfd_tree_;  // holds a plain file for the library to open as /dev/kfd
+  amd::smi::testing::ScopedFakeIoctl ioctl_;
+  int stream_fd_ = -1;  // this end of the socket pair
+  int device_fd_ = -1;  // the library's end, until the library asks KFD for the stream
+  uint64_t mask_ = 0;
+  std::optional<amd::smi::testing::ScopedOverride<std::string>> path_override_;
 };
 
 // KFD topology nodes for real GPU discovery, written into a FakeSysfsTree. A GPU's KFD node index
