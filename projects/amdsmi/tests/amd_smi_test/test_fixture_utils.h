@@ -144,6 +144,9 @@ class ScopedFakeIoctl {
         request, Handler([fn = std::move(fn)](void* arg) { return fn(*static_cast<Arg*>(arg)); }));
   }
 
+  // Answers `request` by failing: ioctl() returns -1 with errno set to `error`.
+  void RegisterFailure(unsigned long request, int error);
+
   // How many times this fake's handler for `request` has run.
   int CallCount(unsigned long request) const;
 
@@ -156,6 +159,9 @@ class ScopedFakeIoctl {
   std::map<unsigned long, int> calls_;
   ScopedFakeIoctl* previous_active_;
 };
+
+// Answers AMDKFD_IOC_GET_VERSION on `ioctl` with the given KFD ioctl version.
+void RegisterFakeKfdVersion(ScopedFakeIoctl& ioctl, uint32_t major, uint32_t minor);
 
 // RAII: sets an environment variable for the life of one test body and restores the previous
 // state on exit -- the old value, or unset if there was none -- so the change cannot reach other
@@ -334,6 +340,9 @@ class ScopedFakeKfdEventStream {
   // Queues one line as the kernel writes it ("<event number in hex> <payload>\n"), unless the mask
   // written so far excludes `event`. Event numbers outside 1..64 have no mask bit and always queue.
   void Write(uint32_t event, const std::string& payload);
+
+  // How many times the library has asked this fake for the KFD version.
+  int VersionQueryCount() const;
 
  private:
   uint32_t device_index_;
