@@ -23,19 +23,14 @@
 #include <string>
 
 #include "amd_smi/amdsmi.h"
-#include "amd_smi/impl/amd_smi_drm.h"
-#include "amd_smi/impl/amd_smi_gpu_device.h"
 #include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "test_common.h"
 #include "test_fixture_utils.h"
 
 namespace {
 
-using amd::smi::AMDSmiDrm;
-using amd::smi::AMDSmiGPUDevice;
 using amd::smi::testing::ScopedFileWatch;
 using amd::smi::testing::ScopedOverride;
-using amd::smi::testing::ScopedProcessorRegistration;
 namespace test_hooks = amd::smi::test_hooks;
 
 // Fixture content for a real, arbitrary-but-valid RAS features mask, shared
@@ -49,10 +44,9 @@ constexpr char kAllOnesFeatureMaskLine[] = "feature mask: 0xffffffffffffffff\n";
 // building the stack inside the call would not work, such as in RunAsUnprivilegedUser().
 amdsmi_status_t CallTotalEccCount_NoMock(amdsmi_processor_handle handle, const std::string& card,
                                          amdsmi_error_count_t* ec, amdsmi_status_t expected) {
-  const bool verbose = GetTestVerbosity() >= TestBase::VERBOSE_STANDARD;
-  DISPLAY_AMDSMI_API("amdsmi_get_gpu_total_ecc_count", "card=" + card, verbose);
+  DISPLAY_AMDSMI_API("amdsmi_get_gpu_total_ecc_count", "card=" + card, IsVerbose());
   amdsmi_status_t ret = amdsmi_get_gpu_total_ecc_count(handle, ec);
-  DISPLAY_AMDSMI_STATUS(verbose, __FILE__, __LINE__, ret, expected);
+  DISPLAY_AMDSMI_STATUS(IsVerbose(), __FILE__, __LINE__, ret, expected);
   return ret;
 }
 
@@ -71,11 +65,8 @@ amdsmi_status_t CallTotalEccCount_NoMock(amdsmi_processor_handle handle, const s
 //      only to satisfy SMIGPUDEVICE_MUTEX -- not read from in these tests.
 amdsmi_status_t CallTotalEccCount(const FakeSysfsTree& tree, const std::string& card,
                                   amdsmi_error_count_t* ec, amdsmi_status_t expected) {
-  ScopedRocmSmiDevice rocm_device(tree.root() + "/" + card);
-  AMDSmiDrm drm;
-  AMDSmiGPUDevice gpu_device(rocm_device.index(), card, amdsmi_bdf_t{}, drm);
-  ScopedProcessorRegistration registration(&gpu_device);
-  return CallTotalEccCount_NoMock(registration.handle(), card, ec, expected);
+  FakeGpu gpu(tree, card);
+  return CallTotalEccCount_NoMock(gpu.handle(), card, ec, expected);
 }
 
 // Same synthetic device stack as CallTotalEccCount(), but calls
@@ -83,17 +74,12 @@ amdsmi_status_t CallTotalEccCount(const FakeSysfsTree& tree, const std::string& 
 amdsmi_status_t CallFeaturesEnabled(const FakeSysfsTree& tree, const std::string& card,
                                     amdsmi_gpu_block_t block, amdsmi_ras_err_state_t* state,
                                     amdsmi_status_t expected) {
-  ScopedRocmSmiDevice rocm_device(tree.root() + "/" + card);
-  AMDSmiDrm drm;
-  AMDSmiGPUDevice gpu_device(rocm_device.index(), card, amdsmi_bdf_t{}, drm);
-  ScopedProcessorRegistration registration(&gpu_device);
+  FakeGpu gpu(tree, card);
 
-  const bool verbose = GetTestVerbosity() >= TestBase::VERBOSE_STANDARD;
   DISPLAY_AMDSMI_API("amdsmi_get_gpu_ras_block_features_enabled",
-                     "card=" + card + ", block=" + GetBlockNameStr(block), verbose);
-  amdsmi_status_t ret =
-      amdsmi_get_gpu_ras_block_features_enabled(registration.handle(), block, state);
-  DISPLAY_AMDSMI_STATUS(verbose, __FILE__, __LINE__, ret, expected);
+                     "card=" + card + ", block=" + GetBlockNameStr(block), IsVerbose());
+  amdsmi_status_t ret = amdsmi_get_gpu_ras_block_features_enabled(gpu.handle(), block, state);
+  DISPLAY_AMDSMI_STATUS(IsVerbose(), __FILE__, __LINE__, ret, expected);
   return ret;
 }
 
@@ -393,15 +379,11 @@ TEST(GpuUnit, RAS_FEATURES__PermissionDeniedIsNotSupported) {
 
   // Built here, as root: a forked child inherits it and only reads, so any fixture failure happens
   // in the parent, where gtest records it.
-  ScopedRocmSmiDevice rocm_device(tree.root() + "/card0");
-  AMDSmiDrm drm;
-  AMDSmiGPUDevice gpu_device(rocm_device.index(), "card0", amdsmi_bdf_t{}, drm);
-  ScopedProcessorRegistration registration(&gpu_device);
+  FakeGpu gpu(tree, "card0");
 
   auto read_total_ecc_count = [&] {
     amdsmi_error_count_t ec = {};
-    return CallTotalEccCount_NoMock(registration.handle(), "card0", &ec,
-                                    AMDSMI_STATUS_NOT_SUPPORTED);
+    return CallTotalEccCount_NoMock(gpu.handle(), "card0", &ec, AMDSMI_STATUS_NOT_SUPPORTED);
   };
   EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(read_total_ecc_count),
             AMDSMI_STATUS_NOT_SUPPORTED);
