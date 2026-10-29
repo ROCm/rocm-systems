@@ -119,14 +119,16 @@ Reusable test infrastructure (not RAS-specific) lives in
   real GPU: render minor `128 + index` and a `renderD<minor>` symlink beside the card
   directory (removed on exit), so files written under the card path resolve through
   either name.
+- `FakeGpu`: a synthetic GPU registered with amd-smi (rocm_smi device, `AMDSmiDrm`,
+  `AMDSmiGPUDevice` and the registration), used by the RAS and KFD event tests.
 - `ScopedFakeIoctl`: fakes the `ioctl()` calls product code issues, per request
   code (`fake.RegisterHandler<ArgStruct>(REQ, [](auto& args) { ...; return 0; })`). See
   "Faking ioctl and libdrm" below.
 - `ScopedFakeKfdEventStream`: built on `ScopedFakeIoctl` and a fake `/dev/kfd`
   path, so the real `amdsmi_init/set_mask/get/stop_gpu_event_notification()` run
   without hardware. It starts with an empty event mask, as the kernel does.
-  Examples: `unit/gpu/kfd_event_formats_test.cc` (wraps the stream and a synthetic GPU in its
-  own `FakeGpuWithKfdEvents` helper) and `unit/system/fake_ioctl_test.cc` (the fake ioctl alone).
+  Examples: `unit/gpu/kfd_event_formats_test.cc` (wraps the stream and a `FakeGpu` in its own
+  `FakeGpuWithKfdEvents` helper) and `unit/system/fake_ioctl_test.cc` (the fake ioctl alone).
 - `FakeKfdTopology` with `WriteGpuNode()`, `WriteCpuNode()` and `WriteIoLink()`: run
   the real `amdsmi_init()` GPU discovery over a `FakeSysfsTree` holding a fake KFD
   topology and DRM entries, and hand out the discovered processor handles by KFD node

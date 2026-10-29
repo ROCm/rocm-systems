@@ -38,6 +38,9 @@ void SetTestVerbosity(uint32_t verbosity);
 std::string FindTestDataFile(const std::string& installed_subdir, const std::string& name,
                              const std::string& source_path);
 
+// The whole file, or an empty string if it cannot be read.
+std::string ReadTextFile(const std::string& path);
+
 // True when the global verbosity is at least STANDARD. For helpers and plain TEST() cases, which
 // have no TestBase to supply VERB().
 inline bool IsVerbose() { return GetTestVerbosity() >= TestBase::VERBOSE_STANDARD; }
