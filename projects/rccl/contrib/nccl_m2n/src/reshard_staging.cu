@@ -554,7 +554,8 @@ static ncclResult_t stagingGetPipePlanEntry(StagingBufferState* staging,
                                             StagingPipePlanCacheEntry** outEntry, bool* cacheMiss) {
   NCCL_M2N_CHECK_ARG(staging != nullptr && outEntry != nullptr && cacheMiss != nullptr, rank,
                      "[STAGING] PIPE plan cache lookup requires staging, entry, and miss outputs");
-  for (int i = 0; i < STAGING_PIPE_CONTROL_SLOTS; i++) {
+  const int numSlots = reshardGetPipeControlSlots();
+  for (int i = 0; i < numSlots; i++) {
     StagingPipePlanCacheEntry& entry = staging->pipePlanCache[i];
     if (stagingPlanMatches(entry, signature)) {
       *outEntry = &entry;
@@ -564,12 +565,12 @@ static ncclResult_t stagingGetPipePlanEntry(StagingBufferState* staging,
   }
 
   int slot = -1;
-  if (preferredSlot >= 0 && preferredSlot < STAGING_PIPE_CONTROL_SLOTS &&
+  if (preferredSlot >= 0 && preferredSlot < numSlots &&
       !staging->pipePlanCache[preferredSlot].hostValid) {
     slot = preferredSlot;
   }
   if (slot < 0) {
-    for (int i = 0; i < STAGING_PIPE_CONTROL_SLOTS; i++) {
+    for (int i = 0; i < numSlots; i++) {
       if (!staging->pipePlanCache[i].hostValid) {
         slot = i;
         break;
@@ -578,7 +579,7 @@ static ncclResult_t stagingGetPipePlanEntry(StagingBufferState* staging,
   }
   if (slot < 0) {
     slot = staging->pipePlanCacheNextVictim;
-    staging->pipePlanCacheNextVictim = (staging->pipePlanCacheNextVictim + 1) % STAGING_PIPE_CONTROL_SLOTS;
+    staging->pipePlanCacheNextVictim = (staging->pipePlanCacheNextVictim + 1) % numSlots;
   }
 
   StagingPipePlanCacheEntry& entry = staging->pipePlanCache[slot];
@@ -2900,7 +2901,7 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
   const ReshardStagingPipeSignature stagingPipeSignature =
     stagingProcessPipeSignature(stagingMeshSignature, stagingTensorSignature);
   const int stagingControlSlotCount =
-    (copyAlgo == RESHARD_COPY_ALGO_PIPE) ? STAGING_PIPE_CONTROL_SLOTS : STAGING_DEFAULT_CONTROL_SLOTS;
+    (copyAlgo == RESHARD_COPY_ALGO_PIPE) ? reshardGetPipeControlSlots() : STAGING_DEFAULT_CONTROL_SLOTS;
   int persistentControlSlot = 0;
   bool persistentControlSlotValid = false;
   if (copyAlgo == RESHARD_COPY_ALGO_PIPE) {
@@ -3114,7 +3115,7 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
         launchDevCommB = splitComms.inB ? splitDevCommB : splitDevCommA;
       }
     } else if (copyAlgo == RESHARD_COPY_ALGO_PIPE) {
-      const int persistentControlSlots = STAGING_PIPE_CONTROL_SLOTS;
+      const int persistentControlSlots = reshardGetPipeControlSlots();
       NCCL_M2N_CHECK_ARG(resourceGinSignalCount <= std::numeric_limits<int>::max() / persistentControlSlots &&
                            resourceGinCounterCount <= std::numeric_limits<int>::max() / persistentControlSlots,
                          world_rank,

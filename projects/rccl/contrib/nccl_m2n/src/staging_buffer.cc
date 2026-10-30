@@ -1172,7 +1172,7 @@ ncclResult_t stagingBufferFinalize(StagingBufferState* state) {
   }
   stagingPipeHostRmaPipelineDestroy(state->hostRmaPipeline);
   state->hostRmaPipeline = nullptr;
-  for (int i = 0; i < STAGING_PIPE_CONTROL_SLOTS; i++) {
+  for (int i = 0; i < STAGING_PIPE_MAX_CONTROL_SLOTS; i++) {
     StagingPipePlanCacheEntry& entry = state->pipePlanCache[i];
     delete entry.hostParams;
     entry.hostParams = nullptr;
