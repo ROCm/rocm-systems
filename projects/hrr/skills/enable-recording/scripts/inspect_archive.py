@@ -111,6 +111,7 @@ REGISTER_FAT_BINARY = {
     16: 560,
     17: 561,
     18: 563,
+    19: 563,
 }
 FAT_BINARY_HASH_OFFSET = EVENT_HEADER_BYTES + 8
 HARDWARE_ID_FIELDS = ("pci", "uuid", "luid")

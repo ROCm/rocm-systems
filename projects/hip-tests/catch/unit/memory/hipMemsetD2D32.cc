@@ -11,6 +11,7 @@
 #include <hip_test_checkers.hh>
 #include <hip_test_kernels.hh>
 #include <hip_test_defgroups.hh>
+#include "hipMemsetD2D_common.hh"
 /**
  * @addtogroup hipMemsetD2D32 hipMemsetD2D32
  * @{
@@ -45,7 +46,7 @@ HIP_TEST_CASE(Unit_hipMemsetD2D32_BasicFunctional) {
   std::vector<int>A_h(sizeElements, 1);
   HIP_CHECK(hipMemAllocPitch(&A_d, &pitch_A, width, numH, sizeof(int)));
 
-  HIP_CHECK(hipMemsetD2D32(A_d, pitch_A, memsetval, width, numH));
+  HIP_CHECK(hipMemsetD2D32(A_d, pitch_A, memsetval, numW, numH));
   HIP_CHECK(hipMemcpy2D(A_h.data(), width, reinterpret_cast<void *>(A_d), pitch_A, width, numH, hipMemcpyDeviceToHost));
 
   for (size_t i = 0; i < sizeElements; i++) {
@@ -81,7 +82,7 @@ HIP_TEST_CASE(Unit_hipMemsetD2D32_UnEvenRowsCols) {
   HIP_CHECK(hipMemAllocPitch(&A_d, &devPitch, sizeof(int) * cols, rows,
                              sizeof(int)));
 
-  HIP_CHECK(hipMemsetD2D32(A_d, devPitch, memsetval, sizeof(int) * cols, rows));
+  HIP_CHECK(hipMemsetD2D32(A_d, devPitch, memsetval, cols, rows));
   HIP_CHECK(hipMemcpy2D(B_h.data(), sizeof(int) * cols, reinterpret_cast<void *>(A_d), devPitch, sizeof(int) * cols, rows,
                         hipMemcpyDeviceToHost));
 
@@ -165,8 +166,8 @@ HIP_TEST_CASE(Unit_hipMemsetD2D32_ShortRowPadding) {
   uint8_t* A_d = nullptr;
   HIP_CHECK(hipMalloc(&A_d, allocSize));
   HIP_CHECK(hipMemset(A_d, paddingVal, allocSize));
-  HIP_CHECK(hipMemsetD2D32(reinterpret_cast<hipDeviceptr_t>(A_d + origin), pitch, memsetVal, width,
-                           numRows));
+  HIP_CHECK(hipMemsetD2D32(reinterpret_cast<hipDeviceptr_t>(A_d + origin), pitch, memsetVal,
+                           numElements, numRows));
   std::vector<uint8_t> A_h(allocSize);
   HIP_CHECK(hipMemcpy(A_h.data(), A_d, allocSize, hipMemcpyDeviceToHost));
 
@@ -183,6 +184,81 @@ HIP_TEST_CASE(Unit_hipMemsetD2D32_ShortRowPadding) {
   REQUIRE(mismatch.first == A_h.end());
   HIP_CHECK(hipFree(A_d));
 }
+
+/**
+ * Test Description
+ * ------------------------
+ * - Checks element widths, row padding, offset destinations and explicit graph patterns.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemsetD2D32.cc
+ * Test requirements
+ * ------------------------
+ * - HIP_VERSION >= 7.18
+ */
+HIP_TEST_CASE(Unit_hipMemsetD2D32_ElementCountsAndPadding) {
+  const auto mode = GENERATE(TypedFillMode::Direct, TypedFillMode::Graph);
+  CheckTyped2DPadding<uint32_t, false>(mode);
+}
+
+/**
+ * Test Description
+ * ------------------------
+ * - Reject overflowing element counts, invalid widths and typed misalignment.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemsetD2D32.cc
+ * Test requirements
+ * ------------------------
+ * - HIP_VERSION >= 7.18
+ */
+HIP_TEST_CASE(Unit_hipMemsetD2D32_InvalidGeometry) {
+  CheckTyped2DInvalidGeometry<uint32_t, false>();
+}
+
+/**
+ * Test Description
+ * ------------------------
+ * - An aligned destination can have an unaligned offset from a registered base.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemsetD2D32.cc
+ * Test requirements
+ * ------------------------
+ * - HIP_VERSION >= 7.19
+ */
+#if HT_AMD && defined(__linux__)
+HIP_TEST_CASE(Unit_hipMemsetD2D32_RegisteredOffset) {
+  int device = 0, supported = 0;
+  HIP_CHECK(hipGetDevice(&device));
+  HIP_CHECK(hipDeviceGetAttribute(&supported, hipDeviceAttributeHostRegisterSupported, device));
+  if (!supported) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kHostPinnedMemoryUnsupported);
+  }
+  constexpr size_t pitch = 64, height = 3;
+  std::vector<uint8_t> host(pitch * (height + 1), 0xa5);
+  auto expected = host;
+  auto* base = host.data() + 1;
+  HIP_CHECK(hipHostRegister(base, host.size() - 1, hipHostRegisterDefault));
+  void* mapped = nullptr;
+  HIP_CHECK(hipHostGetDevicePointer(&mapped, base, 0));
+  auto* dst = static_cast<uint8_t*>(mapped) + 3;
+  constexpr uint32_t value = 0x93ab7d31;
+  HIP_CHECK(hipMemsetD2D32(reinterpret_cast<hipDeviceptr_t>(dst), pitch, value, 7, height));
+  // An odd byte width at an aligned address must also retain its last byte.
+  HIP_CHECK(hipMemset2D(dst + 28, pitch, 0xbc, 17, height));
+  HIP_CHECK(hipDeviceSynchronize());
+  HIP_CHECK(hipHostUnregister(base));
+  for (size_t row = 0; row < height; ++row) {
+    for (size_t byte = 0; byte < 28; ++byte) {
+      expected[row * pitch + 4 + byte] = static_cast<uint8_t>(value >> (8 * (byte % 4)));
+    }
+    std::fill_n(expected.begin() + row * pitch + 32, 17, 0xbc);
+  }
+  REQUIRE(host == expected);
+}
+#endif
+
 /**
  * End doxygen group MemoryTest.
  * @}

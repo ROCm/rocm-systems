@@ -2899,19 +2899,19 @@ bool KernelBlitManager::fillBuffer2D(device::Memory& memory, const void* pattern
       setArgument(kernels_[fillType], 0, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 1, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 2, sizeof(cl_mem), nullptr);
-      setArgument(kernels_[fillType], 3, sizeof(cl_mem), &mem);
+      setArgument(kernels_[fillType], 3, sizeof(cl_mem), &mem, origin[0]);
     } else if (alignment == sizeof(uint32_t)) {
       setArgument(kernels_[fillType], 0, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 1, sizeof(cl_mem), nullptr);
-      setArgument(kernels_[fillType], 2, sizeof(cl_mem), &mem);
+      setArgument(kernels_[fillType], 2, sizeof(cl_mem), &mem, origin[0]);
       setArgument(kernels_[fillType], 3, sizeof(cl_mem), nullptr);
     } else if (alignment == sizeof(uint16_t)) {
       setArgument(kernels_[fillType], 0, sizeof(cl_mem), nullptr);
-      setArgument(kernels_[fillType], 1, sizeof(cl_mem), &mem);
+      setArgument(kernels_[fillType], 1, sizeof(cl_mem), &mem, origin[0]);
       setArgument(kernels_[fillType], 2, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 3, sizeof(cl_mem), nullptr);
     } else {
-      setArgument(kernels_[fillType], 0, sizeof(cl_mem), &mem);
+      setArgument(kernels_[fillType], 0, sizeof(cl_mem), &mem, origin[0]);
       setArgument(kernels_[fillType], 1, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 2, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 3, sizeof(cl_mem), nullptr);
@@ -2932,14 +2932,14 @@ bool KernelBlitManager::fillBuffer2D(device::Memory& memory, const void* pattern
     constexpr bool kDirectVa = true;
     setArgument(kernels_[fillType], 4, sizeof(cl_mem), constBuf, 0, nullptr, kDirectVa);
 
-    uint64_t mem_origin = static_cast<uint64_t>(origin[0]);
+    // Apply the byte offset to the pointer. A registered base need not be pattern-aligned.
+    const uint64_t mem_origin = 0;
     // The kernel bounds its work-items, one per pattern, by the row's pattern count
     uint64_t width = fillSizeX;
     uint64_t height = static_cast<uint64_t>(size[1]);
     uint64_t pitch = static_cast<uint64_t>(surface[0]);
 
     patternSize /= alignment;
-    mem_origin /= alignment;
     pitch /= alignment;
 
     setArgument(kernels_[fillType], 5, sizeof(uint32_t), &patternSize);
