@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <algorithm>
 #include <cstring>
+#include <map>
+#include <memory>
+#include <tuple>
 #include <type_traits>
 
 #include <hip/hip_runtime.h>
@@ -2967,6 +2971,142 @@ static amd::CopyMetadata buildCopyMetadataFromAttrs(hipExtMemcpyAttributes* attr
   return metadata;
 }
 
+// Reuse one small allocation per stream. While a command holds another
+// reference, allocate separately: waiting here can deadlock earlier stream work.
+std::shared_ptr<amd::Buffer> Stream::AcquireBatchStorage(amd::Context& context, size_t bytes) {
+  constexpr size_t kCacheBytes = 4096;
+  bool cache = bytes <= kCacheBytes && &context == GetDevice()->asContext();
+  if (cache) {
+    std::scoped_lock lock(lock_);
+    if (smallBatchStorage_) {
+      if (smallBatchStorage_.use_count() == 1) return smallBatchStorage_;
+      cache = false;
+    }
+  }
+  auto storage = std::shared_ptr<amd::Buffer>(
+      new (context) amd::Buffer(context, CL_MEM_ALLOC_HOST_PTR, cache ? kCacheBytes : bytes),
+      [](amd::Buffer* buffer) {
+        if (buffer != nullptr) buffer->release();
+      });
+  if (!storage || !storage->create(nullptr, /*sysMemAlloc=*/true) ||
+      storage->getHostMem() == nullptr) {
+    return {};
+  }
+  if (cache) {
+    std::scoped_lock lock(lock_);
+    if (!smallBatchStorage_) smallBatchStorage_ = storage;
+  }
+  return storage;
+}
+
+// DuringApiCall sources must survive both queued GPU execution and delayed submission.
+// A pinned, command-owned snapshot avoids both caller-lifetime dependencies and
+// the host waits of pageable staging, regardless of the original allocation type.
+// Pack all entries into one allocation while keeping 16-byte-aligned origins.
+class HostSourceSnapshots {
+ public:
+  // A registered allocation can have a distinct device alias. Read the CPU mapping.
+  static const char* hostAddress(const void* ptr, const amd::Memory* memory, size_t offset) {
+    if (memory != nullptr && memory->getHostMem() != nullptr) {
+      return static_cast<const char*>(memory->getHostMem()) + offset;
+    }
+    return static_cast<const char*>(ptr);
+  }
+
+  bool add(const void* source, size_t width, size_t& offset, size_t height = 1, size_t depth = 1,
+           size_t row_pitch = 0, size_t slice_pitch = 0) {
+    if (height == 0 || depth == 0 || width > SIZE_MAX / height ||
+        width * height > SIZE_MAX / depth) {
+      return false;
+    }
+    row_pitch = row_pitch ? row_pitch : width;
+    slice_pitch = slice_pitch ? slice_pitch : row_pitch * height;
+    const RegionKey key{
+        reinterpret_cast<uintptr_t>(source), width, height, depth, row_pitch, slice_pitch};
+    const auto existing = offsets_.find(key);
+    if (existing != offsets_.end()) {
+      offset = existing->second;
+      return true;
+    }
+    const size_t bytes = width * height * depth;
+    const size_t padding = (kAlignment - size_ % kAlignment) % kAlignment;
+    if (size_ > SIZE_MAX - padding || bytes > SIZE_MAX - size_ - padding) {
+      return false;
+    }
+    offset = size_ + padding;
+    size_ = offset + bytes;
+    offsets_.emplace(key, offset);
+    regions_.push_back({source, width, height, depth, row_pitch, slice_pitch, offset});
+    return true;
+  }
+
+  bool empty() const { return regions_.empty(); }
+
+  std::shared_ptr<amd::Buffer> capture(amd::Context& context, hip::Stream& stream) const {
+    if (empty()) {
+      return {};
+    }
+    auto snapshot = stream.AcquireBatchStorage(context, size_);
+    if (!snapshot) return {};
+    for (const auto& region : regions_) {
+      for (size_t z = 0; z < region.depth; ++z) {
+        for (size_t y = 0; y < region.height; ++y) {
+          std::memcpy(static_cast<char*>(snapshot->getHostMem()) + region.offset +
+                          (z * region.height + y) * region.width,
+                      static_cast<const char*>(region.source) + z * region.slice_pitch +
+                          y * region.row_pitch,
+                      region.width);
+        }
+      }
+    }
+    return snapshot;
+  }
+
+ private:
+  static constexpr size_t kAlignment = 16;
+  using RegionKey = std::tuple<uintptr_t, size_t, size_t, size_t, size_t, size_t>;
+  struct Region {
+    const void* source;
+    size_t width;
+    size_t height;
+    size_t depth;
+    size_t row_pitch;
+    size_t slice_pitch;
+    size_t offset;
+  };
+  std::map<RegionKey, size_t> offsets_;
+  std::vector<Region> regions_;
+  size_t size_ = 0;
+};
+
+// Snapshot ownership stays on a non-user-visible completion marker. Its storage
+// binding is fixed before enqueue and releases on completion or destruction.
+class SnapshotReleaseMarker final : public amd::Marker {
+ public:
+  static SnapshotReleaseMarker* create(hip::Stream& stream, std::shared_ptr<amd::Buffer> storage) {
+    auto* marker = new SnapshotReleaseMarker(stream, std::move(storage));
+    constexpr bool kNonBlockingCallback = false;
+    if (marker != nullptr &&
+        marker->setCallback(CL_COMPLETE, ReleaseStorage, marker, kNonBlockingCallback)) {
+      return marker;
+    }
+    if (marker != nullptr) {
+      marker->release();
+    }
+    return nullptr;
+  }
+
+ private:
+  SnapshotReleaseMarker(hip::Stream& stream, std::shared_ptr<amd::Buffer> storage)
+      : amd::Marker(stream, false), storage_(std::move(storage)) {
+    setCommandEntryScope(amd::Device::kCacheStateIgnore);
+  }
+  static void CL_CALLBACK ReleaseStorage(cl_event, int32_t, void* marker) {
+    static_cast<SnapshotReleaseMarker*>(marker)->storage_.reset();
+  }
+  std::shared_ptr<amd::Buffer> storage_;
+};
+
 // Builds the batch command covering one device's operation list. `operations` is consumed.
 template <typename Command, typename Operation>
 static amd::Command* CreateBatchCommand(std::vector<Operation>& operations,
@@ -2990,12 +3130,12 @@ static amd::Command* CreateBatchCommand(std::vector<Operation>& operations,
   }
 }
 
-template <typename Command, typename Operation>
-static hipError_t EnqueueBatchCommands(std::vector<std::vector<Operation>>& operations_by_device,
-                                       cl_command_type command_type, hip::Stream& stream,
-                                       bool is_async, amd::Command* stream_wait_cmd,
-                                       amd::Command::EventWaitList& marker_wait_list,
-                                       const amd::Command::EventWaitList* earlier_cmds = nullptr) {
+template <typename Command, typename Operation> static hipError_t EnqueueBatchCommands(
+    std::vector<std::vector<Operation>>& operations_by_device, cl_command_type command_type,
+    hip::Stream& stream, bool is_async, amd::Command* stream_wait_cmd,
+    amd::Command::EventWaitList& marker_wait_list,
+    const amd::Command::EventWaitList* earlier_cmds = nullptr,
+    const std::vector<std::shared_ptr<amd::Buffer>>* snapshots_by_device = nullptr) {
   for (size_t device_id = 0; device_id < operations_by_device.size(); ++device_id) {
     std::vector<Operation>& operations = operations_by_device[device_id];
     if (operations.empty()) {
@@ -3019,7 +3159,22 @@ static hipError_t EnqueueBatchCommands(std::vector<std::vector<Operation>>& oper
       return hipErrorOutOfMemory;
     }
 
+    amd::Marker* release_marker = nullptr;
+    const auto snapshot = snapshots_by_device && device_id < snapshots_by_device->size()
+                              ? (*snapshots_by_device)[device_id]
+                              : nullptr;
+    if (snapshot) {
+      release_marker = SnapshotReleaseMarker::create(*queue_stream, snapshot);
+      if (release_marker == nullptr) {
+        batch_cmd->release();
+        return hipErrorOutOfMemory;
+      }
+    }
     batch_cmd->enqueue();
+    if (release_marker != nullptr) {
+      release_marker->enqueue();
+      release_marker->release();
+    }
     if (!is_async) {
       batch_cmd->queue()->finishCommand(batch_cmd);
     } else if (queue_stream != &stream) {
@@ -3214,6 +3369,8 @@ struct BatchCopyRun {
 struct BatchCopyClassification {
   std::vector<BatchCopyRun> runs;
   bool ordered = false;
+  size_t last_sync_run = SIZE_MAX;
+  std::vector<std::shared_ptr<amd::Buffer>> snapshots;
   std::vector<size_t> host_to_host_indices;
 };
 
@@ -3224,7 +3381,7 @@ static hipError_t ClassifyMemcpyBatch(void** dsts, void** srcs, size_t* sizes, s
                                       size_t count, hipExtMemcpyAttributes* attrs,
                                       size_t* attrsIdxs, size_t numAttrs, hip::Stream& stream,
                                       bool isAsync, size_t* failIdx,
-                                      BatchCopyClassification& classification) {
+                                      BatchCopyClassification& classification, bool immediate) {
   // Reports the entry a per-entry error refers to.
   const auto fail = [failIdx](size_t i, hipError_t error) {
     if (failIdx != nullptr) *failIdx = i;
@@ -3351,6 +3508,8 @@ static hipError_t ClassifyMemcpyBatch(void** dsts, void** srcs, size_t* sizes, s
       hipMemcpyFlagExtOpSwap | hipMemcpyFlagExtOpIndirectSrc | hipMemcpyFlagExtOpIndirectDst;
   size_t attrIdx = 0;
 
+  std::vector<HostSourceSnapshots> sources;
+  std::vector<size_t> first_source;
   auto classifyEntries = [&](auto waitSignalTag) -> hipError_t {
     constexpr bool withWaitSignal = decltype(waitSignalTag)::value;
     for (size_t i = 0; i < count; ++i) {
@@ -3434,6 +3593,41 @@ static hipError_t ClassifyMemcpyBatch(void** dsts, void** srcs, size_t* sizes, s
       amd::CopyMetadata metadata =
           buildCopyMetadataFromAttrs(attrs, attrsIdxs, numAttrs, i, isAsync);
 
+      // A graph rebuilds its commands at launch. Immediate submissions must
+      // finish reading ephemeral host sources before returning to the caller.
+      bool complete_during_call = false;
+      if (immediate &&
+          metadata.srcAccessOrder_ == amd::CopyMetadata::kSrcAccessOrderDuringApiCall) {
+        if (copyFlags & kExtOpFlagMask) {
+          // Swaps write the source and indirect entries dereference pointer holders.
+          complete_during_call = true;
+        } else if (type != hipHostToHost && dstMemories[i] != nullptr &&
+                   (srcMemories[i] == nullptr ||
+                    getMemoryType(srcMemories[i]) == hipMemoryTypeHost)) {
+          if (sources.empty()) {
+            sources.resize(g_devices.size());
+            first_source.resize(g_devices.size());
+          }
+          const int device = dstMemories[i]->getUserData().deviceId;
+          if (sources[device].empty()) first_source[device] = i;
+          const char* source =
+              HostSourceSnapshots::hostAddress(srcs[i], srcMemories[i], srcOffsets[i]);
+          if (!sources[device].add(source, sizes[i], srcOffsets[i])) {
+            return fail(i, hipErrorInvalidValue);
+          }
+          // Bind the packed buffer after validating every entry, before submission.
+          metadata.hostSnapshot_ = true;
+          if (!hasWaitSignal) {
+            // Keep unbound snapshots out of device-to-device copy processing.
+            if constexpr (withWaitSignal) startRun(RunKind::kCopy, device);
+            copy_ops_by_device[device].emplace_back(nullptr, dstMemories[i], srcOffsets[i],
+                                                    dstOffsets[i], sizes[i], metadata);
+            continue;
+          }
+          type = hipCopyBuffer;
+        }
+      }
+
       // Validated up front; non-zero only for swap entries.
       const size_t sizeB = (sizesDst != nullptr) ? sizesDst[i] : 0;
 
@@ -3442,7 +3636,9 @@ static hipError_t ClassifyMemcpyBatch(void** dsts, void** srcs, size_t* sizes, s
         case hipCopyBufferSDMA:
         case hipCopyBufferP2P: {
           int device_id;
-          if (type == hipCopyBufferP2P) {
+          if (metadata.hostSnapshot_) {
+            device_id = dstMemories[i]->getUserData().deviceId;
+          } else if (type == hipCopyBufferP2P) {
             device_id = stream.DeviceId();
           } else {
             const hipMemoryType src_memory_type = getMemoryType(srcMemories[i]);
@@ -3536,6 +3732,15 @@ static hipError_t ClassifyMemcpyBatch(void** dsts, void** srcs, size_t* sizes, s
           break;
         }
       }
+      if (complete_during_call) {
+        classification.last_sync_run = runs.size();
+        // A later entry may wait on the caller. Keep it out of the prefix
+        // that must complete before returning the original operands.
+        if (ordered && i + 1 < count) {
+          closeRun();
+          run_kind = RunKind::kNone;
+        }
+      }
     }
 
     return hipSuccess;
@@ -3544,6 +3749,24 @@ static hipError_t ClassifyMemcpyBatch(void** dsts, void** srcs, size_t* sizes, s
                                                                : classifyEntries(std::false_type{});
   if (status != hipSuccess) return status;
   closeRun();
+  classification.snapshots.resize(sources.size());
+  for (size_t device = 0; device < sources.size(); ++device) {
+    if (sources[device].empty()) continue;
+    auto& snapshot = classification.snapshots[device];
+    snapshot = sources[device].capture(*g_devices[device]->asContext(), stream);
+    if (!snapshot) return fail(first_source[device], hipErrorOutOfMemory);
+    for (auto& run : runs) {
+      for (auto& op : run.copy_ops[device]) {
+        if (op.metadata.hostSnapshot_) op.srcMemory = snapshot.get();
+        // A companion linear transfer on the same device must not force
+        // the batch through ROCr's synchronous fallback when SDMA is off.
+        if (!op.hasWaitSignal() && op.metadata.copyOpType_ == amd::CopyMetadata::kCopyOpLinear &&
+            op.srcMemory->getContext().devices()[0] == op.dstMemory->getContext().devices()[0]) {
+          op.metadata.copyEnginePreference_ = amd::CopyMetadata::BLIT;
+        }
+      }
+    }
+  }
   return hipSuccess;
 }
 
@@ -3561,8 +3784,8 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
   }
 
   BatchCopyClassification classification;
-  status = ClassifyMemcpyBatch(dsts, srcs, sizes, sizesDst, waits, signals, count, attrs,
-                               attrsIdxs, numAttrs, stream, isAsync, failIdx, classification);
+  status = ClassifyMemcpyBatch(dsts, srcs, sizes, sizesDst, waits, signals, count, attrs, attrsIdxs,
+                               numAttrs, stream, isAsync, failIdx, classification, true);
   if (status != hipSuccess) {
     return status;
   }
@@ -3579,22 +3802,9 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
   amd::Command::EventWaitList marker_wait_list;
   amd::Command* stream_wait_cmd = stream.getLastQueuedCommand(true);
 
-  if (!ordered) {
-    BatchCopyRun& run = classification.runs.front();
-    status = EnqueueBatchCommands<amd::BatchCopyMemoryCommand>(run.copy_ops, ROCCLR_COMMAND_BATCH_COPY_BUFFER, stream, isAsync, stream_wait_cmd, marker_wait_list);
-    if (status == hipSuccess)
-      status = EnqueueBatchCommands<amd::BatchWriteMemoryCommand>(
-          run.write_ops, ROCCLR_COMMAND_BATCH_WRITE_BUFFER, stream, isAsync, stream_wait_cmd,
-          marker_wait_list);
-    if (status == hipSuccess)
-      status = EnqueueBatchCommands<amd::BatchReadMemoryCommand>(
-          run.read_ops, ROCCLR_COMMAND_BATCH_READ_BUFFER, stream, isAsync, stream_wait_cmd,
-          marker_wait_list);
-    if (stream_wait_cmd != nullptr) stream_wait_cmd->release();
-    return EnqueueBatchMarker(status, stream, marker_wait_list);
-  }
   size_t prev_run_begin = 0;
-  for (BatchCopyRun& run : classification.runs) {
+  for (size_t index = 0; index < classification.runs.size(); ++index) {
+    BatchCopyRun& run = classification.runs[index];
     // A run also follows what the previous run queued on other devices' streams. That run
     // followed its own predecessor, so the earlier ones are covered.
     const amd::Command::EventWaitList earlier_cmds(marker_wait_list.begin() + prev_run_begin,
@@ -3605,7 +3815,7 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
     if (status == hipSuccess) {
       status = EnqueueBatchCommands<amd::BatchCopyMemoryCommand>(
           run.copy_ops, ROCCLR_COMMAND_BATCH_COPY_BUFFER, stream, isAsync, run_wait_cmd,
-          marker_wait_list, earlier);
+          marker_wait_list, earlier, &classification.snapshots);
     }
     if (status == hipSuccess) {
       status = EnqueueBatchCommands<amd::BatchWriteMemoryCommand>(
@@ -3619,6 +3829,10 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
     }
     if (ordered && run_wait_cmd != nullptr) {
       run_wait_cmd->release();
+    }
+    if (index == classification.last_sync_run) {
+      for (auto* event : marker_wait_list) event->awaitCompletion();
+      stream.finish();
     }
   }
 
@@ -3637,9 +3851,9 @@ hipError_t ihipMemcpyBatchCreateCommands(void** dsts, void** srcs, size_t* sizes
                                          size_t numAttrs, hip::Stream& stream,
                                          std::vector<amd::Command*>& commands) {
   BatchCopyClassification classification;
-  hipError_t status = ClassifyMemcpyBatch(dsts, srcs, sizes, sizesDst, waits, signals, count,
-                                          attrs, attrsIdxs, numAttrs, stream, /*isAsync=*/true,
-                                          /*failIdx=*/nullptr, classification);
+  hipError_t status = ClassifyMemcpyBatch(dsts, srcs, sizes, sizesDst, waits, signals, count, attrs,
+                                          attrsIdxs, numAttrs, stream, /*isAsync=*/true,
+                                          /*failIdx=*/nullptr, classification, false);
   if (status != hipSuccess) {
     return status;
   }
@@ -3814,7 +4028,19 @@ static hipError_t ihipMemcpy3DBatch(size_t numOps, struct hipMemcpy3DBatchOp* op
   hip::Stream* hip_stream = hip::getStream(stream);
 
   std::vector<std::vector<amd::BatchCopyRectOp>> copy_ops_by_device(g_devices.size());
-  std::vector<std::pair<size_t, HIP_MEMCPY3D>> per_entry_copies;
+  struct EntryCopy {
+    size_t index;
+    HIP_MEMCPY3D desc;
+    std::shared_ptr<amd::Buffer> source_snapshot;
+    amd::BufferRect source_rect{};
+    amd::BufferRect destination_rect{};
+    amd::Memory* destination = nullptr;
+    amd::Coord3D destination_origin = {0, 0, 0};
+    amd::Coord3D region = {0, 0, 0};
+    bool destination_image = false;
+  };
+  std::vector<HostSourceSnapshots> host_sources(g_devices.size());
+  std::vector<EntryCopy> per_entry_copies;
   std::vector<HIP_MEMCPY3D> host_copies;
   for (size_t i = 0; i < numOps; ++i) {
     const hipMemcpySrcAccessOrder access_order = opList[i].srcAccessOrder;
@@ -3851,8 +4077,79 @@ static hipError_t ihipMemcpy3DBatch(size_t numOps, struct hipMemcpy3DBatchOp* op
       *failIdx = i;
       return status;
     }
+    // Capture host bytes before return, independently of stream execution.
+    // A completion marker retains this packed copy until device reads finish,
+    // including deferred dispatch and pinned/registered original sources.
+    if (access_order == hipMemcpySrcAccessOrderDuringApiCall &&
+        desc.srcMemoryType == hipMemoryTypeHost && dst_memory_type != hipMemoryTypeHost &&
+        (desc.dstMemoryType != hipMemoryTypeHost || src_memory_type != hipMemoryTypeHost)) {
+      const bool layered_1d =
+          dst_image != nullptr && dst_image->getType() == CL_MEM_OBJECT_IMAGE1D_ARRAY;
+      amd::Memory* destination = dst_image;
+      if (destination == nullptr) {
+        size_t offset = 0;
+        destination = getMemoryObject(hip::getCurrentDevice(), desc.dstDevice, offset);
+      }
+      if (destination == nullptr) {
+        *failIdx = i;
+        HIP_RETURN(hipErrorInvalidValue);
+      }
+      size_t src_offset = 0;
+      const amd::Memory* src_memory =
+          getMemoryObject(hip::getCurrentDevice(), desc.srcHost, src_offset);
+      // Array extents count elements. Bound the CPU reads in bytes, including
+      // the last row of the last slice and any interior registered pointer.
+      const size_t row_pitch = layered_1d ? src_rect.slicePitch_ : src_rect.rowPitch_;
+      size_t end = desc.srcXInBytes;
+      const auto advance = [&](size_t count, size_t stride) {
+        if (count != 0 && stride > (SIZE_MAX - end) / count) return false;
+        end += count * stride;
+        return true;
+      };
+      if ((desc.srcHeight && src_rect.rowPitch_ > SIZE_MAX / desc.srcHeight) ||
+          !advance(desc.srcZ, src_rect.slicePitch_) || !advance(desc.srcY, src_rect.rowPitch_)) {
+        *failIdx = i;
+        return hipErrorInvalidValue;
+      }
+      const size_t start = end;
+      if (!advance(desc.Depth - 1, src_rect.slicePitch_) || !advance(desc.Height - 1, row_pitch) ||
+          !advance(1, desc.WidthInBytes) ||
+          (src_memory &&
+           (src_offset > src_memory->getSize() || end > src_memory->getSize() - src_offset))) {
+        *failIdx = i;
+        return hipErrorInvalidValue;
+      }
+      const char* source = HostSourceSnapshots::hostAddress(desc.srcHost, src_memory, src_offset);
+      size_t snapshot_offset = 0;
+      if (end > UINTPTR_MAX - reinterpret_cast<uintptr_t>(source) ||
+          !host_sources[destination->getUserData().deviceId].add(
+              source + start, desc.WidthInBytes, snapshot_offset, desc.Height, desc.Depth,
+              row_pitch, src_rect.slicePitch_)) {
+        *failIdx = i;
+        HIP_RETURN(hipErrorInvalidValue);
+      }
+      const amd::Coord3D packed_origin = {snapshot_offset, 0, 0};
+      const amd::Coord3D packed_region = {desc.WidthInBytes, layered_1d ? 1 : desc.Height,
+                                          layered_1d ? desc.Height : desc.Depth};
+      amd::BufferRect packed_source_rect;
+      if (!packed_source_rect.create(packed_origin.c, packed_region.c, desc.WidthInBytes,
+                                     desc.WidthInBytes * (layered_1d ? 1 : desc.Height))) {
+        *failIdx = i;
+        HIP_RETURN(hipErrorInvalidValue);
+      }
+      per_entry_copies.push_back({i,
+                                  desc,
+                                  {},
+                                  packed_source_rect,
+                                  dst_rect,
+                                  destination,
+                                  dst_origin,
+                                  copy_region,
+                                  dst_image != nullptr});
+      continue;
+    }
     if (src_memory_type == hipMemoryTypeArray || dst_memory_type == hipMemoryTypeArray) {
-      per_entry_copies.emplace_back(i, desc);
+      per_entry_copies.push_back({i, desc, {}});
       continue;
     }
 
@@ -3899,8 +4196,24 @@ static hipError_t ihipMemcpy3DBatch(size_t numOps, struct hipMemcpy3DBatchOp* op
         break;
       case hipWriteBuffer:
       case hipReadBuffer:
-        per_entry_copies.emplace_back(i, desc);
+        per_entry_copies.push_back({i, desc, {}});
         break;
+    }
+  }
+
+  std::vector<std::shared_ptr<amd::Buffer>> host_snapshots(g_devices.size());
+  for (size_t device_id = 0; device_id < host_sources.size(); ++device_id) {
+    host_snapshots[device_id] =
+        host_sources[device_id].capture(*g_devices[device_id]->asContext(), *hip_stream);
+    if (!host_sources[device_id].empty() && !host_snapshots[device_id]) {
+      for (const auto& entry : per_entry_copies) {
+        if (entry.destination != nullptr &&
+            entry.destination->getUserData().deviceId == static_cast<int>(device_id)) {
+          *failIdx = entry.index;
+          break;
+        }
+      }
+      HIP_RETURN(hipErrorOutOfMemory);
     }
   }
 
@@ -3920,11 +4233,28 @@ static hipError_t ihipMemcpy3DBatch(size_t numOps, struct hipMemcpy3DBatchOp* op
     }
   }
 
+  for (auto& entry : per_entry_copies) {
+    if (entry.destination == nullptr) {
+      continue;
+    }
+    const int device_id = entry.destination->getUserData().deviceId;
+    entry.source_snapshot = host_snapshots[device_id];
+    if (!entry.destination_image) {
+      // Use the ordinary destination queue and batched rectangle machinery.
+      // This materializes both memory views on the executing device.
+      amd::CopyMetadata metadata(true, amd::CopyMetadata::CopyEnginePreference::NONE);
+      metadata.hostSnapshot_ = true;
+      copy_ops_by_device[device_id].emplace_back(entry.source_snapshot.get(), entry.destination,
+                                                 entry.source_rect, entry.destination_rect,
+                                                 entry.region, metadata);
+    }
+  }
+
   amd::Command::EventWaitList marker_wait_list;
   amd::Command* stream_wait_cmd = hip_stream->getLastQueuedCommand(true);
   hipError_t status = EnqueueBatchCommands<amd::BatchCopyMemoryRectCommand>(
       copy_ops_by_device, ROCCLR_COMMAND_BATCH_COPY_BUFFER_RECT, *hip_stream, true, stream_wait_cmd,
-      marker_wait_list);
+      marker_wait_list, nullptr, &host_snapshots);
   if (stream_wait_cmd != nullptr) {
     stream_wait_cmd->release();
   }
@@ -3933,10 +4263,61 @@ static hipError_t ihipMemcpy3DBatch(size_t numOps, struct hipMemcpy3DBatchOp* op
     return status;
   }
 
-  for (auto& [index, desc] : per_entry_copies) {
-    status = ihipMemcpyParam3D(&desc, stream, true);
+  for (auto& entry : per_entry_copies) {
+    if (entry.destination != nullptr && !entry.destination_image) {
+      continue;
+    }
+    if (!entry.source_snapshot) {
+      status = ihipMemcpyParam3D(&entry.desc, stream, true);
+    } else {
+      const amd::Coord3D source_origin = {entry.source_rect.start_, 0, 0};
+      hip::Stream* copy_stream = hip_stream;
+      amd::Command::EventWaitList wait_list;
+      amd::Command* previous = nullptr;
+      amd::Device* owner = entry.destination->GetDeviceById();
+      // Preserve the existing owner-queue routing for array uploads.
+      if (owner != &hip_stream->device()) {
+        copy_stream = hip::getNullStream(owner->context());
+        previous = hip_stream->getLastQueuedCommand(true);
+        if (previous != nullptr) {
+          wait_list.push_back(previous);
+        }
+      }
+      if (copy_stream == nullptr) {
+        if (previous != nullptr) {
+          previous->release();
+        }
+        status = hipErrorOutOfMemory;
+        *failIdx = entry.index;
+        break;
+      }
+      // Shader copies consume pinned image sources without a staging wait.
+      amd::CopyMetadata metadata(true, amd::CopyMetadata::CopyEnginePreference::BLIT);
+      metadata.hostSnapshot_ = true;
+      amd::Command* command = new amd::CopyMemoryCommand(
+          *copy_stream, CL_COMMAND_COPY_BUFFER_TO_IMAGE, wait_list, *entry.source_snapshot,
+          *entry.destination, source_origin, entry.destination_origin, entry.region,
+          entry.source_rect, entry.destination_rect, metadata);
+      if (previous != nullptr) {
+        previous->release();
+      }
+      if (command == nullptr) {
+        status = hipErrorOutOfMemory;
+      } else {
+        amd::Marker* release_marker =
+            SnapshotReleaseMarker::create(*copy_stream, entry.source_snapshot);
+        if (release_marker == nullptr) {
+          command->release();
+          status = hipErrorOutOfMemory;
+        } else {
+          status = ihipMemcpyCmdEnqueue(command, true, hip_stream);
+          release_marker->enqueue();
+          release_marker->release();
+        }
+      }
+    }
     if (status != hipSuccess) {
-      *failIdx = index;
+      *failIdx = entry.index;
       break;
     }
   }
