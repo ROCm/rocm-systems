@@ -698,6 +698,54 @@ graph:
   Unit_hipStreamBeginCapture_Negative_DetectingInvalidCapture:
     <<: *level_default
     tags: [capture]
+  Unit_hipStreamBeginCapture_ThreadLocal_SameDevice_SyncInvalidates:
+    <<: *level_default
+    tags: [capture]
+  Unit_hipStreamBeginCapture_Global_SameDevice_SyncInvalidates:
+    <<: *level_default
+    tags: [capture]
+  Unit_hipStreamBeginCapture_Relaxed_SameDevice_SyncInvalidates:
+    <<: *level_default
+    tags: [capture]
+  Unit_hipStreamBeginCapture_Global_DifferentDevice_SyncDoesNotInvalidate:
+    <<: *level_default
+    tags: [capture, multigpu]
+  Unit_hipStreamBeginCapture_ThreadLocal_DifferentDevice_SyncDoesNotInvalidate:
+    <<: *level_default
+    tags: [capture, multigpu]
+  Unit_hipStreamBeginCapture_Relaxed_DifferentDevice_SyncDoesNotInvalidate:
+    <<: *level_default
+    tags: [capture, multigpu]
+  Unit_hipStreamBeginCapture_ThreadLocal_GraphLaunch_DifferentDevice:
+    <<: *level_default
+    tags: [capture, multigpu]
+  Unit_hipStreamBeginCapture_NonBlocking_ThreadLocal_SameDevice_SyncDoesNotInvalidate:
+    <<: *level_default
+    tags: [capture]
+  Unit_hipStreamBeginCapture_NonBlocking_Global_SameDevice_SyncDoesNotInvalidate:
+    <<: *level_default
+    tags: [capture]
+  Unit_hipStreamBeginCapture_NonBlocking_Relaxed_SameDevice_SyncDoesNotInvalidate:
+    <<: *level_default
+    tags: [capture]
+  Unit_hipStreamBeginCapture_NonBlocking_ThreadLocal_SameThread_SyncDoesNotInvalidate:
+    <<: *level_default
+    tags: [capture]
+  Unit_hipStreamBeginCapture_NonBlocking_Global_SameThread_SyncDoesNotInvalidate:
+    <<: *level_default
+    tags: [capture]
+  Unit_hipStreamBeginCapture_NonBlocking_Relaxed_SameThread_SyncDoesNotInvalidate:
+    <<: *level_default
+    tags: [capture]
+  Unit_hipStreamBeginCapture_NonBlocking_DeviceSynchronize_Invalidates:
+    <<: *level_default
+    tags: [capture]
+  Unit_hipStreamBeginCapture_BlockingJoiner_LegacySyncInvalidates:
+    <<: *level_default
+    tags: [capture]
+  Unit_hipStreamBeginCapture_NonBlockingJoiner_LegacySyncDoesNotInvalidate:
+    <<: *level_default
+    tags: [capture]
   Unit_hipStreamBeginCapture_Positive_CapturingMultGraphsFrom1Strm:
     <<: *level_default
     tags: [capture]

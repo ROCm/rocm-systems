@@ -81,6 +81,17 @@ void Stream::InvalidateCapture() {
 }
 
 // ================================================================================================
+bool Stream::CaptureHasBlockingStream() const {
+  if ((flags_ & hipStreamNonBlocking) == 0) {
+    return true;
+  }
+  // captureStreams_ holds the streams that joined the capture, excluding the origin.
+  std::scoped_lock lock(lock_);
+  return std::any_of(captureStreams_.begin(), captureStreams_.end(),
+                     [](const hip::Stream* s) { return (s->Flags() & hipStreamNonBlocking) == 0; });
+}
+
+// ================================================================================================
 void Stream::ResetCaptureStateLocked(bool preserveInvalidated) {
   for (auto event : captureEvents_) {
     reinterpret_cast<hip::Event*>(event)->SetCaptureStream(nullptr);

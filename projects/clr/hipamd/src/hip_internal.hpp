@@ -274,7 +274,13 @@ HIP_PUBLIC_API void __hipOnError(const void *err_info);
 // Invalidation is device-scoped, not thread-scoped or mode-scoped. A sync API invalidates
 // all captures on the same device, regardless of which thread they belong to or what
 // capture mode they use.
-#define INVALIDATE_DEVICE_CAPTURING_AND_RETURN(err)                                                \
+//
+// exemptNonBlocking: only the legacy (null) stream APIs have an implicit dependency on a
+// capturing stream, and only on a blocking one. With exemptNonBlocking set, a capture is skipped
+// when neither its origin nor any stream that joined it (through an event wait) is a blocking
+// stream. A capture with a blocking participant is always invalidated. Device-wide sync APIs
+// pass false: they invalidate every capture on the device, blocking or not (SWDEV-612450).
+#define INVALIDATE_DEVICE_CAPTURING_AND_RETURN(err, exemptNonBlocking)                             \
   {                                                                                                \
     int _devId = hip::ihipGetDevice();                                                             \
     bool _found = false;                                                                           \
@@ -282,6 +288,9 @@ HIP_PUBLIC_API void __hipOnError(const void *err_info);
       amd::ScopedLock lock(g_streamSetLock);                                                      \
       for (auto* _s : g_allCapturingStreams) {                                                    \
         if (_s->DeviceId() == _devId) {                                                           \
+          if ((exemptNonBlocking) && !_s->CaptureHasBlockingStream()) {                            \
+            continue;                                                                              \
+          }                                                                                        \
           _s->InvalidateCapture();                                                                 \
           _found = true;                                                                           \
         }                                                                                          \
@@ -290,14 +299,15 @@ HIP_PUBLIC_API void __hipOnError(const void *err_info);
     if (_found) return err;                                                                        \
   }
 
-// Device sync is not supported during capture.
+// Device sync is not supported during capture, whatever the flags of the capturing streams.
 #define CHECK_SUPPORTED_DURING_CAPTURE()                                                           \
-  INVALIDATE_DEVICE_CAPTURING_AND_RETURN(hipErrorStreamCaptureUnsupported)
+  INVALIDATE_DEVICE_CAPTURING_AND_RETURN(hipErrorStreamCaptureUnsupported, false)
 
 // Sync APIs (hipMemset, hipMemcpy, etc.) cannot be called when stream capture is active
-// for any capture mode (Global, ThreadLocal, or Relaxed).
+// for any capture mode (Global, ThreadLocal, or Relaxed), unless every stream in the capture is
+// non-blocking.
 #define CHECK_STREAM_CAPTURING()                                                                   \
-  INVALIDATE_DEVICE_CAPTURING_AND_RETURN(hipErrorStreamCaptureImplicit)
+  INVALIDATE_DEVICE_CAPTURING_AND_RETURN(hipErrorStreamCaptureImplicit, true)
 
 #define STREAM_CAPTURE(name, stream, ...)                                                          \
   hip::getStreamPerThread(stream);                                                                 \
@@ -492,6 +502,10 @@ namespace hip {
     /// every stream enrolled in it. Callable from the origin or from any participant, and a
     /// no-op on a stream that is not taking part in a capture.
     void InvalidateCapture();
+    /// True if this stream, the capture origin, or any stream enrolled in its capture is a
+    /// blocking stream (one without hipStreamNonBlocking, which has an implicit dependency on
+    /// the legacy stream). Meaningful on the origin of a capture.
+    bool CaptureHasBlockingStream() const;
 
     // --- Execution context (green context) lifecycle ---
     /// Marks the stream as detached: its owning ExecutionCtx has been

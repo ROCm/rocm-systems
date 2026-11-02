@@ -18,6 +18,10 @@
  *   - Sync APIs invalidate ALL captures on the SAME device (any thread, any mode)
  *   - Sync APIs do NOT invalidate captures on DIFFERENT devices
  *   - Capture mode (Global/ThreadLocal/Relaxed) is irrelevant for cross-thread invalidation
+ *   - Legacy stream sync APIs (hipMemcpy, hipMemset, ...) invalidate a capture only if a blocking
+ *     stream takes part in it: the origin or any stream that joined it through an event wait.
+ *     A capture whose streams are all non-blocking is not affected.
+ *   - Device-wide sync (hipDeviceSynchronize) always invalidates, blocking or not.
  */
 
 #include <hip_test_common.hh>
@@ -47,7 +51,7 @@ constexpr int kN = 256;
  * Expected (per CUDA Test 10): Thread A's capture is INVALIDATED despite being ThreadLocal mode.
  * Device-scoped invalidation means same-device sync APIs invalidate ALL captures on that device.
  */
-TEST_CASE("ThreadLocal_SameDevice_SyncInvalidates", "[graph][capture][multithreaded]") {
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_ThreadLocal_SameDevice_SyncInvalidates) {
   hipStream_t streamA = nullptr;
   int *dA = nullptr, *dB = nullptr, *hB = nullptr;
   hipGraph_t graphA = nullptr;
@@ -127,7 +131,7 @@ TEST_CASE("ThreadLocal_SameDevice_SyncInvalidates", "[graph][capture][multithrea
  * Expected (per CUDA Test 9): Thread A's capture is INVALIDATED.
  * Same-device sync APIs invalidate ALL captures, regardless of mode.
  */
-TEST_CASE("Global_SameDevice_SyncInvalidates", "[graph][capture][multithreaded]") {
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_Global_SameDevice_SyncInvalidates) {
   hipStream_t streamA = nullptr;
   int *dA = nullptr, *dB = nullptr, *hB = nullptr;
   hipGraph_t graphA = nullptr;
@@ -200,7 +204,7 @@ TEST_CASE("Global_SameDevice_SyncInvalidates", "[graph][capture][multithreaded]"
  * Expected: Thread A's capture is INVALIDATED.
  * Relaxed mode doesn't exempt from device-scoped invalidation.
  */
-TEST_CASE("Relaxed_SameDevice_SyncInvalidates", "[graph][capture][multithreaded]") {
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_Relaxed_SameDevice_SyncInvalidates) {
   hipStream_t streamA = nullptr;
   int *dA = nullptr, *dB = nullptr, *hB = nullptr;
   hipGraph_t graphA = nullptr;
@@ -273,8 +277,7 @@ TEST_CASE("Relaxed_SameDevice_SyncInvalidates", "[graph][capture][multithreaded]
  * Expected (per CUDA Tests 2-4): Thread A's capture is NOT invalidated.
  * Different-device sync APIs do not trigger cross-device invalidation.
  */
-TEST_CASE("Global_DifferentDevice_SyncDoesNotInvalidate",
-          "[graph][capture][multithreaded][multi_device]") {
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_Global_DifferentDevice_SyncDoesNotInvalidate) {
   const int deviceCount = HipTest::getDeviceCount();
   if (deviceCount < 2) {
     HIP_SKIP_TEST(
@@ -360,8 +363,7 @@ TEST_CASE("Global_DifferentDevice_SyncDoesNotInvalidate",
  * Expected (per CUDA Test 1): Thread A's capture is NOT invalidated.
  * This is the original ROCM-1945 scenario that was fixed.
  */
-TEST_CASE("ThreadLocal_DifferentDevice_SyncDoesNotInvalidate",
-          "[graph][capture][multithreaded][multi_device]") {
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_ThreadLocal_DifferentDevice_SyncDoesNotInvalidate) {
   const int deviceCount = HipTest::getDeviceCount();
   if (deviceCount < 2) {
     HIP_SKIP_TEST(
@@ -441,8 +443,7 @@ TEST_CASE("ThreadLocal_DifferentDevice_SyncDoesNotInvalidate",
  *
  * Expected (per CUDA Test 5): Thread A's capture is NOT invalidated.
  */
-TEST_CASE("Relaxed_DifferentDevice_SyncDoesNotInvalidate",
-          "[graph][capture][multithreaded][multi_device]") {
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_Relaxed_DifferentDevice_SyncDoesNotInvalidate) {
   const int deviceCount = HipTest::getDeviceCount();
   if (deviceCount < 2) {
     HIP_SKIP_TEST(
@@ -526,8 +527,7 @@ TEST_CASE("Relaxed_DifferentDevice_SyncDoesNotInvalidate",
  * triggers CHECK_STREAM_CAPTURING() on the null stream. Device-scoped invalidation
  * means it should only affect captures on the same device.
  */
-TEST_CASE("ThreadLocal_GraphLaunch_DifferentDevice",
-          "[graph][capture][multithreaded][multi_device]") {
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_ThreadLocal_GraphLaunch_DifferentDevice) {
   const int deviceCount = HipTest::getDeviceCount();
   if (deviceCount < 2) {
     HIP_SKIP_TEST(
@@ -616,4 +616,478 @@ TEST_CASE("ThreadLocal_GraphLaunch_DifferentDevice",
   HIP_CHECK(hipFree(dB_src));
   HIP_CHECK(hipFree(dB_dst));
   HIP_CHECK(hipStreamDestroy(streamB));
+}
+
+// ================================================================================================
+// Non-blocking stream capture tests (SWDEV-612450).
+//
+// Legacy stream sync APIs (hipMemset, hipMemcpy without stream arg) have no implicit
+// dependency on non-blocking streams. CUDA does NOT invalidate non-blocking captures
+// for these APIs. The following 6 tests cover all 3 capture modes x 2 thread scenarios.
+// ================================================================================================
+
+/**
+ * Test: ThreadLocal capture on a non-blocking stream, sync API from another thread on same device.
+ *
+ * Thread A: ThreadLocal capture on non-blocking stream, GPU 0
+ * Thread B: hipMemcpy on GPU 0 (same device, legacy stream)
+ *
+ * Expected (per CUDA): Thread A's capture is NOT invalidated.
+ * Non-blocking streams have no implicit dependency on the legacy stream.
+ */
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_NonBlocking_ThreadLocal_SameDevice_SyncDoesNotInvalidate) {
+  hipStream_t streamA = nullptr;
+  int *dA = nullptr, *dB = nullptr, *hB = nullptr;
+  hipGraph_t graphA = nullptr;
+  hipError_t captureErrA = hipSuccess;
+  hipError_t endCaptureErrA = hipSuccess;
+  hipError_t syncErrB = hipSuccess;
+
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipStreamCreateWithFlags(&streamA, hipStreamNonBlocking));
+  HIP_CHECK(hipMalloc(&dA, kN * sizeof(int)));
+  HIP_CHECK(hipMalloc(&dB, kN * sizeof(int)));
+  hB = (int*)malloc(kN * sizeof(int));
+  memset(hB, 0, kN * sizeof(int));
+
+  std::promise<void> captureStarted, syncDone;
+  auto captureReady = captureStarted.get_future();
+  auto syncReady = syncDone.get_future();
+
+  std::thread threadA([&]() {
+    HIP_CHECK_THREAD(hipSetDevice(0));
+    captureErrA = hipStreamBeginCapture(streamA, hipStreamCaptureModeThreadLocal);
+    captureStarted.set_value();
+    syncReady.wait();
+
+    if (captureErrA == hipSuccess) {
+      addKernel<<<(kN + 63) / 64, 64, 0, streamA>>>(dA, dA, kN);
+      endCaptureErrA = hipStreamEndCapture(streamA, &graphA);
+    }
+  });
+
+  std::thread threadB([&]() {
+    HIP_CHECK_THREAD(hipSetDevice(0));  // Same device
+    captureReady.wait();
+
+    // Legacy stream sync — should NOT invalidate non-blocking capture
+    syncErrB = hipMemcpy(dB, hB, kN * sizeof(int), hipMemcpyHostToDevice);
+
+    syncDone.set_value();
+  });
+
+  threadA.join();
+  threadB.join();
+  HIP_CHECK_THREAD_FINALIZE();
+
+  INFO("captureErrA=" << captureErrA << " endCaptureErrA=" << endCaptureErrA
+                      << " syncErrB=" << syncErrB);
+
+  REQUIRE(syncErrB == hipSuccess);
+  REQUIRE(captureErrA == hipSuccess);
+  REQUIRE(endCaptureErrA == hipSuccess);
+  REQUIRE(graphA != nullptr);
+
+  if (graphA) HIP_CHECK(hipGraphDestroy(graphA));
+  HIP_CHECK(hipFree(dA));
+  HIP_CHECK(hipFree(dB));
+  free(hB);
+  HIP_CHECK(hipStreamDestroy(streamA));
+}
+
+// ================================================================================================
+/**
+ * Test: Global capture on a non-blocking stream, sync API from another thread on same device.
+ *
+ * Thread A: Global capture on non-blocking stream, GPU 0
+ * Thread B: hipMemcpy on GPU 0 (same device, legacy stream)
+ *
+ * Expected (per CUDA): Thread A's capture is NOT invalidated.
+ */
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_NonBlocking_Global_SameDevice_SyncDoesNotInvalidate) {
+  hipStream_t streamA = nullptr;
+  int *dA = nullptr, *dB = nullptr, *hB = nullptr;
+  hipGraph_t graphA = nullptr;
+  hipError_t captureErrA = hipSuccess;
+  hipError_t endCaptureErrA = hipSuccess;
+  hipError_t syncErrB = hipSuccess;
+
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipStreamCreateWithFlags(&streamA, hipStreamNonBlocking));
+  HIP_CHECK(hipMalloc(&dA, kN * sizeof(int)));
+  HIP_CHECK(hipMalloc(&dB, kN * sizeof(int)));
+  hB = (int*)malloc(kN * sizeof(int));
+  memset(hB, 0, kN * sizeof(int));
+
+  std::promise<void> captureStarted, syncDone;
+  auto captureReady = captureStarted.get_future();
+  auto syncReady = syncDone.get_future();
+
+  std::thread threadA([&]() {
+    HIP_CHECK_THREAD(hipSetDevice(0));
+    captureErrA = hipStreamBeginCapture(streamA, hipStreamCaptureModeGlobal);
+    captureStarted.set_value();
+    syncReady.wait();
+
+    if (captureErrA == hipSuccess) {
+      addKernel<<<(kN + 63) / 64, 64, 0, streamA>>>(dA, dA, kN);
+      endCaptureErrA = hipStreamEndCapture(streamA, &graphA);
+    }
+  });
+
+  std::thread threadB([&]() {
+    HIP_CHECK_THREAD(hipSetDevice(0));  // Same device
+    captureReady.wait();
+
+    syncErrB = hipMemcpy(dB, hB, kN * sizeof(int), hipMemcpyHostToDevice);
+
+    syncDone.set_value();
+  });
+
+  threadA.join();
+  threadB.join();
+  HIP_CHECK_THREAD_FINALIZE();
+
+  INFO("captureErrA=" << captureErrA << " endCaptureErrA=" << endCaptureErrA
+                      << " syncErrB=" << syncErrB);
+
+  REQUIRE(syncErrB == hipSuccess);
+  REQUIRE(captureErrA == hipSuccess);
+  REQUIRE(endCaptureErrA == hipSuccess);
+  REQUIRE(graphA != nullptr);
+
+  if (graphA) HIP_CHECK(hipGraphDestroy(graphA));
+  HIP_CHECK(hipFree(dA));
+  HIP_CHECK(hipFree(dB));
+  free(hB);
+  HIP_CHECK(hipStreamDestroy(streamA));
+}
+
+// ================================================================================================
+/**
+ * Test: Relaxed capture on a non-blocking stream, sync API from another thread on same device.
+ *
+ * Thread A: Relaxed capture on non-blocking stream, GPU 0
+ * Thread B: hipMemcpy on GPU 0 (same device, legacy stream)
+ *
+ * Expected (per CUDA): Thread A's capture is NOT invalidated.
+ */
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_NonBlocking_Relaxed_SameDevice_SyncDoesNotInvalidate) {
+  hipStream_t streamA = nullptr;
+  int *dA = nullptr, *dB = nullptr, *hB = nullptr;
+  hipGraph_t graphA = nullptr;
+  hipError_t captureErrA = hipSuccess;
+  hipError_t endCaptureErrA = hipSuccess;
+  hipError_t syncErrB = hipSuccess;
+
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipStreamCreateWithFlags(&streamA, hipStreamNonBlocking));
+  HIP_CHECK(hipMalloc(&dA, kN * sizeof(int)));
+  HIP_CHECK(hipMalloc(&dB, kN * sizeof(int)));
+  hB = (int*)malloc(kN * sizeof(int));
+  memset(hB, 0, kN * sizeof(int));
+
+  std::promise<void> captureStarted, syncDone;
+  auto captureReady = captureStarted.get_future();
+  auto syncReady = syncDone.get_future();
+
+  std::thread threadA([&]() {
+    HIP_CHECK_THREAD(hipSetDevice(0));
+    captureErrA = hipStreamBeginCapture(streamA, hipStreamCaptureModeRelaxed);
+    captureStarted.set_value();
+    syncReady.wait();
+
+    if (captureErrA == hipSuccess) {
+      addKernel<<<(kN + 63) / 64, 64, 0, streamA>>>(dA, dA, kN);
+      endCaptureErrA = hipStreamEndCapture(streamA, &graphA);
+    }
+  });
+
+  std::thread threadB([&]() {
+    HIP_CHECK_THREAD(hipSetDevice(0));  // Same device
+    captureReady.wait();
+
+    syncErrB = hipMemcpy(dB, hB, kN * sizeof(int), hipMemcpyHostToDevice);
+
+    syncDone.set_value();
+  });
+
+  threadA.join();
+  threadB.join();
+  HIP_CHECK_THREAD_FINALIZE();
+
+  INFO("captureErrA=" << captureErrA << " endCaptureErrA=" << endCaptureErrA
+                      << " syncErrB=" << syncErrB);
+
+  REQUIRE(syncErrB == hipSuccess);
+  REQUIRE(captureErrA == hipSuccess);
+  REQUIRE(endCaptureErrA == hipSuccess);
+  REQUIRE(graphA != nullptr);
+
+  if (graphA) HIP_CHECK(hipGraphDestroy(graphA));
+  HIP_CHECK(hipFree(dA));
+  HIP_CHECK(hipFree(dB));
+  free(hB);
+  HIP_CHECK(hipStreamDestroy(streamA));
+}
+
+// ================================================================================================
+/**
+ * Test: ThreadLocal capture on a non-blocking stream, sync API from SAME thread.
+ *
+ * Single thread: ThreadLocal capture on non-blocking stream, then hipMemcpy on same device.
+ *
+ * Expected (per CUDA): Capture is NOT invalidated.
+ * Non-blocking streams have no legacy stream dependency even within the same thread.
+ */
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_NonBlocking_ThreadLocal_SameThread_SyncDoesNotInvalidate) {
+  hipStream_t streamA = nullptr;
+  int *dA = nullptr, *dB = nullptr, *hB = nullptr;
+  hipGraph_t graphA = nullptr;
+
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipStreamCreateWithFlags(&streamA, hipStreamNonBlocking));
+  HIP_CHECK(hipMalloc(&dA, kN * sizeof(int)));
+  HIP_CHECK(hipMalloc(&dB, kN * sizeof(int)));
+  hB = (int*)malloc(kN * sizeof(int));
+  memset(hB, 0, kN * sizeof(int));
+
+  HIP_CHECK(hipStreamBeginCapture(streamA, hipStreamCaptureModeThreadLocal));
+
+  // Legacy stream sync on same thread — should NOT invalidate non-blocking capture
+  HIP_CHECK(hipMemcpy(dB, hB, kN * sizeof(int), hipMemcpyHostToDevice));
+
+  addKernel<<<(kN + 63) / 64, 64, 0, streamA>>>(dA, dA, kN);
+  HIP_CHECK(hipStreamEndCapture(streamA, &graphA));
+
+  REQUIRE(graphA != nullptr);
+
+  HIP_CHECK(hipGraphDestroy(graphA));
+  HIP_CHECK(hipFree(dA));
+  HIP_CHECK(hipFree(dB));
+  free(hB);
+  HIP_CHECK(hipStreamDestroy(streamA));
+}
+
+// ================================================================================================
+/**
+ * Test: Global capture on a non-blocking stream, sync API from SAME thread.
+ *
+ * Single thread: Global capture on non-blocking stream, then hipMemcpy on same device.
+ *
+ * Expected (per CUDA): Capture is NOT invalidated.
+ */
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_NonBlocking_Global_SameThread_SyncDoesNotInvalidate) {
+  hipStream_t streamA = nullptr;
+  int *dA = nullptr, *dB = nullptr, *hB = nullptr;
+  hipGraph_t graphA = nullptr;
+
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipStreamCreateWithFlags(&streamA, hipStreamNonBlocking));
+  HIP_CHECK(hipMalloc(&dA, kN * sizeof(int)));
+  HIP_CHECK(hipMalloc(&dB, kN * sizeof(int)));
+  hB = (int*)malloc(kN * sizeof(int));
+  memset(hB, 0, kN * sizeof(int));
+
+  HIP_CHECK(hipStreamBeginCapture(streamA, hipStreamCaptureModeGlobal));
+
+  // Legacy stream sync on same thread — should NOT invalidate non-blocking capture
+  HIP_CHECK(hipMemcpy(dB, hB, kN * sizeof(int), hipMemcpyHostToDevice));
+
+  addKernel<<<(kN + 63) / 64, 64, 0, streamA>>>(dA, dA, kN);
+  HIP_CHECK(hipStreamEndCapture(streamA, &graphA));
+
+  REQUIRE(graphA != nullptr);
+
+  HIP_CHECK(hipGraphDestroy(graphA));
+  HIP_CHECK(hipFree(dA));
+  HIP_CHECK(hipFree(dB));
+  free(hB);
+  HIP_CHECK(hipStreamDestroy(streamA));
+}
+
+// ================================================================================================
+/**
+ * Test: Relaxed capture on a non-blocking stream, sync API from SAME thread.
+ *
+ * Single thread: Relaxed capture on non-blocking stream, then hipMemcpy on same device.
+ *
+ * Expected (per CUDA): Capture is NOT invalidated.
+ */
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_NonBlocking_Relaxed_SameThread_SyncDoesNotInvalidate) {
+  hipStream_t streamA = nullptr;
+  int *dA = nullptr, *dB = nullptr, *hB = nullptr;
+  hipGraph_t graphA = nullptr;
+
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipStreamCreateWithFlags(&streamA, hipStreamNonBlocking));
+  HIP_CHECK(hipMalloc(&dA, kN * sizeof(int)));
+  HIP_CHECK(hipMalloc(&dB, kN * sizeof(int)));
+  hB = (int*)malloc(kN * sizeof(int));
+  memset(hB, 0, kN * sizeof(int));
+
+  HIP_CHECK(hipStreamBeginCapture(streamA, hipStreamCaptureModeRelaxed));
+
+  // Legacy stream sync on same thread — should NOT invalidate non-blocking capture
+  HIP_CHECK(hipMemcpy(dB, hB, kN * sizeof(int), hipMemcpyHostToDevice));
+
+  addKernel<<<(kN + 63) / 64, 64, 0, streamA>>>(dA, dA, kN);
+  HIP_CHECK(hipStreamEndCapture(streamA, &graphA));
+
+  REQUIRE(graphA != nullptr);
+
+  HIP_CHECK(hipGraphDestroy(graphA));
+  HIP_CHECK(hipFree(dA));
+  HIP_CHECK(hipFree(dB));
+  free(hB);
+  HIP_CHECK(hipStreamDestroy(streamA));
+}
+
+// ================================================================================================
+namespace {
+
+constexpr int kLegacyMemcpy = 0;
+constexpr int kLegacyMemset = 1;
+
+hipError_t legacySyncCall(int which, int* dst, int* hostSrc) {
+  return which == kLegacyMemcpy ? hipMemcpy(dst, hostSrc, kN * sizeof(int), hipMemcpyHostToDevice)
+                                : hipMemset(dst, 0, kN * sizeof(int));
+}
+
+struct JoinedCaptureResult {
+  hipError_t legacyErr = hipSuccess;
+  hipError_t endErr = hipSuccess;
+  hipGraph_t graph = nullptr;
+};
+
+// Captures on a non-blocking origin stream, joins a second stream (blocking or non-blocking)
+// through an event wait, rejoins the origin, then makes a legacy stream sync call while the
+// capture is still active, and ends the capture.
+JoinedCaptureResult captureWithJoinedStream(hipStreamCaptureMode mode, bool blockingJoiner,
+                                            int legacyCall) {
+  JoinedCaptureResult res;
+  hipStream_t origin = nullptr, joiner = nullptr;
+  hipEvent_t forkEvent = nullptr, joinEvent = nullptr;
+  int *dA = nullptr, *dB = nullptr, *dC = nullptr, *hB = nullptr;
+
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipStreamCreateWithFlags(&origin, hipStreamNonBlocking));
+  HIP_CHECK(
+      hipStreamCreateWithFlags(&joiner, blockingJoiner ? hipStreamDefault : hipStreamNonBlocking));
+  HIP_CHECK(hipEventCreateWithFlags(&forkEvent, hipEventDisableTiming));
+  HIP_CHECK(hipEventCreateWithFlags(&joinEvent, hipEventDisableTiming));
+  HIP_CHECK(hipMalloc(&dA, kN * sizeof(int)));
+  HIP_CHECK(hipMalloc(&dB, kN * sizeof(int)));
+  HIP_CHECK(hipMalloc(&dC, kN * sizeof(int)));
+  hB = (int*)malloc(kN * sizeof(int));
+  memset(hB, 0, kN * sizeof(int));
+
+  HIP_CHECK(hipStreamBeginCapture(origin, mode));
+  addKernel<<<(kN + 63) / 64, 64, 0, origin>>>(dA, dA, kN);
+  HIP_CHECK(hipEventRecord(forkEvent, origin));
+  HIP_CHECK(hipStreamWaitEvent(joiner, forkEvent, 0));  // joiner enters the capture
+  addKernel<<<(kN + 63) / 64, 64, 0, joiner>>>(dC, dC, kN);
+  HIP_CHECK(hipEventRecord(joinEvent, joiner));
+  HIP_CHECK(hipStreamWaitEvent(origin, joinEvent, 0));  // rejoin the origin
+
+  res.legacyErr = legacySyncCall(legacyCall, dB, hB);
+  res.endErr = hipStreamEndCapture(origin, &res.graph);
+
+  HIP_CHECK(hipFree(dA));
+  HIP_CHECK(hipFree(dB));
+  HIP_CHECK(hipFree(dC));
+  free(hB);
+  HIP_CHECK(hipEventDestroy(forkEvent));
+  HIP_CHECK(hipEventDestroy(joinEvent));
+  HIP_CHECK(hipStreamDestroy(joiner));
+  HIP_CHECK(hipStreamDestroy(origin));
+  return res;
+}
+
+}  // anonymous namespace
+
+// ================================================================================================
+/**
+ * Test: hipDeviceSynchronize during a capture on a non-blocking stream.
+ *
+ * Expected (per CUDA, verified on NVIDIA hardware): the call fails with
+ * hipErrorStreamCaptureUnsupported and the capture is invalidated. The non-blocking exemption
+ * covers only the legacy stream sync APIs; a device-wide sync always invalidates, in every
+ * capture mode.
+ */
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_NonBlocking_DeviceSynchronize_Invalidates) {
+  const hipStreamCaptureMode mode = GENERATE(
+      hipStreamCaptureModeGlobal, hipStreamCaptureModeThreadLocal, hipStreamCaptureModeRelaxed);
+  hipStream_t streamA = nullptr;
+  int* dA = nullptr;
+  hipGraph_t graphA = nullptr;
+
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipStreamCreateWithFlags(&streamA, hipStreamNonBlocking));
+  HIP_CHECK(hipMalloc(&dA, kN * sizeof(int)));
+
+  HIP_CHECK(hipStreamBeginCapture(streamA, mode));
+  addKernel<<<(kN + 63) / 64, 64, 0, streamA>>>(dA, dA, kN);
+
+  const hipError_t syncErr = hipDeviceSynchronize();
+  const hipError_t endErr = hipStreamEndCapture(streamA, &graphA);
+
+  INFO("mode=" << mode << " syncErr=" << syncErr << " endErr=" << endErr);
+  REQUIRE(syncErr == hipErrorStreamCaptureUnsupported);
+  REQUIRE(endErr == hipErrorStreamCaptureInvalidated);
+
+  if (graphA) HIP_CHECK(hipGraphDestroy(graphA));
+  HIP_CHECK(hipFree(dA));
+  HIP_CHECK(hipStreamDestroy(streamA));
+}
+
+// ================================================================================================
+/**
+ * Test: legacy stream sync call while a BLOCKING stream has joined a non-blocking capture.
+ *
+ * The capture starts on a non-blocking stream; a blocking stream joins it through an event wait.
+ * The blocking participant has an implicit dependency on the legacy stream.
+ *
+ * Expected (per CUDA, verified on NVIDIA hardware): hipMemcpy / hipMemset fail with
+ * hipErrorStreamCaptureImplicit and the capture is invalidated, in every capture mode.
+ */
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_BlockingJoiner_LegacySyncInvalidates) {
+  const hipStreamCaptureMode mode = GENERATE(
+      hipStreamCaptureModeGlobal, hipStreamCaptureModeThreadLocal, hipStreamCaptureModeRelaxed);
+  const int legacyCall = GENERATE(kLegacyMemcpy, kLegacyMemset);
+
+  JoinedCaptureResult res = captureWithJoinedStream(mode, /*blockingJoiner=*/true, legacyCall);
+
+  INFO("mode=" << mode << " legacyCall=" << legacyCall << " legacyErr=" << res.legacyErr
+               << " endErr=" << res.endErr);
+  REQUIRE(res.legacyErr == hipErrorStreamCaptureImplicit);
+  REQUIRE(res.endErr == hipErrorStreamCaptureInvalidated);
+
+  if (res.graph) HIP_CHECK(hipGraphDestroy(res.graph));
+}
+
+// ================================================================================================
+/**
+ * Test: legacy stream sync call while a NON-blocking stream has joined a non-blocking capture.
+ *
+ * Every stream in the capture is non-blocking, so none has an implicit dependency on the
+ * legacy stream.
+ *
+ * Expected (per CUDA, verified on NVIDIA hardware): hipMemcpy / hipMemset succeed and the
+ * capture is not invalidated, in every capture mode.
+ */
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_NonBlockingJoiner_LegacySyncDoesNotInvalidate) {
+  const hipStreamCaptureMode mode = GENERATE(
+      hipStreamCaptureModeGlobal, hipStreamCaptureModeThreadLocal, hipStreamCaptureModeRelaxed);
+  const int legacyCall = GENERATE(kLegacyMemcpy, kLegacyMemset);
+
+  JoinedCaptureResult res = captureWithJoinedStream(mode, /*blockingJoiner=*/false, legacyCall);
+
+  INFO("mode=" << mode << " legacyCall=" << legacyCall << " legacyErr=" << res.legacyErr
+               << " endErr=" << res.endErr);
+  REQUIRE(res.legacyErr == hipSuccess);
+  REQUIRE(res.endErr == hipSuccess);
+  REQUIRE(res.graph != nullptr);
+
+  if (res.graph) HIP_CHECK(hipGraphDestroy(res.graph));
 }
