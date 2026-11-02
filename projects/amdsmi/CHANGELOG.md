@@ -286,6 +286,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_gpu_total_ecc_count()` in the Rust API returning wrong totals**.  
   - The counts were added to uninitialized memory, so the totals could be wrong. The Rust activity, power, clock and per-block ECC queries now also zero their output before the call.
 
+- **Fixed the `amd-smi-lib` log directory keeping loose permissions after an upgrade**.  
+  - After every install and upgrade, `/var/log/amd_smi_lib` is root-owned `0755` and `AMD-SMI-lib.log` is `0644`, so non-root users can no longer write to them and a non-root run with `RSMI_LOGGING` set logs to the console. The package scripts also remove links, files owned by other users and group- or world-writable files from that directory, so move any you want to keep first.
+
 ### Upcoming Changes
 
 - **`amdsmi_get_gpu_driver_info()` and `amdsmi_driver_info_t` will be removed in a future major release**.  
