@@ -16,7 +16,7 @@
 // The tables as they were when the probes were generated. The runtime can
 // include this header in every build, probes or not, so that adding an entry
 // fails the build until the probes are regenerated.
-static_assert(sizeof(HipDispatchTable) == offsetof(HipDispatchTable, hipGraphNodeGetParams_fn) + sizeof(HipDispatchTable::hipGraphNodeGetParams_fn),
+static_assert(sizeof(HipDispatchTable) == offsetof(HipDispatchTable, hipStreamBeginRecaptureToGraph_fn) + sizeof(HipDispatchTable::hipStreamBeginRecaptureToGraph_fn),
               "HipDispatchTable changed after the trace probes were generated; regenerate them: build the rocm_trace_hip_regenerate target and commit the result (hipamd/src/trace/README.md)");
 static_assert(sizeof(HipCompilerDispatchTable) == offsetof(HipCompilerDispatchTable, __hipUnregisterFatBinary_fn) + sizeof(HipCompilerDispatchTable::__hipUnregisterFatBinary_fn),
               "HipCompilerDispatchTable changed after the trace probes were generated; regenerate them: build the rocm_trace_hip_regenerate target and commit the result (hipamd/src/trace/README.md)");
