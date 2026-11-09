@@ -8115,6 +8115,40 @@ static hipError_t capture_hipArrayGetPlane(hipArray_t* pPlaneArray, hipArray_t h
 }
 
 // Generated shim
+static hipError_t capture_hipArrayGetMemoryRequirements(hipArrayMemoryRequirements* memoryRequirements, hipArray_t array, hipDevice_t device) {
+  hipError_t r = g_real_table.hipArrayGetMemoryRequirements_fn(memoryRequirements, array, device);
+  if (r == hipSuccess) {
+    hrr_args_hipArrayGetMemoryRequirements a{};
+    a.ret         = static_cast<int32_t>(r);
+    a.memoryRequirements = reinterpret_cast<uint64_t>(memoryRequirements);
+    a.array = reinterpret_cast<uint64_t>(array);
+    a.device = static_cast<uint64_t>(static_cast<int>(device));
+    hrr_cap::writer::write_event_raw(HRR_API_HIPARRAYGETMEMORYREQUIREMENTS, &a.hdr, sizeof(a));
+  }
+  return r;
+}
+
+// Generated shim
+static hipError_t capture_hipStreamBeginRecaptureToGraph(hipStream_t stream, hipStreamCaptureMode mode, hipGraph_t graph, hipGraphRecaptureCallbackData* callbackData) {
+  hipError_t r = g_real_table.hipStreamBeginRecaptureToGraph_fn(stream, mode, graph, callbackData);
+  if (r == hipSuccess) {
+    hrr_args_hipStreamBeginRecaptureToGraph a{};
+    a.ret         = static_cast<int32_t>(r);
+    a.stream = reinterpret_cast<uint64_t>(stream);
+    a.mode = static_cast<decltype(a.mode)>(mode);
+    a.graph = reinterpret_cast<uint64_t>(graph);
+    a.callbackData = reinterpret_cast<uint64_t>(callbackData);
+    if (callbackData != nullptr && callbackData->callbackFunc != nullptr) {
+      hrr_cap::writer::note_unreplayable("hipStreamBeginRecaptureToGraph",
+          "the callback is a host function pointer belonging to the capturing "
+          "process, so it cannot be invoked during replay");
+    }
+    hrr_cap::writer::write_event_raw(HRR_API_HIPSTREAMBEGINRECAPTURETOGRAPH, &a.hdr, sizeof(a));
+  }
+  return r;
+}
+
+// Generated shim
 static hipError_t capture___hipPopCallConfiguration(dim3* gridDim, dim3* blockDim, size_t* sharedMem, hipStream_t* stream) {
   hipError_t r = g_real_compiler_table.__hipPopCallConfiguration_fn(gridDim, blockDim, sharedMem, stream);
   if (r == hipSuccess) {
@@ -8865,6 +8899,8 @@ void hip_capture_build_table() {
   g_cap_table.hipGraphExecGetId_fn = capture_hipGraphExecGetId;
   g_cap_table.hipDeviceGetExecAffinitySupport_fn = capture_hipDeviceGetExecAffinitySupport;
   g_cap_table.hipArrayGetPlane_fn = capture_hipArrayGetPlane;
+  g_cap_table.hipArrayGetMemoryRequirements_fn = capture_hipArrayGetMemoryRequirements;
+  g_cap_table.hipStreamBeginRecaptureToGraph_fn = capture_hipStreamBeginRecaptureToGraph;
 }
 
 void hip_capture_build_compiler_table() {

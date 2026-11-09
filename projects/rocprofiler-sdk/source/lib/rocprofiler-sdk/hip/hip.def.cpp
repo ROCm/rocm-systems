@@ -763,6 +763,9 @@ HIP_API_INFO_DEFINITION_V(ROCPROFILER_HIP_TABLE_ID_Runtime, ROCPROFILER_HIP_RUNT
 #if HIP_RUNTIME_API_TABLE_STEP_VERSION >= 45
 HIP_API_INFO_DEFINITION_V(ROCPROFILER_HIP_TABLE_ID_Runtime, ROCPROFILER_HIP_RUNTIME_API_ID_hipArrayGetMemoryRequirements, hipArrayGetMemoryRequirements, hipArrayGetMemoryRequirements_fn, memoryRequirements, array, device);
 #endif
+#if HIP_RUNTIME_API_TABLE_STEP_VERSION >= 46
+HIP_API_INFO_DEFINITION_V(ROCPROFILER_HIP_TABLE_ID_Runtime, ROCPROFILER_HIP_RUNTIME_API_ID_hipStreamBeginRecaptureToGraph, hipStreamBeginRecaptureToGraph, hipStreamBeginRecaptureToGraph_fn, stream, mode, graph, callbackData);
+#endif
 // clang-format on
 
 #else
