@@ -112,8 +112,10 @@
  * to HipDispatchTable, shifting the compiler API IDs up by two. A v17 reader
  * would decode those events as the wrong API.
  * v19: hipMemsetD2D16/32 and their async variants record widths in elements.
- * Replaying earlier byte widths could overwrite neighboring data. */
-#define HRR_VERSION ((uint16_t)19u)
+ * Replaying earlier byte widths could overwrite neighboring data.
+ * v20: hipStreamBeginRecaptureToGraph was appended to HipDispatchTable,
+ * shifting the compiler API IDs up by one. */
+#define HRR_VERSION ((uint16_t)20u)
 
 /* Written once at byte 0 of events.bin. */
 #pragma pack(push, 1)
@@ -6057,6 +6059,16 @@ typedef struct {
     uint64_t nodeParams;
 } hrr_args_hipGraphNodeGetParams;
 
+/* hipError_t hipStreamBeginRecaptureToGraph(hipStream_t stream, hipStreamCaptureMode mode, hipGraph_t graph, hipGraphRecaptureCallbackData* callbackData) */
+typedef struct {
+    hrr_event_header hdr;
+    int32_t ret;
+    uint64_t stream;
+    int32_t mode;
+    uint64_t graph;
+    uint64_t callbackData;
+} hrr_args_hipStreamBeginRecaptureToGraph;
+
 /* ---- API id enumeration ---- */
 typedef enum hrr_api_id {
     HRR_API_HIPAPINAME = 0,
@@ -6620,16 +6632,17 @@ typedef enum hrr_api_id {
     HRR_API_HIPARRAYGETPLANE = 558,
     HRR_API_HIPARRAYGETMEMORYREQUIREMENTS = 559,
     HRR_API_HIPGRAPHNODEGETPARAMS = 560,
-    HRR_API_HIPPOPCALLCONFIGURATION = 561,
-    HRR_API_HIPPUSHCALLCONFIGURATION = 562,
-    HRR_API_HIPREGISTERFATBINARY = 563,
-    HRR_API_HIPREGISTERFUNCTION = 564,
-    HRR_API_HIPREGISTERMANAGEDVAR = 565,
-    HRR_API_HIPREGISTERSURFACE = 566,
-    HRR_API_HIPREGISTERTEXTURE = 567,
-    HRR_API_HIPREGISTERVAR = 568,
-    HRR_API_HIPUNREGISTERFATBINARY = 569,
-    HRR_API_COUNT = 570
+    HRR_API_HIPSTREAMBEGINRECAPTURETOGRAPH = 561,
+    HRR_API_HIPPOPCALLCONFIGURATION = 562,
+    HRR_API_HIPPUSHCALLCONFIGURATION = 563,
+    HRR_API_HIPREGISTERFATBINARY = 564,
+    HRR_API_HIPREGISTERFUNCTION = 565,
+    HRR_API_HIPREGISTERMANAGEDVAR = 566,
+    HRR_API_HIPREGISTERSURFACE = 567,
+    HRR_API_HIPREGISTERTEXTURE = 568,
+    HRR_API_HIPREGISTERVAR = 569,
+    HRR_API_HIPUNREGISTERFATBINARY = 570,
+    HRR_API_COUNT = 571
 } hrr_api_id_t;
 
 /* Array of API names indexed by hrr_api_id_t */
@@ -7196,6 +7209,7 @@ const char* const hrr_api_names[HRR_API_COUNT] = {
     "hipArrayGetPlane",
     "hipArrayGetMemoryRequirements",
     "hipGraphNodeGetParams",
+    "hipStreamBeginRecaptureToGraph",
     "__hipPopCallConfiguration",
     "__hipPushCallConfiguration",
     "__hipRegisterFatBinary",
