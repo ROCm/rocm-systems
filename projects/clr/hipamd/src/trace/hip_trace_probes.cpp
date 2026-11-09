@@ -16348,6 +16348,35 @@ hipError_t probe_HipDispatchTable_hipGraphNodeGetParams(hipGraphNode_t node, hip
     return rocm_trace_result;
 }
 
+void exit_HipDispatchTable_hipStreamBeginRecaptureToGraph(bool rocm_trace_exception, hipError_t rocm_trace_result) {
+    TraceLoggingWrite(rocm_hip, "hipStreamBeginRecaptureToGraph_exit",
+            TraceLoggingLevel(ROCM_TRACE_LEVEL_INFORMATION),
+            TraceLoggingKeyword(ROCM_TRACE_KW_API),
+            TraceLoggingOpcode(WINEVENT_OPCODE_STOP),
+            TraceLoggingUInt32(static_cast<uint32_t>(rocm_trace_result), "result"),
+            TraceLoggingBoolean(static_cast<uint8_t>(rocm_trace_exception), "exception"));
+}
+
+hipError_t probe_HipDispatchTable_hipStreamBeginRecaptureToGraph(hipStream_t stream, hipStreamCaptureMode mode, hipGraph_t graph, hipGraphRecaptureCallbackData * callbackData) {
+    TraceLoggingWrite(rocm_hip, "hipStreamBeginRecaptureToGraph_enter",
+            TraceLoggingLevel(ROCM_TRACE_LEVEL_INFORMATION),
+            TraceLoggingKeyword(ROCM_TRACE_KW_API),
+            TraceLoggingOpcode(WINEVENT_OPCODE_START),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(stream) : static_cast<const void*>(nullptr)), "stream"),
+            TraceLoggingUInt32((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? static_cast<uint32_t>(mode) : uint32_t{}), "mode"),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(graph) : static_cast<const void*>(nullptr)), "graph"),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(callbackData) : static_cast<const void*>(nullptr)), "callbackData"));
+    hipError_t rocm_trace_result{};
+    try {
+        rocm_trace_result = saved_HipDispatchTable.hipStreamBeginRecaptureToGraph_fn(stream, mode, graph, callbackData);
+    } catch (...) {
+        exit_HipDispatchTable_hipStreamBeginRecaptureToGraph(true, rocm_trace_result);
+        throw;
+    }
+    exit_HipDispatchTable_hipStreamBeginRecaptureToGraph(false, rocm_trace_result);
+    return rocm_trace_result;
+}
+
 HipCompilerDispatchTable saved_HipCompilerDispatchTable{};
 
 void exit_HipCompilerDispatchTable___hipPopCallConfiguration(bool rocm_trace_exception, hipError_t rocm_trace_result, dim3 * gridDim, dim3 * blockDim, size_t * sharedMem, hipStream_t * stream) {
@@ -19425,6 +19454,11 @@ void rocm_trace_install_HipDispatchTable(HipDispatchTable* table) {
         table->hipGraphNodeGetParams_fn != probe_HipDispatchTable_hipGraphNodeGetParams) {
         saved_HipDispatchTable.hipGraphNodeGetParams_fn = table->hipGraphNodeGetParams_fn;
         table->hipGraphNodeGetParams_fn = probe_HipDispatchTable_hipGraphNodeGetParams;
+    }
+    if (has_slot(limit, offsetof(HipDispatchTable, hipStreamBeginRecaptureToGraph_fn)) && table->hipStreamBeginRecaptureToGraph_fn != nullptr &&
+        table->hipStreamBeginRecaptureToGraph_fn != probe_HipDispatchTable_hipStreamBeginRecaptureToGraph) {
+        saved_HipDispatchTable.hipStreamBeginRecaptureToGraph_fn = table->hipStreamBeginRecaptureToGraph_fn;
+        table->hipStreamBeginRecaptureToGraph_fn = probe_HipDispatchTable_hipStreamBeginRecaptureToGraph;
     }
 }
 

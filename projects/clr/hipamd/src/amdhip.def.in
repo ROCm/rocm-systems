@@ -580,4 +580,5 @@ hipGraphNodeGetToolsId
 hipGraphGetId
 hipGraphExecGetId
 hipGraphNodeGetParams
+hipStreamBeginRecaptureToGraph
 @HSA_EXPORTS@

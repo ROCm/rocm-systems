@@ -95,7 +95,7 @@ COMPRESSED_BUNDLE_MAGIC = b"CCOB"
 # The id is per archive format version (hrr_api_args.h): v8 put two runtime
 # APIs ahead of it, v9 one more, v10 left it where it was, v11 and v12 one more
 # each, v13 none, v14 three more, v15 four more, v16 and v17 one more each,
-# v18 two more.
+# v18 three more.
 # A v7 archive may hold either numbering, so that and any other version
 # leaves the fat binaries unscanned.
 # tools/tests/test_skill_api_ids.py fails when HRR_VERSION moves past this table.
@@ -110,7 +110,7 @@ REGISTER_FAT_BINARY = {
     15: 559,
     16: 560,
     17: 561,
-    18: 563,
+    18: 564,
 }
 FAT_BINARY_HASH_OFFSET = EVENT_HEADER_BYTES + 8
 HARDWARE_ID_FIELDS = ("pci", "uuid", "luid")
