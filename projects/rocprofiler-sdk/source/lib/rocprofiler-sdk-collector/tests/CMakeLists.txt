@@ -16,7 +16,7 @@ if(COLLECTOR_TEST_LTTNG_UST_FOUND)
     target_sources(collector-test-app PRIVATE test_app.c)
     target_include_directories(collector-test-app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(collector-test-app PRIVATE PkgConfig::COLLECTOR_TEST_LTTNG_UST
-                                                     ${CMAKE_DL_LIBS})
+                                                     Threads::Threads ${CMAKE_DL_LIBS})
     set(collector_test_app_path "$<TARGET_FILE:collector-test-app>")
     # Installed next to collector-tests, which looks for it there first.
     install(
@@ -25,7 +25,8 @@ if(COLLECTOR_TEST_LTTNG_UST_FOUND)
         COMPONENT tests)
 endif()
 
-set(collector_test_sources buffers.cpp collector.cpp)
+set(collector_test_sources buffers.cpp clock.cpp collector.cpp ctf_metadata.cpp
+                           ctf_reader.cpp join.cpp)
 
 add_executable(collector-tests)
 # c_api.c checks that the public headers compile as C.
