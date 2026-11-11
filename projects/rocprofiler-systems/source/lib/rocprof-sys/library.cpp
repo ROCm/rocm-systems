@@ -899,6 +899,7 @@ rocprofsys_init_tooling_hidden(void)
 
         state::process::set(
             state::process::Active);  // set to active as very last operation
+        process_sampler::start();
 
         if(g_trace_window)
         {
