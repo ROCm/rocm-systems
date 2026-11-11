@@ -10,14 +10,16 @@ add_subdirectory(collectors)
 add_subdirectory(pollers)
 
 # Sampler API sources
-set(pmc_sampler_sources
+set(source_factory_sources
     ${CMAKE_CURRENT_LIST_DIR}/sampler.hpp
     ${CMAKE_CURRENT_LIST_DIR}/sampler.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../source_factory.hpp
+    ${CMAKE_CURRENT_LIST_DIR}/../source_factory.cpp
 )
 
 # Collect all PMC sources
 set(pmc_sources
-    ${pmc_sampler_sources}
+    ${source_factory_sources}
     ${pmc_common_types_sources}
     ${pmc_device_provider_sources}
     ${pmc_collectors_sources}
