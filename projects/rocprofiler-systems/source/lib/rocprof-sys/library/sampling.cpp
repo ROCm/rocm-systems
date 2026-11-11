@@ -803,7 +803,7 @@ configure(bool _setup, std::int64_t _tid)
                 if(::rocprofsys::state::process::get() !=
                    ::rocprofsys::state::process::Active)
                 {
-                    ::rocprofsys::process_sampler::sampler::shutdown();
+                    ::rocprofsys::process_sampler::shutdown();
                 }
                 std::exit(EXIT_FAILURE);
             }
