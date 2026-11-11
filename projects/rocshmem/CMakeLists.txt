@@ -45,6 +45,7 @@ endif()
 
 option(PROFILE "Enable statistics and timing support" OFF)
 option(USE_RO "Enable RO backend" OFF)
+option(USE_RO_OFI "Enable OFI-based reverse offload conduit" OFF)
 option(USE_HOST_VERBS "Enable host-side verbs networking layer (src/net)" OFF)
 option(USE_IPC "Enable IPC support (using HIP)" ON)
 option(USE_GDA "Enable GDA backend" OFF)
