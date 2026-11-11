@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/trace_cache/counter_records.hpp"
 #include "core/trace_cache/sample_type.hpp"
 #include "core/trace_cache/storage_parser.hpp"
 #include "library/pmc/readers/cpu/sample.hpp"
@@ -20,6 +21,7 @@ using storage_parser_t =
                    pmc_event_with_sample, pmc::readers::gpu::sample,
                    pmc::readers::nic::sample, pmc::readers::cpu::sample,
                    pmc::readers::gpu_perf_counter::sample, pmc::readers::hipfile::sample,
-                   backtrace_region_sample, scratch_memory_sample, kfd_sample>;
+                   backtrace_region_sample, scratch_memory_sample, kfd_sample,
+                   parsed_counter_sample, gap_marker>;
 
 }  // namespace rocprofsys::trace_cache
