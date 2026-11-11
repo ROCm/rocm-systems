@@ -5,12 +5,6 @@
 #include "core/trace_cache/counter_records.hpp"
 #include "core/trace_cache/sample_type.hpp"
 
-#include "library/pmc/readers/cpu/sample.hpp"
-#include "library/pmc/readers/gpu/sample.hpp"
-#include "library/pmc/readers/gpu_perf_counter/sample.hpp"
-#include "library/pmc/readers/hipfile/sample.hpp"
-#include "library/pmc/readers/nic/sample.hpp"
-
 namespace rocprofsys::trace_cache
 {
 
@@ -30,11 +24,6 @@ public:
     virtual void handle(const region_sample& sample)           = 0;
     virtual void handle(const in_time_sample& sample)          = 0;
     virtual void handle(const pmc_event_with_sample& sample)   = 0;
-    virtual void handle(const gpu_pmc_sample& sample)          = 0;
-    virtual void handle(const ainic_pmc_sample& sample)        = 0;
-    virtual void handle(const cpu_pmc_sample& sample)          = 0;
-    virtual void handle(const gpu_perf_counter_sample& sample) = 0;
-    virtual void handle(const hipfile_pmc_sample& sample)      = 0;
     virtual void handle(const backtrace_region_sample& sample) = 0;
     virtual void handle(const kfd_sample& sample)              = 0;
     virtual void handle(const parsed_counter_sample& sample)   = 0;
