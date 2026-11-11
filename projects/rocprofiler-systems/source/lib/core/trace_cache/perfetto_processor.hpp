@@ -9,7 +9,7 @@
 #include "core/perfetto/fwd.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/sample_processor_interface.hpp"
-#include "library/pmc/collectors/hipfile/sample.hpp"
+#include "library/pmc/readers/hipfile/sample.hpp"
 #include <cstdint>
 
 #include "core/perfetto/category_registry.hpp"

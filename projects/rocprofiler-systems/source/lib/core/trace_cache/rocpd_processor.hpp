@@ -15,11 +15,11 @@
 #include "core/trace_cache/rocpd_helpers.hpp"
 #include "core/trace_cache/sample_processor_interface.hpp"
 #include "core/trace_cache/sample_type.hpp"
-#include "library/pmc/collectors/cpu/sample.hpp"
-#include "library/pmc/collectors/gpu/types.hpp"
-#include "library/pmc/collectors/hipfile/sample.hpp"
-#include "library/pmc/collectors/hipfile/types.hpp"
-#include "library/pmc/collectors/nic/sample.hpp"
+#include "library/pmc/readers/cpu/sample.hpp"
+#include "library/pmc/readers/gpu/types.hpp"
+#include "library/pmc/readers/hipfile/sample.hpp"
+#include "library/pmc/readers/hipfile/types.hpp"
+#include "library/pmc/readers/nic/sample.hpp"
 #include "library/thread_info.hpp"
 #include "logger/debug.hpp"
 #include "policies/profiler-hub/writer.hpp"
@@ -612,7 +612,7 @@ rocpd_processor_t<Policy>::insert_gpu_scalar_metrics(const pmc_sample_context& c
                                          : values.edge_temperature);
     insert_gpu_scalar<tim::category::amd_smi_power>(
         context, enabled.bits.current_socket_power || enabled.bits.average_socket_power,
-        pmc::collectors::gpu::select_socket_power(enabled, values));
+        pmc::readers::gpu::select_socket_power(enabled, values));
     insert_gpu_scalar<tim::category::amd_smi_memory_usage>(
         context, enabled.bits.memory_usage,
         common::units::data_size_cast<common::units::megabytes>(
@@ -636,7 +636,7 @@ rocpd_processor_t<Policy>::insert_gpu_xcp_metrics(const pmc_sample_context& cont
 
     auto const insert_engines = [&]<typename Category>(size_t xcp, const auto& engines) {
         rocpd_detail::for_each_supported(
-            engines, pmc::collectors::gpu::METRIC_VALUE_NOT_SUPPORTED_16,
+            engines, pmc::readers::gpu::METRIC_VALUE_NOT_SUPPORTED_16,
             [&](size_t engine, auto value) {
                 auto const name = info::format_track_name<Category>(
                     static_cast<int>(xcp), static_cast<int>(engine));
@@ -677,7 +677,7 @@ rocpd_processor_t<Policy>::insert_gpu_device_level_metrics(
             return;
         }
         rocpd_detail::for_each_supported(
-            engines, pmc::collectors::gpu::METRIC_VALUE_NOT_SUPPORTED_16,
+            engines, pmc::readers::gpu::METRIC_VALUE_NOT_SUPPORTED_16,
             [&](size_t engine, auto value) {
                 auto const name = fmt::format("{}_{}", base_name, engine);
                 insert_pmc_sample(context, name, name, static_cast<double>(value));
@@ -718,7 +718,7 @@ rocpd_processor_t<Policy>::insert_gpu_link_metrics(const pmc_sample_context& con
 
     auto const insert_links = [&](std::string_view base_name, const auto& links) {
         rocpd_detail::for_each_supported(
-            links, pmc::collectors::gpu::METRIC_VALUE_NOT_SUPPORTED_64,
+            links, pmc::readers::gpu::METRIC_VALUE_NOT_SUPPORTED_64,
             [&](size_t link, auto value) {
                 insert_pmc_sample(context, info::format_link_pmc_name(base_name, link),
                                   info::format_link_track_name(base_name, link),
@@ -827,7 +827,7 @@ template <typename Policy>
 void
 rocpd_processor_t<Policy>::handle(const hipfile_pmc_sample& hipfile_sample)
 {
-    namespace collector = pmc::collectors::hipfile;
+    namespace collector = pmc::readers::hipfile;
 
     const auto* name         = tim::trait::name<tim::category::hipfile>::value;
     const auto& process_info = m_metadata->get_process_info();

@@ -14,8 +14,8 @@
 #include "core/perfetto/emitter.hpp"
 #include "core/perfetto/engine.hpp"
 #include "core/utility.hpp"
-#include "library/pmc/collectors/hipfile/sample.hpp"
-#include "library/pmc/collectors/hipfile/types.hpp"
+#include "library/pmc/readers/hipfile/sample.hpp"
+#include "library/pmc/readers/hipfile/types.hpp"
 #include "library/thread_info.hpp"
 #include "rocprofiler-systems/categories.h"
 #include "trace_cache/metadata_registry.hpp"
@@ -372,7 +372,7 @@ emit_xcp_array_metrics(std::uint32_t device_id, size_t ts, const char* metric_na
     for(size_t i = 0; i < data.size(); ++i)
     {
         const auto value = data[i];
-        if(value == pmc::collectors::gpu::METRIC_VALUE_NOT_SUPPORTED_16)
+        if(value == pmc::readers::gpu::METRIC_VALUE_NOT_SUPPORTED_16)
         {
             continue;
         }
@@ -402,8 +402,7 @@ emit_xcp_array_metrics(std::uint32_t device_id, size_t ts, const char* metric_na
 }
 
 void
-emit_xgmi_metrics(std::uint32_t device_id, size_t ts,
-                  const pmc::collectors::gpu::metrics& m)
+emit_xgmi_metrics(std::uint32_t device_id, size_t ts, const pmc::readers::gpu::metrics& m)
 {
     emit_gpu_scalar<amd_smi_xgmi_link_width_track>(device_id, ts, true, "XGMI Link Width",
                                                    "lanes", m.xgmi.link.width);
@@ -447,8 +446,7 @@ emit_xgmi_metrics(std::uint32_t device_id, size_t ts,
 }
 
 void
-emit_pcie_metrics(std::uint32_t device_id, size_t ts,
-                  const pmc::collectors::gpu::metrics& m)
+emit_pcie_metrics(std::uint32_t device_id, size_t ts, const pmc::readers::gpu::metrics& m)
 {
     emit_gpu_scalar<amd_smi_pcie_link_width_track>(device_id, ts, true, "PCIe Link Width",
                                                    "lanes", m.pcie.link.width);
@@ -1448,8 +1446,8 @@ perfetto_processor_t::handle([[maybe_unused]] const gpu_pmc_sample& _gpu_pmc)
 
     emit_gpu_scalar<amd_smi_power_track>(
         _device_id, _ts, _em.bits.current_socket_power || _em.bits.average_socket_power,
-        pmc::collectors::gpu::socket_power_track_label(_em), "watts",
-        pmc::collectors::gpu::select_socket_power(_em, _m));
+        pmc::readers::gpu::socket_power_track_label(_em), "watts",
+        pmc::readers::gpu::select_socket_power(_em, _m));
 
     emit_gpu_scalar<amd_smi_mem_track>(
         _device_id, _ts, _em.bits.memory_usage, "Memory Usage", "megabytes",
@@ -1660,7 +1658,7 @@ void
 perfetto_processor_t::handle(const hipfile_pmc_sample& _hipfile_sample)
 {
     using hipfile_track = counter_track<category::hipfile>;
-    namespace collector = pmc::collectors::hipfile;
+    namespace collector = pmc::readers::hipfile;
 
     const auto _ts        = _hipfile_sample.timestamp;
     const auto _device_id = _hipfile_sample.device_id;
