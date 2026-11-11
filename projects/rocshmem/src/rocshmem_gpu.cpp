@@ -84,6 +84,12 @@
 #if defined(USE_IPC) && !defined(ENABLE_IPC_BITCODE)
 #include "ipc/backend_ipc.hpp"
 #endif
+#if defined(USE_RO_OFI)
+#ifndef __HIP_DEVICE_COMPILE__
+#include "reverse_offload_ofi/backend_ro_ofi.hpp"
+#endif
+#include "reverse_offload_ofi/context_ro_ofi_tmpl_device.hpp"
+#endif
 
 /******************************************************************************
  **************************** Device Vars And Init ****************************
@@ -509,6 +515,13 @@ struct DirectBackendContext<BackendType::IPC_BACKEND> {
 };
 #endif
 
+#if defined(USE_RO_OFI)
+template <>
+struct DirectBackendContext<BackendType::RO_OFI_BACKEND> {
+  using Type = ROOFIContext;
+};
+#endif
+
 template <BackendType B>
 __device__ __forceinline__ typename DirectBackendContext<B>::Type *
 get_backend_ctx(rocshmem_ctx_t ctx) {
@@ -536,6 +549,9 @@ get_backend_ctx(rocshmem_ctx_t ctx) {
 #elif defined(USE_RO)
 #define ROCSHMEM_DIRECT_BACKEND_DISPATCH(CTX, FUNC) \
   get_backend_ctx<BackendType::RO_BACKEND>(CTX)->FUNC
+#elif defined(USE_RO_OFI)
+#define ROCSHMEM_DIRECT_BACKEND_DISPATCH(CTX, FUNC) \
+  get_backend_ctx<BackendType::RO_OFI_BACKEND>(CTX)->FUNC
 #elif defined(USE_IPC)
 #define ROCSHMEM_DIRECT_BACKEND_DISPATCH(CTX, FUNC) \
   get_backend_ctx<BackendType::IPC_BACKEND>(CTX)->FUNC
@@ -560,6 +576,10 @@ get_backend_ctx(rocshmem_ctx_t ctx) {
 #elif defined(USE_RO)
 #define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(CTX, FUNC)                 \
   auto ret_val = get_backend_ctx<BackendType::RO_BACKEND>(CTX)->FUNC;   \
+  return ret_val;
+#elif defined(USE_RO_OFI)
+#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(CTX, FUNC)                    \
+  auto ret_val = get_backend_ctx<BackendType::RO_OFI_BACKEND>(CTX)->FUNC;  \
   return ret_val;
 #elif defined(USE_IPC)
 #define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(CTX, FUNC)                 \
@@ -592,6 +612,11 @@ get_backend_ctx(rocshmem_ctx_t ctx) {
 #define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET_PTR(CTX, FUNC)             \
   void *ret_val{nullptr};                                               \
   ret_val = get_backend_ctx<BackendType::RO_BACKEND>(CTX)->FUNC;        \
+  return ret_val;
+#elif defined(USE_RO_OFI)
+#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET_PTR(CTX, FUNC)                \
+  void *ret_val{nullptr};                                                   \
+  ret_val = get_backend_ctx<BackendType::RO_OFI_BACKEND>(CTX)->FUNC;       \
   return ret_val;
 #elif defined(USE_IPC)
 #define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET_PTR(CTX, FUNC)             \

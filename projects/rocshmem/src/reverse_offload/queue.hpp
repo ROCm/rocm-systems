@@ -31,7 +31,9 @@
 
 namespace rocshmem {
 
+#ifdef USE_RO
 class MPITransport;
+#endif
 
 class Queue {
  public:
@@ -39,7 +41,22 @@ class Queue {
 
   Queue(size_t max_queues, size_t queue_size);
 
+#ifdef USE_RO
   bool process(uint64_t queue_index, MPITransport* transport);
+#endif
+
+  template <typename InsertFn>
+  bool process(uint64_t queue_index, InsertFn&& insert_fn) {
+    auto next_elem{next_element(queue_index)};
+    if (next_elem->notify_cpu.valid) {
+      insert_fn(next_elem, static_cast<int>(queue_index));
+      auto queues{queue_proxy_.get()};
+      queues[queue_index][get_read_index(queue_index)].notify_cpu.valid = 0;
+      increment_read_index(queue_index);
+      return true;
+    }
+    return false;
+  }
 
   uint64_t get_read_index(uint64_t queue_index);
 

@@ -43,6 +43,7 @@
 #cmakedefine USE_IPC
 #cmakedefine USE_LDS_STAGE
 #cmakedefine USE_RO
+#cmakedefine USE_RO_OFI
 #cmakedefine USE_SDMA
 #cmakedefine USE_SHARED_CTX
 #cmakedefine USE_SINGLE_NODE

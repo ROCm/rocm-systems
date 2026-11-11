@@ -17,6 +17,9 @@
 #if defined(USE_RO)
 #include "reverse_offload/backend_ro.hpp"
 #endif
+#if defined(USE_RO_OFI)
+#include "reverse_offload_ofi/backend_ro_ofi.hpp"
+#endif
 #if defined(USE_IPC)
 #include "ipc/backend_ipc.hpp"
 #endif
@@ -38,6 +41,8 @@ __device__ bool Backend::create_ctx(int64_t option, rocshmem_ctx_t* ctx) {
   return static_cast<GDABackend*>(this)->create_ctx(option, ctx);
 #elif defined(USE_RO)
   return static_cast<ROBackend*>(this)->create_ctx(option, ctx);
+#elif defined(USE_RO_OFI)
+  return static_cast<ROOFIBackend*>(this)->create_ctx(option, ctx);
 #elif defined(USE_IPC)
   return static_cast<IPCBackend*>(this)->create_ctx(option, ctx);
 #endif
@@ -61,6 +66,8 @@ __device__ void Backend::destroy_ctx(rocshmem_ctx_t* ctx) {
   static_cast<GDABackend*>(this)->destroy_ctx(ctx);
 #elif defined(USE_RO)
   static_cast<ROBackend*>(this)->destroy_ctx(ctx);
+#elif defined(USE_RO_OFI)
+  static_cast<ROOFIBackend*>(this)->destroy_ctx(ctx);
 #elif defined(USE_IPC)
   static_cast<IPCBackend*>(this)->destroy_ctx(ctx);
 #endif
