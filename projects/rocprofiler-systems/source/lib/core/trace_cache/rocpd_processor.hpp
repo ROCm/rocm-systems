@@ -7,10 +7,13 @@
 #include "agent_manager.hpp"
 #include "common/units/data_size.hpp"
 #include "core/categories.hpp"
+#include "core/collection/counter_schema.hpp"
 #include "core/common_types.hpp"
 #include "core/demangler.hpp"
 #include "core/node_info.hpp"
 #include "core/output/output_summary.hpp"
+#include "core/trace_cache/counter_records.hpp"
+#include "core/trace_cache/counter_schema_table.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/rocpd_helpers.hpp"
 #include "core/trace_cache/sample_processor_interface.hpp"
@@ -39,10 +42,12 @@
 #include <fmt/format.h>
 #include <memory>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <sys/types.h>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -106,6 +111,8 @@ public:
     void handle(const gpu_perf_counter_sample& sample) override;
     void handle(const hipfile_pmc_sample& sample) override;
     void handle(const kfd_sample& sample) override;
+    void handle(const parsed_counter_sample& sample) override;
+    void handle(const gap_marker& gap) override;
 
 private:
     /// What every PMC sample of one collector sample shares.
@@ -115,6 +122,16 @@ private:
         types::event_data_t      event;
         std::uint64_t            timestamp  = 0;
         size_t                   process_id = 0;
+    };
+
+    /** One rocpd counter of a schema column, resolved once before processing. The views
+     * point into the schemas held by m_counters. */
+    struct counter_slot
+    {
+        typename types::pmc_info_unique_id_t uid;
+        typename types::track_info_t         track;
+        const char*                          category  = nullptr;
+        bool                                 had_value = false;
     };
 
     void insert_pmc_sample(const pmc_sample_context& context, std::string_view pmc_name,
@@ -141,19 +158,39 @@ private:
     void register_agents(size_t node_id, const info::process& process_info);
     void register_strings();
     void register_threads(size_t node_id, const info::process& process_info);
-    void register_tracks(size_t node_id, const info::process& process_info);
+    /** Registers the registry tracks and those of the counter schemas. */
+    void register_tracks(size_t node_id, const info::process& process_info,
+                         const std::vector<collection::counter_schema>& counter_schemas);
     void register_code_objects(size_t node_id, const info::process& process_info);
     void register_kernel_symbols(size_t node_id, const info::process& process_info);
     void register_queues(size_t node_id, const info::process& process_info);
     void register_streams(size_t node_id, const info::process& process_info);
-    void register_pmc_infos(size_t node_id, const info::process& process_info);
+    /** Registers the registry PMC info, then that of the counter schemas the registry
+     * does not have; a counter PMC whose agent is unknown is skipped with a warning. */
+    void register_pmc_infos(
+        size_t node_id, const info::process& process_info,
+        const std::vector<collection::counter_schema>& counter_schemas);
+    void register_pmc_info(size_t node_id, const info::process& process_info,
+                           const info::pmc& pmc_info, const agent& pmc_agent);
+    void build_counter_slots();
+    [[nodiscard]] counter_slot make_counter_slot(
+        const collection::counter_schema& description,
+        const collection::column_spec& column, size_t process_id) const;
+    void insert_counter_value(const counter_slot& slot, std::uint64_t timestamp,
+                              double value);
+
+    /** The agent of a counter schema: by type index, then by id.
+     * @throws std::out_of_range when neither exists */
+    [[nodiscard]] const agent& find_counter_agent(agent_type  type,
+                                                  std::size_t index) const;
 
     std::shared_ptr<metadata_registry> m_metadata;
     std::shared_ptr<agent_manager>     m_agent_manager;
     std::unique_ptr<writer_t>          m_writer;
     rocpd_output                       m_output;
     // First CPU device seen; process-level CPU metrics are emitted only for it.
-    std::optional<size_t> m_process_metrics_device_id;
+    std::optional<size_t>              m_process_metrics_device_id;
+    counter_schema_table<counter_slot> m_counters;
 };
 
 namespace rocpd_detail
@@ -175,6 +212,69 @@ get_pmc_agent(const agent_manager& agents, const info::pmc& pmc_info)
             throw std::logic_error(fmt::format("agent_type {} not handled",
                                                static_cast<int>(pmc_info.type)));
     }
+}
+
+[[nodiscard]] inline info::pmc
+make_counter_pmc_info(const collection::counter_schema& description,
+                      const collection::column_spec&    column)
+{
+    return { .type             = description.agent,
+             .agent_type_index = description.agent_index,
+             .target_arch      = description.target_arch,
+             .event_code       = 0,
+             .instance_id      = 0,
+             .name             = column.pmc_name,
+             .symbol           = column.symbol,
+             .description      = column.description,
+             .long_description = {},
+             .component        = {},
+             .units            = column.unit,
+             .value_type       = k_absolute,
+             .block            = column.counter.block,
+             .expression       = column.counter.expression,
+             .is_constant      = column.counter.is_constant ? 1U : 0U,
+             .is_derived       = column.counter.is_derived ? 1U : 0U,
+             .extdata          = "{}" };
+}
+
+// The counter-schema PMCs the registry does not have.
+[[nodiscard]] inline std::vector<info::pmc>
+new_counter_pmc_infos(const std::vector<info::pmc>&                  registry_pmcs,
+                      const std::vector<collection::counter_schema>& schemas)
+{
+    std::unordered_set<info::pmc, info::pmc_info_hash, info::pmc_info_equal> known{
+        registry_pmcs.begin(), registry_pmcs.end()
+    };
+    std::vector<info::pmc> result;
+    for(const auto& description : schemas)
+    {
+        for(const auto& column : description.columns)
+        {
+            auto pmc_info = make_counter_pmc_info(description, column);
+            if(known.insert(pmc_info).second)
+            {
+                result.push_back(std::move(pmc_info));
+            }
+        }
+    }
+    return result;
+}
+
+[[nodiscard]] inline std::set<info::track, info::track_less>
+merge_counter_tracks(const std::vector<info::track>&                tracks,
+                     const std::vector<collection::counter_schema>& schemas)
+{
+    std::set<info::track, info::track_less> merged{ tracks.begin(), tracks.end() };
+    for(const auto& description : schemas)
+    {
+        for(const auto& column : description.columns)
+        {
+            merged.insert(info::track{ .track_name = column.rocpd_track_name,
+                                       .thread_id  = std::nullopt,
+                                       .extdata    = "{}" });
+        }
+    }
+    return merged;
 }
 
 // Add output_path and output_file to the process extdata for rocpd summary CLI
@@ -1026,6 +1126,86 @@ rocpd_processor_t<Policy>::insert_cpu_core_metrics(const pmc_sample_context& con
 
 template <typename Policy>
 void
+rocpd_processor_t<Policy>::handle(const parsed_counter_sample& sample)
+{
+    m_counters.for_each_value(sample, [this, &sample](counter_slot& slot, double value) {
+        insert_counter_value(slot, sample.timestamp_ns, value);
+        slot.had_value = true;
+    });
+}
+
+template <typename Policy>
+void
+rocpd_processor_t<Policy>::handle(const gap_marker& gap)
+{
+    // columns that never had a value get no zero
+    m_counters.for_each_slot([this, &gap](const counter_slot& slot) {
+        if(slot.had_value)
+        {
+            insert_counter_value(slot, gap.begin_ns, 0.0);
+        }
+    });
+}
+
+template <typename Policy>
+void
+rocpd_processor_t<Policy>::insert_counter_value(const counter_slot& slot,
+                                                std::uint64_t timestamp, double value)
+{
+    typename types::pmc_event_data_t pmc_data;
+    pmc_data.event            = rocpd_helpers::make_event<types>(0, 0, 0, slot.category);
+    pmc_data.value            = value;
+    pmc_data.sample.timestamp = timestamp;
+    pmc_data.sample.track     = slot.track;
+    m_writer->insert_pmc_event_data(pmc_data, slot.uid);
+}
+
+template <typename Policy>
+void
+rocpd_processor_t<Policy>::build_counter_slots()
+{
+    const auto process_id = static_cast<size_t>(m_metadata->get_process_info().pid);
+    m_counters.build(m_metadata->get_counter_schemas(),
+                     [this, process_id](const collection::counter_schema& description,
+                                        const collection::column_spec&    column) {
+                         return make_counter_slot(description, column, process_id);
+                     });
+}
+
+template <typename Policy>
+typename rocpd_processor_t<Policy>::counter_slot
+rocpd_processor_t<Policy>::make_counter_slot(
+    const collection::counter_schema& description, const collection::column_spec& column,
+    size_t process_id) const
+{
+    const agent& pmc_agent =
+        find_counter_agent(description.agent, description.agent_index);
+
+    counter_slot slot;
+    slot.uid.name         = column.pmc_name;
+    slot.uid.agent_id     = rocpd_helpers::make_agent_uid<types>(pmc_agent);
+    slot.track.name       = column.rocpd_track_name;
+    slot.track.node_id    = node_info::get_instance().id;
+    slot.track.process_id = process_id;
+    slot.category         = description.event_category.c_str();
+    return slot;
+}
+
+template <typename Policy>
+const agent&
+rocpd_processor_t<Policy>::find_counter_agent(agent_type type, std::size_t index) const
+{
+    try
+    {
+        return m_agent_manager->get_agent_by_type_index(index, type);
+    } catch(const std::out_of_range&)
+    {
+        return m_agent_manager->get_agent_by_id(index, type);
+    }
+}
+
+template <typename Policy>
+void
 rocpd_processor_t<Policy>::handle(const kfd_sample& kfd)
 {
     auto const& n_info       = node_info::get_instance();
@@ -1106,6 +1286,7 @@ rocpd_processor_t<Policy>::prepare_for_processing()
 {
     LOG_DEBUG("Preparing rocpd processor for processing");
     post_process_metadata();
+    build_counter_slots();
     LOG_TRACE("Rocpd processor prepared for processing");
 }
 
@@ -1131,12 +1312,13 @@ rocpd_processor_t<Policy>::post_process_metadata()
     register_agents(n_info.id, process_info);
     register_strings();
     register_threads(n_info.id, process_info);
-    register_tracks(n_info.id, process_info);
+    auto const counter_schemas = m_metadata->get_counter_schemas();
+    register_tracks(n_info.id, process_info, counter_schemas);
     register_code_objects(n_info.id, process_info);
     register_kernel_symbols(n_info.id, process_info);
     register_queues(n_info.id, process_info);
     register_streams(n_info.id, process_info);
-    register_pmc_infos(n_info.id, process_info);
+    register_pmc_infos(n_info.id, process_info, counter_schemas);
 }
 
 template <typename Policy>
@@ -1248,10 +1430,12 @@ rocpd_processor_t<Policy>::register_threads(size_t               node_id,
 
 template <typename Policy>
 void
-rocpd_processor_t<Policy>::register_tracks(size_t               node_id,
-                                           const info::process& process_info)
+rocpd_processor_t<Policy>::register_tracks(
+    size_t node_id, const info::process& process_info,
+    const std::vector<collection::counter_schema>& counter_schemas)
 {
-    auto const track_info_list = m_metadata->get_track_info_list();
+    auto const track_info_list = rocpd_detail::merge_counter_tracks(
+        m_metadata->get_track_info_list(), counter_schemas);
     for(auto const& track : track_info_list)
     {
         typename types::track_info_t track_info;
@@ -1367,48 +1551,66 @@ rocpd_processor_t<Policy>::register_streams(size_t               node_id,
 
 template <typename Policy>
 void
-rocpd_processor_t<Policy>::register_pmc_infos(size_t               node_id,
-                                              const info::process& process_info)
+rocpd_processor_t<Policy>::register_pmc_infos(
+    size_t node_id, const info::process& process_info,
+    const std::vector<collection::counter_schema>& counter_schemas)
 {
     auto const pmc_info_list = m_metadata->get_pmc_info_list();
     for(const auto& pmc_info : pmc_info_list)
     {
-        const auto& pmc_agent = rocpd_detail::get_pmc_agent(*m_agent_manager, pmc_info);
-        auto        pmc_agent_uid = rocpd_helpers::make_agent_uid<types>(pmc_agent);
-
-        LOG_TRACE("Inserting PMC description: agent_uid: {}, pmc_info: {}",
-                  pmc_agent_uid.type_index, pmc_info.name);
-
-        typename types::pmc_info_t           pmc_info_data;
-        typename types::pmc_info_unique_id_t uid;
-        uid.name                = pmc_info.name;
-        uid.agent_id            = pmc_agent_uid;
-        pmc_info_data.unique_id = uid;
-        // pmc_info_t uses string_view fields throughout, this is safe here because
-        // register_pmc_info() consumes the data synchronously (SQLite bind + step)
-        // and does NOT retain the string_view after returning. If that contract
-        // ever changes, target_arch (and the other string_view fields in pmc_info_t)
-        // must be changed to std::string.
-        pmc_info_data.target_arch =
-            pmc_info.target_arch.empty()
-                ? std::nullopt
-                : std::optional<std::string_view>{ pmc_info.target_arch };
-        pmc_info_data.event_code       = pmc_info.event_code;
-        pmc_info_data.instance_id      = pmc_info.instance_id;
-        pmc_info_data.symbol           = pmc_info.symbol;
-        pmc_info_data.description      = pmc_info.description;
-        pmc_info_data.long_description = pmc_info.long_description;
-        pmc_info_data.component        = pmc_info.component;
-        pmc_info_data.units            = pmc_info.units;
-        pmc_info_data.value_type       = pmc_info.value_type;
-        pmc_info_data.block            = pmc_info.block;
-        pmc_info_data.expression       = pmc_info.expression;
-        pmc_info_data.is_constant      = pmc_info.is_constant;
-        pmc_info_data.is_derived       = pmc_info.is_derived;
-        pmc_info_data.node_id          = node_id;
-        pmc_info_data.process_id       = process_info.pid;
-        m_writer->register_pmc_info(pmc_info_data);
+        register_pmc_info(node_id, process_info, pmc_info,
+                          rocpd_detail::get_pmc_agent(*m_agent_manager, pmc_info));
     }
+
+    for(const auto& pmc_info :
+        rocpd_detail::new_counter_pmc_infos(pmc_info_list, counter_schemas))
+    {
+        register_pmc_info(node_id, process_info, pmc_info,
+                          find_counter_agent(pmc_info.type, pmc_info.agent_type_index));
+    }
+}
+
+template <typename Policy>
+void
+rocpd_processor_t<Policy>::register_pmc_info(size_t               node_id,
+                                             const info::process& process_info,
+                                             const info::pmc&     pmc_info,
+                                             const agent&         pmc_agent)
+{
+    auto pmc_agent_uid = rocpd_helpers::make_agent_uid<types>(pmc_agent);
+
+    LOG_TRACE("Inserting PMC description: agent_uid: {}, pmc_info: {}",
+              pmc_agent_uid.type_index, pmc_info.name);
+
+    typename types::pmc_info_t           pmc_info_data;
+    typename types::pmc_info_unique_id_t uid;
+    uid.name                = pmc_info.name;
+    uid.agent_id            = pmc_agent_uid;
+    pmc_info_data.unique_id = uid;
+    // pmc_info_t uses string_view fields throughout, this is safe here because
+    // register_pmc_info() consumes the data synchronously (SQLite bind + step)
+    // and does NOT retain the string_view after returning. If that contract
+    // ever changes, target_arch (and the other string_view fields in pmc_info_t)
+    // must be changed to std::string.
+    pmc_info_data.target_arch =
+        pmc_info.target_arch.empty()
+            ? std::nullopt
+            : std::optional<std::string_view>{ pmc_info.target_arch };
+    pmc_info_data.event_code       = pmc_info.event_code;
+    pmc_info_data.instance_id      = pmc_info.instance_id;
+    pmc_info_data.symbol           = pmc_info.symbol;
+    pmc_info_data.description      = pmc_info.description;
+    pmc_info_data.long_description = pmc_info.long_description;
+    pmc_info_data.component        = pmc_info.component;
+    pmc_info_data.units            = pmc_info.units;
+    pmc_info_data.value_type       = pmc_info.value_type;
+    pmc_info_data.block            = pmc_info.block;
+    pmc_info_data.expression       = pmc_info.expression;
+    pmc_info_data.is_constant      = pmc_info.is_constant;
+    pmc_info_data.is_derived       = pmc_info.is_derived;
+    pmc_info_data.node_id          = node_id;
+    pmc_info_data.process_id       = process_info.pid;
+    m_writer->register_pmc_info(pmc_info_data);
 }
 
 }  // namespace rocprofsys::trace_cache
