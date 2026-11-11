@@ -6,35 +6,35 @@
 #include "backends/amd_smi/ainic_feature.hpp"
 
 #include "common/clocks.hpp"
-#include "library/pmc/collectors/common/collector_slice.hpp"
-#include "library/pmc/collectors/common/settings.hpp"
-#include "library/pmc/collectors/gpu/cache_policy.hpp"
-#include "library/pmc/collectors/gpu/collector.hpp"
 #include "library/pmc/device_providers/amd_smi/provider.hpp"
+#include "library/pmc/readers/common/collector_slice.hpp"
+#include "library/pmc/readers/common/settings.hpp"
+#include "library/pmc/readers/gpu/cache_policy.hpp"
+#include "library/pmc/readers/gpu/collector.hpp"
 #include <cstdint>
 #include <rocprofiler-sdk/version.h>
 #if ROCPROFILER_VERSION >= 600
-#    include "library/pmc/collectors/gpu_perf_counter/collector.hpp"
 #    include "library/pmc/device_providers/rocprofiler_sdk/provider.hpp"
+#    include "library/pmc/readers/gpu_perf_counter/collector.hpp"
 #endif
 
 #if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
-#    include "library/pmc/collectors/nic/cache_policy.hpp"
-#    include "library/pmc/collectors/nic/collector.hpp"
+#    include "library/pmc/readers/nic/cache_policy.hpp"
+#    include "library/pmc/readers/nic/collector.hpp"
 #endif
 
 #if defined(ROCPROFSYS_BUILD_HIPFILE)
 #    include "backends/hipfile/backend.hpp"
 #    include "backends/hipfile/wrapper.hpp"
-#    include "library/pmc/collectors/hipfile/cache_policy.hpp"
-#    include "library/pmc/collectors/hipfile/collector.hpp"
-#    include "library/pmc/collectors/hipfile/device.hpp"
 #    include "library/pmc/device_providers/hipfile/provider.hpp"
+#    include "library/pmc/readers/hipfile/cache_policy.hpp"
+#    include "library/pmc/readers/hipfile/collector.hpp"
+#    include "library/pmc/readers/hipfile/device.hpp"
 #endif
 
-#include "library/pmc/collectors/cpu/cache_policy.hpp"
-#include "library/pmc/collectors/cpu/collector.hpp"
 #include "library/pmc/device_providers/procfs/provider.hpp"
+#include "library/pmc/readers/cpu/cache_policy.hpp"
+#include "library/pmc/readers/cpu/collector.hpp"
 
 #include "backends/amd_smi/backend.hpp"
 #include "backends/amd_smi/device.hpp"
@@ -90,22 +90,22 @@ is_initialized()
 
 struct gpu_production_config
 {
-    using SettingsApi = collectors::settings_policy;
-    using CacheApi    = collectors::gpu::cache_policy;
+    using SettingsApi = readers::settings_policy;
+    using CacheApi    = readers::gpu::cache_policy;
 };
 
 #if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
 struct nic_production_config
 {
-    using SettingsApi = collectors::settings_policy;
-    using CacheApi    = collectors::nic::cache_policy;
+    using SettingsApi = readers::settings_policy;
+    using CacheApi    = readers::nic::cache_policy;
 };
 #endif
 
 struct cpu_production_config
 {
-    using SettingsApi = collectors::settings_policy;
-    using CacheApi    = collectors::cpu::cache_policy;
+    using SettingsApi = readers::settings_policy;
+    using CacheApi    = readers::cpu::cache_policy;
 };
 
 using provider_factory_t = device_providers::amd_smi::provider_factory<
@@ -114,42 +114,42 @@ using provider_t = provider_factory_t::provider_t;
 
 using backend_session_t = provider_factory_t::provider_t::backend_t;
 using amd_smi_device_t  = backends::amd_smi::device<backend_session_t>;
-using gpu_device_t      = collectors::gpu::device<amd_smi_device_t>;
+using gpu_device_t      = readers::gpu::device<amd_smi_device_t>;
 using gpu_collector_t =
-    collectors::gpu::collector<provider_t, gpu_device_t, gpu_production_config>;
+    readers::gpu::collector<provider_t, gpu_device_t, gpu_production_config>;
 
 #if ROCPROFILER_VERSION >= 600
 using gpu_perf_counter_provider_t = device_providers::rocprofiler_sdk::provider<
     backends::rocprofiler_sdk::backend_factory<::rocprofsys::rocprofiler_sdk::wrapper>>;
 using gpu_perf_counter_collector_t =
-    collectors::gpu_perf_counter::collector<gpu_perf_counter_provider_t>;
+    readers::gpu_perf_counter::collector<gpu_perf_counter_provider_t>;
 #endif
 
 #if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
-using nic_device_t = collectors::nic::device<amd_smi_device_t>;
+using nic_device_t = readers::nic::device<amd_smi_device_t>;
 using nic_collector_t =
-    collectors::nic::collector<provider_t, nic_device_t, nic_production_config>;
+    readers::nic::collector<provider_t, nic_device_t, nic_production_config>;
 #endif
 
 using cpu_provider_factory_t =
     device_providers::procfs::provider_factory<backends::procfs::backend_factory>;
 using cpu_provider_t  = cpu_provider_factory_t::provider_t;
-using cpu_collector_t = collectors::cpu::collector<cpu_provider_t, cpu_production_config>;
+using cpu_collector_t = readers::cpu::collector<cpu_provider_t, cpu_production_config>;
 
 #if defined(ROCPROFSYS_BUILD_HIPFILE)
 struct hipfile_production_config
 {
-    using SettingsApi = collectors::settings_policy;
-    using CacheApi    = collectors::hipfile::cache_policy;
+    using SettingsApi = readers::settings_policy;
+    using CacheApi    = readers::hipfile::cache_policy;
 };
 
 using hipfile_provider_factory_t = device_providers::hipfile::provider_factory<
     backends::hipfile::backend_factory<backends::hipfile::wrapper>>;
 using hipfile_provider_t = hipfile_provider_factory_t::provider_t;
-using hipfile_device_t   = collectors::hipfile::device<hipfile_provider_t::backend_t>;
+using hipfile_device_t   = readers::hipfile::device<hipfile_provider_t::backend_t>;
 using hipfile_collector_t =
-    collectors::hipfile::collector<hipfile_provider_t, hipfile_device_t,
-                                   hipfile_production_config>;
+    readers::hipfile::collector<hipfile_provider_t, hipfile_device_t,
+                                hipfile_production_config>;
 #endif
 
 std::shared_ptr<provider_t> g_device_provider;
@@ -171,7 +171,7 @@ std::shared_ptr<hipfile_provider_t>  g_hipfile_provider;
 std::unique_ptr<hipfile_collector_t> g_hipfile_collector;
 #endif
 
-std::vector<collectors::collector_slice> g_collector_slices;
+std::vector<readers::collector_slice> g_collector_slices;
 
 std::atomic<bool> g_reinit_pending{ false };
 
@@ -524,7 +524,7 @@ register_gpu_perf_counter_source(const std::vector<std::shared_ptr<agent>>& agen
         if(!g_gpu_perf_counter_provider)
         {
             auto settings =
-                collectors::settings_policy::get_gpu_perf_counter_enabled_metrics();
+                readers::settings_policy::get_gpu_perf_counter_enabled_metrics();
 
             auto counters = std::move(settings.explicit_counters);
             // counters without :device= are broadcast to every GPU agent
@@ -538,7 +538,7 @@ register_gpu_perf_counter_source(const std::vector<std::shared_ptr<agent>>& agen
             }
 
             const auto enabled_metrics =
-                collectors::gpu_perf_counter::enabled_metrics{ std::move(counters) };
+                readers::gpu_perf_counter::enabled_metrics{ std::move(counters) };
 
             g_gpu_perf_counter_provider = std::make_shared<gpu_perf_counter_provider_t>(
                 agent_list, enabled_metrics);

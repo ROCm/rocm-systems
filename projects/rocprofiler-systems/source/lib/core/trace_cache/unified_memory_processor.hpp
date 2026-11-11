@@ -6,7 +6,7 @@
 #include "core/agent_manager.hpp"
 #include "core/trace_cache/sample_processor_interface.hpp"
 #include "core/trace_cache/sample_type.hpp"
-#include "library/pmc/collectors/hipfile/sample.hpp"
+#include "library/pmc/readers/hipfile/sample.hpp"
 
 #include <algorithm>
 #include <sys/types.h>

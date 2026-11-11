@@ -4,11 +4,11 @@
 #pragma once
 #include "core/trace_cache/sample_type.hpp"
 
-#include "library/pmc/collectors/cpu/sample.hpp"
-#include "library/pmc/collectors/gpu/sample.hpp"
-#include "library/pmc/collectors/gpu_perf_counter/sample.hpp"
-#include "library/pmc/collectors/hipfile/sample.hpp"
-#include "library/pmc/collectors/nic/sample.hpp"
+#include "library/pmc/readers/cpu/sample.hpp"
+#include "library/pmc/readers/gpu/sample.hpp"
+#include "library/pmc/readers/gpu_perf_counter/sample.hpp"
+#include "library/pmc/readers/hipfile/sample.hpp"
+#include "library/pmc/readers/nic/sample.hpp"
 
 namespace rocprofsys::trace_cache
 {
