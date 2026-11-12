@@ -25,6 +25,8 @@
 #ifndef LIBRARY_INCLUDE_ROCSHMEM_COLL_HPP
 #define LIBRARY_INCLUDE_ROCSHMEM_COLL_HPP
 
+#include <hip/hip_version.h>
+
 namespace rocshmem {
 
 /**
@@ -1907,6 +1909,7 @@ __device__ ATTR_NO_INLINE int rocshmem_ctx_half_max_reduce_scatter_wg(
     rocshmem_ctx_t ctx, rocshmem_team_t team, __half* dest, const __half* source, int nreduce);
 __device__ ATTR_NO_INLINE int rocshmem_ctx_half_prod_reduce_scatter_wg(
     rocshmem_ctx_t ctx, rocshmem_team_t team, __half* dest, const __half* source, int nreduce);
+#if !(HIP_VERSION_MAJOR == 7 && (HIP_VERSION_MINOR == 16 || HIP_VERSION_MINOR == 17))
 __device__ ATTR_NO_INLINE int rocshmem_ctx_bfloat16_sum_reduce_scatter_wg(
     rocshmem_ctx_t ctx, rocshmem_team_t team, __hip_bfloat16* dest, const __hip_bfloat16* source,
     int nreduce);
@@ -1919,6 +1922,7 @@ __device__ ATTR_NO_INLINE int rocshmem_ctx_bfloat16_max_reduce_scatter_wg(
 __device__ ATTR_NO_INLINE int rocshmem_ctx_bfloat16_prod_reduce_scatter_wg(
     rocshmem_ctx_t ctx, rocshmem_team_t team, __hip_bfloat16* dest, const __hip_bfloat16* source,
     int nreduce);
+#endif
 
 /**
  * @name SHMEM_REDUCE_SCATTER_WAVE device-side (wave-level)
@@ -2370,6 +2374,7 @@ __device__ ATTR_NO_INLINE int rocshmem_ctx_half_max_reduce_scatter_wave(
     rocshmem_ctx_t ctx, rocshmem_team_t team, __half* dest, const __half* source, int nreduce);
 __device__ ATTR_NO_INLINE int rocshmem_ctx_half_prod_reduce_scatter_wave(
     rocshmem_ctx_t ctx, rocshmem_team_t team, __half* dest, const __half* source, int nreduce);
+#if !(HIP_VERSION_MAJOR == 7 && (HIP_VERSION_MINOR == 16 || HIP_VERSION_MINOR == 17))
 __device__ ATTR_NO_INLINE int rocshmem_ctx_bfloat16_sum_reduce_scatter_wave(
     rocshmem_ctx_t ctx, rocshmem_team_t team, __hip_bfloat16* dest, const __hip_bfloat16* source,
     int nreduce);
@@ -2382,6 +2387,7 @@ __device__ ATTR_NO_INLINE int rocshmem_ctx_bfloat16_max_reduce_scatter_wave(
 __device__ ATTR_NO_INLINE int rocshmem_ctx_bfloat16_prod_reduce_scatter_wave(
     rocshmem_ctx_t ctx, rocshmem_team_t team, __hip_bfloat16* dest, const __hip_bfloat16* source,
     int nreduce);
+#endif
 
 /**
  * @name SHMEM_REDUCE_SCATTER host-side
@@ -2822,6 +2828,7 @@ __host__ int rocshmem_ctx_half_max_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_t
                                                   __half* dest, const __half* source, int nreduce);
 __host__ int rocshmem_ctx_half_prod_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
                                                    __half* dest, const __half* source, int nreduce);
+#if !(HIP_VERSION_MAJOR == 7 && (HIP_VERSION_MINOR == 16 || HIP_VERSION_MINOR == 17))
 __host__ int rocshmem_ctx_bfloat16_sum_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
                                                       __hip_bfloat16* dest,
                                                       const __hip_bfloat16* source, int nreduce);
@@ -2834,6 +2841,7 @@ __host__ int rocshmem_ctx_bfloat16_max_reduce_scatter(rocshmem_ctx_t ctx, rocshm
 __host__ int rocshmem_ctx_bfloat16_prod_reduce_scatter(rocshmem_ctx_t ctx, rocshmem_team_t team,
                                                        __hip_bfloat16* dest,
                                                        const __hip_bfloat16* source, int nreduce);
+#endif
 
 /**
  * @name SHMEM_REDUCTIONS
@@ -3946,6 +3954,7 @@ __device__ ATTR_NO_INLINE int rocshmem_ctx_half_prod_reduce_wg(rocshmem_ctx_t ct
 __host__ int rocshmem_ctx_half_prod_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, __half* dest,
                                            const __half* source, int nreduce);
 
+#if !(HIP_VERSION_MAJOR == 7 && (HIP_VERSION_MINOR == 16 || HIP_VERSION_MINOR == 17))
 __device__ ATTR_NO_INLINE int rocshmem_ctx_bfloat16_sum_reduce_wg(rocshmem_ctx_t ctx,
                                                                   rocshmem_team_t team,
                                                                   __hip_bfloat16* dest,
@@ -3982,6 +3991,7 @@ __host__ int rocshmem_ctx_bfloat16_prod_reduce(rocshmem_ctx_t ctx, rocshmem_team
                                                __hip_bfloat16* dest, const __hip_bfloat16* source,
                                                int nreduce);
 
+#endif
 /**
  * @name ROCSHMEM_CTX_REDUCE_WAVE
  * @brief Perform an allreduce between PEs in the active set. The caller
@@ -4525,6 +4535,7 @@ __device__ ATTR_NO_INLINE int rocshmem_ctx_half_max_reduce_wave(rocshmem_ctx_t c
 __device__ ATTR_NO_INLINE int rocshmem_ctx_half_prod_reduce_wave(rocshmem_ctx_t ctx,
                                                                  rocshmem_team_t team, __half* dest,
                                                                  const __half* source, int nreduce);
+#if !(HIP_VERSION_MAJOR == 7 && (HIP_VERSION_MINOR == 16 || HIP_VERSION_MINOR == 17))
 __device__ ATTR_NO_INLINE int rocshmem_ctx_bfloat16_sum_reduce_wave(rocshmem_ctx_t ctx,
                                                                     rocshmem_team_t team,
                                                                     __hip_bfloat16* dest,
@@ -4545,6 +4556,7 @@ __device__ ATTR_NO_INLINE int rocshmem_ctx_bfloat16_prod_reduce_wave(rocshmem_ct
                                                                      __hip_bfloat16* dest,
                                                                      const __hip_bfloat16* source,
                                                                      int nreduce);
+#endif
 
 /**
  * @brief kernel for performing a barrier synchronization.
@@ -5532,6 +5544,7 @@ ATTR_NO_INLINE int rocshmem_ctx_half_prod_reduce_on_stream(rocshmem_ctx_t ctx, r
                                                            __half* dest, const __half* source,
                                                            int nreduce, hipStream_t stream);
 
+#if !(HIP_VERSION_MAJOR == 7 && (HIP_VERSION_MINOR == 16 || HIP_VERSION_MINOR == 17))
 ATTR_NO_INLINE int rocshmem_ctx_bfloat16_sum_reduce_on_stream(rocshmem_ctx_t ctx,
                                                               rocshmem_team_t team,
                                                               __hip_bfloat16* dest,
@@ -5556,6 +5569,7 @@ ATTR_NO_INLINE int rocshmem_ctx_bfloat16_prod_reduce_on_stream(rocshmem_ctx_t ct
                                                                const __hip_bfloat16* source,
                                                                int nreduce, hipStream_t stream);
 
+#endif
 }  // namespace rocshmem
 
 #endif  // LIBRARY_INCLUDE_ROCSHMEM_COLL_HPP
