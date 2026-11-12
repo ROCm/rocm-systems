@@ -2026,6 +2026,10 @@ bool rcclCeArGraphSafe(struct ncclComm* comm) {
   return !comm->ceColl.graphModeSeen;
 }
 
+// RCCL_DIRECT_A2A_GRAPH=1 also takes DIRECT_A2A while a graph is being captured: its copy, grouped P2P and
+// reduction are all stream-ordered on the captured stream, so they replay as captured.
+RCCL_PARAM(DirectA2aGraph, "DIRECT_A2A_GRAPH", 0);
+
 // Single source of truth for AllReduce implementation selection. See the header
 // comment on rcclSelectAllReduce(). The priority chain and every gate below are a
 // faithful consolidation of what was previously split between ncclAllReduce_impl()
@@ -2123,13 +2127,14 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
       INFO(NCCL_TUNING, "AR symk disqualified: msgBytes=%zu > symMaxR2=%zu", msgBytes, symMaxR2);
 
     // gfx1151 full-mesh NET fast path, new in this change (no pre-refactor
-    // equivalent). Gated on: not symmetric, not graph-captured, not implicit
-    // launch order, not inside a group, plus the standalone eligibility check
-    // (arch/ranks/op/scratch). Its multi-node, one-GPU-per-node gate is disjoint
-    // from CE (nNodes == 1) and DDA (single node or gfx1250), so it returns
-    // directly instead of joining the candidate search below.
-    if (!symEligible && !ceCapturing && comm->config.launchOrderImplicit != 1 && ncclGroupDepth == 0 &&
-        rcclDirectA2aAllReduceEligible(comm, count, datatype, op)) {
+    // equivalent). Gated on: not symmetric, not graph-captured (unless
+    // RCCL_DIRECT_A2A_GRAPH=1), not implicit launch order, not inside a group,
+    // plus the standalone eligibility check (arch/ranks/op/scratch). Its
+    // multi-node, one-GPU-per-node gate is disjoint from CE (nNodes == 1) and
+    // DDA (single node or gfx1250), so it returns directly instead of joining
+    // the candidate search below.
+    if (!symEligible && (!ceCapturing || rcclParamDirectA2aGraph()) && comm->config.launchOrderImplicit != 1 &&
+        ncclGroupDepth == 0 && rcclDirectA2aAllReduceEligible(comm, count, datatype, op)) {
       decision->algo = RCCL_DIRECT_A2A;
       return rcclSelectDone("AR", query, decision);
     }
