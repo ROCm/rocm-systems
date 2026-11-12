@@ -2421,6 +2421,7 @@ hsa_status_t HSA_API hsa_amd_svm_discard_and_prefetch_batch_async(
 
 hsa_status_t hsa_amd_enable_logging(uint8_t* flags, void *file) {
   TRY;
+  IS_OPEN();
   return core::Runtime::runtime_singleton_->EnableLogging(flags, file);
   CATCH;
 }

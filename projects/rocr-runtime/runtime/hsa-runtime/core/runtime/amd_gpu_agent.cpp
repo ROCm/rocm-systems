@@ -2008,7 +2008,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
                "completion_signal=0x%zx, body_signal=%p",
                op_name, grp.first, idxs.size(),
                core::Signal::Convert(&out_signal).handle,
-               body_sig);
+               (void*)body_sig);
       stat = engines[idxs[0]].blit->SubmitBodies(
           op, dst_list, src_list, size_list, idxs,
           ind_src, ind_dst, body_deps, body_out, body_sig, dst_size_list);
