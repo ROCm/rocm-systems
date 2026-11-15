@@ -1585,7 +1585,8 @@ hsa_status_t Runtime::IPCCreate(void* ptr, size_t len, hsa_amd_ipc_memory_t* han
   if (info.agentBaseAddress != ptr || info.sizeInBytes != len)
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
-  bool useFrag = (block.base != ptr || block.length != len);
+  // A block is a page-rounded driver allocation; a whole unaligned allocation is not a fragment.
+  bool useFrag = (block.base != ptr || block.length != AlignUp(len, pageSize));
   // Assume all pointers and blocks are 4Kb aligned.
   uint32_t fragOffset =
       (reinterpret_cast<uint8_t*>(ptr) - reinterpret_cast<uint8_t*>(block.base)) / pageSize;
