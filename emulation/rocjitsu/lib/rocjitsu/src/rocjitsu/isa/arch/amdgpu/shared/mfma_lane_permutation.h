@@ -4,6 +4,7 @@
 #pragma once
 
 #include "rj_arith/detail/rj_arith_mfma.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/instruction_encoding.h"
 
 #include <cstdint>
 
@@ -26,26 +27,7 @@ inline uint32_t permute_a_lane(uint32_t lane, uint32_t cbsz, uint32_t abid,
 ///   6: broadcast third 16 lanes  (l_b % 16 + 32)
 ///   7: broadcast fourth 16 lanes (l_b % 16 + 48)
 inline uint32_t permute_b_lane(uint32_t lane, uint32_t blgp) {
-  switch (blgp) {
-  case 0:
-    return lane;
-  case 1:
-    return lane % 32;
-  case 2:
-    return lane % 32 + 32;
-  case 3:
-    return (lane + 16) % 64;
-  case 4:
-    return lane % 16;
-  case 5:
-    return lane % 16 + 16;
-  case 6:
-    return lane % 16 + 32;
-  case 7:
-    return lane % 16 + 48;
-  default:
-    return lane;
-  }
+  return rj_arith_mfma_b_source_lane(lane, blgp);
 }
 
 /// Lanes read after applying a permutation to a full wave64 operand.
@@ -56,7 +38,11 @@ inline uint64_t mfma_permuted_lane_mask(auto permute) {
   return lanes;
 }
 
-inline uint64_t mfma_a_lane_mask(uint32_t cbsz, uint32_t abid, uint32_t matrix_block_lanes = 0) {
+inline uint64_t mfma_a_lane_mask(const MfmaBroadcast &broadcast) {
+  const auto [cbsz, abid, blgp, matrix_block_lanes, gfx950_f32] = broadcast;
+  if (gfx950_f32 && cbsz <= 4 && (1u << cbsz) > 64u / matrix_block_lanes) {
+    return 0xffffu;
+  }
   return cbsz == 0 ? ~uint64_t{0} : mfma_permuted_lane_mask([&](uint32_t lane) {
     return permute_a_lane(lane, cbsz, abid, matrix_block_lanes);
   });

@@ -12362,18 +12362,20 @@ class CodeGenerator:
                         if inst.name.startswith(('V_MFMA_F32_', 'V_MFMA_I32_')) and (
                             'F8F6F4' not in inst.name.replace('_', '')
                         ):
-                            a_block_lanes = (
-                                int(inst.name.split('_')[3].split('X')[0])
-                                if self.isa_spec.arch_name == 'cdna2'
-                                else 0
-                            )
-                            access_conditions.append(
-                                'modifiers.mfma = {static_cast<uint8_t>(inst_.cbsz), '
-                                'static_cast<uint8_t>(inst_.abid), '
-                                'static_cast<uint8_t>(inst_.blgp), '
-                                f'{a_block_lanes}'
-                                '};'
-                            )
+                            shape = inst.name.split('_')[3]
+                            rows, cols = map(int, shape.split('X')[:2])
+                            batch = 64 * (inst.operands[0].size // 32) // (rows * cols)
+                            arch = self.isa_spec.arch_name
+                            gfx950_f32 = arch == 'cdna4' and inst.name.endswith('_F32')
+                            if not (arch == 'cdna4' and inst.name.startswith('V_MFMA_I32_') and batch == 1):
+                                block_lanes = rows if arch == 'cdna2' or gfx950_f32 or (arch in ('cdna3', 'cdna4') and batch > 1) else 0
+                                public_members.append(cgen.Line(
+                                    'amdgpu::MfmaBroadcast amdgpu_mfma_broadcast() const override {'
+                                    'return {static_cast<uint8_t>(inst_.cbsz), '
+                                    'static_cast<uint8_t>(inst_.abid), static_cast<uint8_t>(inst_.blgp), '
+                                    f'{block_lanes}, {str(gfx950_f32).lower()}'
+                                    '};}'
+                                ))
                         if dpp_routes_src1:
                             source = self._encoded_source_operands(inst)[1].name
                             access_conditions.append(
