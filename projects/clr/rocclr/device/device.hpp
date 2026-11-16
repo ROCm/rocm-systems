@@ -906,14 +906,15 @@ class Memory {
 
   //! Immediate blocking write from device cache to owners's backing store.
   //! Marks owner as "current" by resetting the last writer to NULL.
-  virtual void syncHostFromCache(device::VirtualDevice* vDev, SyncFlags syncFlags = SyncFlags()) {}
+  virtual void syncHostFromCache(device::VirtualDevice* /*vDev*/,
+                                 SyncFlags /*syncFlags*/ = SyncFlags()) {}
 
   //! Allocate memory for API-level maps
-  virtual void* allocMapTarget(const amd::Coord3D& origin,  //!< The map location in memory
-                               const amd::Coord3D& region,  //!< The map region in memory
-                               uint mapFlags,               //!< Map flags
-                               size_t* rowPitch = NULL,     //!< Row pitch for the mapped memory
-                               size_t* slicePitch = NULL    //!< Slice for the mapped memory
+  virtual void* allocMapTarget(const amd::Coord3D& /*origin*/,  //!< The map location in memory
+                               const amd::Coord3D& /*region*/,  //!< The map region in memory
+                               uint /*mapFlags*/,               //!< Map flags
+                               size_t* /*rowPitch*/ = NULL,     //!< Row pitch for the mapped memory
+                               size_t* /*slicePitch*/ = NULL    //!< Slice for the mapped memory
   ) {
     return NULL;
   }
@@ -927,8 +928,8 @@ class Memory {
     }
   }
 
-  virtual bool pinSystemMemory(void* hostPtr,  //!< System memory address
-                               size_t size     //!< Size of allocated system memory
+  virtual bool pinSystemMemory(void* /*hostPtr*/,  //!< System memory address
+                               size_t /*size*/     //!< Size of allocated system memory
   ) {
     return true;
   }
@@ -937,14 +938,14 @@ class Memory {
   virtual void releaseIndirectMap() {}
   //! decompress any MSAA/depth-stencil interop surfaces.
   //! notify GL to invalidate any surfaces touched by a CL kernel
-  virtual bool processGLResource(GLResourceOP operation) { return false; }
+  virtual bool processGLResource(GLResourceOP /*operation*/) { return false; }
 
   //! Map the device memory to CPU visible
-  virtual void* cpuMap(VirtualDevice& vDev,  //!< Virtual device for map operaiton
-                       uint flags = 0,       //!< flags for the map operation
+  virtual void* cpuMap(VirtualDevice& /*vDev*/,  //!< Virtual device for map operaiton
+                       uint /*flags*/ = 0,       //!< flags for the map operation
                        // Optimization for multilayer map/unmap
-                       uint startLayer = 0,       //!< Start layer for multilayer map
-                       uint numLayers = 0,        //!< End layer for multilayer map
+                       uint /*startLayer*/ = 0,       //!< Start layer for multilayer map
+                       uint /*numLayers*/ = 0,        //!< End layer for multilayer map
                        size_t* rowPitch = NULL,   //!< Row pitch for the device memory
                        size_t* slicePitch = NULL  //!< Slice pitch for the device memory
   ) {
@@ -958,7 +959,7 @@ class Memory {
   }
 
   //! Unmap the device memory
-  virtual void cpuUnmap(VirtualDevice& vDev  //!< Virtual device for unmap operaiton
+  virtual void cpuUnmap(VirtualDevice& /*vDev*/  //!< Virtual device for unmap operaiton
   ) {}
 
   //! Saves map info for this object
@@ -1020,7 +1021,7 @@ class Memory {
   virtual const address cpuSrd() const { return nullptr; }
 
   //! Returns an export handle for the interprocess communication
-  virtual bool ExportHandle(void* handle) const { return false; }
+  virtual bool ExportHandle(void* /*handle*/) const { return false; }
 
   bool getAllowedPeerAccess() const { return (flags_ & AllowedPeerAccess) ? true : false; }
   void setAllowedPeerAccess(bool flag) {
@@ -1038,8 +1039,8 @@ class Memory {
   MemAccess GetAccess() const { return memAccess_; }
 
   //! Retrieves shareable handle for hipMalloc'ed address range.
-  virtual HandleExportResult GetFDHandleForMem(void* dev_ptr, size_t size, bool vmm, void* handle,
-                                               unsigned long long flags) {
+  virtual HandleExportResult GetFDHandleForMem(void* /*dev_ptr*/, size_t /*size*/, bool /*vmm*/,
+                                               void* /*handle*/, unsigned long long /*flags*/) {
     return HandleExportResult::kError;
   }
 
@@ -1371,7 +1372,7 @@ class VirtualDevice : public amd::ReferenceCountedObject {
   //! Unpin the HW queue, allowing ReleaseHwQueue() to release it again
   virtual void UnpinQueue() {}
   //! Release current HW queue and acquire a new one, avoiding queues with IDs in the excluded set
-  virtual bool ReacquireQueueExcluding(const std::unordered_set<uint64_t>& excluded_ids) {
+  virtual bool ReacquireQueueExcluding(const std::unordered_set<uint64_t>& /*excluded_ids*/) {
     return false;
   }
 
@@ -1389,7 +1390,7 @@ class VirtualDevice : public amd::ReferenceCountedObject {
   virtual void submitNativeFn(amd::NativeFnCommand& cmd) = 0;
   virtual void submitMarker(amd::Marker& cmd) = 0;
   //! Waits for a marker with CPU wait, after Command::enqueue() released the lock (ROCm specific)
-  virtual void CompleteCpuWait(amd::Command& cmd) {}
+  virtual void CompleteCpuWait(amd::Command& /*cmd*/) {}
   virtual void submitAccumulate(amd::AccumulateCommand& cmd) = 0;
   virtual void submitExternalSemaphoreCmd(amd::ExternalSemaphoreCmd& cmd) = 0;
   virtual void submitFillMemory(amd::FillMemoryCommand& cmd) = 0;
@@ -1408,21 +1409,23 @@ class VirtualDevice : public amd::ReferenceCountedObject {
   /// Optional extensions
   virtual void submitSignal(amd::SignalCommand& cmd) = 0;
   virtual void submitMakeBuffersResident(amd::MakeBuffersResidentCommand& cmd) = 0;
-  virtual void submitSvmPrefetchAsync(amd::SvmPrefetchAsyncCommand& cmd) { ShouldNotReachHere(); }
-  virtual void SubmitSvmPrefetchBatchAsync(amd::SvmPrefetchBatchAsyncCommand& cmd) {
+  virtual void submitSvmPrefetchAsync(amd::SvmPrefetchAsyncCommand& /*cmd*/) {
     ShouldNotReachHere();
   }
-  virtual void SubmitSvmDiscardBatchAsync(amd::SvmDiscardBatchAsyncCommand& cmd) {
+  virtual void SubmitSvmPrefetchBatchAsync(amd::SvmPrefetchBatchAsyncCommand& /*cmd*/) {
     ShouldNotReachHere();
   }
-  virtual void submitStreamOperation(amd::StreamOperationCommand& cmd) { ShouldNotReachHere(); }
-  virtual void submitBatchMemoryOperation(amd::BatchMemoryOperationCommand& cmd) {
+  virtual void SubmitSvmDiscardBatchAsync(amd::SvmDiscardBatchAsyncCommand& /*cmd*/) {
     ShouldNotReachHere();
   }
-  virtual void submitVirtualMap(amd::VirtualMapCommand& cmd) { ShouldNotReachHere(); }
-  virtual void submitUserEvent(amd::UserEvent& vcmd) { ShouldNotReachHere(); }
+  virtual void submitStreamOperation(amd::StreamOperationCommand& /*cmd*/) { ShouldNotReachHere(); }
+  virtual void submitBatchMemoryOperation(amd::BatchMemoryOperationCommand& /*cmd*/) {
+    ShouldNotReachHere();
+  }
+  virtual void submitVirtualMap(amd::VirtualMapCommand& /*cmd*/) { ShouldNotReachHere(); }
+  virtual void submitUserEvent(amd::UserEvent& /*vcmd*/) { ShouldNotReachHere(); }
 
-  virtual address allocKernelArguments(size_t size, size_t alignment) { return nullptr; }
+  virtual address allocKernelArguments(size_t /*size*/, size_t /*alignment*/) { return nullptr; }
   virtual void ReleaseSdmaEngines() {}  //!< Release SDMA engine assignments (ROCm specific)
   virtual void ReleaseAllHwQueues() {}
   virtual void ReleaseHwQueue() {}
@@ -1447,20 +1450,19 @@ class VirtualDevice : public amd::ReferenceCountedObject {
   virtual void HiddenHeapInit() = 0;
 
   //! Fast-path dispatch using a pre-built contiguous flat packet buffer.
-  virtual bool dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>& flatPacketData,
-                                          const std::vector<uint32_t>& validFullHeaders,
-                                          amd::AccumulateCommand* vcmd = nullptr,
-                                          bool attach_signal = false,
-                                          bool pre_patched = false,
-                                          bool blocking = false,
-                                          const std::vector<uint8_t>* flatMetadataData = nullptr) {
+  virtual bool dispatchAqlPacketBatchFlat(
+      const amd::AlignedVector64<uint8_t>& /*flatPacketData*/,
+      const std::vector<uint32_t>& /*validFullHeaders*/, amd::AccumulateCommand* /*vcmd*/ = nullptr,
+      bool /*attach_signal*/ = false, bool /*pre_patched*/ = false, bool /*blocking*/ = false,
+      const std::vector<uint8_t>* /*flatMetadataData*/ = nullptr) {
     return false;
   }
 
   //! Puts on the queue a wait for a command of another queue, without a command of its own: no
   //! completion signal, no batch. The anchor holds the waited command until it completes, so
   //! its anchor's completion must follow the wait. False if the queue can't
-  virtual bool dispatchGraphForkWait(amd::Command* wait_cmd, amd::AccumulateCommand* anchor) {
+  virtual bool dispatchGraphForkWait(amd::Command* /*wait_cmd*/,
+                                     amd::AccumulateCommand* /*anchor*/) {
     return false;
   }
 
@@ -2019,9 +2021,10 @@ class Device : public RuntimeObject {
   /**
    * @copydoc amd::Context::hostAlloc
    */
-  virtual void* hostAlloc(size_t size, size_t alignment,
-                          MemorySegment mem_seg = kNoAtomics,
-                          const void* agentInfo = nullptr, bool allowAllAgentsAccess = true) const {
+  virtual void* hostAlloc(size_t /*size*/, size_t /*alignment*/,
+                          MemorySegment /*mem_seg*/ = kNoAtomics,
+                          const void* /*agentInfo*/ = nullptr,
+                          bool /*allowAllAgentsAccess*/ = true) const {
     ShouldNotCallThis();
     return NULL;
   }
@@ -2040,7 +2043,7 @@ class Device : public RuntimeObject {
   } AllocationFlags;
 
   virtual void* deviceLocalAlloc(
-      size_t size, const AllocationFlags& flags = AllocationFlags{}, bool allowAllAgentsAccess = true) const {
+      size_t /*size*/, const AllocationFlags& /*flags*/ = AllocationFlags{}, bool /*allowAllAgentsAccess*/ = true) const {
     ShouldNotCallThis();
     return NULL;
   }
@@ -2050,12 +2053,12 @@ class Device : public RuntimeObject {
     return false;
   }
 
-  virtual bool deviceAllowAccess(void* dst) const {
+  virtual bool deviceAllowAccess(void* /*dst*/) const {
     ShouldNotCallThis();
     return true;
   }
 
-  virtual bool allowPeerAccess(device::Memory* memory) const {
+  virtual bool allowPeerAccess(device::Memory* /*memory*/) const {
     ShouldNotCallThis();
     return true;
   }
@@ -2067,7 +2070,7 @@ class Device : public RuntimeObject {
   /**
    * @copydoc amd::Context::hostFree
    */
-  virtual void hostFree(void* ptr, size_t size = 0) const { ShouldNotCallThis(); }
+  virtual void hostFree(void* /*ptr*/, size_t /*size*/ = 0) const { ShouldNotCallThis(); }
 
   /**
    * @copydoc amd::Context::svmAlloc
@@ -2240,9 +2243,9 @@ class Device : public RuntimeObject {
    * @param flags any flags to be passed
    * @param shareableHandle exported handle, points to fdesc.
    */
-  virtual VmmExportStatus ExportShareableVMMHandle(amd::Memory& amd_mem_obj, int flags,
-                                                   void* shareableHandle,
-                                                   amd::Memory::HandleType handle_type) {
+  virtual VmmExportStatus ExportShareableVMMHandle(amd::Memory& /*amd_mem_obj*/, int /*flags*/,
+                                                   void* /*shareableHandle*/,
+                                                   amd::Memory::HandleType /*handle_type*/) {
     ShouldNotCallThis();
     return VmmExportStatus::kError;
   }
@@ -2253,7 +2256,7 @@ class Device : public RuntimeObject {
    * @param osHandle os handle/fdesc/void*
    * @param amd_mem_obj amd_mem_obj with hsa_handle/memory_obj.
    */
-  virtual amd::Memory* ImportShareableVMMHandle(void* osHandle, amd::Memory::HandleType handle_type) {
+  virtual amd::Memory* ImportShareableVMMHandle(void* /*osHandle*/, amd::Memory::HandleType /*handle_type*/) {
     ShouldNotCallThis();
     return nullptr;
   }
@@ -2286,16 +2289,17 @@ class Device : public RuntimeObject {
    * @param size [out] allocation size in bytes
    * @return True when the backend reported them; false leaves the caller on its default.
    */
-  virtual bool getVmmAllocInfo(amd::Memory& amd_mem_obj, VmmLocationType* location_type,
-                               int* device_id, size_t* size) const {
+  virtual bool getVmmAllocInfo(amd::Memory& /*amd_mem_obj*/, VmmLocationType* /*location_type*/,
+                               int* /*device_id*/, size_t* /*size*/) const {
     return false;
   }
 
   /**
    * @return True if the device successfully applied the SVM attributes in HMM for device memory
    */
-  virtual bool SetSvmAttributes(const void* dev_ptr, size_t count, amd::MemoryAdvice advice,
-                                bool use_cpu = false, int numa_id = kDefaultNumaNode) const {
+  virtual bool SetSvmAttributes(const void* /*dev_ptr*/, size_t /*count*/,
+                                amd::MemoryAdvice /*advice*/, bool /*use_cpu*/ = false,
+                                int /*numa_id*/ = kDefaultNumaNode) const {
     ShouldNotCallThis();
     return false;
   }
@@ -2303,8 +2307,9 @@ class Device : public RuntimeObject {
   /**
    * @return True if the device successfully retrieved the SVM attributes from HMM for device memory
    */
-  virtual bool GetSvmAttributes(void** data, size_t* data_sizes, int* attributes,
-                                size_t num_attributes, const void* dev_ptr, size_t count) const {
+  virtual bool GetSvmAttributes(void** /*data*/, size_t* /*data_sizes*/, int* /*attributes*/,
+                                size_t /*num_attributes*/, const void* /*dev_ptr*/,
+                                size_t /*count*/) const {
     ShouldNotCallThis();
     return false;
   }
@@ -2313,7 +2318,7 @@ class Device : public RuntimeObject {
   virtual size_t ScratchLimitCurrent() const { return 0; }
 
   //! Sets the current scratch limit of the device. Valid only on rocm device.
-  virtual bool UpdateScratchLimitCurrent(size_t limit) const { return true; }
+  virtual bool UpdateScratchLimitCurrent(size_t /*limit*/) const { return true; }
 
   //! Returns current persisting L2 cache size of the device. Valid only on rocm device.
   virtual size_t PersistingL2CacheSizeCurrent() const { return 0; }
@@ -2322,27 +2327,28 @@ class Device : public RuntimeObject {
   virtual size_t PersistingL2CacheSizeMax() const { return 0; }
 
   //! Sets the current persisting L2 cache size of the device. Valid only on rocm device.
-  virtual bool UpdatePersistingL2CacheSizeCurrent(size_t size) const { return true; }
+  virtual bool UpdatePersistingL2CacheSizeCurrent(size_t /*size*/) const { return true; }
 
   //! Validate kernel
-  virtual bool validateKernel(const amd::Kernel& kernel, const device::VirtualDevice* vdev,
-                              bool coop_groups = false) {
+  virtual bool validateKernel(const amd::Kernel& /*kernel*/, const device::VirtualDevice* /*vdev*/,
+                              bool /*coop_groups*/ = false) {
     return true;
   };
 
-  virtual bool SetClockMode(const cl_set_device_clock_mode_input_amd setClockModeInput,
-                            cl_set_device_clock_mode_output_amd* pSetClockModeOutput) {
+  virtual bool SetClockMode(const cl_set_device_clock_mode_input_amd /*setClockModeInput*/,
+                            cl_set_device_clock_mode_output_amd* /*pSetClockModeOutput*/) {
     return true;
   };
 
   // Returns the status of HW event, associated with amd::Event
-  virtual bool IsHwEventReady(const amd::Event& event,  //!< AMD event for HW status validation
-                              bool wait = false,  //!< If true then forces the event completion
-                              amd::SyncPolicy policy = amd::SyncPolicy::Auto) const {
+  virtual bool IsHwEventReady(const amd::Event& /*event*/,  //!< AMD event for HW status validation
+                              bool /*wait*/ = false,  //!< If true then forces the event completion
+                              amd::SyncPolicy /*policy*/ = amd::SyncPolicy::Auto) const {
     return false;
   };
 
-  virtual void getHwEventTime(const amd::Event& event, uint64_t* start, uint64_t* end) const {};
+  virtual void getHwEventTime(const amd::Event& /*event*/, uint64_t* /*start*/,
+                              uint64_t* /*end*/) const {};
 
   //! Commands a direct-dispatch queue batches before a marker completes them
   virtual size_t SubmissionBatchLimit() const { return DEBUG_CLR_MAX_BATCH_SIZE; }
@@ -2355,15 +2361,16 @@ class Device : public RuntimeObject {
   //! Returns 0 when host-NUMA is unsupported (e.g. PAL).
   virtual uint32_t numHostNumaNodes() const { return 0; }
 
-  virtual void ReleaseGlobalSignal(void* signal) const {}
-  virtual void RetainGlobalSignal(void* signal) const {}
+  virtual void ReleaseGlobalSignal(void* /*signal*/) const {}
+  virtual void RetainGlobalSignal(void* /*signal*/) const {}
 
   //! batched allocates all events together, which is slower to create; use it for sets that are
   //! pooled and reused. Only a batched set may be placed in device memory.
-  virtual bool CreateHwEvents(int count, bool batched, std::vector<void*>& hw_events) const {
+  virtual bool CreateHwEvents(int /*count*/, bool /*batched*/,
+                              std::vector<void*>& /*hw_events*/) const {
     return false;
   }
-  virtual void DestroyHwEvent(void* hw_event) const {}
+  virtual void DestroyHwEvent(void* /*hw_event*/) const {}
 
   //! Takes count armed HW events for a pooled graph set
   virtual bool AcquireHwEvents(int count, std::vector<void*>& hw_events) const {
@@ -2381,12 +2388,12 @@ class Device : public RuntimeObject {
   //! Re-arm already-allocated HW event signals so they can be reused by a new
   //! graph launch (resets the signal value and cached timing). Used by the
   //! graph signal pool to avoid create/destroy on every launch.
-  virtual void ResetHwEvents(const std::vector<void*>& hw_events) const {}
+  virtual void ResetHwEvents(const std::vector<void*>& /*hw_events*/) const {}
 
   //! Mark pooled HW event signals as idle/completed (store the done value)
   //! before they are destroyed. Pooled signals rest in the armed state, so this
   //! prevents signal destruction from blocking on an armed-but-idle signal.
-  virtual void QuiesceHwEvents(const std::vector<void*>& hw_events) const {}
+  virtual void QuiesceHwEvents(const std::vector<void*>& /*hw_events*/) const {}
 
   //! Block until all in-flight HSA async signal handlers (e.g. profiling
   //! completion callbacks) have finished running.
@@ -2410,12 +2417,12 @@ class Device : public RuntimeObject {
   //! barrier-AND (up to five dep_signal slots). dep_signal[0] and the
   //! single-signal field share an offset, so callers patch slot 0 either way.
   //! num_deps == 0 is a completion-only barrier.
-  virtual uint8_t* CreateBarrierPacket(int num_deps = 0) const { return nullptr; }
+  virtual uint8_t* CreateBarrierPacket(int /*num_deps*/ = 0) const { return nullptr; }
   //! profiled means the launch reads the timing of its patched completion signals.
   //! external_hw_event resolves kExternalHwEvent patches.
-  virtual void ApplyHwEventPatches(const std::vector<HwEventPatch>& patches,
-                                   const std::vector<void*>& hw_events, bool profiled,
-                                   void* external_hw_event) const {}
+  virtual void ApplyHwEventPatches(const std::vector<HwEventPatch>& /*patches*/,
+                                   const std::vector<void*>& /*hw_events*/, bool /*profiled*/,
+                                   void* /*external_hw_event*/) const {}
 
   virtual const bool isFineGrainSupported() const {
     return (info().svmCapabilities_ & CL_DEVICE_SVM_ATOMICS) != 0 ? true : false;
@@ -2423,10 +2430,10 @@ class Device : public RuntimeObject {
 
   /// @brief  Creates HW user event for OpenCL implementation
   /// @return The pointer to a HW event structure, known to the HW backend
-  virtual bool CreateUserEvent(amd::UserEvent* event) const { return false; }
+  virtual bool CreateUserEvent(amd::UserEvent* /*event*/) const { return false; }
 
   /// @brief  Sets HW user event to the complete status
-  virtual void SetUserEvent(amd::UserEvent* event) const {}
+  virtual void SetUserEvent(amd::UserEvent* /*event*/) const {}
 
   //! Returns TRUE if the device is available for computations
   bool isOnline() const { return online_; }
@@ -2533,7 +2540,8 @@ class Device : public RuntimeObject {
   uint32_t index() const { return index_; }
 
   //! Returns value for LinkAttribute for lost of vectors
-  virtual bool findLinkInfo(const amd::Device& other_device, std::vector<LinkAttrType>* link_attr) {
+  virtual bool findLinkInfo(const amd::Device& /*other_device*/,
+                            std::vector<LinkAttrType>* /*link_attr*/) {
     return false;
   }
 
@@ -2560,7 +2568,8 @@ class Device : public RuntimeObject {
 
   void SetActiveWait(bool state) { activeWait_ = state; }
 
-  virtual amd::Memory* GetArenaMemObj(const void* ptr, size_t& offset, size_t size = 0) {
+  virtual amd::Memory* GetArenaMemObj(const void* /*ptr*/, size_t& /*offset*/,
+                                      size_t /*size*/ = 0) {
     return nullptr;
   }
 
