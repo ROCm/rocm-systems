@@ -1548,13 +1548,11 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
       return;
     }
     if (matrix && !write && reg->cls == RegClass::VGPR) {
-      // Only CDNA2 uses the adjacent A block mapping. Keep the other targets
-      // conservative while the full-wave and adjacent-block descriptions disagree.
-      if (op == inst.src_operand(0) && modifiers.mfma.a_block_lanes != 0)
-        accessed_lanes &= mfma_a_lane_mask(modifiers.mfma.cbsz, modifiers.mfma.abid,
-                                           modifiers.mfma.a_block_lanes);
-      else if (op == inst.src_operand(1))
-        accessed_lanes &= mfma_b_lane_mask(modifiers.mfma.blgp);
+      if (op == inst.src_operand(0)) {
+        accessed_lanes &= mfma_a_lane_mask(inst.amdgpu_mfma_broadcast());
+      } else if (op == inst.src_operand(1)) {
+        accessed_lanes &= mfma_b_lane_mask(inst.amdgpu_mfma_broadcast().blgp);
+      }
     }
     // Interpolation coefficients are quad broadcasts, including inactive lanes.
     if (!write && reg->cls == RegClass::VGPR && inst.is_interpolation() &&

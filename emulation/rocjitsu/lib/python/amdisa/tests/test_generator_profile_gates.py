@@ -9393,21 +9393,21 @@ def test_mfma_broadcast_metadata_excludes_fields_with_other_meanings(
         for name, body in re.findall(
             r'class (\w+) : public Vop3pMfma \{(.*?)\n\};', header, re.S
         ):
+            single_batch_i8 = arch == 'cdna4' and name.startswith('VMfmaI32') and 'bI8' not in name
             broadcasts = name.startswith(('VMfmaF32', 'VMfmaI32')) and (
-                'F8f6f4' not in name
+                'F8f6f4' not in name and not single_batch_i8
             )
-            assert ('modifiers.mfma =' in body) == broadcasts, (arch, name)
+            assert ('amdgpu_mfma_broadcast()' in body) == broadcasts, (arch, name)
             if broadcasts:
                 broadcast_forms += 1
-                a_block_lanes = (
-                    int(re.search(r'VMfma[FI]32(\d+)x', name)[1])
-                    if arch == 'cdna2'
-                    else 0
-                )
+                gfx950_f32 = arch == 'cdna4' and name.endswith('F32Vop3pMfma')
+                rows = int(re.search(r'VMfma[FI]32(\d+)x', name)[1])
+                batched = re.search(r'x\d+(?:2|4|16)b', name) is not None
+                block_lanes = rows if arch == 'cdna2' or gfx950_f32 or (arch in ('cdna3', 'cdna4') and batched) else 0
                 assert (
-                    '{static_cast<uint8_t>(inst_.cbsz), '
+                    'return {static_cast<uint8_t>(inst_.cbsz), '
                     'static_cast<uint8_t>(inst_.abid), '
-                    'static_cast<uint8_t>(inst_.blgp), ' + str(a_block_lanes) + '}'
+                    f'static_cast<uint8_t>(inst_.blgp), {block_lanes}, {str(gfx950_f32).lower()}'
                 ) in ' '.join(body.split())
     assert broadcast_forms > 80
 
@@ -10236,12 +10236,7 @@ def test_dense_integer_mfma_library_dispatch(arch, m, k, batch):
     )
     assert f'rj_arith_{name.lower()}_w64{api_suffix},' in body
     assert 'inst_.cbsz' in body and 'inst_.blgp' in body and 'inst_.acc_cd' in body
-    if arch == 'cdna4' and batch == 1:
-        assert 'const uint64_t a_lanes = ~uint64_t{0};' in body
-        assert 'const uint64_t b_lanes = ~uint64_t{0};' in body
-        assert 'permute_b_lane' not in body
-    else:
-        assert 'permute_b_lane' in body
+    assert 'amdgpu_mfma_broadcast()' in body
 
 
 @pytest.mark.parametrize('arch,target', [('cdna1', 'gfx908'), ('cdna2', 'gfx90a')])
@@ -10265,8 +10260,7 @@ def test_older_integer_mfma_keeps_target_controls(arch, target, m, k, batch):
     )
     assert f'exec_dense_fp_matrix<{m*k*batch//256}, {outputs}, 64>' in body
     assert 'FP16_OVFL' not in body
-    a_block = f', {m}' if arch == 'cdna2' else ''
-    assert f'permute_a_lane(lane, inst_.cbsz, inst_.abid{a_block})' in body
+    assert 'amdgpu_mfma_broadcast()' in body
     assert 'std::optional<uint32_t>(const_acc)' in body
 
 
@@ -10424,8 +10418,7 @@ def test_older_f32_mfma_library_controls(arch, target, m, k, batch):
         body, f'rj_arith_v_mfma_f32_{m}x{m}x{k}{batches}_f32_w64_{target}'
     )
     assert 'FP16_OVFL' not in body
-    block = f', {m}' if arch == 'cdna2' else ''
-    assert f'permute_a_lane(lane, inst_.cbsz, inst_.abid{block})' in body
+    assert 'amdgpu_mfma_broadcast()' in body
     assert ('wf.fp_denorm_mode_f32()' in body) == (arch == 'cdna2')
 
 
@@ -10598,7 +10591,7 @@ def test_generated_f16_sdwa_delegates_output_controls(
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4'])
 @pytest.mark.parametrize('fmt', ['F32', 'F16', 'BF16', 'I8'])
 @pytest.mark.parametrize('m', [4, 16, 32])
-def test_batched_cdna3_cdna4_mfma_selects_adjacent_a_blocks(arch, fmt, m):
+def test_batched_cdna3_cdna4_mfma_selects_adjacent_a_blocks(arch, fmt, m, amdgpu_generated_root):
     k = 1 if fmt == 'F32' else 4
     result = 'I32' if fmt == 'I8' else 'F32'
     name = f'V_MFMA_{result}_{m}X{m}X{k}_{64 // m}B_{fmt}'
@@ -10608,7 +10601,11 @@ def test_batched_cdna3_cdna4_mfma_selects_adjacent_a_blocks(arch, fmt, m):
         arch,
         enc_field_names={'acc_cd'},
     )
-    assert f'permute_a_lane(lane, inst_.cbsz, inst_.abid, {m})' in body
+    assert 'amdgpu_mfma_broadcast()' in body
+    header = (amdgpu_generated_root / arch / 'vop3p.h').read_text()
+    class_name = f'VMfma{result}{m}x{m}x{k}{64 // m}b{fmt.title()}Vop3pMfma'
+    decl = header.split(f'class {class_name} :', 1)[1].split('\n};', 1)[0]
+    assert f'static_cast<uint8_t>(inst_.blgp), {m},' in ' '.join(decl.split())
 
 
 @pytest.mark.parametrize(
