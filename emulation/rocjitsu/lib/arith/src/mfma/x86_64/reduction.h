@@ -361,7 +361,7 @@ template <int M, int K, int Batch>
           for (int k = 0; k < K && clip; ++k) {
             const int plane = k % per_lane;
             const int base = batch * M + (k / per_lane) * M * Batch;
-            const int a_lane = mfma_a_lane(base + row, controls);
+            const int a_lane = mfma_a_lane(base + row, controls, Batch > 1 ? M : 0);
             const int b_lane = mfma_b_lane(base + col, controls);
             if (!__builtin_isfinite(left[plane][a_lane])) {
               clip = 0;
@@ -390,7 +390,7 @@ template <int M, int K, int Batch>
         for (int k = 0; k < K; ++k) {
           int plane = k % per_lane;
           int base = batch * M + (k / per_lane) * M * Batch;
-          int la = mfma_a_lane(base + row, controls);
+          int la = mfma_a_lane(base + row, controls, Batch > 1 ? M : 0);
           int lb = mfma_b_lane(base + col, controls);
           if (!__builtin_isfinite(left[plane][la]) || !__builtin_isfinite(right[plane][lb])) {
             all_finite = false;
@@ -423,9 +423,9 @@ void mfma_reduce_planes_batch4(uint64_t controls, uint32_t *const *d, const floa
   const __m512i row_offsets3 = _mm512_set1_epi32(3);
   for (int g = 0; g < 4; ++g) {
     const int lane = 16 * g;
-    const int first_a = mfma_a_lane(lane, controls);
+    const int first_a = mfma_a_lane(lane, controls, 4);
     const int first_b = mfma_b_lane(lane, controls);
-    const __m512i groups = mfma_batch4_groups(lane, first_a, controls);
+    const __m512i groups = mfma_batch4_groups(lane, first_a, controls, 4);
     const __m512i idx0 = _mm512_add_epi32(groups, row_offsets0);
     const __m512i idx1 = _mm512_add_epi32(groups, row_offsets1);
     const __m512i idx2 = _mm512_add_epi32(groups, row_offsets2);
@@ -545,11 +545,9 @@ inline void mfma_reduce_planes_32x32x4_2b(uint64_t controls, uint32_t *const *d,
                                           const float (*left)[64], const float (*right)[64],
                                           const uint32_t *const *c, bool clamp_overflow) {
   alignas(64) float result[32][64];
-  const int cbsz = int(controls & 7);
-  const int row_mask = cbsz && cbsz <= 4 ? (64 >> cbsz) - 1 : 63;
   for (int batch = 0; batch < 2; ++batch) {
     const int base = batch * 32;
-    const int a_lane = mfma_a_lane(base, controls);
+    const int a_lane = mfma_a_lane(base, controls, 32);
     const int b_lane_lo = mfma_b_lane(base, controls);
     const int b_lane_hi = mfma_b_lane(base + 16, controls);
     __m512 b_lo[4], b_hi[4];
@@ -565,7 +563,7 @@ inline void mfma_reduce_planes_32x32x4_2b(uint64_t controls, uint32_t *const *d,
       __m512 acc_hi = _mm512_loadu_ps(initial + 16);
       RJ_ARITH_UNROLL(4)
       for (int k = 0; k < 4; ++k) {
-        const __m512 x = _mm512_set1_ps(left[k][a_lane + (row & row_mask)]);
+        const __m512 x = _mm512_set1_ps(left[k][a_lane + row]);
         acc_lo = _mm512_fmadd_ps(x, b_lo[k], acc_lo);
         acc_hi = _mm512_fmadd_ps(x, b_hi[k], acc_hi);
       }
@@ -594,7 +592,7 @@ void mfma_reduce_planes_tiled_v4(uint64_t controls, uint32_t *const *d, const fl
   const bool direct = !clamp_overflow && mfma_ascending_store_safe<registers>(d, c);
   alignas(64) float result[registers][64];
   const int cbsz = int(controls & 7);
-  const int row_mask = cbsz && cbsz <= 4 ? (64 >> cbsz) - 1 : 63;
+  const int row_mask = Batch == 1 && cbsz && cbsz <= 4 ? (64 >> cbsz) - 1 : 63;
   const __m512i abs_mask = _mm512_set1_epi32(0x7fffffff);
   const __m512i inf_bits = _mm512_set1_epi32(0x7f800000);
   __mmask16 any_inf = 0;
@@ -631,7 +629,7 @@ void mfma_reduce_planes_tiled_v4(uint64_t controls, uint32_t *const *d, const fl
       } else {
         for (int g = 0; g < groups; ++g) {
           const int base = batch * M + g * M * Batch;
-          const int a_base = mfma_a_lane(base, controls);
+          const int a_base = mfma_a_lane(base, controls, Batch > 1 ? M : 0);
           int b_base[col_vecs];
           for (int p = 0; p < col_vecs; ++p) {
             b_base[p] = mfma_b_lane(base + 16 * p, controls);
@@ -706,8 +704,8 @@ void mfma_reduce_planes_batch4_v3(uint64_t controls, uint32_t *const *d, const f
     const int b_lane = mfma_b_lane(lane, controls);
     int a0[4], a1[4];
     for (int row = 0; row < 4; ++row) {
-      a0[row] = mfma_a_lane(lane + row, controls);
-      a1[row] = mfma_a_lane(lane + 4 + row, controls);
+      a0[row] = mfma_a_lane(lane + row, controls, 4);
+      a1[row] = mfma_a_lane(lane + 4 + row, controls, 4);
     }
     RJ_ARITH_UNROLL(4)
     for (int k = 0; k < K; ++k) {
@@ -748,7 +746,7 @@ void mfma_reduce_planes_tiled_v3(uint64_t controls, uint32_t *const *d, const fl
   const bool direct = !clamp_overflow && mfma_ascending_store_safe<registers>(d, c);
   alignas(32) float result[registers][64];
   const int cbsz = int(controls & 7);
-  const int row_mask = cbsz && cbsz <= 4 ? (64 >> cbsz) - 1 : 63;
+  const int row_mask = Batch == 1 && cbsz && cbsz <= 4 ? (64 >> cbsz) - 1 : 63;
   const __m256i abs_mask = _mm256_set1_epi32(0x7fffffff);
   const __m256i inf_bits = _mm256_set1_epi32(0x7f800000);
   __m256i any_inf = _mm256_setzero_si256();
@@ -781,7 +779,7 @@ void mfma_reduce_planes_tiled_v3(uint64_t controls, uint32_t *const *d, const fl
         } else {
           for (int g = 0; g < groups; ++g) {
             const int base = batch * M + g * M * Batch;
-            const int a_base = mfma_a_lane(base, controls);
+            const int a_base = mfma_a_lane(base, controls, Batch > 1 ? M : 0);
             const int b_base = mfma_b_lane(base + col_base, controls);
             for (int local = 0; local < per_lane; ++local) {
               const float *a_ptr = left[local] + a_base;
@@ -849,11 +847,11 @@ void mfma_reduce_planes_32x32_small_k(uint64_t controls, uint32_t *const *d,
   constexpr int chunks = columns / kMfmaWidth;
   alignas(64) float result[regs_per_batch * Batch][64];
   const int cbsz = static_cast<int>(controls & 7);
-  const int row_mask = cbsz && cbsz <= 4 ? (64 >> cbsz) - 1 : 63;
+  const int row_mask = Batch == 1 && cbsz && cbsz <= 4 ? (64 >> cbsz) - 1 : 63;
   for (int batch = 0; batch < Batch; ++batch) {
     int a_lane[groups];
     for (int g = 0; g < groups; ++g) {
-      a_lane[g] = mfma_a_lane(rows * (batch + g * Batch), controls);
+      a_lane[g] = mfma_a_lane(rows * (batch + g * Batch), controls, Batch > 1 ? rows : 0);
     }
     for (int col = 0; col < rows; col += columns) {
       MfmaNative b_vec[K][chunks];

@@ -87,7 +87,8 @@ int mfma(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const u
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
   if constexpr (Bf16 && (Batch == 1 || M == 4)) {
-    constexpr int ABlockLanes = Model == MfmaF32Model::Gfx90a ? M : 0;
+    constexpr int ABlockLanes =
+        Model == MfmaF32Model::Gfx90a || (Model == MfmaF32Model::Default && Batch > 1) ? M : 0;
     const bool native_policy =
         Model == MfmaF32Model::Default ||
         (implementation_flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY;
