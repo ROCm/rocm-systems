@@ -70,6 +70,46 @@ if (( numGpus >= 8 )); then
   fi
 fi
 
+runThreadedCase() {
+  local label="$1" caseFilter="$2"
+  shift 2
+  local caseLog rc
+  caseLog="$(mktemp)"
+
+  echo "=== basic_api_test_local: ${label} ==="
+  set +e
+  "$@" -N "${numGpus}" --gtest_filter="${caseFilter}" >"${caseLog}" 2>&1
+  rc=$?
+  set -e
+  cat "${caseLog}"
+  if (( rc != 0 )); then
+    echo "basic_api_test_local [${label}] failed with exit code ${rc}." >&2
+    rm -f "${caseLog}"
+    exit 1
+  fi
+  # A GTEST_SKIP also exits 0, and a skipped case proves nothing about the deadlock.
+  if ! grep -Eq '^\[  PASSED  \] 1 test\.' "${caseLog}"; then
+    echo "basic_api_test_local [${label}] did not run its case." >&2
+    rm -f "${caseLog}"
+    exit 1
+  fi
+  rm -f "${caseLog}"
+}
+
+# Both threaded cases select on the resolved copy algorithm, so the default PACK run
+# above skips them, and the PIPE run above reaches ThreadedPipeTest only incidentally.
+# Each splits the local ranks into equal source and destination halves, so both need
+# an even rank count.
+# --copy-algorithm is required: --algorithm alone sets NCCL_RESHARD_ALGORITHM, and an
+# inherited NCCL_RESHARD_COPY_ALGORITHM wins over it, so the DIRECT run would resolve
+# to PACK and skip.
+if (( numGpus >= 2 && numGpus % 2 == 0 )); then
+  runThreadedCase "threaded DIRECT back-to-back" 'ThreadedDirectTest.*' \
+    "${binary}" --algorithm direct --copy-algorithm direct
+  runThreadedCase "threaded PIPE back-to-back" 'ThreadedPipeTest.*' \
+    env NCCL_M2N_ENABLE_EXPERIMENTAL=1 "${binary}" --copy-algorithm pipe
+fi
+
 if ! grep -Eq "^worldSize=${numGpus}, devices=[1-9][0-9]*," "${log}"; then
   echo "basic_api_test_local did not run with ${numGpus} local ranks." >&2
   exit 1
