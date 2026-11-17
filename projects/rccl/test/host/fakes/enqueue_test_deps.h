@@ -10,6 +10,7 @@
 
 #include "allocator_fakes.h"     // src/allocator.cc
 #include "ce_fakes.h"            // src/ce_coll.cc
+#include "collconfig_fakes.h"    // src/config/collconfig.cc
 #include "comm_fakes.h"          // src/init.cc comm lifecycle
 #include "dev_runtime_fakes.h"   // src/dev_runtime.cc
 #include "env_fakes.h"           // src/misc/param.cc + getenv interposition
