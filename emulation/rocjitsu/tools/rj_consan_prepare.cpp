@@ -26,36 +26,62 @@ int run(int argc, char **argv) {
   std::filesystem::path destination;
   if (argc < 5) {
     std::cerr << "Usage: rj_consan_prepare ORIGINAL TARGET ENTRY NEW-DIRECTORY "
-                 "[--flat-policy=likely|strict]\n"
-                 "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY --entry NAME "
-                 "[--entry NAME] [--flat-policy=likely|strict]\n";
+                 "[--profile lds|execution-trace] [--flat-policy=likely|strict]\n"
+                 "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY "
+                 "[--profile lds|execution-trace] --entry NAME "
+                 "[--entry NAME] [--flat-policy=likely|strict]\n"
+                 "--flat-policy applies only to the LDS profile.\n";
     return 2;
   }
+  rocjitsu::consan::ScopeKind scope = rocjitsu::consan::ScopeKind::NativeLdsNoSynchronization;
+  rocjitsu::consan::FlatPolicy policy = rocjitsu::consan::FlatPolicy::Likely;
+  bool profile_seen = false;
+  bool policy_seen = false;
+  const bool explicit_entries = std::string_view(argv[4]).starts_with("--");
   int index = 5;
-  if (argc == 5 || std::string_view(argv[4]) != "--entry") {
+  if (!explicit_entries) {
     entries.push_back(argv[3]);
     destination = argv[4];
   } else {
     destination = argv[3];
-    for (index = 4; index + 1 < argc; index += 2) {
-      if (std::string_view(argv[index]) != "--entry") {
-        std::cerr << "Expected --entry NAME\n";
+    index = 4;
+  }
+  while (index < argc) {
+    const std::string_view option(argv[index]);
+    if ((option == "--profile" || (option == "--entry" && explicit_entries)) && index + 1 < argc) {
+      const std::string_view value(argv[index + 1]);
+      if (option == "--profile" && !profile_seen &&
+          (value == "lds" || value == "execution-trace")) {
+        profile_seen = true;
+        scope = value == "execution-trace"
+                    ? rocjitsu::consan::ScopeKind::ExecutionTrace
+                    : rocjitsu::consan::ScopeKind::NativeLdsNoSynchronization;
+      } else if (option == "--entry") {
+        entries.push_back(value);
+      } else {
+        std::cerr << "Expected --entry NAME or one --profile lds|execution-trace\n";
         return 2;
       }
-      entries.push_back(argv[index + 1]);
-    }
-  }
-  rocjitsu::consan::FlatPolicy policy = rocjitsu::consan::FlatPolicy::Likely;
-  if (index < argc) {
-    const std::string_view option(argv[index]);
-    if (index + 1 != argc ||
-        (option != "--flat-policy=likely" && option != "--flat-policy=strict")) {
-      std::cerr << "Expected --flat-policy=likely or --flat-policy=strict\n";
+      index += 2;
+    } else if (!policy_seen &&
+               (option == "--flat-policy=likely" || option == "--flat-policy=strict")) {
+      policy_seen = true;
+      policy = option == "--flat-policy=strict" ? rocjitsu::consan::FlatPolicy::Strict
+                                                : rocjitsu::consan::FlatPolicy::Likely;
+      ++index;
+    } else {
+      std::cerr << "Expected --entry NAME, one --profile lds|execution-trace or one "
+                   "--flat-policy=likely|strict\n";
       return 2;
     }
-    if (option == "--flat-policy=strict") {
-      policy = rocjitsu::consan::FlatPolicy::Strict;
-    }
+  }
+  if (entries.empty()) {
+    std::cerr << "At least one --entry NAME is required\n";
+    return 2;
+  }
+  if (policy_seen && scope == rocjitsu::consan::ScopeKind::ExecutionTrace) {
+    std::cerr << "--flat-policy applies only to the LDS profile\n";
+    return 2;
   }
   const rocjitsu::consan::TargetProfile *target = rocjitsu::consan::target_profile(argv[2]);
   if (target == nullptr) {
@@ -80,7 +106,7 @@ int run(int argc, char **argv) {
   }
   rocjitsu::consan::InputError error;
   const rocjitsu::FailureOr<rocjitsu::consan::PreparedImageArtifact> artifact =
-      rocjitsu::consan::prepare_image(original, *target, entries, error, policy);
+      rocjitsu::consan::prepare_image(original, *target, entries, error, policy, scope);
   if (artifact.failed()) {
     std::cerr << "Preparation rejected input: " << error.message << '\n';
     return 2;
@@ -119,6 +145,7 @@ int run(int argc, char **argv) {
     }
     const rocjitsu::consan::Manifest &manifest = *entry.selected;
     std::cout << "prepared_bytes=" << manifest.prepared.bytes << " sites=" << manifest.sites.size()
+              << " boundaries=" << manifest.boundaries.size()
               << " entry_offset=" << manifest.entry.prepared_entry_offset
               << " sgprs=" << manifest.entry.prepared_sgprs
               << " vgprs=" << manifest.entry.prepared_vgprs << '\n';
