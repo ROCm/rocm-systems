@@ -38,6 +38,13 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
     - Library Management API: added `hipKernelSetCacheConfig`, the HIP equivalent of CUDA's `cuKernelSetCacheConfig`. This API allows applications to configure per-kernel L1/shared memory cache preferences without modifying kernel launch code, improving CUDA portability.
     - hipExtMemcpyBatchAsync` (beta) supports per-entry waits and signals: copy `i` can wait for a masked comparison on a 64-bit value before it starts and write, add or subtract a value after it completes. Entries the device can't run return `hipErrorNotSupported`. This is an AMD only API that supports asymmetric GPU-to-GPU swap operations. It also adds forward-compatible attributes structure with room to grow for optimized scheduling.
     - Added CUDA-compatible `cooperative_groups::invoke_one` and `cooperative_groups::invoke_one_broadcast` APIs to HIP cooperative groups. This improves CUDA portability and enables workloads and libraries that rely on these cooperative group features.
+    - Graph Management: `hipStreamBeginRecaptureToGraph` captures a stream into an existing graph
+      by matching each operation, in creation order, against the existing nodes and updating those
+      nodes in place. Node handles are preserved, so an instantiated executable can be refreshed
+      with `hipGraphExecUpdate`. `hipErrorGraphRecaptureFailure` (918) is returned when a captured
+      operation does not match or an original node is left unmatched. Adding a node directly, or
+      destroying a node, on a graph that is being recaptured returns an error and does not change
+      the graph.
 * Added support for:
     - Anisotropic texture filtering via `hipTextureDesc.maxAnisotropy` in `hipCreateTextureObject` is now supported on gfx10+ targets. This improves CUDA compatibility and enables applications and rendering workloads that depend on anisotropic texture filtering.
     - OpenCL / Direct3D 9 (CL-D3D9) interoperability in the ROCm runtime on Windows, enabling OpenCL applications to share resources with Direct3D 9. This expands compatibility with multimedia workloads and frameworks, including AMF, that rely on CL-D3D9 integration.
