@@ -4200,6 +4200,7 @@ amdsmi_status_t amdsmi_get_gpu_compute_partition(amdsmi_processor_handle process
 amdsmi_status_t amdsmi_set_gpu_compute_partition(
     amdsmi_processor_handle processor_handle, amdsmi_compute_partition_type_t compute_partition) {
   AMDSMI_CHECK_INIT();
+  const amd::smi::ScopedOwnPartitionFiles own_files;
   auto ret_resp = rsmi_wrapper(rsmi_dev_compute_partition_set, processor_handle, 0,
                                static_cast<rsmi_compute_partition_type_t>(compute_partition));
   return ret_resp;
@@ -4335,6 +4336,7 @@ amdsmi_status_t amdsmi_get_gpu_memory_partition_config(amdsmi_processor_handle p
 amdsmi_status_t amdsmi_set_gpu_memory_partition_mode(
     amdsmi_processor_handle processor_handle, amdsmi_memory_partition_type_t memory_partition) {
   AMDSMI_CHECK_INIT();
+  const amd::smi::ScopedOwnPartitionFiles own_files;
   if (memory_partition != AMDSMI_MEMORY_PARTITION_UNKNOWN &&
       memory_partition != AMDSMI_MEMORY_PARTITION_NPS1 &&
       memory_partition != AMDSMI_MEMORY_PARTITION_NPS2 &&
@@ -5017,6 +5019,7 @@ amdsmi_status_t amdsmi_get_gpu_accelerator_partition_profile(
 amdsmi_status_t amdsmi_set_gpu_accelerator_partition_profile(
     amdsmi_processor_handle processor_handle, uint32_t profile_index) {
   AMDSMI_CHECK_INIT();
+  const amd::smi::ScopedOwnPartitionFiles own_files;
   std::ostringstream ss;
   amdsmi_accelerator_partition_profile_config_t config;
   amdsmi_status_t status =
@@ -5535,6 +5538,7 @@ amdsmi_status_t amdsmi_get_gpu_process_isolation(amdsmi_processor_handle process
 amdsmi_status_t amdsmi_set_gpu_process_isolation(amdsmi_processor_handle processor_handle,
                                                  uint32_t pisolate) {
   AMDSMI_CHECK_INIT();
+  const amd::smi::ScopedOwnPartitionFiles own_files;
 
   return rsmi_wrapper(rsmi_dev_process_isolation_set, processor_handle, 0, pisolate);
 }
