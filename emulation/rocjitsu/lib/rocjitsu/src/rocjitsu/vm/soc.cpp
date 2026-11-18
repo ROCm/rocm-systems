@@ -61,6 +61,8 @@ void SoC::set_statistics(StatisticsSessionHandle session, uint32_t gpu_index) {
   }
   statistics_ = std::move(session);
   statistics_gpu_index_ = gpu_index;
+  if (statistics_)
+    statistics_->value.register_gpu(gpu_index);
   const auto scope = [&](std::string path) {
     return statistics_ ? statistics_->value.scope(std::move(path), gpu_index) : nullptr;
   };

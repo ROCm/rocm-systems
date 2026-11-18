@@ -114,8 +114,8 @@ Register these observations with `stats::Scope::sampled_value()`. The exported
 metric kind is `gauge`, the standard telemetry term for an instantaneous value.
 
 Rocjitsu's adapter in `rocjitsu/stats/statistics.h` supplies GPU identities,
-component/dispatch selection, the dispatch scope limit, build provenance,
-and VM completion policy. Those concepts are not part of the generic
+component/dispatch selection, the dispatch scope limit, build provenance, reset
+metadata, and VM completion policy. Those concepts are not part of the generic
 utility API.
 
 The default `util.statistics.v1` JSONL output is accepted by

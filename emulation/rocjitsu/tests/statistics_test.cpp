@@ -83,6 +83,7 @@ TEST_F(StatisticsTest, ScopeIdentityIncludesGpuAndAdapterPreservesRunMetadata) {
   EXPECT_NE(output.find("\"schema\":\"rocjitsu.statistics.v1\""), std::string::npos);
   EXPECT_NE(output.find("node\\u000a\\\""), std::string::npos);
   EXPECT_NE(output.find("\"execution_model\":\"functional\""), std::string::npos);
+  EXPECT_NE(output.find("\"scopes\":[\"component\"]"), std::string::npos);
   EXPECT_NE(output.find("\"gpu_id\":0"), std::string::npos);
   EXPECT_NE(output.find("\"gpu_id\":1"), std::string::npos);
   EXPECT_NE(output.find("\"domain\":\"model_events\""), std::string::npos);
