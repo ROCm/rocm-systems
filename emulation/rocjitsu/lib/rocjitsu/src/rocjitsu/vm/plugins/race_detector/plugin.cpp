@@ -134,50 +134,6 @@ bool exec_zero_memory_issue_counts(rocjitsu::IsaFamily arch) {
          arch == rocjitsu::IsaFamily::Cdna5;
 }
 
-/// Counter obligations retained when wave EXEC is zero.
-/// On CDNA1 through CDNA4, buffer, global and scratch instructions keep VMCNT.
-/// DS and generic FLAT are excluded pending validation of their counter,
-/// routing and completion rules (see docs/race-detector.md).
-///
-/// A gfx1250 memory instruction is skipped only when the counters its encoding names are
-/// all zero (CDNA5 ISA 3.2.2.1): "VMEM can be skipped only if: EXEC == 0 and
-/// LOADcnt / STOREcnt / ASYNCcnt / TENSORcnt == 0", FLAT also requires DScnt ==
-/// 0, and "LDS can be skipped only if: DScnt==0 and EXEC==0". On those counters
-/// it either counts or was skipped because they were empty, so admitting it and
-/// recording its slot are sound. On any other counter, such as the ASYNCcnt of
-/// ds_atomic_async_barrier_arrive_b64, an LDS instruction, it may be skipped
-/// while the counter is nonzero, so that obligation is left out.
-amdgpu::MemoryIssueInfo exec_zero_counted_obligations(const amdgpu::MemoryIssueInfo &info,
-                                                      std::string_view mnemonic) {
-  const bool lds = mnemonic.starts_with("ds_");
-  const bool flat = mnemonic.starts_with("flat_");
-  amdgpu::MemoryIssueInfo counted;
-  counted.exec_masked = info.exec_masked;
-  for (const auto obligation : info.counter_obligations()) {
-    bool counts = false;
-    switch (obligation.wait_counter_type()) {
-    case amdgpu::WaitCounterType::DSCNT:
-      counts = lds || flat;
-      break;
-    case amdgpu::WaitCounterType::LOADCNT:
-    case amdgpu::WaitCounterType::STORECNT:
-    case amdgpu::WaitCounterType::ASYNCCNT:
-    case amdgpu::WaitCounterType::TENSORCNT:
-      counts = !lds;
-      break;
-    case amdgpu::WaitCounterType::VMCNT:
-      counts = !lds && !flat;
-      break;
-    default:
-      break;
-    }
-    if (counts) {
-      counted.counter_obligations_[counted.num_counter_obligations_++] = obligation;
-    }
-  }
-  return counted;
-}
-
 /// A gfx1250 VBUFFER instruction whose resource descriptor TYPE is not a buffer
 /// is ignored (CDNA5 ISA 9.6), so it applies no backpressure and holds no
 /// counter slot. If hardware still counted it, leaving it out only keeps older
@@ -1090,7 +1046,7 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       }
       auto counted = issued;
       if (exec_zero_memory_issue_counts(arch) && wf.exec() == 0) {
-        counted = exec_zero_counted_obligations(issued, inst.mnemonic());
+        counted = issued.for_exec_zero(arch, inst.mnemonic());
       }
       if (counted.empty()) {
         return;
@@ -1797,7 +1753,7 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
         admitted = s->race_state->prepareForMemoryIssue(*info);
       } else if (exec_zero_memory_issue_counts(arch)) {
         admitted = s->race_state->prepareForMemoryIssue(
-            exec_zero_counted_obligations(*info, inst.mnemonic()));
+            info->for_exec_zero(arch, inst.mnemonic()));
       }
     }
     if (admitted.failed()) {
