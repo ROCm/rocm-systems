@@ -49,6 +49,26 @@ SoC::SoC(std::string name, amdgpu::GpuMemory *memory, rocjitsu::IsaFamily arch)
 
 SoC::~SoC() { release_vm_resources(); }
 
+void SoC::set_statistics(StatisticsSessionHandle session, uint32_t gpu_index) {
+  statistics_ = std::move(session);
+  statistics_gpu_index_ = gpu_index;
+}
+
+void SoC::mark_statistics_incomplete_if_pending(std::optional<uint32_t> process_id,
+                                                std::optional<uint32_t> queue_id) {
+  if (!statistics_)
+    return;
+  if (sdma_queue_scheduler_.has_pending_statistics_work(process_id, queue_id))
+    statistics_->value.mark_incomplete();
+  for_each_cp([&](amdgpu::CommandProcessor *cp) {
+    if (cp->has_pending_statistics_work(process_id, queue_id))
+      statistics_->value.mark_incomplete();
+  });
+  for (const amdgpu::ComputeUnitCore *cu : all_cus())
+    if (process_id ? cu->has_active_wfs_for_process(*process_id, queue_id) : cu->has_active_wfs())
+      statistics_->value.mark_incomplete();
+}
+
 void SoC::release_vm_resources() {
   if (vm_resources_released_) {
     return;

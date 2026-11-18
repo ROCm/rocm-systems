@@ -800,7 +800,24 @@ target_include_directories(
 rj_configure_target(rj_code_object_fuzz_test PRIVATE_INCLUDES WARNINGS)
 add_dependencies(rj_code_object_fuzz_test rj_code_object_fuzz)
 rj_add_gtest_tests(rj_code_object_fuzz_test)
+
+# Keep reusable statistics tests independent of rocjitsu headers and libraries.
+add_executable(
+    util_statistics_tests
+    util_statistics_test.cpp
+    util_statistics_session_test.cpp
+)
+target_link_libraries(util_statistics_tests PRIVATE util GTest::gtest_main)
+rj_configure_target(util_statistics_tests WARNINGS)
+rj_add_gtest_tests(util_statistics_tests)
+
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(
+    NAME StatisticsConverterTest
+    COMMAND
+        ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/stats/test_stats_converter.py -v
+)
 add_test(
     NAME CodeObjectFuzzCliTest
     COMMAND
@@ -1325,7 +1342,8 @@ add_executable(
     util_observable_shared_mutex_test.cpp
     host_mapping_lock_test.cpp
     util_result_test.cpp
-    util_statistics_test.cpp
+    statistics_test.cpp
+    statistics_vm_test.cpp
     util_bit_test.cpp
     util_unique_handle_test.cpp
     util_intrusive_shared_ptr_test.cpp
@@ -3216,6 +3234,25 @@ endif()
 # --- Interposer loader initialization regression tests ---
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # A C API client can load the default library without using its interposer.
+    # Keep this executable independent to exercise client release and exit.
+    add_executable(library_lifecycle_test library_lifecycle_test.cpp)
+    target_link_libraries(library_lifecycle_test PRIVATE ${CMAKE_DL_LIBS})
+    target_include_directories(
+        library_lifecycle_test
+        PRIVATE ${PROJECT_SOURCE_DIR}/lib/rocjitsu/include
+    )
+    rj_configure_target(library_lifecycle_test TEST)
+    add_dependencies(library_lifecycle_test rocjitsu_shared)
+    foreach(_visibility IN ITEMS local global)
+        add_test(
+            NAME RocjitsuLibraryLifecycle.${_visibility}
+            COMMAND
+                library_lifecycle_test $<TARGET_FILE:rocjitsu_shared>
+                ${_visibility}
+        )
+    endforeach()
+
     add_executable(standalone_plugin_abi_test standalone_plugin_abi_test.cpp)
     # Keep this loader independent of core objects and librocjitsu.so so they
     # cannot hide unresolved simulator symbols in the standalone module.
@@ -5422,6 +5459,19 @@ if(RJ_ENABLE_HIP_TESTS)
     rj_find_rocm_library(RCCL_LIB rccl)
 
     if(RJ_HIP_RUNTIME_SUPPORTS_TEST_ARCH)
+        rj_add_hip_test(hip_statistics_shutdown ARCH ${RJ_HIP_TEST_ARCH})
+        rj_add_test(
+            REQUIRES_INTERPOSER
+            NAME StatisticsShutdownTest
+            COMMAND
+                ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/stats/test_statistics_shutdown.py
+                --launcher $<TARGET_FILE:rocjitsu_bin>
+                --fixture ${CMAKE_CURRENT_BINARY_DIR}/hip_statistics_shutdown
+                --config ${RJ_HIP_TEST_CONFIG}
+                --converter ${PROJECT_SOURCE_DIR}/scripts/rocjitsu-stats.py
+            ENVIRONMENT ${RJ_HIP_ASAN_ENV} ${RJ_HIP_TSAN_ENV}
+            TIMEOUT 300
+        )
         rj_add_hip_test(hip_memcpy_test ARCH ${RJ_HIP_TEST_ARCH})
         rj_add_hip_test_case(
             hip_memcpy_test
