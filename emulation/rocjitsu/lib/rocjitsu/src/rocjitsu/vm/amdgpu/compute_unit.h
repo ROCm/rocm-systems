@@ -1157,10 +1157,12 @@ public:
         [&] { return defer_queue_exception(nullptr, queue_id, process_id, status); });
   }
 
-  bool has_active_wfs_for_process(uint32_t process_id) const {
+  bool has_active_wfs_for_process(uint32_t process_id,
+                                  std::optional<uint32_t> queue_id = std::nullopt) const {
     std::lock_guard<std::recursive_mutex> lock(wave_state_mutex_);
     for (const auto &w : wfs_) {
-      if (w && !w->is_halted() && w->process_id() == process_id) {
+      if (w && !w->is_halted() && w->process_id() == process_id &&
+          (!queue_id || w->queue_id() == *queue_id)) {
         return true;
       }
     }
