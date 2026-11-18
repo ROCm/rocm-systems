@@ -67,6 +67,12 @@ TEST(StatisticsVmTest, PassiveConfigDoesNotOpenOutputAndAllGpusShareSession) {
   ASSERT_TRUE(session);
   EXPECT_EQ(vm->vm->soc(0)->statistics(), session);
   EXPECT_EQ(vm->vm->soc(1)->statistics(), session);
+  EXPECT_EQ(vm->vm->soc(0)->plugin_group().num_plugins(), 1u);
+  EXPECT_EQ(vm->vm->soc(1)->plugin_group().num_plugins(), 1u);
+  ASSERT_EQ(rj_vm_load_plugins(vm.get(), "{}", nullptr), ROCJITSU_STATUS_SUCCESS);
+  ASSERT_EQ(rj_vm_load_plugins(vm.get(), "{}", nullptr), ROCJITSU_STATUS_SUCCESS);
+  EXPECT_EQ(vm->vm->soc(0)->plugin_group().num_plugins(), 1u);
+  EXPECT_EQ(vm->vm->soc(1)->plugin_group().num_plugins(), 1u);
   const std::string output_path = session->value.output_path();
   EXPECT_TRUE(std::filesystem::exists(output_path));
   ASSERT_EQ(rj_vm_run(vm.get(), nullptr), ROCJITSU_STATUS_SUCCESS);
@@ -131,6 +137,29 @@ TEST(StatisticsVmTest, ScopeSelectionParsesNamesBeforeOutputActivation) {
     EXPECT_NE(diagnostic.message().find("statistics.scopes accepts component or dispatch"),
               std::string::npos);
     EXPECT_FALSE(std::filesystem::exists(directory));
+  }
+}
+
+TEST(StatisticsVmTest, AttachesToTopologyWithoutCommandProcessor) {
+  rocjitsu::test::ScopedTempDirectory temporary;
+  ASSERT_TRUE(temporary.initialize("rocjitsu-stats-no-cp-"));
+  std::string json = statistics_vm_config(temporary.path());
+  const std::string cp = R"({"name":"cp","type":"command_processor"},)";
+  const auto position = json.find(cp);
+  ASSERT_NE(position, std::string::npos);
+  json.erase(position, cp.size());
+  rocjitsu::config::LoadedConfig loaded;
+  ASSERT_TRUE(rocjitsu::test::load_valid_config_from_string(json, loaded));
+  simdojo::Topology topology;
+  util::StringDiagnostic diagnostic;
+  auto assembled =
+      rocjitsu::assemble_virtual_machine_topology(loaded, topology, false, diagnostic.emitter());
+  ASSERT_TRUE(assembled.succeeded()) << diagnostic.message();
+  auto *vm = assembled.value();
+  ASSERT_TRUE(vm->statistics());
+  for (uint32_t gpu = 0; gpu < vm->num_socs(); ++gpu) {
+    EXPECT_FALSE(vm->soc(gpu)->xcd(0)->command_processor());
+    EXPECT_EQ(vm->soc(gpu)->all_cus().front()->plugin_group().num_plugins(), 1u);
   }
 }
 
