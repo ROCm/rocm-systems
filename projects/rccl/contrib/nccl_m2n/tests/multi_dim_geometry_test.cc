@@ -136,5 +136,36 @@ int main() {
   require(validateReshardPlacement(&t, "test", "tensor") == ncclInvalidArgument, "reject dimension equal to ndims");
   t.placements[1] = -2;
   require(validateReshardPlacement(&t, "test", "tensor") == ncclInvalidArgument, "reject invalid placement");
+
+  /* MAX_SOURCES bounds how many source shards one destination shard may draw from. A
+   * cross-dim reshard with N shards per side hands every destination shard all N
+   * sources, so N == MAX_SOURCES must be accepted and N + 1 rejected. */
+  auto crossDimPlanLimits = [](int shards) {
+    int meshDims[2]{1, shards};
+    int srcPlacements[2]{NCCL_RESHARD_REPLICATE, NCCL_RESHARD_SHARD(0)};
+    int dstPlacements[2]{NCCL_RESHARD_REPLICATE, NCCL_RESHARD_SHARD(1)};
+    ncclMesh_t srcMesh = NCCL_M2N_MESH_INITIALIZER, dstMesh = NCCL_M2N_MESH_INITIALIZER;
+    srcMesh.ndims = dstMesh.ndims = 2;
+    srcMesh.dims = dstMesh.dims = meshDims;
+    srcMesh.startRank = 0;
+    dstMesh.startRank = shards;
+    /* Global shape {shards, shards}: the source owns one row, the destination one column. */
+    size_t srcShape[2]{1, (size_t)shards}, dstShape[2]{(size_t)shards, 1};
+    ncclDistTensor_t src = NCCL_M2N_DIST_TENSOR_INITIALIZER, dst = NCCL_M2N_DIST_TENSOR_INITIALIZER;
+    src.ndims = dst.ndims = 2;
+    src.localShape = srcShape; dst.localShape = dstShape;
+    src.placements = srcPlacements; dst.placements = dstPlacements;
+    src.mesh = &srcMesh; dst.mesh = &dstMesh;
+    ncclReshardMeshGroupInfo si{}, di{};
+    computeMeshGroupInfo(&src, srcMesh.startRank, &si);
+    computeMeshGroupInfo(&dst, dstMesh.startRank, &di);
+    size_t rs[2]{}, rd[2]{};
+    require(resolveReshardDims(0, src.localShape, si.shardLayout, dst.localShape, di.shardLayout, 2, rs, rd) ==
+              ncclSuccess, "cross-dim global shapes agree");
+    return validateReshardPlanLimits(0, &src, rs, &dst, rd, 1, RESHARD_ALGO_RING, 1);
+  };
+  require(crossDimPlanLimits(MAX_SOURCES) == ncclSuccess, "MAX_SOURCES sources per destination accepted");
+  require(crossDimPlanLimits(MAX_SOURCES + 1) == ncclInvalidArgument, "more than MAX_SOURCES rejected");
+
   std::printf("MULTI_DIM_GEOMETRY_PASS pairs=%zu\n", pairs);
 }
