@@ -41,6 +41,18 @@
 /* WARP_SIZE follows __GFX9__, not the compiled wavefront size, so a non-GFX9
  * build with -mwavefrontsize64 would put two roles in one wave. The builtin is
  * a per-target constant, so this folds away when the sizes match. */
+/* The one definition of which chunks of a target a channel owns. The Type-4 posting
+ * loop and its put-counter drain both need it and must agree exactly: if they drift,
+ * the drain waits for a count that is never reached and the kernel hangs. */
+__device__ __forceinline__ void stagingChannelChunkRange(size_t totalBytes, size_t chunkSize, int channelId,
+                                                         int numChannels, size_t* chunkStart, size_t* numChunks) {
+  const size_t totalChunks = (totalBytes + chunkSize - 1) / chunkSize;
+  const size_t start = (totalChunks * (size_t)channelId) / (size_t)numChannels;
+  const size_t end = (totalChunks * (size_t)(channelId + 1)) / (size_t)numChannels;
+  *chunkStart = start;
+  *numChunks = end - start;
+}
+
 __device__ __forceinline__ void stagingCheckWavefrontSize() {
 #if defined(__HIP_DEVICE_COMPILE__)
   if (__builtin_amdgcn_wavefrontsize() != STAGING_WARP_SIZE) __builtin_trap();
@@ -413,10 +425,10 @@ __global__ __launch_bounds__(directThreads(STAGING_WARP_SIZE), 1) void StagingRe
         const StagingTransferPlan& plan = params->rdmaTargets[channel_id][t].plan;
         const int target_rank = params->rdmaTargets[channel_id][t].peerWorldRank;
 
-        size_t total_chunks = (plan.totalBytes + chunkSize - 1) / chunkSize;
-        size_t my_chunk_start = (total_chunks * (size_t)channel_id) / (size_t)numChannels;
-        size_t my_chunk_end = (total_chunks * (size_t)(channel_id + 1)) / (size_t)numChannels;
-        size_t my_num_chunks = my_chunk_end - my_chunk_start;
+        size_t my_chunk_start = 0;
+        size_t my_num_chunks = 0;
+        stagingChannelChunkRange(plan.totalBytes, chunkSize, channel_id, numChannels, &my_chunk_start,
+                                 &my_num_chunks);
 
         size_t chunks_done = 0;
         while (chunks_done < my_num_chunks) {
@@ -470,6 +482,25 @@ __global__ __launch_bounds__(directThreads(STAGING_WARP_SIZE), 1) void StagingRe
           chunks_done += (size_t)batch;
         }
       }
+
+      /* Drain after every target is posted: the counters are per target, so
+       * waiting inside the loop would delay the next target's first put. */
+      if (lane_id == 0) {
+        for (int t = my_tgt_start; t < my_tgt_end; t++) {
+          const StagingTransferPlan& plan = params->rdmaTargets[channel_id][t].plan;
+          size_t drain_chunk_start = 0;
+          size_t my_num_chunks = 0;
+          stagingChannelChunkRange(plan.totalBytes, chunkSize, channel_id, numChannels, &drain_chunk_start,
+                                   &my_num_chunks);
+          if (my_num_chunks == 0) {
+            continue;
+          }
+          const uint64_t puts_done = local_put_counter_base[t] + (uint64_t)my_num_chunks;
+          while (gin.readCounter(params->localRdmaFc[channel_id][t].localPutCounter) < puts_done) {
+          }
+        }
+      }
+      __syncwarp();
     }
 
   } // end source side

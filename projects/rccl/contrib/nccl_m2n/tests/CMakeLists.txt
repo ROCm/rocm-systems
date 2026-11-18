@@ -218,6 +218,16 @@ add_test(NAME basic_api_test_local
 add_test(NAME basic_api_pack_local
          COMMAND basic_api_test_local --api default --copy-algorithm pack
          WORKING_DIRECTORY "${NCCL_M2N_RUNTIME_DIR}")
+# --copy-algorithm is what selects the staging transport. --algorithm alone sets
+# NCCL_RESHARD_ALGORITHM, and an inherited NCCL_RESHARD_COPY_ALGORITHM still wins
+# over it (basic_api_test_core.h, basicApiConfigureReshardEnv), so these entries
+# would silently resolve to PACK and skip every DIRECT case.
+# The full matrix also needs the staging buffer pool raised to 16 entries per GPU,
+# which is in PR 17192. Without it the pool is exhausted at eight local ranks. With
+# it the matrix passes at -N 8 (242 cases, measured on 8x gfx950).
+add_test(NAME basic_api_direct_local
+         COMMAND basic_api_test_local --algorithm direct --copy-algorithm direct --gtest_filter=-ThreadedDirectTest.*
+         WORKING_DIRECTORY "${NCCL_M2N_RUNTIME_DIR}")
 add_test(NAME basic_api_threaded_direct_local
          COMMAND basic_api_test_local --algorithm direct --copy-algorithm direct --gtest_filter=ThreadedDirectTest.*
          WORKING_DIRECTORY "${NCCL_M2N_RUNTIME_DIR}")
