@@ -851,8 +851,11 @@ TEST(MfmaHalf, Gfx908F16) {
 TEST(MfmaBroadcast, F32HardwareCapture) {
   const auto encode = [](int value) { return std::bit_cast<uint32_t>(float(value)); };
   expect_hardware_broadcast<4, 1, 32>(rj_arith_v_mfma_f32_4x4x1_16b_f32_w64, encode);
+  expect_hardware_broadcast<4, 1, 32>(rj_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950, encode);
   expect_hardware_broadcast<16, 1, 32>(rj_arith_v_mfma_f32_16x16x1_4b_f32_w64, encode);
+  expect_hardware_broadcast<16, 1, 32>(rj_arith_v_mfma_f32_16x16x1_4b_f32_w64_gfx950, encode);
   expect_hardware_broadcast<32, 1, 32>(rj_arith_v_mfma_f32_32x32x1_2b_f32_w64, encode);
+  expect_hardware_broadcast<32, 1, 32>(rj_arith_v_mfma_f32_32x32x1_2b_f32_w64_gfx950, encode);
 }
 
 TEST(MfmaBroadcast, F16HardwareCapture) {
@@ -860,8 +863,11 @@ TEST(MfmaBroadcast, F16HardwareCapture) {
     return uint32_t(std::bit_cast<uint16_t>(_Float16(value))) * 0x10001u;
   };
   expect_hardware_broadcast<4, 4, 16>(rj_arith_v_mfma_f32_4x4x4_16b_f16_w64, encode);
+  expect_hardware_broadcast<4, 4, 16>(rj_arith_v_mfma_f32_4x4x4_16b_f16_w64_gfx950, encode);
   expect_hardware_broadcast<16, 4, 16>(rj_arith_v_mfma_f32_16x16x4_4b_f16_w64, encode);
+  expect_hardware_broadcast<16, 4, 16>(rj_arith_v_mfma_f32_16x16x4_4b_f16_w64_gfx950, encode);
   expect_hardware_broadcast<32, 4, 16>(rj_arith_v_mfma_f32_32x32x4_2b_f16_w64, encode);
+  expect_hardware_broadcast<32, 4, 16>(rj_arith_v_mfma_f32_32x32x4_2b_f16_w64_gfx950, encode);
 }
 
 TEST(MfmaBroadcast, BF16HardwareCapture) {
@@ -869,6 +875,9 @@ TEST(MfmaBroadcast, BF16HardwareCapture) {
     return (std::bit_cast<uint32_t>(float(value)) >> 16) * 0x10001u;
   };
   expect_hardware_broadcast<4, 4, 16>(rj_arith_v_mfma_f32_4x4x4_16b_bf16_w64, encode);
+  expect_hardware_broadcast<4, 4, 16>(rj_arith_v_mfma_f32_4x4x4_16b_bf16_w64_gfx950, encode);
   expect_hardware_broadcast<16, 4, 16>(rj_arith_v_mfma_f32_16x16x4_4b_bf16_w64, encode);
+  expect_hardware_broadcast<16, 4, 16>(rj_arith_v_mfma_f32_16x16x4_4b_bf16_w64_gfx950, encode);
   expect_hardware_broadcast<32, 4, 16>(rj_arith_v_mfma_f32_32x32x4_2b_bf16_w64, encode);
+  expect_hardware_broadcast<32, 4, 16>(rj_arith_v_mfma_f32_32x32x4_2b_bf16_w64_gfx950, encode);
 }
