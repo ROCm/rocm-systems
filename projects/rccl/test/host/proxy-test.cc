@@ -2833,7 +2833,10 @@ class ProxyUdsFdServiceMicrotest : public ProxyUdsServiceMicrotest {
 TEST_F(ProxyUdsFdServiceMicrotest, GetFd_ExportsTheHandleAndSendsTheFdBack) {
   Hdr(ncclProxyMsgGetFd, 0xbeef, (void*)0x40);
   g_ipc.recvFd = 12;
+  g_cuMemExportPosixFdCalls = 0;
   ASSERT_EQ(proxyUDSRecvReq(&ps_, 0), ncclSuccess);
+  // Pins the ncclCuMemExportPosixFd wrapper: a direct export would leave this at 0.
+  EXPECT_EQ(g_cuMemExportPosixFdCalls, 1);
   EXPECT_EQ(g_ipc.closedFds, (std::vector<ncclIpcFd>{12, 77}));  // the dummy request fd, then the exported fd
   EXPECT_EQ(g_ipc.lastInitRank, 1);
   EXPECT_EQ(g_ipc.lastInitHash, 0x41u);

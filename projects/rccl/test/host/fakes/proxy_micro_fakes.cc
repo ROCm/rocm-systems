@@ -230,6 +230,7 @@ ncclResult_t ncclShmUnlink(ncclShmHandle_t) {
 
 // cuMem, thread naming, profiler.
 int g_cuMemEnabled, g_cuMemHostEnabled;
+int g_cuMemExportPosixFdCalls;
 int g_threadNames;
 bool g_proxyDiagEnabled;
 int g_profOpStarts, g_profCtrlStarts, g_profCtrlStops;
@@ -238,6 +239,11 @@ std::atomic<int> g_profSleeps;
 
 int ncclCuMemEnable() { return g_cuMemEnabled; }
 int ncclCuMemHostEnable() { return g_cuMemHostEnabled; }
+ncclResult_t ncclCuMemExportPosixFd(ncclIpcFd* fd, hipMemGenericAllocationHandle_t handle) {
+  g_cuMemExportPosixFdCalls++;
+  CUCHECK(hipMemExportToShareableHandle(fd, handle, hipMemHandleTypePosixFileDescriptor, 0));
+  return ncclSuccess;
+}
 void ncclSetThreadName(std::thread&, const char*, ...) { g_threadNames++; }
 
 bool ncclProfilerProxyDiagEnabled(void) { return g_proxyDiagEnabled; }
