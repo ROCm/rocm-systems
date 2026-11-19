@@ -3128,4 +3128,50 @@ TEST_F(MemoryBackingDeathTest, TokenSupportsDmaBufSeekContract) {
       ::testing::ExitedWithCode(0), "");
 }
 
+// mincore() reports one residency entry per host page. Each entry must gate exactly
+// that page: walking 4 KiB chunks with per-host-page entries skips data on hosts
+// whose pages are 16 KiB or 64 KiB.
+TEST(ResidentPageCopyTest, CopiesExactlyTheResidentPagesForEachPageSize) {
+  for (size_t page_size : {size_t{4096}, size_t{16384}, size_t{65536}}) {
+    SCOPED_TRACE(page_size);
+    const size_t length = 4 * page_size + 100;
+    const std::array<uint8_t, 5> resident{1, 0, 0, 1, 1};
+    std::vector<uint8_t> source(length);
+    for (size_t i = 0; i < length; ++i) {
+      source[i] = static_cast<uint8_t>(i % 251 + 1);
+    }
+    std::vector<uint8_t> destination(length, 0);
+
+    rocjitsu::copy_resident_pages(destination.data(), source.data(), length, page_size, resident);
+
+    size_t mismatches = 0;
+    for (size_t i = 0; i < length; ++i) {
+      mismatches += destination[i] != (resident[i / page_size] ? source[i] : 0);
+    }
+    EXPECT_EQ(mismatches, 0u);
+  }
+}
+
+TEST(ResidentPageCopyTest, HostCopySkipsUntouchedPages) {
+  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  auto *source = static_cast<uint8_t *>(
+      mmap(nullptr, 4 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  ASSERT_NE(source, MAP_FAILED);
+  std::memset(source, 0x11, page);
+  std::memset(source + 2 * page, 0x22, page);
+  std::vector<uint8_t> destination(4 * page, 0xAA);
+
+  ASSERT_EQ(rocjitsu::copy_resident_host_pages(destination.data(), source, 4 * page), 0);
+
+  const auto page_holds = [&](size_t index, uint8_t value) {
+    return std::all_of(destination.begin() + index * page, destination.begin() + (index + 1) * page,
+                       [value](uint8_t byte) { return byte == value; });
+  };
+  EXPECT_TRUE(page_holds(0, 0x11));
+  EXPECT_TRUE(page_holds(1, 0xAA));
+  EXPECT_TRUE(page_holds(2, 0x22));
+  EXPECT_TRUE(page_holds(3, 0xAA));
+  munmap(source, 4 * page);
+}
+
 } // namespace

@@ -6253,24 +6253,10 @@ void *SimulatedKfd::dispatch_mmap(KfdProcess &proc, void *addr, size_t length, i
       if (alloc.user_va && (flags & MAP_FIXED) && addr != nullptr) {
         auto prot_rc = safe_mprotect(addr, length, PROT_READ | PROT_WRITE);
         if (prot_rc == 0) {
-          constexpr size_t page_size = 4096;
-          size_t num_pages = (length + page_size - 1) / page_size;
-          std::vector<uint8_t> page_resident(num_pages);
-          auto mc_rc = mincore(addr, length, page_resident.data());
-
           auto *temp_mapping = static_cast<uint8_t *>(
               safe_mmap(nullptr, length, PROT_WRITE, MAP_SHARED, alloc.backing_fd, 0));
           if (temp_mapping != MAP_FAILED) {
-            if (mc_rc == 0) {
-              auto *source = static_cast<uint8_t *>(addr);
-              for (size_t i = 0; i < num_pages; ++i) {
-                if (page_resident[i] & 1) {
-                  size_t off = i * page_size;
-                  size_t copy_len = std::min(page_size, length - off);
-                  std::memcpy(temp_mapping + off, source + off, copy_len);
-                }
-              }
-            }
+            (void)copy_resident_host_pages(temp_mapping, addr, length);
             safe_munmap(temp_mapping, length);
           }
         }
