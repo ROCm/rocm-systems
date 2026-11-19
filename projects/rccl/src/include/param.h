@@ -36,7 +36,6 @@ int8_t ncclAliasCachePolicy(char const* env, char const* aliasEnv);
 #define RCCL_PARAM_DECLARE(name) int64_t rcclParam##name()
 
 #define RCCL_PARAM(name, env, deftVal) \
-  pthread_mutex_t rcclParamMutex##name = PTHREAD_MUTEX_INITIALIZER; \
   int64_t rcclParam##name() { \
     constexpr int64_t uninitialized = INT64_MIN; \
     static_assert(deftVal != uninitialized, "default value cannot be the uninitialized value."); \
@@ -51,7 +50,6 @@ int8_t ncclAliasCachePolicy(char const* env, char const* aliasEnv);
 // RCCL_PARAM variant that also accepts the NCCL_ prefix as an alias.
 // Checks RCCL_<env> first; if unset, falls back to NCCL_<env>.
 #define RCCL_PARAM_NCCL_ALIAS(name, env, deftVal) \
-  pthread_mutex_t rcclParamMutex##name = PTHREAD_MUTEX_INITIALIZER; \
   int64_t rcclParam##name() { \
     constexpr int64_t uninitialized = INT64_MIN; \
     static_assert(deftVal != uninitialized, "default value cannot be the uninitialized value."); \
