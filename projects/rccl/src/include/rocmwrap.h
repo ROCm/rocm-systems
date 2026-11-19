@@ -12,6 +12,7 @@
 #include <hsa/hsa_ext_amd.h>  // hsa_amd_portable_export_dmabuf (DMA-BUF export)
 #include <unistd.h>
 #include "checks.h"
+#include "ipcsocket.h"  // ncclIpcFd
 
 #ifndef CU_STREAM_WRITE_VALUE_DEFAULT
 #define CU_STREAM_WRITE_VALUE_DEFAULT 0
@@ -249,6 +250,13 @@ extern int64_t ncclParamDmaBufEnable();
 
 // Handle type used for cuMemCreate()
 extern CUmemAllocationHandleType ncclCuMemHandleType;
+
+// Exports a POSIX fd the caller owns and must close. Some ROCm 7.14 runtimes
+// return the same runtime-owned fd on every export, which must not be closed.
+// ncclIpcFd, not int: it is intptr_t on Windows, and every caller holds one of
+// those, so an int* parameter would not compile there even though the POSIX
+// branch never runs on Windows.
+ncclResult_t ncclCuMemExportPosixFd(ncclIpcFd* fd, CUmemGenericAllocationHandle handle);
 
 ncclResult_t rocmLibraryInit(void);
 

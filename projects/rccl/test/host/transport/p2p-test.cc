@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <array>
@@ -145,6 +146,20 @@ static void ResetP2pFakes();
     g_hipMemExportToShareableHandle((shareableHandle), (handle), (handleType), (flags))
 #define hipMemRelease(handle) \
     g_hipMemRelease((handle))
+
+// rocmwrap.cc is not linked, so this stands in for it. It is a hook of its own
+// rather than only a forward to g_hipMemExportToShareableHandle: with just the
+// forward, production could go back to calling cuMemExportToShareableHandle
+// directly with the same POSIX type and no test could tell. The export cases
+// assert this hook ran, which is what pins the wrapper at the call sites.
+std::function<ncclResult_t(ncclIpcFd*, hipMemGenericAllocationHandle_t)> g_ncclCuMemExportPosixFd =
+    [](ncclIpcFd* fd, hipMemGenericAllocationHandle_t handle) -> ncclResult_t {
+        CUCHECK(hipMemExportToShareableHandle(fd, handle, hipMemHandleTypePosixFileDescriptor, 0));
+        return ncclSuccess;
+    };
+ncclResult_t ncclCuMemExportPosixFd(ncclIpcFd* fd, hipMemGenericAllocationHandle_t handle) {
+    return g_ncclCuMemExportPosixFd(fd, handle);
+}
 
 // hipPointerGetAttribute: HIP_VERSION >= 71260540 fresh-reg arm queries
 // legacy-IPC capability through this instead of ncclParamLegacyCudaRegister().
@@ -2465,6 +2480,14 @@ TEST_F(FreshRegistrationMicrotest, CuMemPosixFdSucceeds)
     // doesn't fail with EBADF. dup(STDERR_FILENO) is cheap and always
     // open during gtest runs.
     int duped_fd_seen = -1;
+    // Pins the ncclCuMemExportPosixFd wrapper at this call site: production going
+    // back to a direct cuMemExportToShareableHandle would leave .calls at 0.
+    ScopedHook exportWrapper(g_ncclCuMemExportPosixFd,
+        [](ncclIpcFd* fd, hipMemGenericAllocationHandle_t handle) -> ncclResult_t {
+            CUCHECK(hipMemExportToShareableHandle(fd, handle, hipMemHandleTypePosixFileDescriptor, 0));
+            return ncclSuccess;
+        });
+
     ScopedHook xport(g_hipMemExportToShareableHandle,
         [&duped_fd_seen](void* shareableHandle,
                          hipMemGenericAllocationHandle_t h,
@@ -2536,7 +2559,7 @@ TEST_F(FreshRegistrationMicrotest, CuMemPosixFdSucceeds)
     int second_close = ::close(duped_fd_seen);
     EXPECT_EQ(second_close, -1);
     EXPECT_EQ(errno, EBADF);
-
+    EXPECT_EQ(exportWrapper.calls, 1);
 }
 
 // cuMem* arm, sameProcess=false, fabric handle type, export failure:
@@ -5637,9 +5660,10 @@ TEST_F(P2pShareableBufferMicrotest,
     EXPECT_NE(r, ncclSuccess);
 }
 
-// cuMem POSIX_FD arm, closing the converted fd fails: the import succeeds but
-// the SYSCHECK(close(fd)) refuses because the converted handle is not a valid
-// fd, so the system error is propagated before mapping.
+// cuMem POSIX_FD arm, closing the converted fd fails: the fd stays open until
+// set-access, then close() refuses because the converted handle is not a valid
+// fd. The mapped VA, reservation, and imported handle are released, and the
+// system error is propagated before the buffer is published or tracked.
 TEST_F(P2pShareableBufferMicrotest,
        Import_CuMemPosixFdCloseFails_Propagates)
 {
@@ -5662,14 +5686,35 @@ TEST_F(P2pShareableBufferMicrotest,
     ScopedHook reserve(g_hipMemAddressReserve,
         [](void** p, std::size_t, std::size_t, void*,
            unsigned long long) -> hipError_t {
-            ADD_FAILURE() << "reserve must not run after close failure";
-            if (p) *p = nullptr;
+            if (p) *p = reinterpret_cast<void*>(0xE0000);
             return hipSuccess;
+        });
+    ScopedHook map(g_hipMemMap,
+        [](void*, std::size_t, std::size_t, hipMemGenericAllocationHandle_t,
+           unsigned long long) -> hipError_t { return hipSuccess; });
+    ScopedHook access(g_hipMemSetAccess,
+        [](void*, std::size_t, const hipMemAccessDesc*,
+           std::size_t) -> hipError_t { return hipSuccess; });
+    ScopedHook unmap(g_hipMemUnmap, [](void*, size_t) -> hipError_t { return hipSuccess; });
+    ScopedHook addressFree(g_hipMemAddressFree, [](void*, size_t) -> hipError_t { return hipSuccess; });
+    ScopedHook release(g_hipMemRelease,
+        [](hipMemGenericAllocationHandle_t) -> hipError_t { return hipSuccess; });
+    ScopedHook track(g_memTrackImportFromPeer,
+        [](struct ncclMemManager*, void*, size_t, hipMemGenericAllocationHandle_t,
+           hipMemAllocationHandleType, ncclMemType_t, int, int,
+           void*) -> ncclResult_t {
+            ADD_FAILURE() << "buffer must not be tracked after close failure";
+            return ncclSuccess;
         });
 
     auto r = CallImport();
 
     EXPECT_NE(r, ncclSuccess);
+    EXPECT_EQ(access.calls, 1);
+    EXPECT_EQ(unmap.calls, 1);
+    EXPECT_EQ(addressFree.calls, 1);
+    EXPECT_EQ(release.calls, 1);
+    EXPECT_EQ(devMem_, nullptr);
 }
 
 // cuMem arm, address-reserve / map / set-access each fail in turn: the import
@@ -5683,11 +5728,20 @@ class P2pImportMapStageFails
 
 TEST_P(P2pImportMapStageFails, CuMem_MappingStageRefuses_Propagates)
 {
-    ScopedCuMemHandleType handleType(hipMemHandleTypeWin32);
+    // POSIX_FD, so each mapping-stage failure leaves through the closeFd: exits
+    // and the converted fd must be closed on the way out rather than leaked.
+    ScopedCuMemHandleType handleType(hipMemHandleTypePosixFileDescriptor);
     const auto stage = GetParam();
 
     ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
     ScopedHook gran(g_hipMemGetAllocationGranularity, GranularitySucceeds());
+    int dupedFd = -1;
+    ScopedHook getFd(g_ncclProxyClientGetFdBlocking,
+        [&dupedFd](struct ncclComm*, int, void*, int* fd) -> ncclResult_t {
+            dupedFd = ::dup(STDERR_FILENO);   // a real, closable fd
+            if (fd) *fd = dupedFd;
+            return ncclSuccess;
+        });
     ScopedHook import(g_hipMemImportFromShareableHandle,
         [](hipMemGenericAllocationHandle_t* h, void*,
            hipMemAllocationHandleType) -> hipError_t {
@@ -5720,10 +5774,27 @@ TEST_P(P2pImportMapStageFails, CuMem_MappingStageRefuses_Propagates)
                              "failure";
             return ncclSuccess;
         });
+    ScopedHook unmap(g_hipMemUnmap, [](void*, size_t) -> hipError_t { return hipSuccess; });
+    ScopedHook addressFree(g_hipMemAddressFree, [](void*, size_t) -> hipError_t { return hipSuccess; });
+    ScopedHook release(g_hipMemRelease,
+        [](hipMemGenericAllocationHandle_t) -> hipError_t { return hipSuccess; });
 
     auto r = CallImport();
 
     EXPECT_NE(r, ncclSuccess);
+    // Every closeFd: exit closes the converted fd, so a second close must fail.
+    ASSERT_GE(dupedFd, 0);
+    EXPECT_EQ(::close(dupedFd), -1);
+    EXPECT_EQ(errno, EBADF);
+    // Nothing is published or tracked on these paths, so each stage must unwind
+    // exactly what it built. A failed reserve leaves only the import to release,
+    // a failed map leaves the reservation too, and a failed set-access also
+    // leaves the mapping.
+    EXPECT_EQ(release.calls, 1) << "the imported handle leaked";
+    EXPECT_EQ(addressFree.calls, stage == ImportMapStage::Reserve ? 0 : 1)
+        << "the reserved address range leaked";
+    EXPECT_EQ(unmap.calls, stage == ImportMapStage::SetAccess ? 1 : 0)
+        << "the mapping leaked";
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -6609,6 +6680,14 @@ TEST_F(P2pMultiSegmentMicrotest, Walk_PosixFdCrossProcess_ExportsFdsAndStoresImp
     // exported fd once the batch query has consumed it).
     int exportCalls = 0;
     std::vector<int> exportedFds;
+    // Pins the ncclCuMemExportPosixFd wrapper at this call site: production going
+    // back to a direct cuMemExportToShareableHandle would leave .calls at 0.
+    ScopedHook exportWrapper(g_ncclCuMemExportPosixFd,
+        [](ncclIpcFd* fd, hipMemGenericAllocationHandle_t handle) -> ncclResult_t {
+            CUCHECK(hipMemExportToShareableHandle(fd, handle, hipMemHandleTypePosixFileDescriptor, 0));
+            return ncclSuccess;
+        });
+
     ScopedHook xport(g_hipMemExportToShareableHandle,
         [&](void* shareableHandle, hipMemGenericAllocationHandle_t,
             hipMemAllocationHandleType type,
@@ -6658,6 +6737,7 @@ TEST_F(P2pMultiSegmentMicrotest, Walk_PosixFdCrossProcess_ExportsFdsAndStoresImp
     // Production close()s each exported fd once its query has consumed it
     // (p2p.cc); a second close of each must fail with EBADF.
     EXPECT_EQ(static_cast<int>(exportedFds.size()), kNumSegments);
+    EXPECT_EQ(exportWrapper.calls, kNumSegments);
     for (int fd : exportedFds) {
         EXPECT_EQ(::close(fd), -1);
         EXPECT_EQ(errno, EBADF);
@@ -6724,6 +6804,14 @@ TEST_F(P2pMultiSegmentMicrotest, Walk_PosixFdQueryFails_ClosesFdsAndReleasesHand
     SegmentRangeEmulator seg(kSegSize);
 
     std::vector<int> exportedFds;
+    // Pins the ncclCuMemExportPosixFd wrapper at this call site: production going
+    // back to a direct cuMemExportToShareableHandle would leave .calls at 0.
+    ScopedHook exportWrapper(g_ncclCuMemExportPosixFd,
+        [](ncclIpcFd* fd, hipMemGenericAllocationHandle_t handle) -> ncclResult_t {
+            CUCHECK(hipMemExportToShareableHandle(fd, handle, hipMemHandleTypePosixFileDescriptor, 0));
+            return ncclSuccess;
+        });
+
     ScopedHook xport(g_hipMemExportToShareableHandle,
         [&](void* shareableHandle, hipMemGenericAllocationHandle_t,
             hipMemAllocationHandleType, unsigned long long) -> hipError_t {
@@ -6756,6 +6844,7 @@ TEST_F(P2pMultiSegmentMicrotest, Walk_PosixFdQueryFails_ClosesFdsAndReleasesHand
     // The cleanup path close()s each exported fd (p2p.cc); a second close of
     // each must fail with EBADF.
     EXPECT_EQ(static_cast<int>(exportedFds.size()), kNumSegments);
+    EXPECT_EQ(exportWrapper.calls, kNumSegments);
     for (int fd : exportedFds) {
         EXPECT_EQ(::close(fd), -1);
         EXPECT_EQ(errno, EBADF);
@@ -7195,11 +7284,13 @@ TEST_F(P2pProxyRegisterMicrotest, ProxyRegister_CrossProcessPosixFd_ImportsFromF
 
     constexpr int kNumSegments = 2;
     std::array<p2pIpcExpInfo, kNumSegments> req{};
-    for (auto& seg : req) {
-        seg.size  = 0x1000;
-        seg.handleType = hipMemHandleTypePosixFileDescriptor;  // set by the requester per segment
-        seg.impFd = ::dup(STDERR_FILENO);   // a real, closeable fd for production's close()
-        ASSERT_GE(seg.impFd, 0);             // stdin may be closed in a ctest child
+    std::array<int, kNumSegments> fdsBefore{};
+    for (int i = 0; i < kNumSegments; i++) {
+        req[i].size  = 0x1000;
+        req[i].handleType = hipMemHandleTypePosixFileDescriptor;  // set by the requester per segment
+        req[i].impFd = ::dup(STDERR_FILENO);  // a real, closeable fd for production's close()
+        ASSERT_GE(req[i].impFd, 0);            // stdin may be closed in a ctest child
+        fdsBefore[i] = req[i].impFd;
     }
 
     ScopedHook reserve(g_hipMemAddressReserve,
@@ -7223,8 +7314,10 @@ TEST_F(P2pProxyRegisterMicrotest, ProxyRegister_CrossProcessPosixFd_ImportsFromF
             ++mapCalls;
             return hipSuccess;
         });
+    // The imported fds must still be open here: ROCm 7.14 reads them in set-access.
     ScopedHook access(g_hipMemSetAccess,
-        [](void*, std::size_t, const hipMemAccessDesc*, std::size_t) -> hipError_t {
+        [&req](void*, std::size_t, const hipMemAccessDesc*, std::size_t) -> hipError_t {
+            for (const auto& seg : req) EXPECT_NE(::fcntl(seg.impFd, F_GETFD), -1);
             return hipSuccess;
         });
 
@@ -7239,10 +7332,11 @@ TEST_F(P2pProxyRegisterMicrotest, ProxyRegister_CrossProcessPosixFd_ImportsFromF
     EXPECT_EQ(mapCalls, kNumSegments);
     EXPECT_EQ(done, 1);
     ASSERT_NE(QueueHead(conn_), nullptr);
-    // Production closed each imported fd (SYSCHECK(close)): a second close of
-    // each descriptor must fail with EBADF.
-    for (const auto& seg : req) {
-        EXPECT_EQ(::close(seg.impFd), -1);
+    // Checked against the copies, not req: ipcExpInfo aliases req and production
+    // resets each impFd to NCCL_INVALID_IPC_FD after closing it, so reading them
+    // back would be close(-1) and would pass whether or not the close ran.
+    for (int fd : fdsBefore) {
+        EXPECT_EQ(::close(fd), -1);
         EXPECT_EQ(errno, EBADF);
     }
 }
@@ -7295,6 +7389,73 @@ TEST_F(P2pProxyRegisterMicrotest, ProxyRegister_CrossProcessNonPosix_ImportsFrom
     // Cross-process imports are counted too: deregister frees them with ncclCudaFree.
     EXPECT_EQ(allocTracker[state_.cudaDev].totalAlloc, 1u);
     EXPECT_EQ(allocTracker[state_.cudaDev].totalAllocSize, 0x1000u);
+}
+
+// A cross-process POSIX-fd register whose per-segment map fails leaves before
+// set-access, so the fail path is the only thing that can close the imported fds.
+// Same-process registers never import an fd, so they cannot cover this.
+TEST_F(P2pProxyRegisterMicrotest, ProxyRegister_CrossProcessPosixFdMapFails_ClosesImportedFds)
+{
+    conn_.sameProcess = 0;
+    ScopedCuMemHandleType handleType(hipMemHandleTypePosixFileDescriptor);
+
+    constexpr int kNumSegments = 2;
+    std::array<p2pIpcExpInfo, kNumSegments> req{};
+    std::array<int, kNumSegments> fdsBefore{};
+    for (int i = 0; i < kNumSegments; i++) {
+        req[i].size  = 0x1000;
+        req[i].handleType = hipMemHandleTypePosixFileDescriptor;  // set by the requester per segment
+        req[i].impFd = ::dup(STDERR_FILENO);
+        ASSERT_GE(req[i].impFd, 0);
+        fdsBefore[i] = req[i].impFd;
+    }
+
+    ScopedHook reserve(g_hipMemAddressReserve,
+        [](void** ptr, std::size_t, std::size_t, void*, unsigned long long) -> hipError_t {
+            if (ptr) *ptr = reinterpret_cast<void*>(0x600000);
+            return hipSuccess;
+        });
+    ScopedHook import(g_hipMemImportFromShareableHandle,
+        [](hipMemGenericAllocationHandle_t* h, void*,
+           hipMemAllocationHandleType type) -> hipError_t {
+            EXPECT_EQ(type, hipMemHandleTypePosixFileDescriptor);
+            if (h) *h = nullptr;
+            return hipSuccess;
+        });
+    // First segment maps, second refuses, so set-access is never reached.
+    int mapCalls = 0;
+    ScopedHook map(g_hipMemMap,
+        [&mapCalls](void*, std::size_t, std::size_t,
+                    hipMemGenericAllocationHandle_t, unsigned long long) -> hipError_t {
+            return (++mapCalls == 1) ? hipSuccess : hipErrorInvalidValue;
+        });
+    ScopedHook access(g_hipMemSetAccess,
+        [](void*, std::size_t, const hipMemAccessDesc*, std::size_t) -> hipError_t {
+            ADD_FAILURE() << "set-access must not run after a failed map";
+            return hipSuccess;
+        });
+    ScopedHook unmap(g_hipMemUnmap, [](void*, size_t) -> hipError_t { return hipSuccess; });
+    ScopedHook addressFree(g_hipMemAddressFree, [](void*, size_t) -> hipError_t { return hipSuccess; });
+    ScopedHook release(g_hipMemRelease,
+        [](hipMemGenericAllocationHandle_t) -> hipError_t { return hipSuccess; });
+
+    void* resp = reinterpret_cast<void*>(0xDEAD);
+    int   done = 0;
+    auto r = p2pTransport.send.proxyRegister(&conn_, &state_, req.data(),
+                                             sizeof(p2pIpcExpInfo) * kNumSegments,
+                                             &resp, sizeof(void*), &done);
+
+    EXPECT_NE(r, ncclSuccess);
+    EXPECT_EQ(resp, nullptr);
+    EXPECT_EQ(done, 1);
+    EXPECT_EQ(QueueHead(conn_), nullptr);
+    // Checked against the copies, not req: ipcExpInfo aliases req and production
+    // resets each impFd to NCCL_INVALID_IPC_FD after closing it, so reading them
+    // back would be close(-1) and would pass whether or not the close ran.
+    for (int fd : fdsBefore) {
+        EXPECT_EQ(::close(fd), -1);
+        EXPECT_EQ(errno, EBADF);
+    }
 }
 
 // A same-process cuMem register whose per-segment map fails takes the
@@ -7373,6 +7534,19 @@ TEST_F(P2pProxyRegisterMicrotest, ProxyRegister_PosixFdCloseFails_ReleasesAndRec
             if (h) *h = nullptr;
             return hipSuccess;
         });
+    // Map and set-access must succeed, or production fails before the close this
+    // test is about: the fd is only closed after set-access.
+    ScopedHook map(g_hipMemMap,
+        [](void*, std::size_t, std::size_t,
+           hipMemGenericAllocationHandle_t, unsigned long long) -> hipError_t {
+            return hipSuccess;
+        });
+    int accessCalls = 0;
+    ScopedHook access(g_hipMemSetAccess,
+        [&accessCalls](void*, std::size_t, const hipMemAccessDesc*, std::size_t) -> hipError_t {
+            ++accessCalls;
+            return hipSuccess;
+        });
     int releaseCalls = 0;
     ScopedHook release(g_hipMemRelease,
         [&releaseCalls](hipMemGenericAllocationHandle_t) -> hipError_t {
@@ -7389,6 +7563,9 @@ TEST_F(P2pProxyRegisterMicrotest, ProxyRegister_PosixFdCloseFails_ReleasesAndRec
     EXPECT_NE(r, ncclSuccess);
     EXPECT_EQ(resp, nullptr);
     EXPECT_EQ(done, 1);
+    // Set-access ran, so mapping succeeded and the close is the only thing left to
+    // fail. Without this the default failing hipMemMap would pass the test for free.
+    EXPECT_EQ(accessCalls, 1);
     EXPECT_EQ(releaseCalls, 1);
     EXPECT_EQ(QueueHead(conn_), nullptr);    // nothing recorded
 }

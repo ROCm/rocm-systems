@@ -15,7 +15,11 @@
 #include "bootstrap.h"
 
 #include <unistd.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
 #include <sys/utsname.h>
+#include <atomic>
 #include <fstream>
 #include <mutex>
 
@@ -412,6 +416,66 @@ error:
 ncclResult_t rocmLibraryInit() {
   pthread_once(&initOnceControl, initOnceFunc);
   return initResult;
+}
+
+/* Confirms fd still names a live dmabuf. It cannot confirm that it is the dmabuf
+ * backing handle: the driver exposes no handle-to-fd identity, and proxyGetFd()
+ * receives a handle without an allocation size to compare against. A runtime that
+ * cached an fd number since reused for an unrelated dmabuf would pass this, so the
+ * check only rules out a number that no longer names a dmabuf at all. */
+static bool ncclFdIsDmabuf(int fd) {
+  char path[64], link[64];
+  snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+  ssize_t n = readlink(path, link, sizeof(link) - 1);
+  if (n <= 0) return false;
+  link[n] = '\0';
+  return strncmp(link, "/dmabuf:", 8) == 0 || strncmp(link, "anon_inode:dmabuf", 17) == 0;
+}
+
+/* Whether the runtime hands out a fresh fd per export or always returns one fd it
+ * owns is a property of the runtime, not of an allocation, so the double-export
+ * probe runs once and every later export reuses the verdict. Without this a
+ * well-behaved runtime pays an extra export and close on every proxyGetFd() and
+ * registration segment. */
+enum CuMemExportFdBehaviour { cuMemExportFdUnknown = 0, cuMemExportFdFresh, cuMemExportFdCached };
+static std::atomic<int> cuMemExportFdBehaviour{cuMemExportFdUnknown};
+
+ncclResult_t ncclCuMemExportPosixFd(ncclIpcFd* fd, CUmemGenericAllocationHandle handle) {
+  int a = -1;
+  *fd = NCCL_INVALID_IPC_FD;
+  CUCHECK(cuMemExportToShareableHandle(&a, handle, CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR, 0));
+
+  int behaviour = cuMemExportFdBehaviour.load(std::memory_order_relaxed);
+  if (behaviour == cuMemExportFdUnknown) {
+    int b = -1;
+    // While a is open, a runtime that creates a new fd per export cannot return the same number again.
+    hipError_t res = cuMemExportToShareableHandle(&b, handle, CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR, 0);
+    if (res != hipSuccess) {
+      // A runtime that caches the fd allocates nothing on a repeat export, so a failure here means a is ours.
+      (void)close(a);
+      CUCHECK(res);
+    }
+    behaviour = (a != b) ? cuMemExportFdFresh : cuMemExportFdCached;
+    cuMemExportFdBehaviour.store(behaviour, std::memory_order_relaxed);
+    if (behaviour == cuMemExportFdFresh) (void)close(b);
+  }
+
+  if (behaviour == cuMemExportFdFresh) {
+    *fd = a;
+    return ncclSuccess;
+  }
+  if (!ncclFdIsDmabuf(a)) {
+    WARN("cuMem export returned stale runtime-cached fd %d", a);
+    return ncclSystemError;
+  }
+  int dupFd = fcntl(a, F_DUPFD_CLOEXEC, 0);
+  if (dupFd < 0) {
+    WARN("fcntl(F_DUPFD_CLOEXEC) of runtime-cached fd %d failed: %s", a, strerror(errno));
+    return ncclSystemError;
+  }
+  INFO(NCCL_ALLOC, "cuMem export returned runtime-cached fd %d, using dup %d", a, dupFd);
+  *fd = dupFd;
+  return ncclSuccess;
 }
 
 // librccl depends on libamdhip64, so this runs before HIP's own teardown and
