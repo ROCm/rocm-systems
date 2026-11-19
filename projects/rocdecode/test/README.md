@@ -164,6 +164,14 @@ The baseline is not distributed with the repo (it lives on an internal SharePoin
 download `rocDecode_perf_baseline.html` into `$ROCDECODE_PERF_DIR` for regression
 comparison. Without the baseline file, the script runs in measure-only mode (see above).
 
+## `tools/streamProbe` — find streams that exercise a decoder path
+
+`stream_probe` runs only the rocDecode parser over video streams (no decoding, no GPU) and
+prints, per stream, the sequence headers and coded sizes the decoder would be configured
+with, and for AV1 whether pictures are decoded into a separate film-grain surface. Use it to
+pick conformance streams for targeted tests, such as resolution-change or film-grain streams.
+See [`tools/streamProbe/README.md`](tools/streamProbe/README.md).
+
 ## Claude Code Skills
 
 For developers using [Claude Code](https://claude.com/claude-code), the skills under
