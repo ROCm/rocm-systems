@@ -78,10 +78,30 @@ if(NOT GPU_TARGETS)
     OUTPUT_STRIP_TRAILING_WHITESPACE
     ERROR_STRIP_TRAILING_WHITESPACE)
 
-  if(AMDGPU_ARCH_ERROR)
+  # Detection failed only if the tool itself failed. Messages on stderr do not mean
+  # failure: any ROCm component the tool loads may print a diagnostic there, and
+  # discarding a valid architecture list because of one silently builds for the
+  # default architecture instead of the installed GPU.
+  set(AMDGPU_ARCH_FAILURE_REASON "")
+  if(NOT AMDGPU_ARCH_RESULT EQUAL 0)
+    set(AMDGPU_ARCH_FAILURE_REASON
+        "The ${AMDGPU_ARCH} tool failed with exit code ${AMDGPU_ARCH_RESULT}")
+  else()
+    string(REPLACE "\n" ";" AMDGPU_ARCH_LIST "${AMDGPU_ARCH_OUTPUT}")
+    # rocm_agent_enumerator reports the host agent as gfx000, which is not a GPU target
+    list(REMOVE_ITEM AMDGPU_ARCH_LIST "gfx000")
+    if(AMDGPU_ARCH_LIST STREQUAL "")
+      set(AMDGPU_ARCH_FAILURE_REASON
+          "The ${AMDGPU_ARCH} tool reported no GPU")
+    else()
+      set(GPU_TARGETS ${AMDGPU_ARCH_LIST} CACHE STRING "AMD GPU targets to compile for")
+    endif()
+  endif()
+
+  if(NOT AMDGPU_ARCH_FAILURE_REASON STREQUAL "")
     message(AUTHOR_WARNING
-        " GPU_TARGETS was not set, and system GPU detection was unsuccsessful.\n \n"
-        " The amdgpu-arch tool failed:\n"
+        " GPU_TARGETS was not set, and system GPU detection was unsuccessful.\n \n"
+        " ${AMDGPU_ARCH_FAILURE_REASON}.\n"
         " Error: '${AMDGPU_ARCH_ERROR}'\n"
         " Output: '${AMDGPU_ARCH_OUTPUT}'\n \n"
 
@@ -89,13 +109,6 @@ if(NOT GPU_TARGETS)
         " compilations, and the default architecture\n"
         " (gfx906 for dynamic build / gfx942 for static build) will be used\n"
         " for compiling device code in C++ language mode\n")
-  else()
-    # rocm_agent_enumerator adds gfx000 entry
-    string(REPLACE "gfx000\n" "" AMDGPU_ARCH_OUTPUT "${AMDGPU_ARCH_OUTPUT}")
-    if (NOT AMDGPU_ARCH_OUTPUT STREQUAL "")
-      string(REPLACE "\n" ";" AMDGPU_ARCH_OUTPUT ${AMDGPU_ARCH_OUTPUT})
-      set(GPU_TARGETS ${AMDGPU_ARCH_OUTPUT} CACHE STRING "AMD GPU targets to compile for")
-    endif()
   endif()
 endif()
 
