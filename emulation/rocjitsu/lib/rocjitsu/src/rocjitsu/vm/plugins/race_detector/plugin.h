@@ -157,7 +157,8 @@ class RaceDetectorPlugin : public ExecutionPlugin,
 public:
   RaceDetectorPlugin();
   /// @param config_json Plugin JSON with an optional integer trace_context in
-  ///        [2, kTraceHistorySize]. Null or empty uses the default context.
+  ///        [2, kTraceHistorySize] and boolean lds_waw (default true).
+  ///        Null or empty uses the defaults.
   /// Returns failure with a diagnostic for malformed configuration.
   util::Result initialize(const char *config_json, util::DiagnosticEmitter diagnostic = {});
   ~RaceDetectorPlugin() override;
@@ -229,6 +230,7 @@ public:
 private:
   size_t trace_context_ = kDefaultTraceContext;
   bool initialization_failed_ = false;
+  bool lds_waw_ = true;
 
   struct KernelNames {
     std::string name;

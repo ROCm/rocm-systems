@@ -93,9 +93,10 @@ public:
   /// @pre nWaves is nonnegative and passes validate_wave_count().
   /// ldsSizeBytes is the CU backing capacity, independent of workgroup
   /// allocation metadata and the lazily materialized byte count.
+  /// checkLdsWaw controls only LDS write-after-write reporting.
   RaceDetector(int nWaves, int vgprCount, int sgprCount, Dim3d workgroupId,
                std::function<void(RaceViolation)> raceHandler, CounterCapacities,
-               size_t ldsSizeBytes);
+               size_t ldsSizeBytes, bool checkLdsWaw = true);
 
   /// Allocate an event using the counter and ordering implied by its type.
   EventId allocateEventId(WaveId wave, InstructionSnapshot instruction, MemoryEventType type,
@@ -146,20 +147,20 @@ public:
   /// and other counter obligations may still be active.
   void retireLdsIntervals(EventId);
 
-  /// Check for RAW hazards: no outstanding LDS writes overlap the range.
-  /// Same-wave operations are ordered only when both belong to the same
-  /// non-UNORDERED completion class.
+  /// @brief Check for RAW hazards against outstanding LDS writes.
+  /// @details Same-wave accesses are ordered when the earlier LDS access has
+  /// completed or both accesses belong to the same non-UNORDERED completion class.
   /// An arrival at an LDS barrier cell reads the cell it updates, and is
   /// checked here like any other atomic.
   void validateRead(int addr, WaveId, int lane, int nBytes,
                     MemoryOrderClass currentMemoryOrder = MemoryOrderClass::LDS,
                     uint8_t atomicBytes = 0) const;
 
-  /// Check for WAR hazards: no outstanding LDS reads overlap the range.
-  /// Same-wave operations are ordered only when both belong to the same
-  /// non-UNORDERED completion class.
-  /// TODO(newling): WAW detection (write vs outstanding writes) is not
-  /// implemented.
+  /// @brief Check for WAR and WAW hazards against outstanding LDS accesses.
+  /// @details Same-wave accesses are ordered when the earlier LDS access has
+  /// completed or both accesses belong to the same non-UNORDERED completion class.
+  /// WAW is reported at the write, independent of values or later reads, unless
+  /// disabled by checkLdsWaw at construction.
   /// An arrival at an LDS barrier cell updates the cell atomically, so it
   /// races with no read and is not checked here.
   void validateWrite(int addr, WaveId, int lane, int nBytes,
@@ -311,12 +312,12 @@ private:
   /// epoch `accessor` has not acquired. A wave's history is in epoch order, so
   /// those are a suffix of it, and the events a barrier has ordered before the
   /// access are never visited, nor is a history whose bounds are disjoint
-  /// from [start, end), which must cover the access. A write is checked
-  /// against reads and a read against writes. Stops at the first event for
+  /// from [start, end), which must cover the access. Checks earlier writes
+  /// or reads as selected by pendingWrites, exempting matching atomics. Stops at the first event for
   /// which `matches` returns true.
   template <typename Matches>
-  bool anyCheckedLdsEvent(WaveId accessor, bool isWrite, MemoryOrderClass currentMemoryOrder,
-                          int start, int end, Matches matches) const;
+  bool anyCheckedLdsEvent(WaveId accessor, bool pendingWrites, MemoryOrderClass currentMemoryOrder,
+                          int start, int end, uint8_t atomicBytes, Matches matches) const;
 
   /// Whether `matches` holds for any attached LDS read that a write by
   /// `accessor` has to be checked against: all but the accessor's own that are
@@ -419,6 +420,11 @@ private:
   static bool hasPotentialLdsConflict(int addr, int nBytes,
                                       const std::vector<LdsChunkCounts> &counts, WaveId wave,
                                       MemoryOrderClass currentMemoryOrder);
+  bool mayConflictWith(const IntervalSet &accessed, WaveId wave, bool pendingWrites,
+                       MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const;
+  void reportUnorderedOverlaps(bool pendingWrites, int addr, WaveId wave, int lane, int nBytes,
+                               bool isWrite, MemoryOrderClass currentMemoryOrder,
+                               uint8_t atomicBytes) const;
 
   /// LDS bytes an event reads besides its own intervals: the source operand of
   /// an SRC2 instruction, or the barrier cell a tensor transfer arrives at.
@@ -432,7 +438,7 @@ private:
   };
   std::vector<AttachedLdsRead> attachedLdsReads;
 
-  /// LDS write events whose LDS access is in flight (for scanning during read
+  /// LDS write events whose LDS access is in flight (for scanning during read and write
   /// validation). Once the access completes the event is in its wave's
   /// history instead, in the order of the barrier epochs that release it.
   std::vector<EventId> ldsWriteEvents;
@@ -457,6 +463,7 @@ private:
   std::vector<LdsChunkCounts> byteReadCounts;
 
   size_t ldsSizeBytes_;
+  bool checkLdsWaw_;
   EventRegistry events_;
 
   Dim3d workgroupId;
