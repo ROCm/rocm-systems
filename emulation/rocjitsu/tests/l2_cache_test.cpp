@@ -9252,4 +9252,64 @@ TEST(TranslatedLocalCache, ExactHandlePtePolicyAndFabricBoundaryRefetchOwnerData
   EXPECT_EQ(backing->reads, 8u);
 }
 
+// backing_read_transactions() counts every backing read. Its parts separate the
+// L2's own misses (fills) from reads that bypass it, such as the per-dword UC
+// scalar loads of kernel arguments, and from atomics performed at the backing.
+TEST(L2CacheTest, BackingReadsSplitIntoFillsUncachedReadsAndAtomics) {
+  GpuMemory memory("memory");
+  L2Cache l2("l2");
+  l2.set_backing_memory(&memory);
+  const auto expect_counts = [&](uint64_t fills, uint64_t uncached, uint64_t atomics) {
+    EXPECT_EQ(l2.backing_fill_transactions(), fills);
+    EXPECT_EQ(l2.backing_uncached_read_transactions(), uncached);
+    EXPECT_EQ(l2.backing_atomic_transactions(), atomics);
+    EXPECT_EQ(l2.backing_read_transactions(), fills + uncached + atomics);
+  };
+
+  constexpr uint32_t kLines = 8;
+  uint32_t value = 0;
+  for (int pass = 0; pass < 2; ++pass) {
+    for (uint32_t line = 0; line < kLines; ++line) {
+      ASSERT_EQ(l2.read(0x10000 + line * L2Cache::LINE_SIZE, reinterpret_cast<uint8_t *>(&value),
+                        sizeof(value), Mtype::RW),
+                rocjitsu::amdgpu::VmAccessOutcome::Complete);
+    }
+  }
+  // Cold lines fill once; resident re-reads cost nothing.
+  expect_counts(kLines, 0, 0);
+
+  constexpr uint32_t kUncachedDwords = 11;
+  for (uint32_t i = 0; i < kUncachedDwords; ++i) {
+    ASSERT_EQ(l2.read(0x40000 + i * sizeof(uint32_t), reinterpret_cast<uint8_t *>(&value),
+                      sizeof(value), Mtype::UC),
+              rocjitsu::amdgpu::VmAccessOutcome::Complete);
+  }
+  expect_counts(kLines, kUncachedDwords, 0);
+
+  ASSERT_EQ(l2.atomic_rmw(0x80000, sizeof(uint32_t), [](uint8_t *, uint32_t) {}),
+            rocjitsu::amdgpu::VmAccessOutcome::Complete);
+  expect_counts(kLines, kUncachedDwords, 1);
+
+  // CC reads invalidate the line and refetch it into the L2 each time: fills.
+  for (int i = 0; i < 2; ++i) {
+    ASSERT_EQ(l2.read(0xC0000, reinterpret_cast<uint8_t *>(&value), sizeof(value), Mtype::CC),
+              rocjitsu::amdgpu::VmAccessOutcome::Complete);
+  }
+  expect_counts(kLines + 2, kUncachedDwords, 1);
+}
+
+// A line that is only partly mapped is filled with the readable chunk alone.
+TEST(L2CacheTest, PartialLineFillCountsAsBackingFill) {
+  LinkedCacheHierarchy hierarchy(24);
+  ASSERT_TRUE(hierarchy.address_space);
+  uint32_t observed = 0;
+  ASSERT_EQ(hierarchy.l2.read(20, reinterpret_cast<uint8_t *>(&observed), sizeof(observed),
+                              Mtype::RW, LinkedCacheHierarchy::kVmid),
+            rocjitsu::amdgpu::VmAccessOutcome::Complete);
+  EXPECT_EQ(hierarchy.l2.backing_fill_transactions(), 1u);
+  EXPECT_EQ(hierarchy.l2.backing_uncached_read_transactions(), 0u);
+  EXPECT_EQ(hierarchy.l2.backing_atomic_transactions(), 0u);
+  EXPECT_EQ(hierarchy.l2.backing_read_transactions(), 1u);
+}
+
 } // namespace

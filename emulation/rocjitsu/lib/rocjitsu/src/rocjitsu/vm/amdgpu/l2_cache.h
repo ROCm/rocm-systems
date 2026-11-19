@@ -141,6 +141,19 @@ public:
   uint64_t backing_write_transactions() const {
     return diagnostic_total(&DiagnosticCounters::backing_writes);
   }
+  /// Backing reads split by cause; together they sum to backing_read_transactions().
+  /// Fills read a missing line, or part of one, into this L2: the L2's own misses.
+  uint64_t backing_fill_transactions() const {
+    return diagnostic_total(&DiagnosticCounters::backing_fills);
+  }
+  /// Reads that bypass the L2: UC accesses and uncacheable or unadmitted lines.
+  uint64_t backing_uncached_read_transactions() const {
+    return diagnostic_total(&DiagnosticCounters::backing_uncached_reads);
+  }
+  /// Atomic read-modify-writes performed at the backing memory.
+  uint64_t backing_atomic_transactions() const {
+    return diagnostic_total(&DiagnosticCounters::backing_atomics);
+  }
 
   /// @brief Check the issuer's current mapping grant before cached bytes or
   /// backing are accessed. The generation labels resident cache lines.
@@ -373,7 +386,7 @@ public:
       }
       // Only totals are reported; attribute the batch to its first lane's shard.
       auto &counters = diagnostics(lane_addresses[first]);
-      counters.backing_reads.fetch_add(active, std::memory_order_relaxed);
+      count_backing_reads(lane_addresses[first], BackingTransfer::AtomicRead, active);
       counters.backing_writes.fetch_add(active, std::memory_order_relaxed);
       return outcome;
     }
@@ -512,7 +525,7 @@ private:
   atomic_rmw_preflighted(uint64_t addr, uint32_t size, F &&fn, uint32_t vmid,
                          const std::optional<GpuVmAccess> &vm_access) {
     if (backing_memory_) {
-      diagnostics(addr).backing_reads.fetch_add(1, std::memory_order_relaxed);
+      count_backing_reads(addr, BackingTransfer::AtomicRead);
       diagnostics(addr).backing_writes.fetch_add(1, std::memory_order_relaxed);
       if (vmid == 0) {
         const bool modified =
@@ -648,8 +661,11 @@ private:
                                                       uint64_t requested_last, uint32_t vmid,
                                                       const PreparedCanonicalWriteback &prepared);
   void invalidate_external_line_locked(uint64_t line_addr, uint32_t vmid);
-  VmAccessOutcome send_backing(uint64_t addr, uint8_t *data, uint32_t size, simdojo::MessageOp op,
-                               uint32_t vmid = 0);
+  /// Every backing read names its cause, so the per-cause counters always sum to
+  /// backing_reads.
+  enum class BackingTransfer : uint8_t { Write, FillRead, UncachedRead, AtomicRead };
+  VmAccessOutcome send_backing(uint64_t addr, uint8_t *data, uint32_t size,
+                               BackingTransfer transfer, uint32_t vmid = 0);
   VmAccessOutcome send_atomic_backing(uint64_t addr, uint32_t size,
                                       const simdojo::MemoryAtomicMutation &mutation,
                                       uint32_t vmid = 0);
@@ -674,8 +690,12 @@ private:
     std::atomic<uint64_t> writes{0};
     std::atomic<uint64_t> backing_reads{0};
     std::atomic<uint64_t> backing_writes{0};
+    std::atomic<uint64_t> backing_fills{0};
+    std::atomic<uint64_t> backing_uncached_reads{0};
+    std::atomic<uint64_t> backing_atomics{0};
   };
   static constexpr uint32_t kDiagnosticShards = 64;
+  void count_backing_reads(uint64_t address, BackingTransfer cause, uint64_t count = 1);
 
   DiagnosticCounters &diagnostics(uint64_t address) {
     const uint32_t set = CacheStore::set_index(address);
