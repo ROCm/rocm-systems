@@ -6583,8 +6583,14 @@ hipError_t hipExtMemcpyBatchAsync(void** dsts, void** srcs,
 /**
  * @brief Perform Batch of 3D copies
  *
+ * For an operation with #hipMemcpySrcAccessOrderDuringApiCall, source access finishes
+ * before this call returns. On AMD, device, managed, and array sources may require
+ * waiting for earlier work in @p stream and for the copy to finish. Destination work
+ * from a host-source snapshot can remain pending after the call returns.
+ *
  * @param [in] numOps  - Total number of memcpy operations.
  * @param [in] opList  - Array of size numOps containing the actual memcpy operations.
+ *                      Each operation's extent width, height, and depth must be nonzero.
  * @param [in] failIdx - Pointer to a location to return the index of the copy where a failure
  *                     - was encountered.
  * @param [in] flags   - Flags for future use, must be zero now.
@@ -6626,6 +6632,11 @@ hipError_t hipMemcpyWithAttributesAsync(void* dst, const void* src, size_t size,
  *
  * Performs the copy operation specified in @p op. @p flags specifies the flags for the copy
  * and @p stream specifies the stream to enqueue the operation in.
+ *
+ * With #hipMemcpySrcAccessOrderDuringApiCall, source access finishes before this call
+ * returns. On AMD, device, managed, and array sources may require waiting for earlier
+ * work in @p stream and for the copy to finish. Destination work from a host-source
+ * snapshot can remain pending after the call returns.
  *
  * @param [in] op     - Pointer to hipMemcpy3DBatchOp structure containing copy parameters.
  *                      Must not be NULL. The width, height and depth components of
