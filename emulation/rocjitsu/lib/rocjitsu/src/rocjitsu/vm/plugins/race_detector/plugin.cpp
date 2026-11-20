@@ -937,9 +937,15 @@ void RaceDetectorPlugin::onAmdgpuMixedFlatLdsAccess(const Instruction &, amdgpu:
                               access.atomic_bytes);
       }
       if (writes) {
-        detector.validateWrite(access.address, wave, access.lane, access.bytes, pending.order,
+        detector.validateWriteAfterRead(access.address, wave, access.lane, access.bytes, pending.order,
                                access.atomic_bytes);
       }
+    }
+  }
+  if (writes && lds_waw_) {
+    for (const auto &access : pending.lanes) {
+      detector.validateWriteAfterWrite(access.address, wave, access.lane, access.bytes,
+                                       pending.order, access.atomic_bytes);
     }
   }
   if (pending.acquires_barrier_cells) {
@@ -1344,9 +1350,23 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
                                    atomicBytes);
           }
           if (checkWrites) {
-            detector->validateWrite(address, waveId, static_cast<int>(lane), bytes, ldsOrder,
+            detector->validateWriteAfterRead(address, waveId, static_cast<int>(lane), bytes, ldsOrder,
                                     atomicBytes);
           }
+        }
+      }
+    }
+    // Finish WAR checks for the whole instruction before WAW can claim its PC.
+    if (checkWrites && lds_waw_) {
+      for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
+        for (size_t set = 0; set < numAddressSets; ++set) {
+          const int bytes = static_cast<int>(laneBytes[set][lane]);
+          if (bytes == 0) {
+            continue;
+          }
+          const int address = static_cast<int>(addressSets[set][lane]);
+          detector->validateWriteAfterWrite(address, waveId, static_cast<int>(lane), bytes,
+                                            ldsOrder, atomicWidth(address, bytes));
         }
       }
     }
@@ -1440,8 +1460,21 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
         }
         const auto bytes = detector->ldsBytesInRange(ldsAddrs[lane], perLaneBytes, perLaneBytes);
         if (bytes != 0) {
-          detector->validateWrite(static_cast<int>(ldsAddrs[lane]), waveId, static_cast<int>(lane),
+          detector->validateWriteAfterRead(static_cast<int>(ldsAddrs[lane]), waveId, static_cast<int>(lane),
                                   static_cast<int>(bytes), ldsWriteOrder);
+        }
+      }
+      if (lds_waw_) {
+        for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
+          if (!(validLaneMask & (1ULL << lane))) {
+            continue;
+          }
+          const auto bytes = detector->ldsBytesInRange(ldsAddrs[lane], perLaneBytes, perLaneBytes);
+          if (bytes != 0) {
+            detector->validateWriteAfterWrite(static_cast<int>(ldsAddrs[lane]), waveId,
+                                              static_cast<int>(lane), static_cast<int>(bytes),
+                                              ldsWriteOrder);
+          }
         }
       }
       if (obligations.empty()) {
@@ -1599,9 +1632,17 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
     }
     const int addr = static_cast<int>(range.address);
     if (issue.is_load) {
-      detector->validateWrite(addr, waveId, -1, static_cast<int>(bytes), ldsAccessOrder);
+      detector->validateWriteAfterRead(addr, waveId, -1, static_cast<int>(bytes), ldsAccessOrder);
     } else {
       detector->validateRead(addr, waveId, -1, static_cast<int>(bytes), ldsAccessOrder);
+    }
+  }
+  if (issue.is_load && lds_waw_) {
+    for (const auto &range : ranges) {
+      const auto bytes = detector->ldsBytesInRange(range.address, range.bytes, kByteGranularity);
+      if (bytes != 0)
+        detector->validateWriteAfterWrite(static_cast<int>(range.address), waveId, -1,
+                                          static_cast<int>(bytes), ldsAccessOrder);
     }
   }
 
