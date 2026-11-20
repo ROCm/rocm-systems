@@ -875,6 +875,13 @@ typedef struct ihipMemPoolHandle_t* hipMemPool_t;
 typedef struct hipFuncAttributes {
   int binaryVersion;
   int cacheModeCA;
+  /**
+   * Constant memory size in bytes. On AMD, statically linked kernels report the
+   * sum of host-registered __constant__ allocations in the owning program, not
+   * a per-kernel footprint. Device-only constants without host registration are
+   * excluded. Kernels loaded through the module or library APIs report the
+   * backend's constant-memory size instead.
+   */
   size_t constSizeBytes;
   size_t localSizeBytes;
   int maxDynamicSharedSizeBytes;
@@ -7520,7 +7527,10 @@ hipError_t hipModuleEnumerateFunctions(hipFunction_t* functions, unsigned int nu
  device dev. The supported attributes are:
  * - HIP_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK The maximum number of threads per block. This number depends on both the kernel and the requested device.
  * - HIP_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES The size in bytes of statically-allocated shared memory per block required by this kernel. This does not include dynamically-allocated shared memory requested by the user at runtime.
- * - HIP_FUNC_ATTRIBUTE_CONST_SIZE_BYTES The size in bytes of user-allocated constant memory required by this kernel.
+ * - HIP_FUNC_ATTRIBUTE_CONST_SIZE_BYTES The constant-memory size in bytes. On AMD,
+ *   statically linked kernels report the owning program's host-registered
+ *   __constant__ allocations, excluding device-only constants without host
+ *   registration. Module and library programs report the backend value.
  * - HIP_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES The size in bytes of local memory used by each thread of this kernel.
  * - HIP_FUNC_ATTRIBUTE_NUM_REGS The number of registers used by each thread of this kernel.
  * - HIP_FUNC_ATTRIBUTE_PTX_VERSION The PTX virtual architecture version for which the kernel was compiled. This value is the major PTX version * 10 + the minor PTX version, so a PTX version 1.3 function would return the value 13.
@@ -7712,6 +7722,11 @@ hipError_t hipFuncGetAttributes(struct hipFuncAttributes* attr, const void* func
  * @param [out] value  Pointer to the value
  * @param [in]  attrib  Attributes of the given funtion
  * @param [in]  hfunc  Function to get attributes from
+ *
+ * @note On AMD, HIP_FUNC_ATTRIBUTE_CONST_SIZE_BYTES for statically linked kernels
+ *       counts the owning program's host-registered __constant__ allocations,
+ *       excluding device-only constants without host registration. Module and
+ *       library programs report the backend value. See hipFuncAttributes::constSizeBytes.
  *
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidDeviceFunction
  */
