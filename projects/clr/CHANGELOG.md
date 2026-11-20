@@ -46,6 +46,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ### Changed
 
+* Kernel launch paths now reject grid dimensions above the device limits, including during stream capture. Generic, extension, and graph launches report `hipErrorInvalidConfiguration`; `hipModuleLaunchKernel` reports `hipErrorInvalidValue`.
 * Asynchronous 2D and 3D copies now complete before returning when either operand is pageable host memory on AMD. This includes `hipMemcpy2DAsync`, `hipMemcpyParam2DAsync`, `hipMemcpy3DAsync`, and `hipDrvMemcpy3DAsync`.
 * `hipMemcpy3DBatchAsync` and `hipMemcpy3DWithAttributesAsync` now finish accessing `hipMemcpySrcAccessOrderDuringApiCall` sources before returning. Device, managed, and array sources may require waiting for earlier stream work and copy completion; destination work from a host-source snapshot may remain pending.
 * The discard and discard-and-prefetch APIs now return `hipErrorNotSupported` before enqueueing when XNACK is not enabled on all visible devices, including for managed allocations.
