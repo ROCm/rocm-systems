@@ -48,11 +48,7 @@ endif()
 
 # Host-side loader: discovers and dlopen()s plugin shared objects named in the
 # config file. Linked into the interposer and main shared library.
-rj_add_object_library(
-    rocjitsu_plugin_loader
-    plugin_loader.cpp
-    plugin_config_resolver.cpp
-)
+rj_add_object_library(rocjitsu_plugin_loader plugin_config_resolver.cpp)
 # plugin_loader.cpp resolves plugins with dlopen/dlsym/dlclose/dlerror (via
 # util/dynamic_loader.h). On glibc < 2.34 those symbols live in a separate
 # libdl, so every target that links this object library must link it too;
@@ -63,6 +59,9 @@ target_link_libraries(
     PRIVATE flatbuffers
     PUBLIC ${CMAKE_DL_LIBS}
 )
+# The explicit host releases its handle table at library unload. The preload
+# image retains the table through process finalizers.
+rj_add_host_policy_sources(rocjitsu_plugin_loader plugin_loader.cpp)
 
 # Runtime plugin shared objects are only meaningful on Linux (the interposer
 # platform). Each plugin is a `librocjitsu_plugin_<name>.so` that carries only
