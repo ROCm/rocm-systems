@@ -560,32 +560,32 @@ void RaceDetector::validateWrite(int addr, WaveId wave, int lane, int nBytes,
   if (addr < 0 || nBytes <= 0 || !validLdsRange(addr, nBytes)) {
     return;
   }
+  // Preserve WAR diagnostics when both reads and writes overlap: the plugin
+  // emits only the first report for an instruction.
+  if (hasPotentialLdsConflict(addr, nBytes, byteReadCounts, wave, currentMemoryOrder)) {
+    anyCheckedAttachedRead(wave, currentMemoryOrder, [&](const AttachedLdsRead &source) {
+      // An atomic of the cell's width cannot interleave with an arrival.
+      if (source.barrierArrive && atomicBytes == kBarrierCellBytes) {
+        return false;
+      }
+      if (const auto byte = source.bytes.firstOverlap(addr, addr + nBytes)) {
+        RaceViolation violation{
+            RaceViolation::Space::LDS, *byte, wave.value, lane, true, workgroupId, source.id};
+        (source.barrierArrive ? violation.conflictsWithBarrierArrive
+                              : violation.conflictsWithSrc2Read) = true;
+        raceHandler(violation);
+      }
+      // Report every conflicting event.
+      return false;
+    });
+    reportUnorderedOverlaps(/*pendingWrites=*/false, addr, wave, lane, nBytes, /*isWrite=*/true,
+                            currentMemoryOrder, atomicBytes);
+  }
   if (checkLdsWaw_ &&
       hasPotentialLdsConflict(addr, nBytes, byteWriteCounts, wave, currentMemoryOrder)) {
     reportUnorderedOverlaps(/*pendingWrites=*/true, addr, wave, lane, nBytes, /*isWrite=*/true,
                             currentMemoryOrder, atomicBytes);
   }
-  if (!hasPotentialLdsConflict(addr, nBytes, byteReadCounts, wave, currentMemoryOrder)) {
-    return;
-  }
-
-  anyCheckedAttachedRead(wave, currentMemoryOrder, [&](const AttachedLdsRead &source) {
-    // An atomic of the cell's width cannot interleave with an arrival.
-    if (source.barrierArrive && atomicBytes == kBarrierCellBytes) {
-      return false;
-    }
-    if (const auto byte = source.bytes.firstOverlap(addr, addr + nBytes)) {
-      RaceViolation violation{
-          RaceViolation::Space::LDS, *byte, wave.value, lane, true, workgroupId, source.id};
-      (source.barrierArrive ? violation.conflictsWithBarrierArrive
-                            : violation.conflictsWithSrc2Read) = true;
-      raceHandler(violation);
-    }
-    // Report every conflicting event.
-    return false;
-  });
-  reportUnorderedOverlaps(/*pendingWrites=*/false, addr, wave, lane, nBytes, /*isWrite=*/true,
-                          currentMemoryOrder, atomicBytes);
 }
 
 void RaceDetector::reportUnorderedOverlaps(bool pendingWrites, int addr, WaveId wave, int lane,
