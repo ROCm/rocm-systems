@@ -13,8 +13,11 @@ from rocprof_compute_soc.metric_library.loader import (
     MetricLibrary,
     default_metric_library_dir,
 )
+from utils.html_report.report_shell import truncate_kernel_name
 
 MEMORY_CHART_ARCHS = common.memory_chart_archs()
+# Longer than the kernel list shows
+LONG_KERNEL_NAME = "kernel_b" * 40
 
 
 @pytest.mark.parametrize("arch", MEMORY_CHART_ARCHS)
@@ -96,7 +99,13 @@ def test_document_describes_each_value_and_groups_the_arrows():
     )
 
     model = common.embedded_model(
-        mem_chart_document("gfx950", common.MEMORY_CHART_TITLE, view), MODEL_ID
+        mem_chart_document(
+            "gfx950",
+            common.MEMORY_CHART_TITLE,
+            view,
+            [("kernel_a", view), (LONG_KERNEL_NAME, view)],
+        ),
+        MODEL_ID,
     )
 
     library = MetricLibrary.load(default_metric_library_dir(), "gfx950").metrics
@@ -110,6 +119,13 @@ def test_document_describes_each_value_and_groups_the_arrows():
         model["metrics"]["dispatch.vgprs"]["name"] == library["dispatch.vgprs"]["name"]
     )
     assert all(metric["description"] for metric in model["metrics"].values())
+    # The kernel list shows names shortened as the roofline page does
+    assert [
+        (kernel["name"], kernel["label"]) for kernel in model["views"]["kernels"]
+    ] == [
+        ("kernel_a", "kernel_a"),
+        (LONG_KERNEL_NAME, truncate_kernel_name(LONG_KERNEL_NAME)),
+    ]
     # Arrows to blocks attached above or below are drawn vertically, not in edges
     assert sorted(grouped) == [
         i for i, arrow in enumerate(layout.arrows) if blocks[arrow.target].row == 0
