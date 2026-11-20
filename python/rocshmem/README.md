@@ -105,6 +105,11 @@ set these when running `pip wheel`. All are optional.
 `build_tests/` covers them without a GPU:
 `CMAKE_PREFIX_PATH=/opt/rocshmem python -m pytest build_tests`.
 
+Built with CPython 3.12 or newer, the extension uses the Python stable ABI, so
+the wheel is tagged `cp312-abi3` and installs on every later CPython. CPython
+3.11, and free-threaded builds, produce a wheel for that one version. A
+stable-ABI build needs CMake 3.26 or newer.
+
 ### Building against different rocSHMEM backend configurations
 
 The binding statically links `librocshmem.a`, so its build and runtime
