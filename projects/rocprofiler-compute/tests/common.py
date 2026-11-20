@@ -31,6 +31,7 @@ SRC = src_candidate if os.path.isdir(src_candidate) else ROOT
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
+
 SINGLE_PASS_SET = "launch_stats"
 
 # Made-up metric views of one arch for the -b tests. toy.flops is in Speed of Light
@@ -139,6 +140,17 @@ def with_built_in_views(views: dict) -> dict:
     """Return views with the built-in views that load_views() adds, sorted by panel
     id."""
     return dict(sorted({**copy.deepcopy(BUILT_IN_VIEWS), **views}.items()))
+
+
+def embedded_model(document: str, model_id: str) -> dict:
+    """The JSON model an HTML report embeds under *model_id*."""
+    match = re.search(
+        rf'<script id="{model_id}" type="application/json">(.*?)</script>',
+        document,
+        re.DOTALL,
+    )
+    assert match is not None
+    return json.loads(match.group(1))
 
 
 def memory_chart_archs() -> list[str]:
