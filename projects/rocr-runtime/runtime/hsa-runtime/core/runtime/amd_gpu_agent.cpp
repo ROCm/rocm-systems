@@ -229,7 +229,11 @@ GpuAgent::GpuAgent(HSAuint32 node, const HsaNodeProperties& node_props, bool xna
                              node_props.EngineId.ui32.Stepping), sramecc, xnack);
   }
 
-  assert(isa != nullptr && "ISA registry inconsistency.");
+  if (isa == nullptr) {
+    assert(false && "ISA registry inconsistency.");
+    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ISA,
+                              "ISA registry inconsistency: could not find ISA for GPU.");
+  }
 
   // A0 silicon requires the "strict" ISA variant. Re-point A0 devices to the
   // strict variant by name so the reported ISA and code-object
@@ -524,7 +528,11 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
                                 core::MemoryRegion::AllocateExecutable |
                                     core::MemoryRegion::AllocateExecutableBlitKernelObject |
                                     core::MemoryRegion::AllocateNonPaged);
-  assert(code_buf != NULL && "Code buffer allocation failed");
+  if (code_buf == nullptr) {
+    assert(false && "Code buffer allocation failed");
+    throw AMD::hsa_exception(HSA_STATUS_ERROR_OUT_OF_RESOURCES,
+                              "Failed to allocate code buffer for shader.");
+  }
 
   memset(code_buf, 0, code_buf_size);
 
@@ -4876,6 +4884,9 @@ hsa_status_t GpuAgent::PcSamplingStart(pcs::PcsRuntime::PcSamplingSession& sessi
             int written = snprintf(thread_name, sizeof(thread_name), "%s_XCC%u",
                                    thread_data->thread_name_base, xcc_id);
             assert(written > 0 && (size_t)written < sizeof(thread_name));
+            // The assert is compiled out under NDEBUG; on an encoding error the
+            // buffer is indeterminate, so fall back to a fixed diagnostic label.
+            if (written < 0) snprintf(thread_name, sizeof(thread_name), "pcs_xcc");
 
             agent->PcSamplingThreadPerXCC(*pcs_data, xcc_id, thread_name);
           } catch (...) {
