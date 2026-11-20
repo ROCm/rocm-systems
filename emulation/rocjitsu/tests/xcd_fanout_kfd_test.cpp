@@ -63,16 +63,9 @@ namespace {
 
 using namespace rocjitsu;
 
-const std::string CONFIG_PATH = test::config_path("gfx950_mi350x.json");
 using test::kernel_path;
 
-constexpr uint32_t kGpuId = 38144;
-constexpr uint32_t kTotalXcds = 8;
 constexpr uint32_t kWavefrontSize = 64;
-// One workgroup per XCD gives every peer an equal share while retaining the
-// high-rank grid-wide scratch slots that expose a mistakenly share-sized pool.
-constexpr uint32_t kGridWgs = kTotalXcds;
-constexpr uint32_t kGridItems = kGridWgs * kWavefrontSize;
 
 /// Driver, VM and engine brought up together, with the engine driven on its own
 /// thread so the doorbell poll thread has something to hand packets to.
@@ -84,9 +77,9 @@ struct KfdFanoutFixture {
   SimulatedKfd *driver = nullptr;
   std::thread sim_thread;
 
-  void initialize() {
+  void initialize(const std::string &config_path) {
     util::StringDiagnostic admission_diagnostic;
-    ASSERT_TRUE(test::load_valid_config(CONFIG_PATH, loaded));
+    ASSERT_TRUE(test::load_valid_config(config_path, loaded));
     // Both taken before take_root(): the loader owns the tree until then, and
     // its accessors stop resolving once ownership has moved out.
     soc = loaded.soc();
@@ -136,7 +129,7 @@ constexpr size_t kPage = 4096;
 constexpr size_t kImageOffset = 0;
 constexpr size_t kImageSize = 1u << 20;
 constexpr size_t kOutOffset = kImageOffset + kImageSize;
-constexpr size_t kOutSize = 128u << 10; // kGridItems * sizeof(uint32_t), rounded up
+constexpr size_t kOutSize = 128u << 10;
 constexpr size_t kKernargOffset = kOutOffset + kOutSize;
 constexpr size_t kRingOffset = kKernargOffset + kPage;
 constexpr size_t kRingSize = 8192;
@@ -149,7 +142,6 @@ constexpr size_t kQueueDescOffset = kRingOffset + kRingSize;
 constexpr size_t kSignalOffset = kQueueDescOffset + kPage;
 constexpr size_t kArenaSize = kSignalOffset + kPage;
 static_assert(sizeof(amd_queue_t) <= kPage);
-static_assert(kOutSize >= kGridItems * sizeof(uint32_t));
 
 struct alignas(kPage) Arena {
   std::array<uint8_t, kArenaSize> bytes;
@@ -188,18 +180,17 @@ struct HostImageLoader {
 ///
 /// This fixture chooses the host pointer as its GPU VA so the test can seed
 /// and read back memory directly. USERPTR does not require equal addresses.
-bool map_userptr(SimulatedKfd *driver, uint32_t pid, void *host, size_t size) {
+bool map_userptr(SimulatedKfd *driver, uint32_t pid, uint32_t gpu_id, void *host, size_t size) {
   kfd_ioctl_alloc_memory_of_gpu_args alloc{};
   alloc.va_addr = reinterpret_cast<uint64_t>(host);
   alloc.mmap_offset = reinterpret_cast<uint64_t>(host);
   alloc.size = size;
-  alloc.gpu_id = kGpuId;
+  alloc.gpu_id = gpu_id;
   alloc.flags = KFD_IOC_ALLOC_MEM_FLAGS_USERPTR | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
   if (driver->ioctl(pid, AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &alloc) != 0) {
     return false;
   }
 
-  uint32_t gpu_id = kGpuId;
   kfd_ioctl_map_memory_to_gpu_args map{};
   map.handle = alloc.handle;
   map.n_devices = 1;
@@ -207,29 +198,36 @@ bool map_userptr(SimulatedKfd *driver, uint32_t pid, void *host, size_t size) {
   return driver->ioctl(pid, AMDKFD_IOC_MAP_MEMORY_TO_GPU, &map) == 0 && map.n_success == 1;
 }
 
-// A fanned-out dispatch of a kernel that spills to private memory, submitted
-// through the KFD queue-creation path so it runs behind a real process page
-// table.
-//
-// The claim FanoutSizesScratchForTheWholeGridNotOneShare cannot make. That one
-// records what the allocator is *asked* for, with a kernel that never touches
-// scratch, so it pins the arithmetic and nothing else. Here the shares actually
-// spill and read back, and the value each work item produces depends only on its
-// own global id -- so a wave landing on someone else's slot, or off the end of
-// the pool, changes the answer. The high-index workgroups are the interesting
-// ones: their slots are at the far end of a pool sized for the whole grid, which
-// is precisely the region a share-sized pool would not cover.
-TEST(XcdFanoutKfdTest, FanoutRunsAPrivateMemoryKernelAcrossEveryXcd) {
-  Executable exec(kernel_path("scratch_spill_probe"));
-  ASSERT_TRUE(exec.is_valid()) << "Failed to load scratch_spill_probe.o";
-  auto *co = exec.code_object(ROCJITSU_CODE_TARGET_GFX950, 0);
+/// One target's run of scratch_spill_probe through the KFD queue path.
+struct PrivateMemoryCase {
+  const char *config;
+  const char *kernel_file;
+  rj_code_target_id_t target;
+  uint32_t gpu_id;
+  uint32_t xcds;
+  uint32_t workgroups;
+  uint32_t workgroup_size;
+  // COMPUTE_TMPRING_SIZE.WAVES: scratch slots published by the queue.
+  uint32_t scratch_waves;
+  // Targets without architected flat scratch address private memory through
+  // the queue's scratch buffer resource descriptor.
+  bool buffer_scratch = false;
+};
+
+void run_private_memory_kernel(const PrivateMemoryCase &c) {
+  const uint32_t grid_items = c.workgroups * c.workgroup_size;
+  ASSERT_LE(grid_items * sizeof(uint32_t), kOutSize);
+
+  Executable exec(kernel_path(c.kernel_file));
+  ASSERT_TRUE(exec.is_valid()) << "Failed to load " << c.kernel_file << ".o";
+  auto *co = exec.code_object(c.target, 0);
   ASSERT_NE(co, nullptr);
 
   KfdFanoutFixture fx;
-  ASSERT_NO_FATAL_FAILURE(fx.initialize());
+  ASSERT_NO_FATAL_FAILURE(fx.initialize(test::config_path(c.config)));
   ASSERT_NE(fx.soc, nullptr);
-  ASSERT_EQ(fx.soc->num_xcds(), kTotalXcds);
-  fx.driver->setup_topology(fx.loaded.device, kTotalXcds);
+  ASSERT_EQ(fx.soc->num_xcds(), c.xcds);
+  fx.driver->setup_topology(fx.loaded.device, c.xcds);
   ASSERT_GE(fx.driver->open(), 0);
   const uint32_t pid = fx.driver->open_process();
   ASSERT_NE(pid, 0u);
@@ -238,11 +236,12 @@ TEST(XcdFanoutKfdTest, FanoutRunsAPrivateMemoryKernelAcrossEveryXcd) {
   // its physical slot geometry separately below, as ROCr does.
   static ScratchArena scratch_arena{};
   std::memset(scratch_arena.bytes.data(), 0, scratch_arena.bytes.size());
-  ASSERT_TRUE(map_userptr(fx.driver, pid, scratch_arena.bytes.data(), scratch_arena.bytes.size()));
+  ASSERT_TRUE(map_userptr(fx.driver, pid, c.gpu_id, scratch_arena.bytes.data(),
+                          scratch_arena.bytes.size()));
   const auto scratch_pool_va = reinterpret_cast<uint64_t>(scratch_arena.bytes.data());
   ASSERT_EQ(scratch_pool_va % kScratchAlign, 0u);
   kfd_ioctl_set_scratch_backing_va_args scratch{};
-  scratch.gpu_id = kGpuId;
+  scratch.gpu_id = c.gpu_id;
   scratch.va_addr = scratch_pool_va >> 16;
   ASSERT_EQ(fx.driver->ioctl(pid, AMDKFD_IOC_SET_SCRATCH_BACKING_VA, &scratch), 0);
 
@@ -252,7 +251,7 @@ TEST(XcdFanoutKfdTest, FanoutRunsAPrivateMemoryKernelAcrossEveryXcd) {
   // through KFD rather than against a directly registered queue.
   static Arena arena{};
   std::memset(arena.bytes.data(), 0, arena.bytes.size());
-  ASSERT_TRUE(map_userptr(fx.driver, pid, arena.bytes.data(), arena.bytes.size()));
+  ASSERT_TRUE(map_userptr(fx.driver, pid, c.gpu_id, arena.bytes.data(), arena.bytes.size()));
 
   auto *image = arena.bytes.data() + kImageOffset;
   auto *out = reinterpret_cast<uint32_t *>(arena.bytes.data() + kOutOffset);
@@ -285,7 +284,7 @@ TEST(XcdFanoutKfdTest, FanoutRunsAPrivateMemoryKernelAcrossEveryXcd) {
     uint32_t workgroup_size;
   };
   auto *kernarg = reinterpret_cast<Kernarg *>(arena.bytes.data() + kKernargOffset);
-  *kernarg = Kernarg{reinterpret_cast<uint64_t>(out), kGridItems, kWavefrontSize};
+  *kernarg = Kernarg{reinterpret_cast<uint64_t>(out), grid_items, c.workgroup_size};
   std::atomic_ref<uint64_t>(signal[kSignalValueIndex]).store(kInitialSignal);
 
   // The doorbell page has to come from the driver: CREATE_QUEUE hands back an
@@ -296,11 +295,11 @@ TEST(XcdFanoutKfdTest, FanoutRunsAPrivateMemoryKernelAcrossEveryXcd) {
   const auto doorbell_page_size = static_cast<size_t>(page);
   void *doorbell_page =
       fx.driver->mmap(pid, nullptr, doorbell_page_size, PROT_READ | PROT_WRITE, MAP_SHARED,
-                      static_cast<off_t>(KFD_MMAP_TYPE_DOORBELL | kfd_mmap_gpu_id(kGpuId)));
+                      static_cast<off_t>(KFD_MMAP_TYPE_DOORBELL | kfd_mmap_gpu_id(c.gpu_id)));
   ASSERT_NE(doorbell_page, MAP_FAILED);
 
   kfd_ioctl_create_queue_args create{};
-  create.gpu_id = kGpuId;
+  create.gpu_id = c.gpu_id;
   create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
   create.ring_base_address = reinterpret_cast<uint64_t>(ring);
   create.ring_size = static_cast<uint32_t>(kRingSize);
@@ -308,12 +307,21 @@ TEST(XcdFanoutKfdTest, FanoutRunsAPrivateMemoryKernelAcrossEveryXcd) {
   queue_desc->scratch_backing_memory_location = scratch_pool_va;
   const uint64_t wave_stride =
       ((uint64_t{kd.private_segment_fixed_size} * kWavefrontSize + 1023) / 1024) * 1024;
-  constexpr uint32_t slots_per_xcc = 4;
-  ASSERT_LE(wave_stride * slots_per_xcc * kTotalXcds, kScratchSize);
-  // CDNA4 WAVES counts all SE slots in one XCC; WAVESIZE uses 1 KiB units.
+  ASSERT_LE(wave_stride * c.scratch_waves * c.xcds, kScratchSize);
+  // CDNA WAVES counts all SE slots in one XCC; WAVESIZE uses 1 KiB units.
   const uint32_t scratch_granule = isa_properties(fx.soc->arch()).compute_tmpring_wavesize_granule;
   queue_desc->compute_tmpring_size =
-      slots_per_xcc | (static_cast<uint32_t>(wave_stride / scratch_granule) << 12);
+      c.scratch_waves | (static_cast<uint32_t>(wave_stride / scratch_granule) << 12);
+  if (c.buffer_scratch) {
+    // The GFX9 V# ROCr publishes (AqlQueue::InitScratchSRD): swizzled, 4-byte
+    // elements, index stride 64, ADD_TID_ENABLE, UINT/32 format, XYZW select.
+    queue_desc->scratch_resource_descriptor[0] = static_cast<uint32_t>(scratch_pool_va);
+    queue_desc->scratch_resource_descriptor[1] =
+        static_cast<uint32_t>(scratch_pool_va >> 32) | (1u << 31);
+    queue_desc->scratch_resource_descriptor[2] =
+        static_cast<uint32_t>(wave_stride * c.scratch_waves * c.xcds);
+    queue_desc->scratch_resource_descriptor[3] = 0x00ea4facu;
+  }
   create.write_pointer_address = reinterpret_cast<uint64_t>(&queue_desc->write_dispatch_id);
   create.queue_percentage = 100;
   ASSERT_EQ(fx.driver->ioctl(pid, AMDKFD_IOC_CREATE_QUEUE, &create), 0);
@@ -321,10 +329,10 @@ TEST(XcdFanoutKfdTest, FanoutRunsAPrivateMemoryKernelAcrossEveryXcd) {
   // A compute queue created this way is replicated onto every XCD; without that
   // the dispatch would never fan out and there would be no race for the pool.
   size_t registered = 0;
-  for (uint32_t xi = 0; xi < kTotalXcds; ++xi) {
+  for (uint32_t xi = 0; xi < c.xcds; ++xi) {
     registered += fx.soc->xcd(xi)->command_processor()->registered_queue_count_for_test();
   }
-  ASSERT_EQ(registered, kTotalXcds) << "the compute queue did not fan out across the XCDs";
+  ASSERT_EQ(registered, c.xcds) << "the compute queue did not fan out across the XCDs";
 
   fx.start();
 
@@ -333,10 +341,10 @@ TEST(XcdFanoutKfdTest, FanoutRunsAPrivateMemoryKernelAcrossEveryXcd) {
                (HSA_FENCE_SCOPE_AGENT << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
                (HSA_FENCE_SCOPE_AGENT << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
   pkt.setup = 1;
-  pkt.workgroup_size_x = kWavefrontSize;
+  pkt.workgroup_size_x = static_cast<uint16_t>(c.workgroup_size);
   pkt.workgroup_size_y = 1;
   pkt.workgroup_size_z = 1;
-  pkt.grid_size_x = kGridItems;
+  pkt.grid_size_x = grid_items;
   pkt.grid_size_y = 1;
   pkt.grid_size_z = 1;
   pkt.private_segment_size = kd.private_segment_fixed_size;
@@ -366,10 +374,10 @@ TEST(XcdFanoutKfdTest, FanoutRunsAPrivateMemoryKernelAcrossEveryXcd) {
 
   // The grid really was spread, or nothing above is about fan-out.
   auto counts = fx.soc->dispatched_workgroups_per_xcd();
-  ASSERT_EQ(counts.size(), kTotalXcds);
-  EXPECT_EQ(std::accumulate(counts.begin(), counts.end(), uint64_t{0}), kGridWgs);
-  for (uint32_t xi = 0; xi < kTotalXcds; ++xi) {
-    EXPECT_EQ(counts[xi], kGridWgs / kTotalXcds) << "xcd" << xi;
+  ASSERT_EQ(counts.size(), c.xcds);
+  EXPECT_EQ(std::accumulate(counts.begin(), counts.end(), uint64_t{0}), c.workgroups);
+  for (uint32_t xi = 0; xi < c.xcds; ++xi) {
+    EXPECT_EQ(counts[xi], c.workgroups / c.xcds) << "xcd" << xi;
   }
 
   // Each work item sums its own 64 private slots, so the expected value depends
@@ -377,7 +385,7 @@ TEST(XcdFanoutKfdTest, FanoutRunsAPrivateMemoryKernelAcrossEveryXcd) {
   // backed, or were repointed mid-flight by a second mapping of the pool.
   unsigned mismatches = 0;
   uint32_t first_bad = 0;
-  for (uint32_t gid = 0; gid < kGridItems; ++gid) {
+  for (uint32_t gid = 0; gid < grid_items; ++gid) {
     constexpr uint32_t kSlots = 64;
     uint32_t expected = 0;
     for (uint32_t i = 0; i < kSlots; ++i) {
@@ -392,8 +400,52 @@ TEST(XcdFanoutKfdTest, FanoutRunsAPrivateMemoryKernelAcrossEveryXcd) {
   }
   EXPECT_EQ(mismatches, 0u) << mismatches << " work items read back the wrong private data, first "
                             << "at gid " << first_bad << " (workgroup "
-                            << first_bad / kWavefrontSize << ", xcd "
-                            << (first_bad / kWavefrontSize) % kTotalXcds << ")";
+                            << first_bad / c.workgroup_size << ", xcd "
+                            << (first_bad / c.workgroup_size) % c.xcds << ")";
+}
+
+// A fanned-out dispatch of a kernel that spills to private memory, submitted
+// through the KFD queue-creation path so it runs behind a real process page
+// table.
+//
+// The claim FanoutSizesScratchForTheWholeGridNotOneShare cannot make. That one
+// records what the allocator is *asked* for, with a kernel that never touches
+// scratch, so it pins the arithmetic and nothing else. Here the shares actually
+// spill and read back, and the value each work item produces depends only on its
+// own global id -- so a wave landing on someone else's slot, or off the end of
+// the pool, changes the answer. The high-index workgroups are the interesting
+// ones: their slots are at the far end of a pool sized for the whole grid, which
+// is precisely the region a share-sized pool would not cover.
+TEST(XcdFanoutKfdTest, FanoutRunsAPrivateMemoryKernelAcrossEveryXcd) {
+  // One workgroup per XCD gives every peer an equal share while retaining the
+  // high-rank grid-wide scratch slots that expose a mistakenly share-sized pool.
+  run_private_memory_kernel({.config = "gfx950_mi350x.json",
+                             .kernel_file = "scratch_spill_probe",
+                             .target = ROCJITSU_CODE_TARGET_GFX950,
+                             .gpu_id = 38144,
+                             .xcds = 8,
+                             .workgroups = 8,
+                             .workgroup_size = kWavefrontSize,
+                             .scratch_waves = 4});
+}
+
+// The same probe on CDNA2, which has no architected flat scratch. The compiler
+// spills through the private buffer V# and the prologue adds a per-wave byte
+// offset SGPR to its base, so this is the path where every wave landing on wave
+// 0's slot corrupts the others' private data (#14760). The register-ABI test in
+// xcd_distribution_test.cpp checks the offsets with an s_endpgm kernel; this
+// one checks that several waves sharing a compute unit really read back their
+// own spills.
+TEST(XcdFanoutKfdTest, Cdna2BufferScratchKeepsEveryWavesPrivateData) {
+  run_private_memory_kernel({.config = "gfx90a_mi210_kmd.json",
+                             .kernel_file = "scratch_spill_probe_gfx90a",
+                             .target = ROCJITSU_CODE_TARGET_GFX90A,
+                             .gpu_id = 50149,
+                             .xcds = 1,
+                             .workgroups = 4,
+                             .workgroup_size = 4 * kWavefrontSize,
+                             .scratch_waves = 256,
+                             .buffer_scratch = true});
 }
 
 } // namespace
