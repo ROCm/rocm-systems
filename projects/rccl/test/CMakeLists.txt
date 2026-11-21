@@ -336,6 +336,7 @@ if(BUILD_TESTS)
     _RecorderTests.cpp
     IbvSymbolsEnvTests.cpp
     DiagnosticsNetBwTests.cpp
+    IbTypedParamTests.cpp
     common/main.cpp
     common/CallCollectiveForked.cpp
     common/CollectiveArgs.cpp
