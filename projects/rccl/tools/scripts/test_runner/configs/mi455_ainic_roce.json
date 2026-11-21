@@ -2432,6 +2432,16 @@
           "name": "InspectorCollAlgo.WritesCollRecords",
           "description": "Inspector profiler plugin writes coll_perf records for grouped AllReduces",
           "test_filter": "InspectorCollAlgo.WritesCollRecords"
+        },
+        {
+          "name": "Nccl4pyVersion.BindingsMatchLibrary",
+          "description": "Every version the generated nccl4py bindings record equals ncclGetVersion() of librccl",
+          "test_filter": "Nccl4pyVersion.BindingsMatchLibrary"
+        },
+        {
+          "name": "Nccl4pyVersion.RecordsAtLeast_2_32_6",
+          "description": "The generated nccl4py bindings record NCCL 2.32.6 or later, equal to ncclGetVersion() of librccl",
+          "test_filter": "Nccl4pyVersion.RecordsAtLeast_2_32_6"
         }
       ]
     },
