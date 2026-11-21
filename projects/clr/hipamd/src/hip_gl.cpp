@@ -17,53 +17,68 @@
 #include <shared_mutex>
 
 namespace amd {
-// Track the currently associated GL context for interop.
-// Using shared_mutex to allow parallel operations when context is stable,
-// while serializing only during context switches.
-// When the current GL context differs from the associated one, re-setup is required.
+// Protect GL environment replacement and track the last successful association.
 static std::shared_mutex glInteropRWMutex;
-static void* associatedGLContext = nullptr;
-}
+static const Context* associatedContext = nullptr;
+}  // namespace amd
 
 namespace hip {
 
-// Helper to get current GL context using existing glenv, returns nullptr if glenv doesn't exist.
-static void* getCurrentGLContext(amd::GLFunctions* glenv) {
-  if (glenv == nullptr) {
-    return nullptr;
-  }
-#ifdef _WIN32
-  return glenv->wglGetCurrentContext_();
-#else
-  return glenv->glXGetCurrentContext_();
-#endif
+static bool isGLContextCurrent(const amd::Context& context) {
+  const auto* glenv = context.glenv();
+  return amd::associatedContext == &context && glenv != nullptr &&
+         glenv->currentContext() == context.info().hCtx_ &&
+         glenv->currentDisplay() == context.info().hDev_[amd::Context::GLDeviceKhrIdx];
 }
 
-// Helper to get current GL display/DC using existing glenv, returns nullptr if glenv doesn't exist.
-static void* getCurrentGLDisplay(amd::GLFunctions* glenv) {
-  if (glenv == nullptr) {
-    return nullptr;
+template <typename GetContext, typename GetDisplay>
+static bool queryCurrentGLContext(const char* libraryName, const char* contextSymbol,
+                                  const char* displaySymbol, void*& context, void*& display) {
+  void* library = amd::Os::loadLibrary(libraryName);
+  if (library == nullptr) {
+    return false;
   }
-#ifdef _WIN32
-  return glenv->wglGetCurrentDC_();
-#else
-  return glenv->glXGetCurrentDisplay_();
-#endif
+  const auto getContext = reinterpret_cast<GetContext>(amd::Os::getSymbol(library, contextSymbol));
+  const auto getDisplay = reinterpret_cast<GetDisplay>(amd::Os::getSymbol(library, displaySymbol));
+  context = getContext ? getContext() : nullptr;
+  display = getDisplay ? getDisplay() : nullptr;
+  amd::Os::unloadLibrary(library);
+  return context != nullptr && display != nullptr;
 }
 
-// Sets up GL context association with amd context.
-// Handles both initial setup and GL context switches.
-// Returns true on success, false on failure.
-// NOTE: Refer to Context setup code in OCLTestImp.cpp
-static bool setupGLInterop() {
-  amd::Context* amdContext = hip::getCurrentDevice()->asContext();
-  amd::GLFunctions* glenv = amdContext->glenv();
-
-  // Get the current GL context and display using existing glenv if available.
-  // For first-time setup (glenv == nullptr), pass nullptr and let lower level read from current thread.
-  // For context switch (glenv exists), explicitly pass the new context values.
-  void* currentGLContext = getCurrentGLContext(glenv);
-  void* currentGLDisplay = getCurrentGLDisplay(glenv);
+static bool setupGLInterop(amd::Context& amdContext) {
+  // Find a current context and display before changing the association. A thread with
+  // no current context must leave the environment of registered resources intact.
+  const auto* glenv = amdContext.glenv();
+  void* currentGLContext = glenv != nullptr ? glenv->currentContext() : nullptr;
+  void* currentGLDisplay = glenv != nullptr ? glenv->currentDisplay() : nullptr;
+#ifdef _WIN32
+  if (glenv == nullptr) {
+    queryCurrentGLContext<amd::PFN_wglGetCurrentContext, amd::PFN_wglGetCurrentDC>(
+        "OpenGL32.dll", "wglGetCurrentContext", "wglGetCurrentDC", currentGLContext,
+        currentGLDisplay);
+  }
+#else
+  // EGL and GLX keep separate current contexts. Probe the other API if the existing
+  // environment has no current context, or try EGL first for the initial association.
+  bool isEGL = glenv != nullptr && glenv->isEGL();
+  if (currentGLContext == nullptr) {
+    if (!isEGL &&
+        queryCurrentGLContext<amd::PFN_eglGetCurrentContext, amd::PFN_eglGetCurrentDisplay>(
+            "libEGL.so.1", "eglGetCurrentContext", "eglGetCurrentDisplay", currentGLContext,
+            currentGLDisplay)) {
+      isEGL = true;
+    } else if (glenv == nullptr || isEGL) {
+      queryCurrentGLContext<amd::PFNglXGetCurrentContext, amd::PFNglXGetCurrentDisplay>(
+          "libGL.so.1", "glXGetCurrentContext", "glXGetCurrentDisplay", currentGLContext,
+          currentGLDisplay);
+      isEGL = false;
+    }
+  }
+#endif
+  if (currentGLContext == nullptr || currentGLDisplay == nullptr) {
+    return false;
+  }
 
   cl_context_properties properties[] = {CL_CONTEXT_PLATFORM,
                                         (cl_context_properties)AMD_PLATFORM,
@@ -73,7 +88,7 @@ static bool setupGLInterop() {
                                         ROCCLR_HIP_WGL_HDC_KHR,
                                         (cl_context_properties)currentGLDisplay,
 #else
-                                        ROCCLR_HIP_GLX_DISPLAY_KHR,
+                                        isEGL ? CL_EGL_DISPLAY_KHR : ROCCLR_HIP_GLX_DISPLAY_KHR,
                                         (cl_context_properties)currentGLDisplay,
 #endif
                                         0};
@@ -84,11 +99,16 @@ static bool setupGLInterop() {
     return false;
   }
 
-  amdContext->setInfo(info);
-  if (CL_SUCCESS != amdContext->create(properties)) {
+  // Creation can change the stored environment even if it fails.
+  amd::associatedContext = nullptr;
+  const auto previousInfo = amdContext.info();
+  amdContext.setInfo(info);
+  if (CL_SUCCESS != amdContext.create(properties)) {
+    amdContext.setInfo(previousInfo);
     LogError("Context setup failed: create");
     return false;
   }
+  amd::associatedContext = &amdContext;
   return true;
 }
 
@@ -96,68 +116,27 @@ static bool setupGLInterop() {
 // Uses read-write lock pattern: shared lock for fast path (parallel access when
 // context is stable), exclusive lock for slow path (context setup/switch).
 // Thread-safety: protects concurrent HIP GL interop operations. Application must
-// not call wglMakeCurrent/glXMakeCurrent during HIP GL interop operations.
+// not change the current GL context during HIP GL interop operations.
 class GLInteropGuard {
  public:
   GLInteropGuard() : valid_(false) {
-    amd::Context* amdContext = hip::getCurrentDevice()->asContext();
-    amd::GLFunctions* glenv = amdContext->glenv();
+    amd::Context& amdContext = *hip::getCurrentDevice()->asContext();
 
     // Fast path: shared lock for parallel access when context is stable
     std::shared_lock<std::shared_mutex> readLock(amd::glInteropRWMutex);
-
-    // If glenv doesn't exist, we need first-time setup
-    if (glenv == nullptr) {
-      readLock.unlock();
-      std::unique_lock<std::shared_mutex> writeLock(amd::glInteropRWMutex);
-
-      // Double-check after acquiring write lock
-      glenv = amdContext->glenv();
-      if (glenv == nullptr) {
-        if (!setupGLInterop()) {
-          return;
-        }
-        glenv = amdContext->glenv();
-        if (glenv == nullptr) {
-          return;
-        }
-        amd::associatedGLContext = getCurrentGLContext(glenv);
-      }
-
-      exclusiveLock_ = std::move(writeLock);
-      valid_ = true;
-      return;
-    }
-
-    // glenv exists, check if context has changed
-    void* currentGLContext = getCurrentGLContext(glenv);
-    if (currentGLContext == nullptr) {
-      return;
-    }
-
-    if (amd::associatedGLContext == currentGLContext) {
+    if (isGLContextCurrent(amdContext)) {
       sharedLock_ = std::move(readLock);
       valid_ = true;
       return;
     }
 
-    // Slow path: context switch detected, need exclusive lock for re-association
     readLock.unlock();
     std::unique_lock<std::shared_mutex> writeLock(amd::glInteropRWMutex);
-
-    // Re-read context under exclusive lock (another thread may have completed setup)
-    glenv = amdContext->glenv();
-    void* verifiedContext = getCurrentGLContext(glenv);
-    if (verifiedContext == nullptr) {
+    // Recheck after the lock transition: another operation may have completed
+    // association. A missing context also needs discovery because the caller
+    // may have switched between EGL and GLX.
+    if (!isGLContextCurrent(amdContext) && !setupGLInterop(amdContext)) {
       return;
-    }
-
-    // Double-check pattern: context may have been set up during lock gap
-    if (amd::associatedGLContext != verifiedContext) {
-      if (!setupGLInterop()) {
-        return;
-      }
-      amd::associatedGLContext = verifiedContext;
     }
 
     exclusiveLock_ = std::move(writeLock);
@@ -256,20 +235,10 @@ hipError_t hipGLGetDevices(unsigned int* pHipDeviceCount, int* pHipDevices,
 
   hipDeviceCount = std::min(hipDeviceCount, static_cast<unsigned int>(g_devices.size()));
 
-  amd::Context::Info info = hip::getCurrentDevice()->asContext()->info();
+  const amd::Context::Info& info = hip::getCurrentDevice()->asContext()->info();
   if (!(info.flags_ & amd::Context::GLDeviceKhr)) {
     LogError("Failed : Invalid Shared Group Reference");
     HIP_RETURN(hipErrorInvalidValue);
-  }
-  amd::GLFunctions* glenv = hip::getCurrentDevice()->asContext()->glenv();
-  if (glenv != nullptr) {
-#ifdef _WIN32
-    info.hCtx_ = glenv->wglGetCurrentContext_();
-#else
-    info.hCtx_ = glenv->glXGetCurrentContext_();
-#endif
-    hip::getCurrentDevice()->asContext()->setInfo(info);
-    glenv->update(reinterpret_cast<intptr_t>(info.hCtx_));
   }
   *pHipDeviceCount = 0;
   if (deviceList != hipGLDeviceListCurrentFrame && deviceList != hipGLDeviceListAll) {
@@ -837,6 +806,7 @@ hipError_t hipGraphicsMapResources(int count, hipGraphicsResource_t* resources,
     HIP_RETURN(status);
   }
 
+  std::shared_lock<std::shared_mutex> readLock(amd::glInteropRWMutex);
   amd::Context* amdContext = hip::getCurrentDevice()->asContext();
   if (!amdContext || !amdContext->glenv()) {
     HIP_RETURN(hipErrorUnknown);
@@ -920,6 +890,7 @@ hipError_t hipGraphicsResourceGetMappedPointer(void** devPtr, size_t* size,
     HIP_RETURN(status);
   }
 
+  std::shared_lock<std::shared_mutex> readLock(amd::glInteropRWMutex);
   amd::Context* amdContext = hip::getCurrentDevice()->asContext();
   if (!amdContext || !amdContext->glenv()) {
     HIP_RETURN(hipErrorUnknown);
