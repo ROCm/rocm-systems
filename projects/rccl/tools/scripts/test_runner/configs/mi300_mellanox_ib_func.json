@@ -1995,6 +1995,11 @@
           "test_filter": "SendRecv.UserBufferRegister"
         },
         {
+          "name": "SendRecv.LegacyLLExtendsPastPerChannelThreshold",
+          "description": "Legacy LL extends past the per-channel P2P_LL_THRESHOLD when the payload fits one LL step (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLExtendsPastPerChannelThreshold"
+        },
+        {
           "name": "P2pMaxCtas",
           "description": "maxCTAs bounds P2P kernel grids (comm cap not a power of two, per-call Scatter/Gather and AlltoAll cap)",
           "test_filter": "P2pMaxCtas.*"
