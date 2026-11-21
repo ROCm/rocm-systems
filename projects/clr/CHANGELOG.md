@@ -45,6 +45,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ### Changed
 
+* The discard and discard-and-prefetch APIs now return `hipErrorNotSupported` before enqueueing when XNACK is not enabled on all visible devices, including for managed allocations.
 * `hipMemcpyBatchAsync` on a capturing stream is now recorded as a single `hipGraphNodeTypeMemcpyBatch` node. Previously the copies ran immediately and the capture did not record them.
 * `hipExtMemcpyBatchAsync` on a capturing stream is now recorded as a single `hipGraphNodeTypeExtMemcpyBatch` node. Previously it returned `hipErrorStreamCaptureUnsupported` and invalidated the capture.
 * After `hipFuncSetCacheConfig`, `preferredShmemCarveout` reads back `-1` for `hipFuncCachePreferNone` (was `0`) and `0` for `hipFuncCachePreferL1` (was `1`).
