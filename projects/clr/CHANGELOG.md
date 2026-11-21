@@ -46,6 +46,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ### Changed
 
+* `hipGLGetDevices` returns `hipErrorInvalidValue` when no OpenGL context is current or its HIP interop association cannot be initialized or refreshed. Context information is published only after a successful refresh.
 * Constant-size attributes no longer report `SIZE_MAX` or `-1` for programs with zero backend constant storage. Static function queries report the owning program's host-registered `__constant__` allocation footprint, excluding unregistered device-only constants; raw module and library queries retain the backend value.
 * Kernel launch paths now reject grid dimensions above the device limits, including during stream capture. Generic, extension, and graph launches report `hipErrorInvalidConfiguration`; `hipModuleLaunchKernel` reports `hipErrorInvalidValue`.
 * Asynchronous 2D and 3D copies now complete before returning when either operand is pageable host memory on AMD. This includes `hipMemcpy2DAsync`, `hipMemcpyParam2DAsync`, `hipMemcpy3DAsync`, and `hipDrvMemcpy3DAsync`.
