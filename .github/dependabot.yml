@@ -8,4 +8,17 @@ updates:
     github-actions:
       patterns:
       - '*'
-
+- package-ecosystem: cargo
+  directory: /projects/amdsmi/rust-interface
+  schedule:
+    interval: weekly
+  groups:
+    amdsmi-cargo:
+      patterns:
+      - '*'
+  # The exporter example pins old majors of these; bumping them means
+  # porting the example, so skip them until that is done.
+  ignore:
+  - dependency-name: axum
+  - dependency-name: hyper
+  - dependency-name: clap
