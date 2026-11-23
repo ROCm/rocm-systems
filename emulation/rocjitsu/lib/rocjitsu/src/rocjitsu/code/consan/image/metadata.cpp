@@ -46,15 +46,24 @@ uint32_t hidden_argument_width(std::string_view kind) {
 }
 
 bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
-           MetadataResources &resources, MetadataPolicy policy) {
+           const amdhsa::MetadataDocument &document, MetadataResources &resources,
+           MetadataPolicy policy) {
+  const bool native_original = policy == MetadataPolicy::NativeOriginal;
+  if (!document.matches_image(image) ||
+      document.node_count() >
+          (native_original ? kNativeMetadataNodeLimit : amdhsa::kDefaultMetadataNodeLimit))
+    return false;
   Elf64_Ehdr header{};
   if (image.size() < sizeof(header))
     return false;
   std::memcpy(&header, image.data(), sizeof(header));
-  const uint32_t code_object_abi = header.e_ident[EI_ABIVERSION] == ELFABIVERSION_AMDGPU_HSA_V4 ? 4u
-                                   : header.e_ident[EI_ABIVERSION] == ELFABIVERSION_AMDGPU_HSA_V5
-                                       ? 5u
-                                       : 0u;
+  uint32_t code_object_abi = 0;
+  if (header.e_ident[EI_ABIVERSION] == ELFABIVERSION_AMDGPU_HSA_V4)
+    code_object_abi = 4;
+  else if (header.e_ident[EI_ABIVERSION] == ELFABIVERSION_AMDGPU_HSA_V5)
+    code_object_abi = 5;
+  else if (native_original && header.e_ident[EI_ABIVERSION] == ELFABIVERSION_AMDGPU_HSA_V6)
+    code_object_abi = 6;
   if (std::memcmp(header.e_ident, EI_MAGIC, EI_MAGIC_SIZE) != 0 ||
       header.e_ident[EI_CLASS] != ELFCLASS64 || header.e_ident[EI_DATA] != ELFDATA2LSB ||
       header.e_ident[EI_OSABI] != ELFOSABI_AMDGPU_HSA || header.e_type != ET_DYN ||
@@ -62,16 +71,13 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
       (header.e_flags & ~uint32_t{0xfff}) != 0)
     return false;
   const TargetProfile *target = target_profile(elf_mach_name(header.e_flags));
-  if (target == nullptr)
+  if (target == nullptr || (code_object_abi == 6 && target->id != 1250))
     return false;
   const uint32_t wave_size = kernel_wavefront_size(target->arch, kernel.descriptor);
   const uint32_t granule = descriptor_vgpr_granularity_for_wavefront(target->arch, wave_size);
-  const FailureOr<amdhsa::MetadataDocument> document = amdhsa::MetadataDocument::parse(image);
-  if (document.failed())
-    return false;
-  const amdhsa::MetadataValue &root = document.value().root();
+  const amdhsa::MetadataValue &root = document.root();
   // V4 may omit the target string. Its concrete processor still comes from
-  // the validated ELF machine; an explicit target must agree in both versions.
+  // the validated ELF machine; an explicit target must agree in every version.
   if (root.field("amdhsa.target") == nullptr ? code_object_abi != 4
                                              : !matches_target(root, target->name))
     return false;
@@ -85,7 +91,8 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
     return false;
   const amdhsa::MetadataValue *kernels = root.field("amdhsa.kernels");
   if (kernels == nullptr || kernels->kind != amdhsa::MetadataValue::Kind::Array ||
-      kernels->array.empty() || kernels->array.size() > 1024)
+      kernels->array.empty() ||
+      kernels->array.size() > (native_original ? kNativeImageEntryLimit : 1024))
     return false;
   const amdhsa::MetadataValue *selected = nullptr;
   std::set<std::string_view> names;
@@ -105,10 +112,10 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
   const std::optional<uint32_t> sgprs = entry.integer_field(".sgpr_count");
   const std::optional<uint32_t> vgprs = entry.integer_field(".vgpr_count");
   const uint32_t allocated_vgpr_units = 1 + (kernel.descriptor.compute_pgm_rsrc1 & 63);
-  const bool valid_vgprs =
-      vgprs && *vgprs != 0 &&
-      (policy == MetadataPolicy::Native ? *vgprs <= allocated_vgpr_units * granule
-                                        : (*vgprs + granule - 1) / granule == allocated_vgpr_units);
+  const bool valid_vgprs = vgprs && *vgprs != 0 &&
+                           (policy != MetadataPolicy::Selected
+                                ? *vgprs <= allocated_vgpr_units * granule
+                                : (*vgprs + granule - 1) / granule == allocated_vgpr_units);
   if (target->arch == rocjitsu::IsaFamily::Cdna3 || target->arch == rocjitsu::IsaFamily::Cdna4) {
     const uint32_t accumulator_base =
         (RJ_AMDHSA_BITS_GET(kernel.descriptor.compute_pgm_rsrc3,
@@ -193,8 +200,25 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
 FailureOr<MetadataResources> inspect_metadata(std::span<const uint8_t> image,
                                               const KernelDescriptorInfo &kernel,
                                               std::string *error, MetadataPolicy policy) {
+  const size_t node_limit = policy == MetadataPolicy::NativeOriginal
+                                ? kNativeMetadataNodeLimit
+                                : amdhsa::kDefaultMetadataNodeLimit;
+  const FailureOr<amdhsa::MetadataDocument> document =
+      amdhsa::MetadataDocument::parse(image, nullptr, node_limit);
+  if (document.failed()) {
+    if (error != nullptr)
+      *error = "unsupported or inconsistent AMDHSA metadata/argument ABI for " + kernel.kernel_name;
+    return Result::failure();
+  }
+  return inspect_metadata(image, kernel, document.value(), error, policy);
+}
+
+FailureOr<MetadataResources> inspect_metadata(std::span<const uint8_t> image,
+                                              const KernelDescriptorInfo &kernel,
+                                              const amdhsa::MetadataDocument &document,
+                                              std::string *error, MetadataPolicy policy) {
   MetadataResources resources;
-  if (!parse(image, kernel, resources, policy)) {
+  if (!parse(image, kernel, document, resources, policy)) {
     if (error != nullptr)
       *error = "unsupported or inconsistent AMDHSA metadata/argument ABI for " + kernel.kernel_name;
     return Result::failure();

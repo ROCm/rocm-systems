@@ -17,6 +17,8 @@ struct LoadedArtifact {
 /// @brief Original bindings for an explicitly configured native image.
 /// @details This inventory has no selected manifests or detector coverage and
 /// cannot be published as a prepared artifact or selected-execution capture.
+/// Native originals admit up to 4096 entries and 262144 metadata nodes, including
+/// gfx1250 V6/v1.2 images. Prepared artifact limits remain independent.
 struct NativeImageInventory {
   ImageIdentity identity;
   uint32_t target = 0;

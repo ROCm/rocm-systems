@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace rocjitsu {
@@ -390,7 +391,45 @@ TEST(AmdhsaMetadata, RecursiveValuesHaveABoundedDepth) {
     payload.push_back(0xc0);
     const std::vector<uint8_t> image = test::with_metadata_note(plain_kernel(), payload);
     EXPECT_EQ(amdhsa::MetadataDocument::parse(image).succeeded(), depth == 31);
+    EXPECT_EQ(amdhsa::MetadataDocument::parse(image, nullptr, 262144).succeeded(), depth == 31);
   }
+}
+
+TEST(AmdhsaMetadata, ExplicitNodeBudgetDoesNotChangeTheDefaultLimit) {
+  for (const uint32_t nodes : {65536u, 65537u}) {
+    SCOPED_TRACE(nodes);
+    const uint32_t elements = nodes - 3;
+    std::vector<uint8_t> payload{0x81};
+    test::append_metadata_text(payload, "padding");
+    payload.insert(payload.end(),
+                   {0xdc, static_cast<uint8_t>(elements >> 8), static_cast<uint8_t>(elements)});
+    payload.insert(payload.end(), elements, 0xc0);
+    const std::vector<uint8_t> image = test::with_metadata_note(plain_kernel(), payload);
+    EXPECT_EQ(amdhsa::MetadataDocument::parse(image).succeeded(), nodes == 65536);
+    const FailureOr<amdhsa::MetadataDocument> document =
+        amdhsa::MetadataDocument::parse(image, nullptr, 262144);
+    ASSERT_TRUE(document.succeeded());
+    EXPECT_EQ(document.value().node_count(), nodes);
+    EXPECT_TRUE(amdhsa::MetadataDocument::parse(image, nullptr, nodes - 1).failed());
+  }
+}
+
+TEST(AmdhsaMetadata, MovedDocumentsKeepTheExactBorrowedImageIdentity) {
+  const std::vector<uint8_t> image =
+      test::with_resource_metadata(plain_kernel(), {{"test_kernel", 20, 16, 4}});
+  FailureOr<amdhsa::MetadataDocument> parsed = amdhsa::MetadataDocument::parse(image);
+  ASSERT_TRUE(parsed.succeeded());
+  const size_t nodes = parsed.value().node_count();
+  amdhsa::MetadataDocument moved = std::move(parsed.value());
+  EXPECT_TRUE(moved.matches_image(image));
+  EXPECT_EQ(moved.node_count(), nodes);
+  const std::vector<uint8_t> copy = image;
+  EXPECT_FALSE(moved.matches_image(copy));
+  EXPECT_FALSE(moved.matches_image(std::span<const uint8_t>(image).first(image.size() - 1)));
+  const amdhsa::MetadataValue *kernels = moved.root().field("amdhsa.kernels");
+  ASSERT_NE(kernels, nullptr);
+  ASSERT_EQ(kernels->array.size(), 1u);
+  EXPECT_TRUE(kernels->array.front().text_field_is(".name", "test_kernel"));
 }
 
 } // namespace

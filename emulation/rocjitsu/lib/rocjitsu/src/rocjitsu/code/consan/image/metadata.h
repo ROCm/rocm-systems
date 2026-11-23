@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "rocjitsu/code/amdhsa_metadata.h"
 #include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/result.h"
 
@@ -24,12 +25,23 @@ struct MetadataResources {
   bool uses_dynamic_stack = false;
 };
 
-enum class MetadataPolicy { Selected, Native };
+inline constexpr uint32_t kNativeImageEntryLimit = 4096;
+inline constexpr size_t kNativeMetadataNodeLimit = 262144;
+
+enum class MetadataPolicy { Selected, Native, NativeOriginal };
 
 /// @brief Read structurally consistent original AMDHSA argument/resource metadata.
 /// @details Instrumentation eligibility is checked by the selected-entry consumer.
 [[nodiscard]] FailureOr<MetadataResources>
 inspect_metadata(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
                  std::string *error = nullptr, MetadataPolicy policy = MetadataPolicy::Selected);
+
+/// @brief Reuse metadata parsed from exactly this immutable image span.
+/// @details The image must remain alive and at the same address. NativeOriginal
+/// is for independently configured native images, not native artifact siblings.
+[[nodiscard]] FailureOr<MetadataResources>
+inspect_metadata(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
+                 const amdhsa::MetadataDocument &document, std::string *error = nullptr,
+                 MetadataPolicy policy = MetadataPolicy::Selected);
 
 } // namespace rocjitsu::consan

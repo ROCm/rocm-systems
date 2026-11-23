@@ -16,11 +16,13 @@ namespace {
 
 class Cursor {
 public:
-  explicit Cursor(std::span<const uint8_t> bytes) : bytes_(bytes) {}
+  Cursor(std::span<const uint8_t> bytes, size_t node_limit)
+      : bytes_(bytes), node_limit_(node_limit) {}
 
   bool read(MetadataValue &value, unsigned depth = 0) {
-    if (depth > 32 || ++nodes_ > 65536 || offset_ >= bytes_.size())
+    if (depth > 32 || nodes_ >= node_limit_ || offset_ >= bytes_.size())
       return false;
+    ++nodes_;
     value.offset = offset_;
     const uint8_t tag = bytes_[offset_++];
     uint64_t count = 0;
@@ -81,6 +83,7 @@ public:
   }
 
   bool at_end() const { return offset_ == bytes_.size(); }
+  size_t node_count() const { return nodes_; }
 
 private:
   bool big_endian(unsigned count, uint64_t &value) {
@@ -95,6 +98,7 @@ private:
   std::span<const uint8_t> bytes_;
   size_t offset_ = 0;
   size_t nodes_ = 0;
+  size_t node_limit_ = 0;
 };
 
 std::optional<std::span<const uint8_t>> find_metadata_note(std::span<const uint8_t> image) {
@@ -205,16 +209,18 @@ bool MetadataValue::text_field_is(std::string_view name, std::string_view expect
 }
 
 FailureOr<MetadataDocument> MetadataDocument::parse(std::span<const uint8_t> image,
-                                                    std::string *error) {
+                                                    std::string *error, size_t node_limit) {
   const std::optional<std::span<const uint8_t>> payload = find_metadata_note(image);
   if (!payload)
     return fail(error, "missing or invalid AMDHSA metadata note");
   MetadataDocument document;
+  document.image_ = image;
   document.payload_ = *payload;
-  Cursor cursor(*payload);
+  Cursor cursor(*payload, node_limit);
   if (!cursor.read(document.root_) || !cursor.at_end() ||
       document.root_.kind != MetadataValue::Kind::Map)
     return fail(error, "unsupported AMDHSA metadata encoding");
+  document.node_count_ = cursor.node_count();
   return document;
 }
 

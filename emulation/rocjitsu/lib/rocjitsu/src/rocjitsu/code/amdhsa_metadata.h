@@ -17,6 +17,8 @@
 
 namespace rocjitsu::amdhsa {
 
+inline constexpr size_t kDefaultMetadataNodeLimit = 65536;
+
 /// @brief One bounded MessagePack value from an AMDHSA metadata note.
 /// @details Strings borrow the input image. Offsets retain the existing integer
 /// encoding so resource edits can be validated before any bytes are changed.
@@ -40,16 +42,26 @@ public:
 /// @details Payload and string views borrow the image, which must remain alive
 /// and at the same address while this document is inspected. Consumers retain
 /// their own target, argument, launch, and analysis admission rules.
+/// Parsing defaults to 65536 nodes; an explicit node budget retains the fixed
+/// depth limit of 32 and the per-container element limit of 65536.
 class MetadataDocument {
 public:
-  [[nodiscard]] static FailureOr<MetadataDocument> parse(std::span<const uint8_t> image,
-                                                         std::string *error = nullptr);
+  [[nodiscard]] static FailureOr<MetadataDocument>
+  parse(std::span<const uint8_t> image, std::string *error = nullptr,
+        size_t node_limit = kDefaultMetadataNodeLimit);
   [[nodiscard]] const MetadataValue &root() const { return root_; }
   [[nodiscard]] std::span<const uint8_t> payload() const { return payload_; }
+  [[nodiscard]] size_t node_count() const { return node_count_; }
+  /// @brief Check the exact immutable image span borrowed by this document.
+  [[nodiscard]] bool matches_image(std::span<const uint8_t> image) const {
+    return image_.data() == image.data() && image_.size() == image.size();
+  }
 
 private:
+  std::span<const uint8_t> image_;
   std::span<const uint8_t> payload_;
   MetadataValue root_;
+  size_t node_count_ = 0;
 };
 
 /// @brief Resolve a kernel's argument extent from coherent named AMDHSA metadata.

@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "../../amdhsa_metadata_test_util.h"
+
 #include "rocjitsu/code/amdgpu_elf.h"
 #include "rocjitsu/code/amdhsa_metadata.h"
 #include "rocjitsu/code/consan/image/artifact.h"
@@ -12,9 +14,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <utility>
 
 namespace rocjitsu::consan {
 namespace {
@@ -210,6 +214,183 @@ protected:
     facts_.selection_profile = selection_profile_digest(selected, entry.selected->scope);
     bind_code_object_version(facts_.code_object_abi);
   }
+  std::vector<uint8_t> native_catalog(uint32_t count, uint8_t abi = ELFABIVERSION_AMDGPU_HSA_V6,
+                                      uint32_t padding_nodes = 0) {
+    // Structural native inventory only: these images are never executed.
+    std::vector<uint8_t> image(256);
+    const auto append = [&](const void *data, size_t bytes, size_t alignment) -> uint64_t {
+      image.resize((image.size() + alignment - 1) / alignment * alignment);
+      const uint64_t offset = image.size();
+      image.resize(image.size() + bytes);
+      if (bytes != 0)
+        std::memcpy(image.data() + offset, data, bytes);
+      return offset;
+    };
+    std::vector<uint8_t> text(uint64_t{count} * 256);
+    for (uint32_t index = 0; index < count; ++index)
+      std::memcpy(text.data() + uint64_t{index} * 256, original_.data() + text_.sh_offset, 256);
+    const uint64_t text_offset = append(text.data(), text.size(), 256);
+    const uint64_t descriptor_offset = image.size();
+    std::vector<amdhsa::kernel_descriptor_t> descriptors(count);
+    std::vector<Elf64_Sym> symbols(count + 1);
+    std::vector<uint8_t> strings{0};
+    std::vector<uint8_t> payload{0x84};
+    test::append_metadata_text(payload, "amdhsa.version");
+    payload.insert(payload.end(), {0x92, 1, 2});
+    test::append_metadata_text(payload, "amdhsa.target");
+    test::append_metadata_text(payload, "amdgcn-amd-amdhsa--gfx1250");
+    test::append_metadata_text(payload, "amdhsa.kernels");
+    payload.insert(payload.end(),
+                   {0xdc, static_cast<uint8_t>(count >> 8), static_cast<uint8_t>(count)});
+    const auto integer = [&](std::string_view name, uint32_t value) {
+      test::append_metadata_text(payload, name);
+      test::append_metadata_integer(payload, value, true);
+    };
+    for (uint32_t index = 0; index < count; ++index) {
+      const std::string name = "catalog_" + std::to_string(index);
+      const std::string symbol = name + ".kd";
+      amdhsa::kernel_descriptor_t &descriptor = descriptors[index];
+      std::memcpy(&descriptor, original_.data() + facts_.entries.front().key, sizeof(descriptor));
+      descriptor.kernel_code_entry_byte_offset =
+          static_cast<int64_t>(text_offset + uint64_t{index} * 256) -
+          static_cast<int64_t>(descriptor_offset + uint64_t{index} * 64);
+      symbols[index + 1] = {.st_name = static_cast<uint32_t>(strings.size()),
+                            .st_info = 0x11,
+                            .st_other = 0,
+                            .st_shndx = 2,
+                            .st_value = 0x10000 + descriptor_offset + uint64_t{index} * 64,
+                            .st_size = 64};
+      strings.insert(strings.end(), symbol.begin(), symbol.end());
+      strings.push_back(0);
+      payload.push_back(0x8c);
+      test::append_metadata_text(payload, ".name");
+      test::append_metadata_text(payload, name);
+      test::append_metadata_text(payload, ".symbol");
+      test::append_metadata_text(payload, symbol);
+      integer(".kernarg_segment_size", descriptor.kernarg_size);
+      integer(".kernarg_segment_align", 8);
+      integer(".sgpr_count", 16);
+      integer(".vgpr_count", 8);
+      integer(".wavefront_size", 32);
+      integer(".group_segment_fixed_size", descriptor.group_segment_fixed_size);
+      integer(".private_segment_fixed_size", descriptor.private_segment_fixed_size);
+      integer(".max_flat_workgroup_size", 64);
+      test::append_metadata_text(payload, ".args");
+      payload.push_back(0x90);
+      test::append_metadata_text(payload, ".uses_dynamic_stack");
+      payload.push_back(0xc2);
+    }
+    test::append_metadata_text(payload, "vendor.padding");
+    const uint32_t chunks = (padding_nodes + 59999) / 60000;
+    payload.push_back(static_cast<uint8_t>(0x90 | chunks));
+    while (padding_nodes != 0) {
+      const uint32_t size = std::min(padding_nodes, 60000u);
+      payload.insert(payload.end(),
+                     {0xdc, static_cast<uint8_t>(size >> 8), static_cast<uint8_t>(size)});
+      payload.insert(payload.end(), size, 0xc0);
+      padding_nodes -= size;
+    }
+    append(descriptors.data(), descriptors.size() * sizeof(descriptors.front()), 64);
+    const uint64_t symbol_offset =
+        append(symbols.data(), symbols.size() * sizeof(symbols.front()), 8);
+    const uint64_t string_offset = append(strings.data(), strings.size(), 1);
+    constexpr char section_names[] = "\0.text\0.rodata\0.symtab\0.strtab\0.shstrtab\0.note\0";
+    const uint64_t names_offset = append(section_names, sizeof(section_names), 1);
+    const std::array<uint32_t, 3> framing = {7, static_cast<uint32_t>(payload.size()),
+                                             NT_AMDGPU_METADATA};
+    std::vector<uint8_t> note(sizeof(framing));
+    std::memcpy(note.data(), framing.data(), sizeof(framing));
+    note.insert(note.end(), {'A', 'M', 'D', 'G', 'P', 'U', 0, 0});
+    note.insert(note.end(), payload.begin(), payload.end());
+    while (note.size() % 4 != 0)
+      note.push_back(0);
+    const uint64_t note_offset = append(note.data(), note.size(), 4);
+    const std::array<Elf64_Shdr, 7> sections = {
+        Elf64_Shdr{},
+        Elf64_Shdr{.sh_name = 1,
+                   .sh_type = SHT_PROGBITS,
+                   .sh_flags = SHF_ALLOC | SHF_EXECINSTR,
+                   .sh_addr = 0x10000 + text_offset,
+                   .sh_offset = text_offset,
+                   .sh_size = text.size(),
+                   .sh_link = 0,
+                   .sh_info = 0,
+                   .sh_addralign = 256,
+                   .sh_entsize = 0},
+        Elf64_Shdr{.sh_name = 7,
+                   .sh_type = SHT_PROGBITS,
+                   .sh_flags = SHF_ALLOC,
+                   .sh_addr = 0x10000 + descriptor_offset,
+                   .sh_offset = descriptor_offset,
+                   .sh_size = descriptors.size() * 64,
+                   .sh_link = 0,
+                   .sh_info = 0,
+                   .sh_addralign = 64,
+                   .sh_entsize = 0},
+        Elf64_Shdr{.sh_name = 15,
+                   .sh_type = SHT_SYMTAB,
+                   .sh_flags = 0,
+                   .sh_addr = 0,
+                   .sh_offset = symbol_offset,
+                   .sh_size = symbols.size() * sizeof(symbols.front()),
+                   .sh_link = 4,
+                   .sh_info = 1,
+                   .sh_addralign = 8,
+                   .sh_entsize = sizeof(Elf64_Sym)},
+        Elf64_Shdr{.sh_name = 23,
+                   .sh_type = SHT_STRTAB,
+                   .sh_flags = 0,
+                   .sh_addr = 0,
+                   .sh_offset = string_offset,
+                   .sh_size = strings.size(),
+                   .sh_link = 0,
+                   .sh_info = 0,
+                   .sh_addralign = 1,
+                   .sh_entsize = 0},
+        Elf64_Shdr{.sh_name = 31,
+                   .sh_type = SHT_STRTAB,
+                   .sh_flags = 0,
+                   .sh_addr = 0,
+                   .sh_offset = names_offset,
+                   .sh_size = sizeof(section_names),
+                   .sh_link = 0,
+                   .sh_info = 0,
+                   .sh_addralign = 1,
+                   .sh_entsize = 0},
+        Elf64_Shdr{.sh_name = 41,
+                   .sh_type = SHT_NOTE,
+                   .sh_flags = 0,
+                   .sh_addr = 0,
+                   .sh_offset = note_offset,
+                   .sh_size = note.size(),
+                   .sh_link = 0,
+                   .sh_info = 0,
+                   .sh_addralign = 4,
+                   .sh_entsize = 0}};
+    const uint64_t section_offset = append(sections.data(), sizeof(sections), 8);
+    Elf64_Ehdr header = {};
+    std::memcpy(&header, original_.data(), sizeof(header));
+    header.e_ident[EI_ABIVERSION] = abi;
+    header.e_flags = EF_AMDGPU_MACH_AMDGCN_GFX1250 | 0x500;
+    header.e_phoff = sizeof(header);
+    header.e_phentsize = sizeof(Elf64_Phdr);
+    header.e_phnum = 1;
+    header.e_shoff = section_offset;
+    header.e_shentsize = sizeof(Elf64_Shdr);
+    header.e_shnum = sections.size();
+    header.e_shstrndx = 5;
+    std::memcpy(image.data(), &header, sizeof(header));
+    const Elf64_Phdr segment = {.p_type = PT_LOAD,
+                                .p_flags = PF_X,
+                                .p_offset = 0,
+                                .p_vaddr = 0x10000,
+                                .p_paddr = 0x10000,
+                                .p_filesz = image.size(),
+                                .p_memsz = image.size(),
+                                .p_align = 256};
+    std::memcpy(image.data() + header.e_phoff, &segment, sizeof(segment));
+    return image;
+  }
   std::vector<uint8_t> original_;
   std::vector<uint8_t> prepared_;
   ImageFacts facts_;
@@ -354,6 +535,171 @@ TEST_F(ConSanWholeImageStructure, CodeObjectVersionsBindBothImagesAndNativeInven
   }
 }
 
+TEST_F(ConSanWholeImageStructure, NativeCatalogOwnsV6BindingsBeyondArtifactEntryAndNodeLimits) {
+  std::vector<uint8_t> image = native_catalog(1093, ELFABIVERSION_AMDGPU_HSA_V6, 160000);
+  EXPECT_TRUE(amdhsa::MetadataDocument::parse(image).failed());
+  const FailureOr<amdhsa::MetadataDocument> document =
+      amdhsa::MetadataDocument::parse(image, nullptr, kNativeMetadataNodeLimit);
+  ASSERT_TRUE(document.succeeded());
+  EXPECT_GT(document.value().node_count(), amdhsa::kDefaultMetadataNodeLimit);
+  EXPECT_LE(document.value().node_count(), kNativeMetadataNodeLimit);
+  const ImageIdentity identity = {.sha256 = digest(image), .bytes = image.size()};
+  const FailureOr<NativeImageInventory> inventory =
+      inspect_native_image(image, "gfx1250", error_.emitter());
+  ASSERT_TRUE(inventory.succeeded()) << error_.message();
+  image.clear();
+  image.shrink_to_fit();
+  EXPECT_EQ(inventory.value().identity, identity);
+  ASSERT_EQ(inventory.value().entries.size(), 1093u);
+  for (size_t index = 0; index < inventory.value().entries.size(); ++index) {
+    const ImageEntryFacts &entry = inventory.value().entries[index];
+    EXPECT_EQ(entry.binding.name, "catalog_" + std::to_string(index));
+    EXPECT_EQ(entry.disposition, EntryDisposition::Native);
+    EXPECT_FALSE(entry.selected);
+  }
+}
+
+TEST_F(ConSanWholeImageStructure, NativeCatalogEntryAndNodeBudgetsRemainBounded) {
+  for (const uint32_t count : {4096u, 4097u}) {
+    SCOPED_TRACE(count);
+    const std::vector<uint8_t> image = native_catalog(count);
+    const FailureOr<NativeImageInventory> inventory =
+        inspect_native_image(image, "gfx1250", error_.emitter());
+    EXPECT_EQ(inventory.succeeded(), count == 4096) << error_.message();
+  }
+  const std::vector<uint8_t> oversized = native_catalog(1, ELFABIVERSION_AMDGPU_HSA_V6, 262144);
+  EXPECT_TRUE(inspect_native_image(oversized, "gfx1250", error_.emitter()).failed());
+  EXPECT_EQ(error_.message(), "native metadata cannot be parsed");
+}
+
+TEST_F(ConSanWholeImageStructure, NativeCatalogMetadataReuseRequiresTheSameImageAndMode) {
+  const std::vector<uint8_t> image = native_catalog(1);
+  const std::vector<KernelDescriptorInfo> kernels = scan_kernel_descriptors(image, 256, 256, 1);
+  ASSERT_EQ(kernels.size(), 1u);
+  FailureOr<amdhsa::MetadataDocument> document = amdhsa::MetadataDocument::parse(image);
+  ASSERT_TRUE(document.succeeded());
+  const amdhsa::MetadataDocument moved = std::move(document.value());
+  EXPECT_TRUE(
+      inspect_metadata(image, kernels.front(), moved, nullptr, MetadataPolicy::NativeOriginal)
+          .succeeded());
+  EXPECT_TRUE(
+      inspect_metadata(image, kernels.front(), moved, nullptr, MetadataPolicy::Native).failed());
+  EXPECT_TRUE(inspect_metadata(image, kernels.front(), moved).failed());
+  const std::vector<uint8_t> copy = image;
+  EXPECT_TRUE(
+      inspect_metadata(copy, kernels.front(), moved, nullptr, MetadataPolicy::NativeOriginal)
+          .failed());
+  EXPECT_TRUE(inspect_metadata(std::span<const uint8_t>(image).first(image.size() - 1),
+                               kernels.front(), moved, nullptr, MetadataPolicy::NativeOriginal)
+                  .failed());
+}
+
+TEST_F(ConSanWholeImageStructure, NativeSiblingsCannotReuseTheLargerCatalogNodeBudget) {
+  const std::vector<uint8_t> image = native_catalog(1, ELFABIVERSION_AMDGPU_HSA_V5, 70000);
+  const FailureOr<amdhsa::MetadataDocument> document =
+      amdhsa::MetadataDocument::parse(image, nullptr, kNativeMetadataNodeLimit);
+  ASSERT_TRUE(document.succeeded());
+  ASSERT_GT(document.value().node_count(), amdhsa::kDefaultMetadataNodeLimit);
+  const std::vector<KernelDescriptorInfo> kernels = scan_kernel_descriptors(image, 256, 256, 1);
+  ASSERT_EQ(kernels.size(), 1u);
+  EXPECT_TRUE(inspect_metadata(image, kernels.front(), document.value(), nullptr,
+                               MetadataPolicy::NativeOriginal)
+                  .succeeded());
+  EXPECT_TRUE(
+      inspect_metadata(image, kernels.front(), document.value(), nullptr, MetadataPolicy::Native)
+          .failed());
+  EXPECT_TRUE(inspect_metadata(image, kernels.front(), document.value()).failed());
+}
+
+TEST_F(ConSanWholeImageStructure, NativeV6StillRequiresMatchingVersionTargetAndFlags) {
+  for (const uint32_t variant : {0u, 1u, 2u, 3u}) {
+    SCOPED_TRACE(variant);
+    std::vector<uint8_t> image = native_catalog(1);
+    const FailureOr<amdhsa::MetadataDocument> document = amdhsa::MetadataDocument::parse(image);
+    ASSERT_TRUE(document.succeeded());
+    if (variant == 0) {
+      const amdhsa::MetadataValue *version = document.value().root().field("amdhsa.version");
+      ASSERT_NE(version, nullptr);
+      const size_t offset = document.value().payload().data() - image.data();
+      image[offset + version->array[1].offset] = 1;
+    }
+    if (variant == 1) {
+      Elf64_Ehdr header = {};
+      std::memcpy(&header, image.data(), sizeof(header));
+      header.e_flags |= 0x1000;
+      std::memcpy(image.data(), &header, sizeof(header));
+    }
+    if (variant == 2) {
+      const amdhsa::MetadataValue *target = document.value().root().field("amdhsa.target");
+      ASSERT_NE(target, nullptr);
+      image[target->string.data() - reinterpret_cast<const char *>(image.data()) +
+            target->string.size() - 1] = '1';
+    }
+    if (variant == 3) {
+      const std::span<const uint8_t> payload = document.value().payload();
+      const std::string_view key = "amdhsa.target";
+      const std::span<const uint8_t>::iterator found =
+          std::search(payload.begin(), payload.end(), key.begin(), key.end());
+      ASSERT_NE(found, payload.end());
+      const size_t offset = (payload.data() - image.data()) + (found - payload.begin());
+      std::memcpy(image.data() + offset, "vendor.target", key.size());
+    }
+    EXPECT_TRUE(inspect_native_image(image, "gfx1250", error_.emitter()).failed());
+  }
+}
+
+TEST_F(ConSanWholeImageStructure, NativeSiblingsCannotWidenArtifactMetadataKernelLimits) {
+  const std::vector<uint8_t> catalog = native_catalog(1025, ELFABIVERSION_AMDGPU_HSA_V5);
+  const FailureOr<amdhsa::MetadataDocument> metadata = amdhsa::MetadataDocument::parse(catalog);
+  ASSERT_TRUE(metadata.succeeded());
+  const std::vector<KernelDescriptorInfo> kernels =
+      scan_kernel_descriptors(catalog, 256, 1025 * 256, 1);
+  ASSERT_EQ(kernels.size(), 1025u);
+  EXPECT_TRUE(inspect_metadata(catalog, kernels.front(), metadata.value(), nullptr,
+                               MetadataPolicy::NativeOriginal)
+                  .succeeded());
+  EXPECT_TRUE(
+      inspect_metadata(catalog, kernels.front(), metadata.value(), nullptr, MetadataPolicy::Native)
+          .failed());
+  Elf64_Ehdr catalog_header = {};
+  std::memcpy(&catalog_header, catalog.data(), sizeof(catalog_header));
+  const std::optional<std::vector<Elf64_Shdr>> catalog_sections = read_elf_table<Elf64_Shdr>(
+      catalog, catalog_header.e_shoff, catalog_header.e_shnum, catalog_header.e_shentsize);
+  ASSERT_TRUE(catalog_sections);
+  const Elf64_Shdr &note = catalog_sections->back();
+  for (std::vector<uint8_t> *image : {&original_, &prepared_}) {
+    Elf64_Ehdr header = {};
+    std::memcpy(&header, image->data(), sizeof(header));
+    const std::optional<std::vector<Elf64_Shdr>> sections =
+        read_elf_table<Elf64_Shdr>(*image, header.e_shoff, header.e_shnum, header.e_shentsize);
+    ASSERT_TRUE(sections);
+    bool replaced = false;
+    for (size_t index = 0; index < sections->size(); ++index) {
+      Elf64_Shdr section = (*sections)[index];
+      if (section.sh_type != SHT_NOTE)
+        continue;
+      section.sh_offset = image->size();
+      section.sh_size = note.sh_size;
+      section.sh_flags = 0;
+      section.sh_addr = 0;
+      image->insert(image->end(), catalog.begin() + note.sh_offset,
+                    catalog.begin() + note.sh_offset + note.sh_size);
+      std::memcpy(image->data() + header.e_shoff + index * sizeof(section), &section,
+                  sizeof(section));
+      replaced = true;
+    }
+    ASSERT_TRUE(replaced);
+  }
+  bind_code_object_version(5);
+  ASSERT_EQ(facts_.entries.back().disposition, EntryDisposition::Native);
+  ASSERT_TRUE(
+      match_image_facts(facts_, original_, prepared_, facts_.selection_profile, error_.emitter())
+          .succeeded())
+      << error_.message();
+  EXPECT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).failed());
+  EXPECT_EQ(error_.message(), "artifact metadata inventory differs from facts");
+}
+
 TEST_F(ConSanWholeImageStructure, UnspecifiedDescriptorKernargsUseMetadataAndPreserveRawBytes) {
   for (const uint32_t abi : {4u, 5u}) {
     SCOPED_TRACE(abi);
@@ -436,7 +782,7 @@ TEST_F(ConSanWholeImageStructure, RecomputedHashesCannotHideOriginalOrPreparedAb
   }
 }
 
-TEST_F(ConSanWholeImageStructure, UnsupportedElfAbiCannotEnterArtifactOrNativeInventory) {
+TEST_F(ConSanWholeImageStructure, UnsupportedArtifactAbisRequireIndependentNativeAdmission) {
   for (const uint8_t abi : {uint8_t{0}, uint8_t{1}, uint8_t{4}, uint8_t{255}}) {
     SCOPED_TRACE(abi);
     original_[EI_ABIVERSION] = abi;
@@ -445,8 +791,13 @@ TEST_F(ConSanWholeImageStructure, UnsupportedElfAbiCannotEnterArtifactOrNativeIn
         match_image_facts(facts_, original_, prepared_, facts_.selection_profile).succeeded());
     EXPECT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).failed());
     EXPECT_EQ(error_.message(), "artifact ELF target, ABI or tables are inconsistent");
-    EXPECT_TRUE(inspect_native_image(original_, "gfx1250", error_.emitter()).failed());
-    EXPECT_EQ(error_.message(), "unsupported native code-object ABI");
+    if (abi == ELFABIVERSION_AMDGPU_HSA_V6) {
+      EXPECT_TRUE(inspect_native_image(original_, "gfx1250", error_.emitter()).succeeded())
+          << error_.message();
+    } else {
+      EXPECT_TRUE(inspect_native_image(original_, "gfx1250", error_.emitter()).failed());
+      EXPECT_EQ(error_.message(), "unsupported native code-object ABI");
+    }
   }
 }
 
