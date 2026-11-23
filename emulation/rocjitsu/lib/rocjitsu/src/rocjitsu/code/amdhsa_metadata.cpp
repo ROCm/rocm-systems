@@ -169,6 +169,31 @@ Result fail(std::string *error, std::string_view message) {
   return Result::failure();
 }
 
+const MetadataValue *find_kernel_metadata(const MetadataValue &root,
+                                          const KernelDescriptorInfo &kernel, std::string *error) {
+  const auto fail_entry = [error](const char *message) -> const MetadataValue * {
+    if (error != nullptr)
+      *error = message;
+    return nullptr;
+  };
+  const MetadataValue *kernels = root.field("amdhsa.kernels");
+  if (kernels == nullptr || kernels->kind != MetadataValue::Kind::Array)
+    return fail_entry("missing AMDHSA kernel metadata");
+  const MetadataValue *entry = nullptr;
+  for (const MetadataValue &candidate : kernels->array) {
+    if (candidate.kind != MetadataValue::Kind::Map)
+      return fail_entry("invalid AMDHSA kernel metadata entry");
+    if (!candidate.text_field_is(".name", kernel.kernel_name))
+      continue;
+    if (entry != nullptr || !candidate.text_field_is(".symbol", kernel.kernel_name + ".kd"))
+      return fail_entry("ambiguous AMDHSA kernel metadata");
+    entry = &candidate;
+  }
+  if (entry == nullptr)
+    return fail_entry("missing AMDHSA metadata for the selected kernel");
+  return entry;
+}
+
 } // namespace
 
 std::optional<CodeObjectVersion> code_object_version(uint8_t elf_abi) {
@@ -246,6 +271,26 @@ FailureOr<MetadataDocument> MetadataDocument::parse(std::span<const uint8_t> ima
   return document;
 }
 
+FailureOr<uint32_t> resolve_kernel_kernarg_size(std::span<const uint8_t> image,
+                                                const KernelDescriptorInfo &kernel,
+                                                std::string *error) {
+  const FailureOr<MetadataDocument> document = MetadataDocument::parse(image, error);
+  if (document.failed())
+    return Result::failure();
+  const MetadataValue &root = document.value().root();
+  if (inspect_code_object_version(image, root, error).failed())
+    return Result::failure();
+  const MetadataValue *entry = find_kernel_metadata(root, kernel, error);
+  if (entry == nullptr)
+    return Result::failure();
+  const std::optional<uint32_t> bytes = entry->integer_field(".kernarg_segment_size");
+  if (!bytes)
+    return fail(error, "missing or invalid AMDHSA kernarg size");
+  if (kernel.descriptor.kernarg_size != 0 && kernel.descriptor.kernarg_size != *bytes)
+    return fail(error, "AMDHSA kernarg size disagrees with the descriptor");
+  return *bytes;
+}
+
 Result update_resource_metadata(std::span<uint8_t> image, const KernelDescriptorInfo &kernel,
                                 const kernel_descriptor_t &descriptor,
                                 std::optional<uint32_t> sgprs, std::optional<uint32_t> vgprs,
@@ -262,25 +307,9 @@ Result update_resource_metadata(std::span<uint8_t> image, const KernelDescriptor
   if (inspect_code_object_version(image, root, error).failed()) {
     return Result::failure();
   }
-  const MetadataValue *kernels = root.field("amdhsa.kernels");
-  if (kernels == nullptr || kernels->kind != MetadataValue::Kind::Array) {
-    return fail(error, "missing AMDHSA kernel metadata");
-  }
-  const MetadataValue *entry = nullptr;
-  for (const MetadataValue &candidate : kernels->array) {
-    if (candidate.kind != MetadataValue::Kind::Map) {
-      return fail(error, "invalid AMDHSA kernel metadata entry");
-    }
-    if (!candidate.text_field_is(".name", kernel.kernel_name)) {
-      continue;
-    }
-    if (entry != nullptr || !candidate.text_field_is(".symbol", kernel.kernel_name + ".kd")) {
-      return fail(error, "ambiguous AMDHSA kernel metadata");
-    }
-    entry = &candidate;
-  }
+  const MetadataValue *entry = find_kernel_metadata(root, kernel, error);
   if (entry == nullptr) {
-    return fail(error, "missing AMDHSA metadata for the selected kernel");
+    return Result::failure();
   }
   const std::span<const uint8_t> payload = document.value().payload();
   const size_t payload_offset = payload.data() - image.data();
@@ -288,8 +317,19 @@ Result update_resource_metadata(std::span<uint8_t> image, const KernelDescriptor
       kernel.descriptor_file_offset < payload_offset + payload.size()) {
     return fail(error, "AMDHSA metadata overlaps the kernel descriptor");
   }
+  const std::optional<uint32_t> original_kernarg_bytes =
+      entry->integer_field(".kernarg_segment_size");
+  if (!original_kernarg_bytes)
+    return fail(error, "missing or invalid AMDHSA kernarg size");
+  if (kernel.descriptor.kernarg_size != 0 &&
+      kernel.descriptor.kernarg_size != *original_kernarg_bytes)
+    return fail(error, "AMDHSA kernarg size disagrees with the descriptor");
+  // Zero leaves the descriptor's extent unspecified; it does not request
+  // dropping a known argument block while unrelated resources change.
+  const std::optional<uint32_t> kernarg_bytes =
+      descriptor.kernarg_size != 0 ? descriptor.kernarg_size : *original_kernarg_bytes;
   const std::array<std::pair<std::string_view, std::optional<uint32_t>>, 4> updates = {{
-      {".kernarg_segment_size", descriptor.kernarg_size},
+      {".kernarg_segment_size", kernarg_bytes},
       {".private_segment_fixed_size", descriptor.private_segment_fixed_size},
       {".sgpr_count", sgprs},
       {".vgpr_count", vgprs},
