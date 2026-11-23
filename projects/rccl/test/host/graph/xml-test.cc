@@ -9,7 +9,19 @@
 
 #include <gtest/gtest.h>
 
+#if defined(__x86_64__) || defined(_M_X64)
 #include <cpuid.h>
+#endif
+
+#if defined(__x86_64__) || defined(_M_X64)
+#define NCCL_HOST_ARCH "x86_64"
+#elif defined(__PPC64__) || defined(__ppc64__) || defined(__powerpc64__)
+#define NCCL_HOST_ARCH "ppc64"
+#elif defined(__aarch64__)
+#define NCCL_HOST_ARCH "arm64"
+#else
+#define NCCL_HOST_ARCH "unknown"
+#endif
 
 #include <map>
 #include <string>
@@ -697,6 +709,7 @@ TEST_F(XmlMicrotest, CheckBDFFormat_NeedsTwelveHexCharsWithSeparators) {
 
 // --- Autodetection: CPU and sysfs
 
+#if defined(__x86_64__) || defined(_M_X64)
 struct CpuId {
   std::string vendor;
   int family;
@@ -717,6 +730,7 @@ CpuId HostCpuId() {
   if (family == 15) family += (eax >> 20) & 0xff;
   return {vendor, family, model};
 }
+#endif // defined(__x86_64__) || defined(_M_X64)
 
 class XmlSysfsMicrotest : public XmlMicrotest {
  protected:
@@ -753,16 +767,18 @@ TEST_F(XmlSysfsMicrotest, GetXmlFromCpu_FillsAffinityArchAndCpuid) {
   ncclXmlNode* cpu = Add(system_, "cpu", {{"numaid", "3"}});
   g_numaCpumap[3] = "0000ffff";
   g_numaCpuOffset = 64;
-  CpuId host = HostCpuId();
 
   ASSERT_EQ(ncclSuccess, ncclTopoGetXmlFromCpu(cpu, xml_.get()));
 
   EXPECT_EQ("0000ffff", Attr(cpu, "affinity"));
   EXPECT_EQ("64", Attr(cpu, "affinity_offset"));
-  EXPECT_EQ("x86_64", Attr(cpu, "arch"));
+  EXPECT_EQ(NCCL_HOST_ARCH, Attr(cpu, "arch"));
+#if defined(__x86_64__) || defined(_M_X64)
+  CpuId host = HostCpuId();
   EXPECT_EQ(host.vendor, Attr(cpu, "vendor"));
   EXPECT_EQ(std::to_string(host.family), Attr(cpu, "familyid"));
   EXPECT_EQ(std::to_string(host.model), Attr(cpu, "modelid"));
+#endif  // defined(__x86_64__) || defined(_M_X64)
 }
 
 TEST_F(XmlSysfsMicrotest, GetXmlFromCpu_KeepsWhatTheTopologyFileProvides) {
@@ -902,7 +918,7 @@ TEST_F(XmlSysfsMicrotest, GetXmlFromSys_NoSysfsAttachesToTheUnknownCpu) {
   ASSERT_NE(nullptr, cpu);
   EXPECT_EQ(cpu, b->parent);
   EXPECT_EQ("-1", Attr(cpu, "numaid"));
-  EXPECT_EQ("x86_64", Attr(cpu, "arch"));
+  EXPECT_EQ(NCCL_HOST_ARCH, Attr(cpu, "arch"));
   ASSERT_EQ(2, cpu->nSubs);
   EXPECT_EQ(a, cpu->subs[0]);  // ordered by bus id, not by arrival
   EXPECT_EQ(b, cpu->subs[1]);
@@ -984,7 +1000,7 @@ TEST_F(XmlSysfsMicrotest, GetXmlFromSys_ExistingParentIsFilledInTurn) {
   ASSERT_EQ(ncclSuccess, ncclTopoGetXmlFromSys(pci, xml_.get()));
   ASSERT_EQ(ncclSuccess, ncclTopoGetXmlFromSys(orphan, xml_.get()));
 
-  EXPECT_EQ("x86_64", Attr(cpu, "arch"));
+  EXPECT_EQ(NCCL_HOST_ARCH, Attr(cpu, "arch"));
   EXPECT_EQ(system_, orphan->parent);
 }
 
