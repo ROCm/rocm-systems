@@ -39,6 +39,7 @@ It exercises:
 | `test_window_flags.py` | Python GIN_ONLY flag reaches RCCL window registration (1 GPU; isolated subprocesses) |
 | `test_coll_config.py` | All eight collectives select their config binding and pass algorithm settings to RCCL (1 GPU) |
 | `test_group_window.py` | `register_window()` inside `nccl.core.group()` returns a handle (2 GPUs; self-skips on fewer) |
+| `test_comm_config.py` | `NCCLConfig` RMA fields (`num_rma_ctx`, `num_rma_sig`) reach RCCL: a one-rank `Communicator.init` accepts a valid value and rejects -1 (1 GPU; self-skips without one) |
 
 The harness also runs an out-of-process `import nccl.bindings` check against
 the uv env after the wheel is installed. The `test_loader_stubs.py` module
