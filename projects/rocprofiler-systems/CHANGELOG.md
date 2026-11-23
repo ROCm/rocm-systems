@@ -83,6 +83,10 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   could lower the state (for example from `Finalized` back to `Active`). The transition is
   now an atomic compare-and-swap. `push()` also no longer changes the state when recording
   the previous state in the history throws (for example `std::bad_alloc`).
+- Fixed `rocprof-sys-attach` killing the target with `SIGSEGV` on a second attach to the same
+  process when `ROCPROFSYS_GPU_PERF_COUNTERS` is set. The GPU perf-counter provider now lives
+  as long as the process and every attach session samples through its own collector, so
+  counter sampling also resumes on re-attach.
 
 ## ROCm Systems Profiler 1.10.0 for ROCm 10.2 (unreleased)
 
