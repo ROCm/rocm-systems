@@ -90,6 +90,8 @@ struct TestEnv {
 
   void (*barrier)(TestEnv* env);
   int (*allreduceMinInt)(TestEnv* env, int local);
+  /* Kills the test job. Used when a queued DIRECT kernel would hang the harness. */
+  void (*abortJob)(TestEnv* env);
   bool (*isRank0Printer)(TestEnv* env);
   void* ctx;
 };
@@ -1406,6 +1408,23 @@ static inline CaseResult checkPipeHostRmaSupport(TestEnv* env) {
   return makePass();
 }
 
+/* Agrees on a call result across ranks. Returns true when every rank's call
+ * succeeded. When some rank failed while any rank queued a kernel, the job is
+ * aborted instead: every copy algorithm leaves peers waiting, PACK and DIRECT at a
+ * world GIN barrier (reshard_user_window.cu, staging_kernel.cu) and PIPE on peer
+ * signals, so returning would hang the survivors in cudaStreamSynchronize. */
+static bool testAgreeOnCallResult(TestEnv* env, bool localOk, bool localQueued, const char* what) {
+  if (env->allreduceMinInt(env, localOk ? 1 : 0) != 0) return true;
+  if (env->allreduceMinInt(env, localQueued ? 0 : 1) == 0) {
+    fprintf(stderr, "rank %d: %s failed after a kernel was queued; aborting so peers are not left waiting\n",
+            env->rank, what);
+    fflush(stderr);
+    if (env->abortJob != nullptr) env->abortJob(env);
+    abort();
+  }
+  return false;
+}
+
 static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
   const bool asyncOrdering = tc.bAsyncOrdering && env->alternateStream != nullptr;
   /* ----- 1. feasibility check (single source of truth, see
@@ -1585,16 +1604,27 @@ static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
   cudaGraph_t graph = nullptr;
   ncclResult_t r = ncclSuccess;
   bool serialValidationPassed = true;
+  /* True while this rank may have a reshard kernel queued and not yet synchronized.
+   * Every copy algorithm waits for peers, so a queued kernel can strand them. Set on a
+   * failed call too: PACK launches its kernel and only then does the unpack plan and
+   * copy work that can fail (reshard_user_window.cu), so a non-success result does not
+   * mean nothing was launched. The cases that reject before launching, graph capture
+   * among them, return earlier and never reach the agreement below. */
+  bool unsyncedPeerLaunch = false;
   if (tc.bGraphCapture) {
     if (tc.bGraphCapturePrewarmed) {
       r = reshard(env->stream);
-      if (r == ncclSuccess) {
+      /* Agree before synchronizing, not after: a queued kernel waits for a peer whose
+       * call failed before launching, so syncing first hangs here. */
+      if (testAgreeOnCallResult(env, r == ncclSuccess, r == ncclSuccess, "prewarm reshard")) {
         if (testUsesNonBlockingComm()) {
           TEST_NCCL_ASYNC_CHECK(env->comm, env->stream);
         } else {
           TEST_CUDACHECK(cudaStreamSynchronize(env->stream));
         }
         env->barrier(env);
+      } else if (r == ncclSuccess) {
+        r = ncclSystemError;
       }
     }
     if (r == ncclSuccess) {
@@ -1614,22 +1644,28 @@ static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
     for (int call = 0; call < 3; call++) {
       cudaStream_t callStream = (call % 2 == 0) ? env->stream : env->alternateStream;
       r = reshard(callStream);
+      unsyncedPeerLaunch = true;
+      /* Agree on failure before the next barrier so no rank waits in one the others skip. */
+      const int localCallOk = (r == ncclSuccess) ? 1 : 0;
+      if (env->allreduceMinInt(env, localCallOk) == 0) {
+        r = ncclSystemError;
+        break;
+      }
       if (call + 1 < 3) {
         env->barrier(env);
-      }
-      if (r != ncclSuccess) {
-        break;
       }
     }
   } else if (tc.serialRepeats > 1) {
     for (int call = 0; call < tc.serialRepeats; call++) {
       r = reshard(env->stream);
+      unsyncedPeerLaunch = true;
       const int localCallOk = (r == ncclSuccess) ? 1 : 0;
       if (env->allreduceMinInt(env, localCallOk) == 0) {
         r = ncclSystemError;
         break;
       }
       TEST_CUDACHECK(cudaStreamSynchronize(env->stream));
+      unsyncedPeerLaunch = false;
       env->barrier(env);
       const int localDataOk = validateDest() ? 1 : 0;
       if (env->allreduceMinInt(env, localDataOk) == 0) {
@@ -1652,16 +1688,20 @@ static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
     if (r == ncclSuccess) r = reshardTensors(&srcT2, &dstT2, env->stream);
     if (r == ncclSuccess) r = ncclM2nGroupEnd();
     if (r != ncclSuccess) (void)ncclM2nGroupAbort();
+    unsyncedPeerLaunch = true;
 #endif
   } else {
     r = reshard(env->stream);
+    unsyncedPeerLaunch = true;
   }
 
-  if (r != ncclSuccess) {
+  /* A reshard error can be rank-local: agree on it before returning, or the ranks that
+   * succeeded wait in the barrier/allreduce below while the failed ones move on. */
+  if (!testAgreeOnCallResult(env, r == ncclSuccess, unsyncedPeerLaunch, "reshard call")) {
     if (window != nullptr) {
       TEST_NCCL_COMM_CHECK(env->comm, ncclCommWindowDeregister(env->comm, window));
     }
-    return makeFail("reshard call returned error");
+    return makeFail((r != ncclSuccess) ? "reshard call returned error" : "reshard call failed on another rank");
   }
 
   if (testUsesNonBlockingComm()) {
