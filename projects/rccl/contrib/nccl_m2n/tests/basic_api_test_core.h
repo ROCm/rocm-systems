@@ -90,6 +90,8 @@ struct TestEnv {
 
   void (*barrier)(TestEnv* env);
   int (*allreduceMinInt)(TestEnv* env, int local);
+  /* Kills the test job. Used when a queued reshard kernel would hang the harness. */
+  void (*abortJob)(TestEnv* env);
   bool (*isRank0Printer)(TestEnv* env);
   void* ctx;
 };
@@ -1406,6 +1408,23 @@ static inline CaseResult checkPipeHostRmaSupport(TestEnv* env) {
   return makePass();
 }
 
+/* True if every rank's call succeeded, false if every rank's failed. A mix aborts the job: ranks that
+ * succeeded may have queued a reshard kernel that waits on the failed ones. */
+static bool testReshardOkOnAllRanks(TestEnv* env, ncclResult_t localResult, const char* what) {
+  const bool localOk = localResult == ncclSuccess;
+  if (env->allreduceMinInt(env, localOk ? 1 : 0) != 0) return true;
+  if (!localOk) {
+    fprintf(stderr, "rank %d: %s returned %s: %s\n", env->rank, what, ncclGetErrorString(localResult),
+            ncclM2nGetLastError());
+  }
+  if (env->allreduceMinInt(env, localOk ? 0 : 1) != 0) return false;
+  fprintf(stderr, "rank %d: %s failed on some ranks only; aborting so peers are not left waiting\n", env->rank,
+          what);
+  fflush(stderr);
+  if (env->abortJob != nullptr) env->abortJob(env);
+  abort();
+}
+
 static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
   const bool asyncOrdering = tc.bAsyncOrdering && env->alternateStream != nullptr;
   /* ----- 1. feasibility check (single source of truth, see
@@ -1588,7 +1607,8 @@ static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
   if (tc.bGraphCapture) {
     if (tc.bGraphCapturePrewarmed) {
       r = reshard(env->stream);
-      if (r == ncclSuccess) {
+      /* Before synchronizing: a queued kernel waits on peers whose call failed. */
+      if (testReshardOkOnAllRanks(env, r, "prewarm reshard")) {
         if (testUsesNonBlockingComm()) {
           TEST_NCCL_ASYNC_CHECK(env->comm, env->stream);
         } else {
@@ -1614,19 +1634,18 @@ static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
     for (int call = 0; call < 3; call++) {
       cudaStream_t callStream = (call % 2 == 0) ? env->stream : env->alternateStream;
       r = reshard(callStream);
+      /* Agree on failure before the next barrier so no rank waits in one the others skip. */
+      if (!testReshardOkOnAllRanks(env, r, "reshard call")) {
+        break;
+      }
       if (call + 1 < 3) {
         env->barrier(env);
-      }
-      if (r != ncclSuccess) {
-        break;
       }
     }
   } else if (tc.serialRepeats > 1) {
     for (int call = 0; call < tc.serialRepeats; call++) {
       r = reshard(env->stream);
-      const int localCallOk = (r == ncclSuccess) ? 1 : 0;
-      if (env->allreduceMinInt(env, localCallOk) == 0) {
-        r = ncclSystemError;
+      if (!testReshardOkOnAllRanks(env, r, "reshard call")) {
         break;
       }
       TEST_CUDACHECK(cudaStreamSynchronize(env->stream));
@@ -1657,11 +1676,12 @@ static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
     r = reshard(env->stream);
   }
 
-  if (r != ncclSuccess) {
+  /* A reshard error can be rank-local, and peers may wait on this rank's queued kernel. */
+  if (!testReshardOkOnAllRanks(env, r, "reshard call")) {
     if (window != nullptr) {
       TEST_NCCL_COMM_CHECK(env->comm, ncclCommWindowDeregister(env->comm, window));
     }
-    return makeFail("reshard call returned error");
+    return makeFail("reshard call returned error on every rank");
   }
 
   if (testUsesNonBlockingComm()) {
