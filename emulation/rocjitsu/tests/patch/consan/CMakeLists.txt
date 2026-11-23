@@ -652,6 +652,16 @@ if(TARGET consan_hsa_runner)
             list(APPEND _geometry_options --workgroups ${ARGV8})
             string(APPEND _name ".groups${ARGV8}")
         endif()
+        if(ARGC GREATER 9)
+            list(
+                APPEND _geometry_options
+                --code-object-version
+                ${ARGV9}
+                --readelf
+                ${ROCM_PATH}/lib/llvm/bin/llvm-readelf
+            )
+            string(APPEND _name ".code-object-v${ARGV9}")
+        endif()
         set(_case ${scenario})
         set(_entry_options)
         set(_signal_options)
@@ -844,6 +854,11 @@ if(TARGET consan_hsa_runner)
                 )
                     consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
                         barrier_site_none ${_threads} production analysis
+                    )
+                endif()
+                if(_environment STREQUAL "Sim" OR _gpu STREQUAL "gfx1100")
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} ${_kind}
+                        disjoint ${_threads} production analysis 1 6
                     )
                 endif()
                 if(_gpu STREQUAL "gfx950" OR _gpu STREQUAL "gfx1250")
