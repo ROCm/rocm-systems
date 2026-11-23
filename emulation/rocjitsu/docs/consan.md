@@ -225,6 +225,13 @@ do not change preparation, capture, analysis, or the recorded coverage. Replay n
 `application.json` and its capture files; it does not reread original images,
 prepared images, or the runtime catalog.
 
+For gfx1250 execution tracing, pointer-only entries may preload an even number
+of at most 30 argument dwords. The wrapper stub restores those inputs through the
+original argument pointer before snapshots or callbacks. The prepared descriptor
+disables hardware preload and requests only the argument-pointer pair; the
+original image remains unchanged. Enabled workgroup Y/Z inputs are retained in
+their TTMPs; the application launch remains bounded to one dimension.
+
 The compiler inventories the exact original image, qualifies each selected entry,
 applies [site selection](#static-site-sampling), and plans probes, bootstrap and
 resources. One transactional rewrite produces a coherent replacement that
