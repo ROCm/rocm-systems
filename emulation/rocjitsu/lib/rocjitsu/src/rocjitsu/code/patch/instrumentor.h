@@ -666,7 +666,8 @@ private:
   // one of the caller's points: it exists because a probe asked for the
   // framework's entry storage, and it is what defines that storage.
   struct EntryProloguePatch {
-    uint64_t padding_bytes = 0;           ///< s_nop fill ahead of the stub, for entry alignment.
+    uint64_t padding_bytes = 0; ///< s_nop fill ahead of the stub, for entry alignment.
+    std::optional<uint32_t> prepared_user_sgpr_count;
     uint32_t original_kernarg_size = 0;   ///< Effective extent used by the wrapper.
     uint64_t stub_offset = 0;             ///< .text offset the descriptor enters at.
     std::optional<uint16_t> storage_base; ///< Persistent pair, when context is requested.

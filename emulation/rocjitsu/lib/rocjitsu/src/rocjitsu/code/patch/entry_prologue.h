@@ -74,6 +74,21 @@ inline constexpr std::string_view kDbiKernargVariantName = "dbi";
 /// @brief Payload name within that variant's record.
 inline constexpr std::string_view kDbiEntryPayloadName = "dbi-log-buffer";
 
+/// @brief Bounded software restoration of gfx1250 hardware-preloaded arguments.
+struct DbiKernargPreload {
+  uint32_t dwords = 0;
+  uint32_t byte_offset = 0;
+};
+
+/// @brief Qualify the preload window restored by the DBI wrapper bootstrap.
+/// @details A nonempty window requires gfx1250, only the conventional kernarg
+/// pointer user property, an even window of at most 30 dwords, and USER_SGPR_COUNT
+/// equal to its two pointer words plus that window. Ordinary system inputs and
+/// private frames are excluded. The source extent must cover every loaded byte.
+[[nodiscard]] std::optional<DbiKernargPreload>
+plan_dbi_kernarg_preload(const amdhsa::kernel_descriptor_t &desc, rocjitsu::IsaFamily arch,
+                         uint32_t original_kernarg_size, std::string *error_out = nullptr);
+
 /// @brief Prologue words plus the wrapper offsets they encode.
 ///
 /// @details The offsets are returned rather than recomputed by consumers because
@@ -81,9 +96,10 @@ inline constexpr std::string_view kDbiEntryPayloadName = "dbi-log-buffer";
 /// `.rocjitsu.kernarg` record has something to check against.
 struct DbiEntryPrologue {
   std::vector<uint32_t> words;
-  uint32_t original_kernarg_size = 0;           ///< Effective original argument extent.
-  uint32_t payload_byte_offset = 0;             ///< Wrapper offset of the DBI payload.
-  uint32_t original_kernarg_pointer_offset = 0; ///< Wrapper offset of the guest's pointer.
+  std::optional<uint32_t> prepared_user_sgpr_count; ///< CP input count after software restoration.
+  uint32_t original_kernarg_size = 0;               ///< Effective original argument extent.
+  uint32_t payload_byte_offset = 0;                 ///< Wrapper offset of the DBI payload.
+  uint32_t original_kernarg_pointer_offset = 0;     ///< Wrapper offset of the guest's pointer.
 };
 
 /// @brief Build the words that run before the kernel's first original instruction.
@@ -91,7 +107,9 @@ struct DbiEntryPrologue {
 /// @details Loads the DBI payload pointer into the persistent pair and restores
 /// the guest's original kernarg segment pointer, which the CP replaced with a
 /// pointer to the rocjitsu wrapper. The emitted sequence is laid out in the
-/// implementation.
+/// implementation. A qualified gfx1250 preload is then restored from the
+/// original argument pointer. When prepared_user_sgpr_count is present, callers
+/// must clear descriptor kernarg_preload and install that CP user-input count.
 ///
 /// @param desc The kernel's raw descriptor. It must enable
 ///        ENABLE_SGPR_KERNARG_SEGMENT_PTR; a nonzero kernarg_size bounds the wrapper.
@@ -121,8 +139,8 @@ struct DbiEntryProloguePlan {
 ///        one if it can.
 ///
 /// @details Composes @ref plan_dbi_entry_storage and @ref build_dbi_entry_prologue
-/// behind the one gate neither of them owns: kernarg preloading. Decides nothing
-/// about placement, which needs the text rather than the descriptor.
+/// with bounded gfx1250 software preload restoration. Other preload targets
+/// remain unsupported. Placement needs the text rather than the descriptor.
 ///
 /// @param blocks Every block reachable from the kernel entry.
 /// @param desc The kernel's descriptor.
@@ -131,8 +149,8 @@ struct DbiEntryProloguePlan {
 /// @param reserved Registers the storage must avoid, such as the probe-call link
 ///        pairs and the probe bodies' own clobbers.
 /// @param error_out Optional; filled with the reason on failure.
-/// @returns nullopt when the kernel preloads kernargs, or for any reason the two
-///          composed steps report.
+/// @returns nullopt for an unsupported preload protocol, or for any reason
+///          the composed steps report.
 [[nodiscard]] std::optional<DbiEntryProloguePlan>
 plan_dbi_entry_prologue(KernelBlockScope blocks, const amdhsa::kernel_descriptor_t &desc,
                         rocjitsu::IsaFamily arch, uint32_t kernel_sgpr_count,

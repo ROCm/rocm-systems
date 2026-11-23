@@ -40,6 +40,8 @@
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/register_set.h"
 #include "rocjitsu/isa/target_registry.h"
+#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/plugins/execution_plugin.h"
 
 #include "../amdgpu_elf_test_support.h"
 #include "../amdhsa_metadata_test_util.h"
@@ -9290,6 +9292,187 @@ TEST(InstrumentorDisjointEntries, UnspecifiedKernargSizesUseEachOriginalEntryMet
       EXPECT_EQ(updated[index].descriptor.kernarg_size, layout->wrapper_size);
       EXPECT_EQ(kernels[index].descriptor.kernarg_size, 0u);
     }
+  }
+}
+
+TEST(InstrumentorDisjointEntries, Gfx1250RestoresSelectedPreloadsAndKeepsNativePreloads) {
+  constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna5;
+  std::vector<uint8_t> image = make_disjoint_entry_growth_image();
+  const std::vector<KernelDescriptorInfo> kernels = entry_growth_kernels(image);
+  ASSERT_EQ(kernels.size(), 2u);
+  for (const KernelDescriptorInfo &kernel : kernels) {
+    amdhsa::kernel_descriptor_t descriptor = kernel.descriptor;
+    set_kernel_descriptor_user_sgpr_count(arch, descriptor, 4);
+    RJ_AMDHSA_BITS_SET(descriptor.kernarg_preload, amdhsa::KERNARG_PRELOAD_SPEC_LENGTH, 2);
+    descriptor.compute_pgm_rsrc2 |= amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Y |
+                                    amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Z;
+    std::memcpy(image.data() + kernel.descriptor_file_offset, &descriptor, sizeof(descriptor));
+  }
+  const std::vector<uint8_t> original = image;
+  const std::vector<KernelDescriptorInfo> source_kernels = entry_growth_kernels(image);
+  const util::FailureOr<uint32_t> ret = build_s_setpc_b64(30, arch);
+  ASSERT_TRUE(ret.succeeded());
+  const std::vector<uint8_t> body =
+      make_amdgpu_probe_elf("entry_growth_probe", {ret.value()}, EF_AMDGPU_MACH_AMDGCN_GFX1250);
+  const AmdGpuCodeObject source(image.data(), image.size());
+  const AmdGpuCodeObject probe(body.data(), body.size());
+  InstrumentationOptions options;
+  options.entries.push_back(entry_growth_request(source_kernels[0], 0));
+  Instrumentor instrumentor(source, arch, options);
+  add_entry_growth_points(instrumentor, probe, 0);
+  const InstrumentedCodeObject result = instrumentor.patch();
+  ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+  const std::vector<KernelDescriptorInfo> updated = entry_growth_kernels(result.elf_bytes);
+  ASSERT_EQ(updated.size(), 2u);
+  EXPECT_EQ(kernarg_preload_length(updated[0].descriptor), 0u);
+  EXPECT_EQ(kernel_descriptor_user_sgpr_count(arch, updated[0].descriptor), 2u);
+  EXPECT_EQ(kernarg_preload_length(updated[1].descriptor), 2u);
+  EXPECT_EQ(kernel_descriptor_user_sgpr_count(arch, updated[1].descriptor), 4u);
+  EXPECT_EQ(updated[1].entry_text_offset, source_kernels[1].entry_text_offset);
+  amdhsa::kernel_descriptor_t expected = source_kernels[1].descriptor;
+  expected.kernel_code_entry_byte_offset = updated[1].descriptor.kernel_code_entry_byte_offset;
+  EXPECT_EQ(std::memcmp(&expected, &updated[1].descriptor, sizeof(expected)), 0);
+  EXPECT_EQ(image, original);
+}
+
+class PreloadTtmp7SeedPlugin final : public ExecutionPlugin {
+public:
+  static constexpr uint32_t kSeed = 0x12340056;
+  explicit PreloadTtmp7SeedPlugin(uint64_t entry_pc)
+      : ExecutionPlugin("preload_ttmp7_seed"), entry_pc_(entry_pc) {}
+  void onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Instruction &,
+                                        amdgpu::Wavefront &wave) override {
+    if (pc == entry_pc_ && wave.wg_id() == 2) {
+      wave.set_ttmp(7, kSeed);
+      ++mutations_;
+    }
+  }
+  uint32_t mutations() const { return mutations_; }
+
+private:
+  uint64_t entry_pc_;
+  uint32_t mutations_ = 0;
+};
+
+TEST(InstrumentorEntryPrologue,
+     Gfx1250SoftwarePreloadReadsOriginalArgumentsAndPreservesTtmpInputs) {
+  constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna5;
+  std::vector<uint32_t> words;
+  for (uint16_t index = 0; index < 26; ++index) {
+    const util::FailureOr<uint32_t> move = build_v_mov_b32_src(32 + index, 2 + index, arch);
+    ASSERT_TRUE(move.succeeded());
+    words.push_back(move.value());
+  }
+  const util::FailureOr<uint32_t> yz_before =
+      build_v_mov_b32_src(58, amdgpu::kTtmpSelectorFirst + 7, arch);
+  const util::FailureOr<uint32_t> nop = build_s_nop(0, arch);
+  const util::FailureOr<uint32_t> yz_after =
+      build_v_mov_b32_src(59, amdgpu::kTtmpSelectorFirst + 7, arch);
+  const util::FailureOr<uint32_t> x = build_v_mov_b32_src(62, amdgpu::kTtmpSelectorFirst + 9, arch);
+  const util::FailureOr<uint32_t> end = build_s_endpgm(arch);
+  ASSERT_TRUE(yz_before.succeeded() && nop.succeeded() && yz_after.succeeded() && x.succeeded() &&
+              end.succeeded());
+  words.push_back(yz_before.value());
+  const uint64_t before_offset = words.size() * sizeof(uint32_t);
+  words.insert(words.end(), {nop.value(), yz_after.value(), x.value(), end.value()});
+  std::vector<uint8_t> image =
+      test::make_kernarg_kernel_elf(words, 0, EF_AMDGPU_MACH_AMDGCN_GFX1250, 176, true, 3, 0, 3);
+  std::vector<KernelDescriptorInfo> kernels = entry_growth_kernels(image);
+  ASSERT_EQ(kernels.size(), 1u);
+  amdhsa::kernel_descriptor_t descriptor = kernels.front().descriptor;
+  descriptor.kernarg_size = 0;
+  set_kernel_descriptor_user_sgpr_count(arch, descriptor, 28);
+  RJ_AMDHSA_BITS_SET(descriptor.kernarg_preload, amdhsa::KERNARG_PRELOAD_SPEC_LENGTH, 26);
+  descriptor.compute_pgm_rsrc2 |= amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X |
+                                  amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Y |
+                                  amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Z;
+  std::memcpy(image.data() + kernels.front().descriptor_file_offset, &descriptor,
+              sizeof(descriptor));
+  image = with_resource_metadata(image, {{"test_kernel", 176, 32, 64, 0}});
+  const std::vector<uint8_t> original = image;
+  kernels = entry_growth_kernels(image);
+  const util::FailureOr<uint32_t> capture = build_v_mov_b32_src(60, 259, arch);
+  const util::FailureOr<uint32_t> capture_x = build_v_mov_b32_src(61, 258, arch);
+  const util::FailureOr<uint32_t> clobber = build_s_mov_b32(2, 128, arch);
+  const util::FailureOr<uint32_t> ret = build_s_setpc_b64(30, arch);
+  ASSERT_TRUE(capture.succeeded() && capture_x.succeeded() && clobber.succeeded() &&
+              ret.succeeded());
+  const std::vector<uint8_t> body = make_amdgpu_probe_elf(
+      "preload_probe", {capture.value(), capture_x.value(), clobber.value(), ret.value()},
+      EF_AMDGPU_MACH_AMDGCN_GFX1250);
+  const AmdGpuCodeObject source(image.data(), image.size());
+  const AmdGpuCodeObject probe(body.data(), body.size());
+  InstrumentationOptions options;
+  options.entries.push_back({.descriptor_file_offset = kernels.front().descriptor_file_offset,
+                             .kernarg_binding = DbiKernargBinding::CallerSuppliedWrapper,
+                             .preservation = GuestStatePreservation::LiveRegisters,
+                             .register_growth = OriginalRegisterCounts{.sgprs = 32, .vgprs = 64}});
+  Instrumentor instrumentor(source, arch, options);
+  for (const std::pair<InstrumentationKind, uint64_t> &point :
+       {std::pair{InstrumentationKind::KernelEntry, uint64_t{0}},
+        {InstrumentationKind::BeforeInst, before_offset},
+        {InstrumentationKind::KernelExit, uint64_t{words.size() * 4 - 4}}})
+    instrumentor.add_point(
+        {.anchor_offset = point.second,
+         .kind = point.first,
+         .probe_obj = &probe,
+         .probe_symbol = "preload_probe",
+         .probe_args = {{.source = ProbeArgSource::LogBufferPtrLo},
+                        {.source = ProbeArgSource::LogBufferPtrHi},
+                        {.source = ProbeArgSource::EntryTtmp, .register_index = 9},
+                        {.source = ProbeArgSource::EntrySgpr, .register_index = 2}}});
+  const InstrumentedCodeObject result = instrumentor.patch();
+  ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+  ASSERT_EQ(result.entries.size(), 1u);
+  const std::vector<KernelDescriptorInfo> updated = entry_growth_kernels(result.elf_bytes);
+  ASSERT_EQ(updated.size(), 1u);
+  EXPECT_EQ(updated.front().descriptor.kernarg_preload, 0u);
+  EXPECT_EQ(kernel_descriptor_user_sgpr_count(arch, updated.front().descriptor), 2u);
+  EXPECT_EQ(image, original);
+  const AmdGpuCodeObject prepared(result.elf_bytes.data(), result.elf_bytes.size());
+  const std::vector<uint32_t> code = section_words(prepared, ".text");
+  std::vector<uint32_t> arguments(44);
+  for (uint32_t index = 0; index < arguments.size(); ++index)
+    arguments[index] = 0x12340000u + index;
+  const std::array payloads{kDbiEntryPayloadLayout};
+  const std::optional<KernargExtensionLayout> layout = make_kernarg_extension_layout(176, payloads);
+  ASSERT_TRUE(layout);
+  std::vector<uint8_t> wrapper(layout->wrapper_size);
+  const uint64_t original_pointer = 0x80000;
+  const uint64_t context = 0x90000;
+  const KernargExtensionPayloadWrite payload = {.data = &context, .size = sizeof(context)};
+  // Distinct prefix bytes prove that the stub reloads through the original pointer.
+  const std::vector<uint8_t> shadow(176, 0xee);
+  ASSERT_TRUE(write_kernarg_extension_wrapper(wrapper, *layout, shadow.data(), original_pointer,
+                                              std::span{&payload, 1}));
+  test::DbiSim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize("cdna5", 32));
+  sim.set_wave32_dispatch();
+  sim.set_workgroup_count_x(3);
+  sim.set_kernarg(std::move(wrapper)); // Matches the prepared two-user-SGPR/preload-zero protocol.
+  sim.set_entry_offset(result.entries.front().prepared_entry_offset);
+  auto seed = std::make_unique<PreloadTtmp7SeedPlugin>(
+      test::DbiSim::KERNEL_ADDR + sizeof(amdhsa::kernel_descriptor_t) +
+      result.entries.front().prepared_entry_offset);
+  PreloadTtmp7SeedPlugin *seed_observer = seed.get();
+  ASSERT_TRUE(sim.add_plugin(std::move(seed)));
+  sim.write_memory(original_pointer, {reinterpret_cast<const uint8_t *>(arguments.data()),
+                                      arguments.size() * sizeof(uint32_t)});
+  std::vector<uint32_t> observed;
+  for (uint32_t index = 0; index < 26; ++index)
+    observed.push_back(32 + index);
+  observed.insert(observed.end(), {58, 59, 60, 61, 62});
+  const std::vector<std::vector<uint32_t>> values = sim.run_and_read_vgprs(code, 0, observed, 2);
+  ASSERT_EQ(values.size(), observed.size());
+  EXPECT_EQ(seed_observer->mutations(), 1u);
+  for (size_t index = 0; index < values.size(); ++index) {
+    ASSERT_EQ(values[index].size(), 32u);
+    const uint32_t expected = index < 26    ? arguments[index]
+                              : index < 28  ? PreloadTtmp7SeedPlugin::kSeed
+                              : index == 28 ? arguments[0]
+                                            : 2u;
+    for (const uint32_t value : values[index])
+      EXPECT_EQ(value, expected);
   }
 }
 

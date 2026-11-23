@@ -79,6 +79,42 @@ std::optional<DbiEntryStorage> plan_dbi_entry_storage(KernelBlockScope blocks, c
                          .entry_temp_base = static_cast<uint16_t>(*base + 2)};
 }
 
+std::optional<DbiKernargPreload> plan_dbi_kernarg_preload(const KD &desc, rocjitsu::IsaFamily arch,
+                                                          uint32_t original_kernarg_size,
+                                                          std::string *error_out) {
+  const uint32_t length = kernarg_preload_length(desc);
+  if (length == 0)
+    return DbiKernargPreload{};
+  const auto fail = [error_out](const char *message) -> std::optional<DbiKernargPreload> {
+    if (error_out != nullptr)
+      *error_out = message;
+    return std::nullopt;
+  };
+  if (arch != rocjitsu::IsaFamily::Cdna5)
+    return fail("kernel preloads kernargs but DBI software restoration requires gfx1250's single "
+                "hardware entry");
+  constexpr uint32_t kProperties = amdhsa::KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR |
+                                   amdhsa::KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32;
+  if ((desc.kernel_code_properties & ~kProperties) != 0 || !has_kernarg_segment_ptr(desc) ||
+      desc.private_segment_fixed_size != 0 ||
+      RJ_AMDHSA_BITS_GET(desc.compute_pgm_rsrc2,
+                         amdhsa::COMPUTE_PGM_RSRC2_ENABLE_PRIVATE_SEGMENT) ||
+      RJ_AMDHSA_BITS_GET(desc.compute_pgm_rsrc2,
+                         amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_INFO) ||
+      RJ_AMDHSA_BITS_GET(desc.compute_pgm_rsrc2, amdhsa::COMPUTE_PGM_RSRC2_ENABLE_VGPR_WORKITEM_ID))
+    return fail(
+        "DBI software kernarg preload requires only the conventional kernarg pointer inputs");
+  if ((length % 2) != 0 || length > 30)
+    return fail("DBI software kernarg preload requires an even window of at most 30 dwords");
+  if (kernel_descriptor_user_sgpr_count(arch, desc) != 2 + length)
+    return fail("DBI software kernarg preload disagrees with the original user SGPR count");
+  const uint32_t offset = kernarg_preload_offset(desc);
+  if ((uint64_t{offset} + length) * sizeof(uint32_t) > original_kernarg_size)
+    return fail("DBI software kernarg preload exceeds the original argument extent");
+  return DbiKernargPreload{.dwords = length,
+                           .byte_offset = offset * static_cast<uint32_t>(sizeof(uint32_t))};
+}
+
 std::optional<DbiEntryPrologue>
 build_dbi_entry_prologue(const KD &desc, rocjitsu::IsaFamily arch, DbiEntryStorage storage,
                          std::string *error_out, std::optional<uint32_t> original_kernarg_size) {
@@ -153,6 +189,12 @@ build_dbi_entry_prologue(const KD &desc, rocjitsu::IsaFamily arch, DbiEntryStora
   const uint32_t kernarg_bytes = original_kernarg_size.value_or(desc.kernarg_size);
   if (desc.kernarg_size != 0 && desc.kernarg_size != kernarg_bytes)
     return fail("effective kernarg size disagrees with the kernel descriptor");
+  const std::optional<DbiKernargPreload> preload =
+      plan_dbi_kernarg_preload(desc, arch, kernarg_bytes, error_out);
+  if (!preload)
+    return std::nullopt;
+  if (preload->dwords != 0 && storage.persistent_base < 2 + preload->dwords)
+    return fail("entry storage overlaps the original kernarg preload destination window");
   const std::array<KernargExtensionPayloadLayout, 1> payloads{kDbiEntryPayloadLayout};
   const std::optional<KernargExtensionLayout> layout =
       make_kernarg_extension_layout(kernarg_bytes, payloads);
@@ -210,6 +252,17 @@ build_dbi_entry_prologue(const KD &desc, rocjitsu::IsaFamily arch, DbiEntryStora
     return std::nullopt;
   prologue.words.push_back(restore_lo.value());
   prologue.words.push_back(restore_hi.value());
+  if (preload->dwords != 0) {
+    // The prepared CP supplies only the pointer pair. Read every original
+    // preload word through that restored pointer before snapshots or callbacks.
+    for (uint32_t index = 0; index < preload->dwords; index += 2)
+      if (emit_load(static_cast<uint16_t>(2 + index),
+                    preload->byte_offset + index * sizeof(uint32_t))
+              .failed())
+        return std::nullopt;
+    prologue.words.push_back(wait.value());
+    prologue.prepared_user_sgpr_count = 2;
+  }
   return prologue;
 }
 
@@ -217,18 +270,9 @@ std::optional<DbiEntryProloguePlan>
 plan_dbi_entry_prologue(KernelBlockScope blocks, const KD &desc, rocjitsu::IsaFamily arch,
                         uint32_t kernel_sgpr_count, const RegisterSet &reserved,
                         std::string *error_out, std::optional<uint32_t> original_kernarg_size) {
-  // A kernel compiled with kernarg preloading has two hardware entries 256 bytes
-  // apart. Redirecting the descriptor to the prologue's stub would put the
-  // firmware entry 256 bytes past the stub, inside the cave; covering it needs a
-  // second stub.
-  if (const uint32_t preload = kernarg_preload_length(desc); preload != 0) {
-    if (error_out != nullptr) {
-      *error_out = "kernel preloads " + std::to_string(preload) +
-                   " kernarg dwords, so it has a second hardware entry the DBI entry "
-                   "prologue would not cover";
-    }
+  if (!plan_dbi_kernarg_preload(desc, arch, original_kernarg_size.value_or(desc.kernarg_size),
+                                error_out))
     return std::nullopt;
-  }
 
   const std::optional<DbiEntryStorage> storage =
       plan_dbi_entry_storage(blocks, desc, arch, kernel_sgpr_count, reserved, error_out);

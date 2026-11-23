@@ -599,6 +599,92 @@ TEST(PlanDbiEntryPrologue, ReturnsTheStorageAndTheWordsItEncoded) {
             direct->original_kernarg_pointer_offset);
 }
 
+KD gfx1250_preload_descriptor(uint32_t length = 26, uint32_t offset = 0) {
+  KD desc = kernarg_descriptor();
+  RJ_AMDHSA_BITS_SET(desc.kernel_code_properties, kd::KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32,
+                     1);
+  set_kernel_descriptor_user_sgpr_count(rocjitsu::IsaFamily::Cdna5, desc, 2 + length);
+  RJ_AMDHSA_BITS_SET(desc.kernarg_preload, kd::KERNARG_PRELOAD_SPEC_LENGTH, length);
+  RJ_AMDHSA_BITS_SET(desc.kernarg_preload, kd::KERNARG_PRELOAD_SPEC_OFFSET, offset);
+  desc.compute_pgm_rsrc2 |= kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X |
+                            kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Y |
+                            kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Z;
+  return desc;
+}
+
+TEST(BuildDbiEntryPrologue, Gfx1250RestoresExactly26OriginalPreloadWordsBeforeSnapshots) {
+  constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna5;
+  const KD desc = gfx1250_preload_descriptor();
+  const KD original = desc;
+  std::string error;
+  const std::optional<DbiEntryPrologue> prologue = build_dbi_entry_prologue(
+      desc, arch, {.persistent_base = 92, .entry_temp_base = 94}, &error, 176);
+  ASSERT_TRUE(prologue) << error;
+  EXPECT_EQ(prologue->prepared_user_sgpr_count, 2u);
+  ASSERT_EQ(prologue->words.size(), 34u);
+  const std::unique_ptr<Decoder> decoder = Decoder::create(arch);
+  ASSERT_NE(decoder, nullptr);
+  for (size_t index = 0; index < 13; ++index) {
+    const DecodeResult decoded = decoder->decode_window(
+        std::span<const uint32_t>(prologue->words).subspan(7 + 2 * index, 2));
+    ASSERT_TRUE(decoded.succeeded());
+    EXPECT_EQ(decoded.value()->mnemonic(), "s_load_b64");
+    const std::optional<RegisterRef> destination =
+        decoded.value()->dst_operand(0)->to_register_ref();
+    const std::optional<RegisterRef> address = decoded.value()->src_operand(0)->to_register_ref();
+    ASSERT_TRUE(destination);
+    ASSERT_TRUE(address);
+    EXPECT_EQ(destination->cls, RegClass::SGPR);
+    EXPECT_EQ(destination->index, 2 + 2 * index);
+    EXPECT_EQ(destination->width, 2u);
+    EXPECT_EQ(address->cls, RegClass::SGPR);
+    EXPECT_EQ(address->index, 0u);
+    EXPECT_EQ(address->width, 2u);
+    EXPECT_EQ(decoded.value()->src_operand(1)->encoding_value(), 8 * index);
+  }
+  const util::FailureOr<uint32_t> wait = build_wait_scalar_loads_complete(arch);
+  ASSERT_TRUE(wait.succeeded());
+  EXPECT_EQ(prologue->words.back(), wait.value());
+  EXPECT_EQ(std::memcmp(&desc, &original, sizeof(desc)), 0);
+  EXPECT_FALSE(build_dbi_entry_prologue(desc, arch, {.persistent_base = 24, .entry_temp_base = 26},
+                                        &error, 176));
+  EXPECT_NE(error.find("overlaps"), std::string::npos);
+}
+
+TEST(PlanDbiKernargPreload, BoundedWindowsAndInputProtocolAreRequired) {
+  constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna5;
+  std::string error;
+  EXPECT_TRUE(plan_dbi_kernarg_preload(gfx1250_preload_descriptor(30, 14), arch, 176, &error));
+  EXPECT_TRUE(plan_dbi_kernarg_preload(gfx1250_preload_descriptor(26, 18), arch, 176, &error));
+  for (const uint32_t variant : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u}) {
+    SCOPED_TRACE(variant);
+    KD desc = gfx1250_preload_descriptor();
+    rocjitsu::IsaFamily target = arch;
+    if (variant == 0)
+      desc = gfx1250_preload_descriptor(25);
+    if (variant == 1)
+      desc = gfx1250_preload_descriptor(32);
+    if (variant == 2)
+      desc = gfx1250_preload_descriptor(26, 19);
+    if (variant == 3)
+      set_kernel_descriptor_user_sgpr_count(arch, desc, 27);
+    if (variant == 4)
+      desc.kernel_code_properties |= kd::KERNEL_CODE_PROPERTY_ENABLE_SGPR_DISPATCH_PTR;
+    if (variant == 5)
+      desc.compute_pgm_rsrc2 |= kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_INFO;
+    if (variant == 6)
+      desc.private_segment_fixed_size = 4;
+    if (variant == 7)
+      desc.compute_pgm_rsrc2 |= kd::COMPUTE_PGM_RSRC2_ENABLE_PRIVATE_SEGMENT;
+    if (variant == 8)
+      RJ_AMDHSA_BITS_SET(desc.compute_pgm_rsrc2, kd::COMPUTE_PGM_RSRC2_ENABLE_VGPR_WORKITEM_ID, 1);
+    if (variant == 9)
+      target = rocjitsu::IsaFamily::Cdna4;
+    EXPECT_FALSE(plan_dbi_kernarg_preload(desc, target, 176, &error));
+    EXPECT_FALSE(error.empty());
+  }
+}
+
 TEST(BuildDbiEntryPrologue, ExplicitEffectiveSizeLeavesUnspecifiedDescriptorIntact) {
   const KD unspecified = kernarg_descriptor();
   const DbiEntryStorage storage = {.persistent_base = 26, .entry_temp_base = 28};
