@@ -350,9 +350,10 @@ The suites each fork adds, with their files and jobs, are in the [validation pla
 | `test/host/fakes/rccl_mseg_fakes.*` | 1 | fakes for the `rccl_dev_runtime.cc` gates in host tests |
 | `test/host/fakes/net_ib_mseg_params*.cc` (new) | 3 | `net_ib` parameter definitions, hand-copied because the fork binaries link no `net_ib` unit; `NetIbMsegParamCopies` fails when they drift |
 | `test/transport/NetIbMPI/NetIbMsegInspect.hpp` (new) | 2 | inspection helpers for the `*_mseg` reruns of the `net_ib` MPI suites |
-| `test/common/IbFakePostSend.hpp`, `MultiSegmentVmmHelpers.hpp`, `TestChecks.hpp` (new) | 3, 4 | fake post-send and multi-segment VMM allocation (`AllocSegmentedVmm`) |
+| `test/host/IbVerbsScene.h` (develop, adapted) | 3 | the shared fake verbs scene; its `ibv_post_send` records every WR and can reject a chain whole or after a prefix, for the send-path fixtures and the host tests |
+| `test/common/MultiSegmentVmmHelpers.hpp`, `TestChecks.hpp` (new) | 3, 4 | multi-segment VMM allocation (`AllocSegmentedVmm`) |
 | `test/common/HybridVmmHelpers.hpp`, `MultiSegmentTestSupport.hpp` (new) | 4 | hybrid host and device VMM windows, freed collectively; `AllocHybridVmm` builds on `AllocSegmentedVmm` |
-| `test/host/transport/derived_transport_tests.cmake`, `derived_transport_tests*.h`, `derived_transport_tests_check.cc` (new) | 4 | compile-twice: build `net_ib`'s host tests against the fork through `rename_map.txt`; `NetIbMsegBaseTestExclusions` self-checks |
-| `test/host/transport/net_ib_multiseg/host_tests.cmake`, `shim/` (new) | 4 | the four IB-MSEG host-test binaries; the seam shims for `connect.cc`, `gin.cc`, `p2p.cc` |
+| `test/host/transport/derived_transport_tests.cmake`, `derived_transport_tests*.h`, `derived_transport_tests_check.cc` (new) | 3 | compile-twice: build `net_ib`'s host tests against the fork through `rename_map.txt`; `NetIbMsegBaseTestExclusions` self-checks |
+| `test/host/transport/net_ib_multiseg/host_tests.cmake`, `shim/` (new) | 3, 4 | the four IB-MSEG host-test binaries; the seam shims for `connect.cc`, `gin.cc`, `p2p.cc` |
 
 The `net_ib_multiseg/*-test.cc` files hold only the fork's own tests on top of the included `net_ib` tests; see [compile-twice host tests](multi_segment_fork_plugin.md#compile-twice-host-tests).

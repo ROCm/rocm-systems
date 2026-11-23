@@ -62,10 +62,10 @@ flowchart TD
 
 | Fork | Approximate change over the parent (whole tree) |
 |---|---|
-| 1: core gate | 51 files, about +2,200 / −50 over develop |
-| 2: net_ib copy | 62 files, about +12,900 / −120; about 10,900 of the added lines are the renamed copy |
-| 3: registration and P2P | 65 files, about +14,200 / −140, most of it tests |
-| 4: RMA and GIN | 70 files, about +10,700 / −5,200 (the compile-twice test change removes the hand-copied host tests) |
+| 1: core gate | 52 files, about +2,400 / −70 over develop |
+| 2: net_ib copy | 64 files, about +13,300 / −120; about 10,900 of the added lines are the renamed copy |
+| 3: registration and P2P | 67 files, about +10,500 / −210; about 5,900 of the added lines are tests |
+| 4: RMA and GIN | 45 files, about +10,200 / −270; about 5,100 of the added lines are tests |
 | 5: IB-CAST base (paused) | the develop `net_ib` to `net_ib_cast` delta, a few thousand lines; no commits yet |
 | 6: IB-CAST multi-segment (not started) | CAST-specific multi-segment hooks |
 
@@ -78,6 +78,7 @@ The AICOMRCCL-3085 PD-reference fix for IB-CAST is a standalone change from deve
 - NET registration: a multi-segment buffer goes through `regMrDmaBuf` with fd -1 (one helper, `rcclNetRegMultiSeg`) only when the net flag is set, and stages otherwise. No new plugin pointer-type bit is added.
 - Symmetric windows: RMA registers a multi-segment window only with the RMA flag, equal segment counts on every rank, and a segment table that fits; GIN only on the proxy backend. An RMA put on a window without an RMA registration returns `ncclInvalidUsage`, and hierarchical CE falls back when either window has none.
 - Host owner fd for hybrid windows under `NCCL_SYM_REUSE_SYSMEM_HANDLES=1`: a rank that exported its own host handle uses its fd; otherwise it borrows the fd of the one rank that exported the segment, and with several exporters it borrows none. Every rank agrees on the fetch result, also with GIN off; see [host owner DMA-BUF](multi_segment_gin_rma.md#host-owner-dma-buf).
+- Handle type per segment: symmetric windows export and import each LSA segment with its own type (the comm type if the allocation has it, else FABRIC, else POSIX), so a POSIX-only segment works under `NCCL_MNNVL_ENABLE=1`. A POSIX segment that an LSA rank on another host would import fails the window on every rank with `ncclInvalidUsage`, decided from gathered data before any import. The RMA proxy keeps DMA-BUF on a NIC without `NCCL_PTR_CUDA`, which registers GPU memory only that way.
 - `TODO(ROCM-29810)` is removed: the runtime fix ships in 7.0.2.x and 10.3. The host-owner type propagation it described stays.
 - Headers: `transport/rccl_mseg.h` (the per-registration cap `RCCL_IB_REG_SEG_DEFAULT`) and `rccl_mseg_rma.h` (segment-table fit, in-flight cap `RCCL_RMA_MAX_INFLIGHT_REQUESTS`). They are the only `rccl_mseg*` headers in `src/transport/`.
 - Changelog fragment `changelog.d/mseg-core-dmabuf-multiseg.changed.md`; it says that with `NCCL_SYM_REUSE_SYSMEM_HANDLES=1`, GIN registers a host segment "through its owner's fd".
@@ -98,10 +99,12 @@ The AICOMRCCL-3085 PD-reference fix for IB-CAST is a standalone change from deve
 - Mismatch check: each side puts its decision in the connect metadata (`useMultiSeg`); when the two differ, the accepting side WARNs (naming `NCCL_MULTI_SEGMENT_REGISTER`, `NCCL_DMABUF_ENABLE` and `NCCL_IB_RESILIENCY_PORT_FAILOVER`), closes the socket before replying and returns `ncclInvalidUsage`, so neither side reads the CTS in the wrong layout. The connecting side usually sees the socket close.
 - CTS: the receiver sends the overlapped segments in the CTS write and marks it with the layout bit, inline for up to four, otherwise as a reference the sender reads once into a cache. Single-segment receives keep the short CTS write. Each layout line carries the receive's index.
 - Memory: only a `useMultiSeg` comm pays for the multi-segment state. Each side's 128 KiB CTS FIFO becomes a 512 KiB slot array, and the sender adds the send cursor and the layout cache (about 11 KiB); a legacy comm keeps develop's FIFO on each side as a separate allocation and allocates a cursor only if it sends from a multi-segment handle.
-- Send: one WR fill builds every send, single-segment being the one-entry case; each write stays inside one local and one remote segment; a segmented send posts one slice per progress call; a partial post keeps or frees its request correctly; `isend` returns the post error.
+- Send: one WR fill builds every send, single-segment being the one-entry case; each write stays inside one local and one remote segment; a segmented send chains up to eight slices into each QP post and posts the rest when that post completes; a partial post keeps or frees its request correctly; `isend` returns the post error.
 - Flush: one read through the MR of the segment that holds the last receive's first byte; segmented sends write the GDR flush flag. With relaxed ordering off, the scratchpad write is posted inline, as in `net_ib`.
 - Observability: each send comm counts its segmented posts, their WRs and the posts that reach a later segment (`rcclIbSegStats`); `rcclIbSendCommSegStats` reads them for tests, and a `NET/IB` TRACE line logs each segmented slice.
 - Code: `seg_*.h`, `seg_p2p.cc` and `p2p_multiseg.cc` inside the fork, with hooks in the copied files. The design is in [IB-MSEG NET/IB P2P](multi_segment_netib_wire.md).
+- P2P IPC in the core (`transport/p2p.cc`) exports and imports each segment with its own handle type, by the same rule as symmetric windows; a POSIX segment for a peer on another host leaves the buffer unregistered for that peer.
+- The hand-copied IB-MSEG host tests are replaced by the [compile-twice host tests](#compile-twice-host-tests).
 
 ### Fork 4: RMA and GIN
 
@@ -112,7 +115,7 @@ The AICOMRCCL-3085 PD-reference fix for IB-CAST is a standalone change from deve
 - Observability: each RMA context counts the rounds it posts, their data WRs and the rounds that end past the first segment, at post time so the probe build of a first round is not counted; `rcclRmaIbProxySegStats` reads them per peer, and a `NET/IB/RMA` TRACE line logs where each round ends.
 - `alloc.h`'s host-segment query is `rcclCuMemIsSysmemSegment` and releases the retained handle when the properties query fails.
 - Fork-local helpers: `seg_export_mseg.h`, `seg_sym_mseg.h`, `seg_rma_mseg.h`, `seg_rma_round_mseg.h`. The design is in [GIN/RMA](multi_segment_gin_rma.md).
-- The hand-copied IB-MSEG host tests are replaced by the [compile-twice host tests](#compile-twice-host-tests).
+- The GIN, RMA and queue-depth host tests go after the included `net_ib` tests in the [compile-twice](#compile-twice-host-tests) binaries.
 
 ### Fork 5: IB-CAST base (planned)
 
@@ -145,7 +148,7 @@ The fork 2 copy is develop `net_ib` with its global symbols, header names and in
 
 ## Compile-twice host tests
 
-The IB-MSEG host binaries compile the `net_ib` host test files and fakes a second time, against the fork's units, so every `net_ib` host test keeps checking the fork without a hand-kept copy. The fork-only tests stay in the IB-MSEG test files, which include the `net_ib` ones. This replaced about 4,450 copied lines in fork 4.
+The IB-MSEG host binaries compile the `net_ib` host test files and fakes a second time, against the fork's units, so every `net_ib` host test keeps checking the fork without a hand-kept copy. The fork-only tests stay in the IB-MSEG test files, which include the `net_ib` ones. This replaced about 4,450 copied lines in fork 3.
 
 - A generic module, `test/host/transport/derived_transport_tests.cmake`, handles any transport derived from one or more base transports. Per base, it generates at configure time a force-included alias header from the base's rename map, minus the names the hand-written seam units (`shim/connect.cc`, `gin.cc`, `p2p.cc`) alias back, and header shims that resolve the base's includes to the derived headers.
 - Configure fails when a seam unit's `#define` names a rename-map entry on either side but does not reverse that entry.

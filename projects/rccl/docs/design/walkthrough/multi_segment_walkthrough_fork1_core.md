@@ -18,10 +18,11 @@ Fork 1 changes only core RCCL. It adds two comm-level flags that say whether the
 | `src/transport/rccl_mseg_rma.h` | the RMA segment-table budget and the in-flight cap |
 | `src/CMakeLists.txt` | lists the two headers |
 | `src/transport/net.cc` | multi-segment branch of the send and receive proxy register handlers |
-| `src/dev_runtime.cc`, `src/dev_runtime_internal.h` | minimum segment count, host owner fds, GIN and RMA window gates, RMA deregister |
+| `src/dev_runtime.cc`, `src/dev_runtime_internal.h` | minimum segment count, host owner fds, the handle type per LSA segment and the cross-host POSIX refusal, GIN and RMA window gates, RMA deregister |
+| `src/include/p2p.h` | `rcclShareableHandleType`, the per-allocation handle-type rule shared with P2P IPC |
 | `src/gin/gin_host.cc`, `src/include/gin/gin_host.h`, `src/include/gin/gin_host_win_stub.h`, `src/os/windows_stubs.cc` | `ncclGinRegister` registers with a published owner fd; `rcclGinRegisterMultiSeg` passes fd -1 to GIN proxy backends |
 | `src/gin/gin_host_proxy.cc`, `src/include/gin/gin_host_proxy.h` | the GIN proxy's `regMrSymDmaBuf` entry (fd -1 without DMA-BUF registers plain), queue-size cap and `rcclGinProxySetMultiSeg` |
-| `src/rma/rma_proxy.cc`, `src/include/rma/rma_proxy.h` | per-peer in-flight cap in `ncclRmaProxyCtxAlloc`; `rcclRmaProxyRegisterMultiSeg` registers a multi-segment window with fd -1 |
+| `src/rma/rma_proxy.cc`, `src/include/rma/rma_proxy.h` | per-peer in-flight cap in `ncclRmaProxyCtxAlloc`; `rcclRmaProxyRegisterMultiSeg` registers a multi-segment window with fd -1; `rcclRmaProxyStripDmaBuf` applies the DMA-BUF-off default only on a NIC that takes GPU VAs |
 | `src/include/plugin/net/net_v12.h` | documents the fd -1 convention above `regMrDmaBuf` |
 | `src/rma/rma_proxy_launch.cc` | rejects a put on a window without an RMA registration |
 | `src/ce_coll.cc` | hierarchical CE falls back when a window has no RMA registration |
@@ -212,6 +213,14 @@ flowchart TD
 4. `NCCLCHECKGOTO(mem->hostOwnerFdStatus, ...)` then fails the obtain on every rank if any rank failed, before teams, GIN or RMA start their own collectives. Without this agreement a failed rank would leave its peers waiting in the next collective.
 5. Once `primaryAddr` is set (the caller's VA or the rank's LSA flat slot), `symMemoryPublishHostOwnerFds` publishes the owner fds by VA. It must run after `primaryAddr` is known and before GIN or RMA registration, which look the fds up by VA.
 6. The rest is develop order: CFT teams, team binding, linking `mem` into `memHead`, then `symMemoryRegisterGin` when `devr->ginEnabled` (otherwise `numGinSegments = 1` until GIN activation) and `symMemoryRegisterRma` when `ncclRmaProxyEnabled(comm)`.
+
+### Handle type per LSA segment
+
+With `NCCL_MNNVL_ENABLE=1` the comm's handle type is FABRIC, and develop exported and imported every LSA segment with it, so a POSIX-only segment (host VMM, or a DeepEP-style mixed window) failed in `cuMemExportToShareableHandle`.
+
+1. Each `symLsaMessage` now carries `handleType`, set from `rcclShareableHandleType(prop)` (`src/include/p2p.h`): the comm type when the allocation supports it, else FABRIC, else POSIX. A POSIX segment is shared through the proxy's fd path; any other type is exported into `fabricHandle`. The importer uses the type from the message, not its own comm type.
+2. A POSIX fd travels only over the proxy's local socket. After the all-gather and the host-type agreement, `symLsaRefusePosixAcrossHosts` scans the gathered messages: a POSIX segment that some LSA rank on another host would have to import fails the window with `ncclInvalidUsage` and a WARN that names `CU_MEM_HANDLE_TYPE_FABRIC`. It uses gathered data only and the import loop's reuse rule (a host segment the importer maps from its own handle is never fetched), so every LSA rank refuses together before any import or barrier.
+3. The [host owner fd](#host-owner-fd) steps use the segment's own type: a rank exports its own owner fd only for a POSIX host segment, and `symMemoryGetHostOwnerFd` fetches one only from an owner whose segment is POSIX and on the same host.
 
 ## Host owner fd
 
@@ -498,7 +507,7 @@ static ncclResult_t rcclRmaProxyRegMrSymSegments(ncclRma_t* rmaComm, void* rmaCo
 }
 ```
 
-3. Without `walkSegments` (single-segment windows), develop's `ncclRmaProxyRegMrSym` runs with `NCCL_PTR_CUDA` and `sym_buffer = true`. Builds with `NCCL_CUMEM_DMABUF_EXPORT_GATE` strip DMA-BUF support when `ncclCuMemEnable()` is false; other builds strip it when the RMA proxy's DMA-BUF parameter is off. With DMA-BUF, `getDmaBufFd` exports the whole page-aligned range (with `cuMemGetHandleForAddressRange` under the export gate with cuMem on, otherwise with the HSA portable export), then `regMrSymDmaBuf` runs with offset 0 and the fd is closed; if the export fails it calls `regMrSym`.
+3. Without `walkSegments` (single-segment windows), develop's `ncclRmaProxyRegMrSym` runs with `NCCL_PTR_CUDA` and `sym_buffer = true`. Builds with `NCCL_CUMEM_DMABUF_EXPORT_GATE` strip DMA-BUF support when `ncclCuMemEnable()` is false; other builds strip it when the RMA proxy's DMA-BUF parameter (`NCCL_RMA_USE_DMABUF`, off by default) is off and the NIC advertises `NCCL_PTR_CUDA` (`rcclRmaProxyStripDmaBuf`). A NIC without `NCCL_PTR_CUDA` registers GPU memory only through DMA-BUF, so stripping it there failed the address registration and the communicator init. With DMA-BUF, `getDmaBufFd` exports the whole page-aligned range (with `cuMemGetHandleForAddressRange` under the export gate with cuMem on, otherwise with the HSA portable export), then `regMrSymDmaBuf` runs with offset 0 and the fd is closed; if the export fails it calls `regMrSym`.
 4. GIN, device-only multi-segment window: the window is one GIN segment, registered through `rcclGinRegisterMultiSeg`, so the GIN proxy backend gets fd -1 ([GIN window registration](#gin-window-registration)). `ncclGinProxyRegMrSymDmaBuf` forwards fd -1 to the RMA backend's `regMrSymDmaBuf`, or, when DMA-BUF is not usable, calls the RMA backend's `regMrSym`. Neither exports a fd.
 5. GIN, hybrid window: each physical segment is its own GIN segment, registered through `ncclGinRegister`. Host segments with an owner fd take `ncclGinProxyRegMrSymDmaBuf` with that fd. Device segments have no published fd, so `ncclGinProxyRegMrSym` runs: for `NCCL_PTR_CUDA` with DMA-BUF enabled and supported it exports the segment's range with `getDmaBufFd` (`cuMemGetHandleForAddressRange` over the page-aligned length), calls the RMA backend's `regMrSymDmaBuf` with offset 0 and closes the fd. If that registration fails it retries with a non-DataDirect export; if no export succeeds it calls `regMrSym`. That export covers one physical segment, so it is exact.
 6. The gates admit a multi-segment window only when `comm->rcclMultiSegRma` says the RMA backend registers one MR per segment and walks the segments when it gets fd -1 (see the comment on `rcclDevrRmaRegistersMultiSegment`). The fd -1 convention is the one the NET path uses ([NET proxy registration](#net-proxy-registration)). The backend side is in [the fork 4 walkthrough](multi_segment_walkthrough_fork4_gin_rma.md).

@@ -22,10 +22,10 @@ sequenceDiagram
  Rc->>S: one write: layout prefix, then CTS entries, idx last
  Sn->>S: idx on every line, nreqs bounded
  Sn->>Q: read referenced layouts once, if any
- Sn->>Q: first slice per QP from rcclIbFillSendWrs
+ Sn->>Q: first post per QP from rcclIbFillSendWrs, up to eight slices
  loop until every receive is done
- Q-->>P: signaled slice completes
- P->>Q: next slice on that QP
+ Q-->>P: signaled post completes
+ P->>Q: next slices on that QP
  end
  P->>Q: last post carries the WRITE_WITH_IMM tail
 ```
@@ -119,11 +119,11 @@ Each hook, where it is called from and the order the code runs in are in the [fo
 
 ### Send progress
 
-Every IB-MSEG send goes through `rcclIbFillSendWrs`, called from `IbMsegMultiSend`. Per QP, `IbMsegMultiSend` computes develop's chunk and stores `[off, end)` per receive in `comm->sendCursor` (`rcclIbSendCursor`, `common_mseg.h`), allocated with the CTS slots; a legacy-CTS comm allocates it on its first segmented send and otherwise keeps the offsets on the stack. Each fill moves at most one slice per receive, a slice being the run inside one local and one remote segment (`rcclIbSegCursor` over the `seg` table each side's `rcclIbSendSegTable` embeds, filled by `rcclIbSegFillWr`). The post that finishes every receive ends with develop's tail (sizes write, flush flag write, or the last data WR with the immediate); an earlier post signals its last write instead. While a QP's slice is outstanding the requests hold one extra event on that device (`rcclIbSendHoldSlice`); `rcclIbSendSliceDone` clears it on completion and `rcclIbSendProgress` posts the next slice. Slots post in FIFO order, so a later slot waits (`sendCursor->queued`) until the active one has posted its last slice.
+Every IB-MSEG send goes through `rcclIbFillSendWrs`, called from `IbMsegMultiSend`. Per QP, `IbMsegMultiSend` computes develop's chunk and stores `[off, end)` per receive in `comm->sendCursor` (`rcclIbSendCursor`, `common_mseg.h`), allocated with the CTS slots; a legacy-CTS comm allocates it on its first segmented send and otherwise keeps the offsets on the stack. A slice is the run inside one local and one remote segment (`rcclIbSegCursor` over the `seg` table each side's `rcclIbSendSegTable` embeds, filled by `rcclIbSegFillWr`). Each fill chains the slices of each receive into one post, up to eight data WRs (`rcclIbSendMaxDataWrs`, clamped to the comm's SGE pool), and keeps one WR for every later receive that still has bytes, so each pending receive moves in every post. The post that finishes every receive ends with develop's tail (sizes write, flush flag write, or the last data WR with the immediate); an earlier post signals its last write instead. While a QP's post is outstanding the requests hold one extra event on that device (`rcclIbSendHoldSlice`); `rcclIbSendSliceDone` clears it on completion and `rcclIbSendProgress` posts the QP's next slices. Slots post in FIFO order, so a later slot waits (`sendCursor->queued`) until the active one has posted its last slice.
 
 A send whose buffers are one segment on both sides finishes in the first fill, as on develop. A zero-length receive posts one 0-byte write in the first fill; its rkey comes from `IbMsegSegmentForZeroLengthOffset`. A sizes WR is added when `nreqs > 1`, or when the send is split and the receiver does not match by index, so a single segmented receive reports its full size.
 
-**Failed posts.** If a slice post fails, the held event of that QP is dropped, so the request fails through `Test()` instead of waiting for a completion that will not come. The first post and a resumed post share `rcclIbPostSendWrs` (`p2p.cc`), which also drops one event per request for each later QP that will not post (and for this QP when it accepted nothing), then marks the comm fatal. `NetIbSegmentedSendPrefixTests` covers these cases on the host.
+**Failed posts.** If a non-final post fails, the held event of that QP is dropped, so the request fails through `Test()` instead of waiting for a completion that will not come. The first post and a resumed post share `rcclIbPostSendWrs` (`p2p.cc`), which also drops one event per request for each later QP that will not post (and for this QP when it accepted nothing), then marks the comm fatal. `NetIbSegmentedSendPrefixTests` covers these cases on the host.
 
 ### Independent offsets
 
@@ -151,7 +151,7 @@ The host boundary-math tests and the MPI offset and boundary tests (`NetIbMultiS
 
 ## Step pipeline and streams
 
-The kernels run on the user stream; a host proxy progress thread runs both `sendProxyProgress` and `recvProxyProgress`. Each step uses slot `step % NCCL_STEPS`, so up to 8 steps per connection are in flight. Because the sender posts only one slice per QP per progress call and one segmented slot at a time, the queues do not reserve a worst-case chain per step.
+The kernels run on the user stream; a host proxy progress thread runs both `sendProxyProgress` and `recvProxyProgress`. Each step uses slot `step % NCCL_STEPS`, so up to 8 steps per connection are in flight. Because a post carries at most eight data WRs plus the tail and only one segmented slot posts at a time, the queues do not reserve a worst-case chain per step.
 
 ```mermaid
 %% caption: One P2P step through a NCCL_STEPS slot
@@ -163,7 +163,7 @@ sequenceDiagram
  KR->>RP: slot free
  RP->>SP: irecv: one write, layout prefix then CTS, idx last
  KS->>SP: data ready in the slot
- SP->>RP: slices, one per QP per progress call
+ SP->>RP: up to eight slices per QP post
  SP->>RP: last post with the immediate
  Note over RP: test sees the immediate, then the flush read
  RP->>KR: tail advances, data visible
@@ -176,11 +176,11 @@ sequenceDiagram
 
 ## Observability
 
-Each send comm counts its segmented posts, their data WRs and the posts in which a slice reached a segment past the first on either side (`rcclIbSegStats` in `segStats`, relaxed atomic adds). The counters exist so tests can prove a transfer took the segmented path rather than only checking its bytes; `rcclIbSendCommSegStats` reads them. With `NCCL_DEBUG=TRACE`, every slice logs its offset, length and local and remote segment (`NET/IB: segmented send slice`).
+Each send comm counts its segmented posts, their data WRs and the posts in which a slice reached a segment past the first on either side (`rcclIbSegStats` in `segStats`, a relaxed load and store per counter, because the progress thread is the only writer). The counters exist so tests can prove a transfer took the segmented path rather than only checking its bytes; `rcclIbSendCommSegStats` reads them. With `NCCL_DEBUG=TRACE`, every slice logs its offset, length and local and remote segment (`NET/IB: segmented send slice`).
 
 ## Queue sizing
 
-A P2P send post is at most one slice per receive plus the tail, so the sender QP keeps `2 * NET_IB_MAX_REQUESTS` (512). Only GIN/RMA proxy comms (`isRma`, connected with `nQpsPerDev > 0`: the GIN collective ring and the per-peer context comms) with the switch on take `RCCL_RMA_SEND_QP_WRS` (2080) through `rcclIbSendQpWrs(isRma)` in `connect.cc`; see [GIN/RMA](multi_segment_gin_rma.md#rounds). The CTS QP keeps develop's depth, because the layout travels in the CTS write. All depths are in [QP depths](multi_segment_current.md#qp-depths).
+A P2P send post is at most eight data WRs plus the tail, bounded by the comm's `wrs` and `sges` arrays exactly as develop's largest multi-receive post is, so the sender QP keeps `2 * NET_IB_MAX_REQUESTS` (512). Only GIN/RMA proxy comms (`isRma`, connected with `nQpsPerDev > 0`: the GIN collective ring and the per-peer context comms) with the switch on take `RCCL_RMA_SEND_QP_WRS` (2080) through `rcclIbSendQpWrs(isRma)` in `connect.cc`; see [GIN/RMA](multi_segment_gin_rma.md#rounds). The CTS QP keeps develop's depth, because the layout travels in the CTS write. All depths are in [QP depths](multi_segment_current.md#qp-depths).
 
 ## Switch-off and memory cost
 
@@ -199,7 +199,9 @@ A P2P send post is at most one slice per receive plus the tail, so the sender QP
 
 **A copied segmented send.** A second send function next to `IbMsegMultiSend` would duplicate develop's chunking and tail logic. The fork keeps one send function, which calls the fill for every chain.
 
-**A worst-case chain per step.** Posting a whole segmented send at once needs a send QP sized for the largest chain in every in-flight step. Posting one slice per QP per progress call keeps develop's depth.
+**A worst-case chain per step.** Posting a whole segmented send at once needs a send QP sized for the largest chain in every in-flight step. Capping a post at the eight data WRs develop's arrays already hold keeps develop's depth.
+
+**One slice per post.** The first version posted one slice per receive per QP and the next only after that completion, so a chunk crossing k boundaries paid k completion round trips. On two-node Thor2 RoCE that held 4 to 64 MB segmented sends at 37 to 39 GB/s; chaining up to eight slices per post brings them within 3% of a one-segment buffer (46.5 to 49.0 GB/s at 16 and 64 MB), and single-segment latency from 8 bytes to 256 KB stays within 1.1%.
 
 ## Review checklist
 
@@ -207,7 +209,7 @@ A P2P send post is at most one slice per receive plus the tail, so the sender QP
 - Only P2P comms with the switch on, not GIN and not resilient, set `useMultiSeg`; the connect fails when the two ends differ.
 - Peer `nreqs` bounded before use; layout line stamps checked; inline and referenced layouts validated.
 - Independent local and remote tables; zero-length rkey from `IbMsegSegmentForZeroLengthOffset`.
-- A slice post holds one event per QP; a failed post drops it.
+- A post that does not finish its receives holds one event per QP; a failed post drops it. A post carries at most `rcclIbSendMaxDataWrs` data WRs and every pending receive gets one.
 - Flush posts one read per device.
 - With the switch off, connect metadata, CTS memory and QP depths match develop.
 - `net.cc` passes fd -1 only when `rcclMultiSegNet` is set, which needs IB-MSEG.

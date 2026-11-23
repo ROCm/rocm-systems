@@ -56,7 +56,7 @@ sequenceDiagram
  Note over A,B: every rank checks status and counts, then gathers offsets, VAs and rkeys
  Note over A,B: NET/IB P2P transfer, per buffer
  B->>A: one write: layout prefix, then the CTS entries
- A->>B: one slice per QP per progress call
+ A->>B: up to eight slices per QP post, next post on completion
 ```
 
 The details are in [GIN/RMA on IB-MSEG and core](multi_segment_gin_rma.md) and [IB-MSEG NET/IB P2P](multi_segment_netib_wire.md); the planned IB-CAST work is in the fork 6 design for [P2P](multi_segment_netib_cast.md) and [GIN/RMA](multi_segment_netib_cast_gin.md). The rules every path must keep are in the [current contract](multi_segment_current.md).
@@ -130,10 +130,10 @@ The stack is linear on develop, one fork per pull request on [ROCm/rocm-systems]
 
 | Fork | Scope | State |
 |---|---|---|
-| 1: core gate | comm-level plugin multi-segment flags in core, GIN/RMA window gates, RMA in-flight cap, host owner fd borrowed only when exactly one rank can export it | implemented |
+| 1: core gate | comm-level plugin multi-segment flags in core, GIN/RMA window gates, RMA in-flight cap, host owner fd borrowed only when exactly one rank can export it, per-segment handle type in symmetric windows | implemented |
 | 2: net_ib copy | renamed copy of `net_ib` as IB-MSEG plus `rename_map.txt`; plugin selection, RMA backend choice, P2P policy, RAS list; `*_mseg` runner jobs | implemented |
-| 3: registration and P2P | per-segment registration and multi-segment P2P in IB-MSEG: one-write CTS with the layout prefix, sliced send, one-read flush; connect-time `useMultiSeg` match | implemented |
-| 4: RMA and GIN | IB-MSEG GIN and RMA windows: one MR per physical segment, consensus, RMA rounds, RMA send-queue depth; compile-twice host tests | implemented |
+| 3: registration and P2P | per-segment registration and multi-segment P2P in IB-MSEG: one-write CTS with the layout prefix, sliced send with up to eight slices per post, one-read flush; connect-time `useMultiSeg` match; per-segment handle type in P2P IPC; compile-twice host tests | implemented |
+| 4: RMA and GIN | IB-MSEG GIN and RMA windows: one MR per physical segment, consensus, RMA rounds, RMA send-queue depth | implemented |
 | 5: IB-CAST base | develop's `net_ib` to `net_ib_cast` differences replayed onto the fork, so AINIC autodetect selects it with IB-CAST's features | paused since 2026-11-24; no commits |
 | 6: IB-CAST multi-segment | IB-CAST-specific pieces: BY_INDEX immediate flag, one segmented group at a time, CAST CQ poll, IB-CAST RMA record with magic and version | not started |
 

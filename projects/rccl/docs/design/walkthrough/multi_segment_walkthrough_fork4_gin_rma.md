@@ -32,14 +32,8 @@ Fork 4 teaches the IB-MSEG RMA backend (`IbMsegRmaIbProxy`, in `src/transport/ne
 
 | File | Role in this fork |
 |---|---|
-| `test/host/transport/derived_transport_tests.cmake` (new) | Generic module that compiles a base transport's host tests against a derived transport: alias header, header shims, exclusion lists. |
-| `test/host/transport/derived_transport_tests.h`, `_begin.h`, `_end.h`, `_check.cc` (new) | Registers base tests minus exclusions, and the self-check suite. |
-| `test/host/transport/net_ib_multiseg/host_tests.cmake` (new) | Declares IB-MSEG as derived from `net_ib` and its four host binaries; the Connect binary keeps fork 3's two directory definitions for the parameter-copy drift check. |
-| `test/host/transport/host_tests.cmake` | Adds the `NET_IB_MSEG_*_CC_PATH` definitions and includes the IB-MSEG file in place of the four hand-written binaries. |
-| `test/host/transport/net_ib_multiseg/connect-test.cc`, `gin-test.cc`, `net-ib-p2p-test.cc`, `reg-test.cc` | Include the `net_ib` test file, then the fork's own tests; most hand copies are removed. |
-| `test/host/transport/net_ib_multiseg/shim/connect.cc`, `gin.cc`, `p2p.cc` (new) | Seam units that alias fork symbols back to `net_ib` names inside the base test's seam window. |
-| `test/host/fakes/transport_net_ib_mseg_*` and `NetIbMsegGlobals.h` (removed) | Hand-copied fakes replaced by the `net_ib` fakes compiled against the fork. |
-| `test/host/fakes/net_ib_mseg_p2p_multiseg_fakes.cc`, `net_ib_multiseg_fakes.cc`, `test/host/IbVerbsScene.h` | Link stubs, and a fake `ibv_post_send` that can accept a prefix before failing. |
+| `test/host/transport/net_ib_multiseg/gin-test.cc`, `connect-test.cc`, `host_tests.cmake`, `shim/gin.cc` | The GIN, RMA and queue-depth host tests after fork 3's included `net_ib` tests, and the seam aliases they need. |
+| `test/host/fakes/net_ib_mseg_p2p_multiseg_fakes.cc`, `net_ib_multiseg_fakes.cc` | Link stubs for the GIN and RMA units. |
 | `test/host/gin/*`, `test/host/init-test.cc`, `test/host/alloc-test.cc` | Pin the GIN proxy flag hand-off, the comm RMA flag and the released handle. |
 | `test/transport/RmaMPI/RmaMultiSegmentMPITests.cpp` (new), `RmaMPITestBase.hpp` | MPI tests for registration, operations and the post path. |
 | `test/RmaSegmentMathTests.cpp`, `test/RegistrationMPITests.cpp`, `test/transport/NetIbMPI/NetIbMultiSegmentMPITests.cpp`, `test/common/*` | Host math tests, window-level registration tests, shared VMM and hybrid helpers. |
@@ -533,46 +527,7 @@ With the switch on, a one-segment window does not take every develop step:
 
 ## Compile-twice host tests
 
-The four IB-MSEG host binaries compile the `net_ib` host test files and fakes against the fork's units, so the `net_ib` tests keep checking the copy without a hand-kept duplicate. The design and the developer rule are in [compile-twice host tests](../multi_segment_fork_plugin.md#compile-twice-host-tests).
-
-```mermaid
-%% caption: Compile-twice: generated aliases and shims, then base tests registered minus exclusions
-flowchart TD
- map["rename_map.txt"] --> names["names.h alias header"]
- seam["shim/*.cc seam aliases"] --> names
- hdr["fork _mseg headers"] --> shim["net_ib header shims"]
- lists["EXCLUDE and ENABLE lists"] --> inc["excluded and enabled .inc"]
- names --> bin["derived binary, names.h force-included"]
- shim --> bin
- inc --> bin
- bin --> tf{"base TEST_F excluded?"}
- tf -->|no| reg["RegisterTest, re-enable DISABLED_"]
- tf -->|yes| skip["compiled, not registered"]
- reg --> chk["NetIbMsegBaseTestExclusions"]
- skip --> chk
- classDef netib fill:#e0f5f8,stroke:#008299,color:#1d1d1f
- classDef okpath fill:#e8f8ec,stroke:#34c759,color:#1d1d1f
- classDef neutral fill:#f9f9fb,stroke:#d1d1d6,color:#1d1d1f
- class map,seam,hdr,lists,names,shim,inc,bin,tf netib
- class reg,chk okpath
- class skip neutral
-```
-
-Configure time, `test/host/transport/derived_transport_tests.cmake`:
-
-1. `test/host/transport/net_ib_multiseg/host_tests.cmake` calls `rccl_derived_transport_tests` with `DERIVED net_ib_multiseg`, `HEADER_SUFFIX _mseg`, `SELF_CHECK_SUITE NetIbMsegBaseTestExclusions` and one `BASE net_ib` block: `RENAME_MAP tools/scripts/net_ib_multiseg/rename_map.txt`, `SEAM_DIR shim`, and `KEEP_ALIASES` for five names the tests use outside the seam window.
-2. `_rccl_derived_gen_names` reads every `<base name> <derived name>` entry of the rename map (configure fails on a malformed line) and writes `derived_transport/net_ib_multiseg/net_ib/names.h` in the build directory with one `#define <base> <derived>` per entry. It leaves out the names that a seam unit in `shim/` defines back (`#define <derived> <base>`), unless they are in `KEEP_ALIASES`. A seam `#define` that names a map entry on either side but does not reverse it fails configure.
-3. `_rccl_derived_gen_shims` writes, for each `src/transport/net_ib_multiseg/*_mseg.h`, a shim `net_ib/<x>.h` and `transport/net_ib/<x>.h` that includes the fork header, and removes stale shims. Generated files are rewritten only when their content changes.
-4. Per binary, `rccl_add_derived_transport_binary` checks that the base is declared, and `_rccl_derived_gen_lists` writes `derived_tests_excluded.inc` and `derived_tests_enabled.inc`. `EXCLUDE_BASE_TESTS` takes `<Suite.Name> <tag>` pairs, where the tag is `replaced` (the derived file has a test of the same name), `lagging` (a base change the fork has not taken yet) or `diverged` (the fork differs by design; the comment names the fork test that covers it). `ENABLE_BASE_TESTS` takes `<Suite.DISABLED_Name>` entries to re-enable. A malformed entry fails configure.
-5. The binary is a normal `rccl_add_transport_micro_binary` plus `derived_transport_tests_check.cc`, with `-iquote` on the shim and list directories, `-include names.h`, `RCCL_DERIVED_BASE_DIR="transport/net_ib/"` and the self-check suite name.
-
-Compile and run time:
-
-1. A fork test file such as `test/host/transport/net_ib_multiseg/gin-test.cc` points `NET_IB_GIN_CC_PATH` at `shim/gin.cc`, renames the base fixture (`#define NetIbGinMicrotest NetIbMsegGinMicrotest`), and includes `transport/net_ib/gin-test.cc` between `derived_transport_tests_begin.h` and `derived_transport_tests_end.h`. `shim/gin.cc` maps a few fork names back to `net_ib` names around `#include NET_IB_MSEG_GIN_CC_PATH`, so the base test's seam window wraps the fork's `gin.cc`.
-2. `derived_transport_tests_begin.h` redefines `TEST_F` so each base test becomes a class registered by `rccl_derived_tests::RegisterBaseTest`. It records every base test, skips excluded ones, and registers the rest through `testing::RegisterTest`, dropping the `DISABLED_` prefix for re-enabled tests. Excluded tests still compile, so a base test that no longer builds against the fork fails the build. `derived_transport_tests_end.h` restores `TEST_F`. The fork's own tests follow the include.
-3. `derived_transport_tests_check.cc` adds three tests to `NetIbMsegBaseTestExclusions`: `NoExcludedBaseTestRuns` (every excluded name exists in the base file and none is registered from it; a non-`replaced` entry must have no fork test of that name), `EveryReplacedTestHasADerivedTest` (exactly one fork test, which runs in an unfiltered run), and `EveryReEnabledBaseTestIsRegistered`.
-
-The four binaries are `rccl-UnitTestsMicroTransportNetIbMsegConnect`, `rccl-UnitTestsMicroTransportNetIbMsegGin`, `rccl-UnitTestsMicroTransportNetIbMsegP2p` and `rccl-UnitTestsMicroTransportNetIbMsegReg`. The P2P binary excludes thirteen base tests as `replaced`, eight because the fork's `ctsFifo` is a pointer and five (the `PostFifo_*` and CTS-writing `Irecv_*` tests) because the receiver's `remCtsFifo.elems` is a pointer, and `DISABLED_Iflush_ReadPostFailurePropagatesError` as `diverged` (the fork chains the flush write and read in one post). The registration binary re-enables `DISABLED_RegMr_MultiDeviceFailureUnwindsEarlierRegistrations`, which the `reg.cc` unwind now satisfies.
+Fork 3 builds the four IB-MSEG host binaries from the `net_ib` host tests ([fork 3 walkthrough](multi_segment_walkthrough_fork3_p2p.md#compile-twice-host-tests)). Fork 4 adds its GIN, RMA and queue-depth tests after the included base tests in `gin-test.cc` and `connect-test.cc`, three lines to `test/host/transport/net_ib_multiseg/host_tests.cmake`, and the seam aliases its tests need to `shim/gin.cc`.
 
 ## Tests
 

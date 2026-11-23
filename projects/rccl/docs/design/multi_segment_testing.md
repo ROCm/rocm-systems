@@ -120,11 +120,11 @@ The tier covers strict-window registration and handle reuse (`DeepEP_HybridWindo
 
 ## Tests pull request
 
-A tests-only pull request on top of fork 4 adds multi-segment coverage for elastic `[GPU][CPU]` and hybrid windows, the symmetric and normal collective paths on multi-segment buffers, and CE dispatch and gating on multi-segment windows. It changes no library code. It has two commits: an adapted contributor commit that adds the coverage, then a commit that aligns the jobs and makes the result checks rank-collective.
+A tests-only pull request on top of fork 4 adds multi-segment coverage for elastic `[GPU][CPU]` and hybrid windows, the symmetric and normal collective paths on multi-segment buffers, and CE dispatch and gating on multi-segment windows. It changes no library code. It has three commits: an adapted contributor commit that adds the coverage, a commit that aligns the jobs and makes the result checks rank-collective, and a commit that covers FABRIC and mixed-handle windows, runs the multi-segment jobs on MI455 as configured, and adds the CE selector query.
 
 | File | What it holds |
 |---|---|
-| `test/multisegment/MultiSegmentRegistrationMPITests.cpp` | IPC and NET registration, cache reuse, partial NET registration, register-off slices, DeepEP and hybrid registration, elastic gating |
+| `test/multisegment/MultiSegmentRegistrationMPITests.cpp` | IPC and NET registration, cache reuse, partial NET registration, register-off slices, DeepEP and hybrid registration, elastic gating, and the `HandleType_*` windows and IPC registrations |
 | `test/multisegment/MultiSegmentCollectiveMPITests.cpp` | LSA, LSA+GIN, elastic and hybrid collectives, receive-range tests |
 | `test/multisegment/MultiSegmentCeMPITests.cpp` | `CE_RecvOffset`, its fault twin, CE elastic gating on one node and hierarchical |
 | `test/multisegment/MultiSegmentTestFixture.hpp` | the shared `UBR_MultiSegment` fixture, path checks and the receive-range runner |
@@ -137,7 +137,7 @@ The 18 `UBR_MultiSegment` tests that fork 4 has in `RegistrationMPITests.cpp` mo
 
 The new tests, by topology:
 
-- **One node, GPU windows.** Symmetric AllGather and ReduceScatter on the symmetric kernel; two receive-range tests (a range past the window that overflows staging, and a range inside the window whose shards cross segments, taking the registered pipelined path); `Generic_Reuse_BeforeCePlanBypassesRegistrationCache`, where forced CE skips IPC and NET registration; `CE_RecvOffset`, CE AllReduce with the receive window one segment in; the six single-node `CeMPI_MultiSegment` cases.
+- **One node, GPU windows.** Symmetric AllGather and ReduceScatter on the symmetric kernel; two receive-range tests (a range past the window that overflows staging, and a range inside the window whose shards cross segments, taking the registered pipelined path); `Generic_Reuse_BeforeCePlanBypassesRegistrationCache`, where forced CE skips IPC and NET registration; `CE_RecvOffset`, CE AllReduce with the receive window one segment in; the six single-node `CeMPI_MultiSegment` cases; the five `HandleType_*` tests, which build windows and IPC registrations from FABRIC, POSIX and host segments and read the first and last word of every peer segment back (the FABRIC layouts run only with `NCCL_MNNVL_ENABLE=1` on a device that exports FABRIC handles, so they skip on gfx942 and gfx950).
 - **One node, elastic and hybrid.** Elastic AllGather, AlltoAll and ReduceScatter on the normal algorithm; `CE_Elastic_Gating`, where CE selects the GPU window and rejects the elastic one; 4-rank hybrid registration and handle reuse without a GIN leg, elastic-off rejection, and AllGather, AllReduce and ReduceScatter whose receive window includes the imported CPU tail.
 - **Two nodes.** GPU LSA+GIN AllGather (symmetric only with LSA multimem, so it skips on RCCL, plus its legacy-fallback twin that runs) and AllReduce; elastic LSA+GIN AllGather, AllReduce and ReduceScatter; 8-rank hybrid AllGather, AllReduce and ReduceScatter that write, and for AllReduce also read, the CPU tail.
 - **Eight or more nodes.** `CeMPI_MultiSegment.HierarchicalAllGather`, `HierarchicalAlltoAll` and `UBR_MultiSegment.CE_Elastic_HierarchicalGating`.
@@ -146,19 +146,19 @@ How the tests check results:
 
 - **Rank-collective checks.** Result checks use `ASSERT_MPI_TRUE`, so a mismatch on one rank fails every rank instead of leaving the others waiting in the next collective. Helper calls go through `ASSERT_MPI_HELPER` (`test/common/TestChecks.hpp`), which also returns when the helper skipped the test on every rank.
 - **Per-rank fill.** Buffers are filled with a per-rank pattern of period 7, so ReduceScatter, AllGather and AlltoAll are checked at each rank's own offset. Every rank maps a hybrid window's host segments, so the hybrid ReduceScatter keeps the host-segment output the same on every rank and checks the shard only in the GPU segment.
-- **Path assertions.** Positive tests assert the path they take: the window's segment count and sysmem flag, the symmetric kernel on the `Symmetric_Lsa` paths, and for the receive-range tests the CE containment result and that CE AllReduce was selected. `Generic` asserts IPC on one node (`numSegments == 8` on every recorded peer) and NET on two or more (`netNSegments == 8`). An elastic or hybrid window is a CE gate, not a CE collective: `ncclCeAvailable` and `ncclHierCeAvailable` reject sysmem. `Symmetric_Elastic_Gating` expects `ncclInvalidArgument` and no window.
+- **Path assertions.** Positive tests assert the path they take: the window's segment count and sysmem flag, the symmetric kernel on the `Symmetric_Lsa` paths, and for the receive-range tests the CE containment result and that CE AllReduce was selected. `Generic` asserts IPC on one node (`numSegments == 8` on every recorded peer) and NET on two or more (`netNSegments == 8`). An elastic or hybrid window is a CE gate, not a CE collective: `ncclCeAvailable` and `ncclHierCeAvailable` reject sysmem. `Symmetric_Elastic_Gating` expects `ncclInvalidArgument` and no window. The symmetric tests and the CE AllGather, AlltoAll and AllReduce tests also assert on every rank what `rcclGetCollImplInfo` reports. Elastic and hybrid windows fall back to the normal algorithm at launch, which the query does not model, so their path is checked by the scheduler log line.
 - **Require knobs.** `RCCL_TEST_HYBRID_VMM_REQUIRE=1` turns the collective hybrid skip into a failure; `RCCL_TEST_NET_MSEG_REQUIRE=1` does the same for the `Generic` tests when no rank completed NET registration of the full range; `RCCL_TEST_SYM_KERNEL_OPTIONAL=1` turns off the symmetric-kernel check on platforms without that kernel (no job sets it).
 
 Counted from the `TEST_F` and `TEST` definitions in the tests pull request's sources:
 
 | Suite | Tests |
 |---|---|
-| `UBR_MultiSegment` | 43: 15 registration, 24 collective, 4 CE (one of them only with `ENABLE_FAULT_INJECTION`) |
+| `UBR_MultiSegment` | 48: 20 registration, 24 collective, 4 CE (one of them only with `ENABLE_FAULT_INJECTION`) |
 | `CeMPI_MultiSegment` | 8 |
 | `RmaMultiSegmentMPITest` | 31 (26 core, 5 DeepEP and hybrid), plus the `BuildSkipped` placeholder in builds without the IB RMA proxy |
 | `RmaMultiSegmentPostMPITest` | 14, unchanged |
 
-Against fork 4, that is 33 new tests: 25 in `UBR_MultiSegment` and 8 in `CeMPI_MultiSegment`.
+Against fork 4, that is 38 new MPI tests, 30 in `UBR_MultiSegment` and 8 in `CeMPI_MultiSegment`, plus two host tests: `NetIbMsegP2pMicrotest.SegPattern_DetectsWholeSegmentShiftsAndNeverHitsTheSentinel` and `WrapMicrotestIsolated.GetCollImplInfo_SymmetricWindowWithSysmemReportsKernelFallback`.
 
 ## Runner jobs
 

@@ -1,6 +1,6 @@
 # Fork 3 code walkthrough: registration and P2P
 
-Fork 3 makes IB-MSEG register a NET send or receive buffer that spans several physical segments with one MR per segment, and moves data into and out of such buffers over NET/IB P2P. Both ends of each connection decide at connect time whether the comm uses the multi-segment CTS (`useMultiSeg`) and fail the connect when they disagree. The receiver then sends the layout of a multi-segment receive in the same RDMA write as its CTS, the sender cuts every write at local and remote segment boundaries and posts one slice per QP at a time, and the flush reads one byte through the MR of the segment that holds it. Why the protocol looks like this is in [IB-MSEG NET/IB P2P](../multi_segment_netib_wire.md); terms such as segment, slice, CTS, layout prefix and staging are defined in the [overview](../multi_segment_overview.md#terms). This walkthrough follows the code in the order it runs. All plugin files are in `src/transport/net_ib_multiseg/` unless a path says otherwise.
+Fork 3 makes IB-MSEG register a NET send or receive buffer that spans several physical segments with one MR per segment, and moves data into and out of such buffers over NET/IB P2P. Both ends of each connection decide at connect time whether the comm uses the multi-segment CTS (`useMultiSeg`) and fail the connect when they disagree. The receiver then sends the layout of a multi-segment receive in the same RDMA write as its CTS, the sender cuts every write at local and remote segment boundaries and chains up to eight slices into each QP post, and the flush reads one byte through the MR of the segment that holds it. Why the protocol looks like this is in [IB-MSEG NET/IB P2P](../multi_segment_netib_wire.md); terms such as segment, slice, CTS, layout prefix and staging are defined in the [overview](../multi_segment_overview.md#terms). This walkthrough follows the code in the order it runs. All plugin files are in `src/transport/net_ib_multiseg/` unless a path says otherwise.
 
 ## Files touched
 
@@ -20,15 +20,19 @@ Fork 3 makes IB-MSEG register a NET send or receive buffer that spans several ph
 | `seg_p2p_mseg.h`, `seg_p2p.cc` | `IbMsegSegLayout` and the layout bit, `rcclIbSegMr`, sender segment tables, the referenced-layout cache |
 | `p2p_multiseg_mseg.h`, `p2p_multiseg.cc` | the hooks `p2p.cc` calls: CTS write shape, irecv layout fill, segmented WR fill, slice bookkeeping, layout readiness, `IbMsegMrForRange` |
 | `p2p.cc` | hook calls in `IbMsegMultiSend`, `IbMsegIsend`, `IbMsegPostFifo`, `IbMsegIrecv`, `IbMsegIflush`, completion handling and `IbMsegTest`; new `rcclIbSendProgress`, `rcclIbSendResume` and the shared post `rcclIbPostSendWrs` |
+| `src/transport/p2p.cc` | P2P IPC: each segment is exported and imported with its own handle type, a POSIX segment for a peer on another host leaves the buffer unregistered, and the fd paths close what they opened |
 | `CMakeLists.txt` | the new sources |
 | `docs/userguide/source/env.rst` | user-facing rules for `NCCL_MULTI_SEGMENT_REGISTER` on IB-MSEG |
 
 | Test or config file | Role in this fork |
 |---|---|
-| `test/host/transport/net_ib_multiseg/connect-test.cc`, `reg-test.cc`, `net-ib-p2p-test.cc`, `gin-test.cc`, `NetIbMsegGlobals.h` | host microtests for the IB-MSEG units, one binary each |
-| `test/host/transport/host_tests.cmake`, `test/host/fakes/*mseg*` | host binaries and the fakes and parameter stubs they link; the Connect binary gets the directories of the hand-copied parameter files and of the `net_ib` sources for the drift check |
+| `test/host/transport/derived_transport_tests.cmake`, `derived_transport_tests.h`, `_begin.h`, `_end.h`, `_check.cc` (new) | the [compile-twice](#compile-twice-host-tests) module: alias header, header shims, exclusion lists, and the self-check suite |
+| `test/host/transport/net_ib_multiseg/host_tests.cmake` (new), `test/host/transport/host_tests.cmake` | IB-MSEG declared as derived from `net_ib` with its four host binaries; the Connect binary also gets the directories of the hand-copied parameter files and of the `net_ib` sources for the drift check |
+| `test/host/transport/net_ib_multiseg/connect-test.cc`, `reg-test.cc`, `net-ib-p2p-test.cc`, `gin-test.cc`, `shim/*.cc` | each includes the `net_ib` test file, then the fork's own tests; the seam units alias fork symbols back to `net_ib` names |
+| `test/host/fakes/*mseg*` | link stubs and parameter copies; the hand-copied fakes and `NetIbMsegGlobals.h` are gone because the `net_ib` fakes compile against the fork |
+| `test/host/transport/p2p-test.cc` | P2P IPC tests for the per-segment handle type, the cross-host refusal and the fd cleanup paths |
 | `test/host/init-test.cc` | `InitMicrotest.CommAlloc_MultiSegNet*` for the core flag |
-| `test/transport/NetIb/NetIbSegmentedSendPrefixTests.cpp`, `test/common/IbFakePostSend.hpp` | `rccl-UnitTestsFixturesDebug` fixtures for the send, flush and hook paths with a fake `ibv_post_send` |
+| `test/transport/NetIb/NetIbSegmentedSendPrefixTests.cpp`, `test/host/IbVerbsScene.h` | `rccl-UnitTestsFixturesDebug` fixtures for the send, flush and hook paths on the shared fake verbs scene, whose `ibv_post_send` records every WR and can reject a chain whole or after a prefix |
 | `test/NetIbMultiSegmentUnitTests.cpp` | `rccl-UnitTestsFixtures` checks of segment, layout and blob math |
 | `test/transport/NetIbMPI/NetIbMultiSegmentMPITests.cpp`, `NetIbMultiSegmentHelpers.hpp`, `test/common/MultiSegmentVmmHelpers.hpp` | two-node MPI tests through real MRs |
 | `test/RegistrationMPITests.cpp`, `test/common/MPITestCore.*` | `UBR_MultiSegment.NetProxyPartialFinalSegment` and the non-blocking test stream |
@@ -322,16 +326,16 @@ flowchart TD
 
 ## Send across segment boundaries and QPs
 
-`IbMsegMultiSend` builds each QP's first post with one slice per receive:
+`IbMsegMultiSend` builds each QP's first post, chaining the slices of each receive up to the WR cap:
 
 ```mermaid
-%% caption: IbMsegMultiSend builds each QP's first slice per receive
+%% caption: IbMsegMultiSend builds each QP's first post of chained slices
 flowchart TD
  ms["IbMsegMultiSend: QP chunk off to end"]
  ms --> dl{"resilient and delivered?"}
  dl -->|yes| adv["advance offsets only"]
  dl -->|no| fill["rcclIbFillSendWrs, first post"]
- fill --> slice["one slice per receive"]
+ fill --> slice["slices per receive, up to eight WRs"]
  slice --> last["end of the post"]
  classDef netib fill:#e0f5f8,stroke:#008299,color:#1d1d1f
  class ms,dl,adv,fill,slice,last netib
@@ -364,28 +368,31 @@ flowchart TD
 ```c
   for (int r = 0; r < nreqs; r++) {
     if (off[r] == end[r] && !first) continue;
+    pending--;
     struct rcclIbSendSegTable local, remote;
     NCCLCHECK(rcclIbSegTableLocal(reqs[r]->send.mh ? &reqs[r]->send.mh->seg : NULL, (uintptr_t)reqs[r]->send.data,
                                   reqs[r]->send.size, &local));
     NCCLCHECK(rcclIbBuildRemoteSegmentLayout(comm, slot, r, remDevIdx, &remote));
-    uint32_t moved = 0;
-    NCCLCHECK(rcclIbAppendSegmentedRequestWrs(comm, reqs[r], &local, &remote, off[r], end[r] - off[r], devIndex, wrId,
-                                              &w, &moved));
-    off[r] += moved;
+    do {
+      uint32_t moved = 0;
+      NCCLCHECK(rcclIbAppendSegmentedRequestWrs(comm, reqs[r], &local, &remote, off[r], end[r] - off[r], devIndex,
+                                                wrId, &w, &moved, &laterSeg));
+      off[r] += moved;
+    } while (off[r] != end[r] && w < maxWrs - pending);
     if (off[r] != end[r]) *last = false;
   }
 ```
 
 5. `seg_p2p.cc` `rcclIbSegTableLocal` gives the local table from the send handle (one segment for a single-segment handle). `rcclIbBuildRemoteSegmentLayout` gives the remote table for the QP's remote device: one segment from the CTS entry, the inline layout through `rcclIbSegTableInline` (which copies the starts and rkeys once, validates them with `IbMsegCtsRemoteLayoutValid` and trims the table to the request's end), or the read blob through `rcclIbSegTableReferenced`. Both are `rcclIbSendSegTable`s (`seg_p2p_mseg.h`): each embeds the shared `rcclIbSegTable seg` (`base`, `nSeg`, `off`) and adds `multi`, the rkeys and its own `reqOff` from `seg.base`, so the two sides may start in different segments ([why](../multi_segment_netib_wire.md#independent-offsets)).
-6. `rcclIbAppendSegmentedRequestWrs` emits one WR per receive per post. It takes one step of an `rcclIbSegCursor` (`seg_mseg.h`, `rcclIbSegCursorInit` and `rcclIbSegCursorNext`) over `local->seg` and `remote->seg`, which cuts the slice at the nearer of the local and remote boundary, at `RCCL_IB_SGE_MAX_BYTES`, or at the end of the range. It takes the lkey of the slice's local segment on this device from `rcclIbSegMrAt` and the remote segment's rkey, and fills the WR and SGE with `seg_wr_mseg.h` `rcclIbSegFillWr`; `moved` is the slice length. A zero-length receive writes one 0-byte WR on the first post, with the rkey of the segment from `IbMsegSegmentForZeroLengthOffset`, which range-checks the offset and then uses `rcclIbSegIndexOf`. Each slice logs its offset, length and local and remote segment at TRACE (`NET/IB: segmented send slice`), and marks the post as reaching a later segment when either side is past segment 0.
-7. `rcclIbFillSendWrs` adds the post to the comm's `segStats` (`common_mseg.h` `rcclIbSegStatsAdd`, relaxed atomic adds): one post, its data WRs, and one later-segment post if any slice reached a later segment. `rcclIbSendCommSegStats` (end of `p2p_multiseg.cc`) reads the three counters for tests and rejects a null comm.
+6. `rcclIbAppendSegmentedRequestWrs` emits one WR, the next slice of the receive. It takes one step of an `rcclIbSegCursor` (`seg_mseg.h`, `rcclIbSegCursorInit` and `rcclIbSegCursorNext`) over `local->seg` and `remote->seg`, which cuts the slice at the nearer of the local and remote boundary, at `RCCL_IB_SGE_MAX_BYTES`, or at the end of the range. It takes the lkey of the slice's local segment on this device from `rcclIbSegMrAt` and the remote segment's rkey, and fills the WR and SGE with `seg_wr_mseg.h` `rcclIbSegFillWr`; `moved` is the slice length. A zero-length receive writes one 0-byte WR on the first post, with the rkey of the segment from `IbMsegSegmentForZeroLengthOffset`, which range-checks the offset and then uses `rcclIbSegIndexOf`. Each slice logs its offset, length and local and remote segment at TRACE (`NET/IB: segmented send slice`), and marks the post as reaching a later segment when either side is past segment 0. `rcclIbFillSendWrs` calls it again for the same receive until the receive reaches its end or the post would leave fewer WRs than the receives still pending after it (`pending`), so every receive with bytes left gets at least one WR in each post. The cap `maxWrs` is `rcclIbSendMaxDataWrs` (default `NCCL_NET_IB_MAX_RECVS`, eight) clamped to the SGE pool `comm->sges`; the send-path fixtures set it to 1 to keep the one-slice-per-post path under test.
+7. `rcclIbFillSendWrs` adds the post to the comm's `segStats` (`common_mseg.h` `rcclIbSegStatsAdd`, a relaxed load and store per counter, because the progress thread is the only writer): one post, its data WRs, and one later-segment post if any slice reached a later segment. `rcclIbSendCommSegStats` (end of `p2p_multiseg.cc`) reads the three counters for tests and rejects a null comm.
 8. When every receive reached its end, `rcclIbAppendSegmentedTailWr` adds develop's tail: the sizes write and this QP's flush-flag write for a flag flush, a dedicated sizes or immediate WR, or the last data WR turned into the `WRITE_WITH_IMM`; it is signaled. Otherwise the post's last data WR is signaled and `rcclIbSendHoldSlice` adds one event per request on that device, so the request cannot complete while the slice is outstanding. The WRs are chained and posted on the QP by `p2p.cc` `rcclIbPostSendWrs`, which takes that hold just before the post.
 9. A QP with slices left becomes INFLIGHT and the slot is recorded in the cursor (`active`, `wrId`, `immData` and the tail flags). A single-segment send on both sides finishes in the first post on every QP, so the cursor never becomes active, and a legacy-CTS comm never allocates one for it.
 
 ### Completion and resume
 
 ```mermaid
-%% caption: A slice completion frees its QP, and rcclIbSendProgress posts the next slice or the next queued slot
+%% caption: A post's completion frees its QP, and rcclIbSendProgress posts the QP's next slices or the next queued slot
 sequenceDiagram
  box rgb(224,245,248) IB-MSEG send comm
  participant T as IbMsegTest
@@ -398,7 +405,7 @@ sequenceDiagram
  E->>E: rcclIbSendSliceDone sets the QP IDLE
  E->>E: one event per request drops
  T->>P: after every device is polled
- P->>Q: rcclIbSendResume posts the next slice
+ P->>Q: rcclIbSendResume posts the next slices
  Q-->>T: tail completes, QP DONE
  T->>P: cursor no longer active
  P->>P: next queued slot, layouts ready?
@@ -429,7 +436,7 @@ ncclResult_t rcclIbSendProgress(struct IbMsegSendComm* comm) {
 ```
 
 3. `rcclIbSendResume` calls `rcclIbFillSendWrs` with `first` false for each IDLE QP, which skips receives that are done and writes the tail when the last one finishes. `flagFlushSge` still points at this slot's flag because no other slot posts while the cursor is active. When every QP is DONE the cursor is cleared.
-4. The oldest queued slot posts next, once its layouts are read, so slots post in FIFO order and at most one slot is segmented at a time. A QP therefore holds at most one post per receive plus the tail, and the send QP keeps develop's depth ([QP depths](../multi_segment_current.md#qp-depths)).
+4. The oldest queued slot posts next, once its layouts are read, so slots post in FIFO order and at most one slot is segmented at a time. A post therefore holds at most eight data WRs plus the tail, which `comm->wrs` and `comm->sges` bound exactly as they bound develop's largest multi-receive post, and the send QP keeps develop's depth ([QP depths](../multi_segment_current.md#qp-depths)).
 
 ## Flush
 
@@ -462,6 +469,33 @@ flowchart TD
 
 1. `connect.cc` `IbMsegCloseSend` calls `rcclIbSendLayoutCacheFree` before the per-device resources are released, because the cache MRs live on those PDs. It returns at once on a comm without a cache; otherwise `seg_p2p.cc` `rcclIbLayoutCacheFree` deregisters each entry's MR, frees its buffer, zeroes the entry and returns the first error. `IbMsegSendCommFreeCts` then frees whichever CTS block exists, the cursor and the cache, and the comm is freed.
 2. `IbMsegCloseRecv` frees `ctsSlots` (NULL on a legacy comm) and `remCtsFifo.elems` (NULL on a `useMultiSeg` comm) before the comm. A registration's published layout is freed by its deregistration, not by the comm.
+
+## P2P IPC handle type per segment
+
+This part of fork 3 is in the core P2P transport (`src/transport/p2p.cc`), not in IB-MSEG, and applies with or without the switch. With `NCCL_MNNVL_ENABLE=1` the comm's handle type is FABRIC; exporting every segment with that type failed on a POSIX-only segment (host VMM, or a DeepEP-style mixed buffer), and the buffer fell back to an unregistered copy.
+
+```mermaid
+%% caption: P2P IPC picks each segment's handle type and skips what a peer cannot import
+flowchart TD
+ seg["segment handle"] --> q{"properties query ok?"}
+ q -->|no| skipq["INFO, skip registration, clear HIP error"]
+ q -->|yes| ty["rcclShareableHandleType"]
+ ty --> px{"POSIX and peer on another host?"}
+ px -->|yes| skiph["INFO, buffer stays unregistered"]
+ px -->|no| exp["export with that type"]
+ exp --> msg["p2pIpcExpInfo carries the type"]
+ msg --> imp["proxy imports with the recorded type"]
+ classDef netib fill:#e0f5f8,stroke:#008299,color:#1d1d1f
+ classDef neutral fill:#f9f9fb,stroke:#d1d1d6,color:#1d1d1f
+ class seg,q,ty,px,exp,msg,imp netib
+ class skipq,skiph neutral
+```
+
+1. `p2pShareableHandleType` reads the allocation properties through `CUPFN` and returns `rcclShareableHandleType(prop)` (`src/include/p2p.h`, shared with the symmetric-window path in `dev_runtime.cc`): the comm type when the allocation supports it, else FABRIC, else POSIX. A failed query prints no WARN, clears HIP's last error, and the caller skips registration for that peer with an INFO line.
+2. `p2pPeerSharesHost` compares host hashes. A POSIX segment for a peer on another host cannot be imported there, so both the single-segment cuMem arm and `ipcHandleMultiSegmentRegistration` leave the buffer unregistered with an INFO line instead of an error.
+3. In the single-segment POSIX arm, `p2pQueryPosixFd` exports the fd, has the proxy query it, and closes it on every path; on failure the caller releases the handle once.
+4. The multi-segment walk records a type per segment in `p2pIpcExpInfo`, exports only the POSIX segments' fds, queries them with one `ncclProxyClientBatchQueryFdBlocking` call over a compacted array, and scatters the returned fds back by segment. Every query runs before any fd is closed or handle released, so a failed query never releases a handle twice, and the fail path closes any fd still open.
+5. The proxy imports each segment with the type from the message, and on a failed import closes the fds it has not imported yet.
 
 ## Switch-off and single-segment paths
 
@@ -506,7 +540,7 @@ A mismatch fails the accepting rank with `ncclInvalidUsage` before it replies; t
 ### Send post
 
 ```mermaid
-%% caption: A failed slice post releases the events that will never complete and fails the request
+%% caption: A failed post releases the events that will never complete and fails the request
 flowchart TD
  p["wrap_ibv_post_send fails"]
  p --> hold["undo the held slice event"]
@@ -523,10 +557,10 @@ flowchart TD
  class where,ev netib
 ```
 
-1. `IbMsegMultiSend` and `rcclIbSendResume` both post through `p2p.cc` `rcclIbPostSendWrs`. A failed post first undoes `rcclIbSendHoldSlice` if the post was a non-final slice. It then counts the WRs accepted before `bad_wr` and asks the caller's `unposted` callback which QPs will never complete: if some WRs were accepted, this QP keeps its event (its accepted prefix will complete), otherwise it is listed too. Each listed QP drops one event per request. It marks the comm fatal and returns the error. From `IbMsegMultiSend` the list is empty for a send that is not segmented, and otherwise holds every QP after this one, except QPs that resiliency already delivered.
+1. `IbMsegMultiSend` and `rcclIbSendResume` both post through `p2p.cc` `rcclIbPostSendWrs`. A failed post first undoes `rcclIbSendHoldSlice` if the post was not the final one. It then counts the WRs accepted before `bad_wr` and asks the caller's `unposted` callback which QPs will never complete: if some WRs were accepted, this QP keeps its event (its accepted prefix will complete), otherwise it is listed too. Each listed QP drops one event per request. It marks the comm fatal and returns the error. From `IbMsegMultiSend` the list is empty for a send that is not segmented, and otherwise holds every QP after this one, except QPs that resiliency already delivered.
 2. `IbMsegIsend` keeps that error in `ret`. A request that still has events becomes `NCCL_NET_IB_REQ_FAILED` and is returned with `ncclSuccess`, so the caller drains it with `IbMsegTest`, where the fatal count fails it. A request with no events left is unlinked from `sendReqs[slot]`, `sendReqsCnt` is decremented, the request is freed and the error is returned.
 3. A fill error (invalid inline layout, a referenced layout that is not READY, a split that runs off a table, a missing segment MR, the WR pool exceeded) WARNs and returns `ncclInternalError` before that QP posts. From `IbMsegIsend` it takes the same failed-request path; when nothing posted, the request keeps its events and the next `IbMsegTest` fails on the fatal count.
-4. From `rcclIbSendResume` the list holds the QPs after this one that are still IDLE, since they will not post their next slice this pass; INFLIGHT QPs keep their events because their posted slices still complete. From `rcclIbSendProgress` the error goes to `IbMsegTest`'s `fail` label, which marks the connection and device fatal, sets the request FAILED and `done`, and returns the error.
+4. From `rcclIbSendResume` the list holds the QPs after this one that are still IDLE, since they will not post their next slices this pass; INFLIGHT QPs keep their events because their posted slices still complete. From `rcclIbSendProgress` the error goes to `IbMsegTest`'s `fail` label, which marks the connection and device fatal, sets the request FAILED and `done`, and returns the error.
 
 ### Layout reads
 
@@ -536,11 +570,54 @@ An invalid reference (segment count, device count or rkey) fails `rcclIbLayoutRe
 
 A missing MR in `IbMsegIflush` WARNs and takes develop's `iflushFail` path: the comm is marked fatal, and a request with events is returned FAILED, else freed. In `IbMsegCloseSend` a cache deregistration error returns at once, before the per-device resources and the comm are released.
 
+## Compile-twice host tests
+
+The four IB-MSEG host binaries compile the `net_ib` host test files and fakes against the fork's units, so the `net_ib` tests keep checking the copy without a hand-kept duplicate. The design and the developer rule are in [compile-twice host tests](../multi_segment_fork_plugin.md#compile-twice-host-tests).
+
+```mermaid
+%% caption: Compile-twice: generated aliases and shims, then base tests registered minus exclusions
+flowchart TD
+ map["rename_map.txt"] --> names["names.h alias header"]
+ seam["shim/*.cc seam aliases"] --> names
+ hdr["fork _mseg headers"] --> shim["net_ib header shims"]
+ lists["EXCLUDE and ENABLE lists"] --> inc["excluded and enabled .inc"]
+ names --> bin["derived binary, names.h force-included"]
+ shim --> bin
+ inc --> bin
+ bin --> tf{"base TEST_F excluded?"}
+ tf -->|no| reg["RegisterTest, re-enable DISABLED_"]
+ tf -->|yes| skip["compiled, not registered"]
+ reg --> chk["NetIbMsegBaseTestExclusions"]
+ skip --> chk
+ classDef netib fill:#e0f5f8,stroke:#008299,color:#1d1d1f
+ classDef okpath fill:#e8f8ec,stroke:#34c759,color:#1d1d1f
+ classDef neutral fill:#f9f9fb,stroke:#d1d1d6,color:#1d1d1f
+ class map,seam,hdr,lists,names,shim,inc,bin,tf netib
+ class reg,chk okpath
+ class skip neutral
+```
+
+Configure time, `test/host/transport/derived_transport_tests.cmake`:
+
+1. `test/host/transport/net_ib_multiseg/host_tests.cmake` calls `rccl_derived_transport_tests` with `DERIVED net_ib_multiseg`, `HEADER_SUFFIX _mseg`, `SELF_CHECK_SUITE NetIbMsegBaseTestExclusions` and one `BASE net_ib` block: `RENAME_MAP tools/scripts/net_ib_multiseg/rename_map.txt`, `SEAM_DIR shim`, and `KEEP_ALIASES` for five names the tests use outside the seam window.
+2. `_rccl_derived_gen_names` reads every `<base name> <derived name>` entry of the rename map (configure fails on a malformed line) and writes `derived_transport/net_ib_multiseg/net_ib/names.h` in the build directory with one `#define <base> <derived>` per entry. It leaves out the names that a seam unit in `shim/` defines back (`#define <derived> <base>`), unless they are in `KEEP_ALIASES`. A seam `#define` that names a map entry on either side but does not reverse it fails configure.
+3. `_rccl_derived_gen_shims` writes, for each `src/transport/net_ib_multiseg/*_mseg.h`, a shim `net_ib/<x>.h` and `transport/net_ib/<x>.h` that includes the fork header, and removes stale shims. Generated files are rewritten only when their content changes.
+4. Per binary, `rccl_add_derived_transport_binary` checks that the base is declared, and `_rccl_derived_gen_lists` writes `derived_tests_excluded.inc` and `derived_tests_enabled.inc`. `EXCLUDE_BASE_TESTS` takes `<Suite.Name> <tag>` pairs, where the tag is `replaced` (the derived file has a test of the same name), `lagging` (a base change the fork has not taken yet) or `diverged` (the fork differs by design; the comment names the fork test that covers it). `ENABLE_BASE_TESTS` takes `<Suite.DISABLED_Name>` entries to re-enable. A malformed entry fails configure.
+5. The binary is a normal `rccl_add_transport_micro_binary` plus `derived_transport_tests_check.cc`, with `-iquote` on the shim and list directories, `-include names.h`, `RCCL_DERIVED_BASE_DIR="transport/net_ib/"` and the self-check suite name.
+
+Compile and run time:
+
+1. A fork test file such as `test/host/transport/net_ib_multiseg/gin-test.cc` points `NET_IB_GIN_CC_PATH` at `shim/gin.cc`, renames the base fixture (`#define NetIbGinMicrotest NetIbMsegGinMicrotest`), and includes `transport/net_ib/gin-test.cc` between `derived_transport_tests_begin.h` and `derived_transport_tests_end.h`. `shim/gin.cc` maps a few fork names back to `net_ib` names around `#include NET_IB_MSEG_GIN_CC_PATH`, so the base test's seam window wraps the fork's `gin.cc`.
+2. `derived_transport_tests_begin.h` redefines `TEST_F` so each base test becomes a class registered by `rccl_derived_tests::RegisterBaseTest`. It records every base test, skips excluded ones, and registers the rest through `testing::RegisterTest`, dropping the `DISABLED_` prefix for re-enabled tests. Excluded tests still compile, so a base test that no longer builds against the fork fails the build. `derived_transport_tests_end.h` restores `TEST_F`. The fork's own tests follow the include.
+3. `derived_transport_tests_check.cc` adds three tests to `NetIbMsegBaseTestExclusions`: `NoExcludedBaseTestRuns` (every excluded name exists in the base file and none is registered from it; a non-`replaced` entry must have no fork test of that name), `EveryReplacedTestHasADerivedTest` (exactly one fork test, which runs in an unfiltered run), and `EveryReEnabledBaseTestIsRegistered`.
+
+The four binaries are `rccl-UnitTestsMicroTransportNetIbMsegConnect`, `rccl-UnitTestsMicroTransportNetIbMsegGin`, `rccl-UnitTestsMicroTransportNetIbMsegP2p` and `rccl-UnitTestsMicroTransportNetIbMsegReg`. The P2P binary excludes thirteen base tests as `replaced`, eight because the fork's `ctsFifo` is a pointer and five (the `PostFifo_*` and CTS-writing `Irecv_*` tests) because the receiver's `remCtsFifo.elems` is a pointer, and `DISABLED_Iflush_ReadPostFailurePropagatesError` as `diverged` (the fork chains the flush write and read in one post). The registration binary re-enables `DISABLED_RegMr_MultiDeviceFailureUnwindsEarlierRegistrations`, which the `reg.cc` unwind now satisfies.
+
 ## Tests
 
 ### Host binaries
 
-The IB-MSEG host binaries are defined in `test/host/transport/host_tests.cmake` and run by `test/host/run_host_tests.sh`, as in CI.
+The IB-MSEG host binaries are defined in `test/host/transport/net_ib_multiseg/host_tests.cmake` through the [compile-twice](#compile-twice-host-tests) module and run by `test/host/run_host_tests.sh`, as in CI.
 
 | Binary | Suites | Paths covered |
 |---|---|---|
@@ -549,12 +626,14 @@ The IB-MSEG host binaries are defined in `test/host/transport/host_tests.cmake` 
 | `rccl-UnitTestsMicroTransportNetIbMsegP2p` (`net-ib-p2p-test.cc`) | `NetIbMsegP2pMicrotest` | develop's P2P behavior on the fork, `LayoutCacheFree_DeregistersEachReadLayoutAndClearsItsEntry`, `SendCommSegStats_ReadsTheCommCountersAndRejectsNull` |
 | `rccl-UnitTestsMicroTransportNetIbMsegGin` (`gin-test.cc`) | `NetIbMsegGinMicrotest` | `GinListens_MarkHandleAndListenCommAsGin`, `CreateContext_MarksTheRmaListenCommAsGin`, and develop's GIN behavior on the fork |
 | `rccl-UnitTestsMicroInit` (`init-test.cc`) | `InitMicrotest.CommAlloc_MultiSegNet*` | `rcclMultiSegNet` follows the IB-MSEG plugin and the gate |
+| `rccl-UnitTestsMicroTransportP2p` (`p2p-test.cc`) | `FreshRegistrationMicrotest.CuMem*`, `P2pMultiSegmentMicrotest.Walk_*`, `P2pProxyRegisterMicrotest.ProxyRegister_*` | a POSIX-only buffer under a non-POSIX comm type shared as an fd, a mixed walk that exports each segment with its own type and batch-queries only the POSIX fds, the cross-host POSIX skip, the proxy import by recorded type, a failed properties query that skips registration and clears HIP's last error, and fd cleanup when an export, query or import fails |
+| all four IB-MSEG binaries | `NetIbMsegBaseTestExclusions` | the exclusion lists stay true to the base files |
 
-The connect, P2P and GIN suites without "MultiSeg" in their names are copies of develop's `net_ib` microtests run against the fork.
+The connect, P2P, registration and GIN suites without "MultiSeg" in their names are develop's `net_ib` microtests compiled against the fork, minus the listed exclusions.
 
 ### Fixture binaries
 
-- `rccl-UnitTestsFixturesDebug` (`test/transport/NetIb/NetIbSegmentedSendPrefixTests.cpp`) drives the real send, flush and hook code against a fake `ibv_post_send` (`test/common/IbFakePostSend.hpp`). `NetIbSegmentedSendPrefix` covers local and remote splitting, a legacy-CTS comm that allocates its cursor on the first segmented send and none for a single-segment send (`LegacyCtsComm*`), independent offsets, zero-length sends, the sizes, flag and adaptive-routing tails, the split threshold, queued slots behind a sliced one, slice matching, layout line arrival, referenced reads, generations and LRU eviction, invalid layouts, and every partial-post case. `NetIbSegmentedFlushPrefix` covers the one-read flush and its failures. `NetIbSegmentedHooks` covers segmented-send selection, the CTS write with and without the prefix, and irecv handle checks and layout fill. They are listed in `test/test_categories_fixtures_debug.yaml`.
+- `rccl-UnitTestsFixturesDebug` (`test/transport/NetIb/NetIbSegmentedSendPrefixTests.cpp`) drives the real send, flush and hook code against the fake `ibv_post_send` of the shared verbs scene (`test/host/IbVerbsScene.h`). `NetIbSegmentedSendPrefix` covers local and remote splitting, a legacy-CTS comm that allocates its cursor on the first segmented send and none for a single-segment send (`LegacyCtsComm*`), independent offsets, zero-length sends, the sizes, flag and adaptive-routing tails, the split threshold, queued slots behind a sliced one, slice chaining at the default cap and at a lowered one (`Chain*`, which also post two receives and the tail in one post), slice matching, layout line arrival, referenced reads, generations and LRU eviction, invalid layouts, and every partial-post case. `NetIbSegmentedFlushPrefix` covers the one-read flush and its failures. `NetIbSegmentedHooks` covers segmented-send selection, the CTS write with and without the prefix, and irecv handle checks and layout fill. They are listed in `test/test_categories_fixtures_debug.yaml`.
 - `rccl-UnitTestsFixtures` (`test/NetIbMultiSegmentUnitTests.cpp`) checks the header math: `NetIbMultiSeg` (segment lookup, zero-length rkey, host VMM base 0), `NetIbCtsLayout` (`IbMsegCtsRemoteLayoutValid`, the inline limit) and `NetIbLayoutBlob` (blob packing and validation).
 
 ### MPI tests
@@ -608,7 +687,7 @@ NCCL_MULTI_SEGMENT_REGISTER=1 NCCL_DMABUF_ENABLE=1 mpirun -np 2 --map-by ppr:1:n
 - The inline limit or the layout lines: `RCCL_IB_CTS_INLINE_SEGS`, `RCCL_IB_LAYOUT_RKEYS_HEAD`, `RCCL_IB_LAYOUT_RKEYS_LINE` and `IbMsegSegLayout` in `seg_p2p_mseg.h`; its `static_assert`s pin the 192-byte size and the stamp offsets, and `IbMsegCtsSlot` in `common_mseg.h` follows it.
 - The CTS write shape: `p2p_multiseg.cc` `rcclIbPrepareCtsWrite`, `rcclIbCtsFlagLayout` and `rcclIbCtsLayoutsArrived`.
 - The layout cache size or eviction: `RCCL_IB_LAYOUT_CACHE_ENTRIES` and `seg_p2p.cc` `rcclIbLayoutsReady`.
-- How much one post carries: the single cursor step in `p2p_multiseg.cc` `rcclIbAppendSegmentedRequestWrs`. More than one WR per receive per post changes the send QP depth, which then needs `connect.cc` and [QP depths](../multi_segment_current.md#qp-depths).
+- How much one post carries: `rcclIbSendMaxDataWrs` and the chaining loop in `p2p_multiseg.cc` `rcclIbFillSendWrs`. A cap above the SGE pool needs a larger `comm->sges` and `comm->wrs`, which then changes the send QP depth in `connect.cc` and [QP depths](../multi_segment_current.md#qp-depths).
 - The tail of a segmented send: `rcclIbAppendSegmentedTailWr`, kept in step with `needSizesWr` and `extraImmWr` in `p2p.cc` `IbMsegMultiSend`.
 - Slot ordering or resume: `p2p.cc` `rcclIbSendProgress` and `rcclIbSendResume`, with `rcclIbSendSliceDone` for the completion match.
 - Event accounting after a failed post: `p2p.cc` `rcclIbPostSendWrs`, and the `unposted` callbacks its two callers pass.
