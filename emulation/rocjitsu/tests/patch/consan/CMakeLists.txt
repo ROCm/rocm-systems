@@ -182,6 +182,7 @@ if(AMDCXX AND EXISTS "${ROCM_PATH}/lib/llvm/bin/ld.lld")
             CONSAN_MULTI_ENTRY_LOCAL_HELPER_FIXTURE="${_fixture_dir}/multi-entry-local-helper.hsaco"
             CONSAN_MULTI_ENTRY_UNSUPPORTED_FIXTURE="${_fixture_dir}/multi-entry-unsupported.hsaco"
             CONSAN_MULTI_ENTRY_UNKNOWN_MATRIX_FIXTURE="${_fixture_dir}/multi-entry-unknown-matrix.hsaco"
+            CONSAN_MULTI_ENTRY_PRELOAD_FIXTURE="${_fixture_dir}/multi-entry-preload.hsaco"
     )
 else()
     message(
