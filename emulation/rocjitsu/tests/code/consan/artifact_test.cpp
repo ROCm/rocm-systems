@@ -152,6 +152,23 @@ protected:
       entry.selected->prepared = facts_.prepared;
     }
   }
+  void set_descriptor_kernarg_size(std::vector<uint8_t> &image, uint64_t offset, uint32_t bytes) {
+    ASSERT_LE(offset, image.size());
+    ASSERT_LE(sizeof(amdhsa::kernel_descriptor_t), image.size() - offset);
+    amdhsa::kernel_descriptor_t descriptor = {};
+    std::memcpy(&descriptor, image.data() + offset, sizeof(descriptor));
+    descriptor.kernarg_size = bytes;
+    std::memcpy(image.data() + offset, &descriptor, sizeof(descriptor));
+  }
+  void leave_original_kernarg_sizes_unspecified() {
+    for (const ImageEntryFacts &entry : facts_.entries) {
+      ASSERT_NO_FATAL_FAILURE(set_descriptor_kernarg_size(original_, entry.key, 0));
+      if (entry.disposition == EntryDisposition::Native) {
+        ASSERT_NO_FATAL_FAILURE(
+            set_descriptor_kernarg_size(prepared_, entry.binding.prepared_descriptor_offset, 0));
+      }
+    }
+  }
   std::vector<uint8_t> original_;
   std::vector<uint8_t> prepared_;
   ImageFacts facts_;
@@ -187,6 +204,65 @@ TEST_F(ConSanWholeImageStructure, CodeObjectVersionsBindBothImagesAndNativeInven
       EXPECT_EQ(entry.disposition, EntryDisposition::Native);
       EXPECT_FALSE(entry.selected);
     }
+  }
+}
+
+TEST_F(ConSanWholeImageStructure, UnspecifiedDescriptorKernargsUseMetadataAndPreserveRawBytes) {
+  for (const uint32_t abi : {4u, 5u}) {
+    SCOPED_TRACE(abi);
+    ASSERT_NO_FATAL_FAILURE(set_code_object_version(original_, abi));
+    ASSERT_NO_FATAL_FAILURE(set_code_object_version(prepared_, abi));
+    ASSERT_NO_FATAL_FAILURE(leave_original_kernarg_sizes_unspecified());
+    bind_code_object_version(abi);
+    const std::vector<uint8_t> original = original_;
+    const std::vector<uint8_t> prepared = prepared_;
+    ASSERT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).succeeded())
+        << error_.message();
+    const FailureOr<NativeImageInventory> inventory =
+        inspect_native_image(original_, "gfx1250", error_.emitter());
+    ASSERT_TRUE(inventory.succeeded()) << error_.message();
+    ASSERT_EQ(inventory.value().entries.size(), facts_.entries.size());
+    for (size_t index = 0; index < facts_.entries.size(); ++index) {
+      const ImageEntryFacts &entry = facts_.entries[index];
+      EXPECT_EQ(inventory.value().entries[index].binding.original_kernarg_bytes,
+                entry.binding.original_kernarg_bytes);
+      EXPECT_NE(inventory.value().entries[index].binding.original_kernarg_bytes, 0u);
+    }
+    EXPECT_EQ(original_, original);
+    EXPECT_EQ(prepared_, prepared);
+  }
+}
+
+TEST_F(ConSanWholeImageStructure, UnspecifiedDescriptorCannotHideWrongKernargBindingFacts) {
+  ASSERT_NO_FATAL_FAILURE(leave_original_kernarg_sizes_unspecified());
+  bind_code_object_version(5);
+  ASSERT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).succeeded())
+      << error_.message();
+  facts_.entries.back().binding.original_kernarg_bytes += 8;
+  ASSERT_TRUE(
+      match_image_facts(facts_, original_, prepared_, facts_.selection_profile).succeeded());
+  EXPECT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).failed());
+  EXPECT_EQ(error_.message(), "artifact kernarg metadata differs from its binding facts");
+}
+
+TEST_F(ConSanWholeImageStructure, NonzeroDescriptorKernargsStillMustMatchRequiredMetadata) {
+  for (const uint32_t abi : {4u, 5u}) {
+    SCOPED_TRACE(abi);
+    ASSERT_NO_FATAL_FAILURE(set_code_object_version(original_, abi));
+    ASSERT_NO_FATAL_FAILURE(set_code_object_version(prepared_, abi));
+    ASSERT_NO_FATAL_FAILURE(leave_original_kernarg_sizes_unspecified());
+    bind_code_object_version(abi);
+    ASSERT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).succeeded())
+        << error_.message();
+    const ImageEntryFacts &entry = facts_.entries.back();
+    ASSERT_NO_FATAL_FAILURE(set_descriptor_kernarg_size(original_, entry.key,
+                                                        entry.binding.original_kernarg_bytes + 8));
+    bind_code_object_version(abi);
+    EXPECT_TRUE(inspect_native_image(original_, "gfx1250", error_.emitter()).failed());
+    EXPECT_NE(error_.message().find("metadata"), std::string::npos);
+    ASSERT_TRUE(
+        match_image_facts(facts_, original_, prepared_, facts_.selection_profile).succeeded());
+    EXPECT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).failed());
   }
 }
 

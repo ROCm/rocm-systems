@@ -122,6 +122,58 @@ TEST(AmdhsaMetadata, ResourceUpdatesRequireCoherentCodeObjectAndMetadataVersions
   }
 }
 
+TEST(AmdhsaMetadata, ResolvesUnspecifiedKernargSizeWithoutChangingTheDescriptor) {
+  for (const uint32_t declared : {0u, 20u, 12u}) {
+    SCOPED_TRACE(declared);
+    std::vector<uint8_t> image =
+        test::with_resource_metadata(plain_kernel(), {{"test_kernel", 20, 16, 4}});
+    std::vector<KernelDescriptorInfo> kernels = descriptors(image);
+    ASSERT_EQ(kernels.size(), 1u);
+    amdhsa::kernel_descriptor_t descriptor = kernels.front().descriptor;
+    descriptor.kernarg_size = declared;
+    std::memcpy(image.data() + kernels.front().descriptor_file_offset, &descriptor,
+                sizeof(descriptor));
+    kernels = descriptors(image);
+    const std::vector<uint8_t> original = image;
+    std::string error;
+    const FailureOr<uint32_t> size =
+        amdhsa::resolve_kernel_kernarg_size(image, kernels.front(), &error);
+    if (declared == 12) {
+      EXPECT_TRUE(size.failed());
+      EXPECT_NE(error.find("disagrees"), std::string::npos);
+    } else {
+      ASSERT_TRUE(size.succeeded()) << error;
+      EXPECT_EQ(size.value(), 20u);
+    }
+    EXPECT_EQ(image, original);
+    EXPECT_EQ(kernels.front().descriptor.kernarg_size, declared);
+  }
+}
+
+TEST(AmdhsaMetadata, UnspecifiedKernargsNeedCoherentUnambiguousMetadata) {
+  std::vector<uint8_t> plain = plain_kernel();
+  std::vector<KernelDescriptorInfo> kernels = descriptors(plain);
+  ASSERT_EQ(kernels.size(), 1u);
+  amdhsa::kernel_descriptor_t descriptor = kernels.front().descriptor;
+  descriptor.kernarg_size = 0;
+  std::memcpy(plain.data() + kernels.front().descriptor_file_offset, &descriptor,
+              sizeof(descriptor));
+  const std::vector<uint8_t> duplicate =
+      test::with_resource_metadata(plain, {{"test_kernel", 20, 16, 4}, {"test_kernel", 20, 16, 4}});
+  const std::vector<uint8_t> wrong =
+      test::with_resource_metadata(plain, {{"other_kernel", 20, 16, 4}});
+  std::vector<uint8_t> malformed =
+      test::with_resource_metadata(plain, {{"test_kernel", 20, 16, 4}});
+  malformed[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V4; // The note remains v1.2.
+  for (const std::vector<uint8_t> &image : {plain, duplicate, wrong, malformed}) {
+    kernels = descriptors(image);
+    ASSERT_EQ(kernels.size(), 1u);
+    std::string error;
+    EXPECT_TRUE(amdhsa::resolve_kernel_kernarg_size(image, kernels.front(), &error).failed());
+    EXPECT_FALSE(error.empty());
+  }
+}
+
 TEST(AmdhsaMetadata, WrapperOnlyUpdateRetainsRegisterMetadata) {
   const std::vector<uint8_t> image =
       test::with_resource_metadata(plain_kernel(), {{"test_kernel", 20, 16, 4}});
@@ -144,6 +196,57 @@ TEST(AmdhsaMetadata, WrapperOnlyUpdateRetainsRegisterMetadata) {
   EXPECT_EQ(entries->array[0].integer_field(".kernarg_segment_size"), 40u);
   EXPECT_EQ(entries->array[0].integer_field(".sgpr_count"), 16u);
   EXPECT_EQ(entries->array[0].integer_field(".vgpr_count"), 4u);
+}
+
+TEST(AmdhsaMetadata, UnspecifiedDescriptorKeepsMetadataExtentDuringResourceUpdates) {
+  std::vector<uint8_t> image =
+      test::with_resource_metadata(plain_kernel(), {{"test_kernel", 20, 16, 4}});
+  std::vector<KernelDescriptorInfo> kernels = descriptors(image);
+  ASSERT_EQ(kernels.size(), 1u);
+  amdhsa::kernel_descriptor_t descriptor = kernels.front().descriptor;
+  descriptor.kernarg_size = 0;
+  std::memcpy(image.data() + kernels.front().descriptor_file_offset, &descriptor,
+              sizeof(descriptor));
+  kernels = descriptors(image);
+  const std::vector<uint8_t> original = image;
+  const AmdGpuCodeObject object(image.data(), image.size());
+  CodeObjectPatcher patcher(object);
+  std::string error;
+  ASSERT_TRUE(patcher.patch_kernel_resources(kernels.front(), descriptor, 40, 8, &error)) << error;
+  const FailureOr<amdhsa::MetadataDocument> metadata =
+      amdhsa::MetadataDocument::parse(patcher.image_bytes());
+  ASSERT_TRUE(metadata.succeeded());
+  const amdhsa::MetadataValue *entries = metadata.value().root().field("amdhsa.kernels");
+  ASSERT_NE(entries, nullptr);
+  ASSERT_EQ(entries->array.size(), 1u);
+  EXPECT_EQ(entries->array.front().integer_field(".kernarg_segment_size"), 20u);
+  EXPECT_EQ(entries->array.front().integer_field(".sgpr_count"), 40u);
+  EXPECT_EQ(entries->array.front().integer_field(".vgpr_count"), 8u);
+  const std::vector<uint8_t> updated = patcher.emit();
+  const std::vector<KernelDescriptorInfo> changed = descriptors(updated);
+  ASSERT_EQ(changed.size(), 1u);
+  EXPECT_EQ(changed.front().descriptor.kernarg_size, 0u);
+  const FailureOr<uint32_t> effective =
+      amdhsa::resolve_kernel_kernarg_size(updated, changed.front(), &error);
+  ASSERT_TRUE(effective.succeeded()) << error;
+  EXPECT_EQ(effective.value(), 20u);
+  EXPECT_EQ(image, original);
+}
+
+TEST(AmdhsaMetadata, NonzeroSourceKernargMismatchRejectsBeforeAnyResourceWrites) {
+  const std::vector<uint8_t> image =
+      test::with_resource_metadata(plain_kernel(), {{"test_kernel", 12, 16, 4}});
+  const std::vector<KernelDescriptorInfo> kernels = descriptors(image);
+  ASSERT_EQ(kernels.size(), 1u);
+  ASSERT_EQ(kernels.front().descriptor.kernarg_size, 20u);
+  const AmdGpuCodeObject object(image.data(), image.size());
+  CodeObjectPatcher patcher(object);
+  amdhsa::kernel_descriptor_t descriptor = kernels.front().descriptor;
+  descriptor.kernarg_size = 40;
+  std::string error;
+  EXPECT_FALSE(patcher.patch_kernel_resources(kernels.front(), descriptor, 40, 8, &error));
+  EXPECT_NE(error.find("disagrees"), std::string::npos);
+  EXPECT_TRUE(std::ranges::equal(patcher.image_bytes(), image));
 }
 
 TEST(AmdhsaMetadata, ScratchGrowthUpdatesTheDescriptorAndNoteTogether) {

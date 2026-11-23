@@ -216,7 +216,7 @@ FailureOr<InspectedImage> inspect_image(const ImageFacts &facts, std::span<const
     if (kernel.entry_text_offset != entry_offset || entry_offset > UINT64_MAX - text->sh_addr ||
         ((text->sh_addr + entry_offset) % 256) != 0 ||
         kernel_wavefront_size(target->arch, kernel.descriptor) != facts.wave_size ||
-        kernel.descriptor.kernarg_size != kernarg ||
+        (kernel.descriptor.kernarg_size != 0 && kernel.descriptor.kernarg_size != kernarg) ||
         kernel.descriptor.private_segment_fixed_size !=
             (prepared ? entry.prepared_private_bytes : entry.original_private_bytes) ||
         kernel.descriptor.group_segment_fixed_size !=
@@ -252,6 +252,8 @@ FailureOr<InspectedImage> inspect_image(const ImageFacts &facts, std::span<const
                                                                      : MetadataPolicy::Selected);
     if (metadata.failed())
       return diagnostic.emit() << metadata_error;
+    if (metadata.value().kernarg_bytes != kernarg)
+      return diagnostic.emit() << "artifact kernarg metadata differs from its binding facts";
     const uint32_t expected_sgprs = prepared ? entry.prepared_sgprs : row.original_sgprs;
     const uint32_t expected_vgprs = prepared ? entry.prepared_vgprs : row.original_vgprs;
     if (metadata.value().maximum_workgroup_size != entry.maximum_workgroup_size)
@@ -364,7 +366,7 @@ FailureOr<NativeImageInventory> inspect_native_image(std::span<const uint8_t> or
         .prepared_descriptor_offset = entry.key,
         .original_entry_offset = kernel.entry_text_offset,
         .prepared_entry_offset = kernel.entry_text_offset,
-        .original_kernarg_bytes = kernel.descriptor.kernarg_size,
+        .original_kernarg_bytes = metadata.value().kernarg_bytes,
         .kernarg_alignment = metadata.value().kernarg_alignment,
         .original_group_bytes = kernel.descriptor.group_segment_fixed_size,
         .prepared_group_bytes = kernel.descriptor.group_segment_fixed_size,

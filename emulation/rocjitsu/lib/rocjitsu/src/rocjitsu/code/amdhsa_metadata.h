@@ -52,11 +52,20 @@ private:
   MetadataValue root_;
 };
 
+/// @brief Resolve a kernel's argument extent from coherent named AMDHSA metadata.
+/// @details A zero descriptor KERNARG_SIZE leaves the extent unspecified. The
+/// metadata supplies that extent; a nonzero descriptor must agree with it.
+/// Missing, malformed, ambiguous or version-inconsistent metadata fails closed.
+[[nodiscard]] FailureOr<uint32_t> resolve_kernel_kernarg_size(std::span<const uint8_t> image,
+                                                              const KernelDescriptorInfo &kernel,
+                                                              std::string *error = nullptr);
+
 /// @brief Update one kernel's numeric resources without resizing its note.
 /// @details Only the named kernel in V4/v1.1 or V5/v1.2 metadata is edited. Missing
 /// fields, ambiguous entries, descriptor overlap, or wider integer encodings
-/// fail before any writes. Kernarg and private-segment sizes come from the new
-/// descriptor. Absent register counts retain their original fields.
+/// fail before any writes. Explicit kernarg and private-segment sizes come
+/// from the new descriptor. An unspecified (zero) kernarg size preserves the
+/// metadata extent. Absent register counts retain their original fields.
 [[nodiscard]] Result
 update_resource_metadata(std::span<uint8_t> image, const KernelDescriptorInfo &kernel,
                          const kernel_descriptor_t &descriptor, std::optional<uint32_t> sgprs,

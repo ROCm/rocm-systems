@@ -125,6 +125,23 @@ std::vector<uint8_t> metadata_variant(const std::vector<uint8_t> &original, uint
   return image;
 }
 
+std::vector<uint8_t> unspecified_kernarg_sizes(std::vector<uint8_t> image) {
+  const AmdGpuCodeObject object(image.data(), image.size());
+  if (!object.is_valid() || object.text_sections().size() != 1)
+    return {};
+  const Section *text = object.text_sections().front();
+  const std::vector<KernelDescriptorInfo> kernels =
+      scan_kernel_descriptors(image, text->sectionOffset(), text->size());
+  if (kernels.empty())
+    return {};
+  for (const KernelDescriptorInfo &kernel : kernels) {
+    amdhsa::kernel_descriptor_t descriptor = kernel.descriptor;
+    descriptor.kernarg_size = 0;
+    std::memcpy(image.data() + kernel.descriptor_file_offset, &descriptor, sizeof(descriptor));
+  }
+  return image;
+}
+
 #ifdef CONSAN_MULTI_ENTRY_FIXTURE
 class ConSanPrepareImage : public ::testing::Test {
 protected:
@@ -175,6 +192,57 @@ TEST_F(ConSanPrepareImage, V4MetadataPreservesActualVersionWithOptionalTargetAnd
       ASSERT_TRUE(decoded.succeeded());
       EXPECT_EQ(decoded.value(), artifact.value().facts);
     }
+  }
+}
+
+TEST_F(ConSanPrepareImage, UnspecifiedKernargExtentsUseMetadataInBothVersions) {
+  const std::array<std::string_view, 2> selected = {"mk_a", "mk_b"};
+  for (const uint32_t abi : {4u, 5u}) {
+    SCOPED_TRACE(abi);
+    const std::vector<uint8_t> original = unspecified_kernarg_sizes(metadata_variant(
+        original_, abi == 4 ? ELFABIVERSION_AMDGPU_HSA_V4 : ELFABIVERSION_AMDGPU_HSA_V5,
+        abi == 4 ? 1 : 2, abi == 4, abi == 4 ? "generic" : "global"));
+    ASSERT_FALSE(original.empty());
+    const std::vector<uint8_t> untouched = original;
+    const FailureOr<InputProgram> input =
+        build_image_entry_program(original, *target_profile("gfx1250"), "mk_a", error_);
+    ASSERT_TRUE(input.succeeded()) << error_.message;
+    EXPECT_EQ(input.value().kernel.descriptor.kernarg_size, 0u);
+    EXPECT_EQ(input.value().original_kernarg_bytes, 16u);
+    for (const ScopeKind scope :
+         {ScopeKind::NativeLdsNoSynchronization, ScopeKind::ExecutionTrace}) {
+      SCOPED_TRACE(static_cast<uint32_t>(scope));
+      const FailureOr<PreparedImageArtifact> artifact =
+          prepare_image(original, *target_profile("gfx1250"), selected, error_, scope);
+      ASSERT_TRUE(artifact.succeeded()) << error_.message;
+      EXPECT_EQ(artifact.value().facts.code_object_abi, abi);
+      ASSERT_EQ(artifact.value().facts.entries.size(), 3u);
+      const AmdGpuCodeObject prepared(artifact.value().image.data(), artifact.value().image.size());
+      const Section *text = prepared.text_sections().front();
+      const std::vector<KernelDescriptorInfo> kernels =
+          scan_kernel_descriptors(artifact.value().image, text->sectionOffset(), text->size());
+      ASSERT_EQ(kernels.size(), 3u);
+      for (size_t index = 0; index < kernels.size(); ++index) {
+        const ImageEntryFacts &entry = artifact.value().facts.entries[index];
+        const uint32_t effective = index == 0 ? 16 : index == 1 ? 32 : 24;
+        EXPECT_EQ(entry.binding.original_kernarg_bytes, effective);
+        if (!entry.selected) {
+          EXPECT_EQ(kernels[index].descriptor.kernarg_size, 0u);
+          continue;
+        }
+        EXPECT_EQ(entry.selected->entry.original_kernarg_bytes, effective);
+        const std::optional<KernargExtensionLayout> wrapper =
+            make_kernarg_extension_layout(effective, kContextPointerPayloads);
+        ASSERT_TRUE(wrapper);
+        EXPECT_EQ(kernels[index].descriptor.kernarg_size, wrapper->wrapper_size);
+      }
+      util::StringDiagnostic diagnostic;
+      EXPECT_TRUE(verify_artifact_images(artifact.value().facts, original, artifact.value().image,
+                                         diagnostic.emitter())
+                      .succeeded())
+          << diagnostic.message();
+    }
+    EXPECT_EQ(original, untouched);
   }
 }
 
@@ -1051,15 +1119,22 @@ protected:
 };
 
 TEST_F(ConSanPrepare, V4SingleEntryPreparationRetainsVersionAndResourceMetadata) {
-  const std::vector<uint8_t> original =
+  const std::vector<uint8_t> explicit_size =
       metadata_variant(original_, ELFABIVERSION_AMDGPU_HSA_V4, 1, true, "generic");
-  ASSERT_FALSE(original.empty());
-  const FailureOr<PreparedArtifact> artifact =
-      prepare(original, *target_profile("gfx1100"), "lds_producer_consumer", error_);
-  ASSERT_TRUE(artifact.succeeded()) << error_.message;
-  EXPECT_EQ(artifact.value().manifest.code_object_abi, 4u);
-  EXPECT_EQ(artifact.value().image[EI_ABIVERSION], ELFABIVERSION_AMDGPU_HSA_V4);
-  EXPECT_TRUE(validate_prepared(original, artifact.value(), error_).succeeded()) << error_.message;
+  ASSERT_FALSE(explicit_size.empty());
+  for (const bool unspecified : {false, true}) {
+    SCOPED_TRACE(unspecified);
+    const std::vector<uint8_t> original =
+        unspecified ? unspecified_kernarg_sizes(explicit_size) : explicit_size;
+    ASSERT_FALSE(original.empty());
+    const FailureOr<PreparedArtifact> artifact =
+        prepare(original, *target_profile("gfx1100"), "lds_producer_consumer", error_);
+    ASSERT_TRUE(artifact.succeeded()) << error_.message;
+    EXPECT_EQ(artifact.value().manifest.code_object_abi, 4u);
+    EXPECT_EQ(artifact.value().image[EI_ABIVERSION], ELFABIVERSION_AMDGPU_HSA_V4);
+    EXPECT_TRUE(validate_prepared(original, artifact.value(), error_).succeeded())
+        << error_.message;
+  }
 }
 
 TEST_F(ConSanPrepare, AllAdmittedCompanionsHaveOwningValidatedReplayableArtifacts) {

@@ -79,9 +79,9 @@ std::optional<DbiEntryStorage> plan_dbi_entry_storage(KernelBlockScope blocks, c
                          .entry_temp_base = static_cast<uint16_t>(*base + 2)};
 }
 
-std::optional<DbiEntryPrologue> build_dbi_entry_prologue(const KD &desc, rocjitsu::IsaFamily arch,
-                                                         DbiEntryStorage storage,
-                                                         std::string *error_out) {
+std::optional<DbiEntryPrologue>
+build_dbi_entry_prologue(const KD &desc, rocjitsu::IsaFamily arch, DbiEntryStorage storage,
+                         std::string *error_out, std::optional<uint32_t> original_kernarg_size) {
   // The sequence, for storage s[res:res+3] and kernarg pair s[karg:karg+1]:
   //
   //   s_load_dwordx2 s[res  :res+1], s[karg:karg+1], payload_offset
@@ -150,13 +150,17 @@ std::optional<DbiEntryPrologue> build_dbi_entry_prologue(const KD &desc, rocjits
                 std::to_string(*kernarg_base) + ":" + std::to_string(*kernarg_base + 1) + "]");
   }
 
+  const uint32_t kernarg_bytes = original_kernarg_size.value_or(desc.kernarg_size);
+  if (desc.kernarg_size != 0 && desc.kernarg_size != kernarg_bytes)
+    return fail("effective kernarg size disagrees with the kernel descriptor");
   const std::array<KernargExtensionPayloadLayout, 1> payloads{kDbiEntryPayloadLayout};
   const std::optional<KernargExtensionLayout> layout =
-      make_kernarg_extension_layout(desc.kernarg_size, payloads);
+      make_kernarg_extension_layout(kernarg_bytes, payloads);
   if (!layout)
     return fail("kernarg wrapper layout overflows 32 bits for this kernel's kernarg_size");
 
   DbiEntryPrologue prologue;
+  prologue.original_kernarg_size = kernarg_bytes;
   prologue.payload_byte_offset = layout->payload_offsets.front();
   prologue.original_kernarg_pointer_offset = layout->original_kernarg_pointer_offset;
 
@@ -209,11 +213,10 @@ std::optional<DbiEntryPrologue> build_dbi_entry_prologue(const KD &desc, rocjits
   return prologue;
 }
 
-std::optional<DbiEntryProloguePlan> plan_dbi_entry_prologue(KernelBlockScope blocks, const KD &desc,
-                                                            rocjitsu::IsaFamily arch,
-                                                            uint32_t kernel_sgpr_count,
-                                                            const RegisterSet &reserved,
-                                                            std::string *error_out) {
+std::optional<DbiEntryProloguePlan>
+plan_dbi_entry_prologue(KernelBlockScope blocks, const KD &desc, rocjitsu::IsaFamily arch,
+                        uint32_t kernel_sgpr_count, const RegisterSet &reserved,
+                        std::string *error_out, std::optional<uint32_t> original_kernarg_size) {
   // A kernel compiled with kernarg preloading has two hardware entries 256 bytes
   // apart. Redirecting the descriptor to the prologue's stub would put the
   // firmware entry 256 bytes past the stub, inside the cave; covering it needs a
@@ -233,7 +236,7 @@ std::optional<DbiEntryProloguePlan> plan_dbi_entry_prologue(KernelBlockScope blo
     return std::nullopt;
 
   std::optional<DbiEntryPrologue> prologue =
-      build_dbi_entry_prologue(desc, arch, *storage, error_out);
+      build_dbi_entry_prologue(desc, arch, *storage, error_out, original_kernarg_size);
   if (!prologue)
     return std::nullopt;
 

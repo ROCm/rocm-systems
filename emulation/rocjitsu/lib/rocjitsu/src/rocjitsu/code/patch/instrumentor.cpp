@@ -6,6 +6,7 @@
 
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/amdgpu_elf.h"
+#include "rocjitsu/code/amdhsa_metadata.h"
 #include "rocjitsu/code/analysis/control_flow.h"
 #include "rocjitsu/code/analysis/def_use_chain.h"
 #include "rocjitsu/code/analysis/exec_state.h"
@@ -1201,7 +1202,8 @@ TrampolinePlan make_base_plan(const ResolvedInstrumentationSite &site, rocjitsu:
 // check reads the input object rather than the patcher, which is sound only
 // because this is the instrumentor's one append_nonalloc_section call.
 bool append_dbi_kernarg_record(CodeObjectPatcher &patcher, const AmdGpuCodeObject &obj,
-                               const KernelDescriptorInfo &kernel, std::string *error_out) {
+                               const KernelDescriptorInfo &kernel, uint32_t original_kernarg_size,
+                               std::string *error_out) {
   for (const auto &section : obj.all_sections()) {
     if (section->name() != kKernargExtensionMetadataSectionName)
       continue;
@@ -1217,7 +1219,7 @@ bool append_dbi_kernarg_record(CodeObjectPatcher &patcher, const AmdGpuCodeObjec
   const KernargExtensionMetadata extension{
       .kernel_name = kernel.kernel_name,
       .variant_name = std::string(kDbiKernargVariantName),
-      .original_kernarg_size = kernel.descriptor.kernarg_size,
+      .original_kernarg_size = original_kernarg_size,
       .payloads = {{
           .size = kDbiEntryPayloadLayout.size,
           .alignment = kDbiEntryPayloadLayout.alignment,
@@ -1802,9 +1804,22 @@ std::optional<Instrumentor::EntryProloguePatch> Instrumentor::plan_entry_prologu
       }
 
   std::optional<DbiEntryProloguePlan> planned;
-  if (probes_read_entry_storage(probes))
+  if (probes_read_entry_storage(probes)) {
+    uint32_t original_kernarg_size = kernel.descriptor.kernarg_size;
+    if (original_kernarg_size == 0 && has_kernarg_segment_ptr(kernel.descriptor)) {
+      const std::span<const uint8_t> image(reinterpret_cast<const uint8_t *>(obj_.image_data()),
+                                           obj_.image_size());
+      const FailureOr<uint32_t> effective =
+          amdhsa::resolve_kernel_kernarg_size(image, kernel, &err);
+      if (effective.failed()) {
+        report(error_out, err.c_str());
+        return std::nullopt;
+      }
+      original_kernarg_size = effective.value();
+    }
     planned = plan_dbi_entry_prologue(KernelBlockScope(scope), kernel.descriptor, arch_,
-                                      *kernel_sgpr_count, reserved, &err);
+                                      *kernel_sgpr_count, reserved, &err, original_kernarg_size);
+  }
   if (probes_read_entry_storage(probes) && !planned) {
     // Every rejection the planner reports is a property of the kernel, so its
     // message alone does not say why this kernel was asked to carry a prologue
@@ -1825,6 +1840,7 @@ std::optional<Instrumentor::EntryProloguePatch> Instrumentor::plan_entry_prologu
       padding_for_residue(cave_offset, entry_offset % kKernelEntryAlignment, kKernelEntryAlignment);
   patch.stub_offset = cave_offset + patch.padding_bytes;
   if (planned) {
+    patch.original_kernarg_size = planned->prologue.original_kernarg_size;
     patch.storage_base = planned->storage.persistent_base;
     patch.words = planned->prologue.words;
     // The prologue has restored the guest kernarg pointer. Capture EntrySgpr
@@ -3549,7 +3565,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
     if (plan.prologue && plan.prologue->storage_base) {
       extensions.push_back({.kernel_name = plan.kernel.kernel_name,
                             .variant_name = std::string(kDbiKernargVariantName),
-                            .original_kernarg_size = plan.kernel.descriptor.kernarg_size,
+                            .original_kernarg_size = plan.prologue->original_kernarg_size,
                             .payloads = {{.size = kDbiEntryPayloadLayout.size,
                                           .alignment = kDbiEntryPayloadLayout.alignment,
                                           .name = std::string(kDbiEntryPayloadName)}}});
@@ -3650,7 +3666,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
     if (has_storage && request.kernarg_binding == DbiKernargBinding::CallerSuppliedWrapper) {
       const std::array payloads{kDbiEntryPayloadLayout};
       const std::optional<KernargExtensionLayout> wrapper =
-          make_kernarg_extension_layout(descriptor.kernarg_size, payloads);
+          make_kernarg_extension_layout(plan.prologue->original_kernarg_size, payloads);
       if (!wrapper) {
         result.errors.emplace_back("selected entry kernarg wrapper overflows");
         return result;
@@ -4501,7 +4517,8 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
 
   if (entry_patch && entry_patch->storage_base) {
     std::string err;
-    if (!append_dbi_kernarg_record(patcher, obj_, kernels.front(), &err)) {
+    if (!append_dbi_kernarg_record(patcher, obj_, kernels.front(),
+                                   entry_patch->original_kernarg_size, &err)) {
       result.errors.push_back(std::move(err));
       return result;
     }
@@ -4534,7 +4551,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
         options_.kernarg_binding == DbiKernargBinding::CallerSuppliedWrapper) {
       const std::array payloads{kDbiEntryPayloadLayout};
       const std::optional<KernargExtensionLayout> wrapper =
-          make_kernarg_extension_layout(descriptor.kernarg_size, payloads);
+          make_kernarg_extension_layout(entry_patch->original_kernarg_size, payloads);
       if (!wrapper) {
         result.errors.emplace_back("runtime kernarg wrapper size overflows");
         return result;

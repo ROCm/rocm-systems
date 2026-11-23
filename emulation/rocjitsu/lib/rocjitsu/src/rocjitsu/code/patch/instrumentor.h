@@ -237,6 +237,8 @@ struct OriginalRegisterCounts {
 struct InstrumentationResources {
   uint32_t sgprs = 0;
   uint32_t vgprs = 0;
+  // Explicit prepared wrapper size, or the unwrapped descriptor's size;
+  // zero in the latter case can mean an unspecified extent.
   uint32_t kernarg_bytes = 0;
 };
 
@@ -665,6 +667,7 @@ private:
   // framework's entry storage, and it is what defines that storage.
   struct EntryProloguePatch {
     uint64_t padding_bytes = 0;           ///< s_nop fill ahead of the stub, for entry alignment.
+    uint32_t original_kernarg_size = 0;   ///< Effective extent used by the wrapper.
     uint64_t stub_offset = 0;             ///< .text offset the descriptor enters at.
     std::optional<uint16_t> storage_base; ///< Persistent pair, when context is requested.
     std::vector<EntryRegisterCapture> captured_registers;

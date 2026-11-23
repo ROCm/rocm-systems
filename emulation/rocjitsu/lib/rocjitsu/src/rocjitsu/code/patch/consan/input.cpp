@@ -80,8 +80,7 @@ Result validate_entry_abi(const kd::kernel_descriptor_t &descriptor, const Targe
 
   // The shared bootstrap restores a conventional argument pointer; preload
   // and private-frame setup are outside this entry protocol.
-  if (kernarg_preload_length(descriptor) != 0 || descriptor.private_segment_fixed_size != 0 ||
-      descriptor.kernarg_size == 0)
+  if (kernarg_preload_length(descriptor) != 0 || descriptor.private_segment_fixed_size != 0)
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "entry requires nonempty kernargs, no preload and no private frame");
   if (RJ_AMDHSA_BITS_GET(descriptor.compute_pgm_rsrc2,
@@ -305,6 +304,9 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
   const FailureOr<MetadataResources> metadata = inspect_metadata(image, kernel, &metadata_error);
   if (metadata.failed())
     return reject(error, InputErrorCode::UnsupportedEntry, metadata_error);
+  if (metadata.value().kernarg_bytes == 0)
+    return reject(error, InputErrorCode::UnsupportedEntry,
+                  "entry requires nonempty kernargs, no preload and no private frame");
   if (metadata.value().uses_dynamic_stack)
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "selected entry requires a statically bounded private frame");
@@ -313,6 +315,7 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "selected entry requires a 1D workgroup shape");
   program.code_object_abi = metadata.value().code_object_abi;
+  program.original_kernarg_bytes = metadata.value().kernarg_bytes;
   program.original_sgprs = metadata.value().sgprs;
   program.maximum_workgroup_size = metadata.value().maximum_workgroup_size;
   program.kernarg_alignment = metadata.value().kernarg_alignment;

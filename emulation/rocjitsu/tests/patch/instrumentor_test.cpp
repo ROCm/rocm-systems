@@ -4772,6 +4772,50 @@ TEST(InstrumentorKernargRecord, DeclaresTheWrapperThePrologueReadsFrom) {
 // record would be silently ignored. The fixture appends one directly rather than
 // instrumenting twice, so the test isolates this check from whatever else a
 // second pass over a patched object would run into first.
+TEST(InstrumentorKernargRecord, UnspecifiedDescriptorUsesMetadataForItsWrapper) {
+  std::vector<uint8_t> image = test::with_resource_metadata(
+      test::make_kernarg_kernel_elf({0xbf800000u, 0xbf800000u, 0xbf810000u}, 0,
+                                    EF_AMDGPU_MACH_AMDGCN_GFX950, kTestKernargSize, false, 4),
+      {{"test_kernel", kTestKernargSize, 16, 4, 0}});
+  const AmdGpuCodeObject before(image.data(), image.size());
+  const Section *text = before.text_sections().front();
+  std::vector<KernelDescriptorInfo> kernels =
+      scan_kernel_descriptors(image, text->sectionOffset(), text->size());
+  ASSERT_EQ(kernels.size(), 1u);
+  amdhsa::kernel_descriptor_t descriptor = kernels.front().descriptor;
+  descriptor.kernarg_size = 0;
+  std::memcpy(image.data() + kernels.front().descriptor_file_offset, &descriptor,
+              sizeof(descriptor));
+  const std::vector<uint8_t> original = image;
+  const std::vector<uint8_t> body = make_gfx950_probe_elf("rj_test_probe", {kProbeSetpcS30S31});
+  const AmdGpuCodeObject source(image.data(), image.size());
+  const AmdGpuCodeObject probe(body.data(), body.size());
+  Instrumentor instrumentor(source, rocjitsu::IsaFamily::Cdna4,
+                            {.kernarg_binding = DbiKernargBinding::CallerSuppliedWrapper,
+                             .register_growth = std::nullopt});
+  instrumentor.add_point(log_buffer_point(probe, 4));
+  const InstrumentedCodeObject result = instrumentor.patch();
+  ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+  const AmdGpuCodeObject prepared(result.elf_bytes.data(), result.elf_bytes.size());
+  const std::optional<std::vector<KernargExtensionMetadata>> records =
+      parse_kernarg_extension_metadata(
+          test::section_bytes(prepared, kKernargExtensionMetadataSectionName));
+  ASSERT_TRUE(records);
+  ASSERT_EQ(records->size(), 1u);
+  EXPECT_EQ(records->front().original_kernarg_size, kTestKernargSize);
+  const std::array payloads{kDbiEntryPayloadLayout};
+  const std::optional<KernargExtensionLayout> layout =
+      make_kernarg_extension_layout(kTestKernargSize, payloads);
+  ASSERT_TRUE(layout);
+  EXPECT_EQ(result.resources.kernarg_bytes, layout->wrapper_size);
+  const Section *prepared_text = prepared.text_sections().front();
+  kernels = scan_kernel_descriptors(result.elf_bytes, prepared_text->sectionOffset(),
+                                    prepared_text->size());
+  ASSERT_EQ(kernels.size(), 1u);
+  EXPECT_EQ(kernels.front().descriptor.kernarg_size, layout->wrapper_size);
+  EXPECT_EQ(image, original);
+}
+
 TEST(InstrumentorKernargRecord, ObjectAlreadyDeclaringAKernargExtensionFailsClosed) {
   auto target = make_gfx950_kernarg_kernel_elf();
   AmdGpuCodeObject plain(target.data(), target.size());
@@ -9187,6 +9231,66 @@ TEST(InstrumentorDisjointEntries, BothSelectedEntriesHaveIndependentBootstrapRes
   ASSERT_EQ(forked_result.sites.size(), result.sites.size());
   for (const InstrumentedSite &site : forked_result.sites)
     EXPECT_EQ(site.original_size, sizeof(uint32_t));
+}
+
+TEST(InstrumentorDisjointEntries, UnspecifiedKernargSizesUseEachOriginalEntryMetadata) {
+  constexpr rocjitsu::IsaFamily kArch = rocjitsu::IsaFamily::Cdna5;
+  const util::FailureOr<uint32_t> ret = build_s_setpc_b64(30, kArch);
+  ASSERT_TRUE(ret.succeeded());
+  const std::vector<uint8_t> body =
+      make_amdgpu_probe_elf("entry_growth_probe", {ret.value()}, EF_AMDGPU_MACH_AMDGCN_GFX1250);
+  const AmdGpuCodeObject probe(body.data(), body.size());
+  for (const bool second_metadata : {true, false}) {
+    SCOPED_TRACE(second_metadata);
+    std::vector<uint8_t> image = make_disjoint_entry_growth_image(second_metadata);
+    const std::vector<KernelDescriptorInfo> original_kernels = entry_growth_kernels(image);
+    ASSERT_EQ(original_kernels.size(), 2u);
+    for (const KernelDescriptorInfo &kernel : original_kernels) {
+      amdhsa::kernel_descriptor_t descriptor = kernel.descriptor;
+      descriptor.kernarg_size = 0;
+      std::memcpy(image.data() + kernel.descriptor_file_offset, &descriptor, sizeof(descriptor));
+    }
+    const std::vector<uint8_t> original = image;
+    const std::vector<KernelDescriptorInfo> kernels = entry_growth_kernels(image);
+    const AmdGpuCodeObject source(image.data(), image.size());
+    InstrumentationOptions options;
+    for (size_t index = 0; index < kernels.size(); ++index)
+      options.entries.push_back(entry_growth_request(kernels[index], index));
+    Instrumentor instrumentor(source, kArch, options);
+    add_entry_growth_points(instrumentor, probe, kernels[0].entry_text_offset);
+    add_entry_growth_points(instrumentor, probe, kernels[1].entry_text_offset);
+    const InstrumentedCodeObjectDebug result = instrumentor.patch_with_debug_summaries();
+    EXPECT_EQ(image, original);
+    if (!second_metadata) {
+      EXPECT_FALSE(result.errors.empty());
+      EXPECT_TRUE(result.elf_bytes.empty());
+      EXPECT_TRUE(result.entries.empty());
+      EXPECT_TRUE(result.sites.empty());
+      EXPECT_TRUE(result.patches.empty());
+      continue;
+    }
+    ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+    ASSERT_EQ(result.entries.size(), 2u);
+    const AmdGpuCodeObject prepared(result.elf_bytes.data(), result.elf_bytes.size());
+    const std::optional<std::vector<KernargExtensionMetadata>> records =
+        parse_kernarg_extension_metadata(
+            test::section_bytes(prepared, kKernargExtensionMetadataSectionName));
+    ASSERT_TRUE(records);
+    ASSERT_EQ(records->size(), 2u);
+    const std::vector<KernelDescriptorInfo> updated = entry_growth_kernels(result.elf_bytes);
+    ASSERT_EQ(updated.size(), 2u);
+    for (size_t index = 0; index < kernels.size(); ++index) {
+      const uint32_t effective = index == 0 ? 16 : 32;
+      const std::array payloads{kDbiEntryPayloadLayout};
+      const std::optional<KernargExtensionLayout> layout =
+          make_kernarg_extension_layout(effective, payloads);
+      ASSERT_TRUE(layout);
+      EXPECT_EQ(records->at(index).original_kernarg_size, effective);
+      EXPECT_EQ(result.entries[index].resources.kernarg_bytes, layout->wrapper_size);
+      EXPECT_EQ(updated[index].descriptor.kernarg_size, layout->wrapper_size);
+      EXPECT_EQ(kernels[index].descriptor.kernarg_size, 0u);
+    }
+  }
 }
 
 TEST(InstrumentorDisjointEntries, LastEntryMetadataFailurePublishesNoPartialBatch) {

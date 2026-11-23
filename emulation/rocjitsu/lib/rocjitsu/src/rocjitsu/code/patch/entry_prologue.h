@@ -81,6 +81,7 @@ inline constexpr std::string_view kDbiEntryPayloadName = "dbi-log-buffer";
 /// `.rocjitsu.kernarg` record has something to check against.
 struct DbiEntryPrologue {
   std::vector<uint32_t> words;
+  uint32_t original_kernarg_size = 0;           ///< Effective original argument extent.
   uint32_t payload_byte_offset = 0;             ///< Wrapper offset of the DBI payload.
   uint32_t original_kernarg_pointer_offset = 0; ///< Wrapper offset of the guest's pointer.
 };
@@ -92,8 +93,10 @@ struct DbiEntryPrologue {
 /// pointer to the rocjitsu wrapper. The emitted sequence is laid out in the
 /// implementation.
 ///
-/// @param desc The kernel's descriptor. Its kernarg_size sizes the wrapper, and
-///        it must enable ENABLE_SGPR_KERNARG_SEGMENT_PTR.
+/// @param desc The kernel's raw descriptor. It must enable
+///        ENABLE_SGPR_KERNARG_SEGMENT_PTR; a nonzero kernarg_size bounds the wrapper.
+/// @param original_kernarg_size Metadata-derived argument extent when the
+///        descriptor leaves KERNARG_SIZE unspecified; otherwise it must agree.
 /// @param arch ISA to encode for, which sets the SMEM immediate range.
 /// @param storage The run from @ref plan_dbi_entry_storage. Must be one
 ///        contiguous aligned run and must not overlap the kernarg segment pair.
@@ -104,7 +107,8 @@ struct DbiEntryPrologue {
 ///          non-AMDGPU architecture.
 [[nodiscard]] std::optional<DbiEntryPrologue>
 build_dbi_entry_prologue(const amdhsa::kernel_descriptor_t &desc, rocjitsu::IsaFamily arch,
-                         DbiEntryStorage storage, std::string *error_out = nullptr);
+                         DbiEntryStorage storage, std::string *error_out = nullptr,
+                         std::optional<uint32_t> original_kernarg_size = std::nullopt);
 
 /// @brief Everything a caller needs to place a prologue in one kernel: the
 ///        registers it owns and the words that fill them.
@@ -132,6 +136,7 @@ struct DbiEntryProloguePlan {
 [[nodiscard]] std::optional<DbiEntryProloguePlan>
 plan_dbi_entry_prologue(KernelBlockScope blocks, const amdhsa::kernel_descriptor_t &desc,
                         rocjitsu::IsaFamily arch, uint32_t kernel_sgpr_count,
-                        const RegisterSet &reserved, std::string *error_out = nullptr);
+                        const RegisterSet &reserved, std::string *error_out = nullptr,
+                        std::optional<uint32_t> original_kernarg_size = std::nullopt);
 
 } // namespace rocjitsu

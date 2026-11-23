@@ -599,6 +599,26 @@ TEST(PlanDbiEntryPrologue, ReturnsTheStorageAndTheWordsItEncoded) {
             direct->original_kernarg_pointer_offset);
 }
 
+TEST(BuildDbiEntryPrologue, ExplicitEffectiveSizeLeavesUnspecifiedDescriptorIntact) {
+  const KD unspecified = kernarg_descriptor();
+  const DbiEntryStorage storage = {.persistent_base = 26, .entry_temp_base = 28};
+  std::string error;
+  const std::optional<DbiEntryPrologue> effective =
+      build_dbi_entry_prologue(unspecified, kArch, storage, &error, 20);
+  ASSERT_TRUE(effective) << error;
+  const std::optional<DbiEntryPrologue> explicit_size =
+      build_dbi_entry_prologue(kernarg_descriptor(20), kArch, storage, &error);
+  ASSERT_TRUE(explicit_size) << error;
+  EXPECT_EQ(effective->words, explicit_size->words);
+  EXPECT_EQ(effective->payload_byte_offset, explicit_size->payload_byte_offset);
+  EXPECT_EQ(effective->original_kernarg_pointer_offset,
+            explicit_size->original_kernarg_pointer_offset);
+  EXPECT_EQ(effective->original_kernarg_size, 20u);
+  EXPECT_EQ(unspecified.kernarg_size, 0u);
+  EXPECT_FALSE(build_dbi_entry_prologue(kernarg_descriptor(12), kArch, storage, &error, 20));
+  EXPECT_NE(error.find("disagrees"), std::string::npos);
+}
+
 // A preloading kernel has a second hardware entry 256 bytes past the
 // descriptor's, which a prologue at the descriptor entry would not cover.
 TEST(PlanDbiEntryPrologue, FailsClosedOnAKernargPreloadingKernel) {
