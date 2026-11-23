@@ -54,6 +54,7 @@ struct InputProgram {
   // Canonical static table entry; never borrows the caller's aggregate/name.
   const TargetProfile *target = nullptr;
   ScopeKind scope = ScopeKind::NativeLdsNoSynchronization;
+  uint32_t code_object_abi = 0;
   uint32_t wave_size = 0;
   uint32_t maximum_workgroup_size = 0;
   uint32_t kernarg_alignment = 8;

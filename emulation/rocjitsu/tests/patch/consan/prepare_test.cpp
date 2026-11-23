@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "../../amdhsa_metadata_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "target_fixture.h"
 
@@ -25,10 +26,104 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iterator>
 
 namespace rocjitsu::consan {
 namespace {
+
+// Build synthetic version/argument variants without changing fixture files.
+std::vector<uint8_t> metadata_variant(const std::vector<uint8_t> &original, uint8_t abi,
+                                      uint8_t metadata_minor, bool omit_target = false,
+                                      std::string_view address_space = {}) {
+  const FailureOr<amdhsa::MetadataDocument> document = amdhsa::MetadataDocument::parse(original);
+  if (document.failed())
+    return {};
+  const amdhsa::MetadataValue *version = document.value().root().field("amdhsa.version");
+  const amdhsa::MetadataValue *kernels = document.value().root().field("amdhsa.kernels");
+  if (version == nullptr || version->array.size() != 2 || version->array[1].integer_bytes != 0 ||
+      kernels == nullptr)
+    return {};
+  const std::span<const uint8_t> source_payload = document.value().payload();
+  std::vector<uint8_t> payload(source_payload.begin(), source_payload.end());
+  payload[version->array[1].offset] = metadata_minor;
+  if (omit_target) {
+    constexpr std::string_view key = "amdhsa.target";
+    constexpr std::string_view vendor_key = "vendor.target";
+    const std::vector<uint8_t>::iterator found =
+        std::search(payload.begin(), payload.end(), key.begin(), key.end());
+    if (found == payload.end())
+      return {};
+    std::copy(vendor_key.begin(), vendor_key.end(), found);
+  }
+  if (!address_space.empty()) {
+    std::vector<const amdhsa::MetadataValue *> spaces;
+    for (const amdhsa::MetadataValue &kernel : kernels->array) {
+      const amdhsa::MetadataValue *arguments = kernel.field(".args");
+      if (arguments == nullptr)
+        return {};
+      for (const amdhsa::MetadataValue &argument : arguments->array)
+        if (argument.text_field_is(".value_kind", "global_buffer")) {
+          const amdhsa::MetadataValue *space = argument.field(".address_space");
+          if (space == nullptr || space->kind != amdhsa::MetadataValue::Kind::String ||
+              space->string.size() >= 32 || address_space.size() >= 32)
+            return {};
+          spaces.push_back(space);
+        }
+    }
+    std::ranges::sort(spaces, std::greater{}, &amdhsa::MetadataValue::offset);
+    for (const amdhsa::MetadataValue *space : spaces) {
+      const size_t offset = space->offset;
+      if (payload[offset] != (0xa0u | space->string.size()))
+        return {};
+      payload.erase(payload.begin() + offset, payload.begin() + offset + 1 + space->string.size());
+      payload.insert(payload.begin() + offset, address_space.begin(), address_space.end());
+      payload.insert(payload.begin() + offset, static_cast<uint8_t>(0xa0u | address_space.size()));
+    }
+  }
+  std::vector<uint8_t> image = original;
+  Elf64_Ehdr header = {};
+  std::memcpy(&header, image.data(), sizeof(header));
+  const size_t payload_offset = source_payload.data() - original.data();
+  bool replaced = false;
+  for (size_t index = 0; index < header.e_shnum; ++index) {
+    const size_t offset = header.e_shoff + index * header.e_shentsize;
+    Elf64_Shdr section = {};
+    std::memcpy(&section, image.data() + offset, sizeof(section));
+    if (section.sh_type == SHT_NOTE && section.sh_offset <= payload_offset &&
+        payload_offset - section.sh_offset < section.sh_size) {
+      section.sh_type = SHT_PROGBITS;
+      std::memcpy(image.data() + offset, &section, sizeof(section));
+      replaced = true;
+    }
+  }
+  if (!replaced)
+    return {};
+  image[EI_ABIVERSION] = abi;
+  image = ::rocjitsu::test::with_metadata_note(image, payload);
+  if (image.empty())
+    return {};
+  std::memcpy(&header, image.data(), sizeof(header));
+  Elf64_Shdr note = {};
+  std::memcpy(&note, image.data() + header.e_shoff + (header.e_shnum - 1) * header.e_shentsize,
+              sizeof(note));
+  // Keep a loader's PT_NOTE view consistent with the replaced section note.
+  for (size_t index = 0; index < header.e_phnum; ++index) {
+    const size_t offset = header.e_phoff + index * header.e_phentsize;
+    Elf64_Phdr segment = {};
+    std::memcpy(&segment, image.data() + offset, sizeof(segment));
+    if (segment.p_type == PT_NOTE && segment.p_offset <= payload_offset &&
+        payload_offset - segment.p_offset < segment.p_filesz) {
+      segment.p_offset = note.sh_offset;
+      segment.p_filesz = note.sh_size;
+      segment.p_memsz = note.sh_size;
+      segment.p_vaddr = 0;
+      segment.p_paddr = 0;
+      std::memcpy(image.data() + offset, &segment, sizeof(segment));
+    }
+  }
+  return image;
+}
 
 #ifdef CONSAN_MULTI_ENTRY_FIXTURE
 class ConSanPrepareImage : public ::testing::Test {
@@ -41,6 +136,144 @@ protected:
   std::vector<uint8_t> original_;
   InputError error_;
 };
+
+TEST_F(ConSanPrepareImage, V4MetadataPreservesActualVersionWithOptionalTargetAndGenericPointers) {
+  const std::array<std::string_view, 2> selected = {"mk_a", "mk_b"};
+  for (const bool omit_target : {false, true}) {
+    SCOPED_TRACE(omit_target);
+    const std::vector<uint8_t> original =
+        metadata_variant(original_, ELFABIVERSION_AMDGPU_HSA_V4, 1, omit_target, "generic");
+    ASSERT_FALSE(original.empty());
+    for (const ScopeKind scope :
+         {ScopeKind::NativeLdsNoSynchronization, ScopeKind::ExecutionTrace}) {
+      SCOPED_TRACE(static_cast<uint32_t>(scope));
+      const FailureOr<PreparedImageArtifact> artifact =
+          prepare_image(original, *target_profile("gfx1250"), selected, error_, scope);
+      ASSERT_TRUE(artifact.succeeded()) << error_.message;
+      EXPECT_EQ(artifact.value().facts.code_object_abi, 4u);
+      EXPECT_EQ(artifact.value().image[EI_ABIVERSION], ELFABIVERSION_AMDGPU_HSA_V4);
+      for (const ImageEntryFacts &entry : artifact.value().facts.entries) {
+        if (!entry.selected)
+          continue;
+        EXPECT_EQ(entry.selected->code_object_abi, 4u);
+      }
+      const FailureOr<amdhsa::MetadataDocument> metadata =
+          amdhsa::MetadataDocument::parse(artifact.value().image);
+      ASSERT_TRUE(metadata.succeeded());
+      const amdhsa::MetadataValue *version = metadata.value().root().field("amdhsa.version");
+      ASSERT_NE(version, nullptr);
+      EXPECT_EQ(version->array[1].integer, 1u);
+      EXPECT_EQ(metadata.value().root().field("amdhsa.target") == nullptr, omit_target);
+      util::StringDiagnostic diagnostic;
+      EXPECT_TRUE(verify_artifact_images(artifact.value().facts, original, artifact.value().image,
+                                         diagnostic.emitter())
+                      .succeeded())
+          << diagnostic.message();
+      const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(artifact.value().facts);
+      ASSERT_TRUE(encoded.succeeded());
+      const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value());
+      ASSERT_TRUE(decoded.succeeded());
+      EXPECT_EQ(decoded.value(), artifact.value().facts);
+    }
+  }
+}
+
+TEST_F(ConSanPrepareImage, VersionTargetAndPointerMismatchesRemainRejected) {
+  const std::array<std::string_view, 1> selected = {"mk_a"};
+  struct VersionCase {
+    uint8_t abi;
+    uint8_t minor;
+    bool omit_target;
+    std::string_view pointer_space;
+  };
+  for (const VersionCase version : {
+           VersionCase{.abi = ELFABIVERSION_AMDGPU_HSA_V4,
+                       .minor = 2,
+                       .omit_target = false,
+                       .pointer_space = "global"},
+           VersionCase{.abi = ELFABIVERSION_AMDGPU_HSA_V5,
+                       .minor = 1,
+                       .omit_target = false,
+                       .pointer_space = "global"},
+           VersionCase{.abi = ELFABIVERSION_AMDGPU_HSA_V3,
+                       .minor = 1,
+                       .omit_target = false,
+                       .pointer_space = "global"},
+           VersionCase{.abi = ELFABIVERSION_AMDGPU_HSA_V6,
+                       .minor = 2,
+                       .omit_target = false,
+                       .pointer_space = "global"},
+           VersionCase{.abi = ELFABIVERSION_AMDGPU_HSA_V4,
+                       .minor = 0,
+                       .omit_target = false,
+                       .pointer_space = "global"},
+           VersionCase{.abi = ELFABIVERSION_AMDGPU_HSA_V5,
+                       .minor = 2,
+                       .omit_target = true,
+                       .pointer_space = "global"},
+           VersionCase{.abi = ELFABIVERSION_AMDGPU_HSA_V5,
+                       .minor = 2,
+                       .omit_target = false,
+                       .pointer_space = "generic"},
+           VersionCase{.abi = ELFABIVERSION_AMDGPU_HSA_V4,
+                       .minor = 1,
+                       .omit_target = true,
+                       .pointer_space = "private"},
+       }) {
+    SCOPED_TRACE(version.abi);
+    SCOPED_TRACE(version.minor);
+    SCOPED_TRACE(version.pointer_space);
+    const std::vector<uint8_t> image = metadata_variant(original_, version.abi, version.minor,
+                                                        version.omit_target, version.pointer_space);
+    ASSERT_FALSE(image.empty());
+    EXPECT_TRUE(prepare_image(image, *target_profile("gfx1250"), selected, error_,
+                              ScopeKind::ExecutionTrace)
+                    .failed());
+  }
+  std::vector<uint8_t> conflicting = metadata_variant(original_, ELFABIVERSION_AMDGPU_HSA_V4, 1);
+  ASSERT_FALSE(conflicting.empty());
+  const FailureOr<amdhsa::MetadataDocument> metadata = amdhsa::MetadataDocument::parse(conflicting);
+  ASSERT_TRUE(metadata.succeeded());
+  const amdhsa::MetadataValue *target = metadata.value().root().field("amdhsa.target");
+  ASSERT_NE(target, nullptr);
+  const size_t processor_offset = target->string.find("gfx1250");
+  ASSERT_NE(processor_offset, std::string_view::npos);
+  const size_t offset =
+      target->string.data() - reinterpret_cast<const char *>(conflicting.data()) + processor_offset;
+  constexpr std::string_view wrong_processor = "gfx1201";
+  std::copy(wrong_processor.begin(), wrong_processor.end(), conflicting.begin() + offset);
+  EXPECT_TRUE(prepare_image(conflicting, *target_profile("gfx1250"), selected, error_,
+                            ScopeKind::ExecutionTrace)
+                  .failed());
+}
+
+TEST_F(ConSanPrepareImage, V4GenericPointersRetainWidthAndAlignmentRequirements) {
+  const std::array<std::string_view, 1> selected = {"mk_b"};
+  for (const bool misaligned : {false, true}) {
+    SCOPED_TRACE(misaligned);
+    std::vector<uint8_t> image =
+        metadata_variant(original_, ELFABIVERSION_AMDGPU_HSA_V4, 1, true, "generic");
+    ASSERT_FALSE(image.empty());
+    const FailureOr<amdhsa::MetadataDocument> metadata = amdhsa::MetadataDocument::parse(image);
+    ASSERT_TRUE(metadata.succeeded());
+    const amdhsa::MetadataValue *entries = metadata.value().root().field("amdhsa.kernels");
+    ASSERT_NE(entries, nullptr);
+    ASSERT_EQ(entries->array.size(), 3u);
+    const amdhsa::MetadataValue *arguments = entries->array[1].field(".args");
+    ASSERT_NE(arguments, nullptr);
+    ASSERT_FALSE(arguments->array.empty());
+    const amdhsa::MetadataValue *number =
+        arguments->array.front().field(misaligned ? ".offset" : ".size");
+    ASSERT_NE(number, nullptr);
+    ASSERT_EQ(number->integer_bytes, 0u);
+    const size_t payload_offset = metadata.value().payload().data() - image.data();
+    image[payload_offset + number->offset] = misaligned ? 1 : 4;
+    EXPECT_TRUE(prepare_image(image, *target_profile("gfx1250"), selected, error_,
+                              ScopeKind::ExecutionTrace)
+                    .failed());
+    EXPECT_NE(error_.message.find("metadata"), std::string::npos);
+  }
+}
 
 TEST_F(ConSanPrepareImage, ExecutionTraceOwnsBoundariesAndADistinctSelectionIdentity) {
   const std::array<std::string_view, 2> selected = {"mk_a", "mk_b"};
@@ -816,6 +1049,18 @@ protected:
   std::vector<uint8_t> original_;
   InputError error_;
 };
+
+TEST_F(ConSanPrepare, V4SingleEntryPreparationRetainsVersionAndResourceMetadata) {
+  const std::vector<uint8_t> original =
+      metadata_variant(original_, ELFABIVERSION_AMDGPU_HSA_V4, 1, true, "generic");
+  ASSERT_FALSE(original.empty());
+  const FailureOr<PreparedArtifact> artifact =
+      prepare(original, *target_profile("gfx1100"), "lds_producer_consumer", error_);
+  ASSERT_TRUE(artifact.succeeded()) << error_.message;
+  EXPECT_EQ(artifact.value().manifest.code_object_abi, 4u);
+  EXPECT_EQ(artifact.value().image[EI_ABIVERSION], ELFABIVERSION_AMDGPU_HSA_V4);
+  EXPECT_TRUE(validate_prepared(original, artifact.value(), error_).succeeded()) << error_.message;
+}
 
 TEST_F(ConSanPrepare, AllAdmittedCompanionsHaveOwningValidatedReplayableArtifacts) {
   for (const std::string_view name :

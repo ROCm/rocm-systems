@@ -185,12 +185,19 @@ Result update_resource_metadata(std::span<uint8_t> image, const KernelDescriptor
   const FailureOr<MetadataDocument> document = MetadataDocument::parse(image, error);
   if (document.failed())
     return Result::failure();
+  Elf64_Ehdr header{};
+  if (image.size() < sizeof(header))
+    return fail(error, "truncated AMDHSA ELF header");
+  std::memcpy(&header, image.data(), sizeof(header));
+  const uint8_t abi = header.e_ident[EI_ABIVERSION];
+  if (abi != ELFABIVERSION_AMDGPU_HSA_V4 && abi != ELFABIVERSION_AMDGPU_HSA_V5)
+    return fail(error, "unsupported AMDHSA code-object version");
   const MetadataValue &root = document.value().root();
   const MetadataValue *version = root.field("amdhsa.version");
   if (version == nullptr || version->kind != MetadataValue::Kind::Array ||
       version->array.size() != 2 || version->array[0].kind != MetadataValue::Kind::Integer ||
       version->array[0].integer != 1 || version->array[1].kind != MetadataValue::Kind::Integer ||
-      version->array[1].integer != 2)
+      version->array[1].integer != (abi == ELFABIVERSION_AMDGPU_HSA_V4 ? 1u : 2u))
     return fail(error, "unsupported AMDHSA metadata version");
   const MetadataValue *kernels = root.field("amdhsa.kernels");
   if (kernels == nullptr || kernels->kind != MetadataValue::Kind::Array)

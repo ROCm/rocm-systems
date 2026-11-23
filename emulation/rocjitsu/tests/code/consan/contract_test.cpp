@@ -468,6 +468,31 @@ TEST_F(ConSanContract, OwningFactsRoundTripIsCanonicalAndLittleEndian) {
   EXPECT_EQ(decoded.value(), original);
 }
 
+TEST_F(ConSanContract, SemanticCodeObjectVersionsRoundTripWithoutElfAbiBytes) {
+  for (const uint32_t abi : {4u, 5u}) {
+    SCOPED_TRACE(abi);
+    Manifest manifest = example();
+    manifest.code_object_abi = abi;
+    const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(manifest, error_.emitter());
+    ASSERT_TRUE(encoded.succeeded()) << error_.message();
+    const FailureOr<Manifest> decoded = decode_manifest(encoded.value(), error_.emitter());
+    ASSERT_TRUE(decoded.succeeded()) << error_.message();
+    EXPECT_EQ(decoded.value(), manifest);
+    EXPECT_EQ(decoded.value().code_object_abi, abi);
+  }
+  for (const uint32_t abi : {0u, 2u, 3u, 6u, UINT32_MAX}) {
+    SCOPED_TRACE(abi);
+    Manifest manifest = example();
+    manifest.code_object_abi = abi;
+    EXPECT_TRUE(validate_manifest(manifest, error_.emitter()).failed());
+    EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).failed());
+    // Two image identities, options, target and wave precede the ABI field.
+    put32(kHeader + 120, abi);
+    rehash();
+    EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+  }
+}
+
 TEST_F(ConSanContract, RequiredWorkgroupShapeSurvivesEncodingAndConstrainsLaunches) {
   Manifest manifest = example();
   manifest.entry.required_workgroup_size = {64, 1, 1};

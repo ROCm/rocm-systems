@@ -70,7 +70,7 @@ Result finish_manifest(const InputProgram &program, std::span<const uint8_t> ima
   manifest.options = profile_options_digest(manifest.scope);
   manifest.target = program.target->id;
   manifest.wave_size = program.wave_size;
-  manifest.code_object_abi = 5;
+  manifest.code_object_abi = program.code_object_abi;
   manifest.original_text_bytes = program.text_bytes;
   manifest.prepared_text_bytes = section.size();
   manifest.entry = {.name = program.kernel.kernel_name,
@@ -411,7 +411,7 @@ FailureOr<PreparedImageArtifact> lower_image(std::span<const uint8_t> original,
   facts.prepared = {.sha256 = digest(artifact.image), .bytes = artifact.image.size()};
   facts.target = first.target->id;
   facts.wave_size = first.wave_size;
-  facts.code_object_abi = 5;
+  facts.code_object_abi = first.code_object_abi;
   facts.original_text_bytes = original_text.size();
   facts.prepared_text_bytes = prepared_text.size();
   std::vector<EntryKey> selected_keys;

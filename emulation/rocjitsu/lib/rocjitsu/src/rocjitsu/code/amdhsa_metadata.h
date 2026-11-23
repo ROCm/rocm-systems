@@ -53,7 +53,7 @@ private:
 };
 
 /// @brief Update one kernel's numeric resources without resizing its note.
-/// @details Only the named kernel in supported v1.2 metadata is edited. Missing
+/// @details Only the named kernel in V4/v1.1 or V5/v1.2 metadata is edited. Missing
 /// fields, ambiguous entries, descriptor overlap, or wider integer encodings
 /// fail before any writes. Kernarg and private-segment sizes come from the new
 /// descriptor. Absent register counts retain their original fields.

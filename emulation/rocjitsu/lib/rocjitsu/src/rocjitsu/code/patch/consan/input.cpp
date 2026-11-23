@@ -45,11 +45,12 @@ Result validate_image_header(std::span<const uint8_t> image, const TargetProfile
       header.e_machine != EM_AMDGPU)
     return reject(error, InputErrorCode::InvalidImage,
                   "expected little-endian AMDHSA ET_DYN ELF64");
-  if (header.e_ident[EI_ABIVERSION] != ELFABIVERSION_AMDGPU_HSA_V5 ||
+  if ((header.e_ident[EI_ABIVERSION] != ELFABIVERSION_AMDGPU_HSA_V4 &&
+       header.e_ident[EI_ABIVERSION] != ELFABIVERSION_AMDGPU_HSA_V5) ||
       (header.e_flags & EF_AMDGPU_MACH) != profile.elf_machine ||
       (header.e_flags & ~uint32_t{0xfff}) != 0)
     return reject(error, InputErrorCode::UnsupportedTarget,
-                  "concrete target requires matching code-object v5");
+                  "concrete target requires matching code-object v4 or v5");
   return Result::success();
 }
 
@@ -311,6 +312,7 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
       metadata.value().required_workgroup_size[2] > 1)
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "selected entry requires a 1D workgroup shape");
+  program.code_object_abi = metadata.value().code_object_abi;
   program.original_sgprs = metadata.value().sgprs;
   program.maximum_workgroup_size = metadata.value().maximum_workgroup_size;
   program.kernarg_alignment = metadata.value().kernarg_alignment;

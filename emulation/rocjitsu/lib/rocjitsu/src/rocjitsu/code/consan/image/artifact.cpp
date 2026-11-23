@@ -24,6 +24,17 @@ struct InspectedImage {
   amdhsa::MetadataDocument metadata;
 };
 
+std::optional<uint32_t> code_object_abi(uint8_t version) {
+  switch (version) {
+  case ELFABIVERSION_AMDGPU_HSA_V4:
+    return 4;
+  case ELFABIVERSION_AMDGPU_HSA_V5:
+    return 5;
+  default:
+    return std::nullopt;
+  }
+}
+
 const amdhsa::MetadataValue *metadata_entry(const amdhsa::MetadataDocument &document,
                                             std::string_view name) {
   const amdhsa::MetadataValue *kernels = document.root().field("amdhsa.kernels");
@@ -112,11 +123,12 @@ FailureOr<InspectedImage> inspect_image(const ImageFacts &facts, std::span<const
   if (image.size() < sizeof(header))
     return diagnostic.emit() << "artifact has truncated ELF header";
   std::memcpy(&header, image.data(), sizeof(header));
+  const std::optional<uint32_t> abi = code_object_abi(header.e_ident[EI_ABIVERSION]);
   if (std::memcmp(header.e_ident, EI_MAGIC, EI_MAGIC_SIZE) != 0 ||
       header.e_ident[EI_CLASS] != ELFCLASS64 || header.e_ident[EI_DATA] != ELFDATA2LSB ||
-      header.e_ident[EI_OSABI] != ELFOSABI_AMDGPU_HSA ||
-      header.e_ident[EI_ABIVERSION] != ELFABIVERSION_AMDGPU_HSA_V5 || header.e_type != ET_DYN ||
-      header.e_machine != EM_AMDGPU || (header.e_flags & EF_AMDGPU_MACH) != target->elf_machine ||
+      header.e_ident[EI_OSABI] != ELFOSABI_AMDGPU_HSA || !abi || *abi != facts.code_object_abi ||
+      header.e_type != ET_DYN || header.e_machine != EM_AMDGPU ||
+      (header.e_flags & EF_AMDGPU_MACH) != target->elf_machine ||
       (header.e_flags & ~uint32_t{0xfff}) != 0 || header.e_shentsize != sizeof(Elf64_Shdr) ||
       header.e_phentsize != sizeof(Elf64_Phdr) || header.e_shstrndx >= header.e_shnum)
     return diagnostic.emit() << "artifact ELF target, ABI or tables are inconsistent";
@@ -304,6 +316,9 @@ FailureOr<NativeImageInventory> inspect_native_image(std::span<const uint8_t> or
     return diagnostic.emit() << "invalid native image target or extent";
   Elf64_Ehdr header = {};
   std::memcpy(&header, original.data(), sizeof(header));
+  const std::optional<uint32_t> abi = code_object_abi(header.e_ident[EI_ABIVERSION]);
+  if (!abi)
+    return diagnostic.emit() << "unsupported native code-object ABI";
   const std::optional<std::vector<Elf64_Shdr>> sections =
       read_elf_table<Elf64_Shdr>(original, header.e_shoff, header.e_shnum, header.e_shentsize);
   if (!sections)
@@ -330,7 +345,7 @@ FailureOr<NativeImageInventory> inspect_native_image(std::span<const uint8_t> or
   bindings.prepared = bindings.original;
   bindings.target = target->id;
   bindings.wave_size = kernel_wavefront_size(target->arch, kernels.front().descriptor);
-  bindings.code_object_abi = 5;
+  bindings.code_object_abi = *abi;
   bindings.original_text_bytes = text->sh_size;
   bindings.prepared_text_bytes = text->sh_size;
   for (const KernelDescriptorInfo &kernel : kernels) {

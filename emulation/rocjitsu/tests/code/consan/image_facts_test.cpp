@@ -162,6 +162,41 @@ TEST(ConSanImageFacts, OwnsDistinctSelectedManifestsAndNativeDisposition) {
             selected_manifest(decoded.value(), 2112)->entry.original_kernarg_bytes);
 }
 
+TEST(ConSanImageFacts, CodeObjectVersionsRoundTripAndRequireMatchingEntryFacts) {
+  for (const uint32_t abi : {4u, 5u}) {
+    SCOPED_TRACE(abi);
+    ImageFacts image = example_image();
+    image.code_object_abi = abi;
+    for (ImageEntryFacts &entry : image.entries)
+      if (entry.selected)
+        entry.selected->code_object_abi = abi;
+    util::StringDiagnostic error;
+    const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(image, error.emitter());
+    ASSERT_TRUE(encoded.succeeded()) << error.message();
+    const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value(), error.emitter());
+    ASSERT_TRUE(decoded.succeeded()) << error.message();
+    EXPECT_EQ(decoded.value(), image);
+    image.entries.front().selected->code_object_abi = abi == 4 ? 5 : 4;
+    ASSERT_TRUE(validate_manifest(*image.entries.front().selected).succeeded());
+    EXPECT_TRUE(validate_image_facts(image, error.emitter()).failed());
+    EXPECT_EQ(error.message(), "entry manifest differs from image");
+  }
+  for (const uint32_t abi : {0u, 2u, 3u, 6u, UINT32_MAX}) {
+    SCOPED_TRACE(abi);
+    ImageFacts image = example_image();
+    image.code_object_abi = abi;
+    EXPECT_TRUE(validate_image_facts(image).failed());
+    EXPECT_TRUE(encode_image_facts(image).failed());
+    const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(example_image());
+    ASSERT_TRUE(encoded.succeeded());
+    std::vector<uint8_t> bytes = encoded.value();
+    // Two image identities, selection, target and wave precede the ABI field.
+    wire::write_u32(bytes, 64 + 120, abi);
+    rehash(bytes);
+    EXPECT_TRUE(decode_image_facts(bytes).failed());
+  }
+}
+
 TEST(ConSanImageFacts, NativeOwnershipRoundTripsAcrossAnotherEntry) {
   ImageFacts image = example_image();
   const ImageEntryFacts &selected = image.entries[1];
