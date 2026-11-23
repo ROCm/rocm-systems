@@ -403,6 +403,251 @@ TEST(TraceMemoryManagerTest, GetBufferPacketsReturnsAllocationFailure)
         HSA_STATUS_ERROR_INVALID_ALLOCATION);
 }
 
+namespace
+{
+struct alloc_counts_t
+{
+    size_t allocs   = 0;
+    size_t deallocs = 0;
+};
+
+hsa_status_t
+counting_alloc(void** ptr, size_t size, aqlprofile_buffer_desc_flags_t flags, void* data)
+{
+    ++static_cast<alloc_counts_t*>(data)->allocs;
+    return dummy_alloc(ptr, size, flags, nullptr);
+}
+
+void
+counting_dealloc(void* ptr, void* data)
+{
+    ++static_cast<alloc_counts_t*>(data)->deallocs;
+    dummy_dealloc(ptr, nullptr);
+}
+
+hsa_status_t
+limited_alloc(void** ptr, size_t size, aqlprofile_buffer_desc_flags_t flags, void* data)
+{
+    if(size > *static_cast<size_t*>(data)) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    return dummy_alloc(ptr, size, flags, nullptr);
+}
+
+struct reentrant_state_t
+{
+    aqlprofile_handle_t handle{};
+    uint32_t            depth         = 0;
+    uint32_t            calls         = 0;
+    hsa_status_t        nested_status = HSA_STATUS_ERROR;
+};
+
+hsa_status_t
+reentrant_callback(uint32_t, void*, uint64_t, void* userdata)
+{
+    auto& state = *static_cast<reentrant_state_t*>(userdata);
+    ++state.calls;
+    if(state.depth++ == 0)
+        state.nested_status =
+            aqlprofile_att_iterate_data(state.handle, reentrant_callback, userdata);
+    --state.depth;
+    return HSA_STATUS_SUCCESS;
+}
+}  // namespace
+
+TEST(TraceMemoryManagerTest, HostBufferIsReusedAndOnlyGrows)
+{
+    aqlprofile_agent_handle_t agent = {.handle = 1};
+    alloc_counts_t            counts{};
+    {
+        TraceMemoryManager mgr(agent, counting_alloc, counting_dealloc, dummy_copy, &counts);
+
+        auto first = mgr.AcquireHostBuffer(4096);
+        ASSERT_NE(first.data, nullptr);
+        void* first_ptr = first.data.get();
+        mgr.ReleaseHostBuffer(std::move(first));
+
+        auto reused = mgr.AcquireHostBuffer(1024);
+        EXPECT_EQ(reused.data.get(), first_ptr);
+        EXPECT_EQ(counts.allocs, 1u);
+        mgr.ReleaseHostBuffer(std::move(reused));
+
+        auto grown = mgr.AcquireHostBuffer(3u << 20);
+        ASSERT_NE(grown.data, nullptr);
+        std::memset(grown.data.get(), 0, 3u << 20);
+        void* grown_ptr = grown.data.get();
+        EXPECT_EQ(counts.allocs, 2u);
+        EXPECT_EQ(counts.deallocs, 1u);
+        mgr.ReleaseHostBuffer(std::move(grown));
+
+        auto small = mgr.AcquireHostBuffer(1024);
+        EXPECT_EQ(small.data.get(), grown_ptr);
+        EXPECT_EQ(counts.allocs, 2u);
+        mgr.ReleaseHostBuffer(std::move(small));
+    }
+    EXPECT_EQ(counts.deallocs, counts.allocs);
+}
+
+TEST(TraceMemoryManagerTest, HostBufferIsNotSharedWhileCheckedOut)
+{
+    aqlprofile_agent_handle_t agent = {.handle = 1};
+    alloc_counts_t            counts{};
+    {
+        TraceMemoryManager mgr(agent, counting_alloc, counting_dealloc, dummy_copy, &counts);
+
+        auto outer = mgr.AcquireHostBuffer(4096);
+        auto inner = mgr.AcquireHostBuffer(4096);
+        ASSERT_NE(outer.data, nullptr);
+        ASSERT_NE(inner.data, nullptr);
+        EXPECT_NE(outer.data.get(), inner.data.get());
+        EXPECT_EQ(counts.allocs, 2u);
+
+        mgr.ReleaseHostBuffer(std::move(inner));
+        mgr.ReleaseHostBuffer(std::move(outer));
+        EXPECT_EQ(counts.deallocs, 1u);
+    }
+    EXPECT_EQ(counts.deallocs, counts.allocs);
+}
+
+TEST(TraceMemoryManagerTest, HostBufferFallsBackToExactSize)
+{
+    aqlprofile_agent_handle_t agent = {.handle = 1};
+    size_t                    limit = 6u << 20;
+    TraceMemoryManager        mgr(agent, limited_alloc, dummy_dealloc, dummy_copy, &limit);
+
+    const size_t size   = (5u << 20) + 8;
+    auto         buffer = mgr.AcquireHostBuffer(size);
+    ASSERT_NE(buffer.data, nullptr);
+    EXPECT_EQ(buffer.size, size);
+    std::memset(buffer.data.get(), 0, size);
+    mgr.ReleaseHostBuffer(std::move(buffer));
+
+    EXPECT_THROW(mgr.AcquireHostBuffer(limit + 1), hsa_status_t);
+}
+
+TEST(TraceMemoryManagerTest, IterateDataCallbackCanReenter)
+{
+    auto info                 = aqlprofile_agent_info_v1_t{};
+    info.agent_gfxip          = "gfx900";
+    info.cu_num               = 64;
+    info.se_num               = 4;
+    info.xcc_num              = 1;
+    info.shader_arrays_per_se = 2;
+    auto agent                = aql_profile::RegisterAgent(&info);
+    auto mgr                  = std::make_shared<TraceMemoryManager>(
+        agent, dummy_alloc, dummy_dealloc, dummy_copy, nullptr);
+    mgr->CreateTraceControlBuf(info.se_num * sizeof(pm4_builder::TraceControl));
+    auto* control = mgr->GetTraceControlBuf<pm4_builder::TraceControl>();
+    for(size_t se = 0; se < info.se_num; ++se)
+    {
+        control[se]                      = {};
+        control[se].wptr                 = se == 0 ? 1 : 0;
+        mgr->config.target_cu_per_se[se] = se == 0 ? 0 : -1;
+        mgr->config.buffer_data[se]      = {mgr->AddSqttOutputBuf(256)};
+    }
+    mgr->config.capacity_per_se = 256;
+    mgr->buffer_swaps.assign(info.se_num, 0);
+    mgr->read_offsets.assign(info.se_num, 0);
+    MemoryManager::RegisterManager(mgr);
+    auto cleanup = rocprofiler::common::scope_destructor{
+        [&] { MemoryManager::DeleteManager(mgr->GetHandler()); }};
+
+    auto state   = reentrant_state_t{};
+    state.handle = {mgr->GetHandler()};
+    EXPECT_EQ(aqlprofile_att_iterate_data(state.handle, reentrant_callback, &state),
+              HSA_STATUS_SUCCESS);
+    EXPECT_EQ(state.nested_status, HSA_STATUS_SUCCESS);
+    EXPECT_EQ(state.calls, 2u);
+}
+
+TEST(TraceMemoryManagerTest, Gfx9FinishWaitRequiresSqgEvents)
+{
+    constexpr uint32_t pm4_event_write        = 0x46;
+    constexpr uint32_t thread_trace_finish    = 0x37;
+    constexpr uint32_t spi_config_cntl        = 0xC440;
+    constexpr uint32_t sqg_events             = (1u << 24) | (1u << 25);
+    constexpr uint32_t sqtt_status_finish     = 0x03FF0000;
+    constexpr uint32_t sqtt_status_busy       = 1u << 30;
+    constexpr uint32_t wait_reg_mem_not_equal = 4;
+    constexpr uint32_t wait_reg_mem_equal     = 3;
+
+    for(auto [gfxip, se_num] : {std::pair{"gfx900", 4u},
+                                std::pair{"gfx906", 4u},
+                                std::pair{"gfx908", 8u},
+                                std::pair{"gfx90a", 8u},
+                                std::pair{"gfx942", 4u},
+                                std::pair{"gfx950", 4u}})
+    {
+        SCOPED_TRACE(gfxip);
+        auto info                 = aqlprofile_agent_info_v1_t{};
+        info.agent_gfxip          = gfxip;
+        info.cu_num               = 16 * se_num;
+        info.se_num               = se_num;
+        info.xcc_num              = 1;
+        info.shader_arrays_per_se = 2;
+        auto capture              = att_capture{};
+        auto parameter =
+            att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_ATT_BUFFER_SIZE, 1 << 20);
+        auto profile = aqlprofile_att_profile_t{aql_profile::RegisterAgent(&info), &parameter, 1};
+        auto handle  = aqlprofile_handle_t{};
+        auto packets = aqlprofile_att_control_aql_packets_t{};
+        ASSERT_EQ(
+            aqlprofile_att_create_packets(
+                &handle, &packets, profile, capture_alloc, dummy_dealloc, capture_copy, &capture),
+            HSA_STATUS_SUCCESS);
+        auto cleanup =
+            rocprofiler::common::scope_destructor{[&] { aqlprofile_att_delete_packets(handle); }};
+        ASSERT_EQ(capture.copies.size(), 2u);
+
+        auto spi_writes = [&](const std::vector<uint8_t>& bytes) {
+            std::vector<uint32_t> values{};
+            for(const auto& [opcode, body] : pm4_packets(bytes))
+                if(opcode == pm4_copy_data && (body.at(0) & 0xF) == 5 &&
+                   (body.at(3) & 0x3FFFF) == spi_config_cntl)
+                    values.push_back(body.at(1));
+            return values;
+        };
+        const auto start_spi = spi_writes(capture.copies.front());
+        ASSERT_EQ(start_spi.size(), 1u);
+        EXPECT_EQ(start_spi.front() & sqg_events, sqg_events);
+
+        size_t index        = 0;
+        size_t finish_event = 0;
+        size_t last_finish  = 0;
+        size_t spi_restore  = 0;
+        size_t first_busy   = 0;
+        size_t finish_waits = 0;
+        size_t busy_waits   = 0;
+        for(const auto& [opcode, body] : pm4_packets(capture.copies.back()))
+        {
+            ++index;
+            if(opcode == pm4_event_write && (body.at(0) & 0x3F) == thread_trace_finish)
+                finish_event = index;
+            if(opcode == pm4_wait_reg_mem && body.at(4) == sqtt_status_finish &&
+               (body.at(0) & 0x7) == wait_reg_mem_not_equal)
+            {
+                EXPECT_GT(finish_event, 0u);
+                last_finish = index;
+                ++finish_waits;
+            }
+            if(opcode == pm4_wait_reg_mem && body.at(4) == sqtt_status_busy &&
+               (body.at(0) & 0x7) == wait_reg_mem_equal)
+            {
+                if(first_busy == 0) first_busy = index;
+                ++busy_waits;
+            }
+            if(opcode == pm4_copy_data && (body.at(0) & 0xF) == 5 &&
+               (body.at(3) & 0x3FFFF) == spi_config_cntl)
+            {
+                EXPECT_EQ(body.at(1) & sqg_events, 0u);
+                spi_restore = index;
+            }
+        }
+        EXPECT_GT(finish_waits, 0u);
+        EXPECT_EQ(busy_waits, finish_waits);
+        EXPECT_GT(spi_restore, last_finish);
+        EXPECT_GT(first_busy, spi_restore);
+    }
+}
+
 TEST(CodeobjMemoryManagerTest, CmdBufferAlloc)
 {
     aqlprofile_agent_handle_t agent = {.handle = 1};
