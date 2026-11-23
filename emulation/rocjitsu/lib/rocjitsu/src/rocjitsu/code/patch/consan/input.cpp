@@ -10,6 +10,7 @@
 #include "rocjitsu/code/analysis/def_use_chain.h"
 #include "rocjitsu/code/basic_block.h"
 #include "rocjitsu/code/patch/code_object_patcher.h"
+#include "rocjitsu/code/patch/entry_prologue.h"
 #include "rocjitsu/code/patch/kernel_text_layout.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
@@ -55,7 +56,7 @@ Result validate_image_header(std::span<const uint8_t> image, const TargetProfile
 }
 
 Result validate_entry_abi(const kd::kernel_descriptor_t &descriptor, const TargetProfile &target,
-                          InputError &error) {
+                          ScopeKind scope, InputError &error) {
   constexpr uint32_t kProperties = kd::KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR |
                                    kd::KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32;
   if ((descriptor.kernel_code_properties & ~kProperties) != 0)
@@ -65,8 +66,9 @@ Result validate_entry_abi(const kd::kernel_descriptor_t &descriptor, const Targe
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "entry requires the kernarg SGPR pointer");
 
+  const bool trace = scope == ScopeKind::ExecutionTrace && target.id == 1250;
   const uint32_t user_sgprs = kernel_descriptor_user_sgpr_count(target.arch, descriptor);
-  if (user_sgprs < 2 || user_sgprs > 16)
+  if (user_sgprs < 2 || (user_sgprs > 16 && (!trace || kernarg_preload_length(descriptor) == 0)))
     return reject(error, InputErrorCode::UnsupportedEntry, "unsupported entry user SGPR count");
   const uint32_t wave_size = kernel_wavefront_size(target.arch, descriptor);
   if (!supports_wave(target, wave_size))
@@ -78,17 +80,18 @@ Result validate_entry_abi(const kd::kernel_descriptor_t &descriptor, const Targe
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "gfx1100 wave32 requires input SGPR padding");
 
-  // The shared bootstrap restores a conventional argument pointer; preload
-  // and private-frame setup are outside this entry protocol.
-  if (kernarg_preload_length(descriptor) != 0 || descriptor.private_segment_fixed_size != 0)
+  // LDS retains its no-preload protocol. Trace qualifies the gfx1250 restore
+  // window after metadata supplies the effective original argument extent.
+  if ((!trace && kernarg_preload_length(descriptor) != 0) ||
+      descriptor.private_segment_fixed_size != 0)
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "entry requires nonempty kernargs, no preload and no private frame");
   if (RJ_AMDHSA_BITS_GET(descriptor.compute_pgm_rsrc2,
                          kd::COMPUTE_PGM_RSRC2_ENABLE_VGPR_WORKITEM_ID) != 0 ||
-      RJ_AMDHSA_BITS_GET(descriptor.compute_pgm_rsrc2,
-                         kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Y) != 0 ||
-      RJ_AMDHSA_BITS_GET(descriptor.compute_pgm_rsrc2,
-                         kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Z) != 0 ||
+      (!trace && (RJ_AMDHSA_BITS_GET(descriptor.compute_pgm_rsrc2,
+                                     kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Y) != 0 ||
+                  RJ_AMDHSA_BITS_GET(descriptor.compute_pgm_rsrc2,
+                                     kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Z) != 0)) ||
       RJ_AMDHSA_BITS_GET(descriptor.compute_pgm_rsrc2,
                          kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_INFO) != 0)
     return reject(error, InputErrorCode::UnsupportedEntry,
@@ -281,7 +284,7 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
                           kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X) == 0))
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "execution trace requires gfx1250 and an original workgroup-X input");
-  if (validate_entry_abi(kernel.descriptor, *profile, error).failed())
+  if (validate_entry_abi(kernel.descriptor, *profile, scope, error).failed())
     return Result::failure();
   InputProgram program;
   program.kernel = kernel;
@@ -307,6 +310,11 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
   if (metadata.value().kernarg_bytes == 0)
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "entry requires nonempty kernargs, no preload and no private frame");
+  if (kernarg_preload_length(kernel.descriptor) != 0) {
+    if (!plan_dbi_kernarg_preload(kernel.descriptor, arch, metadata.value().kernarg_bytes,
+                                  &metadata_error))
+      return reject(error, InputErrorCode::UnsupportedEntry, metadata_error);
+  }
   if (metadata.value().uses_dynamic_stack)
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "selected entry requires a statically bounded private frame");

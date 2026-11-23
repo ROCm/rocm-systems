@@ -21,6 +21,9 @@
 #ifndef MK_UNREACHABLE_PC_READ
 #define MK_UNREACHABLE_PC_READ 0
 #endif
+#ifndef MK_PRELOAD
+#define MK_PRELOAD 0
+#endif
 #ifndef MK_EXTENDED_ABI
 #define MK_EXTENDED_ABI 0
 #endif
@@ -189,7 +192,7 @@ mk_c:
 .size mk_c, .Lend_c-mk_c
 #endif
 
-.macro descriptor name, args, sgprs, vgprs, lds, private=0
+.macro descriptor name, args, sgprs, vgprs, lds, private=0, users=15, preload=0, wgy=0, wgz=0
 .rodata
 .p2align 6
 .amdhsa_kernel \name
@@ -197,7 +200,11 @@ mk_c:
   .amdhsa_private_segment_fixed_size \private
   .amdhsa_kernarg_size \args
   .amdhsa_user_sgpr_kernarg_segment_ptr 1
-  .amdhsa_user_sgpr_count 15
+  .amdhsa_user_sgpr_count \users
+  .amdhsa_user_sgpr_kernarg_preload_length \preload
+  .amdhsa_user_sgpr_kernarg_preload_offset 0
+  .amdhsa_system_sgpr_workgroup_id_y \wgy
+  .amdhsa_system_sgpr_workgroup_id_z \wgz
   .amdhsa_system_sgpr_workgroup_id_x 1
   .amdhsa_system_vgpr_workitem_id 0
   .amdhsa_next_free_vgpr \vgprs
@@ -207,7 +214,11 @@ mk_c:
 .end_amdhsa_kernel
 .endm
 #if MK_ENTRY_MASK & 1
+#if MK_PRELOAD
+  descriptor mk_a, 176, 32, 8, 8, 0, 28, 26, 1, 1
+#else
   descriptor mk_a, 16, 16, 8, 8
+#endif
 #endif
 #if MK_ENTRY_MASK & 2
   descriptor mk_b, 32, 32, 24, 256
@@ -234,11 +245,19 @@ amdhsa.kernels:
 #if MK_ENTRY_MASK & 1
   - .name: mk_a
     .symbol: mk_a.kd
+#if MK_PRELOAD
+    .kernarg_segment_size: 176
+#else
     .kernarg_segment_size: 16
+#endif
     .kernarg_segment_align: 8
     .group_segment_fixed_size: 8
     .private_segment_fixed_size: 0
+#if MK_PRELOAD
+    .sgpr_count: 32
+#else
     .sgpr_count: 16
+#endif
     .vgpr_count: 8
     .wavefront_size: 32
     .max_flat_workgroup_size: 64

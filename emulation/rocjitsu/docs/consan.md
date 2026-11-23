@@ -77,6 +77,19 @@ The three-stage split has three purposes:
 
 ### Offline preparation
 
+Preparation accepts code-object V4 with AMDHSA metadata 1.1 and V5 with metadata
+1.2. The original version is retained in the prepared image and owning facts;
+verification binds both images to that version. A V4 note may omit its target
+string, in which case the validated ELF machine supplies the concrete target.
+An explicit target must agree with the ELF in either version.
+
+For gfx1250 execution tracing, pointer-only entries may preload an even number
+of at most 30 argument dwords. The wrapper stub restores those inputs through the
+original argument pointer before snapshots or callbacks. The prepared descriptor
+disables hardware preload and requests only the argument-pointer pair; the
+original image remains unchanged. Enabled workgroup Y/Z inputs are retained in
+their TTMPs; the application launch remains bounded to one dimension.
+
 The compiler inventories the exact original image, qualifies each selected entry,
 and plans its probes, bootstrap and resources. One transactional rewrite produces
 a coherent replacement that preserves unselected native entries. Its

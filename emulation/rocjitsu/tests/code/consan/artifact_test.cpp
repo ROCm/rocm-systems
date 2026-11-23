@@ -5,6 +5,7 @@
 #include "rocjitsu/code/amdhsa_metadata.h"
 #include "rocjitsu/code/consan/image/artifact.h"
 #include "rocjitsu/code/consan/image/metadata.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/register_set.h"
 #include "util/bit.h"
 #include "util/diagnostic.h"
@@ -169,6 +170,46 @@ protected:
       }
     }
   }
+  void bind_selected_preload(bool trace = true) {
+    ImageEntryFacts &entry = facts_.entries.front();
+    amdhsa::kernel_descriptor_t source = {};
+    std::memcpy(&source, original_.data() + entry.key, sizeof(source));
+    set_kernel_descriptor_user_sgpr_count(IsaFamily::Cdna5, source, 4);
+    RJ_AMDHSA_BITS_SET(source.kernarg_preload, amdhsa::KERNARG_PRELOAD_SPEC_LENGTH, 2);
+    source.compute_pgm_rsrc2 |= amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Y |
+                                amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Z;
+    std::memcpy(original_.data() + entry.key, &source, sizeof(source));
+    amdhsa::kernel_descriptor_t prepared = {};
+    std::memcpy(&prepared, prepared_.data() + entry.binding.prepared_descriptor_offset,
+                sizeof(prepared));
+    prepared.compute_pgm_rsrc2 = source.compute_pgm_rsrc2;
+    prepared.kernarg_preload = 0;
+    set_kernel_descriptor_user_sgpr_count(IsaFamily::Cdna5, prepared, 2);
+    std::memcpy(prepared_.data() + entry.binding.prepared_descriptor_offset, &prepared,
+                sizeof(prepared));
+    if (trace) {
+      Manifest &manifest = *entry.selected;
+      manifest.scope = ScopeKind::ExecutionTrace;
+      manifest.options = profile_options_digest(manifest.scope);
+      manifest.sites.clear();
+      const uint64_t offset = entry.binding.original_entry_offset;
+      manifest.boundaries = {{.kind = BoundaryKind::Entry,
+                              .original_offset = offset,
+                              .prepared_guest_offset = offset,
+                              .prepared_guest_size = 0,
+                              .probe_offset = offset + 28,
+                              .probe_size = 4},
+                             {.kind = BoundaryKind::Exit,
+                              .original_offset = offset + 64,
+                              .prepared_guest_offset = offset + 64,
+                              .prepared_guest_size = 4,
+                              .probe_offset = offset + 32,
+                              .probe_size = 4}};
+    }
+    const std::array<EntryKey, 1> selected = {entry.key};
+    facts_.selection_profile = selection_profile_digest(selected, entry.selected->scope);
+    bind_code_object_version(facts_.code_object_abi);
+  }
   std::vector<uint8_t> original_;
   std::vector<uint8_t> prepared_;
   ImageFacts facts_;
@@ -184,6 +225,112 @@ TEST_F(ConSanWholeImageStructure, ChecksAllThreeDescriptorsAndDistinctMetadataRo
   EXPECT_EQ(facts_.entries[2].binding.original_kernarg_bytes, 24u);
   EXPECT_EQ(facts_.entries[1].disposition, EntryDisposition::Native);
   EXPECT_EQ(facts_.entries[2].binding.original_group_bytes, 64u);
+}
+
+TEST_F(ConSanWholeImageStructure, SelectedPreloadTransitionPreservesSourceAbi) {
+  ASSERT_NO_FATAL_FAILURE(bind_selected_preload());
+  for (const uint32_t abi : {4u, 5u}) {
+    SCOPED_TRACE(abi);
+    ASSERT_NO_FATAL_FAILURE(set_code_object_version(original_, abi));
+    ASSERT_NO_FATAL_FAILURE(set_code_object_version(prepared_, abi));
+    ASSERT_NO_FATAL_FAILURE(leave_original_kernarg_sizes_unspecified());
+    bind_code_object_version(abi);
+    const std::vector<uint8_t> original = original_;
+    const std::vector<uint8_t> prepared = prepared_;
+    ASSERT_TRUE(
+        match_image_facts(facts_, original_, prepared_, facts_.selection_profile, error_.emitter())
+            .succeeded())
+        << error_.message();
+    EXPECT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).succeeded())
+        << error_.message();
+    EXPECT_EQ(original_, original);
+    EXPECT_EQ(prepared_, prepared);
+  }
+}
+
+TEST_F(ConSanWholeImageStructure, RecomputedHashesCannotHideSelectedPreloadProtocolChanges) {
+  ASSERT_NO_FATAL_FAILURE(bind_selected_preload());
+  const std::vector<uint8_t> saved = prepared_;
+  const uint64_t offset = facts_.entries.front().binding.prepared_descriptor_offset;
+  for (const uint32_t variant : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u}) {
+    SCOPED_TRACE(variant);
+    prepared_ = saved;
+    amdhsa::kernel_descriptor_t descriptor = {};
+    std::memcpy(&descriptor, prepared_.data() + offset, sizeof(descriptor));
+    if (variant == 0)
+      RJ_AMDHSA_BITS_SET(descriptor.kernarg_preload, amdhsa::KERNARG_PRELOAD_SPEC_LENGTH, 2);
+    if (variant == 1)
+      set_kernel_descriptor_user_sgpr_count(IsaFamily::Cdna5, descriptor, 4);
+    if (variant == 2)
+      descriptor.kernel_code_properties &=
+          ~amdhsa::KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR;
+    if (variant == 3)
+      descriptor.compute_pgm_rsrc2 &= ~amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Y;
+    if (variant == 4)
+      descriptor.compute_pgm_rsrc2 &= ~amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Z;
+    if (variant == 5)
+      descriptor.compute_pgm_rsrc2 |= amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_INFO;
+    if (variant == 6)
+      RJ_AMDHSA_BITS_SET(descriptor.compute_pgm_rsrc2,
+                         amdhsa::COMPUTE_PGM_RSRC2_ENABLE_VGPR_WORKITEM_ID, 1);
+    if (variant == 7)
+      RJ_AMDHSA_BITS_SET(descriptor.kernarg_preload, amdhsa::KERNARG_PRELOAD_SPEC_OFFSET, 1);
+    std::memcpy(prepared_.data() + offset, &descriptor, sizeof(descriptor));
+    rehash();
+    ASSERT_TRUE(
+        match_image_facts(facts_, original_, prepared_, facts_.selection_profile, error_.emitter())
+            .succeeded())
+        << error_.message();
+    EXPECT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).failed());
+    EXPECT_NE(error_.message().find("selected kernarg preload"), std::string::npos);
+  }
+}
+
+TEST_F(ConSanWholeImageStructure, RecomputedHashesCannotHideUnsupportedSelectedPreloadSources) {
+  ASSERT_NO_FATAL_FAILURE(bind_selected_preload());
+  const std::vector<uint8_t> saved = original_;
+  const uint64_t offset = facts_.entries.front().key;
+  for (const uint32_t variant : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u}) {
+    SCOPED_TRACE(variant);
+    original_ = saved;
+    amdhsa::kernel_descriptor_t descriptor = {};
+    std::memcpy(&descriptor, original_.data() + offset, sizeof(descriptor));
+    if (variant == 0)
+      RJ_AMDHSA_BITS_SET(descriptor.kernarg_preload, amdhsa::KERNARG_PRELOAD_SPEC_LENGTH, 1);
+    if (variant == 1)
+      RJ_AMDHSA_BITS_SET(descriptor.kernarg_preload, amdhsa::KERNARG_PRELOAD_SPEC_LENGTH, 32);
+    if (variant == 2)
+      RJ_AMDHSA_BITS_SET(descriptor.kernarg_preload, amdhsa::KERNARG_PRELOAD_SPEC_OFFSET, 3);
+    if (variant == 3)
+      set_kernel_descriptor_user_sgpr_count(IsaFamily::Cdna5, descriptor, 5);
+    if (variant == 4)
+      descriptor.kernel_code_properties |= amdhsa::KERNEL_CODE_PROPERTY_ENABLE_SGPR_DISPATCH_PTR;
+    if (variant == 5)
+      descriptor.compute_pgm_rsrc2 |= amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_INFO;
+    if (variant == 6)
+      RJ_AMDHSA_BITS_SET(descriptor.compute_pgm_rsrc2,
+                         amdhsa::COMPUTE_PGM_RSRC2_ENABLE_VGPR_WORKITEM_ID, 1);
+    if (variant == 7)
+      descriptor.compute_pgm_rsrc2 |= amdhsa::COMPUTE_PGM_RSRC2_ENABLE_PRIVATE_SEGMENT;
+    std::memcpy(original_.data() + offset, &descriptor, sizeof(descriptor));
+    bind_code_object_version(facts_.code_object_abi);
+    ASSERT_TRUE(
+        match_image_facts(facts_, original_, prepared_, facts_.selection_profile, error_.emitter())
+            .succeeded())
+        << error_.message();
+    EXPECT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).failed());
+    EXPECT_NE(error_.message().find("selected kernarg preload"), std::string::npos);
+  }
+}
+
+TEST_F(ConSanWholeImageStructure, SelectedPreloadRequiresExecutionTraceScope) {
+  ASSERT_NO_FATAL_FAILURE(bind_selected_preload(false));
+  ASSERT_TRUE(
+      match_image_facts(facts_, original_, prepared_, facts_.selection_profile, error_.emitter())
+          .succeeded())
+      << error_.message();
+  EXPECT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).failed());
+  EXPECT_NE(error_.message().find("selected kernarg preload"), std::string::npos);
 }
 
 TEST_F(ConSanWholeImageStructure, CodeObjectVersionsBindBothImagesAndNativeInventory) {

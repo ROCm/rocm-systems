@@ -246,6 +246,118 @@ TEST_F(ConSanPrepareImage, UnspecifiedKernargExtentsUseMetadataInBothVersions) {
   }
 }
 
+#ifdef CONSAN_MULTI_ENTRY_PRELOAD_FIXTURE
+TEST_F(ConSanPrepareImage, TraceRestores26PreloadedInputsAndRetainsNativeSiblings) {
+  const std::vector<uint8_t> fixture = test::read_fixture(CONSAN_MULTI_ENTRY_PRELOAD_FIXTURE);
+  ASSERT_FALSE(fixture.empty());
+  const std::array<std::string_view, 1> selected = {"mk_a"};
+  const TargetProfile &target = *target_profile("gfx1250");
+  for (const bool v4_unspecified : {false, true}) {
+    SCOPED_TRACE(v4_unspecified);
+    const std::vector<uint8_t> original =
+        v4_unspecified ? unspecified_kernarg_sizes(metadata_variant(
+                             fixture, ELFABIVERSION_AMDGPU_HSA_V4, 1, true, "generic"))
+                       : fixture;
+    ASSERT_FALSE(original.empty());
+    const std::vector<uint8_t> unchanged = original;
+    EXPECT_TRUE(build_image_entry_program(original, target, "mk_a", error_).failed());
+    const FailureOr<InputProgram> input =
+        build_image_entry_program(original, target, "mk_a", error_, {}, ScopeKind::ExecutionTrace);
+    ASSERT_TRUE(input.succeeded()) << error_.message;
+    EXPECT_EQ(input.value().original_kernarg_bytes, 176u);
+    EXPECT_EQ(kernarg_preload_length(input.value().kernel.descriptor), 26u);
+    EXPECT_EQ(kernel_descriptor_user_sgpr_count(target.arch, input.value().kernel.descriptor), 28u);
+    const FailureOr<PreparedImageArtifact> artifact =
+        prepare_image(original, target, selected, error_, ScopeKind::ExecutionTrace);
+    ASSERT_TRUE(artifact.succeeded()) << error_.message;
+    ASSERT_EQ(artifact.value().facts.entries.size(), 3u);
+    const Manifest &manifest = *artifact.value().facts.entries.front().selected;
+    EXPECT_EQ(manifest.entry.original_kernarg_bytes, 176u);
+    EXPECT_EQ(manifest.entry.workgroup_id_scalar, kWorkgroupIdTtmp9Selector);
+    const AmdGpuCodeObject prepared(artifact.value().image.data(), artifact.value().image.size());
+    const Section *text = prepared.text_sections().front();
+    const std::vector<KernelDescriptorInfo> kernels =
+        scan_kernel_descriptors(artifact.value().image, text->sectionOffset(), text->size());
+    ASSERT_EQ(kernels.size(), 3u);
+    EXPECT_EQ(kernels[0].descriptor.kernarg_preload, 0u);
+    EXPECT_EQ(kernel_descriptor_user_sgpr_count(target.arch, kernels[0].descriptor), 2u);
+    constexpr uint32_t yz = amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Y |
+                            amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Z;
+    EXPECT_EQ(kernels[0].descriptor.compute_pgm_rsrc2 & yz, yz);
+    const std::unique_ptr<Decoder> decoder =
+        Decoder::create(default_isa_target_registry(), target.public_id);
+    ASSERT_NE(decoder, nullptr);
+    const std::array<uint64_t, 1> roots = {manifest.entry.prepared_entry_offset};
+    const FailureOr<std::vector<std::unique_ptr<BasicBlock>>> blocks =
+        BasicBlock::build_reachable(prepared, *decoder, target.arch, roots);
+    ASSERT_TRUE(blocks.succeeded());
+    for (const std::unique_ptr<BasicBlock> &block : blocks.value())
+      for (const Instruction &instruction : block->instructions())
+        for (int operand = 0; operand < instruction.num_dst_operands(); ++operand) {
+          const std::optional<RegisterRef> reg =
+              instruction.dst_operand(operand)->to_register_ref();
+          if (reg && reg->cls == RegClass::TTMP) {
+            EXPECT_FALSE(reg->index <= 7 && 7 < reg->index + reg->width);
+            EXPECT_FALSE(reg->index <= 9 && 9 < reg->index + reg->width);
+          }
+        }
+    util::StringDiagnostic diagnostic;
+    EXPECT_TRUE(verify_artifact_images(artifact.value().facts, original, artifact.value().image,
+                                       diagnostic.emitter())
+                    .succeeded())
+        << diagnostic.message();
+    EXPECT_TRUE(
+        plan_launch(manifest, {{64, 2, 1}, {32, 1, 1}}, manifest.entry.original_group_bytes, 0)
+            .failed());
+    EXPECT_TRUE(
+        plan_launch(manifest, {{64, 1, 1}, {32, 2, 1}}, manifest.entry.original_group_bytes, 0)
+            .failed());
+    EXPECT_EQ(original, unchanged);
+  }
+}
+
+TEST_F(ConSanPrepareImage, TracePreloadAdmissionKeepsMalformedAndOtherEntryModesRejected) {
+  const std::vector<uint8_t> fixture = test::read_fixture(CONSAN_MULTI_ENTRY_PRELOAD_FIXTURE);
+  ASSERT_FALSE(fixture.empty());
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::array<std::string_view, 1> selected = {"mk_a"};
+  for (const uint32_t variant : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u}) {
+    SCOPED_TRACE(variant);
+    std::vector<uint8_t> image = fixture;
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const Section *text = object.text_sections().front();
+    const std::vector<KernelDescriptorInfo> kernels =
+        scan_kernel_descriptors(image, text->sectionOffset(), text->size());
+    ASSERT_EQ(kernels.size(), 3u);
+    amdhsa::kernel_descriptor_t descriptor = kernels.front().descriptor;
+    if (variant == 0)
+      RJ_AMDHSA_BITS_SET(descriptor.kernarg_preload, amdhsa::KERNARG_PRELOAD_SPEC_LENGTH, 25);
+    if (variant == 1)
+      RJ_AMDHSA_BITS_SET(descriptor.kernarg_preload, amdhsa::KERNARG_PRELOAD_SPEC_LENGTH, 32);
+    if (variant == 2)
+      RJ_AMDHSA_BITS_SET(descriptor.kernarg_preload, amdhsa::KERNARG_PRELOAD_SPEC_OFFSET, 19);
+    if (variant == 3)
+      set_kernel_descriptor_user_sgpr_count(target.arch, descriptor, 27);
+    if (variant == 4)
+      descriptor.compute_pgm_rsrc2 |= amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_INFO;
+    if (variant == 5)
+      RJ_AMDHSA_BITS_SET(descriptor.compute_pgm_rsrc2,
+                         amdhsa::COMPUTE_PGM_RSRC2_ENABLE_VGPR_WORKITEM_ID, 1);
+    if (variant == 6)
+      descriptor.kernel_code_properties |= amdhsa::KERNEL_CODE_PROPERTY_ENABLE_SGPR_DISPATCH_PTR;
+    if (variant == 7)
+      descriptor.private_segment_fixed_size = 4;
+    if (variant == 8)
+      descriptor.kernarg_preload =
+          0; // USER28 without a qualified restore window stays outside the profile.
+    std::memcpy(image.data() + kernels.front().descriptor_file_offset, &descriptor,
+                sizeof(descriptor));
+    EXPECT_TRUE(prepare_image(image, target, selected, error_, ScopeKind::ExecutionTrace).failed());
+    EXPECT_EQ(error_.code, InputErrorCode::UnsupportedEntry);
+  }
+}
+#endif
+
 TEST_F(ConSanPrepareImage, VersionTargetAndPointerMismatchesRemainRejected) {
   const std::array<std::string_view, 1> selected = {"mk_a"};
   struct VersionCase {
