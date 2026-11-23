@@ -66,6 +66,188 @@ TEST(AmdhsaMetadata, UpdatesSelectedKernelDescriptorAndNoteTogether) {
   EXPECT_EQ(std::memcmp(&changed[1].descriptor, &kernels[1].descriptor, sizeof(descriptor)), 0);
 }
 
+TEST(AmdhsaMetadata, ResourceUpdatesRequireCoherentCodeObjectAndMetadataVersions) {
+  struct VersionCase {
+    uint8_t abi;
+    uint8_t metadata_minor;
+    bool valid;
+  };
+  for (const VersionCase version : {
+           VersionCase{.abi = ELFABIVERSION_AMDGPU_HSA_V3, .metadata_minor = 0, .valid = true},
+           VersionCase{.abi = ELFABIVERSION_AMDGPU_HSA_V4, .metadata_minor = 1, .valid = true},
+           VersionCase{.abi = ELFABIVERSION_AMDGPU_HSA_V5, .metadata_minor = 2, .valid = true},
+           VersionCase{.abi = ELFABIVERSION_AMDGPU_HSA_V6, .metadata_minor = 2, .valid = true},
+           VersionCase{.abi = ELFABIVERSION_AMDGPU_HSA_V4, .metadata_minor = 2, .valid = false},
+           VersionCase{.abi = ELFABIVERSION_AMDGPU_HSA_V5, .metadata_minor = 1, .valid = false},
+           VersionCase{.abi = ELFABIVERSION_AMDGPU_HSA_V3, .metadata_minor = 1, .valid = false},
+           VersionCase{.abi = ELFABIVERSION_AMDGPU_HSA_V6, .metadata_minor = 1, .valid = false},
+           VersionCase{.abi = ELFABIVERSION_AMDGPU_HSA_V4, .metadata_minor = 0, .valid = false},
+           VersionCase{.abi = ELFABIVERSION_AMDGPU_HSA_V5, .metadata_minor = 3, .valid = false},
+           VersionCase{.abi = ELFABIVERSION_AMDGPU_HSA_V2, .metadata_minor = 0, .valid = false},
+           VersionCase{.abi = 255, .metadata_minor = 2, .valid = false},
+       }) {
+    SCOPED_TRACE(version.abi);
+    SCOPED_TRACE(version.metadata_minor);
+    std::vector<uint8_t> image =
+        test::with_resource_metadata(plain_kernel(), {{"test_kernel", 20, 16, 4}});
+    const FailureOr<amdhsa::MetadataDocument> original = amdhsa::MetadataDocument::parse(image);
+    ASSERT_TRUE(original.succeeded());
+    const amdhsa::MetadataValue *metadata_version = original.value().root().field("amdhsa.version");
+    ASSERT_NE(metadata_version, nullptr);
+    ASSERT_EQ(metadata_version->array.size(), 2u);
+    ASSERT_EQ(metadata_version->array[1].integer_bytes, 0u);
+    const size_t payload_offset = original.value().payload().data() - image.data();
+    image[payload_offset + metadata_version->array[1].offset] = version.metadata_minor;
+    image[EI_ABIVERSION] = version.abi;
+    const std::vector<KernelDescriptorInfo> kernels = descriptors(image);
+    ASSERT_EQ(kernels.size(), 1u);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    CodeObjectPatcher patcher(object);
+    amdhsa::kernel_descriptor_t descriptor = kernels.front().descriptor;
+    descriptor.kernarg_size = 40;
+    std::string error;
+    const bool updated = patcher.patch_kernel_resources(kernels.front(), descriptor, 40, 8, &error);
+    ASSERT_EQ(updated, version.valid) << error;
+    if (!version.valid) {
+      EXPECT_NE(error.find("version"), std::string::npos);
+      EXPECT_TRUE(std::ranges::equal(patcher.image_bytes(), image));
+      continue;
+    }
+    EXPECT_EQ(patcher.image_bytes()[EI_ABIVERSION], version.abi);
+    const FailureOr<amdhsa::MetadataDocument> metadata =
+        amdhsa::MetadataDocument::parse(patcher.image_bytes());
+    ASSERT_TRUE(metadata.succeeded());
+    const amdhsa::MetadataValue *retained_version = metadata.value().root().field("amdhsa.version");
+    ASSERT_NE(retained_version, nullptr);
+    EXPECT_EQ(retained_version->array[1].integer, version.metadata_minor);
+    const FailureOr<amdhsa::CodeObjectVersion> inspected =
+        amdhsa::inspect_code_object_version(patcher.image_bytes(), metadata.value().root());
+    ASSERT_TRUE(inspected.succeeded());
+    EXPECT_EQ(inspected.value().number, uint32_t{version.abi} + 2);
+    EXPECT_EQ(inspected.value().metadata_minor, version.metadata_minor);
+    const amdhsa::MetadataValue *entries = metadata.value().root().field("amdhsa.kernels");
+    ASSERT_NE(entries, nullptr);
+    EXPECT_EQ(entries->array.front().integer_field(".kernarg_segment_size"), 40u);
+    EXPECT_TRUE(metadata.value().root().text_field_is("vendor.extra", "unchanged"));
+  }
+}
+
+TEST(AmdhsaMetadata, MalformedVersionMetadataRejectsWithoutMutation) {
+  const std::vector<uint8_t> original =
+      test::with_resource_metadata(plain_kernel(), {{"test_kernel", 20, 16, 4}});
+  const std::vector<KernelDescriptorInfo> kernels = descriptors(original);
+  ASSERT_EQ(kernels.size(), 1u);
+  const FailureOr<amdhsa::MetadataDocument> metadata = amdhsa::MetadataDocument::parse(original);
+  ASSERT_TRUE(metadata.succeeded());
+  const amdhsa::MetadataValue *version = metadata.value().root().field("amdhsa.version");
+  ASSERT_NE(version, nullptr);
+  ASSERT_EQ(version->array.size(), 2u);
+  const size_t payload_offset = metadata.value().payload().data() - original.data();
+  for (const unsigned variant : {0u, 1u, 2u, 3u, 4u}) {
+    SCOPED_TRACE(variant);
+    std::vector<uint8_t> image = original;
+    if (variant == 0) {
+      constexpr std::string_view key = "amdhsa.version";
+      const auto found = std::search(image.begin(), image.end(), key.begin(), key.end());
+      ASSERT_NE(found, image.end());
+      *(found + key.size() - 1) = 'X';
+    } else if (variant == 1) {
+      image[payload_offset + version->offset] = 0x91; // Incomplete version array.
+    } else if (variant == 2) {
+      image[payload_offset + version->array[0].offset] = 0xc3; // Boolean major.
+    } else if (variant == 3) {
+      image[payload_offset + version->array[1].offset] = 0xc3; // Boolean minor.
+    } else {
+      image[payload_offset + version->array[0].offset] = 2; // Unknown metadata major.
+    }
+    const std::vector<uint8_t> before = image;
+    amdhsa::kernel_descriptor_t descriptor = kernels.front().descriptor;
+    descriptor.kernarg_size = 40;
+    std::string error;
+    EXPECT_TRUE(amdhsa::update_resource_metadata(image, kernels.front(), descriptor, 40, 8, &error)
+                    .failed());
+    EXPECT_FALSE(error.empty());
+    EXPECT_EQ(image, before);
+  }
+}
+
+TEST(AmdhsaMetadata, VersionInspectionRequiresABoundedAmdhsaHeader) {
+  const std::vector<uint8_t> original =
+      test::with_resource_metadata(plain_kernel(), {{"test_kernel", 20, 16, 4}});
+  const FailureOr<amdhsa::MetadataDocument> metadata = amdhsa::MetadataDocument::parse(original);
+  ASSERT_TRUE(metadata.succeeded());
+  const amdhsa::MetadataValue &root = metadata.value().root();
+  for (const size_t length : {size_t{0}, sizeof(Elf64_Ehdr) - 1}) {
+    std::string error;
+    EXPECT_TRUE(amdhsa::inspect_code_object_version(std::span(original).first(length), root, &error)
+                    .failed());
+    EXPECT_NE(error.find("truncated"), std::string::npos);
+  }
+  for (const unsigned variant : {0u, 1u, 2u, 3u, 4u}) {
+    SCOPED_TRACE(variant);
+    std::vector<uint8_t> image = original;
+    Elf64_Ehdr header{};
+    std::memcpy(&header, image.data(), sizeof(header));
+    if (variant == 0)
+      header.e_ident[0] = 0;
+    else if (variant == 1)
+      header.e_ident[EI_CLASS] = ELFCLASS32;
+    else if (variant == 2)
+      header.e_ident[EI_DATA] = 2;
+    else if (variant == 3)
+      header.e_ident[EI_OSABI] = ELFOSABI_NONE;
+    else
+      header.e_machine = EM_X86_64;
+    std::memcpy(image.data(), &header, sizeof(header));
+    std::string error;
+    EXPECT_TRUE(amdhsa::inspect_code_object_version(image, root, &error).failed());
+    EXPECT_NE(error.find("invalid"), std::string::npos);
+  }
+}
+
+TEST(AmdhsaMetadata, V6ResourceUpdatesPreserveOpaqueClusterDimensions) {
+  std::vector<uint8_t> payload = test::resource_metadata_payload({{"test_kernel", 20, 16, 4}});
+  const std::vector<uint8_t> original = test::with_metadata_note(plain_kernel(), payload);
+  const FailureOr<amdhsa::MetadataDocument> original_metadata =
+      amdhsa::MetadataDocument::parse(original);
+  ASSERT_TRUE(original_metadata.succeeded());
+  const amdhsa::MetadataValue *entries = original_metadata.value().root().field("amdhsa.kernels");
+  ASSERT_NE(entries, nullptr);
+  ASSERT_EQ(entries->array.size(), 1u);
+  payload[entries->array.front().offset] = 0x87;
+  constexpr std::string_view next_key = "vendor.extra";
+  const auto next = std::search(payload.begin(), payload.end(), next_key.begin(), next_key.end());
+  ASSERT_NE(next, payload.end());
+  std::vector<uint8_t> cluster;
+  test::append_metadata_text(cluster, ".cluster_dims");
+  cluster.insert(cluster.end(), {0x93, 2, 3, 4});
+  payload.insert(next - 1, cluster.begin(), cluster.end());
+  std::vector<uint8_t> image = test::with_metadata_note(plain_kernel(), payload);
+  image[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V6;
+  const std::vector<KernelDescriptorInfo> kernels = descriptors(image);
+  ASSERT_EQ(kernels.size(), 1u);
+  const AmdGpuCodeObject object(image.data(), image.size());
+  CodeObjectPatcher patcher(object);
+  amdhsa::kernel_descriptor_t descriptor = kernels.front().descriptor;
+  descriptor.kernarg_size = 40;
+  std::string error;
+  ASSERT_TRUE(patcher.patch_kernel_resources(kernels.front(), descriptor, 40, 8, &error)) << error;
+  const FailureOr<amdhsa::MetadataDocument> metadata =
+      amdhsa::MetadataDocument::parse(patcher.image_bytes());
+  ASSERT_TRUE(metadata.succeeded());
+  const amdhsa::MetadataValue *updated = metadata.value().root().field("amdhsa.kernels");
+  ASSERT_NE(updated, nullptr);
+  const amdhsa::MetadataValue *dimensions = updated->array.front().field(".cluster_dims");
+  ASSERT_NE(dimensions, nullptr);
+  ASSERT_EQ(dimensions->kind, amdhsa::MetadataValue::Kind::Array);
+  ASSERT_EQ(dimensions->array.size(), 3u);
+  EXPECT_EQ(dimensions->array[0].integer, 2u);
+  EXPECT_EQ(dimensions->array[1].integer, 3u);
+  EXPECT_EQ(dimensions->array[2].integer, 4u);
+  EXPECT_EQ(updated->array.front().integer_field(".kernarg_segment_size"), 40u);
+  EXPECT_TRUE(metadata.value().root().text_field_is("vendor.extra", "unchanged"));
+}
+
 TEST(AmdhsaMetadata, WrapperOnlyUpdateRetainsRegisterMetadata) {
   const std::vector<uint8_t> image =
       test::with_resource_metadata(plain_kernel(), {{"test_kernel", 20, 16, 4}});

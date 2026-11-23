@@ -9,6 +9,7 @@
 
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/amdgpu_elf.h"
+#include "rocjitsu/code/amdhsa_metadata.h"
 #include "rocjitsu/code/analysis/control_flow.h"
 #include "rocjitsu/code/analysis/def_use_chain.h"
 #include "rocjitsu/code/analysis/exec_state.h"
@@ -53,11 +54,13 @@ Result validate_image_header(std::span<const uint8_t> image, const TargetProfile
     return reject(error, InputErrorCode::InvalidImage,
                   "expected little-endian AMDHSA ET_DYN ELF64");
   }
-  if (header.e_ident[EI_ABIVERSION] != ELFABIVERSION_AMDGPU_HSA_V5 ||
+  const std::optional<kd::CodeObjectVersion> version =
+      kd::code_object_version(header.e_ident[EI_ABIVERSION]);
+  if (!version || !supports_code_object_version(version->number) ||
       (header.e_flags & EF_AMDGPU_MACH) != profile.elf_machine ||
       (header.e_flags & ~uint32_t{0xfff}) != 0) {
     return reject(error, InputErrorCode::UnsupportedTarget,
-                  "concrete target requires matching code-object v5");
+                  "concrete target requires matching code-object v3, v4, v5 or v6");
   }
   return Result::success();
 }
@@ -717,6 +720,7 @@ FailureOr<InputProgram> InputImage::analyze_entry(std::string_view entry, InputE
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "selected entry requires a 1D workgroup shape");
   }
+  program.code_object_abi = metadata.value().code_object_abi;
   program.original_sgprs = metadata.value().sgprs;
   program.maximum_workgroup_size = metadata.value().maximum_workgroup_size;
   program.kernarg_alignment = metadata.value().kernarg_alignment;

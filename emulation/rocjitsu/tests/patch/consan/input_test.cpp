@@ -1324,13 +1324,20 @@ TEST_F(ConSanInputFixture, GenericContextBootstrapUsesOwnedRegistersAndWrapperOf
 TEST_F(ConSanInputFixture, WrongEntryTargetAbiAndEndianAreRejected) {
   EXPECT_TRUE(inspect(image_, "not_the_selected_entry").failed());
   EXPECT_EQ(error_.code, InputErrorCode::UnsupportedEntry);
-  image_[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V6;
+  image_[EI_ABIVERSION] = 0xff;
   EXPECT_TRUE(inspect(image_).failed());
   EXPECT_EQ(error_.code, InputErrorCode::UnsupportedTarget);
   image_[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V5;
   image_[EI_DATA] = 2;
   EXPECT_TRUE(inspect(image_).failed());
   EXPECT_EQ(error_.code, InputErrorCode::InvalidImage);
+}
+
+TEST_F(ConSanInputFixture, ConcreteV6UsesTheExistingEntryAndMetadataContract) {
+  image_[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V6;
+  const FailureOr<InputProgram> program = inspect(image_);
+  ASSERT_TRUE(program.succeeded()) << error_.message;
+  EXPECT_EQ(program.value().code_object_abi, 6u);
 }
 
 TEST_F(ConSanInputFixture, LdsValueOperandsRemainBoundedWithoutRetainingTheirIndices) {

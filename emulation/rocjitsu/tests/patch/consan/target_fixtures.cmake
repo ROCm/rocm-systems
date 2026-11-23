@@ -589,6 +589,64 @@ foreach(
                 endforeach()
             endforeach()
         endif()
+        # Keep toolchain-produced V6 inputs within the existing entry profile.
+        # gfx1250 uses assembly because its HIP startup prefetch needs separate
+        # instruction admission. HIP inputs disable argument preloads.
+        set(_v6_directory ${_directory}/code-object-v6)
+        file(MAKE_DIRECTORY ${_v6_directory})
+        if(_gpu STREQUAL "gfx1250")
+            set(_v6_object ${_v6_directory}/native-2.o)
+            set(_v6_image ${_v6_directory}/native-2.hsaco)
+            add_custom_command(
+                OUTPUT ${_v6_object}
+                COMMAND
+                    ${CMAKE_CXX_COMPILER_LAUNCHER} ${AMDCXX} -x
+                    assembler-with-cpp -P -target amdgcn-amd-amdhsa
+                    -mcpu=${_gpu} -mcode-object-version=6 ${_wave_size_options}
+                    -DCONSAN_TARGET="amdgcn-amd-amdhsa--${_gpu}"
+                    -DCONSAN_METADATA_TARGET="amdgcn-amd-amdhsa--${_gpu}"
+                    -DCONSAN_WAVE_SIZE=${_wave_size} -DCONSAN_LEGACY=0
+                    -DCONSAN_GFX12=1 -DCONSAN_CASE=2 -DCONSAN_GROUP_BYTES=128 -c
+                    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/native_lds.s -o
+                    ${_v6_object}
+                DEPENDS fixtures/native_lds.s ${AMDCXX}
+                VERBATIM
+            )
+            add_custom_command(
+                OUTPUT ${_v6_image}
+                COMMAND
+                    ${ROCM_PATH}/lib/llvm/bin/ld.lld -shared ${_v6_object} -o
+                    ${_v6_image}
+                DEPENDS ${_v6_object}
+                VERBATIM
+            )
+        else()
+            set(_v6_bundle ${_v6_directory}/hip-2.bundle)
+            set(_v6_image ${_v6_directory}/hip-2.hsaco)
+            add_custom_command(
+                OUTPUT ${_v6_bundle}
+                COMMAND
+                    ${CMAKE_CXX_COMPILER_LAUNCHER} ${AMDCXX} -x hip
+                    --offload-arch=${_gpu} --rocm-path=${ROCM_PATH}
+                    --cuda-device-only -O2 -mcode-object-version=6 -mllvm
+                    -amdgpu-enable-vopd=0 -mllvm -amdgpu-kernarg-preload=false
+                    ${_wave_size_options} -DCONSAN_CASE=2 -fno-exceptions
+                    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/native_lds.hip -o
+                    ${_v6_bundle}
+                DEPENDS fixtures/native_lds.hip ${AMDCXX}
+                VERBATIM
+            )
+            add_custom_command(
+                OUTPUT ${_v6_image}
+                COMMAND
+                    ${ROCM_PATH}/lib/llvm/bin/clang-offload-bundler --type=o
+                    --unbundle --targets=hipv4-amdgcn-amd-amdhsa--${_gpu}
+                    --input=${_v6_bundle} --output=${_v6_image}
+                DEPENDS ${_v6_bundle}
+                VERBATIM
+            )
+        endif()
+        list(APPEND _target_fixtures ${_v6_image})
         foreach(
             _spec
             IN

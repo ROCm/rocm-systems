@@ -1094,8 +1094,17 @@ not establish that unobserved accesses were safe.
 
 This example runs a **gfx1250 wave32** assembly fixture with 64 threads in one
 workgroup through the rocjitsu simulator; no physical gfx1250 GPU is required.
-The AMDHSA code-object-v5 image, entry, target, and wave mode must match the
+The AMDHSA code-object image, entry, target, and wave mode must match the
 simulator configuration. A runner option does not change an image's wave mode.
+
+ConSan preserves code-object V3 through V6 images with their corresponding
+metadata versions (1.0 for V3, 1.1 for V4, 1.2 for V5/V6), matching shared BI's
+modern kernel-descriptor family. V3 resolves its target from the ELF machine;
+an explicit metadata target must still agree. These use the same concrete target
+profiles and entry/resource checks. V6 selected entries support no cluster
+requirement or unit clusters; nonunit cluster requirements remain native-only.
+Generic processor targets require target resolution that is not provided by
+the concrete profiles. Legacy V2 and unknown versions remain unsupported.
 
 The [controlled HSA runner](../tests/patch/consan/consan_hsa_runner.cpp) supplies this
 fixture's argument bindings, controlled queue, nonoverlapping bounded 1D

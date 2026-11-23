@@ -146,6 +146,35 @@ protected:
     facts_.prepared.sha256 = digest(prepared_);
     facts_.entries.front().selected->prepared = facts_.prepared;
   }
+  void set_code_object_version(std::vector<uint8_t> &image, uint32_t abi) {
+    ASSERT_TRUE(abi == 3 || abi == 4 || abi == 5 || abi == 6);
+    const FailureOr<amdhsa::MetadataDocument> metadata = amdhsa::MetadataDocument::parse(image);
+    ASSERT_TRUE(metadata.succeeded());
+    const amdhsa::MetadataValue *version = metadata.value().root().field("amdhsa.version");
+    ASSERT_NE(version, nullptr);
+    ASSERT_EQ(version->array.size(), 2u);
+    const amdhsa::MetadataValue &minor = version->array[1];
+    ASSERT_EQ(minor.kind, amdhsa::MetadataValue::Kind::Integer);
+    ASSERT_EQ(minor.integer_bytes, 0u);
+    const size_t payload_offset = metadata.value().payload().data() - image.data();
+    image[payload_offset + minor.offset] = abi == 3 ? 0 : abi == 4 ? 1 : 2;
+    image[EI_ABIVERSION] = abi == 3   ? ELFABIVERSION_AMDGPU_HSA_V3
+                           : abi == 4 ? ELFABIVERSION_AMDGPU_HSA_V4
+                           : abi == 5 ? ELFABIVERSION_AMDGPU_HSA_V5
+                                      : ELFABIVERSION_AMDGPU_HSA_V6;
+  }
+  void bind_code_object_version(uint32_t abi) {
+    facts_.code_object_abi = abi;
+    facts_.original = {.sha256 = digest(original_), .bytes = original_.size()};
+    facts_.prepared = {.sha256 = digest(prepared_), .bytes = prepared_.size()};
+    for (ImageEntryFacts &entry : facts_.entries) {
+      if (!entry.selected)
+        continue;
+      entry.selected->code_object_abi = abi;
+      entry.selected->original = facts_.original;
+      entry.selected->prepared = facts_.prepared;
+    }
+  }
   std::vector<uint8_t> original_;
   std::vector<uint8_t> prepared_;
   ImageFacts facts_;
@@ -161,6 +190,89 @@ TEST_F(ConSanWholeImageStructure, ChecksAllThreeDescriptorsAndDistinctMetadataRo
   EXPECT_EQ(facts_.entries[2].binding.original_kernarg_bytes, 24u);
   EXPECT_EQ(facts_.entries[1].disposition, EntryDisposition::Native);
   EXPECT_EQ(facts_.entries[2].binding.original_group_bytes, 64u);
+}
+
+TEST_F(ConSanWholeImageStructure, CodeObjectVersionsBindBothImagesAndNativeInventory) {
+  for (const uint32_t abi : {3u, 4u, 5u, 6u}) {
+    SCOPED_TRACE(abi);
+    ASSERT_NO_FATAL_FAILURE(set_code_object_version(original_, abi));
+    ASSERT_NO_FATAL_FAILURE(set_code_object_version(prepared_, abi));
+    bind_code_object_version(abi);
+    ASSERT_TRUE(validate_image_facts(facts_, error_.emitter()).succeeded()) << error_.message();
+    EXPECT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).succeeded())
+        << error_.message();
+    const FailureOr<NativeImageInventory> inventory =
+        inspect_native_image(original_, "gfx1250", error_.emitter());
+    ASSERT_TRUE(inventory.succeeded()) << error_.message();
+    EXPECT_EQ(inventory.value().identity, facts_.original);
+    ASSERT_EQ(inventory.value().entries.size(), facts_.entries.size());
+    for (const ImageEntryFacts &entry : inventory.value().entries) {
+      EXPECT_EQ(entry.disposition, EntryDisposition::Native);
+      EXPECT_FALSE(entry.selected);
+    }
+  }
+}
+
+TEST_F(ConSanWholeImageStructure, RecomputedHashesCannotHideOriginalOrPreparedAbiMismatch) {
+  for (const uint32_t abi : {3u, 4u, 5u, 6u}) {
+    SCOPED_TRACE(abi);
+    ASSERT_NO_FATAL_FAILURE(set_code_object_version(original_, abi));
+    ASSERT_NO_FATAL_FAILURE(set_code_object_version(prepared_, abi));
+    bind_code_object_version(abi);
+    ASSERT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).succeeded())
+        << error_.message();
+    for (const bool original : {true, false}) {
+      SCOPED_TRACE(original);
+      std::vector<uint8_t> &image = original ? original_ : prepared_;
+      ASSERT_NO_FATAL_FAILURE(set_code_object_version(image, abi == 4 ? 5 : 4));
+      bind_code_object_version(abi);
+      ASSERT_TRUE(
+          match_image_facts(facts_, original_, prepared_, facts_.selection_profile).succeeded());
+      EXPECT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).failed());
+      EXPECT_EQ(error_.message(), "artifact ELF target, ABI or tables are inconsistent");
+      ASSERT_NO_FATAL_FAILURE(set_code_object_version(image, abi));
+      bind_code_object_version(abi);
+    }
+  }
+}
+
+TEST_F(ConSanWholeImageStructure, UnsupportedElfAbiCannotEnterArtifactOrNativeInventory) {
+  for (const uint8_t abi : {uint8_t{0}, uint8_t{5}, uint8_t{255}}) {
+    SCOPED_TRACE(abi);
+    original_[EI_ABIVERSION] = abi;
+    bind_code_object_version(5);
+    ASSERT_TRUE(
+        match_image_facts(facts_, original_, prepared_, facts_.selection_profile).succeeded());
+    EXPECT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).failed());
+    EXPECT_EQ(error_.message(), "artifact ELF target, ABI or tables are inconsistent");
+    EXPECT_TRUE(inspect_native_image(original_, "gfx1250", error_.emitter()).failed());
+    EXPECT_EQ(error_.message(), "unsupported native code-object ABI");
+  }
+}
+
+TEST_F(ConSanWholeImageStructure, V6GenericVersionCannotEnterConcreteArtifactsOrNativeInventory) {
+  ASSERT_NO_FATAL_FAILURE(set_code_object_version(original_, 6));
+  ASSERT_NO_FATAL_FAILURE(set_code_object_version(prepared_, 6));
+  bind_code_object_version(6);
+  for (const bool original : {true, false}) {
+    SCOPED_TRACE(original);
+    std::vector<uint8_t> &image = original ? original_ : prepared_;
+    Elf64_Ehdr header = {};
+    std::memcpy(&header, image.data(), sizeof(header));
+    const uint32_t flags = header.e_flags;
+    header.e_flags |= uint32_t{1} << 24;
+    std::memcpy(image.data(), &header, sizeof(header));
+    bind_code_object_version(6);
+    ASSERT_TRUE(
+        match_image_facts(facts_, original_, prepared_, facts_.selection_profile).succeeded());
+    EXPECT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).failed());
+    if (original) {
+      EXPECT_TRUE(inspect_native_image(original_, "gfx1250", error_.emitter()).failed());
+    }
+    header.e_flags = flags;
+    std::memcpy(image.data(), &header, sizeof(header));
+    bind_code_object_version(6);
+  }
 }
 
 TEST_F(ConSanWholeImageStructure, NativeInventoryPreservesCompilerAbiWithoutSelectedCoverage) {

@@ -271,7 +271,8 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
   const TargetProfile *target = target_profile(manifest.target);
   const bool trace = manifest.scope == ScopeKind::ExecutionTrace;
   if (manifest.original.bytes == 0 || manifest.prepared.bytes == 0 || target == nullptr ||
-      !supports_wave(*target, manifest.wave_size) || manifest.code_object_abi != 5 ||
+      !supports_wave(*target, manifest.wave_size) ||
+      !supports_code_object_version(manifest.code_object_abi) ||
       (manifest.scope != ScopeKind::NativeLdsNoSynchronization &&
        manifest.scope != ScopeKind::NativeLdsWorkgroupBarrier &&
        manifest.scope != ScopeKind::NativeLdsWorkgroupBarrierLoop && !trace) ||

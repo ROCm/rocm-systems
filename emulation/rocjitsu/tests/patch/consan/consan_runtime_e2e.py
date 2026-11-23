@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -359,6 +360,8 @@ class Driver:
         fixture_directory = (
             args.fixtures / 'targets' / args.target / f'wave{args.wave_size}'
         )
+        if getattr(args, 'code_object_version', None) is not None:
+            fixture_directory /= f'code-object-v{args.code_object_version}'
         if args.fixture_kind == 'named-assembly':
             fixture = fixture_directory / f'{fixture_name}.hsaco'
         elif fixture_name in SITE_SELECTION:
@@ -448,6 +451,9 @@ class Driver:
             self.inputs[str(path)] = identity(path)
         original = self.directory / 'original.hsaco'
         entry = self.prepare_original(fixture, original)
+        original_version = None
+        if getattr(args, 'code_object_version', None) is not None:
+            original_version = self.code_object_version(original, 'original-version')
         artifact = self.directory / 'artifact'
         launches = (
             2
@@ -611,6 +617,19 @@ class Driver:
             self.inputs[name] = identity(artifact / name)
             if args.case in ('preset_higher', 'preset_high_empty'):
                 assert (artifact / name).read_bytes() == (explicit / name).read_bytes()
+        if original_version is not None:
+            prepared_version = self.code_object_version(
+                artifact / 'prepared.hsaco', 'prepared-version'
+            )
+            assert (
+                prepared_version == original_version
+            ), 'prepared code-object version changed'
+            (self.directory / 'code-object-versions.json').write_text(
+                json.dumps(
+                    {'original': original_version, 'prepared': prepared_version},
+                    indent=2,
+                )
+            )
         capture = self.directory / 'capture.bin'
         environment = self.environment | {
             'HSA_TOOLS_LIB': str(args.plugin),
@@ -758,6 +777,27 @@ class Driver:
     def prepare_original(self, fixture, original):
         shutil.copyfile(fixture, original)
         return 'lds_producer_consumer'
+
+    def code_object_version(self, image, label):
+        data = image.read_bytes()
+        assert len(data) >= 64 and data[:4] == b'\x7fELF'
+        assert data[4:6] == bytes((2, 1)), 'expected ELF64 little endian'
+        version = self.args.code_object_version
+        assert (
+            data[7] == 64 and data[8] == version - 2
+        ), 'unexpected emitted ELF ABI version'
+        notes = self.run(label, [self.args.readelf, '--notes', image])
+        metadata = re.findall(
+            r'^amdhsa.version:\s*\n\s*- (\d+)\s*\n\s*- (\d+)', notes, re.M
+        )
+        assert len(metadata) == 1, 'expected one AMDHSA metadata version'
+        metadata_version = [int(value) for value in metadata[0]]
+        assert metadata_version == [1, 2], 'unexpected emitted AMDHSA metadata version'
+        return {
+            'code_object_version': version,
+            'elf_abi': data[8],
+            'metadata_version': metadata_version,
+        }
 
     def assert_workgroup_output_allocation(self, statistics):
         waves = (self.args.threads + self.args.wave_size - 1) // self.args.wave_size
@@ -1604,6 +1644,8 @@ def parse_target_arguments(parser, argv=None):
         help='threads per workgroup (default: two waves for atomic and Group-FLAT cases, otherwise 64)',
     )
     parser.add_argument('--workgroups', type=int, default=1)
+    parser.add_argument('--code-object-version', type=int, choices=(6,))
+    parser.add_argument('--readelf', type=lambda value: Path(value).resolve())
     parser.add_argument(
         '--fixture-kind',
         choices=('named-assembly', 'assembly', 'hip'),
