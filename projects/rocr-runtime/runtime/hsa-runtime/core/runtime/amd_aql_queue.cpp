@@ -1165,12 +1165,14 @@ void AqlQueue::HandleInsufficientScratch(hsa_signal_value_t& error_code,
         ((symmetricGroups + engines - 1) / engines) + (asymmetryPerRound ? rounds : 0);
 
     // On gfx13+, SPI accounts scratch slot pressure at CU granularity.
-    // Using the older per-engine model can overestimate slot pressure for small
-    // dispatches because it spreads groups across shader banks instead of the
-    // actual per-CU slot accounting.
+    // Use physical CU count (matching calc_device_slots) and enforce a minimum
+    // of phys_cu_count groups so there is at least one scratch slot per
+    // physical CU per SE.
     if (agent_->supported_isas()[0]->GetMajorVersion() >= 13) {
-      uint64_t maxGroupsPerCU = (groups + cu_count - 1) / cu_count;
-      return maxGroupsPerCU * cu_count;
+      const uint64_t base_count = use_physical_cus ? phys_cu_count : cu_count;
+      uint64_t maxGroupsPerCU = (groups + base_count - 1) / base_count;
+      uint64_t result = maxGroupsPerCU * base_count;
+      return std::max(result, (uint64_t)phys_cu_count);
     }
 
     // For gfx10+ devices we must attempt to assign the smaller of 256 lanes or 16 groups to each
