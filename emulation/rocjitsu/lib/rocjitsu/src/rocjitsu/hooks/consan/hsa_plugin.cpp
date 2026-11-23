@@ -981,6 +981,14 @@ private:
     }
   }
 
+  void fail_completion_locked(hsa_signal_t completion) {
+    if (completion.handle == 0)
+      return;
+    const std::unordered_map<uint64_t, Signal>::iterator found = signals_.find(completion.handle);
+    if (found != signals_.end() && !found->second.pending)
+      core_.hsa_signal_store_screlease_fn(completion, -1);
+  }
+
   void fail_packet_completion_locked(const hsa_kernel_dispatch_packet_t &packet) {
     hsa_signal_t completion{};
     switch (packet.header & 0xff) {
@@ -999,17 +1007,28 @@ private:
       completion = barrier.completion_signal;
       break;
     }
+    case HSA_PACKET_TYPE_VENDOR_SPECIFIC: {
+      if (!application_profile_)
+        return;
+      hsa_amd_ext_kernel_dispatch_packet_t extended = {};
+      std::memcpy(&extended, &packet, sizeof(extended));
+      if (extended.amd_format != HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH)
+        return;
+      completion = extended.completion_signal;
+      break;
+    }
     default:
       return;
     }
-    const std::unordered_map<uint64_t, Signal>::iterator found = signals_.find(completion.handle);
-    if (found != signals_.end() && !found->second.pending)
-      core_.hsa_signal_store_screlease_fn(completion, -1);
+    fail_completion_locked(completion);
   }
 
-  void reject_packet_locked(const hsa_kernel_dispatch_packet_t &packet, std::string_view message) {
+  void reject_dispatch_locked(const hsa_kernel_dispatch_packet_t &packet,
+                              std::string_view message) {
     fail_locked(RuntimeStatus::InvalidFacts, message);
-    fail_packet_completion_locked(packet);
+    // Application format-3 packets have already been decoded into this layout;
+    // setup no longer contains the original vendor format byte.
+    fail_completion_locked(packet.completion_signal);
   }
 
   void release_unsubmitted_locked(Launch &launch) {
@@ -1027,7 +1046,7 @@ private:
                                hsa_kernel_dispatch_packet_t &packet,
                                const LaunchDimensions &dimensions) {
     if (launch->module != module_) {
-      reject_packet_locked(packet, "selected dispatch does not own the prepared image");
+      reject_dispatch_locked(packet, "selected dispatch does not own the prepared image");
       return false;
     }
     const Manifest &facts = *binding->facts;
@@ -1036,14 +1055,14 @@ private:
     if (layout.failed() ||
         (reinterpret_cast<uintptr_t>(packet.kernarg_address) % binding->kernarg_alignment) != 0 ||
         !host_arguments_locked(packet.kernarg_address, facts.entry.original_kernarg_bytes)) {
-      reject_packet_locked(
+      reject_dispatch_locked(
           packet, "unsupported geometry/segments or inaccessible original kernarg allocation");
       return false;
     }
     const uint64_t capture_bytes =
         48 + 144 + uint64_t{facts.entry.original_kernarg_bytes} + layout.value().report_bytes;
     if (capture_bytes > CaptureLimits{}.file_bytes - planned_capture_bytes_) {
-      reject_packet_locked(packet, "capture budget exhausted before submission");
+      reject_dispatch_locked(packet, "capture budget exhausted before submission");
       return false;
     }
     // Prepare sufficient idle report capacity and per-launch wrapper/context
@@ -1067,7 +1086,8 @@ private:
       }
     }
     if (launch->slot == 0) {
-      reject_packet_locked(packet, "report allocation/backlog admission failed before submission");
+      reject_dispatch_locked(packet,
+                             "report allocation/backlog admission failed before submission");
       return false;
     }
     ReportSlot &slot = slots_[launch->slot - 1];
@@ -1075,7 +1095,7 @@ private:
     if (slot.capacity < layout.value().report_bytes) {
       void *replacement = nullptr;
       if (!allocate_locked(layout.value().report_bytes, &replacement)) {
-        reject_packet_locked(packet, "report growth allocation failed before submission");
+        reject_dispatch_locked(packet, "report growth allocation failed before submission");
         return false;
       }
       // Only an unleased slot reaches here: completion and an independent
@@ -1090,7 +1110,7 @@ private:
         reinterpret_cast<uintptr_t>(launch->wrapper) % binding->kernarg_alignment != 0 ||
         !allocate_locked(kContextBytes, &launch->context) ||
         core_.hsa_signal_create_fn(1, 0, nullptr, &launch->proxy) != HSA_STATUS_SUCCESS) {
-      reject_packet_locked(packet, "wrapper/context/proxy allocation failed before submission");
+      reject_dispatch_locked(packet, "wrapper/context/proxy allocation failed before submission");
       return false;
     }
     const uint64_t serial = statistics_.submitted + 1;
@@ -1099,7 +1119,7 @@ private:
         facts, dimensions, layout.value().group_bytes, layout.value().private_bytes, serial,
         reinterpret_cast<uint64_t>(slot.memory));
     if (transport.failed()) {
-      reject_packet_locked(packet, "canonical transport initialization failed before submission");
+      reject_dispatch_locked(packet, "canonical transport initialization failed before submission");
       return false;
     }
     std::memcpy(slot.memory, transport.value().report.data(), transport.value().report.size());
@@ -1115,7 +1135,7 @@ private:
     if (!kernarg || !rocjitsu::write_kernarg_extension_wrapper(
                         wrapper, *kernarg, packet.kernarg_address,
                         reinterpret_cast<uint64_t>(packet.kernarg_address), payloads)) {
-      reject_packet_locked(packet, "kernarg wrapper initialization failed before submission");
+      reject_dispatch_locked(packet, "kernarg wrapper initialization failed before submission");
       return false;
     }
     // Bind execution identity and original arguments to an empty report
@@ -1135,7 +1155,7 @@ private:
     launch->original = packet.completion_signal;
     launch->lifecycle = std::make_unique<DispatchLifecycle>(binding->facts, std::move(envelope));
     if (launch->lifecycle->submitted() != RuntimeStatus::Success) {
-      reject_packet_locked(packet, "dispatch ownership initialization failed before submission");
+      reject_dispatch_locked(packet, "dispatch ownership initialization failed before submission");
       return false;
     }
     packet.kernarg_address = launch->wrapper;
@@ -1180,6 +1200,7 @@ private:
     }
     hsa_kernel_dispatch_packet_t packet = {};
     std::memcpy(&packet, packets, sizeof(packet));
+    const hsa_kernel_dispatch_packet_t original_packet = packet;
     const uint16_t type = packet.header & 0xff;
     if (type == HSA_PACKET_TYPE_BARRIER_AND || type == HSA_PACKET_TYPE_BARRIER_OR) {
       {
@@ -1247,11 +1268,16 @@ private:
         valid = valid && workgroup[dimension] != 0 && grid[dimension] != 0 &&
                 workgroup[dimension] <= queue.maximum_dimensions[dimension] &&
                 (dimension < packet.setup || (workgroup[dimension] == 1 && grid[dimension] == 1));
+      const std::unordered_map<uint64_t, Signal>::iterator completion =
+          signals_.find(packet.completion_signal.handle);
       if (!valid || closed_ || queue.closing || status_ != RuntimeStatus::Success ||
           statistics_.submitted + statistics_.native_submitted >= CaptureLimits{}.executions ||
-          binding == nullptr || packet.completion_signal.handle != 0) {
+          binding == nullptr ||
+          (packet.completion_signal.handle != 0 &&
+           (completion == signals_.end() || completion->second.pending))) {
         fail_locked(RuntimeStatus::InvalidFacts, "application native packet violates binding, "
-                                                 "format, geometry or null-completion profile");
+                                                 "format, geometry or completion ownership");
+        fail_packet_completion_locked(original_packet);
         return;
       }
       const EntryFacts &entry = binding->binding;
@@ -1264,7 +1290,7 @@ private:
           (entry.required_workgroup_size[0] != 0 && workgroup != entry.required_workgroup_size) ||
           (entry.original_kernarg_bytes != 0 && packet.kernarg_address == nullptr) ||
           reinterpret_cast<uintptr_t>(packet.kernarg_address) % binding->kernarg_alignment != 0) {
-        fail_locked(RuntimeStatus::InvalidFacts, "application native packet violates original ABI");
+        reject_dispatch_locked(packet, "application native packet violates original ABI");
         return;
       }
       // Trace rows currently use TTMP9 as the global workgroup X identity.
@@ -1272,20 +1298,21 @@ private:
       if (binding->disposition == EntryDisposition::Selected && is_extended &&
           (extended.cluster_size_x != 1 || extended.cluster_size_y != 1 ||
            extended.cluster_size_z != 1)) {
-        reject_packet_locked(packet, "application execution tracing requires unit cluster sizes");
+        reject_dispatch_locked(packet, "application execution tracing requires unit cluster sizes");
         return;
       }
       launch->module = std::move(owner);
       launch->queue = queue.queue;
       launch->sequence = ++next_sequence_;
+      launch->original = packet.completion_signal;
       if (binding->disposition == EntryDisposition::Selected) {
         const auto release = [this](Launch *unsubmitted) {
           release_unsubmitted_locked(*unsubmitted);
         };
         std::unique_ptr<Launch, decltype(release)> rollback(launch.get(), release);
         if (!binding->facts || binding->facts->scope != ScopeKind::ExecutionTrace) {
-          reject_packet_locked(packet,
-                               "application selected dispatch requires execution-trace facts");
+          reject_dispatch_locked(packet,
+                                 "application selected dispatch requires execution-trace facts");
           return;
         }
         if (!prepare_selected_locked(launch, binding, packet,
@@ -1294,8 +1321,7 @@ private:
         (void)rollback.release();
       } else {
         if (core_.hsa_signal_create_fn(1, 0, nullptr, &launch->proxy) != HSA_STATUS_SUCCESS) {
-          fail_locked(RuntimeStatus::InvalidFacts,
-                      "application native completion allocation failed");
+          reject_dispatch_locked(packet, "application native completion allocation failed");
           return;
         }
         launch->native = launch->application_native = true;
@@ -1304,6 +1330,10 @@ private:
         start_observer_locked();
         condition_.notify_all();
       }
+      // Pooled application signals may be reset and reused after forwarding.
+      // Lease only the current launch, after all fallible preparation succeeds.
+      if (launch->original.handle != 0)
+        completion->second.pending = true;
     }
     // Preserve the packet representation and dependencies. Selected transport
     // also wraps kernargs and strengthens fences for system-visible reports.
@@ -1417,7 +1447,7 @@ private:
           binding == nullptr || active_gpu_ || signal == signals_.end() ||
           !signal->second.dedicated || signal->second.used ||
           core_.hsa_signal_load_scacquire_fn(packet.completion_signal) != 1) {
-        reject_packet_locked(
+        reject_dispatch_locked(
             packet,
             "packet violates binding, single-queue/nonoverlap or dedicated-signal requirements");
         return;
@@ -1445,8 +1475,8 @@ private:
             (reinterpret_cast<uintptr_t>(packet.kernarg_address) % binding->kernarg_alignment) !=
                 0 ||
             !host_arguments_locked(packet.kernarg_address, entry.original_kernarg_bytes)) {
-          reject_packet_locked(packet,
-                               "native packet violates original ABI or controlled launch profile");
+          reject_dispatch_locked(
+              packet, "native packet violates original ABI or controlled launch profile");
           return;
         }
         launch->native = true;
@@ -1507,6 +1537,9 @@ private:
           // another launch. Keep that launch's nonoverlap guard intact.
           if (!launch->native_completion_visible)
             active_gpu_ = false;
+        } else if (launch->original.handle != 0) {
+          core_.hsa_signal_subtract_screlease_fn(launch->original, 1);
+          signals_[launch->original.handle].pending = false;
         }
         ++statistics_.native_completed;
         pending_.pop_front();

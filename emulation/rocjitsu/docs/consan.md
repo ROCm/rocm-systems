@@ -134,9 +134,10 @@ not synchronize guest LDS accesses.
 Applications integrating the plugin must check completion values and finish
 status. The plugin tracks signals successfully created through the hooked
 `hsa_signal_create` or, when provided by the runtime, `hsa_amd_signal_create`
-after plugin installation. Dispatch completions must be fresh, dedicated signals
-initialized to `1`. Signals created before installation, imported from another
-process, or obtained through other APIs or by bypassing the hooks are untracked.
+after plugin installation. In the controlled HSA profile, dispatch completions
+must be fresh, dedicated signals initialized to `1`. Signals created before
+installation, imported from another process, or obtained through other APIs or
+by bypassing the hooks are untracked.
 They cannot be used as dispatch completions and receive no failure notification.
 
 When the plugin rejects a dispatch before submission, it records failure and
@@ -144,9 +145,9 @@ stores `-1` to its tracked application completion signal, unless pending work
 already owns that signal. Rejected batches also notify tracked AND/OR barrier
 completions with `-1`, preserving signals owned by pending dispatches. Once the
 runtime has failed, it discards later AND/OR barriers with the same notification
-rules. Healthy individual barriers and barrier-only batches pass through. Other
-packet types are discarded without completion notification, even if their
-signals are tracked. Clients must use bounded waits: a discarded barrier with an
+rules. Healthy individual barriers and barrier-only batches pass through.
+Unrecognized packet types are discarded without completion notification, even if
+their signals are tracked. Clients must use bounded waits: a discarded barrier with an
 untracked signal can retain its initial value, and a dependency requiring `0`
 is not satisfied by the failure value `-1`.
 
@@ -190,20 +191,26 @@ nonzero private segments, and descriptor register allocations larger than their
 metadata requirement.
 Selected-entry qualification retains its stricter register and ISA requirements.
 
-The native packet profile accepts standard dispatches and AMD extended format 3
-dispatches with original completion signal zero. ROCR callback batches are split
+The application packet profile accepts standard dispatches and AMD extended format 3
+dispatches with null completion or a signal tracked through the installed
+core/AMD signal-create hooks. ROCR callback batches are split
 in their original order, up to the shared 1024-execution budget. Hardware workgroup
 limits and required workgroup shapes are checked; the metadata flat bound is
 retained as inventory rather than imposing the selected detector's launch bound
-on native packets. Only the null completion field changes, to a fresh runtime-owned
+on native packets. The completion field changes to a fresh runtime-owned
 signal. Header fences, dependency signal, arguments, resources, cluster geometry
 and performance hints are preserved. No barrier or dependency edge is added.
 The private completion publication has a cost; exact timing equivalence is not
-claimed. Nonzero native dispatch completions and extended format 4 are unsupported.
+claimed. Extended format 4 remains unsupported.
 
-Multiple launches may remain pending. The observer retires each private signal
-only after observing exactly zero, without reading, resetting or forwarding an
-application signal. Original barriers pass through while admission is healthy;
+Multiple launches may remain pending. Each tracked nonzero completion signal
+may belong to one pending dispatch. After observing exactly zero on the private
+signal, the observer performs one release decrement on the original signal and
+releases its lease. A pooled signal may be reset and reused after that
+publication. Destroying a pending signal or sharing it across pending dispatches
+rejects. Selected arguments and report storage remain owned through the
+independent snapshot; forwarding does not release that storage.
+Original barriers pass through while admission is healthy;
 queue profiling calls use the original API. Queue and executable destruction wait
 for their own launches. Drain waits for the submitted prefix even if a later
 launch completes first.
