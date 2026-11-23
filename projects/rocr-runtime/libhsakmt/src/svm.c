@@ -29,8 +29,107 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <inttypes.h>
+#include <pthread.h>
 #include <sys/mman.h>
 #include <sys/time.h>
+
+/*
+ * Ranges where the application passed HSA_SVM_ATTR_GRANULARITY explicitly.
+ * When HSA_SVM_GRANULARITY is set, later SetAttr calls that omit GRANULARITY
+ * must not inject the env value over those ranges (including a later ACCESS).
+ */
+struct svm_explicit_gran_range {
+	uint64_t start;
+	uint64_t size;
+	struct svm_explicit_gran_range *next;
+};
+
+static pthread_mutex_t svm_explicit_gran_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct svm_explicit_gran_range *svm_explicit_gran_list;
+
+static bool svm_ranges_overlap(uint64_t a, uint64_t asz, uint64_t b, uint64_t bsz)
+{
+	return a < (b + bsz) && b < (a + asz);
+}
+
+static bool svm_has_explicit_granularity(uint64_t start, uint64_t size)
+{
+	struct svm_explicit_gran_range *r;
+	bool found = false;
+
+	pthread_mutex_lock(&svm_explicit_gran_lock);
+	for (r = svm_explicit_gran_list; r; r = r->next) {
+		if (svm_ranges_overlap(start, size, r->start, r->size)) {
+			found = true;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&svm_explicit_gran_lock);
+
+	return found;
+}
+
+/* Merge overlapping/adjacent ranges so the list stays compact. */
+static void svm_record_explicit_granularity(uint64_t start, uint64_t size)
+{
+	struct svm_explicit_gran_range *r, **pp;
+	uint64_t end = start + size;
+
+	if (!size)
+		return;
+
+	pthread_mutex_lock(&svm_explicit_gran_lock);
+
+	pp = &svm_explicit_gran_list;
+	while (*pp) {
+		uint64_t r_start = (*pp)->start;
+		uint64_t r_end = r_start + (*pp)->size;
+
+		/* Gap on either side: leave this node alone. */
+		if (end < r_start || start > r_end) {
+			pp = &(*pp)->next;
+			continue;
+		}
+
+		/* Overlap or abut: absorb into [start, end) and drop the node. */
+		if (r_start < start)
+			start = r_start;
+		if (r_end > end)
+			end = r_end;
+		r = *pp;
+		*pp = r->next;
+		free(r);
+	}
+
+	r = malloc(sizeof(*r));
+	if (!r) {
+		pthread_mutex_unlock(&svm_explicit_gran_lock);
+		pr_warn("failed to record explicit SVM granularity range\n");
+		return;
+	}
+	r->start = start;
+	r->size = end - start;
+	r->next = svm_explicit_gran_list;
+	svm_explicit_gran_list = r;
+
+	pthread_mutex_unlock(&svm_explicit_gran_lock);
+}
+
+void hsakmt_svm_clear_explicit_granularity(void)
+{
+	struct svm_explicit_gran_range *r, *next;
+
+	pthread_mutex_lock(&svm_explicit_gran_lock);
+	r = svm_explicit_gran_list;
+	svm_explicit_gran_list = NULL;
+	pthread_mutex_unlock(&svm_explicit_gran_lock);
+
+	while (r) {
+		next = r->next;
+		free(r);
+		r = next;
+	}
+}
 
 /* Helper functions for calling KFD SVM ioctl */
 
@@ -40,6 +139,8 @@ hsaKmtSVMSetAttrCtx(HsaKFDContext *ctx,
 		 HSA_SVM_ATTRIBUTE *attrs)
 {
 	struct kfd_ioctl_svm_args *args;
+	bool set_granularity;
+	bool set_access;
 	HSAuint64 s_attr;
 	HSAKMT_STATUS r;
 	HSAuint32 i;
@@ -57,11 +158,11 @@ hsaKmtSVMSetAttrCtx(HsaKFDContext *ctx,
 		return HSAKMT_STATUS_INVALID_PARAMETER;
 
 	/* Check ioctl size-field limit (14 bits = 16383 bytes max, ~2044 attrs) */
-	if (sizeof(*args) + nattr * sizeof(*attrs) > ((1UL << _IOC_SIZEBITS) - 1))
+	if (sizeof(*args) + (nattr + 1) * sizeof(*attrs) > ((1UL << _IOC_SIZEBITS) - 1))
 		return HSAKMT_STATUS_INVALID_PARAMETER;
 
 	s_attr = sizeof(*attrs) * nattr;
-	args = malloc(sizeof(*args) + s_attr);
+	args = malloc(sizeof(*args) + s_attr + sizeof(*attrs));
 	if (!args)
 		return HSAKMT_STATUS_NO_MEMORY;
 
@@ -71,7 +172,12 @@ hsaKmtSVMSetAttrCtx(HsaKFDContext *ctx,
 	args->nattr = nattr;
 	memcpy(args->attrs, attrs, s_attr);
 
+	set_granularity = false;
+	set_access = false;
 	for (i = 0; i < nattr; i++) {
+		if (attrs[i].type == HSA_SVM_ATTR_GRANULARITY)
+			set_granularity = true;
+
 		if (attrs[i].type != KFD_IOCTL_SVM_ATTR_PREFERRED_LOC &&
 		    attrs[i].type != KFD_IOCTL_SVM_ATTR_PREFETCH_LOC &&
 		    attrs[i].type != KFD_IOCTL_SVM_ATTR_ACCESS &&
@@ -79,6 +185,7 @@ hsaKmtSVMSetAttrCtx(HsaKFDContext *ctx,
 		    attrs[i].type != KFD_IOCTL_SVM_ATTR_NO_ACCESS)
 		    continue;
 
+		set_access = true;
 		if (attrs[i].type == KFD_IOCTL_SVM_ATTR_PREFERRED_LOC &&
 		    attrs[i].value == INVALID_NODEID) {
 			args->attrs[i].value = KFD_IOCTL_SVM_LOCATION_UNDEFINED;
@@ -99,6 +206,19 @@ hsaKmtSVMSetAttrCtx(HsaKFDContext *ctx,
 		}
 	}
 
+	/*
+	 * Apply HSA_SVM_GRANULARITY only when the caller did not set
+	 * GRANULARITY and this VA was never given an explicit GRANULARITY
+	 * in a prior successful SetAttr.
+	 */
+	if (hsakmt_svm_granularity >= 0 && !set_granularity && set_access &&
+	    !svm_has_explicit_granularity((uint64_t)start_addr, size)) {
+		args->attrs[i].type = HSA_SVM_ATTR_GRANULARITY;
+		args->attrs[i].value = hsakmt_svm_granularity;
+		args->nattr++;
+		s_attr = s_attr + sizeof(*attrs);
+	}
+
 	/* Driver does one copy_from_user, with extra attrs size */
 	r = hsakmt_ioctl(ctx->fd, AMDKFD_IOC_SVM + (s_attr << _IOC_SIZESHIFT), args);
 	if (r) {
@@ -106,6 +226,9 @@ hsaKmtSVMSetAttrCtx(HsaKFDContext *ctx,
 		r = HSAKMT_STATUS_ERROR;
 		goto out;
 	}
+
+	if (hsakmt_svm_granularity >= 0 && set_granularity)
+		svm_record_explicit_granularity((uint64_t)start_addr, size);
 
 	r = HSAKMT_STATUS_SUCCESS;
 

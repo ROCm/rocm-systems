@@ -128,6 +128,7 @@ static void clear_after_fork(HsaKFDContext *ctx)
 		close(hsakmt_udmabuf_dev_fd);
 		hsakmt_udmabuf_dev_fd = -1;
 	}
+	hsakmt_svm_clear_explicit_granularity();
 	hsakmt_kfd_open_count = 0;
 	parent_pid = -1;
 	hsakmt_forked = false;
@@ -176,6 +177,7 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtOpenKFDCtx(HsaKFDContext **pCtx)
 	char *error;
 	char *useSvmStr;
 	char *useUdmaBuf;
+	char *svmMigGranularity;
 
 	pthread_mutex_lock(&hsakmt_mutex);
 
@@ -228,6 +230,17 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtOpenKFDCtx(HsaKFDContext **pCtx)
 		result = hsakmt_init_kfd_version();
 		if (result != HSAKMT_STATUS_SUCCESS)
 			goto kfd_version_failed;
+
+		/* check if svm granularity is set by env HSA_SVM_GRANULARITY */
+		svmMigGranularity = getenv("HSA_SVM_GRANULARITY");
+		if (svmMigGranularity) {
+			hsakmt_svm_granularity = hsakmt_safe_env_to_int(svmMigGranularity, -1);
+			if (hsakmt_svm_granularity < 0 || hsakmt_svm_granularity > 63) {
+				pr_warn("HSA_SVM_GRANULARITY invalid, ignoring\n");
+				hsakmt_svm_granularity = -1;
+			}
+		} else
+			pr_debug("svm granularity not enabled\n");
 
 		/* check if udmabuf is enabled by env HSA_USE_UDMABUF */
 		useUdmaBuf = getenv("HSA_USE_UDMABUF");
@@ -296,6 +309,7 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtCloseKFDCtx(void)
 			hsakmt_destroy_counter_props(&hsakmt_primary_kfd_ctx);
 			hsakmt_destroy_device_debugging_memory(&hsakmt_primary_kfd_ctx);
 			hsakmt_fmm_clear_all_aperture(&hsakmt_primary_kfd_ctx);
+			hsakmt_svm_clear_explicit_granularity();
 
 			if (hsakmt_use_model && hsakmt_primary_kfd_ctx.fd >= 0) {
 				/* Don't close the memfd - FFM owns its lifecycle and
