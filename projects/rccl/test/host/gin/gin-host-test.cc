@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <memory>
 #include <new>
 #include <string>
@@ -167,6 +168,10 @@ bool ginAnvilUseFabricMem(struct ncclComm*) { return false; }
 
 #include GIN_HOST_CC_PATH
 
+// The rcclGinProxySetMultiSeg link seam (src/gin/gin_host_proxy.cc): the flag set on each coll comm.
+static std::map<void*, bool> g_rcclGinProxyMultiSeg;
+void rcclGinProxySetMultiSeg(void* collComm, bool multiSeg) { g_rcclGinProxyMultiSeg[collComm] = multiSeg; }
+
 // The ncclGinBarrierSizeRequirement link seam (defined below, after gin_host.cc).
 ncclResult_t ncclGinBarrierSizeRequirement(struct ncclComm*, struct ncclGinBackendState const* backend,
                                            struct ncclDevCommCompat const* devCompat,
@@ -267,6 +272,8 @@ struct FakeGin {
   std::vector<ncclGinConfig_t> createdConfigs;
   // Each config's peerArray, copied: production frees it once setup returns.
   std::vector<std::vector<int>> createdPeerArrays;
+  // The multi-segment RMA flag set on each createContext's coll comm.
+  std::vector<bool> createdMultiSeg;
   // The abortFlag of every connect, in call order.
   std::vector<volatile uint32_t*> connectAbortFlags;
   BadContext badContext = BadContext::None;
@@ -478,7 +485,10 @@ struct FakeGin {
   }
   static ncclResult_t CreateContext(void* collComm, ncclGinConfig_t* config, void** ginCtx,
                                     ncclNetDeviceHandle_t** devHandle) {
-    return fakeFrom(collComm, FakeHandle::Role::CollComm)->createContext(config, ginCtx, devHandle);
+    FakeGin* fake = fakeFrom(collComm, FakeHandle::Role::CollComm);
+    auto flag = g_rcclGinProxyMultiSeg.find(collComm);
+    fake->createdMultiSeg.push_back(flag != g_rcclGinProxyMultiSeg.end() && flag->second);
+    return fake->createContext(config, ginCtx, devHandle);
   }
   static ncclResult_t DestroyContext(void* ginCtx) {
     return fakeFrom(ginCtx, FakeHandle::Role::GinCtx)->destroyContext(ginCtx);
@@ -1666,6 +1676,35 @@ TEST_F(GinHostDevCommSetupMicrotest, DevCommSetup_ExclusiveContextsRequestedTwic
   EXPECT_NE(first.ginHandles[0], devComm_.ginHandles[0]);
 
   EXPECT_EQ(ncclSuccess, ncclGinDevCommFree(comm(), &first));
+}
+
+// The GIN proxy keeps the RMA flag on each coll comm, so each setup sets its own comm's flag on every coll comm
+// before creating that coll comm's context.
+TEST_F(GinHostDevCommSetupMicrotest, DevCommSetup_SetsTheCommRmaFlagBeforeEachContext) {
+  gin()->backends[0].ginCommCount = 2;
+  gin()->backends[0].ginComms[1] = fake_.collCommHandle(1);
+  auto reqs = proxyReqs();
+  reqs.ginContextCount = 2;
+  for (bool multiSeg : {true, false, true}) {
+    SCOPED_TRACE(multiSeg);
+    fake_.createdMultiSeg.clear();
+    g_rcclGinProxyMultiSeg = {{fake_.collCommHandle(0), !multiSeg}, {fake_.collCommHandle(1), !multiSeg}};
+    comm_->rcclMultiSegRma = multiSeg;
+    ASSERT_EQ(ncclSuccess, setupAndFree(reqs, NCCL_VERSION_CODE));
+    EXPECT_EQ(std::vector<bool>(2, multiSeg), fake_.createdMultiSeg);
+  }
+  g_rcclGinProxyMultiSeg.clear();
+}
+
+// Only the proxy backend's coll comms carry the flag; another backend's coll comm is not one.
+TEST_F(GinHostDevCommSetupMicrotest, DevCommSetup_NonProxyBackend_DoesNotSetTheRmaFlag) {
+  gin()->backends[0].ginType = NCCL_GIN_TYPE_GDAKI;
+  auto reqs = proxyReqs();
+  reqs.ginType = NCCL_GIN_TYPE_GDAKI;
+  comm_->rcclMultiSegRma = true;
+  g_rcclGinProxyMultiSeg.clear();
+  ASSERT_EQ(ncclSuccess, setupAndFree(reqs, NCCL_VERSION_CODE));
+  EXPECT_TRUE(g_rcclGinProxyMultiSeg.empty());
 }
 
 // The traffic class in the requirements is what the plugin is configured with.
