@@ -392,6 +392,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/corpus/test-run-corpus-tests.py -v
     )
+    add_test(
+        NAME VfioUserBenchUnitTest
+        COMMAND
+            ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_bench_vfio_user.py -v
+    )
 endif()
 
 add_test(
@@ -400,6 +406,61 @@ add_test(
 )
 if(NOT ROCJITSU_ENABLE_VFIO)
     set_tests_properties(RocjitsuVfioCapabilityCheck PROPERTIES WILL_FAIL TRUE)
+endif()
+
+if(ROCJITSU_ENABLE_VFIO)
+    # Drive the built server end to end with scripts/bench-vfio-user.py, which
+    # brings the device up as a guest driver would and checks every work item
+    # of its benchmark kernels. The script compiles those kernels from OpenCL
+    # C when it runs, so the test exists only when the clang of the selected
+    # ROCM_PATH builds them for gfx1250. A missing or older toolchain disables
+    # the test; it never fails the configuration.
+    rj_find_rocm_program(RJ_VFIO_BENCH_CLANG clang)
+    set(_rj_vfio_bench_script "${CMAKE_SOURCE_DIR}/scripts/bench-vfio-user.py")
+    set(_rj_vfio_bench_toolchain FALSE)
+    if(RJ_VFIO_BENCH_CLANG)
+        execute_process(
+            COMMAND
+                ${Python3_EXECUTABLE} -B "${_rj_vfio_bench_script}"
+                --check-toolchain --clang "${RJ_VFIO_BENCH_CLANG}" --target
+                gfx1250
+            RESULT_VARIABLE _rj_vfio_bench_probe_result
+            OUTPUT_VARIABLE _rj_vfio_bench_probe_output
+            ERROR_VARIABLE _rj_vfio_bench_probe_output
+        )
+        if(_rj_vfio_bench_probe_result STREQUAL "0")
+            set(_rj_vfio_bench_toolchain TRUE)
+        endif()
+    endif()
+    if(_rj_vfio_bench_toolchain)
+        add_test(
+            NAME RocjitsuVfioUserBenchVerify
+            COMMAND
+                ${Python3_EXECUTABLE} -B "${_rj_vfio_bench_script}"
+                --verify-only --rocjitsu $<TARGET_FILE:rocjitsu_bin> --config
+                "${CMAKE_SOURCE_DIR}/configs/gfx1250_mi455x.json" --clang
+                "${RJ_VFIO_BENCH_CLANG}" --target gfx1250 --ready-timeout 60
+                --timeout 60
+        )
+        set_tests_properties(
+            RocjitsuVfioUserBenchVerify
+            PROPERTIES TIMEOUT 120 LABELS vfio
+        )
+        message(
+            STATUS
+            "VFIO-user benchmark verify test enabled (found ${RJ_VFIO_BENCH_CLANG})"
+        )
+    elseif(RJ_VFIO_BENCH_CLANG)
+        message(
+            STATUS
+            "VFIO-user benchmark verify test disabled (${RJ_VFIO_BENCH_CLANG} cannot build the gfx1250 kernels):\n${_rj_vfio_bench_probe_output}"
+        )
+    else()
+        message(
+            STATUS
+            "VFIO-user benchmark verify test disabled (no clang under ROCM_PATH)"
+        )
+    endif()
 endif()
 
 add_test(
