@@ -34,6 +34,9 @@
 #include <stddef.h>
 #include <sys/socket.h>
 
+#include <chrono>
+#include <cstdint>
+
 namespace rocshmem {
 
 #define MAX_IFS 16
@@ -41,6 +44,9 @@ namespace rocshmem {
 #define SLEEP_INT 1000  // connection retry sleep interval in usec
 #define SOCKET_NAME_MAXLEN (NI_MAXHOST + NI_MAXSERV)
 #define ROCSHMEM_SOCKET_MAGIC 0x564ab9f2fc4b9d6cULL
+// How long an accepted connection may take to deliver its hello before it is
+// discarded. Bounds how long one stalled peer can hold a serial accept loop.
+#define ROCSHMEM_SOCKET_HELLO_TIMEOUT_MS 1000
 
 /* Common socket address storage structure for IPv4/IPv6 */
 union SocketAddress {
@@ -85,13 +91,20 @@ class Socket {
          enum SocketType type = SocketTypeUnknown, volatile uint32_t* abortFlag = nullptr, int asyncFlag = 0);
   ~Socket();
 
+  // A Socket owns its fd (and, later, per-connection TLS state); copying would
+  // double-close it.
+  Socket(const Socket&) = delete;
+  Socket& operator=(const Socket&) = delete;
+
+  // Wire size of the connection hello: magic followed by SocketType.
+  static constexpr int kHelloBytes = sizeof(uint64_t) + sizeof(enum SocketType);
+
   void bind();
   void bindAndListen();
   void connect(int64_t timeout = -1);
   void accept(const Socket* listenSocket, int64_t timeout = -1);
   void send(void* ptr, int size);
   void recv(void* ptr, int size);
-  void recvUntilEnd(void* ptr, int size, int* closed);
   void close();
 
   int getFd() const { return fd_; }
@@ -110,12 +123,13 @@ class Socket {
   void tryAccept();
   void finalizeAccept();
   void discardAccept();
-  bool recvMagic(uint64_t* magic, int* received);
   void startConnect();
   void pollConnect();
   void finalizeConnect();
   void progressState();
 
+  bool setSocketOptions();
+  bool progressRaw(int op, void* ptr, int size, int* offset, int block, int* closed);
   void socketProgressOpt(int op, void* ptr, int size, int* offset, int block, int* closed);
   void socketProgress(int op, void* ptr, int size, int* offset);
   void socketWait(int op, void* ptr, int size, int* offset);
@@ -132,6 +146,11 @@ class Socket {
 
   union SocketAddress addr_;
   int salen_;
+
+  // Connection hello, accumulated across progress calls on both sides.
+  char hello_[kHelloBytes];
+  int helloCount_;
+  std::chrono::steady_clock::time_point helloStart_;
 };
 
 }  // namespace rocshmem

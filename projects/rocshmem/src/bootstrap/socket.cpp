@@ -368,6 +368,7 @@ Socket::Socket(const SocketAddress* addr, uint64_t magic, enum SocketType type, 
   state_ = SocketStateInitialized;
   magic_ = magic;
   type_ = type;
+  helloCount_ = 0;
 
   if (addr) {
     /* IPv4/IPv6 support */
@@ -392,18 +393,19 @@ Socket::Socket(const SocketAddress* addr, uint64_t magic, enum SocketType type, 
     memset(&addr_, 0, sizeof(union SocketAddress));
   }
 
-  /* Set socket as non-blocking if async or if we need to be able to abort */
-  if ((asyncFlag_ || abortFlag_) && fd_ >= 0) {
-    int flags = fcntl(fd_, F_GETFL);
-    if (flags == -1) {
-      ERROR("fcntl(F_GETFL) failed errno %d\n", errno);
-      return;
-    }
-    if (fcntl(fd_, F_SETFL, flags | O_NONBLOCK) == -1) {
-      ERROR("fcntl(F_SETFL) failed errno %d\n", errno);
-      return;
-    }
+  if (!setSocketOptions()) {
+    ERROR("fcntl(O_NONBLOCK) failed errno %d\n", errno);
+    return;
   }
+}
+
+/* Set socket as non-blocking if async or if we need to be able to abort.
+ * Applied on construction and again whenever pollConnect() recreates fd_. */
+bool Socket::setSocketOptions() {
+  if (!(asyncFlag_ || abortFlag_) || fd_ < 0) return true;
+  int flags = fcntl(fd_, F_GETFL);
+  if (flags == -1) return false;
+  return fcntl(fd_, F_SETFL, flags | O_NONBLOCK) != -1;
 }
 
 Socket::~Socket() { close(); }
@@ -576,39 +578,6 @@ void Socket::recv(void* ptr, int size) {
   socketWait(ROCSHMEM_SOCKET_RECV, ptr, size, &offset);
 }
 
-void Socket::recvUntilEnd(void* ptr, int size, int* closed) {
-  int offset = 0;
-  *closed = 0;
-  if (state_ != SocketStateReady) {
-    ERROR("socket state (%d) is not ready in recvUntilEnd\n", state_);
-    return;
-  }
-
-  int bytes = 0;
-  char* data = (char*)ptr;
-
-  do {
-    bytes = ::recv(fd_, data + (offset), size - (offset), 0);
-    if (bytes == 0) {
-      *closed = 1;
-      return;
-    }
-    if (bytes == -1) {
-      if (errno != EINTR && errno != EWOULDBLOCK && errno != EAGAIN && state_ != SocketStateClosed) {
-        ERROR("recv until end failed errno %d\n", errno);
-        return;
-      } else {
-        bytes = 0;
-      }
-    }
-    (offset) += bytes;
-    if (abortFlag_ && *abortFlag_ != 0) {
-      ERROR("aborted\n");
-      return;
-    }
-  } while (bytes > 0 && (offset) < size);
-}
-
 void Socket::close() {
   if (fd_ >= 0) ::close(fd_);
   state_ = SocketStateClosed;
@@ -637,6 +606,8 @@ void Socket::tryAccept() {
   socklen_t socklen = sizeof(union SocketAddress);
   fd_ = ::accept(acceptFd_, &addr_.sa, &socklen);
   if (fd_ != -1) {
+    helloCount_ = 0;
+    helloStart_ = std::chrono::steady_clock::now();
     state_ = SocketStateAccepted;
   } else if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED || errno == EINTR ||
              errno == ENETDOWN || errno == EPROTO || errno == ENOPROTOOPT || errno == EHOSTDOWN ||
@@ -653,66 +624,64 @@ void Socket::tryAccept() {
   }
 }
 
-// Drop a half-open/spurious peer connection and go back to accepting. Pre-magic
-// failures (peer closed before/mid handshake, wrong magic, abort requested) are
-// not fatal to the root: discarding lets the accept loop reap the fd and keep
-// serving real ranks instead of aborting the whole job.
+// Drop a half-open/spurious peer connection and go back to accepting. Every
+// failure before the hello has been validated (peer closed, socket error,
+// stalled peer, wrong magic, wrong type, abort requested) lands here: it is not
+// fatal to the listener, so one bad connection cannot abort the job.
 void Socket::discardAccept() {
   if (fd_ >= 0) {
     ::close(fd_);
     fd_ = -1;
   }
+  helloCount_ = 0;
   state_ = SocketStateAccepting;
 }
 
-// Wait for the remaining bytes of the handshake magic once the first chunk has
-// arrived. Returns false (without aborting) if the peer closed mid-magic or an
-// abort was requested, so finalizeAccept can discard the connection. Mirrors the
-// non-fatal pre-magic handling in RCCL's socketFinalizeAccept.
-bool Socket::recvMagic(uint64_t* magic, int* received) {
-  while (*received < (int)sizeof(*magic)) {
-    int closed = 0;
-    socketProgressOpt(ROCSHMEM_SOCKET_RECV, magic, sizeof(*magic), received, 0, &closed);
-    if (closed) return false;
-    if (abortFlag_ && *abortFlag_ != 0) return false;
-  }
-  return true;
-}
-
+// Accumulate and validate the connector's hello (magic + SocketType). Called
+// repeatedly by the accept loop; returns with state_ unchanged while the hello
+// is incomplete, so partial reads need no blocking wait.
 void Socket::finalizeAccept() {
+  char line[SOCKET_NAME_MAXLEN + 1];
+  int closed = 0;
+  if (!progressRaw(ROCSHMEM_SOCKET_RECV, hello_, kHelloBytes, &helloCount_, 0, &closed)) {
+    LOG_TRACE("finalizeAccept: recv error (errno %d) or abort before hello, discarding connection", errno);
+    discardAccept();
+    return;
+  }
+  if (closed) {
+    LOG_TRACE("finalizeAccept: peer closed after %d/%d hello bytes, discarding connection", helloCount_,
+              kHelloBytes);
+    discardAccept();
+    return;
+  }
+  if (helloCount_ < kHelloBytes) {
+    auto waited = std::chrono::steady_clock::now() - helloStart_;
+    if (waited > std::chrono::milliseconds(ROCSHMEM_SOCKET_HELLO_TIMEOUT_MS)) {
+      LOG_WARN("finalizeAccept: no hello from %s within %d ms (%d/%d bytes), discarding connection",
+               SocketToString(&addr_, line, sizeof(line)), ROCSHMEM_SOCKET_HELLO_TIMEOUT_MS, helloCount_,
+               kHelloBytes);
+      discardAccept();
+    }
+    return;
+  }
+
   uint64_t magic;
   enum SocketType type;
-  int received = 0;
-  int closed = 0;
-  socketProgressOpt(ROCSHMEM_SOCKET_RECV, &magic, sizeof(magic), &received, 0, &closed);
-  if (closed) {
-    LOG_TRACE("finalizeAccept: peer closed before magic, discarding connection");
-    discardAccept();
-    return;
-  }
-  if (received == 0) return;
-  if (!recvMagic(&magic, &received)) {
-    LOG_TRACE("finalizeAccept: peer closed or abort mid-magic, discarding connection");
-    discardAccept();
-    return;
-  }
+  std::memcpy(&magic, hello_, sizeof(magic));
+  std::memcpy(&type, hello_ + sizeof(magic), sizeof(type));
   if (magic != magic_) {
-    LOG_WARN("finalizeAccept: wrong magic %lx != %lx, discarding connection", magic, magic_);
+    LOG_WARN("finalizeAccept: wrong magic from %s, discarding connection",
+             SocketToString(&addr_, line, sizeof(line)));
     discardAccept();
     return;
-  } else {
-    received = 0;
-    socketWait(ROCSHMEM_SOCKET_RECV, &type, sizeof(type), &received);
-    if (type != type_) {
-      state_ = SocketStateError;
-      ::close(fd_);
-      fd_ = -1;
-      ERROR("wrong socket type %d != %d \n", type, type_);
-      return;
-    } else {
-      state_ = SocketStateReady;
-    }
   }
+  if (type != type_) {
+    LOG_WARN("finalizeAccept: wrong socket type %d != %d from %s, discarding connection", (int)type, (int)type_,
+             SocketToString(&addr_, line, sizeof(line)));
+    discardAccept();
+    return;
+  }
+  state_ = SocketStateReady;
 }
 
 void Socket::startConnect() {
@@ -771,6 +740,19 @@ void Socket::pollConnect() {
 
     ::close(fd_);
     fd_ = ::socket(addr_.sa.sa_family, SOCK_STREAM, 0);
+    if (fd_ == -1) {
+      state_ = SocketStateError;
+      ERROR("socket creation failed %d\n", errno);
+      return;
+    }
+    // The new fd must match the original: non-blocking (so abort/timeout work)
+    // and TCP_NODELAY (set by connect()).
+    const int one = 1;
+    if (!setSocketOptions() || setsockopt(fd_, IPPROTO_TCP, TCP_NODELAY, (char*)&one, sizeof(int)) != 0) {
+      state_ = SocketStateError;
+      ERROR("reconnect: setting socket options failed errno %d\n", errno);
+      return;
+    }
     state_ = SocketStateConnecting;
   } else if (ret != EINPROGRESS) {
     state_ = SocketStateError;
@@ -779,17 +761,25 @@ void Socket::pollConnect() {
   }
 }
 
+// Send the hello (magic + SocketType). Called repeatedly by the connect loop;
+// returns with state_ unchanged until all kHelloBytes have been sent. The wire
+// format is identical to sending magic_ and type_ back to back.
 void Socket::finalizeConnect() {
-  int sent = 0;
-  socketProgress(ROCSHMEM_SOCKET_SEND, &magic_, sizeof(magic_), &sent);
-  if (sent == 0) return;
-  socketWait(ROCSHMEM_SOCKET_SEND, &magic_, sizeof(magic_), &sent);
-  sent = 0;
-  socketWait(ROCSHMEM_SOCKET_SEND, &type_, sizeof(type_), &sent);
+  if (helloCount_ == 0) {
+    std::memcpy(hello_, &magic_, sizeof(magic_));
+    std::memcpy(hello_ + sizeof(magic_), &type_, sizeof(type_));
+  }
+  socketProgress(ROCSHMEM_SOCKET_SEND, hello_, kHelloBytes, &helloCount_);
+  if (helloCount_ < kHelloBytes) return;
   state_ = SocketStateReady;
 }
 
-void Socket::socketProgressOpt(int op, void* ptr, int size, int* offset, int block, int* closed) {
+// Move as many bytes as the socket will take/give without blocking (unless
+// block is set), advancing *offset. Never aborts: returns false on a hard
+// socket error (errno preserved) or when the abort flag is raised, and sets
+// *closed if the peer closed the connection. Pre-hello paths use this directly
+// so a misbehaving peer only costs us that connection.
+bool Socket::progressRaw(int op, void* ptr, int size, int* offset, int block, int* closed) {
   int bytes = 0;
   *closed = 0;
   char* data = (char*)ptr;
@@ -800,22 +790,31 @@ void Socket::socketProgressOpt(int op, void* ptr, int size, int* offset, int blo
       bytes = ::send(fd_, data + (*offset), size - (*offset), block ? MSG_NOSIGNAL : MSG_DONTWAIT | MSG_NOSIGNAL);
     if (op == ROCSHMEM_SOCKET_RECV && bytes == 0) {
       *closed = 1;
-      return;
+      return true;
     }
     if (bytes == -1) {
       if (errno != EINTR && errno != EWOULDBLOCK && errno != EAGAIN) {
-        ERROR("recv failed, errno %d\n", errno);
-        return;
-      } else {
-        bytes = 0;
+        return false;
       }
+      bytes = 0;
     }
     (*offset) += bytes;
     if (abortFlag_ && *abortFlag_ != 0) {
-      ERROR("aborted\n");
-      return;
+      return false;
     }
   } while (bytes > 0 && (*offset) < size);
+  return true;
+}
+
+// Established-connection I/O: any socket error or abort is fatal.
+void Socket::socketProgressOpt(int op, void* ptr, int size, int* offset, int block, int* closed) {
+  if (!progressRaw(op, ptr, size, offset, block, closed)) {
+    if (abortFlag_ && *abortFlag_ != 0) {
+      ERROR("aborted\n");
+    } else {
+      ERROR("%s failed, errno %d\n", op == ROCSHMEM_SOCKET_RECV ? "recv" : "send", errno);
+    }
+  }
 }
 
 void Socket::socketProgress(int op, void* ptr, int size, int* offset) {

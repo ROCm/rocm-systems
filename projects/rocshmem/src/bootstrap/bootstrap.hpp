@@ -87,11 +87,6 @@ class TcpBootstrap : public Bootstrap {
   /// @param timeoutSec The connection timeout in seconds.
   void initialize(rocshmem_uniqueid_t uniqueId, int64_t timeoutSec = 30);
 
-  /// Initialize the @ref TcpBootstrap with a string formatted as "ip:port" or "interface:ip:port".
-  /// @param ifIpPortTrio The string formatted as "ip:port" or "interface:ip:port".
-  /// @param timeoutSec The connection timeout in seconds.
-  void initialize(const std::string& ifIpPortTrio, int64_t timeoutSec = 30);
-
   /// Return the rank of the process.
   int getRank() override;
 

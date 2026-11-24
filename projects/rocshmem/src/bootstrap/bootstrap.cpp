@@ -172,7 +172,6 @@ class TcpBootstrap::Impl {
   Impl(int rank, int nRanks);
   ~Impl();
   void initialize(const rocshmem_uniqueid_t& uniqueId, int64_t timeoutSec);
-  void initialize(const std::string& ifIpPortTrio, int64_t timeoutSec);
   void establishConnections(int64_t timeoutSec);
   rocshmem_uniqueid_t getUniqueId() const;
   int getRank();
@@ -229,7 +228,7 @@ rocshmem_uniqueid_t TcpBootstrap::Impl::createUniqueId() {
   UniqueIdInternal uniqueId;
   SocketAddress netIfAddr;
   netInit("", "", netIfAddr);
-  getRandomData(&uniqueId.magic, sizeof(uniqueId_.magic));
+  getRandomData(&uniqueId.magic, sizeof(uniqueId.magic));
   std::memcpy(&uniqueId.addr, &netIfAddr, sizeof(SocketAddress));
   assignPortToUniqueId(uniqueId);
   return getUniqueId(uniqueId);
@@ -295,38 +294,6 @@ void TcpBootstrap::Impl::initialize(const rocshmem_uniqueid_t& uniqueId, int64_t
   char line[SOCKET_NAME_MAXLEN + 1];
   SocketToString(&uniqueId_.addr, line, sizeof(line));
   LOG_INFO("rank %d nranks %d - connecting to %s", rank_, nRanks_, line);
-  establishConnections(timeoutSec);
-}
-
-void TcpBootstrap::Impl::initialize(const std::string& ifIpPortTrio, int64_t timeoutSec) {
-  // first check if it is a trio
-  int nColons = 0;
-  for (auto c : ifIpPortTrio) {
-    if (c == ':') {
-      nColons++;
-    }
-  }
-  std::string ipPortPair = ifIpPortTrio;
-  std::string interface = "";
-  if (nColons == 2) {
-    // we know the <interface>
-    interface = ifIpPortTrio.substr(0, ipPortPair.find_first_of(':'));
-    ipPortPair = ifIpPortTrio.substr(ipPortPair.find_first_of(':') + 1);
-  }
-
-  if (!netInitialized) {
-    netInit(ipPortPair, interface, netIfAddr_);
-    netInitialized = true;
-  }
-
-  uniqueId_.magic = 0xdeadbeef;
-  std::memcpy(&uniqueId_.addr, &netIfAddr_, sizeof(SocketAddress));
-  SocketGetAddrFromString(&uniqueId_.addr, ipPortPair.c_str());
-
-  if (rank_ == 0) {
-    bootstrapCreateRoot();
-  }
-
   establishConnections(timeoutSec);
 }
 
@@ -749,10 +716,6 @@ void TcpBootstrap::Impl::close() {
 
  void TcpBootstrap::initialize(rocshmem_uniqueid_t uniqueId, int64_t timeoutSec) {
   pimpl_->initialize(uniqueId, timeoutSec);
-}
-
- void TcpBootstrap::initialize(const std::string& ipPortPair, int64_t timeoutSec) {
-  pimpl_->initialize(ipPortPair, timeoutSec);
 }
 
  void TcpBootstrap::barrier() { pimpl_->barrier(); }
