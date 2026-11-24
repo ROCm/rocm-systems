@@ -11,6 +11,7 @@
 #include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/code/code_object.h"
 #include "rocjitsu/code/dbt/binary_translator_internal.h"
+#include "rocjitsu/code/kernel_scope.h"
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/mubuf.h"
@@ -9663,6 +9664,279 @@ TEST(GeneratedInstDefUse, Gfx1150BufferFeedbackKeepsIncomingStatusLiveAtFullExec
         EXPECT_EQ(live.value()->contains({RegClass::VGPR, data, 1}), test.atomic);
       }
     }
+  }
+}
+
+enum class ClosedPcFixtureCase {
+  Plain,
+  BranchingLeaf,
+  MainLoop,
+  GetpcCopy,
+  GetpcMemoryAddress,
+  LinkCopy,
+  LinkMemoryAddress,
+  PartialGetpcThenObserveHigh,
+  PartialLinkThenObserveHigh,
+  FullPairOverwriteThenData,
+  ClobberLinkLow,
+  ClobberLinkHigh,
+  WrongLink,
+  OneReturnAndOneWrongPath,
+  OneReturnAndOneProgramExit,
+  NestedCall,
+  RecursiveCall,
+  OutsideTarget,
+  CyclicLeaf,
+  IncompleteJoin,
+  CrossEntry,
+};
+
+struct ClosedPcFixtureWords {
+  std::vector<uint32_t> words;
+  std::vector<uint64_t> hardware_entries = {0};
+  std::vector<uint64_t> calls;
+  std::vector<uint64_t> callees;
+};
+
+uint32_t closed_pc_sop1(uint16_t op, uint8_t dst, uint8_t src) {
+  return cdna5::build_sop1(op, {.ssrc0 = src, .sdst = dst})[0];
+}
+
+uint32_t closed_pc_sop2(uint16_t op, uint8_t dst, uint8_t lhs, uint8_t rhs) {
+  return cdna5::build_sop2(op, {.ssrc0 = lhs, .ssrc1 = rhs, .sdst = dst})[0];
+}
+
+ClosedPcFixtureWords make_closed_pc_fixture(size_t target_count, ClosedPcFixtureCase variant) {
+  ClosedPcFixtureWords fixture;
+  std::vector<uint32_t> &words = fixture.words;
+  const auto branch = [](uint16_t opcode, size_t from, size_t to) {
+    const int64_t delta = static_cast<int64_t>(to) - static_cast<int64_t>(from) - 1;
+    return cdna5::build_sopp(opcode, {.simm16 = static_cast<uint16_t>(delta)})[0];
+  };
+  const auto move = [&](uint8_t dst, uint8_t src) {
+    words.push_back(closed_pc_sop1(cdna5::kSMovB32Sop1, dst, src));
+  };
+  const auto store_address = [&](uint8_t pair) {
+    // This is a direct SGPR data/address observation; no preceding VGPR copy
+    // can make this test fail before the actual global-store read is reached.
+    const std::array<uint32_t, 3> store =
+        cdna5::build_vglobal(cdna5::kGlobalStoreB32Vglobal, {.saddr = pair, .vsrc = 0, .vaddr = 1});
+    words.insert(words.end(), store.begin(), store.end());
+  };
+  struct BuilderLiteral {
+    size_t getpc_word;
+    size_t literal_word;
+    size_t target_index;
+  };
+  std::vector<BuilderLiteral> literals;
+  const auto builder = [&](uint8_t pair, size_t target_index) {
+    const size_t getpc = words.size();
+    words.push_back(closed_pc_sop1(cdna5::kSGetPcI64Sop1, pair, 0));
+    words.push_back(closed_pc_sop2(cdna5::kSAddCoI32Sop2, 8, 255, 132));
+    literals.push_back({getpc, words.size(), target_index});
+    words.push_back(0); // Patched to target - getpc-next - 4, the actual Tensile idiom.
+    words.push_back(closed_pc_sop2(cdna5::kSAddCoU32Sop2, pair, pair, 8));
+    words.push_back(closed_pc_sop2(cdna5::kSAddCoCiU32Sop2, static_cast<uint8_t>(pair + 1),
+                                   static_cast<uint8_t>(pair + 1), 128));
+  };
+  std::vector<size_t> choices;
+  for (size_t index = 1; index < target_count; ++index) {
+    words.push_back(cdna5::build_sopc(cdna5::kSCmpEqU32Sopc,
+                                      {.ssrc0 = 2, .ssrc1 = static_cast<uint8_t>(128 + index)})[0]);
+    choices.push_back(words.size());
+    words.push_back(0);
+  }
+  const size_t default_choice = words.size();
+  words.push_back(0);
+  std::vector<size_t> builders, joins;
+  for (size_t index = 0; index < target_count; ++index) {
+    builders.push_back(words.size());
+    builder(12, index);
+    joins.push_back(words.size());
+    words.push_back(0);
+  }
+  const size_t join = words.size();
+  if (variant == ClosedPcFixtureCase::GetpcCopy)
+    move(40, 12);
+  if (variant == ClosedPcFixtureCase::GetpcMemoryAddress)
+    store_address(12);
+  for (unsigned repetition = 0; repetition < 2; ++repetition) {
+    fixture.calls.push_back(words.size() * sizeof(uint32_t));
+    words.push_back(closed_pc_sop1(cdna5::kSSwapPcI64Sop1, 24, 12));
+  }
+  if (variant == ClosedPcFixtureCase::PartialGetpcThenObserveHigh) {
+    move(12, 128); // Only low half is definitely overwritten.
+    move(40, 13);  // The untouched high half is still a code-address word.
+  }
+  if (variant == ClosedPcFixtureCase::PartialLinkThenObserveHigh) {
+    move(24, 128);
+    move(40, 25);
+  }
+  if (variant == ClosedPcFixtureCase::FullPairOverwriteThenData) {
+    move(12, 128);
+    move(13, 128);
+    move(24, 128);
+    move(25, 128);
+    move(40, 12);
+    move(41, 24);
+  }
+  if (variant == ClosedPcFixtureCase::MainLoop) {
+    const size_t at = words.size();
+    words.push_back(branch(cdna5::kSCbranchScc1Sopp, at, fixture.calls.back() / 4));
+  }
+  words.push_back(cdna5::build_sopp(cdna5::kSEndpgmSopp)[0]);
+  for (size_t index = 0; index < target_count; ++index) {
+    fixture.callees.push_back(words.size() * sizeof(uint32_t));
+    if (index == 0) {
+      if (variant == ClosedPcFixtureCase::LinkCopy)
+        move(40, 24);
+      if (variant == ClosedPcFixtureCase::LinkMemoryAddress)
+        store_address(24);
+      if (variant == ClosedPcFixtureCase::ClobberLinkLow)
+        move(24, 128);
+      if (variant == ClosedPcFixtureCase::ClobberLinkHigh)
+        move(25, 128);
+      if (variant == ClosedPcFixtureCase::NestedCall ||
+          variant == ClosedPcFixtureCase::RecursiveCall) {
+        builder(16, variant == ClosedPcFixtureCase::RecursiveCall ? 0 : target_count);
+        words.push_back(closed_pc_sop1(cdna5::kSSwapPcI64Sop1, 32, 16));
+      }
+      if (variant == ClosedPcFixtureCase::CyclicLeaf) {
+        const size_t at = words.size();
+        words.push_back(branch(cdna5::kSCbranchScc1Sopp, at, at));
+      }
+      if (variant == ClosedPcFixtureCase::BranchingLeaf ||
+          variant == ClosedPcFixtureCase::OneReturnAndOneWrongPath ||
+          variant == ClosedPcFixtureCase::OneReturnAndOneProgramExit) {
+        const size_t fork = words.size();
+        words.push_back(0);
+        move(40, 129);
+        words.push_back(
+            variant == ClosedPcFixtureCase::OneReturnAndOneProgramExit
+                ? cdna5::build_sopp(cdna5::kSEndpgmSopp)[0]
+                : closed_pc_sop1(cdna5::kSSetPcI64Sop1, 0,
+                                 variant == ClosedPcFixtureCase::OneReturnAndOneWrongPath ? 26
+                                                                                          : 24));
+        words[fork] = branch(cdna5::kSCbranchScc1Sopp, fork, words.size());
+      }
+    }
+    move(40, static_cast<uint8_t>(129 + index));
+    words.push_back(
+        closed_pc_sop1(cdna5::kSSetPcI64Sop1, 0,
+                       variant == ClosedPcFixtureCase::WrongLink && index == 0 ? 26 : 24));
+  }
+  if (variant == ClosedPcFixtureCase::NestedCall) {
+    fixture.callees.push_back(words.size() * sizeof(uint32_t));
+    words.push_back(closed_pc_sop1(cdna5::kSSetPcI64Sop1, 0, 32));
+  }
+  for (size_t index = 0; index < choices.size(); ++index)
+    words[choices[index]] = branch(
+        cdna5::kSCbranchScc1Sopp, choices[index],
+        variant == ClosedPcFixtureCase::IncompleteJoin && index == 0 ? join : builders[index + 1]);
+  words[default_choice] = branch(cdna5::kSBranchSopp, default_choice, builders.front());
+  for (const size_t at : joins)
+    words[at] = branch(cdna5::kSBranchSopp, at, join);
+  for (const BuilderLiteral &literal : literals) {
+    const int64_t delta = static_cast<int64_t>(fixture.callees[literal.target_index]) -
+                          static_cast<int64_t>((literal.getpc_word + 1) * 4) - 4;
+    words[literal.literal_word] = static_cast<uint32_t>(delta);
+  }
+  if (variant == ClosedPcFixtureCase::OutsideTarget)
+    words[literals.front().literal_word] = 0x10000000;
+  if (variant == ClosedPcFixtureCase::CrossEntry)
+    fixture.hardware_entries.push_back(fixture.callees.front());
+  return fixture;
+}
+
+void expect_closed_pc_fixture(size_t targets, ClosedPcFixtureCase variant, bool accepted,
+                              bool require_complete_targets) {
+  const ClosedPcFixtureWords fixture = make_closed_pc_fixture(targets, variant);
+  TestCodeObject object(fixture.words);
+  std::unique_ptr<Decoder> decoder = Decoder::create(IsaFamily::Cdna5);
+  ASSERT_NE(decoder, nullptr);
+  // Only the true entry seeds discovery. CrossEntry adds an admission boundary,
+  // not another unknown-state dataflow root that could obscure the tested edge.
+  const std::array<uint64_t, 1> roots{0};
+  const FailureOr<std::vector<std::unique_ptr<BasicBlock>>> built = BasicBlock::build_reachable(
+      object, *decoder, IsaFamily::Cdna5, roots, {}, {}, {}, {}, ROCJITSU_CODE_TARGET_GFX1250);
+  ASSERT_TRUE(built.succeeded());
+  const std::vector<std::unique_ptr<BasicBlock>> &blocks = built.value();
+  const std::vector<BasicBlock *> scope = block_scope(blocks);
+  if (require_complete_targets) {
+    for (const uint64_t call : fixture.calls) {
+      const BasicBlock *source = nullptr;
+      for (const std::unique_ptr<BasicBlock> &block : blocks)
+        if (block->terminator() != nullptr && block->terminator()->src_loc() == call)
+          source = block.get();
+      ASSERT_NE(source, nullptr);
+      ASSERT_EQ(source->static_indirect_call_fixups().size(), targets);
+      EXPECT_TRUE(std::ranges::none_of(source->static_indirect_call_fixups(),
+                                       &IndirectCallFixup::source_incomplete));
+      ASSERT_EQ(source->call_edges().size(), targets);
+    }
+  }
+  if (variant == ClosedPcFixtureCase::IncompleteJoin) {
+    bool incomplete = false;
+    for (const std::unique_ptr<BasicBlock> &block : blocks)
+      for (const IndirectCallFixup &fixup : block->static_indirect_call_fixups())
+        incomplete |= fixup.source_incomplete;
+    EXPECT_TRUE(incomplete) << "bypass must retain its unconstrained PC-pair path";
+  }
+  BasicBlock *entry = block_starting_at(blocks, 0);
+  ASSERT_NE(entry, nullptr);
+  std::string message;
+  const auto sink = [&message](std::string_view text) { message += text; };
+  const util::DiagnosticEmitter emit{util::DiagnosticSink{sink}};
+  const Result result = qualify_closed_kernel_pc_flow(scope, *entry, fixture.hardware_entries,
+                                                      ROCJITSU_CODE_TARGET_GFX1250, emit);
+  EXPECT_EQ(result.succeeded(), accepted) << message;
+  if (!accepted) {
+    EXPECT_FALSE(message.empty());
+  }
+}
+
+TEST(ClosedKernelPcFlow, CompleteTwoAndSixWayRepeatedLeafCallsAreAccepted) {
+  for (const size_t count : {size_t{2}, size_t{6}}) {
+    SCOPED_TRACE(count);
+    ASSERT_NO_FATAL_FAILURE(
+        expect_closed_pc_fixture(count, ClosedPcFixtureCase::Plain, true, true));
+  }
+}
+
+TEST(ClosedKernelPcFlow, BothBranchesReturnThroughTheSameUnmodifiedLink) {
+  ASSERT_NO_FATAL_FAILURE(
+      expect_closed_pc_fixture(2, ClosedPcFixtureCase::BranchingLeaf, true, true));
+}
+
+TEST(ClosedKernelPcFlow, DirectMainLoopAndDefinitePairKillsRemainAllowed) {
+  for (const ClosedPcFixtureCase variant :
+       {ClosedPcFixtureCase::MainLoop, ClosedPcFixtureCase::FullPairOverwriteThenData}) {
+    SCOPED_TRACE(static_cast<unsigned>(variant));
+    ASSERT_NO_FATAL_FAILURE(expect_closed_pc_fixture(2, variant, true, true));
+  }
+}
+
+TEST(ClosedKernelPcFlow, AddressDataUsesRejectDespiteCompleteFiniteTargetsAndMatchingReturns) {
+  for (const ClosedPcFixtureCase variant :
+       {ClosedPcFixtureCase::GetpcCopy, ClosedPcFixtureCase::GetpcMemoryAddress,
+        ClosedPcFixtureCase::LinkCopy, ClosedPcFixtureCase::LinkMemoryAddress,
+        ClosedPcFixtureCase::PartialGetpcThenObserveHigh,
+        ClosedPcFixtureCase::PartialLinkThenObserveHigh}) {
+    SCOPED_TRACE(static_cast<unsigned>(variant));
+    ASSERT_NO_FATAL_FAILURE(expect_closed_pc_fixture(2, variant, false, true));
+  }
+}
+
+TEST(ClosedKernelPcFlow, EveryLeafPathNeedsItsOriginalMatchingReturnLink) {
+  for (const ClosedPcFixtureCase variant :
+       {ClosedPcFixtureCase::ClobberLinkLow, ClosedPcFixtureCase::ClobberLinkHigh,
+        ClosedPcFixtureCase::WrongLink, ClosedPcFixtureCase::OneReturnAndOneWrongPath,
+        ClosedPcFixtureCase::OneReturnAndOneProgramExit, ClosedPcFixtureCase::NestedCall,
+        ClosedPcFixtureCase::RecursiveCall, ClosedPcFixtureCase::OutsideTarget,
+        ClosedPcFixtureCase::CyclicLeaf, ClosedPcFixtureCase::IncompleteJoin,
+        ClosedPcFixtureCase::CrossEntry}) {
+    SCOPED_TRACE(static_cast<unsigned>(variant));
+    ASSERT_NO_FATAL_FAILURE(expect_closed_pc_fixture(2, variant, false, false));
   }
 }
 

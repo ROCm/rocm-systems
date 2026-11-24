@@ -3048,7 +3048,18 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
         for (const Instruction &instruction : block->instructions())
           has_call |= (instruction.flags() & INDIRECT_CALL) != 0;
       }
-      if (!has_call) {
+      const bool qualified_boundary_calls =
+          qualified_boundary_descriptor_ &&
+          qualified_boundary_descriptor_ == out.kernels.front().descriptor_file_offset &&
+          qualified_boundary_descriptor_ == planning_descriptor_offset_ &&
+          std::ranges::all_of(points_, [](const InstrumentationPoint &point) {
+            return point.kind == InstrumentationKind::KernelEntry ||
+                   point.kind == InstrumentationKind::KernelExit;
+          });
+      // A proven scope may contain local leaf calls. Query the actual scoped
+      // bank transfer at every anchor; this proves zero rather than assuming
+      // that callees preserve it or start/return with zero banks.
+      if (!has_call || qualified_boundary_calls) {
         bool bank_analysis_failed = false;
         const bool zero = std::ranges::all_of(requests, [&](const InstrumentationPoint &point) {
           if (!point.probe_obj)
@@ -3393,6 +3404,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
   const BlockOffsetIndex offsets = build_block_offset_index(blocks_);
   const BlockPositionIndex positions = build_block_position_index(blocks_);
   std::unordered_map<const BasicBlock *, uint64_t> owners;
+  std::unordered_set<uint64_t> boundary_only_owners;
   std::unordered_set<uint64_t> descriptor_offsets;
   std::unordered_set<uint64_t> entry_offsets;
   std::unordered_set<std::string> kernel_names;
@@ -3411,8 +3423,8 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
     }
   }
   // Establish every owner's complete reachable scope before selecting any sites.
-  // The bounded profile has no calls or unknown transfers; stopping at another
-  // descriptor is not evidence that a cross-entry edge is safe.
+  // Stopping at another descriptor is not evidence that a cross-entry edge is safe.
+  const std::vector<uint64_t> hardware_entries(entry_offsets.begin(), entry_offsets.end());
   for (const KernelDescriptorInfo &kernel : kernels) {
     BasicBlock *entry = block_for_offset(offsets, kernel.entry_text_offset);
     if (entry == nullptr || entry->start_offset() != kernel.entry_text_offset) {
@@ -3423,22 +3435,39 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
     spec.own_entries.insert(kernel.entry_text_offset);
     const std::vector<BasicBlock *> scope =
         reachable_kernel_blocks(blocks_, offsets, positions, *entry, spec);
+    const bool computed_flow = std::ranges::any_of(scope, [](const BasicBlock *block) {
+      return !block->call_edges().empty() ||
+             std::ranges::any_of(block->instructions(), [](const Instruction &inst) {
+               return (inst.flags() & (INDIRECT_CALL | INDIRECT_BRANCH)) != 0;
+             });
+    });
+    if (computed_flow) {
+      // Keep the aggregate ownership diagnostic stable; callers needing the
+      // precise PC-flow reason can invoke the shared qualifier with a sink.
+      if (qualify_closed_kernel_pc_flow(scope, *entry, hardware_entries,
+                                        effective_target(obj_, arch_))
+              .failed()) {
+        result.errors.emplace_back("entry requests require complete disjoint kernel scopes");
+        return result;
+      }
+      boundary_only_owners.insert(kernel.descriptor_file_offset);
+    }
     for (const BasicBlock *block : scope) {
       if (block->has_implicit_terminator() ||
-          block->successor_issue() != BasicBlock::SuccessorIssue::None ||
-          !block->call_edges().empty() ||
+          (!computed_flow && (block->successor_issue() != BasicBlock::SuccessorIssue::None ||
+                              !block->call_edges().empty())) ||
           (block != entry && entry_offsets.contains(block->start_offset())) ||
           !owners.emplace(block, kernel.descriptor_file_offset).second) {
         result.errors.emplace_back("entry requests require complete disjoint kernel scopes");
         return result;
       }
       for (const Instruction &instruction : block->instructions()) {
-        if ((instruction.flags() & (INDIRECT_CALL | INDIRECT_BRANCH)) != 0) {
+        if (!computed_flow && (instruction.flags() & (INDIRECT_CALL | INDIRECT_BRANCH)) != 0) {
           result.errors.emplace_back("disjoint entry requests do not admit calls or indirect flow");
           return result;
         }
-        if ((instruction.flags() & WRITES_PC) != 0 && !is_program_path_terminator(instruction) &&
-            !instruction.branch_offset_bytes()) {
+        if (!computed_flow && (instruction.flags() & WRITES_PC) != 0 &&
+            !is_program_path_terminator(instruction) && !instruction.branch_offset_bytes()) {
           result.errors.emplace_back(
               "disjoint entry requests do not admit an unknown branch target");
           return result;
@@ -3466,6 +3495,15 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
       result.errors.emplace_back("instrumentation point has no unique selected entry owner");
       return result;
     }
+    // Original get-PC values stay valid because boundary callbacks retain the
+    // complete body at its original offsets. Interior-call observation has not
+    // been qualified by this bounded admission, independently of anchor safety.
+    if (boundary_only_owners.contains(owner->second) &&
+        point.kind != InstrumentationKind::KernelEntry &&
+        point.kind != InstrumentationKind::KernelExit) {
+      result.errors.emplace_back("computed-flow entry requests support boundary callbacks only");
+      return result;
+    }
     entry_points[request_positions.at(owner->second)].push_back(point);
   }
 
@@ -3478,6 +3516,8 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
       }
       Instrumentor validator(obj_, arch_);
       validator.planning_descriptor_offset_ = requests[index].descriptor_file_offset;
+      if (boundary_only_owners.contains(requests[index].descriptor_file_offset))
+        validator.qualified_boundary_descriptor_ = requests[index].descriptor_file_offset;
       for (InstrumentationPoint &point : entry_points[index])
         validator.add_point(std::move(point));
       ValidationResult validation = validator.validate_points();
@@ -3515,6 +3555,8 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
                           .register_growth = request.register_growth});
     planner.skip_patch_gates_ = skip_patch_gates_;
     planner.planning_descriptor_offset_ = request.descriptor_file_offset;
+    if (boundary_only_owners.contains(request.descriptor_file_offset))
+      planner.qualified_boundary_descriptor_ = request.descriptor_file_offset;
     planner.planning_cave_offset_ = cursor;
     planner.entry_plan_ = &plans[index];
     for (InstrumentationPoint &point : entry_points[index])

@@ -620,6 +620,9 @@ private:
   EntryPatchPlan *entry_plan_ = nullptr;
   ValidationResult *entry_validation_ = nullptr;
   std::optional<uint64_t> planning_descriptor_offset_;
+  // Only an all-owner PC-flow proof plus boundary-point validation can set
+  // this exact descriptor key on its child planner/validator.
+  std::optional<uint64_t> qualified_boundary_descriptor_;
   std::optional<uint64_t> planning_cave_offset_;
   [[nodiscard]] InstrumentedCodeObjectDebug patch_entries();
 

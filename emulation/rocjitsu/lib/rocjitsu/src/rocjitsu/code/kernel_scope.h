@@ -16,8 +16,13 @@
 
 #pragma once
 
+#include "rocjitsu/code/rj_code.h"
+#include "rocjitsu/result.h"
+#include "util/diagnostic.h"
+
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -80,5 +85,17 @@ struct KernelScopeSpec {
 [[nodiscard]] std::vector<BasicBlock *> reachable_kernel_blocks(
     const std::vector<std::unique_ptr<BasicBlock>> &blocks, const BlockOffsetIndex &block_index,
     const BlockPositionIndex &block_positions, BasicBlock &entry, const KernelScopeSpec &spec);
+
+/// @brief Prove bounded local computed control flow without relocating original text.
+/// @details Initial support is gfx1250 get-PC literal chains and acyclic leaf swap-PC calls.
+/// Every computed target must be complete and in-scope; each callee path returns through its
+/// unchanged hardware link. A per-word SGPR proof rejects code-address and link data escapes.
+/// This is a whole-scope proof, not permission to move PC-relative instructions or instrument
+/// arbitrary interior sites. Callers retain hardware-owner and instrumentation-point checks.
+[[nodiscard]] Result qualify_closed_kernel_pc_flow(std::span<BasicBlock *const> scope,
+                                                   const BasicBlock &entry,
+                                                   std::span<const uint64_t> hardware_entries,
+                                                   rj_code_target_id_t target,
+                                                   const util::DiagnosticEmitter &emit_error = {});
 
 } // namespace rocjitsu
