@@ -627,27 +627,9 @@ TEST_F(RmaProxyAllocGraphTest, MaxInflightRequestsTakesTheMultiSegmentCap) {
 }
 
 // ---------------------------------------------------------------------------
-// The RMA_USE_DMABUF=0 default strips DMA-BUF only from a NIC that takes GPU VAs: one without NCCL_PTR_CUDA
-// registers GPU memory only through DMA-BUF. RMA_USE_DMABUF=1 keeps it everywhere.
-// ---------------------------------------------------------------------------
-TEST(RmaProxyStripDmaBufTest, DefaultStripsOnlyWhereTheNicTakesGpuVas) {
-    for (int useDmaBuf : {0, 1}) {
-        ScopedHook param(g_loadParam, ParamOverride({{"RCCL_RMA_USE_DMABUF", useDmaBuf}}));
-        for (int cuda : {0, NCCL_PTR_CUDA}) {
-            SCOPED_TRACE(testing::Message() << "RMA_USE_DMABUF=" << useDmaBuf << " cuda=" << cuda);
-            ncclNetProperties_t props{};
-            props.ptrSupport = NCCL_PTR_HOST | NCCL_PTR_DMABUF | cuda;
-            rcclRmaProxyStripDmaBuf(&props);
-            EXPECT_EQ(useDmaBuf == 0 && cuda != 0, (props.ptrSupport & NCCL_PTR_DMABUF) == 0);
-            EXPECT_EQ(NCCL_PTR_HOST | cuda, props.ptrSupport & ~NCCL_PTR_DMABUF);
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Window registration over one RMA comm whose backend supports DMA-BUF. With
-// DMABUF_ENABLE=1 the develop path still registers plain here: the fixture's
-// cuMem-off and RMA_USE_DMABUF=0 defaults strip its DMA-BUF bit, so it never exports.
+// DMABUF_ENABLE=1 the single-segment path still registers plain here: the fixture
+// has cuMem off, peermem and comm->dmaBufSupport false, so it never exports.
 // ---------------------------------------------------------------------------
 class RmaProxyRegisterWindowTest : public RmaProxyAllocGraphTest {
 protected:
