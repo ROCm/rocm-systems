@@ -733,6 +733,68 @@ root with the pinned upstream checkout available:
   --cpu-thread-budget 4 --timeout 60
 ```
 
+### Tensile library GEMM integration
+
+The [bounded Tensile driver](../tests/patch/consan/consan_tensile_e2e.py) targets
+one original FP32 hipBLASLt library kernel on gfx1250, invoked through
+`torch.addmm` with the hipBLASLt backend explicitly selected. Its inputs are
+33-by-65 and 33-by-65 matrices and a 33-by-33 bias. Binary fractions give an
+independent CPU FP64 oracle with exact equality after conversion to FP32.
+This exercises a Tensile-generated library kernel through its real frontend;
+it is separate from the standalone TensileLite client recipe.
+
+The evaluated FP16 candidate remains deferred: its original 254-VGPR body
+exceeds the existing DBI preservation bound when probes are added. This test
+uses the original FP32 candidate with 222 VGPRs. Supporting that FP16 candidate
+requires separate register-preservation resource planning.
+
+The driver requires Python 3.12, Torch
+`2.14.0a0+rocm10.1.0a20260812`, NumPy, and the matching ROCm SDK and gfx1250
+hipBLASLt/rocBLAS assets. Install these in the owning checkout's environment.
+It does not download dependencies at runtime or substitute another worktree's
+rocJitsu build. `HIPBLASLT_TENSILE_LIBPATH` must identify the actual
+`hipblaslt/library/gfx1250` directory, including its target suffix;
+`ROCBLAS_TENSILE_LIBPATH` identifies the corresponding `rocblas/library`.
+
+Like the prefill test, it saves original images using ROCr's existing dump
+option, prepares the selected image, then runs the unchanged application
+through the production plugin. LLVM readelf independently records the original
+and prepared ELF ABIs, kernel symbols and descriptor file offsets. The selected
+GEMM must remain code-object V4. Its native allowlist contains both exact
+original helper images: the 13-entry ROCclr V5 image and the 1093-entry
+hipBLASLt V6 catalog. Their whole inventories remain native and uncovered;
+the test does not claim that every helper entry executes. The test requires
+all 1089 output elements to match the CPU oracle and the original application's
+output, explicit confirmation that the tool loaded, a successful finish,
+four selected 128-thread workgroups in a 512-thread 1D grid, and sixteen
+complete GPU entry/exit rows. A fresh
+analyzer validates the published closed capture and must produce byte-identical
+output while the test's original images and prepared artifact are unavailable.
+Its trace result does not perform LDS analysis.
+
+The instrumented Torch launch explicitly sets `HSA_TOOLS_DISABLE_REGISTER=1`,
+matching its qualified tool-loading environment. This ROCr control disables
+automatic tool registration while retaining the explicit `HSA_TOOLS_LIB`
+plugin. The driver first removes inherited tool settings and applies this
+control only to its instrumented Tensile process.
+
+After building the ConSan tools and activating the owning environment, run
+from the repository root with the matching library directories configured:
+
+```bash
+rocjitsu_rocm_root=$(rocm-sdk path --root)
+python -B emulation/rocjitsu/tests/patch/consan/consan_tensile_e2e.py \
+  --source emulation/rocjitsu --build emulation/rocjitsu/build \
+  --readelf "${rocjitsu_rocm_root}/lib/llvm/bin/llvm-readelf" \
+  --root emulation/rocjitsu/build/Testing/ConSanTensile \
+  --cpu-thread-budget 4 --timeout 60
+```
+
+The full consumer run is an explicit dependency-bearing integration command.
+`ConSanTensileHarness.Guards` is the registered dependency-free CTest control
+for rejecting incomplete numerical, identity, geometry and observation evidence;
+passing that control alone does not establish Tensile execution support.
+
 ## Extending ConSan
 
 Preparation uses the shared `Instrumentor` and `TrampolineBuilder` with
