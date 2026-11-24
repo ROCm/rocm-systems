@@ -64,6 +64,7 @@ class AnalysisDriver(Driver):
         enabled_command = [
             self.args.analyze,
             capture,
+            '--fail-on-findings',
             '--suppress-uniform-store-collisions',
         ]
         enabled = json.loads(self.run('analyze-uniform-store', enabled_command, 1))
@@ -144,7 +145,12 @@ class AnalysisDriver(Driver):
         enabled = json.loads(
             self.run(
                 'analyze-unproven-store',
-                [self.args.analyze, capture, '--suppress-uniform-store-collisions'],
+                [
+                    self.args.analyze,
+                    capture,
+                    '--fail-on-findings',
+                    '--suppress-uniform-store-collisions',
+                ],
                 1,
             )
         )
@@ -264,7 +270,7 @@ class AnalysisDriver(Driver):
         # The dynamic loader's own trace records the analyzer's actual modules
         # without linking a runtime or adding a live-registry input to the tool.
         environment = self.environment | {'LD_DEBUG': 'files'}
-        analysis_command = [self.args.analyze, capture]
+        analysis_command = [self.args.analyze, capture, '--fail-on-findings']
         if case in FLAT_WIDTH_CASES and pairs:
             analysis_command += ['--examples', pairs]
         if case.startswith('grouped_'):
@@ -777,7 +783,7 @@ class AnalysisDriver(Driver):
         hidden = json.loads(
             self.run(
                 'analyze-no-examples',
-                [self.args.analyze, capture, '--examples', 0],
+                [self.args.analyze, capture, '--examples', 0, '--fail-on-findings'],
                 status,
             )
         )
@@ -786,8 +792,8 @@ class AnalysisDriver(Driver):
             result == hidden
         ), 'example limit changed full semantic counts or coverage'
         self.run(
-            'analysis-reject-removed-option',
-            [self.args.analyze, capture, '--require-complete'],
+            'analysis-reject-unknown-option',
+            [self.args.analyze, capture, '--unknown-analysis-option'],
             2,
         )
         if case == 'disjoint':
