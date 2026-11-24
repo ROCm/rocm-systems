@@ -25,7 +25,6 @@
 #include "rocjitsu/vm/amdgpu/sdma_queue_binding_factory.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "rocjitsu/vm/fabric_endpoint.h"
-#include "simdojo/components/backing_store_id.h"
 
 #include "rocjitsu/base/rj_compiler.h"
 RJ_DIAGNOSTIC_PUSH
@@ -1328,8 +1327,7 @@ KfdProcess::KfdProcess(uint32_t process_id, uint32_t num_gpus)
       next_gpu_va_(0x1000000000ULL), gpu_state_(num_gpus) {}
 
 KfdProcess::GpuBacking::GpuBacking(size_t size, uint32_t gpu_id, bool controlled_peer_for_testing)
-    : size_(size), gpu_id_(gpu_id), controlled_peer_for_testing_(controlled_peer_for_testing),
-      backing_id_(simdojo::allocate_backing_store_id()) {}
+    : size_(size), gpu_id_(gpu_id), controlled_peer_for_testing_(controlled_peer_for_testing) {}
 
 KfdProcess::GpuBacking::~GpuBacking() {
   if (mapping_) {
@@ -2487,7 +2485,7 @@ SimulatedKfd::admit_private_uc_gtt_copy_source(uint32_t process_id, uint32_t gpu
 bool SimulatedKfd::try_gpu_peer_cache_read(uint32_t process_id, uint32_t gpu_id,
                                            const amdgpu::GpuVmAccess &expected, uint64_t address,
                                            std::span<std::byte> bytes,
-                                           const CanonicalLineFreshness::ReadStamp *stamp,
+                                           const amdgpu::PendingCacheFill *pending_fill,
                                            amdgpu::ComputeUnitCore &cu, SoC &soc, bool scalar) {
   constexpr uint64_t kLineBytes = amdgpu::L2Cache::LINE_SIZE;
   if (bytes.empty() || bytes.size() > kLineBytes - (address & (kLineBytes - 1)) ||
@@ -2507,9 +2505,7 @@ bool SimulatedKfd::try_gpu_peer_cache_read(uint32_t process_id, uint32_t gpu_id,
       granted.admission.domain != KfdProcess::GpuGrantDomain::Vram ||
       granted.admission.generation == 0 || granted.admission.first_extent_bytes < bytes.size() ||
       !granted.backing || granted.backing.backing_id() == 0 ||
-      granted.backing.owner_gpu_id() != granted.admission.owner_gpu_id ||
-      (stamp &&
-       !stamp->covers(granted.backing.backing_id(), granted.backing.file_offset(), bytes.size()))) {
+      granted.backing.owner_gpu_id() != granted.admission.owner_gpu_id) {
     return false;
   }
 
@@ -2590,9 +2586,9 @@ bool SimulatedKfd::try_gpu_peer_cache_read(uint32_t process_id, uint32_t gpu_id,
 
   std::span<uint8_t> data(reinterpret_cast<uint8_t *>(bytes.data()), bytes.size());
   const uint64_t cache_identity = live->cache_identity();
-  if (stamp) {
-    CanonicalLineFreshness::FillAuthority fill = stamp->try_acquire_fill(
-        granted.backing.backing_id(), granted.backing.file_offset(), bytes.size());
+  if (pending_fill) {
+    auto fill = soc.cache_coherence()->try_begin_peer_fill(
+        *pending_fill, current.backing.backing_id(), current.backing.file_offset(), bytes.size());
     if (!fill) {
       return false;
     }
@@ -3679,7 +3675,7 @@ void SimulatedKfd::init_command_processors_locked() {
              soc = gpus_[i].soc](bool scalar) -> amdgpu::MemoryPipeline::PeerCacheReadHandler {
           return [ingress_access, gpu_id, cu, soc, scalar](
                      uint32_t process_id, const amdgpu::GpuVmAccess &expected, uint64_t address,
-                     std::span<std::byte> bytes, const amdgpu::VmCompletedRead *completed) {
+                     std::span<std::byte> bytes, const amdgpu::PendingCacheFill *fill) {
             const std::shared_ptr<CuIngressAccess> access = ingress_access.lock();
             if (!access) {
               return false;
@@ -3700,8 +3696,7 @@ void SimulatedKfd::init_command_processors_locked() {
               driver = access->driver;
             }
             return driver->try_gpu_peer_cache_read(process_id, gpu_id, expected, address, bytes,
-                                                   completed ? &completed->stamp : nullptr, *cu,
-                                                   *soc, scalar);
+                                                   fill, *cu, *soc, scalar);
           };
         };
         cu->set_peer_cache_read_handlers(make_peer_read(true), make_peer_read(false));
@@ -4073,7 +4068,7 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
                  alias, effect_backing.storage, std::move(driver_pin),
                  cacheable_peer || effect_write, selection_busy);
              if (selected) {
-               const bool requester_scope_current = std::ranges::any_of(
+               const auto requester_scope = std::ranges::find_if(
                    selected->scopes, [&](const amdgpu::DeviceCacheAliasScope &scope) {
                      return scope.domain.gpu_id == gpu_id && scope.vmid == proc->process_id() &&
                             selected->requester_cache_namespace == execution.cache_namespace() &&
@@ -4081,8 +4076,11 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
                             scope.address <= address && address - scope.address < scope.size &&
                             size <= scope.size - (address - scope.address);
                    });
-               if (!requester_scope_current || !requester_current()) {
+               if (requester_scope == selected->scopes.end() || !requester_current()) {
                  return result;
+               }
+               if (cacheable_peer && !effect_write) {
+                 result.requester_cache = requester_scope->domain.coherence;
                }
                const std::weak_ptr<LivePeerEffectLease> weak_lease = selected->lease;
                result.resolve_writeback =

@@ -1675,37 +1675,6 @@ TEST(DecodedInstructionCacheTest, RetirementReleasesVmAndImageOwnersBeforeAnothe
   EXPECT_FALSE(retained->image_sample);
 }
 
-TEST(DecodedInstructionCacheTest, RetirementClearsCompletedTransferToken) {
-  rocjitsu::test::AsyncVmHarness sim;
-  auto memory = std::make_shared<rocjitsu::test::AsyncVmMemory>(*sim.owner, 64, 0, 64);
-  memory->backing->read_freshness = std::make_shared<rocjitsu::CanonicalLineFreshness>();
-  memory->backing->read_backing_id = 17;
-  GpuVm vm;
-  const auto access = vm.snapshot(vm.register_translated(7, memory, memory));
-  ASSERT_TRUE(access);
-  rocjitsu::Instruction instruction("state_probe", nullptr);
-  auto state = instruction.acquire_data<amdgpu::ScalarMemState>();
-  auto *retained = state.get();
-  state->translated.access = access;
-  std::array<std::byte, 4> bytes{};
-  size_t completed = 0;
-  EXPECT_EQ(access->read(0, bytes, completed, state->translated.transfer_token),
-            amdgpu::VmAccessOutcome::Unavailable);
-  (void)sim.engine.step();
-  ASSERT_EQ(access->read(0, bytes, completed, state->translated.transfer_token),
-            amdgpu::VmAccessOutcome::Complete);
-  ASSERT_EQ(completed, bytes.size());
-  ASSERT_EQ(memory->backing->read_effects, 1u);
-  EXPECT_FALSE(state->translated.transfer_token.pending());
-  instruction.set_data(std::move(state));
-
-  instruction.retire_data();
-
-  EXPECT_EQ(instruction.data(), nullptr);
-  EXPECT_FALSE(retained->translated.transfer_token.take_completed_read());
-  EXPECT_FALSE(retained->translated.access);
-}
-
 TEST(DecodedInstructionCacheTest, RetirementDropsOversizedMemoryBuffers) {
   rocjitsu::Instruction instruction("state_probe", nullptr);
   std::unique_ptr<amdgpu::VectorMemState> state =

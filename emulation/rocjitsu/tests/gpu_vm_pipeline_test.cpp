@@ -1123,13 +1123,12 @@ TEST(GpuVmPipeline, DdsStepReportsUnsupportedInstructionAndPcBeforeFaulting) {
   }
 }
 
-TEST(GpuVmPipeline, NonlegacySystemReadsProbeBeforeBackingAndAfterStampedCompletion) {
+TEST(GpuVmPipeline, NonlegacySystemReadsProbeThenOfferSampledBytesForCacheFill) {
   rocjitsu::test::AsyncVmHarness owner_sim;
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
   auto memory =
       std::make_shared<rocjitsu::test::AsyncVmMemory>(*owner_sim.owner, 0x400, 0x100, 0x140);
-  memory->backing->read_freshness = std::make_shared<CanonicalLineFreshness>();
   memory->backing->read_backing_id = 17;
   const auto address_space = sim.soc->gpu_vm().register_address_space(77, memory, memory);
   ASSERT_TRUE(address_space);
@@ -1145,29 +1144,29 @@ TEST(GpuVmPipeline, NonlegacySystemReadsProbeBeforeBackingAndAfterStampedComplet
   constexpr uint32_t kScalarValue = 0x11223344u, kVectorValue = 0x55667788u;
   memory->store(kScalarAddress, std::as_bytes(std::span(&kScalarValue, 1)));
   memory->store(kVectorAddress, std::as_bytes(std::span(&kVectorValue, 1)));
-  std::vector<bool> scalar_stamps, vector_stamps;
+  std::vector<bool> scalar_fills, vector_fills;
   const auto probe = [&](uint64_t wanted, uint32_t prior_effects, std::vector<bool> &seen) {
     return [&, wanted, prior_effects](uint32_t process_id, const amdgpu::GpuVmAccess &access,
                                       uint64_t address, std::span<std::byte> bytes,
-                                      const amdgpu::VmCompletedRead *completed) {
+                                      const amdgpu::PendingCacheFill *fill) {
       EXPECT_EQ(process_id, 77u);
       EXPECT_EQ(address, wanted);
       EXPECT_EQ(bytes.size(), sizeof(uint32_t));
       EXPECT_FALSE(access.revoked());
-      const auto *stamp = completed ? &completed->stamp : nullptr;
-      EXPECT_EQ(memory->backing->read_effects.load(), prior_effects + (stamp ? 1u : 0u))
+      EXPECT_EQ(memory->backing->read_effects.load(), prior_effects + (fill ? 1u : 0u))
           << "each probe must bracket its own backing read";
-      if (stamp) {
-        EXPECT_TRUE(*stamp);
-        EXPECT_TRUE(stamp->covers(memory->backing->read_backing_id, address, bytes.size()));
+      if (fill) {
+        EXPECT_EQ(fill->backing_id, memory->backing->read_backing_id);
+        EXPECT_EQ(fill->backing_offset, address);
+        EXPECT_EQ(fill->size, bytes.size());
       }
-      seen.push_back(stamp != nullptr);
+      seen.push_back(fill != nullptr);
       return false;
     };
   };
 
   amdgpu::ScalarMemPipeline scalar(&cu->l1_scalar());
-  scalar.set_peer_cache_read_handler(probe(kScalarAddress, 0, scalar_stamps));
+  scalar.set_peer_cache_read_handler(probe(kScalarAddress, 0, scalar_fills));
   auto scalar_load = std::make_unique<amdgpu::ScalarMemState>();
   scalar_load->addr = kScalarAddress;
   scalar_load->dst_register = {amdgpu::ScalarRegisterStorage::SGPR, 8, 1};
@@ -1176,16 +1175,16 @@ TEST(GpuVmPipeline, NonlegacySystemReadsProbeBeforeBackingAndAfterStampedComplet
   EXPECT_EQ(scalar.issue_deferred(new TestMemoryInstruction(std::move(scalar_load)), *wf),
             amdgpu::VmAccessOutcome::Complete);
   ASSERT_EQ(wf->state(), amdgpu::WfState::VM_RETRY);
-  EXPECT_EQ(scalar_stamps, (std::vector<bool>{false}));
+  EXPECT_EQ(scalar_fills, (std::vector<bool>{false}));
   EXPECT_EQ(memory->backing->read_effects, 0u);
   (void)owner_sim.engine.step();
   scalar.tick();
   EXPECT_TRUE(scalar.empty());
-  EXPECT_EQ(scalar_stamps, (std::vector<bool>{false, true}));
+  EXPECT_EQ(scalar_fills, (std::vector<bool>{false, true}));
   EXPECT_EQ(cu->read_sgpr_storage(wf->sgpr_alloc().base + 8), kScalarValue);
 
   amdgpu::GlobalMemPipeline vector(&cu->l1_vector(), cu->l2());
-  vector.set_peer_cache_read_handler(probe(kVectorAddress, 1, vector_stamps));
+  vector.set_peer_cache_read_handler(probe(kVectorAddress, 1, vector_fills));
   auto vector_load = std::make_unique<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
   vector_load->elem_size = sizeof(uint32_t);
   vector_load->num_elems = 1;
@@ -1198,12 +1197,39 @@ TEST(GpuVmPipeline, NonlegacySystemReadsProbeBeforeBackingAndAfterStampedComplet
   EXPECT_EQ(vector.issue_deferred(new TestMemoryInstruction(std::move(vector_load)), *wf),
             amdgpu::VmAccessOutcome::Complete);
   ASSERT_EQ(wf->state(), amdgpu::WfState::VM_RETRY);
-  EXPECT_EQ(vector_stamps, (std::vector<bool>{false}));
+  EXPECT_EQ(vector_fills, (std::vector<bool>{false}));
   (void)owner_sim.engine.step();
   vector.tick();
   EXPECT_TRUE(vector.empty());
-  EXPECT_EQ(vector_stamps, (std::vector<bool>{false, true}));
+  EXPECT_EQ(vector_fills, (std::vector<bool>{false, true}));
   EXPECT_EQ(cu->read_vgpr(wf->vgpr_alloc().base + 8, 0), kVectorValue);
+
+  // Poll an already completed peer reply after a synchronous prefix in the
+  // same VM call. Only the peer dword may be offered for cache installation.
+  memory->backing->submit_probe = [&] { EXPECT_TRUE(owner_sim.engine.step()); };
+  unsigned offered = 0;
+  scalar.set_peer_cache_read_handler([&](uint32_t, const amdgpu::GpuVmAccess &, uint64_t at,
+                                         std::span<std::byte> data,
+                                         const amdgpu::PendingCacheFill *fill) {
+    if (fill) {
+      ++offered;
+      EXPECT_EQ(at, kScalarAddress);
+      EXPECT_EQ(data.size(), sizeof(kScalarValue));
+      EXPECT_TRUE(std::ranges::equal(data, std::as_bytes(std::span(&kScalarValue, 1))));
+    }
+    return false;
+  });
+  auto mixed_load = std::make_unique<amdgpu::ScalarMemState>();
+  mixed_load->addr = kScalarAddress - sizeof(uint32_t);
+  mixed_load->dst_register = {amdgpu::ScalarRegisterStorage::SGPR, 8, 2};
+  mixed_load->num_dwords = 2;
+  mixed_load->is_load = true;
+  EXPECT_EQ(scalar.issue_deferred(new TestMemoryInstruction(std::move(mixed_load)), *wf),
+            amdgpu::VmAccessOutcome::Complete);
+  scalar.tick();
+  EXPECT_EQ(offered, 1u);
+  EXPECT_EQ(cu->read_sgpr_storage(wf->sgpr_alloc().base + 8), 0u);
+  EXPECT_EQ(cu->read_sgpr_storage(wf->sgpr_alloc().base + 9), kScalarValue);
 
   const auto access = sim.soc->gpu_vm().snapshot(address_space);
   ASSERT_TRUE(access);
@@ -1229,7 +1255,7 @@ TEST(GpuVmPipeline, NonlegacyLocalReadSkipsSystemCacheProbe) {
   uint32_t probes = 0;
   amdgpu::ScalarMemPipeline pipeline(&context.cu->l1_scalar());
   pipeline.set_peer_cache_read_handler([&](uint32_t, const amdgpu::GpuVmAccess &, uint64_t,
-                                           std::span<std::byte>, const amdgpu::VmCompletedRead *) {
+                                           std::span<std::byte>, const amdgpu::PendingCacheFill *) {
     ++probes;
     return false;
   });

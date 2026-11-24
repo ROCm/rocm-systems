@@ -29,7 +29,7 @@ constexpr VmAccessOutcome vm_access_outcome(CopyOutcome outcome) {
 
 class FaultedDeferredTransfer final : public VmDeferredTransfer {
 public:
-  void submit() override {}
+  void submit(CacheAllocation) override {}
   [[nodiscard]] VmAccessOutcome poll(std::span<std::byte>) override {
     return VmAccessOutcome::Faulted;
   }

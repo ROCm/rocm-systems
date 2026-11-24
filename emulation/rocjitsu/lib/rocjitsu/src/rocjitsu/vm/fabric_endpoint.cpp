@@ -62,7 +62,9 @@ public:
   std::vector<std::byte> payload;
   std::vector<std::byte> response;
   std::vector<std::byte> effect_response;
-  std::optional<CanonicalLineFreshness::ReadStamp> read_stamp;
+  amdgpu::VmDeferredTransfer::CacheAllocation cache_allocation =
+      amdgpu::VmDeferredTransfer::CacheAllocation::Bypass;
+  std::shared_ptr<const amdgpu::PendingCacheFill> pending_fill;
   std::mutex mutex;
   VmAccessOutcome outcome = VmAccessOutcome::Unavailable;
   VmAccessOutcome effect_outcome = VmAccessOutcome::Unavailable;
@@ -194,7 +196,7 @@ public:
   Operation(std::shared_ptr<State> state, std::shared_ptr<Request> request)
       : state_(std::move(state)), request_(std::move(request)) {}
 
-  void submit() override {
+  void submit(CacheAllocation allocation) override {
     if (submitted_.exchange(true, std::memory_order_acq_rel)) {
       return;
     }
@@ -206,6 +208,7 @@ public:
       request_->outcome = VmAccessOutcome::Revoked;
       return;
     }
+    request_->cache_allocation = allocation;
     state_->pending.emplace(request_->id, request_);
     state_->inbox.push_back(request_);
     ++state_->diagnostics.submissions;
@@ -267,12 +270,11 @@ public:
     return request_->effect_outcome;
   }
 
-  std::optional<CanonicalLineFreshness::ReadStamp> completed_read_stamp() const override {
-    if (request_->phase.load(std::memory_order_acquire) != Request::EffectPhase::Done ||
-        request_->write || request_->effect_outcome != VmAccessOutcome::Complete) {
-      return std::nullopt;
+  std::shared_ptr<const amdgpu::PendingCacheFill> pending_cache_fill() const override {
+    if (request_->phase.load(std::memory_order_acquire) != Request::EffectPhase::Done) {
+      return {};
     }
-    return request_->read_stamp;
+    return request_->pending_fill;
   }
 
   void cancel() noexcept override {
@@ -855,18 +857,6 @@ void FabricEndpoint::handle_target(const std::shared_ptr<Request> &request,
     return;
   }
 
-  if (authority_ready && !coherence_domains_.empty() && !line_freshness_.try_invalidate_all()) {
-    effect_authority.permit.reset();
-    if (retry_request(request)) {
-      return;
-    }
-    Request::EffectPhase expected = Request::EffectPhase::Entered;
-    request->phase.compare_exchange_strong(expected, Request::EffectPhase::Revoked,
-                                           std::memory_order_acq_rel);
-    finish(request->id, VmAccessOutcome::Revoked);
-    return;
-  }
-
   std::vector<amdgpu::DeviceCacheMaintenanceLease> maintenance;
   const auto release_maintenance = [&] {
     while (!maintenance.empty()) {
@@ -928,22 +918,6 @@ void FabricEndpoint::handle_target(const std::shared_ptr<Request> &request,
     request->phase.compare_exchange_strong(expected, Request::EffectPhase::Done,
                                            std::memory_order_acq_rel);
   } else {
-    CanonicalLineFreshness::WriterAuthority writer = line_freshness_.try_acquire_writer();
-    if (!writer) {
-      release_maintenance();
-      effect_authority.permit.reset();
-      if (retry_request(request)) {
-        return;
-      }
-      Request::EffectPhase expected = Request::EffectPhase::Entered;
-      request->phase.compare_exchange_strong(expected, Request::EffectPhase::Revoked,
-                                             std::memory_order_acq_rel);
-      finish(request->id, VmAccessOutcome::Revoked);
-      return;
-    }
-    if (!coherence_domains_.empty()) {
-      writer.invalidate_all();
-    }
     const bool gate_entered = request->effect_gate->commit([&] {
       if (request->phase.load(std::memory_order_acquire) != Request::EffectPhase::Entered) {
         return;
@@ -959,18 +933,12 @@ void FabricEndpoint::handle_target(const std::shared_ptr<Request> &request,
       const bool complete = request->write
                                 ? request->backing.storage.write(request->payload)
                                 : request->backing.storage.read(request->effect_response);
-      if (complete) {
-        if (request->write) {
-          writer.advance(request->backing.storage.backing_id(),
-                         request->backing.storage.backing_offset(),
-                         request->backing.storage.extent());
-        } else {
-          request->read_stamp = line_freshness_.capture_read_under_writer(
-              writer, request->backing.storage.backing_id(),
-              request->backing.storage.backing_offset(), request->backing.storage.extent());
-        }
+      if (complete && effect_authority.requester_cache &&
+          request->cache_allocation == amdgpu::VmDeferredTransfer::CacheAllocation::RequestFill) {
+        const auto &storage = request->backing.storage;
+        request->pending_fill = effect_authority.requester_cache->register_peer_fill(
+            maintenance, storage.backing_id(), storage.backing_offset(), storage.extent());
       }
-      writer = {};
       // Releasing inside the gate publishes all SoC epochs before the
       // committed outcome becomes visible to polling or reconciliation.
       release_maintenance();

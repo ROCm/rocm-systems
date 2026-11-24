@@ -1244,10 +1244,10 @@ TEST(GpuDevicePeerReadProbe, ConstructorReplacesPreexistingCuHandlersAndPreserve
   uint32_t old_vector_calls = 0;
   const auto old_handler = [](uint64_t expected, std::byte value, uint32_t &calls) {
     return [expected, value, &calls](uint32_t process_id, const GpuVmAccess &, uint64_t address,
-                                     std::span<std::byte> bytes, const VmCompletedRead *completed) {
+                                     std::span<std::byte> bytes, const PendingCacheFill *fill) {
       EXPECT_EQ(process_id, 77u);
       EXPECT_EQ(address, expected);
-      EXPECT_EQ(completed, nullptr);
+      EXPECT_EQ(fill, nullptr);
       ++calls;
       std::ranges::fill(bytes, value);
       return true;

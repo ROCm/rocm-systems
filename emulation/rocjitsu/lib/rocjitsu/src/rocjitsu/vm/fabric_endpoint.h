@@ -10,7 +10,6 @@
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_backing_range.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
-#include "rocjitsu/vm/canonical_line_freshness.h"
 
 #include "simdojo/sim/component.h"
 #include "simdojo/sim/exec_mode.h"
@@ -33,12 +32,9 @@ namespace rocjitsu {
 
 /// Owner-local effects and local switched peer transport. Constructing this
 /// graph alone never grants a mapping; KFD and each caller control admission.
-/// With SoC coherence domains, every admitted VFIO peer effect conservatively
-/// writes back and invalidates the participating caches and invalidates the
-/// freshness table before backing access. A peer read can therefore observe
-/// owner dirty data without guest HDP maintenance. This is a functional
-/// coherence guarantee for UC PCIe peer mappings, not a validation of guest
-/// cache-maintenance ordering or native xGMI/cacheable peer behavior.
+/// For UC VFIO peer access, the participating SoCs write back and invalidate
+/// their caches before the backing access. A peer read can therefore observe
+/// owner dirty data without guest HDP maintenance.
 class FabricEndpoint final : public simdojo::CompositeComponent {
 public:
   /// @brief Authority retained from owner-thread admission through the effect.
@@ -55,6 +51,8 @@ public:
 
     amdgpu::VmAccessOutcome outcome = amdgpu::VmAccessOutcome::Complete;
     amdgpu::MemoryIngressPermit permit;
+    // The admitted requester of a cacheable peer read, if one exists.
+    std::shared_ptr<amdgpu::DeviceCacheCoherence> requester_cache;
     std::vector<amdgpu::DeviceCacheAliasScope> cache_aliases;
     amdgpu::PreparedWritebackResolver resolve_writeback;
     amdgpu::CanonicalLineWitnessResolver resolve_witness;
@@ -232,7 +230,6 @@ private:
   std::vector<std::shared_ptr<amdgpu::DeviceCacheCoherence>> coherence_domains_;
   std::vector<amdgpu::DeviceCacheDomain> prepared_domains_;
   amdgpu::PreparedWritebackResolver resolve_cache_writeback_;
-  CanonicalLineFreshness line_freshness_;
   std::shared_ptr<State> state_;
   simdojo::Event inbox_event_{this, simdojo::EventType::TIMER_CALLBACK};
   std::function<void()> effect_probe_for_testing_;
