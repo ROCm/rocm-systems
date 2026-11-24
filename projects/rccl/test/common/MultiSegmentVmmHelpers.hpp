@@ -13,6 +13,8 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <utility>
 #include <vector>
 
@@ -51,16 +53,92 @@ inline void ReleaseMappedVmm(hipDeviceptr_t base, size_t totalSize,
     if (base != 0 && totalSize != 0) (void)hipMemAddressFree(base, totalSize);
 }
 
-// Pinned, fd-exportable VMM allocation properties at one location.
-inline hipMemAllocationProp MakeVmmProp(hipMemLocationType locType, int locId, bool gpuDirectRdma)
+// 0 in MakeVmmProp means "the default type for the segment's location".
+constexpr hipMemAllocationHandleType kVmmDefaultHandleType = static_cast<hipMemAllocationHandleType>(0);
+
+#ifdef HIP_FABRIC_API
+constexpr hipMemAllocationHandleType kVmmFabricHandleType = hipMemHandleTypeFabric;
+#else
+// Runtimes without the FABRIC API never export FABRIC; the value only names the type in segment layouts.
+inline const hipMemAllocationHandleType kVmmFabricHandleType = static_cast<hipMemAllocationHandleType>(0x8);
+#endif
+
+// gfx9 parts (gfx942, gfx950) have no MNNVL, so RCCL never shares their memory as FABRIC.
+inline bool GpuArchHasMnnvl(int dev)
+{
+    hipDeviceProp_t prop{};
+    if (hipGetDeviceProperties(&prop, dev) != hipSuccess)
+    {
+        (void)hipGetLastError();
+        return false;
+    }
+    return std::strncmp(prop.gcnArchName, "gfx9", 4) != 0;
+}
+
+// Device segments default to the type RCCL shares memory with: FABRIC with NCCL_MNNVL_ENABLE=1 on an MNNVL device that
+// supports it, else a POSIX fd. RCCL_TEST_VMM_HANDLE_TYPE=posix|fabric forces it. An allocation carries one type.
+inline hipMemAllocationHandleType DefaultDeviceVmmHandleType(int dev)
+{
+    if (const char* force = std::getenv("RCCL_TEST_VMM_HANDLE_TYPE"))
+    {
+        if (std::strcmp(force, "fabric") == 0) return kVmmFabricHandleType;
+        if (std::strcmp(force, "posix") == 0) return hipMemHandleTypePosixFileDescriptor;
+    }
+#ifdef HIP_FABRIC_API
+    const char* mnnvl = std::getenv("NCCL_MNNVL_ENABLE");
+    int fabric = 0;
+    if (mnnvl != nullptr && std::atoi(mnnvl) == 1 && GpuArchHasMnnvl(dev) &&
+        hipDeviceGetAttribute(&fabric, hipDeviceAttributeHandleTypeFabricSupported, dev) == hipSuccess && fabric)
+        return hipMemHandleTypeFabric;
+    (void)hipGetLastError();
+#else
+    (void)dev;
+#endif
+    return hipMemHandleTypePosixFileDescriptor;
+}
+
+// Pinned, shareable VMM allocation properties at one location. Host VMM can only be shared as a POSIX fd.
+inline hipMemAllocationProp MakeVmmProp(hipMemLocationType locType, int locId, bool gpuDirectRdma,
+                                        hipMemAllocationHandleType handleType = kVmmDefaultHandleType)
 {
     hipMemAllocationProp prop            = {};
     prop.type                            = hipMemAllocationTypePinned;
     prop.location.type                   = locType;
     prop.location.id                     = locId;
-    prop.requestedHandleType             = hipMemHandleTypePosixFileDescriptor;
+    if (locType == hipMemLocationTypeHost)
+        prop.requestedHandleType = hipMemHandleTypePosixFileDescriptor;
+    else
+        prop.requestedHandleType = handleType != kVmmDefaultHandleType ? handleType : DefaultDeviceVmmHandleType(locId);
     prop.allocFlags.gpuDirectRDMACapable = gpuDirectRdma ? 1 : 0;
     return prop;
+}
+
+// True when `dev` has MNNVL and a FABRIC device allocation can be created and exported on it (not just advertised).
+inline bool FabricVmmExportSupported(int dev)
+{
+#ifndef HIP_FABRIC_API
+    (void)dev;
+    return false;
+#else
+    int fabric = 0;
+    if (!GpuArchHasMnnvl(dev) ||
+        hipDeviceGetAttribute(&fabric, hipDeviceAttributeHandleTypeFabricSupported, dev) != hipSuccess || !fabric)
+    {
+        (void)hipGetLastError();
+        return false;
+    }
+    const hipMemAllocationProp prop = MakeVmmProp(hipMemLocationTypeDevice, dev, /*gpuDirectRdma=*/true,
+                                                  hipMemHandleTypeFabric);
+    size_t g = 0;
+    hipMemGenericAllocationHandle_t h = 0;
+    hipMemFabricHandle_t fh;
+    const bool ok = hipMemGetAllocationGranularity(&g, &prop, hipMemAllocationGranularityMinimum) == hipSuccess &&
+                    hipMemCreate(&h, g, &prop, 0) == hipSuccess &&
+                    hipMemExportToShareableHandle(&fh, h, hipMemHandleTypeFabric, 0) == hipSuccess;
+    if (h != 0) (void)hipMemRelease(h);
+    (void)hipGetLastError();
+    return ok;
+#endif
 }
 
 // Contiguous VA range backed by N distinct VMM allocations mapped back-to-back.
@@ -261,3 +339,121 @@ inline void FreeMultiSegmentVmm(MultiSegmentVmmBuffer& b)
 } // namespace RCCLTestHelpers
 
 #endif // MULTI_SEGMENT_VMM_HELPERS_HPP
+
+/*************************************************************************
+ * Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
+ *
+ * See LICENSE.txt for license information
+ *
+ * GPU multi-segment windows for collective tests that do not link the
+ * RMA plugin.
+ ************************************************************************/
+
+#ifndef RCCL_TEST_COMMON_MULTISEGMENT_VMM_HELPERS_HPP
+#define RCCL_TEST_COMMON_MULTISEGMENT_VMM_HELPERS_HPP
+
+#ifdef MPI_TESTS_ENABLED
+
+#include <hip/hip_runtime.h>
+#include <cstdint>
+#include <utility>
+#include <vector>
+
+namespace RCCLMultiSegmentTests
+{
+
+struct VmmWindow
+{
+    void*                                        ptr       = nullptr;
+    hipDeviceptr_t                               base      = 0;
+    size_t                                       totalSize = 0;
+    int                                          nSegments = 0;
+    std::vector<hipMemGenericAllocationHandle_t> handles;
+    std::vector<size_t>                          segSizes;
+};
+
+inline void FreeVmmWindow(VmmWindow& b)
+{
+    if (b.base != 0)
+    {
+        auto* off = static_cast<char*>(b.base);
+        for (size_t i = 0; i < b.handles.size(); ++i)
+        {
+            const size_t bytes = i < b.segSizes.size() ? b.segSizes[i] : 0;
+            if (bytes != 0)
+                (void)hipMemUnmap(off, bytes);
+            if (b.handles[i] != 0)
+                (void)hipMemRelease(b.handles[i]);
+            off += bytes;
+        }
+        (void)hipMemAddressFree(b.base, b.totalSize);
+    }
+    b = VmmWindow{};
+}
+
+inline bool AllocUniformGpu(int dev, int nSegments, size_t segBytes, VmmWindow* out)
+{
+    constexpr size_t kAlign = 2u * 1024 * 1024;
+    if (out == nullptr || nSegments < 2 || segBytes == 0 || segBytes % kAlign != 0)
+        return false;
+    *out = VmmWindow{};
+
+    hipMemAllocationProp prop = {};
+    prop.type                            = hipMemAllocationTypePinned;
+    prop.location.type                   = hipMemLocationTypeDevice;
+    prop.location.id                     = dev;
+    prop.requestedHandleType             = hipMemHandleTypePosixFileDescriptor;
+    prop.allocFlags.gpuDirectRDMACapable = 1;
+
+    size_t granularity = 0;
+    // Reject a size the caller did not align. The RMA helper rounds up instead.
+    if (hipMemGetAllocationGranularity(&granularity, &prop, hipMemAllocationGranularityMinimum) != hipSuccess ||
+        granularity == 0 || segBytes % granularity != 0)
+        return false;
+
+    const size_t total = segBytes * static_cast<size_t>(nSegments);
+    hipDeviceptr_t base = 0;
+    if (hipMemAddressReserve(&base, total, kAlign, 0, 0) != hipSuccess)
+        return false;
+
+    VmmWindow window;
+    window.base      = base;
+    window.totalSize = total;
+    window.nSegments = nSegments;
+    window.handles.reserve(nSegments);
+    window.segSizes.assign(nSegments, segBytes);
+
+    for (int i = 0; i < nSegments; ++i)
+    {
+        hipMemGenericAllocationHandle_t handle = 0;
+        hipDeviceptr_t segVa = reinterpret_cast<hipDeviceptr_t>(
+            reinterpret_cast<uintptr_t>(base) + static_cast<uintptr_t>(i) * segBytes);
+        if (hipMemCreate(&handle, segBytes, &prop, 0) != hipSuccess ||
+            hipMemMap(segVa, segBytes, 0, handle, 0) != hipSuccess)
+        {
+            if (handle != 0)
+                (void)hipMemRelease(handle);
+            FreeVmmWindow(window);
+            return false;
+        }
+        window.handles.push_back(handle);
+    }
+
+    hipMemAccessDesc access = {};
+    access.location.type = hipMemLocationTypeDevice;
+    access.location.id   = dev;
+    access.flags         = hipMemAccessFlagsProtReadWrite;
+    if (hipMemSetAccess(base, total, &access, 1) != hipSuccess)
+    {
+        FreeVmmWindow(window);
+        return false;
+    }
+    window.ptr = reinterpret_cast<void*>(base);
+    *out       = std::move(window);
+    return true;
+}
+
+} // namespace RCCLMultiSegmentTests
+
+#endif // MPI_TESTS_ENABLED
+#endif
