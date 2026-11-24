@@ -124,13 +124,14 @@ void rehash(std::vector<uint8_t> &bytes) {
 TEST(ConSanImageFacts, EncodingPreservesKnownWireIdentity) {
   // Pin the image envelope, selected manifests and native entry for the
   // current producer contract and a historical options profile, including
-  // its token and empty boundary count in each nested LDS manifest.
-  const Digest expected = {0xe7, 0x2a, 0x37, 0x53, 0xec, 0xb8, 0xa1, 0xfc, 0x47, 0x42, 0x53,
-                           0x70, 0x57, 0xc6, 0x56, 0x91, 0xed, 0xec, 0xab, 0x2f, 0x2f, 0x4a,
-                           0x9e, 0x79, 0xe1, 0x9d, 0x07, 0x0f, 0x55, 0x6e, 0xcb, 0x4b};
+  // its token, absent proof flags and empty boundary count in each nested LDS
+  // manifest. Derived independently with struct/hashlib.
+  const Digest expected = {0x6b, 0x0e, 0xf7, 0x76, 0x34, 0xbb, 0xc2, 0x26, 0x72, 0xbb, 0x75,
+                           0xce, 0xc1, 0x21, 0x9e, 0x5b, 0x0f, 0xeb, 0x4f, 0x44, 0xda, 0xe6,
+                           0xfd, 0xf4, 0x83, 0xb8, 0xde, 0x6f, 0x52, 0x30, 0xb0, 0xef};
   const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(example_image(kPriorOptions));
   ASSERT_TRUE(encoded.succeeded());
-  EXPECT_EQ(encoded.value().size(), 1399u);
+  EXPECT_EQ(encoded.value().size(), 1411u);
   EXPECT_EQ(digest(encoded.value()), expected);
 }
 
@@ -188,6 +189,80 @@ TEST(ConSanImageFacts, NativeOwnershipRoundTripsAcrossAnotherEntry) {
   const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value(), error.emitter());
   ASSERT_TRUE(decoded.succeeded()) << error.message();
   EXPECT_EQ(decoded.value(), image);
+}
+
+TEST(ConSanImageFacts, NativeNoProbesCertificateRoundTripsWithoutClaimingSelectedExecution) {
+  ImageFacts image = example_image();
+  ImageEntryFacts &native = image.entries.back();
+  NoProbesNeededProof proof = {.instruction_count = 1, .code_bytes = 4};
+  proof.code_sha256[0] = 1;
+  native.no_probes_needed = proof;
+  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(image);
+  ASSERT_TRUE(encoded.succeeded());
+  const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value());
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value(), image);
+  EXPECT_EQ(decoded.value().entries.back().disposition, EntryDisposition::Native);
+  EXPECT_FALSE(decoded.value().entries.back().selected.has_value());
+  ContractLimits limits;
+  limits.metadata_bytes = encoded.value().size();
+  EXPECT_TRUE(encode_image_facts(image, {}, limits).succeeded());
+  --limits.metadata_bytes;
+  EXPECT_TRUE(encode_image_facts(image, {}, limits).failed());
+
+  // Recompute the framing checksum after lying about the certified decoded
+  // instruction count. A valid envelope cannot make impossible proof facts valid.
+  std::vector<uint8_t> forged = encoded.value();
+  const size_t native_start = forged.size() - (128 + native.binding.name.size() + 24 + 56);
+  const size_t proof_start = native_start + 16;
+  ASSERT_EQ(wire::read_u32(forged, native_start + 12), 1u);
+  ASSERT_EQ(wire::read_u64(forged, proof_start + 8), 1u);
+  ASSERT_TRUE(wire::write_u64(forged, proof_start + 8, 2));
+  rehash(forged);
+  util::StringDiagnostic error;
+  EXPECT_TRUE(decode_image_facts(forged, error.emitter()).failed());
+  EXPECT_EQ(error.message(), "invalid no-probes-needed certificate");
+}
+
+TEST(ConSanImageFacts, NoProbesCertificateRequiresCompleteBoundedLdsNativeEvidence) {
+  ImageFacts baseline = example_image();
+  NoProbesNeededProof proof = {.instruction_count = 1, .code_bytes = 4};
+  proof.code_sha256[0] = 1;
+  baseline.entries.back().no_probes_needed = proof;
+  ASSERT_TRUE(validate_image_facts(baseline).succeeded());
+  for (uint32_t kind = 0; kind < 7; ++kind) {
+    ImageFacts image = baseline;
+    NoProbesNeededProof &changed = *image.entries.back().no_probes_needed;
+    if (kind == 0)
+      changed.version = 2;
+    else if (kind == 1)
+      changed.scope = ScopeKind::ExecutionTrace;
+    else if (kind == 2)
+      changed.instruction_count = 0;
+    else if (kind == 3)
+      changed.instruction_count = 2;
+    else if (kind == 4)
+      changed.code_bytes = 8;
+    else if (kind == 5)
+      changed.code_bytes = 0;
+    else
+      changed.code_sha256 = {};
+    EXPECT_TRUE(validate_image_facts(image).failed()) << kind;
+  }
+  ImageFacts selected = example_image();
+  selected.entries.front().no_probes_needed = proof;
+  EXPECT_TRUE(validate_image_facts(selected).failed());
+}
+
+TEST(ConSanImageFacts, DecoderRejectsUnknownProofPresenceInsteadOfGuessingNativeCoverage) {
+  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(example_image());
+  ASSERT_TRUE(encoded.succeeded());
+  std::vector<uint8_t> bytes = encoded.value();
+  wire::write_u32(bytes, 64 + 144 + 8 + 4, 2);
+  rehash(bytes);
+  util::StringDiagnostic error;
+  EXPECT_TRUE(decode_image_facts(bytes, error.emitter()).failed());
+  EXPECT_EQ(error.message(), "invalid or truncated image entry certificate flag");
 }
 
 TEST(ConSanImageFacts, NativeKernargAlignmentPreservesSmallPowersOfTwo) {
@@ -911,6 +986,14 @@ TEST(ConSanImageFacts, TraceScopeKeepsBoundaryBudgetAndSelectionSeparateFromQLds
   const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value());
   ASSERT_TRUE(decoded.succeeded());
   EXPECT_EQ(decoded.value(), image);
+  ImageFacts with_lds_certificate = image;
+  NoProbesNeededProof proof = {.instruction_count = 1, .code_bytes = 4};
+  proof.code_sha256[0] = 1;
+  with_lds_certificate.entries.back().no_probes_needed = proof;
+  util::StringDiagnostic profile_error;
+  EXPECT_TRUE(validate_image_facts(with_lds_certificate, profile_error.emitter()).failed());
+  EXPECT_EQ(profile_error.message(),
+            "LDS no-probes-needed certificate cannot qualify execution trace");
   ContractLimits limits;
   limits.metadata_bytes = encoded.value().size();
   EXPECT_TRUE(encode_image_facts(image, {}, limits).succeeded());
