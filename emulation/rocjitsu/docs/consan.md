@@ -560,7 +560,9 @@ Selected packets retain their representation, dependency signal, cluster
 geometry, performance hints and barrier bit. They replace kernargs/completion and
 strengthen acquire/release fences to SYSTEM for report visibility. The application
 adapter accepts a null completion or, when enabled on a qualified runtime,
-forwards the completion to a tracked signal. Packets with the barrier bit set
+forwards the completion to a tracked signal. After private completion becomes
+visible, the observer subtracts one from a counter or stores zero to a binary
+signal, both with release ordering. Packets with the barrier bit set
 follow earlier forwarded completions on the same queue, as in the native
 application path. Saved completion evidence certifies private completion and
 visibility. It carries no single-queue or nonoverlap guarantee.
