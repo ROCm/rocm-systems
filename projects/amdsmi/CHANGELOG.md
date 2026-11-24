@@ -178,6 +178,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed incremental builds leaving the staged Python package out of date**.  
+  - Rebuilding after editing a Python source file now refreshes the staged `amdsmi` package instead of keeping the old copy.
+
 - **Fixed ``amd-smi monitor --gpu-board-temps`` and ``--base-board-temps`` showing temperatures under the wrong sensor**.  
   - The column headers were sorted by name while the values were not, so each temperature appeared under another sensor's name. JSON and CSV output were not affected.
 
