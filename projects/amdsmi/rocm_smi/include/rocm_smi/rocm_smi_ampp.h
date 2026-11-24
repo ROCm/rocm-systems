@@ -52,6 +52,25 @@ rsmi_status_t parse_ampp_writable_slot_mask(const std::string& trimmed_line,
 // parse_ampp_writable_slot_mask above so it can be unit-tested directly.
 bool is_node_scoped_field(const std::string& name);
 
+// Resolves the readable display name for each profile_N directory
+// enumerated under app_modes/: the raw name (raw_names[i])
+// is used as-is when non-empty, unique across the whole set, and not equal
+// to any profile's directory name; otherwise the directory name
+// (directory_names[i], e.g. "profile_2") is used as a fallback. The
+// directory-name check prevents two different profiles from resolving to
+// the same display name (one via its raw name, the other via its own
+// directory-name fallback), which would make name-based lookup ambiguous.
+// Pure string logic -- no filesystem I/O -- exposed the same way as
+// parse_ampp_writable_slot_mask above so it can be unit-tested directly.
+//
+// @param[in] directory_names Directory name of each profile (e.g.
+//            "profile_0"), in the same order as raw_names.
+// @param[in] raw_names Trimmed content of each profile's "name" file, or
+//            an empty string if that profile has no "name" file.
+// @return One display name per input profile, in the same order.
+std::vector<std::string> resolve_ampp_profile_display_names(
+    const std::vector<std::string>& directory_names, const std::vector<std::string>& raw_names);
+
 }  // namespace amd::smi
 
 #endif  // ROCM_SMI_INCLUDE_ROCM_SMI_ROCM_SMI_AMPP_H_

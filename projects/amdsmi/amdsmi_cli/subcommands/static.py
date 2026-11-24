@@ -1389,10 +1389,11 @@ class StaticCommands:
                     # CONFIGURED/FIELDS nested beneath it, per the AMPP design
                     # doc. custom_dump has no "header + nested children" shape
                     # for list items, so each profile is keyed by index
-                    # (ampp_profile_N) with its opaque name stashed in a NAME
-                    # field; amdsmi_logger folds that back into a "PROFILE:
-                    # <name>" line. Profile names are opaque sysfs folder
-                    # names (not assumed to be "profile_N"), so they can't be
+                    # (ampp_profile_N) with its name stashed in a NAME field;
+                    # amdsmi_logger folds that back into a "PROFILE: <name>"
+                    # line. The name is the driver-provided readable name
+                    # (e.g. "Default"), falling back to the profile_N
+                    # directory name if missing or duplicated -- it can't be
                     # recovered from the index alone.
                     ampp_dict = {"version": ampp_version}
                     for index, profile_entry in enumerate(ampp_profile_list):

@@ -25,6 +25,8 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "rocm_smi/rocm_smi.h"
@@ -47,6 +49,12 @@ using amd::smi::getRSMIStatusString;
 namespace {
 
 namespace fs = std::filesystem;
+
+// The raw profile name lives in this file, directly
+// under each profile_N/ directory. It is metadata about the profile, not a
+// stageable/reportable field, so it is excluded everywhere field files and
+// "is this slot configured" are enumerated.
+constexpr char kAmppNameFile[] = "name";
 
 // Maps an errno value observed while reading/writing an app_modes/ sysfs
 // file to the closest rsmi_status_t. ENOENT means the file/dir does not
@@ -209,7 +217,7 @@ bool directory_has_entries(const std::string& dir_path, bool* has_entries) {
   for (const auto& entry : fs::directory_iterator(dir_path, ec)) {
     if (ec) return false;
     std::error_code entry_ec;
-    if (entry.is_regular_file(entry_ec)) {
+    if (entry.is_regular_file(entry_ec) && entry.path().filename() != kAmppNameFile) {
       *has_entries = true;
       break;
     }
@@ -267,7 +275,9 @@ bool parse_active_profile(const std::string& content, uint32_t* index) {
 // results.
 struct AmppProfileInternal {
   uint32_t index;
-  std::string name;
+  std::string dir_name;      // e.g. "profile_2"
+  std::string raw_name;      // trimmed content of profile_N/name, empty if absent
+  std::string display_name;  // raw_name, or dir_name fallback -- filled in below
   bool configured;
 };
 
@@ -288,9 +298,9 @@ std::vector<AmppProfileInternal> enumerate_profiles(const std::string& root,
     if (!entry.is_directory()) {
       continue;
     }
-    std::string name = entry.path().filename().string();
+    std::string dir_name = entry.path().filename().string();
     uint32_t idx = 0;
-    if (!parse_profile_index(name, &idx)) {
+    if (!parse_profile_index(dir_name, &idx)) {
       continue;
     }
     bool configured = false;
@@ -298,7 +308,19 @@ std::vector<AmppProfileInternal> enumerate_profiles(const std::string& root,
       *status = RSMI_STATUS_FILE_ERROR;
       return {};
     }
-    profiles.push_back({idx, name, configured});
+    std::string raw_name;
+    std::string name_line;
+    rsmi_status_t name_status =
+        read_sysfs_line(entry.path().string() + "/" + kAmppNameFile, &name_line);
+    if (name_status == RSMI_STATUS_SUCCESS) {
+      raw_name = amd::smi::trim(name_line);
+    } else if (name_status != RSMI_STATUS_NO_DATA) {
+      // NO_DATA (no "name" file) is the documented missing-name fallback
+      // case; anything else (permission, I/O error) is a hard failure.
+      *status = name_status;
+      return {};
+    }
+    profiles.push_back({idx, dir_name, raw_name, /*display_name=*/"", configured});
   }
   if (ec) {
     *status = convert_ampp_errno(ec.value());
@@ -307,6 +329,19 @@ std::vector<AmppProfileInternal> enumerate_profiles(const std::string& root,
   std::sort(
       profiles.begin(), profiles.end(),
       [](const AmppProfileInternal& a, const AmppProfileInternal& b) { return a.index < b.index; });
+
+  std::vector<std::string> dir_names, raw_names;
+  dir_names.reserve(profiles.size());
+  raw_names.reserve(profiles.size());
+  for (const auto& p : profiles) {
+    dir_names.push_back(p.dir_name);
+    raw_names.push_back(p.raw_name);
+  }
+  std::vector<std::string> display_names =
+      amd::smi::resolve_ampp_profile_display_names(dir_names, raw_names);
+  for (size_t i = 0; i < profiles.size(); ++i) {
+    profiles[i].display_name = display_names[i];
+  }
   return profiles;
 }
 
@@ -328,7 +363,7 @@ std::vector<std::string> enumerate_field_names(const std::string& profile_dir,
       *status = convert_ampp_errno(ec.value());
       return {};
     }
-    if (entry.is_regular_file()) {
+    if (entry.is_regular_file() && entry.path().filename() != kAmppNameFile) {
       names.push_back(entry.path().filename().string());
     }
   }
@@ -341,13 +376,19 @@ std::vector<std::string> enumerate_field_names(const std::string& profile_dir,
 }
 
 // Shared prefix of rsmi_dev_ampp_fields_get/_profile_activate/_configure:
-// validates profile_name, resolves the app_modes root, and confirms the slot
-// exists on disk. Returns the parsed slot index via *out_index; any
-// non-success return means the caller should propagate the status without
-// touching sysfs.
+// resolves the app_modes root and matches the caller-supplied profile_name
+// against either a profile's directory name ("profile_<N>") or its resolved
+// display name (readable raw name, or the directory-name fallback), and
+// returns the matching slot index via *out_index (and, if requested, the
+// actual directory name via *out_dir_name for path construction). profile_name
+// is never concatenated onto a filesystem path -- it is only compared against
+// names already discovered by enumerate_profiles() -- so an unmatched input
+// like "../../etc" or a control directory name (e.g. "config") simply fails
+// to match and returns INVALID_ARGS without touching anything on disk beyond
+// the app_modes/ listing itself.
 rsmi_status_t resolve_ampp_profile_dir(const std::shared_ptr<amd::smi::Device>& dev,
                                        const char* profile_name, std::string* out_root,
-                                       uint32_t* out_index) {
+                                       uint32_t* out_index, std::string* out_dir_name = nullptr) {
   if (profile_name == nullptr) {
     return RSMI_STATUS_INVALID_ARGS;
   }
@@ -357,23 +398,19 @@ rsmi_status_t resolve_ampp_profile_dir(const std::shared_ptr<amd::smi::Device>& 
     return RSMI_STATUS_NOT_SUPPORTED;
   }
 
-  // Reject anything that doesn't parse as "profile_<N>" before doing any
-  // path construction / filesystem lookups -- otherwise a caller-supplied
-  // profile_name like "../../etc" would be concatenated onto root and
-  // probed on disk, and control directories (e.g. "config", "limits")
-  // would be treated as pseudo-profiles.
-  if (!parse_profile_index(profile_name, out_index)) {
-    return RSMI_STATUS_INVALID_ARGS;
-  }
+  rsmi_status_t enumerate_status = RSMI_STATUS_SUCCESS;
+  std::vector<AmppProfileInternal> found = enumerate_profiles(*out_root, &enumerate_status);
+  if (enumerate_status != RSMI_STATUS_SUCCESS) return enumerate_status;
 
-  std::string profile_dir = *out_root + profile_name;
-  std::error_code ec;
-  if (!fs::exists(profile_dir, ec) || !fs::is_directory(profile_dir, ec)) {
-    if (ec) return convert_ampp_errno(ec.value());
-    return RSMI_STATUS_INVALID_ARGS;
+  const std::string requested(profile_name);
+  for (const auto& p : found) {
+    if (p.dir_name == requested || p.display_name == requested) {
+      *out_index = p.index;
+      if (out_dir_name != nullptr) *out_dir_name = p.dir_name;
+      return RSMI_STATUS_SUCCESS;
+    }
   }
-
-  return RSMI_STATUS_SUCCESS;
+  return RSMI_STATUS_INVALID_ARGS;
 }
 
 // node_-scoped fields (see amd::smi::is_node_scoped_field below) are only
@@ -429,6 +466,31 @@ constexpr char kNodeScopedFieldPrefix[] = "node_";
 
 bool is_node_scoped_field(const std::string& name) {
   return name.rfind(kNodeScopedFieldPrefix, 0) == 0;
+}
+
+std::vector<std::string> resolve_ampp_profile_display_names(
+    const std::vector<std::string>& directory_names, const std::vector<std::string>& raw_names) {
+  std::unordered_map<std::string, uint32_t> occurrences;
+  for (const auto& name : raw_names) {
+    if (!name.empty()) ++occurrences[name];
+  }
+  // A raw name colliding with ANY profile's directory name (not just
+  // another raw name) must also fall back -- otherwise two different
+  // profiles could resolve to the same display name (one by raw name,
+  // the other by directory-name fallback), making resolve_ampp_profile_dir's
+  // first-match lookup ambiguous between them.
+  const std::unordered_set<std::string> directory_name_set(directory_names.begin(),
+                                                           directory_names.end());
+
+  std::vector<std::string> display_names;
+  display_names.reserve(directory_names.size());
+  for (size_t i = 0; i < directory_names.size(); ++i) {
+    const std::string& raw_name = i < raw_names.size() ? raw_names[i] : std::string();
+    const bool usable =
+        !raw_name.empty() && occurrences[raw_name] == 1 && directory_name_set.count(raw_name) == 0;
+    display_names.push_back(usable ? raw_name : directory_names[i]);
+  }
+  return display_names;
 }
 
 }  // namespace amd::smi
@@ -497,7 +559,7 @@ rsmi_status_t rsmi_dev_ampp_profiles_get(uint32_t dv_ind, char version[RSMI_AMPP
   for (uint32_t i = 0; i < required; ++i) {
     rsmi_ampp_profile_t& p = profiles[i];
     memset(&p, 0, sizeof(p));
-    snprintf(p.name, sizeof(p.name), "%s", found[i].name.c_str());
+    snprintf(p.name, sizeof(p.name), "%s", found[i].display_name.c_str());
     p.index = found[i].index;
     p.is_active = (found[i].index == active_index);
     p.is_writable = is_writable_slot(writable_slots, found[i].index);
@@ -524,12 +586,13 @@ rsmi_status_t rsmi_dev_ampp_fields_get(uint32_t dv_ind, const char* profile_name
 
   std::string root;
   uint32_t index = 0;
-  rsmi_status_t resolve_ret = resolve_ampp_profile_dir(dev, profile_name, &root, &index);
+  std::string dir_name;
+  rsmi_status_t resolve_ret = resolve_ampp_profile_dir(dev, profile_name, &root, &index, &dir_name);
   if (resolve_ret != RSMI_STATUS_SUCCESS) {
     return resolve_ret;
   }
 
-  std::string profile_dir = root + profile_name;
+  std::string profile_dir = root + dir_name;
 
   rsmi_status_t enumerate_status = RSMI_STATUS_SUCCESS;
   std::vector<std::string> field_names = enumerate_field_names(profile_dir, &enumerate_status);

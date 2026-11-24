@@ -4,6 +4,7 @@
 """GPU AMPP (amdsmi power profile): get_ampp_profiles, get_ampp_fields,
 activate_ampp_profile, and configure_ampp_profile."""
 
+import re
 import unittest
 
 import common.common as common
@@ -59,7 +60,14 @@ class TestGpuAmpp(unittest.TestCase):
             for profile in profiles:
                 for key in ("name", "index", "is_active", "is_writable", "is_configured"):
                     self.assertIn(key, profile)
-                self.assertTrue(profile["name"].startswith("profile_"))
+                # name is the driver's readable name when published and
+                # unique, else the profile_<index> directory-name fallback --
+                # if it takes the fallback form, <index> must match this
+                # profile's own slot index.
+                self.assertTrue(profile["name"])
+                fallback_match = re.fullmatch(r"profile_(\d+)", profile["name"])
+                if fallback_match:
+                    self.assertEqual(int(fallback_match.group(1)), profile["index"])
                 if profile["is_active"]:
                     active_count += 1
 

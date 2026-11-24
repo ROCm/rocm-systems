@@ -7937,9 +7937,11 @@ def amdsmi_set_gpu_uma_carveout(processor_handle: processor_handle_t, option_ind
 # AMPP (amdsmi power profile) functions
 # Note: This is a kernel UAPI sysfs feature (app_modes/), not libdrm, and is
 # unrelated to the legacy amdsmi_get_gpu_power_profile_presets/
-# amdsmi_set_gpu_power_profile preset-mask API. Profile names, field names,
-# and units are all opaque strings enumerated at runtime -- never mapped to
-# an AMDSMI-defined enum here.
+# amdsmi_set_gpu_power_profile preset-mask API. Field names and units are
+# opaque strings enumerated at runtime -- never mapped to an AMDSMI-defined
+# enum here. Profile names are the driver's readable name when published and
+# unique, falling back to the profile_N directory name otherwise; either form
+# is accepted as a profile_name argument.
 
 
 def _ampp_profile_to_dict(profile) -> Dict[str, Any]:
@@ -7981,8 +7983,10 @@ def amdsmi_get_ampp_profiles(
         Tuple[str, List[dict]]: (version, profiles).
         version is the app_modes/profile_abi string (e.g. "1.0"); this is a
         single tree-wide value, not a per-profile one.
-        profiles is one dict per published profile_N, each with 'name',
-        'index', 'is_active', 'is_writable', 'is_configured'.
+        profiles is one dict per published profile, each with 'name' (the
+        driver's readable name if present and unique, else the profile_N
+        directory name), 'index', 'is_active', 'is_writable',
+        'is_configured'.
 
     Raises:
         AmdSmiParameterException: If processor_handle is invalid

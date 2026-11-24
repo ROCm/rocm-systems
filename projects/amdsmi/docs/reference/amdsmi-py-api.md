@@ -6613,7 +6613,7 @@ Output: Tuple of `(version, profiles)`:
 
 Field | Description
 ---|---
-`name` | Opaque profile name (e.g. `"profile_2"`)
+`name` | Driver-provided readable name if present and unique, else the `profile_N` directory name (e.g. `"profile_2"`)
 `index` | Slot index, as parsed from the `profile_N` dirname
 `is_active` | `True` if this is `app_modes/active_profile`
 `is_writable` | `True` if bit `index` is set in `config/writable_slot_mask`
@@ -6666,8 +6666,9 @@ AMDSMI-defined enum.
 Input parameters:
 
 * `processor_handle` the device handle
-* `profile_name` name of the profile to query (e.g. `"profile_2"`), as
-  returned by `amdsmi_get_ampp_profiles`
+* `profile_name` name of the profile to query -- either its `name` field or
+  its `profile_N` directory name (e.g. `"profile_2"`), as returned by
+  `amdsmi_get_ampp_profiles`
 
 Output: List of dicts, one per published field:
 
@@ -6691,7 +6692,7 @@ Exceptions that can be thrown by `amdsmi_get_ampp_fields` function:
 - `AMDSMI_STATUS_NO_DATA` - `profile_name` is a writable but unconfigured
   custom slot
 - `AMDSMI_STATUS_INVAL` - `profile_name` does not match any published
-  `profile_N` directory
+  profile's name or `profile_N` directory name
 - `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_slot_mask` content is
   malformed (missing `0x` prefix or unparsable)
 - `AMDSMI_STATUS_OUT_OF_RESOURCES` - The caller-supplied `fields` buffer is
@@ -6729,8 +6730,9 @@ Description: Activate an AMPP profile.
 Input parameters:
 
 * `processor_handle` the device handle
-* `profile_name` name of the profile to activate (e.g. `"profile_2"`), as
-  returned by `amdsmi_get_ampp_profiles`
+* `profile_name` name of the profile to activate -- either its `name` field
+  or its `profile_N` directory name (e.g. `"profile_2"`), as returned by
+  `amdsmi_get_ampp_profiles`
 
 Output: `None`
 
@@ -6744,7 +6746,7 @@ Exceptions that can be thrown by `amdsmi_activate_ampp_profile` function:
 - `AMDSMI_STATUS_NOT_SUPPORTED` - The device has no `app_modes/`
 - `AMDSMI_STATUS_NO_PERM` - The caller lacks root/`CAP_SYS_ADMIN`
 - `AMDSMI_STATUS_INVAL` - `profile_name` does not match any published
-  `profile_N`
+  profile's name or `profile_N` directory name
 
 Example:
 
@@ -6774,8 +6776,9 @@ Description: Configure a custom AMPP profile slot.
 Input parameters:
 
 * `processor_handle` the device handle
-* `profile_name` name of the profile to configure (e.g. `"profile_5"`), as
-  returned by `amdsmi_get_ampp_profiles`
+* `profile_name` name of the profile to configure -- either its `name` field
+  or its `profile_N` directory name (e.g. `"profile_5"`), as returned by
+  `amdsmi_get_ampp_profiles`
 * `fields` list of dicts with `name` and `value` to stage (partial staging
   is allowed), but at least one field is required -- the driver's
   `config/commit` rejects with `-EINVAL` if `config/profile` was never set
@@ -6795,8 +6798,8 @@ Exceptions that can be thrown by `amdsmi_configure_ampp_profile` function:
   profile is not listed in `config/writable_slot_mask`
 - `AMDSMI_STATUS_NO_PERM` - The caller lacks root/`CAP_SYS_ADMIN`
 - `AMDSMI_STATUS_INVAL` - `profile_name` does not match any published
-  `profile_N`, `fields` contains a field name not recognized for this
-  profile, or `fields` is `None`/empty
+  profile's name or `profile_N` directory name, `fields` contains a field
+  name not recognized for this profile, or `fields` is `None`/empty
 - `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_slot_mask` content is
   malformed (missing `0x` prefix or unparsable)
 

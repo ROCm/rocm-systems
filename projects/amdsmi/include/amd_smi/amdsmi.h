@@ -10799,7 +10799,8 @@ typedef struct {
  * @cond @tag{gpu_bm_linux} @endcond
  */
 typedef struct {
-  char name[AMDSMI_MAX_STRING_LENGTH];  //!< Opaque profile name (e.g. "profile_2")
+  char name[AMDSMI_MAX_STRING_LENGTH];  //!< Driver-provided readable name if present and unique,
+                                        //!< else the profile_N directory name (e.g. "profile_2")
   uint32_t index;                       //!< Slot index, as parsed from the profile_N dirname
   bool is_active;                       //!< True if this is app_modes/active_profile
   bool is_writable;                     //!< True if index's bit is set in config/writable_slot_mask
@@ -10875,8 +10876,9 @@ amdsmi_status_t amdsmi_get_ampp_profiles(amdsmi_processor_handle processor_handl
  *
  *  @param[in] processor_handle Device to query
  *
- *  @param[in] profile_name Name of the profile to query (e.g. "profile_2"),
- *  as returned by ::amdsmi_get_ampp_profiles
+ *  @param[in] profile_name Name of the profile to query -- either its
+ *  amdsmi_ampp_profile_t::name or its profile_N directory name (e.g.
+ *  "profile_2"), as returned by ::amdsmi_get_ampp_profiles
  *
  *  @param[in,out] num_fields On input, the capacity of @p fields (ignored if
  *  @p fields is NULL). On output, the number of fields currently published
@@ -10895,7 +10897,8 @@ amdsmi_status_t amdsmi_get_ampp_profiles(amdsmi_processor_handle processor_handl
  *          ::AMDSMI_STATUS_NO_DATA if @p profile_name is a writable but
  *          unconfigured custom slot (e.g. an empty profile_5),
  *          ::AMDSMI_STATUS_INVAL if @p profile_name does not match any
- *          profile_N directory currently published, or @p num_fields is NULL,
+ *          currently published profile's name or profile_N directory name,
+ *          or @p num_fields is NULL,
  *          ::AMDSMI_STATUS_UNEXPECTED_DATA if a field or limits/min|max
  *          file exists but its content does not parse, or if
  *          config/writable_slot_mask exists but its content does not parse
@@ -10917,7 +10920,8 @@ amdsmi_status_t amdsmi_get_ampp_fields(amdsmi_processor_handle processor_handle,
  *
  *  @param[in] processor_handle Device to modify
  *
- *  @param[in] profile_name Name of the profile to activate (e.g.
+ *  @param[in] profile_name Name of the profile to activate -- either its
+ *  amdsmi_ampp_profile_t::name or its profile_N directory name (e.g.
  *  "profile_2"), as returned by ::amdsmi_get_ampp_profiles
  *
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success,
@@ -10925,7 +10929,7 @@ amdsmi_status_t amdsmi_get_ampp_fields(amdsmi_processor_handle processor_handle,
  *          ::AMDSMI_STATUS_NO_PERM if the caller lacks write permission on
  *          app_modes/active_profile (typically requires root/CAP_SYS_ADMIN),
  *          ::AMDSMI_STATUS_INVAL if @p profile_name does not match any
- *          published profile_N
+ *          published profile's name or profile_N directory name
  */
 amdsmi_status_t amdsmi_activate_ampp_profile(amdsmi_processor_handle processor_handle,
                                              const char* profile_name);
@@ -10960,7 +10964,8 @@ amdsmi_status_t amdsmi_activate_ampp_profile(amdsmi_processor_handle processor_h
  *
  *  @param[in] processor_handle Device to modify
  *
- *  @param[in] profile_name Name of the profile to configure (e.g.
+ *  @param[in] profile_name Name of the profile to configure -- either its
+ *  amdsmi_ampp_profile_t::name or its profile_N directory name (e.g.
  *  "profile_5"), as returned by ::amdsmi_get_ampp_profiles
  *
  *  @param[in] fields Array of fields to stage; must be non-NULL with at
@@ -10975,9 +10980,9 @@ amdsmi_status_t amdsmi_activate_ampp_profile(amdsmi_processor_handle processor_h
  *          the files under app_modes/<profile_name>/config/ (typically requires
  *          root/CAP_SYS_ADMIN),
  *          ::AMDSMI_STATUS_INVAL if @p profile_name does not match any
- *          published profile_N, if @p fields contains a field name not
- *          recognized for this profile, or if @p fields is NULL or
- *          @p num_fields == 0,
+ *          published profile's name or profile_N directory name, if
+ *          @p fields contains a field name not recognized for this profile,
+ *          or if @p fields is NULL or @p num_fields == 0,
  *          ::AMDSMI_STATUS_UNEXPECTED_DATA if config/writable_slot_mask
  *          exists but its content does not parse as a well-formed hex
  *          bitmask
