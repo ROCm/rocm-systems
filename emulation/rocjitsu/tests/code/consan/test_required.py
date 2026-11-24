@@ -82,6 +82,89 @@ def set_property(test, name, value):
 
 
 class RequiredCoverage(unittest.TestCase):
+    def test_tensile_harness_and_original_gemm_cannot_be_omitted_or_skipped(self):
+        required = required_names()
+        for name in (
+            'ConSanTensileHarness.Guards',
+            'ConSanSimTensileE2E.gfx1250.wave32.fp32',
+        ):
+            with self.subTest(name=name):
+                self.assertTrue(name in required, name)
+                with self.assertRaisesRegex(
+                    ValueError, 'Required ConSan registrations missing'
+                ):
+                    validate_selected([{'name': item} for item in required - {name}])
+                for skipped in (False, True):
+                    with self.subTest(skipped=skipped):
+                        root = ET.Element('testsuite')
+                        for item in required:
+                            if item == name and not skipped:
+                                continue
+                            case = ET.SubElement(root, 'testcase', name=item)
+                            if item == name:
+                                ET.SubElement(case, 'skipped')
+                        with self.assertRaisesRegex(ValueError, name):
+                            validate_results(root)
+
+    def test_tensile_physical_twin_requires_native_execution_properties(self):
+        name = 'ConSanPhysicalTensileE2E.gfx1250.wave32.fp32'
+        self.assertTrue(name in physical_names(), name)
+        tests = paired_registrations()
+        validate_physical_registrations(tests)
+        with self.assertRaisesRegex(
+            ValueError, 'Physical ConSan registrations missing'
+        ):
+            validate_physical_registrations(
+                [test for test in tests if test['name'] != name]
+            )
+        for property_name, invalid in (
+            ('LABELS', ['consan', 'simulator', 'physical-gpu']),
+            ('SKIP_RETURN_CODE', 0),
+            ('RESOURCE_LOCK', ['consan-gfx1100']),
+        ):
+            with self.subTest(property_name=property_name):
+                tests = paired_registrations()
+                test = next(test for test in tests if test['name'] == name)
+                set_property(test, property_name, invalid)
+                with self.assertRaisesRegex(
+                    ValueError, 'invalid physical execution properties'
+                ):
+                    validate_physical_registrations(tests)
+        for option in ('--launcher', '--config', '--require-agent'):
+            with self.subTest(option=option):
+                tests = paired_registrations()
+                test = next(test for test in tests if test['name'] == name)
+                test['command'].append(option)
+                with self.assertRaisesRegex(ValueError, 'requests simulator execution'):
+                    validate_physical_registrations(tests)
+
+    def test_tensile_simulator_twin_cannot_skip_or_fall_back_to_native(self):
+        name = 'ConSanSimTensileE2E.gfx1250.wave32.fp32'
+        self.assertTrue(name in required_names(), name)
+        tests = paired_registrations()
+        with self.assertRaisesRegex(ValueError, 'required simulator twin missing'):
+            validate_physical_registrations(
+                [test for test in tests if test['name'] != name]
+            )
+        twin = next(test for test in tests if test['name'] == name)
+        set_property(twin, 'SKIP_RETURN_CODE', 77)
+        with self.assertRaisesRegex(
+            ValueError, 'invalid required simulator properties'
+        ):
+            validate_physical_registrations(tests)
+        for option, width in (
+            ('--launcher', 2),
+            ('--config', 2),
+            ('--require-agent', 1),
+        ):
+            with self.subTest(option=option):
+                tests = paired_registrations()
+                twin = next(test for test in tests if test['name'] == name)
+                offset = twin['command'].index(option)
+                del twin['command'][offset : offset + width]
+                with self.assertRaisesRegex(ValueError, f'expected one {option}'):
+                    validate_physical_registrations(tests)
+
     def test_core_multi_workgroup_regressions_cannot_be_omitted(self):
         expected = {
             'ConSanHsaPlugin.CompleteWorkgroupsPublishAllRowsAndCaptureTheirFullExtent',

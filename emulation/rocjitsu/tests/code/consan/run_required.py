@@ -108,6 +108,8 @@ def required_names():
     names = {
         'ConSanPrepareCli.TraceCapabilityCoverage',
         'ConSanPrefillHarness.Guards',
+        'ConSanTensileHarness.Guards',
+        'ConSanSimTensileE2E.gfx1250.wave32.fp32',
         'ConSanConfigure.EnvironmentOnlySdk',
         'ConSanRuntimeIntegration.Guards',
         'ConSanRuntime.SymbolBoundary',
