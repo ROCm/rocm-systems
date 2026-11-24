@@ -15850,7 +15850,7 @@ class CodeGenerator:
                         if (
                             _rj_arith_arithmetic
                             and self.isa_spec.arch_name == 'rdna3_5'
-                            and inst.name in ('V_RCP_IFLAG_F32', 'V_SQRT_F32')
+                            and inst.name == 'V_RCP_IFLAG_F32'
                         ):
                             # Reject before SDWA/DPP stages observable operand reads.
                             _pre_execute_guard = (

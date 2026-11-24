@@ -907,7 +907,8 @@ def test_fp8_narrow_modes_and_partial_destination(stochastic):
         name = 'V_CVT_' + ('SR_' if stochastic else 'PK_') + kind + '_F32'
         body = gen_fp8_narrow(context('rdna4', name, ['dst'], ['a', 'b'], is_vop3=True))
         assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64')
-        assert 'execute_binary32' in body
+        assert 'execute_float_pack' in body
+        assert 'RJ_ARITH_FP_FLUSH_INPUT_DENORMALS' in body
         assert 'arithmetic_flags()' in body
         assert 'RJ_ARITH_FP16_OVFL' in body
         assert 'RJ_ARITH_ALU_ABS_A' in body and 'RJ_ARITH_ALU_NEG_A' in body
@@ -1165,7 +1166,7 @@ def test_generated_float_pack_methods_have_no_legacy_bypass(arch):
             assert 'try_execute_' not in body, match[1]
             assert 'amdgpu::execute_v_' not in body, match[1]
             checked += 1
-    assert checked == 14
+    assert checked == (22 if arch == 'rdna4' else 14)
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4', 'cdna3', 'cdna4', 'cdna5'])
@@ -4526,10 +4527,10 @@ def test_older_native_f64_reuses_raw_host_model(arch):
     'name', ['V_RCP_F32', 'V_RCP_IFLAG_F32', 'V_RSQ_F32', 'V_SQRT_F32']
 )
 @pytest.mark.parametrize('vop3', [False, True])
-def test_older_roots_reuse_the_inherited_cdna_model(arch, name, vop3):
+def test_older_root_architecture_routes(arch, name, vop3):
     body = gen_float_unary32(context(arch, name, ['dst'], ['src'], is_vop3=vop3))
-    assert f'rj_arith_{name.lower()}_w32_gfx942,' in body
-    assert f'rj_arith_{name.lower()}_w64_gfx942,' in body
+    suffix = '_gfx10' if arch in ('rdna1', 'rdna2') and name == 'V_SQRT_F32' else '_gfx942'
+    assert_routes_to(body, 'rj_arith_' + name.lower(), suffix)
     assert 'guest_rounding=*/false' in body
     assert ('compatibility_all_exec=*/true' in body) == (
         name in {'V_RCP_IFLAG_F32', 'V_SQRT_F32'}
@@ -4625,6 +4626,9 @@ def test_rdna35_root_mode3_refuses_before_operand_staging(arch, name, vop3):
     source = (root / arch / f'{encoding}_exec.cpp').read_text()
     cls = ''.join(word.title() for word in (name + '_' + encoding).split('_'))
     execute = source.split(f'void {cls}::execute_impl', 1)[1].split('\n}', 1)[0]
+    if name == 'V_SQRT_F32':
+        assert 'UnsupportedOperandValue' not in execute
+        return
     assert execute.index('UnsupportedOperandValue') < execute.index(
         'execute_modifier_impl'
     )

@@ -531,18 +531,18 @@ FP32 LDEXP on gfx908/gfx90a/gfx1010/gfx1030 reuses the gfx942 API's
 inherited always-quiet NaN, guest rounding and older output-modifier policy.
 Scalar, AVX2 and AVX-512 paths support arbitrary encodings; SIMD repairs only
 subnormal/boundary lanes. Compatibility and allow-Loose use the inherited model;
-explicit exact modes remain unqualified. gfx1150 shares RDNA 3's unsuffixed
+explicit exact modes remain unqualified. Gfx1010/gfx1030 FP32 SQRT uses the RDNA status classifier with the GFX10 SDWA output policy. gfx1150 shares RDNA 3's unsuffixed
 FP32 LDEXP entry point (mode 2).
 The integer exponent does not receive floating-point source modifiers.
 
 ## Older native math
 
-Gfx908/gfx90a/gfx1010/gfx1030 FP32 RCP, RCP_IFLAG, RSQ and SQRT use
+Gfx908/gfx90a/gfx1010/gfx1030 FP32 RCP, RCP_IFLAG and RSQ, plus gfx908/gfx90a SQRT, use
 rj-arith's inherited scalar and SIMD models. FP32 EXP/LOG/SIN/COS also use
 these models on the same targets, as do CDNA1/2 EXP_LEGACY/LOG_LEGACY.
 Compatibility preserves their
 existing numeric and FP-status policy; explicit empirical semantics remain
-unqualified. gfx1150 shares RDNA 3's unsuffixed exact-capable FP16/FP32/FP64
+unqualified. Gfx1010/gfx1030 FP32 SQRT uses the RDNA status classifier with the GFX10 SDWA output policy. gfx1150 shares RDNA 3's unsuffixed exact-capable FP16/FP32/FP64
 math and division entry points (mode 2). The VM retains operand access, destination placement and trap delivery.
 
 The gfx942/gfx950 FP32 and FP16 native math APIs also own SDWA output controls
@@ -605,12 +605,10 @@ flushing (`FP_DENORM` `1` or `2`), or split `F16`/`F32` input-denormal flags in
 
 ### RDNA3.5 decoded RCP_IFLAG/SQRT qualification
 
-The RDNA3.5 `V_RCP_IFLAG_F32` and `V_SQRT_F32` decoded routes use the shared
-RDNA numeric implementations in mode 2. Active mode-3 requests are refused
-before operand staging or writes: the inherited status classifiers do not yet
-match captured subnormal, signaling-NaN, inexact, and modifier-suppression behavior.
-Empty EXEC remains a no-op. Compatibility and Loose retain their current policy.
-This restriction does not change the shared library APIs used by other targets.
+RDNA3.5 uses the gfx1100 numerical and status model for `V_SQRT_F32` under the family
+equivalence assumption. Native gfx115x status was not measured. `V_RCP_IFLAG_F32`
+uses the shared numerical model in mode 2 and refuses active mode-3 requests before
+operand staging. Compatibility retains its family-specific RCP_IFLAG behavior.
 
 ## RDNA1 (`gfx1010`) FP32 MAC/MAD
 
