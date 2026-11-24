@@ -3,8 +3,6 @@
 
 #include "rocjitsu/vm/amdgpu/pci/vram_store.h"
 
-#include "simdojo/components/backing_store_id.h"
-
 #include "util/log.h"
 
 #include <fcntl.h>
@@ -63,7 +61,6 @@ VramStore::VramStore(const std::string &name, uint64_t bytes, uint64_t aperture_
     fd_ = -1;
     return;
   }
-  backing_id_ = simdojo::allocate_backing_store_id();
 }
 
 VramStore::~VramStore() {

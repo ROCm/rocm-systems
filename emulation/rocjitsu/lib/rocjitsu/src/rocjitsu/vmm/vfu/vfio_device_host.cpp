@@ -77,7 +77,7 @@ constexpr std::size_t kInitialSgEntries = 8;
 class TerminalPeerTransfer final : public amdgpu::VmDeferredTransfer {
 public:
   explicit TerminalPeerTransfer(amdgpu::VmAccessOutcome outcome) : outcome_(outcome) {}
-  void submit() override {}
+  void submit(CacheAllocation) override {}
   [[nodiscard]] amdgpu::VmAccessOutcome poll(std::span<std::byte>) override { return outcome_; }
   [[nodiscard]] amdgpu::VmAccessOutcome reconcile_revocation(std::span<std::byte>) override {
     return outcome_;
@@ -460,9 +460,7 @@ VfioDeviceHost::prepare_peer_read(uint64_t requester_generation, uint64_t iova, 
   if (!transfer) {
     return terminal_peer_token(length, transfer.outcome);
   }
-  return amdgpu::VmTransferToken(std::move(transfer.operation), length,
-                                 amdgpu::VmDeferredWriteMaintenance::Caller,
-                                 /*peer_origin=*/true);
+  return amdgpu::VmTransferToken(std::move(transfer.operation), length);
 }
 
 std::optional<amdgpu::VmTransferToken>

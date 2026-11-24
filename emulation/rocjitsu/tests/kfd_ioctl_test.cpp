@@ -9401,6 +9401,20 @@ TEST_F(KfdPeerBindingTest, CuScalarAndVectorPeerReadsReuseRequesterCache) {
   EXPECT_GT(endpoint->diagnostics().effects, before_refetch)
       << "a stale reply must not install a requester cache line";
 
+  // Maintenance on the imported alias of a different line must allow this
+  // sampled reply to populate the requester caches.
+  constexpr size_t kPendingOffset = 1536;
+  issue_scalar(kPendingOffset);
+  ASSERT_EQ(wave->state(), rocjitsu::amdgpu::WfState::VM_RETRY);
+  const uint64_t before_pending = endpoint->diagnostics().effects;
+  ASSERT_TRUE(engine_.step());
+  ASSERT_EQ(endpoint->diagnostics().effects, before_pending + 1);
+  write_alias(kDelayedOffset, kDelayedAfter);
+  finish_scalar(0);
+  const uint64_t after_unrelated_write = endpoint->diagnostics().effects;
+  run_scalar(kPendingOffset, 0);
+  EXPECT_EQ(endpoint->diagnostics().effects, after_unrelated_write);
+
   // A completed peer read keeps its architectural result if its VM access is
   // invalidated before CU polling, but its old cache namespace cannot receive
   // the optional fill.

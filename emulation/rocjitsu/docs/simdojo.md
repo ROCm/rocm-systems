@@ -217,6 +217,10 @@ requires the child to fit inside its parent. An owner can also supply byte
 operations through `BackingRangeAccess`, as the peer-fabric coherence tests
 do for an existing `GpuMemory`.
 
+Each KFD buffer backing and PCI VRAM store owns a `BackingStoreIdentity`.
+Construction assigns it a nonzero ID. A mapping or subview copies that
+number and its backing offset so cache maintenance can recognize aliases.
+
 **RegisterFile** (`register_file.h`) provides typed register storage with
 indexed read/write access. **VectorReg** (`vector_reg.h`) models a
 SIMD-width vector register with per-element access.

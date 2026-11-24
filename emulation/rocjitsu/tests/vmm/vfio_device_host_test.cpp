@@ -26,7 +26,6 @@
 #include "rocjitsu/vmm/vfu/vfio_device_host.h"
 #include "rocjitsu/vmm/vfu/vfio_server.h"
 #include "rocjitsu/vmm/vfu/vfio_target_grants.h"
-#include "simdojo/components/backing_store_id.h"
 #include "util/diagnostic.h"
 #include "vfio_user_client.h"
 
@@ -60,6 +59,7 @@ extern "C" {
 #include <poll.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -290,11 +290,13 @@ public:
   [[nodiscard]] unsigned bar_calls() const { return bar_calls_.load(); }
 
   [[nodiscard]] bool seal() {
-    if (!usable_ ||
+    struct stat backing_stat = {};
+    if (!usable_ || ::fstat(backing_.get(), &backing_stat) != 0 ||
         ::fcntl(backing_.get(), F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) != 0) {
       return false;
     }
-    backing_id_ = simdojo::allocate_backing_store_id();
+    // Each test BAR owns a memfd. Duplicated descriptors share its inode.
+    backing_id_ = backing_stat.st_ino;
     return true;
   }
 
@@ -1496,6 +1498,7 @@ TEST(VfioTargetGrants, Gfx12GartPeerReadWriteUsesFabricWithStockPageTableWalks) 
   auto access = vm.snapshot_pinned(handle);
   ASSERT_TRUE(access.has_value());
 
+  ASSERT_TRUE(endpoint->enable_effect_trace(1));
   std::array<std::byte, 4> read{};
   rocjitsu::amdgpu::VmTransferToken token;
   std::size_t completed = 0;
@@ -1510,10 +1513,12 @@ TEST(VfioTargetGrants, Gfx12GartPeerReadWriteUsesFabricWithStockPageTableWalks) 
   }
   ASSERT_EQ(completed, read.size());
   EXPECT_EQ(read, peer_data);
-  const auto completed_read = token.take_completed_read();
-  ASSERT_TRUE(completed_read.has_value());
-  EXPECT_TRUE(completed_read->stamp.covers(pair.owner().backing_id(), kFdOffset + kOwnerOffset,
-                                           read.size()));
+  const auto effects = endpoint->diagnostics().committed_effects;
+  ASSERT_EQ(effects.size(), 1u);
+  EXPECT_EQ(effects.front().backing_id, pair.owner().backing_id());
+  EXPECT_EQ(effects.front().backing_offset, kFdOffset + kOwnerOffset);
+  EXPECT_EQ(effects.front().bytes, read.size());
+  EXPECT_FALSE(effects.front().write);
   EXPECT_EQ(endpoint->diagnostics().effects, 1u);
 
   constexpr std::array<std::byte, 4> replacement{std::byte{0x01}, std::byte{0x02}, std::byte{0x03},
