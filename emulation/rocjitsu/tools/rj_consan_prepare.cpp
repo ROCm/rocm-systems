@@ -26,12 +26,12 @@ bool write(const std::filesystem::path &path, std::span<const uint8_t> bytes) {
 int run(int argc, char **argv) {
   std::vector<std::string_view> entries;
   std::filesystem::path destination;
-  if (argc < 5) {
+  if (argc < 4) {
     std::cerr << "Usage: rj_consan_prepare ORIGINAL TARGET ENTRY NEW-DIRECTORY "
                  "[--profile lds|execution-trace] [--flat-policy=likely|strict] [--require-all]\n"
                  "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY "
-                 "[--profile lds|execution-trace] --entry NAME "
-                 "[--entry NAME] [--flat-policy=likely|strict] [--require-all]\n"
+                 "[--profile lds|execution-trace] [--entry NAME ...] "
+                 "[--flat-policy=likely|strict] [--require-all]\n"
                  "--flat-policy applies only to the LDS profile.\n";
     return 2;
   }
@@ -40,9 +40,9 @@ int run(int argc, char **argv) {
   bool profile_seen = false;
   bool policy_seen = false;
   bool require_all = false;
-  const bool explicit_entries = std::string_view(argv[4]).starts_with("--");
+  const bool positional_entry = argc >= 5 && !std::string_view(argv[4]).starts_with("--");
   int index = 5;
-  if (!explicit_entries) {
+  if (positional_entry) {
     entries.push_back(argv[3]);
     destination = argv[4];
   } else {
@@ -51,7 +51,7 @@ int run(int argc, char **argv) {
   }
   while (index < argc) {
     const std::string_view option(argv[index]);
-    if ((option == "--profile" || (option == "--entry" && explicit_entries)) && index + 1 < argc) {
+    if ((option == "--profile" || (option == "--entry" && !positional_entry)) && index + 1 < argc) {
       const std::string_view value(argv[index + 1]);
       if (option == "--profile" && !profile_seen &&
           (value == "lds" || value == "execution-trace")) {
@@ -80,10 +80,6 @@ int run(int argc, char **argv) {
                    "--flat-policy=likely|strict or one --require-all\n";
       return 2;
     }
-  }
-  if (entries.empty()) {
-    std::cerr << "At least one --entry NAME is required\n";
-    return 2;
   }
   if (policy_seen && scope == rocjitsu::consan::ScopeKind::ExecutionTrace) {
     std::cerr << "--flat-policy applies only to the LDS profile\n";
