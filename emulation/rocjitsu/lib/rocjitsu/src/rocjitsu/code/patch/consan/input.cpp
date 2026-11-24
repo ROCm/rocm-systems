@@ -14,6 +14,7 @@
 #include "rocjitsu/code/analysis/def_use_chain.h"
 #include "rocjitsu/code/analysis/exec_state.h"
 #include "rocjitsu/code/basic_block.h"
+#include "rocjitsu/code/kernel_scope.h"
 #include "rocjitsu/code/patch/code_object_patcher.h"
 #include "rocjitsu/code/patch/entry_prologue.h"
 #include "rocjitsu/code/patch/kernel_text_layout.h"
@@ -359,12 +360,12 @@ struct FlatPointers {
 
 Result collect_trace_code(const std::vector<std::unique_ptr<BasicBlock>> &blocks,
                           InputProgram &program, RegisterSet &used, const InputLimits &limits,
-                          InputError &error) {
+                          InputError &error, bool qualified_pc_flow) {
   size_t instruction_count = 0;
   for (const std::unique_ptr<BasicBlock> &block : blocks) {
     if (block->has_implicit_terminator() ||
-        block->successor_issue() != BasicBlock::SuccessorIssue::None ||
-        !block->call_edges().empty()) {
+        (!qualified_pc_flow && (block->successor_issue() != BasicBlock::SuccessorIssue::None ||
+                                !block->call_edges().empty()))) {
       return reject(error, InputErrorCode::UnsupportedFlow, "original control flow is not closed",
                     block->start_offset());
     }
@@ -373,7 +374,7 @@ Result collect_trace_code(const std::vector<std::unique_ptr<BasicBlock>> &blocks
         return reject(error, InputErrorCode::ResourceLimit, "instruction analysis budget exceeded");
       }
       const uint64_t offset = instruction.src_loc();
-      if ((instruction.flags() & (INDIRECT_BRANCH | INDIRECT_CALL)) != 0) {
+      if (!qualified_pc_flow && (instruction.flags() & (INDIRECT_BRANCH | INDIRECT_CALL)) != 0) {
         return reject(error, InputErrorCode::UnsupportedFlow, "indirect transfer is outside MVP",
                       offset);
       }
@@ -391,7 +392,7 @@ Result collect_trace_code(const std::vector<std::unique_ptr<BasicBlock>> &blocks
         return reject(error, InputErrorCode::UnsupportedInstruction,
                       "execution tracing does not admit packed permute adjacency", offset);
       const std::string_view name = instruction.mnemonic();
-      if (name == "s_getpc_b64" || name == "s_get_pc_i64") {
+      if (!qualified_pc_flow && (name == "s_getpc_b64" || name == "s_get_pc_i64")) {
         return reject(error, InputErrorCode::UnsupportedFlow,
                       "execution tracing does not admit guest code-address introspection", offset);
       }
@@ -431,9 +432,9 @@ Result collect_trace_code(const std::vector<std::unique_ptr<BasicBlock>> &blocks
 Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blocks,
                              const AmdGpuCodeObject &object, InputProgram &program,
                              RegisterSet &used, LocalHelper &call, const InputLimits &limits,
-                             InputError &error) {
+                             InputError &error, bool qualified_pc_flow) {
   if (program.scope == ScopeKind::ExecutionTrace) {
-    return collect_trace_code(blocks, program, used, limits, error);
+    return collect_trace_code(blocks, program, used, limits, error, qualified_pc_flow);
   }
   std::vector<BasicBlock *> scope;
   for (const auto &block : blocks)
@@ -764,7 +765,7 @@ FailureOr<InputProgram> InputImage::analyze_entry(std::string_view entry, InputE
   }
   if (kernels_.size() > 1) {
     for (const std::unique_ptr<BasicBlock> &block : blocks.value()) {
-      if (!block->call_edges().empty()) {
+      if (requested_scope != ScopeKind::ExecutionTrace && !block->call_edges().empty()) {
         return reject(error, InputErrorCode::UnsupportedFlow,
                       "LDS helper calls require a single-kernel code object",
                       block->start_offset());
@@ -780,9 +781,37 @@ FailureOr<InputProgram> InputImage::analyze_entry(std::string_view entry, InputE
       }
     }
   }
+  bool qualified_pc_flow = false;
+  if (requested_scope == ScopeKind::ExecutionTrace &&
+      std::ranges::any_of(blocks.value(), [](const std::unique_ptr<BasicBlock> &block) {
+        return std::ranges::any_of(block->instructions(), [](const Instruction &inst) {
+          return (inst.flags() & (INDIRECT_BRANCH | INDIRECT_CALL)) != 0;
+        });
+      })) {
+    std::vector<BasicBlock *> original_scope;
+    for (const std::unique_ptr<BasicBlock> &block : blocks.value())
+      original_scope.push_back(block.get());
+    std::vector<uint64_t> hardware_entries;
+    for (const KernelDescriptorInfo &descriptor : kernels_)
+      hardware_entries.push_back(descriptor.entry_text_offset);
+    const std::vector<BasicBlock *>::const_iterator original_entry =
+        std::ranges::find(original_scope, kernel.entry_text_offset, &BasicBlock::start_offset);
+    if (original_entry == original_scope.end())
+      return reject(error, InputErrorCode::UnsupportedFlow, "original entry has no decoded block");
+    util::StringDiagnostic flow_error;
+    if (qualify_closed_kernel_pc_flow(original_scope, **original_entry, hardware_entries,
+                                      target_.public_id, flow_error.emitter())
+            .failed())
+      return reject(error, InputErrorCode::UnsupportedFlow,
+                    "execution tracing does not admit guest code-address introspection or "
+                    "unclosed computed control flow: " +
+                        flow_error.message());
+    qualified_pc_flow = true;
+  }
   RegisterSet used;
   LocalHelper call;
-  if (collect_original_code(blocks.value(), object_, program, used, call, limits_, error)
+  if (collect_original_code(blocks.value(), object_, program, used, call, limits_, error,
+                            qualified_pc_flow)
           .failed() ||
       validate_original_registers(used, metadata.value().vgprs, program, error).failed()) {
     return Result::failure();

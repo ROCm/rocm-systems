@@ -43,6 +43,8 @@ foreach(
         unknown-matrix
         native-scalar-only
         preload
+        pc-flow
+        pc-flow-multi
 )
     set(_variant_object ${_fixture_dir}/multi-entry-${_variant}.o)
     set(_variant_image ${_fixture_dir}/multi-entry-${_variant}.hsaco)
@@ -75,6 +77,10 @@ foreach(
         set(_variant_defines -DMK_NATIVE_SCALAR=1 -DMK_ENTRY_MASK=4)
     elseif(_variant STREQUAL "preload")
         set(_variant_defines -DMK_PRELOAD=1)
+    elseif(_variant STREQUAL "pc-flow")
+        set(_variant_defines -DMK_PC_FLOW=1)
+    elseif(_variant STREQUAL "pc-flow-multi")
+        set(_variant_defines -DMK_PC_FLOW=2)
     endif()
     add_custom_command(
         OUTPUT ${_variant_object}
