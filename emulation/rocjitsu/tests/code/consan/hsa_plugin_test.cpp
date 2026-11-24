@@ -6,6 +6,7 @@
 #include "rocjitsu/code/consan/capture.h"
 #include "rocjitsu/code/consan/encoding.h"
 #include "rocjitsu/code/consan/image/artifact.h"
+#include "rocjitsu/code/kernel_descriptor_abi.h"
 #include "rocjitsu/hooks/consan/api.h"
 #include "rocjitsu/hooks/consan/testing.h"
 
@@ -531,15 +532,12 @@ protected:
     if (attribute == HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_OBJECT)
       *static_cast<uint64_t *>(value) = 0x123400 + index * 0x100;
     else if (attribute == HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_SIZE) {
-      uint32_t bytes = entry.binding.original_kernarg_bytes;
-      if (entry.selected) {
-        const std::optional<KernargExtensionLayout> layout =
-            make_kernarg_extension_layout(bytes, kContextPointerPayloads);
-        if (!layout)
-          return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-        bytes = layout->wrapper_size;
-      }
-      *static_cast<uint32_t *>(value) = bytes;
+      const std::optional<uint32_t> bytes = wire::read_u32(
+          current_->loaded_image_, entry.binding.prepared_descriptor_offset +
+                                       offsetof(amdhsa::kernel_descriptor_t, kernarg_size));
+      if (!bytes)
+        return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+      *static_cast<uint32_t *>(value) = *bytes;
     } else if (attribute == HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_ALIGNMENT)
       *static_cast<uint32_t *>(value) = 16;
     else if (attribute == HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_GROUP_SEGMENT_SIZE)
@@ -1732,6 +1730,104 @@ TEST_F(ConSanApplicationHsaPlugin, SelectedArtifactInstallStillRequiresACaptureP
   EXPECT_FALSE(load_(&table_, 0, 0, nullptr));
   EXPECT_EQ(core_.hsa_code_object_reader_create_from_memory_fn, create_reader);
   EXPECT_EQ(core_.hsa_init_fn, original_initialization_);
+}
+
+TEST_F(ConSanApplicationHsaPlugin, NativeUnspecifiedKernargHintRetainsTheMetadataExtent) {
+  ASSERT_EQ(image_facts_.entries.size(), 1u);
+  const ImageEntryFacts &entry = image_facts_.entries.front();
+  ASSERT_GT(entry.binding.original_kernarg_bytes, 0u);
+  ASSERT_TRUE(wire::write_u32(original_,
+                              entry.key + offsetof(amdhsa::kernel_descriptor_t, kernarg_size), 0));
+  configure_native_image();
+  ASSERT_TRUE(bind());
+  EXPECT_EQ(image_facts_.entries.front().binding.original_kernarg_bytes, argument_extent_);
+  uint32_t bytes = UINT32_MAX;
+  EXPECT_EQ(core_.hsa_executable_symbol_get_info_fn(
+                {10}, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_SIZE, &bytes),
+            HSA_STATUS_SUCCESS);
+  EXPECT_EQ(bytes, 0u);
+}
+
+TEST_F(ConSanApplicationHsaPlugin, NativeExplicitKernargHintCannotLoadAsZero) {
+  configure_native_image();
+  ASSERT_GT(image_facts_.entries.front().binding.original_kernarg_bytes, 0u);
+  EXPECT_NE(finish_(), 0);
+  unload_();
+  installed_ = false;
+  core_.hsa_executable_symbol_get_info_fn =
+      [](hsa_executable_symbol_t symbol, hsa_executable_symbol_info_t attribute, void *value) {
+        if (attribute == HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_SIZE) {
+          *static_cast<uint32_t *>(value) = 0;
+          return HSA_STATUS_SUCCESS;
+        }
+        return symbol_info(symbol, attribute, value);
+      };
+  installed_ = load_(&table_, 0, 0, nullptr);
+  ASSERT_TRUE(installed_);
+  EXPECT_FALSE(bind());
+  EXPECT_NE(finish_(), 0);
+  EXPECT_FALSE(std::filesystem::exists(capture_));
+}
+
+TEST_F(ConSanHsaPlugin, SelectedUnspecifiedKernargHintPreservesQueryAndCapturesEffectiveArguments) {
+  EXPECT_NE(finish_(), 0);
+  unload_();
+  installed_ = false;
+  ASSERT_EQ(image_facts_.entries.size(), 1u);
+  ImageEntryFacts &entry = image_facts_.entries.front();
+  ASSERT_TRUE(entry.selected.has_value());
+  ASSERT_GT(entry.binding.original_kernarg_bytes, 0u);
+  ASSERT_TRUE(wire::write_u32(original_,
+                              entry.key + offsetof(amdhsa::kernel_descriptor_t, kernarg_size), 0));
+  image_facts_.original = {.sha256 = digest(original_), .bytes = original_.size()};
+  entry.selected->original = image_facts_.original;
+  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(image_facts_);
+  ASSERT_TRUE(encoded.succeeded());
+  const std::filesystem::path artifact = directory_ / "unspecified-source";
+  std::filesystem::copy(artifact_fixture(), artifact, std::filesystem::copy_options::recursive);
+  std::ofstream output(artifact / "facts.bin", std::ios::binary | std::ios::trunc);
+  output.write(reinterpret_cast<const char *>(encoded.value().data()), encoded.value().size());
+  output.close();
+  ASSERT_TRUE(output);
+  ASSERT_EQ(::setenv("RJ_CONSAN_ARTIFACT_DIR", artifact.c_str(), 1), 0);
+  installed_ = load_(&table_, 0, 0, nullptr);
+  ASSERT_TRUE(installed_);
+  ASSERT_TRUE(bind());
+  uint32_t bytes = UINT32_MAX;
+  EXPECT_EQ(core_.hsa_executable_symbol_get_info_fn(
+                {10}, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_SIZE, &bytes),
+            HSA_STATUS_SUCCESS);
+  EXPECT_EQ(bytes, 0u);
+  ASSERT_TRUE(create_queue_and_signal());
+  const hsa_kernel_dispatch_packet_t packet = dispatch_packet(signal_);
+  handler_(&packet, 1, 0, handler_context_, packet_writer);
+  ASSERT_EQ(drain_(), 0);
+  ASSERT_EQ(finish_(), 0);
+  const FailureOr<Capture> capture = decode_capture(read_capture());
+  ASSERT_TRUE(capture.succeeded());
+  ASSERT_EQ(capture.value().executions.size(), 1u);
+  EXPECT_EQ(capture.value().executions.front().arguments.size(), argument_extent_);
+  EXPECT_TRUE(std::ranges::equal(capture.value().executions.front().arguments,
+                                 std::span(arguments_).first(argument_extent_)));
+}
+
+TEST_F(ConSanHsaPlugin, SelectedWrapperKernargSizeCannotBeUnspecified) {
+  EXPECT_NE(finish_(), 0);
+  unload_();
+  installed_ = false;
+  core_.hsa_executable_symbol_get_info_fn =
+      [](hsa_executable_symbol_t symbol, hsa_executable_symbol_info_t attribute, void *value) {
+        if (attribute == HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_SIZE) {
+          *static_cast<uint32_t *>(value) = 0;
+          return HSA_STATUS_SUCCESS;
+        }
+        return symbol_info(symbol, attribute, value);
+      };
+  installed_ = load_(&table_, 0, 0, nullptr);
+  ASSERT_TRUE(installed_);
+  EXPECT_FALSE(bind());
+  EXPECT_NE(finish_(), 0);
+  EXPECT_FALSE(std::filesystem::exists(capture_));
 }
 
 TEST_F(ConSanApplicationHsaPlugin, ChangedNativeImageBytesNeverReachTheUnderlyingLoader) {
