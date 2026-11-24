@@ -54,6 +54,7 @@
 #include "fakes/nccl_fakes.h"
 #include "fakes/rccl_mseg_fakes.h"
 #include "fakes/rma_fakes.h"
+#include "fakes/rocmwrap_fakes.h"
 
 // rma_proxy.cc declares params of its own. Route the generated bodies through
 // g_loadParam so they stay per-test controllable and the real ncclLoadParam is
@@ -327,9 +328,6 @@ protected:
         g_rmaProxyEnabled      = false;
         g_devrIsOneLsaTeam     = false;
         g_lsaTeamSize          = 1;
-        // DMABUF_ENABLE=0 keeps ncclRmaProxyRegMrSym on its plain regMrSym arm: the
-        // DMA-BUF arm reaches hsa_amd_portable_export_dmabuf through a function
-        // pointer no host-only build can satisfy.
         g_loadParam = [](const char* env, int64_t deftVal) {
             return std::strcmp(env, "DMABUF_ENABLE") == 0 ? 0 : deftVal;
         };
@@ -376,9 +374,7 @@ protected:
         ncclMemoryStackConstruct(&comm_->memPermanent);
 
         // A capable NIC, so no registration below can be steered by a missing
-        // capability. The DMA-BUF bit is nonetheless never consulted here:
-        // ncclRmaProxyRegMrSym tests ncclParamDmaBufEnable() first, and the
-        // fixture pins that to 0 (see DMABUF_ENABLE above).
+        // capability. DMA-BUF stays off: comm_->dmaBufSupport is false here.
         props_.ptrSupport = NCCL_PTR_HOST | NCCL_PTR_CUDA | NCCL_PTR_DMABUF;
         // Drives maxInflightRequests and the circular-buffer queue size; 0
         // would leave production sanitizing down to a zero-length queue.
@@ -937,6 +933,86 @@ TEST_F(RmaProxyAllocGraphTest, DestroyContext_CircularBuffersWithoutIndices_Skip
 
     // The buffers are freed by the teardown; a crash here is the failure this test pins.
     EXPECT_EQ(ncclSuccess, ncclRmaProxyDestroyContext(&rma_, partial));
+}
+
+// ---------------------------------------------------------------------------
+// ncclRmaProxyRegMrSym's peermem-vs-DMA-BUF choice, with DMA-BUF available.
+// ---------------------------------------------------------------------------
+class RmaProxyRegMrSymDmaBufTest : public RmaProxyAllocGraphTest {
+protected:
+    void SetUp() override {
+        RmaProxyAllocGraphTest::SetUp();
+        pfn_hsa_amd_portable_export_dmabuf = FakeExportDmaBuf;
+    }
+    void TearDown() override {
+        ResetRocmWrapFakes();
+        RmaProxyAllocGraphTest::TearDown();
+    }
+
+    ncclResult_t Register(int ptrSupport, bool dmaBufSupport, void* addr, size_t size, void** mhandle) {
+        ncclNetProperties_t props = props_;
+        props.ptrSupport = ptrSupport;
+        return ncclRmaProxyRegMrSym(&rma_, &rmaNet_.collH, props, addr, size, NCCL_PTR_CUDA, 0, mhandle,
+                                    dmaBufSupport);
+    }
+};
+
+TEST_F(RmaProxyRegMrSymDmaBufTest, PeermemAndDmaBufAvailable_CuMemOff_RegistersPlain) {
+    g_cuMemEnable = [] { return 0; };
+    char buf[8];
+    void* mhandle = nullptr;
+    ASSERT_EQ(ncclSuccess,
+             Register(NCCL_PTR_CUDA | NCCL_PTR_DMABUF, /*dmaBufSupport=*/true, buf, sizeof(buf), &mhandle));
+    const Registration* reg = rmaNet_.find(buf);
+    ASSERT_NE(nullptr, reg);
+    EXPECT_FALSE(reg->dmaBuf);
+}
+
+TEST_F(RmaProxyRegMrSymDmaBufTest, PeermemAndDmaBufAvailable_CuMemOn_RegistersDmaBuf) {
+    g_cuMemEnable = [] { return 1; };
+    char buf[8];
+    void* mhandle = nullptr;
+    ASSERT_EQ(ncclSuccess,
+             Register(NCCL_PTR_CUDA | NCCL_PTR_DMABUF, /*dmaBufSupport=*/true, buf, sizeof(buf), &mhandle));
+    const Registration* reg = rmaNet_.find(buf);
+    ASSERT_NE(nullptr, reg);
+    EXPECT_TRUE(reg->dmaBuf);
+}
+
+TEST_F(RmaProxyRegMrSymDmaBufTest, DmaBufOnlyProps_RegistersDmaBuf) {
+    g_cuMemEnable = [] { return 0; };
+    char buf[8];
+    void* mhandle = nullptr;
+    ASSERT_EQ(ncclSuccess, Register(NCCL_PTR_DMABUF, /*dmaBufSupport=*/true, buf, sizeof(buf), &mhandle));
+    const Registration* reg = rmaNet_.find(buf);
+    ASSERT_NE(nullptr, reg);
+    EXPECT_TRUE(reg->dmaBuf);
+}
+
+TEST_F(RmaProxyRegMrSymDmaBufTest, ForceFlag_RegistersDmaBufDespitePeermem) {
+    g_cuMemEnable = [] { return 0; };
+    g_loadParam = [](const char* env, int64_t deftVal) -> int64_t {
+        if (std::strcmp(env, "RCCL_FORCE_ENABLE_DMABUF") == 0) return 1;
+        return std::strcmp(env, "DMABUF_ENABLE") == 0 ? 0 : deftVal;
+    };
+    char buf[8];
+    void* mhandle = nullptr;
+    ASSERT_EQ(ncclSuccess,
+             Register(NCCL_PTR_CUDA | NCCL_PTR_DMABUF, /*dmaBufSupport=*/true, buf, sizeof(buf), &mhandle));
+    const Registration* reg = rmaNet_.find(buf);
+    ASSERT_NE(nullptr, reg);
+    EXPECT_TRUE(reg->dmaBuf);
+}
+
+TEST_F(RmaProxyRegMrSymDmaBufTest, DmaBufSupportFalse_RegistersPlainEvenWithCuMemOn) {
+    g_cuMemEnable = [] { return 1; };
+    char buf[8];
+    void* mhandle = nullptr;
+    ASSERT_EQ(ncclSuccess,
+             Register(NCCL_PTR_CUDA | NCCL_PTR_DMABUF, /*dmaBufSupport=*/false, buf, sizeof(buf), &mhandle));
+    const Registration* reg = rmaNet_.find(buf);
+    ASSERT_NE(nullptr, reg);
+    EXPECT_FALSE(reg->dmaBuf);
 }
 
 }  // namespace
