@@ -246,6 +246,240 @@ TEST_F(ConSanPrepareImage, UnspecifiedKernargExtentsUseMetadataInBothVersions) {
   }
 }
 
+#ifdef CONSAN_MULTI_ENTRY_PC_FLOW_FIXTURE
+TEST_F(ConSanPrepareImage, TraceKeepsOriginalPcBuildersAndCountsOnlyHardwareBoundaries) {
+  const std::vector<uint8_t> original = test::read_fixture(CONSAN_MULTI_ENTRY_PC_FLOW_FIXTURE);
+  ASSERT_FALSE(original.empty());
+  const std::vector<uint8_t> unchanged = original;
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::array<std::string_view, 1> selected = {"mk_a"};
+  EXPECT_TRUE(build_image_entry_program(original, target, "mk_a", error_).failed());
+  const FailureOr<InputProgram> input =
+      build_image_entry_program(original, target, "mk_a", error_, {}, ScopeKind::ExecutionTrace);
+  ASSERT_TRUE(input.succeeded()) << error_.message;
+  EXPECT_EQ(input.value().original_sgprs, 32u);
+  ASSERT_EQ(input.value().exit_offsets.size(), 1u);
+  const FailureOr<PreparedImageArtifact> artifact =
+      prepare_image(original, target, selected, error_, ScopeKind::ExecutionTrace);
+  ASSERT_TRUE(artifact.succeeded()) << error_.message;
+  ASSERT_EQ(artifact.value().facts.entries.size(), 3u);
+  ASSERT_TRUE(artifact.value().facts.entries.front().selected);
+  EXPECT_FALSE(artifact.value().facts.entries[1].selected);
+  EXPECT_FALSE(artifact.value().facts.entries[2].selected);
+  const Manifest &manifest = *artifact.value().facts.entries.front().selected;
+  EXPECT_EQ(manifest.scope, ScopeKind::ExecutionTrace);
+  EXPECT_TRUE(manifest.sites.empty());
+  ASSERT_EQ(manifest.boundaries.size(), 2u);
+  EXPECT_EQ(manifest.boundaries[0].kind, BoundaryKind::Entry);
+  EXPECT_EQ(manifest.boundaries[0].original_offset, input.value().kernel.entry_text_offset);
+  EXPECT_EQ(manifest.boundaries[1].kind, BoundaryKind::Exit);
+  EXPECT_EQ(manifest.boundaries[1].original_offset, input.value().exit_offsets.front());
+
+  const AmdGpuCodeObject source(original.data(), original.size());
+  const AmdGpuCodeObject prepared(artifact.value().image.data(), artifact.value().image.size());
+  ASSERT_EQ(source.text_sections().size(), 1u);
+  ASSERT_EQ(prepared.text_sections().size(), 1u);
+  const std::unique_ptr<Decoder> decoder =
+      Decoder::create(default_isa_target_registry(), target.public_id);
+  ASSERT_NE(decoder, nullptr);
+  const std::array<uint64_t, 1> roots = {input.value().kernel.entry_text_offset};
+  const FailureOr<std::vector<std::unique_ptr<BasicBlock>>> blocks =
+      BasicBlock::build_reachable(source, *decoder, target.arch, roots);
+  ASSERT_TRUE(blocks.succeeded());
+  size_t getpc_count = 0;
+  size_t call_count = 0;
+  size_t return_count = 0;
+  for (const std::unique_ptr<BasicBlock> &block : blocks.value())
+    for (const Instruction &instruction : block->instructions()) {
+      getpc_count += instruction.mnemonic() == "s_get_pc_i64";
+      call_count += instruction.mnemonic() == "s_swap_pc_i64";
+      return_count += instruction.mnemonic() == "s_set_pc_i64";
+    }
+  EXPECT_EQ(getpc_count, 1u);
+  EXPECT_EQ(call_count, 2u);
+  EXPECT_EQ(return_count, 1u);
+  const Section &source_text = *source.text_sections().front();
+  const Section &prepared_text = *prepared.text_sections().front();
+  EXPECT_EQ(prepared_text.vaddr(), source_text.vaddr());
+  ASSERT_GE(prepared_text.size(), source_text.size());
+  const std::span<const uint8_t> source_bytes(reinterpret_cast<const uint8_t *>(source_text.data()),
+                                              source_text.size());
+  const std::span<const uint8_t> prepared_bytes(
+      reinterpret_cast<const uint8_t *>(prepared_text.data()), prepared_text.size());
+  const uint64_t exit = input.value().exit_offsets.front();
+  ASSERT_LE(exit + sizeof(uint32_t), source_bytes.size());
+  // Entry instrumentation is appended. Only the original endpgm is replaced;
+  // get-PC chains, both calls, leaf return and native siblings keep their PCs.
+  EXPECT_TRUE(
+      std::equal(source_bytes.begin(), source_bytes.begin() + exit, prepared_bytes.begin()));
+  EXPECT_TRUE(std::equal(source_bytes.begin() + exit + sizeof(uint32_t), source_bytes.end(),
+                         prepared_bytes.begin() + exit + sizeof(uint32_t)));
+  EXPECT_FALSE(std::equal(source_bytes.begin() + exit,
+                          source_bytes.begin() + exit + sizeof(uint32_t),
+                          prepared_bytes.begin() + exit));
+  util::StringDiagnostic diagnostic;
+  EXPECT_TRUE(verify_artifact_images(artifact.value().facts, original, artifact.value().image,
+                                     diagnostic.emitter())
+                  .succeeded())
+      << diagnostic.message();
+  EXPECT_EQ(original, unchanged);
+}
+#endif
+
+#ifdef CONSAN_MULTI_ENTRY_PC_FLOW_MULTI_FIXTURE
+TEST_F(ConSanPrepareImage,
+       TraceKeepsCompleteMultiTargetCallsThroughFinalCfgAndCanonicalPreparation) {
+  const std::vector<uint8_t> original =
+      test::read_fixture(CONSAN_MULTI_ENTRY_PC_FLOW_MULTI_FIXTURE);
+  ASSERT_FALSE(original.empty());
+  const std::vector<uint8_t> unchanged = original;
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::array<std::string_view, 1> selected = {"mk_a"};
+  EXPECT_TRUE(build_image_entry_program(original, target, "mk_a", error_).failed());
+  const FailureOr<InputProgram> input =
+      build_image_entry_program(original, target, "mk_a", error_, {}, ScopeKind::ExecutionTrace);
+  ASSERT_TRUE(input.succeeded()) << error_.message;
+  EXPECT_EQ(input.value().original_sgprs, 32u);
+  ASSERT_EQ(input.value().exit_offsets.size(), 1u);
+  // prepare_image includes final-CFG validation and canonical whole-image
+  // re-lowering; each original swap-PC has a complete two-callee target set.
+  const FailureOr<PreparedImageArtifact> artifact =
+      prepare_image(original, target, selected, error_, ScopeKind::ExecutionTrace);
+  ASSERT_TRUE(artifact.succeeded()) << error_.message;
+  ASSERT_EQ(artifact.value().facts.entries.size(), 3u);
+  ASSERT_TRUE(artifact.value().facts.entries.front().selected);
+  EXPECT_FALSE(artifact.value().facts.entries[1].selected);
+  EXPECT_FALSE(artifact.value().facts.entries[2].selected);
+  const Manifest &manifest = *artifact.value().facts.entries.front().selected;
+  EXPECT_EQ(manifest.scope, ScopeKind::ExecutionTrace);
+  EXPECT_TRUE(manifest.sites.empty());
+  ASSERT_EQ(manifest.boundaries.size(), 2u);
+  EXPECT_EQ(manifest.boundaries[0].kind, BoundaryKind::Entry);
+  EXPECT_EQ(manifest.boundaries[0].original_offset, input.value().kernel.entry_text_offset);
+  EXPECT_EQ(manifest.boundaries[1].kind, BoundaryKind::Exit);
+  EXPECT_EQ(manifest.boundaries[1].original_offset, input.value().exit_offsets.front());
+
+  const AmdGpuCodeObject source(original.data(), original.size());
+  const AmdGpuCodeObject prepared(artifact.value().image.data(), artifact.value().image.size());
+  ASSERT_EQ(source.text_sections().size(), 1u);
+  ASSERT_EQ(prepared.text_sections().size(), 1u);
+  const std::unique_ptr<Decoder> decoder =
+      Decoder::create(default_isa_target_registry(), target.public_id);
+  ASSERT_NE(decoder, nullptr);
+  const std::array<uint64_t, 1> roots = {input.value().kernel.entry_text_offset};
+  const FailureOr<std::vector<std::unique_ptr<BasicBlock>>> blocks =
+      BasicBlock::build_reachable(source, *decoder, target.arch, roots);
+  ASSERT_TRUE(blocks.succeeded());
+  size_t getpc_count = 0;
+  size_t call_count = 0;
+  size_t return_count = 0;
+  size_t call_blocks = 0;
+  for (const std::unique_ptr<BasicBlock> &block : blocks.value()) {
+    if (!block->call_edges().empty()) {
+      ++call_blocks;
+      ASSERT_EQ(block->call_edges().size(), 2u);
+      ASSERT_EQ(block->static_indirect_call_fixups().size(), 2u);
+      std::vector<uint64_t> targets;
+      for (const IndirectCallFixup &fixup : block->static_indirect_call_fixups()) {
+        EXPECT_FALSE(fixup.source_incomplete);
+        EXPECT_TRUE(fixup.source_is_call);
+        targets.push_back(fixup.source_target_offset);
+      }
+      EXPECT_NE(targets[0], targets[1]);
+      for (const BasicBlock::CallEdge &edge : block->call_edges()) {
+        ASSERT_NE(edge.callee, nullptr);
+        ASSERT_NE(edge.continuation, nullptr);
+        EXPECT_EQ(edge.return_sreg, 24u);
+        EXPECT_TRUE(std::ranges::find(targets, edge.callee->start_offset()) != targets.end());
+      }
+    }
+    for (const Instruction &instruction : block->instructions()) {
+      getpc_count += instruction.mnemonic() == "s_get_pc_i64";
+      call_count += instruction.mnemonic() == "s_swap_pc_i64";
+      return_count += instruction.mnemonic() == "s_set_pc_i64";
+    }
+  }
+  EXPECT_EQ(getpc_count, 3u);
+  EXPECT_EQ(call_count, 2u);
+  EXPECT_EQ(return_count, 3u);
+  EXPECT_EQ(call_blocks, 2u);
+  // Two activation builders/callee returns plus one original static set-PC
+  // long branch all retain their original offsets through final validation.
+  const Section &source_text = *source.text_sections().front();
+  const Section &prepared_text = *prepared.text_sections().front();
+  EXPECT_EQ(prepared_text.vaddr(), source_text.vaddr());
+  ASSERT_GE(prepared_text.size(), source_text.size());
+  const std::span<const uint8_t> source_bytes(reinterpret_cast<const uint8_t *>(source_text.data()),
+                                              source_text.size());
+  const std::span<const uint8_t> prepared_bytes(
+      reinterpret_cast<const uint8_t *>(prepared_text.data()), prepared_text.size());
+  const uint64_t exit = input.value().exit_offsets.front();
+  ASSERT_LE(exit + sizeof(uint32_t), source_bytes.size());
+  // Entry instrumentation is appended. Only the original endpgm is replaced;
+  // get-PC chains, both calls, leaf return and native siblings keep their PCs.
+  EXPECT_TRUE(
+      std::equal(source_bytes.begin(), source_bytes.begin() + exit, prepared_bytes.begin()));
+  EXPECT_TRUE(std::equal(source_bytes.begin() + exit + sizeof(uint32_t), source_bytes.end(),
+                         prepared_bytes.begin() + exit + sizeof(uint32_t)));
+  EXPECT_FALSE(std::equal(source_bytes.begin() + exit,
+                          source_bytes.begin() + exit + sizeof(uint32_t),
+                          prepared_bytes.begin() + exit));
+  util::StringDiagnostic diagnostic;
+  EXPECT_TRUE(verify_artifact_images(artifact.value().facts, original, artifact.value().image,
+                                     diagnostic.emitter())
+                  .succeeded())
+      << diagnostic.message();
+  EXPECT_EQ(original, unchanged);
+  const Instruction *choice = nullptr;
+  const Instruction *first_call = nullptr;
+  const Instruction *leaf_return = nullptr;
+  for (const std::unique_ptr<BasicBlock> &block : blocks.value())
+    for (const Instruction &instruction : block->instructions()) {
+      if (choice == nullptr && instruction.mnemonic() == "s_cbranch_scc0")
+        choice = &instruction;
+      if (first_call == nullptr && instruction.mnemonic() == "s_swap_pc_i64")
+        first_call = &instruction;
+      if (instruction.mnemonic() == "s_set_pc_i64") {
+        const Operand *operand = instruction.src_operand(0);
+        const std::optional<RegisterRef> pair =
+            operand == nullptr ? std::nullopt : operand->to_register_ref();
+        if (pair && pair->cls == RegClass::SGPR && pair->index == 24 && pair->width == 2)
+          leaf_return = &instruction;
+      }
+    }
+  ASSERT_NE(choice, nullptr);
+  ASSERT_NE(first_call, nullptr);
+  ASSERT_NE(leaf_return, nullptr);
+  for (const bool bypass_builder : {true, false}) {
+    SCOPED_TRACE(bypass_builder);
+    std::vector<uint8_t> malformed = original;
+    uint64_t offset = 0;
+    uint32_t word = 0;
+    if (bypass_builder) {
+      const int64_t delta = static_cast<int64_t>(first_call->src_loc()) -
+                            static_cast<int64_t>(choice->src_loc() + choice->size());
+      ASSERT_EQ(delta % 4, 0);
+      ASSERT_GE(delta / 4, -32768);
+      ASSERT_LE(delta / 4, 32767);
+      // Retarget only the synthetic selector's SOPP immediate. One call path
+      // now has an unconstrained PC pair despite the other concrete target.
+      word = (choice->raw_encoding()[0] & 0xffff0000u) | static_cast<uint16_t>(delta / 4);
+      offset = choice->src_loc();
+    } else {
+      const FailureOr<uint32_t> wrong_return = build_s_setpc_b64(26, target.arch);
+      ASSERT_TRUE(wrong_return.succeeded());
+      word = wrong_return.value();
+      offset = leaf_return->src_loc();
+    }
+    std::memcpy(malformed.data() + source_text.sectionOffset() + offset, &word, sizeof(word));
+    EXPECT_TRUE(
+        prepare_image(malformed, target, selected, error_, ScopeKind::ExecutionTrace).failed());
+    EXPECT_EQ(error_.code, InputErrorCode::UnsupportedFlow);
+    EXPECT_FALSE(error_.message.empty());
+  }
+}
+#endif
+
 #ifdef CONSAN_MULTI_ENTRY_PRELOAD_FIXTURE
 TEST_F(ConSanPrepareImage, TraceRestores26PreloadedInputsAndRetainsNativeSiblings) {
   const std::vector<uint8_t> fixture = test::read_fixture(CONSAN_MULTI_ENTRY_PRELOAD_FIXTURE);
@@ -348,8 +582,8 @@ TEST_F(ConSanPrepareImage, TracePreloadAdmissionKeepsMalformedAndOtherEntryModes
     if (variant == 7)
       descriptor.private_segment_fixed_size = 4;
     if (variant == 8)
-      descriptor.kernarg_preload =
-          0; // USER28 without a qualified restore window stays outside the profile.
+      descriptor.kernarg_preload = 0; // USER28 without a qualified restore
+                                      // window stays outside the profile.
     std::memcpy(image.data() + kernels.front().descriptor_file_offset, &descriptor,
                 sizeof(descriptor));
     EXPECT_TRUE(prepare_image(image, target, selected, error_, ScopeKind::ExecutionTrace).failed());
@@ -1426,7 +1660,8 @@ TEST_F(ConSanPrepare, EntryNamesMustBeUsableByTheShippedJsonAnalyzer) {
       position += name.size();
       ++replacements;
     }
-    ASSERT_GE(replacements, 3u); // ELF symbols and AMDHSA metadata agree on the name.
+    ASSERT_GE(replacements,
+              3u); // ELF symbols and AMDHSA metadata agree on the name.
     const FailureOr<InputProgram> input =
         build_input_program(image, *target_profile("gfx1100"), name, error_);
     ASSERT_TRUE(input.succeeded()) << error_.message;

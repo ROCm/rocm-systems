@@ -9,6 +9,7 @@
 #include "rocjitsu/code/basic_block.h"
 #include "rocjitsu/code/consan/image/artifact.h"
 #include "rocjitsu/code/consan/image/metadata.h"
+#include "rocjitsu/code/kernel_scope.h"
 #include "rocjitsu/code/patch/consan/probes.h"
 #include "rocjitsu/code/patch/instrumentor.h"
 #include "rocjitsu/code/scoped_cfg_edges.h"
@@ -19,6 +20,8 @@
 #include "util/utf8.h"
 
 #include <algorithm>
+#include <cstring>
+#include <map>
 #include <unordered_set>
 
 namespace rocjitsu::consan {
@@ -256,6 +259,168 @@ FailureOr<PreparedArtifact> lower(const InputProgram &program, InputError &error
   return artifact;
 }
 
+bool same_original_fixup(const IndirectCallFixup &original, const IndirectCallFixup &prepared) {
+  return !original.source_incomplete && !prepared.source_incomplete &&
+         original.source_getpc_offset == prepared.source_getpc_offset &&
+         original.source_recovery_begin_offset == prepared.source_recovery_begin_offset &&
+         original.source_recovery_end_offset == prepared.source_recovery_end_offset &&
+         original.source_call_offset == prepared.source_call_offset &&
+         original.source_target_offset == prepared.source_target_offset &&
+         original.source_call_sreg == prepared.source_call_sreg &&
+         original.source_builder_sreg == prepared.source_builder_sreg &&
+         original.source_is_call == prepared.source_is_call &&
+         original.source_return_sreg == prepared.source_return_sreg &&
+         original.source_recovery_contiguous == prepared.source_recovery_contiguous &&
+         original.source_requires_xcnt_drain == prepared.source_requires_xcnt_drain &&
+         !original.consumer_replaced_by_window && !prepared.consumer_replaced_by_window;
+}
+
+// This binds the original proof to unchanged original instructions, not to the
+// appended callback bodies. Generated probe calls retain their existing rules.
+FailureOr<std::unordered_set<uint64_t>> preserved_original_pc_transfers(
+    const InputProgram &program, const Manifest &manifest, const Section &prepared_section,
+    std::span<const uint8_t> prepared_text,
+    const std::vector<std::unique_ptr<BasicBlock>> &prepared_blocks, InputError &error) {
+  std::unordered_set<uint64_t> preserved;
+  if (program.scope != ScopeKind::ExecutionTrace)
+    return preserved;
+  AmdGpuCodeObject original(program.image.data(), program.image.size());
+  const Section &original_section = *original.text_sections().front();
+  const std::span<const uint8_t> original_text(
+      reinterpret_cast<const uint8_t *>(original_section.data()), original_section.size());
+  const std::unique_ptr<Decoder> decoder =
+      Decoder::create(default_isa_target_registry(), program.target->public_id);
+  if (decoder == nullptr)
+    return reject(error, "original PC-flow decoder is unavailable");
+  const std::array<uint64_t, 1> entry = {program.kernel.entry_text_offset};
+  const FailureOr<std::vector<std::unique_ptr<BasicBlock>>> built =
+      BasicBlock::build_reachable(original, *decoder, program.target->arch, entry);
+  if (built.failed() || built.value().empty())
+    return reject(error, "original PC-flow provenance cannot be decoded");
+  std::vector<BasicBlock *> original_scope;
+  bool computed = false;
+  for (const std::unique_ptr<BasicBlock> &block : built.value()) {
+    original_scope.push_back(block.get());
+    for (const Instruction &inst : block->instructions())
+      computed |= (inst.flags() & (INDIRECT_BRANCH | INDIRECT_CALL)) != 0;
+  }
+  if (!computed)
+    return preserved;
+  const std::vector<BasicBlock *>::const_iterator original_entry = std::ranges::find(
+      original_scope, program.kernel.entry_text_offset, &BasicBlock::start_offset);
+  const std::vector<KernelDescriptorInfo> descriptors = scan_kernel_descriptors(
+      program.image, original_section.sectionOffset(), original_section.size());
+  std::vector<uint64_t> hardware_entries;
+  for (const KernelDescriptorInfo &descriptor : descriptors)
+    hardware_entries.push_back(descriptor.entry_text_offset);
+  util::StringDiagnostic diagnostic;
+  if (original_entry == original_scope.end() ||
+      qualify_closed_kernel_pc_flow(original_scope, **original_entry, hardware_entries,
+                                    program.target->public_id, diagnostic.emitter())
+          .failed())
+    return reject(error,
+                  "original computed-flow provenance is not qualified: " + diagnostic.message());
+  if (original_section.vaddr() != prepared_section.vaddr())
+    return reject(error, "original computed-flow body changed its virtual address");
+  std::map<uint64_t, const Instruction *> prepared_instructions;
+  std::map<uint64_t, const BasicBlock *> prepared_transfers;
+  std::vector<BasicBlock *> prepared_scope;
+  for (const std::unique_ptr<BasicBlock> &block : prepared_blocks) {
+    prepared_scope.push_back(block.get());
+    for (const Instruction &inst : block->instructions())
+      prepared_instructions.emplace(inst.src_loc(), &inst);
+    if (block->terminator() != nullptr)
+      prepared_transfers.emplace(block->terminator()->src_loc(), block.get());
+  }
+  const std::unordered_set<const BasicBlock *> prepared_allowed(prepared_scope.begin(),
+                                                                prepared_scope.end());
+  const std::unordered_set<uint64_t> original_returns =
+      scoped_call_return_offsets(original_scope, original_text);
+  const std::unordered_set<uint64_t> prepared_returns =
+      scoped_call_return_offsets(prepared_scope, prepared_text);
+  const auto successor_offsets = [](const BasicBlock &block) {
+    std::vector<uint64_t> offsets;
+    for (const BasicBlock *successor : block.successors())
+      offsets.push_back(successor->start_offset());
+    std::ranges::sort(offsets);
+    return offsets;
+  };
+  const auto same_call = [&prepared_allowed](const BasicBlock::CallEdge &first,
+                                             const BasicBlock::CallEdge &second) {
+    return first.callee != nullptr && second.callee != nullptr && first.continuation != nullptr &&
+           second.continuation != nullptr && prepared_allowed.contains(second.callee) &&
+           prepared_allowed.contains(second.continuation) && first.kind == second.kind &&
+           first.source_call_offset == second.source_call_offset &&
+           first.return_sreg == second.return_sreg &&
+           first.callee->start_offset() == second.callee->start_offset() &&
+           first.continuation->start_offset() == second.continuation->start_offset();
+  };
+  for (const std::unique_ptr<BasicBlock> &block : built.value()) {
+    for (const Instruction &inst : block->instructions()) {
+      const uint64_t offset = inst.src_loc();
+      const std::map<uint64_t, const Instruction *>::const_iterator current =
+          prepared_instructions.find(offset);
+      if (current == prepared_instructions.end() || current->second->size() != inst.size() ||
+          offset > prepared_text.size() ||
+          static_cast<uint64_t>(inst.size()) > prepared_text.size() - offset)
+        return reject(error, "prepared body lost an original computed-flow instruction boundary");
+      if (std::ranges::find(program.exit_offsets, offset) != program.exit_offsets.end()) {
+        const size_t exits =
+            std::ranges::count_if(manifest.boundaries, [&](const BoundaryFacts &boundary) {
+              return boundary.kind == BoundaryKind::Exit && boundary.original_offset == offset;
+            });
+        if (inst.mnemonic() != "s_endpgm" || inst.size() != sizeof(uint32_t) || exits != 1)
+          return reject(error, "computed-flow body has an unbound exit edit");
+      } else if (std::memcmp(original_text.data() + offset, prepared_text.data() + offset,
+                             inst.size()) != 0) {
+        return reject(error, "prepared body changed original computed-flow instruction bytes");
+      }
+    }
+    const Instruction *term = block->terminator();
+    if (term == nullptr || (term->flags() & (INDIRECT_BRANCH | INDIRECT_CALL)) == 0)
+      continue;
+    const std::map<uint64_t, const BasicBlock *>::const_iterator current =
+        prepared_transfers.find(term->src_loc());
+    if (current == prepared_transfers.end())
+      return reject(error, "prepared CFG lost an original computed transfer");
+    const BasicBlock &prepared = *current->second;
+    const std::vector<IndirectCallFixup> &expected_fixups = block->static_indirect_call_fixups();
+    const std::vector<IndirectCallFixup> &actual_fixups = prepared.static_indirect_call_fixups();
+    const std::vector<BasicBlock::CallEdge> &expected_calls = block->call_edges();
+    const std::vector<BasicBlock::CallEdge> &actual_calls = prepared.call_edges();
+    if (expected_fixups.size() != actual_fixups.size() ||
+        expected_calls.size() != actual_calls.size() ||
+        successor_offsets(*block) != successor_offsets(prepared))
+      return reject(error,
+                    "prepared computed target/continuation set differs from its original proof");
+    std::vector<bool> matched_fixups(actual_fixups.size(), false);
+    for (const IndirectCallFixup &expected : expected_fixups) {
+      size_t index = 0;
+      for (; index < actual_fixups.size(); ++index)
+        if (!matched_fixups[index] && same_original_fixup(expected, actual_fixups[index]))
+          break;
+      if (index == actual_fixups.size())
+        return reject(error, "prepared computed fixup differs from its original proof");
+      matched_fixups[index] = true;
+    }
+    std::vector<bool> matched_calls(actual_calls.size(), false);
+    for (const BasicBlock::CallEdge &expected : expected_calls) {
+      size_t index = 0;
+      for (; index < actual_calls.size(); ++index)
+        if (!matched_calls[index] && same_call(expected, actual_calls[index]))
+          break;
+      if (index == actual_calls.size())
+        return reject(error, "prepared computed call/link differs from its original proof");
+      matched_calls[index] = true;
+    }
+    if (expected_fixups.empty() && (!original_returns.contains(term->src_loc()) ||
+                                    !prepared_returns.contains(term->src_loc())))
+      return reject(error, "prepared original return has no proven call context");
+    preserved.insert(term->src_loc());
+  }
+  return preserved;
+}
+
 Result validate_image_entry_cfg(const InputProgram &program, const Manifest &manifest,
                                 std::span<const uint8_t> image, InputError &error) {
   AmdGpuCodeObject object(image.data(), image.size());
@@ -273,6 +438,11 @@ Result validate_image_entry_cfg(const InputProgram &program, const Manifest &man
   for (const std::unique_ptr<BasicBlock> &block : blocks.value())
     scope.push_back(block.get());
   const std::span<const uint8_t> prepared_text = image.subspan(text.sectionOffset(), text.size());
+  const FailureOr<std::unordered_set<uint64_t>> original_transfers =
+      preserved_original_pc_transfers(program, manifest, text, prepared_text, blocks.value(),
+                                      error);
+  if (original_transfers.failed())
+    return Result::failure();
   const std::unordered_set<uint64_t> returns = scoped_call_return_offsets(scope, prepared_text);
   const std::unordered_set<BasicBlock *> allowed(scope.begin(), scope.end());
   for (const std::unique_ptr<BasicBlock> &block : blocks.value()) {
@@ -286,9 +456,12 @@ Result validate_image_entry_cfg(const InputProgram &program, const Manifest &man
         calls.front().source_call_offset == terminator->src_loc() &&
         allowed.contains(calls.front().callee) && allowed.contains(calls.front().continuation) &&
         block->successor_issue() == BasicBlock::SuccessorIssue::IndirectControlFlow;
+    const bool original_transfer =
+        terminator && original_transfers.value().contains(terminator->src_loc()) &&
+        block->successor_issue() == BasicBlock::SuccessorIssue::IndirectControlFlow;
     if (block->has_implicit_terminator() ||
         (block->successor_issue() != BasicBlock::SuccessorIssue::None && !call_return &&
-         !resolved_call))
+         !resolved_call && !original_transfer))
       return reject(error, "final CFG has an invalid successor or implicit terminator");
   }
   if (program.scope == ScopeKind::ExecutionTrace) {

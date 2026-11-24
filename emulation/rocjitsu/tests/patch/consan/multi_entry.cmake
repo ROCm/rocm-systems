@@ -28,7 +28,16 @@ add_custom_target(consan_multi_entry_fixture DEPENDS ${_multi_image})
 foreach(
     _variant
     IN
-    ITEMS barrier loop mixed native-global unreachable-pc trace-exits preload
+    ITEMS
+        barrier
+        loop
+        mixed
+        native-global
+        unreachable-pc
+        trace-exits
+        preload
+        pc-flow
+        pc-flow-multi
 )
     set(_variant_object ${_fixture_dir}/multi-entry-${_variant}.o)
     set(_variant_image ${_fixture_dir}/multi-entry-${_variant}.hsaco)
@@ -45,6 +54,10 @@ foreach(
         set(_variant_defines -DMK_TRACE_EXIT_STRESS=1)
     elseif(_variant STREQUAL "preload")
         set(_variant_defines -DMK_PRELOAD=1)
+    elseif(_variant STREQUAL "pc-flow")
+        set(_variant_defines -DMK_PC_FLOW=1)
+    elseif(_variant STREQUAL "pc-flow-multi")
+        set(_variant_defines -DMK_PC_FLOW=2)
     endif()
     add_custom_command(
         OUTPUT ${_variant_object}

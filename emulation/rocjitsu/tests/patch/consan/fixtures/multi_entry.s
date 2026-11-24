@@ -24,6 +24,9 @@
 #ifndef MK_PRELOAD
 #define MK_PRELOAD 0
 #endif
+#ifndef MK_PC_FLOW
+#define MK_PC_FLOW 0
+#endif
 #ifndef MK_EXTENDED_ABI
 #define MK_EXTENDED_ABI 0
 #endif
@@ -47,12 +50,52 @@
 .type mk_a,@function
 .p2align 8
 mk_a:
+#if MK_PC_FLOW
+  // The target is reused across two calls. Keep the literal+4 builder shape
+  // used by actual Tensile kernels; leaf return addresses are never data.
+  s_mov_b32 s28, 0
+#if MK_PC_FLOW == 2
+  s_load_b32 s4, s[0:1], 0
+  s_wait_loadcnt 0
+  s_cmp_eq_u32 s4, 0
+  s_cbranch_scc0 .Lmulti_pc_get_second_a
+#endif
+.Lmulti_pc_get_a:
+  s_get_pc_i64 s[12:13]
+  s_add_co_i32 s8, .Lmulti_pc_leaf_a-.Lmulti_pc_get_a-8, 4
+  s_add_co_u32 s12, s12, s8
+  s_add_co_ci_u32 s13, s13, 0
+#if MK_PC_FLOW == 2
+  s_branch .Lmulti_pc_call_a
+.Lmulti_pc_get_second_a:
+  s_get_pc_i64 s[12:13]
+  s_add_co_i32 s8, .Lmulti_pc_second_leaf_a-.Lmulti_pc_get_second_a-8, 4
+  s_add_co_u32 s12, s12, s8
+  s_add_co_ci_u32 s13, s13, 0
+.Lmulti_pc_call_a:
+#endif
+  s_swap_pc_i64 s[24:25], s[12:13]
+  s_swap_pc_i64 s[24:25], s[12:13]
+#if MK_PC_FLOW == 2
+.Lmulti_pc_jump_a:
+  s_get_pc_i64 s[16:17]
+  s_add_co_i32 s10, .Lmulti_pc_body_a-.Lmulti_pc_jump_a-8, 4
+  s_add_co_u32 s16, s16, s10
+  s_add_co_ci_u32 s17, s17, 0
+  s_set_pc_i64 s[16:17]
+  s_mov_b32 s28, 0 // The local long branch must skip this overwrite.
+.Lmulti_pc_body_a:
+#endif
+#endif
   s_load_b32 s4, s[0:1], 0
   s_load_b64 s[6:7], s[0:1], 8
   wait_all
   v_lshrrev_b32 v4, 5, v0
   v_lshlrev_b32 v1, 2, v4
   v_add_nc_u32 v2, s4, v4
+#if MK_PC_FLOW
+  v_add_nc_u32 v2, s28, v2
+#endif
 #if MK_LOOP
   s_mov_b32 s10, 2
 .Lmulti_loop_a:
@@ -93,6 +136,16 @@ mk_a:
   s_mov_b32 exec_lo, 0
 #endif
   s_endpgm
+#if MK_PC_FLOW
+.Lmulti_pc_leaf_a:
+  s_add_co_u32 s28, s28, 1
+  s_set_pc_i64 s[24:25]
+#if MK_PC_FLOW == 2
+.Lmulti_pc_second_leaf_a:
+  s_add_co_u32 s28, s28, 3
+  s_set_pc_i64 s[24:25]
+#endif
+#endif
 .Lend_a:
 .size mk_a, .Lend_a-mk_a
 #endif
@@ -216,6 +269,8 @@ mk_c:
 #if MK_ENTRY_MASK & 1
 #if MK_PRELOAD
   descriptor mk_a, 176, 32, 8, 8, 0, 28, 26, 1, 1
+#elif MK_PC_FLOW
+  descriptor mk_a, 16, 32, 8, 8
 #else
   descriptor mk_a, 16, 16, 8, 8
 #endif
@@ -253,7 +308,7 @@ amdhsa.kernels:
     .kernarg_segment_align: 8
     .group_segment_fixed_size: 8
     .private_segment_fixed_size: 0
-#if MK_PRELOAD
+#if (MK_PRELOAD || MK_PC_FLOW)
     .sgpr_count: 32
 #else
     .sgpr_count: 16

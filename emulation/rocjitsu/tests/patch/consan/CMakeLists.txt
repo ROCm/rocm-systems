@@ -101,6 +101,8 @@ if(AMDCXX AND EXISTS "${ROCM_PATH}/lib/llvm/bin/ld.lld")
             CONSAN_MULTI_ENTRY_NATIVE_GLOBAL_FIXTURE="${_fixture_dir}/multi-entry-native-global.hsaco"
             CONSAN_MULTI_ENTRY_UNREACHABLE_PC_FIXTURE="${_fixture_dir}/multi-entry-unreachable-pc.hsaco"
             CONSAN_MULTI_ENTRY_PRELOAD_FIXTURE="${_fixture_dir}/multi-entry-preload.hsaco"
+            CONSAN_MULTI_ENTRY_PC_FLOW_FIXTURE="${_fixture_dir}/multi-entry-pc-flow.hsaco"
+            CONSAN_MULTI_ENTRY_PC_FLOW_MULTI_FIXTURE="${_fixture_dir}/multi-entry-pc-flow-multi.hsaco"
     )
 else()
     message(
