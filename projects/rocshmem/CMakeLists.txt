@@ -78,6 +78,12 @@ option(GDA_BNXT "Build for Broadcom BNXT RDMA provider" OFF)
 option(GDA_MLX5 "Build for Mellanox MLX5 RDMA provider" OFF)
 option(ASAN "Enable AddressSanitizer" ${ASAN})
 
+# Authenticated bootstrap (TLS 1.3 external PSK). Empty = disabled. OPENSSL3 =
+# OpenSSL 3 headers at build time only; libssl.so.3/libcrypto.so.3 are dlopen'd
+# at runtime on first use, so the library does not link against OpenSSL.
+set(ROCSHMEM_TLS_BACKEND "" CACHE STRING "TLS backend for bootstrap socket authentication (empty or OPENSSL3)")
+set_property(CACHE ROCSHMEM_TLS_BACKEND PROPERTY STRINGS "" OPENSSL3)
+
 set(GDA_PROVIDERS "")
 foreach(gda_provider IN ITEMS IONIC BNXT MLX5)
   if(GDA_${gda_provider})
@@ -443,6 +449,15 @@ if (NOT BUILD_TESTS_ONLY)
   set(CMAKE_THREAD_PREFER_PTHREAD TRUE)
   set(THREADS_PREFER_PTHREAD_FLAG TRUE)
   find_package(Threads REQUIRED)
+
+  # Set before configure_file so #cmakedefine picks it up in rocshmem_config.h
+  if(ROCSHMEM_TLS_BACKEND STREQUAL "OPENSSL3")
+    find_package(OpenSSL 3.0 REQUIRED)
+    set(ROCSHMEM_TLS_BACKEND_OPENSSL3 1)
+    message(STATUS "Bootstrap TLS: OpenSSL ${OPENSSL_VERSION} headers")
+  elseif(NOT ROCSHMEM_TLS_BACKEND STREQUAL "")
+    message(FATAL_ERROR "Unsupported ROCSHMEM_TLS_BACKEND '${ROCSHMEM_TLS_BACKEND}'; expected OPENSSL3 or empty")
+  endif()
 
   # Check if std::filesystem requires linking stdc++fs
   include(CheckCXXSourceCompiles)

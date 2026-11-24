@@ -232,6 +232,51 @@ typedef struct rocshmem_init_attr_t rocshmem_init_attr_t;
 constexpr unsigned int ROCSHMEM_INIT_WITH_MPI_COMM = 0;
 constexpr unsigned int ROCSHMEM_INIT_WITH_UNIQUEID = 1;
 
+/**
+ * @brief Bootstrap socket authentication mode, see rocshmem_set_encryption()
+ */
+typedef enum {
+  ROCSHMEM_ENCRYPTION_MODE_NONE = 0,  ///< plaintext bootstrap (default)
+  ROCSHMEM_ENCRYPTION_MODE_PSK = 1,   ///< TLS 1.3 with a pre-shared key
+} rocshmem_encryption_mode_t;
+
+/**
+ * @brief Result of rocshmem_encryption_supported()
+ */
+typedef enum {
+  ROCSHMEM_ENCRYPTION_SUPPORTED = 0,            ///< TLS 1.3 bootstrap encryption can be used
+  ROCSHMEM_ENCRYPTION_NOT_BUILT = 1,            ///< rocSHMEM was built without ROCSHMEM_TLS_BACKEND=OPENSSL3
+  ROCSHMEM_ENCRYPTION_RUNTIME_UNAVAILABLE = 2,  ///< the OpenSSL 3 runtime libraries cannot be loaded or used
+} rocshmem_encryption_support_t;
+
+/// Marks a rocshmem_encryption_config_t initialized via
+/// ROCSHMEM_ENCRYPTION_CONFIG_INITIALIZER.
+#define ROCSHMEM_ENCRYPTION_CONFIG_MAGIC 0x72534543u  /* "rSEC" */
+/// Minimum pre-shared key length in bytes.
+#define ROCSHMEM_ENCRYPTION_PSK_MIN_BYTES 32
+
+/**
+ * @brief Configuration for rocshmem_set_encryption(). Always initialize with
+ *        ROCSHMEM_ENCRYPTION_CONFIG_INITIALIZER, then set mode and psk.
+ */
+typedef struct rocshmem_encryption_config_v1 {
+  /* attributes that users should never touch. */
+  size_t size;
+  unsigned int magic;
+  unsigned int version;
+  /* attributes that users are able to customize. */
+  int mode;          ///< a rocshmem_encryption_mode_t value
+  const char* psk;   ///< NUL-terminated secret, at least ROCSHMEM_ENCRYPTION_PSK_MIN_BYTES long
+} rocshmem_encryption_config_t;
+
+#define ROCSHMEM_ENCRYPTION_CONFIG_INITIALIZER {               \
+  sizeof(rocshmem_encryption_config_t), /* size */           \
+  ROCSHMEM_ENCRYPTION_CONFIG_MAGIC,     /* magic */          \
+  1,                                    /* version */        \
+  ROCSHMEM_ENCRYPTION_MODE_NONE,        /* mode */           \
+  nullptr,                              /* psk */            \
+}
+
 }  // namespace rocshmem
 
 #endif  // LIBRARY_INCLUDE_ROCSHMEM_COMMON_HPP

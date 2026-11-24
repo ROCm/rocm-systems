@@ -36,6 +36,9 @@
 
 #include <chrono>
 #include <cstdint>
+#include <memory>
+
+#include "tls.hpp"
 
 namespace rocshmem {
 
@@ -44,8 +47,9 @@ namespace rocshmem {
 #define SLEEP_INT 1000  // connection retry sleep interval in usec
 #define SOCKET_NAME_MAXLEN (NI_MAXHOST + NI_MAXSERV)
 #define ROCSHMEM_SOCKET_MAGIC 0x564ab9f2fc4b9d6cULL
-// How long an accepted connection may take to deliver its hello before it is
-// discarded. Bounds how long one stalled peer can hold a serial accept loop.
+// How long an accepted connection may take to complete its TLS handshake (when
+// a PSK is installed) and deliver its hello before it is discarded. Bounds how
+// long one stalled peer can hold a serial accept loop.
 #define ROCSHMEM_SOCKET_HELLO_TIMEOUT_MS 1000
 
 /* Common socket address storage structure for IPv4/IPv6 */
@@ -85,14 +89,14 @@ int FindInterfaceMatchSubnet(char* ifNames, union SocketAddress* localAddrs, uni
 int FindInterfaces(char* ifNames, union SocketAddress* ifAddrs, int ifNameMaxSize, int maxIfs,
                    const char* inputIfName = nullptr);
 
-class Socket {
+class Socket : private tls::Transport {
  public:
   Socket(const SocketAddress* addr = nullptr, uint64_t magic = ROCSHMEM_SOCKET_MAGIC,
          enum SocketType type = SocketTypeUnknown, volatile uint32_t* abortFlag = nullptr, int asyncFlag = 0);
-  ~Socket();
+  ~Socket() override;
 
-  // A Socket owns its fd (and, later, per-connection TLS state); copying would
-  // double-close it.
+  // A Socket owns its fd and per-connection TLS state, and the TLS state points
+  // back at the Socket; copying would double-close the fd and dangle.
   Socket(const Socket&) = delete;
   Socket& operator=(const Socket&) = delete;
 
@@ -103,6 +107,15 @@ class Socket {
   void bindAndListen();
   void connect(int64_t timeout = -1);
   void accept(const Socket* listenSocket, int64_t timeout = -1);
+
+  // Non-blocking connection setup: begin*() prepares the socket, progress()
+  // advances it one step and returns true once it is ready. Lets one thread
+  // drive several connections at once (e.g. connect-to-next and
+  // accept-from-prev of a ring), which TLS needs because a connect cannot
+  // complete until the peer is accepting.
+  void beginConnect();
+  void beginAccept(const Socket* listenSocket);
+  bool progress();
   void send(void* ptr, int size);
   void recv(void* ptr, int size);
   void close();
@@ -129,6 +142,11 @@ class Socket {
   void progressState();
 
   bool setSocketOptions();
+
+  // tls::Transport: raw (pre-TLS) bytes for the TLS record layer.
+  bool rawSend(const void* ptr, int size, int* offset) override;
+  bool rawRecv(void* ptr, int size, int* offset, int* closed) override;
+  const char* peerName(char* buf, size_t len) override;
   bool progressRaw(int op, void* ptr, int size, int* offset, int block, int* closed);
   void socketProgressOpt(int op, void* ptr, int size, int* offset, int block, int* closed);
   void socketProgress(int op, void* ptr, int size, int* offset);
@@ -151,6 +169,10 @@ class Socket {
   char hello_[kHelloBytes];
   int helloCount_;
   std::chrono::steady_clock::time_point helloStart_;
+
+  // Present only when a PSK is installed; created when the TCP connection is
+  // established and dropped with it.
+  std::unique_ptr<tls::Session> tls_;
 };
 
 }  // namespace rocshmem

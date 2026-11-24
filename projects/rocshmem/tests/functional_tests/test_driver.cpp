@@ -157,6 +157,23 @@ static void finalize_slr()
 
 using namespace rocshmem;
 
+// Test-only: ROCSHMEM_TEST_PSK=<secret> makes the uniqueid paths call
+// rocshmem_set_encryption() before rocshmem_init_attr(), so the functional
+// suite can run over the authenticated (TLS) bootstrap. The library itself
+// deliberately reads no PSK from the environment.
+static void set_test_encryption(int rank)
+{
+  const char *psk = getenv("ROCSHMEM_TEST_PSK");
+  if (psk == nullptr || psk[0] == '\0') return;
+  rocshmem_encryption_config_t cfg = ROCSHMEM_ENCRYPTION_CONFIG_INITIALIZER;
+  cfg.mode = ROCSHMEM_ENCRYPTION_MODE_PSK;
+  cfg.psk = psk;
+  if (rocshmem_set_encryption(&cfg) != ROCSHMEM_SUCCESS) {
+    std::cout << rank << ": Error in rocshmem_set_encryption. Aborting.\n";
+    abort();
+  }
+}
+
 int main(int argc, char *argv[]) {
   /**
    * Setup the tester arguments.
@@ -231,6 +248,7 @@ int main(int argc, char *argv[]) {
       abort();
     }
 
+    set_test_encryption(rank);
     ret = rocshmem_init_attr(ROCSHMEM_INIT_WITH_UNIQUEID, &attr);
     if (ret != ROCSHMEM_SUCCESS) {
       std::cout << rank << ": Error in rocshmem_init_attr. Aborting.\n";
@@ -272,6 +290,7 @@ int main(int argc, char *argv[]) {
         abort();
       }
 
+      set_test_encryption(rank);
       ret = rocshmem_init_attr(ROCSHMEM_INIT_WITH_UNIQUEID, &attr);
       if (ret != ROCSHMEM_SUCCESS) {
         std::cout << rank << ": Error in rocshmem_init_attr. Aborting.\n";

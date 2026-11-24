@@ -187,6 +187,50 @@ __host__ int rocshmem_get_uniqueid(rocshmem_uniqueid_t *uid);
 __host__ int rocshmem_set_attr_uniqueid_args(int rank, int nranks,
                                              rocshmem_uniqueid_t *uid,
                                              rocshmem_init_attr_t *attr);
+
+/**
+ * @brief Authenticate and encrypt the TCP bootstrap with a pre-shared key
+ *
+ * With ROCSHMEM_ENCRYPTION_MODE_PSK, every TCP bootstrap connection made by
+ * rocshmem_init_attr(ROCSHMEM_INIT_WITH_UNIQUEID, ...) runs TLS 1.3 keyed by
+ * config->psk, and a peer that cannot prove it holds the same key is refused.
+ * Every rank must set the same key. ROCSHMEM_ENCRYPTION_MODE_NONE (the
+ * default) restores the plaintext bootstrap.
+ *
+ * This covers the bootstrap only. MPI-based initialization does not use the
+ * TCP bootstrap, and the RDMA / GPU-to-GPU data path is not encrypted or
+ * authenticated by this setting. Requires a build with
+ * ROCSHMEM_TLS_BACKEND=OPENSSL3 and libssl.so.3 at runtime.
+ *
+ * @param[in] config  initialized with ROCSHMEM_ENCRYPTION_CONFIG_INITIALIZER;
+ *                    nullptr is equivalent to ROCSHMEM_ENCRYPTION_MODE_NONE
+ *
+ * @return ROCSHMEM_SUCCESS, or ROCSHMEM_ERROR if the configuration is invalid,
+ *         TLS is unavailable, or rocSHMEM is already initialized (the key must
+ *         be set before rocshmem_init_attr)
+ */
+__host__ int rocshmem_set_encryption(const rocshmem_encryption_config_t *config);
+
+/**
+ * @brief Query whether bootstrap encryption can be used in this process
+ *
+ * When this returns ROCSHMEM_ENCRYPTION_SUPPORTED, rocshmem_set_encryption()
+ * with a valid key succeeds if called before initialization.
+ *
+ * May be called at any time and never logs an error, so applications can use
+ * it to decide whether to request encryption. Loads the OpenSSL libraries on
+ * first call when they are present.
+ *
+ * Note that ROCSHMEM_ENCRYPTION_SUPPORTED is 0: compare the result with the
+ * named constants rather than testing it as a boolean.
+ *
+ * @return a rocshmem_encryption_support_t value:
+ *         ROCSHMEM_ENCRYPTION_SUPPORTED (0): TLS 1.3 bootstrap encryption is available;
+ *         ROCSHMEM_ENCRYPTION_NOT_BUILT (1): built without ROCSHMEM_TLS_BACKEND=OPENSSL3;
+ *         ROCSHMEM_ENCRYPTION_RUNTIME_UNAVAILABLE (2): the OpenSSL 3 runtime
+ *         libraries (libssl.so.3, libcrypto.so.3) cannot be loaded or used on this node.
+ */
+__host__ int rocshmem_encryption_supported();
 /**
  * @brief Query the thread mode used by the runtime.
  *

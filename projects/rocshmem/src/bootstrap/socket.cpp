@@ -479,11 +479,10 @@ void Socket::bindAndListen() {
   state_ = SocketStateReady;
 }
 
-void Socket::connect(int64_t timeout) {
-#ifdef BUILD_DEBUG_TRACE_HOST
+// Prepare a client connection without making progress; drive it with
+// progress() (or use connect(), which loops until ready).
+void Socket::beginConnect() {
   char line[SOCKET_NAME_MAXLEN + 1];
-#endif
-  Timer timer;
   const int one = 1;
 
   if (fd_ == -1) {
@@ -502,11 +501,32 @@ void Socket::connect(int64_t timeout) {
     return;
   }
 
+  // With a PSK installed the TLS handshake runs as part of finalizeConnect().
+  // The session does no I/O until the TCP connection is up, so it is safe to
+  // create before pollConnect() may replace fd_.
+  if (tls::enabled()) {
+    tls_ = tls::createSession(this, /*isServer=*/false);
+    if (!tls_) {
+      ERROR("failed to create TLS session for %s\n", SocketToString(&addr_, line, sizeof(line)));
+      return;
+    }
+  }
+
   state_ = SocketStateConnecting;
+}
+
+void Socket::connect(int64_t timeout) {
+  Timer timer;
+  beginConnect();
+  if (state_ != SocketStateConnecting) return;
   do {
     progressState();
     if (timeout > 0 && timer.elapsed() > timeout) {
-      ERROR("connect timeout\n");
+      if (tls::enabled()) {
+        ERROR("connect timeout (bootstrap TLS is enabled: peers without the same pre-shared key are refused)\n");
+      } else {
+        ERROR("connect timeout\n");
+      }
       return;
     }
   } while (asyncFlag_ == 0 && (abortFlag_ == NULL || *abortFlag_ == 0) &&
@@ -518,9 +538,9 @@ void Socket::connect(int64_t timeout) {
   }
 }
 
-void Socket::accept(const Socket* listenSocket, int64_t timeout) {
-  Timer timer;
-
+// Prepare to accept one connection on listenSocket without making progress;
+// drive it with progress() (or use accept(), which loops until ready).
+void Socket::beginAccept(const Socket* listenSocket) {
   if (listenSocket == NULL) {
     ERROR("listenSocket is NULL\n");
     return;
@@ -530,25 +550,37 @@ void Socket::accept(const Socket* listenSocket, int64_t timeout) {
     return;
   }
 
-  if (acceptFd_ == -1) {
-    fd_ = listenSocket->getFd();
-    connectRetries_ = listenSocket->getConnectRetries();
-    acceptRetries_ = listenSocket->getAcceptRetries();
-    abortFlag_ = listenSocket->getAbortFlag();
-    asyncFlag_ = listenSocket->getAsyncFlag();
-    magic_ = listenSocket->getMagic();
-    type_ = listenSocket->getType();
-    addr_ = listenSocket->getAddr();
-    salen_ = listenSocket->getSalen();
+  // fd_ stays -1 until tryAccept() succeeds: this Socket never owns the
+  // listener's fd, so destroying it before a connection arrives is safe.
+  fd_ = -1;
+  connectRetries_ = listenSocket->getConnectRetries();
+  acceptRetries_ = listenSocket->getAcceptRetries();
+  abortFlag_ = listenSocket->getAbortFlag();
+  asyncFlag_ = listenSocket->getAsyncFlag();
+  magic_ = listenSocket->getMagic();
+  type_ = listenSocket->getType();
+  addr_ = listenSocket->getAddr();
+  salen_ = listenSocket->getSalen();
 
-    acceptFd_ = listenSocket->getFd();
-    state_ = SocketStateAccepting;
+  acceptFd_ = listenSocket->getFd();
+  state_ = SocketStateAccepting;
+}
+
+void Socket::accept(const Socket* listenSocket, int64_t timeout) {
+  Timer timer;
+
+  if (acceptFd_ == -1) {
+    beginAccept(listenSocket);
   }
 
   do {
     progressState();
     if (timeout > 0 && timer.elapsed() > timeout) {
-      ERROR("accept timeout\n");
+      if (tls::enabled()) {
+        ERROR("accept timeout (bootstrap TLS is enabled: peers without the same pre-shared key are refused)\n");
+      } else {
+        ERROR("accept timeout\n");
+      }
       return;
     }
   } while (asyncFlag_ == 0 && (abortFlag_ == NULL || *abortFlag_ == 0) &&
@@ -558,6 +590,11 @@ void Socket::accept(const Socket* listenSocket, int64_t timeout) {
     ERROR("aborted\n");
     return;
   }
+}
+
+bool Socket::progress() {
+  progressState();
+  return state_ == SocketStateReady;
 }
 
 void Socket::send(void* ptr, int size) {
@@ -579,6 +616,7 @@ void Socket::recv(void* ptr, int size) {
 }
 
 void Socket::close() {
+  tls_.reset();
   if (fd_ >= 0) ::close(fd_);
   state_ = SocketStateClosed;
   fd_ = -1;
@@ -608,6 +646,14 @@ void Socket::tryAccept() {
   if (fd_ != -1) {
     helloCount_ = 0;
     helloStart_ = std::chrono::steady_clock::now();
+    if (tls::enabled()) {
+      tls_ = tls::createSession(this, /*isServer=*/true);
+      if (!tls_) {
+        LOG_WARN("tryAccept: failed to create TLS session, discarding connection");
+        discardAccept();
+        return;
+      }
+    }
     state_ = SocketStateAccepted;
   } else if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED || errno == EINTR ||
              errno == ENETDOWN || errno == EPROTO || errno == ENOPROTOOPT || errno == EHOSTDOWN ||
@@ -633,17 +679,55 @@ void Socket::discardAccept() {
     ::close(fd_);
     fd_ = -1;
   }
+  tls_.reset();
   helloCount_ = 0;
   state_ = SocketStateAccepting;
 }
 
+// TLS handling here (handshake before the hello, hello sent inside the
+// channel, any pre-hello failure drops only that connection) follows
+// ncclCryptAcceptHello/ncclCryptConnectHello in NCCL's src/misc/crypt.cc
+// (Apache-2.0, NVIDIA), as carried in RCCL.
+//
 // Accumulate and validate the connector's hello (magic + SocketType). Called
 // repeatedly by the accept loop; returns with state_ unchanged while the hello
 // is incomplete, so partial reads need no blocking wait.
 void Socket::finalizeAccept() {
   char line[SOCKET_NAME_MAXLEN + 1];
   int closed = 0;
-  if (!progressRaw(ROCSHMEM_SOCKET_RECV, hello_, kHelloBytes, &helloCount_, 0, &closed)) {
+  auto helloExpired = [this]() {
+    return std::chrono::steady_clock::now() - helloStart_ >
+           std::chrono::milliseconds(ROCSHMEM_SOCKET_HELLO_TIMEOUT_MS);
+  };
+
+  if (tls_) {
+    // Anything that cannot complete the PSK handshake (wrong key, plaintext
+    // peer, scanner, garbage) is dropped here; only then is the hello read,
+    // inside the authenticated channel.
+    tls::Status st = tls_->handshake();
+    if (st == tls::Status::InProgress) {
+      if (helloExpired()) {
+        LOG_WARN("finalizeAccept: TLS handshake from %s not completed within %d ms, discarding connection",
+                 SocketToString(&addr_, line, sizeof(line)), ROCSHMEM_SOCKET_HELLO_TIMEOUT_MS);
+        discardAccept();
+      }
+      return;
+    }
+    if (st != tls::Status::Ok) {
+      LOG_WARN("finalizeAccept: TLS handshake from %s failed, discarding connection",
+               SocketToString(&addr_, line, sizeof(line)));
+      discardAccept();
+      return;
+    }
+    st = tls_->recv(hello_, kHelloBytes, &helloCount_);
+    if (st == tls::Status::Closed) {
+      closed = 1;
+    } else if (st != tls::Status::Ok) {
+      LOG_TRACE("finalizeAccept: TLS receive failed before hello, discarding connection");
+      discardAccept();
+      return;
+    }
+  } else if (!progressRaw(ROCSHMEM_SOCKET_RECV, hello_, kHelloBytes, &helloCount_, 0, &closed)) {
     LOG_TRACE("finalizeAccept: recv error (errno %d) or abort before hello, discarding connection", errno);
     discardAccept();
     return;
@@ -655,8 +739,7 @@ void Socket::finalizeAccept() {
     return;
   }
   if (helloCount_ < kHelloBytes) {
-    auto waited = std::chrono::steady_clock::now() - helloStart_;
-    if (waited > std::chrono::milliseconds(ROCSHMEM_SOCKET_HELLO_TIMEOUT_MS)) {
+    if (helloExpired()) {
       LOG_WARN("finalizeAccept: no hello from %s within %d ms (%d/%d bytes), discarding connection",
                SocketToString(&addr_, line, sizeof(line)), ROCSHMEM_SOCKET_HELLO_TIMEOUT_MS, helloCount_,
                kHelloBytes);
@@ -765,10 +848,25 @@ void Socket::pollConnect() {
 // returns with state_ unchanged until all kHelloBytes have been sent. The wire
 // format is identical to sending magic_ and type_ back to back.
 void Socket::finalizeConnect() {
+  if (tls_) {
+    tls::Status st = tls_->handshake();
+    if (st == tls::Status::InProgress) return;
+    if (st != tls::Status::Ok) {
+      char line[SOCKET_NAME_MAXLEN + 1];
+      if (abortFlag_ && *abortFlag_ != 0) {
+        ERROR("aborted\n");
+      } else {
+        ERROR("TLS handshake with %s failed; is the same pre-shared key set on every rank?\n",
+              SocketToString(&addr_, line, sizeof(line)));
+      }
+      return;
+    }
+  }
   if (helloCount_ == 0) {
     std::memcpy(hello_, &magic_, sizeof(magic_));
     std::memcpy(hello_ + sizeof(magic_), &type_, sizeof(type_));
   }
+  // Through socketProgress so that, with TLS, the hello goes inside the channel.
   socketProgress(ROCSHMEM_SOCKET_SEND, hello_, kHelloBytes, &helloCount_);
   if (helloCount_ < kHelloBytes) return;
   state_ = SocketStateReady;
@@ -806,8 +904,24 @@ bool Socket::progressRaw(int op, void* ptr, int size, int* offset, int block, in
   return true;
 }
 
-// Established-connection I/O: any socket error or abort is fatal.
+// Established-connection I/O: any socket error or abort is fatal. With a TLS
+// session, application bytes are carried as TLS records (block is ignored;
+// TLS I/O is always non-blocking and callers loop).
 void Socket::socketProgressOpt(int op, void* ptr, int size, int* offset, int block, int* closed) {
+  if (tls_) {
+    *closed = 0;
+    tls::Status st = op == ROCSHMEM_SOCKET_SEND ? tls_->send(ptr, size, offset) : tls_->recv(ptr, size, offset);
+    if (st == tls::Status::Closed) {
+      *closed = 1;
+    } else if (st != tls::Status::Ok) {
+      if (abortFlag_ && *abortFlag_ != 0) {
+        ERROR("aborted\n");
+      } else {
+        ERROR("TLS %s failed\n", op == ROCSHMEM_SOCKET_RECV ? "recv" : "send");
+      }
+    }
+    return;
+  }
   if (!progressRaw(op, ptr, size, offset, block, closed)) {
     if (abortFlag_ && *abortFlag_ != 0) {
       ERROR("aborted\n");
@@ -816,6 +930,17 @@ void Socket::socketProgressOpt(int op, void* ptr, int size, int* offset, int blo
     }
   }
 }
+
+bool Socket::rawSend(const void* ptr, int size, int* offset) {
+  int closed = 0;
+  return progressRaw(ROCSHMEM_SOCKET_SEND, const_cast<void*>(ptr), size, offset, 0, &closed);
+}
+
+bool Socket::rawRecv(void* ptr, int size, int* offset, int* closed) {
+  return progressRaw(ROCSHMEM_SOCKET_RECV, ptr, size, offset, 0, closed);
+}
+
+const char* Socket::peerName(char* buf, size_t len) { return SocketToString(&addr_, buf, len); }
 
 void Socket::socketProgress(int op, void* ptr, int size, int* offset) {
   int closed;

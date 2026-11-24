@@ -67,6 +67,7 @@ target_sources(
     anvil_engine_map_gtest.cpp
     sdma_agreement_gtest.cpp
     bootstrap_socket_gtest.cpp
+    bootstrap_tls_gtest.cpp
 )
 
 if (USE_IPC)
@@ -137,6 +138,13 @@ target_link_libraries(
     MPI::MPI_CXX
     roc::rocshmem
 )
+
+# bootstrap_tls_gtest's independent reference TLS peer links OpenSSL directly
+# (the library itself only dlopen's it).
+if(ROCSHMEM_TLS_BACKEND STREQUAL "OPENSSL3")
+  find_package(OpenSSL 3.0 REQUIRED)
+  target_link_libraries(${PROJECT_NAME} PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+endif()
 
 ###############################################################################
 # GTEST DEPENDENCY

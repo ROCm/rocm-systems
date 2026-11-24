@@ -25,7 +25,10 @@
 
 #include <sys/resource.h>
 
+#include <atomic>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -203,6 +206,13 @@ class TcpBootstrap::Impl {
   SocketAddress netIfAddr_;
   std::unordered_map<std::pair<int, int>, std::shared_ptr<Socket>, PairHash> peerSendSockets_;
   std::unordered_map<std::pair<int, int>, std::shared_ptr<Socket>, PairHash> peerRecvSockets_;
+  // TLS mode only: incoming peer connections are accepted (handshake + peer/tag
+  // header) by a background thread and handed to recv() through
+  // peerRecvSockets_, guarded by peerRecvMutex_.
+  std::thread peerAcceptThread_;
+  std::atomic<bool> peerAcceptStop_{false};
+  std::mutex peerRecvMutex_;
+  std::condition_variable peerRecvCv_;
   std::vector<int> localRanks_;
   std::vector<int> ipcCapableRanks_;
 
@@ -211,6 +221,8 @@ class TcpBootstrap::Impl {
 
   std::shared_ptr<Socket> getPeerSendSocket(int peer, int tag);
   std::shared_ptr<Socket> getPeerRecvSocket(int peer, int tag);
+  void peerAcceptLoop();
+  void stopPeerAcceptThread();
 
   static void assignPortToUniqueId(UniqueIdInternal& uniqueId);
   static void netInit(std::string ipPortPair, std::string interface, SocketAddress& netIfAddr);
@@ -298,6 +310,7 @@ void TcpBootstrap::Impl::initialize(const rocshmem_uniqueid_t& uniqueId, int64_t
 }
 
 TcpBootstrap::Impl::~Impl() {
+  stopPeerAcceptThread();
   if (abortFlag_) {
     *abortFlag_ = 1;
   }
@@ -520,14 +533,33 @@ void TcpBootstrap::Impl::establishConnections(int64_t timeoutSec) {
     }
   }
 
+  // Connect to the next rank and accept from the previous rank in the
+  // AllGather ring, progressing both together (modeled on RCCL's
+  // socketRingConnectStart/Finish in src/bootstrap.cc). With TLS a connect cannot
+  // complete until the peer is accepting, so connecting first and accepting
+  // second would deadlock with every rank waiting in its connect.
   ringSendSocket_ = std::make_unique<Socket>(&nextAddr, magic, SocketTypeBootstrap, abortFlag_);
-  //TIMEOUT(ringSendSocket_->connect(getLeftTime()));
-  ringSendSocket_->connect(getLeftTime());
-  // Accept the connect request from the previous rank in the AllGather ring
   ringRecvSocket_ = std::make_unique<Socket>(nullptr, ROCSHMEM_SOCKET_MAGIC, SocketTypeUnknown,
                                              abortFlag_);
-  //TIMEOUT(ringRecvSocket_->accept(listenSock_.get(), getLeftTime()));
-  ringRecvSocket_->accept(listenSock_.get(), getLeftTime());
+  ringSendSocket_->beginConnect();
+  ringRecvSocket_->beginAccept(listenSock_.get());
+  for (bool sendReady = false, recvReady = false; !(sendReady && recvReady);) {
+    if (!sendReady) sendReady = ringSendSocket_->progress();
+    if (!recvReady) recvReady = ringRecvSocket_->progress();
+    if (*abortFlag_) {
+      ERROR("TcpBootstrap ring setup aborted\n");
+    }
+    getLeftTime();  // aborts on timeout
+  }
+
+  // With TLS, a peer's send() cannot connect until this rank accepts, so
+  // accept in the background rather than only inside recv(). This restores
+  // the plaintext property that send() does not wait for the receiver to call
+  // recv(); without it, send-then-recv patterns (groupAllGather, groupAlltoall)
+  // deadlock.
+  if (tls::enabled()) {
+    peerAcceptThread_ = std::thread([this]() { peerAcceptLoop(); });
+  }
 
   // AllGather all listen handlers
   peerCommAddresses_[rank_] = listenSock_->getAddr();
@@ -629,7 +661,46 @@ std::shared_ptr<Socket> TcpBootstrap::Impl::getPeerSendSocket(int peer, int tag)
   return sock;
 }
 
+void TcpBootstrap::Impl::peerAcceptLoop() {
+  while (!peerAcceptStop_.load()) {
+    auto sock = std::make_shared<Socket>(nullptr, ROCSHMEM_SOCKET_MAGIC, SocketTypeUnknown, abortFlag_);
+    sock->beginAccept(listenSock_.get());
+    bool ready = false;
+    while (!peerAcceptStop_.load() && !(ready = sock->progress())) {
+    }
+    if (!ready) return;
+    int recvPeer, recvTag;
+    if (!netRecv(sock.get(), &recvPeer, sizeof(int)) || !netRecv(sock.get(), &recvTag, sizeof(int))) {
+      LOG_WARN("TcpBootstrap: malformed peer header, dropping connection");
+      continue;
+    }
+    {
+      std::lock_guard<std::mutex> lock(peerRecvMutex_);
+      peerRecvSockets_[std::make_pair(recvPeer, recvTag)] = sock;
+    }
+    peerRecvCv_.notify_all();
+  }
+}
+
+void TcpBootstrap::Impl::stopPeerAcceptThread() {
+  if (!peerAcceptThread_.joinable()) return;
+  peerAcceptStop_.store(true);
+  peerAcceptThread_.join();
+}
+
 std::shared_ptr<Socket> TcpBootstrap::Impl::getPeerRecvSocket(int peer, int tag) {
+  if (peerAcceptThread_.joinable()) {
+    std::unique_lock<std::mutex> lock(peerRecvMutex_);
+    for (;;) {
+      auto it = peerRecvSockets_.find(std::make_pair(peer, tag));
+      if (it != peerRecvSockets_.end()) return it->second;
+      if (*abortFlag_) {
+        ERROR("TcpBootstrap: aborted while waiting for peer %d tag %d\n", peer, tag);
+      }
+      peerRecvCv_.wait_for(lock, std::chrono::milliseconds(10));
+    }
+  }
+
   auto it = peerRecvSockets_.find(std::make_pair(peer, tag));
   if (it != peerRecvSockets_.end()) {
     return it->second;
@@ -680,6 +751,7 @@ void TcpBootstrap::Impl::recv(void* data, int size, int peer, int tag) {
 void TcpBootstrap::Impl::barrier() { allGather(barrierArr_.data(), sizeof(int)); }
 
 void TcpBootstrap::Impl::close() {
+  stopPeerAcceptThread();
   listenSockRoot_.reset(nullptr);
   listenSock_.reset(nullptr);
   ringRecvSocket_.reset(nullptr);

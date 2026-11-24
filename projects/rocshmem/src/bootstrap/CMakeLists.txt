@@ -32,3 +32,12 @@ target_sources(
     bootstrap.cpp
     utils.cpp
 )
+
+# Bootstrap TLS. Without a backend, tls_none.cpp provides stubs that report TLS
+# as unavailable so rocshmem_set_encryption() rejects PSK mode.
+if(ROCSHMEM_TLS_BACKEND STREQUAL "OPENSSL3")
+  target_include_directories(${PROJECT_NAME} PRIVATE ${OPENSSL_INCLUDE_DIR})
+  target_sources(${PROJECT_NAME} PRIVATE tls_openssl.cpp)
+else()
+  target_sources(${PROJECT_NAME} PRIVATE tls_none.cpp)
+endif()

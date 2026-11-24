@@ -57,7 +57,10 @@
 #include "templates_host.hpp"
 #include "util.hpp"
 #include "bootstrap/bootstrap.hpp"
+#include "bootstrap/tls.hpp"
 
+#include <algorithm>
+#include <string>
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
@@ -424,6 +427,64 @@ static void setFilesLimit() {
   attr->mpi_comm = nullptr;
 
   return ROCSHMEM_SUCCESS;
+}
+
+static_assert(tls::kMinPskBytes == ROCSHMEM_ENCRYPTION_PSK_MIN_BYTES, "PSK minimum mismatch");
+
+[[maybe_unused]] __host__ int rocshmem_set_encryption(const rocshmem_encryption_config_t *config) {
+  // Bootstrap sockets are created lazily after init too; changing the key
+  // then would mix encrypted and plaintext connections within one job.
+  if (backend != nullptr || bootstr != nullptr) {
+    LOG_ERROR("rocshmem_set_encryption: must be called before rocshmem_init_attr");
+    return ROCSHMEM_ERROR;
+  }
+
+  rocshmem_encryption_config_t cfg = ROCSHMEM_ENCRYPTION_CONFIG_INITIALIZER;
+  if (config != nullptr) {
+    if (config->magic != ROCSHMEM_ENCRYPTION_CONFIG_MAGIC) {
+      LOG_ERROR("rocshmem_set_encryption: config not initialized via ROCSHMEM_ENCRYPTION_CONFIG_INITIALIZER");
+      return ROCSHMEM_ERROR;
+    }
+    // Copy only the fields the caller's (possibly older) struct has.
+    std::memcpy(&cfg, config, std::min(config->size, sizeof(cfg)));
+  }
+
+  switch (cfg.mode) {
+    case ROCSHMEM_ENCRYPTION_MODE_NONE:
+      tls::setPsk(nullptr);
+      return ROCSHMEM_SUCCESS;
+    case ROCSHMEM_ENCRYPTION_MODE_PSK:
+      if (cfg.psk == nullptr) {
+        LOG_ERROR("rocshmem_set_encryption: ROCSHMEM_ENCRYPTION_MODE_PSK requires config->psk");
+        return ROCSHMEM_ERROR;
+      }
+      if (std::strlen(cfg.psk) < ROCSHMEM_ENCRYPTION_PSK_MIN_BYTES) {
+        LOG_ERROR("rocshmem_set_encryption: config->psk must be at least %d bytes",
+                  ROCSHMEM_ENCRYPTION_PSK_MIN_BYTES);
+        return ROCSHMEM_ERROR;
+      }
+      {
+        std::string reason;
+        if (!tls::supported(&reason)) {
+          LOG_ERROR("rocshmem_set_encryption: bootstrap encryption is not available: %s", reason.c_str());
+          return ROCSHMEM_ERROR;
+        }
+      }
+      if (tls::setPsk(cfg.psk) != tls::Status::Ok) {
+        LOG_ERROR("rocshmem_set_encryption: could not derive the bootstrap key from config->psk");
+        return ROCSHMEM_ERROR;
+      }
+      return ROCSHMEM_SUCCESS;
+    default:
+      LOG_ERROR("rocshmem_set_encryption: unsupported mode %d", cfg.mode);
+      return ROCSHMEM_ERROR;
+  }
+}
+
+[[maybe_unused]] __host__ int rocshmem_encryption_supported() {
+  if (!tls::available()) return ROCSHMEM_ENCRYPTION_NOT_BUILT;
+  if (!tls::supported()) return ROCSHMEM_ENCRYPTION_RUNTIME_UNAVAILABLE;
+  return ROCSHMEM_ENCRYPTION_SUPPORTED;
 }
 
 // Note: this function will be called before rocshmem_init_*, so one
