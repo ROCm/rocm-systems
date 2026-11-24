@@ -300,9 +300,11 @@ geometry, performance hints and barrier bit. They replace kernargs/completion an
 strengthen acquire/release fences to SYSTEM for report visibility. ConSan adds
 no barrier packet, dependency edge or per-dispatch host wait. This visibility
 requirement and instrumentation overhead mean timing equivalence is not claimed.
-The initial application profile requires null dispatch completions; no nonexistent
-application signal is forwarded. Saved completion evidence certifies visibility,
-without claiming signal forwarding or single-queue/nonoverlap restrictions.
+Application trace accepts the same null or tracked dispatch completions as native
+application packets. A tracked original counter receives one release decrement
+after the private completion becomes visible; a null completion has no signal to
+forward. Saved completion evidence certifies report visibility independently of
+application-signal forwarding and does not impose single-queue/nonoverlap restrictions.
 
 The observer copies each completed report into independent owning host bytes
 before permitting storage reuse. A serial-keyed queue lets observation and copy

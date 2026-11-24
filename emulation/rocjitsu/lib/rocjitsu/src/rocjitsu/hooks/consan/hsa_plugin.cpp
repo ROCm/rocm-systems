@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "hsa/hsa_api_trace.h"
+#include "hsa/hsa_ven_amd_loader.h"
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/code/consan/encoding.h"
 #include "rocjitsu/code/consan/image/artifact.h"
@@ -45,6 +46,13 @@ constexpr size_t kAmdTablePrefixBytes =
     sizeof(AmdExtTable::hsa_amd_external_semaphore_handle_close_fn);
 constexpr size_t kNativeQueueTableBytes =
     offsetof(AmdExtTable, hsa_amd_queue_create_fn) + sizeof(AmdExtTable::hsa_amd_queue_create_fn);
+constexpr size_t kLoaderReaderOffset =
+    offsetof(hsa_ven_amd_loader_1_02_pfn_t,
+             hsa_ven_amd_loader_code_object_reader_create_from_file_with_offset_size);
+using RegionReader =
+    decltype(hsa_ven_amd_loader_1_02_pfn_t::
+                 hsa_ven_amd_loader_code_object_reader_create_from_file_with_offset_size);
+constexpr size_t kLoaderReaderPrefixBytes = kLoaderReaderOffset + sizeof(RegionReader);
 
 // A ROCR-tool diagnostic must survive log-groups-OFF and initialization failures.
 void diagnostic(std::string_view message) {
@@ -120,6 +128,8 @@ struct Launch {
 };
 
 class Runtime;
+hsa_status_t HSA_API reader_file_region(hsa_file_t file, size_t offset, size_t size,
+                                        hsa_code_object_reader_t *reader);
 struct QueueState {
   Runtime *owner = nullptr;
   hsa_queue_t *queue = nullptr;
@@ -231,6 +241,57 @@ public:
       offset += static_cast<size_t>(count);
     }
     return reader_memory(bytes.data(), bytes.size(), reader);
+  }
+
+  hsa_status_t reader_file_region(hsa_file_t file, size_t offset, size_t size,
+                                  hsa_code_object_reader_t *reader) {
+    if (reader == nullptr)
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    if (size == 0)
+      return HSA_STATUS_ERROR_INVALID_CODE_OBJECT;
+    if (file == -1)
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    struct stat info = {};
+    if (::fstat(file, &info) != 0 || ::lseek(file, 0, SEEK_CUR) == static_cast<off_t>(-1))
+      return HSA_STATUS_ERROR_INVALID_FILE;
+    if (info.st_size <= 0 || offset >= uint64_t(info.st_size) ||
+        size > uint64_t(info.st_size) - offset)
+      return HSA_STATUS_ERROR_INVALID_CODE_OBJECT;
+    if (size > ContractLimits{}.image_bytes)
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    std::vector<uint8_t> bytes(size);
+    size_t copied = 0;
+    while (copied < size) {
+      const ssize_t count =
+          ::pread(file, bytes.data() + copied, size - copied, static_cast<off_t>(offset + copied));
+      if (count < 0 && errno == EINTR)
+        continue;
+      if (count < 0)
+        return HSA_STATUS_ERROR_INVALID_FILE;
+      if (count == 0)
+        return HSA_STATUS_ERROR_INVALID_CODE_OBJECT;
+      copied += static_cast<size_t>(count);
+    }
+    return reader_memory(bytes.data(), bytes.size(), reader);
+  }
+
+  hsa_status_t major_extension_table(uint16_t extension, uint16_t major, size_t length,
+                                     void *table) {
+    if (core_.hsa_system_get_major_extension_table_fn == nullptr)
+      return HSA_STATUS_ERROR_NOT_INITIALIZED;
+    const hsa_status_t status =
+        core_.hsa_system_get_major_extension_table_fn(extension, major, length, table);
+    if (status != HSA_STATUS_SUCCESS || extension != HSA_EXTENSION_AMD_LOADER || major != 1 ||
+        table == nullptr || length < kLoaderReaderPrefixBytes)
+      return status;
+    auto *field = static_cast<uint8_t *>(table) + kLoaderReaderOffset;
+    RegionReader original = nullptr;
+    std::memcpy(&original, field, sizeof(original));
+    if (original != nullptr) {
+      const RegionReader replacement = ::reader_file_region;
+      std::memcpy(field, &replacement, sizeof(replacement));
+    }
+    return status;
   }
 
   hsa_status_t reader_destroy(hsa_code_object_reader_t reader) {
@@ -1723,6 +1784,18 @@ hsa_status_t HSA_API reader_memory(const void *bytes, size_t size,
 hsa_status_t HSA_API reader_file(hsa_file_t file, hsa_code_object_reader_t *reader) {
   return boundary([&] { return runtime->reader_file(file, reader); });
 }
+hsa_status_t HSA_API reader_file_region(hsa_file_t file, size_t offset, size_t size,
+                                        hsa_code_object_reader_t *reader) {
+  if (runtime == nullptr || installed_core == nullptr || !runtime->application_profile())
+    return HSA_STATUS_ERROR_NOT_INITIALIZED;
+  return boundary([&] { return runtime->reader_file_region(file, offset, size, reader); });
+}
+hsa_status_t HSA_API major_extension_table(uint16_t extension, uint16_t major, size_t length,
+                                           void *table) {
+  if (runtime == nullptr || installed_core == nullptr || !runtime->application_profile())
+    return HSA_STATUS_ERROR_NOT_INITIALIZED;
+  return boundary([&] { return runtime->major_extension_table(extension, major, length, table); });
+}
 hsa_status_t HSA_API reader_destroy(hsa_code_object_reader_t reader) {
   return boundary([&] { return runtime->reader_destroy(reader); });
 }
@@ -1953,6 +2026,8 @@ bool install(HsaApiTable *table) {
   patched.hsa_signal_create_fn = signal_create;
   patched.hsa_signal_destroy_fn = signal_destroy;
   patched.hsa_shut_down_fn = shutdown;
+  if (application != nullptr && core.hsa_system_get_major_extension_table_fn != nullptr)
+    patched.hsa_system_get_major_extension_table_fn = major_extension_table;
   if (amd.hsa_amd_signal_create_fn)
     table->amd_ext_->hsa_amd_signal_create_fn = amd_signal_create;
   table->amd_ext_->hsa_amd_profiling_set_profiler_enabled_fn = profiling;
@@ -2012,6 +2087,8 @@ extern "C" RJ_API_EXPORT void OnUnload() noexcept {
     RJ_CONSAN_RESTORE_HOOK(core, saved, hsa_code_object_reader_create_from_memory_fn,
                            reader_memory);
     RJ_CONSAN_RESTORE_HOOK(core, saved, hsa_code_object_reader_create_from_file_fn, reader_file);
+    RJ_CONSAN_RESTORE_HOOK(core, saved, hsa_system_get_major_extension_table_fn,
+                           major_extension_table);
     RJ_CONSAN_RESTORE_HOOK(core, saved, hsa_code_object_reader_destroy_fn, reader_destroy);
     RJ_CONSAN_RESTORE_HOOK(core, saved, hsa_executable_load_agent_code_object_fn, load);
     RJ_CONSAN_RESTORE_HOOK(core, saved, hsa_executable_load_code_object_fn, deprecated_load);

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "hsa/hsa_api_trace.h"
+#include "hsa/hsa_ven_amd_loader.h"
 #include "rocjitsu/code/consan/capture.h"
 #include "rocjitsu/code/consan/encoding.h"
 #include "rocjitsu/code/consan/image/artifact.h"
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
@@ -21,6 +23,7 @@
 #include <fstream>
 #include <future>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -30,6 +33,12 @@
 
 namespace rocjitsu::consan {
 namespace {
+using LoaderTable = hsa_ven_amd_loader_1_03_pfn_t;
+using RegionReader =
+    decltype(LoaderTable::hsa_ven_amd_loader_code_object_reader_create_from_file_with_offset_size);
+
+void close_file(std::FILE *file) noexcept { (void)std::fclose(file); }
+
 class ConSanHsaPlugin : public ::testing::Test {
 protected:
   virtual const char *original_fixture() const { return CONSAN_ORIGINAL_FIXTURE; }
@@ -192,6 +201,7 @@ protected:
       return HSA_STATUS_SUCCESS;
     };
     core_.hsa_code_object_reader_create_from_memory_fn = create_reader;
+    core_.hsa_system_get_major_extension_table_fn = get_major_extension_table;
     core_.hsa_code_object_reader_destroy_fn = destroy_reader;
     core_.hsa_executable_load_agent_code_object_fn = load_code;
     core_.hsa_executable_freeze_fn = [](hsa_executable_t, const char *) {
@@ -465,8 +475,33 @@ protected:
 
   static hsa_status_t create_reader(const void *bytes, size_t size,
                                     hsa_code_object_reader_t *reader) {
+    if (current_->reader_status_ != HSA_STATUS_SUCCESS)
+      return current_->reader_status_;
     reader->handle = ++current_->next_reader_;
     current_->readers_[reader->handle] = {static_cast<const uint8_t *>(bytes), size};
+    return HSA_STATUS_SUCCESS;
+  }
+  static hsa_status_t untracked_region_reader(hsa_file_t, size_t, size_t,
+                                              hsa_code_object_reader_t *) {
+    ++current_->vendor_reader_calls_;
+    return HSA_STATUS_ERROR_INVALID_CODE_OBJECT;
+  }
+  static hsa_status_t get_major_extension_table(uint16_t extension, uint16_t major, size_t length,
+                                                void *table) {
+    ++current_->extension_queries_;
+    current_->extension_id_ = extension;
+    current_->extension_major_ = major;
+    current_->extension_bytes_ = length;
+    if (current_->extension_status_ != HSA_STATUS_SUCCESS)
+      return current_->extension_status_;
+    if (table == nullptr)
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    LoaderTable original = {};
+    original.hsa_ven_amd_loader_query_host_address =
+        +[](const void *, const void **) { return HSA_STATUS_INFO_BREAK; };
+    original.hsa_ven_amd_loader_code_object_reader_create_from_file_with_offset_size =
+        current_->missing_vendor_reader_ ? nullptr : untracked_region_reader;
+    std::memcpy(table, &original, std::min(length, sizeof(original)));
     return HSA_STATUS_SUCCESS;
   }
   static hsa_status_t destroy_reader(hsa_code_object_reader_t reader) {
@@ -772,6 +807,12 @@ protected:
   hsa_status_t freeze_status_ = HSA_STATUS_SUCCESS;
   uint32_t freeze_calls_ = 0;
   hsa_status_t load_status_ = HSA_STATUS_SUCCESS;
+  hsa_status_t reader_status_ = HSA_STATUS_SUCCESS;
+  hsa_status_t extension_status_ = HSA_STATUS_SUCCESS;
+  uint32_t extension_queries_ = 0, vendor_reader_calls_ = 0;
+  uint16_t extension_id_ = 0, extension_major_ = 0;
+  size_t extension_bytes_ = 0;
+  bool missing_vendor_reader_ = false;
   uint32_t load_calls_ = 0;
   std::span<const uint8_t> partial_load_bytes_;
   bool check_partial_load_storage_ = false;
@@ -787,6 +828,27 @@ protected:
 class ConSanApplicationHsaPlugin : public ConSanHsaPlugin {
 protected:
   bool application_profile() const override { return true; }
+
+  RegionReader region_reader() {
+    LoaderTable table = {};
+    EXPECT_EQ(core_.hsa_system_get_major_extension_table_fn(HSA_EXTENSION_AMD_LOADER, 1,
+                                                            sizeof(table), &table),
+              HSA_STATUS_SUCCESS);
+    // The caller-owned table dies here; the copied callback must remain usable.
+    return table.hsa_ven_amd_loader_code_object_reader_create_from_file_with_offset_size;
+  }
+
+  std::filesystem::path region_file(size_t prefix = 0, size_t suffix = 0) {
+    const std::filesystem::path path = directory_ / "embedded.hsaco";
+    std::ofstream file(path, std::ios::binary);
+    const std::vector<char> before(prefix, 'p'), after(suffix, 's');
+    file.write(before.data(), before.size());
+    file.write(reinterpret_cast<const char *>(original_.data()), original_.size());
+    file.write(after.data(), after.size());
+    file.close();
+    EXPECT_TRUE(file);
+    return path;
+  }
   void configure_native_image(bool configure_capture = true) {
     EXPECT_NE(finish_(), 0);
     unload_();
@@ -949,6 +1011,264 @@ protected:
   std::vector<hsa_signal_t> application_completions_;
   std::vector<std::span<uint8_t>> application_reports_;
 };
+
+TEST_F(ConSanHsaPlugin, LoaderExtensionRemainsUnwrappedInTheControlledProfile) {
+  EXPECT_EQ(core_.hsa_system_get_major_extension_table_fn, get_major_extension_table);
+  LoaderTable table = {};
+  ASSERT_EQ(core_.hsa_system_get_major_extension_table_fn(HSA_EXTENSION_AMD_LOADER, 1,
+                                                          sizeof(table), &table),
+            HSA_STATUS_SUCCESS);
+  EXPECT_EQ(table.hsa_ven_amd_loader_code_object_reader_create_from_file_with_offset_size,
+            untracked_region_reader);
+}
+
+TEST_F(ConSanApplicationHsaPlugin, VendorFileRegionOwnsExactBytesWithoutChangingTheFileCursor) {
+  const RegionReader create = region_reader();
+  ASSERT_NE(create, nullptr);
+  EXPECT_NE(create, untracked_region_reader);
+  const std::filesystem::path path = region_file(19, 23);
+  std::unique_ptr<std::FILE, decltype(&close_file)> file(std::fopen(path.c_str(), "rb"),
+                                                         close_file);
+  ASSERT_NE(file, nullptr);
+  const int descriptor = ::fileno(file.get());
+  ASSERT_EQ(::lseek(descriptor, 3, SEEK_SET), 3);
+  ASSERT_EQ(create(descriptor, 19, original_.size(), &reader_), HSA_STATUS_SUCCESS);
+  EXPECT_EQ(::lseek(descriptor, 0, SEEK_CUR), 3);
+  ASSERT_EQ(readers_.size(), 1u);
+  const std::span<const uint8_t> snapshot = readers_.at(reader_.handle);
+  EXPECT_EQ(std::vector<uint8_t>(snapshot.begin(), snapshot.end()), original_);
+  EXPECT_EQ(vendor_reader_calls_, 0u);
+  file.reset();
+  std::ofstream changed(path, std::ios::binary | std::ios::trunc);
+  changed << "file no longer contains the original image";
+  changed.close();
+  ASSERT_EQ(core_.hsa_executable_load_agent_code_object_fn({7}, {1}, reader_, nullptr, nullptr),
+            HSA_STATUS_SUCCESS);
+  EXPECT_NE(loaded_image_, original_);
+  ASSERT_EQ(core_.hsa_executable_freeze_fn({7}, nullptr), HSA_STATUS_SUCCESS);
+  EXPECT_EQ(core_.hsa_code_object_reader_destroy_fn(reader_), HSA_STATUS_SUCCESS);
+  EXPECT_EQ(finish_(), 0);
+}
+
+TEST_F(ConSanApplicationHsaPlugin, VendorRegionRejectsInvalidBoundsBeforePublishingAReader) {
+  const RegionReader create = region_reader();
+  ASSERT_NE(create, nullptr);
+  const std::filesystem::path path = region_file(11, 13);
+  std::unique_ptr<std::FILE, decltype(&close_file)> file(std::fopen(path.c_str(), "rb"),
+                                                         close_file);
+  ASSERT_NE(file, nullptr);
+  const int descriptor = ::fileno(file.get());
+  const size_t bytes = 11 + original_.size() + 13;
+  struct InvalidRegion {
+    int file;
+    size_t offset;
+    size_t size;
+    hsa_status_t status;
+  };
+  const std::array cases = {
+      InvalidRegion{
+          .file = -1, .offset = 0, .size = 1, .status = HSA_STATUS_ERROR_INVALID_ARGUMENT},
+      InvalidRegion{
+          .file = -1, .offset = 0, .size = 0, .status = HSA_STATUS_ERROR_INVALID_CODE_OBJECT},
+      InvalidRegion{.file = -2, .offset = 0, .size = 1, .status = HSA_STATUS_ERROR_INVALID_FILE},
+      InvalidRegion{.file = descriptor,
+                    .offset = 0,
+                    .size = 0,
+                    .status = HSA_STATUS_ERROR_INVALID_CODE_OBJECT},
+      InvalidRegion{.file = descriptor,
+                    .offset = bytes,
+                    .size = 1,
+                    .status = HSA_STATUS_ERROR_INVALID_CODE_OBJECT},
+      InvalidRegion{.file = descriptor,
+                    .offset = std::numeric_limits<size_t>::max(),
+                    .size = 1,
+                    .status = HSA_STATUS_ERROR_INVALID_CODE_OBJECT},
+      InvalidRegion{.file = descriptor,
+                    .offset = 1,
+                    .size = std::numeric_limits<size_t>::max(),
+                    .status = HSA_STATUS_ERROR_INVALID_CODE_OBJECT},
+      InvalidRegion{.file = descriptor,
+                    .offset = 0,
+                    .size = bytes + 1,
+                    .status = HSA_STATUS_ERROR_INVALID_CODE_OBJECT}};
+  for (const InvalidRegion &region : cases) {
+    SCOPED_TRACE(::testing::Message() << "offset=" << region.offset << " size=" << region.size);
+    hsa_code_object_reader_t reader = {0x1234};
+    EXPECT_EQ(create(region.file, region.offset, region.size, &reader), region.status);
+    EXPECT_EQ(reader.handle, 0x1234u);
+    EXPECT_TRUE(readers_.empty());
+  }
+  EXPECT_EQ(create(descriptor, 0, 1, nullptr), HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  std::array<int, 2> descriptors = {};
+  ASSERT_EQ(::pipe(descriptors.data()), 0);
+  hsa_code_object_reader_t reader = {0x1234};
+  EXPECT_EQ(create(descriptors[0], 0, 1, &reader), HSA_STATUS_ERROR_INVALID_FILE);
+  EXPECT_EQ(reader.handle, 0x1234u);
+  EXPECT_EQ(::close(descriptors[0]), 0);
+  EXPECT_EQ(::close(descriptors[1]), 0);
+  EXPECT_EQ(vendor_reader_calls_, 0u);
+}
+
+TEST_F(ConSanApplicationHsaPlugin, VendorRegionBoundsAllocationAndPropagatesReadAndReaderFailures) {
+  const RegionReader create = region_reader();
+  ASSERT_NE(create, nullptr);
+  const std::filesystem::path path = region_file();
+  std::unique_ptr<std::FILE, decltype(&close_file)> write_only(std::fopen(path.c_str(), "ab"),
+                                                               close_file);
+  ASSERT_NE(write_only, nullptr);
+  hsa_code_object_reader_t reader = {0x1234};
+  EXPECT_EQ(create(::fileno(write_only.get()), 0, 1, &reader), HSA_STATUS_ERROR_INVALID_FILE);
+  EXPECT_EQ(reader.handle, 0x1234u);
+  write_only.reset();
+  std::unique_ptr<std::FILE, decltype(&close_file)> file(std::fopen(path.c_str(), "r+b"),
+                                                         close_file);
+  ASSERT_NE(file, nullptr);
+  const int descriptor = ::fileno(file.get());
+  reader_status_ = HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  EXPECT_EQ(create(descriptor, 0, original_.size(), &reader), HSA_STATUS_ERROR_OUT_OF_RESOURCES);
+  EXPECT_EQ(reader.handle, 0x1234u);
+  EXPECT_TRUE(readers_.empty());
+  reader_status_ = HSA_STATUS_SUCCESS;
+  ASSERT_EQ(create(descriptor, 0, original_.size(), &reader), HSA_STATUS_SUCCESS);
+  EXPECT_EQ(core_.hsa_code_object_reader_destroy_fn(reader), HSA_STATUS_SUCCESS);
+  const uint64_t oversized = ContractLimits{}.image_bytes + 1;
+  ASSERT_EQ(::ftruncate(descriptor, static_cast<off_t>(oversized)), 0);
+  reader.handle = 0x1234;
+  EXPECT_EQ(create(descriptor, 0, oversized, &reader), HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  EXPECT_EQ(reader.handle, 0x1234u);
+  EXPECT_TRUE(readers_.empty());
+}
+
+TEST_F(ConSanApplicationHsaPlugin, LoaderQueriesPreserveUnsupportedTablesNullFieldsAndFailures) {
+  LoaderTable before = {}, after = {};
+  ASSERT_EQ(get_major_extension_table(HSA_EXTENSION_AMD_LOADER, 1, sizeof(before), &before),
+            HSA_STATUS_SUCCESS);
+  ASSERT_EQ(core_.hsa_system_get_major_extension_table_fn(HSA_EXTENSION_AMD_LOADER, 1,
+                                                          sizeof(after), &after),
+            HSA_STATUS_SUCCESS);
+  EXPECT_NE(after.hsa_ven_amd_loader_code_object_reader_create_from_file_with_offset_size,
+            before.hsa_ven_amd_loader_code_object_reader_create_from_file_with_offset_size);
+  before.hsa_ven_amd_loader_code_object_reader_create_from_file_with_offset_size =
+      after.hsa_ven_amd_loader_code_object_reader_create_from_file_with_offset_size;
+  EXPECT_EQ(std::memcmp(&after, &before, sizeof(after)), 0);
+  for (const std::array<uint16_t, 2> query :
+       {std::array<uint16_t, 2>{HSA_EXTENSION_AMD_LOADER, 2},
+        std::array<uint16_t, 2>{HSA_EXTENSION_AMD_AQLPROFILE, 1}}) {
+    LoaderTable expected = {}, actual = {};
+    ASSERT_EQ(get_major_extension_table(query[0], query[1], sizeof(expected), &expected),
+              HSA_STATUS_SUCCESS);
+    ASSERT_EQ(
+        core_.hsa_system_get_major_extension_table_fn(query[0], query[1], sizeof(actual), &actual),
+        HSA_STATUS_SUCCESS);
+    EXPECT_EQ(std::memcmp(&actual, &expected, sizeof(actual)), 0);
+  }
+  missing_vendor_reader_ = true;
+  EXPECT_EQ(region_reader(), nullptr);
+  missing_vendor_reader_ = false;
+  std::array<uint8_t, sizeof(LoaderTable)> untouched = {};
+  untouched.fill(0x7d);
+  const std::array<uint8_t, sizeof(LoaderTable)> expected = untouched;
+  extension_status_ = HSA_STATUS_ERROR;
+  EXPECT_EQ(core_.hsa_system_get_major_extension_table_fn(HSA_EXTENSION_AMD_LOADER, 1,
+                                                          untouched.size(), untouched.data()),
+            HSA_STATUS_ERROR);
+  EXPECT_EQ(untouched, expected);
+  EXPECT_EQ(extension_id_, HSA_EXTENSION_AMD_LOADER);
+  EXPECT_EQ(extension_major_, 1u);
+  EXPECT_EQ(extension_bytes_, untouched.size());
+  extension_status_ = HSA_STATUS_SUCCESS;
+  EXPECT_EQ(core_.hsa_system_get_major_extension_table_fn(HSA_EXTENSION_AMD_LOADER, 1,
+                                                          sizeof(LoaderTable), nullptr),
+            HSA_STATUS_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_F(ConSanApplicationHsaPlugin, LoaderReaderPrefixIsBoundedByTheCallersTableLength) {
+  constexpr size_t prefix_bytes = sizeof(hsa_ven_amd_loader_1_02_pfn_t);
+  const long page_size = ::sysconf(_SC_PAGESIZE);
+  ASSERT_GT(page_size, static_cast<long>(prefix_bytes));
+  const size_t mapping_bytes = 2 * static_cast<size_t>(page_size);
+  void *mapping =
+      ::mmap(nullptr, mapping_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  ASSERT_NE(mapping, MAP_FAILED);
+  const auto unmap = [mapping_bytes](void *memory) { (void)::munmap(memory, mapping_bytes); };
+  std::unique_ptr<void, decltype(unmap)> storage(mapping, unmap);
+  auto *end = static_cast<uint8_t *>(mapping) + page_size;
+  ASSERT_EQ(::mprotect(end, page_size, PROT_NONE), 0);
+  LoaderTable original = {};
+  ASSERT_EQ(get_major_extension_table(HSA_EXTENSION_AMD_LOADER, 1, sizeof(original), &original),
+            HSA_STATUS_SUCCESS);
+  for (const size_t length : {prefix_bytes - 1, prefix_bytes}) {
+    uint8_t *table = end - length;
+    ASSERT_EQ(
+        core_.hsa_system_get_major_extension_table_fn(HSA_EXTENSION_AMD_LOADER, 1, length, table),
+        HSA_STATUS_SUCCESS);
+    if (length < prefix_bytes) {
+      EXPECT_EQ(std::memcmp(table, &original, length), 0);
+    } else {
+      RegionReader create = nullptr;
+      std::memcpy(&create, table + prefix_bytes - sizeof(create), sizeof(create));
+      EXPECT_NE(create, untracked_region_reader);
+      ASSERT_NE(create, nullptr);
+      hsa_code_object_reader_t reader = {};
+      EXPECT_EQ(create(-1, 0, 1, &reader), HSA_STATUS_ERROR_INVALID_ARGUMENT);
+    }
+  }
+}
+
+TEST_F(ConSanApplicationHsaPlugin, CachedVendorCallbacksFailSafelyAfterUnloadAndLibraryClose) {
+  const RegionReader create = region_reader();
+  ASSERT_NE(create, nullptr);
+  const decltype(CoreApiTable::hsa_system_get_major_extension_table_fn) query =
+      core_.hsa_system_get_major_extension_table_fn;
+  ASSERT_TRUE(bind());
+  ASSERT_EQ(finish_(), 0);
+  unload_();
+  installed_ = false;
+  EXPECT_EQ(core_.hsa_system_get_major_extension_table_fn, get_major_extension_table);
+  ASSERT_EQ(::dlclose(library_), 0);
+  library_ = nullptr;
+  const uint32_t queries = extension_queries_;
+  hsa_code_object_reader_t reader = {0x1234};
+  EXPECT_EQ(create(-1, 0, 1, &reader), HSA_STATUS_ERROR_NOT_INITIALIZED);
+  EXPECT_EQ(reader.handle, 0x1234u);
+  LoaderTable table = {};
+  EXPECT_EQ(query(HSA_EXTENSION_AMD_LOADER, 1, sizeof(table), &table),
+            HSA_STATUS_ERROR_NOT_INITIALIZED);
+  EXPECT_EQ(extension_queries_, queries);
+  EXPECT_EQ(vendor_reader_calls_, 0u);
+}
+
+TEST_F(ConSanApplicationHsaPlugin, UnloadPreservesALaterMajorExtensionQueryHook) {
+  EXPECT_NE(core_.hsa_system_get_major_extension_table_fn, get_major_extension_table);
+  ASSERT_TRUE(bind());
+  ASSERT_EQ(finish_(), 0);
+  const auto later = +[](uint16_t, uint16_t, size_t, void *) { return HSA_STATUS_ERROR; };
+  core_.hsa_system_get_major_extension_table_fn = later;
+  unload_();
+  installed_ = false;
+  EXPECT_EQ(core_.hsa_system_get_major_extension_table_fn, later);
+}
+
+TEST_F(ConSanApplicationHsaPlugin, MissingMajorQueryPreservesExistingApplicationAdmission) {
+  const decltype(CoreApiTable::hsa_system_get_major_extension_table_fn) cached =
+      core_.hsa_system_get_major_extension_table_fn;
+  ASSERT_TRUE(bind());
+  ASSERT_EQ(finish_(), 0);
+  unload_();
+  installed_ = false;
+  initialize_api();
+  capture_ = directory_ / "capture-without-major-query.bin";
+  ASSERT_EQ(::setenv("RJ_CONSAN_CAPTURE_PATH", capture_.c_str(), 1), 0);
+  core_.hsa_system_get_major_extension_table_fn = nullptr;
+  ASSERT_TRUE(load_(&table_, 0, 0, nullptr));
+  installed_ = true;
+  EXPECT_EQ(core_.hsa_system_get_major_extension_table_fn, nullptr);
+  LoaderTable table = {};
+  EXPECT_EQ(cached(HSA_EXTENSION_AMD_LOADER, 1, sizeof(table), &table),
+            HSA_STATUS_ERROR_NOT_INITIALIZED);
+  ASSERT_TRUE(bind());
+  EXPECT_EQ(finish_(), 0);
+}
 
 #if defined(CONSAN_MULTI_TRACE_ARTIFACT_FIXTURE)
 class ConSanTraceHsaPlugin : public ConSanApplicationHsaPlugin {
