@@ -13,8 +13,11 @@ event loop via the `Functional<Base>` CRTP mixin.
 | `sim_types.h` | Tick, ComponentID, LinkID, PortID, PartitionID, ExitReason, ExitStatus |
 | `event_queue.h` | Event, EventQueueEntry, EventQueue, CrossPartitionQueue |
 | `message.h` | MessageHeader, Message (with uintptr_t payload), MessageQueue |
-| `component.h` | Node, Component, CompositeComponent, Link, Port, QueuedLink |
-| `component.cpp` | Implementation for Component, CompositeComponent, Link |
+| `node.h` | Node identity, parent and hierarchical path |
+| `component.h` | Component and CompositeComponent own ports and child components |
+| `port.h` | Port direction, built-in protocols, typed ports and protocol compatibility |
+| `link.h` | Link and QueuedLink carry messages between ports |
+| `component.cpp` | Component ownership, port construction and link delivery |
 | `clock_domain.h` | ClockDomain (frequency, period, phase offset) |
 | `clocked.h` | `Clocked<Base>` Curiously Recurring Template Pattern (CRTP) mixin for clock-driven components |
 | `topology.h` | Topology, Partition, AdjacencyGraph, Partitioner |
@@ -95,6 +98,13 @@ receiving is handled by calling `Port::set_handler()` to register a
 callback that the engine invokes when a message arrives. Each port has a
 direction (`PortDirection::IN` or `PortDirection::OUT`) and an optional
 protocol tag (`PortProtocol`). `send()` is only valid on `OUT` ports.
+
+Include `simdojo/sim/port.h` to define a model endpoint. For a specialized
+protocol, derive a packet from `Message`, give it a static `protocol_name`,
+and use `TypedPort<Packet, PortDirection::OUT>` and
+`TypedPort<Packet, PortDirection::IN>` at the two ends. A specialized
+output feeds an input with the same protocol name and C++ packet type.
+An `UNTYPED` port can connect to the built-in protocol families.
 
 **Links** are **unidirectional** connections between two ports with a
 propagation latency. Links have an execution mode: `CLOCKED` (default)
