@@ -47,24 +47,24 @@ const Preset *find_preset(std::string_view value) {
 int run(int argc, char **argv) {
   std::vector<std::string_view> entries;
   std::filesystem::path destination;
-  if (argc < 5) {
-    std::cerr << "Usage: rj_consan_prepare ORIGINAL TARGET ENTRY NEW-DIRECTORY [OPTIONS]\n"
-                 "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY --entry NAME "
-                 "[--entry NAME] [OPTIONS]\n"
-                 "Options: [--profile lds|execution-trace] [--flat-policy=likely|strict] "
-                 "[--require-all]\n"
-                 "         [--site-stride=N] [--site-offset=N]\n"
-                 "         [--sampling-preset=low|default|high|higher|max]\n"
-                 "         [--workgroup-stride=N] [--workgroup-offset=N] "
-                 "[--cell-stride=N] [--cell-offset=N]\n"
-                 "     or: [--runtime-stride=N] [--runtime-offset=N] for both selectors\n"
-                 "For LDS, omitting the preset uses default (workgroup and cell strides 256).\n"
-                 "The execution-trace profile records all admitted workgroups.\n";
+  if (argc < 4) {
+    std::cerr
+        << "Usage: rj_consan_prepare ORIGINAL TARGET ENTRY NEW-DIRECTORY [OPTIONS]\n"
+           "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY [--entry NAME ...] [OPTIONS]\n"
+           "Options: [--profile lds|execution-trace] [--flat-policy=likely|strict] "
+           "[--require-all]\n"
+           "         [--site-stride=N] [--site-offset=N]\n"
+           "         [--sampling-preset=low|default|high|higher|max]\n"
+           "         [--workgroup-stride=N] [--workgroup-offset=N] "
+           "[--cell-stride=N] [--cell-offset=N]\n"
+           "     or: [--runtime-stride=N] [--runtime-offset=N] for both selectors\n"
+           "For LDS, omitting the preset uses default (workgroup and cell strides 256).\n"
+           "The execution-trace profile records all admitted workgroups.\n";
     return 2;
   }
-  const bool explicit_entries = std::string_view(argv[4]).starts_with("--");
+  const bool positional_entry = argc >= 5 && !std::string_view(argv[4]).starts_with("--");
   int index = 5;
-  if (!explicit_entries) {
+  if (positional_entry) {
     entries.push_back(argv[3]);
     destination = argv[4];
   } else {
@@ -90,7 +90,7 @@ int run(int argc, char **argv) {
   bool require_all = false;
   for (; index < argc; ++index) {
     const std::string_view option(argv[index]);
-    if ((option == "--profile" || (option == "--entry" && explicit_entries)) && index + 1 < argc) {
+    if ((option == "--profile" || (option == "--entry" && !positional_entry)) && index + 1 < argc) {
       const std::string_view value(argv[++index]);
       if (option == "--profile" && !profile_seen &&
           (value == "lds" || value == "execution-trace")) {
@@ -170,10 +170,6 @@ int run(int argc, char **argv) {
       std::cerr << "--flat-policy applies only to the LDS profile\n";
       return 2;
     }
-  }
-  if (entries.empty()) {
-    std::cerr << "At least one --entry NAME is required\n";
-    return 2;
   }
   const Preset &effective_preset = preset ? *preset : kDefaultPreset;
   if (runtime_stride || runtime_offset) {
