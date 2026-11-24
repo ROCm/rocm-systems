@@ -9,7 +9,8 @@ For each stream it reports:
 * `sequences`: sequence callbacks. More than one means the stream sends further sequence headers; the app's sequence callback runs again and may reconfigure the decoder.
 * `coded_sizes`: distinct coded sizes across those sequences. More than one means a resolution change.
 * `display_changes`: sequence callbacks whose display area differs from the previous one.
-* `pictures`: pictures sent for decoding.
+* `pictures`: pictures sent for decoding, as `videoDecode` reports in "Total pictures decoded".
+* `displayed`: pictures sent for display, as `videoDecode` reports in "Total frames output/displayed". It is lower than `pictures` when the stream has pictures that are decoded but not shown, such as VP9 hidden frames.
 * `grain`: AV1 pictures with film grain applied.
 * `fg_surface`: AV1 pictures decoded into a separate film-grain output surface (`current_display_picture` differs from `curr_pic_idx`), so a decode writes two surfaces.
 * `sizes`: the coded size of each sequence, in order (truncated for long streams).

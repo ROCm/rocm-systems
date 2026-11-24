@@ -30,7 +30,7 @@ THE SOFTWARE.
 // No decoder is created and nothing is decoded, so it does not use the GPU.
 //
 // Output, one line per input file:
-//   <file> sequences=N coded_sizes=N display_changes=N pictures=N grain=N fg_surface=N sizes=[WxH ...]
+//   <file> sequences=N coded_sizes=N display_changes=N pictures=N displayed=N grain=N fg_surface=N sizes=[WxH ...]
 
 #include <algorithm>
 #include <cstdio>
@@ -51,7 +51,8 @@ struct StreamStats {
     bool have_display = false;
     int display[4] = {};                     // left, top, right, bottom of the previous sequence
     std::string size_log;                    // coded size of each sequence, in order (truncated)
-    int pictures = 0;
+    int pictures = 0;                        // pictures sent for decoding
+    int displayed = 0;                       // pictures sent for display
     int grain_pictures = 0;                  // AV1: film grain applied to the picture
     int film_grain_surface = 0;              // AV1: decoded into a separate film-grain output surface
 };
@@ -83,7 +84,10 @@ int ROCDECAPI HandleDecode(void *user_data, RocdecPicParams *params) {
     return 1;  // nothing is decoded
 }
 
-int ROCDECAPI HandleDisplay(void *, RocdecParserDispInfo *) { return 1; }
+int ROCDECAPI HandleDisplay(void *user_data, RocdecParserDispInfo *) {
+    static_cast<StreamStats *>(user_data)->displayed++;
+    return 1;
+}
 
 bool ProbeStream(const char *path) {
     VideoDemuxer demuxer(path);
@@ -128,8 +132,8 @@ bool ProbeStream(const char *path) {
     } while (size);
     rocDecDestroyVideoParser(parser);
 
-    printf("%s sequences=%d coded_sizes=%zu display_changes=%d pictures=%d grain=%d fg_surface=%d sizes=[%s]%s\n",
-           path, stats.sequences, stats.coded_sizes.size(), stats.display_changes, stats.pictures,
+    printf("%s sequences=%d coded_sizes=%zu display_changes=%d pictures=%d displayed=%d grain=%d fg_surface=%d sizes=[%s]%s\n",
+           path, stats.sequences, stats.coded_sizes.size(), stats.display_changes, stats.pictures, stats.displayed,
            stats.grain_pictures, stats.film_grain_surface, stats.size_log.c_str(),
            ok ? "" : (std::string(" error=rocDecParseVideoData:") + rocDecGetErrorName(status)).c_str());
     return ok;
@@ -141,7 +145,7 @@ int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "Usage: %s <stream> [<stream> ...]\n"
                         "Runs only the rocDecode parser (no decoding, no GPU) and prints one line per stream:\n"
-                        "  <file> sequences=N coded_sizes=N display_changes=N pictures=N grain=N fg_surface=N sizes=[WxH ...]\n",
+                        "  <file> sequences=N coded_sizes=N display_changes=N pictures=N displayed=N grain=N fg_surface=N sizes=[WxH ...]\n",
                 argv[0]);
         return 2;
     }
