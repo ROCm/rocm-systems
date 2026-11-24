@@ -7,8 +7,12 @@ No decoder is created and nothing is decoded, so it does not use the GPU, and a 
 For each stream it reports:
 
 * `sequences`: sequence callbacks. More than one means the stream sends further sequence headers; the app's sequence callback runs again and may reconfigure the decoder.
+* `reconfigs`: sequence callbacks after the first that change at least one of the parameters below, so the decoder must be reconfigured. `RocVideoDecoder` (used by `videoDecode`) and `videoDecodeAsync` reconfigure exactly then; a callback with no change, such as a repeated sequence header, needs nothing.
 * `coded_sizes`: distinct coded sizes across those sequences. More than one means a resolution change.
-* `display_changes`: sequence callbacks whose display area differs from the previous one.
+* `size_changes`, `display_changes`, `depth_changes`, `surface_changes`: sequence callbacks whose coded size, display area, bit depth or number of decode surfaces (`min_num_decode_surfaces`) differs from the previous one. These are the four parameters `RocVideoDecoder::ReconfigureDecoder` compares.
+* `chroma_changes`: sequence callbacks whose chroma format differs from the previous one. The decoder cannot reconfigure for that, so a non-zero count marks a stream rocDecode can't decode in one session.
+* `format`: bit depth and chroma format of the first sequence, for example `10bit/420`.
+* `surfaces`: decode surfaces the first sequence asks for, which bounds how many decoded pictures an app can hold at once.
 * `pictures`: pictures sent for decoding, as `videoDecode` reports in "Total pictures decoded".
 * `displayed`: pictures sent for display, as `videoDecode` reports in "Total frames output/displayed". It is lower than `pictures` when the stream has pictures that are decoded but not shown, such as VP9 hidden frames.
 * `grain`: AV1 pictures with film grain applied.
@@ -49,4 +53,10 @@ $P $C/HevcConformance/Streams/* $C/Vp9Conformance/Streams/* | grep -v ' coded_si
 
 # Streams with more than one sequence header, with or without a change
 $P $C/HevcConformance/Streams/* | grep -v ' sequences=1 '
+
+# Streams that make the decoder reconfigure
+$P $C/*/Streams/* | grep -v ' reconfigs=0 '
+
+# Reconfigures without a resolution change (bit depth, decode surfaces or display area only)
+$P $C/*/Streams/* | grep -v ' reconfigs=0 ' | grep ' size_changes=0 '
 ```

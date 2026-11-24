@@ -30,7 +30,9 @@ THE SOFTWARE.
 // No decoder is created and nothing is decoded, so it does not use the GPU.
 //
 // Output, one line per input file:
-//   <file> sequences=N coded_sizes=N display_changes=N pictures=N displayed=N grain=N fg_surface=N sizes=[WxH ...]
+//   <file> sequences=N reconfigs=N coded_sizes=N size_changes=N display_changes=N depth_changes=N
+//          surface_changes=N chroma_changes=N format=<bits>bit/<chroma> surfaces=N pictures=N displayed=N
+//          grain=N fg_surface=N sizes=[WxH ...]
 
 #include <algorithm>
 #include <cstdio>
@@ -43,13 +45,29 @@ THE SOFTWARE.
 
 namespace {
 
+// The sequence parameters RocVideoDecoder::ReconfigureDecoder compares to decide whether to
+// reconfigure, plus the chroma format, which the decoder cannot change.
+struct SequenceFormat {
+    uint32_t coded_width = 0, coded_height = 0;
+    int display[4] = {};                     // left, top, right, bottom
+    int bit_depth = 0;
+    rocDecVideoChromaFormat chroma = rocDecVideoChromaFormat_420;
+    uint32_t surfaces = 0;                   // min_num_decode_surfaces
+};
+
 struct StreamStats {
     rocDecVideoCodec codec = rocDecVideoCodec_HEVC;
     int sequences = 0;
+    SequenceFormat first, previous;
+    // Sequence callbacks after the first that change at least one parameter, and how many
+    // change each one. A callback with no change needs no reconfigure.
+    int reconfigs = 0;
+    int size_changes = 0;
+    int display_changes = 0;
+    int depth_changes = 0;
+    int surface_changes = 0;
+    int chroma_changes = 0;                  // not supported by the decoder
     std::set<std::pair<uint32_t, uint32_t>> coded_sizes;
-    int display_changes = 0;                 // sequence callbacks whose display area differs from the previous one
-    bool have_display = false;
-    int display[4] = {};                     // left, top, right, bottom of the previous sequence
     std::string size_log;                    // coded size of each sequence, in order (truncated)
     int pictures = 0;                        // pictures sent for decoding
     int displayed = 0;                       // pictures sent for display
@@ -57,14 +75,47 @@ struct StreamStats {
     int film_grain_surface = 0;              // AV1: decoded into a separate film-grain output surface
 };
 
+const char *ChromaName(rocDecVideoChromaFormat chroma) {
+    switch (chroma) {
+        case rocDecVideoChromaFormat_Monochrome: return "400";
+        case rocDecVideoChromaFormat_420: return "420";
+        case rocDecVideoChromaFormat_422: return "422";
+        case rocDecVideoChromaFormat_444: return "444";
+        default: return "unknown";
+    }
+}
+
 int ROCDECAPI HandleSequence(void *user_data, RocdecVideoFormat *format) {
     StreamStats &s = *static_cast<StreamStats *>(user_data);
+    SequenceFormat f;
+    f.coded_width = format->coded_width;
+    f.coded_height = format->coded_height;
+    f.display[0] = format->display_area.left;
+    f.display[1] = format->display_area.top;
+    f.display[2] = format->display_area.right;
+    f.display[3] = format->display_area.bottom;
+    f.bit_depth = format->bit_depth_luma_minus8 + 8;
+    f.chroma = format->chroma_format;
+    f.surfaces = format->min_num_decode_surfaces;
+    if (s.sequences == 0) {
+        s.first = f;
+    } else {
+        const SequenceFormat &p = s.previous;
+        bool size = f.coded_width != p.coded_width || f.coded_height != p.coded_height;
+        bool display = !std::equal(f.display, f.display + 4, p.display);
+        bool depth = f.bit_depth != p.bit_depth;
+        bool surfaces = f.surfaces != p.surfaces;
+        bool chroma = f.chroma != p.chroma;
+        s.size_changes += size;
+        s.display_changes += display;
+        s.depth_changes += depth;
+        s.surface_changes += surfaces;
+        s.chroma_changes += chroma;
+        s.reconfigs += size || display || depth || surfaces || chroma;
+    }
+    s.previous = f;
     s.sequences++;
     s.coded_sizes.insert({format->coded_width, format->coded_height});
-    int display[4] = {format->display_area.left, format->display_area.top, format->display_area.right, format->display_area.bottom};
-    if (s.have_display && !std::equal(display, display + 4, s.display)) s.display_changes++;
-    std::copy(display, display + 4, s.display);
-    s.have_display = true;
     if (s.size_log.size() < 400) {
         if (!s.size_log.empty()) s.size_log += ' ';
         s.size_log += std::to_string(format->coded_width) + "x" + std::to_string(format->coded_height);
@@ -132,8 +183,13 @@ bool ProbeStream(const char *path) {
     } while (size);
     rocDecDestroyVideoParser(parser);
 
-    printf("%s sequences=%d coded_sizes=%zu display_changes=%d pictures=%d displayed=%d grain=%d fg_surface=%d sizes=[%s]%s\n",
-           path, stats.sequences, stats.coded_sizes.size(), stats.display_changes, stats.pictures, stats.displayed,
+    printf("%s sequences=%d reconfigs=%d coded_sizes=%zu size_changes=%d display_changes=%d depth_changes=%d "
+           "surface_changes=%d chroma_changes=%d format=%s surfaces=%u pictures=%d displayed=%d grain=%d "
+           "fg_surface=%d sizes=[%s]%s\n",
+           path, stats.sequences, stats.reconfigs, stats.coded_sizes.size(), stats.size_changes, stats.display_changes,
+           stats.depth_changes, stats.surface_changes, stats.chroma_changes,
+           stats.sequences ? (std::to_string(stats.first.bit_depth) + "bit/" + ChromaName(stats.first.chroma)).c_str() : "none",
+           stats.first.surfaces, stats.pictures, stats.displayed,
            stats.grain_pictures, stats.film_grain_surface, stats.size_log.c_str(),
            ok ? "" : (std::string(" error=rocDecParseVideoData:") + rocDecGetErrorName(status)).c_str());
     return ok;
@@ -145,7 +201,9 @@ int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "Usage: %s <stream> [<stream> ...]\n"
                         "Runs only the rocDecode parser (no decoding, no GPU) and prints one line per stream:\n"
-                        "  <file> sequences=N coded_sizes=N display_changes=N pictures=N displayed=N grain=N fg_surface=N sizes=[WxH ...]\n",
+                        "  <file> sequences=N reconfigs=N coded_sizes=N size_changes=N display_changes=N depth_changes=N\n"
+                        "         surface_changes=N chroma_changes=N format=<bits>bit/<chroma> surfaces=N pictures=N displayed=N\n"
+                        "         grain=N fg_surface=N sizes=[WxH ...]\n",
                 argv[0]);
         return 2;
     }
