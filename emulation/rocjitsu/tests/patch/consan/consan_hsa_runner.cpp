@@ -103,9 +103,47 @@ hsa_amd_memory_pool_t fine_pool(hsa_agent_t cpu) {
 }
 
 int run(int argc, char **argv) {
+  if (argc > 1 && std::string_view(argv[1]) == "--probe-target") {
+    const bool uuid_requested = argc == 4 && std::string_view(argv[3]) == "--uuid";
+    if (argc != 3 && !uuid_requested) {
+      return 3;
+    }
+    const rocjitsu::consan::TargetProfile *profile =
+        rocjitsu::consan::target_profile(std::string_view(argv[2]));
+    if (profile == nullptr) {
+      return 3;
+    }
+    if (hsa_init() != HSA_STATUS_SUCCESS) {
+      return 77;
+    }
+    const Agents hardware = agents(profile->name);
+    if (!hardware.cpu.handle || !hardware.gpu.handle) {
+      (void)hsa_shut_down();
+      return 77;
+    }
+    if (!uuid_requested) {
+      (void)hsa_shut_down();
+      return 0;
+    }
+    std::array<char, 21> uuid = {};
+    const hsa_status_t queried = hsa_agent_get_info(
+        hardware.gpu, static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_UUID), uuid.data());
+    (void)hsa_shut_down();
+    const std::string_view identity(uuid.data(), uuid.size() - 1);
+    if (queried != HSA_STATUS_SUCCESS || uuid.back() != '\0' || !identity.starts_with("GPU-") ||
+        !std::ranges::all_of(identity.substr(4), [](char digit) {
+          return (digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f') ||
+                 (digit >= 'A' && digit <= 'F');
+        })) {
+      return 3;
+    }
+    std::cout << identity << '\n';
+    return 0;
+  }
   if (argc < 5) {
     std::cerr
-        << "Usage: consan_hsa_runner ORIGINAL ENTRY LAUNCHES MODE "
+        << "Usage: consan_hsa_runner --probe-target TARGET [--uuid]\n"
+           "       consan_hsa_runner ORIGINAL ENTRY LAUNCHES MODE "
            "[--baseline] [--application-dispatch] "
            "[--bad-geometry] [--profiling] [--reuse-signal] [--target GPU] [--wave-size N] "
            "[--threads N] [--test-statistics] [--batch-barrier-and|--batch-barrier-or] "

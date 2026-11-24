@@ -1487,6 +1487,91 @@ The automatic all-image artifacts and capture index stay under `lds/all-images/`
 their replay shares the LDS case's budget and does not run as part of trace.
 Neither case silently treats missing or failed setup as a passing test.
 
+### Tensile library GEMM integration
+
+The [Tensile integration harness](../tests/patch/consan/consan_tensile_e2e.py) targets
+one original FP32 hipBLASLt library kernel on gfx1250, invoked through
+`torch.addmm` with the hipBLASLt backend explicitly selected. Its inputs are
+33-by-65 and 33-by-65 matrices and a 33-by-33 bias. Binary fractions give an
+independent CPU FP64 oracle with exact equality after conversion to FP32.
+This exercises a Tensile-generated library kernel through its real frontend;
+it is separate from the standalone TensileLite client recipe.
+
+Use the Torch pin declared as `TORCH_VERSION` in the
+[application driver](../tests/patch/consan/consan_tensile_driver.py) and the
+ROCm SDK pin declared as `ROCM_SDK_VERSION` in the
+[corpus workflow](../../../.github/workflows/rocjitsu-corpus-tests.yml).
+Install these dependencies, NumPy, and the matching gfx1250 hipBLASLt/rocBLAS
+assets in a compatible Python environment owned by this checkout.
+The harness does not download dependencies at runtime or substitute another
+worktree's rocJitsu build. `--python` selects the Torch interpreter and
+`--rocm-root` supplies its SDK library assets; the defaults also accept
+`RJ_CONSAN_TENSILE_PYTHON` and `RJ_CONSAN_TENSILE_ROCM_ROOT`. The SDK option
+sets the library search paths only for Tensile processes, including the
+`hipblaslt/library/gfx1250` target suffix and corresponding `rocblas/library`.
+
+Like the prefill test, it saves original images using ROCr's existing dump
+option, prepares the selected image, then runs the unchanged application
+through the production plugin. LLVM readelf independently records the original
+and prepared ELF ABIs, kernel symbols and descriptor file offsets. The
+harness's `classify_images` checks own the pinned original identities, required
+code-object ABIs and exact helper/catalog inventories. The selected image must
+retain its original ABI. Both helper inventories remain native and uncovered;
+the test does not claim that every helper entry executes. The test requires
+all 1089 output elements to match the CPU oracle and the original application's
+output, explicit confirmation that the tool loaded, a successful finish,
+four selected 128-thread workgroups in a 512-thread 1D grid, and sixteen
+complete GPU entry/exit rows. A fresh
+analyzer validates the published closed capture and must produce byte-identical
+output while the test's original images and prepared artifact are unavailable.
+Its trace result does not perform LDS analysis.
+
+The instrumented Torch launch explicitly sets `HSA_TOOLS_DISABLE_REGISTER=1`,
+matching its qualified tool-loading environment. This ROCr control disables
+automatic tool registration while retaining the explicit `HSA_TOOLS_LIB`
+plugin. The driver first removes inherited tool settings and applies this
+control only to its instrumented Tensile process.
+
+After building the ConSan tools and activating the owning environment, run
+from the repository root with the matching simulator configuration:
+
+```bash
+rocjitsu_rocm_root=$(rocm-sdk path --root)
+python -B emulation/rocjitsu/tests/patch/consan/consan_tensile_e2e.py \
+  --source emulation/rocjitsu --build emulation/rocjitsu/build \
+  --rocm-root "${rocjitsu_rocm_root}" \
+  --readelf "${rocjitsu_rocm_root}/lib/llvm/bin/llvm-readelf" \
+  --launcher emulation/rocjitsu/build/tools/rocjitsu/rocjitsu \
+  --config emulation/rocjitsu/configs/gfx1250_mi455x.json --require-agent \
+  --root emulation/rocjitsu/build/Testing/ConSanTensile \
+  --cpu-thread-budget 4 --timeout 60
+```
+
+This command runs both baseline and instrumented launches through rocjitsu.
+For physical execution, omit `--launcher`, `--config`, and `--require-agent`.
+Before importing Torch, the physical case probes for a matching HSA-visible
+gfx1250 agent and returns 77 if initialization or that agent is unavailable.
+It binds the selected GPU UUID before Torch device discovery, so unrelated
+GPUs or ordinal masks cannot select another architecture. After a successful
+probe, dependency, numerical, capture and replay failures remain failures.
+
+The [CTest registration](../tests/patch/consan/CMakeLists.txt) defines
+`ConSanSimTensileE2E.gfx1250.wave32.fp32` and
+`ConSanPhysicalTensileE2E.gfx1250.wave32.fp32`. The simulator case requires
+its agent and cannot skip. The physical case uses the same `physical-gpu`
+label, matching-target resource lock and skip code as other ConSan physical
+tests. Both cases require the complete original consumer acceptance checks.
+Coverage remains one gfx1250 wave32 FP32 execution-trace profile; FP16,
+other targets, and LDS analysis need their own cases.
+
+The corpus workflow provisions an isolated pinned Torch/SDK environment
+before full CTest in its ConSan-enabled lanes and uploads Tensile setup and
+execution evidence. The [required coverage checks](../tests/code/consan/run_required.py)
+require the full simulator case, reject skipped execution, and validate its
+physical twin's registration. `ConSanTensileHarness.Guards` remains a separate
+dependency-free control for rejecting incomplete evidence; it does not
+substitute for running the full consumer.
+
 ## Extending ConSan
 
 Preparation uses the shared `Instrumentor` and `TrampolineBuilder` with
