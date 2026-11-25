@@ -59,3 +59,38 @@ rocprofiler_add_unit_test(
            "SpmBuilderTest.BeginEndSequenceWithMock"
            "SpmBuilderTest.NullParameterHandling"
     FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}")
+
+# Host-only SPM tests that run the real aqlprofile packet builders and decoder without a GPU.
+# They need their own executable: the tests above define mock classes with the same names as
+# the library classes (pm4_builder::CmdBuffer, Gfx9CmdBuilder, ...), so linking them with code
+# that calls the real builders picks the wrong vtables.
+set(AQLPROFILE_SPM_HOST_TEST_SOURCES spm_test_utils.cpp spm_test_utils_tests.cpp)
+
+set_source_files_properties(${AQLPROFILE_SPM_HOST_TEST_SOURCES}
+                            PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
+
+add_executable(aqlprofile-spm-host-tests)
+
+target_sources(aqlprofile-spm-host-tests PRIVATE ${AQLPROFILE_SPM_HOST_TEST_SOURCES})
+
+target_link_libraries(
+    aqlprofile-spm-host-tests
+    PRIVATE -Wl,--start-group
+            rocprofiler-sdk::rocprofiler-sdk-aqlprofile
+            rocprofiler-sdk::rocprofiler-sdk-static-library
+            rocprofiler-sdk::rocprofiler-sdk-common-library
+            -Wl,--end-group
+            rocprofiler-sdk::rocprofiler-sdk-amd-comgr
+            rocprofiler-sdk::rocprofiler-sdk-drm
+            aqlprofile-pm4-tests-flags
+            GTest::gtest
+            GTest::gtest_main)
+
+rocprofiler_add_unit_test(
+    TARGET aqlprofile-spm-host-tests
+    SOURCES ${AQLPROFILE_SPM_HOST_TEST_SOURCES}
+    TEST_PREFIX "aqlprofile.spm-host."
+    TEST_LIST aqlprofile_spm_host_TESTS
+    TIMEOUT 30
+    LABELS "unittests;aqlprofile"
+    FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}")
