@@ -85,36 +85,27 @@ private:
                 die_id = PACKET3_COPY_DATA__XCD_DIE_ID(PACKET3_COPY_DATA__XCD_DIE_ID__XCD0);
                 break;
             case CHIPLET_XCD1:
-                if(is_aid_chiplet)
-                {
-                    return false;
-                }
-                else
-                {
-                    remote_mode = PACKET3_COPY_DATA__MODE(PACKET3_COPY_DATA__MODE__LOCAL_XCD);
-                }
+                // AID registers: the AID that serves this XCD
+                remote_mode =
+                    is_aid_chiplet
+                        ? PACKET3_COPY_DATA__MODE(PACKET3_COPY_DATA__MODE__REMOTE_OR_LOCAL_AID)
+                        : PACKET3_COPY_DATA__MODE(PACKET3_COPY_DATA__MODE__LOCAL_XCD);
                 die_id = PACKET3_COPY_DATA__XCD_DIE_ID(PACKET3_COPY_DATA__XCD_DIE_ID__XCD1);
                 break;
             case CHIPLET_XCD2:
-                if(is_aid_chiplet)
-                {
-                    return false;
-                }
-                else
-                {
-                    remote_mode = PACKET3_COPY_DATA__MODE(PACKET3_COPY_DATA__MODE__LOCAL_XCD);
-                }
+                // AID registers: the AID that serves this XCD
+                remote_mode =
+                    is_aid_chiplet
+                        ? PACKET3_COPY_DATA__MODE(PACKET3_COPY_DATA__MODE__REMOTE_OR_LOCAL_AID)
+                        : PACKET3_COPY_DATA__MODE(PACKET3_COPY_DATA__MODE__LOCAL_XCD);
                 die_id = PACKET3_COPY_DATA__XCD_DIE_ID(PACKET3_COPY_DATA__XCD_DIE_ID__XCD2);
                 break;
             case CHIPLET_XCD3:
-                if(is_aid_chiplet)
-                {
-                    return false;
-                }
-                else
-                {
-                    remote_mode = PACKET3_COPY_DATA__MODE(PACKET3_COPY_DATA__MODE__LOCAL_XCD);
-                }
+                // AID registers: the AID that serves this XCD
+                remote_mode =
+                    is_aid_chiplet
+                        ? PACKET3_COPY_DATA__MODE(PACKET3_COPY_DATA__MODE__REMOTE_OR_LOCAL_AID)
+                        : PACKET3_COPY_DATA__MODE(PACKET3_COPY_DATA__MODE__LOCAL_XCD);
                 die_id = PACKET3_COPY_DATA__XCD_DIE_ID(PACKET3_COPY_DATA__XCD_DIE_ID__XCD3);
                 break;
             case CHIPLET_XCD4:
@@ -130,36 +121,27 @@ private:
                 die_id = PACKET3_COPY_DATA__XCD_DIE_ID(PACKET3_COPY_DATA__XCD_DIE_ID__XCD4);
                 break;
             case CHIPLET_XCD5:
-                if(is_aid_chiplet)
-                {
-                    return false;
-                }
-                else
-                {
-                    remote_mode = PACKET3_COPY_DATA__MODE(PACKET3_COPY_DATA__MODE__LOCAL_XCD);
-                }
+                // AID registers: the AID that serves this XCD
+                remote_mode =
+                    is_aid_chiplet
+                        ? PACKET3_COPY_DATA__MODE(PACKET3_COPY_DATA__MODE__REMOTE_OR_LOCAL_AID)
+                        : PACKET3_COPY_DATA__MODE(PACKET3_COPY_DATA__MODE__LOCAL_XCD);
                 die_id = PACKET3_COPY_DATA__XCD_DIE_ID(PACKET3_COPY_DATA__XCD_DIE_ID__XCD5);
                 break;
             case CHIPLET_XCD6:
-                if(is_aid_chiplet)
-                {
-                    return false;
-                }
-                else
-                {
-                    remote_mode = PACKET3_COPY_DATA__MODE(PACKET3_COPY_DATA__MODE__LOCAL_XCD);
-                }
+                // AID registers: the AID that serves this XCD
+                remote_mode =
+                    is_aid_chiplet
+                        ? PACKET3_COPY_DATA__MODE(PACKET3_COPY_DATA__MODE__REMOTE_OR_LOCAL_AID)
+                        : PACKET3_COPY_DATA__MODE(PACKET3_COPY_DATA__MODE__LOCAL_XCD);
                 die_id = PACKET3_COPY_DATA__XCD_DIE_ID(PACKET3_COPY_DATA__XCD_DIE_ID__XCD6);
                 break;
             case CHIPLET_XCD7:
-                if(is_aid_chiplet)
-                {
-                    return false;
-                }
-                else
-                {
-                    remote_mode = PACKET3_COPY_DATA__MODE(PACKET3_COPY_DATA__MODE__LOCAL_XCD);
-                }
+                // AID registers: the AID that serves this XCD
+                remote_mode =
+                    is_aid_chiplet
+                        ? PACKET3_COPY_DATA__MODE(PACKET3_COPY_DATA__MODE__REMOTE_OR_LOCAL_AID)
+                        : PACKET3_COPY_DATA__MODE(PACKET3_COPY_DATA__MODE__LOCAL_XCD);
                 die_id = PACKET3_COPY_DATA__XCD_DIE_ID(PACKET3_COPY_DATA__XCD_DIE_ID__XCD7);
                 break;
             default: return false; break;
