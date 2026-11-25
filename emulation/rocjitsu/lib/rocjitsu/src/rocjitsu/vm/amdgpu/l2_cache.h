@@ -416,8 +416,7 @@ public:
   /// @brief Invalidate all L2 lines.
   void invalidate_all() {
     auto maintenance_lock = acquire_cache_maintenance();
-    cache_.invalidate_all();
-    clear_all_dirty_bytes();
+    discard_all_lines_locked();
   }
 
   /// @brief Invalidate L2 lines covering an address range.
@@ -464,12 +463,12 @@ public:
   /// correct for a global flush. Retained only for call-site signature symmetry.
   VmAccessOutcome flush_all(uint32_t vmid = 0);
 
-  /// Apply CDNA4 BUFFER_INV to this XCD's noncoherent lines. Device scope
-  /// retains a sole L2. System scope applies regardless of the topology.
   /// @brief GFX12 GLOBAL_INV at device (false) or system (true) scope.
   /// @details A device-scope acquire leaves an L2 shared by every CU alone;
   /// otherwise the whole L2 is written back and discarded.
   VmAccessOutcome invalidate_for_scope(bool system_scope);
+  /// Apply CDNA4 BUFFER_INV to this XCD's noncoherent lines. Device scope
+  /// retains a sole L2. System scope applies regardless of the topology.
   VmAccessOutcome invalidate_buffer_scope(bool system_scope);
 
   /// @brief Publish and invalidate only the specified address space.
@@ -665,6 +664,9 @@ private:
   std::shared_lock<MaintenanceMutex> try_acquire_peer_cache_access();
   std::unique_lock<MaintenanceMutex> acquire_cache_maintenance();
   void synchronize_epoch_locked();
+  /// Discard every line and its dirty bytes; no line is SHARED afterwards.
+  /// @pre The caller holds cache maintenance.
+  void discard_all_lines_locked();
   // Borrowed tags and bytes remain usable while the caller holds the set lock
   // and does not replace or invalidate their way.
   void discard_rebound_line_locked(uint64_t addr, uint32_t vmid, CacheStore::Allocation &line);

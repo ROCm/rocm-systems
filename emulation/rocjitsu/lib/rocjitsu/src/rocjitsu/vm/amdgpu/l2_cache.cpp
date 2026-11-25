@@ -51,8 +51,7 @@ util::Result L2Cache::set_coherence_domain(std::shared_ptr<DeviceCacheCoherence>
   coherence_->unregister_l2_cache(this);
   {
     std::unique_lock maintenance_lock(maintenance_mutex_);
-    cache_.invalidate_all();
-    clear_all_dirty_bytes();
+    discard_all_lines_locked();
   }
   coherence_ = std::move(coherence);
   coherence_epoch_ = coherence_->current_epoch();
@@ -118,9 +117,14 @@ void L2Cache::synchronize_epoch_locked() {
   if (coherence_epoch_ == current_epoch) {
     return;
   }
-  cache_.invalidate_all();
-  clear_all_dirty_bytes();
+  discard_all_lines_locked();
   coherence_epoch_ = current_epoch;
+}
+
+void L2Cache::discard_all_lines_locked() {
+  cache_.invalidate_all();
+  may_have_shared_lines_.store(false, std::memory_order_relaxed);
+  clear_all_dirty_bytes();
 }
 
 void L2Cache::mark_dirty_bytes(uint64_t line_addr, uint32_t offset, uint32_t size, uint32_t vmid) {
@@ -1634,9 +1638,7 @@ VmAccessOutcome L2Cache::flush_all(uint32_t vmid) {
   if (outcome != VmAccessOutcome::Complete) {
     return outcome;
   }
-  cache_.invalidate_all();
-  may_have_shared_lines_.store(false, std::memory_order_relaxed);
-  clear_all_dirty_bytes();
+  discard_all_lines_locked();
   return VmAccessOutcome::Complete;
 }
 
