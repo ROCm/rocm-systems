@@ -57,6 +57,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Fixed ML API trace analysis stopping with a `RecursionError` on models with deeply nested operator calls.
 
+* Fixed roofline limiter detection misidentifying memory-bound kernels as compute-bound when performance exceeded a memory ceiling.
+
 ### Upcoming changes
 
 ### Known issues
