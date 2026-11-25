@@ -44,9 +44,6 @@
 #include "nccl.h"
 #include "nccl_fakes.h"  // g_loadParam
 #include "rccl_common.h"
-#ifdef ENABLE_ROCSHMEM_GIN
-#include "algorithms/gin/gin_all_reduce.h"
-#endif
 #include "signature-drift.h"
 #include "strongstream.h"
 #include "sym_kernels.h"
@@ -167,42 +164,6 @@ ncclResult_t rcclReserveHierarchicalTempBuffer(struct ncclComm* comm) { return g
 // upstream of these seams are unaffected -- verified by rereading each real
 // call site before choosing it.
 // ---------------------------------------------------------------------------
-
-#ifdef ENABLE_ROCSHMEM_GIN
-// The real definitions live in gin_all_gather_sdma.cu / gin_alltoall_sdma.cu /
-// gin_all_reduce_sdma.cu, which this host-only binary intentionally does not
-// compile. Keep GIN-SDMA out of the selector by default so ENABLE_ROCSHMEM_GIN
-// builds retain the non-GIN test behaviour.
-// Channel count rcclSelectAllGather publishes when the eligibility seam is true.
-constexpr int kAllGatherGinSdmaFakeCtas = 4;
-
-static bool DefaultAllGatherGinSdmaEligible(ncclComm*, const void*, void*, size_t, ncclDataType_t) { return false; }
-std::function<bool(ncclComm*, const void*, void*, size_t, ncclDataType_t)> g_allGatherGinSdmaEligible =
-    DefaultAllGatherGinSdmaEligible;
-
-bool ncclAllGatherGinSdmaEligible(ncclComm* comm, const void* sendbuff, void* recvbuff, size_t count,
-                                  ncclDataType_t datatype) {
-  return g_allGatherGinSdmaEligible(comm, sendbuff, recvbuff, count, datatype);
-}
-
-// The null probe matches a hook that returns true unconditionally. A hook that
-// inspects its comm still links, and reports no channels until it accepts null.
-int ncclAllGatherGinSdmaCtaCount(int, size_t bytes) {
-  return g_allGatherGinSdmaEligible(nullptr, nullptr, nullptr, bytes, ncclFloat32) ? kAllGatherGinSdmaFakeCtas : 0;
-}
-
-bool ncclAllToAllGinSdmaEligible(ncclComm*, const void*, void*, size_t, ncclDataType_t) {
-  return false;
-}
-
-bool ncclAllReduceGinSdmaEligible(ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) {
-  return false;
-}
-
-bool ncclAllReduceGinSdmaYieldToDda(ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) {
-  return false;
-}
-#endif
 
 // Drives `symEligible` in all three rcclSelectXxx functions. Default false:
 // "no symmetric-window kernel requested," letting the DDA/CE/Direct/plain
