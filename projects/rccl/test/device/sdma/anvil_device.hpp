@@ -66,12 +66,15 @@ __device__ __forceinline__ bool sdmaStubRecord(SdmaStubOp op, void* dst, void* s
 
 // quietTarget() returns writeIndex. isFlushed() reports busy for busyPolls polls, then checks whether the
 // read index, readLag behind writeIndex, has reached the target. A zeroed handle has nothing in flight.
+// With advanceOnPut set, put() and putSignal() bump writeIndex like a real submission (single submitter
+// only: the bump is not atomic); by default writeIndex stays where the test put it.
 struct SdmaQueueDeviceHandle {
   int tag;
   unsigned long long writeIndex;
   unsigned long long readLag;
   unsigned long long busyPolls;
   unsigned long long polls;
+  int advanceOnPut;
 };
 
 struct SdmaQueueSingleProducerDeviceHandle {
@@ -86,7 +89,7 @@ __device__ __forceinline__ void memcpyDevice(void* dst, const void* src, size_t 
 }
 
 __device__ __forceinline__ void put(SdmaQueueDeviceHandle& handle, void* dst, void* src, size_t size) {
-  (void)handle;
+  if (handle.advanceOnPut != 0) ++handle.writeIndex;
   if (sdmaStubRecord(kSdmaStubPut, dst, src, size, nullptr)) {
     return;
   }
@@ -95,7 +98,7 @@ __device__ __forceinline__ void put(SdmaQueueDeviceHandle& handle, void* dst, vo
 
 __device__ __forceinline__ void putSignal(SdmaQueueDeviceHandle& handle, void* dst, void* src, size_t size,
                                           uint64_t* signal) {
-  (void)handle;
+  if (handle.advanceOnPut != 0) ++handle.writeIndex;
   if (sdmaStubRecord(kSdmaStubPutSignal, dst, src, size, signal)) {
     return;
   }

@@ -67,6 +67,21 @@ __global__ void kernelChainMove(Queue* q, size_t minSdmaBytes, const char* src, 
   mover.move(dm::Team::block(), dm::global(src), dm::global(dst), bytes);
 }
 
+// nIssues issue()s through one mover, then nLater puts from another producer on
+// the same queue, then one wait(). Record-only: no bytes move.
+__global__ void kernelSdmaTicket(Queue* q, uint32_t* abortFlag, char* src, char* dst, int nIssues, int nLater,
+                                 int* aborted) {
+  dm::DataMover<dm::SdmaMover> mover(dm::SdmaMover(q, /*minSdmaBytes=*/1, abortFlag));
+  const dm::Team team = dm::Team::block();
+  for (int i = 0; i < nIssues; ++i) mover.issue(team, dm::global(src), dm::global(dst), 64);
+  if (threadIdx.x == 0) {
+    for (int i = 0; i < nLater; ++i) sdma_anvil::put(*q, dst, src, 64);
+  }
+  __syncthreads();
+  mover.wait(team);
+  if (threadIdx.x == 0) *aborted = mover.head.wasAborted() ? 1 : 0;
+}
+
 class DataMoverSdmaTest : public DeviceTestBase {};
 
 // One put per (source, destination), posted by rank 0 only, and wait() polls the
@@ -167,6 +182,38 @@ TEST_F(DataMoverSdmaTest, WaitTargetsTheCapturedTicket) {
     syncAndCheck();
   }
   EXPECT_EQ(aborted.download(), 0);
+}
+
+// With the stub advancing writeIndex on every put, packet k completes when the
+// read index reaches k. The mover's packets are 1..kIssues and the later work
+// is kIssues+1..kIssues+kLater. wait() must cover the last issue()'s packet (a
+// ticket captured before that put would be kIssues-1) and must not wait for the
+// later work (a ticket read at wait() time would be kIssues+kLater). The abort
+// flag is set throughout, so a wrong target ends in an abort instead of a hang.
+TEST_F(DataMoverSdmaTest, TicketCoversLastIssueAndExcludesLaterWork) {
+  constexpr int kIssues = 3;
+  constexpr int kLater = 2;
+  DeviceBuffer<Queue> q(1);
+  DeviceBuffer<uint32_t> abortFlag(1);
+  abortFlag.upload(1u);
+  DeviceBuffer<char> src(64), dst(64);
+  DeviceBuffer<int> aborted(1);
+  auto run = [&](uint64_t readLag) {
+    Queue h{};
+    h.advanceOnPut = 1;
+    h.readLag = readLag;
+    q.upload(h);
+    RecordOnlyScope recordOnly;
+    kernelSdmaTicket<<<1, 64>>>(q.ptr, abortFlag.ptr, src.ptr, dst.ptr, kIssues, kLater, aborted.ptr);
+    syncAndCheck();
+    return aborted.download();
+  };
+
+  // Read index stops exactly at the mover's last packet.
+  EXPECT_EQ(run(kLater), 0) << "wait() must not wait for queue work submitted after its issue()s";
+  EXPECT_EQ(q.download().writeIndex, static_cast<unsigned long long>(kIssues + kLater));
+  // Read index one packet short of it: only the abort flag ends the wait.
+  EXPECT_EQ(run(kLater + 1), 1) << "the ticket must cover the packet of the last issue()";
 }
 
 // Below minSdmaBytes the chain falls through to VectorMover: no packet, real copy.

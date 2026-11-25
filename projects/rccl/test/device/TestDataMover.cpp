@@ -96,6 +96,21 @@ __global__ void kGlobalToGlobal(MoveArgs a, uint32_t firstWave, uint32_t nWaves)
   }
 }
 
+// src0 -> dst0 and src1 -> dst1 as two staged Global -> Global issue()s through
+// one mover, then a single wait(). The second copy's first load lands in a
+// window half the first copy's last stores may still be reading.
+template<class M>
+__global__ void kStagedBackToBack(MoveArgs a) {
+  extern __shared__ __align__(256) uint8_t lds[];
+  if constexpr (kCanMove<M, dm::Space::Global, dm::Space::Global>) {
+    const dm::Team team = dm::Team::block();
+    M mover = ChainInit<M>::make(lds, a.ldsBytes);
+    mover.issue(team, dm::global(a.src[0]), dm::global(a.dst[0]), a.bytes);
+    mover.issue(team, dm::global(a.src[1]), dm::global(a.dst[1]), a.bytes);
+    mover.wait(team);
+  }
+}
+
 // src0, src1 -> two LDS buffers (pairs); LDS0 -> dst0, dst1 (broadcast);
 // LDS1 -> dst2. Both LDS legs of the second step are in flight together.
 template<class M>
@@ -241,6 +256,15 @@ protected:
     kGlobalToGlobal<M><<<1, kDmBlock, stagingBytes + stagingSkew>>>(a, firstWave, nWaves);
     syncAndCheck();
     verify(c, fanOutMap(c.nSrcs, c.nDsts), "G->G");
+  }
+
+  template<class M>
+  void runStagedBackToBack(const DmCase& c, uint32_t stagingBytes) {
+    MoveArgs a = prepare(c, 2, 2);
+    a.ldsBytes = stagingBytes;
+    kStagedBackToBack<M><<<1, kDmBlock, stagingBytes>>>(a);
+    syncAndCheck();
+    verify(c, {0, 1}, "G->G back-to-back");
   }
 
   void ldsLayout(const DmCase& c, MoveArgs& a) {
@@ -409,6 +433,38 @@ class DmStagingSkewTest : public DataMoverBase {};
 
 TEST_F(DmStagingSkewTest, AsyncChainFallsBack) {
   runGlobalToGlobal<AsyncChain>(DmCase{65536, 0, 0, 1, 1, "skewed_staging"}, kStagingBytes, 0, 0, /*stagingSkew=*/1);
+}
+
+// Two staged copies issued back to back, one wait(). With kStagingBytes over a
+// full block each wave's half-window is kStagingBytes / nWaves / 2 bytes; the
+// sizes give each wave one chunk, an odd number of chunks (both end storing
+// from half 0, which the next copy loads into first) and a ragged tail.
+class DmStagedBackToBackTest : public DataMoverBase {
+protected:
+  template<class M>
+  void runAll() {
+    const size_t half = kStagingBytes / (kDmBlock / waveSize_) / 2;
+    const size_t nw = kDmBlock / waveSize_;
+    const std::vector<DmCase> cases = {
+      {nw * half,         0, 0, 2, 2, "one_chunk_per_wave"},
+      {nw * half * 3,     0, 0, 2, 2, "three_chunks_per_wave"},
+      {nw * half * 3 + 48, 16, 32, 2, 2, "ragged"},
+    };
+    for (const DmCase& c : cases) {
+      runStagedBackToBack<M>(c, kStagingBytes);
+      if (HasFatalFailure()) return;
+    }
+  }
+};
+
+TEST_F(DmStagedBackToBackTest, TdmOnly) {
+  if (!tdm::IsTdmCopySupported(0)) GTEST_SKIP() << "TDM is not available on this device";
+  runAll<TdmOnly>();
+}
+
+TEST_F(DmStagedBackToBackTest, AsyncOnly) {
+  if (!async::IsTdmCopySupported(0)) GTEST_SKIP() << "async-to-LDS is not available on this device";
+  runAll<AsyncOnly>();
 }
 
 }  // namespace RcclUnitTesting

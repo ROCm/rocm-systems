@@ -58,17 +58,15 @@
 
 #include "dmCore.h"
 
-// Enabled exactly when the GIN Anvil backend is (same rule as
-// gin_device_common.h). Built on the GIN Anvil device helpers, so
-// "sdma/anvil_device.hpp" resolves the same way it does for GIN: the rocSHMEM
-// copy in RCCL builds, the test stub in the fixtures build.
-#if __has_include("nccl_device/gin/rccl_gin_config.h")
-#include "nccl_device/gin/rccl_gin_config.h"
+// Enabled exactly when the GIN Anvil backend is: NCCL_GIN_ANVIL_SDMA_ENABLE
+// comes from gin_device_common.h, which owns the rule. Built on the GIN Anvil
+// device helpers, so "sdma/anvil_device.hpp" resolves the same way it does for
+// GIN: the rocSHMEM copy in RCCL builds, the test stub in the fixtures build.
+#if __has_include("nccl_device/gin/gin_device_common.h")
+#include "nccl_device/gin/gin_device_common.h"
 #endif
 #if defined(NCCL_GIN_ANVIL_SDMA_ENABLE)
 #define DM_SDMA_SUPPORTED (NCCL_GIN_ANVIL_SDMA_ENABLE)
-#elif defined(NCCL_GIN_ANVIL_SDMA_AVAILABLE) && defined(__HIP_PLATFORM_AMD__) && __cplusplus >= 201703L
-#define DM_SDMA_SUPPORTED (NCCL_GIN_ANVIL_SDMA_AVAILABLE)
 #else
 #define DM_SDMA_SUPPORTED 0
 #endif
@@ -115,7 +113,7 @@ struct SdmaMover {
 
   template <class Src, class Dst>
   DM_INLINE void issue([[maybe_unused]] const Team& t, [[maybe_unused]] Src& src, [[maybe_unused]] Dst& dst,
-                        [[maybe_unused]] size_t bytes) {
+                       [[maybe_unused]] size_t bytes) {
     using S = Endpoint<Src>;
     using D = Endpoint<Dst>;
     static_assert(kSupported, "SDMA mover needs sdma/anvil_device.hpp (ENABLE_ROCSHMEM_GIN builds)");

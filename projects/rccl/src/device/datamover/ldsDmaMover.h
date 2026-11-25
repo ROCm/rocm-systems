@@ -19,13 +19,7 @@
 /// each wave drives its own engine and its own counter, so wait() drains only
 /// the calling wave's operations. Every member wave must call wait().
 ///
-/// Ordering: an Lds source written by other waves needs the caller's barrier
-/// before issue(); the calling wave's own LDS writes are ordered by issue().
-/// A Global source written by CUs must be complete and released before issue()
-/// (__threadfence() by the writers, then the team barrier): the engines read
-/// memory and are not ordered with the wave's earlier stores.
-/// After wait(), other waves see an Lds or Global destination after the
-/// caller's barrier.
+/// Ordering and visibility follow the DataMover contract in dataMover.h.
 ///
 /// Global -> Global double-buffers each wave's window: while the stores of
 /// chunk j drain from one half, the load of chunk j+1 fills the other, and a
@@ -54,7 +48,7 @@ struct TdmEngine {
 
   template <CachePolicy cp>
   DM_INLINE static void load([[maybe_unused]] uintptr_t global, [[maybe_unused]] uintptr_t lds,
-                              [[maybe_unused]] size_t n) {
+                             [[maybe_unused]] size_t n) {
 #if TDM_SUPPORTED
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
     tdm::asyncLoadToLDS<SyncPolicy::Async, cp>(reinterpret_cast<const uint8_t*>(global),
@@ -63,7 +57,7 @@ struct TdmEngine {
   }
   template <CachePolicy cp>
   DM_INLINE static void store([[maybe_unused]] uintptr_t lds, [[maybe_unused]] uintptr_t global,
-                               [[maybe_unused]] size_t n) {
+                              [[maybe_unused]] size_t n) {
 #if TDM_SUPPORTED
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
     tdm::asyncStoreFromLDS<SyncPolicy::Async, cp>(reinterpret_cast<const uint8_t*>(lds),
@@ -87,16 +81,16 @@ struct AsyncLdsEngine {
 
   template <CachePolicy cp>
   DM_INLINE static void load([[maybe_unused]] uintptr_t global, [[maybe_unused]] uintptr_t lds,
-                              [[maybe_unused]] size_t n) {
+                             [[maybe_unused]] size_t n) {
 #if ASYNC_COPY_SUPPORTED
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
-    ::asyncLoadToLDS<SyncPolicy::Async, cp>(reinterpret_cast<const uint8_t*>(global),
-                                            reinterpret_cast<uint8_t*>(lds), n);
+    ::asyncLoadToLDS<SyncPolicy::Async, cp>(reinterpret_cast<const uint8_t*>(global), reinterpret_cast<uint8_t*>(lds),
+                                            n);
 #endif
   }
   template <CachePolicy cp>
   DM_INLINE static void store([[maybe_unused]] uintptr_t lds, [[maybe_unused]] uintptr_t global,
-                               [[maybe_unused]] size_t n) {
+                              [[maybe_unused]] size_t n) {
 #if ASYNC_COPY_SUPPORTED
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
     ::asyncStoreFromLDS<SyncPolicy::Async, cp>(reinterpret_cast<const uint8_t*>(lds),
@@ -120,7 +114,9 @@ struct LdsDmaMover {
   static constexpr uint32_t kGrain = 256;
 
   /// LDS staging area for Global -> Global, shared by the team's waves. May be
-  /// null when only Global <-> Lds moves are issued.
+  /// null when only Global <-> Lds moves are issued. Each wave stages at an
+  /// offset given by its rank within the team, so teams that move concurrently
+  /// (e.g. one Team::wave() per wave) need disjoint staging areas.
   uintptr_t staging = 0;
   uint32_t stagingBytes = 0;
 
@@ -130,8 +126,7 @@ struct LdsDmaMover {
 
   template <Space S, Space D>
   static constexpr bool handles() {
-    return (S == Space::Global && (D == Space::Lds || D == Space::Global)) ||
-           (S == Space::Lds && D == Space::Global);
+    return (S == Space::Global && (D == Space::Lds || D == Space::Global)) || (S == Space::Lds && D == Space::Global);
   }
 
   template <Space S, Space D, class Src, class Dst>
@@ -227,8 +222,8 @@ private:
   }
 
   template <Space SS, int MS, Space DS, int MD>
-  DM_INLINE void stagedCopy(const Team& t, const MemSet<SS, MS>& src, const MemSet<DS, MD>& dst, int fan,
-                             size_t lo, size_t n) {
+  DM_INLINE void stagedCopy(const Team& t, const MemSet<SS, MS>& src, const MemSet<DS, MD>& dst, int fan, size_t lo,
+                            size_t n) {
     const uint32_t half = windowBytes(t) / 2;
     const uintptr_t window = staging + static_cast<uintptr_t>(t.waveRank()) * 2 * half;
     const size_t nChunks = (n + half - 1) / half;
@@ -253,8 +248,9 @@ private:
       Engine::wait();
       item(j, buf, s, off, len);
 #pragma unroll
-      for (int d = 0; d < MD; ++d)
+      for (int d = 0; d < MD; ++d) {
         if (detail::fedBy(d, s, fan)) Engine::template store<cp>(buf, dst.addr[d] + off, len);
+      }
       if (j + 1 < nItems) {
         item(j + 1, buf, s, off, len);
         Engine::template load<cp>(detail::pick(src, s) + off, buf, len);

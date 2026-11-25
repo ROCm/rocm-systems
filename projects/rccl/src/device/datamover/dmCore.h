@@ -173,9 +173,10 @@ DM_INLINE LdsSet<sizeof...(P)> lds(P*... p) {
 }
 
 /// A runtime-sized set of n <= MaxN pointers in space S, e.g. the peer buffers
-/// of a ring step.
+/// of a ring step. Traps if n is outside [0, MaxN].
 template <Space S, int MaxN, class P>
 DM_INLINE MemSet<S, MaxN> memSet(P* const* ptrs, int n) {
+  if (n < 0 || n > MaxN) __builtin_trap();
   MemSet<S, MaxN> m;
   m.n = n;
 #pragma unroll
@@ -202,8 +203,9 @@ template <Space S, int M>
 DM_INLINE uintptr_t pick(const MemSet<S, M>& m, int i) {
   uintptr_t r = m.addr[0];
 #pragma unroll
-  for (int k = 1; k < M; ++k)
+  for (int k = 1; k < M; ++k) {
     if (k == i) r = m.addr[k];
+  }
   return r;
 }
 

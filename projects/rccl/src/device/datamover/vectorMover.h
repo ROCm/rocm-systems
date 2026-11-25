@@ -91,16 +91,18 @@ template <Space S>
 DM_INLINE u32x4 ldBytes(uintptr_t a, uint32_t n) {
   u32x4 r = {0, 0, 0, 0};
 #pragma unroll
-  for (int b = 0; b < 16; ++b)
+  for (int b = 0; b < 16; ++b) {
     if (b < n) r[b / 4] |= static_cast<uint32_t>(ldMem<S, 1, false>(a + b)) << (8 * (b % 4));
+  }
   return r;
 }
 
 template <Space S>
 DM_INLINE void stBytes(uintptr_t a, u32x4 v, uint32_t n) {
 #pragma unroll
-  for (int b = 0; b < 16; ++b)
+  for (int b = 0; b < 16; ++b) {
     if (b < n) stMem<S, 1, false>(a + b, static_cast<uint8_t>(v[b / 4] >> (8 * (b % 4))));
+  }
 }
 
 // `old` with its first n bytes replaced by those of `nw`.
@@ -122,8 +124,7 @@ DM_INLINE u32x4 mergeBytes(u32x4 old, u32x4 nw, uint32_t n) {
 // One step of a memory-to-memory copy: U accesses of W bytes per lane, `step`
 // bytes apart, for every source and each of its fan-out destinations.
 template <Space SS, Space DS, int W, int U, bool NT, int MS, int MD>
-DM_INLINE void copyStep(const MemSet<SS, MS>& src, const MemSet<DS, MD>& dst, int fan, size_t off,
-                                size_t step) {
+DM_INLINE void copyStep(const MemSet<SS, MS>& src, const MemSet<DS, MD>& dst, int fan, size_t off, size_t step) {
 #pragma unroll
   for (int s = 0; s < MS; ++s) {
     if (s >= src.n) break;
@@ -142,18 +143,18 @@ DM_INLINE void copyStep(const MemSet<SS, MS>& src, const MemSet<DS, MD>& dst, in
 // Copy [begin, end), whose length is a multiple of W and whose every pointer is
 // W-aligned at `begin`.
 template <Space SS, Space DS, int W, int U, bool NT, int MS, int MD>
-DM_INLINE void copyRange(const Team& t, const MemSet<SS, MS>& src, const MemSet<DS, MD>& dst, int fan,
-                                 size_t begin, size_t end) {
+DM_INLINE void copyRange(const Team& t, const MemSet<SS, MS>& src, const MemSet<DS, MD>& dst, int fan, size_t begin,
+                         size_t end) {
   const size_t step = static_cast<size_t>(t.nThreads) * W;
   size_t off = begin + static_cast<size_t>(t.tid) * W;
   for (; off + (U - 1) * step < end; off += U * step) copyStep<SS, DS, W, U, NT>(src, dst, fan, off, step);
-  if constexpr (U > 1)
+  if constexpr (U > 1) {
     for (; off < end; off += step) copyStep<SS, DS, W, 1, NT>(src, dst, fan, off, step);
+  }
 }
 
 template <Space SS, Space DS, int W, int U, bool NT, int MS, int MD>
-DM_INLINE void copyPeeled(const Team& t, const MemSet<SS, MS>& src, const MemSet<DS, MD>& dst, int fan,
-                                  size_t bytes) {
+DM_INLINE void copyPeeled(const Team& t, const MemSet<SS, MS>& src, const MemSet<DS, MD>& dst, int fan, size_t bytes) {
   size_t head = (W - (src.addr[0] & (W - 1))) & (W - 1);
   if (head > bytes) head = bytes;
   const size_t bulkEnd = head + ((bytes - head) & ~static_cast<size_t>(W - 1));
@@ -163,24 +164,35 @@ DM_INLINE void copyPeeled(const Team& t, const MemSet<SS, MS>& src, const MemSet
 }
 
 template <Space SS, Space DS, int U, bool NT, int MS, int MD>
-DM_INLINE void copyMem(const Team& t, const MemSet<SS, MS>& src, const MemSet<DS, MD>& dst, int fan,
-                               size_t bytes) {
+DM_INLINE void copyMem(const Team& t, const MemSet<SS, MS>& src, const MemSet<DS, MD>& dst, int fan, size_t bytes) {
   // Lowest bit in which any two pointers differ = largest W for which they all
   // share one misalignment, capped at a 16-byte pack.
   const uintptr_t a0 = src.addr[0];
   uintptr_t diff = kPackBytes;
 #pragma unroll
-  for (int s = 1; s < MS; ++s)
+  for (int s = 1; s < MS; ++s) {
     if (s < src.n) diff |= src.addr[s] ^ a0;
+  }
 #pragma unroll
-  for (int d = 0; d < MD; ++d)
+  for (int d = 0; d < MD; ++d) {
     if (d < dst.n) diff |= dst.addr[d] ^ a0;
+  }
   switch (diff & (~diff + 1)) {
-  case 16: copyPeeled<SS, DS, 16, U, NT>(t, src, dst, fan, bytes); break;
-  case 8: copyPeeled<SS, DS, 8, U, NT>(t, src, dst, fan, bytes); break;
-  case 4: copyPeeled<SS, DS, 4, U, NT>(t, src, dst, fan, bytes); break;
-  case 2: copyPeeled<SS, DS, 2, U, NT>(t, src, dst, fan, bytes); break;
-  default: copyRange<SS, DS, 1, U, NT>(t, src, dst, fan, 0, bytes); break;
+  case 16:
+    copyPeeled<SS, DS, 16, U, NT>(t, src, dst, fan, bytes);
+    break;
+  case 8:
+    copyPeeled<SS, DS, 8, U, NT>(t, src, dst, fan, bytes);
+    break;
+  case 4:
+    copyPeeled<SS, DS, 4, U, NT>(t, src, dst, fan, bytes);
+    break;
+  case 2:
+    copyPeeled<SS, DS, 2, U, NT>(t, src, dst, fan, bytes);
+    break;
+  default:
+    copyRange<SS, DS, 1, U, NT>(t, src, dst, fan, 0, bytes);
+    break;
   }
 }
 
@@ -196,8 +208,7 @@ DM_INLINE uint32_t packBytes(const Team& t, int i, size_t bytes) {
 // untouched. Misaligned memory takes the byte-wise path, so tiles want
 // 16-byte-aligned memory to run at full speed.
 template <Space SS, bool NT, int MS, int NP, int N>
-DM_INLINE void loadTile(const Team& t, const MemSet<SS, MS>& src, RegTile<NP, N>& dst, int fan,
-                                size_t bytes) {
+DM_INLINE void loadTile(const Team& t, const MemSet<SS, MS>& src, RegTile<NP, N>& dst, int fan, size_t bytes) {
   if (bytes > RegTile<NP, N>::capacity(t)) __builtin_trap();
 #pragma unroll
   for (int d = 0; d < N; ++d) {
@@ -214,8 +225,7 @@ DM_INLINE void loadTile(const Team& t, const MemSet<SS, MS>& src, RegTile<NP, N>
 }
 
 template <Space DS, bool NT, int NP, int N, int MD>
-DM_INLINE void storeTile(const Team& t, const RegTile<NP, N>& src, const MemSet<DS, MD>& dst, int fan,
-                                 size_t bytes) {
+DM_INLINE void storeTile(const Team& t, const RegTile<NP, N>& src, const MemSet<DS, MD>& dst, int fan, size_t bytes) {
   if (bytes > RegTile<NP, N>::capacity(t)) __builtin_trap();
 #pragma unroll
   for (int s = 0; s < N; ++s) {
@@ -239,8 +249,7 @@ DM_INLINE void storeTile(const Team& t, const RegTile<NP, N>& src, const MemSet<
 // Both tiles were filled by the same team, so they share a layout and the copy
 // is lane-local.
 template <int NPS, int NS, int NPD, int ND>
-DM_INLINE void regToReg(const Team& t, const RegTile<NPS, NS>& src, RegTile<NPD, ND>& dst, int fan,
-                                size_t bytes) {
+DM_INLINE void regToReg(const Team& t, const RegTile<NPS, NS>& src, RegTile<NPD, ND>& dst, int fan, size_t bytes) {
   if (bytes > RegTile<NPS, NS>::capacity(t) || bytes > RegTile<NPD, ND>::capacity(t)) __builtin_trap();
   constexpr int NP = NPS < NPD ? NPS : NPD;
 #pragma unroll
@@ -285,14 +294,15 @@ struct VectorMover {
     using S = Endpoint<Src>;
     using D = Endpoint<Dst>;
     const int fan = detail::fanOut(src, dst);
-    if constexpr (S::space == Space::Reg && D::space == Space::Reg)
+    if constexpr (S::space == Space::Reg && D::space == Space::Reg) {
       detail::regToReg(t, src, dst, fan, bytes);
-    else if constexpr (S::space == Space::Reg)
+    } else if constexpr (S::space == Space::Reg) {
       detail::storeTile<D::space, kNonTemporal>(t, src, dst, fan, bytes);
-    else if constexpr (D::space == Space::Reg)
+    } else if constexpr (D::space == Space::Reg) {
       detail::loadTile<S::space, kNonTemporal>(t, src, dst, fan, bytes);
-    else
+    } else {
       detail::copyMem<S::space, D::space, Unroll, kNonTemporal>(t, src, dst, fan, bytes);
+    }
   }
 
   DM_INLINE void wait(const Team&) {}
