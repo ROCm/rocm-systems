@@ -14,6 +14,10 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Added the arguments of each Triton launch to the operator call tree, for example `args=(x_ptr=float32[64x64], out_ptr=float32[64x64], n=4096, BLOCK_SIZE=1024)`.
 
+* Added JAX to experimental ML API tracing.
+  * Profile with `--experimental --trace-ml-api jax`.
+  * Analyze with `--list-operators jax` / `--operator jax:PATTERN`.
+
 ### Changed
 
 * Analyze mode accepts numpy versions from 1.26.4 to 2.5.x. It previously required exactly 1.26.4, or 2.5.2 on Python 3.13 and newer.
