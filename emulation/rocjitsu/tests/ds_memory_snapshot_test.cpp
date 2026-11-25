@@ -118,7 +118,8 @@ struct SnapshotFixture {
                                                 .data0 = data});
     return issue_encoded(words);
   }
-  std::unique_ptr<Instruction> issue_encoded(const std::array<uint32_t, 2> &words) {
+  template <size_t N>
+  std::unique_ptr<Instruction> issue_encoded(const std::array<uint32_t, N> &words) {
     auto decoder = Decoder::create(arch);
     std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
     if (inst) {
@@ -670,6 +671,92 @@ TEST(DsMemorySnapshot, Cdna4BufferInvalidateScopesMatchL2Topology) {
       EXPECT_EQ(coherent_value, 7u);
     }
   }
+}
+
+// Seed the vector L1, the L2 and backing with 41, 42 and 43, run one cache
+// invalidate, and reload: 41 means nothing was invalidated, 42 that only the
+// vector L1 was, 43 that the L2 was discarded too.
+template <typename Load, typename Invalidate>
+uint32_t reload_after_invalidate(rocjitsu::IsaFamily arch, bool multiple_l2, Load load_words,
+                                 Invalidate invalidate_words) {
+  SnapshotFixture fx(32, arch, 32);
+  EXPECT_NE(fx.wf, nullptr);
+  if (!fx.wf)
+    return 0;
+  fx.wf->set_exec(1);
+  fx.l2.set_backing_memory(&fx.memory);
+  std::optional<L2Cache> peer;
+  if (multiple_l2) {
+    peer.emplace("peer_xcd_l2", fx.l2.coherence_domain());
+    peer->set_backing_memory(&fx.memory);
+  }
+  GlobalMemPipeline pipe(&fx.cu->l1_vector(), &fx.l2);
+  const auto base = fx.wf->vgpr_alloc().base;
+  constexpr uint32_t address = 0x4000;
+  fx.cu->write_vgpr(base, 0, address);
+  fx.cu->write_vgpr(base + 1, 0, 0u);
+  auto load = [&] {
+    auto inst = fx.issue_encoded(load_words);
+    EXPECT_NE(inst, nullptr);
+    if (inst)
+      EXPECT_EQ(pipe.issue(inst.release(), *fx.wf), VmAccessOutcome::Complete);
+    return fx.cu->read_vgpr(base + 2, 0);
+  };
+  fx.memory.write32(address, 41);
+  EXPECT_EQ(load(), 41u);
+  const uint32_t l2_value = 42;
+  EXPECT_EQ(fx.l2.write(address, reinterpret_cast<const uint8_t *>(&l2_value), sizeof(l2_value)),
+            VmAccessOutcome::Complete);
+  fx.memory.write32(address, 43);
+  if (const auto words = invalidate_words())
+    EXPECT_NE(fx.issue_encoded(*words), nullptr);
+  return load();
+}
+
+TEST(DsMemorySnapshot, Rdna3CacheInvalidatesKeepL2) {
+  const auto load =
+      rdna3::build_flat(rdna3::kFlatLoadB32Flat, {.seg = 2, .addr = 0, .saddr = 124, .vdst = 2});
+  for (bool multiple_l2 : {false, true}) {
+    SCOPED_TRACE(multiple_l2);
+    EXPECT_EQ(reload_after_invalidate(rocjitsu::IsaFamily::Rdna3, multiple_l2, load,
+                                      [] { return std::optional<std::array<uint32_t, 2>>{}; }),
+              41u);
+    for (const auto invalidate :
+         {rdna3::build_mubuf(rdna3::kBufferGl0InvMubuf),
+          rdna3::build_mubuf(rdna3::kBufferGl1InvMubuf), rdna3::build_smem(rdna3::kSGl1InvSmem)}) {
+      SCOPED_TRACE(invalidate[0]);
+      EXPECT_EQ(reload_after_invalidate(rocjitsu::IsaFamily::Rdna3, multiple_l2, load,
+                                        [&] { return std::optional{invalidate}; }),
+                42u);
+    }
+  }
+}
+
+// GFX12 GLOBAL_INV: SCOPE_CU and SCOPE_SE leave L2 alone; SCOPE_DEV discards a
+// per-XCD L2 only when a peer L2 exists; SCOPE_SYS always discards it.
+TEST(DsMemorySnapshot, Gfx12GlobalInvalidateScopesMatchL2Topology) {
+  const auto check = [](rocjitsu::IsaFamily arch, auto load, auto invalidate) {
+    for (bool multiple_l2 : {false, true}) {
+      for (uint8_t scope = 0; scope < 4; ++scope) {
+        SCOPED_TRACE(::testing::Message()
+                     << "multiple_l2=" << multiple_l2 << " scope=" << int(scope));
+        const uint32_t expected = scope == 3 || (scope == 2 && multiple_l2) ? 43u : 42u;
+        EXPECT_EQ(reload_after_invalidate(arch, multiple_l2, load,
+                                          [&] { return std::optional{invalidate(scope)}; }),
+                  expected);
+      }
+    }
+  };
+  check(rocjitsu::IsaFamily::Rdna4,
+        rdna4::build_vglobal(rdna4::kGlobalLoadB32Vglobal, {.saddr = 124, .vdst = 2, .vaddr = 0}),
+        [](uint8_t scope) {
+          return rdna4::build_vglobal(rdna4::kGlobalInvVglobal, {.scope = scope});
+        });
+  check(rocjitsu::IsaFamily::Cdna5,
+        cdna5::build_vglobal(cdna5::kGlobalLoadB32Vglobal, {.saddr = 124, .vdst = 2, .vaddr = 0}),
+        [](uint8_t scope) {
+          return cdna5::build_vglobal(cdna5::kGlobalInvVglobal, {.scope = scope});
+        });
 }
 
 TEST(DsMemorySnapshot, RejectsUnimplementedGdsWithoutPreparingPayload) {
