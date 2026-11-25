@@ -64,8 +64,8 @@ rocprofiler_add_unit_test(
 # They need their own executable: the tests above define mock classes with the same names as
 # the library classes (pm4_builder::CmdBuffer, Gfx9CmdBuilder, ...), so linking them with code
 # that calls the real builders picks the wrong vtables.
-set(AQLPROFILE_SPM_HOST_TEST_SOURCES spm_golden_tests.cpp spm_test_utils.cpp
-                                     spm_test_utils_tests.cpp)
+set(AQLPROFILE_SPM_HOST_TEST_SOURCES spm_golden_tests.cpp spm_roundtrip_tests.cpp
+                                     spm_test_utils.cpp spm_test_utils_tests.cpp)
 
 set_source_files_properties(${AQLPROFILE_SPM_HOST_TEST_SOURCES}
                             PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)

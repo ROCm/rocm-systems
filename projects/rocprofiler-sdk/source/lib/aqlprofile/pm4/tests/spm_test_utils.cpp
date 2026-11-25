@@ -63,6 +63,9 @@ parse_pm4(const uint32_t* dw, size_t count)
     uint32_t              packet = 0;
     while(pos < count)
     {
+        // Type-3 header: bits 31:30 = 3, bits 29:16 = payload dwords - 1, bits 15:8 = opcode.
+        // Each packet becomes one or more entries: one per register written, or a marker for
+        // packets that only order or synchronize work.
         const uint32_t header = dw[pos];
         if((header >> 30) != 3) fail("non type-3 PM4 header at dword " + std::to_string(pos));
 
@@ -209,15 +212,19 @@ read_layout(const aqlprofile_spm_buffer_desc_t& desc)
     if(d->version != 1) fail("unsupported SPM descriptor version " + std::to_string(d->version));
 
     SpmLayout layout;
-    layout.global_lines  = d->global_num_line;
-    layout.se_lines      = d->se_num_line;
-    layout.num_se        = d->num_se;
-    layout.num_sa        = d->num_sa;
-    layout.num_wgp       = d->num_wgp;
-    layout.num_xcc       = d->num_xcc;
-    layout.num_events    = d->num_events;
+    layout.global_lines = d->global_num_line;
+    layout.se_lines     = d->se_num_line;
+    layout.num_se       = d->num_se;
+    layout.num_sa       = d->num_sa;
+    layout.num_wgp      = d->num_wgp;
+    layout.num_xcc      = d->num_xcc;
+    layout.num_events   = d->num_events;
+    // One sample is the global segment followed by one segment per shader engine. Each "line"
+    // is 16 16-bit words (32 bytes), so a sample is (global lines + SE lines * SEs) * 16 words.
     layout.segment_words = size_t{layout.global_lines + layout.se_lines * layout.num_se} * 16;
 
+    // The counter map follows the descriptor: one 16-bit entry per requested event, then one
+    // extra entry for every additional shader array / WGP copy of a per-SA or per-WGP event.
     const auto* map   = reinterpret_cast<const uint16_t*>(d + 1);
     size_t      total = layout.num_events;
     for(size_t i = 0; i < layout.num_events; ++i)
@@ -235,6 +242,11 @@ read_layout(const aqlprofile_spm_buffer_desc_t& desc)
 std::vector<SpmSlot>
 enumerate_slots(const SpmLayout& layout)
 {
+    // A slot is the word where one counter instance's value lives in a sample. Global events
+    // have one slot in the global segment. Per-SE events have one slot per SE at the same
+    // index inside each SE segment, plus one slot per extra SA/WGP copy, whose index comes
+    // from the expanded entries at the end of the counter map. The SE/SA/WGP of each copy is
+    // packed as (wgp << 24) | (sa << 16) | se, the same value the decoder reports.
     std::vector<SpmSlot> slots;
     const size_t         se_base = size_t{layout.global_lines} * 16;
     const size_t         se_step = size_t{layout.se_lines} * 16;
@@ -306,6 +318,9 @@ encode_samples(const SpmLayout&                          layout,
 {
     if(values.size() != timestamps.size()) fail("one value row per timestamp expected");
 
+    // Writes what the RLC would: per sample, a 64-bit timestamp in the first four words, then
+    // each slot's value. A 32-bit value is split, low half at the slot and high half
+    // hi_half_offset words later.
     std::vector<uint16_t> words(layout.segment_words * timestamps.size(), 0);
     for(size_t s = 0; s < timestamps.size(); ++s)
     {
