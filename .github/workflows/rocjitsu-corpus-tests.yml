@@ -452,6 +452,11 @@ jobs:
               "-DROCJITSU_CTS_GUEST_INPUTS=${RUNNER_TEMP}/vfio-cts/images/inputs.json"
               -DRJ_INSTALL_TESTS=ON
             )
+          elif [[ "${{ matrix.name }}" == tsan ]]; then
+            # Race the mapped video-memory and guest-memory accesses under
+            # ThreadSanitizer: the VFIO server and its core tests build here
+            # too. The socket-level races run with the system CTS in Release.
+            CMAKE_CONFIG_FLAGS+=(-DROCJITSU_ENABLE_VFIO=ON)
           fi
 
           CXXFLAGS=""
