@@ -377,7 +377,7 @@ foreach(
             list(APPEND _flat_options_${_name} -DFLAT_COLLIDING_WRITERS=1)
         endforeach()
         if(_legacy)
-            foreach(_native_agpr IN ITEMS 0 1 2)
+            foreach(_native_agpr IN ITEMS 0 1 2 3)
                 set(_bundle ${_directory}/cdna-multi-${_native_agpr}.bundle)
                 set(_image ${_directory}/cdna-multi-${_native_agpr}.hsaco)
                 add_custom_command(
