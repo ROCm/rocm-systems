@@ -33,7 +33,7 @@
 namespace rocshmem {
 
 template <TileScope Scope>
-__device__ __forceinline__ void tile_scope_workers(int* worker_id, int* worker_count) {
+__device__ inline void tile_scope_workers(int* worker_id, int* worker_count) {
   if constexpr (Scope == TileScope::Lane) {
     *worker_id    = 0;
     *worker_count = 1;
@@ -51,8 +51,8 @@ __device__ __forceinline__ void tile_scope_workers(int* worker_id, int* worker_c
 // loop in the caller avoids the call frame and distributes the vectors over
 // the whole workgroup.
 template <MemcpyKind Kind, typename ChunkT>
-__device__ __forceinline__ void tile_copy_contig_wg_vectors(char* dst, char* src, uint32_t bytes,
-                                                            int worker_id, int worker_count) {
+__device__ inline void tile_copy_contig_wg_vectors(char* dst, char* src, uint32_t bytes,
+                                                   int worker_id, int worker_count) {
   constexpr CachePolicy LP = is_put(Kind) ? CachePolicy::Standard : CachePolicy::SystemScope;
   constexpr CachePolicy SP = is_put(Kind) ? CachePolicy::SystemScope : CachePolicy::Standard;
   using Acc                = AsmAccess<ChunkT, LP, SP>;
@@ -100,8 +100,8 @@ __device__ __forceinline__ void tile_copy_contig_wg_vectors(char* dst, char* src
 }
 
 template <MemcpyKind Kind>
-__device__ __forceinline__ void tile_memcpy_contig_wg(char* dst, char* src, size_t bytes,
-                                                      int worker_id, int worker_count) {
+__device__ inline void tile_memcpy_contig_wg(char* dst, char* src, size_t bytes, int worker_id,
+                                             int worker_count) {
   if (bytes == 0)
     return;
   if (bytes > UINT32_MAX) {
@@ -127,8 +127,7 @@ __device__ __forceinline__ void tile_memcpy_contig_wg(char* dst, char* src, size
 }
 
 template <MemcpyKind Kind, TileScope Scope>
-__device__ __forceinline__ void tile_memcpy_contig(char* dst, char* src, size_t bytes,
-                                                   int worker_id) {
+__device__ inline void tile_memcpy_contig(char* dst, char* src, size_t bytes, int worker_id) {
   if constexpr (Scope == TileScope::Wave) {
     memcpy_wave<Kind>(dst, src, bytes);
   } else if constexpr (Scope == TileScope::Wg) {
@@ -254,8 +253,7 @@ __device__ inline bool tile_make_runs(const TileView& view, TileRuns* r) {
 // Uniform: _wave/_wg callers, whose copy bases are uniform by API contract
 // (see wave_uniform); they select the vector width.
 template <bool Uniform>
-__device__ __forceinline__ int tile_runs_vec_width(const TileRuns& r, const char* dst,
-                                                   const char* src) {
+__device__ inline int tile_runs_vec_width(const TileRuns& r, const char* dst, const char* src) {
   uintptr_t bits = r.run_bytes | wave_uniform_if<Uniform>(reinterpret_cast<uintptr_t>(dst) |
                                                           reinterpret_cast<uintptr_t>(src));
 #pragma unroll
