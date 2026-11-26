@@ -492,7 +492,7 @@ constexpr bool is_blocking(MemcpyKind k) {
 // tail loop's plain accesses stay global_* instead of degrading to flat_*.
 template <typename ChunkT, CachePolicy LoadPolicy, CachePolicy StorePolicy, int Unroll,
           bool Uniform = false>
-__device__ __forceinline__ void copy_bulk(void* dst, void* src, int n_chunks, int tid, int stride) {
+__device__ inline void copy_bulk(void* dst, void* src, int n_chunks, int tid, int stride) {
   constexpr int ChunkSize = sizeof(ChunkT);
   using Acc               = AsmAccess<ChunkT, LoadPolicy, StorePolicy>;
   using T                 = typename Acc::type;
@@ -534,7 +534,7 @@ __device__ __forceinline__ void copy_bulk(void* dst, void* src, int n_chunks, in
 }
 
 template <CachePolicy LP, CachePolicy SP>
-__device__ __forceinline__ void copy_prefix(uint8_t* dst, uint8_t* src, size_t prefix) {
+__device__ inline void copy_prefix(uint8_t* dst, uint8_t* src, size_t prefix) {
   // Bottom-up evaluation mathematically guarantees alignment buildup without checking
   if (prefix & 1) {
     AsmAccess<uint8_t, LP, SP>::store(dst, AsmAccess<uint8_t, LP, SP>::load(src));
@@ -557,7 +557,7 @@ __device__ __forceinline__ void copy_prefix(uint8_t* dst, uint8_t* src, size_t p
 }
 
 template <CachePolicy LP, CachePolicy SP>
-__device__ __forceinline__ void copy_suffix(uint8_t* dst, uint8_t* src, size_t remainder) {
+__device__ inline void copy_suffix(uint8_t* dst, uint8_t* src, size_t remainder) {
   if (remainder & 8) {
     AsmAccess<uint64_t, LP, SP>::store(dst, AsmAccess<uint64_t, LP, SP>::load(src));
     dst += 8;
@@ -579,7 +579,7 @@ __device__ __forceinline__ void copy_suffix(uint8_t* dst, uint8_t* src, size_t r
 }
 
 template <CachePolicy LP, CachePolicy SP>
-__device__ __forceinline__ void copy_remainder(uint8_t* dst, uint8_t* src, int size) {
+__device__ inline void copy_remainder(uint8_t* dst, uint8_t* src, int size) {
   while (size > 0) {
     // Dynamically check alignment at the current pointer position
     uintptr_t align = reinterpret_cast<uintptr_t>(dst) | reinterpret_cast<uintptr_t>(src);
@@ -614,8 +614,8 @@ __device__ __forceinline__ void copy_remainder(uint8_t* dst, uint8_t* src, int s
 
 // Uniform: see copy_bulk. The caller must also pass a uniform size.
 template <typename ChunkT, CachePolicy LP, CachePolicy SP, int Unroll, bool Uniform = false>
-__device__ __forceinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src, size_t size, int tid,
-                                                  int stride) {
+__device__ inline void copy_aligned_body(uint8_t* dst, uint8_t* src, size_t size, int tid,
+                                         int stride) {
   constexpr int ChunkSize = sizeof(ChunkT);
   uintptr_t dst_addr      = reinterpret_cast<uintptr_t>(dst);
   uintptr_t src_addr      = reinterpret_cast<uintptr_t>(src);
@@ -657,7 +657,7 @@ __device__ __forceinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src, si
 // LANE, WAVE, AND WG IMPLEMENTATIONS
 // ==============================================================================
 template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
-[[maybe_unused]] __device__ __forceinline__ void memcpy_lane(void* dst, void* src, size_t size) {
+[[maybe_unused]] __device__ inline void memcpy_lane(void* dst, void* src, size_t size) {
   if (size == 0)
     return;
 
@@ -691,7 +691,7 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
 // memcpy_wave is group-cooperative: every lane in the wave passes the same
 // dst/src and only differs by wave_tid/wave_size
 template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
-[[maybe_unused]] __device__ __forceinline__ void memcpy_wave(void* dst, void* src, size_t size) {
+[[maybe_unused]] __device__ inline void memcpy_wave(void* dst, void* src, size_t size) {
   // See copy_bulk: size drives branches; dst/src are made uniform only where
   // they feed control flow or a buffer resource.
   size = wave_uniform(size);
@@ -716,7 +716,7 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
 }
 
 template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
-[[maybe_unused]] __device__ __forceinline__ void memcpy_wg(void* dst, void* src, size_t size) {
+[[maybe_unused]] __device__ inline void memcpy_wg(void* dst, void* src, size_t size) {
   // Group-cooperative like memcpy_wave: every thread passes the same values.
   size = wave_uniform(size);
   if (size == 0)
