@@ -186,8 +186,9 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
   if (!facts.barriers.empty()) {
     uint32_t previous_sequence = 0;
     for (uint32_t slot = 0; slot < kSyncCapacity; ++slot) {
-      const std::span<const uint8_t> record =
-          row.subspan(sync_offset(facts.sites.size()) + slot * kSyncRecordBytes, kSyncRecordBytes);
+      const std::span<const uint8_t> record = row.subspan(
+          sync_offset(facts.sites.size(), facts.address_groups_per_site) + slot * kSyncRecordBytes,
+          kSyncRecordBytes);
       if (slot >= (repeated ? final_phase : facts.barriers.size())) {
         if (!all_zero(record)) {
           evidence.journal_complete = false;
@@ -237,7 +238,8 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
                                     : transpose       ? wire::kRecordAnchorExec + 8
                                                       : wire::kRecordReservedBegin;
     bool vacant = false;
-    for (uint32_t address_group = 0; address_group < kAddressGroupsPerSite; ++address_group) {
+    for (uint32_t address_group = 0; address_group < facts.address_groups_per_site;
+         ++address_group) {
       const std::span<const uint8_t> record =
           row.subspan(kRowHeaderBytes + (site.first_slot + address_group) * kAccessRecordBytes,
                       kAccessRecordBytes);
@@ -319,7 +321,7 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
       if (vacant && !repeated) {
         issue(result, wave, site.id, "record_after_vacant_reservation", workgroup);
       }
-      if (repeated && (std::countr_zero(mask) % kAddressGroupsPerSite) != address_group) {
+      if (repeated && (std::countr_zero(mask) % facts.address_groups_per_site) != address_group) {
         ++result.rejected_records;
         issue(result, wave, site.id, "invalid_first_publisher_lane_bank", workgroup);
         continue;
@@ -398,7 +400,7 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
   for (const auto &[site, group] : groups) {
     if (!group.records.empty() && group.selected_requests &&
         group.mask != *group.selected_requests &&
-        (loss == 0 || (!repeated && group.records.size() < kAddressGroupsPerSite))) {
+        (loss == 0 || (!repeated && group.records.size() < facts.address_groups_per_site))) {
       result.rejected_records += group.records.size();
       issue(result, wave, site.first, "incomplete_transpose_request_mask", workgroup);
     } else if (group.ambiguous ||

@@ -20,7 +20,7 @@ constexpr uint64_t kEnvelopeBytes = 64;
 constexpr uint64_t kImageFixedBytes = 144;
 constexpr uint64_t kEntryFixedBytes = 124;
 constexpr uint64_t kNativeCodeRangeBytes = 24;
-constexpr uint64_t kManifestFixedBytes = 64 + 248;
+constexpr uint64_t kManifestFixedBytes = 64 + 252;
 constexpr uint64_t kSiteBytes = 68;
 constexpr uint64_t kBarrierBytes = 56;
 constexpr uint64_t kBoundaryBytes = 36;
@@ -40,12 +40,14 @@ Digest selection_profile_digest(std::span<const EntryKey> selected_keys, ScopeKi
 
 Digest selection_profile_digest(std::span<const EntryKey> selected_keys, ScopeKind scope,
                                 const Digest &options, SiteSelection sites,
-                                WorkgroupSelection workgroups, CellSelection cells) {
+                                WorkgroupSelection workgroups, CellSelection cells,
+                                uint32_t address_groups_per_site) {
   util::Sha256 hash;
-  hash.update("consan-image-selection-v2");
-  std::array<uint8_t, 4> scope_bytes{};
-  wire::write_u32(scope_bytes, 0, static_cast<uint32_t>(scope));
-  hash.update(scope_bytes.data(), scope_bytes.size());
+  hash.update("consan-image-selection-v3");
+  std::array<uint8_t, 8> profile{};
+  wire::write_u32(profile, 0, static_cast<uint32_t>(scope));
+  wire::write_u32(profile, 4, address_groups_per_site);
+  hash.update(profile.data(), profile.size());
   hash.update(options.data(), options.size());
   std::array<uint8_t, 4> count{};
   wire::write_u32(count, 0, static_cast<uint32_t>(selected_keys.size()));
@@ -113,7 +115,8 @@ ImageFacts single_entry_image_facts(const Manifest &manifest, uint32_t original_
                     .prepared = manifest.prepared,
                     .selection_profile = selection_profile_digest(
                         keys, manifest.scope, manifest.options, manifest.site_selection,
-                        manifest.workgroup_selection, manifest.cell_selection),
+                        manifest.workgroup_selection, manifest.cell_selection,
+                        manifest.address_groups_per_site),
                     .target = manifest.target,
                     .wave_size = manifest.wave_size,
                     .code_object_abi = manifest.code_object_abi,
@@ -153,6 +156,7 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
   SiteSelection site_selection;
   WorkgroupSelection workgroup_selection;
   CellSelection cell_selection;
+  uint32_t address_groups_per_site = 0;
   const Digest *selected_options = nullptr;
   std::set<std::string> names;
   std::set<uint64_t> original_entries;
@@ -307,12 +311,14 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
       if (selected_options &&
           (*selected_options != manifest.options || site_selection != manifest.site_selection ||
            workgroup_selection != manifest.workgroup_selection ||
-           cell_selection != manifest.cell_selection)) {
+           cell_selection != manifest.cell_selection ||
+           address_groups_per_site != manifest.address_groups_per_site)) {
         return diagnostic.emit() << "selected entries must share one options profile";
       }
       cell_selection = manifest.cell_selection;
       workgroup_selection = manifest.workgroup_selection;
       site_selection = manifest.site_selection;
+      address_groups_per_site = manifest.address_groups_per_site;
       selected_options = &manifest.options;
       selected_keys.push_back(entry.key);
     } else {
@@ -333,9 +339,9 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
     return diagnostic.emit() << "selected entries must share one qualified scope";
   }
   if (!selected_options ||
-      image.selection_profile != selection_profile_digest(selected_keys, *scope, *selected_options,
-                                                          site_selection, workgroup_selection,
-                                                          cell_selection)) {
+      image.selection_profile !=
+          selection_profile_digest(selected_keys, *scope, *selected_options, site_selection,
+                                   workgroup_selection, cell_selection, address_groups_per_site)) {
     return diagnostic.emit() << "image selection profile differs from entries";
   }
   return Result::success();

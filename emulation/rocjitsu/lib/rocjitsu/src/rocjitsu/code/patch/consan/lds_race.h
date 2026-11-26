@@ -74,7 +74,8 @@ classify_lds_race_instruction(const Instruction &instruction, rocjitsu::IsaFamil
                               InputError &error, const FlatSitePolicy *flat_policy = nullptr,
                               uint32_t allocated_sgprs = 0);
 [[nodiscard]] FailureOr<uint32_t> lds_race_row_stride(size_t sites, InputError &error,
-                                                      bool has_barriers);
+                                                      bool has_barriers,
+                                                      uint32_t quota = kAddressGroupsPerSite);
 
 /// @brief Check decoded LDS multiplicity and original bytes independently of emission.
 [[nodiscard]] Result validate_lds_race_accesses(const InputProgram &program,

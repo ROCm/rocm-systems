@@ -62,6 +62,7 @@ struct InputProgram {
   uint32_t original_vgprs = 0;
   std::vector<uint64_t> exit_offsets;
   std::vector<NativeLdsAccess> accesses;
+  uint32_t address_groups_per_site = kAddressGroupsPerSite;
   SiteSelection site_selection{};
   WorkgroupSelection workgroup_selection{};
   CellSelection cell_selection{};

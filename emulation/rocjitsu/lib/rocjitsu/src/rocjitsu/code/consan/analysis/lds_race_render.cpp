@@ -169,6 +169,7 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     if (entry.disposition == EntryDisposition::Selected) {
       out << ",\"cell_selection\":{\"stride\":" << entry.cell_selection.stride
           << ",\"offset\":" << entry.cell_selection.offset << '}';
+      out << ",\"address_groups_per_site\":" << entry.address_groups_per_site;
       out << ",\"site_selection\":{\"stride\":" << entry.site_selection.stride
           << ",\"offset\":" << entry.site_selection.offset << ",\"eligible_sites\":"
           << entry.selected_offsets.size() + entry.excluded_offsets.size();

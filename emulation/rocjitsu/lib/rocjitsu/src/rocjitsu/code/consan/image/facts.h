@@ -56,16 +56,16 @@ public:
   bool operator==(const ImageFacts &) const = default;
 };
 
-/// @brief Hash the canonical selected-key sequence with the detector options.
+/// @brief Hash the canonical selected-key sequence with the detector options and quota.
 /// @details Input keys must be strictly ascending; validation enforces this.
 [[nodiscard]] Digest
 selection_profile_digest(std::span<const EntryKey> selected_keys,
                          ScopeKind scope = ScopeKind::NativeLdsNoSynchronization);
-[[nodiscard]] Digest selection_profile_digest(std::span<const EntryKey> selected_keys,
-                                              ScopeKind scope, const Digest &options,
-                                              SiteSelection sites = {},
-                                              WorkgroupSelection workgroups = {},
-                                              CellSelection cells = {});
+[[nodiscard]] Digest
+selection_profile_digest(std::span<const EntryKey> selected_keys, ScopeKind scope,
+                         const Digest &options, SiteSelection sites = {},
+                         WorkgroupSelection workgroups = {}, CellSelection cells = {},
+                         uint32_t address_groups_per_site = kAddressGroupsPerSite);
 
 /// @brief Return the common selected scope; mixed or missing scopes are invalid.
 [[nodiscard]] std::optional<ScopeKind> selected_scope(const ImageFacts &image);
