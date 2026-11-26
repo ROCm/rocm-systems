@@ -147,6 +147,21 @@ inline bool descriptors_preserved(const FaultMutationContext &context,
   return true;
 }
 
+// A replacement may append a cave beyond the original text.
+template <typename IsSelected>
+bool unselected_text_preserved(const Section &original, const Section &candidate,
+                               IsSelected is_selected) {
+  if (candidate.size() < original.size()) {
+    return false;
+  }
+  for (uint64_t offset = 0; offset < original.size(); ++offset) {
+    if (!is_selected(offset) && original.data()[offset] != candidate.data()[offset]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // Recipe oracle lives only in tests. Expected branch/cave bytes do not consume
 // production plans, site records, candidate bytes or the Drop apply entry point.
 inline Result matches_drop_output(const FaultMutationContext &context,
@@ -184,19 +199,12 @@ inline Result matches_drop_output(const FaultMutationContext &context,
   }
   const Section &text = *mutant.source().text_sections().front();
   const Section &original_text = *context.source().text_sections().front();
-  const auto *original_bytes = reinterpret_cast<const uint8_t *>(original_text.data());
-  const auto *mutant_bytes = reinterpret_cast<const uint8_t *>(text.data());
-  if (text.size() < original_text.size()) {
-    return mismatch();
-  }
-  for (uint64_t offset = 0; offset < original_text.size(); ++offset) {
-    const bool selected_byte =
-        std::ranges::any_of(selected->members, [&](const StaticBarrierMember &member) {
+  if (!unselected_text_preserved(original_text, text, [&](uint64_t offset) {
+        return std::ranges::any_of(selected->members, [&](const StaticBarrierMember &member) {
           return offset >= member.offset && offset - member.offset < member.bytes.size();
         });
-    if (!selected_byte && original_bytes[offset] != mutant_bytes[offset]) {
-      return mismatch();
-    }
+      })) {
+    return mismatch();
   }
   std::unique_ptr<Decoder> decoder =
       Decoder::create(default_isa_target_registry(), context.source().target_id());
