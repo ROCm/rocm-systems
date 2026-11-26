@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /// @file buffer_operand_test.cpp
-/// @brief Regression tests for semantic legacy buffer operands.
+/// @brief Regression tests for semantic buffer operands.
 
 #include "decode_test_util.h"
 #include "rocjitsu/code/analysis/def_use_chain.h"
@@ -11,6 +11,7 @@
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/operand.h"
+#include "rocjitsu/isa/target_registry.h"
 
 #include <gtest/gtest.h>
 
@@ -102,6 +103,40 @@ TEST_P(BufferOperandTest, AddressModeAndResourceUsePhysicalRegisters) {
     const auto vdata = inst->dst_operand(0)->to_register_ref();
     ASSERT_TRUE(vdata.has_value()) << tc.label;
     EXPECT_EQ(*vdata, (RegisterRef{RegClass::ACC_VGPR, 68, 1})) << tc.label;
+  }
+}
+
+TEST(Gfx1201BufferOperandTest, ReturningAtomicAddWithOffAndOffenAddressing) {
+  const std::unique_ptr<Decoder> decoder =
+      Decoder::create(default_isa_target_registry(), ROCJITSU_CODE_TARGET_GFX1201);
+  ASSERT_NE(decoder, nullptr);
+
+  // The original returning ADD encodes VADDR=2 even though both address enables are clear.
+  // Setting OFFEN makes the same v2 field a live address input.
+  struct Sample {
+    std::array<uint32_t, 3> words;
+    bool offen;
+  };
+  for (const Sample &sample : {Sample{{0xc40d4000, 0x00180801, 0x00000002}, false},
+                               Sample{{0xc40d4000, 0x40180801, 0x00000002}, true}}) {
+    SCOPED_TRACE(testing::Message() << "offen=" << sample.offen);
+    const DecodeResult decoded = decoder->decode_window(sample.words);
+    ASSERT_TRUE(decoded.succeeded());
+    const Instruction &inst = *decoded.value();
+    ASSERT_EQ(inst.mnemonic(), "buffer_atomic_add_u32");
+    ASSERT_EQ(inst.size(), 12);
+
+    RegisterSet defs;
+    defs.expand({RegClass::VGPR, 1, 1}); // v1 receives the old value.
+    RegisterSet uses = defs;             // v1 also supplies the addend.
+    uses.expand({RegClass::SGPR, 4, 4}); // s[4:7] resource descriptor
+    uses.expand({RegClass::SGPR, 0, 1}); // s0 scalar offset
+    if (sample.offen) {
+      uses.expand({RegClass::VGPR, 2, 1});
+    }
+    const InstDefUse effects(inst, 64);
+    EXPECT_EQ(effects.defs.ordinary_only(), defs);
+    EXPECT_EQ(effects.uses.ordinary_only(), uses);
   }
 }
 
