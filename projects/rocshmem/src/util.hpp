@@ -175,11 +175,11 @@ extern std::vector<device_prop_t> device_properties;
 }
 
 /* Device-side internal functions */
-[[maybe_unused]] __device__ __forceinline__ uint32_t lowerID() {
+[[maybe_unused]] __device__ inline uint32_t lowerID() {
   return __ffsll(__ballot(1)) - 1;
 }
 
-[[maybe_unused]] __device__ __forceinline__ int wave_SZ() {
+[[maybe_unused]] __device__ inline int wave_SZ() {
   return __popcll(__ballot(1));
 }
 
@@ -250,7 +250,7 @@ template <bool Uniform, typename T>
 /*
  * Returns true if the caller's thread index is (0, 0, 0) in its block.
  */
-[[maybe_unused]] __device__ __forceinline__ bool is_thread_zero_in_block() {
+[[maybe_unused]] __device__ inline bool is_thread_zero_in_block() {
   return hipThreadIdx_x == 0 && hipThreadIdx_y == 0 && hipThreadIdx_z == 0;
 }
 
@@ -258,21 +258,21 @@ template <bool Uniform, typename T>
  * Returns true if the caller's block index is (0, 0, 0) in its grid.  All
  * threads in the same block will return the same answer.
  */
-[[maybe_unused]] __device__ __forceinline__ bool is_block_zero_in_grid() {
+[[maybe_unused]] __device__ inline bool is_block_zero_in_grid() {
   return hipBlockIdx_x == 0 && hipBlockIdx_y == 0 && hipBlockIdx_z == 0;
 }
 
 /*
  * Returns the number of threads in the caller's flattened thread block.
  */
-[[maybe_unused]] __device__ __forceinline__ int get_flat_block_size() {
+[[maybe_unused]] __device__ inline int get_flat_block_size() {
   return hipBlockDim_x * hipBlockDim_y * hipBlockDim_z;
 }
 
 /*
  * Returns the number of threads in the caller's flattened grid.
  */
-[[maybe_unused]] __device__ __forceinline__ int get_flat_grid_size() {
+[[maybe_unused]] __device__ inline int get_flat_grid_size() {
   return get_flat_block_size() * hipGridDim_x * hipGridDim_y * hipGridDim_z;
 }
 
@@ -280,7 +280,7 @@ template <bool Uniform, typename T>
  * Returns the flattened thread index of the calling thread within its
  * thread block.
  */
-[[maybe_unused]] __device__ __forceinline__ int get_flat_block_id() {
+[[maybe_unused]] __device__ inline int get_flat_block_id() {
   return hipThreadIdx_x + hipThreadIdx_y * hipBlockDim_x +
          hipThreadIdx_z * hipBlockDim_x * hipBlockDim_y;
 }
@@ -288,7 +288,7 @@ template <bool Uniform, typename T>
 /*
  * Returns the number of blocks in the caller's flattened grid.
  */
-[[maybe_unused]] __device__ __forceinline__ int get_grid_num_blocks() {
+[[maybe_unused]] __device__ inline int get_grid_num_blocks() {
   return hipGridDim_x * hipGridDim_y * hipGridDim_z;
 }
 
@@ -296,81 +296,80 @@ template <bool Uniform, typename T>
  * Returns the flattened block index that the calling thread is a member of in
  * in the grid. Callers from the same block will have the same index.
  */
-[[maybe_unused]] __device__ __forceinline__ int get_flat_grid_id() {
+[[maybe_unused]] __device__ inline int get_flat_grid_id() {
   return hipBlockIdx_x + hipBlockIdx_y * hipGridDim_x + hipBlockIdx_z * hipGridDim_x * hipGridDim_y;
 }
 
 /*
  * Returns the flattened thread index of the calling thread within the grid.
  */
-[[maybe_unused]] __device__ __forceinline__ int get_flat_id() {
+[[maybe_unused]] __device__ inline int get_flat_id() {
   return get_flat_grid_id() * (hipBlockDim_x * hipBlockDim_y * hipBlockDim_z) + get_flat_block_id();
 }
 
 /*
  * Returns true if the caller's thread flad_id is 0 in its wave.
  */
-[[maybe_unused]] __device__ __forceinline__ bool is_thread_zero_in_wave() {
+[[maybe_unused]] __device__ inline bool is_thread_zero_in_wave() {
   return (get_flat_block_id() % WF_SIZE) == 0;
 }
 
 /*
  * Returns true if the caller's thread flat_id is in the zero'th wave.
  */
-[[maybe_unused]] __device__ __forceinline__ bool is_wave_zero_in_block() {
+[[maybe_unused]] __device__ inline bool is_wave_zero_in_block() {
   return (get_flat_block_id() / WF_SIZE) == 0;
 }
 
-[[maybe_unused]] __device__ __forceinline__ uint64_t get_active_lane_mask() {
+[[maybe_unused]] __device__ inline uint64_t get_active_lane_mask() {
   return __ballot(true);
 }
 
-[[maybe_unused]] __device__ __forceinline__ int get_active_lane_count(uint64_t active_lane_mask) {
+[[maybe_unused]] __device__ inline int get_active_lane_count(uint64_t active_lane_mask) {
   return popcount(active_lane_mask);
 }
 
-[[maybe_unused]] __device__ __forceinline__ int get_active_lane_count() {
+[[maybe_unused]] __device__ inline int get_active_lane_count() {
   return get_active_lane_count(get_active_lane_mask());
 }
 
-[[maybe_unused]] __device__ __forceinline__ int get_active_lane_num(uint64_t active_lane_mask) {
+[[maybe_unused]] __device__ inline int get_active_lane_num(uint64_t active_lane_mask) {
   return popcount(active_lane_mask & (__lanemask_eq() - 1));
 }
 
-[[maybe_unused]] __device__ __forceinline__ int get_active_lane_num() {
+[[maybe_unused]] __device__ inline int get_active_lane_num() {
   return get_active_lane_num(get_active_lane_mask());
 }
 
-[[maybe_unused]] __device__ __forceinline__ int get_first_active_lane_id(
-    uint64_t active_lane_mask) {
+[[maybe_unused]] __device__ inline int get_first_active_lane_id(uint64_t active_lane_mask) {
   return countr_zero(active_lane_mask);
 }
 
-[[maybe_unused]] __device__ __forceinline__ int get_first_active_lane_id() {
+[[maybe_unused]] __device__ inline int get_first_active_lane_id() {
   return get_first_active_lane_id(get_active_lane_mask());
 }
 
-[[maybe_unused]] __device__ __forceinline__ bool is_first_active_lane(uint64_t active_lane_mask) {
+[[maybe_unused]] __device__ inline bool is_first_active_lane(uint64_t active_lane_mask) {
   return get_active_lane_num(active_lane_mask) == 0;
 }
 
-[[maybe_unused]] __device__ __forceinline__ bool is_first_active_lane() {
+[[maybe_unused]] __device__ inline bool is_first_active_lane() {
   return is_first_active_lane(get_active_lane_mask());
 }
 
-[[maybe_unused]] __device__ __forceinline__ int get_last_active_lane_id(uint64_t active_lane_mask) {
+[[maybe_unused]] __device__ inline int get_last_active_lane_id(uint64_t active_lane_mask) {
   return bit_log2(active_lane_mask);
 }
 
-[[maybe_unused]] __device__ __forceinline__ int get_last_active_lane_id() {
+[[maybe_unused]] __device__ inline int get_last_active_lane_id() {
   return get_last_active_lane_id(get_active_lane_mask());
 }
 
-[[maybe_unused]] __device__ __forceinline__ bool is_last_active_lane(uint64_t active_lane_mask) {
+[[maybe_unused]] __device__ inline bool is_last_active_lane(uint64_t active_lane_mask) {
   return get_active_lane_num(active_lane_mask) == get_active_lane_count(active_lane_mask) - 1;
 }
 
-__device__ __forceinline__ bool is_last_active_lane() {
+__device__ inline bool is_last_active_lane() {
   return is_last_active_lane(get_active_lane_mask());
 }
 
@@ -379,7 +378,7 @@ __device__ __forceinline__ bool is_last_active_lane() {
  * All the work-groups must be co-resident on the GPU for this to work
  * correctly.
  */
-[[maybe_unused]] __forceinline__ __device__ void grid_barrier(int* global_counter, int num_blocks) {
+[[maybe_unused]] inline __device__ void grid_barrier(int* global_counter, int num_blocks) {
   __threadfence();
   __syncthreads();
   if (threadIdx.x == 0) {
@@ -402,7 +401,7 @@ __device__ __forceinline__ bool is_last_active_lane() {
 /*
  * Each thread in wave tries to acquire a different lock.
  */
-[[maybe_unused]] __device__ __forceinline__ bool spin_lock_try_acquire_unique(uint32_t* lock) {
+[[maybe_unused]] __device__ inline bool spin_lock_try_acquire_unique(uint32_t* lock) {
   uint32_t lock_val = SPIN_LOCK_UNLOCKED;
 
   atomic::compare_exchange_strong<atomic::memory_scope::device, atomic::memory_order::acquire,
@@ -415,7 +414,7 @@ __device__ __forceinline__ bool is_last_active_lane() {
  * Each thread in wave acquires a different lock.
  * (deadlock if locks are not different)
  */
-[[maybe_unused]] __device__ __forceinline__ void spin_lock_acquire_unique(uint32_t* lock) {
+[[maybe_unused]] __device__ inline void spin_lock_acquire_unique(uint32_t* lock) {
   while (!spin_lock_try_acquire_unique(lock)) {
     // spin
   }
@@ -424,7 +423,7 @@ __device__ __forceinline__ bool is_last_active_lane() {
 /*
  * Each thread in wave releases a different lock.
  */
-[[maybe_unused]] __device__ __forceinline__ void spin_lock_release_unique(uint32_t* lock) {
+[[maybe_unused]] __device__ inline void spin_lock_release_unique(uint32_t* lock) {
   atomic::store<atomic::memory_scope::device, atomic::memory_order::release>(lock,
                                                                              SPIN_LOCK_UNLOCKED);
 }
@@ -432,8 +431,8 @@ __device__ __forceinline__ bool is_last_active_lane() {
 /*
  * Threads in activemask together try to acquire the same lock.
  */
-[[maybe_unused]] __device__ __forceinline__ bool spin_lock_try_acquire_shared(uint32_t* lock,
-                                                                              uint64_t activemask) {
+[[maybe_unused]] __device__ inline bool spin_lock_try_acquire_shared(uint32_t* lock,
+                                                                     uint64_t activemask) {
   uint32_t lock_val = SPIN_LOCK_INVALID;
 
   if (is_first_active_lane(activemask)) {
@@ -450,8 +449,8 @@ __device__ __forceinline__ bool is_last_active_lane() {
 /*
  * Threads in activemask together acquire the same lock.
  */
-[[maybe_unused]] __device__ __forceinline__ void spin_lock_acquire_shared(uint32_t* lock,
-                                                                          uint64_t activemask) {
+[[maybe_unused]] __device__ inline void spin_lock_acquire_shared(uint32_t* lock,
+                                                                 uint64_t activemask) {
   while (!spin_lock_try_acquire_shared(lock, activemask)) {
     // spin
   }
@@ -460,8 +459,8 @@ __device__ __forceinline__ bool is_last_active_lane() {
 /*
  * Threads in activemask together release the same lock.
  */
-[[maybe_unused]] __device__ __forceinline__ void spin_lock_release_shared(uint32_t* lock,
-                                                                          uint64_t activemask) {
+[[maybe_unused]] __device__ inline void spin_lock_release_shared(uint32_t* lock,
+                                                                 uint64_t activemask) {
   if (is_first_active_lane(activemask)) {
     atomic::store<atomic::memory_scope::device, atomic::memory_order::release>(lock,
                                                                                SPIN_LOCK_UNLOCKED);
