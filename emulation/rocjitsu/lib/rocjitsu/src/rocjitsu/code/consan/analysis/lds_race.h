@@ -112,6 +112,7 @@ public:
   EntryDisposition disposition = EntryDisposition::Native;
   std::optional<NoProbesNeededProof> no_probes_needed = {};
   uint32_t observed_sites = 0;
+  uint32_t address_groups_per_site = kAddressGroupsPerSite;
   SiteSelection site_selection{};
   CellSelection cell_selection{};
   std::vector<uint64_t> selected_offsets{};

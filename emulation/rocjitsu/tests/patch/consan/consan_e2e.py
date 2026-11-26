@@ -19,6 +19,7 @@ from group_flat_width_oracle import (
 from consan_runtime_e2e import (
     Driver,
     HardwareUnavailable,
+    REPEATED_RECORDING_CASES,
     SITE_SELECTION,
     WORKGROUP_SELECTION,
     build_root,
@@ -196,17 +197,29 @@ class AnalysisDriver(Driver):
         assert not (self.directory / 'artifact').exists()
         assert not (self.directory / 'original.hsaco').exists()
         case = self.args.case
+        quota = self.args.address_groups_per_site or 4
+        repeated_recording = case in REPEATED_RECORDING_CASES
+        recording_drops = repeated_recording and (
+            case != 'recording_distinct_lanes' or quota < 2
+        )
+        recording_exhaustion = quota < 5 and case in (
+            'recording_fourth_address',
+            'recording_fifth_address',
+            'recording_groups_disjoint',
+        )
+        recording_loss = recording_exhaustion or recording_drops
         pairs = (
             self.args.workgroups
             if case == 'grouped_race'
             else (
                 1
-                if case
+                if (case == 'recording_fifth_address' and quota >= 5)
+                or (case == 'recording_fourth_address' and quota >= 4)
+                or (case == 'recording_distinct_lanes' and quota >= 2)
+                or case
                 in (
                     'race',
                     'high_lane',
-                    'recording_distinct_lanes',
-                    'recording_fourth_address',
                     'wide_b8_overlap',
                     'wide_b96_overlap',
                     'flat_load_helper',
@@ -329,6 +342,7 @@ class AnalysisDriver(Driver):
         assert result['coverage_complete'] == (
             (case not in SITE_SELECTION or case == 'site_dense')
             and case not in WORKGROUP_SELECTION
+            and not recording_loss
             and not transpose_loss
             and not rejected
             and case
@@ -339,11 +353,6 @@ class AnalysisDriver(Driver):
                 'flat_load_unknown',
                 'flat_load_unknownstrict',
                 'exhausted',
-                'recording_fourth_address',
-                'recording_repeated_disjoint',
-                'recording_groups_disjoint',
-                'recording_fifth_address',
-                'recording_repeated_same_lane',
                 'loop_access_loss',
                 'loop_sync_loss',
                 'loop_late',
@@ -376,28 +385,19 @@ class AnalysisDriver(Driver):
             assert analyzed['lost_occurrences'] == (
                 {
                     'exhausted': 1,
-                    'recording_fourth_address': 1,
-                    'recording_repeated_disjoint': 1,
-                    'recording_groups_disjoint': 1,
-                    'recording_fifth_address': 1,
-                    'recording_repeated_same_lane': 1,
                     'loop_access_loss': 4,
                     'loop_sync_loss': 32,
                     'loop_no_b0_full_journal': 24,
                     'loop_no_b0_sync_loss': 32,
-                }.get(case, transpose_loss)
+                }.get(case, transpose_loss + int(recording_loss))
             )
             assert analyzed['ordering_uncertain'] == (
                 bool(transpose_loss)
+                or recording_loss
                 or bool(rejected)
                 or case
                 in (
                     'exhausted',
-                    'recording_fourth_address',
-                    'recording_repeated_disjoint',
-                    'recording_groups_disjoint',
-                    'recording_fifth_address',
-                    'recording_repeated_same_lane',
                     'loop_access_loss',
                     'loop_sync_loss',
                     'loop_late',
@@ -414,18 +414,14 @@ class AnalysisDriver(Driver):
             assert analyzed['cross_wave_pairs'] == per_launch_pairs
             assert analyzed['collision_groups'] == collisions
             if case.startswith('recording_'):
-                repeated = case in (
-                    'recording_distinct_lanes',
-                    'recording_repeated_disjoint',
-                    'recording_repeated_same_lane',
+                assert result['entries'][0]['address_groups_per_site'] == quota
+                complete = not recording_loss
+                expected_records = (
+                    (3 if complete else 2) if repeated_recording else min(5, quota) + 1
                 )
-                complete = case == 'recording_distinct_lanes'
-                expected_records = (3 if complete else 2) if repeated else 5
                 assert analyzed['valid_observations'] == expected_records
-                assert analyzed['address_group_exhaustion'] == int(not repeated)
-                assert analyzed['dropped_representatives'] == int(
-                    repeated and not complete
-                )
+                assert analyzed['address_group_exhaustion'] == int(recording_exhaustion)
+                assert analyzed['dropped_representatives'] == int(recording_drops)
                 assert analyzed['synchronization_loss'] == 0
                 assert analyzed['integrity_events'] == 0
                 assert analyzed['coverage_complete'] is complete
@@ -443,12 +439,12 @@ class AnalysisDriver(Driver):
                     assert (
                         finding['first']['offset']
                         == finding['second']['offset']
-                        == (16 if repeated else 12)
+                        == (12 if case == 'recording_fourth_address' else 16)
                     )
                     assert (
                         finding['first']['phase']
                         == finding['second']['phase']
-                        == int(repeated)
+                        == int(repeated_recording)
                     )
             if case in FLAT_WIDTH_CASES:
                 assert (

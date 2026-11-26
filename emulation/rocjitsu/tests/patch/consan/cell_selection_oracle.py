@@ -36,7 +36,8 @@ def expected_pairs(case):
     }.get(case, 0)
 
 
-def check_cell_records(case, execution, wave_size):
+def check_cell_records(case, execution, wave_size, quota):
+    assert execution['address_groups_per_site'] == quota
     # Site, stored base byte, physical source mask. Replay expands dual bases.
     high = 1 << (wave_size - 1)
     selected_transpose = sum(1 << lane for lane in range(2, wave_size, 4))
@@ -57,7 +58,7 @@ def check_cell_records(case, execution, wave_size):
             [
                 (site, 2048 + 16 * lane, 1 << lane)
                 for site in (0, 1)
-                for lane in (0, 2, 4, 6)
+                for lane in range(0, 2 * quota, 2)
             ]
         ],
         'cell_flat_signed': [[(0, 1020, high)], [(1, 1020, high)]],
@@ -105,6 +106,10 @@ def check_cell_records(case, execution, wave_size):
 
 def check_cell_analysis(case, result, raw):
     _, stride, offset = CELL_CASES[case]
+    assert (
+        result['entries'][0]['address_groups_per_site']
+        == raw['executions'][0]['address_groups_per_site']
+    )
     assert result['entries'][0]['cell_selection'] == {
         'stride': stride,
         'offset': offset,

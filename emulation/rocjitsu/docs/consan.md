@@ -446,8 +446,8 @@ Keep the selected original image out of `RJ_CONSAN_NATIVE_IMAGES`: exact native
 matches deliberately remain native. The new profile has a distinct options and
 selection digest. Existing artifacts/captures must be regenerated after a producer
 contract change; runtime and offline decoding reject mismatched contracts.
-The LDS-only `--flat-policy` option cannot be combined with
-`--profile execution-trace`; tracing does not classify or exclude FLAT accesses.
+Execution tracing rejects LDS-only options, including `--flat-policy`,
+`--address-groups-per-site`, and the sampling controls.
 
 This profile admits the explicitly qualified target/wave combinations below.
 Selected entries require zero private segment, a closed direct CFG, recognizable
@@ -756,7 +756,7 @@ Range admission checks bounds by subtraction before calculating ends. Diagnosis
 sweeps checked ranges, retaining grouped counts for identical ranges, excluding
 Read/Read and same-wave pairs, and treating adjacent ranges as disjoint. Natural
 alignment and the admitted widths bound active range shapes. Widths share the
-same four-address-group quota, loss rules, exact collision masks, and qualified
+same per-site address-group quota, loss rules, exact collision masks, and qualified
 barrier certificates. The compatibility token/options reject older b32-only
 producer interpretations and target-specific width restrictions.
 
@@ -996,13 +996,22 @@ controls and does not apply these presets.
 
 ### Bounded recording and coverage
 
-Recording retains representatives within fixed storage. In repeated profiles,
-each wave and site has four immutable access banks. An address group selects
-`ctz(mask) % 4`, using its lowest active lane; the first record claims that bank.
-Later attempts count as loss even if another bank is empty. Thus four banks do
-not guarantee four iterations: repeated lane-0 accesses all select bank zero.
-Other sites retain their own capacity. A probe also examines at most four
-distinct addresses per instruction.
+For LDS analysis, prepare selects the number of address groups retained per
+wave and access site. The default is four. `--address-groups-per-site=G` accepts
+a power of two from one through the selected entry's wave size. For example,
+try eight when an earlier capture reports address-group exhaustion and the
+additional storage is appropriate. The artifact and capture save the resolved
+quota, and replay reports it as `address_groups_per_site` on each selected entry.
+
+For an acyclic instruction, the probe records the first G distinct addresses.
+For a repeated instruction, the lowest active lane of each address group
+selects an immutable bank with `ctz(mask) % G`. The first record claims that
+bank. A later group mapped to the same bank counts as loss even if other
+banks are empty. Increasing G leaves repeated lane-0 accesses in bank zero.
+
+Moving from four to eight slots adds 256 bytes per site per wave row. For
+example, two sites and two waves with no barriers use 1,216 bytes at four
+and 2,240 bytes at eight. A report that exceeds the size limit is rejected.
 
 Each wave separately retains its first sixteen barrier completions. Later
 barriers continue executing and contribute synchronization loss without
@@ -1182,9 +1191,9 @@ name or copy its expected profile from the artifact it is checking. The old
 single-entry positional CLI remains an explicit convenience that emits the same
 new image-facts format.
 
-The saved producer contract changed with image entry routing. Regenerate prepared
-artifacts and captures together; historical facts/captures are not accepted as
-compatible merely because guest records still use local entry ID zero.
+The producer contract now stores the resolved address-group quota explicitly.
+Use matching versions of prepare, runtime, and analyzer. Regenerate prepared
+artifacts and captures when moving to this contract.
 
 ### 2. Execution and capture
 
