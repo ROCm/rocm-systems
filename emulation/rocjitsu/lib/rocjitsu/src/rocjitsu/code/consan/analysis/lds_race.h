@@ -58,6 +58,9 @@ struct LdsRaceExecutionResult {
   std::string entry = {};
   uint32_t workgroup_count = 1;
   uint32_t waves_per_workgroup = 0;
+  WorkgroupSelection workgroup_selection{};
+  std::vector<uint32_t> selected_workgroups{};
+  std::vector<uint32_t> observed_workgroups{};
   uint64_t valid_observations = 0;
   uint64_t rejected_records = 0;
   // Legacy access-loss total: dropped representatives plus occurrences that

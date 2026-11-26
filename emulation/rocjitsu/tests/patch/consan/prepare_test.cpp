@@ -447,6 +447,28 @@ TEST_F(ConSanPrepareImage, SelectsOriginalOffsetsIndependentlyForEachEntry) {
   }
 }
 
+TEST_F(ConSanPrepareImage, WorkgroupSelectionSharesOneProfileAcrossSelectedEntries) {
+  const std::array<std::string_view, 2> entries = {"mk_b", "mk_a"};
+  const SiteSelection sites = {.stride = 2, .offset = 1};
+  const WorkgroupSelection groups = {.stride = 1u << 24, .offset = (1u << 24) - 1};
+  const FailureOr<PreparedImageArtifact> sampled =
+      prepare_image(original_, *target_profile("gfx1250"), entries, error_, FlatPolicy::Likely,
+                    ScopeKind::NativeLdsNoSynchronization, sites, groups);
+  ASSERT_TRUE(sampled.succeeded()) << error_.message;
+  const FailureOr<std::vector<uint8_t>> bytes = encode_image_facts(sampled.value().facts);
+  ASSERT_TRUE(bytes.succeeded());
+  FailureOr<ImageFacts> decoded = decode_image_facts(bytes.value());
+  ASSERT_TRUE(decoded.succeeded());
+  for (const ImageEntryFacts &entry : decoded.value().entries) {
+    if (entry.selected) {
+      EXPECT_EQ(entry.selected->site_selection, sites);
+      EXPECT_EQ(entry.selected->workgroup_selection, groups);
+    }
+  }
+  decoded.value().entries[0].selected->workgroup_selection = {};
+  EXPECT_TRUE(validate_image_facts(decoded.value()).failed());
+}
+
 TEST_F(ConSanPrepareImage, SelectedCodeCanBranchPastNativeEntries) {
   const std::vector<uint8_t> baseline = original_;
   for (const size_t relocated : {0u, 1u}) {

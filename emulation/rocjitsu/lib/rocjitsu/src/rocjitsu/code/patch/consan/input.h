@@ -63,6 +63,7 @@ struct InputProgram {
   std::vector<uint64_t> exit_offsets;
   std::vector<NativeLdsAccess> accesses;
   SiteSelection site_selection{};
+  WorkgroupSelection workgroup_selection{};
   std::vector<ExcludedAccessSite> excluded_sites{};
   FlatPolicy flat_policy = FlatPolicy::Likely;
   std::vector<FlatExclusion> flat_exclusions;

@@ -63,7 +63,8 @@ selection_profile_digest(std::span<const EntryKey> selected_keys,
                          ScopeKind scope = ScopeKind::NativeLdsNoSynchronization);
 [[nodiscard]] Digest selection_profile_digest(std::span<const EntryKey> selected_keys,
                                               ScopeKind scope, const Digest &options,
-                                              SiteSelection sites = {});
+                                              SiteSelection sites = {},
+                                              WorkgroupSelection workgroups = {});
 
 /// @brief Return the common selected scope; mixed or missing scopes are invalid.
 [[nodiscard]] std::optional<ScopeKind> selected_scope(const ImageFacts &image);

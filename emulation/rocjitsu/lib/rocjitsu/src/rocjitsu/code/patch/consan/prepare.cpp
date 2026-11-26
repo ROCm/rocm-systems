@@ -53,7 +53,12 @@ Result reject(InputError &error, std::string message) {
   return Result::failure();
 }
 
-Result select_sites(InputProgram &program, SiteSelection selection, InputError &error) {
+Result apply_selection(InputProgram &program, SiteSelection selection,
+                       WorkgroupSelection workgroups, InputError &error) {
+  if (!workgroups.valid())
+    return reject(
+        error, "workgroup stride must be a power of two in 1..16777216 with offset below stride");
+  program.workgroup_selection = workgroups;
   if (selection.stride == 0 || selection.offset >= selection.stride)
     return reject(error, "site selection requires positive stride and offset below stride");
   program.site_selection = selection;
@@ -92,6 +97,7 @@ Result finish_manifest(const InputProgram &program, std::span<const uint8_t> ima
   manifest.prepared = {digest(image), image.size()};
   manifest.scope = program_scope(program);
   manifest.options = profile_options_digest(manifest.scope, program.flat_policy);
+  manifest.workgroup_selection = program.workgroup_selection;
   manifest.site_selection = program.site_selection;
   manifest.excluded_sites = program.excluded_sites;
   manifest.flat_exclusions = program.flat_exclusions;
@@ -387,9 +393,14 @@ FailureOr<PreparedImageArtifact> finalize_image(PreparedImageArtifact artifact,
 FailureOr<PreparedImageArtifact>
 lower_image(std::span<const uint8_t> original, const TargetProfile &target,
             std::span<const std::string_view> entries, InputError &error, FlatPolicy flat_policy,
-            ScopeKind requested_scope, SiteSelection site_selection) {
-  if (requested_scope == ScopeKind::ExecutionTrace && site_selection != SiteSelection{})
-    return reject(error, "site selection applies only to the LDS profile");
+            ScopeKind requested_scope, SiteSelection site_selection,
+            WorkgroupSelection workgroups) {
+  if (requested_scope == ScopeKind::ExecutionTrace) {
+    if (site_selection != SiteSelection{})
+      return reject(error, "site selection applies only to the LDS profile");
+    if (workgroups != WorkgroupSelection{})
+      return reject(error, "workgroup selection applies only to the LDS profile");
+  }
   const InputLimits limits;
   // Each selected program owns a copy of the image. Divide to bound their total
   // bytes without overflowing a size * count product; the empty check must stay
@@ -415,7 +426,8 @@ lower_image(std::span<const uint8_t> original, const TargetProfile &target,
     }
     FailureOr<InputProgram> program = build_image_entry_program(
         original, target, name, error, limits, flat_policy, requested_scope);
-    if (program.failed() || select_sites(program.value(), site_selection, error).failed()) {
+    if (program.failed() ||
+        apply_selection(program.value(), site_selection, workgroups, error).failed()) {
       return Result::failure();
     }
     programs.push_back(std::move(program.value()));
@@ -617,7 +629,7 @@ lower_image(std::span<const uint8_t> original, const TargetProfile &target,
   std::ranges::sort(facts.entries, {}, &ImageEntryFacts::key);
   std::ranges::sort(selected_keys);
   facts.selection_profile = selection_profile_digest(
-      selected_keys, scope, profile_options_digest(scope, flat_policy), site_selection);
+      selected_keys, scope, profile_options_digest(scope, flat_policy), site_selection, workgroups);
   return finalize_image(std::move(artifact), original, programs, error);
 }
 
@@ -636,8 +648,9 @@ Result validate_prepared(std::span<const uint8_t> original, const PreparedArtifa
   FailureOr<InputProgram> program = build_input_program(
       original, *target, artifact.manifest.entry.name, error, {},
       saved_flat_policy(artifact.manifest.options).value_or(FlatPolicy::Strict));
-  if (program.failed() ||
-      select_sites(program.value(), artifact.manifest.site_selection, error).failed()) {
+  if (program.failed() || apply_selection(program.value(), artifact.manifest.site_selection,
+                                          artifact.manifest.workgroup_selection, error)
+                              .failed()) {
     return Result::failure();
   }
   // Re-lowering detects inconsistencies/tampering; it cannot establish that
@@ -709,10 +722,12 @@ Result validate_prepared(std::span<const uint8_t> original, const PreparedArtifa
 
 FailureOr<PreparedArtifact> prepare(std::span<const uint8_t> original, const TargetProfile &target,
                                     std::string_view entry, InputError &error,
-                                    FlatPolicy flat_policy, SiteSelection site_selection) {
+                                    FlatPolicy flat_policy, SiteSelection site_selection,
+                                    WorkgroupSelection workgroups) {
   FailureOr<InputProgram> program =
       build_input_program(original, target, entry, error, {}, flat_policy);
-  if (program.failed() || select_sites(program.value(), site_selection, error).failed()) {
+  if (program.failed() ||
+      apply_selection(program.value(), site_selection, workgroups, error).failed()) {
     return Result::failure();
   }
   if (!util::is_valid_utf8(program.value().kernel.kernel_name)) {
@@ -728,18 +743,17 @@ FailureOr<PreparedArtifact> prepare(std::span<const uint8_t> original, const Tar
   return artifact;
 }
 
-FailureOr<PreparedImageArtifact> prepare_image(std::span<const uint8_t> original,
-                                               const TargetProfile &target,
-                                               std::span<const std::string_view> entries,
-                                               InputError &error, FlatPolicy flat_policy,
-                                               ScopeKind scope, SiteSelection site_selection) {
+FailureOr<PreparedImageArtifact>
+prepare_image(std::span<const uint8_t> original, const TargetProfile &target,
+              std::span<const std::string_view> entries, InputError &error, FlatPolicy flat_policy,
+              ScopeKind scope, SiteSelection site_selection, WorkgroupSelection workgroups) {
   FailureOr<PreparedImageArtifact> artifact =
-      lower_image(original, target, entries, error, flat_policy, scope, site_selection);
+      lower_image(original, target, entries, error, flat_policy, scope, site_selection, workgroups);
   if (artifact.failed()) {
     return Result::failure();
   }
   const FailureOr<PreparedImageArtifact> canonical =
-      lower_image(original, target, entries, error, flat_policy, scope, site_selection);
+      lower_image(original, target, entries, error, flat_policy, scope, site_selection, workgroups);
   if (canonical.failed()) {
     return Result::failure();
   }

@@ -13,10 +13,11 @@ constexpr uint64_t flat_exclusion_table_bytes(uint64_t count) {
   return count == 0 ? 0 : 4 + count * kFlatExclusionWireBytes;
 }
 
-inline uint64_t site_selection_bytes(const Manifest &manifest) {
-  return manifest.site_selection == SiteSelection{}
-             ? 0
-             : 16 + 12 * uint64_t{manifest.excluded_sites.size()};
+inline uint64_t selection_bytes(const Manifest &manifest) {
+  return (manifest.workgroup_selection == WorkgroupSelection{} ? 0 : 12) +
+         (manifest.site_selection == SiteSelection{}
+              ? 0
+              : 16 + 12 * uint64_t{manifest.excluded_sites.size()});
 }
 
 void encode_identity(Encoder &encoder, const ImageIdentity &identity);

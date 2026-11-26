@@ -28,6 +28,10 @@ __device__ __attribute__((always_inline)) GlobalWords context(u32 low, u32 high)
   return reinterpret_cast<GlobalWords>(u64{uniform(low)} | (u64{uniform(high)} << 32));
 }
 
+__device__ __attribute__((always_inline)) bool excluded(GlobalWords dispatch, u32 workgroup) {
+  return (uniform(dispatch[wire::kContextExcludedWorkgroups / 4]) >> uniform(workgroup)) & 1u;
+}
+
 __device__ __attribute__((always_inline)) GlobalWords row(GlobalWords dispatch, u32 id, u32 stride,
                                                           u32 workgroup) {
   const u32 waves =
@@ -76,6 +80,8 @@ record_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, 
               u32 address, u32 immediate, u32 mask_low, u32 mask_high, u32 width, u32 repeated,
               u32 scalar = 0, u32 scale = 1) {
   GlobalWords dispatch = context(low, high);
+  if (excluded(dispatch, workgroup))
+    return;
   GlobalWords output =
       row(dispatch, uniform(first_workitem) / CONSAN_PROBE_WAVE_SIZE, stride, workgroup);
   const u64 anchor_exec = u64{uniform(mask_low)} | (u64{uniform(mask_high)} << 32);
@@ -177,6 +183,8 @@ extern "C" __device__ __attribute__((noinline, used, visibility("default"))) voi
 rj_consan_barrier(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 group,
                   u32 journal_offset, u32 group_count) {
   GlobalWords dispatch = context(low, high);
+  if (excluded(dispatch, workgroup))
+    return;
   GlobalWords output =
       row(dispatch, uniform(first_workitem) / CONSAN_PROBE_WAVE_SIZE, stride, workgroup);
   if (lane_id() == 0) {

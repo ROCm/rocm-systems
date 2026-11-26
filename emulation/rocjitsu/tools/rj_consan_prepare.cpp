@@ -26,14 +26,15 @@ int run(int argc, char **argv) {
   std::vector<std::string_view> entries;
   std::filesystem::path destination;
   if (argc < 5) {
-    std::cerr
-        << "Usage: rj_consan_prepare ORIGINAL TARGET ENTRY NEW-DIRECTORY "
-           "[--profile lds|execution-trace] [--flat-policy=likely|strict] [--site-stride=N] "
-           "[--site-offset=N]\n"
-           "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY "
-           "[--profile lds|execution-trace] --entry NAME "
-           "[--entry NAME] [--flat-policy=likely|strict] [--site-stride=N] [--site-offset=N]\n"
-           "--flat-policy and site selection apply only to the LDS profile.\n";
+    std::cerr << "Usage: rj_consan_prepare ORIGINAL TARGET ENTRY NEW-DIRECTORY "
+                 "[--profile lds|execution-trace] [--flat-policy=likely|strict] [--site-stride=N] "
+                 "[--site-offset=N] [--workgroup-stride=N] [--workgroup-offset=N]\n"
+                 "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY "
+                 "[--profile lds|execution-trace] --entry NAME "
+                 "[--entry NAME] [--flat-policy=likely|strict] [--site-stride=N] [--site-offset=N] "
+                 "[--workgroup-stride=N] [--workgroup-offset=N]\n"
+                 "--flat-policy, site selection, and workgroup selection apply only to the LDS "
+                 "profile.\n";
     return 2;
   }
   rocjitsu::consan::ScopeKind scope = rocjitsu::consan::ScopeKind::NativeLdsNoSynchronization;
@@ -42,6 +43,8 @@ int run(int argc, char **argv) {
   bool policy_seen = false;
   rocjitsu::consan::SiteSelection selection;
   bool stride_seen = false, offset_seen = false;
+  rocjitsu::consan::WorkgroupSelection workgroups;
+  bool workgroup_stride_seen = false, workgroup_offset_seen = false;
   const bool explicit_entries = std::string_view(argv[4]).starts_with("--");
   int index = 5;
   if (!explicit_entries) {
@@ -85,6 +88,14 @@ int run(int argc, char **argv) {
         number.remove_prefix(std::string_view("--site-offset=").size());
         offset_seen = true;
         value = &selection.offset;
+      } else if (!workgroup_stride_seen && number.starts_with("--workgroup-stride=")) {
+        number.remove_prefix(std::string_view("--workgroup-stride=").size());
+        workgroup_stride_seen = true;
+        value = &workgroups.stride;
+      } else if (!workgroup_offset_seen && number.starts_with("--workgroup-offset=")) {
+        number.remove_prefix(std::string_view("--workgroup-offset=").size());
+        workgroup_offset_seen = true;
+        value = &workgroups.offset;
       }
       if (!value) {
         std::cerr << "Unknown or repeated prepare option: " << option << '\n';
@@ -93,7 +104,7 @@ int run(int argc, char **argv) {
       const char *end = number.data() + number.size();
       const std::from_chars_result parsed = std::from_chars(number.data(), end, *value);
       if (parsed.ec != std::errc{} || parsed.ptr != end) {
-        std::cerr << "Expected unsigned 32-bit site selection value\n";
+        std::cerr << "Expected unsigned 32-bit selection value\n";
         return 2;
       }
       ++index;
@@ -101,6 +112,11 @@ int run(int argc, char **argv) {
   }
   if ((stride_seen || offset_seen) && scope == rocjitsu::consan::ScopeKind::ExecutionTrace) {
     std::cerr << "Site selection applies only to the LDS profile\n";
+    return 2;
+  }
+  if ((workgroup_stride_seen || workgroup_offset_seen) &&
+      scope == rocjitsu::consan::ScopeKind::ExecutionTrace) {
+    std::cerr << "Workgroup selection applies only to the LDS profile\n";
     return 2;
   }
   if (entries.empty()) {
@@ -134,7 +150,8 @@ int run(int argc, char **argv) {
   }
   rocjitsu::consan::InputError error;
   const rocjitsu::FailureOr<rocjitsu::consan::PreparedImageArtifact> artifact =
-      rocjitsu::consan::prepare_image(original, *target, entries, error, policy, scope, selection);
+      rocjitsu::consan::prepare_image(original, *target, entries, error, policy, scope, selection,
+                                      workgroups);
   if (artifact.failed()) {
     std::cerr << "Preparation rejected input: " << error.message << '\n';
     return 2;
