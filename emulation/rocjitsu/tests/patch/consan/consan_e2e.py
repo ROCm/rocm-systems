@@ -196,6 +196,8 @@ class AnalysisDriver(Driver):
                 in (
                     'race',
                     'high_lane',
+                    'recording_distinct_lanes',
+                    'recording_fourth_address',
                     'wide_b8_overlap',
                     'wide_b96_overlap',
                     'flat_load_helper',
@@ -308,6 +310,11 @@ class AnalysisDriver(Driver):
                 'flat_load_unknown',
                 'flat_load_unknownstrict',
                 'exhausted',
+                'recording_fourth_address',
+                'recording_repeated_disjoint',
+                'recording_groups_disjoint',
+                'recording_fifth_address',
+                'recording_repeated_same_lane',
                 'loop_access_loss',
                 'loop_sync_loss',
                 'loop_late',
@@ -340,6 +347,11 @@ class AnalysisDriver(Driver):
             assert analyzed['lost_occurrences'] == (
                 {
                     'exhausted': 1,
+                    'recording_fourth_address': 1,
+                    'recording_repeated_disjoint': 1,
+                    'recording_groups_disjoint': 1,
+                    'recording_fifth_address': 1,
+                    'recording_repeated_same_lane': 1,
                     'loop_access_loss': 4,
                     'loop_sync_loss': 32,
                     'loop_no_b0_full_journal': 24,
@@ -352,6 +364,11 @@ class AnalysisDriver(Driver):
                 or case
                 in (
                     'exhausted',
+                    'recording_fourth_address',
+                    'recording_repeated_disjoint',
+                    'recording_groups_disjoint',
+                    'recording_fifth_address',
+                    'recording_repeated_same_lane',
                     'loop_access_loss',
                     'loop_sync_loss',
                     'loop_late',
@@ -367,6 +384,42 @@ class AnalysisDriver(Driver):
             )
             assert analyzed['cross_wave_pairs'] == per_launch_pairs
             assert analyzed['collision_groups'] == collisions
+            if case.startswith('recording_'):
+                repeated = case in (
+                    'recording_distinct_lanes',
+                    'recording_repeated_disjoint',
+                    'recording_repeated_same_lane',
+                )
+                complete = case == 'recording_distinct_lanes'
+                expected_records = (3 if complete else 2) if repeated else 5
+                assert analyzed['valid_observations'] == expected_records
+                assert analyzed['address_group_exhaustion'] == int(not repeated)
+                assert analyzed['dropped_representatives'] == int(
+                    repeated and not complete
+                )
+                assert analyzed['synchronization_loss'] == 0
+                assert analyzed['coverage_complete'] is complete
+                assert (
+                    analyzed['ordered_pairs']
+                    == analyzed['ordering_unresolved_pairs']
+                    == 0
+                )
+                assert len(analyzed['cross_wave_examples']) == pairs
+                if pairs:
+                    (finding,) = analyzed['cross_wave_examples']
+                    assert finding['ordering'] == 'unordered'
+                    assert finding['first']['access'] == 'write'
+                    assert finding['second']['access'] == 'read'
+                    assert (
+                        finding['first']['offset']
+                        == finding['second']['offset']
+                        == (16 if repeated else 12)
+                    )
+                    assert (
+                        finding['first']['phase']
+                        == finding['second']['phase']
+                        == int(repeated)
+                    )
             if case in FLAT_WIDTH_CASES:
                 assert (
                     result['scope']

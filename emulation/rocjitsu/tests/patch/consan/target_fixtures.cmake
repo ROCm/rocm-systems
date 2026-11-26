@@ -2,6 +2,14 @@
 # SPDX-License-Identifier: MIT
 
 set(_target_fixtures)
+set(_recording_cases
+    recording_distinct_lanes
+    recording_repeated_disjoint
+    recording_repeated_same_lane
+    recording_fourth_address
+    recording_fifth_address
+    recording_groups_disjoint
+)
 set(_uniform_store_cases
     uniform_store_read
     uniform_store_write
@@ -107,6 +115,7 @@ foreach(
                 dense-sites
                 ${_names}
                 ${_barrier_cases}
+                ${_recording_cases}
                 ${_uniform_store_cases}
         )
             set(_case_number ${_case})
@@ -134,7 +143,23 @@ foreach(
                     -DCONSAN_METADATA_TARGET="amdgcn-amd-amdhsa-unknown-${_gpu}"
                 )
             endif()
-            if(_case MATCHES "^uniform_")
+            if(_case IN_LIST _recording_cases)
+                set(_case_number 1)
+                set(_fixture_name ${_case})
+                if(_case MATCHES "^recording_(distinct_lanes|repeated_)")
+                    set(_layout_options -DCONSAN_RECORD_REPEATED=1)
+                else()
+                    set(_layout_options -DCONSAN_RECORD_GROUPS=1)
+                endif()
+                if(_case STREQUAL "recording_repeated_same_lane")
+                    list(APPEND _layout_options -DCONSAN_RECORD_SAME_LANE=1)
+                elseif(_case STREQUAL "recording_fifth_address")
+                    list(APPEND _layout_options -DCONSAN_RECORD_FIFTH=1)
+                endif()
+                if(_case MATCHES "_disjoint$")
+                    list(APPEND _layout_options -DCONSAN_RECORD_DISJOINT=1)
+                endif()
+            elseif(_case MATCHES "^uniform_")
                 set(_case_number 1)
                 set(_fixture_name ${_case})
                 set(_layout_options -DCONSAN_UNIFORM_STORE=1)

@@ -47,6 +47,12 @@ CASES = (
     'repeat_race',
     'alias',
     'immediate',
+    'recording_distinct_lanes',
+    'recording_repeated_disjoint',
+    'recording_groups_disjoint',
+    'recording_fourth_address',
+    'recording_fifth_address',
+    'recording_repeated_same_lane',
     'four_ranges',
     'exhausted',
     'empty',
@@ -421,7 +427,7 @@ class Driver:
                 if uniform_store_width(fixture_name) < 4
                 else 'wide_' + fixture_name.split('_')[1]
             )
-        if fixture_name.startswith('uniform_store_'):
+        if fixture_name.startswith(('uniform_store_', 'recording_')):
             mode = 'defined'
         if fixture_name.startswith('atomic_'):
             mode = fixture_name if fixture_name.endswith('_count') else 'defined'
@@ -467,7 +473,9 @@ class Driver:
         if (
             synchronized
             or wide
-            or fixture_name.startswith(('transpose_', 'atomic_', 'flat_', 'uniform_'))
+            or fixture_name.startswith(
+                ('transpose_', 'atomic_', 'flat_', 'uniform_', 'recording_')
+            )
             or fixture_name == 'mixed_barrier'
             or (grouped and args.case not in ('grouped_oversized', 'grouped_edge'))
             or (
@@ -893,6 +901,38 @@ class Driver:
             )
 
     def assert_observations(self, decoded, fixture):
+        if fixture.startswith('recording_'):
+            (execution,) = decoded['executions']
+            writer, reader = execution['rows']
+            complete = fixture == 'recording_distinct_lanes'
+            assert [row['wave'] for row in (writer, reader)] == [0, 1]
+            assert [row['loss'] for row in (writer, reader)] == [int(not complete), 0]
+            if fixture == 'recording_repeated_disjoint':
+                expected = [(0, 0, 1, 0, 1), (1, 32, 1, 1, 1)]
+            elif fixture == 'recording_repeated_same_lane':
+                expected = [(0, 0, 1, 0, 1), (1, 16, 1, 1, 1)]
+            elif complete:
+                expected = [(0, 0, 1, 0, 1), (0, 16, 2, 1, 2), (1, 16, 1, 1, 1)]
+            else:
+                peer = {
+                    'recording_fourth_address': 12,
+                    'recording_fifth_address': 16,
+                    'recording_groups_disjoint': 20,
+                }[fixture]
+                expected = [(0, 4 * lane, 1 << lane, 0, 1) for lane in range(4)]
+                expected.append((1, peer, 1, 0, 1))
+            assert len(reader['records']) == 1
+            assert all(
+                record['width'] == 4
+                for row in (writer, reader)
+                for record in row['records']
+            )
+            assert [
+                (r['site'], r['offset'], r['mask'], r['phase'], r['sequence'])
+                for row in (writer, reader)
+                for r in row['records']
+            ] == expected
+            return
         if fixture in FLAT_WIDTH_CASES:
             assert_flat_width_observations(
                 decoded, fixture, self.args.wave_size, ROW_ENTERED | ROW_EXITED
