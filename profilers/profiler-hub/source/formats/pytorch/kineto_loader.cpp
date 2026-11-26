@@ -291,7 +291,15 @@ public:
     {
         prefix();
         m_out->push_back(bracket);
+        // gcc 13 false positive: the vector growth path is flagged as a zero-size write.
+#if defined(__GNUC__) && !defined(__clang__)
+#    pragma GCC diagnostic push
+#    pragma GCC diagnostic ignored "-Wstringop-overflow"
+#endif
         m_open.push_back({ bracket == '{', true });
+#if defined(__GNUC__) && !defined(__clang__)
+#    pragma GCC diagnostic pop
+#endif
     }
     void close()
     {
@@ -333,7 +341,7 @@ public:
     using binary_t          = json_t::binary_t;
 
     explicit sax_handler(loaded_trace_t& t)
-    : m_t{ t }
+    : m_t{ &t }
     {}
 
     const std::string& parse_error_message() const { return m_parse_error; }
@@ -386,7 +394,7 @@ public:
             set_time(integer_us_to_ns(v, false));
             return true;
         }
-        if(m_depth == 1 && m_k1 == "baseTimeNanoseconds") m_t.base_time_ns = v;
+        if(m_depth == 1 && m_k1 == "baseTimeNanoseconds") m_t->base_time_ns = v;
         on_number(static_cast<std::int64_t>(v));
         return true;
     }
@@ -447,7 +455,7 @@ public:
         }
         else if(m_depth == 1 && m_k1 == "host_name")
         {
-            m_t.host_name = s;
+            m_t->host_name = s;
         }
         return true;
     }
@@ -600,10 +608,10 @@ private:
 
     void add_member(std::string_view value)
     {
-        if(!m_t.trace_info.empty()) m_t.trace_info.push_back(',');
-        append_json_string(m_t.trace_info, m_k1);
-        m_t.trace_info.push_back(':');
-        m_t.trace_info.append(value);
+        if(!m_t->trace_info.empty()) m_t->trace_info.push_back(',');
+        append_json_string(m_t->trace_info, m_k1);
+        m_t->trace_info.push_back(':');
+        m_t->trace_info.append(value);
     }
 
     void begin_member(char bracket)
@@ -721,7 +729,7 @@ private:
         }
         else if(m_depth == 1 && m_k1 == "schemaVersion")
         {
-            m_t.schema_version = static_cast<std::int32_t>(i);
+            m_t->schema_version = static_cast<std::int32_t>(i);
         }
     }
 
@@ -733,7 +741,7 @@ private:
         const auto [it, added] = m_lane_ids.try_emplace(text, m_next_lane);
         if(added)
         {
-            m_t.lane_names.emplace(m_next_lane, text);
+            m_t->lane_names.emplace(m_next_lane, text);
             --m_next_lane;
         }
         return it->second;
@@ -754,7 +762,7 @@ private:
     category_class_t class_of(const std::string& cat) const
     {
         const auto it = m_cat_ids.find(cat);
-        return it != m_cat_ids.end() ? m_t.cat_classes[it->second]
+        return it != m_cat_ids.end() ? m_t->cat_classes[it->second]
                                      : classify_category(cat);
     }
 
@@ -766,8 +774,8 @@ private:
         if(!class_of(m_cur.cat).launch_site) return;
         if(!icontains_launch(m_cur.name)) return;
 
-        m_key_decided           = true;
-        m_t.link_by_correlation = m_cur.corr >= 0;
+        m_key_decided            = true;
+        m_t->link_by_correlation = m_cur.corr >= 0;
     }
 
     // Moves the current event's args into the arena and gives their place; an empty
@@ -776,9 +784,9 @@ private:
     {
         if(!m_cur.has_args || m_args_text.size() <= 2) return { 0, 0 };
         const std::pair<std::uint64_t, std::uint32_t> where{
-            m_t.args.size(), static_cast<std::uint32_t>(m_args_text.size())
+            m_t->args.size(), static_cast<std::uint32_t>(m_args_text.size())
         };
-        m_t.args.append(m_args_text);
+        m_t->args.append(m_args_text);
         return where;
     }
 
@@ -796,7 +804,7 @@ private:
         flow.tid                               = m_cur.tid;
         flow.category                          = m_cur.cat;
         std::tie(flow.args_off, flow.args_len) = keep_args();
-        m_t.flows.push_back(std::move(flow));
+        m_t->flows.push_back(std::move(flow));
     }
 
     void add_marker()
@@ -807,17 +815,17 @@ private:
         marker.tid                                 = m_cur.tid;
         marker.name                                = m_cur.name;
         std::tie(marker.args_off, marker.args_len) = keep_args();
-        m_t.markers.push_back(std::move(marker));
+        m_t->markers.push_back(std::move(marker));
     }
 
     std::uint32_t add_event(phase_t phase)
     {
         event_t e{};
-        e.name_id = intern(m_name_ids, m_t.names, m_cur.name);
-        e.cat_id  = intern(m_cat_ids, m_t.cats, m_cur.cat);
-        if(m_t.cat_classes.size() < m_t.cats.size())
+        e.name_id = intern(m_name_ids, m_t->names, m_cur.name);
+        e.cat_id  = intern(m_cat_ids, m_t->cats, m_cur.cat);
+        if(m_t->cat_classes.size() < m_t->cats.size())
         {
-            m_t.cat_classes.push_back(classify_category(m_cur.cat));
+            m_t->cat_classes.push_back(classify_category(m_cur.cat));
         }
         e.pid                            = m_cur.pid;
         e.tid                            = m_cur.tid;
@@ -829,13 +837,13 @@ private:
         e.ext                            = m_cur.ext;
         e.phase                          = phase;
         std::tie(e.args_off, e.args_len) = keep_args();
-        m_t.events.push_back(e);
-        return static_cast<std::uint32_t>(m_t.events.size() - 1);
+        m_t->events.push_back(e);
+        return static_cast<std::uint32_t>(m_t->events.size() - 1);
     }
 
     void finish_event()
     {
-        auto& d = m_t.diag;
+        auto& d = m_t->diag;
         ++d.total;
         switch(m_cur.ph)
         {
@@ -856,7 +864,7 @@ private:
                 {
                     ++d.memory_events;
                     m_cur.memory.event = add_event(phase_t::memory);
-                    m_t.memory.push_back(m_cur.memory);
+                    m_t->memory.push_back(m_cur.memory);
                 }
                 else
                 {
@@ -876,19 +884,19 @@ private:
                 ++d.meta_events;
                 if(m_cur.name == "thread_name")
                 {
-                    m_t.thread_names[{ m_cur.pid, m_cur.tid }] = m_cur.args_name;
+                    m_t->thread_names[{ m_cur.pid, m_cur.tid }] = m_cur.args_name;
                 }
                 else if(m_cur.name == "process_name")
                 {
-                    m_t.process_names[m_cur.pid] = m_cur.args_name;
+                    m_t->process_names[m_cur.pid] = m_cur.args_name;
                 }
                 else if(m_cur.name == "process_sort_index" && m_cur.has_sort)
                 {
-                    m_t.process_sort[m_cur.pid] = m_cur.sort_index;
+                    m_t->process_sort[m_cur.pid] = m_cur.sort_index;
                 }
                 else if(m_cur.name == "thread_sort_index" && m_cur.has_sort)
                 {
-                    m_t.thread_sort[{ m_cur.pid, m_cur.tid }] = m_cur.sort_index;
+                    m_t->thread_sort[{ m_cur.pid, m_cur.tid }] = m_cur.sort_index;
                 }
                 break;
             default: ++d.other_events; break;
@@ -898,11 +906,11 @@ private:
     void finish_device()
     {
         if(m_dev_id < 0) return;
-        m_t.device_names[m_dev_id] = m_dev_name;
-        m_t.device_json[m_dev_id]  = m_dev_text;
+        m_t->device_names[m_dev_id] = m_dev_name;
+        m_t->device_json[m_dev_id]  = m_dev_text;
     }
 
-    loaded_trace_t& m_t;
+    loaded_trace_t* m_t;
     int             m_depth = 0;
     std::string     m_k1, m_k3, m_k4;
     bool            m_in_event  = false;
