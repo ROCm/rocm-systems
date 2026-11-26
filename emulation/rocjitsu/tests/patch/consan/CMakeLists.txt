@@ -600,6 +600,34 @@ if(TARGET consan_hsa_runner)
                 )
             endforeach()
             if(RJ_BUILD_CONSAN_ANALYZER)
+                foreach(_case IN ITEMS cell_fifth cell_even cell_odd)
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                        ${_case} ${_threads} production analysis
+                    )
+                endforeach()
+                foreach(_case IN ITEMS cell_overlap cell_dual)
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                        ${_case} ${_threads} production analysis
+                    )
+                endforeach()
+                consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                    cell_ordered ${_threads} production analysis 2
+                )
+                if(_gpu STREQUAL "gfx950" OR _gpu STREQUAL "gfx1250")
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                        cell_transpose ${_threads} production analysis
+                    )
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                        cell_transpose_loss ${_wave_size} production analysis
+                    )
+                endif()
+                if(_gpu STREQUAL "gfx1250")
+                    foreach(_case IN ITEMS cell_flat_signed cell_flat_scalar)
+                        consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                            ${_case} ${_threads} production analysis
+                        )
+                    endforeach()
+                endif()
                 foreach(
                     _site_case
                     IN

@@ -47,6 +47,7 @@ struct SiteGroup {
   uint32_t occupied_slots = 0;
   uint64_t mask = 0;
   std::optional<uint64_t> transpose_exec;
+  std::optional<uint64_t> selected_requests;
   std::set<uint32_t> offsets;
   bool ambiguous = false;
 };
@@ -77,8 +78,8 @@ struct WaveEvidence {
 
 // Each retained group holds one pre-guest base shared by the lanes in its mask.
 void expand_dual_group(const SiteGroup &group, const SiteFacts &site, bool coalesce,
-                       uint32_t extent, uint32_t examples, LdsRaceExecutionResult &result,
-                       std::vector<Observation> &observations) {
+                       CellSelection cells, uint32_t extent, uint32_t examples,
+                       LdsRaceExecutionResult &result, std::vector<Observation> &observations) {
   const size_t first = observations.size();
   const LdsRangeRecipe &recipe = site.lds_ranges;
   const unsigned count = coalesce && recipe.offset0 == recipe.offset1 ? 1 : 2;
@@ -87,6 +88,8 @@ void expand_dual_group(const SiteGroup &group, const SiteFacts &site, bool coale
     bool out_of_bounds = false;
     for (unsigned ordinal = 0; ordinal < count; ++ordinal) {
       const uint64_t start = uint64_t{base.offset} + recipe.byte_offset(ordinal, site.width);
+      if (!cells.selects(start))
+        continue;
       if (start + site.width > extent) {
         out_of_bounds = true;
         continue;
@@ -229,8 +232,10 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
   for (const SiteFacts &site : facts.sites) {
     const bool transpose = is_transpose(site.lds_ranges.shape);
     const uint64_t request_mask = transpose ? physical_mask : active_mask;
-    const uint32_t reserved_begin =
-        transpose ? wire::kRecordAnchorExec + sizeof(uint64_t) : wire::kRecordReservedBegin;
+    const bool sampled_transpose = transpose && facts.cell_selection != CellSelection{};
+    const uint32_t reserved_begin = sampled_transpose ? wire::kRecordSelectedRequestMask + 8
+                                    : transpose       ? wire::kRecordAnchorExec + 8
+                                                      : wire::kRecordReservedBegin;
     bool vacant = false;
     for (uint32_t address_group = 0; address_group < kAddressGroupsPerSite; ++address_group) {
       const std::span<const uint8_t> record =
@@ -272,11 +277,26 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
         issue(result, wave, site.id, "invalid_or_out_of_bounds_effective_range", workgroup);
         continue;
       }
+      const uint64_t base = offset;
+      if (!facts.cell_selection.selects(base + site.lds_ranges.byte_offset(0, width)) &&
+          !facts.cell_selection.selects(base + site.lds_ranges.byte_offset(1, width))) {
+        ++result.rejected_records;
+        issue(result, wave, site.id, "record_for_unselected_cell", workgroup);
+        continue;
+      }
       if (transpose) {
         const uint64_t anchor_exec = *wire::read_u64(record, wire::kRecordAnchorExec);
         if (group.transpose_exec && *group.transpose_exec != anchor_exec)
           group.ambiguous = true;
         group.transpose_exec = anchor_exec;
+        const uint64_t requests = sampled_transpose
+                                      ? *wire::read_u64(record, wire::kRecordSelectedRequestMask)
+                                      : physical_mask;
+        if ((requests & ~physical_mask) || (mask & ~requests) ||
+            (group.selected_requests && *group.selected_requests != requests)) {
+          group.ambiguous = true;
+        }
+        group.selected_requests = requests;
         if (facts.wave_size == 64 && anchor_exec != physical_mask) {
           ++result.rejected_records;
           issue(result, wave, site.id, "partial_exec_lds_transpose", workgroup);
@@ -376,7 +396,8 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
     issue(result, wave, UINT32_MAX, "missing_observed_occurrence", workgroup);
   }
   for (const auto &[site, group] : groups) {
-    if (!group.records.empty() && group.transpose_exec && group.mask != physical_mask &&
+    if (!group.records.empty() && group.selected_requests &&
+        group.mask != *group.selected_requests &&
         (loss == 0 || (!repeated && group.records.size() < kAddressGroupsPerSite))) {
       result.rejected_records += group.records.size();
       issue(result, wave, site.first, "incomplete_transpose_request_mask", workgroup);
@@ -389,8 +410,8 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
     } else if (is_dual(facts.sites[site.first].lds_ranges.shape)) {
       const bool coalesce =
           isa_properties(target_profile(facts.target)->arch).coincident_ds_ignores_data1;
-      expand_dual_group(group, facts.sites[site.first], coalesce, execution.group_bytes, examples,
-                        result, observations);
+      expand_dual_group(group, facts.sites[site.first], coalesce, facts.cell_selection,
+                        execution.group_bytes, examples, result, observations);
     } else {
       if (facts.sites[site.first].uniform_store_proof == UniformStoreProof::BlockLocalBroadcast &&
           !group.records.empty()) {
@@ -641,6 +662,14 @@ LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
   }
   const FailureOr<LaunchLayout> layout =
       plan_launch(facts, execution.dimensions, execution.group_bytes, execution.private_bytes);
+  if (layout.succeeded()) {
+    result.lds_extent_bytes = layout.value().group_bytes;
+    result.addressable_cells = result.lds_extent_bytes / 4 + (result.lds_extent_bytes % 4 != 0);
+    if (facts.cell_selection.offset < result.addressable_cells)
+      result.selected_addressable_cells =
+          1 + (result.addressable_cells - 1 - facts.cell_selection.offset) /
+                  facts.cell_selection.stride;
+  }
   const std::span<const uint8_t> report = std::span(execution.report);
   if (layout.failed() || report.size() != layout.value().report_bytes ||
       wire::read_u64(report, wire::kReportSerial) != execution.serial ||

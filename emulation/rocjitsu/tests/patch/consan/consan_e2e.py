@@ -10,6 +10,7 @@ import subprocess
 import struct
 import sys
 
+from cell_selection_oracle import CELL_CASES, check_cell_analysis, expected_pairs
 from group_flat_width_oracle import (
     FLAT_WIDTH_CASES,
     assert_flat_width_findings,
@@ -264,6 +265,8 @@ class AnalysisDriver(Driver):
             low = raw['executions'][0]['rows'][1]['records'][0]['offset']
             rejected = int(low + 4 > 1024 or low % 4 != 0)
             pairs = int(not rejected and low == 1020)
+        if case in CELL_CASES:
+            pairs = expected_pairs(case)
         status = 1 if pairs or collisions else 0
         # The dynamic loader's own trace records the analyzer's actual modules
         # without linking a runtime or adding a live-registry input to the tool.
@@ -288,6 +291,9 @@ class AnalysisDriver(Driver):
         result = json.loads(first)
         assert result['target'] == int(self.args.target[3:])
         assert result['wave_size'] == self.args.wave_size
+        if case in CELL_CASES:
+            check_cell_analysis(case, result, raw)
+            return
         assert result['entry'] == self.entry, (result['entry'], self.entry)
         if transpose:
             assert 'transpose_' in result['scope']

@@ -301,6 +301,39 @@ protected:
   uint32_t stride_ = 0;
 };
 
+TEST_F(ConSanAnalysis, ARecordForAnExcludedCellCannotSupplyARaceEndpoint) {
+  test::manifest(capture_.header).cell_selection = {.stride = 2, .offset = 1};
+  access(0, 0, 1, 0);
+  access(1, 1, 1, 4);
+  const FailureOr<LdsRaceResult> result = analyze();
+  ASSERT_TRUE(result.succeeded()) << error_.message();
+  const LdsRaceExecutionResult &execution = result.value().executions.front();
+  EXPECT_EQ(execution.valid_observations, 1u);
+  EXPECT_EQ(execution.rejected_records, 1u);
+  EXPECT_EQ(execution.cross_wave_pairs, 0u);
+  EXPECT_EQ(execution.lost_occurrences, 0u);
+  EXPECT_TRUE(std::ranges::any_of(execution.issues, [](const LdsRaceIntegrityIssue &issue) {
+    return issue.reason == "record_for_unselected_cell";
+  }));
+}
+
+TEST_F(ConSanAnalysis, SampledTransposeNeedsEveryRetainedSelectedRequestLane) {
+  set_transpose_site(1250);
+  test::manifest(capture_.header).cell_selection = {.stride = 2, .offset = 0};
+  append_execution();
+  transpose_access(1, UINT32_MAX);
+  wire::write_u64(capture_.executions.front().report,
+                  record(0, 1) + wire::kRecordSelectedRequestMask, 3);
+  const FailureOr<LdsRaceResult> result = analyze();
+  ASSERT_TRUE(result.succeeded()) << error_.message();
+  const LdsRaceExecutionResult &execution = result.value().executions.front();
+  EXPECT_EQ(execution.valid_observations, 0u);
+  EXPECT_EQ(execution.rejected_records, 1u);
+  EXPECT_TRUE(std::ranges::any_of(execution.issues, [](const LdsRaceIntegrityIssue &issue) {
+    return issue.reason == "incomplete_transpose_request_mask";
+  }));
+}
+
 TEST_F(ConSanAnalysis, DecoderControlUnequalLoopFinalPhasesCannotConfirmAnUnorderedPair) {
   access(0, 0, 1);
   access(1, 1, 1);

@@ -61,6 +61,11 @@ struct LdsRaceExecutionResult {
   WorkgroupSelection workgroup_selection{};
   std::vector<uint32_t> selected_workgroups{};
   std::vector<uint32_t> observed_workgroups{};
+  // Addressable starting cells per local LDS instance. These bounds describe
+  // the launch extent, independently of how many cells were actually touched.
+  uint32_t lds_extent_bytes = 0;
+  uint32_t addressable_cells = 0;
+  uint32_t selected_addressable_cells = 0;
   uint64_t valid_observations = 0;
   uint64_t rejected_records = 0;
   // Legacy access-loss total: dropped representatives plus occurrences that
@@ -107,6 +112,7 @@ public:
   EntryDisposition disposition = EntryDisposition::Native;
   uint32_t observed_sites = 0;
   SiteSelection site_selection{};
+  CellSelection cell_selection{};
   std::vector<uint64_t> selected_offsets{};
   std::vector<uint64_t> excluded_offsets{};
   std::vector<SiteFacts> flat_sites{};

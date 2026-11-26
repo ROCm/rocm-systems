@@ -574,7 +574,7 @@ values are unsigned 32-bit integers with `N > 0` and `0 <= R < N`. The offset
 `R` is a remainder in the ordinal sequence. Every selected entry in the
 image uses the same settings. The default site selector `(1, 0)` selects
 every eligible site and adds no site-selection metadata. The artifact and
-selection profile still reflect the effective workgroup selector.
+selection profile still reflect the effective workgroup and cell selectors.
 
 For example, with three eligible sites, `--site-stride=4 --site-offset=1`
 selects only ordinal 1. That instruction gets a probe and becomes site ID 0
@@ -604,12 +604,11 @@ could not retain at runtime.
 Each workgroup has its own LDS and barrier ordering evidence. Workgroup
 sampling skips access recording and barrier journaling together for groups
 outside the sample. Site sampling independently controls which access
-instructions have probes. With both selectors at their defaults `(1, 0)`,
-ConSan applies no sampling filter: it instruments all eligible access sites
-and enables recording in every admitted workgroup. The usual qualification
-and bounded recording rules still apply. Workgroup sampling is available for
-the LDS analysis profile. The execution-trace profile records all its
-admitted workgroups.
+instructions have probes. With all three selectors at their defaults
+`(1, 0)`, ConSan applies no sampling filter. The usual qualification and
+bounded recording rules still apply. These sampling controls apply to the
+LDS analysis profile. The execution-trace profile records all its admitted
+workgroups.
 
 Set `--workgroup-stride=N` and `--workgroup-offset=R` at prepare time. `N`
 must be a power of two from 1 through 16777216, with `0 <= R < N`.
@@ -651,6 +650,29 @@ zero workgroups. Replay expects barrier evidence only from selected groups
 and checks that excluded rows have no access or barrier evidence. Excluding
 any workgroup makes that execution's `coverage_complete` false without
 adding recorder loss.
+
+### LDS cell sampling
+
+In the LDS analysis profile, use `--cell-stride=N` and `--cell-offset=R`
+to sample LDS addresses independently of the site and workgroup selectors.
+The same bounds and dense default `(1, 0)` apply. All waves select effective
+starting byte addresses for which `((address >> 2) & (N - 1)) == R`. The
+recorder filters lanes before grouping their addresses. For example, among
+starts 0, 4, 8, 12 and 16, (8, 4) retains byte 16 in the first slot. A fully
+excluded access consumes neither a sequence number nor a group reservation.
+A dual instruction uses one base reservation if either element qualifies,
+and replay expands only the selected elements. A sampled transpose also
+saves the selected physical request mask, independently of guest EXEC.
+
+Replay reports the resolved cell selector per selected entry and the LDS
+extent, addressable starting cells, and selected starting cells per
+workgroup for each execution. These counts describe the address space. A sparse
+selector limits coverage even in a run with zero recorder loss. The
+capture does not count all executed accesses to excluded cells. Detection
+compares the original byte widths of retained accesses. For example,
+a 12-byte write at byte 16 overlaps a 4-byte write at byte 24, and (2, 0)
+selects both starting cells. Barrier journaling follows workgroup selection
+for every wave, including those with no selected access.
 
 ### Bounded recording and coverage
 
@@ -818,9 +840,9 @@ export RJ_CONSAN_SELECTION_PROFILE=$(printf '%s\n' "$consan_preparation" | \
   sed -n 's/^selection_profile=//p')
 ```
 
-For a sampled run, add the [site selection controls](#static-site-sampling),
-the [workgroup selection controls](#workgroup-sampling), or both to the prepare
-command and use the `selection_profile` it prints.
+For a sampled run, add [site](#static-site-sampling),
+[workgroup](#workgroup-sampling), or [LDS cell](#lds-cell-sampling) selection
+controls to the prepare command and use the `selection_profile` it prints.
 
 The artifact destination must be new. The runtime verifies that this artifact
 matches the exact original image and the independently configured selection

@@ -74,11 +74,22 @@ rj_consan_entry(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup
   }
 }
 
-template <bool Transpose, bool ScalarBase = false>
+template <bool ScalarBase>
+static __device__ __attribute__((always_inline)) u64 effective_address(u32 address, u32 immediate,
+                                                                      u32 scalar, u32 scale) {
+  // VFLAT sign-extends the immediate and its scaled vector index.
+  long long relative = address;
+  if constexpr (ScalarBase)
+    relative = static_cast<long long>(static_cast<int>(address)) * uniform(scale) + uniform(scalar);
+  return relative + static_cast<int>(uniform(immediate));
+}
+
+template <bool Transpose, bool ScalarBase = false, bool SampleCells = false>
 static __device__ __attribute__((always_inline)) void
 record_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 site,
               u32 address, u32 immediate, u32 mask_low, u32 mask_high, u32 width, u32 repeated,
-              u32 scalar = 0, u32 scale = 1) {
+              u32 scalar = 0, u32 scale = 1, u32 cell_mask = 0, u32 cell_offset = 0,
+              u32 first_delta = 0, u32 second_delta = 0) {
   GlobalWords dispatch = context(low, high);
   if (excluded(dispatch, workgroup))
     return;
@@ -92,6 +103,21 @@ record_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, 
   if constexpr (Transpose)
     remaining = 0xffffffffu;
 #endif
+  if constexpr (SampleCells) {
+    // Choose eligible lanes before enumerating distinct bases. A DS pair
+    // shares its base reservation when either effective element is selected.
+    const u32 base = static_cast<u32>(effective_address<ScalarBase>(address, immediate, scalar, scale));
+    const u32 mask = uniform(cell_mask);
+    const u32 offset = uniform(cell_offset);
+    const bool selected = (((base + uniform(first_delta)) >> 2) & mask) == offset ||
+                          (((base + uniform(second_delta)) >> 2) & mask) == offset;
+#if CONSAN_PROBE_WAVE_SIZE == 64
+    remaining &= __builtin_amdgcn_ballot_w64(selected);
+#else
+    remaining &= __builtin_amdgcn_ballot_w32(selected);
+#endif
+  }
+  const u64 selected_requests = remaining;
   if (remaining == 0)
     return;
   const u32 sequence = wave_state(output).next_sequence(lane_id());
@@ -119,12 +145,7 @@ record_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, 
     if (uniform(repeated) && uniform(record[wire::kRecordCommit / 4]) != 0) {
       wave_state(output).record_loss(lane_id());
     } else if (lane_id() == 0) {
-      // VFLAT sign-extends its immediate. Native DS offsets are nonnegative.
-      // Widen before adding so bounds checking detects either end wrapping.
-      long long relative = selected;
-      if constexpr (ScalarBase)
-        relative = static_cast<long long>(static_cast<int>(selected)) * uniform(scale) + uniform(scalar);
-      const u64 offset = relative + static_cast<int>(uniform(immediate));
+      const u64 offset = effective_address<ScalarBase>(selected, immediate, scalar, scale);
       record[wire::kRecordAnalysis / 4] = u32(rocjitsu::consan::AnalysisKind::LdsRaceDetection);
       record[wire::kRecordKind / 4] = u32(rocjitsu::consan::RecordKind::Access);
       record[wire::kRecordSite / 4] = uniform(site);
@@ -136,6 +157,10 @@ record_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, 
       record[wire::kRecordGuestMask / 4] = u32(matching);
       record[wire::kRecordGuestMask / 4 + 1] = u32(matching >> 32);
       if constexpr (Transpose) {
+        if constexpr (SampleCells) {
+          record[wire::kRecordSelectedRequestMask / 4] = u32(selected_requests);
+          record[wire::kRecordSelectedRequestMask / 4 + 1] = u32(selected_requests >> 32);
+        }
         record[wire::kRecordAnchorExec / 4] = u32(anchor_exec);
         record[wire::kRecordAnchorExec / 4 + 1] = u32(anchor_exec >> 32);
       }
@@ -160,6 +185,27 @@ rj_consan_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgrou
                        mask_low, mask_high, width, repeated);
 }
 
+extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
+rj_consan_sampled_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup,
+                         u32 site, u32 address, u32 immediate, u32 mask_low, u32 mask_high,
+                         u32 width, u32 repeated, u32 cell_mask, u32 cell_offset,
+                         u32 first_delta, u32 second_delta) {
+  record_access<false, false, true>(low, high, first_workitem, stride, workgroup, site, address,
+                                    immediate, mask_low, mask_high, width, repeated, 0, 1,
+                                    cell_mask, cell_offset, first_delta, second_delta);
+}
+
+extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
+rj_consan_sampled_transpose(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup,
+                            u32 site, u32 address, u32 immediate, u32 mask_low, u32 mask_high,
+                            u32 width, u32 repeated, u32 cell_mask, u32 cell_offset) {
+  record_access<true, false, true>(low, high, first_workitem, stride, workgroup, site, address,
+                                   immediate, mask_low, mask_high, width, repeated, 0, 1,
+                                   cell_mask, cell_offset);
+}
+__device__ auto rj_consan_sampled_access_keepalive = &rj_consan_sampled_access;
+__device__ auto rj_consan_sampled_transpose_keepalive = &rj_consan_sampled_transpose;
+
 #if defined(__gfx1250__)
 extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
 rj_consan_flat_scalar(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 site,
@@ -168,6 +214,16 @@ rj_consan_flat_scalar(u32 low, u32 high, u32 first_workitem, u32 stride, u32 wor
   record_access<false, true>(low, high, first_workitem, stride, workgroup, site, address, immediate,
                              mask_low, mask_high, width, repeated, scalar, scale);
 }
+extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
+rj_consan_sampled_flat_scalar(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup,
+                              u32 site, u32 address, u32 immediate, u32 mask_low, u32 mask_high,
+                              u32 width, u32 repeated, u32 scalar, u32 scale, u32 cell_mask,
+                              u32 cell_offset) {
+  record_access<false, true, true>(low, high, first_workitem, stride, workgroup, site, address,
+                                   immediate, mask_low, mask_high, width, repeated, scalar, scale,
+                                   cell_mask, cell_offset);
+}
+__device__ auto rj_consan_sampled_flat_scalar_keepalive = &rj_consan_sampled_flat_scalar;
 __device__ auto rj_consan_flat_scalar_keepalive = &rj_consan_flat_scalar;
 #endif
 

@@ -64,6 +64,7 @@ struct InputProgram {
   std::vector<NativeLdsAccess> accesses;
   SiteSelection site_selection{};
   WorkgroupSelection workgroup_selection{};
+  CellSelection cell_selection{};
   std::vector<ExcludedAccessSite> excluded_sites{};
   FlatPolicy flat_policy = FlatPolicy::Likely;
   std::vector<FlatExclusion> flat_exclusions;

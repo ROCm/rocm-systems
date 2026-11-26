@@ -167,6 +167,8 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
         << (entry.disposition == EntryDisposition::Selected ? "selected" : "native_uncovered")
         << '"';
     if (entry.disposition == EntryDisposition::Selected) {
+      out << ",\"cell_selection\":{\"stride\":" << entry.cell_selection.stride
+          << ",\"offset\":" << entry.cell_selection.offset << '}';
       out << ",\"site_selection\":{\"stride\":" << entry.site_selection.stride
           << ",\"offset\":" << entry.site_selection.offset << ",\"eligible_sites\":"
           << entry.selected_offsets.size() + entry.excluded_offsets.size();
@@ -230,6 +232,9 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     out << '}';
     out << ",\"workgroup_count\":" << execution.workgroup_count
         << ",\"waves_per_workgroup\":" << execution.waves_per_workgroup
+        << ",\"lds_extent_bytes\":" << execution.lds_extent_bytes
+        << ",\"addressable_cells_per_workgroup\":" << execution.addressable_cells
+        << ",\"selected_addressable_cells_per_workgroup\":" << execution.selected_addressable_cells
         << ",\"valid_observations\":" << execution.valid_observations
         << ",\"rejected_records\":" << execution.rejected_records
         << ",\"lost_occurrences\":" << execution.lost_occurrences << ",\"dropped_representatives\":"
