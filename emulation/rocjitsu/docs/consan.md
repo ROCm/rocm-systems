@@ -604,16 +604,16 @@ could not retain at runtime.
 Each workgroup has its own LDS and barrier ordering evidence. Workgroup
 sampling skips access recording and barrier journaling together for groups
 outside the sample. Site sampling independently controls which access
-instructions have probes. With all three selectors at their defaults
-`(1, 0)`, ConSan applies no sampling filter. The usual qualification and
-bounded recording rules still apply. These sampling controls apply to the
-LDS analysis profile. The execution-trace profile records all its admitted
-workgroups.
+instructions have probes. The dense workgroup setting `(1, 0)` records
+every admitted workgroup. See [sampling presets](#sampling-presets) for
+the LDS prepare defaults. The execution-trace profile records all its
+admitted workgroups.
 
 Set `--workgroup-stride=N` and `--workgroup-offset=R` at prepare time. `N`
 must be a power of two from 1 through 16777216, with `0 <= R < N`.
-Preparation stores the selector with each selected entry. Non-default settings
-are encoded in the entry facts and included in the image selection profile.
+Preparation stores the selector with each selected entry. A setting other
+than `(1, 0)` is encoded in the entry facts and included in the image
+selection profile.
 For an admitted 1-D grid, let `H` be the XOR of workgroup X and both 32-bit
 halves of the dispatch serial. A workgroup is selected when
 `((H ^ (H >> 16)) * 0x85ebca6b) & (N - 1)` equals `R`, using unsigned 32-bit
@@ -653,16 +653,16 @@ adding recorder loss.
 
 ### LDS cell sampling
 
-In the LDS analysis profile, use `--cell-stride=N` and `--cell-offset=R`
-to sample LDS addresses independently of the site and workgroup selectors.
-The same bounds and dense default `(1, 0)` apply. All waves select effective
-starting byte addresses for which `((address >> 2) & (N - 1)) == R`. The
-recorder filters lanes before grouping their addresses. For example, among
-starts 0, 4, 8, 12 and 16, (8, 4) retains byte 16 in the first slot. A fully
-excluded access consumes neither a sequence number nor a group reservation.
-A dual instruction uses one base reservation if either element qualifies,
-and replay expands only the selected elements. A sampled transpose also
-saves the selected physical request mask, independently of guest EXEC.
+Use `--cell-stride=N` and `--cell-offset=R` to sample LDS addresses
+independently of the site and workgroup selectors. The same bounds and
+dense setting `(1, 0)` apply. All waves select effective starting byte
+addresses for which `((address >> 2) & (N - 1)) == R`. The recorder filters
+lanes before grouping their addresses. For example, among starts 0, 4, 8,
+12 and 16, (8, 4) retains byte 16 in the first slot. A fully excluded access
+consumes neither a sequence number nor a group reservation. A dual instruction
+uses one base reservation if either element qualifies, and replay expands
+only the selected elements. A sampled transpose also saves the selected
+physical request mask, independently of guest EXEC.
 
 Replay reports the resolved cell selector per selected entry and the LDS
 extent, addressable starting cells, and selected starting cells per
@@ -675,6 +675,39 @@ selects both starting cells. With stride 4, their starting cells select
 different offsets (0 and 2), so sweeping all offsets can still miss the
 pair even with zero recorder loss. Barrier journaling follows workgroup selection
 for every wave, including those with no selected access.
+
+### Sampling presets
+
+For the LDS analysis profile, both prepare command forms accept
+`--sampling-preset=NAME` to set the workgroup and cell strides together.
+Names are case-insensitive, and all preset offsets are zero. Omitting the
+preset applies `default`, which uses stride 256 for both selectors and can
+select no workgroups in a small grid.
+Use `--sampling-preset=max` to record all admitted workgroups and starting
+cells within the recorder limits.
+
+| Preset | Workgroup stride | Cell stride |
+| --- | ---: | ---: |
+| `low` | 1024 | 1024 |
+| `default` | 256 | 256 |
+| `high` | 16 | 16 |
+| `higher` | 1 | 4 |
+| `max` | 1 | 1 |
+
+Individual workgroup and cell flags override only the specified fields,
+in any order. For example, `--cell-offset=3 --sampling-preset=higher`
+selects every workgroup and starting cells 3, 7, 11, and so on. For the
+prototype's coupled runtime override, use `--runtime-stride=N` or
+`--runtime-offset=R`. Either option applies one stride and offset to
+both selectors. An omitted coupled stride inherits the effective preset's
+workgroup stride, and an omitted offset is zero. Prepare
+rejects mixing any coupled and individual runtime flags, even when their
+values agree. Static site selection is independent of both forms.
+Preset and override flags replace the prototype's environment settings
+at prepare time. Artifacts identify the effective policy, so equivalent
+settings produce the same probes and facts. Recorder quotas still apply
+at every density. The execution-trace profile rejects explicit sampling
+controls and does not apply these presets.
 
 ### Bounded recording and coverage
 
@@ -837,14 +870,17 @@ export RJ_CONSAN_CAPTURE_PATH="$consan_example/capture.bin"
 
 ```bash
 consan_preparation=$("$consan_prepare" \
-  "$consan_original" gfx1250 "$RJ_CONSAN_ARTIFACT_DIR" --entry lds_producer_consumer)
+  "$consan_original" gfx1250 "$RJ_CONSAN_ARTIFACT_DIR" --entry lds_producer_consumer \
+  --sampling-preset=max)
 export RJ_CONSAN_SELECTION_PROFILE=$(printf '%s\n' "$consan_preparation" | \
   sed -n 's/^selection_profile=//p')
 ```
 
-For a sampled run, add [site](#static-site-sampling),
-[workgroup](#workgroup-sampling), or [LDS cell](#lds-cell-sampling) selection
-controls to the prepare command and use the `selection_profile` it prints.
+This example uses `max` so the fixture's workgroup and LDS cell are selected.
+For a sampled run, choose a [preset](#sampling-presets) or set
+[site](#static-site-sampling), [workgroup](#workgroup-sampling), and
+[LDS cell](#lds-cell-sampling) selectors as needed. Use the
+`selection_profile` printed by that preparation.
 
 The artifact destination must be new. The runtime verifies that this artifact
 matches the exact original image and the independently configured selection
@@ -926,7 +962,8 @@ original spelling.
 Use repeated `--entry` options to select entries in one whole image:
 
 ```bash
-"$consan_prepare" original.hsaco gfx1250 new-artifact-directory --entry mk_a --entry mk_b
+"$consan_prepare" original.hsaco gfx1250 new-artifact-directory --entry mk_a --entry mk_b \
+  --sampling-preset=max
 ```
 
 A/B share one prepared ELF and one image table; an unselected C retains its native
@@ -1128,7 +1165,7 @@ consan_mutant="$consan_example/mutant.hsaco"
 export RJ_CONSAN_ARTIFACT_DIR="$consan_example/mutant-artifact"
 export RJ_CONSAN_CAPTURE_PATH="$consan_example/mutant-capture.bin"
 "$consan_prepare" \
-  "$consan_mutant" gfx1250 my_kernel "$RJ_CONSAN_ARTIFACT_DIR"
+  "$consan_mutant" gfx1250 my_kernel "$RJ_CONSAN_ARTIFACT_DIR" --sampling-preset=max
 ```
 
 If preparation admits the mutant, continue with [execution and capture](#2-execution-and-capture)

@@ -130,6 +130,7 @@ def run(args):
             'mk_a',
             '--entry',
             'mk_b',
+            '--sampling-preset=max',
         ],
     )
     profile = next(
