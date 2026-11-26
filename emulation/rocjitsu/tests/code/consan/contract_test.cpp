@@ -1251,7 +1251,8 @@ TEST_F(ConSanContract, FlatExclusionTrailerCannotBeReinterpretedAsTraceBoundarie
   EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
   EXPECT_EQ(error_.message(), "boundary count disagrees with extent");
   put32(trailer_offset - 4, 0);
-  for (const uint32_t count : {0u, std::numeric_limits<uint32_t>::max()}) {
+  // The maximum u32 is now reserved for the sampling table.
+  for (const uint32_t count : {0u, std::numeric_limits<uint32_t>::max() - 1}) {
     put32(trailer_offset, count);
     rehash();
     EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());

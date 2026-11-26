@@ -101,6 +101,24 @@ TEST_F(ConSanPrepareImage, ExecutionTraceBuilderRejectsStrictFlatPolicy) {
   EXPECT_EQ(error_.message, "FLAT policy applies only to LDS preparation");
 }
 
+TEST_F(ConSanPrepareImage, ExecutionTraceRejectsAccessSiteSelection) {
+  const std::array<std::string_view, 1> selected = {"mk_a"};
+  const TargetProfile &target = *target_profile("gfx1250");
+  const SiteSelection sampling = {.stride = 2, .offset = 0};
+  EXPECT_TRUE(prepare_image(original_, target, selected, error_, FlatPolicy::Likely,
+                            ScopeKind::ExecutionTrace, sampling)
+                  .failed());
+  EXPECT_EQ(error_.message, "site selection applies only to the LDS profile");
+
+  const FailureOr<PreparedImageArtifact> trace = prepare_image(
+      original_, target, selected, error_, FlatPolicy::Likely, ScopeKind::ExecutionTrace);
+  ASSERT_TRUE(trace.succeeded()) << error_.message;
+  ASSERT_TRUE(trace.value().facts.entries.front().selected);
+  Manifest manifest = *trace.value().facts.entries.front().selected;
+  manifest.site_selection = sampling;
+  EXPECT_TRUE(validate_manifest(manifest).failed());
+}
+
 TEST_F(ConSanPrepareImage, ExecutionTracePreparationRejectsStrictFlatPolicy) {
   const TargetProfile &target = *target_profile("gfx1250");
   const std::array<std::string_view, 1> selected = {"mk_a"};
@@ -382,6 +400,50 @@ TEST_F(ConSanPrepareImage, PreservesNativeVgprsAboveSelectedLimit) {
     ASSERT_TRUE(validate_image_facts(facts).succeeded());
     EXPECT_TRUE(verify_artifact_images(facts, original, changed, diagnostic.emitter()).failed());
     EXPECT_NE(diagnostic.message().find("metadata"), std::string::npos);
+  }
+}
+
+TEST_F(ConSanPrepareImage, SelectsOriginalOffsetsIndependentlyForEachEntry) {
+  const std::array<std::string_view, 2> entries = {"mk_b", "mk_a"};
+  const TargetProfile &target = *target_profile("gfx1250");
+  const FailureOr<PreparedImageArtifact> dense = prepare_image(original_, target, entries, error_);
+  ASSERT_TRUE(dense.succeeded()) << error_.message;
+  const FailureOr<PreparedImageArtifact> explicit_dense =
+      prepare_image(original_, target, entries, error_, FlatPolicy::Likely,
+                    ScopeKind::NativeLdsNoSynchronization, {.stride = 1, .offset = 0});
+  ASSERT_TRUE(explicit_dense.succeeded()) << error_.message;
+  EXPECT_EQ(explicit_dense.value().facts, dense.value().facts);
+  EXPECT_EQ(explicit_dense.value().image, dense.value().image);
+  for (uint32_t residue : {0u, 1u}) {
+    const SiteSelection policy = {.stride = 3, .offset = residue};
+    const FailureOr<PreparedImageArtifact> sampled =
+        prepare_image(original_, target, entries, error_, FlatPolicy::Likely,
+                      ScopeKind::NativeLdsNoSynchronization, policy);
+    ASSERT_TRUE(sampled.succeeded()) << error_.message;
+    const ImageFacts &facts = sampled.value().facts;
+    EXPECT_NE(facts.selection_profile, dense.value().facts.selection_profile);
+    for (size_t index = 0; index < entries.size(); ++index) {
+      const Manifest &baseline = *dense.value().facts.entries[index].selected;
+      const Manifest &manifest = *facts.entries[index].selected;
+      ASSERT_EQ(manifest.sites.size(), 1u);
+      ASSERT_EQ(manifest.excluded_sites.size(), 1u);
+      EXPECT_EQ(manifest.site_selection, policy);
+      EXPECT_EQ(manifest.sites.front().original_offset, baseline.sites[residue].original_offset);
+      EXPECT_EQ(manifest.excluded_sites.front().original_offset,
+                baseline.sites[1 - residue].original_offset);
+      Manifest wrong = manifest;
+      wrong.site_selection.offset = 1 - residue;
+      EXPECT_TRUE(validate_manifest(wrong).failed());
+    }
+    ASSERT_FALSE(facts.entries.back().selected);
+    const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(facts);
+    ASSERT_TRUE(encoded.succeeded());
+    const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value());
+    ASSERT_TRUE(decoded.succeeded());
+    EXPECT_EQ(decoded.value(), facts);
+    ImageFacts wrong = facts;
+    wrong.selection_profile = dense.value().facts.selection_profile;
+    EXPECT_TRUE(validate_image_facts(wrong).failed());
   }
 }
 
@@ -1458,6 +1520,26 @@ protected:
   std::vector<uint8_t> original_;
   InputError error_;
 };
+
+TEST_F(ConSanPrepare, StaticSelectionPreservesRequiredBarrierWithNoAccessProbes) {
+  const TargetProfile &target = *target_profile("gfx1100");
+  const std::vector<uint8_t> original = load("targets/gfx1100/wave32/native-15");
+  const FailureOr<PreparedArtifact> dense =
+      prepare(original, target, "lds_producer_consumer", error_);
+  ASSERT_TRUE(dense.succeeded()) << error_.message;
+  const FailureOr<PreparedArtifact> sampled =
+      prepare(original, target, "lds_producer_consumer", error_, FlatPolicy::Likely,
+              {.stride = 4, .offset = 3});
+  ASSERT_TRUE(sampled.succeeded()) << error_.message;
+  const Manifest &manifest = sampled.value().manifest;
+  ASSERT_EQ(manifest.scope, ScopeKind::NativeLdsWorkgroupBarrier);
+  ASSERT_TRUE(manifest.sites.empty());
+  EXPECT_EQ(manifest.excluded_sites.size(), dense.value().manifest.sites.size());
+  ASSERT_EQ(manifest.barriers.size(), 1u);
+  EXPECT_EQ(manifest.barriers.front().original_wait,
+            dense.value().manifest.barriers.front().original_wait);
+  EXPECT_NE(manifest.barriers.front().probe_size, 0u);
+}
 
 TEST_F(ConSanPrepare, AllAdmittedCompanionsHaveOwningValidatedReplayableArtifacts) {
   for (const std::string_view name :

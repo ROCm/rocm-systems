@@ -18,6 +18,7 @@ from group_flat_width_oracle import (
 from consan_runtime_e2e import (
     Driver,
     HardwareUnavailable,
+    SITE_SELECTION,
     build_root,
     identity,
     parse_target_arguments,
@@ -299,8 +300,21 @@ class AnalysisDriver(Driver):
                 result['ordered_pairs'],
             )
         assert result['collision_groups'] == collisions
+        if case in SITE_SELECTION:
+            selection = result['entries'][0]['site_selection']
+            stride, residue = SITE_SELECTION[case]
+            assert (selection['stride'], selection['offset']) == (stride, residue)
+            offsets = sorted(
+                selection['selected_offsets'] + selection['excluded_offsets']
+            )
+            assert len(set(offsets)) == selection['eligible_sites'] == 3
+            assert selection['selected_offsets'] == offsets[residue::stride]
+            assert selection['selected_offsets'] == [
+                s['original_offset'] for s in raw['sites']
+            ]
         assert result['coverage_complete'] == (
-            not transpose_loss
+            (case not in SITE_SELECTION or case == 'site_dense')
+            and not transpose_loss
             and not rejected
             and case
             not in (

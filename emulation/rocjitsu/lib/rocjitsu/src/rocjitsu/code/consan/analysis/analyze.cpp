@@ -44,8 +44,12 @@ FailureOr<LdsRaceResult> analyze_capture(const Capture &capture, const AnalysisO
       // Image qualification requires a common options profile across selected entries.
       result.flat_policy = saved_flat_policy(entry.selected->options);
       row.observed_sites = static_cast<uint32_t>(entry.selected->sites.size());
+      row.site_selection = entry.selected->site_selection;
+      for (const ExcludedAccessSite &site : entry.selected->excluded_sites)
+        row.excluded_offsets.push_back(site.original_offset);
       row.flat_exclusions = entry.selected->flat_exclusions;
       for (const SiteFacts &site : entry.selected->sites) {
+        row.selected_offsets.push_back(site.original_offset);
         if (site.origin == AccessOrigin::GroupFlat) {
           row.flat_sites.push_back(site);
           result.has_group_flat = true;
@@ -79,6 +83,7 @@ FailureOr<LdsRaceResult> analyze_capture(const Capture &capture, const AnalysisO
     LdsRaceExecutionResult analyzed = analyze_lds_race_execution(
         *manifest, execution, options.examples, options.suppress_uniform_store_collisions);
     analyzed.coverage_complete &=
+        manifest->excluded_sites.empty() &&
         std::ranges::none_of(manifest->flat_exclusions, [](const FlatExclusion &site) {
           return site.reason != FlatExclusionReason::NonGroup;
         });

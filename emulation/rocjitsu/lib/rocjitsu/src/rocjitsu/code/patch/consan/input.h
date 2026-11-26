@@ -62,6 +62,8 @@ struct InputProgram {
   uint32_t original_vgprs = 0;
   std::vector<uint64_t> exit_offsets;
   std::vector<NativeLdsAccess> accesses;
+  SiteSelection site_selection{};
+  std::vector<ExcludedAccessSite> excluded_sites{};
   FlatPolicy flat_policy = FlatPolicy::Likely;
   std::vector<FlatExclusion> flat_exclusions;
   std::vector<BarrierFacts> barriers;

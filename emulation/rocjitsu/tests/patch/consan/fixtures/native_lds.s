@@ -302,6 +302,24 @@ CONSAN_KERNEL:
   v_and_b32 v4, (CONSAN_WAVE_SIZE-1), v0
   v_cmp_eq_u32 MASK_VCC, 0, v4
   MASK_AND_SAVE MASK_SAVE, MASK_VCC
+#ifdef CONSAN_SITE_STORES
+  // Each wave reads back the word written by its own distinct original store.
+  MASK_MOVE MASK_EXEC, MASK_SAVE
+  v_cmp_eq_u32 MASK_VCC, 0, v0
+  MASK_AND_SAVE MASK_SAVE, MASK_VCC
+  DS_STORE v1, v2
+  MASK_MOVE MASK_EXEC, MASK_SAVE
+  v_cmp_eq_u32 MASK_VCC, CONSAN_WAVE_SIZE, v0
+  MASK_AND_SAVE MASK_SAVE, MASK_VCC
+  DS_STORE v1, v2
+  MASK_MOVE MASK_EXEC, MASK_SAVE
+  v_cmp_eq_u32 MASK_VCC, 0, v4
+  MASK_AND_SAVE MASK_SAVE, MASK_VCC
+  consan_wait_all
+  DS_LOAD v3, v1
+  consan_wait_all
+  GLOBAL_STORE v5, v3, s[6:7]
+#else
   // Unroll accesses to exercise branch reach with dense instrumentation.
   // Each pair contributes two distinct static LDS sites.
   .rept CONSAN_LDS_ACCESS_PAIRS
@@ -317,6 +335,7 @@ CONSAN_KERNEL:
   GLOBAL_STORE v5, v3, s[6:7]
 #endif
   .endr
+#endif
 #elif CONSAN_CASE == 36 || CONSAN_CASE == 37
   // Initialize the shared word before racing a delayed producer against the
   // consumer. The first barrier makes the old value deterministic in both

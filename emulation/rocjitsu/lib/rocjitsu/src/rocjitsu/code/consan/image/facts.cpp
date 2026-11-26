@@ -39,7 +39,7 @@ Digest selection_profile_digest(std::span<const EntryKey> selected_keys, ScopeKi
 }
 
 Digest selection_profile_digest(std::span<const EntryKey> selected_keys, ScopeKind scope,
-                                const Digest &options) {
+                                const Digest &options, SiteSelection sites) {
   util::Sha256 hash;
   hash.update("consan-image-selection-v2");
   std::array<uint8_t, 4> scope_bytes{};
@@ -53,6 +53,13 @@ Digest selection_profile_digest(std::span<const EntryKey> selected_keys, ScopeKi
     std::array<uint8_t, 8> bytes{};
     wire::write_u64(bytes, 0, key);
     hash.update(bytes.data(), bytes.size());
+  }
+  if (sites != SiteSelection{}) {
+    hash.update("site-selection");
+    std::array<uint8_t, 8> policy{};
+    wire::write_u32(policy, 0, sites.stride);
+    wire::write_u32(policy, 4, sites.offset);
+    hash.update(policy.data(), policy.size());
   }
   return hash.finish();
 }
@@ -89,8 +96,8 @@ ImageFacts single_entry_image_facts(const Manifest &manifest, uint32_t original_
   const std::array<EntryKey, 1> keys = {manifest.entry.original_descriptor_offset};
   return ImageFacts{.original = manifest.original,
                     .prepared = manifest.prepared,
-                    .selection_profile =
-                        selection_profile_digest(keys, manifest.scope, manifest.options),
+                    .selection_profile = selection_profile_digest(
+                        keys, manifest.scope, manifest.options, manifest.site_selection),
                     .target = manifest.target,
                     .wave_size = manifest.wave_size,
                     .code_object_abi = manifest.code_object_abi,
@@ -127,6 +134,7 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
   uint64_t encoded_bytes = kEnvelopeBytes + kImageFixedBytes;
   uint64_t total_sites = 0;
   std::vector<EntryKey> selected_keys;
+  SiteSelection site_selection;
   const Digest *selected_options = nullptr;
   std::set<std::string> names;
   std::set<uint64_t> original_entries;
@@ -231,14 +239,15 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
       }
       if (!add_extent(total_sites,
                       manifest.sites.size() + manifest.flat_exclusions.size() +
-                          manifest.boundaries.size(),
+                          manifest.boundaries.size() + manifest.excluded_sites.size(),
                       limits.sites) ||
           !add_extent(encoded_bytes,
                       kManifestFixedBytes + manifest.entry.name.size() +
                           uint64_t{manifest.sites.size()} * kSiteBytes +
                           uint64_t{manifest.barriers.size()} * kBarrierBytes +
                           uint64_t{manifest.boundaries.size()} * kBoundaryBytes +
-                          wire::flat_exclusion_table_bytes(manifest.flat_exclusions.size()),
+                          wire::flat_exclusion_table_bytes(manifest.flat_exclusions.size()) +
+                          wire::site_selection_bytes(manifest),
                       limits.metadata_bytes)) {
         return diagnostic.emit() << "aggregate image facts exceed budget";
       }
@@ -249,6 +258,9 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
                                            site.prepared_guest_offset + site.prepared_guest_size);
         prepared_observations.emplace_back(site.probe_offset, site.probe_offset + site.probe_size);
       }
+      for (const ExcludedAccessSite &excluded : manifest.excluded_sites)
+        original_sites.emplace_back(excluded.original_offset,
+                                    excluded.original_offset + excluded.original_size);
       for (const FlatExclusion &excluded : manifest.flat_exclusions)
         original_sites.emplace_back(excluded.original_offset,
                                     excluded.original_offset + excluded.original_size);
@@ -274,9 +286,11 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
         prepared_observations.emplace_back(boundary.probe_offset,
                                            boundary.probe_offset + boundary.probe_size);
       }
-      if (selected_options && *selected_options != manifest.options) {
+      if (selected_options &&
+          (*selected_options != manifest.options || site_selection != manifest.site_selection)) {
         return diagnostic.emit() << "selected entries must share one options profile";
       }
+      site_selection = manifest.site_selection;
       selected_options = &manifest.options;
       selected_keys.push_back(entry.key);
     } else {
@@ -296,8 +310,9 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
   if (!scope) {
     return diagnostic.emit() << "selected entries must share one qualified scope";
   }
-  if (!selected_options || image.selection_profile !=
-                               selection_profile_digest(selected_keys, *scope, *selected_options)) {
+  if (!selected_options ||
+      image.selection_profile !=
+          selection_profile_digest(selected_keys, *scope, *selected_options, site_selection)) {
     return diagnostic.emit() << "image selection profile differs from entries";
   }
   return Result::success();
@@ -425,9 +440,9 @@ FailureOr<ImageFacts> decode_image_facts(std::span<const uint8_t> bytes,
       if (manifest.failed()) {
         return Result::failure();
       }
-      remaining_limits.sites -= manifest.value().sites.size() +
-                                manifest.value().flat_exclusions.size() +
-                                manifest.value().boundaries.size();
+      remaining_limits.sites -=
+          manifest.value().sites.size() + manifest.value().flat_exclusions.size() +
+          manifest.value().boundaries.size() + manifest.value().excluded_sites.size();
       entry.selected = std::move(manifest.value());
     }
     if (!payload.skip(manifest_bytes)) {
