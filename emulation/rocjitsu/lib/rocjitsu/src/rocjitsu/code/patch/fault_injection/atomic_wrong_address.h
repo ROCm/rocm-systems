@@ -37,6 +37,7 @@ struct AtomicCapability {
 /// @brief Enumerate linked atomic-address transformation families, without execution claims.
 [[nodiscard]] std::vector<AtomicCapability> atomic_wrong_address_capabilities();
 struct AtomicRecord;
+class AtomicSelection;
 /// @brief An atomic inventory that does not extend its source context's lifetime.
 class AtomicInventory {
 public:
