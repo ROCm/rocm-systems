@@ -308,6 +308,13 @@ protected:
         return (!mseg || std::string(mseg) != "0");
     }
 
+    // Only the Simple protocol registers user buffers.
+    bool isProtoSimple()
+    {
+        const char* proto = getenv("NCCL_PROTO");
+        return (proto && std::string(proto) == "Simple");
+    }
+
     bool isWinEnabled()
     {
         const char* win = getenv("NCCL_WIN_ENABLE");
@@ -1576,6 +1583,7 @@ TEST_F(UBR_MultiSegment, MultiSegmentRegisterOff_SliceSkipsNet)
     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
     ASSERT_TRUE(isCuMemEnabled()) << "NCCL_CUMEM_ENABLE must be set to 1";
     ASSERT_FALSE(isMultiSegmentRegisterEnabled()) << "NCCL_MULTI_SEGMENT_REGISTER must be set to 0";
+    ASSERT_TRUE(isProtoSimple()) << "NCCL_PROTO must be set to Simple";
 
     int dev = 0;
     ASSERT_MPI_EQ(hipSuccess, hipGetDevice(&dev));
@@ -1645,6 +1653,7 @@ TEST_F(UBR_MultiSegment, MultiSegmentRegisterOff_GraphSliceSkipsNet)
     ASSERT_TRUE(isGraphRegisterEnabled()) << "NCCL_GRAPH_REGISTER must be set to 1";
     ASSERT_TRUE(isCuMemEnabled()) << "NCCL_CUMEM_ENABLE must be set to 1";
     ASSERT_FALSE(isMultiSegmentRegisterEnabled()) << "NCCL_MULTI_SEGMENT_REGISTER must be set to 0";
+    ASSERT_TRUE(isProtoSimple()) << "NCCL_PROTO must be set to Simple";
 
     int dev = 0;
     ASSERT_MPI_EQ(hipSuccess, hipGetDevice(&dev));

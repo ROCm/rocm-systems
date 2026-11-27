@@ -137,6 +137,9 @@ rccl_add_derived_transport_binary(rccl-UnitTestsMicroTransportNetIbMsegReg net_i
   DERIVED net_ib_multiseg
   BASE net_ib
   EXTRA_DEFS RCCL_HOST_TEST_NET_IB_MSEG
+  ENABLE_BASE_TESTS
+    # The fork unwinds the earlier devices' MRs (AICOMRCCL-3112).
+    NetIbMsegRegMicrotest.DISABLED_RegMr_MultiDeviceFailureUnwindsEarlierRegistrations
   SOURCES
     fakes/env_fakes.cc
     fakes/gdr_peermem_fakes.cc
