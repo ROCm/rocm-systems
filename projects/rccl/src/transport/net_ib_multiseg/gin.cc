@@ -998,10 +998,10 @@ static ncclResult_t rcclRmaFinishPostedRequest(struct IbMsegRequest* req, uint64
   return status;
 }
 
-// RCCL: take a request for a multi-segment chain and stamp its WRs. A chain without WRs reuses the previous id.
-static ncclResult_t rcclRmaIbProxyStartRequest(struct IbMsegRmaIbProxyCtx* ctx, struct IbMsegNetCommBase* base,
-                                               uint64_t* postedSeq, int type, uint32_t rank, struct ibv_send_wr* wr,
-                                               int nWr, int signalLast, struct IbMsegRequest** reqPtr) {
+// RCCL: take an RMA request for rank and give it the next id; every IPut, IGet and IPutSignal starts here.
+static ncclResult_t rcclRmaIbProxyTakeRequest(struct IbMsegRmaIbProxyCtx* ctx, struct IbMsegNetCommBase* base,
+                                              uint64_t* postedSeq, int type, uint32_t rank,
+                                              struct IbMsegRequest** reqPtr) {
   struct IbMsegRequest* req;
   NCCLCHECK(IbMsegGetRequest(base, &req));
   req->rmaProxyCtx = ctx;
@@ -1014,6 +1014,16 @@ static ncclResult_t rcclRmaIbProxyStartRequest(struct IbMsegRmaIbProxyCtx* ctx, 
   }
   req->id = ++*postedSeq;
   for (int i = 0; i < base->vProps.ndevs; i++) req->devBases[i] = IbMsegGetNetCommDevBase(base, i);
+  *reqPtr = req;
+  return ncclSuccess;
+}
+
+// RCCL: take a request for a multi-segment chain and stamp its WRs. A chain without WRs reuses the previous id.
+static ncclResult_t rcclRmaIbProxyStartRequest(struct IbMsegRmaIbProxyCtx* ctx, struct IbMsegNetCommBase* base,
+                                               uint64_t* postedSeq, int type, uint32_t rank, struct ibv_send_wr* wr,
+                                               int nWr, int signalLast, struct IbMsegRequest** reqPtr) {
+  struct IbMsegRequest* req;
+  NCCLCHECK(rcclRmaIbProxyTakeRequest(ctx, base, postedSeq, type, rank, &req));
   rcclRmaStampWrs(wr, nWr, req - base->reqs, signalLast);
   if (nWr == 0) req->id = --*postedSeq;
   *reqPtr = req;
@@ -1051,13 +1061,12 @@ static void rcclRmaIbNoteRound(const struct rcclRmaRoundOp* op, uint64_t localEn
   const int remoteSeg =
       rcclRmaSegOf((const struct rcclRmaIbProxySegMrHandle*)op->remoteH, op->remoteRank, remoteEnd - 1);
   rcclIbSegStatsAdd(&((struct IbMsegSendComm*)op->comm)->segStats, nData, localSeg > 0 || remoteSeg > 0);
-  TRACE(NCCL_NET, "NET/IB/RMA: opcode %d round of %d WRs ends at local rank %d off %lu seg %d, remote rank %d off %lu seg %d",
+  TRACE(NCCL_NET,
+        "NET/IB/RMA: opcode %d round of %d WRs ends at local rank %d off %lu seg %d, "
+        "remote rank %d off %lu seg %d",
         (int)op->opcode, nData, op->localRank, (unsigned long)localEnd, localSeg, op->remoteRank,
         (unsigned long)remoteEnd, remoteSeg);
 }
-
-// rcclRmaRoundTailDone clears roundInFlight, so a round still flagged has not completed.
-static bool rcclRmaIbRoundOutstanding(const struct rcclRmaRoundOp*) { return true; }
 
 static ncclResult_t rcclRmaIbRoundPost(struct rcclRmaRoundOp* op, struct ibv_send_wr* wr, int nWr, int* posted) {
   struct IbMsegRequest* req = (struct IbMsegRequest*)op->req;
@@ -1078,9 +1087,8 @@ static bool rcclRmaIbRoundFailed(const struct rcclRmaRoundOp* op) {
   return ((const struct IbMsegRequest*)op->req)->type == NCCL_NET_IB_REQ_FAILED;
 }
 
-static const struct rcclRmaRoundHooks rcclRmaIbRoundHooks = {rcclRmaIbRoundBuild, rcclRmaIbRoundOutstanding,
-                                                             rcclRmaIbRoundPost, rcclRmaIbRoundRetire,
-                                                             rcclRmaIbRoundFailed};
+static const struct rcclRmaRoundHooks rcclRmaIbRoundHooks = {rcclRmaIbRoundBuild, rcclRmaIbRoundPost,
+                                                             rcclRmaIbRoundRetire, rcclRmaIbRoundFailed};
 
 // RCCL: a flush is one read posted at once, so only sends queue.
 static inline struct rcclRmaRoundQueue* rcclRmaIbProxyQueueOf(struct IbMsegRmaIbProxyCtx* ctx, uint32_t rank) {
@@ -1283,9 +1291,9 @@ ncclResult_t rcclRmaIbProxyRegMrSymDmaBuf(void* collComm, void* data, size_t siz
   rmaMrHandle->flushSeg = 0;
 
   if (nSeg == 1) {
-    // Single segment: reuse the caller's fd (fd==-1 falls back to ibv_reg_mr).
-    NCCLCHECKGOTONOWARN(IbMsegRegMrDmaBufInternal(cComm->recvComm, data, size, type, offset, fd, mr_flags,
-                                                  &rmaMrHandle->mrHandle[0]),
+    // Single segment: reuse the caller's fd (fd==-1 falls back to ibv_reg_mr, or to an fd of its own without peermem).
+    NCCLCHECKGOTONOWARN(rcclRmaRegSingleMr(cComm->recvComm, data, size, type, offset, fd, mr_flags,
+                                           &rmaMrHandle->mrHandle[0]),
                         ret, reconcile, NCCL_NET);
     registered = 1;
     rmaMrHandle->segOff[1] = size;
@@ -1582,15 +1590,8 @@ ncclResult_t IbMsegRmaIbProxyIPut(void* rmaCtx, int context, uint64_t srcOff, vo
   struct IbMsegQp* qp = &comm->base.qps[0];
 
   struct IbMsegRequest* req;
-  NCCLCHECK(IbMsegGetRequest(&comm->base, &req));
-  req->rmaProxyCtx = rmaProxyCtx;
-  req->type = NCCL_NET_IB_REQ_GIN_IPUT;
-  req->sock = &comm->base.sock;
-  req->iput.rank = rank;
-  req->id = ++comm->ginSeq.posted;
-  for (int i = 0; i < comm->base.vProps.ndevs; i++) {
-    req->devBases[i] = &comm->devs[i].base;
-  }
+  NCCLCHECK(rcclRmaIbProxyTakeRequest(rmaProxyCtx, &comm->base, &comm->ginSeq.posted, NCCL_NET_IB_REQ_GIN_IPUT, rank,
+                                      &req));
 
   struct ibv_send_wr* wr;
   struct ibv_sge* sge;
@@ -1630,15 +1631,8 @@ ncclResult_t IbMsegRmaIbProxyIGet(void* rmaCtx, int context, uint64_t remoteOffs
   struct IbMsegQp* qp = &comm->base.qps[0];
 
   struct IbMsegRequest* req;
-  NCCLCHECK(IbMsegGetRequest(&comm->base, &req));
-  req->rmaProxyCtx = rmaProxyCtx;
-  req->type = NCCL_NET_IB_REQ_GIN_IGET;
-  req->sock = &comm->base.sock;
-  req->iget.rank = rank;
-  req->id = ++comm->ginSeq.posted;
-  for (int i = 0; i < comm->base.vProps.ndevs; i++) {
-    req->devBases[i] = &comm->devs[i].base;
-  }
+  NCCLCHECK(rcclRmaIbProxyTakeRequest(rmaProxyCtx, &comm->base, &comm->ginSeq.posted, NCCL_NET_IB_REQ_GIN_IGET, rank,
+                                      &req));
 
   void* remotePtr = (void*)(remoteMrHandle->base_vas[rank] + remoteOffset);
   void* localPtr = (void*)(localMrHandle->base_vas[rmaProxyCtx->rank] + localOffset);
@@ -1689,15 +1683,8 @@ ncclResult_t IbMsegRmaIbProxyIPutSignal(void* rmaCtx, int context, uint64_t srcO
   int devIndex = qp->devIndex;
 
   struct IbMsegRequest* req;
-  NCCLCHECK(IbMsegGetRequest(&comm->base, &req));
-  req->rmaProxyCtx = rmaProxyCtx;
-  req->type = NCCL_NET_IB_REQ_GIN_IPUT;
-  req->sock = &comm->base.sock;
-  req->iput.rank = rank;
-  req->id = ++comm->ginSeq.posted;
-  for (int i = 0; i < comm->base.vProps.ndevs; i++) {
-    req->devBases[i] = &comm->devs[i].base;
-  }
+  NCCLCHECK(rcclRmaIbProxyTakeRequest(rmaProxyCtx, &comm->base, &comm->ginSeq.posted, NCCL_NET_IB_REQ_GIN_IPUT, rank,
+                                      &req));
 
   // If size is 0, we only need to send the signal. srcMrHandle must be non-NULL
   bool hasPut = size > 0 && dstMrHandle;

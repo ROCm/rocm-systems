@@ -7675,7 +7675,7 @@
     "net_ib_rma_multisegment": {
       "extends": "net_ib_base",
       "timeout": 300,
-      "description": "Multi-segment DMA-BUF RMA registration (AIRUNTIME-2351), 1 rank per node on 2 nodes. NCCL_CUMEM_ENABLE gates segment enumeration, and each test checks that every rank's registered handle reports more than one segment; without that the tests would skip instead of exercising the per-segment path, so RCCL_TEST_RMA_MSEG_REQUIRE turns that skip into a failure. RCCL_MPI_LOG_ALL_RANKS keeps per-rank logs, since otherwise output from ranks other than 0 is discarded.",
+      "description": "Multi-segment DMA-BUF RMA registration (AIRUNTIME-2351), 2 ranks on one node. NCCL_CUMEM_ENABLE gates segment enumeration, and each test checks that every rank's registered handle reports more than one segment; without that the tests would skip instead of exercising the per-segment path, so RCCL_TEST_RMA_MSEG_REQUIRE turns that skip into a failure. RCCL_MPI_LOG_ALL_RANKS keeps per-rank logs, since otherwise output from ranks other than 0 is discarded.",
       "env_variables": {
         "NCCL_MULTI_SEGMENT_REGISTER": "1",
         "NCCL_NET": "ib",
@@ -8055,19 +8055,21 @@
         },
         {
           "name": "UBR_MultiSegment_MultiSegmentRegisterOff_SliceSkipsNet",
-          "description": "NCCL_MULTI_SEGMENT_REGISTER=0: a one-segment slice of an 8-segment registration skips NET and the AllReduce is correct",
+          "description": "NCCL_MULTI_SEGMENT_REGISTER=0: a one-segment slice of an 8-segment registration skips NET and the AllReduce is correct; NCCL_PROTO=Simple because only Simple registers user buffers",
           "test_filter": "UBR_MultiSegment.MultiSegmentRegisterOff_SliceSkipsNet",
           "env_variables": {
             "NCCL_MULTI_SEGMENT_REGISTER": "0",
+            "NCCL_PROTO": "Simple",
             "NCCL_NET": "IB-MSEG"
           }
         },
         {
           "name": "UBR_MultiSegment_MultiSegmentRegisterOff_GraphSliceSkipsNet",
-          "description": "NCCL_MULTI_SEGMENT_REGISTER=0: graph registration of a one-segment slice reusing an 8-segment record skips NET and drops its reference",
+          "description": "NCCL_MULTI_SEGMENT_REGISTER=0: graph registration of a one-segment slice reusing an 8-segment record skips NET and drops its reference; NCCL_PROTO=Simple because only Simple registers user buffers",
           "test_filter": "UBR_MultiSegment.MultiSegmentRegisterOff_GraphSliceSkipsNet",
           "env_variables": {
             "NCCL_MULTI_SEGMENT_REGISTER": "0",
+            "NCCL_PROTO": "Simple",
             "NCCL_GRAPH_REGISTER": "1",
             "NCCL_NET": "IB-MSEG"
           }
@@ -9339,37 +9341,37 @@
     },
     {
       "name": "NET IB - RMA Multi-Segment",
-      "description": "AIRUNTIME-2351: per-segment DMA-BUF registration of multi-segment VMM windows, boundary-split iput/iget/iputSignal/iflush, range and segment-cap rejection, and the DeepEP Engram mixed GPU+CPU window NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_transfer: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
+      "description": "AIRUNTIME-2351: per-segment DMA-BUF registration of multi-segment VMM windows, boundary-split iput/iget/iputSignal/iflush, range and segment-cap rejection, and the DeepEP Engram mixed GPU+CPU window. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_transfer: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
       "config": "net_ib_rma_multisegment",
       "enabled": false
     },
     {
       "name": "NET IB - RMA Multi-Segment DeepEP Hybrid (8-rank)",
-      "description": "DeepEP hybrid elastic windows with one imported CPU segment per local rank; needs 4 ranks on each of 2 nodes NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_transfer: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
+      "description": "DeepEP hybrid elastic windows with one imported CPU segment per local rank; needs 4 ranks on each of 2 nodes. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_transfer: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
       "config": "net_ib_rma_multisegment_hybrid",
       "enabled": false
     },
     {
       "name": "NET IB - RMA Multi-Segment Post Path (1 node x 2 ranks)",
-      "description": "Multi-segment RMA post-path tests on 2 ranks sharing one node NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_transfer: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
+      "description": "Multi-segment RMA post-path tests on 2 ranks sharing one node. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_transfer: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
       "config": "net_ib_rma_multisegment_scale_1x2",
       "enabled": false
     },
     {
       "name": "NET IB - RMA Multi-Segment Post Path (2 nodes x 4 ranks)",
-      "description": "Multi-segment RMA post-path tests on 8 ranks across 2 nodes NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_transfer: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
+      "description": "Multi-segment RMA post-path tests on 8 ranks across 2 nodes. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_transfer: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
       "config": "net_ib_rma_multisegment_scale_2x4",
       "enabled": false
     },
     {
       "name": "Multi-Segment - Registration and LSA",
-      "description": "All single-node UBR, symmetric-window, elastic, and DeepEP registration tests NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "description": "All single-node UBR, symmetric-window, elastic, and DeepEP registration tests. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
       "config": "ubr_multisegment_comprehensive",
       "enabled": true
     },
     {
       "name": "Multi-Segment - LSA plus GIN (Multi-Node)",
-      "description": "Two-node UBR multi-segment tests: GenericGraph rcclNet.nSegments, LSA plus GIN, DeepEP hybrid and elastic window registration, and the register-off slices NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "description": "Two-node UBR multi-segment tests: GenericGraph rcclNet.nSegments, LSA plus GIN, DeepEP hybrid and elastic window registration, and the register-off slices. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
       "config": "ubr_multisegment_lsagin_multinode",
       "enabled": true
     }
