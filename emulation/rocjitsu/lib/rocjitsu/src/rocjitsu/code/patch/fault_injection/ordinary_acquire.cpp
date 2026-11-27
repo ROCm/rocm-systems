@@ -160,6 +160,31 @@ struct AcquirePoint {
   bool exact = false;
 };
 
+std::optional<uint32_t> modern_invalidate_scope(const AcquirePoint &cache) {
+  if (cache.instruction->mnemonic() != "global_inv" || cache.bytes.size() != 12)
+    return std::nullopt;
+  std::array<uint32_t, 3> words = {};
+  std::memcpy(words.data(), cache.bytes.data(), cache.bytes.size());
+  // Both profiles use the native operand-free GLOBAL_INV encoding. SADDR is
+  // the null register; only the two SCOPE bits may vary in the remaining words.
+  constexpr uint32_t kScopeMask = 3u << 18;
+  if (words[0] != 0xee0ac07cu || (words[1] & ~kScopeMask) != 0 || words[2] != 0)
+    return std::nullopt;
+  return (words[1] & kScopeMask) >> 18;
+}
+
+bool completes_global_loads(const AcquirePoint &point) {
+  if (point.bytes.size() != sizeof(uint32_t))
+    return false;
+  uint32_t word = 0;
+  std::memcpy(&word, point.bytes.data(), sizeof(word));
+  // S_WAIT_LOADCNT uses SIMM16[5:0]. S_WAIT_LOADCNT_DSCNT uses
+  // SIMM16[13:8] for LOADcnt and [5:0] for DScnt, which need not be zero.
+  const std::string_view form = point.instruction->mnemonic();
+  return (form == "s_wait_loadcnt" && word == 0xbfc00000u) ||
+         (form == "s_wait_loadcnt_dscnt" && (word & ~0x3fu) == 0xbfc80000u);
+}
+
 bool compatible_endpoints(const AcquirePoint &load, const AcquirePoint &cache) {
   return load.exact && cache.exact && load.container && cache.container &&
          load.container == cache.container && !load.owners.empty() && load.owners == cache.owners;
@@ -210,7 +235,7 @@ bool scan_bookkeeping(const BasicBlock &block, uint64_t begin, uint64_t end,
         static_cast<uint64_t>(instruction.size()) > end - offset)
       return false;
     proof.proof_offsets.push_back(offset);
-    if (collect_waits && instruction.mnemonic().starts_with("s_wait"))
+    if (collect_waits && completes_global_loads(point->second))
       proof.waits.push_back(member_of(instruction));
     expected += static_cast<uint64_t>(instruction.size());
   }
@@ -457,6 +482,11 @@ FailureOr<OrdinaryAcquireInventory> discover_ordinary_acquires(const FaultMutati
       if (profile->classify_cache(cache.instruction->mnemonic()) != AcquireCacheKind::Single ||
           !compatible_endpoints(load, cache))
         continue;
+      if (cache.instruction->mnemonic() == "global_inv") {
+        const std::optional<uint32_t> cache_scope = modern_invalidate_scope(cache);
+        if (!cache_scope || !decoded->raw_scope || *cache_scope < *decoded->raw_scope)
+          continue;
+      }
       const std::optional<AcquirePathProof> proof = prove_acquire_path(load, cache, points);
       if (proof)
         single_matches.push_back({.caches = {&cache}, .proof = *proof});

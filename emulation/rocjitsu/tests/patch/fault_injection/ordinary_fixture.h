@@ -58,13 +58,15 @@ inline constexpr std::array<OrdinaryTargetCase, 6> kOrdinaryTargetCases = {{
      .name = "Gfx1200Wave64"},
 }};
 
-// Literal encodings come from the original ordinary acquire fixtures. Keeping
-// cache scope zero also protects the accepted load-scope != cache-scope case.
+// Literal native encodings, independently checked with llvm-mc on both families.
 inline std::array<uint32_t, 3> ordinary_load_words(uint32_t scope = 2, int32_t offset = 0) {
   return {0xee050004u, 7u | (scope << 18),
           ((static_cast<uint32_t>(offset) & 0xffffffu) << 8) | 10u};
 }
-inline constexpr std::array<uint32_t, 3> kOrdinaryAcquireCache = {0xee0ac000u, 0, 0};
+inline constexpr std::array<uint32_t, 3> ordinary_cache_words(uint32_t scope = 2) {
+  return {0xee0ac07cu, scope << 18, 0};
+}
+inline constexpr std::array<uint32_t, 3> kOrdinaryAcquireCache = ordinary_cache_words();
 inline constexpr uint32_t kOrdinaryWaitLoadZero = 0xbfc00000u;
 inline constexpr uint32_t kOrdinaryDelay = 0xbf870001u;
 
@@ -152,14 +154,15 @@ inline std::vector<uint8_t> make_ordinary_words_elf(const OrdinaryTargetCase &fi
 
 inline std::vector<uint32_t> ordinary_acquire_words(uint32_t scope = 2, int32_t offset = 0,
                                                     bool delay = false, bool second_cache = false) {
+  const std::array<uint32_t, 3> cache = ordinary_cache_words(scope);
   const std::array<uint32_t, 3> load = ordinary_load_words(scope, offset);
   std::vector<uint32_t> words(load.begin(), load.end());
   words.push_back(kOrdinaryWaitLoadZero);
   if (delay)
     words.push_back(kOrdinaryDelay);
-  words.insert(words.end(), kOrdinaryAcquireCache.begin(), kOrdinaryAcquireCache.end());
+  words.insert(words.end(), cache.begin(), cache.end());
   if (second_cache)
-    words.insert(words.end(), kOrdinaryAcquireCache.begin(), kOrdinaryAcquireCache.end());
+    words.insert(words.end(), cache.begin(), cache.end());
   return words;
 }
 
