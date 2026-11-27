@@ -1925,6 +1925,23 @@ protected:
                 }));
         }
 
+        // Gather, Scatter and AlltoAllv have no unified selector to query; their log checks below are the contract.
+        const bool queryable = coll == Coll::AllGather || coll == Coll::AlltoAll || coll == Coll::AllReduce;
+        if(queryable && (coll == Coll::AllReduce ? isCeAllReduceExpected() : isCeExpected()))
+        {
+            const ncclFunc_t func = coll == Coll::AllGather  ? ncclFuncAllGather
+                                    : coll == Coll::AlltoAll ? ncclFuncAlltoAll
+                                                             : ncclFuncAllReduce;
+            int algo = 0, proto = 0, nChannels = 0;
+            ASSERT_EQ(ncclSuccess, rcclGetCollImplInfo(getActiveCommunicator(), func, count, ncclFloat32, ncclSum,
+                                                       send.ptr, recv.ptr, /*graphCapturing=*/0, &algo, &proto,
+                                                       &nChannels))
+                << testId << ": rcclGetCollImplInfo failed";
+            EXPECT_TRUE(coll == Coll::AllReduce ? isCeAllReduceAlgo(algo)
+                                                : algo == static_cast<int>(RCCL_CE_REGISTERED))
+                << testId << ": rcclGetCollImplInfo reports algo " << algo << ", not a CE path";
+        }
+
         if(coll == Coll::AllReduce)
             assertCEAllReducePathTaken(testId);
         else if(scatter || coll == Coll::Gather)
