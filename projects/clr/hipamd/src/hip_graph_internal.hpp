@@ -48,11 +48,10 @@ struct GraphRecapture {
   size_t next = 0;                    //!< First unmatched original.
   hipGraphRecaptureCallbackData callback{};
   bool terminated = false;
-  bool callbackInProgress = false;       //!< Capture from callbackThread fails. Other threads wait.
-  std::thread::id callbackThread;        //!< Valid while callbackInProgress.
-  bool* callbackEndedCapture = nullptr;  //!< Matcher's flag, valid while callbackInProgress. Set
-                                         //!< when callbackThread ends the capture; the state is
-                                         //!< freed then.
+  std::thread::id callbackThread;  //!< Thread running the callback, empty otherwise. Capture from
+                                   //!< it fails; other threads wait.
+
+  bool CallbackRunning() const { return callbackThread != std::thread::id(); }
 };
 enum class GraphMemcpyNodeKind {
   None,
@@ -515,6 +514,13 @@ class GraphNode : public hipGraphNodeDOTAttribute {
   virtual bool HasSameTopology(const GraphNode* node) const { return true; }
   // Default false: conservatively forces SetParams for node types without an override.
   virtual bool HasSameParams(const GraphNode* node) const { return false; }
+  // Recapture uses these instead of HasSameParams and SetParams, which hipGraphExecUpdate uses.
+  //! Parameters that a recapture compares and reports to its callback.
+  virtual bool HasSameRecaptureParams(const GraphNode* node) const { return HasSameParams(node); }
+  //! Copies what a recapture applies without comparing it or calling the callback.
+  virtual void CopyAttributesForRecapture(const GraphNode* node) {}
+  //! Applies a recaptured node's parameters to this graph node.
+  virtual hipError_t SetParamsForRecapture(GraphNode* node) { return SetParams(node); }
   virtual GraphMemcpyNodeKind GetMemcpyNodeKind() const { return GraphMemcpyNodeKind::None; }
   virtual void SetCapturedPriority(int priority) {}
   virtual void GenerateDOT(std::ostream& fout, hipGraphDebugDotFlags flag) {}
@@ -2079,6 +2085,37 @@ class GraphKernelNode : public GraphNode {
     return CopyAttr(&src);
   }
 
+  //! Launch attributes are not recapture parameters.
+  bool HasSameRecaptureParams(const GraphNode* node) const override {
+    return HasSameLaunchParams(*static_cast<const GraphKernelNode*>(node));
+  }
+
+  void CopyAttributesForRecapture(const GraphNode* node) override {
+    (void)CopyAttributesFrom(*static_cast<const GraphKernelNode*>(node));
+  }
+
+  //! SetParams rejects a change of cooperative mode, which a recapture accepts, so the attributes
+  //! are copied first. A failed update restores them and leaves the node unchanged.
+  hipError_t SetParamsForRecapture(GraphNode* node) override {
+    const int coopKernel = coopKernel_;
+    const dim3 clusterDim = clusterDim_;
+    const bool clusterDimsSpecified = clusterDimsSpecified_;
+    const hipAccessPolicyWindow accessPolicyWindow = accessPolicyWindow_;
+    const int cooperative = cooperative_;
+    const int priority = priority_;
+    CopyAttributesForRecapture(node);
+    const hipError_t status = SetParams(node);
+    if (status != hipSuccess) {
+      coopKernel_ = coopKernel;
+      clusterDim_ = clusterDim;
+      clusterDimsSpecified_ = clusterDimsSpecified;
+      accessPolicyWindow_ = accessPolicyWindow;
+      cooperative_ = cooperative;
+      priority_ = priority;
+    }
+    return status;
+  }
+
   //! False when SetParams(newNode) would fail to resolve newNode's function on the current device.
   bool CanResolveFunction(const GraphKernelNode& newNode) const {
     // An unchanged function was already resolved for this node.
@@ -3500,6 +3537,11 @@ class GraphMemsetNode : public GraphNode {
   hipError_t SetParams(GraphNode* node) override {
     return SetParamsFrom(*static_cast<GraphMemsetNode const*>(node), true);
   }
+
+  //! The update targets the graph node, not an exec, so it may change the 2D/3D shape.
+  hipError_t SetParamsForRecapture(GraphNode* node) override {
+    return SetParamsFrom(*static_cast<GraphMemsetNode const*>(node), false);
+  }
 };
 
 class GraphEventRecordNode : public GraphNode {
@@ -3667,6 +3709,9 @@ class GraphEmptyNode : public GraphNode {
   GraphEmptyNode& operator=(const GraphEmptyNode&) = delete;
 
   GraphNode* clone() const override { return new GraphEmptyNode(*this); }
+
+  //! An empty node has no parameters.
+  bool HasSameRecaptureParams(const GraphNode* node) const override { return true; }
 
   bool GraphCaptureEnabled() override { return true; }
 

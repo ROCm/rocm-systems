@@ -76,7 +76,6 @@ inline hipMemcpy3DParms ihipLinearAsMemcpy3DParms(void* dst, const void* src, si
   return params;
 }
 
-static void NoteRecaptureCallbackEdit(const hip::Graph* graph, hipError_t error);
 static hipError_t RecaptureMatch(hip::Stream* capturing, hip::GraphRecapture& rc,
                                  hip::GraphNode* candidate, hip::GraphNode** matched,
                                  std::unique_lock<std::recursive_mutex> lock);
@@ -87,7 +86,6 @@ inline hipError_t ihipGraphAddNode(hip::GraphNode*& graphNode, hip::Graph* graph
   // A direct add to a graph that is being recaptured fails and adds nothing but recapture
   // continues (node was never inserted, so it is deleted here).
   if (!capture && graph->GetRecapturingStream() != nullptr) {
-    NoteRecaptureCallbackEdit(graph, hipErrorGraphRecaptureFailure);
     delete graphNode;
     graphNode = nullptr;
     return hipErrorGraphRecaptureFailure;
@@ -132,7 +130,7 @@ hipError_t ihipAddCapturedNode(hip::Stream* s, hip::GraphNode** node, int devId,
     std::unique_lock<std::recursive_mutex> lock = origin->LockCaptureState();
     hip::GraphRecapture* rc = origin->GetGraphRecapture();
     // The callback drops the lock while it runs. Another thread's capture waits for it to return.
-    while (rc != nullptr && rc->callbackInProgress &&
+    while (rc != nullptr && rc->CallbackRunning() &&
            rc->callbackThread != std::this_thread::get_id()) {
       lock.unlock();
       std::this_thread::yield();
@@ -1407,6 +1405,11 @@ hipError_t hipStreamEndCapture_common(hipStream_t stream, hip::Graph** pGraph) {
   if (!s->IsOriginStream()) {
     return hipErrorStreamCaptureUnmatched;
   }
+  // The recapture state stays in use until the callback returns. Ending the capture from the
+  // callback fails and the capture continues.
+  if (s->InRecaptureCallback()) {
+    return hipErrorIllegalState;
+  }
   // If mode is not hipStreamCaptureModeRelaxed, hipStreamEndCapture must be called on the stream
   // from the same thread
   const auto& it = std::find(hip::tls.capture_streams_.begin(), hip::tls.capture_streams_.end(), s);
@@ -1435,20 +1438,6 @@ hipError_t hipStreamEndCapture_common(hipStream_t stream, hip::Graph** pGraph) {
   }
 
   if (s->GetGraphRecapture() != nullptr) {
-    // Ending from the callback's thread returns the graph as is, even with unmatched nodes:
-    // the callback still holds an original node handle, so the graph must not be destroyed
-    // under it. EndCapture tells the matcher that the capture ended.
-    bool endFromCallback = false;
-    {
-      std::unique_lock<std::recursive_mutex> lock = s->LockCaptureState();
-      hip::GraphRecapture* rc = s->GetGraphRecapture();
-      endFromCallback = rc != nullptr && rc->callbackInProgress &&
-                        rc->callbackThread == std::this_thread::get_id();
-    }
-    if (endFromCallback) {
-      *pGraph = s->EndCapture();
-      return hipSuccess;
-    }
     // EndCapture waits for another thread's callback, then reads the cursor under the same
     // lock. An original node left unmatched invalidates the capture and yields no graph.
     *pGraph = s->EndCapture();
@@ -2644,7 +2633,6 @@ hipError_t hipGraphDestroyNode(hipGraphNode_t node) {
   }
   // Destroying a node while its graph is being recaptured is rejected and the node stays.
   if (n->GetParentGraph() != nullptr && n->GetParentGraph()->GetRecapturingStream() != nullptr) {
-    NoteRecaptureCallbackEdit(n->GetParentGraph(), hipErrorIllegalState);
     HIP_RETURN(hipErrorIllegalState);
   }
 
@@ -4150,21 +4138,6 @@ hipError_t ihipGraphNodeGetParams(const hip::GraphNode* n, hipGraphNodeParams* n
   return status;
 }
 
-// Set while this thread runs a recapture callback. A direct edit of the graph being recaptured
-// that is rejected from the callback is recorded here, and the capturing call that ran the
-// callback returns it after applying its update, as CUDA does.
-struct RecaptureCallbackScope {
-  const hip::Graph* graph;
-  hipError_t editError;
-};
-static thread_local RecaptureCallbackScope* tls_recaptureCallback = nullptr;
-
-static void NoteRecaptureCallbackEdit(const hip::Graph* graph, hipError_t error) {
-  if (tls_recaptureCallback != nullptr && tls_recaptureCallback->graph == graph) {
-    tls_recaptureCallback->editError = error;
-  }
-}
-
 static hipError_t FailRecaptureCandidate(hip::GraphNode* candidate, hip::GraphNode** matched) {
   delete candidate;
   *matched = nullptr;
@@ -4186,29 +4159,6 @@ static bool RecaptureDepsMatch(const std::vector<hip::GraphNode*>& frontier,
     }
   }
   return true;
-}
-
-// Launch attributes are not parameters. A kernel whose grid, function and arguments match is
-// equal even when priority, cooperative mode, cluster dimensions or the access-policy window
-// differ. Those are copied onto the original node with no callback.
-static bool RecaptureParamsEqual(const hip::GraphNode* original, const hip::GraphNode* candidate) {
-  // An empty node has no parameters. The base HasSameParams returns false for it.
-  if (original->GetType() == hipGraphNodeTypeEmpty) {
-    return true;
-  }
-  if (original->GetType() == hipGraphNodeTypeKernel) {
-    return static_cast<const hip::GraphKernelNode*>(original)->HasSameLaunchParams(
-        *static_cast<const hip::GraphKernelNode*>(candidate));
-  }
-  return original->HasSameParams(candidate);
-}
-
-static void RecaptureCopyAttributes(hip::GraphNode* original, const hip::GraphNode* candidate) {
-  if (original->GetType() != hipGraphNodeTypeKernel) {
-    return;
-  }
-  (void)static_cast<hip::GraphKernelNode*>(original)->CopyAttributesFrom(
-      *static_cast<const hip::GraphKernelNode*>(candidate));
 }
 
 // The candidate shares the original's parent graph, so the device rule in ihipNodeUpdateStatus
@@ -4246,7 +4196,7 @@ static hipError_t RecaptureMatch(hip::Stream* capturing, hip::GraphRecapture& rc
                                  hip::GraphNode* candidate, hip::GraphNode** matched,
                                  std::unique_lock<std::recursive_mutex> lock) {
   // Capture from the callback's thread fails this operation only. The outer match continues.
-  if (rc.callbackInProgress || rc.terminated || rc.next == rc.originals.size()) {
+  if (rc.CallbackRunning() || rc.terminated || rc.next == rc.originals.size()) {
     return FailRecaptureCandidate(candidate, matched);
   }
 
@@ -4257,8 +4207,10 @@ static hipError_t RecaptureMatch(hip::Stream* capturing, hip::GraphRecapture& rc
     return FailRecaptureCandidate(candidate, matched);
   }
 
-  if (RecaptureDeviceMatch(capturing, original) && RecaptureParamsEqual(original, candidate)) {
-    RecaptureCopyAttributes(original, candidate);
+  // A kernel whose launch attributes alone differ (priority, cooperative mode, cluster dimensions,
+  // access-policy window) is equal. The attributes are copied with no callback.
+  if (RecaptureDeviceMatch(capturing, original) && original->HasSameRecaptureParams(candidate)) {
+    original->CopyAttributesForRecapture(candidate);
     RecaptureRecordMatch(capturing, rc, original, matched);
     delete candidate;
     return hipSuccess;
@@ -4266,7 +4218,6 @@ static hipError_t RecaptureMatch(hip::Stream* capturing, hip::GraphRecapture& rc
 
   const hipGraphRecaptureStatus status = RecaptureUpdateStatus(capturing, original, candidate);
   hipError_t callbackResult = hipSuccess;
-  RecaptureCallbackScope callbackScope{original->GetParentGraph(), hipSuccess};
   if (rc.callback.callbackFunc != nullptr) {
     hipGraphNodeParams originalParams{};
     hipGraphNodeParams recaptureParams{};
@@ -4274,30 +4225,14 @@ static hipError_t RecaptureMatch(hip::Stream* capturing, hip::GraphRecapture& rc
     (void)ihipGraphNodeGetParams(candidate, &recaptureParams);
     hipGraphRecaptureCallback_t callback = rc.callback.callbackFunc;
     void* userData = rc.callback.userData;
-    bool captureEnded = false;
-    rc.callbackInProgress = true;
     rc.callbackThread = std::this_thread::get_id();
-    rc.callbackEndedCapture = &captureEnded;
 
     // Drop the lock because cb can call apis that need it again
     lock.unlock();
-    RecaptureCallbackScope* outerScope = tls_recaptureCallback;
-    tls_recaptureCallback = &callbackScope;
     callbackResult = callback(userData, reinterpret_cast<hipGraphNode_t>(original), &originalParams,
                               &recaptureParams, status);
-    tls_recaptureCallback = outerScope;
-    // The callback may have ended the capture and destroyed this stream. The flag is on this
-    // stack, so it is readable without the stream lock, which may already be gone.
-    if (captureEnded) {
-      delete candidate;
-      *matched = nullptr;
-      return hipErrorGraphRecaptureFailure;
-    }
-
     lock.lock();
-    rc.callbackInProgress = false;
     rc.callbackThread = std::thread::id();
-    rc.callbackEndedCapture = nullptr;
   }
 
   if (status == hipGraphRecaptureError || callbackResult != hipSuccess) {
@@ -4314,23 +4249,7 @@ static hipError_t RecaptureMatch(hip::Stream* capturing, hip::GraphRecapture& rc
   }
 
   // Cb accepted the changes or no cb happened, apply the changes.
-  // Copy cooperative mode before SetParams, which rejects a cooperative-mode change. Keep the
-  // original's attributes so a failed update leaves the node unchanged.
-  std::unique_ptr<hip::GraphNode> savedAttributes;
-  if (original->GetType() == hipGraphNodeTypeKernel) {
-    savedAttributes.reset(original->clone());
-  }
-  RecaptureCopyAttributes(original, candidate);
-  // The update targets the graph node, not an exec, so a memset may change its shape.
-  const hipError_t updateStatus =
-      original->GetType() == hipGraphNodeTypeMemset
-          ? static_cast<hip::GraphMemsetNode*>(original)->SetParamsFrom(
-                *static_cast<const hip::GraphMemsetNode*>(candidate), false)
-          : original->SetParams(candidate);
-  if (updateStatus != hipSuccess) {
-    if (savedAttributes != nullptr) {
-      RecaptureCopyAttributes(original, savedAttributes.get());
-    }
+  if (original->SetParamsForRecapture(candidate) != hipSuccess) {
     rc.terminated = true;
     delete candidate;
     *matched = nullptr;
@@ -4339,8 +4258,7 @@ static hipError_t RecaptureMatch(hip::Stream* capturing, hip::GraphRecapture& rc
 
   RecaptureRecordMatch(capturing, rc, original, matched);
   delete candidate;
-  // The update stays applied and the recapture continues.
-  return callbackScope.editError;
+  return hipSuccess;
 }
 
 hipError_t hipGraphNodeSetParams(hipGraphNode_t node, hipGraphNodeParams* nodeParams) {

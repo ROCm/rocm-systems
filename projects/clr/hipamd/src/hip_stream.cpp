@@ -155,6 +155,17 @@ void Stream::ClearGraphRecapture() {
 }
 
 // ================================================================================================
+bool Stream::InRecaptureCallback() {
+  hip::Stream* owner = captureOwner_;
+  if (owner == nullptr) {
+    return false;
+  }
+  std::scoped_lock lock(owner->lock_);
+  const hip::GraphRecapture* rc = owner->graphRecapture_.get();
+  return rc != nullptr && rc->callbackThread == std::this_thread::get_id();
+}
+
+// ================================================================================================
 hip::Graph* Stream::EndCapture(bool preserveInvalidated) {
   if (!originStream_ && captureOwner_ != nullptr) {
     // A participant leaving the capture on its own, via hipStreamDestroy or Detach.
@@ -165,30 +176,20 @@ hip::Graph* Stream::EndCapture(bool preserveInvalidated) {
   // Recapture teardown runs under lock_ so a captured operation cannot match against nodes
   // that are about to be destroyed. The graph destructor runs after the unlock: user-object
   // callbacks must be able to take this lock. A recapture callback drops lock_ while it runs;
-  // wait that out first so the callback still has live node handles. The callback's own
-  // hipStreamEndCapture does not wait.
+  // wait that out first so the callback still has live node handles. hipStreamEndCapture and
+  // hipStreamDestroy reject a call from the callback itself.
   if (originStream_ && graphRecapture_ != nullptr) {
     std::unique_ptr<hip::Graph> destroyAfterUnlock;
     hip::Graph* graph = nullptr;
     std::unique_lock<std::recursive_mutex> lock(lock_);
-    // hipStreamEndCapture and hipStreamDestroy from the callback thread must return. The
-    // matcher reads the flag after the callback and does not lock this stream again.
-    const bool endedByCallback = graphRecapture_->callbackInProgress &&
-                                 graphRecapture_->callbackThread == std::this_thread::get_id();
-    if (endedByCallback) {
-      *graphRecapture_->callbackEndedCapture = true;
-    }
-    while (graphRecapture_ != nullptr && graphRecapture_->callbackInProgress &&
-           !*graphRecapture_->callbackEndedCapture) {
+    while (graphRecapture_ != nullptr && graphRecapture_->CallbackRunning()) {
       lock.unlock();
       std::this_thread::yield();
       lock.lock();
     }
     // next is advanced before the matcher drops this lock, so a callback that just accepted
-    // the last node is complete here. Ending from that callback's own thread still returns
-    // the graph with whatever nodes remain unmatched.
-    if (!endedByCallback && graphRecapture_ != nullptr &&
-        graphRecapture_->next != graphRecapture_->originals.size()) {
+    // the last node is complete here.
+    if (graphRecapture_ != nullptr && graphRecapture_->next != graphRecapture_->originals.size()) {
       SetCaptureStatus(hipStreamCaptureStatusInvalidated);
     }
     if (captureGraph_ != nullptr) {
@@ -622,6 +623,10 @@ hipError_t hipStreamDestroy(hipStream_t stream) {
     HIP_RETURN(hipErrorInvalidHandle);
   }
   hip::Stream* s = reinterpret_cast<hip::Stream*>(stream);
+  // The matcher keeps using the capturing streams after the recapture callback returns.
+  if (s->InRecaptureCallback()) {
+    HIP_RETURN(hipErrorIllegalState);
+  }
   if (s->GetCaptureStatus() != hipStreamCaptureStatusNone) {
     if (s->IsOriginStream()) {
       s->SetCaptureStatus(hipStreamCaptureStatusInvalidated);
