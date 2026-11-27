@@ -587,7 +587,6 @@ struct RoundLog
     std::vector<int> posts;
     std::vector<std::pair<void*, bool>> retired;
     int failPostAt = -1;
-    bool outstanding = true;
 };
 RoundLog* g_roundLog = nullptr;
 
@@ -606,8 +605,6 @@ ncclResult_t FakeRoundBuild(const rcclRmaRoundOp* op, ibv_send_wr* wr, ibv_sge* 
     return ncclSuccess;
 }
 
-bool FakeRoundOutstanding(const rcclRmaRoundOp*) { return g_roundLog->outstanding; }
-
 ncclResult_t FakeRoundPost(rcclRmaRoundOp*, ibv_send_wr*, int nWr, int* posted)
 {
     const bool fail = (int)g_roundLog->posts.size() == g_roundLog->failPostAt;
@@ -620,8 +617,7 @@ void FakeRoundRetire(rcclRmaRoundOp* op, bool ok, int, int) { g_roundLog->retire
 
 bool FakeRoundFailed(const rcclRmaRoundOp*) { return false; }
 
-const rcclRmaRoundHooks kFakeRoundHooks = {FakeRoundBuild, FakeRoundOutstanding, FakeRoundPost, FakeRoundRetire,
-                                           FakeRoundFailed};
+const rcclRmaRoundHooks kFakeRoundHooks = {FakeRoundBuild, FakeRoundPost, FakeRoundRetire, FakeRoundFailed};
 
 class RmaRoundTest : public ::testing::Test
 {
@@ -678,16 +674,6 @@ TEST_F(RmaRoundTest, PumpPostsOneRoundAtATimeAndRetiresOnTheLast)
     EXPECT_EQ(log.retired[1], std::make_pair((void*)&b, true));
     EXPECT_EQ(q.head, nullptr);
     EXPECT_EQ(q.tail, nullptr);
-}
-
-// A plugin that tracks completion itself can let the next round post as soon as the previous one is done.
-TEST_F(RmaRoundTest, PumpPostsTheNextRoundOnceThePluginSaysTheLastOneIsDone)
-{
-    Queue(&a, 130);
-    rcclRmaRoundPump(&kFakeRoundHooks, &q);
-    log.outstanding = false;
-    rcclRmaRoundPump(&kFakeRoundHooks, &q);
-    EXPECT_EQ(log.posts, std::vector<int>({64, 64}));
 }
 
 TEST_F(RmaRoundTest, FailedRoundRetiresItsOpAndTheNextOpStillPosts)

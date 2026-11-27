@@ -51,8 +51,6 @@ struct rcclRmaRoundHooks {
   // Up to maxWr WRs from the op's current offsets; *covered is the bytes they move.
   ncclResult_t (*build)(const struct rcclRmaRoundOp* op, struct ibv_send_wr* wr, struct ibv_sge* sge, int maxWr,
                         int* nWr, uint64_t* covered);
-  // Asked only with roundInFlight set: true while that round has not completed.
-  bool (*outstanding)(const struct rcclRmaRoundOp* op);
   // Stamp and post one round; *posted is the WRs the provider accepted.
   ncclResult_t (*post)(struct rcclRmaRoundOp* op, struct ibv_send_wr* wr, int nWr, int* posted);
   // The op leaves the queue: its last round posted (ok), or a round failed after posted of nWr WRs.
@@ -222,15 +220,15 @@ static inline void rcclRmaRoundPump(const struct rcclRmaRoundHooks* hooks, struc
   while (q->head != NULL) {
     struct rcclRmaRoundOp* op = q->head;
     if (!hooks->failed(op)) {
-      if (op->roundInFlight && hooks->outstanding(op)) return;
+      if (op->roundInFlight) return;
       if (rcclRmaRoundPostNext(hooks, op)) return;
     }
     rcclRmaRoundPop(q);
   }
 }
 
-// For plugins that complete a round by its tail CQE: true if that CQE ends req's in-flight round, which frees the
-// head for its next round without completing req.
+// A round completes with its tail CQE: true if that CQE ends req's in-flight round, which frees the head for its
+// next round without completing req.
 static inline bool rcclRmaRoundTailDone(struct rcclRmaRoundQueue* q, const void* req) {
   if (q == NULL || q->head == NULL || q->head->req != req || !q->head->roundInFlight) return false;
   q->head->roundInFlight = false;
