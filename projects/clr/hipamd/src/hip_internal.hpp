@@ -475,6 +475,8 @@ namespace hip {
     }
     void SetGraphRecapture(std::unique_ptr<hip::GraphRecapture> state);
     void ClearGraphRecapture();
+    /// True while the calling thread runs the recapture callback of this stream's capture.
+    bool InRecaptureCallback();
     /// Returns last captured graph node
     const std::vector<hip::GraphNode*>& GetLastCapturedNodes() const { return lastCapturedNodes_; }
     /// Set last captured graph node; copies stream priority onto kernel nodes.
