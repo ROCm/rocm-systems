@@ -80,6 +80,9 @@ set(_MICRO_TRANSPORT_DEFS
   NET_IB_CAST_QP_SHARING_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_cast/qp_sharing.cc"
   NET_IB_CAST_SCHEDULER_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_cast/scheduler.cc"
   NET_IB_OPS_FAULT_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_cast/net_ib_ops_fault.cc"
+  # IB-MSEG: hipify renames the fork's copies whose basenames net_ib/ (or src/) lists first.
+  NET_IB_MSEG_GDR_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/gdr_tmp.cc"
+  NET_IB_MSEG_GIN_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/gin_tmp.cc"
   NET_SOCKET_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_socket.cc"
   # common_tmp.cc: src/CMakeLists.txt lists transport/net_ib/common.cc first.
   NET_SOCKET_COMMON_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_socket/common_tmp.cc"
@@ -483,6 +486,27 @@ rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportNetIbCastGdr net_ib_
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_cast/capability.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_cast/init_tmp.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_telemetry.cc)
+
+rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportNetIbMsegGdr net_ib_multiseg/net-ib-multiseg-gdr-test.cc
+  PROCESS_ISOLATED
+  SOURCES
+    fakes/env_fakes.cc
+    fakes/gdr_peermem_fakes.cc
+    fakes/gdr_probe_fakes.cc
+    fakes/hip_fakes.cc
+    fakes/ibvwrap_fakes.cc
+    fakes/nccl_fakes.cc
+    fakes/os_fakes.cc
+    fakes/rocmwrap_fakes.cc)
+
+rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportNetIbMsegRmaSingleMr net_ib_multiseg/net-ib-multiseg-rma-single-mr-test.cc
+  SOURCES
+    fakes/env_fakes.cc
+    fakes/hip_fakes.cc
+    fakes/nccl_fakes.cc
+    fakes/rocmwrap_fakes.cc)
+# The test links only the single-MR registration; gin.cc's plugin tables must be discardable too.
+target_compile_options(rccl-UnitTestsMicroTransportNetIbMsegRmaSingleMr PRIVATE -fdata-sections)
 
 rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportNetIbCastGidInspect
   net_ib_cast/net-ib-cast-gid-inspect-test.cc

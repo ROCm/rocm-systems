@@ -1196,6 +1196,12 @@
         "NCCL_MULTI_SEGMENT_REGISTER": "1"
       }
     },
+    "net_plugin_selection_mseg": {
+      "extends": "net_plugin_selection",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
+    },
     "net_ib_initialization_mseg": {
       "extends": "mseg_base",
       "num_nodes": 1,
@@ -1406,6 +1412,11 @@
     {
       "config": "net_ib_transfer_mseg",
       "enabled": true
+    },
+    {
+      "config": "net_plugin_selection_mseg",
+      "enabled": true,
+      "smoke": true
     }
   ]
 }

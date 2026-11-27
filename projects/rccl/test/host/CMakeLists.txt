@@ -107,6 +107,17 @@ rccl_assert_source_line("${_rccl_src_root}/transport/net_ib/connect.cc"
 rccl_assert_source_line("${CMAKE_CURRENT_LIST_DIR}/fakes/transport_net_ib_fakes.cc"
   "DEFINE_NCCL_PARAM(ncclParamIbQpsPerConn, int32_t, NCCL_IB_QPS_PER_CONNECTION, 1, NCCL_PARAM_FLAG_NONE,"
   "the IbQpsPerConn fake default")
+# The IB-MSEG GDR test defines the two net_ib params its gdr.cc reads through externs.
+set(_rccl_mseg_gdr_test "${CMAKE_CURRENT_LIST_DIR}/transport/net_ib_multiseg/net-ib-multiseg-gdr-test.cc")
+rccl_assert_source_line("${_rccl_src_root}/transport/net_ib/gdr.cc"
+  "RCCL_PARAM(ForceEnableGdrdma, \"FORCE_ENABLE_GDRDMA\", -1)" "${_rccl_mseg_gdr_test}")
+rccl_assert_source_line("${_rccl_mseg_gdr_test}"
+  "g_loadParam(\"RCCL_FORCE_ENABLE_GDRDMA\", -1)" "the net_ib/gdr.cc ForceEnableGdrdma default")
+rccl_assert_source_line("${_rccl_src_root}/transport/net_ib/init.cc"
+  "NCCL_PARAM(IbPciRelaxedOrdering, \"IB_PCI_RELAXED_ORDERING\", 2)" "${_rccl_mseg_gdr_test}")
+rccl_assert_source_line("${_rccl_mseg_gdr_test}"
+  "g_loadParam(\"IB_PCI_RELAXED_ORDERING\", 2)" "the net_ib/init.cc IbPciRelaxedOrdering default")
+unset(_rccl_mseg_gdr_test)
 # The net_ib_cast connect / qp_sharing fakes repeat these params; both copies must agree.
 foreach(_param
     "NCCL_PARAM(IbCastTimeout, \"IB_TIMEOUT\", 20)"
