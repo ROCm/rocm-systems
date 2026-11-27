@@ -3429,9 +3429,12 @@ hipError_t hipDeviceGetStreamPriorityRange(int* leastPriority, int* greatestPrio
  * @brief Destroys the specified stream.
  *
  * @param[in] stream  Stream identifier
- * @returns #hipSuccess #hipErrorInvalidHandle
+ * @returns #hipSuccess #hipErrorInvalidHandle #hipErrorIllegalState
  *
  * Destroys the specified stream.
+ *
+ * A stream that belongs to a recapture cannot be destroyed from that recapture's callback; the
+ * call returns #hipErrorIllegalState.
  *
  * If commands are still executing on the specified stream, some may complete execution before the
  * queue is deleted.
@@ -9317,11 +9320,22 @@ hipError_t hipStreamBeginCaptureToGraph(hipStream_t stream, hipGraph_t graph,
  * unmatched. That includes a status of #hipGraphRecaptureError, a rejected update followed by
  * more nodes, an operation that does not match, and a node that was never recaptured. Rejecting
  * the update of the last node still consumes it, so end returns #hipSuccess and that node keeps
- * its previous parameters.
+ * its previous parameters, while the nodes matched before it keep their new ones.
+ *
+ * When ::hipStreamEndCapture fails, @p graph is destroyed and its handle must not be used again.
+ * The exception is a graph owned by a child graph node: it stays with its node, and its contents
+ * are undefined.
  *
  * A captured operation can return #hipErrorGraphRecaptureFailure. Adding a node directly to a
  * graph that is being recaptured returns #hipErrorGraphRecaptureFailure. ::hipGraphDestroyNode
- * returns #hipErrorIllegalState and leaves the node in place.
+ * and ::hipGraphDestroy return #hipErrorIllegalState and leave the node or graph in place.
+ *
+ * The callback runs on the thread of the captured operation, before that operation returns. The
+ * parameter pointers it receives are valid only during the call. HIP calls on the recapturing
+ * stream from the callback are not supported. ::hipStreamEndCapture and ::hipStreamDestroy called
+ * from the callback return #hipErrorIllegalState and the recapture continues. A graph edit that
+ * fails in the callback leaves its error as the thread's last error; the captured operation that
+ * ran the callback still succeeds.
  *
  * @param [in] stream - Stream to initiate recapture.
  * @param [in] mode - Controls the interaction of this capture sequence with other API calls that
@@ -9342,8 +9356,9 @@ hipError_t hipStreamBeginRecaptureToGraph(hipStream_t stream, hipStreamCaptureMo
  * @param [in] stream - Stream to end capture.
  * @param [out] pGraph - Captured graph. Set to NULL on every error.
  *
- * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorStreamCaptureInvalidated,
- * #hipErrorStreamCaptureUnjoined, #hipErrorGraphRecaptureFailure
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorIllegalState,
+ * #hipErrorStreamCaptureInvalidated, #hipErrorStreamCaptureUnjoined,
+ * #hipErrorGraphRecaptureFailure
  *
  */
 hipError_t hipStreamEndCapture(hipStream_t stream, hipGraph_t* pGraph);
@@ -9431,9 +9446,12 @@ hipError_t hipGraphCreate(hipGraph_t* pGraph, unsigned int flags);
 /**
  * @brief Destroys a graph
  *
+ * A graph that a stream is capturing or recapturing into cannot be destroyed until the capture
+ * ends.
+ *
  * @param [in] graph - instance of graph to destroy.
  *
- * @returns #hipSuccess, #hipErrorInvalidValue
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorIllegalState
  *
  */
 hipError_t hipGraphDestroy(hipGraph_t graph);
