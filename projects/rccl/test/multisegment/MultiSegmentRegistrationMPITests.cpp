@@ -45,22 +45,12 @@ TEST_F(UBR_MultiSegment, Generic)
     constexpr size_t kSegmentSize     = 32 * 1024 * 1024;
     constexpr int    kNumSegments     = 8;
 
-    int rank   = 0;
-    int nRanks = 0;
-    ncclCommUserRank(getActiveCommunicator(), &rank);
-    ncclCommCount(getActiveCommunicator(), &nRanks);
+    int rank = commRank();
+    int nRanks = commSize();
 
     SCOPED_TRACE("kNumSegments=" + std::to_string(kNumSegments));
 
-    MultiSegmentBuffer buf;
-    ASSERT_MPI_HELPER(
-        createMultiSegmentBuffer(dev, kSegmentSize, kNumSegments, buf));
-    auto vmmCleanup = makeScopeGuard([&]() { releaseMultiSegmentBuffer(buf); });
-    {
-        const std::string why = skipUnlessAllRanksAllocated(buf.totalSize != 0,
-            "Raw VMM (hipMemCreate / Reserve / Map) not supported on this runtime");
-        if (!why.empty()) GTEST_SKIP() << why;
-    }
+    MSEG_ALLOC_OR_SKIP(buf, dev, kSegmentSize, kNumSegments);
 
     const size_t halfSize = buf.totalSize / 2;
     ASSERT_EQ(halfSize % sizeof(T), 0u);
@@ -69,12 +59,7 @@ TEST_F(UBR_MultiSegment, Generic)
     void*  recvBuf = base + halfSize;
     size_t count   = halfSize / sizeof(T);
 
-    void* regHandle = nullptr;
-    ASSERT_MPI_EQ(ncclSuccess, ncclCommRegister(getActiveCommunicator(), buf.vaBase, buf.totalSize, &regHandle));
-    auto regCleanup = makeScopeGuard([&]() {
-        if (regHandle) HIP_EXPECT(ncclCommDeregister(getActiveCommunicator(), regHandle));
-    });
-    ASSERT_MPI_NE(regHandle, nullptr);
+    MSEG_REGISTER(regHandle, buf.vaBase, buf.totalSize);
 
     initSendBuffer<T>(sendBuf, count, rank);
 
@@ -157,14 +142,7 @@ TEST_F(UBR_MultiSegment, Generic_Reuse_BeforeCePlanBypassesRegistrationCache)
 
     constexpr size_t kRequestedSegmentSize = 32 * 1024 * 1024;
     constexpr int kNumSegments = 4;
-    MultiSegmentBuffer buf;
-    ASSERT_MPI_HELPER(createMultiSegmentBuffer(dev, kRequestedSegmentSize, kNumSegments, buf));
-    auto vmmCleanup = makeScopeGuard([&]() { releaseMultiSegmentBuffer(buf); });
-    {
-        const std::string why = skipUnlessAllRanksAllocated(buf.totalSize != 0,
-            "Raw VMM (hipMemCreate / Reserve / Map) not supported on this runtime");
-        if (!why.empty()) GTEST_SKIP() << why;
-    }
+    MSEG_ALLOC_OR_SKIP(buf, dev, kRequestedSegmentSize, kNumSegments);
 
     const size_t halfSize = buf.totalSize / 2;
     char* base = reinterpret_cast<char*>(buf.vaBase);
@@ -172,18 +150,10 @@ TEST_F(UBR_MultiSegment, Generic_Reuse_BeforeCePlanBypassesRegistrationCache)
     void* recvBuf = base + halfSize;
     const size_t count = halfSize / sizeof(T);
 
-    void* regHandle = nullptr;
-    ASSERT_MPI_EQ(ncclSuccess, ncclCommRegister(
-        getActiveCommunicator(), buf.vaBase, buf.totalSize, &regHandle));
-    auto regCleanup = makeScopeGuard([&]() {
-        if (regHandle) HIP_EXPECT(ncclCommDeregister(getActiveCommunicator(), regHandle));
-    });
-    ASSERT_MPI_NE(regHandle, nullptr);
+    MSEG_REGISTER(regHandle, buf.vaBase, buf.totalSize);
 
-    int rank = 0;
-    int nRanks = 0;
-    ncclCommUserRank(getActiveCommunicator(), &rank);
-    ncclCommCount(getActiveCommunicator(), &nRanks);
+    int rank = commRank();
+    int nRanks = commSize();
     initSendBuffer<T>(sendBuf, count, rank);
 
     for (int iteration = 0; iteration < 2; ++iteration) {
@@ -243,15 +213,7 @@ TEST_F(UBR_MultiSegment, NetProxyPartialFinalSegment)
     constexpr size_t kSegmentSize = 32 * 1024 * 1024;
     constexpr int kMappedSegments = 3;
     constexpr uint8_t kSentinel = 0xA7;
-    MultiSegmentBuffer buf;
-    ASSERT_MPI_HELPER(
-        createMultiSegmentBuffer(dev, kSegmentSize, kMappedSegments, buf));
-    auto vmmCleanup = makeScopeGuard([&]() { releaseMultiSegmentBuffer(buf); });
-    {
-        const std::string why = skipUnlessAllRanksAllocated(buf.totalSize != 0,
-            "Raw VMM (hipMemCreate / Reserve / Map) not supported on this runtime");
-        if (!why.empty()) GTEST_SKIP() << why;
-    }
+    MSEG_ALLOC_OR_SKIP(buf, dev, kSegmentSize, kMappedSegments);
 
     const size_t registeredBytes = 2 * buf.segmentSize + buf.segmentSize / 2;
     const size_t halfSize = registeredBytes / 2;
@@ -276,10 +238,8 @@ TEST_F(UBR_MultiSegment, NetProxyPartialFinalSegment)
     });
     ASSERT_MPI_NE(regHandle, nullptr);
 
-    int rank = 0;
-    int nRanks = 0;
-    ncclCommUserRank(getActiveCommunicator(), &rank);
-    ncclCommCount(getActiveCommunicator(), &nRanks);
+    int rank = commRank();
+    int nRanks = commSize();
     const size_t count = halfSize / sizeof(T);
     initSendBuffer<T>(sendBuf, count, rank);
 
@@ -356,14 +316,7 @@ TEST_F(UBR_MultiSegment, NetProxyPartialFinalSegment)
      constexpr size_t kRequestedSegmentSize = 128 * 1024 * 1024;
      constexpr int    kNumSegments          = 4;
  
-     MultiSegmentBuffer buf;
-     ASSERT_MPI_HELPER(createMultiSegmentBuffer(dev, kRequestedSegmentSize, kNumSegments, buf));
-     auto vmmCleanup = makeScopeGuard([&]() { releaseMultiSegmentBuffer(buf); });
-     {
-         const std::string why = skipUnlessAllRanksAllocated(buf.totalSize != 0,
-             "Raw VMM (hipMemCreate / Reserve / Map) not supported on this runtime");
-         if (!why.empty()) GTEST_SKIP() << why;
-     }
+     MSEG_ALLOC_OR_SKIP(buf, dev, kRequestedSegmentSize, kNumSegments);
  
      const size_t halfSize = buf.totalSize / 2;
      ASSERT_EQ(halfSize % sizeof(T), 0u);
@@ -372,17 +325,10 @@ TEST_F(UBR_MultiSegment, NetProxyPartialFinalSegment)
      void*  recvBuf = base + halfSize;
      size_t count   = halfSize / sizeof(T);
  
-     void* regHandle = nullptr;
-     ASSERT_MPI_EQ(ncclSuccess, ncclCommRegister(getActiveCommunicator(), buf.vaBase, buf.totalSize, &regHandle));
-     auto regCleanup = makeScopeGuard([&]() {
-         if (regHandle) HIP_EXPECT(ncclCommDeregister(getActiveCommunicator(), regHandle));
-     });
-     ASSERT_MPI_NE(regHandle, nullptr);
+     MSEG_REGISTER(regHandle, buf.vaBase, buf.totalSize);
  
-     int rank   = 0;
-     int nRanks = 0;
-     ncclCommUserRank(getActiveCommunicator(), &rank);
-     ncclCommCount(getActiveCommunicator(), &nRanks);
+     int rank = commRank();
+     int nRanks = commSize();
  
      initSendBuffer<T>(sendBuf, count, rank);
  
@@ -512,6 +458,50 @@ TEST_F(UBR_MultiSegment, DeepEP_HybridElasticRegistrationDisabled)
 TEST_F(UBR_MultiSegment, DeepEP_HybridSingleNodeElasticRegistrationDisabled)
 {
     runHybridWindowRegistration(/*singleNode=*/true, /*reject=*/true);
+}
+
+/**
+ * @brief Segment handle types (FABRIC under NCCL_MNNVL_ENABLE=1, POSIX fd otherwise).
+ *
+ * An allocation carries a single handle type and host VMM can only be a POSIX fd, so RCCL shares each segment with
+ * the type it was created with, whatever the communicator's ncclCuMemHandleType is. Each layout runs both through a
+ * symmetric window (LSA import and map per segment, checked by reading every peer's segments) and through
+ * ncclCommRegister (P2P IPC import per segment). Layouts with FABRIC segments skip where FABRIC export does not work.
+ */
+namespace
+{
+constexpr size_t kHandleTypeSegBytes = 4 * 1024 * 1024;
+// Smaller AllReduces take the CE or symmetric path and never reach P2P IPC registration (see Generic).
+constexpr size_t kHandleTypeIpcSegBytes = 32 * 1024 * 1024;
+}
+
+TEST_F(UBR_MultiSegment, HandleType_FabricDeviceWindow)
+{
+    runHandleTypeWindowCase(std::vector<RCCLTestHelpers::VmmSegSpec>(4, fabricSeg(kHandleTypeSegBytes)));
+}
+
+TEST_F(UBR_MultiSegment, HandleType_MixedDeviceWindow)
+{
+    runHandleTypeWindowCase({fabricSeg(kHandleTypeSegBytes), posixSeg(kHandleTypeSegBytes),
+                             fabricSeg(kHandleTypeSegBytes), posixSeg(kHandleTypeSegBytes)});
+}
+
+// DeepEP-style elastic window under MNNVL: FABRIC GPU segments followed by a POSIX-fd CPU segment.
+TEST_F(UBR_MultiSegment, HandleType_FabricDeviceHostWindow)
+{
+    runHandleTypeWindowCase({fabricSeg(kHandleTypeSegBytes), fabricSeg(kHandleTypeSegBytes),
+                             fabricSeg(kHandleTypeSegBytes), hostSeg(kHandleTypeSegBytes)});
+}
+
+TEST_F(UBR_MultiSegment, HandleType_FabricDeviceIpcRegistration)
+{
+    runHandleTypeIpcCase(std::vector<RCCLTestHelpers::VmmSegSpec>(4, fabricSeg(kHandleTypeIpcSegBytes)));
+}
+
+TEST_F(UBR_MultiSegment, HandleType_MixedDeviceIpcRegistration)
+{
+    runHandleTypeIpcCase({fabricSeg(kHandleTypeIpcSegBytes), posixSeg(kHandleTypeIpcSegBytes),
+                          fabricSeg(kHandleTypeIpcSegBytes), posixSeg(kHandleTypeIpcSegBytes)});
 }
 
  /**
@@ -658,19 +648,10 @@ TEST_F(UBR_MultiSegment, GenericGraph)
     constexpr size_t kSegmentSize = 32 * 1024 * 1024;
     constexpr int    kNumSegments = 8;
 
-    int rank   = 0;
-    int nRanks = 0;
-    ncclCommUserRank(getActiveCommunicator(), &rank);
-    ncclCommCount(getActiveCommunicator(), &nRanks);
+    int rank = commRank();
+    int nRanks = commSize();
 
-    MultiSegmentBuffer buf;
-    ASSERT_MPI_HELPER(createMultiSegmentBuffer(dev, kSegmentSize, kNumSegments, buf));
-    auto vmmCleanup = makeScopeGuard([&]() { releaseMultiSegmentBuffer(buf); });
-    {
-        const std::string why = skipUnlessAllRanksAllocated(buf.totalSize != 0,
-            "Raw VMM (hipMemCreate / Reserve / Map) not supported on this runtime");
-        if (!why.empty()) GTEST_SKIP() << why;
-    }
+    MSEG_ALLOC_OR_SKIP(buf, dev, kSegmentSize, kNumSegments);
 
     const size_t halfSize = buf.totalSize / 2;
     ASSERT_EQ(halfSize % sizeof(T), 0u);
@@ -754,19 +735,10 @@ TEST_F(UBR_MultiSegment, MultiSegmentRegisterOff_SliceSkipsNet)
     constexpr size_t kSegmentSize = 32 * 1024 * 1024;
     constexpr int    kNumSegments = 8;
 
-    int rank   = 0;
-    int nRanks = 0;
-    ncclCommUserRank(getActiveCommunicator(), &rank);
-    ncclCommCount(getActiveCommunicator(), &nRanks);
+    int rank = commRank();
+    int nRanks = commSize();
 
-    MultiSegmentBuffer buf;
-    ASSERT_MPI_HELPER(createMultiSegmentBuffer(dev, kSegmentSize, kNumSegments, buf));
-    auto vmmCleanup = makeScopeGuard([&]() { releaseMultiSegmentBuffer(buf); });
-    {
-        const std::string why = skipUnlessAllRanksAllocated(buf.totalSize != 0,
-            "Raw VMM (hipMemCreate / Reserve / Map) not supported on this runtime");
-        if (!why.empty()) GTEST_SKIP() << why;
-    }
+    MSEG_ALLOC_OR_SKIP(buf, dev, kSegmentSize, kNumSegments);
 
     const size_t sliceSize = kSegmentSize / 2;
     char*  base    = reinterpret_cast<char*>(buf.vaBase);
@@ -774,12 +746,7 @@ TEST_F(UBR_MultiSegment, MultiSegmentRegisterOff_SliceSkipsNet)
     void*  recvBuf = base + sliceSize;
     size_t count   = sliceSize / sizeof(T);
 
-    void* regHandle = nullptr;
-    ASSERT_MPI_EQ(ncclSuccess, ncclCommRegister(getActiveCommunicator(), buf.vaBase, buf.totalSize, &regHandle));
-    auto regCleanup = makeScopeGuard([&]() {
-        if (regHandle) HIP_EXPECT(ncclCommDeregister(getActiveCommunicator(), regHandle));
-    });
-    ASSERT_MPI_NE(regHandle, nullptr);
+    MSEG_REGISTER(regHandle, buf.vaBase, buf.totalSize);
 
     initSendBuffer<T>(sendBuf, count, rank);
     ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum,
@@ -824,19 +791,10 @@ TEST_F(UBR_MultiSegment, MultiSegmentRegisterOff_GraphSliceSkipsNet)
     constexpr size_t kSegmentSize = 32 * 1024 * 1024;
     constexpr int    kNumSegments = 8;
 
-    int rank   = 0;
-    int nRanks = 0;
-    ncclCommUserRank(getActiveCommunicator(), &rank);
-    ncclCommCount(getActiveCommunicator(), &nRanks);
+    int rank = commRank();
+    int nRanks = commSize();
 
-    MultiSegmentBuffer buf;
-    ASSERT_MPI_HELPER(createMultiSegmentBuffer(dev, kSegmentSize, kNumSegments, buf));
-    auto vmmCleanup = makeScopeGuard([&]() { releaseMultiSegmentBuffer(buf); });
-    {
-        const std::string why = skipUnlessAllRanksAllocated(buf.totalSize != 0,
-            "Raw VMM (hipMemCreate / Reserve / Map) not supported on this runtime");
-        if (!why.empty()) GTEST_SKIP() << why;
-    }
+    MSEG_ALLOC_OR_SKIP(buf, dev, kSegmentSize, kNumSegments);
 
     const size_t sliceSize = kSegmentSize / 2;
     char*  base    = reinterpret_cast<char*>(buf.vaBase);
