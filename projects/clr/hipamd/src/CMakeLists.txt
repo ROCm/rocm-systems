@@ -9,6 +9,14 @@ set(VERSION_MINOR_AMDHIP ${HIP_VERSION_MINOR})
 
 option(BUILD_SHARED_LIBS "Build the shared library" ON)
 
+option(HIP_BYPASS_DISPATCH_TABLE
+  "Diagnostic: make the public HIP API trampolines call implementations directly \
+instead of through the runtime dispatch table. This breaks HRR capture and the \
+built-in CLR profiler, which work by swapping dispatch table entries. Intended only \
+for local static-link test-selection tooling (giving each API a real, traceable \
+strong reference for precise linker-map analysis) -- never for production or \
+shared-library builds." OFF)
+
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
 
 if(BUILD_SHARED_LIBS)
@@ -22,6 +30,13 @@ if(BUILD_SHARED_LIBS)
   endif()
 else()
   add_library(amdhip64 STATIC $<TARGET_OBJECTS:rocclr>)
+endif()
+
+if(HIP_BYPASS_DISPATCH_TABLE)
+  if(BUILD_SHARED_LIBS)
+    message(WARNING "HIP_BYPASS_DISPATCH_TABLE is intended for static diagnostic builds only")
+  endif()
+  target_compile_definitions(amdhip64 PRIVATE HIP_BYPASS_DISPATCH_TABLE=1)
 endif()
 
 set_target_properties(amdhip64 PROPERTIES

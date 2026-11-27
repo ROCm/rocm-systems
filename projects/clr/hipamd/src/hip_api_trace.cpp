@@ -971,6 +971,8 @@ hipError_t hipArrayGetMemoryRequirements(hipArrayMemoryRequirements* memoryRequi
                                          hipArray_t array, hipDevice_t device);
 }  // namespace hip
 
+#include "hip_internal_dispatch_decls.hpp"
+
 namespace hip {
 namespace {
 void UpdateDispatchTable(HipCompilerDispatchTable* ptrCompilerDispatchTable) {
