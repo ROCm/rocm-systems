@@ -150,6 +150,28 @@ class AllocationTest(TempWork):
         self.assertEqual(scancel, [["scancel", "--user", user, "--name", name]])
 
 
+class ArgumentTest(unittest.TestCase):
+    def test_workload_of_another_cluster_rejected_before_allocation(self):
+        workload = "deepseek-r1-sglang-disagg"
+        self.assertNotIn("crusoe", tm.WORKLOAD_CONFIGS[workload]["clusters"])
+        argv = ["test_madengine.py", "--workload", workload, "--cluster", "crusoe",
+                "--nodes", str(tm.WORKLOAD_CONFIGS[workload]["required_nodes"])]
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(tm, "setup_report"), \
+                mock.patch.object(tm, "find_rccl_library") as find, \
+                mock.patch.object(tm, "run_ab_in_one_allocation") as allocate, \
+                self.assertRaises(SystemExit) as raised:
+            tm.main()
+        self.assertEqual(raised.exception.code, 1)
+        find.assert_not_called()
+        allocate.assert_not_called()
+
+    def test_workload_clusters_are_known(self):
+        for name, config in tm.WORKLOAD_CONFIGS.items():
+            for cluster in config.get("clusters", ()):
+                self.assertIn(cluster, tm.CLUSTER_CONFIGS, name)
+
+
 class ReportTest(unittest.TestCase):
     def test_subject_names_the_cluster(self):
         subjects = set()

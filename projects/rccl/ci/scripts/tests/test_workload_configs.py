@@ -134,8 +134,9 @@ class WorkflowsMatchConfigs(unittest.TestCase):
         self.assertIn("therock-test-madengine-crusoe", crusoe["needs"])
         self.assertEqual(crusoe["strategy"]["max-parallel"], 1)
         entries = {e["workload"]: e for e in ruby["strategy"]["matrix"]["include"]}
-        for entry in crusoe["strategy"]["matrix"]["include"]:
-            self.assertEqual(entry, entries[entry["workload"]])
+        expected = [e for name, e in entries.items()
+                    if "crusoe" in tm.WORKLOAD_CONFIGS[name].get("clusters", ["crusoe"])]
+        self.assertEqual(crusoe["strategy"]["matrix"]["include"], expected)
 
     def test_job_budget_covers_time_limit(self):
         for leg in madengine_legs():

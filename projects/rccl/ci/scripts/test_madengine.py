@@ -396,6 +396,9 @@ WORKLOAD_CONFIGS = {
         # The image builds its own rdma-core 63 for Thor2; the host's 61
         # mounted over it would put nixl and MoRI on a stack never run here.
         "mount_host_ib_libs": False,
+        # The Thor2 NIC names above and the weights under models_dir are
+        # Ruby's only.
+        "clusters": ["ruby"],
         "required_nodes": 4,
         "slurm_partition": "meta64",
         "gpus_per_node": 8,
@@ -3173,6 +3176,11 @@ def main() -> None:
             "headroom does not survive a different one.",
             args.workload, required_nodes, args.nodes,
         )
+        sys.exit(1)
+    clusters = workload_config.get("clusters")
+    if clusters is not None and args.cluster not in clusters:
+        log.error("%s runs only on %s, not on %s.",
+                  args.workload, ", ".join(clusters), args.cluster)
         sys.exit(1)
 
     scale = f"{args.nodes}N/{args.nodes * workload_config['gpus_per_node']}GPU"
