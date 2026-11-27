@@ -85,13 +85,14 @@ jobs:
       - name: Generate build files for hipFile with the documentation enabled
         run: |
           docker exec \
+            -e AIS_HIP_ARCHITECTURES \
             -t \
             -w /ais/build/hipfile \
             "${AIS_CONTAINER_NAME}" \
             /bin/bash -c '
               cmake \
                 -DCMAKE_CXX_COMPILER=amdclang++ \
-                -DCMAKE_HIP_ARCHITECTURES="${{ env.AIS_HIP_ARCHITECTURES }}" \
+                -DCMAKE_HIP_ARCHITECTURES="${AIS_HIP_ARCHITECTURES}" \
                 -DCMAKE_HIP_PLATFORM=amd \
                 -DBUILD_TESTING=OFF \
                 -DHIPFILE_BUILD_DOCS=ON \
