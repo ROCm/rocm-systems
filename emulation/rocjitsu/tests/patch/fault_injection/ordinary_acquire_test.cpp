@@ -69,7 +69,7 @@ bool has_function_range(const AmdGpuCodeObject &source, uint64_t entry, uint64_t
                              });
 }
 
-TEST_P(FaultOrdinaryAcquire, SameBlockKeepsExactLoadWaitCacheAndDifferentRawScopes) {
+TEST_P(FaultOrdinaryAcquire, SameBlockKeepsExactLoadWaitCacheAndMatchingScopes) {
   const test::OrdinaryTargetCase &fixture = GetParam();
   for (uint32_t scope : {2u, 3u}) {
     SCOPED_TRACE(scope);
@@ -109,7 +109,8 @@ TEST_P(FaultOrdinaryAcquire, SameBlockKeepsExactLoadWaitCacheAndDifferentRawScop
     EXPECT_EQ(site.affected_owners.front().entry, "test_kernel");
     EXPECT_TRUE(source_instruction_matches(context, 0, test::ordinary_load_words(scope, -4),
                                            "global_load_b32"));
-    EXPECT_TRUE(source_instruction_matches(context, 20, test::kOrdinaryAcquireCache, "global_inv"));
+    EXPECT_TRUE(
+        source_instruction_matches(context, 20, test::ordinary_cache_words(scope), "global_inv"));
     const std::array<uint32_t, 1> wait = {test::kOrdinaryWaitLoadZero};
     EXPECT_TRUE(source_instruction_matches(context, 12, wait, "s_wait_loadcnt"));
     const FailureOr<OrdinaryAcquireSelection> selected =
@@ -195,9 +196,7 @@ TEST_P(FaultOrdinaryAcquire, CacheAdmissionOrderAndAmbiguousContainersKeepOrigin
   const test::OrdinaryTargetCase &fixture = GetParam();
   const std::array<uint32_t, 3> load = test::ordinary_load_words();
   {
-    SCOPED_TRACE("cache padding remains accepted");
-    // The prototype checks padding on the load, while cache admission uses the
-    // decoded mnemonic. Preserve that distinction as a host-query contract.
+    SCOPED_TRACE("invalid native cache padding is rejected");
     const std::array<uint32_t, 3> padded_cache = {
         test::kOrdinaryAcquireCache[0] | (1u << 8) | (1u << 22),
         test::kOrdinaryAcquireCache[1] | (1u << 8) | (1u << 31), test::kOrdinaryAcquireCache[2]};
@@ -212,12 +211,7 @@ TEST_P(FaultOrdinaryAcquire, CacheAdmissionOrderAndAmbiguousContainersKeepOrigin
     const FailureOr<OrdinaryAcquireInventory> found =
         discover_ordinary_acquires(context, "test_kernel", error);
     ASSERT_TRUE(found.succeeded()) << error.message;
-    ASSERT_EQ(found.value().sites().size(), 1u);
-    const OrdinaryAcquireSite &site = found.value().sites().front();
-    EXPECT_EQ(site.offset, 0u);
-    ASSERT_EQ(site.cache_members.size(), 1u);
-    EXPECT_EQ(site.cache_members.front().offset, 16u);
-    EXPECT_EQ(site.cache_members.front().form, "global_inv");
+    EXPECT_TRUE(found.value().sites().empty());
     EXPECT_TRUE(std::ranges::equal(context.image(), image));
   }
   {
@@ -373,8 +367,7 @@ TEST_P(FaultOrdinaryAcquire, WaitAndGapBoundsMatchTheOriginalQualifier) {
     ASSERT_TRUE(found.succeeded()) << error.message;
     EXPECT_EQ(found.value().sites().size(), nops == 15 ? 1u : 0u);
   }
-  // The original proof accepts any decoded s_wait* as its wait witness. Keep
-  // that query contract separate from a claim about runtime counter draining.
+  // ALU dependency waits do not guarantee completion of the global load.
   std::vector<uint32_t> words = test::ordinary_acquire_words();
   words[3] = 0xbf88ff9eu; // s_wait_alu
   const FaultMutationContext context(test::make_ordinary_words_elf(fixture, std::move(words)));
@@ -382,9 +375,89 @@ TEST_P(FaultOrdinaryAcquire, WaitAndGapBoundsMatchTheOriginalQualifier) {
   const FailureOr<OrdinaryAcquireInventory> found =
       discover_ordinary_acquires(context, "test_kernel", error);
   ASSERT_TRUE(found.succeeded()) << error.message;
+  EXPECT_TRUE(found.value().sites().empty());
+}
+
+TEST_P(FaultOrdinaryAcquire, InvalidateScopeMustCoverLoadAndUseNativeEncoding) {
+  for (uint32_t load_scope : {2u, 3u}) {
+    for (uint32_t cache_scope : {0u, 1u, 2u, 3u}) {
+      SCOPED_TRACE(load_scope);
+      SCOPED_TRACE(cache_scope);
+      const std::array<uint32_t, 3> load = test::ordinary_load_words(load_scope);
+      const std::array<uint32_t, 3> cache = test::ordinary_cache_words(cache_scope);
+      std::vector<uint32_t> words(load.begin(), load.end());
+      words.push_back(test::kOrdinaryWaitLoadZero);
+      words.insert(words.end(), cache.begin(), cache.end());
+      const FaultMutationContext context(test::make_ordinary_words_elf(GetParam(), words));
+      ASSERT_TRUE(source_instruction_matches(context, 16, cache, "global_inv"));
+      FaultMutationError error;
+      const FailureOr<OrdinaryAcquireInventory> found =
+          discover_ordinary_acquires(context, "test_kernel", error);
+      ASSERT_TRUE(found.succeeded()) << error.message;
+      EXPECT_EQ(found.value().sites().size(), cache_scope >= load_scope ? 1u : 0u);
+    }
+  }
+  // The old fixture decoded as global_inv but was not a native cache encoding.
+  std::vector<uint32_t> words = test::ordinary_acquire_words();
+  words[4] = 0xee0ac000u;
+  const FaultMutationContext context(test::make_ordinary_words_elf(GetParam(), words));
+  FaultMutationError error;
+  const FailureOr<OrdinaryAcquireInventory> found =
+      discover_ordinary_acquires(context, "test_kernel", error);
+  ASSERT_TRUE(found.succeeded()) << error.message;
+  EXPECT_TRUE(found.value().sites().empty());
+}
+
+TEST_P(FaultOrdinaryAcquire, OnlyLoadCompletionWaitsBecomeAcquireMembers) {
+  // llvm-mc literals: loadcnt, dscnt, ALU, and combined loadcnt/dscnt waits.
+  for (uint32_t wait : {0xbfc00000u, 0xbfc00001u, 0xbfc60000u, 0xbf88ff9eu, 0xbfc80000u,
+                        0xbfc80001u, 0xbfc80100u}) {
+    SCOPED_TRACE(wait);
+    std::vector<uint32_t> words = test::ordinary_acquire_words();
+    words[3] = wait;
+    const FaultMutationContext context(test::make_ordinary_words_elf(GetParam(), words));
+    FaultMutationError error;
+    const FailureOr<OrdinaryAcquireInventory> found =
+        discover_ordinary_acquires(context, "test_kernel", error);
+    ASSERT_TRUE(found.succeeded()) << error.message;
+    const bool completes_load = wait == 0xbfc00000u || wait == 0xbfc80000u || wait == 0xbfc80001u;
+    ASSERT_EQ(found.value().sites().size(), completes_load ? 1u : 0u);
+    if (completes_load) {
+      ASSERT_EQ(found.value().sites().front().wait_members.size(), 1u);
+      EXPECT_EQ(found.value().sites().front().wait_members.front().offset, 12u);
+    }
+  }
+  std::vector<uint32_t> words = test::ordinary_acquire_words();
+  words.insert(words.begin() + 3, 0xbfc60000u);
+  const FaultMutationContext context(test::make_ordinary_words_elf(GetParam(), words));
+  FaultMutationError error;
+  const FailureOr<OrdinaryAcquireInventory> found =
+      discover_ordinary_acquires(context, "test_kernel", error);
+  ASSERT_TRUE(found.succeeded()) << error.message;
   ASSERT_EQ(found.value().sites().size(), 1u);
   ASSERT_EQ(found.value().sites().front().wait_members.size(), 1u);
-  EXPECT_TRUE(found.value().sites().front().wait_members.front().form.starts_with("s_wait"));
+  EXPECT_EQ(found.value().sites().front().wait_members.front().offset, 16u);
+}
+
+TEST_P(FaultOrdinaryAcquire, IncompleteAcquiresDoNotShiftQualifiedOrdinals) {
+  std::vector<uint32_t> words = test::ordinary_acquire_words();
+  words[5] = 1u << 18; // Device load followed by shader-engine invalidate.
+  std::vector<uint32_t> outstanding = test::ordinary_acquire_words();
+  outstanding[3] = 0xbfc00001u;
+  words.insert(words.end(), outstanding.begin(), outstanding.end());
+  const uint64_t expected_offset = words.size() * sizeof(uint32_t);
+  const std::vector<uint32_t> qualified = test::ordinary_acquire_words();
+  words.insert(words.end(), qualified.begin(), qualified.end());
+  const FaultMutationContext context(test::make_ordinary_words_elf(GetParam(), words));
+  FaultMutationError error;
+  const FailureOr<OrdinaryAcquireInventory> found =
+      discover_ordinary_acquires(context, "test_kernel", error);
+  ASSERT_TRUE(found.succeeded()) << error.message;
+  ASSERT_EQ(found.value().sites().size(), 1u);
+  const FailureOr<OrdinaryAcquireSelection> selected =
+      select_ordinary_acquire(found.value(), {}, error);
+  ASSERT_TRUE(selected.succeeded()) << error.message;
+  EXPECT_EQ(selected.value().site().offset, expected_offset);
 }
 
 TEST_P(FaultOrdinaryAcquire, OrdinalsCountOnlyQualifiedLoadsAndExactNeverFallsBack) {
