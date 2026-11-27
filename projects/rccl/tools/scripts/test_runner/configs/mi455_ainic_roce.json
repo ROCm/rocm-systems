@@ -8880,43 +8880,43 @@
     },
     {
       "name": "NET IB - Multi-Segment DMA-BUF (IB-MSEG)",
-      "description": "IB-MSEG multi-segment registration, asymmetric offsets, boundary splitting, segment cap and single-region regressions NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_transfer: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
+      "description": "IB-MSEG multi-segment registration, asymmetric offsets, boundary splitting, segment cap and single-region regressions. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_transfer: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
       "config": "net_ib_multisegment",
       "enabled": false
     },
     {
       "name": "NET IB - Multi-Segment DMA-BUF (IB-MSEG, register off)",
-      "description": "NCCL_NET=IB-MSEG with NCCL_MULTI_SEGMENT_REGISTER=0: multi-segment receive registration declined, single-region paths unchanged NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_transfer: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
+      "description": "NCCL_NET=IB-MSEG with NCCL_MULTI_SEGMENT_REGISTER=0: multi-segment receive registration declined, single-region paths unchanged. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_transfer: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
       "config": "net_ib_multisegment_register_off",
       "enabled": false
     },
     {
       "name": "NET IB - Multi-Segment Flush (IB-MSEG, direct GDR)",
-      "description": "Direct GDR iflush on multi-segment handles; needs RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=0, so these tests skip in every other config NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_gdr_flush: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
+      "description": "Direct GDR iflush on multi-segment handles; needs RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=0, so these tests skip in every other config. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_gdr_flush: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
       "config": "net_ib_multisegment_flush",
       "enabled": false
     },
     {
       "name": "NET IB - Multi-Segment DMA-BUF (IB-MSEG, 2 nodes x 4 ranks)",
-      "description": "Concurrent IB-MSEG multi-segment pairs on 8 ranks across 2 nodes NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_transfer: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
+      "description": "Concurrent IB-MSEG multi-segment pairs on 8 ranks across 2 nodes. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_transfer: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
       "config": "net_ib_multisegment_scale_2x4",
       "enabled": false
     },
     {
       "name": "NET IB - Multi-Segment GDR Flush Flag (IB-MSEG)",
-      "description": "IB-MSEG segmented sends write the remote GDR flush flag (RCCL_IB_GDR_FLUSH_FLAG=1), on the default QP and split over 4 QPs NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_gdr_flush_flag: gfx1250 cannot use the flag, so every case would skip.",
+      "description": "IB-MSEG segmented sends write the remote GDR flush flag (RCCL_IB_GDR_FLUSH_FLAG=1), on the default QP and split over 4 QPs. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_gdr_flush_flag: gfx1250 cannot use the flag, so every case would skip.",
       "config": "net_ib_multisegment_gdr_flush_flag",
       "enabled": false
     },
     {
       "name": "Multi-Segment - NET Proxy on IB-MSEG (Multi-Node)",
-      "description": "User buffer registration of multi-segment buffers through the NET proxy, including the clipped final segment NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "description": "User buffer registration of multi-segment buffers through the NET proxy, including the clipped final segment. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
       "config": "multisegment_netproxy_multinode",
       "enabled": true
     },
     {
       "name": "Multi-Segment - NET Proxy Intra-Node Peer (Multi-Node)",
-      "description": "NetProxyPartialFinalSegment at 4 ranks across 2 nodes, so every rank also has an intra-node peer NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "description": "NetProxyPartialFinalSegment at 4 ranks across 2 nodes, so every rank also has an intra-node peer. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
       "config": "multisegment_netproxy_intranode_multinode",
       "enabled": true
     }

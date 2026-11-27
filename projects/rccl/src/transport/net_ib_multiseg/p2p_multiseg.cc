@@ -13,6 +13,7 @@
 #include "common_mseg.h"
 #include "seg_wr_mseg.h"
 
+#include <algorithm>
 #include <limits>
 
 ibv_mr* IbMsegMrForRange(const struct IbMsegMrHandle* h, uintptr_t addr, size_t len, int devIndex) {
@@ -182,27 +183,37 @@ static ncclResult_t rcclIbAppendSegmentedTailWr(struct IbMsegSendComm* comm, int
   return ncclSuccess;
 }
 
-// RCCL: one QP's next post. Each receive moves one slice from off[r] toward end[r]; the first post also writes the
-// zero-length receives. Only the post that finishes every receive writes the tail; otherwise its last write signals.
+int rcclIbSendMaxDataWrs = NCCL_NET_IB_MAX_RECVS;
+
+// RCCL: one QP's next post. Each receive chains slices from off[r] toward end[r] up to rcclIbSendMaxDataWrs, keeping
+// one WR for each later receive; the first post also writes the zero-length receives. Only the post that finishes
+// every receive writes the tail; otherwise its last write signals.
 ncclResult_t rcclIbFillSendWrs(struct IbMsegSendComm* comm, int slot, int devIndex, int remDevIdx, int qpIndex,
                                uint32_t* off, const uint32_t* end, bool first, uint64_t wrId, uint32_t immData,
                                bool needSizesWr, bool extraImmWr, bool flagFlush, struct ibv_send_wr** lastWr,
                                bool* last) {
+  constexpr int sgePool = (int)(sizeof(comm->sges) / sizeof(comm->sges[0]));
+  const int maxWrs = std::min(sgePool, std::max(1, rcclIbSendMaxDataWrs));
   struct IbMsegRequest** reqs = comm->sendReqs[slot];
   const int nreqs = reqs[0]->nreqs;
+  int pending = 0;
+  for (int r = 0; r < nreqs; r++) pending += (first || off[r] != end[r]) ? 1 : 0;
   int w = 0;
   bool laterSeg = false;
   *last = true;
   for (int r = 0; r < nreqs; r++) {
     if (off[r] == end[r] && !first) continue;
+    pending--;
     struct rcclIbSendSegTable local, remote;
     NCCLCHECK(rcclIbSegTableLocal(reqs[r]->send.mh ? &reqs[r]->send.mh->seg : NULL, (uintptr_t)reqs[r]->send.data,
                                   reqs[r]->send.size, &local));
     NCCLCHECK(rcclIbBuildRemoteSegmentLayout(comm, slot, r, remDevIdx, &remote));
-    uint32_t moved = 0;
-    NCCLCHECK(rcclIbAppendSegmentedRequestWrs(comm, reqs[r], &local, &remote, off[r], end[r] - off[r], devIndex, wrId,
-                                              &w, &moved, &laterSeg));
-    off[r] += moved;
+    do {
+      uint32_t moved = 0;
+      NCCLCHECK(rcclIbAppendSegmentedRequestWrs(comm, reqs[r], &local, &remote, off[r], end[r] - off[r], devIndex,
+                                                wrId, &w, &moved, &laterSeg));
+      off[r] += moved;
+    } while (off[r] != end[r] && w < maxWrs - pending);
     if (off[r] != end[r]) *last = false;
   }
   rcclIbSegStatsAdd(&comm->segStats, w, laterSeg);

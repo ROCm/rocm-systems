@@ -910,11 +910,17 @@ static int IbMsegExtractFlid(union ibv_gid* gid) {
   return ncclIbGidFlid(gid->raw);
 }
 
-// RCCL: relaxed, since tests read the counters from another thread only after the transfer completed.
+// RCCL: only the comm's progress thread writes, so a relaxed load and store suffice; readers on other threads
+// see each counter whole.
+static inline void rcclIbSegStatsBump(uint64_t* counter, uint64_t n) {
+  COMPILER_ATOMIC_STORE(counter, COMPILER_ATOMIC_LOAD(counter, std::memory_order_relaxed) + n,
+                        std::memory_order_relaxed);
+}
+
 static inline void rcclIbSegStatsAdd(struct rcclIbSegStats* s, int nWrs, bool laterSeg) {
-  COMPILER_ATOMIC_FETCH_ADD(&s->posts, (uint64_t)1, std::memory_order_relaxed);
-  COMPILER_ATOMIC_FETCH_ADD(&s->wrs, (uint64_t)nWrs, std::memory_order_relaxed);
-  if (laterSeg) COMPILER_ATOMIC_FETCH_ADD(&s->laterSegPosts, (uint64_t)1, std::memory_order_relaxed);
+  rcclIbSegStatsBump(&s->posts, 1);
+  rcclIbSegStatsBump(&s->wrs, (uint64_t)nWrs);
+  if (laterSeg) rcclIbSegStatsBump(&s->laterSegPosts, 1);
 }
 
 static inline void rcclIbSegStatsRead(const struct rcclIbSegStats* s, struct rcclIbSegStats* out) {

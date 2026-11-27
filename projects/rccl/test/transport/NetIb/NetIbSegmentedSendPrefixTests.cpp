@@ -7,26 +7,110 @@
 /*
  * Host-only tests for the IB-MSEG multi-segment send built by rcclIbFillSendWrs from
  * IbMsegMultiSend, IbMsegIflush on multi-segment handles, and the hooks p2p.cc calls.
- * A fake ibv_post_send records every WR and can reject a chain whole or only its signaled tail;
- * no RDMA device is needed.
+ * IbVerbsScene records every posted WR; a wrapper around its post_send can reject a chain whole or only its
+ * signaled tail. No RDMA device is needed.
  */
 
+#include <endian.h>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <gtest/gtest.h>
+#include <optional>
 #include <vector>
 
 #include "net_ib_multiseg/p2p_mseg.h"
 #include "net_ib_multiseg/p2p_multiseg_mseg.h"
 #include "net_ib_multiseg/p2p_resiliency_mseg.h"
-#include "IbFakePostSend.hpp"
+#include "../../host/IbVerbsScene.h"
 
 namespace {
 
-using namespace RcclIbFake;
+enum class PostFail { None, Head, Tail };
+
+// One posted WR, read back from the scene's copy of its chain.
+struct WrRec {
+  uint64_t wrId;
+  int opcode;
+  unsigned flags;
+  uint64_t raddr;
+  uint32_t rkey;
+  int nsge;
+  const ibv_sge* sgList;
+  uint64_t laddr;
+  uint32_t len;
+  uint32_t lkey;
+  uint32_t imm;
+};
+
+struct PostRec {
+  uint32_t qpNum;
+  std::vector<WrRec> wrs;
+};
+
+PostRec ToPostRec(const IbVerbsScene::Send& send) {
+  PostRec rec{send.qp->qp_num, {}};
+  for (const IbVerbsScene::Wr& c : send.chain) {
+    const ibv_send_wr& w = c.wr;
+    rec.wrs.push_back({w.wr_id, static_cast<int>(w.opcode), static_cast<unsigned>(w.send_flags),
+                       w.wr.rdma.remote_addr, w.wr.rdma.rkey, w.num_sge, w.sg_list, c.hasSge ? c.sge.addr : 0,
+                       c.hasSge ? c.sge.length : 0, c.hasSge ? c.sge.lkey : 0, static_cast<uint32_t>(w.imm_data)});
+  }
+  return rec;
+}
+
+// Which post fails, and what the failed calls carried.
+struct PostFailure {
+  uint32_t failQpNum = 0;
+  PostFail mode = PostFail::None;
+  int failedCallWrs = 0;
+  int failedCallSignaled = 0;
+};
+PostFailure g_post;
+
+// The scene records the chain first, so a rejected post is still seen.
+int PostSendOrFail(ibv_qp* qp, ibv_send_wr* wr, ibv_send_wr** badWr) {
+  const int err = IbVerbsScene::PostSend(qp, wr, badWr);
+  if (err != 0 || g_post.mode == PostFail::None || qp->qp_num != g_post.failQpNum) return err;
+  ibv_send_wr* tail = wr;
+  for (ibv_send_wr* w = wr; w != nullptr; w = w->next) {
+    g_post.failedCallWrs++;
+    if (w->send_flags & IBV_SEND_SIGNALED) g_post.failedCallSignaled++;
+    tail = w;
+  }
+  // Tail mode: the NIC took every WR but the signaled last one.
+  *badWr = (g_post.mode == PostFail::Tail) ? tail : wr;
+  return ENOMEM;
+}
+
+// One data slice: a single sge with this local range and key, written to this remote address and key.
+void ExpectWrite(const WrRec& w, uint64_t laddr, uint32_t len, uint32_t lkey, uint64_t raddr, uint32_t rkey) {
+  EXPECT_EQ(w.nsge, 1);
+  EXPECT_EQ(w.laddr, laddr);
+  EXPECT_EQ(w.len, len);
+  EXPECT_EQ(w.lkey, lkey);
+  EXPECT_EQ(w.raddr, raddr);
+  EXPECT_EQ(w.rkey, rkey);
+}
+
+void ExpectPlain(const WrRec& w) {
+  EXPECT_EQ(w.opcode, IBV_WR_RDMA_WRITE);
+  EXPECT_EQ(w.flags & IBV_SEND_SIGNALED, 0u);
+}
+
+void ExpectImmTail(const WrRec& w, uint32_t imm) {
+  EXPECT_EQ(w.opcode, IBV_WR_RDMA_WRITE_WITH_IMM);
+  EXPECT_NE(w.flags & IBV_SEND_SIGNALED, 0u);
+  EXPECT_EQ(w.imm, htobe32(imm));
+}
+
+// The last write of a post that leaves data behind: signaled, no imm.
+void ExpectSliceEnd(const WrRec& w) {
+  EXPECT_EQ(w.opcode, IBV_WR_RDMA_WRITE);
+  EXPECT_NE(w.flags & IBV_SEND_SIGNALED, 0u);
+}
 
 constexpr int kNqps = 2;
 constexpr int kTag = 7;
@@ -34,11 +118,14 @@ constexpr uintptr_t kLocalBase = 0x100000;
 constexpr size_t kSize = 0x2000;
 
 // One device, two data QPs, and a three-segment local buffer. Each QP gets a
-// 0x1000 chunk that crosses one segment boundary, so it posts two slices.
+// 0x1000 chunk that crosses one segment boundary, so it posts two slices. One data WR
+// per receive per post keeps the paced path under test; the Chain* tests raise the cap.
 class NetIbSegmentedSendPrefix : public ::testing::Test {
 protected:
   void SetUp() override {
-    g_post = FakePost{};
+    g_post = PostFailure{};
+    savedMaxDataWrs = rcclIbSendMaxDataWrs;
+    rcclIbSendMaxDataWrs = 1;
     const size_t bytes = (sizeof(IbMsegSendComm) + 63) / 64 * 64;
     comm = static_cast<IbMsegSendComm*>(std::aligned_alloc(64, bytes));
     ASSERT_NE(comm, nullptr);
@@ -57,12 +144,8 @@ protected:
     comm->sendCursor = &cursorStore;
     comm->layoutCache = &cacheStore;
 
-    std::memset(&ctx, 0, sizeof(ctx));
-    ctx.ops.post_send = FakePostSend;
+    scene.ctx.ops.post_send = PostSendOrFail;
     for (int q = 0; q < kNqps; q++) {
-      std::memset(&qps[q], 0, sizeof(qps[q]));
-      qps[q].context = &ctx;
-      qps[q].qp_num = 10 + q;
       comm->base.qps[q].qp = &qps[q];
       comm->base.activeQps[q] = &comm->base.qps[q];
     }
@@ -108,6 +191,7 @@ protected:
   }
 
   void TearDown() override {
+    rcclIbSendMaxDataWrs = savedMaxDataWrs;
     if (comm->sendCursor != &cursorStore) std::free(comm->sendCursor);
     std::free(comm);
   }
@@ -173,7 +257,27 @@ protected:
     for (uint32_t s = 0; s < kRefSegs; s++) rcclIbLayoutBlobRkeys(blob, kRefSegs, 0)[s] = 0x90 + s;
   }
 
-  const PostRec* PostOn(int q) const { return RcclIbFake::PostOn(qps[q].qp_num); }
+  // Every post_send call, rejected ones included, in post order.
+  std::vector<PostRec> Posts() const {
+    std::vector<PostRec> posts;
+    for (const IbVerbsScene::Send& s : scene.sends) posts.push_back(ToPostRec(s));
+    return posts;
+  }
+  int PostCalls() const { return static_cast<int>(scene.postSendQps.size()); }
+  void ResetPosts() {
+    g_post = PostFailure{};
+    scene.sends.clear();
+    scene.posted.clear();
+    scene.postSendQps.clear();
+  }
+
+  // The first post on QP q.
+  std::optional<PostRec> PostOn(int q) const {
+    for (const IbVerbsScene::Send& s : scene.sends) {
+      if (s.qp == &qps[q]) return ToPostRec(s);
+    }
+    return std::nullopt;
+  }
 
   // Complete every in-flight slice as the CQ would, then let rcclIbSendProgress post what follows.
   ncclResult_t CompleteSlices() {
@@ -193,7 +297,16 @@ protected:
     ASSERT_FALSE(comm->sendCursor->active);
   }
 
-  std::vector<WrRec> WrsOn(int q) const { return RcclIbFake::WrsOn(qps[q].qp_num); }
+  // Every WR posted on QP q, in post order.
+  std::vector<WrRec> WrsOn(int q) const {
+    std::vector<WrRec> all;
+    for (const IbVerbsScene::Send& s : scene.sends) {
+      if (s.qp != &qps[q]) continue;
+      const PostRec rec = ToPostRec(s);
+      all.insert(all.end(), rec.wrs.begin(), rec.wrs.end());
+    }
+    return all;
+  }
 
   struct Slice {
     uint64_t laddr;
@@ -217,7 +330,7 @@ protected:
 
   // Nothing posted: the armed request is kept as failed with every QP's event, and the comm goes fatal.
   void ExpectFailedBeforePosting(void* request) const {
-    EXPECT_EQ(g_post.calls, 0);
+    EXPECT_EQ(PostCalls(), 0);
     EXPECT_EQ(request, &comm->base.reqs[0]);
     EXPECT_EQ(comm->base.reqs[0].type, NCCL_NET_IB_REQ_FAILED);
     EXPECT_EQ(comm->base.reqs[0].events[0], kNqps);
@@ -254,11 +367,11 @@ protected:
     void* second = nullptr;
     ASSERT_EQ(IbMsegIsend(comm, reinterpret_cast<void*>(kLocalBase), kSize, kTag, &mh, nullptr, &first), ncclSuccess);
     ASSERT_EQ(first, &comm->base.reqs[0]);
-    ASSERT_EQ(g_post.calls, 0);
+    ASSERT_EQ(PostCalls(), 0);
     ASSERT_EQ(IbMsegIsend(comm, reinterpret_cast<void*>(0x300000), 0x800, kTag + 1, &mhSingle, nullptr, &second),
               ncclSuccess);
     ASSERT_EQ(second, &comm->base.reqs[1]);
-    ASSERT_EQ(g_post.posts.size(), 2u);
+    ASSERT_EQ(Posts().size(), 2u);
   }
 
   // The plain or imm sizes record for slot 1: one int per receive.
@@ -269,9 +382,10 @@ protected:
     EXPECT_EQ(w.len, 2 * sizeof(int));
   }
 
+  int savedMaxDataWrs = 0;
   IbMsegSendComm* comm = nullptr;
-  ibv_context ctx;
-  ibv_qp qps[kNqps];
+  IbVerbsScene scene{"mlx5_0", 10};
+  ibv_qp* const qps = scene.qps;
   // Layout prefix immediately before the CTS row, matching an advertising slot.
   struct CtsWithLayout {
     alignas(64) IbMsegSegLayout layout[NCCL_NET_IB_MAX_RECVS];
@@ -306,7 +420,7 @@ TEST_F(NetIbSegmentedSendPrefix, LegacyCtsCommAllocatesTheCursorOnItsFirstSegmen
   EXPECT_NE(comm->sendCursor, &cursorStore);
   EXPECT_TRUE(comm->sendCursor->active);
   ASSERT_NO_FATAL_FAILURE(Drain());
-  EXPECT_EQ(g_post.posts.size(), 4u);
+  EXPECT_EQ(Posts().size(), 4u);
   EXPECT_EQ(comm->layoutCache, nullptr);
 }
 
@@ -317,7 +431,7 @@ TEST_F(NetIbSegmentedSendPrefix, LegacyCtsCommSingleSegmentSendAllocatesNoCursor
   void* request = nullptr;
   ASSERT_EQ(IsendFrom(reinterpret_cast<void*>(kLocalBase), kSize, &mhSingle, &request), ncclSuccess);
   EXPECT_EQ(request, &comm->base.reqs[0]);
-  EXPECT_EQ(g_post.calls, kNqps);
+  EXPECT_EQ(PostCalls(), kNqps);
   EXPECT_EQ(comm->sendCursor, nullptr);
   EXPECT_EQ(comm->base.fifoHead, 1u);
   EXPECT_EQ(rcclIbSendProgress(comm), ncclSuccess);
@@ -333,7 +447,7 @@ TEST_F(NetIbSegmentedSendPrefix, FirstQpRejectsWholeChainFreesRequest) {
   void* request = nullptr;
   EXPECT_EQ(Isend(&request), ncclSystemError);
 
-  EXPECT_EQ(g_post.calls, 1);
+  EXPECT_EQ(PostCalls(), 1);
   EXPECT_EQ(g_post.failedCallWrs, 1);
   EXPECT_EQ(g_post.failedCallSignaled, 1);
   EXPECT_EQ(request, nullptr);
@@ -357,7 +471,7 @@ TEST_F(NetIbSegmentedSendPrefix, FirstQpLosesSignaledTailKeepsOnlyThatEvent) {
   void* request = nullptr;
   EXPECT_EQ(IsendFrom(reinterpret_cast<void*>(kLocalBase), kSize, &mhSingle, &request), ncclSuccess);
 
-  EXPECT_EQ(g_post.calls, 1);
+  EXPECT_EQ(PostCalls(), 1);
   EXPECT_EQ(g_post.failedCallWrs, 2);
   EXPECT_EQ(request, &comm->base.reqs[0]);
   EXPECT_EQ(comm->base.reqs[0].type, NCCL_NET_IB_REQ_FAILED);
@@ -373,7 +487,7 @@ TEST_F(NetIbSegmentedSendPrefix, SecondQpRejectsWholeChainKeepsFirstQpEvent) {
   void* request = nullptr;
   EXPECT_EQ(Isend(&request), ncclSuccess);
 
-  EXPECT_EQ(g_post.calls, 2);
+  EXPECT_EQ(PostCalls(), 2);
   EXPECT_EQ(g_post.failedCallWrs, 1);
   EXPECT_EQ(request, &comm->base.reqs[0]);
   EXPECT_EQ(comm->base.reqs[0].type, NCCL_NET_IB_REQ_FAILED);
@@ -388,13 +502,13 @@ TEST_F(NetIbSegmentedSendPrefix, BothQpsPostKeepsBothEvents) {
   void* request = nullptr;
   EXPECT_EQ(Isend(&request), ncclSuccess);
 
-  EXPECT_EQ(g_post.calls, 2);
+  EXPECT_EQ(PostCalls(), 2);
   EXPECT_EQ(request, &comm->base.reqs[0]);
   EXPECT_EQ(comm->base.reqs[0].type, NCCL_NET_IB_REQ_SEND);
   // Each QP's tail event plus the event its slice holds until that slice completes.
   EXPECT_EQ(comm->base.reqs[0].events[0], 4);
   ASSERT_NO_FATAL_FAILURE(Drain());
-  EXPECT_EQ(g_post.calls, 4);
+  EXPECT_EQ(PostCalls(), 4);
   EXPECT_EQ(comm->base.reqs[0].events[0], 2);
   EXPECT_EQ(comm->base.stats.fatalErrorCount, 0);
 }
@@ -419,14 +533,14 @@ TEST_F(NetIbSegmentedSendPrefix, LayoutLineNotYetArrivedDefersTheSend) {
   void* request = nullptr;
   ASSERT_EQ(IsendFrom(reinterpret_cast<void*>(kLocalBase), kSize, &mhSingle, &request), ncclSuccess);
   EXPECT_EQ(request, nullptr);
-  EXPECT_EQ(g_post.calls, 0);
+  EXPECT_EQ(PostCalls(), 0);
   EXPECT_EQ(comm->base.fifoHead, 0u);
   EXPECT_EQ(comm->sendReqs[0][0], nullptr);
 
   layout->idx1 = ctsMem.cts[0][0].idx;
   ASSERT_EQ(IsendFrom(reinterpret_cast<void*>(kLocalBase), kSize, &mhSingle, &request), ncclSuccess);
   EXPECT_EQ(request, &comm->base.reqs[0]);
-  EXPECT_EQ(g_post.calls, kNqps);
+  EXPECT_EQ(PostCalls(), kNqps);
   EXPECT_EQ(comm->base.fifoHead, 1u);
 }
 
@@ -436,10 +550,10 @@ TEST_F(NetIbSegmentedSendPrefix, LayoutLineNotYetArrivedDefersTheSend) {
 TEST_F(NetIbSegmentedSendPrefix, LocalSegmentsSplitAtEachBoundary) {
   void* request = nullptr;
   ASSERT_EQ(Isend(&request), ncclSuccess);
-  ASSERT_EQ(g_post.posts.size(), 2u);
+  ASSERT_EQ(Posts().size(), 2u);
   EXPECT_TRUE(comm->sendCursor->active);
   ASSERT_NO_FATAL_FAILURE(Drain());
-  ASSERT_EQ(g_post.posts.size(), 4u);
+  ASSERT_EQ(Posts().size(), 4u);
   ExpectSlicesOn(0, {{0x100000, 0x800, 0x10, 0x900000, 0x77}, {0x100800, 0x800, 0x11, 0x900800, 0x77}});
   ExpectSlicesOn(1, {{0x101000, 0x800, 0x11, 0x901000, 0x77}, {0x101800, 0x800, 0x12, 0x901800, 0x77}});
   EXPECT_TRUE(comm->base.reqs[0].send.sentData[0]);
@@ -539,8 +653,8 @@ TEST_F(NetIbSegmentedSendPrefix, ZeroLengthSendUsesTheContainingRemoteSegment) {
   void* request = nullptr;
   ASSERT_EQ(IsendFrom(reinterpret_cast<void*>(kLocalBase), 0, &mh, &request), ncclSuccess);
 
-  ASSERT_EQ(g_post.posts.size(), 2u);
-  for (const PostRec& p : g_post.posts) {
+  ASSERT_EQ(Posts().size(), 2u);
+  for (const PostRec& p : Posts()) {
     ASSERT_EQ(p.wrs.size(), 1u);
     EXPECT_EQ(p.wrs[0].nsge, 0);
     EXPECT_EQ(p.wrs[0].raddr, 0x900c00u);
@@ -559,7 +673,7 @@ TEST_F(NetIbSegmentedSendPrefix, ResendPostsOnlyTheUndeliveredQp) {
   ASSERT_TRUE(comm->base.reqs[0].send.sentData[0]);
   ASSERT_FALSE(comm->base.reqs[0].send.sentData[1]);
 
-  g_post = FakePost{};
+  ResetPosts();
   IbMsegResiliency* resiliency = static_cast<IbMsegResiliency*>(std::calloc(1, sizeof(IbMsegResiliency)));
   ASSERT_NE(resiliency, nullptr);
   comm->base.resiliency = resiliency;
@@ -568,7 +682,7 @@ TEST_F(NetIbSegmentedSendPrefix, ResendPostsOnlyTheUndeliveredQp) {
   std::free(resiliency);
   ASSERT_EQ(ret, ncclSuccess);
 
-  ASSERT_EQ(g_post.posts.size(), 1u);
+  ASSERT_EQ(Posts().size(), 1u);
   ExpectSlicesOn(1, {{0x101000, 0x1000, 0x30, 0x901000, 0x77}});
   EXPECT_TRUE(comm->base.reqs[0].send.sentData[1]);
   EXPECT_FALSE(comm->sendCursor->active);
@@ -627,6 +741,83 @@ TEST_F(NetIbSegmentedSendPrefix, TwoReceivesOnSlot1PackTheWrIdAndTheSizesRecord)
   EXPECT_EQ(comm->base.reqs[0].events[0], kNqps);
   EXPECT_EQ(comm->base.reqs[1].events[0], kNqps);
   EXPECT_EQ(comm->base.fifoHead, 2u);
+}
+
+// With the default cap each QP's chunk goes out as one chain: the first slice stays plain, the
+// second carries the imm, and no slice holds an event or leaves the cursor active.
+TEST_F(NetIbSegmentedSendPrefix, ChainDefaultPostsEachQpsSlicesInOnePost) {
+  rcclIbSendMaxDataWrs = NCCL_NET_IB_MAX_RECVS;
+  void* request = nullptr;
+  ASSERT_EQ(Isend(&request), ncclSuccess);
+  EXPECT_EQ(Posts().size(), 2u);
+  EXPECT_FALSE(comm->sendCursor->active);
+  EXPECT_EQ(comm->base.reqs[0].events[0], kNqps);
+  for (int q = 0; q < kNqps; q++) {
+    const std::optional<PostRec> p = PostOn(q);
+    ASSERT_TRUE(p.has_value());
+    ASSERT_EQ(p->wrs.size(), 2u);
+    const uint64_t off = q * 0x1000;
+    ExpectWrite(p->wrs[0], 0x100000 + off, 0x800, 0x10 + q, 0x900000 + off, 0x77);
+    ExpectPlain(p->wrs[0]);
+    ExpectWrite(p->wrs[1], 0x100800 + off, 0x800, 0x11 + q, 0x900800 + off, 0x77);
+    ExpectImmTail(p->wrs[1], kSize);
+  }
+  EXPECT_EQ(comm->base.fifoHead, 1u);
+}
+
+// A cap of 2 splits the first QP's three slices into a signaled two-slice post and a tail post;
+// the second QP's two slices still fit in one post.
+TEST_F(NetIbSegmentedSendPrefix, ChainCapSplitsAQpAtTheCap) {
+  rcclIbSendMaxDataWrs = 2;
+  UseRemoteLayout({0x900000, 0x900c00}, {0x81, 0x82});
+  void* request = nullptr;
+  ASSERT_EQ(Isend(&request), ncclSuccess);
+  ASSERT_EQ(Posts().size(), 2u);
+  EXPECT_TRUE(comm->sendCursor->active);
+  const std::optional<PostRec> p0 = PostOn(0);
+  ASSERT_TRUE(p0.has_value());
+  ASSERT_EQ(p0->wrs.size(), 2u);
+  ExpectPlain(p0->wrs[0]);
+  ExpectSliceEnd(p0->wrs[1]);
+  ASSERT_NO_FATAL_FAILURE(Drain());
+  EXPECT_EQ(Posts().size(), 3u);
+  const std::vector<WrRec> w0 = WrsOn(0);
+  ASSERT_EQ(w0.size(), 3u);
+  ExpectWrite(w0[0], 0x100000, 0x800, 0x10, 0x900000, 0x81);
+  ExpectWrite(w0[1], 0x100800, 0x400, 0x11, 0x900800, 0x81);
+  ExpectWrite(w0[2], 0x100c00, 0x400, 0x11, 0x900c00, 0x82);
+  ExpectImmTail(w0[2], kSize);
+  const std::vector<WrRec> w1 = WrsOn(1);
+  ASSERT_EQ(w1.size(), 2u);
+  ExpectWrite(w1[0], 0x101000, 0x800, 0x11, 0x901000, 0x82);
+  ExpectPlain(w1[0]);
+  ExpectWrite(w1[1], 0x101800, 0x800, 0x12, 0x901800, 0x82);
+  ExpectImmTail(w1[1], kSize);
+}
+
+// Two receives in one chain: the first receive's slices, then the second's, then the sizes/imm tail.
+TEST_F(NetIbSegmentedSendPrefix, ChainTwoReceivesPostEveryReceiveThenTheTail) {
+  rcclIbSendMaxDataWrs = NCCL_NET_IB_MAX_RECVS;
+  ASSERT_NO_FATAL_FAILURE(IsendTwoReceivesOnSlot1(false));
+  EXPECT_FALSE(comm->sendCursor->active);
+  EXPECT_EQ(comm->base.reqs[0].events[0], kNqps);
+  EXPECT_EQ(comm->base.reqs[1].events[0], kNqps);
+  for (int q = 0; q < kNqps; q++) {
+    const std::optional<PostRec> p = PostOn(q);
+    ASSERT_TRUE(p.has_value());
+    const std::vector<WrRec>& w = p->wrs;
+    ASSERT_EQ(w.size(), 4u);
+    for (const WrRec& x : w) EXPECT_EQ(x.wrId, 0x0101u);
+    const uint64_t off = q * 0x1000;
+    ExpectWrite(w[0], 0x100000 + off, 0x800, 0x10 + q, 0x900000 + off, 0x77);
+    ExpectPlain(w[0]);
+    ExpectWrite(w[1], 0x100800 + off, 0x800, 0x11 + q, 0x900800 + off, 0x77);
+    ExpectPlain(w[1]);
+    ExpectWrite(w[2], 0x300000 + q * 0x400, 0x400, 0x30, 0x980000 + q * 0x400, 0x78);
+    ExpectPlain(w[2]);
+    ExpectImmTail(w[3], kSize);
+    ExpectSlot1SizesRecord(w[3]);
+  }
 }
 
 // The flag flush with two receives writes the sizes record as a plain WR, then the flag WR
@@ -688,14 +879,14 @@ TEST_F(NetIbSegmentedSendPrefix, BelowTheSplitThresholdOnlyTheFirstQpCarriesData
   void* request = nullptr;
   ASSERT_EQ(IsendFrom(reinterpret_cast<void*>(kLocalBase), size, &mhSingle, &request), ncclSuccess);
 
-  const PostRec* p0 = PostOn(0);
-  ASSERT_NE(p0, nullptr);
+  const std::optional<PostRec> p0 = PostOn(0);
+  ASSERT_TRUE(p0.has_value());
   ASSERT_EQ(p0->wrs.size(), 1u);
   ExpectWrite(p0->wrs[0], 0x100000, size, 0x30, 0x900000, 0x81);
   ExpectImmTail(p0->wrs[0], size);
 
-  const PostRec* p1 = PostOn(1);
-  ASSERT_NE(p1, nullptr);
+  const std::optional<PostRec> p1 = PostOn(1);
+  ASSERT_TRUE(p1.has_value());
   ASSERT_EQ(p1->wrs.size(), 1u);
   EXPECT_EQ(p1->wrs[0].nsge, 0);
   EXPECT_EQ(p1->wrs[0].raddr, 0x900000u + size);
@@ -720,10 +911,10 @@ TEST_F(NetIbSegmentedSendPrefix, ASendBehindASlicedSlotPostsAfterItsTails) {
   void* first = nullptr;
   void* second = nullptr;
   ASSERT_EQ(Isend(&first), ncclSuccess);
-  ASSERT_EQ(g_post.posts.size(), 2u);
+  ASSERT_EQ(Posts().size(), 2u);
   ASSERT_EQ(IsendFrom(reinterpret_cast<void*>(0x300000), kSize, &mhSingle, &second), ncclSuccess);
   ASSERT_EQ(second, &comm->base.reqs[1]);
-  EXPECT_EQ(g_post.posts.size(), 2u);
+  EXPECT_EQ(Posts().size(), 2u);
   EXPECT_EQ(comm->sendCursor->queued, 1);
   EXPECT_EQ(comm->base.fifoHead, 2u);
 
@@ -774,10 +965,10 @@ TEST_F(NetIbSegmentedSendPrefix, ReferencedLayoutIsReadBeforeTheSendPosts) {
   void* request = nullptr;
   ASSERT_EQ(Isend(&request), ncclSuccess);
   EXPECT_EQ(request, &comm->base.reqs[0]);
-  ASSERT_EQ(g_post.posts.size(), 1u);
-  ASSERT_EQ(g_post.posts[0].qpNum, qps[0].qp_num);
-  ASSERT_EQ(g_post.posts[0].wrs.size(), 1u);
-  const WrRec& read = g_post.posts[0].wrs[0];
+  ASSERT_EQ(Posts().size(), 1u);
+  ASSERT_EQ(Posts()[0].qpNum, qps[0].qp_num);
+  ASSERT_EQ(Posts()[0].wrs.size(), 1u);
+  const WrRec read = Posts()[0].wrs[0];
   EXPECT_EQ(read.opcode, IBV_WR_RDMA_READ);
   EXPECT_NE(read.flags & IBV_SEND_SIGNALED, 0u);
   EXPECT_EQ(read.wrId, 0u);
@@ -790,7 +981,7 @@ TEST_F(NetIbSegmentedSendPrefix, ReferencedLayoutIsReadBeforeTheSendPosts) {
   EXPECT_EQ(comm->sendCursor->queued, 1);
 
   ASSERT_EQ(rcclIbSendProgress(comm), ncclSuccess);
-  EXPECT_EQ(g_post.calls, 1);
+  EXPECT_EQ(PostCalls(), 1);
 
   FillReferencedLayout(refBlob);
   ASSERT_EQ(rcclIbSendLayoutReadDone(comm, 0), ncclSuccess);
@@ -821,7 +1012,7 @@ TEST_F(NetIbSegmentedSendPrefix, ReferencedLayoutPastTheCapFailsBeforeReading) {
   void* request = nullptr;
   EXPECT_EQ(Isend(&request), ncclSuccess);
 
-  EXPECT_EQ(g_post.calls, 0);
+  EXPECT_EQ(PostCalls(), 0);
   EXPECT_EQ(comm->layoutCache->e[0].state, RCCL_IB_LAYOUT_EMPTY);
   EXPECT_EQ(comm->base.reqs[0].type, NCCL_NET_IB_REQ_FAILED);
   EXPECT_GT(comm->base.stats.fatalErrorCount, 0);
@@ -837,7 +1028,7 @@ TEST_F(NetIbSegmentedSendPrefix, ReadyLayoutIsNotReadAgain) {
   bool ready = false;
   ASSERT_EQ(rcclIbSendLayoutsReady(comm, 0, &ready), ncclSuccess);
   EXPECT_TRUE(ready);
-  EXPECT_EQ(g_post.calls, 1);
+  EXPECT_EQ(PostCalls(), 1);
 }
 
 // A re-registration at the same address publishes a new gen; the cached layout of the old one is not used.
@@ -854,9 +1045,9 @@ TEST_F(NetIbSegmentedSendPrefix, NewGenerationAtTheSameAddressIsReadAgain) {
   bool ready = true;
   ASSERT_EQ(rcclIbSendLayoutsReady(comm, 0, &ready), ncclSuccess);
   EXPECT_FALSE(ready);
-  ASSERT_EQ(g_post.posts.size(), 2u);
-  EXPECT_EQ(g_post.posts[1].wrs[0].opcode, IBV_WR_RDMA_READ);
-  EXPECT_EQ(g_post.posts[1].wrs[0].raddr, kRefAddr);
+  ASSERT_EQ(Posts().size(), 2u);
+  EXPECT_EQ(Posts()[1].wrs[0].opcode, IBV_WR_RDMA_READ);
+  EXPECT_EQ(Posts()[1].wrs[0].raddr, kRefAddr);
   EXPECT_EQ(comm->layoutCache->e[0].gen, kRefGen + 1);
   EXPECT_EQ(comm->layoutCache->e[0].state, RCCL_IB_LAYOUT_READING);
   EXPECT_EQ(rcclIbLayoutCacheFind(comm->layoutCache, kRefAddr, kRefGen), nullptr);
@@ -880,8 +1071,8 @@ TEST_F(NetIbSegmentedSendPrefix, NewLayoutEvictsTheLeastRecentlyUsedEntry) {
   bool ready = true;
   ASSERT_EQ(rcclIbSendLayoutsReady(comm, 0, &ready), ncclSuccess);
   EXPECT_FALSE(ready);
-  ASSERT_EQ(g_post.posts.size(), 1u);
-  EXPECT_EQ(g_post.posts[0].wrs[0].wrId, 7u);
+  ASSERT_EQ(Posts().size(), 1u);
+  EXPECT_EQ(Posts()[0].wrs[0].wrId, 7u);
   EXPECT_EQ(comm->layoutCache->e[7].addr, kRefAddr);
   EXPECT_EQ(comm->layoutCache->e[7].state, RCCL_IB_LAYOUT_READING);
 }
@@ -943,8 +1134,8 @@ TEST_F(NetIbSegmentedFlushPrefix, ReadsTheFirstByteOfTheLastReceive) {
   void* request = nullptr;
   ASSERT_EQ(Iflush(&request), ncclSuccess);
   EXPECT_EQ(request, &rcomm->base.reqs[0]);
-  ASSERT_EQ(g_post.posts.size(), 1u);
-  const std::vector<WrRec>& w = g_post.posts[0].wrs;
+  ASSERT_EQ(Posts().size(), 1u);
+  const std::vector<WrRec> w = Posts()[0].wrs;
   ASSERT_EQ(w.size(), 1u);
   ExpectRead(w[0], 0x100000, 0x20);
   EXPECT_EQ(w[0].sgList, &rcomm->devs[0].gpuFlush.sge);
@@ -961,8 +1152,8 @@ TEST_F(NetIbSegmentedFlushPrefix, CrossingReadUsesTheFirstBytesSegment) {
   void* mhandles[1] = {&mh};
   void* request = nullptr;
   ASSERT_EQ(IflushN(1, data, sizes, mhandles, &request), ncclSuccess);
-  ASSERT_EQ(g_post.posts.size(), 1u);
-  const std::vector<WrRec>& w = g_post.posts[0].wrs;
+  ASSERT_EQ(Posts().size(), 1u);
+  const std::vector<WrRec> w = Posts()[0].wrs;
   ASSERT_EQ(w.size(), 1u);
   ExpectRead(w[0], 0x100400, 0x20);
 }
@@ -975,8 +1166,8 @@ TEST_F(NetIbSegmentedFlushPrefix, MultiRecvReadsOnlyTheLastNonZeroReceive) {
   void* mhandles[3] = {&mh, &mhSingle, &mhSingle};
   void* request = nullptr;
   ASSERT_EQ(IflushN(3, data, sizes, mhandles, &request), ncclSuccess);
-  ASSERT_EQ(g_post.posts.size(), 1u);
-  const std::vector<WrRec>& w = g_post.posts[0].wrs;
+  ASSERT_EQ(Posts().size(), 1u);
+  const std::vector<WrRec> w = Posts()[0].wrs;
   ASSERT_EQ(w.size(), 1u);
   ExpectRead(w[0], 0x300000, 0x31);
   EXPECT_NE(w[0].flags & IBV_SEND_SIGNALED, 0u);
@@ -995,8 +1186,8 @@ TEST_F(NetIbSegmentedFlushPrefix, ScratchpadChainsOneWriteAndOneReadInOnePost) {
   rcomm->devs[0].gpuFlush.gpuFlushGpuMem = nullptr;
   rcomm->devs[0].gpuFlush.gpuMr = nullptr;
 
-  ASSERT_EQ(g_post.posts.size(), 1u);
-  const std::vector<WrRec>& w = g_post.posts[0].wrs;
+  ASSERT_EQ(Posts().size(), 1u);
+  const std::vector<WrRec> w = Posts()[0].wrs;
   ASSERT_EQ(w.size(), 2u);
   EXPECT_EQ(w[0].opcode, IBV_WR_RDMA_WRITE);
   EXPECT_EQ(w[0].raddr, reinterpret_cast<uint64_t>(scratch));
@@ -1016,7 +1207,7 @@ TEST_F(NetIbSegmentedFlushPrefix, RangeOutsideEverySegmentFails) {
   void* mhandles[1] = {&mh};
   void* request = nullptr;
   EXPECT_EQ(IflushN(1, data, sizes, mhandles, &request), ncclInternalError);
-  EXPECT_EQ(g_post.calls, 0);
+  EXPECT_EQ(PostCalls(), 0);
   ExpectFlushFreed(request);
 }
 
@@ -1026,32 +1217,20 @@ TEST_F(NetIbSegmentedFlushPrefix, MissingSegmentMrFails) {
   mh.mrs[0] = nullptr;
   void* request = nullptr;
   EXPECT_EQ(Iflush(&request), ncclInternalError);
-  EXPECT_EQ(g_post.calls, 0);
+  EXPECT_EQ(PostCalls(), 0);
   ExpectFlushFreed(request);
 }
 
-// Nothing posted, so the request is freed and the post error is returned.
+// The signaled read is the only WR, so a rejected post frees the request and returns the post error.
 TEST_F(NetIbSegmentedFlushPrefix, RejectsWholeChainFreesRequest) {
   g_post.failQpNum = qps[0].qp_num;
   g_post.mode = PostFail::Head;
   void* request = nullptr;
   EXPECT_EQ(Iflush(&request), ncclSystemError);
 
-  EXPECT_EQ(g_post.calls, 1);
+  EXPECT_EQ(PostCalls(), 1);
   EXPECT_EQ(g_post.failedCallWrs, 1);
   EXPECT_EQ(g_post.failedCallSignaled, 1);
-  ExpectFlushFreed(request);
-}
-
-// The signaled read is the only WR, so a rejected post frees the request.
-TEST_F(NetIbSegmentedFlushPrefix, LostReadFreesRequest) {
-  g_post.failQpNum = qps[0].qp_num;
-  g_post.mode = PostFail::Tail;
-  void* request = nullptr;
-  EXPECT_EQ(Iflush(&request), ncclSystemError);
-
-  EXPECT_EQ(g_post.calls, 1);
-  EXPECT_EQ(g_post.failedCallWrs, 1);
   ExpectFlushFreed(request);
 }
 

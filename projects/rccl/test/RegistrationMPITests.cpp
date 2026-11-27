@@ -1667,13 +1667,13 @@ TEST_F(UBR_MultiSegment, NetSegmentCountOddSizedHipMalloc)
 }
 
 /**
- * @brief NET proxy registration clips the final physical segment.
+ * @brief NET proxy registration of a range that ends partway into its final physical segment.
  *
  * Registers two complete VMM mappings plus half of a third, then runs an
  * AllReduce whose receive half ends at the final registered byte. This drives
  * sendProxyRegBuffer and recvProxyRegBuffer through IB-MSEG's rcclIbRegMrDmaBufFromRange and
- * IbMsegRegMrDmaBufMultiSeg. The segment count of 3 on NET-registered ranks shows the clip; the sentinel tail
- * only shows no NET write landed past the receive buffer.
+ * IbMsegRegMrDmaBufMultiSeg. The segment count of 3 on NET-registered ranks shows per-segment registration
+ * (one MR per mapping touched); the sentinel tail only shows no NET write landed past the receive buffer.
  */
 TEST_F(UBR_MultiSegment, NetProxyPartialFinalSegment)
 {
@@ -1767,7 +1767,7 @@ TEST_F(UBR_MultiSegment, NetProxyPartialFinalSegment)
     if (netDone) {
         ASSERT_NE(reg->netHandleHead, nullptr);
         ASSERT_EQ(reg->rcclNet.nSegments, kMappedSegments)
-            << "NET proxy must enumerate three physical segments for a 2.5-segment clip";
+            << "NET proxy must register one segment per mapping the range touches (3)";
     }
 }
 

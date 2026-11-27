@@ -669,6 +669,30 @@ ncclResult_t CallIpcRegisterBuffer(ncclComm& comm,
 // names CommBuilder / RegRecordCleaner / ScopedHook / ForceLegacyCudaRegister
 // from that namespace.
 // ===========================================================================
+// The cuMem arms share an allocation with a type it was created with; report the comm's type.
+static std::function<hipError_t(hipMemAllocationProp*, hipMemGenericAllocationHandle_t)> CommHandleTypeProps() {
+    return [](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t) -> hipError_t {
+        if (prop) {
+            *prop = hipMemAllocationProp{};
+            prop->location.type = hipMemLocationTypeDevice;
+            prop->requestedHandleType = ncclCuMemHandleType;
+        }
+        return hipSuccess;
+    };
+}
+
+// Host VMM: the allocation reports a POSIX fd as its only shareable type, whatever the comm's type.
+static std::function<hipError_t(hipMemAllocationProp*, hipMemGenericAllocationHandle_t)> PosixOnlyProps() {
+    return [](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t) -> hipError_t {
+        if (prop) {
+            *prop = hipMemAllocationProp{};
+            prop->location.type = hipMemLocationTypeHost;
+            prop->requestedHandleType = hipMemHandleTypePosixFileDescriptor;
+        }
+        return hipSuccess;
+    };
+}
+
 class FreshRegistrationMicrotest : public P2pMicrotest {
 protected:
     static constexpr int          kPeerRank      = 2;
@@ -696,12 +720,15 @@ protected:
 
     const void* const kUserbuff =
         reinterpret_cast<const void*>(kBegAddr + kBuffOffset);
+    std::vector<ncclPeerInfo> peers;
 
     void SetUp() override {
         cb.WithLocalRank(kPeerRank, kPeerLocalRank)
           .WithMaxLocalRanks()
           .WithSharedRes()
           .WithProxyConnArray(kNRanks);
+        peers.assign(kNRanks, ncclPeerInfo{});  // one host, so a POSIX fd may reach the peer
+        cb.comm().peerInfo = peers.data();
         regRecord.begAddr = kBegAddr;
         regRecord.endAddr = kBegAddr + 0x1000;
         regCleanup.emplace(regRecord);
@@ -738,6 +765,15 @@ protected:
                 if (psize) *psize = kBaseSize;
                 return hipSuccess;
             });
+    }
+    auto MakeCommHandleTypePropsHook() {
+        return ScopedHook(g_hipMemGetAllocationPropertiesFromHandle, CommHandleTypeProps());
+    }
+    // Register 256 bytes at kUserbuff as a collective buffer for kPeerRank alone.
+    ncclResult_t RegisterOnPeer(IpcRegOutputs& out) {
+        int peerRanks[] = {kPeerRank};
+        return CallIpcRegisterBuffer(cb, kUserbuff, /*buffSize=*/ 256, peerRanks, 1, NCCL_IPC_COLLECTIVE, &regRecord,
+                                     out, /*isLegacyIpc=*/ nullptr);
     }
     auto MakeDefaultIpcGetHook() {
         return ScopedHook(g_hipIpcGetMemHandle,
@@ -2421,6 +2457,7 @@ TEST_F(FreshRegistrationMicrotest, CuMemPosixFdSucceeds)
             return hipSuccess;
         });
     ScopedHook retain(g_hipMemRetainAllocationHandle, RetainSentinelHandle());
+    auto props = MakeCommHandleTypePropsHook();
 
     // Hand back a real fd so the subsequent SYSCHECKGOTO(close(expFd))
     // doesn't fail with EBADF. dup(STDERR_FILENO) is cheap and always
@@ -2522,6 +2559,7 @@ TEST_F(FreshRegistrationMicrotest, CuMemFabricExportFailureReleasesHandle)
             return hipSuccess;
         });
     ScopedHook retain(g_hipMemRetainAllocationHandle, RetainSentinelHandle());
+    auto props = MakeCommHandleTypePropsHook();
     StickyHipLastError lastError;
     // Export fails on the fabric arm.
     ScopedHook xport(g_hipMemExportToShareableHandle,
@@ -2944,6 +2982,7 @@ TEST_F(FreshRegistrationMicrotest, CuMemFabricExportSucceeds)
     ScopedHook cuMemEnable(g_cuMemEnable, [] { return 1; });
     auto memGet = MakeDefaultMemGetHook();
     ScopedHook retain(g_hipMemRetainAllocationHandle, RetainSentinelHandle());
+    auto props = MakeCommHandleTypePropsHook();
     // Fabric export *succeeds* -- the seam under test.
     ScopedHook xport(g_hipMemExportToShareableHandle,
         [](void* shareableHandle, hipMemGenericAllocationHandle_t h,
@@ -2986,6 +3025,183 @@ TEST_F(FreshRegistrationMicrotest, CuMemFabricExportSucceeds)
     ASSERT_NE(regRecord.ipcInfos[kPeerLocalRank], nullptr);
     EXPECT_FALSE(regRecord.ipcInfos[kPeerLocalRank]->impInfo.legacyIpcCap);
 
+}
+
+// A cuMem peer in another process on this host: proxy connected, cuMem on, address range and handle retain hooked.
+struct CrossProcessCuMemArm {
+    CrossProcessCuMemArm(ncclComm& comm, int peer, uintptr_t base, std::size_t size)
+        : memGet(g_hipMemGetAddressRange, [base, size](hipDeviceptr_t* pbase, std::size_t* psize, hipDeviceptr_t) {
+              if (pbase) *pbase = reinterpret_cast<hipDeviceptr_t>(base);
+              if (psize) *psize = size;
+              return hipSuccess;
+          }) {
+        comm.gproxyConn[peer].initialized = true;
+        comm.gproxyConn[peer].sameProcess = 0;
+    }
+    ScopedHook<int()> cuMemEnable{g_cuMemEnable, [] { return 1; }};
+    ScopedHook<hipError_t(hipDeviceptr_t*, std::size_t*, hipDeviceptr_t)> memGet;
+    ScopedHook<hipError_t(hipMemGenericAllocationHandle_t*, void*)> retain{g_hipMemRetainAllocationHandle,
+                                                                          RetainSentinelHandle()};
+};
+
+// Hook for `slot` that fails the test if it runs and returns `ret`.
+template <class R, class... A>
+ScopedHook<R(A...)> MustNotRun(std::function<R(A...)>& slot, const char* what,
+                               typename std::function<R(A...)>::result_type ret) {
+    return ScopedHook<R(A...)>(slot, [what, ret](A...) {
+        ADD_FAILURE() << what;
+        return ret;
+    });
+}
+
+// A buffer whose allocation is POSIX fd only (host VMM) under a non-POSIX comm type is shared as an fd:
+// exported as POSIX, queried once, and sent to the proxy with handleType POSIX and the imported fd.
+TEST_F(FreshRegistrationMicrotest, CuMemNonPosixCommPosixOnlyBuffer_SharesTheBufferAsAnFd)
+{
+    constexpr uintptr_t kRmtRegAddr    = 0xCAFE0000ull;
+    constexpr int       kRmtImportedFd = 0x7e1e7;
+    ScopedCuMemHandleType handleType(hipMemHandleTypeWin32);  // anything != POSIX_FD
+
+    CrossProcessCuMemArm arm(cb.comm(), kPeerRank, kBaseAddr, kBaseSize);
+    ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PosixOnlyProps());
+    int exportedFd = -1;
+    ScopedHook xport(g_hipMemExportToShareableHandle,
+        [&](void* shareableHandle, hipMemGenericAllocationHandle_t, hipMemAllocationHandleType type,
+            unsigned long long) -> hipError_t {
+            EXPECT_EQ(type, hipMemHandleTypePosixFileDescriptor);
+            exportedFd = ::dup(STDERR_FILENO);
+            if (exportedFd < 0) return hipErrorInvalidValue;
+            *static_cast<int*>(shareableHandle) = exportedFd;
+            return hipSuccess;
+        });
+    ScopedHook query(g_proxyClientQueryFdBlocking,
+        [&](struct ncclComm*, struct ncclProxyConnector*, int localFd, int* rmtFd) -> ncclResult_t {
+            EXPECT_EQ(localFd, exportedFd);
+            *rmtFd = kRmtImportedFd;
+            return ncclSuccess;
+        });
+    ScopedHook release(g_hipMemRelease, ExpectReleaseSentinelHandle());
+    ScopedHook proxy(g_proxyCallBlocking,
+        [&](struct ncclComm*, struct ncclProxyConnector*, int, void* req, int, void* resp, int) -> ncclResult_t {
+            auto* info = static_cast<p2pIpcExpInfo*>(req);
+            EXPECT_EQ(info->handleType, hipMemHandleTypePosixFileDescriptor);
+            EXPECT_EQ(info->impFd, kRmtImportedFd);
+            std::memcpy(resp, &kRmtRegAddr, sizeof(void*));
+            return ncclSuccess;
+        });
+
+    IpcRegOutputs out;
+    auto r = RegisterOnPeer(out);
+
+    EXPECT_EQ(r, ncclSuccess);
+    EXPECT_EQ(xport.calls, 1);
+    EXPECT_EQ(query.calls, 1);
+    EXPECT_EQ(release.calls, 1);
+    EXPECT_EQ(proxy.calls, 1);
+    EXPECT_EQ(out.regBufFlag, 1);
+    // The exported fd was closed after the query.
+    EXPECT_EQ(::close(exportedFd), -1);
+    EXPECT_EQ(errno, EBADF);
+}
+
+// A POSIX fd cannot reach a peer on another host: the buffer stays unregistered for that peer, with no export,
+// no proxy call, the handle released and no error.
+TEST_F(FreshRegistrationMicrotest, CuMemPosixBufferPeerOnAnotherHost_SkipsWithoutExport)
+{
+    ScopedCuMemHandleType handleType(hipMemHandleTypePosixFileDescriptor);
+    peers[kPeerRank].hostHash = 0x1234;  // this rank (0) keeps hostHash 0
+
+    CrossProcessCuMemArm arm(cb.comm(), kPeerRank, kBaseAddr, kBaseSize);
+    auto props = MakeCommHandleTypePropsHook();
+    auto xport = MustNotRun(g_hipMemExportToShareableHandle, "a POSIX fd must not be exported for a peer on another host",
+                            hipErrorInvalidValue);
+    ScopedHook release(g_hipMemRelease, ExpectReleaseSentinelHandle());
+    auto proxy = MustNotRun(g_proxyCallBlocking, "proxy register must not fire for a peer on another host", ncclInternalError);
+
+    IpcRegOutputs out;
+    auto r = RegisterOnPeer(out);
+
+    EXPECT_EQ(r, ncclSuccess);
+    out.ExpectZeroed();
+    EXPECT_EQ(release.calls, 1);
+    EXPECT_EQ(regRecord.ipcInfos[kPeerLocalRank], nullptr);
+}
+
+// A failed properties query skips registration like a failed export: no WARN-level error, the handle
+// released, and HIP's last error cleared so the application does not see it.
+TEST_F(FreshRegistrationMicrotest, CuMemPropertiesQueryFails_SkipsAndClearsTheLastError)
+{
+    ScopedCuMemHandleType handleType(hipMemHandleTypePosixFileDescriptor);
+    CrossProcessCuMemArm arm(cb.comm(), kPeerRank, kBaseAddr, kBaseSize);
+    StickyHipLastError lastError;
+    ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle,
+        [&](hipMemAllocationProp*, hipMemGenericAllocationHandle_t) -> hipError_t {
+            return lastError.Fail(hipErrorInvalidValue);
+        });
+    auto xport = MustNotRun(g_hipMemExportToShareableHandle, "nothing is exported after a failed properties query",
+                            hipErrorInvalidValue);
+    ScopedHook release(g_hipMemRelease, ExpectReleaseSentinelHandle());
+
+    IpcRegOutputs out;
+    auto r = RegisterOnPeer(out);
+
+    EXPECT_EQ(r, ncclSuccess);
+    out.ExpectZeroed();
+    EXPECT_EQ(props.calls, 1);
+    EXPECT_EQ(release.calls, 1);
+    EXPECT_EQ(lastError.pending, hipSuccess);
+}
+
+// POSIX arm: a failed fd query propagates, but the exported fd is closed and the retained handle released.
+TEST_F(FreshRegistrationMicrotest, CuMemPosixFdQueryFails_ClosesTheFdAndReleasesTheHandle)
+{
+    ScopedCuMemHandleType handleType(hipMemHandleTypePosixFileDescriptor);
+    CrossProcessCuMemArm arm(cb.comm(), kPeerRank, kBaseAddr, kBaseSize);
+    auto props = MakeCommHandleTypePropsHook();
+    int exportedFd = -1;
+    ScopedHook xport(g_hipMemExportToShareableHandle,
+        [&](void* shareableHandle, hipMemGenericAllocationHandle_t, hipMemAllocationHandleType,
+            unsigned long long) -> hipError_t {
+            exportedFd = ::dup(STDERR_FILENO);
+            if (exportedFd < 0) return hipErrorInvalidValue;
+            *static_cast<int*>(shareableHandle) = exportedFd;
+            return hipSuccess;
+        });
+    ScopedHook query(g_proxyClientQueryFdBlocking,
+        [](struct ncclComm*, struct ncclProxyConnector*, int, int*) -> ncclResult_t { return ncclSystemError; });
+    ScopedHook release(g_hipMemRelease, ExpectReleaseSentinelHandle());
+
+    IpcRegOutputs out;
+    auto r = RegisterOnPeer(out);
+
+    EXPECT_EQ(r, ncclSystemError);
+    out.ExpectZeroed();
+    EXPECT_EQ(query.calls, 1);
+    EXPECT_EQ(release.calls, 1);
+    ASSERT_GE(exportedFd, 0);
+    EXPECT_EQ(::close(exportedFd), -1);
+    EXPECT_EQ(errno, EBADF);
+}
+
+// POSIX arm: a failed fd export propagates and still releases the retained handle.
+TEST_F(FreshRegistrationMicrotest, CuMemPosixFdExportFails_ReleasesTheHandle)
+{
+    ScopedCuMemHandleType handleType(hipMemHandleTypePosixFileDescriptor);
+    CrossProcessCuMemArm arm(cb.comm(), kPeerRank, kBaseAddr, kBaseSize);
+    auto props = MakeCommHandleTypePropsHook();
+    ScopedHook xport(g_hipMemExportToShareableHandle,
+        [](void*, hipMemGenericAllocationHandle_t, hipMemAllocationHandleType, unsigned long long) -> hipError_t {
+            return hipErrorInvalidValue;
+        });
+    auto query = MustNotRun(g_proxyClientQueryFdBlocking, "no fd to query after a failed export", ncclSystemError);
+    ScopedHook release(g_hipMemRelease, ExpectReleaseSentinelHandle());
+
+    IpcRegOutputs out;
+    auto r = RegisterOnPeer(out);
+
+    EXPECT_NE(r, ncclSuccess);
+    out.ExpectZeroed();
+    EXPECT_EQ(release.calls, 1);
 }
 
 // Branch 932:37 True -- the second operand of
@@ -6140,6 +6356,8 @@ protected:
         saved_handle_type_ = ncclCuMemHandleType;
         ncclCuMemHandleType = hipMemHandleTypeWin32;  // anything != POSIX_FD
         proxyConn_.sameProcess = 1;
+        peers_.assign(2, ncclPeerInfo{});  // the walk checks whether the peer shares this host
+        comm_.peerInfo = peers_.data();
     }
     void TearDown() override {
         ncclCuMemHandleType = saved_handle_type_;
@@ -6149,6 +6367,7 @@ protected:
     hipMemAllocationHandleType saved_handle_type_{};
     ncclComm            comm_{};
     ncclProxyConnector  proxyConn_{};
+    std::vector<ncclPeerInfo> peers_;
 
     // Every walk test issues the same call, differing only in the user-buffer
     // size; hoist the declare-and-call preamble behind this accessor and
@@ -6255,16 +6474,16 @@ TEST_F(P2pMultiSegmentMicrotest, Walk_PosixFdCrossProcess_ExportsFdsAndStoresImp
             return hipSuccess;
         });
 
-    // The batch query returns a recognisable imported fd per segment.
+    ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, CommHandleTypeProps());
+    // One batch query over every POSIX segment's fd returns a recognisable imported fd per segment.
     constexpr int kImpFdBase = 1000;
-    int   batchCalls    = 0;
-    int   batchSegments = -1;
-    ScopedHook batch(g_proxyClientBatchQueryFdBlocking,
-        [&](struct ncclComm*, struct ncclProxyConnector*, int*, int* rmtFds,
-            int numSegments) -> ncclResult_t {
-            ++batchCalls;
-            batchSegments = numSegments;
-            for (int i = 0; i < numSegments; ++i) rmtFds[i] = kImpFdBase + i;
+    std::vector<int> queriedFds;
+    ScopedHook query(g_proxyClientBatchQueryFdBlocking,
+        [&](struct ncclComm*, struct ncclProxyConnector*, int* localFds, int* rmtFds, int n) -> ncclResult_t {
+            for (int i = 0; i < n; ++i) {
+                queriedFds.push_back(localFds[i]);
+                rmtFds[i] = kImpFdBase + i;
+            }
             return ncclSuccess;
         });
 
@@ -6274,8 +6493,8 @@ TEST_F(P2pMultiSegmentMicrotest, Walk_PosixFdCrossProcess_ExportsFdsAndStoresImp
     EXPECT_EQ(r, ncclSuccess);
     EXPECT_EQ(numSegments, kNumSegments);
     EXPECT_EQ(exportCalls, kNumSegments);      // one export per segment
-    EXPECT_EQ(batchCalls, 1);                  // a single batched fd query
-    EXPECT_EQ(batchSegments, kNumSegments);
+    EXPECT_EQ(query.calls, 1);                 // one batch query ...
+    EXPECT_EQ(queriedFds, exportedFds);        // ... over every POSIX segment's fd, in order
     ASSERT_NE(ipcInfos, nullptr);
     // Each segment carries the imported fd the proxy handed back.
     for (int i = 0; i < numSegments; ++i) {
@@ -6283,7 +6502,7 @@ TEST_F(P2pMultiSegmentMicrotest, Walk_PosixFdCrossProcess_ExportsFdsAndStoresImp
     }
     EXPECT_EQ(seg.retainCalls, kNumSegments);
     EXPECT_EQ(seg.releaseCalls, kNumSegments);
-    // Production close()s each exported fd once the batch query has consumed it
+    // Production close()s each exported fd once its query has consumed it
     // (p2p.cc); a second close of each must fail with EBADF.
     EXPECT_EQ(static_cast<int>(exportedFds.size()), kNumSegments);
     for (int fd : exportedFds) {
@@ -6296,7 +6515,7 @@ TEST_F(P2pMultiSegmentMicrotest, Walk_PosixFdCrossProcess_ExportsFdsAndStoresImp
 
 // Cross-process registration with a fabric (non-POSIX) handle type exports
 // each segment's handle straight into that segment's ipcDesc; there is no
-// fd batch-query, and every retained handle is still released.
+// fd query, and every retained handle is still released.
 TEST_F(P2pMultiSegmentMicrotest, Walk_FabricCrossProcess_ExportsHandlesIntoIpcDesc)
 {
     // SetUp() already selected the fabric handle type; make it cross-process.
@@ -6316,11 +6535,11 @@ TEST_F(P2pMultiSegmentMicrotest, Walk_FabricCrossProcess_ExportsHandlesIntoIpcDe
             if (shareableHandle) std::memset(shareableHandle, 0x5A, 4);
             return hipSuccess;
         });
-    // The batch fd-query must not run on the non-POSIX arm.
-    ScopedHook batch(g_proxyClientBatchQueryFdBlocking,
-        [](struct ncclComm*, struct ncclProxyConnector*, int*, int*, int)
-            -> ncclResult_t {
-            ADD_FAILURE() << "non-POSIX arm must not batch-query fds";
+    ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, CommHandleTypeProps());
+    // The fd query must not run on the non-POSIX arm.
+    ScopedHook query(g_proxyClientBatchQueryFdBlocking,
+        [](struct ncclComm*, struct ncclProxyConnector*, int*, int*, int) -> ncclResult_t {
+            ADD_FAILURE() << "non-POSIX arm must not query fds";
             return ncclSystemError;
         });
 
@@ -6343,10 +6562,10 @@ TEST_F(P2pMultiSegmentMicrotest, Walk_FabricCrossProcess_ExportsHandlesIntoIpcDe
     std::free(ipcInfos);
 }
 
-// A POSIX-fd, cross-process registration whose batch fd-query fails takes the
+// A POSIX-fd, cross-process registration whose fd query fails takes the
 // cleanup path: the exported fds are closed, every retained handle released,
 // and the ipcInfos array freed.
-TEST_F(P2pMultiSegmentMicrotest, Walk_PosixFdBatchQueryFails_ClosesFdsAndReleasesHandles)
+TEST_F(P2pMultiSegmentMicrotest, Walk_PosixFdQueryFails_ClosesFdsAndReleasesHandles)
 {
     ncclCuMemHandleType    = hipMemHandleTypePosixFileDescriptor;
     proxyConn_.sameProcess = 0;
@@ -6368,9 +6587,9 @@ TEST_F(P2pMultiSegmentMicrotest, Walk_PosixFdBatchQueryFails_ClosesFdsAndRelease
             }
             return hipSuccess;
         });
-    ScopedHook batch(g_proxyClientBatchQueryFdBlocking,
-        [](struct ncclComm*, struct ncclProxyConnector*, int*, int*, int)
-            -> ncclResult_t {
+    ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, CommHandleTypeProps());
+    ScopedHook query(g_proxyClientBatchQueryFdBlocking,
+        [](struct ncclComm*, struct ncclProxyConnector*, int*, int*, int) -> ncclResult_t {
             return ncclSystemError;   // force the cleanup path
         });
 
@@ -6378,6 +6597,7 @@ TEST_F(P2pMultiSegmentMicrotest, Walk_PosixFdBatchQueryFails_ClosesFdsAndRelease
     auto [r, totalMappedBufferSize, numSegments, ipcInfos] = CallWalk(userBuffSize);
 
     EXPECT_EQ(r, ncclSystemError);
+    EXPECT_EQ(query.calls, 1);             // one batch query for all three POSIX segments
     EXPECT_EQ(ipcInfos, nullptr);          // freed on the cleanup path
     // All segments were walked before the query failed; each retained handle
     // is released again on cleanup.
@@ -6391,6 +6611,130 @@ TEST_F(P2pMultiSegmentMicrotest, Walk_PosixFdBatchQueryFails_ClosesFdsAndRelease
         EXPECT_EQ(::close(fd), -1);
         EXPECT_EQ(errno, EBADF);
     }
+}
+
+// A hybrid buffer under a non-POSIX comm type: device segments keep the comm's type and export into their
+// ipcDesc, the host VMM segment (POSIX fd only) exports an fd, and only that fd goes to the batch query.
+TEST_F(P2pMultiSegmentMicrotest, Walk_MixedSegmentTypes_ExportsEachWithItsTypeAndQueriesOnlyPosixFds)
+{
+    proxyConn_.sameProcess = 0;   // SetUp() selected a non-POSIX comm type
+
+    constexpr std::size_t kSegSize     = 0x1000;
+    constexpr int         kNumSegments = 3;
+    constexpr int         kPosixSeg    = 1;
+    constexpr int         kImpFd       = 1234;
+    const uintptr_t kPosixHandle = 0x100000 + kPosixSeg * kSegSize;  // the emulator's handle is the address
+    SegmentRangeEmulator seg(kSegSize);
+
+    ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle,
+        [&](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t h) -> hipError_t {
+            *prop = hipMemAllocationProp{};
+            const bool host = reinterpret_cast<uintptr_t>(h) == kPosixHandle;
+            prop->requestedHandleType = host ? hipMemHandleTypePosixFileDescriptor : ncclCuMemHandleType;
+            return hipSuccess;
+        });
+    std::vector<hipMemAllocationHandleType> exportTypes;
+    int posixFd = -1;
+    ScopedHook xport(g_hipMemExportToShareableHandle,
+        [&](void* shareableHandle, hipMemGenericAllocationHandle_t, hipMemAllocationHandleType type,
+            unsigned long long) -> hipError_t {
+            exportTypes.push_back(type);
+            if (type == hipMemHandleTypePosixFileDescriptor) {
+                posixFd = ::dup(STDERR_FILENO);
+                EXPECT_GE(posixFd, 0);
+                *static_cast<int*>(shareableHandle) = posixFd;
+            }
+            return hipSuccess;
+        });
+    std::vector<int> queriedFds;
+    ScopedHook query(g_proxyClientBatchQueryFdBlocking,
+        [&](struct ncclComm*, struct ncclProxyConnector*, int* localFds, int* rmtFds, int n) -> ncclResult_t {
+            for (int i = 0; i < n; ++i) {
+                queriedFds.push_back(localFds[i]);
+                rmtFds[i] = kImpFd + i;
+            }
+            return ncclSuccess;
+        });
+
+    auto [r, totalMappedBufferSize, numSegments, ipcInfos] = CallWalk(kSegSize * kNumSegments);
+
+    EXPECT_EQ(r, ncclSuccess);
+    ASSERT_NE(ipcInfos, nullptr);
+    ASSERT_EQ(numSegments, kNumSegments);
+    const std::vector<hipMemAllocationHandleType> kExpectedTypes = {
+        ncclCuMemHandleType, hipMemHandleTypePosixFileDescriptor, ncclCuMemHandleType};
+    EXPECT_EQ(exportTypes, kExpectedTypes);
+    for (int i = 0; i < numSegments; ++i) EXPECT_EQ(ipcInfos[i].handleType, kExpectedTypes[i]) << "segment " << i;
+    EXPECT_EQ(query.calls, 1);
+    EXPECT_EQ(queriedFds, std::vector<int>{posixFd});
+    EXPECT_EQ(ipcInfos[kPosixSeg].impFd, kImpFd);
+    EXPECT_EQ(seg.releaseCalls, kNumSegments);
+    EXPECT_EQ(::close(posixFd), -1);   // closed once the query consumed it
+    EXPECT_EQ(errno, EBADF);
+
+    std::free(ipcInfos);
+}
+
+// A POSIX-fd-only segment for a peer on another host leaves the whole buffer unregistered for that peer:
+// no error, no infos, nothing exported or queried, and every retained handle released.
+TEST_F(P2pMultiSegmentMicrotest, Walk_PosixSegmentPeerOnAnotherHost_SkipsWithoutExport)
+{
+    proxyConn_.sameProcess = 0;
+    proxyConn_.rank        = 1;
+    peers_[1].hostHash     = 0x1234;   // this rank (0) keeps hostHash 0
+
+    constexpr std::size_t kSegSize     = 0x1000;
+    constexpr int         kNumSegments = 3;
+    SegmentRangeEmulator seg(kSegSize);
+
+    ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PosixOnlyProps());
+    ScopedHook xport(g_hipMemExportToShareableHandle,
+        [](void*, hipMemGenericAllocationHandle_t, hipMemAllocationHandleType, unsigned long long) -> hipError_t {
+            ADD_FAILURE() << "a POSIX fd must not be exported for a peer on another host";
+            return hipErrorInvalidValue;
+        });
+    ScopedHook query(g_proxyClientBatchQueryFdBlocking,
+        [](struct ncclComm*, struct ncclProxyConnector*, int*, int*, int) -> ncclResult_t {
+            ADD_FAILURE() << "no fd to query for a peer on another host";
+            return ncclSystemError;
+        });
+
+    auto [r, totalMappedBufferSize, numSegments, ipcInfos] = CallWalk(kSegSize * kNumSegments);
+
+    EXPECT_EQ(r, ncclSuccess);
+    EXPECT_EQ(ipcInfos, nullptr);
+    EXPECT_EQ(seg.retainCalls, 1);   // the walk stops at the first segment
+    EXPECT_EQ(seg.releaseCalls, seg.retainCalls);
+}
+
+// A failed properties query skips registration for this peer with no error and clears HIP's last error,
+// releasing every retained handle.
+TEST_F(P2pMultiSegmentMicrotest, Walk_PropertiesQueryFails_SkipsAndClearsTheLastError)
+{
+    proxyConn_.sameProcess = 0;
+
+    constexpr std::size_t kSegSize     = 0x1000;
+    constexpr int         kNumSegments = 3;
+    SegmentRangeEmulator seg(kSegSize);
+
+    StickyHipLastError lastError;
+    ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle,
+        [&](hipMemAllocationProp*, hipMemGenericAllocationHandle_t) -> hipError_t {
+            return lastError.Fail(hipErrorInvalidValue);
+        });
+    ScopedHook xport(g_hipMemExportToShareableHandle,
+        [](void*, hipMemGenericAllocationHandle_t, hipMemAllocationHandleType, unsigned long long) -> hipError_t {
+            ADD_FAILURE() << "nothing is exported after a failed properties query";
+            return hipErrorInvalidValue;
+        });
+
+    auto [r, totalMappedBufferSize, numSegments, ipcInfos] = CallWalk(kSegSize * kNumSegments);
+
+    EXPECT_EQ(r, ncclSuccess);
+    EXPECT_EQ(ipcInfos, nullptr);
+    EXPECT_EQ(props.calls, 1);
+    EXPECT_EQ(seg.releaseCalls, seg.retainCalls);
+    EXPECT_EQ(lastError.pending, hipSuccess);
 }
 
 // The very first bookkeeping allocation (the ipcInfos array) failing aborts
@@ -6682,6 +7026,7 @@ TEST_F(P2pProxyRegisterMicrotest, ProxyRegister_CrossProcessPosixFd_ImportsFromF
     std::array<p2pIpcExpInfo, kNumSegments> req{};
     for (auto& seg : req) {
         seg.size  = 0x1000;
+        seg.handleType = hipMemHandleTypePosixFileDescriptor;  // set by the requester per segment
         seg.impFd = ::dup(STDERR_FILENO);   // a real, closeable fd for production's close()
         ASSERT_GE(seg.impFd, 0);             // stdin may be closed in a ctest child
     }
@@ -6843,6 +7188,7 @@ TEST_F(P2pProxyRegisterMicrotest, ProxyRegister_PosixFdCloseFails_ReleasesAndRec
 
     p2pIpcExpInfo req{};
     req.size  = 0x1000;
+    req.handleType = hipMemHandleTypePosixFileDescriptor;
     req.impFd = 1 << 30;   // a definitely-invalid fd => close() fails
 
     ScopedHook reserve(g_hipMemAddressReserve,
@@ -6874,6 +7220,114 @@ TEST_F(P2pProxyRegisterMicrotest, ProxyRegister_PosixFdCloseFails_ReleasesAndRec
     EXPECT_EQ(done, 1);
     EXPECT_EQ(releaseCalls, 1);
     EXPECT_EQ(QueueHead(conn_), nullptr);    // nothing recorded
+}
+
+// Under a non-POSIX comm type, each segment is imported with the type its requester recorded: the device
+// segment from its cuDesc, the host VMM segment from its fd (which is then closed).
+TEST_F(P2pProxyRegisterMicrotest, ProxyRegister_NonPosixCommPosixSegment_ImportsEachSegmentWithItsType)
+{
+    conn_.sameProcess = 0;
+    ScopedCuMemHandleType handleType(hipMemHandleTypeWin32);  // anything != POSIX_FD
+
+    constexpr int kNumSegments = 2;
+    std::array<p2pIpcExpInfo, kNumSegments> req{};
+    for (auto& seg : req) seg.size = 0x1000;
+    req[0].handleType = hipMemHandleTypeWin32;
+    req[1].handleType = hipMemHandleTypePosixFileDescriptor;
+    req[1].impFd      = ::dup(STDERR_FILENO);
+    ASSERT_GE(req[1].impFd, 0);
+
+    ScopedHook reserve(g_hipMemAddressReserve,
+        [](void** ptr, std::size_t, std::size_t, void*, unsigned long long) -> hipError_t {
+            *ptr = reinterpret_cast<void*>(0x600000);
+            return hipSuccess;
+        });
+    std::vector<hipMemAllocationHandleType> importTypes;
+    std::vector<void*> importSources;
+    ScopedHook import(g_hipMemImportFromShareableHandle,
+        [&](hipMemGenericAllocationHandle_t* h, void* osHandle, hipMemAllocationHandleType type) -> hipError_t {
+            importTypes.push_back(type);
+            importSources.push_back(osHandle);
+            *h = nullptr;
+            return hipSuccess;
+        });
+    ScopedHook map(g_hipMemMap,
+        [](void*, std::size_t, std::size_t, hipMemGenericAllocationHandle_t, unsigned long long) -> hipError_t {
+            return hipSuccess;
+        });
+    ScopedHook access(g_hipMemSetAccess,
+        [](void*, std::size_t, const hipMemAccessDesc*, std::size_t) -> hipError_t { return hipSuccess; });
+
+    void* resp = nullptr;
+    int   done = 0;
+    auto r = p2pTransport.send.proxyRegister(&conn_, &state_, req.data(), sizeof(p2pIpcExpInfo) * kNumSegments,
+                                             &resp, sizeof(void*), &done);
+
+    EXPECT_EQ(r, ncclSuccess);
+    const std::vector<hipMemAllocationHandleType> kExpectedTypes = {hipMemHandleTypeWin32,
+                                                                    hipMemHandleTypePosixFileDescriptor};
+    EXPECT_EQ(importTypes, kExpectedTypes);
+    ASSERT_EQ(importSources.size(), 2u);
+    EXPECT_EQ(importSources[0], static_cast<void*>(&req[0].ipcDesc.cuDesc));
+    EXPECT_EQ(importSources[1], reinterpret_cast<void*>(static_cast<uintptr_t>(req[1].impFd)));
+    ASSERT_NE(QueueHead(conn_), nullptr);
+    EXPECT_EQ(::close(req[1].impFd), -1);   // the imported fd was closed
+    EXPECT_EQ(errno, EBADF);
+}
+
+// An import that fails partway closes the POSIX fds the proxy did not import: the requester cannot
+// close them, since they belong to this process.
+TEST_F(P2pProxyRegisterMicrotest, ProxyRegister_ImportFails_ClosesTheFdsItDidNotImport)
+{
+    conn_.sameProcess = 0;
+    ScopedCuMemHandleType handleType(hipMemHandleTypePosixFileDescriptor);
+
+    constexpr int kNumSegments = 3;
+    std::array<p2pIpcExpInfo, kNumSegments> req{};
+    for (auto& seg : req) {
+        seg.size       = 0x1000;
+        seg.handleType = hipMemHandleTypePosixFileDescriptor;
+        seg.impFd      = ::dup(STDERR_FILENO);
+        ASSERT_GE(seg.impFd, 0);
+    }
+
+    ScopedHook reserve(g_hipMemAddressReserve,
+        [](void** ptr, std::size_t, std::size_t, void*, unsigned long long) -> hipError_t {
+            *ptr = reinterpret_cast<void*>(0x700000);
+            return hipSuccess;
+        });
+    // The first segment imports, the second fails, the third is never reached.
+    int importCalls = 0;
+    ScopedHook import(g_hipMemImportFromShareableHandle,
+        [&importCalls](hipMemGenericAllocationHandle_t* h, void*, hipMemAllocationHandleType) -> hipError_t {
+            *h = nullptr;
+            return (++importCalls == 1) ? hipSuccess : hipErrorInvalidValue;
+        });
+    ScopedHook map(g_hipMemMap,
+        [](void*, std::size_t, std::size_t, hipMemGenericAllocationHandle_t, unsigned long long) -> hipError_t {
+            return hipSuccess;
+        });
+    int releaseCalls = 0;
+    ScopedHook release(g_hipMemRelease, [&releaseCalls](hipMemGenericAllocationHandle_t) -> hipError_t {
+        ++releaseCalls;
+        return hipSuccess;
+    });
+
+    void* resp = reinterpret_cast<void*>(0xDEAD);
+    int   done = 0;
+    auto r = p2pTransport.send.proxyRegister(&conn_, &state_, req.data(), sizeof(p2pIpcExpInfo) * kNumSegments,
+                                             &resp, sizeof(void*), &done);
+
+    EXPECT_NE(r, ncclSuccess);
+    EXPECT_EQ(resp, nullptr);
+    EXPECT_EQ(importCalls, 2);
+    EXPECT_EQ(releaseCalls, 1);   // only the imported segment
+    EXPECT_EQ(QueueHead(conn_), nullptr);
+    // Every fd is closed: the first by its import, the other two by the fail path.
+    for (const auto& seg : req) {
+        EXPECT_EQ(::close(seg.impFd), -1);
+        EXPECT_EQ(errno, EBADF);
+    }
 }
 
 #endif  // ROCM_VERSION >= 70000
