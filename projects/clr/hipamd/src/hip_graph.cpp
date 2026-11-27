@@ -67,7 +67,10 @@ static bool ihipGraphIsSelfOrDescendant(hip::Graph* dst, hip::Graph* src) {
 
 //! True when an active stream capture, including an invalidated one not yet ended, records
 //! into `graph`. The capturing stream owns that graph until the capture ends.
-static bool ihipGraphIsActiveCaptureGraph(hip::Graph* graph) {
+static bool ihipGraphIsActiveCaptureGraph(const hip::Graph* graph) {
+  if (graph->GetRecapturingStream() != nullptr) {
+    return true;
+  }
   amd::ScopedLock lock(g_streamSetLock);
   for (auto stream : g_allCapturingStreams) {
     if (stream->GetCaptureGraph() == graph) {
@@ -1485,7 +1488,7 @@ hipError_t hipStreamBeginCaptureToGraph(hipStream_t stream, hipGraph_t graph,
   // graph is already owned by its parent, so capturing into one is not supported.
   if (!hip::Graph::isGraphValid(g) || g->IsMovedIntoNode()) {
     HIP_RETURN(hipErrorInvalidValue);
-}
+  }
   if (g->GetRecapturingStream() != nullptr) {
     HIP_RETURN(hipErrorIllegalState);
   }
@@ -1527,19 +1530,11 @@ hipError_t hipStreamBeginRecaptureToGraph(hipStream_t stream, hipStreamCaptureMo
   }
 
   hip::Graph* g = reinterpret_cast<hip::Graph*>(graph);
-  if (!hip::Graph::isGraphValid(g)) {
+  if (!hip::Graph::isGraphValid(g) || g->IsMovedIntoNode()) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  if (g->GetRecapturingStream() != nullptr) {
+  if (ihipGraphIsActiveCaptureGraph(g)) {
     HIP_RETURN(hipErrorIllegalState);
-  }
-  {
-    amd::ScopedLock lock(g_streamSetLock);
-    for (hip::Stream* capturing : g_allCapturingStreams) {
-      if (capturing->GetCaptureGraph() == g) {
-        HIP_RETURN(hipErrorIllegalState);
-      }
-    }
   }
 
   g->ReleaseAllUserObjects();
@@ -1611,16 +1606,14 @@ hipError_t hipStreamEndCapture_common(hipStream_t stream, hip::Graph** pGraph) {
   }
   // If capture was invalidated, due to a violation of the rules of stream capture
   if (s->GetCaptureStatus() == hipStreamCaptureStatusInvalidated) {
-    // Reset capture state to None so the stream is usable after a failed capture. An
-    // invalidated capture yields no graph. EndCapture also drops recapture state and destroys
-    // the graph.
+    // EndCapture resets the stream and destroys the graph, including a recapture's input graph
+    // (one owned by a child graph node stays with its node).
     *pGraph = s->EndCapture();
     return hipErrorStreamCaptureInvalidated;
   }
 
   if (s->GetGraphRecapture() != nullptr) {
-    // EndCapture waits for another thread's callback, then reads the cursor under the same
-    // lock. An original node left unmatched invalidates the capture and yields no graph.
+    // An unmatched original node invalidates the capture, so EndCapture destroys the input graph.
     *pGraph = s->EndCapture();
     if (*pGraph == nullptr) {
       return hipErrorGraphRecaptureFailure;
@@ -1718,6 +1711,9 @@ hipError_t hipGraphDestroy(hipGraph_t graph) {
   }
   if (g->IsMovedIntoNode()) {
     HIP_RETURN(hipErrorInvalidValue);
+  }
+  if (ihipGraphIsActiveCaptureGraph(g)) {
+    HIP_RETURN(hipErrorIllegalState);
   }
   delete g;
   HIP_RETURN(hipSuccess);
@@ -3898,6 +3894,9 @@ hipError_t hipGraphAddNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,
           (childGraph->IsOwnedByNode() || ihipGraphIsActiveCaptureGraph(childGraph) ||
            ihipGraphIsSelfOrDescendant(reinterpret_cast<hip::Graph*>(graph), childGraph))) {
         HIP_RETURN(hipErrorInvalidValue);
+      }
+      if (reinterpret_cast<hip::Graph*>(graph)->GetRecapturingStream() != nullptr) {
+        HIP_RETURN(hipErrorGraphRecaptureFailure);
       }
       // Validate before constructing: under move the node takes the caller's graph, and a
       // rejected call must leave that graph with the caller, intact and destroyable. With the
