@@ -32,6 +32,7 @@ option(ENABLE_SPIRV "Build hip-tests for SPIRV" OFF)
 option(ENABLE_YAML_TAGS "Enable YAML tags for test cases" ON)
 option(STANDALONE_TESTS "Generate standalone executable per source file" OFF)
 option(ENABLE_OOB_TESTS "Build OOB tests, deliberately wrong inputs" ON)
+option(THEROCK_HIPTESTS_LINKER_MAP "Emit a linker .map file next to each test executable" OFF)
 
 # Build tests with -Wall -Werror. Defaults to OFF
 set(_hiptests_werror_default OFF)
@@ -345,6 +346,14 @@ foreach(__offload_arch ${OFFLOAD_ARCH_LIST})
     string(APPEND HIP_GPU_ARCH_LIST "${arch};")
     list(REMOVE_DUPLICATES  HIP_GPU_ARCH_LIST)
 endforeach()
+
+if(THEROCK_HIPTESTS_LINKER_MAP)
+  # Directory-scoped, so it applies to every executable added below (and in
+  # subdirectories added after this point). $<TARGET_PROPERTY:NAME> is
+  # self-referential here: by generate time this option lives in each
+  # target's own LINK_OPTIONS, so it resolves to that target's own name.
+  add_link_options("-Wl,-Map=$<TARGET_PROPERTY:NAME>.map")
+endif()
 
 # config generation
 add_subdirectory(config)
