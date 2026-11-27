@@ -92,7 +92,6 @@ gdr_t ncclGdrCopy = NULL;
 // not link fakes/comm_fakes.cc.
 // Must follow the include, which brings allocationTracker into scope.
 struct allocationTracker allocTracker[MAX_ALLOC_TRACK_NGPU] = {};
-
 namespace {
 
 // Sentinel GDRCopy handle. ncclGdrInit() on AMD returns this exact value for a
@@ -482,6 +481,24 @@ TEST_F(RmaProxyAllocGraphTest, MaxInflightRequestsTakesTheMultiSegmentCap) {
     ASSERT_EQ(1u, calls.size());
     EXPECT_TRUE(calls[0].first);
     EXPECT_EQ(uint32_t{NCCL_NET_MAX_REQUESTS * 4}, calls[0].second);
+}
+
+// ---------------------------------------------------------------------------
+// The RMA_USE_DMABUF=0 default strips DMA-BUF only from a NIC that takes GPU VAs: one without NCCL_PTR_CUDA
+// registers GPU memory only through DMA-BUF. RMA_USE_DMABUF=1 keeps it everywhere.
+// ---------------------------------------------------------------------------
+TEST(RmaProxyStripDmaBufTest, DefaultStripsOnlyWhereTheNicTakesGpuVas) {
+    for (int useDmaBuf : {0, 1}) {
+        ScopedHook param(g_loadParam, ParamOverride({{"RCCL_RMA_USE_DMABUF", useDmaBuf}}));
+        for (int cuda : {0, NCCL_PTR_CUDA}) {
+            SCOPED_TRACE(testing::Message() << "RMA_USE_DMABUF=" << useDmaBuf << " cuda=" << cuda);
+            ncclNetProperties_t props{};
+            props.ptrSupport = NCCL_PTR_HOST | NCCL_PTR_DMABUF | cuda;
+            rcclRmaProxyStripDmaBuf(&props);
+            EXPECT_EQ(useDmaBuf == 0 && cuda != 0, (props.ptrSupport & NCCL_PTR_DMABUF) == 0);
+            EXPECT_EQ(NCCL_PTR_HOST | cuda, props.ptrSupport & ~NCCL_PTR_DMABUF);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -852,15 +852,15 @@ TEST_F(GinHostProxyContextMicrotest, Create_QueueLimitScalesWithMaxRecvs) {
 }
 
 // Branch: the sanitized per-peer queue size goes through the multi-segment in-flight cap with the flag
-// rcclGinProxySetMultiSeg set after ncclGinProxyInit and before createContext; Init itself does not read the comm flag.
+// rcclGinProxySetMultiSeg set on the coll comm before createContext; Init itself does not read the comm flag.
 TEST_F(GinHostProxyContextMicrotest, Create_MultiSegmentCapClampsQueueSize) {
   rma_.maxRecvs = 4;
   for (bool multiSeg : {true, false}) {
     SCOPED_TRACE(multiSeg);
     comm_->rcclMultiSegRma = !multiSeg;
     ASSERT_EQ(ncclSuccess, ncclGinProxyInit(comm_.get()));
-    rcclGinProxySetMultiSeg(multiSeg);
     ASSERT_EQ(ncclSuccess, Reconnect());
+    rcclGinProxySetMultiSeg(collComm_, multiSeg);
     std::vector<bool> flags;
     ScopedHook cap(g_rmaMaxInflightRequests, [&](bool flag, uint32_t n) {
       flags.push_back(flag);
@@ -872,6 +872,18 @@ TEST_F(GinHostProxyContextMicrotest, Create_MultiSegmentCapClampsQueueSize) {
     ASSERT_EQ(3u, flags.size());
     for (bool f : flags) EXPECT_EQ(multiSeg, f);
   }
+}
+
+// The flag lives on the coll comm, so a comm connected later does not inherit another comm's cap.
+TEST_F(GinHostProxyContextMicrotest, Create_MultiSegmentFlagStaysWithItsCollComm) {
+  rma_.maxRecvs = 4;
+  ASSERT_EQ(ncclSuccess, Reconnect());
+  rcclGinProxySetMultiSeg(collComm_, true);
+  ScopedHook cap(g_rmaMaxInflightRequests,
+                 [](bool flag, uint32_t n) { return flag ? std::min<uint32_t>(n, 32) : n; });
+  EXPECT_EQ(32u, QueueSizeFor(-1));
+  ASSERT_EQ(ncclSuccess, Reconnect());
+  EXPECT_EQ(128u, QueueSizeFor(-1));
 }
 
 // The fallback size is never checked itself, so a plugin with a non-power-of-two maxRecvs gets a queue the

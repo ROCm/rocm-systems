@@ -91,7 +91,6 @@ struct ginProxyCtx {
 };
 
 static ncclRma_t* rmaBackend;
-static bool rmaMultiSeg; // RCCL: comm->rcclMultiSegRma, via rcclGinProxySetMultiSeg
 
 static struct ginProxyOutstandingOp* proxyGinAllocOutstandingOp(struct ginProxyHostGpuCtx* hostGpuCtx) {
   struct ginProxyOutstandingOp* op = hostGpuCtx->freeOps;
@@ -446,6 +445,7 @@ struct ncclGinProxyCollComm {
   ncclNetProperties_t props;
   int nRanks;
   void* collComm;
+  bool rmaMultiSeg; // RCCL: the owning comm's rcclMultiSegRma, via rcclGinProxySetMultiSeg
 };
 
 ncclResult_t ncclGinProxyFlushesAllPutsOnAnySignal(void* collComm, bool* flushesAll) {
@@ -612,7 +612,7 @@ static ncclResult_t ncclGinProxyCreateContext(void* collComm, ncclGinConfig_t* c
     queueSize = maxRequestsPerPeer;
   }
   // RCCL: a per-peer queue bounds its requests in flight; multi-segment chains must fit the send queue.
-  cappedQueueSize = rcclRmaProxyMaxInflightRequests(rmaMultiSeg, queueSize);
+  cappedQueueSize = rcclRmaProxyMaxInflightRequests(cComm->rmaMultiSeg, queueSize);
   if (cappedQueueSize < queueSize) {
     INFO(NCCL_INIT | NCCL_NET, "NCCL_GIN_PROXY_QUEUE_SIZE %lu capped to %lu for multi-segment RMA chains", queueSize,
          cappedQueueSize);
@@ -834,8 +834,11 @@ ncclGin_t ncclGinProxy{
 
 int ncclGinProxyVersion = -1;
 
-// RCCL: ncclGinProxyInit runs inside ncclRmaInit, before comm->rcclMultiSegRma is known; set it before createContext.
-void rcclGinProxySetMultiSeg(bool multiSeg) { rmaMultiSeg = multiSeg; }
+// RCCL: ncclGinProxyInit runs before comm->rcclMultiSegRma is known; set it on each proxy coll comm before
+// createContext.
+void rcclGinProxySetMultiSeg(void* collComm, bool multiSeg) {
+  ((struct ncclGinProxyCollComm*)collComm)->rmaMultiSeg = multiSeg;
+}
 
 ncclResult_t ncclGinProxyInit(struct ncclComm* comm) {
   // Use GIN proxy implementation, based on the RMA plugin and
