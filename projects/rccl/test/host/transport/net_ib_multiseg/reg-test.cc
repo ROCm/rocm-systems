@@ -1,352 +1,27 @@
 /*************************************************************************
  * Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
  *
- * Host-only tests for src/transport/net_ib_multiseg/reg.cc.
+ * Host-only tests for src/transport/net_ib_multiseg/reg.cc: net_ib/reg-test.cc against the fork
+ * (derived_transport_tests.cmake), then the fork's multi-segment tests.
  *
  * See LICENSE.txt for license information
  ************************************************************************/
-
-#include <gtest/gtest.h>
 
 #include <fcntl.h>
 #include <unistd.h>
 
 #include <algorithm>
-#include <array>
-#include <cstdlib>
-#include <memory>
-#include <vector>
 
-#include "ScopedHook.h"
 #include "fakes/hip_fakes.h"
-#include "fakes/ibvwrap_fakes.h"
-#include "fakes/mlx5dvwrap_fakes.h"
-#include "fakes/nccl_fakes.h"
-#include "transport/net_ib_multiseg/NetIbMsegGlobals.h"
 
-#include NET_IB_MSEG_REG_CC_PATH
+#undef NET_IB_REG_CC_PATH
+#define NET_IB_REG_CC_PATH NET_IB_MSEG_REG_CC_PATH
+#define NetIbRegMicrotest NetIbMsegRegMicrotest
+#include "transport/derived_transport_tests_begin.h"
+#include "transport/net_ib/reg-test.cc"
+#include "transport/derived_transport_tests_end.h"
 
 namespace {
-
-class NetIbMsegRegMicrotest : public ::testing::Test {
- protected:
-  void SetUp() override {
-    IbMsegRelaxedOrderingEnabled = 0;
-    for (int dev = 0; dev < 2; ++dev) {
-      IbMsegDevs[dev].mrCache = {};
-      IbMsegDevs[dev].capsProvider.mlx5.dataDirect = 0;
-      IbMsegDevs[dev].maxMr = 0;
-    }
-  }
-
-  void TearDown() override {
-    NetIbMsegResetGlobals();
-    ResetMlx5dvwrapFakes();
-    ResetIbvwrapFakes();
-    ResetNcclFakes();
-  }
-
-  IbMsegNetCommDevBase MakeDevBase(int ibDev = 0) {
-    IbMsegNetCommDevBase base{};
-    base.ibDevN = ibDev;
-    base.pd = reinterpret_cast<ibv_pd*>(0x1000 + ibDev);
-    return base;
-  }
-};
-
-TEST_F(NetIbMsegRegMicrotest, RegMrDmaBuf_ZeroSizeIsRejectedWithoutPublishingHandle) {
-  IbMsegSendComm comm{};
-  void* handle = reinterpret_cast<void*>(0x1);
-
-  EXPECT_EQ(IbMsegRegMrDmaBufInternal(&comm, nullptr, 0, NCCL_PTR_HOST, 0, -1, 0, &handle),
-            ncclInternalError);
-  EXPECT_EQ(handle, reinterpret_cast<void*>(0x1));
-}
-
-TEST_F(NetIbMsegRegMicrotest, DeregMr_NullHandleIsNoOp) {
-  EXPECT_EQ(IbMsegDeregMr(nullptr, nullptr), ncclSuccess);
-}
-
-TEST_F(NetIbMsegRegMicrotest, RegMrInternal_FirstHostRangeRegistersAlignedPagesAndCachesMr) {
-  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-  std::vector<unsigned char> storage(page * 2);
-  auto base = MakeDevBase();
-  ibv_mr mr{};
-  mr.lkey = 17;
-  mr.rkey = 18;
-  ScopedHook reg(g_ibvRegMr, [&mr, page](ibv_mr** out, ibv_pd* pd, void* addr, size_t length, int flags) {
-    EXPECT_EQ(pd, reinterpret_cast<ibv_pd*>(0x1000));
-    EXPECT_EQ(reinterpret_cast<uintptr_t>(addr) % page, 0u);
-    EXPECT_EQ(length, 2 * page);
-    EXPECT_EQ(flags, IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_REMOTE_READ |
-                         IBV_ACCESS_REMOTE_ATOMIC);
-    *out = &mr;
-    return ncclSuccess;
-  });
-  ibv_mr* handle = nullptr;
-
-  ASSERT_EQ(IbMsegRegMrDmaBufInternal2(&base, storage.data() + 3, page, NCCL_PTR_HOST, 0, -1, 0, &handle),
-            ncclSuccess);
-
-  EXPECT_EQ(handle, &mr);
-  ASSERT_EQ(IbMsegDevs[0].mrCache.population, 1);
-  EXPECT_EQ(IbMsegDevs[0].mrCache.slots[0].mr, &mr);
-  EXPECT_EQ(IbMsegDevs[0].mrCache.slots[0].pages, 2u);
-  EXPECT_EQ(IbMsegDevs[0].mrCache.slots[0].refs, 1);
-  EXPECT_EQ(reg.calls, 1);
-}
-
-TEST_F(NetIbMsegRegMicrotest, RegMrInternal_RegistrationFailureLeavesCacheEmpty) {
-  std::array<unsigned char, 16> data{};
-  auto base = MakeDevBase();
-  ScopedHook reg(g_ibvRegMr, [](ibv_mr**, ibv_pd*, void*, size_t, int) {
-    return ncclRemoteError;
-  });
-  ibv_mr* handle = nullptr;
-
-  EXPECT_EQ(IbMsegRegMrDmaBufInternal2(&base, data.data(), data.size(), NCCL_PTR_HOST, 0, -1, 0, &handle),
-            ncclRemoteError);
-  EXPECT_EQ(handle, nullptr);
-  EXPECT_EQ(IbMsegDevs[0].mrCache.population, 0);
-}
-
-TEST_F(NetIbMsegRegMicrotest, RegMrInternal_RangeEndingOnCachedPageReusesMrAndOnePastRegistersAnother) {
-  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-  // Page-aligned, so the first registration caches exactly one page.
-  std::unique_ptr<unsigned char, decltype(&std::free)> storage(
-      static_cast<unsigned char*>(std::aligned_alloc(page, 2 * page)), &std::free);
-  ASSERT_NE(storage, nullptr);
-  auto base = MakeDevBase();
-  ibv_mr cachedMr{};
-  ibv_mr nextMr{};
-  int registrations = 0;
-  ScopedHook reg(g_ibvRegMr, [&](ibv_mr** out, ibv_pd*, void*, size_t, int) {
-    *out = registrations++ == 0 ? &cachedMr : &nextMr;
-    return ncclSuccess;
-  });
-  ibv_mr* first = nullptr;
-  ibv_mr* lastByte = nullptr;
-  ibv_mr* pastEnd = nullptr;
-
-  ASSERT_EQ(IbMsegRegMrDmaBufInternal2(&base, storage.get(), page, NCCL_PTR_HOST, 0, -1, 0, &first), ncclSuccess);
-  ASSERT_EQ(IbMsegRegMrDmaBufInternal2(&base, storage.get() + page - 32, 32, NCCL_PTR_HOST, 0, -1, 0, &lastByte),
-            ncclSuccess);
-
-  auto& cache = IbMsegDevs[0].mrCache;
-  EXPECT_EQ(first, &cachedMr);
-  EXPECT_EQ(lastByte, &cachedMr);
-  ASSERT_EQ(cache.population, 1);
-  EXPECT_EQ(cache.slots[0].pages, 1u);
-  EXPECT_EQ(cache.slots[0].refs, 2);
-  EXPECT_EQ(reg.calls, 1);
-
-  ASSERT_EQ(IbMsegRegMrDmaBufInternal2(&base, storage.get() + page - 32, 33, NCCL_PTR_HOST, 0, -1, 0, &pastEnd),
-            ncclSuccess);
-  EXPECT_EQ(pastEnd, &nextMr);
-  EXPECT_EQ(cache.population, 2);
-  EXPECT_EQ(cache.slots[0].refs, 2);
-  EXPECT_EQ(reg.calls, 2);
-}
-
-TEST_F(NetIbMsegRegMicrotest, RegMrInternal_LowerAddressInsertsBeforeExistingCacheEntry) {
-  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-  std::vector<unsigned char> storage(page * 3);
-  const uintptr_t lowAddr = reinterpret_cast<uintptr_t>(storage.data()) & -page;
-  auto base = MakeDevBase();
-  ibv_mr oldMr{};
-  ibv_mr newMr{};
-  auto& cache = IbMsegDevs[0].mrCache;
-  cache.capacity = 32;
-  cache.population = 1;
-  cache.slots = static_cast<IbMsegMr*>(std::calloc(cache.capacity, sizeof(IbMsegMr)));
-  ASSERT_NE(cache.slots, nullptr);
-  cache.slots[0].addr = lowAddr + 2 * page;
-  cache.slots[0].pages = 1;
-  cache.slots[0].refs = 1;
-  cache.slots[0].mr = &oldMr;
-  ScopedHook reg(g_ibvRegMr, [&newMr](ibv_mr** out, ibv_pd*, void*, size_t, int) {
-    *out = &newMr;
-    return ncclSuccess;
-  });
-  ibv_mr* handle = nullptr;
-
-  ASSERT_EQ(IbMsegRegMrDmaBufInternal2(&base, reinterpret_cast<void*>(lowAddr), 1, NCCL_PTR_HOST, 0, -1, 0,
-                                       &handle),
-            ncclSuccess);
-
-  ASSERT_EQ(cache.population, 2);
-  EXPECT_EQ(cache.slots[0].mr, &newMr);
-  EXPECT_EQ(cache.slots[1].mr, &oldMr);
-}
-
-TEST_F(NetIbMsegRegMicrotest, RegMrInternal_RelaxedOrderingUsesIova2UnlessForceSoRequested) {
-  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-  std::vector<unsigned char> storage(page * 3);
-  auto base = MakeDevBase();
-  ibv_mr relaxedMr{};
-  ibv_mr strongMr{};
-  IbMsegRelaxedOrderingEnabled = 1;
-  ScopedHook iova(g_ibvRegMrIova2,
-                  [&relaxedMr](ibv_mr** out, ibv_pd*, void*, size_t, uint64_t, int flags) {
-                    EXPECT_NE(flags & IBV_ACCESS_RELAXED_ORDERING, 0);
-                    *out = &relaxedMr;
-                    return ncclSuccess;
-                  });
-  ScopedHook regular(g_ibvRegMr, [&strongMr](ibv_mr** out, ibv_pd*, void*, size_t, int flags) {
-    EXPECT_EQ(flags & IBV_ACCESS_RELAXED_ORDERING, 0);
-    *out = &strongMr;
-    return ncclSuccess;
-  });
-  ibv_mr* first = nullptr;
-  ibv_mr* second = nullptr;
-
-  ASSERT_EQ(IbMsegRegMrDmaBufInternal2(&base, storage.data(), 1, NCCL_PTR_HOST, 0, -1, 0, &first),
-            ncclSuccess);
-  ASSERT_EQ(IbMsegRegMrDmaBufInternal2(&base, storage.data() + 2 * page, 1, NCCL_PTR_HOST, 0, -1,
-                                       NCCL_NET_MR_FLAG_FORCE_SO, &second),
-            ncclSuccess);
-
-  EXPECT_EQ(first, &relaxedMr);
-  EXPECT_EQ(second, &strongMr);
-  EXPECT_EQ(iova.calls, 1);
-  EXPECT_EQ(regular.calls, 1);
-}
-
-TEST_F(NetIbMsegRegMicrotest, RegMrInternal_DmaBufSelectsProviderSpecificRegistration) {
-  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-  std::vector<unsigned char> storage(page * 3);
-  auto base = MakeDevBase();
-  ibv_mr verbsMr{};
-  ibv_mr directMr{};
-  // reg.cc passes data-direct into wrap_reg_dmabuf_mr. The mlx5-then-ibv choice inside
-  // that wrapper is covered by Mlx5dvwrapRegDmabufMicrotest.
-  ScopedHook dmabuf(g_regDmabufMr, [&](ibv_mr** out, ibv_pd*, uint64_t offset, size_t, uint64_t, int fd, int,
-                                       bool dataDirect) {
-    if (dataDirect) {
-      EXPECT_EQ(offset, 8u);
-      EXPECT_EQ(fd, 12);
-      *out = &directMr;
-    } else {
-      EXPECT_EQ(offset, 7u);
-      EXPECT_EQ(fd, 11);
-      *out = &verbsMr;
-    }
-    return ncclSuccess;
-  });
-  ibv_mr* first = nullptr;
-  ibv_mr* second = nullptr;
-
-  ASSERT_EQ(IbMsegRegMrDmaBufInternal2(&base, storage.data(), 1, NCCL_PTR_CUDA, 7, 11, 0, &first),
-            ncclSuccess);
-  IbMsegDevs[0].capsProvider.mlx5.dataDirect = 1;
-  ASSERT_EQ(IbMsegRegMrDmaBufInternal2(&base, storage.data() + 2 * page, 1, NCCL_PTR_CUDA, 8, 12, 0, &second),
-            ncclSuccess);
-
-  EXPECT_EQ(first, &verbsMr);
-  EXPECT_EQ(second, &directMr);
-  EXPECT_EQ(dmabuf.calls, 2);
-}
-
-TEST_F(NetIbMsegRegMicrotest, RegAndDeregMr_MultiDeviceCommUsesEveryDevice) {
-  IbMsegSendComm comm{};
-  comm.base.isSend = true;
-  comm.base.vProps.ndevs = 2;
-  comm.devs[0].base = MakeDevBase(0);
-  comm.devs[1].base = MakeDevBase(1);
-  ibv_mr mrs[2]{};
-  ScopedHook reg(g_ibvRegMr, [&mrs](ibv_mr** out, ibv_pd* pd, void*, size_t, int) {
-    const int index = pd == reinterpret_cast<ibv_pd*>(0x1000) ? 0 : 1;
-    *out = &mrs[index];
-    return ncclSuccess;
-  });
-  ScopedHook dereg(g_ibvDeregMr, [](ibv_mr*) { return ncclSuccess; });
-  std::array<unsigned char, 64> data{};
-  void* handle = nullptr;
-
-  ASSERT_EQ(IbMsegRegMr(&comm, data.data(), data.size(), NCCL_PTR_HOST, &handle), ncclSuccess);
-  auto* wrapper = static_cast<IbMsegMrHandle*>(handle);
-  ASSERT_NE(wrapper, nullptr);
-  EXPECT_EQ(wrapper->mrs[0], &mrs[0]);
-  EXPECT_EQ(wrapper->mrs[1], &mrs[1]);
-  EXPECT_EQ(reg.calls, 2);
-
-  EXPECT_EQ(IbMsegDeregMr(&comm, handle), ncclSuccess);
-  EXPECT_EQ(dereg.calls, 2);
-}
-
-TEST_F(NetIbMsegRegMicrotest, RegMr_MultiDeviceFailureReturnsErrorWithoutPublishingWrapper) {
-  IbMsegSendComm comm{};
-  comm.base.isSend = true;
-  comm.base.vProps.ndevs = 2;
-  comm.devs[0].base = MakeDevBase(0);
-  comm.devs[1].base = MakeDevBase(1);
-  ibv_mr firstMr{};
-  ScopedHook reg(g_ibvRegMr, [&firstMr](ibv_mr** out, ibv_pd* pd, void*, size_t, int) {
-    if (pd == reinterpret_cast<ibv_pd*>(0x1000)) {
-      *out = &firstMr;
-      return ncclSuccess;
-    }
-    return ncclRemoteError;
-  });
-  std::array<unsigned char, 64> data{};
-  void* handle = reinterpret_cast<void*>(0x1);
-
-  EXPECT_EQ(IbMsegRegMr(&comm, data.data(), data.size(), NCCL_PTR_HOST, &handle), ncclRemoteError);
-  EXPECT_EQ(handle, reinterpret_cast<void*>(0x1));
-  EXPECT_EQ(reg.calls, 2);
-}
-
-TEST_F(NetIbMsegRegMicrotest, DISABLED_RegMr_MultiDeviceFailureUnwindsEarlierRegistrations) {
-  // Production leaves the first device's MR cached when the second device
-  // registration fails. Enable with the fix tracked by AICOMRCCL-3112.
-  IbMsegSendComm comm{};
-  comm.base.isSend = true;
-  comm.base.vProps.ndevs = 2;
-  comm.devs[0].base = MakeDevBase(0);
-  comm.devs[1].base = MakeDevBase(1);
-  ibv_mr firstMr{};
-  ScopedHook reg(g_ibvRegMr, [&firstMr](ibv_mr** out, ibv_pd* pd, void*, size_t, int) {
-    if (pd == reinterpret_cast<ibv_pd*>(0x1000)) {
-      *out = &firstMr;
-      return ncclSuccess;
-    }
-    return ncclRemoteError;
-  });
-  ScopedHook dereg(g_ibvDeregMr, [&firstMr](ibv_mr* value) {
-    EXPECT_EQ(value, &firstMr);
-    return ncclSuccess;
-  });
-  std::array<unsigned char, 64> data{};
-  void* handle = reinterpret_cast<void*>(0x1);
-
-  EXPECT_EQ(IbMsegRegMr(&comm, data.data(), data.size(), NCCL_PTR_HOST, &handle), ncclRemoteError);
-  EXPECT_EQ(dereg.calls, 1);
-  EXPECT_EQ(IbMsegDevs[0].mrCache.population, 0);
-  EXPECT_EQ(IbMsegDevs[0].mrCache.slots, nullptr);
-}
-
-TEST_F(NetIbMsegRegMicrotest, RegMrDmaBuf_PublicWrapperForwardsOffsetAndFd) {
-  IbMsegSendComm comm{};
-  comm.base.isSend = true;
-  comm.base.vProps.ndevs = 1;
-  comm.devs[0].base = MakeDevBase(0);
-  ibv_mr mr{};
-  ScopedHook reg(g_ibvRegDmabufMr,
-                 [&mr](ibv_mr** out, ibv_pd*, uint64_t offset, size_t, uint64_t, int fd, int) {
-                   EXPECT_EQ(offset, 17u);
-                   EXPECT_EQ(fd, 23);
-                   *out = &mr;
-                   return ncclSuccess;
-                 });
-  ScopedHook dereg(g_ibvDeregMr, [](ibv_mr*) { return ncclSuccess; });
-  std::array<unsigned char, 64> data{};
-  void* handle = nullptr;
-
-  ASSERT_EQ(IbMsegRegMrDmaBuf(&comm, data.data(), data.size(), NCCL_PTR_CUDA, 17, 23, &handle), ncclSuccess);
-  ASSERT_NE(handle, nullptr);
-  EXPECT_EQ(reg.calls, 1);
-  EXPECT_EQ(IbMsegDeregMr(&comm, handle), ncclSuccess);
-}
 
 // Two segments, each in its own pages; fd 11 and 12 name them.
 struct TwoSegmentArgs {
@@ -360,15 +35,33 @@ struct TwoSegmentArgs {
   size_t segLens[2];
   uint64_t segOffsets[2] = {0, 0};
   int segFds[2] = {11, 12};
+  ncclResult_t Register(void* comm, void** handle) {
+    return IbMsegRegMrDmaBufMultiSeg(comm, 2, segAddrs, segLens, segOffsets, segFds, NCCL_PTR_CUDA, handle);
+  }
 };
+
+// A send comm whose rails take `devs` in order.
+template <class DevBase>
+void InitSendComm(IbMsegSendComm& comm, std::initializer_list<DevBase> devs) {
+  comm.base.isSend = true;
+  comm.base.vProps.ndevs = static_cast<int>(devs.size());
+  int d = 0;
+  for (const DevBase& dev : devs) comm.devs[d++].base = dev;
+}
+
+// A multi-segment receive comm on one rail.
+template <class DevBase>
+void InitRecvComm(IbMsegRecvComm& comm, const DevBase& dev) {
+  comm.base.isSend = false;
+  comm.base.vProps.ndevs = 1;
+  comm.devs[0].base = dev;
+  comm.useMultiSeg = 1;
+}
 
 TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_LaterFailureUnwindsEarlierMrsAndLeavesHandleUntouched) {
   TwoSegmentArgs args(static_cast<size_t>(sysconf(_SC_PAGESIZE)));
   IbMsegSendComm comm{};
-  comm.base.isSend = true;
-  comm.base.vProps.ndevs = 2;
-  comm.devs[0].base = MakeDevBase(0);
-  comm.devs[1].base = MakeDevBase(1);
+  InitSendComm(comm, {MakeDevBase(0), MakeDevBase(1)});
   ibv_mr mrs[2][2]{};
   ScopedHook reg(g_ibvRegDmabufMr, [&mrs](ibv_mr** out, ibv_pd* pd, uint64_t, size_t, uint64_t, int fd, int) {
     const int dev = pd == reinterpret_cast<ibv_pd*>(0x1000) ? 0 : 1;
@@ -384,9 +77,7 @@ TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_LaterFailureUnwindsEarlierMrsA
   });
   void* handle = reinterpret_cast<void*>(0x1);
 
-  EXPECT_EQ(IbMsegRegMrDmaBufMultiSeg(&comm, 2, args.segAddrs, args.segLens, args.segOffsets, args.segFds,
-                                      NCCL_PTR_CUDA, &handle),
-            ncclRemoteError);
+  EXPECT_EQ(args.Register(&comm, &handle), ncclRemoteError);
   EXPECT_EQ(handle, reinterpret_cast<void*>(0x1));
   EXPECT_EQ(reg.calls, 4);
   ASSERT_EQ(deregs.size(), 3u);
@@ -401,18 +92,14 @@ TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_LaterFailureUnwindsEarlierMrsA
 TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_ResilientCommDeclinesBeforeRegistering) {
   TwoSegmentArgs args(static_cast<size_t>(sysconf(_SC_PAGESIZE)));
   IbMsegSendComm comm{};
-  comm.base.isSend = true;
-  comm.base.vProps.ndevs = 1;
-  comm.devs[0].base = MakeDevBase(0);
+  InitSendComm(comm, {MakeDevBase(0)});
   comm.base.resiliency = reinterpret_cast<IbMsegResiliency*>(0x1);
   ScopedHook reg(g_ibvRegDmabufMr, [](ibv_mr**, ibv_pd*, uint64_t, size_t, uint64_t, int, int) {
     return ncclSuccess;
   });
   void* handle = reinterpret_cast<void*>(0x1);
 
-  EXPECT_EQ(IbMsegRegMrDmaBufMultiSeg(&comm, 2, args.segAddrs, args.segLens, args.segOffsets, args.segFds,
-                                      NCCL_PTR_CUDA, &handle),
-            ncclInvalidUsage);
+  EXPECT_EQ(args.Register(&comm, &handle), ncclInvalidUsage);
   EXPECT_EQ(handle, reinterpret_cast<void*>(0x1));
   EXPECT_EQ(reg.calls, 0);
 }
@@ -422,10 +109,7 @@ TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_ResilientCommDeclinesBeforeReg
 TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_PastTheDeviceMaxMrDeclinesAndAtTheLimitAdmits) {
   TwoSegmentArgs args(static_cast<size_t>(sysconf(_SC_PAGESIZE)));
   IbMsegSendComm comm{};
-  comm.base.isSend = true;
-  comm.base.vProps.ndevs = 2;
-  comm.devs[0].base = MakeDevBase(0);
-  comm.devs[1].base = MakeDevBase(1);
+  InitSendComm(comm, {MakeDevBase(0), MakeDevBase(1)});
   IbMsegDevs[0].maxMr = 2;
   IbMsegDevs[1].maxMr = 2;
   IbMsegDevs[1].mrCache.population = 1;
@@ -437,16 +121,12 @@ TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_PastTheDeviceMaxMrDeclinesAndA
   ScopedHook dereg(g_ibvDeregMr, [](ibv_mr*) { return ncclSuccess; });
   void* handle = reinterpret_cast<void*>(0x1);
 
-  EXPECT_EQ(IbMsegRegMrDmaBufMultiSeg(&comm, 2, args.segAddrs, args.segLens, args.segOffsets, args.segFds,
-                                      NCCL_PTR_CUDA, &handle),
-            ncclInvalidUsage);
+  EXPECT_EQ(args.Register(&comm, &handle), ncclInvalidUsage);
   EXPECT_EQ(handle, reinterpret_cast<void*>(0x1));
   EXPECT_EQ(reg.calls, 0);
 
   IbMsegDevs[1].mrCache.population = 0;
-  ASSERT_EQ(IbMsegRegMrDmaBufMultiSeg(&comm, 2, args.segAddrs, args.segLens, args.segOffsets, args.segFds,
-                                      NCCL_PTR_CUDA, &handle),
-            ncclSuccess);
+  ASSERT_EQ(args.Register(&comm, &handle), ncclSuccess);
   EXPECT_EQ(reg.calls, 4);
   EXPECT_EQ(IbMsegDeregMr(&comm, handle), ncclSuccess);
 }
@@ -454,9 +134,7 @@ TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_PastTheDeviceMaxMrDeclinesAndA
 TEST_F(NetIbMsegRegMicrotest, DeregMr_MultiSegmentReturnsFirstErrorAndStillDeregistersLaterSegments) {
   TwoSegmentArgs args(static_cast<size_t>(sysconf(_SC_PAGESIZE)));
   IbMsegSendComm comm{};
-  comm.base.isSend = true;
-  comm.base.vProps.ndevs = 1;
-  comm.devs[0].base = MakeDevBase(0);
+  InitSendComm(comm, {MakeDevBase(0)});
   ibv_mr mrs[2]{};
   ScopedHook reg(g_ibvRegDmabufMr, [&mrs](ibv_mr** out, ibv_pd*, uint64_t, size_t, uint64_t, int fd, int) {
     *out = &mrs[fd == 11 ? 0 : 1];
@@ -469,9 +147,7 @@ TEST_F(NetIbMsegRegMicrotest, DeregMr_MultiSegmentReturnsFirstErrorAndStillDereg
   });
   void* handle = nullptr;
 
-  ASSERT_EQ(IbMsegRegMrDmaBufMultiSeg(&comm, 2, args.segAddrs, args.segLens, args.segOffsets, args.segFds,
-                                      NCCL_PTR_CUDA, &handle),
-            ncclSuccess);
+  ASSERT_EQ(args.Register(&comm, &handle), ncclSuccess);
   ASSERT_EQ(static_cast<IbMsegMrHandle*>(handle)->seg.nSegments, 2);
 
   EXPECT_EQ(IbMsegDeregMr(&comm, handle), ncclSystemError);
@@ -495,6 +171,9 @@ struct WideSegmentArgs {
   size_t segLens[kSegs];
   uint64_t segOffsets[kSegs];
   int segFds[kSegs];
+  ncclResult_t Register(void* comm, void** handle) {
+    return IbMsegRegMrDmaBufMultiSeg(comm, kSegs, segAddrs, segLens, segOffsets, segFds, NCCL_PTR_CUDA, handle);
+  }
 };
 
 // A receive registration past the inline limit publishes {va0, offsets, rkeys} in a remote-readable MR.
@@ -502,10 +181,7 @@ TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_RecvPastTheInlineLimitPublishe
   WideSegmentArgs args(static_cast<size_t>(sysconf(_SC_PAGESIZE)));
   constexpr int kSegs = WideSegmentArgs::kSegs;
   IbMsegRecvComm comm{};
-  comm.base.isSend = false;
-  comm.base.vProps.ndevs = 1;
-  comm.devs[0].base = MakeDevBase(0);
-  comm.useMultiSeg = 1;
+  InitRecvComm(comm, MakeDevBase(0));
   ibv_mr segMrs[kSegs]{};
   ScopedHook regSeg(g_ibvRegDmabufMr, [&segMrs](ibv_mr** out, ibv_pd*, uint64_t, size_t, uint64_t, int fd, int) {
     segMrs[fd - 11].rkey = 0x70 + (fd - 11);
@@ -530,9 +206,7 @@ TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_RecvPastTheInlineLimitPublishe
   });
   void* handle = nullptr;
 
-  ASSERT_EQ(IbMsegRegMrDmaBufMultiSeg(&comm, kSegs, args.segAddrs, args.segLens, args.segOffsets, args.segFds,
-                                      NCCL_PTR_CUDA, &handle),
-            ncclSuccess);
+  ASSERT_EQ(args.Register(&comm, &handle), ncclSuccess);
   auto* h = static_cast<IbMsegMrHandle*>(handle);
   ASSERT_NE(h->seg.layoutBlob, nullptr);
   EXPECT_EQ(h->seg.layoutBlob, published);
@@ -551,10 +225,7 @@ TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_LayoutRegistrationFailureUnwin
   WideSegmentArgs args(static_cast<size_t>(sysconf(_SC_PAGESIZE)));
   constexpr int kSegs = WideSegmentArgs::kSegs;
   IbMsegRecvComm comm{};
-  comm.base.isSend = false;
-  comm.base.vProps.ndevs = 1;
-  comm.devs[0].base = MakeDevBase(0);
-  comm.useMultiSeg = 1;
+  InitRecvComm(comm, MakeDevBase(0));
   ibv_mr segMrs[kSegs]{};
   ScopedHook regSeg(g_ibvRegDmabufMr, [&segMrs](ibv_mr** out, ibv_pd*, uint64_t, size_t, uint64_t, int fd, int) {
     *out = &segMrs[fd - 11];
@@ -564,9 +235,7 @@ TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_LayoutRegistrationFailureUnwin
   ScopedHook dereg(g_ibvDeregMr, [](ibv_mr*) { return ncclSuccess; });
   void* handle = reinterpret_cast<void*>(0x1);
 
-  EXPECT_EQ(IbMsegRegMrDmaBufMultiSeg(&comm, kSegs, args.segAddrs, args.segLens, args.segOffsets, args.segFds,
-                                      NCCL_PTR_CUDA, &handle),
-            ncclRemoteError);
+  EXPECT_EQ(args.Register(&comm, &handle), ncclRemoteError);
   EXPECT_EQ(handle, reinterpret_cast<void*>(0x1));
   EXPECT_EQ(dereg.calls, kSegs);
   EXPECT_EQ(IbMsegDevs[0].mrCache.population, 0);
@@ -576,10 +245,7 @@ TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_LayoutRegistrationFailureUnwin
 TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_RecvWithinTheInlineLimitPublishesNothing) {
   TwoSegmentArgs args(static_cast<size_t>(sysconf(_SC_PAGESIZE)));
   IbMsegRecvComm comm{};
-  comm.base.isSend = false;
-  comm.base.vProps.ndevs = 1;
-  comm.devs[0].base = MakeDevBase(0);
-  comm.useMultiSeg = 1;
+  InitRecvComm(comm, MakeDevBase(0));
   ibv_mr mrs[2]{};
   ScopedHook reg(g_ibvRegDmabufMr, [&mrs](ibv_mr** out, ibv_pd*, uint64_t, size_t, uint64_t, int fd, int) {
     *out = &mrs[fd == 11 ? 0 : 1];
@@ -589,9 +255,7 @@ TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_RecvWithinTheInlineLimitPublis
   ScopedHook dereg(g_ibvDeregMr, [](ibv_mr*) { return ncclSuccess; });
   void* handle = nullptr;
 
-  ASSERT_EQ(IbMsegRegMrDmaBufMultiSeg(&comm, 2, args.segAddrs, args.segLens, args.segOffsets, args.segFds,
-                                      NCCL_PTR_CUDA, &handle),
-            ncclSuccess);
+  ASSERT_EQ(args.Register(&comm, &handle), ncclSuccess);
   EXPECT_EQ(static_cast<IbMsegMrHandle*>(handle)->seg.layoutBlob, nullptr);
   EXPECT_EQ(regLayout.calls, 0);
   EXPECT_EQ(IbMsegDeregMr(&comm, handle), ncclSuccess);
@@ -606,9 +270,7 @@ class NetIbMsegRegRangeMicrotest : public NetIbMsegRegMicrotest {
  protected:
   void SetUp() override {
     NetIbMsegRegMicrotest::SetUp();
-    comm_.base.isSend = true;
-    comm_.base.vProps.ndevs = 1;
-    comm_.devs[0].base = MakeDevBase(0);
+    InitSendComm(comm_, {MakeDevBase(0)});
   }
 
   // Every fd the walk exported must be closed again.
@@ -749,63 +411,5 @@ TEST_F(NetIbMsegRegRangeMicrotest, RegMrDmaBuf_ResilientCommDeclinesARangeBefore
   comm_.base.resiliency = nullptr;
 }
 #endif
-
-TEST_F(NetIbMsegRegMicrotest, DeregMrInternal_ReferenceThenFinalReleaseUpdatesCacheAndDeregisters) {
-  auto base = MakeDevBase();
-  ibv_mr mr{};
-  auto& cache = IbMsegDevs[0].mrCache;
-  cache.capacity = 32;
-  cache.population = 1;
-  cache.slots = static_cast<IbMsegMr*>(std::calloc(cache.capacity, sizeof(IbMsegMr)));
-  ASSERT_NE(cache.slots, nullptr);
-  cache.slots[0].mr = &mr;
-  cache.slots[0].refs = 2;
-  ScopedHook dereg(g_ibvDeregMr, [&mr](ibv_mr* value) {
-    EXPECT_EQ(value, &mr);
-    return ncclSuccess;
-  });
-
-  EXPECT_EQ(IbMsegDeregMrInternal(&base, &mr), ncclSuccess);
-  EXPECT_EQ(cache.population, 1);
-  EXPECT_EQ(cache.slots[0].refs, 1);
-  EXPECT_EQ(dereg.calls, 0);
-  EXPECT_EQ(IbMsegDeregMrInternal(&base, &mr), ncclSuccess);
-  EXPECT_EQ(cache.population, 0);
-  EXPECT_EQ(cache.slots, nullptr);
-  EXPECT_EQ(cache.capacity, 0);
-  EXPECT_EQ(dereg.calls, 1);
-}
-
-TEST_F(NetIbMsegRegMicrotest, DeregMrInternal_FinalReleaseOfMiddleEntryMovesLastEntryIntoItsSlot) {
-  auto base = MakeDevBase();
-  ibv_mr mrs[3]{};
-  auto& cache = IbMsegDevs[0].mrCache;
-  cache.capacity = 32;
-  cache.population = 3;
-  cache.slots = static_cast<IbMsegMr*>(std::calloc(cache.capacity, sizeof(IbMsegMr)));
-  ASSERT_NE(cache.slots, nullptr);
-  for (int i = 0; i < 3; ++i) {
-    cache.slots[i].mr = &mrs[i];
-    cache.slots[i].refs = 1;
-  }
-  ScopedHook dereg(g_ibvDeregMr, [&mrs](ibv_mr* value) {
-    EXPECT_EQ(value, &mrs[1]);
-    return ncclSuccess;
-  });
-
-  EXPECT_EQ(IbMsegDeregMrInternal(&base, &mrs[1]), ncclSuccess);
-
-  ASSERT_EQ(cache.population, 2);
-  EXPECT_EQ(cache.slots[0].mr, &mrs[0]);
-  EXPECT_EQ(cache.slots[1].mr, &mrs[2]);
-  EXPECT_EQ(dereg.calls, 1);
-}
-
-TEST_F(NetIbMsegRegMicrotest, DeregMrInternal_UnknownMrReturnsInternalError) {
-  auto base = MakeDevBase();
-  ibv_mr mr{};
-
-  EXPECT_EQ(IbMsegDeregMrInternal(&base, &mr), ncclInternalError);
-}
 
 }  // namespace

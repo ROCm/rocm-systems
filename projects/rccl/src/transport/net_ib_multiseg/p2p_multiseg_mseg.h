@@ -20,10 +20,12 @@ constexpr uint64_t rcclIbWriteChunkAlignment = 128;
 extern int64_t IbMsegArThreshold;
 extern int64_t rcclParamIbSplitDataThreshold();
 extern int64_t rcclParamIbGdrFlushGpuMemNoRelaxedOrdering();
+// RCCL: data WRs one post may chain, at most the SGE pool; each pending receive still gets one. Tests set 1.
+extern int rcclIbSendMaxDataWrs;
 
 // RCCL: true when a local or remote buffer spans several segments. The size record uses this.
 bool rcclIbMultiSendNeedsSegmented(struct IbMsegSendComm* comm, int slot, int nreqs);
-// RCCL: one QP's next post: one slice of each receive, advancing off[]. *last when it writes the tail.
+// RCCL: one QP's next post: slices of each receive up to the WR cap, advancing off[]. *last when it writes the tail.
 ncclResult_t rcclIbFillSendWrs(struct IbMsegSendComm* comm, int slot, int devIndex, int remDevIdx, int qpIndex,
                                uint32_t* off, const uint32_t* end, bool first, uint64_t wrId, uint32_t immData,
                                bool needSizesWr, bool extraImmWr, bool flagFlush, struct ibv_send_wr** lastWr,

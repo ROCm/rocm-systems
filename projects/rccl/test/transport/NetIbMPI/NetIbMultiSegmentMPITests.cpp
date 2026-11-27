@@ -62,6 +62,24 @@ void FailIfDmaBufRequired(const char* what) {
         sendMh_ = recvMh_ = (mh);                                                 \
     } while (0)
 
+// Without the dma-buf export API, skip (or fail under the CI strictness variable).
+#if NCCL_CUMEM_DMABUF_EXPORT_GATE
+#define SKIP_IF_NO_DMABUF_EXPORT() do {} while (0)
+#else
+#define SKIP_IF_NO_DMABUF_EXPORT()                                              \
+    do {                                                                        \
+        FailIfDmaBufRequired("dma-buf export API unavailable at build time");   \
+        GTEST_SKIP() << "dma-buf export API unavailable at build time";         \
+    } while (0)
+#endif
+
+// Connect rank 1 to rank 0 and set comm to this rank's end of the pair.
+#define SETUP_PAIR(pair, guard, comm)        \
+    ConnectionPair pair;                     \
+    NetConnectionGuard guard(net_);          \
+    ASSERT_SETUP_CONNECTION(0, pair, guard); \
+    void* comm = (MPIEnvironment::world_rank == 0) ? pair.recvComm : pair.sendComm
+
 class NetIbMultiSegmentMPITest : public NetIbMPITest {
 protected:
     std::vector<std::unique_ptr<MultiSegmentVmmBuffer>> owned_;
@@ -451,25 +469,16 @@ TEST_F(NetIbMultiSegmentMPITest, ExceedsMaxSegmentsRejected) {
                             false, kMinGpusPerNode, kNoNodeLimit);
     int ndev = 0; AssertInitAndGetDevices(&ndev);
     if (MissingPrereq(!PtrSupported(NCCL_PTR_DMABUF))) GTEST_SKIP() << "DMA-BUF registration not supported";
+    SKIP_IF_NO_DMABUF_EXPORT();
 
-    const int rank = MPIEnvironment::world_rank;
     MultiSegmentVmmBuffer* big = AllocSym(RCCL_IB_REG_SEG_DEFAULT + 1);
     if (MissingPrereq(big == nullptr)) GTEST_SKIP() << "could not allocate over-cap VMM window";
 
-    ConnectionPair pair; NetConnectionGuard guard(net_);
-    ASSERT_SETUP_CONNECTION(0, pair, guard);
-    void* comm = (rank == 0) ? pair.recvComm : pair.sendComm;
+    SETUP_PAIR(pair, guard, comm);
 
     void* mh = nullptr;
-    ncclResult_t r = RegisterMultiSegmentMr(net_, comm, *big, &mh);
-#if NCCL_CUMEM_DMABUF_EXPORT_GATE
-    EXPECT_EQ(r, ncclInvalidUsage) << "over-cap segment buffer must be rejected";
+    EXPECT_EQ(RegisterMultiSegmentMr(net_, comm, *big, &mh), ncclInvalidUsage) << "over-cap segment buffer must be rejected";
     EXPECT_EQ(mh, nullptr) << "no handle should be produced for an over-cap buffer";
-#else
-    (void)r;
-    FailIfDmaBufRequired("dma-buf export API unavailable at build time");
-    GTEST_SKIP() << "dma-buf export API unavailable at build time";
-#endif
     MPI_Barrier(MPI_COMM_WORLD);
 }
 
@@ -479,21 +488,15 @@ TEST_F(NetIbMultiSegmentMPITest, NonUniformLayoutRegisters) {
     SKIP_UNLESS_MPI_PREREQS(kExactTwoProcesses, kExactTwoProcesses,
                             false, kMinGpusPerNode, kNoNodeLimit);
     if (SyncSkip(!MultiSegmentRegisterOn())) GTEST_SKIP() << "requires NCCL_MULTI_SEGMENT_REGISTER=1";
-#if !NCCL_CUMEM_DMABUF_EXPORT_GATE
-    FailIfDmaBufRequired("dma-buf export API unavailable at build time");
-    GTEST_SKIP() << "dma-buf export API unavailable at build time";
-#endif
+    SKIP_IF_NO_DMABUF_EXPORT();
     int ndev = 0; AssertInitAndGetDevices(&ndev);
     if (MissingPrereq(!PtrSupported(NCCL_PTR_DMABUF))) GTEST_SKIP() << "DMA-BUF registration not supported";
 
-    const int rank = MPIEnvironment::world_rank;
     MultiSegmentVmmBuffer* buf = AllocLayout({2 * kSegBytes, kSegBytes, 2 * kSegBytes});
     if (MissingPrereq(buf == nullptr)) GTEST_SKIP() << "non-uniform VMM allocation unavailable";
     ASSERT_NE(buf->segSizes[0], buf->segSizes[1]) << "granularity rounding made the layout uniform";
 
-    ConnectionPair pair; NetConnectionGuard guard(net_);
-    ASSERT_SETUP_CONNECTION(0, pair, guard);
-    void* comm = (rank == 0) ? pair.recvComm : pair.sendComm;
+    SETUP_PAIR(pair, guard, comm);
 
     void* mh = nullptr;
     EXPECT_EQ(RegisterMultiSegmentMr(net_, comm, *buf, &mh), ncclSuccess)
@@ -513,18 +516,16 @@ TEST_F(NetIbMultiSegmentMPITest, MultiSegmentRegisterOff_DeclinesRegistration) {
         GTEST_SKIP() << "Requires NCCL_MULTI_SEGMENT_REGISTER=0";
     int ndev = 0; AssertInitAndGetDevices(&ndev);
     if (MissingPrereq(!PtrSupported(NCCL_PTR_DMABUF))) GTEST_SKIP() << "DMA-BUF registration not supported";
+    SKIP_IF_NO_DMABUF_EXPORT();
 
     const int rank = MPIEnvironment::world_rank;
     MultiSegmentVmmBuffer* buf = AllocSym(kNumSegments);
     if (MissingPrereq(buf == nullptr)) GTEST_SKIP() << "multi-segment VMM allocation unavailable";
 
-    ConnectionPair pair; NetConnectionGuard guard(net_);
-    ASSERT_SETUP_CONNECTION(0, pair, guard);
-    void* comm = (rank == 0) ? pair.recvComm : pair.sendComm;
+    SETUP_PAIR(pair, guard, comm);
 
     void* mh = nullptr;
     ncclResult_t r = RegisterMultiSegmentMr(net_, comm, *buf, &mh);
-#if NCCL_CUMEM_DMABUF_EXPORT_GATE
     if (rank == 0) {
         EXPECT_EQ(r, ncclInvalidUsage)
             << "NCCL_MULTI_SEGMENT_REGISTER=0 receiver still registered a multi-segment buffer";
@@ -535,11 +536,6 @@ TEST_F(NetIbMultiSegmentMPITest, MultiSegmentRegisterOff_DeclinesRegistration) {
         EXPECT_NE(mh, nullptr);
         if (mh != nullptr) EXPECT_EQ(ncclSuccess, net_->deregMr(comm, mh));
     }
-#else
-    (void)r;
-    FailIfDmaBufRequired("dma-buf export API unavailable at build time");
-    GTEST_SKIP() << "dma-buf export API unavailable at build time";
-#endif
     MPI_Barrier(MPI_COMM_WORLD);
 }
 
@@ -773,9 +769,7 @@ TEST_F(NetIbMultiSegmentMPITest, HostAndDeviceSingleSegmentRegression) {
     const int    rank = MPIEnvironment::world_rank;
     const size_t size = 65536;
 
-    ConnectionPair pair; NetConnectionGuard guard(net_);
-    ASSERT_SETUP_CONNECTION(0, pair, guard);
-    void* comm = (rank == 0) ? pair.recvComm : pair.sendComm;
+    SETUP_PAIR(pair, guard, comm);
 
     // --- Host memory (NCCL_PTR_HOST): always available. ---
     {
@@ -930,10 +924,7 @@ TEST_F(NetIbMultiSegmentMPITest, ConcurrentPairsMoveEverySegmentBoundary) {
     if (SyncSkip(!MultiSegmentRegisterOn())) GTEST_SKIP() << "requires NCCL_MULTI_SEGMENT_REGISTER=1";
     int ndev = 0; AssertInitAndGetDevices(&ndev);
     if (MissingPrereq(!PtrSupported(NCCL_PTR_DMABUF))) GTEST_SKIP() << "DMA-BUF registration not supported";
-#if !NCCL_CUMEM_DMABUF_EXPORT_GATE
-    FailIfDmaBufRequired("dma-buf export API unavailable at build time");
-    GTEST_SKIP() << "dma-buf export API unavailable at build time";
-#endif
+    SKIP_IF_NO_DMABUF_EXPORT();
     MultiSegmentVmmBuffer* buf = AllocSym(kNumSegments);
     if (MissingPrereq(buf == nullptr)) GTEST_SKIP() << "multi-segment VMM allocation unavailable";
 
