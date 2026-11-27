@@ -1184,7 +1184,7 @@
     },
     "mseg_base": {
       "extends": "gtest_base",
-      "description": "Shared env for the IB-MSEG multi-segment suites. Carries no tests: extends merges test lists, so children would inherit them. NCCL_NET=IB selects IB-MSEG under NCCL_MULTI_SEGMENT_REGISTER=1; with RCCL_AINIC_ROCE=1 an unset NCCL_NET selects IB-CAST. The whitebox GDR flush suite net_ib_gdr_flush_mseg is not defined here because this config has no net_ib_gdr_flush suite.",
+      "description": "Shared env for the IB-MSEG multi-segment suites. Carries no tests: extends merges test lists, so children would inherit them. NCCL_NET=IB selects IB-MSEG under NCCL_MULTI_SEGMENT_REGISTER=1; with RCCL_AINIC_ROCE=1 an unset NCCL_NET selects IB-CAST. The whitebox GDR flush suite net_ib_gdr_flush_mseg is not defined here because this config has no net_ib_gdr_flush suite, and net_ib_multisegment_flush is defined but disabled for the same reason; the 8-node hierarchical CE job needs more nodes than this cluster's lane.",
       "env_variables": {
         "NCCL_MULTI_SEGMENT_REGISTER": "1",
         "NCCL_NET": "IB"
@@ -1437,6 +1437,38 @@
         }
       ]
     },
+    "net_ib_multisegment_flush": {
+      "extends": "mseg_base",
+      "description": "Direct GDR iflush on IB-MSEG multi-segment handles. RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=0 selects the direct read of the last receive's first byte, with the rkey of the segment holding it; RCCL_PARAM caches on first read, so this must be set before launch. Defined for parity with the other configs and disabled in test_suites.",
+      "env_variables": {
+        "UT_NET_IB_MSEG_REQUIRE_DMABUF": "1",
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "NET,REG",
+        "RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING": "0"
+      },
+      "tests": [
+        {
+          "name": "NetIB_MultiSeg_FlushSelectsSegmentMr",
+          "description": "After receiving into segment 2, iflush must fence with that segment's MR (selected by IbMsegMrForRange), not segment 0's",
+          "test_filter": "NetIbMultiSegmentMPITest.MultiSegmentFlushSelectsSegmentMr"
+        },
+        {
+          "name": "NetIB_MultiSeg_FlushTouchesEverySegment",
+          "description": "One read with the first segment's MR fences a whole-window receive that spans every segment",
+          "test_filter": "NetIbMultiSegmentMPITest.MultiSegmentFlushTouchesEverySegment"
+        },
+        {
+          "name": "NetIB_MultiSeg_MultiRecvFlushTouchesEveryHandle",
+          "description": "One read of the last receive fences a multi-recv over two multi-segment handles",
+          "test_filter": "NetIbMultiSegmentMPITest.MultiRecvFlushTouchesEveryHandle"
+        },
+        {
+          "name": "NetIB_MultiSeg_FlushMixedSingleAndMultiSegmentHandles",
+          "description": "iflush over a multi-recv mixing single- and multi-segment handles, in both orders, takes the last entry's MR whether that entry is single- or multi-segment",
+          "test_filter": "NetIbMultiSegmentMPITest.MultiRecvMixesSingleAndMultiSegmentHandles"
+        }
+      ]
+    },
     "net_ib_multisegment_scale_2x4": {
       "extends": "mseg_base",
       "num_ranks": 8,
@@ -1633,6 +1665,11 @@
     {
       "config": "net_ib_multisegment_register_off",
       "enabled": true
+    },
+    {
+      "config": "net_ib_multisegment_flush",
+      "description": "Disabled: this config has no develop net_ib_gdr_flush job to twin, so the direct GDR flush path is not validated on this cluster.",
+      "enabled": false
     },
     {
       "config": "net_ib_multisegment_scale_2x4",
