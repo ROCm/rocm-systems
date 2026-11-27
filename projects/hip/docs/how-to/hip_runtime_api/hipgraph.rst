@@ -214,13 +214,24 @@ an original node is left unmatched. That includes a ``hipGraphRecaptureError``
 status, a rejected update followed by more nodes, an operation that does not
 match, and a node that was never recaptured. Rejecting the update of the last
 node still consumes it, so end returns ``hipSuccess`` and that node keeps its
-previous parameters.
+previous parameters, while the nodes matched before it keep their new ones.
+When end fails, the graph is destroyed and its handle must not be used again,
+unless the graph is owned by a child graph node; then it stays with its node
+and its contents are undefined.
 
 A captured operation can return ``hipErrorGraphRecaptureFailure``. Adding a
 node directly to a graph that is being recaptured returns the same error.
-:cpp:func:`hipGraphDestroyNode` returns ``hipErrorIllegalState`` and leaves the
-node in place. User objects owned by the graph are released when recapture
-begins.
+:cpp:func:`hipGraphDestroyNode` and :cpp:func:`hipGraphDestroy` return
+``hipErrorIllegalState`` and leave the node or graph in place. User objects
+owned by the graph are released when recapture begins.
+
+The callback runs on the thread of the captured operation, before that
+operation returns, and its parameter pointers are valid only during the call.
+HIP calls on the recapturing stream from the callback are not supported.
+:cpp:func:`hipStreamEndCapture` and :cpp:func:`hipStreamDestroy` called from the
+callback return ``hipErrorIllegalState`` and the recapture continues. A graph
+edit that fails in the callback leaves its error as the thread's last error,
+and the captured operation still succeeds.
 
 Explicit graph creation
 ================================================================================
