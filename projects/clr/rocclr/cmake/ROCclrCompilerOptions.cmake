@@ -12,4 +12,10 @@ if (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     # /GR is implied by MSVC anyway. So getting rid of it doesn't matter.
     string(REPLACE "/GR" "" CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
   endif()
+else()
+  # Emit one section per function/global so a consumer linking with --gc-sections can
+  # discard whatever it doesn't reference, instead of pulling in a whole .o for one
+  # needed symbol. No behavior change; only has an effect when combined with
+  # --gc-sections at the final link.
+  target_compile_options(rocclr PRIVATE -ffunction-sections -fdata-sections)
 endif()
