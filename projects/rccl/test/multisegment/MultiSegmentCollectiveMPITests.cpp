@@ -170,10 +170,8 @@ TEST_F(UBR_MultiSegment, Symmetric_LsaGin)
     int dev = 0;
     ASSERT_MPI_EQ(hipSuccess, hipGetDevice(&dev));
 
-    int rank   = 0;
-    int nRanks = 0;
-    ncclCommUserRank(getActiveCommunicator(), &rank);
-    ncclCommCount(getActiveCommunicator(), &nRanks);
+    int rank = commRank();
+    int nRanks = commSize();
 
     if (nRanks / nodeCount < 2) {
         GTEST_SKIP() << "LSA+GIN AllGather requires >=2 ranks per node (LSA intra-node leg)";
@@ -186,28 +184,12 @@ TEST_F(UBR_MultiSegment, Symmetric_LsaGin)
                  " nodeCount=" + std::to_string(nodeCount) +
                  " nRanks=" + std::to_string(nRanks));
 
-    MultiSegmentBuffer sendSeg;
-    ASSERT_MPI_HELPER(createMultiSegmentBuffer(dev, kSegmentSize, kNumSegments, sendSeg));
-    auto sendVmmCleanup = makeScopeGuard([&]() { releaseMultiSegmentBuffer(sendSeg); });
-    {
-        const std::string why = skipUnlessAllRanksAllocated(sendSeg.totalSize != 0,
-            "Raw VMM (hipMemCreate / Reserve / Map) not supported on this runtime");
-        if (!why.empty()) GTEST_SKIP() << why;
-    }
+    MSEG_ALLOC_OR_SKIP(sendSeg, dev, kSegmentSize, kNumSegments);
 
     ASSERT_EQ(sendSeg.totalSize % sizeof(T), 0u);
     const size_t sendCount = sendSeg.totalSize / sizeof(T);
 
-    MultiSegmentBuffer recvSeg;
-    ASSERT_MPI_HELPER(
-        createMultiSegmentBuffer(dev, sendSeg.segmentSize * static_cast<size_t>(nRanks),
-                                 kNumSegments, recvSeg));
-    auto recvVmmCleanup = makeScopeGuard([&]() { releaseMultiSegmentBuffer(recvSeg); });
-    {
-        const std::string why = skipUnlessAllRanksAllocated(recvSeg.totalSize != 0,
-            "Raw VMM (hipMemCreate / Reserve / Map) not supported on this runtime");
-        if (!why.empty()) GTEST_SKIP() << why;
-    }
+    MSEG_ALLOC_OR_SKIP(recvSeg, dev, sendSeg.segmentSize * static_cast<size_t>(nRanks), kNumSegments);
 
     ASSERT_GE(recvSeg.totalSize, sendCount * static_cast<size_t>(nRanks) * sizeof(T));
 
@@ -235,7 +217,7 @@ TEST_F(UBR_MultiSegment, Symmetric_LsaGin)
     ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(getActiveCommunicator(), ncclFuncAllGather, sendCount,
                                                    getNcclDataType<T>(), ncclSum, sendSeg.vaBase, recvSeg.vaBase,
                                                    /*graphCapturing=*/0, &algo, &proto, &nCh));
-    EXPECT_EQ(RCCL_SYMMETRIC, algo) << "the windowed AllGather must take the symmetric (LSA+GIN) path";
+    EXPECT_TRUE(this->isSymmetricAlgo(algo)) << "algo " << algo << ": the windowed AllGather must take the symmetric (LSA+GIN) path";
 
     initSendBuffer<T>(sendSeg.vaBase, sendCount, rank);
 
@@ -278,10 +260,8 @@ TEST_F(UBR_MultiSegment, Symmetric_Elastic_Lsa)
      int dev = 0;
      ASSERT_MPI_EQ(hipSuccess, hipGetDevice(&dev));
  
-     int rank   = 0;
-     int nRanks = 0;
-     ncclCommUserRank(getActiveCommunicator(), &rank);
-     ncclCommCount(getActiveCommunicator(), &nRanks);
+     int rank = commRank();
+     int nRanks = commSize();
  
      constexpr size_t kSegmentSize     = 4 * 1024 * 1024;
      constexpr int    kNumSegments     = 4;
