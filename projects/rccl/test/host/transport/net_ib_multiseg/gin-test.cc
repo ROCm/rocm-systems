@@ -107,10 +107,11 @@ TEST_F(NetIbMsegGinMicrotest, ProxyConnect_MultiSegRecordAllocFailureClosesCollC
 }
 
 #if NCCL_CUMEM_DMABUF_EXPORT_GATE
-// One rank with a two-segment device VMM window of kSegBytes per segment at kSegBase.
+// One rank with a two-segment device VMM window of kSegBytes per segment at kSegBase, cuMem on.
 struct GinTwoSegmentScene {
   static constexpr uintptr_t kSegBase = 0x40000000;
   static constexpr size_t kSegBytes = 0x200000;
+  ScopedHook<int()> cuMemEnable{g_cuMemEnable, [] { return 1; }};
   IbMsegGinIbCollComm coll{};
   IbMsegRecvComm recv{};
   rcclIbSegSymRecord records[2] = {};
@@ -154,6 +155,25 @@ std::function<hipError_t(void*, hipDeviceptr_t, size_t, hipMemRangeHandleType, u
   };
 }
 
+ncclResult_t RegMrSucceeds(void*, void*, size_t, int, uint64_t, int, uint64_t, void**) { return ncclSuccess; }
+
+// Registration i gets mrs[i] with rkey 0x100 + i; data records each registered address.
+struct GinRegCapture {
+  explicit GinRegCapture(size_t n) : mrs(n), ibHandles(n) {}
+  std::vector<ibv_mr> mrs;
+  std::vector<IbMsegMrHandle> ibHandles;
+  std::vector<uintptr_t> data;
+  ScopedHook<ncclResult_t(void*, void*, size_t, int, uint64_t, int, uint64_t, void**)> hook{
+      g_ginRegMrDmaBuf, [this](void*, void* addr, size_t, int, uint64_t, int, uint64_t, void** handle) {
+        const size_t i = data.size();
+        data.push_back(reinterpret_cast<uintptr_t>(addr));
+        mrs[i].rkey = 0x100 + static_cast<uint32_t>(i);
+        ibHandles[i].mrs[0] = &mrs[i];
+        *handle = &ibHandles[i];
+        return ncclSuccess;
+      }};
+};
+
 // A single-rank allGather.
 ncclResult_t CopyGather(IbMsegGinIbCollComm*, void* src, void* dst, size_t size) {
   std::memcpy(dst, src, size);
@@ -192,7 +212,6 @@ struct GinSegLocations {
 TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_TwoSegments_UsesPublishedOwnerFd) {
   constexpr uint64_t kOwnerOffset = 0x3000;
   GinTwoSegmentScene scene;
-  ScopedHook<int()> cuMemEnable{g_cuMemEnable, [] { return 1; }};
   ScopedHook ranges(g_hipMemGetAddressRange, TwoSegmentRanges());
   ScopedHook exportFd(g_hipMemGetHandleForAddressRange, ExportsDevNull());
   int ownerFd = open("/dev/null", O_RDONLY);
@@ -292,18 +311,9 @@ TEST_F(NetIbMsegGinMicrotest, BuildSegmentedWrs_ResolvesKeysOverTheTouchedWindow
 TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_TwoRanksTwoSegments_SizesTablesFromTheCount) {
   GinTwoSegmentScene scene;
   scene.coll.nranks = 2;
-  ScopedHook<int()> cuMemEnable{g_cuMemEnable, [] { return 1; }};
   ScopedHook ranges(g_hipMemGetAddressRange, TwoSegmentRanges());
   ScopedHook exportFd(g_hipMemGetHandleForAddressRange, ExportsDevNull());
-  std::array<ibv_mr, 2> mrs{};
-  std::array<IbMsegMrHandle, 2> ibHandles{};
-  int nReg = 0;
-  ScopedHook regMrDmaBuf(g_ginRegMrDmaBuf, [&](void*, void*, size_t, int, uint64_t, int, uint64_t, void** handle) {
-    mrs[nReg].rkey = 0x100 + nReg;
-    ibHandles[nReg].mrs[0] = &mrs[nReg];
-    *handle = &ibHandles[nReg++];
-    return ncclSuccess;
-  });
+  GinRegCapture regs(2);
   // Both ranks contribute the same bytes.
   std::vector<size_t> gatherSizes;
   ScopedHook gather(g_ginCollAllGather, [&](IbMsegGinIbCollComm*, void* src, void* dst, size_t size) {
@@ -334,14 +344,11 @@ TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_TwoRanksTwoSegments_SizesTablesFrom
 // Branch: nSeg > 1 with NCCL_DMABUF_ENABLE=0 fails through the status exchange before any MR is registered.
 TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_TwoSegmentsWithDmaBufOff_RejectsCollectively) {
   GinTwoSegmentScene scene;
-  ScopedHook<int()> cuMemEnable{g_cuMemEnable, [] { return 1; }};
   ScopedHook ranges(g_hipMemGetAddressRange, TwoSegmentRanges());
   ScopedHook params(g_loadParam, [](const char* name, int64_t fallback) -> int64_t {
     return std::string(name) == "DMABUF_ENABLE" ? 0 : fallback;
   });
-  ScopedHook regMrDmaBuf(g_ginRegMrDmaBuf, [](void*, void*, size_t, int, uint64_t, int, uint64_t, void**) {
-    return ncclSuccess;
-  });
+  ScopedHook regMrDmaBuf(g_ginRegMrDmaBuf, RegMrSucceeds);
   ScopedHook gather(g_ginCollAllGather, CopyGather);
   void* handle = nullptr;
 
@@ -354,7 +361,6 @@ TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_TwoSegmentsWithDmaBufOff_RejectsCol
 // A borrowed owner fd marks a host segment without asking the allocation; the first device segment is the flush one.
 TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_OwnerFdSegmentFirst_FlushesTheExportedSegment) {
   GinTwoSegmentScene scene;
-  ScopedHook<int()> cuMemEnable{g_cuMemEnable, [] { return 1; }};
   ScopedHook ranges(g_hipMemGetAddressRange, TwoSegmentRanges());
   ScopedHook exportFd(g_hipMemGetHandleForAddressRange, ExportsDevNull());
   int ownerFd = open("/dev/null", O_RDONLY);
@@ -364,14 +370,7 @@ TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_OwnerFdSegmentFirst_FlushesTheExpor
     *offset = 0;
     return ownerFd;
   });
-  std::array<ibv_mr, 2> mrs{};
-  std::array<IbMsegMrHandle, 2> ibHandles{};
-  int nReg = 0;
-  ScopedHook regMrDmaBuf(g_ginRegMrDmaBuf, [&](void*, void*, size_t, int, uint64_t, int, uint64_t, void** handle) {
-    ibHandles[nReg].mrs[0] = &mrs[nReg];
-    *handle = &ibHandles[nReg++];
-    return ncclSuccess;
-  });
+  GinRegCapture regs(2);
   ScopedHook gather(g_ginCollAllGather, CopyGather);
   ScopedHook deregMr(g_ginNetDeregMr, [](void*, void*) { return ncclSuccess; });
   std::vector<uintptr_t> asked;
@@ -393,17 +392,9 @@ TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_OwnerFdSegmentFirst_FlushesTheExpor
 // Every segment in host memory: no flush segment, so a flush of this window posts nothing.
 TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_AllHostSegments_HasNoFlushSegment) {
   GinTwoSegmentScene scene;
-  ScopedHook<int()> cuMemEnable{g_cuMemEnable, [] { return 1; }};
   ScopedHook ranges(g_hipMemGetAddressRange, TwoSegmentRanges());
   ScopedHook exportFd(g_hipMemGetHandleForAddressRange, ExportsDevNull());
-  std::array<ibv_mr, 2> mrs{};
-  std::array<IbMsegMrHandle, 2> ibHandles{};
-  int nReg = 0;
-  ScopedHook regMrDmaBuf(g_ginRegMrDmaBuf, [&](void*, void*, size_t, int, uint64_t, int, uint64_t, void** handle) {
-    ibHandles[nReg].mrs[0] = &mrs[nReg];
-    *handle = &ibHandles[nReg++];
-    return ncclSuccess;
-  });
+  GinRegCapture regs(2);
   ScopedHook gather(g_ginCollAllGather, CopyGather);
   ScopedHook deregMr(g_ginNetDeregMr, [](void*, void*) { return ncclSuccess; });
   GinSegLocations locations([](uintptr_t) { return true; });
@@ -420,7 +411,6 @@ TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_AllHostSegments_HasNoFlushSegment) 
 // A failed location query fails the walk: its fd is closed and no MR is registered.
 TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_LocationQueryFails_FailsBeforeRegistering) {
   GinTwoSegmentScene scene;
-  ScopedHook<int()> cuMemEnable{g_cuMemEnable, [] { return 1; }};
   ScopedHook ranges(g_hipMemGetAddressRange, TwoSegmentRanges());
   int exported = -1;
   ScopedHook exportFd(g_hipMemGetHandleForAddressRange,
@@ -429,9 +419,7 @@ TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_LocationQueryFails_FailsBeforeRegis
                         *static_cast<int*>(handle) = exported;
                         return hipSuccess;
                       });
-  ScopedHook regMrDmaBuf(g_ginRegMrDmaBuf, [](void*, void*, size_t, int, uint64_t, int, uint64_t, void**) {
-    return ncclSuccess;
-  });
+  ScopedHook regMrDmaBuf(g_ginRegMrDmaBuf, RegMrSucceeds);
   ScopedHook gather(g_ginCollAllGather, CopyGather);
   ScopedHook retain(g_hipMemRetainAllocationHandle,
                     [](hipMemGenericAllocationHandle_t*, void*) { return hipErrorInvalidValue; });
@@ -447,12 +435,9 @@ TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_LocationQueryFails_FailsBeforeRegis
 // A failed properties query after a successful retain still releases the retained handle.
 TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_PropertiesQueryFails_ReleasesTheRetainedHandle) {
   GinTwoSegmentScene scene;
-  ScopedHook<int()> cuMemEnable{g_cuMemEnable, [] { return 1; }};
   ScopedHook ranges(g_hipMemGetAddressRange, TwoSegmentRanges());
   ScopedHook exportFd(g_hipMemGetHandleForAddressRange, ExportsDevNull());
-  ScopedHook regMrDmaBuf(g_ginRegMrDmaBuf, [](void*, void*, size_t, int, uint64_t, int, uint64_t, void**) {
-    return ncclSuccess;
-  });
+  ScopedHook regMrDmaBuf(g_ginRegMrDmaBuf, RegMrSucceeds);
   ScopedHook gather(g_ginCollAllGather, CopyGather);
   ScopedHook retain(g_hipMemRetainAllocationHandle, [](hipMemGenericAllocationHandle_t* handle, void* ptr) {
     *handle = reinterpret_cast<hipMemGenericAllocationHandle_t>(ptr);
@@ -474,20 +459,9 @@ TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_PropertiesQueryFails_ReleasesTheRet
 TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_SeventeenSegments_RegistersEachSegment) {
   constexpr int kSeg = 17;
   GinTwoSegmentScene scene;
-  ScopedHook<int()> cuMemEnable{g_cuMemEnable, [] { return 1; }};
   ScopedHook ranges(g_hipMemGetAddressRange, AlignedSegmentRanges());
   ScopedHook exportFd(g_hipMemGetHandleForAddressRange, ExportsDevNull());
-  std::vector<ibv_mr> mrs(kSeg);
-  std::vector<IbMsegMrHandle> ibHandles(kSeg);
-  std::vector<uintptr_t> regData;
-  ScopedHook regMrDmaBuf(g_ginRegMrDmaBuf, [&](void*, void* data, size_t, int, uint64_t, int, uint64_t, void** handle) {
-    size_t i = regData.size();
-    regData.push_back(reinterpret_cast<uintptr_t>(data));
-    mrs[i].rkey = 0x100 + (uint32_t)i;
-    ibHandles[i].mrs[0] = &mrs[i];
-    *handle = &ibHandles[i];
-    return ncclSuccess;
-  });
+  GinRegCapture regs(kSeg);
   ScopedHook gather(g_ginCollAllGather, CopyGather);
   ScopedHook deregMr(g_ginNetDeregMr, [](void*, void*) { return ncclSuccess; });
   GinSegLocations locations([](uintptr_t) { return false; });
@@ -497,9 +471,9 @@ TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_SeventeenSegments_RegistersEachSegm
   auto* h = static_cast<rcclRmaIbProxySegMrHandle*>(handle);
   ASSERT_EQ(h->nSegments, kSeg);
   EXPECT_EQ(scene.records[0].nSegments, kSeg);
-  ASSERT_EQ(regData.size(), (size_t)kSeg);
+  ASSERT_EQ(regs.data.size(), (size_t)kSeg);
   for (int s = 0; s < kSeg; s++) {
-    EXPECT_EQ(regData[s], GinTwoSegmentScene::kSegBase + s * GinTwoSegmentScene::kSegBytes) << s;
+    EXPECT_EQ(regs.data[s], GinTwoSegmentScene::kSegBase + s * GinTwoSegmentScene::kSegBytes) << s;
     EXPECT_EQ(rcclRmaRemoteRkey(h, 0, s, 0), 0x100u + s) << s;
   }
   EXPECT_EQ(rcclRmaRankOff(h, 0)[kSeg], kSeg * GinTwoSegmentScene::kSegBytes);
@@ -514,11 +488,8 @@ TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_TablePastTheBudget_DeclinesBeforeRe
   std::vector<rcclIbSegSymRecord> records(kRanks);
   scene.coll.nranks = kRanks;
   scene.coll.regRecords = records.data();
-  ScopedHook<int()> cuMemEnable{g_cuMemEnable, [] { return 1; }};
   ScopedHook ranges(g_hipMemGetAddressRange, AlignedSegmentRanges());
-  ScopedHook regMrDmaBuf(g_ginRegMrDmaBuf, [](void*, void*, size_t, int, uint64_t, int, uint64_t, void**) {
-    return ncclSuccess;
-  });
+  ScopedHook regMrDmaBuf(g_ginRegMrDmaBuf, RegMrSucceeds);
   ScopedHook gather(g_ginCollAllGather, [](IbMsegGinIbCollComm*, void* src, void* dst, size_t size) {
     for (int r = 0; r < kRanks; r++) std::memcpy(static_cast<char*>(dst) + r * size, src, size);
     return ncclSuccess;
@@ -536,11 +507,8 @@ TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_TablePastTheBudget_DeclinesBeforeRe
 // Branch: a walk past the supported count declines in the first exchange, before any MR or per-segment table.
 TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_PastTheSupportedCount_DeclinesBeforeSizingTables) {
   GinTwoSegmentScene scene;
-  ScopedHook<int()> cuMemEnable{g_cuMemEnable, [] { return 1; }};
   ScopedHook ranges(g_hipMemGetAddressRange, AlignedSegmentRanges());
-  ScopedHook regMrDmaBuf(g_ginRegMrDmaBuf, [](void*, void*, size_t, int, uint64_t, int, uint64_t, void**) {
-    return ncclSuccess;
-  });
+  ScopedHook regMrDmaBuf(g_ginRegMrDmaBuf, RegMrSucceeds);
   ScopedHook gather(g_ginCollAllGather, CopyGather);
   void* handle = nullptr;
 
@@ -555,11 +523,8 @@ TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_PastTheSupportedCount_DeclinesBefor
 // Branch: a zero-size window fails in the first exchange, before the walk or any MR.
 TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_ZeroSize_FailsBeforeTheWalk) {
   GinTwoSegmentScene scene;
-  ScopedHook<int()> cuMemEnable{g_cuMemEnable, [] { return 1; }};
   ScopedHook ranges(g_hipMemGetAddressRange, AlignedSegmentRanges());
-  ScopedHook regMrDmaBuf(g_ginRegMrDmaBuf, [](void*, void*, size_t, int, uint64_t, int, uint64_t, void**) {
-    return ncclSuccess;
-  });
+  ScopedHook regMrDmaBuf(g_ginRegMrDmaBuf, RegMrSucceeds);
   ScopedHook gather(g_ginCollAllGather, CopyGather);
   void* handle = nullptr;
 
@@ -571,6 +536,96 @@ TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_ZeroSize_FailsBeforeTheWalk) {
   EXPECT_TRUE(g_hostAllocs.live.empty());
 }
 #endif
+
+// One rank registering a one-segment GPU window with fd -1; gdrOk says whether the NIC has peermem.
+struct GinOneSegmentScene {
+  const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+  void* data = reinterpret_cast<void*>(16 * page + 0x10);
+  const size_t size = 2 * page;
+  IbMsegGinIbCollComm coll{};
+  IbMsegRecvComm recv{};
+  rcclIbSegSymRecord record{};
+  ibv_mr mr{};
+  IbMsegMrHandle ibHandle{};
+  int regFd = -2;
+  uint64_t regOffset = ~uint64_t{0};
+  ScopedHook<int()> cuMemEnable{g_cuMemEnable, [] { return 0; }};
+  ScopedHook<ncclResult_t(int)> dmaBuf{g_netIbDmaBufSupport, [](int) { return ncclSuccess; }};
+  ScopedHook<ncclResult_t()> gdr;
+  ScopedHook<ncclResult_t(void*, void*, size_t, int, uint64_t, int, uint64_t, void**)> regMrDmaBuf{
+      g_ginRegMrDmaBuf, [this](void*, void* addr, size_t len, int, uint64_t offset, int fd, uint64_t, void** handle) {
+        EXPECT_EQ(addr, data);
+        EXPECT_EQ(len, size);
+        regFd = fd;
+        regOffset = offset;
+        *handle = &ibHandle;
+        return ncclSuccess;
+      }};
+  ScopedHook<ncclResult_t(IbMsegGinIbCollComm*, void*, void*, size_t)> gather{
+      g_ginCollAllGather, [](IbMsegGinIbCollComm*, void* src, void* dst, size_t bytes) {
+        std::memcpy(dst, src, bytes);
+        return ncclSuccess;
+      }};
+  ScopedHook<ncclResult_t(void*, void*)> deregMr{g_ginNetDeregMr, [](void*, void*) { return ncclSuccess; }};
+
+  explicit GinOneSegmentScene(bool gdrOk)
+      : gdr(g_netIbGdrSupport, [gdrOk] { return gdrOk ? ncclSuccess : ncclSystemError; }) {
+    coll.rank = 0;
+    coll.nranks = 1;
+    coll.recvComm = &recv;
+    coll.regRecords = &record;
+    coll.allGather = GinCollAllGather;
+    recv.base.vProps.ndevs = 1;
+    ibHandle.mrs[0] = &mr;
+  }
+  ncclResult_t Reg(void** handle) {
+    return rcclRmaIbProxyRegMrSymDmaBuf(&coll, data, size, NCCL_PTR_CUDA, 0, -1, 0, handle);
+  }
+};
+
+// Branch: nSeg == 1, fd -1, no peermem. The window exports its own DMA-BUF fd for the page-aligned range, registers
+// it at the offset the export returned, and closes it.
+TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_OneSegmentWithoutGdr_RegistersAnExportedFdAndClosesIt) {
+  constexpr uint64_t kExportOffset = 0x5000;
+  GinOneSegmentScene scene(/*gdrOk=*/false);
+  int exportedFd = -1;
+  ScopedHook exportDmaBuf(g_ginExportDmaBuf, [&](const void* ptr, size_t len, int* fd, uint64_t* offset) {
+    EXPECT_EQ(ptr, reinterpret_cast<void*>(16 * scene.page));
+    EXPECT_EQ(len, 3 * scene.page);
+    exportedFd = open("/dev/null", O_RDONLY);
+    *fd = exportedFd;
+    *offset = kExportOffset;
+    return HSA_STATUS_SUCCESS;
+  });
+  void* handle = nullptr;
+
+  ASSERT_EQ(scene.Reg(&handle), ncclSuccess);
+  ASSERT_GE(exportedFd, 0);
+  EXPECT_EQ(scene.regFd, exportedFd);
+  EXPECT_EQ(scene.regOffset, kExportOffset);
+  EXPECT_EQ(fcntl(exportedFd, F_GETFD), -1) << "the exported fd is closed after registration";
+  ASSERT_NE(handle, nullptr);
+  EXPECT_EQ(static_cast<rcclRmaIbProxySegMrHandle*>(handle)->nSegments, 1);
+  ASSERT_EQ(rcclRmaIbProxyDeregMrSym(&scene.coll, handle), ncclSuccess);
+  EXPECT_EQ(scene.deregMr.calls, 1);
+  EXPECT_TRUE(g_hostAllocs.live.empty());
+}
+
+// Branch: nSeg == 1, fd -1, peermem present. The window registers by VA and exports nothing.
+TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_OneSegmentWithGdr_RegistersByVaWithoutExporting) {
+  GinOneSegmentScene scene(/*gdrOk=*/true);
+  ScopedHook exportDmaBuf(g_ginExportDmaBuf, [](const void*, size_t, int*, uint64_t*) {
+    ADD_FAILURE() << "unexpected DMA-BUF export";
+    return HSA_STATUS_ERROR;
+  });
+  void* handle = nullptr;
+
+  ASSERT_EQ(scene.Reg(&handle), ncclSuccess);
+  EXPECT_EQ(scene.regFd, -1);
+  EXPECT_EQ(scene.regOffset, 0u);
+  ASSERT_EQ(rcclRmaIbProxyDeregMrSym(&scene.coll, handle), ncclSuccess);
+  EXPECT_TRUE(g_hostAllocs.live.empty());
+}
 
 // Two ranks, n segments of kSegBytes: rank r's segment s at base + r * 0x100000 + s * kSegBytes, lkey lkey0 + s,
 // rkey rkey0 + r * n + s in device slot 0.
@@ -615,6 +670,11 @@ struct GinRoundScene : GinDataScene {
     int done = 0;
     EXPECT_EQ(IbMsegRmaIbProxyTest(nullptr, req, &done), expect);
     return done;
+  }
+  // Rank 0 puts `segs` segments from half a segment into src to the start of dst on peer 1.
+  ncclResult_t StartWideIPut(GinSegHandle& src, GinSegHandle& dst, int segs, void** request) {
+    return rcclRmaIbProxyIPut(&context, 0, GinSegHandle::kSegBytes / 2, &src.h, segs * GinSegHandle::kSegBytes, 0,
+                              &dst.h, 1, 0, request);
   }
   int SignaledCount() const {
     int n = 0;
@@ -693,9 +753,7 @@ TEST_F(NetIbMsegGinMicrotest, IPut_BehindAQueuedOp_PostsAfterItsLastRound) {
   GinSegHandle one(1, 0x30000000, 0xe00, 0xf00);
   void* wide = nullptr;
   void* small = nullptr;
-  ASSERT_EQ(rcclRmaIbProxyIPut(&scene.context, 0, GinSegHandle::kSegBytes / 2, &src.h, 69 * GinSegHandle::kSegBytes,
-                               0, &dst.h, 1, 0, &wide),
-            ncclSuccess);
+  ASSERT_EQ(scene.StartWideIPut(src, dst, 69, &wide), ncclSuccess);
   ASSERT_EQ(rcclRmaIbProxyIPut(&scene.context, 0, 0, &one.h, 8, 0, &one.h, 1, 0, &small), ncclSuccess);
   auto* wideReq = static_cast<IbMsegRequest*>(wide);
   auto* smallReq = static_cast<IbMsegRequest*>(small);
@@ -752,9 +810,7 @@ TEST_F(NetIbMsegGinMicrotest, IPut_LaterRoundPostFailure_FailsTheRequest) {
   GinSegHandle src(70, 0x10000000, 0xa00, 0xb00);
   GinSegHandle dst(70, 0x20000000, 0xc00, 0xd00);
   void* request = nullptr;
-  ASSERT_EQ(rcclRmaIbProxyIPut(&scene.context, 0, GinSegHandle::kSegBytes / 2, &src.h, 69 * GinSegHandle::kSegBytes,
-                               0, &dst.h, 1, 0, &request),
-            ncclSuccess);
+  ASSERT_EQ(scene.StartWideIPut(src, dst, 69, &request), ncclSuccess);
   auto* req = static_cast<IbMsegRequest*>(request);
   scene.verbs.postSendFailOnCall = 2;
   scene.QueueCompletion(req);
@@ -774,9 +830,7 @@ TEST_F(NetIbMsegGinMicrotest, IPut_PrefixPostOfADirectChain_KeepsTheRequestUntil
   GinSegHandle dst(20, 0x20000000, 0xc00, 0xd00);
   void* request = nullptr;
   // A half-segment skew gives 38 WRs: one round, past the batch, so the chain posts directly.
-  ASSERT_EQ(rcclRmaIbProxyIPut(&scene.context, 0, GinSegHandle::kSegBytes / 2, &src.h, 19 * GinSegHandle::kSegBytes,
-                               0, &dst.h, 1, 0, &request),
-            ncclSuccess);
+  ASSERT_EQ(scene.StartWideIPut(src, dst, 19, &request), ncclSuccess);
   auto* req = static_cast<IbMsegRequest*>(request);
   ASSERT_NE(req, nullptr);
   EXPECT_EQ(scene.verbs.posted.size(), 5u);
@@ -792,9 +846,7 @@ TEST_F(NetIbMsegGinMicrotest, IPut_PrefixPostOfALaterRound_FailsTheRequest) {
   GinSegHandle src(70, 0x10000000, 0xa00, 0xb00);
   GinSegHandle dst(70, 0x20000000, 0xc00, 0xd00);
   void* request = nullptr;
-  ASSERT_EQ(rcclRmaIbProxyIPut(&scene.context, 0, GinSegHandle::kSegBytes / 2, &src.h, 69 * GinSegHandle::kSegBytes,
-                               0, &dst.h, 1, 0, &request),
-            ncclSuccess);
+  ASSERT_EQ(scene.StartWideIPut(src, dst, 69, &request), ncclSuccess);
   auto* req = static_cast<IbMsegRequest*>(request);
   ASSERT_NE(req, nullptr);
   ASSERT_EQ(scene.verbs.posted.size(), 64u);
@@ -821,9 +873,7 @@ TEST_F(NetIbMsegGinMicrotest, IPut_BatchDoorbellFailure_PublishesNoRequest) {
   ASSERT_EQ(scene.verbs.posted.size(), 0u);
   scene.verbs.postSendFailOnCall = 1;
   void* request = nullptr;
-  EXPECT_NE(rcclRmaIbProxyIPut(&scene.context, 0, GinSegHandle::kSegBytes / 2, &src.h, 69 * GinSegHandle::kSegBytes,
-                               0, &dst.h, 1, 0, &request),
-            ncclSuccess);
+  EXPECT_NE(scene.StartWideIPut(src, dst, 69, &request), ncclSuccess);
   EXPECT_EQ(request, nullptr);
   EXPECT_EQ(scene.sendQueues[1].head, nullptr);
   // The failed doorbell still empties the batch, so a later post cannot resend WRs the HCA accepted.
@@ -848,9 +898,7 @@ TEST_F(NetIbMsegGinMicrotest, IPut_BatchDoorbellFailure_FailsTheAggregatedReques
   ASSERT_EQ(scene.verbs.posted.size(), 0u);
   scene.verbs.postSendFailOnCall = 1;
   void* request = nullptr;
-  EXPECT_NE(rcclRmaIbProxyIPut(&scene.context, 0, GinSegHandle::kSegBytes / 2, &src.h, 69 * GinSegHandle::kSegBytes,
-                               0, &dst.h, 1, 0, &request),
-            ncclSuccess);
+  EXPECT_NE(scene.StartWideIPut(src, dst, 69, &request), ncclSuccess);
   auto* firstReq = static_cast<IbMsegRequest*>(first);
   auto* secondReq = static_cast<IbMsegRequest*>(second);
   EXPECT_EQ(firstReq->type, NCCL_NET_IB_REQ_FAILED);
@@ -911,9 +959,7 @@ TEST_F(NetIbMsegGinMicrotest, IFlush_BehindAQueuedSend_PostsAtOnce) {
   GinSegHandle src(70, 0x10000000, 0xa00, 0xb00);
   GinSegHandle dst(70, 0x20000000, 0xc00, 0xd00);
   void* wide = nullptr;
-  ASSERT_EQ(rcclRmaIbProxyIPut(&scene.context, 0, GinSegHandle::kSegBytes / 2, &src.h, 69 * GinSegHandle::kSegBytes,
-                               0, &dst.h, 1, 0, &wide),
-            ncclSuccess);
+  ASSERT_EQ(scene.StartWideIPut(src, dst, 69, &wide), ncclSuccess);
   ASSERT_NE(scene.sendQueues[1].head, nullptr);
   void* request = nullptr;
   ASSERT_EQ(rcclRmaIbProxyIFlush(&scene.context, 0, &dst.h, 1, &request), ncclSuccess);
