@@ -258,7 +258,7 @@ template <bool Accumulate, typename Mask>
 int dot_f16_gfx950(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
                    const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
   if (int error = validate(flags, mode & ~(Accumulate ? 0ULL : 0x7ffULL), kMatrixIgnoredFpFlags)) {
     return error;
   }

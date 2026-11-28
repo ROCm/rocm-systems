@@ -321,11 +321,84 @@ uint32_t step_fma32_gfx950(uint32_t a, uint32_t b, uint32_t c, bool flush_denorm
   return out;
 }
 
+// Keep exact and permuted/scalar stack buffers out of the SIMD dispatch prologue.
+template <int M, int K, int Batch>
+[[gnu::noinline]] void evaluate_gfx950_exact(int cbsz, int abid, int blgp, bool flush_in,
+                                             uint32_t *const *d, const uint32_t *const *a,
+                                             const uint32_t *const *b, const uint32_t *const *c) {
+  constexpr int OutputRegs = M * M * Batch / 64;
+  constexpr int multirows = 64 / M;
+  constexpr int blocks_per_reg = (64 + M * M / 4 - 1) / (M * M / 4);
+  uint32_t staged_a[64], staged_b[64], staged_d[OutputRegs][64];
+  for (int lane = 0; lane < 64; ++lane) {
+    staged_a[lane] = a[0][lane];
+    staged_b[lane] = b[0][lane];
+  }
+  for (int reg = 0; reg < OutputRegs; ++reg) {
+    for (int lane = 0; lane < 64; ++lane) {
+      staged_d[reg][lane] = c[reg][lane];
+    }
+  }
+  for (int batch = 0; batch < Batch; ++batch) {
+    for (int row = 0; row < M; ++row) {
+      for (int col = 0; col < M; ++col) {
+        const int oreg = batch * (M * M / 64) + (row / (4 * multirows)) * 4 + (row % 4);
+        const int olane =
+            (batch % blocks_per_reg) * M + ((row / 4) % multirows) * blocks_per_reg * M + col;
+        uint32_t acc = staged_d[oreg][olane];
+        for (int k = 0; k < K; ++k) {
+          const int al = a_lane_f32_gfx950(batch * M + k * M * Batch + row, M, cbsz, abid);
+          const int bl = b_lane_perm_gfx950(batch * M + k * M * Batch + col, blgp);
+          acc = step_fma32_gfx950(staged_a[al], staged_b[bl], acc, flush_in);
+        }
+        staged_d[oreg][olane] = acc;
+      }
+    }
+  }
+  for (int reg = 0; reg < OutputRegs; ++reg) {
+    __builtin_memcpy(d[reg], staged_d[reg], sizeof(staged_d[reg]));
+  }
+}
+
+template <int M, int K, int Batch>
+[[gnu::noinline]] void
+evaluate_gfx950_loose_slow(uint64_t loose_controls, uint64_t loose_flags, int cbsz, int abid,
+                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
+                           const uint32_t *const *c) {
+  using namespace rocjitsu::arith;
+  uint32_t perm_a[64];
+  const uint32_t *perm_a_ptr = a[0];
+  if (cbsz > 0 && cbsz <= 4) {
+    for (int lane = 0; lane < 64; ++lane) {
+      perm_a[lane] = a[0][a_lane_f32_gfx950(lane, M, cbsz, abid)];
+    }
+    perm_a_ptr = perm_a;
+  }
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+  if (cpu_level_at_least(loose_flags, RJ_ARITH_CPU_X86_64_V4)) {
+    mfma_f32_x86_64_v4<M, K, Batch, false>(loose_controls, loose_flags, d, &perm_a_ptr, b, c);
+    return;
+  }
+#endif
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+  if (cpu_level_at_least(loose_flags, RJ_ARITH_CPU_X86_64_V3)) {
+    mfma_f32_x86_64_v3<M, K, Batch, false>(loose_controls, loose_flags, d, &perm_a_ptr, b, c);
+    return;
+  }
+#endif
+  float left[64], right[64];
+  for (int i = 0; i < 64; ++i) {
+    left[i] = as_float(perm_a_ptr[i]);
+    right[i] = as_float(b[0][i]);
+  }
+  mfma_reduce_scalar<M, K, Batch, 1>(loose_controls, d, left, right, c, false);
+}
+
 template <int M, int K, int Batch>
 int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
                     const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE);
+  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
   if (int error = validate(flags, controls & ~0x3ffULL,
                            kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
@@ -336,38 +409,7 @@ int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const
   const bool flush_in = (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) != 0;
   const bool flush_out = (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) != 0;
   if (is_exact(flags) && cbsz <= 4 && flush_in == flush_out) {
-    constexpr int OutputRegs = M * M * Batch / 64;
-    constexpr int multirows = 64 / M;
-    constexpr int blocks_per_reg = (64 + M * M / 4 - 1) / (M * M / 4);
-    uint32_t staged_a[64], staged_b[64], staged_d[OutputRegs][64];
-    for (int lane = 0; lane < 64; ++lane) {
-      staged_a[lane] = a[0][lane];
-      staged_b[lane] = b[0][lane];
-    }
-    for (int reg = 0; reg < OutputRegs; ++reg) {
-      for (int lane = 0; lane < 64; ++lane) {
-        staged_d[reg][lane] = c[reg][lane];
-      }
-    }
-    for (int batch = 0; batch < Batch; ++batch) {
-      for (int row = 0; row < M; ++row) {
-        for (int col = 0; col < M; ++col) {
-          const int oreg = batch * (M * M / 64) + (row / (4 * multirows)) * 4 + (row % 4);
-          const int olane =
-              (batch % blocks_per_reg) * M + ((row / 4) % multirows) * blocks_per_reg * M + col;
-          uint32_t acc = staged_d[oreg][olane];
-          for (int k = 0; k < K; ++k) {
-            const int al = a_lane_f32_gfx950(batch * M + k * M * Batch + row, M, cbsz, abid);
-            const int bl = b_lane_perm_gfx950(batch * M + k * M * Batch + col, blgp);
-            acc = step_fma32_gfx950(staged_a[al], staged_b[bl], acc, flush_in);
-          }
-          staged_d[oreg][olane] = acc;
-        }
-      }
-    }
-    for (int reg = 0; reg < OutputRegs; ++reg) {
-      __builtin_memcpy(d[reg], staged_d[reg], sizeof(staged_d[reg]));
-    }
+    evaluate_gfx950_exact<M, K, Batch>(cbsz, abid, blgp, flush_in, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
   if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
@@ -375,32 +417,21 @@ int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const
   }
   const uint64_t loose_flags = flags & ~RJ_ARITH_FP16_OVFL;
   const uint64_t loose_controls = controls & ~0x7fULL;
-  uint32_t perm_a[64];
-  const uint32_t *perm_a_ptr = a[0];
-  if (cbsz > 0 && cbsz <= 4) {
-    for (int lane = 0; lane < 64; ++lane) {
-      perm_a[lane] = a[0][a_lane_f32_gfx950(lane, M, cbsz, abid)];
-    }
-    perm_a_ptr = perm_a;
-  }
+  if (cbsz <= 0 || cbsz > 4) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
-    mfma_f32_x86_64_v4<M, K, Batch, false>(loose_controls, loose_flags, d, &perm_a_ptr, b, c);
-    return RJ_ARITH_SUCCESS;
-  }
+    if (cpu_level_at_least(loose_flags, RJ_ARITH_CPU_X86_64_V4)) {
+      mfma_f32_x86_64_v4<M, K, Batch, false>(loose_controls, loose_flags, d, a, b, c);
+      return RJ_ARITH_SUCCESS;
+    }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
-    mfma_f32_x86_64_v3<M, K, Batch, false>(loose_controls, loose_flags, d, &perm_a_ptr, b, c);
-    return RJ_ARITH_SUCCESS;
-  }
+    if (cpu_level_at_least(loose_flags, RJ_ARITH_CPU_X86_64_V3)) {
+      mfma_f32_x86_64_v3<M, K, Batch, false>(loose_controls, loose_flags, d, a, b, c);
+      return RJ_ARITH_SUCCESS;
+    }
 #endif
-  float left[64], right[64];
-  for (int i = 0; i < 64; ++i) {
-    left[i] = as_float(perm_a_ptr[i]);
-    right[i] = as_float(b[0][i]);
   }
-  mfma_reduce_scalar<M, K, Batch, 1>(loose_controls, d, left, right, c, false);
+  evaluate_gfx950_loose_slow<M, K, Batch>(loose_controls, loose_flags, cbsz, abid, d, a, b, c);
   return RJ_ARITH_SUCCESS;
 }
 

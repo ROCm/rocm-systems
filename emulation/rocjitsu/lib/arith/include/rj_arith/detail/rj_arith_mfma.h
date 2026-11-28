@@ -252,12 +252,11 @@ int rj_arith_v_mfma_f32_16x16x4_f32_w64(uint64_t flags, uint64_t controls, uint3
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         const uint32_t *const *c);
 
-// MI350X (gfx950) FP32 MFMA: honors symmetric FP32 input/output denormal flushing,
-// ignores guest FP32 rounding and RJ_ARITH_FP16_OVFL, and applies CDNA4 adjacent-block
-// CBSZ/ABID broadcast (clamping 1 << CBSZ > 64 / M to lane % 16) in both Loose and exact
-// paths. Exact modes 2 and 3 qualify CBSZ <= 4 with matching input/output denormal flags;
-// split denormal flags or CBSZ >= 5 return UNSUPPORTED_SEMANTICS in strict modes and fall
-// back when allowed.
+// MI350X (gfx950) FP32 MFMA: Compatibility and Loose retain fast SIMD reduction (ignoring
+// RJ_ARITH_FP16_OVFL and applying CDNA4 adjacent-block CBSZ/ABID broadcast with lane % 16
+// clamping when 1 << CBSZ > 64 / M). Empirical exact modes additionally honor symmetric
+// FP32 input/output denormal flushing and MI350X NaN/0*Inf priority; split denormal flags
+// or CBSZ >= 5 return UNSUPPORTED_SEMANTICS in strict modes and fall back when allowed.
 int rj_arith_v_mfma_f32_32x32x1_2b_f32_w64_gfx950(uint64_t flags, uint64_t controls,
                                                   uint32_t *const *d, const uint32_t *const *a,
                                                   const uint32_t *const *b,
@@ -290,8 +289,9 @@ int rj_arith_v_mfma_f64_4x4x4_4b_f64_w64(uint64_t flags, uint64_t controls, uint
                                          const uint32_t *const *c);
 
 // MI350X (gfx950) FP64 MFMA: controls bits 0..2 negate A/B/C (BLGP) after bits 3..5
-// take |A|, |B|, |C| (VOP3P-MAI CBSZ / neg_hi). Sequential IEEE RNE FMA emits
-// canonical -qNaN (0xfff8000000000000) on 0*Inf and Inf-Inf. Strict mode 2 qualifies
+// take |A|, |B|, |C| (VOP3P-MAI CBSZ / neg_hi). Compatibility and Loose retain the fast
+// SIMD reduction; empirical exact modes without FP status use sequential IEEE RNE FMA
+// with canonical -qNaN (0xfff8000000000000) on 0*Inf and Inf-Inf. Strict mode 2 qualifies
 // BLGP == 0 with CBSZ <= 4 and returns UNSUPPORTED_SEMANTICS otherwise; mode 3 returns
 // UNSUPPORTED_FP_STATUS without modifying D (CDNA4 DGEMM arithmetic exceptions have no
 // TRAPSTS output here).
