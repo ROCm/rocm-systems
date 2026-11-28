@@ -34,6 +34,7 @@ option(STANDALONE_TESTS "Generate standalone executable per source file" OFF)
 option(ENABLE_OOB_TESTS "Build OOB tests, deliberately wrong inputs" ON)
 option(THEROCK_HIPTESTS_LINKER_MAP "Emit a linker .map file next to each test executable" OFF)
 option(THEROCK_HIPTESTS_GC_SECTIONS "Discard unreferenced sections at link time (-Wl,--gc-sections), for precise per-test static-link footprints" OFF)
+option(THEROCK_HIPTESTS_CHECKSUM_STRIP "Emit a debug-info-stripped '<exe>.stripped' copy next to each test executable, for change-detection checksums that ignore debug-info-only diffs (e.g. line-number shifts from comment/whitespace edits)" OFF)
 
 # Build tests with -Wall -Werror. Defaults to OFF
 set(_hiptests_werror_default OFF)

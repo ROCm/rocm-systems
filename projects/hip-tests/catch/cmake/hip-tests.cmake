@@ -157,6 +157,23 @@ function(hip_gen_exe_target)
 
     add_dependencies(${_EXE_NAME} hip_tests_config)
 
+    if(THEROCK_HIPTESTS_CHECKSUM_STRIP)
+      # Debug-info-stripped sibling, for hashing when selecting which tests to
+      # rerun after a change. DWARF line/path info shifts on debug-info-only
+      # edits (comments, whitespace, unrelated line-number changes elsewhere
+      # in the same TU) even when the compiled logic is unchanged; stripping
+      # before hashing avoids flagging a test as affected for that reason.
+      # Kept as a separate file so the original (debuggable) binary is
+      # untouched.
+      add_custom_command(TARGET ${_EXE_NAME} POST_BUILD
+        COMMAND "${CMAKE_OBJCOPY}" --strip-debug
+                "$<TARGET_FILE:${_EXE_NAME}>"
+                "$<TARGET_FILE:${_EXE_NAME}>.stripped"
+        COMMENT "Stripping debug info from ${_EXE_NAME} for checksum"
+        VERBATIM
+      )
+    endif()
+
     if(NOT _STANDALONE_FLAG EQUAL "1")
       break()
     endif()
