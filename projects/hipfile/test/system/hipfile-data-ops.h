@@ -132,7 +132,7 @@ struct HipFileDataOps {
     static void randomizeMemoryRegion(void *mem, hoff_t offset, size_t region_size)
     {
         ssize_t rv;
-        int     rand_fd = open("/dev/urandom", O_RDONLY);
+        int     rand_fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
         assert(rand_fd != -1);
         if (isGpuMemory(mem)) {
             std::vector<uint8_t> mem_v(region_size);

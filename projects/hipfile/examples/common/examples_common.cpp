@@ -81,7 +81,7 @@ hash_file_range(const char *path, off_t offset, size_t size, uint64_t *out_hash)
         return 1;
     }
 
-    int fd = open(path, O_RDONLY);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (-1 == fd) {
         fprintf(stderr, "hash_file_range: could not open %s (%s)\n", path, strerror(errno));
         free(cpu_buf);
@@ -133,7 +133,7 @@ seed_read_file(const char *path, size_t size)
     }
     fill_pattern(buf, size);
 
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
     if (-1 == fd) {
         fprintf(stderr, "seed_read_file: could not open %s (%s)\n", path, strerror(errno));
         free(buf);

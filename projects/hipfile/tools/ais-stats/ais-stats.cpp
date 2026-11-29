@@ -4,6 +4,7 @@
  */
 
 #include "include_internal/hipfile-stats.h"
+#include <fcntl.h>
 #include <iostream>
 #include <unistd.h>
 #include <cstring>
@@ -68,7 +69,7 @@ main(int argc, char *argv[])
             return 1;
         }
     }
-    int fd{dup(STDOUT_FILENO)};
+    int fd{fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 0)};
     if (fd < 0) {
         std::cerr << "Failed to duplicate stdout file descriptor.\n";
         hipFileStatsCloseContext(context);

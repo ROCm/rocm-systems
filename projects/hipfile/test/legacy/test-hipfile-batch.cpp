@@ -131,7 +131,7 @@ main(int argc, char *argv[])
     // Setup Batch FD's.
     for (unsigned i = 0; i < batch_size; i++) {
         debug_printf("open %d\n", i);
-        fd[i].handle.fd = open(fin_path, O_RDONLY | O_DIRECT);
+        fd[i].handle.fd = open(fin_path, O_RDONLY | O_DIRECT | O_CLOEXEC);
         if (fd[i].handle.fd < 0) {
             fprintf(stderr, "Could not open %s: %s\n", fin_path, strerror(errno));
             rc = 1;
@@ -223,7 +223,8 @@ main(int argc, char *argv[])
         close(fd[i].handle.fd);
 
         debug_printf("open output file %d\n", i);
-        fd[i].handle.fd = open(fout_path, O_RDWR | O_CREAT | O_DIRECT, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
+        fd[i].handle.fd =
+            open(fout_path, O_RDWR | O_CREAT | O_DIRECT | O_CLOEXEC, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
         if (fd[i].handle.fd < 0) {
             fprintf(stderr, "Could not open %s: %s\n", fout_path, strerror(errno));
             rc = 1;

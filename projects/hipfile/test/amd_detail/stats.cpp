@@ -10,12 +10,21 @@
 #include "msys.h"
 
 #include <atomic>
+#include <charconv>
 #include <chrono>
+#include <fcntl.h>
+#include <filesystem>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <memory>
+#include <set>
 #include <sstream>
+#include <string>
+#include <system_error>
 #include <thread>
+#include <unistd.h>
 #include <vector>
+#include <sys/mman.h>
 
 using namespace hipFile;
 
@@ -185,7 +194,8 @@ TEST_F(HipFileStats, StatsContainer)
     StrictMock<MSys>           msys{};
     StrictMock<MConfiguration> mcfg{};
     alignas(Stats) char        buff[sizeof(Stats)];
-    EXPECT_CALL(msys, memfd_create).WillOnce(testing::Return(10));
+    EXPECT_CALL(msys, memfd_create(testing::_, MFD_ALLOW_SEALING | MFD_CLOEXEC))
+        .WillOnce(testing::Return(10));
     EXPECT_CALL(msys, fcntl).WillOnce(testing::Return(0));
     EXPECT_CALL(msys, ftruncate);
     EXPECT_CALL(msys, mmap).WillOnce(testing::Return(&buff));
@@ -514,6 +524,67 @@ TEST_F(HipFileStats, GenerateReportBandwidthUsesBusyTime)
 
     StatsClient::generateReportV1(os, &stats);
     EXPECT_NE(std::string::npos, os.str().find("Average Fastpath Read Bandwidth (GiB/s): 1\n"));
+}
+
+namespace {
+// Returns the file descriptors that this process has open. The descriptor
+// that lists them is closed by the time this returns, so it's left out
+std::set<int>
+openFds()
+{
+    std::vector<int> listed{};
+    for (const auto &entry : std::filesystem::directory_iterator{"/proc/self/fd"}) {
+        const std::string name{entry.path().filename().string()};
+        int               fd{-1};
+        auto [end, ec]{std::from_chars(std::to_address(name.begin()), std::to_address(name.end()), fd)};
+        if (ec == std::errc{} && end == std::to_address(name.end())) {
+            listed.push_back(fd);
+        }
+    }
+    std::set<int> fds{};
+    for (int fd : listed) {
+        if (fcntl(fd, F_GETFD) != -1) {
+            fds.insert(fd);
+        }
+    }
+    return fds;
+}
+}
+
+// Not HipFileUnopened: it calls hipFileUseCount(), which starts the library's
+// own stats server, and that would take the socket name this test's server uses
+struct HipFileStatsFds : public ::testing::Test {};
+
+// Every descriptor that the stats server and client open must be closed on
+// exec(), so that programs the application starts don't inherit them
+TEST_F(HipFileStatsFds, ServerAndClientFdsAreCloseOnExec)
+{
+    StrictMock<MConfiguration> mcfg{};
+    EXPECT_CALL(mcfg, statsLevel()).WillRepeatedly(testing::Return(1));
+    const std::set<int> before{openFds()};
+
+    StatsServer server{};
+    ASSERT_NE(nullptr, server.getStats());
+    StatsClient client{getpid()};
+    ASSERT_TRUE(client.connectServer());
+    // The report can only be read through the descriptor the client received
+    std::ostringstream os{};
+    ASSERT_TRUE(client.generateReport(os));
+
+    for (int fd : openFds()) {
+        if (before.contains(fd)) {
+            continue;
+        }
+        int flags{fcntl(fd, F_GETFD)};
+        // The server closes each connection after it sends the descriptor
+        if (flags == -1) {
+            continue;
+        }
+        std::error_code ec{};
+        EXPECT_NE(0, flags & FD_CLOEXEC)
+            << "fd " << fd << " (" << std::filesystem::read_symlink("/proc/self/fd/" + std::to_string(fd), ec)
+            << ") isn't close-on-exec";
+    }
 }
 
 struct HipFileStatsHistogram : public HipFileUnopened {};
