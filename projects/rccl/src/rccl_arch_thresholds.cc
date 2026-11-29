@@ -556,8 +556,8 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
 
 // gfx950: DDA-IPC cap is 64 MiB for AG, 128 MiB for AR/RS and 4 MiB for AlltoAll. No fabric LL/LL128.
 static const rcclArchThresholds rcclArchThresholds_gfx950 = {
-  // ddaLLMax: LL one-shots over the IPC LL region; no fabric LL on gfx950. AR and RS run them up to where IPC Simple
-  // catches up.
+  // ddaLLMax: LL one-shots over the IPC LL region; no fabric LL on gfx950. The AR and RS caps are the crossovers
+  // with IPC Simple measured on gfx950 at 8 ranks.
   .ddaLLMax = {
     256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; Ring above it
     0,                    // [1] Reduce          -- not used
@@ -710,8 +710,8 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
 
 // gfx942: DDA-IPC cap is 8 MiB for AR/AG/RS and 4 MiB for AlltoAll. No fabric LL/LL128.
 static const rcclArchThresholds rcclArchThresholds_gfx942 = {
-  // ddaLLMax: LL one-shots over the IPC LL region; no fabric LL on gfx942. AR and RS run them up to where IPC Simple
-  // catches up.
+  // ddaLLMax: LL one-shots over the IPC LL region; no fabric LL on gfx942. The AR and RS caps are the crossovers
+  // with IPC Simple measured on gfx942 at 8 ranks.
   .ddaLLMax = {
     256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; Ring above it
     0,                    // [1] Reduce          -- not used
