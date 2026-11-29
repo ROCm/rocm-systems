@@ -115,6 +115,18 @@ def _check_names(slot: Slot, api: ApiConfig, by_field: Dict[str, Param]) -> List
             errors.append(
                 f"{where}: out parameter '{name}' is not a pointer to a complete type"
             )
+        elif ctype.is_handle:
+            # Reading through a handle records the object it names, which the call may
+            # have destroyed (a Destroy or Free API), not a value the call returned.
+            errors.append(
+                f"{where}: out parameter '{name}' is a handle ({ctype.spelling}) passed "
+                "by value; an output is a pointer to the handle"
+            )
+        elif ctype.is_const_target:
+            errors.append(
+                f"{where}: out parameter '{name}' points to const ({ctype.spelling}), "
+                "which the call does not write"
+            )
     for name in api.strings:
         if name == RESULT:
             if not slot.result.is_char_pointer:

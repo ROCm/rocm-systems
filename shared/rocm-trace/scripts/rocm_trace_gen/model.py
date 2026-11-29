@@ -37,6 +37,9 @@ class CType:
     - Pointers: ``pointee`` is set for a parameter or result that points to a
       complete type (outputs are read through it); ``is_const_char_pointer``
       marks a ``const char*``, which RC-API-2 records as a string.
+      ``is_handle`` marks a typedef of a pointer (``hipStream_t``): a handle
+      passed by value, whose target the call does not write.
+      ``is_const_target`` marks a pointer to a const-qualified type, an input.
     - Records: ``members`` lists ``(name, type)`` pairs, nested records and
       arrays included; an anonymous member has the name "". ``is_union`` marks
       a union, whose members overlap.
@@ -52,6 +55,8 @@ class CType:
     is_char_pointer: bool = False
     is_const_char_pointer: bool = False
     is_function_pointer: bool = False
+    is_handle: bool = False
+    is_const_target: bool = False
     members: Tuple[Tuple[str, "CType"], ...] = ()
     is_union: bool = False
     element: Optional["CType"] = None
