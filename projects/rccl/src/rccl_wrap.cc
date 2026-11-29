@@ -2659,7 +2659,7 @@ ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataTy
   if (!rcclDdaBcEnabled(archTable, comm->nRanks)) return ncclSuccess;
   const size_t entryMax = rcclDdaEntryThresholdTab(archTable, ncclFuncBroadcast, comm->nRanks);
   if (!rcclDdaEnabled(comm, bytes, entryMax, query, "BC")) return ncclSuccess;
-  // Gate on the DDA handler, not on the arch. IPC runs LL only, in the scratch region kept free of Simple staging.
+  // Gate on the DDA handler, not on the arch. IPC runs LL only (dda::common::kDdaIpcLLRegionBytes).
   const bool fabric = comm->ddaFabricMemHandler != nullptr;
   if (!fabric && comm->ddaIpcMemHandler == nullptr) {
     return ncclSuccess;
