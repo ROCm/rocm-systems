@@ -734,7 +734,7 @@ hipError_t hipStreamWaitEvent_spt(hipStream_t stream, hipEvent_t event, unsigned
 hipError_t hipStreamGetFlags_spt(hipStream_t stream, unsigned int* flags);
 hipError_t hipStreamAddCallback_spt(hipStream_t stream, hipStreamCallback_t callback,
                                     void* userData, unsigned int flags);
-hipError_t hipEventRecord_spt(hipEvent_t event, hipStream_t stream = NULL);
+hipError_t hipEventRecord_spt(hipEvent_t event, hipStream_t stream);
 hipError_t hipLaunchCooperativeKernel_spt(const void* f, dim3 gridDim, dim3 blockDim,
                                           void** kernelParams, uint32_t sharedMemBytes,
                                           hipStream_t hStream);
@@ -788,9 +788,9 @@ hipError_t hipExtGetLastError();
 hipError_t hipTexRefGetBorderColor(float* pBorderColor, const textureReference* texRef);
 hipError_t hipTexRefGetArray(hipArray_t* pArray, const textureReference* texRef);
 hipError_t hipGetProcAddress(const char* symbol, void** pfn, int hipVersion, uint64_t flags,
-                             hipDriverProcAddressQueryResult* symbolStatus = NULL);
+                             hipDriverProcAddressQueryResult* symbolStatus);
 hipError_t hipGetProcAddress_spt(const char* symbol, void** pfn, int hipVersion, uint64_t flags,
-                                 hipDriverProcAddressQueryResult* symbolStatus = NULL);
+                                 hipDriverProcAddressQueryResult* symbolStatus);
 hipError_t hipStreamBeginCaptureToGraph(hipStream_t stream, hipGraph_t graph,
                                         const hipGraphNode_t* dependencies,
                                         const hipGraphEdgeData* dependencyData,

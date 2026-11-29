@@ -103,7 +103,7 @@ enum hip_api_id_t {
   HIP_API_ID_hipGetDevicePropertiesR0000 = 81,
   HIP_API_ID_RESERVED_82 = 82,
   HIP_API_ID_RESERVED_83 = 83,
-  HIP_API_ID_hipGetLastError = 84,
+  HIP_API_ID_RESERVED_84 = 84,
   HIP_API_ID_hipGetMipmappedArrayLevel = 85,
   HIP_API_ID_hipGetSymbolAddress = 86,
   HIP_API_ID_hipGetSymbolSize = 87,
@@ -398,7 +398,7 @@ enum hip_api_id_t {
   HIP_API_ID_hipGraphExternalSemaphoresSignalNodeSetParams = 376,
   HIP_API_ID_hipGraphExternalSemaphoresWaitNodeGetParams = 377,
   HIP_API_ID_hipGraphExternalSemaphoresWaitNodeSetParams = 378,
-  HIP_API_ID_hipExtGetLastError = 379,
+  HIP_API_ID_RESERVED_379 = 379,
   HIP_API_ID_hipGraphAddNode = 380,
   HIP_API_ID_hipGetProcAddress = 381,
   HIP_API_ID_hipGraphExecGetFlags = 382,
@@ -662,7 +662,6 @@ static inline const char* hip_api_name(const uint32_t id) {
     case HIP_API_ID_hipExecutionCtxWaitEvent: return "hipExecutionCtxWaitEvent";
     case HIP_API_ID_hipExtDisableLogging: return "hipExtDisableLogging";
     case HIP_API_ID_hipExtEnableLogging: return "hipExtEnableLogging";
-    case HIP_API_ID_hipExtGetLastError: return "hipExtGetLastError";
     case HIP_API_ID_hipExtGetLinkTypeAndHopCount: return "hipExtGetLinkTypeAndHopCount";
     case HIP_API_ID_hipExtLaunchKernel: return "hipExtLaunchKernel";
     case HIP_API_ID_hipExtLaunchMultiKernelMultiDevice: return "hipExtLaunchMultiKernelMultiDevice";
@@ -693,7 +692,6 @@ static inline const char* hip_api_name(const uint32_t id) {
     case HIP_API_ID_hipGetDevicePropertiesR0600: return "hipGetDevicePropertiesR0600";
     case HIP_API_ID_hipGetDriverEntryPoint: return "hipGetDriverEntryPoint";
     case HIP_API_ID_hipGetFuncBySymbol: return "hipGetFuncBySymbol";
-    case HIP_API_ID_hipGetLastError: return "hipGetLastError";
     case HIP_API_ID_hipGetMipmappedArrayLevel: return "hipGetMipmappedArrayLevel";
     case HIP_API_ID_hipGetProcAddress: return "hipGetProcAddress";
     case HIP_API_ID_hipGetSymbolAddress: return "hipGetSymbolAddress";
@@ -1158,7 +1156,6 @@ static inline uint32_t hipApiIdByName(const char* name) {
   if (strcmp("hipExecutionCtxWaitEvent", name) == 0) return HIP_API_ID_hipExecutionCtxWaitEvent;
   if (strcmp("hipExtDisableLogging", name) == 0) return HIP_API_ID_hipExtDisableLogging;
   if (strcmp("hipExtEnableLogging", name) == 0) return HIP_API_ID_hipExtEnableLogging;
-  if (strcmp("hipExtGetLastError", name) == 0) return HIP_API_ID_hipExtGetLastError;
   if (strcmp("hipExtGetLinkTypeAndHopCount", name) == 0) return HIP_API_ID_hipExtGetLinkTypeAndHopCount;
   if (strcmp("hipExtLaunchKernel", name) == 0) return HIP_API_ID_hipExtLaunchKernel;
   if (strcmp("hipExtLaunchMultiKernelMultiDevice", name) == 0) return HIP_API_ID_hipExtLaunchMultiKernelMultiDevice;
@@ -1189,7 +1186,6 @@ static inline uint32_t hipApiIdByName(const char* name) {
   if (strcmp("hipGetDevicePropertiesR0600", name) == 0) return HIP_API_ID_hipGetDevicePropertiesR0600;
   if (strcmp("hipGetDriverEntryPoint", name) == 0) return HIP_API_ID_hipGetDriverEntryPoint;
   if (strcmp("hipGetFuncBySymbol", name) == 0) return HIP_API_ID_hipGetFuncBySymbol;
-  if (strcmp("hipGetLastError", name) == 0) return HIP_API_ID_hipGetLastError;
   if (strcmp("hipGetMipmappedArrayLevel", name) == 0) return HIP_API_ID_hipGetMipmappedArrayLevel;
   if (strcmp("hipGetProcAddress", name) == 0) return HIP_API_ID_hipGetProcAddress;
   if (strcmp("hipGetSymbolAddress", name) == 0) return HIP_API_ID_hipGetSymbolAddress;
@@ -5121,9 +5117,6 @@ typedef struct hip_api_data_s {
 // hipExtEnableLogging[]
 #define INIT_hipExtEnableLogging_CB_ARGS_DATA(cb_data) { \
 };
-// hipExtGetLastError[]
-#define INIT_hipExtGetLastError_CB_ARGS_DATA(cb_data) { \
-};
 // hipExtGetLinkTypeAndHopCount[('int', 'device1'), ('int', 'device2'), ('unsigned int*', 'linktype'), ('unsigned int*', 'hopcount')]
 #define INIT_hipExtGetLinkTypeAndHopCount_CB_ARGS_DATA(cb_data) { \
   cb_data.args.hipExtGetLinkTypeAndHopCount.device1 = (int)device1; \
@@ -5309,9 +5302,6 @@ typedef struct hip_api_data_s {
 #define INIT_hipGetFuncBySymbol_CB_ARGS_DATA(cb_data) { \
   cb_data.args.hipGetFuncBySymbol.functionPtr = (hipFunction_t*)functionPtr; \
   cb_data.args.hipGetFuncBySymbol.symbolPtr = (const void*)symbolPtr; \
-};
-// hipGetLastError[]
-#define INIT_hipGetLastError_CB_ARGS_DATA(cb_data) { \
 };
 // hipGetMipmappedArrayLevel[('hipArray_t*', 'levelArray'), ('hipMipmappedArray_const_t', 'mipmappedArray'), ('unsigned int', 'level')]
 #define INIT_hipGetMipmappedArrayLevel_CB_ARGS_DATA(cb_data) { \
@@ -8067,9 +8057,6 @@ static inline void hipApiArgsInit(hip_api_id_t id, hip_api_data_t* data) {
 // hipExtEnableLogging[]
     case HIP_API_ID_hipExtEnableLogging:
       break;
-// hipExtGetLastError[]
-    case HIP_API_ID_hipExtGetLastError:
-      break;
 // hipExtGetLinkTypeAndHopCount[('int', 'device1'), ('int', 'device2'), ('unsigned int*', 'linktype'), ('unsigned int*', 'hopcount')]
     case HIP_API_ID_hipExtGetLinkTypeAndHopCount:
       if (data->args.hipExtGetLinkTypeAndHopCount.linktype) data->args.hipExtGetLinkTypeAndHopCount.linktype__val = *(data->args.hipExtGetLinkTypeAndHopCount.linktype);
@@ -8195,9 +8182,6 @@ static inline void hipApiArgsInit(hip_api_id_t id, hip_api_data_t* data) {
 // hipGetFuncBySymbol[('hipFunction_t*', 'functionPtr'), ('const void*', 'symbolPtr')]
     case HIP_API_ID_hipGetFuncBySymbol:
       if (data->args.hipGetFuncBySymbol.functionPtr) data->args.hipGetFuncBySymbol.functionPtr__val = *(data->args.hipGetFuncBySymbol.functionPtr);
-      break;
-// hipGetLastError[]
-    case HIP_API_ID_hipGetLastError:
       break;
 // hipGetMipmappedArrayLevel[('hipArray_t*', 'levelArray'), ('hipMipmappedArray_const_t', 'mipmappedArray'), ('unsigned int', 'level')]
     case HIP_API_ID_hipGetMipmappedArrayLevel:
@@ -10385,10 +10369,6 @@ static inline const char* hipApiString(hip_api_id_t id, const hip_api_data_t* da
       oss << "hipExtEnableLogging(";
       oss << ")";
     break;
-    case HIP_API_ID_hipExtGetLastError:
-      oss << "hipExtGetLastError(";
-      oss << ")";
-    break;
     case HIP_API_ID_hipExtGetLinkTypeAndHopCount:
       oss << "hipExtGetLinkTypeAndHopCount(";
       oss << "device1="; roctracer::hip_support::detail::operator<<(oss, data->args.hipExtGetLinkTypeAndHopCount.device1);
@@ -10639,10 +10619,6 @@ static inline const char* hipApiString(hip_api_id_t id, const hip_api_data_t* da
       if (data->args.hipGetFuncBySymbol.functionPtr == NULL) oss << "functionPtr=NULL";
       else { oss << "functionPtr="; roctracer::hip_support::detail::operator<<(oss, data->args.hipGetFuncBySymbol.functionPtr__val); }
       oss << ", symbolPtr="; roctracer::hip_support::detail::operator<<(oss, data->args.hipGetFuncBySymbol.symbolPtr);
-      oss << ")";
-    break;
-    case HIP_API_ID_hipGetLastError:
-      oss << "hipGetLastError(";
       oss << ")";
     break;
     case HIP_API_ID_hipGetMipmappedArrayLevel:
