@@ -774,8 +774,7 @@ struct WideWindow {
 constexpr WideWindow kAgWindow{ncclFuncAllGather, 64u << 10, 128u << 10, 16, false};
 constexpr WideWindow kRsWindow{ncclFuncReduceScatter, 64u << 10, 512u << 10, 16, false};
 
-// fp32 API count of a call moving totalBytes over kDdaIpcRanks ranks (AllGather sendcount, ReduceScatter recvcount,
-// AlltoAll per-peer count).
+// fp32 API count of a call moving totalBytes over kDdaIpcRanks ranks.
 constexpr size_t fp32Count(size_t totalBytes) {
   return totalBytes / kDdaIpcRanks / sizeof(float);
 }

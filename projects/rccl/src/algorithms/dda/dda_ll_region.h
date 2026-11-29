@@ -60,9 +60,8 @@ inline unsigned ddaIpcLLBlocks(const ncclComm* comm, size_t unitBytes, unsigned 
   return (unsigned)std::max<size_t>(std::min(need, budget), 1);
 }
 
-// Rows per peer column of a block-per-peer IPC LL launch (AllGather, AlltoAll) over unitBytes per peer, a thread per
-// packet: within wideBlocks shared by the nRanks columns, kDdaLLAgMaxBlocksPerPeer and the epoch cells (on IPC at
-// least kDdaNranks x kDdaLLAgMaxBlocksPerPeer, ddaLLEpochCount). At least one: every peer needs a column.
+// Rows per peer column of an IPC LL block-per-peer launch, capped by wideBlocks, kDdaLLAgMaxBlocksPerPeer and the
+// epoch cells; at least 1.
 inline unsigned ddaIpcLLPeerRows(const ncclComm* comm, size_t unitBytes, unsigned threads, uint32_t wideBlocks) {
   const size_t cols = (size_t)std::max(comm->nRanks, 1);
   const size_t cells = (size_t)std::max(comm->ddaLLEpochLen, 1);

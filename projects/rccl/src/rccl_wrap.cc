@@ -1509,8 +1509,7 @@ int rcclDdaFabricAgLL128Blocks(const ncclComm* comm, size_t totalBytes) {
   return std::min(cap, table->ddaAgLL128MaxBlocks);
 }
 
-// Top in total bytes of func's ddaIpcLLWide window: the table's, lowered by RCCL_DDA_IPC_LL_THRESHOLD or else
-// RCCL_DDA_LL_THRESHOLD. 0 when the table sets no window, RCCL_DDA_LL=0 or the env leaves the window empty.
+// Top of func's ddaIpcLLWide window, lowered by RCCL_DDA_IPC_LL_THRESHOLD or else RCCL_DDA_LL_THRESHOLD; 0: none.
 inline size_t ddaIpcLLWideTop(const rcclArchThresholds* table, ncclFunc_t func) {
   if (table == nullptr || (unsigned)func >= RCCL_DDA_FUNC_COUNT || table->ddaIpcLLWide[func].blocks == 0 ||
       !rcclParamDdaLL()) {
