@@ -39,6 +39,14 @@ if(HIP_BYPASS_DISPATCH_TABLE)
   target_compile_definitions(amdhip64 PRIVATE HIP_BYPASS_DISPATCH_TABLE=1)
 endif()
 
+if(NOT MSVC)
+  # Emit one section per function/global so a consumer linking with --gc-sections can
+  # discard whatever it doesn't reference, instead of pulling in a whole .o for one
+  # needed symbol. No behavior change; only has an effect when combined with
+  # --gc-sections at the final link.
+  target_compile_options(amdhip64 PRIVATE -ffunction-sections -fdata-sections)
+endif()
+
 set_target_properties(amdhip64 PROPERTIES
   CXX_STANDARD_REQUIRED ON
   CXX_EXTENSIONS OFF

@@ -33,6 +33,7 @@ option(ENABLE_YAML_TAGS "Enable YAML tags for test cases" ON)
 option(STANDALONE_TESTS "Generate standalone executable per source file" OFF)
 option(ENABLE_OOB_TESTS "Build OOB tests, deliberately wrong inputs" ON)
 option(THEROCK_HIPTESTS_LINKER_MAP "Emit a linker .map file next to each test executable" OFF)
+option(THEROCK_HIPTESTS_GC_SECTIONS "Discard unreferenced sections at link time (-Wl,--gc-sections), for precise per-test static-link footprints" OFF)
 
 # Build tests with -Wall -Werror. Defaults to OFF
 set(_hiptests_werror_default OFF)
@@ -353,6 +354,14 @@ if(THEROCK_HIPTESTS_LINKER_MAP)
   # self-referential here: by generate time this option lives in each
   # target's own LINK_OPTIONS, so it resolves to that target's own name.
   add_link_options("-Wl,-Map=$<TARGET_PROPERTY:NAME>.map")
+endif()
+
+if(THEROCK_HIPTESTS_GC_SECTIONS)
+  # Complements HIP_BYPASS_DISPATCH_TABLE (see hipamd's CMakeLists.txt): without
+  # section-level GC, a .o pulled in for one needed symbol still drags in everything
+  # else defined in that same .o. Requires -ffunction-sections/-fdata-sections on the
+  # objects being linked against (libamdhip64.a) to have any effect.
+  add_link_options("-Wl,--gc-sections")
 endif()
 
 # config generation
