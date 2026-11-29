@@ -55,6 +55,9 @@ if (NOT @BUILD_SHARED_LIBS@)
 
   find_dependency(hsa-runtime64)
   find_dependency(amd_comgr)
+  if(@ROCM_KPACK_ENABLED@)
+    find_dependency(rocm-kpack)
+  endif()
 
   # Restore the original CMAKE_PREFIX_PATH and CMAKE_SIZEOF_VOID_P
   # to avoid leaking the settings back to the project.
