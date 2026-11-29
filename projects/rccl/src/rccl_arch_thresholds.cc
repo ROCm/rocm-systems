@@ -557,7 +557,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
   // ddaLLMax: LL one-shots over the IPC LL region; no fabric LL on gfx950. The AR and RS caps are the crossovers
   // with IPC Simple measured on gfx950 at 8 ranks.
   .ddaLLMax = {
-    256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; Ring above it
+    256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; measured ahead of Ring to here
     0,                    // [1] Reduce          -- not used
     0,                    // [2] AllGather       -- no fabric LL
     32ULL*1024,           // [3] ReduceScatter   -- 8-rank IPC one-shot; IPC Simple above it
@@ -710,7 +710,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx942 = {
   // ddaLLMax: LL one-shots over the IPC LL region; no fabric LL on gfx942. The AR and RS caps are the crossovers
   // with IPC Simple measured on gfx942 at 8 ranks.
   .ddaLLMax = {
-    256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; Ring above it
+    256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; measured ahead of Ring to here
     0,                    // [1] Reduce          -- not used
     0,                    // [2] AllGather       -- no fabric LL
     32ULL*1024,           // [3] ReduceScatter   -- 8-rank IPC one-shot; IPC Simple above it
