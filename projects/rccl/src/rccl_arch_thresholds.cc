@@ -556,7 +556,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
 static const rcclArchThresholds rcclArchThresholds_gfx950 = {
   // ddaLLMax: Broadcast LL one-shot over the IPC scratch; no fabric LL on gfx950.
   .ddaLLMax = {
-    256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; ddaBcIpc*Bytes runs first
+    256ULL*1024,          // [0] Broadcast      -- IPC one-shot, measured ahead of Ring to here; ddaBcIpc*Bytes first
     0,                    // [1] Reduce          -- not used
     0,                    // [2] AllGather       -- no fabric LL
     0,                    // [3] ReduceScatter   -- no fabric LL
@@ -713,7 +713,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
 static const rcclArchThresholds rcclArchThresholds_gfx942 = {
   // ddaLLMax: Broadcast LL one-shot over the IPC scratch; no fabric LL on gfx942.
   .ddaLLMax = {
-    256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; ddaBcIpc*Bytes runs first
+    256ULL*1024,          // [0] Broadcast      -- IPC one-shot, measured ahead of Ring to here; ddaBcIpc*Bytes first
     0,                    // [1] Reduce          -- not used
     0,                    // [2] AllGather       -- no fabric LL
     0,                    // [3] ReduceScatter   -- no fabric LL

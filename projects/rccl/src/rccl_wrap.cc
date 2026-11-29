@@ -1452,15 +1452,15 @@ size_t rcclDdaVmmThreshold(const ncclComm* comm, ncclFunc_t func) {
 }
 
 // Two-phase IPC Broadcast window: each edge from its RCCL_DDA_BC_IPC_*_BYTES override, else the table (0 with none).
-// RCCL_DDA_THRESHOLD=0 turns it off, as it does every DDA Simple tier (read the same way, so a negative is 0 too).
+// RCCL_DDA_THRESHOLD caps the top, as it does every DDA Simple tier (read the same way, so a negative is 0 too).
 inline void rcclDdaBcIpcWindowTab(const rcclArchThresholds* table, size_t* minBytes, size_t* maxBytes) {
   *minBytes = table != nullptr ? table->ddaBcIpcMinBytes : 0;
   *maxBytes = table != nullptr ? table->ddaBcIpcMaxBytes : 0;
   ddaThresholdFromEnv(rcclParamDdaBcIpcMinBytes(), minBytes);
   ddaThresholdFromEnv(rcclParamDdaBcIpcMaxBytes(), maxBytes);
   size_t simpleCap = 0;
-  if (ddaThresholdFromEnv(rcclParamDdaThreshold(), &simpleCap) && simpleCap == 0) {
-    *maxBytes = 0;
+  if (ddaThresholdFromEnv(rcclParamDdaThreshold(), &simpleCap)) {
+    *maxBytes = std::min(*maxBytes, simpleCap);
   }
 }
 void rcclDdaBcIpcWindow(const ncclComm* comm, size_t* minBytes, size_t* maxBytes) {
@@ -2696,8 +2696,8 @@ ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataTy
   if (!rcclDdaBcEnabled(archTable, comm->nRanks)) return ncclSuccess;
   const size_t entryMax = rcclDdaEntryThresholdTab(archTable, ncclFuncBroadcast, comm->nRanks);
   if (!rcclDdaEnabled(comm, bytes, entryMax, query, "BC")) return ncclSuccess;
-  // Gate on the DDA handler, not on the arch. Over IPC two-phase runs first inside its window; LL, in the scratch
-  // region kept free of Simple staging, keeps the sizes two-phase declines up to its cap.
+  // Gate on the DDA handler, not on the arch. Over IPC two-phase runs first inside its window; LL
+  // (dda::common::kDdaIpcLLRegionBytes) keeps the sizes two-phase declines up to its cap.
   const bool fabric = comm->ddaFabricMemHandler != nullptr;
   if (!fabric && comm->ddaIpcMemHandler == nullptr) {
     return ncclSuccess;

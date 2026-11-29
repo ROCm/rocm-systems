@@ -3847,7 +3847,18 @@
         {
           "name": "DDA_IpcBroadcastIndexData_8Ranks",
           "description": "DDA IPC Broadcast with the per-arch table defaults: LL, the IPC window and its pipelined-kernel edges, checked exactly on every rank",
-          "test_filter": "DdaIpcMPI_IndexData.Broadcast*"
+          "test_filter": "DdaIpcMPI_IndexData.Broadcast*:DdaIpcMPI_IndexData.InitSetsLLEpochCells"
+        },
+        {
+          "name": "DDA_IpcBroadcastLL_8Ranks",
+          "description": "DDA Broadcast LL one-shot over the IPC scratch: every root, in-place, unaligned and back-to-back calls up to the LL cap; the caps are cached per process",
+          "test_filter": "DdaMPI_BroadcastLL.*",
+          "env_variables": {
+            "UT_DDA_FABRIC_REQUIRE_INIT": "1",
+            "RCCL_DDA_BC": "1",
+            "RCCL_DDA_LL_THRESHOLD": "262144",
+            "RCCL_DDA_LL128_THRESHOLD": "4194304"
+          }
         },
         {
           "name": "DDA_IpcCommLifecycle_8Ranks",
