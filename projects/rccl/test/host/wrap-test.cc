@@ -11077,7 +11077,8 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_Gfx950TableRunsTwoPhaseInItsWindow) 
   });
 }
 
-// Each RCCL_DDA_BC_IPC_* edge replaces the table's; MAX 0, MIN > MAX or RCCL_DDA_THRESHOLD=0 (or < -1) turns it off.
+// Each RCCL_DDA_BC_IPC_* edge replaces the table's; MAX 0, MIN > MAX or RCCL_DDA_THRESHOLD=0 (or < -1) turns it off,
+// and a nonzero RCCL_DDA_THRESHOLD caps the top.
 TEST(WrapMicrotestIsolated, SelectBroadcast_TwoPhaseWindowEnvOverrides) {
   RUN_ISOLATED_TEST("Wrap_SelectBroadcast_TwoPhaseWindowEnvOverrides", []() {
     Bc2PhaseHooks hooks;
@@ -11104,6 +11105,14 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_TwoPhaseWindowEnvOverrides) {
       return std::strcmp(env, "RCCL_DDA_THRESHOLD") == 0 ? -5 : base(env, def);
     };
     EXPECT_EQ(NCCL_ALGO_RING, BroadcastAlgo(comm, kMiB));
+    // RCCL_DDA_THRESHOLD=1 MiB caps the table's 8 MiB top and an explicit MAX above it.
+    for (const auto& params : {Bc2PhaseParams(-1, -1, kMiB), Bc2PhaseParams(-1, 8 * kMiB, kMiB)}) {
+      g_loadParam = params;
+      EXPECT_EQ(kAlgoBcIpc, BroadcastAlgo(comm, kMiB));
+      EXPECT_EQ(NCCL_ALGO_RING, BroadcastAlgo(comm, 4 * kMiB));
+      rcclDdaBcIpcWindow(comm, &lo, &hi);
+      EXPECT_EQ(kMiB, hi);
+    }
     comm->ddaIpcMemHandler = nullptr;
     DeleteCommWithArch(comm);
 

@@ -20,10 +20,8 @@ namespace dda::common {
 //   1. The root stages every slice in its own scratch.
 //   2. Each non-root pulls its own slice from the root's scratch into its own scratch.
 //   3. Each non-root gathers every slice from its owner (the root owns its own) into recvbuff.
-// As in ddaAllGatherIpc (all_gather_dda.h) every write is local and every peer access a read, and block b only touches
-// the indices block b wrote on its peers, so the same-block-index barrier orders each phase. kSendAligned and
-// kRecvAligned are per rank: whether this rank's sendbuff (read on the root only) and recvbuff are 16-byte aligned;
-// scratch always is.
+// As in ddaAllGatherIpc, block b reads only what block b wrote, so syncOnSameBlockIdx orders each phase.
+// kSendAligned / kRecvAligned: this rank's sendbuff (root only) and recvbuff are 16-byte aligned.
 template <typename T, int NRANKS, bool kSendAligned, bool kRecvAligned>
 #if defined(USE_ROCM)
 __launch_bounds__(512)

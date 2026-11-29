@@ -1087,6 +1087,13 @@ TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcAlltoAll)
     runIncompleteDdaRevokeShrink(*this, {ncclFuncAlltoAll, 1024, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
 }
 
+// 512 KiB is inside the default two-phase window on gfx942 and gfx950 (ddaBroadcastIpc2Phase).
+TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcBroadcast)
+{
+    runIncompleteDdaRevokeShrink(*this,
+                                 {ncclFuncBroadcast, 131072, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
+}
+
 TEST_F(RevokeDdaIpcMPITest, ShrinkAbort_DisablesDdaOnParent)
 {
     runShrinkAbortDisablesDda(*this);

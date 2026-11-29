@@ -1450,15 +1450,15 @@ size_t rcclDdaVmmThreshold(const ncclComm* comm, ncclFunc_t func) {
 }
 
 // Two-phase IPC Broadcast window: each edge from its RCCL_DDA_BC_IPC_*_BYTES override, else the table (0 with none).
-// RCCL_DDA_THRESHOLD=0 turns it off, as it does every DDA Simple tier (read the same way, so a negative is 0 too).
+// RCCL_DDA_THRESHOLD caps the top, as it does every DDA Simple tier (read the same way, so a negative is 0 too).
 inline void rcclDdaBcIpcWindowTab(const rcclArchThresholds* table, size_t* minBytes, size_t* maxBytes) {
   *minBytes = table != nullptr ? table->ddaBcIpcMinBytes : 0;
   *maxBytes = table != nullptr ? table->ddaBcIpcMaxBytes : 0;
   ddaThresholdFromEnv(rcclParamDdaBcIpcMinBytes(), minBytes);
   ddaThresholdFromEnv(rcclParamDdaBcIpcMaxBytes(), maxBytes);
   size_t simpleCap = 0;
-  if (ddaThresholdFromEnv(rcclParamDdaThreshold(), &simpleCap) && simpleCap == 0) {
-    *maxBytes = 0;
+  if (ddaThresholdFromEnv(rcclParamDdaThreshold(), &simpleCap)) {
+    *maxBytes = std::min(*maxBytes, simpleCap);
   }
 }
 void rcclDdaBcIpcWindow(const ncclComm* comm, size_t* minBytes, size_t* maxBytes) {
