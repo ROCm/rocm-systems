@@ -785,8 +785,7 @@ constexpr WideWindow kRsWindow{ncclFuncReduceScatter, 64u << 10, 512u << 10, 16,
 // gfx942 only: AlltoAll 512 B to 1 KiB chunks.
 constexpr WideWindow kA2aWindow{ncclFuncAlltoAll, 4u << 10, 8u << 10, 8, true};
 
-// fp32 API count of a call moving totalBytes over kDdaIpcRanks ranks (AllGather sendcount, ReduceScatter recvcount,
-// AlltoAll per-peer count).
+// fp32 API count of a call moving totalBytes over kDdaIpcRanks ranks.
 constexpr size_t fp32Count(size_t totalBytes) {
   return totalBytes / kDdaIpcRanks / sizeof(float);
 }
@@ -944,7 +943,7 @@ TEST_F(DdaIpcMPI_WideLL, InterleavedWithTheOtherLLTiers) {
   ncclComm* comm = getActiveCommunicator();
   const bool others = !rcclCeAllReduceEnabled(comm) && rcclDdaLLThreshold(comm, ncclFuncAllReduce) >= (4u << 10) &&
                       rcclDdaLLThreshold(comm, ncclFuncReduceScatter) >= (32u << 10);
-  const bool rsWide = rcclDdaIpcLLWideBlocks(comm, ncclFuncReduceScatter, kRsWindow.minBytes) > 0;
+  const bool rsWide = rcclDdaIpcLLWideBlocks(comm, ncclFuncReduceScatter, kRsWindow.maxBytes) > 0;
   const bool a2aWide = rcclDdaIpcLLWideBlocks(comm, ncclFuncAlltoAll, kA2aWindow.minBytes) > 0;
   const size_t perRank = fp32Count(kAgWindow.minBytes);
   std::vector<LLOp> ops;
