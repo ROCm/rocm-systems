@@ -397,8 +397,8 @@ TEST_F(LlStepBarrierMPITest, SendRecvToSelfMatchesPerIterationInput)
 class BroadcastLl128WindowMPITest : public LlStepBarrierMPITest
 {};
 
-// One gfx942 node of 3 to 8 GPUs on all-pairs XGMI with LL128 off in the topology model: with no NCCL_PROTO, some Ring
-// Broadcast size selects LL128, with right data. There only the tuning model's Broadcast offer enables LL128.
+// One gfx942 node of 3 to 8 GPUs on all-pairs XGMI, P2P on, LL128 off in the topology model: with no NCCL_PROTO,
+// some Ring Broadcast size selects LL128, with right data. There only the tuning model's Broadcast offer enables LL128.
 TEST_F(BroadcastLl128WindowMPITest, ModelSelectsRingLl128OnGfx942)
 {
     SKIP_UNLESS_MPI_PREREQS(kMinProcessesForMPI);
@@ -415,11 +415,19 @@ TEST_F(BroadcastLl128WindowMPITest, ModelSelectsRingLl128OnGfx942)
     // gcnArchName reads like "gfx942:sramecc+:xnack-".
     const bool gfx942 = hipGetDeviceProperties(&prop, comm->cudaDev) == hipSuccess
                         && std::strncmp(prop.gcnArchName, "gfx942", 6) == 0;
-    if(!mpiAllRanks(gfx942 && comm->nNodes == 1 && comm->nRanks >= 3 && comm->nRanks <= 8 && !comm->hasMloPart
+    // mloPart is undefined only on an unpartitioned GPU (init.cc), partition 0 included.
+    bool wholeGpus = true;
+    for(int i = 0; i < comm->nRanks; ++i)
+    {
+        wholeGpus = wholeGpus && comm->peerInfo[i].mloPart == NCCL_TOPO_UNDEF;
+    }
+    const char* p2pDisable = std::getenv("NCCL_P2P_DISABLE");
+    const bool  p2pOn      = p2pDisable == nullptr || std::atoi(p2pDisable) == 0;
+    if(!mpiAllRanks(gfx942 && comm->nNodes == 1 && comm->nRanks >= 3 && comm->nRanks <= 8 && wholeGpus && p2pOn
                     && !comm->topo->ll128Enabled && (comm->topo->type & RCCL_TOPO_XGMI_ALL) != 0
                     && ring.typeInter <= PATH_PXB && ring.typeIntra <= PATH_NVL))
     {
-        GTEST_SKIP() << "Needs one gfx942 node of 3 to 8 unpartitioned GPUs on all-pairs XGMI with LL128 off";
+        GTEST_SKIP() << "Needs one gfx942 node of 3 to 8 unpartitioned GPUs on all-pairs XGMI, P2P on, with LL128 off";
     }
     constexpr size_t kMaxCount = size_t{16} << 20;
     void*            buf       = nullptr;

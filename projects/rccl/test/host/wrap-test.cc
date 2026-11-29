@@ -9730,7 +9730,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLL128Cei
       });
 }
 
-// Out of scope, the model's Ring Simple stays: masked cells, partitioned, past 8 ranks, multi-node, other tables.
+// Out of scope, the model's Ring Simple stays: masked cells, past 8 ranks, multi-node, other tables.
 TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLL128Scope) {
   RUN_ISOLATED_TEST(
       "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLL128Scope",
@@ -9749,10 +9749,6 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLL128Sco
         EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 2 * kMiB, NCCL_PROTO_SIMPLE, noLL.t))
             << "Ring LL masked: at or below the LL ceiling, LL128 stays out";
         EXPECT_EQ(NCCL_PROTO_LL128, ProtocolOf(comm, ncclFuncBroadcast, n, NCCL_PROTO_SIMPLE, noLL.t));
-        comm->hasMloPart = true;
-        EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, n, NCCL_PROTO_SIMPLE)) << "partitioned";
-        EXPECT_FALSE(LL128Offered(comm)) << "partitioned";
-        comm->hasMloPart = false;
         for (const int nRanks : {9, 16}) {
           comm->nRanks = nRanks;
           EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, n, NCCL_PROTO_SIMPLE)) << nRanks << " ranks";
@@ -9786,6 +9782,42 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLL128Sco
         comm = MakeBcLLCeilingComm(gfx950, 8, 112, "gfx950");
         EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 32 * kMiB, NCCL_PROTO_SIMPLE)) << "gfx950";
         EXPECT_FALSE(LL128Offered(comm)) << "gfx950";
+        DeleteCommWithArch(comm);
+      });
+}
+
+// The window has the LL ceiling's domain: no all-pairs XGMI, NCCL_P2P_DISABLE=1, a partition-0-only comm and one
+// partitioned peer keep the model, while RCCL_BC_SINGLE_NODE_RING_LL128_MAX_BYTES > 0 still sets the ceiling there.
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLL128NeedsXgmiP2pAndWholeGpus) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLL128NeedsXgmiP2pAndWholeGpus",
+      []() {
+        SetMicroEnvAbsent("NCCL_PROTO");
+        const size_t n = 16 * kMiB;
+        ncclComm* comm = MakeBcLL128Comm(8, 56);
+        EXPECT_EQ(NCCL_PROTO_LL128, ProtocolOf(comm, ncclFuncBroadcast, n, NCCL_PROTO_SIMPLE)) << "in scope";
+        EXPECT_TRUE(LL128Offered(comm)) << "in scope";
+        const auto expectModel = [&](const char* what) {
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, n, NCCL_PROTO_SIMPLE)) << what;
+          EXPECT_FALSE(LL128Offered(comm)) << what;
+          ScopedHook loadParam(g_loadParam, ForceParam("RCCL_BC_SINGLE_NODE_RING_LL128_MAX_BYTES", int64_t(n)));
+          EXPECT_EQ(NCCL_PROTO_LL128, ProtocolOf(comm, ncclFuncBroadcast, n, NCCL_PROTO_SIMPLE)) << what << ", env";
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, n + 1, NCCL_PROTO_SIMPLE))
+              << what << ", env";
+        };
+        comm->topo->type &= ~RCCL_TOPO_XGMI_ALL;
+        expectModel("no XGMI_ALL");
+        comm->topo->type |= RCCL_TOPO_XGMI_ALL;
+        {
+          ScopedHook p2p(g_paramP2pDisable, []() -> int64_t { return 1; });
+          expectModel("P2P off");
+        }
+        SetBcLLPartitions(0);
+        ASSERT_FALSE(comm->hasMloPart);
+        expectModel("partition 0 only");
+        SetBcLLPartitions(NCCL_TOPO_UNDEF);
+        g_bcLLPeers[7].mloPart = 1;
+        expectModel("one partitioned peer");
         DeleteCommWithArch(comm);
       });
 }

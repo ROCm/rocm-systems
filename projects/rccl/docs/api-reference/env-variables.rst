@@ -1837,11 +1837,11 @@ threshold table introduced for gfx1250.
           per-architecture table: on gfx942 it is 896 KiB (the 8-rank Ring
           Simple full grid) x the square root of the ring channel count x
           (ranks - 2), at most 64 MiB, so a 2-rank communicator keeps Simple;
-          gfx950 and gfx1250 keep the tuning model. The table covers 2 to 8
-          ranks, one per unpartitioned GPU, as for the LL ceiling; a
-          communicator of more than 8 ranks, and most communicators with ranks
-          on partitioned GPUs, keep the tuning model. A value above ``0`` sets
-          the ceiling on those communicators too.
+          gfx950 and gfx1250 keep the tuning model. The table covers the LL
+          ceiling's communicators: 2 to 8 ranks, one per unpartitioned GPU,
+          with every GPU pair on XGMI and P2P enabled; other communicators
+          keep the tuning model. A value above ``0`` sets the ceiling on those
+          communicators too.
           Applies to single-node communicators with an architecture table
           that has no total-byte Broadcast ceilings, which is gfx950, gfx942
           and gfx1250 SPX; gfx1250 DPX uses its own Broadcast ceilings.
