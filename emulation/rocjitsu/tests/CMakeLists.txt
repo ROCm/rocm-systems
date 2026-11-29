@@ -3046,7 +3046,9 @@ set(_rj_interposer_drm_tests
     PrimeImportSharesTheBufferAndItsMetadata
     PrimaryNodePathHasCharacterDeviceMetadata
     RenderNodePathMetadataMatchesDescriptor
+    ReportsDrmVersionAndUserQueueMask
     TimestampUsesAdvertisedDeviceClock
+    VramGemAllocationsStartZeroed
 )
 set(_rj_interposer_gem_tests
     LowAddressMappingHonorsMap32Bit
@@ -3093,6 +3095,13 @@ if(NOT (RJ_ENABLE_UBSAN AND RJ_UBSAN_VPTR))
 endif()
 rj_add_interposer_test_suite(InterposerDupTest ${_rj_interposer_dup_tests})
 rj_add_interposer_test_suite(InterposerDrmTest ${_rj_interposer_drm_tests})
+foreach(_config IN ITEMS gfx1100_w7900 gfx1151 gfx1151_8060s gfx1201_r9700)
+    rj_add_interposer_test_suite(
+        InterposerDrmTest
+        ReportsDrmVersionAndUserQueueMask
+        CONFIG "${CMAKE_SOURCE_DIR}/configs/${_config}.json"
+    )
+endforeach()
 # Keep the partial-aperture regression on the shipped gfx1250 topology while
 # leaving its KFD visibility default unchanged. Reconfigure when that source
 # config changes, and install the generated variant with installed tests.
