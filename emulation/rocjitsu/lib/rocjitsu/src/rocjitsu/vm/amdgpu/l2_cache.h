@@ -497,10 +497,10 @@ private:
   friend class L1VectorCache;
   VmAccessOutcome fetch_line(uint64_t addr, uint8_t *line_buf, uint32_t vmid,
                              const VmLocalGrantView *local);
-  VmAccessOutcome write_from_l1(const GpuVmAccess &counted, uint64_t addr, const uint8_t *src,
+  VmAccessOutcome write_from_l1(const VmLocalGrantView &counted, uint64_t addr, const uint8_t *src,
                                 uint32_t size, Mtype mtype, uint32_t vmid);
   VmAccessOutcome write_impl(uint64_t addr, const uint8_t *src, uint32_t size, Mtype mtype,
-                             uint32_t vmid, const GpuVmAccess *counted);
+                             uint32_t vmid, const VmLocalGrantView *counted);
   friend class L2CacheTestAccess;
   friend class KfdPreparedProviderTestAccess;
 
@@ -649,7 +649,7 @@ private:
                                                       const PreparedCanonicalWriteback &prepared);
   void invalidate_external_line_locked(uint64_t line_addr, uint32_t vmid);
   VmAccessOutcome send_backing(uint64_t addr, uint8_t *data, uint32_t size, simdojo::MessageOp op,
-                               uint32_t vmid = 0);
+                               uint32_t vmid = 0, const GpuVmAccess *borrowed = nullptr);
   VmAccessOutcome send_atomic_backing(uint64_t addr, uint32_t size,
                                       const simdojo::MemoryAtomicMutation &mutation,
                                       uint32_t vmid = 0);

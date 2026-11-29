@@ -145,6 +145,36 @@ TEST(CdnaPairMoveTest, PackedWordsAliasAndInlineConstantsWiden) {
   }
 }
 
+TEST(CdnaPairMoveTest, UniformScalarPairRespectsPartialExec) {
+  amdgpu::GpuMemory memory("uniform_move");
+  amdgpu::L2Cache l2("uniform_move_l2");
+  amdgpu::ComputeUnitCore::Config config{};
+  config.arch = IsaFamily::Cdna4;
+  config.num_wf_slots = 1;
+  config.sgprs_per_wf = 16;
+  config.vgprs_per_wf = 16;
+  auto cu = amdgpu::ComputeUnitCore::create("uniform_move", config, &memory, &l2);
+  auto *wave = cu->dispatch_wf(0, 0, 16, 16);
+  ASSERT_NE(wave, nullptr);
+  wave->set_exec(0xaaaa'aaaa'aaaa'aaaaULL);
+  cu->write_sgpr(wave->sgpr_alloc().base + 4, 0x12345678u);
+  cu->write_sgpr(wave->sgpr_alloc().base + 5, 0x90abcdefu);
+  const uint32_t base = wave->vgpr_alloc().base;
+  for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+    cu->write_vgpr(base, lane, lane);
+    cu->write_vgpr(base + 1, lane, ~lane);
+  }
+  auto decoder = Decoder::create(config.arch);
+  const auto words = cdna4::build_vop1(cdna4::kVMovB64Vop1, {.src0 = 4, .vdst = 0});
+  std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+  ASSERT_NE(inst, nullptr);
+  ASSERT_TRUE(cu->execute_instruction(inst.get(), *wave).succeeded());
+  for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+    EXPECT_EQ(cu->read_vgpr(base, lane), lane % 2 ? 0x12345678u : lane);
+    EXPECT_EQ(cu->read_vgpr(base + 1, lane), lane % 2 ? 0x90abcdefu : ~lane);
+  }
+}
+
 constexpr uint32_t pack16(uint16_t lo, uint16_t hi) {
   return static_cast<uint32_t>(lo) | (static_cast<uint32_t>(hi) << 16);
 }
