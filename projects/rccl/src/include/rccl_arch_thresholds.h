@@ -31,8 +31,7 @@ static constexpr size_t kThreshUnlimited = SIZE_MAX;
 // Warns once (via WARN) if minBytes > maxBytes with maxBytes != 0.
 bool rcclWindowFits(size_t totalBytes, size_t minBytes, size_t maxBytes);
 
-// Window of total message bytes [minBytes, maxBytes] where an IPC LL one-shot runs on up to `blocks` blocks
-// (block-per-peer kernels: blocks / nRanks per peer, at least one). 0 blocks = no window.
+// Total bytes [minBytes, maxBytes] where an IPC LL one-shot runs on up to `blocks` blocks; 0 blocks = no window.
 struct rcclDdaIpcLLWide {
   size_t minBytes;
   size_t maxBytes;

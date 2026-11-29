@@ -769,8 +769,7 @@ struct WideWindow {
 // The gfx950 and gfx942 table window of AllGather: 8 KiB to 16 KiB per rank.
 constexpr WideWindow kAgWindow{ncclFuncAllGather, 64u << 10, 128u << 10, 16, false};
 
-// fp32 API count of a call moving totalBytes over kDdaIpcRanks ranks (AllGather sendcount, ReduceScatter recvcount,
-// AlltoAll per-peer count).
+// fp32 API count of a call moving totalBytes over kDdaIpcRanks ranks.
 constexpr size_t fp32Count(size_t totalBytes) {
   return totalBytes / kDdaIpcRanks / sizeof(float);
 }
