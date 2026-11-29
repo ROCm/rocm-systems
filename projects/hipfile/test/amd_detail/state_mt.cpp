@@ -15,6 +15,7 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <hip/hip_runtime_api.h>
@@ -440,7 +441,7 @@ main()
         threads[i] = thread{thread_function, i};
     }
 
-    sleep(RUNTIME_S);
+    this_thread::sleep_for(chrono::seconds{RUNTIME_S});
     run_flag = false;
 
     for (size_t i{0}; i < N_THREADS; i++) {
