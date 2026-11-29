@@ -3226,6 +3226,11 @@
           "name": "ShrinkAbort_DisablesDdaOnParent",
           "description": "NCCL_SHRINK_ABORT on an 8-rank DDA-IPC parent: the parent stops selecting DDA and the 7-rank child AllReduce succeeds",
           "test_filter": "RevokeDdaIpcMPITest.ShrinkAbort_DisablesDdaOnParent"
+        },
+        {
+          "name": "ShrinkAbort_DisablesDenseLLOnParent",
+          "description": "NCCL_SHRINK_ABORT on an 8-rank DDA-IPC parent at 512 KiB, in the DenseLL window: the parent leaves DenseLL and every DDA tier and the 7-rank child AllReduce succeeds; skips where DenseLL is off",
+          "test_filter": "RevokeDdaIpcMPITest.ShrinkAbort_DisablesDenseLLOnParent"
         }
       ]
     },

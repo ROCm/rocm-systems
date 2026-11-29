@@ -11,10 +11,12 @@
 #include "MPITestBase.hpp"
 #include "ResourceGuards.hpp"
 #include "TestChecks.hpp"
+#include "algorithms/dda/all_reduce/dda_all_reduce.h"
 #include "nccl.h"
 #include "rccl_common.h"
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <sched.h>
 #include <string>
@@ -570,6 +572,8 @@ struct DdaRevokeCase
     int                        expectedAlgo;
     int                        expectedProtocol;
     std::vector<DdaEnvSetting> overrides;
+    // When set, every rank skips unless the parent takes the tier (one an arch or env can turn off).
+    std::function<bool(ncclComm_t)> takesTier;
 };
 
 size_t ddaSendElems(ncclFunc_t func, size_t count, int nRanks)
@@ -657,6 +661,16 @@ void runIncompleteDdaRevokeShrink(MPITestBase& test, const DdaRevokeCase& tc)
 
     HIP_TEST_CHECK_GTEST_FAIL(zeroInitializeBuffer<float>(sendBuf, sendElems));
     HIP_TEST_CHECK_GTEST_FAIL(zeroInitializeBuffer<float>(recvBuf, recvElems));
+
+    if(tc.takesTier)
+    {
+        const std::string skipReason
+            = mpiCoordinatedSkipReason(!tc.takesTier(parent), "the tier is off on this arch or env");
+        if(!skipReason.empty())
+        {
+            GTEST_SKIP() << skipReason;
+        }
+    }
 
     int algo        = -1;
     int protocol    = -1;
@@ -856,25 +870,27 @@ TEST_F(RevokeDdaMPITest, IncompleteCollective_DdaAlltoAllLl128)
 
 // NCCL_SHRINK_ABORT can leave the parent's LL epochs and barrier mailboxes out of step across
 // ranks, so the survivors' parent must stop selecting DDA while the child keeps working.
+// An AllReduce of count floats; tierBlocks, when set, is a DDA tier's grid the parent must have before and lose after.
 // Shared body: GTEST_SKIP() returns from here, so call it as the last statement of a test.
-static void runShrinkAbortDisablesDda(MPITestBase& test)
+static void runShrinkAbortDisablesDda(MPITestBase&                               test,
+                                      size_t                                     count      = 100,
+                                      const std::function<uint32_t(ncclComm_t)>& tierBlocks = nullptr)
 {
     ASSERT_MPI_EQ(ncclSuccess, test.createTestCommunicator());
 
-    ncclComm_t       parent = test.getActiveCommunicator();
-    hipStream_t      stream = test.getActiveStream();
-    constexpr size_t kCount = 100;
+    ncclComm_t  parent = test.getActiveCommunicator();
+    hipStream_t stream = test.getActiveStream();
 
     void* sendBuf = nullptr;
     void* recvBuf = nullptr;
-    HIP_TEST_CHECK_GTEST_FAIL(hipMalloc(&sendBuf, kCount * sizeof(float)));
-    HIP_TEST_CHECK_GTEST_FAIL(hipMalloc(&recvBuf, kCount * sizeof(float)));
+    HIP_TEST_CHECK_GTEST_FAIL(hipMalloc(&sendBuf, count * sizeof(float)));
+    HIP_TEST_CHECK_GTEST_FAIL(hipMalloc(&recvBuf, count * sizeof(float)));
     auto sendGuard = makeScopeGuard([&]() { if(sendBuf) (void)hipFree(sendBuf); });
     auto recvGuard = makeScopeGuard([&]() { if(recvBuf) (void)hipFree(recvBuf); });
 
     const auto selectedAlgo = [&](ncclComm_t comm) {
         int algo = -1, protocol = -1, maxChannels = -1;
-        const ncclResult_t res = rcclGetCollImplInfo(comm, ncclFuncAllReduce, kCount, ncclFloat32, ncclSum,
+        const ncclResult_t res = rcclGetCollImplInfo(comm, ncclFuncAllReduce, count, ncclFloat32, ncclSum,
                                                      sendBuf, recvBuf, /*graphCapturing=*/0, &algo, &protocol,
                                                      &maxChannels);
         return res == ncclSuccess ? algo : -1;
@@ -883,8 +899,9 @@ static void runShrinkAbortDisablesDda(MPITestBase& test)
         return algo == kDdaLL || algo == kDdaLL128 || algo == kDdaVmm || algo == kDdaIpc;
     };
 
+    const bool tierOn = !tierBlocks || tierBlocks(parent) > 0;
     const std::string skipReason
-        = mpiCoordinatedSkipReason(!isDda(selectedAlgo(parent)), "parent does not select DDA");
+        = mpiCoordinatedSkipReason(!isDda(selectedAlgo(parent)) || !tierOn, "parent does not select the DDA tier");
     if(!skipReason.empty())
         GTEST_SKIP() << skipReason;
 
@@ -901,10 +918,11 @@ static void runShrinkAbortDisablesDda(MPITestBase& test)
     auto childGuard = makeScopeGuard([&]() { if(child) (void)ncclCommDestroy(child); });
 
     ASSERT_MPI_TRUE(isExcluded || !isDda(selectedAlgo(parent)));
+    ASSERT_MPI_TRUE(isExcluded || !tierBlocks || tierBlocks(parent) == 0);
 
     ncclResult_t childRes = ncclSuccess;
     if(!isExcluded)
-        childRes = ncclAllReduce(sendBuf, recvBuf, kCount, ncclFloat, ncclSum, child, stream);
+        childRes = ncclAllReduce(sendBuf, recvBuf, count, ncclFloat, ncclSum, child, stream);
     ASSERT_MPI_EQ(ncclSuccess, childRes);
     DdaFabricMPI::abortJobUnlessAllRanksDrained(DdaFabricMPI::waitStreamBounded(stream, kDrainTimeout),
                                                 "child AllReduce after NCCL_SHRINK_ABORT");
@@ -1075,11 +1093,11 @@ TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcAllReduceTree)
 // 512 KiB opens the gfx950 DenseLL AllReduce window: 11 blocks poll peer lines until revoked.
 TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcDenseLLAllReduce)
 {
-    if(currentDeviceArch().find("gfx950") == std::string::npos)
-    {
-        GTEST_SKIP() << "The DenseLL AllReduce window is gfx950 only";
-    }
-    runIncompleteDdaRevokeShrink(*this, {ncclFuncAllReduce, 131072, kDdaLL, NCCL_PROTO_LL, {}});
+    constexpr size_t kCount = 131072;
+    runIncompleteDdaRevokeShrink(*this,
+                                 {ncclFuncAllReduce, kCount, kDdaLL, NCCL_PROTO_LL, {}, [](ncclComm_t comm) {
+                                      return ncclAllReduceDdaIpcDenseLLBlocks(comm, kCount, ncclFloat32, ncclSum) > 0;
+                                  }});
 }
 
 TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcAllGather)
@@ -1135,6 +1153,15 @@ TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcAlltoAll)
 TEST_F(RevokeDdaIpcMPITest, ShrinkAbort_DisablesDdaOnParent)
 {
     runShrinkAbortDisablesDda(*this);
+}
+
+// NCCL_SHRINK_ABORT at 512 KiB, in the gfx950 DenseLL AllReduce window: the parent leaves DenseLL with every DDA tier.
+TEST_F(RevokeDdaIpcMPITest, ShrinkAbort_DisablesDenseLLOnParent)
+{
+    constexpr size_t kCount = 131072;
+    runShrinkAbortDisablesDda(*this, kCount, [](ncclComm_t comm) {
+        return ncclAllReduceDdaIpcDenseLLBlocks(comm, kCount, ncclFloat32, ncclSum);
+    });
 }
 
 static void computeAsymmetricExclude(int worldRank, int worldSize,

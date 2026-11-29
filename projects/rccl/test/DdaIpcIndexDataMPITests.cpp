@@ -16,7 +16,7 @@
  *
  * DdaIpcMPI_WideLL: IPC LL one-shots on their wide grids in the table windows (gfx950, gfx942), at the default env.
  *
- * DdaIpcMPI_DenseLL: the IPC DenseLL AllReduce two-shot in its 512 KiB - 1 MiB window (gfx950), at the default env.
+ * DdaIpcMPI_DenseLL: the IPC DenseLL AllReduce two-phase in its 512 KiB - 1 MiB window (gfx950), at the default env.
  * With RCCL_DDA_IPC_DENSELL=0, or where no window is set, the same calls run on the fallback and are still checked.
  *
  * DdaIpcMPI_CommLifecycle: DDA IPC must come up on a communicator created after another one is destroyed. It needs
@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <initializer_list>
 #include <string>
 #include <utility>
@@ -50,6 +51,7 @@
 #include "ResourceGuards.hpp"
 #include "TestChecks.hpp"
 #include "algorithms/dda/all_reduce/dda_all_reduce.h"
+#include "algorithms/dda/device/CollCommon_densell.h"
 #include "algorithms/dda/reduce_scatter/dda_reduce_scatter.h"
 #include "comm.h"
 #include "rccl_common.h"
@@ -80,7 +82,8 @@ size_t elemBytes(ncclDataType_t dtype) {
   return static_cast<size_t>(ncclTypeSize(dtype));
 }
 
-// fp32 sends rank * 1000 + j % 997 and bf16 rank + j % 29, so every partial sum is an integer the type holds exactly.
+// fp32 sends rank * 1000 + j % 997, bf16 and fp16 rank + j % 29, so every partial sum is an integer the type holds
+// exactly.
 float inputValue(ncclDataType_t dtype, int rank, size_t j) {
   if (dtype == ncclFloat32) {
     return static_cast<float>(rank) * 1000.0f + static_cast<float>(j % 997);
@@ -591,8 +594,13 @@ protected:
       return hipSuccess;
     }
     const int r = op.func == ncclFuncBroadcast ? op.root : rank_;
-    return op.dtype == ncclFloat32 ? fillInput<float>(op.sendBuf, sendCount(op), op.dtype, r) :
-                                     fillInput<hip_bfloat16>(op.sendBuf, sendCount(op), op.dtype, r);
+    if (op.dtype == ncclFloat32) {
+      return fillInput<float>(op.sendBuf, sendCount(op), op.dtype, r);
+    }
+    if (op.dtype == ncclFloat16) {
+      return fillInput<__half>(op.sendBuf, sendCount(op), op.dtype, r);
+    }
+    return fillInput<hip_bfloat16>(op.sendBuf, sendCount(op), op.dtype, r);
   }
 
   std::string tag(const LLOp& op) const {
@@ -601,7 +609,8 @@ protected:
                        op.func == ncclFuncAllGather     ? "AllGather" :
                        op.func == ncclFuncAlltoAll      ? "AlltoAll" :
                                                           "Broadcast";
-    return std::string(name) + " count=" + std::to_string(op.count) + (op.dtype == ncclFloat32 ? " fp32" : " bf16") +
+    const char* type = op.dtype == ncclFloat32 ? " fp32" : op.dtype == ncclFloat16 ? " fp16" : " bf16";
+    return std::string(name) + " count=" + std::to_string(op.count) + type +
            (op.inPlace ? " in-place" : " out-of-place") + " offset=" + std::to_string(op.offsetBytes) +
            (op.func == ncclFuncBroadcast ? " root=" + std::to_string(op.root) : "");
   }
@@ -634,6 +643,11 @@ protected:
       ok = verifyBufferData<float>(op.recvBuf, recvCount(op), [&](size_t i) { return float(want(i)); }, 0, 0.0,
                                    &badIdx, &w, &g);
       detail = std::to_string(g) + ", expected " + std::to_string(w);
+    } else if (op.dtype == ncclFloat16) {
+      __half w{}, g{};
+      ok = verifyBufferData<__half>(op.recvBuf, recvCount(op), [&](size_t i) { return __half(want(i)); }, 0, 0.0,
+                                    &badIdx, &w, &g);
+      detail = std::to_string(static_cast<float>(g)) + ", expected " + std::to_string(static_cast<float>(w));
     } else {
       hip_bfloat16 w{}, g{};
       ok = verifyBufferData<hip_bfloat16>(op.recvBuf, recvCount(op), [&](size_t i) { return hip_bfloat16(want(i)); },
@@ -644,15 +658,20 @@ protected:
     expectAllRanksOk(ok, tag(op) + " received wrong values");
   }
 
-  // Prepares each op and checks it takes the LL one-shot, eager or (capturing) in a graph. Same on every rank.
+  // The tier every op of this suite must take on every rank, eager or (capturing) in a graph: the LL one-shot.
+  virtual void expectOpTier(const LLOp& op, int capturing) {
+    expectAlgo(op.func, op.count, op.dtype, op.sendBuf, op.recvBuf, static_cast<int>(RCCL_DDA_FABRIC_LL), tag(op),
+               capturing);
+  }
+
+  // Prepares each op and checks its tier (expectOpTier). Same on every rank.
   bool prepareAll(std::vector<LLOp>& ops, int capturing = 0) {
     for (LLOp& op : ops) {
       prepare(op);
       if (!allRanksGoOn(op)) {
         return false;
       }
-      expectAlgo(op.func, op.count, op.dtype, op.sendBuf, op.recvBuf, static_cast<int>(RCCL_DDA_FABRIC_LL), tag(op),
-                 capturing);
+      expectOpTier(op, capturing);
       if (!allRanksGoOn(op)) {
         return false;
       }
@@ -683,12 +702,12 @@ protected:
     }
   }
 
-  // Each op alone, out of place and in place. Returns true on every rank or on none.
-  bool runEach(ncclFunc_t func, ncclDataType_t dtype, std::initializer_list<size_t> counts) {
+  // Each op alone, out of place and in place, offsetBytes into its allocations. Returns true on every rank or on none.
+  bool runEach(ncclFunc_t func, ncclDataType_t dtype, std::initializer_list<size_t> counts, size_t offsetBytes = 0) {
     for (size_t count : counts) {
       for (bool inPlace : {false, true}) {
         std::vector<LLOp> ops;
-        ops.emplace_back(func, dtype, count, inPlace);
+        ops.emplace_back(func, dtype, count, inPlace, 0, offsetBytes);
         if (!runLL(ops)) {
           return false;
         }
@@ -702,6 +721,39 @@ protected:
     std::vector<LLOp> ops;
     ops.emplace_back(ncclFuncAllReduce, ncclFloat32, 4);
     return runLL(ops);
+  }
+
+  // Captures the prepared ops into a graph and replays it `replays` times, checking every output and putting back
+  // every input after each replay; on even replays `step` runs eager calls in between. Stops on every rank at the
+  // first failure.
+  void replayGraph(std::vector<LLOp>& ops, int replays, const std::function<bool()>& step) {
+    hipGraph_t graph = nullptr;
+    hipGraphExec_t graphExec = nullptr;
+    ASSERT_MPI_EQ(hipSuccess, hipStreamBeginCapture(getActiveStream(), hipStreamCaptureModeThreadLocal));
+    for (const LLOp& op : ops) {
+      ASSERT_MPI_EQ(ncclSuccess, launch(op));
+    }
+    ASSERT_MPI_EQ(hipSuccess, hipStreamEndCapture(getActiveStream(), &graph));
+    ASSERT_MPI_EQ(hipSuccess, hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
+    for (int replay = 0; replay < replays; ++replay) {
+      ASSERT_MPI_EQ(hipSuccess, hipGraphLaunch(graphExec, getActiveStream()));
+      ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+      for (LLOp& op : ops) {
+        verify(op);
+        // Clear the outputs and put back the inputs (in place they share a buffer), so the next replay must write
+        // them again.
+        ASSERT_MPI_EQ(hipSuccess, hipMemset(op.recvBuf, 0xFF, recvCount(op) * elemBytes(op.dtype)));
+        ASSERT_MPI_EQ(hipSuccess, fillSend(op));
+      }
+      if (!allRanksGoOn(ops.back())) {
+        break;
+      }
+      if (replay % 2 == 0 && !step()) {
+        break;
+      }
+    }
+    EXPECT_EQ(hipSuccess, hipGraphExecDestroy(graphExec));
+    EXPECT_EQ(hipSuccess, hipGraphDestroy(graph));
   }
 };
 
@@ -747,31 +799,7 @@ TEST_F(DdaIpcMPI_LL, GraphReplays) {
   if (!prepareAll(ops, /*capturing=*/1)) {
     return;
   }
-  hipGraph_t graph = nullptr;
-  hipGraphExec_t graphExec = nullptr;
-  ASSERT_MPI_EQ(hipSuccess, hipStreamBeginCapture(getActiveStream(), hipStreamCaptureModeThreadLocal));
-  for (const LLOp& op : ops) {
-    ASSERT_MPI_EQ(ncclSuccess, launch(op));
-  }
-  ASSERT_MPI_EQ(hipSuccess, hipStreamEndCapture(getActiveStream(), &graph));
-  ASSERT_MPI_EQ(hipSuccess, hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
-  for (int replay = 0; replay < 5; ++replay) {
-    ASSERT_MPI_EQ(hipSuccess, hipGraphLaunch(graphExec, getActiveStream()));
-    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
-    for (LLOp& op : ops) {
-      verify(op);
-      // Clear the outputs so the next replay has to write them again.
-      ASSERT_MPI_EQ(hipSuccess, hipMemset(op.recvBuf, 0xFF, recvCount(op) * elemBytes(op.dtype)));
-    }
-    if (!allRanksGoOn(ops.back())) {
-      break;
-    }
-    if (replay % 2 == 0 && !stepEpoch()) {
-      break;
-    }
-  }
-  EXPECT_EQ(hipSuccess, hipGraphExecDestroy(graphExec));
-  EXPECT_EQ(hipSuccess, hipGraphDestroy(graph));
+  replayGraph(ops, /*replays=*/5, [this] { return stepEpoch(); });
 }
 
 constexpr int kTierLL = static_cast<int>(RCCL_DDA_FABRIC_LL);
@@ -993,36 +1021,11 @@ TEST_F(DdaIpcMPI_WideLL, GraphReplays) {
   if (!prepareAll(ops, /*capturing=*/1)) {
     return;
   }
-  hipGraph_t graph = nullptr;
-  hipGraphExec_t graphExec = nullptr;
-  ASSERT_MPI_EQ(hipSuccess, hipStreamBeginCapture(getActiveStream(), hipStreamCaptureModeThreadLocal));
-  for (const LLOp& op : ops) {
-    ASSERT_MPI_EQ(ncclSuccess, launch(op));
-  }
-  ASSERT_MPI_EQ(hipSuccess, hipStreamEndCapture(getActiveStream(), &graph));
-  ASSERT_MPI_EQ(hipSuccess, hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
-  for (int replay = 0; replay < 4; ++replay) {
-    ASSERT_MPI_EQ(hipSuccess, hipGraphLaunch(graphExec, getActiveStream()));
-    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
-    for (LLOp& op : ops) {
-      verify(op);
-      // Clear the outputs and put back the in-place send shard, so the next replay has to write them again.
-      ASSERT_MPI_EQ(hipSuccess, hipMemset(op.recvBuf, 0xFF, recvCount(op) * elemBytes(op.dtype)));
-      ASSERT_MPI_EQ(hipSuccess, fillSend(op));
-    }
-    if (!allRanksGoOn(ops.back())) {
-      break;
-    }
-    if (replay % 2 == 0) {
-      std::vector<LLOp> step;
-      step.emplace_back(ncclFuncAllGather, ncclFloat32, perRank);
-      if (!runLL(step)) {
-        break;
-      }
-    }
-  }
-  EXPECT_EQ(hipSuccess, hipGraphExecDestroy(graphExec));
-  EXPECT_EQ(hipSuccess, hipGraphDestroy(graph));
+  replayGraph(ops, /*replays=*/4, [this, perRank] {
+    std::vector<LLOp> step;
+    step.emplace_back(ncclFuncAllGather, ncclFloat32, perRank);
+    return runLL(step);
+  });
 }
 
 // DenseLL fp32 counts: the 512 KiB and 1 MiB window edges, and 524296 B, which is no multiple of 12 B: shards of
@@ -1030,10 +1033,10 @@ TEST_F(DdaIpcMPI_WideLL, GraphReplays) {
 constexpr size_t kDenseLoCount = (512u << 10) / sizeof(float);
 constexpr size_t kDenseHiCount = (1u << 20) / sizeof(float);
 constexpr size_t kDenseRaggedCount = 524296 / sizeof(float);
-// The 16-bit DenseLL flag and the bank (epoch & 1) both recur every 2 * 65535 epochs.
-constexpr uint32_t kDenseFlagBankPeriod = 2u * 65535u;
-// Mirrors kDdaIpcDenseLLRegionBytes in CollCommon_densell.h: the region right past the Simple scratch.
-constexpr size_t kDenseLLRegionBytes = 12u << 20;
+// The 16-bit DenseLL flag and the bank (epoch & 1) both recur every two flag periods.
+constexpr uint32_t kDenseFlagBankPeriod = 2u * dda::common::kDdaDenseLLFlagPeriod;
+// A region dword pattern whose flag bits (16-31 of dwords 1 and 3 of a line) are 0, which no DenseLL call takes.
+constexpr uint32_t kDenseNoFlagWord = 0x0000A5A5u;
 
 // The IPC DenseLL AllReduce at the default env: DdaIpcMPI_LL's ops, each expected on DenseLL where it has blocks.
 class DdaIpcMPI_DenseLL : public DdaIpcMPI_LL {
@@ -1057,9 +1060,9 @@ protected:
 
   // On every rank: an AllReduce DenseLL has blocks for runs on the DDA LL launcher on those blocks, and the other LL
   // ops on the LL one-shot; an AllReduce with no DenseLL blocks may take any path.
-  void expectDenseTier(const LLOp& op, int capturing) {
+  void expectOpTier(const LLOp& op, int capturing) override {
     if (op.func != ncclFuncAllReduce) {
-      expectAlgo(op.func, op.count, op.dtype, op.sendBuf, op.recvBuf, kTierLL, tag(op), capturing);
+      DdaIpcMPI_LL::expectOpTier(op, capturing);
       return;
     }
     const uint32_t blocks = denseBlocks(op.count, op.dtype);
@@ -1077,44 +1080,6 @@ protected:
     expectAllRanksOk(ok, tag(op));
   }
 
-  // DdaIpcMPI_LL::prepareAll with expectDenseTier. Same on every rank.
-  bool prepareDense(std::vector<LLOp>& ops, int capturing = 0) {
-    for (LLOp& op : ops) {
-      prepare(op);
-      if (!allRanksGoOn(op)) {
-        return false;
-      }
-      expectDenseTier(op, capturing);
-      if (!allRanksGoOn(op)) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  // prepareDense, then launches all back to back with no sync and checks every element. Same on every rank.
-  bool runDense(std::vector<LLOp>& ops) {
-    if (!prepareDense(ops)) {
-      return false;
-    }
-    launchAll(ops);
-    return ops.empty() || allRanksGoOn(ops.back());
-  }
-
-  // Each AllReduce alone, out of place and in place. Returns true on every rank or on none.
-  bool runDenseEach(ncclDataType_t dtype, std::initializer_list<size_t> counts, size_t offsetBytes = 0) {
-    for (size_t count : counts) {
-      for (bool inPlace : {false, true}) {
-        std::vector<LLOp> ops;
-        ops.emplace_back(ncclFuncAllReduce, dtype, count, inPlace, 0, offsetBytes);
-        if (!runDense(ops)) {
-          return false;
-        }
-      }
-    }
-    return true;
-  }
-
   // This rank's epoch cell 0, which every rank must hold alike. Returns false on every rank or on none.
   bool sharedEpoch(uint32_t* epoch) {
     *epoch = 0;
@@ -1127,6 +1092,21 @@ protected:
     const bool ok = err == hipSuccess && lo == hi;
     EXPECT_TRUE(ok) << "Rank " << rank_ << ": epoch cell 0 = " << *epoch << ", ranks hold " << lo << " to " << hi;
     return expectAllRanksOk(ok, "epoch cell 0");
+  }
+
+  // This rank's DenseLL region as the kernel finds it: below its LL region base in the peer table (ddaLLRegion).
+  // Returns nullptr on every rank or on none.
+  char* denseRegion() {
+    const ncclComm* comm = getActiveCommunicator();
+    void* llBase = nullptr;
+    const void* const* llPeers = static_cast<void* const*>(comm->ddaPeerPtrsDev) + comm->nRanks;
+    const hipError_t err = hipMemcpy(&llBase, llPeers + comm->rank, sizeof(llBase), hipMemcpyDeviceToHost);
+    char* region = dda::common::ddaDenseLLRegion(llBase);
+    // Init carves the region out right past the Simple scratch.
+    const bool ok = err == hipSuccess && region == static_cast<char*>(comm->ddaScratch) + comm->ddaScratchBytes;
+    EXPECT_TRUE(ok) << "Rank " << rank_ << ": DenseLL region " << static_cast<void*>(region)
+                    << " is not the end of the Simple scratch";
+    return expectAllRanksOk(ok, "DenseLL region") ? region : nullptr;
   }
 };
 
@@ -1143,7 +1123,7 @@ TEST_F(DdaIpcMPI_DenseLL, TierFollowsTheWindow) {
   if (!skip.empty()) {
     GTEST_SKIP() << skip;
   }
-  const bool forcedOff = force != nullptr && std::strtoll(force, nullptr, 10) == 0;
+  const bool forcedOff = force != nullptr && std::strtoll(force, nullptr, 10) <= 0;
   const bool on = !forcedOff && (force != nullptr || arch.rfind("gfx950", 0) == 0);
   struct Case {
     size_t count;
@@ -1179,19 +1159,28 @@ TEST_F(DdaIpcMPI_DenseLL, TierFollowsTheWindow) {
 
 // fp32 at both window edges, inside it and with ragged shards, in and out of place; every element on every rank.
 TEST_F(DdaIpcMPI_DenseLL, AllReduceFp32) {
-  runDenseEach(ncclFloat32, {kDenseLoCount, kDenseLoCount * 3 / 2, kDenseHiCount, kDenseRaggedCount});
+  runEach(ncclFuncAllReduce, ncclFloat32, {kDenseLoCount, kDenseLoCount * 3 / 2, kDenseHiCount, kDenseRaggedCount});
 }
 
 // bf16 on 2-byte aligned buffers at both edges and with ragged shards; an odd count is no whole dwords and falls back.
 TEST_F(DdaIpcMPI_DenseLL, AllReduceBf16TwoByteAligned) {
-  if (!runDenseEach(ncclBfloat16, {2 * kDenseLoCount, 2 * kDenseHiCount, 2 * kDenseRaggedCount}, /*offsetBytes=*/2)) {
+  if (!runEach(ncclFuncAllReduce, ncclBfloat16, {2 * kDenseLoCount, 2 * kDenseHiCount, 2 * kDenseRaggedCount},
+               /*offsetBytes=*/2)) {
     return;
   }
-  runDenseEach(ncclBfloat16, {2 * kDenseLoCount + 3}, /*offsetBytes=*/2);
+  runEach(ncclFuncAllReduce, ncclBfloat16, {2 * kDenseLoCount + 3}, /*offsetBytes=*/2);
+}
+
+// fp16 at both edges and with ragged shards, then on 2-byte aligned buffers; each dword folds two half lanes.
+TEST_F(DdaIpcMPI_DenseLL, AllReduceFp16) {
+  if (!runEach(ncclFuncAllReduce, ncclFloat16, {2 * kDenseLoCount, 2 * kDenseHiCount, 2 * kDenseRaggedCount})) {
+    return;
+  }
+  runEach(ncclFuncAllReduce, ncclFloat16, {2 * kDenseLoCount, 2 * kDenseRaggedCount}, /*offsetBytes=*/2);
 }
 
 // DenseLL calls back to back with no sync, so consecutive ones take alternate banks, with LL one-shot and ReduceScatter
-// window calls between some of them that shift the shared epoch by one; in place, ragged and 2-byte aligned bf16.
+// window calls between some of them that shift the shared epoch by one; in place, ragged, 2-byte aligned bf16 and fp16.
 TEST_F(DdaIpcMPI_DenseLL, BackToBackAlternatingBanks) {
   ncclComm* comm = getActiveCommunicator();
   const bool arLL = !rcclCeAllReduceEnabled(comm) && rcclDdaLLThreshold(comm, ncclFuncAllReduce) >= (4u << 10);
@@ -1207,9 +1196,10 @@ TEST_F(DdaIpcMPI_DenseLL, BackToBackAlternatingBanks) {
     if (rsWide && round == 2) {
       ops.emplace_back(ncclFuncReduceScatter, ncclFloat32, fp32Count(64u << 10));
     }
+    ops.emplace_back(ncclFuncAllReduce, ncclFloat16, 2 * kDenseHiCount, round == 1);
     ops.emplace_back(ncclFuncAllReduce, ncclFloat32, kDenseRaggedCount, round == 0);
   }
-  runDense(ops);
+  runLL(ops);
 }
 
 // Captured DenseLL calls take their flags and banks from the epoch cells at replay, with eager DenseLL calls between.
@@ -1218,89 +1208,90 @@ TEST_F(DdaIpcMPI_DenseLL, GraphReplays) {
   ops.emplace_back(ncclFuncAllReduce, ncclFloat32, kDenseHiCount);
   ops.emplace_back(ncclFuncAllReduce, ncclFloat32, kDenseLoCount, /*inPlace=*/true);
   ops.emplace_back(ncclFuncAllReduce, ncclBfloat16, 2 * kDenseRaggedCount, false, 0, /*offsetBytes=*/2);
-  if (!prepareDense(ops, /*capturing=*/1)) {
+  if (!prepareAll(ops, /*capturing=*/1)) {
     return;
   }
-  hipGraph_t graph = nullptr;
-  hipGraphExec_t graphExec = nullptr;
-  ASSERT_MPI_EQ(hipSuccess, hipStreamBeginCapture(getActiveStream(), hipStreamCaptureModeThreadLocal));
-  for (const LLOp& op : ops) {
-    ASSERT_MPI_EQ(ncclSuccess, launch(op));
-  }
-  ASSERT_MPI_EQ(hipSuccess, hipStreamEndCapture(getActiveStream(), &graph));
-  ASSERT_MPI_EQ(hipSuccess, hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
-  for (int replay = 0; replay < 4; ++replay) {
-    ASSERT_MPI_EQ(hipSuccess, hipGraphLaunch(graphExec, getActiveStream()));
-    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
-    for (LLOp& op : ops) {
-      verify(op);
-      // Clear the outputs and put back the in-place input, so the next replay has to write them again.
-      ASSERT_MPI_EQ(hipSuccess, hipMemset(op.recvBuf, 0xFF, recvCount(op) * elemBytes(op.dtype)));
-      ASSERT_MPI_EQ(hipSuccess, fillSend(op));
-    }
-    if (!allRanksGoOn(ops.back())) {
-      break;
-    }
-    if (replay % 2 == 0) {
-      std::vector<LLOp> step;
-      step.emplace_back(ncclFuncAllReduce, ncclFloat32, kDenseLoCount);
-      if (!runDense(step)) {
-        break;
-      }
-    }
-  }
-  EXPECT_EQ(hipSuccess, hipGraphExecDestroy(graphExec));
-  EXPECT_EQ(hipSuccess, hipGraphDestroy(graph));
+  replayGraph(ops, /*replays=*/4, [this] {
+    std::vector<LLOp> step;
+    step.emplace_back(ncclFuncAllReduce, ncclFloat32, kDenseLoCount);
+    return runLL(step);
+  });
 }
 
-// A rank's DenseLL region holds only zeros after its call: its readers zeroed every line the peers wrote into it.
+// A call writes and takes exactly its lines of this rank's DenseLL region: on its bank, nLines of each peer's copies
+// and reduced slots, which its readers leave zero. Every other line keeps a flag-0 pattern laid down before the call.
 TEST_F(DdaIpcMPI_DenseLL, ReadersLeaveTheRegionZeroed) {
   requireDense();
   if (IsSkipped()) {
     return;
   }
-  const char* clear = std::getenv("RCCL_DDA_IPC_DENSELL_CLEAR");
-  const std::string skip =
-    mpiCoordinatedSkipReason(clear != nullptr && std::strtoll(clear, nullptr, 10) == 0, "DenseLL line clear off");
-  if (!skip.empty()) {
-    GTEST_SKIP() << skip;
+  char* region = denseRegion();
+  if (region == nullptr) {
+    return;
   }
-  const ncclComm* comm = getActiveCommunicator();
-  const char* region = static_cast<const char*>(comm->ddaScratch) + comm->ddaScratchBytes;
-  std::vector<uint32_t> words(kDenseLLRegionBytes / sizeof(uint32_t));
+  const int self = getActiveCommunicator()->rank;
+  const size_t slotLines = dda::common::ddaDenseLLSlotLines(2 * kDdaIpcRanks);
+  const size_t lineWords = dda::common::kDdaDenseLLLineBytes / sizeof(uint32_t);
+  const size_t bankLines = dda::common::kDdaIpcDenseLLBankBytes / dda::common::kDdaDenseLLLineBytes;
+  const std::vector<uint32_t> pattern(dda::common::kDdaIpcDenseLLRegionBytes / sizeof(uint32_t), kDenseNoFlagWord);
+  std::vector<uint32_t> words(pattern.size());
   for (size_t count : {kDenseHiCount, kDenseRaggedCount, kDenseLoCount}) {
+    uint32_t epoch = 0;
+    if (!sharedEpoch(&epoch)) {
+      return;
+    }
+    // Every rank lays its pattern down before any rank launches.
+    const bool laid = hipMemcpy(region, pattern.data(), pattern.size() * sizeof(uint32_t), hipMemcpyHostToDevice) ==
+                        hipSuccess &&
+                      hipDeviceSynchronize() == hipSuccess;
+    if (!expectAllRanksOk(laid, "DenseLL region pattern")) {
+      return;
+    }
     std::vector<LLOp> ops;
     ops.emplace_back(ncclFuncAllReduce, ncclFloat32, count);
-    if (!runDense(ops)) {
+    if (!runLL(ops)) {
       return;
     }
     ASSERT_MPI_EQ(hipSuccess, hipMemcpy(words.data(), region, words.size() * sizeof(uint32_t), hipMemcpyDeviceToHost));
-    const size_t first = std::find_if(words.begin(), words.end(), [](uint32_t w) { return w != 0; }) - words.begin();
-    const bool zero = first == words.size();
-    EXPECT_TRUE(zero) << "Rank " << rank_ << ": count " << count << ": region byte " << first * sizeof(uint32_t)
-                      << " holds " << (zero ? 0 : words[first]);
-    if (!expectAllRanksOk(zero, "DenseLL region after count " + std::to_string(count))) {
+    // The launcher's shard: 1/8 of the message in whole dwords.
+    const size_t shardBytes = ((count * sizeof(float) + kDdaIpcRanks - 1) / kDdaIpcRanks + 3) / 4 * 4;
+    const size_t nLines = dda::common::ddaDenseLLLines(shardBytes);
+    const size_t bank = nextLLFlag(epoch) & 1u;
+    size_t bad = words.size();
+    for (size_t line = 0; line < 2 * bankLines && bad == words.size(); ++line) {
+      const size_t slot = (line % bankLines) / slotLines;
+      const bool taken = line / bankLines == bank && slot < 2u * kDdaIpcRanks &&
+                         static_cast<int>(slot % kDdaIpcRanks) != self && (line % bankLines) % slotLines < nLines;
+      for (size_t w = line * lineWords; w < (line + 1) * lineWords; ++w) {
+        if (words[w] != (taken ? 0u : kDenseNoFlagWord)) {
+          bad = w;
+          break;
+        }
+      }
+    }
+    const bool ok = bad == words.size();
+    EXPECT_TRUE(ok) << "Rank " << rank_ << ": count " << count << " on bank " << bank << ": region byte "
+                    << bad * sizeof(uint32_t) << " holds " << (ok ? 0 : words[bad]);
+    if (!expectAllRanksOk(ok, "DenseLL region after count " + std::to_string(count))) {
       return;
     }
   }
+  // Back to the zeros init leaves.
+  const bool zeroed = hipMemset(region, 0, dda::common::kDdaIpcDenseLLRegionBytes) == hipSuccess &&
+                      hipDeviceSynchronize() == hipSuccess;
+  expectAllRanksOk(zeroed, "DenseLL region zeroed");
 }
 
-// The flag and bank of a call recur 2 * 65535 epochs later. Moving the epoch cells there, a call with other data meets
+// The flag and bank of a call recur two flag periods later. Moving the epoch cells there, a call with other data meets
 // the last call's flag on its bank; it must still take only lines its peers wrote, as the readers zeroed the old ones.
 TEST_F(DdaIpcMPI_DenseLL, WrappedFlagTakesNoStaleLine) {
   requireDense();
   if (IsSkipped()) {
     return;
   }
-  const char* clear = std::getenv("RCCL_DDA_IPC_DENSELL_CLEAR");
-  const std::string skip =
-    mpiCoordinatedSkipReason(clear != nullptr && std::strtoll(clear, nullptr, 10) == 0, "DenseLL line clear off");
-  if (!skip.empty()) {
-    GTEST_SKIP() << skip;
-  }
   std::vector<LLOp> first;
   first.emplace_back(ncclFuncAllReduce, ncclFloat32, kDenseHiCount);
-  if (!runDense(first)) {
+  if (!runLL(first)) {
     return;
   }
   uint32_t epoch = 0;
@@ -1315,7 +1306,7 @@ TEST_F(DdaIpcMPI_DenseLL, WrappedFlagTakesNoStaleLine) {
   // Other shard bounds, so the old lines carry other values for every shard but the first.
   std::vector<LLOp> second;
   second.emplace_back(ncclFuncAllReduce, ncclFloat32, kDenseLoCount);
-  if (!runDense(second)) {
+  if (!runLL(second)) {
     return;
   }
   uint32_t after = 0;
