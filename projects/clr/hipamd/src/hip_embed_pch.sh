@@ -89,7 +89,17 @@ EOF
 }
 
 generate_pch() {
-  tmp=$tmpdir/hip_pch.$$
+  # Build-tree-scoped, PID-independent temp directory. The clang -cc1 -emit-pch step
+  # embeds this path into hip_wave32.pch/hip_wave64.pch (as the input file path), which
+  # then gets .incbin'd verbatim into hip_pch.o -- so a PID-suffixed path here (the
+  # previous $$-based scheme) made hip_pch.o differ on every reconfigure of the same
+  # build tree, even with identical inputs. The caller always runs this script with cwd
+  # set to the per-build-tree CMAKE_BINARY_DIR, so a fixed name under $PWD is still
+  # collision-safe across concurrent builds of different trees while being reproducible
+  # across repeated runs of the same tree. Clear any stale leftovers from a prior
+  # interrupted run before reusing the name.
+  tmp=$PWD/hip_pch_build
+  rm -rf $tmp
   mkdir -p $tmp
 
   create_hip_macro_file $tmp/hip_macros.h
