@@ -8,7 +8,17 @@
 
 #include "hip_internal.hpp"
 
-extern "C" void __hipOnError(const void *err_info) { (void)err_info; }
+// Default no-op hook; weak so a consumer (e.g. a test) can provide its own definition.
+// Needed for static linking: unlike with a shared libamdhip64, a strong definition here
+// would otherwise collide at link time with a consumer-supplied one in the same archive.
+extern "C"
+#if !defined(_MSC_VER)
+    __attribute__((weak))
+#endif
+    void
+    __hipOnError(const void *err_info) {
+  (void)err_info;
+}
 
 namespace hip {
 // hipExtGetLastError and hipGetLastError only read and clear a thread-local value, so
