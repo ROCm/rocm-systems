@@ -716,8 +716,8 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
     {},                             // [8] AlltoAll        -- not used
   },
   // ddaIpcDenseLLAr: 512 KiB-1 MiB AllReduce on 11-22 blocks, where it beats the LL and Simple kernels around it.
-  .ddaIpcDenseLLArMinBytes = 512ULL*1024,
-  .ddaIpcDenseLLArMaxBytes = 1024ULL*1024,
+  .ddaIpcDenseLLArMinBytes = kDdaIpcDenseLLArMinBytes,
+  .ddaIpcDenseLLArMaxBytes = kDdaIpcDenseLLArMaxBytes,
 };
 
 // gfx942: DDA-IPC cap is 8 MiB for AR/AG/RS and 4 MiB for AlltoAll. No fabric LL/LL128.

@@ -34,7 +34,6 @@ static int DefaultDdaFabricAgLL128Blocks(const ncclComm* comm, size_t) {
 }
 static uint32_t DefaultDdaIpcLLWideBlocks(const ncclComm*, ncclFunc_t, size_t) { return 0; }  // no table: none
 static uint32_t DefaultDdaIpcDenseLLBudget(const ncclComm*, size_t) { return 0; }  // no table: off
-static int DefaultDdaIpcDenseLLClear() { return 1; }
 static int DefaultDdaFabricA2aLL128Threads(const ncclComm*, size_t) { return 0; }  // no table: 256 threads
 static int DefaultDdaFabricA2aLL128Blocks(const ncclComm* comm, size_t) {
   return comm != nullptr ? comm->ddaFabricMaxBlocks : 0;
@@ -68,7 +67,6 @@ std::function<int(const ncclComm*, size_t)> g_rcclDdaFabricAgLL128Blocks = Defau
 std::function<int(const ncclComm*)> g_rcclDdaFabricNarrowThreads = DefaultDdaFabricNarrowThreads;
 std::function<uint32_t(const ncclComm*, ncclFunc_t, size_t)> g_rcclDdaIpcLLWideBlocks = DefaultDdaIpcLLWideBlocks;
 std::function<uint32_t(const ncclComm*, size_t)> g_rcclDdaIpcDenseLLBudget = DefaultDdaIpcDenseLLBudget;
-std::function<int()> g_rcclDdaIpcDenseLLClear = DefaultDdaIpcDenseLLClear;
 std::function<int(const ncclComm*, size_t)> g_rcclDdaFabricA2aLL128Threads = DefaultDdaFabricA2aLL128Threads;
 std::function<int(const ncclComm*, size_t)> g_rcclDdaFabricA2aLL128Blocks = DefaultDdaFabricA2aLL128Blocks;
 std::function<int(const ncclComm*)> g_rcclDdaFabricBcLL128Threads = DefaultDdaFabricBcLL128Threads;
@@ -96,7 +94,6 @@ uint32_t rcclDdaIpcLLWideBlocks(const ncclComm* comm, ncclFunc_t func, size_t to
 uint32_t rcclDdaIpcDenseLLBudget(const ncclComm* comm, size_t totalBytes) {
   return g_rcclDdaIpcDenseLLBudget(comm, totalBytes);
 }
-int rcclDdaIpcDenseLLClear() { return g_rcclDdaIpcDenseLLClear(); }
 int rcclDdaFabricA2aLL128Threads(const ncclComm* comm, size_t totalBytes) {
   return g_rcclDdaFabricA2aLL128Threads(comm, totalBytes);
 }
@@ -124,7 +121,6 @@ void ResetDdaCollSeams() {
   g_rcclDdaFabricNarrowThreads = DefaultDdaFabricNarrowThreads;
   g_rcclDdaIpcLLWideBlocks = DefaultDdaIpcLLWideBlocks;
   g_rcclDdaIpcDenseLLBudget = DefaultDdaIpcDenseLLBudget;
-  g_rcclDdaIpcDenseLLClear = DefaultDdaIpcDenseLLClear;
   g_rcclDdaFabricA2aLL128Threads = DefaultDdaFabricA2aLL128Threads;
   g_rcclDdaFabricA2aLL128Blocks = DefaultDdaFabricA2aLL128Blocks;
   g_rcclDdaFabricBcLL128Threads = DefaultDdaFabricBcLL128Threads;

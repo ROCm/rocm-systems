@@ -31,6 +31,10 @@ static constexpr size_t kThreshUnlimited = SIZE_MAX;
 // Warns once (via WARN) if minBytes > maxBytes with maxBytes != 0.
 bool rcclWindowFits(size_t totalBytes, size_t minBytes, size_t maxBytes);
 
+// The DenseLL AllReduce window of the gfx950 table, and of RCCL_DDA_IPC_DENSELL forced on where the table sets none.
+static constexpr size_t kDdaIpcDenseLLArMinBytes = 512ULL * 1024;
+static constexpr size_t kDdaIpcDenseLLArMaxBytes = 1024ULL * 1024;
+
 // Total bytes [minBytes, maxBytes] where an IPC LL one-shot runs on up to `blocks` blocks; 0 blocks = no window.
 struct rcclDdaIpcLLWide {
   size_t minBytes;

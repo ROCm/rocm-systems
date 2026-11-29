@@ -6,18 +6,18 @@
 
 #pragma once
 
-#include "algorithms/dda/device/CollCommon.h"
-#include "algorithms/dda/device/CollCommon_densell.h"
-#include "algorithms/dda/device/CollCommon_ll128.h"
-#include "algorithms/dda/fabric/fabric_gpu_barrier.h"
-#include "algorithms/dda/ipc/ipc_gpu_barrier.h"
-
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
 #include <new>
 #include <utility>
+
+#include "algorithms/dda/device/CollCommon.h"
+#include "algorithms/dda/device/CollCommon_densell.h"
+#include "algorithms/dda/device/CollCommon_ll128.h"
+#include "algorithms/dda/fabric/fabric_gpu_barrier.h"
+#include "algorithms/dda/ipc/ipc_gpu_barrier.h"
 
 #define DDA_IPC_MAXBLOCKS 24
 #define DDA_IPC_BUFFER_SIZE 268435456

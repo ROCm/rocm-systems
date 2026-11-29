@@ -206,7 +206,8 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
 
   comm->ddaIpcMemHandler = handler.release();
   comm->ddaScratch = scratch;
-  // The DenseLL and LL regions above this stay free of Simple staging (dda::common::kDdaIpcLLRegionBytes).
+  // The DenseLL and LL regions above this stay free of Simple staging (dda::common::kDdaIpcDenseLLRegionBytes and
+  // kDdaIpcLLRegionBytes).
   comm->ddaScratchBytes = bytes - dda::common::kDdaIpcLLRegionBytes - dda::common::kDdaIpcDenseLLRegionBytes;
   comm->ddaPeerPtrsDev = peerDev;
   comm->ddaIpcBarrierState = barrierState;
@@ -280,8 +281,8 @@ ncclResult_t ncclDdaIpcCommFini(ncclComm* comm) {
     delete comm->ddaIpcMemHandler;
     comm->ddaIpcMemHandler = nullptr;
   }
-  freeDdaIpcScratch(comm, comm->ddaScratch,
-                    comm->ddaScratchBytes + dda::common::kDdaIpcLLRegionBytes + dda::common::kDdaIpcDenseLLRegionBytes);
+  const size_t regionBytes = dda::common::kDdaIpcLLRegionBytes + dda::common::kDdaIpcDenseLLRegionBytes;
+  freeDdaIpcScratch(comm, comm->ddaScratch, comm->ddaScratchBytes + regionBytes);
   comm->ddaScratch = nullptr;
   comm->ddaScratchBytes = 0;
   return ncclSuccess;
