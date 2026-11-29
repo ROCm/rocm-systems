@@ -87,12 +87,19 @@ void init(bool* status) {
     return;
   }
 
+#if !defined(HIP_BYPASS_DISPATCH_TABLE)
   // HRR in-tree capture — snapshot dispatch table, install shims, open writer when
   // HIP_HRR_CAPTURE_OUTPUT is set (all deferred to hip_capture_init, not DSO ctor).
   hip_capture_init();
 
   // Initialize built-in CLR profiler (no-op unless GPU_CLR_PROFILE=1)
   HipProfilerInitExt();
+#else
+  // Table-based interception (HRR capture, built-in CLR profiler) has nothing to
+  // intercept once trampolines call implementations directly instead of through the
+  // dispatch table. Disabled here; this mode is for local static-link diagnostics
+  // only and is never the production/shared build configuration.
+#endif
 
   *status = true;
 }
