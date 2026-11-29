@@ -234,8 +234,8 @@ struct rcclArchThresholds {
   // up to a total size past which LL loses; the cap holds it there. Exponents are in halves (2 = linear,
   // 3 = power 1.5, 4 = square, never negative) so the odd half is one sqrt, which IEEE rounds the same on every rank.
   // When the protocol chosen so far is Ring Simple and 0 < nBytes <= the ceiling, the protocol becomes LL.
-  // Base or cap 0 = tuning model. Fitted on 2 to 8 ranks (SPX, one rank per GPU); more than 8 ranks or most
-  // partitioned comms (hasMloPart) keep the model.
+  // Base or cap 0 = tuning model. Fitted on 2 to 8 ranks (SPX, one rank per GPU, all-pairs XGMI, P2P on); other
+  // comms keep the model.
   // Tables with bcRingLL128MaxBytes != 0 (gfx1250 DPX) use those ceilings instead.
   // RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES > 0 replaces the computed ceiling on a single-node comm of at least 2 ranks
   // whose table has no total-byte Broadcast ceilings (not gfx1250 DPX); 0 turns it off.

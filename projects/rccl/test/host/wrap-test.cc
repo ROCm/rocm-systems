@@ -9053,6 +9053,11 @@ rcclArchThresholds MakeBcLLCeilingTable() {
 constexpr int kBcSimpleThreads = 256;
 constexpr int kBcSimpleThreadThreshold = 64;
 
+// Peers for the comms below, all on unpartitioned GPUs; a test marks partitions with SetBcLLPartitions.
+constexpr int kBcLLMaxPeers = 64;
+ncclPeerInfo g_bcLLPeers[kBcLLMaxPeers];
+
+// A single-node comm on an all-pairs XGMI node, the domain the ceiling was measured on.
 ncclComm* MakeBcLLCeilingComm(const rcclArchThresholds* table, int nRanks, int nChannels,
                               const char* arch = "gfx950") {
   ncclComm* comm = MakeCommWithArch(arch);
@@ -9061,11 +9066,23 @@ ncclComm* MakeBcLLCeilingComm(const rcclArchThresholds* table, int nRanks, int n
   comm->nChannels = nChannels;
   comm->maxThreads[NCCL_ALGO_RING][NCCL_PROTO_SIMPLE] = kBcSimpleThreads;
   comm->threadThresholds[NCCL_ALGO_RING][NCCL_PROTO_SIMPLE] = kBcSimpleThreadThreshold;
+  comm->topo->type |= RCCL_TOPO_XGMI_ALL;
+  for (ncclPeerInfo& peer : g_bcLLPeers) {
+    peer.mloPart = NCCL_TOPO_UNDEF;
+  }
+  comm->peerInfo = g_bcLLPeers;
   return comm;
 }
 
 constexpr size_t BcSimpleFullGrid(int nChannels) {
   return static_cast<size_t>(nChannels) * kBcSimpleThreads * kBcSimpleThreadThreshold;
+}
+
+// Every peer becomes partition `mloPart` of its GPU.
+void SetBcLLPartitions(int mloPart) {
+  for (ncclPeerInfo& peer : g_bcLLPeers) {
+    peer.mloPart = mloPart;
+  }
 }
 
 size_t BcLLFormula(int nRanks, int nChannels) {
@@ -9212,8 +9229,8 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilin
       });
 }
 
-// A partitioned comm (hasMloPart: CPX / DPX ranks) keeps the model at any rank count the fit covers, while
-// RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES > 0 still sets the ceiling there.
+// A comm with ranks on GPU partitions keeps the model at any rank count the fit covers, partition 0 alone included
+// (hasMloPart stays false there), while RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES > 0 still sets the ceiling.
 TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingKeepsTheModelOnPartitionedComms) {
   RUN_ISOLATED_TEST(
       "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingKeepsTheModelOnPartitionedComms",
@@ -9222,7 +9239,10 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilin
         const rcclArchThresholds table = MakeBcLLCeilingTable();
         ncclComm* comm = MakeBcLLCeilingComm(&table, 8, 8);
         EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "unpartitioned";
-        comm->hasMloPart = true;
+        g_bcLLPeers[7].mloPart = 1;
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "one partition";
+        SetBcLLPartitions(0);
+        ASSERT_FALSE(comm->hasMloPart);
         for (const int nRanks : {2, 4, 8}) {
           comm->nRanks = nRanks;
           EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << nRanks << " ranks";
@@ -9245,8 +9265,39 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilin
               real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
           ASSERT_NE(nullptr, real) << arch;
           comm = MakeBcLLCeilingComm(real, 8, 8, arch);
-          comm->hasMloPart = true;
+          SetBcLLPartitions(0);
           EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << arch;
+          DeleteCommWithArch(comm);
+        }
+      });
+}
+
+// The fit is all-pairs XGMI with P2P on: a node without it (e.g. PCIe) and NCCL_P2P_DISABLE=1 keep the model, while
+// RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES > 0 still sets the ceiling there.
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingNeedsXgmiAndP2p) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingNeedsXgmiAndP2p",
+      []() {
+        SetMicroEnvAbsent("NCCL_PROTO");
+        for (const char* arch : {"gfx950", "gfx942"}) {
+          SCOPED_TRACE(arch);
+          const rcclArchThresholds* real =
+              real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
+          ASSERT_NE(nullptr, real);
+          ncclComm* comm = MakeBcLLCeilingComm(real, 8, 8, arch);
+          EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "XGMI, P2P on";
+          comm->topo->type &= ~RCCL_TOPO_XGMI_ALL;
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "no XGMI_ALL";
+          comm->topo->type |= RCCL_TOPO_XGMI_ALL;
+          {
+            ScopedHook p2p(g_paramP2pDisable, []() -> int64_t { return 1; });
+            EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "P2P off";
+            ScopedHook loadParam(g_loadParam, ForceParam("RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES", int64_t(kMiB)));
+            EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, kMiB, NCCL_PROTO_SIMPLE)) << "P2P off, env";
+          }
+          comm->topo->type &= ~RCCL_TOPO_XGMI_ALL;
+          ScopedHook loadParam(g_loadParam, ForceParam("RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES", int64_t(kMiB)));
+          EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, kMiB, NCCL_PROTO_SIMPLE)) << "no XGMI_ALL, env";
           DeleteCommWithArch(comm);
         }
       });

@@ -1810,9 +1810,10 @@ threshold table introduced for gfx1250.
           ring channel count is the ``coll channels`` value of the
           ``NCCL_DEBUG=INFO`` init line, so ``NCCL_MIN_NCHANNELS``,
           ``NCCL_MAX_NCHANNELS`` and ``maxCTAs`` move the ceiling too. The
-          table covers 2 to 8 ranks, one per unpartitioned GPU; a communicator
-          of more than 8 ranks, and most communicators with ranks on
-          partitioned GPUs (CPX, DPX or QPX), keep the tuning model. A value
+          table covers 2 to 8 ranks, one per unpartitioned GPU, with every GPU
+          pair on XGMI and P2P enabled; a communicator of more than 8 ranks,
+          with ranks on partitioned GPUs (CPX, DPX or QPX), on a node without
+          all-pairs XGMI, or with ``NCCL_P2P_DISABLE=1``, keeps the tuning model. A value
           above ``0`` sets the ceiling on those communicators too, in place of
           both the formula and the cap.
           Applies to single-node communicators with an architecture table
