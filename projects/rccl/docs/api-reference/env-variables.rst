@@ -1768,6 +1768,33 @@ threshold table introduced for gfx1250.
           ``ncclReduceScatter``, and wide windows cut at ``N``. The LL region holds at
           most 256 KiB for ``ncclAllReduce`` and 2 MiB for ``ncclReduceScatter``;
           larger messages take the previous IPC path whatever ``N`` is.
+    * - | ``RCCL_DDA_IPC_DENSELL``
+        | DDA DenseLL two-phase ``ncclAllReduce`` on the single-node 8-rank IPC path
+          for fp32, fp16 and bf16 sum: each 16 B line carries 12 B of data, with no
+          GPU barrier and no staging copy. The gfx950 table runs it from 512 KiB to
+          1 MiB total on 11 to 22 blocks. ``RCCL_DDA_LL=0`` turns the table's window
+          off, and ``RCCL_DDA_ENABLE=0`` and ``RCCL_DDA_THRESHOLD`` apply as for every
+          DDA path. ``RCCL_IGNORE_ARCH_TABLE=1`` keeps the table on gfx950 and gfx942.
+      - | ``-1``: Per-arch table: 512 KiB to 1 MiB on gfx950, off elsewhere (default).
+        | ``0`` (or any negative value but ``-1``): Disable DenseLL.
+        | ``1`` (or any positive value): Enable DenseLL, on gfx942 too, in the gfx950
+          window.
+    * - | ``RCCL_DDA_IPC_DENSELL_MIN_BYTES``
+        | Lower bound in total message bytes of the DenseLL ``ncclAllReduce`` window
+          (``RCCL_DDA_IPC_DENSELL``). It only narrows the window.
+      - | ``-1``: The window's lower bound, 512 KiB (default).
+        | ``N`` (bytes): Start the window at ``N`` when that is above 512 KiB.
+    * - | ``RCCL_DDA_IPC_DENSELL_MAX_BYTES``
+        | Upper bound in total message bytes of the DenseLL ``ncclAllReduce`` window
+          (``RCCL_DDA_IPC_DENSELL``). It only narrows the window.
+      - | ``-1``: The window's upper bound, 1 MiB (default).
+        | ``0``: Disable DenseLL.
+        | ``N`` (bytes): End the window at ``N`` when that is below 1 MiB.
+    * - | ``RCCL_DDA_IPC_DENSELL_BLOCKS``
+        | Block cap of the DenseLL ``ncclAllReduce``. It only lowers the grid, which
+          is otherwise a block per 512 lines of a shard, within the IPC Simple grid.
+      - | ``0``: No cap (default).
+        | ``N``: At most ``N`` blocks.
     * - | ``RCCL_DDA_LL128_A2A_THREADS``
         | Threads per block for the gfx1250 DDA fabric LL128 ``ncclAlltoAll`` kernel.
           When ``0`` (default), resolved from ``ddaA2aLL128Threads`` in the arch
