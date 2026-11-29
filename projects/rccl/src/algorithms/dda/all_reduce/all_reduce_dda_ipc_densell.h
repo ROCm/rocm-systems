@@ -30,13 +30,10 @@ __host__ __device__ constexpr size_t ddaDenseLLShardLen(size_t bytes, size_t sha
 // 1D grid over a shard's lines; a bank holds 2 * NRANKS slots: copies [0, NRANKS), reduced [NRANKS, 2 * NRANKS).
 // Thread t handles line t of every shard in every step, so in place no other thread touches the bytes it reads.
 template <typename T, int NRANKS>
-#if defined(USE_ROCM)
-__launch_bounds__(512)
-#endif
-  __global__ void ddaAllReduceIpcDenseLL(void* const* __restrict__ llPeers, // ddaLLRegion bases, one a rank
-                                         char* recvbuff, const char* sendbuff, size_t bytes, size_t shardBytes,
-                                         int selfRank, uint32_t* __restrict__ epochDev, int epochLen,
-                                         DdaKernelParams params) {
+__global__ void ddaAllReduceIpcDenseLL(void* const* __restrict__ llPeers, // ddaLLRegion bases, one a rank
+                                       char* recvbuff, const char* sendbuff, size_t bytes, size_t shardBytes,
+                                       int selfRank, uint32_t* __restrict__ epochDev, int epochLen,
+                                       DdaKernelParams params) {
   const size_t nLines = ddaDenseLLLines(shardBytes);
   const size_t slotBytes = ddaDenseLLSlotLines(2 * NRANKS) * kDdaDenseLLLineBytes;
   const uint32_t epoch = ddaGetLLEpochInc(epochDev, blockIdx.x, 1);
