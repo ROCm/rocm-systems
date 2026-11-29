@@ -4767,9 +4767,16 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
     local[i] = static_cast<uint16_t>(local_size[i]);
   }
 
-  // Notify DevDriver/RGP capture manager before dispatch
+  // Notify DevDriver/RGP capture manager before dispatch.
+  // Report the dispatch size in workgroups, since that's the RGP trace semantics (PAL does
+  // the same in palvirtual.cpp). Round up so a non-uniform global size still reports the
+  // number of groups the hardware actually launches.
   if (auto* captureMgr = dev().GetCaptureMgr()) {
-    captureMgr->PreDispatch(this, gpuKernel, global[0], global[1], global[2]);
+    const auto toGroups = [](uint32_t g, uint16_t l) -> size_t {
+      return (l != 0) ? ((g + l - 1) / l) : g;
+    };
+    captureMgr->PreDispatch(this, gpuKernel, toGroups(global[0], local[0]),
+                            toGroups(global[1], local[1]), toGroups(global[2], local[2]));
   }
 
   uint64_t spVA = 0;
