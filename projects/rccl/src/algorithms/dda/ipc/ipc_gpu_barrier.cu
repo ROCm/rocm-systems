@@ -61,21 +61,15 @@ __host__ IpcGpuBarrier::IpcGpuBarrier(int nRanks, int nBlocks, int selfRank,
   auto selfAlloc = DeviceMailbox::mallocAndInit(nRanks, nBlocks);
   auto& selfMboxBuf = selfAlloc.first;
   auto& selfMbox = selfAlloc.second;
-  if (!selfMboxBuf) {
-    return {nullptr, IpcGpuBarrier{}};
-  }
-
   auto memHandler = std::make_unique<ncclIpcMemHandler>(bootstrap, selfRank, nRanks);
 
-  ncclResult_t result = memHandler->addSelfDeviceMemPtr(selfMboxBuf->get());
-  if (result != ncclSuccess && result != ncclInProgress) {
-    if (ncclDebugNoWarn == 0) {
-      INFO(NCCL_ALL, "%s:%d -> %d", __FILE__, __LINE__, result);
-    }
-    return {nullptr, IpcGpuBarrier{}};
+  // A failed mailbox still joins the exchange, so peers do not wait in it.
+  ncclResult_t result = memHandler->addSelfDeviceMemPtr(selfMboxBuf ? selfMboxBuf->get() : nullptr);
+  const ncclResult_t exchangeResult = memHandler->exchangeMemPtrs();
+  if (result == ncclSuccess || result == ncclInProgress) {
+    result = exchangeResult;
   }
-  result = memHandler->exchangeMemPtrs();
-  if (result != ncclSuccess && result != ncclInProgress) {
+  if (!selfMboxBuf || (result != ncclSuccess && result != ncclInProgress)) {
     if (ncclDebugNoWarn == 0) {
       INFO(NCCL_ALL, "%s:%d -> %d", __FILE__, __LINE__, result);
     }
