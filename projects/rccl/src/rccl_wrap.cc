@@ -2686,8 +2686,8 @@ ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataTy
   if (!rcclDdaBcEnabled(archTable, comm->nRanks)) return ncclSuccess;
   const size_t entryMax = rcclDdaEntryThresholdTab(archTable, ncclFuncBroadcast, comm->nRanks);
   if (!rcclDdaEnabled(comm, bytes, entryMax, query, "BC")) return ncclSuccess;
-  // Gate on the DDA handler, not on the arch. Over IPC two-phase runs first inside its window; LL, in the scratch
-  // region kept free of Simple staging, keeps the sizes two-phase declines up to its cap.
+  // Gate on the DDA handler, not on the arch. Over IPC two-phase runs first inside its window; LL
+  // (dda::common::kDdaIpcLLRegionBytes) keeps the sizes two-phase declines up to its cap.
   const bool fabric = comm->ddaFabricMemHandler != nullptr;
   if (!fabric && comm->ddaIpcMemHandler == nullptr) {
     return ncclSuccess;
