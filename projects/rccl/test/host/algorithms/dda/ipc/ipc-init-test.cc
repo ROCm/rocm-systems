@@ -32,6 +32,8 @@
 namespace {
 bool g_ipcBarrierFails = false;
 int g_ipcBarrierInits = 0;
+bool g_exchangeFails = false;
+int g_exchanges = 0;
 // Peer p's scratch base: this rank's own allocation, else a distinct address that init never dereferences.
 void* FakePeerBase(int peer) {
   return reinterpret_cast<void*>((static_cast<uintptr_t>(peer) + 1) << 32);
@@ -51,6 +53,10 @@ ncclResult_t ncclIpcMemHandler::addSelfDeviceMemPtr(void* deviceMemPtr) {
   return ncclSuccess;
 }
 ncclResult_t ncclIpcMemHandler::exchangeMemPtrs() {
+  ++g_exchanges;
+  if (g_exchangeFails || memPtrs_[rank_] == nullptr) {
+    return ncclInvalidUsage;
+  }
   exchanged_ = true;
   return ncclSuccess;
 }
@@ -88,11 +94,19 @@ class IpcInitMicrotest : public ::testing::Test {
   void SetUp() override {
     g_ipcBarrierFails = false;
     g_ipcBarrierInits = 0;
+    g_exchangeFails = false;
+    g_exchanges = 0;
     g_hipDeviceCanAccessPeer = [](int* canAccess, int, int) {
       *canAccess = 1;
       return hipSuccess;
     };
-    g_hipExtMallocWithFlags = [this](void** ptr, size_t size, unsigned) { return Alloc(ptr, size); };
+    g_hipExtMallocWithFlags = [this](void** ptr, size_t size, unsigned) {
+      if (failScratchAlloc_) {
+        *ptr = nullptr;
+        return hipErrorOutOfMemory;
+      }
+      return Alloc(ptr, size);
+    };
     g_hipMalloc = [this](void** ptr, size_t size) {
       if ((size == kEpochBytes && failEpochAlloc_) || (size == kPeerTableBytes && failPeerTableAlloc_)) {
         *ptr = nullptr;
@@ -109,7 +123,10 @@ class IpcInitMicrotest : public ::testing::Test {
       }
       return hipSuccess;
     };
-    g_hipMemcpy = [](void* dst, const void* src, size_t n, hipMemcpyKind) {
+    g_hipMemcpy = [this](void* dst, const void* src, size_t n, hipMemcpyKind kind) {
+      if (kind == failCopyKind_) {
+        return hipErrorInvalidValue;
+      }
       std::memcpy(dst, src, n);
       return hipSuccess;
     };
@@ -211,6 +228,8 @@ class IpcInitMicrotest : public ::testing::Test {
     int value;  // fill byte, for Memset
   };
 
+  bool failScratchAlloc_ = false;
+  int failCopyKind_ = -1;  // hipMemcpyKind of the peer-table copy to fail
   bool failEpochAlloc_ = false;
   bool failPeerTableAlloc_ = false;
   bool failEpochFill_ = false;
@@ -349,6 +368,46 @@ TEST_F(IpcInitMicrotest, CommInit_PeerTableAllocFails_StillJoinsTheCollectives) 
   EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
 
   EXPECT_EQ(1, g_ipcBarrierInits);
+  EXPECT_EQ(std::vector<int>{0}, published_);
+  ExpectNoDda();
+}
+
+TEST_F(IpcInitMicrotest, CommInit_ScratchAllocFails_StillJoinsTheCollectives) {
+  failScratchAlloc_ = true;
+
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(1, g_exchanges);
+  EXPECT_EQ(1, g_ipcBarrierInits);
+  EXPECT_EQ(std::vector<int>{0}, published_);
+  ExpectNoDda();
+}
+
+TEST_F(IpcInitMicrotest, CommInit_ExchangeFails_StillJoinsTheCollectives) {
+  g_exchangeFails = true;
+
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(1, g_ipcBarrierInits);
+  EXPECT_EQ(std::vector<int>{0}, published_);
+  ExpectNoDda();
+}
+
+// A failed peer-table copy publishes 0, not a junk table.
+TEST_F(IpcInitMicrotest, CommInit_DevicePeerTableCopyFails_PublishesItAndSkipsDdaIpc) {
+  failCopyKind_ = hipMemcpyHostToDevice;
+
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(std::vector<int>{0}, published_);
+  ExpectNoDda();
+}
+
+TEST_F(IpcInitMicrotest, CommInit_HostPeerTableCopyFails_PublishesItAndSkipsDdaIpc) {
+  failCopyKind_ = hipMemcpyHostToHost;
+
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
   EXPECT_EQ(std::vector<int>{0}, published_);
   ExpectNoDda();
 }

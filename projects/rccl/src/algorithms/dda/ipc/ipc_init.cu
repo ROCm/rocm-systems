@@ -18,6 +18,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <memory>
 #include <vector>
 
 using nccl_dda_detail::DdaIpcBarrierState;
@@ -100,26 +101,12 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
 #endif
   if (scratch != nullptr) ncclAllocTrack(comm->cudaDev, bytes, "ncclDdaIpcCommInit");
 
-  auto* handler = new (std::nothrow) ncclIpcMemHandler(comm->bootstrap, comm->rank, comm->nRanks);
-  if (handler == nullptr) {
-    freeDdaIpcScratch(comm, scratch, bytes);
-    WARN("ncclDdaIpcCommInit: OOM allocating ncclIpcMemHandler");
-    return ncclSuccess;
-  }
-
-  ncclResult_t res = handler->addSelfDeviceMemPtr(scratch);
-  if (res != ncclSuccess) {
-    delete handler;
-    freeDdaIpcScratch(comm, scratch, bytes);
-    WARN("ncclDdaIpcCommInit: addSelfDeviceMemPtr failed");
-    return ncclSuccess;
-  }
-  res = handler->exchangeMemPtrs();
-  if (res != ncclSuccess) {
-    delete handler;
-    freeDdaIpcScratch(comm, scratch, bytes);
+  auto handler = std::make_unique<ncclIpcMemHandler>(comm->bootstrap, comm->rank, comm->nRanks);
+  // From here a local failure still joins every exchange and the ready allgather, as its peers do.
+  bool localOk = handler->addSelfDeviceMemPtr(scratch) == ncclSuccess;
+  if (handler->exchangeMemPtrs() != ncclSuccess) {
     WARN("ncclDdaIpcCommInit: exchangeMemPtrs failed");
-    return ncclSuccess;
+    localOk = false;
   }
 
   auto cudaOk = [](cudaError_t err, const char* what) {
@@ -133,8 +120,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   // Device peer table: [0, kDdaNranks) scratch bases, [kDdaNranks, 2 * kDdaNranks) LL region bases (ddaLLRegion).
   void* peerDev = nullptr;
   void* h_ptrs[2 * kDdaNranks] = {};
-  // From here a local failure still joins the barrier exchange and the ready allgather, as its peers do.
-  bool tableOk = cudaOk(cudaMalloc(&peerDev, 2 * kDdaNranks * sizeof(void*)), "cudaMalloc(peer table)");
+  bool tableOk = localOk && cudaOk(cudaMalloc(&peerDev, 2 * kDdaNranks * sizeof(void*)), "cudaMalloc(peer table)");
   for (int i = 0; tableOk && i < kDdaNranks; ++i) {
     if (handler->getPeerDeviceMemPtr(i, &h_ptrs[i]) != ncclSuccess) {
       WARN("ncclDdaIpcCommInit: getPeerDeviceMemPtr failed");
@@ -209,7 +195,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     free(comm->ddaPeerPtrsHost);
     comm->ddaPeerPtrsHost = nullptr;
     CUDACHECKIGNORE(cudaFree(peerDev));
-    delete handler;
+    handler.reset();
     freeDdaIpcScratch(comm, scratch, bytes);
     ATTN("DDA IPC setup failed on a rank; skipping the DDA IPC path");
     return ncclSuccess;
@@ -218,7 +204,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     ATTN("LL epoch cells unavailable on a rank; DDA Broadcast disabled");
   }
 
-  comm->ddaIpcMemHandler = handler;
+  comm->ddaIpcMemHandler = handler.release();
   comm->ddaScratch = scratch;
   // The LL region above this stays free of Simple staging (dda::common::kDdaIpcLLRegionBytes).
   comm->ddaScratchBytes = bytes - dda::common::kDdaIpcLLRegionBytes;
