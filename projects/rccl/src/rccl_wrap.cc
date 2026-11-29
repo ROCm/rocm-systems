@@ -253,15 +253,23 @@ static double rcclHalfPow(int x, unsigned int halves) {
 // Largest single-node rank count the Broadcast Ring LL ceilings were measured at (SPX nodes, one rank per GPU).
 static constexpr int kBcSingleNodeRingLLMaxRanks = 8;
 
+// True if any rank sits on a GPU partition. init.cc leaves mloPart undefined only on an unpartitioned GPU, so this
+// also sees partition 0, which comm->hasMloPart skips.
+static bool rcclCommHasPartitionRank(const struct ncclComm* comm) {
+  for (int i = 0; i < comm->nRanks; ++i) {
+    if (comm->peerInfo[i].mloPart != NCCL_TOPO_UNDEF) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Single-node Broadcast Ring LL ceiling in total bytes (rcclArchThresholds::bcSingleNodeRingLL*); 0 = tuning model.
-// min(base x nChannels^(p / 2) x (nRanks - 1)^(q / 2), cap). It reads only comm->nRanks, comm->nChannels and
-// comm->hasMloPart, all uniform across ranks like every other channel decision, so every rank computes the same
-// ceiling.
-// Measured domain: 2 to 8 ranks on SPX nodes, one rank per GPU. A partitioned comm (comm->hasMloPart, the same on
-// every rank) keeps the model; it catches most CPX / DPX / QPX comms but misses those built only from partition 0 of
-// each GPU. Separately, a comm of more than 8 ranks keeps the model. RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES >= 0 is an
-// explicit user choice and replaces both terms on a single-node comm of at least 2 ranks whose arch table has no
-// total-byte Broadcast ceilings (not gfx1250 DPX), partitioned or past 8 ranks too.
+// min(base x nChannels^(p / 2) x (nRanks - 1)^(q / 2), cap). Every input is uniform across ranks, so every rank
+// computes the same ceiling.
+// Measured domain: 2 to 8 ranks on SPX nodes, one rank per GPU, all-pairs XGMI with P2P on. A comm outside it keeps the
+// model. RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES >= 0 is an explicit user choice and replaces both terms on a single-node
+// comm of at least 2 ranks whose arch table has no total-byte Broadcast ceilings (not gfx1250 DPX), outside it too.
 static size_t rcclBcSingleNodeRingLLMaxBytes(const struct ncclComm* comm) {
   const rcclArchThresholds* t = rcclRingTreeTable(comm, /*rankScaled=*/false);
   if (t == nullptr || comm->nRanks < 2) {
@@ -271,7 +279,8 @@ static size_t rcclBcSingleNodeRingLLMaxBytes(const struct ncclComm* comm) {
   if (env >= 0) {
     return (size_t)env;
   }
-  if (comm->nRanks > kBcSingleNodeRingLLMaxRanks || comm->hasMloPart) {
+  if (comm->nRanks > kBcSingleNodeRingLLMaxRanks || !(comm->topo->type & RCCL_TOPO_XGMI_ALL) ||
+      ncclParamP2pDisable() || rcclCommHasPartitionRank(comm)) {
     return 0;
   }
   if (t->bcSingleNodeRingLLBaseBytes == 0 || t->bcSingleNodeRingLLCapBytes == 0) {
@@ -452,11 +461,7 @@ void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes, s
     }
   }
 
-  // Single-node Broadcast: Ring Simple becomes Ring LL up to the ceiling. LL128 stays, a tuner match never gets here,
-  // and a per-call mask that leaves Ring LL out of the cost table keeps Simple. NCCL_PROTO still wins.
-  // It differs from the gfx1250 DPX block at the top on purpose: DPX ceilings hold at any node count and set the
-  // protocol outright, so they run first and return; this rule only upgrades the model's final Ring Simple pick on one
-  // node. The DPX block not checking the cost-table mask predates this rule and is left as is here.
+  // Single-node Broadcast: Ring Simple becomes Ring LL up to the per-arch ceiling when the cost table offers Ring LL.
   if (!userProtocolInput && info->func == ncclFuncBroadcast && info->algorithm == NCCL_ALGO_RING &&
       info->protocol == NCCL_PROTO_SIMPLE && (table == nullptr || table[NCCL_ALGO_RING][NCCL_PROTO_LL] >= 0.0)) {
     const size_t llMax = rcclBcSingleNodeRingLLMaxBytes(comm);
