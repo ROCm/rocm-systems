@@ -75,6 +75,8 @@ ncclResult_t ncclAllReduceDdaFabricLL128(const void* sendbuff, void* recvbuff, s
 // operands. Mirrors the launch grid math so reporting reflects real occupancy.
 uint32_t ncclAllReduceDdaIpcBlocks(ncclComm* comm, size_t count, ncclDataType_t datatype);
 uint32_t ncclAllReduceDdaFabricBlocks(ncclComm* comm, size_t count, ncclDataType_t datatype, rcclDdaLaunchCap cap = {});
+// Blocks of the single-node IPC DenseLL AllReduce two-shot for this message, 0 when it does not take it.
+uint32_t ncclAllReduceDdaIpcDenseLLBlocks(ncclComm* comm, size_t count, ncclDataType_t datatype, ncclRedOp_t op);
 uint32_t ncclAllReduceDdaFabricLLBlocks(ncclComm* comm, size_t count, ncclDataType_t datatype,
                                         rcclDdaLaunchCap cap = {});
 uint32_t ncclAllReduceDdaFabricLL128Blocks(ncclComm* comm, size_t count, ncclDataType_t datatype,

@@ -123,6 +123,15 @@ RCCL_PARAM(DdaBc, "DDA_BC", kDdaThresholdUnset);
 // Cap in total bytes of the IPC LL one-shot of AllReduce and ReduceScatter, and top of the IPC LL wide windows
 // (ddaIpcLLWide): unset follows the table, 0 off.
 RCCL_PARAM(DdaIpcLLThreshold, "DDA_IPC_LL_THRESHOLD", kDdaThresholdUnset);
+// DenseLL AllReduce of the single-node IPC path: unset follows the table's window (ddaIpcDenseLLAr*), 0 off, any other
+// value (4, the AllReduce bit of earlier builds) forces it on. Unset MIN/MAX_BYTES take the table's window, else
+// 512 KiB-1 MiB. Then a block cap (0: the rule, rcclDdaIpcDenseLLBudget) and the reader's line clear (0 is for A/B
+// timing only). Must be the same on every rank.
+RCCL_PARAM(DdaIpcDenseLL, "DDA_IPC_DENSELL", kDdaThresholdUnset);
+RCCL_PARAM(DdaIpcDenseLLMinBytes, "DDA_IPC_DENSELL_MIN_BYTES", kDdaThresholdUnset);
+RCCL_PARAM(DdaIpcDenseLLMaxBytes, "DDA_IPC_DENSELL_MAX_BYTES", kDdaThresholdUnset);
+RCCL_PARAM(DdaIpcDenseLLBlocks, "DDA_IPC_DENSELL_BLOCKS", 0);
+RCCL_PARAM(DdaIpcDenseLLClear, "DDA_IPC_DENSELL_CLEAR", 1);
 // When set, bypass the per-arch tuning table entirely and use base-commit
 // env-var defaults for all thresholds (DDA, CE, symMaxR2).  Useful for
 // isolating arch-table effects without rebuilding.
@@ -1533,6 +1542,44 @@ uint32_t rcclDdaIpcLLWideBlocks(const ncclComm* comm, ncclFunc_t func, size_t to
   return table->ddaIpcLLWide[func].blocks;
 }
 
+// Block budget of the IPC DenseLL AllReduce for this total, 0 when it is off or outside its window: the IPC Simple grid
+// over totalBytes (the grid the IPC kernel would take), under RCCL_DDA_IPC_DENSELL_BLOCKS when set.
+uint32_t rcclDdaIpcDenseLLBudget(const ncclComm* comm, size_t totalBytes) {
+  if (comm == nullptr || !nccl_dda_detail::ddaLLOnIpc(comm) || !nccl_dda_detail::ddaLLRegionReady(comm)) {
+    return 0;
+  }
+  const rcclArchThresholds* table = extAlgoArchTable(comm);
+  int64_t minBytes = table != nullptr ? (int64_t)table->ddaIpcDenseLLArMinBytes : 0;
+  int64_t maxBytes = table != nullptr ? (int64_t)table->ddaIpcDenseLLArMaxBytes : 0;
+  const int64_t param = rcclParamDdaIpcDenseLL();
+  if (param == 0 || (param == kDdaThresholdUnset && (maxBytes == 0 || !rcclParamDdaLL()))) {
+    return 0;
+  }
+  if (maxBytes == 0) {
+    minBytes = 512 * 1024;
+    maxBytes = 1024 * 1024;
+  }
+  if (rcclParamDdaIpcDenseLLMinBytes() != kDdaThresholdUnset) {
+    minBytes = rcclParamDdaIpcDenseLLMinBytes();
+  }
+  if (rcclParamDdaIpcDenseLLMaxBytes() != kDdaThresholdUnset) {
+    maxBytes = rcclParamDdaIpcDenseLLMaxBytes();
+  }
+  if (maxBytes <= 0 || (int64_t)totalBytes < minBytes || (int64_t)totalBytes > maxBytes) {
+    return 0;
+  }
+  uint32_t blocks = nccl_dda_detail::ddaIpcSimpleGeom(totalBytes, 1).first.x;
+  const int64_t cap = rcclParamDdaIpcDenseLLBlocks();
+  if (cap > 0 && (uint32_t)cap < blocks) {
+    blocks = (uint32_t)cap;
+  }
+  return std::max<uint32_t>(blocks, 1);
+}
+
+int rcclDdaIpcDenseLLClear() {
+  return rcclParamDdaIpcDenseLLClear() != 0 ? 1 : 0;
+}
+
 int rcclDdaFabricA2aLL128Threads(const ncclComm* comm, size_t totalBytes) {
   const rcclArchThresholds* table = extAlgoArchTable(comm);
   if (table == nullptr ||
@@ -2162,6 +2209,21 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
     rcclCandSearch cs = { rcclAllReducePreferredBackends(comm), decision, *decision, false /*bestFallbackFound */, false /*bestPreferredFound */ };
     if (!query) INFO(NCCL_TUNING, "AR candidate search: msgBytes=%zu preferred=0x%x CTAPolicy=%d", msgBytes, (unsigned)cs.preferred, (int)comm->config.CTAPolicy);
 
+    // Single-node IPC DenseLL two-shot in its window (rcclDdaIpcDenseLLBudget) ahead of every other candidate; the DDA
+    // LL launcher runs it.
+    if (!symkRequested) {
+      if (const uint32_t arDenseBlocks = ncclAllReduceDdaIpcDenseLLBlocks(comm, count, datatype, op)) {
+        rcclCollDecision cand = *decision;
+        cand.algo = RCCL_DDA_FABRIC_LL;
+        cand.protocol = NCCL_PROTO_LL;
+        cand.nMaxChannels = arDenseBlocks;
+        rcclCandSearchRecord(cs, RCCL_BACKEND_DDA, cand);
+        if (!query) {
+          INFO(NCCL_TUNING, "AR cand DDA-DenseLL(IPC): blocks=%u", arDenseBlocks);
+        }
+      }
+    }
+
     // (3) Eager CE 2-shot (staging buffer). Requires !symkRequested and an
     // initialized ceARTmpBuf (first call, before init, falls through to enqueue).
     // Gated on the raw symk signal, not symEligible: symmetric-window operands copy
@@ -2316,7 +2378,7 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
       } else {
         // Single-node IPC: the LL one-shot (no barrier, no staging copy) up to its cap, then the Simple kernels.
         const size_t arDdaLLMax = rcclDdaLLThreshold(comm, ncclFuncAllReduce);
-        if (arDdaLLMax > 0 && msgBytes <= arDdaLLMax &&
+        if (!cs.bestPreferredFound && arDdaLLMax > 0 && msgBytes <= arDdaLLMax &&
             ncclAllReduceDdaFabricLLEligible(comm, sendbuff, recvbuff, count, datatype, op)) {
           rcclCollDecision cand = *decision;
           cand.algo = RCCL_DDA_FABRIC_LL;

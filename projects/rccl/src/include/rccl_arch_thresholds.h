@@ -237,6 +237,10 @@ struct rcclArchThresholds {
   // Single-node IPC DDA LL one-shots on a wider grid than the IPC kernel they replace, per collective
   // (rcclDdaIpcLLWide). Env ceilings only lower a window.
   rcclDdaIpcLLWide ddaIpcLLWide[RCCL_DDA_FUNC_COUNT];
+
+  // Window in total bytes of the 8-rank single-node IPC DenseLL AllReduce (rcclDdaIpcDenseLLBudget). 0 = off.
+  size_t ddaIpcDenseLLArMinBytes;
+  size_t ddaIpcDenseLLArMaxBytes;
 };
 
 // Compute-partition mode a gfx1250 comm is tuned for (RCCL_TUNING_PARTITION_MODE). It picks

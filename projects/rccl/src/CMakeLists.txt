@@ -159,6 +159,7 @@ set(SRC_FILES
   include/BfdBacktrace.hpp
   algorithms/dda/device/CollCommon.h
   algorithms/dda/device/CollCommon_ll128.h
+  algorithms/dda/device/CollCommon_densell.h
   algorithms/dda/device/dda_kernel_params.h
   algorithms/dda/all_gather/all_gather_dda.h
   algorithms/dda/all_gather/all_gather_dda_fabric.h
@@ -168,6 +169,7 @@ set(SRC_FILES
   algorithms/dda/all_reduce/all_reduce_dda_fabric.h
   algorithms/dda/all_reduce/all_reduce_dda_fabric_ll128.h
   algorithms/dda/all_reduce/all_reduce_dda_ll.h
+  algorithms/dda/all_reduce/all_reduce_dda_ipc_densell.h
   algorithms/dda/all_reduce/all_reduce_dda_ll128.h
   algorithms/dda/all_reduce/all_reduce_dda_ll128_twoshot.h
   algorithms/dda/all_reduce/all_reduce_dda_ll128_peerpar.h

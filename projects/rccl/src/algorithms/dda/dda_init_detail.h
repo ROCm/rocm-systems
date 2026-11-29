@@ -7,6 +7,7 @@
 #pragma once
 
 #include "algorithms/dda/device/CollCommon.h"
+#include "algorithms/dda/device/CollCommon_densell.h"
 #include "algorithms/dda/device/CollCommon_ll128.h"
 #include "algorithms/dda/fabric/fabric_gpu_barrier.h"
 #include "algorithms/dda/ipc/ipc_gpu_barrier.h"
@@ -23,6 +24,8 @@
 static_assert(DDA_IPC_BUFFER_SIZE > dda::common::kDdaIpcLLRegionBytes, "the IPC LL region must leave Simple scratch");
 static_assert(DDA_IPC_BUFFER_SIZE % 16 == 0 && dda::common::kDdaIpcLLRegionBytes % 16 == 0,
               "the IPC LL region offset must be a whole number of 16B LL lines");
+static_assert(DDA_IPC_BUFFER_SIZE > dda::common::kDdaIpcLLRegionBytes + dda::common::kDdaIpcDenseLLRegionBytes,
+              "the IPC LL and DenseLL regions must leave Simple scratch");
 
 #define DDA_FABRIC_MAXBLOCKS 256
 
