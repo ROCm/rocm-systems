@@ -4117,6 +4117,14 @@
           "test_filter": "DdaIpcMPI_WideLL.*"
         },
         {
+          "name": "DDA_IpcWideLL_LoweredTop_8Ranks",
+          "description": "DDA IPC LL calls mixed with the AllGather window while RCCL_DDA_IPC_LL_THRESHOLD sits between the AllGather and ReduceScatter window tops, so the ReduceScatter window calls are left out; the env is cached per process",
+          "test_filter": "DdaIpcMPI_WideLL.InterleavedWithTheOtherLLTiers",
+          "env_variables": {
+            "RCCL_DDA_IPC_LL_THRESHOLD": "262144"
+          }
+        },
+        {
           "name": "DDA_IpcCommLifecycle_8Ranks",
           "description": "DDA IPC must come up, with no HIP error pending, on communicators created after another one is destroyed; needs cuMem, which is cached per process",
           "test_filter": "DdaIpcMPI_CommLifecycle.*",

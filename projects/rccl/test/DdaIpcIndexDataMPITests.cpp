@@ -903,7 +903,7 @@ TEST_F(DdaIpcMPI_WideLL, InterleavedWithTheOtherLLTiers) {
   ncclComm* comm = getActiveCommunicator();
   const bool others = !rcclCeAllReduceEnabled(comm) && rcclDdaLLThreshold(comm, ncclFuncAllReduce) >= (4u << 10) &&
                       rcclDdaLLThreshold(comm, ncclFuncReduceScatter) >= (32u << 10);
-  const bool rsWide = rcclDdaIpcLLWideBlocks(comm, ncclFuncReduceScatter, kRsWindow.minBytes) > 0;
+  const bool rsWide = rcclDdaIpcLLWideBlocks(comm, ncclFuncReduceScatter, kRsWindow.maxBytes) > 0;
   const size_t perRank = fp32Count(kAgWindow.minBytes);
   std::vector<LLOp> ops;
   for (int round = 0; round < 3; ++round) {
