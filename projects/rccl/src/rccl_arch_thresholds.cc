@@ -702,8 +702,8 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
   .forceCeScratch = true,
   .bcRingLLMaxBytes = 0,
   .bcRingLL128MaxBytes = 0,
-  // Two-phase IPC Broadcast beats IPC LL from 256 KiB and the ring to 8 MiB; the pipelined kernel beats the ring to
-  // 64 MiB.
+  // MI350X and MI355X, 8 ranks on one node (SPX): two-phase IPC Broadcast beats IPC LL from 256 KiB and the ring to
+  // 8 MiB, pipelined to 64 MiB.
   .ddaBcIpcMinBytes = 256ULL*1024,
   .ddaBcIpcMaxBytes = 64ULL*1024*1024,
   .ddaBcIpcPipeMinBytes = 8ULL*1024*1024 + 128,

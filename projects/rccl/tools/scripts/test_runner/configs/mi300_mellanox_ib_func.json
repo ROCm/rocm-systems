@@ -2927,6 +2927,11 @@
           "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcBroadcast"
         },
         {
+          "name": "IncompleteCollective_DdaIpcBroadcastPipe",
+          "description": "Rank 7 skips a 512 KiB DDA-IPC Broadcast forced onto the pipelined kernel, so ranks 0-6 wait on its barrier slots; asserts DDA-IPC on 56 blocks via rcclGetCollImplInfo; revoke must unblock stream sync then shrink",
+          "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcBroadcastPipe"
+        },
+        {
           "name": "ShrinkAbort_DisablesDdaOnParent",
           "description": "NCCL_SHRINK_ABORT on an 8-rank DDA-IPC parent: the parent stops selecting DDA and the 7-rank child AllReduce succeeds",
           "test_filter": "RevokeDdaIpcMPITest.ShrinkAbort_DisablesDdaOnParent"

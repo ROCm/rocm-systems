@@ -570,6 +570,7 @@ struct DdaRevokeCase
     int                        expectedAlgo;
     int                        expectedProtocol;
     std::vector<DdaEnvSetting> overrides;
+    int                        expectedMaxChannels = -1; // -1: any
 };
 
 size_t ddaSendElems(ncclFunc_t func, size_t count, int nRanks)
@@ -665,7 +666,8 @@ void runIncompleteDdaRevokeShrink(MPITestBase& test, const DdaRevokeCase& tc)
                   rcclGetCollImplInfo(parent, tc.func, tc.count, ncclFloat32, ncclSum, sendBuf,
                                       recvBuf, /*graphCapturing=*/0, &algo, &protocol,
                                       &maxChannels));
-    const bool pathOk = algo == tc.expectedAlgo && protocol == tc.expectedProtocol;
+    const bool pathOk = algo == tc.expectedAlgo && protocol == tc.expectedProtocol
+                        && (tc.expectedMaxChannels < 0 || maxChannels == tc.expectedMaxChannels);
     if(!tc.overrides.empty())
     {
         const std::string skipReason = mpiCoordinatedSkipReason(
@@ -1092,6 +1094,18 @@ TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcBroadcast)
 {
     runIncompleteDdaRevokeShrink(*this,
                                  {ncclFuncBroadcast, 131072, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
+}
+
+// RCCL_DDA_BC_IPC_PIPE_MIN_BYTES puts the same 512 KiB on the pipelined kernel, on gfx942 too.
+TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcBroadcastPipe)
+{
+    runIncompleteDdaRevokeShrink(*this,
+                                 {ncclFuncBroadcast,
+                                  131072,
+                                  kDdaIpc,
+                                  NCCL_PROTO_SIMPLE,
+                                  {{"RCCL_DDA_BC_IPC_PIPE_MIN_BYTES", "262144"}},
+                                  static_cast<int>(kDdaBcIpcPipeBlocks)});
 }
 
 TEST_F(RevokeDdaIpcMPITest, ShrinkAbort_DisablesDdaOnParent)
