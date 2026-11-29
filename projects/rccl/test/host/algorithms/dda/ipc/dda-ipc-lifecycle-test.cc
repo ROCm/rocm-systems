@@ -41,6 +41,7 @@ constexpr int kRanks = nccl_dda_detail::kDdaNranks;
 constexpr auto kRendezvousTimeout = std::chrono::seconds(3);
 
 int64_t g_ddaEnable = 1;
+thread_local int t_rank = -1;  // the simulated rank of the calling thread
 
 class SimBootstrap {
 public:
@@ -179,7 +180,10 @@ protected:
   void initializeDdaIpcForAllRanks() {
     std::vector<std::thread> threads;
     for (int rank = 0; rank < kRanks; ++rank) {
-      threads.emplace_back([this, rank] { initResults_[rank] = ncclDdaIpcCommInit(comms_[rank].get()); });
+      threads.emplace_back([this, rank] {
+        t_rank = rank;
+        initResults_[rank] = ncclDdaIpcCommInit(comms_[rank].get());
+      });
     }
     for (auto& thread : threads) {
       thread.join();
@@ -212,6 +216,27 @@ protected:
     return count;
   }
 
+  // One rank's local init failure; it must still join every collective its peers enter.
+  enum class Fail { kNone, kScratchAlloc, kScratchExport, kScratchOpen, kMailboxAlloc };
+  static constexpr int kFailRank = 3;
+  bool failsHere(Fail f) const { return fail_ == f && t_rank == kFailRank; }
+
+  void expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail fail) {
+    fail_ = fail;
+    initializeDdaIpcForAllRanks();
+    EXPECT_EQ(0, bootstrap_.timeouts);
+    EXPECT_EQ(0, bootstrap_.desyncs);
+    for (int rank = 0; rank < kRanks; ++rank) {
+      EXPECT_EQ(ncclSuccess, initResults_[rank]) << "rank " << rank;
+      EXPECT_EQ(nullptr, comms_[rank]->ddaIpcMemHandler) << "rank " << rank;
+      EXPECT_EQ(nullptr, comms_[rank]->ddaIpcBarrierState) << "rank " << rank;
+      EXPECT_EQ(nullptr, comms_[rank]->ddaScratch) << "rank " << rank;
+    }
+    EXPECT_EQ(0, openMappingCount());
+    EXPECT_TRUE(liveAllocations_.empty());
+  }
+
+  Fail fail_ = Fail::kNone;
   char archName_[8] = "gfx942";
   uint32_t abortFlags_[kRanks] = {};
   ncclPeerInfo peerInfo_[kRanks] = {};
@@ -243,6 +268,11 @@ protected:
   }};
   ScopedHook<hipError_t(void**, size_t, unsigned)> extMallocHook_{
     g_hipExtMallocWithFlags, [this](void** ptr, size_t size, unsigned) {
+    const bool isScratch = size == DDA_IPC_BUFFER_SIZE;
+    if ((isScratch && failsHere(Fail::kScratchAlloc)) || (!isScratch && failsHere(Fail::kMailboxAlloc))) {
+      *ptr = nullptr;
+      return hipErrorOutOfMemory;
+    }
     *ptr = allocate(size);
     return *ptr == nullptr ? hipErrorOutOfMemory : hipSuccess;
   }};
@@ -281,13 +311,20 @@ protected:
     return hipSuccess;
   }};
   ScopedHook<hipError_t(hipIpcMemHandle_t*, void*)> exportHook_{
-    g_hipIpcGetMemHandle, [](hipIpcMemHandle_t* handle, void* ptr) {
+    g_hipIpcGetMemHandle, [this](hipIpcMemHandle_t* handle, void* ptr) {
     std::memset(handle, 0, sizeof(*handle));
+    if (failsHere(Fail::kScratchExport)) {
+      return hipErrorInvalidValue;
+    }
     std::memcpy(handle, &ptr, sizeof(ptr));
     return hipSuccess;
   }};
   ScopedHook<hipError_t(void**, hipIpcMemHandle_t, unsigned)> openHook_{
     g_hipIpcOpenMemHandle, [this](void** ptr, hipIpcMemHandle_t handle, unsigned) {
+    if (failsHere(Fail::kScratchOpen)) {
+      *ptr = nullptr;
+      return hipErrorInvalidValue;
+    }
     std::memcpy(ptr, &handle, sizeof(*ptr));
     std::lock_guard<std::mutex> lock(memoryMu_);
     ++openMappings_[*ptr];
@@ -372,6 +409,22 @@ TEST_F(DdaIpcLifecycleMicrotest, InitFailureAfterScratchAllocReleasesTheCount) {
     EXPECT_EQ(0u, allocTracker[rank].totalAllocSize) << "rank " << rank;
   }
   EXPECT_TRUE(liveAllocations_.empty());
+}
+
+TEST_F(DdaIpcLifecycleMicrotest, ScratchAllocFailureOnOneRankSkipsDdaIpcWithoutHanging) {
+  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kScratchAlloc);
+}
+
+TEST_F(DdaIpcLifecycleMicrotest, ScratchExportFailureOnOneRankSkipsDdaIpcWithoutHanging) {
+  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kScratchExport);
+}
+
+TEST_F(DdaIpcLifecycleMicrotest, ScratchOpenFailureOnOneRankSkipsDdaIpcWithoutHanging) {
+  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kScratchOpen);
+}
+
+TEST_F(DdaIpcLifecycleMicrotest, MailboxAllocFailureOnOneRankSkipsDdaIpcWithoutHanging) {
+  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kMailboxAlloc);
 }
 
 TEST_F(DdaIpcLifecycleMicrotest, DisabledDdaKeepsScratchForCeScratchCollectives) {
