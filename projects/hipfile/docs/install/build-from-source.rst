@@ -94,7 +94,9 @@ exist for sanitizers, clang-tidy, and documentation generation. Inspect
      - ``/opt/rocm`` or derived from ``ROCM_VERSION``
      - ROCm root used for ``CMAKE_PREFIX_PATH`` and the default install prefix.
    * - ``ROCM_VERSION``
-     - Read from ``${ROCM_PATH}/.info/version`` when unset
+     - Read from ``${ROCM_PATH}/.info/version``, or from
+       ``${ROCM_PATH}/core/.info/version`` in the ROCm 7.11+ layout, when
+       unset or empty
      - ROCm version string for path logic and compatibility checks.
    * - ``CMAKE_INSTALL_PREFIX``
      - ``${ROCM_PATH}`` when left at the CMake default
@@ -124,7 +126,9 @@ exist for sanitizers, clang-tidy, and documentation generation. Inspect
    * - ``CMAKE_BUILD_TYPE``
      - ``RelWithDebInfo``
      - CMake build flavor. Other common values are ``Debug``, ``Release``,
-       ``MinSizeRel``, and ``None``.
+       ``MinSizeRel``, and ``None``. Multi-configuration generators, such as
+       Ninja Multi-Config, ignore it and choose the configuration at build
+       time.
 
 .. note::
 
