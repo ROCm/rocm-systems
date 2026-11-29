@@ -262,12 +262,30 @@ TEST_F(IpcInitMicrotest, CommInit_AllRanksReady_KeepsEpochCells) {
   }
 }
 
-// The Simple paths see the scratch below the LL region; DDA Broadcast LL banks sit in the region.
-TEST_F(IpcInitMicrotest, CommInit_KeepsTheLLRegionOutOfSimpleScratch) {
+// The Simple paths see the scratch below the DenseLL and LL regions; the LL tiers bank in the regions.
+TEST_F(IpcInitMicrotest, CommInit_KeepsTheLLRegionsOutOfSimpleScratch) {
   EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
 
   ASSERT_NE(nullptr, comm_->ddaScratch);
-  EXPECT_EQ(static_cast<size_t>(DDA_IPC_BUFFER_SIZE) - dda::common::kDdaIpcLLRegionBytes, comm_->ddaScratchBytes);
+  EXPECT_EQ(static_cast<size_t>(DDA_IPC_BUFFER_SIZE) - dda::common::kDdaIpcLLRegionBytes -
+              dda::common::kDdaIpcDenseLLRegionBytes,
+            comm_->ddaScratchBytes);
+}
+
+// Fini untracks and frees the whole scratch it allocated: Simple scratch plus both regions.
+TEST_F(IpcInitMicrotest, CommFini_UntracksTheWholeScratch) {
+  const allocationTracker before = allocTracker[comm_->cudaDev];
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+  ASSERT_NE(nullptr, comm_->ddaScratch);
+  EXPECT_EQ(before.totalAllocSize + static_cast<uint64_t>(DDA_IPC_BUFFER_SIZE),
+            allocTracker[comm_->cudaDev].totalAllocSize);
+
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommFini(comm_.get()));
+
+  EXPECT_EQ(nullptr, comm_->ddaScratch);
+  EXPECT_EQ(0u, comm_->ddaScratchBytes);
+  EXPECT_EQ(before.totalAllocSize, allocTracker[comm_->cudaDev].totalAllocSize);
+  EXPECT_EQ(before.totalAlloc, allocTracker[comm_->cudaDev].totalAlloc);
 }
 
 // Both fills go on init's own stream, and a sync of it lands before the ready gather, so no first kernel races them.
@@ -344,7 +362,7 @@ TEST_F(IpcInitMicrotest, CommInit_PeerTableAddsTheLLRegionBases) {
     char* base = static_cast<char*>(r == kRank ? comm_->ddaScratch : FakePeerBase(r));
     EXPECT_EQ(base, table[r]) << "rank " << r;
     EXPECT_EQ(base, static_cast<char*>(comm_->ddaPeerPtrsHost[r])) << "rank " << r;
-    EXPECT_EQ(base + comm_->ddaScratchBytes, table[kNRanks + r]) << "rank " << r;
+    EXPECT_EQ(base + DDA_IPC_BUFFER_SIZE - dda::common::kDdaIpcLLRegionBytes, table[kNRanks + r]) << "rank " << r;
   }
   const nccl_dda_detail::DdaLLRegion region = nccl_dda_detail::ddaLLRegion(comm_.get());
   EXPECT_EQ(static_cast<void**>(comm_->ddaPeerPtrsDev) + kNRanks, region.peers);
@@ -358,6 +376,22 @@ TEST_F(IpcInitMicrotest, CommInit_ZeroFillCoversTheLLRegion) {
   ASSERT_NE(nullptr, comm_->ddaPeerPtrsDev);
   const char* region = static_cast<char* const*>(comm_->ddaPeerPtrsDev)[kNRanks + kRank];
   const std::vector<char> zeros(dda::common::kDdaIpcLLRegionBytes, 0);
+  EXPECT_EQ(0, std::memcmp(zeros.data(), region, zeros.size()));
+}
+
+// The DenseLL region is the 12 MiB right below each LL region base, from the end of Simple scratch, zeroed by init.
+TEST_F(IpcInitMicrotest, CommInit_DenseLLRegionSitsBelowTheLLRegionZeroed) {
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  ASSERT_NE(nullptr, comm_->ddaPeerPtrsDev);
+  char* const* table = static_cast<char* const*>(comm_->ddaPeerPtrsDev);
+  for (int r = 0; r < kNRanks; ++r) {
+    char* base = static_cast<char*>(r == kRank ? comm_->ddaScratch : FakePeerBase(r));
+    EXPECT_EQ(base + comm_->ddaScratchBytes, table[kNRanks + r] - dda::common::kDdaIpcDenseLLRegionBytes)
+      << "rank " << r;
+  }
+  const char* region = table[kNRanks + kRank] - dda::common::kDdaIpcDenseLLRegionBytes;
+  const std::vector<char> zeros(dda::common::kDdaIpcDenseLLRegionBytes, 0);
   EXPECT_EQ(0, std::memcmp(zeros.data(), region, zeros.size()));
 }
 

@@ -1065,10 +1065,21 @@ TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcAllReduce)
     runIncompleteDdaRevokeShrink(*this, {ncclFuncAllReduce, 2048, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
 }
 
-// 512 KiB is above the 256 KiB flat/tree split, so this reaches the three-barrier ddaAllReduceTreeIpc.
+// 2 MiB is above the 256 KiB flat/tree split and the gfx950 DenseLL window, so this reaches the three-barrier
+// ddaAllReduceTreeIpc.
 TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcAllReduceTree)
 {
-    runIncompleteDdaRevokeShrink(*this, {ncclFuncAllReduce, 131072, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
+    runIncompleteDdaRevokeShrink(*this, {ncclFuncAllReduce, 524288, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
+}
+
+// 512 KiB opens the gfx950 DenseLL AllReduce window: 11 blocks poll peer lines until revoked.
+TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcDenseLLAllReduce)
+{
+    if(currentDeviceArch().find("gfx950") == std::string::npos)
+    {
+        GTEST_SKIP() << "The DenseLL AllReduce window is gfx950 only";
+    }
+    runIncompleteDdaRevokeShrink(*this, {ncclFuncAllReduce, 131072, kDdaLL, NCCL_PROTO_LL, {}});
 }
 
 TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcAllGather)

@@ -62,6 +62,12 @@ DEFINE_DDA_BLOCKS(allReduceDdaIpcBlocks, ncclAllReduceDdaIpcBlocks, 111)
 DEFINE_DDA_CAPPED_BLOCKS(allReduceDdaFabricBlocks, ncclAllReduceDdaFabricBlocks, 112)
 DEFINE_DDA_CAPPED_BLOCKS(allReduceDdaFabricLLBlocks, ncclAllReduceDdaFabricLLBlocks, 113)
 DEFINE_DDA_CAPPED_BLOCKS(allReduceDdaFabricLL128Blocks, ncclAllReduceDdaFabricLL128Blocks, 114)
+std::function<uint32_t(ncclComm*, size_t, ncclDataType_t, ncclRedOp_t)> g_allReduceDdaIpcDenseLLBlocks =
+    [](ncclComm*, size_t, ncclDataType_t, ncclRedOp_t) { return 0u; };
+uint32_t ncclAllReduceDdaIpcDenseLLBlocks(ncclComm* comm, size_t count, ncclDataType_t type, ncclRedOp_t op) {
+  return g_allReduceDdaIpcDenseLLBlocks(comm, count, type, op);
+}
+ASSERT_HOOK_MATCHES_PROD(g_allReduceDdaIpcDenseLLBlocks, ncclAllReduceDdaIpcDenseLLBlocks);
 
 DEFINE_DDA_ALLGATHER_ELIGIBLE(allGatherDdaIpcEligible, ncclAllGatherDdaIpcEligible)
 DEFINE_DDA_ALLGATHER_ELIGIBLE(allGatherDdaFabricEligible, ncclAllGatherDdaFabricEligible)

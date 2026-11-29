@@ -3189,7 +3189,7 @@
         },
         {
           "name": "IncompleteCollective_DdaIpcAllReduceTree",
-          "description": "Rank 7 skips a 512 KiB DDA-IPC AllReduce so ranks 0-6 wait in the tree kernel's IpcGpuBarrier; asserts DDA-IPC via rcclGetCollImplInfo; revoke must unblock stream sync then shrink",
+          "description": "Rank 7 skips a 2 MiB DDA-IPC AllReduce so ranks 0-6 wait in the tree kernel's IpcGpuBarrier; asserts DDA-IPC via rcclGetCollImplInfo; revoke must unblock stream sync then shrink",
           "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcAllReduceTree"
         },
         {
@@ -3216,6 +3216,11 @@
           "name": "IncompleteCollective_DdaIpcLLReduceScatterWide",
           "description": "Rank 7 skips a 64 KiB DDA IPC LL one-shot ReduceScatter on the wide grid so ranks 0-6 poll peer flags; asserts DDA LL via rcclGetCollImplInfo; revoke must unblock stream sync then shrink",
           "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLReduceScatterWide"
+        },
+        {
+          "name": "IncompleteCollective_DdaIpcDenseLLAllReduce",
+          "description": "Rank 7 skips a 512 KiB DDA IPC DenseLL AllReduce so ranks 0-6 poll peer lines; asserts DDA LL via rcclGetCollImplInfo; revoke must unblock stream sync then shrink",
+          "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcDenseLLAllReduce"
         },
         {
           "name": "ShrinkAbort_DisablesDdaOnParent",

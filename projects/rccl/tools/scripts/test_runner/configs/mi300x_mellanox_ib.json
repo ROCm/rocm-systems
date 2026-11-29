@@ -3889,6 +3889,11 @@
           }
         },
         {
+          "name": "DDA_IpcDenseLL_8Ranks",
+          "description": "DDA IPC DenseLL AllReduce in its 512 KiB - 1 MiB window: tier and grid at and around both edges, fp32 and 2-byte aligned bf16 data in and out of place, ragged shards, back-to-back calls on alternating banks, graph replays, the readers' line clear and a wrapped flag; data still checked where an arch has no window",
+          "test_filter": "DdaIpcMPI_DenseLL.*"
+        },
+        {
           "name": "DDA_IpcCommLifecycle_8Ranks",
           "description": "DDA IPC must come up, with no HIP error pending, on communicators created after another one is destroyed; needs cuMem, which is cached per process",
           "test_filter": "DdaIpcMPI_CommLifecycle.*",

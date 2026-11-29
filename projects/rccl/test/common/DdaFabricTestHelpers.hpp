@@ -74,7 +74,8 @@ struct DdaFabricMockComm
         comm.ddaIpcMemHandler      = reinterpret_cast<ncclIpcMemHandler*>(0x7);
         comm.ddaFabricMaxBlocks    = 0;
         comm.ddaLLEpochLen         = 256;
-        comm.ddaScratchBytes       = DDA_IPC_BUFFER_SIZE - dda::common::kDdaIpcLLRegionBytes;
+        comm.ddaScratchBytes       = DDA_IPC_BUFFER_SIZE - dda::common::kDdaIpcLLRegionBytes -
+                                     dda::common::kDdaIpcDenseLLRegionBytes;
         comm.nRanks                = nccl_dda_detail::kDdaNranks;
         comm.nNodes                = 1;
         comm.archName              = const_cast<char*>("gfx950");

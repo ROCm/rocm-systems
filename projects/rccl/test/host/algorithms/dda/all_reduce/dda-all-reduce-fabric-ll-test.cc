@@ -6,7 +6,7 @@
 
 // Host-only microtests for src/algorithms/dda/all_reduce/dda_all_reduce_fabric_ll.cu: the LL and LL128 one-shot
 // and two-shot eligibility, their slot sizing from the all_reduce_dda_ll*.h headers, tier selection, the grids,
-// and the launches.
+// the launches, and the IPC DenseLL two-shot's gate, grid and launch.
 
 #include <gtest/gtest.h>
 
@@ -16,6 +16,7 @@
 #include <map>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "../common/DdaFabricTestHelpers.hpp"
 #include "algorithms/dda/DdaCollSeams.h"
@@ -77,6 +78,11 @@ const void* LLTypeTier(bool spread, ncclDataType_t datatype, int nRanks) {
 // Floats in a message of `bytes`.
 constexpr size_t Floats(size_t bytes) {
   return bytes / sizeof(float);
+}
+// The IPC DenseLL two-shot instance of T; it is compiled for the 8-rank IPC comm only.
+template <typename T>
+const void* DenseLL() {
+  return KernelPtr(&dda::common::ddaAllReduceIpcDenseLL<T, 8>);
 }
 template <typename T, int N>
 const void* LL128OneShot() {
@@ -613,6 +619,184 @@ TEST_F(DdaAllReduceFabricLLMicrotest, LLSpreadSelected_NeverOnIpc) {
   EXPECT_TRUE(ddaLLArSpreadSelected(mock_.get(), kBytes, threads));
   mock_.setIpcResourcesPresent();
   EXPECT_FALSE(ddaLLArSpreadSelected(mock_.get(), kBytes, threads));
+}
+
+// A DenseLL line carries 12 payload bytes in 16; a slot is a 6 MiB bank's share; the 16-bit flag is never 0.
+TEST_F(DdaAllReduceFabricLLMicrotest, DenseLLWire_UnitsSlotsAndFlag) {
+  using dda::common::ddaDenseLLFlag;
+  using dda::common::ddaDenseLLSlotUnits;
+  using dda::common::ddaDenseLLUnits;
+  EXPECT_EQ(dda::common::kDdaIpcDenseLLBankBytes, 6u << 20);
+  EXPECT_EQ(2 * dda::common::kDdaIpcDenseLLBankBytes, dda::common::kDdaIpcDenseLLRegionBytes);
+  const std::pair<size_t, size_t> units[] = {{0, 0}, {4, 1}, {12, 1}, {13, 2}, {24, 2}, {65516, 5460}, {65540, 5462}};
+  for (const auto& [bytes, lines] : units) {
+    EXPECT_EQ(ddaDenseLLUnits(bytes), lines) << "bytes " << bytes;
+  }
+  EXPECT_EQ(ddaDenseLLSlotUnits(16), 24576u);
+  EXPECT_EQ(ddaDenseLLSlotUnits(1), (6u << 20) / 16);
+  EXPECT_EQ(ddaDenseLLSlotUnits(0), ddaDenseLLSlotUnits(1));
+  // A bank holds a copies and a reduced slot for each of the 8 ranks.
+  EXPECT_LE(16 * ddaDenseLLSlotUnits(16) * dda::common::kDdaDenseLLLineBytes, dda::common::kDdaIpcDenseLLBankBytes);
+  const std::pair<uint32_t, uint32_t> flags[] = {{0, 1},     {1, 2},     {65534, 65535},
+                                                 {65535, 1}, {65536, 2}, {0xFFFFFFFFu, 1}};
+  for (const auto& [epoch, flag] : flags) {
+    EXPECT_EQ(ddaDenseLLFlag(epoch), flag) << "epoch " << epoch;
+  }
+  for (uint32_t epoch : {2u, 1000u, 65533u, 131069u, 0xFFFF0000u}) {
+    EXPECT_GE(ddaDenseLLFlag(epoch), 1u) << "epoch " << epoch;
+    EXPECT_LE(ddaDenseLLFlag(epoch), 0xFFFFu) << "epoch " << epoch;
+    EXPECT_EQ(ddaDenseLLFlag(epoch), ddaDenseLLFlag(epoch + 65535u)) << "epoch " << epoch;
+  }
+}
+
+// A shard is an eighth of the message in whole dwords; the tail shards are shorter, the last ones may be empty.
+TEST_F(DdaAllReduceFabricLLMicrotest, DenseLLShards_EighthInDwordsWithShortTails) {
+  EXPECT_EQ(ddaArDenseLLShardBytes(1u << 20, 8), 131072u);
+  EXPECT_EQ(ddaArDenseLLShardBytes(512u << 10, 8), 65536u);
+  EXPECT_EQ(ddaArDenseLLShardBytes(524296, 8), 65540u);
+  EXPECT_EQ(ddaArDenseLLShardBytes(12, 8), 4u);
+  struct Case {
+    size_t bytes;
+    size_t shard;
+    std::vector<size_t> lens;
+  };
+  const Case cases[] = {
+    {524296, 65540, {65540, 65540, 65540, 65540, 65540, 65540, 65540, 65516}},
+    {12, 4, {4, 4, 4, 0, 0, 0, 0, 0}},
+    {1u << 20, 131072, std::vector<size_t>(8, 131072)},
+  };
+  for (const Case& c : cases) {
+    std::vector<size_t> lens;
+    for (int r = 0; r < 8; ++r) {
+      lens.push_back(dda::common::ddaDenseLLShardLen(c.bytes, c.shard, r));
+    }
+    EXPECT_EQ(lens, c.lens) << "bytes " << c.bytes;
+  }
+}
+
+// Blocks: the 8-rank comm, sum, fp32/fp16/bf16, whole dwords, a shard that fits a slot, then a block per 512 lines of a
+// shard within the budget for the total and the epoch cells.
+TEST_F(DdaAllReduceFabricLLMicrotest, DenseLLBlocks_GateThenALinePerThreadWithinTheBudget) {
+  mock_.setIpcResourcesPresent();
+  uint32_t budget = 24;
+  size_t seenTotal = 0;
+  g_rcclDdaIpcDenseLLBudget = [&](const ncclComm* c, size_t totalBytes) {
+    EXPECT_EQ(c, mock_.get());
+    seenTotal = totalBytes;
+    return budget;
+  };
+  const auto blocks = [this](size_t count, ncclDataType_t datatype = ncclFloat32, ncclRedOp_t op = ncclSum) {
+    return ncclAllReduceDdaIpcDenseLLBlocks(mock_.get(), count, datatype, op);
+  };
+  EXPECT_EQ(blocks(Floats(1u << 20)), 22u);
+  EXPECT_EQ(seenTotal, 1u << 20);
+  EXPECT_EQ(blocks(Floats(512u << 10)), 11u);
+  EXPECT_EQ(blocks((512u << 10) / 2, ncclBfloat16), 11u);
+  EXPECT_EQ(seenTotal, 512u << 10);
+  EXPECT_EQ(blocks((1u << 20) / 2, ncclFloat16), 22u);
+  EXPECT_EQ(blocks(Floats(524296)), 11u);
+  EXPECT_EQ(blocks(4), 1u) << "16 B: one line a shard";
+  // The largest message whose shard fills a slot (24576 lines of 12 B), and one dword more per shard.
+  EXPECT_EQ(blocks(Floats(8 * 24576 * 12)), 24u);
+  EXPECT_EQ(blocks(Floats(8 * 24576 * 12) + 8), 0u);
+
+  EXPECT_EQ(ncclAllReduceDdaIpcDenseLLBlocks(nullptr, 64, ncclFloat32, ncclSum), 0u);
+  EXPECT_EQ(blocks(0), 0u);
+  for (ncclRedOp_t op : {ncclProd, ncclMax, ncclMin, ncclAvg}) {
+    EXPECT_EQ(blocks(Floats(1u << 20), ncclFloat32, op), 0u) << "op " << op;
+  }
+  for (ncclDataType_t datatype : {ncclInt8, ncclInt32, ncclUint32, ncclFloat64, ncclFloat8e4m3, ncclFloat8e5m2}) {
+    EXPECT_EQ(blocks(1u << 18, datatype), 0u) << "datatype " << datatype;
+  }
+  EXPECT_EQ(blocks((512u << 10) / 2 + 1, ncclBfloat16), 0u) << "not whole dwords";
+  comm().nRanks = 4;
+  seenTotal = 0;
+  EXPECT_EQ(blocks(Floats(1u << 20)), 0u) << "4 ranks";
+  EXPECT_EQ(seenTotal, 0u) << "the budget is not asked off the 8-rank comm";
+  comm().nRanks = 8;
+
+  budget = 0;
+  EXPECT_EQ(blocks(Floats(1u << 20)), 0u) << "outside the window";
+  budget = 8;
+  EXPECT_EQ(blocks(Floats(1u << 20)), 8u);
+  budget = 1;
+  EXPECT_EQ(blocks(Floats(1u << 20)), 1u);
+  budget = 100;
+  EXPECT_EQ(blocks(Floats(1u << 20)), 22u) << "no more blocks than shard lines need";
+  comm().ddaLLEpochLen = 10;
+  EXPECT_EQ(blocks(Floats(1u << 20)), 10u) << "the epoch cells";
+}
+
+// In its window the launcher runs DenseLL ahead of every LL tier: the LL region's peers, the shard, the epoch cells.
+TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_DenseLLTakesTheRegionShardAndEpoch) {
+  mock_.setIpcResourcesPresent();
+  g_rcclDdaIpcDenseLLBudget = [](const ncclComm*, size_t) { return 24u; };
+  g_rcclDdaIpcDenseLLClear = [] { return 0; };
+  const DdaLaunch launch = RunOneLL(Floats(1u << 20));
+  EXPECT_EQ(launch.kernel, DenseLL<float>());
+  EXPECT_EQ(launch.grid.x, 22u);
+  EXPECT_EQ(launch.grid.y, 1u);
+  EXPECT_EQ(launch.block.x, 512u);
+  EXPECT_EQ(launch.stream, kStream);
+  EXPECT_EQ(launch.startEvent, nullptr);
+  EXPECT_EQ(launch.stopEvent, kStopEvent);
+  ASSERT_EQ(launch.args.size(), 10u);
+  EXPECT_EQ(launch.Arg<void**>(0), mock_.ipcLLPeers<void>());
+  EXPECT_EQ(launch.Arg<char*>(1), kRecvbuff);
+  EXPECT_EQ(launch.Arg<const char*>(2), kSendbuff);
+  EXPECT_EQ(launch.Arg<size_t>(3), 1u << 20);
+  EXPECT_EQ(launch.Arg<size_t>(4), 131072u);
+  EXPECT_EQ(launch.Arg<int>(5), 5);
+  EXPECT_EQ(launch.Arg<uint32_t*>(6), comm().ddaLLEpochDev);
+  EXPECT_EQ(launch.Arg<int>(7), 256);
+  EXPECT_EQ(launch.Arg<int>(8), 0) << "RCCL_DDA_IPC_DENSELL_CLEAR=0";
+  EXPECT_EQ(launch.Arg<dda::common::DdaKernelParams>(9).flag, comm().abortFlagDev);
+  g_rcclDdaIpcDenseLLClear = [] { return 1; };
+  EXPECT_EQ(RunOneLL(Floats(1u << 20)).Arg<int>(8), 1);
+  // In place is one buffer; nothing in the decision reads it.
+  g_ddaLaunches.clear();
+  ASSERT_EQ(ncclAllReduceDdaFabricLL(kSendbuff, kSendbuff, Floats(1u << 20), ncclFloat32, ncclSum, mock_.get(), kStream,
+                                     {}),
+            ncclSuccess);
+  EXPECT_EQ(Only().kernel, DenseLL<float>());
+  EXPECT_EQ(Only().Arg<char*>(1), kSendbuff);
+  EXPECT_EQ(Only().grid.x, 22u);
+  g_hipGetLastError = [] { return hipErrorLaunchFailure; };
+  EXPECT_EQ(RunLL(Floats(1u << 20)), ncclUnhandledCudaError);
+}
+
+// Each datatype launches its own instance; a message that is not a multiple of 8 dwords gets the dword-rounded shard.
+TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_DenseLLEachDatatypeAndARaggedShard) {
+  mock_.setIpcResourcesPresent();
+  g_rcclDdaIpcDenseLLBudget = [](const ncclComm*, size_t) { return 24u; };
+  DdaLaunch launch = RunOneLL((512u << 10) / 2, ncclBfloat16);
+  EXPECT_EQ(launch.kernel, DenseLL<bf16>());
+  EXPECT_EQ(launch.Arg<size_t>(3), 512u << 10);
+  EXPECT_EQ(launch.Arg<size_t>(4), 65536u);
+  EXPECT_EQ(launch.grid.x, 11u);
+  EXPECT_EQ(RunOneLL((512u << 10) / 2, ncclFloat16).kernel, DenseLL<half>());
+  launch = RunOneLL(Floats(524296));
+  EXPECT_EQ(launch.kernel, DenseLL<float>());
+  EXPECT_EQ(launch.Arg<size_t>(3), 524296u);
+  EXPECT_EQ(launch.Arg<size_t>(4), 65540u);
+  EXPECT_EQ(launch.grid.x, 11u);
+}
+
+// With no DenseLL blocks for the message the launcher keeps the LL one-shot it ran before.
+TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_NoDenseLLBlocksKeepsTheLLOneShot) {
+  mock_.setIpcResourcesPresent();
+  size_t asked = 0;
+  g_rcclDdaIpcDenseLLBudget = [&](const ncclComm*, size_t) {
+    ++asked;
+    return 0u;
+  };
+  EXPECT_EQ(RunOneLL(64).kernel, (LLOneShot<float, 8>()));
+  EXPECT_EQ(asked, 1u);
+  // In the window, 126 B is not whole dwords: no DenseLL, and no LL tier claims it either.
+  g_rcclDdaIpcDenseLLBudget = [](const ncclComm*, size_t) { return 24u; };
+  g_ddaLaunches.clear();
+  EXPECT_EQ(RunLL(63, ncclBfloat16), ncclInternalError);
+  EXPECT_TRUE(g_ddaLaunches.empty());
 }
 
 // Two-shot LL: a block per 1024 packets of one shard.

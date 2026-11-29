@@ -16,6 +16,9 @@
  *
  * DdaIpcMPI_WideLL: IPC LL one-shots on their wide grids in the table windows (gfx950, gfx942), at the default env.
  *
+ * DdaIpcMPI_DenseLL: the IPC DenseLL AllReduce two-shot in its 512 KiB - 1 MiB window (gfx950), at the default env.
+ * With RCCL_DDA_IPC_DENSELL=0, or where no window is set, the same calls run on the fallback and are still checked.
+ *
  * DdaIpcMPI_CommLifecycle: DDA IPC must come up on a communicator created after another one is destroyed. It needs
  * cuMem, and NCCL_CUMEM_ENABLE is cached at the first read, so run this suite in its own process.
  *
@@ -23,6 +26,7 @@
  *   mpirun -np 8 ./rccl-UnitTestsMPI --gtest_filter=DdaIpcMPI_IndexData.*
  *   RCCL_DDA_IPC_LL_THRESHOLD=2097152 mpirun -np 8 ./rccl-UnitTestsMPI --gtest_filter=DdaIpcMPI_LL.*
  *   mpirun -np 8 ./rccl-UnitTestsMPI --gtest_filter=DdaIpcMPI_WideLL.*
+ *   mpirun -np 8 ./rccl-UnitTestsMPI --gtest_filter=DdaIpcMPI_DenseLL.*
  *   mpirun -np 8 ./rccl-UnitTestsMPI --gtest_filter=DdaIpcMPI_CommLifecycle.*
  */
 
@@ -213,9 +217,12 @@ protected:
     // 16 B rule) holds.
     ncclComm* comm = getActiveCommunicator();
     const size_t total = sendCount * elem;
-    const bool ll = (total <= rcclDdaLLThreshold(comm, func) || rcclDdaIpcLLWideBlocks(comm, func, total) > 0) &&
-                    (rs ? ncclReduceScatterDdaFabricLLEligible : ncclAllReduceDdaFabricLLEligible)(
-                      comm, sendBuf, recvBuf, c.count, c.dtype, ncclSum);
+    // DenseLL runs AllReduce on the LL launcher in its own window.
+    const bool dense = !rs && ncclAllReduceDdaIpcDenseLLBlocks(comm, c.count, c.dtype, ncclSum) > 0;
+    const bool ll = dense ||
+                    ((total <= rcclDdaLLThreshold(comm, func) || rcclDdaIpcLLWideBlocks(comm, func, total) > 0) &&
+                     (rs ? ncclReduceScatterDdaFabricLLEligible : ncclAllReduceDdaFabricLLEligible)(
+                       comm, sendBuf, recvBuf, c.count, c.dtype, ncclSum));
     expectAlgo(func, c.count, c.dtype, sendBuf, recvBuf, ll ? RCCL_DDA_FABRIC_LL : RCCL_DDA_IPC, tag);
     if (HasFailure() || IsSkipped()) {
       return;
@@ -1016,6 +1023,306 @@ TEST_F(DdaIpcMPI_WideLL, GraphReplays) {
   }
   EXPECT_EQ(hipSuccess, hipGraphExecDestroy(graphExec));
   EXPECT_EQ(hipSuccess, hipGraphDestroy(graph));
+}
+
+// DenseLL fp32 counts: the 512 KiB and 1 MiB window edges, and 524296 B, which is no multiple of 12 B: shards of
+// 65540 B (5462 lines, the last one 8 B) and a last shard of 65516 B.
+constexpr size_t kDenseLoCount = (512u << 10) / sizeof(float);
+constexpr size_t kDenseHiCount = (1u << 20) / sizeof(float);
+constexpr size_t kDenseRaggedCount = 524296 / sizeof(float);
+// The 16-bit DenseLL flag and the bank (epoch & 1) both recur every 2 * 65535 epochs.
+constexpr uint32_t kDenseFlagBankPeriod = 2u * 65535u;
+// Mirrors kDdaIpcDenseLLRegionBytes in CollCommon_densell.h: the region right past the Simple scratch.
+constexpr size_t kDenseLLRegionBytes = 12u << 20;
+
+// The IPC DenseLL AllReduce at the default env: DdaIpcMPI_LL's ops, each expected on DenseLL where it has blocks.
+class DdaIpcMPI_DenseLL : public DdaIpcMPI_LL {
+protected:
+  void SetUp() override {
+    DdaIpcMPI_IndexData::SetUp();
+  }
+
+  uint32_t denseBlocks(size_t count, ncclDataType_t dtype) {
+    return ncclAllReduceDdaIpcDenseLLBlocks(getActiveCommunicator(), count, dtype, ncclSum);
+  }
+
+  // Skips every rank together unless DenseLL takes both window edges.
+  void requireDense() {
+    const bool on = denseBlocks(kDenseLoCount, ncclFloat32) > 0 && denseBlocks(kDenseHiCount, ncclFloat32) > 0;
+    const std::string skip = mpiCoordinatedSkipReason(!on, "no DenseLL window on this arch or env");
+    if (!skip.empty()) {
+      GTEST_SKIP() << skip;
+    }
+  }
+
+  // On every rank: an AllReduce DenseLL has blocks for runs on the DDA LL launcher on those blocks, and the other LL
+  // ops on the LL one-shot; an AllReduce with no DenseLL blocks may take any path.
+  void expectDenseTier(const LLOp& op, int capturing) {
+    if (op.func != ncclFuncAllReduce) {
+      expectAlgo(op.func, op.count, op.dtype, op.sendBuf, op.recvBuf, kTierLL, tag(op), capturing);
+      return;
+    }
+    const uint32_t blocks = denseBlocks(op.count, op.dtype);
+    if (blocks == 0) {
+      return;
+    }
+    int algo = -1;
+    int protocol = -1;
+    int maxChannels = -1;
+    ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(getActiveCommunicator(), op.func, op.count, op.dtype, ncclSum,
+                                                   op.sendBuf, op.recvBuf, capturing, &algo, &protocol, &maxChannels));
+    const bool ok = algo == kTierLL && maxChannels == static_cast<int>(blocks);
+    EXPECT_TRUE(ok) << "Rank " << rank_ << ": " << tag(op) << " selected algo " << algo << " on " << maxChannels
+                    << " channels, not DenseLL on " << blocks;
+    expectAllRanksOk(ok, tag(op));
+  }
+
+  // DdaIpcMPI_LL::prepareAll with expectDenseTier. Same on every rank.
+  bool prepareDense(std::vector<LLOp>& ops, int capturing = 0) {
+    for (LLOp& op : ops) {
+      prepare(op);
+      if (!allRanksGoOn(op)) {
+        return false;
+      }
+      expectDenseTier(op, capturing);
+      if (!allRanksGoOn(op)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // prepareDense, then launches all back to back with no sync and checks every element. Same on every rank.
+  bool runDense(std::vector<LLOp>& ops) {
+    if (!prepareDense(ops)) {
+      return false;
+    }
+    launchAll(ops);
+    return ops.empty() || allRanksGoOn(ops.back());
+  }
+
+  // Each AllReduce alone, out of place and in place. Returns true on every rank or on none.
+  bool runDenseEach(ncclDataType_t dtype, std::initializer_list<size_t> counts, size_t offsetBytes = 0) {
+    for (size_t count : counts) {
+      for (bool inPlace : {false, true}) {
+        std::vector<LLOp> ops;
+        ops.emplace_back(ncclFuncAllReduce, dtype, count, inPlace, 0, offsetBytes);
+        if (!runDense(ops)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  // This rank's epoch cell 0, which every rank must hold alike. Returns false on every rank or on none.
+  bool sharedEpoch(uint32_t* epoch) {
+    *epoch = 0;
+    const hipError_t err = hipMemcpy(epoch, getActiveCommunicator()->ddaLLEpochDev, sizeof(*epoch),
+                                     hipMemcpyDeviceToHost);
+    uint32_t lo = *epoch;
+    uint32_t hi = *epoch;
+    MPI_Allreduce(MPI_IN_PLACE, &lo, 1, MPI_UINT32_T, MPI_MIN, MPI_COMM_WORLD);
+    MPI_Allreduce(MPI_IN_PLACE, &hi, 1, MPI_UINT32_T, MPI_MAX, MPI_COMM_WORLD);
+    const bool ok = err == hipSuccess && lo == hi;
+    EXPECT_TRUE(ok) << "Rank " << rank_ << ": epoch cell 0 = " << *epoch << ", ranks hold " << lo << " to " << hi;
+    return expectAllRanksOk(ok, "epoch cell 0");
+  }
+};
+
+// The window and its grid follow the table (gfx950: 512 KiB - 1 MiB, both edges in) or RCCL_DDA_IPC_DENSELL: a block
+// per 512 lines of a shard, 11 at 512 KiB and 22 at 1 MiB; none one dword outside or on a bf16 count of half dwords.
+TEST_F(DdaIpcMPI_DenseLL, TierFollowsTheWindow) {
+  ncclComm* comm = getActiveCommunicator();
+  const std::string arch = comm->archName != nullptr ? comm->archName : "";
+  const char* force = std::getenv("RCCL_DDA_IPC_DENSELL");
+  const bool moved = std::getenv("RCCL_DDA_IPC_DENSELL_MIN_BYTES") != nullptr ||
+                     std::getenv("RCCL_DDA_IPC_DENSELL_MAX_BYTES") != nullptr ||
+                     std::getenv("RCCL_DDA_IPC_DENSELL_BLOCKS") != nullptr || std::getenv("RCCL_DDA_LL") != nullptr;
+  const std::string skip = mpiCoordinatedSkipReason(moved, "a DenseLL or DDA LL env var moves the window");
+  if (!skip.empty()) {
+    GTEST_SKIP() << skip;
+  }
+  const bool forcedOff = force != nullptr && std::strtoll(force, nullptr, 10) == 0;
+  const bool on = !forcedOff && (force != nullptr || arch.rfind("gfx950", 0) == 0);
+  struct Case {
+    size_t count;
+    ncclDataType_t dtype;
+    uint32_t blocks;  // in the window
+  };
+  const Case cases[] = {{kDenseLoCount - 1, ncclFloat32, 0},       {kDenseLoCount, ncclFloat32, 11},
+                        {kDenseRaggedCount, ncclFloat32, 11},      {kDenseHiCount, ncclFloat32, 22},
+                        {kDenseHiCount + 1, ncclFloat32, 0},       {2 * kDenseLoCount, ncclBfloat16, 11},
+                        {2 * kDenseLoCount + 1, ncclBfloat16, 0}};
+  for (const Case& c : cases) {
+    LLOp op(ncclFuncAllReduce, c.dtype, c.count);
+    prepare(op);
+    if (!allRanksGoOn(op)) {
+      return;
+    }
+    const uint32_t want = on ? c.blocks : 0;
+    const uint32_t got = denseBlocks(c.count, c.dtype);
+    int algo = -1;
+    int protocol = -1;
+    int maxChannels = -1;
+    ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllReduce, c.count, c.dtype, ncclSum, op.sendBuf,
+                                                   op.recvBuf, 0, &algo, &protocol, &maxChannels));
+    // Outside the window the IPC LL cap (4 KiB on the tables) is far below these sizes: no LL tier.
+    const bool ok = got == want && (want > 0 ? algo == kTierLL : algo != kTierLL);
+    EXPECT_TRUE(ok) << "Rank " << rank_ << ": " << tag(op) << ": DenseLL blocks " << got << " (want " << want
+                    << "), algo " << algo;
+    if (!expectAllRanksOk(ok, tag(op))) {
+      return;
+    }
+  }
+}
+
+// fp32 at both window edges, inside it and with ragged shards, in and out of place; every element on every rank.
+TEST_F(DdaIpcMPI_DenseLL, AllReduceFp32) {
+  runDenseEach(ncclFloat32, {kDenseLoCount, kDenseLoCount * 3 / 2, kDenseHiCount, kDenseRaggedCount});
+}
+
+// bf16 on 2-byte aligned buffers at both edges and with ragged shards; an odd count is no whole dwords and falls back.
+TEST_F(DdaIpcMPI_DenseLL, AllReduceBf16TwoByteAligned) {
+  if (!runDenseEach(ncclBfloat16, {2 * kDenseLoCount, 2 * kDenseHiCount, 2 * kDenseRaggedCount}, /*offsetBytes=*/2)) {
+    return;
+  }
+  runDenseEach(ncclBfloat16, {2 * kDenseLoCount + 3}, /*offsetBytes=*/2);
+}
+
+// DenseLL calls back to back with no sync, so consecutive ones take alternate banks, with LL one-shot and ReduceScatter
+// window calls between some of them that shift the shared epoch by one; in place, ragged and 2-byte aligned bf16.
+TEST_F(DdaIpcMPI_DenseLL, BackToBackAlternatingBanks) {
+  ncclComm* comm = getActiveCommunicator();
+  const bool arLL = !rcclCeAllReduceEnabled(comm) && rcclDdaLLThreshold(comm, ncclFuncAllReduce) >= (4u << 10);
+  const bool rsWide = rcclDdaIpcLLWideBlocks(comm, ncclFuncReduceScatter, 64u << 10) > 0;
+  std::vector<LLOp> ops;
+  for (int round = 0; round < 4; ++round) {
+    ops.emplace_back(ncclFuncAllReduce, ncclFloat32, kDenseLoCount, round == 1);
+    ops.emplace_back(ncclFuncAllReduce, ncclFloat32, kDenseHiCount, round == 2);
+    if (arLL && round % 2 == 1) {
+      ops.emplace_back(ncclFuncAllReduce, ncclFloat32, 1024);
+    }
+    ops.emplace_back(ncclFuncAllReduce, ncclBfloat16, 2 * kDenseLoCount, round == 3, 0, /*offsetBytes=*/2);
+    if (rsWide && round == 2) {
+      ops.emplace_back(ncclFuncReduceScatter, ncclFloat32, fp32Count(64u << 10));
+    }
+    ops.emplace_back(ncclFuncAllReduce, ncclFloat32, kDenseRaggedCount, round == 0);
+  }
+  runDense(ops);
+}
+
+// Captured DenseLL calls take their flags and banks from the epoch cells at replay, with eager DenseLL calls between.
+TEST_F(DdaIpcMPI_DenseLL, GraphReplays) {
+  std::vector<LLOp> ops;
+  ops.emplace_back(ncclFuncAllReduce, ncclFloat32, kDenseHiCount);
+  ops.emplace_back(ncclFuncAllReduce, ncclFloat32, kDenseLoCount, /*inPlace=*/true);
+  ops.emplace_back(ncclFuncAllReduce, ncclBfloat16, 2 * kDenseRaggedCount, false, 0, /*offsetBytes=*/2);
+  if (!prepareDense(ops, /*capturing=*/1)) {
+    return;
+  }
+  hipGraph_t graph = nullptr;
+  hipGraphExec_t graphExec = nullptr;
+  ASSERT_MPI_EQ(hipSuccess, hipStreamBeginCapture(getActiveStream(), hipStreamCaptureModeThreadLocal));
+  for (const LLOp& op : ops) {
+    ASSERT_MPI_EQ(ncclSuccess, launch(op));
+  }
+  ASSERT_MPI_EQ(hipSuccess, hipStreamEndCapture(getActiveStream(), &graph));
+  ASSERT_MPI_EQ(hipSuccess, hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
+  for (int replay = 0; replay < 4; ++replay) {
+    ASSERT_MPI_EQ(hipSuccess, hipGraphLaunch(graphExec, getActiveStream()));
+    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+    for (LLOp& op : ops) {
+      verify(op);
+      // Clear the outputs and put back the in-place input, so the next replay has to write them again.
+      ASSERT_MPI_EQ(hipSuccess, hipMemset(op.recvBuf, 0xFF, recvCount(op) * elemBytes(op.dtype)));
+      ASSERT_MPI_EQ(hipSuccess, fillSend(op));
+    }
+    if (!allRanksGoOn(ops.back())) {
+      break;
+    }
+    if (replay % 2 == 0) {
+      std::vector<LLOp> step;
+      step.emplace_back(ncclFuncAllReduce, ncclFloat32, kDenseLoCount);
+      if (!runDense(step)) {
+        break;
+      }
+    }
+  }
+  EXPECT_EQ(hipSuccess, hipGraphExecDestroy(graphExec));
+  EXPECT_EQ(hipSuccess, hipGraphDestroy(graph));
+}
+
+// A rank's DenseLL region holds only zeros after its call: its readers zeroed every line the peers wrote into it.
+TEST_F(DdaIpcMPI_DenseLL, ReadersLeaveTheRegionZeroed) {
+  requireDense();
+  if (IsSkipped()) {
+    return;
+  }
+  const char* clear = std::getenv("RCCL_DDA_IPC_DENSELL_CLEAR");
+  const std::string skip =
+    mpiCoordinatedSkipReason(clear != nullptr && std::strtoll(clear, nullptr, 10) == 0, "DenseLL line clear off");
+  if (!skip.empty()) {
+    GTEST_SKIP() << skip;
+  }
+  const ncclComm* comm = getActiveCommunicator();
+  const char* region = static_cast<const char*>(comm->ddaScratch) + comm->ddaScratchBytes;
+  std::vector<uint32_t> words(kDenseLLRegionBytes / sizeof(uint32_t));
+  for (size_t count : {kDenseHiCount, kDenseRaggedCount, kDenseLoCount}) {
+    std::vector<LLOp> ops;
+    ops.emplace_back(ncclFuncAllReduce, ncclFloat32, count);
+    if (!runDense(ops)) {
+      return;
+    }
+    ASSERT_MPI_EQ(hipSuccess, hipMemcpy(words.data(), region, words.size() * sizeof(uint32_t), hipMemcpyDeviceToHost));
+    const size_t first = std::find_if(words.begin(), words.end(), [](uint32_t w) { return w != 0; }) - words.begin();
+    const bool zero = first == words.size();
+    EXPECT_TRUE(zero) << "Rank " << rank_ << ": count " << count << ": region byte " << first * sizeof(uint32_t)
+                      << " holds " << (zero ? 0 : words[first]);
+    if (!expectAllRanksOk(zero, "DenseLL region after count " + std::to_string(count))) {
+      return;
+    }
+  }
+}
+
+// The flag and bank of a call recur 2 * 65535 epochs later. Moving the epoch cells there, a call with other data meets
+// the last call's flag on its bank; it must still take only lines its peers wrote, as the readers zeroed the old ones.
+TEST_F(DdaIpcMPI_DenseLL, WrappedFlagTakesNoStaleLine) {
+  requireDense();
+  if (IsSkipped()) {
+    return;
+  }
+  const char* clear = std::getenv("RCCL_DDA_IPC_DENSELL_CLEAR");
+  const std::string skip =
+    mpiCoordinatedSkipReason(clear != nullptr && std::strtoll(clear, nullptr, 10) == 0, "DenseLL line clear off");
+  if (!skip.empty()) {
+    GTEST_SKIP() << skip;
+  }
+  std::vector<LLOp> first;
+  first.emplace_back(ncclFuncAllReduce, ncclFloat32, kDenseHiCount);
+  if (!runDense(first)) {
+    return;
+  }
+  uint32_t epoch = 0;
+  if (!sharedEpoch(&epoch)) {
+    return;
+  }
+  // The next call takes cell + 1: the epoch one period after the call above.
+  const ncclComm* comm = getActiveCommunicator();
+  const std::vector<uint32_t> cells(comm->ddaLLEpochLen, epoch + kDenseFlagBankPeriod - 1);
+  ASSERT_MPI_EQ(hipSuccess,
+                hipMemcpy(comm->ddaLLEpochDev, cells.data(), cells.size() * sizeof(uint32_t), hipMemcpyHostToDevice));
+  // Other shard bounds, so the old lines carry other values for every shard but the first.
+  std::vector<LLOp> second;
+  second.emplace_back(ncclFuncAllReduce, ncclFloat32, kDenseLoCount);
+  if (!runDense(second)) {
+    return;
+  }
+  uint32_t after = 0;
+  if (!sharedEpoch(&after)) {
+    return;
+  }
+  EXPECT_EQ(epoch + kDenseFlagBankPeriod, after) << "Rank " << rank_ << ": the call did not take the moved epoch";
 }
 
 class DdaIpcMPI_CommLifecycle : public MPITestBase {

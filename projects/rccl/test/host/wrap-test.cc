@@ -46,6 +46,7 @@
 #include <functional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "../common/LogCapture.hpp"                 // RcclUnitTesting::CaptureLog
 #include "../common/ProcessIsolatedTestRunner.hpp"  // RUN_ISOLATED_TEST
@@ -13114,6 +13115,237 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_IpcLLWithinItsCapThenIpcSimple) {
       EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, select(1024).algo) << "RCCL_DDA_THRESHOLD=0";
       g_loadParam = IpcLLParams(-1, -1, -1, -1, -1, /*ignoreTable=*/1);
       EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, select(1024).algo) << "RCCL_IGNORE_ARCH_TABLE=1";
+      DeleteCommWithArch(comm);
+    }
+  });
+}
+
+namespace {
+// The DenseLL env vars, the DDA LL switch and RCCL_IGNORE_ARCH_TABLE; < 0 leaves one unset.
+struct DenseLLEnv {
+  int64_t dense = -1;
+  int64_t minBytes = -1;
+  int64_t maxBytes = -1;
+  int64_t blocks = -1;
+  int64_t clear = -1;
+  int64_t ddaLL = -1;
+  int64_t ignoreTable = -1;
+};
+
+auto DenseLLParams(const DenseLLEnv& e) {
+  return [e](const char* env, int64_t def) -> int64_t {
+    const auto pick = [def](int64_t v) { return v < 0 ? def : v; };
+    if (std::strcmp(env, "RCCL_DDA_IPC_DENSELL") == 0) {
+      return pick(e.dense);
+    }
+    if (std::strcmp(env, "RCCL_DDA_IPC_DENSELL_MIN_BYTES") == 0) {
+      return pick(e.minBytes);
+    }
+    if (std::strcmp(env, "RCCL_DDA_IPC_DENSELL_MAX_BYTES") == 0) {
+      return pick(e.maxBytes);
+    }
+    if (std::strcmp(env, "RCCL_DDA_IPC_DENSELL_BLOCKS") == 0) {
+      return pick(e.blocks);
+    }
+    if (std::strcmp(env, "RCCL_DDA_IPC_DENSELL_CLEAR") == 0) {
+      return pick(e.clear);
+    }
+    return IpcLLParams(-1, e.ddaLL, -1, -1, -1, e.ignoreTable)(env, def);
+  };
+}
+
+// The IPC comm with the LL region DenseLL stages in: scratch, the peer table and the epoch cells, as after init.
+ncclComm* MakeDenseLLComm(const char* arch) {
+  ncclComm* comm = MakeBroadcastComm(arch, /*ipc=*/true);
+  comm->ddaScratch = reinterpret_cast<void*>(0x10);
+  comm->ddaPeerPtrsDev = reinterpret_cast<void*>(0x20);
+  comm->ddaLLEpochDev = reinterpret_cast<uint32_t*>(0x30);
+  comm->ddaLLEpochLen = 256;
+  return comm;
+}
+
+// The budget at, inside and one dword outside the 512 KiB - 1 MiB window.
+std::vector<uint32_t> DenseLLWindow(const ncclComm* comm) {
+  std::vector<uint32_t> budgets;
+  for (size_t total : {512 * kKiB - 4, 512 * kKiB, 768 * kKiB, 1 * kMiB, 1 * kMiB + 4}) {
+    budgets.push_back(rcclDdaIpcDenseLLBudget(comm, total));
+  }
+  return budgets;
+}
+
+const std::vector<uint32_t> kDenseLLOn = {0, 24, 24, 24, 0};
+const std::vector<uint32_t> kDenseLLOff = {0, 0, 0, 0, 0};
+}  // namespace
+
+// The DenseLL AllReduce window: 512 KiB to 1 MiB, both edges in, on the IPC Simple grid (24 blocks); gfx950 only.
+TEST(WrapMicrotestIsolated, DdaIpcDenseLLBudget_Gfx950TableWindow) {
+  RUN_ISOLATED_TEST("Wrap_DdaIpcDenseLLBudget_Gfx950TableWindow", []() {
+    for (const char* arch : {"gfx950", "gfx942"}) {
+      SCOPED_TRACE(arch);
+      ncclComm* comm = MakeDenseLLComm(arch);
+      g_loadParam = DenseLLParams({});
+      EXPECT_EQ(DenseLLWindow(comm), std::strcmp(arch, "gfx950") == 0 ? kDenseLLOn : kDenseLLOff);
+      DeleteCommWithArch(comm);
+    }
+  });
+}
+
+// RCCL_DDA_IPC_DENSELL: 0 off, any other value on (512 KiB - 1 MiB where the table sets no window); MIN/MAX move a
+// window without turning it on; RCCL_DDA_LL=0 turns the table's off, not a forced one; BLOCKS only lowers the grid.
+TEST(WrapMicrotestIsolated, DdaIpcDenseLLBudget_EnvOffForceWindowAndCap) {
+  RUN_ISOLATED_TEST("Wrap_DdaIpcDenseLLBudget_EnvOffForceWindowAndCap", []() {
+    for (const char* arch : {"gfx950", "gfx942"}) {
+      SCOPED_TRACE(arch);
+      ncclComm* comm = MakeDenseLLComm(arch);
+      const bool table = std::strcmp(arch, "gfx950") == 0;
+      DenseLLEnv e;
+      e.dense = 0;
+      g_loadParam = DenseLLParams(e);
+      EXPECT_EQ(DenseLLWindow(comm), kDenseLLOff) << "RCCL_DDA_IPC_DENSELL=0";
+      for (int64_t force : {1, 4}) {
+        e.dense = force;
+        g_loadParam = DenseLLParams(e);
+        EXPECT_EQ(DenseLLWindow(comm), kDenseLLOn) << "RCCL_DDA_IPC_DENSELL=" << force;
+      }
+
+      e = DenseLLEnv{};
+      e.minBytes = 64 * kKiB;
+      e.maxBytes = 2 * kMiB;
+      g_loadParam = DenseLLParams(e);
+      std::vector<uint32_t> wide;
+      for (size_t total : {64 * kKiB - 4, 64 * kKiB, 128 * kKiB, 2 * kMiB, 2 * kMiB + 4}) {
+        wide.push_back(rcclDdaIpcDenseLLBudget(comm, total));
+      }
+      const std::vector<uint32_t> wideOn = {0, 8, 16, 24, 0};
+      EXPECT_EQ(wide, table ? wideOn : kDenseLLOff) << "MIN/MAX_BYTES move the table's window";
+      e.dense = 1;
+      g_loadParam = DenseLLParams(e);
+      EXPECT_EQ(8u, rcclDdaIpcDenseLLBudget(comm, 64 * kKiB)) << "forced, with MIN/MAX_BYTES";
+      e.minBytes = 768 * kKiB;
+      e.maxBytes = -1;
+      g_loadParam = DenseLLParams(e);
+      EXPECT_EQ(DenseLLWindow(comm), (std::vector<uint32_t>{0, 0, 24, 24, 0})) << "MIN_BYTES alone";
+      e.minBytes = -1;
+      e.maxBytes = 0;
+      g_loadParam = DenseLLParams(e);
+      EXPECT_EQ(DenseLLWindow(comm), kDenseLLOff) << "MAX_BYTES=0";
+
+      e = DenseLLEnv{};
+      e.ddaLL = 0;
+      g_loadParam = DenseLLParams(e);
+      EXPECT_EQ(DenseLLWindow(comm), kDenseLLOff) << "RCCL_DDA_LL=0";
+      e.dense = 1;
+      g_loadParam = DenseLLParams(e);
+      EXPECT_EQ(DenseLLWindow(comm), kDenseLLOn) << "RCCL_DDA_LL=0, forced";
+
+      // gfx950 and gfx942 keep their table under RCCL_IGNORE_ARCH_TABLE (extAlgoArchTable).
+      e = DenseLLEnv{};
+      e.ignoreTable = 1;
+      g_loadParam = DenseLLParams(e);
+      EXPECT_EQ(DenseLLWindow(comm), table ? kDenseLLOn : kDenseLLOff) << "RCCL_IGNORE_ARCH_TABLE=1";
+
+      e = DenseLLEnv{};
+      e.dense = 1;
+      e.blocks = 8;
+      g_loadParam = DenseLLParams(e);
+      EXPECT_EQ(8u, rcclDdaIpcDenseLLBudget(comm, 1 * kMiB)) << "BLOCKS=8";
+      e.blocks = 100;
+      g_loadParam = DenseLLParams(e);
+      EXPECT_EQ(24u, rcclDdaIpcDenseLLBudget(comm, 1 * kMiB)) << "BLOCKS=100 does not widen";
+      DeleteCommWithArch(comm);
+    }
+  });
+}
+
+// Forced on, still only the 8-rank single-node IPC comm with its LL region and epoch cells.
+TEST(WrapMicrotestIsolated, DdaIpcDenseLLBudget_EntryGate) {
+  RUN_ISOLATED_TEST("Wrap_DdaIpcDenseLLBudget_EntryGate", []() {
+    DenseLLEnv e;
+    e.dense = 1;
+    g_loadParam = DenseLLParams(e);
+    EXPECT_EQ(0u, rcclDdaIpcDenseLLBudget(nullptr, 1 * kMiB));
+    for (int missing = 0; missing < 8; ++missing) {
+      ncclComm* comm = MakeDenseLLComm("gfx950");
+      ASSERT_EQ(24u, rcclDdaIpcDenseLLBudget(comm, 1 * kMiB));
+      comm->ddaFabricMemHandler = missing == 0 ? reinterpret_cast<ncclFabricMemHandler*>(0x1) : nullptr;
+      comm->ddaIpcMemHandler = missing == 1 ? nullptr : comm->ddaIpcMemHandler;
+      comm->nRanks = missing == 2 ? 4 : comm->nRanks;
+      comm->nNodes = missing == 3 ? 2 : comm->nNodes;
+      comm->ddaLLEpochDev = missing == 4 ? nullptr : comm->ddaLLEpochDev;
+      comm->ddaLLEpochLen = missing == 5 ? 0 : comm->ddaLLEpochLen;
+      comm->ddaScratch = missing == 6 ? nullptr : comm->ddaScratch;
+      comm->ddaPeerPtrsDev = missing == 7 ? nullptr : comm->ddaPeerPtrsDev;
+      EXPECT_EQ(0u, rcclDdaIpcDenseLLBudget(comm, 1 * kMiB)) << "missing " << missing;
+      DeleteCommWithArch(comm);
+    }
+  });
+}
+
+// The readers zero the lines they take unless RCCL_DDA_IPC_DENSELL_CLEAR=0.
+TEST(WrapMicrotestIsolated, DdaIpcDenseLLClear_OnUnlessEnvZero) {
+  RUN_ISOLATED_TEST("Wrap_DdaIpcDenseLLClear_OnUnlessEnvZero", []() {
+    DenseLLEnv e;
+    g_loadParam = DenseLLParams(e);
+    EXPECT_EQ(1, rcclDdaIpcDenseLLClear());
+    e.clear = 0;
+    g_loadParam = DenseLLParams(e);
+    EXPECT_EQ(0, rcclDdaIpcDenseLLClear());
+    e.clear = 7;
+    g_loadParam = DenseLLParams(e);
+    EXPECT_EQ(1, rcclDdaIpcDenseLLClear());
+  });
+}
+
+// AllReduce on the IPC comm: DenseLL on its blocks wherever ncclAllReduceDdaIpcDenseLLBlocks has some, in and out of
+// place, ahead of IPC Simple; outside it IPC Simple as before.
+TEST(WrapMicrotestIsolated, SelectAllReduce_IpcDenseLLInItsWindow) {
+  RUN_ISOLATED_TEST("Wrap_SelectAllReduce_IpcDenseLLInItsWindow", []() {
+    ScopedHook shouldTakeDda(g_allReduceShouldTakeDdaPath,
+                             [](const struct ncclComm*, size_t, ncclDataType_t, bool, bool) { return true; });
+    ScopedHook llEligible(g_allReduceDdaFabricLLEligible,
+                          [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
+    ScopedHook ipcEligible(g_allReduceDdaIpcEligible,
+                           [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
+    ncclDataType_t seenType = ncclInt8;
+    ncclRedOp_t seenOp = ncclMax;
+    ScopedHook dense(g_allReduceDdaIpcDenseLLBlocks,
+                     [&](ncclComm*, size_t count, ncclDataType_t datatype, ncclRedOp_t op) -> uint32_t {
+                       seenType = datatype;
+                       seenOp = op;
+                       const size_t bytes = count * ncclTypeSize(datatype);
+                       return bytes >= 512 * kKiB && bytes <= 1 * kMiB ? 115u : 0u;
+                     });
+    alignas(256) static char send[256];
+    alignas(256) static char recv[256];
+    constexpr int kLL = (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL;
+    constexpr int kIpc = (int)rcclAddonAlgos_t::RCCL_DDA_IPC;
+    for (const char* arch : {"gfx950", "gfx942"}) {
+      SCOPED_TRACE(arch);
+      ncclComm* comm = MakeDenseLLComm(arch);
+      const auto select = [comm](size_t count, bool inPlace, ncclDataType_t datatype = ncclFloat32) {
+        rcclCollDecision d = PoisonedDecision();
+        EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm, send, inPlace ? static_cast<void*>(send) : recv, count,
+                                                    datatype, ncclSum, /*stream=*/nullptr, /*query=*/true,
+                                                    /*graphCapturingHint=*/false, &d));
+        return d;
+      };
+      g_loadParam = IpcLLParams(-1);
+      // fp32 count: 131072 = 512 KiB, 262144 = 1 MiB.
+      for (bool inPlace : {false, true}) {
+        const rcclCollDecision d = select(131072, inPlace);
+        EXPECT_EQ(kLL, d.algo) << "inPlace " << inPlace;
+        EXPECT_EQ(NCCL_PROTO_LL, d.protocol) << "inPlace " << inPlace;
+        EXPECT_EQ(115u, d.nMaxChannels) << "inPlace " << inPlace;
+        EXPECT_EQ(ncclFloat32, seenType);
+        EXPECT_EQ(ncclSum, seenOp);
+        EXPECT_EQ(kLL, select(262144, inPlace).algo) << "inPlace " << inPlace;
+        EXPECT_EQ(115u, select(262144, inPlace, ncclBfloat16).nMaxChannels) << "inPlace " << inPlace;
+        EXPECT_EQ(ncclBfloat16, seenType);
+        const rcclCollDecision below = select(131071, inPlace);
+        EXPECT_EQ(kIpc, below.algo) << "inPlace " << inPlace;
+        EXPECT_EQ(111u, below.nMaxChannels) << "inPlace " << inPlace;  // ncclAllReduceDdaIpcBlocks
+        EXPECT_EQ(kIpc, select(262145, inPlace).algo) << "inPlace " << inPlace;
+      }
       DeleteCommWithArch(comm);
     }
   });
