@@ -5472,6 +5472,37 @@ TEST_F(InitMicrotestIsolated, NcclInit_NumaBalancingOffAndIommuPassthrough_Warns
       });
 }
 
+// Every process raises its own limit, once.
+TEST_F(InitMicrotestIsolated, NcclInit_RaisesTheFilesLimitOncePerProcess) {
+  RUN_ISOLATED_TEST(
+      "Init_NcclInit_FilesLimitOnce",
+      []() {
+        ScopedHook sysText(g_microTopoGetStrFromSys,
+                           [](const char*, const char* file, char* out, int maxLen) {
+                             return SysFileText(file, "0", out, maxLen);
+                           });
+        ASSERT_EQ(ncclSuccess, ncclInit());
+        ASSERT_EQ(1, g_ncclOsSetFilesLimitCalls);
+        ASSERT_EQ(ncclSuccess, ncclInit());
+        ASSERT_EQ(1, g_ncclOsSetFilesLimitCalls);
+      });
+}
+
+// A refused setrlimit does not fail ncclInit().
+TEST_F(InitMicrotestIsolated, NcclInit_FilesLimitRefused_StillSucceeds) {
+  RUN_ISOLATED_TEST(
+      "Init_NcclInit_FilesLimitRefused",
+      []() {
+        ScopedHook sysText(g_microTopoGetStrFromSys,
+                           [](const char*, const char* file, char* out, int maxLen) {
+                             return SysFileText(file, "0", out, maxLen);
+                           });
+        g_ncclOsSetFilesLimitResult = ncclSystemError;
+        ASSERT_EQ(ncclSuccess, ncclInit());
+        ASSERT_EQ(1, g_ncclOsSetFilesLimitCalls);
+      });
+}
+
 // An empty read used to reach strstr(NULL, "cray"). The check runs before call_once, so a later
 // ncclInit() in the same process can still succeed once the read works.
 TEST_F(InitMicrotestIsolated, NcclInit_UnreadableKernelVersion_ReturnsSystemError) {
