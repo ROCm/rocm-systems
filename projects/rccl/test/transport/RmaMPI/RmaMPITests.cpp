@@ -326,7 +326,7 @@ TEST_P(RmaMPITest, IFlushAfterIGet)
         ASSERT_EQ(ncclSuccess,
                   rma_->iflush(rmaCtx_, /*context=*/0,
                                /*mhandle=*/mh, /*peerRank=*/1, &flushReq));
-        // NCCL_GDR_FLUSH_DISABLE=1 (the MI455 configs: Meta RoCE has no loopback RDMA READ) leaves no flush to post.
+        // NCCL_GDR_FLUSH_DISABLE=1 (set by jobs on RoCE fabrics without loopback RDMA READ) leaves no flush to post.
         flushOff = flushReq == nullptr && MPIHelpers::getEnvParam<int>("NCCL_GDR_FLUSH_DISABLE", 0) != 0;
         if(!flushOff)
         {
