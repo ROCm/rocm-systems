@@ -13464,6 +13464,56 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_IpcDenseLLInItsWindow) {
   });
 }
 
+// A symmetric-window AllReduce in the DenseLL window keeps the symmetric kernel: like the CE 2-shot, DenseLL yields to
+// a symk request, in and out of place. Without the request the same calls take DenseLL.
+TEST(WrapMicrotestIsolated, SelectAllReduce_SymkRequestedInTheDenseLLWindowKeepsSymmetric) {
+  RUN_ISOLATED_TEST("Wrap_SelectAllReduce_SymkRequestedInTheDenseLLWindowKeepsSymmetric", []() {
+    bool symk = true;
+    ScopedHook symRequested(g_isSymmetricKernelRequested,
+                            [&symk](struct ncclComm*, ncclFunc_t, int, ncclDataType_t, size_t, const void*, void*,
+                                    bool) { return symk; });
+    ScopedHook symkAvailable(g_symkAvailable,
+                             [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t, size_t) { return true; });
+    ScopedHook tuningCompute(g_tuningCompute, SelectSymkTuning(ncclFuncAllReduce,
+                                                               ncclSymkKernelId_AllReduce_RSxLD_AGxST,
+                                                               /*maxChannels=*/6));
+    // DDA defers to an eligible symk, as rcclAllReduceShouldTakeDdaPath does.
+    ScopedHook shouldTakeDda(g_allReduceShouldTakeDdaPath,
+                             [](const struct ncclComm*, size_t, ncclDataType_t, bool symEligible, bool) {
+                               return !symEligible;
+                             });
+    ScopedHook ipcEligible(g_allReduceDdaIpcEligible,
+                           [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
+    ScopedHook dense(g_allReduceDdaIpcDenseLLBlocks,
+                     [](ncclComm*, size_t, ncclDataType_t, ncclRedOp_t) { return 115u; });
+    alignas(256) static char send[256];
+    alignas(256) static char recv[256];
+    ncclComm* comm = MakeDenseLLComm("gfx950");
+    comm->symmetricSupport = 1;
+    g_loadParam = IpcLLParams(-1);
+    const auto select = [comm](size_t count, bool inPlace) {
+      rcclCollDecision d = PoisonedDecision();
+      EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm, send, inPlace ? static_cast<void*>(send) : recv, count,
+                                                  ncclFloat32, ncclSum, /*stream=*/nullptr, /*query=*/true,
+                                                  /*graphCapturingHint=*/false, &d));
+      return d;
+    };
+    // fp32 count: 131072 = 512 KiB, 262144 = 1 MiB.
+    for (bool inPlace : {false, true}) {
+      for (size_t count : {131072, 262144}) {
+        symk = true;
+        const rcclCollDecision d = select(count, inPlace);
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_SYMMETRIC, d.algo) << "count " << count << " inPlace " << inPlace;
+        EXPECT_EQ(6, d.nMaxChannels) << "count " << count << " inPlace " << inPlace;
+        symk = false;
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, select(count, inPlace).algo)
+          << "count " << count << " inPlace " << inPlace;
+      }
+    }
+    DeleteCommWithArch(comm);
+  });
+}
+
 // RCCL_FORCE_CE_ALLREDUCE keeps a ready CE 2-shot ahead of DenseLL in its window; without the force DenseLL still wins.
 TEST(WrapMicrotestIsolated, SelectAllReduce_ForcedCeTwoShotAheadOfIpcDenseLL) {
   RUN_ISOLATED_TEST("Wrap_SelectAllReduce_ForcedCeTwoShotAheadOfIpcDenseLL", []() {
