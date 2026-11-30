@@ -65,12 +65,15 @@
 ///   Manual, volume 2, on access atomicity).
 ///
 /// x86-64 is the only processor this has been established and tested for, so
-/// the header refuses to compile for any other. A port has to establish the
-/// last property for its processor before it lifts that check.
+/// every other host gets stubs that compile but must never run: nothing may
+/// map shared bytes there. A port has to establish the last property for its
+/// processor before it enables the real implementation.
 ///
 /// A plain access (memcpy, std::copy, a dereference) to bytes that are also
 /// reached through this header is a data race in every model, and a libc
 /// memcpy may in addition store a byte twice.
+
+#include "util/host_target.h"
 
 #include <bit>
 #include <concepts>
@@ -83,7 +86,7 @@
 #error "util/shared_memory.h needs the GCC/Clang __atomic built-ins and may_alias"
 #endif
 
-#ifdef __x86_64__
+#if RJ_HOST_ARCH_X86_64
 
 namespace util {
 
@@ -403,10 +406,10 @@ inline void shared_store_word(std::byte *shared, std::size_t width, uint64_t val
 
 } // namespace util
 
-#else // !defined(__x86_64__)
+#else // !RJ_HOST_ARCH_X86_64
 
 // Stub implementations for non-x86-64.  The VRAM aperture is never mapped on
-// these hosts (vram_store.cpp gates mmap() on __x86_64__), so the stubs are
+// these hosts (vram_store.cpp gates mmap() on RJ_HOST_ARCH_X86_64), so the stubs are
 // dead code but must compile to let the locked pread/pwrite path build on
 // every Linux target supported by TheRock.
 namespace util {
@@ -432,4 +435,4 @@ inline void shared_store_word(std::byte *, std::size_t, uint64_t) { std::abort()
 
 } // namespace util
 
-#endif // defined(__x86_64__)
+#endif // RJ_HOST_ARCH_X86_64
