@@ -20,6 +20,7 @@ For the broader design rationale (C++ + Python), see the test design guide:
 - [Examples](#examples)
 - [Interpreting the output](#interpreting-the-output)
 - [Execution flow](#execution-flow)
+- [Tests that write CPU state](#tests-that-write-cpu-state)
 - [Troubleshooting](#troubleshooting)
 
 ---
@@ -289,6 +290,43 @@ sequenceDiagram
     G-->>U: GTest summary block
     C-->>U: exit 0 (pass) / 1 (fail)
 ```
+
+---
+
+## Tests that write CPU state
+
+Functional or CLI test classes that reference a CPU setter (`amdsmi_set_cpu_*`,
+`amdsmi_cpu_apb_*`) must leave the CPU as they found it:
+
+- call `self.common.save_cpu_state(self)` in `setUp`, after the library is
+  initialized;
+- call `self.common.restore_cpu_state()` in `tearDown`, before `amdsmi_shut_down()`.
+
+CLI test classes initialize the library only in `setUpClass`, so a CLI class that
+writes CPU state must initialize it in `setUp` for the hooks to save anything.
+
+The saved settings are listed in `CPU_STATE_ENTRIES` in `common/common.py`. On
+restore each one is re-read; if it changed, the saved value is written and read
+back, in table order. A setting that does not return to its saved value fails the
+test with one `RESTORE FAILED` line per setting. The failure is raised by a cleanup
+that `save_cpu_state()` registers and that runs after `tearDown`. A
+setting that cannot be read before the test is logged and not restored. When a
+test starts writing a CPU setting that has a getter but no entry, add a
+`CpuStateEntry`.
+
+Not restored:
+
+- DF P-state range, GMI3 and xGMI link width, PCIe link rate and APB: amd-smi has
+  no getter for them.
+- Power-efficiency mode on CPUs other than family 1Ah model 50h-5Fh, where reading
+  it back is not reliable.
+- Socket boost limit: it has no getter, so only each core's boost limit is
+  restored. On multi-socket hosts, cores on sockets other than socket 0 depend on
+  a library fix for CPU core routing.
+
+`unit/system/test_cpu_state_restore_guard.py` fails when a class that references a
+CPU setter is missing either call. It reads source only; its docstring lists what
+it cannot see (for example `amd-smi set` run as a subprocess).
 
 ---
 
