@@ -635,30 +635,10 @@ __device__ inline void* direct_ctx_shmem_ptr(rocshmem_ctx_t ctx, const void* des
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET_PTR(ctx, shmem_ptr(dest, pe));
 }
 
-/*
- * The barrier-family and sync-family helpers below are deliberately
- * __noinline__, unlike the other direct_ctx_* helpers in this file. Each one
- * expands (under all_backends) to a 3-way GDA/RO/IPC switch over a full
- * collective synchronization implementation (internal_sync/
- * internal_direct_barrier/internal_atomic_barrier, plus a quiet() call) --
- * inlining that into shared test kernels that call multiple of the
- * regular/wave/wg variants from one kernel body grows resource usage enough
- * to drop occupancy by a full wave (5->4 waves/SIMD, confirmed via gfx950
- * all_backends resource-usage comparison). This happened even without
- * __forceinline__: because these helpers now live in the same translation
- * unit as their callers (unlike the Context::barrier* /sync* methods they
- * replace, which lived in a separate TU and only merged in at the more
- * conservative cross-TU LTO inlining stage), the ordinary per-TU inliner
- * still folded them in. Unlike putmem/getmem (hot-loop, per-call overhead
- * dominates), barrier/sync calls are infrequent and network-round-trip-
- * dominated, so the call overhead __noinline__ costs here is not worth an
- * occupancy regression.
- */
-
-#define ROCSHMEM_DIRECT_CTX_SYNC_HELPER(NAME, STAT, BACKEND_FUNC)      \
-  __device__ __noinline__ void direct_ctx_##NAME(rocshmem_ctx_t ctx) { \
-    get_base_internal_ctx(ctx)->ctxStats.incStat(STAT);                \
-    ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, BACKEND_FUNC());             \
+#define ROCSHMEM_DIRECT_CTX_SYNC_HELPER(NAME, STAT, BACKEND_FUNC) \
+  __device__ inline void direct_ctx_##NAME(rocshmem_ctx_t ctx) {  \
+    get_base_internal_ctx(ctx)->ctxStats.incStat(STAT);           \
+    ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, BACKEND_FUNC());        \
   }
 
 ROCSHMEM_DIRECT_CTX_SYNC_HELPER(barrier_all, NUM_BARRIER_ALL, barrier_all)
@@ -670,17 +650,17 @@ ROCSHMEM_DIRECT_CTX_SYNC_HELPER(sync_all_wave, NUM_SYNC_ALL_WAVE, sync_all_wave)
 
 #undef ROCSHMEM_DIRECT_CTX_SYNC_HELPER
 
-__device__ __noinline__ void direct_ctx_barrier(rocshmem_ctx_t ctx, rocshmem_team_t team) {
+__device__ inline void direct_ctx_barrier(rocshmem_ctx_t ctx, rocshmem_team_t team) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_BARRIER);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, barrier(team));
 }
 
-__device__ __noinline__ void direct_ctx_barrier_wave(rocshmem_ctx_t ctx, rocshmem_team_t team) {
+__device__ inline void direct_ctx_barrier_wave(rocshmem_ctx_t ctx, rocshmem_team_t team) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_BARRIER_WAVE);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, barrier_wave(team));
 }
 
-__device__ __noinline__ void direct_ctx_barrier_wg(rocshmem_ctx_t ctx, rocshmem_team_t team) {
+__device__ inline void direct_ctx_barrier_wg(rocshmem_ctx_t ctx, rocshmem_team_t team) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_BARRIER_WG);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, barrier_wg(team));
 }
@@ -689,34 +669,33 @@ __device__ __noinline__ void direct_ctx_barrier_wg(rocshmem_ctx_t ctx, rocshmem_
  * NOTE: rocshmem_ctx_sync/_wave/_wg all three call sync_wg (pre-existing
  * quirk in rocshmem_gpu.cpp being replicated exactly, not fixed).
  */
-__device__ __noinline__ void direct_ctx_sync_wg(rocshmem_ctx_t ctx, rocshmem_team_t team) {
+__device__ inline void direct_ctx_sync_wg(rocshmem_ctx_t ctx, rocshmem_team_t team) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_SYNC_WG);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, sync_wg(team));
 }
 
-__device__ __noinline__ void direct_ctx_broadcastmem_wg(rocshmem_ctx_t ctx, rocshmem_team_t team,
-                                                        void* dest, const void* source, int nelems,
-                                                        int pe_root) {
+__device__ inline void direct_ctx_broadcastmem_wg(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                  void* dest, const void* source, int nelems,
+                                                  int pe_root) {
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, broadcastmem_wg(team, dest, source, nelems, pe_root));
 }
 
-__device__ __noinline__ int direct_ctx_broadcastmem_wave(rocshmem_ctx_t ctx, rocshmem_team_t team,
-                                                         void* dest, const void* source, int nelems,
-                                                         int pe_root) {
+__device__ inline int direct_ctx_broadcastmem_wave(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                   void* dest, const void* source, int nelems,
+                                                   int pe_root) {
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx, broadcastmem_wave(team, dest, source, nelems, pe_root));
 }
 
-__device__ __noinline__ void direct_ctx_alltoallmem_wg(rocshmem_ctx_t ctx, rocshmem_team_t team,
-                                                       void* dest, const void* source, int nelems) {
+__device__ inline void direct_ctx_alltoallmem_wg(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                 void* dest, const void* source, int nelems) {
   if (is_thread_zero_in_block()) {
     get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ALLTOALL);
   }
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, alltoallmem_wg(team, dest, source, nelems));
 }
 
-__device__ __noinline__ int direct_ctx_alltoallmem_wave(rocshmem_ctx_t ctx, rocshmem_team_t team,
-                                                        void* dest, const void* source,
-                                                        int nelems) {
+__device__ inline int direct_ctx_alltoallmem_wave(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                  void* dest, const void* source, int nelems) {
   if (nelems == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -726,8 +705,8 @@ __device__ __noinline__ int direct_ctx_alltoallmem_wave(rocshmem_ctx_t ctx, rocs
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx, alltoallmem_wave(team, dest, source, nelems));
 }
 
-__device__ __noinline__ void direct_ctx_fcollectmem_wg(rocshmem_ctx_t ctx, rocshmem_team_t team,
-                                                       void* dest, const void* source, int nelems) {
+__device__ inline void direct_ctx_fcollectmem_wg(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                 void* dest, const void* source, int nelems) {
   if (nelems == 0) {
     return;
   }
@@ -737,9 +716,8 @@ __device__ __noinline__ void direct_ctx_fcollectmem_wg(rocshmem_ctx_t ctx, rocsh
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, fcollectmem_wg(team, dest, source, nelems));
 }
 
-__device__ __noinline__ int direct_ctx_fcollectmem_wave(rocshmem_ctx_t ctx, rocshmem_team_t team,
-                                                        void* dest, const void* source,
-                                                        int nelems) {
+__device__ inline int direct_ctx_fcollectmem_wave(rocshmem_ctx_t ctx, rocshmem_team_t team,
+                                                  void* dest, const void* source, int nelems) {
   if (nelems == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -954,68 +932,68 @@ __device__ inline int direct_ctx_fcollect_wave(rocshmem_ctx_t ctx, rocshmem_team
 }
 
 template <typename T>
-__device__ __noinline__ T direct_ctx_amo_fetch_add(rocshmem_ctx_t ctx, void* dst, T value, int pe) {
+__device__ inline T direct_ctx_amo_fetch_add(rocshmem_ctx_t ctx, void* dst, T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_FADD);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx, amo_fetch_add(dst, value, pe));
 }
 
 template <typename T>
-__device__ __noinline__ T direct_ctx_amo_fetch_cas(rocshmem_ctx_t ctx, void* dst, T value, T cond,
-                                                   int pe) {
+__device__ inline T direct_ctx_amo_fetch_cas(rocshmem_ctx_t ctx, void* dst, T value, T cond,
+                                             int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_FCSWAP);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx, amo_fetch_cas(dst, value, cond, pe));
 }
 
 template <typename T>
-__device__ __noinline__ void direct_ctx_amo_add(rocshmem_ctx_t ctx, void* dst, T value, int pe) {
+__device__ inline void direct_ctx_amo_add(rocshmem_ctx_t ctx, void* dst, T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_ADD);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, amo_add(dst, value, pe));
 }
 
 template <typename T>
-__device__ __noinline__ void direct_ctx_amo_set(rocshmem_ctx_t ctx, void* dst, T value, int pe) {
+__device__ inline void direct_ctx_amo_set(rocshmem_ctx_t ctx, void* dst, T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_SET);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, amo_set(dst, value, pe));
 }
 
 template <typename T>
-__device__ __noinline__ T direct_ctx_amo_swap(rocshmem_ctx_t ctx, void* dst, T value, int pe) {
+__device__ inline T direct_ctx_amo_swap(rocshmem_ctx_t ctx, void* dst, T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_SWAP);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx, amo_swap(dst, value, pe));
 }
 
 template <typename T>
-__device__ __noinline__ T direct_ctx_amo_fetch_and(rocshmem_ctx_t ctx, void* dst, T value, int pe) {
+__device__ inline T direct_ctx_amo_fetch_and(rocshmem_ctx_t ctx, void* dst, T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_FETCH_AND);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx, amo_fetch_and(dst, value, pe));
 }
 
 template <typename T>
-__device__ __noinline__ void direct_ctx_amo_and(rocshmem_ctx_t ctx, void* dst, T value, int pe) {
+__device__ inline void direct_ctx_amo_and(rocshmem_ctx_t ctx, void* dst, T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_AND);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, amo_and(dst, value, pe));
 }
 
 template <typename T>
-__device__ __noinline__ T direct_ctx_amo_fetch_or(rocshmem_ctx_t ctx, void* dst, T value, int pe) {
+__device__ inline T direct_ctx_amo_fetch_or(rocshmem_ctx_t ctx, void* dst, T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_FETCH_OR);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx, amo_fetch_or(dst, value, pe));
 }
 
 template <typename T>
-__device__ __noinline__ void direct_ctx_amo_or(rocshmem_ctx_t ctx, void* dst, T value, int pe) {
+__device__ inline void direct_ctx_amo_or(rocshmem_ctx_t ctx, void* dst, T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_OR);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, amo_or(dst, value, pe));
 }
 
 template <typename T>
-__device__ __noinline__ T direct_ctx_amo_fetch_xor(rocshmem_ctx_t ctx, void* dst, T value, int pe) {
+__device__ inline T direct_ctx_amo_fetch_xor(rocshmem_ctx_t ctx, void* dst, T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_FETCH_XOR);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx, amo_fetch_xor(dst, value, pe));
 }
 
 template <typename T>
-__device__ __noinline__ void direct_ctx_amo_xor(rocshmem_ctx_t ctx, void* dst, T value, int pe) {
+__device__ inline void direct_ctx_amo_xor(rocshmem_ctx_t ctx, void* dst, T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_XOR);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, amo_xor(dst, value, pe));
 }
