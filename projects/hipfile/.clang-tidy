@@ -93,7 +93,6 @@ Checks:
   - -hicpp-signed-bitwise  # TODO(57)
   - -bugprone-throwing-static-initialization  # TODO(19)
   - -cert-err58-cpp  # TODO(19)
-  - -bugprone-unchecked-optional-access  # TODO(9)
   - -bugprone-unchecked-string-to-number-conversion  # TODO(15)
   - -cert-err34-c  # TODO(15)
   - -cert-err33-c  # TODO(128)

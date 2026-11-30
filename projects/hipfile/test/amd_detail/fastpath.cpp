@@ -70,7 +70,7 @@ public:
     static constexpr size_t        DEFAULT_BUFFER_LENGTH{DEFAULT_IO_SIZE +
                                                   static_cast<size_t>(DEFAULT_BUFFER_OFFSET)};
     static constexpr hipMemoryType DEFAULT_BUFFER_TYPE{hipMemoryTypeDevice};
-    static constexpr optional<int> DEFAULT_UNBUFFERED_FD{7};
+    static constexpr int           DEFAULT_UNBUFFERED_FD{7};
     static constexpr off_t         DEFAULT_FILE_OFFSET{8192};
     static constexpr bool          DEFAULT_IS_REGULAR_FILE{true};
     static constexpr bool          DEFAULT_IS_BLOCK_DEVICE{false};
@@ -633,6 +633,19 @@ TEST_P(FastpathIoParam, IoThrowsBackendDisabledIfFallbackRejects)
         BackendDisabled);
 }
 
+// score() rejects files without an unbuffered fd, so io() only sees one if
+// the IO wasn't scored.
+TEST_P(FastpathIoParam, IoRejectsFileWithoutUnbufferedFd)
+{
+    EXPECT_CALL(mcfg, fastpath()).WillOnce(Return(DEFAULT_ENABLE));
+    EXPECT_CALL(*mfile, unbufferedFd).WillOnce(Return(nullopt));
+    EXPECT_CALL(mhip, hipAmdFileRead).Times(0);
+    EXPECT_CALL(mhip, hipAmdFileWrite).Times(0);
+    ASSERT_THROW(Fastpath().io(GetParam(), mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET,
+                               DEFAULT_BUFFER_OFFSET),
+                 std::logic_error);
+}
+
 TEST_P(FastpathIoParam, IoRejectsNegativeFileOffset)
 {
     expect_validate();
@@ -670,7 +683,7 @@ TEST_P(FastpathIoParam, IoRejectsIoThatCouldOverflowBuffer)
 TEST_P(FastpathIoParam, IoConfiguresHandle)
 {
     hipAmdFileHandle_t handle{};
-    handle.fd = DEFAULT_UNBUFFERED_FD.value();
+    handle.fd = DEFAULT_UNBUFFERED_FD;
 
     expect_io();
     EXPECT_CALL(mstats, addIo).Times(1);
