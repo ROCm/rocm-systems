@@ -115,7 +115,7 @@ endif()
 add_executable(rccl_tcp_bootstrap_test rccl_tcp_bootstrap_test.cpp)
 target_link_libraries(
     rccl_tcp_bootstrap_test
-    PRIVATE GTest::gtest_main Threads::Threads
+    PRIVATE GTest::gtest_main Threads::Threads util
 )
 rj_configure_target(rccl_tcp_bootstrap_test TEST)
 rj_add_gtest_tests(rccl_tcp_bootstrap_test)
@@ -238,13 +238,31 @@ target_link_libraries(
         GTest::gtest_main
 )
 rj_configure_target(rj_concurrent_dispatch_fuzz_test PRIVATE_INCLUDES WARNINGS)
-add_dependencies(rj_concurrent_dispatch_fuzz_test rj_concurrent_dispatch_fuzz)
+# Link the CLI against a deterministic failing harness to test error handling
+# without adding fault injection to the production executable.
+add_executable(
+    rj_concurrent_dispatch_fuzz_oracle_fixture
+    ../fuzz/concurrent_dispatch/concurrent_dispatch_fuzz_main.cpp
+    fuzz/concurrent_dispatch/concurrent_dispatch_fuzz_oracle_fixture.cpp
+)
+target_include_directories(
+    rj_concurrent_dispatch_fuzz_oracle_fixture
+    PRIVATE ../fuzz/concurrent_dispatch
+)
+target_link_libraries(rj_concurrent_dispatch_fuzz_oracle_fixture PRIVATE util)
+rj_configure_target(rj_concurrent_dispatch_fuzz_oracle_fixture WARNINGS)
+add_dependencies(
+    rj_concurrent_dispatch_fuzz_test
+    rj_concurrent_dispatch_fuzz
+    rj_concurrent_dispatch_fuzz_oracle_fixture
+)
 rj_add_gtest_tests(rj_concurrent_dispatch_fuzz_test)
 add_test(
     NAME ConcurrentDispatchFuzzCliTest
     COMMAND
         ${CMAKE_COMMAND}
         -DFUZZ_EXECUTABLE=$<TARGET_FILE:rj_concurrent_dispatch_fuzz>
+        -DORACLE_FAILURE_EXECUTABLE=$<TARGET_FILE:rj_concurrent_dispatch_fuzz_oracle_fixture>
         -DWORK_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/concurrent-dispatch-fuzz-cli
         -P
         ${CMAKE_CURRENT_SOURCE_DIR}/fuzz/concurrent_dispatch/test_concurrent_dispatch_fuzz_cli.cmake
@@ -520,8 +538,19 @@ add_executable(
     checkpoint_restore_errors_test.cpp
     cdna_integer_arith_test.cpp
     older_scalar_integer_test.cpp
+    older_fp_class_compare_test.cpp
+    older_integer_compare_test.cpp
+    older_integer64_compare_test.cpp
+    older_packed_integer_test.cpp
+    older_carry_wide_integer_test.cpp
+    older_integer16_compare_test.cpp
+    older_lane_routing_test.cpp
+    older_ds_routing_test.cpp
+    older_relative_move_test.cpp
+    older_word_routing_test.cpp
     rj_arith_policy_test.cpp
     rj_arith_config_test.cpp
+    gfx90a_f64_mfma_test.cpp
     rj_arith_bridge_test.cpp
     gfx1251_compiled_kernel_test.cpp
     daemon_api_test.cpp
@@ -533,8 +562,19 @@ add_executable(
     cdna5_architecture_test.cpp
     cdna5_cluster_test.cpp
     cdna5_dispatch_memory_test.cpp
+    cdna5_encoded_fields_test.cpp
     cdna5_execution_test.cpp
+    cdna_ds_encoded_fields_test.cpp
     numeric_encoding_regression_test.cpp
+    older_conversion32_test.cpp
+    older_conversion64_test.cpp
+    older_half_unary_test.cpp
+    older_screen_partition_test.cpp
+    older_packed_routing_test.cpp
+    older_conversion16_test.cpp
+    older_accumulator_transfer_test.cpp
+    older_f32_mfma_test.cpp
+    older_integer_mfma_test.cpp
     cdna5_gfx1251_simulation_test.cpp
     cdna5_instruction_test.cpp
     cdna5_sdma_test.cpp
@@ -549,6 +589,10 @@ add_executable(
     sdma_packet_processor_test.cpp
     sdma_ring_consumer_test.cpp
     cdna5_tensor_dma_test.cpp
+    ds_address_encoded_fields_test.cpp
+    ds_offset_encoded_fields_test.cpp
+    gfx1100_ds_address_test.cpp
+    gfx1251_ds_address_test.cpp
     ds_memory_snapshot_test.cpp
     rdna1_memory_test.cpp
     ds_gws_test.cpp
@@ -581,6 +625,9 @@ add_executable(
     rdna4_dot_dpp_test.cpp
     rdna1_valu_test.cpp
     rdna4_memory_test.cpp
+    legacy_memory_displacement_encoded_fields_test.cpp
+    memory_displacement_encoded_fields_test.cpp
+    rdna4_encoded_fields_test.cpp
     readlane_selector_test.cpp
     pc_extension_test.cpp
     pc_fetch_test.cpp
@@ -589,6 +636,7 @@ add_executable(
     buffer_descriptor_vcc_test.cpp
     buffer_format_test.cpp
     image_access_test.cpp
+    bvh_rounding_test.cpp
     image_addressing_test.cpp
     image_resource_test.cpp
     smem_sbase_operand_test.cpp
@@ -596,17 +644,16 @@ add_executable(
     scalar_buffer_test.cpp
     scalar_cache_policy_test.cpp
     scalar_cache_discard_test.cpp
-    transcendental_test.cpp
-    comparison_test.cpp
+    legacy_native_f32_test.cpp
+    legacy_special_f32_test.cpp
     gfx1150_compare_test.cpp
-    conversion_test.cpp
+    older_packed_conversion_test.cpp
+    older_byte_conversion_test.cpp
+    older_normalized_conversion_test.cpp
+    older_packing_test.cpp
     denormal_test.cpp
-    floating_operation_test.cpp
     input_denormal_test.cpp
     legacy_minmax_test.cpp
-    minmax_test.cpp
-    output_denormal_test.cpp
-    output_modifier_test.cpp
     source_modifier_test.cpp
     amdgpu_elf_test_support.cpp
     amdgpu_elf_test_support_test.cpp
@@ -628,6 +675,7 @@ add_executable(
     patch/probe_live_in_test.cpp
     patch/error_report_test.cpp
     dbi/dbi_spill_sim_test.cpp
+    dbi/dbi_replacement_sim_test.cpp
     dbi/dbi_arg_sim_test.cpp
     dbi/dbi_mask_sim_test.cpp
     dbi/dbi_wave32_sim_test.cpp
@@ -638,6 +686,7 @@ add_executable(
     dbi/dbi_log_record_sim_test.cpp
     dbi/kernarg_sgpr_slot_test.cpp
     code/code_object_target_id_test.cpp
+    code/target_api_test.cpp
     code/executable_test.cpp
     code/file_loading_test.cpp
     code/relocation_function_table_test.cpp
@@ -662,9 +711,21 @@ add_executable(
     simd_correctness/mfma_register_paths_test.cpp
     vgpr_redispatch_test.cpp
     instruction_execution_harness_test.cpp
+    gfx908_compare_test.cpp
+    gfx10_compare_test.cpp
     vop3_conversion_modifiers_test.cpp
+    vop3_modifier_policy_test.cpp
     cube_instruction_test.cpp
+    older_graphics_test.cpp
     division_test.cpp
+    integral_rounding_f64_test.cpp
+    fract_test.cpp
+    frexp_exponent_test.cpp
+    frexp_mantissa_test.cpp
+    integral_rounding_f32_test.cpp
+    gfx1150_dual_test.cpp
+    legacy_division_test.cpp
+    legacy_native_f64_test.cpp
     division_macro_test.cpp
     valu_floating_policy_test.cpp
     gfx11_dot2_test.cpp
@@ -672,6 +733,7 @@ add_executable(
     packed_wmma_test.cpp
     rdna_wmma_i32_test.cpp
     rdna_swmmac_i32_test.cpp
+    gfx1150_wmma_test.cpp
     rdna_wmma_float_test.cpp
     rdna_swmmac_float_test.cpp
     atomic_semantics_and_decode_test.cpp
@@ -682,6 +744,7 @@ add_executable(
     scalar_f16_constant_test.cpp
     vector16_inline_constant_test.cpp
     scalar_scc_test.cpp
+    older_wide_scalar_integer_test.cpp
     vskip_test.cpp
     cbranch_fork_join_test.cpp
     isa_diagnostics_test.cpp
@@ -726,7 +789,6 @@ add_executable(
     simd_correctness/vop1_cvt_f64_simd_correctness_test.cpp
     simd_correctness/vopc_simd_correctness_test.cpp
     simd_correctness/vopc_cmp_class_simd_correctness_test.cpp
-    simd_correctness/vop3_modifier_simd_test.cpp
     simd_correctness/vop3_binary_simd_correctness_test.cpp
     simd_correctness/vop3_unary_simd_correctness_test.cpp
     simd_correctness/vopc_vop3_int_simd_correctness_test.cpp
@@ -742,8 +804,6 @@ add_executable(
     simd_correctness/vop_alias_rdna_simd_correctness_test.cpp
     simd_correctness/vop3_shift64_simd_correctness_test.cpp
     simd_correctness/vop3_shift64_scalar_correctness_test.cpp
-    simd_correctness/vop3_fp16_unary_simd_correctness_test.cpp
-    simd_correctness/vop3_fp16_transcendental_simd_correctness_test.cpp
     simd_correctness/vop3_cndmask_pack_simd_correctness_test.cpp
     simd_correctness/vop3_div_helpers_simd_correctness_test.cpp
     simd_correctness/vop3_b16_rdna_simd_correctness_test.cpp
@@ -858,6 +918,8 @@ target_link_libraries(
         GTest::gmock
         GTest::gtest_main
 )
+# Allow the VM config tests to fail creation of the synthetic DRM directory.
+target_link_options(rocjitsu_tests PRIVATE "LINKER:--wrap=mkdtemp")
 target_include_directories(rocjitsu_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 rj_configure_target(rocjitsu_tests TEST)
 # GCC 14.3, GCC 15.2, and GCC 16.0.1 (20260322) emit a false-positive
@@ -1239,6 +1301,8 @@ add_executable(
     consan_contract_test
     code/consan/contract_test.cpp
     code/consan/capture_test.cpp
+    code/consan/encoding_test.cpp
+    code/consan/image_facts_test.cpp
 )
 target_link_libraries(
     consan_contract_test
@@ -1328,11 +1392,13 @@ if(RJ_BUILD_CONSAN_ANALYZER)
     endif()
 endif()
 
-# Host-only checked anchor regressions use model ISA providers.
+# Host-only instruction replacement and checked-edit regressions use model ISA providers.
 add_executable(
     rocjitsu_text_edit_tests
+    amdgpu_elf_test_support.cpp
     patch/checked_text_edits_test.cpp
     patch/bi_edit_safety_test.cpp
+    patch/instrumentor_replacement_test.cpp
 )
 target_include_directories(
     rocjitsu_text_edit_tests
@@ -1349,6 +1415,126 @@ target_link_libraries(
 rj_configure_target(rocjitsu_text_edit_tests PRIVATE_INCLUDES WARNINGS)
 rj_add_gtest_tests(rocjitsu_text_edit_tests)
 
+# Host-only FI recipe tests use shared DBI replacement and model ISA providers.
+add_executable(
+    rocjitsu_fault_injection_tests
+    patch/fault_injection/drop_barrier_test.cpp
+    patch/fault_injection/b96_lds_test.cpp
+    patch/fault_injection/scalar_two_lds_test.cpp
+    patch/fault_injection/lds_wrong_address_test.cpp
+    patch/fault_injection/atomic_wrong_address_test.cpp
+    patch/fault_injection/atomic_buffer_test.cpp
+    patch/fault_injection/lds_ownership_test.cpp
+    patch/fault_injection/lds_target_ownership_test.cpp
+    patch/fault_injection/gfx1100_lds_test.cpp
+    patch/fault_injection/gfx1251_lds_test.cpp
+    patch/fault_injection/cdna_lds_wrong_address_test.cpp
+    patch/fault_injection/atomic_ds_test.cpp
+    patch/fault_injection/atomic_legacy_test.cpp
+)
+target_include_directories(
+    rocjitsu_fault_injection_tests
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+)
+target_link_libraries(
+    rocjitsu_fault_injection_tests
+    PRIVATE
+        rocjitsu_dbt_internal
+        rocjitsu_amdgpu_isa_model_registry
+        simdojo_headers
+        GTest::gtest_main
+)
+rj_configure_target(rocjitsu_fault_injection_tests PRIVATE_INCLUDES WARNINGS)
+if(TARGET probe_fault_injection_pc_global)
+    add_dependencies(
+        rocjitsu_fault_injection_tests
+        probe_fault_injection_pc_global
+    )
+    target_compile_definitions(
+        rocjitsu_fault_injection_tests
+        PRIVATE
+            RJ_FAULT_INJECTION_PC_GLOBAL_OBJECT="${KERNEL_OUTPUT_DIR}/fault_injection_pc_global.hsaco"
+    )
+endif()
+set(RJ_FAULT_INJECTION_CORPUS_OBJECT
+    ""
+    CACHE FILEPATH
+    "Optional compiled fa_barrier_epoch device ELF for host mutation tests"
+)
+if(RJ_FAULT_INJECTION_CORPUS_OBJECT)
+    if(NOT EXISTS "${RJ_FAULT_INJECTION_CORPUS_OBJECT}")
+        message(FATAL_ERROR "RJ_FAULT_INJECTION_CORPUS_OBJECT does not exist")
+    endif()
+    target_compile_definitions(
+        rocjitsu_fault_injection_tests
+        PRIVATE
+            RJ_FAULT_INJECTION_CORPUS_OBJECT="${RJ_FAULT_INJECTION_CORPUS_OBJECT}"
+            RJ_FAULT_INJECTION_CORPUS_MUTANT="${CMAKE_CURRENT_BINARY_DIR}/fa_barrier_epoch.mutant.hsaco"
+    )
+endif()
+rj_add_gtest_tests(rocjitsu_fault_injection_tests)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(
+        rocjitsu_fault_mutation_cli_tests
+        patch/fault_injection/mutation_cli_test.cpp
+        patch/fault_injection/b96_lds_cli_test.cpp
+        patch/fault_injection/scalar_two_lds_cli_test.cpp
+        patch/fault_injection/lds_cli_test.cpp
+        patch/fault_injection/atomic_cli_test.cpp
+        patch/fault_injection/gfx1251_lds_cli_test.cpp
+        patch/fault_injection/gfx1100_lds_cli_test.cpp
+        patch/fault_injection/cdna_lds_cli_test.cpp
+        patch/fault_injection/atomic_legacy_cli_test.cpp
+    )
+    target_include_directories(
+        rocjitsu_fault_mutation_cli_tests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    target_link_libraries(
+        rocjitsu_fault_mutation_cli_tests
+        PRIVATE
+            rocjitsu_dbt_internal
+            rocjitsu_amdgpu_isa_model_registry
+            simdojo_headers
+            GTest::gtest_main
+    )
+    rj_add_test_path(rocjitsu_fault_mutation_cli_tests RJ_CODE_MUTATE_PATH "$<TARGET_FILE:rj_code_mutate>")
+    rj_add_test_path(rocjitsu_fault_mutation_cli_tests RJ_CODE_MUTATE_TEST_PATH "$<TARGET_FILE:rocjitsu_fault_mutation_cli_tests>")
+    _rj_path_from_installed_test_bin(
+        _rj_installed_code_mutate
+        "${CMAKE_INSTALL_BINDIR}"
+        "rj_code_mutate"
+    )
+    rj_add_test_path(rocjitsu_fault_mutation_cli_tests RJ_INSTALLED_CODE_MUTATE_PATH "${_rj_installed_code_mutate}")
+    add_dependencies(rocjitsu_fault_mutation_cli_tests rj_code_mutate)
+    rj_configure_target(rocjitsu_fault_mutation_cli_tests PRIVATE_INCLUDES WARNINGS)
+    rj_add_gtest_tests(rocjitsu_fault_mutation_cli_tests PROPERTIES TIMEOUT 30)
+    if(RJ_INSTALL_TESTS)
+        file(
+            APPEND "${RJ_INSTALL_CTEST_FILE}"
+            "include(\"rocjitsu_fault_mutation_cli_tests.cmake\")\n"
+        )
+    endif()
+    add_test(
+        NAME FaultMutationCli.SymbolBoundary
+        COMMAND
+            ${CMAKE_COMMAND} -DNM=${CMAKE_NM}
+            -DMODEL_BINARY=$<TARGET_FILE:rj_code_mutate>
+            -DREQUIRED_MODEL_ARCHES=cdna1,cdna2,cdna3,cdna4,cdna5,rdna1,rdna2,rdna3,rdna3_5,rdna4
+            -P
+            ${CMAKE_CURRENT_SOURCE_DIR}/patch/fault_injection/check_fault_injection_symbols.cmake
+    )
+    add_test(
+        NAME FaultDropBarrier.SymbolBoundary
+        COMMAND
+            ${CMAKE_COMMAND} -DNM=${CMAKE_NM}
+            -DMODEL_BINARY=$<TARGET_FILE:rocjitsu_fault_injection_tests>
+            -DREQUIRED_MODEL_ARCHES=cdna1,cdna2,cdna3,cdna4,cdna5,rdna1,rdna2,rdna3,rdna3_5,rdna4
+            -P
+            ${CMAKE_CURRENT_SOURCE_DIR}/patch/fault_injection/check_fault_injection_symbols.cmake
+    )
+endif()
+
 # These existing suites exercise ELF inspection, CFG construction, kernel
 # reachability, and register queries using only the static-analysis composition.
 add_executable(
@@ -1356,6 +1542,7 @@ add_executable(
     analysis/decoder_window_test.cpp
     analysis/free_registers_test.cpp
     analysis/reachable_cfg_test.cpp
+    analysis/static_barriers_test.cpp
     code/amdgpu_code_object_test.cpp
     code/kernel_descriptor_scan_test.cpp
     code/kernel_scope_test.cpp
@@ -1461,38 +1648,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             GTest::gtest_main
     )
     rj_configure_target(queue_registration_allocation_failure_test PRIVATE_INCLUDES WARNINGS)
+    rj_add_test_path(queue_registration_allocation_failure_test RJ_KFD_MMAP_TEST_CONFIG
+                     "${CMAKE_SOURCE_DIR}/configs/gfx950_mi350x.json"
+    )
     rj_add_gtest_tests(queue_registration_allocation_failure_test)
-
-    add_executable(
-        kfd_mmap_allocation_failure_test
-        kfd_mmap_allocation_failure_test.cpp
-    )
-    target_link_libraries(
-        kfd_mmap_allocation_failure_test
-        PRIVATE
-            ${RJ_OBJECT_LIBS}
-            util
-            flatbuffers
-            Threads::Threads
-            GTest::gtest_main
-    )
-    rj_configure_target(kfd_mmap_allocation_failure_test TEST)
-    rj_add_gtest_tests(kfd_mmap_allocation_failure_test)
-    if(RJ_INSTALL_TESTS)
-        file(
-            APPEND "${RJ_INSTALL_CTEST_FILE}"
-            "include(\"kfd_mmap_allocation_failure_test.cmake\")\n"
-        )
-    endif()
-    rj_add_test(
-        NAME KfdMmapAllocationFailureTest.FixedDoorbellReplacementPublishesOnceAndRetries.token
-        COMMAND $<TARGET_FILE:kfd_mmap_allocation_failure_test>
-            --gtest_filter=KfdMmapAllocationFailureTest.FixedDoorbellReplacementPublishesOnceAndRetries
-        ENVIRONMENT "RJ_TEST_FORCE_TOKEN_BACKING=1"
-        INSTALL_COMMAND "bin/kfd_mmap_allocation_failure_test"
-            --gtest_filter=KfdMmapAllocationFailureTest.FixedDoorbellReplacementPublishesOnceAndRetries
-        INSTALL_ENVIRONMENT "RJ_TEST_FORCE_TOKEN_BACKING=1"
-    )
 
     # Native dispatch must extract both the relative tables and their factories
     # from a static archive, including when the C++ objects use LTO.
@@ -1679,7 +1838,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         COMMAND
             ${CMAKE_COMMAND} -DNM=${CMAKE_NM}
             -DMODEL_BINARY=$<TARGET_FILE:rocjitsu_gfx1250_b0_to_a0>
-            -DREQUIRED_MODEL_ARCHES=cdna5 -P
+            -DREQUIRED_MODEL_ARCHES=cdna5
+            -DEXTRA_FORBIDDEN_SYMBOLS=rj_gfx1250_b0_to_a0_ -P
             ${CMAKE_CURRENT_SOURCE_DIR}/check_model_only_symbols.cmake
     )
 
@@ -2015,6 +2175,8 @@ rj_add_test(
     REQUIRES_INTERPOSER
     NAME "SystemGraphTest.DaemonStartsSelectedNode"
     COMMAND
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_with_runtime_directory.py
         ${RJ_CLI}
         --daemon
         --config
@@ -2024,8 +2186,6 @@ rj_add_test(
         --
         /bin/true
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-    # AF_UNIX sun_path is short; the source/build checkout may be much longer.
-    ENVIRONMENT "ROCJITSU_RUNTIME_DIR=/tmp/rj-system-graph"
     TIMEOUT 60
 )
 
@@ -2082,6 +2242,19 @@ if(RJ_ASAN_SHARED_LIBRARY)
 elseif(RJ_TSAN_SHARED_LIBRARY)
     set(RJ_SANITIZER_PRELOAD_PREFIX "${RJ_TSAN_SHARED_LIBRARY}:")
 endif()
+
+add_library(topology_probe_preload SHARED topology_probe_preload_test.cpp)
+rj_configure_target(topology_probe_preload TEST)
+target_link_libraries(topology_probe_preload PRIVATE ${CMAKE_DL_LIBS})
+add_test(
+    NAME RocjitsuTopologyProbeCliTest
+    COMMAND
+        ${CMAKE_COMMAND} -E env RJ_ROCJITSU=$<TARGET_FILE:rocjitsu_bin>
+        RJ_DBT_CONFIG=${CMAKE_SOURCE_DIR}/configs/guest_gfx950_on_gfx942.json
+        "RJ_TOPOLOGY_PRELOAD=${RJ_SANITIZER_PRELOAD_PREFIX}$<TARGET_FILE:topology_probe_preload>"
+        ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_topology_probe_cli.py -v
+)
 
 # ROCr retains process-global allocations after HIP and DBT guest processes
 # exit. DBT guests additionally need the ASan shadow gap unprotected so ROCr can
@@ -2385,6 +2558,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_include_directories(
         hsa_hotswap_rocjitsu_unit_test
         PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}
             ${CMAKE_SOURCE_DIR}/lib/rocjitsu/include
             ${CMAKE_SOURCE_DIR}/lib/rocjitsu/src
     )
@@ -2425,6 +2599,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_include_directories(
         translation_store_test
         PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}
             ${CMAKE_SOURCE_DIR}/lib/rocjitsu/include
             ${CMAKE_SOURCE_DIR}/lib/rocjitsu/src
     )
@@ -2545,6 +2720,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
 
     # Compile as C and link only the shared library's public ABI.
+    add_executable(code_target_c_api_test code/target_api_c_test.c)
+    target_link_libraries(code_target_c_api_test PRIVATE rocjitsu_shared)
+    target_include_directories(
+        code_target_c_api_test
+        PRIVATE ${PROJECT_SOURCE_DIR}/lib/rocjitsu/include
+    )
+    set_target_properties(code_target_c_api_test PROPERTIES C_STANDARD 11)
+    rj_configure_target(code_target_c_api_test WARNINGS)
+    add_test(NAME CodeTargetCApi.CClient COMMAND code_target_c_api_test)
+
     add_executable(vm_config_c_api_test vm_config_c_api_test.c)
     target_link_libraries(vm_config_c_api_test PRIVATE rocjitsu_shared)
     if(RJ_ENABLE_UBSAN AND RJ_UBSAN_VPTR)
@@ -2552,6 +2737,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # instrumented library's vptr checks.
         set_target_properties(
             vm_config_c_api_test
+            code_target_c_api_test
             PROPERTIES LINKER_LANGUAGE CXX
         )
     endif()
@@ -2568,6 +2754,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
     # An installed ROCm SDK may provide an older library with the same SONAME.
     set_tests_properties(
+        CodeTargetCApi.CClient
         VmConfigCApi
         PROPERTIES
             ENVIRONMENT_MODIFICATION
@@ -2733,6 +2920,7 @@ set(_rj_maintenance_interposer_cases
     FinalDrmCloseWaitsForSnapshotOnWritebackFailure
 )
 set(_rj_hook_interposer_cases
+    TimelineWaitAllowsThreadExitFromSignal
     LiveSvmDenialEndsOnHostVmaReplacement
     ${_rj_maintenance_interposer_cases}
 )
@@ -2858,7 +3046,9 @@ set(_rj_interposer_drm_tests
     PrimeImportSharesTheBufferAndItsMetadata
     PrimaryNodePathHasCharacterDeviceMetadata
     RenderNodePathMetadataMatchesDescriptor
+    ReportsDrmVersionAndUserQueueMask
     TimestampUsesAdvertisedDeviceClock
+    VramGemAllocationsStartZeroed
 )
 set(_rj_interposer_gem_tests
     LowAddressMappingHonorsMap32Bit
@@ -2905,6 +3095,13 @@ if(NOT (RJ_ENABLE_UBSAN AND RJ_UBSAN_VPTR))
 endif()
 rj_add_interposer_test_suite(InterposerDupTest ${_rj_interposer_dup_tests})
 rj_add_interposer_test_suite(InterposerDrmTest ${_rj_interposer_drm_tests})
+foreach(_config IN ITEMS gfx1100_w7900 gfx1151 gfx1151_8060s gfx1201_r9700)
+    rj_add_interposer_test_suite(
+        InterposerDrmTest
+        ReportsDrmVersionAndUserQueueMask
+        CONFIG "${CMAKE_SOURCE_DIR}/configs/${_config}.json"
+    )
+endforeach()
 # Keep the partial-aperture regression on the shipped gfx1250 topology while
 # leaving its KFD visibility default unchanged. Reconfigure when that source
 # config changes, and install the generated variant with installed tests.
@@ -3106,7 +3303,7 @@ set(_rj_interposer_syncobj_tests
     IndependentDrmOpensHaveSeparateNamespaces
     CreateSignaledSeedsOnlyTheInitialPoint
     WaitValidationMatchesDrm
-    OversizedBinaryWaitReturnsEnomem
+    OversizedBinaryWaitAllocationIsFatal
     DestroyRejectsInvalidInput
     TimelineWaitBlocksUntilSignalOrDeadline
     TimelineWaitReturnsEintrForSignal
@@ -4525,10 +4722,11 @@ if(RJ_ENABLE_HIP_TESTS)
                 ${AMDCXX} -x hip --offload-arch=${ARG_ARCH}
                 --rocm-path=${ROCM_PATH} -std=c++20 -O2
                 ${RJ_HIP_SANITIZER_FLAGS} -isystem ${GTEST_INC}
-                -I${CMAKE_CURRENT_SOURCE_DIR} -o ${HIP_TEST_BIN} ${HIP_TEST_SRC}
-                ${HIP_EXTRA_LIBS} -L${GTEST_LIB_DIR} -lgtest -lpthread
-                -Wl,-rpath,${GTEST_LIB_DIR} -Wl,-rpath,${RJ_HSA_LIBRARY_DIR}
-                ${RJ_HIP_SANITIZER_LINK_FLAGS}
+                -I${CMAKE_CURRENT_SOURCE_DIR}
+                -I${PROJECT_SOURCE_DIR}/lib/util/include -o ${HIP_TEST_BIN}
+                ${HIP_TEST_SRC} ${HIP_EXTRA_LIBS} -L${GTEST_LIB_DIR} -lgtest
+                -lpthread -Wl,-rpath,${GTEST_LIB_DIR}
+                -Wl,-rpath,${RJ_HSA_LIBRARY_DIR} ${RJ_HIP_SANITIZER_LINK_FLAGS}
             DEPENDS
                 ${HIP_TEST_SRC}
                 ${AMDCXX}
@@ -4814,7 +5012,7 @@ if(RJ_ENABLE_HIP_TESTS)
         rj_add_test_path(daemon_test RJ_INSTALLED_HIP_INSTRUCTION_FAILURE_BIN "hip_instruction_failure_test")
         rj_add_test_path(daemon_test RJ_INSTALLED_INTERPOSER_DUP_BIN "interposer_dup_test")
         rj_add_test_path(daemon_test RJ_INSTALLED_DAEMON_LOGGING_CONFIG "${_rj_installed_daemon_logging_config}")
-        target_link_libraries(daemon_test PRIVATE GTest::gtest_main)
+        target_link_libraries(daemon_test PRIVATE GTest::gtest_main flatbuffers)
         add_dependencies(
             daemon_test
             rocjitsu_bin
@@ -4949,7 +5147,49 @@ if(RJ_ENABLE_HIP_TESTS)
         )
 
         # --- RCCL collective test ---
-        if(RCCL_LIB AND RJ_HIP_RUNTIME_SUPPORTS_GFX950)
+        # Split TheRock wheels can install the RCCL host library without its GPU
+        # code. In that case the first collective fails even though HIP and RCCL
+        # initialization succeed. Check the SDK's default archive locations when
+        # the library refers to those archives and the caller has not supplied
+        # an explicit search path.
+        set(RJ_RCCL_HAS_GFX950_DEVICE_CODE TRUE)
+        if(
+            RCCL_LIB
+            AND RJ_HIP_RUNTIME_SUPPORTS_GFX950
+            AND "$ENV{ROCM_KPACK_PATH}" STREQUAL ""
+            AND "$ENV{ROCM_KPACK_PATH_PREFIX}" STREQUAL ""
+        )
+            file(
+                STRINGS "${RCCL_LIB}"
+                _rj_rccl_archive_ref
+                LIMIT_COUNT 1
+                REGEX "rccl_lib_@GFXARCH@[.]kpack"
+            )
+            if(_rj_rccl_archive_ref)
+                get_filename_component(_rj_rccl_lib_dir "${RCCL_LIB}" DIRECTORY)
+                file(
+                    GLOB _rj_rccl_archives
+                    LIST_DIRECTORIES false
+                    "${_rj_rccl_lib_dir}/../.kpack/rccl_lib_*.kpack"
+                    "${_rj_rccl_lib_dir}/.kpack/rccl_lib_*.kpack"
+                )
+                list(
+                    FILTER _rj_rccl_archives
+                    INCLUDE
+                    REGEX
+                        "/rccl_lib_(gfx950|gfx9-4-generic)(:sramecc[+])?(:xnack-)?[.]kpack$"
+                )
+                if(NOT _rj_rccl_archives)
+                    set(RJ_RCCL_HAS_GFX950_DEVICE_CODE FALSE)
+                endif()
+            endif()
+        endif()
+
+        if(
+            RCCL_LIB
+            AND RJ_HIP_RUNTIME_SUPPORTS_GFX950
+            AND RJ_RCCL_HAS_GFX950_DEVICE_CODE
+        )
             rj_add_hip_test(
                 hip_rccl_test
                 ARCH gfx950
@@ -4980,10 +5220,15 @@ if(RJ_ENABLE_HIP_TESTS)
                 )
             endforeach()
             message(STATUS "RCCL collective test enabled (found ${RCCL_LIB})")
-        elseif(RCCL_LIB)
+        elseif(RCCL_LIB AND NOT RJ_HIP_RUNTIME_SUPPORTS_GFX950)
             message(
                 STATUS
                 "RCCL collective test disabled (libamdhip64 does not advertise gfx950 support)"
+            )
+        elseif(RCCL_LIB)
+            message(
+                STATUS
+                "RCCL collective test disabled (install the gfx950 device package for this SDK)"
             )
         else()
             message(STATUS "RCCL collective test disabled (librccl not found)")
@@ -5207,7 +5452,11 @@ if(RJ_ENABLE_HIP_TESTS AND RJ_HIP_RUNTIME_SUPPORTS_GFX950)
             -o ${CVT_NARROW_BIN}
             ${CMAKE_CURRENT_SOURCE_DIR}/hip_cvt_narrow_test.cpp
             ${RJ_HIP_SANITIZER_LINK_FLAGS}
-        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/hip_cvt_narrow_test.cpp ${AMDCXX}
+        DEPENDS
+            ${CMAKE_CURRENT_SOURCE_DIR}/hip_cvt_narrow_test.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/float_format_reference.h
+            ${CMAKE_CURRENT_SOURCE_DIR}/../lib/util/include/util/data_types.h
+            ${AMDCXX}
         COMMENT "Building hip_cvt_narrow_test with amdclang++ -x hip (gfx950)"
         VERBATIM
     )
