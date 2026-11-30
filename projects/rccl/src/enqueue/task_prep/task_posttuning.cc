@@ -736,7 +736,8 @@ static ncclResult_t postTuneLegacyEnqueueCollWork(
 
 static ncclResult_t postTuneLegacyRecordAlgoNeedConnect(struct ncclComm* comm, int algorithm, bool regNeedConnect,
                                                         bool* algoNeedConnect, bool* needConnect) {
-  if (!comm->runtimeConn || comm->initAlgoChannels[algorithm]) return ncclSuccess;
+  // PAT connects on demand even with runtimeConn off (NCCL_PAT_LAZY_INIT=1 default), as enqueue.cc does for legacy.
+  if ((!comm->runtimeConn && algorithm != NCCL_ALGO_PAT) || comm->initAlgoChannels[algorithm]) return ncclSuccess;
 
   if (algorithm == NCCL_ALGO_NVLS_TREE && comm->initAlgoChannels[NCCL_ALGO_NVLS] == false && regNeedConnect == true) {
     comm->initAlgoChannels[NCCL_ALGO_NVLS] = true;
