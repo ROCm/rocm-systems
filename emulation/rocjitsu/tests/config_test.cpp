@@ -2351,6 +2351,51 @@ TEST(ConfigLoaderTest, LoadRdnaKmdConfigs) {
             amdgpu::SdmaPacketDialect::Gfx11Plus);
 }
 
+TEST(ConfigLoaderTest, Gfx1151Radeon8060SLoadsAndWiresAllComputeUnits) {
+  config::LoadedConfig loaded;
+  ASSERT_TRUE(test::load_valid_config(CONFIG_DIR_PATH + "/gfx1151_8060s.json", loaded));
+  auto *soc = loaded.soc();
+  ASSERT_NE(soc, nullptr);
+  EXPECT_EQ(soc->arch(), rocjitsu::IsaFamily::Rdna3_5);
+  EXPECT_EQ(loaded.device.marketing_name, "AMD Radeon 8060S Graphics");
+  EXPECT_EQ(loaded.device.gpu_id, 36524u);
+  EXPECT_EQ(loaded.device.family_id, 150u);
+  EXPECT_EQ(loaded.device.gfx_target_version, 110501u);
+  EXPECT_EQ(loaded.device.simd_count, 80u);
+  EXPECT_EQ(loaded.device.wave_front_size, 32u);
+  EXPECT_EQ(loaded.device.num_sdma_queues_per_engine, 6u);
+  EXPECT_EQ(loaded.exec_mode, simdojo::ExecMode::FUNCTIONAL);
+
+  simdojo::Topology topology;
+  topology.set_root(loaded.take_root());
+  util::StringDiagnostic diagnostic;
+  ASSERT_TRUE(loaded.wire_links(topology, diagnostic.emitter()).succeeded())
+      << diagnostic.message();
+
+  ASSERT_EQ(soc->num_xcds(), 1u);
+  auto *xcd = soc->xcd(0);
+  ASSERT_EQ(xcd->num_shader_engines(), 2u);
+  constexpr uint32_t kCusPerEngine = 20;
+  for (uint32_t se = 0; se < xcd->num_shader_engines(); ++se) {
+    SCOPED_TRACE(se);
+    auto *shader_engine = xcd->shader_engine(se);
+    ASSERT_EQ(shader_engine->num_compute_units(), kCusPerEngine);
+    for (uint32_t cu = 0; cu < kCusPerEngine; ++cu) {
+      SCOPED_TRACE(cu);
+      auto *compute_unit = shader_engine->compute_unit(cu);
+      const auto index = std::to_string(se * kCusPerEngine + cu);
+      const auto *cp_port = compute_unit->cpl_port()->peer();
+      const auto *l2_port = compute_unit->req_port()->peer();
+      ASSERT_NE(cp_port, nullptr);
+      ASSERT_NE(l2_port, nullptr);
+      EXPECT_EQ(cp_port->owner(), xcd->command_processor());
+      EXPECT_EQ(cp_port->name(), "req_" + index);
+      EXPECT_EQ(l2_port->owner(), xcd->l2_cache());
+      EXPECT_EQ(l2_port->name(), "cpl_" + index);
+    }
+  }
+}
+
 TEST(ConfigLoaderTest, Gfx1151HighSgprsAndVccStayWithinTheirWave) {
   config::LoadedConfig loaded;
   ASSERT_TRUE(test::load_valid_config(CONFIG_DIR_PATH + "/gfx1151.json", loaded));
