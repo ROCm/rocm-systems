@@ -9,6 +9,7 @@
 #include "algorithms/dda/device/CollCommon.h"
 #include "algorithms/dda/alltoall/alltoall_dda_fabric.h"
 #include "algorithms/dda/alltoall/alltoall_dda_fabric_tdm.h"
+#include "algorithms/dda/alltoall/alltoall_dda_fabric_tdm_phased_launch.h"
 #include "archinfo.h"
 #include "checks.h"
 #include "comm.h"
@@ -43,6 +44,10 @@ RCCL_PARAM(DdaA2APushPeerPieces, "DDA_A2A_PUSH_PEER_PIECES", 0);
 // Dedicated drains copy received data from local scratch to recvbuff. All ranks must use the same value.
 // Forced to 0 with RCCL_DDA_A2A_PUSH_PEER_EPOCH=0 (see ddaAllToAllFabricPeerDrain).
 RCCL_PARAM(DdaA2APushPeerDrain, "DDA_A2A_PUSH_PEER_DRAIN", -1);
+// RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT: destinations the peer-major TDM push writes to at a time (see
+// ddaAllToAllFabricTdmPeersInFlight). -1 (default): (nRanks - 1) / 2 on gfx1250; 0: all at once; K > 0: K.
+// All ranks must use the same value.
+RCCL_PARAM(DdaA2ATdmPeersInFlight, "DDA_A2A_TDM_PEERS_IN_FLIGHT", -1);
 
 namespace {
 
@@ -114,6 +119,24 @@ static inline unsigned ddaAllToAllFabricPeerDrain(ncclComm* comm, bool tdm) {
     return 0;
   }
   return drain;
+}
+
+// Destinations in flight K of the peer-major TDM push; 0 = the default kernel (all destinations at once).
+// RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT > 0 sets K, 0 turns the phased kernel off, and a negative value (default) takes
+// K = (nRanks - 1) / 2 on gfx1250 (half the peers, a ratio so it holds at every rank count) and 0 elsewhere.
+// The phased kernel runs only when 0 < K < nRanks - 1 and the call has drain blocks and epoch flags (it needs both).
+// Depends only on the CVAR, the arch, nRanks and the drain and flag choices, so every rank gets the same value.
+static inline int ddaAllToAllFabricTdmPeersInFlight(ncclComm* comm, unsigned drain, bool epochFlags) {
+  const int64_t nRanks = comm->nRanks;
+  int64_t k = rcclParamDdaA2ATdmPeersInFlight();
+  if (k < 0) {
+    const bool gfx1250 = comm->archName != nullptr && IsArchMatch(comm->archName, "gfx1250");
+    k = gfx1250 ? (nRanks - 1) / 2 : 0;
+  }
+  if (k <= 0 || k >= nRanks - 1 || drain == 0 || !epochFlags) {
+    return 0;
+  }
+  return static_cast<int>(k);
 }
 
 // The TDM pushes use 8 KiB tiles, two per wave window. The kernels keep the <TileBytes, UnrollPeers> template so
@@ -224,8 +247,11 @@ static ncclResult_t ncclAllToAllDdaFabricTyped(const void* sendbuff, void* recvb
       const uint8_t* sendBytes = static_cast<const uint8_t*>(sendbuff);
       uint8_t* recvBytes = static_cast<uint8_t*>(recvbuff);
       uint8_t* const* scratch = reinterpret_cast<uint8_t* const*>(d_ipcbuffs);
-      const ncclResult_t prep = ddaAllToAllFabricTdmPrepare<
-          dda::common::ddaAllToAllFabricTdmPushPeer<kA2ATdmTileBytes, kA2ATdmUnrollPeers>>();
+      const int inFlight = ddaAllToAllFabricTdmPeersInFlight(comm, drain, barrierHost.epochFlags());
+      const ncclResult_t prep =
+          inFlight > 0 ? dda::common::ddaAllToAllFabricTdmPhasedPrepare()
+                       : ddaAllToAllFabricTdmPrepare<
+                             dda::common::ddaAllToAllFabricTdmPushPeer<kA2ATdmTileBytes, kA2ATdmUnrollPeers>>();
       if (prep == ncclSuccess) {
         const unsigned pieces = ddaAllToAllFabricPeerPieces(count, 32);
         INFO(NCCL_COLL,
@@ -233,10 +259,17 @@ static ncclResult_t ncclAllToAllDdaFabricTyped(const void* sendbuff, void* recvb
              "block=%u blocksPerPeer=%d smem=%d pieces=%u drain=%u",
              nRanks, count, tileBytes, peerGrid.x, pg.block.x, pg.blocksPerPeer, smemBytes, pieces, drain);
         const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
-        hipExtLaunchKernelGGL((dda::common::ddaAllToAllFabricTdmPushPeer<kA2ATdmTileBytes, kA2ATdmUnrollPeers>),
-                              peerGrid, pg.block, smemBytes, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0,
-                              scratch, recvBytes, sendBytes, count, comm->rank, nRanks, pg.blocksPerPeer, pieces, drain,
-                              barrierHost);
+        if (inFlight > 0) {
+          // The peer-phased kernel lives in its own TU (dda_alltoall_fabric_tdm_phased.cu), not instantiated here.
+          dda::common::ddaAllToAllFabricTdmPhasedLaunch(peerGrid, pg.block, smemBytes, stream, stopEvent, scratch,
+                                                        recvBytes, sendBytes, count, comm->rank, nRanks,
+                                                        pg.blocksPerPeer, pieces, drain, barrierHost, inFlight);
+        } else {
+          hipExtLaunchKernelGGL((dda::common::ddaAllToAllFabricTdmPushPeer<kA2ATdmTileBytes, kA2ATdmUnrollPeers>),
+                                peerGrid, pg.block, smemBytes, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0,
+                                scratch, recvBytes, sendBytes, count, comm->rank, nRanks, pg.blocksPerPeer, pieces,
+                                drain, barrierHost);
+        }
         CUDACHECK(cudaGetLastError());
         return ncclSuccess;
       }
