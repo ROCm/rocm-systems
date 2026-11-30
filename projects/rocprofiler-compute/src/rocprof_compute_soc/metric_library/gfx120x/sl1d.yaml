@@ -9,8 +9,8 @@ sl1d.load_bw:
   formula: 4 * SUM(SQC_SMEM_LOAD_DWORDS_sum) / SUM(End_Timestamp - Start_Timestamp)
   unit: GB/s
   description: >-
-    Bytes loaded by scalar memory instructions, from the dwords each
-    instruction loads.
+    The bandwidth between the WGP and the scalar data cache for loads from scalar memory
+    instructions. Each dword counts as 4 bytes.
   peak: '$sqc_per_gpu * 64 * $max_sclk / 1000'
 sl1d.req:
   name: sL1D Requests

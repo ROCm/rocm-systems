@@ -70,16 +70,16 @@ Panel Config:
           pct_of_peak: true
   metrics_description:
     VALU Issue Rate: >-
-      VALU instruction issues, including floating-point and integer
-      instructions. This is not a FLOP count and does not account for active
+      Vector ALU instruction issues, including floating-point and integer instructions.
+      This is not a floating-point operation count and does not account for active
       lanes.
     WMMA FLOPs (F16->F32 16x16x16): >-
-      Estimated matrix floating-point operations from Wave Matrix Multiply
-      Accumulate instructions. Each instruction counts as 8192 FLOPs for a
-      16x16x16 F16->F32 operation.
+      Estimated matrix floating-point operations from Wave Matrix Multiply Accumulate
+      instructions. Each instruction counts as 8192 floating-point operations for a
+      16x16x16 operation from 16-bit to 32-bit floating point.
     FP64 VALU Issue Rate: >-
-      Double-precision VALU instruction issues. This is not a FLOP count and
-      does not account for active lanes.
+      Double-precision vector ALU instruction issues. This is not a floating-point
+      operation count and does not account for active lanes.
     IPC: >-
       User instructions executed per Sequencer busy cycle, excluding internal
       Sequencer instructions.
@@ -90,11 +90,11 @@ Panel Config:
     LDS Bank Conflicts: >-
       Cycles LDS stalled on conflicting bank addresses, averaged per dispatch.
     GL0 Cache Hit Rate (TCP Cache): >-
-      Percentage of GL0 vector cache (TCP Cache) requests that hit in cache.
+      Percentage of GL0 vector cache requests that hit in cache.
     Scalar Data Cache Hit Rate: >-
       Percentage of scalar data cache accesses that hit in cache.
     Scalar Data Cache BW: >-
-      Bytes loaded by scalar memory instructions, from the dwords each
-      instruction loads.
+      The bandwidth between the WGP and the scalar data cache for loads from scalar
+      memory instructions. Each dword counts as 4 bytes.
     Instruction Cache Hit Rate: >-
       Percentage of instruction cache requests that hit.

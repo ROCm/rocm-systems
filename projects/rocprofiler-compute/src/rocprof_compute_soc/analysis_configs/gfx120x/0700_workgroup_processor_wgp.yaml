@@ -293,8 +293,7 @@ Panel Config:
     Instructions - TEX Store: >-
       Issued buffer stores, image stores, and atomics without a return value.
     Instructions - Transcendental: >-
-      Transcendental VALU instructions, such as sin, cos, and log on the vector
-      ALU.
+      Transcendental vector ALU instructions, such as sin, cos, and log.
     Instructions - VALU: >-
       Vector ALU instructions executed.
     Instructions - VMEM: >-
@@ -313,10 +312,10 @@ Panel Config:
       metadata. Allocation granularity can increase this above the compiler
       request.
     SQ_INSTS_VALU: >-
-      Vector ALU instructions, including integer and floating-point. This is not
-      a FLOP count.
+      Vector ALU instructions, including integer and floating-point. This is not a
+      floating-point operation count.
     SQ_INST_CYCLES_VALU: >-
-      Sequencer cycles of work for VALU instructions. This is not elapsed time.
+      Sequencer cycles of work for vector ALU instructions. This is not elapsed time.
     SQ_INST_CYCLES_VALU_WMMA: >-
       Sequencer cycles of work for Wave Matrix Multiply Accumulate
       instructions.

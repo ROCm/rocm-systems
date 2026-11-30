@@ -133,13 +133,13 @@ Panel Config:
     DCache Hit Rate: >-
       Percentage of scalar data cache accesses that hit in cache.
     DCache Load Bandwidth: >-
-      Bytes loaded by scalar memory instructions, from the dwords each
-      instruction loads.
+      The bandwidth between the WGP and the scalar data cache for loads from scalar
+      memory instructions. Each dword counts as 4 bytes.
     GL0 Hit Rate: >-
-      Percentage of GL0 vector cache (TCP Cache) requests that hit in cache.
+      Percentage of GL0 vector cache requests that hit in cache.
     LDS Instructions: >-
-      LDS instructions issued, including FLAT instructions that resolve to LDS.
-      This counts instructions, not bytes, and does not distinguish reads from
+      LDS instructions issued, including flat-addressed instructions that resolve to
+      LDS. This counts instructions, not bytes, and does not distinguish reads from
       writes.
     LDS Utilization: >-
       Percentage of GPU-active cycles, across all CUs, spent on indexed LDS

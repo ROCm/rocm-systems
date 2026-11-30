@@ -59,16 +59,17 @@ Panel Config:
 
   metrics_description:
     VALU FLOPs: >-
-      Estimated floating-point operations on the vector ALU, excluding Wave
-      Matrix Multiply Accumulate. Each VALU instruction counts as wavefront-size
-      FLOPs.
+      Estimated floating-point operations on the vector ALU, excluding Wave Matrix
+      Multiply Accumulate. Each vector ALU instruction counts as wavefront-size
+      floating-point operations.
     WMMA FLOPs (FP16): >-
-      Estimated matrix floating-point operations from Wave Matrix Multiply
-      Accumulate instructions of every data type (FP16, BF16, FP8, and BF8).
-      Each instruction counts as 8192 FLOPs. This is not an FP16-only count.
+      Estimated matrix floating-point operations from Wave Matrix Multiply Accumulate
+      instructions of every data type (FP16, BF16, FP8, and BF8). Each instruction
+      counts as 8192 floating-point operations. This is not an FP16-only count.
     VALU FLOPs (F64): >-
-      Estimated 64-bit floating-point operations on the vector ALU. Each
-      double-precision VALU instruction counts as wavefront-size FLOPs.
+      Estimated 64-bit floating-point operations on the vector ALU. Each double-
+      precision vector ALU instruction counts as wavefront-size floating-point
+      operations.
     GL0 Cache BW (TCP Cache): >-
       The lookup bandwidth between the WGP and GL0. Each GL0 request counts as
       128 bytes.

@@ -21,12 +21,12 @@
       "files": {
         "0000_top_stats.yaml": "8ff5ddd12ffcd2015ab184bbeefef3a3",
         "0100_system_info.yaml": "690a3492daf91b89479a8929828f5061",
-        "0200_system_speed_of_light.yaml": "e1adbf73756306d137ac76af69797db6",
-        "0300_memory_chart.yaml": "9a4804e3b8c9edaed5098ee2a7904e37",
-        "0400_roofline.yaml": "1555d5e51074ac94bb5c1ad650fe4721",
+        "0200_system_speed_of_light.yaml": "766328ebb47e869efe5ec076f4c76504",
+        "0300_memory_chart.yaml": "6b1259910a3144c73966af839be9746c",
+        "0400_roofline.yaml": "18bae36c68df27e174620e68223853e9",
         "0600_workgroup_manager_spi.yaml": "23b7b2dc266a4a0ca588557e2ee0e276",
-        "0700_workgroup_processor_wgp.yaml": "5aecaf37127500b7ad30eb12ec5ef166",
-        "0900_gl0_cache_and_lds.yaml": "ba0912abd3c01ca57f591c5a285e4ecb",
+        "0700_workgroup_processor_wgp.yaml": "87d143b7d89627139baadde923f60aa8",
+        "0900_gl0_cache_and_lds.yaml": "5f862516b62030584d757a9258afa030",
         "1100_gl1_cache.yaml": "373d81907ed3da36b576abce7d2f1b7f",
         "1300_gl2_cache.yaml": "9e8dd7da88e88e1e50e0458fa8d510ea",
         "1700_graphics_register_bus_manager_grbm.yaml": "31f0e8ad2adafb9359c81e5e42379f10"

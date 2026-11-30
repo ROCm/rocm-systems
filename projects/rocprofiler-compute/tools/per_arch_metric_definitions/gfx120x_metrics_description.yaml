@@ -1,15 +1,15 @@
 System Speed-of-Light:
   VALU Issue Rate:
-    plain: VALU instruction issues, including floating-point and integer instructions. This is not a FLOP count and does not account for active lanes.
-    rst: VALU instruction issues, including floating-point and integer instructions. This is not a FLOP count and does not account for active lanes.
+    plain: Vector ALU instruction issues, including floating-point and integer instructions. This is not a floating-point operation count and does not account for active lanes.
+    rst: Vector ALU instruction issues, including floating-point and integer instructions. This is not a floating-point operation count and does not account for active lanes.
     unit: GInstructions/s
   WMMA FLOPs (F16->F32 16x16x16):
-    plain: Estimated matrix floating-point operations from Wave Matrix Multiply Accumulate instructions. Each instruction counts as 8192 FLOPs for a 16x16x16 F16->F32 operation.
-    rst: Estimated matrix floating-point operations from Wave Matrix Multiply Accumulate instructions. Each instruction counts as 8192 FLOPs for a 16x16x16 F16->F32 operation.
+    plain: Estimated matrix floating-point operations from Wave Matrix Multiply Accumulate instructions. Each instruction counts as 8192 floating-point operations for a 16x16x16 operation from 16-bit to 32-bit floating point.
+    rst: Estimated matrix floating-point operations from Wave Matrix Multiply Accumulate instructions. Each instruction counts as 8192 floating-point operations for a 16x16x16 operation from 16-bit to 32-bit floating point.
     unit: GFLOP/s
   FP64 VALU Issue Rate:
-    plain: Double-precision VALU instruction issues. This is not a FLOP count and does not account for active lanes.
-    rst: Double-precision VALU instruction issues. This is not a FLOP count and does not account for active lanes.
+    plain: Double-precision vector ALU instruction issues. This is not a floating-point operation count and does not account for active lanes.
+    rst: Double-precision vector ALU instruction issues. This is not a floating-point operation count and does not account for active lanes.
     unit: GInstructions/s
   IPC:
     plain: User instructions executed per Sequencer busy cycle, excluding internal Sequencer instructions.
@@ -28,16 +28,16 @@ System Speed-of-Light:
     rst: Cycles LDS stalled on conflicting bank addresses, averaged per dispatch.
     unit: Cycles
   GL0 Cache Hit Rate (TCP Cache):
-    plain: Percentage of GL0 vector cache (TCP Cache) requests that hit in cache.
-    rst: Percentage of GL0 vector cache (TCP Cache) requests that hit in cache.
+    plain: Percentage of GL0 vector cache requests that hit in cache.
+    rst: Percentage of GL0 vector cache requests that hit in cache.
     unit: Percent
   Scalar Data Cache Hit Rate:
     plain: Percentage of scalar data cache accesses that hit in cache.
     rst: Percentage of scalar data cache accesses that hit in cache.
     unit: Percent
   Scalar Data Cache BW:
-    plain: Bytes loaded by scalar memory instructions, from the dwords each instruction loads.
-    rst: Bytes loaded by scalar memory instructions, from the dwords each instruction loads.
+    plain: The bandwidth between the WGP and the scalar data cache for loads from scalar memory instructions. Each dword counts as 4 bytes.
+    rst: The bandwidth between the WGP and the scalar data cache for loads from scalar memory instructions. Each dword counts as 4 bytes.
     unit: Bytes/s
   Instruction Cache Hit Rate:
     plain: Percentage of instruction cache requests that hit.
@@ -62,18 +62,18 @@ Memory chart - Scalar Data Cache:
     rst: Percentage of scalar data cache accesses that hit in cache.
     unit: Percent
   DCache Load Bandwidth:
-    plain: Bytes loaded by scalar memory instructions, from the dwords each instruction loads.
-    rst: Bytes loaded by scalar memory instructions, from the dwords each instruction loads.
+    plain: The bandwidth between the WGP and the scalar data cache for loads from scalar memory instructions. Each dword counts as 4 bytes.
+    rst: The bandwidth between the WGP and the scalar data cache for loads from scalar memory instructions. Each dword counts as 4 bytes.
     unit: Bytes/s
 Memory chart - GL0 Cache (Vector L0):
   GL0 Hit Rate:
-    plain: Percentage of GL0 vector cache (TCP Cache) requests that hit in cache.
-    rst: Percentage of GL0 vector cache (TCP Cache) requests that hit in cache.
+    plain: Percentage of GL0 vector cache requests that hit in cache.
+    rst: Percentage of GL0 vector cache requests that hit in cache.
     unit: Percent
 Memory chart - LDS (Local Data Share):
   LDS Instructions:
-    plain: LDS instructions issued, including FLAT instructions that resolve to LDS. This counts instructions, not bytes, and does not distinguish reads from writes.
-    rst: LDS instructions issued, including FLAT instructions that resolve to LDS. This counts instructions, not bytes, and does not distinguish reads from writes.
+    plain: LDS instructions issued, including flat-addressed instructions that resolve to LDS. This counts instructions, not bytes, and does not distinguish reads from writes.
+    rst: LDS instructions issued, including flat-addressed instructions that resolve to LDS. This counts instructions, not bytes, and does not distinguish reads from writes.
     unit: Instructions per Normalization Unit
   LDS Utilization:
     plain: Percentage of GPU-active cycles, across all CUs, spent on indexed LDS accesses.
@@ -136,16 +136,16 @@ Memory chart - Workgroup Processors (WGPs):
     unit: Workgroups per WGP
 Roofline Performance Rates:
   VALU FLOPs:
-    plain: Estimated floating-point operations on the vector ALU, excluding Wave Matrix Multiply Accumulate. Each VALU instruction counts as wavefront-size FLOPs.
-    rst: Estimated floating-point operations on the vector ALU, excluding Wave Matrix Multiply Accumulate. Each VALU instruction counts as wavefront-size FLOPs.
+    plain: Estimated floating-point operations on the vector ALU, excluding Wave Matrix Multiply Accumulate. Each vector ALU instruction counts as wavefront-size floating-point operations.
+    rst: Estimated floating-point operations on the vector ALU, excluding Wave Matrix Multiply Accumulate. Each vector ALU instruction counts as wavefront-size floating-point operations.
     unit: GFLOP/s
   WMMA FLOPs (FP16):
-    plain: Estimated matrix floating-point operations from Wave Matrix Multiply Accumulate instructions of every data type (FP16, BF16, FP8, and BF8). Each instruction counts as 8192 FLOPs. This is not an FP16-only count.
-    rst: Estimated matrix floating-point operations from Wave Matrix Multiply Accumulate instructions of every data type (FP16, BF16, FP8, and BF8). Each instruction counts as 8192 FLOPs. This is not an FP16-only count.
+    plain: Estimated matrix floating-point operations from Wave Matrix Multiply Accumulate instructions of every data type (FP16, BF16, FP8, and BF8). Each instruction counts as 8192 floating-point operations. This is not an FP16-only count.
+    rst: Estimated matrix floating-point operations from Wave Matrix Multiply Accumulate instructions of every data type (FP16, BF16, FP8, and BF8). Each instruction counts as 8192 floating-point operations. This is not an FP16-only count.
     unit: GFLOP/s
   VALU FLOPs (F64):
-    plain: Estimated 64-bit floating-point operations on the vector ALU. Each double-precision VALU instruction counts as wavefront-size FLOPs.
-    rst: Estimated 64-bit floating-point operations on the vector ALU. Each double-precision VALU instruction counts as wavefront-size FLOPs.
+    plain: Estimated 64-bit floating-point operations on the vector ALU. Each double-precision vector ALU instruction counts as wavefront-size floating-point operations.
+    rst: Estimated 64-bit floating-point operations on the vector ALU. Each double-precision vector ALU instruction counts as wavefront-size floating-point operations.
     unit: GFLOP/s
   GL0 Cache BW (TCP Cache):
     plain: The lookup bandwidth between the WGP and GL0. Each GL0 request counts as 128 bytes.
@@ -268,8 +268,8 @@ WGP Wavefront Instruction Mix:
     rst: Scalar memory instructions executed.
     unit: Count per Normalization Unit
   Instructions - Transcendental:
-    plain: Transcendental VALU instructions, such as sin, cos, and log on the vector ALU.
-    rst: Transcendental VALU instructions, such as sin, cos, and log on the vector ALU.
+    plain: Transcendental vector ALU instructions, such as sin, cos, and log.
+    rst: Transcendental vector ALU instructions, such as sin, cos, and log.
     unit: Count per Normalization Unit
   Instructions - VALU:
     plain: Vector ALU instructions executed.
@@ -294,12 +294,12 @@ WGP LDS Instruction Mix:
     unit: Count per Normalization Unit
 WGP VALU Instruction Mix:
   SQ_INSTS_VALU:
-    plain: Vector ALU instructions, including integer and floating-point. This is not a FLOP count.
-    rst: Vector ALU instructions, including integer and floating-point. This is not a FLOP count.
+    plain: Vector ALU instructions, including integer and floating-point. This is not a floating-point operation count.
+    rst: Vector ALU instructions, including integer and floating-point. This is not a floating-point operation count.
     unit: Instructions
   SQ_INST_CYCLES_VALU:
-    plain: Sequencer cycles of work for VALU instructions. This is not elapsed time.
-    rst: Sequencer cycles of work for VALU instructions. This is not elapsed time.
+    plain: Sequencer cycles of work for vector ALU instructions. This is not elapsed time.
+    rst: Sequencer cycles of work for vector ALU instructions. This is not elapsed time.
     unit: Cycles
 WGP WMMA Instruction FLOPs and IOPs Counting:
   SQ_INST_CYCLES_VALU_WMMA:
@@ -322,8 +322,8 @@ WGP Wavefront Life:
     unit: Cycles
 GL0 Cache Performance:
   Hit Rate:
-    plain: Percentage of GL0 vector cache (TCP Cache) requests that hit in cache.
-    rst: Percentage of GL0 vector cache (TCP Cache) requests that hit in cache.
+    plain: Percentage of GL0 vector cache requests that hit in cache.
+    rst: Percentage of GL0 vector cache requests that hit in cache.
     unit: Percent
 GL0 Request Statistics:
   Miss Requests:

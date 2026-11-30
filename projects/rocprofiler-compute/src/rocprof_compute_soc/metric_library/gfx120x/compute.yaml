@@ -46,7 +46,7 @@ compute.insts_transcendental:
   formula: SUM(SQ_INSTS_VALU_TRANS_sum) / SUM($denom)
   unit: (Count + $normUnit)
   description: >-
-    Transcendental VALU instructions, such as sin, cos, and log on the vector ALU.
+    Transcendental vector ALU instructions, such as sin, cos, and log.
 compute.insts_valu:
   name: Instructions - VALU
   formula: SUM(SQ_INSTS_VALU_sum) / SUM($denom)
@@ -100,53 +100,53 @@ compute.valu_flops:
   formula: SUM($wave_size * (SQ_INSTS_VALU_sum - SQ_WMMA_VALU_INSTS_sum)) / SUM(End_Timestamp - Start_Timestamp)
   unit: GFLOP/s
   description: >-
-    Estimated floating-point operations on the vector ALU, excluding Wave
-    Matrix Multiply Accumulate. Each VALU instruction counts as wavefront-size
-    FLOPs.
+    Estimated floating-point operations on the vector ALU, excluding Wave Matrix
+    Multiply Accumulate. Each vector ALU instruction counts as wavefront-size floating-
+    point operations.
   peak_empirical: $FP32Flops_empirical_peak
 compute.valu_flops_f64:
   name: VALU FLOPs (F64)
   formula: SUM($wave_size * SQ_INSTS_VALU_DP_sum) / SUM(End_Timestamp - Start_Timestamp)
   unit: GFLOP/s
   description: >-
-    Estimated 64-bit floating-point operations on the vector ALU. Each
-    double-precision VALU instruction counts as wavefront-size FLOPs.
+    Estimated 64-bit floating-point operations on the vector ALU. Each double-precision
+    vector ALU instruction counts as wavefront-size floating-point operations.
   peak_empirical: $FP64Flops_empirical_peak
 compute.valu_inst_cycles:
   name: VALU Instruction Cycles
   formula: SUM(SQ_INST_CYCLES_VALU_sum)
   unit: Cycles
   description: >-
-    Sequencer cycles of work for VALU instructions. This is not elapsed time.
+    Sequencer cycles of work for vector ALU instructions. This is not elapsed time.
 compute.valu_insts:
   name: VALU Instructions
   formula: SUM(SQ_INSTS_VALU_sum)
   unit: Instructions
   description: >-
-    Vector ALU instructions, including integer and floating-point. This is not
-    a FLOP count.
+    Vector ALU instructions, including integer and floating-point. This is not a
+    floating-point operation count.
 compute.valu_issue_rate:
   name: VALU Issue Rate
   formula: SUM(SQ_INSTS_VALU_sum) / SUM(End_Timestamp - Start_Timestamp)
   unit: GInstructions/s
   description: >-
-    VALU instruction issues, including floating-point and integer instructions.
-    This is not a FLOP count and does not account for active lanes.
+    Vector ALU instruction issues, including floating-point and integer instructions.
+    This is not a floating-point operation count and does not account for active lanes.
 compute.valu_issue_rate_fp64:
   name: FP64 VALU Issue Rate
   formula: SUM(SQ_INSTS_VALU_DP_sum) / SUM(End_Timestamp - Start_Timestamp)
   unit: GInstructions/s
   description: >-
-    Double-precision VALU instruction issues. This is not a FLOP count and does
-    not account for active lanes.
+    Double-precision vector ALU instruction issues. This is not a floating-point
+    operation count and does not account for active lanes.
 compute.wmma_flops_f16_16x16x16:
   name: WMMA FLOPs (F16->F32 16x16x16)
   formula: 8192 * SUM(SQ_WMMA_VALU_INSTS_sum) / SUM(End_Timestamp - Start_Timestamp)
   unit: GFLOP/s
   description: >-
-    Estimated matrix floating-point operations from Wave Matrix Multiply
-    Accumulate instructions of every data type (FP16, BF16, FP8, and BF8). Each
-    instruction counts as 8192 FLOPs. This is not an FP16-only count.
+    Estimated matrix floating-point operations from Wave Matrix Multiply Accumulate
+    instructions of every data type (FP16, BF16, FP8, and BF8). Each instruction counts
+    as 8192 floating-point operations. This is not an FP16-only count.
   peak: '$max_sclk * $cu_per_gpu * 1024 / 1000'
   peak_empirical: $WMMAF16Flops_empirical_peak
 compute.wmma_inst_cycles:
