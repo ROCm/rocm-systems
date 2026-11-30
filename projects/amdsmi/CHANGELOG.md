@@ -163,6 +163,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed GPU metrics and PCIe queries for compute-partitioned GPUs**.
+  - Logical XCP partitions can read their physical GPU's telemetry even when no sibling device is exposed; partition-local metrics remain separate.
+
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
 

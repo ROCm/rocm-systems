@@ -62,6 +62,7 @@
 #include "rocm_smi/rocm_smi.h"
 #include "rocm_smi/rocm_smi_kfd.h"
 #include "rocm_smi/rocm_smi_logger.h"
+#include "rocm_smi/rocm_smi_main.h"
 #include "rocm_smi/rocm_smi_npm.h"
 #include "rocm_smi/rocm_smi_utils.h"
 #include "smi_nic.h"
@@ -6631,8 +6632,17 @@ amdsmi_status_t amdsmi_get_pcie_info(amdsmi_processor_handle processor_handle,
 
   memset((void*)info, 0, sizeof(*info));
 
-  std::string path_max_link_width = amd::smi::test_hooks::SysfsDrmRoot() + "/" +
-                                    gpu_device->get_gpu_path() + "/device/max_link_width";
+  const auto& devices = amd::smi::RocmSMI::getInstance().devices();
+  const auto gpu_index = gpu_device->get_gpu_id();
+  if (gpu_index >= devices.size() || !devices[gpu_index]) {
+    ss << __PRETTY_FUNCTION__ << " | No ROCm SMI device for GPU index " << gpu_index;
+    LOG_ERROR(ss);
+    return AMDSMI_STATUS_INVAL;
+  }
+  std::string physical_path;
+  const int path_ret = devices[gpu_index]->get_physical_device_path(physical_path);
+  if (path_ret != 0) return amd::smi::rsmi_to_amdsmi_status(amd::smi::ErrnoToRsmiStatus(path_ret));
+  std::string path_max_link_width = physical_path + "/max_link_width";
   fp = fopen(path_max_link_width.c_str(), "r");
   if (fp) {
     if (fscanf(fp, "%d", &pcie_width) != 1) {
@@ -6650,8 +6660,7 @@ amdsmi_status_t amdsmi_get_pcie_info(amdsmi_processor_handle processor_handle,
   }
   info->pcie_static.max_pcie_width = (uint16_t)pcie_width;
 
-  std::string path_max_link_speed = amd::smi::test_hooks::SysfsDrmRoot() + "/" +
-                                    gpu_device->get_gpu_path() + "/device/max_link_speed";
+  std::string path_max_link_speed = physical_path + "/max_link_speed";
   fp = fopen(path_max_link_speed.c_str(), "r");
   if (fp) {
     if (fscanf(fp, "%lf %*s", &pcie_speed) != 1) {

@@ -5803,9 +5803,11 @@ rsmi_status_t rsmi_dev_gpu_metrics_info_get(uint32_t dv_ind, rsmi_gpu_metrics_t*
   }
 
   // check if file exists, report not supported if it does not exist
-  std::string file_name = dev->get_sys_file_path_by_type(type, true);
+  std::string file_name;
+  const int path_ret = dev->get_sys_file_path(type, file_name);
+  if (path_ret != 0) return ErrnoToRsmiStatus(path_ret);
   if (access(file_name.c_str(), F_OK | R_OK) != 0) {
-    status_code = RSMI_STATUS_NOT_SUPPORTED;
+    status_code = ErrnoToRsmiStatus(errno);
     ss << __PRETTY_FUNCTION__ << " | ======= end ======= "
        << " | Cause: File does not exist or is not readable"
        << " | Device #: " << dv_ind << " | Type: " << Device::get_type_string(type)
