@@ -4,6 +4,7 @@
 
 function(hip_add_host_test TARGET)
   add_dependencies(build_tests ${TARGET})
+  hip_tests_add_checksum_strip(${TARGET})
   catch_discover_tests(${TARGET}
     DISCOVERY_MODE PRE_TEST
     PROPERTIES LABELS hosttest ${ARGN}

@@ -124,6 +124,7 @@ if(HIP_PLATFORM MATCHES "amd")
   target_include_directories(hipSpirvTest PRIVATE ${CATCH_INCLUDE_BINARY_DIR})
   add_dependencies(hipSpirvTest hip_tests_config)
   add_dependencies(build_tests hipSpirvTest)
+  hip_tests_add_checksum_strip(hipSpirvTest)
   set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS hipSpirvTest)
   catch_discover_tests(hipSpirvTest
     DISCOVERY_MODE PRE_TEST
