@@ -229,9 +229,7 @@ inline bool ddaAlltoAllSingleBlockGrid(size_t count, int typeSize) {
   return count < elementsPerThread * kThreadsPerBlock;
 }
 
-// DDA AlltoAll IPC copies sendbuff into scratch inside the kernel on a single-block grid, or when the whole message
-// is at most kernelCopyMaxBytes (arch table). Otherwise the host enqueues cudaMemcpyAsync before the launch.
-// The in-kernel copy saves that second GPU op and its ordering cost; gfx950 and gfx942 set kernelCopyMaxBytes to 4 MiB.
+// DDA AlltoAll IPC stages in the kernel on a single-block grid or up to kernelCopyMaxBytes total, else copies first.
 inline bool ddaAlltoAllIpcStagesInKernel(size_t bytesPerRank, size_t totalBytes, size_t kernelCopyMaxBytes) {
   return ddaAlltoAllSingleBlockGrid(bytesPerRank, /*typeSize=*/1) || totalBytes <= kernelCopyMaxBytes;
 }

@@ -702,7 +702,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
   .forceCeScratch = true,
   .bcRingLLMaxBytes = 0,
   .bcRingLL128MaxBytes = 0,
-  // DDA IPC AlltoAll up to 4 MiB stages in the kernel: one GPU op per call. Larger DDA sizes keep the copy before it.
+  // Matches the AlltoAll DDA cap, so every DDA IPC AlltoAll stages in the kernel.
   .ddaA2aIpcKernelCopyMaxBytes = 4ULL*1024*1024,
 };
 
@@ -856,7 +856,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx942 = {
   .forceCeScratch = true,
   .bcRingLLMaxBytes = 0,
   .bcRingLL128MaxBytes = 0,
-  // DDA IPC AlltoAll up to 4 MiB stages in the kernel: one GPU op per call. Larger DDA sizes keep the copy before it.
+  // Matches the AlltoAll DDA cap, so every DDA IPC AlltoAll stages in the kernel.
   .ddaA2aIpcKernelCopyMaxBytes = 4ULL*1024*1024,
 };
 

@@ -35,8 +35,7 @@ __launch_bounds__(512)
   const auto idxStride = gridDim.x * blockDim.x * countPerThread;
 
   if constexpr (kStagingCopyInKernel) {
-    // Fuse the sendbuff -> scratch copy into the kernel (see ddaAlltoAllIpcStagesInKernel): one GPU op per call
-    // and no cudaMemcpyAsync launch overhead on ROCm.
+    // Fuse the sendbuff -> scratch copy into the kernel (see ddaAlltoAllIpcStagesInKernel).
     const size_t copyCount = count * NRANKS;
     // A single block uses the flat copy when each peer slice is under half a pass of its threads.
     if (gridDim.x == 1 && 2 * idxEnd < idxStride) {

@@ -227,9 +227,7 @@ struct rcclArchThresholds {
   size_t bcRingLLMaxBytes;
   size_t bcRingLL128MaxBytes;
 
-  // DDA IPC AlltoAll stages sendbuff into scratch inside the kernel up to this total size, not with a copy before the
-  // launch. 0 keeps the in-kernel copy to single-block grids (see ddaAlltoAllIpcStagesInKernel). gfx950 and gfx942 set
-  // it to 4 MiB, which saves the separate copy and its ordering cost on those calls.
+  // DDA IPC AlltoAll stages in the kernel up to this total; 0 limits that to single-block grids.
   size_t ddaA2aIpcKernelCopyMaxBytes;
 };
 
