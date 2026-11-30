@@ -1731,6 +1731,46 @@ TEST_F(ProfilerProxyMicrotest, ProxyCtrl_FollowsTheGlobalMask) {
   EXPECT_EQ(fake_.Stops(), std::vector<void*>{started});
 }
 
+// With no plugin loaded the hooks return before any event setup: the P2P API hook neither snapshots the mask nor
+// logs the graph-usage warning (enqueue does), the proxy step and ctrl hooks leave their handles alone, and only the
+// seqNumber counters RAS reads still advance, and only for uncaptured plans.
+TEST_F(ProfilerProxyMicrotest, Hooks_NoPlugin_SkipEventSetupButKeepTheRasSeqNumbers) {
+  ASSERT_FALSE(ncclProfilerPluginLoaded());
+  ncclProfilerEventMask = ncclProfileP2pApi;  // e.g. a RAS override set before any plugin loads
+  ncclProfilerApiState.eActivationMask = ncclProfileColl;
+  comm_->config.graphUsageMode = 0;
+  ncclInfo info = MakeInfo(ncclFuncSend);
+  ASSERT_EQ(ncclSuccess, ncclProfilerStartP2pApiEvent(&info, true));
+  EXPECT_EQ(ncclProfilerApiState.eActivationMask, ncclProfileColl);
+  EXPECT_FALSE(Logged(NCCL_LOG_INFO, "graphUsageMode"));
+
+  sub_->eActivationMask = ncclProfileProxyStep;
+  sub_->pHandles[1].stepEventHandle = R(0xBAD);
+  ASSERT_EQ(ncclSuccess, ncclProfilerStartSendProxyStepEvent(1, args_.get(), 2));
+  ASSERT_EQ(ncclSuccess, ncclProfilerStartRecvProxyStepEvent(1, args_.get(), 2));
+  EXPECT_EQ(sub_->pHandles[1].stepEventHandle.h[0], H(0xBAD));
+  EXPECT_EQ(sub_->pHandles[1].subArgPtr, nullptr);
+
+  ncclProfilerEventRef ctrl = R(0xBAD);
+  ASSERT_EQ(ncclSuccess, ncclProfilerStartProxyCtrlEvent(H(0xC2), &ctrl));
+  EXPECT_EQ(ctrl.h[0], H(0xBAD));
+
+  auto plan = std::make_unique<ncclKernelPlan>();
+  auto ct = std::make_unique<ncclTaskColl>();
+  plan->comm = comm_.get();
+  ct->func = ncclFuncAllReduce;
+  ct->eActivationMask = ncclProfileColl | ncclProfileKernelCh;
+  ncclIntruQueueEnqueue(&plan->collTaskQueue, ct.get());
+  ASSERT_EQ(ncclSuccess, ncclProfilerStartTaskEvents(plan.get()));
+  EXPECT_EQ(comm_->seqNumber[ncclFuncAllReduce], 1u);
+  plan->persistent = true;
+  ASSERT_EQ(ncclSuccess, ncclProfilerStartTaskEvents(plan.get()));
+  EXPECT_EQ(comm_->seqNumber[ncclFuncAllReduce], 1u);
+  ASSERT_EQ(ncclSuccess, ncclProfilerStopTaskEvents(plan.get()));
+  EXPECT_EQ(fake_.NumStops(), 0u);
+  EXPECT_TRUE(fake_.Records().empty());
+}
+
 TEST_F(ProfilerProxyMicrotest, RecordProxyOpAndStep_NeedTheirHandles) {
   Load(ncclProfileProxyStep);
   ASSERT_EQ(ncclSuccess, ncclProfilerRecordProxyOpEventState(1, args_.get(), ncclProfilerProxyOpInProgress_v4));
