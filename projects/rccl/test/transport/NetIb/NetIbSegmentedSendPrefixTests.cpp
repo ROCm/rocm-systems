@@ -165,15 +165,12 @@ protected:
     uintptr_t start = kLocalBase;
     mh.seg.nSegments = 3;
     std::memset(segMrStore, 0, sizeof(segMrStore));
-    mh.seg.segStart = segStartStore;
-    mh.seg.segLen = segLenStore;
+    mh.seg.base = kLocalBase;
     mh.seg.segOff = segOffStore;
     mh.seg.segMrs = segMrStore;
     for (int s = 0; s < 3; s++) {
       mrs[s].lkey = 0x10 + s;
       mrs[s].rkey = 0x20 + s;
-      mh.seg.segStart[s] = start;
-      mh.seg.segLen[s] = segLen[s];
       mh.seg.segOff[s] = start - kLocalBase;
       mh.seg.segMrs[s * NCCL_IB_MAX_DEVS_PER_NIC] = &mrs[s];
       start += segLen[s];
@@ -396,8 +393,6 @@ protected:
   CtsWithLayout ctsMem;
   alignas(64) IbMsegSendFifo cts2[2][NCCL_NET_IB_MAX_RECVS];
   ibv_mr mrs[3];
-  uintptr_t segStartStore[3];
-  size_t segLenStore[3];
   uint64_t segOffStore[4];
   void* segMrStore[3 * NCCL_IB_MAX_DEVS_PER_NIC];
   IbMsegMrHandle mh;
@@ -793,6 +788,15 @@ TEST_F(NetIbSegmentedSendPrefix, ChainCapSplitsAQpAtTheCap) {
   ExpectPlain(w1[0]);
   ExpectWrite(w1[1], 0x101800, 0x800, 0x12, 0x901800, 0x82);
   ExpectImmTail(w1[1], kSize);
+}
+
+// A registration that ends inside QP 0's chunk leaves the chain short of the WR budget: the send fails before
+// posting instead of posting the covered prefix.
+TEST_F(NetIbSegmentedSendPrefix, ChainLocalTableEndingInsideTheSendFailsBeforePosting) {
+  rcclIbSendMaxDataWrs = NCCL_NET_IB_MAX_RECVS;
+  mh.seg.nSegments = 2;
+  mh.seg.segOff[2] = 0xc00;
+  ExpectSendFailsBeforePosting();
 }
 
 // Two receives in one chain: the first receive's slices, then the second's, then the sizes/imm tail.
@@ -1290,15 +1294,12 @@ protected:
     std::memset(&wide, 0, sizeof(wide));
     std::memset(wideSegMrs, 0, sizeof(wideSegMrs));
     wide.seg.nSegments = kWideSegs;
-    wide.seg.segStart = wideStart;
-    wide.seg.segLen = wideLen;
+    wide.seg.base = kWideBase;
     wide.seg.segOff = wideOff;
     wide.seg.segMrs = wideSegMrs;
     for (int s = 0; s < kWideSegs; s++) {
       wideMrs[s] = {};
       wideMrs[s].rkey = 0x40 + s;
-      wideStart[s] = kWideBase + s * kWideSeg;
-      wideLen[s] = kWideSeg;
       wideOff[s] = s * kWideSeg;
       wideSegMrs[s * NCCL_IB_MAX_DEVS_PER_NIC] = &wideMrs[s];
     }
@@ -1316,8 +1317,6 @@ protected:
   IbMsegMrHandle wide;
   ibv_mr wideMrs[kWideSegs];
   ibv_mr wideLayoutMr;
-  uintptr_t wideStart[kWideSegs];
-  size_t wideLen[kWideSegs];
   uint64_t wideOff[kWideSegs + 1];
   void* wideSegMrs[kWideSegs * NCCL_IB_MAX_DEVS_PER_NIC];
   uint64_t wideBlob[32];
@@ -1402,7 +1401,7 @@ TEST_F(NetIbSegmentedHooks, IrecvFillsTheLayoutForAMultiSegmentReceive) {
   ASSERT_EQ(e.nSegments, 3u);
   EXPECT_EQ(e.byRef, 0u);
   for (int s = 0; s < 3; s++) {
-    EXPECT_EQ(e.segStart[s], mh.seg.segStart[s]);
+    EXPECT_EQ(e.segStart[s], mh.seg.base + mh.seg.segOff[s]);
     EXPECT_EQ(rcclIbLayoutRkey(&e, s, 0), 0x20u + s);
   }
 }
@@ -1416,8 +1415,8 @@ TEST_F(NetIbSegmentedHooks, IrecvCarriesOnlyTheOverlappedSegments) {
   EXPECT_TRUE(anyMultiSeg);
   const IbMsegSegLayout& e = *rcclIbCtsLayout(localSlots[0].cts, 1, 0);
   ASSERT_EQ(e.nSegments, 2u);
-  EXPECT_EQ(e.segStart[0], mh.seg.segStart[1]);
-  EXPECT_EQ(e.segStart[1], mh.seg.segStart[2]);
+  EXPECT_EQ(e.segStart[0], mh.seg.base + mh.seg.segOff[1]);
+  EXPECT_EQ(e.segStart[1], mh.seg.base + mh.seg.segOff[2]);
   EXPECT_EQ(rcclIbLayoutRkey(&e, 0, 0), 0x21u);
   EXPECT_EQ(rcclIbLayoutRkey(&e, 1, 0), 0x22u);
 }
