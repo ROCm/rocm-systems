@@ -27,11 +27,7 @@
 #include <utility>
 
 using namespace hipFile;
-using ::testing::_;
-using ::testing::InSequence;
-using ::testing::NiceMock;
-using ::testing::Return;
-using ::testing::Throw;
+using namespace testing;
 
 HIPFILE_WARN_NO_GLOBAL_CTOR_OFF
 

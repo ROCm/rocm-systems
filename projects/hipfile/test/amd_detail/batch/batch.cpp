@@ -31,16 +31,8 @@
 #include <utility>
 #include <vector>
 
-using ::testing::_;
-using ::testing::AllOf;
-using ::testing::ByMove;
-using ::testing::Field;
-using ::testing::Return;
-using ::testing::StrictMock;
-using ::testing::Throw;
-using ::testing::UnorderedElementsAre;
-
 using namespace hipFile;
+using namespace testing;
 
 static_assert(std::ratio_equal_v<std::chrono::steady_clock::period, std::nano>,
               "Tests require a nanosecond steady_clock period");
