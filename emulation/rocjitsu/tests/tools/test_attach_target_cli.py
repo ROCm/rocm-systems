@@ -140,15 +140,17 @@ class AttachTargetCliTest(unittest.TestCase):
     def test_clear_env_keeps_selected_runtime(self):
         self.bind_daemon_socket(self.runtime)
         self.env["RJ_SHOULD_NOT_LEAK"] = "bad"
+        probe = self.root / "clear-env-probe.sh"
+        probe.write_text(
+            "printf '%s\\n' \"$ROCJITSU_INVOCATION_DIR\" "
+            "\"$ROCJITSU_REQUIRE_SELECTED_DAEMON\"\n"
+            "test -z \"${RJ_SHOULD_NOT_LEAK+x}\"\n",
+            encoding="utf-8",
+        )
         result = self.run_attach(
             "default",
             "--clear-env-vars",
-            script=(
-                "import os; "
-                "print(os.environ.get('ROCJITSU_INVOCATION_DIR', '')); "
-                "print(os.environ.get('ROCJITSU_REQUIRE_SELECTED_DAEMON', '')); "
-                "raise SystemExit(0 if 'RJ_SHOULD_NOT_LEAK' not in os.environ else 1)"
-            ),
+            command=["/bin/sh", str(probe)],
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         lines = result.stdout.splitlines()
