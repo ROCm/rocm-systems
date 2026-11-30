@@ -2381,7 +2381,8 @@ The <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjits
 <a href="https://github.com/ROCm/rocm-systems/tree/develop/emulation/rocjitsu/lib/arith/include/rj_arith/detail">family headers</a> specify each instruction's accepted controls.</p>
 <p>Calls return <code>RJ_ARITH_SUCCESS</code> or an error distinguishing invalid controls,
 unsupported numerical semantics, unsupported FP status, and unsupported register
-effects. Errors leave all outputs unchanged, including FP status storage.
+effects. Host <code>errno</code> is not part of this interface. Errors leave all outputs
+unchanged, including FP status storage.
 Reserved semantics are rejected even for empty EXEC. Valid operand storage is
 an unchecked caller precondition unless the instruction explicitly permits null.</p>
 <h2 id="numerical-semantics-and-fp-state">Numerical semantics and FP state<a class="headerlink" href="#numerical-semantics-and-fp-state" title="Permanent link">&para;</a></h2>
