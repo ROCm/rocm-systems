@@ -702,6 +702,11 @@ hipError_t ihipMemcpyCommand(amd::Command*& command, amd::Memory* dstMemory, amd
 
 // ================================================================================================
 bool IsHtoHMemcpy(void* dst, const void* src) {
+  // A null endpoint is not host memory: memcpy nodes leave the pointer of a symbol or array
+  // endpoint null, so it must not be taken for a host-to-host copy.
+  if (dst == nullptr || src == nullptr) {
+    return false;
+  }
   size_t sOffset = 0;
   size_t dOffset = 0;
   amd::Memory* srcMemory = nullptr;
