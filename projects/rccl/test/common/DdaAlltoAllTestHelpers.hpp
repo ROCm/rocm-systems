@@ -40,11 +40,13 @@ inline bool testRcclDdaAlltoAllThresholdEnabled(
       testDdaAlltoAllThreshold(comm));
 }
 
-// Mirrors dda_alltoall_ipc.cu: in-kernel staging copy on single-block launches only.
-// The fabric path always stages via a pre-kernel memcpy.
-inline bool testAlltoAllUsesInKernelStagingCopy(size_t countPerRank, ncclDataType_t datatype) {
+// Mirrors dda_alltoall_ipc.cu: in-kernel staging copy on single-block launches and up to the arch table's
+// ddaA2aIpcKernelCopyMaxBytes. The fabric path always stages via a pre-kernel memcpy.
+inline bool testAlltoAllUsesInKernelStagingCopy(const char* arch, size_t countPerRank, ncclDataType_t datatype) {
   const size_t bytesPerRank = countPerRank * static_cast<size_t>(ncclTypeSize(datatype));
-  return dda::common::ddaAlltoAllSingleBlockGrid(bytesPerRank, /* typeSize= */ 1);
+  const size_t totalBytes = bytesPerRank * static_cast<size_t>(nccl_dda_detail::kDdaNranks);
+  return dda::common::ddaAlltoAllIpcStagesInKernel(bytesPerRank, totalBytes,
+                                                   rcclGetArchThresholds(arch)->ddaA2aIpcKernelCopyMaxBytes);
 }
 
 inline size_t testAlltoAllDdaIpcStagingBytes(size_t count, int nRanks, size_t typeSize) {
@@ -90,7 +92,7 @@ constexpr size_t kAlltoAllFloat32CountAt1MbLL128Threshold =
 // 4 KiB/rank float32: single-block grid on 8-rank IPC launch (in-kernel copy path).
 constexpr size_t kAlltoAllFloat32CountAt4KbPerRank = 1024;
 
-// 8 KiB/rank float32: multi-block grid (pre-kernel memcpy path).
+// 8 KiB/rank float32: past the single-block rule, so pre-kernel memcpy unless the arch table stages it in the kernel.
 constexpr size_t kAlltoAllFloat32CountAt8KbPerRank = 2048;
 
 } // namespace RcclUnitTesting

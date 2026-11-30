@@ -13,6 +13,7 @@
 #include "debug.h"
 #include "algorithms/dda/ipc/ipc_gpu_barrier.h"
 #include "algorithms/dda/dda_init_detail.h"
+#include "rccl_arch_thresholds.h"
 
 #include <cuda_runtime.h>
 #include <hip/hip_ext.h>
@@ -62,7 +63,9 @@ static ncclResult_t ncclAllToAllDdaIpcTyped(const void* sendbuff, void* recvbuff
   T** d_ipcbuffs = reinterpret_cast<T**>(peerPtrsDev);
 
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
-  if (dda::common::ddaAlltoAllSingleBlockGrid(count, sizeof(T))) {
+  const size_t kernelCopyMaxBytes =
+    comm->archThresholds != nullptr ? comm->archThresholds->ddaA2aIpcKernelCopyMaxBytes : 0;
+  if (dda::common::ddaAlltoAllIpcStagesInKernel(count * sizeof(T), totalBytes, kernelCopyMaxBytes)) {
     hipExtLaunchKernelGGL((dda::common::ddaAllToAllIpc<T, kDdaNranks, false, true>), grid, block, 0, stream,
                           /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff), count,
                           static_cast<const T*>(sendbuff), comm->rank, barrierHost);

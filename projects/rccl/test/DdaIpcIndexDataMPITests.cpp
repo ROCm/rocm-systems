@@ -6,11 +6,11 @@
 
 /**
  * @file DdaIpcIndexDataMPITests.cpp
- * @brief MPI end-to-end checks for the DDA IPC AllReduce and ReduceScatter kernels and for DDA IPC init.
+ * @brief MPI end-to-end checks for the DDA IPC AllReduce, ReduceScatter and AlltoAll kernels and for DDA IPC init.
  *
  * DdaIpcMPI_IndexData: every rank sends rank- and index-dependent data, so each element and each slice of the result
  * is distinct. A per-rank constant fill sums to the same value everywhere and hides a kernel that reads or writes the
- * wrong offset.
+ * wrong offset. AlltoAll runs in place and out of place, back to back, across the 8 KiB/peer grid edge and the DDA cap.
  *
  * DdaIpcMPI_CommLifecycle: DDA IPC must come up on a communicator created after another one is destroyed. It needs
  * cuMem, and NCCL_CUMEM_ENABLE is cached at the first read, so run this suite in its own process.
@@ -26,8 +26,10 @@
 #include <hip/hip_runtime.h>
 #include <mpi.h>
 
+#include <cstdint>
 #include <cstdlib>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "DeviceBufferHelpers.hpp"
@@ -35,6 +37,7 @@
 #include "MPITestBase.hpp"
 #include "ResourceGuards.hpp"
 #include "TestChecks.hpp"
+#include "algorithms/dda/device/CollCommon.h"
 #include "comm.h"
 #include "rccl_common.h"
 
@@ -54,6 +57,23 @@ constexpr int kLifecycleCycles = 2;
 
 // 4 KiB fp32: well below the DDA IPC AllReduce caps on gfx942 and gfx950.
 constexpr size_t kLifecycleCount = 1024;
+
+// AlltoAll bytes per peer around the 8 KiB grid edge and the 4 MiB in-kernel staging cap. Where the DDA cap is above
+// the kernel-copy cap, in-kernel and pre-kernel staging alternate, so each call reuses the scratch the last one read.
+constexpr size_t kA2aStagingPerPeerBytes[] = {
+  251 * 16,             // single block, prime line count
+  8ULL << 10,           // one 512-thread block, not a single-block grid
+  (512ULL << 10) + 16,  // just over 4 MiB total
+  64 * 16,              // single block
+  (8ULL << 10) + 16,    // two blocks
+  256ULL << 10,         // 2 MiB total
+  512ULL << 10,         // 4 MiB total
+};
+
+// Byte i of the chunk rank src sends to rank dst; differs per pair and index so a misplaced chunk fails.
+uint8_t a2aStagingPattern(int src, int dst, size_t i) {
+  return static_cast<uint8_t>(src * 31 + dst * 7 + i);
+}
 
 struct IndexCase {
   ncclDataType_t dtype;
@@ -218,6 +238,96 @@ protected:
     }
   }
 
+  // Launches every DDA IPC size back to back, syncs once, then checks each result.
+  void runAlltoAllStaging(bool inPlace) {
+    ncclComm* comm = getActiveCommunicator();
+    const size_t ddaMax = rcclDdaVmmThreshold(comm, ncclFuncAlltoAll);
+    const size_t kernelCopyMax =
+      comm->archThresholds != nullptr ? comm->archThresholds->ddaA2aIpcKernelCopyMaxBytes : 0;
+    size_t arenaBytes = 0;
+    for (size_t perPeer : kA2aStagingPerPeerBytes) {
+      arenaBytes += perPeer * static_cast<size_t>(nRanks_);
+    }
+    void* sendArena = nullptr;
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&sendArena, arenaBytes));
+    DeviceBufferAutoGuard sendGuard(sendArena);
+    void* recvArena = sendArena;
+    DeviceBufferAutoGuard recvGuard;
+    if (!inPlace) {
+      ASSERT_MPI_EQ(hipSuccess, hipMalloc(&recvArena, arenaBytes));
+      recvGuard.set(recvArena);
+      ASSERT_MPI_EQ(hipSuccess, hipMemset(recvArena, 0xA5, arenaBytes));
+    }
+
+    std::vector<std::pair<size_t, size_t>> launched;  // {arena offset, bytes per peer} of each DDA IPC call
+    int inKernel = 0;
+    int preKernel = 0;
+    size_t offset = 0;
+    for (size_t perPeer : kA2aStagingPerPeerBytes) {
+      const size_t total = perPeer * static_cast<size_t>(nRanks_);
+      const size_t at = offset;
+      offset += total;
+      char* send = static_cast<char*>(sendArena) + at;
+      char* recv = static_cast<char*>(recvArena) + at;
+      const size_t count = perPeer / sizeof(float);
+      int algo = -1;
+      int protocol = -1;
+      int maxChannels = -1;
+      ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAlltoAll, count, ncclFloat32, ncclSum, send, recv,
+                                                     0, &algo, &protocol, &maxChannels));
+      const bool dda = total <= ddaMax;
+      EXPECT_EQ(dda, algo == static_cast<int>(RCCL_DDA_IPC)) << "Rank " << rank_ << ": total " << total << " algo "
+                                                             << algo;
+      ASSERT_MPI_EQ(dda, algo == static_cast<int>(RCCL_DDA_IPC));
+      if (!dda) {
+        continue;
+      }
+      const int rank = rank_;
+      ASSERT_MPI_EQ(hipSuccess, initializeBufferWithPattern<uint8_t>(send, total, [=](size_t i) {
+                      return a2aStagingPattern(rank, static_cast<int>(i / perPeer), i % perPeer);
+                    }));
+      ASSERT_MPI_EQ(ncclSuccess, ncclAlltoAll(send, recv, count, ncclFloat32, comm, getActiveStream()));
+      launched.emplace_back(at, perPeer);
+      if (dda::common::ddaAlltoAllIpcStagesInKernel(perPeer, total, kernelCopyMax)) {
+        ++inKernel;
+      } else {
+        ++preKernel;
+      }
+    }
+    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+    EXPECT_GT(inKernel, 0) << "no case staged in the kernel";
+    if (kernelCopyMax >= ddaMax) {
+      // A kernel-copy cap at the DDA cap keeps every DDA IPC AlltoAll to one kernel.
+      EXPECT_EQ(preKernel, 0) << comm->archName << " staged a DDA AlltoAll before the launch";
+    } else {
+      EXPECT_GT(preKernel, 0) << "no case staged before the launch";
+    }
+
+    bool ok = true;
+    std::string detail;
+    for (const std::pair<size_t, size_t>& call : launched) {
+      const size_t perPeer = call.second;
+      const int rank = rank_;
+      size_t badIdx = 0;
+      uint8_t want = 0;
+      uint8_t got = 0;
+      if (!verifyBufferData<uint8_t>(
+            static_cast<char*>(recvArena) + call.first, perPeer * static_cast<size_t>(nRanks_),
+            [=](size_t i) { return a2aStagingPattern(static_cast<int>(i / perPeer), rank, i % perPeer); }, 0, 0.0,
+            &badIdx, &want, &got)) {
+        ok = false;
+        detail = "perPeerBytes=" + std::to_string(perPeer) + " recv[" + std::to_string(badIdx) + "] = " +
+                 std::to_string(got) + ", expected " + std::to_string(want);
+        break;
+      }
+    }
+    const std::string tag = inPlace ? "AlltoAll in-place" : "AlltoAll out-of-place";
+    EXPECT_TRUE(ok) << "Rank " << rank_ << ": " << tag << ": " << detail;
+    int badRanks = ok ? 0 : 1;
+    MPI_Allreduce(MPI_IN_PLACE, &badRanks, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
+    EXPECT_EQ(0, badRanks) << tag << ": " << badRanks << " rank(s) received wrong values";
+  }
+
   void runReduceScatter(const std::vector<IndexCase>& cases) {
     for (const IndexCase& c : cases) {
       runCase(ncclFuncReduceScatter, c);
@@ -254,6 +364,16 @@ TEST_F(DdaIpcMPI_IndexData, AllReduceTree) {
 // Each rank reduces slice rank * recvcount of every peer: one block, then several blocks per shard.
 TEST_F(DdaIpcMPI_IndexData, ReduceScatter) {
   runReduceScatter({{ncclFloat32, 1024}, {ncclFloat32, 65536}, {ncclBfloat16, 8192}});
+}
+
+// Each rank sends chunk p of its buffer to peer p. rccl-tests never checks in-place AlltoAll data.
+TEST_F(DdaIpcMPI_IndexData, AlltoAllKernelStaging) {
+  for (bool inPlace : {false, true}) {
+    runAlltoAllStaging(inPlace);
+    if (HasFailure() || IsSkipped()) {
+      return;
+    }
+  }
 }
 
 class DdaIpcMPI_CommLifecycle : public MPITestBase {

@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "../common/DdaIpcTestHelpers.hpp"
@@ -169,6 +170,27 @@ TEST_F(DdaAlltoallIpcMicrotest, Launch_LargerPayloadIsStagedIntoScratchBeforeThe
   EXPECT_EQ(copies_[0].kind, hipMemcpyDeviceToDevice);
   EXPECT_EQ(copies_[0].stream, kStream);
   EXPECT_EQ(copies_[0].launchesBefore, 0u);
+}
+
+// ddaA2aIpcKernelCopyMaxBytes stages multi-block payloads in the kernel up to that total; 0 copies them before it.
+TEST_F(DdaAlltoallIpcMicrotest, Launch_KernelCopyCapStagesMultiBlockGridsInsideTheKernel) {
+  constexpr size_t kCapFloats = (4u << 20) / 8 / 4;  // 4 MiB total over 8 peers
+  rcclArchThresholds table{};
+  comm().archThresholds = &table;
+  const std::pair<size_t, bool> cases[] = {{kSingleBlockFloats, true}, {kCapFloats, true}, {kCapFloats + 4, false}};
+  for (size_t cap : {size_t{0}, size_t{4u << 20}}) {
+    table.ddaA2aIpcKernelCopyMaxBytes = cap;
+    for (const auto& [count, inKernelWithCap] : cases) {
+      const bool inKernel = cap != 0 && inKernelWithCap;
+      g_ddaLaunches.clear();
+      copies_.clear();
+      ASSERT_EQ(Run(count), ncclSuccess);
+      ASSERT_EQ(g_ddaLaunches.size(), 1u);
+      EXPECT_EQ(g_ddaLaunches[0].kernel, inKernel ? Kernel<true>() : Kernel<false>()) << "cap " << cap << " count "
+                                                                                      << count;
+      EXPECT_EQ(copies_.size(), inKernel ? 0u : 1u) << "cap " << cap << " count " << count;
+    }
+  }
 }
 
 TEST_F(DdaAlltoallIpcMicrotest, Launch_StagingCopyErrorIsReportedWithoutLaunching) {

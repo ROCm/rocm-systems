@@ -1,0 +1,1 @@
+* On gfx950 and gfx942, single-node 8-rank `ncclAlltoAll` on DDA IPC up to 4 MiB now copies the send buffer into the DDA scratch inside the kernel instead of a separate copy before the launch, so each call is a single kernel and small and mid sizes are faster. Larger sizes and other architectures are unchanged.

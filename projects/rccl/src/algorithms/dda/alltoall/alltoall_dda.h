@@ -35,13 +35,26 @@ __launch_bounds__(512)
   const auto idxStride = gridDim.x * blockDim.x * countPerThread;
 
   if constexpr (kStagingCopyInKernel) {
-    // Small messages: fuse sendbuff -> scratch copy into the kernel to avoid
-    // cudaMemcpyAsync launch overhead on ROCm.
+    // Fuse the sendbuff -> scratch copy into the kernel (see ddaAlltoAllIpcStagesInKernel): one GPU op per call
+    // and no cudaMemcpyAsync launch overhead on ROCm.
     const size_t copyCount = count * NRANKS;
-    copyFromSrcToDest<T>(sendbuff, ipcbuffs[selfRank], idxStart, copyCount, idxStride);
+    // A single block uses the flat copy when each peer slice is under half a pass of its threads.
+    if (gridDim.x == 1 && 2 * idxEnd < idxStride) {
+      copyFromSrcToDest<T>(sendbuff, ipcbuffs[selfRank], idxStart, copyCount, idxStride);
+    } else {
+      // Each block stages the slots its block index reads on every peer, so the same-block barrier holds at any grid.
+      for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
+#pragma unroll NRANKS
+        for (int r = 0; r < NRANKS; ++r) {
+          const size_t slotIdx = idx + r * idxEnd;
+          *reinterpret_cast<uint4*>(&ipcbuffs[selfRank][slotIdx]) =
+            reinterpret_cast<const uint4*>(&sendbuff[slotIdx])[0];
+        }
+      }
+    }
     barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
   } else {
-    // Large messages: host enqueues cudaMemcpyAsync into ddaScratch before launch.
+    // Host enqueued cudaMemcpyAsync into ddaScratch before launch.
     barrier.syncOnSameBlockIdx<false /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
   }
 
