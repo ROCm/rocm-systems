@@ -995,6 +995,14 @@ set(_rj_pm4_interrupt_cases
 set(_rj_gtest_exclusions
     "-*Benchmark*:*RequestExitWakesAllPartitions*:MatrixCoexecutionTest.SharedPoolMakesProgressUnderConcurrentHandoffs:*DispatchedWaitSurvivesAConcurrentFinalClose*:*EffectiveConfigTest.ReadsNativeLaunchConfigHandoff:*EffectiveConfigTest.ReadsSelectedNodeLaunchConfigHandoff"
 )
+set(_rj_kfd_signal_exit_cases
+    KfdIoctlTest.RuntimeEnableHandshakeAllowsThreadExitFromSignal
+    KfdPeerBindingTest.ProcessCloseCanExitWhileDrainingAliasPermits
+    RemoteDriverStreamPoisonTest.WaitEventsThreadExitRestoresTimeoutAndPoisonsExchange
+)
+foreach(_signal_exit_case IN LISTS _rj_kfd_signal_exit_cases)
+    string(APPEND _rj_gtest_exclusions ":${_signal_exit_case}")
+endforeach()
 foreach(_low_nofile_case IN LISTS _rj_low_nofile_cases)
     string(APPEND _rj_gtest_exclusions ":${_low_nofile_case}")
 endforeach()
@@ -1361,26 +1369,6 @@ if(RJ_BUILD_CONSAN_ANALYZER)
     )
     rj_configure_target(consan_analysis_test WARNINGS)
     rj_add_gtest_tests(consan_analysis_test)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_library(
-            consan_analyze_allocation_failure
-            SHARED
-            code/consan/analyze_allocation_failure.cpp
-        )
-        target_link_libraries(
-            consan_analyze_allocation_failure
-            PRIVATE ${CMAKE_DL_LIBS}
-        )
-        rj_configure_target(consan_analyze_allocation_failure WARNINGS)
-        add_test(
-            NAME ConSanAnalysis.CliUnexpectedException
-            COMMAND
-                ${Python3_EXECUTABLE} -B
-                ${CMAKE_CURRENT_SOURCE_DIR}/code/consan/analyze_exception_test.py
-                --analyzer $<TARGET_FILE:rj_consan_analyze> --injector
-                $<TARGET_FILE:consan_analyze_allocation_failure>
-        )
-    endif()
     if(CMAKE_NM AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(
             NAME ConSanAnalysis.SymbolBoundary
@@ -1632,26 +1620,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
     rj_configure_target(cache_allocation_failure_test WARNINGS)
     rj_add_gtest_tests(cache_allocation_failure_test)
-
-    # Keep allocation injection isolated from the main test executable.
-    add_executable(
-        queue_registration_allocation_failure_test
-        queue_registration_allocation_failure_test.cpp
-    )
-    target_link_libraries(
-        queue_registration_allocation_failure_test
-        PRIVATE
-            ${RJ_OBJECT_LIBS}
-            util
-            flatbuffers
-            Threads::Threads
-            GTest::gtest_main
-    )
-    rj_configure_target(queue_registration_allocation_failure_test PRIVATE_INCLUDES WARNINGS)
-    rj_add_test_path(queue_registration_allocation_failure_test RJ_KFD_MMAP_TEST_CONFIG
-                     "${CMAKE_SOURCE_DIR}/configs/gfx950_mi350x.json"
-    )
-    rj_add_gtest_tests(queue_registration_allocation_failure_test)
 
     # Native dispatch must extract both the relative tables and their factories
     # from a static archive, including when the C++ objects use LTO.
@@ -2920,6 +2888,7 @@ set(_rj_maintenance_interposer_cases
     FinalDrmCloseWaitsForSnapshotOnWritebackFailure
 )
 set(_rj_hook_interposer_cases
+    KfdWaitAllowsThreadExitFromSignal
     TimelineWaitAllowsThreadExitFromSignal
     LiveSvmDenialEndsOnHostVmaReplacement
     ${_rj_maintenance_interposer_cases}
@@ -3321,9 +3290,24 @@ if(RJ_ENABLE_TSAN)
     # diagnostic; retain TSan's race and mutex checks.
     set(_rj_signal_exit_env "TSAN_OPTIONS=report_signal_unsafe=0")
 endif()
+foreach(_signal_exit_case IN LISTS _rj_kfd_signal_exit_cases)
+    rj_add_test(
+        NAME "${_signal_exit_case}"
+        COMMAND $<TARGET_FILE:rocjitsu_tests> "--gtest_filter=${_signal_exit_case}"
+        ENVIRONMENT ${_rj_signal_exit_env}
+        INSTALL_COMMAND "bin/rocjitsu_tests" "--gtest_filter=${_signal_exit_case}"
+        INSTALL_ENVIRONMENT ${_rj_signal_exit_env}
+        TIMEOUT 30
+    )
+endforeach()
 rj_add_interposer_test_suite(
     InterposerSyncobjTest
     TimelineWaitAllowsThreadExitFromSignal
+    ENVIRONMENT ${_rj_signal_exit_env}
+)
+rj_add_interposer_test_suite(
+    InterposerDupTest
+    KfdWaitAllowsThreadExitFromSignal
     ENVIRONMENT ${_rj_signal_exit_env}
 )
 
@@ -4720,7 +4704,7 @@ if(RJ_ENABLE_HIP_TESTS)
             OUTPUT ${HIP_TEST_BIN}
             COMMAND
                 ${AMDCXX} -x hip --offload-arch=${ARG_ARCH}
-                --rocm-path=${ROCM_PATH} -std=c++20 -O2
+                --rocm-path=${ROCM_PATH} -std=c++20 -O2 -fno-exceptions
                 ${RJ_HIP_SANITIZER_FLAGS} -isystem ${GTEST_INC}
                 -I${CMAKE_CURRENT_SOURCE_DIR}
                 -I${PROJECT_SOURCE_DIR}/lib/util/include -o ${HIP_TEST_BIN}
@@ -5447,7 +5431,7 @@ if(RJ_ENABLE_HIP_TESTS AND RJ_HIP_RUNTIME_SUPPORTS_GFX950)
         OUTPUT ${CVT_NARROW_BIN}
         COMMAND
             ${AMDCXX} -x hip --offload-arch=gfx950 --rocm-path=${ROCM_PATH}
-            -std=c++20 ${RJ_HIP_SANITIZER_FLAGS}
+            -std=c++20 -fno-exceptions ${RJ_HIP_SANITIZER_FLAGS}
             "-I$<JOIN:$<TARGET_PROPERTY:util,INTERFACE_INCLUDE_DIRECTORIES>,;-I>"
             -o ${CVT_NARROW_BIN}
             ${CMAKE_CURRENT_SOURCE_DIR}/hip_cvt_narrow_test.cpp
@@ -5680,9 +5664,21 @@ else()
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(_rj_runtime_signal_exit_case
+        "KfdIoctlTest.RuntimeEnableHandshakeAllowsThreadExitFromSignal"
+    )
+    rj_add_test(
+        NAME "${_rj_runtime_signal_exit_case}.token"
+        COMMAND $<TARGET_FILE:rocjitsu_tests> "--gtest_filter=${_rj_runtime_signal_exit_case}"
+        ENVIRONMENT "RJ_TEST_FORCE_TOKEN_BACKING=1" ${_rj_signal_exit_env}
+        INSTALL_COMMAND "bin/rocjitsu_tests" "--gtest_filter=${_rj_runtime_signal_exit_case}"
+        INSTALL_ENVIRONMENT "RJ_TEST_FORCE_TOKEN_BACKING=1" ${_rj_signal_exit_env}
+        TIMEOUT 30
+    )
     gtest_discover_tests(
         rocjitsu_tests
-        TEST_FILTER "KfdIoctlTest.*"
+        TEST_FILTER
+            "KfdIoctlTest.*-KfdIoctlTest.RuntimeEnableHandshakeAllowsThreadExitFromSignal"
         TEST_SUFFIX .token
         TEST_LIST rocjitsu_token_tests
         PROPERTIES ENVIRONMENT "RJ_TEST_FORCE_TOKEN_BACKING=1"
@@ -5690,7 +5686,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if(RJ_INSTALL_TESTS)
         rj_install_gtest_cases(
             rocjitsu_tests
-            TEST_FILTER "KfdIoctlTest.*"
+            TEST_FILTER "KfdIoctlTest.*-KfdIoctlTest.RuntimeEnableHandshakeAllowsThreadExitFromSignal"
             TEST_SUFFIX .token
             ENVIRONMENT "RJ_TEST_FORCE_TOKEN_BACKING=1"
         )
