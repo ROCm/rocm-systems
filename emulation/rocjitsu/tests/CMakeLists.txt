@@ -3020,6 +3020,16 @@ add_dependencies(
 if(RJ_INSTALL_TESTS)
     rj_install_test_target(interposer_dup_test)
 endif()
+rj_add_test(
+    REQUIRES_INTERPOSER
+    NAME "InterposerAttachTest.MissingSelectedDaemonDoesNotOpenLocalBackend"
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:interposer_dup_test>"
+        "-DTEST_PRELOAD=${RJ_SANITIZER_PRELOAD_PREFIX}$<TARGET_FILE:rocjitsu_shared>"
+        "-DTEST_CONFIG=${RJ_CDNA4_KMD_CONFIG}" -P
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_attach_selected_daemon_loss.cmake
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
 # Present servers pass real DRM descriptors through IPC. A second preload
 # supplies that identity on GPU-less runners, beneath rocjitsu's stat wrappers.
 add_library(host_drm_preload SHARED host_drm_preload_test.cpp)

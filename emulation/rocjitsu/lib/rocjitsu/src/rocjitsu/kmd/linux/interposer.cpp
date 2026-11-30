@@ -296,6 +296,11 @@ std::optional<int> open_proc_maps_snapshot(const char *path, int flags) {
   return snapshot;
 }
 
+bool require_selected_daemon() {
+  const char *require_selected = getenv(rocjitsu::kRpcRequireSelectedDaemonEnv);
+  return require_selected && *require_selected && std::string_view(require_selected) != "0";
+}
+
 /// @brief Connect to the daemon for this invocation's per-PID runtime directory.
 /// @details Connects to <runtime_dir>/daemon.sock. Only when that per-PID
 /// directory does not exist (attach / daemon-only clients that share the
@@ -323,10 +328,7 @@ int connect_to_daemon(const std::string &runtime_dir) {
   // cross-connected to an unrelated daemon at the shared socket.
   const bool dir_absent = rocjitsu::libc_passthrough().access(runtime_dir.c_str(), F_OK) != 0 &&
                           (errno == ENOENT || errno == ENOTDIR);
-  const char *require_selected = getenv(rocjitsu::kRpcRequireSelectedDaemonEnv);
-  const bool exact_selection =
-      require_selected && *require_selected && std::string_view(require_selected) != "0";
-  if (dir_absent && !exact_selection) {
+  if (dir_absent && !require_selected_daemon()) {
     return try_connect(rocjitsu::rpc_default_socket_path());
   }
   errno = connect_errno;
@@ -5234,6 +5236,12 @@ RJ_INTERPOSER_EXPORT int open(const char *path, int flags, ...) {
     // return -1 or a reused non-KFD descriptor.
     if (auto remote = InterposerContext::ctx.get_or_create_remote()) {
       return remote.fd;
+    }
+    if (require_selected_daemon()) {
+      if (errno == 0) {
+        errno = ENODEV;
+      }
+      return -1;
     }
 
     // ONE combined operation under init_mutex_: creating the backend and taking the
