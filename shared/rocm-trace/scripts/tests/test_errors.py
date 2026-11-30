@@ -180,6 +180,14 @@ def test_out_through_a_pointer_to_a_handle_or_const_string(tmp_path):
     assert '"name"' in files["one_probes.cpp"]
 
 
+def test_regenerate_hint_is_in_the_table_check(tmp_path):
+    files = generate_files(_write(tmp_path, _with_regenerate("see README.md")))
+    assert (
+        '"FakeTable changed after the trace probes were generated; regenerate them: '
+        'see README.md");' in files["fake_probes.h"]
+    )
+
+
 def test_duplicate_field_names_are_rejected(tmp_path):
     header = (
         "typedef struct oneDim3 { unsigned x, y, z; } oneDim3;\n"
@@ -209,7 +217,17 @@ def test_too_many_fields_are_rejected(tmp_path):
     )
 
 
+def _with_regenerate(text):
+    data = _base()
+    data["regenerate"] = text
+    return data
+
+
 CONFIG_ERRORS = [
+    (
+        _with_regenerate('run "make"'),
+        "regenerate: expected one line of text without quotes or backslashes",
+    ),
     (_with_api("fakeSkipped", {"skip": True}), "skip needs a reason"),
     (
         _with_api("fakeSkipped", {"skip": True, "reason": "x", "out": []}),

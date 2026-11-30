@@ -21,6 +21,8 @@ RESULT = "result"
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SIZE_MEMBER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
 _INCLUDE = re.compile(r"^[A-Za-z0-9_./+-]+$")
+# Text for a C string literal: printable ASCII, no quotes or backslashes.
+_REGENERATE = re.compile(r"^[ !#-\[\]-~]*$")
 
 
 class ConfigError(Exception):
@@ -61,6 +63,7 @@ class Config:
     level: str
     capture_level: str = ""
     apis: Mapping[str, ApiConfig] = field(default_factory=dict)
+    regenerate: str = ""
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -189,7 +192,7 @@ def _config(path: Path, data: Dict[str, Any]) -> Config:
         "top level",
         data,
         ("version", "provider", "output_name", "includes", "tables"),
-        ("success", "defaults", "capture_level", "apis"),
+        ("success", "defaults", "capture_level", "apis", "regenerate"),
     )
     if data["version"] != 1:
         raise ConfigError("version: only version 1 is supported")
@@ -230,6 +233,12 @@ def _config(path: Path, data: Dict[str, Any]) -> Config:
     _keys("defaults", defaults, (), ("level",))
     level = _level("defaults.level", defaults.get("level", "information"))
 
+    regenerate = data.get("regenerate", "")
+    if not isinstance(regenerate, str) or not _REGENERATE.match(regenerate):
+        raise ConfigError(
+            "regenerate: expected one line of text without quotes or backslashes"
+        )
+
     apis_data = data.get("apis", {}) or {}
     if not isinstance(apis_data, dict):
         raise ConfigError("apis: expected a mapping")
@@ -249,4 +258,5 @@ def _config(path: Path, data: Dict[str, Any]) -> Config:
             else ""
         ),
         apis=apis,
+        regenerate=regenerate,
     )
