@@ -44,8 +44,8 @@ RCCL_PARAM(DdaA2APushPeerPieces, "DDA_A2A_PUSH_PEER_PIECES", 0);
 // Dedicated drains copy received data from local scratch to recvbuff. All ranks must use the same value.
 // Forced to 0 with RCCL_DDA_A2A_PUSH_PEER_EPOCH=0 (see ddaAllToAllFabricPeerDrain).
 RCCL_PARAM(DdaA2APushPeerDrain, "DDA_A2A_PUSH_PEER_DRAIN", -1);
-// RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT: destinations the peer-major TDM push writes to at a time (see
-// ddaAllToAllFabricTdmPeersInFlight). -1 (default): (nRanks - 1) / 2 on gfx1250; 0: all at once; K > 0: K.
+// RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT: about how many destinations the peer-major TDM push writes to at a time (see
+// ddaAllToAllFabricTdmPeersInFlight). Negative (default -1): (nRanks - 1) / 2 on gfx1250; 0: all at once; K > 0: K.
 // All ranks must use the same value.
 RCCL_PARAM(DdaA2ATdmPeersInFlight, "DDA_A2A_TDM_PEERS_IN_FLIGHT", -1);
 
@@ -141,7 +141,7 @@ static inline int ddaAllToAllFabricTdmPeersInFlight(ncclComm* comm, unsigned dra
 
 // The TDM pushes use 8 KiB tiles, two per wave window. The kernels keep the <TileBytes, UnrollPeers> template so
 // other tile shapes can be instantiated again later.
-constexpr int kA2ATdmTileBytes = 8 << 10;
+constexpr int kA2ATdmTileBytes = dda::common::kDdaA2ATdmTileBytes;
 constexpr int kA2ATdmUnrollPeers = dda::common::kDdaA2ATdmWindowBytes / kA2ATdmTileBytes;
 
 // One warp per window of UnrollPeers tiles. The block count stays inside the
@@ -256,8 +256,8 @@ static ncclResult_t ncclAllToAllDdaFabricTyped(const void* sendbuff, void* recvb
         const unsigned pieces = ddaAllToAllFabricPeerPieces(count, 32);
         INFO(NCCL_COLL,
              "DDA fabric AllToAll: launching peer-major TDM push kernel: nRanks=%d count=%zu tile=%d grid=%u "
-             "block=%u blocksPerPeer=%d smem=%d pieces=%u drain=%u",
-             nRanks, count, tileBytes, peerGrid.x, pg.block.x, pg.blocksPerPeer, smemBytes, pieces, drain);
+             "block=%u blocksPerPeer=%d smem=%d pieces=%u drain=%u peersInFlight=%d",
+             nRanks, count, tileBytes, peerGrid.x, pg.block.x, pg.blocksPerPeer, smemBytes, pieces, drain, inFlight);
         const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
         if (inFlight > 0) {
           // The peer-phased kernel lives in its own TU (dda_alltoall_fabric_tdm_phased.cu), not instantiated here.

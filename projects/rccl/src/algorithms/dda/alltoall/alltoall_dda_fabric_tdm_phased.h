@@ -12,12 +12,13 @@
 
 namespace dda::common {
 
-// Peer-phased schedule of the peer-major TDM push (RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT = groups, 0 < groups < nRanks - 1).
+// Peer-phased schedule of the peer-major TDM push (groups = K of RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT, 0 < K < nRanks - 1).
 // The nRanks - 1 non-self offsets are dealt to `groups` groups: group g takes offsets g + 1, g + 1 + groups, ... one
 // after the other (its phases). Offset slots number the offsets group by group, so group g owns the slots
 // [ddaA2ATdmPhaseFirstSlot(g), + ddaA2ATdmPhases(g)) and gets as many blocksPerPeer push blocks (and drain blocks) as
-// it has phases: the grid and the work per block stay the default kernel's. Every rank derives the same schedule, so
-// each rank pushes to at most `groups` destinations at a time and each destination hears from about `groups` sources.
+// it has phases: the grid and the work per block stay the default kernel's. Every rank derives the same schedule, and
+// each push block writes to one peer at a time, so a rank targets about `groups` peers at once and each destination
+// hears from about `groups` sources. The blocks of a group are not synchronized between phases: not a hard cap.
 
 // Phases (offsets) of group g.
 __host__ __device__ constexpr int ddaA2ATdmPhases(int nRanks, int groups, int g) {
@@ -61,7 +62,7 @@ __device__ __forceinline__ void ddaA2ATdmPhasedWaitEntry(FabricGpuBarrier& barri
 //   turn: its waves take UnrollPeers tiles from (j * warps + warp) * UnrollPeers on, stride ids * warps * UnrollPeers,
 //   cut into pieces as the default does. It posts every piece in its own flag slot, piece p of phase q as piece index
 //   q * pieces + p, so one slot carries all of its phases in increasing order and every value stays below the next
-//   launch's epoch (epochEnd advances by maxPhases * pieces).
+//   launch's epoch (epochEnd gets span = maxPhases * pieces, so the next launch's epoch is epoch + span + 2).
 // - Entry: at start a push block posts the launch's epoch (the lowest value of the launch) to the source rank of every
 //   phase, then waits only for the peer of each phase to have posted it. A post never waits, so no rank waits for
 //   another rank's later phase. An entry and a piece that share a slot (2k = nRanks, or k + k' = nRanks across phases)

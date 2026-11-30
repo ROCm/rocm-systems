@@ -163,7 +163,9 @@ public:
   // Epoch flags of the peer-major push alltoall (own region; the toggle flags are untouched): a post stores a growing
   // value and never waits, a wait polls for at least a value, so every wave can poll one slot. A block's launch uses
   // epoch .. epoch + pieces + 1 (entry posts epoch, piece p posts epoch + 2 + p); epoch is the block's cell, advanced by
-  // epochEnd, so it survives CUDA graph replays. Scratch accesses are system-scope: no fence besides orderDestWrites().
+  // epochEnd, so it survives CUDA graph replays. A kernel that posts more piece indices per launch (the peer-phased
+  // push: maxPhases * pieces) passes that count to epochEnd as `pieces`.
+  // Scratch accesses are system-scope: no fence besides orderDestWrites().
   __device__ __forceinline__ FlagType epochBegin() const { return epochCell()[blockIdx.x] + 1; }
 
   // Must be called by every thread of the block after its last use of the epoch flags. Every launch advances all the

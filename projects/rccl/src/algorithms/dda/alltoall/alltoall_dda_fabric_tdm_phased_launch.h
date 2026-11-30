@@ -18,7 +18,7 @@
 namespace dda::common {
 
 // Host side of the peer-phased peer-major TDM push (RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT). The kernel
-// ddaAllToAllFabricTdmPushPeerPhased<8192, 2> lives in its own TU (dda_alltoall_fabric_tdm_phased.cu), so the TU of the
+// ddaAllToAllFabricTdmPushPeerPhased lives in its own TU (dda_alltoall_fabric_tdm_phased.cu), so the TU of the
 // default TDM push keeps its device code; dda_alltoall_fabric.cu reaches it only through these two functions.
 
 // Opts the kernel into the full dynamic LDS once per device; ncclInvalidUsage when the device offers less.

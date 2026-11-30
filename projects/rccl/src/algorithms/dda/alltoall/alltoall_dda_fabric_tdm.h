@@ -16,6 +16,8 @@ namespace dda::common {
 constexpr int kDdaA2ATdmWave = 32;
 constexpr int kDdaA2ATdmMaxWarpsPerBlock = 16;
 constexpr int kDdaA2ATdmWindowBytes = 16 << 10;
+// Tile of the TDM pushes: 8 KiB, two per wave window.
+constexpr int kDdaA2ATdmTileBytes = 8 << 10;
 constexpr int kDdaA2ATdmMaxSmemBytes = kDdaA2ATdmMaxWarpsPerBlock * kDdaA2ATdmWindowBytes;
 constexpr size_t kDdaA2ATdmAlign = 256;
 constexpr CachePolicy kDdaA2ATdmSysPolicy = createCachePolicy(TemporalHint::NT, MemScope::SYS);

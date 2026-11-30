@@ -20,13 +20,14 @@ namespace dda::common {
 
 namespace {
 
-// The tile shape of dda_alltoall_fabric.cu's TDM pushes (kA2ATdmTileBytes there): 8 KiB, two per wave window.
-constexpr int kPhasedTileBytes = 8 << 10;
+// The tile shape of dda_alltoall_fabric.cu's TDM pushes: 8 KiB, two per wave window.
+constexpr int kPhasedTileBytes = kDdaA2ATdmTileBytes;
 constexpr int kPhasedUnrollPeers = kDdaA2ATdmWindowBytes / kPhasedTileBytes;
 
 } // namespace
 
 // Same once-per-device opt-in as ddaAllToAllFabricTdmPrepare in dda_alltoall_fabric.cu, for this kernel.
+// TODO: move this to ncclDdaFabricCommInit with that one, so it fails at init, not at launch.
 ncclResult_t ddaAllToAllFabricTdmPhasedPrepare() {
   static std::atomic<uint64_t> doneDevs{0};
   int dev = 0;
