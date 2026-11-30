@@ -623,4 +623,32 @@ TEST_F(SymModelLsaCtaTest, AllGatherST_ChargesThePerCtaPenaltyOnlyToSelectionTim
   }
 }
 
+// The CTA search prices each candidate from setup computed once per search. That must give exactly what the base
+// model's ncclSoftMin/ncclSoftPlus formula gives from the same setup, for every kernel and CTA count.
+TEST_F(SymModelLsaCtaTest, BaseEstimateFromSetupMatchesTheFormulaForEveryKernelAndCtaCount) {
+  int compared = 0;
+  for (ncclFunc_t func : {ncclFuncAllReduce, ncclFuncAllGather, ncclFuncReduceScatter}) {
+    for (size_t nBytes : {size_t(1) << 10, size_t(64) << 10, size_t(1) << 20, size_t(64) << 20}) {
+      ncclTuningInput_t in = Input(func, nBytes);
+      for (int k = 0; k < ncclSymkKernelId_Count; ++k) {
+        ncclSymkKernelId kernelId = static_cast<ncclSymkKernelId>(k);
+        ncclSymkLsaBaseParams p;
+        ncclSymkLsaBaseParamsFor(&in, kernelId, nBytes, &p);
+        for (int nBlocks = 1; nBlocks <= ncclSymkMaxBlocks; ++nBlocks) {
+          ncclSymkLsaEstimate e;
+          bool modeled = false;
+          ncclSymkLsaBaseEstimate(&p, nBlocks, &e, &modeled);
+          double bw = ncclSoftMin(nBlocks * p.smBw * p.busMultiplier, p.peakBw, p.smBw);
+          double expected = p.baseLat + ncclSoftPlus(p.busBytes / bw - 1, 1);
+          ASSERT_EQ(e.ctaSelectionTimeUs, expected) << ncclSymkKernelIdToString(kernelId) << " " << nBlocks << " CTAs";
+          EXPECT_EQ(e.timeUs, static_cast<float>(expected));
+          EXPECT_EQ(modeled, std::isfinite(e.timeUs) && e.timeUs > 0.0f);
+          ++compared;
+        }
+      }
+    }
+  }
+  EXPECT_EQ(compared, 3 * 4 * ncclSymkKernelId_Count * ncclSymkMaxBlocks);
+}
+
 }  // namespace
