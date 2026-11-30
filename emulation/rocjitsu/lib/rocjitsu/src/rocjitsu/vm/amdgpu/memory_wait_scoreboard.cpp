@@ -1308,12 +1308,7 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
     return;
   }
   std::optional<uint64_t> selection;
-  if ((operation == Operation::V_CNDMASK_B16 || operation == Operation::V_CNDMASK_B32) && lanes &&
-      (wf.cu().arch() == rocjitsu::IsaFamily::Rdna3 ||
-       wf.cu().arch() == rocjitsu::IsaFamily::Rdna4 ||
-       wf.cu().arch() == rocjitsu::IsaFamily::Cdna3 ||
-       wf.cu().arch() == rocjitsu::IsaFamily::Cdna4 ||
-       wf.cu().arch() == rocjitsu::IsaFamily::Cdna5)) {
+  if ((operation == Operation::V_CNDMASK_B16 || operation == Operation::V_CNDMASK_B32) && lanes) {
     // Check the condition dependency before using its current value to select sources.
     const auto *condition = inst.num_src_operands() > 2 ? inst.src_operand(2) : nullptr;
     if (!condition || condition->is_fieldless()) {
@@ -2232,7 +2227,8 @@ void MemoryWaitScoreboard::xcnt_ordered_write(RegisterRef reg, uint64_t lanes, u
   }
 }
 
-void MemoryWaitScoreboard::before(const Instruction &inst, rocjitsu::IsaFamily arch) {
+void MemoryWaitScoreboard::before(const Instruction &inst, rocjitsu::IsaFamily arch,
+                                  uint64_t exec) {
   using namespace waitcheck_detail;
   // Most kernels wait well before a queue is full. Avoid classifying the
   // incoming instruction twice unless some ordered class can force progress.
@@ -2251,7 +2247,7 @@ void MemoryWaitScoreboard::before(const Instruction &inst, rocjitsu::IsaFamily a
       for (const auto &event : events) {
         // Fixed-domain FLAT reserves both counter slots before reading its address.
         // Targets with address-dependent counters apply capacity after routing.
-        if (!flat_issues_both_counter_domains(arch) &&
+        if (!flat_issues_both_counter_domains(arch, exec) &&
             inst.amdgpu_memory_addressing() == MemoryAddressing::Flat &&
             (event.counter == WaitCounterKind::Load || event.counter == WaitCounterKind::Store ||
              event.counter == WaitCounterKind::Ds)) {
