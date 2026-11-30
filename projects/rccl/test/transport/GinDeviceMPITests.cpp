@@ -19,6 +19,7 @@
 #include "SymmetricMemPrereq.hpp"
 #include "TestChecks.hpp"
 #include "comm.h"
+#include "gin/gin_anvil_reach.h"
 #include "graph/topo.h"
 
 #include "nccl_device.h"
@@ -28,7 +29,6 @@
 #endif
 #ifdef ENABLE_ROCSHMEM_GIN
 #include "algorithms/gin/gin_all_gather.h"
-#include "gin/gin_anvil_reach.h"
 #include "gin/gin_anvil_sdma_factory.h"
 #include "gin/gin_host_anvil_sdma.h"
 #include "gin/gin_type_env.h"
