@@ -435,8 +435,7 @@ TEST_F(DdaAlltoallTdmPhased, FourRanksTwoGroupsEntriesAndPiecesShareSlots) {
   RunOnce(kChunk, 3, /*groups=*/2, 0);
 }
 
-// Three and four ranks with the default (nRanks - 1) / 2 = 1 group: at three ranks every entry shares a slot with the
-// other phase's pieces (offsets 1 and 2 sum to nRanks).
+// The default (nRanks - 1) / 2 = 1 group at 3 and 4 ranks; at 3 each entry shares a slot with the other phase's pieces.
 TEST_F(DdaAlltoallTdmPhased, ThreeRanksDefaultOneGroup) {
   Build({3, 2, 1, 2}, kChunk);
   ASSERT_FALSE(HasFatalFailure());
@@ -449,7 +448,8 @@ TEST_F(DdaAlltoallTdmPhased, FourRanksDefaultOneGroup) {
   RunOnce(kChunk, 2, 1, 0);
 }
 
-// Five ranks, one group: one destination at a time (four phases per block), one drain block for two slices.
+// Five ranks, one group: each push block streams one destination at a time (four phases per block), one drain block
+// for two slices.
 TEST_F(DdaAlltoallTdmPhased, FiveRanksOneGroupPushesOnePeerAtATime) {
   Build({5, 2, 1, 2}, kChunk);
   ASSERT_FALSE(HasFatalFailure());
