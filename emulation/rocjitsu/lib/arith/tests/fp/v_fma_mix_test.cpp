@@ -67,3 +67,28 @@ TEST(FpFmaMixhiF16W64Gfx12, Arithmetic) {
 TEST(FpFmaMixhiF16W64Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_mixed_fma<2, 64>(rj_arith_v_fma_mixhi_f16_w64, /*gfx12=*/false);
 }
+
+// Saturate overflow from finite operands; genuine input infinities stay infinite.
+TEST(FpFmaMixloF16W32, FiniteOverflowSaturation) {
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (auto call : {rj_arith_v_fma_mixlo_f16_w32, rj_arith_v_fma_mixlo_f16_w32_gfx12}) {
+      for (uint32_t b : {0x7f7fffffU, 0x7f800000U}) {
+        rocjitsu::arith::test::Registers<4, 32> r;
+        for (int lane = 0; lane < 2; ++lane) {
+          r.v[0][lane] = 0x4000; // FP16 two.
+          r.v[1][lane] = b | (uint32_t(lane) << 31);
+          r.v[2][lane] = 0;
+        }
+        const auto before = r;
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_LOOSE | RJ_ARITH_FP16_OVFL, 3U, RJ_ARITH_MIX_F16_A,
+                       r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+                  RJ_ARITH_SUCCESS);
+        const uint32_t expected = b == 0x7f800000U ? 0x7c00U : 0x7bffU;
+        EXPECT_EQ(r.v[3][0], 0xdead0000U | expected) << cpu;
+        EXPECT_EQ(r.v[3][1], 0xdead8000U | expected) << cpu;
+        EXPECT_EQ(r.v[3][2], 0xdeadbeefU);
+        r.expect_preserved(before, 3, 1);
+      }
+    }
+  }
+}
