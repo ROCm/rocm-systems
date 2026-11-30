@@ -156,6 +156,11 @@ TEST_F(UBR_MultiSegment, Generic_Reuse_BeforeCePlanBypassesRegistrationCache)
     int nRanks = commSize();
     initSendBuffer<T>(sendBuf, count, rank);
 
+    int ceAlgo = -1;
+    const bool ceSelected = anyCeAllReduceSelected(sendBuf, recvBuf, count, &ceAlgo);
+    TEST_INFO("RegisterReuse_BEFORE_CePlan: selected algo %d", ceAlgo);
+    ASSERT_MPI_TRUE(ceSelected);
+
     for (int iteration = 0; iteration < 2; ++iteration) {
         ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(
             sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum,
@@ -293,7 +298,7 @@ TEST_F(UBR_MultiSegment, NetProxyPartialFinalSegment)
  *   - the first call performs an initial registration (IPC or NET)
  *   - a subsequent call hits the cached entry          (IPC or NET reuse)
  */
- TEST_F(UBR_MultiSegment, Generic_Reuse)
+TEST_F(UBR_MultiSegment, Generic_Reuse)
  {
      if (!validateTestPrerequisites(
              /*min_processes=*/2, /*max_processes=*/kNoProcessLimit,

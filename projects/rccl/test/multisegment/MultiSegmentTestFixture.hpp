@@ -31,7 +31,7 @@
  * (hipMemAddressReserve + hipMemMap). cuMemGetAddressRange() on the head of
  * such a buffer returns only the first segment, so the registration path
  * detects the cross-boundary case and walks every segment when both 
- * ncclCuMemEnable() and NCCL_MULTI_SEGMENT_REGISTER (default 1) are true.
+ * ncclCuMemEnable() and NCCL_MULTI_SEGMENT_REGISTER (default 0 on ROCm; the jobs set it) are true.
  *
  */
 // Allocate buf, released at scope exit; skip on every rank when any rank has no raw VMM.
@@ -88,6 +88,18 @@ protected:
             getActiveCommunicator(), ncclFuncAllReduce, count, getNcclDataType<T>(),
             ncclSum, sendBuf, recvBuf, /*graphCapturing=*/0, &algo, &proto, &nCh);
         return res == ncclSuccess && algo == RCCL_CE_REGISTERED;
+    }
+
+    // Forced CE on a plain registration can take the staging or DDA scratch CE path instead of the window one.
+    bool anyCeAllReduceSelected(void* sendBuf, void* recvBuf, size_t count, int* algoOut)
+    {
+        int algo = -1, proto = 0, nCh = 0;
+        ncclResult_t res = rcclGetCollImplInfo(
+            getActiveCommunicator(), ncclFuncAllReduce, count, getNcclDataType<T>(),
+            ncclSum, sendBuf, recvBuf, /*graphCapturing=*/0, &algo, &proto, &nCh);
+        *algoOut = algo;
+        return res == ncclSuccess &&
+               (algo == RCCL_CE_2SHOT || algo == RCCL_CE_REGISTERED || algo == RCCL_CE_SCRATCH);
     }
 
     // ceArStagingBytes is written in ncclCeInit, which runs on the first collective.
