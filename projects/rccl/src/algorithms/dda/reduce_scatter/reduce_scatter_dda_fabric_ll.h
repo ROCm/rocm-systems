@@ -68,7 +68,10 @@ constexpr int kDdaLLRsRecvBatch = 4;
 // (sendbuff[selfRank]), polls its own scratch slot for each other rank (waiting
 // on the flag), and sums those into recvbuff. Flag polling provides cross-rank
 // ordering, so no GPU barrier is used. Scratch is double-buffered: bank = flag & 1.
-template <typename T, int NRANKS_CT>
+//
+// kInPlace: recvbuff is sendbuff's self chunk. The kernel then reads that chunk through recvbuff and only the peer
+// chunks, which nothing writes, through sendbuff, so __restrict__ on both pointers holds.
+template <typename T, int NRANKS_CT, bool kInPlace = false>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
@@ -91,9 +94,13 @@ __launch_bounds__(512)
 #if (defined(__gfx1250__) || defined(__gfx1250_strict__)) && __has_builtin(__builtin_amdgcn_global_prefetch)
   // Prefetch the send chunks into L2 before the epoch barrier, one 128B line per 16 lanes; th 1 walks page tables.
   if ((threadIdx.x & 15) == 0 && (size_t)blockIdx.x * blockDim.x + threadIdx.x < nPk) {
-    const char* base = reinterpret_cast<const char*>(sendbuff) + ((size_t)blockIdx.x * blockDim.x + threadIdx.x) * 8;
+    const size_t lineOff = ((size_t)blockIdx.x * blockDim.x + threadIdx.x) * 8;
+    const char* base = reinterpret_cast<const char*>(sendbuff) + lineOff;
+    const char* selfLine =
+      kInPlace ? reinterpret_cast<const char*>(recvbuff) + lineOff : base + (size_t)selfRank * bytes;
     for (int r = 0; r < nRanks; ++r) {
-      __builtin_amdgcn_global_prefetch((const __attribute__((address_space(1))) void*)(base + (size_t)r * bytes), 0x11);
+      const char* line = r == selfRank ? selfLine : base + (size_t)r * bytes;
+      __builtin_amdgcn_global_prefetch((const __attribute__((address_space(1))) void*)line, 0x11);
     }
   }
 #endif
@@ -136,7 +143,7 @@ __launch_bounds__(512)
   // Each pass issues every read of a peer group before any flag is tested, so
   // those remote reads stay in flight together. The group is read again until
   // every line is fresh.
-  const uint32_t* inSelf = in + (size_t)selfRank * chunkWords;
+  const uint32_t* inSelf = kInPlace ? out : in + (size_t)selfRank * chunkWords;
   LLPacket16* myBase = reinterpret_cast<LLPacket16*>(peerScratch[selfRank]) + bankOffsetPkts;
   for (size_t pk = gtid; pk < nPk; pk += stride) {
     uint32_t acc0 = inSelf[2 * pk];
