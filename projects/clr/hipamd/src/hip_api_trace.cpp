@@ -13,6 +13,10 @@
 #if defined(HIP_ROCM_TRACE) && HIP_ROCM_TRACE > 0
 #include "trace/hip_trace.hpp"
 #endif
+// In every build, probes or not: it asserts the dispatch tables' sizes as they were when
+// the rocm_hip probes were generated, so adding an entry fails here until they are
+// regenerated (trace/README.md).
+#include "trace/hip_trace_probes.h"
 
 #include <atomic>
 #include <cstdint>

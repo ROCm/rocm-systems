@@ -14,11 +14,6 @@
 
 TRACELOGGING_DECLARE_PROVIDER(rocm_hip);
 
-static_assert(sizeof(HipDispatchTable) == offsetof(HipDispatchTable, hipExtMemcpyBatchAsync_fn) + sizeof(HipDispatchTable::hipExtMemcpyBatchAsync_fn),
-              "HipDispatchTable changed after the trace probes were generated; regenerate them");
-static_assert(sizeof(HipCompilerDispatchTable) == offsetof(HipCompilerDispatchTable, __hipUnregisterFatBinary_fn) + sizeof(HipCompilerDispatchTable::__hipUnregisterFatBinary_fn),
-              "HipCompilerDispatchTable changed after the trace probes were generated; regenerate them");
-
 namespace {
 
 // A string pointer that is never null, and its length within cap.

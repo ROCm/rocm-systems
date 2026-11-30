@@ -11,6 +11,16 @@
 #include <hip/amd_detail/amd_hip_gl_interop.h>
 #include <hip/amd_detail/hip_api_trace.hpp>
 
+#include <cstddef>
+
+// The tables as they were when the probes were generated. The runtime can
+// include this header in every build, probes or not, so that adding an entry
+// fails the build until the probes are regenerated.
+static_assert(sizeof(HipDispatchTable) == offsetof(HipDispatchTable, hipExtMemcpyBatchAsync_fn) + sizeof(HipDispatchTable::hipExtMemcpyBatchAsync_fn),
+              "HipDispatchTable changed after the trace probes were generated; regenerate them");
+static_assert(sizeof(HipCompilerDispatchTable) == offsetof(HipCompilerDispatchTable, __hipUnregisterFatBinary_fn) + sizeof(HipCompilerDispatchTable::__hipUnregisterFatBinary_fn),
+              "HipCompilerDispatchTable changed after the trace probes were generated; regenerate them");
+
 // What the probes record: ROCM_TRACE_CAPTURE_NONE, _SCALARS or _FULL
 // (rocm/trace/values.h). Defined by the runtime and set from the
 // ROCM_TRACE_CAPTURE environment variable before the tables are installed.

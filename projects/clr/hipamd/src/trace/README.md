@@ -10,7 +10,7 @@ design and plan are in sdk-future-design (`proposals/api-tracing-hld.md`,
 | File | |
 |---|---|
 | `rocm_trace_hip.yaml` | What the generator cannot read from the headers: outputs, strings, kernel names |
-| `hip_trace_probes.h`, `.cpp` | Generated from the dispatch tables and `rocm_trace_hip.yaml`: one probe per entry and the install functions. Do not edit |
+| `hip_trace_probes.h`, `.cpp` | Generated from the dispatch tables and `rocm_trace_hip.yaml`: one probe per entry and the install functions; the header also asserts the tables' sizes and is included in every build. Do not edit |
 | `hip_trace_probes.json` | Generated with them: the probe schema, every event field with its C type, enum names and capture rule. Installed as `share/rocm-trace/rocm_hip.json` for tools that read the trace. Do not edit |
 | `hip_trace.hpp`, `.cpp` | The `rocm_hip` provider, `ROCM_TRACE_DISABLE`, `ROCM_TRACE_CAPTURE`, and the install call |
 
@@ -47,9 +47,12 @@ logman stop hip -ets && tracerpt hip.etl -o hip.xml -of XML
 
 ## Regenerating
 
-After changing `rocm_trace_hip.yaml`, or when `hip_api_trace.hpp` gains or changes an entry (the
-build fails with "HipDispatchTable changed after the trace probes were generated"), regenerate
-and commit the result. From the repository root:
+After changing `rocm_trace_hip.yaml`, or when `hip_api_trace.hpp` gains or changes an entry,
+regenerate and commit the result. A new entry fails every build, with `HIP_ENABLE_ROCM_TRACE` on
+or off, with "HipDispatchTable changed after the trace probes were generated":
+`hip_api_trace.cpp` includes `hip_trace_probes.h`, which asserts the tables' sizes. A changed
+signature fails only a build with the probes, and a changed configuration only the codegen check
+below, which CI should run. From the repository root:
 
 ```sh
 pip install -r shared/rocm-trace/scripts/requirements.txt
