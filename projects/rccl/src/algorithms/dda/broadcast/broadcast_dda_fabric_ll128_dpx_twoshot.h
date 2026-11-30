@@ -694,16 +694,6 @@ __global__ void ddaBroadcastFabricLL128DpxTwoShot(
                         nRanks, root, chunkSlices, suWarpsPerBlock, siWarpsPerBlock, st);
     }
 
-#if (defined(__gfx1250__) || defined(__gfx1250_strict__))
-    asm volatile("s_wait_storecnt 0x0" ::: "memory");
-#endif
-    __syncthreads();
-
-      //if (...) printf("R[%d]scat ...");
-      //{ ... printf("R SI_ptr=..."); }
-      //if (...) printf("R SU_ptr=...");
-
-
     ddaDpxCoRootCompletionPoll(peerScratch, selfRank, nNonRoot, minCoRoot,
                               nwarps, chunkSlices, params, st);
       //if (...) printf("R[%d]comp\n");
@@ -725,12 +715,6 @@ __global__ void ddaBroadcastFabricLL128DpxTwoShot(
                                    suWarpsPerBlock, siWarpsPerBlock, params, st);
     }
 
-#if (defined(__gfx1250__) || defined(__gfx1250_strict__))
-    asm volatile("s_wait_storecnt 0x0" ::: "memory");
-#endif
-    __syncthreads();
-
-      //if (...) printf("S[%d]scat ...");
     ddaDpxCoRootCompletionPoll(peerScratch, selfRank, nNonRoot, minCoRoot,
                               nwarps, chunkSlices, params, st);
       //if (...) printf("S[%d]comp\n");
