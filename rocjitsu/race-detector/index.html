@@ -2761,9 +2761,13 @@ ctest<span class="w"> </span>--test-dir<span class="w"> </span>build<span class=
 <a href="https://github.com/ROCm/rocjitsu-test-corpus#rocjitsu-race-detector-integration">race-suite instructions</a>
 and point the wrapper at the rocjitsu build being tested. Set
 <code>ROCJITSU_RACE_CONFIG</code> to <code>tests/race-detector/race_test_gfx942_config.json</code> for gfx942,
-<code>tests/race-detector/race_test_config.json</code> for gfx950, <code>configs/gfx1151.json</code> for
+<code>tests/race-detector/race_test_config.json</code> for gfx950, <code>configs/gfx1151_8060s.json</code> for
 gfx1151 or <code>configs/gfx1250_mi455x.json</code> for gfx1250, using absolute paths from
-this source tree. The original
+this source tree. For a manual gfx1151 run, point the corpus command at the 8060S
+config in your rocm-systems checkout.</p>
+<div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">ROCJITSU_RACE_CONFIG</span><span class="o">=</span><span class="s2">"</span><span class="nv">$ROCM_SYSTEMS</span><span class="s2">/emulation/rocjitsu/configs/gfx1151_8060s.json"</span>
+</code></pre></div>
+<p>The original
 <code>RaceTest.&lt;target&gt;_&lt;name&gt;</code> selectors remain available through the corpus's
 <code>--case</code> option. Shared atomic and FLAT-to-LDS cases use
 <code>RaceTest.vmem_&lt;target&gt;_&lt;name&gt;</code>, for example

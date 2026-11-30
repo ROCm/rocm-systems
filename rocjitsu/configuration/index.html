@@ -2050,10 +2050,6 @@ DBT guest configs select the guest and host targets and execution backend.</p>
 <td>Single RDNA3 GPU (standalone simulation)</td>
 </tr>
 <tr>
-<td><code>gfx1151.json</code></td>
-<td>Single RDNA3.5 GPU (standalone simulation)</td>
-</tr>
-<tr>
 <td><code>gfx1151_8060s.json</code></td>
 <td>Single Radeon 8060S with 40 compute units (standalone simulation)</td>
 </tr>
@@ -2163,6 +2159,11 @@ and simulated host execution:</p>
 </tr>
 </thead>
 <tbody>
+<tr>
+<td><code>profile_aliases</code></td>
+<td>string array</td>
+<td>Optional alternate names for this GPU's builtin Mirage profile.</td>
+</tr>
 <tr>
 <td><code>max_ticks</code></td>
 <td>int</td>
