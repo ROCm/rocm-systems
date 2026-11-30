@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -42,43 +41,10 @@ struct Ctx {
   hsa_amd_memory_pool_t cpu_pool;
   hsa_amd_memory_pool_t dev_pool;
   bool sdma_ops;  // SDMA-only operation types are expected to work
-  bool rect;      // HSA_AMD_MEMORY_COPY_OP_RECT (gfx9 and newer)
+  bool rect;      // HSA_AMD_MEMORY_COPY_OP_RECT
   bool swap;      // HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP
-  bool indirect;  // HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_* (gfx125+)
+  bool indirect;  // HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_*
 };
-
-bool SdmaDisabledByEnv() {
-  const char* env = getenv("HSA_ENABLE_SDMA");
-  return env != nullptr && env[0] == '0';
-}
-
-int HexDigit(char c) {
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return 0;
-}
-
-// "gfx942" -> 9.4.2, "gfx90a" -> 9.0.10, "gfx1250" -> 12.5.0, "gfx1030" -> 10.3.0
-void ParseGfx(const char* name, int* major, int* minor, int* step) {
-  *major = *minor = *step = 0;
-  if (strncmp(name, "gfx", 3) != 0) return;
-  std::string s(name + 3);
-  // Keep the leading hex digits only: drop ":xnack+" style features and
-  // suffixes such as "-strict".
-  size_t keep = 0;
-  while (keep < s.size() && isxdigit(static_cast<unsigned char>(s[keep]))) ++keep;
-  s.resize(keep);
-  if (s.size() == 3) {
-    *major = HexDigit(s[0]);
-    *minor = HexDigit(s[1]);
-    *step = HexDigit(s[2]);
-  } else if (s.size() == 4) {
-    *major = HexDigit(s[0]) * 10 + HexDigit(s[1]);
-    *minor = HexDigit(s[2]);
-    *step = HexDigit(s[3]);
-  }
-}
 
 Ctx MakeCtx(rocrtst::BaseRocR* test) {
   Ctx c;
@@ -87,17 +53,22 @@ Ctx MakeCtx(rocrtst::BaseRocR* test) {
   c.cpu_pool = test->cpu_pool();
   c.dev_pool = test->device_pool();
 
-  char name[64] = {0};
-  hsa_agent_get_info(c.gpu, HSA_AGENT_INFO_NAME, name);
-  int major, minor, step;
-  ParseGfx(name, &major, &minor, &step);
+  // The runtime reports the optional operation types this agent supports. A runtime that
+  // predates the query is treated as supporting none of them.
+  uint8_t props[8] = {0};
+  if (hsa_agent_get_info(c.gpu, static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES),
+                         props) != HSA_STATUS_SUCCESS) {
+    memset(props, 0, sizeof(props));
+    std::cout << "[ NOTE ] HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES is not supported by this "
+                 "runtime; SDMA-only operation types are skipped" << std::endl;
+  }
+  c.rect = hsa_flag_isset64(props, HSA_AMD_MEMORY_COPY_PROPERTY_RECT);
+  c.swap = hsa_flag_isset64(props, HSA_AMD_MEMORY_COPY_PROPERTY_SWAP);
+  c.indirect = hsa_flag_isset64(props, HSA_AMD_MEMORY_COPY_PROPERTY_INDIRECT);
 
-  // A full-profile agent does not issue these copies on SDMA.
-  c.sdma_ops = !SdmaDisabledByEnv() && test->profile() == HSA_PROFILE_BASE;
-  const bool gfx125plus = (major == 12 && minor >= 5);
-  c.rect = c.sdma_ops && major >= 9;
-  c.swap = c.sdma_ops && ((major == 9 && minor >= 4) || gfx125plus);
-  c.indirect = c.sdma_ops && gfx125plus;
+  // Operation types without a shader fallback need SDMA, and RECT is supported on every agent that
+  // copies with SDMA, so its bit tells whether SDMA is in use (HSA_ENABLE_SDMA, full profile).
+  c.sdma_ops = c.rect;
   return c;
 }
 
@@ -805,7 +776,7 @@ void MemoryAsyncBatchCopy::RectTest() {
   Banner("rectangular copies");
   const Ctx c = MakeCtx(this);
   if (!c.rect) {
-    rocrtst::SkipCurrentTest("rect copy needs SDMA on gfx9 or newer");
+    rocrtst::SkipCurrentTest("rect copy is not supported on this agent");
     return;
   }
 
@@ -1154,7 +1125,7 @@ void MemoryAsyncBatchCopy::MixedOpsTest() {
     ASSERT_TRUE(Stage(res, h_rect_dst, c.cpu, dev_rect_dst, c.gpu, RectJob::kDstBytes));
     ASSERT_TRUE(SameBytes(h_rect_dst, rect.expected.data(), RectJob::kDstBytes, "mixed: rect"));
   } else {
-    Notice("rect not part of this batch (needs SDMA on gfx9 or newer)");
+    Notice("rect not part of this batch (not supported on this agent)");
   }
 }
 
