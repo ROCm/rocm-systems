@@ -351,10 +351,11 @@ def test_jax_pmap_keyword_fun_emits_pmap_marker(monkeypatch):
     pushes = record_scopes(monkeypatch)
 
     def pmap_square(value):
-        return value
+        return value * value
 
     mapped = jax_mod.pmap(fun=pmap_square)
-    assert mapped(1) == 1
+    assert isinstance(mapped, jax_backend._RoctxMappedCallable)
+    assert mapped(3) == pmap_square(3)
     assert [item["marker"] for item in pushes] == ["jax.pmap.pmap_square"]
     assert pushes[0]["backend"] == "jax"
 
@@ -364,10 +365,11 @@ def test_jax_shard_map_keyword_f_emits_shard_map_marker(monkeypatch):
     pushes = record_scopes(monkeypatch)
 
     def shard_map_square(value):
-        return value
+        return value * value
 
     mapped = jax_mod.shard_map(f=shard_map_square, mesh=None)
-    assert mapped(1) == 1
+    assert isinstance(mapped, jax_backend._RoctxMappedCallable)
+    assert mapped(3) == shard_map_square(3)
     assert [item["marker"] for item in pushes] == ["jax.shard_map.shard_map_square"]
     assert pushes[0]["backend"] == "jax"
 
