@@ -42,10 +42,7 @@ from ml_api_tracing.analyze.selection import (
     kernel_ids_from_top,
     select_operators,
 )
-from ml_api_tracing.analyze.trace_csv import (
-    load_counter_trace_dataframe,
-    load_ml_api_trace_pairs,
-)
+from ml_api_tracing.analyze.trace_csv import load_ml_api_trace_pairs
 from utils import file_io, schema
 from utils.logger import console_error, console_log, console_warning, demarcate
 
@@ -79,10 +76,7 @@ def _build_ml_api_call_trees(
 ) -> None:
     """Match the passes, nest the markers and roll up the kernel stats."""
     joined_passes = [
-        join_marker_counter_pass(
-            pair.marker_df, load_counter_trace_dataframe(pair.counter_path)
-        )
-        for pair in pairs
+        join_marker_counter_pass(pair.marker_df, pair.counter_df) for pair in pairs
     ]
     _warn_unmatched_kernels(joined_passes)
     workload.ml_api_trace_df = apply_parsed_function_columns(

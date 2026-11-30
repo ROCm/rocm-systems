@@ -144,11 +144,14 @@ encoding for downstream parsing.
 
 ## CSV storage and analysis boundary
 
-Profile copies each pass's marker and counter CSVs into the workload directory
-with the existing ml_api_trace prefix and marker_api_trace/counter_collection
-suffixes, preserving compression. The Function cell stays unchanged: the
-backend, argument text, and correlation fields are not split into columns at
-collection time.
+The native tool writes each process's ROCTX ranges to `<pid>_markers.csv.gz`
+with the columns `tid`, `correlation_id`, `start_timestamp`, `end_timestamp`
+and `message`. Profile keeps it in the workload directory as
+`markers_<pass>_<pid>.csv.gz`, beside the dispatch CSV of the same process.
+Without the native tool, profile copies each pass's rocpd marker and counter
+CSVs with the ml_api_trace prefix instead. The message, which analyze reads
+as the Function cell, stays unchanged: the backend, argument text, and
+correlation fields are not split into columns at collection time.
 
 A compatible analysis consumer parses the flat fields, nests marker intervals
 per OS thread, and uses ltid plus timestamp containment to attach worker trees
@@ -165,7 +168,9 @@ analyze exit during parse.
 
 `--list-operators` / `--operator`:
 
-1. Pair each `ml_api_trace_*_marker_api_trace.csv` with its sibling
+1. Pair each pass's native markers CSVs with the native counter rows of the
+   same pass, with the pid as `GUID`. Without native markers, pair each
+   `ml_api_trace_*_marker_api_trace.csv` with its sibling
    `_counter_collection.csv`.
 2. Rename on-disk `Correlation_Id` to `Correlation_ID`, then full-outer-join
    unique dispatches to markers on `Correlation_ID` and `GUID`.

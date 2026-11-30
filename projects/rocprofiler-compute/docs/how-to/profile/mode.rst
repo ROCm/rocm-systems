@@ -961,21 +961,14 @@ use ``TorchDispatchMode`` instead, which misses backward-pass operators.
 Output
 ------
 
-When Torch operator mapping is enabled, profiling writes additional CSV files in
-the workload directory: **marker_api_trace** and **counter_collection** files with
-the ``ml_api_trace`` prefix. The source marker and counter files are **retained**
-in the workload directory.
-
-Analyze reads those files and prints an operator call tree and a per-operator
-summary (for example with ``--list-operators torch`` or ``--operator``).
+Analyze prints an operator call tree and a per-operator summary (for example
+with ``--list-operators torch`` or ``--operator``).
 
 Performance counter data
 ------------------------
 
-The ``ml_api_trace_*_counter_collection.csv.gz`` files hold the same
-performance counters as a profile without Torch trace. In analyze mode,
-``--operator`` shows the usual metric tables
-for the kernels that the matching operators launched.
+In analyze mode, ``--operator`` shows the usual metric tables for the kernels
+that the matching operators launched.
 
 .. _torch-trace-limitations:
 

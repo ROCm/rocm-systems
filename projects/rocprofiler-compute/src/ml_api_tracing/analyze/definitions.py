@@ -4,7 +4,6 @@
 """Call-tree records and trace-pair records for ML API tracing analysis."""
 
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 import pandas as pd
@@ -92,7 +91,7 @@ CallTreeForest = Dict[str, List[CallTreeNode]]
 
 @dataclass
 class MlApiTracePair:
-    """Marker rows from one profiling pass and the sibling counter CSV."""
+    """Marker rows from one profiling pass and that pass's dispatches."""
 
     marker_df: pd.DataFrame
-    counter_path: Path
+    counter_df: pd.DataFrame
