@@ -203,6 +203,14 @@ foreach(
     rj_arith_add_test(${target} dot/${family}_test.cpp)
 endforeach()
 
+# Match the dispatcher's independently optional BF16 backend, not just the host tier.
+if(RJ_ARITH_ENABLE_X86_64 AND RJ_ARITH_COMPILER_X86_64_V4_BF16)
+    target_compile_definitions(
+        rj_arith_dot_dot2_test
+        PRIVATE RJ_ARITH_HAVE_X86_64_V4_BF16=1
+    )
+endif()
+
 # Graphics families retain their independent interpolation and selection references.
 foreach(family IN ITEMS cube interp mullit)
     set(target "rj_arith_graphics_${family}_test")
