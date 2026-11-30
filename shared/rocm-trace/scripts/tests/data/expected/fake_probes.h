@@ -8,6 +8,18 @@
 
 #include <fake_table.h>
 
+#include <cstddef>
+
+// The tables as they were when the probes were generated. The runtime can
+// include this header in every build, probes or not, so that adding an entry
+// fails the build until the probes are regenerated.
+static_assert(sizeof(FakeTable) == offsetof(FakeTable, fakeSkipped_fn) + sizeof(FakeTable::fakeSkipped_fn),
+              "FakeTable changed after the trace probes were generated; regenerate them");
+static_assert(sizeof(FakeDeclTable) == offsetof(FakeDeclTable, fakeCount_fn) + sizeof(FakeDeclTable::fakeCount_fn),
+              "FakeDeclTable changed after the trace probes were generated; regenerate them");
+static_assert(sizeof(FakeRenamedTable) == offsetof(FakeRenamedTable, fakeRenamed_fn) + sizeof(FakeRenamedTable::fakeRenamed_fn),
+              "FakeRenamedTable changed after the trace probes were generated; regenerate them");
+
 // What the probes record: ROCM_TRACE_CAPTURE_NONE, _SCALARS or _FULL
 // (rocm/trace/values.h). Defined by the runtime and set from the
 // ROCM_TRACE_CAPTURE environment variable before the tables are installed.

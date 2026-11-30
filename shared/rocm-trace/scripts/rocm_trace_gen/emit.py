@@ -361,6 +361,21 @@ def _banner(config: Config) -> str:
 def _header(config: Config, tables: Sequence[Table]) -> str:
     lines = [_banner(config), "#pragma once", ""]
     lines += [f"#include <{inc}>" for inc in config.includes]
+    lines += ["", "#include <cstddef>", ""]
+    lines += [
+        "// The tables as they were when the probes were generated. The runtime can",
+        "// include this header in every build, probes or not, so that adding an entry",
+        "// fails the build until the probes are regenerated.",
+    ]
+    for t in tables:
+        lines.append(
+            f"static_assert(sizeof({t.name}) == offsetof({t.name}, {t.last_member}) + "
+            f"sizeof({t.name}::{t.last_member}),"
+        )
+        lines.append(
+            f'              "{t.name} changed after the trace probes were generated; '
+            f'regenerate them");'
+        )
     lines.append("")
     if config.capture_level:
         lines += [
@@ -425,17 +440,7 @@ def _source(
         "#include <string.h>",
         "",
         f"TRACELOGGING_DECLARE_PROVIDER({provider});",
-        "",
     ]
-    for t in tables:
-        lines.append(
-            f"static_assert(sizeof({t.name}) == offsetof({t.name}, {t.last_member}) + "
-            f"sizeof({t.name}::{t.last_member}),"
-        )
-        lines.append(
-            f'              "{t.name} changed after the trace probes were generated; '
-            f'regenerate them");'
-        )
     lines += ["", "namespace {", ""] + _HELPERS
     for t in tables:
         saved = f"saved_{t.name}"
