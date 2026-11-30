@@ -276,6 +276,40 @@ TEST_P(FaultOrdinaryWrongAddressCli, InvalidRequestsAndUnalignedOrOverflowingSou
   }
 }
 
+TEST_P(FaultOrdinaryWrongAddressCli, ListingChecksOffsetFeasibilityWithoutFilteringQualifiedSites) {
+  const test::OrdinaryTargetCase &fixture = GetParam();
+  constexpr std::array<int32_t, 7> offsets = {-0x800000, -2, 2, 0x7ffffc, -4, 0, 0x7ffff8};
+  std::vector<uint32_t> words;
+  std::array<uint64_t, offsets.size()> anchors = {};
+  for (size_t index = 0; index < offsets.size(); ++index) {
+    anchors[index] = words.size() * sizeof(uint32_t);
+    const std::vector<uint32_t> acquire = test::ordinary_acquire_words(2, offsets[index]);
+    words.insert(words.end(), acquire.begin(), acquire.end());
+  }
+  const std::vector<uint8_t> image = test::make_ordinary_words_elf(fixture, std::move(words));
+  ASSERT_NO_FATAL_FAILURE(write(input_, image));
+  std::vector<std::string> list = args();
+  list.push_back("--list");
+  ASSERT_EQ(run(list), 0) << stderr_;
+  EXPECT_EQ(std::ranges::count(stdout_, '\n'), offsets.size());
+  for (size_t index = 0; index < offsets.size(); ++index) {
+    SCOPED_TRACE(offsets[index]);
+    const bool supported = index == 0 || index >= 4;
+    const std::string row = "ordinal=" + std::to_string(index) +
+                            " exact=" + std::to_string(anchors[index]) +
+                            " size=12 byte_offset=" + std::to_string(offsets[index]) +
+                            " address_supported=" + (supported ? "1" : "0");
+    EXPECT_NE(stdout_.find(row), std::string::npos) << stdout_;
+  }
+  // The largest mutable offset still admits +4, although the default +8 overflows.
+  std::vector<std::string> command = args();
+  command.insert(command.end(),
+                 {"--ordinal", "6", "--address-delta", "4", "--output", output_.string()});
+  ASSERT_EQ(run(command), 0) << stderr_;
+  const FaultMutationContext source(image);
+  EXPECT_TRUE(test::ordinary_wrong_address_output_matches(source, anchors[6], 4, read(output_)));
+}
+
 TEST_P(FaultOrdinaryWrongAddressCli, ExistingOutputsAndInputAliasesRetainTheirOriginalContents) {
   const test::OrdinaryTargetCase &fixture = GetParam();
   const std::vector<uint8_t> image = test::make_ordinary_elf(fixture);
