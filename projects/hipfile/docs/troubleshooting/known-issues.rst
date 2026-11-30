@@ -16,6 +16,17 @@ fastpath backend. If the fastpath device lookup fails or the p2pdma transfer
 is not supported between the devices, the asynchronous operation will now
 fail.
 
+Asynchronous operations on unregistered streams run one at a time
+=================================================================
+
+Asynchronous transfers on a stream that isn't registered with
+``hipFileStreamRegister()``, or on any stream on a device that doesn't support
+stream wait values, run one at a time. hipFile holds such a stream with a host
+function that blocks until the transfer's file I/O finishes, and the ROCm
+runtime runs the host functions of all streams on a single thread. Register
+the stream on a device that supports stream wait values to avoid this. See
+:doc:`/reference/api-async`.
+
 Poor performance with GPU Virtual Functions
 ===========================================
 
