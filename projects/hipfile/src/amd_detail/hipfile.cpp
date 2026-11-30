@@ -18,6 +18,7 @@
 #include "io.h"
 #include "state.h"
 #include "stats.h"
+#include "sys.h"
 
 #include <bit>
 #include <cerrno>
@@ -26,10 +27,12 @@
 #include <hip/hip_runtime_api.h>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
 #include <sys/types.h>
+#include <syslog.h>
 #include <system_error>
 
 using namespace std;
@@ -848,7 +851,12 @@ hipFileGetStatsL3(hipFileStatsLevel3_t *stats)
                 static_assert(sizeof(uuid.bytes) == HIPFILE_GPU_UUID_LEN);
                 std::memcpy(g.uuid, uuid.bytes, HIPFILE_GPU_UUID_LEN);
             }
-            catch (const Hip::RuntimeError &) {
+            catch (const Hip::RuntimeError &e) {
+                // The UUID stays zero-filled, as hipfile.h documents
+                const std::string msg = "Unable to get the UUID of GPU " + std::to_string(gpuId) +
+                                        " for its stats (HIP error " +
+                                        std::to_string(static_cast<int>(e.error)) + ")";
+                Context<Sys>::get()->syslog(LOG_WARNING, msg.c_str());
             }
 
             // Fastpath maps to nvfs; fallback maps to posix

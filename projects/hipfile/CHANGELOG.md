@@ -28,6 +28,7 @@
 * Updated the `hipfile-doc` target to use the same Doxygen configuration as the published API documentation for consistent output. The target generates HTML, XML, and LaTeX files in the build directory's `docs` folder. It also generates a PDF (`docs/latex/refman.pdf`) if `pdflatex`, `makeindex`, and `make` are available. Doxygen warnings now cause the build to fail, and the profiler-specific `hipfile-api-trace.h` header is excluded.
 * The API reference now documents the `HIPFILE_API` and `HIPFILE_NODISCARD` macros.
 * The installed `batch-roundtrip` example now builds as C++17, like the other installed examples. Previously, its `CMakeLists.txt` required C++20.
+* hipFile now writes a message to the system log when `hipFileGetStatsL3()` can't get a GPU's UUID, which it still reports as zeros, and when cleaning up after the last `hipFileDriverClose()` fails. Previously, it ignored both errors without reporting them.
 
 ### Fixed
 
