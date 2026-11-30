@@ -31,14 +31,10 @@ from utils.utils_common import NS_TO_MS
 
 
 def rollup_node_stats(node: CallTreeNode) -> None:
-    """Bottom-up rollup over this node and all descendants.
+    """Set the inclusive totals on this node and all its descendants.
 
-    Sets inclusive fields on each node: kernel_launches, total_duration_ns,
-    total_duration_ms, min_dispatch_ns, max_dispatch_ns, mean_dispatch_ns.
-
-    Subtrees with no positive-duration dispatch leave min/max as None.
-    Mean is None only when there are no launches; zero-duration launches
-    contribute to the mean and can produce 0.
+    Min and max stay None without a positive-duration dispatch. Mean is None only
+    when there are no launches, and zero-duration launches count towards it.
     """
     for current in iter_post_order([node]):
         _roll_up_from_children(current)
