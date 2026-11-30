@@ -278,10 +278,19 @@ class SkipVerifyTests(unittest.TestCase):
         self.assertTrue(self._parse("--skip-verify").skip_verify)
 
     def _install(self, skip_verify):
-        """Run install_package with commands recorded, not run, and with the
-        /opt/rocm and /usr paths pointed at an empty temp tree."""
+        """Run install_package with the commands recorded, not run, and with the
+        /opt/rocm and /usr paths pointed at a temp tree that holds a fake amd-smi,
+        so the symlink step runs for real inside the temp tree. Returns the
+        recorded commands, the rooted amd-smi path and the rooted symlink path."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
+
+            def rooted(path):
+                return root / "fs" / str(path).lstrip("/")
+
+            rocm_binary = rooted("/opt/rocm/bin/amd-smi")
+            rocm_binary.parent.mkdir(parents=True)
+            rocm_binary.write_text("#!/usr/bin/env python3\n")
             cfg = SimpleNamespace(
                 package_manager="apt",
                 refresh_apt=False,
@@ -289,26 +298,45 @@ class SkipVerifyTests(unittest.TestCase):
                 log_dir=root / "logs",
                 skip_verify=skip_verify,
             )
-            pkg = root / "amd-smi-lib_1.0_amd64.deb"
-            calls = []
+            commands = []
 
             def fake_run(cmd, name, **_kwargs):
-                calls.append(name)
-
-            def rooted(path):
-                return root / "fs" / str(path).lstrip("/")
+                commands.append([str(part) for part in cmd])
 
             with mock.patch.object(rab, "run_command", fake_run), mock.patch.object(
                 rab, "Path", rooted
             ):
-                rab.install_package(cfg, pkg)
-        return calls
+                rab.install_package(cfg, root / "amd-smi-lib_1.0_amd64.deb")
+            symlink = rooted("/usr/local/bin/amd-smi")
+            linked = symlink.is_symlink() and symlink.resolve() == rocm_binary.resolve()
+        return commands, str(rocm_binary), linked
+
+    @staticmethod
+    def _verify_commands(commands, rocm_binary):
+        """The commands that check the install: amd-smi version, and the Python
+        import and amdsmi_init check."""
+        return [
+            cmd
+            for cmd in commands
+            if cmd == [rocm_binary, "version"] or any("amdsmi_init" in part for part in cmd)
+        ]
 
     def test_skip_verify_installs_but_skips_the_driver_check(self):
-        self.assertEqual(self._install(skip_verify=True), ["apt-install"])
+        commands, rocm_binary, _ = self._install(skip_verify=True)
+        self.assertEqual([cmd[:2] for cmd in commands], [["apt", "install"]])
+        self.assertEqual(self._verify_commands(commands, rocm_binary), [])
 
     def test_verification_still_runs_by_default(self):
-        self.assertEqual(self._install(skip_verify=False), ["apt-install", "verify-1", "verify-2"])
+        commands, rocm_binary, _ = self._install(skip_verify=False)
+        verify = self._verify_commands(commands, rocm_binary)
+        self.assertIn([rocm_binary, "version"], verify)
+        self.assertTrue(any("amdsmi_init" in part for cmd in verify for part in cmd))
+
+    def test_amd_smi_is_linked_with_and_without_the_flag(self):
+        for skip_verify in (True, False):
+            with self.subTest(skip_verify=skip_verify):
+                _, _, linked = self._install(skip_verify=skip_verify)
+                self.assertTrue(linked)
 
 
 if __name__ == "__main__":
