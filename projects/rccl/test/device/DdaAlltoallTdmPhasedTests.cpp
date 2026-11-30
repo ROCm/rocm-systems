@@ -36,7 +36,7 @@ using dda::common::DdaKernelParams;
 using dda::common::FabricGpuBarrier;
 using FlagType = FabricGpuBarrier::FlagType;
 
-constexpr int kTile = 8 << 10;
+constexpr int kTile = dda::common::kDdaA2ATdmTileBytes;
 constexpr int kUnroll = dda::common::kDdaA2ATdmWindowBytes / kTile;
 constexpr int kWave = dda::common::kDdaA2ATdmWave;
 constexpr auto kWatchdog = std::chrono::seconds(10);
@@ -144,7 +144,7 @@ uint8_t sendByte(int rank, size_t i, int call) {
 
 // Host-mapped flag the device polls: the abort flag standing in for comm->abortFlagDev, or a hold's go flag.
 class AbortFlag {
- public:
+public:
   AbortFlag() {
     HIP_EXPECT(hipHostMalloc(reinterpret_cast<void**>(&host_), sizeof(uint32_t),
                              hipHostMallocMapped | hipHostMallocCoherent | hipHostMallocPortable));
@@ -172,7 +172,7 @@ class AbortFlag {
     }
   }
 
- private:
+private:
   uint32_t* host_ = nullptr;
 };
 
@@ -200,7 +200,7 @@ struct PhasedShape {
 };
 
 class DdaAlltoallTdmPhased : public DeviceTestBase {
- protected:
+protected:
   void SetUp() override {
     DeviceTestBase::SetUp();
     if (!isGfx1250() || !tdm::IsTdmCopySupported(0)) {
@@ -381,6 +381,12 @@ class DdaAlltoallTdmPhased : public DeviceTestBase {
       }
       EXPECT_EQ(flagDiffs, 0u) << "rank " << r << " flag words differ from the model, first at " << firstFlagDiff
                                << " (toggle flags end at 0, epoch flags hold entries and last pieces per phase)";
+      // Independent of the model: no word may reach the next launch's epoch, or that launch could pass a wait early.
+      size_t tooHigh = 0;
+      for (FlagType f : flags) {
+        tooHigh += static_cast<int32_t>(f - next_) >= 0;
+      }
+      EXPECT_EQ(tooHigh, 0u) << "rank " << r << ": a flag word reached the next launch's epoch " << next_;
     }
   }
 
@@ -425,18 +431,35 @@ constexpr size_t kChunk = (1 << 20) + 48;
 // one rank and slot (2k = n), and offset 1's entry shares a slot with offset 3's pieces (1 + 3 = n): entries go first.
 TEST_F(DdaAlltoallTdmPhased, FourRanksTwoGroupsEntriesAndPiecesShareSlots) {
   Build({/*nRanks=*/4, /*blocksPerPeer=*/2, /*drain=*/2, /*warps=*/2}, kChunk);
+  ASSERT_FALSE(HasFatalFailure());
   RunOnce(kChunk, 3, /*groups=*/2, 0);
+}
+
+// Three and four ranks with the default (nRanks - 1) / 2 = 1 group: at three ranks every entry shares a slot with the
+// other phase's pieces (offsets 1 and 2 sum to nRanks).
+TEST_F(DdaAlltoallTdmPhased, ThreeRanksDefaultOneGroup) {
+  Build({3, 2, 1, 2}, kChunk);
+  ASSERT_FALSE(HasFatalFailure());
+  RunOnce(kChunk, 3, 1, 0);
+}
+
+TEST_F(DdaAlltoallTdmPhased, FourRanksDefaultOneGroup) {
+  Build({4, 2, 2, 2}, kChunk);
+  ASSERT_FALSE(HasFatalFailure());
+  RunOnce(kChunk, 2, 1, 0);
 }
 
 // Five ranks, one group: one destination at a time (four phases per block), one drain block for two slices.
 TEST_F(DdaAlltoallTdmPhased, FiveRanksOneGroupPushesOnePeerAtATime) {
   Build({5, 2, 1, 2}, kChunk);
+  ASSERT_FALSE(HasFatalFailure());
   RunOnce(kChunk, 3, 1, 0);
 }
 
 // Six ranks, two groups of three and two phases: unequal groups get blocks in proportion to their phases.
 TEST_F(DdaAlltoallTdmPhased, SixRanksUnevenGroups) {
   Build({6, 1, 1, 4}, kChunk);
+  ASSERT_FALSE(HasFatalFailure());
   RunOnce(kChunk, 4, 2, 0);
 }
 
@@ -444,6 +467,7 @@ TEST_F(DdaAlltoallTdmPhased, SixRanksUnevenGroups) {
 // slots of a block change peers between calls, and every call must still see only its own epoch.
 TEST_F(DdaAlltoallTdmPhased, SeventeenRanksOneWaveBlocks) {
   Build({17, 1, 1, 1}, 8 * 1024 + 16);
+  ASSERT_FALSE(HasFatalFailure());
   const int groups[] = {8, 3, 15};
   for (int call = 0; call < 3; ++call) {
     SCOPED_TRACE("groups " + std::to_string(groups[call]));
@@ -461,6 +485,7 @@ TEST_F(DdaAlltoallTdmPhased, RepeatedCallsOfDifferentSizesPiecesAndGroups) {
   const unsigned pieces[] = {1, 2, 3, 1, 32};
   const int groups[] = {1, 2, 3, 2, 1};
   Build({5, 2, 2, 4}, sizes[2]);
+  ASSERT_FALSE(HasFatalFailure());
   for (int call = 0; call < 5; ++call) {
     SCOPED_TRACE("call " + std::to_string(call));
     RunOnce(sizes[call], pieces[call], groups[call], call);
@@ -473,6 +498,7 @@ TEST_F(DdaAlltoallTdmPhased, RepeatedCallsOfDifferentSizesPiecesAndGroups) {
 // One capture, three replays with fresh send data: each replay reads its epoch from the cells the last one advanced.
 TEST_F(DdaAlltoallTdmPhased, FourRanksGraphReplays) {
   Build({4, 2, 1, 2}, kChunk);
+  ASSERT_FALSE(HasFatalFailure());
   hipGraph_t graph = nullptr;
   hipGraphExec_t exec = nullptr;
   HIP_CHECK(hipStreamBeginCapture(stream_, hipStreamCaptureModeRelaxed));
@@ -498,6 +524,7 @@ TEST_F(DdaAlltoallTdmPhased, FourRanksGraphReplays) {
 // blocks of its peers wait for its pieces of both phases, and the call still ends with every byte in place.
 TEST_F(DdaAlltoallTdmPhased, HeldPushBlockDelaysOnlyItsWork) {
   Build({5, 2, 1, 2}, kChunk);
+  ASSERT_FALSE(HasFatalFailure());
   AbortFlag go;
   const int heldBlock = shape_.blocksPerPeer;  // group 0, identity 0
   Upload(kChunk, 0);
@@ -513,6 +540,7 @@ TEST_F(DdaAlltoallTdmPhased, HeldPushBlockDelaysOnlyItsWork) {
 // scratch is still all canary when its block 0 is released. The call must still finish and check.
 TEST_F(DdaAlltoallTdmPhased, NoPushLandsBeforeTheLateRanksEntry) {
   Build({5, 2, 1, 2}, kChunk);
+  ASSERT_FALSE(HasFatalFailure());
   auto* counters = static_cast<uint32_t*>(deviceAlloc(2 * sizeof(uint32_t), 0));
   ASSERT_NE(counters, nullptr);
   AbortFlag go;
@@ -533,12 +561,13 @@ TEST_F(DdaAlltoallTdmPhased, NoPushLandsBeforeTheLateRanksEntry) {
 // end instead of hanging.
 TEST_F(DdaAlltoallTdmPhased, MissingRankEndsOnAbort) {
   Build({5, 1, 1, 2}, kChunk);
+  ASSERT_FALSE(HasFatalFailure());
   Upload(kChunk, 0);
   Launch(kChunk, 1, 2, /*ranks=*/4);
   EXPECT_TRUE(waitOrAbort(stream_, abort_, std::chrono::milliseconds(500)))
       << "the launch finished without rank 4's entries";
 }
 
-}  // namespace
+} // namespace
 
-}  // namespace RcclUnitTesting
+} // namespace RcclUnitTesting
