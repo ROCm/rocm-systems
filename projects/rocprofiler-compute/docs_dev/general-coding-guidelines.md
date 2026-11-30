@@ -1,17 +1,16 @@
 ## General guidelines
-- Prefer groupping functions into classes with clear separation of public and private methods.
+- Prefer grouping functions into classes with clear separation of public and private methods.
+- Prefer smaller functions and methods with clear and verbose naming instead of comments. 
+- Also use clear naming for classes, variables and class members.
 - Prefer smaller number of input parameters for functions and methods (rule of thumb is up to 3).
-- Prefer clear and verbose naming for classes, functions and methods instead of comments:
-    - For variables prefer the longer names the larger the visibility scope. For example class members should have more explanatory naming compared to local variable.
-    - For functions, classes and methods prefer the longer names the shorter the visibility scope. For example private methods could have more descriptive names as they won't be used in many places.
 - Don't use global variables.
-- Inheritance could be used only for inheriting interface from interface or implementaiton from interface. Never inherit implementation from implementation.
+- Inheritance could be used only for inheriting interface from interface or implementation from interface. Never inherit implementation from implementation.
 
 
 ## Error handling
 - Use exceptions.
 - Name exception based on the reason of its being thrown, not by who throws it.
-- Inherit exception from one of the stadard exception types which is the most close semantically:
+- Inherit exception from one of the standard exception types which is the most close semantically:
     - Python: `RuntimeError`, `ValueError`, etc.
     - C++: `std::runtime_error`, `std::logic_error`, etc.
 - Limit number of places where you `catch` or `except` the exception. Catch it only if you can process it in some meaningful way.
