@@ -252,6 +252,30 @@ int rj_arith_v_mfma_f32_16x16x4_f32_w64(uint64_t flags, uint64_t controls, uint3
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         const uint32_t *const *c);
 
+// MI350X (gfx950) FP32 MFMA: Compatibility and Loose retain fast SIMD reduction (ignoring
+// RJ_ARITH_FP16_OVFL and applying CDNA4 adjacent-block CBSZ/ABID broadcast with lane % 16
+// clamping when 1 << CBSZ > 64 / M). Empirical exact modes additionally honor symmetric
+// FP32 input/output denormal flushing and MI350X NaN/0*Inf priority; split denormal flags
+// or CBSZ >= 5 return UNSUPPORTED_SEMANTICS in strict modes and fall back when allowed.
+int rj_arith_v_mfma_f32_32x32x1_2b_f32_w64_gfx950(uint64_t flags, uint64_t controls,
+                                                  uint32_t *const *d, const uint32_t *const *a,
+                                                  const uint32_t *const *b,
+                                                  const uint32_t *const *c);
+int rj_arith_v_mfma_f32_16x16x1_4b_f32_w64_gfx950(uint64_t flags, uint64_t controls,
+                                                  uint32_t *const *d, const uint32_t *const *a,
+                                                  const uint32_t *const *b,
+                                                  const uint32_t *const *c);
+int rj_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950(uint64_t flags, uint64_t controls,
+                                                 uint32_t *const *d, const uint32_t *const *a,
+                                                 const uint32_t *const *b,
+                                                 const uint32_t *const *c);
+int rj_arith_v_mfma_f32_32x32x2_f32_w64_gfx950(uint64_t flags, uint64_t controls,
+                                               uint32_t *const *d, const uint32_t *const *a,
+                                               const uint32_t *const *b, const uint32_t *const *c);
+int rj_arith_v_mfma_f32_16x16x4_f32_w64_gfx950(uint64_t flags, uint64_t controls,
+                                               uint32_t *const *d, const uint32_t *const *a,
+                                               const uint32_t *const *b, const uint32_t *const *c);
+
 // FP64 MFMA: A/B use two VGPRs each, C/D eight (16x16) or two (4x4 batches).
 // At zero controls this also implements gfx90a. Bits 0/1/2 negate A/B/C
 // on gfx942/gfx950; gfx90a has no such sign controls. All lanes
@@ -263,6 +287,20 @@ int rj_arith_v_mfma_f64_16x16x4_f64_w64(uint64_t flags, uint64_t controls, uint3
 int rj_arith_v_mfma_f64_4x4x4_4b_f64_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          const uint32_t *const *c);
+
+// MI350X (gfx950) FP64 MFMA: controls bits 0..2 negate A/B/C (BLGP) after bits 3..5
+// take |A|, |B|, |C| (VOP3P-MAI CBSZ / neg_hi). Compatibility and Loose retain the fast
+// SIMD reduction; empirical exact modes without FP status use sequential IEEE RNE FMA
+// with canonical -qNaN (0xfff8000000000000) on 0*Inf and Inf-Inf. Strict mode 2 qualifies
+// BLGP == 0 with CBSZ <= 4 and returns UNSUPPORTED_SEMANTICS otherwise; mode 3 returns
+// UNSUPPORTED_FP_STATUS without modifying D (CDNA4 DGEMM arithmetic exceptions have no
+// TRAPSTS output here).
+int rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(uint64_t flags, uint64_t controls,
+                                               uint32_t *const *d, const uint32_t *const *a,
+                                               const uint32_t *const *b, const uint32_t *const *c);
+int rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(uint64_t flags, uint64_t controls,
+                                                uint32_t *const *d, const uint32_t *const *a,
+                                                const uint32_t *const *b, const uint32_t *const *c);
 
 // Signed-byte MFMA: A/B use M*K*batch/256 VGPRs, C/D use M*M*batch/64.
 // Accumulation wraps at 32 bits by default. Unsuffixed shared forms preserve the
@@ -313,8 +351,10 @@ int rj_arith_v_mfma_i32_32x32x32_i8_w64(uint64_t flags, uint64_t controls, uint3
 // overflow. Infinities from source operands are preserved.
 // gfx942 approximate arithmetic ignores FP16_OVFL, preserving its legacy policy.
 // Compatibility and Loose retain approximate arithmetic. On gfx942, the five
-// original FP16/BF16 shapes and both XF32 shapes support exact modes with zero
-// CBSZ/ABID/BLGP and FP16_OVFL clear. Exact-allow-Loose falls back otherwise.
+// original FP16/BF16 shapes and both XF32 shapes with zero CBSZ/ABID/BLGP
+// support exact modes for both FP16_OVFL=0 and FP16_OVFL=1 (which flushes NaN
+// to +0.0 and clamps +-Inf to +-MAX_FLOAT after each internal K-step);
+// exact-allow-Loose falls back when source controls are non-zero.
 // The wider gfx950-only forms and the _gfx950 variants remain approximate;
 // strict requests return UNSUPPORTED_SEMANTICS. All inputs are consumed before D is stored
 // in register order. Aliasing is supported; errors leave D unchanged.
@@ -375,10 +415,9 @@ int rj_arith_v_mfma_f32_32x32x16_bf16_w64(uint64_t flags, uint64_t instruction_f
                                           const uint32_t *const *b, const uint32_t *const *c);
 
 // gfx942 XF32 MFMA: A/B two FP32 VGPRs, C/D four for 16x16 or sixteen
-// for 32x32. Both inputs are truncated to ten fraction bits before the FP32 reduction
-// (inferred to turn NaNs with payload only in bits 12:0 into infinities; the
-// MI300X captures exercised canonical quiet NaNs).
-// Exact-mode qualification follows the gfx942 half-input contract above.
+// for 32x32. Both inputs are truncated to ten fraction bits before the FP32 reduction,
+// turning NaNs whose payload lies only in bits 12:0 into infinities.
+// Exact-mode qualification follows the single-block gfx942 contract above.
 // Source controls, whole-wave participation, aliasing and error rules above apply.
 int rj_arith_v_mfma_f32_16x16x8_xf32_w64(uint64_t flags, uint64_t instruction_flags,
                                          uint32_t *const *d, const uint32_t *const *a,
@@ -462,8 +501,12 @@ constexpr uint64_t RJ_ARITH_MATRIX_FORMAT_B_SHIFT = 3ULL;
 // gfx950 D=A*B+C, Wave64, ignoring EXEC. A/B independently use 8,6,4 VGPRs
 // for 8,6,4-bit formats; each pointer addresses 64 words. C/D use M*M/64 VGPRs.
 // Reserved formats/controls reject before operand access. Aliases are supported.
-// Compatibility retains legacy scalar unfused / SIMD fused accumulation; strict
-// empirical modes are unsupported. FP modes are ignored and FP status is untouched.
+// Compatibility and Loose retain fast approximate accumulation. Empirical exact
+// modes are MI350X-calibrated across all 25 format pairs: RJ_ARITH_FP16_OVFL=0
+// emits canonical 0xffc00000 on NaN and preserves +-Inf, whereas only
+// RJ_ARITH_FP16_OVFL=1 flushes NaN to +0.0 and clamps +-Inf to +-MAX_FLOAT after
+// each 16- or 32-product hardware pass. Other FP modes are ignored and FP status
+// is untouched.
 int rj_arith_v_mfma_f32_16x16x128_f8f6f4_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                              const uint32_t *const *a, const uint32_t *const *b,
                                              const uint32_t *const *c);
@@ -479,11 +522,15 @@ constexpr uint64_t RJ_ARITH_MFMA_SCALE_ABS_C = 1ULL << 11;
 
 // gfx950 block-scaled MFMA, with the same format/layout and overlap contract above.
 // scale_a/scale_b each address 64 packed words (one VGPR); byte selectors choose
-// the E8M0 exponent for each lane. Scale lane M*block+row/column applies to one
-// fused 32-product dot, followed by combined-exponent scaling and addition to C.
-// Scale 0xff produces NaN. RJ_ARITH_FP16_OVFL saturates final FP32 overflow for
-// finite inputs. Inline scale sourcing is the caller's responsibility.
-// Loose and Compatibility supported; strict empirical modes remain unsupported.
+// the E8M0 exponent for each lane. Scale lane M*block+row/column scales the
+// corresponding 32-element K block, and scale 0xff produces NaN. Inline scale
+// sourcing is the caller's responsibility. Compatibility and Loose retain fast
+// approximate accumulation (where RJ_ARITH_FP16_OVFL saturates finite-input
+// overflow). Empirical exact modes are MI350X-calibrated across all 25 format
+// pairs and scale byte selectors when C modifiers are zero, following the same
+// RJ_ARITH_FP16_OVFL=0 vs RJ_ARITH_FP16_OVFL=1 per-pass NaN/infinity rule above;
+// non-zero NEG_C/ABS_C controls fall back in allow-Loose and reject in strict
+// exact modes.
 int rj_arith_v_mfma_scale_f32_16x16x128_f8f6f4_w64(uint64_t flags, uint64_t controls,
                                                    uint32_t *const *d, const uint32_t *const *a,
                                                    const uint32_t *const *b,
@@ -503,12 +550,13 @@ int rj_arith_v_mfma_scale_f32_32x32x64_f8f6f4_w64(uint64_t flags, uint64_t contr
 // first set is used; wide FP8/BF8 forms consume all 32 bits and ignore ABID.
 // Compatibility preserves the legacy fused reduction and NaN priority.
 // The 12 compact gfx942 forms (unsuffixed 16x16x32/32x32x16 F16/BF16 and
-// 16x16x64/32x32x32 FNUZ FP8/BF8) support empirical bit-exact modes when
-// RJ_ARITH_FP16_OVFL is clear; BitExactEmpiricalAllowLoose falls back outside
-// that qualification. Wide and *_gfx950 forms remain loose-only. FP status is untouched.
+// 16x16x64/32x32x32 FNUZ FP8/BF8) support empirical bit-exact modes for both
+// RJ_ARITH_FP16_OVFL=0 and 1. Wide and *_gfx950 forms remain loose-only.
+// FP status is untouched.
 // FP8 unsuffixed compact forms use gfx942 FNUZ; gfx950 forms use OCP encodings.
-// RJ_ARITH_FP16_OVFL saturates finite-input overflow on gfx950, and delimits
-// exact-mode qualification on gfx942 while approximate gfx942 paths ignore it.
+// RJ_ARITH_FP16_OVFL saturates finite-input overflow on gfx950, and applies
+// MI300X per-step no-Inf/NaN clamping in gfx942 exact modes while approximate
+// gfx942 paths continue to ignore it.
 int rj_arith_v_smfmac_f32_16x16x32_f16_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                            const uint32_t *const *a, const uint32_t *const *b,
                                            const uint32_t *const *index);

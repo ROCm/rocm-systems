@@ -100,6 +100,7 @@ if(AMDCXX AND EXISTS "${ROCM_PATH}/lib/llvm/bin/ld.lld")
             CONSAN_MULTI_ENTRY_MIXED_FIXTURE="${_fixture_dir}/multi-entry-mixed.hsaco"
             CONSAN_MULTI_ENTRY_NATIVE_GLOBAL_FIXTURE="${_fixture_dir}/multi-entry-native-global.hsaco"
             CONSAN_MULTI_ENTRY_UNREACHABLE_PC_FIXTURE="${_fixture_dir}/multi-entry-unreachable-pc.hsaco"
+            CONSAN_MULTI_ENTRY_LOCAL_HELPER_FIXTURE="${_fixture_dir}/multi-entry-local-helper.hsaco"
     )
 else()
     message(
@@ -516,6 +517,11 @@ if(TARGET consan_hsa_runner)
                         endforeach()
                     endforeach()
                 endif()
+                foreach(_scenario IN LISTS _uniform_store_cases)
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                        ${_scenario} ${_threads} production analysis
+                    )
+                endforeach()
                 foreach(
                     _fixture
                     IN
@@ -579,6 +585,9 @@ if(TARGET consan_hsa_runner)
                         endforeach()
                     endforeach()
                 endforeach()
+                consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                    wide_dual_b32_normal_collision ${_wave_size} production analysis
+                )
                 foreach(_peer IN ITEMS overlap adjacent disjoint)
                     consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
                         wide_b8_${_peer} ${_threads} production analysis

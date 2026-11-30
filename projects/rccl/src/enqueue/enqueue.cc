@@ -615,6 +615,34 @@ ncclResult_t ncclValidateCollConfigLaunchCompletionEvents(struct ncclComm* comm)
   return ncclSuccess;
 }
 
+// Direct AllGather is lowered to per-peer sends, so no collective task is costed and
+// ncclGroupSimulateEnd leaves estimatedTime at the initializer (-1). Estimate the
+// AllGather the caller issued. This runs only for a simulation, on a stack task
+// the planner does not launch, so the algorithm that actually runs stays Direct.
+static ncclResult_t rcclSimulateDirectAllGather(struct ncclComm* comm, ncclSimInfo_t* simInfo) {
+  if (simInfo == nullptr || simInfo->estimatedTime >= 0.0f) return ncclSuccess;
+  for (int peer = 0; peer < comm->nRanks; peer++) {
+    for (struct ncclTaskP2p* p2p = ncclIntruQueueHead(&comm->planner.peers[peer].sendQueue); p2p != nullptr;
+         p2p = p2p->next) {
+      if (p2p->collAPI != ncclFuncAllGather || p2p->count == 0) continue;
+      struct ncclTaskColl task = {};
+      task.func = ncclFuncAllGather;
+      task.sendbuff = p2p->buff;
+      task.count = p2p->count;
+      task.datatype = p2p->datatype;
+      task.opHost = ncclSum;
+      task.minCTAs = comm->config.minCTAs;
+      task.maxCTAs = comm->config.maxCTAs;
+      task.nvlsCTAs = comm->config.nvlsCTAs;
+      task.cgaClusterSize = comm->config.cgaClusterSize;
+      task.CTAPolicy = comm->config.CTAPolicy;
+      int nvlsSupport = ncclNvlsTransportEnabled(comm) ? 1 : 0;
+      return getAlgoInfo(comm, &task, /*collNetSupport=*/0, nvlsSupport, /*numPipeOps=*/1, simInfo);
+    }
+  }
+  return ncclSuccess;
+}
+
 // Called once per ncclGroup to organize the user submitted tasks in
 // comm->planner so that they can be peeled off into plans.
 ncclResult_t ncclPrepareTasks(struct ncclComm* comm, bool* algoNeedConnect, bool* needConnect, bool* needGenkDevComm,
@@ -871,6 +899,7 @@ ncclResult_t ncclPrepareTasks(struct ncclComm* comm, bool* algoNeedConnect, bool
     }
   }
 
+  NCCLCHECK(rcclSimulateDirectAllGather(comm, simInfo));
   return ncclSuccess;
 }
 
@@ -2460,6 +2489,7 @@ static ncclResult_t addPersistentPlanRef(struct ncclComm* comm, struct ncclCudaG
 }
 
 NCCL_PARAM(GraphStreamOrdering, "GRAPH_STREAM_ORDERING", NCCL_CONFIG_UNDEF_INT);
+RCCL_PARAM(AddonDoneEventOrdering, "ADDON_DONE_EVENT_ORDERING", 1);
 
 namespace {
 enum ncclImplicitOrder {
@@ -2585,6 +2615,7 @@ static ncclResult_t rcclAddonCaptureOrderEnd(struct ncclComm* comm, cudaStream_t
 ncclResult_t rcclAddonLaunchBegin(struct ncclComm* comm, cudaStream_t stream, struct rcclAddonLaunchState* state) {
   state->savedDev = -1;
   state->eventOffered = false;
+  state->doneEventOrdering = rcclParamAddonDoneEventOrdering() != 0;
   state->capturing = false;
   state->deviceStreamAcquired = false;
   state->deviceStream = nullptr;
@@ -2603,7 +2634,7 @@ ncclResult_t rcclAddonLaunchBegin(struct ncclComm* comm, cudaStream_t stream, st
   NCCLCHECK(ncclCudaGetCapturingGraph(&state->graph, stream, comm->config.graphUsageMode));
   state->capturing = ncclCudaGraphValid(state->graph);
 
-  if (streamChanged && !state->capturing) {
+  if (state->doneEventOrdering && streamChanged && !state->capturing) {
     // doneEvent may carry a node from another capture or from outside one, and waiting on such an
     // event inside a capture breaks capture isolation, so a captured stream gets no edge here and is
     // ordered through deviceStream below instead, as native captured launches are.
@@ -2614,7 +2645,7 @@ ncclResult_t rcclAddonLaunchBegin(struct ncclComm* comm, cudaStream_t stream, st
   // records instead, exactly as the native general path does.
   if (state->capturing) {
     NCCLCHECK(rcclAddonCaptureOrderBegin(comm, stream, state));
-  } else {
+  } else if (state->doneEventOrdering) {
     state->eventOffered = true;
     comm->addonStopEvent = comm->doneEvent;
   }
@@ -2641,12 +2672,17 @@ ncclResult_t rcclAddonLaunchEnd(struct ncclComm* comm, cudaStream_t stream,
   comm->addonStopEvent = nullptr;
 
   if (result == ncclSuccess) {
-    if (!taken) {
+    if (state.doneEventOrdering && !taken) {
       CUDACHECKGOTO(hipEventRecord(comm->doneEvent, stream), result, release);
     }
-    // The tag advances however the event was recorded: it is what tells the next collective on
-    // another stream that an edge is needed.
-    comm->lastStreamTag = ncclStreamTag(stream);
+    // lastStreamTag is what makes a later launch on another stream wait on doneEvent. Advance it
+    // only when this launch recorded (or fused a record into) that event. With ordering disabled
+    // the event does not cover this addon work, so leaving the tag alone keeps the next native
+    // stream-change wait from blocking on an unrelated older record; the application must order
+    // a native collective after this addon one itself.
+    if (state.doneEventOrdering) {
+      comm->lastStreamTag = ncclStreamTag(stream);
+    }
     if (state.capturing) {
       NCCLCHECKGOTO(rcclAddonCaptureOrderEnd(comm, stream, state), result, release);
     }
@@ -3643,6 +3679,17 @@ rccl_static ncclResult_t getAlgoInfo(struct ncclComm* comm, struct ncclTaskColl*
     NCCLCHECK(comm->tuner->getCollInfo(comm->tunerContext, info->func, nBytes, numPipeOps, (float**)collCostTable,
                                        NCCL_NUM_ALGORITHMS, NCCL_NUM_PROTOCOLS, regBuff, &nMaxChannels));
     NCCLCHECK(topoGetAlgoInfo(comm, info, nBytes, (float**)collCostTable, simInfo));
+    // The CSV tuner forces its choice by writing 0 into that cost-table cell. The 0
+    // selects the algorithm; it is not the cost model's time. Report that time.
+    // updateCollCostTable also stores 0, and does not ask the model, for one rank
+    // and for any collective at or past NCCL_NUM_FUNCTIONS. The bandwidth tables
+    // have that many rows, so those 0s stay 0.
+    if (simInfo != nullptr && simInfo->estimatedTime == 0.0f && comm->nRanks > 1 &&
+        (int)info->func < NCCL_NUM_FUNCTIONS) {
+      float modelTime = NCCL_ALGO_PROTO_IGNORE;
+      NCCLCHECK(ncclTopoGetAlgoTime(comm, info->func, info->algorithm, info->protocol, nBytes, numPipeOps, &modelTime));
+      if (modelTime > 0.0f) simInfo->estimatedTime = modelTime;
+    }
   } else {
     NCCLCHECK(topoGetAlgoInfo(comm, info, nBytes, (float**)collCostTable, simInfo));
     // override algo, tree doesn't work with fewer than 64 bytes

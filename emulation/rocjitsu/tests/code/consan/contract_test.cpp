@@ -33,7 +33,7 @@ TEST(ConSanDigest, OptionsIdentityNamesTheSoftwareAddressGroupReservation) {
       "address-groups-per-site=" + std::to_string(kAddressGroupsPerSite) + ";";
   EXPECT_NE(kMvpOptions.find(reservation), std::string_view::npos);
   EXPECT_EQ(hex(mvp_options_digest()),
-            "bb0b1d5a4d69edb2f6539d23c7e801ebabe6718b5eafa8b7e5420554333d6adb");
+            "3cd7b7a8b89b035af89ad9f3f64fbb69778bb1cb5ce4ed38265cd8847d8e524e");
 }
 
 TEST(ConSanDigest, KnownAnswersIncludePaddingAndMultipleBlocks) {
@@ -940,9 +940,26 @@ TEST_F(ConSanContract, GroupFlatOriginSurvivesRoundTripOnlyInItsProvenProfile) {
   site.origin = static_cast<AccessOrigin>(2);
   EXPECT_TRUE(validate_manifest(manifest).failed());
   site.origin = AccessOrigin::GroupFlat;
-  site.width = 8;
-  EXPECT_TRUE(validate_manifest(manifest).failed());
+  for (uint32_t width : {2u, 8u, 16u}) {
+    site.width = width;
+    EXPECT_TRUE(validate_manifest(manifest).succeeded()) << width;
+  }
+  for (uint32_t width : {1u, 12u}) {
+    site.width = width;
+    EXPECT_TRUE(validate_manifest(manifest).failed()) << width;
+  }
+  // The original proven-only Group-FLAT profile admitted only B32.
+  manifest.options = {
+      0x25, 0x93, 0xec, 0xdd, 0x1d, 0x63, 0x27, 0x5d, 0x64, 0xc9, 0xad,
+      0xf3, 0x23, 0x63, 0x16, 0x27, 0x38, 0x1e, 0x43, 0xcf, 0x2b, 0x21,
+      0xc2, 0xe1, 0xcc, 0x3e, 0x59, 0x39, 0x03, 0x03, 0x79, 0xf6,
+  };
+  for (uint32_t width : {2u, 8u, 16u}) {
+    site.width = width;
+    EXPECT_TRUE(validate_manifest(manifest).failed()) << width;
+  }
   site.width = 4;
+  EXPECT_TRUE(validate_manifest(manifest).succeeded());
   manifest.options = {
       0x9d, 0x20, 0x4e, 0x58, 0xc8, 0xf7, 0x59, 0x94, 0x98, 0xf9, 0x43,
       0xf5, 0x88, 0x81, 0x05, 0x51, 0x49, 0x7b, 0x7c, 0xed, 0xc3, 0xa9,
@@ -952,6 +969,93 @@ TEST_F(ConSanContract, GroupFlatOriginSurvivesRoundTripOnlyInItsProvenProfile) {
   site.origin = AccessOrigin::Native;
   site.access = AccessKind::Atomic;
   EXPECT_TRUE(validate_manifest(manifest).succeeded());
+}
+
+TEST_F(ConSanContract, UniformStoreProofUsesPreviouslyZeroBitsOfItsOwnSite) {
+  Manifest facts = example();
+  facts.target = 1250;
+  const FailureOr<std::vector<uint8_t>> legacy = encode_manifest(facts);
+  ASSERT_TRUE(legacy.succeeded());
+  EXPECT_EQ(legacy.value()[site_offset() + 19], 0);
+  facts.sites[0].uniform_store_proof = UniformStoreProof::BlockLocalBroadcast;
+  const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(facts);
+  ASSERT_TRUE(encoded.succeeded());
+  EXPECT_EQ(encoded.value().size(), legacy.value().size());
+  EXPECT_EQ(encoded.value()[site_offset() + 19], 0x10);
+  const FailureOr<Manifest> decoded = decode_manifest(encoded.value());
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value(), facts);
+
+  bytes_ = encoded.value();
+  put32(site_offset() + 16, 2u << 28);
+  rehash();
+  EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+  EXPECT_EQ(error_.message(), "invalid uniform store proof for site");
+  for (FlatPolicy policy : {FlatPolicy::Strict, FlatPolicy::Likely}) {
+    util::Sha256 previous;
+    previous.update(kMvpOptions);
+    previous.update(policy == FlatPolicy::Strict ? "strict" : "likely");
+    facts.options = previous.finish();
+    EXPECT_EQ(saved_flat_policy(facts.options), policy);
+    EXPECT_TRUE(validate_manifest(facts).failed());
+    facts.sites[0].uniform_store_proof = UniformStoreProof::None;
+    EXPECT_TRUE(encode_manifest(facts).succeeded());
+    facts.sites[0].uniform_store_proof = UniformStoreProof::BlockLocalBroadcast;
+  }
+  facts.options = mvp_options_digest();
+  for (const TargetProfile &target : kNativeLdsTargets) {
+    facts.target = target.id;
+    for (uint32_t wave : {32u, 64u}) {
+      facts.wave_size = wave;
+      for (uint32_t width : {1u, 2u, 4u, 8u, 12u, 16u}) {
+        facts.sites[0].width = width;
+        EXPECT_EQ(validate_manifest(facts).succeeded(), supports_wave(target, wave))
+            << target.name << " wave" << wave << " width " << width;
+      }
+    }
+  }
+  facts.target = 1250;
+  facts.wave_size = 32;
+  SiteFacts &site = facts.sites[0];
+  for (uint32_t width : {0u, 3u, 20u}) {
+    site.width = width;
+    EXPECT_TRUE(validate_manifest(facts).failed());
+  }
+  site.width = 8;
+  for (LdsRangeShape shape :
+       {LdsRangeShape::Dual, LdsRangeShape::DualStride64, LdsRangeShape::Transpose4}) {
+    site.lds_ranges.shape = shape;
+    EXPECT_TRUE(validate_manifest(facts).failed());
+  }
+  site.lds_ranges.shape = LdsRangeShape::Single;
+  for (AccessKind role : {AccessKind::Read, AccessKind::Atomic}) {
+    site.access = role;
+    EXPECT_TRUE(validate_manifest(facts).failed());
+  }
+  site.access = AccessKind::Write;
+  site.origin = AccessOrigin::GroupFlat;
+  site.original_size = site.prepared_guest_size = 12;
+  EXPECT_TRUE(validate_manifest(facts).failed());
+  site.uniform_store_proof = UniformStoreProof::None;
+  EXPECT_TRUE(validate_manifest(facts).succeeded());
+}
+
+TEST_F(ConSanContract, UnsignedHelperPremisesRequireMatchingFourByteReadsOrWrites) {
+  Manifest facts = example();
+  SiteFacts &site = facts.sites[1];
+  site.origin = AccessOrigin::GroupFlat;
+  for (const AccessKind access : {AccessKind::Read, AccessKind::Write}) {
+    site.access = access;
+    site.width = 4;
+    site.assumption =
+        access == AccessKind::Read ? FlatAssumption::HelperLoadAt : FlatAssumption::HelperStoreAt;
+    EXPECT_TRUE(validate_manifest(facts).succeeded());
+    site.width = 8;
+    EXPECT_TRUE(validate_manifest(facts).failed());
+    site.width = 4;
+    site.access = access == AccessKind::Read ? AccessKind::Write : AccessKind::Read;
+    EXPECT_TRUE(validate_manifest(facts).failed());
+  }
 }
 
 TEST_F(ConSanContract, OnlyLikelyCanRetainConditionalSitesAndStrictPersistsItsReason) {

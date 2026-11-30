@@ -63,8 +63,14 @@ enum class AnalysisKind : uint32_t { Invalid = 0, LdsRaceDetection = 1 };
 enum class RecordKind : uint32_t { Access = 1 };
 // A GroupFlat site records the premise, if any, used to interpret the guest address.
 enum class FlatPolicy { Likely, Strict };
-enum class FlatAssumption : uint32_t { None, SelectedSharedHigh };
+enum class FlatAssumption : uint32_t { None, SelectedSharedHigh, HelperLoadAt, HelperStoreAt };
 constexpr std::string_view flat_assumption_text(FlatAssumption assumption) {
+  if (assumption == FlatAssumption::HelperLoadAt)
+    return "the terminal read uses the LDS pointer passed to "
+           "hip_moi::context::lds_load_at<unsigned>";
+  if (assumption == FlatAssumption::HelperStoreAt)
+    return "the terminal write uses the LDS pointer passed to "
+           "hip_moi::context::lds_store_at<unsigned>";
   if (assumption == FlatAssumption::SelectedSharedHigh)
     return "the selected pointer high word belongs to this workgroup's shared aperture";
   return {};
@@ -209,6 +215,9 @@ struct LdsRangeRecipe {
   bool operator==(const LdsRangeRecipe &) const = default;
 };
 
+// Static proof for the effective address and all stored data under the store EXEC.
+enum class UniformStoreProof : uint32_t { None = 0, BlockLocalBroadcast = 1 };
+
 /// @brief One physical native LDS instruction, owned by the sole entry.
 /// @details Offsets are .text-relative. A zero mapping size means missing,
 /// whereas offset zero is a valid location. Both checks share this reservation.
@@ -231,6 +240,7 @@ public:
   uint64_t probe_offset = 0;
   uint32_t probe_size = 0;
   uint32_t first_slot = 0;
+  UniformStoreProof uniform_store_proof = UniformStoreProof::None;
   bool operator==(const SiteFacts &) const = default;
 };
 
