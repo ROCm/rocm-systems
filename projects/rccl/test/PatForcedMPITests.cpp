@@ -441,8 +441,7 @@ TEST_F(PatForcedMPITest, AllGatherTakesPat) {
   expectNoFailuresOnAnyRank(kNumTypes * kNumCounts * kNumPlacements);
 }
 
-// PAT ReduceScatter has no scaling step, so avg must not take PAT: enqueue.cc (legacy) and pat.cc (rearch) reject it,
-// and both fall back to Ring/Simple when NCCL_ALGO=PAT leaves nothing else.
+// Avg must not take PAT (no scaling step): it runs on ring even with NCCL_ALGO=PAT, on the legacy and rearch paths.
 TEST_F(PatForcedMPITest, ReduceScatterAvgRunsWithoutPat) {
   PAT_FORCED_REQUIRE();
   ASSERT_NO_FATAL_FAILURE(createPatComm());
