@@ -40,69 +40,32 @@ namespace rocshmem {
 
 // XNACK-Replay (gfx1250/MI450): a memory instruction may re-execute until its
 // address translation completes (tracked by XCNT). s_wait_loadcnt only waits
-// for data, not translation
+// for data, not translation, so hand-written asm needs this fence after a
+// global load/store.
 #if defined(__gfx1250__) || defined(__gfx1250_strict__)
 #define ROCSHMEM_XNACK_XCNT_WAIT "\ns_wait_xcnt 0x0"
-// No __builtin_amdgcn_s_wait_xcnt (or llvm.amdgcn.s.wait.xcnt) exists, so
-// atomic-builtin paths can't fold this into the load/store the way the raw
-// asm below folds it into ROCSHMEM_XNACK_XCNT_WAIT; it must be issued by hand.
-//
-// The dummy "v"(val) input is required, not cosmetic: without a real data
-// dependency on the loaded register, this asm has nothing tying it to the
-// load, so the scheduler is free to hoist it above the compiler's own
-// s_wait_loadcnt (which only guards the register's first real use) -- this
-// was observed in practice, reordering xcnt before loadcnt relative to the
-// asm path's audited loadcnt-then-xcnt order (commit f91f5a1a395,
-// AIROCSHMEM-533). Making the fence consume val forces the backend's
-// SIInsertWaitcnts pass to resolve the load (i.e. emit s_wait_loadcnt)
-// before this asm, restoring that order.
-template <typename U>
-__device__ __forceinline__ void xnack_xcnt_fence(U val) {
-  // Widen to 32 bits first: a bare 8-bit "v" operand fails register
-  // allocation for this asm on this target; the widen still carries the
-  // dependency since it is itself a real use of the hazardous register.
-  uint32_t dep = static_cast<uint32_t>(val);
-  asm volatile("s_wait_xcnt 0x0" :: "v"(dep) : "memory");
-}
 #else
 #define ROCSHMEM_XNACK_XCNT_WAIT ""
-template <typename U>
-__device__ __forceinline__ void xnack_xcnt_fence(U) {}
 #endif
 
 // Relaxed, system-scope load/store through an explicit address-space(1)
-// (global) pointer, so the compiler is guaranteed to emit global_atomic_*
-// rather than flat_atomic_* regardless of whether it can prove the generic
-// pointer's address space itself (see ASM_TO_ATOMICS.md risk #1; commits
-// 9a4fbd27be0/4256a218b12 are prior incidents of flat vs. global mismatches).
-// detail::atomic::{load,store} (atomic.hpp) can't be reused here: template
-// deduction folds the address-space qualifier into T, and __scoped_atomic_*_n
-// then rejects the address-space-qualified by-value local it builds T in.
-// Callers must only use these on a genuine global address (symmetric heap,
-// or an IPC/RDMA-mapped remote of it) -- the same precondition the asm below
-// already assumes for anything but CachePolicy::Standard.
+// (global) pointer, so the compiler emits global_atomic_* rather than
+// flat_atomic_*. Callers must only use these on a genuine global address
+// (symmetric heap, or an IPC/RDMA-mapped remote of it).
 //
-// KNOWN, ACCEPTED GAP (gfx90a / GFX11 only): __scoped_atomic_{load,store}_n
-// on these two targets emits only the "glc" cache bit for every scope/order
-// combination (verified by disassembling relaxed/acquire/seq_cst at both
-// MEMORY_SCOPE_DEVICE and MEMORY_SCOPE_SYSTEM: all four produce "glc", never
-// "glc slc"). The asm this replaces always used "glc slc" for SystemScope on
-// these two targets, which additionally bypasses L2. gfx942/gfx950 ("sc0
-// sc1") and GFX12/gfx1250[-strict] ("scope:SCOPE_SYS") both match the asm
-// exactly and are unaffected. This was a deliberate, discussed call to
-// proceed everywhere despite the gap rather than keep gfx90a/GFX11 on asm;
-// validate L2-bypass behavior on real gfx90a/GFX11 hardware (not available
-// in the environment this conversion was written in) before relying on it.
+// KNOWN GAP (gfx90a / GFX11 only): __scoped_atomic_{load,store}_n on these
+// two targets emits only the "glc" cache bit for every scope/order
+// combination, never "glc slc", so SystemScope does not bypass L2 there as
+// the asm it replaces did. gfx942/gfx950 and GFX12/gfx1250[-strict] are
+// unaffected.
 template <typename U>
 __device__ __forceinline__ U system_relaxed_load(const U* src) {
   using GU = const U __attribute__((address_space(1)));
   // A C-style cast is required here: Clang permits a generic-to-addrspace(1)
   // addrspacecast only through a C-style (or static_cast-like) cast, not
   // through reinterpret_cast.
-  U val = __scoped_atomic_load_n((GU*)src,
-                                 __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
-  xnack_xcnt_fence(val);
-  return val;
+  return __scoped_atomic_load_n((GU*)src,
+                                __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
 }
 
 template <typename U>
@@ -110,7 +73,6 @@ __device__ __forceinline__ void system_relaxed_store(U* dst, U val) {
   using GU = U __attribute__((address_space(1)));
   __scoped_atomic_store_n((GU*)dst, val,
                           __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
-  xnack_xcnt_fence(val);
 }
 
 // read_value is a genuine global address (symmetric heap / IPC-mapped
@@ -145,8 +107,7 @@ __device__ __forceinline__ T uncached_load([[maybe_unused]] T* src) {
     uint64_t val = system_relaxed_load(reinterpret_cast<const uint64_t*>(src));
     return __builtin_bit_cast(T, val);
   } else {
-    // No native 128-bit atomic; keep the raw asm path (see
-    // ASM_TO_ATOMICS.md §5 -- not a goal of this conversion).
+    // No native 128-bit atomic; keep the raw asm path.
     T ret{};
 #if defined(__gfx90a__) || defined(__GFX11__)
     asm volatile(
@@ -230,12 +191,6 @@ __device__ void llvm_amdgcn_raw_buffer_store_b8(
 // ==============================================================================
 // CACHE POLICIES
 // ==============================================================================
-// GlobalCache, NonTemporal, DeviceScope and SystemScopeNT were removed: no
-// caller anywhere in the tree (scalar AsmAccess load/store, load_buffer /
-// store_buffer, or lds_stage_policy.hpp) ever instantiated them (see
-// ASM_TO_ATOMICS.md §3); NonTemporal/SystemScopeNT also could not have been
-// converted to atomics even if used, since the "nt" hint has no atomic-
-// builtin equivalent (see ASM_TO_ATOMICS.md §5).
 enum class CachePolicy {
   Standard,    // Normal C++ load/store (L1 and L2 cached)
   SystemScope  // Bypass L1 and L2 (sc0 sc1 / glc slc / scope:SYS)
@@ -270,9 +225,9 @@ make_buffer_resource(const void* base, uint32_t num_bytes) {
   return rsrc;
 }
 
-// Any policy but Standard emits global_load_*/global_store_* asm, which
-// requires a genuine global address (symmetric heap, or an IPC/RDMA-mapped
-// remote of it); Standard instead falls back to a plain load/store.
+// Any policy but Standard requires a genuine global address (symmetric heap,
+// or an IPC/RDMA-mapped remote of it); Standard instead falls back to a
+// plain load/store.
 template <int Size, CachePolicy LoadPolicy = CachePolicy::Standard,
           CachePolicy StorePolicy = LoadPolicy>
 struct AsmAccess;
@@ -284,9 +239,8 @@ template <CachePolicy LoadPolicy, CachePolicy StorePolicy>
 struct AsmAccess<16, LoadPolicy, StorePolicy> {
   using type = __int128_t;
 
-  // No native 128-bit atomic exists, so SystemScope keeps the raw asm here
-  // regardless of policy count (see ASM_TO_ATOMICS.md §5 -- not a goal of
-  // this conversion); only Standard is handled separately.
+  // No native 128-bit atomic exists, so SystemScope keeps the raw asm here;
+  // only Standard uses a plain load/store.
   static __device__ __forceinline__ type load(void* src) {
     if constexpr (LoadPolicy == CachePolicy::Standard) {
       return *reinterpret_cast<type*>(src);
