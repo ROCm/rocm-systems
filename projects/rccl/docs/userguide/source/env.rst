@@ -1470,6 +1470,18 @@ Values accepted
 
 Before 2.4.2, the default value is 0 for all platforms. Since 2.4.2, the default value is 1 for NVLink-based platforms and 0 otherwise.
 
+.. _env_NCCL_NET_GDR_MLOPART:
+
+NCCL_NET_GDR_MLOPART
+--------------------
+The ``NCCL_NET_GDR_MLOPART`` variable controls whether GPU Direct RDMA is used for MLO partitions (MLOPart, such as CPX or DPX partitions of a physical GPU). A partition reaches the NIC over the physical device's DMA path, so GPU Direct RDMA is as available to a partition as it is to the whole GPU.
+
+Setting it to 0 opts MLO partitions out of GPU Direct RDMA. The exception is partition 0 on PCI function 0, which keeps GPU Direct RDMA. GPUs that are not partitioned are not affected by this setting.
+
+Values accepted
+^^^^^^^^^^^^^^^
+0 or 1. Default value is 1 (enabled).
+
 NCCL_GDRCOPY_ENABLE
 -------------------
 The ``NCCL_GDRCOPY_ENABLE`` variable enables GDRCopy support for CPU-accessible CUDA memory used by NCCL internal control structures.
@@ -2020,9 +2032,11 @@ NCCL_P2P_LL_THRESHOLD
 
 The ``NCCL_P2P_LL_THRESHOLD`` is the per-channel message size threshold (in bytes) that RCCL uses when selecting the legacy LL low-latency protocol for P2P (send/recv) operations. The effective cutoff depends on the number of P2P channels considered by the protocol selector. The cutoff selects LL for eligible transfers at or below it, but it is not a strict upper bound: larger transfers may still use LL when they fit in one LL data step across the selected P2P channels. Otherwise RCCL uses the SIMPLE protocol. For collective operations implemented with P2P transfers, the size compared against this cutoff is the per-peer P2P transfer size, not the total collective buffer size. This threshold applies when the P2P latency path uses the legacy LL protocol (i.e. when the LL128 path is not active for the communicator). Because legacy LL carries roughly 2x wire overhead, it stops beating SIMPLE at relatively small sizes, so this defaults lower than ``NCCL_P2P_LL128_THRESHOLD``.
 
+On single-node all-XGMI gfx942 and gfx950, an unset or empty value does not use that per-channel product. The SIMPLE channel estimate is 1 for messages up to the SIMPLE part size, so ``nChannels * 4096`` would not select LL. RCCL instead allows legacy LL up to the smaller of that part size (``NCCL_P2P_NVL_CHUNKSIZE / 8``, 64 KiB with the default 512 KiB chunk) and 64 KiB per peer. A non-empty value keeps the per-channel rule on every architecture. The LL128 path uses ``NCCL_P2P_LL128_THRESHOLD`` instead and is not widened.
+
 Values accepted
 ^^^^^^^^^^^^^^^
-Decimal number. Default is 4096.
+Decimal number. Default is 4096. An empty value is treated as unset.
 
 NCCL_P2P_LL128_THRESHOLD
 ------------------------
