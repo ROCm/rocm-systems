@@ -71,18 +71,16 @@ Panel Config:
       precision vector ALU instruction counts as wavefront-size floating-point
       operations.
     GL0 Cache BW (TCP Cache): >-
-      The lookup bandwidth between the WGP and GL0. Each GL0 request counts as
-      128 bytes.
+      The lookup bandwidth between the WGP and GL0.
     LDS BW: >-
       The bandwidth between the WGP and LDS for indexed accesses after
-      bank-conflict stalls. Each bank access counts as 4 bytes.
+      bank-conflict stalls.
     L2 to Memory BW: >-
       The read and write bandwidth from GL2 toward memory over the Efficiency
       Arbiter. Each counted request is 32 bytes. Requests served by Infinity
       Cache are included.
     AI L0: >-
-      Floating-point operations per byte requested between the WGP and GL0. Each
-      GL0 request counts as 128 bytes.
+      Floating-point operations per byte requested between the WGP and GL0.
     AI LDS: >-
       Floating-point operations per byte transferred between the WGP and LDS
       for indexed accesses after bank-conflict stalls.

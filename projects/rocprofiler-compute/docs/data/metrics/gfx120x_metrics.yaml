@@ -27,7 +27,7 @@ System Speed-of-Light:
     rst: Percentage of scalar data cache accesses that hit in cache.
     unit: Percent
   Scalar Data Cache BW:
-    rst: The bandwidth between the WGP and the scalar data cache for loads from scalar memory instructions. Each dword counts as 4 bytes.
+    rst: The bandwidth between the WGP and the scalar data cache for loads from scalar memory instructions.
     unit: Bytes/s
   Instruction Cache Hit Rate:
     rst: Percentage of instruction cache requests that hit.
@@ -47,7 +47,7 @@ Memory chart - Scalar Data Cache:
     rst: Percentage of scalar data cache accesses that hit in cache.
     unit: Percent
   DCache Load Bandwidth:
-    rst: The bandwidth between the WGP and the scalar data cache for loads from scalar memory instructions. Each dword counts as 4 bytes.
+    rst: The bandwidth between the WGP and the scalar data cache for loads from scalar memory instructions.
     unit: Bytes/s
 Memory chart - GL0 Cache (Vector L0):
   GL0 Hit Rate:
@@ -64,7 +64,7 @@ Memory chart - LDS (Local Data Share):
     rst: Percentage of indexed-access LDS cycles spent stalled on bank conflicts.
     unit: Percent
   LDS Bandwidth:
-    rst: The bandwidth between the WGP and LDS for loads, stores, and atomics. Each dword counts as 4 bytes.
+    rst: The bandwidth between the WGP and LDS for loads, stores, and atomics.
     unit: Bytes/s
 Memory chart - GL2 Cache (L2):
   GL2 Hit Rate:
@@ -113,17 +113,17 @@ Roofline Performance Rates:
     rst: Estimated 64-bit floating-point operations on the vector ALU. Each double-precision vector ALU instruction counts as wavefront-size floating-point operations.
     unit: GFLOP/s
   GL0 Cache BW (TCP Cache):
-    rst: The lookup bandwidth between the WGP and GL0. Each GL0 request counts as 128 bytes.
+    rst: The lookup bandwidth between the WGP and GL0.
     unit: Bytes/s
   LDS BW:
-    rst: The bandwidth between the WGP and LDS for indexed accesses after bank-conflict stalls. Each bank access counts as 4 bytes.
+    rst: The bandwidth between the WGP and LDS for indexed accesses after bank-conflict stalls.
     unit: Bytes/s
   L2 to Memory BW:
     rst: The read and write bandwidth from GL2 toward memory over the Efficiency Arbiter. Each counted request is 32 bytes. Requests served by Infinity Cache are included.
     unit: Bytes/s
 Roofline Plot Points:
   AI L0:
-    rst: Floating-point operations per byte requested between the WGP and GL0. Each GL0 request counts as 128 bytes.
+    rst: Floating-point operations per byte requested between the WGP and GL0.
     unit: FLOPs/Byte
   AI LDS:
     rst: Floating-point operations per byte transferred between the WGP and LDS for indexed accesses after bank-conflict stalls.

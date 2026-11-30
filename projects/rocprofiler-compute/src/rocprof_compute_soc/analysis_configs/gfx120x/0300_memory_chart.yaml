@@ -134,7 +134,7 @@ Panel Config:
       Percentage of scalar data cache accesses that hit in cache.
     DCache Load Bandwidth: >-
       The bandwidth between the WGP and the scalar data cache for loads from scalar
-      memory instructions. Each dword counts as 4 bytes.
+      memory instructions.
     GL0 Hit Rate: >-
       Percentage of GL0 vector cache requests that hit in cache.
     LDS Instructions: >-
@@ -147,8 +147,7 @@ Panel Config:
     LDS Bank Conflict Rate: >-
       Percentage of indexed-access LDS cycles spent stalled on bank conflicts.
     LDS Bandwidth: >-
-      The bandwidth between the WGP and LDS for loads, stores, and atomics. Each
-      dword counts as 4 bytes.
+      The bandwidth between the WGP and LDS for loads, stores, and atomics.
     GL2 Hit Rate: >-
       Percentage of GL2 lookups that hit.
     Memory Read Requests: >-

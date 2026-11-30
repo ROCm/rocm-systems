@@ -10,7 +10,7 @@ sl1d.load_bw:
   unit: GB/s
   description: >-
     The bandwidth between the WGP and the scalar data cache for loads from scalar memory
-    instructions. Each dword counts as 4 bytes.
+    instructions.
   peak: '$sqc_per_gpu * 64 * $max_sclk / 1000'
 sl1d.req:
   name: sL1D Requests

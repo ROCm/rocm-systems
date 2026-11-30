@@ -95,6 +95,6 @@ Panel Config:
       Percentage of scalar data cache accesses that hit in cache.
     Scalar Data Cache BW: >-
       The bandwidth between the WGP and the scalar data cache for loads from scalar
-      memory instructions. Each dword counts as 4 bytes.
+      memory instructions.
     Instruction Cache Hit Rate: >-
       Percentage of instruction cache requests that hit.
