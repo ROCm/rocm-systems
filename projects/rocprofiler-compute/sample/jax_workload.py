@@ -1,7 +1,8 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""JAX 512x512 GEMM train step with nested jit, outer lax.dot_general, and pmap/shard_map matmuls."""
+"""JAX 512x512 GEMM train step with nested jit, outer lax.dot_general,
+and pmap/shard_map matmuls."""
 
 import sys
 
