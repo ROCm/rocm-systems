@@ -10,7 +10,6 @@ import unittest
 import common.common as common
 from common.common import amdsmi
 
-
 _HSMP_WRITES_ENV = "AMDSMI_TEST_ALLOW_HSMP_WRITES"
 
 
@@ -120,8 +119,20 @@ class TestCpuPstate(unittest.TestCase):
                             amdsmi.amdsmi_cpu_apb_disable(cpu, original["pstate"])
                         else:
                             amdsmi.amdsmi_cpu_apb_enable(cpu)
-                except amdsmi.AmdSmiLibraryException as e:
-                    self.common.print(f"\t### restore apb status cpu={i} failed: {e}")
+                        # The library can report SUCCESS for a rejected write, so
+                        # only a re-read proves the socket is back to its original.
+                        after = amdsmi.amdsmi_get_cpu_apb_status(cpu)
+                        if after["apb_disabled"] != original["apb_disabled"] or (
+                            original["apb_disabled"] and after["pstate"] != original["pstate"]
+                        ):
+                            raise AssertionError(f"still {after}, expected {original}")
+                except Exception as e:
+                    msg = (
+                        f"RESTORE FAILED: apb status cpu={i} is NOT back to {original}: {e}. "
+                        "Restore it manually (amdsmi_cpu_apb_enable/disable)."
+                    )
+                    self.common.print(f"\t### {msg}")
+                    failures.append(AssertionError(msg))
 
         if failures:
             raise AssertionError("\n\n".join(str(f) for f in failures)) from failures[0]
@@ -138,9 +149,22 @@ class TestCpuPstate(unittest.TestCase):
     def test_cpu_apb_enable(self):
         self.common.print_func_name("")
         _skip_unless_hsmp_writes_allowed(self)
+
+        def enable(cpu, original):
+            # APB is normally already enabled, so enabling it would be
+            # indistinguishable from a no-op. Disable it first and confirm that
+            # took effect, so the post-write re-read proves enable changed state.
+            if not original["apb_disabled"]:
+                amdsmi.amdsmi_cpu_apb_disable(cpu, 0)
+                mid = amdsmi.amdsmi_get_cpu_apb_status(cpu)
+                self.assertEqual(
+                    mid["apb_disabled"], 1, "precondition: APB did not disable before enable"
+                )
+            amdsmi.amdsmi_cpu_apb_enable(cpu)
+
         self._apb_write_roundtrip(
             "amdsmi_cpu_apb_enable",
-            lambda cpu, original: amdsmi.amdsmi_cpu_apb_enable(cpu),
+            enable,
             lambda original: {"apb_disabled": 0, "pstate": original["pstate"]},
         )
 
@@ -317,6 +341,8 @@ class TestCpuPstate(unittest.TestCase):
                     self.common.print(
                         f"\t### amdsmi_get_cpu_df_pstate_range(cpu={i}) after write: {actual}"
                     )
+                    # Writes back the value just read, so this proves the call succeeds
+                    # and the value is unchanged, not that a new value took effect.
                     if wrote:
                         self.assertEqual(
                             actual, current, f"cpu={i}: df pstate range differs from written value"
@@ -330,8 +356,16 @@ class TestCpuPstate(unittest.TestCase):
                         amdsmi.amdsmi_set_cpu_df_pstate_range(
                             cpu, original["min_pstate"], original["max_pstate"]
                         )
-                except amdsmi.AmdSmiLibraryException as e:
-                    self.common.print(f"\t### restore df pstate range cpu={i} failed: {e}")
+                        after = amdsmi.amdsmi_get_cpu_df_pstate_range(cpu)
+                        if after != original:
+                            raise AssertionError(f"still {after}, expected {original}")
+                except Exception as e:
+                    msg = (
+                        f"RESTORE FAILED: df pstate range cpu={i} is NOT back to {original}: {e}. "
+                        "Restore it manually (amdsmi_set_cpu_df_pstate_range)."
+                    )
+                    self.common.print(f"\t### {msg}")
+                    failures.append(AssertionError(msg))
 
         if failures:
             raise AssertionError("\n\n".join(str(f) for f in failures)) from failures[0]

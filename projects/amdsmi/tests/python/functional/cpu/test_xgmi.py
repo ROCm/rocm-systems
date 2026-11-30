@@ -10,7 +10,6 @@ import unittest
 import common.common as common
 from common.common import amdsmi
 
-
 _HSMP_WRITES_ENV = "AMDSMI_TEST_ALLOW_HSMP_WRITES"
 
 
@@ -115,6 +114,8 @@ class TestCpuXgmi(unittest.TestCase):
                         wrote = True
                     # A rejected write must not read as success: re-read and
                     # require the value to be unchanged.
+                    # Writes back the value just read, so this proves the call succeeds
+                    # and the value is unchanged, not that a new width took effect.
                     if wrote:
                         self.assertEqual(
                             amdsmi.amdsmi_get_cpu_xgmi_width(cpu),
@@ -130,8 +131,16 @@ class TestCpuXgmi(unittest.TestCase):
                         amdsmi.amdsmi_set_cpu_xgmi_width(
                             cpu, original["min_width"], original["max_width"]
                         )
-                except amdsmi.AmdSmiLibraryException as e:
-                    self.common.print(f"\t### restore xgmi width cpu={i} failed: {e}")
+                        after = amdsmi.amdsmi_get_cpu_xgmi_width(cpu)
+                        if after != original:
+                            raise AssertionError(f"still {after}, expected {original}")
+                except Exception as e:
+                    msg = (
+                        f"RESTORE FAILED: xgmi width cpu={i} is NOT back to {original}: {e}. "
+                        "Restore it manually (amdsmi_set_cpu_xgmi_width)."
+                    )
+                    self.common.print(f"\t### {msg}")
+                    failures.append(AssertionError(msg))
 
         if failures:
             raise AssertionError("\n\n".join(str(f) for f in failures)) from failures[0]
