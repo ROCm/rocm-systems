@@ -254,15 +254,19 @@ class SummarizeTests(unittest.TestCase):
             self.assertEqual(rab.summarize_results(results, "TestOS", summary), 1)
             self.assertIn("unit test (exit 1)", summary.read_text())
 
+
 class SkipVerifyTests(unittest.TestCase):
     PROJECT_DIR = Path(__file__).resolve().parents[2]
 
     def _parse(self, *extra):
         argv = [
             "run_amdsmi_build.py",
-            "--project-dir", str(self.PROJECT_DIR),
-            "--package-manager", "apt",
-            "--package-format", "deb",
+            "--project-dir",
+            str(self.PROJECT_DIR),
+            "--package-manager",
+            "apt",
+            "--package-format",
+            "deb",
             "--no-autodetect",
             *extra,
         ]
@@ -304,9 +308,7 @@ class SkipVerifyTests(unittest.TestCase):
         self.assertEqual(self._install(skip_verify=True), ["apt-install"])
 
     def test_verification_still_runs_by_default(self):
-        self.assertEqual(
-            self._install(skip_verify=False), ["apt-install", "verify-1", "verify-2"]
-        )
+        self.assertEqual(self._install(skip_verify=False), ["apt-install", "verify-1", "verify-2"])
 
 
 if __name__ == "__main__":
