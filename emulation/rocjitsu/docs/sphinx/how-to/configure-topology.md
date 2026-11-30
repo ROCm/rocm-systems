@@ -30,6 +30,7 @@ Pre-built configurations ship in the `configs/` directory:
 | `gfx1250_mi455x_kmd_4node_2gpu_if.json` | Four-node, two-GPU-per-node mixed P2P/NET fixture; see the [same-host RCCL gate](https://rocm.github.io/rocm-systems/rocjitsu/same-host-pod-rccl-gate/#run-this-gate) |
 | `gfx1100_w7900.json` | Single RDNA3 GPU (standalone simulation) |
 | `gfx1151.json` | Single RDNA3.5 GPU (standalone simulation) |
+| `gfx1151_8060s.json` | Single Radeon 8060S with 40 compute units (standalone simulation) |
 | `gfx1201_r9700.json` | Single RDNA4 GPU (standalone simulation) |
 
 `gfx950_mi355x.json`, `gfx950_mi355x_kmd.json` and `gfx950_mi355x_kmd_2gpu.json` are deprecated copies of the `gfx950_mi350x*` configs. Despite their names, they describe an MI350X (PCI device ID `0x75a0`). They remain only so that existing callers keep working; use the `gfx950_mi350x*` names instead. The `gfx950_mi355x*` configs will later describe an MI355X (PCI device ID `0x75a3`); see [#14644](https://github.com/ROCm/rocm-systems/issues/14644).
@@ -97,10 +98,10 @@ matrix handlers execute synchronously and all shipped presets use zero helpers. 
 
 `cpu_thread_budget` is a ceiling for engines, retained dispatch workers and shared MMA helpers:
 E + sum(D - 1) + H. Its default is process affinity and the target allocation
-table. Desktop and older CDNA presets stop at 24 engine/dispatch threads.
-The single-GPU gfx950 and gfx1250 presets use eight engines. gfx950 adds
-24 dispatch workers at budget 32 and gfx1250 adds 40 at budget 48.
-A positive budget overrides affinity. The selector picks the largest fitting
+table. The single-GPU gfx942 and gfx950 presets use up to 48 execution threads,
+and gfx1250 uses up to 64. See the
+[preferred allocations](../../configuration.md#thread-accounting-and-preferred-allocations)
+for per-target granules. A positive budget overrides affinity. The selector picks the largest fitting
 entry in `thread_allocations`; it leaves unused budget between granules.
 Explicit E/D/H knobs take priority and may exceed the automatic budget. A config
 without a table uses serial defaults for unspecified knobs.

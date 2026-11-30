@@ -225,6 +225,13 @@ public:
                                                               VmAccessKind access) const {
     return translate(address, size, access);
   }
+  /// Optional bulk read under a uniform local grant. Inputs are bounded by
+  /// GpuVmAccess::try_read_rows. Refuse the first unsupported row without effects.
+  [[nodiscard]] virtual size_t try_read_rows(PhysicalMemoryAccess &, const VmLocalGrantView &,
+                                             uint64_t, uint64_t, size_t,
+                                             std::span<std::byte>) const {
+    return 0;
+  }
 };
 
 /// @brief Flat internal address space that maps GPU virtual addresses to the
@@ -505,8 +512,9 @@ public:
   /// lifetime, or beyond the outer quantum for a borrowed snapshot.
   template <typename Operation>
   decltype(auto) with_vmid_snapshot(uint32_t vmid, Operation &&operation) const {
-    if (GpuVmAccessBatchGuard::active())
+    if (GpuVmAccessBatchGuard::active()) {
       return std::invoke(std::forward<Operation>(operation), borrow_snapshot_vmid(vmid));
+    }
     const std::optional<GpuVmAccess> access = snapshot_vmid(vmid);
     return std::invoke(std::forward<Operation>(operation), access ? &*access : nullptr);
   }
