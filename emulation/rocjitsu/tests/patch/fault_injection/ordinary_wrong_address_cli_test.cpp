@@ -183,9 +183,11 @@ TEST_P(FaultOrdinaryWrongAddressCli,
 
 TEST_P(FaultOrdinaryWrongAddressCli, QualifiedOrdinalIgnoresRawLoadAndInvalidExactNeverFallsBack) {
   const test::OrdinaryTargetCase &fixture = GetParam();
-  std::vector<uint32_t> words = test::ordinary_acquire_words(0);
+  std::vector<uint32_t> words = test::ordinary_acquire_words(fixture.arch, 0);
+  const uint64_t first_qualified_offset = words.size() * sizeof(uint32_t);
+  const uint64_t second_qualified_offset = 2 * first_qualified_offset;
   for (int32_t offset : {4, -4}) {
-    const std::vector<uint32_t> acquire = test::ordinary_acquire_words(2, offset);
+    const std::vector<uint32_t> acquire = test::ordinary_acquire_words(fixture.arch, 2, offset);
     words.insert(words.end(), acquire.begin(), acquire.end());
   }
   const std::vector<uint8_t> image = test::make_ordinary_words_elf(fixture, std::move(words));
@@ -199,24 +201,28 @@ TEST_P(FaultOrdinaryWrongAddressCli, QualifiedOrdinalIgnoresRawLoadAndInvalidExa
   const FailureOr<OrdinaryAcquireSelection> selected =
       select_ordinary_acquire(inventory.value(), {.exact = std::nullopt, .ordinal = 1}, error);
   ASSERT_TRUE(selected.succeeded()) << error.message;
-  EXPECT_EQ(selected.value().site().offset, 56u);
+  EXPECT_EQ(selected.value().site().offset, second_qualified_offset);
   const FailureOr<OrdinaryWrongAddressResult> expected =
       apply_ordinary_wrong_address(source, selected.value(), 8, error);
   ASSERT_TRUE(expected.succeeded()) << error.message;
   std::vector<std::string> list = args();
   list.push_back("--list");
   ASSERT_EQ(run(list), 0) << stderr_;
-  EXPECT_NE(stdout_.find("ordinal=0 exact=28"), std::string::npos);
-  EXPECT_NE(stdout_.find("ordinal=1 exact=56"), std::string::npos);
+  EXPECT_NE(stdout_.find("ordinal=0 exact=" + std::to_string(first_qualified_offset)),
+            std::string::npos);
+  EXPECT_NE(stdout_.find("ordinal=1 exact=" + std::to_string(second_qualified_offset)),
+            std::string::npos);
   EXPECT_EQ(stdout_.find("exact=0 "), std::string::npos);
   EXPECT_EQ(stdout_.find("ordinal=2 "), std::string::npos);
   for (const std::vector<std::string> &selector :
        {std::vector<std::string>{"--ordinal", "1"},
-        std::vector<std::string>{"--exact", "0x38", "--ordinal", "999"}}) {
+        std::vector<std::string>{"--exact", std::to_string(second_qualified_offset), "--ordinal",
+                                 "999"}}) {
     ASSERT_EQ(run(mutation_args(selector)), 0) << stderr_;
     const std::vector<uint8_t> actual = read(output_);
     EXPECT_EQ(actual, expected.value().image);
-    EXPECT_TRUE(test::ordinary_wrong_address_output_matches(source, 56, 8, actual));
+    EXPECT_TRUE(
+        test::ordinary_wrong_address_output_matches(source, second_qualified_offset, 8, actual));
     ASSERT_TRUE(std::filesystem::remove(output_));
   }
   for (const std::vector<std::string> &selector :
@@ -274,6 +280,41 @@ TEST_P(FaultOrdinaryWrongAddressCli, InvalidRequestsAndUnalignedOrOverflowingSou
     ASSERT_NO_FATAL_FAILURE(expect_no_partial_output());
     EXPECT_EQ(read(input_), invalid);
   }
+}
+
+TEST_P(FaultOrdinaryWrongAddressCli, ListingChecksOffsetFeasibilityWithoutFilteringQualifiedSites) {
+  const test::OrdinaryTargetCase &fixture = GetParam();
+  constexpr std::array<int32_t, 7> offsets = {-0x800000, -2, 2, 0x7ffffc, -4, 0, 0x7ffff8};
+  std::vector<uint32_t> words;
+  std::array<uint64_t, offsets.size()> anchors = {};
+  for (size_t index = 0; index < offsets.size(); ++index) {
+    anchors[index] = words.size() * sizeof(uint32_t);
+    const std::vector<uint32_t> acquire =
+        test::ordinary_acquire_words(fixture.arch, 2, offsets[index]);
+    words.insert(words.end(), acquire.begin(), acquire.end());
+  }
+  const std::vector<uint8_t> image = test::make_ordinary_words_elf(fixture, std::move(words));
+  ASSERT_NO_FATAL_FAILURE(write(input_, image));
+  std::vector<std::string> list = args();
+  list.push_back("--list");
+  ASSERT_EQ(run(list), 0) << stderr_;
+  EXPECT_EQ(std::ranges::count(stdout_, '\n'), offsets.size());
+  for (size_t index = 0; index < offsets.size(); ++index) {
+    SCOPED_TRACE(offsets[index]);
+    const bool supported = index == 0 || index >= 4;
+    const std::string row = "ordinal=" + std::to_string(index) +
+                            " exact=" + std::to_string(anchors[index]) +
+                            " size=12 byte_offset=" + std::to_string(offsets[index]) +
+                            " address_supported=" + (supported ? "1" : "0");
+    EXPECT_NE(stdout_.find(row), std::string::npos) << stdout_;
+  }
+  // The largest mutable offset still admits +4, although the default +8 overflows.
+  std::vector<std::string> command = args();
+  command.insert(command.end(),
+                 {"--ordinal", "6", "--address-delta", "4", "--output", output_.string()});
+  ASSERT_EQ(run(command), 0) << stderr_;
+  const FaultMutationContext source(image);
+  EXPECT_TRUE(test::ordinary_wrong_address_output_matches(source, anchors[6], 4, read(output_)));
 }
 
 TEST_P(FaultOrdinaryWrongAddressCli, ExistingOutputsAndInputAliasesRetainTheirOriginalContents) {
@@ -354,7 +395,7 @@ TEST_P(FaultOrdinaryWrongAddressCli, SharedHelperListsAndMutatesAllRealOwnersWit
 
 TEST_P(FaultOrdinaryWrongAddressCli, EmissionFailureDoesNotPublishPartialOutput) {
   const test::OrdinaryTargetCase &fixture = GetParam();
-  std::vector<uint32_t> words = test::ordinary_acquire_words();
+  std::vector<uint32_t> words = test::ordinary_acquire_words(fixture.arch);
   words.insert(words.end(), 33000, build_s_nop(0, fixture.arch).value());
   const std::vector<uint8_t> image = test::make_ordinary_words_elf(fixture, std::move(words));
   ASSERT_NO_FATAL_FAILURE(write(input_, image));

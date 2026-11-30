@@ -44,7 +44,7 @@ inline std::vector<uint8_t> make_cdna5_ordinary_address_elf(const OrdinaryTarget
                                                             uint32_t scope = 2, int32_t offset = 0,
                                                             bool modifiers = false) {
   const std::array<uint32_t, 3> load = cdna5_ordinary_address_words(scope, offset, modifiers);
-  std::vector<uint32_t> words = ordinary_acquire_words(scope, offset, true);
+  std::vector<uint32_t> words = ordinary_acquire_words(fixture.arch, scope, offset, true);
   std::copy(load.begin(), load.end(), words.begin());
   return make_ordinary_words_elf(fixture, std::move(words));
 }
