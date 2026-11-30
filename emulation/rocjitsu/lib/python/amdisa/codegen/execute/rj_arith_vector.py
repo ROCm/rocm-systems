@@ -86,6 +86,33 @@ BINARY32 = {
     'V_MBCNT_LO_U32_B32',
     'V_MBCNT_HI_U32_B32',
 }
+# Ordinary VOP2 logic and shifts consume full VGPR words and ignore FP controls.
+VOP2_LOGIC = {
+    'V_AND_B32',
+    'V_OR_B32',
+    'V_XOR_B32',
+    'V_XNOR_B32',
+    'V_LSHLREV_B32',
+    'V_LSHRREV_B32',
+    'V_ASHRREV_I32',
+}
+
+
+def vop2_logic_path(ctx: ExecuteContext, api: str, words: int) -> str:
+    if ctx.enc_name != 'ENC_VOP2' or ctx.arch_name not in (
+        'rdna3',
+        'rdna3_5',
+        'rdna4',
+        'cdna5',
+    ):
+        return ''
+    banked = ', true' if ctx.profile.uses_vgpr_msb_indexing else ''
+    return (
+        f'  if (amdgpu::arith::try_vop2_logic<{words}{banked}>(wf, inst_.src0, {ctx.src_ops[0]}, '
+        f'{ctx.src_ops[1]}, {ctx.dst_ops[0]}, {wave_api(api, 32)}, {wave_api(api, 64)})) return;\n'
+    )
+
+
 UNARY32 = {
     'V_BFREV_B32',
     'V_CLS_I32',
@@ -144,6 +171,7 @@ WIDEN16_NAMES = {'V_CVT_I32_I16', 'V_CVT_U32_U16'}
 SATURATE_NAMES = {'V_SAT_PK_U8_I16', 'V_SAT_PK4_I4_I8', 'V_SAT_PK4_U4_U8'}
 # Accumulator operands resolve their register bank before reaching the API.
 ACCUMULATOR_MOVES = {'V_ACCVGPR_MOV_B32', 'V_ACCVGPR_READ', 'V_ACCVGPR_WRITE'}
+ACCUMULATOR_ARCHITECTURES = ('cdna1', 'cdna2', 'cdna3', 'cdna4')
 UNARY32 |= ACCUMULATOR_MOVES | {'V_SCREEN_PARTITION_4SE_B32'}
 
 CONDITIONAL_NAMES = {'V_CNDMASK_B32', 'V_CNDMASK_B16'}
@@ -199,7 +227,9 @@ def gen_vector32(ctx: ExecuteContext) -> str | None:
         arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5')
         and mnemonic == 'V_SAT_PK_U8_I16'
     )
-    if mnemonic in WIDEN16_NAMES:
+    if mnemonic in ACCUMULATOR_MOVES:
+        architectures = ACCUMULATOR_ARCHITECTURES
+    elif mnemonic in WIDEN16_NAMES:
         architectures = HALF_INTEGER_ARCHITECTURES
     elif mnemonic == 'V_SCREEN_PARTITION_4SE_B32':
         architectures = SCREEN_PARTITION_ARCHITECTURES
@@ -222,7 +252,7 @@ def gen_vector32(ctx: ExecuteContext) -> str | None:
     if mnemonic in WIDEN16_NAMES and arch not in ('rdna3', 'rdna3_5', 'rdna4', 'cdna5'):
         return None
     if mnemonic in ACCUMULATOR_MOVES:
-        if arch not in ('cdna3', 'cdna4') or len(dst) != 1 or len(src) != 1:
+        if len(dst) != 1 or len(src) != 1:
             return None
         return f'  amdgpu::arith::execute_move32(*this, wf, {dst[0]}, {src[0]});'
     if mnemonic == 'V_MOV_B32' and not is_vop3 and len(dst) == len(src) == 1:
@@ -334,18 +364,46 @@ def gen_vector32(ctx: ExecuteContext) -> str | None:
             f'({modifiers}) | '
             '((amdgpu::vop3_opsel(inst_) & 4u) ? RJ_ARITH_ALU_HIGH_C : 0u)'
         )
-    sdwa = ''
+    fast_path = ''
     if (
         arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4', 'rdna1', 'rdna2')
         and not is_vop3
         and count <= 2
     ):
-        sdwa = (
+        fast_path = (
             f'  if (amdgpu::arith::try_execute_sdwa_integer32(*this, wf, {wave_api(api, 32)}, {wave_api(api, 64)},\n'
             f'      wf.cu().arithmetic_flags(), 0, {dst[0]}, {", ".join(src)})) return;\n'
         )
+    elif arch == 'rdna3' and is_vop3 and mnemonic == 'V_PERM_B32':
+        # The encoding names the literal form. Its Wave32 handler stays out of line.
+        fast_path = (
+            '  if (inst_.src2 == 255 && wf.wf_size() == 32) {\n'
+            '    amdgpu::arith::execute_rdna3_wave32_perm_b32_literal(wf,\n'
+            f'        {modifiers}, {dst[0]}, {", ".join(src)});\n'
+            '    return;\n'
+            '  }\n'
+        )
+    elif arch == 'cdna4' and is_vop3 and mnemonic == 'V_PERM_B32':
+        fast_path = (
+            f'  if (!wf.exec() || amdgpu::arith::try_cdna4_perm_b32(wf, {dst[0]}, {", ".join(src)})) {{\n'
+            '    return;\n'
+            '  }\n'
+        )
+    elif (
+        (arch.startswith('rdna') or arch == 'cdna5')
+        and is_vop3
+        and mnemonic == 'V_ADD_LSHL_U32'
+    ):
+        fast_path = (
+            '  if (!inst_.clamp && inst_.src0 <= OPR_SRC_SGPR_MAX &&\n'
+            '      inst_.src2 == OPR_SRC_POS_INT_MIN + 2 &&\n'
+            f'      amdgpu::arith::try_add_shift2(wf, {dst[0]}, {src[0]}, {src[1]}))\n'
+            '    return;\n'
+        )
+    if mnemonic in VOP2_LOGIC:
+        fast_path += vop2_logic_path(ctx, api, 1)
     return (
-        sdwa
+        fast_path
         + f'  amdgpu::arith::execute_{kind}32(wf, {wave_api(api, 32)}, {wave_api(api, 64)},\n'
         '      wf.cu().arithmetic_flags(),\n'
         f'      {modifiers}, {dst[0]}, {", ".join(src)}{extra});'
@@ -379,6 +437,19 @@ def gen_conditional(ctx: ExecuteContext) -> str | None:
     condition = (
         f'amdgpu::read_wave_mask_scalar({src[2]}, wf)' if is_vop3 else 'wf.vcc_mask()'
     )
+    if (
+        (ctx.arch_name.startswith('rdna') or ctx.arch_name == 'cdna5')
+        and is_vop3
+        and not half
+    ):
+        lines += [
+            f'  const uint64_t condition_mask = {condition};',
+            '  if (!modifiers && inst_.src0 == OPR_SRC_NEG_INT_MIN &&',
+            '      inst_.src1 == inst_.vdst + OPR_SRC_VGPR_MIN &&',
+            f'      amdgpu::arith::try_cndmask_inplace_ones(wf, {dst[0]}, {src[1]}, condition_mask))',
+            '    return;',
+        ]
+        condition = 'condition_mask'
     api = 'rj_arith_' + mnemonic.lower()
     lines += [
         f'  amdgpu::arith::execute_conditional<{str(half).lower()}>(*this, wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
@@ -506,7 +577,8 @@ def gen_wide_integer(ctx: ExecuteContext) -> str | None:
         if len(dst) != 1 or len(src) != 2 or result_writer is not None:
             return None
         return (
-            f'  amdgpu::arith::execute_shift64(wf, {wave_api(api, 32)}, {wave_api(api, 64)},\n'
+            vop2_logic_path(ctx, api, 2)
+            + f'  amdgpu::arith::execute_shift64(wf, {wave_api(api, 32)}, {wave_api(api, 64)},\n'
             '      wf.cu().arithmetic_flags(),\n'
             f'      {modifiers}, {dst[0]}, {src[0]}, {src[1]});'
         )
@@ -669,9 +741,16 @@ def gen_integer16(ctx: ExecuteContext) -> str | None:
             f'  if (amdgpu::arith::try_execute_sdwa_integer32(*this, wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
             f'      wf.cu().arithmetic_flags(), modifiers, {dst[0]}, {", ".join(src)})) return;',
         ]
-    if arch == 'cdna5' and mnemonic == 'V_MOV_B16' and not is_vop3:
+    if mnemonic == 'V_MOV_B16':
+        move_modifiers = 'modifiers'
+        if not is_vop3:
+            lines += [
+                '  const uint64_t halves = ((inst_.src0 & 128) ? RJ_ARITH_ALU_HIGH_A : 0u) |',
+                '      ((inst_.vdst & 128) ? RJ_ARITH_ALU_HIGH_D : 0u);',
+            ]
+            move_modifiers = 'halves'
         lines += [
-            f'  if (amdgpu::arith::try_move_packed_vgpr_half(wf, {dst[0]}, {src[0]}))',
+            f'  if (inst_.src0 >= 256 && amdgpu::arith::try_move_vgpr_half(wf, {dst[0]}, {src[0]}, {move_modifiers}))',
             '    return;',
         ]
     lines += [
