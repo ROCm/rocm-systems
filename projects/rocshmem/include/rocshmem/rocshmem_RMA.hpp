@@ -994,8 +994,7 @@ __host__ void rocshmem_getmem_nbi(void* dest, const void* source, size_t nelems,
  * @param[in] nelems  Size of the transfer in bytes.
  * @param[in] pe      PE of the remote process.
  */
-__global__ ATTR_NO_INLINE void rocshmem_getmem_kernel(void* dest, const void* source, size_t nelems,
-                                                      int pe);
+__global__ void rocshmem_getmem_kernel(void* dest, const void* source, size_t nelems, int pe);
 
 /**
  * @brief kernel for performing a putmem RMA operation.
@@ -1007,14 +1006,13 @@ __global__ ATTR_NO_INLINE void rocshmem_getmem_kernel(void* dest, const void* so
  * @param[in] nelems  Size of the transfer in bytes.
  * @param[in] pe      PE of the remote process.
  */
-__global__ ATTR_NO_INLINE void rocshmem_putmem_kernel(void* dest, const void* source, size_t nelems,
-                                                      int pe);
+__global__ void rocshmem_putmem_kernel(void* dest, const void* source, size_t nelems, int pe);
 
 /**
  * @brief kernel for performing a quiet operation.
  * Caller enqueues the kernel on given stream
  */
-__global__ ATTR_NO_INLINE void rocshmem_quiet_kernel();
+__global__ void rocshmem_quiet_kernel();
 
 }  // namespace rocshmem
 
