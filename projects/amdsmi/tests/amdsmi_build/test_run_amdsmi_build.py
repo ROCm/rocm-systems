@@ -321,10 +321,16 @@ class SkipVerifyTests(unittest.TestCase):
             if cmd == [rocm_binary, "version"] or any("amdsmi_init" in part for part in cmd)
         ]
 
-    def test_skip_verify_installs_but_skips_the_driver_check(self):
+    def test_skip_verify_skips_only_the_driver_checks(self):
         commands, rocm_binary, _ = self._install(skip_verify=True)
-        self.assertEqual([cmd[:2] for cmd in commands], [["apt", "install"]])
-        self.assertEqual(self._verify_commands(commands, rocm_binary), [])
+        self.assertEqual(commands[0][:2], ["apt", "install"])
+        # No `amd-smi version` and no amdsmi_init call: both need the driver.
+        verify = self._verify_commands(commands, rocm_binary)
+        self.assertEqual(verify, [])
+        # The import check still runs, so a package that does not import is caught.
+        imports = [cmd for cmd in commands[1:] if "-c" in cmd and "import amdsmi" in cmd[-1]]
+        self.assertEqual(len(imports), 1)
+        self.assertEqual(len(commands), 2)
 
     def test_verification_still_runs_by_default(self):
         commands, rocm_binary, _ = self._install(skip_verify=False)

@@ -875,10 +875,6 @@ def install_package(cfg: "RunnerConfig", package_path: Path) -> None:
         symlink_path.symlink_to(rocm_binary)
         print(f"Linked {symlink_path} -> {rocm_binary}")
 
-    if cfg.skip_verify:
-        print("Skipping post-install verification (--skip-verify): it needs the amdgpu driver")
-        return
-
     # Verify installation: CLI version + Python import/init/shutdown under the
     # interpreter the module was actually installed for. The system package
     # installs amdsmi/ into a specific interpreter's site-packages, so verify
@@ -915,7 +911,18 @@ def install_package(cfg: "RunnerConfig", package_path: Path) -> None:
         "amdsmi.amdsmi_shut_down(); "
         "print('init/shutdown ok')"
     )
-    verify_commands = [[str(rocm_binary), "version"], [system_python, "-c", import_smoke]]
+    if cfg.skip_verify:
+        # Importing the module needs no driver, so that check stays: it confirms the
+        # package landed under the interpreter its CLI uses. Only the two checks that
+        # talk to the driver are skipped: `amd-smi version` and amdsmi_init().
+        print(
+            "--skip-verify: skipping `amd-smi version` and amdsmi_init(), which need the "
+            "amdgpu driver; still checking that amdsmi imports"
+        )
+        import_only = "import amdsmi; print('amdsmi from:', amdsmi.__file__)"
+        verify_commands = [[system_python, "-c", import_only]]
+    else:
+        verify_commands = [[str(rocm_binary), "version"], [system_python, "-c", import_smoke]]
     for idx, verify_cmd in enumerate(verify_commands, start=1):
         try:
             run_command(verify_cmd, name=f"verify-{idx}", retries=1, log_dir=cfg.log_dir)
@@ -1170,8 +1177,8 @@ def parse_args() -> RunnerConfig:
     parser.add_argument(
         "--skip-verify",
         action="store_true",
-        help="Install without the post-install amd-smi/amdsmi_init check, which needs the amdgpu "
-        "driver (for build runners without a GPU)",
+        help="Skip the post-install `amd-smi version` and amdsmi_init() checks, which need the "
+        "amdgpu driver (for build runners without a GPU). The import check still runs.",
     )
     parser.add_argument(
         "--upgrade-from",
