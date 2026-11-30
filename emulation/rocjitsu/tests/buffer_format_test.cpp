@@ -178,6 +178,9 @@ TEST(BufferFormatTest, Gfx11GeneralStoreSelectorsMatchHardwareRouting) {
   EXPECT_EQ(pack4(48, sel(5, 4, 0, 0)), (std::array{src[1], src[0], 0u, 0u}));
   EXPECT_EQ(pack4(48, sel(4, 5, 6, 7)), (std::array{src[0], src[3], 0u, 0u}));
   EXPECT_EQ(pack4(48, sel(0, 0, 4, 5)), (std::array{src[3], src[0], 0u, 0u}));
+  // Constant Y and Z store (X, W) in that order even when dst_sel_x is not X: the
+  // order flip belongs to the two shader-source branches above, not this one.
+  EXPECT_EQ(pack4(48, sel(5, 0, 0, 0)), (std::array{src[0], src[3], 0u, 0u}));
   // 1-channel (32_UINT, format 20): s0==X ? X : W.
   EXPECT_EQ(pack4(20, sel(4, 0, 0, 0)), (std::array{src[0], 0u, 0u, 0u}));
   EXPECT_EQ(pack4(20, sel(0, 0, 0, 0)), (std::array{src[3], 0u, 0u, 0u}));
