@@ -703,8 +703,14 @@ inline std::ostream& operator<<(std::ostream& os, const textureReference* s) {
 }
 
 
+namespace hip {
+const char* ihipGetErrorName(hipError_t hip_error);  // hip_error.cpp
+}  // namespace hip
+
+// The internal name: the public hipGetErrorName goes through the dispatch table, so a tool
+// tracing the table would see a call the application never made in every logged error.
 inline std::ostream& operator<<(std::ostream& os, const hipError_t& s) {
-  os << hipGetErrorName(s);
+  os << hip::ihipGetErrorName(s);
   return os;
 }
 
