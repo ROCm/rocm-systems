@@ -6531,6 +6531,132 @@ TEST_F(EnqueueMicrotest, ScheduleP2pTasksToPlan_RoundDoesNotFitPartialPlan_Defer
   EXPECT_EQ(2, sc.bp.c()->planner.nTasksP2p) << "the round waits for a fresh plan";
 }
 
+// ---------------------------------------------------------------------------
+// Part count, channel stride and round base on a single-node MLOPart comm whose halving loop
+// (paths.cc) took the per-peer count from 16 to 4. The device keeps the halved count as its
+// channel stride; gather and send/recv place the unhalved count as parts (ROCM-33716).
+// ---------------------------------------------------------------------------
+namespace {
+constexpr int kHalvedStride = 4;
+constexpr int kUnhalvedParts = 16;
+constexpr int kHalvedScale = kUnhalvedParts / kHalvedStride;
+
+void SetHalvedMloPart(ncclComm* c) {
+  c->nNodes = 1;
+  c->hasMloPart = true;
+  c->p2pnChannelsPerPeer = kHalvedStride;
+  c->p2pnChannelsPerPeerBase = kUnhalvedParts;
+}
+}  // namespace
+
+TEST_F(EnqueueMicrotest, P2pPartCount_HalvedMloPart_GatherAndSendRecvKeepTheUnhalvedCount) {
+  CollTaskComm cc;
+  SetHalvedMloPart(cc.get());
+  for (ncclFunc_t f : {ncclFuncGather, ncclFuncSend, ncclFuncRecv, ncclFuncSendRecv}) {
+    EXPECT_EQ(kUnhalvedParts, rcclP2pPartCount(cc.get(), f)) << "collAPI=" << int(f);
+    EXPECT_EQ(kHalvedScale, rcclP2pBaseScale(cc.get(), f)) << "collAPI=" << int(f);
+    EXPECT_EQ(kUnhalvedParts, rcclP2pTaskParts(cc.get(), f, /*peer=*/1)) << "collAPI=" << int(f);
+  }
+}
+
+TEST_F(EnqueueMicrotest, P2pPartCount_HalvedMloPart_AllToAllFamilyAndScatterKeepTheHalvedStride) {
+  CollTaskComm cc;
+  SetHalvedMloPart(cc.get());
+  for (ncclFunc_t f : {ncclFuncAlltoAll, ncclFuncAlltoAllv, ncclFuncScatter}) {
+    EXPECT_EQ(kHalvedStride, rcclP2pPartCount(cc.get(), f)) << "collAPI=" << int(f);
+    EXPECT_EQ(1, rcclP2pBaseScale(cc.get(), f)) << "collAPI=" << int(f);
+  }
+}
+
+TEST_F(EnqueueMicrotest, P2pPartCount_NotHalved_EveryCollectiveUsesThePerPeerCount) {
+  // Each condition switches the exemption off on its own, so a comm the loop did not halve behaves
+  // exactly as before the Base count existed.
+  struct Case {
+    const char* what;
+    void (*mutate)(ncclComm*);
+  } cases[] = {
+    {"not MLOPart", [](ncclComm* c) { c->hasMloPart = false; }},
+    {"multi-node", [](ncclComm* c) { c->nNodes = 2; }},
+    {"loop did not halve", [](ncclComm* c) { c->p2pnChannelsPerPeerBase = c->p2pnChannelsPerPeer; }},
+    {"Base never set", [](ncclComm* c) { c->p2pnChannelsPerPeerBase = 0; }},
+  };
+  for (const Case& cs : cases) {
+    CollTaskComm cc;
+    SetHalvedMloPart(cc.get());
+    cs.mutate(cc.get());
+    for (ncclFunc_t f : {ncclFuncGather, ncclFuncSend, ncclFuncRecv, ncclFuncSendRecv, ncclFuncAlltoAll,
+                         ncclFuncAlltoAllv, ncclFuncScatter}) {
+      EXPECT_EQ(kHalvedStride, rcclP2pPartCount(cc.get(), f)) << cs.what << " collAPI=" << int(f);
+      EXPECT_EQ(1, rcclP2pBaseScale(cc.get(), f)) << cs.what << " collAPI=" << int(f);
+    }
+  }
+}
+
+TEST_F(EnqueueMicrotest, P2pWorkBase_HalvedMloPart_GatherRoundIsScaledAndAllToAllRoundIsNot) {
+  SetBatchParam(-1);
+  CollTaskComm cc;
+  SetHalvedMloPart(cc.get());
+  ncclTaskP2p gather{}, a2a{};
+  gather.collAPI = ncclFuncGather;
+  a2a.collAPI = ncclFuncAlltoAll;
+  const int round = 3;
+  // Tasks are {recv, send}; a missing direction does not take part.
+  ncclTaskP2p* gatherRecv[2] = {&gather, nullptr};
+  ncclTaskP2p* gatherSend[2] = {nullptr, &gather};
+  ncclTaskP2p* gatherBoth[2] = {&gather, &gather};
+  ncclTaskP2p* a2aBoth[2] = {&a2a, &a2a};
+  EXPECT_EQ(round * kHalvedScale, rcclP2pWorkBase(cc.get(), round, gatherRecv));
+  EXPECT_EQ(round * kHalvedScale, rcclP2pWorkBase(cc.get(), round, gatherSend));
+  EXPECT_EQ(round * kHalvedScale, rcclP2pWorkBase(cc.get(), round, gatherBoth));
+  EXPECT_EQ(round, rcclP2pWorkBase(cc.get(), round, a2aBoth));
+}
+
+TEST_F(EnqueueMicrotest, P2pWorkBase_NotHalved_IsTheRoundForEveryCollective) {
+  SetBatchParam(-1);
+  CollTaskComm cc;
+  SetHalvedMloPart(cc.get());
+  cc.get()->hasMloPart = false;
+  ncclTaskP2p gather{};
+  gather.collAPI = ncclFuncGather;
+  ncclTaskP2p* tasks[2] = {&gather, &gather};
+  EXPECT_EQ(5, rcclP2pWorkBase(cc.get(), /*p2pRound=*/5, tasks));
+}
+
+// A pair capped by maxCTAs places at most maxCTAs parts, so it must reserve no more batches than
+// that, on any comm. Reserving the full part count made such a pair fail on a plan it fits.
+TEST_F(EnqueueMicrotest, ScheduleP2pTasksToPlan_MaxCtasBelowPerPeer_ReservesOnlyTheChannelsItPlaces) {
+  SelfPairBudgetScene sc(/*channelsPerPeer=*/8);
+  sc.sendTask.maxCTAs = 2;
+  sc.recvTask.maxCTAs = 2;
+  sc.budget.inArgsBytes = 2 * kBatch;  // exactly the batches the pair places
+  std::string log;
+  ASSERT_EQ(ncclSuccess, sc.Schedule(&log)) << log;
+  EXPECT_EQ(0, sc.bp.c()->planner.nTasksP2p);
+  EXPECT_EQ(2, sc.bp.p()->nWorkBatches);
+}
+
+// Gather places the unhalved count on a halved comm; the same pair as alltoall places the stride.
+TEST_F(EnqueueMicrotest, ScheduleP2pTasksToPlan_HalvedMloPart_GatherPlacesTheUnhalvedPartsAndAllToAllTheStride) {
+  struct Case {
+    ncclFunc_t collAPI;
+    int expectedBatches;
+  } cases[] = {{ncclFuncGather, kUnhalvedParts}, {ncclFuncAlltoAll, kHalvedStride}};
+  for (const Case& cs : cases) {
+    SetBatchParam(-1);
+    SelfPairBudgetScene sc(/*channelsPerPeer=*/kHalvedStride);
+    ncclComm* c = sc.bp.c();
+    SetHalvedMloPart(c);
+    c->p2pnChannels = 64;
+    sc.sendTask.collAPI = cs.collAPI;
+    sc.recvTask.collAPI = cs.collAPI;
+    sc.budget.inArgsBytes = cs.expectedBatches * kBatch;  // exactly what the pair places
+    std::string log;
+    ASSERT_EQ(ncclSuccess, sc.Schedule(&log)) << "collAPI=" << int(cs.collAPI) << " " << log;
+    EXPECT_EQ(0, c->planner.nTasksP2p);
+    EXPECT_EQ(cs.expectedBatches, sc.bp.p()->nWorkBatches) << "collAPI=" << int(cs.collAPI);
+  }
+}
+
 TEST_F(EnqueueMicrotest, LaunchPrepare_P2pRoundNeverFits_ReturnsErrorInsteadOfSpinning) {
   SelfPairBudgetScene sc(/*channelsPerPeer=*/256);
   sc.bp.c()->workArgsBytes = sizeof(struct ncclDevKernelArgs) + 255 * kBatch;

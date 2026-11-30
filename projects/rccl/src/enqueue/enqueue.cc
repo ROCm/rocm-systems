@@ -1447,6 +1447,14 @@ static inline int p2pPayloadPerChunk(int chunkSize, int protocol) {
 
 // Channel base of a round's work. Gather and send/recv scale the round so each round gets its
 // own block of parts. A pair with different scales shares one base, so it takes the smaller.
+//
+// Known limitation (halved single-node MLOPart comms only): ncclDevWorkP2p has a single
+// channelBase for both directions. If the two ends of one message sit in rounds whose tasks
+// have different scales (e.g. gather/send/recv on one rank, scatter/alltoallv on its peer, in
+// the same group), the ends can compute different bases. Plain gather, scatter, alltoall,
+// alltoallv, and send/recv groups are unaffected, as are comms that are not halved (scale is
+// always 1 there). Fixing it needs split rounds or an unscaled layout; both need MLOPart
+// hardware to validate.
 static uint8_t rcclP2pWorkBase(struct ncclComm* comm, int p2pRound, struct ncclTaskP2p* const* p2pTasks) {
   int scale = 0;
   for (int dir = 0; dir < 2; dir++) {
@@ -1980,11 +1988,14 @@ static ncclResult_t scheduleP2pTasksToPlan(struct ncclComm* comm, int* p2pEpoch,
         comm->planner.nTasksP2pRecv -= 1;
       } else {
         // Isolated collective tasks have the same bounds in both directions.
-        // pairChannelsMax follows the part count, which is the unhalved count for gather and
-        // send/recv, rather than the halved stride.
+        // The stride bounds a pair's parts, as it always did. Only a halved single-node comm places
+        // more parts than the stride (gather and send/recv use the unhalved count), so only there
+        // does the bound follow the task's part count.
         int pairMaxCTAs = std::max(send ? send->maxCTAs : 0, recv ? recv->maxCTAs : 0);
-        int reservationChannels = rcclP2pReservationChannels(comm, recv, send);
-        int pairChannelsMax = std::min(reservationChannels, pairMaxCTAs);
+        int taskChannels = rcclP2pReservationChannels(comm, recv, send);
+        int pairPartsBound =
+          rcclP2pHalvedSingleNode(comm) ? std::max(comm->p2pnChannelsPerPeer, taskChannels) : comm->p2pnChannelsPerPeer;
+        int pairChannelsMax = std::min(pairPartsBound, pairMaxCTAs);
         int maxCTAs = std::min(planMaxCTAs, pairMaxCTAs);
         struct ncclTaskP2p* p2pTasks[2] = {recv, send};
         if (maxCTAs < MAXCHANNELS) {
@@ -1999,7 +2010,9 @@ static ncclResult_t scheduleP2pTasksToPlan(struct ncclComm* comm, int* p2pEpoch,
           // The cap covers the union across peers, not just each peer's stripe.
           if (countOneBits(channelMask) > maxCTAs) return ncclSuccess;
         }
-        // Ensure room for worst case of one new batch per channel.
+        // Ensure room for worst case of one new batch per channel. Cap by both the round's
+        // maxCTAs-derived pairChannelsMax and the CE-connector-aware per-task channel policy.
+        int reservationChannels = std::min(pairChannelsMax, taskChannels);
         if (!ncclTestBudget(budget, plan->nWorkBatches + reservationChannels,
                             plan->workBytes + sizeof(struct ncclDevWorkP2p))) {
           if (plan->nWorkBatches == 0) {
