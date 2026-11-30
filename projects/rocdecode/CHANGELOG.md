@@ -23,6 +23,7 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 * Fixed the samples and the negative API tests building with no GPU targets when `AMDGPU_TARGETS` or `GPU_ARCHS` is set in the environment but empty. An empty value is now treated the same as an unset one and the default target list applies, so the `videoDecodeRGB` sample no longer fails with `hipErrorInvalidImage`.
 * Fixed the `RocVideoDecoder` utility returning skipped, repeated or corrupt frames after a decoder reconfigure in the `OUT_SURFACE_MEM_DEV_COPIED` and `OUT_SURFACE_MEM_HOST_COPIED` output modes, which affected HEVC streams with a repeated sequence header and VP9 streams with resolution changes.
 * Fixed the `videoDecodeMem` sample hanging at the end of IVF and MKV input with recent FFmpeg versions.
+* Fixed HEVC streams that signal hypothetical reference decoder parameters in the video parameter set failing to decode at all. The first set of these parameters carries the common information even though the flag selecting it is not coded, and the parser was reading it as absent, so the rest of the video parameter set was parsed from the wrong bit position and the parameter set was rejected. Streams carrying these parameters only in the sequence parameter set, which is what most encoders emit, were never affected.
 
 ## rocDecode 1.12.0 for ROCm 10.2.0
 
