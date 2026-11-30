@@ -17,9 +17,9 @@
 // include this header in every build, probes or not, so that adding an entry
 // fails the build until the probes are regenerated.
 static_assert(sizeof(HipDispatchTable) == offsetof(HipDispatchTable, hipExtMemcpyBatchAsync_fn) + sizeof(HipDispatchTable::hipExtMemcpyBatchAsync_fn),
-              "HipDispatchTable changed after the trace probes were generated; regenerate them");
+              "HipDispatchTable changed after the trace probes were generated; regenerate them: build the rocm_trace_hip_regenerate target and commit the result (hipamd/src/trace/README.md)");
 static_assert(sizeof(HipCompilerDispatchTable) == offsetof(HipCompilerDispatchTable, __hipUnregisterFatBinary_fn) + sizeof(HipCompilerDispatchTable::__hipUnregisterFatBinary_fn),
-              "HipCompilerDispatchTable changed after the trace probes were generated; regenerate them");
+              "HipCompilerDispatchTable changed after the trace probes were generated; regenerate them: build the rocm_trace_hip_regenerate target and commit the result (hipamd/src/trace/README.md)");
 
 // What the probes record: ROCM_TRACE_CAPTURE_NONE, _SCALARS or _FULL
 // (rocm/trace/values.h). Defined by the runtime and set from the

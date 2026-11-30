@@ -36,6 +36,7 @@ success:
 defaults:
   level: information
 capture_level: rocm_hip_trace_capture
+regenerate: build the rocm_trace_hip_regenerate target and commit the result (hipamd/src/trace/README.md)
 
 apis:
   __hipPopCallConfiguration:

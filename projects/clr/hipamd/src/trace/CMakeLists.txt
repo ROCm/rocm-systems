@@ -5,10 +5,8 @@
 # rocm_hip API events (HIP_ENABLE_ROCM_TRACE): the generated TraceLogging probes and their
 # installation, compiled into amdhip64. See README.md.
 
-# The ROCm trace contract headers (shared/rocm-trace), in this repository.
-set(CLR_ROCM_TRACE_DIR
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../shared/rocm-trace"
-    CACHE PATH "Path to the shared rocm-trace component")
+# The ROCm trace contract headers (shared/rocm-trace), in this repository: CLR_ROCM_TRACE_DIR
+# is set in rocm_trace_hip_codegen.cmake, which every build includes.
 if(NOT TARGET rocm::trace)
   if(NOT EXISTS "${CLR_ROCM_TRACE_DIR}/CMakeLists.txt")
     message(FATAL_ERROR "rocm-trace not found at ${CLR_ROCM_TRACE_DIR}. Set CLR_ROCM_TRACE_DIR "
@@ -47,28 +45,4 @@ target_include_directories(amdhip64 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(amdhip64 PRIVATE rocm::trace)
 target_compile_definitions(amdhip64 PRIVATE HIP_ROCM_TRACE=1)
 
-# Regenerate the probes in the binary tree and fail if the checked-in files differ. Needs Python
-# with shared/rocm-trace/scripts/requirements.txt and a clang resource directory.
-option(CLR_ROCM_TRACE_CODEGEN_CHECK "Check that the checked-in rocm_hip probes are current" OFF)
-if(CLR_ROCM_TRACE_CODEGEN_CHECK)
-  find_package(Python3 COMPONENTS Interpreter REQUIRED)
-  set(CLR_ROCM_TRACE_RESOURCE_DIR "" CACHE PATH
-      "clang resource directory for the probe generator (clang -print-resource-dir)")
-  if(NOT CLR_ROCM_TRACE_RESOURCE_DIR)
-    execute_process(COMMAND ${CMAKE_CXX_COMPILER} -print-resource-dir
-                    OUTPUT_VARIABLE _rocm_trace_resource_dir
-                    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-    set(CLR_ROCM_TRACE_RESOURCE_DIR "${_rocm_trace_resource_dir}")
-  endif()
-  add_custom_target(
-    rocm_trace_hip_codegen_check
-    COMMAND ${Python3_EXECUTABLE} ${CLR_ROCM_TRACE_DIR}/scripts/rocm_trace_gen.py
-            --config ${CMAKE_CURRENT_SOURCE_DIR}/rocm_trace_hip.yaml
-            --output-dir ${CMAKE_CURRENT_SOURCE_DIR} --check
-            -I ${PROJECT_BINARY_DIR}/include -I ${CMAKE_CURRENT_SOURCE_DIR}/../../include
-            -I ${HIP_COMMON_INCLUDE_DIR} -D __HIP_PLATFORM_AMD__
-            --resource-dir ${CLR_ROCM_TRACE_RESOURCE_DIR}
-    COMMENT "Checking the generated rocm_hip probes"
-    VERBATIM)
-  add_dependencies(amdhip64 rocm_trace_hip_codegen_check)
-endif()
+# Regenerating the probes and checking them: rocm_trace_hip_codegen.cmake.

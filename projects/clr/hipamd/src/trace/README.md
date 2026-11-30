@@ -49,13 +49,31 @@ logman stop hip -ets && tracerpt hip.etl -o hip.xml -of XML
 
 After changing `rocm_trace_hip.yaml`, or when `hip_api_trace.hpp` gains or changes an entry,
 regenerate and commit the result. A new entry fails every build, with `HIP_ENABLE_ROCM_TRACE` on
-or off, with "HipDispatchTable changed after the trace probes were generated":
+or off, with "HipDispatchTable changed after the trace probes were generated; regenerate them":
 `hip_api_trace.cpp` includes `hip_trace_probes.h`, which asserts the tables' sizes. A changed
 signature fails only a build with the probes, and a changed configuration only the codegen check
-below, which CI should run. From the repository root:
+below, which CI should run.
+
+In any CLR build directory:
 
 ```sh
-pip install -r shared/rocm-trace/scripts/requirements.txt
+pip install -r shared/rocm-trace/scripts/requirements.txt   # once: libclang, PyYAML
+cmake --build <build> --target rocm_trace_hip_regenerate
+```
+
+This rewrites `hip_trace_probes.h`, `.cpp` and `.json` here; commit them with the change. If the
+new entry returns values through pointers, list them as `out` in `rocm_trace_hip.yaml` and
+regenerate: an output belongs there only if the implementation writes it on every success path.
+Otherwise its inputs and result are recorded, and the outputs are not. When two changes add
+entries at once, resolve a conflict in the generated files by regenerating, not by merging them.
+
+The target needs a clang resource directory (libclang's builtin headers). CMake takes it from the
+compiler when it is clang, or from a clang in `ROCM_PATH`; otherwise set
+`CLR_ROCM_TRACE_RESOURCE_DIR` to the output of `clang -print-resource-dir`.
+`-DCLR_ROCM_TRACE_CODEGEN_CHECK=ON` makes every build run the generator with `--check` and fail if
+the checked-in files differ. Without a CLR build, from the repository root:
+
+```sh
 python3 shared/rocm-trace/scripts/rocm_trace_gen.py \
     --config projects/clr/hipamd/src/trace/rocm_trace_hip.yaml \
     --output-dir projects/clr/hipamd/src/trace \
@@ -63,5 +81,4 @@ python3 shared/rocm-trace/scripts/rocm_trace_gen.py \
     -D __HIP_PLATFORM_AMD__ --resource-dir "$(clang -print-resource-dir)"
 ```
 
-`<build>/hipamd/include` holds the build's `hip/hip_version.h`. `-DCLR_ROCM_TRACE_CODEGEN_CHECK=ON`
-makes the build run the same command with `--check`.
+`<build>/hipamd/include` holds the build's `hip/hip_version.h`.
