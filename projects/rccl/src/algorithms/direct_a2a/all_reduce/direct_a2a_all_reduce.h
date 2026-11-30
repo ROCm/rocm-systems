@@ -13,7 +13,11 @@
 struct ncclComm;
 
 constexpr size_t RCCL_DIRECT_A2A_DEFAULT_ONESHOT_THRESHOLD_BYTES = 1ULL << 16;
-constexpr size_t RCCL_DIRECT_A2A_TWO_RANK_MAX_BYTES = 1ULL << 22;
+// Default maximum message size per rank count: the USB4 crossover with the
+// standard path. Two ranks stop gaining above 64 KiB, three ranks lose to it
+// from 512 KiB, four ranks gain through 16 MiB.
+constexpr size_t RCCL_DIRECT_A2A_TWO_RANK_MAX_BYTES = 1ULL << 16;
+constexpr size_t RCCL_DIRECT_A2A_THREE_RANK_MAX_BYTES = 1ULL << 17;
 constexpr size_t RCCL_DIRECT_A2A_MAX_BYTES = 1ULL << 24;
 constexpr int RCCL_DIRECT_A2A_MIN_RANKS = 2;
 constexpr int RCCL_DIRECT_A2A_MAX_RANKS = 4;
@@ -31,9 +35,10 @@ ncclResult_t rcclDirectA2aAllReduceCommFini(struct ncclComm* comm);
 // separately reject grouped, implicit-order and graph-captured launches.
 bool rcclDirectA2aAllReduceEligible(struct ncclComm* comm, size_t count, ncclDataType_t datatype, ncclRedOp_t op);
 
-// Two-rank AllReduce uses one-shot through its rank-specific maximum. Other
-// supported rank counts use one-shot for small messages and two-shot
-// ReduceScatter + AllGather up to 16 MiB by default (override with
-// RCCL_DIRECT_A2A_MAX_BYTES, capped at 32 MiB).
+// Two-rank AllReduce uses one-shot through its maximum (64 KiB by default).
+// Three and four ranks use one-shot for small messages and two-shot
+// ReduceScatter + AllGather up to 128 KiB and 16 MiB by default.
+// RCCL_DIRECT_A2A_MAX_BYTES overrides the maximum for every rank count
+// (0 disables, capped at 32 MiB).
 ncclResult_t rcclDirectA2aAllReduce(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype,
                                     ncclRedOp_t op, struct ncclComm* comm, cudaStream_t stream);
