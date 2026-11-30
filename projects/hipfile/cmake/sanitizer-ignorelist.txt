@@ -11,5 +11,9 @@
 # conversions are defined behavior, but -fsanitize=integer reports them.
 # A conversion in hipFile's own code is still reported, even when it
 # happens in a call to the standard library.
+#
+# Clang 17 and earlier read the patterns as regular expressions rather
+# than globs, and reject "c++" as a malformed regex. "c[+][+]" matches
+# the literal "c++" in both formats.
 [implicit-conversion]
-src:*/include/c++/*
+src:*/include/c[+][+]/*
