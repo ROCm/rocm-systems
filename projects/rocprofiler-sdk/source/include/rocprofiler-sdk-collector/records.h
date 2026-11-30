@@ -121,7 +121,8 @@ typedef struct rocprofiler_collector_read_statistics_t
     uint64_t ambiguous_exits;        ///< exits not paired: events lost in between
     uint64_t unknown_calls;          ///< calls of APIs rocprofiler-sdk or the schema do not know
     uint32_t clock_stable;           ///< 0: the system was suspended while tracing
-    uint8_t  reserved_padding[28];
+    uint32_t traces_skipped;         ///< processes whose trace could not be read
+    uint8_t  reserved_padding[24];
 } rocprofiler_collector_read_statistics_t;
 
 /** @} */
@@ -135,13 +136,18 @@ typedef struct rocprofiler_collector_read_statistics_t
  * @brief Read the trace of a stopped collector and deliver its calls. Timestamps are
  * CLOCK_BOOTTIME, as in rocprofiler-sdk's records. Can be called more than once.
  *
+ * Each traced process has its own trace. One whose metadata cannot be decoded, such as that of
+ * a process that forked without exec and wrote over its parent's, is skipped with a warning and
+ * counted in rocprofiler_collector_read_statistics_t::traces_skipped; the others are read.
+ *
  * @param [in] collector The collector, after ::rocprofiler_collector_stop
  * @param [in] config What to read; see ::rocprofiler_collector_read_config_t
  * @param [out] statistics What the read found (may be NULL)
  * @return ::rocprofiler_collector_status_t
  * @retval ::ROCPROFILER_COLLECTOR_STATUS_ERROR_INVALID_STATE not stopped
  * @retval ::ROCPROFILER_COLLECTOR_STATUS_ERROR_PROBE_SCHEMA rocm_hip.json not found or invalid
- * @retval ::ROCPROFILER_COLLECTOR_STATUS_ERROR_TRACE the trace could not be decoded
+ * @retval ::ROCPROFILER_COLLECTOR_STATUS_ERROR_TRACE no process's trace could be decoded, or
+ * an event in one could not
  */
 rocprofiler_collector_status_t
 rocprofiler_collector_read(rocprofiler_collector_t                    collector,

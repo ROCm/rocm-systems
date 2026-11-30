@@ -82,16 +82,25 @@ read_hip_api_calls(const read_request&                      request,
         return ROCPROFILER_COLLECTOR_STATUS_ERROR_PROBE_SCHEMA;
     }
 
+    // One trace per process: a process whose metadata cannot be decoded (one that forked
+    // without exec, for example) is skipped, so that it does not lose the others.
     auto traces = std::vector<ctf::trace_ptr>{};
     for(const auto& dir : ctf::find_traces(request.trace_path))
     {
         auto source = std::make_shared<ctf::trace>();
         if(!ctf::load_trace(dir, source.get(), &error))
         {
-            ROCP_ERROR << "[rocprofiler-sdk-collector] " << error;
-            return ROCPROFILER_COLLECTOR_STATUS_ERROR_TRACE;
+            if(request.skipped_traces == nullptr || request.skipped_traces->insert(dir).second)
+                ROCP_WARNING << "[rocprofiler-sdk-collector] skipping a process's trace: " << error;
+            ++stats.traces_skipped;
+            continue;
         }
         traces.push_back(source);
+    }
+    if(traces.empty() && stats.traces_skipped > 0)
+    {
+        ROCP_ERROR << "[rocprofiler-sdk-collector] no process's trace could be read";
+        return ROCPROFILER_COLLECTOR_STATUS_ERROR_TRACE;
     }
 
     auto on_call = [&](const api_call& call) {
