@@ -108,6 +108,9 @@ try {
 catch (const FileAlreadyRegistered &) {
     return {hipFileHandleAlreadyRegistered, hipSuccess};
 }
+catch (const InvalidFileType &) {
+    return {hipFileInvalidFileType, hipSuccess};
+}
 catch (...) {
     return handle_exception();
 }

@@ -2,7 +2,7 @@
 //!
 //! These are the ready-to-use presets that let a fresh install `mirage
 //! run --profile <gpu>` without first hand-building a profile. Each
-//! pins a single GPU agent, is named after that agent, and targets the
+//! pins a single GPU agent and targets the
 //! rocjitsu software emulator, which works on every builtin agent.
 //!
 //! # They are generated, not stored
@@ -30,17 +30,16 @@ use mirage_core::emulator::{EmulatorDef, EmulatorKind, ExecMode};
 use mirage_core::profile::ProfileDef;
 use mirage_core::topology::TopologyDef;
 
-use crate::presets::{PRESETS, Preset};
+use crate::presets::{PROFILE_PRESETS, Preset};
 
 /// The emulator every builtin profile targets.
 const EMULATOR: &str = "rocjitsu";
 
-/// All builtin profiles, keyed by the name they are addressed by — the
-/// same name as the agent each one pins.
+/// All builtin profiles in name order, including aliases.
 pub fn profiles() -> Vec<(&'static str, ProfileDef)> {
-    PRESETS
+    PROFILE_PRESETS
         .iter()
-        .map(|preset| (preset.name, profile(preset)))
+        .map(|&(name, preset)| (name, profile(name, preset)))
         .collect()
 }
 
@@ -49,21 +48,16 @@ pub fn profiles() -> Vec<(&'static str, ProfileDef)> {
 /// Case-insensitive, as profile names are everywhere else.
 #[must_use]
 pub fn profile_named(name: &str) -> Option<ProfileDef> {
-    PRESETS
+    PROFILE_PRESETS
         .iter()
-        .find(|preset| preset.name.eq_ignore_ascii_case(name))
-        .map(profile)
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|&(key, preset)| profile(key, preset))
 }
 
 /// Build the single-GPU profile for one shipped config.
-fn profile(preset: &Preset) -> ProfileDef {
+fn profile(name: &str, preset: &Preset) -> ProfileDef {
     ProfileDef {
-        name: preset.name.to_string(),
-        // Seven profiles need telling apart, and the name alone does not
-        // do it: `gfx1151` names a file, not a machine. The GPU, the
-        // architecture rocjitsu emulates it as, and the config it comes
-        // from are the three things a user picking one wants, and the
-        // last is where they go to read the rest.
+        name: name.to_string(),
         description: Some(format!(
             "{} ({}), from RocJITsu's configs/{}.json",
             preset.marketing_name, preset.arch, preset.stem
@@ -93,28 +87,29 @@ mod tests {
 
     use super::*;
 
-    /// There is exactly one profile per builtin agent, and it pins that
-    /// agent. A profile naming an agent mirage does not ship is a
-    /// dangling reference the first `mirage run` would meet.
     #[test]
-    fn every_profile_pins_the_agent_it_is_named_after() {
-        let agents: Vec<&str> = crate::agents::agents()
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        let profiles = profiles();
-        assert_eq!(
-            profiles.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
-            agents,
-            "one profile per agent"
-        );
-        for (name, profile) in profiles {
+    fn canonical_profiles_pin_their_agents() {
+        for (name, _) in crate::agents::agents() {
+            let profile = profile_named(name).unwrap();
             let MaybeRef::Owned(topology) = &profile.emulator.topology else {
                 panic!("builtin profile {name} must carry its topology inline");
             };
             assert_eq!(topology.agent, MaybeRef::Ref(name.to_string()));
             assert_eq!(topology.total_gpus(), 1);
             assert_eq!(profile.name, name);
+        }
+    }
+
+    #[test]
+    fn strix_halo_profiles_select_the_8060s() {
+        let mut canonical = profile_named("gfx1151_8060s").unwrap();
+        let MaybeRef::Owned(topology) = &canonical.emulator.topology else {
+            panic!("expected inline topology");
+        };
+        assert_eq!(topology.agent, MaybeRef::Ref("gfx1151_8060s".to_string()));
+        for alias in ["gfx1151", "strix_halo"] {
+            canonical.name = alias.to_string();
+            assert_eq!(profile_named(&alias.to_uppercase()).unwrap(), canonical);
         }
     }
 
@@ -159,7 +154,7 @@ mod tests {
     /// the two questions `mirage profile list -l` exists to answer.
     #[test]
     fn descriptions_name_the_gpu_and_its_config() {
-        for preset in PRESETS {
+        for preset in crate::presets::PRESETS {
             let description = profile_named(preset.name).unwrap().description.unwrap();
             assert!(description.contains(preset.marketing_name), "{description}");
             assert!(
