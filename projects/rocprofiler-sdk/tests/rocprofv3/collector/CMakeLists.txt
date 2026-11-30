@@ -51,6 +51,19 @@ function(rocprofv3_collector_parity_test _name)
     set(_inprocess ${CMAKE_CURRENT_BINARY_DIR}/${_name}-in-process)
     set(_collector ${CMAKE_CURRENT_BINARY_DIR}/${_name}-collector)
 
+    # The files are named by process ID, which differs between runs: each run starts from
+    # an empty directory, or the validator would see the previous runs' processes too.
+    foreach(_run in-process collector)
+        rocprofiler_add_integration_execute_test(
+            rocprofv3-test-collector-${_name}-${_run}-clean
+            COMMAND ${CMAKE_COMMAND} -E rm -rf
+                    ${CMAKE_CURRENT_BINARY_DIR}/${_name}-${_run}
+            DEPENDS ${ARG_DEPENDS}
+            TIMEOUT 30
+            LABELS "integration-tests;collector"
+            FIXTURES_SETUP rocprofv3-test-collector-${_name}-${_run}-clean)
+    endforeach()
+
     rocprofiler_add_integration_execute_test(
         rocprofv3-test-collector-${_name}-in-process
         COMMAND $<TARGET_FILE:rocprofiler-sdk::rocprofv3> --hip-trace -d ${_inprocess} -o
@@ -58,7 +71,8 @@ function(rocprofv3_collector_parity_test _name)
         DEPENDS ${ARG_DEPENDS}
         TIMEOUT 120
         LABELS "integration-tests;collector"
-        FIXTURES_SETUP rocprofv3-test-collector-${_name})
+        FIXTURES_SETUP rocprofv3-test-collector-${_name}
+        FIXTURES_REQUIRED rocprofv3-test-collector-${_name}-in-process-clean)
 
     rocprofiler_add_integration_execute_test(
         rocprofv3-test-collector-${_name}-collector
@@ -69,7 +83,8 @@ function(rocprofv3_collector_parity_test _name)
         TIMEOUT 120
         LABELS "integration-tests;collector"
         SKIP_REGULAR_EXPRESSION "${collector-skip-regex}"
-        FIXTURES_SETUP rocprofv3-test-collector-${_name})
+        FIXTURES_SETUP rocprofv3-test-collector-${_name}
+        FIXTURES_REQUIRED rocprofv3-test-collector-${_name}-collector-clean)
 
     rocprofiler_add_integration_validate_test(
         rocprofv3-test-collector-${_name}
