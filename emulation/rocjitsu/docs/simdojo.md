@@ -6,6 +6,52 @@ Simulation (PDES) [2][3] with Lower Bound on Time Stamp (LBTS)
 synchronization. Untimed (functional) components participate in the same
 event loop via the `Functional<Base>` CRTP mixin.
 
+Simdojo is a header-only C++20 library. Link the CMake target `simdojo` to
+inherit its headers and thread requirements. Include `simdojo/sim/port.h` for
+endpoints, `simdojo/sim/topology.h` for wiring and partitioning, or
+`simdojo/sim/simulation.h` to run an engine.
+
+## Out-of-tree CMake consumers
+
+Add the Simdojo subdirectory with an explicit binary directory, then link its
+interface target. Simdojo finds `Threads` and adds the sibling `lib/util` target
+when the parent project has not already provided it. Keep both directories from
+the same rocjitsu checkout; the full rocjitsu build is not required.
+
+```cmake
+cmake_minimum_required(VERSION 3.22)
+project(my_simulation LANGUAGES CXX)
+
+set(ROCJITSU_SOURCE_DIR "/path/to/rocm-systems/emulation/rocjitsu")
+add_subdirectory(
+    "${ROCJITSU_SOURCE_DIR}/lib/simdojo"
+    "${CMAKE_CURRENT_BINARY_DIR}/simdojo"
+)
+add_executable(my_simulation main.cpp)
+target_link_libraries(my_simulation PRIVATE simdojo)
+```
+
+For example, this `main.cpp` creates and runs an empty single-threaded model:
+
+```cpp
+#include "simdojo/sim/simulation.h"
+
+#include <memory>
+
+int main() {
+  simdojo::SimulationEngine engine({.num_threads = 1});
+  engine.topology().set_root(std::make_unique<simdojo::CompositeComponent>("model"));
+  if (engine.create().failed())
+    return 1;
+  engine.run();
+}
+```
+
+Configure from any directory with `cmake -S /path/to/my_simulation -B /path/to/build`,
+then run `cmake --build /path/to/build`. The target supplies C++20, utility headers,
+and thread linkage transitively; no `find_package(Threads)` or separate
+`add_subdirectory(lib/util)` call is needed in the consumer.
+
 ## File Overview
 
 | File | Purpose |
@@ -23,8 +69,7 @@ event loop via the `Functional<Base>` CRTP mixin.
 | `functional.h` | `Functional<Base>` CRTP mixin for untimed components |
 | `exec_mode.h` | ExecMode enum (FUNCTIONAL, CLOCKED) and `ExecBase<Mode, Base>` alias |
 | `pacing_controller.h` | PacingController - PI-controlled wall-clock pacing with token bucket burst absorption |
-| `simulation.h` | PartitionContext, SimulationEngine |
-| `simulation.cpp` | Engine run loop, event dispatch, LBTS computation (multi-threaded) |
+| `simulation.h` | SimulationEngine, partition contexts, event dispatch, and worker synchronization |
 | `components/memory_interface.h` | MemoryInterface - abstract byte-addressed memory controller |
 | `components/cache.h` | `Cache<NumSets, Assoc, LineSizeBits>` - set-associative cache template |
 | `components/sparse_memory.h` | SparseMemory - page-allocated flat address space |

@@ -81,7 +81,7 @@ private:
   std::atomic<bool> idle_wakeup_{false};
 
   /// @brief Drain all incoming queues into the local event queue.
-  void drain_incoming();
+  inline void drain_incoming();
 };
 
 /// @brief The main simulation engine.
@@ -141,9 +141,9 @@ public:
 
   /// @brief Construct with config. Caller populates topology(), then calls create().
   /// @param config Engine configuration parameters.
-  explicit SimulationEngine(Config config);
+  inline explicit SimulationEngine(Config config);
 
-  ~SimulationEngine();
+  inline ~SimulationEngine();
 
   SimulationEngine(const SimulationEngine &) = delete;
   SimulationEngine &operator=(const SimulationEngine &) = delete;
@@ -167,7 +167,7 @@ public:
   /// component engine pointers.
   /// Component initialization failures are diagnosed and cleaned up before returning.
   /// Lifecycle hooks and event callbacks must not throw.
-  util::Result create(util::DiagnosticEmitter emit_error = {});
+  inline util::Result create(util::DiagnosticEmitter emit_error = {});
 
   /// @brief Tear down engine state (shutdown components, join workers).
   ///
@@ -175,7 +175,7 @@ public:
   /// Called automatically by the destructor if still built.
   /// Requires run() or step() to have returned; use request_exit() to stop a
   /// running engine from another thread, then join that thread before shutdown().
-  void shutdown();
+  inline void shutdown();
 
   /// @brief Return whether the engine has been created and is ready for execution.
   /// @retval true Engine is created and ready for run() or step().
@@ -198,7 +198,7 @@ public:
   /// @details Starts all components (initialization happens in create()),
   /// then enters the PDES epoch loop. Components are shut down on return.
   /// @returns An ExitStatus describing why the simulation stopped.
-  ExitStatus run();
+  inline ExitStatus run();
 
   /// @brief Block until run() (or step()'s first call) has completed component
   /// startup.
@@ -213,7 +213,7 @@ public:
   /// or the embedding reported a failure before startup completed.
   /// A false return means the engine is NOT running and the
   /// embedding must unwind rather than publish the device.
-  [[nodiscard]] bool wait_until_started() const;
+  [[nodiscard]] inline bool wait_until_started() const;
 
   /// @brief Latch readiness only if nothing has latched it yet.
   /// @details Liveness backstop for an embedding that runs the engine on its own
@@ -228,7 +228,7 @@ public:
   /// run()/step() use as their terminal guard, so latching without a status would
   /// leave the create() default in place and report a generation that never started
   /// as a clean run.
-  void latch_startup_if_unlatched(bool failed);
+  inline void latch_startup_if_unlatched(bool failed);
 
   /// @brief Process all events at the next event time (single-threaded only).
   ///
@@ -241,7 +241,7 @@ public:
   /// ExitCause::ACTIVE_PRIMARY_STALL at the last processed tick.
   /// @retval true Simulation can continue.
   /// @retval false Simulation is done (query last_exit() for details).
-  bool step();
+  inline bool step();
 
   /// @brief Request the simulation to stop.
   ///
@@ -249,7 +249,7 @@ public:
   /// handler via flag).
   /// @param reason Human-readable reason for stopping.
   /// @param code Exit code (0 = success).
-  void request_exit(std::string reason, int code = 0);
+  inline void request_exit(std::string reason, int code = 0);
 
   /// @brief Register the calling component as a primary (work-producing).
   ///
@@ -258,20 +258,20 @@ public:
   /// primary_release(). A finite run can instead stop with
   /// ExitCause::ACTIVE_PRIMARY_STALL when no work remains before max_ticks.
   /// Must be called during initialize() or startup(), before the main simulation loop starts.
-  void register_as_primary();
+  inline void register_as_primary();
 
   /// @brief Release this primary (signal it is done producing work).
   ///
   /// @details Thread-safe. Decrements the active primary count. When all
   /// registered primaries have been released and pending work has drained,
   /// the engine can stop with ExitCause::ALL_PRIMARIES_COMPLETED.
-  void primary_release();
+  inline void primary_release();
 
   /// @brief Retain this primary (it has new work after a previous release).
   ///
   /// @details Thread-safe. Re-increments the active primary count, preventing
   /// termination until a subsequent primary_release().
-  void primary_retain();
+  inline void primary_retain();
 
   /// @brief Return the exit event from the last completed run() or step().
   /// @returns Const reference to the stored exit event.
@@ -290,8 +290,8 @@ public:
   /// @param event Reusable event descriptor.
   /// @param timestamp Simulation tick at which the event fires.
   /// @param message Optional message payload (ownership transferred).
-  void schedule_event_async(Event *event, Tick timestamp,
-                            std::unique_ptr<Message> message = nullptr);
+  inline void schedule_event_async(Event *event, Tick timestamp,
+                                   std::unique_ptr<Message> message = nullptr);
 
   /// @brief Enqueue an event from any thread at the current simulation time.
   ///
@@ -301,7 +301,7 @@ public:
   /// external stimulus (driver doorbells, host submissions).
   /// @param event Reusable event descriptor.
   /// @param message Optional message payload (ownership transferred).
-  void schedule_event_now(Event *event, std::unique_ptr<Message> message = nullptr);
+  inline void schedule_event_now(Event *event, std::unique_ptr<Message> message = nullptr);
 
   /// @brief Enqueue an event from any thread one tick after the current simulation time.
   ///
@@ -312,7 +312,7 @@ public:
   /// @ref TICK_MAX rather than wrapping to zero.
   /// @param event Reusable event descriptor.
   /// @param message Optional message payload (ownership transferred).
-  void schedule_event_next_tick(Event *event, std::unique_ptr<Message> message = nullptr);
+  inline void schedule_event_next_tick(Event *event, std::unique_ptr<Message> message = nullptr);
 
   /// @brief Deposit an event into another partition's cross-partition inbox.
   /// @param src_partition Source partition ID (selects the incoming queue).
@@ -364,18 +364,18 @@ public:
 
 private:
   /// @brief Worker loop executed by each partition thread.
-  void worker_loop(PartitionID partition_id);
+  inline void worker_loop(PartitionID partition_id);
 
   /// @brief Process a single heap entry: execute its event handler if present.
   /// @param ctx The partition context that owns the event queue.
   /// @param entry The heap entry to process.
-  void process_event(PartitionContext &ctx, EventQueueEntry &entry);
+  inline void process_event(PartitionContext &ctx, EventQueueEntry &entry);
 
   /// @brief Barrier completion function, runs in the last-arriving thread.
   ///
   /// @details Computes the new global LBTS from all partitions' local_next values,
   /// updates current_time_, runs service callbacks, and checks termination.
-  void barrier_completion();
+  inline void barrier_completion();
 
   /// @brief Wait out an epoch in which every partition published TICK_MAX.
   ///
@@ -383,19 +383,19 @@ private:
   /// parked in the barrier for its duration. Returns when async work, a primary
   /// release or an exit publication requires another epoch. Event and exit
   /// producers must change and notify context zero's publication flag.
-  void idle_wait_quiescent();
+  inline void idle_wait_quiescent();
 
   /// @brief Whether any partition has undrained async events.
-  bool any_async_pending() const;
+  inline bool any_async_pending() const;
 
   /// @brief Initialize components, stopping at the first failure.
-  util::Result initialize_components(util::DiagnosticEmitter emit_error);
+  inline util::Result initialize_components(util::DiagnosticEmitter emit_error);
 
   /// @brief Call startup() on all components across all partitions.
-  void startup_components();
+  inline void startup_components();
 
   /// @brief Shut down the initialized prefix exactly once, in reverse order.
-  void shutdown_components();
+  inline void shutdown_components();
 
   /// @brief Latch startup readiness and wake wait_until_started() observers.
   /// @details Publish the failure flag before readiness, so awakened observers
@@ -407,23 +407,23 @@ private:
   }
 
   /// @brief Drain all async event buffers into their partition queues (single-threaded).
-  void drain_async_events();
+  inline void drain_async_events();
 
   /// @brief Drain async events for a single partition, flooring timestamps.
   ///
   /// @details In multi-threaded mode, floors each async event timestamp at
   /// the last committed simulation tick or the partition's current tick,
   /// whichever is later.
-  void drain_async_for_partition(PartitionContext &ctx);
+  inline void drain_async_for_partition(PartitionContext &ctx);
 
   /// @brief Compute the safe minimum timestamp for async events in a partition.
   ///
   /// @details Returns current_time_ clamped to at least event_queue.current_tick().
   /// Returns 0 in single-threaded mode.
-  Tick compute_async_floor(const PartitionContext &ctx) const;
+  inline Tick compute_async_floor(const PartitionContext &ctx) const;
 
   /// @brief Record the cause of a successful simulation exit.
-  void set_exit(ExitCause cause, Tick tick, std::string message);
+  inline void set_exit(ExitCause cause, Tick tick, std::string message);
 
   /// @brief Record a terminal FAILURE status and mark the generation done, atomically.
   /// @details For terminal failures only, and unlike set_exit() it is last-writer-wins:
@@ -432,24 +432,24 @@ private:
   /// threw. Keeping first-writer-wins there would let run() report success for a
   /// generation whose components never started. done_ is stored in the same critical
   /// section because request_exit() gates its overwrite on reading it under this lock.
-  void set_terminal_exit(ExitReason reason, Tick tick, std::string message, int code);
+  inline void set_terminal_exit(ExitReason reason, Tick tick, std::string message, int code);
 
   /// @brief Check if all partitions are fully quiescent.
   ///
   /// @details Returns true only when all incoming queues are empty and no
   /// partition has processable local events. Called from the barrier
   /// completion function where all threads are synchronized.
-  bool is_fully_quiescent() const;
+  inline bool is_fully_quiescent() const;
 
   /// @brief Check end-of-sim conditions (primaries, max_ticks, quiescence).
   /// Sets exit event and done_ flag if simulation should stop.
   /// @param lbts The current or newly computed LBTS value.
   /// @retval true Simulation should stop.
   /// @retval false Simulation continues.
-  bool check_termination(Tick lbts);
+  inline bool check_termination(Tick lbts);
 
   /// @brief Set up partition contexts, async queues, and engine pointers.
-  util::Result setup_partitions(util::DiagnosticEmitter emit_error);
+  inline util::Result setup_partitions(util::DiagnosticEmitter emit_error);
 
   /// @brief Wake the idle worker or quiescent barrier completion.
   ///
@@ -458,7 +458,7 @@ private:
   /// The caller must already hold @ref contexts_mutex_ (shared or exclusive).
   /// @param pid The publication's partition, checked for liveness. The wake
   /// always targets context zero's shared flag.
-  void wake_partition_locked(PartitionID pid);
+  inline void wake_partition_locked(PartitionID pid);
 
   /// @brief Wake the idle engine, guarding against concurrent teardown.
   ///
@@ -466,7 +466,7 @@ private:
   /// destroyed by shutdown() between the bounds check and the notify.
   /// @param pid The publication's partition, checked for liveness. The wake
   /// always targets context zero's shared flag.
-  void wake_partition(PartitionID pid);
+  inline void wake_partition(PartitionID pid);
 
   Topology topology_; ///< The simulation topology.
   Config config_;     ///< Engine configuration.

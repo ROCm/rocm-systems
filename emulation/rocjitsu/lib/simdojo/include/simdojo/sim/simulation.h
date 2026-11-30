@@ -8,3 +8,5 @@
 
 #include "simdojo/sim/detail/simulation_decl.h"
 #include "simdojo/sim/topology.h"
+
+#include "simdojo/sim/detail/simulation_impl.h"

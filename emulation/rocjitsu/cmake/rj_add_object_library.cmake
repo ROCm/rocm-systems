@@ -38,7 +38,7 @@ endfunction()
 # Usage: rj_add_object_library(<name> <sources...>)
 function(rj_add_object_library name)
     add_library(${name} OBJECT ${ARGN})
-    _rj_configure_object_library(${name} util simdojo_headers)
+    _rj_configure_object_library(${name} util simdojo)
 endfunction()
 
 # Compile <sources> of <object-lib> without vptr checks as object library
@@ -215,7 +215,7 @@ function(rj_add_isa_target_registry name)
     _rj_configure_object_library(
         ${_composition_target}
         util
-        simdojo_headers
+        simdojo
         ${ARG_PROVIDERS}
     )
     target_include_directories(

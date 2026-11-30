@@ -72,11 +72,10 @@ foreach(_object_lib IN LISTS ROCJITSU_ANALYSIS_OBJECT_LIBS)
         PRIVATE $<TARGET_OBJECTS:${_object_lib}>
     )
 endforeach()
-# Generated ISA headers currently include simdojo types. This is a header-only
-# requirement; the simulation library is deliberately absent from the link.
+# Generated ISA headers expose Simdojo types to analysis consumers.
 target_link_libraries(
     rocjitsu_analysis_internal
-    PUBLIC util Threads::Threads simdojo_headers rocjitsu_kernel_descriptor_scan
+    PUBLIC util Threads::Threads simdojo rocjitsu_kernel_descriptor_scan
 )
 set_target_properties(
     rocjitsu_analysis_internal
@@ -185,7 +184,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             rocjitsu_kernel_descriptor_scan
             rocjitsu_kernarg_extension
             rocjitsu_amdhsa_metadata
-            simdojo_headers
+            simdojo
             util
             Threads::Threads
     )

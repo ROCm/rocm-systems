@@ -72,6 +72,6 @@ target_sources(
 )
 target_link_libraries(
     rocjitsu_consan_compiler
-    PUBLIC rocjitsu_consan_image rocjitsu_dbt_internal simdojo_headers
+    PUBLIC rocjitsu_consan_image rocjitsu_dbt_internal simdojo
 )
 rj_configure_target(rocjitsu_consan_compiler PRIVATE_INCLUDES WARNINGS HIDDEN)

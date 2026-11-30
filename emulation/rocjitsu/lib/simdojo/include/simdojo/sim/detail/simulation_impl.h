@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#pragma once
+
 #include "simdojo/sim/simulation.h"
 
 #include <algorithm>
@@ -12,30 +14,30 @@
 
 namespace simdojo {
 
-namespace {
+namespace detail {
 
-std::string link_endpoints(const Link &link) {
+inline std::string link_endpoints(const Link &link) {
   return link.src()->full_path() + " -> " + link.dst()->full_path();
 }
 
-} // namespace
+} // namespace detail
 
-void PartitionContext::drain_incoming() {
+inline void PartitionContext::drain_incoming() {
   for (auto &queue : incoming) {
     queue->drain_into(event_queue);
   }
 }
 
-SimulationEngine::SimulationEngine(Config config)
+inline SimulationEngine::SimulationEngine(Config config)
     : config_(config), pacer_(PacingController::Config{.ratio = config.wall_clock_ratio}) {}
 
-SimulationEngine::~SimulationEngine() {
+inline SimulationEngine::~SimulationEngine() {
   if (created_) {
     shutdown();
   }
 }
 
-util::Result SimulationEngine::create(util::DiagnosticEmitter emit_error) {
+inline util::Result SimulationEngine::create(util::DiagnosticEmitter emit_error) {
   assert(!created_ && "create() called twice without shutdown()");
   if (config_.num_threads == 0) {
     return emit_error.emit() << "SimulationEngine requires at least one worker thread";
@@ -76,7 +78,7 @@ util::Result SimulationEngine::create(util::DiagnosticEmitter emit_error) {
   return util::Result::success();
 }
 
-void SimulationEngine::shutdown() {
+inline void SimulationEngine::shutdown() {
   if (!created_) {
     return;
   }
@@ -105,7 +107,7 @@ void SimulationEngine::shutdown() {
   created_ = false;
 }
 
-util::Result SimulationEngine::setup_partitions(util::DiagnosticEmitter emit_error) {
+inline util::Result SimulationEngine::setup_partitions(util::DiagnosticEmitter emit_error) {
   const uint32_t num_threads = config_.num_threads;
   if (topology_.partitions().size() != num_threads) {
     return emit_error.emit()
@@ -117,10 +119,10 @@ util::Result SimulationEngine::setup_partitions(util::DiagnosticEmitter emit_err
     if (link->is_cross_partition()) {
       if (link->latency() == 0) {
         return emit_error.emit() << "SimulationEngine cross-partition link "
-                                 << link_endpoints(*link) << " requires positive latency";
+                                 << detail::link_endpoints(*link) << " requires positive latency";
       }
       if (dynamic_cast<QueuedLink *>(link.get()) != nullptr) {
-        return emit_error.emit() << "SimulationEngine QueuedLink " << link_endpoints(*link)
+        return emit_error.emit() << "SimulationEngine QueuedLink " << detail::link_endpoints(*link)
                                  << " must not cross partition boundaries";
       }
     }
@@ -145,7 +147,7 @@ util::Result SimulationEngine::setup_partitions(util::DiagnosticEmitter emit_err
   return util::Result::success();
 }
 
-ExitStatus SimulationEngine::run() {
+inline ExitStatus SimulationEngine::run() {
   assert(created_ && "run() called before create()");
   const uint32_t num_threads = config_.num_threads;
 
@@ -192,7 +194,7 @@ ExitStatus SimulationEngine::run() {
   return exit_status_;
 }
 
-void SimulationEngine::latch_startup_if_unlatched(bool failed) {
+inline void SimulationEngine::latch_startup_if_unlatched(bool failed) {
   if (startup_complete_.load(std::memory_order_acquire)) {
     return;
   }
@@ -205,14 +207,14 @@ void SimulationEngine::latch_startup_if_unlatched(bool failed) {
   latch_startup(failed);
 }
 
-bool SimulationEngine::wait_until_started() const {
+inline bool SimulationEngine::wait_until_started() const {
   while (!startup_complete_.load(std::memory_order_acquire)) {
     startup_complete_.wait(false, std::memory_order_acquire);
   }
   return !startup_failed_.load(std::memory_order_acquire);
 }
 
-bool SimulationEngine::step() {
+inline bool SimulationEngine::step() {
   assert(created_ && "step() called before create()");
   assert(config_.num_threads == 1 && "step() requires single-threaded mode");
 
@@ -285,7 +287,7 @@ bool SimulationEngine::step() {
   return true;
 }
 
-void SimulationEngine::worker_loop(PartitionID partition_id) {
+inline void SimulationEngine::worker_loop(PartitionID partition_id) {
   PartitionContext &ctx = *contexts_[partition_id];
   uint32_t num_threads = config_.num_threads;
 
@@ -465,7 +467,7 @@ void SimulationEngine::worker_loop(PartitionID partition_id) {
   }
 }
 
-void SimulationEngine::barrier_completion() {
+inline void SimulationEngine::barrier_completion() {
   // Workers have published their local and outgoing bounds. Include buffered
   // callbacks before advancing the bound, which would floor their timestamps.
   Tick new_lbts = TICK_MAX;
@@ -503,7 +505,7 @@ void SimulationEngine::barrier_completion() {
   }
 }
 
-void SimulationEngine::idle_wait_quiescent() {
+inline void SimulationEngine::idle_wait_quiescent() {
   // Every partition published TICK_MAX, so nothing in the simulation can advance
   // until a foreign thread posts an async event -- a doorbell, a primary
   // releasing, or request_exit(). Without a wait here the epoch loop runs flat
@@ -532,7 +534,7 @@ void SimulationEngine::idle_wait_quiescent() {
   }
 }
 
-bool SimulationEngine::any_async_pending() const {
+inline bool SimulationEngine::any_async_pending() const {
   for (const auto &aq : async_queues_) {
     if (aq->pending.load(std::memory_order_acquire)) {
       return true;
@@ -541,7 +543,7 @@ bool SimulationEngine::any_async_pending() const {
   return false;
 }
 
-void SimulationEngine::process_event(PartitionContext &ctx, EventQueueEntry &entry) {
+inline void SimulationEngine::process_event(PartitionContext &ctx, EventQueueEntry &entry) {
   ctx.event_queue.set_current_tick(entry.timestamp);
   if (config_.num_threads == 1) {
     current_time_.store(entry.timestamp, std::memory_order_release);
@@ -552,12 +554,12 @@ void SimulationEngine::process_event(PartitionContext &ctx, EventQueueEntry &ent
   }
 }
 
-void SimulationEngine::register_as_primary() {
+inline void SimulationEngine::register_as_primary() {
   active_primaries_.fetch_add(1, std::memory_order_release);
   has_primaries_.store(true, std::memory_order_release);
 }
 
-void SimulationEngine::primary_release() {
+inline void SimulationEngine::primary_release() {
   [[maybe_unused]] uint32_t prev = active_primaries_.fetch_sub(1, std::memory_order_release);
   assert(prev > 0 && "primary_release called without matching register_as_primary or retain");
   // Wake idle engine so it can check termination (e.g., doorbell monitor releasing primary).
@@ -566,11 +568,11 @@ void SimulationEngine::primary_release() {
   }
 }
 
-void SimulationEngine::primary_retain() {
+inline void SimulationEngine::primary_retain() {
   active_primaries_.fetch_add(1, std::memory_order_release);
 }
 
-bool SimulationEngine::is_fully_quiescent() const {
+inline bool SimulationEngine::is_fully_quiescent() const {
   for (auto &ctx : contexts_) {
     // Check incoming queues for undelivered cross-partition messages.
     for (auto &q : ctx->incoming) {
@@ -590,7 +592,7 @@ bool SimulationEngine::is_fully_quiescent() const {
   return true;
 }
 
-bool SimulationEngine::check_termination(Tick lbts) {
+inline bool SimulationEngine::check_termination(Tick lbts) {
   if (any_async_pending()) {
     return false;
   }
@@ -636,7 +638,7 @@ bool SimulationEngine::check_termination(Tick lbts) {
   return false;
 }
 
-void SimulationEngine::wake_partition_locked(PartitionID pid) {
+inline void SimulationEngine::wake_partition_locked(PartitionID pid) {
   if (pid >= contexts_.size()) {
     return;
   }
@@ -649,12 +651,12 @@ void SimulationEngine::wake_partition_locked(PartitionID pid) {
   ctx.idle_wakeup_.notify_one();
 }
 
-void SimulationEngine::wake_partition(PartitionID pid) {
+inline void SimulationEngine::wake_partition(PartitionID pid) {
   std::shared_lock<std::shared_mutex> lock(contexts_mutex_);
   wake_partition_locked(pid);
 }
 
-void SimulationEngine::request_exit(std::string reason, int code) {
+inline void SimulationEngine::request_exit(std::string reason, int code) {
   Tick tick = current_time_.load(std::memory_order_acquire);
   {
     std::lock_guard<std::mutex> lock(exit_mutex_);
@@ -673,8 +675,8 @@ void SimulationEngine::request_exit(std::string reason, int code) {
   wake_partition(0);
 }
 
-void SimulationEngine::schedule_event_async(Event *event, Tick timestamp,
-                                            std::unique_ptr<Message> message) {
+inline void SimulationEngine::schedule_event_async(Event *event, Tick timestamp,
+                                                   std::unique_ptr<Message> message) {
   Component *target = event->target();
   assert(target != nullptr && "schedule_event_async: event has no target component");
   PartitionID pid = target->partition_id();
@@ -703,13 +705,14 @@ void SimulationEngine::schedule_event_async(Event *event, Tick timestamp,
   wake_partition_locked(pid);
 }
 
-void SimulationEngine::schedule_event_now(Event *event, std::unique_ptr<Message> message) {
+inline void SimulationEngine::schedule_event_now(Event *event, std::unique_ptr<Message> message) {
   Tick timestamp =
       pacer_.enabled() ? pacer_.sim_tick_now() : current_time_.load(std::memory_order_acquire);
   schedule_event_async(event, timestamp, std::move(message));
 }
 
-void SimulationEngine::schedule_event_next_tick(Event *event, std::unique_ptr<Message> message) {
+inline void SimulationEngine::schedule_event_next_tick(Event *event,
+                                                       std::unique_ptr<Message> message) {
   Tick timestamp =
       pacer_.enabled() ? pacer_.sim_tick_now() : current_time_.load(std::memory_order_acquire);
   if (timestamp != TICK_MAX) {
@@ -718,7 +721,7 @@ void SimulationEngine::schedule_event_next_tick(Event *event, std::unique_ptr<Me
   schedule_event_async(event, timestamp, std::move(message));
 }
 
-void SimulationEngine::drain_async_events() {
+inline void SimulationEngine::drain_async_events() {
   for (uint32_t i = 0; i < async_queues_.size(); ++i) {
     auto &aq = *async_queues_[i];
     if (!aq.pending.load(std::memory_order_acquire)) {
@@ -737,7 +740,7 @@ void SimulationEngine::drain_async_events() {
   }
 }
 
-void SimulationEngine::set_exit(ExitCause cause, Tick tick, std::string message) {
+inline void SimulationEngine::set_exit(ExitCause cause, Tick tick, std::string message) {
   std::lock_guard<std::mutex> lock(exit_mutex_);
   // First writer wins. Use an explicit flag rather than message.empty() to
   // avoid false negatives when the message string happens to be empty.
@@ -747,8 +750,8 @@ void SimulationEngine::set_exit(ExitCause cause, Tick tick, std::string message)
   }
 }
 
-void SimulationEngine::set_terminal_exit(ExitReason reason, Tick tick, std::string message,
-                                         int code) {
+inline void SimulationEngine::set_terminal_exit(ExitReason reason, Tick tick, std::string message,
+                                                int code) {
   std::lock_guard<std::mutex> lock(exit_mutex_);
   // Deliberately NOT first-writer-wins, unlike set_exit(). Only terminal failures
   // reach here, and a terminal failure outranks whatever was recorded before it: a
@@ -764,7 +767,7 @@ void SimulationEngine::set_terminal_exit(ExitReason reason, Tick tick, std::stri
   done_.store(true, std::memory_order_release);
 }
 
-util::Result SimulationEngine::initialize_components(util::DiagnosticEmitter emit_error) {
+inline util::Result SimulationEngine::initialize_components(util::DiagnosticEmitter emit_error) {
   for (auto &part : topology_.partitions()) {
     for (auto *comp : part.components) {
       // Include the failing hook so shutdown releases its partial resources too.
@@ -777,7 +780,7 @@ util::Result SimulationEngine::initialize_components(util::DiagnosticEmitter emi
   return util::Result::success();
 }
 
-void SimulationEngine::startup_components() {
+inline void SimulationEngine::startup_components() {
   for (auto &part : topology_.partitions()) {
     for (auto *comp : part.components) {
       comp->startup();
@@ -785,7 +788,7 @@ void SimulationEngine::startup_components() {
   }
 }
 
-void SimulationEngine::shutdown_components() {
+inline void SimulationEngine::shutdown_components() {
   // The initialized prefix includes a hook that returned failure. Skip every
   // component after that prefix, then release the prefix in reverse order.
   auto &partitions = topology_.partitions();
@@ -803,7 +806,7 @@ void SimulationEngine::shutdown_components() {
   }
 }
 
-Tick SimulationEngine::compute_async_floor(const PartitionContext &ctx) const {
+inline Tick SimulationEngine::compute_async_floor(const PartitionContext &ctx) const {
   if (config_.num_threads == 1) {
     return 0;
   }
@@ -812,7 +815,7 @@ Tick SimulationEngine::compute_async_floor(const PartitionContext &ctx) const {
   return std::max(ctx.event_queue.current_tick(), current_time_.load(std::memory_order_acquire));
 }
 
-void SimulationEngine::drain_async_for_partition(PartitionContext &ctx) {
+inline void SimulationEngine::drain_async_for_partition(PartitionContext &ctx) {
   auto &aq = *async_queues_[ctx.partition_id];
   if (!aq.pending.load(std::memory_order_acquire)) {
     return;

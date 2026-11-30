@@ -109,6 +109,49 @@ if(ROCJITSU_ENABLE_PERFSIM_PLUGIN)
     list(APPEND RJ_OBJECT_LIBS rocjitsu_plugin_perfsim)
 endif()
 
+# An OBJECT library would satisfy the link test by supplying its own definitions.
+get_target_property(_simdojo_type simdojo TYPE)
+if(NOT _simdojo_type STREQUAL "INTERFACE_LIBRARY")
+    message(
+        FATAL_ERROR
+        "Simdojo consumers must build against a header-only interface target"
+    )
+endif()
+
+if(NOT CMAKE_CROSSCOMPILING)
+    add_test(
+        NAME cmake.simdojo_consumer
+        COMMAND
+            ${CMAKE_COMMAND}
+            "-DSIMDOJO_SOURCE_DIR=${PROJECT_SOURCE_DIR}/lib/simdojo"
+            "-DTEST_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}/simdojo_consumer"
+            "-DTEST_GENERATOR=${CMAKE_GENERATOR}"
+            "-DTEST_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+            "-DTEST_CXX_COMPILER_ARG1=${CMAKE_CXX_COMPILER_ARG1}"
+            "-DTEST_CONFIG=$<CONFIG>" -P
+            "${CMAKE_CURRENT_SOURCE_DIR}/check_simdojo_consumer.cmake"
+    )
+endif()
+
+# Compile a model and its engine in separate translation units.
+add_executable(
+    simdojo_header_only_test
+    simdojo/header_only_model.cpp
+    simdojo/header_only_test.cpp
+)
+target_link_libraries(
+    simdojo_header_only_test
+    PRIVATE simdojo GTest::gtest_main
+)
+rj_configure_target(simdojo_header_only_test WARNINGS)
+rj_add_gtest_tests(simdojo_header_only_test)
+if(RJ_INSTALL_TESTS)
+    file(
+        APPEND "${RJ_INSTALL_CTEST_FILE}"
+        "include(\"simdojo_header_only_test.cmake\")\n"
+    )
+endif()
+
 # --- Unit / integration test suite ---
 
 # Host-only coverage for the TCP rendezvous used by the HIP RCCL rank test.
@@ -1341,7 +1384,7 @@ target_link_libraries(
     PRIVATE
         rocjitsu_dbt_internal
         rocjitsu_amdgpu_isa_model_registry
-        simdojo_headers
+        simdojo
         GTest::gtest_main
 )
 rj_configure_target(rocjitsu_text_edit_tests PRIVATE_INCLUDES WARNINGS)
@@ -1373,7 +1416,7 @@ target_link_libraries(
     PRIVATE
         rocjitsu_dbt_internal
         rocjitsu_amdgpu_isa_model_registry
-        simdojo_headers
+        simdojo
         GTest::gtest_main
 )
 rj_configure_target(rocjitsu_fault_injection_tests PRIVATE_INCLUDES WARNINGS)
@@ -1427,7 +1470,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         PRIVATE
             rocjitsu_dbt_internal
             rocjitsu_amdgpu_isa_model_registry
-            simdojo_headers
+            simdojo
             GTest::gtest_main
     )
     rj_add_test_path(rocjitsu_fault_mutation_cli_tests RJ_CODE_MUTATE_PATH "$<TARGET_FILE:rj_code_mutate>")
@@ -1552,7 +1595,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
     target_link_libraries(
         cache_allocation_failure_test
-        PRIVATE simdojo_headers GTest::gtest_main
+        PRIVATE simdojo GTest::gtest_main
     )
     target_compile_options(
         cache_allocation_failure_test
@@ -1579,7 +1622,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             PRIVATE
                 rocjitsu_cdna5_test_archive
                 rocjitsu_dbt_internal
-                simdojo_headers
+                simdojo
                 GTest::gtest_main
         )
         rj_configure_target(${target} PRIVATE_INCLUDES WARNINGS)
@@ -1781,10 +1824,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
     target_link_libraries(
         rocjitsu_downstream_isa_registry_fixture
-        PRIVATE
-            rocjitsu_isa
-            rocjitsu_downstream_registry_fixture
-            simdojo_headers
+        PRIVATE rocjitsu_isa rocjitsu_downstream_registry_fixture simdojo
     )
     rj_configure_target(rocjitsu_downstream_isa_registry_fixture LIB)
 
@@ -1798,10 +1838,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
     target_link_libraries(
         rocjitsu_narrow_isa_registry_fixture
-        PRIVATE
-            rocjitsu_dbt_internal
-            rocjitsu_cdna5_model_registry
-            simdojo_headers
+        PRIVATE rocjitsu_dbt_internal rocjitsu_cdna5_model_registry simdojo
     )
     rj_configure_target(rocjitsu_narrow_isa_registry_fixture LIB)
 
@@ -2565,7 +2602,7 @@ rj_add_test_path(rocjitsu_tests RJ_FORCE_SCALAR_PROBE_MODULE "$<TARGET_FILE:util
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(operand_delegate_probe MODULE operand_delegate_probe.cpp)
-    target_link_libraries(operand_delegate_probe PRIVATE util simdojo_headers)
+    target_link_libraries(operand_delegate_probe PRIVATE util simdojo)
     rj_configure_target(operand_delegate_probe LIB)
     # The probe enters the executable's delegate scope without linking another
     # simulator image. Keep the export limited to that shared state accessor.
@@ -2599,7 +2636,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # cannot hide unresolved simulator symbols in the standalone module.
     target_link_libraries(
         standalone_plugin_abi_test
-        PRIVATE util simdojo_headers ${CMAKE_DL_LIBS}
+        PRIVATE util simdojo ${CMAKE_DL_LIBS}
     )
     rj_configure_target(standalone_plugin_abi_test TEST)
     add_dependencies(standalone_plugin_abi_test rocjitsu_plugin_race_so)
@@ -2615,7 +2652,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(register_observer_probe MODULE register_observer_probe.cpp)
     target_link_libraries(
         register_observer_probe
-        PRIVATE util simdojo_headers rj_arith_headers
+        PRIVATE util simdojo rj_arith_headers
     )
     rj_configure_target(register_observer_probe LIB)
 
