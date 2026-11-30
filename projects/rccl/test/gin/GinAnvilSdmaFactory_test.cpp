@@ -115,9 +115,11 @@ int mockAllgatherPeerTable(void* ctx, void* buf, size_t) {
 
 int mockAllgatherDevice0AtRank1(void* ctx, void* buf, size_t) {
   const int nRanks = static_cast<int>(reinterpret_cast<intptr_t>(ctx));
-  auto* devices = static_cast<int*>(buf);
+  auto* peers = static_cast<gin_anvil_sdma_peer_t*>(buf);
+  const gin_anvil_sdma_peer_t* self = ownRecord(peers, nRanks);
+  const uint64_t host = self ? self->host_id : 0;
   for (int rank = 0; rank < nRanks; ++rank) {
-    if (devices[rank] < 0) devices[rank] = rank == 0 ? 1 : rank;
+    if (peers[rank].device_id < 0) peers[rank] = gin_anvil_sdma_peer_t{rank == 0 ? 1 : rank, 0, host};
   }
   return 0;
 }
@@ -460,11 +462,12 @@ TEST(AnvilEngineChoice, LocalPeerQueuesGoOnTheLeastLoadedPreferredEngine) {
   int ndev = 0;
   ASSERT_EQ(hipGetDeviceCount(&ndev), hipSuccess);
   auto& anvil = sdma_anvil::anvil;
-  std::vector<int> dsts;
-  for (int d = 1; d < ndev && dsts.size() < 2; ++d) {
-    if (anvil.getSdmaQueue(0, d, 0) == nullptr) dsts.push_back(d);
+  if (ndev < 3) GTEST_SKIP() << "needs two local GPUs besides device 0";
+  const std::vector<int> dsts = {1, 2};
+  for (int d : dsts) {
+    anvil.disconnectDevice(d);
+    ASSERT_EQ(anvil.getSdmaQueue(0, d, 0), nullptr);
   }
-  if (dsts.size() < 2) GTEST_SKIP() << "needs two local GPUs that device 0 has no queue to yet";
 
   int checked = 0;
   for (int d : dsts) {
@@ -502,9 +505,11 @@ TEST_F(GinAnvilSdmaFactoryTest, Create_MultiRankTable_SameDevice) {
 
   auto allOnDevice0 = [](void* ctx, void* buf, size_t) -> int {
     const int nRanks = static_cast<int>(reinterpret_cast<intptr_t>(ctx));
-    auto* devs = static_cast<int*>(buf);
+    auto* peers = static_cast<gin_anvil_sdma_peer_t*>(buf);
+    const gin_anvil_sdma_peer_t* self = ownRecord(peers, nRanks);
+    const uint64_t host = self ? self->host_id : 0;
     for (int i = 0; i < nRanks; ++i) {
-      if (devs[i] < 0) devs[i] = 0;
+      if (peers[i].device_id < 0) peers[i] = gin_anvil_sdma_peer_t{0, 0, host};
     }
     return 0;
   };
