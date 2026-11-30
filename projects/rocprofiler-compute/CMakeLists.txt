@@ -1631,7 +1631,6 @@ install(
     PATTERN "*.rst"
     PATTERN "*.md"
     PATTERN "archive" EXCLUDE
-    PATTERN "design" EXCLUDE
     PATTERN "sphinx" EXCLUDE
     PATTERN "_templates" EXCLUDE
 )

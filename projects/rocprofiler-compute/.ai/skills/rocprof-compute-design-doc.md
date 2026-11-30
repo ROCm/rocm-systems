@@ -4,7 +4,7 @@ Follow **[`AGENTS.md`](../../AGENTS.md)** and the full redirect chain it referen
 
 ## When to use this
 
-Use this to write a design document under `docs/design/`. A high-level design (HLD)
+Use this to write a design document under `docs_dev/design/`. A high-level design (HLD)
 states the problem and the chosen design. A low-level design (LLD) says how to build
 that design and splits the work into PRs.
 
@@ -16,10 +16,10 @@ that design and splits the work into PRs.
      write the HLD first.
 
 2. **Read the template and the writing rules.**
-   - HLD: [`docs/design/hld-template.md`](../../docs/design/hld-template.md)
-   - LLD: [`docs/design/lld-template.md`](../../docs/design/lld-template.md)
+   - HLD: [`docs_dev/design/hld-template.md`](../../docs_dev/design/hld-template.md)
+   - LLD: [`docs_dev/design/lld-template.md`](../../docs_dev/design/lld-template.md)
    - Read [`writing-style.md`](../rules/writing-style.md) and the section it points to.
-   - Read one existing document of the same kind in `docs/design/` to see the level of
+   - Read one existing document of the same kind in `docs_dev/design/` to see the level of
      detail.
 
 3. **Ask for the technical requirements.**
@@ -30,7 +30,7 @@ that design and splits the work into PRs.
 
 4. **Research.**
    - Read the code and the docs that the design touches, and the related documents in
-     `docs/design/`.
+     `docs_dev/design/`.
    - HLD: find out how the system works today and which designs could meet the
      requirements. Look at how other tools solve the same problem when that helps.
    - LLD: find the modules, data models, and interfaces that change, and a way to split
@@ -47,7 +47,7 @@ that design and splits the work into PRs.
      before that.
 
 6. **Write the draft.**
-   - Save it as `docs/design/hld-<slug>.md` or `docs/design/lld-<slug>.md`, where the
+   - Save it as `docs_dev/design/hld-<slug>.md` or `docs_dev/design/lld-<slug>.md`, where the
      slug names the feature, for example `hld-torch-trace-collector.md`.
    - Follow the section order of the template. Replace the guidance bullets of the
      template with the content of the design.
