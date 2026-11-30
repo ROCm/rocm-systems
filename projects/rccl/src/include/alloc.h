@@ -961,8 +961,7 @@ finish:
 }
 #define ncclCudaMalloc(ptr, nelem, ...) ncclCudaMallocDebug(ptr, nelem, __FILE__, __LINE__, ##__VA_ARGS__)
 
-// [RCCL] Optional device work queued on the zeroing stream of a legacy (non-cuMem) ncclCudaCalloc, after the
-// memset and before the existing synchronize, so it adds no extra sync (used by p2p.cc to prime legacy IPC buffers).
+// [RCCL] Optional work queued after the legacy (non-cuMem) zeroing memset, before its synchronize (p2p.cc priming).
 typedef ncclResult_t (*ncclCallocPostZeroFn)(const void* ptr, size_t size, cudaStream_t stream);
 
 template <typename T>
