@@ -221,11 +221,12 @@ retain older-target GDS obligations and check the CDNA4 fallback policy.
 
 ## FLAT register readiness
 
-On RDNA1 through RDNA 3.5, each issued generic FLAT instruction occupies both
-VM or VS and LGKM. The runtime waits for both domains before permitting a
-consumer of the returned register, including a wave whose lanes all resolved
-to the same aperture. An instruction with empty EXEC still contributes both
-counter positions to a later partial wait.
+On RDNA1 through RDNA3.5, each issued generic FLAT instruction occupies both
+VM or VS and LGKM. A nonempty FLAT access whose resolved requests all use
+VMEM needs only the relevant VMEM wait for data completion. Unresolved
+addresses and waves with LDS requests require both domains for the whole
+result. An instruction with empty EXEC still contributes both counter
+positions to a later partial wait.
 
 On RDNA4 and CDNA5, generic FLAT occupies both DS and LOAD or STORE. Each
 domain retires its own lanes. For a mixed load with lane 0 in LDS and lane 1
@@ -239,8 +240,7 @@ This distinction also appears in LLVM's AMDGPU wait insertion:
 exclude the irrelevant address space when it is known from the memory operand.
 [`getEventsFor`](https://github.com/llvm/llvm-project/blob/1ac93e094347b45208f215c98038606432c87d60/llvm/lib/Target/AMDGPU/Utils/AMDGPUHWEvents.cpp#L110)
 then adds the relevant completion events. Unknown FLAT pointers require both.
-On targets with address-dependent result readiness, the runtime checker can
-also identify the return path from the actual request addresses.
+The runtime checkers identify the return path from the actual request addresses.
 
 A hardware probe on gfx1100 and gfx1201 used inline assembly to load LDS in even
 lanes and global memory in odd lanes, then immediately add to the returned value.
@@ -249,9 +249,9 @@ and all LDS-lane observations were correct. Waiting for both produced no errors;
 omitting both broke both lane groups. VMEM-only waits happened to leave both groups
 ready in this probe, which does not establish a guarantee for the LDS lanes.
 The gfx1201 result supports tracking lane readiness by address domain there.
-On gfx1100 the checker conservatively requires both waits for each returned
-lane, following the GFX11 guide even though the probe's LDS lanes succeeded
-with a DS wait alone. Neither capture measures CDNA completion.
+The legacy RDNA checker requires both waits for the whole result of a wave
+with LDS requests. The probe's LDS lanes succeeded with a DS wait alone.
+Neither capture measures CDNA completion.
 
 ## Producer accounting
 
