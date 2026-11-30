@@ -669,3 +669,74 @@ TEST(collector, reads_hip_api_records)
 
     EXPECT_EQ(rocprofiler_collector_destroy(handle), ROCPROFILER_COLLECTOR_STATUS_SUCCESS);
 }
+
+TEST(collector, reads_the_other_processes_when_one_trace_is_unreadable)
+{
+    SKIP_WITHOUT_SESSION_DAEMON();
+    SKIP_WITHOUT_TEST_APP();
+
+    const char* const hip_providers[] = {"rocm_hip", nullptr};
+    auto              dir             = scratch_dir{};
+    auto              config          = make_config(dir.path.c_str(), hip_providers);
+    auto              handle          = rocprofiler_collector_t{};
+    ASSERT_EQ(rocprofiler_collector_create(&config, &handle), ROCPROFILER_COLLECTOR_STATUS_SUCCESS);
+    ASSERT_EQ(rocprofiler_collector_start(handle), ROCPROFILER_COLLECTOR_STATUS_SUCCESS);
+    // The target and its child (fork and exec) each make 3 HIP calls, in their own traces.
+    const char* const argv[] = {test_app, "2", "0", "child", "hip", nullptr};
+    auto              pid    = 0;
+    ASSERT_EQ(rocprofiler_collector_launch(handle, argv, &pid),
+              ROCPROFILER_COLLECTOR_STATUS_SUCCESS);
+    auto exit_status = -1;
+    ASSERT_EQ(rocprofiler_collector_wait(handle, pid, &exit_status),
+              ROCPROFILER_COLLECTOR_STATUS_SUCCESS);
+    ASSERT_EQ(rocprofiler_collector_stop(handle), ROCPROFILER_COLLECTOR_STATUS_SUCCESS);
+
+    auto pids                    = std::vector<uint32_t>{};
+    auto read_config             = rocprofiler_collector_read_config_t{};
+    read_config.size             = sizeof(read_config);
+    read_config.schema_dir       = ROCPROFILER_COLLECTOR_TEST_SCHEMA_DIR;
+    read_config.user_data        = &pids;
+    read_config.hip_api_callback = [](const rocprofiler_buffer_tracing_hip_api_ext_record_t*,
+                                      const rocprofiler_collector_call_info_t* info,
+                                      void*                                    user_data) {
+        static_cast<std::vector<uint32_t>*>(user_data)->push_back(info->pid);
+    };
+    auto stats = rocprofiler_collector_read_statistics_t{};
+    ASSERT_EQ(rocprofiler_collector_read(handle, &read_config, &stats),
+              ROCPROFILER_COLLECTOR_STATUS_SUCCESS);
+    EXPECT_EQ(stats.calls, 6u);
+    EXPECT_EQ(stats.traces_skipped, 0u);
+
+    // The per-process trace directories are named <name>-<pid>-<date>.
+    auto parent_metadata = fs::path{};
+    auto child_metadata  = fs::path{};
+    for(const auto& entry : fs::directory_iterator{dir.path / "trace" / "ust" / "pid"})
+    {
+        auto name = entry.path().filename().string();
+        auto own  = name.find("-" + std::to_string(pid) + "-") != std::string::npos;
+        (own ? parent_metadata : child_metadata) = entry.path() / "metadata";
+    }
+    ASSERT_TRUE(fs::exists(parent_metadata));
+    ASSERT_TRUE(fs::exists(child_metadata));
+    auto corrupt = [](const fs::path& path) {
+        auto out = std::ofstream{path, std::ios::trunc};
+        out << "not CTF metadata {\n";
+    };
+
+    // The child's trace cannot be read: the target's calls are still delivered.
+    corrupt(child_metadata);
+    pids.clear();
+    stats = rocprofiler_collector_read_statistics_t{};
+    ASSERT_EQ(rocprofiler_collector_read(handle, &read_config, &stats),
+              ROCPROFILER_COLLECTOR_STATUS_SUCCESS);
+    EXPECT_EQ(stats.calls, 3u);
+    EXPECT_EQ(stats.traces_skipped, 1u);
+    EXPECT_EQ(pids, (std::vector<uint32_t>(3, static_cast<uint32_t>(pid))));
+
+    // Neither can be read.
+    corrupt(parent_metadata);
+    EXPECT_EQ(rocprofiler_collector_read(handle, &read_config, nullptr),
+              ROCPROFILER_COLLECTOR_STATUS_ERROR_TRACE);
+
+    EXPECT_EQ(rocprofiler_collector_destroy(handle), ROCPROFILER_COLLECTOR_STATUS_SUCCESS);
+}

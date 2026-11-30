@@ -74,18 +74,19 @@ constexpr uint64_t default_blocking_timeout_us = 1000000;
 
 struct collector_state
 {
-    uint64_t                   id            = 0;
-    std::string                output_dir    = {};
-    std::string                trace_path    = {};
-    session_daemon             daemon        = {};
-    trace_session              session       = {};
-    std::optional<std::string> previous_home = {};
-    bool                       stopped       = false;
-    std::set<int>              launched      = {};
-    std::vector<std::string>   target_env    = {};  // added to launched targets
-    clock_sample               start_clocks  = {};  // converts the trace's timestamps
-    clock_sample               stop_clocks   = {};
-    string_store               strings       = {};  // records' strings, until destroy
+    uint64_t                   id             = 0;
+    std::string                output_dir     = {};
+    std::string                trace_path     = {};
+    session_daemon             daemon         = {};
+    trace_session              session        = {};
+    std::optional<std::string> previous_home  = {};
+    bool                       stopped        = false;
+    std::set<int>              launched       = {};
+    std::vector<std::string>   target_env     = {};  // added to launched targets
+    clock_sample               start_clocks   = {};  // converts the trace's timestamps
+    clock_sample               stop_clocks    = {};
+    string_store               strings        = {};  // records' strings, until destroy
+    std::set<std::string>      skipped_traces = {};  // reported once, not on every read
 };
 
 std::mutex&
@@ -349,6 +350,7 @@ rocprofiler_collector_read(rocprofiler_collector_t                    collector,
     request.clocks     = collector::get_clock_conversion(state->start_clocks, state->stop_clocks);
     request.hip_api_callback = config->hip_api_callback;
     request.user_data        = config->user_data;
+    request.skipped_traces   = &state->skipped_traces;
     return collector::read_hip_api_calls(request, &state->strings, statistics);
 }
 
