@@ -64,15 +64,13 @@ __device__ __forceinline__ U system_relaxed_load(const U* src) {
   // A C-style cast is required here: Clang permits a generic-to-addrspace(1)
   // addrspacecast only through a C-style (or static_cast-like) cast, not
   // through reinterpret_cast.
-  return __scoped_atomic_load_n((GU*)src,
-                                __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+  return __scoped_atomic_load_n((GU*)src, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
 }
 
 template <typename U>
 __device__ __forceinline__ void system_relaxed_store(U* dst, U val) {
   using GU = U __attribute__((address_space(1)));
-  __scoped_atomic_store_n((GU*)dst, val,
-                          __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+  __scoped_atomic_store_n((GU*)dst, val, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
 }
 
 // read_value is a genuine global address (symmetric heap / IPC-mapped
@@ -87,54 +85,6 @@ __device__ __forceinline__ void refresh_volatile_sbyte(volatile int *assigned_va
 __device__ __forceinline__ void refresh_volatile_dwordx2(volatile uint64_t *assigned_value,
                                                          volatile uint64_t *read_value) {
   *assigned_value = system_relaxed_load(const_cast<const uint64_t*>(read_value));
-}
-
-template <typename T>
-__device__ __forceinline__ T uncached_load([[maybe_unused]] T* src) {
-  static_assert(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 ||
-                sizeof(T) == 8 || sizeof(T) == 16,
-                "uncached_load only supports 1/2/4/8/16-byte types");
-  if constexpr (sizeof(T) == 1) {
-    uint8_t val = system_relaxed_load(reinterpret_cast<const uint8_t*>(src));
-    return __builtin_bit_cast(T, val);
-  } else if constexpr (sizeof(T) == 2) {
-    uint16_t val = system_relaxed_load(reinterpret_cast<const uint16_t*>(src));
-    return __builtin_bit_cast(T, val);
-  } else if constexpr (sizeof(T) == 4) {
-    uint32_t val = system_relaxed_load(reinterpret_cast<const uint32_t*>(src));
-    return __builtin_bit_cast(T, val);
-  } else if constexpr (sizeof(T) == 8) {
-    uint64_t val = system_relaxed_load(reinterpret_cast<const uint64_t*>(src));
-    return __builtin_bit_cast(T, val);
-  } else {
-    // No native 128-bit atomic; keep the raw asm path.
-    T ret{};
-#if defined(__gfx90a__) || defined(__GFX11__)
-    asm volatile(
-        "global_load_dwordx4 %0 %1 off glc slc \n"
-        "s_waitcnt vmcnt(0)"
-        : "=&v"(ret)
-        : "v"(src)
-        : "memory");
-#endif
-#if defined(__gfx942__) || defined(__gfx950__)
-    asm volatile(
-        "global_load_dwordx4 %0 %1 off sc0 sc1 \n"
-        "s_waitcnt vmcnt(0)"
-        : "=&v"(ret)
-        : "v"(src)
-        : "memory");
-#endif
-#if defined(__GFX12__)
-    asm volatile(
-        "global_load_b128 %0 %1 off scope:SCOPE_SYS \n"
-        "s_wait_loadcnt 0x0" ROCSHMEM_XNACK_XCNT_WAIT
-        : "=&v"(ret)
-        : "v"(src)
-        : "memory");
-#endif
-    return ret;
-  }
 }
 
 __device__ __forceinline__ void __roc_flush() {
@@ -537,6 +487,15 @@ struct AsmAccess<1, LoadPolicy, StorePolicy> {
     llvm_amdgcn_raw_buffer_store_b8(val, rsrc, offset, 0, aux);
   }
 };
+
+template <typename T>
+__device__ __forceinline__ T uncached_load(T* src) {
+  static_assert(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 ||
+                sizeof(T) == 8 || sizeof(T) == 16,
+                "uncached_load only supports 1/2/4/8/16-byte types");
+  using Acc = AsmAccess<sizeof(T), CachePolicy::SystemScope>;
+  return __builtin_bit_cast(T, Acc::load(src));
+}
 
 }  // namespace rocshmem
 
