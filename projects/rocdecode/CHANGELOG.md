@@ -10,6 +10,7 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 * The `videoDecodeAsync` sample, which decodes with separate producer and consumer threads using the rocDecode parser and decoder APIs directly. It compares copying each frame in the display callback with passing the decoded surface pointer to the consumer without a copy. The new `video_decodeAsync-*` CTests show that the no-copy approach is unsafe.
 * A `--mem_type` option for the `run_rocDecode_Conformance.py` and `run_rocDecodeSamples.py` test scripts, which passes the output surface memory type to the samples as `-m` so conformance and performance runs can cover the copied modes as well as the default.
 * A `--mem-type` option for `validate.sh` and matching `m0`, `m1` and `m2` arguments for the `/validate` skill, which run the conformance phase once per listed output surface memory type, so a copied-mode failure that passes the default run is reported.
+* Support for gfx1251
 
 ### Resolved issues
 
@@ -21,6 +22,7 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 * Fixed `rocDecGetDecoderCaps` reporting every codec as unsupported when no VA decode profile could be probed. It now returns `ROCDEC_NOT_INITIALIZED` in that case, and the `videoDecodeCaps` sample exits with code 1. `RocVideoDecoder::CodecSupported()` now throws on a failed capability query instead of returning `false`.
 * Fixed the samples and the negative API tests building with no GPU targets when `AMDGPU_TARGETS` or `GPU_ARCHS` is set in the environment but empty. An empty value is now treated the same as an unset one and the default target list applies, so the `videoDecodeRGB` sample no longer fails with `hipErrorInvalidImage`.
 * Fixed the `RocVideoDecoder` utility returning skipped, repeated or corrupt frames after a decoder reconfigure in the `OUT_SURFACE_MEM_DEV_COPIED` and `OUT_SURFACE_MEM_HOST_COPIED` output modes, which affected HEVC streams with a repeated sequence header and VP9 streams with resolution changes.
+* Fixed the `videoDecodeMem` sample hanging at the end of IVF and MKV input with recent FFmpeg versions.
 
 ## rocDecode 1.12.0 for ROCm 10.2.0
 

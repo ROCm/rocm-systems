@@ -7,6 +7,7 @@
 * Added a Host backend that enables file I/O using host memory. `hipFileBufRegister` now accepts host memory. Only `hipFileRead()` and `hipFileWrite()` accept a host buffer; `hipFileReadAsync()` and `hipFileWriteAsync()` return `hipFileAsyncNotSupported` for one.
 * MD and LVM software RAID arrays running pass-through personalities whose member devices are all local NVMe are now fastpath capable, and `ais-check` reports them as such.
 * Added the `HIPFILE_DEVICE_STREAM_POOL_SIZE` environment variable, which sets the number of streams in the per-GPU pool that fallback I/O uses for its device copies. The default is 4; setting it to 0 selects the default.
+* Added NIXL to the [Frameworks and applications using hipFile](https://rocm.docs.amd.com/projects/hipFile/en/latest/reference/hipFile-integrations.html#frameworks-and-applications-using-hipfile) documentation. NIXL AIS storage backend moves data directly between GPU memory and files on ROCm using `hipFileRead()` and `hipFileWrite()`.
 
 ### Changed
 
@@ -37,6 +38,7 @@
 * `hipFileReadAsync()` and `hipFileWriteAsync()` on the null stream now finish the transfer before returning, as documented. Previously, they queued the transfer and returned before it finished.
 * The bandwidth reported by `ais-stats` and the Stats API (`hipFileGetStatsL1()`/`hipFileGetStatsL3()`, `read_bw_bytes_per_sec`/`write_bw_bytes_per_sec`) is now derived from the elapsed wall-clock time during which I/O was in flight, rather than the sum of the per-operation latencies. When several threads issue I/O concurrently, their operations overlap in time, as such, the old sum-of-latencies denominator understated the reported bandwidth by roughly the number of concurrent threads. Latency is unchanged. The per-size-bucket bandwidth histogram in the `ais-stats` report remains derived from per-operation latency and reflects per-I/O throughput, not aggregate concurrency. See [issue #11919](https://github.com/ROCm/rocm-systems/issues/11919).
 * The exported `hip::hipfile` CMake target no longer requires C++20 of the targets that link it. Previously, it carried hipFile's own C++ standard as a usage requirement, so CMake compiled every C++ target that linked it as at least C++20 (or the standard set by `HIPFILE_CXX_STANDARD`), even if that target asked for an older one. Consumers that relied on getting C++20 this way must now request it themselves, for example with `target_compile_features(<target> PRIVATE cxx_std_20)`.
+* Files on an ext4 file system mounted with `data=ordered` now use the fastpath when other mount options follow `data=` in the mount table (for example, `data=ordered,stripe=32`). Previously, hipFile couldn't recognize the journaling mode in that case, and all I/O to the file system silently used the fallback path. `ais-check` already reported these file systems correctly.
 * `hipfile.h` no longer triggers `-Wundef` when compiled as C++11 or C++14. Previously, it tested `__STDC_VERSION__`, which C++ doesn't define, so those builds failed with `-Wundef -Werror`.
 
 ### Removed

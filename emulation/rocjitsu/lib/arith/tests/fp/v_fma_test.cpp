@@ -156,6 +156,12 @@ template <bool Half, typename Call> static void check_guest_controls(Call call) 
                      r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], one + (rounding == RJ_ARITH_FP_ROUND_UP));
+      // Loose may keep host nearest rounding under the same guest control word.
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_LOOSE | rounding, 1, 0, r.v + 3, r.v, r.v + 1,
+                     r.v + 2, nullptr),
+                RJ_ARITH_SUCCESS);
+      expect_fp(r.v[3][0], one, Half ? 16 : 32, RJ_ARITH_SEMANTICS_LOOSE,
+                /*atol=*/0, /*rtol=*/Half ? 1e-3 : 1e-6);
     }
     for (uint64_t flushing :
          {uint64_t(0), RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS}) {
@@ -326,6 +332,10 @@ template <int Lanes, typename Call> void check_fma16_rounding_boundaries(Call ca
   };
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
+      // These goldens distinguish single rounding; Loose arithmetic is checked separately.
+      if (semantics == RJ_ARITH_SEMANTICS_LOOSE) {
+        continue;
+      }
       for (uint64_t fp_flags : {uint64_t{0}, RJ_ARITH_FP16_OVFL}) {
         for (const auto &sample : cases) {
           SCOPED_TRACE(testing::Message()
@@ -824,8 +834,7 @@ TEST(FpFmaF64, RoundedMinimumNormal) {
        {0x0020000000000000ULL, 0x0020000000000000ULL, 0, 0}},
   };
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY,
-                               RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    for (uint64_t semantics : hardware_semantics()) {
       for (const auto &test : cases) {
         for (unsigned rounding = 0; rounding < 4; ++rounding) {
           Registers<8, 32> r;
@@ -962,7 +971,8 @@ TEST(FpFmaF64Gfx11, CapturedTininess) {
 TEST(FpFmaF64Cdna, ScaledMinimumNormal) {
   using namespace rocjitsu::arith::test;
   for (auto cpu : supported_cpu_levels()) {
-    for (auto call : {rj_arith_v_fma_f64_w32_gfx942, rj_arith_v_fma_f64_w32_gfx1250}) {
+    for (auto call : {rj_arith_v_fma_f64_w32_gfx942, rj_arith_v_fma_f64_w32_gfx950,
+                      rj_arith_v_fma_f64_w32_gfx1250}) {
       // Output flushing precedes OMOD, which also canonicalizes tiny scaled results.
       for (bool flush_core : {false, true}) {
         if (call != rj_arith_v_fma_f64_w32_gfx1250) {
@@ -995,6 +1005,30 @@ TEST(FpFmaF64Cdna, ScaledMinimumNormal) {
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(r.v[6][0], 0U);
         EXPECT_EQ(r.v[7][0], rounding <= 1 ? 0x00100000U : 0U);
+      }
+    }
+  }
+}
+
+// Retain tiny-product and pre-packing flush witnesses from the retired VM helper tests.
+TEST(FpFmaF16, TinyProductAndOutputFlush) {
+  using namespace rocjitsu::arith::test;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t rounding :
+         {uint64_t(0), RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_DOWN, RJ_ARITH_FP_ROUND_ZERO}) {
+      Registers<4, 32> r{};
+      r.v[0][0] = r.v[1][0] = 1;
+      r.v[2][0] = 0x7bff;
+      const uint64_t flags = cpu | rounding | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+      ASSERT_EQ(rj_arith_v_fma_f16_w32_gfx12(flags, 1, 0, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(uint16_t(r.v[3][0]), rounding == RJ_ARITH_FP_ROUND_UP ? 0x7c00U : 0x7bffU);
+      for (uint32_t sign : {0U, 0x8000U}) {
+        r.v[1][0] = r.v[2][0] = sign | 0x03ff;
+        ASSERT_EQ(rj_arith_v_fma_f16_w32_gfx12(flags | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1, 0,
+                                               r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(uint16_t(r.v[3][0]), sign);
       }
     }
   }

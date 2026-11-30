@@ -1321,6 +1321,8 @@ static void showVersion() {
 NCCL_PARAM(MNNVLUUID, "MNNVL_UUID", -1);
 NCCL_PARAM(MNNVLCliqueId, "MNNVL_CLIQUE_ID", -1);
 NCCL_PARAM(MNNVLCrossClique, "MNNVL_CROSS_CLIQUE", 0);
+// MNNVL: Flag to indicate whether to enable Multi-Node NVLink
+NCCL_PARAM(MNNVLEnable, "MNNVL_ENABLE", 2);
 
 #if !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
 static const char* mnnvlDegradedBwStr(unsigned int healthMask) {
@@ -1569,6 +1571,23 @@ static ncclResult_t fillInfo(struct ncclComm* comm, struct ncclPeerInfo* info, u
     info->fabricInfo.fabricSupported = false;
     (void)amd_smi_getFabricDeviceInfo(deviceIndex, &info->fabricInfo);
     if (info->fabricInfo.fabricSupported) {
+      // Apply AMD MNNVL env overrides only for MNNVL-capable ranks; fabric state is validated
+      // later across all ranks in ncclMnnvlCheck().
+      const bool allowMnnvlOverrides =
+        ncclParamMNNVLEnable() != 0 && ncclCuMemEnable() && info->fabricHandleSupport;
+      if (allowMnnvlOverrides) {
+        if (ncclParamMNNVLUUID() != -1) {
+          uint64_t temp_uuid0 = (uint64_t)ncclParamMNNVLUUID();
+          uint64_t temp_uuid1 = (uint64_t)ncclParamMNNVLUUID();
+          memcpy(info->fabricInfo.clusterUuid, &temp_uuid0, sizeof(temp_uuid0));
+          memcpy(info->fabricInfo.clusterUuid + sizeof(temp_uuid0), &temp_uuid1, sizeof(temp_uuid1));
+        }
+        // On AMD, -2 is not applicable (NV-only rack-hash semantics), so only
+        // apply explicit non-negative user clique IDs here.
+        if (ncclParamMNNVLCliqueId() >= 0) {
+          info->fabricInfo.cliqueId = (uint32_t)ncclParamMNNVLCliqueId();
+        }
+      }
       uint64_t uuid0 = 0;
       uint64_t uuid1 = 0;
       memcpy(&uuid0, info->fabricInfo.clusterUuid, sizeof(uuid0));
@@ -1737,9 +1756,6 @@ NCCL_PARAM(AllocP2pNetLLBuffers, "ALLOC_P2P_NET_LL_BUFFERS", 0);
 extern int64_t rcclParamWarpSpeedForceEnable();
 extern int64_t rcclParamWarpSpeedAutoMode();
 #endif
-// MNNVL: Flag to indicate whether to enable Multi-Node NVLink
-NCCL_PARAM(MNNVLEnable, "MNNVL_ENABLE", 2);
-
 #define TIMER_INIT_TOTAL 0
 #define TIMER_INIT_KERNELS 1
 #define TIMER_INIT_BOOTSTRAP 2
@@ -1967,6 +1983,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     int p2pnChannelsPerPeer;
     int p2pMaxPeers;
     float minNetBw;
+    int maxDevsPerNic;
     int localNetDeviceCount;
     int localNetCountByBw;
     float localNetBw;
@@ -2538,6 +2555,11 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     NCCLCHECKGOTO(comm->ncclNet->devices(&localNetDeviceCount), ret, fail);
     NCCLCHECKGOTO(ncclTopoRankToIndex(comm->topo, comm->rank, &gpu, false), ret, fail);
     NCCLCHECKGOTO(ncclTopoGetLocalNetCountByBw(comm->topo, gpu, &localNetCountByBw, &localNetBw), ret, fail);
+    for (int n = 0; n < comm->topo->nodes[NET].count; n++) {
+      ncclNetProperties_t props;
+      NCCLCHECKGOTO(comm->ncclNet->getProperties(comm->topo->nodes[NET].nodes[n].net.dev, &props), ret, fail);
+      allGather3Data[rank].maxDevsPerNic = std::max(allGather3Data[rank].maxDevsPerNic, props.vProps.ndevs);
+    }
   }
   if (collNetSupport(comm)) {
     NCCLCHECKGOTO(collNetDevices(comm, &localCollNetCount), ret, fail);
@@ -2613,7 +2635,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
 
   // The hierarchical AllGather pairs blocks across ranks by index and chunk, so ranks that size its grid or
   // chunks differently hang
-  if (ncclSymkAgHierAvailable(comm)) {
+  if (ncclSymkHierAvailable(comm)) {
     for (int r = 0; r < nranks; r++) {
       const auto& mine = allGather3Data[rank];
       const auto& peer = allGather3Data[r];
@@ -2786,6 +2808,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
 
   nChannelsOrig = comm->nChannels;
   comm->minNetBw = allGather3Data[rank].minNetBw;
+  comm->maxDevsPerNic = allGather3Data[rank].maxDevsPerNic;
   NCCLCHECKGOTO(ncclCalloc(&allTopoRanks, comm->nRanks), ret, fail);
   int nc;
   nc = allGather3Data[0].nc;
@@ -2808,6 +2831,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     comm->p2pnChannelsPerPeer = std::min(comm->p2pnChannelsPerPeer, allGather3Data[i].p2pnChannelsPerPeer);
     comm->p2pMaxPeers = std::max(comm->p2pMaxPeers, allGather3Data[i].p2pMaxPeers);
     comm->minNetBw = std::min(comm->minNetBw, allGather3Data[i].minNetBw);
+    comm->maxDevsPerNic = std::max(comm->maxDevsPerNic, allGather3Data[i].maxDevsPerNic);
   }
   if (graphs[NCCL_ALGO_COLLNET_CHAIN]->nChannels == 0) comm->config.collnetEnable = 0;
   if (graphs[NCCL_ALGO_NVLS]->nChannels == 0) comm->nvlsSupport = comm->nvlsChannels = 0;
@@ -4629,6 +4653,17 @@ static ncclResult_t commDestroySync(struct ncclAsyncJob* job_) {
     if ((ret = ncclStrongStreamSynchronize(&comm->sharedRes->deviceStream)) != ncclSuccess) {
       INFO(NCCL_DESTROY, "commDestroySync: comm 0x%" PRIx64 " rank %d sync deviceStream error %d", comm->commHash,
            comm->rank, ret);
+    }
+    // hostStream/deviceStream do not cover addon work on the user stream. With
+    // RCCL_ADDON_DONE_EVENT_ORDERING=1, doneEvent (synced in DDA IPC teardown) does.
+    // With =0 that record is skipped, so destroy/abort need a device-wide sync here.
+    if (rcclParamAddonDoneEventOrdering() == 0) {
+      cudaError_t syncErr = hipDeviceSynchronize();
+      if (syncErr != cudaSuccess) {
+        INFO(NCCL_DESTROY, "commDestroySync: comm 0x%" PRIx64 " rank %d device sync error %s", comm->commHash,
+             comm->rank, cudaGetErrorString(syncErr));
+        if (ret == ncclSuccess) ret = ncclUnhandledCudaError;
+      }
     }
 
     int aborting = COMPILER_ATOMIC_LOAD(comm->abortFlag, std::memory_order_acquire) != 0;
