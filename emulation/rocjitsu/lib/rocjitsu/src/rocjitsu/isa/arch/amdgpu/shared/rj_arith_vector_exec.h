@@ -269,10 +269,16 @@ public:
       // Numeric scalar sources (including SCC) are widened, not replicated
       // pairs.
       auto view = registers.read_operand64(operand, exec_mask);
-      for (uint32_t lane = 0; lane < wave.wf_size(); ++lane) {
-        const uint64_t value = view.lane(lane);
-        values_[0][lane] = uint32_t(value);
-        values_[1][lane] = uint32_t(value >> 32);
+      if (!view.has_storage()) {
+        const uint64_t value = view.lane(0);
+        values_[0].fill(static_cast<uint32_t>(value));
+        values_[1].fill(static_cast<uint32_t>(value >> 32));
+      } else {
+        for (uint32_t lane = 0; lane < wave.wf_size(); ++lane) {
+          const uint64_t value = view.lane(lane);
+          values_[0][lane] = uint32_t(value);
+          values_[1][lane] = uint32_t(value >> 32);
+        }
       }
     } else {
       values_[0].fill(0);
@@ -1308,6 +1314,69 @@ inline bool try_cdna4_perm_b32(Wavefront &wave, const OperandT &destination,
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
   }
   return true;
+}
+
+// VOP3 address generation with a scalar addend and a two-bit shift.
+inline bool try_add_shift2(Wavefront &wave, const Operand &destination, const Operand &scalar,
+                           const Operand &source) {
+  if (wave.wf_size() != 32 || wave.gpr_idx_en() || wave.cu().observes_register_access() ||
+      source.delegate() || !source.simd_capable() || wave.instruction_execution_failed())
+    return false;
+  const uint32_t active = static_cast<uint32_t>(wave.exec());
+  if (!active)
+    return true;
+  RegisterAccess registers(wave);
+  const uint32_t a = registers.read_scalar(scalar);
+  const auto region = registers.read_operand_region(source, active);
+  if (!region)
+    return false;
+  const auto words = region->lanes(0);
+  if (wave.instruction_execution_failed())
+    return true;
+  if (words.failed())
+    return false;
+  const auto status =
+      registers.try_bulk_write_operand(destination, active, [&](uint32_t *const *d, uint64_t mask) {
+        return rj_arith_v_add_lshl_u32_s_v_2_w32(wave.cu().arithmetic_flags(),
+                                                 static_cast<uint32_t>(mask), d[0], a,
+                                                 words.value().data());
+      });
+  if (status && *status != RJ_ARITH_SUCCESS)
+    wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
+  return status.has_value();
+}
+
+// Select between the current destination and an inline -1.
+inline bool try_cndmask_inplace_ones(Wavefront &wave, const Operand &destination,
+                                     const Operand &source, uint64_t condition) {
+  if (wave.wf_size() != 32 || wave.gpr_idx_en() || wave.cu().observes_register_access() ||
+      source.delegate() || !source.simd_capable() || wave.instruction_execution_failed())
+    return false;
+  RegisterAccess registers(wave);
+  const uint32_t active = static_cast<uint32_t>(wave.exec());
+  const uint32_t keep = active & static_cast<uint32_t>(condition);
+  if (!keep)
+    return false;
+  const auto region = registers.read_operand_region(source, keep);
+  if (!region)
+    return false;
+  const auto words = region->lanes(0);
+  if (wave.instruction_execution_failed())
+    return true;
+  if (words.failed())
+    return false;
+  bool same_storage = false;
+  const auto status =
+      registers.try_bulk_write_operand(destination, active, [&](uint32_t *const *d, uint64_t mask) {
+        same_storage = d[0] == words.value().data();
+        return same_storage
+                   ? rj_arith_v_cndmask_b32_inplace_ones_w32(
+                         wave.cu().arithmetic_flags(), static_cast<uint32_t>(mask) & ~keep, d[0])
+                   : RJ_ARITH_SUCCESS;
+      });
+  if (status && *status != RJ_ARITH_SUCCESS)
+    wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
+  return status.has_value() && same_storage;
 }
 
 } // namespace rocjitsu::amdgpu::arith

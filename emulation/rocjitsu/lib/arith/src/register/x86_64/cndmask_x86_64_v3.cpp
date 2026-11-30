@@ -62,4 +62,13 @@ template void cndmask_x86_64_v3<true, 64>(uint64_t, uint32_t, uint32_t *, const 
 template void cndmask_x86_64_v3<false, 64>(uint64_t, uint32_t, uint32_t *, const uint32_t *,
                                            const uint32_t *, uint64_t);
 
+void fill_ones_x86_64_v3(uint32_t mask, uint32_t *d) {
+  const __m256i result = _mm256_set1_epi32(-1);
+  for (int lane = 0; lane < 32; lane += 8) {
+    const __m256i active = _mm256_sllv_epi32(_mm256_set1_epi32(static_cast<int>(mask >> lane)),
+                                             _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24));
+    _mm256_maskstore_epi32(reinterpret_cast<int *>(d + lane), active, result);
+  }
+}
+
 } // namespace rocjitsu::arith
