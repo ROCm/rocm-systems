@@ -1830,13 +1830,7 @@ static std::string ConvertOldTargetNameToNew(const std::string& OldName, bool Is
   bool xnack_supported = false;
 
   // FIXME: Should 9:0:3 be completely (loader, sc, etc.) removed?
-  if (OldName == "AMD:AMDGPU:6:0:0")
-    NewName = "amdgcn-amd-amdhsa--gfx600";
-  else if (OldName == "AMD:AMDGPU:6:0:1")
-    NewName = "amdgcn-amd-amdhsa--gfx601";
-  else if (OldName == "AMD:AMDGPU:6:0:2")
-    NewName = "amdgcn-amd-amdhsa--gfx602";
-  else if (OldName == "AMD:AMDGPU:9:0:0" || OldName == "AMD:AMDGPU:9:0:1") {
+  if (OldName == "AMD:AMDGPU:9:0:0" || OldName == "AMD:AMDGPU:9:0:1") {
     NewName = "amdgcn-amd-amdhsa--gfx900";
     xnack_supported = true;
   } else if (OldName == "AMD:AMDGPU:9:0:2" || OldName == "AMD:AMDGPU:9:0:3") {

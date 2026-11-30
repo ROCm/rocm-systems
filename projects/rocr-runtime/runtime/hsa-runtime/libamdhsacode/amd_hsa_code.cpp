@@ -610,9 +610,6 @@ inline bool IsNoteStringSizeWithinRoom(size_t room, size_t offset, uint16_t clai
     // TODO: Move isa registry into the loader.
     static bool GetMachInfo(unsigned Mach, MachInfo &MI) {
       switch (Mach) {
-      case ELF::EF_AMDGPU_MACH_AMDGCN_GFX600:  MI.Name = "gfx600";  MI.XnackSupported = false; MI.SrameccSupported = false; break;
-      case ELF::EF_AMDGPU_MACH_AMDGCN_GFX601:  MI.Name = "gfx601";  MI.XnackSupported = false; MI.SrameccSupported = false; break;
-      case ELF::EF_AMDGPU_MACH_AMDGCN_GFX602:  MI.Name = "gfx602";  MI.XnackSupported = false; MI.SrameccSupported = false; break;
       case ELF::EF_AMDGPU_MACH_AMDGCN_GFX900:  MI.Name = "gfx900";  MI.XnackSupported = true;  MI.SrameccSupported = false; break;
       case ELF::EF_AMDGPU_MACH_AMDGCN_GFX902:  MI.Name = "gfx902";  MI.XnackSupported = true;  MI.SrameccSupported = false; break;
       case ELF::EF_AMDGPU_MACH_AMDGCN_GFX904:  MI.Name = "gfx904";  MI.XnackSupported = true;  MI.SrameccSupported = false; break;
@@ -668,13 +665,7 @@ inline bool IsNoteStringSizeWithinRoom(size_t room, size_t offset, uint16_t clai
       assert(!old_name.empty() && "Expecting non-empty old name");
 
       unsigned mach = 0;
-      if (old_name == "AMD:AMDGPU:6:0:0")
-        mach = ELF::EF_AMDGPU_MACH_AMDGCN_GFX600;
-      else if (old_name == "AMD:AMDGPU:6:0:1")
-        mach = ELF::EF_AMDGPU_MACH_AMDGCN_GFX601;
-      else if (old_name == "AMD:AMDGPU:6:0:2")
-        mach = ELF::EF_AMDGPU_MACH_AMDGCN_GFX602;
-      else if (old_name == "AMD:AMDGPU:9:0:0" || old_name == "AMD:AMDGPU:9:0:1")
+      if (old_name == "AMD:AMDGPU:9:0:0" || old_name == "AMD:AMDGPU:9:0:1")
         mach = ELF::EF_AMDGPU_MACH_AMDGCN_GFX900;
       else if (old_name == "AMD:AMDGPU:9:0:2" || old_name == "AMD:AMDGPU:9:0:3")
         mach = ELF::EF_AMDGPU_MACH_AMDGCN_GFX902;

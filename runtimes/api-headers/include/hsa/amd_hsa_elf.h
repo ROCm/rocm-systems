@@ -89,8 +89,6 @@ enum : unsigned {
 
   // AMDGCN-based processors.
   // clang-format off
-  EF_AMDGPU_MACH_AMDGCN_GFX600          = 0x020,
-  EF_AMDGPU_MACH_AMDGCN_GFX601          = 0x021,
   EF_AMDGPU_MACH_AMDGCN_RESERVED_0X27   = 0x027,
   EF_AMDGPU_MACH_AMDGCN_GFX900          = 0x02c,
   EF_AMDGPU_MACH_AMDGCN_GFX902          = 0x02d,
@@ -106,7 +104,6 @@ enum : unsigned {
   EF_AMDGPU_MACH_AMDGCN_GFX1031         = 0x037,
   EF_AMDGPU_MACH_AMDGCN_GFX1032         = 0x038,
   EF_AMDGPU_MACH_AMDGCN_GFX1033         = 0x039,
-  EF_AMDGPU_MACH_AMDGCN_GFX602          = 0x03a,
   EF_AMDGPU_MACH_AMDGCN_GFX1035         = 0x03d,
   EF_AMDGPU_MACH_AMDGCN_GFX1034         = 0x03e,
   EF_AMDGPU_MACH_AMDGCN_GFX90A          = 0x03f,
@@ -146,7 +143,7 @@ enum : unsigned {
   // clang-format on
 
   // First/last AMDGCN-based processors.
-  EF_AMDGPU_MACH_AMDGCN_FIRST = EF_AMDGPU_MACH_AMDGCN_GFX600,
+  EF_AMDGPU_MACH_AMDGCN_FIRST = EF_AMDGPU_MACH_AMDGCN_RESERVED_0X27,
   EF_AMDGPU_MACH_AMDGCN_LAST = EF_AMDGPU_MACH_AMDGCN_GFX1250_STRICT,
 
   // Indicates if the "xnack" target feature is enabled for all code contamained
