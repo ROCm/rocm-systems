@@ -345,6 +345,40 @@ TEST_F(HostHierEnsureTest, ChildFabricInitRunsOnTheCommDeviceThenRestoresTheCall
   }
 }
 
+// A rank that cannot select comm->cudaDev fails the vote after the child fabric step instead of skipping it, and
+// initializes no child fabric on the caller's device.
+TEST_F(HostHierEnsureTest, DeviceSwitchFailingHereFailsTheVote) {
+  HierComm hc;
+  hc.comm.cudaDev = 3;
+  Children children;
+  children.ranks = 2;
+  Votes votes;
+  int splits = 0;
+  int inits = 0;
+  ScopedHook split(g_ncclCommSplit, SplitHook(&children, &splits, /*failOnCall=*/-1));
+  ScopedHook vote(g_bootstrapAllGather, VoteHook(&votes));
+  ScopedHook fabricPath(g_ncclDdaUseFabricPath, [](ncclComm*) { return true; });
+  ScopedHook fabricInit(g_ncclDdaFabricCommInit, [&inits](ncclComm*) {
+    inits++;
+    return ncclSuccess;
+  });
+  g_hipSetDevice(5);
+  ScopedHook setDevice(g_hipSetDevice, [](int dev) {
+    if (dev == 3) return hipErrorInvalidDevice;
+    g_currentDevice = dev;
+    return hipSuccess;
+  });
+  EXPECT_EQ(ncclUnhandledCudaError, rcclHostHierEnsure(hc.get()));
+  EXPECT_EQ(0, inits);
+  EXPECT_EQ(3, votes.calls);
+  EXPECT_EQ(rcclHostHierFailed, hc.comm.hostHierState);
+  EXPECT_EQ(2u, g_aborted.size());
+  int dev = -1;
+  g_hipGetDevice(&dev);
+  EXPECT_EQ(5, dev);
+  rcclHostHierTeardown(hc.get());
+}
+
 // The splits run blocking and unshared: a child sharing the parent's resources shares its abort flag, which the
 // failure path would set. The parent's settings come back on success and on failure.
 TEST_F(HostHierEnsureTest, SplitsRunBlockingAndUnsharedThenRestoreTheParent) {
