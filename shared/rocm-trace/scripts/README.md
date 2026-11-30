@@ -136,8 +136,9 @@ record, by `ROCM_TRACE_CAPTURE_*` level (`rocm/trace/values.h`):
 
 ## Generated code
 
-- `<output_name>.h` includes the configured headers and declares
-  `void rocm_trace_install_<Table>(<Table>* table)` for each table.
+- `<output_name>.h` includes the configured headers, asserts each table's size as it
+  was at generation, and declares `void rocm_trace_install_<Table>(<Table>* table)` for
+  each table. It needs no TraceLogging, so the runtime can include it in every build.
 - `<output_name>.cpp` declares the provider (the runtime defines and registers it),
   holds one probe per entry, and defines the install functions.
 - `<output_name>.json`: the probe schema (below).
@@ -204,10 +205,11 @@ is on one line, so a changed API shows as a small diff.
 
 ## Keeping the output current
 
-1. A table that gains an entry fails to compile: the generated source asserts the
-   table's size as it was at generation.
-2. A changed signature fails to compile: the probe no longer converts to the entry's
-   type.
+1. A table that gains an entry fails to compile: the generated header asserts the
+   table's size as it was at generation. A runtime that includes the header in every
+   build, with the probes built in or not, catches it in its default build.
+2. A changed signature fails to compile, in a build with the probes: the probe no
+   longer converts to the entry's type.
 3. A changed configuration or generator is caught by `--check` in CI, for the probes
    and the schema.
 

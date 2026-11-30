@@ -14,13 +14,6 @@
 
 TRACELOGGING_DECLARE_PROVIDER(fake_provider);
 
-static_assert(sizeof(FakeTable) == offsetof(FakeTable, fakeSkipped_fn) + sizeof(FakeTable::fakeSkipped_fn),
-              "FakeTable changed after the trace probes were generated; regenerate them");
-static_assert(sizeof(FakeDeclTable) == offsetof(FakeDeclTable, fakeCount_fn) + sizeof(FakeDeclTable::fakeCount_fn),
-              "FakeDeclTable changed after the trace probes were generated; regenerate them");
-static_assert(sizeof(FakeRenamedTable) == offsetof(FakeRenamedTable, fakeRenamed_fn) + sizeof(FakeRenamedTable::fakeRenamed_fn),
-              "FakeRenamedTable changed after the trace probes were generated; regenerate them");
-
 namespace {
 
 // A string pointer that is never null, and its length within cap.

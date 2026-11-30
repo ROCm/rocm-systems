@@ -56,6 +56,34 @@ def test_generated_code_compiles():
         )
 
 
+def test_header_checks_the_tables_without_tracelogging(tmp_path):
+    """The runtime includes the header in every build: it needs no TraceLogging,
+    and a table that gained an entry fails to compile until the probes are
+    regenerated."""
+    if shutil.which(CXX) is None:
+        pytest.skip(f"no C++ compiler ({CXX})")
+    source = tmp_path / "uses_header.cpp"
+    source.write_text('#include "fake_probes.h"\n')
+    compile_cmd = [CXX, "-std=c++17", "-fsyntax-only", *WARNINGS]
+    _run([*compile_cmd, f"-I{EXPECTED}", f"-I{DATA}", str(source)])
+
+    grown = tmp_path / "grown"
+    grown.mkdir()
+    table = (DATA / "fake_table.h").read_text()
+    last = "  t_fakeSkipped fakeSkipped_fn;\n"
+    assert table.count(last) == 1
+    (grown / "fake_table.h").write_text(
+        table.replace(last, last + "  t_fakeSkipped fakeAdded_fn;\n")
+    )
+    result = subprocess.run(
+        [*compile_cmd, f"-I{EXPECTED}", f"-I{grown}", str(source)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "FakeTable changed after the trace probes were generated" in result.stderr
+
+
 @pytest.fixture(scope="module")
 def driver(tmp_path_factory):
     tl = _tracelogging_include()
