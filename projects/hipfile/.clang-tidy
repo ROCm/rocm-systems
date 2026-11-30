@@ -97,7 +97,6 @@ Checks:
   - -bugprone-unchecked-string-to-number-conversion  # TODO(15)
   - -cert-err34-c  # TODO(15)
   - -bugprone-unused-local-non-trivial-variable  # TODO(7)
-  - -bugprone-use-after-move  # TODO(6)
   - -cert-err33-c  # TODO(128)
   - -concurrency-mt-unsafe  # TODO(10)
   - -cppcoreguidelines-avoid-const-or-ref-data-members  # TODO(5)
