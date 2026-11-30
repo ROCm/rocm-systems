@@ -2564,7 +2564,7 @@ static ncclResult_t ncclHierCeAllGatherRing(struct ncclComm* comm, struct ncclKe
     // Round 1 reads only sendbuff and writes this rank's slot in the rail
     // peers' recvbuf, which RailSync already made safe. Submit it before the
     // intra-node barrier and SelfBcast so the first network round overlaps them.
-    if (nActiveCtx > 0) {
+    if (nRemoteNodes > 0 && nActiveCtx > 0) {
       int sendRailPeerCw = comm->nodeRanks[nextNode].localRankToRank[localRank];
       int sendRailPeerCcw = comm->nodeRanks[prevNode].localRankToRank[localRank];
 
