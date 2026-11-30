@@ -599,12 +599,16 @@ TEST_F(DdaAlltoallFabricPushMicrotest, TdmPeersInFlight_UnsetIsHalfThePeersOnGfx
   EXPECT_TRUE(copies_.empty());
 }
 
-// The rule itself: unset is (nRanks - 1) / 2 on gfx1250 and 0 on other or unknown archs; 0 is off; an explicit K wins
-// on every arch while K < nRanks - 1; no drain blocks or no epoch flags turn it off. Runs without the TDM toolchain.
+// The rule, also without the TDM toolchain: unset is (nRanks - 1) / 2 on gfx1250 only, 0 is off, K < nRanks - 1 wins.
 TEST_F(DdaAlltoallFabricPushMicrotest, TdmPeersInFlight_RuleIsGfx1250OnlyUnlessSet) {
   comm().nRanks = 32;
   g_loadParam = ParamOverride({});
   EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 1, true), 15);
+  for (const auto& c : {std::pair<int, int>{3, 1}, {9, 4}}) {
+    comm().nRanks = c.first;
+    EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 1, true), c.second) << "nRanks " << c.first;
+  }
+  comm().nRanks = 32;
   EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 1, false), 0);
   EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 0, true), 0);
   SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 0}});
@@ -726,7 +730,7 @@ TEST_F(DdaAlltoallFabricPushMicrotest, TdmPeersInFlight_LeavesTheOtherPushesAlon
 
 // The schedule covers every non-self offset exactly once, groups own contiguous offset slots and their phase counts
 // differ by at most one, ddaA2ATdmPhaseGroup inverts the slot ranges, and no phase index has more than `groups`
-// offsets, so a rank never pushes to more than `groups` destinations at a time.
+// offsets (a bound per phase index; the blocks of a group are not synchronized between phases).
 TEST(DdaAlltoallFabricTdmPhases, EveryOffsetOnceAndAtMostGroupsInFlight) {
   using dda::common::ddaA2ATdmPhaseFirstSlot;
   using dda::common::ddaA2ATdmPhaseGroup;
