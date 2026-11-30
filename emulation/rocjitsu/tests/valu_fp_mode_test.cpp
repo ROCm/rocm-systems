@@ -4943,7 +4943,10 @@ std::vector<ArithmeticCase> mullit_signaling_nan_cases() {
   return cases;
 }
 
-void expect_arithmetic_case(const ArithmeticCase &test, amdgpu::ArithmeticPolicy policy = {}) {
+// Captured guest results require Compatibility unless a test selects another policy.
+void expect_arithmetic_case(const ArithmeticCase &test,
+                            amdgpu::ArithmeticPolicy policy = {
+                                .semantics = amdgpu::ArithmeticSemantics::Compatibility}) {
   amdgpu::GpuMemory memory("mode_memory");
   amdgpu::L2Cache cache("mode_cache");
   cache.set_backing_memory(&memory);
@@ -5091,6 +5094,7 @@ TEST(ValuFpModeHelpers, Gfx1150VectorExceptionsAreStickyAndMaskAware) {
   cache.set_backing_memory(&memory);
   amdgpu::ComputeUnitCore::Config config{};
   config.arch = rocjitsu::IsaFamily::Rdna3_5;
+  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = 106;
   config.vgprs_per_wf = 256;

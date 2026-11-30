@@ -69,6 +69,8 @@ struct WaveDebugFixture {
                             uint32_t async_helpers = 0)
       : gpu_mem("wave_debug_mem"), l2("wave_debug_l2") {
     amdgpu::ComputeUnitCore::Config cfg{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
     cfg.arch = arch;
     cfg.functional_quantum = quantum;
     if (async_helpers) {

@@ -11,12 +11,12 @@
 namespace rocjitsu::amdgpu {
 namespace {
 
-TEST(ArithPolicyTest, DefaultForwardsTemporaryCompatibility) {
+TEST(ArithPolicyTest, DefaultForwardsLoose) {
   ArithmeticExecution execution;
   const uint64_t expected_cpu =
       util::force_scalar() ? RJ_ARITH_CPU_BASELINE : rj_arith_init_cpu_flags();
   EXPECT_EQ(execution.flags() & RJ_ARITH_CPU_MASK, expected_cpu & RJ_ARITH_CPU_MASK);
-  EXPECT_EQ(execution.flags() & RJ_ARITH_SEMANTICS_MASK, RJ_ARITH_SEMANTICS_COMPATIBILITY);
+  EXPECT_EQ(execution.flags() & RJ_ARITH_SEMANTICS_MASK, RJ_ARITH_SEMANTICS_LOOSE);
 }
 
 TEST(ArithPolicyTest, ScalarOverrideAppliesToExistingExecution) {

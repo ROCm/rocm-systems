@@ -49,6 +49,8 @@ protected:
     saved_scalar_ = util::force_scalar();
     util::set_force_scalar_for_testing(std::get<1>(GetParam()));
     amdgpu::ComputeUnitCore::Config config{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
     config.arch = std::get<0>(GetParam());
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;

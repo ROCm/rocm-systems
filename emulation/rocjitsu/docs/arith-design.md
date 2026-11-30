@@ -192,7 +192,7 @@ owns its inherited FMA-style Compatibility classifier inside the library,
 including guest rounding and denormal controls; its VM adapter commits only
 results and causes. Explicit numeric-only modes suppress these additional flags.
 Rocjitsu's [`arithmetic.semantics`](configuration.md#cpu-arithmetic-policy)
-setting maps directly to these modes and defaults to compatibility. Its string
+setting maps directly to these modes and defaults to loose. Its string
 values are the lowercase constant names without `RJ_ARITH_SEMANTICS_`.
 [Instruction coverage](../lib/arith/COVERAGE.md) describes the migrated families.
 Other handlers retain their existing implementations.
