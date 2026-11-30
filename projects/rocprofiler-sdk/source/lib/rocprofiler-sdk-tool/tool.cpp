@@ -567,7 +567,11 @@ collection_period_cntrl(std::promise<void>&& _promise, rocprofiler_context_id_t 
 
             log_period("delay", sleep_for_nsec, _period.delay);
             log_period("start", rocprofiler_start_context, _ctx);
+            if(counter_collection_ctx.handle != 0)
+                log_period("start counter", rocprofiler_start_context, counter_collection_ctx);
             log_period("duration", sleep_for_nsec, _period.duration);
+            if(counter_collection_ctx.handle != 0)
+                log_period("stop counter", rocprofiler_stop_context, counter_collection_ctx);
             log_period("stop", rocprofiler_stop_context, _ctx);
         };
 
@@ -3743,7 +3747,8 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
             ROCP_ERROR << "Invalid GPU Device Index: " << entry;
     }
 
-    const auto defer_counter_start{tool::get_config().selected_regions};
+    const auto defer_counter_start{tool::get_config().selected_regions ||
+                                   !tool::get_config().collection_periods.empty()};
 
     if(tool::get_config().counter_collection)
     {
