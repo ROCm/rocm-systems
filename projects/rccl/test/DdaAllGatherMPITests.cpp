@@ -120,14 +120,6 @@ protected:
             optedOut ? "RCCL_DDA_ENABLE=0" : "DDA IPC needs gfx942 or gfx950");
     }
 
-    // Implicit launch order disables DDA for the process lifetime.
-    std::string launchOrderSkipReason()
-    {
-        return mpiCoordinatedSkipReason(
-            getActiveCommunicator()->config.launchOrderImplicit == 1,
-            "NCCL_LAUNCH_ORDER_IMPLICIT=1");
-    }
-
     int selectedAlgo(const void* sendBuf, void* recvBuf, size_t count)
     {
         int algo        = -1;
@@ -162,14 +154,8 @@ protected:
         ASSERT_EQ(0, countFailingRanks(res == ncclSuccess))
             << "Rank " << getTestMpiRank() << ": " << ncclGetErrorString(res);
         ncclComm_t comm = getActiveCommunicator();
-        ncclCommUserRank(comm, &rank_);
-        ncclCommCount(comm, &nRanks_);
-
-        skip = launchOrderSkipReason();
-        if(!skip.empty())
-        {
-            GTEST_SKIP() << skip;
-        }
+        ASSERT_EQ(0, countFailingRanks(ncclCommUserRank(comm, &rank_) == ncclSuccess
+                                       && ncclCommCount(comm, &nRanks_) == ncclSuccess));
         ASSERT_EQ(0, countFailingRanks(comm->ddaIpcBarrierState != nullptr))
             << "Rank " << rank_ << ": DDA IPC did not initialize";
     }
@@ -298,11 +284,6 @@ TEST_F(DdaMPI_AllGatherThreshold, AboveScratchFallsBack)
     int       nRanks = 0;
     ASSERT_EQ(0, countFailingRanks(ncclCommUserRank(comm, &rank) == ncclSuccess
                                    && ncclCommCount(comm, &nRanks) == ncclSuccess));
-    skip = launchOrderSkipReason();
-    if(!skip.empty())
-    {
-        GTEST_SKIP() << skip;
-    }
 
     // 2x the per-rank share that fills scratch: 64 MiB each, 512 MiB total.
     const size_t ranks      = static_cast<size_t>(nRanks);
