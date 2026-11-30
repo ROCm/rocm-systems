@@ -89,7 +89,6 @@ Checks:
   - -android-cloexec-open  # TODO(9)
   - -bugprone-exception-escape  # TODO(34)
   - -bugprone-implicit-widening-of-multiplication-result  # TODO(27)
-  - -bugprone-multi-level-implicit-pointer-conversion  # TODO(4)
   - -bugprone-signed-bitwise  # TODO(57)
   - -hicpp-signed-bitwise  # TODO(57)
   - -bugprone-throwing-static-initialization  # TODO(19)
