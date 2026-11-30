@@ -35,8 +35,9 @@ Usage
   python3 sample-vcn-engine-busy.py --rocm-path <path_to_rocm_installation> --gpu 0 --probe
 
 --rocm-path is required; amd-smi is run from <rocm-path>/bin/amd-smi.
---out is optional (without it the CSV goes to stdout). Missing directories in its path are
-created, e.g. perf/ above, and the summary is written next to it as <out>.summary.txt.
+--out is optional. Without it the CSV goes to stdout and the workload's own output goes to
+stderr, so the two do not mix. Missing directories in the --out path are created, e.g.
+perf/ above, and the summary is written next to it as <out>.summary.txt.
 
 Metrics
 -------
@@ -361,7 +362,8 @@ def main():
                          "comes first)")
     ap.add_argument("--out", default=None,
                     help="CSV path; missing directories are created, and the summary is "
-                         "written next to it as <out>.summary.txt (default: CSV to stdout)")
+                         "written next to it as <out>.summary.txt (default: CSV to stdout, "
+                         "with the workload's output sent to stderr)")
     ap.add_argument("--rocm-path", required=True,
                     help="ROCm install prefix; amd-smi is run from <rocm-path>/bin/amd-smi "
                          "(e.g. /opt/rocm)")
@@ -485,7 +487,9 @@ def main():
     proc = None
     if workload:
         try:
-            proc = subprocess.Popen(workload)
+            # Without --out the CSV goes to stdout, so send the workload's own output to
+            # stderr; otherwise its messages would end up inside the CSV.
+            proc = subprocess.Popen(workload, stdout=None if a.out else sys.stderr)
         except OSError as e:
             print("cannot start %s (%s)" % (workload[0], e), file=sys.stderr)
             if a.out:

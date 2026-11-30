@@ -36,7 +36,7 @@ python3 sample-vcn-engine-busy.py --rocm-path <path_to_rocm_installation> --gpu 
 | `--gpu GPU` | `0` | The GPU to sample, as `amd-smi -g` takes it. One GPU only; `all` is rejected. |
 | `--interval SECONDS` | `0.2` | Time between samples. The `amd-smi` start-up cost usually makes anything under about 0.1 s unachievable. |
 | `--duration SECONDS` | *(none)* | Stop sampling after this many seconds. Needed when no workload is given; with a workload, sampling stops at whichever comes first. |
-| `--out PATH` | *(stdout)* | CSV file. Missing directories are created. The summary is written next to it as `PATH.summary.txt`. |
+| `--out PATH` | *(stdout)* | CSV file. Missing directories are created. The summary is written next to it as `PATH.summary.txt`. Without `--out`, the CSV goes to stdout and the workload's own output goes to stderr. |
 | `--json` | off | Read the `amd-smi --json` output instead of its text output. |
 | `--warmup FRACTION` | `0.15` | Fraction of the run discarded at each end before averaging. |
 | `--engaged-threshold PERCENT` | `1.0` | An engine counts as engaged if its mean over the steady window exceeds this. |
