@@ -114,6 +114,8 @@ struct rcclArchThresholds {
   size_t ddaVmmMaxPerRank[RCCL_DDA_FUNC_COUNT];
   int rankScaledMinRanks;     // 0 = no rank scaling
   size_t rankScaledMaxBytes;
+  // AllGather only: the DDA LL tier cap, rank-scaled or not, never exceeds this. It only lowers the cap. 0 = no cap.
+  size_t ddaAgLLMaxBytes;
 
   // AllReduce only: on comms of at least ddaArVmmFirstMinRanks ranks, DDA VMM
   // takes unregistered messages in (ddaArVmmFirstMinBytes, nRanks *
