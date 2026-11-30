@@ -234,7 +234,8 @@ struct odl_listen {
 	int      nports;
 	struct odl_listen_port ports[ODL_HANDLE_MAX_PORTS];
 	pthread_mutex_t mu;
-	pthread_cond_t  cv;
+	bool     probes_started;
+	bool     closing;       /* closeListen: probes stop waiting */
 	bool     accepted;
 	int      accepted_port;
 	uint8_t  accepted_src;
@@ -415,25 +416,66 @@ static uint64_t hash_uuid_pair(const uint8_t local[16], const uint8_t peer[16],
 	return h ? h : 1;
 }
 
-static int refresh_ports_locked(void)
+/* Adds READY links that are not in g_ports yet. RCCL dev ids index g_ports and open comms hold references into it,
+ * so entries are only ever appended: an id keeps naming the same link for the life of the process. A link that
+ * later leaves READY keeps its entry and fails in device_acquire. An entry is complete before g_num_devices covers
+ * it, which lets readers outside g_port_lock use any index below g_num_devices. */
+static void refresh_ports_locked(void)
 {
-	struct odl_port new_ports[ODL_MAX_DEVICES];
-	int count = 0;
-	int i;
+	for (int i = 0; i < ODL_MAX_DEVICES && g_num_devices < ODL_MAX_DEVICES; i++) {
+		struct odl_port *p = &g_ports[g_num_devices];
+		struct odl_tb5_link_info info;
+		odl_tb5_t handle = NULL;
+		char path[64];
+		bool known = false;
+		int rc;
 
-	memset(new_ports, 0, sizeof(new_ports));
-	for (i = 0; i < ODL_MAX_DEVICES; i++) {
-		odl_tb5_t handle = NULL;		struct odl_tb5_link_info info;		int rc;
-		snprintf(new_ports[count].path, sizeof(new_ports[count].path),			"/dev/odl_tb5_%d", i);		if (access(new_ports[count].path, F_OK) != 0)			continue;		if (access(new_ports[count].path, R_OK | W_OK) != 0) {			TRACE("devices skip %s: no rw permission (%s)",			new_ports[count].path, strerror(errno));			continue;		}
-		rc = odl_tb5_open(&handle, i);		if (rc < 0) {			TRACE("devices skip %s: open rc=%d (%s)",			new_ports[count].path, rc, strerror(-rc));			continue;		}		memset(&info, 0, sizeof(info));		rc = odl_tb5_get_link_info(handle, &info);		odl_tb5_close(handle);		if (rc < 0) {			TRACE("devices skip %s: get_link_info rc=%d (%s)",			new_ports[count].path, rc, strerror(-rc));			continue;		}		if (info.state != ODL_TB5_STATE_READY) {			TRACE("devices skip %s: state=%u not ready",			new_ports[count].path, info.state);			continue;		}		if (uuid_is_zero(info.local_uuid) || uuid_is_zero(info.peer_uuid)) {			TRACE("devices skip %s: missing UUIDs", new_ports[count].path);			continue;		}
-		new_ports[count].dev_index = i;		new_ports[count].info = info;		memcpy(new_ports[count].local_uuid, info.local_uuid, 16);		memcpy(new_ports[count].peer_uuid, info.peer_uuid, 16);		snprintf(new_ports[count].name, sizeof(new_ports[count].name),			"OdinLink_TB5_%d", count);		snprintf(new_ports[count].pci_path, sizeof(new_ports[count].pci_path),			"/sys/class/odl_tb5/odl_tb5_%d", i);		new_ports[count].guid = hash_uuid_pair(info.local_uuid,							info.peer_uuid, i);
-		for (int old = 0; old < g_num_devices; old++) {			if (g_ports[old].dev_index == i) {				new_ports[count].handle = g_ports[old].handle;				new_ports[count].refs = g_ports[old].refs;				g_ports[old].handle = NULL;				g_ports[old].refs = 0;				break;			}		}
-		TRACE("devices port=%d dev=%d guid=0x%llx peer=%02x%02x%02x%02x...",		count, i, (unsigned long long)new_ports[count].guid,		info.peer_uuid[0], info.peer_uuid[1],		info.peer_uuid[2], info.peer_uuid[3]);		count++;	}
+		for (int k = 0; k < g_num_devices; k++)
+			known = known || g_ports[k].dev_index == i;
+		if (known)
+			continue;
+		snprintf(path, sizeof(path), "/dev/odl_tb5_%d", i);
+		if (access(path, F_OK) != 0)
+			continue;
+		if (access(path, R_OK | W_OK) != 0) {
+			TRACE("devices skip %s: no rw permission (%s)", path, strerror(errno));
+			continue;
+		}
+		rc = odl_tb5_open(&handle, i);
+		if (rc < 0) {
+			TRACE("devices skip %s: open rc=%d (%s)", path, rc, strerror(-rc));
+			continue;
+		}
+		memset(&info, 0, sizeof(info));
+		rc = odl_tb5_get_link_info(handle, &info);
+		odl_tb5_close(handle);
+		if (rc < 0) {
+			TRACE("devices skip %s: get_link_info rc=%d (%s)", path, rc, strerror(-rc));
+			continue;
+		}
+		if (info.state != ODL_TB5_STATE_READY) {
+			TRACE("devices skip %s: state=%u not ready", path, info.state);
+			continue;
+		}
+		if (uuid_is_zero(info.local_uuid) || uuid_is_zero(info.peer_uuid)) {
+			TRACE("devices skip %s: missing UUIDs", path);
+			continue;
+		}
 
-	for (i = 0; i < ODL_MAX_DEVICES; i++) {
-		if (g_ports[i].handle && g_ports[i].refs == 0)			odl_tb5_close(g_ports[i].handle);	}
-	memcpy(g_ports, new_ports, sizeof(g_ports));
-	return count;
+		memset(p, 0, sizeof(*p));
+		p->dev_index = i;
+		memcpy(p->path, path, sizeof(p->path));
+		p->info = info;
+		memcpy(p->local_uuid, info.local_uuid, 16);
+		memcpy(p->peer_uuid, info.peer_uuid, 16);
+		snprintf(p->name, sizeof(p->name), "OdinLink_TB5_%d", g_num_devices);
+		snprintf(p->pci_path, sizeof(p->pci_path), "/sys/class/odl_tb5/odl_tb5_%d", i);
+		p->guid = hash_uuid_pair(info.local_uuid, info.peer_uuid, i);
+		TRACE("devices port=%d dev=%d guid=0x%llx peer=%02x%02x%02x%02x...",
+		      g_num_devices, i, (unsigned long long)p->guid,
+		      info.peer_uuid[0], info.peer_uuid[1], info.peer_uuid[2], info.peer_uuid[3]);
+		__atomic_store_n(&g_num_devices, g_num_devices + 1, __ATOMIC_RELEASE);
+	}
 }
 
 static int device_acquire(int dev_id, odl_tb5_t *out)
@@ -971,7 +1013,7 @@ static void *accept_probe_fn(void *arg)
 		int rc;
 
 		pthread_mutex_lock(&l->mu);
-		if (l->accepted) {
+		if (l->accepted || l->closing) {
 			pthread_mutex_unlock(&l->mu);
 			break;
 		}
@@ -1004,7 +1046,6 @@ static void *accept_probe_fn(void *arg)
 			l->accepted = true;
 			l->accepted_port = idx;
 			l->accepted_src = msg.src_stream ? msg.src_stream : src;
-			pthread_cond_broadcast(&l->cv);
 		}
 		pthread_mutex_unlock(&l->mu);
 		break;
@@ -1012,19 +1053,19 @@ static void *accept_probe_fn(void *arg)
 
 	pthread_mutex_lock(&l->mu);
 	l->finished_probes++;
-	pthread_cond_broadcast(&l->cv);
 	pthread_mutex_unlock(&l->mu);
 	return NULL;
 }
 
 /* ── Common (version-independent) plugin entrypoints ──────────────────── */
 
-static ncclResult_t odl_init(ncclDebugLogger_t logFunction)
+/* Process-wide setup. init runs once per communicator (v11/v12 pass a per-comm context), so the stats mapping and the
+ * environment are set up only on the first call. */
+static void odl_init_once(void)
 {
 	const char *virtual_env;
 	int spin_us;
 
-	(void)logFunction;
 	g_trace = env_flag_enabled("ODL_TB5_TRACE");
 	virtual_env = getenv(ODL_VIRTUAL_DEV_ENV);
 	g_virtual_single_dev = !(virtual_env && strcmp(virtual_env, "0") == 0);
@@ -1034,14 +1075,15 @@ static ncclResult_t odl_init(ncclDebugLogger_t logFunction)
 		char *end = NULL;
 		unsigned long long v = strtoull(getenv(ODL_PROFILE_INTERVAL_ENV),
 						&end, 10);
-		if (end && *end == '\0' && v > 0)
+		if (end != getenv(ODL_PROFILE_INTERVAL_ENV) && *end == '\0' && v > 0)
 			g_profile_interval = (uint64_t)v;
 	}
 	if (getenv(ODL_RECV_TIMEOUT_ENV)) {
 		char *end = NULL;
 		unsigned long v = strtoul(getenv(ODL_RECV_TIMEOUT_ENV), &end, 10);
 
-		if (end && *end == '\0' && v <= UINT32_MAX)
+		/* An empty value would parse as 0, which the driver takes as "wait forever". */
+		if (end != getenv(ODL_RECV_TIMEOUT_ENV) && *end == '\0' && v <= UINT32_MAX)
 			g_recv_timeout_ms = (uint32_t)v;
 	}
 	spin_us = getenv(ODL_RECV_SPIN_ENV) ? atoi(getenv(ODL_RECV_SPIN_ENV)) : ODL_RECV_SPIN_DEFAULT;
@@ -1058,6 +1100,14 @@ static ncclResult_t odl_init(ncclDebugLogger_t logFunction)
 		fprintf(stderr,
 			"[odl_tb5_profile] enabled interval=%llu pid=%d\n",
 			(unsigned long long)g_profile_interval, (int)getpid());
+}
+
+static ncclResult_t odl_init(ncclDebugLogger_t logFunction)
+{
+	static pthread_once_t once = PTHREAD_ONCE_INIT;
+
+	(void)logFunction;
+	pthread_once(&once, odl_init_once);
 	return ncclSuccess;
 }
 
@@ -1066,7 +1116,7 @@ static ncclResult_t odl_devices(int *ndev)
 	int physical;
 
 	pthread_mutex_lock(&g_port_lock);
-	g_num_devices = refresh_ports_locked();
+	refresh_ports_locked();
 	physical = g_num_devices;
 	 *ndev = (g_virtual_single_dev && physical > 0) ? 1 : physical;
 	pthread_mutex_unlock(&g_port_lock);
@@ -1088,19 +1138,23 @@ static ncclResult_t odl_listen(int dev, void *opaqueHandle, void **listenComm)
 	if (!l)
 		return ncclSystemError;
 	pthread_mutex_init(&l->mu, NULL);
-	pthread_cond_init(&l->cv, NULL);
 	l->accepted_port = -1;
 
 	if (g_virtual_single_dev && dev == 0 && !getenv(ODL_FORCE_DEV_ENV)) {
 		nlisten = g_num_devices < ODL_HANDLE_MAX_PORTS ?
 			g_num_devices : ODL_HANDLE_MAX_PORTS;
 		selected_dev = 0;
+		if (nlisten == 0) {
+			fprintf(stderr, "[odl_tb5] listen: no READY OdinLink port\n");
+			pthread_mutex_destroy(&l->mu);
+			free(l);
+			return ncclSystemError;
+		}
 	} else {
 		selected_dev = forced_device_from_env(dev, &forced);
 		TRACE("listen dev=%d selected=%d forced=%d",
 		      dev, selected_dev, forced);
 		if (selected_dev < 0 || selected_dev >= g_num_devices) {
-			pthread_cond_destroy(&l->cv);
 			pthread_mutex_destroy(&l->mu);
 			free(l);
 			return ncclInvalidArgument;
@@ -1152,39 +1206,48 @@ fail:
 					     l->ports[i].stream_id);
 		device_release(l->ports[i].dev_id);
 	}
-	pthread_cond_destroy(&l->cv);
 	pthread_mutex_destroy(&l->mu);
 	free(l);
 	return ncclSystemError;
 }
 
+/* Must not block (net.h): the first call starts one probe thread per port, which waits for the connector's handshake,
+ * and every call returns *recvComm == NULL until a probe has it, so RCCL calls again. */
 static ncclResult_t odl_accept(void *listenComm, void **recvComm)
 {
 	struct odl_listen *l = listenComm;
 	odl_tb5_t handle;
 	struct odl_comm *c;
+	bool accepted;
 	int idx;
 
+	*recvComm = NULL;
 	if (l->nports <= 0)
 		return ncclInternalError;
 	/* 2-node (nports==1) and 4-node mesh share the connect handshake so
 	 * recvComm->dst_id is the sender stream ACK must target. */
-	for (int i = 0; i < l->nports; i++) {
-		struct accept_probe_arg *arg = calloc(1, sizeof(*arg));
-		if (!arg)
-			return ncclSystemError;
-		arg->listen = l;
-		arg->idx = i;
-		if (pthread_create(&l->ports[i].probe_thread, NULL,
-				   accept_probe_fn, arg) != 0) {
-			free(arg);
-			return ncclSystemError;
+	if (!l->probes_started) {
+		l->probes_started = true;
+		for (int i = 0; i < l->nports; i++) {
+			struct accept_probe_arg *arg = calloc(1, sizeof(*arg));
+			if (!arg)
+				return ncclSystemError;
+			arg->listen = l;
+			arg->idx = i;
+			if (pthread_create(&l->ports[i].probe_thread, NULL,
+					   accept_probe_fn, arg) != 0) {
+				free(arg);
+				return ncclSystemError;
+			}
+			l->ports[i].probe_started = true;
 		}
-		l->ports[i].probe_started = true;
 	}
 	pthread_mutex_lock(&l->mu);
-	while (!l->accepted && l->finished_probes < l->nports)
-		pthread_cond_wait(&l->cv, &l->mu);
+	accepted = l->accepted;
+	if (!accepted && l->finished_probes < l->nports) {
+		pthread_mutex_unlock(&l->mu);
+		return ncclSuccess;
+	}
 	pthread_mutex_unlock(&l->mu);
 	for (int i = 0; i < l->nports; i++) {
 		if (l->ports[i].probe_started) {
@@ -1192,6 +1255,8 @@ static ncclResult_t odl_accept(void *listenComm, void **recvComm)
 			l->ports[i].probe_started = false;
 		}
 	}
+	if (!accepted)
+		return ncclSystemError;
 
 	idx = l->accepted_port;
 	if (idx < 0 || idx >= l->nports)
@@ -1328,8 +1393,7 @@ static ncclResult_t odl_closeListen(void *listenComm)
 	if (!l)
 		return ncclSuccess;
 	pthread_mutex_lock(&l->mu);
-	l->accepted = true;
-	pthread_cond_broadcast(&l->cv);
+	l->closing = true;
 	pthread_mutex_unlock(&l->mu);
 	for (int i = 0; i < l->nports; i++) {
 		if (l->ports[i].probe_started)
@@ -1339,7 +1403,6 @@ static ncclResult_t odl_closeListen(void *listenComm)
 					     l->ports[i].stream_id);
 		device_release(l->ports[i].dev_id);
 	}
-	pthread_cond_destroy(&l->cv);
 	pthread_mutex_destroy(&l->mu);
 	free(l);
 	return ncclSuccess;
