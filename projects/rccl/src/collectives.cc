@@ -9,6 +9,7 @@
 #include "bootstrap.h"
 #include "collectives.h"
 #include "config/collconfig.h"
+#include "channel.h"
 #include "enqueue.h"
 #include "graph/topo.h"
 #include "group.h"
@@ -770,12 +771,14 @@ ncclResult_t ncclAlltoAllv_impl(const void* sendbuff, const size_t sendcounts[],
   } else {
     // Cleared on every exit, including a failed Send. GroupEnd plans the tasks, so the flag has to
     // stay set until that returns: AlltoAllv here is one send and one recv per rank, which is the
-    // many-peers case the halving loop sizes, not a one-peer send/recv.
+    // many-peers case the halving loop sizes, not a one-peer send/recv. Only a halved single-node
+    // comm needs the distinction; the retag also drops the CE connector, the gfx1250 SendRecv LL128
+    // window and the net op hint, so every other comm keeps Send/Recv as before.
     struct AlltoAllvP2pFlag {
       ncclComm_t comm;
       ~AlltoAllvP2pFlag() { comm->p2pFromAlltoAllv = false; }
     } flag{comm};
-    comm->p2pFromAlltoAllv = true;
+    comm->p2pFromAlltoAllv = rcclP2pHalvedSingleNode(comm);
     Recorder& recorder = Recorder::instance();
     const bool wasSkipped = recorder.isSkipped();
     recorder.skip(true);
