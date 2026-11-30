@@ -489,132 +489,121 @@ __device__ inline Context *get_base_internal_ctx(rocshmem_ctx_t ctx) {
   return reinterpret_cast<Context *>(ctx.ctx_opaque);
 }
 
-template <BackendType B>
-struct DirectBackendContext;
-
+/*
+ * Plain per-backend accessors, one per compiled-in backend. A prior version
+ * of this file routed these through a `DirectBackendContext<BackendType>`
+ * trait + a templated `get_backend_ctx<B>()`, but with at most three backends
+ * ever compiled in (USE_GDA/USE_RO/USE_IPC) that template machinery bought
+ * nothing over naming the three casts directly -- it only added a trait
+ * struct, three partial specializations, and a template function to read.
+ */
 #if defined(USE_GDA)
-template <>
-struct DirectBackendContext<BackendType::GDA_BACKEND> {
-  using Type = GDAContext;
-};
-#endif
-
-#if defined(USE_RO)
-template <>
-struct DirectBackendContext<BackendType::RO_BACKEND> {
-  using Type = ROContext;
-};
-#endif
-
-#if defined(USE_IPC)
-template <>
-struct DirectBackendContext<BackendType::IPC_BACKEND> {
-  using Type = IPCContext;
-};
-#endif
-
-template <BackendType B>
-__device__ inline typename DirectBackendContext<B>::Type *
-get_backend_ctx(rocshmem_ctx_t ctx) {
-  return static_cast<typename DirectBackendContext<B>::Type *>(
-      get_base_internal_ctx(ctx));
+__device__ inline GDAContext *get_gda_ctx(rocshmem_ctx_t ctx) {
+  return static_cast<GDAContext *>(get_base_internal_ctx(ctx));
 }
+#endif
+#if defined(USE_RO)
+__device__ inline ROContext *get_ro_ctx(rocshmem_ctx_t ctx) {
+  return static_cast<ROContext *>(get_base_internal_ctx(ctx));
+}
+#endif
+#if defined(USE_IPC)
+__device__ inline IPCContext *get_ipc_ctx(rocshmem_ctx_t ctx) {
+  return static_cast<IPCContext *>(get_base_internal_ctx(ctx));
+}
+#endif
 
 #if defined(USE_GDA) && defined(USE_RO) && defined(USE_IPC)
-#define ROCSHMEM_DIRECT_BACKEND_DISPATCH(CTX, FUNC)                     \
-  switch (constmem.backend_type) {                                      \
-    case BackendType::GDA_BACKEND:                                      \
-      get_backend_ctx<BackendType::GDA_BACKEND>(CTX)->FUNC;             \
-      break;                                                            \
-    case BackendType::RO_BACKEND:                                       \
-      get_backend_ctx<BackendType::RO_BACKEND>(CTX)->FUNC;              \
-      break;                                                            \
-    case BackendType::IPC_BACKEND:                                      \
-    default:                                                            \
-      get_backend_ctx<BackendType::IPC_BACKEND>(CTX)->FUNC;             \
-      break;                                                            \
+#define ROCSHMEM_DIRECT_BACKEND_DISPATCH(CTX, FUNC)  \
+  switch (constmem.backend_type) {                   \
+    case BackendType::GDA_BACKEND:                   \
+      get_gda_ctx(CTX)->FUNC;                        \
+      break;                                         \
+    case BackendType::RO_BACKEND:                    \
+      get_ro_ctx(CTX)->FUNC;                         \
+      break;                                         \
+    case BackendType::IPC_BACKEND:                   \
+    default:                                         \
+      get_ipc_ctx(CTX)->FUNC;                        \
+      break;                                         \
   }
 #elif defined(USE_GDA)
-#define ROCSHMEM_DIRECT_BACKEND_DISPATCH(CTX, FUNC) \
-  get_backend_ctx<BackendType::GDA_BACKEND>(CTX)->FUNC
+#define ROCSHMEM_DIRECT_BACKEND_DISPATCH(CTX, FUNC) get_gda_ctx(CTX)->FUNC
 #elif defined(USE_RO)
-#define ROCSHMEM_DIRECT_BACKEND_DISPATCH(CTX, FUNC) \
-  get_backend_ctx<BackendType::RO_BACKEND>(CTX)->FUNC
+#define ROCSHMEM_DIRECT_BACKEND_DISPATCH(CTX, FUNC) get_ro_ctx(CTX)->FUNC
 #elif defined(USE_IPC)
-#define ROCSHMEM_DIRECT_BACKEND_DISPATCH(CTX, FUNC) \
-  get_backend_ctx<BackendType::IPC_BACKEND>(CTX)->FUNC
+#define ROCSHMEM_DIRECT_BACKEND_DISPATCH(CTX, FUNC) get_ipc_ctx(CTX)->FUNC
 #endif
 
 #if defined(USE_GDA) && defined(USE_RO) && defined(USE_IPC)
-#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(CTX, FUNC)                 \
-  if (constmem.backend_type == BackendType::GDA_BACKEND) {              \
-    auto ret1 = get_backend_ctx<BackendType::GDA_BACKEND>(CTX)->FUNC;   \
-    return ret1;                                                        \
-  } else if (constmem.backend_type == BackendType::RO_BACKEND) {        \
-    auto ret2 = get_backend_ctx<BackendType::RO_BACKEND>(CTX)->FUNC;    \
-    return ret2;                                                        \
-  } else {                                                              \
-    auto ret3 = get_backend_ctx<BackendType::IPC_BACKEND>(CTX)->FUNC;   \
-    return ret3;                                                        \
+#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(CTX, FUNC)    \
+  if (constmem.backend_type == BackendType::GDA_BACKEND) { \
+    auto ret1 = get_gda_ctx(CTX)->FUNC;                    \
+    return ret1;                                           \
+  } else if (constmem.backend_type == BackendType::RO_BACKEND) { \
+    auto ret2 = get_ro_ctx(CTX)->FUNC;                     \
+    return ret2;                                           \
+  } else {                                                 \
+    auto ret3 = get_ipc_ctx(CTX)->FUNC;                    \
+    return ret3;                                           \
   }
 #elif defined(USE_GDA)
-#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(CTX, FUNC)                 \
-  auto ret_val = get_backend_ctx<BackendType::GDA_BACKEND>(CTX)->FUNC;  \
+#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(CTX, FUNC) \
+  auto ret_val = get_gda_ctx(CTX)->FUNC;                \
   return ret_val;
 #elif defined(USE_RO)
-#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(CTX, FUNC)                 \
-  auto ret_val = get_backend_ctx<BackendType::RO_BACKEND>(CTX)->FUNC;   \
+#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(CTX, FUNC) \
+  auto ret_val = get_ro_ctx(CTX)->FUNC;                 \
   return ret_val;
 #elif defined(USE_IPC)
-#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(CTX, FUNC)                 \
-  auto ret_val = get_backend_ctx<BackendType::IPC_BACKEND>(CTX)->FUNC;  \
+#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(CTX, FUNC) \
+  auto ret_val = get_ipc_ctx(CTX)->FUNC;                \
   return ret_val;
 #endif
 
 #if defined(USE_GDA) && defined(USE_RO) && defined(USE_IPC)
-#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET_PTR(CTX, FUNC)             \
-  void *ret_val{nullptr};                                               \
-  switch (constmem.backend_type) {                                      \
-    case BackendType::GDA_BACKEND:                                      \
-      ret_val = get_backend_ctx<BackendType::GDA_BACKEND>(CTX)->FUNC;   \
-      break;                                                            \
-    case BackendType::RO_BACKEND:                                       \
-      ret_val = get_backend_ctx<BackendType::RO_BACKEND>(CTX)->FUNC;    \
-      break;                                                            \
-    case BackendType::IPC_BACKEND:                                      \
-    default:                                                            \
-      ret_val = get_backend_ctx<BackendType::IPC_BACKEND>(CTX)->FUNC;   \
-      break;                                                            \
-  }                                                                     \
+#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET_PTR(CTX, FUNC) \
+  void *ret_val{nullptr};                                   \
+  switch (constmem.backend_type) {                          \
+    case BackendType::GDA_BACKEND:                          \
+      ret_val = get_gda_ctx(CTX)->FUNC;                     \
+      break;                                                \
+    case BackendType::RO_BACKEND:                           \
+      ret_val = get_ro_ctx(CTX)->FUNC;                      \
+      break;                                                \
+    case BackendType::IPC_BACKEND:                          \
+    default:                                                \
+      ret_val = get_ipc_ctx(CTX)->FUNC;                     \
+      break;                                                \
+  }                                                          \
   return ret_val;
 #elif defined(USE_GDA)
-#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET_PTR(CTX, FUNC)             \
-  void *ret_val{nullptr};                                               \
-  ret_val = get_backend_ctx<BackendType::GDA_BACKEND>(CTX)->FUNC;       \
+#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET_PTR(CTX, FUNC) \
+  void *ret_val{nullptr};                                   \
+  ret_val = get_gda_ctx(CTX)->FUNC;                          \
   return ret_val;
 #elif defined(USE_RO)
-#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET_PTR(CTX, FUNC)             \
-  void *ret_val{nullptr};                                               \
-  ret_val = get_backend_ctx<BackendType::RO_BACKEND>(CTX)->FUNC;        \
+#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET_PTR(CTX, FUNC) \
+  void *ret_val{nullptr};                                   \
+  ret_val = get_ro_ctx(CTX)->FUNC;                           \
   return ret_val;
 #elif defined(USE_IPC)
-#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET_PTR(CTX, FUNC)             \
-  void *ret_val{nullptr};                                               \
-  ret_val = get_backend_ctx<BackendType::IPC_BACKEND>(CTX)->FUNC;       \
+#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET_PTR(CTX, FUNC) \
+  void *ret_val{nullptr};                                   \
+  ret_val = get_ipc_ctx(CTX)->FUNC;                          \
   return ret_val;
 #endif
 
-#define ROCSHMEM_DIRECT_CTX_MEM_HELPER(NAME, STAT, BACKEND_FUNC)        \
-  __device__ inline void direct_ctx_##NAME(                    \
-      rocshmem_ctx_t ctx, void *dest, const void *source,               \
-      size_t nelems, int pe) {                                          \
-    if (nelems == 0) {                                                  \
-      return;                                                           \
-    }                                                                   \
-                                                                        \
-    get_base_internal_ctx(ctx)->ctxStats.incStat(STAT);                 \
-    ROCSHMEM_DIRECT_BACKEND_DISPATCH(                                   \
-        ctx, BACKEND_FUNC(dest, source, nelems, pe));                   \
+#define ROCSHMEM_DIRECT_CTX_MEM_HELPER(NAME, STAT, BACKEND_FUNC) \
+  __device__ inline void direct_ctx_##NAME(                      \
+      rocshmem_ctx_t ctx, void *dest, const void *source,        \
+      size_t nelems, int pe) {                                   \
+    if (nelems == 0) {                                           \
+      return;                                                    \
+    }                                                             \
+    get_base_internal_ctx(ctx)->ctxStats.incStat(STAT);          \
+    ROCSHMEM_DIRECT_BACKEND_DISPATCH(                             \
+        ctx, BACKEND_FUNC(dest, source, nelems, pe));             \
   }
 
 ROCSHMEM_DIRECT_CTX_MEM_HELPER(putmem, NUM_PUT, putmem)
@@ -636,8 +625,7 @@ ROCSHMEM_DIRECT_CTX_MEM_HELPER(getmem_nbi_wave, NUM_GET_NBI_WAVE, getmem_nbi_wav
  * Non-template direct_ctx_* helpers mirroring Context::* bodies in
  * context_device.cpp exactly (guard, stat, DISPATCH semantics).
  */
-__device__ inline void direct_ctx_threadfence_system(
-    rocshmem_ctx_t /*ctx*/) {
+__device__ inline void direct_ctx_threadfence_system(rocshmem_ctx_t /*ctx*/) {
   __threadfence_system();
 }
 
@@ -656,24 +644,41 @@ __device__ inline void direct_ctx_quiet(rocshmem_ctx_t ctx) {
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, quiet());
 }
 
-__device__ inline void direct_ctx_pe_quiet(rocshmem_ctx_t ctx,
-                                                     size_t pe) {
+__device__ inline void direct_ctx_pe_quiet(rocshmem_ctx_t ctx, size_t pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_PE_QUIET);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, pe_quiet(pe));
 }
 
 __device__ inline void *direct_ctx_shmem_ptr(rocshmem_ctx_t ctx,
-                                                       const void *dest,
-                                                       int pe) {
+                                              const void *dest, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_SHMEM_PTR);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET_PTR(ctx, shmem_ptr(dest, pe));
 }
 
-#define ROCSHMEM_DIRECT_CTX_SYNC_HELPER(NAME, STAT, BACKEND_FUNC)       \
-  __device__ inline void direct_ctx_##NAME(                       \
-      rocshmem_ctx_t ctx) {                                             \
-    get_base_internal_ctx(ctx)->ctxStats.incStat(STAT);                 \
-    ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, BACKEND_FUNC());              \
+/*
+ * The barrier-family and sync-family helpers below are deliberately
+ * __noinline__, unlike every other direct_ctx_* helper in this file. Each
+ * one expands (under all_backends) to a 3-way GDA/RO/IPC switch over a full
+ * collective synchronization implementation (internal_sync/
+ * internal_direct_barrier/internal_atomic_barrier, plus a quiet() call) --
+ * inlining that into shared test kernels that call multiple of the
+ * regular/wave/wg variants from one kernel body grows resource usage enough
+ * to drop occupancy by a full wave (5->4 waves/SIMD, confirmed via gfx950
+ * all_backends resource-usage comparison). Unlike putmem/getmem (hot-loop,
+ * per-call overhead dominates), barrier/sync calls are infrequent and
+ * network-round-trip-dominated, so the call overhead __noinline__ costs here
+ * is not worth an occupancy regression.
+ *
+ * This list is deliberately exactly these 10 functions -- the set that was
+ * actually measured. AMO ops and the broadcast/alltoall/fcollect-mem
+ * variants do not get the same switch-over-a-heavy-collective shape (they're
+ * a single DISPATCH call, same as put/get), so they stay plain `inline` like
+ * everything else here and let the compiler's cost model decide.
+ */
+#define ROCSHMEM_DIRECT_CTX_SYNC_HELPER(NAME, STAT, BACKEND_FUNC) \
+  __device__ __noinline__ void direct_ctx_##NAME(rocshmem_ctx_t ctx) { \
+    get_base_internal_ctx(ctx)->ctxStats.incStat(STAT);           \
+    ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, BACKEND_FUNC());        \
   }
 
 ROCSHMEM_DIRECT_CTX_SYNC_HELPER(barrier_all, NUM_BARRIER_ALL, barrier_all)
@@ -685,20 +690,20 @@ ROCSHMEM_DIRECT_CTX_SYNC_HELPER(sync_all_wave, NUM_SYNC_ALL_WAVE, sync_all_wave)
 
 #undef ROCSHMEM_DIRECT_CTX_SYNC_HELPER
 
-__device__ inline void direct_ctx_barrier(rocshmem_ctx_t ctx,
-                                                rocshmem_team_t team) {
+__device__ __noinline__ void direct_ctx_barrier(rocshmem_ctx_t ctx,
+                                                 rocshmem_team_t team) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_BARRIER);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, barrier(team));
 }
 
-__device__ inline void direct_ctx_barrier_wave(rocshmem_ctx_t ctx,
-                                                     rocshmem_team_t team) {
+__device__ __noinline__ void direct_ctx_barrier_wave(rocshmem_ctx_t ctx,
+                                                      rocshmem_team_t team) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_BARRIER_WAVE);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, barrier_wave(team));
 }
 
-__device__ inline void direct_ctx_barrier_wg(rocshmem_ctx_t ctx,
-                                                   rocshmem_team_t team) {
+__device__ __noinline__ void direct_ctx_barrier_wg(rocshmem_ctx_t ctx,
+                                                    rocshmem_team_t team) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_BARRIER_WG);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, barrier_wg(team));
 }
@@ -707,8 +712,8 @@ __device__ inline void direct_ctx_barrier_wg(rocshmem_ctx_t ctx,
  * NOTE: rocshmem_ctx_sync/_wave/_wg all three call sync_wg (pre-existing
  * quirk in rocshmem_gpu.cpp being replicated exactly, not fixed).
  */
-__device__ inline void direct_ctx_sync_wg(rocshmem_ctx_t ctx,
-                                                rocshmem_team_t team) {
+__device__ __noinline__ void direct_ctx_sync_wg(rocshmem_ctx_t ctx,
+                                                 rocshmem_team_t team) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_SYNC_WG);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, sync_wg(team));
 }
@@ -733,8 +738,8 @@ __device__ inline void direct_ctx_alltoallmem_wg(
   if (is_thread_zero_in_block()) {
     get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ALLTOALL);
   }
-  ROCSHMEM_DIRECT_BACKEND_DISPATCH(
-    ctx, alltoallmem_wg(team, dest, source, nelems));
+  ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx,
+                                    alltoallmem_wg(team, dest, source, nelems));
 }
 
 __device__ inline int direct_ctx_alltoallmem_wave(
@@ -759,8 +764,8 @@ __device__ inline void direct_ctx_fcollectmem_wg(
   if (is_thread_zero_in_block()) {
     get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_FCOLLECT);
   }
-  ROCSHMEM_DIRECT_BACKEND_DISPATCH(
-    ctx, fcollectmem_wg(team, dest, source, nelems));
+  ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx,
+                                    fcollectmem_wg(team, dest, source, nelems));
 }
 
 __device__ inline int direct_ctx_fcollectmem_wave(
@@ -776,18 +781,18 @@ __device__ inline int direct_ctx_fcollectmem_wave(
       ctx, fcollectmem_wave(team, dest, source, nelems));
 }
 
-#define ROCSHMEM_DIRECT_CTX_PUTMEM_SIGNAL_DEF(SUFFIX, STATS_SUFFIX)           \
-  __device__ inline void direct_ctx_putmem_signal##SUFFIX(           \
-      rocshmem_ctx_t ctx, void *dest, const void *source, size_t nelems,      \
-      uint64_t *sig_addr, uint64_t signal, int sig_op, int pe) {              \
-    if (nelems == 0) {                                                        \
-      return;                                                                 \
-    }                                                                         \
-    get_base_internal_ctx(ctx)->ctxStats.incStat(                             \
-      NUM_PUT_SIGNAL##STATS_SUFFIX);                                          \
-    ROCSHMEM_DIRECT_BACKEND_DISPATCH(                                         \
-        ctx, putmem_signal##SUFFIX(dest, source, nelems, sig_addr, signal,    \
-                                   sig_op, pe));                              \
+#define ROCSHMEM_DIRECT_CTX_PUTMEM_SIGNAL_DEF(SUFFIX, STATS_SUFFIX)        \
+  __device__ inline void direct_ctx_putmem_signal##SUFFIX(                \
+      rocshmem_ctx_t ctx, void *dest, const void *source, size_t nelems,  \
+      uint64_t *sig_addr, uint64_t signal, int sig_op, int pe) {          \
+    if (nelems == 0) {                                                    \
+      return;                                                             \
+    }                                                                     \
+    get_base_internal_ctx(ctx)->ctxStats.incStat(                         \
+        NUM_PUT_SIGNAL##STATS_SUFFIX);                                    \
+    ROCSHMEM_DIRECT_BACKEND_DISPATCH(                                     \
+        ctx, putmem_signal##SUFFIX(dest, source, nelems, sig_addr, signal, \
+                                    sig_op, pe));                          \
   }
 
 ROCSHMEM_DIRECT_CTX_PUTMEM_SIGNAL_DEF(, )
@@ -799,11 +804,11 @@ ROCSHMEM_DIRECT_CTX_PUTMEM_SIGNAL_DEF(_nbi_wave, _NBI_WAVE)
 
 #undef ROCSHMEM_DIRECT_CTX_PUTMEM_SIGNAL_DEF
 
-#define ROCSHMEM_DIRECT_SIGNAL_FETCH_DEF(SUFFIX)                              \
+#define ROCSHMEM_DIRECT_SIGNAL_FETCH_DEF(SUFFIX)                     \
   __device__ inline uint64_t direct_ctx_signal_fetch##SUFFIX(        \
-      rocshmem_ctx_t ctx, const uint64_t *sig_addr) {                         \
-    ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(                                     \
-      ctx, signal_fetch##SUFFIX(sig_addr));                                   \
+      rocshmem_ctx_t ctx, const uint64_t *sig_addr) {                \
+    ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx,                        \
+                                          signal_fetch##SUFFIX(sig_addr)); \
   }
 
 ROCSHMEM_DIRECT_SIGNAL_FETCH_DEF()
@@ -813,34 +818,49 @@ ROCSHMEM_DIRECT_SIGNAL_FETCH_DEF(_wave)
 #undef ROCSHMEM_DIRECT_SIGNAL_FETCH_DEF
 
 /*
+ * direct_ctx_signal_wait_until mirrors the stat-then-forward shape of
+ * direct_ctx_test/wait_until* below: Context::signal_wait_until is a plain
+ * base-class spin loop (uncached_load + comparison, no backend override), so
+ * there is nothing to DISPATCH on.
+ */
+__device__ inline uint64_t direct_ctx_signal_wait_until(rocshmem_ctx_t ctx,
+                                                         uint64_t *sig_addr,
+                                                         int cmp,
+                                                         uint64_t cmp_value) {
+  get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_SIGNAL_WAIT_UNTIL);
+  return get_base_internal_ctx(ctx)->signal_wait_until(sig_addr, cmp,
+                                                        cmp_value);
+}
+
+/*
  * Templated direct_ctx_* helpers mirroring Context::* template bodies in
  * context_tmpl_device.hpp exactly (guard, stat, DISPATCH semantics).
  */
 template <typename T>
-__device__ inline void direct_ctx_p(rocshmem_ctx_t ctx, T *dest,
-                                             T value, int pe) {
+__device__ inline void direct_ctx_p(rocshmem_ctx_t ctx, T *dest, T value,
+                                     int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_P);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, p(dest, value, pe));
 }
 
 template <typename T>
 __device__ inline T direct_ctx_g(rocshmem_ctx_t ctx, const T *source,
-                                          int pe) {
+                                  int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_G);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx, g(source, pe));
 }
 
-#define ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(NAME, STAT, BACKEND_FUNC)     \
-  template <typename T>                                                \
-  __device__ inline void direct_ctx_##NAME(                   \
-      rocshmem_ctx_t ctx, T *dest, const T *source, size_t nelems,     \
-      int pe) {                                                        \
-    if (nelems == 0) {                                                 \
-      return;                                                          \
-    }                                                                  \
-    get_base_internal_ctx(ctx)->ctxStats.incStat(STAT);                \
-    ROCSHMEM_DIRECT_BACKEND_DISPATCH(                                  \
-        ctx, BACKEND_FUNC(dest, source, nelems, pe));                  \
+#define ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(NAME, STAT, BACKEND_FUNC) \
+  template <typename T>                                            \
+  __device__ inline void direct_ctx_##NAME(                        \
+      rocshmem_ctx_t ctx, T *dest, const T *source, size_t nelems, \
+      int pe) {                                                    \
+    if (nelems == 0) {                                             \
+      return;                                                      \
+    }                                                               \
+    get_base_internal_ctx(ctx)->ctxStats.incStat(STAT);            \
+    ROCSHMEM_DIRECT_BACKEND_DISPATCH(                                \
+        ctx, BACKEND_FUNC(dest, source, nelems, pe));                \
   }
 
 ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(put, NUM_PUT, put)
@@ -860,9 +880,8 @@ ROCSHMEM_DIRECT_CTX_T_MEM_HELPER(get_nbi_wave, NUM_GET_NBI_WAVE, get_nbi_wave)
 
 template <typename T, ROCSHMEM_OP Op>
 __device__ inline int direct_ctx_reduce_wg(rocshmem_ctx_t ctx,
-                                                    rocshmem_team_t team,
-                                                    T *dest, const T *source,
-                                                    int nreduce) {
+                                            rocshmem_team_t team, T *dest,
+                                            const T *source, int nreduce) {
   if (nreduce == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -889,10 +908,8 @@ __device__ inline int direct_ctx_reduce_scatter_wg(
 
 template <typename T, ROCSHMEM_OP Op>
 __device__ inline int direct_ctx_reduce_wave(rocshmem_ctx_t ctx,
-                                                      rocshmem_team_t team,
-                                                      T *dest,
-                                                      const T *source,
-                                                      int nreduce) {
+                                              rocshmem_team_t team, T *dest,
+                                              const T *source, int nreduce) {
   if (nreduce == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -918,9 +935,10 @@ __device__ inline int direct_ctx_reduce_scatter_wave(
 }
 
 template <typename T>
-__device__ inline void direct_ctx_broadcast_wg(
-    rocshmem_ctx_t ctx, rocshmem_team_t team, T *dest, const T *source,
-    int nelems, int pe_root) {
+__device__ inline void direct_ctx_broadcast_wg(rocshmem_ctx_t ctx,
+                                                rocshmem_team_t team, T *dest,
+                                                const T *source, int nelems,
+                                                int pe_root) {
   if (nelems == 0) {
     return;
   }
@@ -932,35 +950,32 @@ __device__ inline void direct_ctx_broadcast_wg(
 }
 
 template <typename T>
-__device__ inline int direct_ctx_broadcast_wave(
-    rocshmem_ctx_t ctx, rocshmem_team_t team, T *dest, const T *source,
-    int nelems, int pe_root) {
+__device__ inline int direct_ctx_broadcast_wave(rocshmem_ctx_t ctx,
+                                                 rocshmem_team_t team,
+                                                 T *dest, const T *source,
+                                                 int nelems, int pe_root) {
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(
       ctx, broadcast_wave<T>(team, dest, source, nelems, pe_root));
 }
 
 template <typename T>
 __device__ inline void direct_ctx_alltoall_wg(rocshmem_ctx_t ctx,
-                                                       rocshmem_team_t team,
-                                                       T *dest,
-                                                       const T *source,
-                                                       int nelems) {
+                                               rocshmem_team_t team, T *dest,
+                                               const T *source, int nelems) {
   if (nelems == 0) {
     return;
   }
   if (is_thread_zero_in_block()) {
     get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ALLTOALL);
   }
-  ROCSHMEM_DIRECT_BACKEND_DISPATCH(
-    ctx, alltoall_wg<T>(team, dest, source, nelems));
+  ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, alltoall_wg<T>(team, dest, source,
+                                                        nelems));
 }
 
 template <typename T>
 __device__ inline int direct_ctx_alltoall_wave(rocshmem_ctx_t ctx,
-                                                        rocshmem_team_t team,
-                                                        T *dest,
-                                                        const T *source,
-                                                        int nelems) {
+                                                rocshmem_team_t team, T *dest,
+                                                const T *source, int nelems) {
   if (nelems == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -982,31 +997,27 @@ __device__ inline void direct_ctx_alltoallv(
   }
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(
       ctx, alltoallv<T>(team, dest, dest_nelems, dest_displs, source,
-                        source_nelems, source_displs));
+                         source_nelems, source_displs));
 }
 
 template <typename T>
 __device__ inline void direct_ctx_fcollect_wg(rocshmem_ctx_t ctx,
-                                                       rocshmem_team_t team,
-                                                       T *dest,
-                                                       const T *source,
-                                                       int nelems) {
+                                               rocshmem_team_t team, T *dest,
+                                               const T *source, int nelems) {
   if (nelems == 0) {
     return;
   }
   if (is_thread_zero_in_block()) {
     get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_FCOLLECT);
   }
-  ROCSHMEM_DIRECT_BACKEND_DISPATCH(
-    ctx, fcollect_wg<T>(team, dest, source, nelems));
+  ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, fcollect_wg<T>(team, dest, source,
+                                                        nelems));
 }
 
 template <typename T>
 __device__ inline int direct_ctx_fcollect_wave(rocshmem_ctx_t ctx,
-                                                        rocshmem_team_t team,
-                                                        T *dest,
-                                                        const T *source,
-                                                        int nelems) {
+                                                rocshmem_team_t team, T *dest,
+                                                const T *source, int nelems) {
   if (nelems == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -1017,107 +1028,105 @@ __device__ inline int direct_ctx_fcollect_wave(rocshmem_ctx_t ctx,
       ctx, fcollect_wave<T>(team, dest, source, nelems));
 }
 
+/*
+ * AMO direct_ctx_* helpers. These were __noinline__ in a prior version of
+ * this file "to be safe," but that was never measured: an AMO wrapper here
+ * is one DISPATCH_RET call, the same shape as put/get above, not the
+ * switch-over-a-full-collective shape that justified noinline on the
+ * barrier/sync family. Left as plain `inline` so the compiler's cost model
+ * decides, same as everything else in this file.
+ */
 template <typename T>
-__device__ inline T direct_ctx_amo_fetch_add(rocshmem_ctx_t ctx,
-                                                   void *dst, T value,
-                                                   int pe) {
+__device__ inline T direct_ctx_amo_fetch_add(rocshmem_ctx_t ctx, void *dst,
+                                              T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_FADD);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx, amo_fetch_add(dst, value, pe));
 }
 
 template <typename T>
-__device__ inline T direct_ctx_amo_fetch_cas(rocshmem_ctx_t ctx,
-                                                   void *dst, T value,
-                                                   T cond, int pe) {
+__device__ inline T direct_ctx_amo_fetch_cas(rocshmem_ctx_t ctx, void *dst,
+                                              T value, T cond, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_FCSWAP);
-  ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(
-    ctx, amo_fetch_cas(dst, value, cond, pe));
+  ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx,
+                                        amo_fetch_cas(dst, value, cond, pe));
 }
 
 template <typename T>
-__device__ inline void direct_ctx_amo_add(rocshmem_ctx_t ctx,
-                                                void *dst, T value,
-                                                int pe) {
+__device__ inline void direct_ctx_amo_add(rocshmem_ctx_t ctx, void *dst,
+                                           T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_ADD);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, amo_add(dst, value, pe));
 }
 
 template <typename T>
-__device__ inline void direct_ctx_amo_set(rocshmem_ctx_t ctx,
-                                                void *dst, T value,
-                                                int pe) {
+__device__ inline void direct_ctx_amo_set(rocshmem_ctx_t ctx, void *dst,
+                                           T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_SET);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, amo_set(dst, value, pe));
 }
 
 template <typename T>
-__device__ inline T direct_ctx_amo_swap(rocshmem_ctx_t ctx,
-                                              void *dst, T value, int pe) {
+__device__ inline T direct_ctx_amo_swap(rocshmem_ctx_t ctx, void *dst,
+                                         T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_SWAP);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx, amo_swap(dst, value, pe));
 }
 
 template <typename T>
-__device__ inline T direct_ctx_amo_fetch_and(rocshmem_ctx_t ctx,
-                                                   void *dst, T value,
-                                                   int pe) {
+__device__ inline T direct_ctx_amo_fetch_and(rocshmem_ctx_t ctx, void *dst,
+                                              T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_FETCH_AND);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx, amo_fetch_and(dst, value, pe));
 }
 
 template <typename T>
-__device__ inline void direct_ctx_amo_and(rocshmem_ctx_t ctx,
-                                                void *dst, T value,
-                                                int pe) {
+__device__ inline void direct_ctx_amo_and(rocshmem_ctx_t ctx, void *dst,
+                                           T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_AND);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, amo_and(dst, value, pe));
 }
 
 template <typename T>
-__device__ inline T direct_ctx_amo_fetch_or(rocshmem_ctx_t ctx,
-                                                  void *dst, T value,
-                                                  int pe) {
+__device__ inline T direct_ctx_amo_fetch_or(rocshmem_ctx_t ctx, void *dst,
+                                             T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_FETCH_OR);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx, amo_fetch_or(dst, value, pe));
 }
 
 template <typename T>
-__device__ inline void direct_ctx_amo_or(rocshmem_ctx_t ctx,
-                                               void *dst, T value,
-                                               int pe) {
+__device__ inline void direct_ctx_amo_or(rocshmem_ctx_t ctx, void *dst,
+                                          T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_OR);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, amo_or(dst, value, pe));
 }
 
 template <typename T>
-__device__ inline T direct_ctx_amo_fetch_xor(rocshmem_ctx_t ctx,
-                                                   void *dst, T value,
-                                                   int pe) {
+__device__ inline T direct_ctx_amo_fetch_xor(rocshmem_ctx_t ctx, void *dst,
+                                              T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_FETCH_XOR);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx, amo_fetch_xor(dst, value, pe));
 }
 
 template <typename T>
-__device__ inline void direct_ctx_amo_xor(rocshmem_ctx_t ctx,
-                                                void *dst, T value,
-                                                int pe) {
+__device__ inline void direct_ctx_amo_xor(rocshmem_ctx_t ctx, void *dst,
+                                           T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_XOR);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, amo_xor(dst, value, pe));
 }
 
-#define ROCSHMEM_DIRECT_CTX_PUT_SIGNAL_DEF(SUFFIX, STATS_SUFFIX)              \
-  template <typename T>                                                       \
-  __device__ inline void direct_ctx_put_signal##SUFFIX(              \
-      rocshmem_ctx_t ctx, T *dest, const T *source, size_t nelems,            \
-      uint64_t *sig_addr, uint64_t signal, int sig_op, int pe) {              \
-    if (nelems == 0) {                                                        \
-      return;                                                                 \
-    }                                                                         \
-    get_base_internal_ctx(ctx)->ctxStats.incStat(                             \
-      NUM_PUT_SIGNAL##STATS_SUFFIX);                                          \
-    ROCSHMEM_DIRECT_BACKEND_DISPATCH(                                         \
-        ctx, put_signal##SUFFIX(dest, source, nelems, sig_addr, signal,       \
-                                sig_op, pe));                                 \
+#define ROCSHMEM_DIRECT_CTX_PUT_SIGNAL_DEF(SUFFIX, STATS_SUFFIX)           \
+  template <typename T>                                                    \
+  __device__ inline void direct_ctx_put_signal##SUFFIX(                    \
+      rocshmem_ctx_t ctx, T *dest, const T *source, size_t nelems,         \
+      uint64_t *sig_addr, uint64_t signal, int sig_op, int pe) {           \
+    if (nelems == 0) {                                                     \
+      return;                                                              \
+    }                                                                      \
+    get_base_internal_ctx(ctx)->ctxStats.incStat(                          \
+        NUM_PUT_SIGNAL##STATS_SUFFIX);                                     \
+    ROCSHMEM_DIRECT_BACKEND_DISPATCH(                                      \
+        ctx, put_signal##SUFFIX(dest, source, nelems, sig_addr, signal,    \
+                                 sig_op, pe));                              \
   }
 
 ROCSHMEM_DIRECT_CTX_PUT_SIGNAL_DEF(, )
@@ -1131,47 +1140,41 @@ ROCSHMEM_DIRECT_CTX_PUT_SIGNAL_DEF(_nbi_wave, _NBI_WAVE)
 
 /*
  * direct_ctx_test/direct_ctx_wait_until* helpers mirroring Context::test/
- * wait_until* bodies in context_tmpl_device.hpp exactly (stat increment,
- * forward to the base Context template method). These do not use
- * ROCSHMEM_DIRECT_BACKEND_DISPATCH because Context::test/wait_until* are
- * plain non-virtual templates on the base Context class, not per-backend
- * DISPATCH-switched methods -- test() itself is backend-agnostic
- * (uncached_load + comparison), so there is nothing to switch on.
+ * wait_until* bodies exactly (stat increment, forward to the base Context
+ * template method). These do not use ROCSHMEM_DIRECT_BACKEND_DISPATCH
+ * because Context::test/wait_until* are plain non-virtual templates on the
+ * base Context class, not per-backend DISPATCH-switched methods -- test()
+ * itself is backend-agnostic (uncached_load + comparison), so there is
+ * nothing to switch on.
  */
 template <typename T>
-__device__ inline int direct_ctx_test(rocshmem_ctx_t ctx, T *ivars,
-                                               int cmp, T val) {
+__device__ inline int direct_ctx_test(rocshmem_ctx_t ctx, T *ivars, int cmp,
+                                       T val) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_TEST);
   return get_base_internal_ctx(ctx)->test(ivars, cmp, val);
 }
 
 template <typename T>
-__device__ inline void direct_ctx_wait_until(rocshmem_ctx_t ctx,
-                                                      T *ivars, int cmp,
-                                                      T val) {
+__device__ inline void direct_ctx_wait_until(rocshmem_ctx_t ctx, T *ivars,
+                                              int cmp, T val) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_WAIT_UNTIL);
   get_base_internal_ctx(ctx)->wait_until(ivars, cmp, val);
 }
 
-__device__ inline uint64_t direct_ctx_signal_wait_until(
-    rocshmem_ctx_t ctx, uint64_t *sig_addr, int cmp, uint64_t cmp_value) {
-  get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_SIGNAL_WAIT_UNTIL);
-  return get_base_internal_ctx(ctx)->signal_wait_until(sig_addr, cmp,
-                                                       cmp_value);
-}
-
 template <typename T>
-__device__ inline void direct_ctx_wait_until_all(
-    rocshmem_ctx_t ctx, T *ivars, size_t nelems, const int *status, int cmp,
-    T val) {
+__device__ inline void direct_ctx_wait_until_all(rocshmem_ctx_t ctx,
+                                                  T *ivars, size_t nelems,
+                                                  const int *status, int cmp,
+                                                  T val) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_WAIT_UNTIL_ALL);
   get_base_internal_ctx(ctx)->wait_until_all(ivars, nelems, status, cmp, val);
 }
 
 template <typename T>
-__device__ inline size_t direct_ctx_wait_until_any(
-    rocshmem_ctx_t ctx, T *ivars, size_t nelems, const int *status, int cmp,
-    T val) {
+__device__ inline size_t direct_ctx_wait_until_any(rocshmem_ctx_t ctx,
+                                                    T *ivars, size_t nelems,
+                                                    const int *status, int cmp,
+                                                    T val) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_WAIT_UNTIL_ANY);
   return get_base_internal_ctx(ctx)->wait_until_any(ivars, nelems, status,
                                                      cmp, val);
@@ -1221,62 +1224,43 @@ __device__ inline size_t direct_ctx_wait_until_some_vector(
  * Part 2: direct dispatch for device_backend_proxy->create_ctx/destroy_ctx,
  * bypassing Backend::create_ctx/destroy_ctx's runtime switch(this->type)
  * (backend_bc_device.cpp) in favor of the already-resident
- * constmem.backend_type scalar.
+ * constmem.backend_type scalar. Same simplification as Part 1: plain
+ * per-backend accessors instead of a `DirectBackend<BackendType>` trait.
  */
-template <BackendType B>
-struct DirectBackend;
-
 #if defined(USE_GDA)
-template <>
-struct DirectBackend<BackendType::GDA_BACKEND> {
-  using Type = GDABackend;
-};
-#endif
-
-#if defined(USE_RO)
-template <>
-struct DirectBackend<BackendType::RO_BACKEND> {
-  using Type = ROBackend;
-};
-#endif
-
-#if defined(USE_IPC)
-template <>
-struct DirectBackend<BackendType::IPC_BACKEND> {
-  using Type = IPCBackend;
-};
-#endif
-
-template <BackendType B>
-__device__ inline typename DirectBackend<B>::Type *get_backend(
-    Backend *b) {
-  return static_cast<typename DirectBackend<B>::Type *>(b);
+__device__ inline GDABackend *get_gda_backend(Backend *b) {
+  return static_cast<GDABackend *>(b);
 }
+#endif
+#if defined(USE_RO)
+__device__ inline ROBackend *get_ro_backend(Backend *b) {
+  return static_cast<ROBackend *>(b);
+}
+#endif
+#if defined(USE_IPC)
+__device__ inline IPCBackend *get_ipc_backend(Backend *b) {
+  return static_cast<IPCBackend *>(b);
+}
+#endif
 
 __device__ inline bool direct_create_ctx(int64_t options,
-                                                   rocshmem_ctx_t *ctx) {
+                                          rocshmem_ctx_t *ctx) {
 #if defined(USE_GDA) && defined(USE_RO) && defined(USE_IPC)
   switch (constmem.backend_type) {
     case BackendType::GDA_BACKEND:
-      return get_backend<BackendType::GDA_BACKEND>(device_backend_proxy)
-          ->create_ctx(options, ctx);
+      return get_gda_backend(device_backend_proxy)->create_ctx(options, ctx);
     case BackendType::RO_BACKEND:
-      return get_backend<BackendType::RO_BACKEND>(device_backend_proxy)
-          ->create_ctx(options, ctx);
+      return get_ro_backend(device_backend_proxy)->create_ctx(options, ctx);
     case BackendType::IPC_BACKEND:
     default:
-      return get_backend<BackendType::IPC_BACKEND>(device_backend_proxy)
-          ->create_ctx(options, ctx);
+      return get_ipc_backend(device_backend_proxy)->create_ctx(options, ctx);
   }
 #elif defined(USE_GDA)
-  return get_backend<BackendType::GDA_BACKEND>(device_backend_proxy)
-      ->create_ctx(options, ctx);
+  return get_gda_backend(device_backend_proxy)->create_ctx(options, ctx);
 #elif defined(USE_RO)
-  return get_backend<BackendType::RO_BACKEND>(device_backend_proxy)
-      ->create_ctx(options, ctx);
+  return get_ro_backend(device_backend_proxy)->create_ctx(options, ctx);
 #elif defined(USE_IPC)
-  return get_backend<BackendType::IPC_BACKEND>(device_backend_proxy)
-      ->create_ctx(options, ctx);
+  return get_ipc_backend(device_backend_proxy)->create_ctx(options, ctx);
 #endif
 }
 
@@ -1284,27 +1268,22 @@ __device__ inline void direct_destroy_ctx(rocshmem_ctx_t *ctx) {
 #if defined(USE_GDA) && defined(USE_RO) && defined(USE_IPC)
   switch (constmem.backend_type) {
     case BackendType::GDA_BACKEND:
-      get_backend<BackendType::GDA_BACKEND>(device_backend_proxy)
-          ->destroy_ctx(ctx);
+      get_gda_backend(device_backend_proxy)->destroy_ctx(ctx);
       break;
     case BackendType::RO_BACKEND:
-      get_backend<BackendType::RO_BACKEND>(device_backend_proxy)
-          ->destroy_ctx(ctx);
+      get_ro_backend(device_backend_proxy)->destroy_ctx(ctx);
       break;
     case BackendType::IPC_BACKEND:
     default:
-      get_backend<BackendType::IPC_BACKEND>(device_backend_proxy)
-          ->destroy_ctx(ctx);
+      get_ipc_backend(device_backend_proxy)->destroy_ctx(ctx);
       break;
   }
 #elif defined(USE_GDA)
-  get_backend<BackendType::GDA_BACKEND>(device_backend_proxy)
-      ->destroy_ctx(ctx);
+  get_gda_backend(device_backend_proxy)->destroy_ctx(ctx);
 #elif defined(USE_RO)
-  get_backend<BackendType::RO_BACKEND>(device_backend_proxy)->destroy_ctx(ctx);
+  get_ro_backend(device_backend_proxy)->destroy_ctx(ctx);
 #elif defined(USE_IPC)
-  get_backend<BackendType::IPC_BACKEND>(device_backend_proxy)
-      ->destroy_ctx(ctx);
+  get_ipc_backend(device_backend_proxy)->destroy_ctx(ctx);
 #endif
 }
 
