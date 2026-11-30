@@ -92,6 +92,13 @@ ncclResult_t ncclTuningPatModelSim(struct ncclTuningInput_t* const inputs, struc
     tuning->valid = 0;
     return ret;
   }
+  // PAT ReduceScatter does not apply the avg scale (patReduce: PreOpSrcs=0, postOp=false); same rule as the legacy tuner
+  // in enqueue.cc. Avg (PreMulSum / SumPostDiv) falls through to ring.
+  if (inputs->func == ncclFuncReduceScatter &&
+      (inputs->devRedOp == ncclDevPreMulSum || inputs->devRedOp == ncclDevSumPostDiv)) {
+    tuning->valid = 0;
+    return ret;
+  }
   if (inputs->comm->tuningContext.generalBandwidths[inputs->func][tuning->algo][tuning->proto] == -1.0f) {
     tuning->valid = 0;
     return ret;

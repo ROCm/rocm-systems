@@ -251,6 +251,21 @@ ncclResult_t ncclTuningCompute(struct ncclTuningInput_t* const input, struct ncc
       }
     }
     NCCLCHECKGOTO(ncclTuningSelectBestTuning(&tunings, &bestTuning), ret, exit);
+    // PAT ReduceScatter cannot apply the avg scale (pat.cc rejects it). With NCCL_ALGO=PAT nothing else is enabled,
+    // so fall back to Ring/Simple as the legacy path does (topoGetAlgoInfo) instead of failing the call.
+    if (bestTuning.algo == NCCL_ALGO_UNDEF && bestTuning.symKernelId == ncclSymkKernelId_Count &&
+        bestTuning.ceMethodId == ncclCeMethodId_Count && input->func == ncclFuncReduceScatter &&
+        (input->devRedOp == ncclDevPreMulSum || input->devRedOp == ncclDevSumPostDiv)) {
+      INFO(NCCL_TUNING, "PAT ReduceScatter does not support avg scaling, falling back to Ring/Simple");
+      bestTuning = NCCL_TUNING_RESULT_INIT;
+      bestTuning.id = NCCL_ALGO_RING * NCCL_NUM_PROTOCOLS + NCCL_PROTO_SIMPLE;
+      bestTuning.valid = 1;
+      bestTuning.algo = NCCL_ALGO_RING;
+      bestTuning.proto = NCCL_PROTO_SIMPLE;
+      bestTuning.symKernelId = ncclSymkKernelId_Count;
+      bestTuning.ceMethodId = ncclCeMethodId_Count;
+      bestTuning.forced = input->comm->tuningContext.forced[ncclTuningFuncIndex(input->func)];
+    }
   }
   if (bestTuning.algo != NCCL_ALGO_UNDEF && bestTuning.proto != NCCL_PROTO_UNDEF) {
     NCCLCHECKGOTO(ncclTuningGetChannels(input, &bestTuning, /*forceMaxTreeThreads=*/true), ret, exit);
