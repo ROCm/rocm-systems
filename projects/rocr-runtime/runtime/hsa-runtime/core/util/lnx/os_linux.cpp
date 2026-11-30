@@ -1143,6 +1143,11 @@ bool IsIPCSocketPeerSameUser(IPCSocket conn) {
   // matches ours, so it is always the same user, even if this thread's
   // credentials have diverged (for example after a raw setresuid).
   if (cred.pid == getpid()) return true;
+  // Known gap: an unmapped peer is reported as the kernel overflow uid
+  // (/proc/sys/kernel/overflowuid). If this process runs as that uid too (rootless
+  // or hardened containers), such peers pass this comparison. Rejecting the overflow
+  // uid would also refuse legitimate same-user peers in those setups, so the
+  // comparison stays as is.
   return cred.uid == geteuid();
 }
 
