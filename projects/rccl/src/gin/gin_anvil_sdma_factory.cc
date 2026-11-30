@@ -48,10 +48,12 @@ static int ginAnvilSpreadChannelsFromEnv() {
   return atoi(e) != 0 ? 1 : 0;
 }
 
-// Names a GPU on another host for Anvil's remote-peer queues. A collision would
-// only make two such peers share a queue.
-static uint64_t ginAnvilRemotePeerKey(const gin_anvil_sdma_peer_t& p) {
-  return p.host_id ^ ((static_cast<uint64_t>(p.device_id) + 1) * 0x9E3779B97F4A7C15ull);
+// Names a GPU on another host, as reached from local GPU myDev, for Anvil's
+// remote-peer queues. A queue is built on myDev's SDMA engines and is not shared
+// between GPUs, so a process driving two local GPUs needs a key per local GPU.
+static uint64_t ginAnvilRemotePeerKey(int myDev, const gin_anvil_sdma_peer_t& p) {
+  return p.host_id ^ ((static_cast<uint64_t>(p.device_id) + 1) * 0x9E3779B97F4A7C15ull) ^
+         ((static_cast<uint64_t>(myDev) + 1) * 0xBF58476D1CE4E5B9ull);
 }
 
 extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, uint64_t my_host_id,
@@ -82,7 +84,7 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
 
   const int myDev = peers[static_cast<size_t>(myRank)].device_id;
 
-  // A peer on another host is keyed by host and ordinal and gets no peer access.
+  // A peer on another host is keyed by host, ordinal and myDev, and gets no peer access.
   std::vector<char> sameHost(static_cast<size_t>(nRanks), 1);
   std::vector<uint64_t> remoteKeys(static_cast<size_t>(nRanks), 0);
   int remotePeers = 0;
@@ -94,7 +96,7 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
       return -1;
     }
     sameHost[static_cast<size_t>(i)] = remote ? 0 : 1;
-    if (remote) remoteKeys[static_cast<size_t>(i)] = ginAnvilRemotePeerKey(p);
+    if (remote) remoteKeys[static_cast<size_t>(i)] = ginAnvilRemotePeerKey(myDev, p);
     remotePeers += remote ? 1 : 0;
   }
   if (remotePeers > 0) {

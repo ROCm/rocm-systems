@@ -79,4 +79,10 @@ bool ginAnvilFabricMemCapable(struct ncclComm* comm);
 // The opt-in can differ between ranks, so the plugin agrees on it at connect.
 bool ginAnvilUseFabricMem(struct ncclComm* comm);
 
+// True when comm spans more than one host. MNNVL folds a fabric pod to
+// nNodes == 1, so the host-API GIN SDMA AllToAll, AllGather and AllReduce check
+// this too: they are measured on one host only, and in a pod they are slower
+// than the regular algorithms on 4P16G and below 32 MB.
+bool ginAnvilCommSpansHosts(struct ncclComm* comm);
+
 #endif  // _GIN_ANVIL_REACH_H_

@@ -45,6 +45,10 @@ GinAnvilSdmaReach ginAnvilSdmaReachCapable(struct ncclComm* comm) {
                                     ginAnvilCrossNic(comm));
 }
 
+bool ginAnvilCommSpansHosts(struct ncclComm* comm) {
+  return comm != nullptr && comm->topo != nullptr && comm->topo->nHosts > 1;
+}
+
 bool ginAnvilUseFabricPod(struct ncclComm* comm) {
   return ginAnvilSdmaReachCapable(comm) == GinAnvilSdmaReach::FabricPod && rcclParamGinAnvilFabricPod() != 0 &&
          ginAnvilUseFabricMem(comm);

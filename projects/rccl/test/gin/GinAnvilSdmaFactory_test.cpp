@@ -432,6 +432,30 @@ TEST_F(GinAnvilSdmaFactoryTest, Create_RemotePeerQueueReusedByLaterCreate) {
   destroyOut(&second);
 }
 
+// A process driving two local GPUs in a pod: each reaches the same remote GPU
+// through a queue on its own SDMA engines, so the second must not reuse the first's.
+TEST_F(GinAnvilSdmaFactoryTest, Create_RemotePeerQueueIsPerLocalDevice) {
+  if (gin_anvil_sdma_probe() <= 0) {
+    GTEST_SKIP() << "Anvil SDMA probe failed";
+  }
+  int ndev = 0;
+  ASSERT_EQ(hipGetDeviceCount(&ndev), hipSuccess);
+  if (ndev < 2) GTEST_SKIP() << "needs two local GPUs";
+  g_peerTable = {{0, 0}, {3, 0x50}};
+
+  CreateOut onDev0{};
+  ASSERT_EQ(tryCreate(2, 0, 0, mockAllgatherPeerTable, 1, &onDev0, /*remoteHostsOk=*/1), 0);
+  const uint32_t afterDev0 = sdma_anvil::anvil.queuesUsed();
+  CreateOut onDev1{};
+  ASSERT_EQ(tryCreate(2, 0, 1, mockAllgatherPeerTable, 1, &onDev1, /*remoteHostsOk=*/1), 0);
+  EXPECT_GT(sdma_anvil::anvil.queuesUsed(), afterDev0);
+  const void* remoteFromDev1 = queueHandles(onDev1, 2)[1];
+  EXPECT_NE(remoteFromDev1, nullptr);
+  EXPECT_NE(remoteFromDev1, queueHandles(onDev0, 2)[1]);
+  destroyOut(&onDev0);
+  destroyOut(&onDev1);
+}
+
 // rocSHMEM's anvil_engine_map_gtest pins the engine-choice helpers; these pin
 // that connect and connectRemotePeer feed them this process's live queue load. Earlier cases leave
 // queues on the singleton, so the expected engine is computed from the load seen
