@@ -75,14 +75,14 @@ Roofline performance rates
 .. tab-set::
    :sync-group: rdna-arch
 
-   .. tab-item:: RDNA3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
       :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-roofline-performance-rates-gfx115x
          :file: _templates/metrics_table.j2
 
-   .. tab-item:: RDNA4 (gfx1201)
+   .. tab-item:: RDNA4
       :sync: gfx1201
 
       .. jinja:: rdna4-roofline-performance-rates-gfx1201
@@ -94,14 +94,14 @@ Roofline plot points
 .. tab-set::
    :sync-group: rdna-arch
 
-   .. tab-item:: RDNA3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
       :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-roofline-plot-points-gfx115x
          :file: _templates/metrics_table.j2
 
-   .. tab-item:: RDNA4 (gfx1201)
+   .. tab-item:: RDNA4
       :sync: gfx1201
 
       .. jinja:: rdna4-roofline-plot-points-gfx1201
@@ -116,14 +116,14 @@ WGP utilization
 .. tab-set::
    :sync-group: rdna-arch
 
-   .. tab-item:: RDNA3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
       :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-wgp-utilization-gfx115x
          :file: _templates/metrics_table.j2
 
-   .. tab-item:: RDNA4 (gfx1201)
+   .. tab-item:: RDNA4
       :sync: gfx1201
 
       .. jinja:: rdna4-wgp-utilization-gfx1201
@@ -135,14 +135,14 @@ Wavefront launch stats
 .. tab-set::
    :sync-group: rdna-arch
 
-   .. tab-item:: RDNA3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
       :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-wavefront-launch-stats-gfx115x
          :file: _templates/metrics_table.j2
 
-   .. tab-item:: RDNA4 (gfx1201)
+   .. tab-item:: RDNA4
       :sync: gfx1201
 
       .. jinja:: rdna4-wavefront-launch-stats-gfx1201
@@ -154,14 +154,14 @@ Wave dispatch
 .. tab-set::
    :sync-group: rdna-arch
 
-   .. tab-item:: RDNA3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
       :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-wave-dispatch-gfx115x
          :file: _templates/metrics_table.j2
 
-   .. tab-item:: RDNA4 (gfx1201)
+   .. tab-item:: RDNA4
       :sync: gfx1201
 
       .. jinja:: rdna4-wave-dispatch-gfx1201
@@ -173,14 +173,14 @@ Wave life
 .. tab-set::
    :sync-group: rdna-arch
 
-   .. tab-item:: RDNA3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
       :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-wave-life-gfx115x
          :file: _templates/metrics_table.j2
 
-   .. tab-item:: RDNA4 (gfx1201)
+   .. tab-item:: RDNA4
       :sync: gfx1201
 
       .. jinja:: rdna4-wave-life-gfx1201
@@ -192,14 +192,14 @@ Wave instruction mix
 .. tab-set::
    :sync-group: rdna-arch
 
-   .. tab-item:: RDNA3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
       :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-wave-instruction-mix-gfx115x
          :file: _templates/metrics_table.j2
 
-   .. tab-item:: RDNA4 (gfx1201)
+   .. tab-item:: RDNA4
       :sync: gfx1201
 
       .. jinja:: rdna4-wave-instruction-mix-gfx1201
@@ -237,14 +237,14 @@ VMEM instruction mix
 .. tab-set::
    :sync-group: rdna-arch
 
-   .. tab-item:: RDNA3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
       :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-vmem-instruction-mix-gfx115x
          :file: _templates/metrics_table.j2
 
-   .. tab-item:: RDNA4 (gfx1201)
+   .. tab-item:: RDNA4
       :sync: gfx1201
 
       .. jinja:: rdna4-vmem-instruction-mix-gfx1201
@@ -256,14 +256,14 @@ LDS instruction mix
 .. tab-set::
    :sync-group: rdna-arch
 
-   .. tab-item:: RDNA3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
       :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-lds-instruction-mix-gfx115x
          :file: _templates/metrics_table.j2
 
-   .. tab-item:: RDNA4 (gfx1201)
+   .. tab-item:: RDNA4
       :sync: gfx1201
 
       .. jinja:: rdna4-lds-instruction-mix-gfx1201
@@ -275,14 +275,14 @@ Wait state analysis
 .. tab-set::
    :sync-group: rdna-arch
 
-   .. tab-item:: RDNA3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
       :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-wait-state-analysis-gfx115x
          :file: _templates/metrics_table.j2
 
-   .. tab-item:: RDNA4 (gfx1201)
+   .. tab-item:: RDNA4
       :sync: gfx1201
 
       gfx1201 has no wait-state table.
@@ -293,14 +293,14 @@ WGP instruction cache
 .. tab-set::
    :sync-group: rdna-arch
 
-   .. tab-item:: RDNA3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
       :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-wgp-instruction-cache-gfx115x
          :file: _templates/metrics_table.j2
 
-   .. tab-item:: RDNA4 (gfx1201)
+   .. tab-item:: RDNA4
       :sync: gfx1201
 
       .. jinja:: rdna4-wgp-instruction-cache-gfx1201
@@ -312,14 +312,14 @@ WGP scalar data cache
 .. tab-set::
    :sync-group: rdna-arch
 
-   .. tab-item:: RDNA3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
       :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-wgp-scalar-data-cache-gfx115x
          :file: _templates/metrics_table.j2
 
-   .. tab-item:: RDNA4 (gfx1201)
+   .. tab-item:: RDNA4
       :sync: gfx1201
 
       .. jinja:: rdna4-wgp-scalar-data-cache-gfx1201
@@ -338,13 +338,13 @@ Memory chart - Workgroup processors (WGPs)
 .. tab-set::
    :sync-group: rdna-arch
 
-   .. tab-item:: RDNA3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
       :sync: gfx115x
       :selected:
 
       gfx115x does not publish this Memory Chart table on the WGP page.
 
-   .. tab-item:: RDNA4 (gfx1201)
+   .. tab-item:: RDNA4
       :sync: gfx1201
 
       .. jinja:: rdna4-memory-chart-wgps-gfx1201

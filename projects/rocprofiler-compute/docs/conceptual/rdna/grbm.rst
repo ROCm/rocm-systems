@@ -22,14 +22,14 @@ GPU utilization
 .. tab-set::
    :sync-group: rdna-arch
 
-   .. tab-item:: RDNA3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
       :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-gpu-utilization-gfx115x
          :file: _templates/metrics_table.j2
 
-   .. tab-item:: RDNA4 (gfx1201)
+   .. tab-item:: RDNA4
       :sync: gfx1201
 
       .. jinja:: rdna4-grbm-metrics-gfx1201
@@ -41,14 +41,14 @@ Shader engine utilization
 .. tab-set::
    :sync-group: rdna-arch
 
-   .. tab-item:: RDNA3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
       :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-shader-engine-utilization-gfx115x
          :file: _templates/metrics_table.j2
 
-   .. tab-item:: RDNA4 (gfx1201)
+   .. tab-item:: RDNA4
       :sync: gfx1201
 
       gfx1201 has no shader engine utilization table.

@@ -63,7 +63,7 @@ hardware blocks. Refer to the following top-level block diagram for each archite
 .. tab-set::
    :sync-group: rdna-arch
 
-   .. tab-item:: RDNA3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
       :sync: gfx115x
       :selected:
 
@@ -73,7 +73,7 @@ hardware blocks. Refer to the following top-level block diagram for each archite
 
       For more details on AMD RDNA3 architecture, see page 5 of the `RDNA3 shader instruction set architecture <https://docs.amd.com/v/u/en-US/rdna3-shader-instruction-set-architecture-feb-2023_0#page=5>`__.
 
-   .. tab-item:: RDNA4 (gfx1201)
+   .. tab-item:: RDNA4
       :sync: gfx1201
 
       .. image:: ../../data/conceptual/RDNA4_Block_Diagram.png

@@ -25,14 +25,14 @@ For AMD Instinct GPUs (CDNA-CDNA4), see :doc:`../cdna/system-speed-of-light`.
 .. tab-set::
    :sync-group: rdna-arch
 
-   .. tab-item:: RDNA3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
       :sync: gfx115x
       :selected:
 
       .. jinja:: sys-sol-gfx115x
          :file: _templates/metrics_table.j2
 
-   .. tab-item:: RDNA4 (gfx1201)
+   .. tab-item:: RDNA4
       :sync: gfx1201
 
       .. jinja:: rdna4-sys-sol-gfx1201
