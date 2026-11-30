@@ -27,6 +27,7 @@ event loop via the `Functional<Base>` CRTP mixin.
 | `components/memory_interface.h` | MemoryInterface - abstract byte-addressed memory controller |
 | `components/cache.h` | `Cache<NumSets, Assoc, LineSizeBits>` - set-associative cache template |
 | `components/sparse_memory.h` | SparseMemory - page-allocated flat address space |
+| `components/retained_memory_range.h` | RetainedMemoryRange - a bounded view that keeps existing storage alive |
 | `components/register_file.h` | RegisterFile - typed register storage with read/write interface |
 | `components/vector_reg.h` | `VectorReg<N, T>` - SIMD-width vector register type |
 | *(uses `util/debug_print.h`)* | Conditional debug output (`util::debug` namespace) |
@@ -201,9 +202,20 @@ controllers, scratchpad memories) implement this interface. Backing stores
 number of sets, associativity, and line size. Provides `lookup()`, `fill()`,
 and `flush()`. Used as a backing store inside cache controllers.
 
-**SparseMemory** (`sparse_memory.h`) is a page-allocated flat address space
-that allocates pages on first access. Used as backing storage for memory
-controllers.
+**SparseMemory** (`sparse_memory.h`) owns the pages of a simulated address
+space. An unwritten address reads as zero. Writes and explicit reservations
+allocate 4 KiB pages. AMDGPU `GpuMemory` and RISC-V `Memory` use it for their
+modeled physical memory.
+
+**RetainedMemoryRange** (`retained_memory_range.h`) keeps a bounded range of
+existing memory alive after address translation. KFD uses `from_mapping()`
+to retain bytes in a buffer object's file mapping. VFIO uses it to retain
+bytes in a peer GPU's VRAM mapping. Copies and subviews share ownership and
+access the original bytes. `backing_offset()` measures from the start of the
+underlying storage. `subview()` takes an offset from that same origin and
+requires the child to fit inside its parent. An owner can also supply byte
+operations through `BackingRangeAccess`, as the peer-fabric coherence tests
+do for an existing `GpuMemory`.
 
 **RegisterFile** (`register_file.h`) provides typed register storage with
 indexed read/write access. **VectorReg** (`vector_reg.h`) models a

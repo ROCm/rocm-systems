@@ -40,6 +40,7 @@
 * The exported `hip::hipfile` CMake target no longer requires C++20 of the targets that link it. Previously, it carried hipFile's own C++ standard as a usage requirement, so CMake compiled every C++ target that linked it as at least C++20 (or the standard set by `HIPFILE_CXX_STANDARD`), even if that target asked for an older one. Consumers that relied on getting C++20 this way must now request it themselves, for example with `target_compile_features(<target> PRIVATE cxx_std_20)`.
 * Files on an ext4 file system mounted with `data=ordered` now use the fastpath when other mount options follow `data=` in the mount table (for example, `data=ordered,stripe=32`). Previously, hipFile couldn't recognize the journaling mode in that case, and all I/O to the file system silently used the fallback path. `ais-check` already reported these file systems correctly.
 * `hipfile.h` no longer triggers `-Wundef` when compiled as C++11 or C++14. Previously, it tested `__STDC_VERSION__`, which C++ doesn't define, so those builds failed with `-Wundef -Werror`.
+* `hipFileHandleRegister()` now returns `hipFileInvalidFileType` for a file descriptor that isn't a regular file or a block device, and does so before reopening it. Previously, it reopened any file descriptor, so registering a named pipe (FIFO) that had no writer hung forever, registering a character device ran the device's open handler, and registering a socket returned `hipFileInternalError`. Some character devices, such as `/dev/null`, could be registered before and now can't.
 
 ### Removed
 

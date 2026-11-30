@@ -458,6 +458,10 @@ typedef void *hipFileHandle_t;
  *       `hipFileHandleRegister()` will initialize the library and increment
  *       the reference count.
  *
+ * @note The file must be a regular file or a block device. Any other type of
+ *       file, such as a directory, pipe, socket, or character device, is
+ *       rejected with `hipFileInvalidFileType`.
+ *
  * @param [out] fh    \hipfile_handle_param
  * @param [in]  descr Parameters for opening the file
  *
