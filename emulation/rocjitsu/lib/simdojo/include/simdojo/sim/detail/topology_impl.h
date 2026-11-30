@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#pragma once
+
 #include "simdojo/sim/topology.h"
 
 #include "simdojo/sim/port.h"
@@ -15,10 +17,10 @@
 
 namespace simdojo {
 
-namespace {
+namespace detail {
 
-util::FailureOr<Component *> resolve_comp(CompositeComponent *root, const std::string &path,
-                                          util::DiagnosticEmitter emit_error) {
+inline util::FailureOr<Component *> resolve_comp(CompositeComponent *root, const std::string &path,
+                                                 util::DiagnosticEmitter emit_error) {
   Component *cur = root;
   size_t pos = 0;
   while (pos < path.size()) {
@@ -39,7 +41,7 @@ util::FailureOr<Component *> resolve_comp(CompositeComponent *root, const std::s
   return cur;
 }
 
-std::unique_ptr<Port> make_inferred_port(Component *comp, const std::string &name) {
+inline std::unique_ptr<Port> make_inferred_port(Component *comp, const std::string &name) {
   auto dir = PortDirection::OUT;
   auto proto = PortProtocol::UNTYPED;
 
@@ -74,8 +76,8 @@ std::unique_ptr<Port> make_inferred_port(Component *comp, const std::string &nam
   return std::make_unique<Port>(name, pid, comp, dir, proto);
 }
 
-util::FailureOr<Port *> resolve_port_impl(CompositeComponent *root, const std::string &path,
-                                          util::DiagnosticEmitter emit_error) {
+inline util::FailureOr<Port *> resolve_port_impl(CompositeComponent *root, const std::string &path,
+                                                 util::DiagnosticEmitter emit_error) {
   auto last = path.rfind('.');
   if (last == std::string::npos) {
     return emit_error.emit() << "Port path needs '.': " << path;
@@ -94,18 +96,18 @@ util::FailureOr<Port *> resolve_port_impl(CompositeComponent *root, const std::s
   return comp->add_port(make_inferred_port(comp, pn));
 }
 
-bool can_wire(const Port *src, const Port *dst) {
+inline bool can_wire(const Port *src, const Port *dst) {
   if (!src || !dst || !compatible_ports(*src, *dst)) {
     return false;
   }
   return src->protocol() != PortProtocol::SPECIALIZED || (!src->link() && !dst->link());
 }
 
-} // namespace
+} // namespace detail
 
-util::FailureOr<ClockDomain *> Topology::add_clock_domain(std::string name, uint64_t frequency_hz,
-                                                          Tick phase_offset,
-                                                          util::DiagnosticEmitter emit_error) {
+inline util::FailureOr<ClockDomain *>
+Topology::add_clock_domain(std::string name, uint64_t frequency_hz, Tick phase_offset,
+                           util::DiagnosticEmitter emit_error) {
   auto maybe_domain = ClockDomain::create(std::move(name), frequency_hz, phase_offset, emit_error);
   if (maybe_domain.failed()) {
     return util::Result::failure();
@@ -116,8 +118,8 @@ util::FailureOr<ClockDomain *> Topology::add_clock_domain(std::string name, uint
   return raw;
 }
 
-Link *Topology::add_link(Port *src, Port *dst, Tick latency, uint32_t weight) {
-  if (!can_wire(src, dst)) {
+inline Link *Topology::add_link(Port *src, Port *dst, Tick latency, uint32_t weight) {
+  if (!detail::can_wire(src, dst)) {
     return nullptr;
   }
 
@@ -130,9 +132,9 @@ Link *Topology::add_link(Port *src, Port *dst, Tick latency, uint32_t weight) {
   return raw;
 }
 
-QueuedLink *Topology::add_queued_link(Port *src, Port *dst, Tick latency, size_t capacity,
-                                      uint32_t weight) {
-  if (!can_wire(src, dst)) {
+inline QueuedLink *Topology::add_queued_link(Port *src, Port *dst, Tick latency, size_t capacity,
+                                             uint32_t weight) {
+  if (!detail::can_wire(src, dst)) {
     return nullptr;
   }
 
@@ -145,10 +147,10 @@ QueuedLink *Topology::add_queued_link(Port *src, Port *dst, Tick latency, size_t
   return raw;
 }
 
-std::pair<Link *, Link *> Topology::add_bidirectional_link(Port *a_out, Port *b_in, Port *b_out,
-                                                           Port *a_in, Tick fwd_latency,
-                                                           Tick rev_latency, uint32_t weight) {
-  if (!can_wire(a_out, b_in) || !can_wire(b_out, a_in) ||
+inline std::pair<Link *, Link *>
+Topology::add_bidirectional_link(Port *a_out, Port *b_in, Port *b_out, Port *a_in, Tick fwd_latency,
+                                 Tick rev_latency, uint32_t weight) {
+  if (!detail::can_wire(a_out, b_in) || !detail::can_wire(b_out, a_in) ||
       (a_out->protocol() == PortProtocol::SPECIALIZED && (a_out == b_out || b_in == a_in))) {
     return {};
   }
@@ -157,7 +159,7 @@ std::pair<Link *, Link *> Topology::add_bidirectional_link(Port *a_out, Port *b_
   return {fwd, rev};
 }
 
-std::vector<Component *> Topology::collect_all_components() const {
+inline std::vector<Component *> Topology::collect_all_components() const {
   std::vector<Component *> result;
   if (root_ != nullptr) {
     root_->collect_components(result);
@@ -165,7 +167,7 @@ std::vector<Component *> Topology::collect_all_components() const {
   return result;
 }
 
-void Topology::append_link_endpoint_owners(std::vector<Component *> &components) const {
+inline void Topology::append_link_endpoint_owners(std::vector<Component *> &components) const {
   std::unordered_set<Component *> collected(components.begin(), components.end());
   for (const auto &link : links_) {
     for (Component *owner : {link->src()->owner(), link->dst()->owner()}) {
@@ -176,7 +178,7 @@ void Topology::append_link_endpoint_owners(std::vector<Component *> &components)
   }
 }
 
-uint32_t Topology::num_components() const {
+inline uint32_t Topology::num_components() const {
   if (!root_) {
     return 0;
   }
@@ -185,24 +187,24 @@ uint32_t Topology::num_components() const {
              : 1;
 }
 
-util::FailureOr<Component *> Topology::resolve_component(const std::string &path,
-                                                         util::DiagnosticEmitter emit_error) const {
+inline util::FailureOr<Component *>
+Topology::resolve_component(const std::string &path, util::DiagnosticEmitter emit_error) const {
   if (!root_) {
     return emit_error.emit() << "resolve_component: topology has no root";
   }
-  return resolve_comp(root_.get(), path, emit_error);
+  return detail::resolve_comp(root_.get(), path, emit_error);
 }
 
-util::FailureOr<Port *> Topology::resolve_port(const std::string &path,
-                                               util::DiagnosticEmitter emit_error) const {
+inline util::FailureOr<Port *> Topology::resolve_port(const std::string &path,
+                                                      util::DiagnosticEmitter emit_error) const {
   if (!root_) {
     return emit_error.emit() << "resolve_port: topology has no root";
   }
-  return resolve_port_impl(root_.get(), path, emit_error);
+  return detail::resolve_port_impl(root_.get(), path, emit_error);
 }
 
-util::Result Topology::wire_links(const std::vector<LinkSpec> &specs, ExecMode mode,
-                                  util::DiagnosticEmitter emit_error) {
+inline util::Result Topology::wire_links(const std::vector<LinkSpec> &specs, ExecMode mode,
+                                         util::DiagnosticEmitter emit_error) {
   // Resolve every component and validate every path before creating ports or links.
   if (!root_) {
     return emit_error.emit() << "wire_links: topology has no root";
@@ -217,7 +219,7 @@ util::Result Topology::wire_links(const std::vector<LinkSpec> &specs, ExecMode m
       if (last == std::string::npos) {
         return emit_error.emit() << "Port path needs '.': " << *path;
       }
-      auto owner = resolve_comp(root_.get(), path->substr(0, last), emit_error);
+      auto owner = detail::resolve_comp(root_.get(), path->substr(0, last), emit_error);
       if (owner.failed()) {
         return util::Result::failure();
       }
@@ -229,7 +231,7 @@ util::Result Topology::wire_links(const std::vector<LinkSpec> &specs, ExecMode m
         }
       }
       if (!ports[i]) {
-        inferred[i] = make_inferred_port(owner.value(), name);
+        inferred[i] = detail::make_inferred_port(owner.value(), name);
         ports[i] = inferred[i].get();
       }
       if (ports[i]->protocol() == PortProtocol::SPECIALIZED && !claimed.insert(ports[i]).second) {
@@ -237,13 +239,13 @@ util::Result Topology::wire_links(const std::vector<LinkSpec> &specs, ExecMode m
       }
       ++i;
     }
-    if (!can_wire(ports[0], ports[1])) {
+    if (!detail::can_wire(ports[0], ports[1])) {
       return emit_error.emit() << "Incompatible link endpoints: " << ls.src << " -> " << ls.dst;
     }
   }
   for (const auto &ls : specs) {
-    auto sp = resolve_port_impl(root_.get(), ls.src, emit_error);
-    auto dp = resolve_port_impl(root_.get(), ls.dst, emit_error);
+    auto sp = detail::resolve_port_impl(root_.get(), ls.src, emit_error);
+    auto dp = detail::resolve_port_impl(root_.get(), ls.dst, emit_error);
     assert(sp.succeeded() && dp.succeeded() && "paths validated above");
     auto *link = add_link(sp.value(), dp.value(), ls.latency, ls.weight);
     link->set_exec_mode(mode);
@@ -251,7 +253,7 @@ util::Result Topology::wire_links(const std::vector<LinkSpec> &specs, ExecMode m
   return util::Result::success();
 }
 
-void Topology::dfs_visit(std::function<void(Component *, uint32_t)> visitor) const {
+inline void Topology::dfs_visit(std::function<void(Component *, uint32_t)> visitor) const {
   if (root_ == nullptr) {
     return;
   }
@@ -279,8 +281,8 @@ void Topology::dfs_visit(std::function<void(Component *, uint32_t)> visitor) con
   }
 }
 
-util::Result Topology::partition_balanced(uint32_t num_partitions,
-                                          util::DiagnosticEmitter emit_error) {
+inline util::Result Topology::partition_balanced(uint32_t num_partitions,
+                                                 util::DiagnosticEmitter emit_error) {
   if (num_partitions == 0) {
     return emit_error.emit() << "partition_balanced: num_partitions must be nonzero";
   }
@@ -314,9 +316,9 @@ util::Result Topology::partition_balanced(uint32_t num_partitions,
   return util::Result::success();
 }
 
-util::Result Topology::partition_manual(uint32_t num_partitions,
-                                        std::function<PartitionID(Component *)> assigner,
-                                        util::DiagnosticEmitter emit_error) {
+inline util::Result Topology::partition_manual(uint32_t num_partitions,
+                                               std::function<PartitionID(Component *)> assigner,
+                                               util::DiagnosticEmitter emit_error) {
   if (num_partitions == 0) {
     return emit_error.emit() << "partition_manual: num_partitions must be nonzero";
   }
@@ -358,7 +360,7 @@ util::Result Topology::partition_manual(uint32_t num_partitions,
   return util::Result::success();
 }
 
-void Topology::classify_links() {
+inline void Topology::classify_links() {
   // Classify links into internal or boundary for each partition.
   for (auto &link : links_) {
     PartitionID src_pid = link->src()->owner()->partition_id();
@@ -374,8 +376,8 @@ void Topology::classify_links() {
   }
 }
 
-AdjacencyGraph AdjacencyGraph::build(const std::vector<Component *> &components,
-                                     const std::vector<std::unique_ptr<Link>> &links) {
+inline AdjacencyGraph AdjacencyGraph::build(const std::vector<Component *> &components,
+                                            const std::vector<std::unique_ptr<Link>> &links) {
   AdjacencyGraph g;
   g.num_nodes = static_cast<uint32_t>(components.size());
   g.adjacency.resize(g.num_nodes);
@@ -412,7 +414,7 @@ AdjacencyGraph AdjacencyGraph::build(const std::vector<Component *> &components,
   return g;
 }
 
-std::vector<Partition> Partitioner::partition(AdjacencyGraph &graph) {
+inline std::vector<Partition> Partitioner::partition(AdjacencyGraph &graph) {
   std::vector<PartitionID> assignment(graph.num_nodes, 0);
 
   if (config_.num_partitions > 1) {
@@ -439,8 +441,9 @@ std::vector<Partition> Partitioner::partition(AdjacencyGraph &graph) {
   return partitions;
 }
 
-void Partitioner::recursive_bisect(AdjacencyGraph &graph, std::vector<PartitionID> &assignment,
-                                   PartitionID base_id, uint32_t num_parts) {
+inline void Partitioner::recursive_bisect(AdjacencyGraph &graph,
+                                          std::vector<PartitionID> &assignment, PartitionID base_id,
+                                          uint32_t num_parts) {
   if (num_parts <= 1) {
     return;
   }
@@ -543,7 +546,7 @@ void Partitioner::recursive_bisect(AdjacencyGraph &graph, std::vector<PartitionI
   }
 }
 
-Partitioner::CoarsenLevel Partitioner::coarsen(const AdjacencyGraph &graph) {
+inline Partitioner::CoarsenLevel Partitioner::coarsen(const AdjacencyGraph &graph) {
   CoarsenLevel level;
   uint32_t n = graph.num_nodes;
 
@@ -635,7 +638,7 @@ Partitioner::CoarsenLevel Partitioner::coarsen(const AdjacencyGraph &graph) {
   return level;
 }
 
-void Partitioner::fm_bisect(const AdjacencyGraph &graph, std::vector<uint8_t> &assignment) {
+inline void Partitioner::fm_bisect(const AdjacencyGraph &graph, std::vector<uint8_t> &assignment) {
   uint32_t n = graph.num_nodes;
   assignment.resize(n, 0);
 
@@ -672,7 +675,8 @@ void Partitioner::fm_bisect(const AdjacencyGraph &graph, std::vector<uint8_t> &a
   }
 }
 
-int64_t Partitioner::fm_refine(const AdjacencyGraph &graph, std::vector<uint8_t> &assignment) {
+inline int64_t Partitioner::fm_refine(const AdjacencyGraph &graph,
+                                      std::vector<uint8_t> &assignment) {
   uint32_t n = graph.num_nodes;
   if (n <= 1) {
     return 0;
@@ -795,9 +799,9 @@ int64_t Partitioner::fm_refine(const AdjacencyGraph &graph, std::vector<uint8_t>
   return best_total_gain;
 }
 
-void Partitioner::uncoarsen(const CoarsenLevel &level,
-                            const std::vector<uint8_t> &coarse_assignment,
-                            std::vector<uint8_t> &fine_assignment) {
+inline void Partitioner::uncoarsen(const CoarsenLevel &level,
+                                   const std::vector<uint8_t> &coarse_assignment,
+                                   std::vector<uint8_t> &fine_assignment) {
   uint32_t fine_n = static_cast<uint32_t>(level.fine_to_coarse.size());
   fine_assignment.resize(fine_n);
   for (uint32_t i = 0; i < fine_n; ++i) {
@@ -805,8 +809,8 @@ void Partitioner::uncoarsen(const CoarsenLevel &level,
   }
 }
 
-uint64_t Partitioner::compute_cut(const AdjacencyGraph &graph,
-                                  const std::vector<uint8_t> &assignment) const {
+inline uint64_t Partitioner::compute_cut(const AdjacencyGraph &graph,
+                                         const std::vector<uint8_t> &assignment) const {
   uint64_t cut = 0;
   for (uint32_t i = 0; i < graph.num_nodes; ++i) {
     for (auto &[neighbor, w] : graph.adjacency[i]) {

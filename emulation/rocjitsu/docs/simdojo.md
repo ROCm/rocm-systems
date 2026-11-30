@@ -19,8 +19,7 @@ event loop via the `Functional<Base>` CRTP mixin.
 | `link.h` | Link and QueuedLink carry messages between ports |
 | `clock_domain.h` | ClockDomain (frequency, period, phase offset) |
 | `clocked.h` | `Clocked<Base>` Curiously Recurring Template Pattern (CRTP) mixin for clock-driven components |
-| `topology.h` | Topology, Partition, AdjacencyGraph, Partitioner |
-| `topology.cpp` | Topology wiring, graph construction, multilevel Fiduccia-Mattheyses (FM) partitioning |
+| `topology.h` | Topology wiring, graph construction, and multilevel Fiduccia-Mattheyses (FM) partitioning |
 | `functional.h` | `Functional<Base>` CRTP mixin for untimed components |
 | `exec_mode.h` | ExecMode enum (FUNCTIONAL, CLOCKED) and `ExecBase<Mode, Base>` alias |
 | `pacing_controller.h` | PacingController - PI-controlled wall-clock pacing with token bucket burst absorption |

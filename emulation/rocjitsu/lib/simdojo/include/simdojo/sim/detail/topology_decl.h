@@ -81,7 +81,7 @@ public:
   /// @param latency Propagation delay in simulation ticks.
   /// @param weight Partitioning cut weight for this link.
   /// @returns Raw pointer to the created link.
-  Link *add_link(Port *src, Port *dst, Tick latency, uint32_t weight = 1);
+  inline Link *add_link(Port *src, Port *dst, Tick latency, uint32_t weight = 1);
 
   /// @brief Create a queued link between two ports.
   ///
@@ -98,8 +98,8 @@ public:
   /// @param capacity Maximum number of buffered messages.
   /// @param weight Partitioning cut weight for this link.
   /// @returns Raw pointer to the created queued link.
-  QueuedLink *add_queued_link(Port *src, Port *dst, Tick latency, size_t capacity,
-                              uint32_t weight = 1);
+  inline QueuedLink *add_queued_link(Port *src, Port *dst, Tick latency, size_t capacity,
+                                     uint32_t weight = 1);
 
   /// @brief Create two unidirectional links for bidirectional communication.
   ///
@@ -114,9 +114,9 @@ public:
   /// @param rev_latency Latency from B to A.
   /// @param weight Partitioning cut weight for both links.
   /// @returns Pair of raw pointers: {forward_link, reverse_link}.
-  std::pair<Link *, Link *> add_bidirectional_link(Port *a_out, Port *b_in, Port *b_out, Port *a_in,
-                                                   Tick fwd_latency, Tick rev_latency,
-                                                   uint32_t weight = 1);
+  inline std::pair<Link *, Link *> add_bidirectional_link(Port *a_out, Port *b_in, Port *b_out,
+                                                          Port *a_in, Tick fwd_latency,
+                                                          Tick rev_latency, uint32_t weight = 1);
 
   /// @brief Return the list of all links.
   /// @returns Const reference to the link vector.
@@ -124,11 +124,11 @@ public:
 
   /// @brief Collect all components (including composites) into a flat vector.
   /// @returns Vector of pointers to all components in the tree.
-  std::vector<Component *> collect_all_components() const;
+  inline std::vector<Component *> collect_all_components() const;
 
   /// @brief Return the total number of components in the topology.
   /// @returns Component count.
-  uint32_t num_components() const;
+  inline uint32_t num_components() const;
 
   /// @brief Return the list of partitions (const).
   /// @returns Const reference to the partition vector.
@@ -140,7 +140,7 @@ public:
 
   /// @brief Perform DFS visiting each leaf component.
   /// @param visitor Callback invoked with (component, depth) for each leaf.
-  void dfs_visit(std::function<void(Component *, uint32_t)> visitor) const;
+  inline void dfs_visit(std::function<void(Component *, uint32_t)> visitor) const;
 
   /// @brief Create and register a clock domain.
   /// @param name Human-readable domain name.
@@ -149,9 +149,9 @@ public:
   /// @param emit_error Destination for failure diagnostics. Omitting it discards the message.
   /// @returns Pointer to the created ClockDomain, or failure with a diagnostic for
   /// zero or above-limit frequency. Failure leaves the registered domains unchanged.
-  util::FailureOr<ClockDomain *> add_clock_domain(std::string name, uint64_t frequency_hz,
-                                                  Tick phase_offset = 0,
-                                                  util::DiagnosticEmitter emit_error = {});
+  inline util::FailureOr<ClockDomain *> add_clock_domain(std::string name, uint64_t frequency_hz,
+                                                         Tick phase_offset = 0,
+                                                         util::DiagnosticEmitter emit_error = {});
 
   /// @brief Return the list of registered clock domains.
   /// @returns Const reference to the clock domain vector.
@@ -168,27 +168,28 @@ public:
   /// @param emit_error Destination for failure diagnostics. Omitting it discards the message.
   /// @returns Failure with a diagnostic if @p num_partitions is zero; existing partitions are
   /// unchanged.
-  util::Result partition_balanced(uint32_t num_partitions, util::DiagnosticEmitter emit_error = {});
+  inline util::Result partition_balanced(uint32_t num_partitions,
+                                         util::DiagnosticEmitter emit_error = {});
 
   /// @brief Resolve a dotted path (e.g., "xcd0.se1.cu3") to a Component.
   /// @param emit_error Destination for failure diagnostics. Omitting it discards the message.
   /// @returns The component, or diagnosed failure for a missing root or invalid path.
-  util::FailureOr<Component *> resolve_component(const std::string &path,
-                                                 util::DiagnosticEmitter emit_error = {}) const;
+  inline util::FailureOr<Component *>
+  resolve_component(const std::string &path, util::DiagnosticEmitter emit_error = {}) const;
 
   /// @brief Resolve a dotted path to a Port (last segment is the port name).
   /// @param emit_error Destination for failure diagnostics. Omitting it discards the message.
   /// @returns The port (created on demand), or diagnosed failure for a missing
   /// root, missing component, or path without a port separator.
-  util::FailureOr<Port *> resolve_port(const std::string &path,
-                                       util::DiagnosticEmitter emit_error = {}) const;
+  inline util::FailureOr<Port *> resolve_port(const std::string &path,
+                                              util::DiagnosticEmitter emit_error = {}) const;
 
   /// @brief Wire deferred link specs, creating ports on demand.
   /// @param emit_error Destination for failure diagnostics. Omitting it discards the message.
   /// @returns Success, or diagnosed failure for invalid paths or a missing root.
   /// All paths are validated before changing ports or links.
-  util::Result wire_links(const std::vector<LinkSpec> &specs, ExecMode mode,
-                          util::DiagnosticEmitter emit_error = {});
+  inline util::Result wire_links(const std::vector<LinkSpec> &specs, ExecMode mode,
+                                 util::DiagnosticEmitter emit_error = {});
 
   /// @brief Partition the topology with explicit partition assignments.
   ///
@@ -205,17 +206,17 @@ public:
   /// @returns Failure with a diagnostic for zero partitions, an empty assigner, or an
   /// out-of-range assignment. Existing partitions and component IDs are unchanged.
   /// The assigner must not throw.
-  util::Result partition_manual(uint32_t num_partitions,
-                                std::function<PartitionID(Component *)> assigner,
-                                util::DiagnosticEmitter emit_error = {});
+  inline util::Result partition_manual(uint32_t num_partitions,
+                                       std::function<PartitionID(Component *)> assigner,
+                                       util::DiagnosticEmitter emit_error = {});
 
 private:
   /// @brief Append unique owners of registered link endpoints.
   /// @param components Existing component list to extend without duplicates.
-  void append_link_endpoint_owners(std::vector<Component *> &components) const;
+  inline void append_link_endpoint_owners(std::vector<Component *> &components) const;
 
   /// @brief Classify links as internal or boundary for each partition.
-  void classify_links();
+  inline void classify_links();
 
   std::unique_ptr<CompositeComponent> root_;                ///< Root of the component tree.
   std::vector<std::unique_ptr<Link>> links_;                ///< All links in the topology.

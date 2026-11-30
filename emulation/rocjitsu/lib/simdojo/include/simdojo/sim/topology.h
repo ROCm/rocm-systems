@@ -90,3 +90,5 @@ private:
 };
 
 } // namespace simdojo
+
+#include "simdojo/sim/detail/topology_impl.h"
