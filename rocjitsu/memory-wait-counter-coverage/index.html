@@ -203,7 +203,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 575 · build snapshot" aria-label="Stars: 575">575</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 518 · build snapshot" aria-label="Forks: 518">518</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 519 · build snapshot" aria-label="Forks: 519">519</li>
       </ul>
     </div>
   </a>
@@ -256,7 +256,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 575 · build snapshot" aria-label="Stars: 575">575</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 518 · build snapshot" aria-label="Forks: 518">518</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 519 · build snapshot" aria-label="Forks: 519">519</li>
       </ul>
     </div>
   </a>
@@ -1968,11 +1968,12 @@ ordering pair was performed on gfx942. These are emulation tests. Generator test
 cover the VMEM metadata contract across all ten profiles, while decoded C++ tests
 retain older-target GDS obligations and check the CDNA4 fallback policy.</p>
 <h2 id="flat-register-readiness">FLAT register readiness<a class="headerlink" href="#flat-register-readiness" title="Permanent link">&para;</a></h2>
-<p>On RDNA1 through RDNA 3.5, each issued generic FLAT instruction occupies both
-VM or VS and LGKM. The runtime waits for both domains before permitting a
-consumer of the returned register, including a wave whose lanes all resolved
-to the same aperture. An instruction with empty EXEC still contributes both
-counter positions to a later partial wait.</p>
+<p>On RDNA1 through RDNA3.5, each issued generic FLAT instruction occupies both
+VM or VS and LGKM. A nonempty FLAT access whose resolved requests all use
+VMEM needs only the relevant VMEM wait for data completion. Unresolved
+addresses and waves with LDS requests require both domains for the whole
+result. An instruction with empty EXEC still contributes both counter
+positions to a later partial wait.</p>
 <p>On RDNA4 and CDNA5, generic FLAT occupies both DS and LOAD or STORE. Each
 domain retires its own lanes. For a mixed load with lane 0 in LDS and lane 1
 in global memory, a sufficient DS wait releases lane 0, while lane 1 still
@@ -1984,8 +1985,7 @@ accounts for both possible routes.</p>
 exclude the irrelevant address space when it is known from the memory operand.
 <a href="https://github.com/llvm/llvm-project/blob/1ac93e094347b45208f215c98038606432c87d60/llvm/lib/Target/AMDGPU/Utils/AMDGPUHWEvents.cpp#L110"><code>getEventsFor</code></a>
 then adds the relevant completion events. Unknown FLAT pointers require both.
-On targets with address-dependent result readiness, the runtime checker can
-also identify the return path from the actual request addresses.</p>
+The runtime checkers identify the return path from the actual request addresses.</p>
 <p>A hardware probe on gfx1100 and gfx1201 used inline assembly to load LDS in even
 lanes and global memory in odd lanes, then immediately add to the returned value.
 With only the DS wait, all 1,048,576 global-lane observations per device were wrong
@@ -1993,9 +1993,9 @@ and all LDS-lane observations were correct. Waiting for both produced no errors;
 omitting both broke both lane groups. VMEM-only waits happened to leave both groups
 ready in this probe, which does not establish a guarantee for the LDS lanes.
 The gfx1201 result supports tracking lane readiness by address domain there.
-On gfx1100 the checker conservatively requires both waits for each returned
-lane, following the GFX11 guide even though the probe's LDS lanes succeeded
-with a DS wait alone. Neither capture measures CDNA completion.</p>
+The legacy RDNA checker requires both waits for the whole result of a wave
+with LDS requests. The probe's LDS lanes succeeded with a DS wait alone.
+Neither capture measures CDNA completion.</p>
 <h2 id="producer-accounting">Producer accounting<a class="headerlink" href="#producer-accounting" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
