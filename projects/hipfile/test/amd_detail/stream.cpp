@@ -49,6 +49,9 @@ expectStreamBuffer(StrictMock<MConfiguration> &mconfig, StrictMock<MHip> &mhip)
         .Times(::testing::AnyNumber())
         .WillRepeatedly(::testing::Return(reinterpret_cast<void *>(0x5678)));
     EXPECT_CALL(mhip, hipHostFree).Times(::testing::AnyNumber());
+    EXPECT_CALL(mhip, hipDeviceGetAttribute(hipDeviceAttributeCanUseStreamWaitValue, ::testing::_))
+        .Times(::testing::AnyNumber())
+        .WillRepeatedly(::testing::Return(0));
 }
 
 struct HipFileStream : public ::testing::Test {
@@ -133,6 +136,91 @@ TEST_F(HipFileStream, register_buffer_alloc_fails_throws)
     ASSERT_THROW(stream_map.registerStream(nonnull_stream, 0), std::runtime_error);
 }
 
+struct HipFileStreamSignalSlot : public HipFileStream {
+    void expectWaitValueCapable(int stream_device, int current_device)
+    {
+        EXPECT_CALL(mhip, hipStreamGetDevice).WillOnce(::testing::Return(stream_device));
+        EXPECT_CALL(mhip, hipDeviceGetAttribute(hipDeviceAttributeCanUseStreamWaitValue, stream_device))
+            .WillOnce(::testing::Return(1));
+        EXPECT_CALL(mhip, hipGetDevice).WillRepeatedly(::testing::Return(current_device));
+    }
+    uint64_t slot{0xFFFF};
+};
+
+TEST_F(HipFileStreamSignalSlot, registered_stream_on_capable_device_gets_zeroed_slot)
+{
+    expectWaitValueCapable(0, 0);
+    EXPECT_CALL(mhip, hipExtMallocWithFlags(sizeof(uint64_t), hipMallocSignalMemory))
+        .WillOnce(::testing::Return(&slot));
+    stream_map.registerStream(nonnull_stream, 0);
+    auto stream = stream_map.getStream(nonnull_stream);
+    ASSERT_EQ(stream->signalSlot(), &slot);
+    ASSERT_EQ(slot, 0U);
+
+    EXPECT_CALL(mhip, hipFree(&slot));
+    stream_map.deregisterStream(nonnull_stream);
+    stream.reset();
+}
+
+TEST_F(HipFileStreamSignalSlot, slot_is_allocated_and_freed_on_the_streams_device)
+{
+    expectWaitValueCapable(1, 0);
+    {
+        ::testing::InSequence seq;
+        EXPECT_CALL(mhip, hipSetDevice(1));
+        EXPECT_CALL(mhip, hipExtMallocWithFlags).WillOnce(::testing::Return(&slot));
+        EXPECT_CALL(mhip, hipSetDevice(0));
+        EXPECT_CALL(mhip, hipSetDevice(1));
+        EXPECT_CALL(mhip, hipFree(&slot));
+        EXPECT_CALL(mhip, hipSetDevice(0));
+    }
+    stream_map.registerStream(nonnull_stream, 0);
+    stream_map.deregisterStream(nonnull_stream);
+}
+
+TEST_F(HipFileStreamSignalSlot, registered_stream_on_incapable_device_has_no_slot)
+{
+    EXPECT_CALL(mhip, hipStreamGetDevice);
+    stream_map.registerStream(nonnull_stream, 0);
+    ASSERT_EQ(stream_map.getStream(nonnull_stream)->signalSlot(), nullptr);
+}
+
+TEST_F(HipFileStreamSignalSlot, unregistered_stream_has_no_slot)
+{
+    EXPECT_CALL(mhip, hipStreamGetDevice);
+    EXPECT_CALL(mhip, hipDeviceGetAttribute).Times(0);
+    ASSERT_EQ(stream_map.getStream(nonnull_stream)->signalSlot(), nullptr);
+}
+
+TEST_F(HipFileStreamSignalSlot, slot_alloc_failure_throws_and_frees_buffer)
+{
+    expectWaitValueCapable(0, 0);
+    EXPECT_CALL(mhip, hipExtMallocWithFlags)
+        .WillOnce(::testing::Throw(Hip::RuntimeError(hipErrorOutOfMemory)));
+    EXPECT_CALL(mhip, hipHostFree).Times(1);
+    ASSERT_THROW(stream_map.registerStream(nonnull_stream, 0), Hip::RuntimeError);
+}
+
+TEST_F(HipFileStreamSignalSlot, slot_free_failure_logs)
+{
+    expectWaitValueCapable(0, 0);
+    EXPECT_CALL(mhip, hipExtMallocWithFlags).WillOnce(::testing::Return(&slot));
+    stream_map.registerStream(nonnull_stream, 0);
+    EXPECT_CALL(mhip, hipFree).WillOnce(::testing::Throw(Hip::RuntimeError(hipErrorInvalidValue)));
+    EXPECT_CALL(msys, syslog);
+    stream_map.deregisterStream(nonnull_stream);
+}
+
+TEST_F(HipFileStreamSignalSlot, signal_targets_count_up_from_one)
+{
+    EXPECT_CALL(mhip, hipStreamGetDevice);
+    stream_map.registerStream(nonnull_stream, 0);
+    auto stream = stream_map.getStream(nonnull_stream);
+    auto lock   = stream->getLock();
+    ASSERT_EQ(stream->nextSignalTarget(), 1U);
+    ASSERT_EQ(stream->nextSignalTarget(), 2U);
+}
+
 TEST(HipFileStreamDestructor, buffer_free_failure_logs)
 {
     StrictMock<MConfiguration> mconfig;
@@ -150,6 +238,7 @@ TEST(HipFileStreamDestructor, buffer_free_failure_logs)
     EXPECT_CALL(mhip, hipHostFree)
         .Times(::testing::AnyNumber())
         .WillRepeatedly(::testing::Throw(Hip::RuntimeError(hipErrorInvalidValue)));
+    EXPECT_CALL(mhip, hipDeviceGetAttribute).WillRepeatedly(::testing::Return(0));
     EXPECT_CALL(msys, syslog);
     {
         StreamMap stream_map;

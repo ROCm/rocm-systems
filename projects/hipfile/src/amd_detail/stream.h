@@ -28,7 +28,19 @@ public:
     virtual void                        *asyncBufferHostPtr() const = 0;
     virtual void                        *asyncBufferDevPtr() const  = 0;
     virtual size_t                       asyncBufferSize() const    = 0;
+
+    /// @brief Device signal memory that async IO bumps to release a stream wait, or null if the stream
+    ///        can't be held on a wait value
+    virtual uint64_t *signalSlot() const = 0;
+    /// @brief Reserve the next value the signal slot must reach. The caller must hold getLock().
+    virtual uint64_t nextSignalTarget() = 0;
 };
+
+struct SignalSlotDeleter {
+    int  device_id{0};
+    void operator()(uint64_t *slot) const noexcept;
+};
+using SignalSlot = std::unique_ptr<uint64_t, SignalSlotDeleter>;
 
 class StreamMap;
 
@@ -46,8 +58,12 @@ public:
     virtual void                        *asyncBufferHostPtr() const override;
     virtual void                        *asyncBufferDevPtr() const override;
     virtual size_t                       asyncBufferSize() const override;
+    virtual uint64_t                    *signalSlot() const override;
+    virtual uint64_t                     nextSignalTarget() override;
 
-    Stream(const hipStream_t hip_stream, uint32_t flags, const PassKey<StreamMap> &k);
+    /// @param registered Only a registered stream gets a signal slot; a stream object built for a single
+    ///                   transfer on an unregistered stream doesn't.
+    Stream(const hipStream_t hip_stream, uint32_t flags, bool registered, const PassKey<StreamMap> &k);
 
 private:
     Stream(const Stream &)             = delete;
@@ -66,6 +82,9 @@ private:
     std::unique_ptr<void, void (*)(void *)> async_buffer;
     void                                   *async_buffer_dev_ptr;
     size_t                                  async_buffer_size;
+
+    SignalSlot signal_slot;       // Set once in the constructor.
+    uint64_t   signal_counter{0}; // Guarded by mutex. Targets reserved on signal_slot.
 };
 
 class StreamMap {
