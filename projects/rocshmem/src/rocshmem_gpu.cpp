@@ -1786,27 +1786,27 @@ __device__ int rocshmem_test(T *ivars, int cmp, T val) {
   return direct_ctx_test<T>(ROCSHMEM_CTX_DEFAULT, ivars, cmp, val);
 }
 
-__global__ ATTR_NO_INLINE void rocshmem_barrier_all_kernel(){
+__global__ void rocshmem_barrier_all_kernel(){
   rocshmem_barrier_all();
 }
 
-__global__ ATTR_NO_INLINE void rocshmem_barrier_kernel(rocshmem_team_t team){
+__global__ void rocshmem_barrier_kernel(rocshmem_team_t team){
   rocshmem_ctx_barrier(ROCSHMEM_CTX_DEFAULT, team);
 }
 
-__global__ ATTR_NO_INLINE void rocshmem_quiet_kernel(){
+__global__ void rocshmem_quiet_kernel(){
   rocshmem_quiet();
 }
 
-__global__ ATTR_NO_INLINE void rocshmem_sync_all_kernel(){
+__global__ void rocshmem_sync_all_kernel(){
   rocshmem_sync_all();
 }
 
-__global__ ATTR_NO_INLINE void rocshmem_team_sync_kernel(rocshmem_team_t team){
+__global__ void rocshmem_team_sync_kernel(rocshmem_team_t team){
   rocshmem_ctx_sync(ROCSHMEM_CTX_DEFAULT, team);
 }
 
-__global__ ATTR_NO_INLINE void rocshmem_alltoallmem_kernel(rocshmem_team_t team,
+__global__ void rocshmem_alltoallmem_kernel(rocshmem_team_t team,
                                                            void *dest,
                                                            const void *source,
                                                            size_t size) {
@@ -1819,7 +1819,7 @@ __global__ ATTR_NO_INLINE void rocshmem_alltoallmem_kernel(rocshmem_team_t team,
 }
 
 template <typename T, ROCSHMEM_OP Op>
-__global__ ATTR_NO_INLINE void rocshmem_reduce_on_stream_kernel(rocshmem_team_t team,
+__global__ void rocshmem_reduce_on_stream_kernel(rocshmem_team_t team,
                                             T *dest,
                                             const T *source,
                                             int nreduce)
@@ -1830,7 +1830,7 @@ __global__ ATTR_NO_INLINE void rocshmem_reduce_on_stream_kernel(rocshmem_team_t 
 
 #define REDUCTION_ON_STREAM_KERNEL_DEF_GEN(T, TNAME, Op, Op_API) \
     template \
-    __global__ ATTR_NO_INLINE void rocshmem_reduce_on_stream_kernel<T, Op_API>(rocshmem_team_t team, \
+    __global__ void rocshmem_reduce_on_stream_kernel<T, Op_API>(rocshmem_team_t team, \
                                                                 T *dest, \
                                                                 const T *source, \
                                                                 int nreduce); \
@@ -1852,7 +1852,7 @@ __global__ ATTR_NO_INLINE void rocshmem_reduce_on_stream_kernel(rocshmem_team_t 
 
 #define FLOAT_REDUCTION_ON_STREAM_KERNEL_GEN(T, TNAME) REDUCTION_ON_STREAM_KERNEL_DEF_GEN_ARITH(T, TNAME)
 
-__global__ ATTR_NO_INLINE void rocshmem_broadcastmem_kernel(
+__global__ void rocshmem_broadcastmem_kernel(
     rocshmem_team_t team, void *dest, const void *source, size_t nelems,
     int pe_root) {
   // rocSHMEM owns this launch (see broadcastmem_on_stream in host.cpp), so it
@@ -1863,7 +1863,7 @@ __global__ ATTR_NO_INLINE void rocshmem_broadcastmem_kernel(
                               (int) nelems, pe_root);
 }
 
-__global__ ATTR_NO_INLINE void rocshmem_getmem_kernel(void *dest,
+__global__ void rocshmem_getmem_kernel(void *dest,
                                                       const void *source,
                                                       size_t nelems, int pe) {
   // rocSHMEM owns this launch (see putmem_on_stream/getmem_on_stream in
@@ -1876,7 +1876,7 @@ __global__ ATTR_NO_INLINE void rocshmem_getmem_kernel(void *dest,
   rocshmem_getmem_wg(dest, source, nelems, pe);
 }
 
-__global__ ATTR_NO_INLINE void rocshmem_putmem_kernel(void *dest,
+__global__ void rocshmem_putmem_kernel(void *dest,
                                                       const void *source,
                                                       size_t nelems, int pe) {
   extern __shared__ uint8_t lds[];
@@ -1885,7 +1885,7 @@ __global__ ATTR_NO_INLINE void rocshmem_putmem_kernel(void *dest,
   rocshmem_putmem_wg(dest, source, nelems, pe);
 }
 
-__global__ ATTR_NO_INLINE void rocshmem_putmem_signal_kernel(
+__global__ void rocshmem_putmem_signal_kernel(
     void *dest, const void *source, size_t nelems, uint64_t *sig_addr,
     uint64_t signal, int sig_op, int pe) {
   extern __shared__ uint8_t lds[];
@@ -1894,19 +1894,19 @@ __global__ ATTR_NO_INLINE void rocshmem_putmem_signal_kernel(
   rocshmem_putmem_signal_wg(dest, source, nelems, sig_addr, signal, sig_op, pe);
 }
 
-__global__ ATTR_NO_INLINE void rocshmem_signal_add_kernel(uint64_t *sig_addr,
+__global__ void rocshmem_signal_add_kernel(uint64_t *sig_addr,
                                                           uint64_t signal,
                                                           int pe) {
   rocshmem_signal_add(sig_addr, signal, pe);
 }
 
-__global__ ATTR_NO_INLINE void rocshmem_signal_set_kernel(uint64_t *sig_addr,
+__global__ void rocshmem_signal_set_kernel(uint64_t *sig_addr,
                                                           uint64_t signal,
                                                           int pe) {
   rocshmem_signal_set(sig_addr, signal, pe);
 }
 
-__global__ ATTR_NO_INLINE void rocshmem_signal_wait_until_kernel(
+__global__ void rocshmem_signal_wait_until_kernel(
     uint64_t *sig_addr, int cmp, uint64_t cmp_value) {
   // Use default context to wait on signal
   rocshmem_signal_wait_until(sig_addr, cmp, cmp_value);
