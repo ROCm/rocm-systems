@@ -104,6 +104,9 @@ constexpr ncclSymkKernelMask kernelMask_GinOnly = 1ull << ncclSymkKernelId_Reduc
                                                   1ull << ncclSymkKernelId_AllGather_RailRing_LsaST |
                                                   1ull << ncclSymkKernelId_AllGather_RailRing_LsaSTMC;
 
+constexpr ncclSymkKernelMask kernelMask_ReduceScatterGin =
+  1ull << ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD | 1ull << ncclSymkKernelId_ReduceScatter_RailA2A_LsaLDMC;
+
 constexpr ncclSymkKernelMask kernelMask_Genk =
   1ull << ncclSymkKernelId_AllReduce_Ring_Simple | 1ull << ncclSymkKernelId_AllReduce_Tree_Simple |
   1ull << ncclSymkKernelId_AllGather_Ring_Simple | 1ull << ncclSymkKernelId_ReduceScatter_Ring_Simple |
@@ -850,6 +853,14 @@ ncclSymkKernelMask ncclSymkMask(struct ncclComm* comm, ncclFunc_t coll, int /*nc
   // gfx942/gfx950 (94/95). Remove them explicitly rather than relying on the absent SYM_GENK macro.
   kmask &= ~kernelMask_Genk;
 #endif
+
+  // [RCCL] The GIN ReduceScatter kernels store the per-LSA-team partial in T before the avg post-op is applied
+  // (reduce_scatter_gin.cuh), so f16/fp8 avg overflows once lsaRanks * value passes the dtype maximum.
+  // Drop them for those types; the collective then runs on ring (AICOMRCCL-4021).
+  if (coll == ncclFuncReduceScatter && red == ncclDevSumPostDiv &&
+      (ty == ncclFloat16 || ty == ncclFloat8e4m3 || ty == ncclFloat8e5m2)) {
+    kmask &= ~kernelMask_ReduceScatterGin;
+  }
 
   bool const hasGin = ncclParamSymGinKernelsEnable() != 0 && !comm->symkState.ginBackendUnsupported &&
                       !ginWindowsUnregistered;
