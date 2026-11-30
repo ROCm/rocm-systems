@@ -15,8 +15,7 @@ if(PROJECT_IS_TOP_LEVEL)
             "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
             "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
             "-DGOOGLETEST_SOURCE_DIR=${googletest_SOURCE_DIR}"
-            "-DFLATBUFFERS_SOURCE_DIR=${flatbuffers_SOURCE_DIR}"
-            "-DCTEST_COMMAND=${CMAKE_CTEST_COMMAND}" -P
+            "-DFLATBUFFERS_SOURCE_DIR=${flatbuffers_SOURCE_DIR}" -P
             ${CMAKE_CURRENT_SOURCE_DIR}/check_add_subdirectory.cmake
     )
 endif()

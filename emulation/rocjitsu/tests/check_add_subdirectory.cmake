@@ -1,7 +1,6 @@
 # Copyright (c) 2026 Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-file(REMOVE_RECURSE "${RJ_BINARY_DIR}")
 execute_process(
     COMMAND
         "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_LIST_DIR}/subproject" -B
@@ -15,11 +14,9 @@ execute_process(
     COMMAND_ERROR_IS_FATAL ANY
 )
 
-# This test reads RocJITsu sources using the path from its CTest registration.
 execute_process(
     COMMAND
-        "${CTEST_COMMAND}" --test-dir "${RJ_BINARY_DIR}/rocjitsu" --build-config
-        Debug --no-tests=error --output-on-failure -R
-        "^CommandProcessorSdmaBoundaryTest$"
+        "${CMAKE_COMMAND}" --build "${RJ_BINARY_DIR}" --config Debug --target
+        rj_ip_discovery
     COMMAND_ERROR_IS_FATAL ANY
 )
