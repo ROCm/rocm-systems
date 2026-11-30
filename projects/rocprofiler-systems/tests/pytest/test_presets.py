@@ -229,6 +229,76 @@ class TestDomainFlags(RocprofsysTest):
 
 
 # ============================================================================
+# Options given together with --preset override the preset's values,
+# wherever --preset appears on the command line. trace-hpc sets every setting
+# below to a different value.
+# ============================================================================
+
+PRESET_OVERRIDES = [
+    pytest.param(
+        ["-C", "PAPI_TOT_CYC"], "ROCPROFSYS_PAPI_EVENTS=PAPI_TOT_CYC", id="cpu-events"
+    ),
+    pytest.param(["--cpu=200"], "ROCPROFSYS_USE_SAMPLING=true", id="cpu"),
+    pytest.param(["-E", "kokkosp"], "ROCPROFSYS_USE_KOKKOSP=false", id="exclude"),
+    pytest.param(
+        ["--flat-profile=false"], "ROCPROFSYS_FLAT_PROFILE=false", id="flat-profile"
+    ),
+]
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.class_name("preset-cli-precedence")
+@pytest.mark.parametrize("target", TARGETS)
+class TestCliOptionsOverridePreset(RocprofsysTest):
+    @pytest.mark.parametrize(("option_args", "expected"), PRESET_OVERRIDES)
+    def test_option_after_preset(self, target, option_args, expected):
+        _assert_baseline_output(
+            self,
+            target=target,
+            run_args=["--preset=trace-hpc", *option_args, "-v", "2", "--", "ls"],
+            pass_regex=[expected],
+        )
+
+    def test_option_before_preset(self, target):
+        _assert_baseline_output(
+            self,
+            target=target,
+            run_args=["-C", "PAPI_TOT_CYC", "--preset=trace-hpc", "-v", "2", "--", "ls"],
+            pass_regex=["ROCPROFSYS_PAPI_EVENTS=PAPI_TOT_CYC"],
+        )
+
+    def test_wait_overrides_preset_delay(self, target, tmp_path):
+        """--wait only fills in a delay nothing else set, but a preset is not an option."""
+        preset = {**CUSTOM_PRESET, "sampling": {"delay_sec": {"value": 1}}}
+        preset_file = tmp_path / "delay.json"
+        preset_file.write_text(json.dumps(preset))
+        _assert_baseline_output(
+            self,
+            target=target,
+            run_args=[f"--preset={preset_file}", "--wait", "5", "--export-config"],
+            pass_regex=[r'"delay_sec": \{\s+"value": 5'],
+        )
+
+    def test_export_config_keeps_overriding_option(self, target):
+        _assert_baseline_output(
+            self,
+            target=target,
+            run_args=["--preset=trace-hpc", "-C", "PAPI_TOT_CYC", "--export-config"],
+            pass_regex=[r'"value": "PAPI_TOT_CYC"'],
+        )
+
+    def test_export_config_includes_setting_already_in_environment(self, target):
+        result = self.run_test(
+            "baseline",
+            target=target,
+            env={"ROCPROFSYS_TRACE": "true"},
+            run_args=["--preset=trace-hpc", "--export-config"],
+            fail_on_not_found=True,
+        )
+        self.assert_regex(result, pass_regex=[r'"tracing": \{\s+"enabled": true'])
+
+
+# ============================================================================
 # Domain flag artifacts on a real GPU workload (transpose). TestDomainFlags
 # above only proves flag -> env mapping on `ls`; these check the Perfetto and
 # RocPD content the GPU/ROCm flags are supposed to produce, including what a
