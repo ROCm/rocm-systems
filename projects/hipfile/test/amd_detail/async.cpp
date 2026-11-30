@@ -1376,6 +1376,7 @@ TEST_F(FastpathAsyncIO, validParamsEnqueuesCopyAndCleanup)
     EXPECT_CALL(*mstream, getLock);
     EXPECT_CALL(*mstream, getHipStream).Times(2);
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_fastpath_copy), _));
+    EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_join), _));
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_cleanup), _));
     Fastpath().async_io(IoType::Read, mfile, mbuffer, &size, &file_offset, &buffer_offset, &bytes_transferred,
                         mstream);
@@ -1393,6 +1394,7 @@ TEST_F(FastpathAsyncIO, zeroSizeEnqueuesCopyAndCleanup)
     EXPECT_CALL(*mstream, getLock);
     EXPECT_CALL(*mstream, getHipStream).Times(2);
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_fastpath_copy), _));
+    EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_join), _));
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_cleanup), _));
     Fastpath().async_io(IoType::Read, mfile, mbuffer, &size, &file_offset, &buffer_offset, &bytes_transferred,
                         mstream);
@@ -1451,6 +1453,7 @@ TEST_F(FastpathAsyncIO, orchestratorEnqueuesFallbackWhenScoreNonNegative)
     EXPECT_CALL(*mstream, getLock);
     EXPECT_CALL(*mstream, getHipStream).Times(2);
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_fastpath_copy), _));
+    EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_join), _));
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_cleanup), _));
 
     EXPECT_CALL(*m_fallback, score).WillOnce(Return(0));
@@ -1475,6 +1478,7 @@ TEST_F(FastpathAsyncIO, orchestratorSkipsFallbackWhenScoreNegative)
     EXPECT_CALL(*mstream, getLock);
     EXPECT_CALL(*mstream, getHipStream).Times(2);
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_fastpath_copy), _));
+    EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_join), _));
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_cleanup), _));
 
     // Fallback refuses the IO, so no fallback jobs are enqueued.
@@ -1499,6 +1503,7 @@ TEST_F(FastpathAsyncIO, orchestratorSwallowsFallbackEnqueueFailure)
     EXPECT_CALL(*mstream, getLock);
     EXPECT_CALL(*mstream, getHipStream).Times(2);
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_fastpath_copy), _));
+    EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_join), _));
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_cleanup), _));
 
     // The primary jobs are already queued, so a failed fallback enqueue is logged
@@ -1509,6 +1514,59 @@ TEST_F(FastpathAsyncIO, orchestratorSwallowsFallbackEnqueueFailure)
 
     ASSERT_NO_THROW(fastpath.async_io(IoType::Read, mfile, mbuffer, &size, &file_offset, &buffer_offset,
                                       &bytes_transferred, mstream));
+}
+
+TEST_F(FastpathAsyncIO, ioHoldsStreamOnWaitValue)
+{
+    SetUpStreamFlags();
+    StrictMock<MAsyncMonitor> masync_monitor;
+    uint64_t                  slot{0};
+    EXPECT_CALL(*mstream, signalSlot).Times(AnyNumber()).WillRepeatedly(Return(&slot));
+    EXPECT_CALL(*mbuffer, getLength).WillOnce(Return(size));
+    EXPECT_CALL(*mbuffer, getGpuId).WillOnce(Return(0));
+    EXPECT_CALL(*mstream, getHipDevice).WillOnce(Return(0));
+    EXPECT_CALL(masync_monitor, addOp);
+    EXPECT_CALL(*mstream, getLock);
+    EXPECT_CALL(*mstream, getHipStream).Times(AnyNumber());
+    {
+        ::testing::InSequence seq;
+        EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_fastpath_copy), _));
+        EXPECT_CALL(*mstream, nextSignalTarget).WillOnce(Return(3));
+        EXPECT_CALL(mhip, hipStreamWaitValue64(_, &slot, 3, hipStreamWaitValueGte, UINT64_MAX));
+        EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_cleanup), _));
+    }
+    Fastpath().async_io(IoType::Read, mfile, mbuffer, &size, &file_offset, &buffer_offset, &bytes_transferred,
+                        mstream);
+}
+
+TEST_F(FastpathAsyncIO, partialEnqueueAbandonsOp)
+{
+    SetUpStreamFlags();
+    StrictMock<MAsyncMonitor> masync_monitor;
+    std::shared_ptr<AsyncOp>  op;
+    EXPECT_CALL(*mbuffer, getLength).WillOnce(Return(size));
+    EXPECT_CALL(*mbuffer, getGpuId).WillOnce(Return(0));
+    EXPECT_CALL(*mstream, getHipDevice).WillOnce(Return(0));
+    EXPECT_CALL(masync_monitor, addOp).WillOnce([&op](auto added) { op = std::move(added); });
+    EXPECT_CALL(*mstream, getLock);
+    EXPECT_CALL(*mstream, getHipStream).Times(AnyNumber());
+    // The IO host function is queued, but the stream can't be held for it.
+    EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_fastpath_copy), _));
+    EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_join), _))
+        .WillOnce(Throw(Hip::RuntimeError(hipErrorInvalidHandle)));
+    EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_cleanup), _));
+    EXPECT_THROW(Fastpath().async_io(IoType::Read, mfile, mbuffer, &size, &file_offset, &buffer_offset,
+                                     &bytes_transferred, mstream),
+                 Hip::RuntimeError);
+    ASSERT_NE(op, nullptr);
+
+    // The stages that were queued still run, but they do no IO and don't write to the caller's memory.
+    // mhip and mfile are strict mocks, so any IO here fails the test.
+    bytes_transferred = 4242;
+    async_fastpath_copy(op.get());
+    EXPECT_CALL(masync_monitor, completeOp);
+    async_io_cleanup(op.get());
+    ASSERT_EQ(bytes_transferred, 4242);
 }
 
 struct AsyncFastpathCopyParams {
@@ -1669,6 +1727,112 @@ TEST_P(AsyncFastpathCopyOp, successLeavesFallbackNotNeeded)
     ASSERT_EQ(op->bytes_transferred_internal, static_cast<ssize_t>(size));
     ASSERT_FALSE(op->failover->fallback_needed);
 }
+
+TEST_P(AsyncFastpathCopyOp, ioRunsOnThePoolWithParamsBoundOnTheStream)
+{
+    const size_t submitted_size        = size;
+    const hoff_t submitted_file_offset = 4096;
+    file_offset                        = submitted_file_offset;
+    if (fixed_file_offset) {
+        op->file_offset.emplace<const hoff_t>(submitted_file_offset);
+    }
+
+    std::function<void()> pool_task;
+    EXPECT_CALL(masync_monitor, runTask)
+        .WillOnce([&pool_task](auto task) { pool_task = std::move(task); })
+        .RetiresOnSaturation();
+    EXPECT_CALL(*mbuffer, getLength).WillOnce(Return(size));
+    // The host function only binds the parameters and hands the IO to the pool. mhip is a strict mock,
+    // so IO here fails the test.
+    async_fastpath_copy(op.get());
+    ASSERT_TRUE(pool_task);
+
+    // The pool must use what the host function bound, not what the caller's variables hold now.
+    size        = 512;
+    file_offset = 0;
+    EXPECT_CALL(*mfile, unbufferedFd).WillOnce(Return(42));
+    if (io_type == IoType::Read) {
+        EXPECT_CALL(mhip, hipAmdFileRead(_, _, submitted_size, submitted_file_offset))
+            .WillOnce(Return(submitted_size));
+    }
+    else {
+        EXPECT_CALL(mhip, hipAmdFileWrite(_, _, submitted_size, submitted_file_offset))
+            .WillOnce(Return(submitted_size));
+    }
+    pool_task();
+    ASSERT_TRUE(op->join());
+    ASSERT_EQ(op->bytes_transferred_internal, static_cast<ssize_t>(submitted_size));
+}
+
+TEST_P(AsyncFastpathCopyOp, abandonedOpDoesNoIo)
+{
+    op->abandon();
+    // No IO and no reads of the caller's parameters: mhip, mfile, and mbuffer are strict mocks.
+    async_fastpath_copy(op.get());
+    ASSERT_EQ(op->bytes_transferred_internal, 0);
+}
+
+struct AsyncFastpathCopyOpSignalSlot : public AsyncFastpathCopyOp {
+    void SetUp() override
+    {
+        EXPECT_CALL(*mstream, signalSlot).Times(AnyNumber()).WillRepeatedly(Return(&slot));
+        AsyncFastpathCopyOp::SetUp();
+    }
+    uint64_t slot{0};
+};
+
+TEST_P(AsyncFastpathCopyOpSignalSlot, releasesStreamAfterIo)
+{
+    auto check_not_released = [this](auto...) {
+        EXPECT_EQ(slot, 0U);
+        return size;
+    };
+    EXPECT_CALL(*mbuffer, getLength).WillOnce(Return(size));
+    EXPECT_CALL(*mfile, unbufferedFd).WillOnce(Return(42));
+    if (io_type == IoType::Read) {
+        EXPECT_CALL(mhip, hipAmdFileRead).WillOnce(check_not_released);
+    }
+    else {
+        EXPECT_CALL(mhip, hipAmdFileWrite).WillOnce(check_not_released);
+    }
+    async_fastpath_copy(op.get());
+    ASSERT_EQ(slot, 1U);
+}
+
+TEST_P(AsyncFastpathCopyOpSignalSlot, releasesStreamWhenIoFails)
+{
+    EXPECT_CALL(*mbuffer, getLength).WillOnce(Return(size));
+    EXPECT_CALL(*mfile, unbufferedFd).WillOnce(Return(42));
+    if (io_type == IoType::Read) {
+        EXPECT_CALL(mhip, hipAmdFileRead).WillOnce(Throw(std::system_error(EIO, std::generic_category())));
+    }
+    else {
+        EXPECT_CALL(mhip, hipAmdFileWrite).WillOnce(Throw(std::system_error(EIO, std::generic_category())));
+    }
+    async_fastpath_copy(op.get());
+    ASSERT_EQ(slot, 1U);
+    ASSERT_EQ(op->bytes_transferred_internal, -hipFileInternalError);
+}
+
+TEST_P(AsyncFastpathCopyOpSignalSlot, releasesStreamWhenRegionIsInvalid)
+{
+    op->buffer_offset.emplace<const hoff_t>(static_cast<hoff_t>(size));
+    EXPECT_CALL(*mbuffer, getLength).WillOnce(Return(size));
+    async_fastpath_copy(op.get());
+    ASSERT_EQ(slot, 1U);
+    ASSERT_EQ(op->bytes_transferred_internal, -hipFileInvalidValue);
+}
+
+TEST_P(AsyncFastpathCopyOpSignalSlot, releasesStreamWhenAbandoned)
+{
+    op->abandon();
+    async_fastpath_copy(op.get());
+    ASSERT_EQ(slot, 1U);
+}
+
+INSTANTIATE_TEST_SUITE_P(AsyncFastpathCopyOpSignalSlotSuite, AsyncFastpathCopyOpSignalSlot,
+                         ::testing::Values(AsyncFastpathCopyParams{IoType::Read, true, true, true},
+                                           AsyncFastpathCopyParams{IoType::Write, false, false, false}));
 
 INSTANTIATE_TEST_SUITE_P(AsyncFastpathCopyOpSuite, AsyncFastpathCopyOp,
                          ::testing::Values(AsyncFastpathCopyParams{IoType::Read, true, true, true},

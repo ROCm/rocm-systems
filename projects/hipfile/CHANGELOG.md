@@ -17,7 +17,7 @@
 * hipFile now writes a message to the system log when `hipFileGetStatsL3()` can't get a GPU's UUID, which it still reports as zeros, and when cleaning up after the last `hipFileDriverClose()` fails. Previously, it ignored both errors without reporting them.
 * The `HIPFILE_USE_SANITIZERS` and `HIPFILE_USE_THREAD_SANITIZER` CMake options now work with GCC as well as Clang. Previously, configuring with either option and a C++ compiler other than Clang failed. GCC has no equivalent of some of Clang's checks, so with GCC, `HIPFILE_USE_SANITIZERS` turns on AddressSanitizer (which includes LeakSanitizer) and UndefinedBehaviorSanitizer, including its `float-divide-by-zero` and `float-cast-overflow` checks, but not Clang's `integer`, `local-bounds`, or `nullability` checks. With GCC, targets that contain HIP sources are linked by the C++ compiler, so that they use GCC's sanitizer runtime.
 * hipFile now always hardens the C++ standard library, with every compiler, by defining `_GLIBCXX_ASSERTIONS` (libstdc++) and `_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST` (libc++) for its C++ sources, so that standard library containers and views check their bounds at run time. Builds with Clang also always use the `-Wunsafe-buffer-usage` and `-fsafe-buffer-usage-suggestions` flags, so with `HIPFILE_WERROR`, unsafe buffer operations are errors. Previously, both needed the `HIPFILE_WARN_UNSAFE_BUFFER_OPS` CMake option, which was off by default and worked only with Clang. The example programs are still built without either.
-* Asynchronous I/O on the fallback path now reads and writes the file on an internal thread pool instead of in HIP stream host functions, which the ROCm runtime runs one at a time on a single thread. A stream registered with `hipFileStreamRegister()` on a device that supports stream wait values is held with a wait value while the file I/O runs, so fallback transfers on different registered streams can run at the same time. On an unregistered stream, or on a device without stream wait values, a host function still blocks for each transfer, so those transfers run one at a time.
+* Asynchronous I/O now does its file I/O on an internal thread pool instead of in HIP stream host functions, which the ROCm runtime runs one at a time on a single thread. This applies to both the fastpath and the fallback path. A stream registered with `hipFileStreamRegister()` on a device that supports stream wait values is held with a wait value while the file I/O runs, so transfers on different registered streams can run at the same time. On an unregistered stream, or on a device without stream wait values, a host function still blocks for each transfer, so those transfers run one at a time.
 
 ### Fixed
 
@@ -45,7 +45,8 @@
 
 ### Known issues
 
-* Asynchronous fastpath I/O, added in hipFile 0.5.0 for ROCm 10.1.0, performs poorly. The ROCm runtime serializes all stream host functions onto a single thread, so asynchronous fastpath operations cannot run concurrently.
+* Asynchronous transfers on an unregistered stream, or on any stream on a device that doesn't support stream wait values, run one at a time, because the ROCm runtime runs all stream host functions on a single thread. Register the stream with `hipFileStreamRegister()` on a device that supports stream wait values to avoid this.
+
 
 
 ## hipFile 0.7.0 for ROCm 10.3.0
