@@ -61,12 +61,25 @@ static inline struct ibv_send_wr* rcclIbSegSendNextWr(struct IbMsegSendComm* com
   return wr;
 }
 
-// RCCL: one data slice from off, inside one local and one remote segment; *moved is its length. A zero len writes
-// the zero-length WR instead. *laterSeg is set when either side's slice is past its first segment.
+struct rcclIbSendLkeys {
+  const struct rcclIbSegMr* seg;
+  int devIndex;
+};
+
+static bool rcclIbSendLkeyAt(const void* ctx, int s, uint32_t* lkey) {
+  const struct rcclIbSendLkeys* k = (const struct rcclIbSendLkeys*)ctx;
+  struct ibv_mr* mr = rcclIbSegMrAt(k->seg, s, k->devIndex);
+  if (mr == NULL) return false;
+  *lkey = mr->lkey;
+  return true;
+}
+
+// RCCL: up to maxWr data slices from off, each inside one local and one remote segment; *moved is the bytes they
+// cover. A zero len writes the zero-length WR instead. *laterSeg is set when a slice is past a first segment.
 static ncclResult_t rcclIbAppendSegmentedRequestWrs(struct IbMsegSendComm* comm, const struct IbMsegRequest* req,
                                                     const struct rcclIbSendSegTable* local,
                                                     const struct rcclIbSendSegTable* remote, uint32_t off, uint32_t len,
-                                                    int devIndex, uint64_t wrId, int* w, uint32_t* moved,
+                                                    int devIndex, uint64_t wrId, int maxWr, int* w, uint32_t* moved,
                                                     bool* laterSeg) {
   *moved = 0;
   if (*w >= NCCL_NET_IB_MAX_RECVS) {
@@ -96,30 +109,33 @@ static ncclResult_t rcclIbAppendSegmentedRequestWrs(struct IbMsegSendComm* comm,
     return ncclSuccess;
   }
 
-  struct rcclIbSegCursor cur;
-  rcclIbSegCursorInit(&cur, &local->seg, &remote->seg, local->reqOff + off, remote->reqOff + off, len);
-  struct rcclIbSegSlice slice;
-  if (!rcclIbSegCursorNext(&cur, &local->seg, &remote->seg, &slice)) {
+  const uint32_t singleLkey = req->send.lkeys[devIndex];
+  const struct rcclIbSendLkeys lkeys = {local->multi ? &req->send.mh->seg : NULL, devIndex};
+  uint64_t covered = 0;
+  struct rcclIbSegWrIn in = {};
+  in.local = &local->seg;
+  in.lkeys = local->multi ? NULL : &singleLkey;
+  in.lkeyAt = rcclIbSendLkeyAt;
+  in.lkeyCtx = &lkeys;
+  in.remote = &remote->seg;
+  in.rkeys = remote->rkeys;
+  in.localOff = local->reqOff + off;
+  in.remoteOff = remote->reqOff + off;
+  in.len = len;
+  in.opcode = IBV_WR_RDMA_WRITE;
+  in.maxWr = std::min(maxWr, NCCL_NET_IB_MAX_RECVS - *w);
+  in.covered = &covered;
+  in.wrId = wrId;
+  in.laterSeg = laterSeg;
+  const int n = rcclIbSegAppendWrs(&in, comm->wrs + *w, comm->sges + *w);
+  // A short chain is only legal at the WR budget; short of it, a table ended before the receive's bytes did.
+  if (n < 0 || (covered < len && n < in.maxWr)) {
     WARN("NET/IB: multi-segment send split failed (data=%p off=%u len=%u)", req->send.data, off, len);
     return ncclInternalError;
   }
-  uint32_t lkey = req->send.lkeys[devIndex];
-  if (local->multi) {
-    struct ibv_mr* mr = rcclIbSegMrAt(&req->send.mh->seg, slice.localSeg, devIndex);
-    if (mr == NULL) {
-      WARN("NET/IB: multi-segment send split failed (data=%p off=%u len=%u)", req->send.data, off, len);
-      return ncclInternalError;
-    }
-    lkey = mr->lkey;
-  }
-  rcclIbSegFillWr(&local->seg, lkey, &remote->seg, remote->rkeys[slice.remoteSeg], &slice, IBV_WR_RDMA_WRITE,
-                  comm->wrs + *w, comm->sges + *w);
-  comm->wrs[*w].wr_id = wrId;
-  (*w)++;
-  *moved = (uint32_t)slice.len;
-  if (slice.localSeg > 0 || slice.remoteSeg > 0) *laterSeg = true;
-  TRACE(NCCL_NET, "NET/IB: segmented send slice off %u len %lu local seg %d remote seg %d", off,
-        (unsigned long)slice.len, slice.localSeg, slice.remoteSeg);
+  *w += n;
+  *moved = (uint32_t)covered;
+  TRACE(NCCL_NET, "NET/IB: segmented send off %u len %u moved %u in %d WRs", off, len, *moved, n);
   return ncclSuccess;
 }
 
@@ -208,12 +224,10 @@ ncclResult_t rcclIbFillSendWrs(struct IbMsegSendComm* comm, int slot, int devInd
     NCCLCHECK(rcclIbSegTableLocal(reqs[r]->send.mh ? &reqs[r]->send.mh->seg : NULL, (uintptr_t)reqs[r]->send.data,
                                   reqs[r]->send.size, &local));
     NCCLCHECK(rcclIbBuildRemoteSegmentLayout(comm, slot, r, remDevIdx, &remote));
-    do {
-      uint32_t moved = 0;
-      NCCLCHECK(rcclIbAppendSegmentedRequestWrs(comm, reqs[r], &local, &remote, off[r], end[r] - off[r], devIndex,
-                                                wrId, &w, &moved, &laterSeg));
-      off[r] += moved;
-    } while (off[r] != end[r] && w < maxWrs - pending);
+    uint32_t moved = 0;
+    NCCLCHECK(rcclIbAppendSegmentedRequestWrs(comm, reqs[r], &local, &remote, off[r], end[r] - off[r], devIndex, wrId,
+                                              std::max(1, maxWrs - pending - w), &w, &moved, &laterSeg));
+    off[r] += moved;
     if (off[r] != end[r]) *last = false;
   }
   rcclIbSegStatsAdd(&comm->segStats, w, laterSeg);

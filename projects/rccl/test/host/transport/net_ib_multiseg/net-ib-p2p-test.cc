@@ -12,6 +12,7 @@
 #include <cstdlib>
 
 #include "fakes/ibvwrap_fakes.h"
+#include "transport/net_ib_multiseg/seg_wr_mseg.h"
 
 #undef NET_IB_P2P_CC_PATH
 #define NET_IB_P2P_CC_PATH "transport/net_ib_multiseg/shim/p2p.cc"
@@ -444,6 +445,92 @@ TEST_F(NetIbMsegP2pMicrotest, SendCommSegStats_ReadsTheCommCountersAndRejectsNul
   EXPECT_EQ(s.laterSegPosts, 1u);
   EXPECT_EQ(rcclIbSendCommSegStats(nullptr, &s), ncclInvalidArgument);
   EXPECT_EQ(rcclIbSendCommSegStats(&comm, nullptr), ncclInvalidArgument);
+}
+
+// The P2P path looks local keys up per segment through lkeyAt; every WR carries wrId, and laterSeg marks the chain.
+TEST(NetIbMsegSegWrBuilderTest, LkeyAtStampsWrIdAndMarksLaterSegment) {
+  const uint64_t localOff[] = {0, 100, 250};
+  const uint64_t remoteOff[] = {0, 250};
+  const rcclIbSegTable local = {0x1000, 2, localOff};
+  const rcclIbSegTable remote = {0x8000, 1, remoteOff};
+  const uint32_t rkeys[] = {33};
+  struct Keys {
+    uint32_t key[2];
+    int fail;
+  } keys = {{11, 22}, -1};
+  ibv_send_wr wrs[4];
+  ibv_sge sges[4];
+  bool later = false;
+  rcclIbSegWrIn in = {};
+  in.local = &local;
+  in.lkeyAt = [](const void* ctx, int s, uint32_t* lkey) {
+    const Keys* k = static_cast<const Keys*>(ctx);
+    if (s == k->fail) return false;
+    *lkey = k->key[s];
+    return true;
+  };
+  in.lkeyCtx = &keys;
+  in.remote = &remote;
+  in.rkeys = rkeys;
+  in.len = 250;
+  in.opcode = IBV_WR_RDMA_WRITE;
+  in.maxWr = 4;
+  in.wrId = 0x77;
+  in.laterSeg = &later;
+  ASSERT_EQ(rcclIbSegAppendWrs(&in, wrs, sges), 2);
+  EXPECT_EQ(sges[0].lkey, 11u);
+  EXPECT_EQ(sges[1].lkey, 22u);
+  EXPECT_EQ(wrs[0].wr_id, 0x77u);
+  EXPECT_EQ(wrs[1].wr_id, 0x77u);
+  EXPECT_TRUE(later);
+
+  // Only the first segment: laterSeg stays clear.
+  later = false;
+  in.len = 100;
+  ASSERT_EQ(rcclIbSegAppendWrs(&in, wrs, sges), 1);
+  EXPECT_FALSE(later);
+
+  // A segment with no MR fails the chain.
+  keys.fail = 1;
+  in.len = 250;
+  EXPECT_EQ(rcclIbSegAppendWrs(&in, wrs, sges), -1);
+}
+
+// A per-WR byte cap splits a slice into contiguous WRs; with covered set the chain may stop inside the slice.
+TEST(NetIbMsegSegWrBuilderTest, MaxWrBytesSplitsSlicesAndCoveredStopsMidSlice) {
+  const uint64_t off[] = {0, 250};
+  const rcclIbSegTable local = {0x1000, 1, off};
+  const rcclIbSegTable remote = {0x8000, 1, off};
+  const uint32_t lkeys[] = {11};
+  const uint32_t rkeys[] = {33};
+  ibv_send_wr wrs[4];
+  ibv_sge sges[4];
+  rcclIbSegWrIn in = {};
+  in.local = &local;
+  in.lkeys = lkeys;
+  in.remote = &remote;
+  in.rkeys = rkeys;
+  in.len = 250;
+  in.opcode = IBV_WR_RDMA_READ;
+  in.maxWr = 4;
+  in.maxWrBytes = 100;
+  ASSERT_EQ(rcclIbSegAppendWrs(&in, wrs, sges), 3);
+  const uint32_t lens[] = {100, 100, 50};
+  for (int i = 0; i < 3; i++) {
+    EXPECT_EQ(sges[i].length, lens[i]) << i;
+    EXPECT_EQ(sges[i].addr, static_cast<uintptr_t>(0x1000 + 100 * i)) << i;
+    EXPECT_EQ(wrs[i].wr.rdma.remote_addr, static_cast<uint64_t>(0x8000 + 100 * i)) << i;
+    EXPECT_EQ(wrs[i].opcode, IBV_WR_RDMA_READ) << i;
+  }
+  EXPECT_EQ(wrs[2].next, nullptr);
+
+  in.maxWr = 2;
+  EXPECT_EQ(rcclIbSegAppendWrs(&in, wrs, sges), -1);
+  uint64_t covered = 0;
+  in.covered = &covered;
+  ASSERT_EQ(rcclIbSegAppendWrs(&in, wrs, sges), 2);
+  EXPECT_EQ(covered, 200u);
+  EXPECT_EQ(wrs[1].next, nullptr);
 }
 
 }  // namespace

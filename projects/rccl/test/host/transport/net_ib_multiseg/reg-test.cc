@@ -23,11 +23,11 @@
 
 namespace {
 
-// Two segments, each in its own pages; fd 11 and 12 name them.
+// Two adjacent one-page segments, as the range walk returns them; fd 11 and 12 name them.
 struct TwoSegmentArgs {
-  explicit TwoSegmentArgs(size_t page) : storage(page * 4) {
+  explicit TwoSegmentArgs(size_t page) : storage(page * 3) {
     segAddrs[0] = storage.data();
-    segAddrs[1] = storage.data() + 2 * page;
+    segAddrs[1] = storage.data() + page;
     segLens[0] = segLens[1] = page;
   }
   std::vector<unsigned char> storage;
@@ -86,6 +86,22 @@ TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_LaterFailureUnwindsEarlierMrsA
   }
   EXPECT_EQ(IbMsegDevs[0].mrCache.population, 0);
   EXPECT_EQ(IbMsegDevs[1].mrCache.population, 0);
+}
+
+// The handle keeps one base and offsets, so a segment list with a gap fails before any MR is registered.
+TEST_F(NetIbMsegRegMicrotest, RegMrDmaBufMultiSeg_GapBetweenSegmentsFailsBeforeRegistering) {
+  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  TwoSegmentArgs args(page);
+  args.segAddrs[1] = args.storage.data() + 2 * page;
+  IbMsegSendComm comm{};
+  InitSendComm(comm, {MakeDevBase(0)});
+  ScopedHook reg(g_ibvRegDmabufMr,
+                 [](ibv_mr**, ibv_pd*, uint64_t, size_t, uint64_t, int, int) { return ncclSuccess; });
+  void* handle = reinterpret_cast<void*>(0x1);
+
+  EXPECT_EQ(args.Register(&comm, &handle), ncclInternalError);
+  EXPECT_EQ(handle, reinterpret_cast<void*>(0x1));
+  EXPECT_EQ(reg.calls, 0);
 }
 
 // A resilient comm replays whole slots, so a multi-segment buffer declines on the send side too.
@@ -158,9 +174,9 @@ TEST_F(NetIbMsegRegMicrotest, DeregMr_MultiSegmentReturnsFirstErrorAndStillDereg
 // Past the inline CTS limit, each segment in its own pages; fd 11 + s names segment s.
 struct WideSegmentArgs {
   static constexpr int kSegs = RCCL_IB_CTS_INLINE_SEGS + 1;
-  explicit WideSegmentArgs(size_t page) : storage(page * 2 * kSegs) {
+  explicit WideSegmentArgs(size_t page) : storage(page * kSegs) {
     for (int s = 0; s < kSegs; s++) {
-      segAddrs[s] = storage.data() + 2 * s * page;
+      segAddrs[s] = storage.data() + s * page;
       segLens[s] = page;
       segOffsets[s] = 0;
       segFds[s] = 11 + s;
@@ -342,8 +358,8 @@ TEST_F(NetIbMsegRegRangeMicrotest, RegMrDmaBuf_ThreeSegmentRangeSizesTheHandleFr
   ASSERT_EQ(h->seg.nSegments, 3);
   const uint64_t want[] = {0, kRangeSegment - kHead, 2 * kRangeSegment - kHead, 3 * kRangeSegment - 2 * kHead};
   for (int i = 0; i < 4; i++) EXPECT_EQ(h->seg.segOff[i], want[i]) << "offset " << i;
-  EXPECT_EQ(h->seg.segStart[2], kRangeBase + 2 * kRangeSegment);
-  EXPECT_EQ(h->seg.segLen[2], kRangeSegment - kHead);
+  EXPECT_EQ(h->seg.base, kRangeBase + kHead);
+  EXPECT_EQ(h->seg.base + h->seg.segOff[2], kRangeBase + 2 * kRangeSegment);
   EXPECT_EQ(rcclIbSegMrAt(&h->seg, 2, 0), &mrs[2]);
   EXPECT_EQ(rcclIbSegMrAt(&h->seg, 2, 1), nullptr) << "slots past ndevs stay empty";
   EXPECT_EQ(h->mrs[0], &mrs[0]);
@@ -374,8 +390,8 @@ TEST_F(NetIbMsegRegRangeMicrotest, RegMrDmaBuf_BaseZeroRangeStepsBySegmentSize) 
             ncclSuccess);
   auto* h = static_cast<IbMsegMrHandle*>(handle);
   ASSERT_EQ(h->seg.nSegments, 2);
-  EXPECT_EQ(h->seg.segLen[0], kRangeSegment);
-  EXPECT_EQ(h->seg.segLen[1], kRangeSegment);
+  EXPECT_EQ(h->seg.segOff[1] - h->seg.segOff[0], kRangeSegment);
+  EXPECT_EQ(h->seg.segOff[2] - h->seg.segOff[1], kRangeSegment);
   EXPECT_EQ(fds_.size(), 2u);
   EXPECT_EQ(IbMsegDeregMr(&comm_, handle), ncclSuccess);
   ExpectEveryFdClosed();

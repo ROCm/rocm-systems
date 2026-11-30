@@ -40,21 +40,15 @@ static inline uint32_t IbMsegCtsNreqs(uint32_t nreqs) { return nreqs & ~NCCL_IB_
 
 static inline bool IbMsegCtsHasLayout(uint32_t nreqs) { return (nreqs & NCCL_IB_CTS_NREQS_LAYOUT) != 0; }
 
-// RCCL: index of the segment that fully contains [addr, addr+len), or -1 when addr is outside every segment or the
-// range crosses a boundary. A zero-length range is contained wherever addr lands; addr+len overflow is -1.
-static inline int IbMsegSegmentIndexForRange(int nSegments, const uintptr_t* segStart, const size_t* segLen,
-                                             uintptr_t addr, size_t len) {
-  for (int s = 0; s < nSegments; s++) {
-    uintptr_t b = segStart[s];
-    uintptr_t e = b + segLen[s];
-    if (addr >= b && addr < e) {
-      if (len == 0) return s;
-      uintptr_t end = addr + len;
-      if (end < addr) return -1;
-      return (end <= e) ? s : -1;
-    }
-  }
-  return -1;
+// RCCL: index of the segment that fully contains [off, off+len), or -1 when off is past the end or the range crosses
+// a boundary. A zero-length range is contained wherever off lands; off+len overflow is -1.
+static inline int IbMsegSegmentIndexForRange(int nSegments, const uint64_t* segOff, uint64_t off, size_t len) {
+  if (nSegments < 1 || segOff == NULL || off >= segOff[nSegments]) return -1;
+  const int s = rcclIbSegIndexOf(segOff, nSegments, off);
+  if (len == 0) return s;
+  const uint64_t end = off + len;
+  if (end < off) return -1;
+  return (end <= segOff[s + 1]) ? s : -1;
 }
 
 // RCCL: peer CTS layout is usable iff nSegments is in [1, maxSegments], remDevIdx is in range, segStart is
@@ -171,9 +165,8 @@ static inline bool rcclIbLayoutArrived(const volatile struct IbMsegSegLayout* l,
 struct rcclIbSegMr {
   int nSegments;
   // RCCL: walked handles only (NULL for a real fd), sized from the count. segMrs is [s * RCCL_IB_MSEG_MAX_DEVS + dev].
-  uintptr_t* segStart; // VA start of each segment
-  size_t* segLen;      // bytes per segment
-  uint64_t* segOff;    // nSegments + 1 offsets from segStart[0]
+  uintptr_t base;   // VA of segment 0; the segments are contiguous from there
+  uint64_t* segOff; // nSegments + 1 offsets from base, the table RMA uses
   void** segMrs;
   // RCCL: receive side, nSegments > RCCL_IB_CTS_INLINE_SEGS only: the remote-readable layout a CTS references.
   void* layoutBlob;
