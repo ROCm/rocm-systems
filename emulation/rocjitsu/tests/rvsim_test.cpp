@@ -9,11 +9,13 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <thread>
 
 namespace {
 
@@ -550,6 +552,149 @@ TEST_F(RvSimTest, McountinhibitCycleBitReadsZeroWhileMcycleAdvances) {
   EXPECT_EQ(state.read_xreg(1), kInstretInhibit);
   EXPECT_EQ(state.read_xreg(2), 3);
   EXPECT_EQ(state.read_xreg(3), 5);
+}
+
+TEST(RiscVAtomicTest, UsesOperandWidthAndReturnsTheOldValue) {
+  struct Case {
+    uint32_t funct5;
+    uint64_t expected;
+  };
+  constexpr uint64_t address = 0x1000;
+  constexpr uint64_t adjacent_word = 0x1122334400000000;
+  simdojo::SparseMemory memory("memory");
+  for (bool word : {true, false}) {
+    const uint64_t previous = word ? 0x80000002 : 0x8000000000000002;
+    const uint64_t source = word ? 0xffffffff00000005 : 5;
+    const uint64_t preserved = word ? adjacent_word : 0;
+    const Case cases[] = {
+        {0x01, 5},            // swap
+        {0x00, previous + 5}, // add
+        {0x04, previous ^ 5}, // xor
+        {0x0c, previous & 5}, // and
+        {0x08, previous | 5}, // or
+        {0x10, previous},     // min
+        {0x14, 5},            // max
+        {0x18, 5},            // minu
+        {0x1c, previous},     // maxu
+    };
+    for (const auto &test_case : cases) {
+      SCOPED_TRACE(::testing::Message() << "word=" << word << " funct5=" << test_case.funct5);
+      memory.write64(address, preserved | previous);
+      rocjitsu::risc_v::HartState hart;
+      hart.memory = &memory;
+      hart.write_xreg(1, address);
+      hart.write_xreg(2, std::bit_cast<int64_t>(source));
+      // rd aliases rs1, so the update must capture the address before changing rd.
+      auto instruction = rocjitsu::risc_v::Decoder::decode(
+          encode_r((test_case.funct5 << 2) | 3, 2, 1, word ? 2 : 3, 1, 0x2f));
+      ASSERT_NE(instruction, nullptr);
+      instruction->execute(*instruction, &hart);
+
+      EXPECT_FALSE(hart.halted);
+      EXPECT_EQ(static_cast<uint64_t>(hart.read_xreg(1)), word ? 0xffffffff80000002 : previous);
+      EXPECT_EQ(memory.read64(address), preserved | test_case.expected);
+    }
+  }
+}
+
+TEST(RiscVAtomicTest, AddWrapsAtTheOperandWidth) {
+  constexpr uint64_t address = 0x1000;
+  simdojo::SparseMemory memory("memory");
+  for (bool word : {true, false}) {
+    SCOPED_TRACE(word);
+    memory.write64(address, std::numeric_limits<uint64_t>::max());
+    rocjitsu::risc_v::HartState hart;
+    hart.memory = &memory;
+    hart.write_xreg(1, address);
+    hart.write_xreg(2, 1);
+    auto instruction = rocjitsu::risc_v::Decoder::decode(encode_r(0, 2, 1, word ? 2 : 3, 3, 0x2f));
+    ASSERT_NE(instruction, nullptr);
+    instruction->execute(*instruction, &hart);
+
+    EXPECT_FALSE(hart.halted);
+    EXPECT_EQ(hart.read_xreg(3), -1);
+    EXPECT_EQ(memory.read64(address), word ? 0xffffffff00000000 : 0);
+  }
+}
+
+TEST(RiscVAtomicTest, WordUnsignedMinMaxIgnoreTheUpperSourceBits) {
+  constexpr uint64_t address = 0x1000;
+  simdojo::SparseMemory memory("memory");
+  for (bool minimum : {true, false}) {
+    SCOPED_TRACE(minimum);
+    memory.write32(address, 7);
+    rocjitsu::risc_v::HartState hart;
+    hart.memory = &memory;
+    hart.write_xreg(1, address);
+    hart.write_xreg(2, std::bit_cast<int64_t>(uint64_t{0xffffffff00000005}));
+    const uint32_t funct5 = minimum ? 0x18 : 0x1c;
+    auto instruction = rocjitsu::risc_v::Decoder::decode(encode_r(funct5 << 2, 2, 1, 2, 3, 0x2f));
+    ASSERT_NE(instruction, nullptr);
+    instruction->execute(*instruction, &hart);
+
+    EXPECT_FALSE(hart.halted);
+    EXPECT_EQ(hart.read_xreg(3), 7);
+    EXPECT_EQ(memory.read32(address), minimum ? 5u : 7u);
+  }
+}
+
+TEST(RiscVAtomicTest, SharedMemoryRetainsConcurrentUpdatesWithZeroDestination) {
+  constexpr uint64_t address = 0x1000;
+  constexpr unsigned iterations = 4096;
+  constexpr size_t worker_count = 4;
+  simdojo::SparseMemory memory("shared");
+  for (bool word : {true, false}) {
+    SCOPED_TRACE(word);
+    memory.write64(address, 0);
+    std::array<bool, worker_count> halted{};
+    std::array<std::jthread, worker_count> workers;
+    for (size_t index = 0; index < workers.size(); ++index) {
+      auto instruction =
+          rocjitsu::risc_v::Decoder::decode(encode_r(0, 2, 1, word ? 2 : 3, 0, 0x2f));
+      ASSERT_NE(instruction, nullptr);
+      workers[index] = std::jthread([&, index, instruction = std::move(instruction)] {
+        rocjitsu::risc_v::HartState hart;
+        hart.memory = &memory;
+        hart.write_xreg(1, address);
+        hart.write_xreg(2, 1);
+        for (unsigned iteration = 0; iteration < iterations; ++iteration) {
+          instruction->execute(*instruction, &hart);
+        }
+        halted[index] = hart.halted;
+      });
+    }
+    for (auto &worker : workers) {
+      worker.join();
+    }
+
+    EXPECT_EQ(memory.read64(address), iterations * workers.size());
+    for (bool stopped : halted) {
+      EXPECT_FALSE(stopped);
+    }
+  }
+}
+
+TEST(RiscVAtomicTest, MisalignedAccessLeavesMemoryAndDestinationUntouched) {
+  constexpr uint64_t address = 0x1000;
+  constexpr uint64_t initial = 0x1122334455667788;
+  simdojo::SparseMemory memory("memory");
+  for (bool word : {true, false}) {
+    SCOPED_TRACE(word);
+    memory.write64(address, initial);
+    rocjitsu::risc_v::HartState hart;
+    hart.memory = &memory;
+    hart.write_xreg(1, address + 1);
+    hart.write_xreg(2, 1);
+    hart.write_xreg(3, 42);
+    auto instruction = rocjitsu::risc_v::Decoder::decode(encode_r(0, 2, 1, word ? 2 : 3, 3, 0x2f));
+    ASSERT_NE(instruction, nullptr);
+    instruction->execute(*instruction, &hart);
+
+    EXPECT_TRUE(hart.halted);
+    EXPECT_EQ(hart.read_xreg(3), 42);
+    EXPECT_EQ(memory.read64(address), initial);
+    EXPECT_EQ(memory.read64(address + 8), 0u);
+  }
 }
 
 } // namespace
