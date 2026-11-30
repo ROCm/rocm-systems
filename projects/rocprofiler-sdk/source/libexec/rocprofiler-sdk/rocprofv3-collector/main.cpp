@@ -197,6 +197,13 @@ read_records(read_state* state, rocprofiler_collector_hip_api_callback_t callbac
 
     if(callback == collect_pids)
     {
+        if(stats.traces_skipped > 0)
+            std::fprintf(stderr,
+                         "%swarning: %u traced processes have no output: their traces could "
+                         "not be read (a process that forks without exec writes over its "
+                         "parent's trace); the warnings above name them\n",
+                         log_prefix,
+                         stats.traces_skipped);
         if(stats.discarded_events > 0)
             std::fprintf(stderr,
                          "%swarning: the trace buffers discarded %lu events; the calls they "
