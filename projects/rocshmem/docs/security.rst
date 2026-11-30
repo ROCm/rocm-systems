@@ -67,6 +67,22 @@ Bootstrap sockets bind to the address of one specific network interface, never t
 the wildcard address (``0.0.0.0`` / ``::``). The port is an ephemeral port chosen by
 the kernel.
 
+Listeners opened by other libraries
+-----------------------------------
+
+A rocSHMEM process also contains MPI and UCX, which open their own network
+listeners for their transports and runtime. Some of these listen on all
+interfaces (``0.0.0.0`` or ``::``). For example, with UCX's InfiniBand transport
+a listener is created by the verbs stack when devices are probed, and Open
+MPI's TCP components listen on all interfaces unless they are restricted.
+
+These listeners are not part of the rocSHMEM bootstrap. They are not covered
+by ``ROCSHMEM_BOOTSTRAP_SOCKET_IFNAME`` or by the bootstrap pre-shared key, and
+they are outside the scope of this page. Restrict them through MPI and UCX
+configuration, for example Open MPI's ``btl_tcp_if_include`` and
+``oob_tcp_if_include`` parameters or UCX's ``UCX_NET_DEVICES``, as described in
+the documentation of those libraries.
+
 Interface selection
 -------------------
 
@@ -180,6 +196,8 @@ What a PSK does not cover
 
 * The RDMA, GPU-to-GPU, and IPC data paths. See `Trust model`_.
 * MPI-based initialization, which does not use the TCP bootstrap.
+* Network listeners opened by MPI or UCX in the same process. See
+  `Listeners opened by other libraries`_.
 * Denial of service. An attacker who can reach the bootstrap port can still open
   connections. Each connection that fails to authenticate is dropped within about
   one second, but the connection attempts themselves are not prevented.
