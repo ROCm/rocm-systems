@@ -1983,6 +1983,7 @@ void AqlQueue::FillBufRsrcWords_Gfx13() {
   uintptr_t scratch_base = uintptr_t(queue_scratch_.main_queue_base);
 
   SQ_BUF_RSRC_WORD0_GFX13 srd0;
+  srd0.u32All = 0;
   srd0.bits.BASE_ADDRESS = uint32_t(scratch_base);
 
   SQ_BUF_RSRC_WORD1_GFX13 srd1;
@@ -1999,9 +2000,11 @@ void AqlQueue::FillBufRsrcWords_Gfx13() {
   srd1.bits.NUM_RECORDS_1 = uint32_t(num_records & 0x7F);  // bits [6:0]
 
   SQ_BUF_RSRC_WORD2_GFX13 srd2;
+  srd2.u32All = 0;
   srd2.bits.NUM_RECORDS_2 = uint32_t((num_records >> 7) & 0xFFFFFFFF);  // bits [38:7]
 
   SQ_BUF_RSRC_WORD3_GFX13 srd3;
+  srd3.u32All = 0;
   srd3.bits.NUM_RECORDS_3 = uint32_t((num_records >> 39) & 0x3F);  // bits [44:39]
   srd3.bits.STRIDE = 0;
   srd3.bits.STRIDE_SCALE = 0;

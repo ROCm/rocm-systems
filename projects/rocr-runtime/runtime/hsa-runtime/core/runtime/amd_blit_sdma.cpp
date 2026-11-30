@@ -1911,9 +1911,6 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCopyRectCommand(
     const hsa_amd_memory_copy_rect_ptr_t* srcs, const hsa_amd_memory_copy_rect_ptr_t* dsts,
     const hsa_dim3_t* ranges, uint16_t num_rects, std::vector<core::Signal*>& dep_signals,
     core::Signal& out_signal) {
-  // GFX13 or later use a different packet format with an additional COMPRESSION dword.
-  const bool isGFX13Plus = (agent_->supported_isas()[0]->GetMajorVersion() >= 13);
-
   // Use dword buffer to accommodate different packet sizes
   std::vector<uint32_t> pkts;
   auto append = [&](size_t sizeInBytes) {
