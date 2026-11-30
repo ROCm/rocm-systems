@@ -50,8 +50,10 @@ TEST_P(FaultOrdinaryWrongAddress, ChangesOnlySignedByteOffsetAndPreservesComplet
           EXPECT_EQ(site.instruction_size, 12u);
           EXPECT_EQ(site.byte_offset, offset);
           EXPECT_EQ(site.raw_scope, scope);
-          ASSERT_EQ(site.wait_members.size(), 1u);
-          EXPECT_EQ(site.wait_members.front().offset, 12u);
+          std::vector<OrdinaryAcquireMember> expected_waits = {{12, 4, "s_wait_loadcnt"}};
+          if (fixture.arch == IsaFamily::Cdna5)
+            expected_waits.push_back({32, 4, "s_wait_loadcnt"});
+          EXPECT_EQ(site.wait_members, expected_waits);
           ASSERT_EQ(site.cache_members.size(), 1u);
           EXPECT_EQ(site.cache_members.front().offset, 20u);
           const FailureOr<OrdinaryAcquireSelection> selected =
@@ -150,9 +152,11 @@ TEST_P(FaultOrdinaryWrongAddress, RejectsInvalidDeltaAndChecksSignedSumAlignment
 
 TEST_P(FaultOrdinaryWrongAddress, ExactSelectionUsesQualifiedOrdinalAndPristineIndependentMutants) {
   const test::OrdinaryTargetCase &fixture = GetParam();
-  std::vector<uint32_t> words = test::ordinary_acquire_words(0);
+  std::vector<uint32_t> words = test::ordinary_acquire_words(fixture.arch, 0);
+  const uint64_t first_qualified_offset = words.size() * sizeof(uint32_t);
+  const uint64_t second_qualified_offset = 2 * first_qualified_offset;
   for (int32_t offset : {4, -4}) {
-    const std::vector<uint32_t> acquire = test::ordinary_acquire_words(2, offset);
+    const std::vector<uint32_t> acquire = test::ordinary_acquire_words(fixture.arch, 2, offset);
     words.insert(words.end(), acquire.begin(), acquire.end());
   }
   const std::vector<uint8_t> image = test::make_ordinary_words_elf(fixture, std::move(words));
@@ -162,8 +166,8 @@ TEST_P(FaultOrdinaryWrongAddress, ExactSelectionUsesQualifiedOrdinalAndPristineI
       discover_ordinary_acquires(source, "test_kernel", error);
   ASSERT_TRUE(found.succeeded()) << error.message;
   ASSERT_EQ(found.value().sites().size(), 2u);
-  EXPECT_EQ(found.value().sites()[0].offset, 28u);
-  EXPECT_EQ(found.value().sites()[1].offset, 56u);
+  EXPECT_EQ(found.value().sites()[0].offset, first_qualified_offset);
+  EXPECT_EQ(found.value().sites()[1].offset, second_qualified_offset);
   const FailureOr<OrdinaryAcquireSelection> selected =
       select_ordinary_acquire(found.value(), {.exact = std::nullopt, .ordinal = 1}, error);
   ASSERT_TRUE(selected.succeeded()) << error.message;
@@ -176,8 +180,8 @@ TEST_P(FaultOrdinaryWrongAddress, ExactSelectionUsesQualifiedOrdinalAndPristineI
     const FailureOr<OrdinaryWrongAddressResult> mutant =
         apply_ordinary_wrong_address(source, exact.value(), delta, error);
     ASSERT_TRUE(mutant.succeeded()) << error.message;
-    EXPECT_TRUE(
-        test::ordinary_wrong_address_output_matches(source, 56, delta, mutant.value().image));
+    EXPECT_TRUE(test::ordinary_wrong_address_output_matches(source, second_qualified_offset, delta,
+                                                            mutant.value().image));
     if (first.empty())
       first = mutant.value().image;
     else
@@ -358,7 +362,7 @@ TEST_P(FaultOrdinaryWrongAddress, IndependentOracleRejectsOperandModifierAndAcqu
 
 TEST_P(FaultOrdinaryWrongAddress, EmissionFailureLeavesPristineSourceForRepeatedAttempts) {
   const test::OrdinaryTargetCase &fixture = GetParam();
-  std::vector<uint32_t> words = test::ordinary_acquire_words();
+  std::vector<uint32_t> words = test::ordinary_acquire_words(fixture.arch);
   words.insert(words.end(), 33000, build_s_nop(0, fixture.arch).value());
   const std::vector<uint8_t> image = test::make_ordinary_words_elf(fixture, std::move(words));
   const FaultMutationContext source(image);
