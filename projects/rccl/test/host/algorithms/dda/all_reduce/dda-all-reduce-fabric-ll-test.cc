@@ -42,6 +42,10 @@ const void* LLOneShot() {
   return KernelPtr(&dda::common::ddaAllReduceFlatLL<T, N>);
 }
 template <typename T, int N>
+const void* LLOneShotInPlace() {
+  return KernelPtr(&dda::common::ddaAllReduceFlatLL<T, N, true>);
+}
+template <typename T, int N>
 const void* LLTwoShot() {
   return KernelPtr(&dda::common::ddaAllReduceTwoShotLL<T, N>);
 }
@@ -128,6 +132,13 @@ class DdaAllReduceFabricLLMicrotest : public ::testing::Test {
 
   ncclResult_t RunLL(size_t count, ncclDataType_t datatype = ncclFloat32, rcclDdaLaunchCap cap = {}) {
     return ncclAllReduceDdaFabricLL(kSendbuff, kRecvbuff, count, datatype, ncclSum, mock_.get(), kStream, cap);
+  }
+
+  const DdaLaunch& RunOneLLOn(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype) {
+    g_ddaLaunches.clear();
+    EXPECT_EQ(ncclAllReduceDdaFabricLL(sendbuff, recvbuff, count, datatype, ncclSum, mock_.get(), kStream, {}),
+              ncclSuccess);
+    return Only();
   }
 
   ncclResult_t RunLL128(size_t count, ncclDataType_t datatype = ncclFloat32, rcclDdaLaunchCap cap = {}) {
@@ -609,6 +620,29 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_IpcGridIsTheIpcKernelGrid) {
   EXPECT_EQ(RunOneLL(4).grid.x, 1u);
   comm().ddaLLEpochLen = 10;
   EXPECT_EQ(RunOneLL(Floats(256u << 10)).grid.x, 10u);
+}
+
+// sendbuff == recvbuff takes the kInPlace one-shot, which reads its input through recvbuff, on IPC and fabric alike.
+TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_InPlaceTakesTheInPlaceOneShot) {
+  ASSERT_NE((LLOneShot<float, 8>()), (LLOneShotInPlace<float, 8>()));
+  const std::pair<int, std::pair<const void*, const void*>> cases[] = {
+      {4, {LLOneShot<float, 4>(), LLOneShotInPlace<float, 4>()}},
+      {8, {LLOneShot<float, 8>(), LLOneShotInPlace<float, 8>()}},
+      {2, {LLOneShot<float, 0>(), LLOneShotInPlace<float, 0>()}}};
+  for (const auto& [nRanks, kernels] : cases) {
+    comm().nRanks = nRanks;
+    EXPECT_EQ(RunOneLLOn(kRecvbuff, kRecvbuff, 64, ncclFloat32).kernel, kernels.second) << "nRanks " << nRanks;
+    EXPECT_EQ(Only().Arg<float*>(1), kRecvbuff);
+    EXPECT_EQ(Only().Arg<const float*>(2), kRecvbuff);
+    EXPECT_EQ(RunOneLLOn(kSendbuff, kRecvbuff, 64, ncclFloat32).kernel, kernels.first) << "nRanks " << nRanks;
+  }
+  mock_.setIpcResourcesPresent();
+  EXPECT_EQ(RunOneLLOn(kRecvbuff, kRecvbuff, 64, ncclFloat32).kernel, (LLOneShotInPlace<float, 8>()));
+  EXPECT_EQ(RunOneLLOn(kRecvbuff, kRecvbuff, 128, ncclBfloat16).kernel, (LLOneShotInPlace<bf16, 8>()));
+  EXPECT_EQ(RunOneLLOn(kSendbuff, kRecvbuff, 128, ncclBfloat16).kernel, (LLOneShot<bf16, 8>()));
+  // Overlapping but distinct buffers are not an in-place call.
+  void* shifted = static_cast<char*>(kRecvbuff) + 16;
+  EXPECT_EQ(RunOneLLOn(kRecvbuff, shifted, 64, ncclFloat32).kernel, (LLOneShot<float, 8>()));
 }
 
 // The spread two-shot rule would fire for this message on fabric; the IPC path runs the one-shot only.
