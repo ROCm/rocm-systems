@@ -16,7 +16,8 @@ import re
 import sys
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from unittest import mock
+from typing import Any, Dict, List, Optional, Tuple
 
 # Make `policy_check` importable regardless of the working directory.
 THIS_DIR = Path(__file__).resolve().parent
@@ -76,6 +77,13 @@ def make_policy(**overrides: Any) -> pc.Policy:
     )
     defaults.update(overrides)
     return pc.Policy(**defaults)
+
+
+def make_run(
+    name: str, run_id: int, conclusion: Optional[str] = "success"
+) -> Dict[str, Any]:
+    """Build a minimal check-run as returned by the GitHub API."""
+    return {"name": name, "id": run_id, "conclusion": conclusion}
 
 
 def make_file(
@@ -430,6 +438,131 @@ class SkipTagTests(unittest.TestCase):
     def test_skip_tag_ignored_inside_comment(self) -> None:
         # Tags inside HTML comments (e.g. a PR template) do not trigger a skip.
         self.assertFalse(pc.pr_wants_skip("<!-- @skip-pr-bot -->"))
+
+
+# ----------------------------- check-runs ------------------------------------
+
+
+class GetCheckRunsTests(unittest.TestCase):
+    """get_check_runs() must return every check-run, not just the first page."""
+
+    @staticmethod
+    def _fetch(pages: List[Any]) -> Tuple[List[Dict[str, Any]], List[str]]:
+        """Run get_check_runs() against canned pages; return (runs, URLs)."""
+        with mock.patch.object(pc, "gh_get", side_effect=pages) as gh_get:
+            runs = pc.get_check_runs("owner", "repo", "sha", "token")
+        return runs, [c.args[0] for c in gh_get.call_args_list]
+
+    def test_reads_every_page(self) -> None:
+        """A run on a later page is found.
+
+        GitHub lists newest first, so the oldest run (here pre-commit) is on
+        the last page.
+        """
+        page1 = [make_run(f"job {i}", 1000 - i) for i in range(100)]
+        page2 = [make_run("job 100", 900), make_run("pre-commit", 1)]
+        runs, urls = self._fetch(
+            [
+                {"total_count": 102, "check_runs": page1},
+                {"total_count": 102, "check_runs": page2},
+            ]
+        )
+        self.assertEqual(len(runs), 102)
+        self.assertIn("pre-commit", pc.latest_runs_by_name(runs))
+        self.assertEqual(len(urls), 2)
+        self.assertIn("page=1", urls[0])
+        self.assertIn("page=2", urls[1])
+
+    def test_single_page_makes_one_request(self) -> None:
+        """No further page is requested once total_count runs are collected."""
+        runs, urls = self._fetch(
+            [{"total_count": 2, "check_runs": [make_run("a", 2), make_run("b", 1)]}]
+        )
+        self.assertEqual(len(runs), 2)
+        self.assertEqual(len(urls), 1)
+
+    def test_stops_at_empty_page_without_total_count(self) -> None:
+        """An empty page ends the listing when total_count is absent."""
+        page1 = [make_run(f"job {i}", 1000 - i) for i in range(100)]
+        runs, urls = self._fetch([{"check_runs": page1}, {"check_runs": []}])
+        self.assertEqual(len(runs), 100)
+        self.assertEqual(len(urls), 2)
+
+    def test_no_runs(self) -> None:
+        """A commit with no check-runs yields an empty list."""
+        runs, _ = self._fetch([{"total_count": 0, "check_runs": []}])
+        self.assertEqual(runs, [])
+
+    def test_unexpected_payload_raises(self) -> None:
+        """A payload that is not an object raises RuntimeError."""
+        with self.assertRaises(RuntimeError):
+            self._fetch([["not", "a", "dict"]])
+
+
+class LatestRunsByNameTests(unittest.TestCase):
+    """A check-run name that appears more than once resolves to the newest run."""
+
+    def setUp(self) -> None:
+        self.policy = make_policy(required_checks=["pre-commit"])
+
+    def test_newest_run_wins_in_any_order(self) -> None:
+        """The run with the largest ID wins, wherever it is listed."""
+        old = make_run("pre-commit", 1, "failure")
+        new = make_run("pre-commit", 2, "success")
+        for runs in ([new, old], [old, new]):
+            with self.subTest(order=[r["id"] for r in runs]):
+                self.assertIs(pc.latest_runs_by_name(runs)["pre-commit"], new)
+
+    def test_first_listed_wins_without_ids(self) -> None:
+        """Among runs without IDs, the first one listed wins."""
+        first = {"name": "pre-commit", "conclusion": "success"}
+        second = {"name": "pre-commit", "conclusion": "failure"}
+        self.assertIs(pc.latest_runs_by_name([first, second])["pre-commit"], first)
+
+    def test_skips_malformed_runs(self) -> None:
+        """Entries that are not objects, or that have no name, are ignored."""
+        good = make_run("pre-commit", 1)
+        by_name = pc.latest_runs_by_name(["junk", {"id": 2}, good])  # type: ignore[list-item]
+        self.assertEqual(by_name, {"pre-commit": good})
+
+    def test_summarize_uses_newest_run(self) -> None:
+        """summarize_required_checks() judges a check by its newest run."""
+        # An older failed run must not fail the check once a newer one passes.
+        runs = [make_run("pre-commit", 2), make_run("pre-commit", 1, "failure")]
+        missing, failing, conc = pc.summarize_required_checks(self.policy, runs)
+        self.assertEqual((missing, failing), ([], []))
+        self.assertEqual(conc["pre-commit"], "success")
+
+        # A newer run that is still in progress is pending, not passed.
+        runs = [make_run("pre-commit", 3, None), make_run("pre-commit", 2)]
+        missing, failing, conc = pc.summarize_required_checks(self.policy, runs)
+        self.assertEqual((missing, failing), ([], []))
+        self.assertEqual(conc["pre-commit"], "null")
+
+    def test_build_check_results_uses_newest_run(self) -> None:
+        """build_check_results() reports a check by its newest run."""
+        runs = [make_run("pre-commit", 2, "failure"), make_run("pre-commit", 1)]
+        results = pc.build_check_results(self.policy, runs)
+        self.assertEqual(len(results), 1)
+        self.assertFalse(results[0].passed)
+        self.assertFalse(results[0].pending)
+
+    def test_precommit_failure_comment_uses_newest_run(self) -> None:
+        """The pre-commit help comment is posted only if the newest run failed."""
+        policy = make_policy(
+            precommit_failure_comment=pc.FailureComment(title="t", body="b")
+        )
+        cases = [
+            ([make_run("pre-commit", 2), make_run("pre-commit", 1, "failure")], False),
+            ([make_run("pre-commit", 2, "failure"), make_run("pre-commit", 1)], True),
+        ]
+        for runs, expect_comment in cases:
+            with self.subTest(expect_comment=expect_comment):
+                with mock.patch.object(pc, "upsert_comment") as upsert:
+                    pc.maybe_comment_precommit_failure(
+                        "owner", "repo", 1, "token", policy, runs
+                    )
+                self.assertEqual(upsert.called, expect_comment)
 
 
 # ----------------------------- integration -----------------------------------

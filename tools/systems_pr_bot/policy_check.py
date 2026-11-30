@@ -260,15 +260,59 @@ def iter_pr_files(
 
 
 def get_check_runs(owner: str, repo: str, sha: str, token: str) -> List[Dict[str, Any]]:
-    """Return the list of check-runs associated with a commit SHA."""
-    data = gh_get(
-        f"https://api.github.com/repos/{owner}/{repo}/commits/{sha}/check-runs?per_page=100",
-        token,
-    )
-    if not isinstance(data, dict):
-        raise RuntimeError("Unexpected check-runs payload")
-    runs = data.get("check_runs", [])
-    return runs if isinstance(runs, list) else []
+    """Return every check-run associated with a commit SHA, transparently paginating.
+
+    The endpoint returns at most 100 check-runs per page, newest first, and a
+    commit that runs the full CI can have more than that. Pages are read until
+    `total_count` runs have been collected or a page comes back empty.
+    """
+    runs: List[Dict[str, Any]] = []
+    page = 1
+    while True:
+        data = gh_get(
+            f"https://api.github.com/repos/{owner}/{repo}/commits/{sha}/check-runs"
+            f"?per_page=100&page={page}",
+            token,
+        )
+        if not isinstance(data, dict):
+            raise RuntimeError("Unexpected check-runs payload")
+        page_runs = data.get("check_runs", [])
+        if not isinstance(page_runs, list) or not page_runs:
+            return runs
+        runs.extend(page_runs)
+        total = data.get("total_count")
+        if isinstance(total, int) and len(runs) >= total:
+            return runs
+        page += 1
+
+
+def _run_id(run: Dict[str, Any]) -> int:
+    """Return a check-run's numeric ID, or -1 if it has none."""
+    run_id = run.get("id")
+    return run_id if isinstance(run_id, int) else -1
+
+
+def latest_runs_by_name(
+    check_runs: Iterable[Dict[str, Any]],
+) -> Dict[str, Dict[str, Any]]:
+    """Map each check-run name to the newest check-run with that name.
+
+    A commit can have several check-runs with the same name, e.g. when a
+    workflow is triggered again by another event. Check-run IDs increase over
+    time, so the run with the largest ID is the newest; among runs without an
+    ID, the first one listed wins.
+    """
+    by_name: Dict[str, Dict[str, Any]] = {}
+    for r in check_runs:
+        if not isinstance(r, dict):
+            continue
+        name = r.get("name")
+        if not isinstance(name, str):
+            continue
+        prev = by_name.get(name)
+        if prev is None or _run_id(r) > _run_id(prev):
+            by_name[name] = r
+    return by_name
 
 
 def ensure_pr_not_draft(policy: Policy, is_draft: bool, errors: List[str]) -> None:
@@ -495,11 +539,7 @@ def summarize_required_checks(
       - failing: required checks that concluded not-success
       - conc_by_name: name -> conclusion (string; 'null' if none)
     """
-    by_name: Dict[str, Dict[str, Any]] = {}
-    for r in check_runs:
-        name = r.get("name")
-        if isinstance(name, str):
-            by_name[name] = r
+    by_name = latest_runs_by_name(check_runs)
 
     conc_by_name: Dict[str, str] = {}
     for name, r in by_name.items():
@@ -716,11 +756,7 @@ def build_check_results(
     to `checks.required_check_runs` in policy.yml.
     """
     ok = {"success", "neutral", "skipped"}
-    by_name = {
-        r.get("name"): r
-        for r in check_runs
-        if isinstance(r, dict) and isinstance(r.get("name"), str)
-    }
+    by_name = latest_runs_by_name(check_runs)
 
     def status_of(name: str) -> Tuple[bool, bool, Optional[str]]:
         """Return (passed, pending, conclusion) for one check-run."""
@@ -764,11 +800,7 @@ def maybe_comment_precommit_failure(
     if not policy.precommit_failure_comment:
         return
 
-    precommit_run = None
-    for r in check_runs:
-        if r.get("name") == "pre-commit":
-            precommit_run = r
-            break
+    precommit_run = latest_runs_by_name(check_runs).get("pre-commit")
     if not precommit_run:
         return
 
@@ -1119,11 +1151,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         ok_set = {"success", "neutral", "skipped"}
         while True:
             poll_runs = get_check_runs(owner=owner, repo=repo, sha=sha, token=token)  # type: ignore[arg-type]
-            by_name = {
-                r.get("name"): r
-                for r in poll_runs
-                if isinstance(r, dict) and isinstance(r.get("name"), str)
-            }
+            by_name = latest_runs_by_name(poll_runs)
             # Check whether every required CI check has a conclusion yet.
             all_concluded = all(
                 by_name.get(n) is not None and by_name[n].get("conclusion") is not None
@@ -1191,11 +1219,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         all_present = not missing
         all_ok = True
         ok = {"success", "neutral", "skipped"}
-        by_name = {
-            r.get("name"): r
-            for r in runs
-            if isinstance(r, dict) and isinstance(r.get("name"), str)
-        }
+        by_name = latest_runs_by_name(runs)
         for name in policy.required_checks:
             r = by_name.get(name)
             if not r:
