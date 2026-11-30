@@ -2579,6 +2579,10 @@ event loop via the <code>Functional&lt;Base&gt;</code> CRTP mixin.</p>
 <td>SparseMemory - page-allocated flat address space</td>
 </tr>
 <tr>
+<td><code>components/retained_memory_range.h</code></td>
+<td>RetainedMemoryRange - a bounded view that keeps existing storage alive</td>
+</tr>
+<tr>
 <td><code>components/register_file.h</code></td>
 <td>RegisterFile - typed register storage with read/write interface</td>
 </tr>
@@ -2720,9 +2724,19 @@ controllers, scratchpad memories) implement this interface. Backing stores
 <p><strong>Cache</strong> (<code>cache.h</code>) is a set-associative cache template parameterized on
 number of sets, associativity, and line size. Provides <code>lookup()</code>, <code>fill()</code>,
 and <code>flush()</code>. Used as a backing store inside cache controllers.</p>
-<p><strong>SparseMemory</strong> (<code>sparse_memory.h</code>) is a page-allocated flat address space
-that allocates pages on first access. Used as backing storage for memory
-controllers.</p>
+<p><strong>SparseMemory</strong> (<code>sparse_memory.h</code>) owns the pages of a simulated address
+space. An unwritten address reads as zero. Writes and explicit reservations
+allocate 4 KiB pages. AMDGPU <code>GpuMemory</code> and RISC-V <code>Memory</code> use it for their
+modeled physical memory.</p>
+<p><strong>RetainedMemoryRange</strong> (<code>retained_memory_range.h</code>) keeps a bounded range of
+existing memory alive after address translation. KFD uses <code>from_mapping()</code>
+to retain bytes in a buffer object's file mapping. VFIO uses it to retain
+bytes in a peer GPU's VRAM mapping. Copies and subviews share ownership and
+access the original bytes. <code>backing_offset()</code> measures from the start of the
+underlying storage. <code>subview()</code> takes an offset from that same origin and
+requires the child to fit inside its parent. An owner can also supply byte
+operations through <code>BackingRangeAccess</code>, as the peer-fabric coherence tests
+do for an existing <code>GpuMemory</code>.</p>
 <p><strong>RegisterFile</strong> (<code>register_file.h</code>) provides typed register storage with
 indexed read/write access. <strong>VectorReg</strong> (<code>vector_reg.h</code>) models a
 SIMD-width vector register with per-element access.</p>
