@@ -337,6 +337,7 @@ class DdaAlltoallFabricPushMicrotest : public ::testing::Test {
 #define SKIP_WITHOUT_TDM_TOOLCHAIN() \
   if (!TDM_TOOLCHAIN_AVAILABLE) GTEST_SKIP() << "built without the TDM toolchain"
 
+// SetParams pins TDM_PEERS_IN_FLIGHT to 0; TdmPeersInFlight_UnsetIsHalfThePeersOnGfx1250 covers the real default.
 TEST_F(DdaAlltoallFabricPushMicrotest, Dispatch_DefaultIsPeerMajorTdmWithoutStaging) {
   SKIP_WITHOUT_TDM_TOOLCHAIN();
   const DdaLaunch* launch = RunBytes(kMiB);
@@ -595,16 +596,23 @@ TEST_F(DdaAlltoallFabricPushMicrotest, TdmPeersInFlight_UnsetIsHalfThePeersOnGfx
       EXPECT_EQ(launch->Arg<int>(10), c[1]);
     }
   }
+  EXPECT_TRUE(copies_.empty());
 }
 
-// The rule itself: unset is (nRanks - 1) / 2 on gfx1250 and 0 on other or unknown archs; an explicit K wins on every
-// arch; no drain blocks or no epoch flags turn it off.
+// The rule itself: unset is (nRanks - 1) / 2 on gfx1250 and 0 on other or unknown archs; 0 is off; an explicit K wins
+// on every arch while K < nRanks - 1; no drain blocks or no epoch flags turn it off. Runs without the TDM toolchain.
 TEST_F(DdaAlltoallFabricPushMicrotest, TdmPeersInFlight_RuleIsGfx1250OnlyUnlessSet) {
   comm().nRanks = 32;
   g_loadParam = ParamOverride({});
   EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 1, true), 15);
   EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 1, false), 0);
   EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 0, true), 0);
+  SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 0}});
+  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 1, true), 0);
+  SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 30}});
+  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 1, true), 30);
+  SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 31}});
+  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 1, true), 0);
   for (const char* arch : {"gfx942", "gfx950", static_cast<const char*>(nullptr)}) {
     comm().archName = const_cast<char*>(arch);
     g_loadParam = ParamOverride({});
