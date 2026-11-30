@@ -18,6 +18,7 @@ Documentation for rocJPEG is available at
 * Fixed `rocjpeg_benchmark.py` results. Wall times of a minute or more were saved in minutes or hours instead of seconds, an option that `jpegDecodePerf` rejected produced a row of zeros instead of an error, and Number of Images counted the `.jpg` files directly in the folder instead of the images `jpegDecodePerf` decoded.
 * Fixed `rocjpeg_benchmark.py` benchmarking every image in the folder of a single image given with `-i` and the default `-n 1`, failing on Python 3.6, and saving no images, without an error, when `-o` was not an existing directory.
 * Fixed the build using no GPU targets when `AMDGPU_TARGETS` or `GPU_ARCHS` is set in the environment but empty. An empty value is now treated the same as an unset one and the default target list applies.
+* Fixed `rocJpegDecodeBatched` and `rocJpegDecodeBatchedAsync` crashing when an element of the stream handle array is null. They now return `ROCJPEG_STATUS_INVALID_PARAMETER` without decoding any image in the batch, as `rocJpegDecode` does for a null stream handle.
 
 ### Changed
 
