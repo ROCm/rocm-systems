@@ -26,11 +26,20 @@ namespace rocjitsu::amdgpu {
          arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5;
 }
 
-/// With the GFX10/GFX11 wait counters, each generic FLAT result needs both
-/// domains. Split-counter targets can establish completion per lane and space.
+/// GFX10/GFX11 conservatively require both domains for an unresolved FLAT
+/// result. Split-counter targets can establish completion per lane and space.
 [[nodiscard]] constexpr bool flat_requires_both_counters(rocjitsu::IsaFamily arch) {
   return arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2 ||
          arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5;
+}
+
+/// Legacy RDNA needs only VMEM completion for FLAT accesses whose requesting
+/// lanes all resolve outside LDS. Both issue positions still count.
+[[nodiscard]] constexpr bool flat_access_requires_both_counters(rocjitsu::IsaFamily arch,
+                                                                uint64_t request_lanes,
+                                                                uint64_t shared_lanes) {
+  return flat_requires_both_counters(arch) &&
+         (request_lanes == 0 || (request_lanes & shared_lanes) != 0);
 }
 
 /// @brief Completion ordering associated with an AMDGPU memory issue.
