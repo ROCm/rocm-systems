@@ -25,10 +25,17 @@
 ###############################################################################
 # ADD ROCSHMEM TARGET FOR FILES IN CURRENT DIRECTORY
 ###############################################################################
+# single_heap.cpp has __device__ functions — stays in the device library
 target_sources(
-  ${PROJECT_NAME}
+  rocshmem_device
   PRIVATE
     single_heap.cpp
+)
+
+# Host-only allocators go into the shared host library
+target_sources(
+  rocshmem
+  PRIVATE
     memory_allocator.cpp
     dlmalloc.cpp
 )
@@ -36,7 +43,7 @@ target_sources(
 # Add VMM POSIX allocator when the HIP version supports it (ROCm 7.2+)
 if(${ROCM_MAJOR_VERSION} GREATER 7 OR (${ROCM_MAJOR_VERSION} EQUAL 7 AND ${ROCM_MINOR_VERSION} GREATER_EQUAL 2))
   target_sources(
-    ${PROJECT_NAME}
+    rocshmem
     PRIVATE
       hip_allocator_vmm_posix.cpp
   )
@@ -45,7 +52,7 @@ endif()
 # Add VMM Fabric allocator when AMD SMI fabric support is available (ROCm 7.14+)
 if(HAVE_AMDSMI_GPU_FABRIC_INFO)
   target_sources(
-    ${PROJECT_NAME}
+    rocshmem
     PRIVATE
       hip_allocator_vmm_fabric.cpp
   )
