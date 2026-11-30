@@ -12,6 +12,14 @@ namespace hipFile {
 
 class MStream : public IStream {
 public:
+    MStream()
+    {
+        // Most tests use a stream that can't be held on a wait value. A test that needs a slot sets its
+        // own expectation.
+        EXPECT_CALL(*this, signalSlot)
+            .Times(::testing::AnyNumber())
+            .WillRepeatedly(::testing::Return(nullptr));
+    }
     MOCK_METHOD(hipStream_t, getHipStream, (), (const, override));
     MOCK_METHOD(hipDevice_t, getHipDevice, (), (const, override));
     MOCK_METHOD(bool, fixedBufferOffset, (), (const, override));
