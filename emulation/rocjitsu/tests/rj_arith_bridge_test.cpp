@@ -210,15 +210,20 @@ const IsaExecutionBackend *bridge_backend(rocjitsu::IsaFamily arch) {
 }
 
 // Use one architecture for decoding and execution, with observed register writes.
+// Captured bits/status require Compatibility unless the test supplies another policy.
 class BridgeFixture {
 public:
-  explicit BridgeFixture(bool rdna3, uint32_t lanes = 32, ArithmeticPolicy policy = {},
-                         uint32_t vgprs = 256)
+  explicit BridgeFixture(
+      bool rdna3, uint32_t lanes = 32,
+      ArithmeticPolicy policy = {.semantics = ArithmeticSemantics::Compatibility},
+      uint32_t vgprs = 256)
       : BridgeFixture(rdna3 ? rocjitsu::IsaFamily::Rdna3 : rocjitsu::IsaFamily::Rdna4, lanes,
                       policy, vgprs) {}
 
-  explicit BridgeFixture(rocjitsu::IsaFamily arch, uint32_t lanes = 32,
-                         ArithmeticPolicy policy = {}, uint32_t vgprs = 256, uint32_t sgprs = 104)
+  explicit BridgeFixture(
+      rocjitsu::IsaFamily arch, uint32_t lanes = 32,
+      ArithmeticPolicy policy = {.semantics = ArithmeticSemantics::Compatibility},
+      uint32_t vgprs = 256, uint32_t sgprs = 104)
       : backend(bridge_backend(arch)) {
     ComputeUnitCore::Config config{};
     config.arch = arch;
@@ -773,7 +778,7 @@ TEST(ArithBridgeTest, DecodedFmaFormsPreserveAccumulatorLiteralOrderAndMasks) {
             continue;
           }
           const bool dx9 = form >= 5;
-          ArithmeticPolicy policy{};
+          ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
           if (dx9) {
             policy.semantics = ArithmeticSemantics::BitExactStrictWithFpStatus;
           }
@@ -1686,7 +1691,8 @@ TEST(ArithBridgeTest, Vop2LogicPreservesMaskedLanesWithAliasedInputs) {
 }
 
 TEST(ArithBridgeTest, Rdna35Vop2LogicResolvesUnallocatedSourceToVgpr0) {
-  BridgeFixture fixture(rocjitsu::IsaFamily::Rdna3_5, 32, {}, 8);
+  BridgeFixture fixture(rocjitsu::IsaFamily::Rdna3_5, 32,
+                        {.semantics = ArithmeticSemantics::Compatibility}, 8);
   ASSERT_NE(fixture.wave, nullptr);
   fixture.cu->set_plugin_group(nullptr);
   fixture.wave->set_exec(1);
@@ -1936,7 +1942,7 @@ TEST(ArithBridgeTest, HalfBinaryVop2InlineGuestRoundingAndRejection) {
   for (bool is_rdna3 : {false, true}) {
     for (uint32_t lanes : {32u, 64u}) {
       for (unsigned policy_index = 0; policy_index < 3; ++policy_index) {
-        ArithmeticPolicy policy{};
+        ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
         if (policy_index == 1) {
           policy.semantics = ArithmeticSemantics::BitExactStrict;
         } else if (policy_index == 2) {
@@ -2086,7 +2092,7 @@ TEST(ArithBridgeTest, TrigEncodingsNanClampMasksAndOptionalState) {
                   if (clamp && !encoding) {
                     continue;
                   }
-                  ArithmeticPolicy policy{};
+                  ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
                   if (policy_index == 1) {
                     policy.semantics = ArithmeticSemantics::Loose;
                   } else if (policy_index == 2) {
@@ -2270,7 +2276,7 @@ TEST(ArithBridgeTest, TernarySelectionWidthsModifiersAndState) {
           for (unsigned policy_index = 0; policy_index < 3; ++policy_index) {
             SCOPED_TRACE(::testing::Message() << c.rdna3 << '/' << c.width << '/' << c.opcode << '/'
                                               << halves << '/' << settings << '/' << policy_index);
-            ArithmeticPolicy policy{};
+            ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
             if (policy_index == 1) {
               policy.semantics = ArithmeticSemantics::Loose;
             }
@@ -2390,7 +2396,7 @@ TEST(ArithBridgeTest, HalfLdexpGuestRoundingSelectorsAndIntegerExponent) {
                 if (!vop3 && c.omod) {
                   continue;
                 }
-                ArithmeticPolicy policy{};
+                ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
                 if (policy_index == 1) {
                   policy.semantics = ArithmeticSemantics::Loose;
                 }
@@ -2486,7 +2492,7 @@ TEST(ArithBridgeTest, DoubleFrexpExponentWritesOneIntegerWord) {
       for (bool vop3 : {false, true}) {
         for (unsigned policy_index = 0; policy_index < 3; ++policy_index) {
           for (bool empty : {false, true}) {
-            ArithmeticPolicy policy{};
+            ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
             if (policy_index == 1) {
               policy.semantics = ArithmeticSemantics::Loose;
             }
@@ -2598,7 +2604,7 @@ TEST(ArithBridgeTest, DoubleUnaryEncodingsPairAliasesAndState) {
         for (unsigned policy_index = 0; policy_index < 3; ++policy_index) {
           for (unsigned guest = 0; guest < 4; ++guest) {
             for (const auto &test : cases) {
-              ArithmeticPolicy policy{};
+              ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
               if (policy_index == 1) {
                 policy.semantics = ArithmeticSemantics::Loose;
               }
@@ -2746,7 +2752,7 @@ TEST(ArithBridgeTest, DoubleLdexpGuestRoundingIntegerExponentAndState) {
       for (unsigned rounding = 0; rounding < 4; ++rounding) {
         for (unsigned policy_index = 0; policy_index < 3; ++policy_index) {
           for (bool empty : {false, true}) {
-            ArithmeticPolicy policy{};
+            ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
             if (policy_index == 1) {
               policy.semantics = ArithmeticSemantics::Loose;
             }
@@ -2823,7 +2829,7 @@ TEST(ArithBridgeTest, FloatLdexpGuestRoundingIntegerExponentAndState) {
       for (unsigned rounding = 0; rounding < 4; ++rounding) {
         for (unsigned policy_index = 0; policy_index < 3; ++policy_index) {
           for (bool empty : {false, true}) {
-            ArithmeticPolicy policy{};
+            ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
             if (policy_index == 1) {
               policy.semantics = ArithmeticSemantics::Loose;
             }
@@ -2894,7 +2900,7 @@ TEST(ArithBridgeTest, FloatFrexpEncodingsGuestDenormsAliasesAndState) {
         for (bool vop3 : {false, true}) {
           for (bool preserve : {false, true}) {
             for (unsigned policy_index = 0; policy_index < 3; ++policy_index) {
-              ArithmeticPolicy policy{};
+              ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
               if (policy_index == 1) {
                 policy.semantics = ArithmeticSemantics::Loose;
               }
@@ -2992,7 +2998,7 @@ TEST(ArithBridgeTest, HalfFrexpExponentIntegerOutputAndState) {
         for (unsigned halves = 0; halves < (vop3 ? 4u : 1u); ++halves) {
           for (unsigned policy_index = 0; policy_index < 3; ++policy_index) {
             for (bool empty : {false, true}) {
-              ArithmeticPolicy policy{};
+              ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
               if (policy_index == 1) {
                 policy.semantics = ArithmeticSemantics::Loose;
               }
@@ -3135,7 +3141,7 @@ TEST(ArithBridgeTest, HalfUnaryEncodingsSelectorsFixedRoundingAndState) {
                 SCOPED_TRACE(::testing::Message()
                              << rdna3 << '/' << lanes << '/' << c.rdna4[0] << '/' << encoding << '/'
                              << halves << '/' << rounding << '/' << policy_index);
-                ArithmeticPolicy policy{};
+                ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
                 if (policy_index == 1) {
                   policy.semantics = ArithmeticSemantics::Loose;
                 } else if (policy_index == 2) {
@@ -3228,7 +3234,7 @@ TEST(ArithBridgeTest, HalfFmaFormsRoundingPartialAccumulatorsAndState) {
               }
               SCOPED_TRACE(::testing::Message() << rdna3 << '/' << lanes << '/' << form << '/'
                                                 << rounding << '/' << policy_index << '/' << high);
-              ArithmeticPolicy policy{};
+              ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
               if (policy_index == 1) {
                 policy.semantics = ArithmeticSemantics::Loose;
               } else if (policy_index == 2) {
@@ -3430,7 +3436,7 @@ TEST(ArithBridgeTest, HalfDotInlineReplicationAndRejectedPartialWrites) {
     for (bool bf16 : {false, true}) {
       for (uint32_t lanes : {32u, 64u}) {
         for (unsigned policy_index = 0; policy_index < 3; ++policy_index) {
-          ArithmeticPolicy policy{};
+          ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
           if (policy_index == 1) {
             policy.semantics = ArithmeticSemantics::BitExactStrict;
           } else if (policy_index == 2) {
@@ -3604,7 +3610,7 @@ TEST(ArithBridgeTest, Dot4FormatsAccumulatorModifiersAndExactPolicy) {
     for (unsigned op = 0; op < 4; ++op) {
       for (unsigned modifiers = 0; modifiers < 4; ++modifiers) {
         for (bool strict : {false, true}) {
-          ArithmeticPolicy policy{};
+          ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
           if (strict) {
             policy.semantics = ArithmeticSemantics::BitExactStrict;
           }
@@ -3862,7 +3868,7 @@ TEST(ArithBridgeTest, PackedBinaryInlineRoundingAndStrictPolicy) {
     for (uint32_t lanes : {32u, 64u}) {
       for (unsigned rounding = 0; rounding < 4; ++rounding) {
         for (unsigned policy_index = 0; policy_index < 4; ++policy_index) {
-          ArithmeticPolicy policy{};
+          ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
           if (policy_index == 1) {
             policy.semantics = ArithmeticSemantics::BitExactStrict;
           } else if (policy_index == 2) {
@@ -5132,7 +5138,8 @@ TEST(ArithBridgeTest, Cdna4PermuteBroadcastsScalarDataAndInlineSelector) {
 }
 
 TEST(ArithBridgeTest, Cdna4PermutePreservesSourceBankRemapping) {
-  BridgeFixture fixture(IsaFamily::Cdna4, 64, {}, 32);
+  BridgeFixture fixture(IsaFamily::Cdna4, 64, {.semantics = ArithmeticSemantics::Compatibility},
+                        32);
   ASSERT_NE(fixture.wave, nullptr);
   fixture.cu->set_plugin_group(nullptr);
   fixture.wave->set_accum_offset(16);
@@ -5174,7 +5181,8 @@ TEST(ArithBridgeTest, Cdna4PermuteScalarSourcesHonorAllocationAndSpecialSelector
   };
   for (bool observed : {false, true}) {
     SCOPED_TRACE(observed);
-    BridgeFixture fixture(IsaFamily::Cdna4, 64, {}, 256, 24);
+    BridgeFixture fixture(IsaFamily::Cdna4, 64, {.semantics = ArithmeticSemantics::Compatibility},
+                          256, 24);
     ASSERT_NE(fixture.wave, nullptr);
     if (!observed) {
       fixture.cu->set_plugin_group(nullptr);
@@ -5216,8 +5224,10 @@ TEST(ArithBridgeTest, Cdna4PermuteFastPathMatchesObservedPathForEverySourceSelec
   constexpr uint32_t kDst = 2, kSgprs = 104, kVgprs = 256;
   for (const auto &[sgprs, vgprs] : {std::pair{104u, 256u}, std::pair{24u, 40u}}) {
     SCOPED_TRACE(sgprs);
-    BridgeFixture fast(IsaFamily::Cdna4, 64, {}, vgprs, sgprs);
-    BridgeFixture logical(IsaFamily::Cdna4, 64, {}, vgprs, sgprs);
+    BridgeFixture fast(IsaFamily::Cdna4, 64, {.semantics = ArithmeticSemantics::Compatibility},
+                       vgprs, sgprs);
+    BridgeFixture logical(IsaFamily::Cdna4, 64, {.semantics = ArithmeticSemantics::Compatibility},
+                          vgprs, sgprs);
     ASSERT_NE(fast.wave, nullptr);
     ASSERT_NE(logical.wave, nullptr);
     fast.cu->set_plugin_group(nullptr);
@@ -6515,7 +6525,7 @@ TEST(ArithBridgeTest, OutOfRangeMatrixSourceTupleReadsV0) {
   for (bool rdna3 : {false, true}) {
     for (uint32_t vgprs : {32U, 256U}) {
       for (uint32_t a : {0U, vgprs - 2}) {
-        BridgeFixture fixture(rdna3, 32, {}, vgprs);
+        BridgeFixture fixture(rdna3, 32, {.semantics = ArithmeticSemantics::Compatibility}, vgprs);
         ASSERT_FALSE(::testing::Test::HasFatalFailure());
         const uint32_t words[] = {0xcc404018U, 0x04421100U | a, 0, 0};
         auto decoded = fixture.decoder->decode(words);
@@ -6541,7 +6551,7 @@ TEST(ArithBridgeTest, OutOfRangeMatrixSourceTupleReadsV0) {
 TEST(ArithBridgeTest, OutOfRangeMatrixDestinationSuppressesReadsAndWrites) {
   for (bool sparse : {false, true}) {
     for (uint32_t vgprs : {32U, 256U}) {
-      BridgeFixture fixture(false, 32, {}, vgprs);
+      BridgeFixture fixture(false, 32, {.semantics = ArithmeticSemantics::Compatibility}, vgprs);
       ASSERT_FALSE(::testing::Test::HasFatalFailure());
       const uint32_t destination = vgprs - 4;
       for (uint32_t reg = 0; reg < 4; ++reg) {
@@ -6771,7 +6781,7 @@ TEST(ArithBridgeTest, DoubleBinaryPairAliasesAndPolicies) {
               if (vop2 && (rdna3 || operation == 2 || operation == 3)) {
                 continue;
               }
-              ArithmeticPolicy policy{};
+              ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
               if (required) {
                 policy.semantics = ArithmeticSemantics::BitExactStrictWithFpStatus;
               }
@@ -7236,7 +7246,7 @@ TEST(ArithBridgeTest, DoubleConversionsLayoutsModesAndPolicies) {
             for (bool preserve : {false, true}) {
               for (unsigned destination : {1u, 2u, 3u, 5u}) {
                 for (unsigned policy_kind = 0; policy_kind < 4; ++policy_kind) {
-                  ArithmeticPolicy policy{};
+                  ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
                   if (policy_kind == 1 || policy_kind == 2) {
                     policy.semantics = ArithmeticSemantics::BitExactBestEffort;
                   }
@@ -7395,7 +7405,7 @@ TEST(ArithBridgeTest, WordConversionsRoundingSaturationAndPolicies) {
             for (bool preserve : {false, true}) {
               for (unsigned destination : {0u, 2u}) {
                 for (unsigned policy_kind = 0; policy_kind < 4; ++policy_kind) {
-                  ArithmeticPolicy policy{};
+                  ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
                   if (policy_kind == 1 || policy_kind == 2) {
                     policy.semantics = ArithmeticSemantics::BitExactBestEffort;
                   }
@@ -7601,7 +7611,7 @@ TEST(ArithBridgeTest, HalfConversionsSelectedBytesModesAndPolicies) {
               for (bool preserve : {false, true}) {
                 for (unsigned destination : {0u, 2u}) {
                   for (bool required : {false, true}) {
-                    ArithmeticPolicy policy{};
+                    ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
                     if (required) {
                       policy.semantics = ArithmeticSemantics::BitExactStrictWithFpStatus;
                     }
@@ -7742,7 +7752,7 @@ TEST(ArithBridgeTest, PackedConversionsFixedRoundingModifiersAliasesAndPolicies)
           for (bool modifiers : {false, true}) {
             for (unsigned destination : {0u, 1u, 2u}) {
               for (unsigned policy_kind = 0; policy_kind < 4; ++policy_kind) {
-                ArithmeticPolicy policy{};
+                ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
                 if (policy_kind == 1 || policy_kind == 2) {
                   policy.semantics = ArithmeticSemantics::BitExactBestEffort;
                 }
@@ -7871,7 +7881,7 @@ TEST(ArithBridgeTest, NormalizedConversionsLayoutsRoundingAndPolicies) {
                     const bool high_a = half_sources && (selection & 1);
                     const bool high_b = half_sources && packed && (selection & 2);
                     const bool high_d = !packed && (selection & 2);
-                    ArithmeticPolicy policy{};
+                    ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
                     if (policy_kind == 1 || policy_kind == 2) {
                       policy.semantics = ArithmeticSemantics::BitExactBestEffort;
                     }
@@ -8013,7 +8023,7 @@ TEST(ArithBridgeTest, BitPackingSelectorsAliasingAndPolicies) {
           for (unsigned modifiers = 0; modifiers < 4; ++modifiers) {
             for (unsigned destination = 0; destination < 4; ++destination) {
               for (unsigned policy_kind = 0; policy_kind < 4; ++policy_kind) {
-                ArithmeticPolicy policy{};
+                ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
                 if (policy_kind == 1 || policy_kind == 2) {
                   policy.semantics = ArithmeticSemantics::BitExactBestEffort;
                 }
@@ -8144,7 +8154,7 @@ TEST(ArithBridgeTest, DoubleFmaPairAliasesModifiersAndPolicies) {
         for (unsigned modifier = 0; modifier < 8; ++modifier) {
           for (unsigned destination : {0u, 1u, 2u, 3u, 4u, 5u, 8u}) {
             for (unsigned policy_kind = 0; policy_kind < 4; ++policy_kind) {
-              ArithmeticPolicy policy{};
+              ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
               if (policy_kind == 1 || policy_kind == 2) {
                 policy.semantics = ArithmeticSemantics::BitExactBestEffort;
               }
@@ -8281,7 +8291,7 @@ TEST(ArithBridgeTest, TrigPreopArchitectureLiteralsPairsAndPolicies) {
         for (unsigned modifiers = 0; modifiers < 4; ++modifiers) {
           for (unsigned destination : {0u, 1u, 2u, 3u, 6u}) {
             for (unsigned policy_kind = 0; policy_kind < 4; ++policy_kind) {
-              ArithmeticPolicy policy{};
+              ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
               if (policy_kind == 1 || policy_kind == 2) {
                 policy.semantics = ArithmeticSemantics::BitExactBestEffort;
               }
@@ -8529,7 +8539,7 @@ TEST(ArithBridgeTest, MixedFmaFormatsInlineConstantsAndPartialAliases) {
             for (bool inline_a : {false, true}) {
               for (unsigned destination = 0; destination < 4; ++destination) {
                 for (unsigned policy_kind = 0; policy_kind < 4; ++policy_kind) {
-                  ArithmeticPolicy policy{};
+                  ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
                   if (policy_kind == 1) {
                     policy.semantics = ArithmeticSemantics::Loose;
                   }
@@ -8758,7 +8768,7 @@ TEST(ArithBridgeTest, MixedFmaGuestControlsAndReportingPolicy) {
   for (bool rdna3 : {true, false}) {
     for (unsigned control = 0; control < 3; ++control) {
       for (unsigned policy_kind = 0; policy_kind < 5; ++policy_kind) {
-        ArithmeticPolicy policy{};
+        ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
         if (policy_kind == 1) {
           policy.semantics = ArithmeticSemantics::Loose;
         }
@@ -9044,7 +9054,7 @@ TEST(ArithBridgeTest, RcpIflagAccumulatesArchitectureStatusAfterAliasedInputs) {
       for (unsigned policy_kind = 0; policy_kind < 4; ++policy_kind) {
         for (bool clamp : {false, true}) {
           for (uint32_t raw : {0u, 1u, 0x3f800000u, 0x7fc00000u}) {
-            ArithmeticPolicy policy{};
+            ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
             if (policy_kind == 1) {
               policy.semantics = ArithmeticSemantics::Loose;
             }
@@ -9105,7 +9115,7 @@ TEST(ArithBridgeTest, SqrtClassifiesModifiedInputsBeforeAliasedWrites) {
           for (bool clamp : {false, true}) {
             for (uint32_t raw : {0u, 0x80000000u, 1u, 0x80000001u, 0x40800000u, 0xc0800000u,
                                  0x7f800000u, 0xff800000u, 0x7fc00000u}) {
-              ArithmeticPolicy policy{};
+              ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
               if (policy_kind == 1) {
                 policy.semantics = ArithmeticSemantics::Loose;
               }
@@ -9185,7 +9195,7 @@ TEST(ArithBridgeTest, MulReportingPolicyPreservesDirectedNumericalExecution) {
       for (unsigned policy_kind = 0; policy_kind < 4; ++policy_kind) {
         for (unsigned rounding = 0; rounding < 4; ++rounding) {
           for (bool clamp : {false, true}) {
-            ArithmeticPolicy policy{};
+            ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
             if (policy_kind == 1) {
               policy.semantics = ArithmeticSemantics::Loose;
             }
@@ -9902,7 +9912,8 @@ TEST(ArithBridgeTest, DualZeroMovesRespectLaneMasksAndDistinguishLiteral128) {
 }
 
 TEST(ArithBridgeTest, Rdna35PackedVgprMoveUsesSelectedHalfOfVgpr0ForUnallocatedSource) {
-  BridgeFixture fixture(rocjitsu::IsaFamily::Rdna3_5, 32, {}, 8);
+  BridgeFixture fixture(rocjitsu::IsaFamily::Rdna3_5, 32,
+                        {.semantics = ArithmeticSemantics::Compatibility}, 8);
   ASSERT_NE(fixture.wave, nullptr);
   fixture.cu->set_plugin_group(nullptr);
   fixture.wave->set_exec(1);
@@ -10946,7 +10957,7 @@ TEST(ArithBridgeTest, MullitPoliciesNanClampAndMaskedAlias) {
       for (bool dx10 : {false, true}) {
         for (unsigned rounding = 0; rounding < 4; ++rounding) {
           for (unsigned policy_kind = 0; policy_kind < 3; ++policy_kind) {
-            ArithmeticPolicy policy{};
+            ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
             if (policy_kind == 1) {
               policy.semantics = ArithmeticSemantics::Loose;
             }
@@ -11949,7 +11960,7 @@ TEST(ArithBridgeTest, DualSlotsMasksAliasesLiteralsAndDots) {
           for (unsigned variant = 0; variant < (op == 12 || op == 13 ? 2U : 1U); ++variant) {
             SCOPED_TRACE(::testing::Message()
                          << rdna3 << ":" << loose << ":" << exec_mask << ":" << op);
-            ArithmeticPolicy policy{};
+            ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
             if (loose) {
               policy.semantics = ArithmeticSemantics::Loose;
             }
@@ -12372,6 +12383,7 @@ TEST(ArithBridgeTest, CdnaMfmaInlineMinusOneIsNotDestination) {
     ScopedIsaExecutionBackend backend(cdna4 ? &rocjitsu::cdna4::execution_backend()
                                             : &rocjitsu::cdna3::execution_backend());
     ComputeUnitCore::Config config{};
+    config.arithmetic.semantics = ArithmeticSemantics::Compatibility;
     config.arch = arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 104;
@@ -14788,7 +14800,7 @@ TEST(ArithBridgeTest, Gfx1250NibblePackDestinationHalf) {
 
 TEST(ArithBridgeTest, Gfx1250ScalarConversionCompatibility) {
   for (bool packed : {false, true}) {
-    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, {});
+    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32);
     fixture.wave->set_exec(0);
     fixture.wave->set_mode_raw(0);
     fixture.wave->set_trapsts(0x80000000U);
@@ -14836,7 +14848,7 @@ TEST(ArithBridgeTest, Gfx1250ScalarHalfFmacOverflow) {
 
 TEST(ArithBridgeTest, Gfx1250ScalarFmaCompatibility) {
   for (uint32_t rounding = 0; rounding < 4; ++rounding) {
-    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, {});
+    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32);
     fixture.wave->set_exec(0);
     fixture.wave->set_mode_raw(rounding | (3U << 4));
     fixture.wave->set_trapsts(0x80000000U);
@@ -14859,7 +14871,7 @@ TEST(ArithBridgeTest, Gfx1250ScalarFmaCompatibility) {
 TEST(ArithBridgeTest, Gfx1250ScalarBinaryCompatibility) {
   for (bool half : {false, true}) {
     for (bool select : {false, true}) {
-      BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, {});
+      BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32);
       fixture.wave->set_exec(0);
       fixture.wave->set_mode_raw(0);
       fixture.wave->set_trapsts(0x80000000U);
@@ -14885,7 +14897,7 @@ TEST(ArithBridgeTest, Gfx1250ScalarBinaryCompatibility) {
 TEST(ArithBridgeTest, Gfx1250ScalarRoundingCompatibility) {
   for (bool half : {false, true}) {
     for (uint32_t input : {1U, half ? 0x7c01U : 0x7f800001U}) {
-      BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, {});
+      BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32);
       fixture.wave->set_exec(0);
       fixture.wave->set_mode_raw(0);
       fixture.wave->set_trapsts(0x80000000U);
@@ -14912,7 +14924,7 @@ TEST(ArithBridgeTest, CdnaScalarIntegerCarryFieldsAndCounts) {
        {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5}) {
     for (bool carry : {false, true}) {
       for (int operation = 0; operation < 4; ++operation) {
-        BridgeFixture fixture(arch, 32, {});
+        BridgeFixture fixture(arch, 32);
         fixture.wave->set_exec(0);
         fixture.wave->write_scc(carry);
         const auto base = fixture.wave->sgpr_alloc().base;
@@ -14980,7 +14992,7 @@ TEST(ArithBridgeTest, CdnaScalarScansPreserveCondition) {
        {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5}) {
     for (bool signed_scan : {false, true}) {
       for (const auto &test : cases) {
-        BridgeFixture fixture(arch, 32, {});
+        BridgeFixture fixture(arch, 32);
         fixture.wave->set_exec(0);
         fixture.wave->write_scc(signed_scan);
         const auto base = fixture.wave->sgpr_alloc().base;
@@ -15013,7 +15025,7 @@ TEST(ArithBridgeTest, CdnaScalarScansPreserveCondition) {
 TEST(ArithBridgeTest, Gfx1250ScalarCompareCompatibility) {
   for (bool half : {false, true}) {
     for (uint32_t input : {1U, half ? 0x7c01U : 0x7f800001U}) {
-      BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, {});
+      BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32);
       fixture.wave->set_exec(0);
       fixture.wave->set_mode_raw(0); // Request guest input/output flushing.
       fixture.wave->set_trapsts(0x80000000U);
@@ -20600,7 +20612,7 @@ TEST(ArithBridgeTest, ConversionStrictExactAcceptancePerArchitecture) {
        {rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna4,
         rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5}) {
     for (bool strict : {false, true}) {
-      ArithmeticPolicy policy{};
+      ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
       if (strict) {
         policy.semantics = ArithmeticSemantics::BitExactStrict;
       }
@@ -20655,7 +20667,7 @@ TEST(ArithBridgeTest, CdnaPkaccumAndFp64StrictExactAcceptance) {
   for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     for (bool strict : {false, true}) {
       for (bool clamp : {false, true}) {
-        ArithmeticPolicy policy{};
+        ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
         if (strict) {
           policy.semantics = ArithmeticSemantics::BitExactStrict;
         }
@@ -20679,7 +20691,7 @@ TEST(ArithBridgeTest, CdnaPkaccumAndFp64StrictExactAcceptance) {
         EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), !ok ? 0x11223344U : 0x11220244U);
       }
 
-      ArithmeticPolicy policy{};
+      ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
       if (strict) {
         policy.semantics = ArithmeticSemantics::BitExactStrict;
       }
@@ -20781,7 +20793,7 @@ TEST(ArithBridgeTest, HalfAddStrictExactAcceptancePerArchitecture) {
        {rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna4,
         rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna5}) {
     for (bool strict : {false, true}) {
-      ArithmeticPolicy policy{};
+      ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
       if (strict) {
         policy.semantics = ArithmeticSemantics::BitExactStrict;
       }
@@ -20832,7 +20844,7 @@ TEST(ArithBridgeTest, MullitStrictExactAcceptancePerArchitecture) {
   for (auto arch :
        {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
     for (bool strict : {false, true}) {
-      ArithmeticPolicy policy{};
+      ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
       if (strict) {
         policy.semantics = ArithmeticSemantics::BitExactStrict;
       }
