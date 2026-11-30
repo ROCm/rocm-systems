@@ -353,7 +353,7 @@ add_test(
     NAME RocjitsuOptionGpusPerNode
     COMMAND
         $<TARGET_FILE:rocjitsu_bin> --profile mi350x --option=gpus_per_node=2
-        --thread-budget-table
+        --cpu-thread-budget 96 --thread-budget-table
 )
 add_test(
     NAME RocjitsuOptionThreadFields
