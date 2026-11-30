@@ -3,18 +3,19 @@
 
 #include "embedded_schema.h"
 #include "rocjitsu/config/config_loader.h"
+#include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/mtype.h"
 #include "rocjitsu/vm/amdgpu/prepared_canonical_writeback.h"
-#include "rocjitsu/vm/fabric_backing_kfd.h"
 #include "rocjitsu/vm/fabric_endpoint.h"
 #include "rocjitsu/vm/topology_assembly.h"
 #include "rocjitsu/vm/virtual_machine.h"
 #include "util/diagnostic.h"
 
+#include "simdojo/components/retained_memory_range.h"
 #include "simdojo/sim/simulation.h"
 #include "simdojo/sim/topology.h"
 
@@ -26,12 +27,12 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <fcntl.h>
 #include <future>
 #include <memory>
 #include <optional>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <sys/mman.h>
@@ -54,7 +55,7 @@ std::vector<config::SystemPeerRoute> fanout_routes() {
 }
 
 FabricEndpoint::EffectAdmission admit_local_test_effect() {
-  return [](const FabricBacking &, bool write, amdgpu::MemoryIngressPermit &) {
+  return [](const amdgpu::GpuBackingRange &, bool write, amdgpu::MemoryIngressPermit &) {
     EXPECT_TRUE(write);
     FabricEndpoint::EffectAuthority authority;
     authority.permit = amdgpu::MemoryIngressPermit([] {});
@@ -119,18 +120,22 @@ config::LoadedConfig load_assembly_config(std::string json, std::string_view nod
   util::StringDiagnostic diagnostic;
   auto loaded = config::load_config_from_string_for_node(json, kEmbeddedSchema, node_id,
                                                          diagnostic.emitter());
-  if (loaded.failed())
-    throw std::runtime_error(diagnostic.message());
+  if (loaded.failed()) {
+    ADD_FAILURE() << diagnostic.message();
+    std::abort();
+  }
   return std::move(loaded.value());
 }
 
-VirtualMachine *assemble_topology_or_throw(config::LoadedConfig &loaded,
-                                           simdojo::Topology &topology, bool daemon_mode) {
+VirtualMachine *assemble_test_topology(config::LoadedConfig &loaded, simdojo::Topology &topology,
+                                       bool daemon_mode) {
   util::StringDiagnostic diagnostic;
   auto assembled =
       assemble_virtual_machine_topology(loaded, topology, daemon_mode, diagnostic.emitter());
-  if (assembled.failed())
-    throw std::runtime_error(diagnostic.message());
+  if (assembled.failed()) {
+    ADD_FAILURE() << diagnostic.message();
+    std::abort();
+  }
   return assembled.value();
 }
 
@@ -163,11 +168,13 @@ public:
     libc_passthrough().resolve();
     fd_ = libc_passthrough().memfd_create("fabric-endpoint-test", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     if (fd_ < 0 || ::ftruncate(fd_, 4096) != 0 ||
-        libc_passthrough().fcntl(fd_, F_ADD_SEALS, F_SEAL_SHRINK) != 0)
+        libc_passthrough().fcntl(fd_, F_ADD_SEALS, F_SEAL_SHRINK) != 0) {
       return;
+    }
     backing_ = KfdProcess::GpuBacking::create_memfd_alias(fd_, 4096, kOwner);
-    if (!backing_)
+    if (!backing_) {
       return;
+    }
     KfdProcess::GpuAllocation allocation;
     allocation.gpu_va = kVa;
     allocation.size = 4096;
@@ -179,8 +186,9 @@ public:
   }
 
   ~BackingFixture() {
-    if (fd_ >= 0)
+    if (fd_ >= 0) {
       libc_passthrough().close(fd_);
+    }
   }
 
   bool valid() const { return backing_ != nullptr; }
@@ -194,7 +202,12 @@ private:
   std::shared_ptr<const KfdProcess::GpuBacking> backing_;
 };
 
-class VectorBackingOwner final : public FabricBacking::Owner {
+amdgpu::GpuBackingRange bind_gpu_backing(std::shared_ptr<simdojo::BackingRangeAccess> store,
+                                         uint32_t gpu_id, uint64_t offset, size_t length) {
+  return {gpu_id, {std::move(store), offset, length}};
+}
+
+class VectorBackingOwner final : public simdojo::BackingRangeAccess {
 public:
   static constexpr uint64_t kBase = 0x400;
 
@@ -204,8 +217,9 @@ public:
   size_t extent() const noexcept override { return bytes_.size(); }
 
   bool read(uint64_t offset, std::span<std::byte> result) noexcept override {
-    if (!contains(offset, result.size()))
+    if (!contains(offset, result.size())) {
       return false;
+    }
     std::copy_n(bytes_.begin() + static_cast<size_t>(offset - kBase), result.size(),
                 result.begin());
     ++reads_;
@@ -214,8 +228,9 @@ public:
   }
 
   bool write(uint64_t offset, std::span<const std::byte> bytes) noexcept override {
-    if (reject_writes_ || !contains(offset, bytes.size()))
+    if (reject_writes_ || !contains(offset, bytes.size())) {
       return false;
+    }
     std::copy(bytes.begin(), bytes.end(), bytes_.begin() + static_cast<size_t>(offset - kBase));
     ++writes_;
     last_offset_ = offset;
@@ -230,8 +245,9 @@ public:
 
 private:
   bool contains(uint64_t offset, size_t size) const noexcept {
-    if (offset < kBase)
+    if (offset < kBase) {
       return false;
+    }
     const uint64_t relative = offset - kBase;
     return relative <= bytes_.size() && size <= bytes_.size() - relative;
   }
@@ -243,7 +259,7 @@ private:
   bool reject_writes_ = false;
 };
 
-class CacheableBackingOwner final : public FabricBacking::Owner {
+class CacheableBackingOwner final : public simdojo::BackingRangeAccess {
 public:
   static constexpr uint64_t kBase = 0x400;
   static constexpr size_t kExtent = 0x200;
@@ -260,16 +276,18 @@ public:
   }
 
   bool read(uint64_t offset, std::span<std::byte> result) noexcept override {
-    if (!contains(offset, result.size()))
+    if (!contains(offset, result.size())) {
       return false;
+    }
     memory_->read_block(offset, {reinterpret_cast<uint8_t *>(result.data()), result.size()});
     ++reads_;
     return true;
   }
 
   bool write(uint64_t offset, std::span<const std::byte> bytes) noexcept override {
-    if (!contains(offset, bytes.size()))
+    if (!contains(offset, bytes.size())) {
       return false;
+    }
     memory_->write_block(offset, {reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size()});
     ++writes_;
     return true;
@@ -280,8 +298,9 @@ public:
 
 private:
   bool contains(uint64_t offset, size_t size) const noexcept {
-    if (offset < kBase)
+    if (offset < kBase) {
       return false;
+    }
     const uint64_t relative = offset - kBase;
     return relative <= kExtent && size <= kExtent - relative;
   }
@@ -299,8 +318,9 @@ public:
 
   amdgpu::VmTranslationResult translate(uint64_t address, size_t size,
                                         amdgpu::VmAccessKind) const override {
-    if (!contains(address, size))
+    if (!contains(address, size)) {
       return {};
+    }
     return {.outcome = amdgpu::VmAccessOutcome::Complete,
             .translation = {.domain = amdgpu::VmMemoryDomain::System,
                             .address = address,
@@ -311,16 +331,18 @@ public:
 
   amdgpu::VmAccessOutcome read(amdgpu::VmMemoryDomain domain, uint64_t address,
                                std::span<std::byte> bytes) override {
-    if (domain != amdgpu::VmMemoryDomain::System || !contains(address, bytes.size()))
+    if (domain != amdgpu::VmMemoryDomain::System || !contains(address, bytes.size())) {
       return amdgpu::VmAccessOutcome::Faulted;
+    }
     std::ranges::copy_n(bytes_.begin() + (address - kBase), bytes.size(), bytes.begin());
     return amdgpu::VmAccessOutcome::Complete;
   }
 
   amdgpu::VmAccessOutcome write(amdgpu::VmMemoryDomain domain, uint64_t address,
                                 std::span<const std::byte> bytes) override {
-    if (domain != amdgpu::VmMemoryDomain::System || !contains(address, bytes.size()))
+    if (domain != amdgpu::VmMemoryDomain::System || !contains(address, bytes.size())) {
       return amdgpu::VmAccessOutcome::Faulted;
+    }
     std::ranges::copy(bytes, bytes_.begin() + (address - kBase));
     return amdgpu::VmAccessOutcome::Complete;
   }
@@ -334,12 +356,23 @@ private:
   std::array<std::byte, 2 * sizeof(uint32_t)> bytes_{};
 };
 
+TEST(FabricEndpointConfigTest, RejectsNullAndRepeatedCoherenceDomains) {
+  util::StringDiagnostic diagnostic;
+  EXPECT_EQ(FabricEndpoint::create({}, {nullptr}, diagnostic.emitter()), nullptr);
+  EXPECT_EQ(diagnostic.message(), "fabric coherence domains must be non-null and distinct");
+  auto domain = std::make_shared<amdgpu::DeviceCacheCoherence>();
+  EXPECT_EQ(FabricEndpoint::create({}, {domain, domain}, diagnostic.emitter()), nullptr);
+  EXPECT_EQ(diagnostic.message(), "fabric coherence domains must be non-null and distinct");
+  EXPECT_NE(FabricEndpoint::create({}, {domain}), nullptr);
+}
+
 class FabricEndpointTest : public ::testing::Test {
 protected:
   void SetUp() override {
     ASSERT_TRUE(backing_.valid());
     auto root = std::make_unique<simdojo::CompositeComponent>("root");
-    auto fabric = std::make_unique<FabricEndpoint>(fanout_routes());
+    auto fabric = FabricEndpoint::create(fanout_routes());
+    ASSERT_NE(fabric, nullptr);
     endpoint_ = fabric.get();
     root->add_child(std::move(fabric));
     engine_.topology().set_root(std::move(root));
@@ -356,8 +389,8 @@ protected:
   KfdProcess::GpuBackingLease lease(size_t offset, size_t size) const {
     return backing_.lease(offset, size);
   }
-  FabricBacking fabric_lease(size_t offset, size_t size) const {
-    return make_fabric_backing(lease(offset, size));
+  amdgpu::GpuBackingRange fabric_lease(size_t offset, size_t size) const {
+    return lease(offset, size).retain_backing_range();
   }
 
   BackingFixture backing_;
@@ -372,7 +405,8 @@ protected:
     auto root = std::make_unique<simdojo::CompositeComponent>("root");
     std::vector<config::SystemPeerRoute> routes = {
         {"g0", "g1", kRequester, kOwner, {"e0", "sw", "e1"}}};
-    auto fabric = std::make_unique<FabricEndpoint>(std::move(routes));
+    auto fabric = FabricEndpoint::create(std::move(routes));
+    ASSERT_NE(fabric, nullptr);
     endpoint_ = fabric.get();
     root->add_child(std::move(fabric));
     engine_.topology().set_root(std::move(root));
@@ -384,8 +418,9 @@ protected:
   void TearDown() override { stop(); }
 
   void stop() {
-    if (stopped_)
+    if (stopped_) {
       return;
+    }
     engine_.primary_release();
     engine_.shutdown();
     stopped_ = true;
@@ -394,8 +429,8 @@ protected:
   KfdProcess::GpuBackingLease lease(size_t offset, size_t size) const {
     return backing_.lease(offset, size);
   }
-  FabricBacking fabric_lease(size_t offset, size_t size) const {
-    return make_fabric_backing(lease(offset, size));
+  amdgpu::GpuBackingRange fabric_lease(size_t offset, size_t size) const {
+    return lease(offset, size).retain_backing_range();
   }
 
   BackingFixture backing_;
@@ -408,7 +443,8 @@ class FabricEndpointLocalTest : public ::testing::Test {
 protected:
   void SetUp() override {
     auto root = std::make_unique<simdojo::CompositeComponent>("root");
-    auto fabric = std::make_unique<FabricEndpoint>(std::vector<config::SystemPeerRoute>{});
+    auto fabric = FabricEndpoint::create(std::vector<config::SystemPeerRoute>{});
+    ASSERT_NE(fabric, nullptr);
     endpoint_ = fabric.get();
     root->add_child(std::move(fabric));
     engine_.topology().set_root(std::move(root));
@@ -444,8 +480,9 @@ protected:
     auto root = std::make_unique<simdojo::CompositeComponent>("root");
     std::vector<config::SystemPeerRoute> routes = {
         {"g0", "g1", kRequester, kOwner, {"e0", "sw", "e1"}}};
-    auto fabric = std::make_unique<FabricEndpoint>(std::move(routes),
-                                                   std::vector{requester_domain_, owner_domain_});
+    auto fabric =
+        FabricEndpoint::create(std::move(routes), std::vector{requester_domain_, owner_domain_});
+    ASSERT_NE(fabric, nullptr);
     endpoint_ = fabric.get();
     root->add_child(std::move(fabric));
     engine_.topology().set_root(std::move(root));
@@ -459,8 +496,8 @@ protected:
     engine_.shutdown();
   }
 
-  FabricBacking backing(uint64_t offset, size_t size) const {
-    return FabricBacking(owner_, kOwner, offset, size);
+  amdgpu::GpuBackingRange backing(uint64_t offset, size_t size) const {
+    return bind_gpu_backing(owner_, kOwner, offset, size);
   }
 
   void step_to_target() {
@@ -498,12 +535,14 @@ public:
   prepare_deferred_read(amdgpu::PhysicalMemoryAccess &, uint64_t address, size_t size,
                         amdgpu::VmAccessKind access,
                         const std::shared_ptr<amdgpu::VmTransferEffectGate> &gate) const override {
-    if (access != amdgpu::VmAccessKind::Read || address < kVa)
+    if (access != amdgpu::VmAccessKind::Read || address < kVa) {
       return std::nullopt;
+    }
     auto prepared = endpoint_.prepare_read(
-        kRequester, kOwner, make_fabric_backing(backing_.lease(address - kVa, size)), gate);
-    if (!prepared)
+        kRequester, kOwner, backing_.lease(address - kVa, size).retain_backing_range(), gate);
+    if (!prepared) {
       return std::nullopt;
+    }
     return amdgpu::VmTransferToken(std::move(prepared.operation), size);
   }
 
@@ -511,13 +550,15 @@ public:
   prepare_deferred_write(amdgpu::PhysicalMemoryAccess &, uint64_t address,
                          std::span<const std::byte> bytes,
                          const std::shared_ptr<amdgpu::VmTransferEffectGate> &gate) const override {
-    if (address < kVa)
+    if (address < kVa) {
       return std::nullopt;
+    }
     auto prepared = endpoint_.prepare_write(
-        kRequester, kOwner, make_fabric_backing(backing_.lease(address - kVa, bytes.size())), bytes,
-        gate);
-    if (!prepared)
+        kRequester, kOwner, backing_.lease(address - kVa, bytes.size()).retain_backing_range(),
+        bytes, gate);
+    if (!prepared) {
       return std::nullopt;
+    }
     return amdgpu::VmTransferToken(std::move(prepared.operation), bytes.size());
   }
 
@@ -543,9 +584,9 @@ TEST_F(FabricEndpointLocalTest, OwnerInboxWritesWithoutRouteOrWireMessages) {
                                          std::byte{0x45}};
   EXPECT_FALSE(endpoint_->can_route(kRequester, kOwner));
   EXPECT_TRUE(engine_.topology().links().empty());
-  auto write =
-      endpoint_->prepare_local_write(kOwner, FabricBacking(owner, kOwner, kOffset, payload.size()),
-                                     payload, gate, admit_local_test_effect());
+  auto write = endpoint_->prepare_local_write(
+      kOwner, bind_gpu_backing(owner, kOwner, kOffset, payload.size()), payload, gate,
+      admit_local_test_effect());
   ASSERT_TRUE(write);
   write.operation->submit();
   EXPECT_EQ(write.operation->poll({}), amdgpu::VmAccessOutcome::Unavailable);
@@ -572,22 +613,23 @@ TEST_F(FabricEndpointLocalTest, OwnerWriteRequiresMatchingBackingAndExtent) {
   auto gate = std::make_shared<amdgpu::VmTransferEffectGate>();
   const std::array<std::byte, 4> payload{};
   EXPECT_FALSE(endpoint_->prepare_local_write(
-      kOwner, FabricBacking(owner, kOwner, VectorBackingOwner::kBase, payload.size()), payload,
+      kOwner, bind_gpu_backing(owner, kOwner, VectorBackingOwner::kBase, payload.size()), payload,
       gate, {}));
   EXPECT_FALSE(endpoint_->prepare_local_write(
-      0, FabricBacking(owner, 0, VectorBackingOwner::kBase, payload.size()), payload, gate,
+      0, bind_gpu_backing(owner, 0, VectorBackingOwner::kBase, payload.size()), payload, gate,
       admit_local_test_effect()));
   EXPECT_FALSE(endpoint_->prepare_local_write(
-      kOwner, FabricBacking(owner, kRequester, VectorBackingOwner::kBase, payload.size()), payload,
-      gate, admit_local_test_effect()));
+      kOwner, bind_gpu_backing(owner, kRequester, VectorBackingOwner::kBase, payload.size()),
+      payload, gate, admit_local_test_effect()));
   EXPECT_EQ(endpoint_
                 ->prepare_local_write(
-                    kOwner, FabricBacking(owner, kOwner, VectorBackingOwner::kBase, payload.size()),
+                    kOwner,
+                    bind_gpu_backing(owner, kOwner, VectorBackingOwner::kBase, payload.size()),
                     std::span<const std::byte>(payload).first(3), gate, admit_local_test_effect())
                 .outcome,
             amdgpu::VmAccessOutcome::Malformed);
   EXPECT_FALSE(endpoint_->prepare_write(
-      kOwner, kOwner, FabricBacking(owner, kOwner, VectorBackingOwner::kBase, payload.size()),
+      kOwner, kOwner, bind_gpu_backing(owner, kOwner, VectorBackingOwner::kBase, payload.size()),
       payload, gate));
   EXPECT_EQ(owner->writes(), 0u);
 }
@@ -599,7 +641,8 @@ TEST_F(FabricEndpointLocalTest, RetryKeepsReservationUntilOwnerEffectFinishes) {
                                          std::byte{0x89}};
   int admissions = 0;
   int releases = 0;
-  auto admit = [&](const FabricBacking &, bool write, amdgpu::MemoryIngressPermit &reservation) {
+  auto admit = [&](const amdgpu::GpuBackingRange &, bool write,
+                   amdgpu::MemoryIngressPermit &reservation) {
     EXPECT_TRUE(write);
     FabricEndpoint::EffectAuthority authority;
     if (++admissions == 1) {
@@ -615,7 +658,7 @@ TEST_F(FabricEndpointLocalTest, RetryKeepsReservationUntilOwnerEffectFinishes) {
     return authority;
   };
   auto write = endpoint_->prepare_local_write(
-      kOwner, FabricBacking(owner, kOwner, VectorBackingOwner::kBase, payload.size()), payload,
+      kOwner, bind_gpu_backing(owner, kOwner, VectorBackingOwner::kBase, payload.size()), payload,
       gate, admit);
   ASSERT_TRUE(write);
   write.operation->submit();
@@ -640,7 +683,7 @@ TEST_F(FabricEndpointLocalTest, QueuedCancellationAndShutdownNeverWriteBacking) 
   const std::array<std::byte, 4> payload{std::byte{0x92}, std::byte{0x92}, std::byte{0x92},
                                          std::byte{0x92}};
   auto cancelled = endpoint_->prepare_local_write(
-      kOwner, FabricBacking(owner, kOwner, VectorBackingOwner::kBase, payload.size()), payload,
+      kOwner, bind_gpu_backing(owner, kOwner, VectorBackingOwner::kBase, payload.size()), payload,
       gate, admit_local_test_effect());
   ASSERT_TRUE(cancelled);
   cancelled.operation->submit();
@@ -650,8 +693,8 @@ TEST_F(FabricEndpointLocalTest, QueuedCancellationAndShutdownNeverWriteBacking) 
   EXPECT_EQ(owner->writes(), 0u);
 
   auto shutdown = endpoint_->prepare_local_write(
-      kOwner, FabricBacking(owner, kOwner, VectorBackingOwner::kBase + 4, payload.size()), payload,
-      gate, admit_local_test_effect());
+      kOwner, bind_gpu_backing(owner, kOwner, VectorBackingOwner::kBase + 4, payload.size()),
+      payload, gate, admit_local_test_effect());
   ASSERT_TRUE(shutdown);
   shutdown.operation->submit();
   endpoint_->shutdown();
@@ -671,7 +714,8 @@ TEST_F(FabricEndpointLocalTest, ShutdownWaitsForEnteredAdmissionAndReservation) 
   auto entered_future = entered.get_future();
   std::promise<void> continue_admission;
   auto continue_future = continue_admission.get_future().share();
-  auto admit = [&](const FabricBacking &, bool, amdgpu::MemoryIngressPermit &reservation) {
+  auto admit = [&](const amdgpu::GpuBackingRange &, bool,
+                   amdgpu::MemoryIngressPermit &reservation) {
     reservation = amdgpu::MemoryIngressPermit([&] { releases.fetch_add(1); });
     entered.set_value();
     continue_future.wait();
@@ -680,7 +724,7 @@ TEST_F(FabricEndpointLocalTest, ShutdownWaitsForEnteredAdmissionAndReservation) 
     return authority;
   };
   auto write = endpoint_->prepare_local_write(
-      kOwner, FabricBacking(owner, kOwner, VectorBackingOwner::kBase, payload.size()), payload,
+      kOwner, bind_gpu_backing(owner, kOwner, VectorBackingOwner::kBase, payload.size()), payload,
       gate, admit);
   ASSERT_TRUE(write);
   write.operation->submit();
@@ -698,7 +742,7 @@ TEST_F(FabricEndpointLocalTest, ShutdownWaitsForEnteredAdmissionAndReservation) 
   bool closed = false;
   while (std::chrono::steady_clock::now() < deadline) {
     auto probe = endpoint_->prepare_local_write(
-        kOwner, FabricBacking(owner, kOwner, VectorBackingOwner::kBase + 4, payload.size()),
+        kOwner, bind_gpu_backing(owner, kOwner, VectorBackingOwner::kBase + 4, payload.size()),
         payload, gate, admit_local_test_effect());
     if (probe.outcome == amdgpu::VmAccessOutcome::Revoked) {
       closed = true;
@@ -804,10 +848,11 @@ TEST_F(FabricEndpointTest, OwnerEventSendsOneRequestAndResponseFromItsOwnThread)
   const std::array<std::byte, 8> reverse_payload{std::byte{0x51}, std::byte{0x52}, std::byte{0x53},
                                                  std::byte{0x54}, std::byte{0x55}, std::byte{0x56},
                                                  std::byte{0x57}, std::byte{0x58}};
-  auto reverse = endpoint_->prepare_write(
-      kOwner, kRequester,
-      FabricBacking(reverse_owner, kRequester, VectorBackingOwner::kBase, reverse_payload.size()),
-      reverse_payload, gate);
+  auto reverse =
+      endpoint_->prepare_write(kOwner, kRequester,
+                               bind_gpu_backing(reverse_owner, kRequester,
+                                                VectorBackingOwner::kBase, reverse_payload.size()),
+                               reverse_payload, gate);
   ASSERT_TRUE(reverse);
   reverse.operation->submit();
   ASSERT_TRUE(engine_.step());
@@ -854,22 +899,41 @@ TEST_F(FabricEndpointTest, OwnerEventSendsOneRequestAndResponseFromItsOwnThread)
   EXPECT_EQ(stats.effect_trace_dropped, 1u);
 }
 
+TEST_F(FabricEndpointTest, KfdLeaseSubviewsShareStorageAndEnforceTheRequestBounds) {
+  const auto parent = fabric_lease(3, 8);
+  ASSERT_TRUE(parent.storage);
+  const std::array<std::byte, 8> initial{};
+  ASSERT_TRUE(parent.storage.write(initial));
+  const auto interior = parent.storage.subview(5, 4);
+  ASSERT_TRUE(interior);
+  EXPECT_EQ(interior.backing_id(), parent.storage.backing_id());
+  const std::array data{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}};
+  ASSERT_TRUE(interior.write(data));
+  std::array<std::byte, 8> result{};
+  ASSERT_TRUE(parent.storage.read(result));
+  EXPECT_EQ(result, (std::array<std::byte, 8>{std::byte{}, std::byte{}, data[0], data[1], data[2],
+                                              data[3], std::byte{}, std::byte{}}));
+  EXPECT_TRUE(parent.storage.subview(11, 0));
+  EXPECT_FALSE(interior.subview(4, 1));
+  EXPECT_FALSE(parent.storage.subview(UINT64_MAX, 2));
+}
+
 TEST_F(FabricEndpointTest, NonKfdBackingRetainsOwnerAndBoundsReadWrite) {
   auto owner = std::make_shared<VectorBackingOwner>();
   std::weak_ptr<VectorBackingOwner> lifetime = owner;
   constexpr uint64_t kOffset = VectorBackingOwner::kBase + 5;
-  FabricBacking backing(owner, kOwner, kOffset, 4);
-  ASSERT_TRUE(backing);
-  EXPECT_EQ(backing.owner_gpu_id(), kOwner);
-  EXPECT_EQ(backing.offset(), kOffset);
-  EXPECT_EQ(backing.extent(), 4u);
-  EXPECT_FALSE(FabricBacking(owner, kOwner, VectorBackingOwner::kBase - 1, 4));
-  EXPECT_FALSE(FabricBacking(owner, kOwner, VectorBackingOwner::kBase + 14, 4));
+  auto backing = bind_gpu_backing(owner, kOwner, kOffset, 4);
+  ASSERT_TRUE(backing.storage);
+  EXPECT_EQ(backing.owner_gpu_id, kOwner);
+  EXPECT_EQ(backing.storage.backing_offset(), kOffset);
+  EXPECT_EQ(backing.storage.extent(), 4u);
+  EXPECT_FALSE(bind_gpu_backing(owner, kOwner, VectorBackingOwner::kBase - 1, 4).storage);
+  EXPECT_FALSE(bind_gpu_backing(owner, kOwner, VectorBackingOwner::kBase + 14, 4).storage);
 
   const std::array<std::byte, 3> too_short{};
-  EXPECT_FALSE(backing.write(too_short));
+  EXPECT_FALSE(backing.storage.write(too_short));
   std::array<std::byte, 5> too_long{};
-  EXPECT_FALSE(backing.read(too_long));
+  EXPECT_FALSE(backing.storage.read(too_long));
   EXPECT_EQ(owner->reads(), 0u);
   EXPECT_EQ(owner->writes(), 0u);
 
@@ -899,7 +963,7 @@ TEST_F(FabricEndpointTest, NonKfdBackingRetainsOwnerAndBoundsReadWrite) {
   EXPECT_EQ(written[9], std::byte{0x7b});
 
   auto read = endpoint_->prepare_read(
-      kRequester, kOwner, FabricBacking(retained, kOwner, kOffset, payload.size()), gate);
+      kRequester, kOwner, bind_gpu_backing(retained, kOwner, kOffset, payload.size()), gate);
   ASSERT_TRUE(read);
   retained.reset();
   write.operation.reset();
@@ -935,9 +999,9 @@ TEST_F(FabricEndpointTest, ManualEndpointLeavesCacheableBackingUnmanaged) {
             amdgpu::VmAccessOutcome::Complete);
   const uint64_t epoch = domain->current_epoch();
 
-  auto read = endpoint_->prepare_read(kRequester, kOwner,
-                                      FabricBacking(owner, kOwner, CacheableBackingOwner::kBase, 1),
-                                      std::make_shared<amdgpu::VmTransferEffectGate>());
+  auto read = endpoint_->prepare_read(
+      kRequester, kOwner, bind_gpu_backing(owner, kOwner, CacheableBackingOwner::kBase, 1),
+      std::make_shared<amdgpu::VmTransferEffectGate>());
   ASSERT_TRUE(read);
   read.operation->submit();
   ASSERT_TRUE(engine_.step());
@@ -1181,8 +1245,8 @@ TEST_F(FabricEndpointTest, RejectedNonKfdWriteReportsFaultWithoutBackingEffect) 
                                          std::byte{0x44}};
   auto gate = std::make_shared<amdgpu::VmTransferEffectGate>();
   auto write = endpoint_->prepare_write(
-      kRequester, kOwner, FabricBacking(owner, kOwner, VectorBackingOwner::kBase + 5, 4), payload,
-      gate);
+      kRequester, kOwner, bind_gpu_backing(owner, kOwner, VectorBackingOwner::kBase + 5, 4),
+      payload, gate);
   ASSERT_TRUE(write);
   write.operation->submit();
   ASSERT_TRUE(engine_.step());
@@ -1208,7 +1272,8 @@ TEST_F(FabricEndpointTest, MissingAndAmbiguousRoutesFaultBeforeSubmission) {
   ambiguous.push_back({"g0", "g1", kRequester, kOwner, {"e0", "alternate", "e1"}});
   simdojo::SimulationEngine engine({.num_threads = 1});
   auto root = std::make_unique<simdojo::CompositeComponent>("root");
-  auto duplicate = std::make_unique<FabricEndpoint>(std::move(ambiguous));
+  auto duplicate = FabricEndpoint::create(std::move(ambiguous));
+  ASSERT_NE(duplicate, nullptr);
   auto *endpoint = duplicate.get();
   root->add_child(std::move(duplicate));
   engine.topology().set_root(std::move(root));
@@ -1223,14 +1288,16 @@ TEST_F(FabricEndpointTest, MissingAndAmbiguousRoutesFaultBeforeSubmission) {
 
 TEST_F(FabricEndpointTest, OverlongManualRouteFailsClosedBeforeWiring) {
   config::SystemPeerRoute route{"g0", "g1", kRequester, kOwner, {"e0"}};
-  for (size_t i = 0; i < config::kMaxPeerRouteEndpoints - 1; ++i)
+  for (size_t i = 0; i < config::kMaxPeerRouteEndpoints - 1; ++i) {
     route.endpoints.push_back("sw" + std::to_string(i));
+  }
   route.endpoints.push_back("e1");
   ASSERT_EQ(route.endpoints.size(), config::kMaxPeerRouteEndpoints + 1);
 
   simdojo::SimulationEngine engine({.num_threads = 1});
   auto root = std::make_unique<simdojo::CompositeComponent>("root");
-  auto fabric = std::make_unique<FabricEndpoint>(std::vector{std::move(route)});
+  auto fabric = FabricEndpoint::create(std::vector{std::move(route)});
+  ASSERT_NE(fabric, nullptr);
   auto *endpoint = fabric.get();
   root->add_child(std::move(fabric));
   engine.topology().set_root(std::move(root));
@@ -1411,7 +1478,8 @@ TEST_F(FabricEndpointClockedTest, RequestReservationSurvivesAdmissionRetryUntilE
                                          std::byte{0x37}};
   int admissions = 0;
   int releases = 0;
-  auto admit = [&](const FabricBacking &, bool write, amdgpu::MemoryIngressPermit &reservation) {
+  auto admit = [&](const amdgpu::GpuBackingRange &, bool write,
+                   amdgpu::MemoryIngressPermit &reservation) {
     EXPECT_TRUE(write);
     ++admissions;
     FabricEndpoint::EffectAuthority authority;
@@ -1439,16 +1507,18 @@ TEST_F(FabricEndpointClockedTest, RequestReservationSurvivesAdmissionRetryUntilE
   EXPECT_EQ(releases, 0);
   EXPECT_EQ(endpoint_->diagnostics().effects, 0u);
 
-  for (int step = 0; step < 8 && admissions < 2; ++step)
+  for (int step = 0; step < 8 && admissions < 2; ++step) {
     ASSERT_TRUE(engine_.step());
+  }
   ASSERT_EQ(admissions, 2);
   EXPECT_EQ(releases, 1);
   EXPECT_EQ(endpoint_->diagnostics().effects, 1u);
   EXPECT_EQ(endpoint_->diagnostics().directed_effects[0].write_bytes, payload.size());
   EXPECT_EQ(write.operation->poll({}), amdgpu::VmAccessOutcome::Unavailable);
   for (int step = 0; step < 8 && write.operation->poll({}) == amdgpu::VmAccessOutcome::Unavailable;
-       ++step)
+       ++step) {
     ASSERT_TRUE(engine_.step());
+  }
   EXPECT_EQ(write.operation->poll({}), amdgpu::VmAccessOutcome::Complete);
   EXPECT_EQ(releases, 1);
   EXPECT_TRUE(std::equal(payload.begin(), payload.end(), lease(132, 4).bytes().begin()));
@@ -1466,11 +1536,13 @@ TEST_F(FabricEndpointClockedTest, PreEffectRefusalRetriesBeforeEffectAdmissionOr
   auto admit_pre_effect = [&] {
     ++pre_admissions;
     amdgpu::MemoryIngressAdmission admission;
-    if (!open)
+    if (!open) {
       admission.outcome = amdgpu::VmAccessOutcome::Unavailable;
+    }
     return admission;
   };
-  auto admit_effect = [&](const FabricBacking &, bool write, amdgpu::MemoryIngressPermit &) {
+  auto admit_effect = [&](const amdgpu::GpuBackingRange &, bool write,
+                          amdgpu::MemoryIngressPermit &) {
     EXPECT_TRUE(write);
     ++effect_admissions;
     FabricEndpoint::EffectAuthority authority;
@@ -1478,7 +1550,7 @@ TEST_F(FabricEndpointClockedTest, PreEffectRefusalRetriesBeforeEffectAdmissionOr
     return authority;
   };
   auto write = endpoint_->prepare_write(kRequester, kOwner,
-                                        FabricBacking(owner, kOwner, kOffset, payload.size()),
+                                        bind_gpu_backing(owner, kOwner, kOffset, payload.size()),
                                         payload, gate, admit_effect, admit_pre_effect);
   ASSERT_TRUE(write);
   write.operation->submit();
@@ -1492,15 +1564,17 @@ TEST_F(FabricEndpointClockedTest, PreEffectRefusalRetriesBeforeEffectAdmissionOr
   EXPECT_EQ(write.operation->poll({}), amdgpu::VmAccessOutcome::Unavailable);
 
   open = true;
-  for (int step = 0; step < 12 && owner->writes() == 0; ++step)
+  for (int step = 0; step < 12 && owner->writes() == 0; ++step) {
     ASSERT_TRUE(engine_.step());
+  }
   ASSERT_EQ(pre_admissions, 2);
   EXPECT_EQ(effect_admissions, 1);
   ASSERT_EQ(owner->writes(), 1u);
   EXPECT_EQ(endpoint_->diagnostics().effects, 1u);
   for (int step = 0; step < 8 && write.operation->poll({}) == amdgpu::VmAccessOutcome::Unavailable;
-       ++step)
+       ++step) {
     ASSERT_TRUE(engine_.step());
+  }
   EXPECT_EQ(write.operation->poll({}), amdgpu::VmAccessOutcome::Complete);
   EXPECT_TRUE(std::equal(payload.begin(), payload.end(), owner->bytes_for_testing().begin() + 4));
 }
@@ -1525,7 +1599,8 @@ TEST_F(FabricEndpointClockedTest, PreEffectPermitOutlivesCancelledTokenThroughTa
     admission.permit = amdgpu::MemoryIngressPermit([&] { releases.fetch_add(1); });
     return admission;
   };
-  auto admit_effect = [&](const FabricBacking &, bool write, amdgpu::MemoryIngressPermit &) {
+  auto admit_effect = [&](const amdgpu::GpuBackingRange &, bool write,
+                          amdgpu::MemoryIngressPermit &) {
     EXPECT_FALSE(write);
     entered_validation.set_value();
     validation_continued.wait();
@@ -1538,8 +1613,9 @@ TEST_F(FabricEndpointClockedTest, PreEffectPermitOutlivesCancelledTokenThroughTa
     effect_continued.wait();
   });
   constexpr uint64_t kOffset = VectorBackingOwner::kBase + 8;
-  auto read = endpoint_->prepare_read(kRequester, kOwner, FabricBacking(owner, kOwner, kOffset, 4),
-                                      gate, admit_effect, admit_pre_effect);
+  auto read =
+      endpoint_->prepare_read(kRequester, kOwner, bind_gpu_backing(owner, kOwner, kOffset, 4), gate,
+                              admit_effect, admit_pre_effect);
   ASSERT_TRUE(read);
   read.operation->submit();
   amdgpu::VmTransferToken token(std::move(read.operation), 4);
@@ -1593,7 +1669,8 @@ TEST_F(FabricEndpointClockedTest, CommittedReservedWriteReconcilesOnceBeforeRepl
                                          std::byte{0x5c}};
   int admissions = 0;
   int releases = 0;
-  auto admit = [&](const FabricBacking &, bool write, amdgpu::MemoryIngressPermit &reservation) {
+  auto admit = [&](const amdgpu::GpuBackingRange &, bool write,
+                   amdgpu::MemoryIngressPermit &reservation) {
     EXPECT_TRUE(write);
     EXPECT_FALSE(reservation);
     ++admissions;
@@ -1603,7 +1680,7 @@ TEST_F(FabricEndpointClockedTest, CommittedReservedWriteReconcilesOnceBeforeRepl
     return authority;
   };
   auto write = endpoint_->prepare_write(kRequester, kOwner,
-                                        FabricBacking(owner, kOwner, kOffset, payload.size()),
+                                        bind_gpu_backing(owner, kOwner, kOffset, payload.size()),
                                         payload, gate, admit);
   ASSERT_TRUE(write);
   write.operation->submit();
@@ -1620,8 +1697,9 @@ TEST_F(FabricEndpointClockedTest, CommittedReservedWriteReconcilesOnceBeforeRepl
   EXPECT_EQ(write.operation->reconcile_revocation({}), amdgpu::VmAccessOutcome::Complete);
   write.operation->cancel();
   EXPECT_EQ(write.operation->poll({}), amdgpu::VmAccessOutcome::Complete);
-  for (int step = 0; step < 2; ++step)
+  for (int step = 0; step < 2; ++step) {
     ASSERT_TRUE(engine_.step());
+  }
   EXPECT_EQ(admissions, 1);
   EXPECT_EQ(releases, 1);
   EXPECT_EQ(owner->writes(), 1u);
@@ -1640,7 +1718,8 @@ TEST_F(FabricEndpointClockedTest, CancellationAndShutdownWaitForActiveReservatio
   auto entered_future = entered.get_future();
   std::promise<void> continue_admission;
   auto continue_future = continue_admission.get_future().share();
-  auto admit = [&](const FabricBacking &, bool, amdgpu::MemoryIngressPermit &reservation) {
+  auto admit = [&](const amdgpu::GpuBackingRange &, bool,
+                   amdgpu::MemoryIngressPermit &reservation) {
     reservation = amdgpu::MemoryIngressPermit([&] { releases.fetch_add(1); });
     entered.set_value();
     continue_future.wait();
@@ -1795,8 +1874,9 @@ TEST_F(FabricEndpointClockedTest, EnteredEffectRemainsPendingUntilPublished) {
   }
   auto invalidation = std::async(std::launch::async, [&] { return vm.invalidate(handle); });
   const auto deadline = std::chrono::steady_clock::now() + 5s;
-  while (access->is_current() && std::chrono::steady_clock::now() < deadline)
+  while (access->is_current() && std::chrono::steady_clock::now() < deadline) {
     std::this_thread::yield();
+  }
   EXPECT_FALSE(access->is_current());
   EXPECT_EQ(invalidation.wait_for(0ms), std::future_status::timeout);
 
@@ -1810,8 +1890,9 @@ TEST_F(FabricEndpointClockedTest, EnteredEffectRemainsPendingUntilPublished) {
   release.set_value();
   EXPECT_TRUE(owner.get());
   EXPECT_TRUE(invalidation.get());
-  if (before_release != std::future_status::ready)
+  if (before_release != std::future_status::ready) {
     (void)reconcile.get();
+  }
   EXPECT_EQ(access->write(kVa + 120, source, progress, token), amdgpu::VmAccessOutcome::Complete);
   EXPECT_EQ(progress, source.size());
   EXPECT_EQ(endpoint_->diagnostics().effects, 1u);
@@ -1871,8 +1952,8 @@ protected:
   void SetUp() override {
     auto loaded = load_assembly_config(assembly_coherence_config());
     ASSERT_EQ(loaded.num_gpus, 2u);
-    machine_ = assemble_topology_or_throw(loaded, engine_.topology(),
-                                          /*daemon_mode=*/false);
+    machine_ = assemble_test_topology(loaded, engine_.topology(),
+                                      /*daemon_mode=*/false);
     ASSERT_NE(machine_, nullptr);
     ASSERT_EQ(machine_->num_socs(), 2u);
     endpoint_ = machine_->fabric_endpoint();
@@ -1940,8 +2021,8 @@ TEST_F(FabricEndpointAssemblyCoherenceTest,
   const uint64_t requester_epoch = requester_soc->cache_coherence()->current_epoch();
   const uint64_t owner_epoch = owner_soc->cache_coherence()->current_epoch();
   auto gate = std::make_shared<amdgpu::VmTransferEffectGate>();
-  auto read =
-      endpoint_->prepare_read(kRequester, kOwner, FabricBacking(owner_, kOwner, kAddress, 1), gate);
+  auto read = endpoint_->prepare_read(kRequester, kOwner,
+                                      bind_gpu_backing(owner_, kOwner, kAddress, 1), gate);
   ASSERT_TRUE(read);
   read.operation->submit();
   step_to_target();
@@ -1961,8 +2042,9 @@ TEST_F(FabricEndpointAssemblyCoherenceTest,
   const uint64_t requester_epoch_before_write = requester_soc->cache_coherence()->current_epoch();
   const uint64_t owner_epoch_before_write = owner_soc->cache_coherence()->current_epoch();
   const std::array<std::byte, 1> payload{std::byte{0x33}};
-  auto write = endpoint_->prepare_write(
-      kRequester, kOwner, FabricBacking(owner_, kOwner, kAddress, payload.size()), payload, gate);
+  auto write = endpoint_->prepare_write(kRequester, kOwner,
+                                        bind_gpu_backing(owner_, kOwner, kAddress, payload.size()),
+                                        payload, gate);
   ASSERT_TRUE(write);
   write.operation->submit();
   step_to_target();
@@ -1978,6 +2060,28 @@ TEST_F(FabricEndpointAssemblyCoherenceTest,
   EXPECT_EQ(write.operation->poll({}), amdgpu::VmAccessOutcome::Complete);
 }
 
+TEST(FabricEndpointAssemblyTest, RejectsInvalidWritebackGpuIdentityAndClearsTopology) {
+  for (uint32_t gpu_id : {0u, kRequester}) {
+    SCOPED_TRACE(gpu_id);
+    auto loaded = load_assembly_config(assembly_config(kLocalSwitchManifest));
+    ASSERT_EQ(loaded.devices.size(), 2u);
+    loaded.devices[1].gpu_id = gpu_id;
+    simdojo::Topology topology;
+    util::StringDiagnostic diagnostic;
+    auto assembled =
+        assemble_virtual_machine_topology(loaded, topology, false, diagnostic.emitter());
+    EXPECT_TRUE(assembled.failed());
+    EXPECT_EQ(diagnostic.message(), "fabric cache writeback domain identity is invalid");
+    EXPECT_EQ(topology.root(), nullptr);
+    EXPECT_TRUE(topology.links().empty());
+
+    auto valid = load_assembly_config(assembly_config(kLocalSwitchManifest));
+    EXPECT_TRUE(assemble_virtual_machine_topology(valid, topology, false, diagnostic.emitter())
+                    .succeeded());
+    ASSERT_NE(topology.root(), nullptr);
+  }
+}
+
 TEST(FabricEndpointAssemblyTest, RetainsExplicitLocalRouteAfterLoadedConfigIsReleased) {
   simdojo::Topology topology;
   VirtualMachine *machine = nullptr;
@@ -1985,7 +2089,7 @@ TEST(FabricEndpointAssemblyTest, RetainsExplicitLocalRouteAfterLoadedConfigIsRel
     auto loaded = load_assembly_config(assembly_config(kLocalSwitchManifest));
     ASSERT_EQ(loaded.num_gpus, 2u);
     ASSERT_EQ(loaded.extra_gpu_builds.size(), 1u);
-    machine = assemble_topology_or_throw(loaded, topology, /*daemon_mode=*/false);
+    machine = assemble_test_topology(loaded, topology, /*daemon_mode=*/false);
     ASSERT_NE(machine, nullptr);
     loaded.system_graph = {}; // the VM must retain an independent projection
   }
@@ -2013,7 +2117,7 @@ TEST(FabricEndpointAssemblyTest, RouteFreeLegacyOwnerResolvesLateGpuIdentityForS
   auto loaded = load_assembly_config(assembly_config());
   simdojo::SimulationEngine engine{{.num_threads = 1}};
   VirtualMachine *machine =
-      assemble_topology_or_throw(loaded, engine.topology(), /*daemon_mode=*/false);
+      assemble_test_topology(loaded, engine.topology(), /*daemon_mode=*/false);
   ASSERT_NE(machine, nullptr);
   FabricEndpoint *endpoint = machine->fabric_endpoint();
   ASSERT_NE(endpoint, nullptr);
@@ -2028,7 +2132,7 @@ TEST(FabricEndpointAssemblyTest, RouteFreeLegacyOwnerResolvesLateGpuIdentityForS
   const std::array<std::byte, 4> payload{std::byte{0xb2}, std::byte{0xb2}, std::byte{0xb2},
                                          std::byte{0xb2}};
   bool resolved_dirty_line = false;
-  auto admit = [domain, &resolved_dirty_line](const FabricBacking &, bool write,
+  auto admit = [domain, &resolved_dirty_line](const amdgpu::GpuBackingRange &, bool write,
                                               amdgpu::MemoryIngressPermit &) {
     EXPECT_TRUE(write);
     FabricEndpoint::EffectAuthority authority;
@@ -2043,12 +2147,13 @@ TEST(FabricEndpointAssemblyTest, RouteFreeLegacyOwnerResolvesLateGpuIdentityForS
         [&resolved_dirty_line](uint32_t, uint32_t, uint64_t,
                                size_t) -> amdgpu::PreparedCanonicalWriteback {
       resolved_dirty_line = true;
-      throw std::runtime_error("unexpected dirty line in route-free endpoint test");
+      ADD_FAILURE() << "unexpected dirty line in route-free endpoint test";
+      std::abort();
     };
     return authority;
   };
   auto write = endpoint->prepare_local_write(
-      kRequester, FabricBacking(owner, kRequester, VectorBackingOwner::kBase, payload.size()),
+      kRequester, bind_gpu_backing(owner, kRequester, VectorBackingOwner::kBase, payload.size()),
       payload, gate, admit);
   ASSERT_TRUE(write);
   write.operation->submit();
@@ -2070,7 +2175,7 @@ TEST(FabricEndpointAssemblyTest, RetryablePreparedMaintenanceReleasesPermitAndCo
   auto loaded = load_assembly_config(assembly_config());
   simdojo::SimulationEngine engine{{.num_threads = 1}};
   VirtualMachine *machine =
-      assemble_topology_or_throw(loaded, engine.topology(), /*daemon_mode=*/false);
+      assemble_test_topology(loaded, engine.topology(), /*daemon_mode=*/false);
   ASSERT_NE(machine, nullptr);
   FabricEndpoint *endpoint = machine->fabric_endpoint();
   ASSERT_NE(endpoint, nullptr);
@@ -2096,16 +2201,18 @@ TEST(FabricEndpointAssemblyTest, RetryablePreparedMaintenanceReleasesPermitAndCo
   engine.register_as_primary();
   auto gate = std::make_shared<amdgpu::VmTransferEffectGate>();
   const std::array<std::byte, 1> payload{std::byte{0x5a}};
-  const FabricBacking backing(owner, kRequester, kAddress, payload.size());
+  const auto backing = bind_gpu_backing(owner, kRequester, kAddress, payload.size());
   int admissions = 0;
   int authority_releases = 0;
   int reservation_releases = 0;
   int witness_calls = 0;
-  auto admit = [&](const FabricBacking &, bool write, amdgpu::MemoryIngressPermit &reservation) {
+  auto admit = [&](const amdgpu::GpuBackingRange &, bool write,
+                   amdgpu::MemoryIngressPermit &reservation) {
     EXPECT_TRUE(write);
     ++admissions;
-    if (!reservation)
+    if (!reservation) {
       reservation = amdgpu::MemoryIngressPermit([&] { ++reservation_releases; });
+    }
     FabricEndpoint::EffectAuthority authority;
     authority.permit = amdgpu::MemoryIngressPermit([&] { ++authority_releases; });
     authority.cache_aliases.push_back({.domain = {domain, kRequester},
@@ -2114,11 +2221,12 @@ TEST(FabricEndpointAssemblyTest, RetryablePreparedMaintenanceReleasesPermitAndCo
                                        .size = amdgpu::L2Cache::LINE_SIZE,
                                        .admission_generation = 1,
                                        .cache_identity = 1,
-                                       .backing_id = backing.backing_id(),
+                                       .backing_id = backing.storage.backing_id(),
                                        .backing_offset = kAddress});
     authority.resolve_writeback = [](uint32_t, uint32_t, uint64_t,
                                      size_t) -> amdgpu::PreparedCanonicalWriteback {
-      throw std::runtime_error("selected line unexpectedly dirty");
+      ADD_FAILURE() << "selected line unexpectedly dirty";
+      std::abort();
     };
     authority.resolve_witness = [&](uint32_t, uint32_t, uint64_t, size_t, uint64_t,
                                     uint64_t) -> std::optional<amdgpu::CanonicalLineWitness> {
@@ -2158,8 +2266,8 @@ TEST(FabricEndpointAssemblyTest, LegacyAndRemoteSharedSwitchInstallRouteFreeOwne
   VirtualMachine *legacy_machine = nullptr;
   {
     auto loaded = load_assembly_config(assembly_config());
-    legacy_machine = assemble_topology_or_throw(loaded, legacy_topology,
-                                                /*daemon_mode=*/false);
+    legacy_machine = assemble_test_topology(loaded, legacy_topology,
+                                            /*daemon_mode=*/false);
   }
   ASSERT_NE(legacy_machine, nullptr);
   EXPECT_TRUE(legacy_machine->peer_routes().routes().empty());
@@ -2173,8 +2281,8 @@ TEST(FabricEndpointAssemblyTest, LegacyAndRemoteSharedSwitchInstallRouteFreeOwne
   {
     auto loaded = load_assembly_config(assembly_config(kRemoteSharedSwitchManifest), "local");
     ASSERT_EQ(loaded.num_gpus, 2u);
-    remote_machine = assemble_topology_or_throw(loaded, remote_topology,
-                                                /*daemon_mode=*/false);
+    remote_machine = assemble_test_topology(loaded, remote_topology,
+                                            /*daemon_mode=*/false);
     loaded.system_graph = {};
   }
   ASSERT_NE(remote_machine, nullptr);

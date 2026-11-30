@@ -1,12 +1,12 @@
 ---
 myst:
     html_meta:
-        "description": "JSON topology configuration for rocJITsu, covering config file structure, range expansion syntax, pattern link expressions, KFD device fields, FlatBuffers validation, and pre-built configs."
-        "keywords": "rocJITsu, ROCm, JSON, topology, configuration, FlatBuffers, simulation, GPU emulation, CDNA, RDNA"
+        "description": "JSON topology configuration for rocjitsu, covering config file structure, range expansion syntax, pattern link expressions, KFD device fields, FlatBuffers validation, and pre-built configs."
+        "keywords": "rocjitsu, ROCm, JSON, topology, configuration, FlatBuffers, simulation, GPU emulation, CDNA, RDNA"
 ---
 # JSON topology configuration
 
-rocJITsu describes GPU topologies declaratively in JSON. A single
+rocjitsu describes GPU topologies declaratively in JSON. A single
 configuration file defines the simulation parameters, the component
 hierarchy (SoC, XCDs, shader engines, compute units, caches, and
 memory), and the link connectivity between components. The VM creation
@@ -16,7 +16,7 @@ hierarchy, and load any program binaries before returning a ready-to-run
 virtual machine handle.
 
 For CMake-level build options that affect the configuration subsystem,
-see [Install and build rocJITsu](../install/install.md). For a step-by-step
+see [Install and build rocjitsu](../install/install.md). For a step-by-step
 guide to writing or modifying a topology file, see
 [Configure a simulated GPU topology](../how-to/configure-topology.md).
 
@@ -49,6 +49,7 @@ objects for the virtual machine and the topology.
 | `arithmetic` | object | CPU arithmetic policy; see [CPU arithmetic policy](../../configuration.md#cpu-arithmetic-policy). |
 | `wait_checking` | string | Override diagnostics on every CU and GPU: `on`, `off`, or `all`. Omission preserves per-CU settings and defaults. |
 | `thread_allocations` | array | Preferred engine, dispatch and helper allocations for this target. Largest fitting effective allocation wins. |
+| `profile_aliases` | string array | Optional alternate names for this GPU's builtin Mirage profile. |
 | `exec_mode` | string | Execution mode: `"functional"` or `"clocked"`. |
 | `vm.arch` | string | Target architecture, such as `cdna3`, `cdna4`, or `rdna4`. |
 
@@ -91,7 +92,7 @@ for coverage, per-CU controls and launch-mode restrictions.
 
 `exec_mode` is matched literally. Only `"clocked"` selects cycle-accurate
 mode. If the field is omitted or set to `"functional"`, `"cycle"`, or any
-other value, rocJITsu runs in functional mode.
+other value, rocjitsu runs in functional mode.
 
 
 ## Component hierarchy and range expansion
@@ -198,7 +199,7 @@ The `configs/` directory ships several ready-to-use topology files:
 | `gfx1250_mi455x_kmd_2node_net.json` | Schematic two-node, one-GPU-per-node RCCL NET fixture. |
 | `gfx1250_mi455x_kmd_4node_2gpu_if.json` | Four-node, two-GPU-per-node mixed P2P/NET fixture; see the [same-host RCCL gate](https://rocm.github.io/rocm-systems/rocjitsu/same-host-pod-rccl-gate/#run-this-gate). |
 | `gfx1100_w7900.json` | Single RDNA3 GPU, standalone simulation. |
-| `gfx1151.json` | Single RDNA3.5 GPU, standalone simulation. |
+| `gfx1151_8060s.json` | Single Radeon 8060S with 40 compute units, standalone simulation. |
 | `gfx1201_r9700.json` | Single RDNA4 GPU, standalone simulation. |
 
 `gfx950_mi355x.json`, `gfx950_mi355x_kmd.json` and `gfx950_mi355x_kmd_2gpu.json` are deprecated copies of the `gfx950_mi350x*` configs. Despite their names, they describe an MI350X (PCI device ID `0x75a0`). They remain only so that existing callers keep working; use the `gfx950_mi350x*` names instead. The `gfx950_mi355x*` configs will later describe an MI355X (PCI device ID `0x75a3`); see [#14644](https://github.com/ROCm/rocm-systems/issues/14644).

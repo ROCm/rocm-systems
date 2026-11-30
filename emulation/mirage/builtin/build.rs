@@ -88,7 +88,6 @@ fn main() {
             .iter()
             .find_map(|(stem, name)| (*stem == chosen.stem).then_some((*name).to_string()))
             .unwrap_or_else(|| chosen.stem.clone());
-        check_name(&name, &chosen.stem);
         if let Some((taken, _)) = presets.get(&name) {
             panic!(
                 "rocjitsu configs {taken}.json and {}.json both want the mirage name \
@@ -114,7 +113,23 @@ fn main() {
     }
 
     let mut output = String::from("pub(crate) static PRESETS: &[Preset] = &[\n");
-    for (name, (stem, config)) in &presets {
+    let mut profiles = BTreeMap::new();
+    for (index, (name, (stem, config))) in presets.iter().enumerate() {
+        let aliases: Vec<String> = config
+            .get("profile_aliases")
+            .map_or_else(Vec::new, |value| {
+                serde_json::from_value(value.clone()).unwrap_or_else(|error| {
+                    panic!("invalid profile_aliases in {stem}.json: {error}")
+                })
+            });
+        for profile_name in std::iter::once(name.clone()).chain(aliases) {
+            check_name(&profile_name, stem);
+            assert!(
+                !profiles.contains_key(&profile_name),
+                "duplicate Mirage profile name {profile_name:?} in {stem}.json"
+            );
+            profiles.insert(profile_name, index);
+        }
         let agent = serde_json::json!({"vm": config["vm"], "topology": config["topology"]});
         serde_json::from_value::<mirage_core::agent::AgentDef>(agent.clone())
             .unwrap_or_else(|error| panic!("invalid agent in {stem}.json: {error}"));
@@ -129,6 +144,12 @@ fn main() {
             config["vm"]["arch"].as_str().unwrap_or_default(),
         )
         .expect("writing to a String cannot fail");
+    }
+    output.push_str("];\n");
+    output.push_str("pub(crate) static PROFILE_PRESETS: &[(&str, &Preset)] = &[\n");
+    for (name, index) in profiles {
+        writeln!(output, "    ({name:?}, &PRESETS[{index}]),")
+            .expect("writing to a String cannot fail");
     }
     output.push_str("];\n");
 
@@ -197,7 +218,7 @@ fn variant_rank(stem: &str) -> u32 {
     rank
 }
 
-/// Refuse a config whose stem mirage could not address a document by.
+/// Check the canonical names and aliases used for builtin profiles.
 ///
 /// Agents and profiles are stored lowercase under `<name>.json` and
 /// restricted to `[A-Za-z0-9._+-]`, so a stem outside that set would
@@ -206,13 +227,11 @@ fn variant_rank(stem: &str) -> u32 {
 /// on a document mirage itself wrote.
 fn check_name(name: &str, stem: &str) {
     use mirage_core::store::{DocKind, validate_name};
-    if let Err(error) = validate_name(DocKind::Agent, name) {
-        panic!("rocjitsu config {stem}.json cannot be a mirage agent: {error}");
+    if let Err(error) = validate_name(DocKind::Profile, name) {
+        panic!("invalid Mirage name in {stem}.json: {error}");
     }
     assert!(
-        DocKind::Agent.canonical(name) == name,
-        "rocjitsu config {stem}.json would be stored as \
-         {:?} rather than {name:?}; give it a lowercase name in ESTABLISHED_NAMES",
-        DocKind::Agent.canonical(name)
+        DocKind::Profile.canonical(name) == name,
+        "Mirage name {name:?} in {stem}.json must be lowercase"
     );
 }
