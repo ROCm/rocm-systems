@@ -155,6 +155,10 @@ def _roctx_mapped_factory(
 ) -> object:
     """Call original and return a marked callable that forwards attributes."""
     if fun is None:
+        fun = kwargs.pop("fun", None)
+    if fun is None:
+        fun = kwargs.pop("f", None)
+    if fun is None:
         decorator = original(*args, **kwargs)
         wrapper = partial(_wrap_mapped_decorator_result, decorator, marker_prefix)
         wrapper._roctx_wrapped = True
