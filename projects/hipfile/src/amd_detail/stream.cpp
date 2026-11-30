@@ -4,12 +4,14 @@
  */
 #include "configuration.h"
 #include "context.h"
+#include "device-guard.h"
 #include "hip.h"
 #include "hipfile.h"
 #include "passkey.h"
 #include "stream.h"
 #include "sys.h"
 
+#include <cstdint>
 #include <hip/hip_runtime_api.h>
 #include <memory>
 #include <mutex>
@@ -36,7 +38,19 @@ hipHostDeleter(void *buffer)
     }
 }
 
-Stream::Stream(const hipStream_t _hip_stream, uint32_t flags, const PassKey<StreamMap> &)
+void
+SignalSlotDeleter::operator()(uint64_t *slot) const noexcept
+{
+    try {
+        DeviceGuard guard{device_id};
+        Context<Hip>::get()->hipFree(slot);
+    }
+    catch (...) {
+        Context<Sys>::get()->syslog(LOG_CRIT, "Error freeing stream signal memory.");
+    }
+}
+
+Stream::Stream(const hipStream_t _hip_stream, uint32_t flags, bool registered, const PassKey<StreamMap> &)
     : hip_stream{_hip_stream}, device_id{0}, fixed_buf_offset{(flags & HIPFILE_STREAM_FIXED_BUF_OFFSET) != 0},
       fixed_file_offset{(flags & HIPFILE_STREAM_FIXED_FILE_OFFSET) != 0},
       fixed_io_size{(flags & HIPFILE_STREAM_FIXED_FILE_SIZE) != 0},
@@ -60,6 +74,15 @@ Stream::Stream(const hipStream_t _hip_stream, uint32_t flags, const PassKey<Stre
     async_buffer.reset(host_ptr);
     async_buffer_dev_ptr = Context<Hip>::get()->hipHostGetDevicePointer(async_buffer.get(), 0);
     async_buffer_size    = buffer_size;
+
+    if (registered &&
+        Context<Hip>::get()->hipDeviceGetAttribute(hipDeviceAttributeCanUseStreamWaitValue, device_id) != 0) {
+        DeviceGuard guard{device_id};
+        signal_slot  = SignalSlot{static_cast<uint64_t *>(Context<Hip>::get()->hipExtMallocWithFlags(
+                                     sizeof(uint64_t), hipMallocSignalMemory)),
+                                 SignalSlotDeleter{device_id}};
+        *signal_slot = 0;
+    }
 }
 
 hipStream_t
@@ -106,7 +129,7 @@ StreamMap::makeRegisteredStream(hipStream_t hip_stream, uint32_t flags)
         return nullptr;
     }
 
-    return std::shared_ptr<Stream>(new Stream(hip_stream, flags, PassKey<StreamMap>{}));
+    return std::shared_ptr<Stream>(new Stream(hip_stream, flags, true, PassKey<StreamMap>{}));
 }
 
 void
@@ -143,7 +166,7 @@ StreamMap::getStream(hipStream_t hip_stream)
 {
     auto itr = StreamMap::from_ptr.find(hip_stream);
     if (StreamMap::from_ptr.end() == itr) {
-        return std::shared_ptr<Stream>(new Stream(hip_stream, 0, PassKey<StreamMap>{}));
+        return std::shared_ptr<Stream>(new Stream(hip_stream, 0, false, PassKey<StreamMap>{}));
     }
 
     return itr->second;
@@ -165,6 +188,18 @@ size_t
 Stream::asyncBufferSize() const
 {
     return async_buffer_size;
+}
+
+uint64_t *
+Stream::signalSlot() const
+{
+    return signal_slot.get();
+}
+
+uint64_t
+Stream::nextSignalTarget()
+{
+    return ++signal_counter;
 }
 
 StreamMap::~StreamMap()
