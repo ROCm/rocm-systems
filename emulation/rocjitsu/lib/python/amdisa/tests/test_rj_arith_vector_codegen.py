@@ -73,6 +73,20 @@ def test_binary_bindings_have_both_wave_apis_and_clamp(arch, name):
     )
 
 
+@pytest.mark.parametrize(
+    'arch', ['rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4', 'cdna5', 'cdna3', 'cdna4']
+)
+def test_wave32_vop3_operand_specializations(arch):
+    add = gen_vector32(context(arch, 'V_ADD_LSHL_U32', ['d'], ['a', 'b', 's'], True))
+    select = gen_vector32(context(arch, 'V_CNDMASK_B32', ['d'], ['a', 'b', 's'], True))
+    wave32 = arch.startswith('rdna') or arch == 'cdna5'
+    assert ('try_add_shift2(wf, d, a, b)' in add) == wave32
+    assert ('try_cndmask_inplace_ones(wf, d, b, condition_mask)' in select) == wave32
+    assert select.count('read_wave_mask_scalar(s, wf)') == 1
+    assert 'rj_arith_v_add_lshl_u32_w64' in add
+    assert 'rj_arith_v_cndmask_b32_w64' in select
+
+
 def test_unmigrated_routing_and_operand_shapes_keep_existing_path():
     for arch in ('rdna1', 'rdna2', 'rdna3_5', 'cdna1', 'cdna2'):
         assert (

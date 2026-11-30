@@ -7426,6 +7426,52 @@ TEST(Gfx1250AddrCalcTest, VbufferRangeCheckDoesNotWrapAt45Bits) {
   EXPECT_EQ(range_state.per_lane_addr[4], 0ULL);
 }
 
+TEST(Gfx1250AddrCalcTest, LinearDwordStoresKeepTheFullBoundsAndLaneMask) {
+  amdgpu::GpuMemory mem("store_bounds_mem");
+  amdgpu::L2Cache l2("store_bounds_l2");
+  amdgpu::ComputeUnitCore::Config cfg{};
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
+  cfg.num_wf_slots = 1;
+  cfg.sgprs_per_wf = 128;
+  cfg.vgprs_per_wf = 16;
+  cfg.lds_size_kb = 64;
+  auto cu = amdgpu::ComputeUnitCore::create("store_bounds_cu", cfg, &mem, &l2);
+  auto *wf = cu->dispatch_wf(0, 0, 128, 16);
+  ASSERT_NE(wf, nullptr);
+  ASSERT_NE(wf, nullptr);
+  cdna5::VbufferMachineInst inst{};
+  inst.rsrc = 40;
+  inst.soffset = 4;
+  inst.ioffset = 1;
+  inst.offen = 1;
+  inst.vaddr = 4;
+  cu->write_sgpr(wf->sgpr_alloc().base + 4, 3);
+  wf->set_exec(UINT32_MAX);
+  const uint32_t base = wf->vgpr_alloc().base;
+  constexpr uint64_t global = 0x1'0000'0000;
+  for (uint32_t lane = 0; lane < 32; ++lane) {
+    cu->write_vgpr(base + 4, lane, lane % 2 ? 4 * lane : UINT32_MAX);
+  }
+  for (uint64_t bound : {uint64_t{4}, uint64_t{64}, global + 6, global + 7, global + 32}) {
+    SCOPED_TRACE(bound);
+    write_gfx1250_buffer_resource(*cu, *wf, 40, encode_gfx1250_buffer_resource(global, bound));
+    amdgpu::VectorMemState store(amdgpu::GLOBAL_MEM);
+    store.elem_size = 4;
+    store.num_elems = 1;
+    store.is_load = false;
+    cdna5::mubuf_calculate_addresses(inst, *wf, store);
+    uint64_t valid_lanes = 0;
+    for (uint32_t lane = 0; lane < 32; ++lane) {
+      const uint64_t offset = lane % 2 ? 4 * lane : UINT32_MAX;
+      const bool valid = 4 + offset + 4 <= bound;
+      valid_lanes |= uint64_t{valid} << lane;
+      EXPECT_EQ(store.per_lane_addr[lane], valid ? global + 4 + offset : 0);
+    }
+    EXPECT_EQ(store.lane_mask, valid_lanes);
+    expect_element_lane_masks(store.element_lane_masks, {valid_lanes});
+  }
+}
+
 TEST(Gfx1250AddrCalcTest, VbufferRangeCheckAcceptsExactEndOnly) {
   amdgpu::GpuMemory mem("gfx1250_vbuffer_exact_end_mem");
   amdgpu::L2Cache l2("gfx1250_vbuffer_exact_end_l2");
