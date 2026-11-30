@@ -8,7 +8,7 @@ import sys
 import pandas as pd
 import pytest
 
-from ml_api_tracing.analyze.call_tree import iter_call_tree_paths
+from ml_api_tracing.analyze.call_tree_walk import iter_call_tree_paths
 from ml_api_tracing.analyze.definitions import CallTreeNode, KernelStats
 from ml_api_tracing.analyze.selection import (
     analyze_dispatch_ids_from_pmc_keys,
@@ -134,6 +134,7 @@ def test_select_operators_preserves_payload_and_overlapping_matches_once(
     addmm.start_timestamp = 10.0
     addmm.end_timestamp = 60.0
     addmm.kernel_launches = 1
+    addmm.total_duration_ns = 50.0
     addmm.total_duration_ms = 50.0 * 1e-6
     addmm.min_dispatch_ns = 50.0
     addmm.max_dispatch_ns = 50.0

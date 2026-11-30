@@ -6,7 +6,7 @@
 import math
 import shutil
 import textwrap
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 from tabulate import tabulate
@@ -14,8 +14,8 @@ from tabulate import tabulate
 from ml_api_tracing.analyze.call_tree import (
     copy_matched_operator_subtree,
     fold_identical_sibling_subtrees,
-    iter_call_tree_paths,
 )
+from ml_api_tracing.analyze.call_tree_walk import iter_call_tree_paths, iter_pre_order
 from ml_api_tracing.analyze.definitions import CallTreeForest, CallTreeNode
 from ml_api_tracing.analyze.operator_patterns import operator_backend_labels
 from ml_api_tracing.analyze.selection import kernel_ids_from_top
@@ -384,9 +384,8 @@ def show_call_tree(call_trees: CallTreeForest, kernel_ids: Dict[str, int]) -> No
         print_wrapped_tree_line("", heading)
         for variant_line in format_args_variant_lines(root):
             print_wrapped_tree_line("", variant_line)
-        children = fold_identical_sibling_subtrees(root.children)
-        for child_index, child in enumerate(children):
-            child_is_last = (child_index == len(children) - 1) and not root.kernels
+        for child_index, child in enumerate(root.children):
+            child_is_last = (child_index == len(root.children) - 1) and not root.kernels
             print_operator_node(child, kernel_ids, is_last=child_is_last)
         _print_node_kernels(root, "", kernel_ids)
 
@@ -465,36 +464,33 @@ def show_operator_summary(summary_df: pd.DataFrame) -> None:
     )
 
 
-class _PrintStep(NamedTuple):
-    """A tree line to print, or a printed node's kernel lines to print next."""
-
-    node: CallTreeNode
-    indent: str
-    is_last: bool = True
-    kernels_only: bool = False
-
-
 def print_operator_node(
     node: CallTreeNode,
     kernel_ids: Dict[str, int],
     is_last: bool = True,
     parent_pipes: str = "",
 ) -> None:
-    """Print a node and its descendants, folding identical sibling subtrees."""
-    steps = [_PrintStep(node, parent_pipes, is_last)]
-    while steps:
-        step = steps.pop()
-        if step.kernels_only:
-            _print_node_kernels(step.node, step.indent, kernel_ids)
+    """Print a node, then its children, then its kernels."""
+    # A step prints a node's line, or only its kernels (is_last is unused then).
+    pending = [(node, is_last, parent_pipes, False)]
+    while pending:
+        current, current_is_last, indent, kernels_only = pending.pop()
+        if kernels_only:
+            _print_node_kernels(current, indent, kernel_ids)
             continue
-        children_indent = _print_operator_line(step.node, step.is_last, step.indent)
-        children = fold_identical_sibling_subtrees(step.node.children)
-        # Steps pop in reverse, so the kernel lines print after the children.
-        steps.append(_PrintStep(step.node, children_indent, kernels_only=True))
-        has_kernels = len(step.node.kernels) > 0
-        for index in reversed(range(len(children))):
-            child_is_last = index == len(children) - 1 and not has_kernels
-            steps.append(_PrintStep(children[index], children_indent, child_is_last))
+        children_indent = _print_operator_line(current, current_is_last, indent)
+        # The kernels print after the children, so push them first: steps pop
+        # in reverse order.
+        pending.append((current, True, children_indent, True))
+        last_index = len(current.children) - 1
+        for index in reversed(range(len(current.children))):
+            child_is_last = index == last_index and not current.kernels
+            pending.append((
+                current.children[index],
+                child_is_last,
+                children_indent,
+                False,
+            ))
 
 
 def _print_operator_line(node: CallTreeNode, is_last: bool, indent: str) -> str:
@@ -546,7 +542,7 @@ def _operator_listing_view(
     matched_nodes = [
         node
         for roots in call_trees.values()
-        for node, _path in iter_call_tree_paths(roots)
+        for node in iter_pre_order(roots)
         if node.backend in backends
     ]
     return copy_matched_operator_subtree(call_trees, matched_nodes)

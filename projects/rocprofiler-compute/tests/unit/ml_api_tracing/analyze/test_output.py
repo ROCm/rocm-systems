@@ -275,7 +275,7 @@ def test_print_operator_node_long_kernel_wraps(capsys):
     assert not any(line.strip().startswith("(id 7)") for line in output_lines)
 
 
-def test_print_operator_node_folds_identical_children(capsys):
+def test_show_call_tree_folds_identical_children(capsys):
     first = CallTreeNode(name="aten::addmm", file_name="net.py", line_number=10)
     first.invocation_ids.add("1")
     first.kernels["addmm"] = KernelStats(
@@ -298,7 +298,7 @@ def test_print_operator_node_folds_identical_children(capsys):
     rollup_node_stats(first)
     rollup_node_stats(second)
     rollup_node_stats(parent)
-    print_operator_node(parent, {})
+    show_call_tree({"1": [parent]}, {})
     output = capsys.readouterr().out
     assert output.count("aten::addmm") == 1
     assert "calls: 2" in output
@@ -948,26 +948,19 @@ def test_build_operator_summary_skips_cpu_only_nodes_and_handles_zero_root_total
 
 
 def test_print_operator_node_handles_nesting_deeper_than_the_recursion_limit(capsys):
-    # Printing folds every level, so its cost grows with the square of the
-    # depth. A lower limit keeps this test fast while the depth stays above it.
-    original_limit = sys.getrecursionlimit()
-    sys.setrecursionlimit(250)
-    try:
-        nesting = 500
+    nesting = sys.getrecursionlimit() + 100
+    node = CallTreeNode(
+        name="leaf",
+        kernels={"gemm": KernelStats(1, 10.0, 10.0, 10.0)},
+        invocation_ids={"0"},
+    )
+    for level in range(nesting - 1):
         node = CallTreeNode(
-            name="leaf",
-            kernels={"gemm": KernelStats(1, 10.0, 10.0, 10.0)},
-            invocation_ids={"0"},
+            name=f"op{level}", children=[node], invocation_ids={str(level)}
         )
-        for level in range(nesting - 1):
-            node = CallTreeNode(
-                name=f"op{level}", children=[node], invocation_ids={str(level)}
-            )
-        rollup_node_stats(node)
+    rollup_node_stats(node)
 
-        print_operator_node(node, {"gemm": 0})
-    finally:
-        sys.setrecursionlimit(original_limit)
+    print_operator_node(node, {"gemm": 0})
 
     output = capsys.readouterr().out
     operator_lines = [

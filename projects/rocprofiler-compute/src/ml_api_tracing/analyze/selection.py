@@ -7,10 +7,8 @@ from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 
-from ml_api_tracing.analyze.call_tree import (
-    copy_matched_operator_subtree,
-    iter_call_tree_paths,
-)
+from ml_api_tracing.analyze.call_tree import copy_matched_operator_subtree
+from ml_api_tracing.analyze.call_tree_walk import iter_call_tree_paths, iter_pre_order
 from ml_api_tracing.analyze.definitions import CallTreeForest, CallTreeNode
 from utils.pattern_matching import fnmatch_glob_matches
 
@@ -118,11 +116,9 @@ def _collect_glob_matched_nodes(
 
 
 def _pmc_group_keys_from_node(node: CallTreeNode) -> List[Tuple]:
-    pmc_group_keys: List[Tuple] = []
-    stack = [node]
-    while stack:
-        current = stack.pop()
-        for stats in current.kernels.values():
-            pmc_group_keys.extend(stats.pmc_group_keys)
-        stack.extend(reversed(current.children))
-    return pmc_group_keys
+    return [
+        key
+        for current in iter_pre_order([node])
+        for stats in current.kernels.values()
+        for key in stats.pmc_group_keys
+    ]

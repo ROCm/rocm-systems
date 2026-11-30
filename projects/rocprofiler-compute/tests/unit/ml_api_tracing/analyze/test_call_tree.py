@@ -12,14 +12,18 @@ from ml_api_tracing.analyze.call_tree import (
     attach_unlocated_trees_by_launcher_thread,
     copy_matched_operator_subtree,
     fold_identical_sibling_subtrees,
-    iter_call_tree_paths,
     nest_marker_intervals,
     prune_cpu_only_call_trees,
     record_missing_source_location_errors,
     rollup_node_stats,
     validate_all_markers_nested,
 )
-from ml_api_tracing.analyze.definitions import CallTreeNode, KernelStats, NodeRollup
+from ml_api_tracing.analyze.call_tree_walk import (
+    iter_call_tree_paths,
+    iter_post_order,
+    iter_pre_order,
+)
+from ml_api_tracing.analyze.definitions import CallTreeNode, KernelStats
 from ml_api_tracing.analyze.errors import (
     KernelSequenceLengthMismatchError,
     LauncherThreadNotFoundError,
@@ -201,19 +205,15 @@ def test_nest_overlap_raises():
 def test_rollup_leaf_node():
     node = CallTreeNode(name="leaf")
     node.kernels["kern_a"] = KernelStats(launches=2, total_duration_ns=1000.0)
-    rollup = rollup_node_stats(node)
-    assert rollup.launches == 2
-    assert rollup.total_duration_ns == 1000.0
+    rollup_node_stats(node)
     assert node.kernel_launches == 2
+    assert node.total_duration_ns == 1000.0
 
 
 def test_rollup_leaf_node_with_no_min_max_returns_none():
     node = CallTreeNode(name="leaf")
     node.kernels["kern"] = KernelStats(launches=1, total_duration_ns=0.0)
-    rollup = rollup_node_stats(node)
-    assert isinstance(rollup, NodeRollup)
-    assert rollup.min_dispatch_ns is None
-    assert rollup.max_dispatch_ns is None
+    rollup_node_stats(node)
     assert node.min_dispatch_ns is None
     assert node.max_dispatch_ns is None
     assert node.mean_dispatch_ns == 0.0
@@ -221,8 +221,8 @@ def test_rollup_leaf_node_with_no_min_max_returns_none():
 
 def test_rollup_leaf_node_with_zero_launches_has_mean_none():
     node = CallTreeNode(name="leaf")
-    rollup = rollup_node_stats(node)
-    assert rollup.launches == 0
+    rollup_node_stats(node)
+    assert node.kernel_launches == 0
     assert node.mean_dispatch_ns is None
 
 
@@ -543,13 +543,50 @@ def test_rollup_includes_children_and_updates_existing_aggregate_fields():
         total_duration_ms=99.0,
     )
 
-    rolled = rollup_node_stats(parent)
+    rollup_node_stats(parent)
 
-    assert rolled == NodeRollup(3, 40.0, 5.0, 25.0)
     assert parent.kernel_launches == 3
+    assert parent.total_duration_ns == 40.0
+    assert (parent.min_dispatch_ns, parent.max_dispatch_ns) == (5.0, 25.0)
     assert parent.total_duration_ms == pytest.approx(0.00004)
     assert parent.mean_dispatch_ns == pytest.approx(40.0 / 3)
     assert child.kernel_launches == 1
+
+
+def small_forest():
+    """Return roots a and e, where a has children b (with child c) and d."""
+    c = CallTreeNode("c")
+    b = CallTreeNode("b", children=[c])
+    d = CallTreeNode("d")
+    a = CallTreeNode("a", children=[b, d])
+    return [a, CallTreeNode("e")]
+
+
+def test_iter_pre_order_visits_parents_before_children_in_sibling_order():
+    assert [node.name for node in iter_pre_order(small_forest())] == [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+    ]
+
+
+def test_iter_post_order_visits_children_before_parents_in_sibling_order():
+    assert [node.name for node in iter_post_order(small_forest())] == [
+        "c",
+        "b",
+        "d",
+        "a",
+        "e",
+    ]
+
+
+def test_iter_post_order_allows_replacing_children_while_iterating():
+    roots = small_forest()
+    for node in iter_post_order(roots):
+        node.children = []
+    assert all(not node.children for node in roots)
 
 
 def test_iter_call_tree_paths_visits_depth_first_in_sibling_order():
@@ -650,6 +687,41 @@ def test_copy_matched_operator_subtree_keeps_ancestors_and_descendants():
     assert [child.name for child in copied_a.children[0].children] == ["C"]
 
 
+def test_fold_merges_siblings_that_differ_only_in_how_often_a_child_repeats():
+    def relu(invocation):
+        return leaf_operator(
+            "relu", invocation, 10.0, kernel="relu_kernel", line_number=52
+        )
+
+    def operator(name, invocation, children):
+        node = CallTreeNode(
+            name, children=children, file_name="net.py", line_number=50, backend="torch"
+        )
+        node.invocation_ids.add(invocation)
+        return node
+
+    first_linear = operator(
+        "linear",
+        "1",
+        [
+            operator("conv", "2", [relu("3"), relu("4")]),
+            operator("conv", "5", [relu("6")]),
+        ],
+    )
+    second_linear = operator("linear", "7", [operator("conv", "8", [relu("9")])])
+    forward = operator("forward", "0", [first_linear, second_linear])
+    rollup_node_stats(forward)
+
+    folded = fold_identical_sibling_subtrees([forward])
+
+    (linear,) = folded[0].children
+    (conv,) = linear.children
+    (merged_relu,) = conv.children
+    assert [node.call_count for node in (linear, conv, merged_relu)] == [2, 3, 4]
+    assert merged_relu.kernels["relu_kernel"].launches == 4
+    assert fold_identical_sibling_subtrees(folded)[0].children[0].call_count == 2
+
+
 def test_fold_identical_sibling_subtrees_merges_args_variants():
     first = leaf_operator("aten::addmm", "1", 2_000_000.0)
     first.args_invocations["(self=float32[2x2])"] = {"1"}
@@ -739,14 +811,14 @@ def test_traversals_handle_nesting_deeper_than_the_recursion_limit():
     validate_all_markers_nested(trace_df, forest)
     prune_cpu_only_call_trees(forest)
     root = forest["1"][0]
-    rolled = rollup_node_stats(root)
+    rollup_node_stats(root)
     twin = copy_matched_operator_subtree(forest, [root])["1"][0]
     folded = fold_identical_sibling_subtrees([root, twin])
 
     assert errors == []
     assert list(forest) == ["1"]
     assert chain_depth(root) == 2 * depth + 1
-    assert rolled.launches == 2
+    assert root.kernel_launches == 2
     assert len(folded) == 1
     assert chain_depth(folded[0]) == 2 * depth + 1
     assert folded[0].kernel_launches == 4
