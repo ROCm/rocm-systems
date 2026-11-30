@@ -1002,8 +1002,6 @@ The Torch trace feature currently has the following limitations:
 
 * The ``--trace-ml-api torch`` option requires the application to be a Python command or Python script.
 
-* The workload's Python version must match the Python version used by ``roctx``.
-
 * This feature adds instrumentation overhead to track operator boundaries. For performance-critical measurements, consider profiling without this option first.
 
 If PyTorch and ROCm come from different installations, the workload aborts while
@@ -1162,9 +1160,10 @@ thread-local, and there is no timestamp fallback in analyze.
 Requirements
 ------------
 
-JAX trace has the same requirements and limitations as Torch trace (see
-:ref:`torch-trace-requirements` and :ref:`torch-trace-limitations`), with a
-valid ROCm JAX installation required in place of PyTorch.
+* ROCm JAX in the profiling environment. See `Install JAX for ROCm
+  <https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/frameworks/jax/install.html>`_.
+  JAX 0.11 requires ``numpy`` 2.1 or later.
+* The application must be a Python script or a Python command.
 
 Usage
 -----
@@ -1195,6 +1194,8 @@ included, so ``user`` is not a profile value.
 
    ML API trace is currently an experimental feature. You must pass
    ``--experimental`` when using it.
+
+The workload's Python version must match the Python version used by ``roctx``.
 
 .. code-block:: shell-session
 
