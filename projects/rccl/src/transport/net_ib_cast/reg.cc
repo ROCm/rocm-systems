@@ -6,6 +6,10 @@
  *************************************************************************/
 
 #include "common_cast.h"
+#include <type_traits>
+
+static_assert(std::is_trivially_copyable<ncclIbMr>::value,
+              "ncclIbMr must be trivially copyable for cache entry moves");
 
 // File-local helper. IB-CAST is a self-contained fork of net_ib; mark static so
 // it does not collide with net_ib/reg.cc's identically-named definition at link time.
