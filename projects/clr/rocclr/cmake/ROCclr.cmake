@@ -75,8 +75,20 @@ target_sources(rocclr PRIVATE
 
 find_package(Git)
 
+option(THEROCK_PIN_ROCCLR_GITHASH
+  "Diagnostic: pin ROCCLR_VERSION_GITHASH to a fixed placeholder instead of the \
+checked-out commit's short hash. runtime.cpp (the sole consumer of this macro) links \
+into nearly every HIP consumer, so with this OFF (default), the embedded hash makes \
+that one object file's bytes -- and therefore the checksum of nearly every test \
+binary -- change on every commit, even when runtime.cpp itself is untouched. Intended \
+for checksum-based test-selection tooling that needs a stable baseline across \
+commits; never for production/shared builds, where the real commit hash is useful \
+version info." OFF)
+
 set(ROCCLR_VERSION_GITHASH "not_found")
-if(GIT_FOUND)
+if(THEROCK_PIN_ROCCLR_GITHASH)
+  set(ROCCLR_VERSION_GITHASH "pinned")
+elseif(GIT_FOUND)
   # Get commit short hash
   execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse --short HEAD
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
