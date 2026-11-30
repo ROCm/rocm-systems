@@ -191,9 +191,9 @@ const char *hipFileGetOpErrorString(hipFileOpError_t status);
 // In C++17 and C23 and up, we can make that emit a warning.
 #if (defined(__cplusplus) && __cplusplus >= 201703L) ||                                                      \
     (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
-#define __HIPFILE_NODISCARD [[nodiscard]]
+#define HIPFILE_NODISCARD [[nodiscard]]
 #else
-#define __HIPFILE_NODISCARD
+#define HIPFILE_NODISCARD
 #endif
 
 /*!
@@ -203,7 +203,7 @@ const char *hipFileGetOpErrorString(hipFileOpError_t status);
  * @note This struct has the `[[nodiscard]]` attribute in C++ >= 17 and
  *       C >= 23 so unhandled return values will generate warnings
  */
-typedef struct __HIPFILE_NODISCARD hipFileError {
+typedef struct HIPFILE_NODISCARD hipFileError {
     hipFileOpError_t err;         //!< Errors related to hipFile or the GPU IO driver
     hipError_t       hip_drv_err; //!< Errors related to the GPU driver
 } hipFileError_t;
@@ -1335,7 +1335,7 @@ HIPFILE_API
 hipFileError_t hipFileGetStatsL3(hipFileStatsLevel3_t *stats);
 
 // Not a part of the public API
-#undef __HIPFILE_NODISCARD
+#undef HIPFILE_NODISCARD
 
 #ifdef __cplusplus
 }
