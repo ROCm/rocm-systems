@@ -127,6 +127,7 @@ add_executable(basic_api_test_local
     devcomm_cache_test.cc
     memcpy3d_test.cc
     validated_config_test.cc
+    pipe_tdm_tile_test.cu
     test_helpers.cu
     ${SRCS}
 )
