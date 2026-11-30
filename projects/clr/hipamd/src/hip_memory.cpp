@@ -1572,7 +1572,7 @@ hipError_t hipMemcpyToSymbol_common(const void* symbol, const void* src, size_t 
   CHECK_STREAM_CAPTURING();
 
   if (kind != hipMemcpyHostToDevice && kind != hipMemcpyDeviceToDevice &&
-      kind != hipMemcpyDeviceToDeviceNoCU) {
+      kind != hipMemcpyDeviceToDeviceNoCU && kind != hipMemcpyDefault) {
     HIP_RETURN(hipErrorInvalidMemcpyDirection);
   }
 
@@ -1607,7 +1607,7 @@ hipError_t hipMemcpyFromSymbol_common(void* dst, const void* symbol, size_t size
   CHECK_STREAM_CAPTURING();
 
   if (kind != hipMemcpyDeviceToHost && kind != hipMemcpyDeviceToDevice &&
-      kind != hipMemcpyDeviceToDeviceNoCU) {
+      kind != hipMemcpyDeviceToDeviceNoCU && kind != hipMemcpyDefault) {
     HIP_RETURN(hipErrorInvalidMemcpyDirection);
   }
 
@@ -1642,7 +1642,7 @@ hipError_t hipMemcpyToSymbolAsync_common(const void* symbol, const void* src, si
   STREAM_CAPTURE(hipMemcpyToSymbolAsync, stream, symbol, src, sizeBytes, offset, kind);
 
   if (kind != hipMemcpyHostToDevice && kind != hipMemcpyDeviceToDevice &&
-      kind != hipMemcpyDeviceToDeviceNoCU) {
+      kind != hipMemcpyDeviceToDeviceNoCU && kind != hipMemcpyDefault) {
     return hipErrorInvalidMemcpyDirection;
   }
 
@@ -1676,7 +1676,7 @@ hipError_t hipMemcpyFromSymbolAsync_common(void* dst, const void* symbol, size_t
   STREAM_CAPTURE(hipMemcpyFromSymbolAsync, stream, dst, symbol, sizeBytes, offset, kind);
 
   if (kind != hipMemcpyDeviceToHost && kind != hipMemcpyDeviceToDevice &&
-      kind != hipMemcpyDeviceToDeviceNoCU) {
+      kind != hipMemcpyDeviceToDeviceNoCU && kind != hipMemcpyDefault) {
     return hipErrorInvalidMemcpyDirection;
   }
 
