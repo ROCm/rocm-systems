@@ -44,7 +44,7 @@ The following rules are enforced on all files in `src/` (see `pyproject.toml` fo
 ### Type Annotations
 
 Write annotations in the form Python 3.8 accepts, as
-[Python 3.8 Compatible Syntax](../../PYTHON_CODING_STYLE.md#python-38-compatible-syntax)
+[Python 3.8 Compatible Syntax](../../docs_internal/python-coding-style.md#python-38-compatible-syntax)
 describes.
 
 ```python

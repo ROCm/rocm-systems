@@ -16,7 +16,7 @@ nesting, code organization, and testing conventions.
 
 ## C++ Code Style
 
-Read and follow **[`CPP_CODING_STYLE.md`](CPP_CODING_STYLE.md)** before generating
+Read and follow **[`docs_internal/cpp-coding-style.md`](docs_internal/cpp-coding-style.md)** before generating
 or modifying any C++ or CMake code. It indexes one file per topic under
 `.ai/rules/cpp/`, covering the language version, performance, testability,
 callback boundaries, naming, comments, STL usage, and CMake.

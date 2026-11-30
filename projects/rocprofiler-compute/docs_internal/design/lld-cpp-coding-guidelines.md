@@ -41,8 +41,8 @@
   line of it, and nobody rereads it.
 - So we split it by topic. Each file is short enough to read in one sitting and
   short enough to link to in a review comment.
-- The files live under `.ai/rules/cpp/`. `CPP_CODING_STYLE.md` at the project
-  root is the table of contents.
+- The files live under `.ai/rules/cpp/`. `docs_internal/cpp-coding-style.md` is the
+  table of contents.
 
 | File | Source | What it covers |
 | --- | --- | --- |
@@ -131,7 +131,7 @@ Dropped:
 
 - Add `.ai/rules/cpp/`, one file per row in the table above. That is where the
   detail lives.
-- Add `CPP_CODING_STYLE.md` at the project root. It is both the table of
+- Add `docs_internal/cpp-coding-style.md`. It is both the table of
   contents and the version a person reads. It states that a review flags only
   what the change introduces or moves, and that untouched code is not rewritten
   to comply.
@@ -139,7 +139,7 @@ Dropped:
   - Short enough to skim and to keep current.
   - No second index inside `.ai/rules/cpp/`. Two tables of contents drift.
 - Add a "C++ Code Style" section to `AGENTS.md` pointing at
-  `CPP_CODING_STYLE.md`. Every AI tool shim routes through `AGENTS.md`.
+  `docs_internal/cpp-coding-style.md`. Every AI tool shim routes through `AGENTS.md`.
 - Add a Cursor rule beside the Python one, scoped to C++ globs.
 - Add a C++ row to the guidelines table in `CONTRIBUTING.md`, pointing at
-  `CPP_CODING_STYLE.md`.
+  `docs_internal/cpp-coding-style.md`.

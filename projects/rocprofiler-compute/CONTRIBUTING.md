@@ -310,8 +310,8 @@ ROCm Compute Profiler uses [Ruff](https://docs.astral.sh/ruff/) for linting and 
 
 | Topic | Source of Truth |
 |-------|-----------------|
-| Function design, naming, code organization | [Python Coding Style Guidelines](PYTHON_CODING_STYLE.md) |
-| C++ and CMake conventions | [C++ Coding Style Guidelines](CPP_CODING_STYLE.md) |
+| Function design, naming, code organization | [Python Coding Style Guidelines](docs_internal/python-coding-style.md) |
+| C++ and CMake conventions | [C++ Coding Style Guidelines](docs_internal/cpp-coding-style.md) |
 | Ruff configuration (enforced rules, ignores, formatting) | [`pyproject.toml`](pyproject.toml) |
 | YAML metric equation formatting | [YAML Metric Equation Formatting](#yaml-metric-equation-formatting) |
 
@@ -379,7 +379,7 @@ For instructions on building and testing changes to files under the `docs/` fold
 Customers read `docs/how-to/`, `CHANGELOG.md`, and the CLI help.
 
 - Write short, complete sentences in plain English. Say what the user sees and what to do.
-- Leave out internals such as marker formats, class names, and processing steps. Put those in `docs/design/`.
+- Leave out internals such as marker formats, class names, and processing steps. Put those in `docs_internal/design/`.
 - Add a changelog entry only for a change users can notice: a new or changed option, output, or requirement, or a fixed bug they could hit. Skip tests, samples, refactors, and dropped support for older workloads.
 
 ## Metrics Management

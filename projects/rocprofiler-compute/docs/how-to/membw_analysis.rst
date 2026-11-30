@@ -206,7 +206,7 @@ For deeper analysis beyond the guided output:
   </conceptual/cdna/l2-cache>` and :doc:`Vector L1 cache
   </conceptual/cdna/vector-l1-cache>` conceptual pages describe the
   cache hierarchy and how data moves through it.
-* **Design document**: `hld-membw-guided-analysis-in-memchart.md <https://github.com/ROCm/rocm-systems/tree/develop/projects/rocprofiler-compute/docs/design/hld-membw-guided-analysis-in-memchart.md>`_
+* **Design document**: `hld-membw-guided-analysis-in-memchart.md <https://github.com/ROCm/rocm-systems/tree/develop/projects/rocprofiler-compute/docs_internal/design/hld-membw-guided-analysis-in-memchart.md>`_
   describes the bottleneck tree structure and threshold semantics.
 
 Terminal width
