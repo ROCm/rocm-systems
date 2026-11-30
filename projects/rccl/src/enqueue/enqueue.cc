@@ -2499,6 +2499,10 @@ static ncclResult_t addPersistentPlanRef(struct ncclComm* comm, struct ncclCudaG
 
 NCCL_PARAM(GraphStreamOrdering, "GRAPH_STREAM_ORDERING", NCCL_CONFIG_UNDEF_INT);
 RCCL_PARAM(AddonDoneEventOrdering, "ADDON_DONE_EVENT_ORDERING", 1);
+// Fusing doneEvent into the kernel dispatch (stopEvent) deadlocks under rocprofiler-sdk inline queue interposition
+// (e.g. torch.profiler with CUDA activities): the event rides on a dispatch completion signal that the profiler
+// releases from a small CPU thread pool. Default off: record doneEvent with a separate hipEventRecord.
+RCCL_PARAM(FusedDoneEvent, "FUSED_DONE_EVENT", 0);
 
 namespace {
 enum ncclImplicitOrder {
@@ -2654,7 +2658,7 @@ ncclResult_t rcclAddonLaunchBegin(struct ncclComm* comm, cudaStream_t stream, st
   // records instead, exactly as the native general path does.
   if (state->capturing) {
     NCCLCHECK(rcclAddonCaptureOrderBegin(comm, stream, state));
-  } else if (state->doneEventOrdering) {
+  } else if (state->doneEventOrdering && rcclParamFusedDoneEvent() != 0) {
     state->eventOffered = true;
     comm->addonStopEvent = comm->doneEvent;
   }
@@ -3033,12 +3037,14 @@ ncclResult_t ncclLaunchKernel(struct ncclComm* comm, struct ncclKernelPlan* plan
     if (userKernelEvent) CUDACHECKGOTO(cudaEventRecord(plan->launchCompletionEvent, launchStream), ret, do_return);
     latency_profiler::collTraceRecordStartEvent(comm, launchStream, event.get());
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
-    // Sizes are work-items (grid*block), not blocks. Passing doneEvent as stopEvent fuses the record into the
-    // dispatch, so no separate hipEventRecord. Fast path only: graph capture never binds a fused stopEvent.
+    // Sizes are work-items (grid*block), not blocks. With RCCL_FUSED_DONE_EVENT=1, doneEvent is passed as stopEvent
+    // and fuses the record into the dispatch; otherwise it is recorded separately. Graph capture never binds a fused stopEvent.
+    const bool fuseDoneEvent = rcclParamFusedDoneEvent() != 0;
     CUDACHECKGOTO(hipExtModuleLaunchKernel(fn, grid.x * block.x, grid.y * block.y, grid.z * block.z, block.x, block.y,
                                            block.z, smem, launchStream, nullptr, extra, /*startEvent=*/nullptr,
-                                           /*stopEvent=*/comm->doneEvent, /*flags=*/0),
+                                           /*stopEvent=*/fuseDoneEvent ? comm->doneEvent : nullptr, /*flags=*/0),
                   ret, do_return);
+    if (!fuseDoneEvent) CUDACHECKGOTO(hipEventRecord(comm->doneEvent, launchStream), ret, do_return);
 #else
     CUCHECKGOTO(cuLaunchKernel(fn, grid.x, grid.y, grid.z, block.x, block.y, block.z, smem, launchStream, nullptr,
                                extra),
