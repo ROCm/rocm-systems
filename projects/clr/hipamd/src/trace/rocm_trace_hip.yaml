@@ -82,7 +82,7 @@ apis:
   hipDevSmResourceSplit:
     out: [arg_result]
   hipDevSmResourceSplitByCount:
-    out: [arg_result]
+    out: [nbGroups]
   hipDeviceCanAccessPeer:
     out: [canAccessPeer]
   hipDeviceComputeCapability:
@@ -143,10 +143,6 @@ apis:
     out: [phGraphNode]
   hipDrvGraphMemcpyNodeGetParams:
     out: [nodeParams]
-  hipDrvGraphMemcpyNodeSetParams:
-    out: [nodeParams]
-  hipDrvPointerGetAttributes:
-    out: [data]
   hipEventCreate:
     out: [event]
   hipEventCreateWithFlags:
@@ -163,12 +159,12 @@ apis:
     out: [stream]
   hipExtGetLinkTypeAndHopCount:
     out: [hopcount, linktype]
+  hipExtHostAlloc:
+    out: [ptr]
   hipExtMallocWithFlags:
     out: [ptr]
   hipExtStreamCreateWithCUMask:
     out: [stream]
-  hipExtStreamGetCUMask:
-    out: [cuMask]
   hipExternalMemoryGetMappedBuffer:
     out: [devPtr]
   hipExternalMemoryGetMappedMipmappedArray:
@@ -178,7 +174,7 @@ apis:
   hipFuncGetAttributes:
     out: [attr]
   hipGLGetDevices:
-    out: [pHipDeviceCount, pHipDevices]
+    out: [pHipDeviceCount]
   hipGetDevice:
     out: [deviceId]
   hipGetDeviceCount:
@@ -187,6 +183,8 @@ apis:
     out: [flags]
   hipGetDriverEntryPoint:
     out: [driverStatus, funcPtr]
+  hipGetDriverEntryPoint_spt:
+    out: [funcPtr, status]
   hipGetErrorName:
     strings: [result]
   hipGetErrorString:
@@ -196,6 +194,8 @@ apis:
   hipGetMipmappedArrayLevel:
     out: [levelArray]
   hipGetProcAddress:
+    out: [pfn, symbolStatus]
+  hipGetProcAddress_spt:
     out: [pfn, symbolStatus]
   hipGetSymbolAddress:
     out: [devPtr]
@@ -258,15 +258,15 @@ apis:
   hipGraphExternalSemaphoresWaitNodeGetParams:
     out: [params_out]
   hipGraphGetEdges:
-    out: [from, numEdges, to]
+    out: [numEdges]
   hipGraphGetNodes:
-    out: [nodes, numNodes]
+    out: [numNodes]
   hipGraphGetRootNodes:
-    out: [pNumRootNodes, pRootNodes]
+    out: [pNumRootNodes]
   hipGraphHostNodeGetParams:
     out: [pNodeParams]
   hipGraphInstantiate:
-    out: [pErrorNode, pGraphExec]
+    out: [pGraphExec]
   hipGraphInstantiateWithFlags:
     out: [pGraphExec]
   hipGraphInstantiateWithParams:
@@ -282,9 +282,9 @@ apis:
   hipGraphNodeFindInClone:
     out: [pNode]
   hipGraphNodeGetDependencies:
-    out: [pDependencies, pNumDependencies]
+    out: [pNumDependencies]
   hipGraphNodeGetDependentNodes:
-    out: [pDependentNodes, pNumDependentNodes]
+    out: [pNumDependentNodes]
   hipGraphNodeGetEnabled:
     out: [isEnabled]
   hipGraphNodeGetType:
@@ -331,8 +331,6 @@ apis:
   hipKernelNameRefByPtr:
     strings: [result]
     uncapped: [result]
-  hipLibraryEnumerateKernels:
-    out: [kernels]
   hipLibraryGetGlobal:
     out: [bytes, dptr]
   hipLibraryGetKernel:
@@ -406,22 +404,14 @@ apis:
     out: [dev_ptr]
   hipMemPtrGetInfo:
     out: [size]
-  hipMemRangeGetAttributes:
-    out: [data]
   hipMemRetainAllocationHandle:
     out: [handle]
-  hipMemcpyBatchAsync:
-    out: [dsts]
   hipMipmappedArrayCreate:
     out: [pHandle]
-  hipMipmappedArrayDestroy:
-    out: [hMipmappedArray]
   hipMipmappedArrayGetLevel:
-    out: [hMipMappedArray]
+    out: [pLevelArray]
   hipMipmappedArrayGetMemoryRequirements:
     out: [memoryRequirements]
-  hipModuleEnumerateFunctions:
-    out: [functions]
   hipModuleGetFunction:
     out: [function]
     uncapped: [kname]
@@ -471,19 +461,31 @@ apis:
     out: [stream]
   hipStreamEndCapture:
     out: [pGraph]
+  hipStreamEndCapture_spt:
+    out: [pGraph]
   hipStreamGetCaptureInfo:
-    out: [pCaptureStatus, pId]
+    out: [pCaptureStatus]
+  hipStreamGetCaptureInfo_spt:
+    out: [pCaptureStatus]
   hipStreamGetCaptureInfo_v2:
-    out: [captureStatus_out, dependencies_out, graph_out, id_out, numDependencies_out]
+    out: [captureStatus_out]
+  hipStreamGetCaptureInfo_v2_spt:
+    out: [captureStatus_out]
   hipStreamGetDevResource:
     out: [resource]
   hipStreamGetDevice:
     out: [device]
   hipStreamGetFlags:
     out: [flags]
+  hipStreamGetFlags_spt:
+    out: [flags]
   hipStreamGetPriority:
     out: [priority]
+  hipStreamGetPriority_spt:
+    out: [priority]
   hipStreamIsCapturing:
+    out: [pCaptureStatus]
+  hipStreamIsCapturing_spt:
     out: [pCaptureStatus]
   hipTexObjectCreate:
     out: [pTexObject]
@@ -519,20 +521,33 @@ apis:
     out: [object_out]
 
 # Documented as outputs, not recorded as outputs (the pointer is recorded on enter):
+#   hipDevSmResourceSplitByCount.result: an array of *nbGroups elements, or NULL to query the count
 #   hipDeviceGetGraphMemAttribute.value: is not a pointer to a complete type
 #   hipDeviceGetLuid.luid: 8 bytes of binary LUID, not text
+#   hipDrvPointerGetAttributes.data: an array of numAttributes pointers to caller buffers
 #   hipExecutionCtxRecordEvent.event: points to a type with no field mapping: struct 'ihipEvent_t' (incomplete, or nested too deeply)
+#   hipExtStreamGetCUMask.cuMask: an array of cuMaskSize elements
+#   hipGLGetDevices.pHipDevices: an array of hipDeviceCount elements
 #   hipGetChannelDesc.array: points to a type with no field mapping: struct 'const hipArray' (incomplete, or nested too deeply)
 #   hipGetTextureObjectResourceDesc.pResDesc: points to a type with no field mapping: struct 'hipResourceDesc' (an unnamed nested union)
+#   hipGraphGetEdges.from: an array of *numEdges elements, or NULL to query the count
+#   hipGraphGetEdges.to: an array of *numEdges elements, or NULL to query the count
+#   hipGraphGetNodes.nodes: an array of *numNodes elements, or NULL to query the count
+#   hipGraphGetRootNodes.pRootNodes: an array of *pNumRootNodes elements, or NULL to query the count
 #   hipGraphInstantiate.bufferSize: is not a pointer to a complete type
+#   hipGraphInstantiate.pErrorNode: not written: the runtime reports no error node
 #   hipGraphInstantiate.pLogBuffer: not written on every success path; may be shorter than the string cap
 #   hipGraphKernelNodeCopyAttributes.hDst: points to a type with no field mapping: struct 'hipGraphNode' (incomplete, or nested too deeply)
 #   hipGraphMemFreeNodeGetParams.dev_ptr: is not a pointer to a complete type
+#   hipGraphNodeGetDependencies.pDependencies: an array of *pNumDependencies elements, or NULL to query the count
+#   hipGraphNodeGetDependentNodes.pDependentNodes: an array of *pNumDependentNodes elements, or NULL to query the count
 #   hipHostRegister.hostPtr: is not a pointer to a complete type
+#   hipLibraryEnumerateKernels.kernels: an array of numKernels elements
 #   hipMemExportToShareableHandle.shareableHandle: is not a pointer to a complete type
 #   hipMemGetHandleForAddressRange.handle: is not a pointer to a complete type
 #   hipMemPoolExportToShareableHandle.shared_handle: is not a pointer to a complete type
 #   hipMemRangeGetAttribute.data: is not a pointer to a complete type
+#   hipMemRangeGetAttributes.data: an array of num_attributes pointers to caller buffers
 #   hipMemcpy.dst: is not a pointer to a complete type
 #   hipMemcpy2D.dst: is not a pointer to a complete type
 #   hipMemcpy2DArrayToArray.dst: points to a type with no field mapping: struct 'hipArray' (incomplete, or nested too deeply)
@@ -546,6 +561,7 @@ apis:
 #   hipMemcpyAtoD.dstDevice: is not a pointer to a complete type
 #   hipMemcpyAtoH.dst: is not a pointer to a complete type
 #   hipMemcpyAtoHAsync.dstHost: is not a pointer to a complete type
+#   hipMemcpyBatchAsync.dsts: an input (the array of destination pointers), documented as an output
 #   hipMemcpyDtoA.dstArray: points to a type with no field mapping: struct 'hipArray' (incomplete, or nested too deeply)
 #   hipMemcpyDtoD.dst: is not a pointer to a complete type
 #   hipMemcpyDtoDAsync.dst: is not a pointer to a complete type
@@ -573,7 +589,15 @@ apis:
 #   hipMemsetD32Async.dst: is not a pointer to a complete type
 #   hipMemsetD8.dest: is not a pointer to a complete type
 #   hipMemsetD8Async.dest: is not a pointer to a complete type
+#   hipMipmappedArrayDestroy.hMipmappedArray: an input (the handle destroyed), documented as an output
+#   hipMipmappedArrayGetLevel.hMipMappedArray: an input, documented as an output; the output is pLevelArray
 #   hipMipmappedArrayGetLevel.level: is not a pointer to a complete type
+#   hipModuleEnumerateFunctions.functions: an array of numFunctions elements
 #   hipPointerGetAttribute.data: is not a pointer to a complete type
+#   hipStreamGetCaptureInfo.pId: written only while the stream is capturing
+#   hipStreamGetCaptureInfo_v2.dependencies_out: written only while the stream is capturing
+#   hipStreamGetCaptureInfo_v2.graph_out: written only while the stream is capturing
+#   hipStreamGetCaptureInfo_v2.id_out: written only while the stream is capturing
+#   hipStreamGetCaptureInfo_v2.numDependencies_out: written only while the stream is capturing
 #   hipTexObjectGetResourceDesc.pResDesc: points to a type with no field mapping: struct 'HIP_RESOURCE_DESC' (an unnamed nested union)
 #   hipTexRefSetMaxAnisotropy.maxAniso: is not a pointer to a complete type
