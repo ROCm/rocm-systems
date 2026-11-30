@@ -3846,6 +3846,13 @@ static ncclResult_t calcCollChunking(struct ncclComm* comm, struct ncclTaskColl*
       while (nBytes / (nChannels * chunkSize) < 32 && chunkSize > 131072) chunkSize /= 2;
       while (nBytes / (nChannels * chunkSize) < 16 && chunkSize > 65536) chunkSize /= 2;
       while (nBytes / (nChannels * chunkSize) < 8 && chunkSize > 32768) chunkSize /= 2;
+      // Every rank must pick the same chunk, so every rank has to share this arch.
+      if (comm->nNodes == 1 && comm->minCompCap == comm->maxCompCap && IsArchMatch(comm->archName, "gfx950")) {
+        // A channel of N chunks takes about N + nRanks - 2 chunk times, and every chunk pays the step's fixed
+        // cost: halve further only while the channel stays short.
+        while (nBytes / (nChannels * chunkSize) < 32 && chunkSize > 32768) chunkSize /= 2;
+        while (nBytes / (nChannels * chunkSize) < 6 && chunkSize > 16384) chunkSize /= 2;
+      }
     }
   } else if (info->algorithm == NCCL_ALGO_COLLNET_DIRECT) {
     // Optimize chunkSize / nSteps
