@@ -43,18 +43,22 @@ class AttachTargetCliTest(unittest.TestCase):
         bound.listen(1)
         self.sockets.append(bound)
 
-    def run_attach(self, target):
+    def run_attach(self, target, command=None):
+        if command is None:
+            command = [
+                sys.executable,
+                "-c",
+                "import os; "
+                "print(os.environ.get('ROCJITSU_INVOCATION_DIR', '')); "
+                "print(os.environ.get('ROCJITSU_REQUIRE_SELECTED_DAEMON', ''))",
+            ]
         return subprocess.run(
             [
                 self.cli,
                 "--attach",
                 str(target),
                 "--",
-                sys.executable,
-                "-c",
-                "import os; "
-                "print(os.environ.get('ROCJITSU_INVOCATION_DIR', '')); "
-                "print(os.environ.get('ROCJITSU_REQUIRE_SELECTED_DAEMON', ''))",
+                *command,
             ],
             env=self.env,
             text=True,
@@ -82,6 +86,26 @@ class AttachTargetCliTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 lines = result.stdout.splitlines()
                 self.assertEqual(lines, [str(runtime_dir), "1"])
+
+    def test_nested_local_launch_resets_selected_daemon_requirement(self):
+        self.bind_daemon_socket(self.runtime)
+        result = self.run_attach(
+            "default",
+            [
+                self.cli,
+                "--profile",
+                "mi350x",
+                "--",
+                sys.executable,
+                "-c",
+                "import os; "
+                "fd = os.open('/dev/kfd', os.O_RDONLY); "
+                "os.close(fd); "
+                "print(os.environ.get('ROCJITSU_REQUIRE_SELECTED_DAEMON', ''))",
+            ],
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["0"])
 
     def test_rejects_non_socket_target(self):
         runtime_dir = self.root / "not-a-socket"
