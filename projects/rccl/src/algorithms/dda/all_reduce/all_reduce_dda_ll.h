@@ -92,7 +92,10 @@ __device__ __forceinline__ bool ddaLLFoldRanksInOrder(const LLPacket16* myBase, 
 // Scratch is double-buffered: bank = epoch & 1, selected via bankOffsetPkts.
 // Self does not round-trip through scratch; its contribution is read directly
 // from sendbuff in the reduce.
-template <typename T, int NRANKS_CT>
+//
+// kInPlace: sendbuff == recvbuff. The kernel then reads its input through recvbuff and never dereferences sendbuff, so
+// every access to the user buffer is based on recvbuff and __restrict__ on both pointers holds.
+template <typename T, int NRANKS_CT, bool kInPlace = false>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
@@ -111,8 +114,9 @@ __launch_bounds__(512)
   const size_t nPk = bytes >> 3;           // 8 payload bytes per packet
   const size_t slot = ddaLLArSlotPkts(bankSize, nRanks);
 
+  const T* const src = kInPlace ? recvbuff : sendbuff;
   // The grid strides over the whole message, so a thread's first passes are what it publishes right after the barrier.
-  ddaLLPrefetchSend(sendbuff, (size_t)blockIdx.x * blockDim.x + threadIdx.x, (size_t)gridDim.x * blockDim.x,
+  ddaLLPrefetchSend(src, (size_t)blockIdx.x * blockDim.x + threadIdx.x, (size_t)gridDim.x * blockDim.x,
                     kDdaLLArPrefetchPasses, nPk);
   const uint32_t flag = ddaGetLLEpochInc(epochDev, blockIdx.x, 1);
   const size_t bankOffsetPkts = (size_t)(flag & 1u) * (bankSize / sizeof(LLPacket16));
@@ -120,7 +124,7 @@ __launch_bounds__(512)
   const size_t gtid = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
   const size_t stride = (size_t)gridDim.x * blockDim.x;
 
-  const uint32_t* in = reinterpret_cast<const uint32_t*>(sendbuff);
+  const uint32_t* in = reinterpret_cast<const uint32_t*>(src);
   uint32_t* out = reinterpret_cast<uint32_t*>(recvbuff);
 
   // Phase 1: publish my payload into every peer's slot[selfRank].
