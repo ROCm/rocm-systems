@@ -73,8 +73,8 @@ Panel Config:
       The lookup bandwidth between the WGP and GL0. Each GL0 request counts as
       128 bytes.
     LDS BW: >-
-      The bandwidth between the WGP and LDS for indexed accesses after bank-
-      conflict stalls. Each bank access counts as 4 bytes.
+      The bandwidth between the WGP and LDS for indexed accesses after
+      bank-conflict stalls. Each bank access counts as 4 bytes.
     L2 to Memory BW: >-
       The read and write bandwidth from GL2 toward memory over the Efficiency
       Arbiter. Each counted request is 32 bytes. Requests served by Infinity

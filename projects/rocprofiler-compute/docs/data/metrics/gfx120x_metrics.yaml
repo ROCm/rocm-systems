@@ -116,7 +116,7 @@ Roofline Performance Rates:
     rst: The lookup bandwidth between the WGP and GL0. Each GL0 request counts as 128 bytes.
     unit: Bytes/s
   LDS BW:
-    rst: The bandwidth between the WGP and LDS for indexed accesses after bank- conflict stalls. Each bank access counts as 4 bytes.
+    rst: The bandwidth between the WGP and LDS for indexed accesses after bank-conflict stalls. Each bank access counts as 4 bytes.
     unit: Bytes/s
   L2 to Memory BW:
     rst: The read and write bandwidth from GL2 toward memory over the Efficiency Arbiter. Each counted request is 32 bytes. Requests served by Infinity Cache are included.

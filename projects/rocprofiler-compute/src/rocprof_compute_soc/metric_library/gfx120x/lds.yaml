@@ -28,8 +28,8 @@ lds.theoretical_bw:
   formula: SUM((SQC_LDS_IDX_ACTIVE_sum - SQC_LDS_BANK_CONFLICT_sum) * 4 * $lds_banks_per_cu) / SUM(End_Timestamp - Start_Timestamp)
   unit: GB/s
   description: >-
-    The bandwidth between the WGP and LDS for indexed accesses after bank-
-    conflict stalls. Each bank access counts as 4 bytes.
+    The bandwidth between the WGP and LDS for indexed accesses after
+    bank-conflict stalls. Each bank access counts as 4 bytes.
   peak_empirical: $LDSBw_empirical_peak
 lds.util:
   name: LDS Utilization
