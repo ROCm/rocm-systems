@@ -6060,7 +6060,9 @@ TEST(GpuMemoryTest, PassthroughStrictAccessesFaultOnNullAndAboveUserSpaceLimit) 
   } reporter;
   as.set_process_fault_reporter(kPid, &reporter);
 
-  for (uint64_t bad_addr : {uint64_t{0}, uint64_t{0x0000800000000000ULL},
+  // 0x8 is where a translated atomic lands when its base is null and the field
+  // offset is eight bytes, so it must fault like the null address itself.
+  for (uint64_t bad_addr : {uint64_t{0}, uint64_t{0x8}, uint64_t{0x0000800000000000ULL},
                             uint64_t{0x0000fffffffffffcULL}, uint64_t{0x0001fffffffffffcULL}}) {
     SCOPED_TRACE(testing::Message() << std::hex << "addr=0x" << bad_addr);
     std::array<uint8_t, 4> buf{0x11, 0x22, 0x33, 0x44};
