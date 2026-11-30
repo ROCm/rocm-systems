@@ -258,8 +258,12 @@ class SummarizeTests(unittest.TestCase):
             results = Path(td)
             noise = "".join(f"[       OK ] Suite.Test{i} (1 ms)\n" for i in range(200000))
             failed = "[  FAILED  ] Suite.Broken (5 ms)\n"
-            (results / "amdsmi_tests.log").write_text(noise + failed + "[  FAILED  ] 1 test\nExit code: 1\n")
-            (results / "build_result.txt").write_text("BUILD FAILED: make exited 2\n" + "x" * 3_000_000 + "\nlast error\n")
+            (results / "amdsmi_tests.log").write_text(
+                noise + failed + "[  FAILED  ] 1 test\nExit code: 1\n"
+            )
+            (results / "build_result.txt").write_text(
+                "BUILD FAILED: make exited 2\n" + "x" * 3_000_000 + "\nlast error\n"
+            )
             summary = results / "summary.md"
             n = rab.summarize_results(results, "TestOS", summary)
             text = summary.read_text()
@@ -300,22 +304,32 @@ class SummarizeTests(unittest.TestCase):
             sep = "=" * 70 + "\n"
             dash = "-" * 70 + "\n"
             first = (
-                sep + "FAIL: test_a (mod.Case.test_a)\n" + dash
+                sep
+                + "FAIL: test_a (mod.Case.test_a)\n"
+                + dash
                 + "Traceback (most recent call last):\n"
                 + '  File "tests/test_mod.py", line 9, in test_a\n'
                 + "    self.assertEqual(1, 2)\n"
                 + "AssertionError: 1 != 2\n\n"
             )
             # A deep traceback pushes the first failure out of the last 40 lines.
-            deep = "".join(f'  File "lib/deep.py", line {n}, in f{n}\n    f{n + 1}()\n' for n in range(30))
+            deep = "".join(
+                f'  File "lib/deep.py", line {n}, in f{n}\n    f{n + 1}()\n' for n in range(30)
+            )
             second = (
-                sep + "ERROR: test_b (mod.Case.test_b)\n" + dash
-                + "Traceback (most recent call last):\n" + deep
+                sep
+                + "ERROR: test_b (mod.Case.test_b)\n"
+                + dash
+                + "Traceback (most recent call last):\n"
+                + deep
                 + "RecursionError: maximum depth\n\n"
             )
             progress = "".join(f"test_{i} ... ok\n" for i in range(300))
             (results / "integration_test_output.txt").write_text(
-                progress + first + second + "Ran 300 tests\n\nFAILED (failures=1, errors=1)\nExit code: 1\n"
+                progress
+                + first
+                + second
+                + "Ran 300 tests\n\nFAILED (failures=1, errors=1)\nExit code: 1\n"
             )
             summary = results / "summary.md"
             rab.summarize_results(results, "TestOS", summary)

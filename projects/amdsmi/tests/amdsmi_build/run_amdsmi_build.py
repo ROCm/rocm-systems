@@ -1355,7 +1355,10 @@ def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[P
             count = gtest_fails if gtest_fails else f"exit {rc}"
             title = f"{gtest_fails} failure(s)" if gtest_fails else f"exit {rc}"
             failures.append(f"AMDSMI Tests ({count})")
-            details.append(f"#### AMDSMI Tests \u2014 {title}\n\n" + _excerpt(text, _re.compile(r"\[  FAILED  \]"), before=6))
+            details.append(
+                f"#### AMDSMI Tests \u2014 {title}\n\n"
+                + _excerpt(text, _re.compile(r"\[  FAILED  \]"), before=6)
+            )
 
     # 4. Python test outputs
     fail_re = _re.compile(r"^(FAIL|ERROR):", _re.MULTILINE)
