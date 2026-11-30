@@ -41,7 +41,7 @@
 
 #define ODL_MAX_DEVICES        16
 #define ODL_HANDLE_MAGIC       0x4F444C00u  /* 'O','D','L',0 */
-#define ODL_HANDLE_VERSION     1
+#define ODL_HANDLE_VERSION     2
 #define ODL_WAIT_PEER_MS       10000
 /*
  * Windowed ACK on the reverse of the data stream. The 1-byte 0xA5 ACK used
@@ -60,6 +60,17 @@
 #define ODL_PROFILE_INTERVAL_ENV "ODL_TB5_PROFILE_INTERVAL"
 #define ODL_RECV_TIMEOUT_ENV   "ODL_TB5_RECV_TIMEOUT_MS"
 #define ODL_VIRTUAL_DEV_ENV    "ODL_TB5_VIRTUAL_SINGLE_DEV"
+/* Sends up to this many bytes go out from the proxy thread inside isend when the comm's worker is idle, instead of
+ * through the worker's queue: the condition-variable wakeup of the worker cost more than the two stream_send calls
+ * (which only copy into DMA slots and submit). 0 = always use the worker. */
+#define ODL_INLINE_SEND_ENV    "ODL_TB5_INLINE_SEND_MAX"
+#define ODL_INLINE_SEND_DEFAULT (64 * 1024)
+/* A receive first busy-polls the driver (non-blocking receive, which reaps the RX ring itself) for up to this many
+ * microseconds, then sleeps in the blocking wait. Polling skips the driver's poll-timer tick, its kworker and the
+ * worker thread's wakeup, at the cost of a spinning worker. 0 = always sleep. Needs a driver that exports
+ * /sys/module/odl_tb5/parameters/rx_nowait; with an older one the plugin always sleeps. */
+#define ODL_RECV_SPIN_ENV      "ODL_TB5_RECV_SPIN_US"
+#define ODL_RECV_SPIN_DEFAULT  0
 #define ODL_HANDLE_MAX_PORTS   4
 #define ODL_CONNECT_MAGIC      0x4F444C43u  /* 'O','D','L','C' */
 #define ODL_NET_NAME           "OdinLink_TB5"
@@ -88,6 +99,7 @@ static int g_profile;
 static uint64_t g_profile_interval = 1024;
 static int g_virtual_single_dev = 1;
 static uint32_t g_recv_timeout_ms = 30000;
+static uint64_t g_recv_spin_ns;
 
 struct profile_counters {
 	uint64_t submit_ops;
@@ -131,7 +143,10 @@ static pthread_mutex_t  g_port_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* Wire format for the handle blob exchanged between listen() and connect(). */
 struct odl_handle_port {
-	int32_t  dev_id;
+	/* Tag of the far-end router this listener port is cabled to. Two ports
+	 * behind one host router share listener_uuid, so the connector needs it
+	 * to pick the port it is actually wired to. */
+	uint32_t peer_tag;
 	uint8_t  listener_uuid[16];
 	uint8_t  stream_id;
 	uint8_t  pad[3];
@@ -199,6 +214,7 @@ struct odl_comm {
 	struct odl_job  q[ODL_JOB_QUEUE_DEPTH];
 	unsigned        q_head; /* next slot to consume */
 	unsigned        q_tail; /* next slot to produce */
+	bool            worker_busy; /* a job is in flight in the worker (under mu) */
 
 	struct odl_request req_pool[ODL_REQ_POOL_DEPTH];
 	bool               req_used[ODL_REQ_POOL_DEPTH];
@@ -370,6 +386,15 @@ static bool uuid_equal_bytes(const uint8_t a[16], const uint8_t b[16])
 	return memcmp(a, b, 16) == 0;
 }
 
+static uint32_t uuid_tag(const uint8_t uuid[16])
+{
+	uint32_t h = 2166136261u;
+
+	for (int i = 0; i < 16; i++)
+		h = (h ^ uuid[i]) * 16777619u;
+	return h ? h : 1;
+}
+
 static void uuid_to_str(const uint8_t uuid[16], char *buf, size_t len)
 {
 	snprintf(buf, len,
@@ -491,12 +516,20 @@ static int virtual_speed_mbps(void)
 	return speed ? speed : ODL_LINK_SPEED_MBPS;
 }
 
-/* ── Worker thread ────────────────────────────────────────────────────── */
-
 static int stream_recv_timed(struct odl_comm *c, void *buf, uint32_t len,
 			     uint8_t *src_id, uint32_t *actual)
 {
 	int ret;
+
+	if (g_recv_spin_ns) {
+		uint64_t end = mono_ns() + g_recv_spin_ns;
+
+		do {
+			ret = odl_tb5_stream_recv_nowait(c->handle, c->stream_id, buf, len, src_id, actual);
+			if (ret != -EAGAIN)
+				return ret;
+		} while (mono_ns() < end);
+	}
 
 	ret = odl_tb5_stream_wait_rx(c->handle, c->stream_id,
 				     g_recv_timeout_ms);
@@ -510,6 +543,21 @@ static int stream_recv_timed(struct odl_comm *c, void *buf, uint32_t len,
 
 	return odl_tb5_stream_recv(c->handle, c->stream_id, buf, len,
 				   src_id, actual);
+}
+
+/* ── Wire format ──────────────────────────────────────────────────────── */
+
+/* A stream_recv returns exactly one message as stream_send sent it, so a send is one message carrying the payload
+ * alone; its length is the size. The driver cannot send an empty message, and messages stay at or below
+ * ODL_WIRE_CHUNK_BYTES, so a 0-byte send, a 4-byte one (to keep it apart) and one longer than ODL_WIRE_CHUNK_BYTES go
+ * as a 4-byte size header followed by the payload in messages of at most ODL_WIRE_CHUNK_BYTES. The receiver takes any
+ * 4-byte message as that header. One message instead of two saves a frame, an ioctl on each side and often a receiver
+ * wakeup. */
+#define ODL_HDR_BYTES ((int)sizeof(uint32_t))
+
+static bool msg_has_hdr(uint32_t size)
+{
+	return size == 0 || size == (uint32_t)ODL_HDR_BYTES || size > ODL_WIRE_CHUNK_BYTES;
 }
 
 static int stream_send_payload(struct odl_comm *c, const void *data,
@@ -532,22 +580,19 @@ static int stream_send_payload(struct odl_comm *c, const void *data,
 	return 0;
 }
 
-static int stream_recv_exact(struct odl_comm *c, void *data, uint32_t len,
-			      uint8_t *src_id)
+static int stream_recv_exact(struct odl_comm *c, void *data, uint32_t len)
 {
 	uint32_t recvd = 0;
-	uint8_t last_src = 0;
 
 	while (recvd < len) {
 		uint32_t want = len - recvd;
 		uint32_t actual = 0;
-		uint8_t src = 0;
 		int ret;
 
 		if (want > ODL_WIRE_CHUNK_BYTES)
 			want = ODL_WIRE_CHUNK_BYTES;
 		ret = stream_recv_timed(c, (uint8_t *)data + recvd, want,
-					 &src, &actual);
+					 NULL, &actual);
 		if (ret != 0)
 			return ret;
 		if (actual == 0 || actual > want) {
@@ -557,41 +602,100 @@ static int stream_recv_exact(struct odl_comm *c, void *data, uint32_t len,
 			return -EBADMSG;
 		}
 		recvd += actual;
-		if (src)
-			last_src = src;
 	}
-	if (src_id && last_src)
-		*src_id = last_src;
 	return 0;
 }
 
-static int stream_recv_payload(struct odl_comm *c, void *data, uint32_t len)
-{
-	return stream_recv_exact(c, data, len, NULL);
-}
-
+/* Reads and discards len payload bytes so the stream stays in step after an oversized send. The buffer holds a whole
+ * message, since a stream_recv returns one. */
 static int stream_drain_payload(struct odl_comm *c, uint32_t len)
 {
-	uint8_t scratch[4096];
-	uint32_t drained = 0;
+	uint32_t cap = len < ODL_WIRE_CHUNK_BYTES ? len : ODL_WIRE_CHUNK_BYTES;
+	uint8_t *scratch = malloc(cap);
+	int ret;
 
-	while (drained < len) {
-		uint32_t remain = len - drained;
-		uint32_t copy_len, actual = 0;
-		int ret;
+	if (!scratch)
+		return -ENOMEM;
+	ret = 0;
+	for (uint32_t drained = 0; drained < len;) {
+		uint32_t want = len - drained;
 
-		if (remain > ODL_WIRE_CHUNK_BYTES)
-			remain = ODL_WIRE_CHUNK_BYTES;
-		copy_len = remain < sizeof(scratch) ? remain : sizeof(scratch);
-		ret = stream_recv_timed(c, scratch, copy_len, NULL, &actual);
+		if (want > cap)
+			want = cap;
+		ret = stream_recv_exact(c, scratch, want);
 		if (ret != 0)
-			return ret;
-		if (actual == 0 || actual > copy_len)
-			return -EBADMSG;
-		drained += actual;
+			break;
+		drained += want;
 	}
-	return 0;
+	free(scratch);
+	return ret;
 }
+
+static int send_msg(struct odl_comm *c, const void *data, int size)
+{
+	if (!msg_has_hdr((uint32_t)size))
+		return odl_tb5_stream_send(c->handle, c->stream_id, c->dst_id, data, (uint32_t)size);
+	uint32_t hdr = (uint32_t)size;
+	int ret = odl_tb5_stream_send(c->handle, c->stream_id, c->dst_id, &hdr, sizeof(hdr));
+	if (ret == 0)
+		ret = stream_send_payload(c, data, hdr);
+	return ret;
+}
+
+/* Receives one send into data[0..cap): the bytes received, or a negative errno. *wire is the send's size once its
+ * payload is off the stream (received or drained), so both ends count the same flow-control bytes. */
+static int recv_msg(struct odl_comm *c, void *data, int cap, uint32_t *wire)
+{
+	uint8_t small[8];
+	void *dst = cap >= ODL_HDR_BYTES ? data : small;
+	uint32_t len = cap >= ODL_HDR_BYTES ? (uint32_t)cap : sizeof(small);
+	uint32_t actual = 0;
+	uint8_t src = 0;
+	int ret;
+
+	*wire = 0;
+	if (len > ODL_WIRE_CHUNK_BYTES)
+		len = ODL_WIRE_CHUNK_BYTES;
+	ret = stream_recv_timed(c, dst, len, &src, &actual);
+	if (ret != 0)
+		return ret;
+	if (src)
+		c->peer_stream = src;
+	if (actual == 0) {
+		fprintf(stderr, "[odl_tb5] FATAL: EOF sid=%u peer closed\n", c->stream_id);
+		return -EBADMSG;
+	}
+	if ((int)actual != ODL_HDR_BYTES) {
+		*wire = actual;
+		if ((int)actual > cap)
+			return -EMSGSIZE;
+		if (dst == small)
+			memcpy(data, small, actual);
+		return (int)actual;
+	}
+	uint32_t hdr;
+	memcpy(&hdr, dst, sizeof(hdr));
+	if (!msg_has_hdr(hdr)) {
+		fprintf(stderr, "[odl_tb5] FATAL: bad hdr sid=%u hdr=%u framing broken\n", c->stream_id, hdr);
+		return -EBADMSG;
+	}
+	if (hdr > (uint32_t)cap) {
+		ret = stream_drain_payload(c, hdr);
+		if (ret != 0) {
+			fprintf(stderr, "[odl_tb5] payload drain failed sid=%u size=%u rc=%d\n", c->stream_id, hdr, ret);
+			return ret;
+		}
+		*wire = hdr;
+		return -EMSGSIZE;
+	}
+	ret = stream_recv_exact(c, data, hdr);
+	if (ret != 0)
+		return ret;
+	*wire = hdr;
+	return (int)hdr;
+}
+
+/* ── Flow control ─────────────────────────────────────────────────────── */
 
 static uint8_t ack_dst(struct odl_comm *c)
 {
@@ -636,6 +740,28 @@ static int stream_recv_ack(struct odl_comm *c)
 	return 0;
 }
 
+/* The receiver ACKs every ODL_ACK_WINDOW_BYTES of sends larger than ODL_ACK_MIN_MESSAGE and the sender waits for that
+ * ACK, bounding what the receive side buffers per comm. Both ends count wire bytes whatever the local outcome. A
+ * failed ACK is reported but does not fail the transfer it follows, whose data already went through. Called by the
+ * worker only: inline sends stay at or below ODL_ACK_MIN_MESSAGE. */
+static void flow_control(struct odl_comm *c, uint32_t wire)
+{
+	int ret;
+
+	if (wire <= ODL_ACK_MIN_MESSAGE)
+		return;
+	c->ack_bytes += wire;
+	if (c->ack_bytes < ODL_ACK_WINDOW_BYTES)
+		return;
+	c->ack_bytes = 0;
+	ret = c->is_send ? stream_recv_ack(c) : stream_send_ack(c);
+	if (ret != 0)
+		fprintf(stderr, "[odl_tb5] flow-control ACK %s failed sid=%u rc=%d\n",
+			c->is_send ? "wait" : "send", c->stream_id, ret);
+}
+
+/* ── Worker thread ────────────────────────────────────────────────────── */
+
 static void *worker_fn(void *arg)
 {
 	struct odl_comm *c = arg;
@@ -649,6 +775,7 @@ static void *worker_fn(void *arg)
 
 		struct odl_job j = c->q[c->q_head % ODL_JOB_QUEUE_DEPTH];
 		c->q_head++;
+		c->worker_busy = true;
 		pthread_cond_signal(&c->cv);
 		pthread_mutex_unlock(&c->mu);
 
@@ -656,117 +783,32 @@ static void *worker_fn(void *arg)
 		struct profile_counters *prof = c->is_send ? &g_prof_tx : &g_prof_rx;
 
 		if (c->is_send) {
-			int ret = 0;
-			uint64_t t0 = 0, t1 = 0;
-			uint32_t hdr = (uint32_t)j.size;
+			uint64_t t0 = 0;
 			if (g_profile)
 				t0 = mono_ns();
-			TRACE("TX hdr_pre sid=%u dst=%u size=%d",
-			      c->stream_id, c->dst_id, j.size);
-			ret = odl_tb5_stream_send(c->handle, c->stream_id,
-						  c->dst_id, &hdr,
-						  sizeof(hdr));
+			int ret = send_msg(c, j.data, j.size);
 			if (g_profile) {
-				t1 = mono_ns();
-				prof_add_u64(&prof->hdr_ops, 1);
-				prof_add_u64(&prof->hdr_ns, t1 - t0);
-			}
-			TRACE("TX hdr_post sid=%u dst=%u size=%d ret=%d",
-			      c->stream_id, c->dst_id, j.size, ret);
-			if (ret == 0 && j.size > 0) {
-				if (g_profile)
-					t0 = mono_ns();
-				TRACE("TX pay_pre sid=%u dst=%u size=%d",
-				      c->stream_id, c->dst_id, j.size);
-				ret = stream_send_payload(c, j.data,
-							  (uint32_t)j.size);
-				if (g_profile) {
-					t1 = mono_ns();
-					prof_add_u64(&prof->pay_ops, 1);
-					prof_add_u64(&prof->pay_ns, t1 - t0);
-				}
-				TRACE("TX pay_post sid=%u dst=%u size=%d ret=%d",
-				      c->stream_id, c->dst_id, j.size, ret);
-			}
-			if (ret == 0 && j.size >= ODL_ACK_MIN_MESSAGE)
-				c->ack_bytes += (uint64_t)j.size;
-			if (ret == 0 &&
-			    c->ack_bytes >= ODL_ACK_WINDOW_BYTES) {
-				c->ack_bytes = 0;
-				ret = stream_recv_ack(c);
+				prof_add_u64(&prof->pay_ops, 1);
+				prof_add_u64(&prof->pay_ns, mono_ns() - t0);
 			}
 			if (ret == 0) {
 				xferred = j.size;
 				stats_tx(xferred);
+				flow_control(c, (uint32_t)j.size);
 			}
 		} else {
-			uint32_t hdr = 0, actual = 0;
-			int ret = 0;
-			uint64_t t0 = 0, t1 = 0;
-
+			uint64_t t0 = 0;
+			uint32_t wire = 0;
 			if (g_profile)
 				t0 = mono_ns();
-			TRACE("RX hdr_pre sid=%u jsize=%d",
-			      c->stream_id, j.size);
-			{
-				uint8_t src = 0;
-
-				ret = stream_recv_exact(c, &hdr, sizeof(hdr),
-							 &src);
-				actual = ret == 0 ? (uint32_t)sizeof(hdr) : 0;
-				if (ret == 0 && src)
-					c->peer_stream = src;
-			}
+			int ret = recv_msg(c, j.data, j.size, &wire);
 			if (g_profile) {
-				t1 = mono_ns();
-				prof_add_u64(&prof->hdr_ops, 1);
-				prof_add_u64(&prof->hdr_ns, t1 - t0);
+				prof_add_u64(&prof->pay_ops, 1);
+				prof_add_u64(&prof->pay_ns, mono_ns() - t0);
 			}
-			TRACE("RX hdr_post sid=%u ret=%d actual=%u hdr=%u",
-			      c->stream_id, ret, actual, hdr);
-
-			if (ret == 0 && hdr > 32u * 1024u * 1024u) {
-				fprintf(stderr,
-					"[odl_tb5] FATAL: hdr insane sid=%u hdr=%u (>32MB) framing broken\n",
-					c->stream_id, hdr);
-				ret = -EBADMSG;
-			} else if (ret == 0 && hdr > 0) {
-				if ((int)hdr > j.size) {
-					int drain_ret = stream_drain_payload(c, hdr);
-
-					if (drain_ret != 0)
-						fprintf(stderr,
-							"[odl_tb5] payload drain failed sid=%u size=%u rc=%d\n",
-							c->stream_id, hdr,
-							drain_ret);
-					ret = -EMSGSIZE;
-				} else {
-					if (g_profile)
-						t0 = mono_ns();
-					TRACE("RX pay_pre sid=%u hdr=%u jsize=%d",
-					      c->stream_id, hdr, j.size);
-					ret = stream_recv_payload(c, j.data, hdr);
-					if (g_profile) {
-						t1 = mono_ns();
-						prof_add_u64(&prof->pay_ops, 1);
-						prof_add_u64(&prof->pay_ns, t1 - t0);
-					}
-					TRACE("RX pay_post sid=%u ret=%d size=%u",
-					      c->stream_id, ret, hdr);
-					actual = ret == 0 ? hdr : 0;
-				}
-			} else if (ret == 0 && hdr == 0) {
-				actual = 0;
-			}
-			if (ret == 0 && hdr >= ODL_ACK_MIN_MESSAGE)
-				c->ack_bytes += hdr;
-			if (ret == 0 &&
-			    c->ack_bytes >= ODL_ACK_WINDOW_BYTES) {
-				c->ack_bytes = 0;
-				ret = stream_send_ack(c);
-			}
-			if (ret == 0) {
-				xferred = (int)actual;
+			flow_control(c, wire);
+			if (ret >= 0) {
+				xferred = ret;
 				stats_rx(xferred);
 			}
 		}
@@ -783,6 +825,7 @@ static void *worker_fn(void *arg)
 		j.req->size = xferred;
 		atomic_store_explicit(&j.req->done, true, memory_order_release);
 		pthread_mutex_lock(&c->mu);
+		c->worker_busy = false;
 	}
 	pthread_mutex_unlock(&c->mu);
 	return NULL;
@@ -979,6 +1022,7 @@ static void *accept_probe_fn(void *arg)
 static ncclResult_t odl_init(ncclDebugLogger_t logFunction)
 {
 	const char *virtual_env;
+	int spin_us;
 
 	(void)logFunction;
 	g_trace = env_flag_enabled("ODL_TB5_TRACE");
@@ -1000,6 +1044,12 @@ static ncclResult_t odl_init(ncclDebugLogger_t logFunction)
 		if (end && *end == '\0' && v <= UINT32_MAX)
 			g_recv_timeout_ms = (uint32_t)v;
 	}
+	spin_us = getenv(ODL_RECV_SPIN_ENV) ? atoi(getenv(ODL_RECV_SPIN_ENV)) : ODL_RECV_SPIN_DEFAULT;
+	if (spin_us > 0 && access("/sys/module/odl_tb5/parameters/rx_nowait", F_OK) == 0)
+		g_recv_spin_ns = 1000ULL * (uint64_t)spin_us;
+	else if (spin_us > 0)
+		fprintf(stderr, "[odl_tb5] %s ignored: the loaded driver has no non-blocking receive\n",
+			ODL_RECV_SPIN_ENV);
 	stats_init();
 	atexit(stats_cleanup);
 	TRACE("init pid=%d virtual_single_dev=%d recv_timeout_ms=%u",
@@ -1083,7 +1133,7 @@ static ncclResult_t odl_listen(int dev, void *opaqueHandle, void **listenComm)
 		l->ports[i].stream_owned = true;
 		l->nports++;
 
-		wire->ports[i].dev_id = port_dev;
+		wire->ports[i].peer_tag = uuid_tag(g_ports[port_dev].peer_uuid);
 		memcpy(wire->ports[i].listener_uuid,
 		       g_ports[port_dev].local_uuid,
 		       sizeof(wire->ports[i].listener_uuid));
@@ -1189,12 +1239,19 @@ static ncclResult_t odl_connect(int dev, void *opaqueHandle, void **sendComm)
 		return ncclInvalidArgument;
 
 	selected_dev = forced_device_from_env(dev, &forced);
-	for (int h = 0; h < (int)wire->nports; h++) {
-		for (int i = 0; i < g_num_devices; i++) {
-			if (forced && i != selected_dev)
-				continue;
-			if (uuid_equal_bytes(g_ports[i].peer_uuid,
-					     wire->ports[h].listener_uuid)) {
+	/* Pass 0 requires the listener port to be cabled back to this port's
+	 * router; pass 1 falls back to the router UUID alone. */
+	for (int pass = 0; pass < 2; pass++) {
+		for (int h = 0; h < (int)wire->nports; h++) {
+			for (int i = 0; i < g_num_devices; i++) {
+				if (forced && i != selected_dev)
+					continue;
+				if (!uuid_equal_bytes(g_ports[i].peer_uuid,
+						      wire->ports[h].listener_uuid))
+					continue;
+				if (pass == 0 && wire->ports[h].peer_tag !=
+				    uuid_tag(g_ports[i].local_uuid))
+					continue;
 				selected_dev = i;
 				dst_stream = wire->ports[h].stream_id;
 				route_found = true;
@@ -1313,6 +1370,19 @@ static ncclResult_t odl_deregMr(void *comm, void *mhandle)
 	return ncclSuccess;
 }
 
+static int g_inline_send_max = -1;
+
+static int inline_send_max(void)
+{
+	if (g_inline_send_max < 0) {
+		const char *env = getenv(ODL_INLINE_SEND_ENV);
+		g_inline_send_max = env ? atoi(env) : ODL_INLINE_SEND_DEFAULT;
+		if (g_inline_send_max < 0)
+			g_inline_send_max = 0;
+	}
+	return g_inline_send_max;
+}
+
 static ncclResult_t odl_isend(void *sendComm, void *data, int size, int tag,
 				void *mhandle, void **request){
 	struct odl_comm *c = sendComm;
@@ -1326,6 +1396,29 @@ static ncclResult_t odl_isend(void *sendComm, void *data, int size, int tag,
 	req = req_alloc(c);
 	if (!req)
 		return ncclSystemError;
+
+	/* Inline sends stay at or below ODL_ACK_MIN_MESSAGE so flow control is left to the worker. */
+	if (size <= inline_send_max() && size <= ODL_ACK_MIN_MESSAGE) {
+		/* inline only when nothing is queued or in flight: sends on a comm stay in order */
+		pthread_mutex_lock(&c->mu);
+		bool idle = c->q_head == c->q_tail && !c->worker_busy && !c->shutdown;
+		if (idle)
+			c->worker_busy = true; /* keeps later isends from overtaking through the worker */
+		pthread_mutex_unlock(&c->mu);
+		if (idle) {
+			int ret = send_msg(c, data, size);
+			if (ret == 0)
+				stats_tx(size);
+			req->size = ret == 0 ? size : -1;
+			atomic_store_explicit(&req->done, true, memory_order_release);
+			pthread_mutex_lock(&c->mu);
+			c->worker_busy = false;
+			pthread_cond_broadcast(&c->cv);
+			pthread_mutex_unlock(&c->mu);
+			*request = req;
+			return ncclSuccess;
+		}
+	}
 
 	ncclResult_t r = comm_submit(c, req, data, size);
 	if (r != ncclSuccess) {

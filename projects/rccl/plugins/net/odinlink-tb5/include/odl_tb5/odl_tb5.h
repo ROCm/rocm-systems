@@ -101,6 +101,12 @@ int odl_tb5_stream_recv(odl_tb5_t handle, uint8_t stream_id,
 			void *buf, uint32_t buf_len,
 			uint8_t *src_id, uint32_t *actual_len);
 
+/* Non-blocking receive: -EAGAIN if no complete message is queued. Needs a
+ * driver with /sys/module/odl_tb5/parameters/rx_nowait (an older one blocks). */
+int odl_tb5_stream_recv_nowait(odl_tb5_t handle, uint8_t stream_id,
+			       void *buf, uint32_t buf_len,
+			       uint8_t *src_id, uint32_t *actual_len);
+
 /* Wait for TX completion on a stream (timeout_ms=0 means forever) */
 int odl_tb5_stream_wait_tx(odl_tb5_t handle, uint8_t stream_id,
 			   uint32_t timeout_ms);

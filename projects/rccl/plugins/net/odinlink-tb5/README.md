@@ -23,6 +23,12 @@ install it from [OdinLink-Five](https://github.com/Geramy/OdinLink-Five).
 GPU buffers are staged to host memory by RCCL (`ptrSupport = NCCL_PTR_HOST`).
 Each send/recv comm owns one TB5 stream; worker threads issue the blocking
 stream ioctls so RCCL's proxy thread does not deadlock on bidirectional traffic.
+Small sends go out directly from the proxy thread when the comm's worker is idle.
+
+Each send is one stream message. Sends of 0 or 4 bytes, and sends larger than
+8 MiB, carry a 4-byte size header, and large payloads go as messages of at most
+8 MiB. The receiver ACKs every 4 MiB of sends larger than 64 KiB, which bounds
+receive-side buffering. Every rank must run the same plugin version.
 
 ## Build
 
@@ -71,6 +77,8 @@ export NCCL_NET=OdinLink_TB5
 | `ODL_TB5_VIRTUAL_SINGLE_DEV` | `1` | Present all TB5 ports as one virtual NIC and pick the route from the listen handle. 2-node (one `/dev/odl_tb5_0`) and 4-node mesh share this path; connect always handshakes so windowed ACKs can reverse to the sender stream. |
 | `ODL_TB5_FORCE_DEV_INDEX` | unset | Force a kernel device index (`/dev/odl_tb5_N`). Optional; not required for 2-node. |
 | `ODL_TB5_RECV_TIMEOUT_MS` | `30000` | Receive wait timeout |
+| `ODL_TB5_INLINE_SEND_MAX` | `65536` | Largest send issued directly from the proxy thread when the comm's worker is idle (capped at 64 KiB); `0` always uses the worker |
+| `ODL_TB5_RECV_SPIN_US` | `0` | Busy-poll a receive for up to this many microseconds before sleeping. Lowest latency, but costs one spinning CPU thread per comm. Needs a driver that exports `/sys/module/odl_tb5/parameters/rx_nowait`; ignored otherwise |
 | `ODL_TB5_TRACE` | off | Log plugin calls to stderr |
 | `ODL_TB5_PROFILE` | off | Print periodic TX/RX timing counters |
 | `ODL_TB5_PROFILE_INTERVAL` | `1024` | Ops between profile prints |

@@ -78,6 +78,9 @@ struct odl_tb5_stream_xfer {
 	uint32_t actual_len;
 };
 
+/* odl_tb5_stream_xfer.flags for STREAM_RECV: see driver/uapi/odl_tb5_uapi.h */
+#define ODL_TB5_XFER_F_NOWAIT        0x01
+
 struct odl_tb5_stream_wait {
 	uint8_t  stream_id;
 	uint8_t  flags;
