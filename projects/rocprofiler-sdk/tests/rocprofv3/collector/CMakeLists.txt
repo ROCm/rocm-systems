@@ -90,7 +90,9 @@ rocprofv3_collector_parity_test(transpose-threads DEPENDS transpose COMMAND
 rocprofv3_collector_parity_test(vector-ops-streams DEPENDS vector-ops COMMAND
                                 $<TARGET_FILE:vector-ops> 4 1)
 
-# A process tree: a shell that starts two traced processes; one set of files each.
+# A process tree: a shell that starts two traced processes and waits for both; one set of
+# files each. The semicolon is $<SEMICOLON>: a literal one would split the shell command
+# into two arguments, and the shell would exit without waiting for the background process.
 rocprofv3_collector_parity_test(
     process-tree DEPENDS transpose COMMAND sh -c
-    "$<TARGET_FILE:transpose> 2 20 & $<TARGET_FILE:transpose> 2 20; wait")
+    "$<TARGET_FILE:transpose> 2 20 & $<TARGET_FILE:transpose> 2 20$<SEMICOLON> wait")
