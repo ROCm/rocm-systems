@@ -213,7 +213,7 @@
                                     "properties": {
                                         "uCode": {
                                             "type": "integer",
-                                            "description": "Low 10 bits of the compute microcode version"
+                                            "description": "Low 10 bits of the compute microcode version. Kept for backward compatibility"
                                         },
                                         "Major": {
                                             "type": "integer",
