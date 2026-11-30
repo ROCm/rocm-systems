@@ -54,16 +54,22 @@ double Percentile(std::vector<double> v, double p) {
   return v[std::min(v.size() - 1, static_cast<size_t>(p * v.size()))];
 }
 
-// Async handler: records the first time it sees the completion, then re-arms
-// the signal itself. It stays registered (returns true), so if it left the
-// value at 0 it would run again on every pass of the async-events loop until
-// the test thread re-armed it.
+// Async handler: re-arms the signal itself, then records the first time it saw
+// the completion. It stays registered (returns true), so if it left the value
+// at 0 it would run again on every pass of the async-events loop until the
+// test thread re-armed it.
 bool OnCompletion(hsa_signal_value_t, void* arg) {
   auto* t = static_cast<SignalEventExhaustionTest::Target*>(arg);
   int64_t pending = 0;
-  t->seen_ns.compare_exchange_strong(pending, NowNs());
-  if (t->stop.load()) return false;
+  if (t->stop.load()) {
+    t->seen_ns.compare_exchange_strong(pending, NowNs());
+    return false;
+  }
+  // Re-arm before publishing seen_ns: Complete() returns as soon as it sees
+  // seen_ns and the next round may complete the signal again, so a later
+  // re-arm could overwrite that completion.
   hsa_signal_store_screlease(t->signal, 1);
+  t->seen_ns.compare_exchange_strong(pending, NowNs());
   return true;
 }
 
@@ -329,9 +335,9 @@ void SignalEventExhaustionTest::TestBlockedWaiters(void) {
             w->signal, HSA_SIGNAL_CONDITION_LT, 1, wait_ticks, HSA_WAIT_STATE_BLOCKED);
         if (w->stop.load()) return;
         if (v >= 1) continue;  // timed out
+        hsa_signal_store_screlease(w->signal, 1);  // re-arm first, as in OnCompletion()
         int64_t pending = 0;
         w->seen_ns.compare_exchange_strong(pending, NowNs());
-        hsa_signal_store_screlease(w->signal, 1);
       }
     });
   }
