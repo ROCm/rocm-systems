@@ -76,6 +76,13 @@ namespace batchOperationState {
         }
 
     private:
+        // Only Derived can construct its base, so a state can't name the
+        // wrong class, as in struct Pending : StateBase<Waiting>. A state
+        // must declare a constructor, since an aggregate would construct its
+        // base from outside the class
+        StateBase() = default;
+        friend Derived;
+
         const Derived &self() const noexcept
         {
             return static_cast<const Derived &>(*this);
@@ -84,6 +91,8 @@ namespace batchOperationState {
 
     struct Waiting : StateBase<Waiting> {
         using StateBase<Waiting>::transitionTo;
+
+        Waiting() = default;
 
         const char *name() const noexcept
         {
@@ -108,6 +117,8 @@ namespace batchOperationState {
     struct Pending : StateBase<Pending> {
         using StateBase<Pending>::transitionTo;
 
+        Pending() = default;
+
         const char *name() const noexcept
         {
             return "hipFilePending";
@@ -130,6 +141,8 @@ namespace batchOperationState {
 
     struct Running : StateBase<Running> {
         using StateBase<Running>::transitionTo;
+
+        Running() = default;
 
         const char *name() const noexcept
         {
@@ -186,6 +199,8 @@ namespace batchOperationState {
     struct Canceled : StateBase<Canceled> {
         using StateBase<Canceled>::transitionTo;
 
+        Canceled() = default;
+
         const char *name() const noexcept
         {
             return "hipFileCanceled";
@@ -208,6 +223,8 @@ namespace batchOperationState {
     struct Invalid : StateBase<Invalid> {
         using StateBase<Invalid>::transitionTo;
 
+        Invalid() = default;
+
         const char *name() const noexcept
         {
             return "hipFileInvalid";
@@ -228,6 +245,8 @@ namespace batchOperationState {
 
     struct Timeout : StateBase<Timeout> {
         using StateBase<Timeout>::transitionTo;
+
+        Timeout() = default;
 
         const char *name() const noexcept
         {
