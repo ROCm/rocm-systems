@@ -99,6 +99,8 @@ inline constexpr size_t STAGING_CTRL_REGION_SIZE = (size_t)STAGING_CTRL_ENTRIES 
 static_assert(MAX_SOURCES <= STAGING_CTRL_ENTRIES, "each staging source owns one control entry on the destination");
 inline constexpr int STAGING_DEFAULT_CONTROL_SLOTS = 1;
 inline constexpr int STAGING_PIPE_CONTROL_SLOTS = 32;
+/* Upper bound for NCCL_RESHARD_PIPE_CONTROL_SLOTS; sizes the host-side slot and plan-cache tables. */
+inline constexpr int STAGING_PIPE_MAX_CONTROL_SLOTS = 256;
 inline constexpr int STAGING_PIPE_GIN_PEERS_PER_SLOT = 16;
 inline constexpr int STAGING_PIPE_GIN_CHANNELS_PER_PEER = 8;
 inline constexpr int STAGING_LSA_FANOUT_MAX_FOLLOWERS = MAX_TARGETS;
