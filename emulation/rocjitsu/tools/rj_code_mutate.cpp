@@ -87,7 +87,7 @@ constexpr std::string_view kMutationHelp =
     "gfx1200/gfx1201 wave32/wave64 profile Rdna4GlobalB32; see --capabilities\n"
     "and each listed address_supported value.\n"
     "gfx950/gfx942 wave64 profile Cdna34GlobalDword uses waitcnt vmcnt(0)+buffer_inv.\n"
-    "Legacy GLOBAL scope is implicit Agent; encoded cache flags are preserved.\n"
+    "Legacy GLOBAL loads require at least Agent scope; encoded cache flags are preserved.\n"
     "For ordinary sites --exact selects the qualified load and --ordinal counts\n"
     "qualified loads only. Mutation requires a positive, four-byte-aligned\n"
     "--address-delta, at most 8388607 bytes; the native signed sum must fit and align.\n"

@@ -472,6 +472,7 @@ TEST_F(FaultOrdinaryCliSupport,
 TEST_F(FaultOrdinaryCliSupport, HelpAndCapabilitiesMatchEnabledOrdinaryProfiles) {
   ASSERT_EQ(run({"--help"}), 0) << stderr_;
   EXPECT_NE(stdout_.find("OrdinaryWrongAddress"), std::string::npos);
+  EXPECT_NE(stdout_.find("at least Agent scope"), std::string::npos);
   EXPECT_NE(stdout_.find("--address-delta"), std::string::npos);
   ASSERT_EQ(run({"--capabilities"}), 0) << stderr_;
   size_t lines = 0;

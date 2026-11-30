@@ -164,8 +164,8 @@ constexpr std::array<AcquireProfile, 4> kAcquireProfiles = {{
      .first_cache = "buffer_inv"},
 }};
 
-// Native BUFFER_INV without SC1 is either a NOP or conditional on TG_SPLIT,
-// which this implicit-Agent acquire profile does not establish.
+// Native BUFFER_INV without SC1 cannot prove at least Agent scope: it is
+// either a NOP or conditional on TG_SPLIT, which this profile does not establish.
 template <typename Raw>
 bool qualifying_cdna34_cache(const Instruction &instruction, std::span<const uint8_t> bytes) {
   if (instruction.mnemonic() != "buffer_inv" || bytes.size() != sizeof(Raw) ||
