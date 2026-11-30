@@ -10,6 +10,7 @@ Documentation for rocJPEG is available at
 * Added the `-n` option to the `jpegDecodePerf` sample to decode the input images the given number of times, so that a run lasts long enough to measure. With `-n`, `jpegDecodePerf` can run more threads than there are images.
 * Added the `-iter` (`--num_iterations`) option to `rocjpeg_benchmark.py` to decode each image the given number of times, using the `jpegDecodePerf` `-n` option.
 * `rocjpeg_benchmark.py` and its README are installed in `share/rocjpeg/test/rocjpeg_benchmark`.
+* Added the `sample-vcn-engine-busy.py` script, installed with its README in `share/rocjpeg/test/vcn_engine_busy`. It samples the busy percentage of each VCN and JPEG engine from `amd-smi` while a decode workload runs, and writes the samples to a CSV file with a summary.
 * Support for gfx1251
 
 ### Resolved issues

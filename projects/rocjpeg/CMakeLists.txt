@@ -285,6 +285,9 @@ if(HIP_FOUND AND Libva_FOUND AND Libdrm_amdgpu_FOUND AND Threads_FOUND)
   # install the benchmark script -- {ROCM_PATH}/share/rocjpeg/test/rocjpeg_benchmark
   install(PROGRAMS test/rocjpeg_benchmark/rocjpeg_benchmark.py DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test/rocjpeg_benchmark)
   install(FILES test/rocjpeg_benchmark/README.md DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test/rocjpeg_benchmark)
+  # install the VCN engine busy sampler -- {ROCM_PATH}/share/rocjpeg/test/vcn_engine_busy
+  install(PROGRAMS test/vcn_engine_busy/sample-vcn-engine-busy.py DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test/vcn_engine_busy)
+  install(FILES test/vcn_engine_busy/README.md DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test/vcn_engine_busy)
 
   message("-- ${White}AMD ROCm rocjpeg -- CMAKE_CXX_FLAGS:${CMAKE_CXX_FLAGS}${ColourReset}")
   message("-- ${White}AMD ROCm rocjpeg -- Link Libraries: ${LINK_LIBRARY_LIST}${ColourReset}")
