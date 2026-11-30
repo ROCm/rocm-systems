@@ -87,6 +87,7 @@ DEFAULT_GPU_TARGETS += gfx1030 gfx1100 gfx1101 gfx1102 gfx1151 gfx1170 gfx1171 g
 # If it accepts none (e.g. a wrapper that rejects the probe flags), keep the whole list.
 GPU_TARGETS := $(strip $(foreach target,$(DEFAULT_GPU_TARGETS),$(call offload_arch_if_supported,$(target))))
   ifeq ($(GPU_TARGETS),)
+    $(warning $(HIPCC) accepted none of the default GPU targets in the offload probe; building for all of them. Set GPU_TARGETS to override.)
     GPU_TARGETS := $(DEFAULT_GPU_TARGETS)
   endif
 endif

@@ -668,6 +668,7 @@ TEST_F(PathsGdrMicrotest, CheckGdr_IntegratedGpuOtherThanGfx117xKeepsPxb) {
     SCOPED_TRACE(arch);
     Use(BuildWithPaths(System(Cpu(0, GpuPci(GpuBus(0), 0, 0, "", "integrated=\"1\"", arch) + nic))));
     EXPECT_EQ(1, system_->nodes[GPU].nodes[0].gpu.integrated);
+    // The NIC's distance, not the GDR level: PHB is one step past the PXB default, so GDR stays off.
     EXPECT_EQ(PATH_PHB, system_->nodes[GPU].nodes[0].paths[NET][0].type);
     EXPECT_EQ(ncclTopoGdrModeDisable, Gdr(0, 0));
   }

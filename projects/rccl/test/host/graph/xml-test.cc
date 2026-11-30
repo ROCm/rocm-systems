@@ -1359,8 +1359,9 @@ TEST_F(XmlGpuMicrotest, FillGpu_MarksOnlyIntegratedGpus) {
     return hipSuccess;
   });
   int integrated = 1;
+  // Other attributes read as -1 (nonzero), so querying the wrong one would mark the discrete GPU below.
   ScopedHook attr(g_hipDeviceGetAttribute, [&integrated](int* v, hipDeviceAttribute_t a, int) {
-    *v = (a == hipDeviceAttributeIntegrated) ? integrated : 0;
+    *v = (a == hipDeviceAttributeIntegrated) ? integrated : -1;
     return hipSuccess;
   });
 
