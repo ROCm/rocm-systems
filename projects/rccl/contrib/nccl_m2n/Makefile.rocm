@@ -21,8 +21,8 @@
 #
 # A handful of device constructs have no hipify mapping and are instead guarded
 # in the sources behind __HIP_PLATFORM_AMD__ so both toolchains compile the same
-# files (warp size for wave64, scoped PTX atomics -> __hip_atomic_*, and the PTX
-# named subset barrier -> a shared-memory sense-reversing barrier on gfx950).
+# files (per-target wavefront size, scoped PTX atomics -> __hip_atomic_*, and the
+# PTX named subset barrier -> a shared-memory sense-reversing barrier).
 #
 # Usage:
 #   make -f Makefile.rocm              - Build the shared library (default)

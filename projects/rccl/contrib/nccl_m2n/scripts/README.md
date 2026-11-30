@@ -47,9 +47,9 @@ bash $SD/build.sh            # rccl -> ~/m2n-ruby/rccl-install, nccl_m2n + tests
 ```
 
 `M2N_GPU_ARCHS` (default `gfx90a;gfx942;gfx950`) sets the archs of RCCL and `libnccl_m2n.so`. The staging kernels
-need wave64, so gfx1xxx targets fail to compile. `Makefile.rocm` writes the base archs (`gfx950:xnack-` ->
-`gfx950`) to `gpu_archs.txt` next to the library and rebuilds the device code when the list changes;
-`nccl.m2n` raises at load if a visible GPU has another arch. Only gfx950 is validated on hardware.
+size their roles in wavefronts of the target, so wave32 targets such as gfx1250 build as well. `Makefile.rocm` writes
+the base archs (`gfx950:xnack-` -> `gfx950`) to `gpu_archs.txt` next to the library and rebuilds the device code when
+the list changes; `nccl.m2n` raises at load if a visible GPU has another arch. Only gfx950 is validated on hardware.
 
 The `py` step stages `libnccl_m2n.so` (RUNPATH `$ORIGIN`) and `gpu_archs.txt` into the package and builds
 the wheel with `NCCL_EXTENSIONS_REQUIRE_NATIVE_LIBS=1`. It then runs `auditwheel repair` with the ROCm runtime

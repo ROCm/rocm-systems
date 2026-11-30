@@ -5,8 +5,7 @@ set -eo pipefail
 D=$(dirname "$(readlink -f "$0")")
 WHAT=${1:-all}
 want() { [[ $WHAT == $1 || $WHAT == all ]]; }
-# nccl_m2n staging kernels need wave64 (GFX9): gfx1xxx is rejected at compile time. Not GPU_ARCHS:
-# the Primus image sets that to "native".
+# Not GPU_ARCHS: the Primus image sets that to "native".
 M2N_GPU_ARCHS=${M2N_GPU_ARCHS:-gfx90a;gfx942;gfx950}
 
 if [[ $WHAT != py ]]; then
