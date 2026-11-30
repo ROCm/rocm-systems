@@ -251,7 +251,7 @@ transaction breakdown table:
 
    On CDNA4 architecture-based MI350 Series GPUs, the per-destination bandwidth metrics in
    the table above ("Read/Write/Atomic Bandwidth - HBM, - Infinity Fabric™, and
-   - PCIe") are measured at the L2-Fabric interface and attribute traffic to a
+   - PCIe®") are measured at the L2-Fabric interface and attribute traffic to a
    destination by request type, not by where the request was ultimately serviced. A
    request attributed to HBM may instead be served by the last level cache; a request
    attributed to Infinity Fabric may be served by the remote GPU's last level
