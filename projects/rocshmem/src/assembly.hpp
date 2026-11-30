@@ -29,6 +29,8 @@
 #include <hsa/hsa.h>
 #include <hsa/hsa_ext_amd.h>
 
+#include "atomic.hpp"
+
 namespace rocshmem {
 
 #define DO_PRAGMA(x) _Pragma(#x)
@@ -48,43 +50,19 @@ namespace rocshmem {
 #define ROCSHMEM_XNACK_XCNT_WAIT ""
 #endif
 
-// Relaxed, system-scope load/store through an explicit address-space(1)
-// (global) pointer, so the compiler emits global_atomic_* rather than
-// flat_atomic_*. Callers must only use these on a genuine global address
-// (symmetric heap, or an IPC/RDMA-mapped remote of it).
-//
-// KNOWN GAP (gfx90a / GFX11 only): __scoped_atomic_{load,store}_n on these
-// two targets emits only the "glc" cache bit for every scope/order
-// combination, never "glc slc", so SystemScope does not bypass L2 there as
-// the asm it replaces did. gfx942/gfx950 and GFX12/gfx1250[-strict] are
-// unaffected.
-template <typename U>
-__device__ __forceinline__ U system_relaxed_load(const U* src) {
-  using GU = const U __attribute__((address_space(1)));
-  // A C-style cast is required here: Clang permits a generic-to-addrspace(1)
-  // addrspacecast only through a C-style (or static_cast-like) cast, not
-  // through reinterpret_cast.
-  return __scoped_atomic_load_n((GU*)src, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
-}
-
-template <typename U>
-__device__ __forceinline__ void system_relaxed_store(U* dst, U val) {
-  using GU = U __attribute__((address_space(1)));
-  __scoped_atomic_store_n((GU*)dst, val, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
-}
-
 // read_value is a genuine global address (symmetric heap / IPC-mapped
 // remote); assigned_value is local, so only the read needs the atomic.
 __device__ __forceinline__ void refresh_volatile_sbyte(volatile int *assigned_value,
                                                        volatile char *read_value) {
-  int8_t val = system_relaxed_load(
+  int8_t val = atomic::load<atomic::memory_scope::system, atomic::memory_order::relaxed>(
       reinterpret_cast<const int8_t*>(const_cast<char*>(read_value)));
   *assigned_value = static_cast<int>(val);
 }
 
 __device__ __forceinline__ void refresh_volatile_dwordx2(volatile uint64_t *assigned_value,
                                                          volatile uint64_t *read_value) {
-  *assigned_value = system_relaxed_load(const_cast<const uint64_t*>(read_value));
+  *assigned_value = atomic::load<atomic::memory_scope::system, atomic::memory_order::relaxed>(
+      const_cast<const uint64_t*>(read_value));
 }
 
 __device__ __forceinline__ void __roc_flush() {
@@ -178,7 +156,16 @@ make_buffer_resource(const void* base, uint32_t num_bytes) {
 // Any policy but Standard requires a genuine global address (symmetric heap,
 // or an IPC/RDMA-mapped remote of it); Standard instead falls back to a
 // plain load/store. T selects both the access width and the value type;
-// only 1/2/4/8/16-byte T are supported.
+// only 1/2/4/8/16-byte T are supported. The non-16-byte SystemScope path
+// goes through atomic::load/store (atomic.hpp) at relaxed/system scope,
+// relying on compiler address-space inference to emit global_atomic_*
+// rather than flat_atomic_*.
+//
+// KNOWN GAP (gfx90a / GFX11 only): __scoped_atomic_{load,store}_n on these
+// two targets emits only the "glc" cache bit for every scope/order
+// combination, never "glc slc", so SystemScope does not bypass L2 there as
+// the asm it replaces did. gfx942/gfx950 and GFX12/gfx1250[-strict] are
+// unaffected.
 template <typename T, CachePolicy LoadPolicy = CachePolicy::Standard,
           CachePolicy StorePolicy = LoadPolicy>
 struct AsmAccess {
@@ -211,7 +198,8 @@ struct AsmAccess {
 #endif
       return val;
     } else {
-      return system_relaxed_load(reinterpret_cast<const type*>(src));
+      return atomic::load<atomic::memory_scope::system, atomic::memory_order::relaxed>(
+          reinterpret_cast<const type*>(src));
     }
   }
 
@@ -232,7 +220,8 @@ struct AsmAccess {
       *reinterpret_cast<type*>(dst) = val;
 #endif
     } else {
-      system_relaxed_store(reinterpret_cast<type*>(dst), val);
+      atomic::store<atomic::memory_scope::system, atomic::memory_order::relaxed>(
+          reinterpret_cast<type*>(dst), val);
     }
   }
 
