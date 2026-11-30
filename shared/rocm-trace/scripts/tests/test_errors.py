@@ -72,8 +72,7 @@ GENERATE_ERRORS = [
     ),
     (
         _with_api("fakeLoad", {"out": ["stream"]}),
-        "out parameter 'stream' points to a type with no field mapping: "
-        "struct 'fakeStream' (incomplete",
+        "out parameter 'stream' is a handle (fakeStream_t) passed by value",
     ),
     (
         _with_api("fakeWide", {"out": ["props"]}),
@@ -117,6 +116,68 @@ def test_unmappable_parameter_needs_omit(tmp_path):
     )
     assert '"value"' not in files["one_probes.cpp"]
     assert '"count"' in files["one_probes.cpp"]
+
+
+_OUT_HEADER = (
+    "typedef struct oneArray { unsigned width, height; } oneArray;\n"
+    "typedef struct oneArray *oneArray_t;\n"
+    "struct oneOpaque;\n"
+    "typedef int (*t_oneDestroy)(oneArray_t array);\n"
+    "typedef int (*t_oneSet)(oneArray_t array, const oneArray *desc);\n"
+    "typedef int (*t_oneCreate)(oneArray_t *array, const char **name);\n"
+    "typedef int (*t_oneGet)(struct oneOpaque *opaque);\n"
+    "struct OneTable {\n"
+    "  unsigned long size;\n"
+    "  t_oneDestroy oneDestroy_fn;\n"
+    "  t_oneSet oneSet_fn;\n"
+    "  t_oneCreate oneCreate_fn;\n"
+    "  t_oneGet oneGet_fn;\n"
+    "};\n"
+)
+
+
+@pytest.mark.parametrize(
+    "api,out,message",
+    [
+        # Reading through the handle after a Destroy reads freed memory.
+        (
+            "oneDestroy",
+            "array",
+            "out parameter 'array' is a handle (oneArray_t) passed by value; "
+            "an output is a pointer to the handle",
+        ),
+        (
+            "oneSet",
+            "desc",
+            "out parameter 'desc' points to const (const oneArray *), "
+            "which the call does not write",
+        ),
+        (
+            "oneGet",
+            "opaque",
+            "out parameter 'opaque' points to a type with no field mapping: "
+            "struct 'struct oneOpaque' (incomplete",
+        ),
+    ],
+)
+def test_out_must_be_written_through_a_pointer(tmp_path, api, out, message):
+    path = _one_table(tmp_path, _OUT_HEADER, {api: {"out": [out]}})
+    with pytest.raises(GenerateError) as err:
+        generate_files(path, [f"-I{tmp_path}"])
+    assert any(message in e for e in err.value.errors), err.value.errors
+
+
+def test_out_through_a_pointer_to_a_handle_or_const_string(tmp_path):
+    # A pointer to a handle and a pointer to a const char* are outputs: the call
+    # writes the handle or the string pointer, not the const target.
+    path = _one_table(
+        tmp_path,
+        _OUT_HEADER,
+        {"oneCreate": {"out": ["array", "name"]}},
+    )
+    files = generate_files(path, [f"-I{tmp_path}"])
+    assert '"array"' in files["one_probes.cpp"]
+    assert '"name"' in files["one_probes.cpp"]
 
 
 def test_duplicate_field_names_are_rejected(tmp_path):

@@ -85,7 +85,8 @@ def _ctype(t: cindex.Type, follow_pointer: bool = True, depth: int = 0) -> CType
         )
     if kind == TK.POINTER:
         target = t.get_pointee()
-        if target.kind == TK.INVALID:  # a typedef of a pointer, such as hipStream_t
+        is_handle = target.kind == TK.INVALID
+        if is_handle:  # a typedef of a pointer, such as hipStream_t
             target = c.get_pointee()
         target_kind = target.get_canonical().kind
         pointee = _ctype(target, False, depth + 1) if follow_pointer else None
@@ -98,6 +99,8 @@ def _ctype(t: cindex.Type, follow_pointer: bool = True, depth: int = 0) -> CType
             is_const_char_pointer=target_kind in _PLAIN_CHAR
             and target.is_const_qualified(),
             is_function_pointer=target_kind in _FUNCTION,
+            is_handle=is_handle,
+            is_const_target=target.is_const_qualified(),
         )
     if kind == TK.RECORD:
         members: Tuple[Tuple[str, CType], ...] = ()
