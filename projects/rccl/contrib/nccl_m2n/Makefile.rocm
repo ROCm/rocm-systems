@@ -141,11 +141,17 @@ HBENCH := $(HIPIFY_DIR)/benchmarks
 
 # -- Compiler flags ----------------------------------------------------------
 NLOHMANN_JSON_INC ?= $(abspath $(NCCL_M2N_ROOT)/../../external/nlohmann_json/include)
+# RCCL's header-only Tensor Data Mover wrappers. The PIPE LSA stage uses them on
+# gfx1250 and reads peer memory directly where they are missing or unsupported.
+RCCL_TDM_INC ?= $(abspath $(NCCL_M2N_ROOT)/../../src/device/tdm)
 CXXSTD   := -std=c++17
 INCLUDES := -isystem $(RCCL_HOME)/include \
             -isystem $(RCCL_HOME)/include/nccl_device \
             -I$(HSRC) \
             -isystem $(NLOHMANN_JSON_INC)
+ifneq ($(wildcard $(RCCL_TDM_INC)/tdmCopy.h),)
+INCLUDES += -isystem $(RCCL_TDM_INC)
+endif
 
 # Every library/test TU is compiled as HIP (-x hip); the host-only .cc drivers
 # carry no device code so the device pass is a no-op for them.

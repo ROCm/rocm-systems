@@ -274,6 +274,10 @@ struct StagingPipeCallParams {
   bool hasLocalFanout;
   int splitCommBContextBase;
   int splitCommBContextCount;
+  /* AMD only, set by the generator launcher: stage LSA tiles through shared
+   * memory with the Tensor Data Mover (gfx1250) instead of reading the
+   * leader's window in place. Requires the TDM dynamic shared memory. */
+  bool lsaTdm;
 };
 
 struct StagingPipeCopyLayout {

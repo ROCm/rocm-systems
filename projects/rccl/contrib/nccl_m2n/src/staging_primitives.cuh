@@ -1161,6 +1161,51 @@ __device__ __forceinline__ void staging_tma_store_commit() {
 }
 
 // ============================================================================
+// Layer 4b: AMD Tensor Data Mover (gfx1250) tile loads
+// ============================================================================
+//
+// The AMD counterpart of staging_tma_load for the PIPE LSA stage, built on
+// RCCL's src/device/tdm/tdmCopy.h (Makefile.rocm puts it on the include path).
+// Unlike TMA, a TDM load is issued by a whole wave with wave-uniform arguments
+// and completes on the issuing wave's TENSORcnt; there is no mbarrier, so the
+// issuing wave waits and then publishes the tile through shared memory.
+//
+// STAGING_TDM_HOST_AVAILABLE is host-evaluable: the header and the gfx1250
+// toolchain are present, so the host may pick the TDM path on a gfx1250
+// device. STAGING_TDM_AVAILABLE is per device pass: 1 only when this target
+// has TDM. A device pass without it compiles the TDM path out, and the kernel
+// falls back to direct LSA reads even if the host picked TDM.
+#if defined(__HIP_PLATFORM_AMD__) && defined(__has_include)
+#if __has_include(<tdmCopy.h>)
+#include <tdmCopy.h>
+#define STAGING_TDM_HOST_AVAILABLE TDM_TOOLCHAIN_AVAILABLE
+#define STAGING_TDM_AVAILABLE TDM_SUPPORTED
+#endif
+#endif
+#ifndef STAGING_TDM_AVAILABLE
+#define STAGING_TDM_HOST_AVAILABLE 0
+#define STAGING_TDM_AVAILABLE 0
+#endif
+
+#if STAGING_TDM_AVAILABLE
+/* Non-temporal, system scope: the source is a peer GPU's LSA window. */
+constexpr CachePolicy kStagingTdmLoadPolicy = createCachePolicy(TemporalHint::NT, MemScope::SYS);
+#endif
+
+// Global -> shared copy of one tile, complete on return. Must be called by the
+// whole wave with identical arguments.
+__device__ __forceinline__ void staging_tdm_load_tile(void* smem_dst, const void* gmem_src, size_t num_bytes) {
+#if STAGING_TDM_AVAILABLE
+  tdm::asyncLoadToLDS<SyncPolicy::Sync, kStagingTdmLoadPolicy>(static_cast<const uint8_t*>(gmem_src),
+                                                               static_cast<uint8_t*>(smem_dst), num_bytes);
+#else
+  (void)smem_dst;
+  (void)gmem_src;
+  (void)num_bytes;
+#endif
+}
+
+// ============================================================================
 // Layer 5: TMA-based strided unpack  (smem → scattered global)
 // ============================================================================
 //
