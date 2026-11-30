@@ -68,6 +68,7 @@ target_sources(
     sdma_agreement_gtest.cpp
     bootstrap_socket_gtest.cpp
     bootstrap_tls_gtest.cpp
+    bootstrap_scale_gtest.cpp
 )
 
 if (USE_IPC)

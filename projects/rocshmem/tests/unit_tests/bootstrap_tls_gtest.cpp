@@ -37,7 +37,9 @@
  */
 
 #include <netinet/in.h>
+#include <errno.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -64,7 +66,9 @@
 #include <openssl/err.h>
 #include <openssl/kdf.h>
 #include <openssl/params.h>
+#include <openssl/evp.h>
 #include <openssl/ssl.h>
+#include <openssl/x509.h>
 #endif
 
 using namespace rocshmem;
@@ -315,6 +319,9 @@ bool contains(const std::vector<char>& hay, const void* needle, size_t n) {
 class BootstrapTlsTest : public ::testing::Test {
  protected:
   void SetUp() override {
+    // The reference peer writes with plain write(); a peer we drop mid-handshake
+    // must not kill the test with SIGPIPE. (The library uses MSG_NOSIGNAL.)
+    oldSigpipe_ = ::signal(SIGPIPE, SIG_IGN);
     ASSERT_TRUE(tls::available());
     ASSERT_EQ(tls::setPsk(kSecret), tls::Status::Ok);
     ASSERT_TRUE(tls::enabled());
@@ -329,6 +336,7 @@ class BootstrapTlsTest : public ::testing::Test {
     listener_.reset();
     for (int fd : rawFds_) ::close(fd);
     tls::setPsk(nullptr);
+    ::signal(SIGPIPE, oldSigpipe_);
   }
 
   int connectRaw() {
@@ -368,6 +376,7 @@ class BootstrapTlsTest : public ::testing::Test {
   std::unique_ptr<Socket> listener_;
   SocketAddress listenAddr_;
   std::vector<int> rawFds_;
+  sighandler_t oldSigpipe_ = SIG_DFL;
 };
 
 }  // namespace
@@ -514,6 +523,148 @@ TEST_F(BootstrapTlsTest, KeyedClientIsRejectedByPlaintextListener) {
   EXPECT_EQ(acceptor.get(), "plain-ok");
 }
 
+// --- Session-level cases ----------------------------------------------------
+// A failing client-side handshake aborts the process at the Socket level (by
+// design: a rank that cannot reach its peers cannot continue), so these drive
+// tls::Session directly over a socketpair.
+
+namespace {
+
+// tls::Transport over a plain non-blocking fd; `fail` simulates an abort or
+// socket error.
+class FdTransport : public tls::Transport {
+ public:
+  explicit FdTransport(int fd, std::atomic<bool>* fail = nullptr) : fd_(fd), fail_(fail) {}
+  bool rawSend(const void* p, int size, int* off) override {
+    if (fail_ && fail_->load()) return false;
+    while (*off < size) {
+      ssize_t n = ::send(fd_, static_cast<const char*>(p) + *off, size - *off, MSG_DONTWAIT | MSG_NOSIGNAL);
+      if (n > 0) {
+        *off += n;
+        continue;
+      }
+      return n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR);
+    }
+    return true;
+  }
+  bool rawRecv(void* p, int size, int* off, int* closed) override {
+    *closed = 0;
+    if (fail_ && fail_->load()) return false;
+    while (*off < size) {
+      ssize_t n = ::recv(fd_, static_cast<char*>(p) + *off, size - *off, MSG_DONTWAIT);
+      if (n > 0) {
+        *off += n;
+        continue;
+      }
+      if (n == 0) {
+        *closed = 1;
+        return true;
+      }
+      return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+    }
+    return true;
+  }
+  const char* peerName(char* buf, size_t len) override {
+    std::snprintf(buf, len, "socketpair fd %d", fd_);
+    return buf;
+  }
+
+ private:
+  int fd_;
+  std::atomic<bool>* fail_;
+};
+
+tls::Status driveHandshake(tls::Session& s, int timeoutMs = 5000) {
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+  tls::Status st;
+  while ((st = s.handshake()) == tls::Status::InProgress && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+  }
+  return st;
+}
+
+// Blocking TLS 1.3 server that ignores the PSK and authenticates with a fresh
+// self-signed certificate instead.
+bool certificateOnlyServer(int fd) {
+  EVP_PKEY* pkey = EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "P-256");
+  X509* cert = X509_new();
+  SSL_CTX* ctx = SSL_CTX_new(TLS_server_method());
+  bool configured = pkey && cert && ctx;
+  if (configured) {
+    X509_set_version(cert, 2);
+    ASN1_INTEGER_set(X509_get_serialNumber(cert), 1);
+    X509_gmtime_adj(X509_getm_notBefore(cert), 0);
+    X509_gmtime_adj(X509_getm_notAfter(cert), 3600);
+    X509_set_pubkey(cert, pkey);
+    X509_NAME* name = X509_get_subject_name(cert);
+    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("not-a-rank"), -1,
+                               -1, 0);
+    X509_set_issuer_name(cert, name);
+    configured = X509_sign(cert, pkey, EVP_sha256()) > 0 && SSL_CTX_use_certificate(ctx, cert) == 1 &&
+                 SSL_CTX_use_PrivateKey(ctx, pkey) == 1;
+    SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
+  }
+  bool completed = false;
+  if (configured) {
+    SSL* ssl = SSL_new(ctx);
+    SSL_set_fd(ssl, fd);
+    completed = SSL_accept(ssl) == 1;
+    SSL_free(ssl);
+  }
+  SSL_CTX_free(ctx);
+  X509_free(cert);
+  EVP_PKEY_free(pkey);
+  return completed;
+}
+
+}  // namespace
+
+TEST_F(BootstrapTlsTest, ClientRejectsServerThatSkipsThePsk) {
+  int fds[2];
+  ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+  auto server = std::async(std::launch::async, [fd = fds[1]]() { return certificateOnlyServer(fd); });
+  FdTransport transport(fds[0]);
+  {
+    auto session = tls::createSession(&transport, /*isServer=*/false);
+    ASSERT_NE(session, nullptr);
+    EXPECT_EQ(driveHandshake(*session), tls::Status::Error)
+        << "a certificate-authenticated server must not satisfy a PSK client";
+  }
+  ::close(fds[0]);  // unblock the server if it is still waiting
+  EXPECT_FALSE(server.get());
+  ::close(fds[1]);
+}
+
+TEST_F(BootstrapTlsTest, TransportFailureMidHandshakeIsAnErrorNotACrash) {
+  int fds[2];
+  ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+  auto server = std::async(std::launch::async, [fd = fds[1]]() {
+    SpecPeer peer(kSecret, /*isServer=*/true);
+    return peer.handshake(fd, true);
+  });
+  std::atomic<bool> fail{false};
+  FdTransport transport(fds[0], &fail);
+  {
+    auto session = tls::createSession(&transport, /*isServer=*/false);
+    ASSERT_NE(session, nullptr);
+    EXPECT_EQ(session->handshake(), tls::Status::InProgress);  // ClientHello sent, awaiting ServerHello
+    fail = true;                                                // e.g. abort flag raised
+    EXPECT_EQ(driveHandshake(*session), tls::Status::Error);
+  }
+  ::close(fds[0]);
+  EXPECT_FALSE(server.get());
+  ::close(fds[1]);
+}
+
+TEST_F(BootstrapTlsTest, ManySequentialConnectionsReuseTheKey) {
+  for (int i = 0; i < 32; i++) {
+    const std::string payload = "connection-" + std::to_string(i);
+    auto acceptor = startAcceptor();
+    goodClient(payload);
+    ASSERT_EQ(acceptor.get(), payload) << "connection " << i;
+  }
+}
+
 #endif  // ROCSHMEM_TLS_BACKEND_OPENSSL3
 
 // ---------------------------------------------------------------------------
@@ -546,6 +697,20 @@ TEST_F(SetEncryptionTest, RejectsMissingOrShortPsk) {
   cfg.psk = "only-31-bytes-long-xxxxxxxxxxxx";
   ASSERT_EQ(std::strlen(cfg.psk), 31u);
   EXPECT_EQ(rocshmem_set_encryption(&cfg), ROCSHMEM_ERROR);
+  EXPECT_FALSE(tls::enabled());
+}
+
+TEST_F(SetEncryptionTest, EncryptionSupportedFollowsBuildOnHostsWithOpenSsl) {
+  // Test hosts have OpenSSL 3 installed, so support is decided by the build
+  // option. (Missing runtime libraries are covered by the audit's LD_PRELOAD
+  // check; see the security docs.)
+  EXPECT_EQ(rocshmem_encryption_supported(),
+            tls::available() ? ROCSHMEM_ENCRYPTION_SUPPORTED : ROCSHMEM_ENCRYPTION_NOT_BUILT);
+  std::string reason;
+  if (!tls::supported(&reason)) {
+    EXPECT_FALSE(reason.empty()) << "an unsupported result must explain why";
+  }
+  // A query has no side effect on the bootstrap mode.
   EXPECT_FALSE(tls::enabled());
 }
 
