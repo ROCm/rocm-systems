@@ -1,12 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""
-Sample JAX workload for rocprof-compute --trace-ml-api jax.
-
-    rocprof-compute profile --experimental --trace-ml-api jax --no-roof \
-        -n jax_workload -- python3 ./jax_workload.py
-"""
+"""JAX 512x512 GEMM train step with nested jit, outer lax.dot_general, and pmap/shard_map matmuls."""
 
 import sys
 
