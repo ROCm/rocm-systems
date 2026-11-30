@@ -89,6 +89,17 @@ struct agent_record_t
     std::string product_name;
 };
 
+/// One closed ROCTX range or mark. Kernels launched inside a range carry its
+/// correlation id.
+struct MarkerRecord
+{
+    uint64_t    thread_id       = 0;
+    uint64_t    correlation_id  = 0;
+    uint64_t    start_timestamp = 0;
+    uint64_t    end_timestamp   = 0;
+    std::string message;
+};
+
 /// kernel_id is kept for the kernel filter and not written: the dispatch
 /// artifact carries it.
 struct counter_info_record_t
@@ -107,6 +118,7 @@ struct tool_data_t
     std::string                                          dispatch_filename{};
     std::string                                          kernel_symbols_filename{};
     std::string                                          agents_filename{};
+    std::string                                          markers_filename{};
     std::unordered_map<uint64_t, std::string>            counter_id_name_map{};
     std::string                                          requested_counters{};
     std::string                                          kernel_filter_include_regex{};
@@ -115,9 +127,14 @@ struct tool_data_t
     std::vector<dispatch_record_t>                       dispatch_records;
     std::unordered_map<uint64_t, kernel_symbol_record_t> kernel_symbols{};
     std::unordered_map<uint64_t, agent_record_t>         agents{};
+    std::vector<MarkerRecord>                            marker_records;
     std::set<uint64_t>                                   target_kernel_ids{};
     bool                                                 iteration_multiplexing{false};
+    bool                                                 trace_markers{false};
     pc_sampling_feature_t::ptr pc_sampling{std::make_shared<pc_sampling_feature_t>()};
+    /// Messages of open ROCTX ranges by correlation id. The caller's string
+    /// may be gone by the time the range closes, so it is copied when it opens.
+    std::unordered_map<uint64_t, std::string> open_range_messages{};
 };
 
 class SdkCallbacks
@@ -140,6 +157,12 @@ public:
 
     virtual void kernel_dispatch_callback(rocprofiler_callback_tracing_record_t record,
                                           void*                                 callback_data) = 0;
+
+    /// The SDK hands the exit callback the user_data set at enter, also when
+    /// ranges nest or a range closes on another thread.
+    virtual void marker_callback(rocprofiler_callback_tracing_record_t record,
+                                 rocprofiler_user_data_t*              user_data,
+                                 void*                                 callback_data) = 0;
 };
 
 class SdkCallbacksImpl : public SdkCallbacks
@@ -160,6 +183,10 @@ public:
 
     void kernel_dispatch_callback(rocprofiler_callback_tracing_record_t record,
                                   void*                                 callback_data) override;
+
+    void marker_callback(rocprofiler_callback_tracing_record_t record,
+                         rocprofiler_user_data_t*              user_data,
+                         void*                                 callback_data) override;
 
 private:
     static bool is_targeted_dispatch(const tool_data_t* tool, uint64_t kernel_id, uint64_t kernel_iteration);

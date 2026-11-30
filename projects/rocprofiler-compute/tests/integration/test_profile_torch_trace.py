@@ -21,22 +21,19 @@ from tests.integration.common import (
 )
 from utils import csv_compression
 
-MARKER_API_COLUMNS = {
-    "Domain",
-    "Function",
-    "Process_Id",
-    "Thread_Id",
-    "Correlation_Id",
-    "Start_Timestamp",
-    "End_Timestamp",
+NATIVE_MARKER_COLUMNS = {
+    "tid",
+    "correlation_id",
+    "start_timestamp",
+    "end_timestamp",
+    "message",
 }
-COUNTER_COLLECTION_COLUMNS = {
-    "Correlation_Id",
-    "Kernel_Name",
-    "Counter_Name",
-    "Counter_Value",
-    "Start_Timestamp",
-    "End_Timestamp",
+NATIVE_DISPATCH_COLUMNS = {
+    "dispatch_id",
+    "kernel_id",
+    "start_timestamp",
+    "end_timestamp",
+    "correlation_id",
 }
 # Caps for test_torch_trace_overhead. --trace-ml-api torch cost is host-side
 # RecordFunction/ROCTX. Wall-clock of the profile job is a wide sanity
@@ -49,16 +46,28 @@ TORCH_TRACE_WALL_CLOCK_OVERHEAD_PCT = 50.0
 ADDMM_MARKER = re.compile(r"aten::addmm(?![A-Za-z0-9_])")
 
 
-def check_torch_trace_markers(marker_rows):
+def read_native_csv(path, columns):
+    """Read one native CSV, checking that it has the given columns and rows."""
+    with csv_compression.open_gzip_csv_read(path) as f:
+        reader = csv.DictReader(f)
+        assert reader.fieldnames is not None, f"No columns in {path}"
+        missing = columns - set(reader.fieldnames)
+        assert not missing, f"Columns {sorted(missing)} missing in {path}"
+        rows = list(reader)
+    assert rows, f"{path} is empty"
+    return rows
+
+
+def check_torch_trace_markers(marker_rows, marker_file_name):
     """Check the native collector's argument, scope, and launcher metadata."""
     backward_launchers = set()
     torch_markers = []
     for row in marker_rows:
-        marker = parse_marker_function(row["Function"])
+        marker = parse_marker_function(row["message"])
         if marker["Backend"] != "torch":
             continue
         if marker["Operator_Name"] == "torch.Tensor.backward":
-            backward_launchers.add((row["Process_Id"], int(row["Thread_Id"])))
+            backward_launchers.add(int(row["tid"]))
         torch_markers.append((row, marker))
 
     assert backward_launchers, "Missing torch.Tensor.backward wrapper markers"
@@ -73,7 +82,7 @@ def check_torch_trace_markers(marker_rows):
     ]
     assert relu_markers, "Missing native aten::relu markers"
     for row, marker in relu_markers:
-        assert "|scope=FUNCTION|" in row["Function"], "Incorrect aten::relu scope"
+        assert "|scope=FUNCTION|" in row["message"], "Incorrect aten::relu scope"
         assert marker["args"] == "(self=float32[5x20])", (
             f"Incorrect aten::relu tensor metadata: {marker['args']}"
         )
@@ -81,15 +90,15 @@ def check_torch_trace_markers(marker_rows):
     backward_markers = [
         (row, marker)
         for row, marker in torch_markers
-        if "|scope=BACKWARD_FUNCTION|" in row["Function"]
+        if "|scope=BACKWARD_FUNCTION|" in row["message"]
     ]
     assert backward_markers, "Missing native BACKWARD_FUNCTION markers"
-    for row, marker in backward_markers:
+    for _, marker in backward_markers:
         launcher_tid = marker["launcher_thread_id"]
         assert launcher_tid.isdecimal(), f"Invalid backward launcher ID: {launcher_tid}"
-        assert (row["Process_Id"], int(launcher_tid)) in backward_launchers, (
+        assert int(launcher_tid) in backward_launchers, (
             f"Backward launcher ID {launcher_tid} does not match a Python backward "
-            f"thread in process {row['Process_Id']}"
+            f"thread in {marker_file_name}"
         )
 
 
@@ -180,76 +189,41 @@ def torch_trace_profiled_workload(
 
 
 def test_torch_trace_profile_csvs(torch_trace_profiled_workload):
-    """Check profile CSVs and Torch argument, scope, and launcher metadata."""
+    """Check the native markers and dispatches, and Torch argument, scope, and
+    launcher metadata."""
     workload_dir = torch_trace_profiled_workload
     integration_common.check_csv_files(workload_dir, config.get("num_devices", 1), 1)
 
-    marker_api_trace_files = list(
-        Path(workload_dir).glob("**/*marker_api_trace.csv.gz")
-    )
-    assert marker_api_trace_files, "No marker_api_trace.csv.gz produced"
-    for marker_file in marker_api_trace_files:
-        corresponding_counter_file = marker_file.parent / marker_file.name.replace(
-            "marker_api_trace", "counter_collection"
+    # The native tool traces the ranges, so the SDK tool writes no marker trace.
+    assert list(Path(workload_dir).glob("**/*marker_api_trace.csv.gz")) == []
+    marker_files = sorted(Path(workload_dir).glob("markers_*.csv.gz"))
+    assert marker_files, "No native markers CSV produced"
+    for marker_file in marker_files:
+        dispatch_file = marker_file.with_name(
+            marker_file.name.replace("markers_", "dispatch_", 1)
         )
-        assert corresponding_counter_file.is_file(), (
-            f"counter_collection CSV not found for {marker_file}"
+        assert dispatch_file.is_file(), f"Dispatch CSV not found for {marker_file}"
+        marker_rows = read_native_csv(marker_file, NATIVE_MARKER_COLUMNS)
+        functions = [row["message"] for row in marker_rows]
+        assert all(functions), f"Empty message in {marker_file}"
+        assert any("nn.Module.Linear.forward" in fn for fn in functions)
+        assert any(ADDMM_MARKER.search(fn) for fn in functions)
+        assert any("scope=FUNCTION" in fn for fn in functions)
+        assert any("|seqNr=" in fn for fn in functions)
+        assert any("|tid=" in fn for fn in functions)
+        assert any("|ftid=" in fn for fn in functions)
+        assert any("|ltid=" in fn for fn in functions)
+        assert any("|scope=" in fn for fn in functions)
+        assert any("|args=" in fn for fn in functions)
+        assert any(fn.endswith("|torch") for fn in functions)
+        check_torch_trace_markers(marker_rows, marker_file.name)
+
+        # A kernel launched inside a range carries the correlation id of the range.
+        dispatch_rows = read_native_csv(dispatch_file, NATIVE_DISPATCH_COLUMNS)
+        marker_ids = {row["correlation_id"] for row in marker_rows}
+        assert any(row["correlation_id"] in marker_ids for row in dispatch_rows), (
+            f"No dispatch in {dispatch_file} carries a marker correlation id"
         )
-        with csv_compression.open_gzip_csv_read(marker_file) as f:
-            reader = csv.DictReader(f)
-            fieldnames = reader.fieldnames
-            assert fieldnames is not None, f"No columns in {marker_file}"
-            for column in MARKER_API_COLUMNS:
-                assert column in fieldnames, (
-                    f"Column '{column}' missing in {marker_file}"
-                )
-            marker_rows = list(reader)
-            assert marker_rows, f"{marker_file} is empty"
-            functions = []
-            for row in marker_rows:
-                functions.append(row["Function"])
-                assert row["Function"], f"Empty Function in {marker_file}"
-                assert row["Correlation_Id"], f"Empty Correlation ID in {marker_file}"
-                assert row["Start_Timestamp"], f"Empty Start_Timestamp in {marker_file}"
-                assert row["End_Timestamp"], f"Empty End_Timestamp in {marker_file}"
-            assert any("nn.Module.Linear.forward" in fn for fn in functions)
-            assert any(ADDMM_MARKER.search(fn) for fn in functions)
-            assert any("scope=FUNCTION" in fn for fn in functions)
-            assert any("|seqNr=" in fn for fn in functions)
-            assert any("|tid=" in fn for fn in functions)
-            assert any("|ftid=" in fn for fn in functions)
-            assert any("|ltid=" in fn for fn in functions)
-            assert any("|scope=" in fn for fn in functions)
-            assert any("|args=" in fn for fn in functions)
-            assert any(fn.endswith("|torch") for fn in functions)
-        check_torch_trace_markers(marker_rows)
-        with csv_compression.open_gzip_csv_read(corresponding_counter_file) as f:
-            reader = csv.DictReader(f)
-            fieldnames = reader.fieldnames
-            assert fieldnames is not None, f"No columns in {corresponding_counter_file}"
-            for column in COUNTER_COLLECTION_COLUMNS:
-                assert column in fieldnames, (
-                    f"Column '{column}' missing in {corresponding_counter_file}"
-                )
-            found_row = False
-            for row in reader:
-                found_row = True
-                assert row["Correlation_Id"], (
-                    f"Empty Correlation_Id in {corresponding_counter_file}"
-                )
-                assert row["Kernel_Name"], (
-                    f"Empty Kernel_Name in {corresponding_counter_file}"
-                )
-                assert row["Counter_Name"], (
-                    f"Empty Counter_Name in {corresponding_counter_file}"
-                )
-                assert row["Start_Timestamp"], (
-                    f"Empty Start_Timestamp in {corresponding_counter_file}"
-                )
-                assert row["End_Timestamp"], (
-                    f"Empty End_Timestamp in {corresponding_counter_file}"
-                )
-            assert found_row, f"{corresponding_counter_file} is empty"
 
 
 def test_torch_trace_overhead(binary_handler_profile_rocprof_compute):

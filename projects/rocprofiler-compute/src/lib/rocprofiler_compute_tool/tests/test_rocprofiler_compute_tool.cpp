@@ -358,6 +358,48 @@ TEST_F(TestRocprofilerComputeTool, ToolInit_WithoutRequestedCounters_StillTraces
                             { return service.kind == ROCPROFILER_CALLBACK_TRACING_KERNEL_DISPATCH; }));
 }
 
+TEST_F(TestRocprofilerComputeTool, ToolInit_WithMlApiTrace_TracesRoctxRangesAndMarks)
+{
+    m_input_parameters->set_ml_api_trace("1");
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+    ASSERT_EQ(cfg->initialize(nullptr, cfg->tool_data), 0);
+    const auto& services = m_sdk_wrapper->get_callback_tracing_service_info();
+    const auto  markers  = std::find_if(services.begin(),
+                                        services.end(),
+                                        [](const auto& service)
+                                        {
+                                          return service.kind ==
+                                                 ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_RANGE_API;
+                                        });
+    ASSERT_NE(markers, services.end());
+    EXPECT_EQ(markers->operations,
+              (std::vector<rocprofiler_tracing_operation_t>{
+                  ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxMarkA,
+                  ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxThreadRangeA,
+                  ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxProcessRangeA}));
+    EXPECT_EQ(markers->callback_args, cfg->tool_data);
+}
+
+TEST_F(TestRocprofilerComputeTool, ToolInit_WithoutMlApiTrace_DoesNotTraceMarkers)
+{
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+    ASSERT_EQ(cfg->initialize(nullptr, cfg->tool_data), 0);
+    const auto& services = m_sdk_wrapper->get_callback_tracing_service_info();
+    EXPECT_TRUE(
+        std::none_of(services.begin(),
+                     services.end(),
+                     [](const auto& service)
+                     { return service.kind == ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_RANGE_API; }));
+}
+
+TEST_F(TestRocprofilerComputeTool, RocprofilerConfigure_NamesTheMarkersFile)
+{
+    m_input_parameters->set_output_path("out");
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+    EXPECT_EQ(get_tool_data(cfg)->markers_filename,
+              expected_output_path("out", "_markers.csv.gz").string());
+}
+
 TEST_F(TestRocprofilerComputeTool, RocprofilerConfigure_RegistersHsaInterceptCallback)
 {
     const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);

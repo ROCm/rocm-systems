@@ -65,15 +65,13 @@ def ml_api_trace_profiled_workload(
 
 
 def test_ml_api_trace_profile_csvs(ml_api_trace_profiled_workload):
-    marker_files = list(
-        Path(ml_api_trace_profiled_workload).glob("**/*marker_api_trace.csv.gz")
-    )
-    assert marker_files, "No marker_api_trace.csv.gz produced"
+    marker_files = sorted(Path(ml_api_trace_profiled_workload).glob("markers_*.csv.gz"))
+    assert marker_files, "No native markers CSV produced"
     functions = []
     for marker_file in marker_files:
         with csv_compression.open_gzip_csv_read(marker_file) as f:
             for row in csv.DictReader(f):
-                functions.append(row["Function"])
+                functions.append(row["message"])
     assert any("|torch" in fn for fn in functions)
     assert any("|triton" in fn for fn in functions)
 

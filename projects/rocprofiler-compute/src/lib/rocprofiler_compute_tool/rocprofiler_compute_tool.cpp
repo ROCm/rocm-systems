@@ -8,12 +8,14 @@
 #include "dispatch_writer.h"
 #include "input_parameters.h"
 #include "kernel_symbols_writer.h"
+#include "marker_writer.h"
 #include "output_registry.h"
 #include "sdk_callbacks.h"
 #include "sdk_wrapper.h"
 
 #include <unistd.h>
 
+#include <array>
 #include <atomic>
 #include <exception>
 #include <fstream>
@@ -101,6 +103,20 @@ void kernel_dispatch_callback(rocprofiler_callback_tracing_record_t record,
                               void* callback_data)
 {
     g_sdk_callbacks->kernel_dispatch_callback(record, callback_data);
+}
+
+void marker_callback(rocprofiler_callback_tracing_record_t record,
+                     rocprofiler_user_data_t*              user_data,
+                     void*                                 callback_data)
+{
+    try
+    {
+        g_sdk_callbacks->marker_callback(record, user_data, callback_data);
+    }
+    catch (...)
+    {
+        std::cerr << "[rocprofiler-compute] Failed to record a ROCTX marker\n";
+    }
 }
 
 rocprofiler_status_t collect_gpu_agents(rocprofiler_agent_version_t /*version*/,
@@ -192,6 +208,21 @@ int tool_init(rocprofiler_client_finalize_t, void* user_data)
                                                                     record_callback,
                                                                     user_data);
     }
+
+    if (tool_data_ptr->get()->trace_markers)
+    {
+        // Ranges and marks; roctxGetThreadId opens no range.
+        constexpr std::array<rocprofiler_tracing_operation_t, 3> marker_operations{
+            ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxMarkA,
+            ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxThreadRangeA,
+            ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxProcessRangeA};
+        g_sdk_wrapper->configure_callback_tracing_service(get_client_ctx(),
+                                                          ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_RANGE_API,
+                                                          marker_operations.data(),
+                                                          marker_operations.size(),
+                                                          marker_callback,
+                                                          user_data);
+    }
     return 0;
 }
 
@@ -237,7 +268,9 @@ std::unique_ptr<tool_data_t> create_tool_data(rocprofiler_client_id_t* /*id*/)
     tool_data->dispatch_filename = generate_output_filename(output_path, DispatchWriter::kFileSuffix);
     tool_data->kernel_symbols_filename = generate_output_filename(output_path,
                                                                   KernelSymbolsWriter::kFileSuffix);
-    tool_data->agents_filename = generate_output_filename(output_path, AgentWriter::kFileSuffix);
+    tool_data->agents_filename  = generate_output_filename(output_path, AgentWriter::kFileSuffix);
+    tool_data->markers_filename = generate_output_filename(output_path, MarkerWriter::kFileSuffix);
+    tool_data->trace_markers    = g_input_parameters->get_ml_api_trace() == "1";
 
     const auto pc_sampling_method = g_input_parameters->get_pc_sampling_method();
     if (!pc_sampling_method.empty())
@@ -330,6 +363,7 @@ rocprofiler_tool_configure_result_t* rocprofiler_configure(uint32_t             
         g_output_registry.register_writer(std::make_shared<DispatchWriter>());
         g_output_registry.register_writer(std::make_shared<KernelSymbolsWriter>());
         g_output_registry.register_writer(std::make_shared<AgentWriter>());
+        g_output_registry.register_writer(std::make_shared<MarkerWriter>());
         g_output_registry.register_writer(g_tool_data->pc_sampling);
 
         g_cfg = std::make_shared<rocprofiler_tool_configure_result_t>(

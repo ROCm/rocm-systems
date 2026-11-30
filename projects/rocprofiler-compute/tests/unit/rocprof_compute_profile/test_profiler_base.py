@@ -433,6 +433,43 @@ def test_attach_library_resolution_with_fallback():
     common.clean_output_dir(True, str(output_dir))
 
 
+@pytest.mark.parametrize(
+    ("native_tool_path", "marker_trace_variable"),
+    [
+        ("/opt/rocm/lib/librocprofiler-compute-tool.so", "ROCPROF_ML_API_TRACE"),
+        (None, "ROCPROF_MARKER_API_TRACE"),
+    ],
+)
+def test_ml_api_trace_asks_one_tool_to_trace_roctx_ranges(
+    tmp_path, monkeypatch, native_tool_path, marker_trace_variable
+):
+    """The native tool traces ROCTX ranges when it runs, the SDK tool otherwise."""
+    args = argparse.Namespace(
+        remaining="-- /bin/true",
+        rocprofiler_sdk_tool_path="/opt/rocm/lib/rocprofiler-sdk/librocprofiler-sdk-tool.so",
+        output_directory=str(tmp_path),
+        iteration_multiplexing=False,
+        attach_pid=None,
+        kernel=None,
+        kernel_iteration_range=None,
+        trace_ml_api=["torch"],
+    )
+    monkeypatch.setattr(
+        "rocprof_compute_profile.profiler_rocprofiler_sdk.resolve_rocm_library_path",
+        lambda path: path,
+    )
+    profiler = rocprofiler_sdk_profiler(args, profiler_mode="rocprofiler-sdk", soc=None)
+
+    options = profiler.get_profiler_options(native_tool_path=native_tool_path)
+
+    marker_trace_variables = {
+        name
+        for name in ("ROCPROF_ML_API_TRACE", "ROCPROF_MARKER_API_TRACE")
+        if name in options
+    }
+    assert marker_trace_variables == {marker_trace_variable}
+
+
 def test_attach_tool_library_comes_from_target_rocm(tmp_path, monkeypatch):
     """Use the SDK tool library from the ROCm installation of the target."""
     target_tool = "/opt/rocm-9.9.9/lib/rocprofiler-sdk/librocprofiler-sdk-tool.so"
