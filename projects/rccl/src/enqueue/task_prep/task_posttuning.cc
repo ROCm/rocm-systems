@@ -782,7 +782,13 @@ static ncclResult_t postTuneLegacyTasks(
   }
 
   if (needConnect) {
-    NCCLCHECK(ncclCollPreconnect(comm, algoNeedConnect));
+    // Preconnect is not meant to be captured; swap to relaxed mode so HIP graph capture works correctly, as the
+    // legacy path does in group.cc. PAT can now reach this on the first collective with runtimeConn off.
+    cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+    CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
+    ncclResult_t preconnectRet = ncclCollPreconnect(comm, algoNeedConnect);
+    if (mode != cudaStreamCaptureModeRelaxed) CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
+    NCCLCHECK(preconnectRet);
   }
 
   for (struct ncclTaskTuningInfo* tInfo = ncclIntruQueueHead(legacyTaskQueue); tInfo != nullptr; tInfo = tInfo->next) {
