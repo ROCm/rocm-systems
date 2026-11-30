@@ -1164,7 +1164,8 @@ queue_controller_peek_active_async_packets()
     if(get_queue_controller())
     {
         get_queue_controller()->iterate_queues([&outstanding_records](const Queue* _queue) {
-            outstanding_records += _queue->active_async_packets();
+            const auto _active = _queue->active_async_packets();
+            if(_active > 0) outstanding_records += static_cast<uint64_t>(_active);
         });
     }
     return outstanding_records;

@@ -108,6 +108,8 @@ typedef struct rocprofiler_synchronize_context_result_t
  * @retval ::ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_FOUND @p context does not exist
  * @retval ::ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT @p result is NULL while
  * ::ROCPROFILER_SYNCHRONIZE_CONTEXT_NOHANG is set, which would leave nothing to return
+ * @retval ::ROCPROFILER_STATUS_ERROR_INCOMPATIBLE_ABI The @c size of @p options or @p result is
+ * larger than the struct this build of rocprofiler-sdk knows how to write
  * @retval ::ROCPROFILER_STATUS_ERROR_TIMEOUT The operation timed out before all records were
  * written. Nothing was discarded, @p result reports the estimated shortfall, and the call may be
  * retried.

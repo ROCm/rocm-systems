@@ -530,16 +530,13 @@ drain_signal_less_completions(const uint64_t timeout_ns)
 
     bool _drained = wait_for_reader_quiesce(timeout);
     if(!_drained && !reader_unavailable()) _drained = wait_for_reader_quiesce(timeout);
-    auto pending_dispatches = uint64_t{0};
-    if(!_drained)
-    {
-        pending_dispatches = signal_less_hub().pending_count();
-    }
-    const auto in_flight = join_signal_less_tasks(timeout_ns);
 
+    // Quiesces the ring only. The completion monitor it feeds is shared with the interposed
+    // path and is drained by the caller.
+    //
     // Advisory by construction: on a live session the hub is a moving target, and an entry whose
     // kernel is still executing has no EOP yet. Nothing is discarded and the caller may retry.
-    return pending_dispatches + in_flight;
+    return _drained ? 0 : signal_less_hub().pending_count();
 }
 
 void

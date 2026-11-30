@@ -400,7 +400,7 @@ active_signals::sync(const uint64_t timeout_ns)
                 << " completion callbacks from HSA for async memory copy tracing. " << _cnt_end
                 << " completion callbacks were not delivered";
         }
-        return static_cast<uint64_t>(_cnt_end);
+        return _cnt_end > 0 ? static_cast<uint64_t>(_cnt_end) : 0;
     }
 
     return 0;
