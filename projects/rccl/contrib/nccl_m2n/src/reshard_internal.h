@@ -208,6 +208,9 @@ inline int gReshardPipeControlSlots = STAGING_PIPE_CONTROL_SLOTS;
 inline bool gReshardPipeLaunchOrder = true;
 /* PIPE RDMA-role edges to LSA-team peers use peer-mapped memory instead of GIN. */
 inline bool gReshardPipeLsaPeers = true;
+/* NCCL_RESHARD_PIPE_TDM: stage PIPE LSA tiles with the Tensor Data Mover where
+ * the device has it (gfx1250). 0 forces direct LSA reads there too. */
+inline bool gReshardPipeTdm = true;
 /* Stream execution mode populated at first ncclM2nInit from
  * NCCL_RESHARD_USE_INTERNAL_STREAMS. Internal streams are the default; false
  * keeps work on caller streams with ordered DevComm reuse. */
@@ -380,6 +383,9 @@ inline bool reshardUsePipeLaunchOrder() {
 }
 inline bool reshardUsePipeLsaPeers() {
   return gReshardPipeLsaPeers;
+}
+inline bool reshardUsePipeTdm() {
+  return gReshardPipeTdm;
 }
 /* ======================================================================
  * m2n_config.cc — configuration appliers
