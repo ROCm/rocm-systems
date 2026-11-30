@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -236,6 +237,8 @@ protected:
     }
     EXPECT_EQ(0, openMappingCount());
     EXPECT_TRUE(liveAllocations_.empty());
+    // A failed mailbox allocation fails its zero fill, so the barrier init sees no mailbox buffer at all.
+    EXPECT_EQ(fail == Fail::kMailboxAlloc ? 1 : 0, nullMemsets_.load());
   }
 
   Fail fail_ = Fail::kNone;
@@ -297,7 +300,13 @@ protected:
     std::free(ptr);
     return hipSuccess;
   }};
+  // hipMemset rejects a null pointer, as the GPU runtime does.
+  std::atomic<int> nullMemsets_{0};
   ScopedHook<hipError_t(void*, int, size_t)> memsetHook_{g_hipMemset, [this](void* ptr, int, size_t bytes) {
+    if (ptr == nullptr) {
+      ++nullMemsets_;
+      return hipErrorInvalidValue;
+    }
     std::lock_guard<std::mutex> lock(memoryMu_);
     zeroFills_[ptr] = bytes;
     return hipSuccess;
