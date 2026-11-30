@@ -346,6 +346,32 @@ def test_jax_shard_map_call_emits_shard_map_marker(monkeypatch):
     assert pushes[0]["backend"] == "jax"
 
 
+def test_jax_pmap_keyword_fun_emits_pmap_marker(monkeypatch):
+    jax_mod, _compiled_type, _primitive_type = install_jax_backend(monkeypatch)
+    pushes = record_scopes(monkeypatch)
+
+    def pmap_square(value):
+        return value
+
+    mapped = jax_mod.pmap(fun=pmap_square)
+    assert mapped(1) == 1
+    assert [item["marker"] for item in pushes] == ["jax.pmap.pmap_square"]
+    assert pushes[0]["backend"] == "jax"
+
+
+def test_jax_shard_map_keyword_f_emits_shard_map_marker(monkeypatch):
+    jax_mod, _compiled_type, _primitive_type = install_jax_backend(monkeypatch)
+    pushes = record_scopes(monkeypatch)
+
+    def shard_map_square(value):
+        return value
+
+    mapped = jax_mod.shard_map(f=shard_map_square, mesh=None)
+    assert mapped(1) == 1
+    assert [item["marker"] for item in pushes] == ["jax.shard_map.shard_map_square"]
+    assert pushes[0]["backend"] == "jax"
+
+
 def test_jax_shard_map_decorator_factory_emits_shard_map_marker(monkeypatch):
     jax_mod, _compiled_type, _primitive_type = install_jax_backend(monkeypatch)
     pushes = record_scopes(monkeypatch)
