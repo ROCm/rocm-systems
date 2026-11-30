@@ -367,6 +367,7 @@ def _header(config: Config, tables: Sequence[Table]) -> str:
         "// include this header in every build, probes or not, so that adding an entry",
         "// fails the build until the probes are regenerated.",
     ]
+    hint = f": {config.regenerate}" if config.regenerate else ""
     for t in tables:
         lines.append(
             f"static_assert(sizeof({t.name}) == offsetof({t.name}, {t.last_member}) + "
@@ -374,7 +375,7 @@ def _header(config: Config, tables: Sequence[Table]) -> str:
         )
         lines.append(
             f'              "{t.name} changed after the trace probes were generated; '
-            f'regenerate them");'
+            f'regenerate them{hint}");'
         )
     lines.append("")
     if config.capture_level:
