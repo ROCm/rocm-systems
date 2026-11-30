@@ -1120,6 +1120,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#isa-specific-implementation-boundaries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        ISA-specific implementation boundaries
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#when-a-speedup-justifies-more-code" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2098,6 +2109,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#isa-specific-implementation-boundaries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        ISA-specific implementation boundaries
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#when-a-speedup-justifies-more-code" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2275,6 +2297,10 @@ CPU thread. Operation is stateless: operands and controls arrive as arguments,
 and results are written through destination pointers supplied by the caller.
 The user explicitly chooses between loose and bit-exact semantics through the
 <a href="#one-semantics-control">semantics control</a>.</p>
+<p>Graphics arithmetic includes interpolation, BVH intersection and image LOD queries.
+Rocjitsu supplies decoded operands, fetched node bytes or captured quad gradients;
+resource validation, image-memory operations, texture sampling and format decoding
+remain in the VM. LOD footprint arithmetic is shared with the sampler.</p>
 <p>Entry points are reentrant. Concurrent calls may share read-only operands, but
 execution is not guaranteed to be correct if one call writes storage that another
 concurrent call reads or writes.</p>
@@ -2488,6 +2514,14 @@ establish that it matches hardware.</p>
 outside a fast path without unnecessarily discarding SIMD work for other lanes.
 Reporting and non-reporting modes share arithmetic, with FP status calculations
 performed only when requested. EXEC masks generally control stores, not computation.</p>
+<h3 id="isa-specific-implementation-boundaries">ISA-specific implementation boundaries<a class="headerlink" href="#isa-specific-implementation-boundaries" title="Permanent link">&para;</a></h3>
+<p>CPU backends are compiled separately. Externally linkable implementation helpers
+carry their CPU tier in a namespace or name; runtime standard-library definitions
+must not be emitted from these objects. The Debug symbol audit checks both rules.</p>
+<p>Models shared with VM memory operations stay behind an out-of-line arithmetic
+interface, such as the internal sampler helpers in
+<a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/lib/arith/include/rj_arith/detail/image_footprint.h"><code>image_footprint.h</code></a>.
+The VM does not instantiate the library's ISA-specific implementation headers.</p>
 <h3 id="when-a-speedup-justifies-more-code">When a speedup justifies more code<a class="headerlink" href="#when-a-speedup-justifies-more-code" title="Permanent link">&para;</a></h3>
 <p>An extra code path must earn its size and complexity through speedup. The same
 trade-off applies within a path, for example when unrolling a loop.</p>
