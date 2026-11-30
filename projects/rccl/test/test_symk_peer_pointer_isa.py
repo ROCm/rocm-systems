@@ -9,15 +9,15 @@ SymkTdmDeepLoopIsaTest compiles the real ReduceScatter_TmaLD and _LD kernels
 for gfx1250: the TDM deep loop of reduceDeep() must keep its LDS reads in
 flight together.
 
-Device code only (-S), so no GPU and no librccl.so. Needs a HIP compiler and
-the hipified tree (the `hipify` phase of test/host/run_host_tests.sh). Nothing
+Device code only (-S), so no GPU and no librccl.so. Needs a HIP compiler and a
+configured, hipified tree (the `hipify` phase of test/host/run_host_tests.sh). Nothing
 in RCCL CI runs ctest; the copy that gates is that script's `guards` phase.
 The TDM guard is local only until CI has a ROCm that ships
 hip/amd_detail/amd_gfx1250_TDM.h: CI skips it. Run it by pointing
 RCCL_ISA_TDM_ROCM_PATH at such a ROCm.
 
 Environment (all optional):
-  RCCL_BUILD_DIR              build dir with hipify/ (default: <rccl>/build)
+  RCCL_BUILD_DIR              configured build dir with hipify/ (default: <rccl>/build)
   HIPCXX, ROCM_PATH           HIP compiler (default: $ROCM_PATH/bin/amdclang++)
   RCCL_ISA_TEST_ALLOW_SKIP=1  skip instead of fail without a compiler or tree
   RCCL_ISA_TDM_ROCM_PATH      TDM-capable ROCm for the TDM guard
@@ -42,7 +42,6 @@ HIPIFY_SRC = os.path.join(BUILD_DIR, "hipify", "src")
 HIPIFY_INCLUDE = os.path.join(HIPIFY_SRC, "include")
 HIPIFY_GENSRC = os.path.join(BUILD_DIR, "hipify", "gensrc")  # device_table.h
 BUILD_INCLUDE = os.path.join(BUILD_DIR, "include")  # configured nccl.h
-POISON_H = os.path.join(RCCL_ROOT, "src", "include", "poison_hip_atomics.h")
 KEEP_DIR = os.environ.get("RCCL_ISA_TEST_KEEP_DIR")
 ALLOW_SKIP = os.environ.get("RCCL_ISA_TEST_ALLOW_SKIP") == "1"
 TDM_ROCM_PATH = os.environ.get("RCCL_ISA_TDM_ROCM_PATH")
@@ -54,20 +53,10 @@ TDM_REQUIRED = bool(TDM_ROCM_PATH) or os.environ.get("RCCL_ISA_TDM_REQUIRED") ==
 # has separate load and store counters and gets the gfx12 form of that check.
 ARCHES = ("gfx942", "gfx950", "gfx1250")
 
-# Release flags of dl_add_fat_object in cmake/DeviceLinker.cmake, which builds the
-# symmetric kernels: DL_OPT_FLAGS, DL_INHERITED_FLAGS (rccl's options in
-# src/CMakeLists.txt), its own -std/-fPIC/-D flags, and FAULT_INJECTION's define (ON
-# by default). A custom command is not in compile_commands.json: keep these in sync.
-DEVICE_FLAGS = (
-    "-O3",
-    "-mllvm",
-    "--amdgpu-kernarg-preload-count=16",
-    "-fvisibility=hidden",
-    "-std=c++17",
-    "-fPIC",
-    "-DRCCL_DEVICE_LINKER",
-    "-DENABLE_FAULT_INJECTION",
-)
+# The flags dl_add_fat_object compiles the symmetric kernels with, one per line, written
+# by the RCCL configure (cmake/DeviceLinker.cmake). Optimization is Release's in any
+# build type; rccl's options and defines are the configure's.
+FLAGS_FILE = os.path.join(BUILD_DIR, "device_build", "fat_object_flags.txt")
 
 PROBE_KERNEL = "SymkPeerPointerProbe"
 
@@ -295,6 +284,7 @@ HAVE_TREE = all(
         os.path.join(HIPIFY_SRC, "device", "symmetric", "reduce_scatter.h"),
         os.path.join(HIPIFY_GENSRC, "device_table.h"),
         os.path.join(BUILD_INCLUDE, "nccl.h"),
+        FLAGS_FILE,
     )
 )
 
@@ -310,7 +300,9 @@ def _compile(workdir, name, src_text, arch, hipcxx_cmd=None):
     sub = ("include/nccl_device", "include/plugin", "", "device")
     includes = [HIPIFY_INCLUDE, *(os.path.join(HIPIFY_SRC, d) for d in sub)]
     includes += [HIPIFY_GENSRC, BUILD_INCLUDE]
-    flags = [*DEVICE_FLAGS, f"--include={POISON_H}", *(f"-I{d}" for d in includes)]
+    with open(FLAGS_FILE) as f:
+        flags = [ln for ln in f.read().splitlines() if ln]
+    flags += [f"-I{d}" for d in includes]
     cmd = [*(hipcxx_cmd or [HIPCXX, "-x", "hip"]), f"--offload-arch={arch}"]
     cmd += ["--offload-device-only", "-S", *flags, "-o", out, src]
     proc = subprocess.run(cmd, capture_output=True, text=True)
@@ -339,18 +331,18 @@ class AnalyzerTest(unittest.TestCase):
 
     GFX9 = textwrap.dedent("""\
         SymkPeerPointerProbe:           ; @SymkPeerPointerProbe
-        \tglobal_load_dwordx2 v[0:1], v[2:3], off
-        \ts_waitcnt vmcnt(0)
+            global_load_dwordx2 v[0:1], v[2:3], off
+            s_waitcnt vmcnt(0)
         .LBB0_1:                        ; =>This Inner Loop Header: Depth=1
-        \tglobal_load_dwordx2 v[4:5], v6, s[0:1] offset:96
-        \ts_waitcnt vmcnt(1)
-        \tglobal_store_dwordx4 v[0:1], v[8:11], off sc0 sc1
-        \ts_waitcnt vmcnt(0)
-        \tflat_load_dword v7, v[4:5]
-        \ts_cbranch_scc1 .LBB0_1
+            global_load_dwordx2 v[4:5], v6, s[0:1] offset:96
+            s_waitcnt vmcnt(1)
+            global_store_dwordx4 v[0:1], v[8:11], off sc0 sc1
+            s_waitcnt vmcnt(0)
+            flat_load_dword v7, v[4:5]
+            s_cbranch_scc1 .LBB0_1
         ; %bb.2:
-        \ts_waitcnt vmcnt(0)
-        \ts_endpgm
+            s_waitcnt vmcnt(0)
+            s_endpgm
         .Lfunc_end0:
         """)
 
@@ -372,16 +364,16 @@ class AnalyzerTest(unittest.TestCase):
     def test_gfx12_counts_in_loop_waits_for_in_loop_loads(self):
         asm = textwrap.dedent("""\
             SymkPeerPointerProbe:       ; @SymkPeerPointerProbe
-            \tglobal_load_b64 v[8:9], v0, s[20:21]
+                global_load_b64 v[8:9], v0, s[20:21]
             .LBB0_1:                    ; =>This Loop Header: Depth=1
-            \ts_wait_loadcnt 0x0
-            \tglobal_store_b128 v[2:3], v[42:45], off th:TH_STORE_NT
+                s_wait_loadcnt 0x0
+                global_store_b128 v[2:3], v[42:45], off th:TH_STORE_NT
             .LBB0_2:                    ;   Parent Loop BB0_1 Depth=1
                                         ; =>  This Inner Loop Header: Depth=2
-            \tglobal_load_b64 v[2:3], v57, s[80:81] offset:96
-            \ts_wait_loadcnt_dscnt 0x0
-            \ts_swappc_b64 s[30:31], s[16:17]
-            \ts_cbranch_scc1 .LBB0_2
+                global_load_b64 v[2:3], v57, s[80:81] offset:96
+                s_wait_loadcnt_dscnt 0x0
+                s_swappc_b64 s[30:31], s[16:17]
+                s_cbranch_scc1 .LBB0_2
             .Lfunc_end0:
             """)
         r = analyze(asm, PROBE_KERNEL)
@@ -396,15 +388,15 @@ class AnalyzerTest(unittest.TestCase):
     def test_gfx12_combined_wait_reads_loadcnt_from_bits_13_8(self):
         asm = textwrap.dedent("""\
             SymkPeerPointerProbe:       ; @SymkPeerPointerProbe
-            \tglobal_load_b64 v[8:9], v0, s[20:21]
+                global_load_b64 v[8:9], v0, s[20:21]
             .LBB0_1:                    ; =>This Inner Loop Header: Depth=1
-            \tglobal_load_b64 v[2:3], v57, s[80:81]
-            \tglobal_load_b64 v[4:5], v57, s[80:81] offset:8
-            \ts_wait_loadcnt_dscnt 0x201
-            \ts_wait_loadcnt_dscnt 0x100
-            \ts_wait_storecnt_dscnt 0x0
-            \tglobal_store_b128 v[2:3], v[42:45], off th:TH_STORE_NT
-            \ts_cbranch_scc1 .LBB0_1
+                global_load_b64 v[2:3], v57, s[80:81]
+                global_load_b64 v[4:5], v57, s[80:81] offset:8
+                s_wait_loadcnt_dscnt 0x201
+                s_wait_loadcnt_dscnt 0x100
+                s_wait_storecnt_dscnt 0x0
+                global_store_b128 v[2:3], v[42:45], off th:TH_STORE_NT
+                s_cbranch_scc1 .LBB0_1
             .Lfunc_end0:
             """)
         r = analyze(asm, PROBE_KERNEL)
@@ -443,8 +435,8 @@ class ToolchainTest(unittest.TestCase):
     def test_hipified_tree_available(self):
         self.assertTrue(
             HAVE_TREE,
-            f"no hipified tree under {BUILD_DIR}: configure RCCL and build the "
-            "hipify_all target, or point RCCL_BUILD_DIR at a build that has one",
+            f"no configured, hipified tree under {BUILD_DIR}: configure RCCL and "
+            "build hipify_all, or point RCCL_BUILD_DIR at a build that has one",
         )
 
 
@@ -722,38 +714,38 @@ class TdmAnalyzerTest(unittest.TestCase):
     # (TDM). BB0_4 reads LDS without TDM and stays out of the deep loop.
     ASM = textwrap.dedent("""\
         SymkTdmProbe_TmaLD_avg_f32:     ; @SymkTdmProbe_TmaLD_avg_f32
-        \tds_load_b128 v[0:3], v9
-        \ts_wait_dscnt 0x0
+            ds_load_b128 v[0:3], v9
+            s_wait_dscnt 0x0
         .LBB0_1:                        ; =>This Loop Header: Depth=1
-        \ts_wait_kmcnt 0x0
+            s_wait_kmcnt 0x0
         .LBB0_2:                        ;   Parent Loop BB0_1 Depth=1
                                         ; =>  This Loop Header: Depth=2
-        \tds_load_b128 v[4:7], v9
-        \tds_load_b128 v[8:11], v9 offset:512
-        \ts_wait_dscnt 0x1
-        \ts_wait_dscnt 0x0
+            ds_load_b128 v[4:7], v9
+            ds_load_b128 v[8:11], v9 offset:512
+            s_wait_dscnt 0x1
+            s_wait_dscnt 0x0
         .LBB0_3:                        ;   Parent Loop BB0_1 Depth=1
                                         ;     Parent Loop BB0_2 Depth=2
                                         ; =>    This Inner Loop Header: Depth=3
-        \ttensor_load_to_lds s[12:15], s[16:23]
-        \ts_cbranch_execnz .LBB0_3
+            tensor_load_to_lds s[12:15], s[16:23]
+            s_cbranch_execnz .LBB0_3
         ; %bb.4:                        ;   in Loop: Header=BB0_2 Depth=2
-        \tds_load_b128 v[4:7], v9
-        \ts_wait_dscnt 0x0
-        \tds_load_b128 v[4:7], v9 offset:512
-        \ts_wait_loadcnt_dscnt 0x100
-        \tscratch_load_b32 v1, off, off offset:4
-        \tds_store_b128 v9, v[4:7]
-        \tds_load_b128 v[4:7], v9 offset:1024
-        \ts_wait_dscnt 0x1
-        \ts_wait_dscnt 0x0
-        \ts_cbranch_scc1 .LBB0_2
+            ds_load_b128 v[4:7], v9
+            s_wait_dscnt 0x0
+            ds_load_b128 v[4:7], v9 offset:512
+            s_wait_loadcnt_dscnt 0x100
+            scratch_load_b32 v1, off, off offset:4
+            ds_store_b128 v9, v[4:7]
+            ds_load_b128 v[4:7], v9 offset:1024
+            s_wait_dscnt 0x1
+            s_wait_dscnt 0x0
+            s_cbranch_scc1 .LBB0_2
         ; %bb.5:                        ;   in Loop: Header=BB0_1 Depth=1
-        \ts_cbranch_scc1 .LBB0_1
+            s_cbranch_scc1 .LBB0_1
         .LBB0_4:                        ; =>This Inner Loop Header: Depth=1
-        \tds_load_b128 v[4:7], v9
-        \ts_wait_dscnt 0x0
-        \ts_cbranch_scc1 .LBB0_4
+            ds_load_b128 v[4:7], v9
+            s_wait_dscnt 0x0
+            s_cbranch_scc1 .LBB0_4
         .Lfunc_end0:
         ; TotalNumSgprs: 107
         ; NumVgprs: 123
@@ -772,7 +764,7 @@ class TdmAnalyzerTest(unittest.TestCase):
         # ahead of the last one is not a read in flight.
         self.assertEqual((r["serialized"], r["drain_waits"]), (3, 4))
         # Waiting for the first pair at once serializes it too.
-        asm = self.ASM.replace("\ts_wait_dscnt 0x1\n", "", 1)
+        asm = self.ASM.replace("    s_wait_dscnt 0x1\n", "", 1)
         r = analyze_tdm_deep_loop(asm, self.KERNEL)
         self.assertEqual((r["serialized"], r["drain_waits"]), (5, 4))
         self.assertEqual(r["loop_scratch"], 1)

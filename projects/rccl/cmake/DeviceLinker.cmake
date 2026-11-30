@@ -128,6 +128,7 @@ message(STATUS "Device Linker: GPU targets = ${GPU_TARGETS}")
 # ---------------------------------------------------------------------------
 # Optimization flags (passed to both compile and link modes of the driver)
 # ---------------------------------------------------------------------------
+set(DL_RELEASE_OPT_FLAGS -O3)
 if(ENABLE_FULL_COVERAGE)
   # Drop DWARF (-g0) even under --debug. LLVM source-based coverage lives in
   # __llvm_covfun/__llvm_covmap + __llvm_prf_*, not DWARF, so llvm-cov needs
@@ -138,7 +139,7 @@ if(ENABLE_FULL_COVERAGE)
 elseif(CMAKE_BUILD_TYPE MATCHES "Debug")
   set(DL_OPT_FLAGS -O1 -g)
 else()
-  set(DL_OPT_FLAGS -O3)
+  set(DL_OPT_FLAGS ${DL_RELEASE_OPT_FLAGS})
 endif()
 
 # ---------------------------------------------------------------------------
@@ -762,6 +763,10 @@ if(GENERATE_SYM_KERNELS)
     dl_add_fat_object(sym_${_sym_name} ${_sym_src})
   endforeach()
 endif()
+
+# dl_add_fat_object's flags with Release optimization, for test/test_symk_peer_pointer_isa.py, which adds compiler, arch and includes.
+string(REPLACE ";" "\n" _fo_flags "-DRCCL_DEVICE_LINKER;${_link_def_flags};${DL_RELEASE_OPT_FLAGS};${DL_INHERITED_FLAGS};-std=c++17;-fPIC")
+file(WRITE "${DEVICE_BUILD_DIR}/fat_object_flags.txt" "${_fo_flags}\n")
 
 # The GIN defines go here because these files are filtered out of the rccl
 # target, so per-source properties never apply. Leaving only SDMA on keeps
