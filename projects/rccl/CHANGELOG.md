@@ -5,7 +5,7 @@ Full documentation for RCCL is available at [https://rccl.readthedocs.io](https:
 ## RCCL 2.32.3 for ROCm 10.3.0 (Unreleased)
 
 ### Added
-* Added an opt-in gfx1151 full-mesh AllReduce fast path, gated by `RCCL_DIRECT_A2A_ENABLE` (default off). Two ranks use one-shot through 4 MiB. At 3–4 ranks, `RCCL_DIRECT_A2A_ONESHOT_THRESHOLD` (default 64 KiB) and `RCCL_DIRECT_A2A_MAX_BYTES` (default 16 MiB, cap 32 MiB) tune message size. The data path is hand-validated on gfx1151; host eligibility tests run in CI.
+* Added an opt-in gfx1151 full-mesh AllReduce fast path, gated by `RCCL_DIRECT_A2A_ENABLE` (default off). Messages up to a per-rank-count maximum (64 KiB at 2 ranks, 128 KiB at 3, 16 MiB at 4) take it: one-shot up to `RCCL_DIRECT_A2A_ONESHOT_THRESHOLD` (default 64 KiB; always at 2 ranks), two-shot above. `RCCL_DIRECT_A2A_MAX_BYTES` overrides the maximum for every rank count (0 disables, cap 32 MiB). The data path is hand-validated on gfx1151; host eligibility tests run in CI.
 * `RCCL_GRAPH_PROXY_BATCH` (default `0`): in a captured graph, one host node per communicator uploads the proxy ops of all of that communicator's collectives in the graph at the start of each replay, instead of one host node per collective.
 * `RCCL_DIRECT_A2A_GRAPH` (default `0`): also selects the DIRECT_A2A AllReduce path under graph capture (requires `RCCL_DIRECT_A2A_ENABLE=1`).
 * Documentation for the unified cost model (`docs/how-to/rccl-cost-model.rst`), covering the candidate ID space, the `NCCL_DEBUG_SUBSYS=TUNING` log records, which selections it drives today, and the tuner plugin boundary.

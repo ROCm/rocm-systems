@@ -62,7 +62,9 @@ TEST_F(DirectA2aAllReduceEligibilityTest, EligibleRankAndSizeBoundaries) {
     &comm_, RCCL_DIRECT_A2A_TWO_RANK_MAX_BYTES / sizeof(float) + 1, ncclFloat32, ncclSum));
   setRanks(3);
   EXPECT_TRUE(rcclDirectA2aAllReduceEligible(
-    &comm_, RCCL_DIRECT_A2A_MAX_BYTES / sizeof(float), ncclFloat32, ncclSum));
+    &comm_, RCCL_DIRECT_A2A_THREE_RANK_MAX_BYTES / sizeof(float), ncclFloat32, ncclSum));
+  EXPECT_FALSE(rcclDirectA2aAllReduceEligible(
+    &comm_, RCCL_DIRECT_A2A_THREE_RANK_MAX_BYTES / sizeof(float) + 1, ncclFloat32, ncclSum));
   setRanks(RCCL_DIRECT_A2A_MAX_RANKS);
   EXPECT_TRUE(rcclDirectA2aAllReduceEligible(
     &comm_, RCCL_DIRECT_A2A_MAX_BYTES / sizeof(float), ncclFloat32, ncclSum));
@@ -75,7 +77,7 @@ TEST_F(DirectA2aAllReduceEligibilityTest, SupportsOneShotAndUnevenTwoShotCounts)
   EXPECT_TRUE(rcclDirectA2aAllReduceEligible(&comm_, oneShotCount + 1, ncclFloat32, ncclSum));
 }
 
-TEST_F(DirectA2aAllReduceEligibilityTest, TwoRanksUseOneShotThroughFourMiB) {
+TEST_F(DirectA2aAllReduceEligibilityTest, TwoRanksUseOneShotThroughMax) {
   setRanks(2);
   const size_t count = RCCL_DIRECT_A2A_TWO_RANK_MAX_BYTES / sizeof(float);
   comm_.directA2aScratchBytes = (size_t)comm_.nRanks * count * sizeof(float) - 1;

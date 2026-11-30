@@ -22,7 +22,8 @@
 RCCL_PARAM(DirectA2aEnable, "DIRECT_A2A_ENABLE", 0);
 RCCL_PARAM(DirectA2aOneShotThreshold, "DIRECT_A2A_ONESHOT_THRESHOLD",
            RCCL_DIRECT_A2A_DEFAULT_ONESHOT_THRESHOLD_BYTES);
-RCCL_PARAM(DirectA2aMaxBytes, "DIRECT_A2A_MAX_BYTES", RCCL_DIRECT_A2A_MAX_BYTES);
+// -1 (unset) selects the per-rank-count default.
+RCCL_PARAM(DirectA2aMaxBytes, "DIRECT_A2A_MAX_BYTES", -1);
 
 namespace {
 
@@ -33,20 +34,23 @@ static_assert(RCCL_DIRECT_A2A_DEFAULT_ONESHOT_THRESHOLD_BYTES <= RCCL_DIRECT_A2A
               "DIRECT_A2A one-shot threshold must not exceed its maximum message size");
 static_assert(RCCL_DIRECT_A2A_TWO_RANK_MAX_BYTES <= RCCL_DIRECT_A2A_MAX_BYTES,
               "DIRECT_A2A two-rank maximum must not exceed its global maximum message size");
+static_assert(RCCL_DIRECT_A2A_THREE_RANK_MAX_BYTES <= RCCL_DIRECT_A2A_MAX_BYTES,
+              "DIRECT_A2A three-rank maximum must not exceed its global maximum message size");
 static_assert(RCCL_DIRECT_A2A_MAX_BYTES <= kDirectA2aMaxBytesCeiling,
               "DIRECT_A2A default maximum must not exceed the env ceiling");
 
 size_t directA2aMaxBytes(int nRanks) {
-  if (nRanks == 2) return RCCL_DIRECT_A2A_TWO_RANK_MAX_BYTES;
   const int64_t configured = rcclParamDirectA2aMaxBytes();
-  if (configured <= 0) return 0;
-  return std::min<size_t>((size_t)configured, kDirectA2aMaxBytesCeiling);
+  if (configured >= 0) return std::min<size_t>((size_t)configured, kDirectA2aMaxBytesCeiling);
+  if (nRanks == 2) return RCCL_DIRECT_A2A_TWO_RANK_MAX_BYTES;
+  if (nRanks == 3) return RCCL_DIRECT_A2A_THREE_RANK_MAX_BYTES;
+  return RCCL_DIRECT_A2A_MAX_BYTES;
 }
 
 size_t directA2aOneShotThreshold(int nRanks) {
   // With two ranks, ReduceScatter + AllGather moves the same total bytes as
   // one-shot but adds a second P2P phase, so two-shot is never selected.
-  if (nRanks == 2) return RCCL_DIRECT_A2A_TWO_RANK_MAX_BYTES;
+  if (nRanks == 2) return directA2aMaxBytes(nRanks);
 
   const int64_t configured = rcclParamDirectA2aOneShotThreshold();
   if (configured <= 0) return 0;
