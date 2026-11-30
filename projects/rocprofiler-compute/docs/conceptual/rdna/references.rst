@@ -1,13 +1,13 @@
 .. meta::
    :description: ROCm Compute Profiler performance model — RDNA references
-   :keywords: ROCm Compute Profiler, RDNA, RDNA3.5, RDNA4, gfx115x, gfx1201, HIP, documentation
+   :keywords: ROCm Compute Profiler, RDNA, RDNA3.5, RDNA4, gfx115x, gfx120x, HIP, documentation
 
 
 ==========
 References
 ==========
 
-Public material that complements the **gfx115x** and **gfx1201** panels and
+Public material that complements the **gfx115x** and **gfx120x** panels and
 metric names in ROCm Compute Profiler.
 
 * :doc:`GPU / accelerator specifications <rocm:reference/gpu-arch-specs>`

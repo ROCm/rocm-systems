@@ -30,9 +30,9 @@ SPI utilization
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      gfx1201 has no SPI utilization table.
+      RDNA4 has no SPI utilization table.
 
 Wave dispatch statistics
 ------------------------
@@ -48,7 +48,7 @@ Wave dispatch statistics
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      .. jinja:: rdna4-wave-dispatch-statistics-gfx1201
+      .. jinja:: rdna4-wave-dispatch-statistics-gfx120x
          :file: _templates/metrics_table.j2

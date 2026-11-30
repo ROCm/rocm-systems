@@ -11,7 +11,7 @@ Workgroup processor (WGP)
 Within each shader engine, Workgroup Processors (WGPs) pair two Compute Units (CUs) that share resources and execute dispatched waves after the Workgroup Manager (SPI) hands off work.
 On RDNA3.5 architecture-based GPUs/APUs, compute kernels are typically tracked with wave32-oriented waves; the gfx115x WGP panels cover occupancy, dispatch, instruction mix, and local caches at that WGP/CU-pair granularity.
 
-The sections below list WGP metric descriptions for RDNA3.5 (gfx115x) and RDNA4 (gfx1201). Select the architecture tab on each table. The CU count depends on the board. RDNA4 runs matrix operations as WMMA instructions.
+The sections below list WGP metric descriptions for RDNA3.5 (gfx115x) and RDNA4 (gfx120x). Select the architecture tab on each table. The CU count depends on the board. RDNA4 runs matrix operations as WMMA instructions.
 
 .. Note::
    The CDNA architecture-based AMD Instinct GPUs use a different execution hierarchy and panel grouping.
@@ -29,10 +29,10 @@ performance state that is active, and ``STABLE_STD`` fixes lower clocks than
 the default state, so its roofs are lower. Do not compare ``roofline.csv``
 files or roofline percentages across performance states.
 
-On gfx1201, the benchmark measures three bandwidth roofs: VRAM, GL0, and LDS. It
+On RDNA4, the benchmark measures three bandwidth roofs: VRAM, GL0, and LDS. It
 also measures VALU roofs (FP16, FP32, FP64, I32) and WMMA roofs (FP8, FP16,
 BF16). The ``roofline.csv`` columns ``L1Bw``, ``L2Bw``, and ``MALLBw`` are 0,
-because gfx1201 has no kernel point for those levels.
+because RDNA4 has no kernel point for those levels.
 
 * ``VRAM`` (column ``VRAMBw``) is the measured device-memory bandwidth. The
   benchmark streams a dataset far larger than the Infinity Cache.
@@ -83,9 +83,9 @@ Roofline performance rates
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      .. jinja:: rdna4-roofline-performance-rates-gfx1201
+      .. jinja:: rdna4-roofline-performance-rates-gfx120x
          :file: _templates/metrics_table.j2
 
 Roofline plot points
@@ -102,9 +102,9 @@ Roofline plot points
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      .. jinja:: rdna4-roofline-plot-points-gfx1201
+      .. jinja:: rdna4-roofline-plot-points-gfx120x
          :file: _templates/metrics_table.j2
 
 WGP block metrics
@@ -124,9 +124,9 @@ WGP utilization
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      .. jinja:: rdna4-wgp-utilization-gfx1201
+      .. jinja:: rdna4-wgp-utilization-gfx120x
          :file: _templates/metrics_table.j2
 
 Wavefront launch stats
@@ -143,9 +143,9 @@ Wavefront launch stats
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      .. jinja:: rdna4-wavefront-launch-stats-gfx1201
+      .. jinja:: rdna4-wavefront-launch-stats-gfx120x
          :file: _templates/metrics_table.j2
 
 Wave dispatch
@@ -162,9 +162,9 @@ Wave dispatch
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      .. jinja:: rdna4-wave-dispatch-gfx1201
+      .. jinja:: rdna4-wave-dispatch-gfx120x
          :file: _templates/metrics_table.j2
 
 Wave life
@@ -181,9 +181,9 @@ Wave life
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      .. jinja:: rdna4-wave-life-gfx1201
+      .. jinja:: rdna4-wave-life-gfx120x
          :file: _templates/metrics_table.j2
 
 Wave instruction mix
@@ -200,9 +200,9 @@ Wave instruction mix
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      .. jinja:: rdna4-wave-instruction-mix-gfx1201
+      .. jinja:: rdna4-wave-instruction-mix-gfx120x
          :file: _templates/metrics_table.j2
 
 .. note::
@@ -218,17 +218,17 @@ Wave instruction mix
 VALU instruction mix
 --------------------
 
-Only gfx1201 has this table.
+Only RDNA4 has this table.
 
-.. jinja:: rdna4-valu-instruction-mix-gfx1201
+.. jinja:: rdna4-valu-instruction-mix-gfx120x
    :file: _templates/metrics_table.j2
 
 WMMA instruction counting
 -------------------------
 
-Only gfx1201 has this table.
+Only RDNA4 has this table.
 
-.. jinja:: rdna4-wmma-instruction-counting-gfx1201
+.. jinja:: rdna4-wmma-instruction-counting-gfx120x
    :file: _templates/metrics_table.j2
 
 VMEM instruction mix
@@ -245,9 +245,9 @@ VMEM instruction mix
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      .. jinja:: rdna4-vmem-instruction-mix-gfx1201
+      .. jinja:: rdna4-vmem-instruction-mix-gfx120x
          :file: _templates/metrics_table.j2
 
 LDS instruction mix
@@ -264,9 +264,9 @@ LDS instruction mix
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      .. jinja:: rdna4-lds-instruction-mix-gfx1201
+      .. jinja:: rdna4-lds-instruction-mix-gfx120x
          :file: _templates/metrics_table.j2
 
 Wait state analysis
@@ -283,9 +283,9 @@ Wait state analysis
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      gfx1201 has no wait-state table.
+      RDNA4 has no wait-state table.
 
 WGP instruction cache
 ---------------------
@@ -301,9 +301,9 @@ WGP instruction cache
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      .. jinja:: rdna4-wgp-instruction-cache-gfx1201
+      .. jinja:: rdna4-wgp-instruction-cache-gfx120x
          :file: _templates/metrics_table.j2
 
 WGP scalar data cache
@@ -320,15 +320,15 @@ WGP scalar data cache
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      .. jinja:: rdna4-wgp-scalar-data-cache-gfx1201
+      .. jinja:: rdna4-wgp-scalar-data-cache-gfx120x
          :file: _templates/metrics_table.j2
 
 Memory chart: WGP
 =================
 
-The following memory chart table covers the WGP launch summary on gfx1201. The
+The following memory chart table covers the WGP launch summary on RDNA4. The
 instruction cache and scalar data cache memory chart tables are on the
 :doc:`gl0-cache` page.
 
@@ -345,7 +345,7 @@ Memory chart - Workgroup processors (WGPs)
       gfx115x does not publish this Memory Chart table on the WGP page.
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      .. jinja:: rdna4-memory-chart-wgps-gfx1201
+      .. jinja:: rdna4-memory-chart-wgps-gfx120x
          :file: _templates/metrics_table.j2

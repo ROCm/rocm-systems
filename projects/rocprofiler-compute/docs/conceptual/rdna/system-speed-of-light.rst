@@ -1,6 +1,6 @@
 .. meta::
     :description: ROCm Compute Profiler performance model: System Speed-of-Light (RDNA3-RDNA4)
-    :keywords: ROCm Compute Profiler, RDNA, RDNA3.5, RDNA4, gfx115x, gfx1201, system speed of light
+    :keywords: ROCm Compute Profiler, RDNA, RDNA3.5, RDNA4, gfx115x, gfx120x, system speed of light
 
 .. _sys-sol-rdna:
 
@@ -9,7 +9,7 @@ System Speed-of-Light
 *********************
 
 The page lists the System Speed-of-Light metrics for RDNA3.5 (gfx115x) and
-RDNA4 (gfx1201). System Speed-of-Light is a high-level summary of workload
+RDNA4 (gfx120x). System Speed-of-Light is a high-level summary of workload
 performance. It highlights the most important metrics for how your workload
 is performing on the target GPU, so you can spot bottlenecks before diving
 into block-specific panels.
@@ -33,9 +33,9 @@ For AMD Instinct GPUs (CDNA-CDNA4), see :doc:`../cdna/system-speed-of-light`.
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      .. jinja:: rdna4-sys-sol-gfx1201
+      .. jinja:: rdna4-sys-sol-gfx120x
          :file: _templates/metrics_table.j2
 
 RDNA3.5 metrics
@@ -171,7 +171,7 @@ count and ``$max_sclk``.
 * Scalar data cache: One 64-byte request per cycle per SQC instance, so the peak is
   ``$sqc_per_gpu * 64 B/cycle * $max_sclk``.
 
-The gfx1201 Speed-of-Light panel has no ``GL0 Cache BW (TCP Cache)``,
+The RDNA4 Speed-of-Light panel has no ``GL0 Cache BW (TCP Cache)``,
 ``Instruction Cache BW``, or ``GL1 Cache Hit Rate`` metric:
 
 * The counters give no access size for ``GL0 Cache BW (TCP Cache)`` and ``Instruction Cache BW``.

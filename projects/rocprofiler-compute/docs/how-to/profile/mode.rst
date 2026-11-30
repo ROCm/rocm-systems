@@ -719,7 +719,7 @@ that contains both ``roofline.csv`` and application performance counters
    * gfx9 (CDNA1/2/3/4) supports Matrix Fused MultiplyAdd (MFMA).
    * gfx10+ (RDNA3+) supports Wave Matrix Multiply Accumulate (WMMA).
 
-   On gfx1201 (Navi 48, for example the Radeon RX 9070), the roofline plots the
+   On RDNA4 (gfx120x, for example Navi 48 on the Radeon RX 9070), the roofline plots the
    ``VRAM``, ``L0``, and ``LDS`` bandwidth roofs. ``VRAM`` is the measured
    device-memory bandwidth (CSV column ``VRAMBw``). RDNA architectures do not have HBM. On the
    Radeon RX 9070 and RX 9070 XT, the 256-bit, 20 Gbps VRAM interface peaks at
@@ -730,8 +730,8 @@ that contains both ``roofline.csv`` and application performance counters
    counts, so a kernel can sit above the ``VRAM`` roof. See :ref:`rdna4-roofline`
    for the roofs, the VALU and WMMA estimates, and the WMMA counter requirements.
 
-   gfx1201 support is experimental, so add ``--experimental`` to every
-   ``rocprof-compute`` command. Before a gfx1201 collection, set the performance
+   gfx120x support is experimental, so add ``--experimental`` to every
+   ``rocprof-compute`` command. Before a gfx120x collection, set the performance
    level as described in
    :ref:`profiling power-gating requirements <profile-rdna-power-gating>`. Then
    collect System Speed-of-Light and the Memory Chart for a short workload:

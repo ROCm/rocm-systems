@@ -15,7 +15,7 @@ On Instinct GPUs, the profiler often separates the metrics into Command Processo
 Fetcher (CPF) and Command Processor Compute (CPC). The gfx115x analysis panels
 emphasize CPC and ME (Micro Engine) activity, including utilization,
 interface utilization, stall cycles, memory requests, and instruction cache.
-gfx1201 has no CPC panel. Select the architecture tab on each table.
+RDNA4 has no CPC panel. Select the architecture tab on each table.
 
 For the complete CDNA architecture overview and the CPF and CPC metric tabs across AMD Instinct MI-Series GPUs, see
 :doc:`../cdna/command-processor` under CDNA-CDNA4.
@@ -37,9 +37,9 @@ CPC utilization
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      gfx1201 has no CPC panel.
+      RDNA4 has no CPC panel.
 
 CPC interface utilization
 -------------------------
@@ -55,9 +55,9 @@ CPC interface utilization
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      gfx1201 has no CPC panel.
+      RDNA4 has no CPC panel.
 
 Micro Engine (ME) stall cycles
 -------------------------------
@@ -73,9 +73,9 @@ Micro Engine (ME) stall cycles
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      gfx1201 has no CPC panel.
+      RDNA4 has no CPC panel.
 
 CPC memory requests
 -------------------
@@ -91,9 +91,9 @@ CPC memory requests
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      gfx1201 has no CPC panel.
+      RDNA4 has no CPC panel.
 
 Micro Engine (ME) instruction cache
 ------------------------------------
@@ -109,6 +109,6 @@ Micro Engine (ME) instruction cache
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      gfx1201 has no CPC panel.
+      RDNA4 has no CPC panel.

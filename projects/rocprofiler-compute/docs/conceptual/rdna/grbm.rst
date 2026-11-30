@@ -11,7 +11,7 @@ Graphics Register Bus Manager (GRBM)
 The Graphics Register Bus Manager (GRBM) exposes coarse-grained utilization for the whole GPU and for individual Shader engines (SEs).
 These counters summarize how busy the graphics/compute complex is; pair them with Workgroup Manager (SPI), Workgroup processor (WGP), and cache chapters when you need root-cause detail.
 
-The sections below list GRBM utilization tables. Select the RDNA3.5 or RDNA4 tab on each table. On gfx1201, GRBM Metrics reports GPU Busy.
+The sections below list GRBM utilization tables. Select the RDNA3.5 or RDNA4 tab on each table. On RDNA4, GRBM Metrics reports GPU Busy.
 
 .. Note::
    For AMD Instinct-centric Shader engine metrics, see :doc:`../cdna/shader-engine`.
@@ -30,9 +30,9 @@ GPU utilization
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      .. jinja:: rdna4-grbm-metrics-gfx1201
+      .. jinja:: rdna4-grbm-metrics-gfx120x
          :file: _templates/metrics_table.j2
 
 Shader engine utilization
@@ -49,6 +49,6 @@ Shader engine utilization
          :file: _templates/metrics_table.j2
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
-      gfx1201 has no shader engine utilization table.
+      RDNA4 has no shader engine utilization table.

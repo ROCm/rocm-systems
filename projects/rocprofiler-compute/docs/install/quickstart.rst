@@ -109,7 +109,7 @@ For detailed installation instructions, refer to :doc:`/install/core-install`.
 
 .. note::
 
-   On gfx115x (RDNA3.5) and gfx1201 (RDNA4), set the performance level before
+   On gfx115x (RDNA3.5) and gfx120x (RDNA4), set the performance level before
    collecting counters. See :ref:`faq-tcp-req-zero` for the command.
 
 .. _profile-quickstart:

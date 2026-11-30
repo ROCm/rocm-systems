@@ -1,6 +1,6 @@
 .. meta::
    :description: Understand AMD RDNA architectures and hardware blocks with ROCm Compute Profiler on AMD Ryzen APUs and Radeon GPUs.
-   :keywords: ROCm Compute Profiler, RDNA, RDNA3.5, RDNA4, gfx115x, gfx1201, Radeon, ROCm, Ryzen
+   :keywords: ROCm Compute Profiler, RDNA, RDNA3.5, RDNA4, gfx115x, gfx120x, Radeon, ROCm, Ryzen
 
 .. _rdna-performance-model:
 
@@ -74,7 +74,7 @@ hardware blocks. Refer to the following top-level block diagram for each archite
       For more details on AMD RDNA3 architecture, see page 5 of the `RDNA3 shader instruction set architecture <https://docs.amd.com/v/u/en-US/rdna3-shader-instruction-set-architecture-feb-2023_0#page=5>`__.
 
    .. tab-item:: RDNA4
-      :sync: gfx1201
+      :sync: gfx120x
 
       .. image:: ../../data/conceptual/RDNA4_Block_Diagram.png
          :alt: AMD RDNA4 generation series block diagram - host CPU, system and device memory, memory controller with DMAs, L2 read/write cache, GL1 write-combining buffer, command processors, ultra-threaded dispatch processor, and WGPs with local data share, vector and scalar ALUs, instruction cache, and constant cache
@@ -90,7 +90,7 @@ hardware blocks. Refer to the following top-level block diagram for each archite
 Hardware blocks
 ================
 
-The chapters below cover RDNA3.5 (gfx115x) and RDNA4 (gfx1201).
+The chapters below cover RDNA3.5 (gfx115x) and RDNA4 (gfx120x).
 Each metric table has a tab for each generation.
 
 * :doc:`system-speed-of-light`: The top-level metrics and how they count FLOPs and bandwidth.
@@ -117,7 +117,7 @@ Each metric table has a tab for each generation.
 
 .. note::
 
-   * The :doc:`system-speed-of-light`, :doc:`wgp`, :doc:`gl0-cache`, :doc:`gl1-cache`, :doc:`gl2-cache`, :doc:`spi`, and :doc:`grbm` chapters have gfx1201 tables.
+   * The :doc:`system-speed-of-light`, :doc:`wgp`, :doc:`gl0-cache`, :doc:`gl1-cache`, :doc:`gl2-cache`, :doc:`spi`, and :doc:`grbm` chapters have gfx120x tables.
    * The roofline is in the :doc:`wgp` chapter. The Memory Chart tables are in the :doc:`wgp`, :doc:`gl0-cache`, :doc:`gl2-cache`, and :doc:`gcea` chapters.
-   * The :doc:`command-processor` chapter says that gfx1201 has no CPC panel. Some panels are missing because the profiler has no public counters for them, not because the hardware lacks that block.
+   * The :doc:`command-processor` chapter says that gfx120x has no CPC panel. Some panels are missing because the profiler has no public counters for them, not because the hardware lacks that block.
    * ROCm Compute Profiler currently has limited support for WMMA on gfx115x.
