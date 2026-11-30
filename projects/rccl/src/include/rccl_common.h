@@ -291,6 +291,8 @@ bool rcclCeArGraphSafe(struct ncclComm* comm);
 RCCL_PARAM_DECLARE(CeAllReduce);
 RCCL_PARAM_DECLARE(ForceCeAllReduce);
 RCCL_PARAM_DECLARE(CeReduceScatter);
+RCCL_PARAM_DECLARE(CeReducePerChunk);
+RCCL_PARAM_DECLARE(CeReducePerChunkSlots);
 // Is CE AllReduce enabled for this comm? RCCL_CE_ALLREDUCE wins when set;
 // otherwise CE AllReduce is on only for the arch it is tuned for (gfx1250) and
 // off elsewhere, independent of that arch table's ceNonRegMax/ceRegMax entries.
@@ -367,6 +369,9 @@ RCCL_PARAM_DECLARE(DdaLLThreshold);
 RCCL_PARAM_DECLARE(DdaLL128);
 RCCL_PARAM_DECLARE(DdaLL128Threshold);
 RCCL_PARAM_DECLARE(DdaEnable);
+// Defined in enqueue.cc. When 0, addon launches through rcclAddonLaunch skip doneEvent
+// wait/record; destroy/abort must device-sync before tearing down peer mappings.
+RCCL_PARAM_DECLARE(AddonDoneEventOrdering);
 extern int64_t ncclParamP2pDisable();
 
 // Value of RCCL_DDA_THRESHOLD / RCCL_DDA_LL_THRESHOLD / RCCL_DDA_LL128_THRESHOLD

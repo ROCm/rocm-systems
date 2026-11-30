@@ -4977,6 +4977,43 @@ TEST_F(VectorRamBatchTest, SwizzledMasksDuplicatesAndBoundariesMatchOrdinaryStor
   }
 }
 
+TEST_F(VectorRamBatchTest, AliasedReaderObservesWholeVectorStoresWithinABatch) {
+  constexpr uint64_t kAlias = kBase + 8192;
+  constexpr uint32_t kRounds = 4096;
+  backing_.fill(0);
+  map(Owner::Application, Mtype::RW);
+  process_.map_pages(kAlias, backing_.data(), backing_.size(), Mtype::UC, Owner::Application);
+  const auto reader = vm_.snapshot(address_space_);
+  ASSERT_TRUE(reader);
+
+  std::barrier start(2);
+  std::thread producer([&] {
+    const rocjitsu::amdgpu::GpuVmAccessBatchGuard batch;
+    const uint64_t addrs[] = {kBase};
+    std::array<uint32_t, 4> words;
+    start.arrive_and_wait();
+    for (uint32_t i = 1; i <= kRounds; ++i) {
+      words.fill(i);
+      ASSERT_EQ(vector_.store(addrs, /*lane_mask=*/1, sizeof(uint32_t), words.size(),
+                              reinterpret_cast<const uint8_t *>(words.data()), Mtype::RW,
+                              /*non_temporal=*/false, /*wf_size=*/1, kVmid),
+                Outcome::Complete);
+    }
+  });
+  start.arrive_and_wait();
+  std::array<uint32_t, 4> observed{};
+  for (uint32_t i = 0; i < kRounds; ++i) {
+    if (reader->read(kAlias, std::as_writable_bytes(std::span(observed))) != Outcome::Complete ||
+        !std::ranges::all_of(observed, [&](uint32_t value) { return value == observed.front(); })) {
+      ADD_FAILURE() << "incomplete or torn vector store";
+      break;
+    }
+  }
+  producer.join();
+  ASSERT_EQ(reader->read(kAlias, std::as_writable_bytes(std::span(observed))), Outcome::Complete);
+  EXPECT_TRUE(std::ranges::all_of(observed, [](uint32_t value) { return value == kRounds; }));
+}
+
 TEST_F(VectorRamBatchTest, DirectBatchKeepsDuplicateOrderCountersAndAliasVisibility) {
   for (const Mtype policy : {Mtype::UC, Mtype::CC, Mtype::RW}) {
     map(Owner::DriverSealedRam, Mtype::RW);
@@ -5794,6 +5831,55 @@ TEST_F(LegacySubPageCacheTest, ScalarAccessCachesOnlyAccessibleBytesOfIncomplete
   EXPECT_EQ(backing_, before_invalid_store);
 }
 
+TEST_F(L1CacheMtypeTest, WideScalarLoadFillsMissingWordsUnderLocalGrant) {
+  using namespace rocjitsu::amdgpu;
+  std::array<uint32_t, 16> expected{};
+  for (uint32_t i = 0; i < expected.size(); ++i) {
+    expected[i] = 100 + i;
+  }
+  std::memcpy(first_page_.data(), expected.data(), sizeof(expected));
+  process_.map_pages(kBase, first_page_.data(), first_page_.size(), Mtype::RW);
+  address_space_ = legacy_vm_.register_address_space(
+      kVmid, {.page_table = &process_.page_table_,
+              .page_table_mutex = &process_.page_table_mutex_,
+              .page_table_generation = process_.page_table_generation(),
+              .request_mutex = process_.page_table_request_mutex(),
+              .mutation_epoch = process_.page_table_mutation_epoch(),
+              .page_table_cache_state = process_.page_table_cache_state(),
+              .local_grant_epoch = std::make_shared<std::atomic<uint64_t>>(1),
+              .local_grant = [](uint64_t, size_t) {
+                return VmLocalGrant{kBase, kBase + GpuMemory::PAGE_SIZE, 1};
+              }});
+  ASSERT_TRUE(address_space_);
+  auto access = gpu_vm_.snapshot_vmid(kVmid);
+  ASSERT_TRUE(access);
+  ASSERT_TRUE(access->local_grant_view(kBase, L1ScalarCache::CacheStore::LINE_SIZE));
+  l2_.set_backing_memory(&memory_);
+  l2_.set_gpu_vm(&gpu_vm_);
+  L1ScalarCache l1(&l2_);
+  l1.set_gpu_vm(&gpu_vm_);
+
+  // The write-through store makes only the first dword valid in scalar L1.
+  expected.front() = kFirstReplacement;
+  ASSERT_EQ(l1.store(kBase, 1, expected.data(), kVmid), VmAccessOutcome::Complete);
+  std::array<uint32_t, 16> observed{};
+  ASSERT_EQ(l1.load(kBase, observed.size(), observed.data(), kVmid), VmAccessOutcome::Complete);
+  ASSERT_EQ(observed, expected);
+
+  auto newer = expected;
+  newer.fill(kSecondReplacement);
+  ASSERT_EQ(l2_.write(kBase, reinterpret_cast<const uint8_t *>(newer.data()), sizeof(newer),
+                      Mtype::RW, kVmid),
+            VmAccessOutcome::Complete);
+  observed.fill(0);
+  ASSERT_EQ(l1.load(kBase, observed.size(), observed.data(), kVmid), VmAccessOutcome::Complete);
+  EXPECT_EQ(observed, expected);
+  ASSERT_EQ(l1.load(kBase, observed.size(), observed.data(), kVmid, /*allow_private_batch=*/false,
+                    Mtype::RW, /*force_l1_bypass=*/true),
+            VmAccessOutcome::Complete);
+  EXPECT_EQ(observed, newer);
+}
+
 TEST_F(L1CacheMtypeTest, ScalarLoadKeepsPageSpecificMtypeAcrossBoundary) {
   write_words(kFirst, kSecond);
   map_pages(Mtype::RW, Mtype::UC);
@@ -6096,6 +6182,40 @@ TEST_F(L1CacheMtypeTest, ScalarStoreKeepsPageSpecificMtypeAcrossBoundary) {
 
   EXPECT_EQ(read_words(), kValues);
   EXPECT_EQ(l2_.backing_read_transactions(), 0u);
+}
+
+TEST_F(L1CacheMtypeTest, VectorStoresRefreshTheBackingAfterVmidReuseInOneBatch) {
+  using Outcome = rocjitsu::amdgpu::VmAccessOutcome;
+  map_pages(Mtype::RW, Mtype::RW);
+  L1VectorCache l1(&l2_);
+  l1.set_gpu_vm(&gpu_vm_);
+  const uint64_t addrs[] = {kBase};
+  std::array<uint8_t, 16> data;
+  const auto store = [&] {
+    return l1.store(addrs, /*lane_mask=*/1, sizeof(uint32_t), /*num_elems=*/4, data.data(),
+                    Mtype::RW, /*non_temporal=*/false, /*wf_size=*/1, kVmid);
+  };
+
+  std::array<uint8_t, GpuMemory::PAGE_SIZE> replacement_page{};
+  rocjitsu::KfdProcess replacement(kVmid);
+  replacement.map_pages(kBase, replacement_page.data(), replacement_page.size(), Mtype::RW);
+  rocjitsu::amdgpu::GpuVmAccessBatchGuard batch;
+  data.fill(0x55);
+  ASSERT_EQ(store(), Outcome::Complete);
+  ASSERT_TRUE(std::ranges::equal(std::span(first_page_).first(data.size()), data));
+  const std::array<uint8_t, GpuMemory::PAGE_SIZE> original = first_page_;
+  ASSERT_TRUE(legacy_vm_.unregister_vmid(kVmid));
+  data.fill(0xaa);
+  EXPECT_EQ(store(), Outcome::Faulted);
+  address_space_ = legacy_vm_.register_address_space(
+      kVmid, &replacement.page_table_, &replacement.page_table_mutex_,
+      replacement.page_table_generation(), replacement.page_table_request_mutex());
+  ASSERT_TRUE(address_space_);
+  ASSERT_EQ(store(), Outcome::Complete);
+  EXPECT_EQ(first_page_, original);
+  EXPECT_TRUE(std::ranges::equal(std::span(replacement_page).first(data.size()), data));
+  EXPECT_EQ(replacement_page[data.size()], 0);
+  EXPECT_TRUE(legacy_vm_.unregister_vmid(kVmid));
 }
 
 TEST_F(L1CacheMtypeTest, VectorStoreKeepsPageSpecificMtypeAcrossBoundary) {

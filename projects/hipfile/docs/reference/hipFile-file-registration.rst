@@ -48,6 +48,8 @@ For example, the |roundtrip_verify|_  example first calls ``open_file()`` from |
     return 0;
   }
 
+The file must be a regular file or a block device. ``hipFileHandleRegister()`` returns ``hipFileInvalidFileType`` for any other type of file, such as a directory, a pipe or FIFO, a socket, or a character device, without opening it again.
+
 Two file descriptors, a buffered file descriptor and an unbuffered file descriptor, are kept for the registered file. The unbuffered descriptor is used by the fastpath backend and the buffered descriptor is used by the fallback backend.
 
 If the file doesn't support direct I/O and was not opened with ``O_DIRECT``, the unbuffered descriptor will not be available and fastpath will decline the I/O request. For more information on backend selection, see :doc:`/reference/hipFile-io-backends`.

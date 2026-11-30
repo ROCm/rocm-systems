@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <limits>
 #include <shared_mutex>
 #include <utility>
@@ -39,6 +40,85 @@ public:
 };
 
 } // namespace
+
+// The legacy KMD target provides the host futex calls used by these backing locks.
+// Keep this path with its caller so standalone VM consumers can link independently.
+size_t
+LegacyAddressSpace::try_read_rows(uint64_t address, uint64_t stride, size_t row_bytes,
+                                  std::span<std::byte> dst, uint32_t vmid,
+                                  const std::shared_ptr<util::DistributedSharedMutex> &expected,
+                                  const VmLocalGrantView &grant) const {
+  // The ordinary page walk checks allocator bounds outside the table lock.
+  if constexpr (kCheckAsanBacking) {
+    return 0;
+  }
+  if (!expected || !row_bytes || row_bytes > GpuVmAccess::kMaxContiguousBytes ||
+      dst.size() % row_bytes || dst.size() / row_bytes > GpuVmAccess::kMaxReadRows) {
+    return 0;
+  }
+  auto request = acquire_page_table_request(vmid, expected);
+  if (!request.owns_lock()) {
+    return 0;
+  }
+  std::shared_lock table_lock(*request.page_table_mutex_);
+  const auto mapping = rocjitsu::host_mapping_lock().lock_shared();
+  // The table lock and mapping lease pin the resolved rows. Grant retirement
+  // is independent, so recheck each row immediately before its copy.
+  std::array<uint8_t *, GpuVmAccess::kMaxReadRows> hosts;
+  std::bitset<GpuVmAccess::kMaxReadRows> sealed;
+  const size_t wanted = dst.size() / row_bytes;
+  size_t resolved = 0;
+  uint64_t page_number = UINT64_MAX;
+  const LegacyPageTableEntry *pte = nullptr;
+  for (uint64_t row = address; resolved < wanted; ++resolved, row += stride) {
+    if (!grant.covers(row, row_bytes) || row_bytes > PAGE_SIZE - (row & PAGE_MASK)) {
+      break;
+    }
+    if (row >> PAGE_SHIFT != page_number) {
+      const auto page = request.page_table_->find(row >> PAGE_SHIFT);
+      if (page == request.page_table_->end() || page->second.host_extents.size() != 1) {
+        break;
+      }
+      page_number = row >> PAGE_SHIFT;
+      pte = &page->second;
+    }
+    const LegacyHostExtent *extent = contiguous_extent(*pte, row, row_bytes);
+    if (!extent) {
+      break;
+    }
+    hosts[resolved] = extent->host_ptr + ((row & PAGE_MASK) - extent->gpu_page_offset);
+    sealed[resolved] = extent->owner == LegacyHostExtentOwner::DriverSealedRam;
+    // Overlap cache misses with translation of the remaining rows.
+    for (size_t line = 0; line < row_bytes; line += 64) {
+      __builtin_prefetch(hosts[resolved] + line);
+    }
+  }
+
+  size_t rows = 0;
+  while (rows < resolved) {
+    if (sealed[rows]) {
+      if (!grant.covers(address + rows * stride, row_bytes)) {
+        break;
+      }
+      // Driver-sealed allocations are pinned by the mapping lease.
+      copy_sealed_row(address + rows * stride, hosts[rows], dst.data() + rows * row_bytes,
+                      row_bytes);
+      ++rows;
+      continue;
+    }
+    size_t end = rows + 1;
+    while (end < resolved && !sealed[end]) {
+      ++end;
+    }
+    rows += copy_guarded_rows(grant, address + rows * stride, stride, row_bytes,
+                              std::span(hosts).subspan(rows, end - rows),
+                              dst.subspan(rows * row_bytes));
+    if (rows != end) {
+      break;
+    }
+  }
+  return rows;
+}
 
 class LegacyGpuVmAdapter::Binding final : public AddressSpaceTranslator,
                                           public PhysicalMemoryAccess {
@@ -98,6 +178,16 @@ public:
     }
     return address_space_->try_write_private_dwords(stores, vmid_, instruction_mtype,
                                                     expected_mtype, original_request_mutex_);
+  }
+
+  [[nodiscard]] size_t try_read_rows(PhysicalMemoryAccess &physical, const VmLocalGrantView &grant,
+                                     uint64_t address, uint64_t stride, size_t row_bytes,
+                                     std::span<std::byte> dst) const override {
+    if (&physical != static_cast<const PhysicalMemoryAccess *>(this)) {
+      return 0;
+    }
+    return address_space_->try_read_rows(address, stride, row_bytes, dst, vmid_,
+                                         original_request_mutex_, grant);
   }
 
   [[nodiscard]] bool try_read_uncached_ram(PhysicalMemoryAccess &physical, uint64_t address,
