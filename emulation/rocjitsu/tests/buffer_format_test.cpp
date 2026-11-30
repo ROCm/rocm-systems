@@ -1601,6 +1601,54 @@ TEST_P(BufferFormatExecutionTest, RdnaAddTidSwizzleRepeatsForEachDword) {
   }
 }
 
+TEST_P(BufferFormatExecutionTest, RdnaAddTidSwizzleSplitsPayloadAtLaneAddressDwords) {
+  const bool rdna4 = GetParam() == rocjitsu::IsaFamily::Rdna4;
+  if (!rdna4 && GetParam() != rocjitsu::IsaFamily::Rdna3) {
+    GTEST_SKIP() << "measured on gfx1100 and gfx1201";
+  }
+  // Measured on gfx1100 and gfx1201: with an aligned base, 4-byte swizzle elements,
+  // stride 16, group size 8, VOFFSET 0 and SOFFSET 1, lane 0 of an ADD_TID
+  // buffer_load_b64 reads byte offsets 1, 2, 3, then 32, 33, 34, 35, then 64. Both
+  // GPUs split the payload at dword boundaries of the final lane address; splitting
+  // at boundaries of the address minus SOFFSET would read 1, 2, 3, 4, 33, 34, 35, 36.
+  wf->set_exec(1);
+  auto decoder = Decoder::create(GetParam());
+  const auto sb = wf->sgpr_alloc().base, vb = wf->vgpr_alloc().base;
+  constexpr uint32_t base = 0x1000, stride = 16, soffset = 1;
+  for (uint32_t addr = base; addr < base + 0x100; addr += 4) {
+    memory.write32(addr, (addr & 0xff) | ((addr + 1) & 0xff) << 8 | ((addr + 2) & 0xff) << 16 |
+                             ((addr + 3) & 0xff) << 24);
+  }
+  cu->write_sgpr(sb, soffset);
+  cu->write_sgpr(sb + 4, base);
+  cu->write_sgpr(sb + 5, (stride << 16) | (1u << 30));
+  cu->write_sgpr(sb + 6, 0x1000);
+  cu->write_sgpr(sb + 7, identity | (1u << 23) | (3u << 28) | (48u << 12));
+  cu->write_vgpr(vb, 0, 0);
+  cu->write_vgpr(vb + 8, 0, 0);
+  cu->write_vgpr(vb + 9, 0, 0);
+  cu->l1_vector().invalidate_all();
+  l2.invalidate_all();
+  std::unique_ptr<Instruction> inst;
+  if (rdna4) {
+    const auto words = rdna4::build_vbuffer(rdna4::kBufferLoadB64Vbuffer,
+                                            {.soffset = 0, .vdata = 8, .rsrc = 4, .offen = 1});
+    inst.reset(decode_valid(*decoder, words.data()));
+  } else {
+    const auto words = rdna3::build_mubuf(rdna3::kBufferLoadB64Mubuf,
+                                          {.vdata = 8, .srsrc = 1, .offen = 1, .soffset = 0});
+    inst.reset(decode_valid(*decoder, words.data()));
+  }
+  ASSERT_NE(inst, nullptr);
+  ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+  ASSERT_EQ(inst->data_as<amdgpu::VectorMemState>()->per_lane_addr[0], base + soffset);
+  amdgpu::GlobalMemPipeline pipeline(&cu->l1_vector(), &l2);
+  ASSERT_EQ(pipeline.issue(inst.release(), *wf), amdgpu::VmAccessOutcome::Complete);
+  const auto byte = [](uint32_t offset) { return (base + offset) & 0xffu; };
+  EXPECT_EQ(cu->read_vgpr(vb + 8, 0), byte(1) | byte(2) << 8 | byte(3) << 16 | byte(32) << 24);
+  EXPECT_EQ(cu->read_vgpr(vb + 9, 0), byte(33) | byte(34) << 8 | byte(35) << 16 | byte(64) << 24);
+}
+
 TEST_P(BufferFormatExecutionTest, UnsupportedDescriptorFailsBeforeIssuingMemory) {
   if (GetParam() != rocjitsu::IsaFamily::Rdna2 && GetParam() != rocjitsu::IsaFamily::Cdna3) {
     GTEST_SKIP() << "Reserved formats differ by architecture";
