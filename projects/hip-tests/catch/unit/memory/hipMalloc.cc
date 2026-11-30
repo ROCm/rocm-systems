@@ -443,3 +443,37 @@ HIP_TEST_CASE(Unit_hipMalloc_AllocateMoreThanTotalVRAM) {
 #endif
 }
 #endif
+
+HIP_TEST_CASE(Unit_hipMalloc_double_alloc_on_same_pointer) {
+  constexpr size_t size = 32;
+  float *d1{nullptr}, *d2{nullptr};
+  hipStream_t stream{};
+
+  HIP_CHECK(hipMalloc(&d1, sizeof(float) * size));
+  d2 = d1;
+  HIP_CHECK(hipMalloc(&d1, sizeof(float) * size));
+
+  HIP_CHECK(hipStreamCreate(&stream));
+
+  HIP_CHECK(hipMemsetAsync(d1, 0, sizeof(float) * size, stream));
+  HIP_CHECK(hipMemsetAsync(d2, 0x3Fu, sizeof(float) * size, stream));
+
+  HIP_CHECK(hipMemcpyAsync(d1, d2, sizeof(float) * size, hipMemcpyDeviceToDevice, stream));
+
+  // Check that it copied
+  std::vector<float> out(size, 0.0f);
+  HIP_CHECK(hipMemcpyAsync(out.data(), d1, sizeof(float) * size, hipMemcpyDeviceToHost, stream));
+
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  HIP_CHECK(hipStreamDestroy(stream));
+  HIP_CHECK(hipFree(d1));
+  HIP_CHECK(hipFree(d2));
+
+  float expected{};
+  std::memset(&expected, 0x3Fu, sizeof(expected));
+  for (size_t i = 0; i < size; i++) {
+    INFO("Checking: " << i << " out: " << out[i]);
+    REQUIRE(expected == out[i]);
+  }
+}
