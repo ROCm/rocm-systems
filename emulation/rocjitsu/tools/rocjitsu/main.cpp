@@ -447,8 +447,12 @@ void print_paths(bool json) {
 }
 
 void cleanup_runtime_files(pid_t pid) {
+  const std::filesystem::path invocation_dir = rpc_invocation_runtime_dir(pid);
   std::error_code error;
-  std::filesystem::remove_all(rpc_invocation_runtime_dir(pid), error);
+  std::filesystem::remove_all(invocation_dir, error);
+
+  std::error_code parent_error;
+  std::filesystem::remove(invocation_dir.parent_path(), parent_error);
 }
 
 bool daemon_socket_accepts_connections(const std::filesystem::path &socket_path) {

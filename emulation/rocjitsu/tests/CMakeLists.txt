@@ -274,7 +274,7 @@ add_test(
 )
 set_tests_properties(
     RocjitsuProfileMi300xThreadBudget
-    PROPERTIES PASS_REGULAR_EXPRESSION "Configured \\| 8 \\| 17 \\| 0 \\| 24"
+    PROPERTIES PASS_REGULAR_EXPRESSION "Configured \\| 8 \\| 25 \\| 0 \\| 32"
 )
 set_tests_properties(
     RocjitsuProfileDefaultThreadBudget
