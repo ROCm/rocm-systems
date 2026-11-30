@@ -23,6 +23,13 @@ design and plan are in sdk-future-design (`proposals/api-tracing-hld.md`,
 - `ROCM_TRACE_DISABLE=1` installs nothing.
 - `ROCM_TRACE_CAPTURE=scalars` records no strings and no output values; `none` keeps only
   `result` and `exception`.
+- **fork without exec (Linux):** the runtime registers `pthread_atfork` handlers that call
+  lttng-ust's fork hooks, as `liblttng-ust-fork.so` would if preloaded, so the child gets its own
+  trace instead of writing over its parent's. They are registered when the runtime loads, so a
+  process that forks before its first HIP call is covered, and not when `ROCM_TRACE_DISABLE=1` or
+  when that library is preloaded. The parent's `fork()` takes about 0.1 ms longer; the child
+  re-registers with lttng-ust, about 5 ms with no session and about 140 ms while traced, which is
+  the wait that records its first calls.
 
 ## Building
 

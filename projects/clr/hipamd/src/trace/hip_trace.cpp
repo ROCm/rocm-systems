@@ -10,6 +10,13 @@
 
 #include <rocm/trace/trace.h>
 
+#if !defined(_WIN32)
+#include <dlfcn.h>
+#include <lttng/ust-fork.h>
+#include <pthread.h>
+#include <signal.h>
+#endif
+
 #include <cstdlib>
 #include <cstring>
 
@@ -29,6 +36,43 @@ bool DisabledByEnvironment() {
   const char* value = std::getenv("ROCM_TRACE_DISABLE");
   return value != nullptr && std::strcmp(value, "1") == 0;
 }
+
+#if !defined(_WIN32)
+// fork() without exec copies lttng-ust's registration with the session daemon into the child,
+// which then writes over its parent's trace. lttng-ust's fork hooks give the child its own
+// registration; liblttng-ust-fork.so calls them from a fork() wrapper, which has to be
+// preloaded. Calling them from pthread_atfork handlers instead covers every process that loads
+// the HIP runtime, and only those. They run in the forking thread, before and after fork, so
+// the saved signal mask is thread-local.
+thread_local sigset_t fork_sigset;
+
+void BeforeFork() { lttng_ust_before_fork(&fork_sigset); }
+void AfterForkParent() { lttng_ust_after_fork_parent(&fork_sigset); }
+void AfterForkChild() { lttng_ust_after_fork_child(&fork_sigset); }
+
+// Whether fork() resolves to liblttng-ust-fork's wrapper, which calls the same hooks: calling
+// them twice would deadlock on lttng-ust's fork mutex.
+bool ForkWrapperPreloaded() {
+  Dl_info info{};
+  void* fork_symbol = dlsym(RTLD_DEFAULT, "fork");
+  if (fork_symbol == nullptr || dladdr(fork_symbol, &info) == 0 || info.dli_fname == nullptr) {
+    return false;
+  }
+  return std::strstr(info.dli_fname, "lttng-ust-fork") != nullptr ||
+         std::strstr(info.dli_fname, "lttng_ust_fork") != nullptr;
+}
+
+// Registered when the runtime is loaded, so a process that forks before its first HIP call is
+// covered too.
+struct ForkHooks {
+  ForkHooks() {
+    if (!DisabledByEnvironment() && !ForkWrapperPreloaded()) {
+      pthread_atfork(BeforeFork, AfterForkParent, AfterForkChild);
+    }
+  }
+};
+const ForkHooks fork_hooks;
+#endif
 
 // ROCM_TRACE_CAPTURE=none|scalars|full; anything else, or unset, is full.
 int CaptureLevelFromEnvironment() {
