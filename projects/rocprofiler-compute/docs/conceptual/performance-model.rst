@@ -13,7 +13,7 @@ RDNA4 architecture-based AMD Radeon™ GPUs with the supported analysis configur
 Use the following pages for architecture-specific naming, panel layout, and conceptual
 overview:
 
-* **Instinct (CDNA)** - :doc:`AMD CDNA architecture (CDNA-CDNA4) <cdna/cdna-performance-model>`:
+* **CDNA-CDNA4** - :doc:`AMD CDNA architecture (CDNA-CDNA4) <cdna/cdna-performance-model>`:
   Architecture and data-type tables, top-level CDNA block diagrams, MI-series terminology,
   and chapters for:
 
@@ -29,8 +29,9 @@ overview:
 
   * :doc:`cdna/references`
 
-* **Ryzen APU and Radeon GPU (RDNA3-RDNA4)** - :doc:`AMD RDNA architecture (RDNA3-RDNA4) <rdna/rdna-performance-model>`:
-  Architecture comparison, block-diagram tabs, and one chapter per block. Each metric table has an RDNA3.5 tab and an RDNA4 tab.
+* **RDNA3-RDNA4** - :doc:`AMD RDNA architecture (RDNA3-RDNA4) <rdna/rdna-performance-model>`:
+  Architecture, top-level block diagram, metric descriptions and chapters for each block. Each metric table has an RDNA3.5 tab and an RDNA4 tab.
+  RDNA3.5 support covers Ryzen APUs only, and RDNA4 support covers discrete GPUs only.
 
   * :doc:`rdna/system-speed-of-light`
 

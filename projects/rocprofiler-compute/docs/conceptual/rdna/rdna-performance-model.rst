@@ -12,15 +12,15 @@ ROCm Compute Profiler makes available an extensive list of metrics to better und
 achieved application performance on AMD RDNA architectures including:
 
 * RDNA3.5 architecture based APUs: AMD Ryzen AI Max / Ryzen AI Max+ (gfx115x)
-* RDNA4 architecture based GPUs: AMD Radeon RX 9070 series / Radeon AI PRO R9600 series / Radeon AI PRO R9700 series (Navi 48 / gfx1201)
+* RDNA4 architecture based discrete GPUs: Navi 44 (gfx1200) and AMD Radeon RX 9070 series / Radeon AI PRO R9600 series / Radeon AI PRO R9700 series (Navi 48 / gfx1201)
 
-Navi 44 (gfx1200) is not supported. For gfx1201 profiling
+This page covers Navi 44 (gfx1200) and Navi 48 (gfx1201) in one RDNA4 description. For gfx1200 and gfx1201 profiling
 prerequisites, see :ref:`profiling power-gating requirements <profile-rdna-power-gating>`.
 
 .. warning::
 
-   gfx1201 support is experimental. Add ``--experimental`` to each
-   ``rocprof-compute`` command on gfx1201, for example
+   gfx1200 and gfx1201 support is experimental. Add ``--experimental`` to each
+   ``rocprof-compute`` command on gfx1200 or gfx1201, for example
    ``rocprof-compute --experimental profile -n <name> -- <app>`` and
    ``rocprof-compute --experimental analyze -p <workload>``.
 
@@ -43,7 +43,7 @@ The table provides key details for the RDNA architectures covered by these chapt
      - RDNA4
    * - Products
      - AMD Ryzen AI Max / Ryzen AI Max+ (gfx115x)
-     - AMD Radeon RX 9070 series / Radeon AI PRO R9600 series / Radeon AI PRO R9700 series (Navi 48 / gfx1201)
+     - Navi 44 (gfx1200) and AMD Radeon RX 9070 series / Radeon AI PRO R9600 series / Radeon AI PRO R9700 series (Navi 48 / gfx1201)
    * - Chip packaging
      - APU with shared system memory
      - Discrete GPU with dedicated VRAM

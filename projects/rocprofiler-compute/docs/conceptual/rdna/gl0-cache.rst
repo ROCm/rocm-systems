@@ -197,6 +197,8 @@ Memory chart - LDS (local data share)
       .. jinja:: rdna4-memory-chart-lds-gfx1201
          :file: _templates/metrics_table.j2
 
+On RDNA4, two CUs share the LDS of a workgroup processor, so a saturated LDS reads well below 100% on ``LDS Utilization``.
+
 Memory chart - TCP-GL1 interface
 ---------------------------------
 
