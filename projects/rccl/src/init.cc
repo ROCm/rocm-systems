@@ -2985,8 +2985,8 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
         int nParts = rcclP2pPartCount(comm, ncclFuncGather);
         for (int s = 0; s < (gatherScale > 1 ? 2 : 1); s++) {
           int scale = s == 0 ? gatherScale : 1;
-          uint8_t sendBase = (uint8_t)(ncclP2pChannelBaseForRound(comm, sendRound, p2pBatchEnable) * scale);
-          uint8_t recvBase = (uint8_t)(ncclP2pChannelBaseForRound(comm, recvRound, p2pBatchEnable) * scale);
+          uint8_t sendBase = rcclP2pScaledRoundBase(comm, sendRound, p2pBatchEnable, scale);
+          uint8_t recvBase = rcclP2pScaledRoundBase(comm, recvRound, p2pBatchEnable, scale);
           for (int c = 0; c < nParts; c++) {
             int channelId;
             channelId = ncclP2pChannelForPart(comm->p2pnChannels, sendBase, c, comm->p2pnChannelsPerPeer, comm->nNodes,

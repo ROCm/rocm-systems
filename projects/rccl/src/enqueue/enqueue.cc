@@ -1463,7 +1463,7 @@ static uint8_t rcclP2pWorkBase(struct ncclComm* comm, int p2pRound, struct ncclT
     scale = scale == 0 ? s : std::min(scale, s);
   }
   if (scale < 1) scale = 1;
-  return (uint8_t)(ncclP2pChannelBaseForRound(comm, p2pRound, rcclEffectiveP2pBatchEnable(comm)) * scale);
+  return rcclP2pScaledRoundBase(comm, p2pRound, rcclEffectiveP2pBatchEnable(comm), scale);
 }
 
 // Put p2p op in plan assuming there is sizeof(ncclDevWorkBatch) in batch budget
@@ -4226,8 +4226,9 @@ static ncclResult_t p2pTaskAppend(struct ncclComm* comm, struct ncclInfo* info, 
       // so a flag set by one collective would hide the other's channels from later tasks. A CE
       // connector has one block, so it can be marked.
       if ((nParts == comm->p2pnChannelsPerPeer && !rcclP2pHalvedSingleNode(comm)) ||
-          connIndex == NCCL_CONN_IDX_P2P_CE)
+          connIndex == NCCL_CONN_IDX_P2P_CE) {
         seen = true;
+      }
       int round = 0;
       while (peer != (isSendNotRecv ? comm->p2pSchedule[round].sendRank : comm->p2pSchedule[round].recvRank)) {
         round += 1;
@@ -4238,7 +4239,7 @@ static ncclResult_t p2pTaskAppend(struct ncclComm* comm, struct ncclInfo* info, 
       uint8_t base = 0;
       for (int s = 0; s < nScales; s++) {
         int scale = s == 0 ? rcclP2pBaseScale(comm, collAPI) : 1;
-        base = (uint8_t)(ncclP2pChannelBaseForRound(comm, round, rcclEffectiveP2pBatchEnable(comm)) * scale);
+        base = rcclP2pScaledRoundBase(comm, round, rcclEffectiveP2pBatchEnable(comm), scale);
         for (int c = 0; c < nParts; c++) {
           int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base, c, comm->p2pnChannelsPerPeer, comm->nNodes,
                                                 comm->p2pChannelShiftSize);

@@ -110,7 +110,7 @@ static ncclResult_t postTuneP2pChannelBase(struct ncclComm* comm, int peer, bool
   while (peer != (isSendNotRecv ? comm->p2pSchedule[round].sendRank : comm->p2pSchedule[round].recvRank)) {
     round += 1;
   }
-  *baseOut = (uint8_t)(ncclP2pChannelBaseForRound(comm, round, rcclEffectiveP2pBatchEnable(comm)) * scale);
+  *baseOut = rcclP2pScaledRoundBase(comm, round, rcclEffectiveP2pBatchEnable(comm), scale);
   return ncclSuccess;
 }
 
@@ -134,8 +134,9 @@ static ncclResult_t postTuneP2pRecordPreconnect(struct ncclComm* comm, int peer,
   // A CE connector has one block, so it can be marked.
   int nParts = rcclP2pTaskParts(comm, collAPI, peer);
   if ((nParts == comm->p2pnChannelsPerPeer && !rcclP2pHalvedSingleNode(comm)) ||
-      connIndex == NCCL_CONN_IDX_P2P_CE)
+      connIndex == NCCL_CONN_IDX_P2P_CE) {
     seen = true;
+  }
   // Gather and send/recv also connect the unscaled block a mixed pair uses (see rcclP2pWorkBase).
   // The last pass leaves base at scale 1 for the net tile below.
   int nScales = rcclP2pBaseScale(comm, collAPI) > 1 ? 2 : 1;

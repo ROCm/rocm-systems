@@ -1505,7 +1505,7 @@ ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
     // exactly 64, and 1 GiB alltoall runs 201 GB/s with 4 channels per peer and 113 with 8. A
     // collective with one peer at a time pays for halving instead (8 partitions run 1 GiB
     // sendrecv at 120.9 GB/s with 16 channels per peer and 88.5 with 8), so gather and send/recv
-    // keep the unhalved count as their part count; see rcclP2pPartitionedGather.
+    // keep the unhalved count as their part count; see rcclP2pKeepsUnhalvedParts.
     //
     // Gated on MLOPart because that is the configuration the contention was measured in: a
     // whole-device (SPX) comm has its own per-peer counts and channel pool and is left as it was.
@@ -1530,10 +1530,7 @@ ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
     // and scatter keep.
     comm->p2pnChannelsPerPeerBase = comm->p2pnChannelsPerPeer;
     if (comm->nNodes == 1 && comm->hasMloPart) {
-      // >= : a plan that exactly fills the pool is halved too. Left alone, the 16 partitions of
-      // a DPX node ran alltoall at 8 channels per peer (113 GB/s at 1 GiB) where 4 gives 201,
-      // and scatter 227 against 318. The collectives that lose from fewer channels per peer
-      // (gather, send/recv) do not use the halved count; see rcclP2pPartitionedGather.
+      // >= : see the comment above.
       while (comm->p2pnChannelsPerPeer * divUp(maxP2pPeers, NCCL_MAX_DEV_WORK_P2P_PER_BATCH) >=
                comm->p2pnChannels &&
              comm->p2pnChannelsPerPeer > 1)
@@ -1549,12 +1546,15 @@ ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
   // widens what can reach it: divUp(2, NCCL_MAX_DEV_WORK_P2P_PER_BATCH) is 1, so the loop
   // above can now stop at p2pnChannels/2 where dividing by nRanks stopped at /4 or lower.
   comm->p2pnChannelsPerPeer = std::min(comm->p2pnChannelsPerPeer, comm->p2pnChannels);
+  // Gather and send/recv place Base parts, and a part at or past the pool aliases another one.
+  comm->p2pnChannelsPerPeerBase = std::min(comm->p2pnChannelsPerPeerBase, comm->p2pnChannels);
 
   // Same grow reconciliation as ncclTopoPostset, for p2p channels (the grow path
   // skips the tpP2pNChannels clamp, so arch-specific p2p caps can diverge).
   if (comm->isGrow) {
     NCCLCHECK(ncclTopoReconcileGrowChannels(comm, &comm->p2pnChannels));
     comm->p2pnChannelsPerPeer = std::min(comm->p2pnChannelsPerPeer, comm->p2pnChannels);
+    comm->p2pnChannelsPerPeerBase = std::min(comm->p2pnChannelsPerPeerBase, comm->p2pnChannels);
   }
 
   INFO(NCCL_INIT | NCCL_TUNING,
