@@ -206,7 +206,7 @@ static ncclResult_t ncclBroadcastDdaFabricLL128DpxLaunch(
        "chunkSlices=%zu grid=%ux%u block=%u bankSize=%zu scaleInSize=%d "
        "warpsPerPeer=%d suWarps=%d siWarps=%d peersPerBlock=%d",
        nRanks, root, bytes, slices, cs, grid.x, grid.y, block.x, bank,
-       comm->hasMloPart ? 2 : 1, wpp, ws.suWarps, ws.siWarps, ws.peersPerBlock);
+       comm->hasMloPart ? 2 : 1, ws.warpsPerPeer, ws.suWarps, ws.siWarps, ws.peersPerBlock);
 
   const dda::common::DdaKernelParams params{comm->abortFlagDev};
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
@@ -222,7 +222,7 @@ static ncclResult_t ncclBroadcastDdaFabricLL128DpxLaunch(
     comm->rank, nRanks, root,
     epochDev, epochLen,
     slices, cs, bank, params,
-    wpp, ws.suWarps, ws.siWarps, ws.peersPerBlock);
+    ws.warpsPerPeer, ws.suWarps, ws.siWarps, ws.peersPerBlock);
 
   CUDACHECK(cudaGetLastError());
   return ncclSuccess;
