@@ -43,10 +43,12 @@ Before writing new infrastructure, check these existing libraries:
   See the Code style section for the two `stderr` carve-outs.
 - **Bit manipulation** — `util/bit.h` and `util/bitfield.h` cover
   masks, extraction, insertion, and typed bitfield access.
-- **Data types** — `util/data_types.h` provides FP16/BF16/FP8/BF8/FP4/FP6
-  conversions. Extend it rather than adding ad-hoc converters.
-- **SIMD** — `util/simd.h` wraps `<experimental/simd>` with scalar
-  fallback. Add new SIMD primitives here, not inline in ISA execute bodies.
+- **Data types** — `util/data_types.h` provides FP16/BF16 storage conversions.
+  Instruction conversions belong in `lib/arith/`; independent test models for
+  FP8/BF8/FP4/FP6 belong in `tests/float_format_reference.h`.
+- **Register transport** — `util/simd.h` provides native-width raw lane blocks
+  and masked stores. ALU/matrix SIMD backends belong to `lib/arith/`; texture
+  sampling and memory-atomic semantics stay in rocjitsu.
 - **Intrusive list** — `util/intrusive_list.h` for linked data structures
   that need O(1) insert/erase without heap allocation per node.
 - **Arena allocator** — `util/arena_alloc.h` for fixed-size block pools.
@@ -118,7 +120,15 @@ When modifying instruction semantics or adding instruction support:
 - Add tests for new functionality. Place them in `tests/` mirroring
   the source directory structure.
 - Run the test suite: `ctest --test-dir build`
-- Run ISA codegen tests: `cd lib/python && python -m pytest amdisa/tests/ -x`
+- Run ISA codegen tests from the rocjitsu project root in an active virtual
+  environment:
+  ```bash
+  python -m pip install -e 'lib/python[test]'
+  python -m pytest lib/python/amdisa/tests/ -x
+  ```
+  For a clean uv environment, use `uv pip install -e 'lib/python[test]'` to
+  install the dependencies. The `test` extra includes pip, setuptools, and wheel
+  because the installed-package test invokes pip with build isolation disabled.
 - Run Python API tests: `python -B python/tests/test_api.py -v` after installing
   the package and native runtime as described in [python/README.md](python/README.md).
   The CTest `PythonApiTest` entry uses the configured Python interpreter's native
