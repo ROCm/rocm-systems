@@ -18,7 +18,9 @@
 // All collectives compare total message bytes against the table values.
 // 0 disables that tier for that collective. No parallel built-in defaults:
 // an unset env var uses this table, and an arch with no table gets 0.
-enum { RCCL_DDA_FUNC_COUNT = ncclFuncAlltoAll + 1 };
+enum {
+  RCCL_DDA_FUNC_COUNT = ncclFuncAlltoAll + 1
+};
 
 // Sentinel for symMaxR2/symMaxR2Graph: no upper-bound suppression (keep symk at all sizes).
 // Use this instead of 0 in symMaxR2 arrays -- 0 in a DDA array means disabled, which is
@@ -237,14 +239,14 @@ enum rcclTuningPartition {
 
 // True when the rsSmallComm* entries apply to an nRanks comm.
 inline bool rcclRsSmallComm(const rcclArchThresholds* t, int nRanks) {
-  return t != nullptr && t->rsSmallCommMaxRanks > 0 && t->rankScaledMinRanks > 0 &&
-         nRanks >= t->rankScaledMinRanks && nRanks <= t->rsSmallCommMaxRanks;
+  return t != nullptr && t->rsSmallCommMaxRanks > 0 && t->rankScaledMinRanks > 0 && nRanks >= t->rankScaledMinRanks &&
+         nRanks <= t->rsSmallCommMaxRanks;
 }
 
 // True when the ddaLargeComm* entries apply to an nRanks comm.
 inline bool rcclDdaLargeComm(const rcclArchThresholds* t, int nRanks) {
-  return t != nullptr && t->ddaLargeCommMinRanks > 0 && t->rankScaledMinRanks > 0 &&
-         nRanks >= t->rankScaledMinRanks && nRanks >= t->ddaLargeCommMinRanks && nRanks <= t->ddaLargeCommMaxRanks;
+  return t != nullptr && t->ddaLargeCommMinRanks > 0 && t->rankScaledMinRanks > 0 && nRanks >= t->rankScaledMinRanks &&
+         nRanks >= t->ddaLargeCommMinRanks && nRanks <= t->ddaLargeCommMaxRanks;
 }
 
 const rcclArchThresholds* rcclGetArchThresholds(const char* gcn,

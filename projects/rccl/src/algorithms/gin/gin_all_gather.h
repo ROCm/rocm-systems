@@ -40,7 +40,9 @@ ncclResult_t ncclGinAllGatherFinalize(ncclComm* comm);
 
 #else
 
-inline ncclResult_t ncclGinAllGatherFinalize(ncclComm*) { return ncclSuccess; }
+inline ncclResult_t ncclGinAllGatherFinalize(ncclComm*) {
+  return ncclSuccess;
+}
 
 #endif
 

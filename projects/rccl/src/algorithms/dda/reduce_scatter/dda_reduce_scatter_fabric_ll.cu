@@ -65,7 +65,7 @@ static ncclResult_t ncclReduceScatterDdaFabricLLTyped(const void* sendbuff, void
                                                       ncclComm* comm, cudaStream_t stream) {
   const int nRanks = comm->nRanks;
   const size_t bytes = recvcount * sizeof(T); // per-rank shard bytes
-  const size_t nPk = bytes >> 3;              // 8 payload bytes per packet
+  const size_t nPk = bytes >> 3; // 8 payload bytes per packet
 
   const DdaLLRsGeom geom = ddaReduceScatterFabricLLGeom(comm, bytes);
   const dim3 grid = geom.grid;
@@ -85,8 +85,8 @@ static ncclResult_t ncclReduceScatterDdaFabricLLTyped(const void* sendbuff, void
   if (geom.spread) {
     hipExtLaunchKernelGGL((dda::common::ddaReduceScatterFabricSpreadLL<T, 0>), grid, block, 0, stream,
                           /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff),
-                          static_cast<const T*>(sendbuff), recvcount, comm->rank, nRanks, epochDev, epochLen,
-                          bankSize, params);
+                          static_cast<const T*>(sendbuff), recvcount, comm->rank, nRanks, epochDev, epochLen, bankSize,
+                          params);
     CUDACHECK(cudaGetLastError());
     return ncclSuccess;
   }

@@ -586,8 +586,7 @@ __device__ __forceinline__ void ncclSymkRun_ReduceScatter_HierLsaLDST(ncclSymkDe
           NVCC_PRAGMA_UNROLL_DISABLED
           for (int s = 0; s < nPeers; s++) {
             uint64_t* row = rsHierFlagRow(comm, scaleUp, flagsBuf, rsHierPeerDown(scaleUp, s));
-            cuda::atomic_ref<uint64_t>(row[scaleUp.nRanks + s])
-              .store(seq + round + 1, cuda::memory_order_relaxed);
+            cuda::atomic_ref<uint64_t>(row[scaleUp.nRanks + s]).store(seq + round + 1, cuda::memory_order_relaxed);
           }
         }
       }
@@ -672,7 +671,7 @@ __device__ __forceinline__ void ncclSymkRun_ReduceScatter_LDMC(ncclSymkDevWorkAr
 
   handler.forEachWork<T>([&] __device__(int block, int nBlocks, size_t nElts, size_t nAllElts, ncclSymPtr<T> input,
                                         ncclSymPtr<T> output, uint64_t /*redOpArg*/) {
-        // Round robin warps over blocks.
+    // Round robin warps over blocks.
     int t =
       flattenIx(threadIdx.x % WARP_SIZE, WARP_SIZE, block, nBlocks, threadIdx.x / WARP_SIZE, blockDim.x / WARP_SIZE);
     int tn = nBlocks * blockDim.x;

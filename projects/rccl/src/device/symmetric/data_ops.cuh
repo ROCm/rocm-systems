@@ -349,8 +349,8 @@ static __device__ __forceinline__ void accumulateLoads(Red<Acc> red, bool inPlac
     }
     NVCC_PRAGMA_UNROLL_DISABLED
     while (srcIx + UnrollSrcs <= nSrcs) {
-      accumulateGroup<Elt, UnrollSrcs, /*Init=*/false, /*Partial=*/false, Mode>(red, accs, stride, lastPackEmpty,
-                                                                                srcIx, nSrcs, getSrc);
+      accumulateGroup<Elt, UnrollSrcs, /*Init=*/false, /*Partial=*/false, Mode>(red, accs, stride, lastPackEmpty, srcIx,
+                                                                                nSrcs, getSrc);
       srcIx += UnrollSrcs;
     }
     if (srcIx < nSrcs) {
@@ -358,8 +358,8 @@ static __device__ __forceinline__ void accumulateLoads(Red<Acc> red, bool inPlac
         accumulateGroup<Elt, UnrollTail, /*Init=*/false, /*Partial=*/true, Mode>(red, accs, stride, lastPackEmpty,
                                                                                  srcIx, nSrcs, getSrc);
       } else {
-        accumulateGroup<Elt, UnrollTail, /*Init=*/true, /*Partial=*/true, Mode>(red, accs, stride, lastPackEmpty,
-                                                                                srcIx, nSrcs, getSrc);
+        accumulateGroup<Elt, UnrollTail, /*Init=*/true, /*Partial=*/true, Mode>(red, accs, stride, lastPackEmpty, srcIx,
+                                                                                nSrcs, getSrc);
       }
     }
     return;
@@ -484,9 +484,9 @@ __device__ void reduceBatch(Coop coop, bool inPlace, int nBatch, int nElts, DstS
         for (int u = 0; u < UnrollData; u++) acc[u] = applyCast<DstT, Acc>(dstVal[u]);
       }
       accumulateLoads<SrcT, Mode>(red, inPlace, acc, /*stride=*/32, lastPackEmpty, nSrcs,
-                            [&] __device__(int srcIx) -> SrcPack* {
-                              return (SrcPack*)(getSrc(batchIx, srcIx) - padElts) + packIx;
-                            });
+                                  [&] __device__(int srcIx) -> SrcPack* {
+                                    return (SrcPack*)(getSrc(batchIx, srcIx) - padElts) + packIx;
+                                  });
       if NCCL_IF_CONSTEXPR (PostOp) {
         NVCC_PRAGMA_UNROLL_AUTO
         for (int u = 0; u < UnrollData; u++) acc[u] = applyPostOp(red, acc[u]);
@@ -514,9 +514,9 @@ __device__ void reduceBatch(Coop coop, bool inPlace, int nBatch, int nElts, DstS
           acc[0] = applyCast<DstT, Acc>(dstVal[0]);
         }
         accumulateLoads<SrcT, Mode>(red, inPlace, acc, /*stride(no data unroll)=*/0, /*lastPackEmpty=*/false, nSrcs,
-                              [&] __device__(int srcIx) -> SrcPack* {
-                                return (SrcPack*)(getSrc(batchIx, srcIx) - padElts) + packIx;
-                              });
+                                    [&] __device__(int srcIx) -> SrcPack* {
+                                      return (SrcPack*)(getSrc(batchIx, srcIx) - padElts) + packIx;
+                                    });
         if NCCL_IF_CONSTEXPR (PostOp) acc[0] = applyPostOp(red, acc[0]);
         DstPack dstVal[1] = {applyCast<Acc, DstT>(acc[0])};
         storePacks(dstVal, dstMem, dstAlignMin, dstPtr, nElts, padElts, packIx, tn, false);
@@ -531,7 +531,7 @@ __device__ void reduceBatch(Coop coop, bool inPlace, int nBatch, int nElts, DstS
       Acc acc[1];
       if (inPlace) acc[0] = (Acc)loadMem(dstMem, dstPtr + eltIx);
       accumulateLoads<SrcT, Mode>(red, inPlace, acc, /*stride(no data unroll)=*/0, /*lastPackEmpty=*/false, nSrcs,
-                            [&] __device__(int srcIx) -> SrcT* { return getSrc(batchIx, srcIx) + eltIx; });
+                                  [&] __device__(int srcIx) -> SrcT* { return getSrc(batchIx, srcIx) + eltIx; });
       if NCCL_IF_CONSTEXPR (PostOp) acc[0] = applyPostOp(red, acc[0]);
       storeMem(dstMem, dstPtr + eltIx, (DstT)acc[0]);
     }

@@ -54,11 +54,18 @@ struct GinAllGatherLsaBand {
 };
 
 constexpr GinAllGatherLsaBand kGinAllGatherLsaBands[] = {
-  {16 * 1024, 2, 256}, {64 * 1024, 4, 256}, {512 * 1024, 8, 256}, {SIZE_MAX, 8, 512},
+  {16 * 1024, 2, 256},
+  {64 * 1024, 4, 256},
+  {512 * 1024, 8, 256},
+  {SIZE_MAX, 8, 512},
 };
 
-inline size_t ginAllGatherDivUp(size_t a, size_t b) { return (a + b - 1) / b; }
-inline size_t ginAllGatherAlignUp(size_t a, size_t b) { return ginAllGatherDivUp(a, b) * b; }
+inline size_t ginAllGatherDivUp(size_t a, size_t b) {
+  return (a + b - 1) / b;
+}
+inline size_t ginAllGatherAlignUp(size_t a, size_t b) {
+  return ginAllGatherDivUp(a, b) * b;
+}
 
 __device__ __forceinline__ void ginAllGatherCopyBytes(char* dst, const char* src, size_t begin, size_t end) {
   for (size_t i = begin + threadIdx.x; i < end; i += blockDim.x) dst[i] = src[i];
@@ -247,8 +254,8 @@ ncclResult_t ncclAllGatherGinSdma(const void* sendbuff, void* recvbuff, size_t c
   if (bytes >= (size_t)ncclParamGinAllGatherSdmaMinBytes()) {
     const int threads = ginAllGatherSdmaThreads(comm->nRanks);
     INFO(NCCL_COLL, "AllGather GIN: transport=sdma bytes=%zu threads=%d", bytes, threads);
-    hipExtLaunchKernelGGL((ncclGinAllGatherKernel<true>), kGinAllGatherSdmaCtas, threads, 0, stream, nullptr,
-                          stopEvent, 0, sendWin->vidmem, sendOff, recvWin->vidmem, recvOff, bytes, 0,
+    hipExtLaunchKernelGGL((ncclGinAllGatherKernel<true>), kGinAllGatherSdmaCtas, threads, 0, stream, nullptr, stopEvent,
+                          0, sendWin->vidmem, sendOff, recvWin->vidmem, recvOff, bytes, 0,
                           comm->ginAllGatherState.devComm);
   } else {
     int chunks, threads;

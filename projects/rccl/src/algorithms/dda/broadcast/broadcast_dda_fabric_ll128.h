@@ -41,13 +41,12 @@ constexpr size_t ddaLL128BcSlotSlices(size_t bankSize, int nRanks, size_t sliceW
 // A block's warps take consecutive slices (a "group"). Root grid: (nRanks-1)
 // peer columns x blocks per peer, as in AllGather LL128. Non-root grid: blocks x 1.
 template <bool kAligned>
-__launch_bounds__(512)
-  __global__ void ddaBroadcastFabricLL128(char* const* __restrict__ peerScratch, // nRanks scratch bases
-                                          char* __restrict__ recvbuff, const char* __restrict__ sendbuff,
-                                          size_t bytes, // multiple of 16
-                                          int selfRank, int nRanks, int root,
-                                          uint32_t* __restrict__ epochDev, int epochLen, size_t bankSize,
-                                          DdaKernelParams params) {
+__launch_bounds__(512) __global__
+  void ddaBroadcastFabricLL128(char* const* __restrict__ peerScratch, // nRanks scratch bases
+                               char* __restrict__ recvbuff, const char* __restrict__ sendbuff,
+                               size_t bytes, // multiple of 16
+                               int selfRank, int nRanks, int root, uint32_t* __restrict__ epochDev, int epochLen,
+                               size_t bankSize, DdaKernelParams params) {
   constexpr int kLine = kDdaLL128ArchLineElems;
   constexpr int kWarp = kDdaLL128ArchWarp;
   constexpr int kSliceBytes = kDdaLL128DataBytesPerSliceL<kLine, kWarp>;
@@ -84,8 +83,8 @@ __launch_bounds__(512)
       if (s >= slices) continue;
       const size_t rem = bytes - s * kSliceBytes;
       uint64_t regs[kDdaLL128WordsPerThread] = {};
-      ddaLL128LoadRegsBatched<int8_t, kLine, kAligned, kWarp>(regs, src + s * kSliceBytes,
-                                                      rem < kSliceBytes ? (int)rem : kSliceBytes, lane, flagLane);
+      ddaLL128LoadRegsBatched<int8_t, kLine, kAligned, kWarp>(
+        regs, src + s * kSliceBytes, rem < kSliceBytes ? (int)rem : kSliceBytes, lane, flagLane);
       uint64_t* wire = reinterpret_cast<uint64_t*>(peerScratch[peer]) + dataWords + s * kSliceWords + 2 * lane;
       ddaLL128StoreWire<kWarp>(wire, regs, flag, flagLane);
     }
@@ -106,8 +105,8 @@ __launch_bounds__(512)
     if (flatBlockId == 0) {
       for (int p = tid; p < nRanks; p += nthreads) {
         if (p == selfRank) continue;
-        LLPacket16* tok = reinterpret_cast<LLPacket16*>(reinterpret_cast<uint64_t*>(peerScratch[p]) + bankWords) +
-          selfRank;
+        LLPacket16* tok =
+          reinterpret_cast<LLPacket16*>(reinterpret_cast<uint64_t*>(peerScratch[p]) + bankWords) + selfRank;
         ddaLLStoreLineB128(reinterpret_cast<uint32_t*>(tok), 0u, flag32, 0u, flag32);
       }
     }
@@ -128,7 +127,7 @@ __launch_bounds__(512)
       }
       const size_t rem = bytes - s * kSliceBytes;
       ddaLL128StoreRegs<int8_t, kLine, kAligned, kWarp>(dst + s * kSliceBytes, vr,
-                                                       rem < kSliceBytes ? (int)rem : kSliceBytes, lane, flagLane);
+                                                        rem < kSliceBytes ? (int)rem : kSliceBytes, lane, flagLane);
       ddaLL128ClearWire<kWarp>(wire);
     }
 

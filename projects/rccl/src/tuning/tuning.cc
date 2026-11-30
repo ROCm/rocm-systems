@@ -139,8 +139,7 @@ ncclResult_t ncclTuningComputeAllTunings(struct ncclTuningInput_t* const input,
     }
     // [RCCL] Skip sym kernel entries the applicability mask excludes; set by ncclTuningCompute
     // before this loop so entries not valid for this collective are never simulated.
-    if (input->symkMaskCache != 0 &&
-        i >= NCCL_TUNING_SYM_KERNEL_ID_OFFSET && i < NCCL_TUNING_CE_METHOD_ID_OFFSET) {
+    if (input->symkMaskCache != 0 && i >= NCCL_TUNING_SYM_KERNEL_ID_OFFSET && i < NCCL_TUNING_CE_METHOD_ID_OFFSET) {
       int symKernelId = i - NCCL_TUNING_SYM_KERNEL_ID_OFFSET;
       if (!(input->symkMaskCache & (1ULL << symKernelId))) {
         tuning.valid = 0;
@@ -203,8 +202,8 @@ ncclResult_t ncclTuningCompute(struct ncclTuningInput_t* const input, struct ncc
   ncclSymkKernelMask symkLLMask = (ncclSymkLLKernelMask() & ~ncclGenkKernelMask());
   // [RCCL] Pre-compute ncclSymkMask() once per pass; ncclTuningComputeAllTunings uses
   // the cached result to skip sym kernel entries not applicable for this collective.
-  input->symkMaskCache = ncclSymkMask(input->comm, input->func, input->devRedOp, input->datatype,
-                                      input->countMax, input->symAligned16B, input->ginWindowsUnregistered);
+  input->symkMaskCache = ncclSymkMask(input->comm, input->func, input->devRedOp, input->datatype, input->countMax,
+                                      input->symAligned16B, input->ginWindowsUnregistered);
   // Set tuning to Ring/Simple for single rank case
   if (input->comm->nRanks <= 1) {
     bestTuning.algo = NCCL_ALGO_RING;

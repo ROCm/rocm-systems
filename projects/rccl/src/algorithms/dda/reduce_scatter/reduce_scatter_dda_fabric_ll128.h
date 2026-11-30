@@ -124,18 +124,17 @@ __device__ __forceinline__ bool ddaLL128RsWaitBatch(const uint64_t* const (&line
 // in-place call (recvbuff aliasing sendbuff[selfRank]) never has one warp's
 // write land on a range another warp still has to read.
 template <typename T, int NRANKS_CT>
-__launch_bounds__(kDdaLL128RsMaxThreads)
-  __global__ void ddaReduceScatterFabricLL128(T* const* __restrict__ peerScratch, // ddaPeerPtrsDev: scratch bases
-                                              T* __restrict__ recvbuff, // local user output (one shard)
-                                              const T* __restrict__ sendbuff, // local user input (nRanks shards)
-                                              size_t shardBytes, // per-rank shard payload; multiple of 16
-                                              int selfRank, int nRanksRt,
-                                              uint32_t* __restrict__ epochDev, // per-block LL epoch cells
-                                              int epochLen, // number of cells in epochDev
-                                              size_t slicesTotal, // slices per shard this call uses
-                                              size_t bankSize, // scratch bank size (from host)
-                                              DdaKernelParams params) {
-
+__launch_bounds__(kDdaLL128RsMaxThreads) __global__
+  void ddaReduceScatterFabricLL128(T* const* __restrict__ peerScratch, // ddaPeerPtrsDev: scratch bases
+                                   T* __restrict__ recvbuff, // local user output (one shard)
+                                   const T* __restrict__ sendbuff, // local user input (nRanks shards)
+                                   size_t shardBytes, // per-rank shard payload; multiple of 16
+                                   int selfRank, int nRanksRt,
+                                   uint32_t* __restrict__ epochDev, // per-block LL epoch cells
+                                   int epochLen, // number of cells in epochDev
+                                   size_t slicesTotal, // slices per shard this call uses
+                                   size_t bankSize, // scratch bank size (from host)
+                                   DdaKernelParams params) {
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
 
   const int tid = threadIdx.x;
@@ -199,7 +198,7 @@ __launch_bounds__(kDdaLL128RsMaxThreads)
           const int peer = __builtin_amdgcn_readfirstlane((selfRank + r) % nRanks);
           // A scalar slot base keeps the lane offset a 32-bit vector offset.
           uint64_t* scatterSlot = wave::uniform(reinterpret_cast<uint64_t*>(peerScratch[peer]) + bankWords +
-            (uint64_t)selfRank * (uint64_t)slotWords + sliceWire);
+                                                (uint64_t)selfRank * (uint64_t)slotWords + sliceWire);
           ddaLL128StoreWire(scatterSlot + 2 * lane, regs[i], flag, flagLane);
         }
       }

@@ -170,10 +170,10 @@ ncclResult_t ncclTuningSymkModelSim(struct ncclTuningInput_t* const inputs, stru
   ncclSymkKernelMask tuning_kmask = 1ull << tuning->symKernelId;
   // [RCCL] Use cached ncclSymkMask() when available; fall back to a direct call for callers
   // that don't pre-populate the cache (e.g. stand-alone unit tests).
-  ncclSymkKernelMask valid_kmask = inputs->symkMaskCache != 0
-    ? inputs->symkMaskCache
-    : ncclSymkMask(inputs->comm, inputs->func, inputs->devRedOp, inputs->datatype,
-                   inputs->countMax, inputs->symAligned16B, inputs->ginWindowsUnregistered);
+  ncclSymkKernelMask valid_kmask =
+    inputs->symkMaskCache != 0 ? inputs->symkMaskCache :
+                                 ncclSymkMask(inputs->comm, inputs->func, inputs->devRedOp, inputs->datatype,
+                                              inputs->countMax, inputs->symAligned16B, inputs->ginWindowsUnregistered);
   ncclSymkKernelMask window_optional_kmask = ncclSymkLLKernelMask() | ncclGenkKernelMask();
   // Kernels that don't support grouping -- these are symmetric LL kernels.
   ncclSymkKernelMask ungrouped_kmask = ncclSymkLLKernelMask() & ~ncclGenkKernelMask();

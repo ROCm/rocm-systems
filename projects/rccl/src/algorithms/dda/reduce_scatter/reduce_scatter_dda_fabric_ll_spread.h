@@ -52,16 +52,16 @@ __host__ __device__ constexpr size_t ddaLLRsSpreadSlicePkts(size_t nPk, unsigned
 // LL reduce-scatter over the whole message. Each block's threads split the (peer, packet) units of its slice of
 // every shard.
 template <typename T, int NRANKS_CT>
-__launch_bounds__(kDdaLLRsSpreadThreads)
-  __global__ void ddaReduceScatterFabricSpreadLL(T* const* __restrict__ peerScratch, // ddaPeerPtrsDev: scratch bases
-                                                 T* __restrict__ recvbuff, // local user output (recvcount elems)
-                                                 const T* __restrict__ sendbuff, // local user input (recvcount*nRanks)
-                                                 size_t recvcount, // per-rank shard element count
-                                                 int selfRank, int nRanksRt,
-                                                 uint32_t* __restrict__ epochDev, // per-block LL epoch cells
-                                                 int epochLen, // number of cells in epochDev
-                                                 size_t bankSize, // scratch bank size (from host)
-                                                 DdaKernelParams params) {
+__launch_bounds__(kDdaLLRsSpreadThreads) __global__
+  void ddaReduceScatterFabricSpreadLL(T* const* __restrict__ peerScratch, // ddaPeerPtrsDev: scratch bases
+                                      T* __restrict__ recvbuff, // local user output (recvcount elems)
+                                      const T* __restrict__ sendbuff, // local user input (recvcount*nRanks)
+                                      size_t recvcount, // per-rank shard element count
+                                      int selfRank, int nRanksRt,
+                                      uint32_t* __restrict__ epochDev, // per-block LL epoch cells
+                                      int epochLen, // number of cells in epochDev
+                                      size_t bankSize, // scratch bank size (from host)
+                                      DdaKernelParams params) {
   __shared__ uint2 ldsIn[kDdaLLRsSpreadLdsPkts];
   // Set by any thread whose wait aborted: the fold reads LDS rows other threads polled, so an abort is block-wide.
   __shared__ int ldsAborted;

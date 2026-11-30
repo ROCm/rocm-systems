@@ -84,8 +84,8 @@ ncclResult_t rcclDevrProbeNonSymWindow(struct ncclComm* comm, void* userPtr, siz
     // 0 = device, 1 = host, 2 = probe failed.
     int localKind = (probeRet != ncclSuccess) ? 2 : (hasSysmemSegment ? 1 : 0);
     kinds[devr->lsaTeamSelf] = localKind;
-    NCCLCHECK(bootstrapIntraNodeAllGather(comm->bootstrap, devr->lsaTeamRankList, devr->lsaTeamSelf, devr->lsaTeamSize, kinds,
-                                          sizeof(int)));
+    NCCLCHECK(bootstrapIntraNodeAllGather(comm->bootstrap, devr->lsaTeamRankList, devr->lsaTeamSelf, devr->lsaTeamSize,
+                                          kinds, sizeof(int)));
     int anyHost = 0, anyFail = 0;
     for (int r = 0; r < devr->lsaTeamSize; r++) {
       if (kinds[r] == 2) anyFail = 1;

@@ -234,8 +234,8 @@ static __device__ void bcast(ncclSymkArgsHandler const& handler, int tn, int t, 
         // carries output with it, window bases are page-aligned) and every tile advances by a
         // multiple of 256, so the tiles are ncclSymkTileLine-aligned and the peel can go.
         bcastDeep<BytePerPack, UnrollPacks, UnrollPeers, EnableTma, /*TileAligned=*/true>(
-          handler, tn, t, waitNeeded, bar, (ncclSymPtr<char>)input + cursor,
-          (ncclSymPtr<char>)output + cursor, inPlace, chunks * ncclSymkMinWarpsPerBlock, team, slot0);
+          handler, tn, t, waitNeeded, bar, (ncclSymPtr<char>)input + cursor, (ncclSymPtr<char>)output + cursor, inPlace,
+          chunks * ncclSymkMinWarpsPerBlock, team, slot0);
         cursor = cursorAfter;
         waitNeeded = false;
       }
@@ -248,9 +248,10 @@ static __device__ void bcast(ncclSymkArgsHandler const& handler, int tn, int t, 
       chunks -= imodFast32(chunks, nBlocks, nBlocks_rcp32);
       if (chunks != 0) {
         uintptr_t cursorAfter = cursor + uintptr_t(chunks) * BytePerChunk;
-        bcastDeep<BytePerPack, UnrollPacks, UnrollPeers, EnableTma>(
-          handler, tn, t, waitNeeded, bar, (ncclSymPtr<char>)input + cursor,
-          (ncclSymPtr<char>)output + cursor, inPlace, chunks * ncclSymkMinWarpsPerBlock, team, slot0);
+        bcastDeep<BytePerPack, UnrollPacks, UnrollPeers, EnableTma>(handler, tn, t, waitNeeded, bar,
+                                                                    (ncclSymPtr<char>)input + cursor,
+                                                                    (ncclSymPtr<char>)output + cursor, inPlace,
+                                                                    chunks * ncclSymkMinWarpsPerBlock, team, slot0);
         cursor = cursorAfter;
         waitNeeded = false;
       }
@@ -439,7 +440,7 @@ static __device__ void agHierPush(ncclSymkArgsHandler const& handler, ncclLsaBar
       int fromLsa = ncclTeamRankToLsa(handler.comm, scaleUp, from);
       uint64_t* fromFlags = (uint64_t*)ncclGetResourceBufferLsaPointer(handler.comm, flagsBuf, fromLsa);
       cuda::atomic_ref<uint64_t>(fromFlags[flagRow + ncclSymkAgHierTargetWord(nGroups, group)])
-          .store(launch, cuda::memory_order_relaxed);
+        .store(launch, cuda::memory_order_relaxed);
     }
 
     // The block's chunk i is chunk i * nGroupBlocks + groupBlock of the slot.
@@ -504,11 +505,11 @@ __device__ __forceinline__ void ncclSymkRun_AllGather_HierLsaST_impl(ncclSymkDev
   if NCCL_IF_CONSTEXPR (EnableProfiler) ncclSymkProfilerPhase(args, NCCL_KERNEL_PHASE_AFTER_OPEN);
 
   size_t maxChunkBytes =
-      args->kcomm.hierMaxChunkBytes != 0 ? args->kcomm.hierMaxChunkBytes : ncclSymkAgHierMaxChunkBytes;
+    args->kcomm.hierMaxChunkBytes != 0 ? args->kcomm.hierMaxChunkBytes : ncclSymkAgHierMaxChunkBytes;
   handler.forEachWork<char>([&] __device__(int block, int nBlocks, size_t nElts, size_t nAllElts,
                                            ncclSymPtr<char> input, ncclSymPtr<char> output, uint64_t /*redOpArg*/) {
-    agHierPush<EnableTma>(handler, bar, block, nBlocks, scaleIn, scaleUp, args->kcomm.hierPushFlags, seq, launch,
-                          nElts, nAllElts, input, output, maxChunkBytes);
+    agHierPush<EnableTma>(handler, bar, block, nBlocks, scaleIn, scaleUp, args->kcomm.hierPushFlags, seq, launch, nElts,
+                          nAllElts, input, output, maxChunkBytes);
   });
   if (threadIdx.x == 0) *seqSlot = seq;
 

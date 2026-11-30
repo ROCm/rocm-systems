@@ -49,7 +49,9 @@ static_assert(sizeof(LLLine128) == 128, "LLLine128 must be exactly 128 bytes");
 
 // Integer ceiling division, usable in constexpr and device code.
 template <typename T>
-__host__ __device__ constexpr T ddaCeilDiv(T a, T b) { return (a + b - 1) / b; }
+__host__ __device__ constexpr T ddaCeilDiv(T a, T b) {
+  return (a + b - 1) / b;
+}
 
 // Number of 128B lines needed to carry nWords 8B words (ceil).
 __host__ __device__ __forceinline__ size_t ddaLL128NumLines(size_t nWords) {
@@ -111,10 +113,8 @@ constexpr int kDdaLL128Pairs = kDdaLL128WordsPerThread / 2; // 4 register pairs 
 constexpr int kDdaLL128WireWordsPerSlice = kDdaLL128Warp * kDdaLL128WordsPerThread; // 256 u64
 constexpr int kDdaLL128WireBytesPerSlice = kDdaLL128WireWordsPerSlice * 8; // 2 KiB, 16 lines
 constexpr int kDdaLL128FlagWordsPerSlice = kDdaLL128WireWordsPerSlice / kDdaLL128LineElems; // 16, one per line
-constexpr int kDdaLL128DataBytesPerSlice =
-  (kDdaLL128WireWordsPerSlice - kDdaLL128FlagWordsPerSlice) * 8; // 1920
-static_assert(kDdaLL128WireBytesPerSlice % (int)kDdaLL128LineBytes == 0,
-              "a slice must be a whole number of lines");
+constexpr int kDdaLL128DataBytesPerSlice = (kDdaLL128WireWordsPerSlice - kDdaLL128FlagWordsPerSlice) * 8; // 1920
+static_assert(kDdaLL128WireBytesPerSlice % (int)kDdaLL128LineBytes == 0, "a slice must be a whole number of lines");
 
 // Per-arch line and warp. Line (8B words) the hardware makes visible at once:
 // 128B on gfx1250 via the cooperative 8x16B store, 64B (4 lanes of b128) on
@@ -139,8 +139,7 @@ static_assert(kDdaLL128DataBytesPerSliceL<kDdaLL128LineElems> == kDdaLL128DataBy
 // and 2 for two-shot (publish plus write-back). Shared by all-reduce, all-gather
 // and reduce-scatter so the four tiers carve the bank the same way.
 constexpr size_t ddaLL128SlotWords(size_t bankSize, int nRanks, int nStagingAreas) {
-  return ddaLLSlotPkts(bankSize,
-                       sizeof(uint64_t) * (size_t)nRanks * (size_t)nStagingAreas,
+  return ddaLLSlotPkts(bankSize, sizeof(uint64_t) * (size_t)nRanks * (size_t)nStagingAreas,
                        (size_t)kDdaLL128WireWordsPerSlice);
 }
 
@@ -200,8 +199,7 @@ __device__ __forceinline__ void ddaLL128StoreAtomic16B(uint64_t* dst, uint64_t l
   } u;
   u.w[0] = lo;
   u.w[1] = hi;
-  __builtin_amdgcn_cooperative_atomic_store_8x16B(
-    (v4i_gptr)dst, u.v, __ATOMIC_RELAXED, RCCL_SYSTEM_SYNCSCOPE);
+  __builtin_amdgcn_cooperative_atomic_store_8x16B((v4i_gptr)dst, u.v, __ATOMIC_RELAXED, RCCL_SYSTEM_SYNCSCOPE);
 #else
   ddaLL128Store16B(dst, lo, hi);
 #endif
@@ -213,8 +211,7 @@ __device__ __forceinline__ void ddaLL128LoadAtomic16B(const uint64_t* src, uint6
     v4i v;
     uint64_t w[2];
   } u;
-  u.v = __builtin_amdgcn_cooperative_atomic_load_8x16B(
-    (v4i_gptr)src, __ATOMIC_RELAXED, RCCL_SYSTEM_SYNCSCOPE);
+  u.v = __builtin_amdgcn_cooperative_atomic_load_8x16B((v4i_gptr)src, __ATOMIC_RELAXED, RCCL_SYSTEM_SYNCSCOPE);
   lo = u.w[0];
   hi = u.w[1];
 #else
@@ -250,15 +247,14 @@ __device__ __forceinline__ void ddaLL128UserStore16B(void* dst, uint64_t lo, uin
 
 // load of slice's payload from `src` into registers
 template <typename T, int kLineElems = kDdaLL128LineElems, bool kAligned = true, int kWarp = kDdaLL128Warp>
-__device__ __forceinline__ void ddaLL128LoadRegs(
-    uint64_t (&regs)[kDdaLL128WordsPerThread], const T* src, int eltN, int wid, bool flag) {
+__device__ __forceinline__ void ddaLL128LoadRegs(uint64_t (&regs)[kDdaLL128WordsPerThread], const T* src, int eltN,
+                                                 int wid, bool flag) {
   constexpr int EltPer16B = 16 / sizeof(T);
 #pragma unroll
   for (int g = 0; g < kDdaLL128Pairs; g++) {
     if (!flag || g % 2 == 0) {
       int ix = ddaLL128ChunkIx<kLineElems, kWarp>(g, wid);
-      if (ix * EltPer16B < eltN)
-        ddaLL128UserLoad16B<kAligned>(src + ix * EltPer16B, regs[2 * g], regs[2 * g + 1]);
+      if (ix * EltPer16B < eltN) ddaLL128UserLoad16B<kAligned>(src + ix * EltPer16B, regs[2 * g], regs[2 * g + 1]);
     }
   }
 #pragma unroll
@@ -269,8 +265,8 @@ __device__ __forceinline__ void ddaLL128LoadRegs(
 // The loads of ddaLL128LoadRegsBatched. Call ddaLL128LoadRegsFinish once they land, so several
 // slices can have their loads in flight before any is finished.
 template <typename T, int kLineElems = kDdaLL128LineElems, bool kAligned = true, int kWarp = kDdaLL128Warp>
-__device__ __forceinline__ void ddaLL128LoadRegsBegin(
-    uint64_t (&regs)[kDdaLL128WordsPerThread], const T* src, int eltN, int wid, bool flag) {
+__device__ __forceinline__ void ddaLL128LoadRegsBegin(uint64_t (&regs)[kDdaLL128WordsPerThread], const T* src, int eltN,
+                                                      int wid, bool flag) {
   constexpr int EltPer16B = 16 / sizeof(T);
 #pragma unroll
   for (int g = 0; g < kDdaLL128Pairs; g++) {
@@ -290,8 +286,8 @@ __device__ __forceinline__ void ddaLL128LoadRegsFinish(uint64_t (&regs)[kDdaLL12
 
 // ddaLL128LoadRegs without per-lane branches. Loads a lane does not need are in bounds and discarded.
 template <typename T, int kLineElems = kDdaLL128LineElems, bool kAligned = true, int kWarp = kDdaLL128Warp>
-__device__ __forceinline__ void ddaLL128LoadRegsBatched(
-    uint64_t (&regs)[kDdaLL128WordsPerThread], const T* src, int eltN, int wid, bool flag) {
+__device__ __forceinline__ void ddaLL128LoadRegsBatched(uint64_t (&regs)[kDdaLL128WordsPerThread], const T* src,
+                                                        int eltN, int wid, bool flag) {
   ddaLL128LoadRegsBegin<T, kLineElems, kAligned, kWarp>(regs, src, eltN, wid, flag);
 #if defined(__HIP_DEVICE_COMPILE__) && __has_builtin(__builtin_amdgcn_sched_barrier)
   // Without it the scheduler moves the shuffle below up between the loads, and the
@@ -313,8 +309,8 @@ __device__ __forceinline__ void ddaLL128ForEachWirePair(const uint64_t (&regs)[k
 
 // Store one slice to the wire with the flag word embedded on the flag lane
 template <int kWarp = kDdaLL128Warp>
-__device__ __forceinline__ void ddaLL128StoreWire(
-  uint64_t* wire, const uint64_t (&regs)[kDdaLL128WordsPerThread], uint64_t flag, bool flagLane) {
+__device__ __forceinline__ void ddaLL128StoreWire(uint64_t* wire, const uint64_t (&regs)[kDdaLL128WordsPerThread],
+                                                  uint64_t flag, bool flagLane) {
   ddaLL128ForEachWirePair<kWarp>(regs, flag, flagLane, [wire](int word, uint64_t lo, uint64_t hi) {
     ddaLL128StoreAtomic16B(wire + word, lo, hi);
   });
@@ -322,7 +318,10 @@ __device__ __forceinline__ void ddaLL128StoreWire(
 
 // ---- LDS-staged wire writer ----
 // Async: the wire image goes to an LDS window once, then async stores per peer; without ASYNC_COPY_SUPPORTED, Coop.
-enum DdaLL128Wire : int { kDdaLL128WireCoop = 0, kDdaLL128WireAsync = 1 };
+enum DdaLL128Wire : int {
+  kDdaLL128WireCoop = 0,
+  kDdaLL128WireAsync = 1
+};
 
 // Two 2 KiB windows per warp; a window is refilled once the stores of the fill before last are done.
 constexpr int kDdaLL128StageWindows = 2;
@@ -357,9 +356,9 @@ __device__ __forceinline__ void ddaLL128StageWaitAtMost(int keep) {
 
 // Per-warp staging state: the warp's two windows, the one the last fill wrote, and the stores issued from it since.
 struct DdaLL128Stage {
-  uint8_t* lds;  // this warp's windows
-  int win;       // window the last fill wrote
-  int lastOps;   // async stores issued since the last fill
+  uint8_t* lds; // this warp's windows
+  int win; // window the last fill wrote
+  int lastOps; // async stores issued since the last fill
 };
 
 __device__ __forceinline__ DdaLL128Stage ddaLL128StageInit(uint8_t* ldsBase, int warp) {
@@ -398,9 +397,9 @@ __device__ __forceinline__ void ddaLL128StagePush(DdaLL128Stage& st, uint64_t* w
     return;
   }
 #if ASYNC_COPY_SUPPORTED
-  asyncStoreFromLDS<SyncPolicy::Async, kDdaLL128StagePolicy, true>(
-    st.lds + (size_t)st.win * kDdaLL128WireBytesPerSlice, reinterpret_cast<uint8_t*>(wireSlice),
-    kDdaLL128WireBytesPerSlice);
+  asyncStoreFromLDS<SyncPolicy::Async, kDdaLL128StagePolicy, true>(st.lds + (size_t)st.win * kDdaLL128WireBytesPerSlice,
+                                                                   reinterpret_cast<uint8_t*>(wireSlice),
+                                                                   kDdaLL128WireBytesPerSlice);
   st.lastOps += kDdaLL128StagePushOps;
 #endif
 }
@@ -437,8 +436,7 @@ __device__ __forceinline__ bool ddaLL128PollWire(const uint64_t* wire, uint64_t 
   } while (__any(needReload));
 #if !RCCL_HAVE_COOPERATIVE_ATOMIC_BUILTINS
 #pragma unroll
-  for (int u = 0; u < kDdaLL128WordsPerThread; u += 2)
-    ddaLL128LoadAtomic16B(wire + u * kWarp, vr[u], vr[u + 1]);
+  for (int u = 0; u < kDdaLL128WordsPerThread; u += 2) ddaLL128LoadAtomic16B(wire + u * kWarp, vr[u], vr[u + 1]);
 #endif
   return true;
 }
@@ -454,11 +452,9 @@ __device__ __forceinline__ bool ddaLL128PollWireBatched(const uint64_t* wire, ui
     if (params.abortSpinTick(spins)) return false;
     needReload = false;
 #pragma unroll
-    for (int u = 0; u < kDdaLL128WordsPerThread; u += 2)
-      ddaLL128LoadAtomic16B(wire + u * kWarp, vr[u], vr[u + 1]);
+    for (int u = 0; u < kDdaLL128WordsPerThread; u += 2) ddaLL128LoadAtomic16B(wire + u * kWarp, vr[u], vr[u + 1]);
 #pragma unroll
-    for (int u = 0; u < kDdaLL128WordsPerThread; u += 2)
-      needReload |= flagLane && (vr[u + 1] != flag);
+    for (int u = 0; u < kDdaLL128WordsPerThread; u += 2) needReload |= flagLane && (vr[u + 1] != flag);
   } while (__any(needReload));
   return true;
 }
@@ -472,18 +468,17 @@ __device__ __forceinline__ void ddaLL128ClearWire(uint64_t* wire) {
 
 // Flag-lane un-shuffle then store of registers into `dst`
 template <typename T, int kLineElems = kDdaLL128LineElems, bool kAligned = true, int kWarp = kDdaLL128Warp>
-__device__ __forceinline__ void ddaLL128StoreRegs(
-    T* dst, uint64_t (&regs)[kDdaLL128WordsPerThread], int eltN, int wid, bool flag) {
+__device__ __forceinline__ void ddaLL128StoreRegs(T* dst, uint64_t (&regs)[kDdaLL128WordsPerThread], int eltN, int wid,
+                                                  bool flag) {
   constexpr int EltPer16B = 16 / sizeof(T);
 #pragma unroll
-  for (int g = 1; g < kDdaLL128Pairs; g += 2)  // reverse the load shuffle
+  for (int g = 1; g < kDdaLL128Pairs; g += 2) // reverse the load shuffle
     if (flag) regs[2 * g - 1] = regs[2 * g];
 #pragma unroll
   for (int g = 0; g < kDdaLL128Pairs; g++) {
     if (!flag || g % 2 == 0) {
       int ix = ddaLL128ChunkIx<kLineElems, kWarp>(g, wid);
-      if (ix * EltPer16B < eltN)
-        ddaLL128UserStore16B<kAligned>(dst + ix * EltPer16B, regs[2 * g], regs[2 * g + 1]);
+      if (ix * EltPer16B < eltN) ddaLL128UserStore16B<kAligned>(dst + ix * EltPer16B, regs[2 * g], regs[2 * g + 1]);
     }
   }
 }
@@ -509,8 +504,7 @@ constexpr bool ddaLL128ValidThreads(int64_t threads) {
 __device__ __forceinline__ void ddaLL128ClearWire(uint64_t* wire, int lane) {
   (void)lane;
 #pragma unroll
-  for (int u = 0; u < kDdaLL128WordsPerThread; u += 2)
-    ddaLL128StoreAtomic16B(wire + u * kDdaLL128Warp, 0, 0);
+  for (int u = 0; u < kDdaLL128WordsPerThread; u += 2) ddaLL128StoreAtomic16B(wire + u * kDdaLL128Warp, 0, 0);
 }
 
 // Blocks in one peer column: a warp per slice, capped by the column's share of

@@ -75,8 +75,7 @@ unsigned ddaLL128BcThreads(const ncclComm* comm) {
 // Two-shot: validated against fixed kDdaLL128Warp.
 unsigned ddaLL128BcThreads() {
   const int64_t u = rcclParamDdaLL128BcThreads();
-  if (u >= kDdaLL128Warp && u <= kDdaBcMaxThreads && (u % kDdaLL128Warp) == 0)
-    return (unsigned)u;
+  if (u >= kDdaLL128Warp && u <= kDdaBcMaxThreads && (u % kDdaLL128Warp) == 0) return (unsigned)u;
   return kDdaLL128BcDefaultThreads;
 }
 
@@ -105,8 +104,7 @@ static inline std::pair<dim3, dim3> ddaBroadcastFabricLL128Geom(ncclComm* comm, 
   const unsigned archThreads = archThreadsRaw > 0 ? (unsigned)archThreadsRaw : 0;
   // Env var overrides arch table; arch table overrides default.
   const bool envSet = (getenv("RCCL_DDA_LL128_BC_THREADS") != nullptr);
-  const unsigned threads = envSet ? ddaLL128BcThreads()
-                         : (archThreads > 0 ? archThreads : kDdaLL128BcDefaultThreads);
+  const unsigned threads = envSet ? ddaLL128BcThreads() : (archThreads > 0 ? archThreads : kDdaLL128BcDefaultThreads);
   const size_t warps = threads / (unsigned)kDdaLL128Warp;
   const int nPeers = comm->nRanks - 1;
   int nBlocksMax = (int)ncclBroadcastDdaBlockBudget(comm);
@@ -120,30 +118,24 @@ static inline std::pair<dim3, dim3> ddaBroadcastFabricLL128Geom(ncclComm* comm, 
 } // namespace
 
 bool ncclBroadcastDdaFabricLL128Eligible(ncclComm* comm, size_t count, ncclDataType_t datatype) {
-  if (comm == nullptr || comm->bootstrap == nullptr)
-    return false;
+  if (comm == nullptr || comm->bootstrap == nullptr) return false;
   if (comm->ddaFabricMemHandler == nullptr || comm->ddaScratch == nullptr || comm->ddaPeerPtrsDev == nullptr)
     return false;
-  if (comm->ddaLLEpochDev == nullptr || comm->ddaLLEpochLen < 1)
-    return false;
-  if (comm->nRanks < 2 || comm->nRanks > (int)kDdaMaxNranks)
-    return false;
+  if (comm->ddaLLEpochDev == nullptr || comm->ddaLLEpochLen < 1) return false;
+  if (comm->nRanks < 2 || comm->nRanks > (int)kDdaMaxNranks) return false;
   // gfx1250 only until a cross-GPU gfx9 data test exists.
   if (!IsArchMatch(comm->archName, "gfx1250")) return false;
-  if (count == 0)
-    return false;
+  if (count == 0) return false;
 
   const size_t bytes = count * ncclTypeSize(datatype);
-  if (bytes % 16 != 0)
-    return false;
+  if (bytes % 16 != 0) return false;
 
   const size_t bank = ddaBankSize(comm->ddaScratchBytes);
 
   if (bytes < kDdaLL128BcTwoShotMin) {
     // One-shot path checks
     if (bytes > rcclDdaLL128Threshold(comm, ncclFuncBroadcast)) return false;
-    if (ddaLL128BcSlices(comm, bytes) >
-        ddaLL128BcSlotSlices(bank, comm->nRanks, ddaLL128BcArch(comm).sliceWords)) {
+    if (ddaLL128BcSlices(comm, bytes) > ddaLL128BcSlotSlices(bank, comm->nRanks, ddaLL128BcArch(comm).sliceWords)) {
       return false;
     }
     // Both the root and the non-root grid must fit the epoch cells.
@@ -153,14 +145,12 @@ bool ncclBroadcastDdaFabricLL128Eligible(ncclComm* comm, size_t count, ncclDataT
     return most <= (long)comm->ddaLLEpochLen;
   } else {
     // Two-shot path checks
-    if (!rcclDdaDatatypeSupported(comm, datatype))
-      return false;
+    if (!rcclDdaDatatypeSupported(comm, datatype)) return false;
 
     // LL128 cap check handled by the selector before calling us.
     // Scratch capacity: the bank must hold (nRanks + 1) chunk-sized slots.
     const size_t slices = ddaLL128Slices(bytes);
-    if (ddaLL128BcTwoShotSlotSlices(bank, comm->nRanks, slices) == 0)
-      return false;
+    if (ddaLL128BcTwoShotSlotSlices(bank, comm->nRanks, slices) == 0) return false;
 
     return true;
   }
@@ -195,25 +185,25 @@ ncclResult_t ncclBroadcastDdaFabricLL128(const void* sendbuff, void* recvbuff, s
 
     const DdaLL128BcArch arch = ddaLL128BcArch(comm);
     const unsigned threads = ddaLL128BcThreads(comm);
-    INFO(NCCL_COLL, "DDA Broadcast LL128 one-shot: nRanks=%d root=%d bytes=%zu grid=%ux%u block=%u line=%dB warp=%zu aligned=%d",
+    INFO(NCCL_COLL,
+         "DDA Broadcast LL128 one-shot: nRanks=%d root=%d bytes=%zu grid=%ux%u block=%u line=%dB warp=%zu aligned=%d",
          comm->nRanks, root, bytes, grid.x, grid.y, threads, arch.lineBytes, arch.warp, (int)aligned);
 
     const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
     if (aligned) {
-      hipExtLaunchKernelGGL((dda::common::ddaBroadcastFabricLL128<true>), grid, dim3(threads), 0,
-                            stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers, static_cast<char*>(recvbuff),
+      hipExtLaunchKernelGGL((dda::common::ddaBroadcastFabricLL128<true>), grid, dim3(threads), 0, stream,
+                            /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers, static_cast<char*>(recvbuff),
                             static_cast<const char*>(sendbuff), bytes, comm->rank, comm->nRanks, root,
                             comm->ddaLLEpochDev, comm->ddaLLEpochLen, bankSize, params);
     } else {
-      hipExtLaunchKernelGGL((dda::common::ddaBroadcastFabricLL128<false>), grid, dim3(threads), 0,
-                            stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers, static_cast<char*>(recvbuff),
+      hipExtLaunchKernelGGL((dda::common::ddaBroadcastFabricLL128<false>), grid, dim3(threads), 0, stream,
+                            /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers, static_cast<char*>(recvbuff),
                             static_cast<const char*>(sendbuff), bytes, comm->rank, comm->nRanks, root,
                             comm->ddaLLEpochDev, comm->ddaLLEpochLen, bankSize, params);
     }
   } else {
     // Two-shot path
-    if (!rcclDdaDatatypeSupported(comm, datatype))
-      return ncclInvalidArgument;
+    if (!rcclDdaDatatypeSupported(comm, datatype)) return ncclInvalidArgument;
 
     const size_t slices = ddaLL128Slices(bytes);
     const size_t cs = ddaLL128BcTwoShotChunkSlices(slices, comm->nRanks);
@@ -234,17 +224,10 @@ ncclResult_t ncclBroadcastDdaFabricLL128(const void* sendbuff, void* recvbuff, s
     const dda::common::DdaKernelParams params{comm->abortFlagDev};
     const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
 
-    hipExtLaunchKernelGGL(
-      (dda::common::ddaBroadcastFabricLL128TwoShot<0>),
-      grid, block, 0, stream,
-      /*startEvent=*/nullptr, stopEvent, /*flags=*/0,
-      peers,
-      static_cast<int8_t*>(recvbuff),
-      static_cast<const int8_t*>(sendbuff),
-      bytes,
-      comm->rank, nRanks, root,
-      epochDev, epochLen,
-      slices, cs, bank, params, (int)rcclParamDdaLL128BcFanOut());
+    hipExtLaunchKernelGGL((dda::common::ddaBroadcastFabricLL128TwoShot<0>), grid, block, 0, stream,
+                          /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers, static_cast<int8_t*>(recvbuff),
+                          static_cast<const int8_t*>(sendbuff), bytes, comm->rank, nRanks, root, epochDev, epochLen,
+                          slices, cs, bank, params, (int)rcclParamDdaLL128BcFanOut());
   }
 
   CUDACHECK(cudaGetLastError());
