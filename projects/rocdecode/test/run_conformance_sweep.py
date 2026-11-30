@@ -5,21 +5,19 @@
 """Run the rocDecode conformance sweep against an installed ROCm payload.
 
 Invoked by run_rocdecode.py after the CTest suite, and runnable on its own for
-local debugging. Three things happen here:
+local debugging. It locates the stream corpus, builds the videoDecode sample,
+runs testScripts/run_rocDecode_Conformance.py once per codec, and turns the
+per-codec exit codes into a single verdict.
 
-  1. Fetch the conformance stream corpus. Repeat runs reuse the extracted copy.
-  2. Build the videoDecode sample, which is what actually decodes the streams.
-  3. Run testScripts/run_rocDecode_Conformance.py once per codec and collect the
-     results. That script does the decoding and MD5 comparison; this one supplies
-     it with a corpus, a binary and somewhere to write, and turns the per-codec
-     exit codes into a single verdict.
-
-A run that cannot fetch the corpus skips rather than fails. Pull requests from
-forks are expected to take that path.
+Without a corpus the sweep skips and exits 0, unless
+ROCDECODE_CONFORMANCE_REQUIRED is set, in which case it fails. CI sets it for
+everything except pull requests from forks, which are issued no credentials.
 
 Environment variables:
-  ROCM_PATH                     ROCm install prefix override.
-  ROCDECODE_CONFORMANCE_DIR     Corpus location.
+  ROCM_PATH                        ROCm install prefix override.
+  ROCDECODE_CONFORMANCE_DIR        Corpus location.
+  ROCDECODE_CONFORMANCE_REQUIRED   Fail instead of skipping when there is no
+                                   corpus. Any value but "", "0" or "false".
 """
 
 import argparse
@@ -32,8 +30,16 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from enum import Enum
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
+
+try:
+    import boto3
+    from botocore.exceptions import ClientError, NoCredentialsError
+except ImportError:  # reported by fetch_feasibility, which decides what it means
+    boto3 = None
+    ClientError = NoCredentialsError = ()
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 
@@ -58,18 +64,14 @@ CODEC_DIR_PREFIXES = {
     "VP9": "Vp9Conformance",
 }
 
-# Written beside the extracted corpus so a repeat run can skip the download.
-ETAG_MARKER = ".rocdecode-conformance-etag"
-
 SKIP_BANNER = "SKIPPING rocDecode conformance"
 
 
 class CorpusUnavailable(Exception):
     """The corpus cannot be reached for a reason that should skip, not fail.
 
-    Raised where a failure to read the bucket says nothing about the build under
-    test: no usable credentials. Everything else -- a missing object, a bucket
-    that does not exist, a transport error -- propagates and fails the sweep.
+    Raised only where the failure says nothing about the build under test:
+    no usable credentials. Everything else propagates and fails the sweep.
     """
 
 
@@ -103,16 +105,18 @@ def auth_failure(exc) -> bool:
     return exc.response.get("Error", {}).get("Code") in AUTH_ERROR_CODES
 
 
-PASSED = "PASSED"
-FAILED = "FAILED"
-# Every stream in the codec's set was skipped because this GPU cannot handle that
-# codec. Nothing was decoded, so it is not a pass; nothing was wrong either, so it
-# does not fail the sweep.
-SKIPPED = "SKIPPED"
-# A requested codec whose corpus is absent. Reported separately from FAILED so the
-# summary distinguishes "decoded wrong" from "never had the streams", but counted
-# as a failure either way.
-MISSING = "MISSING"
+class Verdict(str, Enum):
+    """Per-codec outcome. FAILED and MISSING fail the sweep; the others do not."""
+
+    PASSED = "PASSED"
+    FAILED = "FAILED"
+    # This GPU cannot decode the codec at all, so nothing was compared.
+    SKIPPED = "SKIPPED"
+    # The codec was requested but its streams were not in the corpus.
+    MISSING = "MISSING"
+
+    def __str__(self) -> str:
+        return self.value
 
 
 def parse_args() -> argparse.Namespace:
@@ -155,6 +159,7 @@ def parse_args() -> argparse.Namespace:
         default=os.getenv("ROCDECODE_CONFORMANCE_BUCKET", DEFAULT_BUCKET),
         help=argparse.SUPPRESS,
     )
+    # Comma-separated archive names making up the corpus.
     parser.add_argument(
         "--keys",
         default=os.getenv("ROCDECODE_CONFORMANCE_KEYS", ",".join(DEFAULT_KEYS)),
@@ -264,55 +269,38 @@ def find_codec_dirs(root: Path) -> Dict[str, Path]:
     return found
 
 
+def corpus_required() -> bool:
+    """Whether a missing corpus should fail the sweep instead of skipping it."""
+    return os.getenv("ROCDECODE_CONFORMANCE_REQUIRED", "").lower() not in (
+        "",
+        "0",
+        "false",
+    )
+
+
 def fetch_feasibility() -> Optional[str]:
     """Return what stops the corpus being fetched, or None if nothing does.
 
-    Both checks run before anything else so an environment that cannot reach the
-    corpus skips with an explanation, rather than failing part-way through on a
-    ModuleNotFoundError or an opaque NoCredentialsError.
-
-    boto3 is not part of the installed test payload. Someone running
-    run_rocdecode.py by hand from an installed ROCm tree may simply not have it,
-    and the CTest suite they came for does not need it, so for them a missing SDK
-    skips the sweep rather than failing the whole run.
-
-    Under CI it is an error instead. TheRock's setup_test_environment installs
-    boto3 into VENV_DIR from requirements-test.txt before the test step runs, so
-    its absence there means provisioning changed under us -- and skipping on that
-    would leave a green job that silently decoded nothing, which is the one
-    outcome a gating sweep must not produce.
+    Checked up front so an environment that cannot reach it reports why, rather
+    than failing part-way through on an opaque error.
     """
-    try:
-        import boto3
-    except ImportError:
-        message = (
-            "boto3 is not installed, so the stream corpus cannot be downloaded.\n"
+    if boto3 is None:
+        return (
+            "boto3 is not installed, so the conformance corpus cannot be fetched.\n"
             "Install it (pip install boto3) to run the conformance sweep."
         )
-        if os.getenv("GITHUB_ACTIONS") == "true":
-            raise RuntimeError(
-                message + "\n"
-                "\n"
-                "In CI this is a provisioning failure, not a skip: boto3 is "
-                "expected from TheRock's requirements-test.txt."
-            )
-        return message
-
     if boto3.Session().get_credentials() is None:
-        return "PRs from forks cannot fetch the conformance corpus."
+        return "no credentials for the conformance corpus."
     return None
 
 
 def make_client(region: str, bucket: str):
-    """Build an S3 client, retrying once against the bucket's actual region.
+    """Build an S3 client, retrying once against the actual region.
 
     A client pointed at the wrong region fails every call, and the region is not
     something a caller should have to know. S3 reports the right one in the
     x-amz-bucket-region response header, so read it back and rebuild.
     """
-    import boto3
-    from botocore.exceptions import ClientError
-
     client = boto3.client("s3", region_name=region)
     try:
         client.head_bucket(Bucket=bucket)
@@ -324,20 +312,15 @@ def make_client(region: str, bucket: str):
             logging.info(f"++ corpus is in {actual}, not {region}; reconnecting")
             return boto3.client("s3", region_name=actual)
         # head_bucket also fails when the caller may read the object but not the
-        # bucket itself, which is a legitimate least-privilege policy. Carry on
-        # and let the download report any real problem.
+        # itself, which is a legitimate least-privilege policy. Carry on and
+        # let the fetch report any real problem.
         code = exc.response.get("Error", {}).get("Code")
         logging.info(f"++ head_bucket failed ({code}); continuing")
         return client
 
 
 def safe_members(archive: zipfile.ZipFile, dest: Path) -> List[zipfile.ZipInfo]:
-    """Reject archive entries that would write outside dest.
-
-    zipfile.extractall already sanitizes member paths, but the corpus is an
-    opaque blob from outside the repo and a traversal entry is worth failing on
-    rather than silently normalizing away.
-    """
+    """Reject archive entries that would write outside dest."""
     members = []
     dest_resolved = dest.resolve()
     for member in archive.infolist():
@@ -380,35 +363,17 @@ def extract_nested_zips(root: Path) -> None:
     )
 
 
-def download_corpus(
-    client, bucket: str, heads: Dict[str, Tuple[str, int]], dest: Path
-) -> None:
-    """Replace dest's contents with freshly downloaded copies of the corpus zips.
+def fetch_archives(client, bucket: str, keys: List[str], dest: Path) -> None:
+    """Fetch and unpack the corpus archives into dest, which must be empty.
 
-    Everything is downloaded and extracted under a scratch directory first, so an
-    interrupted transfer cannot leave a half-extracted corpus that the next run
-    would take for a complete one.
-
-    The scratch directory sits beside dest rather than in the system temp dir.
-    The extracted corpus runs to several GiB, which /tmp inside a CI container
-    frequently is not, and staging on the same filesystem makes the final move a
-    rename instead of a copy of every stream.
+    Staged beside dest so an interrupted transfer leaves nothing behind.
     """
     dest.mkdir(parents=True, exist_ok=True)
-
-    # Only a directory this script created is cleared out. default_corpus_dir()
-    # honours ROCDECODE_CONFORMANCE_DIR, which test/README.md tells developers to
-    # point at their own stream collection -- wiping that, along with whatever
-    # else lives there, is not something to do on a cache miss. The marker is
-    # written only after a successful fetch, so its absence means the contents
-    # came from somewhere else. Checked before downloading rather than after.
-    if not (dest / ETAG_MARKER).is_file() and any(dest.iterdir()):
+    if any(dest.iterdir()):
         raise RuntimeError(
-            f"{dest} is not empty and was not populated by this script (no "
-            f"{ETAG_MARKER}), so it will not be replaced.\n"
-            "Pass --conformance-dir to run against it as it is, point "
-            "ROCDECODE_CONFORMANCE_DIR somewhere else to fetch a fresh copy, or "
-            "empty it to let this script manage it."
+            f"{dest} is not empty but holds no recognisable corpus, so it will "
+            "not be written to. Pass --conformance-dir to use it as it is, or "
+            "point ROCDECODE_CONFORMANCE_DIR elsewhere."
         )
 
     with tempfile.TemporaryDirectory(
@@ -416,11 +381,9 @@ def download_corpus(
     ) as scratch:
         staging = Path(scratch) / "extracted"
         staging.mkdir()
-        for key, (_, size) in heads.items():
+        for key in keys:
             archive_path = Path(scratch) / Path(key).name
-            logging.info(
-                f"++ Downloading {Path(key).name} ({size / (1024 ** 2):.1f} MiB)"
-            )
+            logging.info(f"++ Fetching {Path(key).name}")
             with archive_path.open("wb") as handle:
                 client.download_fileobj(bucket, key, handle)
             logging.info(f"++ Extracting {archive_path.name}")
@@ -430,95 +393,35 @@ def download_corpus(
         extract_nested_zips(staging)
 
         logging.info(f"++ Installing corpus into {dest}")
-        # Confined to the marker and the codec folders -- the things a previous
-        # fetch wrote. Anything else a developer has left beside the corpus is
-        # left alone, rather than being collateral of a cache refresh.
-        for existing in sorted(dest.iterdir()):
-            if existing.name == ETAG_MARKER:
-                existing.unlink()
-            elif existing.is_dir() and (
-                codec_of(existing.name) or scan_codec_dirs(existing)
-            ):
-                shutil.rmtree(existing)
         for extracted in sorted(staging.iterdir()):
-            target = dest / extracted.name
-            # The fresh copy is authoritative for anything it ships.
-            if target.is_dir():
-                shutil.rmtree(target)
-            elif target.exists():
-                target.unlink()
-            shutil.move(str(extracted), str(target))
+            shutil.move(str(extracted), str(dest / extracted.name))
 
 
 def fetch_corpus(
     bucket: str, keys: List[str], dest: Path, region: str
 ) -> Dict[str, Path]:
-    """Ensure the corpus is present locally and return its per-codec folders.
+    """Fetch the corpus into dest and return its per-codec folders.
 
-    Raises CorpusUnavailable if the credentials in play cannot read the bucket,
-    which is a skip rather than a failure -- see that class and auth_failure.
+    Raises CorpusUnavailable when the credentials in play cannot read it; see
+    auth_failure for which errors count as that.
     """
-    from botocore.exceptions import ClientError, NoCredentialsError
-
     client = make_client(region, bucket)
-    heads: Dict[str, Tuple[str, int]] = {}
     try:
-        for key in keys:
-            response = client.head_object(Bucket=bucket, Key=key)
-            heads[key] = (response["ETag"].strip('"'), int(response["ContentLength"]))
+        fetch_archives(client, bucket, keys, dest)
     except NoCredentialsError:
-        raise CorpusUnavailable("PRs from forks cannot fetch the conformance corpus.")
+        raise CorpusUnavailable("no credentials for the conformance corpus.")
     except ClientError as exc:
         if not auth_failure(exc):
             raise
         code = exc.response.get("Error", {}).get("Code")
-        raise CorpusUnavailable(
-            f"PRs from forks cannot fetch the conformance corpus ({code})."
-        )
-
-    # One line per object, so changing any of them invalidates the cached copy.
-    want = "".join(f"{key} {etag}\n" for key, (etag, _) in heads.items())
-    marker = dest / ETAG_MARKER
-    cached = marker.read_text() if marker.is_file() else None
-    found = find_codec_dirs(dest)
-    if cached == want and found:
-        logging.info(f"++ Corpus already up to date at {dest}")
-        return found
-    # A corpus with no marker was put there by someone else -- test/README.md
-    # tells developers to point ROCDECODE_CONFORMANCE_DIR at their own stream
-    # collection. Use it as it is. Downloading over it would destroy it, and
-    # refusing outright would fail a run that has everything it needs.
-    # ROCDECODE_CONFORMANCE_DIR therefore means one of two things, decided by the
-    # marker: a cache this script owns and refreshes, or a collection it only reads.
-    if cached is None and found:
-        logging.info(
-            f"++ Using the corpus already at {dest} "
-            f"(no {ETAG_MARKER}, so it is not managed by this script and is left alone)"
-        )
-        return found
-    if cached and cached != want:
-        logging.info("++ Cached corpus is stale; fetching again")
-
-    try:
-        download_corpus(client, bucket, heads, dest)
-    except ClientError as exc:
-        # head_object may be allowed where the object read itself is not, so the
-        # refusal can arrive here instead.
-        if not auth_failure(exc):
-            raise
-        code = exc.response.get("Error", {}).get("Code")
-        raise CorpusUnavailable(
-            f"PRs from forks cannot fetch the conformance corpus ({code})."
-        )
-    marker.write_text(want)
+        raise CorpusUnavailable(f"cannot read the conformance corpus ({code}).")
 
     found = find_codec_dirs(dest)
     if not found:
         expected = ", ".join(sorted(CODEC_DIR_PREFIXES.values()))
         raise RuntimeError(
-            f"Extracted {len(keys)} archive(s) into {dest} but "
-            f"found no folder named for [{expected}] containing Streams/ and "
-            "MD5/. The archive layout is not what this script expects."
+            f"Unpacked {len(keys)} archive(s) into {dest} but found no folder "
+            f"named for [{expected}] containing Streams/ and MD5/."
         )
     logging.info(
         f"++ Corpus ready at {dest}: "
@@ -528,9 +431,10 @@ def fetch_corpus(
 
 
 def resolve_corpus(args: argparse.Namespace) -> Optional[Dict[str, Path]]:
-    """Locate the per-codec folders, fetching them if needed.
+    """Locate the per-codec folders, fetching them if they are not on disk.
 
-    None means 'skip the sweep', which is distinct from an empty mapping.
+    Returns None to mean "skip the sweep", which is distinct from an empty
+    mapping. Raises instead when corpus_required().
     """
     if args.conformance_dir is not None:
         corpus = args.conformance_dir.resolve()
@@ -542,26 +446,26 @@ def resolve_corpus(args: argparse.Namespace) -> Optional[Dict[str, Path]]:
             )
         return found
 
+    corpus = default_corpus_dir()
+    found = find_codec_dirs(corpus)
+    if found:
+        logging.info(f"++ Using the corpus at {corpus}")
+        return found
+
     blocker = fetch_feasibility()
     if blocker is None:
         keys = [k.strip() for k in args.keys.split(",") if k.strip()]
         if not keys:
-            raise ValueError("--keys selected no objects to download.")
+            raise ValueError("--keys selected nothing to fetch.")
         try:
-            return fetch_corpus(args.bucket, keys, default_corpus_dir(), args.region)
+            return fetch_corpus(args.bucket, keys, corpus, args.region)
         except CorpusUnavailable as exc:
             blocker = str(exc)
 
-    # A corpus already on disk makes fetching unnecessary, so use it whatever
-    # stopped the fetch: no boto3, no credentials, or credentials the bucket
-    # refuses.
-    corpus = default_corpus_dir()
-    found = find_codec_dirs(corpus)
-    if found:
-        logging.info(f"++ Cannot fetch the corpus: {blocker.splitlines()[0]}")
-        logging.info(f"++ Using the corpus already at {corpus}")
-        return found
-
+    if corpus_required():
+        raise RuntimeError(
+            f"The conformance corpus is required but unavailable: {blocker}"
+        )
     announce_skip(blocker)
     return None
 
@@ -569,9 +473,8 @@ def resolve_corpus(args: argparse.Namespace) -> Optional[Dict[str, Path]]:
 def announce_skip(blocker: str) -> None:
     """Report that the sweep is being skipped, and why.
 
-    Under GitHub Actions this is also emitted as a workflow annotation. A skip
-    leaves the job green having decoded nothing, so without one the only trace is
-    a line buried in several thousand lines of build log.
+    Also emitted as a workflow annotation, since a skip otherwise leaves a green
+    job whose only trace is one line of build log.
     """
     logging.warning("")
     logging.warning("=" * 72)
@@ -648,7 +551,7 @@ def run_codec(
     results_dir: Path,
     gpu_device_id: int,
 ) -> str:
-    """Run one codec's sweep and return its status: PASSED, FAILED or SKIPPED.
+    """Run one codec's sweep and return its Verdict.
 
     Each codec gets its own results directory. Without that they share one
     rocDecode_output.log, which run_rocDecode_Conformance.py appends to.
@@ -693,11 +596,11 @@ def run_codec(
     returncode = process.wait()
 
     if returncode != 0:
-        return FAILED
-    return SKIPPED if saw_skip else PASSED
+        return Verdict.FAILED
+    return Verdict.SKIPPED if saw_skip else Verdict.PASSED
 
 
-def report(results: Dict[str, str]) -> None:
+def report(results: Dict[str, Verdict]) -> None:
     width = max((len(name) for name in results), default=0)
     rule = "=" * max(width + 14, len("rocDecode conformance"))
     logging.info("")
@@ -775,14 +678,14 @@ def main() -> int:
         codec_dir = available.get(codec)
         if codec_dir is None:
             # A requested codec with no corpus is a failure, not a skip. Silently
-            # passing over it is how a partial download ends up reporting green
+            # passing over it is how a partial run ends up reporting green
             # having covered a quarter of the streams. Run a deliberate subset
             # with --codecs instead.
             logging.error(
                 f"++ {codec}: no {CODEC_DIR_PREFIXES[codec]}* folder containing "
                 "Streams/ and MD5/ was found in the corpus"
             )
-            results[codec] = MISSING
+            results[codec] = Verdict.MISSING
             continue
         logging.info("")
         logging.info(f"=== Running conformance: {codec} ({codec_dir.name}) ===")
@@ -800,7 +703,11 @@ def main() -> int:
 
     # SKIPPED is a GPU that cannot handle the codec, which is not this build's
     # fault. MISSING is a corpus that should have been there and was not.
-    return 1 if any(s in (FAILED, MISSING) for s in results.values()) else 0
+    return (
+        1
+        if any(s in (Verdict.FAILED, Verdict.MISSING) for s in results.values())
+        else 0
+    )
 
 
 if __name__ == "__main__":

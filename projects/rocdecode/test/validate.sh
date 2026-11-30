@@ -328,34 +328,21 @@ if [[ $SKIP_CONFORMANCE -eq 0 ]]; then
       fi
       echo "=== Running $PHASE ==="
       OUT="$RESULTS_DIR/conformance_${TAG}_output.txt"
-      # Give each codec (and memory type) its own results directory under this run. Without it
-      # every codec, and every other sweep on the machine, shares the script's default directory
-      # and appends to one rocDecode_output.log, so the pass counts are taken over another run's
-      # output.
-      "$PY" run_rocDecode_Conformance.py \
-        --rocDecode_directory "$SCRIPT_DIR/.." \
-        --files_directory "$DIR" \
-        --results_directory "$RESULTS_DIR/$TAG" \
-        ${MEM_ARGS[@]+"${MEM_ARGS[@]}"} \
-        2>&1 | tee "$OUT"
-      # A pass count above the stream count cannot come from decoding; it means the tally was taken
-      # over output that is not all from this run. Call that out rather than letting it land as an
-      # ordinary pass or failure, which is how it reads otherwise.
-      TOTAL_STREAMS=$(grep -oE "completed on the [0-9]+ streams" "$OUT" | grep -oE "[0-9]+" | tail -1)
-      PASSING_STREAMS=$(grep -oE "number of passing streams is [0-9]+" "$OUT" | grep -oE "[0-9]+" | tail -1)
-      if [[ -n "$TOTAL_STREAMS" && -n "$PASSING_STREAMS" && "$PASSING_STREAMS" -gt "$TOTAL_STREAMS" ]]; then
-        echo "ERROR: $PHASE reported $PASSING_STREAMS passing streams out of $TOTAL_STREAMS."
-        echo "       The tally is inconsistent, so these results are not usable. This happens when"
-        echo "       another conformance run shares the results directory; re-run with nothing else"
-        echo "       decoding on this machine."
-        RESULTS["$PHASE"]="FAILED"
-      # One grep per failing bucket. The sweep splits streams into five disjoint
-      # groups and a clean run needs all three failure groups at zero; skips are
-      # not a failure, so they are deliberately not checked here.
-      elif grep -q "The number of streams whose digest did not match is 0" "$OUT" && \
-           grep -q "The number of streams that decoded but exited non-zero is 0" "$OUT" && \
-           grep -q "The number of streams that did not finish decoding is 0" "$OUT"; then
-        RESULTS["$PHASE"]="PASSED"
+      # Each codec and memory type gets its own results directory; sharing one
+      # makes the tallies run together.
+      if "$PY" run_rocDecode_Conformance.py \
+           --rocDecode_directory "$SCRIPT_DIR/.." \
+           --files_directory "$DIR" \
+           --results_directory "$RESULTS_DIR/$TAG" \
+           ${MEM_ARGS[@]+"${MEM_ARGS[@]}"} \
+           2>&1 | tee "$OUT"; then
+        # Exit 0 is either a pass or a set this GPU cannot decode at all; the
+        # script distinguishes the two only in its verdict line.
+        if grep -q "SKIPPED: no stream in this set" "$OUT"; then
+          RESULTS["$PHASE"]="SKIPPED"
+        else
+          RESULTS["$PHASE"]="PASSED"
+        fi
       else
         RESULTS["$PHASE"]="FAILED"
       fi

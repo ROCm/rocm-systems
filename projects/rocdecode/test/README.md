@@ -95,18 +95,9 @@ export ROCDECODE_CONFORMANCE_DIR="$HOME/Movies/rocDecodeConformance"
 Codecs whose directory is missing are reported as `WARNING` and skipped, so the sweep
 still runs (and CTest still passes) without the full data set.
 
-Two tools read this variable, and they treat the directory differently. `validate.sh` only
-ever reads it. `run_conformance_sweep.py` can also *manage* it as a cache when it runs in
-CI, and tells the two apart by a `.rocdecode-conformance-etag` marker file that it writes
-itself:
-
-| Directory contents | What `run_conformance_sweep.py` does |
-| --- | --- |
-| Has the marker | Treats it as its own cache, and may refresh the codec folders in it. |
-| Has a corpus but no marker | Yours. Uses it as-is, never writes over it, never deletes anything. |
-| Empty, or no marker and no recognisable corpus | May populate it, refusing if non-empty, so an unrelated directory is never cleared. |
-
-So a hand-populated directory set up as above keeps working, and is never overwritten.
+`validate.sh` only ever reads this directory. `run_conformance_sweep.py` can also populate
+it, but only when it is empty: a directory that already holds a corpus is used as it is and
+never written to, so your own streams are safe there.
 
 ## `run_rocdecode.py` — CI entry point
 
@@ -115,8 +106,7 @@ conformance sweep as a second phase. It operates on an **installed ROCm tree**
 (`$ROCM_PATH/share/rocdecode/`), not a source checkout, which is what distinguishes it from
 `validate.sh` — use `validate.sh` when working in the repo.
 
-A missing sweep runner, or a sweep that skips for want of a corpus, is not a failure.
-A real conformance failure fails the run, the same way a CTest failure does.
+A conformance failure fails the run, as does a missing sweep runner.
 
 ## `run_conformance_sweep.py` — the conformance sweep
 
@@ -132,7 +122,7 @@ python test/run_conformance_sweep.py [--codecs AVC,HEVC] [--conformance-dir DIR]
 | --- | --- |
 | `--conformance-dir DIR` | Use the corpus already at this path. |
 | `--codecs LIST` | Comma-separated codecs to run (default: all four). The supported way to run a deliberate subset — a requested codec with no corpus is a failure, not a skip. |
-| `--gpu-device-id N` | GPU index to decode on (default: `0`). |
+| `--gpu-device-id N` | HIP device ordinal to decode on (default: `0`), so it follows `HIP_VISIBLE_DEVICES`. |
 | `--results-dir DIR` | Where per-codec logs are written (default: `./conformance-results`). |
 | `--videodecode-exe PATH` | Use this binary instead of building the sample. |
 
@@ -146,10 +136,12 @@ an existing directory is treated.
 | Variable | Purpose |
 | --- | --- |
 | `ROCDECODE_CONFORMANCE_DIR` | Corpus location. |
+| `ROCDECODE_CONFORMANCE_REQUIRED` | Fail instead of skipping when there is no corpus. |
 
-**With no corpus available the sweep prints a skip banner and exits `0`** rather than
-failing. The consequence is that a green run has not necessarily decoded anything; check
-for the skip banner if in doubt.
+With no corpus the sweep prints a skip banner and exits `0`, so a green run has not
+necessarily decoded anything. CI sets `ROCDECODE_CONFORMANCE_REQUIRED` everywhere except
+pull requests from forks, where no credentials are issued, so there an unreachable corpus
+fails the job instead.
 
 ### Reading the results
 

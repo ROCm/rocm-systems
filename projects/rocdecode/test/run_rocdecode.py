@@ -134,21 +134,10 @@ def execute_tests(env: Dict[str, str], test_source_dir: Path, build_dir: Path) -
 
 
 def execute_conformance(env: Dict[str, str], script_dir: Path, build_dir: Path) -> None:
-    """Run the conformance sweep as a separate phase after CTest.
-
-    Deliberately not a CTest test: the sweep decodes several hundred streams per
-    codec and depends on a corpus fetched at runtime, which makes it a poor fit
-    for the installed CMake suite. Running it here means one entry point still
-    covers both.
-
-    A missing runner, or a run that cannot fetch the corpus, is not a failure --
-    the sweep reports that itself and exits 0. A real conformance failure
-    raises, the same way a CTest failure does in execute_tests.
-    """
+    """Run the conformance sweep after CTest, raising if it fails."""
     runner = script_dir / "run_conformance_sweep.py"
     if not runner.is_file():
-        logging.info(f"++ conformance runner not found at {runner}, skipping")
-        return
+        raise FileNotFoundError(f"conformance runner not found at {runner}")
 
     cmd = [
         sys.executable,
