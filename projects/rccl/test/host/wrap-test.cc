@@ -203,17 +203,17 @@ struct SymkRequestedHooks {
       g_symkAvailable, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t, size_t) { return true; }};
 };
 
-// gfx1250 4-rank comm in one UALink domain, every tray fully linked; spansTrays puts it on more than one tray.
-// Caller must DeleteCommWithArch.
-ncclComm* MakeGfx1250TdmComm(const rcclArchThresholds* table, bool spansTrays) {
+// gfx1250 comm of nRanks ranks in one UALink domain, every tray fully linked; spansTrays puts it on more than one
+// tray. Caller must DeleteCommWithArch.
+ncclComm* MakeGfx1250TdmComm(const rcclArchThresholds* table, bool spansTrays, int nRanks = 4) {
   ncclComm* comm = MakeCommWithArch("gfx1250");
   comm->archThresholds = table;
   comm->symmetricSupport = 1;
   comm->isAllDirectNvlink = true;
   comm->spansTrays = spansTrays;
   comm->MNNVL = 1;
-  comm->nRanks = 4;
-  comm->nvlDomainSize = 4;
+  comm->nRanks = nRanks;
+  comm->nvlDomainSize = nRanks;
   return comm;
 }
 
@@ -1799,6 +1799,7 @@ rcclArchThresholds MakeRankScaledTable() {
   t.symTdmMaxR2[ncclFuncAllGather] = 128 * kMiB;
   t.symTdmMaxR2Graph[ncclFuncAllGather] = 4096 * kMiB;
   t.symTdmCrossTrayMaxR2[ncclFuncAllGather] = 512 * kMiB;
+  t.symTdmCrossTrayMaxShardR2[ncclFuncAllGather] = 32 * kMiB;
   return t;
 }
 
@@ -7077,9 +7078,9 @@ TEST(WrapMicrotestIsolated, SelectAllGather_DdaGatedOnNotSymEligible) {
 namespace {
 // Runs the AllGather selector on a gfx1250 TDM comm with the model picking modelPick.
 rcclCollDecision Gfx1250AllGatherDecision(const rcclArchThresholds* table, size_t totalBytes,
-                                          ncclSymkKernelId modelPick, bool spansTrays, bool graph) {
+                                          ncclSymkKernelId modelPick, bool spansTrays, bool graph, int nRanks = 4) {
   ScopedHook tuningCompute(g_tuningCompute, SelectSymkTuning(ncclFuncAllGather, modelPick, /*maxChannels=*/64));
-  ncclComm* comm = MakeGfx1250TdmComm(table, spansTrays);
+  ncclComm* comm = MakeGfx1250TdmComm(table, spansTrays, nRanks);
   rcclCollDecision decision{};
   EXPECT_EQ(ncclSuccess, rcclSelectAllGather(comm, nullptr, nullptr, totalBytes / comm->nRanks / sizeof(float),
                                              ncclFloat32, /*stream=*/nullptr, /*query=*/graph,
@@ -7090,8 +7091,8 @@ rcclCollDecision Gfx1250AllGatherDecision(const rcclArchThresholds* table, size_
 
 // True when the selector takes symk. A query reports the TDM kernel as RCCL_SYMMETRIC_TDM.
 bool Gfx1250AllGatherPicksSymk(const rcclArchThresholds* table, size_t totalBytes, ncclSymkKernelId modelPick,
-                               bool spansTrays, bool graph) {
-  const int algo = Gfx1250AllGatherDecision(table, totalBytes, modelPick, spansTrays, graph).algo;
+                               bool spansTrays, bool graph, int nRanks = 4) {
+  const int algo = Gfx1250AllGatherDecision(table, totalBytes, modelPick, spansTrays, graph, nRanks).algo;
   return algo == (int)rcclAddonAlgos_t::RCCL_SYMMETRIC || algo == (int)rcclAddonAlgos_t::RCCL_SYMMETRIC_TDM;
 }
 }  // namespace
@@ -7226,6 +7227,108 @@ TEST(WrapMicrotestIsolated, SelectAllGather_SymKMinBytesZeroKeepsTheTdmWindow) {
     EXPECT_EQ(TdmWindowWith("RCCL_SYM_K_MIN_BYTES", 0, {64 * kMiB - 64, 64 * kMiB, 1024 * kMiB}),
               (std::vector<bool>{false, true, true}));
   });
+}
+
+// Across trays the gfx1250 graph TDM window stops at max(512 MiB, nRanks x 32 MiB): 4, 8 and 16 ranks keep
+// 512 MiB, 32 ranks reach 1 GiB and 64 ranks 2 GiB. One tray keeps the 4 GiB graph ceiling.
+TEST(WrapMicrotest, SymTdmWindowContains_CrossTrayEdgeRaisedByShard) {
+  const std::pair<int, size_t> cases[] = {
+      {4, 512 * kMiB}, {8, 512 * kMiB}, {16, 512 * kMiB}, {32, 1024 * kMiB}, {64, 2048 * kMiB}};
+  for (const auto& c : cases) {
+    const size_t past = c.second + 16 * static_cast<size_t>(c.first);
+    EXPECT_TRUE(rcclSymTdmWindowContains(Gfx1250Table(), ncclFuncAllGather, c.second, c.first, true, true))
+        << c.first << " ranks";
+    EXPECT_FALSE(rcclSymTdmWindowContains(Gfx1250Table(), ncclFuncAllGather, past, c.first, true, true))
+        << c.first << " ranks";
+    EXPECT_TRUE(rcclSymTdmWindowContains(Gfx1250Table(), ncclFuncAllGather, 4096 * kMiB, c.first, false, true))
+        << "one tray, " << c.first << " ranks";
+  }
+}
+
+// The raised edge stays within the eager and graph ceilings, and only raises a cross-tray cap the table sets.
+TEST(WrapMicrotest, SymTdmWindowContains_CrossTrayShardEdgeStaysWithinTheCeilings) {
+  rcclArchThresholds table{};
+  table.symTdmMinR2[ncclFuncAllGather] = 64 * kMiB;
+  table.symTdmMaxR2[ncclFuncAllGather] = 128 * kMiB;
+  table.symTdmMaxR2Graph[ncclFuncAllGather] = 1024 * kMiB;
+  table.symTdmCrossTrayMaxR2[ncclFuncAllGather] = 512 * kMiB;
+  table.symTdmCrossTrayMaxShardR2[ncclFuncAllGather] = 32 * kMiB;
+  auto contains = [&table](size_t totalBytes, bool graph) {
+    return rcclSymTdmWindowContains(&table, ncclFuncAllGather, totalBytes, 64, true, graph);
+  };
+  EXPECT_TRUE(contains(1024 * kMiB, true)) << "graph ceiling";
+  EXPECT_FALSE(contains(1024 * kMiB + 1024, true)) << "the graph ceiling bounds the raised edge";
+  EXPECT_TRUE(contains(128 * kMiB, false)) << "eager ceiling";
+  EXPECT_FALSE(contains(128 * kMiB + 1024, false)) << "the eager ceiling bounds the raised edge";
+  table.symTdmCrossTrayMaxShardR2[ncclFuncAllGather] = 0;
+  EXPECT_FALSE(contains(512 * kMiB + 1024, true)) << "no shard entry: the table edge";
+  table.symTdmCrossTrayMaxShardR2[ncclFuncAllGather] = 4 * kMiB;
+  EXPECT_TRUE(contains(512 * kMiB, true)) << "a shard edge below the table edge";
+  EXPECT_FALSE(contains(512 * kMiB + 1024, true)) << "never lowers it";
+  table.symTdmCrossTrayMaxR2[ncclFuncAllGather] = 0;
+  EXPECT_TRUE(contains(1024 * kMiB, true)) << "no cross-tray cap stays no cap";
+}
+
+// RCCL_SYM_K_MIN_BYTES / RCCL_SYM_K_MAX_BYTES still narrow the raised edge (2 GiB across trays at 64 ranks).
+TEST(WrapMicrotestIsolated, SymTdmWindowContains_SymKBytesNarrowTheRaisedEdge) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SymTdmWindowContains_SymKBytesNarrowTheRaisedEdge",
+      []() {
+        auto contains = [](size_t totalBytes) {
+          return rcclSymTdmWindowContains(Gfx1250Table(), ncclFuncAllGather, totalBytes, 64, true, true);
+        };
+        g_loadParam = ForceParam("RCCL_SYM_K_MAX_BYTES", int64_t(1536) * kMiB);
+        EXPECT_TRUE(contains(1536 * kMiB)) << "RCCL_SYM_K_MAX_BYTES ceiling";
+        EXPECT_FALSE(contains(1536 * kMiB + 1024)) << "RCCL_SYM_K_MAX_BYTES narrows the raised edge";
+        g_loadParam = ForceParam("RCCL_SYM_K_MAX_BYTES", int64_t(4096) * kMiB);
+        EXPECT_FALSE(contains(2048 * kMiB + 1024)) << "RCCL_SYM_K_MAX_BYTES never widens it";
+        g_loadParam = ForceParam("RCCL_SYM_K_MIN_BYTES", int64_t(1024) * kMiB);
+        EXPECT_FALSE(contains(1024 * kMiB - 1024)) << "RCCL_SYM_K_MIN_BYTES raises the floor";
+        EXPECT_TRUE(contains(2048 * kMiB)) << "the raised edge stays";
+      });
+}
+
+// The selector passes the comm's ranks: a 32-rank graph-captured AllGather across trays keeps symk to 1 GiB.
+TEST(WrapMicrotestIsolated, SelectAllGather_CrossTrayTdmEdgeFollowsTheRanks) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_CrossTrayTdmEdgeFollowsTheRanks",
+      []() {
+        SymkRequestedHooks symk;
+        ScopedHook kernelIsTma(g_symkKernelIdIsTma, OnlyKernelIsTma(ncclSymkKernelId_AllGather_TmaST));
+        auto picksSymk = [](size_t totalBytes, int nRanks) {
+          return Gfx1250AllGatherPicksSymk(Gfx1250Table(), totalBytes, ncclSymkKernelId_AllGather_TmaST,
+                                           /*spansTrays=*/true, /*graph=*/true, nRanks);
+        };
+        EXPECT_TRUE(picksSymk(1024 * kMiB, 32)) << "32 ranks: the raised edge";
+        EXPECT_FALSE(picksSymk(1024 * kMiB + 512, 32)) << "32 ranks: just past it";
+        EXPECT_FALSE(picksSymk(512 * kMiB + 64, 4)) << "4 ranks keep the table edge";
+      });
+}
+
+// rcclSymKGetInfo passes the comm's ranks too. The eager ceiling here is above the cross-tray edge.
+TEST(WrapMicrotestIsolated, SymKGetInfo_CrossTrayTdmEdgeFollowsTheRanks) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SymKGetInfo_CrossTrayTdmEdgeFollowsTheRanks",
+      []() {
+        ScopedHook symkAvailable(g_symkAvailable,
+                                 [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t, size_t) { return true; });
+        ScopedHook kernelIsTma(g_symkKernelIdIsTma, OnlyKernelIsTma(ncclSymkKernelId_AllGather_TmaST));
+        ScopedHook tuningCompute(g_tuningCompute, SelectSymkTuning(ncclFuncAllGather, ncclSymkKernelId_AllGather_TmaST,
+                                                                   /*maxChannels=*/64));
+        rcclArchThresholds table = MakeRankScaledTable();
+        table.symTdmMaxR2[ncclFuncAllGather] = 4096 * kMiB;
+        ncclComm* comm = MakeGfx1250TdmComm(&table, /*spansTrays=*/true, /*nRanks=*/32);
+        int algo, protocol, maxChannels;
+        auto report = [&](size_t totalBytes) {
+          EXPECT_EQ(ncclSuccess, rcclSymKGetInfo(comm, ncclFuncAllGather, totalBytes / comm->nRanks / sizeof(float),
+                                                 ncclFloat32, ncclSum, &algo, &protocol, &maxChannels));
+          return algo;
+        };
+        const int tdm = (int)rcclAddonAlgos_t::RCCL_SYMMETRIC_TDM;
+        EXPECT_EQ(tdm, report(1024 * kMiB)) << "32 ranks: the raised edge";
+        EXPECT_NE(tdm, report(1024 * kMiB + 512)) << "32 ranks: just past it";
+        DeleteCommWithArch(comm);
+      });
 }
 
 // The decision says when symk came in through the TDM window, so extraction keeps a TDM kernel.
