@@ -485,7 +485,8 @@ requests retain their VMEM counter in this field. For the full set of issued
 counters, use `onAmdgpuMemoryAccessRouted(access, inst, wf)`. For generic FLAT,
 `inst.data_as<VectorMemState>()->routed_issue_info->counter_obligations()` includes
 both VMEM and LDS on RDNA1–4 and CDNA5, even for uniform or empty requests.
-On CDNA1–4 each domain takes a position only when a lane requests it.
+On CDNA1–4 both obligations are present when EXEC is nonzero. With empty
+EXEC the simulator currently models no FLAT issue on these targets.
 
 When at least one FLAT lane requests memory and all requests use the shared
 aperture, routing selects the LDS pipeline and sets

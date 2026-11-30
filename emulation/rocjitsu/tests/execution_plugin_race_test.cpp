@@ -5023,7 +5023,7 @@ TEST(RaceDetectorPluginTest, Rdna2FlatIssuesBothCountersAcrossRoutedDomains) {
             : form == Form::Local ? 0xbf8cc07fu
                                   : 0xbf8c0000u,
             !store && (form == Form::Global || form == Form::Local) ? 0x7e160304u : nop,
-            // A FLAT load with LDS lanes still requires both acknowledgments.
+            // Drain the other FLAT counter before ending the wave.
             0xbf8c0000, 0xbf810000};
         const auto kernel = f.write_kernel(0x1000, code, std::size(code), 12, address + 8);
         using namespace amdhsa;
@@ -5043,10 +5043,9 @@ TEST(RaceDetectorPluginTest, Rdna2FlatIssuesBothCountersAcrossRoutedDomains) {
         const bool ds_pending = form == Form::Nop;
         EXPECT_EQ(sink.str().find("Race on VGPR v2 [") != std::string::npos, vm_pending);
         EXPECT_EQ(sink.str().find("Race on VGPR v3 [") != std::string::npos, ds_pending);
-        const bool flat_pending = !store && form == Form::Local;
-        EXPECT_EQ(sink.str().find("Race on VGPR v4 [") != std::string::npos, flat_pending);
+        EXPECT_EQ(sink.str().find("Race on VGPR v4 ["), std::string::npos);
         EXPECT_EQ(f.cu()->memory_wait_diagnostic_count(),
-                  unsigned(vm_pending) + unsigned(ds_pending) + unsigned(flat_pending));
+                  unsigned(vm_pending) + unsigned(ds_pending));
         ASSERT_EQ(routes->accesses.size(), form == Form::Nop ? 2u : 3u);
         if (form == Form::Nop) {
           continue;
@@ -6076,7 +6075,7 @@ TEST(RaceDetectorPluginTest, Rdna2GdsDestinationWriteOrderKeepsSourceLocksIndepe
   }
 }
 
-TEST(RaceDetectorPluginTest, Rdna2ClippedFlatResultRequiresBothWaits) {
+TEST(RaceDetectorPluginTest, Rdna2ClippedFlatResultFollowsItsReturnRoute) {
   enum Form { Valid, Partial, Clipped, PrivateOnly, LdsOob, NoActive, Nop };
   static constexpr uint64_t shared = uint64_t{2} << 32, priv = uint64_t{3} << 32, scratch = 0x8000;
   static constexpr uint32_t lds_lo = 0x11111111, lds_hi = 0x22222222;
@@ -6160,8 +6159,9 @@ TEST(RaceDetectorPluginTest, Rdna2ClippedFlatResultRequiresBothWaits) {
           queue.dispatch(kernel, width, width);
           f.run_until_idle();
           ASSERT_TRUE(f.cu()->is_idle());
-          const bool pending = form != NoActive && form != Nop && wait != both;
-          EXPECT_EQ(f.cu()->memory_wait_diagnostic_count(), pending ? (wait == nop ? 2u : 1u) : 0u);
+          const auto lane_wait = lane == 0 && form != PrivateOnly ? lgkm0 : vm0;
+          const bool pending = form != NoActive && form != Nop && wait != both && wait != lane_wait;
+          EXPECT_EQ(f.cu()->memory_wait_diagnostic_count(), pending ? 1u : 0u);
           EXPECT_EQ(sink.str().find("Race on VGPR v" + std::to_string(reg) + " [") !=
                         std::string::npos,
                     pending);
@@ -6764,7 +6764,7 @@ TEST(RaceDetectorPluginTest, DirectLdsReadBlocksOnlyOtherWavesUntilBarrier) {
 }
 
 TEST(RaceDetectorPluginTest, Cdna3AqlTracksNamedAndNumberedSgprAliases) {
-  enum Use { Read, Write, VccBranch, ScratchLoad, SdwaVcc, SdwaSgpr };
+  enum Use { Read, Write, VccBranch, ScratchLoad, GenericScratchLoad, SdwaVcc, SdwaSgpr };
   struct Case {
     uint8_t producer;
     bool wide;
@@ -6775,23 +6775,16 @@ TEST(RaceDetectorPluginTest, Cdna3AqlTracksNamedAndNumberedSgprAliases) {
     bool cdna4 = false;
     uint32_t descriptor = 1; // Sixteen physical SGPRs.
   };
-  const Case cases[] = {{14, true, 0, SdwaVcc, 14, true},
-                        {14, true, 6, SdwaSgpr, 6, false},
-                        {14, true, 14, SdwaSgpr, 14, true},
-                        {14, true, 106, Read, 14, true},
-                        {15, false, 107, Read, 15, true},
-                        {15, false, 106, Read, 14, false},
-                        {106, true, 15, Read, 15, true},
-                        {106, true, 107, Write, 15, true},
-                        {14, true, 251, Read, 14, true},
-                        {10, true, 102, Read, 10, true},
-                        {102, true, 11, Read, 11, true},
-                        {11, false, 102, Read, 10, false},
-                        {11, false, 103, Write, 11, true},
-                        {15, false, 0, VccBranch, 15, true},
-                        {10, true, 0, ScratchLoad, 10, true},
-                        {14, true, 106, Read, 14, false, true},
-                        {106, true, 107, Read, 107, true, false, 12}};
+  const Case cases[] = {
+      {14, true, 0, SdwaVcc, 14, true},       {14, true, 6, SdwaSgpr, 6, false},
+      {14, true, 14, SdwaSgpr, 14, true},     {14, true, 106, Read, 14, true},
+      {15, false, 107, Read, 15, true},       {15, false, 106, Read, 14, false},
+      {106, true, 15, Read, 15, true},        {106, true, 107, Write, 15, true},
+      {14, true, 251, Read, 14, true},        {10, true, 102, Read, 10, true},
+      {102, true, 11, Read, 11, true},        {11, false, 102, Read, 10, false},
+      {11, false, 103, Write, 11, true},      {15, false, 0, VccBranch, 15, true},
+      {10, true, 0, ScratchLoad, 10, true},   {10, true, 0, GenericScratchLoad, 10, true},
+      {14, true, 106, Read, 14, false, true}, {106, true, 107, Read, 107, true, false, 12}};
   for (auto c : cases) {
     for (bool wait : {false, true}) {
       SCOPED_TRACE(testing::Message() << "producer=" << +c.producer << " consumer=" << +c.consumer
@@ -6813,9 +6806,18 @@ TEST(RaceDetectorPluginTest, Cdna3AqlTracksNamedAndNumberedSgprAliases) {
         // v_cmp_eq_u32_sdwa vcc/sdst, v0, v1. SD selects the explicit SGPR pair.
         const uint32_t sdst = c.use == SdwaSgpr ? 0x8000u | (uint32_t{c.consumer} << 8) : 0;
         code.insert(code.end(), {0x7d9402f9u, 0x06060000u | sdst});
-      } else if (c.use == ScratchLoad) {
-        const auto scratch =
-            cdna3::build_flat(cdna3::kFlatLoadDword, {.seg = 1, .saddr = 127, .vdst = 0});
+      } else if (c.use == ScratchLoad || c.use == GenericScratchLoad) {
+        const bool generic = c.use == GenericScratchLoad;
+        if (generic) {
+          constexpr uint64_t shared = uint64_t{1} << 48;
+          constexpr uint64_t private_base = uint64_t{2} << 48;
+          f.cu()->set_apertures(shared, shared + 0xffff, private_base, private_base + 0xffff);
+          code.insert(code.end(), {vop1_encode(cdna3::kVMovB32Vop1, 0, 128),
+                                   vop1_encode(cdna3::kVMovB32Vop1, 1, 255),
+                                   static_cast<uint32_t>(private_base >> 32)});
+        }
+        const auto scratch = cdna3::build_flat(
+            cdna3::kFlatLoadDword, {.seg = uint8_t(generic ? 0 : 1), .saddr = 127, .vdst = 0});
         code.insert(code.end(), scratch.begin(), scratch.end());
       } else if (c.use == VccBranch) {
         code.push_back(0xbf860000u); // s_cbranch_vccz with identical successors.
@@ -7761,15 +7763,13 @@ TEST(RaceDetectorPluginTest, MixedFlatChecksAndRecordsOnlySharedLaneIntervals) {
               static_cast<RaceWavefrontState *>(flat_wave->plugin_state(plugin_ptr->slot_index()));
           auto &events = plugin_state->race_state->getDetector()->events();
           const EventId global_event{flat_first ? 0 : 1};
-          const EventId flat_event{global_event.value + int(load)};
+          const EventId flat_event{global_event.value + 1};
           ASSERT_EQ(events.totalAllocated(), flat_event.value + 1);
           const auto local_mask = 1u << local_lane;
-          EXPECT_EQ(events.execMask(flat_event), load ? local_mask : 3u);
-          if (load) {
-            EXPECT_EQ(events.execMask(global_event), 3u ^ local_mask);
-            EXPECT_TRUE(events.ldsIntervals(global_event).empty());
-            EXPECT_EQ(events.registers(global_event).size(), 4u);
-          }
+          EXPECT_EQ(events.execMask(flat_event), local_mask);
+          EXPECT_EQ(events.execMask(global_event), load ? 3u ^ local_mask : 0u);
+          EXPECT_TRUE(events.ldsIntervals(global_event).empty());
+          EXPECT_EQ(events.registers(global_event).size(), load ? 4u : 0u);
           EXPECT_EQ(events.ldsIntervals(flat_event).getTotalBytes(), 16);
           EXPECT_TRUE(events.ldsIntervals(flat_event).contains(probe_addresses[0]));
           EXPECT_FALSE(events.ldsIntervals(flat_event).contains(probe_addresses[1]));
@@ -7915,7 +7915,7 @@ TEST(RaceDetectorPluginTest, MixedFlatAtLdsBackingEndTracksExecutedElements) {
     if (dds) {
       EXPECT_EQ(events.totalAllocated(), 0);
     } else {
-      const EventId local_event{int(load)};
+      const EventId local_event{1};
       EXPECT_EQ(events.ldsIntervals(local_event).getTotalBytes(), 8);
       EXPECT_TRUE(events.ldsIntervals(local_event).contains(capacity - 1));
       EXPECT_FALSE(events.ldsIntervals(local_event).contains(capacity));
@@ -8088,17 +8088,14 @@ TEST(RaceDetectorPluginTest, FlatInvalidSharedLanesKeepDependenciesWithoutLdsInt
         }
       }
       const bool slot_event = !test.has_global;
-      const bool separate = load || slot_event;
-      const EventId global{0}, event{int(separate)};
+      const EventId global{0}, event{1};
       EXPECT_EQ((test.exec & ~local_lanes) != 0, test.has_global);
-      ASSERT_EQ(events.totalAllocated(), separate ? 2 : 1);
+      ASSERT_EQ(events.totalAllocated(), 2);
       const auto global_counter = load ? WaitCounterType::LOADCNT : WaitCounterType::STORECNT;
       EXPECT_EQ(events.pendingCounterIncrement(global, global_counter), 1);
-      if (separate) {
-        EXPECT_TRUE(events.ldsIntervals(global).empty());
-        EXPECT_EQ(events.execMask(global), test.exec & ~local_lanes);
-      }
-      EXPECT_EQ(events.execMask(event), load ? local_lanes : test.exec);
+      EXPECT_TRUE(events.ldsIntervals(global).empty());
+      EXPECT_EQ(events.execMask(global), load ? test.exec & ~local_lanes : 0u);
+      EXPECT_EQ(events.execMask(event), local_lanes);
       EXPECT_EQ(events.ldsIntervals(event).getTotalBytes(), test.has_lds ? 4 : 0);
       EXPECT_EQ(events.ldsIntervals(event).contains(lds_base + 64), test.has_lds);
       EXPECT_EQ(events.registers(event).size(), load ? 1u : 0u);
@@ -11100,7 +11097,7 @@ TEST(RaceDetectorPluginTest, Gfx11FlatWriteOrderFollowsThePipelineOfEachLane) {
           Case{Flat, Flat, 5, 7, false, true, 1}, Case{Flat, Ds, 15, 0, false, false, -1},
           Case{Flat, Ds, 15, 0, false, false, -1, 5}, Case{Ds, Flat, 0, 15, false, false, -1},
           Case{Flat, Ds, 5, 0, false, false, 1}, Case{Ds, Flat, 0, 5, false, false, 1},
-          Case{Flat, Read, 15, 0, false, true, 0}, Case{Flat, Read, 0, 0, true, false, -1},
+          Case{Flat, Read, 15, 0, false, true, -1}, Case{Flat, Read, 0, 0, true, false, -1},
           Case{Flat, Read, 0, 0, false, true, 0}, Case{Flat, Read, 5, 0, true, true, -1},
           Case{Flat, Global, 0, 0, false, false, -1},
           Case{Flat, Global, 0, 0, false, false, -1, 5}}) {
@@ -11195,8 +11192,8 @@ TEST(RaceDetectorPluginTest, Gfx11FlatWriteOrderFollowsThePipelineOfEachLane) {
         if (const uint64_t uncovered = 15 & ~c.second_exec) {
           wf->set_exec(uncovered);
           ASSERT_TRUE(cu->step());
-          EXPECT_EQ(cu->memory_wait_diagnostic_count() != 0, ds_replacement);
-          EXPECT_EQ(sink.str().find("Race on VGPR v2") != std::string::npos, ds_replacement);
+          EXPECT_EQ(cu->memory_wait_diagnostic_count(), 0u);
+          EXPECT_EQ(sink.str().find("Race on VGPR v2"), std::string::npos);
         }
       }
       wf->halt();
@@ -11206,11 +11203,11 @@ TEST(RaceDetectorPluginTest, Gfx11FlatWriteOrderFollowsThePipelineOfEachLane) {
 
 TEST(RaceDetectorPluginTest, FlatResultsRequireTargetCompletionCounters) {
   enum class Space { Global, Lds, Scratch, GlobalAndScratch };
-  for (const std::string_view arch :
-       {"cdna2", "cdna4", "rdna1", "rdna2", "rdna3", "rdna3_5", "rdna4", "cdna5"}) {
+  for (const std::string_view arch : {"cdna1", "cdna2", "cdna3", "cdna4", "rdna1", "rdna2", "rdna3",
+                                      "rdna3_5", "rdna4", "cdna5"}) {
     const bool gfx10 = arch == "rdna1" || arch == "rdna2";
     const bool gfx11 = arch == "rdna3" || arch == "rdna3_5";
-    const bool cdna_legacy = arch == "cdna2" || arch == "cdna4";
+    const bool cdna_legacy = arch.starts_with("cdna") && arch != "cdna5";
     const bool split = arch == "rdna4" || arch == "cdna5";
     const uint32_t wave_size = cdna_legacy ? 64 : 32;
     const uint32_t sgprs = cdna_legacy ? 104 : 128;
@@ -11285,13 +11282,10 @@ TEST(RaceDetectorPluginTest, FlatResultsRequireTargetCompletionCounters) {
             const auto decode = [&](const auto &words) {
               load.reset(decode_valid(*decoder, words.data()));
             };
-            if (arch == "cdna2") {
+            if (cdna_legacy) {
+              // CDNA1–4 share these generic FLAT load encodings.
               decode(cdna2::build_flat(width == 1 ? cdna2::kFlatLoadDwordFlat
                                                   : cdna2::kFlatLoadDwordx4Flat,
-                                       {.addr = 0, .saddr = 0x7F, .vdst = 8}));
-            } else if (arch == "cdna4") {
-              decode(cdna4::build_flat(width == 1 ? cdna4::kFlatLoadDwordFlat
-                                                  : cdna4::kFlatLoadDwordx4Flat,
                                        {.addr = 0, .saddr = 0x7F, .vdst = 8}));
             } else if (gfx10) {
               decode(rdna2::build_flat(width == 1 ? rdna2::kFlatLoadDwordFlat
@@ -11315,7 +11309,8 @@ TEST(RaceDetectorPluginTest, FlatResultsRequireTargetCompletionCounters) {
             cu->track_memory_wait(*load, *wf);
             f.plugin_group_->onAmdgpuBeforeExecuteInstruction(wf->pc, *load, *wf);
             ASSERT_TRUE(cu->execute_instruction(load.get(), *wf).succeeded());
-            test::ComputeUnitTestAccess::route_memory_inst(*cu, std::move(load), *wf);
+            ASSERT_EQ(test::ComputeUnitTestAccess::route_memory_inst(*cu, std::move(load), *wf),
+                      amdgpu::VmAccessOutcome::Complete);
             // Inspect eager values without making these assertions instruction consumers.
             for (unsigned part = 0; part < width; ++part) {
               for (uint32_t lane = 0; lane < wave_size; ++lane) {
@@ -11359,9 +11354,7 @@ TEST(RaceDetectorPluginTest, FlatResultsRequireTargetCompletionCounters) {
               race.checkVgprReadLanes(8 + part, exec, 0xF);
               core.access({RegClass::VGPR, static_cast<uint16_t>(8 + part), 1}, exec, 0xF, false);
             }
-            const bool missing =
-                exec && (space == Space::Lds ? lgkmcnt != 0 || ((gfx10 || gfx11) && vmcnt != 0)
-                                             : vmcnt != 0);
+            const bool missing = exec && (space == Space::Lds ? lgkmcnt != 0 : vmcnt != 0);
             EXPECT_EQ(sink.str().find("RACE ") != std::string::npos, missing);
             EXPECT_EQ(!hazards.empty(), missing);
             if (missing) {
@@ -11587,16 +11580,15 @@ TEST(RaceDetectorPluginTest, EmptyMemoryIssuesOrderOlderResultsOnGfx11AndGfx12) 
   }
 }
 
-TEST(RaceDetectorPluginTest, Gfx10FlatReturnedBytesRequireBothCounterPositions) {
+TEST(RaceDetectorPluginTest, Gfx10FlatReturnedBytesFollowTheirCounter) {
   struct Wait {
     uint8_t vm, lgkm;
-    bool younger, pending;
+    bool younger;
   };
-  constexpr std::array waits{Wait{63, 63, false, true}, Wait{0, 63, false, true},
-                             Wait{63, 0, false, true},  Wait{0, 1, false, true},
-                             Wait{1, 0, false, true},   Wait{0, 0, false, false},
-                             Wait{1, 1, false, true},   Wait{1, 1, true, false},
-                             Wait{1, 63, true, true},   Wait{63, 1, true, true}};
+  constexpr std::array waits{Wait{63, 63, false}, Wait{0, 63, false}, Wait{63, 0, false},
+                             Wait{0, 1, false},   Wait{1, 0, false},  Wait{0, 0, false},
+                             Wait{1, 1, false},   Wait{1, 1, true},   Wait{1, 63, true},
+                             Wait{63, 1, true}};
   for (const auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(
@@ -11678,7 +11670,9 @@ TEST(RaceDetectorPluginTest, Gfx10FlatReturnedBytesRequireBothCounterPositions) 
             const auto warnings = cu->memory_wait_diagnostic_count();
             const auto output = sink.str().size();
             ASSERT_NO_FATAL_FAILURE(advance(7));
-            const bool hazard = wait.pending && reader < 2 && (atomic || high_result == read_high);
+            const auto count = reader == 0 ? wait.vm : wait.lgkm;
+            const bool pending = count != 0 && (count != 1 || !wait.younger);
+            const bool hazard = pending && reader < 2 && (atomic || high_result == read_high);
             EXPECT_EQ(cu->memory_wait_diagnostic_count() != warnings, hazard);
             EXPECT_EQ(sink.str().find("RACE ", output) != std::string::npos, hazard);
             ASSERT_NO_FATAL_FAILURE(advance(8));
@@ -12017,13 +12011,8 @@ TEST(RaceDetectorPluginTest, Gfx10BarrierPublishesCompletedLdsReadsFromExitedWav
             *static_cast<RaceWavefrontState *>(waves[0]->plugin_state(race_plugin->slot_index()))
                  ->race_state;
         const auto mov = rdna1::build_vop1(rdna1::kVMovB32Vop1, {.src0 = 265, .vdst = 3});
-        ASSERT_FALSE(pending.getWaveMemoryEvents().empty());
-        auto output = sink.str().size();
-        ASSERT_NO_FATAL_FAILURE(issue(0, mov));
-        EXPECT_NE(sink.str().find("type=VGPR access=read reg=9", output), std::string::npos);
-        ASSERT_NO_FATAL_FAILURE(issue(0, std::array{legacy_wait_word(arch, 0, 63)}));
-        EXPECT_TRUE(pending.getWaveMemoryEvents().empty());
-        output = sink.str().size();
+        EXPECT_TRUE(pending.getVgprMemoryEvents(9).empty());
+        const auto output = sink.str().size();
         ASSERT_NO_FATAL_FAILURE(issue(0, mov));
         EXPECT_EQ(sink.str().find("RACE ", output), std::string::npos);
       }
@@ -12378,8 +12367,7 @@ TEST(RaceDetectorPluginTest, Gfx10SharedFlatClampsCompleteLaneTransfersAtTheWork
       }
       if (returns) {
         wave->set_exec(1);
-        // A suppressed LDS access still returns zero in an active lane; either single wait
-        // leaves the other obligation pending.
+        // An LDS lane that returns zero still waits on its LDS counter.
         ASSERT_NO_FATAL_FAILURE(
             issue(std::array{legacy_wait_word(arch, mixed ? 0 : 63, mixed ? 63 : 0)}));
         for (bool waited : {false, true}) {
@@ -12390,9 +12378,10 @@ TEST(RaceDetectorPluginTest, Gfx10SharedFlatClampsCompleteLaneTransfersAtTheWork
           const auto warnings = cu->memory_wait_diagnostic_count();
           ASSERT_NO_FATAL_FAILURE(
               issue(rdna1::build_vop1(rdna1::kVMovB32Vop1, {.src0 = 264, .vdst = 14})));
-          EXPECT_EQ(cu->memory_wait_diagnostic_count() != warnings, !waited);
+          const bool pending = mixed && !waited;
+          EXPECT_EQ(cu->memory_wait_diagnostic_count() != warnings, pending);
           EXPECT_EQ(sink.str().find("type=VGPR access=read reg=8 ", output) != std::string::npos,
-                    !waited);
+                    pending);
         }
         EXPECT_TRUE(state.getWaveMemoryEvents().empty());
       }
@@ -12920,7 +12909,7 @@ TEST(RaceDetectorPluginTest, Gfx10FlatLdsBytesAndReturnedRegistersHaveIndependen
       if (lds_conflict && is_flat(first)) {
         const auto report = sink.str().substr(before);
         if (ds_ready) {
-          EXPECT_NE(report.find("Wait requirements satisfied for the LDS access in wave 0."),
+          EXPECT_NE(report.find("Wait requirements satisfied for this operation in wave 0."),
                     std::string::npos)
               << report;
           EXPECT_NE(report.find("no synchronization between waves 0 and 1"), std::string::npos)
@@ -12936,12 +12925,8 @@ TEST(RaceDetectorPluginTest, Gfx10FlatLdsBytesAndReturnedRegistersHaveIndependen
         ASSERT_NO_FATAL_FAILURE(
             issue(0, rdna1::build_vop1(rdna1::kVMovB32Vop1, {.src0 = 264, .vdst = 10}), 1));
         EXPECT_EQ(sink.str().find("type=VGPR access=read reg=8 ", output) != std::string::npos,
-                  !(vm && ds_ready));
-        if (ds_ready && !vm) {
-          EXPECT_NE(sink.str().find("pending counters: vmcnt.", output), std::string::npos)
-              << sink.str().substr(output);
-        }
-        EXPECT_EQ(cu->memory_wait_diagnostic_count() != warnings, !(vm && ds_ready));
+                  !ds_ready);
+        EXPECT_EQ(cu->memory_wait_diagnostic_count() != warnings, !ds_ready);
       }
       for (auto *wave : waves) {
         wave->halt();
@@ -13049,10 +13034,9 @@ TEST(RaceDetectorPluginTest, Gfx10FlatWritebackWithIndexedLdsAndOrdinaryVmem) {
       const auto warnings = cu->memory_wait_diagnostic_count();
       ASSERT_NO_FATAL_FAILURE(advance(5));
       const bool overlap = (second_exec & 1) && second_dst == 8;
-      // Only an incoming ordinary VMEM load can supersede FLAT's VM
-      // writeback after LGKM is proven complete. An incoming generic FLAT
-      // has no writeback-order exemption.
-      const bool pending_vm = older != Op::Lds && younger != Op::Buffer && !wait_vm;
+      // This FLAT resolves entirely to LDS. Only the indexed LDS pair can
+      // use its writeback FIFO to overwrite an outstanding LDS result.
+      const bool pending_vm = older == Op::Buffer && younger != Op::Buffer && !wait_vm;
       const bool pending_ds =
           older != Op::Buffer && !(older == Op::Lds && younger == Op::Lds) && !wait_ds;
       const bool needs_wait = overlap && (pending_vm || pending_ds);
@@ -13086,7 +13070,7 @@ TEST(RaceDetectorPluginTest, Gfx950FlatEmptyPortionDoesNotOrderAnOlderResult) {
       PluginFixture f;
       ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
       PluginSinkConfig sink_config;
-      auto &sink = sink_config.emplace<StringSink>();
+      sink_config.emplace<StringSink>();
       auto plugin = std::make_unique<RaceDetectorPlugin>();
       auto *plugin_ptr = plugin.get();
       f.plugin_group_ = std::make_shared<ExecutionPluginGroup>(std::move(sink_config));
@@ -13106,8 +13090,8 @@ TEST(RaceDetectorPluginTest, Gfx950FlatEmptyPortionDoesNotOrderAnOlderResult) {
 
       // ds_read v9; flat_load(global) v8; vmcnt(0); lgkmcnt(1)
       // and the converse with global_load v9 followed by FLAT-to-LDS.
-      // The empty FLAT portion cannot be used as a younger ordered operation
-      // to prove v9 ready, even after many FLAT loads have completed their results.
+      // The empty FLAT portion occupies a slot. It provides no FIFO proof
+      // for v9. The FLAT result follows its own return pipeline.
       register_pending_event(
           race, 0x80, lds ? MemoryEventType::GLOBAL_TO_VGPR : MemoryEventType::LDS_TO_VGPR, {9},
           empty_counter, lds ? MemoryOrderClass::VMEM : MemoryOrderClass::LDS);
@@ -13136,12 +13120,11 @@ TEST(RaceDetectorPluginTest, Gfx950FlatEmptyPortionDoesNotOrderAnOlderResult) {
         apply_wait(lds ? 63 : 0, lds ? 0 : 15);
       }
       EXPECT_TRUE(race.getVgprMemoryEvents(8).empty());
+      EXPECT_TRUE(race.hasPendingCounter(empty_counter));
 
       apply_wait(lds ? 1 : 63, lds ? 15 : 1);
-      race.checkVgprReadLanes(8, 1, 0xF);
-      EXPECT_EQ(sink.str().find("RACE "), std::string::npos);
-      race.checkVgprReadLanes(9, 1, 0xF);
-      EXPECT_NE(sink.str().find("RACE "), std::string::npos);
+      EXPECT_TRUE(race.getVgprMemoryEvents(8).empty());
+      EXPECT_FALSE(race.getVgprMemoryEvents(9).empty());
       apply_wait(0, 0);
       EXPECT_TRUE(race.getWaveMemoryEvents().empty());
       EXPECT_TRUE(race.getVgprMemoryEvents(9).empty());
@@ -13149,116 +13132,71 @@ TEST(RaceDetectorPluginTest, Gfx950FlatEmptyPortionDoesNotOrderAnOlderResult) {
   }
 }
 
-TEST(RaceDetectorPluginTest, FlatCounterCapacityRequiresResolvedDomain) {
+TEST(RaceDetectorPluginTest, Cdna4FlatReservesBothCountersBeforeRouting) {
   using namespace waitcheck_detail;
-  enum class Phase { BeforeRouting, Routed, UnknownObservation };
-  for (const bool requests : {false, true}) {
-    for (const bool full_lds : {false, true}) {
-      for (const bool flat_lds : {false, true}) {
-        for (const auto phase : {Phase::BeforeRouting, Phase::Routed, Phase::UnknownObservation}) {
-          const bool before_routing = phase == Phase::BeforeRouting;
-          SCOPED_TRACE(full_lds);
-          SCOPED_TRACE(requests);
-          SCOPED_TRACE(flat_lds);
-          SCOPED_TRACE(static_cast<int>(phase));
-          PluginFixture f;
-          ASSERT_NO_FATAL_FAILURE(f.initialize(1));
-          PluginSinkConfig sink_config;
-          auto &sink = sink_config.emplace<StringSink>();
-          auto plugin = std::make_unique<RaceDetectorPlugin>();
-          auto *plugin_ptr = plugin.get();
-          f.plugin_group_ = std::make_shared<ExecutionPluginGroup>(std::move(sink_config));
-          ASSERT_TRUE(f.plugin_group_->add(std::move(plugin)));
-          f.soc->set_plugin_group(f.plugin_group_);
-          f.plugin_group_->onInit();
-          constexpr uint64_t shared_base = uint64_t{1} << 32;
-          f.cu()->set_apertures(shared_base, shared_base + UINT32_MAX, 0, 0);
-          auto *wf = f.cu()->dispatch_wf(0, 0x100, 104, 256);
-          ASSERT_NE(wf, nullptr);
-          wf->set_exec(1);
-          std::array<amdgpu::Wavefront *, 1> waves{wf};
-          f.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 256, 104, waves);
-          auto &race =
-              *static_cast<RaceWavefrontState *>(wf->plugin_state(plugin_ptr->slot_index()))
-                   ->race_state;
-          auto &core = wf->ensure_memory_wait_scoreboard();
-          unsigned core_reports = 0;
-          core.bind(0x200, &core_reports,
-                    [](void *p, const auto &) { ++*static_cast<unsigned *>(p); });
-          const auto counter = full_lds ? WaitCounterKind::Ds : WaitCounterKind::Load;
-          const ClassifiedEvent older{counter, full_lds ? WaitEventKind::Ds
-                                                        : WaitEventKind::VmemNoSamplerLoad};
-          const unsigned capacity = full_lds ? 15 : 63;
-          for (unsigned i = 0; i < capacity; ++i) {
-            const uint32_t reg = 16 + i;
-            register_pending_event(
-                race, 0x80 + i * 4,
-                full_lds ? MemoryEventType::LDS_TO_VGPR : MemoryEventType::GLOBAL_TO_VGPR, {reg},
-                full_lds ? WaitCounterType::LGKMCNT : WaitCounterType::VMCNT,
-                full_lds ? MemoryOrderClass::LDS : MemoryOrderClass::VMEM);
-            const auto sequence = core.issue(older, rocjitsu::IsaFamily::Cdna4);
-            core.add({sequence,
-                      0x80 + i * 4,
-                      1,
-                      {RegClass::VGPR, static_cast<uint16_t>(reg), 1},
-                      counter,
-                      0xF});
-          }
+  constexpr auto arch = rocjitsu::IsaFamily::Cdna4;
+  for (const bool active : {false, true}) {
+    for (const bool lds : {false, true}) {
+      for (const bool full : {false, true}) {
+        SCOPED_TRACE(testing::Message()
+                     << "active=" << active << " lds=" << lds << " full=" << full);
+        PluginFixture f;
+        ASSERT_NO_FATAL_FAILURE(f.initialize(1));
+        PluginSinkConfig sink_config;
+        auto &sink = sink_config.emplace<StringSink>();
+        auto plugin = std::make_unique<RaceDetectorPlugin>();
+        auto *plugin_ptr = plugin.get();
+        f.plugin_group_ = std::make_shared<ExecutionPluginGroup>(std::move(sink_config));
+        ASSERT_TRUE(f.plugin_group_->add(std::move(plugin)));
+        f.soc->set_plugin_group(f.plugin_group_);
+        f.plugin_group_->onInit();
+        auto *wf = f.cu()->dispatch_wf(0, 0x100, 104, 256);
+        ASSERT_NE(wf, nullptr);
+        wf->set_exec(active ? 1 : 0);
+        std::array<amdgpu::Wavefront *, 1> waves{wf};
+        f.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 256, 104, waves);
+        auto &race = *static_cast<RaceWavefrontState *>(wf->plugin_state(plugin_ptr->slot_index()))
+                          ->race_state;
+        auto &core = wf->ensure_memory_wait_scoreboard();
+        unsigned core_reports = 0;
+        core.bind(0x200, &core_reports,
+                  [](void *p, const auto &) { ++*static_cast<unsigned *>(p); });
 
-          auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
-          const auto words =
-              cdna4::build_flat(cdna4::kFlatLoadDwordFlat, {.addr = 0, .saddr = 0x7F, .vdst = 8});
-          std::unique_ptr<Instruction> flat(decode_valid(*decoder, words.data()));
-          ASSERT_NE(flat, nullptr);
-          f.plugin_group_->onAmdgpuBeforeExecuteInstruction(0x100, *flat, *wf);
-          core.before(*flat, rocjitsu::IsaFamily::Cdna4);
-          if (!before_routing) {
-            auto data = std::make_unique<VectorMemState>(flat_lds ? LOCAL_MEM : GLOBAL_MEM);
-            data->exec_mask = 1;
-            data->lane_mask = requests ? 1 : 0;
-            data->elem_size = 4;
-            data->num_elems = 1;
-            data->dst_reg_base = wf->vgpr_alloc().base + 8;
-            flat->set_data(std::move(data));
-            MemoryAccessObservation access;
-            access.route = phase == Phase::UnknownObservation ? MemoryRoute::UNKNOWN
-                           : flat_lds                         ? MemoryRoute::LOCAL
-                                                              : MemoryRoute::GLOBAL;
-            access.decoded_space = DecodedMemorySpace::FLAT;
-            access.active_lane_mask = 1;
-            access.request_lane_mask = requests ? 1 : 0;
-            access.flat_local_lane_mask = flat_lds && requests ? 1 : 0;
-            f.plugin_group_->onAmdgpuMemoryAccessRouted(access, *flat, *wf);
-            f.cu()->write_vgpr(wf->vgpr_alloc().base, 0, 0x100);
-            f.cu()->write_vgpr(wf->vgpr_alloc().base + 1, 0, flat_lds ? 1 : 2);
-            // The core derives requests from architectural state before execution.
-            // Empty EXEC exercises the same no-admission case as a rejected
-            // request in the plugin's synthetic routing observation.
-            wf->set_exec(requests ? 1 : 0);
-            f.cu()->track_memory_wait(*flat, *wf);
-          }
-
-          // Before routing, FLAT proves neither domain completed an old request.
-          // After routing, only the domain actually used needs a free counter slot.
-          core.bind(0x200, &core_reports,
-                    [](void *p, const auto &) { ++*static_cast<unsigned *>(p); });
-          if (phase == Phase::Routed && !requests) {
-            // A rejected request can zero-fill an active destination without
-            // adding an asynchronous memory dependency or capacity pressure.
-            race.checkVgprReadLanes(8, 1, 0xF);
-            core.access({RegClass::VGPR, 8, 1}, 1, 0xF, false);
-            EXPECT_EQ(sink.str().find("RACE "), std::string::npos);
-            EXPECT_EQ(core_reports, 0u);
-          }
-          race.checkVgprReadLanes(16, 1, 0xF);
-          core.access({RegClass::VGPR, 16, 1}, 1, 0xF, false);
-          const bool missing_wait = before_routing || !requests || full_lds != flat_lds;
-          // The core has the actual masks; an unresolved plugin observation
-          // must not infer admission in either domain from decoded metadata.
-          EXPECT_EQ(sink.str().find("RACE ") != std::string::npos,
-                    missing_wait || phase == Phase::UnknownObservation);
-          EXPECT_EQ(core_reports != 0, missing_wait);
+        const auto counter = lds ? WaitCounterKind::Ds : WaitCounterKind::Load;
+        const ClassifiedEvent older{counter,
+                                    lds ? WaitEventKind::Ds : WaitEventKind::VmemNoSamplerLoad};
+        const unsigned capacity = lds ? 15 : 63;
+        for (unsigned i = 0; i < capacity - (full ? 0u : 1u); ++i) {
+          const uint32_t reg = 16 + i;
+          register_pending_event(race, 0x80 + i * 4,
+                                 lds ? MemoryEventType::LDS_TO_VGPR
+                                     : MemoryEventType::GLOBAL_TO_VGPR,
+                                 {reg}, lds ? WaitCounterType::LGKMCNT : WaitCounterType::VMCNT,
+                                 lds ? MemoryOrderClass::LDS : MemoryOrderClass::VMEM);
+          const auto sequence = core.issue(older, arch);
+          core.add({sequence,
+                    0x80 + i * 4,
+                    1,
+                    {RegClass::VGPR, static_cast<uint16_t>(reg), 1},
+                    counter,
+                    0xF});
         }
+
+        auto decoder = Decoder::create(arch);
+        const auto words =
+            cdna4::build_flat(cdna4::kFlatLoadDwordFlat, {.addr = 0, .saddr = 0x7F, .vdst = 8});
+        std::unique_ptr<Instruction> flat(decode_valid(*decoder, words.data()));
+        ASSERT_NE(flat, nullptr);
+        f.plugin_group_->onAmdgpuBeforeExecuteInstruction(0x100, *flat, *wf);
+        core.before(*flat, arch, wf->exec());
+
+        // Admission frees an older ordered result on either full counter,
+        // before the FLAT address or route is known.
+        race.checkVgprReadLanes(16, 1, 0xF);
+        core.access({RegClass::VGPR, 16, 1}, 1, 0xF, false);
+        const bool older_pending = !active || !full;
+        EXPECT_EQ(sink.str().find("RACE ") != std::string::npos, older_pending);
+        EXPECT_EQ(core_reports != 0, older_pending);
       }
     }
   }
