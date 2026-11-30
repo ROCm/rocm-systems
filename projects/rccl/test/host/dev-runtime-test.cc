@@ -457,6 +457,17 @@ TEST_F(DevrInitOnceTest, AlreadyInitialised_ReturnsWithoutTouchingState) {
   EXPECT_EQ(comm->devrState.lsaDomainRankList, nullptr);
 }
 
+// Counted CFT keeps a second UC logical-endpoint slot next to the uncounted one.
+// Both must start invalid, or symTeamObtain would treat slot 1 as already created.
+TEST_F(DevrInitOnceTest, BothCftLeSlotsStartInvalid) {
+  comm->symmetricSupport = 1;
+  comm->devrState.le[0].baseId = comm->devrState.le[1].baseId = 12345;  // stale, must be overwritten
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  EXPECT_EQ(comm->devrState.le[0].baseId, NCCL_LE_ID_INVALID);
+  EXPECT_EQ(comm->devrState.le[1].baseId, NCCL_LE_ID_INVALID);
+}
+
 // Branch: symmetric path with WIN_STRIDE unset (-1). bigSize comes from the
 // largest peer's memory, rounded up to a 4GB multiple.
 TEST_F(DevrInitOnceTest, SymmetricDefaultStride_SizesFromLargestPeer) {
@@ -2972,6 +2983,32 @@ TEST_F(SymMemoryObtainTest, DestroyFreesMemory) {
   EXPECT_EQ(comm->devrState.memHead, nullptr);
 }
 
+// A counted CFT window is capped at 256GB. Anything larger is rejected before
+// any memory object is created or linked.
+TEST_F(SymMemoryObtainTest, CountedWindowOver256GB_ReturnsInvalidUsageWithoutLinking) {
+  hipMemGenericAllocationHandle_t memHandle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1);
+  void* userAddr = reinterpret_cast<void*>(0x100000);
+
+  struct ncclDevrMemory* mem = nullptr;
+  EXPECT_EQ(symMemoryObtain(comm, &memHandle, /*numSegments=*/1, userAddr, (256ULL << 30) + 4096,
+                            NCCL_WIN_CFT_COUNTED, &mem),
+            ncclInvalidUsage);
+  EXPECT_EQ(mem, nullptr);
+  EXPECT_EQ(comm->devrState.memHead, nullptr);
+}
+
+// The cap is strictly greater-than: exactly 256GB is not rejected by the size
+// check. bigSize in this fixture is far smaller, so the call still fails, but on
+// the VA-space allocation rather than with the counted-size error.
+TEST_F(SymMemoryObtainTest, CountedWindowAt256GB_IsNotRejectedBySizeCheck) {
+  hipMemGenericAllocationHandle_t memHandle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1);
+  void* userAddr = reinterpret_cast<void*>(0x100000);
+
+  struct ncclDevrMemory* mem = nullptr;
+  EXPECT_NE(symMemoryObtain(comm, &memHandle, /*numSegments=*/1, userAddr, 256ULL << 30, NCCL_WIN_CFT_COUNTED, &mem),
+            ncclInvalidUsage);
+}
+
 TEST_F(SymMemoryObtainTest, DestroyIsIdempotent) {
   hipMemGenericAllocationHandle_t memHandle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1);
   void* userAddr = reinterpret_cast<void*>(0x100000);
@@ -5358,6 +5395,36 @@ TEST_F(DevrWindowRegisterInGroupSymTest, MisalignedWindow_ReturnsInvalidArgument
   EXPECT_EQ(dereg.calls, 1);
   EXPECT_EQ(release.calls, retain.calls) << "every retained handle is released exactly once";
   EXPECT_EQ(comm->devrState.winSortedCount, 0);
+}
+
+// Branch: NCCL_WIN_CFT_COUNTED on a communicator without counted CFT support is
+// rejected up front. The check sits before ncclCommRegister, so nothing has been
+// registered yet: the reject must not deregister, retain or create anything.
+TEST_F(DevrWindowRegisterInGroupSymTest, CountedWindowWithoutCommSupport_ReturnsInvalidArgumentBeforeRegistering) {
+  ScopedHook range(g_hipMemGetAddressRange, AddressRangeOf(4096));
+  ScopedHook dereg(g_devrNcclCommDeregister, [](const ncclComm_t, void*) { return ncclSuccess; });
+  comm->gpuCftCountedSupport = 0;
+
+  ncclWindow_t out = nullptr;
+  EXPECT_EQ(ncclDevrWindowRegisterInGroup(comm, kUserPtr, 4096, NCCL_WIN_CFT_COUNTED, &out), ncclInvalidArgument);
+  EXPECT_EQ(out, nullptr);
+  EXPECT_EQ(range.calls, 0) << "rejected before the allocation is even resolved";
+  EXPECT_EQ(dereg.calls, 0) << "nothing was registered, so nothing is deregistered";
+  EXPECT_EQ(comm->devrState.memHead, nullptr);
+  EXPECT_EQ(comm->devrState.winSortedCount, 0);
+}
+
+// Counterpart: with counted support the same flag gets past the guard and the
+// window is created carrying the flag. gpuCftSupport stays 0, so no LE is built.
+TEST_F(DevrWindowRegisterInGroupSymTest, CountedWindowWithCommSupport_RegistersAndRecordsFlag) {
+  ScopedHook range(g_hipMemGetAddressRange, AddressRangeOf(4096));
+  comm->gpuCftCountedSupport = 1;
+
+  ncclWindow_t out = nullptr;
+  ASSERT_EQ(ncclDevrWindowRegisterInGroup(comm, kUserPtr, 4096, NCCL_WIN_CFT_COUNTED, &out), ncclSuccess);
+  EXPECT_NE(out, nullptr);
+  ASSERT_EQ(comm->devrState.winSortedCount, 1);
+  EXPECT_EQ(comm->devrState.winSorted[0].win->winFlags, NCCL_WIN_CFT_COUNTED);
 }
 
 // CPU-backed segments need the elastic-buffer param. Compiled only inside
