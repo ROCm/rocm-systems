@@ -1,1 +1,1 @@
-* On gfx1250 DPX, the DDA `ncclReduceScatter` runs the peer-parallel LL128 kernel and 256-thread LL128 blocks, and its DDA LL cap is retuned.
+* On gfx1250 DPX, the DDA `ncclReduceScatter` runs the peer-parallel LL128 kernel and 256-thread LL128 blocks (the DPX defaults of `RCCL_DDA_LL128_RS_PEER_MAX_BYTES` and `RCCL_DDA_LL128_RS_THREADS`), and its DDA LL cap is retuned.
