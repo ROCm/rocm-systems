@@ -12,12 +12,6 @@ device:
   Unit_hipDeviceFlushGPUDirectRDMAWrites_AttributesMatchProperties:
     <<: *level_default
     tags: [query]
-  Unit_hipDeviceFlushGPUDirectRDMAWrites_VmmImpliesRdma:
-    <<: *level_default
-    disabled:
-      targets: [amd_windows]
-      reason: "AIRUNTIME-2744 - on Windows ROCr hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported is 1 while hipDeviceAttributeGPUDirectRDMASupported is 0."
-    tags: [query]
   Unit_hipDeviceFlushGPUDirectRDMAWrites_CapabilityConsistency:
     <<: *level_default
     tags: [query]
