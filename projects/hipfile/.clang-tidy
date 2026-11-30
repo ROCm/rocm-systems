@@ -92,8 +92,6 @@ Checks:
   - -bugprone-exception-escape  # TODO(34)
   - -bugprone-implicit-widening-of-multiplication-result  # TODO(27)
   - -bugprone-multi-level-implicit-pointer-conversion  # TODO(4)
-  - -bugprone-narrowing-conversions  # TODO(1)
-  - -cppcoreguidelines-narrowing-conversions  # TODO(1)
   - -bugprone-reserved-identifier  # TODO(2)
   - -cert-dcl37-c  # TODO(2)
   - -cert-dcl51-cpp  # TODO(2)
