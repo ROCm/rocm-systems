@@ -3785,11 +3785,13 @@
         },
         {
           "name": "UBR_MultiSegment_Symmetric_Lsa",
-          "description": "Single-node symmetric AllReduce, AllGather, and ReduceScatter on GPU multi-segment windows",
+          "description": "Single-node symmetric AllReduce, AllGather, and ReduceScatter on GPU multi-segment windows. The gfx1250 tuning table caps the symmetric kernel (symMaxR2 is 0 for AllReduce and ReduceScatter), so RCCL_SYM_K_MIN_BYTES and RCCL_SYM_K_MAX_BYTES open the size window for the symmetric kernel these tests assert.",
           "test_filter": "UBR_MultiSegment.Symmetric_Lsa:UBR_MultiSegment.Symmetric_Lsa_AllGather:UBR_MultiSegment.Symmetric_Lsa_ReduceScatter",
           "env_variables": {
             "NCCL_DEBUG_SUBSYS": "REG,TUNING",
-            "RCCL_CE_ALLREDUCE": "0"
+            "RCCL_CE_ALLREDUCE": "0",
+            "RCCL_SYM_K_MIN_BYTES": "0",
+            "RCCL_SYM_K_MAX_BYTES": "1099511627776"
           }
         },
         {
