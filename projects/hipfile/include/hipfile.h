@@ -956,14 +956,16 @@ hipFileError_t hipFileWriteAsync(hipFileHandle_t fh, void *buffer_base, size_t *
  * @brief Register a stream to be used for asynchronous GPU IO
  * @ingroup async
  *
+ * Registration is optional. On a device that supports stream wait values, asynchronous IO on
+ * different registered streams can run at the same time. Asynchronous IO on unregistered streams
+ * runs one transfer at a time.
+ *
  * @param [in] stream \hipstream_param
  * @param [in] flags Flags that can optimize stream processing if parameters
  *                   are known/are aligned at time of request submission
  *
- * @note Registration is optional: asynchronous I/O also runs on a stream that
- *       isn't registered. Registering the default stream (a NULL handle,
- *       `hipStreamPerThread`, or `hipStreamLegacy`) does nothing and returns
- *       success.
+ * @note Registering the default stream (a NULL handle, `hipStreamPerThread`, or
+ *       `hipStreamLegacy`) does nothing and returns success.
  *
  * @return \hipfile_error_return
  */

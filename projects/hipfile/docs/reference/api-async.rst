@@ -13,6 +13,47 @@ alignment to the driver.
 For a step-by-step guide to using these functions, see
 :doc:`/tutorials/async-multistream-io`.
 
+How asynchronous transfers run
+================================
+
+``hipFileReadAsync()`` and ``hipFileWriteAsync()`` queue a transfer on a HIP
+stream and return. The transfer runs in stream order: after the work already
+queued on the stream, and before any work queued after it.
+
+hipFile does the file I/O on an internal thread pool, not on the stream, and
+holds the stream until the file I/O finishes. How it holds the stream depends
+on the stream:
+
+- A stream registered with ``hipFileStreamRegister()``, on a device that
+  supports stream wait values, is held with a wait value. Transfers on
+  different registered streams run at the same time.
+- An unregistered stream, or any stream on a device that doesn't support
+  stream wait values, is held by a host function that blocks until the file
+  I/O finishes. The ROCm runtime runs the host functions of all streams on a
+  single thread, so these transfers run one at a time, and a running transfer
+  delays host functions queued on other streams.
+
+On the fallback path, the data passes through a host bounce buffer one chunk
+at a time (see ``HIPFILE_ASYNC_BUFFER_SIZE`` in
+:doc:`/reference/hipFile-environment-variables`). The copies between the
+bounce buffer and device memory run on the stream the transfer was queued on.
+Asynchronous I/O doesn't use any other stream.
+
+If a fastpath transfer fails in a way the fallback path can handle, hipFile
+retries it on the fallback path, still in stream order.
+
+On the default stream (a null stream handle, ``hipStreamPerThread``, or
+``hipStreamLegacy``), the call is synchronous instead: it synchronizes the
+stream, runs the transfer, and returns only after the transfer has finished,
+with the result already written to ``bytes_read_p`` or ``bytes_written_p``.
+This matches cuFile's documented behavior for the default stream. Registering
+or deregistering the default stream does nothing and returns success.
+
+Asynchronous I/O accepts only device memory. ``hipFileReadAsync()`` and
+``hipFileWriteAsync()`` return ``hipFileAsyncNotSupported`` for a buffer
+registered from host memory; use the synchronous ``hipFileRead()`` and
+``hipFileWrite()`` for host buffers.
+
 Stream registration flags
 ===========================
 
