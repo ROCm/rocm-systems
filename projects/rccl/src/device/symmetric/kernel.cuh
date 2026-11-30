@@ -45,7 +45,8 @@ template <bool EnableProfiler>
 __device__ __forceinline__ void ncclSymkRun_AllGather_ST(struct ncclSymkDevWorkArgs const* args);
 template <bool EnableProfiler>
 __device__ __forceinline__ void ncclSymkRun_AllGather_STMC(struct ncclSymkDevWorkArgs const* args);
-template <bool EnableProfiler>
+// [RCCL] OneWaitTierFloor: the small-shard instance (RCCL_AG_SYMK_SMALL_SHARD_MAX_BYTES); false is the default kernel.
+template <bool EnableProfiler, bool OneWaitTierFloor = false>
 __device__ __forceinline__ void ncclSymkRun_AllGather_TmaST(struct ncclSymkDevWorkArgs const* args);
 template <bool EnableProfiler>
 __device__ __forceinline__ void ncclSymkRun_AllGather_TmaSTMC(struct ncclSymkDevWorkArgs const* args);

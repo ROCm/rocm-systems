@@ -2838,6 +2838,127 @@ TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_NonTmaKernel_UndersizedGrantAn
   EXPECT_EQ(scene.plan->threadPerBlock, kWarps * kSymTmaWaveSize);
 }
 
+// ---- AllGather_TmaST small-shard instance: launched per call when the batch's largest per-rank shard fits ----
+//
+// ncclSymkAgTmaSmallShardInit() (sym-kernels-test.cc) fills these symkState fields; here they are set directly, as
+// init leaves them, at the default 2 MiB bound.
+constexpr size_t kAgTmaShardMax = 2097152;
+
+class AgTmaSmallShardScene : public SymmetricTaskScheduler_Scene {
+ public:
+  AgTmaSmallShardScene() {
+    ncclSymkKernelList[0] = &defaultFn;
+    ncclSymkKernelListProfile[0] = &defaultProfileFn;
+    comm->symkState.agTmaSmallShardKernel = &smallShardFn;
+    comm->symkState.agTmaSmallShardKernelProfile = &smallShardProfileFn;
+    comm->symkState.agTmaSmallShardMaxBytes = kAgTmaShardMax;
+  }
+  // One AllGather_TmaST task whose per-rank shard is `count` elements of `datatype`.
+  ncclTaskColl MakeTask(size_t count, ncclDataType_t datatype = ncclInt8) {
+    ncclTaskColl task = SymmetricTaskScheduler_MakeTask();
+    task.devFuncId = ncclSymkKernelId_AllGather_TmaST;
+    task.nWarps = ncclSymkWarpsPerBlock;
+    task.datatype = datatype;
+    task.count = count;
+    return task;
+  }
+  ncclResult_t Schedule() { return ncclSymmetricTaskScheduler(comm.get(), &symTaskQueue, plan.get()); }
+
+  int defaultFn = 0, defaultProfileFn = 0, smallShardFn = 0, smallShardProfileFn = 0;
+};
+
+TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_AgTmaShardAtBound_LaunchesSmallShardInstance) {
+  AgTmaSmallShardScene scene;
+  ncclTaskColl task = scene.MakeTask(kAgTmaShardMax);
+  ncclIntruQueueEnqueue(&scene.symTaskQueue, &task);
+  EXPECT_EQ(scene.Schedule(), ncclSuccess);
+  EXPECT_EQ(scene.plan->kernelFn, static_cast<void*>(&scene.smallShardFn));
+}
+
+TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_AgTmaShardOneByteOverBound_LaunchesDefault) {
+  AgTmaSmallShardScene scene;
+  ncclTaskColl task = scene.MakeTask(kAgTmaShardMax + 1);
+  ncclIntruQueueEnqueue(&scene.symTaskQueue, &task);
+  EXPECT_EQ(scene.Schedule(), ncclSuccess);
+  EXPECT_EQ(scene.plan->kernelFn, static_cast<void*>(&scene.defaultFn));
+}
+
+// The bound is in bytes: a float shard of bound / 4 elements fits, one element more does not.
+TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_AgTmaShard_MeasuredInBytesNotElements) {
+  {
+    AgTmaSmallShardScene scene;
+    ncclTaskColl task = scene.MakeTask(kAgTmaShardMax / sizeof(float), ncclFloat32);
+    ncclIntruQueueEnqueue(&scene.symTaskQueue, &task);
+    EXPECT_EQ(scene.Schedule(), ncclSuccess);
+    EXPECT_EQ(scene.plan->kernelFn, static_cast<void*>(&scene.smallShardFn));
+  }
+  {
+    AgTmaSmallShardScene scene;
+    ncclTaskColl task = scene.MakeTask(kAgTmaShardMax / sizeof(float) + 1, ncclFloat32);
+    ncclIntruQueueEnqueue(&scene.symTaskQueue, &task);
+    EXPECT_EQ(scene.Schedule(), ncclSuccess);
+    EXPECT_EQ(scene.plan->kernelFn, static_cast<void*>(&scene.defaultFn));
+  }
+}
+
+// One launch runs the whole batch, so a single large shard anywhere in it keeps the default kernel.
+TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_AgTmaShard_LargestTaskInBatchDecides) {
+  AgTmaSmallShardScene scene;
+  auto tasks = SymmetricTaskScheduler_EnqueueBatch(&scene.symTaskQueue, 3, ncclSymkKernelId_AllGather_TmaST,
+                                                    /*lastIsSymLast=*/1);
+  for (ncclTaskColl& task : tasks) {
+    task.nWarps = ncclSymkWarpsPerBlock;
+    task.count = 4096;
+  }
+  tasks[1].count = kAgTmaShardMax + 1;
+  EXPECT_EQ(scene.Schedule(), ncclSuccess);
+  EXPECT_EQ(scene.plan->kernelFn, static_cast<void*>(&scene.defaultFn));
+}
+
+// RCCL_AG_SYMK_SMALL_SHARD_MAX_BYTES=0, or an instance that did not load: even a tiny shard runs the default.
+TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_AgTmaNoInstance_LaunchesDefault) {
+  AgTmaSmallShardScene scene;
+  scene.comm->symkState.agTmaSmallShardKernel = nullptr;
+  scene.comm->symkState.agTmaSmallShardKernelProfile = nullptr;
+  scene.comm->symkState.agTmaSmallShardMaxBytes = 0;
+  ncclTaskColl task = scene.MakeTask(1024);
+  ncclIntruQueueEnqueue(&scene.symTaskQueue, &task);
+  EXPECT_EQ(scene.Schedule(), ncclSuccess);
+  EXPECT_EQ(scene.plan->kernelFn, static_cast<void*>(&scene.defaultFn));
+}
+
+TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_AgTmaShardFits_ProfilerEnabled_LaunchesProfileSibling) {
+  AgTmaSmallShardScene scene;
+  ScopedHook pluginHook(g_profilerPluginLoaded, []() { return true; });
+  ncclTaskColl task = scene.MakeTask(kAgTmaShardMax);
+  task.eActivationMask = ncclProfileKernelCh;
+  ncclIntruQueueEnqueue(&scene.symTaskQueue, &task);
+  EXPECT_EQ(scene.Schedule(), ncclSuccess);
+  EXPECT_EQ(scene.plan->kernelFn, static_cast<void*>(&scene.smallShardProfileFn));
+}
+
+// No profile sibling: a profiled call keeps the default kernel's profile variant rather than drop instrumentation.
+TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_AgTmaShardFits_NoProfileSibling_LaunchesDefaultProfile) {
+  AgTmaSmallShardScene scene;
+  scene.comm->symkState.agTmaSmallShardKernelProfile = nullptr;
+  ScopedHook pluginHook(g_profilerPluginLoaded, []() { return true; });
+  ncclTaskColl task = scene.MakeTask(kAgTmaShardMax);
+  task.eActivationMask = ncclProfileKernelCh;
+  ncclIntruQueueEnqueue(&scene.symTaskQueue, &task);
+  EXPECT_EQ(scene.Schedule(), ncclSuccess);
+  EXPECT_EQ(scene.plan->kernelFn, static_cast<void*>(&scene.defaultProfileFn));
+}
+
+// Only AllGather_TmaST has the instance: another kernel with a fitting shard keeps its own function.
+TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_AgTmaSmallShard_OtherKernelUnaffected) {
+  AgTmaSmallShardScene scene;
+  ncclTaskColl task = scene.MakeTask(1024);
+  task.devFuncId = ncclSymkKernelId_AllGather_LL;
+  ncclIntruQueueEnqueue(&scene.symTaskQueue, &task);
+  EXPECT_EQ(scene.Schedule(), ncclSuccess);
+  EXPECT_EQ(scene.plan->kernelFn, static_cast<void*>(&scene.defaultFn));
+}
+
 // Head task's nMaxChannels(60) differs from the rest of the batch(kSymSchedBigBatchChannels=100): the batch fits
 // 4 KB only with 60 channels, so success proves the value comes from headTask, not a std::max across the batch.
 TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_NMaxChannels_DerivedFromHeadTask_FeedsArgsSize) {
