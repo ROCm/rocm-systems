@@ -10,7 +10,8 @@
  *
  * DdaIpcMPI_IndexData: every rank sends rank- and index-dependent data, so each element and each slice of the result
  * is distinct. A per-rank constant fill sums to the same value everywhere and hides a kernel that reads or writes the
- * wrong offset. AlltoAll runs in place and out of place, back to back, across the 8 KiB/peer grid edge and the DDA cap.
+ * wrong offset. AlltoAll runs in place and out of place, back to back, across the 8 KiB/peer grid edge and the DDA cap;
+ * its data changes per call, so stale peer scratch never holds the next call's words.
  *
  * DdaIpcMPI_CommLifecycle: DDA IPC must come up on a communicator created after another one is destroyed. It needs
  * cuMem, and NCCL_CUMEM_ENABLE is cached at the first read, so run this suite in its own process.
@@ -26,10 +27,13 @@
 #include <hip/hip_runtime.h>
 #include <mpi.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <iterator>
 #include <string>
-#include <utility>
+#include <thread>
 #include <vector>
 
 #include "DeviceBufferHelpers.hpp"
@@ -70,9 +74,14 @@ constexpr size_t kA2aStagingPerPeerBytes[] = {
   512ULL << 10,         // 4 MiB total
 };
 
-// Byte i of the chunk rank src sends to rank dst; differs per pair and index so a misplaced chunk fails.
-uint8_t a2aStagingPattern(int src, int dst, size_t i) {
-  return static_cast<uint8_t>(src * 31 + dst * 7 + i);
+// How long the late rank of an AlltoAll staging round waits before it enqueues, so its peers' kernels spin first.
+constexpr std::chrono::milliseconds kA2aLateRankDelay{20};
+
+// Word i of the chunk rank src sends to rank dst in call `call`. The odd multiplier keeps every word of a chunk
+// distinct, and src, dst and call shift the whole sequence, so a misplaced, stale or wrong-call word fails.
+uint32_t a2aStagingWord(int src, int dst, size_t i, int call) {
+  return static_cast<uint32_t>(i) * 2654435761u + static_cast<uint32_t>(src) * 0x01000193u +
+         static_cast<uint32_t>(dst) * 0x00010001u + static_cast<uint32_t>(call) * 0x7F4A7C15u;
 }
 
 struct IndexCase {
@@ -139,6 +148,8 @@ class DdaIpcMPI_IndexData : public MPITestBase {
 protected:
   int rank_ = 0;
   int nRanks_ = 0;
+  // Salts each call's data. Every rank runs the same calls, so it advances identically everywhere.
+  int call_ = 0;
 
   void SetUp() override {
     MPITestBase::SetUp();
@@ -238,14 +249,17 @@ protected:
     }
   }
 
-  // Launches every DDA IPC size back to back, syncs once, then checks each result.
-  void runAlltoAllStaging(bool inPlace) {
+  // Fills every case and checks its selection first, then enqueues the DDA IPC calls back to back with no synchronous
+  // copy in between, syncs once and checks each result. lateRank waits kA2aLateRankDelay before it enqueues.
+  void runAlltoAllStaging(const std::vector<size_t>& perPeerBytes, bool inPlace, int lateRank) {
     ncclComm* comm = getActiveCommunicator();
     const size_t ddaMax = rcclDdaVmmThreshold(comm, ncclFuncAlltoAll);
     const size_t kernelCopyMax =
       comm->archThresholds != nullptr ? comm->archThresholds->ddaA2aIpcKernelCopyMaxBytes : 0;
+    std::vector<size_t> offsets;
     size_t arenaBytes = 0;
-    for (size_t perPeer : kA2aStagingPerPeerBytes) {
+    for (size_t perPeer : perPeerBytes) {
+      offsets.push_back(arenaBytes);
       arenaBytes += perPeer * static_cast<size_t>(nRanks_);
     }
     void* sendArena = nullptr;
@@ -259,16 +273,19 @@ protected:
       ASSERT_MPI_EQ(hipSuccess, hipMemset(recvArena, 0xA5, arenaBytes));
     }
 
-    std::vector<std::pair<size_t, size_t>> launched;  // {arena offset, bytes per peer} of each DDA IPC call
+    struct A2aCall {
+      size_t offset;
+      size_t perPeer;
+      int call;
+    };
+    std::vector<A2aCall> calls;
     int inKernel = 0;
     int preKernel = 0;
-    size_t offset = 0;
-    for (size_t perPeer : kA2aStagingPerPeerBytes) {
+    for (size_t i = 0; i < perPeerBytes.size(); ++i) {
+      const size_t perPeer = perPeerBytes[i];
       const size_t total = perPeer * static_cast<size_t>(nRanks_);
-      const size_t at = offset;
-      offset += total;
-      char* send = static_cast<char*>(sendArena) + at;
-      char* recv = static_cast<char*>(recvArena) + at;
+      char* send = static_cast<char*>(sendArena) + offsets[i];
+      char* recv = static_cast<char*>(recvArena) + offsets[i];
       const size_t count = perPeer / sizeof(float);
       int algo = -1;
       int protocol = -1;
@@ -283,18 +300,18 @@ protected:
         continue;
       }
       const int rank = rank_;
-      ASSERT_MPI_EQ(hipSuccess, initializeBufferWithPattern<uint8_t>(send, total, [=](size_t i) {
-                      return a2aStagingPattern(rank, static_cast<int>(i / perPeer), i % perPeer);
+      const int call = call_++;
+      const size_t wordsPerPeer = perPeer / sizeof(uint32_t);
+      ASSERT_MPI_EQ(hipSuccess, initializeBufferWithPattern<uint32_t>(send, total / sizeof(uint32_t), [=](size_t w) {
+                      return a2aStagingWord(rank, static_cast<int>(w / wordsPerPeer), w % wordsPerPeer, call);
                     }));
-      ASSERT_MPI_EQ(ncclSuccess, ncclAlltoAll(send, recv, count, ncclFloat32, comm, getActiveStream()));
-      launched.emplace_back(at, perPeer);
+      calls.push_back({offsets[i], perPeer, call});
       if (dda::common::ddaAlltoAllIpcStagesInKernel(perPeer, total, kernelCopyMax)) {
         ++inKernel;
       } else {
         ++preKernel;
       }
     }
-    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
     EXPECT_GT(inKernel, 0) << "no case staged in the kernel";
     if (kernelCopyMax >= ddaMax) {
       // A kernel-copy cap at the DDA cap keeps every DDA IPC AlltoAll to one kernel.
@@ -303,25 +320,39 @@ protected:
       EXPECT_GT(preKernel, 0) << "no case staged before the launch";
     }
 
+    // The fills above are synchronous; every launch below is queued without a sync or copy in between.
+    if (rank_ == lateRank) {
+      std::this_thread::sleep_for(kA2aLateRankDelay);
+    }
+    for (const A2aCall& c : calls) {
+      void* send = static_cast<char*>(sendArena) + c.offset;
+      void* recv = static_cast<char*>(recvArena) + c.offset;
+      ASSERT_MPI_EQ(ncclSuccess,
+                    ncclAlltoAll(send, recv, c.perPeer / sizeof(float), ncclFloat32, comm, getActiveStream()));
+    }
+    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+
     bool ok = true;
     std::string detail;
-    for (const std::pair<size_t, size_t>& call : launched) {
-      const size_t perPeer = call.second;
+    for (const A2aCall& c : calls) {
+      const size_t wordsPerPeer = c.perPeer / sizeof(uint32_t);
       const int rank = rank_;
+      const int call = c.call;
       size_t badIdx = 0;
-      uint8_t want = 0;
-      uint8_t got = 0;
-      if (!verifyBufferData<uint8_t>(
-            static_cast<char*>(recvArena) + call.first, perPeer * static_cast<size_t>(nRanks_),
-            [=](size_t i) { return a2aStagingPattern(static_cast<int>(i / perPeer), rank, i % perPeer); }, 0, 0.0,
-            &badIdx, &want, &got)) {
+      uint32_t want = 0;
+      uint32_t got = 0;
+      if (!verifyBufferData<uint32_t>(
+            static_cast<char*>(recvArena) + c.offset, wordsPerPeer * static_cast<size_t>(nRanks_),
+            [=](size_t w) { return a2aStagingWord(static_cast<int>(w / wordsPerPeer), rank, w % wordsPerPeer, call); },
+            0, 0.0, &badIdx, &want, &got)) {
         ok = false;
-        detail = "perPeerBytes=" + std::to_string(perPeer) + " recv[" + std::to_string(badIdx) + "] = " +
+        detail = "perPeerBytes=" + std::to_string(c.perPeer) + " recv word[" + std::to_string(badIdx) + "] = " +
                  std::to_string(got) + ", expected " + std::to_string(want);
         break;
       }
     }
-    const std::string tag = inPlace ? "AlltoAll in-place" : "AlltoAll out-of-place";
+    const std::string tag = std::string(inPlace ? "AlltoAll in-place" : "AlltoAll out-of-place") + " late rank " +
+                            std::to_string(lateRank);
     EXPECT_TRUE(ok) << "Rank " << rank_ << ": " << tag << ": " << detail;
     int badRanks = ok ? 0 : 1;
     MPI_Allreduce(MPI_IN_PLACE, &badRanks, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
@@ -366,13 +397,19 @@ TEST_F(DdaIpcMPI_IndexData, ReduceScatter) {
   runReduceScatter({{ncclFloat32, 1024}, {ncclFloat32, 65536}, {ncclBfloat16, 8192}});
 }
 
-// Each rank sends chunk p of its buffer to peer p. rccl-tests never checks in-place AlltoAll data.
+// Each rank sends chunk p of its buffer to peer p. rccl-tests never checks in-place AlltoAll data. Rounds rotate the
+// size order, so the grid changes from call to call, and make a different rank enqueue late.
 TEST_F(DdaIpcMPI_IndexData, AlltoAllKernelStaging) {
-  for (bool inPlace : {false, true}) {
-    runAlltoAllStaging(inPlace);
-    if (HasFailure() || IsSkipped()) {
-      return;
+  constexpr int kRounds = 4;
+  std::vector<size_t> perPeerBytes(std::begin(kA2aStagingPerPeerBytes), std::end(kA2aStagingPerPeerBytes));
+  for (int round = 0; round < kRounds; ++round) {
+    for (bool inPlace : {false, true}) {
+      runAlltoAllStaging(perPeerBytes, inPlace, /*lateRank=*/round % nRanks_);
+      if (HasFailure() || IsSkipped()) {
+        return;
+      }
     }
+    std::rotate(perPeerBytes.begin(), perPeerBytes.begin() + 1, perPeerBytes.end());
   }
 }
 
