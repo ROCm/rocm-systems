@@ -3,7 +3,6 @@
 
 #include "rocjitsu/vm/amdgpu/pci/vram_store.h"
 
-#include "util/host_target.h"
 #include "util/log.h"
 #include "util/shared_memory.h"
 
@@ -19,7 +18,8 @@
 
 namespace rocjitsu {
 
-VramStore::VramStore(const std::string &name, uint64_t bytes, uint64_t aperture_bytes)
+VramStore::VramStore(const std::string &name, uint64_t bytes, uint64_t aperture_bytes,
+                     Access access)
     : bytes_(bytes), aperture_bytes_(aperture_bytes) {
   if (bytes_ == 0 || aperture_bytes_ == 0 || aperture_bytes_ > bytes_ ||
       bytes_ > static_cast<uint64_t>(std::numeric_limits<off_t>::max())) {
@@ -38,15 +38,19 @@ VramStore::VramStore(const std::string &name, uint64_t bytes, uint64_t aperture_
     return;
   }
 
-#if RJ_HOST_ARCH_X86_64
-  void *mapped = ::mmap(nullptr, aperture_bytes_, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
-  if (mapped == MAP_FAILED) {
-    util::Logger::warn(std::format("{}: cannot map the video memory aperture", name));
-    ::close(fd_);
-    fd_ = -1;
-    return;
+  // Not mapped where util/shared_memory.h has no implementation: its accessors
+  // are the only ones allowed on a mapping, and without one every range takes
+  // the file path below.
+  if (kCanMapAperture && access == Access::MappedAperture) {
+    void *mapped = ::mmap(nullptr, aperture_bytes_, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
+    if (mapped == MAP_FAILED) {
+      util::Logger::warn(std::format("{}: cannot map the video memory aperture", name));
+      ::close(fd_);
+      fd_ = -1;
+      return;
+    }
+    mapping_ = static_cast<std::byte *>(mapped);
   }
-  mapping_ = static_cast<std::byte *>(mapped);
 
   // Sealed because the descriptor is shared with a client that could otherwise
   // shrink it and leave this process reading past the end of the file.
@@ -57,13 +61,14 @@ VramStore::VramStore(const std::string &name, uint64_t bytes, uint64_t aperture_
   // process.
   if (::fcntl(fd_, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) != 0) {
     util::Logger::warn(std::format("{}: cannot seal the video memory backing", name));
-    ::munmap(mapping_, aperture_bytes_);
-    mapping_ = nullptr;
+    if (mapping_ != nullptr) {
+      ::munmap(mapping_, aperture_bytes_);
+      mapping_ = nullptr;
+    }
     ::close(fd_);
     fd_ = -1;
     return;
   }
-#endif // RJ_HOST_ARCH_X86_64
 }
 
 VramStore::~VramStore() {
@@ -97,8 +102,12 @@ bool VramStore::read_all(std::span<std::byte> bytes, uint64_t at) const {
   // The part of a range that begins inside the aperture is mapped here and by
   // the VMM, so it is loaded through the mapping like any other; a transfer by
   // file offset would be a plain access to those bytes.
+  // Skipped when nothing is mapped there: with no mapping at all there is no
+  // pointer to offset.
   std::size_t done = mapped_prefix(at, bytes.size());
-  util::load_once(bytes.data(), mapping_ + at, done);
+  if (done != 0) {
+    util::load_once(bytes.data(), mapping_ + at, done);
+  }
   while (done < bytes.size()) {
     const ssize_t read =
         ::pread(fd_, bytes.data() + done, bytes.size() - done, static_cast<off_t>(at + done));
@@ -136,7 +145,9 @@ bool VramStore::write_all(std::span<const std::byte> bytes, uint64_t at) {
     return false;
   }
   std::size_t done = mapped_prefix(at, bytes.size());
-  util::store_once(mapping_ + at, bytes.data(), done);
+  if (done != 0) {
+    util::store_once(mapping_ + at, bytes.data(), done);
+  }
   while (done < bytes.size()) {
     const ssize_t wrote =
         ::pwrite(fd_, bytes.data() + done, bytes.size() - done, static_cast<off_t>(at + done));

@@ -408,19 +408,15 @@ inline void shared_store_word(std::byte *shared, std::size_t width, uint64_t val
 
 #else // !RJ_HOST_ARCH_X86_64
 
-// Stub implementations for non-x86-64.  The VRAM aperture is never mapped on
-// these hosts (vram_store.cpp gates mmap() on RJ_HOST_ARCH_X86_64), so the stubs are
-// dead code but must compile to let the locked pread/pwrite path build on
-// every Linux target supported by TheRock.
+// Stubs for hosts without an implementation. Nothing maps shared bytes there
+// (VramStore serves every range by file offset when it cannot map), so these
+// are never reached; they exist so that the callers compile on every Linux
+// target TheRock builds for.
 namespace util {
 
-inline void store_once(std::byte *dst, const std::byte *src, std::size_t n) {
-  std::memcpy(dst, src, n);
-}
+inline void store_once(std::byte *, const std::byte *, std::size_t) { std::abort(); }
 
-inline void load_once(std::byte *dst, const std::byte *src, std::size_t n) {
-  std::memcpy(dst, src, n);
-}
+inline void load_once(std::byte *, const std::byte *, std::size_t) { std::abort(); }
 
 [[nodiscard]] inline bool is_shared_word(const std::byte *, std::size_t) { return false; }
 

@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -71,10 +72,15 @@ void overlay(std::vector<std::byte> &model, std::span<const std::byte> bytes, ui
 /// @brief A usable store, half of which lies past the mapped window.
 /// @details Memory twice the size of the aperture gives every test a range
 /// inside the window, a range past it, and the boundary between the two.
-class VramStorePlainAccess : public ::testing::Test {
+///
+/// Run once for each way a store reaches its aperture. A store that maps
+/// nothing is all a host without util/shared_memory.h has, and it owes callers
+/// everything the mapped one does, so it gets the same tests.
+class VramStorePlainAccess : public ::testing::TestWithParam<rocjitsu::VramStore::Access> {
 protected:
   void SetUp() override {
     ASSERT_TRUE(vram_.usable());
+    ASSERT_EQ(vram_.maps_aperture(), GetParam() == rocjitsu::VramStore::Access::MappedAperture);
     void *mapped =
         ::mmap(nullptr, kApertureBytes, PROT_READ | PROT_WRITE, MAP_SHARED, vram_.fd(), 0);
     ASSERT_NE(mapped, MAP_FAILED);
@@ -119,13 +125,13 @@ protected:
     return ::testing::AssertionSuccess();
   }
 
-  rocjitsu::VramStore vram_{"plain-access-vram", kMemoryBytes, kApertureBytes};
+  rocjitsu::VramStore vram_{"plain-access-vram", kMemoryBytes, kApertureBytes, GetParam()};
   /// @brief This test's own mapping of the aperture, as a peer handed the
   ///        descriptor would make. Only for use while no other thread runs.
   std::span<std::byte> peer_window_;
 };
 
-TEST_F(VramStorePlainAccess, WordsInsideTheApertureRoundTripAtEveryAlignment) {
+TEST_P(VramStorePlainAccess, WordsInsideTheApertureRoundTripAtEveryAlignment) {
   std::vector<std::byte> model(kMemoryBytes);
   constexpr uint64_t kFirstWord = 0x340;
   constexpr uint64_t kSpacing = 0x10;
@@ -156,7 +162,7 @@ TEST_F(VramStorePlainAccess, WordsInsideTheApertureRoundTripAtEveryAlignment) {
   EXPECT_TRUE(memory_matches(model));
 }
 
-TEST_F(VramStorePlainAccess, BuffersOfEveryShortLengthAndAlignmentRoundTripInsideTheAperture) {
+TEST_P(VramStorePlainAccess, BuffersOfEveryShortLengthAndAlignmentRoundTripInsideTheAperture) {
   constexpr uint64_t kRegion = 0x200;
   constexpr std::size_t kLongestBuffer = 40;
   // Read back this far either side of the region, to see that a store of any
@@ -182,7 +188,7 @@ TEST_F(VramStorePlainAccess, BuffersOfEveryShortLengthAndAlignmentRoundTripInsid
   EXPECT_TRUE(memory_matches(model));
 }
 
-TEST_F(VramStorePlainAccess, ReadsInsideTheApertureObserveStoresMadeByAPeer) {
+TEST_P(VramStorePlainAccess, ReadsInsideTheApertureObserveStoresMadeByAPeer) {
   constexpr uint64_t kMappedStoreAt = 0x503;
   const std::vector<std::byte> mapped_store = patterned_bytes(37, 1);
   std::ranges::copy(mapped_store, peer_window_.begin() + kMappedStoreAt);
@@ -203,7 +209,7 @@ TEST_F(VramStorePlainAccess, ReadsInsideTheApertureObserveStoresMadeByAPeer) {
   EXPECT_EQ(observed_word, expected_word);
 }
 
-TEST_F(VramStorePlainAccess, WholeApertureAndWholeMemoryRoundTrip) {
+TEST_P(VramStorePlainAccess, WholeApertureAndWholeMemoryRoundTrip) {
   std::vector<std::byte> model(kMemoryBytes);
   const std::vector<std::byte> whole_aperture = patterned_bytes(kApertureBytes, 5);
   ASSERT_TRUE(vram_.write_all(whole_aperture, 0));
@@ -221,7 +227,7 @@ TEST_F(VramStorePlainAccess, WholeApertureAndWholeMemoryRoundTrip) {
   EXPECT_TRUE(memory_matches(whole_memory));
 }
 
-TEST_F(VramStorePlainAccess, RangesStraddlingTheApertureEndReachBothSidesOfIt) {
+TEST_P(VramStorePlainAccess, RangesStraddlingTheApertureEndReachBothSidesOfIt) {
   std::vector<std::byte> model(kMemoryBytes);
 
   constexpr uint64_t kBufferAt = kApertureBytes - 11;
@@ -243,7 +249,7 @@ TEST_F(VramStorePlainAccess, RangesStraddlingTheApertureEndReachBothSidesOfIt) {
   EXPECT_TRUE(memory_matches(model));
 }
 
-TEST_F(VramStorePlainAccess, RangesInsideAndAcrossTheApertureEndObserveEachOthersStores) {
+TEST_P(VramStorePlainAccess, RangesInsideAndAcrossTheApertureEndObserveEachOthersStores) {
   constexpr uint64_t kLastWordInAperture = kApertureBytes - sizeof(uint32_t);
   constexpr uint32_t kInside = 0x11223344;
   constexpr uint32_t kOutside = 0x55667788;
@@ -264,7 +270,7 @@ TEST_F(VramStorePlainAccess, RangesInsideAndAcrossTheApertureEndObserveEachOther
   EXPECT_EQ(outside, kReplacement[1]);
 }
 
-TEST_F(VramStorePlainAccess, RangesBeyondTheApertureRoundTripAndAreSharedWithTheDescriptor) {
+TEST_P(VramStorePlainAccess, RangesBeyondTheApertureRoundTripAndAreSharedWithTheDescriptor) {
   std::vector<std::byte> model(kMemoryBytes);
 
   constexpr uint64_t kLastWordInMemory = kMemoryBytes - sizeof(uint32_t);
@@ -304,7 +310,7 @@ TEST_F(VramStorePlainAccess, RangesBeyondTheApertureRoundTripAndAreSharedWithThe
   EXPECT_TRUE(same_bytes(observed, descriptor_store));
 }
 
-TEST_F(VramStorePlainAccess, EmptyRangesAreAcceptedAnywhereInMemoryAndStoreNothing) {
+TEST_P(VramStorePlainAccess, EmptyRangesAreAcceptedAnywhereInMemoryAndStoreNothing) {
   // A caller with nothing to transfer hands over a span with no storage behind
   // it, so the store may not touch the pointer either.
   constexpr std::array<uint64_t, 5> kOffsetsInMemory{0, 0x7ff, kApertureBytes, kApertureBytes + 1,
@@ -319,7 +325,7 @@ TEST_F(VramStorePlainAccess, EmptyRangesAreAcceptedAnywhereInMemoryAndStoreNothi
   EXPECT_TRUE(memory_matches(std::vector<std::byte>(kMemoryBytes)));
 }
 
-TEST_F(VramStorePlainAccess, RangesLeavingMemoryAreRefusedAndStoreNothing) {
+TEST_P(VramStorePlainAccess, RangesLeavingMemoryAreRefusedAndStoreNothing) {
   std::vector<std::byte> model(kMemoryBytes);
   const std::vector<std::byte> last_bytes = patterned_bytes(16, 11);
   const uint64_t last_bytes_at = kMemoryBytes - last_bytes.size();
@@ -354,7 +360,7 @@ TEST_F(VramStorePlainAccess, RangesLeavingMemoryAreRefusedAndStoreNothing) {
   EXPECT_TRUE(memory_matches(model));
 }
 
-TEST_F(VramStorePlainAccess, PlainAndAtomicAccessorsAddressTheSameMemory) {
+TEST_P(VramStorePlainAccess, PlainAndAtomicAccessorsAddressTheSameMemory) {
   constexpr std::array<uint64_t, 2> kWordOffsets{0x600, 0x1600};
   constexpr uint32_t kPlain = 0x11223344;
   constexpr uint32_t kExchanged = 0x55667788;
@@ -380,15 +386,51 @@ TEST_F(VramStorePlainAccess, PlainAndAtomicAccessorsAddressTheSameMemory) {
   }
 }
 
+// A peer that could resize the file would leave the store reading and writing
+// past its end, whichever way the store reaches it.
+TEST_P(VramStorePlainAccess, TheDescriptorIsSealedAgainstResizing) {
+  const int seals = ::fcntl(vram_.fd(), F_GET_SEALS);
+  ASSERT_NE(seals, -1);
+  constexpr int kExpected = F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL;
+  EXPECT_EQ(seals & kExpected, kExpected);
+  EXPECT_NE(::ftruncate(vram_.fd(), static_cast<off_t>(kMemoryBytes / 2)), 0);
+  EXPECT_NE(::ftruncate(vram_.fd(), static_cast<off_t>(kMemoryBytes * 2)), 0);
+}
+
+TEST(VramStoreAccess, MapsTheApertureOnlyWhereTheHostCanAndTheCallerAsks) {
+  using Access = rocjitsu::VramStore::Access;
+  rocjitsu::VramStore by_default("default-vram", kMemoryBytes, kApertureBytes);
+  ASSERT_TRUE(by_default.usable());
+  EXPECT_EQ(by_default.maps_aperture(), rocjitsu::VramStore::kCanMapAperture);
+
+  // Asking for a mapping on a host that has none yields a usable store, not a
+  // failure: such a host has to bring the device up too.
+  rocjitsu::VramStore mapped("mapped-vram", kMemoryBytes, kApertureBytes, Access::MappedAperture);
+  ASSERT_TRUE(mapped.usable());
+  EXPECT_EQ(mapped.maps_aperture(), rocjitsu::VramStore::kCanMapAperture);
+
+  rocjitsu::VramStore file_only("file-only-vram", kMemoryBytes, kApertureBytes, Access::FileOnly);
+  ASSERT_TRUE(file_only.usable());
+  EXPECT_FALSE(file_only.maps_aperture());
+}
+
 TEST(VramStoreUnusable, RefusesEveryPlainAccess) {
   struct Sizing {
     uint64_t bytes;
     uint64_t aperture_bytes;
+    rocjitsu::VramStore::Access access;
   };
-  constexpr std::array<Sizing, 3> kUnusableSizings{{{0x2000, 0}, {0x1000, 0x2000}, {0, 0}}};
+  using Access = rocjitsu::VramStore::Access;
+  constexpr std::array<Sizing, 6> kUnusableSizings{{{0x2000, 0, Access::MappedAperture},
+                                                    {0x1000, 0x2000, Access::MappedAperture},
+                                                    {0, 0, Access::MappedAperture},
+                                                    {0x2000, 0, Access::FileOnly},
+                                                    {0x1000, 0x2000, Access::FileOnly},
+                                                    {0, 0, Access::FileOnly}}};
   for (const Sizing &sizing : kUnusableSizings) {
-    rocjitsu::VramStore vram("unusable-vram", sizing.bytes, sizing.aperture_bytes);
+    rocjitsu::VramStore vram("unusable-vram", sizing.bytes, sizing.aperture_bytes, sizing.access);
     ASSERT_FALSE(vram.usable());
+    EXPECT_FALSE(vram.maps_aperture());
     uint32_t value = 0;
     std::array<std::byte, 8> buffer{};
     EXPECT_FALSE(vram.read(0, value));
@@ -409,6 +451,17 @@ constexpr uint32_t kExchangeRaceRounds = 20000;
 /// rounds even with the word placed to favour it. There are enough rounds that
 /// a whole run seldom misses.
 constexpr uint32_t kLongStoreExchangeRaceRounds = 100000;
+
+/// @brief Rounds for such a race against a store that reaches its aperture by
+///        @p access.
+/// @details A store with no mapping serves each access with system calls under
+/// its mutex, so a round costs far more there and an exchange cannot land
+/// inside a store at all. A fraction of the rounds exercises that path without
+/// running every such test to the time limit.
+constexpr uint32_t long_store_exchange_race_rounds(rocjitsu::VramStore::Access access) {
+  return access == rocjitsu::VramStore::Access::MappedAperture ? kLongStoreExchangeRaceRounds
+                                                               : kLongStoreExchangeRaceRounds / 20;
+}
 
 /// @brief How long a race goes on for when its rounds are not finished sooner.
 /// @details On an idle host they are, many times over. Two threads that share
@@ -551,7 +604,7 @@ race_plain_store_against_exchange(rocjitsu::VramStore &vram, uint64_t word_offse
   return tally;
 }
 
-TEST_F(VramStorePlainAccess, PlainWordStoreDoesNotUndoAConcurrentCompareExchange) {
+TEST_P(VramStorePlainAccess, PlainWordStoreDoesNotUndoAConcurrentCompareExchange) {
   constexpr uint64_t kWordOffset = 0x100;
   const ExchangeRaceTally tally = race_plain_store_against_exchange(
       vram_, kWordOffset, sizeof(uint32_t), kExchangeRaceRounds,
@@ -561,7 +614,7 @@ TEST_F(VramStorePlainAccess, PlainWordStoreDoesNotUndoAConcurrentCompareExchange
   EXPECT_EQ(tally.undone_exchanges, 0u);
 }
 
-TEST_F(VramStorePlainAccess, PlainQuadwordStoreDoesNotUndoAConcurrentCompareExchange) {
+TEST_P(VramStorePlainAccess, PlainQuadwordStoreDoesNotUndoAConcurrentCompareExchange) {
   constexpr uint64_t kWordOffset = 0x180;
   const ExchangeRaceTally tally = race_plain_store_against_exchange(
       vram_, kWordOffset, sizeof(uint64_t), kExchangeRaceRounds, [this](uint64_t plain) {
@@ -572,12 +625,13 @@ TEST_F(VramStorePlainAccess, PlainQuadwordStoreDoesNotUndoAConcurrentCompareExch
   EXPECT_EQ(tally.undone_exchanges, 0u);
 }
 
-TEST_F(VramStorePlainAccess, PlainStoreAcrossACacheLineDoesNotUndoACompareExchangeOnItsFirstWord) {
+TEST_P(VramStorePlainAccess, PlainStoreAcrossACacheLineDoesNotUndoACompareExchangeOnItsFirstWord) {
   // Eight bytes that begin on the contended word and end in the next line: the
   // store is as long as a quadword but aligned only for a word.
   constexpr uint64_t kWordOffset = last_word_of_the_line_at(0x100);
   const ExchangeRaceTally tally = race_plain_store_against_exchange(
-      vram_, kWordOffset, sizeof(uint32_t), kLongStoreExchangeRaceRounds, [this](uint64_t plain) {
+      vram_, kWordOffset, sizeof(uint32_t), long_store_exchange_race_rounds(GetParam()),
+      [this](uint64_t plain) {
         const std::array<uint32_t, 2> buffer{static_cast<uint32_t>(plain), 0x3333cccc};
         return vram_.write_all(std::as_bytes(std::span(buffer)), kWordOffset);
       });
@@ -586,7 +640,7 @@ TEST_F(VramStorePlainAccess, PlainStoreAcrossACacheLineDoesNotUndoACompareExchan
   EXPECT_EQ(tally.undone_exchanges, 0u);
 }
 
-TEST_F(VramStorePlainAccess, PlainBufferStoreDoesNotUndoACompareExchangeOnAWordItCovers) {
+TEST_P(VramStorePlainAccess, PlainBufferStoreDoesNotUndoACompareExchangeOnAWordItCovers) {
   // The buffer carries one word before the contended one and two after it, so
   // that word is stored along with its neighbours rather than on its own, and
   // the buffer crosses from the contended word's cache line into the next.
@@ -594,7 +648,8 @@ TEST_F(VramStorePlainAccess, PlainBufferStoreDoesNotUndoACompareExchangeOnAWordI
   constexpr uint32_t kWordBefore = 0xaaaa5555;
   constexpr uint32_t kWordAfter = 0x3333cccc;
   const ExchangeRaceTally tally = race_plain_store_against_exchange(
-      vram_, kWordOffset, sizeof(uint32_t), kLongStoreExchangeRaceRounds, [this](uint64_t plain) {
+      vram_, kWordOffset, sizeof(uint32_t), long_store_exchange_race_rounds(GetParam()),
+      [this](uint64_t plain) {
         const std::array<uint32_t, 4> buffer{kWordBefore, static_cast<uint32_t>(plain), kWordAfter,
                                              kWordAfter};
         return vram_.write_all(std::as_bytes(std::span(buffer)), kWordOffset - sizeof(uint32_t));
@@ -611,7 +666,7 @@ TEST_F(VramStorePlainAccess, PlainBufferStoreDoesNotUndoACompareExchangeOnAWordI
   EXPECT_EQ(settled[3], kWordAfter);
 }
 
-TEST_F(VramStorePlainAccess, PlainStoreAcrossTheApertureEndDoesNotUndoACompareExchangeInsideIt) {
+TEST_P(VramStorePlainAccess, PlainStoreAcrossTheApertureEndDoesNotUndoACompareExchangeInsideIt) {
   // The contended word is the last of the aperture. The store begins on the
   // word before it and runs on into memory that is reached by file offset, so
   // it is served in two parts, and the part inside the aperture has to be
@@ -620,7 +675,8 @@ TEST_F(VramStorePlainAccess, PlainStoreAcrossTheApertureEndDoesNotUndoACompareEx
   constexpr uint32_t kWordBefore = 0xaaaa5555;
   constexpr uint32_t kWordAfter = 0x3333cccc;
   const ExchangeRaceTally tally = race_plain_store_against_exchange(
-      vram_, kWordOffset, sizeof(uint32_t), kLongStoreExchangeRaceRounds, [this](uint64_t plain) {
+      vram_, kWordOffset, sizeof(uint32_t), long_store_exchange_race_rounds(GetParam()),
+      [this](uint64_t plain) {
         const std::array<uint32_t, 4> buffer{kWordBefore, static_cast<uint32_t>(plain), kWordAfter,
                                              kWordAfter};
         return vram_.write_all(std::as_bytes(std::span(buffer)), kWordOffset - sizeof(uint32_t));
@@ -637,7 +693,7 @@ TEST_F(VramStorePlainAccess, PlainStoreAcrossTheApertureEndDoesNotUndoACompareEx
   EXPECT_EQ(settled[3], kWordAfter);
 }
 
-TEST_F(VramStorePlainAccess, PlainStoresBesideAWordDoNotDisturbCompareExchangesOnIt) {
+TEST_P(VramStorePlainAccess, PlainStoresBesideAWordDoNotDisturbCompareExchangesOnIt) {
   // The counter is the low half of an eight-byte aligned word. The store after
   // it therefore shares that word with it, and the store before it ends on the
   // byte before it, at an address no wider store is aligned for.
@@ -696,7 +752,7 @@ constexpr uint32_t range_seed(std::size_t owner, uint32_t round) {
   return static_cast<uint32_t>(owner) * 0x10001u + round;
 }
 
-TEST_F(VramStorePlainAccess, ThreadsOnDisjointRangesCompleteAndAgree) {
+TEST_P(VramStorePlainAccess, ThreadsOnDisjointRangesCompleteAndAgree) {
   constexpr std::size_t kRangeBytes = 61;
   constexpr uint32_t kRounds = 2000;
   // Four ranges packed end to end at an odd address inside the aperture, so
@@ -798,7 +854,7 @@ TEST_F(VramStorePlainAccess, ThreadsOnDisjointRangesCompleteAndAgree) {
 // store put back on the mapped path races the other accessors here, and a
 // ThreadSanitizer build reports it. In any build the test also checks what an
 // aligned access promises: that it never sees part of a store.
-TEST_F(VramStorePlainAccess, OverlappingAccessesOfEveryKindAndWidthNeverSplitAnAlignedWord) {
+TEST_P(VramStorePlainAccess, OverlappingAccessesOfEveryKindAndWidthNeverSplitAnAlignedWord) {
   constexpr uint64_t kQuadword = 0x100;
   constexpr uint64_t kHighWord = kQuadword + sizeof(uint32_t);
   constexpr uint32_t kRounds = 20000;
@@ -913,7 +969,7 @@ TEST_F(VramStorePlainAccess, OverlappingAccessesOfEveryKindAndWidthNeverSplitAnA
 // checks what the fill may rely on with no lock: the words nobody stores stay
 // intact, each stored word is one of the values its writer stored, in the
 // order it stored them, and no store or exchange is lost.
-TEST_F(VramStorePlainAccess, LineFillsRaceExchangesAndStoresOfOtherWordsInTheLine) {
+TEST_P(VramStorePlainAccess, LineFillsRaceExchangesAndStoresOfOtherWordsInTheLine) {
   constexpr uint64_t kLine = 0x400;
   constexpr std::size_t kLineBytes = 128;
   constexpr std::size_t kExchangedQuadword = 0x18;
@@ -1048,5 +1104,23 @@ TEST_F(VramStorePlainAccess, LineFillsRaceExchangesAndStoresOfOtherWordsInTheLin
   overlay(model, line_at_round(kRounds), kLine);
   EXPECT_TRUE(memory_matches(model));
 }
+
+/// @brief The ways this host can build a store: without a mapping anywhere,
+///        and with one where util/shared_memory.h is implemented.
+std::vector<rocjitsu::VramStore::Access> access_modes_of_this_host() {
+  std::vector<rocjitsu::VramStore::Access> modes{rocjitsu::VramStore::Access::FileOnly};
+  if (rocjitsu::VramStore::kCanMapAperture) {
+    modes.push_back(rocjitsu::VramStore::Access::MappedAperture);
+  }
+  return modes;
+}
+
+INSTANTIATE_TEST_SUITE_P(EveryAccessMode, VramStorePlainAccess,
+                         ::testing::ValuesIn(access_modes_of_this_host()),
+                         [](const ::testing::TestParamInfo<rocjitsu::VramStore::Access> &info) {
+                           return info.param == rocjitsu::VramStore::Access::MappedAperture
+                                      ? "MappedAperture"
+                                      : "FileOnly";
+                         });
 
 } // namespace

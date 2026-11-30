@@ -91,6 +91,12 @@ rocjitsu reaches them only through `util/shared_memory.h`:
 - A `VramStore` range that crosses the aperture end is split there. The part
   inside the aperture is copied through the mapping like any other, and only
   the rest is transferred by file offset.
+- `util/shared_memory.h` is implemented for x86-64 only. On any other host
+  `VramStore` maps nothing and serves every range by file offset under its
+  mutex (`VramStore::Access::FileOnly`, which a caller may also request on
+  x86-64). A device with such a store presents a memory BAR that traps, and
+  `ROCJITSU_ENABLE_VFIO=ON` is refused at configure time on those hosts, so
+  nothing shares these bytes with a VMM.
 
 This is not ISO C++. Neither the C++ standard nor LLVM's memory model defines
 overlapping atomic accesses of different widths; the indivisibility of each

@@ -17,6 +17,10 @@
 /// file offset. A range inside the aperture is served from the mapping; only a
 /// range that reaches past it needs file I/O.
 ///
+/// The mapping needs util/shared_memory.h, which is implemented for x86-64
+/// only. Every other host, and a caller that asks for it, gets a store with no
+/// mapping, which serves the whole of memory by file offset under its mutex.
+///
 /// Linux-only, like the device that owns it: sharing memory with a VMM by
 /// descriptor is how every POSIX transport does it, and there is no portable
 /// equivalent.
@@ -26,6 +30,7 @@
 #include "simdojo/components/retained_memory_range.h"
 
 #include "util/bit.h"
+#include "util/host_target.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -73,8 +78,29 @@ struct VramAtomicLoadResult {
 /// offset under a mutex, which also makes the compare/exchange emulated
 /// there atomic against those transfers. A range that crosses the aperture end
 /// takes the mutex and is served in two parts, each as its side is.
+///
+/// A store built with Access::FileOnly maps nothing, so all of the above about
+/// the bytes past the aperture holds for every byte of it: each accessor takes
+/// the mutex, and none is atomic against a VMM that maps the descriptor. The
+/// device therefore does not offer such a store's descriptor for mapping.
 class VramStore final {
 public:
+  /// @brief How the store reaches the bytes inside the aperture.
+  enum class Access : uint8_t {
+    /// Through a mapping, without a lock. Needs util/shared_memory.h.
+    MappedAperture,
+    /// By file offset under the mutex, like the bytes past the aperture.
+    FileOnly,
+  };
+
+  /// @brief Whether this host can serve the aperture from a mapping.
+  static constexpr bool kCanMapAperture = RJ_HOST_ARCH_X86_64 != 0;
+
+  /// @brief What a store uses unless it is told otherwise: the mapping
+  ///        wherever this host supports one.
+  static constexpr Access kDefaultAccess =
+      kCanMapAperture ? Access::MappedAperture : Access::FileOnly;
+
   /// @brief Back @p bytes of memory and map its first @p aperture_bytes.
   ///
   /// @details Reports its own failures against @p name and leaves the object
@@ -84,7 +110,10 @@ public:
   /// @param[in] name Owner's name, for diagnostics.
   /// @param[in] bytes Total memory to back.
   /// @param[in] aperture_bytes Window to map, which must not exceed @p bytes.
-  VramStore(const std::string &name, uint64_t bytes, uint64_t aperture_bytes);
+  /// @param[in] access How to reach the aperture. Access::MappedAperture on a
+  ///            host that cannot map it is served as Access::FileOnly.
+  VramStore(const std::string &name, uint64_t bytes, uint64_t aperture_bytes,
+            Access access = kDefaultAccess);
   ~VramStore();
 
   // Owns a descriptor and a mapping, and hands the descriptor to a transport.
@@ -93,8 +122,11 @@ public:
   VramStore(VramStore &&) = delete;
   VramStore &operator=(VramStore &&) = delete;
 
-  /// @brief Whether memory was backed and mapped.
-  [[nodiscard]] bool usable() const { return fd_ >= 0 && mapping_ != nullptr; }
+  /// @brief Whether memory was backed, sealed and, where asked for, mapped.
+  [[nodiscard]] bool usable() const { return fd_ >= 0; }
+
+  /// @brief Whether the aperture is served from a mapping. False when unusable.
+  [[nodiscard]] bool maps_aperture() const { return mapping_ != nullptr; }
 
   /// Stable canonical identity for this usable backing; zero on failure.
   [[nodiscard]] uint64_t backing_id() const noexcept { return usable() ? backing_identity_.id : 0; }

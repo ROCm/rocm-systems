@@ -235,7 +235,7 @@ GpuPciDevice::GpuPciDevice(std::string name, const GpuPciDeviceSpec &spec, BarAc
   // The whole of memory is backed, sparsely, because the driver reaches past
   // the window through the indirect registers; only the window is shared with
   // the guest.
-  vram_.emplace(this->name(), spec_.vram_bytes, spec_.vram_aperture_bytes);
+  vram_.emplace(this->name(), spec_.vram_bytes, spec_.vram_aperture_bytes, spec_.vram_access);
   if (!vram_->usable()) {
     return;
   }
@@ -413,9 +413,13 @@ std::vector<simdojo::BarSpec> GpuPciDevice::bars() const {
   vram.mem = true;
   vram.prefetch = true;
   vram.is_64bit = true;
-  vram.backing_fd = vram_.has_value() ? vram_->fd() : -1;
+  // Shared only when this device reaches the aperture through its own mapping.
+  // A store that goes by file offset emulates its atomics under a mutex a peer
+  // mapping would not take, so its BAR traps instead.
+  const bool shared = vram_.has_value() && vram_->maps_aperture();
+  vram.backing_fd = shared ? vram_->fd() : -1;
   vram.backing_id = vram_.has_value() ? vram_->backing_id() : 0;
-  if (vram.backing_fd >= 0) {
+  if (shared) {
     vram.mmap_areas.push_back({.offset = 0, .length = spec_.vram_aperture_bytes});
   }
 
