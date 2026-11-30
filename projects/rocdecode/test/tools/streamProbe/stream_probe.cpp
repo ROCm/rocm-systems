@@ -37,6 +37,7 @@ THE SOFTWARE.
 #include <algorithm>
 #include <cstdio>
 #include <exception>
+#include <filesystem>
 #include <set>
 #include <string>
 #include <utility>
@@ -209,6 +210,14 @@ int main(int argc, char **argv) {
     }
     int failures = 0;
     for (int i = 1; i < argc; i++) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(argv[i], ec)) {
+            std::string dir = argv[i];
+            while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+            printf("%s error=is_a_directory (pass the stream files, e.g. %s/*)\n", argv[i], dir.c_str());
+            failures++;
+            continue;
+        }
         try {
             if (!ProbeStream(argv[i])) failures++;
         } catch (const std::exception &e) {
