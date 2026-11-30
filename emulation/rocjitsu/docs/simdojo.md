@@ -17,7 +17,6 @@ event loop via the `Functional<Base>` CRTP mixin.
 | `component.h` | Component and CompositeComponent own ports and child components |
 | `port.h` | Port direction, built-in protocols, typed ports and protocol compatibility |
 | `link.h` | Link and QueuedLink carry messages between ports |
-| `component.cpp` | Component ownership, port construction and link delivery |
 | `clock_domain.h` | ClockDomain (frequency, period, phase offset) |
 | `clocked.h` | `Clocked<Base>` Curiously Recurring Template Pattern (CRTP) mixin for clock-driven components |
 | `topology.h` | Topology, Partition, AdjacencyGraph, Partitioner |

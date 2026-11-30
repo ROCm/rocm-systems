@@ -171,4 +171,7 @@ private:
 
 } // namespace simdojo
 
+// Complete the methods shared by components, ports and links after their class definitions.
+#include "simdojo/sim/detail/event_delivery.h"
+
 #endif // SIMDOJO_SIM_LINK_H_

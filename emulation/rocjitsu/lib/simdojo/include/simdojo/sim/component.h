@@ -7,11 +7,12 @@
 #ifndef SIMDOJO_SIM_COMPONENT_H_
 #define SIMDOJO_SIM_COMPONENT_H_
 
+#include "simdojo/sim/event_queue.h"
 #include "simdojo/sim/node.h"
-#include "simdojo/sim/port.h"
 #include "util/diagnostic.h"
 #include "util/result.h"
 
+#include <cassert>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -20,6 +21,7 @@
 
 namespace simdojo {
 
+class Port;
 class SimulationEngine;
 
 /// @brief A component in the simulation compound graph.
@@ -135,7 +137,14 @@ public:
   /// @brief Add a child component. Sets the child's parent and depth.
   /// @param[in] child The child to add (ownership transferred).
   /// @returns Raw pointer to the added child.
-  Component *add_child(std::unique_ptr<Component> child);
+  Component *add_child(std::unique_ptr<Component> child) {
+    assert(child->parent() == nullptr && "Component already has a parent - remove it first");
+    child->set_parent(this);
+    child->set_depth(depth() + 1);
+    Component *raw = child.get();
+    children_.push_back(std::move(child));
+    return raw;
+  }
 
   /// @brief Return the list of child components.
   /// @returns Const reference to the children vector.
@@ -144,24 +153,61 @@ public:
   /// @brief Find a direct child by name.
   /// @param[in] name The name to search for.
   /// @returns Pointer to the child, or nullptr if not found.
-  Component *find_child(const std::string &name) const;
+  Component *find_child(const std::string &name) const {
+    for (auto &c : children_) {
+      if (c->name() == name) {
+        return c.get();
+      }
+    }
+    return nullptr;
+  }
 
   /// @brief Move all children from another composite into this one.
   /// @details Used to absorb a component's subtree without changing paths.
-  void adopt_children(CompositeComponent &donor);
+  void adopt_children(CompositeComponent &donor) {
+    for (auto &child : donor.children_) {
+      child->set_parent(this);
+      child->set_depth(depth() + 1);
+      children_.push_back(std::move(child));
+    }
+    donor.children_.clear();
+  }
 
   /// @brief Recursively collect all components in the subtree, including this composite.
   /// @param[out] out Vector to append components into.
-  void collect_components(std::vector<Component *> &out);
+  void collect_components(std::vector<Component *> &out) {
+    out.push_back(this);
+    for (auto &child : children_) {
+      auto *composite = dynamic_cast<CompositeComponent *>(child.get());
+      if (composite != nullptr) {
+        composite->collect_components(out);
+      } else {
+        out.push_back(child.get());
+      }
+    }
+  }
 
   /// @brief Return the total number of descendants (recursive).
   /// @returns Count of all children, grandchildren, etc.
-  uint32_t num_descendants() const;
+  uint32_t num_descendants() const {
+    uint32_t count = 0;
+    for (auto &child : children_) {
+      count++;
+      auto *composite = dynamic_cast<const CompositeComponent *>(child.get());
+      if (composite != nullptr) {
+        count += composite->num_descendants();
+      }
+    }
+    return count;
+  }
 
 private:
   std::vector<std::unique_ptr<Component>> children_; ///< Owned child components.
 };
 
 } // namespace simdojo
+
+// Complete the methods shared by components, ports and links after their class definitions.
+#include "simdojo/sim/detail/event_delivery.h"
 
 #endif // SIMDOJO_SIM_COMPONENT_H_

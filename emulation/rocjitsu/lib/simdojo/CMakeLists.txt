@@ -8,13 +8,7 @@ target_include_directories(
 )
 target_link_libraries(simdojo_headers INTERFACE util Threads::Threads)
 
-add_library(
-    simdojo
-    OBJECT
-    src/component.cpp
-    src/simulation.cpp
-    src/topology.cpp
-)
+add_library(simdojo OBJECT src/simulation.cpp src/topology.cpp)
 set_target_properties(simdojo PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(simdojo PUBLIC simdojo_headers)
 if(MSVC)

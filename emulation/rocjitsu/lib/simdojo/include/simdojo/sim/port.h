@@ -8,7 +8,6 @@
 #define SIMDOJO_SIM_PORT_H_
 
 #include "simdojo/sim/event_queue.h"
-#include "simdojo/sim/link.h"
 #include "simdojo/sim/message.h"
 #include "simdojo/sim/node.h"
 
@@ -24,6 +23,7 @@
 namespace simdojo {
 
 class Component;
+class Link;
 
 /// @brief Direction of a port (input or output).
 enum class PortDirection : uint8_t {
@@ -77,23 +77,11 @@ public:
 
   /// @brief The peer port at the other end of the link.
   /// @returns Pointer to the peer port, or nullptr if unconnected.
-  Port *peer() const {
-    if (link_ == nullptr) {
-      return nullptr;
-    }
-    return (link_->src() == this) ? link_->dst() : link_->src();
-  }
+  Port *peer() const;
 
   /// @brief Send a message through this port's link.
   /// @param[in] msg The message to send (ownership transferred).
-  void send(std::unique_ptr<Message> msg) {
-    assert(link_ != nullptr && "Port::send called on unconnected port");
-    assert(direction_ == PortDirection::OUT && "can only send from OUT ports");
-    Port *p = peer();
-    assert(p != nullptr && "Port::send peer is null");
-    msg->set_ports(port_id_, p->port_id());
-    link_->send(std::move(msg));
-  }
+  void send(std::unique_ptr<Message> msg);
 
   /// @brief Return the port's reusable message-arrival event.
   /// @returns Pointer to the event.
@@ -182,5 +170,8 @@ public:
 }
 
 } // namespace simdojo
+
+// Complete the methods shared by components, ports and links after their class definitions.
+#include "simdojo/sim/detail/event_delivery.h"
 
 #endif // SIMDOJO_SIM_PORT_H_

@@ -552,33 +552,6 @@ void SimulationEngine::process_event(PartitionContext &ctx, EventQueueEntry &ent
   }
 }
 
-void SimulationEngine::schedule_event(Event *event, Tick timestamp,
-                                      std::unique_ptr<Message> message) {
-  Component *target = event->target();
-  assert(target != nullptr && "schedule_event: event has no target component");
-  PartitionID pid = target->partition_id();
-  assert(pid < contexts_.size() && "schedule_event: target partition ID out of range");
-  contexts_[pid]->event_queue.push(EventQueueEntry{timestamp, 0, event, std::move(message)});
-}
-
-void SimulationEngine::send_cross_partition(PartitionID src_partition, PartitionID dst_partition,
-                                            Event *event, Tick timestamp,
-                                            std::unique_ptr<Message> message) {
-  assert(src_partition < contexts_.size());
-  assert(dst_partition < contexts_.size());
-
-  PartitionContext &src_ctx = *contexts_[src_partition];
-  PartitionContext &dst_ctx = *contexts_[dst_partition];
-
-  // Deposit into the destination partition's incoming queue for this source.
-  dst_ctx.incoming[src_partition]->push(EventQueueEntry{timestamp, 0, event, std::move(message)});
-
-  // Update the source partition's min_outgoing (accessed only by owning thread).
-  if (timestamp < src_ctx.local_min_outgoing) {
-    src_ctx.local_min_outgoing = timestamp;
-  }
-}
-
 void SimulationEngine::register_as_primary() {
   active_primaries_.fetch_add(1, std::memory_order_release);
   has_primaries_.store(true, std::memory_order_release);
