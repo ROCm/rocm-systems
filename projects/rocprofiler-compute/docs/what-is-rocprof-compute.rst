@@ -269,10 +269,11 @@ Roofline micro-benchmark support varies by :ref:`SoC family <def-soc>` independe
      - ✅
      - ✅
      - Full feature support; roofline benchmarking for gfx1150 and gfx1152 was added in ROCm Compute Profiler 3.7.0, with the gfx1151 (Strix Halo) gap closed in 3.8.0. Uses Wave Matrix Multiply Accumulate (WMMA) in place of MFMA.
-   * - AMD Radeon™ RX 9070 series / Radeon AI PRO R9600 series / Radeon AI PRO R9700 series (RDNA4, Navi 48; gfx1201)
+   * - AMD Radeon RX 9050 series / Radeon RX 9060 series (RDNA4, Navi 44; gfx1200)
      - ✅
      - ✅
      - Experimental; add ``--experimental`` to every ``profile`` and ``analyze`` command. Uses WMMA in place of MFMA. The roofline draws the VRAM, GL0, and LDS roofs. See :doc:`conceptual/rdna/rdna-performance-model`.
+   * - AMD Radeon™ RX 9070 series / Radeon AI PRO R9600 series / Radeon AI PRO R9700 series (RDNA4, Navi 48; gfx1201)
    * - AMD Instinct MI50, MI60 (Vega 20)
      - ❌
      - ❌
