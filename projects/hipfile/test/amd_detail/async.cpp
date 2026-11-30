@@ -668,6 +668,8 @@ TEST_P(FallbackAsyncIO, multipleChunksAreQueued)
     EXPECT_CALL(*mstream, getHipStream).Times(AnyNumber());
     // Each chunk enqueues a cpu copy, a memcpy kernel, and an advance; cleanup runs once at the end.
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_cpu_copy), _)).Times(chunk_count);
+    // The mock stream has no signal slot, so a blocking host function holds the stream for each chunk.
+    EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_join), _)).Times(chunk_count);
     EXPECT_CALL(mhip, hipLaunchKernel).Times(chunk_count);
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_advance), _)).Times(chunk_count);
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_cleanup), _));
@@ -712,6 +714,8 @@ TEST_P(FallbackAsyncIO, failoverEnqueuesGateAndPreservesOutput)
     // The gate is enqueued first, ahead of the per-chunk work and cleanup.
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_failover_gate), _));
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_cpu_copy), _)).Times(chunk_count);
+    // The mock stream has no signal slot, so a blocking host function holds the stream for each chunk.
+    EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_join), _)).Times(chunk_count);
     EXPECT_CALL(mhip, hipLaunchKernel).Times(chunk_count);
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_advance), _)).Times(chunk_count);
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_cleanup), _));
@@ -760,6 +764,101 @@ TEST_P(FallbackAsyncIO, failoverPartialEnqueueRethrows)
                                            &bytes_written, mstream, failover),
                  Hip::RuntimeError);
     async_io_cleanup(op_data);
+    std::this_thread::sleep_for(500ms);
+}
+
+TEST_P(FallbackAsyncIO, chunkFileIoHoldsStreamOnWaitValue)
+{
+    uint64_t slot{0};
+    EXPECT_CALL(*mbuffer, getLength).WillOnce(Return(size));
+    EXPECT_CALL(*mbuffer, getGpuId).Times(AnyNumber()).WillRepeatedly(Return(0));
+    EXPECT_CALL(*mbuffer, getBuffer).WillOnce(Return(reinterpret_cast<hipStream_t>(0xBADBADBB)));
+    EXPECT_CALL(*mstream, getHipDevice).WillOnce(Return(0));
+    EXPECT_CALL(*mstream, fixedIOSize).Times(AnyNumber()).WillRepeatedly(Return(true));
+    EXPECT_CALL(*mstream, fixedFileOffset).Times(AnyNumber()).WillRepeatedly(Return(true));
+    EXPECT_CALL(*mstream, fixedBufferOffset).Times(AnyNumber()).WillRepeatedly(Return(true));
+    EXPECT_CALL(*mstream, signalSlot).Times(AnyNumber()).WillRepeatedly(Return(&slot));
+
+    auto op_data = malloc(sizeof(AsyncOpFallback));
+    // NOLINTNEXTLINE(clang-analyzer-unix.Malloc): freed via mocked hipHostFree on cleanup
+    ASSERT_NE(op_data, nullptr);
+    auto bounce_buffer = make_shared_void(size);
+    EXPECT_CALL(mhip, hipHostMalloc).WillOnce(Return(op_data));
+    EXPECT_CALL(*mstream, asyncBufferHostPtr).WillOnce(Return(bounce_buffer.get()));
+    EXPECT_CALL(*mstream, asyncBufferDevPtr).WillOnce(Return(reinterpret_cast<void *>(0xDEBBBBBB)));
+    EXPECT_CALL(*mstream, asyncBufferSize).Times(2).WillRepeatedly(Return(size));
+    EXPECT_CALL(mhip, hipHostGetDevicePointer(Eq(op_data), _))
+        .WillOnce(Return(reinterpret_cast<void *>(0xDE000000)));
+    EXPECT_CALL(mhip, hipHostFree(Eq(op_data))).WillOnce([](void *ptr) { free(ptr); });
+    EXPECT_CALL(mhip, hipDeviceGetAttribute).WillOnce(Return(1024));
+    EXPECT_CALL(*mstream, getLock);
+    EXPECT_CALL(*mstream, getHipStream).Times(AnyNumber());
+    {
+        // The wait value directly follows the host function that starts the file IO, so the stream
+        // can't reach the next stage until the pool has finished it.
+        ::testing::InSequence seq;
+        if (io_type == IoType::Write) {
+            EXPECT_CALL(mhip, hipLaunchKernel);
+        }
+        EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_cpu_copy), _));
+        EXPECT_CALL(*mstream, nextSignalTarget).WillOnce(Return(5));
+        EXPECT_CALL(mhip, hipStreamWaitValue64(_, &slot, 5, hipStreamWaitValueGte, UINT64_MAX));
+        if (io_type == IoType::Read) {
+            EXPECT_CALL(mhip, hipLaunchKernel);
+        }
+        EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_advance), _));
+        EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_cleanup), _));
+    }
+
+    Fallback().async_io(io_type, mfile, mbuffer, &size, &file_offset, &buffer_offset, &bytes_written,
+                        mstream);
+    async_io_cleanup(op_data);
+    std::this_thread::sleep_for(500ms);
+}
+
+TEST_P(FallbackAsyncIO, partialEnqueueAbandonsOp)
+{
+    EXPECT_CALL(*mbuffer, getLength).WillOnce(Return(size));
+    EXPECT_CALL(*mbuffer, getGpuId).Times(AnyNumber()).WillRepeatedly(Return(0));
+    EXPECT_CALL(*mbuffer, getBuffer).WillOnce(Return(reinterpret_cast<hipStream_t>(0xBADBADBB)));
+    EXPECT_CALL(*mstream, getHipDevice).WillOnce(Return(0));
+    EXPECT_CALL(*mstream, fixedIOSize).Times(AnyNumber()).WillRepeatedly(Return(true));
+    EXPECT_CALL(*mstream, fixedFileOffset).Times(AnyNumber()).WillRepeatedly(Return(true));
+    EXPECT_CALL(*mstream, fixedBufferOffset).Times(AnyNumber()).WillRepeatedly(Return(true));
+
+    auto op_data = malloc(sizeof(AsyncOpFallback));
+    // NOLINTNEXTLINE(clang-analyzer-unix.Malloc): freed via mocked hipHostFree on cleanup
+    ASSERT_NE(op_data, nullptr);
+    auto bounce_buffer = make_shared_void(size);
+    EXPECT_CALL(mhip, hipHostMalloc).WillOnce(Return(op_data));
+    EXPECT_CALL(*mstream, asyncBufferHostPtr).WillOnce(Return(bounce_buffer.get()));
+    EXPECT_CALL(*mstream, asyncBufferDevPtr).WillOnce(Return(reinterpret_cast<void *>(0xDEBBBBBB)));
+    EXPECT_CALL(*mstream, asyncBufferSize).Times(2).WillRepeatedly(Return(size));
+    EXPECT_CALL(mhip, hipHostGetDevicePointer(Eq(op_data), _))
+        .WillOnce(Return(reinterpret_cast<void *>(0xDE000000)));
+    EXPECT_CALL(mhip, hipHostFree(Eq(op_data))).WillOnce([](void *ptr) { free(ptr); });
+    EXPECT_CALL(mhip, hipDeviceGetAttribute).WillOnce(Return(1024));
+    EXPECT_CALL(*mstream, getLock);
+    EXPECT_CALL(*mstream, getHipStream).Times(AnyNumber());
+    // The file IO host function is queued, then a later stage fails.
+    EXPECT_CALL(mhip, hipLaunchKernel).Times(AnyNumber());
+    EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_cpu_copy), _));
+    EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_join), _));
+    EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_advance), _))
+        .WillOnce(Throw(Hip::RuntimeError(hipErrorInvalidHandle)));
+    EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_cleanup), _));
+
+    EXPECT_THROW(Fallback().async_io(io_type, mfile, mbuffer, &size, &file_offset, &buffer_offset,
+                                     &bytes_written, mstream),
+                 Hip::RuntimeError);
+
+    // The stages that were queued still run, but they do no IO and don't write to the caller's memory.
+    // msys and mfile are strict mocks, so any file IO here fails the test.
+    bytes_written = 4242;
+    async_io_cpu_copy(op_data);
+    async_io_join(op_data);
+    async_io_cleanup(op_data);
+    ASSERT_EQ(bytes_written, 4242);
     std::this_thread::sleep_for(500ms);
 }
 
@@ -858,6 +957,34 @@ TEST_F(AsyncIoOp, failoverGateSkipsWhenFallbackNotNeeded)
     async_failover_gate(op.get());
     ASSERT_LT(op->bytes_transferred_internal, 0);
     ASSERT_FALSE(op->write_result);
+}
+
+TEST_F(AsyncIoOp, bindLeavesAbandonedOpUnbound)
+{
+    op->abandon();
+    async_io_bind_params(op.get());
+    ASSERT_LT(op->bytes_transferred_internal, 0);
+    ASSERT_TRUE(std::holds_alternative<size_t *>(op->size));
+}
+
+TEST_F(AsyncIoOp, failoverGateStaysClosedWhenAbandoned)
+{
+    op->failover                   = std::make_shared<AsyncFailoverState>();
+    op->failover->fallback_needed  = true;
+    op->bytes_transferred_internal = -1;
+    op->write_result               = false;
+    op->abandon();
+    async_failover_gate(op.get());
+    ASSERT_LT(op->bytes_transferred_internal, 0);
+    ASSERT_FALSE(op->write_result);
+}
+
+TEST_F(AsyncIoOp, advanceSkipsAbandonedOp)
+{
+    op->chunk_bytes_copied = 100;
+    op->abandon();
+    async_io_advance(op.get());
+    ASSERT_LT(op->bytes_transferred_internal, 0);
 }
 
 struct AsyncIoOpCleanup : public AsyncIoOp {
@@ -1008,6 +1135,103 @@ TEST_P(AsyncIoOpWithParams, cpuCopyReadPreadPwriteRetriesOnEINTR)
 }
 
 INSTANTIATE_TEST_SUITE_P(AsyncIoOpWithParamsSuite, AsyncIoOpWithParams,
+                         ::testing::Values(AsyncIoOpBindParams{IoType::Read, true, true, true},
+                                           AsyncIoOpBindParams{IoType::Write, true, true, true}));
+
+TEST_P(AsyncIoOpWithParams, cpuCopySkipsAbandonedOp)
+{
+    op->size.emplace<size_t>(size);
+    op->file_offset.emplace<const hoff_t>(file_offset);
+    op->abandon();
+    // No file IO: msys and mfile are strict mocks.
+    async_io_cpu_copy(op.get());
+    ASSERT_LT(op->bytes_transferred_internal, 0);
+}
+
+TEST_P(AsyncIoOpWithParams, cpuCopyDoesFileIoOnThePool)
+{
+    op->size.emplace<size_t>(size);
+    op->file_offset.emplace<const hoff_t>(file_offset);
+    op->chunk_bytes_copied = size;
+
+    std::function<void()> pool_task;
+    EXPECT_CALL(masync_monitor, runTask)
+        .WillOnce([&pool_task](auto task) { pool_task = std::move(task); })
+        .RetiresOnSaturation();
+    // The host function only hands the IO to the pool. msys is a strict mock, so IO here fails the test.
+    async_io_cpu_copy(op.get());
+    ASSERT_TRUE(pool_task);
+
+    if (io_type == IoType::Read) {
+        EXPECT_CALL(msys, pread).WillOnce(Return(size));
+    }
+    else {
+        EXPECT_CALL(msys, pwrite).WillOnce(Return(size));
+    }
+    EXPECT_CALL(*mfile, bufferedFd);
+    pool_task();
+    ASSERT_TRUE(op->join());
+    ASSERT_EQ(op->chunk_bytes_copied, size);
+}
+
+struct AsyncIoOpSignalSlot : public AsyncIoOpWithParams {
+    void SetUp() override
+    {
+        EXPECT_CALL(*mstream, signalSlot).Times(AnyNumber()).WillRepeatedly(Return(&slot));
+        AsyncIoOpWithParams::SetUp();
+        op->size.emplace<size_t>(size);
+        op->file_offset.emplace<const hoff_t>(file_offset);
+        op->chunk_bytes_copied = size;
+    }
+    uint64_t slot{0};
+};
+
+TEST_P(AsyncIoOpSignalSlot, cpuCopyReleasesStreamAfterIo)
+{
+    auto check_not_released = [this](auto...) {
+        EXPECT_EQ(slot, 0U);
+        return size;
+    };
+    if (io_type == IoType::Read) {
+        EXPECT_CALL(msys, pread).WillOnce(check_not_released);
+    }
+    else {
+        EXPECT_CALL(msys, pwrite).WillOnce(check_not_released);
+    }
+    EXPECT_CALL(*mfile, bufferedFd);
+    async_io_cpu_copy(op.get());
+    ASSERT_EQ(slot, 1U);
+}
+
+TEST_P(AsyncIoOpSignalSlot, cpuCopyReleasesStreamWhenSkippedAfterError)
+{
+    op->bytes_transferred_internal = -1;
+    async_io_cpu_copy(op.get());
+    ASSERT_EQ(slot, 1U);
+}
+
+TEST_P(AsyncIoOpSignalSlot, cpuCopyReleasesStreamWhenAbandoned)
+{
+    op->abandon();
+    async_io_cpu_copy(op.get());
+    ASSERT_EQ(slot, 1U);
+}
+
+TEST_P(AsyncIoOpSignalSlot, cpuCopyReleasesStreamWhenIoFails)
+{
+    if (io_type == IoType::Read) {
+        EXPECT_CALL(msys, pread).WillOnce(Throw(std::system_error(EIO, std::generic_category())));
+    }
+    else {
+        EXPECT_CALL(msys, pwrite).WillOnce(Throw(std::system_error(EIO, std::generic_category())));
+    }
+    EXPECT_CALL(*mfile, bufferedFd);
+    async_io_cpu_copy(op.get());
+    ASSERT_EQ(slot, 1U);
+    ASSERT_LT(op->bytes_transferred_internal, 0);
+}
+
+INSTANTIATE_TEST_SUITE_P(AsyncIoOpSignalSlotSuite, AsyncIoOpSignalSlot,
                          ::testing::Values(AsyncIoOpBindParams{IoType::Read, true, true, true},
                                            AsyncIoOpBindParams{IoType::Write, true, true, true}));
 
