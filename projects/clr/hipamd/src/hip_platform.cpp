@@ -482,7 +482,7 @@ hipError_t hipOccupancyAvailableDynamicSMemPerBlock(size_t* dynamicSmemSize, con
                                                     int numBlocks, int blockSize){
   HIP_INIT_API(hipOccupancyAvailableDynamicSMemPerBlock, dynamicSmemSize, f, numBlocks, blockSize);
   if (dynamicSmemSize == nullptr || numBlocks <= 0 || blockSize <= 0) {
-    HIP_RETURN(hipErrorInvalidValue);
+    HIP_RETURN(hipErrorInvalidConfiguration);
   }
 
   hipFunction_t func = nullptr;
