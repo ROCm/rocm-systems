@@ -6,17 +6,18 @@ include(rj_configure_device_tests)
 include(rj_find_rocm_library)
 
 if(PROJECT_IS_TOP_LEVEL)
+    set(rj_subproject_binary_dir "${CMAKE_CURRENT_BINARY_DIR}/subproject")
     add_test(
         NAME cmake.add_subdirectory
         COMMAND
-            ${CMAKE_COMMAND}
-            "-DRJ_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}/subproject"
+            ${CMAKE_COMMAND} -S "${CMAKE_CURRENT_SOURCE_DIR}/subproject" -B
+            "${rj_subproject_binary_dir}" -DBUILD_TESTING=ON
             "-DRJ_RUNTIME_API_HEADERS_SOURCE_DIR=${RJ_RUNTIME_API_HEADERS_SOURCE_DIR}"
             "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
             "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
-            "-DGOOGLETEST_SOURCE_DIR=${googletest_SOURCE_DIR}"
-            "-DFLATBUFFERS_SOURCE_DIR=${flatbuffers_SOURCE_DIR}" -P
-            ${CMAKE_CURRENT_SOURCE_DIR}/check_add_subdirectory.cmake
+            "-DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=${googletest_SOURCE_DIR}"
+            "-DFETCHCONTENT_SOURCE_DIR_FLATBUFFERS=${flatbuffers_SOURCE_DIR}"
+            "-DFETCHCONTENT_BASE_DIR=${rj_subproject_binary_dir}/third_party"
     )
 endif()
 
