@@ -18,8 +18,8 @@ execute_process(
 # This test reads RocJITsu sources using the path from its CTest registration.
 execute_process(
     COMMAND
-        "${CTEST_COMMAND}" --test-dir "${RJ_BINARY_DIR}" --build-config Debug
-        --no-tests=error --output-on-failure -R
+        "${CTEST_COMMAND}" --test-dir "${RJ_BINARY_DIR}/rocjitsu" --build-config
+        Debug --no-tests=error --output-on-failure -R
         "^CommandProcessorSdmaBoundaryTest$"
     COMMAND_ERROR_IS_FATAL ANY
 )
