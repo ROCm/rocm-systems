@@ -241,7 +241,7 @@ public:
   /// @details Closing the process table prevents a late admission from taking
   /// effect, but its gate permit may still briefly exist while it rechecks the
   /// table. This wait observes active counts without allocating gate state.
-  void wait_for_process_quiescent(uint64_t process_incarnation) noexcept;
+  void wait_for_process_quiescent(uint64_t process_incarnation);
   [[nodiscard]] size_t tracked_generation_count() const;
 
 private:

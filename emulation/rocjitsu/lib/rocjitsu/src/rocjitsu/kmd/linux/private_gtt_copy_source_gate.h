@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <pthread.h>
 
 namespace rocjitsu {
 
@@ -58,7 +59,11 @@ public:
 
   void wait_quiescent() {
     std::unique_lock lock(mutex_);
+    pthread_cleanup_push(
+        +[](void *argument) { static_cast<std::unique_lock<std::mutex> *>(argument)->unlock(); },
+        &lock);
     drained_.wait(lock, [&] { return active_ == 0; });
+    pthread_cleanup_pop(0);
   }
 
   void finish_mutation(uint64_t map_generation, uint64_t host_view_generation) noexcept {

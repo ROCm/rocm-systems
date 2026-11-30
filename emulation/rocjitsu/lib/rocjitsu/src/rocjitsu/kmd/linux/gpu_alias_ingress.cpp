@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <pthread.h>
 #include <ranges>
 #include <span>
 #include <utility>
@@ -325,15 +326,30 @@ std::function<int()> GpuAliasIngressGate::make_drain_continuation(Key alias, Dra
   auto self = shared_from_this();
   auto state = std::make_shared<DrainAuthority::State>();
   return [self = std::move(self), alias, drained = std::move(drained), state = std::move(state)] {
-    const DrainAuthority authority(self, alias, state);
-    self->set_drain_authority_active(authority, true);
-    const int status = drained(authority);
+    std::optional<DrainAuthority> authority = DrainAuthority(self, alias, state);
+    self->set_drain_authority_active(*authority, true);
+    struct DrainCleanup {
+      GpuAliasIngressGate *gate;
+      std::optional<DrainAuthority> *authority;
+      Key alias;
+    } cleanup{self.get(), &authority, alias};
+    int status;
+    pthread_cleanup_push(
+        +[](void *argument) {
+          auto &cleanup = *static_cast<DrainCleanup *>(argument);
+          cleanup.gate->set_drain_authority_active(**cleanup.authority, false);
+          cleanup.gate->fail_drain(cleanup.alias);
+          cleanup.authority->reset();
+        },
+        &cleanup);
+    status = drained(*authority);
+    pthread_cleanup_pop(0);
     if (status != 0) {
-      self->set_drain_authority_active(authority, false);
+      self->set_drain_authority_active(*authority, false);
       self->fail_drain(alias);
       return status;
     }
-    self->set_drain_authority_active(authority, false);
+    self->set_drain_authority_active(*authority, false);
     self->finish_drain(alias);
     return 0;
   };
@@ -345,19 +361,35 @@ GpuAliasIngressGate::make_batch_drain_continuation(std::shared_ptr<Batch> batch,
   auto state = std::make_shared<DrainAuthority::State>();
   return [self = shared_from_this(), weak_batch = std::weak_ptr<Batch>(batch),
           drained = std::move(drained), state = std::move(state)] {
-    const auto batch = weak_batch.lock();
+    auto batch = weak_batch.lock();
     if (!batch) {
       return -EIO;
     }
-    const DrainAuthority authority(self, batch, state);
-    self->set_drain_authority_active(authority, true);
-    const int status = drained(authority);
+    std::optional<DrainAuthority> authority = DrainAuthority(self, batch, state);
+    self->set_drain_authority_active(*authority, true);
+    struct DrainCleanup {
+      GpuAliasIngressGate *gate;
+      std::optional<DrainAuthority> *authority;
+      std::shared_ptr<Batch> *batch;
+    } cleanup{self.get(), &authority, &batch};
+    int status;
+    pthread_cleanup_push(
+        +[](void *argument) {
+          auto &cleanup = *static_cast<DrainCleanup *>(argument);
+          cleanup.gate->set_drain_authority_active(**cleanup.authority, false);
+          cleanup.gate->fail_batch(*cleanup.batch);
+          cleanup.authority->reset();
+          cleanup.batch->reset();
+        },
+        &cleanup);
+    status = drained(*authority);
+    pthread_cleanup_pop(0);
     if (status != 0) {
-      self->set_drain_authority_active(authority, false);
+      self->set_drain_authority_active(*authority, false);
       self->fail_batch(batch);
       return status;
     }
-    self->set_drain_authority_active(authority, false);
+    self->set_drain_authority_active(*authority, false);
     self->finish_batch(batch);
     return 0;
   };
@@ -692,9 +724,20 @@ bool GpuAliasIngressGate::discard_failed(Key alias) {
   return true;
 }
 
-void GpuAliasIngressGate::wait_for_process_quiescent(uint64_t process_incarnation) noexcept {
+void GpuAliasIngressGate::wait_for_process_quiescent(uint64_t process_incarnation) {
   std::unique_lock lock(mutex_);
   ++quiescence_waiters_;
+  struct WaitCleanup {
+    std::unique_lock<std::mutex> *lock;
+    std::atomic<size_t> *waiters;
+  } cleanup{&lock, &quiescence_waiters_};
+  pthread_cleanup_push(
+      +[](void *argument) {
+        auto &cleanup = *static_cast<WaitCleanup *>(argument);
+        --*cleanup.waiters;
+        cleanup.lock->unlock();
+      },
+      &cleanup);
   quiescent_.wait(lock, [&] {
     auto slots = lock_local_slots();
     for (const auto &slot : local_slots_) {
@@ -711,6 +754,7 @@ void GpuAliasIngressGate::wait_for_process_quiescent(uint64_t process_incarnatio
     }
     return true;
   });
+  pthread_cleanup_pop(0);
   --quiescence_waiters_;
 }
 

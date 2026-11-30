@@ -240,12 +240,9 @@ private:
   /// leaving it to the destructor.
   void release_wait_lease();
 
-  /// @brief RAII holder for acquire_wait_lease()/release_wait_lease().
-  /// @details Callers should release() on the normal path. Dropping the LAST lease can
-  /// run a deferred final close, and a backend teardown there allocates -- from a
-  /// destructor, which is implicitly noexcept, that turns a bad_alloc into a terminate on
-  /// the way out of an ioctl. Releasing explicitly keeps that work off the noexcept path
-  /// and leaves the destructor as the unwind-only fallback it should be.
+  /// @brief Holder for acquire_wait_lease()/release_wait_lease().
+  /// @details Normal scope exit releases the lease. Native thread exit registers
+  /// release() explicitly because C++ unwinding is disabled.
   class WaitLease {
   public:
     explicit WaitLease(GuestKfd &owner) : owner_(owner.acquire_wait_lease() ? &owner : nullptr) {}

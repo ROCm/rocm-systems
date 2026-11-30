@@ -69,6 +69,7 @@ RJ_DIAGNOSTIC_POP
 #include <cstdlib>
 #include <fcntl.h>
 #include <linux/filter.h>
+#include <linux/futex.h>
 #include <linux/seccomp.h>
 #include <poll.h>
 #include <spawn.h>
@@ -1044,6 +1045,38 @@ TEST(GpuAliasIngressGateTest, LocalPermitsRetainGatesAfterCacheReplacementAndSco
   }
 }
 
+TEST(GpuAliasIngressGateTest, NativeExitDuringDrainedCallbackAllowsRetry) {
+  using Gate = rocjitsu::GpuAliasIngressGate;
+  for (bool batch : {false, true}) {
+    auto gate = std::make_shared<Gate>();
+    const Gate::Key alias{1, 101, 0x1000, 7, 11};
+    const std::array keys{alias};
+    std::function<int()> continuation;
+    std::optional<Gate::DrainAuthority> retained;
+    const auto post = [&](std::function<int()> ready) {
+      continuation = std::move(ready);
+      return true;
+    };
+    const auto exit_owner = [&](const Gate::DrainAuthority &authority) -> int {
+      retained = authority;
+      ::pthread_exit(nullptr);
+      return -EIO;
+    };
+    ASSERT_TRUE(batch ? gate->close_batch_with_drain_authority(keys, post, exit_owner)
+                      : gate->close_with_drain_authority(alias, post, exit_owner));
+    std::thread worker([&] { (void)continuation(); });
+    worker.join();
+    ASSERT_TRUE(retained);
+    EXPECT_FALSE(gate->try_acquire_for_drained_owner(keys, *retained));
+    const auto finish = [](const Gate::DrainAuthority &) { return 0; };
+    ASSERT_TRUE(batch ? gate->retry_closed_batch_with_drain_authority(keys, post, finish)
+                      : gate->retry_closed_with_drain_authority(alias, post, finish));
+    EXPECT_EQ(continuation(), 0);
+    EXPECT_TRUE(batch ? gate->reopen_batch(keys) : gate->reopen(alias));
+    EXPECT_TRUE(gate->try_acquire(keys));
+  }
+}
+
 TEST(GpuAliasIngressGateTest, CopiedDrainAuthorityExpiresAfterOwnerContinuation) {
   using Gate = rocjitsu::GpuAliasIngressGate;
   auto gate = std::make_shared<Gate>();
@@ -1462,6 +1495,58 @@ TEST(GpuAliasIngressGateTest, EffectReleaseWaitsForBypassAndExcludesRetirement) 
   ASSERT_TRUE(pending);
   pending();
   EXPECT_TRUE(gate->reopen(unrelated));
+}
+
+// Deliver only after the expected wait has parked, so exit during setup
+// cannot hide missing cleanup in the blocking call.
+void exit_kfd_thread_from_signal(const std::function<void()> &operation,
+                                 long blocked_syscall = SYS_futex) {
+  constexpr int kExitSignal = SIGSYS;
+  struct sigaction action {
+  }, previous{};
+  action.sa_handler = +[](int) { pthread_exit(nullptr); };
+  sigemptyset(&action.sa_mask);
+  ASSERT_EQ(sigaction(kExitSignal, &action, &previous), 0);
+  std::atomic<pid_t> tid{0};
+  std::atomic<bool> exited{false};
+  bool returned = false;
+  std::thread worker([&] {
+    pthread_cleanup_push(
+        +[](void *argument) { static_cast<std::atomic<bool> *>(argument)->store(true); }, &exited);
+    tid.store(static_cast<pid_t>(syscall(SYS_gettid)), std::memory_order_release);
+    operation();
+    returned = true;
+    pthread_cleanup_pop(0);
+  });
+  bool blocked = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (const pid_t id = tid.load(std::memory_order_acquire)) {
+      std::ifstream state("/proc/self/task/" + std::to_string(id) + "/syscall");
+      long number;
+      unsigned long address, futex_operation;
+      if (state >> number >> std::hex >> address >> futex_operation && number == blocked_syscall &&
+          (number != SYS_futex ||
+           (futex_operation & ~FUTEX_CLOCK_REALTIME) == FUTEX_WAIT_BITSET_PRIVATE)) {
+        blocked = true;
+        break;
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  EXPECT_TRUE(blocked);
+  EXPECT_EQ(pthread_kill(worker.native_handle(), kExitSignal), 0);
+  const auto exit_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!exited.load() && std::chrono::steady_clock::now() < exit_deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  if (!exited.load()) {
+    std::fputs("KFD thread exit did not complete\n", stderr);
+    std::_Exit(124);
+  }
+  worker.join();
+  EXPECT_FALSE(returned);
+  EXPECT_EQ(sigaction(kExitSignal, &previous, nullptr), 0);
 }
 
 class ChildProcessGuard {
@@ -7185,6 +7270,46 @@ TEST_F(KfdPeerBindingTest, FreeImportedAllocationDrainsItsAliasesButRetainsSourc
   free.handle = source.handle;
   EXPECT_EQ(driver_->ioctl(process_id_, AMDKFD_IOC_FREE_MEMORY_OF_GPU, &free), 0);
   EXPECT_EQ(driver_->close(importer_id), 0);
+}
+
+TEST_F(KfdPeerBindingTest, ProcessCloseCanExitWhileDrainingAliasPermits) {
+  const uint32_t process_id = driver_->open_process(/*client_pid=*/4243);
+  ASSERT_NE(process_id, 0u);
+  kfd_ioctl_alloc_memory_of_gpu_args allocation{};
+  allocation.size = 4096;
+  allocation.gpu_id = kOwner;
+  allocation.flags = KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
+  ASSERT_EQ(driver_->ioctl(process_id, AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &allocation), 0);
+  kfd_ioctl_ipc_export_handle_args exported{};
+  exported.handle = allocation.handle;
+  exported.gpu_id = kOwner;
+  ASSERT_EQ(driver_->ioctl(process_id, AMDKFD_IOC_IPC_EXPORT_HANDLE, &exported), 0);
+  uint32_t gpu_id = kOwner;
+  kfd_ioctl_map_memory_to_gpu_args map{};
+  map.handle = allocation.handle;
+  map.n_devices = 1;
+  map.device_ids_array_ptr = reinterpret_cast<uint64_t>(&gpu_id);
+  ASSERT_EQ(driver_->ioctl(process_id, AMDKFD_IOC_MAP_MEMORY_TO_GPU, &map), 0);
+  const auto process = driver_->find_process(process_id);
+  const auto aliases = process->gpu_canonical_alias_snapshot();
+  ASSERT_EQ(aliases->size(), 1u);
+  auto held = driver_->hold_alias_ingress_for_testing(aliases->front());
+  ASSERT_TRUE(held);
+  exit_kfd_thread_from_signal([&] { (void)driver_->close(process_id); });
+  EXPECT_EQ(driver_->find_process(process_id), nullptr);
+  held.reset();
+  // Retry the retained close, then exit again after the posted drain starts.
+  // A subsequent close must be able to retry the same claimed batch.
+  driver_->exit_thread_on_next_alias_close_retire_for_testing();
+  bool returned = false;
+  std::thread closer([&] {
+    (void)driver_->close(process_id);
+    returned = true;
+  });
+  closer.join();
+  EXPECT_FALSE(returned);
+  EXPECT_EQ(driver_->close(process_id), 0);
+  EXPECT_EQ(driver_->tracked_alias_ingress_generations_for_testing(), 0u);
 }
 
 TEST_F(KfdPeerBindingTest, ProcessCloseWaitsForImportedOwnerAndRequesterAliasPermits) {
@@ -27550,6 +27675,26 @@ TEST(RemoteDriverStreamPoisonTest, UnansweredMunmapPoisonsTheConnection) {
   EXPECT_EQ(rd.ioctl(AMDKFD_IOC_GET_VERSION, &version), -EPROTO);
 }
 
+TEST(RemoteDriverStreamPoisonTest, WaitEventsThreadExitRestoresTimeoutAndPoisonsExchange) {
+  int sockets[2];
+  ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets), 0);
+  const CloseOnScopeExit server_closer{sockets[1]};
+  rocjitsu::RemoteDriver driver(sockets[0]);
+  kfd_event_data event{};
+  event.event_id = 1;
+  kfd_ioctl_wait_events_args args{};
+  args.num_events = 1;
+  args.events_ptr = reinterpret_cast<uint64_t>(&event);
+  constexpr uint32_t kTimeout = 10000;
+  args.timeout = kTimeout;
+
+  exit_kfd_thread_from_signal([&] { (void)driver.ioctl(AMDKFD_IOC_WAIT_EVENTS, &args); },
+                              SYS_recvmsg);
+  EXPECT_EQ(args.timeout, kTimeout);
+  kfd_ioctl_get_version_args version{};
+  EXPECT_EQ(driver.ioctl(AMDKFD_IOC_GET_VERSION, &version), -EPROTO);
+}
+
 // The other half of the framing contract: a request that stops part way through
 // leaves the daemon holding the front of a frame whose tail never comes, and it
 // will read the next request as that tail. A send buffer far smaller than the
@@ -31929,6 +32074,46 @@ TEST_F(KfdIoctlTest, DbgTrapSingleStepReportsWhilePeerWaveRuns) {
     // notification remains independent from CWSR serialization.
     (void)vm_write32(kCwsrAddress, 0, driver_->local_process_id());
   }
+}
+
+TEST_F(KfdIoctlTest, RuntimeEnableHandshakeAllowsThreadExitFromSignal) {
+  const pid_t child = fork();
+  ASSERT_GE(child, 0);
+  if (child == 0) {
+    for (;;) {
+      pause();
+    }
+  }
+  ChildProcessGuard child_guard(child);
+  ASSERT_EQ(ptrace(PTRACE_ATTACH, child, nullptr, nullptr), 0);
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+  ASSERT_TRUE(WIFSTOPPED(status));
+  rocjitsu::SimulatedKfd daemon(*soc_, /*daemon_mode=*/true);
+  const uint32_t debugger = daemon.open_process(getpid());
+  const uint32_t inferior = daemon.open_process(child);
+  ASSERT_NE(debugger, 0u);
+  ASSERT_NE(inferior, 0u);
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(child);
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = make_debug_fd();
+  enable.enable.exception_mask = KFD_EC_MASK(EC_PROCESS_RUNTIME);
+  ASSERT_EQ(daemon_debug_enable(daemon, debugger, enable), 0);
+  kfd_ioctl_runtime_enable_args runtime{};
+  runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  exit_kfd_thread_from_signal(
+      [&] { (void)daemon.ioctl(inferior, AMDKFD_IOC_RUNTIME_ENABLE, &runtime); });
+  // Detach takes the handshake mutex and cancels any pending wait. Disabling
+  // the runtime and closing exercise the process and debugger locks too.
+  kfd_ioctl_dbg_trap_args detach{};
+  detach.pid = static_cast<uint32_t>(child);
+  detach.op = KFD_IOC_DBG_TRAP_DISABLE;
+  EXPECT_EQ(daemon.ioctl(debugger, AMDKFD_IOC_DBG_TRAP, &detach), 0);
+  runtime = {};
+  EXPECT_EQ(daemon.ioctl(inferior, AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+  EXPECT_EQ(daemon.close(inferior), 0);
+  EXPECT_EQ(daemon.close(debugger), 0);
 }
 
 TEST_F(KfdIoctlTest, RuntimeQueryCoordinatesWithExternalDebuggerContextEdits) {

@@ -720,7 +720,10 @@ public:
     fail_next_alias_close_prepare_.store(true, std::memory_order_release);
   }
   void fail_next_alias_close_retire_for_testing() {
-    fail_next_alias_close_retire_.store(true, std::memory_order_release);
+    close_retire_test_action_.store(CloseRetireTestAction::Fail, std::memory_order_release);
+  }
+  void exit_thread_on_next_alias_close_retire_for_testing() {
+    close_retire_test_action_.store(CloseRetireTestAction::ExitThread, std::memory_order_release);
   }
   void fail_next_alias_mapping_writeback_for_testing() {
     fail_next_alias_mapping_writeback_.store(true, std::memory_order_release);
@@ -922,7 +925,8 @@ private:
   std::atomic<bool> fail_next_alias_free_final_publish_{false};
   std::atomic<bool> fail_next_alias_close_prepare_{false};
   std::atomic<bool> fail_next_alias_close_writeback_{false};
-  std::atomic<bool> fail_next_alias_close_retire_{false};
+  enum class CloseRetireTestAction : uint8_t { None, Fail, ExitThread };
+  std::atomic<CloseRetireTestAction> close_retire_test_action_{CloseRetireTestAction::None};
   std::atomic<bool> fail_next_alias_mapping_writeback_{false};
   std::atomic<bool> fail_next_alias_mapping_retire_{false};
   std::atomic<bool> fail_next_alias_mapping_after_host_map_{false};

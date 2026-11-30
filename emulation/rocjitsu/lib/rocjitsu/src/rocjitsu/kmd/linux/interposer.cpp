@@ -813,7 +813,7 @@ public:
     DoomedLocalVm doomed;
     int close_result = 0;
     {
-      std::lock_guard lock(init_mutex_);
+      std::unique_lock lock(init_mutex_);
       auto active_driver = driver();
       // Cancel BEFORE the close, not after. This close may be the last app reference,
       // and the driver's own close() then tears the process down -- after which
@@ -828,8 +828,21 @@ public:
         active_driver->begin_local_shutdown();
       }
       if (active_driver) {
+        struct CloseCleanup {
+          std::unique_lock<std::mutex> &lock;
+          std::shared_ptr<LinuxKfd> &driver;
+        } cleanup{lock, active_driver};
+        const auto release_close = +[](void *arg) {
+          auto &state = *static_cast<CloseCleanup *>(arg);
+          const int saved_errno = errno;
+          state.lock.unlock();
+          state.driver.reset();
+          errno = saved_errno;
+        };
         errno = 0;
+        pthread_cleanup_push(release_close, &cleanup);
         close_result = active_driver->close();
+        pthread_cleanup_pop(0);
         if (close_result == -1) {
           close_result = -(errno != 0 ? errno : EIO);
         }
@@ -4754,6 +4767,10 @@ RJ_INTERPOSER_EXPORT int rj_interposer_test_local_ref_count() {
   return driver ? static_cast<int>(driver->local_open_ref_count()) : -ENODEV;
 }
 
+RJ_INTERPOSER_EXPORT long rj_interposer_test_local_driver_snapshot_count() {
+  return InterposerContext::ctx.driver().use_count();
+}
+
 RJ_INTERPOSER_EXPORT void *rj_interposer_test_hold_local_driver_snapshot() {
   if (!InterposerContext::ctx.owned_by_current_process()) {
     return nullptr;
@@ -6003,9 +6020,19 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
     return -1;
   }
 
-  const auto dispatch_remote_ioctl = [&](const std::shared_ptr<RemoteDriver> &remote) {
+  const auto dispatch_remote_ioctl = [&](std::shared_ptr<RemoteDriver> &remote) {
+    const auto release_remote = +[](void *argument) {
+      auto &driver = *static_cast<std::shared_ptr<RemoteDriver> *>(argument);
+      const int saved_errno = errno;
+      driver.reset();
+      errno = saved_errno;
+    };
     uint32_t mapping_flags = 0;
-    const int result = remote->ioctl(request, arg, snapshot_local_driver, &mapping_flags);
+    int result;
+    pthread_cleanup_push(release_remote, &remote);
+    result = remote->ioctl(request, arg, snapshot_local_driver, &mapping_flags);
+    release_remote(&remote);
+    pthread_cleanup_pop(0);
     if (result == 0 && request == AMDKFD_IOC_EXPORT_DMABUF && arg) {
       const auto *export_args = static_cast<kfd_ioctl_export_dmabuf_args *>(arg);
       InterposerContext::ctx.track_gem_flags(static_cast<int>(export_args->dmabuf_fd),
@@ -6048,7 +6075,16 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
           // shared_ptr snapshot is still live, and this dup still belongs to it.
           remote_dispatch = InterposerContext::ctx.remote();
         } else if (auto drv = InterposerContext::ctx.driver()) {
-          int rc = drv->ioctl(request, arg);
+          const auto release_driver = +[](void *argument) {
+            auto &driver = *static_cast<decltype(drv) *>(argument);
+            const int saved_errno = errno;
+            driver.reset();
+            errno = saved_errno;
+          };
+          int rc;
+          pthread_cleanup_push(release_driver, &drv);
+          rc = drv->ioctl(request, arg);
+          pthread_cleanup_pop(0);
           // Capture the KFD allocation flags for a freshly exported dmabuf fd. The
           // flags determine the GPU PTE MTYPE when the fd is later mapped via GEM_VA,
           // and must be recorded now because the allocation may be freed first.

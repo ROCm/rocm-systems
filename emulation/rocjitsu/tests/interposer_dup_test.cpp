@@ -6405,25 +6405,9 @@ TEST(InterposerSyncobjTest, TimelineWaitReturnsEintrForSignal) {
   EXPECT_EQ(close(kfd), 0);
 }
 
-TEST(InterposerSyncobjTest, TimelineWaitAllowsThreadExitFromSignal) {
-  auto ref_count =
-      reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "rj_interposer_test_local_ref_count"));
-  ASSERT_NE(ref_count, nullptr);
-  int kfd = open_kfd();
-  ASSERT_GE(kfd, 0);
-  const int refs_before_drm = ref_count();
-  int drm = open_drm_render();
-  ASSERT_GE(drm, 0);
-  drm_syncobj_create create{};
-  ASSERT_EQ(ioctl(drm, DRM_IOCTL_SYNCOBJ_CREATE, &create), 0);
-  uint64_t point = 1;
-  drm_syncobj_timeline_wait wait{};
-  wait.handles = reinterpret_cast<uintptr_t>(&create.handle);
-  wait.points = reinterpret_cast<uintptr_t>(&point);
-  wait.count_handles = 1;
-  wait.flags = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL | DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT;
-  wait.timeout_nsec = monotonic_deadline_after(std::chrono::seconds(5));
+namespace {
 
+void exit_thread_from_blocked_ioctl(int fd, unsigned long request, void *argument) {
   // Model Wine terminating a thread while a C driver is blocked in ioctl. Avoid
   // inheriting the C++ libc header's noexcept declaration in the caller, too.
   auto call = reinterpret_cast<int (*)(int, unsigned long, ...)>(dlsym(RTLD_DEFAULT, "ioctl"));
@@ -6443,7 +6427,7 @@ TEST(InterposerSyncobjTest, TimelineWaitAllowsThreadExitFromSignal) {
     pthread_cleanup_push(
         +[](void *argument) { *static_cast<bool *>(argument) = true; }, &cleaned_up);
     tid.store(syscall(SYS_gettid), std::memory_order_release);
-    (void)call(drm, DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, &wait);
+    (void)call(fd, request, argument);
     returned = true;
     pthread_cleanup_pop(0);
   });
@@ -6472,6 +6456,66 @@ TEST(InterposerSyncobjTest, TimelineWaitAllowsThreadExitFromSignal) {
   EXPECT_TRUE(cleaned_up);
   EXPECT_FALSE(returned);
   EXPECT_EQ(sigaction(kExitSignal, &old_action, nullptr), 0);
+}
+
+} // namespace
+
+TEST(InterposerDupTest, KfdWaitAllowsThreadExitFromSignal) {
+  auto snapshot_count = reinterpret_cast<long (*)()>(
+      dlsym(RTLD_DEFAULT, "rj_interposer_test_local_driver_snapshot_count"));
+  ASSERT_NE(snapshot_count, nullptr);
+  int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+
+  kfd_ioctl_create_event_args create{};
+  create.event_type = KFD_IOC_EVENT_SIGNAL;
+  ASSERT_EQ(ioctl(kfd, AMDKFD_IOC_CREATE_EVENT, &create), 0);
+  kfd_event_data event{};
+  event.event_id = create.event_id;
+  kfd_ioctl_wait_events_args wait{};
+  wait.events_ptr = reinterpret_cast<uintptr_t>(&event);
+  wait.num_events = 1;
+  wait.wait_for_all = 1;
+  wait.timeout = 5000;
+
+  const long refs_before_wait = snapshot_count();
+  ASSERT_GT(refs_before_wait, 0);
+  exit_thread_from_blocked_ioctl(kfd, AMDKFD_IOC_WAIT_EVENTS, &wait);
+  EXPECT_EQ(snapshot_count(), refs_before_wait);
+
+  // The same event must still work after unregistering the exited waiter.
+  kfd_ioctl_set_event_args signal{};
+  signal.event_id = create.event_id;
+  ASSERT_EQ(ioctl(kfd, AMDKFD_IOC_SET_EVENT, &signal), 0);
+  wait.timeout = 0;
+  ASSERT_EQ(ioctl(kfd, AMDKFD_IOC_WAIT_EVENTS, &wait), 0);
+  EXPECT_EQ(wait.wait_result, KFD_IOC_WAIT_RESULT_COMPLETE);
+  kfd_ioctl_destroy_event_args destroy{};
+  destroy.event_id = create.event_id;
+  EXPECT_EQ(ioctl(kfd, AMDKFD_IOC_DESTROY_EVENT, &destroy), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
+TEST(InterposerSyncobjTest, TimelineWaitAllowsThreadExitFromSignal) {
+  auto ref_count =
+      reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "rj_interposer_test_local_ref_count"));
+  ASSERT_NE(ref_count, nullptr);
+  int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  const int refs_before_drm = ref_count();
+  int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+  drm_syncobj_create create{};
+  ASSERT_EQ(ioctl(drm, DRM_IOCTL_SYNCOBJ_CREATE, &create), 0);
+  uint64_t point = 1;
+  drm_syncobj_timeline_wait wait{};
+  wait.handles = reinterpret_cast<uintptr_t>(&create.handle);
+  wait.points = reinterpret_cast<uintptr_t>(&point);
+  wait.count_handles = 1;
+  wait.flags = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL | DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT;
+  wait.timeout_nsec = monotonic_deadline_after(std::chrono::seconds(5));
+
+  exit_thread_from_blocked_ioctl(drm, DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, &wait);
   drm_syncobj_destroy destroy{};
   destroy.handle = create.handle;
   EXPECT_EQ(ioctl(drm, DRM_IOCTL_SYNCOBJ_DESTROY, &destroy), 0);

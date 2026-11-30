@@ -22,6 +22,7 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <optional>
+#include <pthread.h>
 #include <sstream>
 #include <string_view>
 #include <sys/mman.h>
@@ -941,12 +942,20 @@ int GuestKfd::wait_events(unsigned long request, void *arg) {
 
   // Forward null unchanged: the kernel supplies EFAULT/EINVAL. Simulator waits
   // can be woken directly; only hardware waits need cancellable bounded slices.
-  const int rc = (!arg || execution_driver_) ? forward_ioctl(request, arg)
-                                             : forward_wait_events_bounded(request, arg);
+  const auto release_lease = +[](void *argument) {
+    const int saved_errno = errno;
+    static_cast<WaitLease *>(argument)->release();
+    errno = saved_errno;
+  };
+  int rc;
+  pthread_cleanup_push(release_lease, &lease);
+  rc = (!arg || execution_driver_) ? forward_ioctl(request, arg)
+                                   : forward_wait_events_bounded(request, arg);
 
   // Drop the lease after forwarding has released its locks. The last lease can
   // complete a deferred final close without disturbing the captured result.
   lease.release();
+  pthread_cleanup_pop(0);
   return rc;
 }
 
@@ -1031,7 +1040,7 @@ int GuestKfd::forward_wait_events_bounded(unsigned long request, void *arg) {
   //
   // Zero-timeout requests come through here too: "non-blocking" removes the wait, not
   // the load/use race, and wait_events_poll_loop issues them unsliced anyway.
-  return wait_events_poll_loop(*wait_args, hw_closing_, [&] {
+  std::function<int()> poll = [&] {
     const int slice_fd = host_fd();
     if (slice_fd < 0 || !fd_is_expected_kfd(slice_fd)) {
       return -ENODEV;
@@ -1041,7 +1050,14 @@ int GuestKfd::forward_wait_events_bounded(unsigned long request, void *arg) {
       return -(errno != 0 ? errno : EIO);
     }
     return ret;
-  });
+  };
+  const auto release_poll =
+      +[](void *argument) { *static_cast<std::function<int()> *>(argument) = nullptr; };
+  int result;
+  pthread_cleanup_push(release_poll, &poll);
+  result = wait_events_poll_loop(*wait_args, hw_closing_, poll);
+  pthread_cleanup_pop(0);
+  return result;
 }
 
 void GuestKfd::record_kfd_identity(int kfd_fd) {
@@ -1123,7 +1139,18 @@ int GuestKfd::wait_events_poll_loop(kfd_ioctl_wait_events_args &args,
               .count();
       args.timeout = static_cast<uint32_t>(std::clamp<int64_t>(remaining_ms, 1, kPollMs));
     }
-    int rc = poll();
+    struct TimeoutCleanup {
+      kfd_ioctl_wait_events_args *args;
+      uint32_t timeout;
+    } cleanup{&args, original_timeout};
+    const auto restore_timeout = +[](void *argument) {
+      const auto &state = *static_cast<TimeoutCleanup *>(argument);
+      state.args->timeout = state.timeout;
+    };
+    int rc;
+    pthread_cleanup_push(restore_timeout, &cleanup);
+    rc = poll();
+    pthread_cleanup_pop(0);
     if (rc != 0) {
       // Report what is LEFT of the caller's budget, not what they asked for. This is
       // the ioctl-restart path: the driver reduces the timeout in place so a caller

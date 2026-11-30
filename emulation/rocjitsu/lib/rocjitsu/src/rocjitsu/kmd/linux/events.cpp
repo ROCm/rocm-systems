@@ -16,6 +16,9 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <optional>
+#include <pthread.h>
+#include <span>
 #include <unistd.h>
 
 namespace rocjitsu {
@@ -347,7 +350,7 @@ int EventState::wait_events(void *arg, uint32_t process_id) {
             ev.event_age != ed.signal_event_data.last_event_age);
   };
 
-  std::condition_variable my_cv;
+  std::optional<std::condition_variable> my_cv(std::in_place);
   std::vector<EventWaiter> waiters(args->num_events);
   std::unique_lock<std::mutex> lock(mutex_);
 
@@ -360,6 +363,28 @@ int EventState::wait_events(void *arg, uint32_t process_id) {
     return 0;
   }
 
+  class WaiterRegistration {
+  public:
+    WaiterRegistration(decltype(events_) &events, std::span<const kfd_event_data> requested,
+                       std::span<EventWaiter> waiters)
+        : events(events), requested(requested), waiters(waiters) {}
+
+    decltype(events_) &events;
+    std::span<const kfd_event_data> requested;
+    std::span<EventWaiter> waiters;
+
+    ~WaiterRegistration() { unlink(); }
+
+    void unlink() {
+      for (size_t i = 0; i < waiters.size(); ++i) {
+        if (auto found = events.find(requested[i].event_id); found != events.end()) {
+          std::erase(found->second.waiters, &waiters[i]);
+        }
+      }
+      waiters = {};
+    }
+  } registration{events_, {ev_data, args->num_events}, waiters};
+
   for (uint32_t i = 0; i < args->num_events; ++i) {
     auto it = events_.find(ev_data[i].event_id);
     if (it == events_.end()) {
@@ -367,7 +392,7 @@ int EventState::wait_events(void *arg, uint32_t process_id) {
     }
     auto &ev = it->second;
     const bool activated = satisfied(ev, ev_data[i]);
-    waiters[i] = {&my_cv, activated, !activated,
+    waiters[i] = {&*my_cv, activated, !activated,
                   ev.event_type == KFD_IOC_EVENT_SIGNAL &&
                       ev_data[i].signal_event_data.last_event_age != 0};
     // Consume an already-pending auto-reset signal when this waiter takes it,
@@ -379,15 +404,6 @@ int EventState::wait_events(void *arg, uint32_t process_id) {
     // while a wait-all call is still blocked on a different event.
     ev.waiters.push_back(&waiters[i]);
   }
-
-  auto unregister_waiters = [&]() {
-    for (uint32_t i = 0; i < args->num_events; ++i) {
-      auto it = events_.find(ev_data[i].event_id);
-      if (it != events_.end()) {
-        std::erase(it->second.waiters, &waiters[i]);
-      }
-    }
-  };
 
   auto is_ready = [&]() -> bool {
     if (closing_ || wait_cancelled_) {
@@ -409,16 +425,32 @@ int EventState::wait_events(void *arg, uint32_t process_id) {
     return wait_all ? all_satisfied : any_satisfied;
   };
 
-  bool is_poll = (args->timeout == 0);
-  if (is_poll) {
-    // Poll mode.
-  } else if (args->timeout == kWaitEventsInfiniteMs) {
-    my_cv.wait(lock, is_ready);
-  } else {
-    my_cv.wait_for(lock, std::chrono::milliseconds(args->timeout), is_ready);
+  const bool is_poll = args->timeout == 0;
+  if (!is_poll) {
+    // The condition-variable wait reacquires the event mutex before native exit.
+    struct WaitCleanup {
+      WaiterRegistration &registration;
+      std::unique_lock<std::mutex> &lock;
+      std::vector<EventWaiter> &waiters;
+      std::optional<std::condition_variable> &cv;
+    } cleanup{registration, lock, waiters, my_cv};
+    const auto release_wait = +[](void *argument) {
+      auto &state = *static_cast<WaitCleanup *>(argument);
+      const int saved_errno = errno;
+      state.registration.unlink();
+      state.lock.unlock();
+      std::vector<EventWaiter>{}.swap(state.waiters);
+      state.cv.reset();
+      errno = saved_errno;
+    };
+    pthread_cleanup_push(release_wait, &cleanup);
+    if (args->timeout == kWaitEventsInfiniteMs) {
+      my_cv->wait(lock, is_ready);
+    } else {
+      my_cv->wait_for(lock, std::chrono::milliseconds(args->timeout), is_ready);
+    }
+    pthread_cleanup_pop(0);
   }
-
-  unregister_waiters();
 
   if (closing_) {
     return -EBADF;

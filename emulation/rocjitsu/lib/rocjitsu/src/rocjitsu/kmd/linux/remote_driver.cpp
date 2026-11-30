@@ -34,6 +34,7 @@
 #endif
 #include <mutex>
 #include <poll.h>
+#include <pthread.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -847,7 +848,18 @@ int RemoteDriver::ioctl(unsigned long request, void *arg,
         return 0;
       }
       wait_args->timeout = 0;
-      int rc = send_ioctl(request, arg);
+      struct TimeoutCleanup {
+        kfd_ioctl_wait_events_args *args;
+        uint32_t timeout;
+      } cleanup{wait_args, original_timeout};
+      const auto restore_timeout = +[](void *argument) {
+        const auto &state = *static_cast<TimeoutCleanup *>(argument);
+        state.args->timeout = state.timeout;
+      };
+      int rc;
+      pthread_cleanup_push(restore_timeout, &cleanup);
+      rc = send_ioctl(request, arg);
+      pthread_cleanup_pop(0);
       wait_args->timeout = original_timeout;
       if (rc != 0) {
         return rc;
@@ -877,503 +889,196 @@ int RemoteDriver::ioctl(unsigned long request, void *arg,
 int RemoteDriver::send_ioctl(unsigned long request, void *arg,
                              const std::function<std::shared_ptr<LinuxKfd>()> &current_local_driver,
                              uint32_t *export_mapping_flags) {
-  std::lock_guard<std::mutex> lock(rpc_mutex_);
-  // The stream is misaligned past a rejected reply; every later header would be
-  // parsed out of stale bytes. Fail closed instead of returning bogus results.
-  // Tested under rpc_mutex_, not before it: a thread that read the flag first
-  // and then blocked on the lock would go on to drive a full round trip against
-  // a connection another thread poisoned while it waited.
-  if (protocol_failed_.load(std::memory_order_acquire)) {
-    return -EPROTO;
-  }
-
-  size_t arg_size = 0;
-  if (!validate_ioctl_arg_size(request, arg, arg_size)) {
-    return -EINVAL;
-  }
-
-  // The daemon rewrites mmap_offset to the allocation handle in its reply.
-  // Preserve the caller's USERPTR CPU address for the client-side promotion.
-  uint64_t userptr_cpu_address = 0;
-  if (request == AMDKFD_IOC_ALLOC_MEMORY_OF_GPU) {
-    const auto *alloc = static_cast<const kfd_ioctl_alloc_memory_of_gpu_args *>(arg);
-    if (alloc->flags & KFD_IOC_ALLOC_MEM_FLAGS_USERPTR) {
-      userptr_cpu_address = alloc->mmap_offset;
-      if (userptr_cpu_address == 0) {
-        return -EINVAL;
-      }
-    }
-  }
-
-  std::optional<std::pair<uint64_t, uint64_t>> new_host_svm_range;
-  if (is_svm_ioctl(request)) {
-    const auto *svm = static_cast<const kfd_ioctl_svm_args *>(arg);
-    if (svm->op == KFD_IOCTL_SVM_OP_SET_ATTR &&
-        std::ranges::any_of(svm->attrs, svm->attrs + svm->nattr, [](const auto &attr) {
-          return attr.type == KFD_IOCTL_SVM_ATTR_ACCESS ||
-                 attr.type == KFD_IOCTL_SVM_ATTR_ACCESS_IN_PLACE ||
-                 attr.type == KFD_IOCTL_SVM_ATTR_NO_ACCESS;
-        })) {
-      new_host_svm_range = std::pair{svm->start_addr, svm->size};
-    }
-  }
-
-  // Save original embedded pointers before serialization. The daemon rewrites
-  // these to point at its own buffer; we must restore the client-side originals
-  // before copying inline response data back.
-  uint64_t saved_events_ptr = 0;
-  uint64_t saved_cu_mask_ptr = 0;
-  uint64_t saved_apertures_ptr = 0;
-  uint64_t saved_device_ids_ptr = 0;
-  uint64_t saved_dbg_rinfo_ptr = 0;
-  uint32_t saved_dbg_rinfo_size = 0;
-  uint32_t saved_dbg_op = 0;
-  uint64_t saved_dbg_snapshot_ptr = 0;
-  // The response overwrites the count/entry_size pair with the daemon's
-  // outputs, so the request's own count and stride have to be kept to reproduce
-  // the driver's strided write on copy-back. Together they are also the
-  // caller's declared buffer capacity.
-  uint32_t saved_dbg_snapshot_count = 0;
-  uint32_t saved_dbg_snapshot_stride = 0;
-  // The stride actually put on the wire, which is the caller's clamped to the
-  // struct the daemon fills. Entries arrive packed at this pitch and are
-  // scattered out at the caller's, so the two cannot be conflated.
-  uint32_t saved_dbg_snapshot_wire_stride = 0;
-  // SUSPEND/RESUME_QUEUES carry an inbound array of queue ids the daemon
-  // rewrites to its own tail, and report per-queue status back through it.
-  uint64_t saved_dbg_queue_array_ptr = 0;
-  uint32_t saved_dbg_queue_count = 0;
-  if (has_embedded_pointers(request)) {
-    switch (request) {
-    case AMDKFD_IOC_SET_CU_MASK: {
-      const auto *mask = static_cast<const kfd_ioctl_set_cu_mask_args *>(arg);
-      if (mask->num_cu_mask == 0 || mask->num_cu_mask % 32 != 0) {
-        return -EINVAL;
-      }
-      if (mask->cu_mask_ptr == 0) {
-        return -EFAULT;
-      }
-      saved_cu_mask_ptr = mask->cu_mask_ptr;
-      break;
-    }
-    case AMDKFD_IOC_WAIT_EVENTS:
-      saved_events_ptr = static_cast<kfd_ioctl_wait_events_args *>(arg)->events_ptr;
-      break;
-    case AMDKFD_IOC_GET_PROCESS_APERTURES_NEW:
-      saved_apertures_ptr = static_cast<kfd_ioctl_get_process_apertures_new_args *>(arg)
-                                ->kfd_process_device_apertures_ptr;
-      break;
-    case AMDKFD_IOC_MAP_MEMORY_TO_GPU:
-    case AMDKFD_IOC_UNMAP_MEMORY_FROM_GPU:
-      saved_device_ids_ptr =
-          static_cast<kfd_ioctl_map_memory_to_gpu_args *>(arg)->device_ids_array_ptr;
-      break;
-    case AMDKFD_IOC_DBG_TRAP: {
-      auto *dbg = static_cast<kfd_ioctl_dbg_trap_args *>(arg);
-      saved_dbg_op = dbg->op;
-      switch (dbg->op) {
-      case KFD_IOC_DBG_TRAP_ENABLE:
-        saved_dbg_rinfo_ptr = dbg->enable.rinfo_ptr;
-        saved_dbg_rinfo_size = dbg->enable.rinfo_size;
-        break;
-      case KFD_IOC_DBG_TRAP_GET_DEVICE_SNAPSHOT:
-        // Reject a missing output buffer here rather than on the wire. The
-        // driver validates it before writing anything (-EINVAL, outputs
-        // untouched -- kfd_dbg_trap_device_snapshot(), reproduced by
-        // SimulatedKfd::debug_device_snapshot), but the daemon cannot: it
-        // rewrites snapshot_buf_ptr to its own inline tail before replaying the
-        // ioctl (rj_vm.cpp, reconstruct_embedded_pointers), so the driver never
-        // sees the null and answers a malformed request with success and a
-        // device total. Failing client-side is what keeps the two transports
-        // returning the same verdict.
-        if (dbg->device_snapshot.snapshot_buf_ptr == 0) {
-          return -EINVAL;
-        }
-        saved_dbg_snapshot_ptr = dbg->device_snapshot.snapshot_buf_ptr;
-        saved_dbg_snapshot_count = dbg->device_snapshot.num_devices;
-        saved_dbg_snapshot_stride = dbg->device_snapshot.entry_size;
-        break;
-      case KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT:
-        // Deliberately no null-buffer rejection here, unlike the device op
-        // above. The local path answers a null buffer with success when the
-        // process has no queues to report and only -EFAULT when it has some
-        // (SimulatedKfd::debug_queue_snapshot), and the client cannot know that
-        // count before it asks. The verdict is reconstructed on copy-back
-        // instead, from the queue total the daemon reports.
-        saved_dbg_snapshot_ptr = dbg->queue_snapshot.snapshot_buf_ptr;
-        saved_dbg_snapshot_count = dbg->queue_snapshot.num_queues;
-        saved_dbg_snapshot_stride = dbg->queue_snapshot.entry_size;
-        break;
-      case KFD_IOC_DBG_TRAP_QUERY_EXCEPTION_INFO:
-        saved_dbg_snapshot_ptr = dbg->query_exception_info.info_ptr;
-        saved_dbg_snapshot_count = 1;
-        saved_dbg_snapshot_stride = dbg->query_exception_info.info_size;
-        break;
-      case KFD_IOC_DBG_TRAP_SUSPEND_QUEUES:
-        saved_dbg_queue_array_ptr = dbg->suspend_queues.queue_array_ptr;
-        saved_dbg_queue_count = dbg->suspend_queues.num_queues;
-        break;
-      case KFD_IOC_DBG_TRAP_RESUME_QUEUES:
-        saved_dbg_queue_array_ptr = dbg->resume_queues.queue_array_ptr;
-        saved_dbg_queue_count = dbg->resume_queues.num_queues;
-        break;
-      default:
-        break;
-      }
-      break;
-    }
-    default:
-      break;
-    }
-  }
-
-  constexpr size_t prefix = sizeof(RpcHeader) + sizeof(RpcIoctlRequest);
-  std::vector<uint8_t> buf(prefix + arg_size);
-
-  std::memcpy(buf.data() + prefix, arg, arg_size);
-
-  if (has_embedded_pointers(request)) {
-    auto *args_base = buf.data() + prefix;
-    switch (request) {
-    case AMDKFD_IOC_SET_CU_MASK: {
-      const auto *mask = reinterpret_cast<const kfd_ioctl_set_cu_mask_args *>(args_base);
-      const size_t bytes = (std::min(mask->num_cu_mask, 1024u) / 32) * sizeof(uint32_t);
-      const size_t offset = buf.size();
-      buf.resize(offset + bytes);
-      if (copy_ioctl_user_buffer(buf.data() + offset, saved_cu_mask_ptr, bytes) != 0) {
-        return -EFAULT;
-      }
-      break;
-    }
-    case AMDKFD_IOC_WAIT_EVENTS: {
-      auto *wait_args = reinterpret_cast<kfd_ioctl_wait_events_args *>(args_base);
-      const auto *events = reinterpret_cast<const void *>(wait_args->events_ptr);
-      const size_t inline_size = wait_args->num_events * sizeof(kfd_event_data);
-      size_t inline_offset = buf.size();
-      buf.resize(inline_offset + inline_size);
-      std::memcpy(buf.data() + inline_offset, events, inline_size);
-      break;
-    }
-    case AMDKFD_IOC_MAP_MEMORY_TO_GPU:
-    case AMDKFD_IOC_UNMAP_MEMORY_FROM_GPU: {
-      auto *map_args = reinterpret_cast<kfd_ioctl_map_memory_to_gpu_args *>(args_base);
-      const size_t payload_so_far = buf.size() - sizeof(RpcHeader);
-      if (payload_so_far > kMaxPayloadBytes ||
-          map_args->n_devices > (kMaxPayloadBytes - payload_so_far) / sizeof(uint32_t)) {
-        return -E2BIG;
-      }
-      const size_t inline_size = static_cast<size_t>(map_args->n_devices) * sizeof(uint32_t);
-      size_t inline_offset = buf.size();
-      buf.resize(inline_offset + inline_size);
-      if (inline_size != 0 && copy_ioctl_user_buffer(buf.data() + inline_offset,
-                                                     saved_device_ids_ptr, inline_size) != 0) {
-        return -EFAULT;
-      }
-      break;
-    }
-    case AMDKFD_IOC_GET_PROCESS_APERTURES_NEW: {
-      auto *aperture_args = reinterpret_cast<kfd_ioctl_get_process_apertures_new_args *>(args_base);
-      buf.resize(buf.size() + aperture_args->num_of_nodes * sizeof(kfd_process_device_apertures));
-      break;
-    }
-    case AMDKFD_IOC_DBG_TRAP: {
-      auto *dbg = reinterpret_cast<kfd_ioctl_dbg_trap_args *>(args_base);
-      size_t inline_size = 0;
-      switch (dbg->op) {
-      case KFD_IOC_DBG_TRAP_ENABLE:
-        inline_size =
-            std::min(static_cast<size_t>(dbg->enable.rinfo_size), sizeof(kfd_runtime_info));
-        break;
-      case KFD_IOC_DBG_TRAP_GET_DEVICE_SNAPSHOT:
-      case KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT: {
-        // Rewrite the transmitted count, not just the tail length: the daemon
-        // recomputes count * entry_size and disconnects any client whose
-        // payload does not match it exactly (validate_ioctl_payload). Only the
-        // serialized copy is edited — the caller's args keep the original
-        // request until the reply overwrites them with the true total.
-        //
-        // Transmit a compact stride rather than the caller's. entry_size(IN) is
-        // documented as the caller's buffer stride and is allowed to exceed the
-        // current struct (kfd_ioctl.h), so a caller with wide padding between
-        // entries would otherwise reserve -- and make the daemon return -- that
-        // padding as wire bytes. Worse, a stride at or above the payload budget
-        // left room for no entries at all, and the count-only request that
-        // produced would come back as success over an untouched buffer. The
-        // daemon fills at this stride; the copy-back scatters each entry into
-        // the caller's own wider slot.
-        const SnapshotFields snap = snapshot_fields(dbg, dbg->op);
-        const uint32_t wire_stride = std::min(*snap.entry_size, snap.struct_size);
-        const uint32_t requested = *snap.count;
-        const uint32_t entries = clamp_snapshot_entries(requested, wire_stride, arg_size);
-        // A single compact entry not fitting would mean kMaxPayloadBytes is
-        // smaller than one struct; fail rather than degrade to the count probe.
-        if (entries == 0 && requested != 0 && wire_stride != 0) {
-          return -ENOMEM;
-        }
-        *snap.count = entries;
-        *snap.entry_size = wire_stride;
-        saved_dbg_snapshot_wire_stride = wire_stride;
-        inline_size = static_cast<size_t>(entries) * wire_stride;
-        break;
-      }
-      case KFD_IOC_DBG_TRAP_QUERY_EXCEPTION_INFO:
-        inline_size = dbg->query_exception_info.info_size;
-        break;
-      case KFD_IOC_DBG_TRAP_SUSPEND_QUEUES:
-        inline_size = static_cast<size_t>(dbg->suspend_queues.num_queues) * sizeof(uint32_t);
-        break;
-      case KFD_IOC_DBG_TRAP_RESUME_QUEUES:
-        inline_size = static_cast<size_t>(dbg->resume_queues.num_queues) * sizeof(uint32_t);
-        break;
-      default:
-        break;
-      }
-      // QUERY_EXCEPTION_INFO takes info_size straight from the caller, and
-      // SUSPEND/RESUME derive theirs from num_queues; none of the three is
-      // clamped the way snapshot requests are. Bound them by the same protocol
-      // ceiling the daemon enforces, before resize() and the memcpy above run:
-      // UINT32_MAX alone still admits a multi-gigabyte allocation, a
-      // std::bad_alloc, or a huge read from the caller's buffer, all of which
-      // happen before the daemon ever sees the frame and rejects it.
-      //
-      // Fail rather than clamp. The daemon recomputes the expected tail from
-      // the echoed args, so a clamped tail with an unclamped count is a
-      // mismatch and drops the connection.
-      const size_t payload_so_far = buf.size() - sizeof(RpcHeader);
-      if (payload_so_far >= kMaxPayloadBytes || inline_size > kMaxPayloadBytes - payload_so_far) {
-        return -E2BIG;
-      }
-      if (inline_size > 0) {
-        const size_t inline_offset = buf.size();
-        buf.resize(buf.size() + inline_size);
-        if (saved_dbg_queue_array_ptr != 0) {
-          std::memcpy(buf.data() + inline_offset,
-                      reinterpret_cast<const void *>(saved_dbg_queue_array_ptr), inline_size);
-        }
-      }
-      break;
-    }
-    default:
-      break;
-    }
-  }
-
-  auto *hdr = reinterpret_cast<RpcHeader *>(buf.data());
-  hdr->opcode = RPC_IOCTL;
-  hdr->request_id = next_id_++;
-  hdr->payload_bytes = static_cast<uint32_t>(buf.size() - sizeof(RpcHeader));
-  hdr->result = 0;
-
-  auto *ireq = reinterpret_cast<RpcIoctlRequest *>(buf.data() + sizeof(RpcHeader));
-  ireq->ioctl_cmd = static_cast<uint32_t>(request);
-  ireq->args_bytes = static_cast<uint32_t>(buf.size() - prefix);
-
-  // For DBG_TRAP ENABLE, hand the debugger's notifier pipe write-end to the
-  // daemon as an SCM_RIGHTS fd. The daemon substitutes it into the ioctl's
-  // dbg_fd so the driver can wake the debugger when a wave stops — the same fd
-  // the real kernel would receive through the ioctl. KFD_INVALID_FD (0xffffffff)
-  // casts to -1 and is not sent.
-  int send_fds[3] = {-1, -1, -1};
-  size_t num_send_fds = 0;
-  // Owned only for the duration of the send: SCM_RIGHTS installs the daemon's
-  // own copies, so ours are released on every path out of here, including the
-  // early returns below.
-  //
-  // These remain util::UniqueHandle (closing via ::close, i.e. through the
-  // interposer's own close hook) because RemoteDriver descriptors are the daemon
-  // client's own and the interposer's close hook classifies them as untracked and
-  // passes them through. Driver-owned fds on the LOCAL path use UniqueDriverFd
-  // instead; see PassthroughFdTraits.
+  std::unique_lock<std::mutex> lock(rpc_mutex_, std::defer_lock);
+  std::vector<uint8_t> buf;
+  std::vector<uint8_t> payload;
   util::UniqueHandle target_mem_fd;
   util::UniqueHandle target_proc_fd;
-  if (request == AMDKFD_IOC_DBG_TRAP) {
-    auto *dbg = static_cast<kfd_ioctl_dbg_trap_args *>(arg);
-    if (dbg->op == KFD_IOC_DBG_TRAP_ENABLE && static_cast<int>(dbg->enable.dbg_fd) >= 0) {
-      if (::fcntl(static_cast<int>(dbg->enable.dbg_fd), F_GETFD) < 0) {
-        return transport_errno();
-      }
-      // The daemon cannot reach the debuggee's address space on its own: it is
-      // not the ptrace parent, so process_vm_readv/writev are refused. We are,
-      // so open the target's memory here and transfer the authorization along
-      // with the notifier. The directory fd pins the identity, so the daemon
-      // can tell a target that exited from one whose pid was reused.
-      const std::string proc_path = std::format("/proc/{}", dbg->pid);
-      target_proc_fd =
-          util::UniqueHandle(::open(proc_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
-      if (!target_proc_fd) {
-        return transport_errno();
-      }
-      target_mem_fd = util::UniqueHandle(::openat(target_proc_fd.get(), "mem", O_RDWR | O_CLOEXEC));
-      if (!target_mem_fd) {
-        return transport_errno();
-      }
-      send_fds[num_send_fds++] = static_cast<int>(dbg->enable.dbg_fd);
-      send_fds[num_send_fds++] = target_mem_fd.get();
-      send_fds[num_send_fds++] = target_proc_fd.get();
-    }
-  }
-  // A send that fails without putting a byte on the wire is recoverable: the
-  // daemon never saw a frame, so the stream is still aligned and the caller just
-  // gets the transport errno. A send that stops part way through is not — the
-  // daemon is left waiting on the rest of a frame that will never arrive, and
-  // will parse our next request as its tail. Those two have to be told apart,
-  // hence the byte counts.
-  if (num_send_fds > 0) {
-    // sendmsg() on a stream socket may accept only part of the buffer; the
-    // ancillary fds ride on the first byte, so a short send is a truncated frame
-    // with the descriptors already handed over.
-    const auto sent = rpc_send_msg(sock_, buf.data(), buf.size(), send_fds, num_send_fds);
-    if (sent > 0 && static_cast<size_t>(sent) != buf.size()) {
-      return poison_stream();
-    }
-    if (sent <= 0) {
-      // Preserve the transport errno — e.g. EBADF when the client handed us a
-      // closed notifier fd for SCM_RIGHTS — instead of a bare -1, which the
-      // interposer would surface as EPERM (-EPERM == -1).
-      return transport_errno();
-    }
-  } else {
-    size_t sent = 0;
-    if (!rpc_send_exact(sock_, buf.data(), buf.size(), &sent)) {
-      if (sent > 0) {
-        return poison_stream();
-      }
-      return transport_errno();
-    }
-  }
-
-  // Receive response — may include a backing descriptor via SCM_RIGHTS for ALLOC_MEMORY.
-  uint8_t resp_header_buf[sizeof(RpcHeader)];
+  std::string proc_path;
   int received_fds[1] = {-1};
-  size_t num_fds = 1;
-  auto bytes =
-      rpc_recv_msg(sock_, resp_header_buf, sizeof(resp_header_buf), received_fds, &num_fds);
-
-  // Every reply byte we decline to read leaves the stream misaligned: the next
-  // call would parse its header out of this one's remains, silently returning a
-  // bogus result and copying stale bytes into caller memory. Kill the connection
-  // instead of returning a recoverable-looking error. Any descriptor that rode
-  // in on the doomed reply is dropped here — nothing downstream runs to adopt
-  // it.
-  auto poison_reply = [&] {
-    if (num_fds > 0 && received_fds[0] >= 0) {
-      syscall(SYS_close, received_fds[0]);
+  bool exchange_in_progress = false;
+  struct RpcCleanup {
+    RemoteDriver *driver;
+    std::unique_lock<std::mutex> *lock;
+    std::vector<uint8_t> *buf;
+    std::vector<uint8_t> *payload;
+    util::UniqueHandle *target_mem_fd;
+    util::UniqueHandle *target_proc_fd;
+    std::string *proc_path;
+    int *received_fd;
+    bool *exchange_in_progress;
+  } cleanup{this,
+            &lock,
+            &buf,
+            &payload,
+            &target_mem_fd,
+            &target_proc_fd,
+            &proc_path,
+            &received_fds[0],
+            &exchange_in_progress};
+  const auto release_rpc = +[](void *argument) {
+    auto &state = *static_cast<RpcCleanup *>(argument);
+    const int saved_errno = errno;
+    // Publish poison while still holding the lock, before another RPC can
+    // consume the abandoned request's reply as its own.
+    if (*state.exchange_in_progress) {
+      state.driver->poison_stream();
     }
-    if (request == AMDKFD_IOC_EXPORT_DMABUF) {
-      static_cast<kfd_ioctl_export_dmabuf_args *>(arg)->dmabuf_fd = static_cast<uint32_t>(-1);
+    if (*state.received_fd >= 0) {
+      syscall(SYS_close, std::exchange(*state.received_fd, -1));
     }
-    return poison_stream();
+    state.target_mem_fd->reset();
+    state.target_proc_fd->reset();
+    std::vector<uint8_t>{}.swap(*state.buf);
+    std::vector<uint8_t>{}.swap(*state.payload);
+    std::string{}.swap(*state.proc_path);
+    if (state.lock->owns_lock()) {
+      state.lock->unlock();
+    }
+    errno = saved_errno;
   };
-
-  // The request is already on the wire, so a reply we cannot take delivery of is
-  // not a clean failure: EINTR aborts the receive with the daemon's answer still
-  // queued, and the next call would read that answer as its own. Terminal, even
-  // though the socket itself may still be healthy.
-  if (bytes <= 0) {
-    return poison_reply();
-  }
-  // rpc_recv_msg asks for MSG_WAITALL but can still come back short (a signal
-  // interrupts the wait), which would leave the rest of the header in the
-  // socket and decode result/payload_bytes out of uninitialized stack.
-  if (static_cast<size_t>(bytes) != sizeof(RpcHeader)) {
-    return poison_reply();
-  }
-
-  auto *resp = reinterpret_cast<RpcHeader *>(resp_header_buf);
-
-  // kMaxPayloadBytes bounds both directions of the protocol; the daemon
-  // enforces it on receive. Enforce it here too so a desynced or corrupted
-  // reply header cannot make an interposed ioctl() attempt a multi-GiB
-  // allocation and throw std::bad_alloc out of a C entry point.
-  if (resp->payload_bytes > kMaxPayloadBytes) {
-    return poison_reply();
-  }
-
-  if (resp->payload_bytes > 0) {
-    std::vector<uint8_t> payload(resp->payload_bytes);
-    // A partial read consumes part of the declared payload and abandons the
-    // rest, which is the same misalignment as refusing it outright.
-    if (!rpc_recv_exact(sock_, payload.data(), resp->payload_bytes)) {
-      return poison_reply();
+  int result;
+  pthread_cleanup_push(release_rpc, &cleanup);
+  result = [&]() -> int {
+    lock.lock();
+    // The stream is misaligned past a rejected reply; every later header would be
+    // parsed out of stale bytes. Fail closed instead of returning bogus results.
+    // Tested under rpc_mutex_, not before it: a thread that read the flag first
+    // and then blocked on the lock would go on to drive a full round trip against
+    // a connection another thread poisoned while it waited.
+    if (protocol_failed_.load(std::memory_order_acquire)) {
+      return -EPROTO;
     }
 
-    // The daemon's numeric fd has no meaning in this process. Refuse an
-    // incomplete export reply before copying that number into caller memory.
-    if (request == AMDKFD_IOC_EXPORT_DMABUF && resp->result == 0 &&
-        (resp->payload_bytes != arg_size + sizeof(uint32_t) || num_fds != 1 ||
-         received_fds[0] < 0)) {
-      return poison_reply();
+    size_t arg_size = 0;
+    if (!validate_ioctl_arg_size(request, arg, arg_size)) {
+      return -EINVAL;
     }
 
-    if (request == AMDKFD_IOC_EXPORT_DMABUF && resp->result == 0 && export_mapping_flags) {
-      std::memcpy(export_mapping_flags, payload.data() + arg_size, sizeof(uint32_t));
+    // The daemon rewrites mmap_offset to the allocation handle in its reply.
+    // Preserve the caller's USERPTR CPU address for the client-side promotion.
+    uint64_t userptr_cpu_address = 0;
+    if (request == AMDKFD_IOC_ALLOC_MEMORY_OF_GPU) {
+      const auto *alloc = static_cast<const kfd_ioctl_alloc_memory_of_gpu_args *>(arg);
+      if (alloc->flags & KFD_IOC_ALLOC_MEM_FLAGS_USERPTR) {
+        userptr_cpu_address = alloc->mmap_offset;
+        if (userptr_cpu_address == 0) {
+          return -EINVAL;
+        }
+      }
     }
 
-    size_t copy_size = std::min(arg_size, static_cast<size_t>(resp->payload_bytes));
-    std::memcpy(arg, payload.data(), copy_size);
+    std::optional<std::pair<uint64_t, uint64_t>> new_host_svm_range;
+    if (is_svm_ioctl(request)) {
+      const auto *svm = static_cast<const kfd_ioctl_svm_args *>(arg);
+      if (svm->op == KFD_IOCTL_SVM_OP_SET_ATTR &&
+          std::ranges::any_of(svm->attrs, svm->attrs + svm->nattr, [](const auto &attr) {
+            return attr.type == KFD_IOCTL_SVM_ATTR_ACCESS ||
+                   attr.type == KFD_IOCTL_SVM_ATTR_ACCESS_IN_PLACE ||
+                   attr.type == KFD_IOCTL_SVM_ATTR_NO_ACCESS;
+          })) {
+        new_host_svm_range = std::pair{svm->start_addr, svm->size};
+      }
+    }
 
-    // Restore original client-side pointers that were overwritten by the
-    // daemon's response (daemon rewrites them to point at its own buffer).
+    // Save original embedded pointers before serialization. The daemon rewrites
+    // these to point at its own buffer; we must restore the client-side originals
+    // before copying inline response data back.
+    uint64_t saved_events_ptr = 0;
+    uint64_t saved_cu_mask_ptr = 0;
+    uint64_t saved_apertures_ptr = 0;
+    uint64_t saved_device_ids_ptr = 0;
+    uint64_t saved_dbg_rinfo_ptr = 0;
+    uint32_t saved_dbg_rinfo_size = 0;
+    uint32_t saved_dbg_op = 0;
+    uint64_t saved_dbg_snapshot_ptr = 0;
+    // The response overwrites the count/entry_size pair with the daemon's
+    // outputs, so the request's own count and stride have to be kept to reproduce
+    // the driver's strided write on copy-back. Together they are also the
+    // caller's declared buffer capacity.
+    uint32_t saved_dbg_snapshot_count = 0;
+    uint32_t saved_dbg_snapshot_stride = 0;
+    // The stride actually put on the wire, which is the caller's clamped to the
+    // struct the daemon fills. Entries arrive packed at this pitch and are
+    // scattered out at the caller's, so the two cannot be conflated.
+    uint32_t saved_dbg_snapshot_wire_stride = 0;
+    // SUSPEND/RESUME_QUEUES carry an inbound array of queue ids the daemon
+    // rewrites to its own tail, and report per-queue status back through it.
+    uint64_t saved_dbg_queue_array_ptr = 0;
+    uint32_t saved_dbg_queue_count = 0;
     if (has_embedded_pointers(request)) {
       switch (request) {
-      case AMDKFD_IOC_SET_CU_MASK:
-        static_cast<kfd_ioctl_set_cu_mask_args *>(arg)->cu_mask_ptr = saved_cu_mask_ptr;
+      case AMDKFD_IOC_SET_CU_MASK: {
+        const auto *mask = static_cast<const kfd_ioctl_set_cu_mask_args *>(arg);
+        if (mask->num_cu_mask == 0 || mask->num_cu_mask % 32 != 0) {
+          return -EINVAL;
+        }
+        if (mask->cu_mask_ptr == 0) {
+          return -EFAULT;
+        }
+        saved_cu_mask_ptr = mask->cu_mask_ptr;
         break;
+      }
       case AMDKFD_IOC_WAIT_EVENTS:
-        static_cast<kfd_ioctl_wait_events_args *>(arg)->events_ptr = saved_events_ptr;
+        saved_events_ptr = static_cast<kfd_ioctl_wait_events_args *>(arg)->events_ptr;
         break;
       case AMDKFD_IOC_GET_PROCESS_APERTURES_NEW:
-        static_cast<kfd_ioctl_get_process_apertures_new_args *>(arg)
-            ->kfd_process_device_apertures_ptr = saved_apertures_ptr;
+        saved_apertures_ptr = static_cast<kfd_ioctl_get_process_apertures_new_args *>(arg)
+                                  ->kfd_process_device_apertures_ptr;
         break;
       case AMDKFD_IOC_MAP_MEMORY_TO_GPU:
       case AMDKFD_IOC_UNMAP_MEMORY_FROM_GPU:
-        static_cast<kfd_ioctl_map_memory_to_gpu_args *>(arg)->device_ids_array_ptr =
-            saved_device_ids_ptr;
+        saved_device_ids_ptr =
+            static_cast<kfd_ioctl_map_memory_to_gpu_args *>(arg)->device_ids_array_ptr;
         break;
       case AMDKFD_IOC_DBG_TRAP: {
         auto *dbg = static_cast<kfd_ioctl_dbg_trap_args *>(arg);
-        switch (saved_dbg_op) {
+        saved_dbg_op = dbg->op;
+        switch (dbg->op) {
         case KFD_IOC_DBG_TRAP_ENABLE:
-          dbg->enable.rinfo_ptr = saved_dbg_rinfo_ptr;
+          saved_dbg_rinfo_ptr = dbg->enable.rinfo_ptr;
+          saved_dbg_rinfo_size = dbg->enable.rinfo_size;
           break;
         case KFD_IOC_DBG_TRAP_GET_DEVICE_SNAPSHOT:
-        case KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT: {
-          const SnapshotFields snap = snapshot_fields(dbg, saved_dbg_op);
-          *snap.buf_ptr = saved_dbg_snapshot_ptr;
-          // The count and entry_size are inputs the request rewrote to the
-          // compact wire values, and the daemon echoes back whatever it was
-          // sent. On success that echo is the answer (the true total and the
-          // bytes filled), but on failure it would hand the caller our internal
-          // values instead of leaving the inputs alone: libhsakmt's UINT32_MAX
-          // probe comes back as the 4096 clamp and its stride as the struct
-          // size. The local path validates before writing any output
-          // (SimulatedKfd::debug_device_snapshot), so a failed op leaves both
-          // fields exactly as the caller set them; match that.
-          if (resp->result != 0) {
-            *snap.count = saved_dbg_snapshot_count;
-            *snap.entry_size = saved_dbg_snapshot_stride;
-            break;
+          // Reject a missing output buffer here rather than on the wire. The
+          // driver validates it before writing anything (-EINVAL, outputs
+          // untouched -- kfd_dbg_trap_device_snapshot(), reproduced by
+          // SimulatedKfd::debug_device_snapshot), but the daemon cannot: it
+          // rewrites snapshot_buf_ptr to its own inline tail before replaying the
+          // ioctl (rj_vm.cpp, reconstruct_embedded_pointers), so the driver never
+          // sees the null and answers a malformed request with success and a
+          // device total. Failing client-side is what keeps the two transports
+          // returning the same verdict.
+          if (dbg->device_snapshot.snapshot_buf_ptr == 0) {
+            return -EINVAL;
           }
-          // The queue op does not reject a null output buffer on the request
-          // path, because whether one is required depends on the queue total
-          // only the driver knows. Now that the total is back, apply the local
-          // path's verdict: entries to report and nowhere to put them is
-          // -EFAULT, no entries is success (SimulatedKfd::debug_queue_snapshot).
-          if (saved_dbg_op == KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT && saved_dbg_snapshot_ptr == 0 &&
-              saved_dbg_snapshot_count > 0 && *snap.count > 0) {
-            resp->result = -EFAULT;
-          }
+          saved_dbg_snapshot_ptr = dbg->device_snapshot.snapshot_buf_ptr;
+          saved_dbg_snapshot_count = dbg->device_snapshot.num_devices;
+          saved_dbg_snapshot_stride = dbg->device_snapshot.entry_size;
           break;
-        }
+        case KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT:
+          // Deliberately no null-buffer rejection here, unlike the device op
+          // above. The local path answers a null buffer with success when the
+          // process has no queues to report and only -EFAULT when it has some
+          // (SimulatedKfd::debug_queue_snapshot), and the client cannot know that
+          // count before it asks. The verdict is reconstructed on copy-back
+          // instead, from the queue total the daemon reports.
+          saved_dbg_snapshot_ptr = dbg->queue_snapshot.snapshot_buf_ptr;
+          saved_dbg_snapshot_count = dbg->queue_snapshot.num_queues;
+          saved_dbg_snapshot_stride = dbg->queue_snapshot.entry_size;
+          break;
         case KFD_IOC_DBG_TRAP_QUERY_EXCEPTION_INFO:
-          dbg->query_exception_info.info_ptr = saved_dbg_snapshot_ptr;
+          saved_dbg_snapshot_ptr = dbg->query_exception_info.info_ptr;
+          saved_dbg_snapshot_count = 1;
+          saved_dbg_snapshot_stride = dbg->query_exception_info.info_size;
           break;
         case KFD_IOC_DBG_TRAP_SUSPEND_QUEUES:
-          dbg->suspend_queues.queue_array_ptr = saved_dbg_queue_array_ptr;
+          saved_dbg_queue_array_ptr = dbg->suspend_queues.queue_array_ptr;
+          saved_dbg_queue_count = dbg->suspend_queues.num_queues;
           break;
         case KFD_IOC_DBG_TRAP_RESUME_QUEUES:
-          dbg->resume_queues.queue_array_ptr = saved_dbg_queue_array_ptr;
+          saved_dbg_queue_array_ptr = dbg->resume_queues.queue_array_ptr;
+          saved_dbg_queue_count = dbg->resume_queues.num_queues;
           break;
         default:
           break;
@@ -1385,127 +1090,130 @@ int RemoteDriver::send_ioctl(unsigned long request, void *arg,
       }
     }
 
-    if (has_embedded_pointers(request) && resp->payload_bytes > arg_size) {
-      size_t extra = resp->payload_bytes - arg_size;
+    constexpr size_t prefix = sizeof(RpcHeader) + sizeof(RpcIoctlRequest);
+    buf.resize(prefix + arg_size);
+
+    std::memcpy(buf.data() + prefix, arg, arg_size);
+
+    if (has_embedded_pointers(request)) {
+      auto *args_base = buf.data() + prefix;
       switch (request) {
+      case AMDKFD_IOC_SET_CU_MASK: {
+        const auto *mask = reinterpret_cast<const kfd_ioctl_set_cu_mask_args *>(args_base);
+        const size_t bytes = (std::min(mask->num_cu_mask, 1024u) / 32) * sizeof(uint32_t);
+        const size_t offset = buf.size();
+        buf.resize(offset + bytes);
+        if (copy_ioctl_user_buffer(buf.data() + offset, saved_cu_mask_ptr, bytes) != 0) {
+          return -EFAULT;
+        }
+        break;
+      }
       case AMDKFD_IOC_WAIT_EVENTS: {
-        auto *wait_args = static_cast<kfd_ioctl_wait_events_args *>(arg);
-        std::memcpy(reinterpret_cast<void *>(wait_args->events_ptr), payload.data() + arg_size,
-                    std::min(wait_args->num_events * sizeof(kfd_event_data), extra));
+        auto *wait_args = reinterpret_cast<kfd_ioctl_wait_events_args *>(args_base);
+        const auto *events = reinterpret_cast<const void *>(wait_args->events_ptr);
+        const size_t inline_size = wait_args->num_events * sizeof(kfd_event_data);
+        size_t inline_offset = buf.size();
+        buf.resize(inline_offset + inline_size);
+        std::memcpy(buf.data() + inline_offset, events, inline_size);
+        break;
+      }
+      case AMDKFD_IOC_MAP_MEMORY_TO_GPU:
+      case AMDKFD_IOC_UNMAP_MEMORY_FROM_GPU: {
+        auto *map_args = reinterpret_cast<kfd_ioctl_map_memory_to_gpu_args *>(args_base);
+        const size_t payload_so_far = buf.size() - sizeof(RpcHeader);
+        if (payload_so_far > kMaxPayloadBytes ||
+            map_args->n_devices > (kMaxPayloadBytes - payload_so_far) / sizeof(uint32_t)) {
+          return -E2BIG;
+        }
+        const size_t inline_size = static_cast<size_t>(map_args->n_devices) * sizeof(uint32_t);
+        size_t inline_offset = buf.size();
+        buf.resize(inline_offset + inline_size);
+        if (inline_size != 0 && copy_ioctl_user_buffer(buf.data() + inline_offset,
+                                                       saved_device_ids_ptr, inline_size) != 0) {
+          return -EFAULT;
+        }
         break;
       }
       case AMDKFD_IOC_GET_PROCESS_APERTURES_NEW: {
-        auto *aperture_args = static_cast<kfd_ioctl_get_process_apertures_new_args *>(arg);
-        std::memcpy(
-            reinterpret_cast<void *>(aperture_args->kfd_process_device_apertures_ptr),
-            payload.data() + arg_size,
-            std::min(aperture_args->num_of_nodes * sizeof(kfd_process_device_apertures), extra));
+        auto *aperture_args =
+            reinterpret_cast<kfd_ioctl_get_process_apertures_new_args *>(args_base);
+        buf.resize(buf.size() + aperture_args->num_of_nodes * sizeof(kfd_process_device_apertures));
         break;
       }
       case AMDKFD_IOC_DBG_TRAP: {
-        auto *dbg = static_cast<kfd_ioctl_dbg_trap_args *>(arg);
-        void *dst = nullptr;
-        size_t copy_len = 0;
-        switch (saved_dbg_op) {
+        auto *dbg = reinterpret_cast<kfd_ioctl_dbg_trap_args *>(args_base);
+        size_t inline_size = 0;
+        switch (dbg->op) {
         case KFD_IOC_DBG_TRAP_ENABLE:
-          // Only propagate runtime-info bytes on success; a failed op (e.g.
-          // -EBADF from a rejected notifier fd) must not mutate caller memory
-          // or dereference the saved output pointer, matching local mode.
-          if (resp->result == 0) {
-            dst = reinterpret_cast<void *>(saved_dbg_rinfo_ptr);
-            copy_len = std::min(static_cast<size_t>(saved_dbg_rinfo_size),
-                                std::min(static_cast<size_t>(dbg->enable.rinfo_size), extra));
-          }
+          inline_size =
+              std::min(static_cast<size_t>(dbg->enable.rinfo_size), sizeof(kfd_runtime_info));
           break;
         case KFD_IOC_DBG_TRAP_GET_DEVICE_SNAPSHOT:
         case KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT: {
-          // Only propagate snapshot bytes on success; a failed op (e.g. -ENOSYS)
-          // must not mutate caller memory or dereference the saved output
-          // pointer.
-          if (resp->result != 0) {
-            break;
-          }
-          // The device op's request path rejects a null output buffer with
-          // -EINVAL, and the queue op's reply path above turns a null with
-          // entries to report into -EFAULT. A null that reaches here is
-          // therefore a queue snapshot with nothing to report, which writes
-          // nothing anyway — but keep the guard so the memcpy below can never
-          // run through a null pointer if either check moves.
-          if (saved_dbg_snapshot_ptr == 0) {
-            break;
-          }
-          // Replay the driver's write pattern instead of bulk-copying the tail.
-          // amdkfd fills min(count(IN), true total) entries, writing
-          // entry_size(OUT) bytes at entry_size(IN) stride, and leaves the rest
-          // of the caller's buffer alone — both the entries past the total and,
-          // when the caller's stride is wider than the current struct, the
-          // padding inside each entry. A bulk copy of the declared capacity
-          // would instead zero all of that (the request tail is sent empty, so
-          // the daemon fills only what it enumerates), diverging from what
-          // SimulatedKfd writes on the local path. It would also trust
-          // count(IN) as a real allocation size, which callers are entitled to
-          // oversize.
+          // Rewrite the transmitted count, not just the tail length: the daemon
+          // recomputes count * entry_size and disconnects any client whose
+          // payload does not match it exactly (validate_ioctl_payload). Only the
+          // serialized copy is edited — the caller's args keep the original
+          // request until the reply overwrites them with the true total.
           //
-          // count(IN) is the caller's declared capacity in entries, so capping
-          // the loop at it is the same bound the driver applies; the per-entry
-          // `extra` test additionally refuses to read past the tail the daemon
-          // actually sent.
-          if (saved_dbg_snapshot_stride == 0 || saved_dbg_snapshot_wire_stride == 0) {
-            break;
+          // Transmit a compact stride rather than the caller's. entry_size(IN) is
+          // documented as the caller's buffer stride and is allowed to exceed the
+          // current struct (kfd_ioctl.h), so a caller with wide padding between
+          // entries would otherwise reserve -- and make the daemon return -- that
+          // padding as wire bytes. Worse, a stride at or above the payload budget
+          // left room for no entries at all, and the count-only request that
+          // produced would come back as success over an untouched buffer. The
+          // daemon fills at this stride; the copy-back scatters each entry into
+          // the caller's own wider slot.
+          const SnapshotFields snap = snapshot_fields(dbg, dbg->op);
+          const uint32_t wire_stride = std::min(*snap.entry_size, snap.struct_size);
+          const uint32_t requested = *snap.count;
+          const uint32_t entries = clamp_snapshot_entries(requested, wire_stride, arg_size);
+          // A single compact entry not fitting would mean kMaxPayloadBytes is
+          // smaller than one struct; fail rather than degrade to the count probe.
+          if (entries == 0 && requested != 0 && wire_stride != 0) {
+            return -ENOMEM;
           }
-          const SnapshotFields snap = snapshot_fields(dbg, saved_dbg_op);
-          const uint32_t entries = std::min(saved_dbg_snapshot_count, *snap.count);
-          // Two pitches: the tail is packed at the stride we transmitted, the
-          // caller's buffer is laid out at the stride it declared.
-          const size_t src_stride = saved_dbg_snapshot_wire_stride;
-          const size_t dst_stride = saved_dbg_snapshot_stride;
-          // entry_size(OUT) is the daemon's word, not ours. The local path
-          // clamps it to the struct it actually fills, so apply the same bound
-          // here: an inflated value would pull the neighbouring entries' bytes
-          // into the padding the caller's wider stride leaves between entries.
-          const size_t written = std::min<size_t>(std::min(*snap.entry_size, snap.struct_size),
-                                                  std::min(src_stride, dst_stride));
-          // A zero-width entry writes nothing, so the loop has nothing to do —
-          // and the `src + written > extra` bound below degenerates into a bare
-          // offset test that lets a daemon-reported entry_size(OUT) of 0 spin
-          // the loop over the whole tail forming out-of-range destination
-          // pointers (UB) for no effect.
-          if (written == 0) {
-            break;
-          }
-          auto *snapshot_out = reinterpret_cast<uint8_t *>(saved_dbg_snapshot_ptr);
-          for (uint32_t i = 0; i < entries; ++i) {
-            const size_t src = static_cast<size_t>(i) * src_stride;
-            const size_t dst_offset = static_cast<size_t>(i) * dst_stride;
-            if (src + written > extra) {
-              break;
-            }
-            std::memcpy(snapshot_out + dst_offset, payload.data() + arg_size + src, written);
-          }
+          *snap.count = entries;
+          *snap.entry_size = wire_stride;
+          saved_dbg_snapshot_wire_stride = wire_stride;
+          inline_size = static_cast<size_t>(entries) * wire_stride;
           break;
         }
         case KFD_IOC_DBG_TRAP_QUERY_EXCEPTION_INFO:
-          if (resp->result == 0) {
-            dst = reinterpret_cast<void *>(saved_dbg_snapshot_ptr);
-            copy_len = std::min(static_cast<size_t>(saved_dbg_snapshot_stride), extra);
-          }
+          inline_size = dbg->query_exception_info.info_size;
           break;
         case KFD_IOC_DBG_TRAP_SUSPEND_QUEUES:
+          inline_size = static_cast<size_t>(dbg->suspend_queues.num_queues) * sizeof(uint32_t);
+          break;
         case KFD_IOC_DBG_TRAP_RESUME_QUEUES:
-          // KFD returns a non-negative queue count on success and annotates
-          // every requested ID with ERROR/INVALID status bits in the same
-          // caller-owned array.
-          if (resp->result >= 0) {
-            dst = reinterpret_cast<void *>(saved_dbg_queue_array_ptr);
-            copy_len =
-                std::min(static_cast<size_t>(saved_dbg_queue_count) * sizeof(uint32_t), extra);
-          }
+          inline_size = static_cast<size_t>(dbg->resume_queues.num_queues) * sizeof(uint32_t);
           break;
         default:
           break;
         }
-        if (dst != nullptr && copy_len > 0) {
-          std::memcpy(dst, payload.data() + arg_size, copy_len);
+        // QUERY_EXCEPTION_INFO takes info_size straight from the caller, and
+        // SUSPEND/RESUME derive theirs from num_queues; none of the three is
+        // clamped the way snapshot requests are. Bound them by the same protocol
+        // ceiling the daemon enforces, before resize() and the memcpy above run:
+        // UINT32_MAX alone still admits a multi-gigabyte allocation, a
+        // std::bad_alloc, or a huge read from the caller's buffer, all of which
+        // happen before the daemon ever sees the frame and rejects it.
+        //
+        // Fail rather than clamp. The daemon recomputes the expected tail from
+        // the echoed args, so a clamped tail with an unclamped count is a
+        // mismatch and drops the connection.
+        const size_t payload_so_far = buf.size() - sizeof(RpcHeader);
+        if (payload_so_far >= kMaxPayloadBytes || inline_size > kMaxPayloadBytes - payload_so_far) {
+          return -E2BIG;
+        }
+        if (inline_size > 0) {
+          const size_t inline_offset = buf.size();
+          buf.resize(buf.size() + inline_size);
+          if (saved_dbg_queue_array_ptr != 0) {
+            std::memcpy(buf.data() + inline_offset,
+                        reinterpret_cast<const void *>(saved_dbg_queue_array_ptr), inline_size);
+          }
         }
         break;
       }
@@ -1513,118 +1221,494 @@ int RemoteDriver::send_ioctl(unsigned long request, void *arg,
         break;
       }
     }
-  }
 
-  auto register_allocation = [&](uint64_t handle, uint64_t va_addr, uint64_t size, int backing_fd) {
-    handle_backings_[handle] = backing_fd;
-    if (va_addr != 0 && size > 0) {
-      alloc_ranges_.push_back({va_addr, size, backing_fd});
-    }
-  };
+    auto *hdr = reinterpret_cast<RpcHeader *>(buf.data());
+    hdr->opcode = RPC_IOCTL;
+    hdr->request_id = next_id_++;
+    hdr->payload_bytes = static_cast<uint32_t>(buf.size() - sizeof(RpcHeader));
+    hdr->result = 0;
 
-  auto promote_userptr = [&](uint64_t handle, uint64_t va_addr, uint64_t size, int backing_fd) {
-    auto *va = reinterpret_cast<void *>(va_addr);
-    auto length = static_cast<size_t>(size);
+    auto *ireq = reinterpret_cast<RpcIoctlRequest *>(buf.data() + sizeof(RpcHeader));
+    ireq->ioctl_cmd = static_cast<uint32_t>(request);
+    ireq->args_bytes = static_cast<uint32_t>(buf.size() - prefix);
 
-    constexpr size_t page_size = 4096;
-    size_t num_pages = (length + page_size - 1) / page_size;
-    std::vector<uint8_t> resident(num_pages);
-    auto mc_rc = syscall(SYS_mincore, va, length, resident.data());
-
-    auto *temp =
-        static_cast<uint8_t *>(safe_mmap(nullptr, length, PROT_WRITE, MAP_SHARED, backing_fd, 0));
-    if (temp != MAP_FAILED) {
-      if (mc_rc == 0) {
-        auto *src = static_cast<uint8_t *>(va);
-        for (size_t i = 0; i < num_pages; ++i) {
-          if (resident[i] & 1) {
-            size_t off = i * page_size;
-            size_t n = std::min(page_size, length - off);
-            std::memcpy(temp + off, src + off, n);
-          }
+    // For DBG_TRAP ENABLE, hand the debugger's notifier pipe write-end to the
+    // daemon as an SCM_RIGHTS fd. The daemon substitutes it into the ioctl's
+    // dbg_fd so the driver can wake the debugger when a wave stops — the same fd
+    // the real kernel would receive through the ioctl. KFD_INVALID_FD (0xffffffff)
+    // casts to -1 and is not sent.
+    int send_fds[3] = {-1, -1, -1};
+    size_t num_send_fds = 0;
+    // Owned only for the duration of the send: SCM_RIGHTS installs the daemon's
+    // own copies, so ours are released on every path out of here, including the
+    // early returns below.
+    //
+    // These remain util::UniqueHandle (closing via ::close, i.e. through the
+    // interposer's own close hook) because RemoteDriver descriptors are the daemon
+    // client's own and the interposer's close hook classifies them as untracked and
+    // passes them through. Driver-owned fds on the LOCAL path use UniqueDriverFd
+    // instead; see PassthroughFdTraits.
+    if (request == AMDKFD_IOC_DBG_TRAP) {
+      auto *dbg = static_cast<kfd_ioctl_dbg_trap_args *>(arg);
+      if (dbg->op == KFD_IOC_DBG_TRAP_ENABLE && static_cast<int>(dbg->enable.dbg_fd) >= 0) {
+        if (::fcntl(static_cast<int>(dbg->enable.dbg_fd), F_GETFD) < 0) {
+          return transport_errno();
         }
+        // The daemon cannot reach the debuggee's address space on its own: it is
+        // not the ptrace parent, so process_vm_readv/writev are refused. We are,
+        // so open the target's memory here and transfer the authorization along
+        // with the notifier. The directory fd pins the identity, so the daemon
+        // can tell a target that exited from one whose pid was reused.
+        proc_path = std::format("/proc/{}", dbg->pid);
+        target_proc_fd =
+            util::UniqueHandle(::open(proc_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+        if (!target_proc_fd) {
+          return transport_errno();
+        }
+        target_mem_fd =
+            util::UniqueHandle(::openat(target_proc_fd.get(), "mem", O_RDWR | O_CLOEXEC));
+        if (!target_mem_fd) {
+          return transport_errno();
+        }
+        send_fds[num_send_fds++] = static_cast<int>(dbg->enable.dbg_fd);
+        send_fds[num_send_fds++] = target_mem_fd.get();
+        send_fds[num_send_fds++] = target_proc_fd.get();
       }
-      syscall(SYS_munmap, temp, length);
     }
-
-    void *mapped = MAP_FAILED;
-    const std::array replaced{std::pair{va_addr, size}};
-    const auto bare_mapping_change = [&] {
-      auto host_lock = host_mapping_lock().lock_exclusive();
-      mapped = safe_mmap(va, length, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, backing_fd, 0);
-      return mapped != MAP_FAILED;
-    };
-    if (auto local = current_local_driver ? current_local_driver() : nullptr) {
-      local->run_host_vma_replacement(replaced, bare_mapping_change);
+    // A send that fails without putting a byte on the wire is recoverable: the
+    // daemon never saw a frame, so the stream is still aligned and the caller just
+    // gets the transport errno. A send that stops part way through is not — the
+    // daemon is left waiting on the rest of a frame that will never arrive, and
+    // will parse our next request as its tail. Those two have to be told apart,
+    // hence the byte counts.
+    exchange_in_progress = true;
+    if (num_send_fds > 0) {
+      // sendmsg() on a stream socket may accept only part of the buffer; the
+      // ancillary fds ride on the first byte, so a short send is a truncated frame
+      // with the descriptors already handed over.
+      const auto sent = rpc_send_msg(sock_, buf.data(), buf.size(), send_fds, num_send_fds);
+      if (sent > 0 && static_cast<size_t>(sent) != buf.size()) {
+        return poison_stream();
+      }
+      if (sent <= 0) {
+        // Preserve the transport errno — e.g. EBADF when the client handed us a
+        // closed notifier fd for SCM_RIGHTS — instead of a bare -1, which the
+        // interposer would surface as EPERM (-EPERM == -1).
+        return transport_errno();
+      }
     } else {
-      (void)bare_mapping_change();
-    }
-    if (mapped != MAP_FAILED) {
-      (void)send_host_vma_replaced_locked(va_addr, size, handle);
-    }
-    if (mapped != MAP_FAILED) {
-      syscall(SYS_madvise, mapped, length, MADV_POPULATE_WRITE);
-    }
-  };
-
-  // Store backing descriptor received from ALLOC_MEMORY for use in the subsequent mmap().
-  // Also register the address range for anonymous MAP_FIXED interception.
-  if (request == AMDKFD_IOC_ALLOC_MEMORY_OF_GPU && resp->result == 0) {
-    auto *alloc_args = static_cast<kfd_ioctl_alloc_memory_of_gpu_args *>(arg);
-    // A later FREE may leave a host-backed tombstone. USERPTR's CPU VMA can
-    // differ from the GPU VA returned by the daemon.
-    remember_host_svm_range_locked(alloc_args->va_addr, alloc_args->size);
-    if (alloc_args->flags & KFD_IOC_ALLOC_MEM_FLAGS_USERPTR) {
-      remember_host_svm_range_locked(userptr_cpu_address, alloc_args->size);
-    }
-    if (num_fds > 0 && received_fds[0] >= 0) {
-      register_allocation(alloc_args->handle, alloc_args->va_addr, alloc_args->size,
-                          received_fds[0]);
-
-      if (alloc_args->flags & KFD_IOC_ALLOC_MEM_FLAGS_USERPTR) {
-        promote_userptr(alloc_args->handle, userptr_cpu_address, alloc_args->size, received_fds[0]);
+      size_t sent = 0;
+      if (!rpc_send_exact(sock_, buf.data(), buf.size(), &sent)) {
+        if (sent > 0) {
+          return poison_stream();
+        }
+        return transport_errno();
       }
     }
-  }
 
-  if (request == AMDKFD_IOC_IPC_IMPORT_HANDLE && resp->result == 0) {
-    auto *import_args = static_cast<kfd_ioctl_ipc_import_handle_args *>(arg);
-    if (num_fds > 0 && received_fds[0] >= 0) {
-      uint64_t size = 0;
-      struct stat st {};
-      if (stat_memory_backing(received_fds[0], &st) == 0) {
-        size = static_cast<uint64_t>(st.st_size);
+    // Receive response — may include a backing descriptor via SCM_RIGHTS for ALLOC_MEMORY.
+    uint8_t resp_header_buf[sizeof(RpcHeader)];
+    size_t num_fds = 1;
+    auto bytes =
+        rpc_recv_msg(sock_, resp_header_buf, sizeof(resp_header_buf), received_fds, &num_fds);
+
+    // Every reply byte we decline to read leaves the stream misaligned: the next
+    // call would parse its header out of this one's remains, silently returning a
+    // bogus result and copying stale bytes into caller memory. Kill the connection
+    // instead of returning a recoverable-looking error. Any descriptor that rode
+    // in on the doomed reply is dropped here — nothing downstream runs to adopt
+    // it.
+    auto poison_reply = [&] {
+      if (num_fds > 0 && received_fds[0] >= 0) {
+        syscall(SYS_close, std::exchange(received_fds[0], -1));
       }
-      // Imported views can also be freed while their client VA remains mapped.
-      remember_host_svm_range_locked(import_args->va_addr, size);
-      register_allocation(import_args->handle, import_args->va_addr, size, received_fds[0]);
-    }
-  }
+      if (request == AMDKFD_IOC_EXPORT_DMABUF) {
+        static_cast<kfd_ioctl_export_dmabuf_args *>(arg)->dmabuf_fd = static_cast<uint32_t>(-1);
+      }
+      return poison_stream();
+    };
 
-  if (request == AMDKFD_IOC_EXPORT_DMABUF && resp->result == 0) {
-    auto *export_args = static_cast<kfd_ioctl_export_dmabuf_args *>(arg);
-    if (num_fds != 1 || received_fds[0] < 0) {
+    // The request is already on the wire, so a reply we cannot take delivery of is
+    // not a clean failure: EINTR aborts the receive with the daemon's answer still
+    // queued, and the next call would read that answer as its own. Terminal, even
+    // though the socket itself may still be healthy.
+    if (bytes <= 0) {
       return poison_reply();
     }
-    export_args->dmabuf_fd = received_fds[0];
-  }
-
-  if (request == AMDKFD_IOC_FREE_MEMORY_OF_GPU && resp->result == 0) {
-    auto *free_args = static_cast<kfd_ioctl_free_memory_of_gpu_args *>(arg);
-    if (auto it = handle_backings_.find(free_args->handle); it != handle_backings_.end()) {
-      int freed_backing = it->second;
-      std::erase_if(alloc_ranges_,
-                    [freed_backing](const AllocRange &r) { return r.backing_fd == freed_backing; });
-      syscall(SYS_close, freed_backing);
-      handle_backings_.erase(it);
+    // rpc_recv_msg asks for MSG_WAITALL but can still come back short (a signal
+    // interrupts the wait), which would leave the rest of the header in the
+    // socket and decode result/payload_bytes out of uninitialized stack.
+    if (static_cast<size_t>(bytes) != sizeof(RpcHeader)) {
+      return poison_reply();
     }
-  }
 
-  if (new_host_svm_range && resp->result == 0) {
-    remember_host_svm_range_locked(new_host_svm_range->first, new_host_svm_range->second);
-  }
+    auto *resp = reinterpret_cast<RpcHeader *>(resp_header_buf);
 
-  return resp->result;
+    // kMaxPayloadBytes bounds both directions of the protocol; the daemon
+    // enforces it on receive. Enforce it here too so a desynced or corrupted
+    // reply header cannot make an interposed ioctl() attempt a multi-GiB
+    // allocation and throw std::bad_alloc out of a C entry point.
+    if (resp->payload_bytes > kMaxPayloadBytes) {
+      return poison_reply();
+    }
+
+    if (resp->payload_bytes > 0) {
+      payload.resize(resp->payload_bytes);
+      // A partial read consumes part of the declared payload and abandons the
+      // rest, which is the same misalignment as refusing it outright.
+      if (!rpc_recv_exact(sock_, payload.data(), resp->payload_bytes)) {
+        return poison_reply();
+      }
+
+      exchange_in_progress = false;
+
+      // The daemon's numeric fd has no meaning in this process. Refuse an
+      // incomplete export reply before copying that number into caller memory.
+      if (request == AMDKFD_IOC_EXPORT_DMABUF && resp->result == 0 &&
+          (resp->payload_bytes != arg_size + sizeof(uint32_t) || num_fds != 1 ||
+           received_fds[0] < 0)) {
+        return poison_reply();
+      }
+
+      if (request == AMDKFD_IOC_EXPORT_DMABUF && resp->result == 0 && export_mapping_flags) {
+        std::memcpy(export_mapping_flags, payload.data() + arg_size, sizeof(uint32_t));
+      }
+
+      size_t copy_size = std::min(arg_size, static_cast<size_t>(resp->payload_bytes));
+      std::memcpy(arg, payload.data(), copy_size);
+
+      // Restore original client-side pointers that were overwritten by the
+      // daemon's response (daemon rewrites them to point at its own buffer).
+      if (has_embedded_pointers(request)) {
+        switch (request) {
+        case AMDKFD_IOC_SET_CU_MASK:
+          static_cast<kfd_ioctl_set_cu_mask_args *>(arg)->cu_mask_ptr = saved_cu_mask_ptr;
+          break;
+        case AMDKFD_IOC_WAIT_EVENTS:
+          static_cast<kfd_ioctl_wait_events_args *>(arg)->events_ptr = saved_events_ptr;
+          break;
+        case AMDKFD_IOC_GET_PROCESS_APERTURES_NEW:
+          static_cast<kfd_ioctl_get_process_apertures_new_args *>(arg)
+              ->kfd_process_device_apertures_ptr = saved_apertures_ptr;
+          break;
+        case AMDKFD_IOC_MAP_MEMORY_TO_GPU:
+        case AMDKFD_IOC_UNMAP_MEMORY_FROM_GPU:
+          static_cast<kfd_ioctl_map_memory_to_gpu_args *>(arg)->device_ids_array_ptr =
+              saved_device_ids_ptr;
+          break;
+        case AMDKFD_IOC_DBG_TRAP: {
+          auto *dbg = static_cast<kfd_ioctl_dbg_trap_args *>(arg);
+          switch (saved_dbg_op) {
+          case KFD_IOC_DBG_TRAP_ENABLE:
+            dbg->enable.rinfo_ptr = saved_dbg_rinfo_ptr;
+            break;
+          case KFD_IOC_DBG_TRAP_GET_DEVICE_SNAPSHOT:
+          case KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT: {
+            const SnapshotFields snap = snapshot_fields(dbg, saved_dbg_op);
+            *snap.buf_ptr = saved_dbg_snapshot_ptr;
+            // The count and entry_size are inputs the request rewrote to the
+            // compact wire values, and the daemon echoes back whatever it was
+            // sent. On success that echo is the answer (the true total and the
+            // bytes filled), but on failure it would hand the caller our internal
+            // values instead of leaving the inputs alone: libhsakmt's UINT32_MAX
+            // probe comes back as the 4096 clamp and its stride as the struct
+            // size. The local path validates before writing any output
+            // (SimulatedKfd::debug_device_snapshot), so a failed op leaves both
+            // fields exactly as the caller set them; match that.
+            if (resp->result != 0) {
+              *snap.count = saved_dbg_snapshot_count;
+              *snap.entry_size = saved_dbg_snapshot_stride;
+              break;
+            }
+            // The queue op does not reject a null output buffer on the request
+            // path, because whether one is required depends on the queue total
+            // only the driver knows. Now that the total is back, apply the local
+            // path's verdict: entries to report and nowhere to put them is
+            // -EFAULT, no entries is success (SimulatedKfd::debug_queue_snapshot).
+            if (saved_dbg_op == KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT &&
+                saved_dbg_snapshot_ptr == 0 && saved_dbg_snapshot_count > 0 && *snap.count > 0) {
+              resp->result = -EFAULT;
+            }
+            break;
+          }
+          case KFD_IOC_DBG_TRAP_QUERY_EXCEPTION_INFO:
+            dbg->query_exception_info.info_ptr = saved_dbg_snapshot_ptr;
+            break;
+          case KFD_IOC_DBG_TRAP_SUSPEND_QUEUES:
+            dbg->suspend_queues.queue_array_ptr = saved_dbg_queue_array_ptr;
+            break;
+          case KFD_IOC_DBG_TRAP_RESUME_QUEUES:
+            dbg->resume_queues.queue_array_ptr = saved_dbg_queue_array_ptr;
+            break;
+          default:
+            break;
+          }
+          break;
+        }
+        default:
+          break;
+        }
+      }
+
+      if (has_embedded_pointers(request) && resp->payload_bytes > arg_size) {
+        size_t extra = resp->payload_bytes - arg_size;
+        switch (request) {
+        case AMDKFD_IOC_WAIT_EVENTS: {
+          auto *wait_args = static_cast<kfd_ioctl_wait_events_args *>(arg);
+          std::memcpy(reinterpret_cast<void *>(wait_args->events_ptr), payload.data() + arg_size,
+                      std::min(wait_args->num_events * sizeof(kfd_event_data), extra));
+          break;
+        }
+        case AMDKFD_IOC_GET_PROCESS_APERTURES_NEW: {
+          auto *aperture_args = static_cast<kfd_ioctl_get_process_apertures_new_args *>(arg);
+          std::memcpy(
+              reinterpret_cast<void *>(aperture_args->kfd_process_device_apertures_ptr),
+              payload.data() + arg_size,
+              std::min(aperture_args->num_of_nodes * sizeof(kfd_process_device_apertures), extra));
+          break;
+        }
+        case AMDKFD_IOC_DBG_TRAP: {
+          auto *dbg = static_cast<kfd_ioctl_dbg_trap_args *>(arg);
+          void *dst = nullptr;
+          size_t copy_len = 0;
+          switch (saved_dbg_op) {
+          case KFD_IOC_DBG_TRAP_ENABLE:
+            // Only propagate runtime-info bytes on success; a failed op (e.g.
+            // -EBADF from a rejected notifier fd) must not mutate caller memory
+            // or dereference the saved output pointer, matching local mode.
+            if (resp->result == 0) {
+              dst = reinterpret_cast<void *>(saved_dbg_rinfo_ptr);
+              copy_len = std::min(static_cast<size_t>(saved_dbg_rinfo_size),
+                                  std::min(static_cast<size_t>(dbg->enable.rinfo_size), extra));
+            }
+            break;
+          case KFD_IOC_DBG_TRAP_GET_DEVICE_SNAPSHOT:
+          case KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT: {
+            // Only propagate snapshot bytes on success; a failed op (e.g. -ENOSYS)
+            // must not mutate caller memory or dereference the saved output
+            // pointer.
+            if (resp->result != 0) {
+              break;
+            }
+            // The device op's request path rejects a null output buffer with
+            // -EINVAL, and the queue op's reply path above turns a null with
+            // entries to report into -EFAULT. A null that reaches here is
+            // therefore a queue snapshot with nothing to report, which writes
+            // nothing anyway — but keep the guard so the memcpy below can never
+            // run through a null pointer if either check moves.
+            if (saved_dbg_snapshot_ptr == 0) {
+              break;
+            }
+            // Replay the driver's write pattern instead of bulk-copying the tail.
+            // amdkfd fills min(count(IN), true total) entries, writing
+            // entry_size(OUT) bytes at entry_size(IN) stride, and leaves the rest
+            // of the caller's buffer alone — both the entries past the total and,
+            // when the caller's stride is wider than the current struct, the
+            // padding inside each entry. A bulk copy of the declared capacity
+            // would instead zero all of that (the request tail is sent empty, so
+            // the daemon fills only what it enumerates), diverging from what
+            // SimulatedKfd writes on the local path. It would also trust
+            // count(IN) as a real allocation size, which callers are entitled to
+            // oversize.
+            //
+            // count(IN) is the caller's declared capacity in entries, so capping
+            // the loop at it is the same bound the driver applies; the per-entry
+            // `extra` test additionally refuses to read past the tail the daemon
+            // actually sent.
+            if (saved_dbg_snapshot_stride == 0 || saved_dbg_snapshot_wire_stride == 0) {
+              break;
+            }
+            const SnapshotFields snap = snapshot_fields(dbg, saved_dbg_op);
+            const uint32_t entries = std::min(saved_dbg_snapshot_count, *snap.count);
+            // Two pitches: the tail is packed at the stride we transmitted, the
+            // caller's buffer is laid out at the stride it declared.
+            const size_t src_stride = saved_dbg_snapshot_wire_stride;
+            const size_t dst_stride = saved_dbg_snapshot_stride;
+            // entry_size(OUT) is the daemon's word, not ours. The local path
+            // clamps it to the struct it actually fills, so apply the same bound
+            // here: an inflated value would pull the neighbouring entries' bytes
+            // into the padding the caller's wider stride leaves between entries.
+            const size_t written = std::min<size_t>(std::min(*snap.entry_size, snap.struct_size),
+                                                    std::min(src_stride, dst_stride));
+            // A zero-width entry writes nothing, so the loop has nothing to do —
+            // and the `src + written > extra` bound below degenerates into a bare
+            // offset test that lets a daemon-reported entry_size(OUT) of 0 spin
+            // the loop over the whole tail forming out-of-range destination
+            // pointers (UB) for no effect.
+            if (written == 0) {
+              break;
+            }
+            auto *snapshot_out = reinterpret_cast<uint8_t *>(saved_dbg_snapshot_ptr);
+            for (uint32_t i = 0; i < entries; ++i) {
+              const size_t src = static_cast<size_t>(i) * src_stride;
+              const size_t dst_offset = static_cast<size_t>(i) * dst_stride;
+              if (src + written > extra) {
+                break;
+              }
+              std::memcpy(snapshot_out + dst_offset, payload.data() + arg_size + src, written);
+            }
+            break;
+          }
+          case KFD_IOC_DBG_TRAP_QUERY_EXCEPTION_INFO:
+            if (resp->result == 0) {
+              dst = reinterpret_cast<void *>(saved_dbg_snapshot_ptr);
+              copy_len = std::min(static_cast<size_t>(saved_dbg_snapshot_stride), extra);
+            }
+            break;
+          case KFD_IOC_DBG_TRAP_SUSPEND_QUEUES:
+          case KFD_IOC_DBG_TRAP_RESUME_QUEUES:
+            // KFD returns a non-negative queue count on success and annotates
+            // every requested ID with ERROR/INVALID status bits in the same
+            // caller-owned array.
+            if (resp->result >= 0) {
+              dst = reinterpret_cast<void *>(saved_dbg_queue_array_ptr);
+              copy_len =
+                  std::min(static_cast<size_t>(saved_dbg_queue_count) * sizeof(uint32_t), extra);
+            }
+            break;
+          default:
+            break;
+          }
+          if (dst != nullptr && copy_len > 0) {
+            std::memcpy(dst, payload.data() + arg_size, copy_len);
+          }
+          break;
+        }
+        default:
+          break;
+        }
+      }
+    }
+
+    exchange_in_progress = false;
+
+    auto register_allocation = [&](uint64_t handle, uint64_t va_addr, uint64_t size,
+                                   int backing_fd) {
+      handle_backings_[handle] = backing_fd;
+      if (va_addr != 0 && size > 0) {
+        alloc_ranges_.push_back({va_addr, size, backing_fd});
+      }
+    };
+
+    auto promote_userptr = [&](uint64_t handle, uint64_t va_addr, uint64_t size, int backing_fd) {
+      auto *va = reinterpret_cast<void *>(va_addr);
+      auto length = static_cast<size_t>(size);
+
+      constexpr size_t page_size = 4096;
+      size_t num_pages = (length + page_size - 1) / page_size;
+      std::vector<uint8_t> resident(num_pages);
+      auto mc_rc = syscall(SYS_mincore, va, length, resident.data());
+
+      auto *temp =
+          static_cast<uint8_t *>(safe_mmap(nullptr, length, PROT_WRITE, MAP_SHARED, backing_fd, 0));
+      if (temp != MAP_FAILED) {
+        if (mc_rc == 0) {
+          auto *src = static_cast<uint8_t *>(va);
+          for (size_t i = 0; i < num_pages; ++i) {
+            if (resident[i] & 1) {
+              size_t off = i * page_size;
+              size_t n = std::min(page_size, length - off);
+              std::memcpy(temp + off, src + off, n);
+            }
+          }
+        }
+        syscall(SYS_munmap, temp, length);
+      }
+
+      std::vector<uint8_t>{}.swap(resident);
+
+      void *mapped = MAP_FAILED;
+      const std::array replaced{std::pair{va_addr, size}};
+      const auto bare_mapping_change = [&] {
+        auto host_lock = host_mapping_lock().lock_exclusive();
+        mapped =
+            safe_mmap(va, length, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, backing_fd, 0);
+        return mapped != MAP_FAILED;
+      };
+      if (auto local = current_local_driver ? current_local_driver() : nullptr) {
+        local->run_host_vma_replacement(replaced, bare_mapping_change);
+      } else {
+        (void)bare_mapping_change();
+      }
+      if (mapped != MAP_FAILED) {
+        exchange_in_progress = true;
+        (void)send_host_vma_replaced_locked(va_addr, size, handle);
+        exchange_in_progress = false;
+      }
+      if (mapped != MAP_FAILED) {
+        syscall(SYS_madvise, mapped, length, MADV_POPULATE_WRITE);
+      }
+    };
+
+    // Store backing descriptor received from ALLOC_MEMORY for use in the subsequent mmap().
+    // Also register the address range for anonymous MAP_FIXED interception.
+    if (request == AMDKFD_IOC_ALLOC_MEMORY_OF_GPU && resp->result == 0) {
+      auto *alloc_args = static_cast<kfd_ioctl_alloc_memory_of_gpu_args *>(arg);
+      // A later FREE may leave a host-backed tombstone. USERPTR's CPU VMA can
+      // differ from the GPU VA returned by the daemon.
+      remember_host_svm_range_locked(alloc_args->va_addr, alloc_args->size);
+      if (alloc_args->flags & KFD_IOC_ALLOC_MEM_FLAGS_USERPTR) {
+        remember_host_svm_range_locked(userptr_cpu_address, alloc_args->size);
+      }
+      if (num_fds > 0 && received_fds[0] >= 0) {
+        register_allocation(alloc_args->handle, alloc_args->va_addr, alloc_args->size,
+                            received_fds[0]);
+
+        const int backing_fd = std::exchange(received_fds[0], -1);
+        if (alloc_args->flags & KFD_IOC_ALLOC_MEM_FLAGS_USERPTR) {
+          promote_userptr(alloc_args->handle, userptr_cpu_address, alloc_args->size, backing_fd);
+        }
+      }
+    }
+
+    if (request == AMDKFD_IOC_IPC_IMPORT_HANDLE && resp->result == 0) {
+      auto *import_args = static_cast<kfd_ioctl_ipc_import_handle_args *>(arg);
+      if (num_fds > 0 && received_fds[0] >= 0) {
+        uint64_t size = 0;
+        struct stat st {};
+        if (stat_memory_backing(received_fds[0], &st) == 0) {
+          size = static_cast<uint64_t>(st.st_size);
+        }
+        // Imported views can also be freed while their client VA remains mapped.
+        remember_host_svm_range_locked(import_args->va_addr, size);
+        register_allocation(import_args->handle, import_args->va_addr, size,
+                            std::exchange(received_fds[0], -1));
+      }
+    }
+
+    if (request == AMDKFD_IOC_EXPORT_DMABUF && resp->result == 0) {
+      auto *export_args = static_cast<kfd_ioctl_export_dmabuf_args *>(arg);
+      if (num_fds != 1 || received_fds[0] < 0) {
+        return poison_reply();
+      }
+      export_args->dmabuf_fd = std::exchange(received_fds[0], -1);
+    }
+
+    if (request == AMDKFD_IOC_FREE_MEMORY_OF_GPU && resp->result == 0) {
+      auto *free_args = static_cast<kfd_ioctl_free_memory_of_gpu_args *>(arg);
+      if (auto it = handle_backings_.find(free_args->handle); it != handle_backings_.end()) {
+        int freed_backing = it->second;
+        std::erase_if(alloc_ranges_, [freed_backing](const AllocRange &r) {
+          return r.backing_fd == freed_backing;
+        });
+        syscall(SYS_close, freed_backing);
+        handle_backings_.erase(it);
+      }
+    }
+
+    if (new_host_svm_range && resp->result == 0) {
+      remember_host_svm_range_locked(new_host_svm_range->first, new_host_svm_range->second);
+    }
+
+    return resp->result;
+  }();
+  if (received_fds[0] >= 0) {
+    const int saved_errno = errno;
+    syscall(SYS_close, std::exchange(received_fds[0], -1));
+    errno = saved_errno;
+  }
+  pthread_cleanup_pop(0);
+  return result;
 }
 
 void *RemoteDriver::mmap(void *addr, size_t length, int prot, int flags, off_t offset) {
