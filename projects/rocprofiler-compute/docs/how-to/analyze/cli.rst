@@ -647,7 +647,7 @@ For both the Current Workload and the Baseline Workload, you can independently s
 
 .. code-block:: shell
 
-   rocprof-compute analyze -p [path1] [path2] … [pathN]
+   rocprof-compute analyze -p [path1] [path2] ... [pathN]
 
 .. code-block:: shell
 
