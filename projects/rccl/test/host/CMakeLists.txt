@@ -67,7 +67,7 @@ rccl_assert_source_line("${_rccl_src_root}/enqueue/enqueue.cc"
 # tuning/cost-model-test.cc defines ncclFuncStr itself and parseList() indexes it as its prefix table,
 # so a rename in production must not leave the test parsing NCCL_ALGO against stale names.
 rccl_assert_source_line("${_rccl_src_root}/init.cc"
-  "const char* ncclFuncStr[NCCL_NUM_FUNCTIONS + 4] = {\"Broadcast\", \"Reduce\", \"AllGather\", \"ReduceScatter\", \"AllReduce\","
+  "const char* ncclFuncStr[NCCL_NUM_FUNCTIONS + 4] = {\"Broadcast\", \"Reduce\",        \"AllGather\",   \"ReduceScatter\","
   "tuning/cost-model-test.cc: ncclFuncStr")
 # Real NCCL_PARAM lives in enqueue.cc; init.cc only has the extern. MicroInit
 # does not compile enqueue.cc, so init_fakes.cc supplies the body.
@@ -105,13 +105,22 @@ foreach(_param
 endforeach()
 foreach(_param
     "RCCL_PARAM(IbCastQpSharingEnable, \"IB_QP_SHARING_ENABLE\", 0)"
-    "RCCL_PARAM(IbCastCommNGroups, \"IB_COMM_NGROUPS\", 4)"
     "RCCL_PARAM(IbCastQpSharingValidatePool, \"IB_QP_SHARING_VALIDATE_POOL\", 0)")
   rccl_assert_source_line("${_rccl_src_root}/transport/net_ib_cast/qp_sharing.cc"
     "${_param}" "fakes/net_ib_cast_qp_sharing_fakes.cc")
   rccl_assert_source_line("${CMAKE_CURRENT_LIST_DIR}/fakes/net_ib_cast_qp_sharing_fakes.cc"
     "${_param}" "the qp_sharing.cc default")
 endforeach()
+# clang-format wraps this declaration in qp_sharing.cc, so the source side pins its first line and
+# the default 4 on the continuation line; the fake keeps the one-line form.
+rccl_assert_source_line("${_rccl_src_root}/transport/net_ib_cast/qp_sharing.cc"
+  "RCCL_PARAM(IbCastCommNGroups, \"IB_COMM_NGROUPS\","
+  "fakes/net_ib_cast_qp_sharing_fakes.cc")
+rccl_assert_source_line("${_rccl_src_root}/transport/net_ib_cast/qp_sharing.cc"
+  "4);            // number of sharing groups"
+  "fakes/net_ib_cast_qp_sharing_fakes.cc")
+rccl_assert_source_line("${CMAKE_CURRENT_LIST_DIR}/fakes/net_ib_cast_qp_sharing_fakes.cc"
+  "RCCL_PARAM(IbCastCommNGroups, \"IB_COMM_NGROUPS\", 4)" "the qp_sharing.cc default")
 # The net_ib, net_ib_cast and socket fakes copy these lines from production; pin both ends ("<SEMI>" stands for a semicolon).
 set(_rccl_cast_pins
   "transport/net_ib_cast/common.cc" "NCCL_PARAM(IbCastSplitDataOnQps, \"IB_SPLIT_DATA_ON_QPS\", 0)<SEMI>"
@@ -292,8 +301,8 @@ foreach(_pin
 endforeach()
 # Pin the copied function-name table and its order to init.cc.
 foreach(_func_str_line
-    "const char* ncclFuncStr[NCCL_NUM_FUNCTIONS + 4] = {\"Broadcast\", \"Reduce\", \"AllGather\", \"ReduceScatter\", \"AllReduce\","
-    "\"AlltoAllPivot\", \"AlltoAllGda\", \"AlltoAllvGda\","
+    "const char* ncclFuncStr[NCCL_NUM_FUNCTIONS + 4] = {\"Broadcast\", \"Reduce\",        \"AllGather\",   \"ReduceScatter\","
+    "\"AllReduce\", \"AlltoAllPivot\", \"AlltoAllGda\", \"AlltoAllvGda\","
     "\"SendRecv\"};")
   rccl_assert_source_line("${_rccl_src_root}/init.cc" "${_func_str_line}"
     "ras/client-support-test.cc: ncclFuncStr")

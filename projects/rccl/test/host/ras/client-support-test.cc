@@ -262,8 +262,8 @@ ncclResult_t rasDiagnosticsResume(struct rasClient* /*client*/) {
 // src/init.cc extern (only the name table; init.cc itself isn't linked here).
 // Verbatim copy of src/init.cc's own definition.
 // ---------------------------------------------------------------------------
-const char* ncclFuncStr[NCCL_NUM_FUNCTIONS + 4] = {"Broadcast", "Reduce", "AllGather", "ReduceScatter", "AllReduce",
-                                                   "AlltoAllPivot", "AlltoAllGda", "AlltoAllvGda",
+const char* ncclFuncStr[NCCL_NUM_FUNCTIONS + 4] = {"Broadcast", "Reduce",        "AllGather",   "ReduceScatter",
+                                                   "AllReduce", "AlltoAllPivot", "AlltoAllGda", "AlltoAllvGda",
                                                    "SendRecv"};
 static_assert(NCCL_NUM_FUNCTIONS + 4 == 9, "Update the ncclFuncStr fixture when functions change");
 
