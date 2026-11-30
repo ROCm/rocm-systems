@@ -26,10 +26,10 @@
 // call, written as rocprofiler_collector_test:<api>_enter / <api>_exit events, and a
 // rocprofiler_collector_test:ping event per call. Then the process exits with <exit status>.
 // With "child", it first runs itself as a child process (fork and exec), which makes as
-// many calls. With "hip", the main thread also makes <calls> hipMemcpyAsync calls and one
-// hipModuleGetFunction call, as the stand-in HIP provider of test_hip_provider.h records
-// them (call i: dst 0x7f0000000000 + i * 0x1000, src 0x7f1000000000, sizeBytes 4096 * (i + 1),
-// kind i % 5, stream 0 for even i and 0x55a44b4332b0 for odd i; then
+// many calls, and the HIP calls too with "hip". With "hip", the main thread also makes <calls>
+// hipMemcpyAsync calls and one hipModuleGetFunction call, as the stand-in HIP provider of
+// test_hip_provider.h records them (call i: dst 0x7f0000000000 + i * 0x1000, src 0x7f1000000000,
+// sizeBytes 4096 * (i + 1), kind i % 5, stream 0 for even i and 0x55a44b4332b0 for odd i; then
 // hipModuleGetFunction(0x7ffd00001000, 0x560000002000, "kernel_name")).
 
 #define LTTNG_UST_TRACEPOINT_DEFINE
@@ -105,7 +105,7 @@ main(int argc, char** argv)
         pid_t child = fork();
         if(child == 0)
         {
-            char* child_argv[] = {argv[0], argv[1], "0", NULL};
+            char* child_argv[] = {argv[0], argv[1], "0", with_hip ? "hip" : NULL, NULL};
             execv(argv[0], child_argv);
             _exit(127);
         }

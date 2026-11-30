@@ -27,6 +27,7 @@
 #include "lib/rocprofiler-sdk-collector/clock.hpp"
 #include "lib/rocprofiler-sdk-collector/hip_records.hpp"
 
+#include <set>
 #include <string>
 
 namespace rocprofiler
@@ -40,6 +41,8 @@ struct read_request
     clock_conversion                         clocks           = {};
     rocprofiler_collector_hip_api_callback_t hip_api_callback = nullptr;
     void*                                    user_data        = nullptr;
+    // The traces already reported as unreadable, which are not reported again (may be null).
+    std::set<std::string>* skipped_traces = nullptr;
 };
 
 // The probe schema directory: the given one, else ROCPROFILER_COLLECTOR_SCHEMA_DIR, else
