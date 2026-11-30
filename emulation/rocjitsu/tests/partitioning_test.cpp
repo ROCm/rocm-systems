@@ -622,10 +622,10 @@ TEST(ExecutionThreadBudgetTest, OlderCdnaPresetsUseDispatchWorkers) {
 }
 
 TEST(ExecutionThreadBudgetTest, DesktopTablesStopAtTheMeasuredCeiling) {
-  for (const auto *name : {"gfx1100_w7900", "gfx1151", "gfx1201_r9700"}) {
+  for (const auto *name : {"gfx1100_w7900.json", "gfx1151_8060s.json", "gfx1201_r9700.json"}) {
     util::StringDiagnostic settings_diagnostic;
     auto settings_result = config::load_execution_thread_settings(
-        std::string(CONFIG_DIR) + "/" + name + ".json", rocjitsu::kEmbeddedSchema,
+        std::string(CONFIG_DIR) + "/" + name, rocjitsu::kEmbeddedSchema,
         settings_diagnostic.emitter());
     ASSERT_TRUE(settings_result.succeeded()) << settings_diagnostic.message();
     auto settings = std::move(settings_result).value();
