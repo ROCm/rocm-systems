@@ -5048,10 +5048,51 @@ bool hsakmt_fmm_get_handle(HsaKFDContext *ctx,
 	return found;
 }
 
+/* Caller holds aperture->fmm_mutex. Checks the requested node list against
+ * the one already registered on the userptr. The caller takes its reference
+ * only when this returns success, so a rejected call never changes
+ * registration_count.
+ *
+ * On success this takes ownership of gpu_id_array (stored on the object or
+ * freed). On error the caller still owns it.
+ */
+static HSAKMT_STATUS userptr_apply_nodes_locked(vm_object_t *object,
+						uint32_t *gpu_id_array,
+						uint32_t gpu_id_array_size)
+{
+	if (object->registered_device_id_array_size > 0) {
+		/* Multiple registration is allowed, but not changing nodes */
+		if ((gpu_id_array_size != object->registered_device_id_array_size)
+			|| memcmp(object->registered_device_id_array,
+					gpu_id_array, gpu_id_array_size)) {
+			pr_err("Cannot change nodes in a registered addr.\n");
+			return HSAKMT_STATUS_MEMORY_ALREADY_REGISTERED;
+		}
+		/* Same nodes: keep the existing array, drop the new one. */
+		free(gpu_id_array);
+		return HSAKMT_STATUS_SUCCESS;
+	}
+
+	if (gpu_id_array_size == 0) {
+		free(gpu_id_array);
+		return HSAKMT_STATUS_SUCCESS;
+	}
+
+	object->registered_device_id_array = gpu_id_array;
+	object->registered_device_id_array_size = gpu_id_array_size;
+	/* Lifecycle of object->registered_node_id_array terminates here. Free
+	 * the old one and re-allocate on next query.
+	 */
+	free(object->registered_node_id_array);
+	object->registered_node_id_array = NULL;
+	return HSAKMT_STATUS_SUCCESS;
+}
+
 static HSAKMT_STATUS fmm_register_user_memory(HsaKFDContext *ctx,
 						void *addr,
 						HSAuint64 size,
-						vm_object_t **obj_ret,
+						uint32_t *gpu_id_array,
+						uint32_t gpu_id_array_size,
 						HsaMemFlags flags)
 {
 	HSAuint32 page_offset = (HSAuint64)addr & (PAGE_SIZE-1);
@@ -5060,6 +5101,7 @@ static HSAKMT_STATUS fmm_register_user_memory(HsaKFDContext *ctx,
 	void *svm_addr;
 	HSAuint32 gpu_id;
 	vm_object_t *obj, *exist_obj;
+	HSAKMT_STATUS ret;
 	struct hsa_kfd_fmm_context *fmm_ctx = ctx->fmm_context;
 	manageable_aperture_t *aperture = fmm_ctx->svm.dgpu_aperture;
 	/* Find first GPU for creating the userptr BO */
@@ -5091,14 +5133,23 @@ static HSAKMT_STATUS fmm_register_user_memory(HsaKFDContext *ctx,
 	pthread_mutex_lock(&aperture->fmm_mutex);
 
 	/* catch the race condition where some other thread added the userptr
-	 * object already after the vm_find_object.
+	 * object already after the vm_find_object. The node list is checked
+	 * before the reference is taken, so a rejected call never counts.
 	 */
 	exist_obj = vm_find_object_by_userptr(aperture, addr, size);
 	if (exist_obj) {
-		++exist_obj->registration_count;
+		ret = userptr_apply_nodes_locked(exist_obj, gpu_id_array,
+						 gpu_id_array_size);
+		if (ret == HSAKMT_STATUS_SUCCESS)
+			++exist_obj->registration_count;
 	} else {
 		uint64_t extent;
 
+		/* Not visible to other threads until the insert below, so the
+		 * node list can be set before it is published.
+		 */
+		ret = userptr_apply_nodes_locked(obj, gpu_id_array,
+						 gpu_id_array_size);
 		obj->userptr = addr;
 		hsakmt_gpuid_to_nodeid(ctx, gpu_id, &obj->node_id);
 		obj->userptr_size = size;
@@ -5111,12 +5162,13 @@ static HSAKMT_STATUS fmm_register_user_memory(HsaKFDContext *ctx,
 	}
 	pthread_mutex_unlock(&aperture->fmm_mutex);
 
+	/* Another registration won the race, so the BO allocated above is not
+	 * needed. This is also the release for a rejected node list.
+	 */
 	if (exist_obj)
 		__fmm_release(ctx, obj, aperture);
 
-	if (obj_ret)
-		*obj_ret = exist_obj ? exist_obj : obj;
-	return HSAKMT_STATUS_SUCCESS;
+	return ret;
 }
 
 HSAKMT_STATUS hsakmt_fmm_register_memory(HsaKFDContext *ctx,
@@ -5149,58 +5201,26 @@ HSAKMT_STATUS hsakmt_fmm_register_memory(HsaKFDContext *ctx,
 				return ret;
 			pr_debug("SVM failed, falling back to old registration\n");
 		}
-		ret = fmm_register_user_memory(ctx, address, size_in_bytes, &object, flags);
+		return fmm_register_user_memory(ctx, address, size_in_bytes,
+						gpu_id_array, gpu_id_array_size,
+						flags);
+	}
 
-		if (ret != HSAKMT_STATUS_SUCCESS)
-			return ret;
-		if (gpu_id_array_size == 0)
-			return HSAKMT_STATUS_SUCCESS;
-		aperture = fmm_ctx->svm.dgpu_aperture;
-		pthread_mutex_lock(&aperture->fmm_mutex);
-		/* fall through for registered device ID array setup */
-	} else if (object->userptr) {
-		/* Update an existing userptr */
-		++object->registration_count;
-	} else {
+	/* Successful vm_find_object returns with aperture locked */
+	if (!object->userptr) {
 		/* Not a userptr when we are expecting one */
 		pthread_mutex_unlock(&aperture->fmm_mutex);
 		return HSAKMT_STATUS_INVALID_HANDLE;
 	}
-	/* Successful vm_find_object returns with aperture locked */
 
-	if (object->registered_device_id_array_size > 0) {
-		/* Multiple registration is allowed, but not changing nodes */
-		if ((gpu_id_array_size != object->registered_device_id_array_size)
-			|| memcmp(object->registered_device_id_array,
-					gpu_id_array, gpu_id_array_size)) {
-			pr_err("Cannot change nodes in a registered addr.\n");
-			pthread_mutex_unlock(&aperture->fmm_mutex);
-			return HSAKMT_STATUS_MEMORY_ALREADY_REGISTERED;
-		} else {
-			/* Delete the new array, keep the existing one. */
-			if (gpu_id_array)
-				free(gpu_id_array);
-
-			pthread_mutex_unlock(&aperture->fmm_mutex);
-			return HSAKMT_STATUS_SUCCESS;
-		}
-	}
-
-	if (gpu_id_array_size > 0) {
-		object->registered_device_id_array = gpu_id_array;
-		object->registered_device_id_array_size = gpu_id_array_size;
-		/* Registration of object changed. Lifecycle of object->
-		 * registered_node_id_array terminates here. Free old one
-		 * and re-allocate on next query
-		 */
-		if (object->registered_node_id_array) {
-			free(object->registered_node_id_array);
-			object->registered_node_id_array = NULL;
-		}
-	}
-
+	/* Update an existing userptr. Validate the node list before taking a
+	 * reference, so a rejected call leaves registration_count unchanged.
+	 */
+	ret = userptr_apply_nodes_locked(object, gpu_id_array, gpu_id_array_size);
+	if (ret == HSAKMT_STATUS_SUCCESS)
+		++object->registration_count;
 	pthread_mutex_unlock(&aperture->fmm_mutex);
-	return HSAKMT_STATUS_SUCCESS;
+	return ret;
 }
 
 #define GRAPHICS_METADATA_DEFAULT_SIZE 64
