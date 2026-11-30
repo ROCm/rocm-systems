@@ -23,13 +23,15 @@ void execute_amo(HartState &hart, const Operand &destination, const Operand &add
   const uint64_t address = hart.read_xreg(address_reg.encoding_value_);
   const Value operand = static_cast<Value>(hart.read_xreg(source.encoding_value_));
   Value previous{};
+  const auto update_value = [&](uint8_t *bytes) {
+    std::memcpy(&previous, bytes, sizeof(previous));
+    const Value replacement = update(previous, operand);
+    std::memcpy(bytes, &replacement, sizeof(replacement));
+  };
+
   // Use the page lock shared by ordinary reads and writes for the entire AMO.
   if (address % sizeof(Value) != 0 ||
-      !hart.memory->atomic_modify(address, sizeof(Value), [&](uint8_t *bytes) {
-        std::memcpy(&previous, bytes, sizeof(previous));
-        const Value replacement = update(previous, operand);
-        std::memcpy(bytes, &replacement, sizeof(replacement));
-      })) {
+      !hart.memory->atomic_modify(address, sizeof(Value), update_value)) {
     hart.halted = true;
     return;
   }
