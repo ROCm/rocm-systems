@@ -124,7 +124,8 @@ extern "C" ncclResult_t ncclIbGidUcSupported(int ibDev, int* supported) {
   struct ibv_cq* cq = NULL;
   struct ncclIbQp qp{};
   *supported = 0;
-  if (wrap_ibv_alloc_pd(&pd, context) == ncclSuccess && wrap_ibv_create_cq(&cq, context, 1, NULL, NULL, 0) == ncclSuccess) {
+  if (wrap_ibv_alloc_pd(&pd, context) == ncclSuccess &&
+      wrap_ibv_create_cq(&cq, context, 1, NULL, NULL, 0) == ncclSuccess) {
     struct ncclIbQpCreateAttr attr{};
     attr.type = IBV_QPT_UC;
     attr.cq = cq;

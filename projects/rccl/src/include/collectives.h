@@ -23,8 +23,7 @@
 #endif
 
 static inline bool ncclUseOneRpnNetRegChannelCap(ncclFunc_t func) {
-  return func == ncclFuncBroadcast ||
-         (func == ncclFuncAllGather && NCCL_ALLGATHER_NET_OFFLOAD_SUPPORTED);
+  return func == ncclFuncBroadcast || (func == ncclFuncAllGather && NCCL_ALLGATHER_NET_OFFLOAD_SUPPORTED);
 }
 
 // RCCL: Benchmarking on single node for MI300X showed improved throughput for single node always using

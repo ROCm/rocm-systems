@@ -481,8 +481,7 @@ extern "C" ncclResult_t ncclIbCastGetSchedState(void* sendComm, struct ncclIbCas
 }
 
 extern "C" ncclResult_t ncclIbCastGdrFlushGetScratch(void* recvComm, int dev, int** hostMem, int** gpuMem) {
-  static_assert(offsetof(struct ncclIbRecvComm, base) == 0,
-                "base must be the first member of ncclIbRecvComm");
+  static_assert(offsetof(struct ncclIbRecvComm, base) == 0, "base must be the first member of ncclIbRecvComm");
   if (recvComm == NULL || hostMem == NULL || gpuMem == NULL) return ncclInvalidArgument;
   struct ncclIbRecvComm* comm = (struct ncclIbRecvComm*)recvComm;
   if (dev < 0 || dev >= comm->base.vProps.ndevs) return ncclInvalidArgument;
@@ -508,7 +507,7 @@ extern "C" ncclResult_t ncclIbCastGetGrhState(void* sendComm, struct ncclIbCastG
   for (int i = 0; i < n; i++) {
     struct ncclIbQp* qp = base->activeQps[i];
     out->linkLayer[i] = qp ? qp->rtrAttr.linkLayer : 0;
-    out->qpNum[i]     = (qp && qp->qp) ? qp->qp->qp_num : 0;
+    out->qpNum[i] = (qp && qp->qp) ? qp->qp->qp_num : 0;
     if (qp && qp->qp) {
       struct ibv_qp_attr attr;
       struct ibv_qp_init_attr initAttr;

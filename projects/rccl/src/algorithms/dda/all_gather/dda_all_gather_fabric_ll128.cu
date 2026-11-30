@@ -54,7 +54,6 @@ unsigned ddaLL128AGThreads(unsigned blockSize) {
   return blockSize;
 }
 
-
 // Single source of the launch geometry: grid.x = one column per remote peer,
 // grid.y = the per-peer slice split.
 static inline std::pair<dim3, dim3> ddaAllGatherFabricLL128Geom(ncclComm* comm, size_t perRankBytes) {
@@ -66,8 +65,7 @@ static inline std::pair<dim3, dim3> ddaAllGatherFabricLL128Geom(ncclComm* comm, 
   int nBlocksMax = rcclDdaFabricAgLL128Blocks(comm, totalBytes);
   if (nBlocksMax < 1) nBlocksMax = 1;
   if (nBlocksMax < nPeers) nBlocksMax = nPeers;
-  const unsigned blocksPerPeer =
-    ddaLL128BlocksPerPeer(ddaLL128Slices(perRankBytes), warps, nPeers, (size_t)nBlocksMax);
+  const unsigned blocksPerPeer = ddaLL128BlocksPerPeer(ddaLL128Slices(perRankBytes), warps, nPeers, (size_t)nBlocksMax);
   return std::make_pair(dim3((unsigned)nPeers, blocksPerPeer), dim3(threads));
 }
 
@@ -93,8 +91,7 @@ static ncclResult_t ncclAllGatherDdaFabricLL128Typed(
   INFO(NCCL_COLL,
        "DDA fabric AllGather LL128: nRanks=%d perRankBytes=%zu slices=%zu grid=%ux%u block=%u "
        "(warp-per-slice, bpp=%u, slotWords=%zu)",
-       nRanks, perRankBytes, slices, grid.x, grid.y, block.x, blocksPerPeer,
-       ddaLL128AgSlotWords(bankSize, nRanks));
+       nRanks, perRankBytes, slices, grid.x, grid.y, block.x, blocksPerPeer, ddaLL128AgSlotWords(bankSize, nRanks));
 
   const dda::common::DdaKernelParams params{comm->abortFlagDev};
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);

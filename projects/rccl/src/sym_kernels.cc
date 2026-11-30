@@ -99,10 +99,9 @@ constexpr ncclSymkKernelMask kernelMask_LSA =
   1ull << ncclSymkKernelId_ReduceScatter_Ring_LL | 1ull << ncclSymkKernelId_Broadcast_Ring_LL |
   1ull << ncclSymkKernelId_Reduce_Ring_LL | kernelMask_GenkLL128 | 1ull << ncclSymkKernelId_AlltoAll_LL;
 
-constexpr ncclSymkKernelMask kernelMask_GinOnly = 1ull << ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD |
-                                                  1ull << ncclSymkKernelId_ReduceScatter_RailA2A_LsaLDMC |
-                                                  1ull << ncclSymkKernelId_AllGather_RailRing_LsaST |
-                                                  1ull << ncclSymkKernelId_AllGather_RailRing_LsaSTMC;
+constexpr ncclSymkKernelMask kernelMask_GinOnly =
+  1ull << ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD | 1ull << ncclSymkKernelId_ReduceScatter_RailA2A_LsaLDMC |
+  1ull << ncclSymkKernelId_AllGather_RailRing_LsaST | 1ull << ncclSymkKernelId_AllGather_RailRing_LsaSTMC;
 
 constexpr ncclSymkKernelMask kernelMask_Genk =
   1ull << ncclSymkKernelId_AllReduce_Ring_Simple | 1ull << ncclSymkKernelId_AllReduce_Tree_Simple |
@@ -454,15 +453,13 @@ size_t ncclSymkAgHierMaxChunkBytesLimit() {
 // The block width tuning is fitted to gfx950 and must not reach other architectures. It sizes the
 // shared LL slots and blockDim, which peers must agree on, so every rank has to share this arch.
 bool ncclSymkIsGfx950(struct ncclComm* comm) {
-  return comm->minCompCap == comm->maxCompCap && comm->archName != nullptr &&
-         IsArchMatch(comm->archName, "gfx950");
+  return comm->minCompCap == comm->maxCompCap && comm->archName != nullptr && IsArchMatch(comm->archName, "gfx950");
 }
 
 // The partition-mode AllGather tuning is fitted to gfx1250 and must not reach other architectures.
 // Peers must pick the same kernel, so every rank has to share this arch.
 bool ncclSymkIsGfx1250(struct ncclComm* comm) {
-  return comm->minCompCap == comm->maxCompCap && comm->archName != nullptr &&
-         IsArchMatch(comm->archName, "gfx1250");
+  return comm->minCompCap == comm->maxCompCap && comm->archName != nullptr && IsArchMatch(comm->archName, "gfx1250");
 }
 #endif
 
@@ -572,8 +569,7 @@ ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
     // Preserve the existing LSA LL resource used by AllGather and
     // ReduceScatter. AlltoAll_LL uses the separate scratch resource below.
     struct ncclDevResourceRequirements lla2aReq;
-    ncclLLA2ACreateRequirement(ncclSymkMaxBlocks,
-                               ncclLLA2ACalcSlots(lsaRanks * llThreads, ncclSymkLLMaxEltSize),
+    ncclLLA2ACreateRequirement(ncclSymkMaxBlocks, ncclLLA2ACalcSlots(lsaRanks * llThreads, ncclSymkLLMaxEltSize),
                                &symk->kcomm.lsaLLA2A, &lla2aReq);
     lla2aReq.next = reqs.resourceRequirementsList;
     reqs.resourceRequirementsList = &lla2aReq;
@@ -654,8 +650,9 @@ ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
     const bool needGin = lsaRanks < comm->nRanks;
     symk->ginBackendUnsupported = needGin && ncclSymkGinBackendUnsupported(comm);
     if (symk->ginBackendUnsupported && ncclParamSymGinKernelsEnable()) {
-      INFO(NCCL_INIT, "Symmetric GIN kernels disabled: the Anvil SDMA GIN backend cannot reach rail peers outside "
-                      "the LSA team (lsaSize=%d, nRanks=%d)",
+      INFO(NCCL_INIT,
+           "Symmetric GIN kernels disabled: the Anvil SDMA GIN backend cannot reach rail peers outside "
+           "the LSA team (lsaSize=%d, nRanks=%d)",
            lsaRanks, comm->nRanks);
     }
     if (ncclParamSymGinKernelsEnable() && needGin && !symk->ginBackendUnsupported) {
@@ -851,8 +848,8 @@ ncclSymkKernelMask ncclSymkMask(struct ncclComm* comm, ncclFunc_t coll, int /*nc
   kmask &= ~kernelMask_Genk;
 #endif
 
-  bool const hasGin = ncclParamSymGinKernelsEnable() != 0 && !comm->symkState.ginBackendUnsupported &&
-                      !ginWindowsUnregistered;
+  bool const hasGin =
+    ncclParamSymGinKernelsEnable() != 0 && !comm->symkState.ginBackendUnsupported && !ginWindowsUnregistered;
   bool const hasMultipleLsaTeams = ncclTeamLsa(comm).nRanks < comm->nRanks;
   if (hasMultipleLsaTeams) {
     kmask &= kernelMask_GinCapable | kernelMask_A2A;

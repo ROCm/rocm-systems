@@ -489,8 +489,8 @@ static ncclResult_t shmSendProxySetup(struct ncclProxyConnection* connection, st
   struct shmProxyInfo* proxyInfo;
 
   NCCLCHECK(ncclCalloc(&proxyInfo, 1));
-  NCCLCHECKGOTO(ncclShmAllocateShareableBuffer(req->size, req->legacy || !proxyState->cuMemHostEnabled, &proxyInfo->desc,
-                                               &info->buf.hptr, &info->buf.dptr),
+  NCCLCHECKGOTO(ncclShmAllocateShareableBuffer(req->size, req->legacy || !proxyState->cuMemHostEnabled,
+                                               &proxyInfo->desc, &info->buf.hptr, &info->buf.dptr),
                 result, fail);
   memcpy(&info->desc, &proxyInfo->desc, sizeof(ncclShmIpcDesc_t));
   connection->transportResources = proxyInfo;
@@ -513,8 +513,8 @@ static ncclResult_t shmRecvProxySetup(struct ncclProxyConnection* connection, st
   struct shmProxyInfo* proxyInfo;
 
   NCCLCHECK(ncclCalloc(&proxyInfo, 1));
-  NCCLCHECKGOTO(ncclShmAllocateShareableBuffer(req->size, req->legacy || !proxyState->cuMemHostEnabled, &proxyInfo->desc,
-                                               &info->buf.hptr, &info->buf.dptr),
+  NCCLCHECKGOTO(ncclShmAllocateShareableBuffer(req->size, req->legacy || !proxyState->cuMemHostEnabled,
+                                               &proxyInfo->desc, &info->buf.hptr, &info->buf.dptr),
                 result, fail);
   memcpy(&info->desc, &proxyInfo->desc, sizeof(ncclShmIpcDesc_t));
   connection->transportResources = proxyInfo;

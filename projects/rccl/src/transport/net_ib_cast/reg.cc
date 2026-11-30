@@ -34,7 +34,7 @@ static ncclResult_t ncclIbRegMrDmaBufInternal2(ncclIbNetCommDevBase* base, void*
            capsProvider is a union, so an AINIC udmaCount must not be read as dataDirect. */
         NCCLCHECK(wrap_reg_dmabuf_mr(&mr, base->pd, offset, pages * pageSize, addr, fd, flags,
                                      IbCastDevs[base->ibDevN].ibProvider == IB_PROVIDER_MLX5 &&
-                                         IbCastDevs[base->ibDevN].capsProvider.mlx5.dataDirect));
+                                       IbCastDevs[base->ibDevN].capsProvider.mlx5.dataDirect));
       } else {
         if (relaxedOrdering) {
           // Use IBVERBS_1.8 API - needed for IBV_ACCESS_RELAXED_ORDERING support

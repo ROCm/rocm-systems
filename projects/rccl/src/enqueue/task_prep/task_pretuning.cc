@@ -67,8 +67,7 @@ static ncclResult_t fillCollTuningInput(struct ncclComm* comm, struct ncclRawTas
                     (ncclNvlsSupported(raw->opDev.op, raw->datatype) || raw->func == ncclFuncAllGather);
   in->symAligned16B = ncclSymAligned16B(raw->func, comm->rank, raw->sendbuff, raw->recvbuff, sendWin, recvWin,
                                         raw->count * ncclTypeSize(raw->datatype));
-  in->ginWindowsUnregistered =
-    ncclDevrWindowMissingGinSegments(sendWin) || ncclDevrWindowMissingGinSegments(recvWin);
+  in->ginWindowsUnregistered = ncclDevrWindowMissingGinSegments(sendWin) || ncclDevrWindowMissingGinSegments(recvWin);
 
   // Registration covers the user buffers, whose element type is unchanged by
   // the byte normalization above.

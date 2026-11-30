@@ -145,8 +145,8 @@ static int rcclIbMaxNqps(int qpPerDev, int localNdevs, int remoteNdevs, const ch
   int localNqps = qpPerDev * localNdevs;
   int remoteNqps = qpPerDev * remoteNdevs;
   int maxNqps = (remoteNqps > localNqps) ? remoteNqps : localNqps;
-  INFO(NCCL_NET, "NET/IB: %s Max Nqps=%d, localNqps=%d, remoteNqps=%d, qpPerDev=%d", funcName, maxNqps,
-       localNqps, remoteNqps, qpPerDev);
+  INFO(NCCL_NET, "NET/IB: %s Max Nqps=%d, localNqps=%d, remoteNqps=%d, qpPerDev=%d", funcName, maxNqps, localNqps,
+       remoteNqps, qpPerDev);
   return maxNqps;
 }
 
@@ -166,7 +166,8 @@ extern int64_t ncclParamIbOooRq();
 extern int64_t ncclParamIbReceiverSideMatchingScheme();
 extern int64_t ncclParamIbResiliencyPortFailover();
 
-static_assert(NCCL_IB_MAX_QPS * NCCL_GDR_FLUSH_FLAG_STRIDE <= GPU_PAGE_SIZE, "per-QP GDR flush flags must fit in one page");
+static_assert(NCCL_IB_MAX_QPS * NCCL_GDR_FLUSH_FLAG_STRIDE <= GPU_PAGE_SIZE,
+              "per-QP GDR flush flags must fit in one page");
 static_assert((NCCL_IB_MAX_QPS + NCCL_GDR_FLUSH_MAX_WAIT_QPS - 1) * NCCL_GDR_FLUSH_FLAG_STRIDE <= GPU_PAGE_SIZE,
               "the GPU polls NCCL_GDR_FLUSH_MAX_WAIT_QPS flags from any first QP, all within the page");
 static_assert(NCCL_IB_MAX_QPS < 256, "per-QP GDR flush flag first index and count are packed in 8 bits each");
@@ -532,8 +533,8 @@ static ncclResult_t ncclIbCreateQpMlx5(struct ncclIbQpCreateAttr* createQpAttrs,
   qpInitAttr.cap.max_send_wr = createQpAttrs->maxSendWorkRequest;
   qpInitAttr.cap.max_send_sge = 1;
   qpInitAttr.cap.max_recv_sge = 1;
-  qpInitAttr.cap.max_inline_data = std::max<uint32_t>(createQpAttrs->maxInlineData,
-                                                      ncclParamIbUseInline() ? sizeof(struct ncclIbSendFifo) : 0);
+  qpInitAttr.cap.max_inline_data =
+    std::max<uint32_t>(createQpAttrs->maxInlineData, ncclParamIbUseInline() ? sizeof(struct ncclIbSendFifo) : 0);
 
   qpInitAttr.comp_mask = IBV_QP_INIT_ATTR_PD;
   qpInitAttr.pd = createQpAttrs->pd;
@@ -566,8 +567,8 @@ ncclResult_t ncclIbQpCreate(struct ncclIbQp* qp, struct ncclIbQpCreateAttr* crea
   qpInitAttr.cap.max_send_wr = createQpAttrs->maxSendWorkRequest;
   qpInitAttr.cap.max_send_sge = 1;
   qpInitAttr.cap.max_recv_sge = 1;
-  qpInitAttr.cap.max_inline_data = std::max<uint32_t>(createQpAttrs->maxInlineData,
-                                                      ncclParamIbUseInline() ? sizeof(struct ncclIbSendFifo) : 0);
+  qpInitAttr.cap.max_inline_data =
+    std::max<uint32_t>(createQpAttrs->maxInlineData, ncclParamIbUseInline() ? sizeof(struct ncclIbSendFifo) : 0);
   NCCLCHECK(wrap_ibv_create_qp(&qp->qp, createQpAttrs->pd, &qpInitAttr));
   return ncclSuccess;
 }
@@ -1263,8 +1264,8 @@ ib_connect:
     comm->flagFlushRemAddr = remMeta.flagFlushAddr;
     comm->flagFlushRkey = remMeta.flagFlushRkey;
     comm->flagFlush = 1;
-    INFO(NCCL_NET, "NET/IB: %s: GDR flush flag enabled (remote flag 0x%lx rkey 0x%x)", __func__,
-         comm->flagFlushRemAddr, comm->flagFlushRkey);
+    INFO(NCCL_NET, "NET/IB: %s: GDR flush flag enabled (remote flag 0x%lx rkey 0x%x)", __func__, comm->flagFlushRemAddr,
+         comm->flagFlushRkey);
   }
 
   NCCLCHECKGOTO(ncclIbSenderQpsToRts(comm, &remMeta), ret, fail);
@@ -1659,9 +1660,9 @@ static ncclResult_t ncclIbSetupFlagFlush(struct ncclIbRecvComm* rComm, struct nc
     if (hsa_amd_portable_export_dmabuf(alignedPtr, alignedSize, &rComm->flagFlushDmabufFd, &exportOffset) ==
           HSA_STATUS_SUCCESS &&
         rComm->flagFlushDmabufFd >= 0) {
-      regRes = wrap_ibv_reg_dmabuf_mr(&rComm->flagFlushMr, rComm->devs[0].base.pd, exportOffset, GPU_PAGE_SIZE,
-                                      (uint64_t)ptr, rComm->flagFlushDmabufFd,
-                                      IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE);
+      regRes =
+        wrap_ibv_reg_dmabuf_mr(&rComm->flagFlushMr, rComm->devs[0].base.pd, exportOffset, GPU_PAGE_SIZE, (uint64_t)ptr,
+                               rComm->flagFlushDmabufFd, IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE);
     }
   } else {
     regRes = wrap_ibv_reg_mr(&rComm->flagFlushMr, rComm->devs[0].base.pd, ptr, GPU_PAGE_SIZE,
@@ -2070,10 +2071,9 @@ ib_recv:
             }
           } else if (peermemAvailable) {
             // Registered without IBV_ACCESS_RELAXED_ORDERING so the flush write to it is strictly ordered.
-            if (wrap_ibv_reg_mr(&rCommDev->gpuFlush.gpuMr, rCommDev->base.pd, rCommDev->gpuFlush.gpuFlushGpuMem,
-                                sizeof(int),
-                                IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_REMOTE_READ) ==
-                ncclSuccess) {
+            if (wrap_ibv_reg_mr(
+                  &rCommDev->gpuFlush.gpuMr, rCommDev->base.pd, rCommDev->gpuFlush.gpuFlushGpuMem, sizeof(int),
+                  IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_REMOTE_READ) == ncclSuccess) {
               gpuFlushRegistered = true;
               std::call_once(gpuFlushRegLogOnce[rCommDev->base.ibDevN], [&] {
                 INFO(NCCL_INIT | NCCL_NET, "NET/IB: GDR flush scratchpad registered via peermem on device %d (%s)",

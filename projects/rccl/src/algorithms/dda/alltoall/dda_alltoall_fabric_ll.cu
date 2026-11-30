@@ -39,9 +39,8 @@ static inline std::pair<dim3, dim3> ddaAllToAllFabricLLGeom(ncclComm* comm, size
   // A gather block polls a slot written by a peer block of another index, so the whole grid must be
   // co-resident: blocks per peer are capped at the comm-wide CU budget's share. A peer always keeps
   // one block, so past nRanks > ddaFabricMaxBlocks the grid is nRanks blocks, above the budget.
-  const unsigned blocksPerPeer =
-    ddaLLBlocksPerPeer(perChunkBytes, comm->nRanks, (size_t)kDdaLLAgMaxBlocksPerPeer,
-                       (size_t)std::max(comm->ddaFabricMaxBlocks, 0));
+  const unsigned blocksPerPeer = ddaLLBlocksPerPeer(perChunkBytes, comm->nRanks, (size_t)kDdaLLAgMaxBlocksPerPeer,
+                                                    (size_t)std::max(comm->ddaFabricMaxBlocks, 0));
   return std::make_pair(dim3((unsigned)comm->nRanks, blocksPerPeer), dim3(threads));
 }
 

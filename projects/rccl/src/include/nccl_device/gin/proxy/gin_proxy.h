@@ -131,8 +131,8 @@ NCCL_DEVICE_INLINE void storeGfdChunk(uint4* dst, const uint4* src) {
 }
 
 template <bool UseDwordx4, typename Coop>
-NCCL_DEVICE_INLINE void postGfdImpl(Coop coop, ncclGinProxyGpuCtx_t* proxyCtx, ncclGinProxyGfdShort_t* gfd,
-                                    uint32_t pe, bool isGet = false) {
+NCCL_DEVICE_INLINE void postGfdImpl(Coop coop, ncclGinProxyGpuCtx_t* proxyCtx, ncclGinProxyGfdShort_t* gfd, uint32_t pe,
+                                    bool isGet = false) {
   using nccl::utility::loadConst;
   uint32_t* gpuQueueIndices = loadConst(&proxyCtx->pis);
   int const nRanks = loadConst(&proxyCtx->nranks);

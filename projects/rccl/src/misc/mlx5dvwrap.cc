@@ -129,7 +129,7 @@ ncclResult_t wrap_reg_dmabuf_mr(struct ibv_mr** ret, struct ibv_pd* pd, uint64_t
       errno = EOPNOTSUPP;
     } else {
       *ret = mlx5dvSymbols.mlx5dv_internal_reg_dmabuf_mr(pd, offset, length, iova, fd, access,
-                                                        MLX5DV_REG_DMABUF_ACCESS_DATA_DIRECT);
+                                                         MLX5DV_REG_DMABUF_ACCESS_DATA_DIRECT);
       if (*ret != NULL) return ncclSuccess;
     }
     int savedErrno = errno;

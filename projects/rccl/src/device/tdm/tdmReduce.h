@@ -37,8 +37,8 @@ static __device__ __forceinline__ int laneId() {
 __device__ __forceinline__ void tdmReduceLoadTile(BytePack<16>* tile, uintptr_t global,
                                                   uint32_t bytes = kRcclTdmReduceTileBytes) {
   __atomic_signal_fence(__ATOMIC_SEQ_CST);
-  tdm::asyncLoadToLDS<SyncPolicy::Async, kRcclTdmPolicy, /*Aligned=*/true>(
-    reinterpret_cast<const uint8_t*>(global), reinterpret_cast<uint8_t*>(tile), bytes);
+  tdm::asyncLoadToLDS<SyncPolicy::Async, kRcclTdmPolicy, /*Aligned=*/true>(reinterpret_cast<const uint8_t*>(global),
+                                                                           reinterpret_cast<uint8_t*>(tile), bytes);
 }
 
 __device__ __forceinline__ void tdmReduceStoreTile(uintptr_t global, const BytePack<16>* tile,

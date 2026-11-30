@@ -31,7 +31,7 @@
 // API stubs) can define RCCL_POISON_HIP_ATOMICS_NO_HIP_INCLUDES to keep the
 // poison without having HIP's declarations forced into it.
 #if defined(__cplusplus) && (defined(__HIP__) || defined(__HIPCC__)) && \
-    !defined(RCCL_POISON_HIP_ATOMICS_NO_HIP_INCLUDES)
+  !defined(RCCL_POISON_HIP_ATOMICS_NO_HIP_INCLUDES)
 #include <hip/hip_bf16.h>
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>

@@ -252,8 +252,8 @@ ncclResult_t ncclDdaIpcCommClosePeerMappings(ncclComm* comm) {
   }
 
   auto* barrierState = comm->ddaIpcBarrierState;
-  const bool hasBarrierMappings = barrierState != nullptr && barrierState->resources != nullptr &&
-                                  barrierState->resources->ipcMemHandler != nullptr;
+  const bool hasBarrierMappings =
+    barrierState != nullptr && barrierState->resources != nullptr && barrierState->resources->ipcMemHandler != nullptr;
   if (hasBarrierMappings || comm->ddaIpcMemHandler != nullptr) {
     // DDA kernels and CE-scratch copies run on the user stream, which the
     // hostStream/deviceStream syncs in commDestroySync do not cover. With
@@ -272,8 +272,8 @@ ncclResult_t ncclDdaIpcCommClosePeerMappings(ncclComm* comm) {
         if (savedDev != comm->cudaDev) {
           cudaError_t setErr = cudaSetDevice(comm->cudaDev);
           if (setErr != cudaSuccess) {
-            WARN("ncclDdaIpcCommClosePeerMappings: setDevice(%d) failed (%s); continuing cleanup",
-                 comm->cudaDev, cudaGetErrorString(setErr));
+            WARN("ncclDdaIpcCommClosePeerMappings: setDevice(%d) failed (%s); continuing cleanup", comm->cudaDev,
+                 cudaGetErrorString(setErr));
           }
         }
       } else {
@@ -303,15 +303,13 @@ ncclResult_t ncclDdaIpcCommClosePeerMappings(ncclComm* comm) {
   if (hasBarrierMappings) {
     ncclResult_t closeResult = barrierState->resources->ipcMemHandler->closePeerMappings();
     if (closeResult != ncclSuccess) {
-      WARN("ncclDdaIpcCommClosePeerMappings: barrier peer mapping close failed (%d); continuing cleanup",
-           closeResult);
+      WARN("ncclDdaIpcCommClosePeerMappings: barrier peer mapping close failed (%d); continuing cleanup", closeResult);
     }
   }
   if (comm->ddaIpcMemHandler != nullptr) {
     ncclResult_t closeResult = comm->ddaIpcMemHandler->closePeerMappings();
     if (closeResult != ncclSuccess) {
-      WARN("ncclDdaIpcCommClosePeerMappings: scratch peer mapping close failed (%d); continuing cleanup",
-           closeResult);
+      WARN("ncclDdaIpcCommClosePeerMappings: scratch peer mapping close failed (%d); continuing cleanup", closeResult);
     }
   }
   return ncclSuccess;

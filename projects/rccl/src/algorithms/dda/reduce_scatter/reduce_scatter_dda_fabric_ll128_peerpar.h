@@ -171,17 +171,17 @@ __device__ __forceinline__ void ddaLL128RsPeerLoadRed(const DdaLL128RsPeerLds& l
 // Peer-parallel LL128 reduce-scatter with ddaReduceScatterFabricLL128's contract and scratch layout. Phase 1 spreads
 // (slice, peer) sends over every warp of the grid, and phase 2 folds each slice of my shard across a warp group.
 template <typename T, int NRANKS_CT>
-__launch_bounds__(kDdaLL128RsPeerMaxThreads)
-  __global__ void ddaReduceScatterFabricLL128PeerPar(T* const* __restrict__ peerScratch, // ddaPeerPtrsDev
-                                                     T* __restrict__ recvbuff, // local user output (one shard)
-                                                     const T* __restrict__ sendbuff, // local input (nRanks shards)
-                                                     size_t shardBytes, // per-rank shard payload, a multiple of 16
-                                                     int selfRank, int nRanksRt,
-                                                     uint32_t* __restrict__ epochDev, // per-block LL epoch cells
-                                                     int epochLen, // number of cells in epochDev
-                                                     size_t slicesTotal, // slices per shard this call uses
-                                                     size_t bankSize, // scratch bank size (from host)
-                                                     DdaKernelParams params) {
+__launch_bounds__(kDdaLL128RsPeerMaxThreads) __global__
+  void ddaReduceScatterFabricLL128PeerPar(T* const* __restrict__ peerScratch, // ddaPeerPtrsDev
+                                          T* __restrict__ recvbuff, // local user output (one shard)
+                                          const T* __restrict__ sendbuff, // local input (nRanks shards)
+                                          size_t shardBytes, // per-rank shard payload, a multiple of 16
+                                          int selfRank, int nRanksRt,
+                                          uint32_t* __restrict__ epochDev, // per-block LL epoch cells
+                                          int epochLen, // number of cells in epochDev
+                                          size_t slicesTotal, // slices per shard this call uses
+                                          size_t bankSize, // scratch bank size (from host)
+                                          DdaKernelParams params) {
   __shared__ DdaLL128RsPeerLds lds;
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
   const DdaLL128RsPeerPos p = ddaLL128RsPeerPos(nRanks);
@@ -224,12 +224,12 @@ __launch_bounds__(kDdaLL128RsPeerMaxThreads)
     const bool live = p.inGroup && s < slicesTotal;
     const size_t sliceByte = s * (size_t)kDdaLL128DataBytesPerSlice;
     const int eltInSlice =
-      !live ? 0 : (shardBytes - sliceByte < (size_t)kDdaLL128DataBytesPerSlice ? (int)(shardBytes - sliceByte)
-                                                                               : kDdaLL128DataBytesPerSlice);
-    if (!ddaLL128RsPeerFold<T, NRANKS_CT>(lds, p, live, nRanks, selfRank,
-                                          srcBytes + (size_t)selfRank * shardBytes + sliceByte, eltInSlice,
-                                          gatherBase + s * (size_t)kDdaLL128WireWordsPerSlice, slotWords, flag,
-                                          params)) {
+      !live ? 0 :
+              (shardBytes - sliceByte < (size_t)kDdaLL128DataBytesPerSlice ? (int)(shardBytes - sliceByte) :
+                                                                             kDdaLL128DataBytesPerSlice);
+    if (!ddaLL128RsPeerFold<T, NRANKS_CT>(
+          lds, p, live, nRanks, selfRank, srcBytes + (size_t)selfRank * shardBytes + sliceByte, eltInSlice,
+          gatherBase + s * (size_t)kDdaLL128WireWordsPerSlice, slotWords, flag, params)) {
       break;
     }
     if (live && p.pw == 0) {
