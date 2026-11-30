@@ -387,8 +387,8 @@ protected:
     }
 
     // Rank 1 flushes mh toward rank 0. True when GDR flush is off and no flush WR was built, which fails under
-    // RCCL_TEST_RMA_MSEG_REQUIRE=1 unless the job turns the flush off itself with NCCL_GDR_FLUSH_DISABLE=1 (the MI455
-    // configs do: Meta RoCE has no loopback RDMA READ).
+    // RCCL_TEST_RMA_MSEG_REQUIRE=1 unless the job turns the flush off itself with NCCL_GDR_FLUSH_DISABLE=1 (jobs on
+    // RoCE fabrics without loopback RDMA READ do).
     bool Rank1Flush(void* mh)
     {
         if (worldRank_ != 1) return false;
