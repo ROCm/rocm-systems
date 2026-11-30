@@ -191,11 +191,10 @@ def validate_all_markers_nested(
 def fold_identical_sibling_subtrees(
     nodes: List[CallTreeNode],
 ) -> List[CallTreeNode]:
-    """Merge sibling subtrees that have the same shape, at every level.
+    """Merge sibling subtrees of the same shape, at every level.
 
-    Siblings have the same shape when their operator, source location, backend,
-    kernel names and set of child shapes match. Returns new nodes sorted by
-    total GPU duration. Does not mutate nodes.
+    Shape is the operator, location, backend, kernel names and set of child
+    shapes. Returns new nodes sorted by total GPU duration; nodes are not mutated.
     """
     shape_of = _subtree_shapes(nodes)
     top = CallTreeNode(name="")
@@ -490,10 +489,7 @@ def _nested_invocation_keys(
 
 
 def _subtree_shapes(roots: List[CallTreeNode]) -> Dict[int, int]:
-    """Map each node's id to a small integer that equal shapes share.
-
-    Integers keep the keys flat. Comparing nested tuples would recurse.
-    """
+    """Map each node's id to a small integer that equal shapes share."""
     shape_ids: Dict[tuple, int] = {}
     shape_of: Dict[int, int] = {}
     for node in iter_post_order(roots):
@@ -575,8 +571,7 @@ def _copy_scoped_nodes(
     """Copy the nodes that copy_matched_operator_subtree keeps.
 
     Returns the copy of each kept root, keyed by the id of the original root.
-    The copies carry completed rollups and share kernel stats and invocation
-    sets with the originals.
+    The copies carry completed rollups.
     """
     # Top-down: decide which nodes keep their own kernels. A node does when it
     # matches, sits under a matched user region, or has a backend that a matched
