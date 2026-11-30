@@ -397,8 +397,7 @@ WORKLOAD_CONFIGS = {
         # The image builds its own rdma-core 63 for Thor2; the host's 61
         # mounted over it would put nixl and MoRI on a stack never run here.
         "mount_host_ib_libs": False,
-        # The Thor2 NIC names above and the weights under models_dir are
-        # Ruby's only.
+        # The Thor2 NIC names above are Ruby's only.
         "clusters": ["ruby"],
         "required_nodes": 4,
         "slurm_partition": "meta64",
@@ -438,8 +437,9 @@ CLUSTER_CONFIGS = {
             "NCCL_DEBUG": "WARN",
         },
         "results_base": "/apps/rccl-ci/madengine/perf",
-        # Mounted read-only at /models for the inference workloads.
-        "models_dir": "/apps/data/models",
+        # Host path -> container path, mounted read-only for the inference
+        # workloads; each workload's MODEL_PATH must fall under one of them.
+        "model_mounts": {"/apps/data/models": "/models"},
     },
     "crusoe": {
         "gpu_target": "gfx950",
@@ -479,7 +479,14 @@ CLUSTER_CONFIGS = {
             "NCCL_IGNORE_CPU_AFFINITY": "1",
         },
         "results_base": "/shared_nfs/rccl-ci/madengine/perf",
-        "models_dir": "/shared_nfs/mad/data/models",
+        # The cluster's shared Hugging Face cache. A snapshot's files are
+        # relative links into ../../blobs, so the blobs are mounted where
+        # those links land from /models/DeepSeek-R1-0528.
+        "model_mounts": {
+            "/mnt/hf_cache/models--deepseek-ai--DeepSeek-R1-0528/snapshots/"
+            "4236a6af538feda4548eca9ab308586007567f52": "/models/DeepSeek-R1-0528",
+            "/mnt/hf_cache/models--deepseek-ai--DeepSeek-R1-0528/blobs": "/blobs",
+        },
     },
 }
 
@@ -1726,7 +1733,8 @@ def generate_manifest(
         docker_run_opts += f" -v {run_logs}:/run_logs"
         # Read-only: run.sh downloads the weights into MODEL_PATH when they
         # look incomplete, and that must fail rather than fill shared storage.
-        docker_run_opts += f" -v {cluster_config['models_dir']}:/models:ro"
+        for host_path, container_path in cluster_config["model_mounts"].items():
+            docker_run_opts += f" -v {host_path}:{container_path}:ro"
 
     # When --skip-overlay-build is used the base image still has its
     # bundled RCCL.  Bind-mount the CI-built librccl.so (and kpack
