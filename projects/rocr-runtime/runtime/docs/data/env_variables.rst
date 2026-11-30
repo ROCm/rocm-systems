@@ -57,6 +57,7 @@
 
     * - | ``HSA_ENABLE_IPC_CROSS_USER``
         | Linux only. Set in the **exporting** process. Controls whether it serves IPC memory (``hsa_amd_ipc_memory_create`` / ``hsa_amd_ipc_memory_attach``) to processes running as a different user.
+        | This check applies to the dma-buf IPC path only. The legacy path (``HSA_ENABLE_IPC_MODE_LEGACY``, or a runtime that falls back from dma-buf) has no IPC socket server, so it is not checked here.
         | By default only processes with the same effective user ID as the exporter are served. When another user attempts to attach, the exporter prints ``IPC export: rejected a dma-buf request from a process running as a different user`` (once per process) and the importing process's ``hsa_amd_ipc_memory_attach`` fails with ``HSA_STATUS_ERROR_INVALID_ARGUMENT``.
         | Enable only when buffers are intentionally shared across users in a trusted environment, for example a root launcher with a non-root worker.
       - ``0``

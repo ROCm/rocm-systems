@@ -1139,6 +1139,10 @@ bool IsIPCSocketPeerSameUser(IPCSocket conn) {
   if (getsockopt(IPCSockToFd(conn), SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) != 0 ||
       cred_len != sizeof(cred))
     return false;
+  // The runtime's own shutdown ping connects to this process' socket. Its pid
+  // matches ours, so it is always the same user, even if this thread's
+  // credentials have diverged (for example after a raw setresuid).
+  if (cred.pid == getpid()) return true;
   return cred.uid == geteuid();
 }
 
