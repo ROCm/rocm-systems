@@ -835,7 +835,7 @@ TEST_F(EnqueueMicrotest, A2aP2pLayerTaskAppend_IsolatesAndPreconnectsOnlyLayerab
   };
   // A large uncapped AllToAll send to 3 isolates the group and marks set 3 (channels 24-31). Capped CTAs, a small peer
   // or another call does neither; a connector other than 1 isolates without marking.
-  const ssize_t small = (ssize_t(4) << 20) - 1;
+  const ssize_t small = kLayerMinPeerBytes - 1;
   for (Case k : {Case{ncclFuncAlltoAll, kLayerPeerBytes, MAXCHANNELS, 1, true, 0xff000000},
                  Case{ncclFuncAlltoAll, kLayerPeerBytes, MAXCHANNELS - 1, 1, false, 0},
                  Case{ncclFuncAlltoAll, small, MAXCHANNELS, 1, false, 0},

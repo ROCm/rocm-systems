@@ -367,11 +367,11 @@ TEST_F(EnqueueMicrotest, ScheduleP2p_LayeringOffForSmallPeersOrCappedCtas) {
   {
     LayeredAllToAllScene sc;
     for (int peer = 0; peer < AllToAllPlanScene::kRanks; ++peer) {
-      sc.sends[peer].bytes = (ssize_t(4) << 20) - 1;
-      sc.recvs[peer].bytes = (ssize_t(4) << 20) - 1;
+      sc.sends[peer].bytes = kLayerMinPeerBytes - 1;
+      sc.recvs[peer].bytes = kLayerMinPeerBytes - 1;
     }
     ASSERT_EQ(ncclSuccess, sc.schedule(sc.inArgs));
-    EXPECT_EQ(0, sc.bp.c()->planner.nTasksP2p) << "below 4 MiB per peer: one plan as with the knob off";
+    EXPECT_EQ(0, sc.bp.c()->planner.nTasksP2p) << "below 32 MiB per peer: one plan as with the knob off";
   }
   {
     LayeredAllToAllScene sc;
@@ -396,7 +396,7 @@ TEST_F(EnqueueMicrotest, A2aP2pLayerPairParts_OffWhenTheRoundPairsAnotherOp) {
   sc.sends[2].collAPI = ncclFuncSend;
   EXPECT_EQ(0, rcclA2aP2pLayerPairParts(sc.bp.c(), &sc.recvs[2], &sc.sends[2])) << "explicit send";
   sc.sends[2].collAPI = ncclFuncAlltoAll;
-  sc.recvs[2].bytes = (ssize_t(4) << 20) - 1;
+  sc.recvs[2].bytes = kLayerMinPeerBytes - 1;
   EXPECT_EQ(0, rcclA2aP2pLayerPairParts(sc.bp.c(), &sc.recvs[2], &sc.sends[2])) << "small recv";
   sc.recvs[2].bytes = kLayerPeerBytes;
   sc.recvs[2].collOpCount = 1;

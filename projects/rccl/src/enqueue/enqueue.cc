@@ -1406,9 +1406,11 @@ RCCL_PARAM_DECLARE(SaturateP2pNChannels);
 // no channels.
 RCCL_PARAM(A2aP2pPeersInFlight, "A2A_P2P_PEERS_IN_FLIGHT", -1);
 constexpr int64_t kRcclA2aP2pPeersInFlightGfx1250 = 16;
-constexpr ssize_t kRcclA2aP2pLayerMinPeerBytes = ssize_t(4) << 20;
+// Engage floor per peer: below 32 MiB the layer launches cost more than the fewer peers in flight save.
+constexpr ssize_t kRcclA2aP2pLayerMinPeerBytes = ssize_t(32) << 20;
 
-// Channels per peer of a layered AllToAll task to or from peer; 0 when the layering is off for it.
+// Channels per peer of a layered AllToAll task to or from peer; 0 when the layering is off for it, including below
+// kRcclA2aP2pLayerMinPeerBytes (32 MiB) per peer.
 static int rcclA2aP2pLayerParts(struct ncclComm* comm, ncclFunc_t collAPI, ssize_t bytes, int peer) {
   int64_t peersInFlight = rcclParamA2aP2pPeersInFlight();
   if (peersInFlight < 0) {

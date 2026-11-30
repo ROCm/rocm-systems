@@ -919,7 +919,7 @@ in the following table.
         | divided by ``K`` instead of the per-peer channel count, and the
         | operation runs as one kernel launch per ``K`` peers, so every channel
         | carries one peer per launch. The grid is unchanged.
-        | It applies only from 4 MiB per peer and only when it gives a peer more
+        | It applies only from 32 MiB per peer and only when it gives a peer more
         | channels than the per-peer count, and only on communicators that span
         | one node (a fabric communicator spanning hosts counts as one node).
         | It does not apply to the self copy, to P2P over the network, to P2P

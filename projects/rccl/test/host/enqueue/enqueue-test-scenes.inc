@@ -239,8 +239,10 @@ void ClearParams() {
   g_loadParam = [](const char*, int64_t deft) { return deft; };
 }
 
+// Layering engage floor per peer (kRcclA2aP2pLayerMinPeerBytes), pinned here so a change to it fails the tests.
+constexpr ssize_t kLayerMinPeerBytes = ssize_t(32) << 20;
 // Per-peer payload for the AllToAll peer-layer cases: large enough to be layered.
-constexpr ssize_t kLayerPeerBytes = ssize_t(16) << 20;
+constexpr ssize_t kLayerPeerBytes = ssize_t(64) << 20;
 // Test-only marker: leave RCCL_A2A_P2P_PEERS_IN_FLIGHT unset.
 constexpr int64_t kPeersInFlightUnset = INT64_MIN;
 

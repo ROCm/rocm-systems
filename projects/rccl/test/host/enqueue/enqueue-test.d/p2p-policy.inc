@@ -451,8 +451,8 @@ TEST_F(EnqueueMicrotest, A2aP2pLayerParts_OffForOtherCallsSelfSmallPeersAndMulti
   SetPeersInFlight(16);
   auto comm = P2pPartsComm(/*nNodes=*/1, /*nRanks=*/32, /*p2pnChannels=*/256, /*perPeer=*/8);
   comm->rank = 3;
-  EXPECT_EQ(16, rcclA2aP2pLayerParts(comm.get(), ncclFuncAlltoAll, ssize_t(4) << 20, /*peer=*/1)) << "4 MiB is in";
-  EXPECT_EQ(0, rcclA2aP2pLayerParts(comm.get(), ncclFuncAlltoAll, (ssize_t(4) << 20) - 1, 1)) << "below 4 MiB";
+  EXPECT_EQ(16, rcclA2aP2pLayerParts(comm.get(), ncclFuncAlltoAll, kLayerMinPeerBytes, /*peer=*/1)) << "32 MiB is in";
+  EXPECT_EQ(0, rcclA2aP2pLayerParts(comm.get(), ncclFuncAlltoAll, kLayerMinPeerBytes - 1, 1)) << "below 32 MiB";
   EXPECT_EQ(0, rcclA2aP2pLayerParts(comm.get(), ncclFuncAlltoAll, kLayerPeerBytes, /*peer=*/3)) << "self copy";
   for (ncclFunc_t f : {ncclFuncSendRecv, ncclFuncSend, ncclFuncRecv, ncclFuncGather, ncclFuncScatter}) {
     EXPECT_EQ(0, rcclA2aP2pLayerParts(comm.get(), f, kLayerPeerBytes, 1)) << "collAPI=" << int(f);
@@ -473,6 +473,26 @@ TEST_F(EnqueueMicrotest, A2aP2pLayerParts_OffForOtherCallsSelfSmallPeersAndMulti
   EXPECT_EQ(16, rcclA2aP2pLayerParts(comm.get(), ncclFuncAlltoAll, kLayerPeerBytes, 1));
   SetParams({{"RCCL_A2A_P2P_PEERS_IN_FLIGHT", 16}, {"ENQUEUE_REARCH_ENABLE", 1}});
   EXPECT_EQ(0, rcclA2aP2pLayerParts(comm.get(), ncclFuncAlltoAll, kLayerPeerBytes, 1)) << "rearchitected enqueue";
+}
+
+// The gfx1250 default engages from 32 MiB per peer: at 32 ranks (8 channels per peer) and 64 ranks (4 per peer) of a
+// 256-channel pool, one byte below the floor keeps the default plan and the floor itself takes 16 channels per peer.
+TEST_F(EnqueueMicrotest, A2aP2pLayerParts_Gfx1250EngagesFromThirtyTwoMiBPerPeer) {
+  struct Case {
+    int nRanks, perPeer;
+    ssize_t bytes;
+    int parts;
+  };
+  for (Case k : {Case{32, 8, kLayerMinPeerBytes - 1, 0}, Case{32, 8, kLayerMinPeerBytes, 16},
+                 Case{64, 4, kLayerMinPeerBytes - 1, 0}, Case{64, 4, kLayerMinPeerBytes, 16},
+                 Case{64, 4, ssize_t(16) << 20, 0}, Case{32, 8, ssize_t(4) << 20, 0}}) {
+    SetPeersInFlight(kPeersInFlightUnset);
+    auto comm = P2pPartsComm(/*nNodes=*/1, k.nRanks, /*p2pnChannels=*/256, k.perPeer);
+    comm->rank = 0;
+    comm->cudaArch = 1250;
+    EXPECT_EQ(k.parts, rcclA2aP2pLayerParts(comm.get(), ncclFuncAlltoAll, k.bytes, /*peer=*/1))
+      << "nRanks=" << k.nRanks << " bytes=" << k.bytes;
+  }
 }
 
 // The 16 rounds of a layer take disjoint 16-channel sets that tile the pool: round r takes channels (r mod 16) * 16
