@@ -2952,11 +2952,6 @@ class Rdna3_5Profile(Rdna3Profile):
         return True
 
     @property
-    def extra_lane_selector_intervals(self) -> tuple[tuple[int, int], ...]:
-        # Literal lane indices are only qualified on RDNA3 and RDNA4.
-        return ((192, 192),)
-
-    @property
     def split_ds_2addr_offsets(self) -> bool:
         return True
 
