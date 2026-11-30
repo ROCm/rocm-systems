@@ -775,6 +775,11 @@ DeviceThreadTracer::intersects(const DispatchThreadTracer& rhs) const
 bool
 DeviceThreadTracer::intersects(const DeviceThreadTracer& rhs) const
 {
+    if(this == &rhs)
+    {
+        auto lock = std::lock_guard{agent_mut};
+        return !params.empty();
+    }
     auto lock = std::scoped_lock{agent_mut, rhs.agent_mut};
     for(const auto& [id, _] : params)
         if(rhs.params.count(id) > 0) return true;
