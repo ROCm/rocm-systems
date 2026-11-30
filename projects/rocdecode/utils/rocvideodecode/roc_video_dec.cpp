@@ -858,7 +858,13 @@ int RocVideoDecoder::DecodeFrame(const uint8_t *data, size_t size, int pkt_flags
     if (num_decoded_pics) {
         *num_decoded_pics = decoded_pic_cnt_;
     }
-    return output_frame_cnt_;
+    int num_output = output_frame_cnt_;
+    // NOT_MAPPED keeps only this count and GetFrame never consumes it, so clear it once returned;
+    // otherwise a later FlushAndReconfigure would count these pictures as flushed again.
+    if (out_mem_type_ == OUT_SURFACE_MEM_NOT_MAPPED) {
+        output_frame_cnt_ = 0;
+    }
+    return num_output;
 }
 
 uint8_t* RocVideoDecoder::GetFrame(int64_t *pts) {
