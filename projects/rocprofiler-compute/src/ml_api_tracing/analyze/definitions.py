@@ -38,7 +38,8 @@ class CallTreeNode:
     it.
 
     Inclusive over this node plus all descendants:
-      kernel_launches, total_duration_ms, min/max/mean dispatch stats.
+      kernel_launches, total_duration_ns, total_duration_ms, min/max/mean
+      dispatch stats.
     """
 
     name: str
@@ -58,6 +59,7 @@ class CallTreeNode:
     end_timestamp: Optional[float] = None
     thread_id: Optional[str] = None
     launcher_thread_id: Optional[str] = None
+    total_duration_ns: float = 0.0
 
     @property
     def call_count(self) -> int:
@@ -74,16 +76,6 @@ class CallTreeNode:
             ),
             key=lambda variant: (-variant[1], variant[0]),
         )
-
-
-@dataclass
-class NodeRollup:
-    """Inclusive subtree aggregate returned by rollup_node_stats."""
-
-    launches: int
-    total_duration_ns: float
-    min_dispatch_ns: Optional[float]
-    max_dispatch_ns: Optional[float]
 
 
 # Use the actual node type so other modules can resolve the forest annotation.
