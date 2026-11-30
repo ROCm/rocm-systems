@@ -1,13 +1,14 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Hardware-free coverage for gpuvsmi_get_self_info() and the public
+// Hardware-free coverage for amd::smi::GetSelfProcessInfo() and the public
 // amdsmi_get_gpu_process_info_self() wiring. Tests open real descriptors and a
 // fake reader supplies their fdinfo text (and, for the public API,
 // FakeKfdTopology + the SelfFdinfoReaderHook). /dev/null and /dev/zero stand
 // in for two render nodes: the collector matches descriptors by character
 // device number, which a test cannot create for DRM.
 
+#include <errno.h>
 #include <fcntl.h>
 #include <gtest/gtest.h>
 #include <sys/stat.h>
@@ -58,14 +59,43 @@ dev_t DeviceNumber(const char* path) {
 struct FakeFdinfo {
   std::map<int, std::string> text;
   std::map<int, amdsmi_status_t> status;
+  // Text or status for reads after the first, as if the descriptor changed
+  // between the collector's two reads.
+  std::map<int, std::string> later_text;
+  std::map<int, amdsmi_status_t> later_status;
   // After the first read, replace the descriptor with a duplicate of this one,
   // as another thread closing it and opening a different file would.
   std::map<int, int> reuse_as;
+  // After the first read, close the descriptor, so the collector's fstat fails.
+  std::map<int, bool> close_after_first;
+  // How often each descriptor was read, and whether any read was of the
+  // /proc/self/fd directory the collector lists.
+  std::map<int, int> reads;
+  bool read_listing_dir = false;
 };
 
 FakeFdinfo* g_fake = nullptr;
 
+bool IsProcSelfFdDir(int fd) {
+  char target[256] = {0};
+  const std::string link = "/proc/self/fd/" + std::to_string(fd);
+  const ssize_t n = readlink(link.c_str(), target, sizeof(target) - 1);
+  return n > 0 &&
+         std::string(target, static_cast<size_t>(n)) == "/proc/" + std::to_string(getpid()) + "/fd";
+}
+
 amdsmi_status_t ReadFakeFdinfo(int fd, std::string* text) {
+  const bool first = g_fake->reads[fd]++ == 0;
+  if (IsProcSelfFdDir(fd)) g_fake->read_listing_dir = true;
+  if (!first) {
+    if (auto it = g_fake->later_status.find(fd); it != g_fake->later_status.end()) {
+      return it->second;
+    }
+    if (auto it = g_fake->later_text.find(fd); it != g_fake->later_text.end()) {
+      *text = it->second;
+      return AMDSMI_STATUS_SUCCESS;
+    }
+  }
   if (auto it = g_fake->status.find(fd); it != g_fake->status.end()) return it->second;
   auto it = g_fake->text.find(fd);
   *text = it == g_fake->text.end() ? "pos:\t0\nflags:\t02\n" : it->second;
@@ -74,6 +104,7 @@ amdsmi_status_t ReadFakeFdinfo(int fd, std::string* text) {
     g_fake->text[fd] = g_fake->text[reuse->second];
     g_fake->reuse_as.erase(reuse);
   }
+  if (first && g_fake->close_after_first[fd]) EXPECT_EQ(close(fd), 0);
   return AMDSMI_STATUS_SUCCESS;
 }
 
@@ -88,7 +119,7 @@ class ScopedFakeFdinfo {
 };
 
 amdsmi_status_t GetSelfInfo(const char* render_node, amdsmi_proc_info_t* info) {
-  return gpuvsmi_get_self_info(DeviceNumber(render_node), *info, ReadFakeFdinfo);
+  return amd::smi::GetSelfProcessInfo(DeviceNumber(render_node), *info, ReadFakeFdinfo);
 }
 
 // Compute partitions of one GPU all print the same drm-pdev.
@@ -225,7 +256,7 @@ TEST(SystemUnit, GetSelfInfoKeepsRecordLocks) {
   ASSERT_EQ(fcntl(locked, F_SETLK, &lock), 0);
 
   amdsmi_proc_info_t info{};
-  EXPECT_EQ(gpuvsmi_get_self_info(DeviceNumber(kRenderNode), info), AMDSMI_STATUS_NOT_FOUND);
+  EXPECT_EQ(amd::smi::GetSelfProcessInfo(DeviceNumber(kRenderNode), info), AMDSMI_STATUS_NOT_FOUND);
 
   const pid_t child = fork();
   ASSERT_GE(child, 0);
@@ -302,6 +333,148 @@ TEST(SystemUnit, GetSelfInfoRejectsInvalidCounters) {
   EXPECT_EQ(info.memory_usage.vram_mem, 20ULL << 20);
 }
 
+// The second read must still show the client the first read did: same driver,
+// client key and inode. Otherwise the descriptor changed in between.
+TEST(SystemUnit, GetSelfInfoSkipsClientChangedBetweenReads) {
+  ScopedFd mine(kRenderNode);
+  struct stat st{};
+  ASSERT_EQ(fstat(mine.get(), &st), 0);
+  const std::string ino = "ino:\t" + std::to_string(st.st_ino) + "\n";
+  const std::string first = AmdgpuClient("1", "10 MiB", /*use_client_id=*/true);
+  const std::map<std::string, std::pair<std::string, std::string>> changes = {
+      {"driver", {first, "drm-driver:\ti915\ndrm-client-id:\t1\n"}},
+      {"client", {first, AmdgpuClient("2", "10 MiB", /*use_client_id=*/true)}},
+      {"ino", {first + "ino:\t" + std::to_string(st.st_ino + 1) + "\n", first + ino}},
+  };
+  for (const auto& [what, reads] : changes) {
+    ScopedFakeFdinfo fake;
+    fake->text[mine.get()] = reads.first;
+    fake->later_text[mine.get()] = reads.second;
+    amdsmi_proc_info_t info{};
+    EXPECT_EQ(GetSelfInfo(kRenderNode, &info), AMDSMI_STATUS_NOT_FOUND) << what;
+  }
+}
+
+TEST(SystemUnit, GetSelfInfoHandlesSecondReadFailure) {
+  ScopedFd mine(kRenderNode);
+  amdsmi_proc_info_t info{};
+  {
+    ScopedFakeFdinfo fake;
+    fake->text[mine.get()] = AmdgpuClient("1", "10 MiB", /*use_client_id=*/true);
+    fake->later_status[mine.get()] = AMDSMI_STATUS_NOT_FOUND;
+    EXPECT_EQ(GetSelfInfo(kRenderNode, &info), AMDSMI_STATUS_NOT_FOUND);
+  }
+  {
+    ScopedFakeFdinfo fake;
+    fake->text[mine.get()] = AmdgpuClient("1", "10 MiB", /*use_client_id=*/true);
+    fake->later_status[mine.get()] = AMDSMI_STATUS_NO_PERM;
+    EXPECT_EQ(GetSelfInfo(kRenderNode, &info), AMDSMI_STATUS_NO_PERM);
+  }
+}
+
+// A regular file has st_rdev 0, so only the S_ISCHR check keeps it from
+// matching a render node numbered 0.
+TEST(SystemUnit, GetSelfInfoCountsOnlyCharacterDevices) {
+  char path[] = "/tmp/amdsmi_self_info_regular_XXXXXX";
+  const int regular = mkstemp(path);
+  ASSERT_GE(regular, 0);
+  unlink(path);
+  ScopedFakeFdinfo fake;
+  fake->text[regular] = AmdgpuClient("1", "10 MiB", /*use_client_id=*/true);
+
+  amdsmi_proc_info_t info{};
+  EXPECT_EQ(amd::smi::GetSelfProcessInfo(0, info, ReadFakeFdinfo), AMDSMI_STATUS_NOT_FOUND);
+  close(regular);
+}
+
+// If fstat fails, the client is reported as unreadable only when the second
+// read still shows it; a descriptor that closed is skipped.
+TEST(SystemUnit, GetSelfInfoHandlesFstatFailure) {
+  amdsmi_proc_info_t info{};
+  {
+    const int fd = open(kRenderNode, O_RDONLY | O_CLOEXEC);
+    ASSERT_GE(fd, 0);
+    ScopedFakeFdinfo fake;
+    fake->text[fd] = AmdgpuClient("1", "10 MiB", /*use_client_id=*/true);
+    fake->close_after_first[fd] = true;
+    EXPECT_EQ(GetSelfInfo(kRenderNode, &info), AMDSMI_STATUS_FILE_ERROR);
+  }
+  {
+    const int fd = open(kRenderNode, O_RDONLY | O_CLOEXEC);
+    ASSERT_GE(fd, 0);
+    ScopedFakeFdinfo fake;
+    fake->text[fd] = AmdgpuClient("1", "10 MiB", /*use_client_id=*/true);
+    fake->close_after_first[fd] = true;
+    fake->later_status[fd] = AMDSMI_STATUS_NOT_FOUND;
+    EXPECT_EQ(GetSelfInfo(kRenderNode, &info), AMDSMI_STATUS_NOT_FOUND);
+  }
+}
+
+// "." and ".." are not descriptors, and the directory being listed is not one
+// of the caller's files; each other descriptor is read once unless it is a
+// candidate client.
+TEST(SystemUnit, GetSelfInfoReadsEachListedDescriptorOnce) {
+  ScopedFakeFdinfo fake;
+  ScopedFd a(kRenderNode), b(kSiblingNode);
+  amdsmi_proc_info_t info{};
+  EXPECT_EQ(GetSelfInfo(kRenderNode, &info), AMDSMI_STATUS_NOT_FOUND);
+  EXPECT_FALSE(fake->read_listing_dir);
+  EXPECT_EQ(fake->reads[a.get()], 1);
+  EXPECT_EQ(fake->reads[b.get()], 1);
+  for (const auto& [fd, count] : fake->reads) EXPECT_EQ(count, 1) << "fd " << fd;
+}
+
+// amdgpu prints pasid 0 for every client whose pasid allocation failed, so it
+// does not name a client: each such descriptor is counted.
+TEST(SystemUnit, GetSelfInfoCountsKeylessClientsPerDescriptor) {
+  ScopedFakeFdinfo fake;
+  ScopedFd a(kRenderNode), b(kRenderNode);
+  fake->text[a.get()] = AmdgpuClient("0", "3 MiB", /*use_client_id=*/false);
+  fake->text[b.get()] = AmdgpuClient("0", "5 MiB", /*use_client_id=*/false);
+
+  amdsmi_proc_info_t info{};
+  ASSERT_EQ(GetSelfInfo(kRenderNode, &info), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(info.memory_usage.vram_mem, 8ULL << 20);
+}
+
+TEST(SystemUnit, GetSelfInfoMatchesDriverAfterAnySpacing) {
+  ScopedFakeFdinfo fake;
+  ScopedFd spaced(kRenderNode), other_driver(kRenderNode);
+  std::string text = AmdgpuClient("1", "10 MiB", /*use_client_id=*/true);
+  text.replace(text.find("drm-driver:\t"), 12, "drm-driver:   ");
+  fake->text[spaced.get()] = text;
+  fake->text[other_driver.get()] =
+      "drm-driver:\tamdgpux\ndrm-client-id:\t2\ndrm-total-vram:\t1 MiB\n";
+
+  amdsmi_proc_info_t info{};
+  ASSERT_EQ(GetSelfInfo(kRenderNode, &info), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(info.memory_usage.vram_mem, 10ULL << 20);
+}
+
+// A file longer than one read, read into a string that held other text.
+TEST(SystemUnit, ReadFdinfoFileReadsEveryChunk) {
+  char path[] = "/tmp/amdsmi_self_info_chunks_XXXXXX";
+  const int file = mkstemp(path);
+  ASSERT_GE(file, 0);
+  unlink(path);
+  const std::string payload(10000, 'x');
+  ASSERT_EQ(write(file, payload.data(), payload.size()), static_cast<ssize_t>(payload.size()));
+  ASSERT_EQ(lseek(file, 0, SEEK_SET), 0);
+  std::string text = "stale";
+  EXPECT_EQ(amd::smi::ReadFdinfoFile(file, &text), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(text, payload);
+  close(file);
+}
+
+TEST(SystemUnit, FdinfoErrnoStatusMapsErrors) {
+  EXPECT_EQ(amd::smi::FdinfoErrnoStatus(ENOENT), AMDSMI_STATUS_NOT_FOUND);
+  EXPECT_EQ(amd::smi::FdinfoErrnoStatus(EACCES), AMDSMI_STATUS_NO_PERM);
+  EXPECT_EQ(amd::smi::FdinfoErrnoStatus(EPERM), AMDSMI_STATUS_NO_PERM);
+  EXPECT_EQ(amd::smi::FdinfoErrnoStatus(EMFILE), AMDSMI_STATUS_FILE_ERROR);
+  EXPECT_EQ(amd::smi::FdinfoErrnoStatus(ENFILE), AMDSMI_STATUS_FILE_ERROR);
+  EXPECT_EQ(amd::smi::FdinfoErrnoStatus(EIO), AMDSMI_STATUS_FILE_ERROR);
+}
+
 TEST(SystemUnit, GetGpuProcessInfoSelfPublicApi) {
   constexpr uint32_t kNode = 0;
   constexpr uint32_t kCard = 0;
@@ -321,11 +494,14 @@ TEST(SystemUnit, GetGpuProcessInfoSelfPublicApi) {
   fake->text[sibling.get()] = AmdgpuClient("2", "20 MiB", /*use_client_id=*/true);
 
   FakeKfdTopology topology(tree);
-  amd::smi::testing::ScopedOverride<SelfFdinfoReader> reader_guard(
+  amd::smi::testing::ScopedOverride<amd::smi::SelfFdinfoReader> reader_guard(
       amd::smi::test_hooks::SelfFdinfoReaderHook, amd::smi::test_hooks::SetSelfFdinfoReaderHook,
       ReadFakeFdinfo);
 
   EXPECT_EQ(amdsmi_get_gpu_process_info_self(topology.handle(kNode), nullptr), AMDSMI_STATUS_INVAL);
+  amdsmi_proc_info_t unused{};
+  EXPECT_EQ(amdsmi_get_gpu_process_info_self(nullptr, &unused), AMDSMI_STATUS_INVAL);
+  EXPECT_EQ(amdsmi_get_gpu_process_info_self(&tree, &unused), AMDSMI_STATUS_NOT_FOUND);
 
   amdsmi_proc_info_t info{};
   ASSERT_EQ(amdsmi_get_gpu_process_info_self(topology.handle(kNode), &info), AMDSMI_STATUS_SUCCESS);
@@ -347,4 +523,19 @@ TEST(SystemUnit, GetGpuProcessInfoSelfNeedsRenderNodeDevNumber) {
   amdsmi_proc_info_t info{};
   EXPECT_EQ(amdsmi_get_gpu_process_info_self(topology.handle(kNode), &info),
             AMDSMI_STATUS_NOT_SUPPORTED);
+}
+
+TEST(SystemUnit, GetGpuProcessInfoSelfRejectsMalformedRenderNodeDevNumber) {
+  constexpr uint32_t kNode = 0;
+  FakeSysfsTree tree;
+  WriteGpuNode(tree, kNode, /*card_idx=*/0, /*gpu_id=*/4242);
+  FakeKfdTopology topology(tree);
+
+  for (const char* dev : {"226-128\n", "226\n", "card\n"}) {
+    tree.WriteFile("renderD128/dev", dev);
+    amdsmi_proc_info_t info{};
+    EXPECT_EQ(amdsmi_get_gpu_process_info_self(topology.handle(kNode), &info),
+              AMDSMI_STATUS_NOT_SUPPORTED)
+        << dev;
+  }
 }

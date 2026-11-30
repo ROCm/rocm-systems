@@ -41,6 +41,7 @@ set(SRC_LIST
     "${SRC_DIR}/amd_smi_uuid.cc"
     "${SRC_DIR}/scoped_fd.cc"
     "${SRC_DIR}/fdinfo.cc"
+    "${SRC_DIR}/amd_smi_self_fdinfo.cc"
     "${CMN_SRC_LIST}"
     "${NIC_SOURCES}"
 )

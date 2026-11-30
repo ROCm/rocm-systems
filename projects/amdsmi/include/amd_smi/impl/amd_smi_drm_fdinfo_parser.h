@@ -27,7 +27,9 @@ namespace amd::smi {
 struct DrmClientUsage {
   std::string driver;
   // drm-client-id, or amdgpu's pasid on kernels without it. Duplicated fds
-  // share one client and so report the same key.
+  // share one client and so report the same key. Empty when neither names the
+  // client: amdgpu prints pasid 0 for every client whose pasid allocation
+  // failed.
   std::string client;
   // Inode number of the open file; empty on kernels before 5.14, which do not
   // print fdinfo "ino".
@@ -126,7 +128,10 @@ inline DrmClientUsage ParseDrmFdinfo(const std::string& text) {
 
   usage.driver = get("drm-driver");
   usage.client = get("drm-client-id");
-  if (usage.client.empty()) usage.client = get("pasid");
+  if (usage.client.empty()) {
+    usage.client = get("pasid");
+    if (usage.client == "0") usage.client.clear();
+  }
   usage.ino = get("ino");
   usage.vram = memory("vram");
   usage.gtt = memory("gtt");
