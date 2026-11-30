@@ -914,6 +914,39 @@ bool GpuVmAccess::revoked() const {
   return access_state_ != nullptr && !access_state_->valid.load(std::memory_order_acquire);
 }
 
+size_t GpuVmAccess::try_read_rows(uint64_t address, uint64_t stride, size_t row_bytes,
+                                  std::span<std::byte> dst) const {
+  // Adjacent rows can share a backing transaction in the contiguous path.
+  // Only batch disjoint rows with a gap, whose original transfers end at each row.
+  if (!row_bytes || stride <= row_bytes || row_bytes > kMaxContiguousBytes ||
+      dst.size() % row_bytes) {
+    return 0;
+  }
+  const size_t rows = dst.size() / row_bytes;
+  if (rows < 2 || rows > kMaxReadRows || row_bytes - 1 > UINT64_MAX - address ||
+      stride > (UINT64_MAX - address - (row_bytes - 1)) / (rows - 1)) {
+    return 0;
+  }
+  const uint64_t last_offset = stride * (rows - 1) + (row_bytes - 1);
+  if (last_offset >= SIZE_MAX) {
+    return 0;
+  }
+  const VmLocalGrantView grant = local_grant_view(address, static_cast<size_t>(last_offset + 1));
+  if (!grant) {
+    return 0;
+  }
+  MemoryIngressAdmission pt_admitted = admit_pt_rewalk();
+  if (pt_admitted.outcome != VmAccessOutcome::Complete) {
+    return 0;
+  }
+  std::shared_lock state_lock(access_state_->mutex);
+  if (!access_state_->valid || !access_state_->translator || !access_state_->physical_memory) {
+    return 0;
+  }
+  return access_state_->translator->try_read_rows(*access_state_->physical_memory, grant, address,
+                                                  stride, row_bytes, dst);
+}
+
 bool GpuVmAccess::try_read_contiguous(uint64_t address, std::span<std::byte> bytes) const {
   if (!access_state_) {
     return false;

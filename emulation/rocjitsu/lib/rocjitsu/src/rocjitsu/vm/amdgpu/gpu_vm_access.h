@@ -991,6 +991,14 @@ public:
   /// No-effect refusal; sources must not overlap the admitted guest destination.
   [[nodiscard]] bool try_write_private_dwords(std::span<const VmRamDwordStore> stores,
                                               Mtype instruction_mtype, Mtype expected_mtype) const;
+  static constexpr size_t kMaxReadRows = 64;
+  static constexpr size_t kMaxContiguousBytes = 256;
+  /// Attempt one bounded run of complete rows from ordinary local memory.
+  /// Returns the number of rows copied in order. The remaining destination
+  /// bytes stay untouched and the caller retains exact element-level fallback.
+  /// The caller supplies simulator-owned storage disjoint from guest memory.
+  [[nodiscard]] size_t try_read_rows(uint64_t address, uint64_t stride, size_t row_bytes,
+                                     std::span<std::byte> dst) const;
   /// Copied policy only; never refreshes metadata or authorizes a transfer.
   [[nodiscard]] std::optional<Mtype> cached_private_ram_mtype(uint64_t address,
                                                               const VmMtypeCache &cache) const;

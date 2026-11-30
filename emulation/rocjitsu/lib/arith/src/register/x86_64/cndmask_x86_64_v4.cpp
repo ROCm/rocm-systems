@@ -58,4 +58,11 @@ template void cndmask_x86_64_v4<true, 64>(uint64_t, uint32_t, uint32_t *, const 
 template void cndmask_x86_64_v4<false, 64>(uint64_t, uint32_t, uint32_t *, const uint32_t *,
                                            const uint32_t *, uint64_t);
 
+void fill_ones_x86_64_v4(uint32_t mask, uint32_t *d) {
+  const __m512i result = _mm512_set1_epi32(-1);
+  for (int lane = 0; lane < 32; lane += 16) {
+    _mm512_mask_storeu_epi32(d + lane, static_cast<__mmask16>(mask >> lane), result);
+  }
+}
+
 } // namespace rocjitsu::arith

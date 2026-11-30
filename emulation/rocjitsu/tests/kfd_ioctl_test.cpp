@@ -3678,6 +3678,17 @@ TEST_F(KfdPeerBindingTest, ProductionProviderPublishesTwoDirtyPeerRunsBeforeFabr
                                                            process_id_, kSecondDirtyOffset));
   const uint64_t epoch = machine_->soc(0)->cache_coherence()->current_epoch();
 
+  // A strided load must leave both dirty runs for the fabric read to publish.
+  std::array<std::byte, 8> rows;
+  rows.fill(std::byte{0xcc});
+  EXPECT_EQ(access->try_read_rows(allocation.va_addr + kFirstDirtyOffset,
+                                  kSecondDirtyOffset - kFirstDirtyOffset, 4, rows),
+            0u);
+  EXPECT_TRUE(std::ranges::all_of(rows, [](std::byte value) { return value == std::byte{0xcc}; }));
+  EXPECT_EQ(full_grant.backing.bytes()[kFirstDirtyOffset], std::byte{0x11});
+  EXPECT_EQ(full_grant.backing.bytes()[kSecondDirtyOffset], std::byte{0x22});
+  EXPECT_EQ(machine_->soc(0)->cache_coherence()->current_epoch(), epoch);
+
   auto effect_backing = rocjitsu::make_fabric_backing(
       process->gpu_peer_backing_grant(kRequester, allocation.va_addr + kFirstDirtyOffset, 1)
           .backing);
@@ -13615,6 +13626,22 @@ TEST_F(KfdIoctlTest, AdjacentGrantedBosPermitCoalescedVectorReadAndWrite) {
                         /*non_temporal=*/false, /*request_l1_bypass=*/false, 2, pid),
             VmAccessOutcome::Faulted);
   EXPECT_TRUE(std::ranges::all_of(read_bytes, [](uint8_t byte) { return byte == 0xee; }));
+
+  // The second page was resident before unmapping. A store to that lane must
+  // fault without changing its backing, while the first page remains writable.
+  const std::array<uint8_t, 8> replacement{8, 7, 6, 5, 4, 3, 2, 1};
+  {
+    GpuVmAccessBatchGuard quantum;
+    EXPECT_EQ(vector.store(lane_addresses, 0b10, 4, 1, replacement.data(), Mtype::RW,
+                           /*non_temporal=*/false, 2, pid),
+              VmAccessOutcome::Faulted);
+    EXPECT_EQ(vector.store(lane_addresses, 0b01, 4, 1, replacement.data(), Mtype::RW,
+                           /*non_temporal=*/false, 2, pid),
+              VmAccessOutcome::Complete);
+  }
+  EXPECT_TRUE(
+      std::ranges::equal(std::span(replacement).first(4), std::span(host).subspan(4092, 4)));
+  EXPECT_TRUE(std::ranges::equal(std::span(write_bytes).last(4), std::span(host).subspan(4096, 4)));
 
   for (const auto &allocation : allocations) {
     kfd_ioctl_free_memory_of_gpu_args free{};

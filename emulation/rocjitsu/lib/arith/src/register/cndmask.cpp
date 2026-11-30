@@ -128,6 +128,36 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
 
 } // namespace
 
+// Replace the selected lanes with all ones, preserving the existing values elsewhere.
+int rj_arith_v_cndmask_b32_inplace_ones_w32(uint64_t flags, uint32_t lanes, uint32_t *d) {
+  flags = rocjitsu::arith::resolve_compatibility(
+      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  if (int error = rocjitsu::arith::validate(flags, 0)) {
+    return error;
+  }
+  if (!lanes) {
+    return RJ_ARITH_SUCCESS;
+  }
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    rocjitsu::arith::fill_ones_x86_64_v4(lanes, d);
+    return RJ_ARITH_SUCCESS;
+  }
+#endif
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    rocjitsu::arith::fill_ones_x86_64_v3(lanes, d);
+    return RJ_ARITH_SUCCESS;
+  }
+#endif
+  for (uint32_t lane = 0; lane < 32; ++lane) {
+    if ((lanes >> lane) & 1) {
+      d[lane] = UINT32_MAX;
+    }
+  }
+  return RJ_ARITH_SUCCESS;
+}
+
 // Select between A and B using the per-lane condition for selected lanes.
 // Return errors before changing outputs.
 int rj_arith_v_cndmask_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
