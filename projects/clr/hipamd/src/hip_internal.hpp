@@ -9,6 +9,7 @@
 
 #include "vdi_common.hpp"
 #include "hip_prof_api.h"
+#include "hip_error_internal.hpp"
 #include "trace_helper.h"
 #include "rocclr/utils/debug.hpp"
 #include "hip_graph_capture.hpp"
@@ -99,9 +100,6 @@ typedef struct ihipIpcEventHandle_st {
 
 static_assert(sizeof(ihipIpcEventHandle_t) <= sizeof(hipIpcEventHandle_t),
               "ihipIpcEventHandle_t exceeds hipIpcEventHandle_t storage");
-
-const char* ihipGetErrorName(hipError_t hip_error);
-const char* ihipGetErrorString(hipError_t hip_error);
 
 } // namespace hip
 

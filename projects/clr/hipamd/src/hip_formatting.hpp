@@ -7,6 +7,8 @@
 #include <hip/hip_runtime_api.h>
 #include <hip/hiprtc.h>
 
+#include "hip_error_internal.hpp"
+
 inline std::ostream& operator<<(std::ostream& os, const hipTextureFilterMode& s) {
   switch (s) {
     case hipFilterModePoint:
@@ -702,10 +704,6 @@ inline std::ostream& operator<<(std::ostream& os, const textureReference* s) {
   return os;
 }
 
-
-namespace hip {
-const char* ihipGetErrorName(hipError_t hip_error);  // hip_error.cpp
-}  // namespace hip
 
 // The internal name: the public hipGetErrorName goes through the dispatch table, so a tool
 // tracing the table would see a call the application never made in every logged error.
