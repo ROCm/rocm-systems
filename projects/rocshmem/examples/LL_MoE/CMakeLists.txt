@@ -29,6 +29,6 @@
 target_link_libraries(
   ll_moe
   PRIVATE
-    roc::rocshmem
+    roc::rocshmem_device
     $<TARGET_NAME_IF_EXISTS:MPI::MPI_CXX>
 )

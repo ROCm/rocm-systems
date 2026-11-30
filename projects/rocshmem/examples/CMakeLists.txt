@@ -33,7 +33,7 @@ project(rocshmem_examples VERSION 1.0.0 LANGUAGES CXX)
 
 find_package(MPI)
 find_package(hip REQUIRED)
-if (NOT TARGET roc::rocshmem)
+if (NOT TARGET roc::rocshmem_device)
   find_package(rocshmem REQUIRED)
 endif()
 message(STATUS "Found rocshmem: ${rocshmem_DIR} (found version \"${rocshmem_VERSION}\")")
@@ -74,7 +74,7 @@ foreach(SOURCE_FILE IN LISTS EXAMPLE_SOURCES)
   target_link_libraries(
     ${EXECUTABLE_NAME}
     PRIVATE
-      roc::rocshmem
+      roc::rocshmem_device
       $<TARGET_NAME_IF_EXISTS:MPI::MPI_CXX>
   )
 endforeach()

@@ -25,16 +25,23 @@
 ###############################################################################
 # ADD ROCSHMEM TARGET FOR FILES IN CURRENT DIRECTORY
 ###############################################################################
+# Host-only GDA sources
 target_sources(
-  ${PROJECT_NAME}
+  rocshmem
   PRIVATE
-    context_gda_device.cpp
-    context_gda_device_coll.cpp
     context_gda_host.cpp
-    backend_gda.cpp
     ibv_wrapper.cpp
     gda_team.cpp
     topology.cpp
+)
+
+# Device-capable GDA sources (backend_gda.cpp and context_gda_device*.cpp have __device__ code)
+target_sources(
+  rocshmem_device
+  PRIVATE
+    context_gda_device.cpp
+    context_gda_device_coll.cpp
+    backend_gda.cpp
 )
 
 add_subdirectory(queue_pair)
