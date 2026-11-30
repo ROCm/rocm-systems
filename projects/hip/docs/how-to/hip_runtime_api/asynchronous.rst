@@ -181,19 +181,17 @@ lets the application wait for an event to complete before proceeding with the ne
 operation.
 
 .. note::
-
-   On the AMD ROCm backend, event timestamps are captured when the host
-   runtime collects the completed command batch, not at the instant the GPU
-   finishes. If an application defers the synchronization call until well
-   after the GPU work has completed, the interval reported by
-   :cpp:func:`hipEventElapsedTime` can include the host-side delay between
-   GPU completion and the synchronize call. This behavior is
-   implementation-dependent and does not apply to all HIP backends. For
-   accurate AMD GPU kernel timing, avoid unrelated host work between GPU
-   completion and the synchronize call, or use
+   On the AMD ROCm backend, event timestamps are derived from GPU hardware
+   profiling counters through the HSA runtime
+   (``hsa_amd_profiling_get_dispatch_time``). As a result,
+   :cpp:func:`hipEventElapsedTime` reports the actual GPU execution time
+   between the two recorded events, regardless of when
+   :cpp:func:`hipEventSynchronize` or :cpp:func:`hipEventElapsedTime` is
+   invoked on the host. Delaying synchronization until after GPU execution
+   has completed does not increase the reported elapsed time. For more
+   detailed, per-dispatch kernel timing analysis, use
    `rocprofv3 <https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/>`_
-   kernel traces, which report GPU execution time independently of host
-   synchronization.
+   kernel tracing.
 
 Programmatic dependent launch and synchronization
 -------------------------------------------------------------------------------
