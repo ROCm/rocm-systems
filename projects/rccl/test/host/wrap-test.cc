@@ -9787,7 +9787,9 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLL128Sco
 }
 
 // The window has the LL ceiling's domain: no all-pairs XGMI, NCCL_P2P_DISABLE=1, a partition-0-only comm and one
-// partitioned peer keep the model, while RCCL_BC_SINGLE_NODE_RING_LL128_MAX_BYTES > 0 still sets the ceiling there.
+// partitioned peer keep the model. RCCL_BC_SINGLE_NODE_RING_LL128_MAX_BYTES > 0 still sets the ceiling there, but a
+// ceiling cannot make a masked protocol available: without all-pairs XGMI, enqueue masks Ring LL128 out of the cost
+// table unless NCCL_PROTO is set, so that case passes the production-shaped mask and stays on Simple.
 TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLL128NeedsXgmiP2pAndWholeGpus) {
   RUN_ISOLATED_TEST(
       "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLL128NeedsXgmiP2pAndWholeGpus",
@@ -9797,16 +9799,20 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLL128Nee
         ncclComm* comm = MakeBcLL128Comm(8, 56);
         EXPECT_EQ(NCCL_PROTO_LL128, ProtocolOf(comm, ncclFuncBroadcast, n, NCCL_PROTO_SIMPLE)) << "in scope";
         EXPECT_TRUE(LL128Offered(comm)) << "in scope";
-        const auto expectModel = [&](const char* what) {
-          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, n, NCCL_PROTO_SIMPLE)) << what;
+        // cost is the table enqueue passes in; with Ring LL128 masked the env ceiling leaves the call on Simple.
+        const auto expectModel = [&](const char* what, float (*cost)[NCCL_NUM_PROTOCOLS] = nullptr) {
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, n, NCCL_PROTO_SIMPLE, cost)) << what;
           EXPECT_FALSE(LL128Offered(comm)) << what;
           ScopedHook loadParam(g_loadParam, ForceParam("RCCL_BC_SINGLE_NODE_RING_LL128_MAX_BYTES", int64_t(n)));
-          EXPECT_EQ(NCCL_PROTO_LL128, ProtocolOf(comm, ncclFuncBroadcast, n, NCCL_PROTO_SIMPLE)) << what << ", env";
-          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, n + 1, NCCL_PROTO_SIMPLE))
+          const int envProto = cost == nullptr ? NCCL_PROTO_LL128 : NCCL_PROTO_SIMPLE;
+          EXPECT_EQ(envProto, ProtocolOf(comm, ncclFuncBroadcast, n, NCCL_PROTO_SIMPLE, cost)) << what << ", env";
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, n + 1, NCCL_PROTO_SIMPLE, cost))
               << what << ", env";
         };
         comm->topo->type &= ~RCCL_TOPO_XGMI_ALL;
-        expectModel("no XGMI_ALL");
+        // enqueue.cc ignores LL128 in the cost table without all-pairs XGMI when NCCL_PROTO is unset.
+        NoRingLL128CostTable noXgmiCost;
+        expectModel("no XGMI_ALL", noXgmiCost.t);
         comm->topo->type |= RCCL_TOPO_XGMI_ALL;
         {
           ScopedHook p2p(g_paramP2pDisable, []() -> int64_t { return 1; });
