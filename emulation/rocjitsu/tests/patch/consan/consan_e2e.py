@@ -10,13 +10,17 @@ import subprocess
 import struct
 import sys
 
+from group_flat_width_oracle import (
+    FLAT_WIDTH_CASES,
+    assert_flat_width_findings,
+    flat_width_pairs,
+)
 from consan_runtime_e2e import (
-    CASES,
     Driver,
     HardwareUnavailable,
-    add_target_arguments,
     build_root,
     identity,
+    parse_target_arguments,
 )
 
 
@@ -76,6 +80,18 @@ class AnalysisDriver(Driver):
                     'high_lane',
                     'wide_b8_overlap',
                     'wide_b96_overlap',
+                    'flat_load_helper',
+                    'flat_store_helper',
+                    'flat_load_overlap',
+                    'flat_load_likely',
+                    'flat_load_provenstrict',
+                    'flat_load_offset',
+                    'flat_store_overlap',
+                    'flat_store_tail',
+                    'flat_load_scalar',
+                    'flat_store_scalar',
+                    'flat_load_backward',
+                    'flat_store_backward',
                     'mixed_overlap',
                     'mixed_b16',
                     'barrier_missing_second',
@@ -88,6 +104,8 @@ class AnalysisDriver(Driver):
             if case == 'wide_collision'
             else (1 if case == 'collision' else 0)
         )
+        if case.startswith('atomic_') and case.endswith(('_read', '_write')):
+            pairs = 1
         transpose = case.startswith('transpose_')
         transpose_overlap = transpose and case.endswith('_overlap')
         rejected = int(
@@ -102,6 +120,8 @@ class AnalysisDriver(Driver):
             pairs = 1
         if case == 'wide_d16_overlap':
             pairs = 8
+        if case in FLAT_WIDTH_CASES:
+            pairs = flat_width_pairs(case)
         dual = case.startswith('wide_dual_')
         if dual:
             pairs = 2 if case.endswith('_overlap') else 0
@@ -112,11 +132,18 @@ class AnalysisDriver(Driver):
                 'loop_no_b0_full_journal': 4,
                 'loop_no_b0_sync_loss': 4,
             }.get(case, 0)
+        raw = json.loads((self.directory / 'inspect.stdout').read_text())
+        if case == 'flat_load_alternate':
+            low = raw['executions'][0]['rows'][1]['records'][0]['offset']
+            rejected = int(low + 4 > 1024 or low % 4 != 0)
+            pairs = int(not rejected and low == 1020)
         status = 1 if pairs or collisions else 0
         # The dynamic loader's own trace records the analyzer's actual modules
         # without linking a runtime or adding a live-registry input to the tool.
         environment = self.environment | {'LD_DEBUG': 'files'}
         analysis_command = [self.args.analyze, capture]
+        if case in FLAT_WIDTH_CASES and pairs:
+            analysis_command += ['--examples', pairs]
         if case.startswith('grouped_'):
             analysis_command += ['--examples', 64]
         first = self.run('analyze', analysis_command, status, environment)
@@ -149,8 +176,14 @@ class AnalysisDriver(Driver):
         assert result['collision_groups'] == collisions
         assert result['coverage_complete'] == (
             not transpose_loss
+            and not rejected
             and case
             not in (
+                'flat_load_strict',
+                'flat_load_helperstrict',
+                'flat_store_helperstrict',
+                'flat_load_unknown',
+                'flat_load_unknownstrict',
                 'exhausted',
                 'loop_access_loss',
                 'loop_sync_loss',
@@ -160,7 +193,6 @@ class AnalysisDriver(Driver):
             )
         )
         assert result['verdict'] == ('findings' if status else 'no_observed_findings')
-        raw = json.loads((self.directory / 'inspect.stdout').read_text())
         assert result['execution_conditions'] == raw['execution_conditions'] == 15
         assert len(raw['executions']) == len(result['executions'])
         for observed, analyzed in zip(raw['executions'], result['executions']):
@@ -173,7 +205,12 @@ class AnalysisDriver(Driver):
             assert analyzed['rejected_records'] == rejected
             if rejected:
                 assert any(
-                    issue['reason'] == 'partial_exec_lds_transpose'
+                    issue['reason']
+                    == (
+                        'invalid_or_out_of_bounds_effective_range'
+                        if case == 'flat_load_alternate'
+                        else 'partial_exec_lds_transpose'
+                    )
                     and issue['site'] == 1
                     for issue in analyzed['issues']
                 )
@@ -188,6 +225,7 @@ class AnalysisDriver(Driver):
             )
             assert analyzed['ordering_uncertain'] == (
                 bool(transpose_loss)
+                or bool(rejected)
                 or case
                 in (
                     'exhausted',
@@ -206,6 +244,163 @@ class AnalysisDriver(Driver):
             )
             assert analyzed['cross_wave_pairs'] == per_launch_pairs
             assert analyzed['collision_groups'] == collisions
+            if case in FLAT_WIDTH_CASES:
+                assert (
+                    result['scope']
+                    == 'native_and_group_flat_lds_single_range_no_sync_bounded_1d'
+                )
+                assert_flat_width_findings(
+                    raw['sites'], analyzed, case, self.args.wave_size
+                )
+            elif case.startswith('flat_'):
+                ordered = case.endswith('ordered')
+                suffix = 'epoch_workgroup_barriers' if ordered else 'no_sync_bounded_1d'
+                excludes = {
+                    'flat_load_helperstrict': 'strict_excludes_likely',
+                    'flat_store_helperstrict': 'strict_excludes_likely',
+                    'flat_load_strict': 'strict_excludes_likely',
+                    'flat_load_unknown': 'unresolved',
+                    'flat_load_unknownstrict': 'unresolved',
+                    'flat_load_nongroup': 'non_group',
+                    'flat_load_nongroupstrict': 'non_group',
+                }
+                assert result['flat_policy'] == (
+                    'strict' if case.endswith('strict') else 'likely'
+                )
+                method = (
+                    'lds_store_at' if case.startswith('flat_store_') else 'lds_load_at'
+                )
+                if case in excludes:
+                    (omission,) = result['flat_exclusions']
+                    assert (omission['site'], omission['reason']) == (1, excludes[case])
+                    if case.endswith('helperstrict'):
+                        assert omission['confidence'] == 'conservative'
+                        assert (
+                            f'hip_moi::context::{method}<unsigned>'
+                            in omission['assumption']
+                        )
+                    elif case == 'flat_load_strict':
+                        assert omission['confidence'] == 'conservative'
+                        assert (
+                            omission['assumption']
+                            == "the selected pointer high word belongs to this workgroup's shared aperture"
+                        )
+                    assert (
+                        omission['original_offset'] > raw['sites'][0]['original_offset']
+                    ) == (not case.startswith('flat_store_'))
+                    assert omission['original_size'] == (
+                        12 if self.args.target in ('gfx1201', 'gfx1250') else 8
+                    )
+                else:
+                    assert (
+                        result['scope']
+                        == 'native_and_group_flat_lds_single_range_' + suffix
+                    )
+                    (site,) = result['flat_sites']
+                    if '_helper' in case:
+                        assert site['confidence'] == 'conservative'
+                        assert (
+                            f'hip_moi::context::{method}<unsigned>'
+                            in site['assumption']
+                        )
+                    elif case in ('flat_load_likely', 'flat_load_alternate'):
+                        assert site['confidence'] == 'conservative'
+                        assert (
+                            site['assumption']
+                            == "the selected pointer high word belongs to this workgroup's shared aperture"
+                        )
+                    else:
+                        assert site['confidence'] == 'exact'
+                assert analyzed['ordered_pairs'] == int(ordered)
+                assert analyzed['ordering_unresolved_pairs'] == 0
+                assert (
+                    analyzed['required_barrier_waves']
+                    == analyzed['completed_barrier_waves']
+                    == (2 if ordered else 0)
+                )
+                if pairs or ordered:
+                    (finding,) = analyzed[
+                        'ordered_examples' if ordered else 'cross_wave_examples'
+                    ]
+                    assert finding['ordering'] == (
+                        'ordered' if ordered else 'unordered'
+                    )
+                    assert finding['lane_pairs'] == 1
+                    first, second = sorted(
+                        (finding['first'], finding['second']),
+                        key=lambda endpoint: endpoint['wave'],
+                    )
+                    flat = first if case.startswith('flat_store_') else second
+                    assert (
+                        first['site'],
+                        first['access'],
+                        second['site'],
+                        second['access'],
+                    ) == (0, 'write', 1, 'read')
+                    assert flat['origin'] == 'group_flat'
+                    if '_helper' in case:
+                        assert flat['confidence'] == 'conservative'
+                        method = (
+                            'lds_store_at'
+                            if case.startswith('flat_store_')
+                            else 'lds_load_at'
+                        )
+                        assert (
+                            f'hip_moi::context::{method}<unsigned>'
+                            in flat['assumption']
+                        )
+                    elif case in ('flat_load_likely', 'flat_load_alternate'):
+                        assert flat['confidence'] == 'conservative'
+                        assert (
+                            flat['assumption']
+                            == "the selected pointer high word belongs to this workgroup's shared aperture"
+                        )
+                    else:
+                        assert (
+                            flat['confidence'] == 'exact' and 'assumption' not in flat
+                        )
+                    for endpoint in (first, second):
+                        tail = endpoint['wave'] == 1 and case.endswith('_tail')
+                        assert (endpoint['offset'], endpoint['width']) == (
+                            (1016, 8) if tail else (1020, 4)
+                        )
+                        assert endpoint['mask'] == 1 << (self.args.wave_size - 1)
+                        assert (
+                            endpoint['original_offset']
+                            == raw['sites'][endpoint['site']]['original_offset']
+                        )
+            if case.startswith('atomic_'):
+                assert (
+                    analyzed['ordered_pairs']
+                    == analyzed['ordering_unresolved_pairs']
+                    == 0
+                )
+                assert (
+                    analyzed['completed_barrier_waves']
+                    == analyzed['required_barrier_waves']
+                    == 0
+                )
+                if pairs:
+                    (finding,) = analyzed['cross_wave_examples']
+                    assert (
+                        finding['ordering'] == 'unordered'
+                        and finding['lane_pairs'] == 1
+                    )
+                    endpoints = sorted(
+                        (finding['first'], finding['second']), key=lambda e: e['wave']
+                    )
+                    _, form, peer = case.split('_')
+                    width = 8 if form in ('u64', 'f64') else 4
+                    for wave, (endpoint, role) in enumerate(
+                        zip(endpoints, ('atomic', peer))
+                    ):
+                        assert endpoint['site'] == endpoint['wave'] == wave
+                        assert endpoint['access'] == role
+                        assert endpoint['mask'] == 1 << (self.args.wave_size - 1)
+                        assert (
+                            endpoint['offset'] == 1024 - 2 * width + (width - 4) * wave
+                        )
+                        assert endpoint['width'] == (4 if wave else width)
             if case == 'wide_d16_overlap':
                 endpoints = set()
                 for finding in analyzed['cross_wave_examples']:
@@ -512,10 +707,8 @@ def main():
         parser.add_argument(
             f'--{name}', type=lambda value: Path(value).resolve(), required=True
         )
-    parser.add_argument('--case', choices=CASES, required=True)
     parser.add_argument('--utf8-entry', action='store_true')
-    add_target_arguments(parser)
-    driver = AnalysisDriver(parser.parse_args())
+    driver = AnalysisDriver(parse_target_arguments(parser))
     status = 1
     try:
         driver.execute()

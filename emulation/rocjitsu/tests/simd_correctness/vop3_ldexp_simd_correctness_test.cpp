@@ -5,7 +5,7 @@
 /// @brief Bit-identity check (SIMD fast path vs scalar body) for the
 /// mixed-width VOP3 ldexp ops on CDNA4: v_ldexp_f32 (f32 src0 + int32 src1
 /// exp) and v_ldexp_f64 (f64 src0 + int32 src1 exp). Both paths evaluate
-/// shared/ldexp.h on raw encodings, so no carve-out is needed. Each (case, mods, rot) runs TWICE in
+/// rj-arith on raw encodings, so no carve-out is needed. Each (case, mods, rot) runs TWICE in
 /// the same process -- once forcing the scalar body, once the SIMD fast path, with identical
 /// inputs/EXEC -- and the result arrays are asserted equal with EXPECT_EQ
 /// (util::set_force_scalar_for_testing flips the gate in-process).
@@ -206,20 +206,12 @@ void check_all_mods(const Case &c, uint64_t exec) {
 }
 
 TEST(Vop3LdexpSimdCorrectness, FullExec) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable — scalar fallback in use";
-    return;
-  }
   for (const auto &c : kCases) {
     check_all_mods(c, /*exec=*/~0ULL);
   }
 }
 
 TEST(Vop3LdexpSimdCorrectness, PartialExec) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable — scalar fallback in use";
-    return;
-  }
   for (const auto &c : kCases) {
     check_case(c, /*abs=*/0, /*neg=*/0, /*omod=*/0, /*clamp=*/0, /*exec=*/0xA5A5'F0F0'1234'8001ULL);
   }

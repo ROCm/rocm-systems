@@ -16,6 +16,8 @@ import sys
 import tempfile
 import time
 
+from group_flat_width_oracle import FLAT_WIDTH_CASES, assert_flat_width_observations
+
 # Row publication flags from the shared ConSan wire contract.
 ROW_ENTERED = 1
 ROW_EXITED = 2
@@ -57,6 +59,51 @@ CASES = (
         for bits in (4, 6, 8, 16)
         for scenario in ('full', 'empty', 'partial', 'overlap', 'adjacent', 'short')
     ),
+    *(
+        f'atomic_{form}_{peer}'
+        for form in ('u32', 'u64', 'f32', 'f64', 'cas')
+        for peer in ('count', 'read', 'write', 'atomic', 'adjacent')
+    ),
+    *(
+        f'flat_{direction}_{mode}'
+        for direction in ('load', 'store')
+        for mode in ('scalar', 'backward')
+    ),
+    *(
+        f'flat_load_{scenario}'
+        for scenario in (
+            'overlap',
+            'adjacent',
+            'empty',
+            'ordered',
+            'offset',
+            'readread',
+            'likely',
+            'strict',
+            'helper',
+            'helperordered',
+            'helperstrict',
+            'provenstrict',
+            'alternate',
+            'unknown',
+            'unknownstrict',
+            'nongroup',
+            'nongroupstrict',
+        )
+    ),
+    *(
+        f'flat_store_{scenario}'
+        for scenario in (
+            'overlap',
+            'adjacent',
+            'ordered',
+            'tail',
+            'helper',
+            'helperordered',
+            'helperstrict',
+        )
+    ),
+    *FLAT_WIDTH_CASES,
     'wide_u8',
     'wide_i8_alias_high',
     'wide_d16_u8',
@@ -233,9 +280,18 @@ class Driver:
         )
         if args.fixture_kind == 'named-assembly':
             fixture = fixture_directory / f'{fixture_name}.hsaco'
-        elif fixture_name.startswith('transpose_'):
+        elif fixture_name.startswith(('transpose_', 'atomic_', 'flat_')):
+            # Run both policies against identical original bytes.
+            source_name = {
+                'flat_load_helperstrict': 'flat_load_helper',
+                'flat_store_helperstrict': 'flat_store_helper',
+                'flat_load_strict': 'flat_load_likely',
+                'flat_load_provenstrict': 'flat_load_overlap',
+                'flat_load_unknownstrict': 'flat_load_unknown',
+                'flat_load_nongroupstrict': 'flat_load_nongroup',
+            }.get(fixture_name, fixture_name)
             fixture = fixture_directory / (
-                'width-' + fixture_name.replace('_', '-') + '.hsaco'
+                'width-' + source_name.replace('_', '-') + '.hsaco'
             )
         elif fixture_name.startswith('wide_'):
             name = {'wide_alias': 'b128-alias', 'wide_collision': 'b64-collision'}.get(
@@ -334,6 +390,14 @@ class Driver:
         wide = fixture_name.startswith('wide_')
         if fixture_name.startswith('transpose_'):
             mode = fixture_name
+        if fixture_name.startswith('atomic_'):
+            mode = fixture_name if fixture_name.endswith('_count') else 'defined'
+        if fixture_name.startswith('flat_'):
+            mode = (
+                fixture_name.replace('flat_saddr', 'flat_')
+                if fixture_name in FLAT_WIDTH_CASES and fixture_name.endswith('_values')
+                else 'defined'
+            )
         if wide:
             mode = (
                 'wide_b128'
@@ -370,7 +434,7 @@ class Driver:
         if (
             synchronized
             or wide
-            or fixture_name.startswith('transpose_')
+            or fixture_name.startswith(('transpose_', 'atomic_', 'flat_'))
             or fixture_name == 'mixed_barrier'
             or (grouped and args.case not in ('grouped_oversized', 'grouped_edge'))
             or (
@@ -389,9 +453,10 @@ class Driver:
                 'original-baseline',
                 [args.runner, original, entry, launches, mode, '--baseline'],
             )
-        preparation = self.run(
-            'prepare', [args.prepare, original, args.target, entry, artifact]
-        )
+        command = [args.prepare, original, args.target, entry, artifact]
+        if args.case.startswith('flat_') and args.case.endswith('strict'):
+            command.append('--flat-policy=strict')
+        preparation = self.run('prepare', command)
         profile = next(
             token.split('=', 1)[1]
             for token in preparation.split()
@@ -683,7 +748,126 @@ class Driver:
                 else:
                     assert record['flags'] == 4 and record['anchor_exec'] == anchor
 
+    def assert_atomic_observations(self, decoded, fixture):
+        _, form, scenario = fixture.split('_')
+        width = 8 if form in ('u64', 'f64') else 4
+        high = 1 << (self.args.wave_size - 1)
+        if scenario == 'count':
+            kinds = [2, 3, 1]
+            expected_rows = [
+                [
+                    (0, address, high),
+                    (1, address, high if form == 'cas' else high | (high >> 1)),
+                    (2, address, high),
+                ]
+                for address in (1024 - 3 * width, 1024 - width)
+            ]
+        else:
+            kinds = [3, {'read': 1, 'write': 2, 'atomic': 3, 'adjacent': 2}[scenario]]
+            start = 1024 - 2 * width
+            peer = start if scenario == 'atomic' else start + width - 4
+            expected_rows = [
+                [(0, start, high)],
+                [(1, peer + 4 if scenario == 'adjacent' else peer, high)],
+            ]
+        widths = [width] * len(kinds)
+        if scenario not in ('count', 'atomic'):
+            widths[1] = 4
+        assert [(site['access'], site['width']) for site in decoded['sites']] == list(
+            zip(kinds, widths)
+        )
+        (execution,) = decoded['executions']
+        assert len(execution['rows']) == len(expected_rows)
+        for wave, (row, expected) in enumerate(zip(execution['rows'], expected_rows)):
+            assert row['wave'] == wave and row['serial'] == execution['serial'] == 1
+            assert row['status'] == ROW_ENTERED | ROW_EXITED and row['loss'] == 0
+            assert row['final_phase'] == 0 and not row['completions']
+            assert row['final_sequence'] == len(row['records']) == len(expected)
+            for sequence, (record, (site, address, mask)) in enumerate(
+                zip(row['records'], expected), 1
+            ):
+                assert record['site'] == site and record['sequence'] == sequence
+                assert record['commit'] == 0x43534143 and record['flags'] == 1
+                assert (record['width'], record['offset'], record['mask']) == (
+                    widths[site],
+                    address,
+                    mask,
+                )
+
+    def assert_flat_observations(self, decoded, fixture):
+        _, direction, scenario = fixture.split('_')
+        flat_store = direction == 'store'
+        high = 1 << (self.args.wave_size - 1)
+        ordered = scenario.endswith('ordered')
+        omitted = scenario in (
+            'helperstrict',
+            'strict',
+            'unknown',
+            'unknownstrict',
+            'nongroup',
+            'nongroupstrict',
+        )
+        expected = [(1 if scenario == 'readread' or (flat_store and omitted) else 2, 4)]
+        if not omitted:
+            expected.append((1, 8 if scenario == 'tail' else 4))
+            flat = decoded['sites'][0 if flat_store else 1]
+            assert flat['origin'] == 'group_flat'
+            assert flat['confidence'] == (
+                'conservative'
+                if scenario in ('likely', 'alternate', 'helper', 'helperordered')
+                else 'exact'
+            )
+        assert [(s['access'], s['width']) for s in decoded['sites']] == expected
+        (execution,) = decoded['executions']
+        assert (
+            execution['grid_x']
+            == execution['workgroup_size_x']
+            == 2 * self.args.wave_size
+        )
+        assert len(execution['rows']) == 2
+        for wave, row in enumerate(execution['rows']):
+            assert row['wave'] == wave and row['serial'] == execution['serial'] == 1
+            assert row['status'] == ROW_ENTERED | ROW_EXITED and row['loss'] == 0
+            assert row['final_phase'] == len(row['completions']) == int(ordered)
+            if ordered:
+                (barrier,) = row['completions']
+                assert barrier['commit'] == 0x43534243 and barrier['participants'] == 2
+                assert barrier['sequence'] == 1 - wave
+            if (wave == 1 and scenario == 'empty') or (
+                omitted and wave == int(not flat_store)
+            ):
+                assert row['final_sequence'] == 0 and not row['records']
+                continue
+            (record,) = row['records']
+            assert (
+                record['site'] == (0 if omitted else wave)
+                and row['final_sequence'] == record['sequence'] == 1
+            )
+            assert record['commit'] == 0x43534143 and record['flags'] == 1
+            assert record['phase'] == int(ordered and wave == 1)
+            if wave and scenario == 'alternate':
+                # This branch reads the global output buffer through its valid full pointer.
+                # Its low dword is allocator-dependent; it is never an exact LDS observation.
+                assert (record['width'], record['mask']) == (4, high)
+                continue
+            assert (record['width'], record['offset'], record['mask']) == (
+                8 if wave and scenario == 'tail' else 4,
+                1016 if wave and scenario in ('adjacent', 'tail') else 1020,
+                high,
+            )
+
     def assert_observations(self, decoded, fixture):
+        if fixture in FLAT_WIDTH_CASES:
+            assert_flat_width_observations(
+                decoded, fixture, self.args.wave_size, ROW_ENTERED | ROW_EXITED
+            )
+            return
+        if fixture.startswith('flat_'):
+            self.assert_flat_observations(decoded, fixture)
+            return
+        if fixture.startswith('atomic_'):
+            self.assert_atomic_observations(decoded, fixture)
+            return
         if fixture.startswith('transpose_'):
             self.assert_transpose_observations(decoded, fixture)
             return
@@ -1110,7 +1294,8 @@ class Driver:
             )
 
 
-def add_target_arguments(parser):
+def parse_target_arguments(parser, argv=None):
+    parser.add_argument('--case', choices=CASES, required=True)
     parser.add_argument('--test-statistics', action='store_true')
     parser.add_argument('--amd-signals', action='store_true')
     parser.add_argument(
@@ -1119,7 +1304,11 @@ def add_target_arguments(parser):
         choices=('gfx942', 'gfx950', 'gfx1100', 'gfx1201', 'gfx1250'),
     )
     parser.add_argument('--wave-size', type=int, choices=(32, 64), default=32)
-    parser.add_argument('--threads', type=int, default=64)
+    parser.add_argument(
+        '--threads',
+        type=int,
+        help='threads per workgroup (default: two waves for atomic and Group-FLAT cases, otherwise 64)',
+    )
     parser.add_argument('--workgroups', type=int, default=1)
     parser.add_argument(
         '--fixture-kind',
@@ -1129,6 +1318,16 @@ def add_target_arguments(parser):
     parser.add_argument('--launcher', type=lambda value: Path(value).resolve())
     parser.add_argument('--config', type=lambda value: Path(value).resolve())
     parser.add_argument('--require-agent', action='store_true')
+    args = parser.parse_args(argv)
+    two_waves = args.case.startswith(('atomic_', 'flat_'))
+    if args.threads is None:
+        args.threads = 2 * args.wave_size if two_waves else 64
+    if two_waves and (args.threads != 2 * args.wave_size or args.workgroups != 1):
+        parser.error(
+            f'{args.case} requires one workgroup of two full waves '
+            f'(--workgroups 1 --threads {2 * args.wave_size})'
+        )
+    return args
 
 
 class HardwareUnavailable(Exception):
@@ -1149,9 +1348,7 @@ def main():
         parser.add_argument(
             f'--{name}', type=lambda value: Path(value).resolve(), required=True
         )
-    parser.add_argument('--case', choices=CASES, required=True)
-    add_target_arguments(parser)
-    driver = Driver(parser.parse_args())
+    driver = Driver(parse_target_arguments(parser))
     status = 1
     try:
         driver.execute()
