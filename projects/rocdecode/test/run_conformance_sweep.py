@@ -529,15 +529,8 @@ def build_videodecode(env: Dict[str, str], rocm_path: Path, build_dir: Path) -> 
     return exe
 
 
-# run_rocDecode_Conformance.py ends by printing one of three verdicts: PASSED,
-# FAILED or SKIPPED. Only two of those reach the exit status -- a sweep whose
-# streams the GPU cannot decode has nothing to report as failed, so it exits 0
-# exactly like a pass. The verdict line is therefore the only place the skip is
-# visible, which is why this is matched rather than read off the exit code.
-#
-# The codec is named in that line, because this sweep runs several in turn and a
-# bare "Conformance test FAILED" does not say which one. That name is passed to
-# the child, so the string to match for is built the same way here.
+# A codec the GPU cannot decode exits 0 just like a pass, so the verdict line is
+# the only thing that tells them apart.
 def child_skip_verdict(codec: str) -> str:
     return f"Conformance test for {codec} SKIPPED"
 
