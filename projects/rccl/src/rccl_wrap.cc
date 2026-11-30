@@ -36,6 +36,7 @@ THE SOFTWARE.
 #include "info.h"
 #include "ce_coll.h"
 #include "algorithms/dda/all_reduce/dda_all_reduce.h"
+#include "algorithms/direct_a2a/all_reduce/direct_a2a_all_reduce.h"
 #include "algorithms/dda/all_gather/dda_all_gather.h"
 #include "algorithms/dda/reduce_scatter/dda_reduce_scatter.h"
 #if defined(ENABLE_ROCSHMEM_GIN)
@@ -1053,6 +1054,9 @@ ncclResult_t rcclGetAlgoName(int algo, const char** algoName) {
     case rcclAddonAlgos_t::RCCL_AG_GIN_SDMA:
       *algoName = "AG-GIN";
       break;
+    case rcclAddonAlgos_t::RCCL_DIRECT_A2A:
+      *algoName = "DIRECT_A2A";
+      break;
     default:
       WARN("Invalid algorithm value: %d", algo);
       return ncclInvalidArgument;
@@ -2025,8 +2029,9 @@ bool rcclCeArGraphSafe(struct ncclComm* comm) {
 // Single source of truth for AllReduce implementation selection. See the header
 // comment on rcclSelectAllReduce(). The priority chain and every gate below are a
 // faithful consolidation of what was previously split between ncclAllReduce_impl()
-// (GIN-SDMA / symmetric / CE 2-shot / DDA) and taskAppend() (CE registered / kernel); the
-// outcome for any given operands is identical.
+// (GIN-SDMA / symmetric / CE 2-shot / DDA) and taskAppend() (CE registered / kernel);
+// DIRECT_A2A is new in this change. The outcome for any given pre-existing
+// operands is identical.
 ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, void* recvbuff, size_t count,
                                  ncclDataType_t datatype, ncclRedOp_t op, cudaStream_t stream, bool query,
                                  bool graphCapturingHint, struct rcclCollDecision* decision) {
@@ -2116,6 +2121,18 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
       INFO(NCCL_TUNING, "AR symk disqualified: msgBytes=%zu < symMinR2=%zu", msgBytes, symMinR2);
     if (!query && symkRequested && symSuppressedByMax)
       INFO(NCCL_TUNING, "AR symk disqualified: msgBytes=%zu > symMaxR2=%zu", msgBytes, symMaxR2);
+
+    // gfx1151 full-mesh NET fast path, new in this change (no pre-refactor
+    // equivalent). Gated on: not symmetric, not graph-captured, not implicit
+    // launch order, not inside a group, plus the standalone eligibility check
+    // (arch/ranks/op/scratch). Its multi-node, one-GPU-per-node gate is disjoint
+    // from CE (nNodes == 1) and DDA (single node or gfx1250), so it returns
+    // directly instead of joining the candidate search below.
+    if (!symEligible && !ceCapturing && comm->config.launchOrderImplicit != 1 && ncclGroupDepth == 0 &&
+        rcclDirectA2aAllReduceEligible(comm, count, datatype, op)) {
+      decision->algo = RCCL_DIRECT_A2A;
+      return rcclSelectDone("AR", query, decision);
+    }
 
 
   // develop's single "will CE AllReduce service this call" gate (collectives.cc

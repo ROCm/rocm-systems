@@ -80,6 +80,10 @@ ncclResult_t ncclDdaIpcCommClosePeerMappings(struct ncclComm* comm) {
 ncclResult_t ncclDdaIpcCommFini(struct ncclComm* comm) { return ncclSuccess; }
 ncclResult_t ncclDdaIpcCommInit(struct ncclComm* comm) { ::abort(); }
 bool ncclDdaUseFabricPath(struct ncclComm* comm) { return false; }
+// Called unconditionally from init.cc, unlike DDA which is gated.
+ncclResult_t rcclDirectA2aAllReduceCommInit(struct ncclComm* comm) { return ncclSuccess; }
+ncclResult_t rcclDirectA2aAllReduceCommFini(struct ncclComm* comm) { return ncclSuccess; }
+size_t rcclDirectA2aAllReduceScratchBytes(int nRanks) { (void)nRanks; return 0; }
 ncclResult_t ncclDevrFinalize(struct ncclComm* comm) { return ncclSuccess; }
 bool g_devrIsOneLsaTeamValue = true;
 bool ncclDevrIsOneLsaTeam(struct ncclComm*) { return g_devrIsOneLsaTeamValue; }

@@ -29,6 +29,7 @@ test_categories:
       - "DdaAlltoAllThresholdTest.*"
       - "DdaAlltoAllThreshold.*"
       - "DdaIpcEligibilityTest.*"
+      - "DirectA2aAllReduceEligibilityTest.*"
       - "DdaFabricEligibilityTest.*"
       - "DdaFabricLL128EligibilityTest.*"
       - "DdaFabricMaxBlocksTest.*"
