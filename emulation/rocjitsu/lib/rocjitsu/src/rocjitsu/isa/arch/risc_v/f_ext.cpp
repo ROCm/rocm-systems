@@ -4,6 +4,7 @@
 #include "rocjitsu/isa/arch/risc_v/f_ext.h"
 #include "rocjitsu/isa/arch/risc_v/fp_to_integer.h"
 #include "rocjitsu/vm/risc_v/hart_state.h"
+#include "simdojo/components/sparse_memory.h"
 
 #include <bit>
 #include <cmath>

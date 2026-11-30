@@ -6,7 +6,6 @@
 
 #pragma once
 
-#include "simdojo/components/memory_interface.h"
 #include "simdojo/sim/component.h"
 
 #include <algorithm>
@@ -30,7 +29,7 @@ namespace simdojo {
 /// and doubleword access plus bulk image loading and page iteration for
 /// serialization.
 ///
-class SparseMemory : public Component, public MemoryInterface {
+class SparseMemory : public Component {
 public:
   static constexpr size_t PAGE_SIZE = 4096;
   static constexpr size_t PAGE_MASK = PAGE_SIZE - 1;
@@ -40,14 +39,6 @@ public:
   /// @brief Construct a sparse memory component.
   /// @param name Human-readable component name.
   explicit SparseMemory(std::string name) : Component(std::move(name)) {}
-
-  void read(uint64_t addr, uint8_t *dst, uint32_t size) override {
-    read_block(addr, std::span<uint8_t>(dst, size));
-  }
-
-  void write(uint64_t addr, const uint8_t *src, uint32_t size) override {
-    write_block(addr, std::span<const uint8_t>(src, size));
-  }
 
   /// @brief Read an 8-bit value from the given address.
   /// @param addr Memory address to read from.

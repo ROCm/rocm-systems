@@ -3,6 +3,7 @@
 
 #include "rocjitsu/isa/arch/risc_v/base_i.h"
 #include "rocjitsu/vm/risc_v/hart_state.h"
+#include "simdojo/components/sparse_memory.h"
 
 namespace rocjitsu {
 namespace risc_v {

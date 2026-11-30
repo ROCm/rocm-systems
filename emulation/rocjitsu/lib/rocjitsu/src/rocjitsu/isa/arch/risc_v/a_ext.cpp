@@ -4,6 +4,7 @@
 #include "rocjitsu/isa/arch/risc_v/a_ext.h"
 
 #include "rocjitsu/vm/risc_v/hart_state.h"
+#include "simdojo/components/sparse_memory.h"
 
 #include <algorithm>
 

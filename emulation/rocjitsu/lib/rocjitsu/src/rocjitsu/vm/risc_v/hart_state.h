@@ -6,10 +6,12 @@
 
 #include "rocjitsu/vm/thread_context.h"
 
-#include "simdojo/components/memory_interface.h"
-
 #include <cstdint>
 #include <unordered_map>
+
+namespace simdojo {
+class SparseMemory;
+}
 
 namespace rocjitsu {
 namespace risc_v {
@@ -37,7 +39,7 @@ struct HartState : public ThreadContext {
   std::unordered_map<uint16_t, uint64_t> csrs;
   uint64_t cycle = 0;
 
-  simdojo::MemoryInterface *memory = nullptr;
+  simdojo::SparseMemory *memory = nullptr;
 
   int64_t read_xreg(int idx) const { return (idx == 0) ? 0 : xreg[idx]; }
   void write_xreg(int idx, int64_t val) {
