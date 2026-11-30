@@ -21,6 +21,7 @@ set(_MICRO_DDA_DEFS
   DDA_ALLTOALL_FABRIC_CC_PATH="${_MICRO_DDA_DIR}/alltoall/dda_alltoall_fabric.cu.cpp"
   DDA_ALLTOALL_FABRIC_LL_CC_PATH="${_MICRO_DDA_DIR}/alltoall/dda_alltoall_fabric_ll.cu.cpp"
   DDA_ALLTOALL_FABRIC_LL128_CC_PATH="${_MICRO_DDA_DIR}/alltoall/dda_alltoall_fabric_ll128.cu.cpp"
+  DDA_ALLTOALL_FABRIC_TDM_PHASED_CC_PATH="${_MICRO_DDA_DIR}/alltoall/dda_alltoall_fabric_tdm_phased.cu.cpp"
   DDA_ALLTOALL_IPC_CC_PATH="${_MICRO_DDA_DIR}/alltoall/dda_alltoall_ipc.cu.cpp"
   DDA_BROADCAST_FABRIC_LL_CC_PATH="${_MICRO_DDA_DIR}/broadcast/dda_broadcast_fabric_ll.cu.cpp"
   DDA_BROADCAST_FABRIC_LL128_CC_PATH="${_MICRO_DDA_DIR}/broadcast/dda_broadcast_fabric_ll128.cu.cpp"
