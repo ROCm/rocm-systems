@@ -352,10 +352,9 @@ struct RectJob {
 
 void Banner(const char* text) { std::cout << "  *** Batch copy: " << text << " ***" << std::endl; }
 
-void NotSupported(const char* what) {
-  // The vendored gtest predates GTEST_SKIP(); emit the conventional marker.
-  std::cout << "[ SKIPPED ] " << what << std::endl;
-}
+// Notes an operation that is not part of this batch on this target. The rest of
+// the batch still ran, so this does not mark the test as skipped.
+void Notice(const char* what) { std::cout << "[ NOTE ] " << what << std::endl; }
 
 }  // namespace
 
@@ -539,7 +538,7 @@ void MemoryAsyncBatchCopy::LinearPeerTest() {
   std::vector<hsa_agent_t> gpus;
   ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_iterate_agents(rocrtst::IterateGPUAgents, &gpus));
   if (gpus.size() < 2) {
-    NotSupported("fewer than two GPUs");
+    rocrtst::SkipCurrentTest("fewer than two GPUs");
     return;
   }
   if (gpus.size() > 4) gpus.resize(4);
@@ -616,7 +615,7 @@ void MemoryAsyncBatchCopy::LinearPeerTest() {
       ++pairs_run;
     }
   }
-  if (pairs_run == 0) NotSupported("no GPU pair can access each other's memory");
+  if (pairs_run == 0) rocrtst::SkipCurrentTest("no GPU pair can access each other's memory");
 }
 
 // -----------------------------------------------------------------------------
@@ -627,7 +626,7 @@ void MemoryAsyncBatchCopy::BroadcastTest() {
   Banner("broadcast");
   const Ctx c = MakeCtx(this);
   if (!c.sdma_ops) {
-    NotSupported("broadcast needs SDMA (HSA_ENABLE_SDMA=0 or a full-profile agent)");
+    rocrtst::SkipCurrentTest("broadcast needs SDMA (HSA_ENABLE_SDMA=0 or a full-profile agent)");
     return;
   }
 
@@ -688,7 +687,7 @@ void MemoryAsyncBatchCopy::SwapTest() {
   Banner("swap");
   const Ctx c = MakeCtx(this);
   if (!c.sdma_ops) {
-    NotSupported("swap needs SDMA (HSA_ENABLE_SDMA=0 or a full-profile agent)");
+    rocrtst::SkipCurrentTest("swap needs SDMA (HSA_ENABLE_SDMA=0 or a full-profile agent)");
     return;
   }
 
@@ -722,7 +721,7 @@ void MemoryAsyncBatchCopy::SwapTest() {
     if (st != HSA_STATUS_SUCCESS) {
       EXPECT_FALSE(c.swap) << tag << ": batch copy returned " << StatusStr(st)
                            << " on a target that supports swap";
-      NotSupported("swap is not supported on this target");
+      rocrtst::SkipCurrentTest("swap is not supported on this target");
       return;
     }
     ASSERT_TRUE(WaitDone(res, done, tag.c_str()));
@@ -806,7 +805,7 @@ void MemoryAsyncBatchCopy::RectTest() {
   Banner("rectangular copies");
   const Ctx c = MakeCtx(this);
   if (!c.rect) {
-    NotSupported("rect copy needs SDMA on gfx9 or newer");
+    rocrtst::SkipCurrentTest("rect copy needs SDMA on gfx9 or newer");
     return;
   }
 
@@ -874,7 +873,8 @@ void MemoryAsyncBatchCopy::IndirectTest() {
   Banner("indirect copies");
   const Ctx c = MakeCtx(this);
   if (!c.sdma_ops) {
-    NotSupported("indirect copy needs SDMA (HSA_ENABLE_SDMA=0 or a full-profile agent)");
+    rocrtst::SkipCurrentTest(
+        "indirect copy needs SDMA (HSA_ENABLE_SDMA=0 or a full-profile agent)");
     return;
   }
 
@@ -938,7 +938,7 @@ void MemoryAsyncBatchCopy::IndirectTest() {
       if (st != HSA_STATUS_SUCCESS) {
         EXPECT_FALSE(c.indirect) << tag << ": batch copy returned " << StatusStr(st)
                                  << " on a target that supports indirect copies";
-        NotSupported("indirect copy is not supported on this target");
+        rocrtst::SkipCurrentTest("indirect copy is not supported on this target");
         return;
       }
       ASSERT_TRUE(WaitDone(res, done, tag.c_str()));
@@ -1146,7 +1146,7 @@ void MemoryAsyncBatchCopy::MixedOpsTest() {
                             "mixed: broadcast destination " + std::to_string(d)));
     }
   } else {
-    NotSupported("broadcast not part of this batch (needs SDMA)");
+    Notice("broadcast not part of this batch (needs SDMA)");
   }
 
   if (with_rect) {
@@ -1154,7 +1154,7 @@ void MemoryAsyncBatchCopy::MixedOpsTest() {
     ASSERT_TRUE(Stage(res, h_rect_dst, c.cpu, dev_rect_dst, c.gpu, RectJob::kDstBytes));
     ASSERT_TRUE(SameBytes(h_rect_dst, rect.expected.data(), RectJob::kDstBytes, "mixed: rect"));
   } else {
-    NotSupported("rect not part of this batch (needs SDMA on gfx9 or newer)");
+    Notice("rect not part of this batch (needs SDMA on gfx9 or newer)");
   }
 }
 
