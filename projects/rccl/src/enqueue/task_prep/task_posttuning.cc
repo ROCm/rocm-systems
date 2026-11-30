@@ -137,34 +137,31 @@ static ncclResult_t postTuneP2pRecordPreconnect(struct ncclComm* comm, int peer,
       connIndex == NCCL_CONN_IDX_P2P_CE) {
     seen = true;
   }
-  // Gather and send/recv also connect the unscaled block a mixed pair uses (see rcclP2pWorkBase).
-  // The last pass leaves base at scale 1 for the net tile below.
-  int nScales = rcclP2pBaseScale(comm, collAPI) > 1 ? 2 : 1;
-  for (int s = 0; s < nScales; s++) {
-    NCCLCHECK(postTuneP2pChannelBase(comm, peer, isSendNotRecv, s == 0 ? rcclP2pBaseScale(comm, collAPI) : 1, &base));
-    for (int c = 0; c < nParts; c++) {
-      int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base, c, comm->p2pnChannelsPerPeer, comm->nNodes,
-                                            comm->p2pChannelShiftSize);
+  // This collective's own block: the work places each direction from its own collective's scale
+  // (see rcclP2pWorkBase), so no other block is needed.
+  NCCLCHECK(postTuneP2pChannelBase(comm, peer, isSendNotRecv, rcclP2pBaseScale(comm, collAPI), &base));
+  for (int c = 0; c < nParts; c++) {
+    int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base, c, comm->p2pnChannelsPerPeer, comm->nNodes,
+                                          comm->p2pChannelShiftSize);
 
-      // P2P uses only 1 connector. The send/recv connector is shared among split
-      // shared comms, so set hasSeen to avoid duplicate connection setup if user
-      // groups sendrecv ops with split shared comms together.
-      if (isSendNotRecv) {
-        if (comm->channels[channelId].peers[peer]->send[connIndex].hasSeen == 0) {
-          comm->channels[channelId].peers[peer]->send[connIndex].hasSeen = 1;
-          comm->channels[channelId].peers[peer]->send[connIndex].p2pOnly = 1;
-          comm->connectSend[peer + CHANNEL_MASK_OFFSET(comm->nRanks, connIndex)].masks[channelId / 64] |=
-            (1ULL << (channelId % 64));
-          *needPreconnect = true;
-        }
-      } else {
-        if (comm->channels[channelId].peers[peer]->recv[connIndex].hasSeen == 0) {
-          comm->channels[channelId].peers[peer]->recv[connIndex].hasSeen = 1;
-          comm->channels[channelId].peers[peer]->recv[connIndex].p2pOnly = 1;
-          comm->connectRecv[peer + CHANNEL_MASK_OFFSET(comm->nRanks, connIndex)].masks[channelId / 64] |=
-            (1ULL << (channelId % 64));
-          *needPreconnect = true;
-        }
+    // P2P uses only 1 connector. The send/recv connector is shared among split
+    // shared comms, so set hasSeen to avoid duplicate connection setup if user
+    // groups sendrecv ops with split shared comms together.
+    if (isSendNotRecv) {
+      if (comm->channels[channelId].peers[peer]->send[connIndex].hasSeen == 0) {
+        comm->channels[channelId].peers[peer]->send[connIndex].hasSeen = 1;
+        comm->channels[channelId].peers[peer]->send[connIndex].p2pOnly = 1;
+        comm->connectSend[peer + CHANNEL_MASK_OFFSET(comm->nRanks, connIndex)].masks[channelId / 64] |=
+          (1ULL << (channelId % 64));
+        *needPreconnect = true;
+      }
+    } else {
+      if (comm->channels[channelId].peers[peer]->recv[connIndex].hasSeen == 0) {
+        comm->channels[channelId].peers[peer]->recv[connIndex].hasSeen = 1;
+        comm->channels[channelId].peers[peer]->recv[connIndex].p2pOnly = 1;
+        comm->connectRecv[peer + CHANNEL_MASK_OFFSET(comm->nRanks, connIndex)].masks[channelId / 64] |=
+          (1ULL << (channelId % 64));
+        *needPreconnect = true;
       }
     }
   }

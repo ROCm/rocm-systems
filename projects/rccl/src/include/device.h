@@ -409,10 +409,12 @@ struct alignas(16) ncclDevWorkP2p {
   size_t sendBytes, recvBytes;
   int sendRank, recvRank;
   uint64_t sendOpCount, recvOpCount;
-  // From the part index, nP2pChannels, and channelBase the device code can
-  // calculate which part of the transfer a channel is responsible for.
-  uint8_t nP2pChannels; // Always equal to comm->p2pnChannels
-  uint8_t channelBase; // Channel owning first part.
+  // From the part index, the pool size (nP2pChannelsLog2), and the direction's base the device code
+  // can calculate which part of the transfer a channel is responsible for.
+  uint8_t channelBase; // Channel owning first part of the send.
+  // Channel owning first part of the recv. Equal to channelBase unless the send and the recv
+  // belong to collectives with different part counts on a halved single-node comm.
+  uint8_t recvChannelBase;
   // Zero channels indicates no work in that direction.
   uint8_t nSendChannels, nRecvChannels;
   // Chunk size stored in 8 bits via u32fp8Encode/Decode.
@@ -428,7 +430,11 @@ struct alignas(16) ncclDevWorkP2p {
   uint8_t profilerEnabled:1;
 
   uint8_t sendConnIndex:2, recvConnIndex:2;
+  // log2 of comm->p2pnChannels, which is always a power of two (ncclP2pChannelForPart masks with n-1).
+  // Kept as a log so that the second channel base fits without growing the work past 64 bytes.
+  uint8_t nP2pChannelsLog2:4;
 };
+static_assert(sizeof(struct ncclDevWorkP2p) == 64, "ncclDevWorkP2p is sized for the kernel args and batch layout");
 
 // Compute the subset of the data transfer corresponding to the given part index.
 inline __host__ __device__ void ncclP2pPartBounds(int nParts, int part, size_t bytes, size_t* partBeg,
