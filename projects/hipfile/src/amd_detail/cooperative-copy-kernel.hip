@@ -62,10 +62,10 @@ copyChunks(CopyExchange *exchange, unsigned char *buffer, bool read, uint64_t ti
         }
         auto *payload = buffer + slot.offset;
         if (read) {
-            copyBytes(payload, slot.data.data(), slot.count);
+            copyBytes(payload, exchange->data[index].data(), slot.count);
         }
         else {
-            copyBytes(slot.data.data(), payload, slot.count);
+            copyBytes(exchange->data[index].data(), payload, slot.count);
         }
         __syncthreads();
         if (threadIdx.x == 0) {

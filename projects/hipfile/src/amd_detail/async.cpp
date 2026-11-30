@@ -8,7 +8,6 @@
 #include "context.h"
 #include "cooperative-copy.h"
 #include "device-guard.h"
-#include "file.h"
 #include "hip.h"
 #include "hipfile.h"
 #include "io.h"
@@ -201,7 +200,7 @@ transferChunks(AsyncOp *op)
                            static_cast<hoff_t>(op->copy_buffer_offset)};
     ssize_t        result = -hipFileInternalError;
     try {
-        result = op->copy->transfer(*Context<Sys>::get(), op->io_type, op->file->bufferedFd(), op->copy_size,
+        result = op->copy->transfer(*Context<Sys>::get(), op->io_type, *op->file, op->copy_size,
                                     op->copy_file_offset, op->copy_buffer_offset);
     }
     catch (...) {

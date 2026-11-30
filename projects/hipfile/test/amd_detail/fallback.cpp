@@ -4,6 +4,7 @@
  */
 
 #include "backend.h"
+#include "backend/fallback-file-io.h"
 #include "backend/fallback.h"
 #include "buffer.h"
 #include "context.h"
@@ -35,13 +36,15 @@
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
 #include <hip/driver_types.h>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
-#include <string>
 #include <sys/mman.h>
 #include <system_error>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 using namespace hipFile;
@@ -367,7 +370,105 @@ TEST_P(FallbackParam, FallbackIoAllocatesChunkSizedHostBounceBuffer)
     ASSERT_EQ(0, Fallback().io(io_type, file, buffer, 4096, 0, 0, chunk_size));
 }
 
+TEST_P(FallbackParam, AlignedChunkThenUnalignedShortIoRemainder)
+{
+    auto mock_file = std::make_shared<NiceMock<MFile>>();
+    ON_CALL(*mock_file, bufferedFd).WillByDefault(Return(3));
+    ON_CALL(*mock_file, unbufferedFd).WillByDefault(Return(4));
+    ON_CALL(*mock_file, dioMemAlign).WillByDefault(Return(4096));
+    ON_CALL(*mock_file, dioOffsetAlign).WillByDefault(Return(512));
+    alignas(4096) std::array<unsigned char, 512> staging{};
+    EXPECT_CALL(mcfg, fallback()).WillOnce(Return(true));
+    EXPECT_CALL(msys, mmap).WillOnce(Return(staging.data()));
+    EXPECT_CALL(msys, munmap);
+    EXPECT_CALL(mstats, addIo);
+    EXPECT_CALL(mhip, hipMemcpyWithStream).Times(2);
+    EXPECT_CALL(mhip, hipStreamSynchronize).Times(2);
+    if (io_type == IoType::Read) {
+        InSequence seq;
+        EXPECT_CALL(msys, pread(4, staging.data(), 512, 512)).WillOnce(Return(1));
+        EXPECT_CALL(msys, pread(3, staging.data(), 511, 513)).WillOnce(Return(511));
+    }
+    else {
+        InSequence seq;
+        EXPECT_CALL(msys, pwrite(4, staging.data(), 512, 512)).WillOnce(Return(1));
+        EXPECT_CALL(msys, fdatasync(4));
+        EXPECT_CALL(msys, pwrite(3, staging.data(), 511, 513)).WillOnce(Return(511));
+        EXPECT_CALL(msys, fdatasync(3));
+    }
+    // The GPU offset does not participate in the disk transfer.
+    EXPECT_EQ(Fallback().io(io_type, mock_file, buffer, 512, 512, 1, 512), 512);
+}
+
+TEST_P(FallbackParam, RejectsOverflowingFileRange)
+{
+    EXPECT_CALL(mcfg, fallback()).WillOnce(Return(true));
+    EXPECT_THROW(Fallback().io(io_type, file, buffer, 512, std::numeric_limits<hoff_t>::max(), 0),
+                 std::invalid_argument);
+}
+
 INSTANTIATE_TEST_SUITE_P(Fallback, FallbackParam, ::testing::Values(IoType::Read, IoType::Write));
+
+struct FallbackFileIoTest : public Test {
+    NiceMock<MFile>  file;
+    StrictMock<MSys> sys;
+    alignas(4096) std::array<unsigned char, 1024> data{};
+    FallbackFileIoTest()
+    {
+        ON_CALL(file, bufferedFd).WillByDefault(Return(3));
+        ON_CALL(file, unbufferedFd).WillByDefault(Return(4));
+        ON_CALL(file, dioMemAlign).WillByDefault(Return(4096));
+        ON_CALL(file, dioOffsetAlign).WillByDefault(Return(512));
+    }
+};
+
+TEST_F(FallbackFileIoTest, UsesBufferedFdWhenAnyDirectIoRequirementIsMissing)
+{
+    auto expect_buffered = [&](void *ptr, size_t count, hoff_t offset) {
+        EXPECT_CALL(sys, pread(3, ptr, count, offset)).WillOnce(Return(0));
+        EXPECT_EQ(FallbackFileIo(sys, file).transfer(IoType::Read, ptr, count, offset), 0);
+    };
+    expect_buffered(&data[1], 512, 0);
+    expect_buffered(data.data(), 511, 0);
+    expect_buffered(data.data(), 512, 1);
+    expect_buffered(data.data(), 0, 0);
+    ON_CALL(file, dioMemAlign).WillByDefault(Return(0));
+    expect_buffered(data.data(), 512, 0);
+    ON_CALL(file, dioMemAlign).WillByDefault(Return(4096));
+    ON_CALL(file, dioOffsetAlign).WillByDefault(Return(0));
+    expect_buffered(data.data(), 512, 0);
+    ON_CALL(file, dioOffsetAlign).WillByDefault(Return(512));
+    ON_CALL(file, unbufferedFd).WillByDefault(Return(std::nullopt));
+    expect_buffered(data.data(), 512, 0);
+}
+
+TEST_F(FallbackFileIoTest, RejectedDirectWriteUsesBufferedFdForRemainder)
+{
+    for (int error : std::array{EINVAL, EOPNOTSUPP}) {
+        InSequence     seq;
+        FallbackFileIo io{sys, file};
+        EXPECT_CALL(sys, pwrite(4, data.data(), 512, 0))
+            .WillOnce(Throw(std::system_error(error, std::generic_category())));
+        EXPECT_CALL(sys, pwrite(3, data.data(), 512, 0)).WillOnce(Return(512));
+        EXPECT_CALL(sys, fdatasync(3));
+        EXPECT_CALL(sys, pwrite(3, data.data(), 512, 512)).WillOnce(Return(512));
+        EXPECT_CALL(sys, fdatasync(3));
+        EXPECT_EQ(io.transfer(IoType::Write, data.data(), 512, 0), 512);
+        EXPECT_EQ(io.transfer(IoType::Write, data.data(), 512, 512), 512);
+    }
+}
+
+TEST_F(FallbackFileIoTest, PropagatesDiskAndSyncErrorsWithoutReplayingWrite)
+{
+    FallbackFileIo io{sys, file};
+    InSequence     seq;
+    EXPECT_CALL(sys, pwrite(4, data.data(), 512, 0))
+        .WillOnce(Throw(std::system_error(EIO, std::generic_category())));
+    EXPECT_THROW(io.transfer(IoType::Write, data.data(), 512, 0), std::system_error);
+    EXPECT_CALL(sys, pwrite(4, data.data(), 512, 0)).WillOnce(Return(512));
+    EXPECT_CALL(sys, fdatasync(4)).WillOnce(Throw(std::system_error(EINVAL, std::generic_category())));
+    EXPECT_THROW(io.transfer(IoType::Write, data.data(), 512, 0), std::system_error);
+}
 
 struct FallbackWrite : public FallbackIo {
 

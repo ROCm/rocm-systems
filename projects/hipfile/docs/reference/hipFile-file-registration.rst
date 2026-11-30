@@ -48,7 +48,7 @@ For example, the |roundtrip_verify|_  example first calls ``open_file()`` from |
     return 0;
   }
 
-Two file descriptors, a buffered file descriptor and an unbuffered file descriptor, are kept for the registered file. The unbuffered descriptor is used by the fastpath backend and the buffered descriptor is used by the fallback backend.
+Two file descriptors, a buffered file descriptor and an unbuffered file descriptor, are kept for the registered file. The fastpath uses the unbuffered descriptor. The fallback backend also uses it for aligned transfers through host staging memory. Other fallback transfers use the buffered descriptor.
 
 If the file doesn't support direct I/O and was not opened with ``O_DIRECT``, the unbuffered descriptor will not be available and fastpath will decline the I/O request. For more information on backend selection, see :doc:`/reference/hipFile-io-backends`.
 

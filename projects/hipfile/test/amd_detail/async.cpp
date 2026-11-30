@@ -73,8 +73,8 @@ struct InlinePool : IThreadPool {
 struct AsyncTest : public ::testing::Test {
     AsyncTest()
     {
-        ON_CALL(mhip, hipHostMalloc).WillByDefault(Return(storage.get()));
-        ON_CALL(mhip, hipHostGetDevicePointer).WillByDefault(Return(storage.get()));
+        ON_CALL(mhip, hipHostMalloc).WillByDefault(Return(&storage));
+        ON_CALL(mhip, hipHostGetDevicePointer).WillByDefault(Return(&storage));
         copy = std::make_unique<CooperativeCopy>(mhip);
         ON_CALL(*stream, ensureCooperativeCopy).WillByDefault(::testing::ReturnRef(*copy));
         configure(nonnull_stream(), true);
@@ -126,33 +126,36 @@ struct AsyncTest : public ::testing::Test {
     std::shared_ptr<NiceMock<MBuffer>>  buffer{std::make_shared<NiceMock<MBuffer>>()};
     std::shared_ptr<NiceMock<MFile>>    file{std::make_shared<NiceMock<MFile>>()};
     std::shared_ptr<NiceMock<MBackend>> backend{std::make_shared<NiceMock<MBackend>>()};
-    std::unique_ptr<CopyExchange>       storage{std::make_unique<CopyExchange>()};
-    std::unique_ptr<CooperativeCopy>    copy;
-    uint64_t                            slot{0};
-    size_t                              size{512};
-    hoff_t                              file_offset{0};
-    hoff_t                              buffer_offset{0};
-    ssize_t                             bytes{-1};
-    std::shared_ptr<AsyncOp>            queued;
+    alignas(4096) CopyExchange storage{};
+    std::unique_ptr<CooperativeCopy> copy;
+    uint64_t                         slot{0};
+    size_t                           size{512};
+    hoff_t                           file_offset{0};
+    hoff_t                           buffer_offset{0};
+    ssize_t                          bytes{-1};
+    std::shared_ptr<AsyncOp>         queued;
 };
 
 }
 
 TEST_F(AsyncTest, SecondReadUsesOtherSlotBeforeGpuAcknowledgesFirst)
 {
-    NiceMock<MSys>   sys;
-    auto            &first  = storage->slots.front();
-    auto            &second = storage->slots.back();
-    constexpr hoff_t start  = 17;
-    EXPECT_CALL(sys, pread(3, first.data.data(), 16_MiB, start)).WillOnce(Return(16_MiB));
-    EXPECT_CALL(sys, pread(3, second.data.data(), 1, start + 16_MiB))
+    NiceMock<MSys> sys;
+    auto          &first  = storage.slots.front();
+    auto          &second = storage.slots.back();
+    ON_CALL(*file, unbufferedFd).WillByDefault(Return(4));
+    ON_CALL(*file, dioMemAlign).WillByDefault(Return(4096));
+    ON_CALL(*file, dioOffsetAlign).WillByDefault(Return(512));
+    constexpr hoff_t start = 512;
+    EXPECT_CALL(sys, pread(4, storage.data.front().data(), 16_MiB, start)).WillOnce(Return(16_MiB));
+    EXPECT_CALL(sys, pread(4, storage.data.back().data(), 512, start + 16_MiB))
         .WillOnce([&](int, void *, size_t, off_t) {
             EXPECT_EQ(first.requested, 1U);
             EXPECT_EQ(first.count, 16_MiB);
             EXPECT_EQ(first.offset, 5U);
-            return 1;
+            return 512;
         });
-    EXPECT_EQ(copy->transfer(sys, IoType::Read, 3, 16_MiB + 1, start, 5), 16_MiB + 1);
+    EXPECT_EQ(copy->transfer(sys, IoType::Read, *file, 16_MiB + 512, start, 5), 16_MiB + 512);
     EXPECT_EQ(second.requested, 1U);
     EXPECT_EQ(second.offset, 16_MiB + 5);
 }
@@ -161,8 +164,8 @@ TEST_F(AsyncTest, InvalidReadCountNeverReachesKernel)
 {
     NiceMock<MSys> sys;
     EXPECT_CALL(sys, pread).WillOnce(Return(2));
-    EXPECT_THROW((void)copy->transfer(sys, IoType::Read, 3, 1, 0, 0), std::system_error);
-    EXPECT_EQ(storage->slots.front().requested, 0U);
+    EXPECT_THROW((void)copy->transfer(sys, IoType::Read, *file, 1, 0, 0), std::system_error);
+    EXPECT_EQ(storage.slots.front().requested, 0U);
 }
 
 TEST_F(AsyncTest, RunIoRecordsBytes)
@@ -299,7 +302,7 @@ TEST_F(AsyncTest, KernelLaunchFailureCancelsDeferredFallback)
         .WillOnce([this](const void *, dim3, dim3, void **, size_t, hipStream_t) {
             async_dispatch(queued.get());
             EXPECT_EQ(slot, 1u);
-            EXPECT_EQ(storage->ticket, 1u);
+            EXPECT_EQ(storage.ticket, 1u);
             throw Hip::RuntimeError(hipErrorInvalidDeviceFunction);
         });
     EXPECT_CALL(mhip, hipMemcpyWithStream).Times(0);

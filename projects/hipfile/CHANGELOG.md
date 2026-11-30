@@ -11,6 +11,7 @@
 
 ### Changed
 
+* Fallback reads and writes use direct I/O for aligned host staging buffers, file offsets, and chunk lengths when the file supports it. Other chunks use buffered I/O.
 * On registered streams that support wait values, asynchronous fallback I/O now overlaps file access with device copies through two 16 MiB pinned host buffers per stream. The copy kernel runs on the caller’s stream.
 
 * Fallback I/O operations now perform their device copies on a pool of per-GPU non-blocking streams instead of the default stream, so they no longer serialize against other work on the GPU's default (null) stream.

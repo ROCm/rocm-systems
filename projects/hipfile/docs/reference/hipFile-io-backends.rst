@@ -35,7 +35,9 @@ Fastpath will only return 100 if the file was open with ``O_DIRECT`` and if the 
 
 File offsets, buffer offsets, and I/O sizes must be aligned to the file system's direct I/O alignment for fastpath to return a score of 100.
 
-The fallback backend uses POSIX ``pread`` and ``pwrite`` system calls combined with ``hipMemcpy``. It will reject the I/O operation if the buffer type is not ``hipMemoryTypeDevice``.
+The fallback backend uses POSIX ``pread`` and ``pwrite`` system calls to transfer data through a host staging buffer. It accepts buffers of type ``hipMemoryTypeDevice``.
+
+Fallback uses ``O_DIRECT`` when a direct I/O descriptor is available and the staging address, file offset, and chunk length meet the file's alignment requirements. Unaligned chunks use buffered I/O. If the filesystem rejects a direct read or write with ``EINVAL`` or ``EOPNOTSUPP``, hipFile retries that chunk and completes the rest of the request using buffered I/O.
 
 I/O fails when both backends reject the request, or when a fastpath runtime error isn't eligible for automatic fallback retry. Fastpath rejects a request when:
 

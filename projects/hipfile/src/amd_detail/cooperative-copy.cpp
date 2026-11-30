@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: MIT
  */
+#include "backend/fallback-file-io.h"
 #include "context.h"
 #include "cooperative-copy.h"
 #include "hip.h"
@@ -10,12 +11,9 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cerrno>
 #include <span>
 #include <syslog.h>
-#include <system_error>
 #include <thread>
-#include <utility>
 
 namespace hipFile {
 
@@ -74,48 +72,6 @@ CooperativeCopy::resident(uint64_t ticket) const
     return std::atomic_ref<uint64_t>{host->resident}.load(std::memory_order_acquire) == ticket;
 }
 
-template <typename F>
-static auto
-retryInterrupted(F syscall)
-{
-    for (;;) {
-        try {
-            return syscall();
-        }
-        catch (const std::system_error &e) {
-            if (e.code().value() != EINTR) {
-                throw;
-            }
-        }
-    }
-}
-
-// A count published to the GPU must fit both the requested region and its pinned slot.
-static size_t
-checkedCount(ssize_t bytes, size_t requested)
-{
-    if (bytes < 0 || std::cmp_greater(bytes, requested)) {
-        throw std::system_error(EIO, std::generic_category());
-    }
-    return static_cast<size_t>(bytes);
-}
-
-static size_t
-readChunk(const Sys &sys, int fd, std::span<unsigned char> data, int64_t offset)
-{
-    const auto bytes = retryInterrupted([&] { return sys.pread(fd, data.data(), data.size(), offset); });
-    return checkedCount(bytes, data.size());
-}
-
-static size_t
-writeChunk(const Sys &sys, int fd, std::span<unsigned char> data, int64_t offset)
-{
-    const auto bytes = retryInterrupted([&] { return sys.pwrite(fd, data.data(), data.size(), offset); });
-    const auto count = checkedCount(bytes, data.size());
-    retryInterrupted([&] { sys.fdatasync(fd); });
-    return count;
-}
-
 static void
 requestCopy(CopySlot &slot, size_t offset, size_t count)
 {
@@ -125,22 +81,21 @@ requestCopy(CopySlot &slot, size_t offset, size_t count)
 }
 
 ssize_t
-CooperativeCopy::transfer(Sys &sys, IoType type, int fd, size_t size, int64_t file_offset,
+CooperativeCopy::transfer(Sys &sys, IoType type, const IFile &file, size_t size, int64_t file_offset,
                           size_t buffer_offset)
 {
-    size_t completed = 0;
+    FallbackFileIo file_io{sys, file};
+    size_t         completed = 0;
     if (size == 0) {
-        auto empty = std::span{host->slots.front().data}.first(0);
-        return static_cast<ssize_t>(type == IoType::Read ? readChunk(sys, fd, empty, file_offset)
-                                                         : writeChunk(sys, fd, empty, file_offset));
+        return file_io.transfer(type, host->data.front().data(), 0, file_offset);
     }
     if (type == IoType::Read) {
         for (size_t index = 0; completed < size; index ^= 1U) {
             auto &slot = host->slots[index];
             waitFor(slot.requested, 0);
             const size_t count = std::min(CopySlot::Capacity, size - completed);
-            const auto   bytes = readChunk(sys, fd, std::span{slot.data}.first(count),
-                                           file_offset + static_cast<int64_t>(completed));
+            const auto   bytes = static_cast<size_t>(file_io.transfer(
+                type, host->data[index].data(), count, file_offset + static_cast<int64_t>(completed)));
             if (bytes == 0) {
                 break;
             }
@@ -163,10 +118,10 @@ CooperativeCopy::transfer(Sys &sys, IoType type, int fd, size_t size, int64_t fi
         for (size_t index = 0; completed < size; index ^= 1U) {
             auto &slot = host->slots[index];
             waitFor(slot.requested, 0);
-            auto remaining = std::span{slot.data}.first(slot.count);
+            auto remaining = std::span{host->data[index]}.first(slot.count);
             while (!remaining.empty()) {
-                const auto bytes =
-                    writeChunk(sys, fd, remaining, file_offset + static_cast<int64_t>(completed));
+                const auto bytes = static_cast<size_t>(file_io.transfer(
+                    type, remaining.data(), remaining.size(), file_offset + static_cast<int64_t>(completed)));
                 if (bytes == 0) {
                     return static_cast<ssize_t>(completed);
                 }

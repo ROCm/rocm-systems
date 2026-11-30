@@ -8,6 +8,7 @@
 #include "configuration.h"
 #include "context.h"
 #include "device-guard.h"
+#include "fallback-file-io.h"
 #include "fallback.h"
 #include "file.h"
 #include "hip.h"
@@ -21,6 +22,7 @@
 #include <cstdint>
 #include <hip/driver_types.h>
 #include <hip/hip_runtime_api.h>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <sys/mman.h>
@@ -33,6 +35,62 @@ using namespace hipFile;
 using std::min;
 using std::shared_ptr;
 using std::unique_ptr;
+
+FallbackFileIo::FallbackFileIo(const Sys &system, const IFile &file)
+    : sys{system}, buffered_fd{file.bufferedFd()}, direct_fd{file.unbufferedFd()},
+      memory_alignment{file.dioMemAlign()}, offset_alignment{file.dioOffsetAlign()}
+{
+}
+
+template <typename F>
+static auto
+retryInterrupted(F syscall)
+{
+    for (;;) {
+        try {
+            return syscall();
+        }
+        catch (const std::system_error &e) {
+            if (e.code().value() != EINTR) {
+                throw;
+            }
+        }
+    }
+}
+
+ssize_t
+FallbackFileIo::transfer(IoType type, void *data, size_t count, hoff_t offset)
+{
+    // Check the actual segment on every call: a short transfer can change all three alignments.
+    const bool aligned = count != 0 && offset_alignment != 0 && memory_alignment != 0 &&
+                         offset % offset_alignment == 0 && count % offset_alignment == 0 &&
+                         reinterpret_cast<uintptr_t>(data) % memory_alignment == 0;
+    int  fd      = aligned && direct_fd ? *direct_fd : buffered_fd;
+    auto perform = [&] {
+        return type == IoType::Read ? sys.pread(fd, data, count, offset)
+                                    : sys.pwrite(fd, data, count, offset);
+    };
+    ssize_t bytes{};
+    try {
+        bytes = retryInterrupted(perform);
+    }
+    catch (const std::system_error &e) {
+        // Some filesystems cannot report DIO alignment or reject DIO for particular extents.
+        if (fd == buffered_fd || (e.code().value() != EINVAL && e.code().value() != EOPNOTSUPP)) {
+            throw;
+        }
+        direct_fd.reset();
+        fd    = buffered_fd;
+        bytes = retryInterrupted(perform);
+    }
+    if (bytes < 0 || std::cmp_greater(bytes, count)) {
+        throw std::system_error(EIO, std::generic_category());
+    }
+    if (type == IoType::Write) {
+        retryInterrupted([&] { sys.fdatasync(fd); });
+    }
+    return bytes;
+}
 
 BounceStream::BounceStream(int _device_id, hipStream_t _stream) : device_id{_device_id}, stream{_stream}
 {
@@ -137,7 +195,8 @@ Fallback::_io_impl(IoType type, std::shared_ptr<IFile> file, std::shared_ptr<IBu
 
     size = min(size, hipFile::getMaxRwCount());
 
-    if (!paramsValid(buffer, size, file_offset, buffer_offset)) {
+    if (!paramsValid(buffer, size, file_offset, buffer_offset) ||
+        std::cmp_greater(size, std::numeric_limits<hoff_t>::max() - file_offset)) {
         throw std::invalid_argument("The selected file or buffer region is invalid");
     }
 
@@ -150,7 +209,8 @@ Fallback::_io_impl(IoType type, std::shared_ptr<IFile> file, std::shared_ptr<IBu
     auto                                stream_holder = bounce_stream_pool.getStream(buffer->getGpuId());
     hipStream_t                         stream        = stream_holder->stream;
 
-    ssize_t total_io_bytes = 0;
+    FallbackFileIo file_io{*Context<Sys>::get(), *file};
+    ssize_t        total_io_bytes = 0;
     do {
         auto    count                  = min(chunk_size, size - static_cast<size_t>(total_io_bytes));
         auto    offset                 = file_offset + total_io_bytes;
@@ -161,8 +221,7 @@ Fallback::_io_impl(IoType type, std::shared_ptr<IFile> file, std::shared_ptr<IBu
         try {
             switch (type) {
                 case IoType::Read:
-                    io_bytes =
-                        Context<Sys>::get()->pread(file->bufferedFd(), bounce_buffer.get(), count, offset);
+                    io_bytes = file_io.transfer(type, bounce_buffer.get(), count, offset);
                     if (io_bytes > 0) {
                         Context<Hip>::get()->hipMemcpyWithStream(device_buffer_position, bounce_buffer.get(),
                                                                  static_cast<size_t>(io_bytes),
@@ -174,9 +233,7 @@ Fallback::_io_impl(IoType type, std::shared_ptr<IFile> file, std::shared_ptr<IBu
                     Context<Hip>::get()->hipMemcpyWithStream(bounce_buffer.get(), device_buffer_position,
                                                              count, hipMemcpyDeviceToHost, stream);
                     Context<Hip>::get()->hipStreamSynchronize(stream);
-                    io_bytes =
-                        Context<Sys>::get()->pwrite(file->bufferedFd(), bounce_buffer.get(), count, offset);
-                    Context<Sys>::get()->fdatasync(file->bufferedFd());
+                    io_bytes = file_io.transfer(type, bounce_buffer.get(), count, offset);
                     break;
                 default:
                     throw std::runtime_error("Invalid IO type");
