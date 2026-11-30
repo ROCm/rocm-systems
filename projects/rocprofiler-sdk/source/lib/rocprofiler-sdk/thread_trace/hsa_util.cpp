@@ -26,7 +26,7 @@
 #include "lib/rocprofiler-sdk/agent.hpp"
 #include "lib/rocprofiler-sdk/hsa/queue_controller.hpp"
 #include "lib/rocprofiler-sdk/kfd/resource.hpp"
-#include "lib/rocprofiler-sdk/registration.hpp"
+#include "lib/rocprofiler-sdk/thread_trace/shared_trace_resources.hpp"
 
 #include <atomic>
 #include <cstring>
@@ -99,7 +99,7 @@ att_signal_t::att_signal_t(const std::shared_ptr<kfd_memory_pool_t>& kfd_memory)
 
 att_signal_t::~att_signal_t()
 {
-    if(_kfd_signal || _hsa_signal.handle == 0 || registration::get_fini_status() > 0) return;
+    if(_kfd_signal || _hsa_signal.handle == 0 || !can_release_hsa_resources()) return;
     wait();
     auto status = CHECK_NOTNULL(hsa::get_core_table())->hsa_signal_destroy_fn(_hsa_signal);
     ROCP_CI_LOG_IF(WARNING, status != HSA_STATUS_SUCCESS)
@@ -152,13 +152,11 @@ make_signal(const att_queue_t& queue)
 
 att_queue_ptr_t
 make_att_queue(rocprofiler_agent_id_t             agent_id,
-               size_t                             buffer_size,
+               size_t                             staging_size,
                size_t                             num_buffers,
                std::shared_ptr<kfd_memory_pool_t> kfd_memory,
                size_t                             max_copy_size)
 {
-    const size_t copy_size = max_copy_size > 0 ? max_copy_size : buffer_size;
-
     auto  result     = std::make_unique<att_queue_t>();
     auto& queue      = *result;
     queue.agent_id   = agent_id;
@@ -166,13 +164,13 @@ make_att_queue(rocprofiler_agent_id_t             agent_id,
 
     if(queue.kfd_memory)
     {
-        queue.kfd_copy_queue = kfd_copy_queue_t::create(queue.kfd_memory, copy_size);
+        queue.kfd_copy_queue = kfd_copy_queue_t::create(queue.kfd_memory, max_copy_size);
         if(!queue.kfd_copy_queue) return nullptr;
         queue.submit_fn = kfd_submit;
         queue.cpu_buffers.resize(num_buffers, nullptr);
         for(auto& memory : queue.cpu_buffers)
         {
-            memory = queue.kfd_memory->allocate(buffer_size, kfd_memory_kind_t::host);
+            memory = queue.kfd_memory->allocate(staging_size, kfd_memory_kind_t::host);
             if(!memory) return nullptr;
         }
         return result;
@@ -199,7 +197,7 @@ make_att_queue(rocprofiler_agent_id_t             agent_id,
     queue.cpu_buffers.resize(num_buffers, nullptr);
     for(auto& memory : queue.cpu_buffers)
     {
-        status = ext->hsa_amd_memory_pool_allocate_fn(cache->cpu_pool(), buffer_size, 0, &memory);
+        status = ext->hsa_amd_memory_pool_allocate_fn(cache->cpu_pool(), staging_size, 0, &memory);
         ROCP_FATAL_IF(status != HSA_STATUS_SUCCESS) << "Failed to allocate thread trace memory";
         status = ext->hsa_amd_agents_allow_access_fn(1, &queue.near_cpu, nullptr, memory);
         ROCP_FATAL_IF(status != HSA_STATUS_SUCCESS) << "Failed to allow CPU access";
@@ -220,7 +218,7 @@ att_queue_t::~att_queue_t()
         for(auto* memory : cpu_buffers)
             kfd_memory->deallocate(memory);
     }
-    else if(registration::get_fini_status() <= 0)
+    else if(can_release_hsa_resources())
     {
         auto* ext = CHECK_NOTNULL(hsa::get_amd_ext_table());
         for(auto* memory : cpu_buffers)
@@ -235,13 +233,13 @@ att_queue_t::~att_queue_t()
 void
 att_queue_close(att_queue_t& queue)
 {
-    hsa_queue_t* retired = nullptr;
+    auto* retired = static_cast<hsa_queue_t*>(nullptr);
     {
         auto lock       = std::unique_lock{queue.submit_mutex};
         queue.submit_fn = nullptr;
         retired         = std::exchange(queue.hsa_queue, nullptr);
     }
-    if(retired && registration::get_fini_status() <= 0)
+    if(retired && can_release_hsa_resources())
     {
         auto status = CHECK_NOTNULL(hsa::get_core_table())->hsa_queue_destroy_fn(retired);
         ROCP_CI_LOG_IF(WARNING, status != HSA_STATUS_SUCCESS)

@@ -667,23 +667,9 @@ start_context(rocprofiler_context_id_t context_id)
                               ROCPROFILER_CALLBACK_TRACING_KERNEL_DISPATCH))
         rocprofiler::kfd::arm_dispatch_log_sessions();
 
-    if(cfg->device_thread_trace)
-    {
-        auto att_status = cfg->device_thread_trace->start_context();
-        if(att_status != ROCPROFILER_STATUS_SUCCESS)
-        {
-            cfg->device_thread_trace->release_claimed_agents();
-            if(active_contexts.at(idx).compare_exchange_strong(cfg, nullptr))
-            {
-                get_num_active_contexts().fetch_sub(1, std::memory_order_release);
-                rocprofiler::hsa::queue_interposition::
-                    notify_queue_interposition_consumer_context_stopped(cfg);
-            }
-            return att_status;
-        }
-    }
     if(cfg->dispatch_counter_collection) rocprofiler::counters::start_context(cfg);
     if(cfg->dispatch_spm) status = rocprofiler::spm::start_context(cfg);
+    if(cfg->device_thread_trace) cfg->device_thread_trace->start_context();
     if(cfg->dispatch_thread_trace) cfg->dispatch_thread_trace->start_context();
 
     // Released before the services below: start_agent_ctx() calls the tool's profile callback
@@ -867,6 +853,7 @@ deactivate_client_contexts(rocprofiler_client_id_t client_id)
         {
             if(itr.compare_exchange_strong(itr_v, nullptr))
             {
+                if(itr_v->device_thread_trace) itr_v->device_thread_trace->release_claimed_agents();
                 rocprofiler::hsa::queue_interposition::
                     notify_queue_interposition_consumer_context_stopped(itr_v);
             }

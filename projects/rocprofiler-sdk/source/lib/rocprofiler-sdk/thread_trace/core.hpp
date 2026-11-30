@@ -210,13 +210,17 @@ public:
     DeviceThreadTracer();
     ~DeviceThreadTracer() = default;
 
-    /// Initializes shared resources needed by device-wide tracing.
+    /// Starts tracing on the configured agents. The caller must hold the claim from
+    /// try_claim_agents().
+    void start_context();
+    void stop_context();
+    void resource_init();
+    void resource_deinit();
+
+    /// Claims the configured agents for device tracing. stop_context(), resource_deinit()
+    /// and release_claimed_agents() release the claim.
     rocprofiler_status_t try_claim_agents();
     void                 release_claimed_agents();
-    rocprofiler_status_t start_context();
-    void                 stop_context();
-    void                 resource_init();
-    void                 resource_deinit();
 
     bool intersects(const DispatchThreadTracer& rhs) const;
     bool intersects(const DeviceThreadTracer& rhs) const;
@@ -238,8 +242,6 @@ public:
     const auto& get_agents() const { return agents; }
 
 private:
-    rocprofiler_status_t try_claim_agents_locked();
-
     std::map<rocprofiler_agent_id_t, std::unique_ptr<ThreadTracerAgent>> agents{};
     std::map<rocprofiler_agent_id_t, thread_trace_parameter_pack>        params{};
 

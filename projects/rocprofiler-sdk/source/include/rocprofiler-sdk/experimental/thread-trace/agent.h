@@ -42,7 +42,8 @@ ROCPROFILER_EXTERN_C_INIT
  * target disjoint agents, regardless of whether they use device or dispatch tracing.
  * Output buffers and the internal submission queue are shared by contexts targeting an agent.
  * Starting a device ATT context on an agent with in-flight traced dispatches from a
- * stopped dispatch ATT context returns ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT.
+ * stopped dispatch ATT context returns ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT until those
+ * dispatches complete.
  *
  * @param [in] context_id context id
  * @param [in] parameters List of ATT-specific parameters.

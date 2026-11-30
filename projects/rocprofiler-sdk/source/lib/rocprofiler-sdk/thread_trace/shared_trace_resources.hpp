@@ -79,8 +79,8 @@ struct trace_resource_requirements_t
 };
 
 // Tracks mutual exclusion between an active device trace (top bit) and in-flight
-// dispatch packets (lower 63 bits) on one agent. Shared between the manager entry
-// (for deferred CODE_OBJECT device starts) and AgentTraceResources.
+// dispatch packets (lower 63 bits) on one agent. Held by the manager entry, so a device
+// context can claim the agent before its resources exist, and by AgentTraceResources.
 struct agent_activity_state_t
 {
     static constexpr uint64_t DEVICE_ACTIVE_BIT = uint64_t{1} << 63;
@@ -180,6 +180,11 @@ private:
 };
 
 using agent_trace_resources_ptr_t = std::shared_ptr<AgentTraceResources>;
+
+// ROCr queues, signals and memory can only be released until finalization completes.
+// Owners that outlive it leave those resources to the runtime.
+bool
+can_release_hsa_resources();
 
 // Register all requirements before the first acquire. Registration is combined
 // because the output slots and queue have the same per-agent lifetime.

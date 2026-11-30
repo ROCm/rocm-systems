@@ -103,10 +103,10 @@ public:
 
         if(entry.resources)
         {
-            bool fits =
+            auto fits = bool{
                 output_slot_count <= output_slot_sizes.size() &&
                 staging_slot_count <= entry.requirements.staging_slot_count &&
-                (staging_slot_count == 0 || buffer_size <= entry.requirements.max_staging_size);
+                (staging_slot_count == 0 || buffer_size <= entry.requirements.max_staging_size)};
             for(uint64_t slot = 0; fits && slot < output_slot_count; ++slot)
                 fits = requested_output_sizes.at(slot) <= output_slot_sizes.at(slot);
 
@@ -187,7 +187,7 @@ private:
 SharedTraceResourceManager&
 get_manager()
 {
-    static auto* manager = common::static_object<SharedTraceResourceManager>::construct();
+    static auto*& manager = common::static_object<SharedTraceResourceManager>::construct();
     return *CHECK_NOTNULL(manager);
 }
 
@@ -285,17 +285,16 @@ AgentTraceResources::AgentTraceResources(rocprofiler_agent_id_t                 
 
 AgentTraceResources::~AgentTraceResources()
 {
-    // Close the queues while all command, signal and trace allocations are still owned.
-    close_submission_queue();
-    if(const auto& copy_queue = kfd_copy_queue()) copy_queue->close();
+    // The queue closes its engines before the output slots they reference are released.
+    auto kfd_mem = kfd_memory();
+    m_queue.reset();
 
-    const auto& kfd_mem = kfd_memory();
     for(auto& buffer : m_output_buffers)
     {
         if(!buffer.raw) continue;
         if(kfd_mem)
             kfd_mem->deallocate(buffer.raw);
-        else if(buffer.free_fn && registration::get_fini_status() <= 0)
+        else if(buffer.free_fn && can_release_hsa_resources())
             buffer.free_fn(buffer.raw);
     }
 }
@@ -414,6 +413,12 @@ AgentTraceResources::try_acquire_dispatch_slot()
 {
     if(!m_activity || !m_activity->try_acquire_dispatch_slot()) return {};
     return dispatch_slot_guard_t{m_activity};
+}
+
+bool
+can_release_hsa_resources()
+{
+    return registration::get_fini_status() <= 0;
 }
 
 rocprofiler_status_t

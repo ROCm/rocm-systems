@@ -132,7 +132,7 @@ using att_queue_ptr_t = std::unique_ptr<att_queue_t>;
 
 att_queue_ptr_t
 make_att_queue(rocprofiler_agent_id_t             agent_id,
-               size_t                             buffer_size,
+               size_t                             staging_size,
                size_t                             num_buffers,
                std::shared_ptr<kfd_memory_pool_t> kfd_memory,
                size_t                             max_copy_size);

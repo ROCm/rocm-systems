@@ -186,9 +186,12 @@ start_threads(rocprofiler_thread_trace_shader_data_callback_t cb_fn,
     auto restore_backend = test::force_hsa_backend();
 
     // Each harness run wants its own queue, so drop whatever a previous one left behind.
+    // Shared capacity is twice the trace's own buffer size, as when a larger context
+    // targets the same agent.
     free_shared_trace_resources();
-    register_shared_trace_requirements(
-        agent_id, params.buffer_size, params.num_buffers, params.shader_engine_mask);
+    EXPECT_EQ(register_shared_trace_requirements(
+                  agent_id, 2 * params.buffer_size, params.num_buffers, params.shader_engine_mask),
+              ROCPROFILER_STATUS_SUCCESS);
 
     auto resources               = acquire_shared_trace_resources(agent_id);
     resources->queue().submit_fn = submit_fn;
@@ -317,8 +320,10 @@ TEST(thread_trace, final_drain_preserves_data_and_end)
     };
     for(auto status : {HSA_STATUS_SUCCESS, HSA_STATUS_ERROR_OUT_OF_RESOURCES, HSA_STATUS_ERROR})
     {
-        for(size_t size : {0u, 256u})
+        // The last size fits the shared staging buffers but exceeds the trace's own buffer size.
+        for(size_t size : {size_t{0}, size_t{256}, MOCK_BUFFER_SIZE + 1})
         {
+            const bool oversized = size > MOCK_BUFFER_SIZE;
             SCOPED_TRACE(::testing::Message() << status << ", bytes=" << size);
             auto state = callback_state{};
             auto bytes = std::vector<unsigned char>(size, 0x5A);
@@ -333,7 +338,7 @@ TEST(thread_trace, final_drain_preserves_data_and_end)
                 threads.join_all();
             };
 #if defined(ROCPROFILER_CI)
-            if(status == HSA_STATUS_ERROR)
+            if(status == HSA_STATUS_ERROR || (status == HSA_STATUS_SUCCESS && oversized))
             {
                 EXPECT_DEATH(run(), "Discarding ATT drain payload");
                 continue;
@@ -341,7 +346,7 @@ TEST(thread_trace, final_drain_preserves_data_and_end)
 #endif
             run();
             EXPECT_EQ(state.end_count, 1);
-            EXPECT_EQ(state.tail_size, status == HSA_STATUS_SUCCESS ? size : 0);
+            EXPECT_EQ(state.tail_size, status == HSA_STATUS_SUCCESS && !oversized ? size : 0);
             EXPECT_EQ(state.flags,
                       ROCPROFILER_THREAD_TRACE_SHADER_DATA_FLAGS_END |
                           (status == HSA_STATUS_ERROR_OUT_OF_RESOURCES

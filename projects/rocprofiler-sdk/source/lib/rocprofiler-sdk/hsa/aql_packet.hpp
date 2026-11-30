@@ -200,8 +200,7 @@ struct TraceMemoryPool
     decltype(hsa_amd_memory_pool_free)*     free_fn{};
     decltype(hsa_memory_copy)*              api_copy_fn{};
 
-    std::shared_ptr<kfd::kfd_memory_pool_t>   kfd_memory{};
-    std::shared_ptr<kfd::kfd_copy_queue_t>    kfd_copy_queue{};
+    // Owns the KFD/ROCr backend and the output slots; retained for as long as the pool.
     thread_trace::agent_trace_resources_ptr_t resources{};
 
     aqlprofile_handle_t handle{};

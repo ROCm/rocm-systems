@@ -104,6 +104,25 @@ rocprofiler_add_integration_execute_test(
     ENVIRONMENT "ATT_NUM_CONTEXTS=400"
     DISABLED ${IS_DISABLED})
 
+# Same tests on the HSA queue/signal backend, where each resource set owns an HSA queue.
+rocprofiler_add_integration_execute_test(
+    thread-trace-api-many-contexts-hsa-fallback-test
+    TARGET thread-trace-test-app
+    TIMEOUT 60
+    LABELS "integration-tests"
+    PRELOAD "$<TARGET_FILE:thread-trace-agent-tool>"
+    ENVIRONMENT "ATT_NUM_CONTEXTS=400;ROCPROFILER_SQTT_FORCE_HSA=1"
+    DISABLED ${IS_DISABLED})
+
+rocprofiler_add_integration_execute_test(
+    thread-trace-api-many-contexts-dispatch-hsa-fallback-test
+    TARGET thread-trace-test-app
+    TIMEOUT 60
+    LABELS "integration-tests"
+    PRELOAD "$<TARGET_FILE:thread-trace-single-tool>"
+    ENVIRONMENT "ATT_NUM_CONTEXTS=400;ROCPROFILER_SQTT_FORCE_HSA=1"
+    DISABLED ${IS_DISABLED})
+
 # Test occupancy mode
 rocprofiler_add_integration_execute_test(
     thread-trace-api-extra-args

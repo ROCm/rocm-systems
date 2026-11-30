@@ -55,6 +55,8 @@ rocprofiler_create_context(rocprofiler_context_id_t* context_id) ROCPROFILER_API
  *
  * @param [in] context_id Identifier for context to be activated
  * @return ::rocprofiler_status_t
+ * @retval ::ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT A service of the context conflicts with
+ * an active context, or with work still in flight from a stopped context
  */
 rocprofiler_status_t
 rocprofiler_start_context(rocprofiler_context_id_t context_id) ROCPROFILER_API;

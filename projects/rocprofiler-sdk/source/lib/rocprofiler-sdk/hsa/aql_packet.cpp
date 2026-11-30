@@ -24,7 +24,6 @@
 #include "lib/common/logging.hpp"
 #include "lib/rocprofiler-sdk/hsa/agent_cache.hpp"
 #include "lib/rocprofiler-sdk/kfd/resource.hpp"
-#include "lib/rocprofiler-sdk/registration.hpp"
 #include "lib/rocprofiler-sdk/spm/decode.hpp"
 #include "lib/rocprofiler-sdk/spm/interface.hpp"
 #include "lib/rocprofiler-sdk/thread_trace/dl.hpp"
@@ -165,9 +164,9 @@ TraceMemoryPool::Alloc(void** ptr, size_t size, desc_t flags, void* data)
         return (*ptr != nullptr) ? HSA_STATUS_SUCCESS : HSA_STATUS_ERROR_OUT_OF_RESOURCES;
     }
 
-    if(pool.kfd_memory)
+    if(const auto& kfd_memory = pool.resources->kfd_memory())
     {
-        *ptr = pool.kfd_memory->allocate(size, kfd::kfd_memory_kind_t::host);
+        *ptr = kfd_memory->allocate(size, kfd::kfd_memory_kind_t::host);
         return (*ptr || size == 0) ? HSA_STATUS_SUCCESS : HSA_STATUS_ERROR_OUT_OF_RESOURCES;
     }
 
@@ -182,18 +181,16 @@ TraceMemoryPool::Alloc(void** ptr, size_t size, desc_t flags, void* data)
 void
 TraceMemoryPool::Free(void* ptr, void* data)
 {
-    if(ptr == nullptr) return;
-
     assert(data);
     auto& pool = *reinterpret_cast<TraceMemoryPool*>(data);
 
     // Output buffers are borrowed from the retained per-agent resource handle.
     // AQLProfile still invokes this callback for them, so skip the per-packet free.
-    if(pool.resources && pool.resources->owns_output_buffer(ptr)) return;
+    if(pool.resources->owns_output_buffer(ptr)) return;
 
-    if(pool.kfd_memory)
-        pool.kfd_memory->deallocate(ptr);
-    else if(pool.free_fn && registration::get_fini_status() <= 0)
+    if(const auto& kfd_memory = pool.resources->kfd_memory())
+        kfd_memory->deallocate(ptr);
+    else if(pool.free_fn && thread_trace::can_release_hsa_resources())
         pool.free_fn(ptr);
 }
 
@@ -213,12 +210,12 @@ TraceMemoryPool::Copy(void* dst, const void* src, size_t size, void* data)
 
     if(size == 0) return HSA_STATUS_SUCCESS;
     if(!dst || !src) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-    if(pool.kfd_memory)
+    if(const auto& kfd_memory = pool.resources->kfd_memory())
     {
-        if(pool.kfd_memory->is_device_pointer(src))
+        if(kfd_memory->is_device_pointer(src))
         {
-            if(!pool.kfd_copy_queue || !pool.kfd_copy_queue->copy(dst, src, size))
-                return HSA_STATUS_ERROR;
+            const auto& copy_queue = pool.resources->kfd_copy_queue();
+            if(!copy_queue || !copy_queue->copy(dst, src, size)) return HSA_STATUS_ERROR;
         }
         else
             std::memcpy(dst, src, size);

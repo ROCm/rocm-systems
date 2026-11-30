@@ -138,12 +138,7 @@ ThreadTraceAQLPacketFactory::ThreadTraceAQLPacketFactory(
     // Retaining the owner keeps the output slots alive for as long as any packet
     // built from this factory can reference them.
     this->tracepool.resources = std::move(resources);
-    if(this->tracepool.resources->kfd_memory())
-    {
-        this->tracepool.kfd_memory     = this->tracepool.resources->kfd_memory();
-        this->tracepool.kfd_copy_queue = this->tracepool.resources->kfd_copy_queue();
-    }
-    else
+    if(!this->tracepool.resources->kfd_memory())
     {
         const auto* agent =
             CHECK_NOTNULL(agent::get_agent_cache(rocprofiler::agent::get_agent(agent_id)));

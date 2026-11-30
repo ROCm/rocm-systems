@@ -25,6 +25,9 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 - `rocprof-attach -t/--attach-tool-library` is now optional. A tool library given with `-t` or `ROCPROF_ATTACH_TOOL_LIBRARY` is used exactly as given and is interpreted in the target's filesystem. `rocprofv3 --attach` now honors a user-set `ROCPROF_ATTACH_TOOL_LIBRARY`.
 - A user-set `ROCP_TOOL_LIBRARIES` is ignored in attach mode, with a warning. Use `-t` or `ROCPROF_ATTACH_TOOL_LIBRARY` to attach a custom tool library.
 - `rocprof-attach` reports a clear error before touching the target when the target's rocprofiler-sdk attach library predates attachment through the `rocp-bg-attach` thread.
+- Thread trace contexts that target the same GPU agent now share one set of output buffers, CPU staging buffers, and one submission queue, instead of allocating them per context.
+  - `rocprofiler_start_context` returns `ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT` when a thread trace context targets an agent that another active thread trace context already targets, whether device or dispatch (previously only two dispatch contexts conflicted), or when a device thread trace context starts while traced dispatches from a stopped dispatch thread trace context are still in flight on that agent.
+  - `rocprofiler_configure_device_thread_trace_service` and `rocprofiler_configure_dispatch_thread_trace_service` return `ROCPROFILER_STATUS_ERROR_OUT_OF_RESOURCES` when the requested buffers exceed the capacity of the resources already initialized for the agent.
 
 ### Resolved issues
 

@@ -125,8 +125,9 @@ TEST(thread_trace, resource_creation)
         auto       params   = thread_trace::thread_trace_parameter_pack{};
         const auto agent_id = CHECK_NOTNULL(agent.get_rocp_agent())->id;
 
-        thread_trace::register_shared_trace_requirements(
-            agent_id, params.buffer_size, params.num_buffers);
+        ASSERT_EQ(thread_trace::register_shared_trace_requirements(
+                      agent_id, params.buffer_size, params.num_buffers),
+                  ROCPROFILER_STATUS_SUCCESS);
         auto resources = thread_trace::acquire_shared_trace_resources(agent_id);
 
         aql::ThreadTraceAQLPacketFactory factory(agent_id, params, resources);
@@ -210,12 +211,14 @@ TEST(thread_trace, shared_buffer_reuse)
     // to the larger size, but the extra slots stay at the size that actually reaches them.
     constexpr uint64_t kLarge = 0x2000000;
     constexpr uint64_t kSmall = 0x1000000;
-    thread_trace::register_shared_trace_requirements(agent_id, kLarge, 1);
-    thread_trace::register_shared_trace_requirements(agent_id, kSmall, 3);
+    using thread_trace::register_shared_trace_requirements;
+    ASSERT_EQ(register_shared_trace_requirements(agent_id, kLarge, 1), ROCPROFILER_STATUS_SUCCESS);
+    ASSERT_EQ(register_shared_trace_requirements(agent_id, kSmall, 3), ROCPROFILER_STATUS_SUCCESS);
     auto requested_sizes = std::vector<uint64_t>{kLarge, kSmall, kSmall};
     if(agent.get_rocp_agent()->num_shader_banks > 1)
     {
-        thread_trace::register_shared_trace_requirements(agent_id, kSmall, 3, 0x3);
+        ASSERT_EQ(register_shared_trace_requirements(agent_id, kSmall, 3, 0x3),
+                  ROCPROFILER_STATUS_SUCCESS);
         requested_sizes.insert(requested_sizes.end(), 2, kSmall / 2);
     }
     auto resources      = thread_trace::acquire_shared_trace_resources(agent_id);
@@ -314,13 +317,13 @@ TEST(thread_trace, shared_resource_handoff_across_contexts)
 
     thread_trace::start_active_contexts();
 
-    ASSERT_EQ(tracer_large.start_context(), ROCPROFILER_STATUS_SUCCESS);
-    EXPECT_EQ(tracer_small.start_context(), ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT);
-    tracer_large.stop_context();
+    ASSERT_EQ(rocprofiler_start_context(ctx_large), ROCPROFILER_STATUS_SUCCESS);
+    EXPECT_EQ(rocprofiler_start_context(ctx_small), ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT);
+    ASSERT_EQ(rocprofiler_stop_context(ctx_large), ROCPROFILER_STATUS_SUCCESS);
     EXPECT_GT(callbacks_large, 0u);
 
-    ASSERT_EQ(tracer_small.start_context(), ROCPROFILER_STATUS_SUCCESS);
-    tracer_small.stop_context();
+    ASSERT_EQ(rocprofiler_start_context(ctx_small), ROCPROFILER_STATUS_SUCCESS);
+    ASSERT_EQ(rocprofiler_stop_context(ctx_small), ROCPROFILER_STATUS_SUCCESS);
     EXPECT_GT(callbacks_small, 0u);
 
     tracer_small.resource_deinit();
@@ -514,10 +517,6 @@ TEST(thread_trace, exec_mask_configure)
                         tracer.resource_init();
                         const auto& pack = tracer.get_agents().at(rocp_agent->id)->params;
                         EXPECT_EQ(pack.exec_mask_trace, enabled);
-                        thread_trace::register_shared_trace_requirements(rocp_agent->id,
-                                                                         pack.buffer_size,
-                                                                         pack.num_buffers,
-                                                                         pack.shader_engine_mask);
                         auto resources =
                             thread_trace::acquire_shared_trace_resources(rocp_agent->id);
                         aql::ThreadTraceAQLPacketFactory factory(rocp_agent->id, pack, resources);
@@ -577,6 +576,9 @@ TEST(thread_trace, resource_mode_deferred_start)
         ++*static_cast<size_t*>(data.ptr);
     };
 
+    ASSERT_EQ(thread_trace::register_shared_trace_requirements(
+                  agent_id, params.buffer_size, params.num_buffers),
+              ROCPROFILER_STATUS_SUCCESS);
     thread_trace::ThreadTracerAgent tracer(params, agent_id);
     thread_trace::ThreadTracerAgent unused(params, rocprofiler_agent_id_t{0});
     auto flag = std::make_shared<std::atomic<int>>(thread_trace::WORKER_FLAG_RUNNING);
@@ -626,7 +628,11 @@ TEST(thread_trace, resource_mode_cancel_deferred_start)
     auto params          = thread_trace::thread_trace_parameter_pack{};
     params.resource_mode = ROCPROFILER_THREAD_TRACE_PARAMETER_RESOURCE_MODE_CODE_OBJECT;
     params.buffer_size   = 0x1000000;
-    thread_trace::ThreadTracerAgent tracer(params, agents.begin()->second.get_rocp_agent()->id);
+    const auto agent_id  = agents.begin()->second.get_rocp_agent()->id;
+    ASSERT_EQ(thread_trace::register_shared_trace_requirements(
+                  agent_id, params.buffer_size, params.num_buffers),
+              ROCPROFILER_STATUS_SUCCESS);
+    thread_trace::ThreadTracerAgent tracer(params, agent_id);
     auto flag = std::make_shared<std::atomic<int>>(thread_trace::WORKER_FLAG_RUNNING);
 
     EXPECT_EQ(tracer.start_thread_trace(flag), nullptr);
@@ -818,8 +824,9 @@ TEST(thread_trace, perfcounters_aql_options_test)
                 _params.perfcounters.push_back({std::atoi(metric.event().c_str()), simd_mask});
     _params.perfcounter_ctrl = 2;
     const auto agent_id      = CHECK_NOTNULL(begin(agents)->second.get_rocp_agent())->id;
-    thread_trace::register_shared_trace_requirements(
-        agent_id, _params.buffer_size, _params.num_buffers);
+    ASSERT_EQ(thread_trace::register_shared_trace_requirements(
+                  agent_id, _params.buffer_size, _params.num_buffers),
+              ROCPROFILER_STATUS_SUCCESS);
     auto new_tracer = std::make_unique<thread_trace::ThreadTracerAgent>(_params, agent_id);
 
     new_tracer->load_codeobj(1, 0x1000, 0x1000);

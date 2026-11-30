@@ -168,10 +168,6 @@ ThreadTracerAgent::initialize_resources()
     // All contexts targeting an agent retain the same resource handle. It owns the
     // memory backend, submission queue, staging allocations, and GPU output slots for
     // their full lifetime; only the packets below are context-specific.
-    if(register_shared_trace_requirements(
-           agent_id, params.buffer_size, params.num_buffers, params.shader_engine_mask) !=
-       ROCPROFILER_STATUS_SUCCESS)
-        throw std::runtime_error{"ATT resource requirements exceed registered capacity"};
     auto new_resources = acquire_shared_trace_resources(agent_id);
 
     auto new_factory =
@@ -230,6 +226,11 @@ ThreadTracerAgent::get_start_packet()
             << agent_id.handle;
         return nullptr;
     }
+    // Dispatch slots only exclude device traces. Contexts take turns on the shared output
+    // slots through serialization: a traced dispatch is always serialized, and the next
+    // serialized dispatch on the agent is released only after the completion hooks,
+    // including post_kernel_call(), have run for this one (see AsyncSignalHandler in
+    // hsa/queue.cpp, which runs the hooks before kernel_completion_signal()).
     auto slot_guard = resources->try_acquire_dispatch_slot();
     if(!slot_guard)
     {
@@ -542,9 +543,7 @@ DispatchThreadTracer::resource_init()
                                rocp_agent->name);
             continue;
         }
-        if(agents.count(rocp_agent->id) == 0)
-            agents[rocp_agent->id] =
-                std::make_unique<ThreadTracerAgent>(it->second, rocp_agent->id);
+        agents[rocp_agent->id] = std::make_unique<ThreadTracerAgent>(it->second, rocp_agent->id);
     }
 }
 
@@ -745,8 +744,7 @@ DeviceThreadTracer::resource_init()
             continue;
         }
 
-        if(agents.count(it->first) == 0)
-            agents[it->first] = std::make_unique<ThreadTracerAgent>(it->second, rocp_agent->id);
+        agents[it->first] = std::make_unique<ThreadTracerAgent>(it->second, rocp_agent->id);
     }
 }
 
@@ -777,11 +775,6 @@ DeviceThreadTracer::intersects(const DispatchThreadTracer& rhs) const
 bool
 DeviceThreadTracer::intersects(const DeviceThreadTracer& rhs) const
 {
-    if(this == &rhs)
-    {
-        auto lock = std::lock_guard{agent_mut};
-        return !params.empty();
-    }
     auto lock = std::scoped_lock{agent_mut, rhs.agent_mut};
     for(const auto& [id, _] : params)
         if(rhs.params.count(id) > 0) return true;
@@ -789,13 +782,16 @@ DeviceThreadTracer::intersects(const DeviceThreadTracer& rhs) const
 }
 
 rocprofiler_status_t
-DeviceThreadTracer::try_claim_agents_locked()
+DeviceThreadTracer::try_claim_agents()
 {
-    if(agents.empty() || !device_guards.empty()) return ROCPROFILER_STATUS_SUCCESS;
+    auto lk = std::unique_lock{agent_mut};
+    if(!device_guards.empty()) return ROCPROFILER_STATUS_SUCCESS;
 
+    // Claims cover the configured agents, so they also hold for a start that is deferred
+    // until HSA initialization.
     auto claimed_guards = std::vector<device_trace_guard_t>{};
-    claimed_guards.reserve(agents.size());
-    for(const auto& [id, _] : agents)
+    claimed_guards.reserve(params.size());
+    for(const auto& [id, _] : params)
     {
         auto guard = try_begin_shared_device_trace(id);
         if(!guard) return ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT;
@@ -805,23 +801,15 @@ DeviceThreadTracer::try_claim_agents_locked()
     return ROCPROFILER_STATUS_SUCCESS;
 }
 
-rocprofiler_status_t
-DeviceThreadTracer::try_claim_agents()
-{
-    if(!hsa_inited().load()) return ROCPROFILER_STATUS_SUCCESS;
-
-    auto lk = std::unique_lock{agent_mut};
-    return try_claim_agents_locked();
-}
-
 void
 DeviceThreadTracer::release_claimed_agents()
 {
     auto lk = std::unique_lock{agent_mut};
-    device_guards.clear();
+    // A running trace keeps its claim until stop_context() drains it.
+    if(worker_flag->load() != WORKER_FLAG_RUNNING) device_guards.clear();
 }
 
-rocprofiler_status_t
+void
 DeviceThreadTracer::start_context()
 {
     // Per-agent resources don't exist until HSA is registered; the request is
@@ -829,30 +817,24 @@ DeviceThreadTracer::start_context()
     if(!hsa_inited().load())
     {
         ROCP_INFO << "Device thread trace start requested before hsa_init; deferring";
-        return ROCPROFILER_STATUS_SUCCESS;
+        return;
     }
 
     ROCP_INFO << "Start device thread trace context";
     CHECK_NOTNULL(worker_flag);
-    auto lk = std::unique_lock{agent_mut};
+    std::unique_lock<std::mutex> lk(agent_mut);
 
     if(agents.empty())
     {
         ROCP_WARNING << "Thread trace context not present for agent!";
-        return ROCPROFILER_STATUS_SUCCESS;
+        return;
     }
-
-    if(auto status = try_claim_agents_locked(); status != ROCPROFILER_STATUS_SUCCESS) return status;
-
-    auto expected = int{WORKER_FLAG_STOP};
+    int expected = WORKER_FLAG_STOP;
     if(!worker_flag->compare_exchange_strong(expected, WORKER_FLAG_RUNNING))
     {
-        if(expected == WORKER_FLAG_RUNNING) return ROCPROFILER_STATUS_SUCCESS;
-        device_guards.clear();
-        ROCP_ERROR << "Unable to start thread trace worker thread";
-        return ROCPROFILER_STATUS_ERROR_CONTEXT_INVALID;
+        ROCP_CI_LOG(ERROR) << "Unable to start thread trace worker thread";
+        return;
     }
-
     auto wait_list = std::vector<signal_ptr_t>{};
 
     for(auto& [_, tracer] : agents)
@@ -860,8 +842,6 @@ DeviceThreadTracer::start_context()
 
     for(auto& sig : wait_list)
         if(sig) signal_wait(*sig);
-
-    return ROCPROFILER_STATUS_SUCCESS;
 }
 
 void
@@ -877,7 +857,7 @@ DeviceThreadTracer::stop_context()
 
     ROCP_INFO << "Stopping device thread trace context";
 
-    auto expected = int{WORKER_FLAG_RUNNING};
+    int expected = WORKER_FLAG_RUNNING;
     if(auto flag = worker_flag) flag->compare_exchange_strong(expected, WORKER_FLAG_STOP);
 
     auto wait_list = std::vector<signal_ptr_t>{};
@@ -930,13 +910,7 @@ start_active_contexts()
     // (see registration.cpp); starting the SQTT hardware earlier hangs the GPU.
     for(auto& ctx : context::get_active_contexts())
     {
-        if(ctx->device_thread_trace)
-        {
-            auto status = ctx->device_thread_trace->start_context();
-            ROCP_ERROR_IF(status != ROCPROFILER_STATUS_SUCCESS)
-                << "Failed to start deferred device thread trace context " << ctx->context_idx
-                << ": " << rocprofiler_get_status_string(status);
-        }
+        if(ctx->device_thread_trace) ctx->device_thread_trace->start_context();
     }
 }
 
