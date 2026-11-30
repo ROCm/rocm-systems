@@ -2544,7 +2544,7 @@ INSTANTIATE_TEST_SUITE_P(
     KfdTargets, KfdNativePm4Test,
     ::testing::Values(KfdNativePm4Target{"gfx1100", "gfx1100_w7900.json", kRdna3GpuId},
                       KfdNativePm4Target{"gfx1201", "gfx1201_r9700.json", 8716},
-                      KfdNativePm4Target{"gfx1151", "gfx1151.json", 5510}),
+                      KfdNativePm4Target{"gfx1151", "gfx1151_8060s.json", 36524}),
     [](const ::testing::TestParamInfo<KfdNativePm4Target> &info) { return info.param.name; });
 
 class KfdAqlPm4Test : public KfdIoctlTest,

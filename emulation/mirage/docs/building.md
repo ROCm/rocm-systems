@@ -29,7 +29,7 @@ RocJITsu configs and validated at build time. Every GPU RocJITsu has a
 config for becomes one builtin agent: `mi300x`, `mi350x` and `mi450x`
 from `gfx942_cdna3.json`, `gfx950_mi350x.json` and `gfx1250_mi455x.json`
 (including their 320, 288 and 256 CU topologies), and `gfx90a_mi210_kmd`,
-`gfx1100_w7900`, `gfx1151` and `gfx1201_r9700` under their config's own
+`gfx1100_w7900`, `gfx1151_8060s` and `gfx1201_r9700` under their config's own
 name. Where RocJITsu ships several configs for one GPU — a `_kmd`
 variant, an `_Ngpu` one — Mirage takes the plainest, because the GPU
 count is a Mirage topology setting (`--gpus-per-node`) that would
@@ -40,7 +40,9 @@ Builtin **profiles** are not read from disk or written to it. Each is
 derived from the agent it pins, whenever it is asked for, so there is
 nothing to seed and nothing to go stale on upgrade. A profile file is
 always one you wrote, and it shadows the builtin of that name until you
-delete it.
+delete it. To give a shipped profile another name, add it to the top-level
+`profile_aliases` array in the selected GPU config. Mirage checks at build
+time that each name is lowercase and unique across profiles.
 
 RocJITsu refuses a device that has SDMA engines and no queues on them,
 and it refuses it while loading the config — so a session dies at daemon
