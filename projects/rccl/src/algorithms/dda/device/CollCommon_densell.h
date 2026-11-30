@@ -9,7 +9,8 @@
  *   word 1 = p1 >> 16 | p2 << 16 | flag << 48
  *
  * The line is stored and loaded as one 16 B access, as an LL line is. DenseLL lines live in a region of their own
- * (kDdaIpcDenseLLRegionBytes, below the LL region), zeroed at init; a reader zeroes each line it takes, so between
+ * (kDdaIpcDenseLLRegionBytes, below the LL region; IPC init reserves it only on a comm where DenseLL can run,
+ * nccl_dda_detail::ddaIpcPayloadBytes), zeroed at init; a reader zeroes each line it takes, so between
  * calls the region holds only zeros and the 16-bit flag cannot meet a line an earlier call left, however the epoch
  * wraps.
  *

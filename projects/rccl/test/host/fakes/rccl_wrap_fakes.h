@@ -142,6 +142,8 @@ extern std::function<ncclResult_t(struct ncclComm*, size_t, ncclDataType_t, int,
     g_rcclSelectBroadcast;
 extern std::function<bool(const struct ncclComm*, size_t, size_t, bool, const char*)> g_rcclDdaEnabled;
 extern std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaEntryThreshold;
+// false by default: IPC init reserves no DenseLL region, as on an arch whose table sets no DenseLL window.
+extern std::function<bool(const struct ncclComm*)> g_rcclDdaIpcDenseLLWanted;
 extern std::function<ncclResult_t(int, const char**)> g_rcclGetAlgoName;
 extern std::function<bool(struct ncclComm*, size_t&)> g_rcclUseAllGatherDirect;
 extern std::function<bool(struct ncclComm*, size_t&)> g_rcclUseReduceScatterDirect;

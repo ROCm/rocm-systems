@@ -14,6 +14,7 @@
 #include "algorithms/dda/dda_init_detail.h"
 #include "algorithms/dda/ipc/ipc_mem_handler.h"
 #include "bootstrap.h"
+#include "rccl_common.h"
 
 #include <cuda_runtime.h>
 
@@ -22,6 +23,8 @@
 #include <vector>
 
 using nccl_dda_detail::DdaIpcBarrierState;
+using nccl_dda_detail::ddaIpcDenseLLReserveBytes;
+using nccl_dda_detail::ddaIpcPayloadBytes;
 using nccl_dda_detail::ddaMaxNBlocksForScratch;
 using nccl_dda_detail::kDdaNranks;
 
@@ -176,8 +179,12 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     epochDev = nullptr;
   }
 
-  // Rank-uniform outcome, else ranks pick different backends and hang. 0: no DDA IPC, 1: no LL epoch cells, 2: all.
-  int ready = (barrierState == nullptr || !zeroed) ? 0 : (epochDev == nullptr ? 1 : 2);
+  // Rank-uniform outcome, else ranks pick different backends and hang. 0: no DDA IPC, 1: no LL epoch cells, 2: all,
+  // 3: all and DenseLL wanted (rcclDdaIpcDenseLLWanted), so the comm reserves its region. Every rank takes the minimum.
+  int ready = 0;
+  if (barrierState != nullptr && zeroed) {
+    ready = epochDev == nullptr ? 1 : (rcclDdaIpcDenseLLWanted(comm) ? 3 : 2);
+  }
   std::vector<int> allReady(kDdaNranks, 0);
   allReady[comm->rank] = ready;
   if (bootstrapAllGather(comm->bootstrap, allReady.data(), sizeof(int)) != ncclSuccess) {
@@ -206,15 +213,16 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
 
   comm->ddaIpcMemHandler = handler.release();
   comm->ddaScratch = scratch;
-  // The DenseLL and LL regions above this stay free of Simple staging (dda::common::kDdaIpcDenseLLRegionBytes and
-  // kDdaIpcLLRegionBytes).
-  comm->ddaScratchBytes = bytes - dda::common::kDdaIpcLLRegionBytes - dda::common::kDdaIpcDenseLLRegionBytes;
+  // The LL region, and the DenseLL region below it when reserved, stay free of Simple staging (ddaIpcPayloadBytes).
+  const bool denseLL = ready == 3;
+  comm->ddaIpcDenseLLBytes = ddaIpcDenseLLReserveBytes(denseLL);
+  comm->ddaScratchBytes = ddaIpcPayloadBytes(bytes, denseLL);
   comm->ddaPeerPtrsDev = peerDev;
   comm->ddaIpcBarrierState = barrierState;
   comm->ddaLLEpochDev = epochDev;
   comm->ddaLLEpochLen = epochDev != nullptr ? (int)epochLen : 0;
-  INFO(NCCL_INIT, "ncclDdaIpcCommInit: scratch %zu bytes, IpcGpuBarrier nBlocks=%d, peer IPC table on device", bytes,
-       nBlocksMax);
+  INFO(NCCL_INIT, "ncclDdaIpcCommInit: scratch %zu bytes (Simple %zu, DenseLL %zu), IpcGpuBarrier nBlocks=%d", bytes,
+       comm->ddaScratchBytes, comm->ddaIpcDenseLLBytes, nBlocksMax);
   return ncclSuccess;
 }
 
@@ -281,9 +289,10 @@ ncclResult_t ncclDdaIpcCommFini(ncclComm* comm) {
     delete comm->ddaIpcMemHandler;
     comm->ddaIpcMemHandler = nullptr;
   }
-  const size_t regionBytes = dda::common::kDdaIpcLLRegionBytes + dda::common::kDdaIpcDenseLLRegionBytes;
+  const size_t regionBytes = dda::common::kDdaIpcLLRegionBytes + comm->ddaIpcDenseLLBytes;
   freeDdaIpcScratch(comm, comm->ddaScratch, comm->ddaScratchBytes + regionBytes);
   comm->ddaScratch = nullptr;
   comm->ddaScratchBytes = 0;
+  comm->ddaIpcDenseLLBytes = 0;
   return ncclSuccess;
 }

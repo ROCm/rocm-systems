@@ -1540,34 +1540,51 @@ uint32_t rcclDdaIpcLLWideBlocks(const ncclComm* comm, ncclFunc_t func, size_t to
   return table->ddaIpcLLWide[func].blocks;
 }
 
-// Block budget of the IPC DenseLL AllReduce for this total, 0 when it is off or outside its window: the IPC Simple grid
-// over totalBytes (the grid the IPC kernel would take), under RCCL_DDA_IPC_DENSELL_BLOCKS when set. DenseLL is a DDA
-// AllReduce path, so the DDA entry gate (rcclDdaEnabled at the AllReduce entry threshold) applies to it too.
-uint32_t rcclDdaIpcDenseLLBudget(const ncclComm* comm, size_t totalBytes) {
-  if (comm == nullptr || !nccl_dda_detail::ddaLLOnIpc(comm) || !nccl_dda_detail::ddaLLRegionReady(comm) ||
-      !rcclDdaEnabled(comm, totalBytes, rcclDdaEntryThreshold(comm, ncclFuncAllReduce), /*query=*/true, nullptr)) {
-    return 0;
-  }
+// The IPC DenseLL AllReduce window of this comm in total bytes, before the DDA entry gate: the table's, or the gfx950
+// one where RCCL_DDA_IPC_DENSELL forces it on and the table sets none, narrowed by MIN/MAX_BYTES. False if it is off
+// or empty.
+static bool rcclDdaIpcDenseLLWindow(const ncclComm* comm, size_t* minBytes, size_t* maxBytes) {
   const rcclArchThresholds* table = extAlgoArchTable(comm);
-  size_t minBytes = table != nullptr ? table->ddaIpcDenseLLArMinBytes : 0;
-  size_t maxBytes = table != nullptr ? table->ddaIpcDenseLLArMaxBytes : 0;
+  *minBytes = table != nullptr ? table->ddaIpcDenseLLArMinBytes : 0;
+  *maxBytes = table != nullptr ? table->ddaIpcDenseLLArMaxBytes : 0;
   size_t force = 0;
   const bool forceSet = ddaThresholdFromEnv(rcclParamDdaIpcDenseLL(), &force);
-  if ((forceSet && force == 0) || (!forceSet && (maxBytes == 0 || !rcclParamDdaLL()))) {
-    return 0;
+  if ((forceSet && force == 0) || (!forceSet && (*maxBytes == 0 || !rcclParamDdaLL()))) {
+    return false;
   }
-  if (maxBytes == 0) {
-    minBytes = kDdaIpcDenseLLArMinBytes;
-    maxBytes = kDdaIpcDenseLLArMaxBytes;
+  if (*maxBytes == 0) {
+    *minBytes = kDdaIpcDenseLLArMinBytes;
+    *maxBytes = kDdaIpcDenseLLArMaxBytes;
   }
   size_t envBytes = 0;
   if (ddaThresholdFromEnv(rcclParamDdaIpcDenseLLMinBytes(), &envBytes)) {
-    minBytes = std::max(minBytes, envBytes);
+    *minBytes = std::max(*minBytes, envBytes);
   }
   if (ddaThresholdFromEnv(rcclParamDdaIpcDenseLLMaxBytes(), &envBytes)) {
-    maxBytes = std::min(maxBytes, envBytes);
+    *maxBytes = std::min(*maxBytes, envBytes);
   }
-  if (!rcclWindowFits(totalBytes, minBytes, maxBytes)) {
+  return *maxBytes > 0 && *minBytes <= *maxBytes;
+}
+
+bool rcclDdaIpcDenseLLWanted(const ncclComm* comm) {
+  size_t minBytes = 0;
+  size_t maxBytes = 0;
+  return comm != nullptr && rcclDdaIpcDenseLLWindow(comm, &minBytes, &maxBytes);
+}
+
+// Block budget of the IPC DenseLL AllReduce for this total, 0 when it is off or outside its window, or when IPC init
+// reserved no DenseLL region: the IPC Simple grid over totalBytes (the grid the IPC kernel would take), under
+// RCCL_DDA_IPC_DENSELL_BLOCKS when set. DenseLL is a DDA AllReduce path, so the DDA entry gate (rcclDdaEnabled at the
+// AllReduce entry threshold) applies to it too.
+uint32_t rcclDdaIpcDenseLLBudget(const ncclComm* comm, size_t totalBytes) {
+  if (comm == nullptr || comm->ddaIpcDenseLLBytes == 0 || !nccl_dda_detail::ddaLLOnIpc(comm) ||
+      !nccl_dda_detail::ddaLLRegionReady(comm) ||
+      !rcclDdaEnabled(comm, totalBytes, rcclDdaEntryThreshold(comm, ncclFuncAllReduce), /*query=*/true, nullptr)) {
+    return 0;
+  }
+  size_t minBytes = 0;
+  size_t maxBytes = 0;
+  if (!rcclDdaIpcDenseLLWindow(comm, &minBytes, &maxBytes) || !rcclWindowFits(totalBytes, minBytes, maxBytes)) {
     return 0;
   }
   uint32_t blocks = nccl_dda_detail::ddaIpcSimpleGeom(totalBytes, 1).first.x;

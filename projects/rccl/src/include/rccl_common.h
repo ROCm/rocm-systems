@@ -418,8 +418,13 @@ int rcclDdaFabricAgLL128Blocks(const ncclComm* comm, size_t totalBytes);
 // Blocks of func's single-node IPC DDA LL one-shot on its wide grid for this total, or 0 outside the table window.
 uint32_t rcclDdaIpcLLWideBlocks(const ncclComm* comm, ncclFunc_t func, size_t totalBytes);
 // Block budget of the single-node IPC DenseLL AllReduce for this total, or 0 when DDA is off for it (rcclDdaEnabled),
-// or DenseLL is off or outside its window (the table's ddaIpcDenseLLAr*, RCCL_DDA_IPC_DENSELL*).
+// DenseLL is off or outside its window (the table's ddaIpcDenseLLAr*, RCCL_DDA_IPC_DENSELL*), or IPC init reserved no
+// DenseLL region (ncclComm::ddaIpcDenseLLBytes).
 uint32_t rcclDdaIpcDenseLLBudget(const ncclComm* comm, size_t totalBytes);
+// Whether the IPC DenseLL AllReduce can run on this comm at some size: the table sets a window or RCCL_DDA_IPC_DENSELL
+// forces one, and neither the env nor RCCL_DDA_LL turns it off. IPC init reserves the DenseLL region when every rank
+// wants it.
+bool rcclDdaIpcDenseLLWanted(const ncclComm* comm);
 // DDA LL128 AllToAll block size for this total from the arch table, or 0 when it sets none.
 int rcclDdaFabricA2aLL128Threads(const ncclComm* comm, size_t totalBytes);
 // Blocks the DDA LL128 AllToAll may launch for this total: the init cap, lowered by the arch table.

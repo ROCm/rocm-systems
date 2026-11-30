@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -19,6 +20,7 @@
 #include "ScopedHook.h"
 #include "fakes/bootstrap_stubs.h"
 #include "fakes/hip_fakes.h"
+#include "fakes/rccl_wrap_fakes.h"
 
 #include "algorithms/dda/dda_init_detail.h"
 #include "algorithms/dda/dda_ll_region.h"
@@ -191,6 +193,49 @@ class IpcInitMicrotest : public ::testing::Test {
     g_ipcBarrierFails = false;
     ResetBootstrapStubs();
     ResetHipFakes();
+    ResetRcclWrapFakes();
+  }
+
+  // Every rank wants DenseLL (rcclDdaIpcDenseLLWanted), as on gfx950 at the default env.
+  void WantDenseLL() {
+    g_rcclDdaIpcDenseLLWanted = [](const ncclComm*) { return true; };
+  }
+
+  void ExpectFiniUntracksTheWholeScratch() {
+    const allocationTracker before = allocTracker[comm_->cudaDev];
+    EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+    ASSERT_NE(nullptr, comm_->ddaScratch);
+    EXPECT_EQ(before.totalAllocSize + static_cast<uint64_t>(DDA_IPC_BUFFER_SIZE),
+              allocTracker[comm_->cudaDev].totalAllocSize);
+
+    EXPECT_EQ(ncclSuccess, ncclDdaIpcCommFini(comm_.get()));
+
+    EXPECT_EQ(nullptr, comm_->ddaScratch);
+    EXPECT_EQ(0u, comm_->ddaScratchBytes);
+    EXPECT_EQ(0u, comm_->ddaIpcDenseLLBytes);
+    EXPECT_EQ(before.totalAllocSize, allocTracker[comm_->cudaDev].totalAllocSize);
+    EXPECT_EQ(before.totalAlloc, allocTracker[comm_->cudaDev].totalAlloc);
+  }
+
+  // Sorted by start, the Simple scratch, the LL region and the DenseLL region when reserved abut and cover the scratch.
+  void ExpectRegionsTileTheScratch(bool denseLL) {
+    EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+    ASSERT_NE(nullptr, comm_->ddaPeerPtrsDev);
+    char* const base = static_cast<char*>(comm_->ddaScratch);
+    char* const llBase = static_cast<char* const*>(comm_->ddaPeerPtrsDev)[kNRanks + kRank];
+    std::vector<std::pair<char*, char*>> regions = {{base, base + comm_->ddaScratchBytes},
+                                                    {llBase, llBase + dda::common::kDdaIpcLLRegionBytes}};
+    if (comm_->ddaIpcDenseLLBytes != 0) {
+      char* const dense = dda::common::ddaDenseLLRegion(llBase);
+      regions.push_back({dense, dense + comm_->ddaIpcDenseLLBytes});
+    }
+    ASSERT_EQ(denseLL ? 3u : 2u, regions.size());
+    std::sort(regions.begin(), regions.end());
+    EXPECT_EQ(base, regions.front().first);
+    EXPECT_EQ(base + DDA_IPC_BUFFER_SIZE, regions.back().second);
+    for (size_t i = 1; i < regions.size(); ++i) {
+      EXPECT_EQ(regions[i - 1].second, regions[i].first) << "region " << i;
+    }
   }
 
   hipError_t Alloc(void** ptr, size_t size) {
@@ -262,30 +307,73 @@ TEST_F(IpcInitMicrotest, CommInit_AllRanksReady_KeepsEpochCells) {
   }
 }
 
-// The Simple paths see the scratch below the DenseLL and LL regions; the LL tiers bank in the regions.
-TEST_F(IpcInitMicrotest, CommInit_KeepsTheLLRegionsOutOfSimpleScratch) {
+// Without DenseLL the Simple paths see the whole scratch below the LL region, where the LL tiers bank.
+TEST_F(IpcInitMicrotest, CommInit_KeepsTheLLRegionOutOfSimpleScratch) {
   EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
 
   ASSERT_NE(nullptr, comm_->ddaScratch);
+  EXPECT_EQ(std::vector<int>{2}, published_);
+  EXPECT_EQ(static_cast<size_t>(DDA_IPC_BUFFER_SIZE) - dda::common::kDdaIpcLLRegionBytes, comm_->ddaScratchBytes);
+  EXPECT_EQ(0u, comm_->ddaIpcDenseLLBytes);
+}
+
+// A rank that wants DenseLL publishes 3; when every rank does, the DenseLL region also leaves Simple scratch.
+TEST_F(IpcInitMicrotest, CommInit_DenseLLWantedOnEveryRank_ReservesItsRegion) {
+  WantDenseLL();
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  ASSERT_NE(nullptr, comm_->ddaScratch);
+  EXPECT_EQ(std::vector<int>{3}, published_);
+  EXPECT_EQ(dda::common::kDdaIpcDenseLLRegionBytes, comm_->ddaIpcDenseLLBytes);
   EXPECT_EQ(static_cast<size_t>(DDA_IPC_BUFFER_SIZE) - dda::common::kDdaIpcLLRegionBytes -
               dda::common::kDdaIpcDenseLLRegionBytes,
             comm_->ddaScratchBytes);
+  EXPECT_NE(nullptr, comm_->ddaLLEpochDev);
 }
 
-// Fini untracks and frees the whole scratch it allocated: Simple scratch plus both regions.
-TEST_F(IpcInitMicrotest, CommFini_UntracksTheWholeScratch) {
-  const allocationTracker before = allocTracker[comm_->cudaDev];
+// One peer without DenseLL keeps every rank's Simple scratch whole, with the LL tiers and epoch cells still on.
+TEST_F(IpcInitMicrotest, CommInit_DenseLLUnwantedOnAPeer_ReservesNoRegion) {
+  WantDenseLL();
+  peerReady_ = 2;
   EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
-  ASSERT_NE(nullptr, comm_->ddaScratch);
-  EXPECT_EQ(before.totalAllocSize + static_cast<uint64_t>(DDA_IPC_BUFFER_SIZE),
-            allocTracker[comm_->cudaDev].totalAllocSize);
 
-  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommFini(comm_.get()));
+  EXPECT_EQ(std::vector<int>{3}, published_);
+  EXPECT_EQ(0u, comm_->ddaIpcDenseLLBytes);
+  EXPECT_EQ(static_cast<size_t>(DDA_IPC_BUFFER_SIZE) - dda::common::kDdaIpcLLRegionBytes, comm_->ddaScratchBytes);
+  EXPECT_NE(nullptr, comm_->ddaLLEpochDev);
+}
 
-  EXPECT_EQ(nullptr, comm_->ddaScratch);
-  EXPECT_EQ(0u, comm_->ddaScratchBytes);
-  EXPECT_EQ(before.totalAllocSize, allocTracker[comm_->cudaDev].totalAllocSize);
-  EXPECT_EQ(before.totalAlloc, allocTracker[comm_->cudaDev].totalAlloc);
+// A peer without epoch cells turns the LL tiers off, so no rank reserves the DenseLL region either.
+TEST_F(IpcInitMicrotest, CommInit_DenseLLWantedButAPeerHasNoEpochCells_ReservesNoRegion) {
+  WantDenseLL();
+  peerReady_ = 1;
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(0u, comm_->ddaIpcDenseLLBytes);
+  EXPECT_EQ(static_cast<size_t>(DDA_IPC_BUFFER_SIZE) - dda::common::kDdaIpcLLRegionBytes, comm_->ddaScratchBytes);
+  ExpectDdaWithoutEpochCells();
+}
+
+// Fini untracks and frees the whole scratch it allocated: Simple scratch, the LL region, and the DenseLL region when
+// reserved.
+TEST_F(IpcInitMicrotest, CommFini_UntracksTheWholeScratch) {
+  ExpectFiniUntracksTheWholeScratch();
+}
+
+TEST_F(IpcInitMicrotest, CommFini_UntracksTheWholeScratchWithDenseLL) {
+  WantDenseLL();
+  ExpectFiniUntracksTheWholeScratch();
+}
+
+// Simple scratch, the DenseLL region when reserved and the LL region tile the scratch without overlap, with DenseLL
+// off and on. A region added to the IPC scratch later (such as banked Simple staging) joins this check.
+TEST_F(IpcInitMicrotest, CommInit_RegionsAreDisjointAndTileTheScratch) {
+  ExpectRegionsTileTheScratch(/*denseLL=*/false);
+}
+
+TEST_F(IpcInitMicrotest, CommInit_RegionsAreDisjointAndTileTheScratchWithDenseLL) {
+  WantDenseLL();
+  ExpectRegionsTileTheScratch(/*denseLL=*/true);
 }
 
 // Both fills go on init's own stream, and a sync of it lands before the ready gather, so no first kernel races them.
@@ -381,6 +469,7 @@ TEST_F(IpcInitMicrotest, CommInit_ZeroFillCoversTheLLRegion) {
 
 // The DenseLL region is the 12 MiB right below each LL region base, from the end of Simple scratch, zeroed by init.
 TEST_F(IpcInitMicrotest, CommInit_DenseLLRegionSitsBelowTheLLRegionZeroed) {
+  WantDenseLL();
   EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
 
   ASSERT_NE(nullptr, comm_->ddaPeerPtrsDev);

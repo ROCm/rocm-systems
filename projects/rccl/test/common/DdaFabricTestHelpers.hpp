@@ -65,7 +65,8 @@ struct DdaFabricMockComm
         }
     }
 
-    // The 8-rank single-node IPC comm (gfx942/gfx950): IPC handler, no fabric budget, 256 epoch cells, Simple scratch.
+    // The 8-rank single-node IPC comm (gfx942/gfx950): IPC handler, no fabric budget, 256 epoch cells, Simple scratch
+    // below a reserved DenseLL region.
     void setIpcResourcesPresent()
     {
         setFabricResourcesPresent(true);
@@ -76,6 +77,7 @@ struct DdaFabricMockComm
         comm.ddaLLEpochLen         = 256;
         comm.ddaScratchBytes       = DDA_IPC_BUFFER_SIZE - dda::common::kDdaIpcLLRegionBytes -
                                      dda::common::kDdaIpcDenseLLRegionBytes;
+        comm.ddaIpcDenseLLBytes    = dda::common::kDdaIpcDenseLLRegionBytes;
         comm.nRanks                = nccl_dda_detail::kDdaNranks;
         comm.nNodes                = 1;
         comm.archName              = const_cast<char*>("gfx950");

@@ -13160,13 +13160,15 @@ auto DenseLLParams(const DenseLLEnv& e) {
   };
 }
 
-// The IPC comm with the LL region DenseLL stages in: scratch, the peer table and the epoch cells, as after init.
+// The IPC comm with the regions DenseLL stages in: scratch, the peer table, the epoch cells and the DenseLL region, as
+// after an init that reserved it.
 ncclComm* MakeDenseLLComm(const char* arch) {
   ncclComm* comm = MakeBroadcastComm(arch, /*ipc=*/true);
   comm->ddaScratch = reinterpret_cast<void*>(0x10);
   comm->ddaPeerPtrsDev = reinterpret_cast<void*>(0x20);
   comm->ddaLLEpochDev = reinterpret_cast<uint32_t*>(0x30);
   comm->ddaLLEpochLen = 256;
+  comm->ddaIpcDenseLLBytes = dda::common::kDdaIpcDenseLLRegionBytes;
   return comm;
 }
 
@@ -13314,14 +13316,14 @@ TEST(WrapMicrotestIsolated, DdaIpcDenseLLBudget_FollowsTheDdaEntryGate) {
   });
 }
 
-// Forced on, still only the 8-rank single-node IPC comm with its LL region and epoch cells.
+// Forced on, still only the 8-rank single-node IPC comm with its LL region, epoch cells and a reserved DenseLL region.
 TEST(WrapMicrotestIsolated, DdaIpcDenseLLBudget_EntryGate) {
   RUN_ISOLATED_TEST("Wrap_DdaIpcDenseLLBudget_EntryGate", []() {
     DenseLLEnv e;
     e.dense = 1;
     g_loadParam = DenseLLParams(e);
     EXPECT_EQ(0u, rcclDdaIpcDenseLLBudget(nullptr, 1 * kMiB));
-    for (int missing = 0; missing < 8; ++missing) {
+    for (int missing = 0; missing < 9; ++missing) {
       ncclComm* comm = MakeDenseLLComm("gfx950");
       ASSERT_EQ(24u, rcclDdaIpcDenseLLBudget(comm, 1 * kMiB));
       comm->ddaFabricMemHandler = missing == 0 ? reinterpret_cast<ncclFabricMemHandler*>(0x1) : nullptr;
@@ -13332,7 +13334,76 @@ TEST(WrapMicrotestIsolated, DdaIpcDenseLLBudget_EntryGate) {
       comm->ddaLLEpochLen = missing == 5 ? 0 : comm->ddaLLEpochLen;
       comm->ddaScratch = missing == 6 ? nullptr : comm->ddaScratch;
       comm->ddaPeerPtrsDev = missing == 7 ? nullptr : comm->ddaPeerPtrsDev;
+      comm->ddaIpcDenseLLBytes = missing == 8 ? 0 : comm->ddaIpcDenseLLBytes;
       EXPECT_EQ(0u, rcclDdaIpcDenseLLBudget(comm, 1 * kMiB)) << "missing " << missing;
+      DeleteCommWithArch(comm);
+    }
+  });
+}
+
+// IPC init reserves the DenseLL region where rcclDdaIpcDenseLLWanted holds: the gfx950 table window or a forced one,
+// not turned off by RCCL_DDA_IPC_DENSELL, RCCL_DDA_LL (for the table's) or an empty MIN/MAX_BYTES window. It reads no
+// buffer, size or DDA entry gate, so every rank of one arch and env decides alike.
+TEST(WrapMicrotestIsolated, DdaIpcDenseLLWanted_TableOrForcedAndNotOff) {
+  RUN_ISOLATED_TEST("Wrap_DdaIpcDenseLLWanted_TableOrForcedAndNotOff", []() {
+    EXPECT_FALSE(rcclDdaIpcDenseLLWanted(nullptr));
+    for (const char* arch : {"gfx950", "gfx942"}) {
+      SCOPED_TRACE(arch);
+      ncclComm* comm = MakeBroadcastComm(arch, /*ipc=*/true);
+      const bool table = std::strcmp(arch, "gfx950") == 0;
+      DenseLLEnv e;
+      g_loadParam = DenseLLParams(e);
+      EXPECT_EQ(table, rcclDdaIpcDenseLLWanted(comm)) << "default env";
+      for (int64_t off : {0, -2}) {
+        e.dense = off;
+        g_loadParam = DenseLLParams(e);
+        EXPECT_FALSE(rcclDdaIpcDenseLLWanted(comm)) << "RCCL_DDA_IPC_DENSELL=" << off;
+      }
+      e.dense = 1;
+      g_loadParam = DenseLLParams(e);
+      EXPECT_TRUE(rcclDdaIpcDenseLLWanted(comm)) << "RCCL_DDA_IPC_DENSELL=1";
+      e.ddaLL = 0;
+      g_loadParam = DenseLLParams(e);
+      EXPECT_TRUE(rcclDdaIpcDenseLLWanted(comm)) << "RCCL_DDA_LL=0, forced";
+      e.dense = kDenseLLEnvUnset;
+      g_loadParam = DenseLLParams(e);
+      EXPECT_FALSE(rcclDdaIpcDenseLLWanted(comm)) << "RCCL_DDA_LL=0";
+
+      e = DenseLLEnv{};
+      e.dense = 1;
+      e.maxBytes = 0;
+      g_loadParam = DenseLLParams(e);
+      EXPECT_FALSE(rcclDdaIpcDenseLLWanted(comm)) << "MAX_BYTES=0";
+      e.maxBytes = kDenseLLEnvUnset;
+      e.minBytes = 2 * kMiB;
+      g_loadParam = DenseLLParams(e);
+      EXPECT_FALSE(rcclDdaIpcDenseLLWanted(comm)) << "MIN_BYTES above the window";
+      e.minBytes = 768 * kKiB;
+      g_loadParam = DenseLLParams(e);
+      EXPECT_TRUE(rcclDdaIpcDenseLLWanted(comm)) << "MIN_BYTES inside the window";
+
+      e = DenseLLEnv{};
+      e.ddaEnable = 0;
+      e.ddaThreshold = 1;
+      g_loadParam = DenseLLParams(e);
+      EXPECT_EQ(table, rcclDdaIpcDenseLLWanted(comm)) << "the DDA entry gate is per call";
+      DeleteCommWithArch(comm);
+    }
+  });
+}
+
+// The budget needs the region IPC init reserved: without it DenseLL is off even where its window and the gate allow it.
+TEST(WrapMicrotestIsolated, DdaIpcDenseLLBudget_OffWithoutTheReservedRegion) {
+  RUN_ISOLATED_TEST("Wrap_DdaIpcDenseLLBudget_OffWithoutTheReservedRegion", []() {
+    for (int64_t dense : {kDenseLLEnvUnset, int64_t(1)}) {
+      SCOPED_TRACE(dense == 1 ? "forced" : "table");
+      DenseLLEnv e;
+      e.dense = dense;
+      g_loadParam = DenseLLParams(e);
+      ncclComm* comm = MakeDenseLLComm("gfx950");
+      EXPECT_EQ(DenseLLWindow(comm), kDenseLLOn);
+      comm->ddaIpcDenseLLBytes = 0;
+      EXPECT_EQ(DenseLLWindow(comm), kDenseLLOff);
       DeleteCommWithArch(comm);
     }
   });

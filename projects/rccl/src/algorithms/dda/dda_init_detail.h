@@ -36,6 +36,18 @@ using dda::common::kDdaLL128WireBytesPerSlice;
 using dda::common::kDdaLLMaxBytes;
 constexpr int kDdaNranks = dda::common::NRANKS;
 
+// IPC scratch top down: the LL region, the DenseLL region when the comm reserves it, then the Simple / CE payload
+// (ncclComm::ddaScratchBytes). Another region carved from this scratch, such as banked Simple staging, must take its
+// own interval here too, disjoint from LL and DenseLL, in the payload size, the peer table, the zero fill and fini.
+constexpr size_t ddaIpcDenseLLReserveBytes(bool denseLL) {
+  return denseLL ? dda::common::kDdaIpcDenseLLRegionBytes : 0;
+}
+
+// Simple / CE payload bytes of an allocBytes IPC scratch: below the LL region and the DenseLL region when reserved.
+constexpr size_t ddaIpcPayloadBytes(size_t allocBytes, bool denseLL) {
+  return allocBytes - dda::common::kDdaIpcLLRegionBytes - ddaIpcDenseLLReserveBytes(denseLL);
+}
+
 // Compute the fabric scratch allocation from the runtime configuration.
 // An explicit buffer-size override takes precedence over derived sizing.
 //

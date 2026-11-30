@@ -24,6 +24,7 @@ ASSERT_HOOK_MATCHES_PROD(g_rcclSelectAlltoAll, rcclSelectAlltoAll);
 ASSERT_HOOK_MATCHES_PROD(g_rcclSelectBroadcast, rcclSelectBroadcast);
 ASSERT_HOOK_MATCHES_PROD(g_rcclDdaEnabled, rcclDdaEnabled);
 ASSERT_HOOK_MATCHES_PROD(g_rcclDdaEntryThreshold, rcclDdaEntryThreshold);
+ASSERT_HOOK_MATCHES_PROD(g_rcclDdaIpcDenseLLWanted, rcclDdaIpcDenseLLWanted);
 ASSERT_HOOK_MATCHES_PROD(g_rcclGetAlgoName, rcclGetAlgoName);
 ASSERT_HOOK_MATCHES_PROD(g_rcclUseAllGatherDirect, rcclUseAllGatherDirect);
 ASSERT_HOOK_MATCHES_PROD(g_rcclUseReduceScatterDirect, rcclUseReduceScatterDirect);
@@ -295,6 +296,10 @@ size_t rcclDdaEntryThreshold(const struct ncclComm* comm, ncclFunc_t func) {
   return g_rcclDdaEntryThreshold(comm, func);
 }
 
+static bool DefaultDdaIpcDenseLLWanted(const struct ncclComm*) { return false; }
+std::function<bool(const struct ncclComm*)> g_rcclDdaIpcDenseLLWanted = DefaultDdaIpcDenseLLWanted;
+bool rcclDdaIpcDenseLLWanted(const struct ncclComm* comm) { return g_rcclDdaIpcDenseLLWanted(comm); }
+
 static ncclResult_t DefaultGetAlgoName(int, const char**) { FailLoudUnfaked("rccl_wrap_fakes", "rcclGetAlgoName"); }
 std::function<ncclResult_t(int, const char**)> g_rcclGetAlgoName = DefaultGetAlgoName;
 ncclResult_t rcclGetAlgoName(int algo, const char** algoName) { return g_rcclGetAlgoName(algo, algoName); }
@@ -416,6 +421,7 @@ void ResetRcclWrapFakes() {
   g_rcclSelectBroadcast = DefaultSelectBroadcast;
   g_rcclDdaEnabled = DefaultDdaEnabled;
   g_rcclDdaEntryThreshold = DefaultDdaEntryThreshold;
+  g_rcclDdaIpcDenseLLWanted = DefaultDdaIpcDenseLLWanted;
   g_rcclGetAlgoName = DefaultGetAlgoName;
   g_rcclUseAllGatherDirect = DefaultUseAllGatherDirect;
   g_rcclUseReduceScatterDirect = DefaultUseReduceScatterDirect;
