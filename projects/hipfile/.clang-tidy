@@ -87,7 +87,6 @@ Checks:
   - -android-cloexec-accept  # TODO(1)
   - -android-cloexec-dup  # TODO(1)
   - -android-cloexec-open  # TODO(9)
-  - -bugprone-derived-method-shadowing-base-method  # TODO(2)
   - -bugprone-empty-catch  # TODO(2)
   - -bugprone-exception-escape  # TODO(34)
   - -bugprone-implicit-widening-of-multiplication-result  # TODO(27)

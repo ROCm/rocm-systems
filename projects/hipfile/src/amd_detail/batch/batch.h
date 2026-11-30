@@ -64,11 +64,10 @@ namespace batchOperationState {
         // which is true when the operation has reached a final state and will
         // never run again. It is static so that it can be queried on a state
         // type that is not default constructible.
-
-        ssize_t ret() const noexcept
-        {
-            return 0;
-        }
+        //
+        // and a noexcept ret(), static or not, that returns the operation's
+        // result as an ssize_t: the number of bytes transferred, a negative
+        // error, or 0 when the state has neither.
 
         template <class To> [[noreturn]] To transitionTo(const To &to) const
         {
@@ -109,6 +108,11 @@ namespace batchOperationState {
             return false;
         }
 
+        [[nodiscard]] static constexpr ssize_t ret() noexcept
+        {
+            return 0;
+        }
+
         Pending transitionTo(const Pending &next) const;
         Invalid transitionTo(const Invalid &next) const;
         Failed  transitionTo(const Failed &next) const;
@@ -134,6 +138,11 @@ namespace batchOperationState {
             return false;
         }
 
+        [[nodiscard]] static constexpr ssize_t ret() noexcept
+        {
+            return 0;
+        }
+
         Running  transitionTo(const Running &next) const;
         Canceled transitionTo(const Canceled &next) const;
         Failed   transitionTo(const Failed &next) const;
@@ -157,6 +166,11 @@ namespace batchOperationState {
         static constexpr bool isTerminal() noexcept
         {
             return false;
+        }
+
+        [[nodiscard]] static constexpr ssize_t ret() noexcept
+        {
+            return 0;
         }
 
         Complete transitionTo(const Complete &next) const;
@@ -216,6 +230,11 @@ namespace batchOperationState {
             return true;
         }
 
+        [[nodiscard]] static constexpr ssize_t ret() noexcept
+        {
+            return 0;
+        }
+
         Canceled transitionTo(const Canceled &) const;
         Failed   transitionTo(const Failed &next) const;
     };
@@ -240,6 +259,11 @@ namespace batchOperationState {
             return true;
         }
 
+        [[nodiscard]] static constexpr ssize_t ret() noexcept
+        {
+            return 0;
+        }
+
         Failed transitionTo(const Failed &next) const;
     };
 
@@ -261,6 +285,11 @@ namespace batchOperationState {
         static constexpr bool isTerminal() noexcept
         {
             return true;
+        }
+
+        [[nodiscard]] static constexpr ssize_t ret() noexcept
+        {
+            return 0;
         }
 
         Failed transitionTo(const Failed &next) const;

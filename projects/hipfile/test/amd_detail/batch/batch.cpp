@@ -83,7 +83,9 @@ TEST_F(HipFileBatch, CreateOperationRead)
 
     BatchOperation op = BatchOperation{std::move(io_params), default_mock_buffer, default_mock_file};
 
-    ASSERT_EQ(op.event().status, hipFileWaiting);
+    const hipFileIOEvents_t event = op.event();
+    ASSERT_EQ(event.status, hipFileWaiting);
+    ASSERT_EQ(event.ret, 0);
 }
 
 TEST_F(HipFileBatch, CreateOperationWrite)
@@ -110,13 +112,27 @@ TEST_F(HipFileBatch, OnlyFinalStatesAreTerminal)
     static_assert(Failed::isTerminal());
 }
 
+TEST_F(HipFileBatch, StatesWithoutAResultReturnZero)
+{
+    using namespace batchOperationState;
+
+    static_assert(Waiting::ret() == 0);
+    static_assert(Pending::ret() == 0);
+    static_assert(Running::ret() == 0);
+    static_assert(Canceled::ret() == 0);
+    static_assert(Invalid::ret() == 0);
+    static_assert(Timeout::ret() == 0);
+}
+
 TEST_F(HipFileBatch, MarkOperationPending)
 {
     BatchOperation op = BatchOperation{std::move(io_params), default_mock_buffer, default_mock_file};
 
     op.markPending();
 
-    ASSERT_EQ(op.event().status, hipFilePending);
+    const hipFileIOEvents_t event = op.event();
+    ASSERT_EQ(event.status, hipFilePending);
+    ASSERT_EQ(event.ret, 0);
 }
 
 TEST_F(HipFileBatch, TryCancelWaitingOperationIsNoOp)
@@ -145,7 +161,9 @@ TEST_F(HipFileBatch, CancelPendingOperation)
     op.markPending();
     op.tryCancel();
 
-    ASSERT_EQ(op.event().status, hipFileCanceled);
+    const hipFileIOEvents_t event = op.event();
+    ASSERT_EQ(event.status, hipFileCanceled);
+    ASSERT_EQ(event.ret, 0);
 }
 
 TEST_F(HipFileBatch, CancelPendingOperationIsIdempotent)
