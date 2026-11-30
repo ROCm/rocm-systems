@@ -101,10 +101,10 @@ never written to, so your own streams are safe there.
 
 ## `run_rocdecode.py` — CI entry point
 
-What the media libs CI job runs. Builds and runs the installed CTest suite, then runs the
-conformance sweep as a second phase. It operates on an **installed ROCm tree**
-(`$ROCM_PATH/share/rocdecode/`), not a source checkout, which is what distinguishes it from
-`validate.sh` — use `validate.sh` when working in the repo.
+`run_rocdecode.py` is the script the media libs CI job invokes. It builds and runs the
+installed CTest suite, then the conformance sweep, against an **installed ROCm tree**
+(`$ROCM_PATH/share/rocdecode/`) rather than a source checkout — use `validate.sh` when
+working in the repo.
 
 A conformance failure fails the run, as does a missing sweep runner.
 
