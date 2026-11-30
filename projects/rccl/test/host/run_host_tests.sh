@@ -242,12 +242,12 @@ do_nccl_device_c99() {
     python3 "$RCCL_ROOT/test/test_nccl_device_c99.py"
 }
 
-# Kernel ISA guards: compiles an LL peer-pointer probe for gfx942/gfx950/gfx1250
-# against the hipified tree and counts in-loop vector loads and store-stalling
-# waits. Needs amdclang++ and the `hipify` phase; no GPU. Like the poison probe,
-# a missing compiler or tree fails (RCCL_ISA_TEST_ALLOW_SKIP=1 to opt out).
-# The gfx1250 TDM deep-loop guard skips with a reason on a ROCm without the TDM
-# header (RCCL_ISA_TDM_ROCM_PATH points it at one).
+# Kernel ISA guards: compiles an LL peer-pointer probe and the real LL kernels for
+# gfx942/gfx950/gfx1250 against the hipified tree and counts in-loop vector loads
+# and store-stalling waits. Needs amdclang++ and the `hipify` phase; no GPU. A
+# missing compiler or tree fails (RCCL_ISA_TEST_ALLOW_SKIP=1 to opt out). The
+# gfx1250 TDM deep-loop guard is local only: it skips on a ROCm without the TDM
+# header, as in CI (RCCL_ISA_TDM_ROCM_PATH points it at one).
 do_symk_peer_pointer_isa() {
   echo "==> Symmetric peer-pointer ISA guards (test/test_symk_peer_pointer_isa.py)"
   RCCL_BUILD_DIR="$RCCL_BUILD_DIR" python3 "$RCCL_ROOT/test/test_symk_peer_pointer_isa.py" -v
