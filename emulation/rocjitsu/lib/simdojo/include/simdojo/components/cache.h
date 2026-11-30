@@ -233,7 +233,9 @@ public:
                               uint64_t address_space_identity = 0) {
     uint32_t set = set_index(addr);
     if constexpr (LazyStorage) {
-      if (!touched_sets_[set]) {
+      // No set can be touched before the tags exist, but spelling that out keeps
+      // GCC from reading the tag_at() below as a subscript of the empty array.
+      if (!touched_sets_[set] || !tags_.materialized()) {
         return {};
       }
     }

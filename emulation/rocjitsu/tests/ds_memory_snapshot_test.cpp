@@ -698,8 +698,9 @@ uint32_t reload_after_invalidate(rocjitsu::IsaFamily arch, bool multiple_l2, Loa
   auto load = [&] {
     auto inst = fx.issue_encoded(load_words);
     EXPECT_NE(inst, nullptr);
-    if (inst)
+    if (inst) {
       EXPECT_EQ(pipe.issue(inst.release(), *fx.wf), VmAccessOutcome::Complete);
+    }
     return fx.cu->read_vgpr(base + 2, 0);
   };
   fx.memory.write32(address, 41);
@@ -708,8 +709,9 @@ uint32_t reload_after_invalidate(rocjitsu::IsaFamily arch, bool multiple_l2, Loa
   EXPECT_EQ(fx.l2.write(address, reinterpret_cast<const uint8_t *>(&l2_value), sizeof(l2_value)),
             VmAccessOutcome::Complete);
   fx.memory.write32(address, 43);
-  if (const auto words = invalidate_words())
+  if (const auto words = invalidate_words()) {
     EXPECT_NE(fx.issue_encoded(*words), nullptr);
+  }
   return load();
 }
 
