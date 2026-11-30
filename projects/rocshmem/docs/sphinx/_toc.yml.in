@@ -31,6 +31,11 @@ subtrees:
   - file: env_variables.rst
     title: Environment variables
 
+- caption: Security
+  entries:
+  - file: security.rst
+    title: Security considerations
+
 - caption: API reference
   entries:
   - file: api/init.rst

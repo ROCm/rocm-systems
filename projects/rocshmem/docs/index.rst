@@ -31,6 +31,10 @@ The rocSHMEM public repository is located within the ROCm Systems Super Repo at 
 
       * :doc:`Environment variables <./env_variables>`
 
+  .. grid-item-card:: Security
+
+      * :doc:`Security considerations <./security>`
+
   .. grid-item-card:: API reference
 
       * :doc:`Library setup, exit, and query routines <./api/init>`

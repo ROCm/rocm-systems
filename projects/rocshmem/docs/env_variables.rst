@@ -107,7 +107,10 @@ control the behavior of rocSHMEM.
     * - | ``ROCSHMEM_BOOTSTRAP_SOCKET_IFNAME``
         | Chooses the interface to bootstrap rocSHMEM with.
         | Only valid when not using MPI.
-        | The default value is an empty string and rocSHMEM auto-detects the most appropriate interface.
+        | The default value is an empty string and rocSHMEM auto-detects the most appropriate interface
+        | (the first interface that is not loopback or Docker).
+        | Set this to the private cluster fabric so the bootstrap does not listen on a management or
+        | public network. See :ref:`rocshmem-security`.
       - `` ``
       - | Example value: ``eno8303``
 
@@ -207,7 +210,9 @@ control the behavior of rocSHMEM.
       -
 
     * - | ``ROCSHMEM_BOOTSTRAP_TIMEOUT``
-        | Bootstrap initialization timeout in seconds
+        | Bootstrap initialization timeout in seconds.
+        | Jobs with many hundreds of ranks or more, especially with a bootstrap pre-shared key,
+        | can need a larger value. See :ref:`rocshmem-security`.
       - ``5``
       -
 
@@ -218,7 +223,7 @@ control the behavior of rocSHMEM.
 
     * - | ``ROCSHMEM_BOOTSTRAP_SOCKET_FAMILY``
         | Socket family for bootstrap (AF_UNSPEC, AF_INET, AF_INET6)
-      - ``types::socket_family::UNSPEC``
+      - ``AF_UNSPEC``
       -
 
     * - | ``ROCSHMEM_SDMA_ENABLED``

@@ -107,6 +107,52 @@ ROCSHMEM_SET_ATTR_UNIQUEID_ARGS
 **Description:**
 This routine initializes the ``rocshmem_init_attr_t`` struct.
 
+ROCSHMEM_SET_ENCRYPTION
+-----------------------
+.. cpp:function:: __host__ int rocshmem_set_encryption(const rocshmem_encryption_config_t *config)
+
+  :param config: Configuration initialized with ``ROCSHMEM_ENCRYPTION_CONFIG_INITIALIZER``, or
+                 ``nullptr`` (equivalent to ``ROCSHMEM_ENCRYPTION_MODE_NONE``).
+
+  :returns:      Returns ``ROCSHMEM_SUCCESS`` on success; ``ROCSHMEM_ERROR`` if the configuration is
+                 invalid, TLS support is unavailable, or rocSHMEM is already initialized.
+
+**Description:**
+This routine selects how the TCP bootstrap used by ``rocshmem_init_attr(ROCSHMEM_INIT_WITH_UNIQUEID, ...)``
+is protected. With ``ROCSHMEM_ENCRYPTION_MODE_PSK``, every bootstrap connection is authenticated and
+encrypted with TLS 1.3 keyed by ``config->psk``, a NUL-terminated secret of at least
+``ROCSHMEM_ENCRYPTION_PSK_MIN_BYTES`` (32) bytes. Every rank must set the same secret, and must call
+this routine before ``rocshmem_init_attr``. ``ROCSHMEM_ENCRYPTION_MODE_NONE`` (the default) uses the
+plaintext bootstrap.
+
+This routine does not affect MPI-based initialization or the RDMA and GPU-to-GPU data paths.
+It requires a rocSHMEM build with ``-DROCSHMEM_TLS_BACKEND=OPENSSL3`` and ``libssl.so.3`` at runtime;
+use ``rocshmem_encryption_supported`` to check beforehand.
+For details, see :ref:`rocshmem-securing-bootstrap`.
+
+ROCSHMEM_ENCRYPTION_SUPPORTED
+-----------------------------
+.. cpp:function:: __host__ int rocshmem_encryption_supported()
+
+  :returns: A ``rocshmem_encryption_support_t`` value:
+
+            * ``ROCSHMEM_ENCRYPTION_SUPPORTED`` (``0``): TLS 1.3 bootstrap encryption can be used.
+            * ``ROCSHMEM_ENCRYPTION_NOT_BUILT`` (``1``): rocSHMEM was built without
+              ``-DROCSHMEM_TLS_BACKEND=OPENSSL3``.
+            * ``ROCSHMEM_ENCRYPTION_RUNTIME_UNAVAILABLE`` (``2``): the OpenSSL 3 runtime libraries
+              (``libssl.so.3`` and ``libcrypto.so.3``) cannot be loaded or used on this node.
+
+**Description:**
+This routine reports whether ``rocshmem_set_encryption`` with ``ROCSHMEM_ENCRYPTION_MODE_PSK`` can
+succeed in this process, and if not, why. It can be called at any time, before or after
+initialization, and never logs an error, so applications can use it to decide whether to request
+bootstrap encryption.
+
+.. note::
+
+  ``ROCSHMEM_ENCRYPTION_SUPPORTED`` is ``0``. Compare the result with the named constants instead of
+  testing it as a boolean.
+
 ROCSHMEM_N_PES
 --------------
 

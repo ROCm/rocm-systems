@@ -6,6 +6,19 @@
 * Fixed `rocshmem_ctx_tile_*` collective operations (allgather, broadcast, sum/max/min reduce, collective_wait) silently discarding the caller-supplied `rocshmem_ctx_t` context. The context was accepted but not forwarded to the internal bitcode layer, which always used `ROCSHMEM_CTX_DEFAULT` instead. The context is now threaded through correctly.
 
 ### Added
+* Added optional authentication and encryption of the TCP bootstrap used by
+  `rocshmem_init_attr(ROCSHMEM_INIT_WITH_UNIQUEID, ...)`:
+  * New API `rocshmem_set_encryption()` with `rocshmem_encryption_config_t` and
+    `ROCSHMEM_ENCRYPTION_MODE_NONE`/`ROCSHMEM_ENCRYPTION_MODE_PSK`. With a pre-shared key of at least
+    32 bytes set on every rank, each bootstrap connection runs TLS 1.3; peers without the key are refused.
+  * New API `rocshmem_encryption_supported()` reports whether bootstrap encryption can be used on
+    the current node: `ROCSHMEM_ENCRYPTION_SUPPORTED` (0), `ROCSHMEM_ENCRYPTION_NOT_BUILT` (1), or
+    `ROCSHMEM_ENCRYPTION_RUNTIME_UNAVAILABLE` (2).
+  * New build option `ROCSHMEM_TLS_BACKEND=OPENSSL3` (OpenSSL 3 headers at build time;
+    `libssl.so.3`/`libcrypto.so.3` loaded at runtime). Default behavior is unchanged.
+  * New documentation page: Security considerations.
+  * The TLS bootstrap is adapted from RCCL's TLS bootstrapping (NCCL's `src/misc/crypt.cc`).
+    `src/bootstrap/tls_openssl.cpp` is licensed under the Apache License 2.0; see `LICENSE.md`.
 * Extended the tile API to support **3D and 4D tensors** (in addition to the existing 1D and 2D support) for both the IPC and GDA backends. The `TileView` internal structure now uses fixed-size arrays of `MAX_NDIM=4`, `tile_make_view` uses a generic loop over all dimensions, and `tile_memcpy_rma` includes an N-dimensional strided copy path. The `ndim > 2` guards in the IPC and GDA RMA and reduction operations have been relaxed to `ndim > TileView::MAX_NDIM`. The GDA lane-level `tile_put`/`tile_get` and the `tile_put_gda_workers`/`tile_get_gda_workers` helpers include N-dimensional element-by-element and contiguous paths for ranks 3 and 4.
 * Added standalone signal APIs:
     * `rocshmem_signal_add_on_stream` and `rocshmem_signal_set_on_stream`
@@ -24,6 +37,9 @@
     `ROCSHMEM_LDS_STAGE_PUT_THRESHOLD`/`ROCSHMEM_LDS_STAGE_GET_THRESHOLD`.
 
 ### Resolved issues
+* Hardened the TCP bootstrap: a peer that sends a wrong socket type, closes or resets the connection
+  during the handshake, or stalls for more than one second is now dropped instead of aborting the job.
+* Fixed the bootstrap connect retry path dropping the non-blocking and `TCP_NODELAY` socket options.
 * Fixed `rocshmem_fence` on the RO backend taking a host proxy round trip from every calling thread.
   A fence now skips the proxy when every non-blocking network operation queued on its context is already covered
   by a completed fence or quiet, and otherwise sends one proxy fence per wavefront.

@@ -348,6 +348,22 @@ and looking for the ``Name:`` field under each agent, for example
   feature metadata. The chosen variant is reported at configure time, for example:
   ``Multiple feature variants requested for gfx90a (...); device bitcode will embed gfx90a:xnack+``.
 
+Bootstrap TLS support
+^^^^^^^^^^^^^^^^^^^^^
+
+To allow authenticating the TCP bootstrap with a pre-shared key
+(``rocshmem_set_encryption``), build with the OpenSSL 3 backend:
+
+.. code-block:: bash
+
+  ../scripts/build_configs/all_backends -DROCSHMEM_TLS_BACKEND=OPENSSL3
+
+This needs the OpenSSL 3 development headers (for example the ``libssl-dev`` package) at
+build time only. rocSHMEM does not link against OpenSSL; ``libssl.so.3`` and
+``libcrypto.so.3`` are loaded at runtime the first time a key is set, so they are required only
+on nodes that use the feature. Without this option, ``rocshmem_set_encryption`` rejects PSK mode.
+For details, see :ref:`rocshmem-securing-bootstrap`.
+
 Installation prefix
 ^^^^^^^^^^^^^^^^^^^
 
