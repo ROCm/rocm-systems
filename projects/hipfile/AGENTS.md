@@ -158,7 +158,7 @@ Notes:
     that supports it (check with `tools/ais-check/ais-check`); they fail
     without it unless configured with
     `-DHIPFILE_ALLOW_SKIP_FASTPATH_TESTS=ON`.
-  - `stress`: short concurrency tests run under `gdb`: `state_mt`,
+  - `stress`: short concurrency tests run under `gdb`: `state_mt`, `async_mt`,
     `batch_mt`, and `hipfileread-cpu-visibility`, which runs once with only
     fastpath and once with only fallback in `HIPFILE_CAPABLE_DIR`. The
     `hipfileread-cpu-visibility` tests are skipped on GPUs whose VRAM the CPU
@@ -301,7 +301,8 @@ async-monitor locks. Batch operations run on an internal thread pool
   but ask first, since it touches many files.
 - **Test concurrency changes with ThreadSanitizer** (see
   [C and C++](#c-and-c)) and the `stress` tests, and add concurrency tests
-  for new shared state to `state_mt` or `batch_mt` where they fit.
+  for new shared state to `state_mt`, `async_mt`, or `batch_mt` where they
+  fit.
 
 ## C++ code
 
