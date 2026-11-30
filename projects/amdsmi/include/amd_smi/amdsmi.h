@@ -8853,13 +8853,23 @@ amdsmi_status_t amdsmi_get_gpu_process_list_by_pid(amdsmi_processor_handle* proc
  *
  *  @details Reads the calling process's own DRM client usage stats, so unlike
  *  ::amdsmi_get_gpu_process_list it needs neither the host PID nor access to other
- *  processes, and works inside a container with its own PID namespace. Only
- *  descriptors open on this handle's DRM render node are counted, so compute
- *  partitions of one GPU are reported separately. Memory prefers drm-total-* (buffer size,
- * including non-resident allocations). On older kernels that only print drm-memory-*, the values
- * are resident size and can drop when buffers are evicted without being freed. @p info->pid is the
- * PID in the caller's namespace. cu_occupancy, evicted_time and sdma_usage come from KFD, which
- * identifies processes by host PID, and are set to their maximum values (unavailable).
+ *  processes, and works inside a container with its own PID namespace. The process must
+ *  have opened the handle's DRM render node, which the ROCm runtime does for every GPU it
+ *  uses, so a container needs that /dev/dri/renderD* node as well as /dev/kfd. Only
+ *  descriptors open on this render node are counted, so compute partitions of one GPU are
+ *  reported separately.
+ *
+ *  Memory prefers drm-total-* (buffer size, including non-resident allocations). On older
+ *  kernels that only print drm-memory-*, the values are resident size and can drop when buffers
+ *  are evicted without being freed. ::amdsmi_get_gpu_process_list reports drm-memory-* for every
+ *  kernel, so the two can report different memory for the same process. A client is counted once
+ *  across duplicated descriptors by its drm-client-id, or on kernels before 6.5 by its pasid; a
+ *  client whose pasid is 0 is counted once per descriptor.
+ *
+ *  Each call reads /proc/self/fdinfo for every descriptor the process has open, so its cost
+ *  grows with the number of open descriptors. @p info->pid is the PID in the caller's namespace.
+ *  cu_occupancy, evicted_time and sdma_usage come from KFD, which identifies processes by host
+ *  PID, and are set to their maximum values (unavailable).
  *
  *  @ingroup tagProcessInfo
  *
@@ -8870,11 +8880,16 @@ amdsmi_status_t amdsmi_get_gpu_process_list_by_pid(amdsmi_processor_handle* proc
  *                               allocated by the user.
  *
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success,
- *                            | ::AMDSMI_STATUS_NOT_FOUND if the calling process has not
- * opened the device,
- *                            | ::AMDSMI_STATUS_NOT_SUPPORTED if the handle has no DRM render
- * node,
- *                            | ::AMDSMI_STATUS_FILE_ERROR if an fdinfo entry could not be read,
+ *                            | ::AMDSMI_STATUS_NOT_INIT if the library is not initialized,
+ *                            | ::AMDSMI_STATUS_INVAL if @p processor_handle or @p info is NULL,
+ *                            | ::AMDSMI_STATUS_NOT_FOUND if @p processor_handle is not a known
+ * handle, or the calling process has not opened the device's render node,
+ *                            | ::AMDSMI_STATUS_NOT_SUPPORTED if the handle is not a GPU, has no
+ * DRM render node, or its sysfs renderD<N>/dev cannot be read or parsed, or on WSL,
+ *                            | ::AMDSMI_STATUS_NO_PERM if /proc/self/fd or an fdinfo entry may
+ * not be read, for example under hidepid or an LSM policy,
+ *                            | ::AMDSMI_STATUS_FILE_ERROR if an fdinfo entry could not be read
+ * for another reason, including the process being at its open-file limit,
  *                            | ::AMDSMI_STATUS_UNEXPECTED_DATA if a client's counters are
  * malformed.
  */
