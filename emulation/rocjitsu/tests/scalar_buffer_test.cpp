@@ -428,11 +428,14 @@ TEST(RdnaAddrCalcTest, ScalarBufferLoadsMaskEachDwordAndHonorStride) {
     ASSERT_NE(wf, nullptr);
     const uint32_t sb = wf->sgpr_alloc().base;
     constexpr uint64_t base = 0xffff800000001000ull;
-    for (uint32_t stride : {0u, 4u}) {
+    for (uint32_t stride : {0u, 4u, 5u}) {
+      SCOPED_TRACE(testing::Message() << "stride=" << stride);
       cu->write_sgpr(sb, uint32_t(base));
       cu->write_sgpr(sb + 1, (uint32_t(base >> 32) & 0xffff) | (stride << 16));
-      // Both descriptors expose 12 bytes. A 16-byte load at offset 4
-      // must return two dwords from memory and two zero dwords.
+      // Every descriptor bounds the buffer at 12 bytes: the first two expose it
+      // directly, and three 5-byte records expose 15 bytes, which both gfx1100 and
+      // gfx1201 round down to whole DWORDs. A 16-byte load at offset 4 must return
+      // two dwords from memory and two zero dwords.
       cu->write_sgpr(sb + 2, stride ? 3 : 12);
       for (uint32_t offset : {0u, 4u, 12u, 16u}) {
         amdgpu::ScalarMemState state;
