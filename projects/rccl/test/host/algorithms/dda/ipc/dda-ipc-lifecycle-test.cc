@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -234,6 +235,8 @@ protected:
     }
     EXPECT_EQ(0, openMappingCount());
     EXPECT_TRUE(liveAllocations_.empty());
+    // A failed mailbox allocation fails its zero fill, so the barrier init sees no mailbox buffer at all.
+    EXPECT_EQ(fail == Fail::kMailboxAlloc ? 1 : 0, nullMemsets_.load());
   }
 
   Fail fail_ = Fail::kNone;
@@ -294,8 +297,15 @@ protected:
     std::free(ptr);
     return hipSuccess;
   }};
-  ScopedHook<hipError_t(void*, int, size_t)> memsetHook_{
-    g_hipMemset, [](void*, int, size_t) { return hipSuccess; }};
+  // hipMemset rejects a null pointer, as the GPU runtime does.
+  std::atomic<int> nullMemsets_{0};
+  ScopedHook<hipError_t(void*, int, size_t)> memsetHook_{g_hipMemset, [this](void* dst, int, size_t) {
+    if (dst == nullptr) {
+      ++nullMemsets_;
+      return hipErrorInvalidValue;
+    }
+    return hipSuccess;
+  }};
   // The scratch is a 64 B stand-in, so its zero fill is not written.
   ScopedHook<hipError_t(void*, int, size_t, hipStream_t)> memsetAsyncHook_{
     g_hipMemsetAsync, [](void*, int, size_t, hipStream_t) { return hipSuccess; }};
