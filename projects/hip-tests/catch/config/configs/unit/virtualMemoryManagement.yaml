@@ -3,6 +3,7 @@ virtualMemoryManagement:
   Unit_hipMemLifecycle_Full: *level_default
   Unit_hipMemLifecycle_ReserveOnly: *level_default
   Unit_hipMemLifecycle_ReuseReservation: *level_default
+  Unit_hipMemLifecycle_CumulativeAddressSpace: *level_stress
   Unit_hipMemLifecycle_Full_Comgr: *level_default
   Unit_hipMemLifecycle_ReserveOnly_Comgr: *level_default
   Unit_hipMemLifecycle_ReuseReservation_Comgr: *level_default
