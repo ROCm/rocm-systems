@@ -285,14 +285,15 @@ __device__ __forceinline__ void ddaDpxCoRootCompletionPoll(
 
   for (size_t pi = gwarp_c; pi < (size_t)nNonRoot; pi += wstride_c) {
     const int peer = (int)pi < minCoRoot ? (int)pi : (int)pi + 2;
-    const uint64_t* myGather =
-      reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) + st.gatherOff +
-      (uint64_t)peer * st.slotWireWords;
-    //if (st.lane == 0 && blockIdx.x == 0 && blockIdx.y == 0 && st.warp < 2) { ... COMP_POLL ... }
+    const int peerCol = dpxRankToCol(peer, minCoRoot);
+    // Poll co-root's own scatter slot (indexed by non-root column) for padding.
+    // Scatter slot is unused by the DPX staging path, avoiding race with ClearWire.
+    const uint64_t* myScatterComp =
+      reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) + st.bankWords +
+      (uint64_t)peerCol * (uint64_t)kDdaLL128WireWordsPerSlice;
     uint64_t vr[kDdaLL128WordsPerThread];
-    if (ddaLL128PollWireBatched(myGather + 2 * st.lane, vr, st.flag, st.lane, params))
-      ddaLL128ClearWire(const_cast<uint64_t*>(myGather) + 2 * st.lane, st.lane);
-    //if (st.lane == 0 && ...) printf("COMP_POLL_DONE ...");
+    if (ddaLL128PollWireBatched(myScatterComp + 2 * st.lane, vr, st.flag, st.lane, params))
+      ddaLL128ClearWire(const_cast<uint64_t*>(myScatterComp) + 2 * st.lane, st.lane);
   }
 }
 
@@ -341,6 +342,7 @@ __device__ __forceinline__ void ddaDpxRootSibForwardSU(
     // DBG-STEP3: first polled slice per warp
     //if (st.lane == 0 && ...) { ... SibSU ... }
     ddaLL128StoreWire(scatterDst + wireOff, vr, st.flag, st.flagLane);
+    ddaLL128ClearWire(const_cast<uint64_t*>(stagingSrc) + wireOff, st.lane);
 
     const size_t dOff = ((size_t)chunkIdx * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
     const size_t rem  = totalBytes > dOff ? totalBytes - dOff : 0;
@@ -401,6 +403,7 @@ __device__ __forceinline__ void ddaDpxRootSibReceiveFromRoot(
       //if (st.lane == 0 && ...) { ... SibSI ... }
       if (elt > 0)
         ddaLL128StoreRegs<int8_t>(recvbuff + dOff, vr, elt, st.lane, st.flagLane);
+      ddaLL128ClearWire(const_cast<uint64_t*>(stagingSrc) + wireOff, st.lane);
     }
   }
   //{ int _siT = ...; if (...) printf("SibSI_DONE\n"); }
@@ -584,16 +587,19 @@ __device__ __forceinline__ void ddaDpxNonRootCompletion(
   uint64_t padding[kDdaLL128WordsPerThread];
   for (int u = 0; u < kDdaLL128WordsPerThread; ++u) padding[u] = 0;
 
-  uint64_t* rootGather =
-    reinterpret_cast<uint64_t*>(peerScratch[root]) + st.gatherOff +
-    (uint64_t)selfRank * st.slotWireWords;
-  ddaLL128StoreWire(rootGather + 2 * st.lane, padding, st.flag, st.flagLane);
+  // Write completion padding to co-roots' SCATTER slots (indexed by own column).
+  // Scatter slots on co-root scratch are unused by the DPX staging path,
+  // so there is no race with the ClearWire in ForwardSU/ReceiveFromRoot.
+  const int selfCol = dpxRankToCol(selfRank, st.minCoRoot);
+  uint64_t* rootScatter =
+    reinterpret_cast<uint64_t*>(peerScratch[root]) + st.bankWords +
+    (uint64_t)selfCol * (uint64_t)kDdaLL128WireWordsPerSlice;
+  ddaLL128StoreWire(rootScatter + 2 * st.lane, padding, st.flag, st.flagLane);
 
-  uint64_t* sibGather =
-    reinterpret_cast<uint64_t*>(peerScratch[st.rootSib]) + st.gatherOff +
-    (uint64_t)selfRank * st.slotWireWords;
-  //if (st.lane == 0) printf("NR_COMP_ADDR ...");
-  ddaLL128StoreWire(sibGather + 2 * st.lane, padding, st.flag, st.flagLane);
+  uint64_t* sibScatter =
+    reinterpret_cast<uint64_t*>(peerScratch[st.rootSib]) + st.bankWords +
+    (uint64_t)selfCol * (uint64_t)kDdaLL128WireWordsPerSlice;
+  ddaLL128StoreWire(sibScatter + 2 * st.lane, padding, st.flag, st.flagLane);
 }
 
 // ---------------------------------------------------------------------------
