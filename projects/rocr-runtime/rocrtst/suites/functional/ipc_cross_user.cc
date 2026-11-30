@@ -167,6 +167,24 @@ void IPCCrossUserTest::SetUp(void) {
   return;
 #endif
 
+  // The uid check lives in the dma-buf IPC socket server. When the runtime
+  // falls back to legacy IPC there is no server, so the cross-user attach
+  // succeeds and the negative expectation would fail for an unrelated reason.
+  // The runtime's dma-buf state is not visible to a client, so approximate it
+  // from the environment. Other fallbacks (no dma-buf support reported by the
+  // system, libdrm without amdgpu_device_get_fd, auto-detected Valgrind) are
+  // not detected here.
+  const char* legacy_env = getenv("HSA_ENABLE_IPC_MODE_LEGACY");
+  const char* valgrind_env = getenv("HSA_RUNNING_UNDER_VALGRIND");
+  if ((legacy_env != nullptr && strcmp(legacy_env, "1") == 0) ||
+      (valgrind_env != nullptr && strcmp(valgrind_env, "1") == 0)) {
+    std::cout << "Skipping IPC cross-user test: HSA_ENABLE_IPC_MODE_LEGACY or "
+                 "HSA_RUNNING_UNDER_VALGRIND forces legacy IPC, which has no uid check."
+              << std::endl;
+    test_skipped_ = true;
+    return;
+  }
+
   const char* uid_env = getenv(kSecondUidEnv);
   if (uid_env == nullptr || *uid_env == '\0') {
     std::cout << "Skipping IPC cross-user test: set " << kSecondUidEnv
