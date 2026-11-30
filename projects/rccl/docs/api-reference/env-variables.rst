@@ -1745,7 +1745,7 @@ threshold table introduced for gfx1250.
         | ``0``: Use vector loads and stores.
 
     * - | ``RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT``
-        | Limits about how many peers the gfx1250 DDA fabric ``ncclAllToAll`` peer-major
+        | Sets about how many peers the gfx1250 DDA fabric ``ncclAllToAll`` peer-major
           TDM push writes to at a time. With ``K`` peers in flight, each rank pushes to
           its peers in phases of ``K`` destinations on the same grid, so each
           destination receives from about ``K`` sources at once. It applies only when

@@ -20,7 +20,7 @@ namespace dda::common {
 
 namespace {
 
-// The tile shape of dda_alltoall_fabric.cu's TDM pushes: 8 KiB, two per wave window.
+// The tile shape of dda_alltoall_fabric.cu's TDM pushes.
 constexpr int kPhasedTileBytes = kDdaA2ATdmTileBytes;
 constexpr int kPhasedUnrollPeers = kDdaA2ATdmWindowBytes / kPhasedTileBytes;
 

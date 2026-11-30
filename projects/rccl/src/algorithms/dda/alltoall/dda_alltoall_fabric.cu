@@ -139,8 +139,7 @@ static inline int ddaAllToAllFabricTdmPeersInFlight(ncclComm* comm, unsigned dra
   return static_cast<int>(k);
 }
 
-// The TDM pushes use 8 KiB tiles, two per wave window. The kernels keep the <TileBytes, UnrollPeers> template so
-// other tile shapes can be instantiated again later.
+// The kernels keep the <TileBytes, UnrollPeers> template so other tile shapes can be instantiated again later.
 constexpr int kA2ATdmTileBytes = dda::common::kDdaA2ATdmTileBytes;
 constexpr int kA2ATdmUnrollPeers = dda::common::kDdaA2ATdmWindowBytes / kA2ATdmTileBytes;
 
