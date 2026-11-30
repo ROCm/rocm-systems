@@ -491,18 +491,19 @@ int RocVideoDecoder::ReconfigureDecoder(RocdecVideoFormat *p_video_format) {
     bool is_bit_depth_changed = p_video_format->bit_depth_luma_minus8 != bitdepth_minus_8_;
     bool is_dec_surface_num_changed = p_video_format->min_num_decode_surfaces != num_decode_surfaces_;
 
-    // NOT_MAPPED pictures have no frame for the flush callback to drain, so count the ones
-    // displayed but not yet returned as flushed here; the count is reset below.
-    if (out_mem_type_ == OUT_SURFACE_MEM_NOT_MAPPED) {
-        num_frames_flushed_during_reconfig_ += output_frame_cnt_;
-        output_frame_cnt_ = 0;
-    }
     // Flush and clear internal frame store to reconfigure when either coded size or display size has changed.
     if (p_reconfig_params_ && p_reconfig_params_->p_fn_reconfigure_flush)
         num_frames_flushed_during_reconfig_ += p_reconfig_params_->p_fn_reconfigure_flush(this, p_reconfig_params_->reconfig_flush_mode, static_cast<void *>(p_reconfig_params_->p_reconfig_user_struct));
 
     if (!is_decode_res_changed && !is_display_rect_changed && !is_bit_depth_changed && !is_dec_surface_num_changed && !b_force_recofig_flush_) {
         return 1;
+    }
+    // NOT_MAPPED pictures have no frame for the flush callback to drain, so count the ones
+    // displayed but not yet returned as flushed here; the count is reset below. Only a real
+    // reconfigure gets here, so a repeated, unchanged sequence header leaves them for DecodeFrame.
+    if (out_mem_type_ == OUT_SURFACE_MEM_NOT_MAPPED) {
+        num_frames_flushed_during_reconfig_ += output_frame_cnt_;
+        output_frame_cnt_ = 0;
     }
 
     // clear the existing output buffers of different size
@@ -861,6 +862,11 @@ int RocVideoDecoder::DecodeFrame(const uint8_t *data, size_t size, int pkt_flags
 }
 
 uint8_t* RocVideoDecoder::GetFrame(int64_t *pts) {
+    // NOT_MAPPED keeps no frames, only a count, which DecodeFrame returns; don't consume it here,
+    // or a reconfigure flush callback calling GetFrame would drop a picture from the count.
+    if (out_mem_type_ == OUT_SURFACE_MEM_NOT_MAPPED) {
+        return nullptr;
+    }
     if (output_frame_cnt_ > 0) {
         std::lock_guard<std::mutex> lock(mtx_vp_frame_);
         output_frame_cnt_--;
