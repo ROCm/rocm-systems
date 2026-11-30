@@ -19,6 +19,9 @@ env:
   # regardless of arch count); extra gfx targets only recompile device code,
   # which the C/C++ extractor does not analyze.
   AIS_HIP_ARCHITECTURES: gfx942
+  # Where the analysis writes its SARIF files, relative to the workspace. Not
+  # ${{ runner.temp }}, which names the host's path in a container job.
+  AIS_CODEQL_SARIF_DIR: ../codeql-sarif
 
 on:
   workflow_call:
@@ -41,24 +44,28 @@ jobs:
     runs-on: [ubuntu-24.04]
     timeout-minutes: 45
     container:
-      image: ${{ inputs.ci_image }}
+      # The hipFile CI image is built from this repo's Dockerfiles by
+      # hipfile-image-build.yml and published to GHCR under floating tags that
+      # are refreshed on purpose, so it is not pinned to a digest.
+      image: ${{ inputs.ci_image }} # zizmor: ignore[unpinned-images]
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Fetching code repository...
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           sparse-checkout: |
             projects/hipfile
+          persist-credentials: false
 
       - name: Configure Git safe directory
         shell: bash
         run: git config --global --add safe.directory '*'
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@e46ed2cbd01164d986452f91f178727624ae40d7 # v4.35.3
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: c-cpp
           build-mode: manual
@@ -138,6 +145,23 @@ jobs:
           sed 's/^/  /' /sys/fs/cgroup/memory.events 2>/dev/null || echo "  (unavailable)"
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@e46ed2cbd01164d986452f91f178727624ae40d7 # v4.35.3
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
+          category: "/hipfile/language:c-cpp"
+          # Write the results for the next step to filter, rather than
+          # uploading them here.
+          upload: never
+          output: ${{ env.AIS_CODEQL_SARIF_DIR }}
+
+      - name: Filter CodeQL results
+        # Drops the findings that GoogleTest's macros cause in the tests. The
+        # script lists them and says why.
+        shell: bash
+        run: |
+          python3 projects/hipfile/util/codeql-filter-sarif.py "${AIS_CODEQL_SARIF_DIR}"/*.sarif
+
+      - name: Upload CodeQL results
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: ${{ env.AIS_CODEQL_SARIF_DIR }}
           category: "/hipfile/language:c-cpp"

@@ -156,6 +156,12 @@ template <bool Half, typename Call> static void check_guest_controls(Call call) 
                      r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], one + (rounding == RJ_ARITH_FP_ROUND_UP));
+      // Loose may keep host nearest rounding under the same guest control word.
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_LOOSE | rounding, 1, 0, r.v + 3, r.v, r.v + 1,
+                     r.v + 2, nullptr),
+                RJ_ARITH_SUCCESS);
+      expect_fp(r.v[3][0], one, Half ? 16 : 32, RJ_ARITH_SEMANTICS_LOOSE,
+                /*atol=*/0, /*rtol=*/Half ? 1e-3 : 1e-6);
     }
     for (uint64_t flushing :
          {uint64_t(0), RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS}) {
@@ -192,6 +198,17 @@ TEST(FpFmaF64W64Gfx12, Arithmetic) {
 // Check fused arithmetic, modifiers, aliases, and supported FP-status behavior.
 TEST(FpFmaF64W64Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_fma<64, 64>(rj_arith_v_fma_f64_w64, /*gfx12=*/false);
+}
+
+// RDNA2 inherits the RDNA3 model but stays loose-only pending gfx10 captures.
+TEST(FpFmaF64W32Gfx10, Arithmetic) {
+  rocjitsu::arith::test::check_fma<64, 32>(rj_arith_v_fma_f64_w32_gfx10, /*gfx12=*/false,
+                                           /*exact=*/false);
+}
+
+TEST(FpFmaF64W64Gfx10, Arithmetic) {
+  rocjitsu::arith::test::check_fma<64, 64>(rj_arith_v_fma_f64_w64_gfx10, /*gfx12=*/false,
+                                           /*exact=*/false);
 }
 
 // gfx1201 WAVE_EXCP_FLAG_USER observations under MODE=0xf0 (RNE, preserve denormals).
@@ -315,6 +332,10 @@ template <int Lanes, typename Call> void check_fma16_rounding_boundaries(Call ca
   };
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
+      // These goldens distinguish single rounding; Loose arithmetic is checked separately.
+      if (semantics == RJ_ARITH_SEMANTICS_LOOSE) {
+        continue;
+      }
       for (uint64_t fp_flags : {uint64_t{0}, RJ_ARITH_FP16_OVFL}) {
         for (const auto &sample : cases) {
           SCOPED_TRACE(testing::Message()
@@ -813,7 +834,7 @@ TEST(FpFmaF64, RoundedMinimumNormal) {
        {0x0020000000000000ULL, 0x0020000000000000ULL, 0, 0}},
   };
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    for (uint64_t semantics : hardware_semantics()) {
       for (const auto &test : cases) {
         for (unsigned rounding = 0; rounding < 4; ++rounding) {
           Registers<8, 32> r;
@@ -835,7 +856,8 @@ TEST(FpFmaF64, RoundedMinimumNormal) {
 
 // gfx1201 captures: an invalid FP64 FMA product (0 * infinity, after input flushing) gives the
 // default NaN even when the addend is a NaN; otherwise the first NaN source is quieted. Check
-// under every guest rounding mode, in every lane and alone in the first lane (others 1 * 1 + 1).
+// under every guest rounding mode, in every lane and alone in the first lane (others 1 * 1 + 1),
+// in Compatibility and strict exact mode.
 template <int Lanes, typename Call> void check_fma_f64_nan(Call call) {
   using namespace rocjitsu::arith::test;
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
@@ -854,25 +876,28 @@ template <int Lanes, typename Call> void check_fma_f64_nan(Call call) {
        0x7ffc000000000007ULL},
   };
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (const auto &sample : cases) {
-      for (uint64_t rounding = 0; rounding < 4; ++rounding) {
-        for (bool alone : {false, true}) {
-          SCOPED_TRACE(::testing::Message() << std::hex << cpu << '/' << sample.a << '/' << sample.b
-                                            << '/' << sample.c << '/' << rounding << '/' << alone);
-          constexpr uint64_t one = 0x3ff0000000000000ULL, two = 0x4000000000000000ULL;
-          Registers<8, Lanes> r;
-          for (int lane = 0; lane < Lanes; ++lane) {
-            const bool sampled = !alone || lane == 0;
-            write_fp(r.v, lane, 64, sampled ? sample.a : one);
-            write_fp(r.v + 2, lane, 64, sampled ? sample.b : one);
-            write_fp(r.v + 4, lane, 64, sampled ? sample.c : one);
-          }
-          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | sample.flags | (rounding << 24),
-                         ~Mask(0), 0, r.v + 6, r.v, r.v + 2, r.v + 4, nullptr),
-                    RJ_ARITH_SUCCESS);
-          for (int lane = 0; lane < Lanes; ++lane) {
-            EXPECT_EQ(read_fp(r.v + 6, lane, 64), !alone || lane == 0 ? sample.expected : two)
-                << lane;
+    for (uint64_t semantics : hardware_semantics()) {
+      for (const auto &sample : cases) {
+        for (uint64_t rounding = 0; rounding < 4; ++rounding) {
+          for (bool alone : {false, true}) {
+            SCOPED_TRACE(::testing::Message()
+                         << std::hex << cpu << '/' << semantics << '/' << sample.a << '/'
+                         << sample.b << '/' << sample.c << '/' << rounding << '/' << alone);
+            constexpr uint64_t one = 0x3ff0000000000000ULL, two = 0x4000000000000000ULL;
+            Registers<8, Lanes> r;
+            for (int lane = 0; lane < Lanes; ++lane) {
+              const bool sampled = !alone || lane == 0;
+              write_fp(r.v, lane, 64, sampled ? sample.a : one);
+              write_fp(r.v + 2, lane, 64, sampled ? sample.b : one);
+              write_fp(r.v + 4, lane, 64, sampled ? sample.c : one);
+            }
+            ASSERT_EQ(call(cpu | semantics | sample.flags | (rounding << 24), ~Mask(0), 0, r.v + 6,
+                           r.v, r.v + 2, r.v + 4, nullptr),
+                      RJ_ARITH_SUCCESS);
+            for (int lane = 0; lane < Lanes; ++lane) {
+              EXPECT_EQ(read_fp(r.v + 6, lane, 64), !alone || lane == 0 ? sample.expected : two)
+                  << lane;
+            }
           }
         }
       }
@@ -909,18 +934,45 @@ const CapturedGfx11 fma_f64_lanes[] = {
 
 } // namespace
 
-// Compatibility reproduces captured gfx1100 FP64 FMA NaN lanes.
+// Compatibility and strict exact reproduce captured gfx1100 FP64 FMA lanes.
 TEST(FpFmaF64Gfx11, CapturedNans) {
-  using rocjitsu::arith::test::check_captured_gfx11;
-  check_captured_gfx11<32, 64>(rj_arith_v_fma_f64_w32, fma_f64_lanes);
-  check_captured_gfx11<64, 64>(rj_arith_v_fma_f64_w64, fma_f64_lanes);
+  using rocjitsu::arith::test::check_captured_gfx11_exact;
+  check_captured_gfx11_exact<32, 64>(rj_arith_v_fma_f64_w32, fma_f64_lanes);
+  check_captured_gfx11_exact<64, 64>(rj_arith_v_fma_f64_w64, fma_f64_lanes);
+}
+
+namespace {
+
+// gfx1100 (W7900, mkm2) hw1100-noieee lanes (2026-09-25, MODE.IEEE clear): with input denormals
+// kept and output denormals flushed (0x150), a tiny product added to min normal keeps min normal
+// while 1.0 * min normal + min normal doubles it; with all denormals flushed (0x100) the tiny
+// sum -min normal + min normal is +0. Max + tiny product toward zero stays max.
+const CapturedGfx11 fma_f64_rules[] = {
+    {"TinyProductPlusMinNormal", 0, 0x150, 0x0010000000000000, 0x0010000000000000,
+     0x0010000000000000, 0x0010000000000000},
+    {"MinNormalPlusMinNormal", 0, 0x150, 0x3ff0000000000000, 0x0010000000000000, 0x0010000000000000,
+     0x0020000000000000},
+    {"NegMinNormalPlusMinNormalFlushed", 0, 0x100, 0xbff0000000000000, 0x0010000000000000,
+     0x0010000000000000, 0},
+    {"MaxPlusTinyProductRoundZero", 0, 0x1ff, 0x3ff8000000000000, 0x0010000000000000,
+     0x7fefffffffffffff, 0x7fefffffffffffff},
+};
+
+} // namespace
+
+// Compatibility and strict exact reproduce the captured RDNA3 FMA tininess rules.
+TEST(FpFmaF64Gfx11, CapturedTininess) {
+  using rocjitsu::arith::test::check_captured_gfx11_exact;
+  check_captured_gfx11_exact<32, 64>(rj_arith_v_fma_f64_w32, fma_f64_rules);
+  check_captured_gfx11_exact<64, 64>(rj_arith_v_fma_f64_w64, fma_f64_rules);
 }
 
 // Every CPU path rounds CDNA OMOD underflow before deciding whether to flush the output.
 TEST(FpFmaF64Cdna, ScaledMinimumNormal) {
   using namespace rocjitsu::arith::test;
   for (auto cpu : supported_cpu_levels()) {
-    for (auto call : {rj_arith_v_fma_f64_w32_gfx942, rj_arith_v_fma_f64_w32_gfx1250}) {
+    for (auto call : {rj_arith_v_fma_f64_w32_gfx942, rj_arith_v_fma_f64_w32_gfx950,
+                      rj_arith_v_fma_f64_w32_gfx1250}) {
       // Output flushing precedes OMOD, which also canonicalizes tiny scaled results.
       for (bool flush_core : {false, true}) {
         if (call != rj_arith_v_fma_f64_w32_gfx1250) {
@@ -953,6 +1005,30 @@ TEST(FpFmaF64Cdna, ScaledMinimumNormal) {
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(r.v[6][0], 0U);
         EXPECT_EQ(r.v[7][0], rounding <= 1 ? 0x00100000U : 0U);
+      }
+    }
+  }
+}
+
+// Retain tiny-product and pre-packing flush witnesses from the retired VM helper tests.
+TEST(FpFmaF16, TinyProductAndOutputFlush) {
+  using namespace rocjitsu::arith::test;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t rounding :
+         {uint64_t(0), RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_DOWN, RJ_ARITH_FP_ROUND_ZERO}) {
+      Registers<4, 32> r{};
+      r.v[0][0] = r.v[1][0] = 1;
+      r.v[2][0] = 0x7bff;
+      const uint64_t flags = cpu | rounding | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+      ASSERT_EQ(rj_arith_v_fma_f16_w32_gfx12(flags, 1, 0, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(uint16_t(r.v[3][0]), rounding == RJ_ARITH_FP_ROUND_UP ? 0x7c00U : 0x7bffU);
+      for (uint32_t sign : {0U, 0x8000U}) {
+        r.v[1][0] = r.v[2][0] = sign | 0x03ff;
+        ASSERT_EQ(rj_arith_v_fma_f16_w32_gfx12(flags | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1, 0,
+                                               r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(uint16_t(r.v[3][0]), sign);
       }
     }
   }
