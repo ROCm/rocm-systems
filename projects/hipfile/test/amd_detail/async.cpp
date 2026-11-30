@@ -28,11 +28,13 @@
 #include "util.h"
 
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
@@ -1449,5 +1451,304 @@ INSTANTIATE_TEST_SUITE_P(AsyncFastpathCopyOpSuite, AsyncFastpathCopyOp,
                                            AsyncFastpathCopyParams{IoType::Write, true, true, true},
                                            AsyncFastpathCopyParams{IoType::Read, false, false, false},
                                            AsyncFastpathCopyParams{IoType::Write, false, false, false}));
+
+struct AsyncOffload : public ::testing::Test {
+    AsyncOffload()
+        : mfile{std::make_shared<StrictMock<MFile>>()}, mbuffer{std::make_shared<StrictMock<MBuffer>>()},
+          mstream{std::make_shared<StrictMock<MStream>>()}
+    {
+        EXPECT_CALL(*mstream, fixedBufferOffset).Times(AnyNumber()).WillRepeatedly(Return(true));
+        EXPECT_CALL(*mstream, fixedFileOffset).Times(AnyNumber()).WillRepeatedly(Return(true));
+        EXPECT_CALL(*mstream, fixedIOSize).Times(AnyNumber()).WillRepeatedly(Return(true));
+        EXPECT_CALL(*mstream, getHipStream).Times(AnyNumber()).WillRepeatedly(Return(hip_stream));
+    }
+    void makeOp(uint64_t *signal_slot)
+    {
+        EXPECT_CALL(*mstream, signalSlot).Times(AnyNumber()).WillRepeatedly(Return(signal_slot));
+        op = std::make_shared<AsyncOp>(IoType::Read, mfile, mbuffer, mstream, &size, &file_offset,
+                                       &buffer_offset, &bytes_transferred);
+    }
+    // Makes the next offloaded task wait in `held` until the test runs it.
+    void holdNextTask()
+    {
+        EXPECT_CALL(masync_monitor, runTask)
+            .WillOnce([this](auto task) { held = std::move(task); })
+            .RetiresOnSaturation();
+    }
+    static void work(AsyncOp *op)
+    {
+        op->bytes_transferred_internal = 42;
+    }
+    [[noreturn]] static void throwingWork(AsyncOp *)
+    {
+        throw std::runtime_error("work failed");
+    }
+    static void hostFn(void *)
+    {
+    }
+
+    StrictMock<MHip>                     mhip;
+    StrictMock<MSys>                     msys;
+    StrictMock<MAsyncMonitor>            masync_monitor;
+    std::shared_ptr<StrictMock<MFile>>   mfile;
+    std::shared_ptr<StrictMock<MBuffer>> mbuffer;
+    std::shared_ptr<StrictMock<MStream>> mstream;
+    hipStream_t                          hip_stream{reinterpret_cast<hipStream_t>(0xDEADBEEF)};
+    size_t                               size{1_MiB};
+    hoff_t                               file_offset{0};
+    hoff_t                               buffer_offset{0};
+    ssize_t                              bytes_transferred{0};
+    uint64_t                             slot{0};
+    std::function<void()>                held;
+    std::shared_ptr<AsyncOp>             op;
+};
+
+TEST_F(AsyncOffload, offloadRunsWorkThenBumpsSlot)
+{
+    makeOp(&slot);
+    op->offload(work);
+    ASSERT_EQ(op->bytes_transferred_internal, 42);
+    ASSERT_EQ(slot, 1U);
+    ASSERT_TRUE(op->join());
+}
+
+TEST_F(AsyncOffload, offloadWithoutSlotRunsWork)
+{
+    makeOp(nullptr);
+    op->offload(work);
+    ASSERT_EQ(op->bytes_transferred_internal, 42);
+    ASSERT_TRUE(op->join());
+}
+
+TEST_F(AsyncOffload, offloadWithoutWorkOnlyBumpsSlot)
+{
+    makeOp(&slot);
+    EXPECT_CALL(masync_monitor, runTask).Times(0);
+    op->offload(nullptr);
+    ASSERT_EQ(op->bytes_transferred_internal, 0);
+    ASSERT_EQ(slot, 1U);
+}
+
+TEST_F(AsyncOffload, offloadRunsInlineWhenPoolRejectsTask)
+{
+    makeOp(&slot);
+    EXPECT_CALL(masync_monitor, runTask).WillOnce(Throw(std::bad_alloc()));
+    op->offload(work);
+    ASSERT_EQ(op->bytes_transferred_internal, 42);
+    ASSERT_EQ(slot, 1U);
+    ASSERT_TRUE(op->join());
+}
+
+TEST_F(AsyncOffload, throwingWorkSetsErrorAndStillReleasesStream)
+{
+    makeOp(&slot);
+    op->offload(throwingWork);
+    ASSERT_EQ(op->bytes_transferred_internal, -hipFileInternalError);
+    ASSERT_EQ(slot, 1U);
+    ASSERT_TRUE(op->join());
+}
+
+TEST_F(AsyncOffload, everyOffloadBumpsSlotOnce)
+{
+    makeOp(&slot);
+    op->offload(work);
+    op->offload(nullptr);
+    op->offload(work);
+    ASSERT_EQ(slot, 3U);
+}
+
+TEST_F(AsyncOffload, abandonedOpRunsNoWorkButReleasesStream)
+{
+    makeOp(&slot);
+    op->abandon();
+    EXPECT_CALL(masync_monitor, runTask).Times(0);
+    op->offload(work);
+    ASSERT_EQ(op->bytes_transferred_internal, 0);
+    ASSERT_EQ(slot, 1U);
+    ASSERT_FALSE(op->join());
+}
+
+TEST_F(AsyncOffload, joinWaitsForPoolTask)
+{
+    makeOp(&slot);
+    holdNextTask();
+    op->offload(work);
+    ASSERT_TRUE(held);
+
+    std::atomic<bool> joined{false};
+    std::thread       joiner{[&] {
+        (void)op->join();
+        joined = true;
+    }};
+    std::this_thread::sleep_for(100ms);
+    EXPECT_FALSE(joined);
+    EXPECT_EQ(slot, 0U);
+
+    held();
+    joiner.join();
+    ASSERT_TRUE(joined);
+    ASSERT_EQ(op->bytes_transferred_internal, 42);
+    ASSERT_EQ(slot, 1U);
+}
+
+TEST_F(AsyncOffload, joinHostFunctionWaitsForPoolTask)
+{
+    makeOp(nullptr);
+    holdNextTask();
+    op->offload(work);
+
+    std::atomic<bool> joined{false};
+    std::thread       joiner{[&] {
+        async_io_join(op.get());
+        joined = true;
+    }};
+    std::this_thread::sleep_for(100ms);
+    EXPECT_FALSE(joined);
+
+    held();
+    joiner.join();
+    ASSERT_EQ(op->bytes_transferred_internal, 42);
+}
+
+TEST_F(AsyncOffload, abandonWaitsForPoolTaskAndStopsLaterWork)
+{
+    makeOp(&slot);
+    holdNextTask();
+    op->offload(work);
+
+    std::atomic<bool> abandoned{false};
+    std::thread       abandoner{[&] {
+        op->abandon();
+        abandoned = true;
+    }};
+    std::this_thread::sleep_for(100ms);
+    EXPECT_FALSE(abandoned);
+
+    held();
+    abandoner.join();
+    ASSERT_EQ(op->bytes_transferred_internal, 42);
+
+    op->bytes_transferred_internal = 0;
+    op->offload(work);
+    ASSERT_EQ(op->bytes_transferred_internal, 0);
+    ASSERT_EQ(slot, 2U);
+}
+
+TEST_F(AsyncOffload, offloadWaitsForPreviousPoolTask)
+{
+    makeOp(&slot);
+    holdNextTask();
+    op->offload(work);
+
+    std::atomic<bool> second_started{false};
+    std::thread       second{[&] {
+        op->offload(nullptr);
+        second_started = true;
+    }};
+    std::this_thread::sleep_for(100ms);
+    // A stage with no work doesn't wait: it only releases the stream.
+    EXPECT_TRUE(second_started);
+    second.join();
+
+    std::atomic<bool> third_started{false};
+    std::thread       third{[&] {
+        op->offload(work);
+        third_started = true;
+    }};
+    std::this_thread::sleep_for(100ms);
+    EXPECT_FALSE(third_started);
+
+    held();
+    third.join();
+    ASSERT_EQ(slot, 3U);
+}
+
+TEST_F(AsyncOffload, enqueueOffloadHoldsStreamOnWaitValue)
+{
+    makeOp(&slot);
+    int arg{};
+    {
+        ::testing::InSequence seq;
+        EXPECT_CALL(mhip, hipLaunchHostFunc(hip_stream, Eq(&hostFn), &arg));
+        EXPECT_CALL(*mstream, nextSignalTarget).WillOnce(Return(7));
+        EXPECT_CALL(mhip, hipStreamWaitValue64(hip_stream, &slot, 7, hipStreamWaitValueGte, UINT64_MAX));
+    }
+    op->enqueueOffload(hostFn, &arg);
+}
+
+TEST_F(AsyncOffload, enqueueOffloadBlocksInHostFunctionWithoutSlot)
+{
+    makeOp(nullptr);
+    int arg{};
+    {
+        ::testing::InSequence seq;
+        EXPECT_CALL(mhip, hipLaunchHostFunc(hip_stream, Eq(&hostFn), &arg));
+        EXPECT_CALL(mhip, hipLaunchHostFunc(hip_stream, Eq(&async_io_join), op.get()));
+    }
+    EXPECT_CALL(*mstream, nextSignalTarget).Times(0);
+    op->enqueueOffload(hostFn, &arg);
+}
+
+TEST_F(AsyncOffload, enqueueOffloadBlocksInHostFunctionWhenWaitValueFails)
+{
+    makeOp(&slot);
+    int arg{};
+    {
+        ::testing::InSequence seq;
+        EXPECT_CALL(mhip, hipLaunchHostFunc(hip_stream, Eq(&hostFn), &arg));
+        EXPECT_CALL(*mstream, nextSignalTarget).WillOnce(Return(1));
+        EXPECT_CALL(mhip, hipStreamWaitValue64).WillOnce(Throw(Hip::RuntimeError(hipErrorNotSupported)));
+        EXPECT_CALL(mhip, hipLaunchHostFunc(hip_stream, Eq(&async_io_join), op.get()));
+    }
+    op->enqueueOffload(hostFn, &arg);
+}
+
+TEST_F(AsyncOffload, enqueueOffloadReservesNoTargetWhenHostFunctionIsNotQueued)
+{
+    makeOp(&slot);
+    EXPECT_CALL(mhip, hipLaunchHostFunc).WillOnce(Throw(Hip::RuntimeError(hipErrorInvalidHandle)));
+    EXPECT_CALL(*mstream, nextSignalTarget).Times(0);
+    ASSERT_THROW(op->enqueueOffload(hostFn, nullptr), Hip::RuntimeError);
+}
+
+TEST_F(AsyncOffload, enqueueOffloadThrowsWhenStreamCannotBeHeld)
+{
+    makeOp(nullptr);
+    {
+        ::testing::InSequence seq;
+        EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&hostFn), _));
+        EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_join), _))
+            .WillOnce(Throw(Hip::RuntimeError(hipErrorInvalidHandle)));
+    }
+    ASSERT_THROW(op->enqueueOffload(hostFn, nullptr), Hip::RuntimeError);
+    // The host function is queued with nothing to hold the stream, so its work must never start.
+    ASSERT_FALSE(op->join());
+    EXPECT_CALL(masync_monitor, runTask).Times(0);
+    op->offload(work);
+    ASSERT_EQ(op->bytes_transferred_internal, 0);
+}
+
+TEST_F(AsyncOffload, cleanupLeavesCallerMemoryAloneWhenAbandoned)
+{
+    makeOp(nullptr);
+    op->bytes_transferred_internal = 1000;
+    op->abandon();
+    EXPECT_CALL(masync_monitor, completeOp);
+    async_io_cleanup(op.get());
+    ASSERT_EQ(bytes_transferred, 0);
+}
+
+TEST(HipFileAsyncMonitorPool, runTaskRunsEveryTaskBeforeDestruction)
+{
+    constexpr int    n_tasks{200};
+    std::atomic<int> ran{0};
+    {
+        AsyncMonitor monitor;
+        for (int i{0}; i < n_tasks; ++i) {
+            monitor.runTask([&ran] { ran.fetch_add(1); });
+        }
+    }
+    ASSERT_EQ(ran.load(), n_tasks);
+}
 
 HIPFILE_WARN_NO_GLOBAL_CTOR_ON
