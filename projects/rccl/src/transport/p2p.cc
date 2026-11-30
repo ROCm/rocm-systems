@@ -273,6 +273,9 @@ static bool p2pPrimeLegacyIpcEnabled() {
   if (cached != 0) return cached == 2;
   hipDeviceProp_t prop;
   if (!rcclQueryDeviceProp(&prop)) return true;
+  // TODO: the root cause is below RCCL: the runtime does not write back and invalidate the GPU L2 when local
+  // VRAM is freed, so stale lines can survive into the next allocation. Once a runtime (ROCr) release with that
+  // fix lands, also gate this on the runtime version (prime only when it predates the fix).
   bool enabled = IsArchMatch(prop.gcnArchName, "gfx950");
   if (dev >= 0 && dev < 64) __atomic_store_n(&archEnabled[dev], (int8_t)(enabled ? 2 : 1), __ATOMIC_RELAXED);
   return enabled;
