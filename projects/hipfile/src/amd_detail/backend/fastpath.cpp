@@ -276,10 +276,12 @@ Fastpath::enqueueAsyncIo(IoType type, std::shared_ptr<IFile> file, std::shared_p
 
     try {
         auto stream_lock = stream->getLock();
-        Context<Hip>::get()->hipLaunchHostFunc(op->stream->getHipStream(), async_fastpath_copy, op.get());
+        op->enqueueOffload(async_fastpath_copy, op.get());
         Context<Hip>::get()->hipLaunchHostFunc(op->stream->getHipStream(), async_io_cleanup, op.get());
     }
     catch (...) {
+        // The op can't complete. Stop it, so that the stages already queued leave the caller's memory alone.
+        op->abandon();
         // If something threw, still try to enqueue cleanup function
         try {
             Context<Hip>::get()->hipLaunchHostFunc(op->stream->getHipStream(), async_io_cleanup, op.get());
@@ -324,36 +326,29 @@ Fastpath::on_fallback() const
     (void)Context<Hip>::get()->hipGetLastError();
 }
 
-extern "C" {
-void
-async_fastpath_copy(void *userArgs)
+// Does the fastpath IO with the parameters async_fastpath_copy bound. Runs on a pool thread.
+static void
+fastpathWork(AsyncOp *op)
 {
-    auto op = static_cast<AsyncOp *>(userArgs);
-
-    const hoff_t buffer_offset = *get_variant_ptr(op->buffer_offset);
-    const hoff_t file_offset   = *get_variant_ptr(op->file_offset);
-    const size_t size          = std::min(*get_variant_ptr(op->size), hipFile::getMaxRwCount());
-
-    if (!paramsValid(op->buffer, size, file_offset, buffer_offset)) {
-        op->bytes_transferred_internal = -hipFileInvalidValue;
-        return;
-    }
-
-    // Ensure HIP Runtime is initialized. This is a temporary fix to a SEGFAULT
-    // in the HIP Runtime when hipFileRead/hipFileWrite is the first HIP API
-    // call of a new thread.
-    thread_local bool hip_inited{false};
-    if (!hip_inited) {
-        Context<Hip>::get()->hipInit();
-        hip_inited = true;
-    }
-
-    hipAmdFileHandle_t handle{};
-    handle.fd = op->file->unbufferedFd().value();
-    void *devptr =
-        reinterpret_cast<void *>(reinterpret_cast<intptr_t>(op->buffer->getBuffer()) + buffer_offset);
+    const hoff_t buffer_offset = std::get<const hoff_t>(op->buffer_offset);
+    const hoff_t file_offset   = std::get<const hoff_t>(op->file_offset);
+    const size_t size          = std::get<size_t>(op->size);
 
     try {
+        // Ensure HIP Runtime is initialized. This is a temporary fix to a SEGFAULT
+        // in the HIP Runtime when hipFileRead/hipFileWrite is the first HIP API
+        // call of a new thread.
+        thread_local bool hip_inited{false};
+        if (!hip_inited) {
+            Context<Hip>::get()->hipInit();
+            hip_inited = true;
+        }
+
+        hipAmdFileHandle_t handle{};
+        handle.fd = op->file->unbufferedFd().value();
+        void *devptr =
+            reinterpret_cast<void *>(reinterpret_cast<intptr_t>(op->buffer->getBuffer()) + buffer_offset);
+
         ssize_t nbytes = 0;
         switch (op->io_type) {
             case IoType::Read:
@@ -379,5 +374,32 @@ async_fastpath_copy(void *userArgs)
     catch (...) {
         op->bytes_transferred_internal = -hipFileInternalError;
     }
+}
+
+extern "C" {
+void
+async_fastpath_copy(void *userArgs)
+{
+    auto op = static_cast<AsyncOp *>(userArgs);
+    if (!op->join()) {
+        op->offload(nullptr);
+        return;
+    }
+
+    // Bind the caller's parameters here, on the stream. The pool must not read the caller's memory.
+    const hoff_t buffer_offset = *get_variant_ptr(op->buffer_offset);
+    const hoff_t file_offset   = *get_variant_ptr(op->file_offset);
+    const size_t size          = std::min(*get_variant_ptr(op->size), hipFile::getMaxRwCount());
+    op->buffer_offset.emplace<const hoff_t>(buffer_offset);
+    op->file_offset.emplace<const hoff_t>(file_offset);
+    op->size = size;
+
+    if (!paramsValid(op->buffer, size, file_offset, buffer_offset)) {
+        op->bytes_transferred_internal = -hipFileInvalidValue;
+        op->offload(nullptr);
+        return;
+    }
+
+    op->offload(fastpathWork);
 }
 }
