@@ -30,11 +30,7 @@ Layout MakeUniform(uintptr_t base, size_t seg, int nSeg) {
     return L;
 }
 
-int SegOf(const Layout& L, uintptr_t addr, size_t len) {
-    return IbMsegSegmentIndexForRange(L.n(), L.start.data(), L.len.data(), addr, len);
-}
-
-// The segOff[nSeg+1] table (off[nSeg] == total bytes) the zero-length lookup takes, plus segment VAs.
+// The segOff[nSeg+1] table (off[nSeg] == total bytes) the lookups take, plus segment VAs.
 struct SplitTables {
     std::vector<uint64_t> va;
     std::vector<uint64_t> off;
@@ -47,6 +43,11 @@ SplitTables MakeTables(const Layout& L) {
     for (int s = 0; s < L.n(); s++) { T.va.push_back(L.start[s]); T.off.push_back(cum); cum += L.len[s]; }
     T.off.push_back(cum);
     return T;
+}
+
+int SegOf(const Layout& L, uintptr_t addr, size_t len) {
+    SplitTables t = MakeTables(L);
+    return IbMsegSegmentIndexForRange(t.n(), t.off.data(), addr - L.start[0], len);
 }
 
 constexpr uintptr_t kBase = 0x100000000ULL;
@@ -71,6 +72,13 @@ TEST(NetIbMultiSeg, RangeCrossingBoundaryRejected) {
 TEST(NetIbMultiSeg, AddressLengthOverflowRejected) {
     Layout L = MakeUniform(kBase, kSeg, 4);
     EXPECT_EQ(SegOf(L, kBase + 16, SIZE_MAX), -1);
+}
+
+TEST(NetIbMultiSeg, RangeAtOrPastTheEndRejected) {
+    Layout L = MakeUniform(kBase, kSeg, 4);
+    EXPECT_EQ(SegOf(L, kBase + 4 * kSeg, 0), -1);
+    EXPECT_EQ(SegOf(L, kBase + 4 * kSeg + 1, 0), -1);
+    EXPECT_EQ(SegOf(L, kBase + 4 * kSeg, 1), -1);
 }
 
 TEST(NetIbMultiSeg, ZeroLengthWrUsesContainingSegment) {

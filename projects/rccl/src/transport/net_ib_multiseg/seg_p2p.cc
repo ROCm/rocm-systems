@@ -15,27 +15,25 @@
 #include "ibvwrap.h"
 
 ncclResult_t rcclIbSegMrInit(struct rcclIbSegMr* m, int nSeg, void* const* segAddrs, const size_t* segLens) {
+  // The offset table holds only contiguous segments, which is what the range walk returns.
+  for (int s = 1; s < nSeg; s++) {
+    if ((uintptr_t)segAddrs[s] != (uintptr_t)segAddrs[s - 1] + segLens[s - 1]) {
+      WARN("NET/IB: segment %d of %d does not follow the previous one", s, nSeg);
+      return ncclInternalError;
+    }
+  }
   m->nSegments = nSeg;
-  NCCLCHECK(ncclCalloc(&m->segStart, (size_t)nSeg));
-  NCCLCHECK(ncclCalloc(&m->segLen, (size_t)nSeg));
+  m->base = (uintptr_t)segAddrs[0];
   NCCLCHECK(ncclCalloc(&m->segOff, (size_t)nSeg + 1));
   NCCLCHECK(ncclCalloc(&m->segMrs, (size_t)nSeg * RCCL_IB_MSEG_MAX_DEVS));
-  for (int s = 0; s < nSeg; s++) {
-    m->segStart[s] = (uintptr_t)segAddrs[s];
-    m->segLen[s] = segLens[s];
-    m->segOff[s] = m->segStart[s] - m->segStart[0];
-  }
-  m->segOff[nSeg] = m->segOff[nSeg - 1] + segLens[nSeg - 1];
+  for (int s = 0; s < nSeg; s++) m->segOff[s + 1] = m->segOff[s] + segLens[s];
   return ncclSuccess;
 }
 
 void rcclIbSegMrFreeArrays(struct rcclIbSegMr* m) {
-  free(m->segStart);
-  free(m->segLen);
   free(m->segOff);
   free(m->segMrs);
-  m->segStart = NULL;
-  m->segLen = NULL;
+  m->base = 0;
   m->segOff = NULL;
   m->segMrs = NULL;
 }
@@ -45,7 +43,7 @@ ncclResult_t rcclIbSegMrPublishLayout(struct rcclIbSegMr* m, int ndevs, struct i
   const uint32_t nSeg = (uint32_t)m->nSegments;
   m->layoutBytes = rcclIbLayoutBlobBytes(nSeg, (uint32_t)ndevs);
   NCCLCHECK(ncclIbMalloc(&m->layoutBlob, m->layoutBytes));
-  ((uint64_t*)m->layoutBlob)[0] = m->segStart[0];
+  ((uint64_t*)m->layoutBlob)[0] = m->base;
   memcpy(rcclIbLayoutBlobOff(m->layoutBlob), m->segOff, sizeof(uint64_t) * ((size_t)nSeg + 1));
   for (int d = 0; d < ndevs; d++) {
     uint32_t* rkeys = rcclIbLayoutBlobRkeys(m->layoutBlob, nSeg, (uint32_t)d);
@@ -72,7 +70,8 @@ ncclResult_t rcclIbSegMrFreeLayout(struct rcclIbSegMr* m) {
 }
 
 struct ibv_mr* rcclIbSegMrForRange(const struct rcclIbSegMr* m, uintptr_t addr, size_t len, int dev) {
-  int s = IbMsegSegmentIndexForRange(m->nSegments, m->segStart, m->segLen, addr, len);
+  if (m->segOff == NULL || addr < m->base) return NULL;
+  int s = IbMsegSegmentIndexForRange(m->nSegments, m->segOff, addr - m->base, len);
   return (s < 0) ? NULL : rcclIbSegMrAt(m, s, dev);
 }
 
@@ -81,9 +80,9 @@ ncclResult_t rcclIbSegLayoutFill(const struct rcclIbSegMr* m, int ndevs, uint64_
   side->nSegments = 0;
   side->byRef = 0;
   if (m->nSegments <= 1) return ncclSuccess;
-  if (m->segStart == NULL || m->segOff == NULL || m->segMrs == NULL) return ncclInternalError;
-  const uint64_t reqOff = addr - m->segStart[0];
-  if (addr < m->segStart[0] || reqOff + size < reqOff || reqOff + size > m->segOff[m->nSegments]) {
+  if (m->segOff == NULL || m->segMrs == NULL) return ncclInternalError;
+  const uint64_t reqOff = addr - m->base;
+  if (addr < m->base || reqOff + size < reqOff || reqOff + size > m->segOff[m->nSegments]) {
     WARN("NET/IB: receive range is outside its %d-segment registration", m->nSegments);
     return ncclInternalError;
   }
@@ -109,7 +108,7 @@ ncclResult_t rcclIbSegLayoutFill(const struct rcclIbSegMr* m, int ndevs, uint64_
   if (count <= RCCL_IB_CTS_INLINE_SEGS) {
     side->nSegments = (uint32_t)count;
     for (int k = 0; k < count; k++) {
-      side->segStart[k] = (uint64_t)m->segStart[first + k];
+      side->segStart[k] = (uint64_t)m->base + m->segOff[first + k];
       for (int j = 0; j < ndevs; j++) rcclIbLayoutSetRkey(side, k, j, rcclIbSegMrAt(m, first + k, j)->rkey);
     }
     return ncclSuccess;
@@ -144,11 +143,11 @@ ncclResult_t rcclIbSegTableLocal(const struct rcclIbSegMr* m, uint64_t base, uin
     t->rkeys = NULL;
     return ncclSuccess;
   }
-  if (m->segStart == NULL || m->segOff == NULL || m->segMrs == NULL || base < m->segStart[0]) return ncclInternalError;
+  if (m->segOff == NULL || m->segMrs == NULL || base < m->base) return ncclInternalError;
   t->multi = true;
   t->rkeys = NULL;
-  t->seg = {m->segStart[0], (uint32_t)m->nSegments, m->segOff};
-  t->reqOff = base - m->segStart[0];
+  t->seg = {m->base, (uint32_t)m->nSegments, m->segOff};
+  t->reqOff = base - m->base;
   return ncclSuccess;
 }
 
