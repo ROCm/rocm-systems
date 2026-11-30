@@ -62,6 +62,8 @@ defaults:
   level: information                # information | verbose
 capture_level: rocm_hip_capture     # optional: the runtime's int holding the
                                     # ROCM_TRACE_CAPTURE level (see below)
+regenerate: see trace/README.md     # optional: how to regenerate, appended to the
+                                    # "table changed" error (no quotes or backslashes)
 apis:
   hipMalloc:
     out: [ptr]                      # pointers the call writes through; on exit,
