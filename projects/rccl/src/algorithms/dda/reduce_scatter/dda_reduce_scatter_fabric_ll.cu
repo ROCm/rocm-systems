@@ -101,22 +101,37 @@ static ncclResult_t ncclReduceScatterDdaFabricLLTyped(const void* sendbuff, void
     CUDACHECK(cudaGetLastError());
     return ncclSuccess;
   }
+  // Every instance takes the same arguments; only NRANKS_CT and kInPlace differ.
+  auto launch = [&](auto kernel) {
+    hipExtLaunchKernelGGL(kernel, grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers,
+                          static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff), recvcount, comm->rank, nRanks,
+                          epochDev, epochLen, bankSize, params);
+  };
+  // In place (recvbuff is sendbuff's self chunk), the kInPlace instance reads that chunk through recvbuff
+  // (reduce_scatter_dda_fabric_ll.h).
+  const bool inPlace = static_cast<const char*>(sendbuff) + (size_t)comm->rank * bytes == recvbuff;
   // NRANKS_CT 4/8: unrolled reduce loop; 0: runtime fallback.
   switch (nRanks) {
   case 4:
-    hipExtLaunchKernelGGL((dda::common::ddaReduceScatterFabricLL<T, 4>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          recvcount, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
+    if (inPlace) {
+      launch(dda::common::ddaReduceScatterFabricLL<T, 4, true>);
+    } else {
+      launch(dda::common::ddaReduceScatterFabricLL<T, 4>);
+    }
     break;
   case 8:
-    hipExtLaunchKernelGGL((dda::common::ddaReduceScatterFabricLL<T, 8>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          recvcount, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
+    if (inPlace) {
+      launch(dda::common::ddaReduceScatterFabricLL<T, 8, true>);
+    } else {
+      launch(dda::common::ddaReduceScatterFabricLL<T, 8>);
+    }
     break;
   default:
-    hipExtLaunchKernelGGL((dda::common::ddaReduceScatterFabricLL<T, 0>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          recvcount, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
+    if (inPlace) {
+      launch(dda::common::ddaReduceScatterFabricLL<T, 0, true>);
+    } else {
+      launch(dda::common::ddaReduceScatterFabricLL<T, 0>);
+    }
     break;
   }
 
