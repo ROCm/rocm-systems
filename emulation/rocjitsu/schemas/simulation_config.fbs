@@ -27,6 +27,8 @@ table ComputeUnitConfig {
   gws_wait_limit: uint32 = 1000000;
   // Omission selects Compatibility for this CU template.
   arithmetic: ArithmeticPolicyConfig;
+  // Additional names for this GPU's builtin Mirage profile.
+  profile_aliases: [string];
 }
 
 /// Configuration for a command processor.

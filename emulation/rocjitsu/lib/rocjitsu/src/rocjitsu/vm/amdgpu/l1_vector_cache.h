@@ -164,9 +164,11 @@ private:
                                                VmAccessKind kind, bool report_fault = true) const;
   void cache_partial_bytes(uint64_t addr, const uint8_t *src, uint32_t size, uint32_t vmid,
                            uint64_t admission_generation, uint64_t cache_identity);
-  // Store allocation leaves untouched bytes absent instead of reading backing.
+  /// The returned tag and data stay valid under maintenance_mutex_ until the
+  /// next allocation or invalidation. A store leaves untouched bytes absent.
   VmAccessOutcome ensure_line(uint64_t addr, uint32_t vmid, uint64_t admission_generation,
-                              bool fetch_on_miss = true);
+                              bool fetch_on_miss = true, const VmLocalGrantView *local = nullptr,
+                              CacheStore::Allocation *ensured = nullptr);
 
   CacheStore cache_;
   // Acquired before any L2 maintenance lock on ordinary accesses and scoped maintenance.

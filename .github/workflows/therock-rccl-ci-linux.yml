@@ -98,7 +98,7 @@ jobs:
         with:
           repository: "ROCm/TheRock"
           path: "TheRock"
-          ref: c0d2f4d21e7daffe3896b9be9ce9d1b2e0793827 # 2026-11-11
+          ref: ca768a2d07f0166d586de37b5460edca63512b24 # 2026-11-27
 
       - name: Install python deps
         run: |
@@ -311,6 +311,11 @@ jobs:
           - workload: llama-3.1-405b-maxtext
             nodes: '4'
             job_timeout_minutes: '450'
+          # 4 nodes: two prefill, two decode. 330 = 60 + 180 (3 h time_limit)
+          # + 90.
+          - workload: deepseek-r1-sglang-disagg
+            nodes: '4'
+            job_timeout_minutes: '330'
     uses: ./.github/workflows/therock-rccl-test-madengine.yml
     secrets: inherit
     with:
