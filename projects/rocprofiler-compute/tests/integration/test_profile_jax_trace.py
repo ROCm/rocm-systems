@@ -72,6 +72,8 @@ def test_jax_trace_profile_csvs(jax_trace_profiled_workload):
                 functions.append(row["Function"])
     assert any("|jax" in fn for fn in functions)
     assert any("jax.jit.train_step" in fn for fn in functions)
+    assert any("jax.jit.matmul_relu" in fn for fn in functions)
+    assert any("jax.dot_general" in fn for fn in functions)
 
 
 def test_list_jax_operators_prints_call_tree(
@@ -90,6 +92,7 @@ def test_list_jax_operators_prints_call_tree(
     out = captured.out + captured.err
     assert "JAX Operator Call Tree:" in out
     assert "jax.jit.train_step" in out
+    assert "jax.dot_general" in out
 
 
 def test_jax_operator_train_step_selects_kernels(

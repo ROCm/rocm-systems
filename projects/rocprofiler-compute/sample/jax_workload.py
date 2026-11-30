@@ -20,6 +20,7 @@ def matmul_relu(a, b):
     return jnp.maximum(a @ b, 0.0)
 
 
+# Nested jit: kernels stay under jax.jit.train_step.
 @jax.jit
 def train_step(w, x):
     y = matmul_relu(x, w)
@@ -27,32 +28,33 @@ def train_step(w, x):
 
 
 @jax.pmap
-def pmap_square(v):
-    return v * v
+def pmap_matmul(v):
+    return v @ v
 
 
-def shard_map_cube(v):
-    return v * v * v
+def shard_matmul(v):
+    return v @ v
 
 
 def run_workload():
-    w = jnp.ones((64, 64))
-    x = jnp.ones((64, 64))
+    w = jnp.ones((512, 512))
+    x = jnp.ones((512, 512))
+    # Outer primitive bind (not jnp @, which is jax.jit.matmul).
+    jax.lax.dot_general(x, w, (((1,), (0,)), ((), ())))
     train_step(w, x)
     matmul_relu(w, x)
-    x @ x
 
     devices = jax.devices()
-    xs = jnp.stack([x] * len(devices))
-    pmap_square(xs)
+    pmap_matmul(jnp.stack([x] * len(devices)))
 
+    # shard_map needs mesh at wrap time, so it is not @jax.shard_map at module level.
     mesh = Mesh(devices, ("x",))
     sharded_x = jax.device_put(x, NamedSharding(mesh, PartitionSpec("x", None)))
     jax.shard_map(
         mesh=mesh,
         in_specs=PartitionSpec("x", None),
         out_specs=PartitionSpec("x", None),
-    )(shard_map_cube)(sharded_x)
+    )(shard_matmul)(sharded_x)
 
 
 def main():
