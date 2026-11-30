@@ -7,8 +7,10 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 ### Added
 
 * Reference MD5 digests of the planar YUV 4:2:0 decoded output for the AVC, HEVC, AV1 and VP9 test streams, installed to `share/rocdecode/md5`. The `video_decode-AVC`, `video_decode-HEVC`, `video_decode-AV1`, `video_decode-VP9` and `video_decodeMem-HEVC` CTests now pass them to the samples' `-md5_check` option, so a test fails when the decoded output doesn't match its reference.
+* A `--mem-type` option for the `perf_regression.py` performance check and the `/perf-check` skill, which measures decode FPS with any output surface memory type and compares the copied and mapped modes against a local per-GPU baseline recorded with the new `--save-baseline` option.
 * A `--mem_type` option for the `run_rocDecode_Conformance.py` and `run_rocDecodeSamples.py` test scripts, which passes the output surface memory type to the samples as `-m` so conformance and performance runs can cover the copied modes as well as the default.
 * A `--mem-type` option for `validate.sh` and matching `m0`, `m1` and `m2` arguments for the `/validate` skill, which run the conformance phase once per listed output surface memory type, so a copied-mode failure that passes the default run is reported.
+* Support for gfx1251
 
 ### Resolved issues
 
@@ -22,6 +24,7 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 * Fixed the `RocVideoDecoder` utility returning skipped, repeated or corrupt frames after a decoder reconfigure in the `OUT_SURFACE_MEM_DEV_COPIED` and `OUT_SURFACE_MEM_HOST_COPIED` output modes, which affected HEVC streams with a repeated sequence header and VP9 streams with resolution changes.
 * Fixed the `RocVideoDecoder` utility leaving pictures out of the frame count at a decoder reconfigure in the `OUT_SURFACE_MEM_NOT_MAPPED` output mode, so `videoDecode -m 3` and `videoDecodePerf` reported too few frames for streams with resolution changes.
 * Fixed the `-f` frame limit of the `videoDecode`, `videoDecodeRaw`, `videoDecodePicFiles` and `videoDecodePerf` samples being exceeded when frames were flushed at a decoder reconfigure or several frames were output by one decode call.
+* Fixed the `videoDecodeMem` sample hanging at the end of IVF and MKV input with recent FFmpeg versions.
 
 ## rocDecode 1.12.0 for ROCm 10.2.0
 
