@@ -177,24 +177,22 @@ make_buffer_resource(const void* base, uint32_t num_bytes) {
 
 // Any policy but Standard requires a genuine global address (symmetric heap,
 // or an IPC/RDMA-mapped remote of it); Standard instead falls back to a
-// plain load/store.
-template <int Size, CachePolicy LoadPolicy = CachePolicy::Standard,
+// plain load/store. T selects both the access width and the value type;
+// only 1/2/4/8/16-byte T are supported.
+template <typename T, CachePolicy LoadPolicy = CachePolicy::Standard,
           CachePolicy StorePolicy = LoadPolicy>
-struct AsmAccess;
+struct AsmAccess {
+  static_assert(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 ||
+                sizeof(T) == 8 || sizeof(T) == 16,
+                "AsmAccess only supports 1/2/4/8/16-byte types");
+  using type = T;
 
-// ==============================================================================
-// 16-BYTE ACCESS (128-bit)
-// ==============================================================================
-template <CachePolicy LoadPolicy, CachePolicy StorePolicy>
-struct AsmAccess<16, LoadPolicy, StorePolicy> {
-  using type = __int128_t;
-
-  // No native 128-bit atomic exists, so SystemScope keeps the raw asm here;
-  // only Standard uses a plain load/store.
+  // No native 128-bit atomic exists, so a 16-byte T keeps the raw asm here
+  // under SystemScope; every other width goes through the atomic builtins.
   static __device__ __forceinline__ type load(void* src) {
     if constexpr (LoadPolicy == CachePolicy::Standard) {
       return *reinterpret_cast<type*>(src);
-    } else {
+    } else if constexpr (sizeof(T) == 16) {
       type val{};
 #if defined(__gfx942__) || defined(__gfx950__)
       asm volatile("global_load_dwordx4 %0 %1 off sc0 sc1\n"
@@ -212,13 +210,15 @@ struct AsmAccess<16, LoadPolicy, StorePolicy> {
       val = *reinterpret_cast<type*>(src);
 #endif
       return val;
+    } else {
+      return system_relaxed_load(reinterpret_cast<const type*>(src));
     }
   }
 
   static __device__ __forceinline__ void store(void* dst, type val) {
     if constexpr (StorePolicy == CachePolicy::Standard) {
       *reinterpret_cast<type*>(dst) = val;
-    } else {
+    } else if constexpr (sizeof(T) == 16) {
 #if defined(__gfx942__) || defined(__gfx950__)
       asm volatile("global_store_dwordx4 %0 %1 off sc0 sc1" : : "v"(dst), "v"(val) : "memory");
 #elif defined(__gfx90a__) || defined(__GFX11__)
@@ -231,6 +231,8 @@ struct AsmAccess<16, LoadPolicy, StorePolicy> {
 #else
       *reinterpret_cast<type*>(dst) = val;
 #endif
+    } else {
+      system_relaxed_store(reinterpret_cast<type*>(dst), val);
     }
   }
 
@@ -254,237 +256,34 @@ struct AsmAccess<16, LoadPolicy, StorePolicy> {
   static __device__ __forceinline__ type load_buffer(i32x4_t rsrc,
                                                      uint32_t offset) {
     constexpr uint32_t aux = cache_policy_aux(LoadPolicy);
-    return __builtin_bit_cast(type,
-        llvm_amdgcn_raw_buffer_load_b128(rsrc, offset, 0, aux));
+    if constexpr (sizeof(T) == 1) {
+      return __builtin_bit_cast(type, llvm_amdgcn_raw_buffer_load_b8(rsrc, offset, 0, aux));
+    } else if constexpr (sizeof(T) == 2) {
+      return __builtin_bit_cast(type, llvm_amdgcn_raw_buffer_load_b16(rsrc, offset, 0, aux));
+    } else if constexpr (sizeof(T) == 4) {
+      return __builtin_bit_cast(type, llvm_amdgcn_raw_buffer_load_b32(rsrc, offset, 0, aux));
+    } else if constexpr (sizeof(T) == 8) {
+      return __builtin_bit_cast(type, llvm_amdgcn_raw_buffer_load_b64(rsrc, offset, 0, aux));
+    } else {
+      return __builtin_bit_cast(type, llvm_amdgcn_raw_buffer_load_b128(rsrc, offset, 0, aux));
+    }
   }
 
   static __device__ __forceinline__ void store_buffer(i32x4_t rsrc,
                                                       uint32_t offset,
                                                       type val) {
     constexpr uint32_t aux = cache_policy_aux(StorePolicy);
-    llvm_amdgcn_raw_buffer_store_b128(static_cast<__uint128_t>(val),
-                                      rsrc, offset, 0, aux);
-  }
-};
-
-// ==============================================================================
-// 8-BYTE ACCESS (64-bit)
-// ==============================================================================
-template <CachePolicy LoadPolicy, CachePolicy StorePolicy>
-struct AsmAccess<8, LoadPolicy, StorePolicy> {
-  using type = int64_t;
-
-  static __device__ __forceinline__ type load(void* src) {
-    if constexpr (LoadPolicy == CachePolicy::Standard) {
-      return *reinterpret_cast<type*>(src);
+    if constexpr (sizeof(T) == 1) {
+      llvm_amdgcn_raw_buffer_store_b8(__builtin_bit_cast(uint8_t, val), rsrc, offset, 0, aux);
+    } else if constexpr (sizeof(T) == 2) {
+      llvm_amdgcn_raw_buffer_store_b16(__builtin_bit_cast(uint16_t, val), rsrc, offset, 0, aux);
+    } else if constexpr (sizeof(T) == 4) {
+      llvm_amdgcn_raw_buffer_store_b32(__builtin_bit_cast(uint32_t, val), rsrc, offset, 0, aux);
+    } else if constexpr (sizeof(T) == 8) {
+      llvm_amdgcn_raw_buffer_store_b64(__builtin_bit_cast(uint64_t, val), rsrc, offset, 0, aux);
     } else {
-      static_assert(LoadPolicy == CachePolicy::SystemScope);
-      uint64_t val = system_relaxed_load(reinterpret_cast<const uint64_t*>(src));
-      return __builtin_bit_cast(type, val);
+      llvm_amdgcn_raw_buffer_store_b128(__builtin_bit_cast(__uint128_t, val), rsrc, offset, 0, aux);
     }
-  }
-
-  static __device__ __forceinline__ void store(void* dst, type val) {
-    if constexpr (StorePolicy == CachePolicy::Standard) {
-      *reinterpret_cast<type*>(dst) = val;
-    } else {
-      static_assert(StorePolicy == CachePolicy::SystemScope);
-      system_relaxed_store(reinterpret_cast<uint64_t*>(dst),
-                           __builtin_bit_cast(uint64_t, val));
-    }
-  }
-
-  static __device__ __forceinline__ type load_buffer(const void *ptr,
-                                                     uint32_t buf_size,
-                                                     uint32_t offset) {
-    return load_buffer(make_buffer_resource(ptr, buf_size), offset);
-  }
-
-  static __device__ __forceinline__ void store_buffer(void *ptr,
-                                                      uint32_t buf_size,
-                                                      uint32_t offset,
-                                                      type val) {
-    store_buffer(make_buffer_resource(ptr, buf_size), offset, val);
-  }
-
-  static __device__ __forceinline__ type load_buffer(i32x4_t rsrc,
-                                                     uint32_t offset) {
-    constexpr uint32_t aux = cache_policy_aux(LoadPolicy);
-    return __builtin_bit_cast(type,
-        llvm_amdgcn_raw_buffer_load_b64(rsrc, offset, 0, aux));
-  }
-
-  static __device__ __forceinline__ void store_buffer(i32x4_t rsrc,
-                                                      uint32_t offset,
-                                                      type val) {
-    constexpr uint32_t aux = cache_policy_aux(StorePolicy);
-    llvm_amdgcn_raw_buffer_store_b64(static_cast<uint64_t>(val),
-                                     rsrc, offset, 0, aux);
-  }
-};
-
-// ==============================================================================
-// 4-BYTE ACCESS (32-bit)
-// ==============================================================================
-template <CachePolicy LoadPolicy, CachePolicy StorePolicy>
-struct AsmAccess<4, LoadPolicy, StorePolicy> {
-  using type = int32_t;
-
-  static __device__ __forceinline__ type load(void* src) {
-    if constexpr (LoadPolicy == CachePolicy::Standard) {
-      return *reinterpret_cast<type*>(src);
-    } else {
-      static_assert(LoadPolicy == CachePolicy::SystemScope);
-      uint32_t val = system_relaxed_load(reinterpret_cast<const uint32_t*>(src));
-      return __builtin_bit_cast(type, val);
-    }
-  }
-
-  static __device__ __forceinline__ void store(void* dst, type val) {
-    if constexpr (StorePolicy == CachePolicy::Standard) {
-      *reinterpret_cast<type*>(dst) = val;
-    } else {
-      static_assert(StorePolicy == CachePolicy::SystemScope);
-      system_relaxed_store(reinterpret_cast<uint32_t*>(dst),
-                           __builtin_bit_cast(uint32_t, val));
-    }
-  }
-
-  static __device__ __forceinline__ type load_buffer(const void *ptr,
-                                                     uint32_t buf_size,
-                                                     uint32_t offset) {
-    return load_buffer(make_buffer_resource(ptr, buf_size), offset);
-  }
-
-  static __device__ __forceinline__ void store_buffer(void *ptr,
-                                                      uint32_t buf_size,
-                                                      uint32_t offset,
-                                                      type val) {
-    store_buffer(make_buffer_resource(ptr, buf_size), offset, val);
-  }
-
-  static __device__ __forceinline__ type load_buffer(i32x4_t rsrc,
-                                                     uint32_t offset) {
-    constexpr uint32_t aux = cache_policy_aux(LoadPolicy);
-    return __builtin_bit_cast(type,
-        llvm_amdgcn_raw_buffer_load_b32(rsrc, offset, 0, aux));
-  }
-
-  static __device__ __forceinline__ void store_buffer(i32x4_t rsrc,
-                                                      uint32_t offset,
-                                                      type val) {
-    constexpr uint32_t aux = cache_policy_aux(StorePolicy);
-    llvm_amdgcn_raw_buffer_store_b32(static_cast<uint32_t>(val),
-                                     rsrc, offset, 0, aux);
-  }
-};
-
-// ==============================================================================
-// 2-BYTE ACCESS (16-bit / Widened)
-// ==============================================================================
-template <CachePolicy LoadPolicy, CachePolicy StorePolicy>
-struct AsmAccess<2, LoadPolicy, StorePolicy> {
-  using type = int16_t;
-
-  static __device__ __forceinline__ type load(void* src) {
-    if constexpr (LoadPolicy == CachePolicy::Standard) {
-      return *reinterpret_cast<type*>(src);
-    } else {
-      static_assert(LoadPolicy == CachePolicy::SystemScope);
-      uint16_t val = system_relaxed_load(reinterpret_cast<const uint16_t*>(src));
-      return __builtin_bit_cast(type, val);
-    }
-  }
-
-  static __device__ __forceinline__ void store(void* dst, type val) {
-    if constexpr (StorePolicy == CachePolicy::Standard) {
-      *reinterpret_cast<type*>(dst) = val;
-    } else {
-      static_assert(StorePolicy == CachePolicy::SystemScope);
-      system_relaxed_store(reinterpret_cast<uint16_t*>(dst),
-                           __builtin_bit_cast(uint16_t, val));
-    }
-  }
-
-  static __device__ __forceinline__ type load_buffer(const void *ptr,
-                                                     uint32_t buf_size,
-                                                     uint32_t offset) {
-    return load_buffer(make_buffer_resource(ptr, buf_size), offset);
-  }
-
-  static __device__ __forceinline__ void store_buffer(void *ptr,
-                                                      uint32_t buf_size,
-                                                      uint32_t offset,
-                                                      type val) {
-    store_buffer(make_buffer_resource(ptr, buf_size), offset, val);
-  }
-
-  static __device__ __forceinline__ type load_buffer(i32x4_t rsrc,
-                                                     uint32_t offset) {
-    constexpr uint32_t aux = cache_policy_aux(LoadPolicy);
-    return static_cast<type>(
-        llvm_amdgcn_raw_buffer_load_b16(rsrc, offset, 0, aux));
-  }
-
-  static __device__ __forceinline__ void store_buffer(i32x4_t rsrc,
-                                                      uint32_t offset,
-                                                      type val) {
-    constexpr uint32_t aux = cache_policy_aux(StorePolicy);
-    llvm_amdgcn_raw_buffer_store_b16(static_cast<uint16_t>(val),
-                                     rsrc, offset, 0, aux);
-  }
-};
-
-// ==============================================================================
-// 1-BYTE ACCESS (8-bit / Widened)
-// ==============================================================================
-template <CachePolicy LoadPolicy, CachePolicy StorePolicy>
-struct AsmAccess<1, LoadPolicy, StorePolicy> {
-  using type = uint8_t;
-
-  static __device__ __forceinline__ type load(void* src) {
-    if constexpr (LoadPolicy == CachePolicy::Standard) {
-      return *reinterpret_cast<type*>(src);
-    } else {
-      static_assert(LoadPolicy == CachePolicy::SystemScope);
-      return system_relaxed_load(reinterpret_cast<const uint8_t*>(src));
-    }
-  }
-
-  static __device__ __forceinline__ void store(void* dst, type val) {
-    if constexpr (StorePolicy == CachePolicy::Standard) {
-      *reinterpret_cast<type*>(dst) = val;
-    } else {
-      static_assert(StorePolicy == CachePolicy::SystemScope);
-      system_relaxed_store(reinterpret_cast<uint8_t*>(dst), val);
-    }
-  }
-
-  static __device__ __forceinline__ type load_buffer(const void *ptr,
-                                                     uint32_t buf_size,
-                                                     uint32_t offset) {
-    return load_buffer(make_buffer_resource(ptr, buf_size), offset);
-  }
-
-  static __device__ __forceinline__ void store_buffer(void *ptr,
-                                                      uint32_t buf_size,
-                                                      uint32_t offset,
-                                                      type val) {
-    store_buffer(make_buffer_resource(ptr, buf_size), offset, val);
-  }
-
-  static __device__ __forceinline__ type load_buffer(i32x4_t rsrc,
-                                                     uint32_t offset) {
-    constexpr uint32_t aux = cache_policy_aux(LoadPolicy);
-    return static_cast<type>(
-        llvm_amdgcn_raw_buffer_load_b8(rsrc, offset, 0, aux));
-  }
-
-  static __device__ __forceinline__ void store_buffer(i32x4_t rsrc,
-                                                      uint32_t offset,
-                                                      type val) {
-    constexpr uint32_t aux = cache_policy_aux(StorePolicy);
-    llvm_amdgcn_raw_buffer_store_b8(val, rsrc, offset, 0, aux);
   }
 };
 
@@ -493,8 +292,7 @@ __device__ __forceinline__ T uncached_load(T* src) {
   static_assert(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 ||
                 sizeof(T) == 8 || sizeof(T) == 16,
                 "uncached_load only supports 1/2/4/8/16-byte types");
-  using Acc = AsmAccess<sizeof(T), CachePolicy::SystemScope>;
-  return __builtin_bit_cast(T, Acc::load(src));
+  return AsmAccess<T, CachePolicy::SystemScope>::load(src);
 }
 
 }  // namespace rocshmem
