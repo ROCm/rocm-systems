@@ -1056,7 +1056,7 @@ bool ImageManagerKv::GetAddrlibSurfaceInfo(
   in.swizzleMode = prefSettingsOutput.swizzleMode;
 
   ADDR2_COMPUTE_SURFACE_INFO_OUTPUT out2 = {0};
-  out.size = sizeof(ADDR2_COMPUTE_SURFACE_INFO_OUTPUT);
+  out2.size = sizeof(ADDR2_COMPUTE_SURFACE_INFO_OUTPUT);
   if (ADDR_OK != Addr2ComputeSurfaceInfo(addr_lib_, &in, &out2)) {
     return false;
   }

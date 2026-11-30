@@ -192,8 +192,11 @@ hsa_status_t ImageRuntime::CreateImageManager(hsa_agent_t agent, void* data) {
 
   if (hsa_device_type == HSA_DEVICE_TYPE_GPU) {
 
-    uint32_t chip_id;
+    uint32_t chip_id = 0;
     hsa_error_code = GetGPUAsicID(agent, &chip_id);
+    if (hsa_error_code != HSA_STATUS_SUCCESS) {
+      return hsa_error_code;
+    }
     uint32_t major_ver = MajorVerFromDevID(chip_id);
 
     ImageManager* image_manager;
@@ -830,18 +833,6 @@ hsa_status_t ImageRuntime::GetMipmapArrayLevelHandle(
 
   level_image_out.handle = 0;
 
-  // Get GPU architecture version
-  uint32_t chip_id;
-  hsa_status_t status = GetGPUAsicID(component, &chip_id);
-  if (status != HSA_STATUS_SUCCESS) {
-    return status;
-  }
-  uint32_t major_ver = MajorVerFromDevID(chip_id);
-  if (major_ver < 9) {
-    debug_print("ERROR: Mip level views not supported on GFX%u hardware\n", major_ver);
-    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-  }
-
   // Validate mip level
   if (mip_level < 0) {
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
@@ -858,6 +849,8 @@ hsa_status_t ImageRuntime::GetMipmapArrayLevelHandle(
     debug_print("Creating mip level %u view for %u level mipmap\n",
               mip_level, array->num_levels);
   }
+
+  hsa_status_t status = HSA_STATUS_SUCCESS;
 
   // Create a view that references the parent mipmap array
   MipmappedArray* level_view = MipmappedArray::Create(component);
