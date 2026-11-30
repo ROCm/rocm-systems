@@ -65,6 +65,10 @@ TEST(SystemUnit, ParseDrmFdinfoPrefersClientIdOverPasid) {
       "drm-client-id:\t7\n"
       "pasid:\t32825\n");
   EXPECT_EQ(usage.client, "7");
+
+  EXPECT_EQ(amd::smi::ParseDrmFdinfo("drm-driver:\tamdgpu\npasid:\t32825\n").client, "32825");
+  // amdgpu prints pasid 0 when allocation failed, so it names no client.
+  EXPECT_EQ(amd::smi::ParseDrmFdinfo("drm-driver:\tamdgpu\npasid:\t0\n").client, "");
 }
 
 TEST(SystemUnit, ParseDrmSizeHandlesKernelUnits) {
