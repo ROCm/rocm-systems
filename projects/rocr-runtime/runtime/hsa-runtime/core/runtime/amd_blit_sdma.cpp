@@ -221,7 +221,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
   is_gfx125plus_ = (major == 12 && minor >= 5);
 
   // The linear wait/signal-indirect copy packet is available on gfx125+.
-  indirect_copy_supported_ = is_gfx125plus_;
+  indirect_copy_supported_ = IsaSupportsIndirectCopy(major, minor);
+
+  // The linear swap copy packet is available on gfx94x and gfx125+.
+  swap_supported_ = IsaSupportsSwap(major, minor);
 
   // Multicast (one src -> N dst) linear copy packet is gfx125+.
   multicast_supported_ = is_gfx125plus_;
@@ -231,7 +234,6 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
     broadcast_supported_ = true;
   } else if (major == 9) {
     broadcast_supported_ = (minor >= 4) || (minor == 0 && stepping >= 10);
-    swap_supported_ = (minor >= 4);
   }
 
   // Allocate queue buffer.

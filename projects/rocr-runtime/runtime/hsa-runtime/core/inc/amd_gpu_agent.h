@@ -955,6 +955,9 @@ class GpuAgent : public GpuAgentInt {
 
   void GetInfoMemoryProperties(uint8_t value[8]) const;
 
+  // @brief Fill HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES.
+  void GetInfoMemoryCopyProperties(uint8_t value[8]) const;
+
   void GetAqlInfoProperties(uint8_t value[8]) const;
 
   // @brief Alternative aperture base address. Only on KV.

@@ -63,6 +63,19 @@ class BlitSdmaBase : public core::Blit {
   static const size_t kMaxSingleCopySize;
   static const size_t kMaxSingleFillSize;
   virtual bool isSDMA() const override { return true; }
+
+  /// @brief True if SDMA on this ISA has the linear swap copy packet (gfx94x and gfx125+).
+  /// Used by BlitSdma::Init and HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES.
+  static bool IsaSupportsSwap(int32_t major, int32_t minor) {
+    return (major == 9 && minor >= 4) || (major == 12 && minor >= 5);
+  }
+
+  /// @brief True if SDMA on this ISA has the linear wait/signal-indirect copy packet (gfx125+).
+  /// Used by BlitSdma::Init and HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES.
+  static bool IsaSupportsIndirectCopy(int32_t major, int32_t minor) {
+    return major == 12 && minor >= 5;
+  }
+
   virtual hsa_status_t Initialize(const core::Agent& agent, bool use_xgmi,
                                   size_t linear_copy_size_override, int rec_engine) = 0;
   virtual hsa_status_t SubmitCopyRectCommand(const hsa_amd_memory_copy_rect_ptr_t* srcs,
@@ -612,7 +625,7 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
   /// True for gfx125+ (major=12 minor>=5): multicast, wait/signal packets, 64b poll/fence.
   bool is_gfx125plus_;
 
-  /// True if SDMA supports linear swap copy (gfx94X+).
+  /// True if SDMA supports linear swap copy (gfx94x and gfx125+).
   bool swap_supported_;
 
   /// True if SDMA supports the linear wait/signal-indirect copy packet (gfx125+).
