@@ -2429,12 +2429,13 @@ independently of barrier position. Capacity loss is reported separately from
 malformed-evidence integrity issues.</p>
 <p>By default, the analyzer reports every observed same-instruction store
 collision. To suppress collisions for an intentional same-value store, replay
-the same capture with <code>--suppress-uniform-store-collisions</code>. Prepare supports native B32 stores
-on gfx942 and gfx950 wave64 (<code>ds_write_b32</code>), gfx1100 and gfx1201 wave32
-or wave64, and gfx1250 wave32 (<code>ds_store_b32</code>). It can prove that the
-address and payload are uniform when both VGPRs
-come from plain four-byte <code>v_mov_b32</code> broadcasts of an SGPR or inline constant
-in the store's basic block. Each broadcast must cover all lanes active at the
+the same capture with <code>--suppress-uniform-store-collisions</code>. Prepare supports native
+single-range B32, B64, B96, and B128 stores on gfx942 and gfx950 wave64
+(<code>ds_write_*</code>), gfx1100 and gfx1201 wave32 or wave64, and gfx1250 wave32
+(<code>ds_store_*</code>). The address VGPR and every payload VGPR must come from a
+plain four-byte <code>v_mov_b32</code> broadcast of an SGPR or inline constant in the
+store's basic block. For B96 this requires all three payload words, and for
+B128 all four. Different words can come from different SGPRs. Each broadcast must cover all lanes active at the
 store, including active lanes 32–63 on wave64. A later register clobber,
 possible EXEC expansion, or missing proof keeps the collision reportable.
 Earlier captures without proofs keep their original findings under either policy.</p>
