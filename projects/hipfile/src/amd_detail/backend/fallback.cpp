@@ -304,8 +304,7 @@ Fallback::enqueueAsyncIo(IoType type, std::shared_ptr<IFile> file, std::shared_p
         for (size_t i{}; i < chunk_count; ++i) {
             switch (op->io_type) {
                 case IoType::Read:
-                    Context<Hip>::get()->hipLaunchHostFunc(op->stream->getHipStream(), async_io_cpu_copy,
-                                                           op.get());
+                    op->enqueueOffload(async_io_cpu_copy, op.get());
                     Context<Hip>::get()->hipLaunchKernel(reinterpret_cast<void *>(hipFileMemcpyKernel),
                                                          dim3(1),
                                                          dim3(static_cast<uint32_t>(max_threads_per_block)),
@@ -316,8 +315,7 @@ Fallback::enqueueAsyncIo(IoType type, std::shared_ptr<IFile> file, std::shared_p
                                                          dim3(1),
                                                          dim3(static_cast<uint32_t>(max_threads_per_block)),
                                                          kernel_args, 0, op->stream->getHipStream());
-                    Context<Hip>::get()->hipLaunchHostFunc(op->stream->getHipStream(), async_io_cpu_copy,
-                                                           op.get());
+                    op->enqueueOffload(async_io_cpu_copy, op.get());
                     break;
                 default:
                     throw std::runtime_error("Invalid IO type");
@@ -328,6 +326,8 @@ Fallback::enqueueAsyncIo(IoType type, std::shared_ptr<IFile> file, std::shared_p
         Context<Hip>::get()->hipLaunchHostFunc(op->stream->getHipStream(), async_io_cleanup, op.get());
     }
     catch (...) {
+        // The op can't complete. Stop it, so that the stages already queued leave the caller's memory alone.
+        op->abandon();
         // If something threw, still try to enqueue cleanup function
         try {
             Context<Hip>::get()->hipLaunchHostFunc(op->stream->getHipStream(), async_io_cleanup, op.get());
@@ -346,41 +346,27 @@ Fallback::driver_state_teardown()
     bounce_stream_pool.clear();
 }
 
-extern "C" {
-void
-async_io_bind_params(void *userargs)
+// Joins the op's pool task. An abandoned op is marked failed, so that its remaining host functions and
+// copy kernels do nothing.
+static bool
+joinOrFail(AsyncOpFallback *op)
 {
-    auto op = static_cast<AsyncOpFallback *>(userargs);
-    // Bind params. Will maintain same value if already bound.
-    const hoff_t *buffer_offset = get_variant_ptr(op->buffer_offset);
-    op->buffer_offset.emplace<const hoff_t>(*buffer_offset);
-    const hoff_t *file_offset = get_variant_ptr(op->file_offset);
-    op->file_offset.emplace<const hoff_t>(*file_offset);
-    const size_t *size = get_variant_ptr(op->size);
-    op->size           = std::min(*size, hipFile::getMaxRwCount());
-
-    if (std::get<size_t>(op->size) > op->submitted_size) {
-        op->bytes_transferred_internal = -hipFileInvalidValue;
-        return;
+    if (op->join()) {
+        return true;
     }
-    if (!paramsValid(op->buffer, std::get<size_t>(op->size), std::get<const hoff_t>(op->file_offset),
-                     std::get<const hoff_t>(op->buffer_offset))) {
-        op->bytes_transferred_internal = -hipFileInvalidValue;
-    }
+    op->bytes_transferred_internal = -hipFileInternalError;
+    return false;
 }
 
-void
-async_io_cpu_copy(void *userargs)
+// Reads or writes one chunk between the file and the bounce buffer. Runs on a pool thread.
+static void
+cpuCopyWork(AsyncOp *base_op)
 {
-    auto         op                = static_cast<AsyncOpFallback *>(userargs);
+    auto         op                = static_cast<AsyncOpFallback *>(base_op);
     size_t       bytes_transferred = 0;
     const size_t size              = std::get<size_t>(op->size);
     const hoff_t file_offset       = std::get<const hoff_t>(op->file_offset);
     ssize_t      ret               = 0;
-
-    if (op->bytes_transferred_internal < 0) {
-        return;
-    }
 
     const size_t chunk_offset = static_cast<size_t>(op->bytes_transferred_internal);
     const size_t chunk_count  = op->io_type == IoType::Read ? min(op->bounce_buffer_size, size - chunk_offset)
@@ -420,11 +406,45 @@ async_io_cpu_copy(void *userargs)
     op->chunk_bytes_copied = bytes_transferred;
 }
 
+extern "C" {
+void
+async_io_bind_params(void *userargs)
+{
+    auto op = static_cast<AsyncOpFallback *>(userargs);
+    if (!joinOrFail(op)) {
+        return;
+    }
+    // Bind params. Will maintain same value if already bound.
+    const hoff_t *buffer_offset = get_variant_ptr(op->buffer_offset);
+    op->buffer_offset.emplace<const hoff_t>(*buffer_offset);
+    const hoff_t *file_offset = get_variant_ptr(op->file_offset);
+    op->file_offset.emplace<const hoff_t>(*file_offset);
+    const size_t *size = get_variant_ptr(op->size);
+    op->size           = std::min(*size, hipFile::getMaxRwCount());
+
+    if (std::get<size_t>(op->size) > op->submitted_size) {
+        op->bytes_transferred_internal = -hipFileInvalidValue;
+        return;
+    }
+    if (!paramsValid(op->buffer, std::get<size_t>(op->size), std::get<const hoff_t>(op->file_offset),
+                     std::get<const hoff_t>(op->buffer_offset))) {
+        op->bytes_transferred_internal = -hipFileInvalidValue;
+    }
+}
+
+void
+async_io_cpu_copy(void *userargs)
+{
+    auto op  = static_cast<AsyncOpFallback *>(userargs);
+    bool run = joinOrFail(op) && op->bytes_transferred_internal >= 0;
+    op->offload(run ? cpuCopyWork : nullptr);
+}
+
 void
 async_io_advance(void *userargs)
 {
     auto op = static_cast<AsyncOpFallback *>(userargs);
-    if (op->bytes_transferred_internal < 0) {
+    if (!joinOrFail(op) || op->bytes_transferred_internal < 0) {
         return;
     }
     if (op->chunk_bytes_copied > 0) {
@@ -436,6 +456,9 @@ void
 async_failover_gate(void *userargs)
 {
     auto op = static_cast<AsyncOpFallback *>(userargs);
+    if (!joinOrFail(op)) {
+        return;
+    }
     if (op->failover && op->failover->fallback_needed) {
         op->bytes_transferred_internal = 0;
         op->write_result               = true;
