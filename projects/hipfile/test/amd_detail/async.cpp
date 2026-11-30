@@ -267,14 +267,7 @@ TEST_F(AsyncTest, HostBufferIsNotSupported)
     EXPECT_CALL(*stream, nextSignalTarget).Times(0);
     EXPECT_CALL(mhip, hipLaunchHostFunc).Times(0);
 
-    try {
-        enqueue();
-        FAIL() << "enqueueAsync accepted a host buffer";
-    }
-    catch (const hipFileError_t &e) {
-        EXPECT_EQ(e.err, hipFileAsyncNotSupported);
-        EXPECT_EQ(e.hip_drv_err, hipSuccess);
-    }
+    EXPECT_THROW(enqueue(), AsyncHostBufferNotSupported);
 }
 
 TEST_F(AsyncTest, DispatchBlockingOpWaitsForIo)

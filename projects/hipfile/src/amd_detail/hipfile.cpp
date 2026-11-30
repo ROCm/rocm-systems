@@ -47,9 +47,6 @@ handle_exception() noexcept
 try {
     throw;
 }
-catch (hipFileError_t e) {
-    return e;
-}
 catch (const Hip::RuntimeError &e) {
     return {hipFileHipDriverError, e.error};
 }
@@ -69,7 +66,7 @@ checkNull(std::initializer_list<void *> ptrs)
 {
     for (auto ptr : ptrs) {
         if (!ptr) {
-            throw hipFileError_t{hipFileInvalidValue, hipSuccess};
+            throw std::invalid_argument("A required pointer argument is null");
         }
     }
 }
@@ -233,9 +230,6 @@ try {
     std::shared_ptr<Backend> backend{selectBackend(backends, file, buffer, size, file_offset, buffer_offset)};
 
     return backend->io(type, std::move(file), std::move(buffer), size, file_offset, buffer_offset);
-}
-catch (hipFileError_t e) {
-    return -e.err;
 }
 catch (const Hip::RuntimeError &) {
     throw;
@@ -564,11 +558,11 @@ try {
 
     return {hipFileSuccess, hipSuccess};
 }
-catch (hipFileError_t e) {
-    return e;
-}
 catch (const ReservedStreamPriority &) {
-    return {hipFileAsyncNotSupported, hipSuccess};
+    return {.err = hipFileAsyncNotSupported, .hip_drv_err = hipSuccess};
+}
+catch (const AsyncHostBufferNotSupported &) {
+    return {.err = hipFileAsyncNotSupported, .hip_drv_err = hipSuccess};
 }
 catch (const std::invalid_argument &) {
     return {hipFileInvalidValue, hipSuccess};

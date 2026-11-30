@@ -82,7 +82,7 @@ struct ExpectUnregisteredFileBuilder {
     ExpectUnregisteredFileBuilder &open_fd(int fd)
     {
         if (m_open_throws) {
-            throw "Cannot specify both open_throws(...) and open_fd(...)";
+            throw std::logic_error("Cannot specify both open_throws(...) and open_fd(...)");
         }
         m_open_fd = fd;
         return *this;
@@ -97,7 +97,7 @@ struct ExpectUnregisteredFileBuilder {
     ExpectUnregisteredFileBuilder &open_throws(int errno_)
     {
         if (m_open_fd) {
-            throw "Cannot specify both open_throws(...) and open_fd(...)";
+            throw std::logic_error("Cannot specify both open_throws(...) and open_fd(...)");
         }
         m_open_throws = errno_;
         return *this;

@@ -92,8 +92,6 @@ Checks:
   - -bugprone-multi-level-implicit-pointer-conversion  # TODO(4)
   - -bugprone-signed-bitwise  # TODO(57)
   - -hicpp-signed-bitwise  # TODO(57)
-  - -bugprone-std-exception-baseclass  # TODO(3)
-  - -hicpp-exception-baseclass  # TODO(3)
   - -bugprone-throwing-static-initialization  # TODO(19)
   - -cert-err58-cpp  # TODO(19)
   - -bugprone-unchecked-optional-access  # TODO(9)
