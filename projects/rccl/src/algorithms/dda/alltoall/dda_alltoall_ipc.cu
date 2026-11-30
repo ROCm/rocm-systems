@@ -65,15 +65,19 @@ static ncclResult_t ncclAllToAllDdaIpcTyped(const void* sendbuff, void* recvbuff
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
   const size_t kernelCopyMaxBytes =
     comm->archThresholds != nullptr ? comm->archThresholds->ddaA2aIpcKernelCopyMaxBytes : 0;
-  if (dda::common::ddaAlltoAllIpcStagesInKernel(count * sizeof(T), totalBytes, kernelCopyMaxBytes)) {
-    hipExtLaunchKernelGGL((dda::common::ddaAllToAllIpc<T, kDdaNranks, false, true>), grid, block, 0, stream,
-                          /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff), count,
-                          static_cast<const T*>(sendbuff), comm->rank, barrierHost);
-  } else {
+  // Every kernel takes the same arguments; only the instantiation differs.
+  auto launch = [&](auto kernel) {
+    hipExtLaunchKernelGGL(kernel, grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs,
+                          static_cast<T*>(recvbuff), count, static_cast<const T*>(sendbuff), comm->rank, barrierHost);
+  };
+  // In place the in-kernel copy reads through recvbuff (alltoall_dda.h); the host-copied kernel never reads sendbuff.
+  if (!dda::common::ddaAlltoAllIpcStagesInKernel(count * sizeof(T), totalBytes, kernelCopyMaxBytes)) {
     CUDACHECK(cudaMemcpyAsync(comm->ddaScratch, sendbuff, totalBytes, cudaMemcpyDeviceToDevice, stream));
-    hipExtLaunchKernelGGL((dda::common::ddaAllToAllIpc<T, kDdaNranks, false, false>), grid, block, 0, stream,
-                          /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff), count,
-                          static_cast<const T*>(sendbuff), comm->rank, barrierHost);
+    launch(dda::common::ddaAllToAllIpc<T, kDdaNranks, false, false>);
+  } else if (sendbuff == recvbuff) {
+    launch(dda::common::ddaAllToAllIpc<T, kDdaNranks, false, true, true>);
+  } else {
+    launch(dda::common::ddaAllToAllIpc<T, kDdaNranks, false, true>);
   }
   CUDACHECK(cudaGetLastError());
 
