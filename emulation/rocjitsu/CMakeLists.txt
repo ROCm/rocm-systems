@@ -19,9 +19,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # Errors are propagated through results, including across runtime callbacks.
-if(MSVC)
-    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/EHs-c->")
-else()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
     add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>")
 endif()
 

@@ -94,7 +94,9 @@ Before writing new infrastructure, check these existing libraries:
   async-signal-safe (`rj_hsa_dbt_hooks.cpp` uses raw `::write`).
 - **Errors.** Expected failures such as a rejected instruction encoding return
   `Result` or `FailureOr<T>` and optionally emit a diagnostic. C++ exceptions are
-  disabled. Use checked native APIs for expected operating-system failures.
+  disabled in supported Linux builds. Use checked native APIs for expected
+  operating-system failures. Blocking operations that support native thread
+  exit register explicit pthread cleanup for their locks and owned state.
   Diagnostic sinks and runtime callbacks must not throw. Preserve ownership,
   cleanup, and the original failure when propagating results across threads.
 

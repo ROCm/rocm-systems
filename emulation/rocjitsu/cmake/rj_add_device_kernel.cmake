@@ -96,8 +96,8 @@ function(rj_add_probe_object name offload_arch)
         COMMAND
             ${CMAKE_CXX_COMPILER_LAUNCHER} ${AMDCXX} -x hip
             --offload-arch=${offload_arch} --rocm-path=${ROCM_PATH}
-            --cuda-device-only -O2 ${RJ_PROBE_COMPILE_OPTIONS} -o ${bundle}
-            ${src}
+            --cuda-device-only -O2 ${RJ_PROBE_COMPILE_OPTIONS} -fno-exceptions
+            -o ${bundle} ${src}
         DEPENDS ${src} ${AMDCXX} ${RJ_PROBE_DEPENDS}
         COMMENT
             "Compiling probe object (device-only): ${output_name} (${offload_arch})"
