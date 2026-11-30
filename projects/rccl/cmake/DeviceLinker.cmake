@@ -62,6 +62,13 @@ else()
   message(STATUS "Device Linker: no --hip-path/--hip-device-lib-path in CMAKE_CXX_FLAGS (standard ROCm install)")
 endif()
 
+# Forward -f*-prefix-map so device compiles record the same paths as host ones and llvm-cov lists each file once.
+string(REGEX MATCHALL "-f(file|debug|macro|coverage)-prefix-map=[^ ]+" _dl_prefix_map_flags "${CMAKE_CXX_FLAGS}")
+if(_dl_prefix_map_flags)
+  list(APPEND DL_HIP_COMPILER_FLAGS ${_dl_prefix_map_flags})
+  message(STATUS "Device Linker: forwarding path remaps: ${_dl_prefix_map_flags}")
+endif()
+
 set(DEVICE_BUILD_DIR "${PROJECT_BINARY_DIR}/device_build")
 set(SPECIALIZED_DIR  "${GEN_DIR}/specialized")
 
