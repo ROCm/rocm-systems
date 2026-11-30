@@ -213,7 +213,7 @@ Baseline selection:
 - With no usable baseline, the run is measure-only (see above) and prints the
   `--save-baseline` command to record one.
 
-## `tools/streamProbe` — find streams that exercise a decoder path
+## `tools/streamProbe` — report how each stream drives the decoder
 
 `stream_probe` runs only the rocDecode parser over video streams (no decoding, no GPU) and
 prints one line per stream: the sequence headers, how many of them reconfigure the decoder
