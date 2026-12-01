@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "fakes/init_fakes.h"
+#include "fakes/transport_stubs.h"
 #include "fakes/amdsmi_fakes.h"                      // g_amdSmiFabricTelemetry{Acquire,Release}
 #include "fakes/sym_kernels_fakes.h"                 // g_symkFinalize, g_symkHierAvailable
 #include "fakes/rccl_wrap_fakes.h"                   // g_rcclScaleCollLl128BuffSize{Calls,Factor}
@@ -3051,6 +3052,60 @@ TEST_F(InitMicrotest, P2pChannelForPart_NNodesTwoVsThree_SelectsDifferentArms) {
   // Pins the `nNodes > 2` boundary: a `>=` mutation makes these two maps identical.
   EXPECT_EQ(std::vector<int>({4, 5, 6, 7}), P2pPartMap(8, 3, 4, /*nNodes=*/2, /*shiftSize=*/1));
   EXPECT_EQ(std::vector<int>({5, 7, 1, 3}), P2pPartMap(8, 3, 4, /*nNodes=*/3, /*shiftSize=*/1));
+}
+
+// --- P2P channel base vs the channels that run the work (src/include/channel.h, device.h) ---
+// The device counts a P2P work on the channel whose id equals work->channelBase (profiler() in
+// src/device/common.h). Host code sets channelBase = ncclP2pChannelBaseForRound(round) and runs the work's
+// `ppp` parts on ncclP2pChannelForPart(base, part) for part < ppp. For a work to be counted at all, channelBase
+// must therefore be one of the channels the parts map to. This tests that precondition on the real mapping
+// functions; whether the kernel then counts is a device-side matter (GPU tests cover it).
+namespace {
+// Rounds 1..nRanks-1 (round 0 is the self exchange) whose base channel no part of the work maps to.
+std::vector<int> P2pRoundsWhoseBaseChannelRunsNothing(int nNodes, int nRanks, int nChannels, int ppp) {
+  // Multi-node bases consult the PXN settings; PXN disabled (the default) keeps the plain base stride.
+  ScopedHook pxnDisable(g_pxnDisable, [](struct ncclComm*) { return 1; });
+  auto comm = std::make_unique<ncclComm>();
+  comm->nNodes = nNodes;
+  comm->nRanks = nRanks;
+  comm->maxLocalRanks = nRanks / nNodes;
+  std::vector<int> bad;
+  for (int round = 1; round < nRanks; ++round) {
+    const int base = ncclP2pChannelBaseForRound(comm.get(), round, /*p2pBatchEnable=*/0);
+    bool covered = false;
+    for (int part = 0; part < ppp; ++part) {
+      covered |= ncclP2pChannelForPart(nChannels, base, part, ppp, nNodes, /*shiftSize=*/-1) == base;
+    }
+    if (!covered) bad.push_back(round);
+  }
+  return bad;
+}
+}  // namespace
+
+TEST_F(InitMicrotest, P2pChannelBase_OneChannelPerPeer_IsRunByItsBaseChannel) {
+  EXPECT_TRUE(P2pRoundsWhoseBaseChannelRunsNothing(/*nNodes=*/1, /*nRanks=*/8, /*nChannels=*/8, /*ppp=*/1).empty());
+  EXPECT_TRUE(P2pRoundsWhoseBaseChannelRunsNothing(2, 16, 16, 1).empty());
+}
+TEST_F(InitMicrotest, P2pChannelBase_EveryChannelPerPeer_IsRunByItsBaseChannel) {
+  EXPECT_TRUE(P2pRoundsWhoseBaseChannelRunsNothing(1, 8, 8, /*ppp=*/8).empty());
+}
+// Two channels per peer is the gfx942 single-node default. The failing rounds are listed so a regression in the
+// fix is visible; today every round but 0 fails (see the GPU tests RasProgressCountersP2p.*).
+TEST_F(InitMicrotest, P2pChannelBase_TwoChannelsPerPeerSingleNode_IsRunByItsBaseChannel) {
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsWhoseBaseChannelRunsNothing(/*nNodes=*/1, /*nRanks=*/8, /*nChannels=*/8,
+                                                                     /*ppp=*/2));
+}
+TEST_F(InitMicrotest, P2pChannelBase_TwoChannelsPerPeerTwoNodes_IsRunByItsBaseChannel) {
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsWhoseBaseChannelRunsNothing(/*nNodes=*/2, /*nRanks=*/16, /*nChannels=*/16,
+                                                                     /*ppp=*/2));
+}
+TEST_F(InitMicrotest, P2pChannelBase_FourChannelsPerPeerSingleNode_IsRunByItsBaseChannel) {
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsWhoseBaseChannelRunsNothing(1, 8, 16, /*ppp=*/4));
+}
+// More than two nodes uses the bit-reversal map, whose part 0 is the base channel itself.
+TEST_F(InitMicrotest, P2pChannelBase_ThreeOrMoreNodes_IsRunByItsBaseChannel) {
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsWhoseBaseChannelRunsNothing(/*nNodes=*/4, /*nRanks=*/32, /*nChannels=*/32,
+                                                                     /*ppp=*/2));
 }
 
 // --- collNetSupport (coll_net.h:87), reached at init.cc:1614/1868 ---

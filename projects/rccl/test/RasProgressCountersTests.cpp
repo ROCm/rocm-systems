@@ -20,6 +20,7 @@
 
 #include "comm.h"
 #include "common/ProcessIsolatedTestRunner.hpp"
+#include "common/RasProgressCountersHelpers.hpp"
 
 namespace RcclUnitTesting {
 namespace {
@@ -101,5 +102,180 @@ TEST(RasProgressCounters, DisabledByDefault) {
     ASSERT_EQ(ncclCommDestroy(comm), ncclSuccess);
   }, {{"NCCL_RAS_ENABLE", "1"}});
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Tests below share one rank-0 communicator per object and read the counters straight from the device block
+// after each stream drain. They add to the two tests above: gating, timestamps and several comms per device.
+// ---------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+using namespace RasCounters;
+
+// A one-rank communicator on one GPU. Each Op() is one group of a send to self and the matching recv, which is
+// one P2P work in round 0 (base 0), the one P2P shape a one-rank communicator can run on the generic kernel.
+class SelfComm {
+ public:
+  ~SelfComm() { Destroy(); }
+
+  void Init(int dev) {
+    dev_ = dev;
+    ASSERT_EQ(hipSetDevice(dev), hipSuccess);
+    ncclUniqueId id;
+    ASSERT_EQ(ncclGetUniqueId(&id), ncclSuccess);
+    ASSERT_EQ(ncclCommInitRank(&comm, 1, id, 0), ncclSuccess);
+    sent_.assign(kCount, 1.5f);
+    ASSERT_EQ(hipStreamCreate(&stream_), hipSuccess);
+    ASSERT_EQ(hipMalloc(&send_, kCount * sizeof(float)), hipSuccess);
+    ASSERT_EQ(hipMalloc(&recv_, kCount * sizeof(float)), hipSuccess);
+    ASSERT_EQ(hipMemcpy(send_, sent_.data(), kCount * sizeof(float), hipMemcpyHostToDevice), hipSuccess);
+  }
+
+  void Op() {
+    ASSERT_EQ(hipSetDevice(dev_), hipSuccess);
+    ASSERT_EQ(ncclGroupStart(), ncclSuccess);
+    ASSERT_EQ(ncclSend(send_, kCount, ncclFloat, 0, comm, stream_), ncclSuccess);
+    ASSERT_EQ(ncclRecv(recv_, kCount, ncclFloat, 0, comm, stream_), ncclSuccess);
+    ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
+  }
+
+  // Waits for the stream and checks the data the ops moved.
+  void Sync() {
+    ASSERT_EQ(hipSetDevice(dev_), hipSuccess);
+    ASSERT_EQ(hipStreamSynchronize(stream_), hipSuccess);
+    std::vector<float> received(kCount);
+    ASSERT_EQ(hipMemcpy(received.data(), recv_, kCount * sizeof(float), hipMemcpyDeviceToHost), hipSuccess);
+    EXPECT_TRUE(received == sent_) << "send/recv to self delivered the wrong data";
+  }
+
+  void Destroy() {
+    if (stream_ != nullptr) {
+      (void)hipSetDevice(dev_);
+      (void)hipStreamSynchronize(stream_);
+    }
+    if (comm != nullptr) (void)ncclCommDestroy(comm);
+    comm = nullptr;
+    if (send_ != nullptr) (void)hipFree(send_);
+    if (recv_ != nullptr) (void)hipFree(recv_);
+    if (stream_ != nullptr) (void)hipStreamDestroy(stream_);
+    send_ = recv_ = nullptr;
+    stream_ = nullptr;
+  }
+
+  ncclComm_t comm = nullptr;
+
+ private:
+  int dev_ = 0;
+  hipStream_t stream_ = nullptr;
+  float* send_ = nullptr;
+  float* recv_ = nullptr;
+  std::vector<float> sent_;
+};
+
+uint64_t HostSteadyNs() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+    .count();
+}
+
+constexpr std::chrono::milliseconds kSleep{500};
+
+} // namespace
+
+// NCCL_RAS_ENABLE=0 gates the whole feature even though NCCL_PROGRESS_COUNTERS=1 asks for it (init.cc
+// devCommSetup): no device block, no host mirror, no clock calibration, and the communicator still works.
+RAS_ISOLATED_TEST(RasProgressCounters, GatedOffWhenRasIsDisabled, 1,
+                  CountersEnv({{"NCCL_RAS_ENABLE", "0"}}), []() {
+  SelfComm sc;
+  ASSERT_NO_FATAL_FAILURE(sc.Init(0));
+  ASSERT_NO_FATAL_FAILURE(sc.Op());
+  ASSERT_NO_FATAL_FAILURE(sc.Sync()); // also checks the data the kernel moved
+  EXPECT_EQ(sc.comm->deviceCountersBlock, nullptr);
+  EXPECT_EQ(sc.comm->hostCountersBlock, nullptr);
+  EXPECT_EQ(sc.comm->gpuTimerOffsetNs, 0) << "the GPU clock is calibrated only for communicators with counters";
+})
+
+// init.cc progressCounterCalibrateGpuTimer: with counters on, devCommSetup stores the CPU-minus-GPU clock offset.
+RAS_ISOLATED_TEST(RasProgressCounters, GpuTimerOffsetIsCalibratedWhenCountersAreEnabled, 1, CountersEnv(), []() {
+  SelfComm sc;
+  ASSERT_NO_FATAL_FAILURE(sc.Init(0));
+  ASSERT_NE(sc.comm->deviceCountersBlock, nullptr);
+  EXPECT_NE(sc.comm->gpuTimerOffsetNs, 0);
+})
+
+// completedTimeNs is documented (and named) as nanoseconds on the GPU timer: two completions a known host time
+// apart must be that far apart in completedTimeNs. The host sleep is a lower bound for the gap (sleep_for never
+// returns early and the second op runs after it); 3x leaves room for a slow launch on a loaded node.
+// KNOWN BUG: on AMD the kernel stores raw wall_clock64() ticks (100 MHz on gfx942), so the gap is ~10x short.
+RAS_ISOLATED_TEST(RasProgressCounters, CompletionTimestampDeltaIsInNanoseconds, 1, CountersEnv(), []() {
+  SelfComm sc;
+  ASSERT_NO_FATAL_FAILURE(sc.Init(0));
+  ASSERT_NO_FATAL_FAILURE(sc.Op());
+  ASSERT_NO_FATAL_FAILURE(sc.Sync());
+  const uint64_t first = ReadDevice(sc.comm).completedTimeNs[kP2pSlot];
+  ASSERT_NE(first, 0u);
+  std::this_thread::sleep_for(kSleep);
+  ASSERT_NO_FATAL_FAILURE(sc.Op());
+  ASSERT_NO_FATAL_FAILURE(sc.Sync());
+  const uint64_t second = ReadDevice(sc.comm).completedTimeNs[kP2pSlot];
+  ASSERT_GT(second, first);
+  const uint64_t sleepNs = std::chrono::duration_cast<std::chrono::nanoseconds>(kSleep).count();
+  EXPECT_GE(second - first, sleepNs * 9 / 10) << "the gap between completions is shorter than the host sleep";
+  EXPECT_LE(second - first, sleepNs * 3) << "the gap between completions is far longer than the host sleep";
+})
+
+// gpuTimerOffsetNs exists so that completedTimeNs + gpuTimerOffsetNs is a time on the host steady clock
+// (init.cc: offset = host midpoint - GPU timer). A completion read right after the stream drains must map to
+// within 100 ms of the host clock now: the drain-to-read latency is microseconds and the calibration error is
+// the launch round trip. The comm idles for 500 ms first so that a GPU clock that does not tick in
+// nanoseconds drifts visibly away from the host clock between calibration and the op.
+// KNOWN BUG: ticks are mixed with nanoseconds in the calibration, so the mapped time runs ~10x slow.
+RAS_ISOLATED_TEST(RasProgressCounters, CompletionTimeMapsToTheHostClock, 1, CountersEnv(), []() {
+  SelfComm sc;
+  ASSERT_NO_FATAL_FAILURE(sc.Init(0));
+  std::this_thread::sleep_for(kSleep);
+  ASSERT_NO_FATAL_FAILURE(sc.Op());
+  ASSERT_NO_FATAL_FAILURE(sc.Sync());
+  const int64_t completion = (int64_t)ReadDevice(sc.comm).completedTimeNs[kP2pSlot];
+  const int64_t hostNow = (int64_t)HostSteadyNs();
+  const int64_t mapped = completion + sc.comm->gpuTimerOffsetNs;
+  EXPECT_LE(std::llabs(hostNow - mapped), 100 * 1000 * 1000)
+    << "completion maps " << (hostNow - mapped) / 1e6 << " ms away from the host clock";
+})
+
+// Two communicators on one device share the monitor's worker for that device, and each mirror reflects its own
+// communicator's device block.
+RAS_ISOLATED_TEST(RasProgressCounters, CommsOnOneDeviceCountAndMirrorSeparately, 1, CountersEnv(), []() {
+  SelfComm a, b;
+  ASSERT_NO_FATAL_FAILURE(a.Init(0));
+  ASSERT_NO_FATAL_FAILURE(b.Init(0));
+  ASSERT_NE(a.comm->deviceCountersBlock, b.comm->deviceCountersBlock);
+  for (int i = 0; i < 2; i++) ASSERT_NO_FATAL_FAILURE(a.Op());
+  for (int i = 0; i < 5; i++) ASSERT_NO_FATAL_FAILURE(b.Op());
+  ASSERT_NO_FATAL_FAILURE(a.Sync());
+  ASSERT_NO_FATAL_FAILURE(b.Sync());
+  const Block devA = ReadDevice(a.comm), devB = ReadDevice(b.comm);
+  ExpectOnlySlot(devA, kP2pSlot, 2, "comm A");
+  ExpectOnlySlot(devB, kP2pSlot, 5, "comm B");
+  EXPECT_TRUE(WaitForMirror(a.comm, devA)) << "mirror A: " << Describe(ReadMirror(a.comm));
+  EXPECT_TRUE(WaitForMirror(b.comm, devB)) << "mirror B: " << Describe(ReadMirror(b.comm));
+})
+
+// Destroying one communicator of a device unregisters only that one: the worker keeps mirroring the other.
+RAS_ISOLATED_TEST(RasProgressCounters, DestroyingOneCommLeavesTheOthersMirrorWorking, 1, CountersEnv(), []() {
+  SelfComm a, b;
+  ASSERT_NO_FATAL_FAILURE(a.Init(0));
+  ASSERT_NO_FATAL_FAILURE(b.Init(0));
+  ASSERT_NO_FATAL_FAILURE(a.Op());
+  for (int i = 0; i < 2; i++) ASSERT_NO_FATAL_FAILURE(b.Op());
+  ASSERT_NO_FATAL_FAILURE(a.Sync());
+  ASSERT_NO_FATAL_FAILURE(b.Sync());
+  ASSERT_TRUE(WaitForMirror(b.comm, ReadDevice(b.comm)));
+  a.Destroy();
+  for (int i = 0; i < 3; i++) ASSERT_NO_FATAL_FAILURE(b.Op());
+  ASSERT_NO_FATAL_FAILURE(b.Sync());
+  const Block devB = ReadDevice(b.comm);
+  ExpectOnlySlot(devB, kP2pSlot, 5, "comm B");
+  EXPECT_TRUE(WaitForMirror(b.comm, devB)) << "mirror B: " << Describe(ReadMirror(b.comm));
+})
 
 } // namespace RcclUnitTesting
