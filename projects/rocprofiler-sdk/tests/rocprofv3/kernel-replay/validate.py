@@ -178,46 +178,20 @@ def _approx_equal(
     return ret
 
 
-# TEMPORARY, and a guess. SQ_CYCLES is the second live common counter on gfx1250 while the
-# all-zero SQ_INSTS_VALU is skipped there (ROCM-32192; the same counter bug as ROCM-34186,
-# fixed KFD-side on TheRock nightly 20261117+). It counts elapsed cycles, so unlike the
-# instruction counters it can vary across replay passes, and 30% is a deliberately loose
-# value chosen without any gfx1250 measurement. Nothing has run on gfx1250 hardware, so
-# SQ_CYCLES behavior there is unverified. Tighten the value once a measured cross-pass
-# spread exists, and drop this table together with the SQ_INSTS_VALU skip once ROCM-34186
-# is fixed on every gfx1250 target. A stable instruction-stream counter such as
-# SQ_INSTS_SALU (or SQ_INSTS_VALU once ROCM-34186 is fixed everywhere) could replace or
-# tighten SQ_CYCLES later; it is kept with the loose tolerance for now for stability. The
-# table applies only when every replayed agent is gfx1250; any other agent, or one
-# missing from the agents section, keeps the defaults.
-_GFX1250_PASS_RELATIVE_TOLERANCE = {"SQ_CYCLES": 0.30}
-
-
-def _pass_tolerance(counter: str, archs=()) -> PassTolerance:
+def _pass_tolerance(counter: str) -> PassTolerance:
     """Return tolerance specification for a given counter across replay passes.
 
     - SQ_WAVES: 8-wave absolute tolerance (accounts for hardware jitter)
     - Instruction counters: exact match (bit-for-bit reproducible)
-    - SQ_CYCLES when every replayed agent (archs) is gfx1250: 30% relative, a temporary
-      guess that is not backed by gfx1250 measurements
     - Other counters: 10% relative tolerance (default)
 
     This works across all GPU architectures - the absolute tolerance handles
     the spread regardless of the baseline SQ_WAVES value.
     """
-    archs = list(archs)
     if counter == "SQ_WAVES":
         ret = PassTolerance(relative=0.0, absolute=SQ_WAVES_ABS_TOLERANCE)
     elif counter in EXACT_ACROSS_PASSES:
         ret = PassTolerance(relative=0.0, absolute=0.0)
-    elif (
-        counter in _GFX1250_PASS_RELATIVE_TOLERANCE
-        and archs
-        and all(arch == "gfx1250" for arch in archs)
-    ):
-        ret = PassTolerance(
-            relative=_GFX1250_PASS_RELATIVE_TOLERANCE[counter], absolute=0.0
-        )
     else:
         ret = PassTolerance(relative=COUNTER_TOLERANCE, absolute=0.0)
     return ret
@@ -621,8 +595,6 @@ def test_common_counters_constant_across_passes(json_data, common_counter):
     reason = _unusable_common_counter_reason(sdk, table, counter)
     if reason is not None:
         pytest.skip(reason)
-    names = _agent_names(sdk)
-    replayed_archs = [names.get(handle) for handle in _replayed_agents(sdk)]
 
     for dispatch_id, entry in table.items():
         passes = entry["passes"]
@@ -641,7 +613,7 @@ def test_common_counters_constant_across_passes(json_data, common_counter):
         # For SQ_WAVES, this allows up to 8-wave spread regardless of magnitude.
         # This works across all GPU architectures (gfx90a, gfx908, gfx942, etc.)
         # since the absolute tolerance handles the spread independent of baseline value.
-        tolerance = _pass_tolerance(counter, replayed_archs)
+        tolerance = _pass_tolerance(counter)
         assert _approx_equal(
             min(values),
             max(values),
