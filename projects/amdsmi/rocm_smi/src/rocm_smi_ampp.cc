@@ -180,16 +180,16 @@ bool parse_field_content(const std::string& content, int64_t* value, std::string
   return true;
 }
 
-// Reads and parses config/writable_slot_mask into the set of writable
+// Reads and parses config/writable_profile_mask into the set of writable
 // custom slot indices. The pure parsing logic (no filesystem I/O) lives in
 // amd::smi::parse_ampp_writable_slot_mask() (rocm_smi_ampp.h) so it can
 // be unit-tested directly with malformed/adversarial input, without
 // needing sysfs, root, or a mock-sysfs overlay.
 rsmi_status_t read_writable_slots(const std::string& root, std::vector<uint32_t>* out_slots) {
   std::string line;
-  rsmi_status_t status = read_sysfs_line(root + "config/writable_slot_mask", &line);
+  rsmi_status_t status = read_sysfs_line(root + "config/writable_profile_mask", &line);
   if (status == RSMI_STATUS_NO_DATA) {
-    // No config/writable_slot_mask file at all -- nothing is writable, not
+    // No config/writable_profile_mask file at all -- nothing is writable, not
     // a parse error.
     out_slots->clear();
     return RSMI_STATUS_SUCCESS;
@@ -759,7 +759,7 @@ rsmi_status_t rsmi_dev_ampp_profile_configure(uint32_t dv_ind, const char* profi
   if (enumerate_status != RSMI_STATUS_SUCCESS) return enumerate_status;
   // config/ also contains non-field control files; filter those out.
   auto is_control_file = [](const std::string& name) {
-    return name == "profile" || name == "writable_slot_mask" || name == "commit";
+    return name == "profile" || name == "writable_profile_mask" || name == "commit";
   };
 
   // node_-scoped fields only belong to the primary GPU (see

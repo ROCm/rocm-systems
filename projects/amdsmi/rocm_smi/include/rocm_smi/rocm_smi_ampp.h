@@ -19,7 +19,7 @@
 
 namespace amd::smi {
 
-// Parses the trimmed content of app_modes/config/writable_slot_mask (e.g.
+// Parses the trimmed content of app_modes/config/writable_profile_mask (e.g.
 // "0xe0") into the set of writable slot indices its set bits designate
 // (bit N set => slot N writable). Pure string parsing -- no filesystem I/O
 // -- so it can be unit-tested directly with arbitrary (including
@@ -28,13 +28,13 @@ namespace amd::smi {
 // The slot count is discovered at runtime, so no slot-count ceiling is
 // imposed here: any bit the driver sets within the 64-bit mask is honored,
 // letting a future driver publish more than today's 8 slots without an
-// amdsmi rebuild. config/writable_slot_mask is still not trusted blindly --
+// amdsmi rebuild. config/writable_profile_mask is still not trusted blindly --
 // syntactically malformed content returns RSMI_STATUS_UNEXPECTED_DATA
 // instead of being silently truncated, matching the convention used
 // elsewhere in this codebase for malformed sysfs numeric content.
 //
 // @param[in]  trimmed_line Whitespace-trimmed content of
-//             config/writable_slot_mask. An empty string yields an empty
+//             config/writable_profile_mask. An empty string yields an empty
 //             *out_slots and RSMI_STATUS_SUCCESS (treated as "nothing
 //             writable", not a parse error).
 // @param[out] out_slots Cleared, then filled in ascending order with the

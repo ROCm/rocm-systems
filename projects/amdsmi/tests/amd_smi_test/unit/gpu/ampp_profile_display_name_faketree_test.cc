@@ -61,7 +61,7 @@ class ScopedFakeAmppNameTree {
     const fs::path app_modes = root_ / "device" / "app_modes";
 
     WriteFile(app_modes / "active_profile", "0");
-    WriteFile(app_modes / "config" / "writable_slot_mask", "0xe");
+    WriteFile(app_modes / "config" / "writable_profile_mask", "0xe");
     WriteFile(app_modes / "config" / "profile", "");
     WriteFile(app_modes / "config" / "commit", "");
 

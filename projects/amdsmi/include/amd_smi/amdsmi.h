@@ -10803,9 +10803,9 @@ typedef struct {
                                         //!< else the profile_N directory name (e.g. "profile_2")
   uint32_t index;                       //!< Slot index, as parsed from the profile_N dirname
   bool is_active;                       //!< True if this is app_modes/active_profile
-  bool is_writable;                     //!< True if index's bit is set in config/writable_slot_mask
-  bool is_configured;                   //!< False for an empty, unconfigured custom slot
-  uint32_t reserved[4];                 //!< Reserved for future expansion
+  bool is_writable;      //!< True if index's bit is set in config/writable_profile_mask
+  bool is_configured;    //!< False for an empty, unconfigured custom slot
+  uint32_t reserved[4];  //!< Reserved for future expansion
 } amdsmi_ampp_profile_t;
 
 /**
@@ -10850,7 +10850,7 @@ typedef struct {
  *          ::AMDSMI_STATUS_INVAL if @p num_profiles is NULL,
  *          ::AMDSMI_STATUS_NO_DATA if active_profile does not exist,
  *          ::AMDSMI_STATUS_UNEXPECTED_DATA if active_profile or
- *          config/writable_slot_mask exists but its content does not parse
+ *          config/writable_profile_mask exists but its content does not parse
  *          as well-formed (e.g. a malformed index or hex bitmask)
  */
 amdsmi_status_t amdsmi_get_ampp_profiles(amdsmi_processor_handle processor_handle,
@@ -10901,7 +10901,7 @@ amdsmi_status_t amdsmi_get_ampp_profiles(amdsmi_processor_handle processor_handl
  *          or @p num_fields is NULL,
  *          ::AMDSMI_STATUS_UNEXPECTED_DATA if a field or limits/min|max
  *          file exists but its content does not parse, or if
- *          config/writable_slot_mask exists but its content does not parse
+ *          config/writable_profile_mask exists but its content does not parse
  *          as a well-formed hex bitmask
  */
 amdsmi_status_t amdsmi_get_ampp_fields(amdsmi_processor_handle processor_handle,
@@ -10942,7 +10942,7 @@ amdsmi_status_t amdsmi_activate_ampp_profile(amdsmi_processor_handle processor_h
  *  @platform{gpu_bm_linux}
  *
  *  @details @p profile_name must name a writable custom slot (one whose
- *  index's bit is set in config/writable_slot_mask). Stages each of
+ *  index's bit is set in config/writable_profile_mask). Stages each of
  *  @p fields into config/<field name>, then writes config/commit=1.
  *  Partial staging is allowed and is not padded/zero-filled by AMDSMI —
  *  unspecified fields are resolved by the driver from either the active
@@ -10975,7 +10975,7 @@ amdsmi_status_t amdsmi_activate_ampp_profile(amdsmi_processor_handle processor_h
  *
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success,
  *          ::AMDSMI_STATUS_NOT_SUPPORTED if the device has no app_modes/, or
- *          if the profile is not listed in config/writable_slot_mask,
+ *          if the profile is not listed in config/writable_profile_mask,
  *          ::AMDSMI_STATUS_NO_PERM if the caller lacks write permission on
  *          the files under app_modes/<profile_name>/config/ (typically requires
  *          root/CAP_SYS_ADMIN),
@@ -10983,7 +10983,7 @@ amdsmi_status_t amdsmi_activate_ampp_profile(amdsmi_processor_handle processor_h
  *          published profile's name or profile_N directory name, if
  *          @p fields contains a field name not recognized for this profile,
  *          or if @p fields is NULL or @p num_fields == 0,
- *          ::AMDSMI_STATUS_UNEXPECTED_DATA if config/writable_slot_mask
+ *          ::AMDSMI_STATUS_UNEXPECTED_DATA if config/writable_profile_mask
  *          exists but its content does not parse as a well-formed hex
  *          bitmask
  */
