@@ -5867,12 +5867,8 @@ class CodeGenerator:
                   !isLegalMfmaScaleF8f6f4Selector(scale_src1))
                 return false;
               auto suffix = *reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode + 2);
-              if (!isLegalMfmaF8f6f4Format(suffix.cbsz) ||
-                  !isLegalMfmaF8f6f4Format(suffix.blgp))
-                return false;
-              auto neg = (opcode[1] >> 29) & 0x7u;
-              auto neg_hi = (opcode[0] >> 8) & 0x7u;
-              return (neg & 0x3u) == 0 && (neg_hi & 0x3u) == 0;
+              return isLegalMfmaF8f6f4Format(suffix.cbsz) &&
+                     isLegalMfmaF8f6f4Format(suffix.blgp);
             }}
 
             }} // namespace
@@ -5991,8 +5987,6 @@ class CodeGenerator:
                           ((raw_words_[0] >> 11) & 1u) | (((raw_words_[1] >> 27) & 1u) << 1);
                       uint32_t scale_b_byte =
                           ((raw_words_[0] >> 12) & 1u) | (((raw_words_[1] >> 28) & 1u) << 1);
-                      uint32_t c_modifier = amdgpu::wmma_c_modifier(
-                          (raw_words_[1] >> 29) & 7u, (raw_words_[0] >> 8) & 7u);
                       if (inst_.cbsz > 4 || inst_.blgp > 4) {{
                         wf.report_instruction_execution_error(
                             amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -6004,8 +5998,7 @@ class CodeGenerator:
                         scales_a[lane] = amdgpu::read_mfma_scale_e8m0(wf, vb, scale_a, lane, scale_a_byte);
                         scales_b[lane] = amdgpu::read_mfma_scale_e8m0(wf, vb, scale_b, lane, scale_b_byte);
                       }}
-                      uint64_t controls = inst_.cbsz | (uint64_t(inst_.blgp) << 3) |
-                                          (uint64_t(c_modifier) << 10);
+                      uint64_t controls = inst_.cbsz | (uint64_t(inst_.blgp) << 3);
                       auto invoke = [&](uint64_t flags, uint64_t controls, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         const uint32_t *const *c) {{
