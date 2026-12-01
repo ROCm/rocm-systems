@@ -538,7 +538,7 @@ public:
   uint32_t dpp_row_mask_ = 0xF;
   uint32_t dpp_bank_mask_ = 0xF;
   uint32_t dpp_bound_ctrl_ = 0;
-  uint32_t dpp_fi_ = 1;
+  uint32_t dpp_fi_ = 0;
   amdgpu::dpp::SourceModifiers dpp_modifiers_;
   uint32_t sdwa_src0_sel_ = amdgpu::sdwa::DWORD;
   bool sdwa_src0_sext_ = false;
@@ -602,7 +602,7 @@ public:
   uint32_t dpp_row_mask_ = 0xF;
   uint32_t dpp_bank_mask_ = 0xF;
   uint32_t dpp_bound_ctrl_ = 0;
-  uint32_t dpp_fi_ = 1;
+  uint32_t dpp_fi_ = 0;
   amdgpu::dpp::SourceModifiers dpp_modifiers_;
   uint32_t sdwa_src0_sel_ = amdgpu::sdwa::DWORD;
   bool sdwa_src0_sext_ = false;
@@ -689,7 +689,7 @@ public:
   uint32_t dpp_row_mask_ = 0xF;
   uint32_t dpp_bank_mask_ = 0xF;
   uint32_t dpp_bound_ctrl_ = 0;
-  uint32_t dpp_fi_ = 1;
+  uint32_t dpp_fi_ = 0;
   amdgpu::dpp::SourceModifiers dpp_modifiers_;
   uint32_t sdwa_src0_sel_ = amdgpu::sdwa::DWORD;
   bool sdwa_src0_sext_ = false;

@@ -5159,11 +5159,20 @@ class CodeGenerator:
                 or _dpp8_struct
                 or _enc_upper in ('ENC_VOP1', 'ENC_VOP2', 'ENC_VOPC')
             ):
+                _dpp_has_fi = self._machine_inst_struct_has_field(_dpp_struct, 'fi')
+                _dpp_fi_default = (
+                    0
+                    if not _dpp_has_fi
+                    and self.isa_spec.profile.dpp_bound_ctrl_applies_to_inactive_sources
+                    else 1
+                )
                 class_members.append(cgen.Statement('uint32_t dpp_ctrl_ = 0'))
                 class_members.append(cgen.Statement('uint32_t dpp_row_mask_ = 0xF'))
                 class_members.append(cgen.Statement('uint32_t dpp_bank_mask_ = 0xF'))
                 class_members.append(cgen.Statement('uint32_t dpp_bound_ctrl_ = 0'))
-                class_members.append(cgen.Statement('uint32_t dpp_fi_ = 1'))
+                class_members.append(
+                    cgen.Statement(f'uint32_t dpp_fi_ = {_dpp_fi_default}')
+                )
                 if _dpp8_struct:
                     class_members.append(cgen.Statement('uint32_t dpp8_lane_sel_ = 0'))
             if _enc_upper in ('ENC_VOP1', 'ENC_VOP2', 'ENC_VOPC'):
@@ -13838,16 +13847,7 @@ class CodeGenerator:
                         _dpp_struct, 'fi'
                     )
                     _dpp_fi_ctor_stmt = (
-                        ' dpp_fi_ = dp->fi;'
-                        if _dpp_struct_has_fi
-                        else (
-                            (
-                                ' dpp_fi_ = dp->dpp_ctrl >= amdgpu::dpp::ROW_SHARE_BASE && '
-                                'dp->dpp_ctrl <= amdgpu::dpp::ROW_SHARE_MAX;'
-                            )
-                            if self.isa_spec.arch_name == 'cdna4'
-                            else ''
-                        )
+                        ' dpp_fi_ = dp->fi;' if _dpp_struct_has_fi else ''
                     )
                     if _enc_base:
                         # A raw selector owns a DPP extension only when the

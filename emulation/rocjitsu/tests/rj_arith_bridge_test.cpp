@@ -21437,6 +21437,62 @@ TEST(ArithBridgeTest, Cdna4SdwaAndDpp16Wave3bExact) {
       if (!mode3) {
         EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x00000000U);
       }
+
+      // 3. Unqualified active OMOD and row_newbcast DPP combinations reject mode 2 before writing
+      //    destination VGPRs.
+      auto check_mode2_rejected = [&](std::span<const uint32_t> words, uint32_t mode_raw,
+                                      uint64_t exec = 1ULL, uint32_t target_lane = 0U) {
+        f.wave->clear_instruction_execution_error();
+        f.wave->set_exec(exec);
+        f.wave->set_mode_raw(mode_raw);
+        f.cu->write_vgpr(f.base() + 2, target_lane, 0xdeadbeefU);
+        auto bad = f.decoder->decode_window(words);
+        ASSERT_TRUE(bad.succeeded());
+        const bool ok = f.cu->execute_instruction(bad.value().get(), *f.wave).succeeded();
+        EXPECT_EQ(ok, !mode2 && !mode3);
+        if (mode2 || mode3) {
+          EXPECT_EQ(f.wave->instruction_execution_error(),
+                    InstructionExecutionError::UnsupportedOperandValue);
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, target_lane), 0xdeadbeefU);
+        }
+      };
+
+      // v_add_f32_sdwa ... mul:2 at MODE=0x000 (active OMOD on FP32 binary SDWA).
+      f.cu->write_vgpr(f.base(), 0, 0xffa6afa6U);
+      f.cu->write_vgpr(f.base() + 1, 0, 0x2af0cb79U);
+      const std::array<uint32_t, 2> add32_sdwa_omod{
+          cdna4::build_vop2(cdna4::kVAddF32Vop2, {.src0 = SRC_SDWA, .vsrc1 = 1, .vdst = 2})[0],
+          (sdwa::DWORD << 8) | (1U << 14) | (sdwa::DWORD << 16) | (sdwa::DWORD << 24)};
+      check_mode2_rejected(add32_sdwa_omod, 0x000U);
+
+      // v_ldexp_f16_sdwa ... mul:2 at MODE=0x000 (uncaptured V_LDEXP_F16 SDWA).
+      f.cu->write_vgpr(f.base(), 0, 0x00003c00U);
+      f.cu->write_vgpr(f.base() + 1, 0, 1U);
+      const std::array<uint32_t, 2> ldexp16_sdwa_omod{
+          cdna4::build_vop2(cdna4::kVLdexpF16Vop2, {.src0 = SRC_SDWA, .vsrc1 = 1, .vdst = 2})[0],
+          (sdwa::WORD_0 << 8) | (1U << 14) | (sdwa::WORD_0 << 16) | (sdwa::WORD_0 << 24)};
+      check_mode2_rejected(ldexp16_sdwa_omod, 0x000U);
+
+      // v_rsq_f32_e64 ... mul:2 at MODE=0x000 (uncaptured register OMOD on RSQ_F32).
+      f.cu->write_vgpr(f.base(), 0, 0x40800000U);
+      const auto rsq_vop3_omod =
+          cdna4::build_vop3(cdna4::kVRsqF32Vop3, {.vdst = 2, .src0 = 256, .omod = 1});
+      check_mode2_rejected(rsq_vop3_omod, 0x000U);
+
+      // v_exp_f32_sdwa ... mul:2 at MODE=0x0f0 (uncaptured SDWA OMOD on EXP_F32).
+      f.cu->write_vgpr(f.base(), 0, 0x3f800000U);
+      const std::array<uint32_t, 2> exp32_sdwa_omod{
+          cdna4::build_vop1(cdna4::kVExpF32Vop1, {.src0 = SRC_SDWA, .vdst = 2})[0],
+          (sdwa::DWORD << 8) | (1U << 14) | (sdwa::DWORD << 16)};
+      check_mode2_rejected(exp32_sdwa_omod, 0x0f0U);
+
+      // v_add_f32_dpp ... row_newbcast:0 with EXEC=0x2 (uncaptured ROW_SHARE DPP).
+      f.cu->write_vgpr(f.base(), 0, 0x40000000U);
+      f.cu->write_vgpr(f.base() + 1, 1, 0x40400000U);
+      const std::array<uint32_t, 2> add32_newbcast{
+          cdna4::build_vop2(cdna4::kVAddF32Vop2, {.src0 = SRC_DPP, .vsrc1 = 1, .vdst = 2})[0],
+          0xff000000U | (amdgpu::dpp::ROW_SHARE_BASE << 8)};
+      check_mode2_rejected(add32_newbcast, 0x2f0U, 0x2ULL, 1U);
     }
   }
 }

@@ -8610,9 +8610,9 @@ TEST(GeneratedInstDefUse, DppPartialRowMaskReadsDestination) {
 
 TEST(GeneratedInstDefUse, DppFullRowMaskDoesNotReadDestination) {
   // On CDNA3 (dpp_fi=1 / inactive_uses_bound_ctrl=false), full masks + quad_perm
-  // writes every active lane even with bound_ctrl=0. On CDNA4 (MI350X), non-row_newbcast
-  // DPP16 has dpp_fi=0 and bound_ctrl=0 suppresses writes from inactive EXEC lanes
-  // (reading vdst), whereas bound_ctrl=1 or row_newbcast (0x150..0x15f) writes all lanes.
+  // writes every active lane even with bound_ctrl=0. On CDNA4 (MI350X), DPP16
+  // bound_ctrl=0 suppresses writes from inactive EXEC lanes (reading vdst),
+  // whereas bound_ctrl=1 writes all lanes.
   auto cdna3_inst = decode_cdna3({kVop1MovWord0Dpp, (0xFu << 28) | (0xFu << 24) | 2u});
   ASSERT_NE(cdna3_inst, nullptr);
   InstDefUse cdna3_idu(*cdna3_inst, 64);
@@ -8626,10 +8626,6 @@ TEST(GeneratedInstDefUse, DppFullRowMaskDoesNotReadDestination) {
   auto cdna4_bc1 = decode_cdna4({kVop1MovWord0Dpp, kDppFullMasks | kDppBoundCtrl | 2u});
   ASSERT_NE(cdna4_bc1, nullptr);
   EXPECT_FALSE(InstDefUse(*cdna4_bc1, 64).uses.contains({RegClass::VGPR, 5, 1}));
-
-  auto cdna4_newbcast = decode_cdna4({kVop1MovWord0Dpp, kDppFullMasks | (0x150u << 8) | 2u});
-  ASSERT_NE(cdna4_newbcast, nullptr);
-  EXPECT_FALSE(InstDefUse(*cdna4_newbcast, 64).uses.contains({RegClass::VGPR, 5, 1}));
 }
 
 TEST(GeneratedInstDefUse, SdwaPreserveReadsDestination) {
