@@ -480,6 +480,8 @@ for ``Compute Unit - Instruction Mix`` (block 10) and ``Wavefront Launch Statist
 It is also possible to collect individual metrics from the analysis report by providing metric ids,
 which ``--list-metrics`` shows. The following example only collects the counters required to calculate
 ``VALU FLOPs`` (metric id ``compute.valu_flops``) and ``LDS Utilization`` (metric id ``lds.util``).
+Analyze then shows only the rows of these metrics, as ``analyze -b`` with the same ids does;
+a profile that selects only blocks shows whole blocks.
 
 .. code-block:: shell-session
 
