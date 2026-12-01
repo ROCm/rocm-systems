@@ -218,7 +218,9 @@ give each session its own runtime directory and pass that path to `--attach`.
 Daemon launch mode passes the exact daemon PID to the exec'd client for ptrace
 authorization. Plain attach mode cannot know a launcher-owned daemon PID, so
 after the daemon handshake it trusts the same-user socket peer in the selected
-runtime directory.
+runtime directory. A nested `rocjitsu` command still chooses its own launch
+mode: without `--attach`, it starts a new independent simulation instead of
+joining the parent daemon.
 
 A future `rocjitsu ps` command will list discoverable daemon targets; see
 ROCm/rocm-systems#16298.

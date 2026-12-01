@@ -1240,6 +1240,9 @@ int main(int argc, char *argv[]) {
   } else {
     launch_environment.set(rocjitsu::kRpcInvocationDirEnv, rpc_invocation_runtime_dir(my_pid));
   }
+  // LaunchEnvironment copies the current environment. Write the selected-daemon
+  // requirement from this launch mode so a nested local launch clears an
+  // inherited attach requirement instead of reusing the parent selected daemon.
   launch_environment.set(rocjitsu::kRpcRequireSelectedDaemonEnv, attach_runtime_dir ? "1" : "0");
   if (launched_daemon_pid) {
     launch_environment.set(rocjitsu::kRpcDaemonPidEnv, std::to_string(*launched_daemon_pid));

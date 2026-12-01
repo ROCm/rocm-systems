@@ -358,8 +358,11 @@ inline std::string rpc_default_config_file_path() {
 inline constexpr char kRpcInvocationDirEnv[] = "ROCJITSU_INVOCATION_DIR";
 
 /// @brief Environment variable requiring the selected daemon socket.
-/// @details Attach mode sets this so a client whose selected daemon disappears
-/// before its first KFD open fails instead of falling back to the default daemon.
+/// @details The CLI writes this for every application launch. Attach mode writes
+/// 1 so a client whose selected daemon disappears before its first KFD open fails
+/// instead of falling back to another backend. Local and daemon-created launches
+/// write 0 so an inherited attach requirement cannot survive into a nested
+/// independent simulation.
 inline constexpr char kRpcRequireSelectedDaemonEnv[] = "ROCJITSU_REQUIRE_SELECTED_DAEMON";
 
 /// @brief Environment variable carrying the PID of the daemon the CLI forked.
