@@ -171,6 +171,14 @@ class WorkflowScopeTests(unittest.TestCase):
                         self.affected("rocjitsu", f".github/scripts/{relative}")
                     )
         self.assertFalse(self.affected("rocjitsu", ".github/scripts/other.py"))
+        self.assertTrue(
+            self.affected(
+                "rocjitsu", ".github/scripts/tests/test_rocjitsu_benchmark_summary.mjs"
+            )
+        )
+        self.assertFalse(
+            self.affected("rocjitsu", ".github/scripts/rocjitsu_benchmark_summary.mjs")
+        )
         self.assertIn(
             ".github", workflow_scope("rocjitsu")["sparse-checkout"].splitlines()
         )
