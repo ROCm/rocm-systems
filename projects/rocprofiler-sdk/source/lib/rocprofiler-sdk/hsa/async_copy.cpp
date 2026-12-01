@@ -869,6 +869,8 @@ async_copy_handler(hsa_signal_value_t, void* arg)
     // Original intercepted signal completion
     if(_data->orig_signal.handle != 0)
     {
+        auto* _cache = get_copy_time_cache();
+        auto  _lock  = _cache ? _cache->lock_lifetime() : std::unique_lock<std::recursive_mutex>{};
         record_copy_time(_data->orig_signal, copy_time_status, copy_time);
 
         ROCP_TRACE << "Decrementing Signal: " << std::hex << _data->orig_signal.handle << std::dec;
