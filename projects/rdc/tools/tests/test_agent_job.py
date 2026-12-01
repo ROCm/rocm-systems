@@ -1,0 +1,384 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier:  MIT
+"""Agent-job helpers that run without root: safe read-back, the agent tree, decisions, packaging."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+import pytest
+from conftest import c
+
+from dme_sync import driver, runner, sandbox
+
+REL = "projects/rdc/include/rdc/rdc.h"
+
+
+def test_read_back_refuses_links_and_odd_files(tmp_path):
+    root = tmp_path / "t"
+    (root / "projects/rdc/include/rdc").mkdir(parents=True)
+    target = tmp_path / "secret"
+    target.write_text("s")
+    (root / REL).symlink_to(target)
+    with pytest.raises(c.StepError):
+        sandbox.read_back(root, REL)
+    (root / REL).unlink()
+    (root / REL).write_text("ok")
+    os.link(root / REL, tmp_path / "hard")
+    with pytest.raises(c.StepError):
+        sandbox.read_back(root, REL)
+    (tmp_path / "hard").unlink()
+    assert sandbox.read_back(root, REL) == b"ok"
+    os.rename(root / "projects/rdc/include", tmp_path / "inc")
+    (root / "projects/rdc/include").symlink_to(tmp_path / "inc")
+    with pytest.raises(c.StepError):
+        sandbox.read_back(root, REL)
+
+
+def test_agent_tree_drops_links_and_agent_config(tmp_path):
+    canon = tmp_path / "canon"
+    (canon / "projects/rdc/.claude").mkdir(parents=True)
+    (canon / "projects/rdc/.claude/settings.json").write_text("{}")
+    (canon / "projects/rdc/a.txt").write_text("a")
+    (canon / "projects/rdc/link").symlink_to("/etc/passwd")
+    tree = tmp_path / "tree"
+    sandbox.make_agent_tree(canon, tree, os.getuid())
+    assert (tree / "projects/rdc/a.txt").read_text() == "a"
+    assert (
+        not (tree / "projects/rdc/link").exists() and not (tree / "projects/rdc/link").is_symlink()
+    )
+    assert not (tree / "projects/rdc/.claude").exists()
+    (canon / "projects/rdc/.env").write_text("X=1")
+    with pytest.raises(c.StepError):
+        sandbox.make_agent_tree(canon, tree, os.getuid())
+
+
+def test_clean_decisions_keeps_only_well_formed_values():
+    raw = {
+        "metrics": [
+            {
+                "dme": "GPU_A",
+                "decision": "implement",
+                "rdc_field": "RDC_FI_GPU_A; rm -rf /",
+                "reference_field": "RDC_FI_POWER_USAGE",
+                "source": {"kind": "shell", "api_or_counter": "amdsmi_get_x"},
+                "units": {"dme": "W\n<b>", "rdc": "uW"},
+                "evidence": "see https://x.example\n@user",
+                "test": "GpuAIsRead",
+            },
+            "not a dict",
+        ]
+    }
+    (d,) = driver.clean_decisions(raw)
+    assert d["rdc_field"] is None and d["source"]["kind"] is None
+    assert d["source"]["api_or_counter"] == "amdsmi_get_x" and d["test"] == "GpuAIsRead"
+    assert "\n" not in d["units"]["dme"] and "<" not in d["units"]["dme"]
+    assert "://" not in d["evidence"] and "@" not in d["evidence"]
+
+
+def summary(**kw):
+    s = {
+        "outcome": "pr",
+        "held": False,
+        "dry_run": True,
+        "base_ref": "develop",
+        "base_sha": "0123456789abcdef0123456789abcdef01234567",
+        "dme_sha": "fedcba9876543210fedcba9876543210fedcba98",
+        "handled": ["GPU_A"],
+        "drift16": c.drift16(["GPU_A"]),
+        "decisions": [],
+        "gates": {},
+        "notes": [],
+    }
+    s.update(kw)
+    return s
+
+
+def layout_with_trees(tmp_path: Path, head_text: str) -> driver.Layout:
+    layout = driver.Layout(tmp_path / "run")
+    for side, text in (("base", "a\n"), ("canon", head_text)):
+        for rel in c.ALLOWED:
+            p = getattr(layout, side) / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text if rel == REL else "x\n")
+    return layout
+
+
+def test_package_names_the_artifact_after_the_patch(tmp_path):
+    layout = layout_with_trees(tmp_path, "a\nb\n")
+    s = summary()
+    name, out = driver.package(layout, s, "123", "2")
+    digest = (out / "patch.sha256").read_text().strip()
+    assert name == f"rdc-dme-sync-123-2-{digest[:16]}" and s["patch_sha16"] == digest[:16]
+    assert c.sha256_bytes((out / "patch.diff").read_bytes()) == digest
+    assert json.loads((out / "summary.json").read_text())["outcome"] == "pr"
+
+
+def test_package_drops_a_patch_the_secret_scan_matches(tmp_path):
+    layout = layout_with_trees(tmp_path, "a\n" + "ab12" * 8 + "\n")
+    s = summary()
+    name, out = driver.package(layout, s, "123", "1")
+    assert name == "rdc-dme-sync-123-1-nopatch" and s["outcome"] == "gates_failed"
+    assert not (out / "patch.diff").exists()
+
+
+def test_package_without_a_patch(tmp_path):
+    layout = layout_with_trees(tmp_path, "a\n")
+    name, out = driver.package(layout, summary(outcome="gateway_error"), "9", "1")
+    assert name == "rdc-dme-sync-9-1-nopatch" and sorted(p.name for p in out.iterdir()) == [
+        "summary.json"
+    ]
+
+
+def test_loose_entries_finds_what_a_confined_user_could_change(tmp_path):
+    root = tmp_path / "actions"
+    (root / "a").mkdir(parents=True)
+    (root / "a" / "ok.js").write_text("x")
+    loose = root / "a" / "loose.js"
+    loose.write_text("x")
+    loose.chmod(0o666)
+    sticky = root / "tmp"
+    sticky.mkdir()
+    sticky.chmod(0o1777)
+    (root / "link").symlink_to("/etc/passwd")
+    found = sandbox.loose_entries([str(root)], {os.getuid() + 12345})
+    assert found == [f"{loose} is writable by everyone"]
+    assert sandbox.loose_entries([str(root)], {os.getuid()})[0].endswith(
+        "belongs to a confined user"
+    )
+    assert sandbox.loose_entries([str(root)], set(), limit=2) == [
+        f"more than 2 entries under {root}; not all checked"
+    ]
+    # The limit counts each root on its own.
+    other = tmp_path / "other"
+    other.mkdir()
+    assert sandbox.loose_entries([str(root / "a"), str(other)], set(), limit=3) == [
+        f"{loose} is writable by everyone"
+    ]
+
+
+def test_remove_owned_deletes_only_the_users_entries(tmp_path):
+    (tmp_path / "mine").mkdir()
+    (tmp_path / "mine" / "f").write_text("x")
+    (tmp_path / "file").write_text("x")
+    (tmp_path / "link").symlink_to(tmp_path / "file")
+    sandbox.remove_owned(os.getuid() + 12345, roots=(str(tmp_path),))
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["file", "link", "mine"]
+    sandbox.remove_owned(os.getuid(), roots=(str(tmp_path),))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_remove_owned_fails_when_something_survives(tmp_path, monkeypatch):
+    (tmp_path / "f").write_text("x")
+    monkeypatch.setattr(sandbox.os, "unlink", lambda path: None)
+    with pytest.raises(c.SandboxError, match="survive the cleanup"):
+        sandbox.remove_owned(os.getuid(), roots=(str(tmp_path),))
+
+
+def test_remove_owned_skips_vanished_entries_and_fails_on_unreadable_ones(tmp_path, monkeypatch):
+    class Entry:
+        path = str(tmp_path / "x")
+
+        def __init__(self, error):
+            self.error = error
+
+        def stat(self, follow_symlinks=True):
+            raise self.error
+
+    entries = [Entry(FileNotFoundError())]
+    monkeypatch.setattr(sandbox.os, "scandir", lambda root: iter(entries))
+    sandbox.remove_owned(os.getuid(), roots=(str(tmp_path),))
+    entries[:] = [Entry(PermissionError("denied"))]
+    with pytest.raises(PermissionError):
+        sandbox.remove_owned(os.getuid(), roots=(str(tmp_path),))
+
+
+def test_sandbox_failures_end_the_run_instead_of_failing_a_gate(s2_cases, monkeypatch):
+    from dme_sync import gates
+
+    def survive(*a, **k):
+        raise c.SandboxError("processes of uid 61421 survive SIGKILL")
+
+    monkeypatch.setattr(gates, "g10_tests", survive)
+    case = s2_cases("energy")
+    with pytest.raises(c.SandboxError):
+        gates.validate(case.ctx(), only=("G10",))
+
+
+def test_loose_entries_reports_what_it_cannot_read(tmp_path, monkeypatch):
+    def walk(root, onerror=None, **k):
+        onerror(PermissionError(13, "Permission denied", str(tmp_path / "x")))
+        return iter([])
+
+    monkeypatch.setattr(sandbox.os, "walk", walk)
+    found = sandbox.loose_entries([str(tmp_path)], {12345})
+    assert found == [f"{tmp_path / 'x'}: cannot be checked (Permission denied)"]
+
+
+def test_field_probe_hands_the_base_build_to_root_before_any_change_runs(tmp_path, monkeypatch):
+    from conftest import REPO
+
+    from dme_sync import runner
+
+    owners, runs = [], []
+    monkeypatch.setattr(sandbox, "chown_tree", lambda root, uid: owners.append((root, uid)))
+    monkeypatch.setattr(sandbox, "kill_user", lambda uid, wait=5.0: None)
+    monkeypatch.setattr(runner.Runner, "_build_unit_tests", lambda self, rdc: (True, ""))
+
+    def fake_exec(self, argv, cwd, timeout=None, env=None, cap=0):
+        base = Path(cwd).parents[2] / "base"
+        loose = [
+            p for p in [base, *base.rglob("*")] if not p.is_symlink() and p.lstat().st_mode & 0o022
+        ]
+        runs.append((Path(cwd).parents[1].name, env["DMESYNC_DELAY_MS"], len(loose)))
+        return 0, "", False
+
+    monkeypatch.setattr(runner.Runner, "exec", fake_exec)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    r = runner.Runner(REPO, REPO, scratch, user=os.getuid())
+    # Under umask 002 the copied tree's directories are group-writable until the hand-over.
+    old = os.umask(0o002)
+    try:
+        result = r.field_probe("// probe")
+    finally:
+        os.umask(old)
+    assert result == {
+        "built": True,
+        **{k: {"rc": 0, "log": "", "timed_out": False} for k in ("base1", "base2", "head")},
+    }
+    assert [(Path(root).name, uid) for root, uid in owners][-1] == ("base", 0)
+    # Both base runs come first, and no base entry is writable by group or others.
+    assert runs == [("base", "0", 0), ("base", "1500", 0), ("head", "700", 0)]
+
+
+def test_answered_counts_successful_gateway_answers():
+    before = {"status": {"200": 3, "502": 1, "started": 1}}
+    assert driver.answered(before, {"status": {"200": 3, "502": 4, "started": 1}}) == 0
+    assert driver.answered(before, {"status": {"200": 5, "502": 1, "started": 1}}) == 2
+    assert driver.answered({}, {"status": {"201": 1}}) == 1
+
+
+def test_loose_entries_reports_a_confined_users_symlink(tmp_path):
+    d = tmp_path / "d"
+    d.mkdir()
+    link = d / "node"
+    link.symlink_to("/usr/bin/env")
+    found = sandbox.loose_entries([str(d)], {os.getuid()})
+    assert f"{link} belongs to a confined user" in found
+
+
+def test_loose_entries_checks_a_file_root_itself(tmp_path):
+    f = tmp_path / "set_env"
+    f.write_text("")
+    assert sandbox.loose_entries([str(f)], {os.getuid() + 12345}) == []
+    assert sandbox.loose_entries([str(f)], {os.getuid()}) == [f"{f} belongs to a confined user"]
+    f.chmod(0o666)
+    assert sandbox.loose_entries([str(f)], {os.getuid() + 12345}) == [
+        f"{f} is writable by everyone"
+    ]
+
+
+def test_swap_parents_skip_a_sticky_parent_only_above_others_entries(tmp_path):
+    sticky, plain = tmp_path / "sticky", tmp_path / "plain"
+    (sticky / "run").mkdir(parents=True)
+    (plain / "run").mkdir(parents=True)
+    sticky.chmod(0o1777)
+    paths = [str(sticky / "run"), str(plain / "run")]
+    found = sandbox.swap_parents(paths, {os.getuid() + 12345})
+    assert str(sticky) not in found
+    assert {str(plain), str(tmp_path), "/"} <= found
+    # The child (or the sticky parent) belongs to a confined user: it can be swapped.
+    assert str(sticky) in sandbox.swap_parents(paths, {os.getuid()})
+    assert str(tmp_path / "gone") in sandbox.swap_parents([str(tmp_path / "gone" / "x")], set())
+
+
+def test_owned_by_reports_a_confined_users_path_even_if_not_writable(tmp_path):
+    d = tmp_path / "d"
+    d.mkdir()
+    d.chmod(0o555)
+    assert sandbox.owned_by([str(d), str(tmp_path / "none")], {os.getuid()}) == [
+        f"{d} belongs to a confined user"
+    ]
+    assert sandbox.owned_by([str(d)], {os.getuid() + 12345}) == []
+
+
+def test_sticky_problems(tmp_path):
+    loose, sticky = tmp_path / "loose", tmp_path / "sticky"
+    loose.mkdir()
+    sticky.mkdir()
+    loose.chmod(0o777)
+    sticky.chmod(0o1777)
+    assert sandbox.sticky_problems((str(loose), str(sticky), str(tmp_path / "none"))) == [
+        f"{loose} is writable by everyone but not sticky"
+    ]
+
+
+def test_a_step_directory_that_survives_is_a_sandbox_error(tmp_path, monkeypatch):
+    d = tmp_path / "gate-x"
+    (d / "deep").mkdir(parents=True)
+
+    def too_deep(*args, **kwargs):
+        raise RecursionError
+
+    monkeypatch.setattr(runner.shutil, "rmtree", too_deep)
+    r = object.__new__(runner.Runner)
+    r.user = None
+    with pytest.raises(c.SandboxError, match="the step directory could not be removed"):
+        r._done(d)
+
+
+def test_a_step_cut_short_by_the_gate_deadline_is_out_of_time(tmp_path):
+    r = object.__new__(runner.Runner)
+    r.user, r.step_timeout = None, 600
+    r.deadline = time.monotonic() + 2
+    with pytest.raises(c.StepError, match="the gates ran out of time"):
+        r.exec(["/bin/sleep", "30"], cwd=tmp_path, timeout=60)
+    # Its own limit is still a timeout the gate reports.
+    r.deadline = None
+    assert r.exec(["/bin/sleep", "30"], cwd=tmp_path, timeout=1)[2] is True
+
+
+def test_an_internal_error_is_traced_and_a_step_error_is_not(tmp_path, monkeypatch, capsys):
+    import dme_rdc_sync_agent as cli
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    packaged = {}
+
+    def package(layout, summary, run_id, attempt):
+        packaged.update(summary)
+        return f"rdc-dme-sync-{run_id}-{attempt}-nopatch", tmp_path / "out"
+
+    monkeypatch.setattr(driver, "run", boom)
+    monkeypatch.setattr(driver, "package", package)
+    outputs = tmp_path / "outputs"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(outputs))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    args = cli.build_parser().parse_args(
+        ["run", "--run", str(tmp_path / "run"), "--metrics", "GPU_A", "--model", c.MODELS[0]]
+        + ["--port", "1", "--proxy-pid", "1", "--base-ref", "develop", "--base-sha", sha]
+        + ["--dme-sha", sha, "--dry-run", "false", "--held", "false"]
+        + ["--run-id", "7", "--attempt", "1"]
+    )
+    assert args.fn(args) == 0
+    assert packaged["outcome"] == "agent_failed"
+    assert packaged["notes"] == ["internal error: RuntimeError"]
+    assert "outcome=agent_failed" in outputs.read_text().splitlines()
+    err = capsys.readouterr().err
+    assert "Traceback (most recent call last)" in err
+    assert "RuntimeError: boom" in err
+
+    # An expected failure (its text may name agent files) ends as sandbox_error, untraced.
+    def step_error(*args, **kwargs):
+        raise c.StepError("a symlink in the target leads outside it: x")
+
+    monkeypatch.setattr(driver, "run", step_error)
+    assert args.fn(args) == 0
+    assert packaged["outcome"] == "sandbox_error"
+    assert "Traceback" not in capsys.readouterr().err
