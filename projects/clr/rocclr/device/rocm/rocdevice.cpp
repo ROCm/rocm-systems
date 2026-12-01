@@ -160,6 +160,7 @@ Device::Device(hsa_agent_t bkendDevice)
   gpuvm_segment_.handle = 0;
   gpu_fine_grained_segment_.handle = 0;
   gpu_ext_fine_grained_segment_.handle = 0;
+  gpu_kernarg_segment_.handle = 0;
   prefetch_signal_.handle = 0;
   cache_state_ = Device::CacheState::kCacheStateInvalid;
 }
@@ -876,6 +877,15 @@ hsa_status_t Device::iterateGpuMemoryPoolCallback(hsa_amd_memory_pool_t pool, vo
             Hsa::memory_pool_get_info(pool, HSA_AMD_MEMORY_POOL_INFO_GLOBAL_FLAGS, &global_flag);
         if (stat != HSA_STATUS_SUCCESS) {
           return stat;
+        }
+
+        // The device kernarg pool reports no grain flag, so it has to be
+        // claimed here or it would reach the gpuvm_segment_ fallback below.
+        if ((global_flag & HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_KERNARG_INIT) != 0) {
+          if (dev->gpu_kernarg_segment_.handle == 0) {
+            dev->gpu_kernarg_segment_ = pool;
+          }
+          break;
         }
 
         // If the flag set is ext scoped fine grain, break the loop
@@ -2720,8 +2730,19 @@ void Device::releaseMemory(void* ptr, size_t size) const {
 }
 
 void* Device::deviceLocalAlloc(size_t size, const AllocationFlags& flags, bool allowAllAgentsAccess) const {
+  // Executable device memory holds kernel arguments, which are executable
+  // because the CP enforces it on newer hardware (SWDEV-543723). Take it from
+  // the device kernarg pool when ROCr exposes one: that pool is executable by
+  // construction, so the request stays eligible for ROCr's suballocator and a
+  // kernarg buffer no longer costs a 2 MiB buffer object of its own.
+  // The kernarg pool is coarse grained, so it cannot serve a request that also
+  // needs atomics or pseudo fine grain.
+  const bool use_kernarg_pool = flags.executable_ && !flags.atomics_ && !flags.pseudo_fine_grain_ &&
+                                gpu_kernarg_segment_.handle != 0;
+
   const hsa_amd_memory_pool_t& pool =
-      (flags.pseudo_fine_grain_ && gpu_ext_fine_grained_segment_.handle)
+      use_kernarg_pool ? gpu_kernarg_segment_
+      : (flags.pseudo_fine_grain_ && gpu_ext_fine_grained_segment_.handle)
           ? gpu_ext_fine_grained_segment_
       : (flags.atomics_ && gpu_fine_grained_segment_.handle) ? gpu_fine_grained_segment_
                                                              : gpuvm_segment_;
@@ -2737,7 +2758,7 @@ void* Device::deviceLocalAlloc(size_t size, const AllocationFlags& flags, bool a
   if (flags.contiguous_) {
     hsa_mem_flags = HSA_AMD_MEMORY_POOL_CONTIGUOUS_FLAG;
   }
-  if (flags.executable_) {
+  if (flags.executable_ && !use_kernarg_pool) {
     hsa_mem_flags |= HSA_AMD_MEMORY_POOL_EXECUTABLE_FLAG;
   }
 
@@ -4451,9 +4472,14 @@ bool Device::CreateSignals(uint32_t count, hsa_signal_value_t initial_value, uin
                                                 ? cpu_agent_info_->kern_arg_pool
                                                 : getHostMemoryPool(kAtomics);
     const hsa_amd_memory_pool_t pool = device_memory ? device_signal_pool_ : host_pool;
+    // No GPU cache may hold device signal lines: a freed batch's page can come back as an
+    // ordinary buffer while an L2 still holds cache-coherent lines from the CP's completions
+    // there, and later stores to those lines can be lost.
+    const uint64_t batch_attributes = device_memory ? (attributes | HSA_AMD_SIGNAL_UNCACHED)
+                                                    : attributes;
     hsa_amd_signal_batch_t batch;
     if (HSA_STATUS_SUCCESS == Hsa::signal_batch_create(count, initial_values.data(), 0, nullptr,
-                                                       attributes, pool, &batch, signals)) {
+                                                       batch_attributes, pool, &batch, signals)) {
       Hsa::signal_batch_destroy(batch);
       in_device_memory = device_memory;
       return true;
@@ -4612,10 +4638,13 @@ uint8_t* Device::CreateBarrierPacket(int num_deps) const {
 
 // ================================================================================================
 void Device::ApplyHwEventPatches(const std::vector<HwEventPatch>& patches,
-                                 const std::vector<void*>& hw_events, bool profiled) const {
+                                 const std::vector<void*>& hw_events, bool profiled,
+                                 void* external_hw_event) const {
   // Starts no use: the set comes new from CreateHwEvents or re-armed by ResetHwEvents, which did
   for (const auto& patch : patches) {
-    auto* ps = reinterpret_cast<ProfilingSignal*>(hw_events[patch.hw_event_index]);
+    const bool external = (patch.hw_event_index == HwEventPatch::kExternalHwEvent);
+    auto* ps = reinterpret_cast<ProfilingSignal*>(external ? external_hw_event
+                                                           : hw_events[patch.hw_event_index]);
     hsa_signal_t sig = ps->signal_;
 
     // Patch the flat buffer copy (dispatched to GPU) directly.

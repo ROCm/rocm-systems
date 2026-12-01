@@ -403,11 +403,17 @@ void mubuf_calculate_addresses(const VbufferMachineInst &inst, amdgpu::Wavefront
     if (bias <= bound && d.elem_size <= bound - bias) {
       const uint64_t maximum = bound - bias - d.elem_size;
       const uint64_t base = resource.base_address + bias;
-      for (unsigned lane = 0; lane < lanes; ++lane) {
-        const uint32_t offset = address_regs.offsets[lane];
-        const bool valid = offset <= maximum;
-        d.per_lane_addr[lane] = valid ? base + offset : 0;
-        d.lane_mask |= uint64_t{valid} << lane;
+      const uint32_t limit = static_cast<uint32_t>(std::min<uint64_t>(maximum, UINT32_MAX));
+      // Reduce one 32-lane EXEC word at a time.
+      for (unsigned first = 0; first < lanes; first += 32) {
+        uint32_t mask = 0;
+        for (unsigned lane = 0; lane < 32; ++lane) {
+          const uint32_t offset = address_regs.offsets[first + lane];
+          const bool valid = offset <= limit;
+          mask |= uint32_t{valid} << lane;
+          d.per_lane_addr[first + lane] = valid ? base + offset : 0;
+        }
+        d.lane_mask |= uint64_t{mask} << first;
       }
     } else {
       std::fill_n(d.per_lane_addr.begin(), lanes, uint64_t{0});

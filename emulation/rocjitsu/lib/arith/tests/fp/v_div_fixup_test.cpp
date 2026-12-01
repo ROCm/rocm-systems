@@ -177,6 +177,17 @@ TEST(FpDivFixupGfx11, IeeeNanAndStatusQualification) {
   check_rdna3_ieee_nan<64, 64>(rj_arith_v_div_fixup_f64_w64);
 }
 
+TEST(FpDivFixupGfx950, IeeeNanAndStatusQualification) {
+  check_rdna3_ieee_nan<16, 32>(rj_arith_v_div_fixup_f16_w32_gfx950);
+  check_rdna3_ieee_nan<16, 64>(rj_arith_v_div_fixup_f16_w64_gfx950);
+  check_rdna3_ieee_nan<16, 32>(rj_arith_v_div_fixup_legacy_f16_w32_gfx950);
+  check_rdna3_ieee_nan<16, 64>(rj_arith_v_div_fixup_legacy_f16_w64_gfx950);
+  check_rdna3_ieee_nan<32, 32>(rj_arith_v_div_fixup_f32_w32_gfx950);
+  check_rdna3_ieee_nan<32, 64>(rj_arith_v_div_fixup_f32_w64_gfx950);
+  check_rdna3_ieee_nan<64, 32>(rj_arith_v_div_fixup_f64_w32_gfx950);
+  check_rdna3_ieee_nan<64, 64>(rj_arith_v_div_fixup_f64_w64_gfx950);
+}
+
 // Disputed gfx1100 CLAMP/NaN/OMOD status rules cannot be promised by strict mode.
 TEST(FpDivFixupGfx11, UnsupportedStatusBeforeOperandAccess) {
   for (auto call : {rj_arith_v_div_fixup_f32_w32, rj_arith_v_div_fixup_f64_w32}) {
@@ -482,7 +493,7 @@ TEST(CdnaDivFixup, LegacyHalf) {
   check_cdna_fixup<16, 64, true>(rj_arith_v_div_fixup_legacy_f16_w64);
 }
 
-// The inherited CDNA output order differs from RDNA's signed-underflow stage.
+// Inherited promoted narrowing and recovery stay separate from RDNA's output stage.
 TEST(CdnaDivFixup, HalfOutputOrder) {
   using namespace rocjitsu::arith::test;
   struct Case {
@@ -494,6 +505,11 @@ TEST(CdnaDivFixup, HalfOutputOrder) {
       {0x7bff, 0x3c00, RJ_ARITH_ALU_OMOD_2, 0x7c00,
        RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_ROUND_ZERO},
       {0x7c00, 0x3c00, 0, 0x7c00, RJ_ARITH_FP16_OVFL},
+      {0x7c00, 0x3c00, 0, 0x7bff, RJ_ARITH_FP_ROUND_DOWN | RJ_ARITH_FP16_OVFL},
+      {0x7c00, 0xbc00, 0, 0xfbff, RJ_ARITH_FP_ROUND_UP | RJ_ARITH_FP16_OVFL},
+      {0x7c00, 0xbc00, 0, 0xfc00, RJ_ARITH_FP_ROUND_DOWN | RJ_ARITH_FP16_OVFL},
+      {0x7c00, 0x3c00, 0, 0x7c00, RJ_ARITH_FP_ROUND_UP | RJ_ARITH_FP16_OVFL},
+      {0x7c00, 0x3c00, 0, 0x7bff, RJ_ARITH_FP_ROUND_ZERO},
       {0x7bff, 0x3c00, RJ_ARITH_ALU_OMOD_2, 0x7bff,
        RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP16_OVFL}};
   for (auto cpu : supported_cpu_levels()) {

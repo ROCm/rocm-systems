@@ -6,7 +6,7 @@
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter.h"
-#include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/isa/isa_traits.h"
 
 #include <array>
 #include <cassert>
@@ -16,21 +16,13 @@
 
 namespace rocjitsu::amdgpu {
 
-/// RDNA and gfx1250 allocate a vector-memory and an LDS counter position
-/// for every generic FLAT, even when all requesting lanes resolve to one space.
-/// CDNA1–4 use address-domain participation as an unverified model. CDNA3/4
-/// ISA section 10.2 describes joint VM and LGKM completion.
-[[nodiscard]] constexpr bool flat_issues_both_counter_domains(rocjitsu::IsaFamily arch) {
-  return arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2 ||
-         arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5 ||
-         arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5;
-}
-
-/// With the GFX10/GFX11 wait counters, each generic FLAT result needs both
-/// domains. Split-counter targets can establish completion per lane and space.
-[[nodiscard]] constexpr bool flat_requires_both_counters(rocjitsu::IsaFamily arch) {
-  return arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2 ||
-         arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5;
+/// Generic FLAT allocates both counter positions, including for a single route.
+/// CDNA1–4 section 10.2 specifies both positions for an issued FLAT. Keep the
+/// existing empty-EXEC policy on those targets pending hardware validation.
+[[nodiscard]] constexpr bool flat_issues_both_counter_domains(rocjitsu::IsaFamily arch,
+                                                              uint64_t exec) {
+  return arch_is_rdna(arch) || arch == rocjitsu::IsaFamily::Cdna5 ||
+         (arch_is_cdna_4_or_lower(arch) && exec != 0);
 }
 
 /// @brief Completion ordering associated with an AMDGPU memory issue.
@@ -99,9 +91,8 @@ private:
 /// Each obligation carries its own completion-order class because operations
 /// sharing one counter need not form one FIFO, and one instruction's different
 /// counter domains can have different ordering guarantees. Decoded FLAT metadata
-/// lists both domains. Address routing selects the obligations for each request.
-/// flat_issues_both_counter_domains() selects RDNA1–4 and CDNA5 for additional
-/// counter occupancy in unused domains. CDNA1–4 use the routed domains.
+/// lists both domains. Address routing identifies where each request completes.
+/// Counter occupancy also includes unused domains when required by the ISA.
 /// The dynamic race detector requires every attached obligation for whole-event
 /// completion, including destination-register and memory dependencies. This API
 /// does not represent a separate source-register lifetime. The same obligations

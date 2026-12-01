@@ -65,7 +65,7 @@ def run(args):
     roots = {owning_build(path) for path in tools}
     assert len(roots) == 1, 'mixed-checkout binaries'
     cache = (roots.pop() / 'CMakeCache.txt').read_text()
-    assert f'CMAKE_HOME_DIRECTORY:INTERNAL={args.source}' in cache
+    assert f'rocm_jit_suite_SOURCE_DIR:STATIC={args.source}' in cache.splitlines()
     hashes = {
         str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in tools
     }

@@ -255,11 +255,11 @@ TEST(TrampolineBuilder, OmittedOriginalChecksBothBranchRangesForTwelveByteAnchor
   }
 }
 
-TEST(TrampolineBuilder, OmittedOriginalDoesNotRelaxTheRelocatedOriginalSizeLimit) {
+TEST(TrampolineBuilder, ReplayRejectsOversizedInstructionsWithOrWithoutAnAnchorSplice) {
   for (const bool patch_anchor : {false, true}) {
     SCOPED_TRACE(patch_anchor);
     TrampolinePlan plan =
-        make_omitted_original_plan(rocjitsu::IsaFamily::Rdna4, {0xee068002u, 0x00800000u, 0});
+        make_omitted_original_plan(rocjitsu::IsaFamily::Rdna4, std::vector<uint32_t>(4));
     plan.emit_original = true;
     plan.patch_anchor = patch_anchor;
     std::string error;
@@ -1178,6 +1178,57 @@ TrampolinePlan make_probe_plan(rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::C
   return plan;
 }
 
+TEST(TrampolineBuilderEmit, AnchorSgprReadsTheGuestScalarWithoutEntryStorage) {
+  TrampolinePlan plan = make_probe_plan(rocjitsu::IsaFamily::Cdna5);
+  plan.probe_args = {probe_arg_sgpr(4)};
+  std::string diagnostic;
+  ASSERT_TRUE(TrampolineBuilder::plan_probe_call(plan, arg_abi(1), {}, {}, &diagnostic))
+      << diagnostic;
+  const auto bytes = TrampolineBuilder::emit_probe_call(plan, &diagnostic);
+  ASSERT_TRUE(bytes.has_value()) << diagnostic;
+  const auto move = build_v_mov_b32_src(0, 4, plan.arch);
+  ASSERT_TRUE(move.succeeded());
+  EXPECT_EQ(std::ranges::count(bytes->trampoline_words, move.value()), 1);
+  EXPECT_TRUE(plan.entry_register_captures.empty());
+
+  plan.entry_storage_base = 4;
+  EXPECT_FALSE(TrampolineBuilder::plan_probe_call(plan, arg_abi(1), {}, {}, &diagnostic));
+  plan.entry_storage_base.reset();
+  plan.probe_args = {probe_arg_sgpr(127)};
+  EXPECT_FALSE(TrampolineBuilder::plan_probe_call(plan, arg_abi(1), {}, {}, &diagnostic));
+  EXPECT_NE(diagnostic.find("ordinary SGPR allocation"), std::string::npos);
+}
+
+TEST(TrampolineBuilderEmit, RejectsAnchorSgprsOverwrittenBeforeArgumentCapture) {
+  TrampolinePlan plan = make_probe_plan(rocjitsu::IsaFamily::Cdna5);
+  plan.probe_args = {probe_arg_sgpr(12)};
+  plan.entry_storage_base = 20;
+  plan.entry_register_captures = {{.source_index = 0, .sgpr = 22, .source_class = RegClass::VGPR}};
+  plan.register_saves = {{.cls = RegClass::SGPR, .source = 30, .destination = 40}};
+  std::string diagnostic;
+  ASSERT_TRUE(TrampolineBuilder::plan_probe_call(plan, arg_abi(1), {}, {}, &diagnostic))
+      << diagnostic;
+  ASSERT_EQ(plan.special_state_saves.size(), 1u);
+  const SpecialStateSlot &exec = plan.special_state_saves.front();
+  ASSERT_EQ(exec.width, 2u);
+
+  // The link register is still a guest value when arguments are copied.
+  plan.probe_args = {probe_arg_sgpr(30)};
+  ASSERT_TRUE(TrampolineBuilder::emit_probe_call(plan, &diagnostic).has_value()) << diagnostic;
+  const std::array<uint16_t, 6> overwritten = {
+      exec.temp_base, static_cast<uint16_t>(exec.temp_base + 1), 20, 21, 22, 40};
+  for (const uint16_t source : overwritten) {
+    SCOPED_TRACE(source);
+    plan.probe_args = {probe_arg_sgpr(source)};
+    EXPECT_FALSE(TrampolineBuilder::emit_probe_call(plan, &diagnostic).has_value());
+    EXPECT_NE(diagnostic.find("anchor SGPR overwritten before argument capture"),
+              std::string::npos);
+  }
+  plan.probe_args = {probe_arg_sgpr(127)};
+  EXPECT_FALSE(TrampolineBuilder::emit_probe_call(plan, &diagnostic).has_value());
+  EXPECT_NE(diagnostic.find("invalid anchor SGPR"), std::string::npos);
+}
+
 TEST(TrampolineBuilderEmit, OmittedOriginalProbePreservesReplacementAfterRestoredEnvelope) {
   constexpr rocjitsu::IsaFamily kArch = rocjitsu::IsaFamily::Rdna4;
   const util::FailureOr<uint32_t> move = build_s_mov_b32(8, 128, kArch);
@@ -1277,10 +1328,10 @@ TEST(TrampolineBuilderEmit, ProbeCallRejectsUnsupportedSpillBuildersWithoutOutpu
       plan.acc_spills.push_back({cls, 0, 0});
     }
     std::string error;
-    EXPECT_NO_THROW({
+    {
       const auto bytes = TrampolineBuilder::emit_probe_call(plan, &error);
       EXPECT_FALSE(bytes.has_value());
-    });
+    }
     EXPECT_EQ(error, cls == RegClass::SGPR ? "probe-call emission: spill bracket: Unimplemented "
                                              "instruction: v_writelane_b32 for target architecture"
                                            : "probe-call emission: spill bracket: Unimplemented "
@@ -1295,10 +1346,10 @@ TEST(TrampolineBuilderEmit, ProbeCallRejectsUnsupportedSpillBuildersWithoutOutpu
   plan.vgpr_spills.push_back({RegClass::VGPR, 0, 0});
   plan.acc_spills.push_back({RegClass::ACC_VGPR, 0, 4});
   std::string error;
-  EXPECT_NO_THROW({
+  {
     const auto bytes = TrampolineBuilder::emit_probe_call(plan, &error);
     EXPECT_FALSE(bytes.has_value());
-  });
+  }
   EXPECT_EQ(error, "probe-call emission: spill bracket: Unimplemented instruction: scratch_store "
                    "of an AccVGPR on an arch without them");
 }
@@ -1308,10 +1359,10 @@ TEST(TrampolineBuilderEmit, ProbeCallRejectsUnsupportedBoundaryDrainWithoutOutpu
   plan.is_probe_call = true;
   plan.arch = rocjitsu::IsaFamily::Invalid;
   std::string error;
-  EXPECT_NO_THROW({
+  {
     const auto bytes = TrampolineBuilder::emit_probe_call(plan, &error);
     EXPECT_FALSE(bytes.has_value());
-  });
+  }
   EXPECT_EQ(error, "probe-call emission: boundary drain: Unimplemented instruction: all-loads wait "
                    "for target architecture");
 }
@@ -1894,7 +1945,7 @@ TEST(TrampolineBuilder, UnsupportedArchitectureReturnsFailureWithoutPublishingBy
   plan.return_target = 0x104;
   std::string error;
   std::optional<TrampolineBytes> bytes;
-  ASSERT_NO_THROW(bytes = TrampolineBuilder::build(plan, &error));
+  bytes = TrampolineBuilder::build(plan, &error);
   EXPECT_FALSE(bytes.has_value());
   EXPECT_EQ(error, "Unimplemented instruction: s_branch for target architecture");
   EXPECT_EQ(plan.original_words, std::vector<uint32_t>{0xDEADBEEFu});
@@ -1909,7 +1960,7 @@ TEST(TrampolineBuilderPlan, UnsupportedSpecialOperandsLeaveReservationsUnpublish
     plan.preserve_m0 = special == 2;
     std::string error;
     bool planned = true;
-    ASSERT_NO_THROW(planned = TrampolineBuilder::plan_probe_call(plan, kProbeAbi, {}, {}, &error));
+    planned = TrampolineBuilder::plan_probe_call(plan, kProbeAbi, {}, {}, &error);
     EXPECT_FALSE(planned);
     EXPECT_FALSE(plan.is_probe_call);
     EXPECT_TRUE(plan.special_state_saves.empty());
@@ -1948,7 +1999,7 @@ TEST(TrampolineBuilderEmit, OversizedScalarDestinationsReturnFailuresWithoutThro
     }
     std::string error;
     std::optional<TrampolineBytes> bytes;
-    ASSERT_NO_THROW(bytes = TrampolineBuilder::emit_probe_call(plan, &error));
+    bytes = TrampolineBuilder::emit_probe_call(plan, &error);
     EXPECT_FALSE(bytes.has_value());
     EXPECT_EQ(error,
               "probe-call emission: " + std::string(instruction) + " encoding field out of range");
