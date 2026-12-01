@@ -648,7 +648,8 @@ See :ref:`profile-selection-options` for the options it can be combined with.
    ...
 
 
-To see a list of available sets, use the ``--list-sets`` option.
+To see a list of available sets, use the ``--list-sets`` option. The sets depend on the
+GPU; this list is from an MI350X.
 
 .. code-block:: shell-session
 
