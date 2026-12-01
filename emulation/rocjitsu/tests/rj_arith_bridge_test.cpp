@@ -11622,6 +11622,61 @@ TEST(ArithBridgeTest, InterpolationRtzOverridesGuestNearest) {
   }
 }
 
+TEST(ArithBridgeTest, FloatingWaveReductionsMatchHostArithmetic) {
+  using rocjitsu::IsaFamily;
+  constexpr struct {
+    IsaFamily arch;
+    unsigned lanes;
+  } targets[] = {{IsaFamily::Cdna3, 64},
+                 {IsaFamily::Cdna4, 64},
+                 {IsaFamily::Rdna3, 32},
+                 {IsaFamily::Rdna4, 32},
+                 {IsaFamily::Cdna5, 32}};
+  for (const auto &[arch, lanes] : targets) {
+    SCOPED_TRACE(testing::Message() << arch << " wave" << lanes);
+    BridgeFixture fixture(arch, lanes);
+    ASSERT_FALSE(::testing::Test::HasFailure());
+    fixture.wave->set_exec(lanes == 32 ? UINT32_MAX : UINT64_MAX);
+    const bool legacy = arch == IsaFamily::Cdna3 || arch == IsaFamily::Cdna4;
+    const std::array arithmetic = legacy ? std::array{0x02101b08U, 0x14121d09U, 0x16141f0aU}
+                                  : arch == IsaFamily::Rdna3
+                                      ? std::array{0x06101b08U, 0x1e121d09U, 0x20141f0aU}
+                                      : std::array{0x06101b08U, 0x2a121d09U, 0x2c141f0aU};
+    std::array expected{0.0f, 7.0f, -7.0f};
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+      const float input = float(int((7 * lane + 5) % 15) - 7);
+      expected[0] += input;
+      expected[1] = std::min(expected[1], input);
+      expected[2] = std::max(expected[2], input);
+      for (unsigned kind = 0; kind < 3; ++kind)
+        fixture.cu->write_vgpr(fixture.base() + 8 + kind, lane, std::bit_cast<uint32_t>(input));
+    }
+    for (unsigned distance = 1; distance < lanes; distance *= 2) {
+      for (unsigned lane = 0; lane < lanes; ++lane)
+        fixture.cu->write_vgpr(fixture.base() + 12, lane, 4 * (lane ^ distance));
+      for (unsigned kind = 0; kind < 3; ++kind) {
+        // ds_bpermute_b32 v[13+kind], v12, v[8+kind].
+        const std::array shuffle_words{legacy ? 0xd87e0000U : 0xdacc0000U,
+                                       12u | ((8u + kind) << 8) | ((13u + kind) << 24)};
+        auto shuffle = fixture.decoder->decode_window(shuffle_words);
+        ASSERT_TRUE(shuffle.succeeded());
+        ASSERT_TRUE(
+            fixture.cu->execute_instruction(shuffle.value().get(), *fixture.wave).succeeded());
+        auto combine = fixture.decoder->decode_window(std::array{arithmetic[kind]});
+        ASSERT_TRUE(combine.succeeded());
+        ASSERT_TRUE(
+            fixture.cu->execute_instruction(combine.value().get(), *fixture.wave).succeeded());
+      }
+    }
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+      for (unsigned kind = 0; kind < 3; ++kind)
+        EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 8 + kind, lane),
+                  std::bit_cast<uint32_t>(expected[kind]))
+            << lane << ':' << kind;
+    }
+  }
+}
+
 TEST(ArithBridgeTest, ClassAndOrderedEqualityMasksMatchHostAcrossTargets) {
   using rocjitsu::IsaFamily;
   constexpr struct {
