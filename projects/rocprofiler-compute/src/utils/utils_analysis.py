@@ -115,7 +115,7 @@ class NativeArtifacts:
     dispatch: Path
     kernel_symbols: Path
     agents: Path
-    markers: Optional[Path] = None
+    markers: Optional[Path]
 
 
 def validate_workload(path: str) -> None:

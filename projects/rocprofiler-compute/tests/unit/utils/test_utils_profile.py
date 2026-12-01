@@ -390,7 +390,8 @@ def test_run_prof_zero_kernels_writes_no_results_csv(
 def test_run_prof_with_native_tool_copies_no_rocpd_ml_api_trace_inputs(
     tmp_path, monkeypatch
 ):
-    """The native tool keeps its own markers, so the rocpd copies are not made."""
+    """The native tool traced the ROCTX ranges, so the rocpd conversion has none to
+    copy."""
     fname = tmp_path / "pmc_perf_test.yaml"
     fname.write_text("jobs:\n  - pmc:\n    - SQ_WAVES\n", encoding="utf-8")
     workload_dir = tmp_path / "workload"
@@ -403,7 +404,11 @@ def test_run_prof_with_native_tool_copies_no_rocpd_ml_api_trace_inputs(
 
     utils_profile.run_prof(
         str(fname),
-        {"APP_CMD": ["./test_app"], "ROCPROF_COUNTER_COLLECTION": "0"},
+        {
+            "APP_CMD": ["./test_app"],
+            "ROCPROF_COUNTER_COLLECTION": "0",
+            "ROCPROF_ML_API_TRACE": "1",
+        },
         str(workload_dir),
         FAKE_ARCH,
         ml_api_trace_enabled=True,
