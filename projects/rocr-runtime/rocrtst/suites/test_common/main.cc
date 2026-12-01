@@ -1277,7 +1277,22 @@ TEST(rocrtstStress, Queue_LoadStore_Write_Index_ConcurrentTest) {
     RunCustomTestEpilog(&Qw);
 }
 
+// The *_Blit variants repeat the async copy tests with HSA_ENABLE_SDMA=0 so
+// the copies go through the blit kernels. If the caller already exported
+// HSA_ENABLE_SDMA=0, the plain tests are blit runs too, so a *_Blit test is
+// skipped once its plain counterpart has run in this process.
+static bool sAsyncCopyRan = false;
+static bool sAsyncCopyOnEngineRan = false;
+
+static bool SkipBlitDuplicate(bool plain_test_ran) {
+  const char* sdma = rocrtst::GetEnv("HSA_ENABLE_SDMA");
+  if (!plain_test_ran || sdma == nullptr || std::string(sdma) != "0") return false;
+  return rocrtst::SkipCurrentTest("HSA_ENABLE_SDMA=0 is already exported and the "
+                                  "non-Blit test already ran");
+}
+
 TEST(rocrtstPerf, Memory_Async_Copy) {
+  sAsyncCopyRan = true;
   MemoryAsyncCopy mac;
   // To do full test, uncomment this:
   //  mac.set_full_test(true);
@@ -1289,9 +1304,27 @@ TEST(rocrtstPerf, Memory_Async_Copy) {
   RunGenericTest(&mac);
 }
 
+TEST(rocrtstPerf, Memory_Async_Copy_Blit) {
+  if (SkipBlitDuplicate(sAsyncCopyRan)) return;
+  // Declared before the test object so the variable is restored after Close().
+  RestoreEnvironmentVariable restore_sdma("HSA_ENABLE_SDMA");
+  rocrtst::SetEnv("HSA_ENABLE_SDMA", "0");
+  MemoryAsyncCopy mac;
+  RunGenericTest(&mac);
+}
+
 TEST(rocrtstPerf, Memory_Async_Copy_On_Engine) {
+    sAsyncCopyOnEngineRan = true;
     MemoryAsyncCopyOnEngine mac;
     RunGenericTest(&mac);
+}
+
+TEST(rocrtstPerf, Memory_Async_Copy_On_Engine_Blit) {
+  if (SkipBlitDuplicate(sAsyncCopyOnEngineRan)) return;
+  RestoreEnvironmentVariable restore_sdma("HSA_ENABLE_SDMA");
+  rocrtst::SetEnv("HSA_ENABLE_SDMA", "0");
+  MemoryAsyncCopyOnEngine mac;
+  RunGenericTest(&mac);
 }
 
 TEST(rocrtstPerf, ENQUEUE_LATENCY) {
