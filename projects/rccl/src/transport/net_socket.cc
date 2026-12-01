@@ -340,6 +340,7 @@ fail:
 }
 
 #define SOCKET_CTRL_SIZE (sizeof(int))
+static_assert(SOCKET_CTRL_SIZE == sizeof(int), "SOCKET_CTRL_SIZE must match the int size header copied with memcpy");
 ncclResult_t ncclNetSocketConnect(void* ctx, int dev, void* opaqueHandle, void** sendComm,
                                   ncclNetDeviceHandle_t** /*sendDevComm*/) {
   if (dev < 0 || dev >= ncclNetIfs) { // data transfer socket is based on specified dev
