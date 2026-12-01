@@ -2638,6 +2638,67 @@ TEST(ArithBridgeTest, DoubleUnaryEncodingsPairAliasesAndState) {
   }
 }
 
+TEST(ArithBridgeTest, LdexpExactIntegerInputsMatchHostAcrossTargets) {
+  using rocjitsu::IsaFamily;
+  const struct {
+    IsaFamily arch;
+    uint32_t lanes;
+  } targets[] = {{IsaFamily::Cdna3, 64},
+                 {IsaFamily::Cdna4, 64},
+                 {IsaFamily::Rdna3, 32},
+                 {IsaFamily::Rdna4, 32},
+                 {IsaFamily::Cdna5, 32}};
+  // v_ldexp_f16_e64, v_ldexp_f32 and v_ldexp_f64. All read v2 for the
+  // signed exponent, take the mantissa from v0 (v[0:1] for F64), and write v4.
+  constexpr std::array<uint32_t, 3> legacy_words{0xd1330004U, 0xd2880004U, 0xd2840004U};
+  constexpr std::array<uint32_t, 3> current_words{0xd53b0004U, 0xd71c0004U, 0xd72b0004U};
+  for (const auto &[arch, lanes] : targets) {
+    SCOPED_TRACE(::testing::Message() << arch);
+    BridgeFixture fixture(arch, lanes);
+    ASSERT_FALSE(::testing::Test::HasFailure());
+    fixture.wave->set_exec(lanes == 32 ? UINT32_MAX : UINT64_MAX);
+    const bool legacy = arch == IsaFamily::Cdna3 || arch == IsaFamily::Cdna4;
+    for (const int n : {-6, -3, -1, 0, 1, 2, 5}) {
+      SCOPED_TRACE(n);
+      for (uint32_t lane = 0; lane < lanes; ++lane) {
+        fixture.cu->write_vgpr(fixture.base() + 2, lane, uint32_t(n));
+      }
+      for (size_t width = 0; width < legacy_words.size(); ++width) {
+        SCOPED_TRACE(width);
+        const std::array words{legacy ? legacy_words[width] : current_words[width],
+                               legacy ? 0x00020500U : 0x02020500U};
+        auto inst = fixture.decoder->decode_window(words);
+        ASSERT_TRUE(inst.succeeded());
+        for (uint32_t lane = 0; lane < lanes; ++lane) {
+          const int input = int(lane % 17) - 8;
+          const uint64_t f64 = std::bit_cast<uint64_t>(double(input));
+          const uint32_t lo = width == 0   ? util::f32_to_f16_rtz(float(input))
+                              : width == 1 ? std::bit_cast<uint32_t>(float(input))
+                                           : uint32_t(f64);
+          fixture.cu->write_vgpr(fixture.base(), lane, lo);
+          fixture.cu->write_vgpr(fixture.base() + 1, lane, uint32_t(f64 >> 32));
+          fixture.cu->write_vgpr(fixture.base() + 4, lane, 0xdeadbeef);
+        }
+        ASSERT_FALSE(fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).failed());
+        for (uint32_t lane = 0; lane < lanes; ++lane) {
+          const auto expected = std::ldexp(double(int(lane % 17) - 8), n);
+          const uint32_t lo = fixture.cu->read_vgpr(fixture.base() + 4, lane);
+          if (width == 0) {
+            EXPECT_EQ(lo & 0xffffU, util::f32_to_f16_rtz(float(expected))) << lane;
+          } else if (width == 1) {
+            EXPECT_EQ(lo, std::bit_cast<uint32_t>(float(expected))) << lane;
+          } else {
+            const uint32_t hi = fixture.cu->read_vgpr(fixture.base() + 5, lane);
+            EXPECT_EQ((uint64_t(hi) << 32) | lo, std::bit_cast<uint64_t>(expected)) << lane;
+          }
+        }
+        fixture.recorder->writes.clear();
+        fixture.recorder->reads.clear();
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, DoubleLdexpGuestRoundingIntegerExponentAndState) {
   const uint64_t inputs[] = {1, 0x8000000000000001ULL, 0x7fefffffffffffffULL,
                              0x001fffffffffffffULL};
