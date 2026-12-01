@@ -1296,6 +1296,7 @@ if(BUILD_TESTS)
       DdaAlltoAllInPlaceMPITests.cpp
       DdaAlltoAllLLBankMPITests.cpp
       HostHierAllReduceMPITests.cpp
+      DdaScratchRegionsMPITests.cpp
       SymmetricAbortCheckModeMPITests.cpp
       Fp8WidenedReduceScatterMPITests.cpp
     )
