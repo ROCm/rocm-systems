@@ -35,6 +35,10 @@ void HartState::write_csr(uint16_t addr, uint64_t val) {
   case kCsrMcycle:
     cycle = val;
     break;
+  case kCsrMcountinhibit:
+    // The hart always counts cycles, so CY is read-only zero.
+    csrs[addr] = val & ~uint64_t{1};
+    break;
   default:
     csrs[addr] = val;
   }

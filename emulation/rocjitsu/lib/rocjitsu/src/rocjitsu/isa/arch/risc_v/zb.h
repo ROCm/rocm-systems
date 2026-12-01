@@ -1,8 +1,7 @@
 // Copyright (c) 2025 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#ifndef ROCJITSU_ISA_ARCH_RISC_V_ZB_H_
-#define ROCJITSU_ISA_ARCH_RISC_V_ZB_H_
+#pragma once
 
 #include "rocjitsu/isa/arch/risc_v/encodings.h"
 #include "rocjitsu/isa/arch/risc_v/operand.h"
@@ -21,9 +20,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class BclriInst : public IType {
@@ -32,9 +31,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1_op;
-  Operand shamt;
+  Operand rd_;
+  Operand rs1_op_;
+  Operand shamt_;
 };
 
 class BextInst : public RType {
@@ -43,9 +42,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class BextiInst : public IType {
@@ -54,9 +53,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1_op;
-  Operand shamt;
+  Operand rd_;
+  Operand rs1_op_;
+  Operand shamt_;
 };
 
 class BinvInst : public RType {
@@ -65,9 +64,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class BinviInst : public IType {
@@ -76,9 +75,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1_op;
-  Operand shamt;
+  Operand rd_;
+  Operand rs1_op_;
+  Operand shamt_;
 };
 
 class BsetInst : public RType {
@@ -87,9 +86,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class BsetiInst : public IType {
@@ -98,9 +97,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1_op;
-  Operand shamt;
+  Operand rd_;
+  Operand rs1_op_;
+  Operand shamt_;
 };
 
 // Zba Extension
@@ -111,9 +110,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class Sh2addInst : public RType {
@@ -122,9 +121,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class Sh3addInst : public RType {
@@ -133,9 +132,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class AdduwInst : public RType {
@@ -144,9 +143,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class Sh1adduwInst : public RType {
@@ -155,9 +154,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class Sh2adduwInst : public RType {
@@ -166,9 +165,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class Sh3adduwInst : public RType {
@@ -177,9 +176,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class SlliuwInst : public IType {
@@ -188,9 +187,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1_op;
-  Operand shamt;
+  Operand rd_;
+  Operand rs1_op_;
+  Operand shamt_;
 };
 
 // Zbb Extension
@@ -201,8 +200,8 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1_op;
+  Operand rd_;
+  Operand rs1_op_;
 };
 
 class CtzInst : public IType {
@@ -211,8 +210,8 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1_op;
+  Operand rd_;
+  Operand rs1_op_;
 };
 
 class CpopInst : public IType {
@@ -221,8 +220,8 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1_op;
+  Operand rd_;
+  Operand rs1_op_;
 };
 
 class ClzwInst : public IType {
@@ -231,8 +230,8 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1_op;
+  Operand rd_;
+  Operand rs1_op_;
 };
 
 class CtzwInst : public IType {
@@ -241,8 +240,8 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1_op;
+  Operand rd_;
+  Operand rs1_op_;
 };
 
 class CpopwInst : public IType {
@@ -251,8 +250,8 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1_op;
+  Operand rd_;
+  Operand rs1_op_;
 };
 
 class SextbInst : public IType {
@@ -261,8 +260,8 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1_op;
+  Operand rd_;
+  Operand rs1_op_;
 };
 
 class SexthInst : public IType {
@@ -271,8 +270,8 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1_op;
+  Operand rd_;
+  Operand rs1_op_;
 };
 
 class MinInst : public RType {
@@ -281,9 +280,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class MinuInst : public RType {
@@ -292,9 +291,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class MaxInst : public RType {
@@ -303,9 +302,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class MaxuInst : public RType {
@@ -314,9 +313,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class OrcbInst : public IType {
@@ -325,8 +324,8 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1_op;
+  Operand rd_;
+  Operand rs1_op_;
 };
 
 // Zbkb Extension
@@ -337,9 +336,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class OrnInst : public RType {
@@ -348,9 +347,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class XnorInst : public RType {
@@ -359,9 +358,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class RolInst : public RType {
@@ -370,9 +369,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class RorInst : public RType {
@@ -381,9 +380,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class RoriInst : public IType {
@@ -392,9 +391,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1_op;
-  Operand shamt;
+  Operand rd_;
+  Operand rs1_op_;
+  Operand shamt_;
 };
 
 class PackInst : public RType {
@@ -403,9 +402,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class PackhInst : public RType {
@@ -414,9 +413,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class Brev8Inst : public IType {
@@ -425,8 +424,8 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1_op;
+  Operand rd_;
+  Operand rs1_op_;
 };
 
 class Rev8Inst : public IType {
@@ -435,8 +434,8 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1_op;
+  Operand rd_;
+  Operand rs1_op_;
 };
 
 class RolwInst : public RType {
@@ -445,9 +444,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class RorwInst : public RType {
@@ -456,9 +455,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 class RoriwInst : public IType {
@@ -467,9 +466,9 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1_op;
-  Operand shamt;
+  Operand rd_;
+  Operand rs1_op_;
+  Operand shamt_;
 };
 
 class PackwInst : public RType {
@@ -478,13 +477,11 @@ public:
   void execute_impl(HartState &hart);
 
 private:
-  Operand rd;
-  Operand rs1;
-  Operand rs2;
+  Operand rd_;
+  Operand rs1_;
+  Operand rs2_;
 };
 
 } // namespace detail
 } // namespace risc_v
 } // namespace rocjitsu
-
-#endif // ROCJITSU_ISA_ARCH_RISC_V_ZB_H_

@@ -19,6 +19,7 @@ namespace risc_v {
 constexpr uint16_t kCsrFflags = 0x001;
 constexpr uint16_t kCsrFrm = 0x002;
 constexpr uint16_t kCsrFcsr = 0x003;
+constexpr uint16_t kCsrMcountinhibit = 0x320;
 constexpr uint16_t kCsrMcycle = 0xb00;
 
 /// @brief RISC-V hart architectural state.
