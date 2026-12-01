@@ -2731,6 +2731,7 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     for (uint32_t w = 0; w < entry.wfs_per_workgroup; ++w) {
       Wavefront *wf = wg_wavefronts[w];
       wf->set_accum_vgpr_base(entry.accum_vgpr_base);
+      wf->set_shared_vgpr_count(entry.shared_vgpr_count);
       wf->set_lds_base(lds_base);
       wf->set_lds_size(lds_workgroup_window_bytes(cu->arch(), entry.group_segment_fixed_size));
       wf->set_lds(placement.lds);
@@ -3632,6 +3633,15 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
       arch == rocjitsu::IsaFamily::Cdna4) {
     dp.accum_vgpr_base = gfx90a_accum_vgpr_base(regs[kPm4ComputePgmRsrc3Gfx9]);
   }
+  if (gfx10) {
+    dp.shared_vgpr_count = 8 * RJ_AMDHSA_BITS_GET(regs[kPm4ComputePgmRsrc3Gfx10],
+                                                  COMPUTE_PGM_RSRC3_GFX10_PLUS_SHARED_VGPR_COUNT);
+    if (dp.shared_vgpr_count &&
+        (dp.kernel_wave_size != 64 || dp.vgprs_per_wf + dp.shared_vgpr_count > 256)) {
+      return emit_error.emit() << "Invalid GFX10 PM4 shared VGPR allocation";
+    }
+    dp.vgprs_per_wf += dp.shared_vgpr_count;
+  }
   if (dp.vgprs_per_wf > cus_[0]->vgpr_allocation_block_size()) {
     return emit_error.emit() << "PM4 launch exceeds available VGPRs";
   }
@@ -4370,6 +4380,17 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
             .diagnostic = AqlPacketDiagnostic::UnsupportedKernelWaveSize};
   }
   uint32_t vgprs = (vgpr_gran + 1) * *vgpr_granularity;
+  uint32_t shared_vgprs = 0;
+  if (arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2) {
+    shared_vgprs = 8 * RJ_AMDHSA_BITS_GET(kd.compute_pgm_rsrc3,
+                                          COMPUTE_PGM_RSRC3_GFX10_PLUS_SHARED_VGPR_COUNT);
+    if (shared_vgprs && (wave_size != 64 || vgprs + shared_vgprs > 256 ||
+                         vgprs + shared_vgprs > cus_[0]->vgpr_allocation_block_size())) {
+      return {.status = AqlAdmissionStatus::Malformed,
+              .diagnostic = AqlPacketDiagnostic::InvalidSharedVgprAllocation};
+    }
+    vgprs += shared_vgprs;
+  }
   uint32_t sgprs = sgpr_count_is_descriptor_encoded(arch, sgpr_gran) ? (sgpr_gran + 1) * 8 : 0;
   uint32_t user_sgprs = kernel_descriptor_user_sgpr_count(arch, kd);
   uint64_t entry_pc = pkt.kernel_object + static_cast<uint64_t>(kd.kernel_code_entry_byte_offset);
@@ -4641,6 +4662,7 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
     required_sgprs = std::max(required_sgprs, 34u); // s32 stack pointer, s33 frame pointer
   }
   dp.sgprs_per_wf = std::min(required_sgprs, sgpr_limit);
+  dp.shared_vgpr_count = shared_vgprs;
   dp.vgprs_per_wf = std::min(vgprs > 0 ? vgprs : vgpr_limit, vgpr_limit);
   if (arch == rocjitsu::IsaFamily::Cdna2 || arch == rocjitsu::IsaFamily::Cdna3 ||
       arch == rocjitsu::IsaFamily::Cdna4) {

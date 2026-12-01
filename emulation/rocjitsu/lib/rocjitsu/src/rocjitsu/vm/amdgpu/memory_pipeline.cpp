@@ -688,8 +688,9 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
   // Resolve the register and the preservation policy once per wave.
   const bool full_wave = (d.wf_size == 32 && result_lanes == UINT32_MAX) ||
                          (d.wf_size == 64 && result_lanes == UINT64_MAX);
-  if (!is_atomic && full_wave && d.elem_size == sizeof(uint16_t) && d.num_elems == 1 &&
-      !d.sign_extend && writes_dword(0) && d.wf_size <= cu.vgpr_storage_lane_count()) {
+  if (!wf.overlaps_shared_vgprs(d.dst_reg_base, vgpr_count) && !is_atomic && full_wave &&
+      d.elem_size == sizeof(uint16_t) && d.num_elems == 1 && !d.sign_extend && writes_dword(0) &&
+      d.wf_size <= cu.vgpr_storage_lane_count()) {
     auto *dst = reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(d.dst_reg_base));
     const uint32_t shift = d.d16_hi ? 16 : 0;
     const uint32_t preserve = (d.d16_hi || d.d16_lo) && !cu.sram_ecc() ? ~(0xffffu << shift) : 0u;
@@ -706,7 +707,8 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
   // writes. Ownership is validated above for ordinary loads and per DWORD for
   // blocks, so this path can use one raw pointer per written register. Memory completion is VM
   // bookkeeping and deliberately has no instruction-side observation to preserve.
-  if (!is_atomic && d.elem_size == sizeof(uint32_t) && !d.sign_extend && !d.d16_hi && !d.d16_lo) {
+  if (!wf.overlaps_shared_vgprs(d.dst_reg_base, vgpr_count) && !is_atomic &&
+      d.elem_size == sizeof(uint32_t) && !d.sign_extend && !d.d16_hi && !d.d16_lo) {
     for (uint32_t i = 0; i < vgpr_count; ++i) {
       if (!writes_dword(i)) {
         continue;
@@ -2859,7 +2861,8 @@ LocalMemPipeline::complete_access(Instruction &inst, Wavefront &wf,
     // Both destination ranges were validated before the first writeback.
     // As in the ordinary dword-load path, VM completion does not emit an
     // instruction-side register observation. Resolve storage once per register.
-    if (d.atomic_op == AtomicOp::NONE && !d.lds_stack_inputs && d.num_elems == 1 &&
+    if (!wf.overlaps_shared_vgprs(d.ds2_dst_reg_base, vgpr_count) &&
+        d.atomic_op == AtomicOp::NONE && !d.lds_stack_inputs && d.num_elems == 1 &&
         (d.elem_size == 4 || d.elem_size == 8) && vgpr_count == d.elem_size / 4 &&
         d.wf_size <= cu.vgpr_storage_lane_count()) {
       const uint64_t wave_mask = d.wf_size == 64 ? ~uint64_t{0} : (uint64_t{1} << d.wf_size) - 1;

@@ -1533,6 +1533,10 @@ public:
 
   /// @brief Number of physically stored lanes in each VGPR.
   uint32_t vgpr_storage_lane_count() const { return vgpr_storage_lane_count_; }
+  VgprStorage writable_vgpr_storage(const Wavefront &wf, uint32_t reg) {
+    return {reinterpret_cast<uint32_t *>(raw_vgpr_data(reg)), vgpr_storage_lane_count_,
+            wf.shared_vgprs().contains(reg)};
+  }
 
   /// @brief Raw typed view of a single VGPR as the file's @c simdojo::VectorReg.
   /// @details The abstract CU exposes the VGPR file only as a byte pointer
@@ -2566,7 +2570,14 @@ public:
   /// @brief Write a value to the VGPR file.
   void write_vgpr(uint32_t reg_idx, uint32_t lane, uint32_t val) override {
     if (reg_idx < vgpr_file_.total_regs() && lane < Isa::WF_SIZE_MAX) {
-      vgpr_file_[reg_idx][lane] = val;
+      auto &reg = vgpr_file_[reg_idx];
+      reg[lane] = val;
+      if (this->arch() == IsaFamily::Rdna1 || this->arch() == IsaFamily::Rdna2) {
+        const Wavefront *wf = vgpr_owner(reg_idx);
+        if (wf && wf->shared_vgprs().contains(reg_idx)) {
+          reg[lane ^ 32] = val;
+        }
+      }
     }
   }
 

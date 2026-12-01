@@ -13551,6 +13551,67 @@ TEST(Pm4DispatchTest, NativeRingFetchesRaw57BitBranchTarget) {
   EXPECT_TRUE(f.cp()->unregister_pm4_queue_registration(registration));
 }
 
+TEST(Pm4DispatchTest, Gfx10Wave64SharedVgprsAliasAcrossHalves) {
+  const uint32_t shader[] = {
+      0x4a040081, // v_add_nc_u32 v2, 1, v0 (lane + 1)
+      0xbefe0380, // s_mov_b32 exec_lo, 0
+      0x7e100302, // v_mov_b32 v8, v2 (upper half writes 33..64)
+      0xbeff0380, // s_mov_b32 exec_hi, 0
+      0xbefe03c1, // s_mov_b32 exec_lo, -1
+      0x7e100302, // v_mov_b32 v8, v2 (lower half writes 1..32)
+      0xbeff03c1, // s_mov_b32 exec_hi, -1
+      0x7e060308, // v_mov_b32 v3, v8
+      SOPP_S_ENDPGM,
+  };
+  for (auto arch : {"rdna1", "rdna2"}) {
+    for (bool shared : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << arch << " shared=" << shared);
+      VmFixture f;
+      ASSERT_NO_FATAL_FAILURE(f.initialize(arch));
+      auto *halts = f.capture_halts();
+      amdgpu::ComputeQueueConfig queue;
+      queue.queue_id = 71;
+      ASSERT_TRUE(f.cp()->register_drm_queue(std::move(queue)));
+      f.mem()->load_image(reinterpret_cast<const uint8_t *>(shader), sizeof(shader), 0x8000);
+      const uint32_t words[] = {
+          0xc0037600,
+          amdgpu::kPm4ComputeNumThreadX,
+          64,
+          1,
+          1,
+          0xc0027600,
+          amdgpu::kPm4ComputePgmLo,
+          0x80,
+          0,
+          0xc0017600,
+          amdgpu::kPm4ComputePgmRsrc1,
+          shared ? 1u : 3u, // 8 or 16 private VGPRs
+          0xc0017600,
+          amdgpu::kPm4ComputePgmRsrc3Gfx10,
+          shared ? 1u : 0u,
+          0xc0031500,
+          1,
+          1,
+          1,
+          1,
+      };
+      f.mem()->load_image(reinterpret_cast<const uint8_t *>(words), sizeof(words), 0x4000);
+      amdgpu::Pm4Submission submission;
+      submission.buffers.push_back({0x4000, std::size(words)});
+      std::vector<bool> completions;
+      submission.complete = [&](bool ok) { completions.push_back(ok); };
+      ASSERT_TRUE(f.cp()->submit_pm4(71, 0, std::move(submission)));
+      f.engine->run();
+      ASSERT_EQ(completions, std::vector<bool>{true});
+      ASSERT_EQ(halts->snapshots().size(), 1u);
+      const auto &wave = halts->snapshots().back();
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        EXPECT_EQ(wave.vgpr(3, lane), (shared ? lane % 32 : lane) + 1) << lane;
+      }
+    }
+  }
+}
+
 TEST(Pm4DispatchTest, Gfx10OrderedAppendReturnsCountsInGridOrder) {
   for (const auto *arch : {"rdna1", "rdna2"}) {
     for (bool per_group : {false, true}) {
