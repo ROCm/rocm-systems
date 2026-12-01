@@ -166,36 +166,67 @@ def iter_functions(disasm_path):
         yield label, body
 
 
+DST_OPERAND_RE = re.compile(r"^\S+\s+s(?:\[(\d+):(\d+)\]|(\d+))\s*(?:,|$)")
+
+
+def _written_sgprs(insn):
+    """SGPR numbers named by the first operand of insn (its destination for
+    the scalar ops that matter here, e.g. s_mov_b64 / s_load_* /
+    v_readfirstlane_b32). Over-approximates (a few ops put a source first),
+    which only ever leaves a call unresolved, never fabricates one."""
+    m = DST_OPERAND_RE.match(insn)
+    if not m:
+        return ()
+    if m.group(3) is not None:
+        return (int(m.group(3)),)
+    return range(int(m.group(1)), int(m.group(2)) + 1)
+
+
 def find_calls(body):
     """Resolve every s_swappc_b64 in this instruction list to a target address.
 
-    Tracks the last computed PC-relative target per base register pair as
-    (getpc, add, addc) instructions are seen, in program order, then matches
-    each swappc against whichever pair it reads. Returns [(addr, target_or_None), ...].
+    Tracks the PC-relative target per base register pair as (getpc, add,
+    addc) instructions are seen, in program order, then matches each swappc
+    against whichever pair it reads. Tracked state is dropped as soon as one
+    of its registers is overwritten by any other instruction, and after the
+    swappc that consumes it, so a later call through the same registers
+    without a fresh getpc/add/addc sequence stays unresolved (target None)
+    instead of reusing a stale callee. Returns [(addr, target_or_None), ...].
     """
     pending = {}  # (lo_reg, hi_reg) -> pc-after-getpc base address
     calls = []
     lo_val = {}
     hi_val = {}
+
+    def invalidate(regs):
+        for r in regs:
+            lo_val.pop(r, None)
+            hi_val.pop(r, None)
+            for key in [k for k in pending if r in k]:
+                del pending[key]
+
     for addr, insn in body:
         m = GETPC_RE.match(insn)
         if m:
             lo, hi = int(m.group(1)), int(m.group(2))
+            invalidate((lo, hi))
             pending[(lo, hi)] = addr + 4  # s_getpc_b64 returns addr-of-next-insn
-            lo_val.pop(lo, None)
-            hi_val.pop(hi, None)
             continue
         m = ADD_RE.match(insn)
         if m:
             dst, src, imm = int(m.group(1)), int(m.group(2)), to_int(m.group(3))
             if dst == src:
                 lo_val[dst] = imm & 0xFFFFFFFF
+            else:
+                invalidate((dst,))
             continue
         m = ADDC_RE.match(insn)
         if m:
             dst, src, imm = int(m.group(1)), int(m.group(2)), to_int(m.group(3))
             if dst == src:
                 hi_val[dst] = imm & 0xFFFFFFFF
+            else:
+                invalidate((dst,))
             continue
         m = SWAPPC_RE.match(insn)
         if m:
@@ -206,4 +237,7 @@ def find_calls(body):
                 imm64 = (hi_val[hi] << 32) | lo_val[lo]
                 target = base + sign_extend(imm64, 64)
             calls.append((addr, target))
+            invalidate((lo, hi))
+            continue
+        invalidate(_written_sgprs(insn))
     return calls

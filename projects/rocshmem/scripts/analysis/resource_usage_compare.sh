@@ -172,8 +172,7 @@ fi
 TOOLS_DIR="$PROJECT_DIR/scripts/analysis"
 
 # Must match resource_usage_diff.py's NUMERIC_COLS -- these are the valid
-# --sort-by values. Also duplicated in .claude/skills/rocshmem-resource-usage/
-# scripts/compare.sh; keep both lists in sync.
+# --sort-by values.
 SORT_BY_TYPE=(
   "VGPRs" "TotalSGPRs" "AGPRs" "ScratchBytesPerLane"
   "OccupancyWavesPerSIMD" "SGPRsSpill" "VGPRsSpill" "LDSBytesPerBlock"

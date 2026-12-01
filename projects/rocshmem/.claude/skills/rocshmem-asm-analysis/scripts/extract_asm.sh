@@ -69,7 +69,9 @@ for ARCH in "${ARCHS[@]}"; do
   "$BUNDLER" -unbundle -type=o -input="$OBJ" \
     -targets=hip-amdgcn-amd-amdhsa--"$ARCH" -output="$BC"
 
-  "$CLANGXX" -target amdgcn-amd-amdhsa -mcpu="$ARCH" -x ir -S "$BC" -o "$ASM"
+  # -O3: clang defaults to -O0 for backend codegen of IR input, which would
+  # report unoptimized instruction counts/register usage for optimized IR.
+  "$CLANGXX" -O3 -target amdgcn-amd-amdhsa -mcpu="$ARCH" -x ir -S "$BC" -o "$ASM"
 
   rm -f "$OBJ" "$BC"
   echo "  [$ARCH] -> $ASM ($(wc -l < "$ASM") lines)" >&2

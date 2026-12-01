@@ -80,13 +80,15 @@ def extract_function(text: str, target: str):
     if target in names:
         match_name = target
     else:
-        candidates = [n for n in names if target.lower() in demangle(n).lower()]
+        # One c++filt process for the whole file, not one per function.
+        demangled = demangle_all(names)
+        candidates = [n for n in names if target.lower() in demangled[n].lower()]
         if len(candidates) == 1:
             match_name = candidates[0]
         elif len(candidates) > 1:
             raise ValueError(
                 f"'{target}' matches {len(candidates)} functions, be more specific:\n"
-                + "\n".join(f"  {demangle(n)}" for n in candidates[:10])
+                + "\n".join(f"  {demangled[n]}" for n in candidates[:10])
             )
     if match_name is None:
         return None, None

@@ -49,11 +49,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from asm_common import demangle_all, parse_symtab, resolve_addr, iter_functions, find_calls
-
-
-def demangle(name):
-    return demangle_all([name])[name]
+from asm_common import LABEL_RE, demangle_all, parse_symtab, resolve_addr, iter_functions, find_calls
 
 
 def main():
@@ -67,6 +63,19 @@ def main():
     symtab = parse_symtab(args.symtab)
     func_re = re.compile(args.function, re.IGNORECASE)
     callee_re = re.compile(args.callee, re.IGNORECASE) if args.callee else None
+
+    # Demangle every label and symbol in ONE c++filt call up front; a linked
+    # library has thousands of them and per-name subprocesses are very slow.
+    labels = []
+    with open(args.disasm) as f:
+        for line in f:
+            m = LABEL_RE.match(line.rstrip("\n"))
+            if m:
+                labels.append(m.group(2))
+    demangled_map = demangle_all(sorted(set(labels) | {name for _, _, name in symtab}))
+
+    def demangle(name):
+        return demangled_map.get(name, name)
 
     matched_any = False
     for raw_label, body in iter_functions(args.disasm):

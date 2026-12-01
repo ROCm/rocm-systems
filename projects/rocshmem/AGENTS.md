@@ -120,7 +120,7 @@ Public headers are in `include/rocshmem/`; exact names and types are in `docs/ap
 
 - Commits need `Signed-off-by` (`git commit -s`).
 - In this monorepo PRs target `develop`. `CONTRIBUTING.md` (written for the standalone ROCm/rocSHMEM repo) says both `develop` and `dev`.
-- Match the surrounding code style; there is no rocSHMEM-specific `.clang-format`.
+- Style is `.clang-format` (clang-format >= 22, 100 columns). Format only the lines you change (`git clang-format --style file`); see the **rocshmem-format** skill.
 
 ## Skills
 
@@ -132,5 +132,6 @@ Skills are in `.claude/skills/` and have `disable-model-invocation: true`, so Cl
 | `rocshmem-resource-usage` | VGPR/SGPR/scratch/LDS/occupancy before vs after a change (working tree or commit-vs-commit) |
 | `rocshmem-asm-analysis` | Static per-arch GCN assembly for one source file; inlining census of a real build |
 | `rocshmem-profile-analysis` | ATT (`rocprofv3 --att`) instruction-level stall analysis of one slow kernel |
+| `rocshmem-format` | Format/check C/C++/HIP code with clang-format (changed lines, or specific paths) |
 
 Skill outputs: `asm-runs/`, `profiles/`, logs in the project root; resource-usage and inline-census reports and build caches in `projects/` (sibling of the project dir).
