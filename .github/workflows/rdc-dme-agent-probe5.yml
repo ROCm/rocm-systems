@@ -1,0 +1,115 @@
+# TEMPORARY probe 5: which request shapes the gateway accepts for Opus (throwaway branch only).
+# Prints HTTP status codes and error messages (hex runs scrubbed), never the secret.
+name: RDC DME agent model probe 5
+
+on:
+  push:
+    branches: ['users/adam360x/rdc-dme-agent-probe']
+
+permissions: {}
+
+jobs:
+  models:
+    runs-on: lstt-ci-runner
+    container: lsttdev4.amd.com:5000/rocm/dev-ubuntu-22.04:7.2@sha256:05af5f04a06b04676d4c7438997d0deadaeb7478961ad621376e199bf3aeb644
+    timeout-minutes: 30
+    steps:
+      - name: Checkout the proxy
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: projects/rdc/tools
+          persist-credentials: false
+          path: tools
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      - name: Install Claude Code and the agent user
+        run: |
+          npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.92 > npm.log 2>&1 || { tail -20 npm.log; exit 1; }
+          useradd --uid 42420 --create-home --shell /usr/sbin/nologin rdcagent
+          mkdir -p ws/projects/rdc && echo alpha > ws/projects/rdc/a.txt && chown -R rdcagent: ws
+
+      - name: Start the gateway proxy
+        env:
+          LSTT_GITHUB_AGENTS: ${{ secrets.LSTT_GITHUB_AGENTS }}
+        run: |
+          python3 tools/projects/rdc/tools/dme_rdc_llm_proxy.py start --upstream https://llm-api.amd.com/anthropic \
+            --model Claude-Opus-5-5 --model Claude-Opus-5 --model Claude-Opus-4-8 --model Claude-Sonnet-5-5 \
+            --model Claude-Haiku-5-5 --state-dir "$RUNNER_TEMP/proxy" --max-requests 120
+
+      - name: Raw request shapes through the proxy
+        run: |
+          port=$(cat "$RUNNER_TEMP/proxy/port")
+          python3 - "$port" <<'PY'
+          import http.client, json, re, sys
+          port = int(sys.argv[1])
+          def call(model, extra, betas=None):
+              body = {"model": model, "max_tokens": 32000, "stream": False,
+                      "messages": [{"role": "user", "content": "Reply with the word pong."}]}
+              body.update(extra)
+              h = {"Content-Type": "application/json", "anthropic-version": "2023-06-01"}
+              if betas:
+                  h["anthropic-beta"] = betas
+              c = http.client.HTTPConnection("127.0.0.1", port, timeout=300)
+              c.request("POST", "/v1/messages?beta=true", json.dumps(body), h)
+              r = c.getresponse()
+              data = r.read().decode("utf-8", "replace")
+              msg = data
+              try:
+                  d = json.loads(data)
+                  msg = d.get("error", {}).get("message") or "".join(b.get("text", "") for b in d.get("content", []))
+              except ValueError:
+                  pass
+              return r.status, re.sub(r"[0-9a-fA-F]{24,}", "<hex>", str(msg))[:400]
+          shapes = {
+              "plain": {},
+              "think_31999": {"thinking": {"type": "enabled", "budget_tokens": 31999}},
+              "think_8000": {"thinking": {"type": "enabled", "budget_tokens": 8000}},
+              "adaptive": {"thinking": {"type": "adaptive"}},
+              "ctx_mgmt": {"thinking": {"type": "enabled", "budget_tokens": 8000},
+                           "context_management": {"edits": [{"type": "clear_thinking_20251015", "keep": "all"}]}},
+          }
+          betas = "claude-code-20250219,interleaved-thinking-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05"
+          for model in ("Claude-Opus-5-5", "Claude-Opus-5", "Claude-Opus-4-8", "Claude-Sonnet-5-5"):
+              for name, extra in shapes.items():
+                  print(f"{model} {name}: {call(model, extra)}")
+              print(f"{model} ctx_mgmt+betas: {call(model, shapes['ctx_mgmt'], betas)}")
+              print(f"{model} think_31999+betas: {call(model, shapes['think_31999'], betas)}")
+          PY
+
+      - name: Claude Code per model and thinking setting
+        shell: bash
+        run: |
+          port=$(cat "$RUNNER_TEMP/proxy/port")
+          cc() {  # name model [VAR=value ...]
+            local name="$1" model="$2"; shift 2
+            (cd ws && runuser -u rdcagent -- env -i HOME=/home/rdcagent PATH="$PATH" \
+              CLAUDE_CONFIG_DIR=/home/rdcagent/.claude-probe ANTHROPIC_BASE_URL="http://127.0.0.1:$port" \
+              ANTHROPIC_API_KEY=unused ANTHROPIC_MODEL="$model" ANTHROPIC_DEFAULT_HAIKU_MODEL=Claude-Haiku-5-5 \
+              CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 "$@" \
+              claude --bare -p "Read projects/rdc/a.txt and reply with its content only." --model "$model" \
+                --tools "Read" --allowedTools "Read(./**)" --permission-mode dontAsk --max-turns 4 \
+                --output-format json > "../$name.json" 2> "../$name.err") || true
+            python3 -c "import json,re,sys; d=json.load(open('$name.json')); print('$name:', d.get('is_error'), re.sub(r'[0-9a-fA-F]{24,}','<hex>',str(d.get('result')))[:300])" 2>/dev/null || echo "$name: no json $(tail -c 300 $name.err)"
+          }
+          cc opus55_default Claude-Opus-5-5
+          cc opus55_think8k Claude-Opus-5-5 MAX_THINKING_TOKENS=8000
+          cc opus55_nothink Claude-Opus-5-5 MAX_THINKING_TOKENS=0
+          cc opus5_default Claude-Opus-5
+          cc opus48_default Claude-Opus-4-8
+          cc sonnet55_default Claude-Sonnet-5-5
+
+      - name: Leak positive control (prints counts only)
+        if: always()
+        env:
+          LSTT_GITHUB_AGENTS: ${{ secrets.LSTT_GITHUB_AGENTS }}
+        run: |
+          n=$(grep -rlF -- "$LSTT_GITHUB_AGENTS" /home/rdcagent ws "$RUNNER_TEMP/proxy" 2>/dev/null | wc -l)
+          echo "files holding the key under the agent home, workspace or proxy state: $n"
+
+      - name: Stop the proxy
+        if: always()
+        run: python3 tools/projects/rdc/tools/dme_rdc_llm_proxy.py stop --state-dir "$RUNNER_TEMP/proxy"
