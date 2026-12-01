@@ -107,6 +107,7 @@ def _primitive_name(primitive: object) -> str:
 def _run_with_jax_range(
     marker: str,
     original: Callable[..., Any],
+    /,
     *args: Any,
     **kwargs: Any,
 ) -> object:
@@ -123,7 +124,7 @@ def _run_with_jax_range(
         marker_ranges.pop_scope()
 
 
-def _roctx_compiled_call(compiled: object, *args: Any, **kwargs: Any) -> object:
+def _roctx_compiled_call(compiled: object, /, *args: Any, **kwargs: Any) -> object:
     """Run the compiled call under jax.jit.<fn>, skipping a nested JAX range."""
     marker = f"jax.jit.{_compiled_function_name(compiled)}"
     return _run_with_jax_range(
@@ -223,7 +224,7 @@ def _wrap_jit_compiled_call() -> None:
     )
 
 
-def _roctx_bind_with_trace(primitive: object, *args: Any, **kwargs: Any) -> object:
+def _roctx_bind_with_trace(primitive: object, /, *args: Any, **kwargs: Any) -> object:
     """Run bind_with_trace under jax.{name}, skipping a nested JAX range."""
     marker = f"jax.{_primitive_name(primitive)}"
     return _run_with_jax_range(
