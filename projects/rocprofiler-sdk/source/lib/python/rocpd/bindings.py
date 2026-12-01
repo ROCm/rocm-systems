@@ -35,6 +35,10 @@ __all__ = [
     "read_nodes",
     "read_processes",
     "read_threads",
+    "isa_decoder",
+    "code_object_content_hash",
+    "pc_sampling_instruction_type_name",
+    "pc_sampling_instruction_not_issued_reason_name",
 ]
 
 import os
@@ -413,6 +417,16 @@ try:
     load_schema = libpyrocpd.load_schema
     query_supported_schema_versions = libpyrocpd.query_supported_schema_versions
 
+    # PC sampling post-processing (the enum-name lookups are optional in older builds)
+    isa_decoder = libpyrocpd.isa_decoder
+    code_object_content_hash = libpyrocpd.code_object_content_hash
+    pc_sampling_instruction_type_name = getattr(
+        libpyrocpd, "pc_sampling_instruction_type_name", None
+    )
+    pc_sampling_instruction_not_issued_reason_name = getattr(
+        libpyrocpd, "pc_sampling_instruction_not_issued_reason_name", None
+    )
+
 except ImportError:
     from typing import Any, Iterator, List, Mapping, Optional, Sequence, Type, Union
     import enum
@@ -625,6 +639,21 @@ except ImportError:
             "pftrace output requires the rocpd Python bindings (libpyrocpd); "
             "rebuild with the bindings"
         )
+
+    _PC_SAMPLING_UNSUPPORTED = (
+        "PC-sampling ISA decoding requires the rocpd Python bindings (libpyrocpd)"
+    )
+
+    def code_object_content_hash(*args, **kwargs):
+        raise RuntimeError(_PC_SAMPLING_UNSUPPORTED)
+
+    class isa_decoder:
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError(_PC_SAMPLING_UNSUPPORTED)
+
+    # enum-name lookups are unavailable: decoded views report NULL names
+    pc_sampling_instruction_type_name = None
+    pc_sampling_instruction_not_issued_reason_name = None
 
     def query_supported_schema_versions(engine=sql_engine.sqlite3, schema_path_hints=[]):
         """Return supported rocpd SQL schema versions as a list of schema_version."""
