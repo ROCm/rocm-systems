@@ -202,8 +202,8 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 574 · build snapshot" aria-label="Stars: 574">574</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 520 · build snapshot" aria-label="Forks: 520">520</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 575 · build snapshot" aria-label="Stars: 575">575</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 521 · build snapshot" aria-label="Forks: 521">521</li>
       </ul>
     </div>
   </a>
@@ -255,8 +255,8 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 574 · build snapshot" aria-label="Stars: 574">574</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 520 · build snapshot" aria-label="Forks: 520">520</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 575 · build snapshot" aria-label="Stars: 575">575</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 521 · build snapshot" aria-label="Forks: 521">521</li>
       </ul>
     </div>
   </a>
@@ -1684,10 +1684,10 @@
 
 
 <h1 id="vulkan-compute-through-radv">Vulkan compute through RADV<a class="headerlink" href="#vulkan-compute-through-radv" title="Permanent link">&para;</a></h1>
-<p>rocjitsu runs native compute shaders emitted by Mesa RADV for its RDNA3 and
-RDNA4 models. The Vulkan loader, RADV, ACO and libdrm run normally; the Linux
-interposer supplies the DRM device and sends PM4 submissions through the
-existing command processor and wavefront execution path. Supported commands
+<p>Rocjitsu runs native compute shaders emitted by Mesa RADV for its RDNA3,
+RDNA3.5, and RDNA4 models. The Vulkan loader, RADV, ACO, and libdrm run
+normally. The Linux interposer supplies the DRM device and sends PM4 submissions
+through the existing command processor and wavefront execution path. Supported commands
 include direct/indirect dispatch, shader registers, DMA copy/fill, memory waits
 and timestamps on compute and graphics-capable queues.</p>
 <h2 id="running-a-workload">Running a workload<a class="headerlink" href="#running-a-workload" title="Permanent link">&para;</a></h2>
@@ -1699,24 +1699,25 @@ parent, a typical Linux invocation is:</p>
 /path/to/build/tools/rocjitsu/rocjitsu<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--config<span class="w"> </span>configs/gfx1100_w7900.json<span class="w"> </span>--<span class="w"> </span>/path/to/compute-workload
 </code></pre></div>
-<p>Use <code>gfx1201_r9700.json</code> for RDNA4. For hardware, omit the rocjitsu launcher and
-select the corresponding physical device with <code>DRI_PRIME</code>. Run IREE workloads
+<p>Use <code>gfx1151_8060s.json</code> for Strix Halo or <code>gfx1201_r9700.json</code> for RDNA4. For
+hardware, omit the rocjitsu launcher and select the corresponding physical device
+with <code>DRI_PRIME</code>. Run IREE workloads
 from a build with the Vulkan runtime driver and SPIR-V compiler backend enabled.
 Compare individual test results as well as suite results: an additional skipped
 case does not establish parity.</p>
-<p>The release corpus workflow runs selected Vulkan CTS compute and texel-buffer
-cases on both targets. See the
-<a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/tests/corpus/README.md#vulkan-compute-and-buffer-cts">corpus test guide</a>
+<p>The release corpus workflow runs qualified Vulkan CTS compute, texel-buffer,
+and storage-image cases on all three targets. See the
+<a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/tests/corpus/README.md#vulkan-compute-texel-buffer-and-storage-image-cts">corpus test guide</a>
 for a local smoke command using the same runner and dependencies as CI.</p>
 <h2 id="scope-and-limitations">Scope and limitations<a class="headerlink" href="#scope-and-limitations" title="Permanent link">&para;</a></h2>
-<p>Matched Vulkan workloads have been validated on W7900 (<code>gfx1100</code>) and R9700
-(<code>gfx1201</code>). Full workload parity also requires the companion instruction and
-buffer fixes.</p>
-<p>Launch regressions cover RDNA1/2/3/3.5/4; RDNA1/2 CTS coverage is partial and
-RDNA3.5 has no end-to-end RADV qualification.</p>
+<p>The Vulkan compute and texel-buffer CTS selection has been validated on W7900
+(<code>gfx1100</code>), Radeon 8060S (<code>gfx1151</code>), and R9700 (<code>gfx1201</code>).</p>
+<p>Launch regressions cover RDNA1/2/3/3.5/4. RDNA1/2 CTS coverage is partial.</p>
 <p>Texel-buffer loads, stores and atomics use the buffer instruction path, including
-packed format conversion. Graphics rendering, display, image load/store, sampling,
-SDMA command streams and general Vulkan conformance remain outside this path.</p>
+packed format conversion. The storage-image selection exercises image
+atomics, size queries, and a subset of loads and stores. Graphics rendering,
+display, SDMA command streams, and general Vulkan conformance remain outside
+this selection.</p>
 <p>Timestamps use a synthetic 1 GHz host monotonic clock; durations
 measure simulator execution on the host.</p>
 <p>DRM files share the process GPU address space. Submitted mappings must remain
