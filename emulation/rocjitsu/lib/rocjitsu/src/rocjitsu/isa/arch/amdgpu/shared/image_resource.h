@@ -225,12 +225,12 @@ public:
     return (!gfx10 && min_lod && !resident_mip) || corner_samples;
   }
 
-  /// A zero PITCH field selects native rows for a GFX11/12 2D sample or mip chain.
+  /// A zero PITCH field selects native rows for GFX11/12 linear images and
+  /// 2D samples or mip chains.
   uint32_t layout_pitch(rocjitsu::IsaFamily arch, bool sample_2d) const {
-    return pitch == 1 && type == kImage2d && (sample_2d || max_level) &&
-                   has_gfx11_plus_image_operands(arch)
-               ? 0u
-               : pitch;
+    const bool native_rows = (!swizzle_mode && (type == kImage1d || type == kImage2d)) ||
+                             (type == kImage2d && (sample_2d || max_level));
+    return pitch == 1 && has_gfx11_plus_image_operands(arch) && native_rows ? 0u : pitch;
   }
 
   /// Only full descriptors carry PITCH. Single-level 1D images validate it even
@@ -324,7 +324,9 @@ inline ImageResource decode_image_resource(const std::array<uint32_t, 8> &descri
                              : rdna1 || arch == rocjitsu::IsaFamily::Rdna2 ? 164
                                                                            : 48,
                              rdna4 ? 5 : 4);
-  resource.compressed = field(213, 1) || field(212, 1);
+  // GFX12 descriptor bits permit compression, which also requires a PTE bit.
+  // The simulator keeps GFX12 image backing uncompressed.
+  resource.compressed = !rdna4 && (field(213, 1) || field(212, 1));
   resource.swizzle_mode = field(116, 5);
   // RDNA1 follows the manual's 16-bit DEPTH/BASE_ARRAY fields; ROCr's
   // resource_nv.h defines 13 bits. Reserved high bits in ROCr descriptors

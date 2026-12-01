@@ -86,7 +86,10 @@ add_library(
     dot/half_dot.cpp
     dot/integer_dot.cpp
     dot/scalar_repair.cpp
+    graphics/image_lod.cpp
+    graphics/bvh.cpp
     graphics/cube.cpp
+    graphics/interp_gfx10.cpp
     graphics/interp16.cpp
     graphics/interp32.cpp
     graphics/mullit.cpp
@@ -159,17 +162,20 @@ add_library(
     wmma/wmma_replicated.cpp
 )
 
-target_include_directories(
-    rj_arith
-    PUBLIC ${rj_arith_source_dir}/include
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
-)
+target_include_directories(rj_arith PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(rj_arith PUBLIC rj_arith_headers)
 if(UNIX)
     target_link_libraries(rj_arith PRIVATE m)
 endif()
 rj_configure_target(rj_arith WARNINGS)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(rj_arith PRIVATE -ffp-contract=off)
+    # Only scalar-result native math needs this errno-free sqrt optimization.
+    set_property(
+        SOURCE scalar/pseudo_scalar.cpp
+        APPEND
+        PROPERTY COMPILE_OPTIONS -fno-math-errno
+    )
 endif()
 # Reset the CPU model for baseline sources. Explicit ISA feature flags (such as
 # -mavx2) remain the enclosing build's responsibility; -march does not cancel them.
