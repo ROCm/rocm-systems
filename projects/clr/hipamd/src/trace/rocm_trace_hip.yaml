@@ -82,8 +82,6 @@ apis:
     out: [ctx]
   hipDevResourceGenerateDesc:
     out: [phDesc]
-  hipDevSmResourceSplit:
-    out: [arg_result]
   hipDevSmResourceSplitByCount:
     out: [nbGroups]
   hipDeviceCanAccessPeer:
@@ -324,8 +322,6 @@ apis:
     out: [extMem_out]
   hipImportExternalSemaphore:
     out: [extSem_out]
-  hipIpcGetEventHandle:
-    out: [handle]
   hipIpcOpenEventHandle:
     out: [event]
   hipKernelGetAttribute:
@@ -382,7 +378,7 @@ apis:
   hipMallocMipmappedArray:
     out: [mipmappedArray]
   hipMallocPitch:
-    out: [pitch, ptr]
+    out: [ptr]
   hipMemAddressReserve:
     out: [ptr]
   hipMemAllocHost:
@@ -407,8 +403,6 @@ apis:
     out: [handle]
   hipMemPoolCreate:
     out: [mem_pool]
-  hipMemPoolExportPointer:
-    out: [export_data]
   hipMemPoolGetAccess:
     out: [flags]
   hipMemPoolImportFromShareableHandle:
@@ -510,8 +504,6 @@ apis:
     out: [dev_ptr]
   hipTexRefGetAddressMode:
     out: [pam]
-  hipTexRefGetBorderColor:
-    out: [pBorderColor]
   hipTexRefGetFilterMode:
     out: [pfm]
   hipTexRefGetFlags:
@@ -536,6 +528,7 @@ apis:
 # Documented as outputs, not recorded as outputs (the pointer is recorded on enter):
 #   hipArrayGetPlane.pPlaneArray: the call always fails: multiplanar arrays are not implemented
 #   hipArrayGetSparseProperties.sparseProperties: the call always fails: sparse arrays are not supported
+#   hipDevSmResourceSplit.result: an array of nbGroups elements, none written when nbGroups is 0
 #   hipDevSmResourceSplitByCount.result: an array of *nbGroups elements, or NULL to query the count
 #   hipDeviceGetGraphMemAttribute.value: is not a pointer to a complete type
 #   hipDeviceGetLuid.luid: 8 bytes of binary LUID, not text
@@ -557,9 +550,12 @@ apis:
 #   hipGraphNodeGetDependencies.pDependencies: an array of *pNumDependencies elements, or NULL to query the count
 #   hipGraphNodeGetDependentNodes.pDependentNodes: an array of *pNumDependentNodes elements, or NULL to query the count
 #   hipHostRegister.hostPtr: is not a pointer to a complete type
+#   hipIpcGetEventHandle.handle: only partly written: the bytes after the runtime's handle are the caller's
 #   hipLibraryEnumerateKernels.kernels: an array of numKernels elements
+#   hipMallocPitch.pitch: not written for a zero width, height or depth
 #   hipMemExportToShareableHandle.shareableHandle: is not a pointer to a complete type
 #   hipMemGetHandleForAddressRange.handle: is not a pointer to a complete type
+#   hipMemPoolExportPointer.export_data: only partly written: the bytes after the runtime's handle are the caller's
 #   hipMemPoolExportToShareableHandle.shared_handle: is not a pointer to a complete type
 #   hipMemRangeGetAttribute.data: is not a pointer to a complete type
 #   hipMemRangeGetAttributes.data: an array of num_attributes pointers to caller buffers
@@ -615,4 +611,5 @@ apis:
 #   hipStreamGetCaptureInfo_v2.id_out: written only while the stream is capturing
 #   hipStreamGetCaptureInfo_v2.numDependencies_out: written only while the stream is capturing
 #   hipTexObjectGetResourceDesc.pResDesc: points to a type with no field mapping: struct 'HIP_RESOURCE_DESC' (an unnamed nested union)
+#   hipTexRefGetBorderColor.pBorderColor: not written: the border color is not implemented
 #   hipTexRefSetMaxAnisotropy.maxAniso: is not a pointer to a complete type

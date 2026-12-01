@@ -2426,7 +2426,6 @@
     {"name": "hipIpcGetEventHandle_exit", "api": "hipIpcGetEventHandle", "table": "HipDispatchTable", "phase": "exit", "opcode": "stop", "level": "information", "keywords": ["API"],
       "fields": [
         {"name": "result", "role": "result", "param": "result", "type": "hipError_t", "encoding": "UInt32", "enum": "hipError_t", "capture": "none"},
-        {"name": "handle_reserved", "role": "output", "param": "handle", "path": ["reserved"], "type": "char[64]", "param_type": "hipIpcEventHandle_t *", "encoding": "Int8FixedArray", "count": 64, "capture": "full", "on_success": true},
         {"name": "exception", "role": "exception", "param": "exception", "type": "bool", "encoding": "Boolean", "capture": "none"}
       ]},
     {"name": "hipIpcGetMemHandle_enter", "api": "hipIpcGetMemHandle", "table": "HipDispatchTable", "phase": "enter", "opcode": "start", "level": "information", "keywords": ["API"],
@@ -2678,7 +2677,6 @@
       "fields": [
         {"name": "result", "role": "result", "param": "result", "type": "hipError_t", "encoding": "UInt32", "enum": "hipError_t", "capture": "none"},
         {"name": "ptr", "role": "output", "param": "ptr", "type": "void *", "param_type": "void **", "encoding": "Pointer", "capture": "full", "on_success": true},
-        {"name": "pitch", "role": "output", "param": "pitch", "type": "size_t", "param_type": "size_t *", "encoding": "UInt64", "capture": "full", "on_success": true},
         {"name": "exception", "role": "exception", "param": "exception", "type": "bool", "encoding": "Boolean", "capture": "none"}
       ]},
     {"name": "hipMemAddressFree_enter", "api": "hipMemAddressFree", "table": "HipDispatchTable", "phase": "enter", "opcode": "start", "level": "information", "keywords": ["API"],
@@ -2899,7 +2897,6 @@
     {"name": "hipMemPoolExportPointer_exit", "api": "hipMemPoolExportPointer", "table": "HipDispatchTable", "phase": "exit", "opcode": "stop", "level": "information", "keywords": ["API"],
       "fields": [
         {"name": "result", "role": "result", "param": "result", "type": "hipError_t", "encoding": "UInt32", "enum": "hipError_t", "capture": "none"},
-        {"name": "export_data_reserved", "role": "output", "param": "export_data", "path": ["reserved"], "type": "unsigned char[64]", "param_type": "hipMemPoolPtrExportData *", "encoding": "UInt8FixedArray", "count": 64, "capture": "full", "on_success": true},
         {"name": "exception", "role": "exception", "param": "exception", "type": "bool", "encoding": "Boolean", "capture": "none"}
       ]},
     {"name": "hipMemPoolExportToShareableHandle_enter", "api": "hipMemPoolExportToShareableHandle", "table": "HipDispatchTable", "phase": "enter", "opcode": "start", "level": "information", "keywords": ["API"],
@@ -5331,7 +5328,6 @@
     {"name": "hipTexRefGetBorderColor_exit", "api": "hipTexRefGetBorderColor", "table": "HipDispatchTable", "phase": "exit", "opcode": "stop", "level": "information", "keywords": ["API"],
       "fields": [
         {"name": "result", "role": "result", "param": "result", "type": "hipError_t", "encoding": "UInt32", "enum": "hipError_t", "capture": "none"},
-        {"name": "pBorderColor", "role": "output", "param": "pBorderColor", "type": "float", "param_type": "float *", "encoding": "Float32", "capture": "full", "on_success": true},
         {"name": "exception", "role": "exception", "param": "exception", "type": "bool", "encoding": "Boolean", "capture": "none"}
       ]},
     {"name": "hipTexRefGetArray_enter", "api": "hipTexRefGetArray", "table": "HipDispatchTable", "phase": "enter", "opcode": "start", "level": "information", "keywords": ["API"],
@@ -6395,10 +6391,6 @@
     {"name": "hipDevSmResourceSplit_exit", "api": "hipDevSmResourceSplit", "table": "HipDispatchTable", "phase": "exit", "opcode": "stop", "level": "information", "keywords": ["API"],
       "fields": [
         {"name": "result", "role": "result", "param": "result", "type": "hipError_t", "encoding": "UInt32", "enum": "hipError_t", "capture": "none"},
-        {"name": "arg_result_type", "role": "output", "param": "result", "path": ["type"], "type": "hipDevResourceType", "param_type": "hipDevResource *", "encoding": "UInt32", "enum": "hipDevResourceType", "capture": "full", "on_success": true},
-        {"name": "arg_result__internal_padding", "role": "output", "param": "result", "path": ["_internal_padding"], "type": "unsigned char[92]", "param_type": "hipDevResource *", "encoding": "UInt8FixedArray", "count": 92, "capture": "full", "on_success": true},
-        {"name": "arg_result_union", "role": "output", "param": "result", "type": "hipDevResource_st::(unnamed union)", "param_type": "hipDevResource *", "encoding": "UInt8FixedArray", "count": 40, "capture": "full", "on_success": true},
-        {"name": "arg_result_nextResource", "role": "output", "param": "result", "path": ["nextResource"], "type": "struct hipDevResource_st *", "param_type": "hipDevResource *", "encoding": "Pointer", "capture": "full", "on_success": true},
         {"name": "exception", "role": "exception", "param": "exception", "type": "bool", "encoding": "Boolean", "capture": "none"}
       ]},
     {"name": "hipDevResourceGenerateDesc_enter", "api": "hipDevResourceGenerateDesc", "table": "HipDispatchTable", "phase": "enter", "opcode": "start", "level": "information", "keywords": ["API"],
