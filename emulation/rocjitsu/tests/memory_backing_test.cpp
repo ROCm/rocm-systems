@@ -3157,9 +3157,19 @@ TEST(ResidentPageCopyTest, HostCopySkipsUntouchedPages) {
   auto *source = static_cast<uint8_t *>(
       mmap(nullptr, 4 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
   ASSERT_NE(source, MAP_FAILED);
+  // Keep transparent huge pages from faulting in pages 1 and 3 along with 0 and 2. Kernels without
+  // THP reject the advice with EINVAL, which is fine here.
+  madvise(source, 4 * page, MADV_NOHUGEPAGE);
   std::memset(source, 0x11, page);
   std::memset(source + 2 * page, 0x22, page);
   std::vector<uint8_t> destination(4 * page, 0xAA);
+
+  std::array<unsigned char, 4> residency{};
+  ASSERT_EQ(mincore(source, 4 * page, residency.data()), 0);
+  if ((residency[1] & 1) != 0 || (residency[3] & 1) != 0) {
+    munmap(source, 4 * page);
+    GTEST_SKIP() << "untouched page 1 or 3 is resident (huge page?); the test needs them absent";
+  }
 
   ASSERT_EQ(rocjitsu::copy_resident_host_pages(destination.data(), source, 4 * page), 0);
 
