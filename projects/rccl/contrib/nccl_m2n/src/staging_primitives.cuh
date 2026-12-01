@@ -88,6 +88,26 @@ __device__ __forceinline__ uint64_t ld_acquire_sys(const uint64_t* ptr) {
   return val;
 }
 
+// Relaxed system-scope load for spin loops; pair with fence_acquire_sys() once
+// the awaited value is observed.
+__device__ __forceinline__ uint64_t ld_relaxed_sys(const uint64_t* ptr) {
+  uint64_t val;
+#if defined(__HIP_PLATFORM_AMD__)
+  val = __hip_atomic_load(ptr, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_SYSTEM);
+#else
+  asm volatile("ld.relaxed.sys.global.u64 %0, [%1];" : "=l"(val) : "l"(ptr) : "memory");
+#endif
+  return val;
+}
+
+__device__ __forceinline__ void fence_acquire_sys() {
+#if defined(__HIP_PLATFORM_AMD__)
+  __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "");
+#else
+  asm volatile("fence.acq_rel.sys;" ::: "memory");
+#endif
+}
+
 // --- GPU scope (same-GPU): for local inter-warp pipeline flow control ---
 
 // Store with release semantics at GPU scope.
@@ -186,21 +206,22 @@ __device__ __forceinline__ void staging_pipe_check_timeout(StagingKernelParams* 
 
 // Path D (fc.lsaPeer): RDMA-role edge to an LSA-reachable peer.  The peer
 // writes absolute tail/head values into this rank's staging control words,
-// so no GIN signal, counter or NIC is involved.
+// so no GIN signal, counter or NIC is involved.  Head and tail are read
+// relaxed; callers that act on a new value issue fence_acquire_sys().
 __device__ __forceinline__ uint64_t* staging_ctrl_word(StagingRegion& region, size_t offset) {
   return (uint64_t*)((char*)ncclGetLocalPointer(region.window, 0) + offset);
 }
 
 __device__ __forceinline__ uint64_t rdma_read_head(ncclGin& gin, StagingRegion& region, const StagingFlowCtrl& fc) {
   if (fc.lsaPeer) {
-    return ld_acquire_sys(staging_ctrl_word(region, fc.localHeadOffset));
+    return ld_relaxed_sys(staging_ctrl_word(region, fc.localHeadOffset));
   }
   return gin.readSignal(fc.localHeadSignal) - fc.headSignalBase;
 }
 
 __device__ __forceinline__ uint64_t rdma_read_tail(ncclGin& gin, StagingRegion& region, const StagingFlowCtrl& fc) {
   if (fc.lsaPeer) {
-    return ld_acquire_sys(staging_ctrl_word(region, fc.localTailOffset));
+    return ld_relaxed_sys(staging_ctrl_word(region, fc.localTailOffset));
   }
   return gin.readSignal(fc.localTailSignal) - fc.tailSignalBase;
 }
@@ -252,6 +273,7 @@ __device__ __forceinline__ void rdma_wait_for_credits(ncclGin& gin, StagingRegio
     while ((fc.shadowTail - rdma_read_head(gin, region, fc)) >= (uint64_t)fc.peerNumSlots) {
       // Back-pressure: ring buffer full, wait for remote consumer
     }
+    if (fc.lsaPeer) fence_acquire_sys();
   }
 }
 
@@ -329,6 +351,7 @@ __device__ __forceinline__ void rdma_wait_for_credits_debug(ncclGin& gin, Stagin
       staging_pipe_check_timeout(params, epoch, channel_id, label, peer, progress, expected, observed, start);
       observed = rdma_read_head(gin, region, fc);
     }
+    if (fc.lsaPeer) fence_acquire_sys();
   }
 }
 
@@ -492,6 +515,7 @@ __device__ __forceinline__ int rdma_poll(ncclGin& gin, StagingRegion& region, St
   if (current_tail <= fc.lastTailVal) {
     return 0; // No new chunks
   }
+  if (fc.lsaPeer) fence_acquire_sys();
 
   int num_new = (int)(current_tail - fc.lastTailVal);
 
