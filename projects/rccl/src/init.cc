@@ -252,8 +252,9 @@ RCCL_PARAM(RocshmemEnabled, "ROCSHMEM_ENABLE", 1);
 std::unordered_map<ncclComm_t, rocshmem::rocshmem_team_t> ncclCommToRshmemTeam;
 #endif
 
-// RCCL_CHEAP_POST_SEND_FENCE_OFF: 0 = arch-tuned auto (default; cheap fence on for gfx942/gfx1250, off for gfx950),
-//   1 = force cheap fence off (__threadfence_system), 2 = force cheap fence on (override auto, e.g. re-enable on gfx950)
+// RCCL_CHEAP_POST_SEND_FENCE_OFF: 0 = arch-tuned auto (default; cheap fence on for gfx942/gfx1250, and on gfx950 for
+//   unregistered collectives of a one-node communicator with only kernel-to-kernel P2P connections),
+//   1 = force cheap fence off (__threadfence_system), 2 = force cheap fence on (override auto)
 //   Applies to Simple. LL128 honors it only on gfx1250 and otherwise always uses the full fence.
 RCCL_PARAM(CheapPostSendFenceOff, "CHEAP_POST_SEND_FENCE_OFF", 0);
 
@@ -2482,7 +2483,11 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
 #else
                                                                  false);
 #endif
-  INFO(NCCL_INIT, "Cheap post-send fence is %s (Simple%s)", comm->cheapPostSendFenceOff ? "OFF" : "ON",
+  // No local here: gotos above jump past this point.
+  INFO(NCCL_INIT, "Cheap post-send fence is %s (Simple%s)",
+       comm->cheapPostSendFenceOff == RCCL_POST_SEND_FENCE_CHEAP ? "ON" :
+       comm->cheapPostSendFenceOff != RCCL_POST_SEND_FENCE_GPU_SENDS ? "OFF" :
+       "chosen per launch: cheap for unregistered one-node collectives on kernel-to-kernel P2P only, else full",
        comm->cudaArch == 1250 ? " and LL128" : "; LL128 always uses the full fence");
 #if ENABLE_TDM_SIMPLE
   // gfx1250 only; the mover entry points are deleted elsewhere.

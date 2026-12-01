@@ -50,13 +50,28 @@ using u8_gptr = __attribute__((address_space(1))) uint8_t*;
 #define RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS 0
 #endif
 
-// skip_fence for Simple post-send. Without the builtins, only an
-// unregistered collective (registeredOrP2p == false) may use the cheap fence.
-#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
-#define RCCL_USE_CHEAP_POST_SEND_FENCE(cheapOff, registeredOrP2p) (!(cheapOff))
-#else
-#define RCCL_USE_CHEAP_POST_SEND_FENCE(cheapOff, registeredOrP2p) (!(cheapOff) && !(registeredOrP2p))
-#endif
+// Values of comm.cheapPostSendFenceOff. Code that reads it as a bool takes the full fence for any non-zero value.
+#define RCCL_POST_SEND_FENCE_CHEAP 0
+#define RCCL_POST_SEND_FENCE_FULL 1
+// gfx950 auto: the kernel decides per block, see rcclUseCheapPostSendFence().
+#define RCCL_POST_SEND_FENCE_GPU_SENDS 2
+
+// skip_fence for Simple post-send.
+// RCCL_POST_SEND_FENCE_CHEAP without the builtins: only an unregistered
+// collective (registeredOrP2p == false) may use the cheap fence.
+// RCCL_POST_SEND_FENCE_GPU_SENDS: needs the builtins, an unregistered
+// collective (registeredOrSendRecv == false) and gpuSends: no proxy or copy
+// engine serves a send connection of the communicator or any connection of
+// the block (RCCL_DEV_FLAG_GPU_SENDS and ncclBlockConnsGpuProduced()).
+__host__ __device__ constexpr bool rcclUseCheapPostSendFence(bool haveBuiltins, int cheapOff, bool registeredOrP2p,
+                                                             bool registeredOrSendRecv, bool gpuSends) {
+  if (cheapOff == RCCL_POST_SEND_FENCE_CHEAP) return haveBuiltins || !registeredOrP2p;
+  if (cheapOff == RCCL_POST_SEND_FENCE_GPU_SENDS) return haveBuiltins && gpuSends && !registeredOrSendRecv;
+  return false;
+}
+#define RCCL_USE_CHEAP_POST_SEND_FENCE(cheapOff, registeredOrP2p, registeredOrSendRecv, gpuSends) \
+  rcclUseCheapPostSendFence(RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS, (cheapOff), (registeredOrP2p),     \
+                            (registeredOrSendRecv), (gpuSends))
 
 // Point-to-point has no collective work. Registered IPC/NVLS (regUsed) and
 // network (netRegUsed) buffers are cacheable, so both keep the full fence
@@ -64,6 +79,14 @@ using u8_gptr = __attribute__((address_space(1))) uint8_t*;
 template <typename CollWork>
 __host__ __device__ inline bool rcclSimplePostSendRegisteredOrP2p(const CollWork* collWork) {
   return collWork == nullptr || collWork->regUsed || collWork->netRegUsed;
+}
+
+// ncclSend/ncclRecv (p2p) and registered buffers keep the full fence under
+// RCCL_POST_SEND_FENCE_GPU_SENDS. A collective primitive built without
+// collWork cannot be in a registered mode.
+template <typename CollWork>
+__host__ __device__ constexpr bool rcclSimplePostSendRegisteredOrSendRecv(bool p2p, const CollWork* collWork) {
+  return p2p || (collWork != nullptr && (collWork->regUsed || collWork->netRegUsed));
 }
 
 #ifdef __HIP_DEVICE_COMPILE__

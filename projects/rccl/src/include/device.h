@@ -674,6 +674,22 @@ struct alignas(16) ncclDevChannel {
   uint64_t workCounter;
 };
 
+// RCCL: gpuSends of rcclUseCheapPostSendFence() for one Simple block. False for a block that does not send, and
+// for a block with a send or receive connection that is not GPU-produced or a send connection with a connFifo.
+__host__ __device__ inline bool ncclBlockConnsGpuProduced(const struct ncclDevChannel* channel, int const* sendPeers,
+                                                          int nsend, int connIndexSend, int const* recvPeers,
+                                                          int nrecv, int connIndexRecv) {
+  bool gpu = nsend > 0;
+  for (int i = 0; i < nsend; i++) {
+    const struct ncclConnInfo* send = &channel->peers[sendPeers[i]]->send[connIndexSend];
+    gpu &= (send->flags & NCCL_GPU_PRODUCER) != 0 && send->connFifo == nullptr;
+  }
+  for (int i = 0; i < nrecv; i++) {
+    gpu &= (channel->peers[recvPeers[i]]->recv[connIndexRecv].flags & NCCL_GPU_PRODUCER) != 0;
+  }
+  return gpu;
+}
+
 #define MAX_PROFILER_EVENTS_PER_CHANNEL 64
 struct ncclDevProfiler {
   struct {
@@ -720,7 +736,7 @@ struct ncclKernelComm {
   bool p2pCrossClique;
   int isAllNvlink;
   int p2pnChannelsPerPeer;
-  int cheapPostSendFenceOff; // RCCL: true if cheap post-peer fence is disabled (comm-global)
+  int cheapPostSendFenceOff; // RCCL: RCCL_POST_SEND_FENCE_* (comm-global)
 #if ENABLE_TDM_SIMPLE
   int tdmSimpleEnable; // RCCL: route copy-shaped SIMPLE slices through the TDM mover
   int tdmSimpleReduceEnable; // RCCL: route reduction-shaped SIMPLE slices through the TDM mover
@@ -806,6 +822,7 @@ __device__ __forceinline__ int ncclChannelMaskNthChannelId(struct channelMasks c
 
 #define RCCL_DEV_FLAG_PROFILER 0x1 // profiler plugin loaded
 #define RCCL_DEV_FLAG_PROGRESS 0x2 // comm->deviceCountersBlock is allocated iff device progress counters are enabled
+#define RCCL_DEV_FLAG_GPU_SENDS 0x4 // rcclCommGpuSendsOnly() held when the plan was finished
 
 struct alignas(16) ncclDevKernelArgs {
   struct ncclKernelComm* comm;
