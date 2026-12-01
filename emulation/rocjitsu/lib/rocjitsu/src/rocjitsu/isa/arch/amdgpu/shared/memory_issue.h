@@ -125,12 +125,14 @@ struct MemoryIssueInfo {
   /// @pre arch and mnemonic describe the instruction that supplied this metadata.
   [[nodiscard]] MemoryIssueInfo for_exec_zero(rocjitsu::IsaFamily arch,
                                               std::string_view mnemonic) const {
-    if (!exec_masked || arch_is_rdna(arch))
+    if (!exec_masked || arch_is_rdna(arch)) {
       return *this;
+    }
     MemoryIssueInfo result;
     result.exec_masked = exec_masked;
-    if (arch != rocjitsu::IsaFamily::Cdna5 && !arch_is_cdna_4_or_lower(arch))
+    if (arch != rocjitsu::IsaFamily::Cdna5 && !arch_is_cdna_4_or_lower(arch)) {
       return result;
+    }
     const bool lds = mnemonic.starts_with("ds_");
     const bool flat = mnemonic.starts_with("flat_");
     for (const MemoryCounterObligation obligation : counter_obligations()) {
@@ -142,8 +144,9 @@ struct MemoryIssueInfo {
                                          counter == WaitCounterType::ASYNCCNT ||
                                          counter == WaitCounterType::TENSORCNT ||
                                          (counter == WaitCounterType::VMCNT && !flat));
-      if (counts)
+      if (counts) {
         result.counter_obligations_[result.num_counter_obligations_++] = obligation;
+      }
     }
     return result;
   }

@@ -2240,19 +2240,16 @@ void MemoryWaitScoreboard::xcnt_ordered_write(RegisterRef reg, uint64_t lanes, u
   }
 }
 
-bool MemoryWaitScoreboard::counts_memory_counter(const Instruction &inst, const Wavefront &wave,
+bool MemoryWaitScoreboard::counts_with_zero_exec(const Instruction &inst, rocjitsu::IsaFamily arch,
                                                  WaitCounterKind counter) {
   // Replay-source lifetime is independent of completion-counter occupancy.
-  if (counter == WaitCounterKind::X)
+  if (arch != rocjitsu::IsaFamily::Cdna5 || counter == WaitCounterKind::X) {
     return true;
+  }
   const MemoryIssueInfo *info = inst.amdgpu_memory_issue_info();
-  if (!info)
+  if (!info || !info->exec_masked) {
     return true;
-  const rocjitsu::IsaFamily arch = wave.cu().arch();
-  if (arch != rocjitsu::IsaFamily::Cdna5)
-    return true;
-  if (!info->exec_masked || wave.memory_exec(inst) != 0)
-    return true;
+  }
   const MemoryIssueInfo counted = info->for_exec_zero(arch, inst.mnemonic());
   const WaitcntModel model = waitcnt_model(arch).value();
   return std::ranges::any_of(
@@ -2262,7 +2259,7 @@ bool MemoryWaitScoreboard::counts_memory_counter(const Instruction &inst, const 
 }
 
 void MemoryWaitScoreboard::before(const Instruction &inst, rocjitsu::IsaFamily arch,
-                                  uint64_t exec, const Wavefront *wave) {
+                                  uint64_t exec) {
   using namespace waitcheck_detail;
   // Most kernels wait well before a queue is full. Avoid classifying the
   // incoming instruction twice unless some ordered class can force progress.
@@ -2279,7 +2276,7 @@ void MemoryWaitScoreboard::before(const Instruction &inst, rocjitsu::IsaFamily a
     auto &events = classification_scratch_;
     if (WaitcheckTarget::classify_events_into(inst, arch, events).succeeded()) {
       for (const auto &event : events) {
-        if (wave && !counts_memory_counter(inst, *wave, event.counter)) {
+        if (exec == 0 && !counts_with_zero_exec(inst, arch, event.counter)) {
           continue;
         }
         // Fixed-domain FLAT reserves both counter slots before reading its address.

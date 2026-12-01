@@ -2481,8 +2481,9 @@ TEST_F(Gfx1250CounterCapacityRaceTest, PartialLoadcntWaitCountsTypeMismatchedExe
 
 TEST_F(Gfx1250CounterCapacityRaceTest, TypeMismatchedBufferLoadHoldsALoadcntSlot) {
   vmem_load(0, /*vgpr=*/0);
-  for (int index = 0; index < kCapacity - 2; ++index)
+  for (int index = 0; index < kCapacity - 2; ++index) {
     vmem_load(0, /*vgpr=*/1);
+  }
   ASSERT_NO_FATAL_FAILURE(buffer_load(0, /*vgpr=*/2, /*type=*/2));
   vmem_load(0, /*vgpr=*/1);
   EXPECT_FALSE(vgpr_read(0, 0));
@@ -2490,8 +2491,9 @@ TEST_F(Gfx1250CounterCapacityRaceTest, TypeMismatchedBufferLoadHoldsALoadcntSlot
 
 TEST_F(Gfx1250CounterCapacityRaceTest, ExecZeroTypeMismatchedBufferLoadHoldsALoadcntSlot) {
   vmem_load(0, /*vgpr=*/0);
-  for (int index = 0; index < kCapacity - 2; ++index)
+  for (int index = 0; index < kCapacity - 2; ++index) {
     vmem_load(0, /*vgpr=*/1);
+  }
   ASSERT_NO_FATAL_FAILURE(buffer_load(0, /*vgpr=*/2, /*type=*/2, /*exec=*/0));
   vmem_load(0, /*vgpr=*/1);
   EXPECT_FALSE(vgpr_read(0, 0));

@@ -79,10 +79,9 @@ and race plugin share this EXEC-zero filter. For example,
 even while ASYNCcnt is nonzero. It must not force progress on ASYNCcnt at
 admission or add a position that a later partial wait could use. This
 qualification is independent of descriptor TYPE and its suppressed data effects.
-RDNA retains its counter positions. On CDNA1–4, ordinary VMEM and LDS instructions with EXEC
-zero retain positions behind pending operations, so partial waits and counter
-capacity still prove completion of older results. Generic FLAT retains the
-address-dependent accounting described above.
+RDNA retains its counter positions. On CDNA1–4, the core counts ordinary
+VMEM and LDS instructions issued with EXEC zero behind pending operations,
+so partial waits and counter capacity still prove completion of older results.
 
 GFX12 block transfers use their issue-time M0 DWORD mask for register dependencies.
 Disabled load destinations and store-data words do not require completion or replay

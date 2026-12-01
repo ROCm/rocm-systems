@@ -1075,7 +1075,8 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
                                   {}, obligations, memoryOrder);
         return;
       }
-      if (arch == rocjitsu::IsaFamily::Cdna5 && wf.exec() != 0 && !routed && !is_buffer_load(inst)) {
+      if (arch == rocjitsu::IsaFamily::Cdna5 && wf.exec() != 0 && !routed &&
+          !is_buffer_load(inst)) {
         return;
       }
       const bool local = access.route == amdgpu::MemoryRoute::LOCAL;
@@ -1085,9 +1086,10 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
             local ? MemoryEventType::LDS_TO_VGPR : MemoryEventType::GLOBAL_TO_VGPR;
         const auto reg_store =
             local ? MemoryEventType::VGPR_TO_LDS : MemoryEventType::VGPR_TO_GLOBAL;
-        const bool unconditional =
-            gfx10 || issued.counts_with_empty_exec || (routed && issue_both) ||
-            (arch == rocjitsu::IsaFamily::Cdna5 && (wf.exec() != 0 || !rs->getWaveMemoryEvents().empty()));
+        const bool unconditional = gfx10 || issued.counts_with_empty_exec ||
+                                   (routed && issue_both) ||
+                                   (arch == rocjitsu::IsaFamily::Cdna5 &&
+                                    (wf.exec() != 0 || !rs->getWaveMemoryEvents().empty()));
         for (const auto &obligation : counted.counter_obligations()) {
           if (!unconditional && !rs->hasPendingCounter(obligation.wait_counter_type())) {
             continue;
@@ -1760,8 +1762,7 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
       if (!info->exec_masked || wf.exec() != 0 || arch_is_rdna(arch)) {
         admitted = s->race_state->prepareForMemoryIssue(*info);
       } else if (exec_zero_memory_issue_counts(arch)) {
-        admitted = s->race_state->prepareForMemoryIssue(
-            info->for_exec_zero(arch, inst.mnemonic()));
+        admitted = s->race_state->prepareForMemoryIssue(info->for_exec_zero(arch, inst.mnemonic()));
       }
     }
     if (admitted.failed()) {

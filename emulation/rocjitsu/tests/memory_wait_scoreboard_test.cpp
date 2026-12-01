@@ -2697,9 +2697,10 @@ TEST(MemoryWaitExecutionTest, BufferTypeMismatchRetainsLoadcntWithoutWritingData
   // Exercise admission at capacity, occupancy before a later admission, and
   // occupancy used by a partial wait. A wait allowing both loads keeps the
   // first result pending, even when the second load produces no data.
-  for (std::string_view scenario : {"admission", "retention", "partial wait", "insufficient wait"})
-    for (uint32_t type : {0u, 2u})
-      for (bool zero_exec : {false, true})
+  for (std::string_view scenario :
+       {"admission", "retention", "partial wait", "insufficient wait"}) {
+    for (uint32_t type : {0u, 2u}) {
+      for (bool zero_exec : {false, true}) {
         for (bool xcnt : {false, true}) {
           SCOPED_TRACE(std::format("scenario={} type={} zero_exec={} xcnt={}", scenario, type,
                                    zero_exec, xcnt));
@@ -2724,26 +2725,31 @@ TEST(MemoryWaitExecutionTest, BufferTypeMismatchRetainsLoadcntWithoutWritingData
           const unsigned initial_loads = scenario == "admission"   ? capacity
                                          : scenario == "retention" ? capacity - 1
                                                                    : 1;
-          for (unsigned i = 0; i < initial_loads; ++i)
+          for (unsigned i = 0; i < initial_loads; ++i) {
             load(i);
-          if (zero_exec)
+          }
+          if (zero_exec) {
             append_instruction(code,
                                cdna5::build_sop1(cdna5::kSMovB64Sop1, {.ssrc0 = 128, .sdst = 126}));
+          }
           append_instruction(
               code, cdna5::build_vbuffer(cdna5::kBufferLoadB32Vbuffer,
                                          {.soffset = kModernNullSelector, .vdata = 64, .rsrc = 8}));
-          if (zero_exec)
+          if (zero_exec) {
             append_instruction(code,
                                cdna5::build_sop1(cdna5::kSMovB64Sop1, {.ssrc0 = 193, .sdst = 126}));
-          if (type != 0 || zero_exec)
+          }
+          if (type != 0 || zero_exec) {
             append_instruction(code,
                                cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 320, .vdst = 67}));
-          if (scenario == "retention")
+          }
+          if (scenario == "retention") {
             load(65);
-          else if (scenario == "partial wait")
+          } else if (scenario == "partial wait") {
             append_instruction(code, cdna5::build_sopp(cdna5::kSWaitLoadcntSopp, {.simm16 = 1}));
-          else if (scenario == "insufficient wait")
+          } else if (scenario == "insufficient wait") {
             append_instruction(code, cdna5::build_sopp(cdna5::kSWaitLoadcntSopp, {.simm16 = 2}));
+          }
           append_instruction(code,
                              cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 256, .vdst = 66}));
           append_instruction(code, S_ENDPGM_GFX12);
@@ -2769,16 +2775,19 @@ TEST(MemoryWaitExecutionTest, BufferTypeMismatchRetainsLoadcntWithoutWritingData
           EXPECT_EQ(sim.cu()->memory_wait_diagnostic_count(),
                     scenario == "insufficient wait" ? 1u : 0u);
         }
+      }
+    }
+  }
 }
 
 TEST(MemoryWaitExecutionTest, ExecZeroAsyncBarrierDoesNotAdmitOrOccupyAsynccnt) {
-  constexpr rj_code_arch_t arch = ROCJITSU_CODE_ARCH_CDNA5;
+  constexpr auto arch = rocjitsu::IsaFamily::Cdna5;
   constexpr WaitCounterKind counter = WaitCounterKind::Async;
   const util::FailureOr<uint32_t> maximum =
       WaitCounterPolicy::maximum_dependency_wait(arch, counter);
   ASSERT_TRUE(maximum.succeeded());
   const uint32_t capacity = maximum.value() + 1;
-  for (uint32_t pending : {1u, capacity})
+  for (uint32_t pending : {1u, capacity}) {
     for (uint64_t exec : {0u, 1u}) {
       SCOPED_TRACE(std::format("pending={} exec={}", pending, exec));
       GpuMemory memory("async_barrier_memory");
@@ -2801,25 +2810,27 @@ TEST(MemoryWaitExecutionTest, ExecZeroAsyncBarrierDoesNotAdmitOrOccupyAsynccnt) 
       DecodeResult inst = decoder->decode_window(words, 0, error.emitter());
       ASSERT_TRUE(inst.succeeded()) << error.message();
       MemoryWaitScoreboard &state = wave->ensure_memory_wait_scoreboard();
-      for (uint32_t index = 0; index < pending; ++index)
+      for (uint32_t index = 0; index < pending; ++index) {
         state.issue(counter);
+      }
       // CDNA5 ISA 3.2.2.1 permits skipping this LDS instruction when EXEC and
       // DScnt are zero, even with ASYNCcnt nonzero. Check admission separately
       // from issue so dropping only one of them cannot hide the other's effect.
-      state.before(*inst.value(), arch, wave);
+      state.before(*inst.value(), arch, wave->exec());
       EXPECT_EQ(state.outstanding(counter), exec == 0 ? pending : std::min(pending, capacity - 1));
       cu->track_memory_wait(*inst.value(), *wave);
       EXPECT_EQ(state.outstanding(counter), exec == 0 ? pending : std::min(pending + 1, capacity));
     }
+  }
 }
 
 TEST(MemoryWaitExecutionTest, ExecZeroIssueCountsForPartialWaitsAndCapacity) {
   for (rocjitsu::IsaFamily arch :
        {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3,
         rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Rdna3,
-        rocjitsu::IsaFamily::Rdna4})
-    for (bool lds : {false, true})
-      for (std::string_view scenario : {"admission", "retention", "partial wait"})
+        rocjitsu::IsaFamily::Rdna4}) {
+    for (bool lds : {false, true}) {
+      for (std::string_view scenario : {"admission", "retention", "partial wait"}) {
         for (bool issue_masked : {false, true}) {
           SCOPED_TRACE(std::format("arch={} lds={} scenario={} issue_masked={}", unsigned(arch),
                                    lds, scenario, issue_masked));
@@ -2839,44 +2850,46 @@ TEST(MemoryWaitExecutionTest, ExecZeroIssueCountsForPartialWaitsAndCapacity) {
           std::unique_ptr<Decoder> decoder = Decoder::create(arch);
           auto issue = [&](uint8_t dest) {
             std::vector<uint32_t> words;
-            if (arch == rocjitsu::IsaFamily::Cdna1)
+            if (arch == rocjitsu::IsaFamily::Cdna1) {
               append_instruction(words, lds ? cdna1::build_ds(cdna1::kDsReadB32Ds, {.vdst = dest})
                                             : cdna1::build_flat(cdna1::kFlatLoadDwordFlat,
                                                                 {.seg = 2, .vdst = dest}));
-            else if (arch == rocjitsu::IsaFamily::Cdna2)
+            } else if (arch == rocjitsu::IsaFamily::Cdna2) {
               append_instruction(words, lds ? cdna2::build_ds(cdna2::kDsReadB32Ds, {.vdst = dest})
                                             : cdna2::build_flat(cdna2::kFlatLoadDwordFlat,
                                                                 {.seg = 2, .vdst = dest}));
-            else if (arch == rocjitsu::IsaFamily::Cdna3)
+            } else if (arch == rocjitsu::IsaFamily::Cdna3) {
               append_instruction(words, lds ? cdna3::build_ds(cdna3::kDsReadB32Ds, {.vdst = dest})
                                             : cdna3::build_flat(cdna3::kFlatLoadDwordFlat,
                                                                 {.seg = 2, .vdst = dest}));
-            else if (arch == rocjitsu::IsaFamily::Cdna4)
+            } else if (arch == rocjitsu::IsaFamily::Cdna4) {
               append_instruction(words, lds ? cdna4::build_ds(cdna4::kDsReadB32Ds, {.vdst = dest})
                                             : cdna4::build_flat(cdna4::kFlatLoadDwordFlat,
                                                                 {.seg = 2, .vdst = dest}));
-            else if (arch == rocjitsu::IsaFamily::Rdna3)
+            } else if (arch == rocjitsu::IsaFamily::Rdna3) {
               append_instruction(words, lds ? rdna3::build_ds(rdna3::kDsLoadB32Ds, {.vdst = dest})
                                             : rdna3::build_flat(rdna3::kFlatLoadB32Flat,
                                                                 {.seg = 2, .vdst = dest}));
-            else if (arch == rocjitsu::IsaFamily::Cdna5) {
-              if (lds)
+            } else if (arch == rocjitsu::IsaFamily::Cdna5) {
+              if (lds) {
                 append_instruction(words, cdna5::build_vds(cdna5::kDsLoadB32Vds, {.vdst = dest}));
-              else
+              } else {
                 append_instruction(
                     words, cdna5::build_vglobal(cdna5::kGlobalLoadB32Vglobal, {.vdst = dest}));
+              }
             } else {
-              if (lds)
+              if (lds) {
                 append_instruction(words, rdna4::build_vds(rdna4::kDsLoadB32Vds, {.vdst = dest}));
-              else
+              } else {
                 append_instruction(
                     words, rdna4::build_vglobal(rdna4::kGlobalLoadB32Vglobal, {.vdst = dest}));
+              }
             }
             util::StringDiagnostic error;
             DecodeResult inst = decoder->decode_window(words, 0, error.emitter());
             ASSERT_TRUE(inst.succeeded()) << error.message();
             MemoryWaitScoreboard &state = wave->ensure_memory_wait_scoreboard();
-            state.before(*inst.value(), arch, wave->exec(), wave);
+            state.before(*inst.value(), arch, wave->exec());
             cu->track_memory_wait(*inst.value(), *wave);
             wave->pc += words.size() * sizeof(uint32_t);
           };
@@ -2890,8 +2903,9 @@ TEST(MemoryWaitExecutionTest, ExecZeroIssueCountsForPartialWaitsAndCapacity) {
                                                                     : 1;
           wave->set_exec(1);
           ASSERT_NO_FATAL_FAILURE(issue(2));
-          for (unsigned i = 1; i < initial_issues; ++i)
+          for (unsigned i = 1; i < initial_issues; ++i) {
             ASSERT_NO_FATAL_FAILURE(issue(3));
+          }
           wave->set_exec(0);
           if (issue_masked) {
             ASSERT_NO_FATAL_FAILURE(issue(4));
@@ -2903,14 +2917,18 @@ TEST(MemoryWaitExecutionTest, ExecZeroIssueCountsForPartialWaitsAndCapacity) {
             ASSERT_NO_FATAL_FAILURE(issue(5));
           }
           MemoryWaitScoreboard &state = wave->ensure_memory_wait_scoreboard();
-          if (scenario == "partial wait")
+          if (scenario == "partial wait") {
             state.wait(counter, 1);
+          }
           unsigned reports = 0;
           state.bind(0x1000, &reports,
                      [](void *p, const auto &) { ++*static_cast<unsigned *>(p); });
           state.access({RegClass::VGPR, 2, 1}, 1, 0xf, false);
           EXPECT_EQ(reports, issue_masked ? 0u : 1u);
         }
+      }
+    }
+  }
 }
 
 TEST(MemoryWaitExecutionTest, ReusedInstructionResolvesCurrentSourceAndDestinationBanks) {
