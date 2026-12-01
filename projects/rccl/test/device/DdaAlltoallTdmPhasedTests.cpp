@@ -4,16 +4,7 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// One-GPU tests for the peer-phased peer-major TDM AllToAll push (ddaAllToAllFabricTdmPushPeerPhased, behind
-// RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT). Every simulated rank owns its scratch, flag buffer, send and receive buffers on
-// GPU 0; one dispatch runs all ranks (blockIdx.y = rank) through ddaA2ATdmPushPeerPhasedBody, so they are co-resident
-// and push to each other's scratch. After every call the receive buffers must equal a host AllToAll bit for bit (the
-// default kernel's contract), nothing past the receive buffers or the slots may change, and the flag buffers must hold
-// what the host derives: per push block the launch's epoch in the slot of every phase's source rank, then the last
-// piece of each phase (q * pieces + nPieces - 1) in the slot of that phase's peer (a piece wins where both land in one
-// slot), toggle flags 0 and epoch cells at the next epoch. Held blocks and a held rank check that no push overtakes
-// an entry and no drain overtakes a piece. The host raises the abort flag after a watchdog, so a lost post fails a test
-// instead of hanging it.
+// One-GPU tests for the peer-phased TDM AllToAll push body: every simulated rank runs on GPU 0 (blockIdx.y = rank).
 
 #include <algorithm>
 #include <chrono>
@@ -39,6 +30,7 @@ using FlagType = FabricGpuBarrier::FlagType;
 constexpr int kTile = dda::common::kDdaA2ATdmTileBytes;
 constexpr int kUnroll = dda::common::kDdaA2ATdmWindowBytes / kTile;
 constexpr int kWave = dda::common::kDdaA2ATdmWave;
+// The host raises the abort flag after this, so a lost post fails a test instead of hanging it.
 constexpr auto kWatchdog = std::chrono::seconds(10);
 // How long a held block waits before the host releases it: ample time for every other block to run ahead.
 constexpr auto kHoldTime = std::chrono::milliseconds(100);
@@ -47,8 +39,7 @@ constexpr uint32_t kCanaryWord = 0xC5C5C5C5u;
 // Canary bytes after every scratch and receive buffer.
 constexpr size_t kTailBytes = 3 * kTile;
 
-// FabricGpuBarrier's layout (test/host/algorithms/dda/fabric/FabricGpuBarrierState.h); a barrier is built from it the
-// way FabricGpuBarrier::mallocAndInit would, without the fabric handle exchange one GPU does not need.
+// FabricGpuBarrier's layout, filled as mallocAndInit would, minus the fabric handle exchange one GPU does not need.
 struct BarrierImage {
   int nBlocks;
   int selfRank;
@@ -67,10 +58,7 @@ struct RankArgs {
   FabricGpuBarrier barrier;
 };
 
-// Block `block` of rank `rank` waits for *go before it enters the body. rank < 0: no hold. block < 0 holds the whole
-// rank: its block 0 waits for *go, counts in *violations every word of the first scanWords of its scratch that is no
-// longer the canary (no peer may write there before the rank posts its entries), then sets *release for its other
-// blocks.
+// Block `block` of rank `rank` waits for *go before the body; rank < 0: no hold. block < 0 holds the whole rank.
 struct Hold {
   int rank;
   int block;
@@ -86,6 +74,7 @@ phasedAllRanks(uint8_t* const* scratch, const RankArgs* ranks, size_t bytesPerRa
                unsigned pieces, unsigned drain, int groups, Hold hold) {
 #if TDM_SUPPORTED
   const int rank = static_cast<int>(blockIdx.y);
+  // A held rank's block 0 counts non-canary words of its scratch in *violations (no push may land before its entries).
   const bool wholeRank = rank == hold.rank && hold.block < 0;
   if (wholeRank && blockIdx.x != 0) {
     if (threadIdx.x == 0) {
@@ -176,8 +165,7 @@ private:
   uint32_t* host_ = nullptr;
 };
 
-// Waits for the stream, raising the abort flag after `limit`; returns true if it had to. Never abandons a running
-// kernel: its buffers are freed only after it returns.
+// Waits for the stream, raising the abort flag after `limit`; true if it had to. A running kernel is never abandoned.
 bool waitOrAbort(hipStream_t stream, AbortFlag& abort, std::chrono::milliseconds limit) {
   const auto start = std::chrono::steady_clock::now();
   bool fired = false;
@@ -229,8 +217,7 @@ protected:
 
   int PushBlocks() const { return shape_.nRanks * shape_.blocksPerPeer; }
 
-  // Buffers of every rank for chunks of up to maxBytesPerRank, and zeroed flag buffers of the production size for the
-  // grid (toggle flags, epoch flags, epoch cells).
+  // Every rank's buffers for chunks up to maxBytesPerRank, and zeroed flag buffers of the production size for the grid.
   void Build(const PhasedShape& s, size_t maxBytesPerRank) {
     ASSERT_GT(s.drain, 0u);
     ASSERT_LE(s.drain, static_cast<unsigned>(s.blocksPerPeer));
@@ -299,9 +286,7 @@ protected:
     HIP_CHECK(hipGetLastError());
   }
 
-  // Epoch of the next launch, as epochBegin reads it: 1 on zeroed cells, then epoch + maxPhases * pieces + 2 per
-  // launch. Also advances the expected flags by what one call of bytesPerRank posts; slots this call does not post to
-  // keep the earlier calls' values.
+  // Next epoch as epochBegin reads it (1, then + maxPhases * pieces + 2 per launch) and the flags one call posts.
   void Advance(size_t bytesPerRank, unsigned pieces, int groups) {
     using dda::common::ddaA2ATdmPhaseGroup;
     using dda::common::ddaA2ATdmPhaseOffset;
@@ -323,7 +308,7 @@ protected:
         const int g = ddaA2ATdmPhaseGroup(n, groups, (blk - bpp) / bpp);
         const int phases = ddaA2ATdmPhases(n, groups, g);
         const FlagType last = static_cast<FlagType>(Pieces(bytesPerRank, pieces, phases * bpp) - 1);
-        // The entries first, then the pieces: where both land in one slot the piece is the final value.
+        // Entries (the epoch), then each phase's last piece (q * pieces + nPieces - 1): a shared slot ends on it.
         for (int q = 0; q < phases; ++q) {
           expFlags_[(s - ddaA2ATdmPhaseOffset(groups, g, q) + n) % n][epochIdx(s, blk)] = epoch_;
         }
@@ -338,8 +323,7 @@ protected:
     }
   }
 
-  // Receive buffers equal the host AllToAll of call `call`; canaries after them and after the slots are intact; flags
-  // equal the host model.
+  // Receive buffers equal the host AllToAll bit for bit, canaries past buffers and slots hold, flags match the model.
   void Check(size_t bytesPerRank, int call) {
     const int n = shape_.nRanks;
     for (int r = 0; r < n; ++r) {
@@ -427,25 +411,31 @@ protected:
 // 1 MiB + 48 B per peer: 129 tiles, a partial last tile.
 constexpr size_t kChunk = (1 << 20) + 48;
 
-// Four ranks, two groups: group 0 pushes offsets 1 then 3, group 1 offset 2. Offset 2 sends its entry and its pieces to
-// one rank and slot (2k = n), and offset 1's entry shares a slot with offset 3's pieces (1 + 3 = n): entries go first.
+// Four ranks, two groups (offsets 1, 3 and 2): offsets 2 + 2 and 1 + 3 sum to n, so entries share slots with pieces.
 TEST_F(DdaAlltoallTdmPhased, FourRanksTwoGroupsEntriesAndPiecesShareSlots) {
   Build({/*nRanks=*/4, /*blocksPerPeer=*/2, /*drain=*/2, /*warps=*/2}, kChunk);
   ASSERT_FALSE(HasFatalFailure());
   RunOnce(kChunk, 3, /*groups=*/2, 0);
 }
 
-// The default (nRanks - 1) / 2 = 1 group at 3 and 4 ranks; at 3 each entry shares a slot with the other phase's pieces.
-TEST_F(DdaAlltoallTdmPhased, ThreeRanksDefaultOneGroup) {
+// One group (an explicit K = 1) at 3 and 4 ranks; at 3 each entry shares a slot with the other phase's pieces.
+TEST_F(DdaAlltoallTdmPhased, ThreeRanksOneGroup) {
   Build({3, 2, 1, 2}, kChunk);
   ASSERT_FALSE(HasFatalFailure());
   RunOnce(kChunk, 3, 1, 0);
 }
 
-TEST_F(DdaAlltoallTdmPhased, FourRanksDefaultOneGroup) {
+TEST_F(DdaAlltoallTdmPhased, FourRanksOneGroup) {
   Build({4, 2, 2, 2}, kChunk);
   ASSERT_FALSE(HasFatalFailure());
   RunOnce(kChunk, 2, 1, 0);
+}
+
+// Eight ranks, the default nRanks / 2 = 4 groups: offsets 1-4 then 5-7; offset 4 shares its own slot (4 + 4 = n).
+TEST_F(DdaAlltoallTdmPhased, EightRanksDefaultFourGroups) {
+  Build({8, 1, 1, 2}, kChunk);
+  ASSERT_FALSE(HasFatalFailure());
+  RunOnce(kChunk, 2, 4, 0);
 }
 
 // Five ranks, one group: each push block streams one destination at a time (four phases per block), one drain block
@@ -463,8 +453,7 @@ TEST_F(DdaAlltoallTdmPhased, SixRanksUnevenGroups) {
   RunOnce(kChunk, 4, 2, 0);
 }
 
-// Seventeen ranks on one-wave blocks with 8 (the default (nRanks - 1) / 2), 3 and 15 groups on the same flags: the
-// slots of a block change peers between calls, and every call must still see only its own epoch.
+// 17 ranks, one-wave blocks, 8 (the default), 3 and 15 groups on one set of flags: each call sees only its own epoch.
 TEST_F(DdaAlltoallTdmPhased, SeventeenRanksOneWaveBlocks) {
   Build({17, 1, 1, 1}, 8 * 1024 + 16);
   ASSERT_FALSE(HasFatalFailure());
@@ -478,8 +467,7 @@ TEST_F(DdaAlltoallTdmPhased, SeventeenRanksOneWaveBlocks) {
   }
 }
 
-// Repeated calls of different sizes, piece counts and groups on the same flags: each call's epoch span is larger than
-// any value the previous call posted.
+// Calls of other sizes, piece counts and groups on the same flags: each epoch starts above the last call's posts.
 TEST_F(DdaAlltoallTdmPhased, RepeatedCallsOfDifferentSizesPiecesAndGroups) {
   const size_t sizes[] = {kChunk, 160 << 10, (3 << 20) + 16, 16, kChunk};
   const unsigned pieces[] = {1, 2, 3, 1, 32};
@@ -520,8 +508,7 @@ TEST_F(DdaAlltoallTdmPhased, FourRanksGraphReplays) {
   HIP_EXPECT(hipGraphDestroy(graph));
 }
 
-// Rank 1's first push block of group 0 is held at launch: its peers' pushes into rank 1 wait for its entries, the drain
-// blocks of its peers wait for its pieces of both phases, and the call still ends with every byte in place.
+// Rank 1's first group-0 push block is held: peers wait for its entries and pieces, and every byte still lands.
 TEST_F(DdaAlltoallTdmPhased, HeldPushBlockDelaysOnlyItsWork) {
   Build({5, 2, 1, 2}, kChunk);
   ASSERT_FALSE(HasFatalFailure());
@@ -536,8 +523,7 @@ TEST_F(DdaAlltoallTdmPhased, HeldPushBlockDelaysOnlyItsWork) {
   Check(kChunk, 0);
 }
 
-// Every block of rank 2 is held: no peer may push into rank 2's scratch before its blocks post their entries, so the
-// scratch is still all canary when its block 0 is released. The call must still finish and check.
+// All of rank 2 is held: its scratch must still be canary when released (no early push), and the call must finish.
 TEST_F(DdaAlltoallTdmPhased, NoPushLandsBeforeTheLateRanksEntry) {
   Build({5, 2, 1, 2}, kChunk);
   ASSERT_FALSE(HasFatalFailure());
