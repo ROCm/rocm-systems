@@ -305,13 +305,6 @@ inline std::pair<dim3, dim3> getGridAndBlockDims(size_t count, int typeSize, siz
   return std::make_pair(blocks, threads);
 }
 
-// Per-rank staging slot size in scratch bytes, fixed at compile time so the
-// double-buffered layout is identical on every rank and call. The eligibility
-// checks derive their per-message caps from it.
-// Footprint = 2 banks * nRanks * (kDdaLLMaxBytes)
-// example: 128 MiB at 16 MiB for 4 ranks
-constexpr size_t kDdaLLMaxBytes = (size_t)(32) * 1024 * 1024;
-
 // Scratch is double buffered under a single epoch counter, so a bank is half of
 // it, floored to 128B so LL128 lines in bank 1 stay 128B-aligned. Every LL/LL128
 // tier that derives its slot stride from the bank rather than a fixed constant

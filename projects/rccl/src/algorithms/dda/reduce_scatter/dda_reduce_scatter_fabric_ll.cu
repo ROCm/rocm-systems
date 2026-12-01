@@ -145,14 +145,9 @@ bool ncclReduceScatterDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, 
   if (bytes % 16 != 0) {
     return false;
   }
-  // Slot holds kDdaLLRsMaxBytes of payload (stride = cap/8 packets).
-  if (bytes > dda::common::kDdaLLRsMaxBytes) {
-    return false;
-  }
-  // Bank 0 is [0, bankBytes). Bank 1 is [bankSize, bankSize + bankBytes).
-  const size_t bankBytes = dda::common::ddaLLRsBankBytes(comm->nRanks);
+  // One packet carries 8B of payload, so each peer's chunk has to fit the slot the bank gives it.
   const size_t bankSize = dda::common::ddaBankSize(comm->ddaRegionLL.bytes);
-  if (bankBytes > bankSize || bankSize + bankBytes > comm->ddaRegionLL.bytes) {
+  if ((bytes >> 3) > dda::common::ddaLLPeerSlotPkts(bankSize, comm->nRanks)) {
     return false;
   }
 
