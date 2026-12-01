@@ -95,6 +95,15 @@ extern std::function<ncclResult_t(void*, size_t, struct ncclComm*, bool, int)> g
 // fakes/nccl_device_core_fakes.h with the rest of the ncclTeam* family.)
 extern std::function<ncclResult_t(struct ncclComm*, int* /*cftSize*/, int* /*cftMcSize*/)> g_devrComputeCftSizes;
 
+// symTeamObtainUcLe / symTeamObtainMcLe create the CFT logical endpoints for a team. The last
+// argument is `counted`, which picks the counted or uncounted slot. Defaults succeed without
+// touching the team; hook them to observe which slot symTeamObtain asks for.
+using DevrSymTeamObtainLeFn = std::function<ncclResult_t(struct ncclComm*, struct ncclDevrTeam*,
+                                                         struct ncclDevrState*, bool* /*needBarrier*/,
+                                                         bool /*counted*/)>;
+extern DevrSymTeamObtainLeFn g_devrSymTeamObtainUcLe;
+extern DevrSymTeamObtainLeFn g_devrSymTeamObtainMcLe;
+
 extern std::function<ncclResult_t(struct ncclComm*)> g_devrRmaProxyConnectOnce;
 extern std::function<ncclResult_t(struct ncclComm*, void*, size_t, void*[NCCL_GIN_MAX_CONNECTIONS])>
     g_devrRmaProxyRegister;

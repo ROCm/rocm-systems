@@ -174,6 +174,109 @@ struct ApertureWords {
   }
 };
 
+// Track bytes that hold one value across the current EXEC lanes. The
+// original-entry whitelist excludes VGPR bank and indexing mode changes.
+class BlockUniformBytes {
+public:
+  UniformStoreProof store_proof(const Instruction &store, const NativeLdsAccess &site) const {
+    if (site.origin != AccessOrigin::Native || site.kind != AccessKind::Write ||
+        site.lds_ranges.shape != LdsRangeShape::Single)
+      return UniformStoreProof::None;
+    // The native classifier checked the ADDR and DATA0 allocation and tuple
+    // widths. The decoder identifies the selected DATA0 bytes in each word.
+    const Operand &payload = *store.src_operand(1);
+    const RegisterRef address = *store.src_operand(0)->decoded_vgpr();
+    const RegisterRef data = *payload.decoded_vgpr();
+    const unsigned selected = payload.register_byte_mask();
+    return uniform_bytes(address) == 0xf && selected && (uniform_bytes(data) & selected) == selected
+               ? UniformStoreProof::BlockLocalBroadcast
+               : UniformStoreProof::None;
+  }
+
+  void transfer(const Instruction &inst, const InstDefUse &effects) {
+    if (writes_execution_mask(inst) && !intersects_execution_mask(inst))
+      bytes_ = {};
+    const std::optional<RegisterRef> dst =
+        inst.num_dst_operands() ? inst.dst_operand(0)->decoded_vgpr() : std::nullopt;
+    // Read the old destination or an aliased shift source before killing defs.
+    const unsigned derived = dst ? defined_bytes(inst, *dst) : 0;
+    for (unsigned byte = 0; byte < bytes_.size(); ++byte) {
+      bytes_[byte] -= effects.defs;
+      if (effects.conditional_vgpr_def)
+        bytes_[byte].erase(*effects.conditional_vgpr_def);
+      if (derived & (1u << byte))
+        bytes_[byte].expand(*dst);
+    }
+  }
+
+private:
+  unsigned uniform_bytes(RegisterRef reg) const {
+    unsigned mask = 0;
+    for (unsigned byte = 0; byte < bytes_.size(); ++byte) {
+      if (bytes_[byte].contains(reg))
+        mask |= 1u << byte;
+    }
+    return mask;
+  }
+
+  unsigned defined_bytes(const Instruction &inst, RegisterRef dst) const {
+    if (inst.has_d16_memory_data() &&
+        inst.amdgpu_memory_addressing() == amdgpu::MemoryAddressing::Lds &&
+        inst.amdgpu_memory_kind() == amdgpu::MemoryKind::Load && dst.width == 1) {
+      amdgpu::RegisterModifiers modifiers;
+      inst.amdgpu_register_modifiers(modifiers);
+      // The other half is preserved or cleared uniformly on SRAM-ECC targets.
+      // Neither case introduces variation into a previously uniform byte.
+      return uniform_bytes(dst) & ~modifiers.memory_result_bytes;
+    }
+    // Only plain four-byte vector operations have these lane and operand
+    // semantics; extended encodings can select other lanes or partial bytes.
+    if (inst.size() != 4 || dst.width != 1)
+      return 0;
+    using Op = amdgpu::Operation;
+    switch (inst.amdgpu_operation()) {
+    case Op::V_MOV_B32: {
+      const Operand &source = *inst.src_operand(0);
+      const std::optional<RegisterRef> reg = source.to_register_ref();
+      return source.const_value() || (reg && reg->cls == RegClass::SGPR) ? 0xf : 0;
+    }
+    case Op::V_LSHLREV_B32:
+    case Op::V_LSHRREV_B32: {
+      const std::optional<RegisterRef> source = inst.src_operand(1)->decoded_vgpr();
+      if (!source || source->width != 1 || inst.src_operand(0)->const_value() != 8)
+        return 0;
+      const unsigned input = uniform_bytes(*source);
+      return inst.amdgpu_operation() == Op::V_LSHLREV_B32 ? (input << 1) & 0xf : input >> 1;
+    }
+    default:
+      return 0;
+    }
+  }
+
+  static bool intersects_execution_mask(const Instruction &inst) {
+    using Op = amdgpu::Operation;
+    const std::optional<RegisterRef> dst =
+        inst.num_dst_operands() ? inst.dst_operand(0)->to_register_ref() : std::nullopt;
+    switch (inst.amdgpu_operation()) {
+    case Op::S_AND_SAVEEXEC_B32:
+    case Op::S_AND_SAVEEXEC_B64:
+      // A separate SGPR destination receives the saved mask.
+      return dst && dst->cls == RegClass::SGPR;
+    case Op::S_AND_B32:
+    case Op::S_AND_B64:
+      // The intersection must read the same EXEC bits it writes. Copying
+      // bits from exec_lo into exec_hi could activate different lanes.
+      return dst && dst->cls == RegClass::EXEC &&
+             (dst == inst.src_operand(0)->to_register_ref() ||
+              dst == inst.src_operand(1)->to_register_ref());
+    default:
+      return false;
+    }
+  }
+
+  std::array<RegisterSet, 4> bytes_;
+};
+
 struct FlatPointers {
   ApertureWords shared, non_group, selected;
   void transfer(const Instruction &inst, const InstDefUse &effects, ExecState exec) {
@@ -255,6 +358,7 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
       return reject(error, InputErrorCode::UnsupportedFlow, "original control flow is not closed",
                     block->start_offset());
     }
+    BlockUniformBytes uniform; // No definitions flow across a branch, call, or backedge.
     FlatPointers aperture;
     if (block->start_offset() == program.kernel.entry_text_offset &&
         block->predecessors().empty()) {
@@ -318,6 +422,10 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
         latest = &instruction;
       }
       const InstDefUse effects(instruction, program.wave_size);
+      if (program.accesses.size() != previous_accesses)
+        program.accesses.back().uniform_store_proof =
+            uniform.store_proof(instruction, program.accesses.back());
+      uniform.transfer(instruction, effects);
       aperture.transfer(instruction, effects, exec.before(instruction));
       used |= effects.uses;
       used |= effects.defs;

@@ -84,10 +84,28 @@ gfx950 unscaled OCP FP8/BF8 widening (`v_cvt_{f32,pk_f32}_{fp8,bf8}_gfx950`),
 narrowing (`v_cvt_{pk,sr}_{fp8,bf8}_f32_gfx950`), and BF16/FP16 conversion
 (`v_cvt_f32_bf16_gfx950`, `v_cvt_{pk,sr}_{bf16,f16}_f32_gfx950`) entry points
 are calibrated against MI350X hardware captures and accept mode 2; gfx950
-signed-byte dense MFMA and sparse SMFMAC entry points saturate signed
-accumulation per hardware pass under `RJ_ARITH_FP16_OVFL` and ignore
-`CBSZ`/`ABID`/`BLGP` on single-batch dense forms while unsuffixed shared forms
-preserve gfx942 behavior.
+VALU FP16/FP32/FP64/packed arithmetic, rounding, exponent/mantissa, half MAD/MAC
+and `TRIG_PREOP_F64` (`_gfx950`, plus the VOP3/register FP32/FP16 FMA/binary/
+exponent bindings on `cdna4`) are likewise calibrated against MI350X captures in
+Compatibility and mode 2 (unbounded-exponent FP16 tininess, IEEE-gated sNaN
+preservation, negative quiet NaN on invalid FP16 operations, two-step flushed
+half MAD/MAC, `[31:16]` preservation on `V_FMA_F16`/`V_MAD_F16` vs zero-extension
+on `V_FMA_LEGACY_F16`/`V_MAD_LEGACY_F16`/`V_MAC_F16`, and the 1184-bit `TRIG_PREOP`
+table, while keeping mode 3, uncaptured DPP/SDWA, and literal `FMAAK`/`FMAMK`/
+`MADAK`/`MADMK` rejected in strict modes); gfx950 signed-byte dense MFMA and
+sparse SMFMAC entry points saturate signed accumulation per hardware pass under
+`RJ_ARITH_FP16_OVFL` and ignore `CBSZ`/`ABID`/`BLGP` on single-batch dense forms
+while unsuffixed shared forms preserve gfx942 behavior.
+
+gfx950 FP16 SFU (`v_{rcp,rsq,sqrt,exp,log,sin,cos}_f16_gfx950`), FP32 SFU
+(`v_{rcp,rcp_iflag,rsq,sqrt,exp,log,sin,cos}_f32_gfx950`), FP64 TRANS
+(`v_{rcp,rsq,sqrt}_f64_gfx950`), and IEEE division helpers
+(`v_div_scale_{f32,f64}_gfx950`, `v_div_fmas_{f32,f64}_gfx950`, and
+`v_div_fixup_{f16,legacy_f16,f32,f64}_gfx950`) are calibrated against MI350X
+hardware captures and accept mode 2 (plus mode 3 on unmodified `DIV_SCALE`,
+which has no architectural FP-status output), while uncaptured SDWA encodings,
+legacy `V_{EXP,LOG}_LEGACY_F32`, `DIV_SCALE` `OMOD`/`CLAMP`, and uncaptured
+effective `OMOD` paths remain rejected in strict mode 2.
 
 ### Matrix instructions
 
@@ -104,10 +122,20 @@ model contributed in #14809 for both `FP16_OVFL` clear and set (flushing NaN to
 +0.0 and clamping +-Inf to +-MAX_FLOAT after each internal K-step). Exact modes
 use that model; exact-allow-Loose falls back outside its qualified controls.
 All-negative-zero sums (+0), negative subnormal underflow to +0, subnormal C
-preservation, XF32 NaNs with payload only in bits 12:0 (truncating to
-infinity), BF16 2^128 product overflow, and subnormal BF16 product outputs and
-ties are all MI300X hardware-captured. This qualification does not extend to
-gfx950 or gfx1250, whose strict modes remain unsupported.
+preservation, XF32 NaNs with payload only in bits 12:0 (truncating to infinity),
+BF16 2^128 product overflow, and subnormal BF16 product outputs and ties are all
+MI300X hardware-captured. This qualification does not extend to gfx950
+dense/sparse half and fixed-FP8 forms or gfx1250, whose strict modes remain
+unsupported. On gfx950, the four mixed-format MXFP matrix instructions
+(`V_MFMA_F32_{16X16X128,32X32X64}_F8F6F4` and
+`V_MFMA_SCALE_F32_{16X16X128,32X32X64}_F8F6F4`) support MI350X-calibrated
+empirical exact modes across all 25 `(FP8, BF8, FP6, BF6, FP4)` format pairs,
+scale byte selectors and `FP16_OVFL` states when `NEG_C`/`ABS_C` C modifiers are
+clear (13-bit chunk alignment, 16-product passes when an 8-bit input is present
+and 32-product passes for subbyte pairs, `ce < te - 25` far-C drop, canonical
+`0xffc00000` NaN under `FP16_OVFL=0`, and per-pass NaN-to-+0.0 flush / +-Inf
+clamp to +-MAX_FLOAT when `FP16_OVFL=1`), while Compatibility and Loose retain
+their fast SIMD/scalar paths.
 Comparison and register-routing instructions also use rj-arith. Other families
 are migrating independently; an entry point's header documents its supported
 semantics and controls.
@@ -490,3 +518,44 @@ Older FP64 native-math migration also routes TRIG_PREOP on gfx908/gfx90a,
 gfx1010/gfx1030 and gfx1150 through the inherited 1201-bit table and existing
 scalar/AVX2/AVX-512 implementations. Compatibility/Loose remain the supported
 semantics; strict empirical requests are not newly qualified.
+
+## gfx950 dense FP32/FP64 MFMA, FP16 DOT2, and mixed FMA
+
+MI350X (gfx950) dense FP32 MFMA (`32x32x1_2b`, `16x16x1_4b`, `4x4x1_16b`,
+`32x32x2`, `16x16x4`) and FP64 MFMA (`16x16x4`, `4x4x4_4b`) have dedicated
+`_gfx950` Wave64 entry points calibrated against physical MI350X `wave2_3f`
+captures, keeping Compatibility on the fast Loose SIMD reductions. In empirical
+exact modes, FP32 MFMA uses sequential RNE fused multiply-add, honors symmetric
+`FP_DENORM_32` input/output subnormal flushing (`v_mfma_f32_4x4x1_16b_f32`:
+`0x806043d5 * 0xff000000 + 0x0046078c -> 0x3fc087aa` with subnormals kept vs
+`0x00000000` when flushed) while ignoring guest rounding and `FP16_OVFL`
+(`0xdf800000 * 0xff000000 + 0xff7fffff -> 0x7f800000` under both `FP16_OVFL=0`
+and `1`), prioritizes `0 * Inf` (`0xffc00000`) ahead of `NaN(C)` while quieting
+`sNaN` in `A, B, C`, and applies CDNA4 adjacent-block `CBSZ`/`ABID` broadcasting
+(clamping `1 << cbsz > 64 / M` to lanes `0..15`) in both Loose/Compatibility and
+exact modes.
+FP64 MFMA exact mode uses sequential RNE fused multiply-add, ignores guest `MODE`,
+prioritizes `0 * Inf` (`0xfff8000000000000`) ahead of `NaN(C)`, and applies
+`CBSZ` (`|A|, |B|, |C|`, qualified for `cbsz <= 4` in mode 2; e.g.
+`v_mfma_f64_4x4x4_4b_f64` wave 1 lane 0 yields `0xc02f5485490e821b` at `cbsz=0`,
+`0x40268d6532f05171` at `cbsz=1`, and `0xc020cea71cc4b49c` at `cbsz=4`) before
+`BLGP` (`-A, -B, -C`, retained in Loose/Compatibility and rejected when nonzero
+in mode 2). Mode 3 returns `UNSUPPORTED_FP_STATUS` on FP64 MFMA because CDNA4
+DGEMM arithmetic exceptions have no `TRAPSTS` output on the matrix API.
+
+MI350X `v_dot2_f32_f16` and `v_dot2c_f32_f16` (`_gfx950`, Wave32/Wave64) retain
+fast pair-sum SIMD in Compatibility/Loose and use the 2-product 24-bit aligned
+fixed-point dot with nearest-even normalization and canonical `-qNaN`
+(`0xffc00000`) in exact modes without FP status, independent of guest `MODE` and
+`CLAMP`.
+MI350X `v_mad_mix_f32`, `v_mad_mixlo_f16`, and `v_mad_mixhi_f16` (`_gfx950`,
+Wave32/Wave64) retain the fast FP32-intermediate SIMD path in Compatibility/Loose
+and route exact modes to single-rounded mixed FMA across guest rounding,
+symmetric input/output and `F16`/`F32` denormal flushing (`wave2_3f` row 2:
+`0x80000000 * 0xa526e039 + 0x0052cc02 -> 0x0052cc02` with subnormals kept vs
+`0x00000000` when flushed), and `FP16_OVFL` under `MODE.IEEE=1` (`wave2_3f`
+row 32: `0x7f800005 * 0x7f800000 + 0xbf2a33e3 -> 0x7fc00005`), rejecting DPP
+flags and rejecting uncaptured `MODE.IEEE=0`, input-only or output-only denormal
+flushing (`FP_DENORM` `1` or `2`), or split `F16`/`F32` input-denormal flags in
+strict mode 2 (falling back to Loose in allow-Loose). Mode 3 returns
+`UNSUPPORTED_FP_STATUS` on the DOT2 and mixed FMA entry points.
