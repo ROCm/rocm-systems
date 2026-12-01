@@ -133,6 +133,11 @@ struct CodeObjectReaderImpl final {
   /// @brief Default destructor.
   ~CodeObjectReaderImpl();
 
+  CodeObjectReaderImpl(const CodeObjectReaderImpl&) = delete;
+  CodeObjectReaderImpl& operator=(const CodeObjectReaderImpl&) = delete;
+  CodeObjectReaderImpl(CodeObjectReaderImpl&&) = delete;
+  CodeObjectReaderImpl& operator=(CodeObjectReaderImpl&&) = delete;
+
   hsa_status_t SetFile(
       hsa_file_t _code_object_file_descriptor,
       size_t _code_object_offset = 0,
@@ -147,11 +152,22 @@ struct CodeObjectReaderImpl final {
 
   std::string GetUri() const { return uri; };
 
+  int GetFileDescriptor() const {
+#if defined(__linux__)
+    return code_object_file_descriptor;
+#else
+    return -1;
+#endif
+  }
+
  private:
   const void *code_object_memory{nullptr};
   size_t code_object_size{0};
   std::string uri{};
   bool is_mmap{false};
+#if defined(__linux__)
+  int code_object_file_descriptor{-1};
+#endif
 #if defined(_WIN32) || defined(_WIN64)
   // Bookkeeping for MapViewOfFile-backed mappings (file-backed code objects on
   // Windows). map_base is the unadjusted pointer returned by MapViewOfFile and
@@ -368,7 +384,8 @@ public:
                                       size_t code_object_size, const char* options,
                                       const std::string& uri,
                                       hsa_loaded_code_object_t* loaded_code_object = nullptr,
-                                      void* load_address = nullptr, size_t load_limit = 0) = 0;
+                                      void* load_address = nullptr, size_t load_limit = 0,
+                                      int file_fd = -1) = 0;
 
   virtual hsa_status_t Freeze(const char *options) = 0;
 

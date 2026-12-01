@@ -61,6 +61,7 @@
 #endif
 
 #include "core/inc/runtime.h"
+#include "core/tools/code_object/code_object.hpp"
 #include "core/inc/hsa_table_interface.h"
 #include "core/util/timer.h"
 
@@ -2824,7 +2825,8 @@ Runtime::Runtime()
   g_use_yielding_poll = false;
   g_use_clflushopt = false;
   ::_amdgpu_r_debug = {11, nullptr, reinterpret_cast<uintptr_t>(&_loader_debug_state),
-                       r_debug::RT_CONSISTENT, 0};
+                       r_debug::RT_CONSISTENT,
+                       reinterpret_cast<uintptr_t>(&_amdgpu_code_object_registry)};
   log_file = stderr;
 }
 
@@ -2841,6 +2843,7 @@ hsa_status_t Runtime::Load() {
   }
 
   flag_.Refresh();
+  tools::InitializeCodeObjectRegistry(flag_.code_object_registry());
 
   if (flag_.device_mem_no_host_access()) {
     log_warning_n(1,
@@ -2967,6 +2970,7 @@ void Runtime::Unload() {
     aqlprofile_lib_ = nullptr;
   }
 
+  tools::ResetCodeObjectRegistry();
   amd::hsa::loader::Loader::Destroy(loader_.get());
   loader_.reset();
 

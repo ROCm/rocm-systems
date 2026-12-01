@@ -263,6 +263,9 @@ set ( SRCS core/driver/driver.cpp
            core/runtime/amd_cpu_agent.cpp
            core/runtime/amd_gpu_agent.cpp
            core/runtime/amd_hsa_loader.cpp
+           core/tools/code_object/code_object.cpp
+           core/tools/code_object/registry.cpp
+           core/tools/code_object/xxh64.cpp
            core/runtime/amd_aql_queue.cpp
            core/runtime/amd_sdma_queue.cpp
            core/runtime/amd_loader_context.cpp
