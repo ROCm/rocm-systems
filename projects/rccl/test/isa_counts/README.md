@@ -58,7 +58,8 @@ python3 test/isa_counts/isa_counts.py --tu symk_gensrc:reduce_scatter_sum_f32 \
   (generated for the build's GPU_TARGETS).
 - `matrix`: optional; `{name}` in `tu` and `kernels` takes each combination.
 - `kernels`: function names or globs (`fnmatch`); each must match at least one
-  function, so a kernel that is renamed or compiled out fails.
+  function, and each kernel recorded in `golden` must still be matched, so a
+  kernel that is renamed or compiled out fails, even if its glob matches others.
 - `toolchain`: `"tdm"` compiles with the TDM toolchain (below).
 - `checks`: metric to policy. Metrics are `METRICS` in `asm_metrics.py`.
 - `golden`: written by `--update`, per ROCm major.minor, arch and kernel.
@@ -96,7 +97,8 @@ A failure names the entry, arch, ROCm, kernel and metric, the measured value and
 the expected one, and for recorded values the command that rewrites them. When a
 change is intended, run that command and commit the diff, so reviewers see each
 kernel and metric that moved. `--update` rewrites only the toolchain and arches
-it ran, and never a fixed limit: change those by hand. Two runs on one tree and
+it ran, and never a fixed limit: change those by hand. It names each recorded
+kernel it drops because nothing measures it any more. Two runs on one tree and
 toolchain write identical files.
 
 ## Toolchains
@@ -104,8 +106,10 @@ toolchain write identical files.
 Goldens are kept per ROCm major.minor (`<rocm>/.info/version`), since codegen
 differs between ROCm releases. ROCM_VERSION is defined as CMake would for the
 compiling ROCm; the other flags are the configure's. An entry recorded for other
-ROCm versions only is skipped with the command that records it; an entry with
-recorded policies and no golden at all fails.
+ROCm versions only is skipped with the command that records it, and fails with
+`RCCL_ISA_REQUIRE_RECORDED=1`, which `test/host/run_host_tests.sh` sets, so CI on
+a new ROCm fails until its goldens are recorded. An entry with recorded policies
+and no golden at all fails.
 
 The default toolchain is `$HIPCXX` or `$ROCM_PATH/bin/amdclang++`.
 `"toolchain": "tdm"` entries need a ROCm with `hip/amd_detail/amd_gfx1250_TDM.h`
@@ -113,10 +117,12 @@ and the `tensor_load_to_lds` builtin (TDM_SUPPORTED in
 `src/device/tdm/tdmCopy.h`); without them the Tma* kernels compile to LD and
 the entries skip, with the reason. `RCCL_ISA_TDM_ROCM_PATH` points them at a TDM
 ROCm, and then a ROCm without TDM fails them, as does `RCCL_ISA_TDM_REQUIRED=1`.
+`RCCL_ISA_REQUIRE_RECORDED=1` does not fail a skip for a missing TDM toolchain,
+only a TDM ROCm with no golden for its version.
 
 Environment: `RCCL_BUILD_DIR`, `HIPCXX`, `ROCM_PATH`, `RCCL_ISA_TDM_ROCM_PATH`,
-`RCCL_ISA_TDM_REQUIRED`, `RCCL_ISA_JOBS` (parallel compiles),
-`RCCL_ISA_TEST_KEEP_DIR` (keep sources and `.s` files) and
+`RCCL_ISA_TDM_REQUIRED`, `RCCL_ISA_REQUIRE_RECORDED`, `RCCL_ISA_JOBS` (parallel
+compiles), `RCCL_ISA_TEST_KEEP_DIR` (keep sources and `.s` files) and
 `RCCL_ISA_TEST_ALLOW_SKIP=1` (skip instead of fail without a compiler or tree).
 
 ## Guards

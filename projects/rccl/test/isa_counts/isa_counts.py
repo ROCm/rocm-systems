@@ -12,6 +12,7 @@ Environment (all optional):
   HIPCXX, ROCM_PATH           HIP compiler (default: $ROCM_PATH/bin/amdclang++)
   RCCL_ISA_TDM_ROCM_PATH      ROCm for the "tdm" entries; no TDM there fails them
   RCCL_ISA_TDM_REQUIRED=1     fail instead of skip the "tdm" entries without TDM
+  RCCL_ISA_REQUIRE_RECORDED=1 fail instead of skip an entry with no golden for this ROCm
   RCCL_ISA_TEST_KEEP_DIR      keep the generated sources and .s files here
   RCCL_ISA_JOBS               parallel compiles (default: CPU count)
 """
@@ -52,6 +53,8 @@ POLICIES = {"exact": "==", "floor": ">=", "ceiling": "<=", "min": ">=", "max": "
 TDM_REQUIRED = bool(os.environ.get("RCCL_ISA_TDM_ROCM_PATH")) or (
     os.environ.get("RCCL_ISA_TDM_REQUIRED") == "1"
 )
+# test/host/run_host_tests.sh sets it, so CI cannot skip recorded checks on a new ROCm.
+REQUIRE_RECORDED = os.environ.get("RCCL_ISA_REQUIRE_RECORDED") == "1"
 
 
 def find_hipcxx(rocm=None):
@@ -394,17 +397,19 @@ class Runner:
             return
         if recorded and work and section is None and not update:
             checks = ", ".join(recorded)
+            why = " and RCCL_ISA_REQUIRE_RECORDED=1" if REQUIRE_RECORDED else ""
             result.add(
-                "skip",
-                f"no golden for ROCm {tc.key}, so {checks} not checked; {record}",
+                "fail" if REQUIRE_RECORDED else "skip",
+                f"no golden for ROCm {tc.key}{why}, so {checks} not checked; {record}",
             )
-        new = {}
+        new, broken = {}, set()
         for arch, tus, kernels in work:
             asms = []
             for tu in tus:
                 rc, asm, log = compiled[(tc, arch, self._source(result.golden, tu))]
                 if rc:
                     result.add("fail", f"{arch}: {tu} failed to compile:\n{log}")
+                    broken.add(arch)
                 asms.append(asm)
             for spec in kernels:
                 found = {}
@@ -431,8 +436,24 @@ class Runner:
                             self._fail(
                                 result, arch, name, metric, m[metric], want, evidence
                             )
+        # A recorded kernel that no glob matches any more, e.g. avg gone while sum keeps
+        # ReduceScatter_LD_* alive, is not checked: fail until --update drops it.
+        if recorded and section and not update:
+            for arch in sorted({a for a, _, _ in work} - broken):
+                measured = result.metrics.get(arch, {})
+                for name in sorted(set(section.get(arch, {})) - set(measured)):
+                    msg = f"{arch} (ROCm {tc.key}) {name}: in the golden, but no kernels glob "
+                    msg += "matches it (renamed or compiled out?), so it is not checked"
+                    result.update_command = self.regenerate_command(result)
+                    result.add("fail", msg)
         if update and recorded and new and tc.key:
             new = {arch: dict(sorted(kernels.items())) for arch, kernels in new.items()}
+            old = entry.get("golden", {}).get(tc.key, {})
+            for arch, kernels in new.items():
+                for name in sorted(set(old.get(arch, {})) - set(kernels)):
+                    result.messages.append(
+                        f"--update removed {arch} (ROCm {tc.key}) {name}: no longer measured"
+                    )
             entry.setdefault("golden", {}).setdefault(tc.key, {}).update(new)
             entry["golden"] = dict(sorted(entry["golden"].items(), key=_version_order))
             entry["golden"][tc.key] = dict(sorted(entry["golden"][tc.key].items()))

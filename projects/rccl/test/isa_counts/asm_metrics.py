@@ -72,7 +72,9 @@ _SMEM_RE = re.compile(r"^s_(?:buffer_)?(load|store)_")
 _LDS_RE = re.compile(r"^ds_(load|read|store|write)")
 _LDS_READ_RE = re.compile(r"^ds_(load|read)")
 _VMCNT_RE = re.compile(r"vmcnt\((\d+)\)")
-_CALL_RE = re.compile(r"^s_(swappc|call)_b64$")
+# s_swappc_b64 and s_call_b64, which gfx1250 prints as s_swap_pc_i64 and s_call_i64.
+# s_setpc_b64 (s_set_pc_i64) is a return, tail call or long branch, not a call.
+_CALL_RE = re.compile(r"^s_(swappc_b64|call_b64|swap_pc_i64|call_i64)$")
 _FUNCTION_RE = re.compile(r"^\s*\.type\s+([^,\s]+),@function", re.M)
 _MANGLED_RE = re.compile(r"_Z(\d+)")
 

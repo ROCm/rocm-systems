@@ -244,10 +244,12 @@ do_nccl_device_c99() {
 
 # Kernel ISA count guards (test/isa_counts/goldens); no GPU, needs amdclang++ and the
 # `hipify` phase. A missing compiler or tree fails unless RCCL_ISA_TEST_ALLOW_SKIP=1.
-# The "tdm" entries skip without a TDM ROCm, as in CI.
+# The "tdm" entries skip without a TDM ROCm, as in CI. RCCL_ISA_REQUIRE_RECORDED=1
+# (default here, set 0 to skip) fails an entry with no golden for this ROCm.
 do_isa_counts() {
   echo "==> Kernel ISA count guards (test/isa_counts/test_isa_counts.py)"
-  RCCL_BUILD_DIR="$RCCL_BUILD_DIR" python3 "$RCCL_ROOT/test/isa_counts/test_isa_counts.py" -v
+  RCCL_BUILD_DIR="$RCCL_BUILD_DIR" RCCL_ISA_REQUIRE_RECORDED="${RCCL_ISA_REQUIRE_RECORDED:-1}" \
+    python3 "$RCCL_ROOT/test/isa_counts/test_isa_counts.py" -v
 }
 
 # Keep Makefile header tracking on -MM (NCCL PR #1806).

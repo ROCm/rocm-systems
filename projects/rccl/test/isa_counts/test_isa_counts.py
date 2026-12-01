@@ -19,6 +19,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 import isa_counts
 from asm_metrics import _spills, _wait_keep, analyze, analyze_tdm_deep_loop
@@ -74,7 +75,7 @@ class AnalyzerTest(unittest.TestCase):
                                         ; =>  This Inner Loop Header: Depth=2
                 global_load_b64 v[2:3], v57, s[80:81] offset:96
                 s_wait_loadcnt_dscnt 0x0
-                s_swappc_b64 s[30:31], s[16:17]
+                s_swap_pc_i64 s[30:31], s[16:17]
                 s_cbranch_scc1 .LBB0_2
             .Lfunc_end0:
             """)
@@ -289,6 +290,21 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual((m["store_loops"], m["store_loop_max_vmem_loads"]), (0, None))
         self.assertEqual(kernel_metrics(asm, "absent"), (None, None))
 
+    def test_calls_on_gfx9_and_gfx1250(self):
+        # gfx1250 prints s_swappc_b64 and s_call_b64 as s_swap_pc_i64 and s_call_i64.
+        # s_setpc_b64 (s_set_pc_i64 on gfx1250) is a return, not a call.
+        for line, calls in (
+            ("s_swappc_b64 s[30:31], s[16:17]", 1),
+            ("s_call_b64 s[30:31], callee", 1),
+            ("s_swap_pc_i64 s[30:31], s[16:17]", 1),
+            ("s_call_i64 s[30:31], callee", 1),
+            ("s_setpc_b64 s[30:31]", 0),
+            ("s_set_pc_i64 s[30:31]", 0),
+        ):
+            with self.subTest(line=line):
+                asm = METRICS_ASM.replace("    STORES\n", f"    {line}\n")
+                self.assertEqual(kernel_metrics(asm, KERNEL_SYM)[0]["calls"], calls)
+
     def test_store_loop_needs_8_stores_of_its_own(self):
         store = "    global_store_dwordx4 v[8:9], v[4:7], off\n"
         load = "    global_load_dwordx4 v[4:7], v3, s[0:1]\n"
@@ -343,7 +359,9 @@ class GoldenLogicTest(unittest.TestCase):
         "checks": {"occupancy": "floor", "store_loops": {"max": 0}},
     }
 
-    def run_check(self, golden=None, occupancy=8, update=False, stores=0):
+    def run_check(
+        self, golden=None, occupancy=8, update=False, stores=0, rc=0, kernel=None
+    ):
         tmp = tempfile.mkdtemp()
         entry = dict(self.ENTRY, **({"golden": golden} if golden else {}))
         g = isa_counts.Golden(os.path.join(tmp, "g.json"), [entry])
@@ -353,12 +371,17 @@ class GoldenLogicTest(unittest.TestCase):
         asm = METRICS_ASM.replace("Occupancy: 8", f"Occupancy: {occupancy}")
         store = "    global_store_dwordx4 v[8:9], v[4:7], off\n"
         asm = asm.replace("    STORES\n", store * stores)
+        if kernel:
+            asm = asm.replace(
+                KERNEL_SYM, f"_Z{len(kernel)}{kernel}21ncclSymkDevWorkArgs4K"
+            )
         result = isa_counts.Result(g, entry, tc)
         work = [("gfx942", [entry["tu"]], entry["kernels"])]
+        compiled = (rc, "", "error: boom") if rc else (0, asm, "")
         runner._check(
             result,
             work,
-            {(tc, "gfx942", os.path.join(tmp, "k.cpp")): (0, asm, "")},
+            {(tc, "gfx942", os.path.join(tmp, "k.cpp")): compiled},
             update,
         )
         return result, entry
@@ -373,6 +396,13 @@ class GoldenLogicTest(unittest.TestCase):
             isa_counts.check({"max": 0}, 2, None), (False, "<= 0 (max, fixed limit)")
         )
         self.assertFalse(isa_counts.check("exact", 3, None)[0])
+        # Limits are inclusive: min and floor pass at the value, max and ceiling too.
+        for policy, recorded in (({"min": 8}, None), ("floor", 8)):
+            self.assertTrue(isa_counts.check(policy, 8, recorded)[0])
+            self.assertFalse(isa_counts.check(policy, 7, recorded)[0])
+        for policy, recorded in (({"max": 8}, None), ("ceiling", 8)):
+            self.assertTrue(isa_counts.check(policy, 8, recorded)[0])
+            self.assertFalse(isa_counts.check(policy, 9, recorded)[0])
 
     def test_floor_failure_names_kernel_values_and_update_command(self):
         golden = {
@@ -401,6 +431,71 @@ class GoldenLogicTest(unittest.TestCase):
             "store_loops = 1, expected <= 0 (max, fixed limit)", result.report()
         )
 
+    def test_update_keeps_other_rocm_sections_and_arches(self):
+        kernel = "ncclSymkDevKernel_AllGather_LL"
+        other = {"gfx942": {kernel: {"occupancy": 4}}}
+        golden = {
+            "10.2": other,
+            "7.2": {
+                "gfx950": {kernel: {"occupancy": 5}},
+                "gfx942": {kernel: {"occupancy": 9}},
+            },
+        }
+        # Recorded values are rewritten, not checked: floor 9 and 8 measured is no failure.
+        result, entry = self.run_check(golden, update=True)
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(list(entry["golden"]), ["7.2", "10.2"])
+        self.assertEqual(entry["golden"]["10.2"], other)
+        self.assertEqual(
+            entry["golden"]["7.2"],
+            {
+                "gfx942": {kernel: {"occupancy": 8}},
+                "gfx950": {kernel: {"occupancy": 5}},
+            },
+        )
+
+    def test_recorded_kernel_that_is_no_longer_measured(self):
+        # ReduceScatter_LD_* still matches sum, so only the golden notices avg is gone.
+        self.ENTRY = dict(self.ENTRY, kernels=["ncclSymkDevKernel_ReduceScatter_LD_*"])
+        sum_, avg = (
+            f"ncclSymkDevKernel_ReduceScatter_LD_{r}_f32" for r in ("sum", "avg")
+        )
+        golden = {"7.2": {"gfx942": {sum_: {"occupancy": 8}, avg: {"occupancy": 8}}}}
+        result, _ = self.run_check(golden, kernel=sum_)
+        self.assertEqual(result.status, "fail")
+        self.assertIn(
+            f"gfx942 (ROCm 7.2) {avg}: in the golden, but no", result.report()
+        )
+        self.assertRegex(result.report(), r"isa_counts.py --update \S+g.json")
+        self.assertNotIn(sum_ + ":", result.report())
+        result, entry = self.run_check(golden, update=True, kernel=sum_)
+        self.assertEqual(result.status, "ok")
+        self.assertIn(f"--update removed gfx942 (ROCm 7.2) {avg}", result.report())
+        self.assertEqual(entry["golden"]["7.2"]["gfx942"], {sum_: {"occupancy": 8}})
+
+    def test_compile_failure_fails(self):
+        # The empty asm of a failed compile matches no kernel and must not pass vacuously.
+        golden = {
+            "7.2": {"gfx942": {"ncclSymkDevKernel_AllGather_LL": {"occupancy": 8}}}
+        }
+        result, _ = self.run_check(golden, rc=1)
+        self.assertEqual(result.status, "fail")
+        self.assertIn("failed to compile:\nerror: boom", result.report())
+        self.assertEqual(result.metrics, {})
+        # The compile failure explains the missing kernels; they are not listed again.
+        self.assertNotIn("in the golden", result.report())
+
+    @mock.patch.object(isa_counts, "REQUIRE_RECORDED", False)
+    def test_a_skip_does_not_hide_a_later_failure(self):
+        result = self.run_check({"10.2": {}}, stores=8)[0]
+        self.assertEqual(result.status, "fail")
+        self.assertIn("no golden for ROCm 7.2", result.report())
+        self.assertIn("store_loops = 1, expected <= 0", result.report())
+        r = isa_counts.Result(None, self.ENTRY, None)
+        for status in ("skip", "fail", "skip", "ok"):
+            r.add(status, status)
+        self.assertEqual(r.status, "fail")
+
     def test_store_loop_limit_without_a_store_loop_fails(self):
         self.ENTRY = dict(self.ENTRY, checks={"store_loop_max_vmem_loads": {"max": 7}})
         result, _ = self.run_check(stores=7)
@@ -408,6 +503,7 @@ class GoldenLogicTest(unittest.TestCase):
         self.assertIn("store_loop_max_vmem_loads = None", result.report())
         self.assertEqual(self.run_check(stores=8)[0].status, "ok")
 
+    @mock.patch.object(isa_counts, "REQUIRE_RECORDED", False)
     def test_missing_golden(self):
         self.assertIn("nothing recorded yet", self.run_check()[0].report())
         other = {"10.2": {"gfx942": {}}}
@@ -415,11 +511,42 @@ class GoldenLogicTest(unittest.TestCase):
         self.assertEqual(result.status, "skip")
         self.assertIn("no golden for ROCm 7.2", result.report())
 
+    def test_missing_golden_fails_when_required(self):
+        for toolchain in ("default", "tdm"):
+            self.ENTRY = dict(GoldenLogicTest.ENTRY, toolchain=toolchain)
+            with self.subTest(toolchain=toolchain), mock.patch.object(
+                isa_counts, "REQUIRE_RECORDED", True
+            ):
+                result, _ = self.run_check({"10.2": {"gfx942": {}}})
+                self.assertEqual(result.status, "fail")
+                self.assertIn(
+                    "no golden for ROCm 7.2 and RCCL_ISA_REQUIRE_RECORDED=1",
+                    result.report(),
+                )
+                self.assertRegex(result.report(), r"isa_counts.py --update \S+g.json")
+
+    def test_required_golden_keeps_the_tdm_toolchain_skip(self):
+        # Without a TDM ROCm nothing compiles, so there is nothing a golden could check.
+        tmp = tempfile.mkdtemp()
+        g = isa_counts.Golden(
+            os.path.join(tmp, "g.json"), [dict(self.ENTRY, toolchain="tdm")]
+        )
+        tc = isa_counts.Toolchain("tdm", None, tmp)
+        runner = isa_counts.Runner(isa_counts.Tree(tmp), tmp, 1, (tc, tc))
+        runner.tree.missing = lambda: None
+        with mock.patch.object(isa_counts, "REQUIRE_RECORDED", True), mock.patch.object(
+            isa_counts, "TDM_REQUIRED", False
+        ):
+            (result,) = runner.run([g])
+        self.assertEqual(result.status, "skip")
+        self.assertIn("no TDM toolchain for gfx1250", result.report())
+
     def test_kernel_that_is_compiled_out_fails(self):
         self.ENTRY = dict(
             self.ENTRY, kernels=["ncclSymkDevKernel_ReduceScatter_TmaLD_*"]
         )
         result, _ = self.run_check({"7.2": {}})
+        self.assertEqual(result.status, "fail")
         self.assertIn("compiled out or renamed", result.report())
 
     def test_matrix_and_format(self):
