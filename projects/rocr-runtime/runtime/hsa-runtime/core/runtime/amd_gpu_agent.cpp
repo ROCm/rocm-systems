@@ -1260,6 +1260,33 @@ void GpuAgent::ReleaseResources() {
 
     if (trap_code_buf_ != NULL)
       system_deallocator()(trap_code_buf_);
+
+    // The queues above are destroyed, so no wave can trap any more and every parked
+    // TMA region or PC-sampling sample buffer ever bound to this node can be
+    // released. The signal pool is still alive here (Runtime::Unload clears it only
+    // after every agent's ReleaseResources runs), so done signals can be destroyed
+    // through the core object rather than through the throwing HSA entry point.
+    for (auto& entry : parked_tma_regions_)
+      for (auto& parked : entry.second) finegrain_deallocator()(parked.region);
+    parked_tma_regions_.clear();
+
+    auto drain_parked_buffers = [this](pcs_data_t& pcs_data) {
+      for (auto& entry : pcs_data.parked_buffers) {
+        for (auto& parked : entry.second) {
+          for (hsa_signal_t sig : parked.done_sigs)
+            if (core::Signal::IsValidHandle(sig)) core::Signal::Convert(sig)->DestroySignal();
+          finegrain_deallocator()(parked.region);
+        }
+      }
+      pcs_data.parked_buffers.clear();
+    };
+    drain_parked_buffers(pcs_hosttrap_data_);
+    drain_parked_buffers(pcs_stochastic_data_);
+
+    if (trap_handler_tma_region_ != NULL) {
+      finegrain_deallocator()(trap_handler_tma_region_);
+      trap_handler_tma_region_ = NULL;
+    }
   }
 }
 
@@ -3810,10 +3837,34 @@ hsa_status_t GpuAgent::UpdateTrapHandlerWithPCS(pcs_sampling_data_t* pcs_hosttra
   void* tma_addr = nullptr;
   uint64_t tma_size = 0;
 
-  assert(core::Runtime::runtime_singleton_->KfdVersion().supports_exception_debugging);
+  // BindTrapHandler assembles "TrapHandlerKfdExceptions" only on this branch;
+  // on the other one it assembles "TrapHandler" and pairs it with
+  // doorbell_queue_map_.  Refusing here is what keeps the skip below from
+  // binding that blob to a pcs_tma2_t.  An assert cannot: NDEBUG removes it.
+  if (!core::Runtime::runtime_singleton_->KfdVersion().supports_exception_debugging)
+    return HSA_STATUS_ERROR;
 
-  AssembleShader("TrapHandlerKfdExceptions", AssembleTarget::ISA, trap_code_buf_,
-                 trap_code_buf_size_);
+  // The gate above pins this to the one variant BindTrapHandler already
+  // assembled, so reassembling would only allocate a second identical buffer
+  // and drop the first: AssembleShader overwrites the handle, and only
+  // ReleaseResources frees it.  The device is executing out of the live buffer,
+  // so freeing the old one here instead is not an option.
+  if (trap_code_buf_ == nullptr)
+    AssembleShader("TrapHandlerKfdExceptions", AssembleTarget::ISA, trap_code_buf_,
+                   trap_code_buf_size_);
+
+  // The region the node is bound to right now.  The trap handler may read it on
+  // any wave at any point in this function, so it stays mapped and stays bound
+  // until the driver has accepted a replacement.  The new region is built
+  // alongside it and swapped in only once nothing can still fail.
+  void* old_tma_region = trap_handler_tma_region_;
+  void* new_tma_region = nullptr;
+
+  // Reserve before anything is bound, so recording the displaced TMA region after a
+  // successful rebind cannot throw. Every call here requests sizeof(pcs_tma2_t), so
+  // this map holds one key whose vector grows by one per successful rebind.
+  std::vector<ParkedPcsRegion>& parked_tma_slot = parked_tma_regions_[sizeof(pcs_tma2_t)];
+  parked_tma_slot.reserve(parked_tma_slot.size() + 1);
 
   /* pcs_hosttrap_buffers and pcs_stochastic_buffers are NULL until PC sampling is enabled */
   if (pcs_hosttrap_buffers || pcs_stochastic_buffers) {
@@ -3830,36 +3881,46 @@ hsa_status_t GpuAgent::UpdateTrapHandlerWithPCS(pcs_sampling_data_t* pcs_hosttra
     tma_region_host->stochastic_trap_buffers = pcs_stochastic_buffers;
     tma_region_host->per_xcc_size = per_xcc_size;
 
-    if (!trap_handler_tma_region_) {
-      trap_handler_tma_region_ = (uint64_t*)finegrain_allocator()(sizeof(pcs_tma2_t), 0);
-      if (trap_handler_tma_region_ == nullptr) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    // Always a fresh region: a parked one may still be read by a trapped wave, and the
+    // copy below would publish a new base against the per_xcc_size it is using.
+    new_tma_region = finegrain_allocator()(sizeof(pcs_tma2_t), 0);
+    if (new_tma_region == nullptr) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
-      // NearestCpuAgent owns pool returned system_allocator()
-      auto cpuAgent = GetNearestCpuAgent()->public_handle();
+    // NearestCpuAgent owns pool returned system_allocator()
+    auto cpuAgent = GetNearestCpuAgent()->public_handle();
 
-      [[maybe_unused]] hsa_status_t allow_ret =
-          AMD::hsa_amd_agents_allow_access(1, &cpuAgent, NULL, trap_handler_tma_region_);
-      assert(allow_ret == HSA_STATUS_SUCCESS);
-    }
+    [[maybe_unused]] hsa_status_t allow_ret =
+        AMD::hsa_amd_agents_allow_access(1, &cpuAgent, NULL, new_tma_region);
+    assert(allow_ret == HSA_STATUS_SUCCESS);
 
     /* On non-large BAR systems, we may not be able to access device memory, so do a DmaCopy */
-    if (DmaCopy(trap_handler_tma_region_, tma_region_host, sizeof(pcs_tma2_t)) !=
-        HSA_STATUS_SUCCESS) {
-      finegrain_deallocator()(trap_handler_tma_region_);
-      trap_handler_tma_region_ = nullptr;
+    if (DmaCopy(new_tma_region, tma_region_host, sizeof(pcs_tma2_t)) != HSA_STATUS_SUCCESS) {
+      finegrain_deallocator()(new_tma_region);
       return HSA_STATUS_ERROR;
     }
 
     tma_size = sizeof(pcs_tma2_t);
-    tma_addr = trap_handler_tma_region_;
-  } else if (trap_handler_tma_region_) {
-    finegrain_deallocator()(trap_handler_tma_region_);
-    trap_handler_tma_region_ = NULL;
+    tma_addr = new_tma_region;
   }
 
   // Bind the trap handler to this node.
-  return driver().SetTrapHandler(node_id(), trap_code_buf_, trap_code_buf_size_, tma_addr,
-                                 tma_size);
+  hsa_status_t status =
+      driver().SetTrapHandler(node_id(), trap_code_buf_, trap_code_buf_size_, tma_addr, tma_size);
+  if (status != HSA_STATUS_SUCCESS) {
+    // The node still points at the region it did on entry, so release only the
+    // replacement.  Freeing the bound region here would leave the trap handler
+    // writing samples into memory the pool has handed back out.
+    if (new_tma_region) finegrain_deallocator()(new_tma_region);
+    return status;
+  }
+
+  // KFD publishes the TMA without draining waves, so a wave that trapped earlier
+  // can still load from the displaced region; it is parked and released at
+  // ReleaseResources, never freed here.
+  if (old_tma_region) parked_tma_slot.push_back(ParkedPcsRegion{old_tma_region, {}});
+  trap_handler_tma_region_ = new_tma_region;
+
+  return HSA_STATUS_SUCCESS;
 }
 
 void GpuAgent::WarnIfNoSecondLevelTrapHandler() {
@@ -4302,15 +4363,33 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
     pcs_data->xcc_data[i].exec_pm4_signal.handle = 0;
   }
 
+  // Set below if a parked buffer of the exact stride is reused instead of a fresh
+  // allocation. freeResources uses these to hand a reused buffer and its signals
+  // straight back to the pool on an early return, instead of destroying them -
+  // reused_region travels back unchanged, so partial per-XCC progress below never
+  // matters to this re-park.
+  bool reused_device_buffer = false;
+  ParkedPcsRegion reused_region{};
+  size_t device_buffer_key = 0;
+
   // Create scope guard before per-XCC allocations to ensure cleanup on early return
   MAKE_NAMED_SCOPE_GUARD(freeResources, [&]() {
+    // A reused buffer's signals are still named by the parked entry going back to
+    // the pool below, so they must not be independently destroyed here.
+    if (reused_device_buffer) {
+      pcs_data->parked_buffers[device_buffer_key].push_back(std::move(reused_region));
+      pcs_data->device_data_base = nullptr;
+    }
+
     // Free per-XCC data array and destroy signals
     if (pcs_data->xcc_data) {
       for (uint32_t i = 0; i < pcs_data->num_xcc; i++) {
-        if (pcs_data->xcc_data[i].done_sig0.handle)
-          HSA::hsa_signal_destroy(pcs_data->xcc_data[i].done_sig0);
-        if (pcs_data->xcc_data[i].done_sig1.handle)
-          HSA::hsa_signal_destroy(pcs_data->xcc_data[i].done_sig1);
+        if (!reused_device_buffer) {
+          if (pcs_data->xcc_data[i].done_sig0.handle)
+            HSA::hsa_signal_destroy(pcs_data->xcc_data[i].done_sig0);
+          if (pcs_data->xcc_data[i].done_sig1.handle)
+            HSA::hsa_signal_destroy(pcs_data->xcc_data[i].done_sig1);
+        }
         // Clean up per-XCC PM4 drain resources
         if (pcs_data->xcc_data[i].old_val) {
           system_deallocator()(pcs_data->xcc_data[i].old_val);
@@ -4617,13 +4696,40 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
   auto cpuAgent = GetNearestCpuAgent()->public_handle();
   hsa_agent_t agents_to_grant[2] = {cpuAgent, public_handle_};
 
-  // Allocate contiguous device memory for all XCCs, each XCC gets deviceAllocSize bytes
+  // Allocate contiguous device memory for all XCCs, each XCC gets deviceAllocSize bytes.
+  // The pool below is keyed on the stride and buffer_size is caller-chosen, so round the
+  // stride to 4 classes per power-of-two octave: bounded pool growth, under 25% padding
+  // (power-of-two rounding doubled the default 64 MiB request on 8-XCC parts).
   size_t deviceAllocSize = AlignUp(sizeof(pcs_sampling_data_t) + (2 * trap_buffer_size), 256);
+  {
+    size_t octave = 1;
+    while (octave * 2 < deviceAllocSize) octave <<= 1;
+    size_t size_class_step = std::max<size_t>(octave / 4, 1);
+    deviceAllocSize = AlignUp(deviceAllocSize, size_class_step);
+  }
   size_t totalDeviceAllocSize = deviceAllocSize * pcs_data->num_xcc;
   pcs_data->per_xcc_device_stride = deviceAllocSize;  // Cache for trap handler update in Destroy
 
-  pcs_data->device_data_base = (pcs_sampling_data_t*)finegrain_allocator()(totalDeviceAllocSize, 0);
-  if (pcs_data->device_data_base == nullptr) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  // Reuse a parked buffer of the exact per-XCC stride instead of growing VRAM usage
+  // without bound. A stride mismatch would let a stale wave compute a header address
+  // that lands inside new sample data and write past the allocation (see the
+  // XCC_ID * per_xcc_size offset formula in trap_handler_gfx12.s), so the match must
+  // be exact.
+  device_buffer_key = deviceAllocSize;
+  auto parked_it = pcs_data->parked_buffers.find(device_buffer_key);
+  if (parked_it != pcs_data->parked_buffers.end() && !parked_it->second.empty()) {
+    reused_region = std::move(parked_it->second.back());
+    parked_it->second.pop_back();
+    // Reserve now, and leave the (possibly empty) bucket in the map, so the
+    // freeResources re-park on a later failure is guaranteed not to throw: no map
+    // node insertion and no vector growth left to do at that point.
+    parked_it->second.reserve(parked_it->second.size() + 1);
+    reused_device_buffer = true;
+    pcs_data->device_data_base = (pcs_sampling_data_t*)reused_region.region;
+  } else {
+    pcs_data->device_data_base = (pcs_sampling_data_t*)finegrain_allocator()(totalDeviceAllocSize, 0);
+    if (pcs_data->device_data_base == nullptr) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
 
   if (AMD::hsa_amd_agents_allow_access(2, agents_to_grant, NULL, pcs_data->device_data_base) !=
       HSA_STATUS_SUCCESS)
@@ -4649,13 +4755,26 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
 
     init_data->buf_size = pcs_data->samples_per_trap_buffer;
 
-    if (HSA::hsa_signal_create(1, 0, NULL, &init_data->done_sig0) != HSA_STATUS_SUCCESS)
-      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    // A reused buffer's header already names these signals, and a wave that
+    // trapped under the displaced header must keep finding a signal this session
+    // is actually waiting on, so the reused handles are kept rather than replaced.
+    // Their parked value is stale, but PcSamplingStart resets every done signal to 1
+    // before any consumer runs.
+    if (reused_device_buffer) {
+      init_data->done_sig0 = reused_region.done_sigs[2 * xcc_id];
+    } else {
+      if (HSA::hsa_signal_create(1, 0, NULL, &init_data->done_sig0) != HSA_STATUS_SUCCESS)
+        return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    }
     // Copy immediately so freeResources scope guard can clean up if done_sig1 creation fails
     pcs_data->xcc_data[xcc_id].done_sig0 = init_data->done_sig0;
 
-    if (HSA::hsa_signal_create(1, 0, NULL, &init_data->done_sig1) != HSA_STATUS_SUCCESS)
-      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    if (reused_device_buffer) {
+      init_data->done_sig1 = reused_region.done_sigs[2 * xcc_id + 1];
+    } else {
+      if (HSA::hsa_signal_create(1, 0, NULL, &init_data->done_sig1) != HSA_STATUS_SUCCESS)
+        return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    }
     pcs_data->xcc_data[xcc_id].done_sig1 = init_data->done_sig1;
 
     // Set watermarks at 80% to trigger early flush before buffer fills.
@@ -4716,7 +4835,6 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
 hsa_status_t GpuAgent::PcSamplingDestroy(pcs::PcsRuntime::PcSamplingSession& session) {
   if (PcSamplingStop(session) != HSA_STATUS_SUCCESS) return HSA_STATUS_ERROR;
 
-  HSAKMT_STATUS retKmt = HSAKMT_CALL(hsaKmtPcSamplingDestroy(node_id(), session.ThunkId()));
   hsa_ven_amd_pcs_method_kind_t sampling_method = session.method();
 
   pcs_data_t* pcs_data = nullptr;
@@ -4729,6 +4847,28 @@ hsa_status_t GpuAgent::PcSamplingDestroy(pcs::PcsRuntime::PcSamplingSession& ses
     // Unsupported sampling method
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
+
+  // Reserve before any state below changes (the KFD call, the rebind, clearing
+  // the session), so recording this session's buffer after a successful rebind
+  // cannot throw. This method's own allocation is the only size ever parked
+  // through this key, since per_xcc_device_stride was fixed at Create time.
+  const size_t device_buffer_key = pcs_data->per_xcc_device_stride;
+  std::vector<ParkedPcsRegion>& parked_slot = pcs_data->parked_buffers[device_buffer_key];
+  parked_slot.reserve(parked_slot.size() + 1);
+
+  // Snapshot the buffer and the done signals embedded in its header here, before any
+  // state below changes. Parking after the rebind then needs no allocation that could
+  // throw and unwind with the session already torn down.
+  ParkedPcsRegion parked{pcs_data->device_data_base, {}};
+  if (pcs_data->device_data_base && pcs_data->xcc_data) {
+    parked.done_sigs.reserve(2 * pcs_data->num_xcc);
+    for (uint32_t xcc_id = 0; xcc_id < pcs_data->num_xcc; xcc_id++) {
+      parked.done_sigs.push_back(pcs_data->xcc_data[xcc_id].done_sig0);
+      parked.done_sigs.push_back(pcs_data->xcc_data[xcc_id].done_sig1);
+    }
+  }
+
+  HSAKMT_STATUS retKmt = HSAKMT_CALL(hsaKmtPcSamplingDestroy(node_id(), session.ThunkId()));
 
   // Session is made inactive
   pcs_data->session = nullptr;
@@ -4754,16 +4894,20 @@ hsa_status_t GpuAgent::PcSamplingDestroy(pcs::PcsRuntime::PcSamplingSession& ses
 
   hsa_status_t tma_status = UpdateTrapHandlerWithPCS(hosttrap_buffers, stochastic_buffers, per_xcc_size);
   if (tma_status != HSA_STATUS_SUCCESS) {
-    debug_print("Warning: UpdateTrapHandlerWithPCS failed in PcSamplingDestroy (status=%d)\n", tma_status);
+    // Not a debug_print: this decides below whether the sample buffers can be
+    // released, so a release build has to be able to explain the leak.
+    log_warning_n(0,
+                  "Unbinding the PC sampling trap memory area failed on GPU node %u "
+                  "(status=%d). The sample buffers for this session are retained, because "
+                  "the trap handler can still reach them.\n",
+                  node_id(), tma_status);
   }
 
-  // Destroy per-XCC signals, PM4 resources, and free xcc_data array
+  // Destroy PM4 resources and free xcc_data array. The done signals are read from
+  // the device buffer's header by the trap handler, so they travel with the
+  // buffer below rather than being destroyed independently of it here.
   if (pcs_data->xcc_data) {
     for (uint32_t xcc_id = 0; xcc_id < pcs_data->num_xcc; xcc_id++) {
-      if (pcs_data->xcc_data[xcc_id].done_sig0.handle)
-        HSA::hsa_signal_destroy(pcs_data->xcc_data[xcc_id].done_sig0);
-      if (pcs_data->xcc_data[xcc_id].done_sig1.handle)
-        HSA::hsa_signal_destroy(pcs_data->xcc_data[xcc_id].done_sig1);
       // Clean up per-XCC PM4 drain resources
       if (pcs_data->xcc_data[xcc_id].old_val) {
         system_deallocator()(pcs_data->xcc_data[xcc_id].old_val);
@@ -4778,13 +4922,23 @@ hsa_status_t GpuAgent::PcSamplingDestroy(pcs::PcsRuntime::PcSamplingSession& ses
         pcs_data->xcc_data[xcc_id].exec_pm4_signal.handle = 0;
       }
     }
-    delete[] pcs_data->xcc_data;
-    pcs_data->xcc_data = nullptr;
   }
 
+  // A failed rebind leaves the live TMA naming this buffer and the done signals
+  // inside it, so both must be leaked here (warning above names the cause) -
+  // never parked, never freed. A successful rebind still leaves a wave that
+  // trapped earlier writing through the old pointer, so park the buffer and its
+  // signals as one unit for exact-size reuse instead of freeing either.
   if (pcs_data->device_data_base) {
-    finegrain_deallocator()(pcs_data->device_data_base);
+    if (tma_status == HSA_STATUS_SUCCESS) parked_slot.push_back(std::move(parked));
+    // Clear the pointer either way, so freeResources and the "preserve if still
+    // active" checks above never see a stale device_data_base.
     pcs_data->device_data_base = nullptr;
+  }
+
+  if (pcs_data->xcc_data) {
+    delete[] pcs_data->xcc_data;
+    pcs_data->xcc_data = nullptr;
   }
 
   if (pcs_data->host_buffer) {
