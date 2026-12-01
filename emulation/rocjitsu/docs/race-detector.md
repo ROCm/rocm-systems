@@ -547,32 +547,24 @@ stays in flight, and then in its wave's history, checked and skipped as
 ordered for the waves that acquired the handoff, until its wave completes it
 and every other live wave has acquired that completion.
 
-On RDNA and CDNA5 every issued generic `FLAT_*` instruction occupies a
-vector-memory and an LDS counter position, including when EXEC is empty. On
-RDNA1 through RDNA 3.5 a live destination needs sufficient waits on both
-counters. RDNA4 and CDNA5 track the returned lanes by their address domain.
-For CDNA1–4 the simulator models counter participation and
-result readiness by address domain. The CDNA3 and CDNA4 ISA guides, section
-10.2, describe joint VM and LGKM completion. CDNA hardware qualification is
-still needed to establish when one wait suffices. The conservative wait on
-gfx950 is `s_waitcnt vmcnt(0) lgkmcnt(0)`. LDS byte conflicts between waves
-also require workgroup synchronization.
+Issued generic FLAT occupies both the vector-memory and LDS counters.
+The race detector tracks each returned lane on the counter for its
+resolved route. In a mixed access, the VMEM wait releases the VMEM and
+scratch results and the LDS wait releases the LDS results. For a routed
+store, the LDS counter tracks its LDS byte accesses. LDS byte conflicts
+between waves also require workgroup synchronization. Empty-EXEC generic
+FLAT on CDNA1–4 remains unqualified.
 
 Routing preserves the decoded completion ordering for each issued counter.
 Generated VMEM/FLAT stores and atomics do not carry an EXP completion
 obligation. CDNA4 FLAT completion stays unordered in the model.
 
-On targets with conditional counter participation, functional counter acquisition
-and both runtime checkers use the selected domains. FLAT capacity constraints are
-applied after addresses are resolved.
-Before reading the address operands, neither domain is guaranteed to need a
-counter slot. A full LDS counter followed by a global-only FLAT therefore cannot
-prove an older LDS result complete.
+Functional counter acquisition and both runtime checkers account for the two
+positions even when all requests use one domain. Both capacity constraints
+apply before the address is read.
 
-Global and scratch lanes share the VMEM domain. On RDNA1 through RDNA3.5 a FLAT
-result needs both counter waits. On targets with independent completion, each lane
-only waits for the pipeline that returned its result. Functional execution completes
-retryable global/scratch work before accessing LDS.
+Global and scratch lanes share the VMEM domain.
+Functional execution completes retryable global/scratch work before accessing LDS.
 LDS validation and interval registration are bounded by the CU backing capacity.
 For RDNA4 FLAT LDS, they also stop at the captured workgroup allocation end,
 retaining only complete memory elements; a lane whose first element does not fit
@@ -860,9 +852,16 @@ To run the HIP cases locally, follow the corpus's
 [race-suite instructions](https://github.com/ROCm/rocjitsu-test-corpus#rocjitsu-race-detector-integration)
 and point the wrapper at the rocjitsu build being tested. Set
 `ROCJITSU_RACE_CONFIG` to `tests/race-detector/race_test_gfx942_config.json` for gfx942,
-`tests/race-detector/race_test_config.json` for gfx950, `configs/gfx1151.json` for
+`tests/race-detector/race_test_config.json` for gfx950, `configs/gfx1151_8060s.json` for
 gfx1151 or `configs/gfx1250_mi455x.json` for gfx1250, using absolute paths from
-this source tree. The original
+this source tree. For a manual gfx1151 run, point the corpus command at the 8060S
+config in your rocm-systems checkout.
+
+```bash
+export ROCJITSU_RACE_CONFIG="$ROCM_SYSTEMS/emulation/rocjitsu/configs/gfx1151_8060s.json"
+```
+
+The original
 `RaceTest.<target>_<name>` selectors remain available through the corpus's
 `--case` option. Shared atomic and FLAT-to-LDS cases use
 `RaceTest.vmem_<target>_<name>`, for example
