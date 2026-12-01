@@ -13,6 +13,7 @@
 #include "bootstrap.h"
 #include "common/ProcessIsolatedTestRunner.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <netinet/in.h>
@@ -37,7 +38,8 @@ ncclEncryptionConfig_t makeConfig(int mode, const char* psk) {
 // root drops the connection, which only a listener that demands TLS does.
 bool rootRefusesPlaintextHello(const ncclUniqueId& id) {
   struct ncclBootstrapHandle handle;
-  memcpy(&handle, &id, sizeof(handle));
+  std::copy(reinterpret_cast<const char*>(&id), reinterpret_cast<const char*>(&id) + sizeof(handle),
+            reinterpret_cast<char*>(&handle));
   int fd = socket(handle.addr.sa.sa_family, SOCK_STREAM, 0);
   if (fd < 0) return false;
   struct timeval timeout = {5, 0};  // a plaintext root keeps the socket open waiting for more
@@ -45,8 +47,10 @@ bool rootRefusesPlaintextHello(const ncclUniqueId& id) {
   socklen_t len = handle.addr.sa.sa_family == AF_INET ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6);
   char hello[NCCL_SOCKET_PLAIN_HELLO_BYTES];
   enum ncclSocketType type = ncclSocketTypeBootstrap;
-  memcpy(hello, &handle.magic, sizeof(handle.magic));
-  memcpy(hello + sizeof(handle.magic), &type, sizeof(type));
+  std::copy(reinterpret_cast<const char*>(&handle.magic), reinterpret_cast<const char*>(&handle.magic) + sizeof(handle.magic),
+            hello);
+  std::copy(reinterpret_cast<const char*>(&type), reinterpret_cast<const char*>(&type) + sizeof(type),
+            hello + sizeof(handle.magic));
   bool refused = false;
   if (connect(fd, &handle.addr.sa, len) == 0 && send(fd, hello, sizeof(hello), MSG_NOSIGNAL) == sizeof(hello)) {
     char buf[256];  // drain any TLS alert the root sends before it closes
