@@ -869,6 +869,8 @@ async_copy_handler(hsa_signal_value_t, void* arg)
     // Original intercepted signal completion
     if(_data->orig_signal.handle != 0)
     {
+        // Hold the signal-lifetime lock across hsa_signal_subtract_screlease so a waiting
+        // thread cannot destroy orig_signal (freeing its HsaEvent) before SetEvent() returns.
         auto* _cache = get_copy_time_cache();
         auto  _lock  = _cache ? _cache->lock_lifetime() : std::unique_lock<std::recursive_mutex>{};
         record_copy_time(_data->orig_signal, copy_time_status, copy_time);
