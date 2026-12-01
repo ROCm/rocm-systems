@@ -345,8 +345,9 @@ int run_vfio_server_impl(const std::string &config_path,
   engine_config.await_primaries = true;
   if (engine_config.num_threads != 1) {
     // All local GPUs and their PCI functions must live in the same partition.
-    util::Logger::warn(std::format("vfu: serving single-threaded; {} asked for {} threads",
-                                   config_path, engine_config.num_threads));
+    util::Logger::warn(
+        std::format("vfu: using one simulation engine partition; {} asked for {} threads",
+                    config_path, engine_config.num_threads));
     engine_config.num_threads = 1;
   }
   simdojo::SimulationEngine engine(engine_config);

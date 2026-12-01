@@ -4293,6 +4293,12 @@ TEST_F(GpuDevice, ExposesAMappableVideoMemoryAperture) {
   EXPECT_EQ(vram->size, kVramBytes);
   EXPECT_TRUE(vram->is_64bit);
   EXPECT_TRUE(vram->prefetch);
+  if (!rocjitsu::VramStore::kCanMapAperture) {
+    // This host serves the aperture by file offset, so the BAR traps.
+    EXPECT_LT(vram->backing_fd, 0);
+    EXPECT_TRUE(vram->mmap_areas.empty());
+    return;
+  }
   EXPECT_GE(vram->backing_fd, 0) << "the guest must be able to map video memory";
   ASSERT_EQ(vram->mmap_areas.size(), 1u);
   EXPECT_EQ(vram->mmap_areas[0].length, kVramBytes);

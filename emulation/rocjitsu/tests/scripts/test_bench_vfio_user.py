@@ -744,13 +744,23 @@ class ExpectedTest(unittest.TestCase):
                 # These work items are ones where the two roundings part ways.
                 self.assertNotEqual(separate, fused)
 
-    def test_fp_loop_seed_rounds_the_multiply_and_the_add_separately(self) -> None:
-        for gid in (1, 7, 1000, 1023):
-            with self.subTest(gid=gid):
-                scaled = nearest_binary32(Fraction(gid) * Fraction(BENCH.f32(0.001)))
-                seed = nearest_binary32(Fraction(scaled) + Fraction(1, 2))
+    def test_fp_loop_seed_is_rounded_twice_or_fused_like_the_loop(self) -> None:
+        differing = 0
+        for gid in range(1, 1024):
+            product = Fraction(gid) * Fraction(BENCH.f32(0.001))
+            separate = nearest_binary32(
+                Fraction(nearest_binary32(product)) + Fraction(1, 2)
+            )
+            fused = nearest_binary32(product + Fraction(1, 2))
+            differing += separate != fused
 
-                self.assertEqual(BENCH.expected("fp_loop", gid, 0, []), [seed, seed])
+            self.assertEqual(
+                BENCH.expected("fp_loop", gid, 0, []),
+                [separate, fused],
+                msg=f"gid {gid}",
+            )
+        # A compiler that contracts the seed gives a different value for these.
+        self.assertGreater(differing, 0)
 
     def test_mem_loop_sums_buffer_words_at_a_stride_of_97(self) -> None:
         identity = list(range(BENCH.MEM_WORDS))

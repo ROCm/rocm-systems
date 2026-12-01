@@ -1192,6 +1192,17 @@ def fma32(multiplicand: float, multiplier: float, addend: float) -> float:
     return round_to_f32(numerator, denominator.bit_length() - 1)
 
 
+def fp_loop_start(index: int, fused: bool) -> float:
+    """fp_loop's starting value for a work item whose gid & 1023 is `index`.
+
+    A compiler that contracts the loop's multiply-add contracts this one too,
+    so the fused reference starts from a fused value.
+    """
+    if fused:
+        return fma32(f32(float(index)), f32(0.001), f32(0.5))
+    return f32(f32(f32(float(index)) * f32(0.001)) + f32(0.5))
+
+
 def expected(name: str, gid: int, iters: int, buf: list[int]) -> list[float]:
     """Acceptable outputs for one work item."""
     if name == "int_loop":
@@ -1209,9 +1220,10 @@ def expected(name: str, gid: int, iters: int, buf: list[int]) -> list[float]:
             state ^= (state << 17) & U64
         return [(state ^ (state >> 32)) & U32]
     if name == "fp_loop":
-        start = f32(f32(f32(float(gid & 1023)) * f32(0.001)) + f32(0.5))
         scale, offset = f32(0.999), f32(0.001)
-        separate = fused = start
+        separate, fused = fp_loop_start(gid & 1023, False), fp_loop_start(
+            gid & 1023, True
+        )
         for _ in range(iters):
             separate = f32(f32(separate * scale) + offset)
             fused = fma32(fused, scale, offset)
@@ -1295,7 +1307,7 @@ def fp_loop_value(index: int, iters: int, fused: bool) -> float:
         return settled[1]
     pack, unpack = struct.Struct("<f").pack, struct.Struct("<f").unpack
     scale, offset = f32(0.999), f32(0.001)
-    value = f32(f32(f32(float(index)) * f32(0.001)) + f32(0.5))
+    value = fp_loop_start(index, fused)
     for step in range(iters):
         # Two binary32 values multiply exactly in binary64.
         product = value * scale
