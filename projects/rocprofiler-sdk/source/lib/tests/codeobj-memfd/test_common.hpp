@@ -273,14 +273,14 @@ open_ok(pid_t pid)
     return session_ptr{raw};
 }
 
-void
+inline void
 reconnect_ok(rcmf_session_t* session)
 {
     ASSERT_NE(session, nullptr);
     EXPECT_EQ(rcmf_reconnect(session), RCMF_OK) << rcmf_last_error();
 }
 
-unsigned
+inline unsigned
 open_fd_count()
 {
     unsigned count = 0;
@@ -310,6 +310,24 @@ read_ok(rcmf_session_t* session)
 }
 
 void
+expect_end(const rcmf_object_t& object, uint64_t watermark, uint64_t gaps = 0)
+{
+    EXPECT_EQ(object.type, RCMF_EVENT_SNAPSHOT_END);
+    EXPECT_EQ(object.sequence, watermark);
+    EXPECT_EQ(object.archive_gap_count, gaps);
+    EXPECT_EQ(object.snapshot_complete, gaps == 0 ? 1u : 0u);
+    EXPECT_EQ(object.memfd, -1);
+}
+
+void
+expect_poisoned_error(rcmf_session_t* session)
+{
+    rcmf_object_t object = {};
+    EXPECT_EQ(read_status(session, object), RCMF_ERROR) << rcmf_last_error();
+    EXPECT_EQ(read_status(session, object), RCMF_ERROR) << rcmf_last_error();
+}
+
+inline void
 expect_blob(int fd, uint64_t variant = 7)
 {
     ASSERT_GE(fd, 0);
