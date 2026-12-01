@@ -163,6 +163,7 @@ void resetReshardRuntimeConfig() {
   gReshardPipeGinPeersPerSlot = STAGING_PIPE_GIN_PEERS_PER_SLOT;
   gReshardPipeGinChannelsPerPeer = STAGING_PIPE_GIN_CHANNELS_PER_PEER;
   gReshardPipeControlSlots = STAGING_PIPE_CONTROL_SLOTS;
+  gReshardPipeNoCopyIlpMask = -1;
   gReshardPipeLaunchOrder = true;
   gReshardCommBConcurrency = kDefaultStagingBucketSlots;
   gReshardPipeCommBParentCapacity = RESHARD_PIPE_DEFAULT_PARENT_CAPACITY;
@@ -333,6 +334,9 @@ void applyReshardEnv() {
       RESHARD_WARN(-1, "ignoring NCCL_RESHARD_PIPE_CONTROL_SLOTS=%d; maximum supported value is %d", n,
                    STAGING_PIPE_MAX_CONTROL_SLOTS);
     }
+  }
+  if (parseM2nNonNegativeEnvInt(getenv("NCCL_RESHARD_PIPE_NO_COPY_ILP"), &n)) {
+    gReshardPipeNoCopyIlpMask = n;
   }
   // Zero means no explicit PACK cap; PIPE keeps its default of four lanes.
   int genCommConcurrency = 0;

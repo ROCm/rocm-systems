@@ -274,6 +274,8 @@ struct StagingPipeCallParams {
   bool hasLocalFanout;
   int splitCommBContextBase;
   int splitCommBContextCount;
+  /* STAGING_PIPE_COPY_SITE_* bits whose copies keep one load in flight per thread. */
+  int noCopyIlpMask;
 };
 
 struct StagingPipeCopyLayout {

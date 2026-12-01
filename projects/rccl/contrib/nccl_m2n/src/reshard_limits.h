@@ -11,6 +11,7 @@
 #include <cstddef>
 
 #include "nccl_m2n.h"
+#include "reshard_pipe_copy_ilp.h"
 
 /*
  * Central definition of all compile-time constants used by the

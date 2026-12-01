@@ -205,6 +205,8 @@ inline int gReshardPipeGinChannelsPerPeer = STAGING_PIPE_GIN_CHANNELS_PER_PEER;
  * control region in every staging channel and its own GIN signal bank. Must be
  * the same on every rank. */
 inline int gReshardPipeControlSlots = STAGING_PIPE_CONTROL_SLOTS;
+/* NCCL_RESHARD_PIPE_NO_COPY_ILP: STAGING_PIPE_COPY_SITE_* bits whose copies keep one load in flight; -1 is auto. */
+inline int gReshardPipeNoCopyIlpMask = -1;
 inline bool gReshardPipeLaunchOrder = true;
 /* Stream execution mode populated at first ncclM2nInit from
  * NCCL_RESHARD_USE_INTERNAL_STREAMS. Internal streams are the default; false
@@ -328,6 +330,9 @@ inline int reshardGetGinContextCount() {
 }
 inline int reshardGetPipeControlSlots() {
   return gReshardPipeControlSlots;
+}
+inline int reshardGetPipeNoCopyIlpMask(bool hasLocalFanout, int deviceWarpSize) {
+  return reshardPipeNoCopyIlpMask(gReshardPipeNoCopyIlpMask, hasLocalFanout, deviceWarpSize);
 }
 inline int reshardGetPipeGinPeersPerSlot() {
   return gReshardPipeGinPeersPerSlot;

@@ -91,6 +91,16 @@ $(BINDIR)/env_parse_test: $(TESTSDIR)/env_parse_test.cc $(SRCDIR)/m2n_env_parse.
 
 tests: env_parse_test
 
+.PHONY: pipe_copy_ilp_test
+pipe_copy_ilp_test: $(BINDIR)/pipe_copy_ilp_test
+	$<
+
+$(BINDIR)/pipe_copy_ilp_test: $(TESTSDIR)/pipe_copy_ilp_test.cc $(SRCDIR)/reshard_pipe_copy_ilp.h
+	@mkdir -p $(BINDIR)
+	$(CXX) -std=c++17 -Wall -Wextra -I$(SRCDIR) $< -o $@
+
+tests: pipe_copy_ilp_test
+
 .PHONY: staging_memcpy_test
 staging_memcpy_test: $(BINDIR)/staging_memcpy_test
 	$<
