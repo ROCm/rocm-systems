@@ -2976,7 +2976,7 @@ TEST(ImageAccessTest, Rdna3MipAndAtomicPrintTheirNsaSelectorsAndModifiers) {
   }
 }
 
-TEST_P(RdnaDecodedImageAccessTest, CompressionControlsStopBeforeImageMemoryAccess) {
+TEST_P(RdnaDecodedImageAccessTest, CompressionControlsFollowTheBackingModel) {
   const uint32_t sb = wf_->sgpr_alloc().base + kResourceBase;
   const uint32_t vb = wf_->vgpr_alloc().base;
   const uint32_t original = cu_->read_sgpr(sb + 6);
@@ -2994,16 +2994,20 @@ TEST_P(RdnaDecodedImageAccessTest, CompressionControlsStopBeforeImageMemoryAcces
       auto decoded = decode(load);
       ASSERT_TRUE(decoded.succeeded());
       std::unique_ptr<Instruction> inst = std::move(decoded).value();
-      EXPECT_EQ(cu_->execute_instruction(inst.get(), *wf_).failed(), flags != 0);
-      if (flags == 0) {
-        EXPECT_NE(inst->data(), nullptr);
-      } else {
+      const bool reject = flags != 0 && GetParam() != rocjitsu::IsaFamily::Rdna4;
+      EXPECT_EQ(cu_->execute_instruction(inst.get(), *wf_).failed(), reject);
+      if (reject) {
         EXPECT_EQ(wf_->instruction_execution_error(),
                   amdgpu::InstructionExecutionError::UnimplementedInstruction);
         EXPECT_EQ(inst->data(), nullptr);
+      } else {
+        amdgpu::GlobalMemPipeline pipeline(&cu_->l1_vector(), &l2_);
+        ASSERT_EQ(pipeline.issue(inst.release(), *wf_), amdgpu::VmAccessOutcome::Complete);
+        cu_->l1_vector().flush_all();
+        l2_.flush_all();
       }
-      EXPECT_EQ(memory_.read32(kBase), 0x12345678u);
-      EXPECT_EQ(cu_->read_vgpr(vb + 8, 0), 0xdeadbeefu);
+      EXPECT_EQ(memory_.read32(kBase), load || reject ? 0x12345678u : 0xdeadbeefu);
+      EXPECT_EQ(cu_->read_vgpr(vb + 8, 0), load && !reject ? 0x12345678u : 0xdeadbeefu);
     }
   }
 }
@@ -3073,7 +3077,7 @@ TEST_P(RdnaDecodedImageAccessTest, NarrowRowPitchIsRejectedAndUnitWidthUsesQuali
   memory_.write32(kBase, 0xaaaaaaaa);
   memory_.write32(kBase + 4, 0xbbbbbbbb);
 
-  bind_resource(RdnaImageDescriptor{.width = 64, .height = 2, .pitch = 1});
+  bind_resource(RdnaImageDescriptor{.width = 64, .height = 2, .pitch = 8});
   for (bool load : {false, true}) {
     SCOPED_TRACE(testing::Message() << "load=" << load);
     cu_->write_vgpr(vb + 8, 0, 0xdeadbeef);
@@ -3097,18 +3101,9 @@ TEST_P(RdnaDecodedImageAccessTest, NarrowRowPitchIsRejectedAndUnitWidthUsesQuali
 
   bind_resource(RdnaImageDescriptor{.width = 1, .height = 2, .pitch = 1});
   cu_->write_vgpr(vb + 8, 0, 0x87654321);
-  if (GetParam() == rocjitsu::IsaFamily::Rdna3_5) {
-    auto decoded = decode(false);
-    ASSERT_TRUE(decoded.succeeded());
-    EXPECT_TRUE(cu_->execute_instruction(decoded.value().get(), *wf_).failed());
-    EXPECT_EQ(wf_->instruction_execution_error(),
-              amdgpu::InstructionExecutionError::UnimplementedInstruction);
-  } else {
-    issue(false);
-    // Physical gfx1100/gfx1201 captures establish the minimum row quantum.
-    const uint32_t row_bytes = GetParam() == rocjitsu::IsaFamily::Rdna4 ? 128 : 256;
-    EXPECT_EQ(memory_.read32(kBase + row_bytes), 0x87654321u);
-  }
+  issue(false);
+  const uint32_t row_bytes = GetParam() == rocjitsu::IsaFamily::Rdna4 ? 128 : 256;
+  EXPECT_EQ(memory_.read32(kBase + row_bytes), 0x87654321u);
   EXPECT_EQ(memory_.read32(kBase + 4), 0xbbbbbbbbu);
 }
 
@@ -4901,7 +4896,7 @@ TEST_P(AllImageAccessTest, MipViewsUseTheWholeAllocationAndTheirSelectedLevel) {
   EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0u);
 }
 
-TEST_P(AllImageAccessTest, LinearRowsMatchPhysicalGpuBackingAtExplicitPitches) {
+TEST_P(AllImageAccessTest, LinearRowsUseNativeAndExplicitPitches) {
   if (!amdgpu::has_gfx11_plus_image_operands(arch())) {
     GTEST_SKIP();
   }
@@ -4909,7 +4904,7 @@ TEST_P(AllImageAccessTest, LinearRowsMatchPhysicalGpuBackingAtExplicitPitches) {
   image.width = 30;
   wf_->set_exec(1);
   // Captures on gfx1100/gfx1201 establish 256/128-byte row alignment.
-  // gfx1150 is qualified here for 256-byte aligned pitches only.
+  // RADV CTS also exercises native row layout for an encoded zero PITCH.
   const bool gfx115 = arch() == rocjitsu::IsaFamily::Rdna3_5;
   const bool gfx12 = arch() == rocjitsu::IsaFamily::Rdna4;
   constexpr uint32_t sentinel = 0xdeadbeef;
@@ -4921,7 +4916,8 @@ TEST_P(AllImageAccessTest, LinearRowsMatchPhysicalGpuBackingAtExplicitPitches) {
     image.type = dimensions == 1 ? amdgpu::kImage1d : amdgpu::kImage2d;
     image.height = dimensions == 1 ? 1u : 5u;
     for (uint32_t pitch : {1u, 8u, 15u, 16u, 30u, 32u, 35u, 64u, 100u, 128u}) {
-      const bool valid = pitch >= image.width && (!gfx115 || pitch % 64 == 0);
+      const bool implicit_pitch = pitch == 1;
+      const bool valid = implicit_pitch || (pitch >= image.width && (!gfx115 || pitch % 64 == 0));
       bind_image(image);
       cu_->write_sgpr(sb_ + 4, pitch - 1);
       for (bool warn : {false, true}) {
@@ -4941,7 +4937,8 @@ TEST_P(AllImageAccessTest, LinearRowsMatchPhysicalGpuBackingAtExplicitPitches) {
                          << " tfe=" << tfe << " row=" << row);
             write_coordinates(0, {5, row, 0});
             const uint32_t alignment = gfx12 ? 32 : 64;
-            const uint32_t row_pitch = (pitch + alignment - 1) & ~(alignment - 1);
+            const uint32_t layout_width = implicit_pitch ? image.width : pitch;
+            const uint32_t row_pitch = (layout_width + alignment - 1) & ~(alignment - 1);
             const uint32_t offset = (row * row_pitch + 5) * 4;
             memory_.write32(kBase + offset, sentinel);
             for (bool load : {false, true}) {
@@ -7232,8 +7229,9 @@ TEST_P(Gfx11ImageFeedbackTest, SparseAndResidentLanesCompleteOneImageLoad) {
   cu_->set_gpu_vm(nullptr);
 }
 
-TEST_P(AllImageAccessTest, CompressedDescriptorsStopBeforeAccessingOrdinaryBacking) {
-  for (uint32_t swizzle : {0u, arch() == rocjitsu::IsaFamily::Rdna4 ? 2u : 22u}) {
+TEST_P(AllImageAccessTest, LinearAndTiledImagesApplyGenerationSpecificCompressionControls) {
+  const bool gfx12 = arch() == rocjitsu::IsaFamily::Rdna4;
+  for (uint32_t swizzle : {0u, gfx12 ? 2u : 22u}) {
     SCOPED_TRACE(swizzle);
     bind_image(2, 64, 64, swizzle);
     const uint32_t word6 = cu_->read_sgpr(sb_ + 6);
@@ -7244,9 +7242,11 @@ TEST_P(AllImageAccessTest, CompressedDescriptorsStopBeforeAccessingOrdinaryBacki
       cu_->write_sgpr(sb_ + 6, word6 | (1u << flag));
       for (bool load : {false, true}) {
         wf_->clear_instruction_execution_error();
-        EXPECT_FALSE(decoded_issue(load, 2));
-        EXPECT_EQ(wf_->instruction_execution_error(),
-                  amdgpu::InstructionExecutionError::UnimplementedInstruction);
+        EXPECT_EQ(decoded_issue(load, 2), gfx12);
+        if (!gfx12) {
+          EXPECT_EQ(wf_->instruction_execution_error(),
+                    amdgpu::InstructionExecutionError::UnimplementedInstruction);
+        }
       }
     }
   }
@@ -7453,9 +7453,11 @@ TEST_P(AllImageAccessTest, D16LoadWaitOwnershipDistinguishesPreservedAndZeroedHi
   }
 }
 
-TEST_P(AllImageAccessTest, TiledBaseXorStopsBeforeImageMemoryAccess) {
+TEST_P(AllImageAccessTest, TiledBaseXorSelectsTheGfx12Texel) {
   const bool gfx12 = arch() == rocjitsu::IsaFamily::Rdna4;
   const bool gfx11 = arch() == rocjitsu::IsaFamily::Rdna3 || arch() == rocjitsu::IsaFamily::Rdna3_5;
+  // On GFX12, texel (3, 9) has offset 256 + 28. XOR cancels the base bit.
+  const uint64_t texel_address = kBase + (gfx12 ? 28 : 256 + 28);
   wf_->set_exec(1);
   for (uint32_t swizzle : {gfx12 ? 2u : 22u, gfx12 ? 3u : 27u}) {
     if (!gfx11 && !gfx12 && swizzle == 27) {
@@ -7469,19 +7471,25 @@ TEST_P(AllImageAccessTest, TiledBaseXorStopsBeforeImageMemoryAccess) {
       }
       texel_fault_ = tfe;
       for (uint32_t x : {3u, 64u}) {
-        write_coordinates(0, {x, 1, 0});
+        write_coordinates(0, {x, gfx12 ? 9u : 1u, 0});
         for (bool load : {false, true}) {
           SCOPED_TRACE(testing::Message() << "swizzle=" << swizzle << " tfe=" << tfe << " x=" << x
                                           << " load=" << load);
           wf_->clear_instruction_execution_error();
-          memory_.write32(kBase + 256 + 28, 0x12345678);
+          memory_.write32(texel_address, 0x12345678);
           cu_->write_vgpr(vb_ + 8, 0, 0xabcdef01);
           cu_->write_vgpr(vb_ + 9, 0, 0x87654321);
-          EXPECT_FALSE(decoded_issue(load, 2));
-          EXPECT_EQ(wf_->instruction_execution_error(),
-                    amdgpu::InstructionExecutionError::UnimplementedInstruction);
-          EXPECT_EQ(memory_.read32(kBase + 256 + 28), 0x12345678u);
-          EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0xabcdef01u);
+          const bool supported = gfx12 && !tfe;
+          EXPECT_EQ(decoded_issue(load, 2), supported);
+          if (!supported) {
+            EXPECT_EQ(wf_->instruction_execution_error(),
+                      amdgpu::InstructionExecutionError::UnimplementedInstruction);
+          }
+          const bool in_bounds = x < 64;
+          EXPECT_EQ(memory_.read32(texel_address),
+                    supported && !load && in_bounds ? 0xabcdef01u : 0x12345678u);
+          EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0),
+                    supported && load ? (in_bounds ? 0x12345678u : 0u) : 0xabcdef01u);
           EXPECT_EQ(cu_->read_vgpr(vb_ + 9, 0), 0x87654321u);
         }
       }
@@ -8673,6 +8681,7 @@ TEST_P(ImageSamplerControlTest, OneDimensionalSamplesValidateTheFullDescriptorPi
   auto &waits = wf_->ensure_memory_wait_scoreboard();
   unsigned reports = 0;
   waits.bind(0x200, &reports, [](void *p, const auto &) { ++*static_cast<unsigned *>(p); });
+  const bool gfx115 = arch() == rocjitsu::IsaFamily::Rdna3_5;
   for (uint32_t format : {kR32Uint, 22u, 7u}) {
     const bool unorm16 = format == 7;
     const uint32_t value = unorm16 ? std::bit_cast<uint32_t>(1.f) : 0x41234567u;
@@ -8686,8 +8695,8 @@ TEST_P(ImageSamplerControlTest, OneDimensionalSamplesValidateTheFullDescriptorPi
     for (uint32_t pitch : {1u, 8u, 30u, 64u, 128u}) {
       bind_image({.width = 30, .pitch = pitch, .type = amdgpu::kImage1d, .rdna_format = format});
       for (bool r128 : {false, true}) {
-        const bool valid = r128 || (pitch >= 30 && (arch() != rocjitsu::IsaFamily::Rdna3_5 ||
-                                                    pitch * (unorm16 ? 2 : 4) % 256 == 0));
+        const bool valid = r128 || pitch == 1 ||
+                           (pitch >= 30 && (!gfx115 || pitch * (unorm16 ? 2 : 4) % 256 == 0));
         for (bool warn : {false, true}) {
           cu_->write_sgpr(sb_ + 5, uint32_t(warn)
                                        << (arch() == rocjitsu::IsaFamily::Rdna4 ? 5 : 8));
@@ -10731,15 +10740,20 @@ TEST_P(ImageSamplerControlTest, ScaledViewsStopBeforeSampling) {
   }
 }
 
-TEST_P(ImageSamplerControlTest, TiledSamplerBaseXorIsRejected) {
+TEST_P(ImageSamplerControlTest, TiledSamplerBaseXorSelectsTheGfx12Texel) {
+  const bool gfx12 = arch() == rocjitsu::IsaFamily::Rdna4;
   Image image;
   image.width = image.height = 64;
-  image.swizzle_mode = arch() == rocjitsu::IsaFamily::Rdna4 ? 2 : 22;
+  image.swizzle_mode = gfx12 ? 2 : 22;
   bind_sample_image(image);
   bind_sampler();
   cu_->write_sgpr(sb_, (kBase + 256) >> 8);
+  constexpr uint32_t texel = std::bit_cast<uint32_t>(0.5f);
+  // Texel (0, 8) has offset 256, so the tiled base selects offset zero.
+  memory_.write32(kBase, texel);
+  memory_.write32(kBase + 512, std::bit_cast<uint32_t>(0.75f));
   wf_->set_exec(1);
-  write_coordinates(0, {0, 0, 0});
+  write_coordinates(0, {0, gfx12 ? std::bit_cast<uint32_t>(8.5f / 64.0f) : 0u, 0});
   for (bool tfe : {false, true}) {
     if (tfe && arch() != rocjitsu::IsaFamily::Rdna3 && arch() != rocjitsu::IsaFamily::Rdna3_5 &&
         arch() != rocjitsu::IsaFamily::Rdna4) {
@@ -10750,10 +10764,12 @@ TEST_P(ImageSamplerControlTest, TiledSamplerBaseXorIsRejected) {
     wf_->clear_instruction_execution_error();
     cu_->write_vgpr(vb_ + 8, 0, 0xabcdef01);
     cu_->write_vgpr(vb_ + 9, 0, 0x87654321);
-    EXPECT_FALSE(sample(SampleTestOperation::Zero));
-    EXPECT_EQ(wf_->instruction_execution_error(),
-              amdgpu::InstructionExecutionError::UnimplementedInstruction);
-    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0xabcdef01u);
+    EXPECT_EQ(sample(SampleTestOperation::Zero), gfx12);
+    if (!gfx12) {
+      EXPECT_EQ(wf_->instruction_execution_error(),
+                amdgpu::InstructionExecutionError::UnimplementedInstruction);
+    }
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), gfx12 ? texel : 0xabcdef01u);
     EXPECT_EQ(cu_->read_vgpr(vb_ + 9, 0), 0x87654321u);
   }
 }
