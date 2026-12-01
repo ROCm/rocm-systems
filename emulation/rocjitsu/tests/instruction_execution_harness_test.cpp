@@ -1800,6 +1800,129 @@ TEST(Gfx1250MemoryExecutionHarness, AsyncTransfersPreserveWidthAndNeighboringByt
   }
 }
 
+TEST(Gfx1250MemoryExecutionHarness, TransposeLoadsMatchPackedCoordinates) {
+  constexpr struct {
+    uint16_t global_opcode, lds_opcode;
+    uint32_t bits, columns;
+  } layouts[] = {
+      {cdna5::kGlobalLoadTr4B64Vglobal, cdna5::kDsLoadTr4B64Vds, 4, 32},
+      {cdna5::kGlobalLoadTr6B96Vglobal, cdna5::kDsLoadTr6B96Vds, 6, 32},
+      {cdna5::kGlobalLoadTr8B64Vglobal, cdna5::kDsLoadTr8B64Vds, 8, 16},
+      {cdna5::kGlobalLoadTr16B128Vglobal, cdna5::kDsLoadTr16B128Vds, 16, 16},
+  };
+  amdgpu::GpuMemory memory("transpose_memory");
+  amdgpu::L2Cache l2("transpose_l2");
+  amdgpu::ComputeUnitCore::Config cfg{};
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
+  cfg.num_wf_slots = 1;
+  cfg.sgprs_per_wf = 106;
+  cfg.vgprs_per_wf = 32;
+  cfg.lds_size_kb = 64;
+  Gfx1250MemoryTestCu cu("transpose_coordinates", cfg, &memory, &l2);
+  auto *wf = cu.dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+  ASSERT_NE(wf, nullptr);
+  ASSERT_EQ(wf->wf_size(), 32u);
+  wf->set_exec(UINT32_MAX);
+  wf->set_lds_base(cu.allocate_lds(1024));
+  wf->set_lds_size(1024);
+  const auto vb = wf->vgpr_alloc().base;
+  const auto sb = wf->sgpr_alloc().base;
+  auto decoder = Decoder::create(cfg.arch);
+
+  auto pack = [](std::span<uint32_t> words, uint32_t bit, uint32_t width, uint32_t value) {
+    const uint32_t shift = bit % 32;
+    words[bit / 32] |= value << shift;
+    if (shift + width > 32) {
+      words[bit / 32 + 1] |= value >> (32 - shift);
+    }
+  };
+  for (const auto &[global_opcode, lds_opcode, bits, columns] : layouts) {
+    for (bool lds : {false, true}) {
+      const bool row_major = lds && bits == 8;
+      for (uint32_t trial = 0; trial < 3; ++trial) {
+        SCOPED_TRACE(testing::Message() << "bits=" << bits << " lds=" << lds << " trial=" << trial);
+        const uint64_t global_base = 0x8000 + (bits * 3 + trial) * 1024;
+        cu.write_sgpr(sb + 4, uint32_t(global_base));
+        cu.write_sgpr(sb + 5, 0);
+        auto label = [&](uint32_t m, uint32_t k) {
+          const uint32_t shift = bits * trial;
+          return shift < 32 ? ((16 * k + m) >> shift) & ((1U << bits) - 1) : 0U;
+        };
+        std::vector<uint32_t> input(16 * columns * bits / 32);
+        for (uint32_t k = 0; k < columns; ++k) {
+          for (uint32_t m = 0; m < 16; ++m) {
+            const uint32_t element = row_major ? m * columns + k : k * 16 + m;
+            pack(input, element * bits, bits, label(m, k));
+          }
+        }
+        for (uint32_t word = 0; word < input.size(); ++word) {
+          if (lds) {
+            cu.lds().write32(wf->lds_base() + word * 4, input[word]);
+          } else {
+            memory.write32(global_base + word * 4, input[word]);
+          }
+        }
+        for (uint32_t lane = 0; lane < 32; ++lane) {
+          const uint32_t row_half = (lane >> 3) & 1;
+          const uint32_t column16 = (lane & 7) + 8 * (lane >> 4);
+          const uint32_t column6 = 4 * (lane >> 3) + (lane & 3) + 16 * ((lane >> 2) & 1);
+          const uint32_t row8 = 8 * (lane >> 4) + (lane & 3) + 4 * row_half;
+          uint32_t offset = 0;
+          switch (bits) {
+          case 4:
+            offset = lane * 8;
+            break;
+          case 6:
+            offset = column6 * 12;
+            break;
+          case 8:
+            offset = row_major ? row8 * 16 + 8 * ((lane >> 2) & 1) : column16 * 16 + row_half * 8;
+            break;
+          case 16:
+            offset = column16 * 32 + row_half * 16;
+            break;
+          }
+          cu.write_vgpr(vb, lane, offset);
+          for (uint32_t word = 0; word < 4; ++word) {
+            cu.write_vgpr(vb + 8 + word, lane, 0xdeadbeef);
+          }
+        }
+        std::unique_ptr<Instruction> inst;
+        if (lds) {
+          const auto words = cdna5::build_vds(lds_opcode, {.addr = 0, .vdst = 8});
+          inst.reset(decode_valid(*decoder, words.data()));
+        } else {
+          const auto words =
+              cdna5::build_vglobal(global_opcode, {.saddr = 4, .vdst = 8, .vaddr = 0});
+          inst.reset(decode_valid(*decoder, words.data()));
+        }
+        ASSERT_NE(inst, nullptr);
+        ASSERT_TRUE(cu.execute_instruction(inst.get(), *wf).succeeded());
+        ASSERT_EQ(cu.route_memory_inst(inst, *wf), amdgpu::VmAccessOutcome::Complete);
+        cu.flush_all();
+
+        const uint32_t elements = columns / 2;
+        for (uint32_t lane = 0; lane < 32; ++lane) {
+          std::array<uint32_t, 4> expected{};
+          for (uint32_t i = 0; i < elements; ++i) {
+            const uint32_t m = row_major ? (lane >> 4) * 8 + i : lane & 15;
+            uint32_t k = row_major ? lane & 15 : (lane >> 4) * elements + i;
+            if (bits == 4) {
+              k = (lane >> 4) * 8 + (i & 7) + (i >> 3) * 16;
+            }
+            pack(expected, i * bits, bits, label(m, k));
+          }
+          for (uint32_t word = 0; word < elements * bits / 32; ++word) {
+            EXPECT_EQ(cu.read_vgpr(vb + 8 + word, lane), expected[word])
+                << "lane=" << lane << " word=" << word;
+          }
+        }
+      }
+    }
+  }
+  wf->halt();
+}
+
 template <typename Isa>
 void check_block_transfer_masks(rocjitsu::IsaFamily arch, bool general_completion = false) {
   for (bool scratch : {false, true}) {
