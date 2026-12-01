@@ -3073,7 +3073,8 @@ TEST_P(RdnaDecodedImageAccessTest, NarrowRowPitchIsRejectedAndUnitWidthUsesQuali
   memory_.write32(kBase, 0xaaaaaaaa);
   memory_.write32(kBase + 4, 0xbbbbbbbb);
 
-  bind_resource(RdnaImageDescriptor{.width = 64, .height = 2, .pitch = 1});
+  const uint32_t narrow_pitch = GetParam() == rocjitsu::IsaFamily::Rdna3_5 ? 8 : 1;
+  bind_resource(RdnaImageDescriptor{.width = 64, .height = 2, .pitch = narrow_pitch});
   for (bool load : {false, true}) {
     SCOPED_TRACE(testing::Message() << "load=" << load);
     cu_->write_vgpr(vb + 8, 0, 0xdeadbeef);
@@ -3097,18 +3098,9 @@ TEST_P(RdnaDecodedImageAccessTest, NarrowRowPitchIsRejectedAndUnitWidthUsesQuali
 
   bind_resource(RdnaImageDescriptor{.width = 1, .height = 2, .pitch = 1});
   cu_->write_vgpr(vb + 8, 0, 0x87654321);
-  if (GetParam() == rocjitsu::IsaFamily::Rdna3_5) {
-    auto decoded = decode(false);
-    ASSERT_TRUE(decoded.succeeded());
-    EXPECT_TRUE(cu_->execute_instruction(decoded.value().get(), *wf_).failed());
-    EXPECT_EQ(wf_->instruction_execution_error(),
-              amdgpu::InstructionExecutionError::UnimplementedInstruction);
-  } else {
-    issue(false);
-    // Physical gfx1100/gfx1201 captures establish the minimum row quantum.
-    const uint32_t row_bytes = GetParam() == rocjitsu::IsaFamily::Rdna4 ? 128 : 256;
-    EXPECT_EQ(memory_.read32(kBase + row_bytes), 0x87654321u);
-  }
+  issue(false);
+  const uint32_t row_bytes = GetParam() == rocjitsu::IsaFamily::Rdna4 ? 128 : 256;
+  EXPECT_EQ(memory_.read32(kBase + row_bytes), 0x87654321u);
   EXPECT_EQ(memory_.read32(kBase + 4), 0xbbbbbbbbu);
 }
 
@@ -4909,7 +4901,7 @@ TEST_P(AllImageAccessTest, LinearRowsMatchPhysicalGpuBackingAtExplicitPitches) {
   image.width = 30;
   wf_->set_exec(1);
   // Captures on gfx1100/gfx1201 establish 256/128-byte row alignment.
-  // gfx1150 is qualified here for 256-byte aligned pitches only.
+  // Strix Halo CTS also exercises native row layout for an encoded zero PITCH.
   const bool gfx115 = arch() == rocjitsu::IsaFamily::Rdna3_5;
   const bool gfx12 = arch() == rocjitsu::IsaFamily::Rdna4;
   constexpr uint32_t sentinel = 0xdeadbeef;
@@ -4921,7 +4913,8 @@ TEST_P(AllImageAccessTest, LinearRowsMatchPhysicalGpuBackingAtExplicitPitches) {
     image.type = dimensions == 1 ? amdgpu::kImage1d : amdgpu::kImage2d;
     image.height = dimensions == 1 ? 1u : 5u;
     for (uint32_t pitch : {1u, 8u, 15u, 16u, 30u, 32u, 35u, 64u, 100u, 128u}) {
-      const bool valid = pitch >= image.width && (!gfx115 || pitch % 64 == 0);
+      const bool implicit_pitch = gfx115 && pitch == 1;
+      const bool valid = implicit_pitch || (pitch >= image.width && (!gfx115 || pitch % 64 == 0));
       bind_image(image);
       cu_->write_sgpr(sb_ + 4, pitch - 1);
       for (bool warn : {false, true}) {
@@ -8673,6 +8666,7 @@ TEST_P(ImageSamplerControlTest, OneDimensionalSamplesValidateTheFullDescriptorPi
   auto &waits = wf_->ensure_memory_wait_scoreboard();
   unsigned reports = 0;
   waits.bind(0x200, &reports, [](void *p, const auto &) { ++*static_cast<unsigned *>(p); });
+  const bool gfx115 = arch() == rocjitsu::IsaFamily::Rdna3_5;
   for (uint32_t format : {kR32Uint, 22u, 7u}) {
     const bool unorm16 = format == 7;
     const uint32_t value = unorm16 ? std::bit_cast<uint32_t>(1.f) : 0x41234567u;
@@ -8686,8 +8680,9 @@ TEST_P(ImageSamplerControlTest, OneDimensionalSamplesValidateTheFullDescriptorPi
     for (uint32_t pitch : {1u, 8u, 30u, 64u, 128u}) {
       bind_image({.width = 30, .pitch = pitch, .type = amdgpu::kImage1d, .rdna_format = format});
       for (bool r128 : {false, true}) {
-        const bool valid = r128 || (pitch >= 30 && (arch() != rocjitsu::IsaFamily::Rdna3_5 ||
-                                                    pitch * (unorm16 ? 2 : 4) % 256 == 0));
+        const bool implicit_pitch = gfx115 && pitch == 1;
+        const bool valid = r128 || implicit_pitch ||
+                           (pitch >= 30 && (!gfx115 || pitch * (unorm16 ? 2 : 4) % 256 == 0));
         for (bool warn : {false, true}) {
           cu_->write_sgpr(sb_ + 5, uint32_t(warn)
                                        << (arch() == rocjitsu::IsaFamily::Rdna4 ? 5 : 8));

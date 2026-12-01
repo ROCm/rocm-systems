@@ -225,12 +225,14 @@ public:
     return (!gfx10 && min_lod && !resident_mip) || corner_samples;
   }
 
-  /// A zero PITCH field selects native rows for a GFX11/12 2D sample or mip chain.
+  /// A zero PITCH field selects native rows for GFX11.5 linear images and for
+  /// GFX11/12 2D samples or mip chains.
   uint32_t layout_pitch(rocjitsu::IsaFamily arch, bool sample_2d) const {
-    return pitch == 1 && type == kImage2d && (sample_2d || max_level) &&
-                   has_gfx11_plus_image_operands(arch)
-               ? 0u
-               : pitch;
+    const bool implicit_gfx115_pitch = arch == rocjitsu::IsaFamily::Rdna3_5 && !swizzle_mode &&
+                                       (type == kImage1d || type == kImage2d);
+    const bool implicit_2d_pitch =
+        type == kImage2d && (sample_2d || max_level) && has_gfx11_plus_image_operands(arch);
+    return pitch == 1 && (implicit_gfx115_pitch || implicit_2d_pitch) ? 0u : pitch;
   }
 
   /// Only full descriptors carry PITCH. Single-level 1D images validate it even
