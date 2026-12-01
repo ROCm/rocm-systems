@@ -2430,7 +2430,8 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
       core::Agent* src_agent = core::Agent::Convert(op.src_agent);
       uint32_t rec_mask = 0;
       DmaPreferredEngine(*dst_agent, *src_agent, &rec_mask);
-      int engine_offset = NthSdmaEngine(rec_mask, 0);
+      // Rotate by op index so one batch's entries don't queue behind each other.
+      int engine_offset = NthSdmaEngine(rec_mask, i);
       if (!engine_offset) {
         bool is_h2d = (src_agent->device_type() == core::Agent::kAmdCpuDevice &&
                        dst_agent->device_type() == core::Agent::kAmdGpuDevice);
