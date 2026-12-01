@@ -883,6 +883,9 @@ memory:
   Unit_hipMemcpyBatchAsync_D2D_AdjacentEntries:
     <<: *level_default
     tags: [transfer]
+  Unit_hipMemcpyBatchAsync_P2P_AdjacentEntries:
+    <<: *level_default
+    tags: [transfer]
   Unit_hipMemcpyBatchAsync_NestedBufferViews:
     <<: *level_default
     tags: [transfer]

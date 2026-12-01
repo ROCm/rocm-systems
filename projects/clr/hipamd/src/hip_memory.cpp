@@ -3057,16 +3057,23 @@ static constexpr size_t kMinEntriesToMergeBatchCopies = 2048;
 // Extends the last op of `ops` instead of appending a new one when the new copy continues it: same
 // memory objects on both sides, both ranges adjacent, and the same linear copy attributes (swap and
 // indirect copies never merge). The batch has no ordering between its entries, so the merged op
-// copies the same bytes, and two adjacent in-bounds ranges stay in bounds. Returns true if merged.
+// copies the same bytes, and two adjacent in-bounds ranges stay in bounds. A peer-to-peer copy
+// larger than `p2pSdmaThreshold` leaves the shader path for SDMA, which measured slower than
+// the same bytes as shader copies, so a merge may not carry the copy across it. Returns true if merged.
 static inline bool tryMergeBatchCopyOp(std::vector<amd::BatchCopyOp>& ops, amd::Memory* srcMemory,
                                        amd::Memory* dstMemory, size_t srcOffset, size_t dstOffset,
-                                       size_t size, const amd::CopyMetadata& metadata) {
+                                       size_t size, const amd::CopyMetadata& metadata,
+                                       size_t p2pSdmaThreshold) {
   if (ops.empty()) return false;
   amd::BatchCopyOp& last = ops.back();
   if (last.srcMemory != srcMemory || last.dstMemory != dstMemory ||
       last.metadata.flags_ != metadata.flags_ ||
       metadata.copyOpType_ != amd::CopyMetadata::kCopyOpLinear ||
       last.srcOffset + last.size != srcOffset || last.dstOffset + last.size != dstOffset) {
+    return false;
+  }
+  if (last.size + size > p2pSdmaThreshold &&
+      !(last.size > p2pSdmaThreshold && size > p2pSdmaThreshold)) {
     return false;
   }
   last.size += size;
@@ -3265,6 +3272,7 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
   const unsigned int kExtOpFlagMask =
       hipMemcpyFlagExtOpSwap | hipMemcpyFlagExtOpIndirectSrc | hipMemcpyFlagExtOpIndirectDst;
   size_t attrIdx = 0;
+  const size_t p2pSdmaThreshold = size_t{ROC_P2P_SDMA_SIZE} * Ki;  // as rocsettings.cpp
   const bool mergeAdjacent =
       !DEBUG_CLR_DISABLE_BATCH_COPY_MERGE && count >= kMinEntriesToMergeBatchCopies;
 
@@ -3357,7 +3365,8 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
         } else if (!(mergeAdjacent &&
                      tryMergeBatchCopyOp(copy_ops_by_device[device_id], srcMemories[i],
                                          dstMemories[i], srcOffsets[i], dstOffsets[i], sizes[i],
-                                         metadata))) {
+                                         metadata,
+                                         type == hipCopyBufferP2P ? p2pSdmaThreshold : SIZE_MAX))) {
           copy_ops_by_device[device_id].emplace_back(srcMemories[i], dstMemories[i], srcOffsets[i],
                                                      dstOffsets[i], sizes[i], metadata, sizeB);
         }

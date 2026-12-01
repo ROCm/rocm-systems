@@ -2187,6 +2187,74 @@ HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_D2D_AdjacentEntries) {
   }
 }
 
+/**
+ * Test Description
+ * ------------------------
+ * - Peer-to-peer entries merge like same-device ones, but a merged copy larger than the P2P SDMA
+ * threshold (ROC_P2P_SDMA_SIZE, 1 MiB by default) would leave the shader copy path, so the runtime
+ * stops merging at that size. The batch holds 3 MiB of one-KiB entries, so a run crosses the
+ * threshold.
+ * - Verifies every byte of the destination after a batch of entries that are adjacent in source and
+ * destination, adjacent in the source only, and not adjacent.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemcpyBatchAsync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.1
+ *  - Two GPUs with peer access
+ */
+HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_P2P_AdjacentEntries) {
+  const std::vector<std::pair<int, int>> peer_pairs = {GetPeerAccessibleDevicePairs().front()};
+  const auto [src_device, dst_device] = peer_pairs.front();
+  const size_t kEntry = kOneKiB;
+  const size_t kEntries = 3072;
+  const size_t src_stride = GENERATE(1 * kOneKiB, 2 * kOneKiB);
+  const size_t dst_stride = GENERATE(1 * kOneKiB, 2 * kOneKiB);
+#if HT_AMD
+  const hipMemcpyFlags flag = GENERATE(hipMemcpyFlagDefault, hipMemcpyFlagExtPreferCE);
+#else
+  const hipMemcpyFlags flag = hipMemcpyFlagDefault;
+#endif
+  const size_t src_bytes = kEntries * src_stride;
+  const size_t dst_bytes = kEntries * dst_stride;
+
+  EnablePeerAccess(peer_pairs);
+  HIP_CHECK(hipSetDevice(src_device));
+  LinearAllocGuard<uint8_t> src(LinearAllocs::hipMalloc, src_bytes);
+  std::vector<uint8_t> src_host(src_bytes);
+  for (size_t i = 0; i < src_bytes; ++i) {
+    src_host[i] = MergeByte(0, i);
+  }
+  HIP_CHECK(hipMemcpy(src.ptr(), src_host.data(), src_bytes, hipMemcpyHostToDevice));
+  HIP_CHECK(hipSetDevice(dst_device));
+  LinearAllocGuard<uint8_t> dst(LinearAllocs::hipMalloc, dst_bytes);
+  HIP_CHECK(hipMemset(dst.ptr(), 0, dst_bytes));
+
+  HIP_CHECK(hipSetDevice(src_device));
+  StreamGuard stream_guard(Streams::created);
+  std::vector<void*> srcs(kEntries);
+  std::vector<void*> dsts(kEntries);
+  std::vector<size_t> sizes(kEntries, kEntry);
+  std::vector<uint8_t> expected(dst_bytes, 0);
+  for (size_t i = 0; i < kEntries; ++i) {
+    srcs[i] = src.ptr() + i * src_stride;
+    dsts[i] = dst.ptr() + i * dst_stride;
+    std::copy_n(src_host.data() + i * src_stride, kEntry, expected.data() + i * dst_stride);
+  }
+  hipMemcpyAttributes attr{hipMemcpySrcAccessOrderAny, {}, {}, static_cast<unsigned int>(flag)};
+  size_t attrs_idx = 0;
+  HIP_CHECK(hipMemcpyBatchAsync(dsts.data(), srcs.data(), sizes.data(), kEntries, &attr,
+                                &attrs_idx, 1, nullptr, stream_guard.stream()));
+  HIP_CHECK(hipStreamSynchronize(stream_guard.stream()));
+
+  std::vector<uint8_t> got(dst_bytes);
+  HIP_CHECK(hipMemcpy(got.data(), dst.ptr(), dst_bytes, hipMemcpyDeviceToHost));
+  REQUIRE(got == expected);
+  DisablePeerAccess(peer_pairs);
+  HIP_CHECK(hipSetDevice(src_device));
+}
+
 #if HT_AMD && !defined(_WIN32)
 
 namespace {
