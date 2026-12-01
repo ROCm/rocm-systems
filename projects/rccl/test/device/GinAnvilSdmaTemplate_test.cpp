@@ -2169,8 +2169,8 @@ constexpr size_t kSplitBytes = 3 * gin_sdma::kGinSplitAlignBytes;
 constexpr size_t kPiece = gin_sdma::kGinSplitAlignBytes;
 
 struct SplitEnv {
-  DeviceBuffer<uint8_t> src{kSplitBytes};
-  DeviceBuffer<uint8_t> dst{kSplitBytes};
+  DeviceBuffer<uint8_t> src;
+  DeviceBuffer<uint8_t> dst;
   DeviceBuffer<uint64_t> signals{2};
   DeviceBuffer<uint64_t> dirty{1};
   DeviceBuffer<uint64_t> counters{1};
@@ -2182,7 +2182,7 @@ struct SplitEnv {
   DeviceBuffer<TemplateHarness> h{1};
   TemplateHarness host{};
 
-  SplitEnv() {
+  explicit SplitEnv(size_t bufBytes = kSplitBytes) : src(bufBytes), dst(bufBytes) {
     src.zero();
     dst.zero();
     signals.zero();
@@ -2282,8 +2282,8 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_SplitSpreadsPiecesOverPooledQueues) {
   }
 }
 
-// Two lanes of one wave put at once, lane i to peers[i], unsignaled.
-__global__ void kernelSplitPutTwoLanes(TemplateHarness* h, int peer0, int peer1) {
+// Two lanes of one wave put `bytes` at once, lane i to peers[i], unsignaled.
+__global__ void kernelSplitPutTwoLanes(TemplateHarness* h, int peer0, int peer1, size_t bytes) {
   if (threadIdx.x >= 2) return;
   ncclGinCtx ginCtx{};
   ginCtx.handle = &h->ctx;
@@ -2292,8 +2292,8 @@ __global__ void kernelSplitPutTwoLanes(TemplateHarness* h, int peer0, int peer1)
   sig.type = NCCL_GIN_SIGNAL_TYPE_NONE;
   ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA>::call(
       ginCtx, ncclCoopThread{}, threadIdx.x == 0 ? peer0 : peer1, true, reinterpret_cast<ncclGinWindow_t>(&h->dstMh),
-      0, reinterpret_cast<ncclGinWindow_t>(&h->srcMh), 0, kSplitBytes, sig, ncclGinSignalInc, 0, false, 0, false,
-      nullptr, cuda::thread_scope_system, cuda::thread_scope_system);
+      0, reinterpret_cast<ncclGinWindow_t>(&h->srcMh), 0, bytes, sig, ncclGinSignalInc, 0, false, 0, false, nullptr,
+      cuda::thread_scope_system, cuda::thread_scope_system);
 }
 
 // From rank 1, peer 1 is 0 ranks ahead and peer 0 is 3: every piece of both puts lands on the same
@@ -2314,7 +2314,7 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_SplitPostsInSenderRelativeOrder) {
     {
       StubRecordOnlyScope recordOnly;
       ASSERT_TRUE(readStubLog().recordOnly);
-      kernelSplitPutTwoLanes<<<1, 2>>>(env.h.ptr, l.peer0, l.peer1);
+      kernelSplitPutTwoLanes<<<1, 2>>>(env.h.ptr, l.peer0, l.peer1, kSplitBytes);
       HIP_EXPECT(hipGetLastError());
       HIP_EXPECT(hipDeviceSynchronize());
       log = readStubLog();
@@ -2397,6 +2397,111 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_SplitPiecesReassembleThePut) {
   syncAndCheck();
   EXPECT_EQ(env.dst.copyTo(), env.src.copyTo());
   EXPECT_EQ(env.signals.copyTo()[0], 1ULL);
+}
+
+// Pieces of three pages, so the put to the peer rel < 3 ranks ahead leaves rel pages of piece 0
+// (gin_sdma::ginSplitStaggerBytes) for a last copy on piece 0's queue.
+constexpr size_t kStaggerPiece = 3 * gin_sdma::kGinSplitAlignBytes;
+constexpr size_t kStaggerBytes = 3 * kStaggerPiece;
+
+struct SplitCall {
+  int tag;
+  size_t offset;
+  size_t size;
+};
+
+static void expectCall(const sdma_anvil::SdmaStubLog& log, unsigned i, const SplitCall& want, const uint8_t* dst,
+                       const uint8_t* src) {
+  EXPECT_EQ(log.calls[i].op, sdma_anvil::kSdmaStubPut) << "call " << i;
+  EXPECT_EQ(log.calls[i].tag, want.tag) << "call " << i;
+  EXPECT_EQ(log.calls[i].dst, static_cast<const void*>(dst + want.offset)) << "call " << i;
+  EXPECT_EQ(log.calls[i].src, static_cast<const void*>(src + want.offset)) << "call " << i;
+  EXPECT_EQ(log.calls[i].size, want.size) << "call " << i;
+}
+
+TEST_F(GinAnvilSdmaTemplateTest, Put_SplitStaggerPostsOpeningTailLast) {
+  constexpr size_t P = kStaggerPiece;
+  constexpr size_t A = gin_sdma::kGinSplitAlignBytes;
+  const struct {
+    int peer;
+    std::vector<SplitCall> calls;
+  } cases[] = {
+    {2, {{11, 0, P - A}, {12, P, P}, {10, 2 * P, P}, {11, P - A, A}}},
+    {3, {{12, 0, P - 2 * A}, {10, P, P}, {11, 2 * P, P}, {12, P - 2 * A, 2 * A}}},
+    {0, {{10, 0, P}, {11, P, P}, {12, 2 * P, P}}},
+    {1, {{10, 0, P}, {11, P, P}, {12, 2 * P, P}}},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(::testing::Message() << "peer " << c.peer);
+    SplitEnv env(kStaggerBytes);
+    const sdma_anvil::SdmaStubLog log = recordSplitPut(env, c.peer, kStaggerBytes, SplitSignal::kNone);
+    ASSERT_EQ(log.count, c.calls.size());
+    for (unsigned i = 0; i < log.count; ++i) expectCall(log, i, c.calls[i], env.dst.ptr, env.src.ptr);
+    EXPECT_EQ(env.dirty.download(), 0b111ULL);
+  }
+}
+
+// From rank 1, peer 2 is 1 rank ahead (sub-round 0) and peer 0 is 3 (sub-round 1). The tail of
+// peer 2's piece 0 waits until peer 0's piece 1 is on that queue too, whichever lane carries which.
+TEST_F(GinAnvilSdmaTemplateTest, Put_SplitStaggerTailFollowsOtherLanesPieces) {
+  constexpr size_t P = kStaggerPiece;
+  constexpr size_t A = gin_sdma::kGinSplitAlignBytes;
+  const SplitCall want[] = {{11, 0, P - A}, {10, 0, P},     {12, P, P}, {11, P, P},
+                            {10, 2 * P, P}, {12, 2 * P, P}, {11, P - A, A}};
+  const bool toPeer0[] = {false, true, false, true, false, true, false};
+  const struct {
+    int peer0;
+    int peer1;
+  } lanes[] = {{2, 0}, {0, 2}};
+  for (const auto& l : lanes) {
+    SCOPED_TRACE(::testing::Message() << "lane 0 -> peer " << l.peer0 << ", lane 1 -> peer " << l.peer1);
+    SplitEnv env(kStaggerBytes);
+    DeviceBuffer<uint8_t> dstPeer0{kStaggerBytes};
+    std::vector<uintptr_t> vas(kSplitRanks, reinterpret_cast<uintptr_t>(env.dst.ptr));
+    vas[0] = reinterpret_cast<uintptr_t>(dstPeer0.ptr);
+    env.remoteVas.copyFrom(vas);
+    sdma_anvil::SdmaStubLog log{};
+    {
+      StubRecordOnlyScope recordOnly;
+      ASSERT_TRUE(readStubLog().recordOnly);
+      kernelSplitPutTwoLanes<<<1, 2>>>(env.h.ptr, l.peer0, l.peer1, kStaggerBytes);
+      HIP_EXPECT(hipGetLastError());
+      HIP_EXPECT(hipDeviceSynchronize());
+      log = readStubLog();
+    }
+    ASSERT_EQ(log.count, 7U);
+    for (unsigned i = 0; i < 7; ++i) {
+      expectCall(log, i, want[i], toPeer0[i] ? dstPeer0.ptr : env.dst.ptr, env.src.ptr);
+    }
+  }
+}
+
+// A weak signal drains piece 0's queue only after the tail is on it.
+TEST_F(GinAnvilSdmaTemplateTest, Put_SplitStaggerWeakSignalDrainsAfterTheTail) {
+  SplitEnv env(kStaggerBytes);
+  const sdma_anvil::SdmaStubLog log = recordSplitPut(env, 2, kStaggerBytes, SplitSignal::kWeak);
+  ASSERT_EQ(log.count, 7U);
+  EXPECT_EQ(log.calls[3].tag, 11);
+  EXPECT_EQ(log.calls[3].size, gin_sdma::kGinSplitAlignBytes) << "the tail";
+  const int tags[3] = {11, 12, 10};
+  for (unsigned i = 0; i < 3; ++i) {
+    EXPECT_EQ(log.calls[4 + i].op, sdma_anvil::kSdmaStubQuiet) << i;
+    EXPECT_EQ(log.calls[4 + i].tag, tags[i]) << i;
+  }
+  EXPECT_EQ(env.signals.copyTo()[0], 1ULL);
+}
+
+TEST_F(GinAnvilSdmaTemplateTest, Put_SplitStaggeredPiecesReassembleThePut) {
+  for (const int peer : {2, 3}) {
+    SCOPED_TRACE(::testing::Message() << "peer " << peer);
+    SplitEnv env(kStaggerBytes);
+    kernelFillPattern<<<1, 256>>>(env.src.ptr, kStaggerBytes);
+    syncAndCheck();
+    kernelSplitPut<<<1, 1>>>(env.h.ptr, peer, kStaggerBytes, SplitSignal::kWeak, false);
+    syncAndCheck();
+    EXPECT_EQ(env.dst.copyTo(), env.src.copyTo());
+    EXPECT_EQ(env.signals.copyTo()[0], 1ULL);
+  }
 }
 
 // With the pool active, FlushAsync for any peer asks Wait to drain every pooled queue (each once,

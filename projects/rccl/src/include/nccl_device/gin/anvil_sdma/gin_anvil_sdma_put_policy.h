@@ -154,6 +154,19 @@ GIN_SDMA_HD inline int ginSplitPostRound(int peer, int rank, int nRanks, int que
   return rel / queues;
 }
 
+// Queue rel opens with piece 0 of the put to the peer rel ranks ahead (sub-round 0), and a sender's
+// pieces are equal, so without a shift all its queues cross piece boundaries together. Their next
+// copies then start at once, and the sender's egress dips at every crossing. That opening piece
+// therefore leaves its last rel / queues share, rounded down to kGinSplitAlignBytes, to one more
+// copy posted after everything else on the queue: each queue keeps its bytes, and queue rel crosses
+// its boundaries that share of a piece early. Returns the share's size, 0 for later sub-rounds.
+GIN_SDMA_HD inline size_t ginSplitStaggerBytes(int peer, int rank, int nRanks, int queues, size_t pieceBytes) {
+  const int rel = ((peer - rank) % nRanks + nRanks) % nRanks;
+  if (queues <= 0 || rel >= queues) return 0;
+  return pieceBytes / static_cast<size_t>(queues) * static_cast<size_t>(rel) / kGinSplitAlignBytes *
+         kGinSplitAlignBytes;
+}
+
 }  // namespace gin_sdma
 
 #endif  // _NCCL_DEVICE_GIN_ANVIL_SDMA_PUT_POLICY_H_

@@ -182,23 +182,35 @@ NCCL_DEVICE_INLINE void quietPool(ncclGinAnvilSdmaGPUContext* rsCtx) {
   }
 }
 
+NCCL_DEVICE_INLINE void putSegmented(::sdma_anvil::SdmaQueueDeviceHandle* h, char* dst, char* src, size_t bytes) {
+  const size_t segMax = gin_sdma::kGinPutSegBytes;
+  const size_t nSeg = gin_sdma::ginPutSegmentCount(bytes, segMax);
+  for (size_t si = 0; si < nSeg; ++si) {
+    const gin_sdma::PutSegment seg = gin_sdma::ginPutSegmentAt(bytes, segMax, si);
+    ::sdma_anvil::put(*h, dst + seg.offset, src + seg.offset, seg.bytes);
+  }
+}
+
 // Posts one put as `parts` pieces on distinct pooled queues (gin_sdma::ginSplitQueueIndex),
 // each segmented to kGinPutSegBytes, and marks each queue's own dirty bit after its doorbell
 // so Flush drains it. Each piece goes out in its sub-round (gin_sdma::ginSplitPostRound), so
-// lanes of one wave putting at once fill each queue in sender-relative order. With quietAfter
-// the call also drains those queues, which is what a weak signal or counter after a one-queue
-// put gets from fenceBeforeSignal.
+// lanes of one wave putting at once fill each queue in sender-relative order, and the tail of
+// piece 0 (gin_sdma::ginSplitStaggerBytes) goes out last. With quietAfter the call also drains
+// those queues, which is what a weak signal or counter after a one-queue put gets from
+// fenceBeforeSignal.
 NCCL_DEVICE_INLINE void splitPut(ncclGinAnvilSdmaGPUContext* rsCtx, int peer, char* dst, char* src, size_t bytes,
                                  int parts, bool quietAfter) {
   const int nRanks = loadConst(&rsCtx->nRanks);
   const int rank = loadConst(&rsCtx->rank);
   const int nq = loadConst(&rsCtx->splitQueueCount);
-  const size_t segMax = gin_sdma::kGinPutSegBytes;
   const int myRound = gin_sdma::ginSplitPostRound(peer, rank, nRanks, nq);
   const int rounds = gin_sdma::ginSplitPostRounds(nRanks, nq);
+  const gin_sdma::PutSegment opening = gin_sdma::ginSplitPartAt(bytes, parts, 0);
+  const size_t tail = gin_sdma::ginSplitStaggerBytes(peer, rank, nRanks, nq, opening.bytes);
 #pragma unroll 1
   for (int part = 0; part < parts; ++part) {
-    const gin_sdma::PutSegment piece = gin_sdma::ginSplitPartAt(bytes, parts, part);
+    gin_sdma::PutSegment piece = gin_sdma::ginSplitPartAt(bytes, parts, part);
+    if (part == 0) piece.bytes -= tail;
 #pragma unroll 1
     for (int round = 0; round < rounds; ++round) {
       int slot = 0;
@@ -206,16 +218,21 @@ NCCL_DEVICE_INLINE void splitPut(ncclGinAnvilSdmaGPUContext* rsCtx, int peer, ch
                   poolHandle(rsCtx, gin_sdma::ginSplitQueueIndex(peer, rank, nRanks, nq, part), &slot) :
                   nullptr;
       if (h != nullptr) {
-        const size_t nSeg = gin_sdma::ginPutSegmentCount(piece.bytes, segMax);
-        for (size_t si = 0; si < nSeg; ++si) {
-          const gin_sdma::PutSegment seg = gin_sdma::ginPutSegmentAt(piece.bytes, segMax, si);
-          ::sdma_anvil::put(*h, dst + piece.offset + seg.offset, src + piece.offset + seg.offset, seg.bytes);
-        }
+        putSegmented(h, dst + piece.offset, src + piece.offset, piece.bytes);
         markSdmaDirty(rsCtx, slot, /*numCh=*/1, /*effCh=*/0);
       }
       // Convergent, so the compiler keeps every round instead of folding the loop to the one
       // round that posts, which would let lanes of different rounds post together.
       __builtin_amdgcn_wave_barrier();
+    }
+  }
+  if (tail != 0) {
+    int slot = 0;
+    auto* h = poolHandle(rsCtx, gin_sdma::ginSplitQueueIndex(peer, rank, nRanks, nq, 0), &slot);
+    if (h != nullptr) {
+      const size_t off = opening.offset + opening.bytes - tail;
+      putSegmented(h, dst + off, src + off, tail);
+      markSdmaDirty(rsCtx, slot, /*numCh=*/1, /*effCh=*/0);
     }
   }
   if (!quietAfter) return;

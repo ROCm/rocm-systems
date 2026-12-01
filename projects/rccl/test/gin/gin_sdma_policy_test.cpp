@@ -247,4 +247,62 @@ TEST(GinSplitPut, OneSubRoundPostsToDistinctQueues) {
   EXPECT_EQ(ginSplitPostRound(3, 4, 16, 12), 1) << "15 ranks ahead";
 }
 
+// Posting part by part and sub-round by sub-round, queue rel opens with piece 0 of the put to the
+// peer rel ranks ahead. Leaving that piece's stagger share for later shortens each queue's opening
+// copy by a different amount, so a sender's queues cross piece boundaries at distinct points.
+TEST(GinSplitPut, StaggerShiftsEveryQueuesOpeningCopy) {
+  const struct {
+    int nRanks;
+    int queues;
+    int parts;
+  } cases[] = {{16, 12, 3}, {6, 4, 2}, {9, 6, 2}, {13, 12, 4}, {24, 16, 2}, {4, 3, 3}};
+  const size_t bytes = 1 * kGiB;
+  for (const auto& c : cases) {
+    for (int rank = 0; rank < c.nRanks; ++rank) {
+      std::vector<int> opener(c.queues, -1);
+      std::vector<size_t> opening(c.queues, 0);
+      for (int s = 0; s < c.parts; ++s) {
+        const size_t piece = ginSplitPartAt(bytes, c.parts, s).bytes;
+        for (int round = 0; round < ginSplitPostRounds(c.nRanks, c.queues); ++round) {
+          for (int peer = 0; peer < c.nRanks; ++peer) {
+            if (ginSplitPostRound(peer, rank, c.nRanks, c.queues) != round) continue;
+            const int q = ginSplitQueueIndex(peer, rank, c.nRanks, c.queues, s);
+            if (opener[q] >= 0) continue;
+            opener[q] = (peer - rank + c.nRanks) % c.nRanks;
+            opening[q] = piece - (s == 0 ? ginSplitStaggerBytes(peer, rank, c.nRanks, c.queues, piece) : 0);
+          }
+        }
+      }
+      for (int q = 0; q < c.queues; ++q) {
+        EXPECT_EQ(opener[q], q) << c.nRanks << " ranks, rank " << rank << ": queue " << q << " opens with rel "
+                                << opener[q];
+        for (int o = 0; o < q; ++o) {
+          EXPECT_NE(opening[q], opening[o]) << c.nRanks << " ranks, rank " << rank << ": queues " << o << " and " << q;
+        }
+      }
+    }
+  }
+}
+
+// The share is rel / queues of the piece, rounded down to kGinSplitAlignBytes, and 0 for rel 0 and
+// for peers posted in a later sub-round.
+TEST(GinSplitPut, StaggerShareIsRelOverQueues) {
+  const size_t piece = 12 * kGinSplitAlignBytes;
+  for (int rel = 0; rel < 16; ++rel) {
+    const size_t share = ginSplitStaggerBytes(rel, 0, 16, 12, piece);
+    EXPECT_EQ(share, rel < 12 ? static_cast<size_t>(rel) * kGinSplitAlignBytes : 0u) << "rel " << rel;
+  }
+  EXPECT_EQ(ginSplitStaggerBytes(2, 1, 4, 3, 3 * kGinSplitAlignBytes), kGinSplitAlignBytes) << "rel 1";
+  EXPECT_EQ(ginSplitStaggerBytes(3, 1, 4, 3, 3 * kGinSplitAlignBytes), 2 * kGinSplitAlignBytes) << "rel 2";
+  EXPECT_EQ(ginSplitStaggerBytes(2, 1, 4, 3, kGinSplitAlignBytes), 0u) << "rounds below one page";
+  EXPECT_EQ(ginSplitStaggerBytes(0, 4, 16, 12, piece), 0u) << "12 ranks ahead";
+  const size_t big = 89478485;
+  for (int rel = 1; rel < 12; ++rel) {
+    const size_t share = ginSplitStaggerBytes(rel, 0, 16, 12, big);
+    EXPECT_EQ(share % kGinSplitAlignBytes, 0u) << "rel " << rel;
+    EXPECT_LE(share, big / 12 * rel) << "rel " << rel;
+    EXPECT_GT(share + kGinSplitAlignBytes, big / 12 * rel) << "rel " << rel;
+  }
+}
+
 }  // namespace
