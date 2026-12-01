@@ -1505,6 +1505,18 @@ TEST_F(TensorDmaRaceTest, ExecutedAsyncLoadWithoutActiveLanesKeepsItsAsynccntSlo
   EXPECT_FALSE(ds_read(0, lds_base));
 }
 
+TEST_F(TensorDmaRaceTest, RetainedCallbackOwnsTheDispatchWaveList) {
+  for (auto *wave : waves) {
+    fixture.plugin_group_->onAmdgpuWavefrontCancelled(*wave);
+  }
+  auto dispatched_waves = waves;
+  fixture.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 256, 128, dispatched_waves);
+  dispatched_waves.fill(nullptr);
+
+  EXPECT_FALSE(ds_write(0, 64));
+  EXPECT_TRUE(ds_read(1, 64));
+}
+
 TEST_F(TensorDmaRaceTest, TransferWithoutLdsBytesStillTakesATensorcntSlot) {
   // A NULL descriptor or a store wholly outside the tensor moves no data but
   // occupies a TENSORcnt slot, so waiting for all but one transfer completes
