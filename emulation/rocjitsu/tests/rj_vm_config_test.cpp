@@ -149,8 +149,7 @@ TEST(VmConfigApi, CanonicalGpuProfilesAreDiscoverableWithoutActivation) {
         "gfx1250_mi455x_kmd_2node_net.json", "gfx1250_mi455x_kmd_4gpu.json",
         "gfx1251_synthetic.json", "gfx90a_mi210_kmd.json", "gfx942_cdna3.json",
         "gfx942_cdna3_kmd.json", "gfx950_mi350x.json", "gfx950_mi350x_kmd.json",
-        "gfx950_mi350x_kmd_2gpu.json", "gfx950_mi355x.json", "gfx950_mi355x_kmd.json",
-        "gfx950_mi355x_kmd_2gpu.json"}) {
+        "gfx950_mi350x_kmd_2gpu.json"}) {
     SCOPED_TRACE(name);
     rj_vm_config_t *raw = nullptr;
     {

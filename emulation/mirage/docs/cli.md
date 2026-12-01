@@ -715,6 +715,9 @@ file for `mi350x`, and `mirage profile show mi350x` works anyway. Each is
 based on the agent it pins, targets `rocjitsu`, and describes one GPU
 on one node; `--num-nodes` and `--gpus-per-node` widen that per run.
 
+The selected config's filename stem and its agent name both work with
+`--profile`. For example, `gfx950_mi350x` and `mi350x` select the same GPU.
+
 Use `mirage run --profile strix_halo -- <command>` to run on the 40-CU Radeon
 8060S. The names `gfx1151_8060s` and `gfx1151` select the same profile.
 
@@ -731,7 +734,11 @@ gfx1100_w7900            rocjitsu         AMD Radeon Pro W7900 (rdna3), from Roc
 gfx1151                  rocjitsu         AMD Radeon 8060S Graphics (rdna3_5), from rocjitsu's configs/gfx1151_8060s.json
 gfx1151_8060s            rocjitsu         AMD Radeon 8060S Graphics (rdna3_5), from rocjitsu's configs/gfx1151_8060s.json
 gfx1201_r9700            rocjitsu         AMD Radeon AI PRO R9700 (rdna4), from RocJITsu's configs/gfx1201_r9700.json
+gfx1250_mi455x           rocjitsu         AMD Instinct MI455X (cdna5), from rocjitsu's configs/gfx1250_mi455x.json
+gfx1251_synthetic        rocjitsu         Synthetic gfx1251 functional simulator target (cdna5), from rocjitsu's configs/gfx1251_synthetic.json
 gfx90a_mi210_kmd         rocjitsu         AMD Instinct MI210 (cdna2), from RocJITsu's configs/gfx90a_mi210_kmd.json
+gfx942_cdna3             rocjitsu         AMD Instinct MI300X (cdna3), from rocjitsu's configs/gfx942_cdna3.json
+gfx950_mi350x            rocjitsu         AMD Instinct MI350X (cdna4), from rocjitsu's configs/gfx950_mi350x.json
 mi300x                   rocjitsu         AMD Instinct MI300X (cdna3), from RocJITsu's configs/gfx942_cdna3.json
 mi350x                   rocjitsu         AMD Instinct MI350X (cdna4), from RocJITsu's configs/gfx950_mi350x.json
 mi450x                   rocjitsu         AMD Instinct MI455X (cdna5), from RocJITsu's configs/gfx1250_mi455x.json
@@ -1280,7 +1287,11 @@ $ mirage --json profile list
   "gfx1151",
   "gfx1151_8060s",
   "gfx1201_r9700",
+  "gfx1250_mi455x",
+  "gfx1251_synthetic",
   "gfx90a_mi210_kmd",
+  "gfx942_cdna3",
+  "gfx950_mi350x",
   "mi300x",
   "mi350x",
   "mi450x",

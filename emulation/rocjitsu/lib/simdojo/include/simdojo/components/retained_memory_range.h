@@ -11,11 +11,11 @@
 
 #pragma once
 
-#include "simdojo/components/backing_store_id.h"
-
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <span>
@@ -23,6 +23,30 @@
 #include <variant>
 
 namespace simdojo {
+
+/// A storage owner holds one identity for its lifetime. Its mappings and
+/// subranges copy the numeric ID so aliases identify the same backing bytes.
+/// Zero is reserved for storage whose identity is unknown.
+class BackingStoreIdentity {
+public:
+  BackingStoreIdentity() noexcept = default;
+  BackingStoreIdentity(const BackingStoreIdentity &) = delete;
+  BackingStoreIdentity &operator=(const BackingStoreIdentity &) = delete;
+
+  const uint64_t id = allocate_id();
+
+private:
+  static uint64_t allocate_id() noexcept {
+    static std::atomic<uint64_t> next{1};
+    auto current = next.load(std::memory_order_relaxed);
+    while (current != std::numeric_limits<uint64_t>::max()) {
+      if (next.compare_exchange_weak(current, current + 1, std::memory_order_relaxed)) {
+        return current;
+      }
+    }
+    std::terminate();
+  }
+};
 
 /// Optional access to storage through owner-supplied read/write operations.
 /// A contiguous mapping can use RetainedMemoryRange::from_mapping() directly.
@@ -33,7 +57,7 @@ public:
   virtual ~BackingRangeAccess() = default;
   [[nodiscard]] virtual uint64_t base_offset() const noexcept = 0;
   [[nodiscard]] virtual size_t extent() const noexcept = 0;
-  [[nodiscard]] virtual BackingStoreId backing_id() const noexcept { return 0; }
+  [[nodiscard]] virtual uint64_t backing_id() const noexcept { return 0; }
   [[nodiscard]] virtual bool read(uint64_t backing_offset,
                                   std::span<std::byte> result) noexcept = 0;
   /// A failed write leaves every byte unchanged.
@@ -64,7 +88,7 @@ public:
   /// there. backing_offset identifies that byte relative to the storage origin
   /// (for example a file offset).
   [[nodiscard]] static RetainedMemoryRange from_mapping(std::shared_ptr<std::byte> first_byte,
-                                                        BackingStoreId id, uint64_t backing_offset,
+                                                        uint64_t id, uint64_t backing_offset,
                                                         size_t extent) noexcept {
     RetainedMemoryRange view;
     if (first_byte && valid_extent(backing_offset, extent)) {
@@ -78,7 +102,7 @@ public:
   [[nodiscard]] explicit operator bool() const noexcept {
     return std::visit([](const auto &owner) { return static_cast<bool>(owner); }, storage_);
   }
-  [[nodiscard]] BackingStoreId backing_id() const noexcept { return id_; }
+  [[nodiscard]] uint64_t backing_id() const noexcept { return id_; }
   /// Byte offset from the start of the underlying backing.
   [[nodiscard]] uint64_t backing_offset() const noexcept { return backing_offset_; }
   [[nodiscard]] size_t extent() const noexcept { return extent_; }
@@ -137,7 +161,7 @@ private:
   }
 
   std::variant<std::shared_ptr<BackingRangeAccess>, std::shared_ptr<std::byte>> storage_;
-  BackingStoreId id_ = 0;
+  uint64_t id_ = 0;
   uint64_t backing_offset_ = 0;
   size_t extent_ = 0;
 };

@@ -1984,7 +1984,30 @@ def test_unsupported_swmmac_layout_does_not_emit_sparse_setup(
     assert 'index_base' not in body
     assert 'index_key' not in body
     assert 'exec_swmmac' not in body
-    assert 'throw util::UnimplementedInst(mnemonic());' in body
+    assert 'InstructionExecutionError::UnimplementedInstruction' in body
+    assert body.endswith('  return;')
+    assert 'throw ' not in body
+
+
+@pytest.mark.parametrize(
+    ('mnemonic', 'layout'),
+    [
+        ('V_MFMA_F64_16X16X4_F64', MatrixLayout.MFMA_ACCUMULATOR),
+        ('V_WMMA_I32_16X16X16_IU8', MatrixLayout.WMMA_REPLICATED_HALFWAVE),
+        ('V_WMMA_F32_16X16X32_F16', MatrixLayout.WMMA_REPLICATED_HALFWAVE),
+        ('V_SWMMAC_F32_16X16X32_F16', MatrixLayout.WMMA_SPLIT_K),
+    ],
+)
+def test_matrix_fallbacks_report_unimplemented_without_throwing(mnemonic, layout):
+    body = _gen_mfma(
+        Instruction(mnemonic, 'ENC_VOP3P', 0, []),
+        'test_arch',
+        _matrix_profile(matrix_layout=layout, wave_size=32, wave_size_max=32),
+    )
+
+    assert 'InstructionExecutionError::UnimplementedInstruction' in body
+    assert body.endswith('  return;')
+    assert 'throw ' not in body
 
 
 @pytest.mark.parametrize(
@@ -2993,7 +3016,9 @@ def test_cdna_f64_mfma_uses_blgp_as_neg_immediate():
     assert 'inst_.blgp' not in body
 
     body = _gen_mfma(inst, 'cdna5')
-    assert 'throw util::UnimplementedInst' in body
+    assert 'InstructionExecutionError::UnimplementedInstruction' in body
+    assert body.endswith('  return;')
+    assert 'throw ' not in body
 
     for arch in ('rdna3', 'rdna3_5', 'rdna4'):
         with pytest.raises(ValueError, match='Missing rj-arith matrix binding'):
