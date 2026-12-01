@@ -19,7 +19,7 @@ that old kernels (e.g. EL8 4.18) require on the relocated PHDR segment.
 """
 
 from dataclasses import dataclass
-from typing import Iterator
+from typing import Iterable, Iterator
 
 from .types import (
     ProgramHeader,
@@ -33,6 +33,17 @@ from .types import (
     page_align_offset,
 )
 from .surgery import ElfSurgery
+
+
+def bss_only_load_offsets(phdrs: Iterable[ProgramHeader]) -> set[int]:
+    """Return the file offsets held by bss-only PT_LOAD segments.
+
+    A PT_LOAD with p_filesz == 0 occupies no bytes in the file but still has a
+    p_offset. ElfVerifier rejects any other PT_LOAD that starts at that same
+    offset (NOBITS collision), so every place that picks a fresh file offset
+    for a new PT_LOAD must step past these.
+    """
+    return {ph.p_offset for ph in phdrs if ph.p_type == PT_LOAD and ph.p_filesz == 0}
 
 
 @dataclass
@@ -210,8 +221,16 @@ class ProgramHeaderManager:
         phdr_vaddr = self.allocate_vaddr()
 
         # Calculate file offset with proper alignment
+        page_size = self._surgery.page_size
         current_end = len(self._surgery.data)
-        new_phoff = page_align_offset(current_end, phdr_vaddr, self._surgery.page_size)
+        new_phoff = page_align_offset(current_end, phdr_vaddr, page_size)
+
+        # The table gets its own PT_LOAD at new_phoff, which must not start at
+        # the p_offset of a bss-only PT_LOAD (NOBITS collision). self._phdrs is
+        # the table about to be written, so it is the one to check against.
+        nobits_offsets = bss_only_load_offsets(self._phdrs)
+        while new_phoff in nobits_offsets:
+            new_phoff += page_size
 
         # Add padding to reach aligned offset
         padding = new_phoff - current_end
@@ -403,6 +422,11 @@ def normalize_phdr_vaddr(surgery: ElfSurgery) -> bool:
     # byte the relocated PT_LOAD claims (otherwise it could map past EOF).
     table = bytes(surgery.data[e_phoff : e_phoff + cover.p_filesz])
     new_off = round_up_to_page(max(len(surgery.data), page_ceiling))
+    # The moved table must not start at the p_offset of a bss-only PT_LOAD
+    # (NOBITS collision). Stepping up keeps it above the address ceiling.
+    nobits_offsets = bss_only_load_offsets(ph for _, ph in surgery.iter_load_segments())
+    while new_off in nobits_offsets:
+        new_off += surgery.page_size
     pad = new_off - len(surgery.data)
     if pad > 0:
         surgery.append_bytes(b"\x00" * pad, "padding for PHDR vaddr normalization")
