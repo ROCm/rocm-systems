@@ -74,6 +74,47 @@ void ReduceGetBw(size_t count, size_t typesize, double sec, double* algBw, doubl
   *busBw = baseBw;
 }
 
+// -D 3 grid without -V, by bytes in each rank's slice, measured on 4x MI455X (gfx1250).
+// Every CTA runs its own entry and exit LSA barrier, so small slices are barrier
+// bound and need few CTAs. Large slices are bound by remote-load latency, and 64
+// CTAs saturate the links. 1-byte types do 16 elements of ALU work per pack, so they
+// step up at half the slice size and use 128 CTAs above 1 MiB. 2 ranks have one
+// remote load per pack in flight instead of three and use 128 CTAs above 64 MiB.
+struct ReduceCtaStep {
+  size_t maxSliceBytes;
+  int ctas;
+};
+static constexpr ReduceCtaStep kReduceCtaSteps[] = {
+  {128u << 10, 8},
+  {512u << 10, 16},
+  {1u << 20, 32},
+};
+static constexpr int kReduceCtasLarge = 64;
+static constexpr int kReduceCtasMax = 128;
+static constexpr size_t kReduceMaxCtasSliceBytes1Byte = 1u << 20;
+static constexpr size_t kReduceMaxCtasSliceBytes2Ranks = 64u << 20;
+// The kernel spreads its CTAs' barrier slots over the pool, so the largest grid
+// still gets four slots per CTA.
+static constexpr int kReduceBarrierSlots = 4 * kReduceCtasMax;
+
+// LSA barriers to reserve: the pool, or the -V grid if it is larger.
+static inline int reducePoolCtas() {
+  return (deviceCtaCount > kReduceBarrierSlots) ? deviceCtaCount : kReduceBarrierSlots;
+}
+
+// Launched grid: -V when given, else the ladder.
+static inline int reduceCtas(size_t count, size_t eltSize, int nRanks) {
+  if (deviceCtaCountSet) return deviceCtaCount;
+  const size_t sliceBytes = (nRanks > 0 ? count / (size_t)nRanks : count) * eltSize;
+  const size_t workBytes = (eltSize == 1) ? 2 * sliceBytes : sliceBytes;
+  for (const ReduceCtaStep& step : kReduceCtaSteps) {
+    if (workBytes <= step.maxSliceBytes) return step.ctas;
+  }
+  if (eltSize == 1 && sliceBytes > kReduceMaxCtasSliceBytes1Byte) return kReduceCtasMax;
+  if (nRanks == 2 && sliceBytes > kReduceMaxCtasSliceBytes2Ranks) return kReduceCtasMax;
+  return kReduceCtasLarge;
+}
+
 #if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,29,0)
 testResult_t ReduceGetDevCommRequirements(int deviceImpl, ncclDevCommRequirements* reqs, ncclComm_t comm) {
   if (!reqs || !comm) return testInternalError;
@@ -91,7 +132,7 @@ testResult_t ReduceGetDevCommRequirements(int deviceImpl, ncclDevCommRequirement
 
   switch(deviceImpl) {
     case 3: // tiled LSA read-reduce
-      reqs->lsaBarrierCount = deviceCtaCount;
+      reqs->lsaBarrierCount = reducePoolCtas();
       return testSuccess;
     default:
       if (is_main_proc && is_main_thread)
@@ -112,7 +153,7 @@ bool ReduceGetDevCommRequirements(int deviceImpl, ncclDevCommRequirements* reqs)
   switch(deviceImpl) {
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2,28,7)
     case 3: // GinReduceKernel: reduce-scatter-to-root LSA read-reduce (no scratch)
-      reqs->lsaBarrierCount = deviceCtaCount;
+      reqs->lsaBarrierCount = reducePoolCtas();
       return true;
 #endif
     default:
@@ -165,8 +206,12 @@ __device__ __forceinline__ void ginReduceBody(ncclWindow_t sendwin, size_t sendo
   const int nthreads = blockDim.x * gridDim.x;
   const size_t base = (nRanks > 0) ? (count / (size_t)nRanks) : count;  // this rank's slice length
 
+  // Barrier slots are spread over the pool. Peers signal a CTA in a slot-indexed
+  // inbox of nRanks words, so adjacent slots put several CTAs' inboxes in one cache
+  // line and the signals contend for it.
   ncclTeam lsa = ncclTeamLsa(devComm);
-  ncclLsaBarrierSession<ncclCoopCta> lsaBar { ncclCoopCta(), devComm, lsa, devComm.lsaBarrier, blockIdx.x };
+  const int barStride = (devComm.lsaBarrier.nBarriers > (int)gridDim.x) ? devComm.lsaBarrier.nBarriers / (int)gridDim.x : 1;
+  ncclLsaBarrierSession<ncclCoopCta> lsaBar { ncclCoopCta(), devComm, lsa, devComm.lsaBarrier, blockIdx.x * barStride };
   lsaBar.sync(ncclCoopCta(), cuda::memory_order_relaxed);
 
   // dstP is the root's full recvbuff (self for the root rank), so stores are
@@ -379,7 +424,8 @@ testResult_t ReduceRunColl(void* sendbuff, size_t sendoffset, void* recvbuff, si
           return testInvalidUsage;
         }
         if (count == 0) return testSuccess;
-        TESTCHECK(ReduceLaunchDeviceKernel(SPECIALIZE_REDUCE_KERNEL(GinReduceKernel, type, op), deviceCtaCount, sendbuff, sendoffset, recvbuff, recvoffset, count, op, root, comm, stream));
+        const int grid = reduceCtas(count, wordSize(type), devComm->nRanks);
+        TESTCHECK(ReduceLaunchDeviceKernel(SPECIALIZE_REDUCE_KERNEL(GinReduceKernel, type, op), grid, sendbuff, sendoffset, recvbuff, recvoffset, count, op, root, comm, stream));
         return testSuccess;
       }
 #endif
@@ -413,7 +459,7 @@ testResult_t ReduceDeviceTime(struct threadArgs* args, ncclDataType_t type, nccl
   int skip = 0;
   gin_devtime::resolveLoopSkip(totalBytes / (size_t)nRanksGlobal, loop, skip);
 
-  const int gridCtas = deviceCtaCount;
+  const int gridCtas = reduceCtas(count, (size_t)wordSize(type), nRanksGlobal);
   double devUs = 0.0;
   TESTCHECK(gin_devtime::measure(args, gridCtas, loop,
       [&](int i, long long* d_start, long long* d_end) {

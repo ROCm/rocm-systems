@@ -289,6 +289,42 @@ def test_ReduceGinSdmaDevtime(request, mode):
         "devtime lines {} expected size {} and {} CTAs".format(lines, want, REDUCE_CTAS))
 
 
+def _reduce_auto_ctas(slice_bytes, elt_size, nranks):
+    """-D 3 grid without -V; mirrors kReduceCtaSteps and reduceCtas() in reduce.cu."""
+    work_bytes = 2 * slice_bytes if elt_size == 1 else slice_bytes
+    for limit, ctas in ((128 * 1024, 8), (512 * 1024, 16), (MiB, 32)):
+        if work_bytes <= limit:
+            return ctas
+    if elt_size == 1 and slice_bytes > MiB:
+        return 128
+    if nranks == 2 and slice_bytes > 64 * MiB:
+        return 128
+    return 64
+
+
+# Without -V, -D 3 picks its grid from the bytes in each rank's slice. The
+# #[reduce-devtime] line reports the grid the timed kernel ran with.
+@_reduce_gin_skip
+@pytest.mark.parametrize("dtype, elt_size, slice_bytes", [
+    ("float", 4, 4 * 1024),
+    ("float", 4, 256 * 1024),
+    ("float", 4, MiB),
+    ("float", 4, 4 * MiB),
+    ("fp8_e4m3", 1, 512 * 1024),
+    ("fp8_e4m3", 1, 4 * MiB),
+])
+def test_ReduceGinSdmaAutoCtas(request, dtype, elt_size, slice_bytes):
+    total_bytes = slice_bytes * REDUCE_NP
+    rc, out = _run_reduce_gin_sdma(request, total_bytes, dtype, "sum", 0, ctas=None,
+                                   extra=["-B", "1", "-L", "5", "-P", "2"])
+    _assert_reduce_ok(rc, out, "-D 3 without -V at {} bytes, dtype={}".format(total_bytes, dtype),
+                      total_bytes, REDUCE_NP)
+    want = _reduce_auto_ctas(slice_bytes, elt_size, REDUCE_NP)
+    lines = REDUCE_DEVTIME_RE.findall(out or "")
+    assert lines and all(int(c) == want for _, c in lines), (
+        "devtime lines {} expected {} CTAs for {} bytes per rank".format(lines, want, slice_bytes))
+
+
 # -A 1 reports the device kernel's tier, not the host ncclReduce dispatch.
 @_reduce_gin_skip
 def test_ReduceGinSdmaTierReport(request):
