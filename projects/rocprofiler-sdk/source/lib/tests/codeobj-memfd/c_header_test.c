@@ -26,6 +26,11 @@
 _Static_assert(RCMF_MAX_URI_SIZE == RCMF_WIRE_MAX_URI_SIZE, "public and wire URI caps differ");
 _Static_assert(RCMF_FLAG_NO_BYTES == RCMF_WIRE_FLAG_NO_BYTES, "NO_BYTES flag differs");
 _Static_assert(RCMF_FLAG_URI_OMITTED == RCMF_WIRE_FLAG_URI_OMITTED, "URI flag differs");
+_Static_assert(RCMF_GAP_ARCHIVE == RCMF_WIRE_GAP_ARCHIVE, "archive GAP differs");
+_Static_assert(RCMF_GAP_DELIVERY == RCMF_WIRE_GAP_DELIVERY, "delivery GAP differs");
+_Static_assert(RCMF_GAP_COLLISION == RCMF_WIRE_GAP_COLLISION, "collision GAP differs");
+_Static_assert(RCMF_GAP_URI_OMITTED == RCMF_WIRE_GAP_URI, "URI GAP differs");
+_Static_assert(offsetof(rcmf_object_t, reserved) == 124, "reserved offset differs");
 
 int
 main(void)
