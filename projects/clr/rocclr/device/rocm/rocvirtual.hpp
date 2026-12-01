@@ -68,7 +68,7 @@ inline bool WaitForSignal(hsa_signal_t signal, bool active_wait = false, bool yi
     ClPrint(amd::LOG_INFO, amd::LOG_SIG, "Host active wait for Signal = (0x%lx) for %d ns",
             signal.handle, kTimeout100us);
     if (Hsa::signal_wait_scacquire(signal, HSA_SIGNAL_CONDITION_LT, kInitSignalValueOne,
-                                  kTimeout100us, HSA_WAIT_STATE_ACTIVE) == 0) {
+                                   kTimeout100us, HSA_WAIT_STATE_ACTIVE) == 0) {
       return true;
     }
     if (HIP_SKIP_ABORT_ON_GPU_ERROR && amd::Device::IsGPUInError()) {
@@ -83,7 +83,7 @@ inline bool WaitForSignal(hsa_signal_t signal, bool active_wait = false, bool yi
   // This is unlimited wait, but we wait for 4 secs and check if the device is
   // unstable, if so we return, otherwise we continue to wait in the while loop.
   while (Hsa::signal_wait_scacquire(signal, HSA_SIGNAL_CONDITION_LT, kInitSignalValueOne,
-                                   kTimeout4Secs, wait_state) != 0) {
+                                    kTimeout4Secs, wait_state) != 0) {
     if (HIP_SKIP_ABORT_ON_GPU_ERROR && amd::Device::IsGPUInError()) {
       ClPrint(amd::LOG_ERROR, amd::LOG_SIG,
               "Device not Stable, while waiting for Signal ="
@@ -129,8 +129,7 @@ class Timestamp : public amd::ReferenceCountedObject {
   bool blocking_ = true;          //!< If TRUE callback is blocking
 
   //! Extract timing from a single signal and update accumulators
-  void ExtractSignalTiming(ProfilingSignal* signal,
-                           uint64_t& start, uint64_t& end,
+  void ExtractSignalTiming(ProfilingSignal* signal, uint64_t& start, uint64_t& end,
                            uint64_t& sdmaStart, uint64_t& sdmaEnd, bool completed);
 
   Timestamp(const Timestamp&) = delete;
@@ -214,7 +213,9 @@ class VirtualGPU : public device::VirtualDevice {
    public:
     //! The number of chunks the arg pool will be divided
     ManagedBuffer(VirtualGPU& gpu, uint32_t pool_size, uint32_t num_signals)
-        : gpu_(gpu), pool_size_(pool_size), pool_signal_(num_signals),
+        : gpu_(gpu),
+          pool_size_(pool_size),
+          pool_signal_(num_signals),
           num_chunk_signals_(num_signals) {}
     ~ManagedBuffer();
 
@@ -238,7 +239,7 @@ class VirtualGPU : public device::VirtualDevice {
     uint32_t active_chunk_ = 0;              //!< The index of the current active chunk
     uint32_t pool_cur_offset_ = 0;           //!< Current active offset for update
     std::vector<hsa_signal_t> pool_signal_;  //!< Pool of HSA signals to manage multiple chunks
-    uint32_t num_chunk_signals_;                   //!< Number of signals used per chunk
+    uint32_t num_chunk_signals_;             //!< Number of signals used per chunk
   };
   class MemoryDependency : public amd::EmbeddedObject {
    public:
@@ -386,8 +387,8 @@ class VirtualGPU : public device::VirtualDevice {
     size_t current_id_ = 0;                          //!< Last submitted signal
     const VirtualGPU& gpu_;                          //!< VirtualGPU, associated with this tracker
     std::vector<ProfilingSignal*> external_signals_;  //!< External signals for a wait in this queue
-    std::vector<hsa_signal_t> dynamic_queue_waits_;   //!< Extra raw signals for a wait in this queue
-    std::vector<hsa_signal_t> waiting_signals_;       //!< Current waiting signals in this queue
+    std::vector<hsa_signal_t> dynamic_queue_waits_;  //!< Extra raw signals for a wait in this queue
+    std::vector<hsa_signal_t> waiting_signals_;      //!< Current waiting signals in this queue
   };
 
   //! Reads and resets each signal when it is handed out
@@ -443,9 +444,9 @@ class VirtualGPU : public device::VirtualDevice {
     //! the owner from rearming them while a waiter may still read the old use.
     struct PinnedWaits {
       std::vector<ProfilingSignal*> signals;
-      uint64_t close_seq = 0;   //!< Uses below this sequence consume the waits
-      uint64_t close_aql = 0;   //!< AQL packets below this slot consume the waits
-      uint64_t queue_gen = 0;   //!< HW queue generation of those packets
+      uint64_t close_seq = 0;         //!< Uses below this sequence consume the waits
+      uint64_t close_aql = 0;         //!< AQL packets below this slot consume the waits
+      uint64_t queue_gen = 0;         //!< HW queue generation of those packets
       bool consumers_passed = false;  //!< The queue drained, so every AQL consumer launched
     };
 
@@ -515,215 +516,208 @@ class VirtualGPU : public device::VirtualDevice {
     //! this device's AQL rings are in system memory
     void FlushStores();
 
-    static constexpr size_t kArmBatch = 32;       //!< Slots rearmed per flush
-    static constexpr size_t kLowWatermark = 16;   //!< Armed slots left before reclaiming
-    static constexpr uint32_t kSpareBatch = 64;   //!< Signals per spare pool allocation
-    static constexpr size_t kMaxFences = 256;     //!< Fence uses tracked per queue
+    static constexpr size_t kArmBatch = 32;      //!< Slots rearmed per flush
+    static constexpr size_t kLowWatermark = 16;  //!< Armed slots left before reclaiming
+    static constexpr uint32_t kSpareBatch = 64;  //!< Signals per spare pool allocation
+    static constexpr size_t kMaxFences = 256;    //!< Fence uses tracked per queue
 
-    uint64_t next_use_seq_ = 1;       //!< Sequence number of the next use
+    uint64_t next_use_seq_ = 1;          //!< Sequence number of the next use
     uint64_t oldest_unretired_seq_ = 1;  //!< Every use below this sequence completed
-    uint64_t queue_gen_ = 1;          //!< Generation of the current HW queue
-    uint64_t retired_below_ = 0;      //!< Every packet below this slot on queue_gen_ completed
-    std::deque<FenceUse> fences_;     //!< Fence uses not yet proven complete, in slot order
-    size_t num_armed_ahead_ = 0;      //!< Armed slots following current_id_
-    bool reclaim_stalled_ = false;    //!< The last reclaim stopped at a busy signal
-    const size_t max_signals_;        //!< Ring size beyond which reuse waits on a signal
+    uint64_t queue_gen_ = 1;             //!< Generation of the current HW queue
+    uint64_t retired_below_ = 0;         //!< Every packet below this slot on queue_gen_ completed
+    std::deque<FenceUse> fences_;        //!< Fence uses not yet proven complete, in slot order
+    size_t num_armed_ahead_ = 0;         //!< Armed slots following current_id_
+    bool reclaim_stalled_ = false;       //!< The last reclaim stopped at a busy signal
+    const size_t max_signals_;           //!< Ring size beyond which reuse waits on a signal
     std::vector<ProfilingSignal*> spare_signals_;  //!< Armed signals for growth and swaps
     std::vector<ProfilingSignal*> host_signals_;   //!< Armed host-memory signals for timing
     //! Retired signals swapped out while shared, oldest first. Reusing them avoids destroying and
     //! recreating device-memory signals.
     std::deque<ProfilingSignal*> parked_signals_;
-    PinnedWaits open_pins_;                        //!< Pins from the last WaitingSignal call
-    std::deque<PinnedWaits> closed_pins_;          //!< Pins waiting for their consumers
+    PinnedWaits open_pins_;                       //!< Pins from the last WaitingSignal call
+    std::deque<PinnedWaits> closed_pins_;         //!< Pins waiting for their consumers
     ProfilingSignal* unflushed_store_ = nullptr;  //!< Last direct store not yet flushed
     hsa_signal_value_t unflushed_value_ = 0;      //!< Value of unflushed_store_
   };
 
   class MetaDataPreloader : public amd::EmbeddedObject {
-    public:
-      //! Set the metadata ring buffer base for the current queue.
-      void SetQueueBase(void* ring_buffer, uint32_t version_header = 0) {
-        queue_base_ = ring_buffer;
-        if (queue_base_ != nullptr) {
-          metadata_version_header_ = version_header;
-        }
-        pending_descriptor_ = nullptr;
-        pending_preload_length_ = 0;
-        pending_preload_offset_ = 0;
+   public:
+    //! Set the metadata ring buffer base for the current queue.
+    void SetQueueBase(void* ring_buffer, uint32_t version_header = 0) {
+      queue_base_ = ring_buffer;
+      if (queue_base_ != nullptr) {
+        metadata_version_header_ = version_header;
       }
+      pending_descriptor_ = nullptr;
+      pending_preload_length_ = 0;
+      pending_preload_offset_ = 0;
+    }
 
-      //! Stage the kernel descriptor and preload info for the next dispatch.
-      //! Call before dispatchAqlPacket.
-      void PrepareDispatch(const hsa_amd_metadata_kernel_descriptor_t* descriptor,
-                           uint16_t preload_length, uint16_t preload_offset) {
-        pending_descriptor_ = descriptor;
-        pending_preload_length_ = preload_length;
-        pending_preload_offset_ = preload_offset;
+    //! Stage the kernel descriptor and preload info for the next dispatch.
+    //! Call before dispatchAqlPacket.
+    void PrepareDispatch(const hsa_amd_metadata_kernel_descriptor_t* descriptor,
+                         uint16_t preload_length, uint16_t preload_offset) {
+      pending_descriptor_ = descriptor;
+      pending_preload_length_ = preload_length;
+      pending_preload_offset_ = preload_offset;
+    }
+
+    //! Write the metadata prefetch packet for the AQL slot at |index|.
+    //! |use_movdir64b|: use atomic 64B writes (no sfence between body/header).
+    //! |device_mem_ring_buf|: ring buffer is WC over PCIe — when MOVDIR64B is
+    //!   unavailable, stages locally then NT-copies to avoid scattered WC stores.
+    template <class AqlPacket> inline void SetMetadata(AqlPacket* packet, uint16_t header,
+                                                       uint64_t index, bool use_movdir64b,
+                                                       bool device_mem_ring_buf) {
+      if (!HasMetadataQueue()) {
+        return;
       }
+      auto* dst = static_cast<uint8_t*>(queue_base_) + index * kMetadataPacketSize;
+      FillMetadata(packet, header, dst, use_movdir64b, device_mem_ring_buf);
+    }
 
-      //! Write the metadata prefetch packet for the AQL slot at |index|.
-      //! |use_movdir64b|: use atomic 64B writes (no sfence between body/header).
-      //! |device_mem_ring_buf|: ring buffer is WC over PCIe — when MOVDIR64B is
-      //!   unavailable, stages locally then NT-copies to avoid scattered WC stores.
-      template <class AqlPacket>
-      inline void SetMetadata(AqlPacket* packet, uint16_t header,
-                              uint64_t index, bool use_movdir64b,
-                              bool device_mem_ring_buf) {
-        if (!HasMetadataQueue()) {
+    //! Build the metadata-prefetch packet for a captured (graph) dispatch into a
+    //! caller-provided, zero-initialized host buffer.  Mirrors SetMetadata but
+    //! targets plain host memory — no NT/MOVDIR64B stores or fences needed.
+    //! The buffer is flattened and later bulk-copied to the metadata ring at
+    //! graph-launch time.
+    template <class AqlPacket>
+    inline void CaptureMetadata(AqlPacket* packet, uint16_t header, uint8_t* dst) {
+      if (!HasMetadataQueue() || dst == nullptr) {
+        return;
+      }
+      FillMetadata(packet, header, dst, false, false);
+    }
+
+    //! Set the launch descriptor version (called once from VirtualGPU::create)
+    void SetLaunchDescriptorVersion(uint8_t version) { launch_descriptor_version_ = version; }
+
+    //! Copy the dynamic data prefetch config into the preloader state
+    void SetDynDataPrefetchRegions(const amd::DynDataPrefetchConfig& cfg) {
+      dyn_data_prefetch_enabled_ = true;
+      dyn_data_prefetch_num_regions_ = cfg.numRegions;
+      dyn_data_prefetch_hints_ = cfg.hints;
+      for (uint32_t i = 0; i < cfg.numRegions && i < amd::kDynDataPrefetchMaxRegions; ++i) {
+        dyn_data_prefetch_regions_[i] = cfg.regions[i];
+      }
+    }
+
+    //! Reset the dynamic data prefetch state after dispatch
+    void ClearDynDataPrefetchConfig() { dyn_data_prefetch_enabled_ = false; }
+
+    //! Whether the current queue has a valid metadata ring buffer. This is the
+    //! single gate for all metadata work: the ring base is an optional resource
+    //! provided by ROCr/firmware (HSA_AMD_QUEUE_INFO_PREFETCH_METADATA_RING_BUFFER)
+    //! and is null when no queue is assigned or the queue lacks prefetch support.
+    bool HasMetadataQueue() const { return queue_base_ != nullptr; }
+
+    //! Returns the metadata ring buffer base (nullptr if no metadata queue)
+    void* GetQueueBase() const { return queue_base_; }
+
+    //! Returns the metadata packet slot for the given (masked) queue index,
+    //! or nullptr if no metadata queue is attached. For logging/diagnostics.
+    const hsa_amd_metadata_kernel_dispatch_packet_t* GetMetadataPacket(uint64_t index) const {
+      if (!IsAttached()) {
+        return nullptr;
+      }
+      return reinterpret_cast<const hsa_amd_metadata_kernel_dispatch_packet_t*>(
+          static_cast<uint8_t*>(queue_base_) + index * kMetadataPacketSize);
+    }
+
+   private:
+    //! Dispatch and barrier metadata packets share the ring, so their slot size
+    //! must be identical for uniform indexing.
+    static_assert(sizeof(hsa_amd_metadata_kernel_dispatch_packet_t) ==
+                      sizeof(hsa_amd_metadata_barrier_packet_t),
+                  "metadata packet types must share a uniform ring slot size");
+    static constexpr size_t kMetadataPacketSize = sizeof(hsa_amd_metadata_kernel_dispatch_packet_t);
+
+    //! Return whether the loader is attached to a gpu queue
+    bool IsAttached() const { return queue_base_ != nullptr; }
+
+    //! Populate the metadata packet at |dst| from the given AQL packet.
+    //! Shared by SetMetadata() (ring-buffer destination with NT/MOVDIR64B
+    //! writes) and CaptureMetadata() (host-buffer destination with plain stores).
+    template <class AqlPacket> void FillMetadata(AqlPacket* packet, uint16_t header, uint8_t* dst,
+                                                 bool use_movdir64b, bool device_mem_ring_buf) {
+      if constexpr (std::is_same_v<AqlPacket, hsa_kernel_dispatch_packet_t> ||
+                    std::is_same_v<AqlPacket, hsa_amd_ext_kernel_dispatch_packet_t>) {
+        if (pending_descriptor_ == nullptr) {
           return;
         }
-        auto* dst = static_cast<uint8_t*>(queue_base_) + index * kMetadataPacketSize;
-        FillMetadata(packet, header, dst, use_movdir64b, device_mem_ring_buf);
+        auto* metadata = reinterpret_cast<hsa_amd_metadata_kernel_dispatch_packet_t*>(dst);
+        auto* dispatch_packet = reinterpret_cast<hsa_kernel_dispatch_packet_t*>(packet);
+        SetPacket(dispatch_packet, header, metadata, use_movdir64b, device_mem_ring_buf);
+      } else if constexpr (std::is_same_v<AqlPacket, hsa_barrier_and_packet_t> ||
+                           std::is_same_v<AqlPacket, hsa_barrier_or_packet_t> ||
+                           std::is_same_v<AqlPacket, hsa_amd_barrier_value_packet_t>) {
+        auto* metadata = reinterpret_cast<hsa_amd_metadata_barrier_packet_t*>(dst);
+        SetPacket(packet, header, metadata, use_movdir64b, device_mem_ring_buf);
       }
+    }
 
-      //! Build the metadata-prefetch packet for a captured (graph) dispatch into a
-      //! caller-provided, zero-initialized host buffer.  Mirrors SetMetadata but
-      //! targets plain host memory — no NT/MOVDIR64B stores or fences needed.
-      //! The buffer is flattened and later bulk-copied to the metadata ring at
-      //! graph-launch time.
-      template <class AqlPacket>
-      inline void CaptureMetadata(AqlPacket* packet, uint16_t header, uint8_t* dst) {
-        if (!HasMetadataQueue() || dst == nullptr) {
-          return;
+    //! Get type from aql packet header
+    uint8_t GetType(uint16_t header) const {
+      return (header >> HSA_PACKET_HEADER_TYPE) & ((1 << HSA_PACKET_HEADER_WIDTH_TYPE) - 1);
+    }
+
+    //! Write the metadata prefetch packet for kernel dispatch.
+    //! Unified function covering MOVDIR64B, legacy+device-mem (staged NT),
+    //! and legacy+system-mem (direct write) paths.  The assembly logic is
+    //! shared; only the final write to the ring buffer differs.
+    void SetPacket(hsa_kernel_dispatch_packet_t* aql, uint16_t header,
+                   hsa_amd_metadata_kernel_dispatch_packet_t* metadata, bool use_movdir64b,
+                   bool device_mem_ring_buf);
+
+    //! Fill the body (everything except the 4 header dwords) of a kernel-dispatch
+    //! metadata packet from |aql| and the staged descriptor/preload state. Returns
+    //! the header dword value the caller should write into header0..header3.
+    //! |target_is_zeroed| signals that |metadata| is already zero-initialized so
+    //! redundant memsets of required-zero fields can be skipped. Shared by the
+    //! queue-write path (SetPacket) and the graph-capture path (CaptureMetadata).
+    uint32_t FillKernelDispatchMetadata(hsa_kernel_dispatch_packet_t* aql, uint16_t header,
+                                        hsa_amd_metadata_kernel_dispatch_packet_t* metadata,
+                                        bool target_is_zeroed);
+
+    //! Write the metadata prefetch packet for barrier.
+    //! Unified function covering MOVDIR64B, legacy+device-mem (staged NT),
+    //! and legacy+system-mem (direct write) paths — analogous to the
+    //! kernel-dispatch SetPacket.
+    template <class AqlBarrierPacket> void SetPacket(AqlBarrierPacket* aql, uint16_t header,
+                                                     hsa_amd_metadata_barrier_packet_t* metadata,
+                                                     bool use_movdir64b,
+                                                     bool device_mem_ring_buf) const {
+      const uint32_t metadata_header = GetType(header) | metadata_version_header_;
+      uint32_t event_id = 0;
+      if (aql->completion_signal.handle) {
+        auto* signal = reinterpret_cast<amd_signal_t*>(aql->completion_signal.handle);
+        event_id = signal->event_id;
+      }
+      if (use_movdir64b) {
+        alignas(64) uint8_t seg0[64] = {};
+        *reinterpret_cast<uint32_t*>(seg0) = metadata_header;
+        *reinterpret_cast<uint32_t*>(seg0 + 4) = event_id;
+        amd::movdir64b_copy64(metadata, seg0);
+      } else {
+        metadata->event_id = event_id;
+        if (device_mem_ring_buf) {
+          amd::nontemporalStoreFence();
         }
-        FillMetadata(packet, header, dst, false, false);
+        metadata->header0 = metadata_header;
       }
+    }
 
-      //! Set the launch descriptor version (called once from VirtualGPU::create)
-      void SetLaunchDescriptorVersion(uint8_t version) {
-        launch_descriptor_version_ = version;
-      }
+    void* queue_base_ = nullptr;            //!< The buffer base of prefetching queue
+    uint32_t metadata_version_header_ = 0;  //!< Pre-shifted version bits for metadata headers
+    const hsa_amd_metadata_kernel_descriptor_t* pending_descriptor_ = nullptr;
+    uint16_t pending_preload_length_ = 0;
+    uint16_t pending_preload_offset_ = 0;
 
-      //! Copy the dynamic data prefetch config into the preloader state
-      void SetDynDataPrefetchRegions(const amd::DynDataPrefetchConfig& cfg) {
-        dyn_data_prefetch_enabled_ = true;
-        dyn_data_prefetch_num_regions_ = cfg.numRegions;
-        dyn_data_prefetch_hints_ = cfg.hints;
-        for (uint32_t i = 0; i < cfg.numRegions && i < amd::kDynDataPrefetchMaxRegions; ++i) {
-          dyn_data_prefetch_regions_[i] = cfg.regions[i];
-        }
-      }
-
-      //! Reset the dynamic data prefetch state after dispatch
-      void ClearDynDataPrefetchConfig() {
-        dyn_data_prefetch_enabled_ = false;
-      }
-
-      //! Whether the current queue has a valid metadata ring buffer. This is the
-      //! single gate for all metadata work: the ring base is an optional resource
-      //! provided by ROCr/firmware (HSA_AMD_QUEUE_INFO_PREFETCH_METADATA_RING_BUFFER)
-      //! and is null when no queue is assigned or the queue lacks prefetch support.
-      bool HasMetadataQueue() const { return queue_base_ != nullptr; }
-
-      //! Returns the metadata ring buffer base (nullptr if no metadata queue)
-      void* GetQueueBase() const { return queue_base_; }
-
-      //! Returns the metadata packet slot for the given (masked) queue index,
-      //! or nullptr if no metadata queue is attached. For logging/diagnostics.
-      const hsa_amd_metadata_kernel_dispatch_packet_t* GetMetadataPacket(uint64_t index) const {
-        if (!IsAttached()) {
-          return nullptr;
-        }
-        return reinterpret_cast<const hsa_amd_metadata_kernel_dispatch_packet_t*>(
-            static_cast<uint8_t*>(queue_base_) + index * kMetadataPacketSize);
-      }
-
-    private:
-      //! Dispatch and barrier metadata packets share the ring, so their slot size
-      //! must be identical for uniform indexing.
-      static_assert(sizeof(hsa_amd_metadata_kernel_dispatch_packet_t) ==
-                        sizeof(hsa_amd_metadata_barrier_packet_t),
-                    "metadata packet types must share a uniform ring slot size");
-      static constexpr size_t kMetadataPacketSize =
-          sizeof(hsa_amd_metadata_kernel_dispatch_packet_t);
-
-      //! Return whether the loader is attached to a gpu queue
-      bool IsAttached() const { return queue_base_ != nullptr; }
-
-      //! Populate the metadata packet at |dst| from the given AQL packet.
-      //! Shared by SetMetadata() (ring-buffer destination with NT/MOVDIR64B
-      //! writes) and CaptureMetadata() (host-buffer destination with plain stores).
-      template <class AqlPacket>
-      void FillMetadata(AqlPacket* packet, uint16_t header, uint8_t* dst,
-                        bool use_movdir64b, bool device_mem_ring_buf) {
-        if constexpr (std::is_same_v<AqlPacket, hsa_kernel_dispatch_packet_t> ||
-                     std::is_same_v<AqlPacket, hsa_amd_ext_kernel_dispatch_packet_t>) {
-          if (pending_descriptor_ == nullptr) {
-            return;
-          }
-          auto* metadata = reinterpret_cast<hsa_amd_metadata_kernel_dispatch_packet_t*>(dst);
-          auto* dispatch_packet = reinterpret_cast<hsa_kernel_dispatch_packet_t*>(packet);
-          SetPacket(dispatch_packet, header, metadata, use_movdir64b, device_mem_ring_buf);
-        } else if constexpr (std::is_same_v<AqlPacket, hsa_barrier_and_packet_t> ||
-                             std::is_same_v<AqlPacket, hsa_barrier_or_packet_t> ||
-                             std::is_same_v<AqlPacket, hsa_amd_barrier_value_packet_t>) {
-          auto* metadata = reinterpret_cast<hsa_amd_metadata_barrier_packet_t*>(dst);
-          SetPacket(packet, header, metadata, use_movdir64b, device_mem_ring_buf);
-        }
-      }
-
-      //! Get type from aql packet header
-      uint8_t GetType(uint16_t header) const {
-        return (header >> HSA_PACKET_HEADER_TYPE) & ((1 << HSA_PACKET_HEADER_WIDTH_TYPE) - 1);
-      }
-
-      //! Write the metadata prefetch packet for kernel dispatch.
-      //! Unified function covering MOVDIR64B, legacy+device-mem (staged NT),
-      //! and legacy+system-mem (direct write) paths.  The assembly logic is
-      //! shared; only the final write to the ring buffer differs.
-      void SetPacket(hsa_kernel_dispatch_packet_t* aql, uint16_t header,
-                     hsa_amd_metadata_kernel_dispatch_packet_t* metadata,
-                     bool use_movdir64b, bool device_mem_ring_buf);
-
-      //! Fill the body (everything except the 4 header dwords) of a kernel-dispatch
-      //! metadata packet from |aql| and the staged descriptor/preload state. Returns
-      //! the header dword value the caller should write into header0..header3.
-      //! |target_is_zeroed| signals that |metadata| is already zero-initialized so
-      //! redundant memsets of required-zero fields can be skipped. Shared by the
-      //! queue-write path (SetPacket) and the graph-capture path (CaptureMetadata).
-      uint32_t FillKernelDispatchMetadata(hsa_kernel_dispatch_packet_t* aql, uint16_t header,
-                                          hsa_amd_metadata_kernel_dispatch_packet_t* metadata,
-                                          bool target_is_zeroed);
-
-      //! Write the metadata prefetch packet for barrier.
-      //! Unified function covering MOVDIR64B, legacy+device-mem (staged NT),
-      //! and legacy+system-mem (direct write) paths — analogous to the
-      //! kernel-dispatch SetPacket.
-      template <class AqlBarrierPacket>
-      void SetPacket(AqlBarrierPacket* aql, uint16_t header,
-                     hsa_amd_metadata_barrier_packet_t* metadata,
-                     bool use_movdir64b, bool device_mem_ring_buf) const {
-        const uint32_t metadata_header = GetType(header) | metadata_version_header_;
-        uint32_t event_id = 0;
-        if (aql->completion_signal.handle) {
-          auto* signal = reinterpret_cast<amd_signal_t*>(aql->completion_signal.handle);
-          event_id = signal->event_id;
-        }
-        if (use_movdir64b) {
-          alignas(64) uint8_t seg0[64] = {};
-          *reinterpret_cast<uint32_t*>(seg0) = metadata_header;
-          *reinterpret_cast<uint32_t*>(seg0 + 4) = event_id;
-          amd::movdir64b_copy64(metadata, seg0);
-        } else {
-          metadata->event_id = event_id;
-          if (device_mem_ring_buf) {
-            amd::nontemporalStoreFence();
-          }
-          metadata->header0 = metadata_header;
-        }
-      }
-
-      void* queue_base_ = nullptr;        //!< The buffer base of prefetching queue
-      uint32_t metadata_version_header_ = 0; //!< Pre-shifted version bits for metadata headers
-      const hsa_amd_metadata_kernel_descriptor_t* pending_descriptor_ = nullptr;
-      uint16_t pending_preload_length_ = 0;
-      uint16_t pending_preload_offset_ = 0;
-
-      uint8_t launch_descriptor_version_ = AMD_LAUNCH_DESCRIPTOR_VERSION_NONE;
-      bool dyn_data_prefetch_enabled_ = false;
-      uint8_t dyn_data_prefetch_hints_ = 0;
-      uint32_t dyn_data_prefetch_num_regions_ = 0;
-      amd::DynDataPrefetchRegion dyn_data_prefetch_regions_[amd::kDynDataPrefetchMaxRegions] = {};
+    uint8_t launch_descriptor_version_ = AMD_LAUNCH_DESCRIPTOR_VERSION_NONE;
+    bool dyn_data_prefetch_enabled_ = false;
+    uint8_t dyn_data_prefetch_hints_ = 0;
+    uint32_t dyn_data_prefetch_num_regions_ = 0;
+    amd::DynDataPrefetchRegion dyn_data_prefetch_regions_[amd::kDynDataPrefetchMaxRegions] = {};
   };
 
   VirtualGPU(Device& device, bool profiling = false, bool cooperative = false,
@@ -907,18 +901,10 @@ class VirtualGPU : public device::VirtualDevice {
   bool ForceIrq() const { return GetStateFlag(kForceIrq); }
 
   //! SDMA engine affinity management
-  uint32_t AssignedSdmaEngine() const {
-    return assigned_sdma_engine_;
-  }
-  void SetAssignedSdmaEngine(uint32_t engine_mask) {
-    assigned_sdma_engine_ = engine_mask;
-  }
-  void ClearAssignedSdmaEngine() {
-    assigned_sdma_engine_ = 0;
-  }
-  bool hasAssignedSdmaEngine() const {
-    return assigned_sdma_engine_ != 0;
-  }
+  uint32_t AssignedSdmaEngine() const { return assigned_sdma_engine_; }
+  void SetAssignedSdmaEngine(uint32_t engine_mask) { assigned_sdma_engine_ = engine_mask; }
+  void ClearAssignedSdmaEngine() { assigned_sdma_engine_ = 0; }
+  bool hasAssignedSdmaEngine() const { return assigned_sdma_engine_ != 0; }
 
   void* getOrCreateHostcallBuffer();
 
@@ -943,8 +929,7 @@ class VirtualGPU : public device::VirtualDevice {
   bool dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>& flatPacketData,
                                   const std::vector<uint32_t>& validFullHeaders,
                                   amd::AccumulateCommand* vcmd = nullptr,
-                                  bool attach_signal = false,
-                                  bool pre_patched = false,
+                                  bool attach_signal = false, bool pre_patched = false,
                                   bool blocking = false,
                                   const std::vector<uint8_t>* flatMetadataData = nullptr) override;
 
@@ -970,9 +955,9 @@ class VirtualGPU : public device::VirtualDevice {
   //! Write an AQL packet to the ring buffer with metadata prefetch.
   //! Selects MOVDIR64B only for device-memory queues with CPU support;
   //! otherwise uses the legacy NT-store path.
-  template <typename AqlPacket>
-  void writePacketToRingBuffer(AqlPacket* aql_loc, AqlPacket* packet,
-                               uint16_t header, uint16_t rest, uint64_t slot_index);
+  template <typename AqlPacket> void writePacketToRingBuffer(AqlPacket* aql_loc, AqlPacket* packet,
+                                                             uint16_t header, uint16_t rest,
+                                                             uint64_t slot_index);
 
   //! Ring the queue doorbell via direct UC store or ROCr signal.
   void ringQueueDoorbell(uint64_t index);
@@ -983,8 +968,7 @@ class VirtualGPU : public device::VirtualDevice {
   AqlSlotReservation ReserveAqlSlots(size_t packet_count);
 
   //! Clear a caller-requested barrier when prior queue state already preserves stream ordering.
-  void OptimizeStreamOrderingBarrier(uint16_t& header,
-                                     const AqlSlotReservation& reservation) const;
+  void OptimizeStreamOrderingBarrier(uint16_t& header, const AqlSlotReservation& reservation) const;
 
   //! Record a final packet header in the shared HW-queue barrier state.
   void RecordAqlPacketHeader(const AqlSlotReservation& reservation, size_t packet_offset,
@@ -1035,9 +1019,9 @@ class VirtualGPU : public device::VirtualDevice {
   //! Record the last write index and whether the last packet is idle-trackable. Only tracker-owned
   //! signals (from Barriers().ActiveSignal()) qualify; set skip_signal for externally-provided or
   //! absent completion signals. IsQueueIdle() reads the tracker-owned signal at check time.
-  template <typename AqlPacket>
-  inline void TrackQueueProgress(const AqlPacket& packet, uint64_t index,
-                                 bool skip_signal = false) {
+  template <typename AqlPacket> inline void TrackQueueProgress(const AqlPacket& packet,
+                                                               uint64_t index,
+                                                               bool skip_signal = false) {
     last_write_index_ = index;
     if (!skip_signal && packet.completion_signal.handle != 0) {
       last_packet_with_signal_index_ = index;
@@ -1084,13 +1068,9 @@ class VirtualGPU : public device::VirtualDevice {
     kForceIrq = 1 << 6,
   };
 
-  void SetStateFlag(StateFlags flag) {
-    state_.fetch_or(flag, std::memory_order_release);
-  }
+  void SetStateFlag(StateFlags flag) { state_.fetch_or(flag, std::memory_order_release); }
 
-  void ClearStateFlag(StateFlags flag) {
-    state_.fetch_and(~flag, std::memory_order_release);
-  }
+  void ClearStateFlag(StateFlags flag) { state_.fetch_and(~flag, std::memory_order_release); }
 
   bool GetStateFlag(StateFlags flag) const {
     return (state_.load(std::memory_order_acquire) & flag) != 0;
@@ -1104,17 +1084,17 @@ class VirtualGPU : public device::VirtualDevice {
 
   Timestamp* timestamp_;
   bool sdma_profiling_for_cmd_ = false;  //!< SDMA profiling enabled for current command
-  amd::Command* command_;   //!< Current command
+  amd::Command* command_;                //!< Current command
   //! Monotonic client coalesce id of the last barrier from submitMarker, used to
   //! coalesce consecutive records. Execution() lock only. 0 = no window open.
   uint64_t last_barrier_coalesce_event_ = 0;
   //! Retained ProfilingSignal of that last barrier; a coalesced record reuses it
   //! as its HwEvent so query/sync observe correct readiness. Released on reset.
   void* last_barrier_hw_event_ = nullptr;
-  hsa_agent_t gpu_device_;  //!< Physical device
-  hsa_queue_t* gpu_queue_;                //!< Active queue associated with a vgpu
-  bool device_mem_ring_buf_ = false;           //!< Queue ring buffer is in device memory
-  bool use_movdir64b_ = false;                 //!< Use MOVDIR64B for AQL packet writes
+  hsa_agent_t gpu_device_;            //!< Physical device
+  hsa_queue_t* gpu_queue_;            //!< Active queue associated with a vgpu
+  bool device_mem_ring_buf_ = false;  //!< Queue ring buffer is in device memory
+  bool use_movdir64b_ = false;        //!< Use MOVDIR64B for AQL packet writes
   //! Cached hardware doorbell for the active queue (UC MMIO). Non-null only when
   //! DEBUG_CLR_DIRECT_DOORBELL is enabled and the doorbell id query succeeded.
   volatile uint64_t* doorbell_ptr_ = nullptr;
@@ -1122,16 +1102,17 @@ class VirtualGPU : public device::VirtualDevice {
   std::shared_ptr<std::atomic<uint64_t>> largest_aql_barrier_bit_slot_;
   //! Final AQL slot submitted by this stream, or kInvalidAqlSlot before its first packet.
   uint64_t last_aql_packet_slot_ = kInvalidAqlSlot;
-  alignas(64) hsa_barrier_and_packet_t barrier_packet_ {};
-  alignas(64) hsa_amd_barrier_value_packet_t barrier_value_packet_ {};
+  alignas(64) hsa_barrier_and_packet_t barrier_packet_{};
+  alignas(64) hsa_amd_barrier_value_packet_t barrier_value_packet_{};
 
   uint64_t cached_read_dispatch_id_ = 0;  //!< Cached read_dispatch_id to avoid DRAM reads
                                           //!< when queue is not full. GPU updates to
                                           //!< amd_queue_t.read_dispatch_id probe-invalidate
                                           //!< CPU caches; this local copy stays in L1/L2.
-  uint32_t skippedDispatches_;  //!< Count of consecutive dispatches that skipped the doorbell flush.
-  uint32_t dispatch_id_;  //!< This variable must be updated atomically.
-  Device& roc_device_;    //!< roc device object
+  uint32_t
+      skippedDispatches_;  //!< Count of consecutive dispatches that skipped the doorbell flush.
+  uint32_t dispatch_id_;   //!< This variable must be updated atomically.
+  Device& roc_device_;     //!< roc device object
   PrintfDbg* printfdbg_;
   MemoryDependency memoryDependency_;  //!< Memory dependency class
   uint16_t aqlHeader_;                 //!< AQL header for dispatch
@@ -1147,11 +1128,11 @@ class VirtualGPU : public device::VirtualDevice {
   //! DEBUG_CLR_DIRECT_DOORBELL is enabled and the doorbell id query succeeded.
   volatile uint64_t* schedulerDoorbell_ = nullptr;
 
-  std::thread schedulerQueueThread_;                  //!< Host thread that monitors the scheduler queue
-  std::atomic<bool> schedulerQueueThreadRunning_;     //!< Flag to indicate if the thread is running
-  std::mutex scheduler_mutex_;                        //!< Lock to synchronize scheduler thread
-  std::condition_variable scheduler_cv_;              //!< Condition to wake scheduler thread
-  std::once_flag scheduler_thread_init_;              //!< Ensures thread is initialized exactly once
+  std::thread schedulerQueueThread_;  //!< Host thread that monitors the scheduler queue
+  std::atomic<bool> schedulerQueueThreadRunning_;  //!< Flag to indicate if the thread is running
+  std::mutex scheduler_mutex_;                     //!< Lock to synchronize scheduler thread
+  std::condition_variable scheduler_cv_;           //!< Condition to wake scheduler thread
+  std::once_flag scheduler_thread_init_;           //!< Ensures thread is initialized exactly once
   std::vector<hsa_signal_t> pendingSchedulerEvents_;  //!< Pending scheduler completion signals
 
   std::unique_ptr<HwQueueTracker> barriers_;  //!< Tracks active barriers in ROCr
@@ -1159,9 +1140,9 @@ class VirtualGPU : public device::VirtualDevice {
   ManagedBuffer managed_buffer_;          //!< Memory manager for staging copies
   ManagedBuffer managed_kernarg_buffer_;  //!< Managed memory for kernel args
 
-  static constexpr uint32_t kStagingPoolNumSignals = 4; //!< Hsa Signal count for Staging Buffer
-  static constexpr uint32_t kKernArgPoolNumSignals = 16; //!< Hsa Signal count for KernArg Buffer
-  MetaDataPreloader metadata_preloader_; //!< Proloader of kernel meta data
+  static constexpr uint32_t kStagingPoolNumSignals = 4;   //!< Hsa Signal count for Staging Buffer
+  static constexpr uint32_t kKernArgPoolNumSignals = 16;  //!< Hsa Signal count for KernArg Buffer
+  MetaDataPreloader metadata_preloader_;                  //!< Proloader of kernel meta data
 
   friend class Timestamp;
 
@@ -1177,28 +1158,30 @@ class VirtualGPU : public device::VirtualDevice {
   //!< bit-vector representing the CU mask. Each active bit represents using one CU
   const std::vector<uint32_t> cuMask_;
   amd::CommandQueue::Priority priority_;  //!< The priority for the hsa queue
-  bool dedicated_queue_;                  //!< TRUE if this VirtualGPU has a dedicated queue (e.g., null stream)
-  bool queue_pinned_ = false;             //!< TRUE if queue is pinned by graph (blocks ReleaseHwQueue)
-  hsa_queue_t* last_hwq_ = nullptr;       //!< Last HW queue used, for preferred re-acquisition hint
+  bool dedicated_queue_;  //!< TRUE if this VirtualGPU has a dedicated queue (e.g., null stream)
+  bool queue_pinned_ = false;        //!< TRUE if queue is pinned by graph (blocks ReleaseHwQueue)
+  hsa_queue_t* last_hwq_ = nullptr;  //!< Last HW queue used, for preferred re-acquisition hint
 
-  cl_command_type copy_command_type_;  //!< Type of the copy command, used for ROC profiler
-                                       //!< OCL doesn't distinguish different copy types,
-                                       //!< but ROC profiler expects D2H or H2D detection
-  int fence_state_;                    //!< Fence scope
-                                       //!< kUnknown/kFlushedToDevice/kFlushedToSystem
-  std::atomic<bool> fence_dirty_;      //!< Fence modified flag
+  cl_command_type copy_command_type_;     //!< Type of the copy command, used for ROC profiler
+                                          //!< OCL doesn't distinguish different copy types,
+                                          //!< but ROC profiler expects D2H or H2D detection
+  int fence_state_;                       //!< Fence scope
+                                          //!< kUnknown/kFlushedToDevice/kFlushedToSystem
+  std::atomic<bool> fence_dirty_;         //!< Fence modified flag
   bool heap_init_fence_emitted_ = false;  //!< True once this queue has emitted system scope
                                           //!< fence after hidden heap init.
 
-  uint64_t last_write_index_ = kInvalidQueueIndex; //!< The last HW queue write index for any packet
-  uint64_t last_packet_with_signal_index_ = kInvalidQueueIndex; //!< The last HW queue write index for a packet
-                                              //!< with a completion signal
+  uint64_t last_write_index_ =
+      kInvalidQueueIndex;  //!< The last HW queue write index for any packet
+  uint64_t last_packet_with_signal_index_ =
+      kInvalidQueueIndex;  //!< The last HW queue write index for a packet
+                           //!< with a completion signal
 
   //! SDMA engine affinity tracking for this VirtualGPU/stream
-  uint32_t assigned_sdma_engine_ = 0;           //!< Assigned SDMA engine mask for all operations
+  uint32_t assigned_sdma_engine_ = 0;  //!< Assigned SDMA engine mask for all operations
 
-  void* hostcallBuffer_;        //!< Hostcall buffer
-  size_t hostcallBufferSize_ = 0; //!< Byte size of hostcallBuffer_, for hostFree
+  void* hostcallBuffer_;           //!< Hostcall buffer
+  size_t hostcallBufferSize_ = 0;  //!< Byte size of hostcallBuffer_, for hostFree
 
   using KernelArgImpl = device::Settings::KernelArgImpl;
 };

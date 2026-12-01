@@ -224,15 +224,14 @@ hipError_t Stream::AddCrossCapturedNode(const std::vector<hip::GraphNode*>& grap
   std::scoped_lock lock(lock_);
   const auto captureStatus = GetCaptureStatus();
   if (captureStatus != hipStreamCaptureStatusActive) {
-    return captureStatus == hipStreamCaptureStatusInvalidated
-               ? hipErrorStreamCaptureInvalidated
-               : hipErrorIllegalState;
+    return captureStatus == hipStreamCaptureStatusInvalidated ? hipErrorStreamCaptureInvalidated
+                                                              : hipErrorIllegalState;
   }
 
   // Replace dependencies as per flag hipStreamSetCaptureDependencies.
   if (replace) {
-    removedDependencies_.insert(removedDependencies_.end(),
-                                lastCapturedNodes_.begin(), lastCapturedNodes_.end());
+    removedDependencies_.insert(removedDependencies_.end(), lastCapturedNodes_.begin(),
+                                lastCapturedNodes_.end());
     lastCapturedNodes_.clear();
   }
   for (auto* node : graphNodes) {
@@ -256,7 +255,8 @@ int Stream::DeviceId(hipStream_t hStream) {
     return ihipGetDevice();
   }
   const int deviceId = reinterpret_cast<hip::Stream*>(hStream)->DeviceId();
-  assert(deviceId >= 0 && deviceId < static_cast<int>(g_devices.size()) && "Invalid deviceId has been returned");
+  assert(deviceId >= 0 && deviceId < static_cast<int>(g_devices.size()) &&
+         "Invalid deviceId has been returned");
   return deviceId;
 }
 
@@ -425,7 +425,7 @@ hipError_t hipStreamCreateWithPriority(hipStream_t* stream, unsigned int flags, 
 
   auto streamPriority = static_cast<hip::Stream::Priority>(
       std::clamp(priority, static_cast<int>(hip::Stream::Priority::High),
-                           static_cast<int>(hip::Stream::Priority::Low)));
+                 static_cast<int>(hip::Stream::Priority::Low)));
 
   HIP_RETURN(ihipStreamCreate(stream, flags, streamPriority), *stream);
 }
@@ -605,9 +605,8 @@ hipError_t hipStreamWaitEvent_common(hipStream_t stream, hipEvent_t event, unsig
     }
     auto lastCapturedNodes = waitStream->GetLastCapturedNodes();
     hip::GraphNode* pGraphNode = waitStream->GetCaptureGraph()->AddExternalEventWaitNode(
-                                      reinterpret_cast<hip::GraphNode*>(lastCapturedNodes.data()),
-                                      lastCapturedNodes.size(),
-                                      event);
+        reinterpret_cast<hip::GraphNode*>(lastCapturedNodes.data()), lastCapturedNodes.size(),
+        event);
     waitStream->SetLastCapturedNode(pGraphNode);
     return hipSuccess;
   }
@@ -933,8 +932,7 @@ hipError_t hipExtStreamGetCUMask(hipStream_t stream, uint32_t cuMaskSize, uint32
   }
 
   // If the AND result is all zeros, fall back to the base mask.
-  const bool allZero = std::all_of(mask.begin(), mask.end(),
-                                    [](uint32_t m) { return m == 0; });
+  const bool allZero = std::all_of(mask.begin(), mask.end(), [](uint32_t m) { return m == 0; });
   if (allZero) {
     mask = baseMask;
   }

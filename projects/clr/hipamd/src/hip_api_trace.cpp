@@ -450,14 +450,12 @@ hipError_t hipMemDiscardBatchAsync(void** dev_ptrs, size_t* sizes, size_t count,
 hipError_t hipDrvMemDiscardBatchAsync(hipDeviceptr_t* dptrs, size_t* sizes, size_t count,
                                       unsigned long long flags, hipStream_t stream);
 hipError_t hipMemDiscardAndPrefetchBatchAsync(void** dptrs, size_t* sizes, size_t count,
-                                              hipMemLocation* prefetchLocs,
-                                              size_t* prefetchLocIdxs,
-                                              size_t numPrefetchLocs,
-                                              unsigned long long flags, hipStream_t stream);
+                                              hipMemLocation* prefetchLocs, size_t* prefetchLocIdxs,
+                                              size_t numPrefetchLocs, unsigned long long flags,
+                                              hipStream_t stream);
 hipError_t hipDrvMemDiscardAndPrefetchBatchAsync(hipDeviceptr_t* dptrs, size_t* sizes, size_t count,
                                                  hipMemLocation* prefetchLocs,
-                                                 size_t* prefetchLocIdxs,
-                                                 size_t numPrefetchLocs,
+                                                 size_t* prefetchLocIdxs, size_t numPrefetchLocs,
                                                  unsigned long long flags, hipStream_t stream);
 hipError_t hipMemPtrGetInfo(void* ptr, size_t* size);
 hipError_t hipMemRangeGetAttribute(void* data, size_t data_size, hipMemRangeAttribute attribute,
@@ -881,13 +879,10 @@ hipError_t hipStreamSetAttribute(hipStream_t stream, hipStreamAttrID attr,
 hipError_t hipMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes, size_t count,
                                hipMemcpyAttributes* attrs, size_t* attrsIdxs, size_t numAttrs,
                                size_t* failIdx, hipStream_t stream);
-hipError_t hipExtMemcpyBatchAsync(void** dsts, void** srcs,
-                                  size_t* sizes, size_t* sizesDst,
-                                  hipExtMemcpyWait* waits,
-                                  hipExtMemcpySignal* signals,
-                                  size_t count,
-                                  hipExtMemcpyAttributes* attrs, size_t* attrsIdxs, size_t numAttrs,
-                                  hipStream_t stream);
+hipError_t hipExtMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes, size_t* sizesDst,
+                                  hipExtMemcpyWait* waits, hipExtMemcpySignal* signals,
+                                  size_t count, hipExtMemcpyAttributes* attrs, size_t* attrsIdxs,
+                                  size_t numAttrs, hipStream_t stream);
 hipError_t hipMemcpy3DBatchAsync(size_t numOps, struct hipMemcpy3DBatchOp* opList, size_t* failIdx,
                                  unsigned long long flags, hipStream_t stream);
 hipError_t hipMemcpy3DPeer(hipMemcpy3DPeerParms* p);
@@ -924,40 +919,38 @@ hipError_t hipMipmappedArrayGetMemoryRequirements(hipArrayMemoryRequirements* me
                                                   hipMipmappedArray_t mipmap, hipDevice_t device);
 hipError_t hipKernelGetAttribute(int* pi, hipFunction_attribute attrib, hipKernel_t kernel,
                                  hipDevice_t dev);
-hipError_t hipKernelSetAttribute(hipFunction_attribute attrib, int value, hipKernel_t kernel, hipDevice_t dev);
+hipError_t hipKernelSetAttribute(hipFunction_attribute attrib, int value, hipKernel_t kernel,
+                                 hipDevice_t dev);
 hipError_t hipKernelGetFunction(hipFunction_t* pFunc, hipKernel_t kernel);
 hipError_t hipGreenCtxCreate(hipExecutionCtx_t* ctx, hipDevResourceDesc_t desc, int device,
                              unsigned int flags);
 hipError_t hipExecutionCtxDestroy(hipExecutionCtx_t ctx);
 hipError_t hipExecutionCtxStreamCreate(hipStream_t* stream, hipExecutionCtx_t greenctx,
-                                        unsigned int flags, int priority);
+                                       unsigned int flags, int priority);
 hipError_t hipDeviceGetDevResource(hipDevice_t device, hipDevResource* resource,
                                    hipDevResourceType type);
 hipError_t hipDevSmResourceSplitByCount(hipDevResource* result, unsigned int* nbGroups,
-                                        const hipDevResource* input,
-                                        hipDevResource* remainder,
+                                        const hipDevResource* input, hipDevResource* remainder,
                                         unsigned int flags, unsigned int minCount);
 hipError_t hipDevSmResourceSplit(hipDevResource* result, unsigned int nbGroups,
                                  const hipDevResource* input, hipDevResource* remainder,
-                                 unsigned int flags,
-                                 hipDevSmResourceGroupParams* groupParams);
-hipError_t hipDevResourceGenerateDesc(hipDevResourceDesc_t* desc,
-                                       hipDevResource* resources,
-                                       unsigned int nbResources);
+                                 unsigned int flags, hipDevSmResourceGroupParams* groupParams);
+hipError_t hipDevResourceGenerateDesc(hipDevResourceDesc_t* desc, hipDevResource* resources,
+                                      unsigned int nbResources);
 hipError_t hipDeviceGetExecutionCtx(hipExecutionCtx_t* ctx, int device);
 hipError_t hipExecutionCtxGetDevResource(hipExecutionCtx_t ctx, hipDevResource* resource,
-                                          hipDevResourceType type);
+                                         hipDevResourceType type);
 hipError_t hipExecutionCtxGetDevice(int* device, hipExecutionCtx_t ctx);
 hipError_t hipExecutionCtxGetId(hipExecutionCtx_t ctx, unsigned long long* ctxId);
 hipError_t hipStreamGetDevResource(hipStream_t hStream, hipDevResource* resource,
-                                    hipDevResourceType type);
+                                   hipDevResourceType type);
 hipError_t hipExecutionCtxRecordEvent(hipExecutionCtx_t ctx, hipEvent_t event);
 hipError_t hipExecutionCtxSynchronize(hipExecutionCtx_t ctx);
 hipError_t hipExecutionCtxWaitEvent(hipExecutionCtx_t ctx, hipEvent_t event);
 hipError_t hipMemGetDefaultMemPool(hipMemPool_t* memPool, hipMemLocation* location,
                                    hipMemAllocationType type);
 hipError_t hipModuleEnumerateFunctions(hipFunction_t* functions, unsigned int numFunctions,
-                                         hipModule_t mod);
+                                       hipModule_t mod);
 hipError_t hipDeviceFlushGPUDirectRDMAWrites(hipFlushGPUDirectRDMAWritesTarget target,
                                              hipFlushGPUDirectRDMAWritesScope scope);
 hipError_t hipKernelSetAttributeForDevice(hipKernel_t kernel, hipFuncAttribute attr, int value,
@@ -1263,7 +1256,8 @@ void UpdateDispatchTable(HipDispatchTable* ptrDispatchTable) {
   ptrDispatchTable->hipMemDiscardBatchAsync_fn = hip::hipMemDiscardBatchAsync;
   ptrDispatchTable->hipDrvMemDiscardBatchAsync_fn = hip::hipDrvMemDiscardBatchAsync;
   ptrDispatchTable->hipMemDiscardAndPrefetchBatchAsync_fn = hip::hipMemDiscardAndPrefetchBatchAsync;
-  ptrDispatchTable->hipDrvMemDiscardAndPrefetchBatchAsync_fn = hip::hipDrvMemDiscardAndPrefetchBatchAsync;
+  ptrDispatchTable->hipDrvMemDiscardAndPrefetchBatchAsync_fn =
+      hip::hipDrvMemDiscardAndPrefetchBatchAsync;
   ptrDispatchTable->hipMemPtrGetInfo_fn = hip::hipMemPtrGetInfo;
   ptrDispatchTable->hipMemRangeGetAttribute_fn = hip::hipMemRangeGetAttribute;
   ptrDispatchTable->hipMemRangeGetAttributes_fn = hip::hipMemRangeGetAttributes;
@@ -1315,7 +1309,7 @@ void UpdateDispatchTable(HipDispatchTable* ptrDispatchTable) {
   ptrDispatchTable->hipMipmappedArrayCreate_fn = hip::hipMipmappedArrayCreate;
   ptrDispatchTable->hipMipmappedArrayDestroy_fn = hip::hipMipmappedArrayDestroy;
   ptrDispatchTable->hipMipmappedArrayGetMemoryRequirements_fn =
-     hip::hipMipmappedArrayGetMemoryRequirements;
+      hip::hipMipmappedArrayGetMemoryRequirements;
   ptrDispatchTable->hipMipmappedArrayGetLevel_fn = hip::hipMipmappedArrayGetLevel;
   ptrDispatchTable->hipModuleGetFunction_fn = hip::hipModuleGetFunction;
   ptrDispatchTable->hipModuleGetFunctionCount_fn = hip::hipModuleGetFunctionCount;
@@ -1524,7 +1518,8 @@ void UpdateDispatchTable(HipDispatchTable* ptrDispatchTable) {
   ptrDispatchTable->hipLibraryEnumerateKernels_fn = hip::hipLibraryEnumerateKernels;
   ptrDispatchTable->hipKernelGetLibrary_fn = hip::hipKernelGetLibrary;
   ptrDispatchTable->hipKernelGetName_fn = hip::hipKernelGetName;
-  ptrDispatchTable->hipOccupancyAvailableDynamicSMemPerBlock_fn = hip::hipOccupancyAvailableDynamicSMemPerBlock;
+  ptrDispatchTable->hipOccupancyAvailableDynamicSMemPerBlock_fn =
+      hip::hipOccupancyAvailableDynamicSMemPerBlock;
   ptrDispatchTable->hipKernelGetParamInfo_fn = hip::hipKernelGetParamInfo;
   ptrDispatchTable->hipExtDisableLogging_fn = hip::hipExtDisableLogging;
   ptrDispatchTable->hipExtEnableLogging_fn = hip::hipExtEnableLogging;
