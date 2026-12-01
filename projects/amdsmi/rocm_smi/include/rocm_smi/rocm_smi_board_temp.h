@@ -64,6 +64,7 @@ enum amdgpu_node_temp {
   AMDGPU_NODE_MAX_TEMP_ENTRIES = 12,
 };
 
+#ifdef ENABLE_REVISIONED_BOARD_TEMPS
 // Attribute IDs used by the dynamic board temperature tables of drivers that report
 // AMDGPU_METRICS_ATTR_ID_REVISION. These drivers renumber every attribute after NODE_ID relative
 // to AMDGpuMetricAttributeId_t, so the same ID names a different sensor in the two layouts. The
@@ -131,6 +132,7 @@ static_assert(static_cast<uint32_t>(RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_S
 static_assert(
     static_cast<uint32_t>(RevisionedBoardTempAttrId_t::SYSTEM_TEMP_AMC_THERMAL_SENSOR_1) == 97);
 static_assert(static_cast<uint32_t>(RevisionedBoardTempAttrId_t::REVISION) == 106);
+#endif  // ENABLE_REVISIONED_BOARD_TEMPS
 
 struct amdgpu_gpuboard_temp_metrics_v1_0 {
   struct metrics_table_header_t common_header;

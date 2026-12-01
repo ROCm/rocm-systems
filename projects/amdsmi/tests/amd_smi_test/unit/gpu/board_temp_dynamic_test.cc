@@ -19,7 +19,9 @@ namespace {
 
 using AttrId = amd::smi::details::AMDGpuMetricAttributeId_t;
 using AttrType = amd::smi::details::AMDGpuMetricAttributeType_t;
+#ifdef ENABLE_REVISIONED_BOARD_TEMPS
 using RevId = amd::smi::RevisionedBoardTempAttrId_t;
+#endif
 
 template <typename T>
 constexpr AttrType AttrTypeOf() {
@@ -68,7 +70,9 @@ std::string WriteBoardTempTable(FakeSysfsTree& tree,
   return WriteRawBoardTempTable<T>(tree, raw);
 }
 
+#ifdef ENABLE_REVISIONED_BOARD_TEMPS
 constexpr uint32_t Id(RevId id) { return static_cast<uint32_t>(id); }
+#endif
 
 // The driver marks a sensor the board does not have with 0xFF bytes: -1 for a signed type, the
 // max value for an unsigned one. kReal must still read as a temperature. Unsigned types use 0:
@@ -155,6 +159,7 @@ TEST(GpuUnit, DynamicGpuboardTempUnavailableSensorIsNotSupported) {
 
 }  // namespace
 
+#ifdef ENABLE_REVISIONED_BOARD_TEMPS
 // The same numeric attribute ID names a different sensor in the legacy and revisioned layouts, so
 // the REVISION attribute must pick the table. ID 54 is NODE_TEMP_RETIMER in the legacy layout and
 // NODE_TEMP_EAM_IBC1 in the revisioned one.
@@ -265,3 +270,24 @@ TEST(GpuUnit, DynamicGpuboardTempRevisionWithUnavailableValueStillSelectsLayout)
             RSMI_STATUS_SUCCESS);
   EXPECT_EQ(value, 44000);
 }
+#else
+// Without revisioned support a table carrying REVISION must not be read through the legacy IDs:
+// ID 54 is NODE_TEMP_RETIMER there but a different sensor in the revisioned layout.
+TEST(GpuUnit, DynamicBoardTempRevisionedTableIsNotSupportedWithoutRevisionedSupport) {
+  constexpr uint32_t kRevisionId = 106;
+  FakeSysfsTree tree;
+  const auto path = WriteRawBoardTempTable<int16_t>(
+      tree, {{static_cast<uint32_t>(AttrId::NODE_TEMP_RETIMER), 41}, {kRevisionId, 1}});
+
+  int64_t value = 0;
+  EXPECT_EQ(amd::smi::get_gpuboard_temp_value_dynamic(
+                path.c_str(), RSMI_TEMP_TYPE_GPUBOARD_NODE_RETIMER_X, &value),
+            RSMI_STATUS_NOT_SUPPORTED);
+  EXPECT_EQ(amd::smi::get_gpuboard_temp_value_dynamic(path.c_str(),
+                                                      RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_1, &value),
+            RSMI_STATUS_NOT_SUPPORTED);
+  EXPECT_EQ(amd::smi::get_baseboard_temp_value_dynamic(
+                path.c_str(), RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_1, &value),
+            RSMI_STATUS_NOT_SUPPORTED);
+}
+#endif  // ENABLE_REVISIONED_BOARD_TEMPS

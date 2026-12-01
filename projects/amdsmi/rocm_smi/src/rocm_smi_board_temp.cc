@@ -69,6 +69,10 @@ static const std::map<int, rsmi_temperature_type_t> system_temp_map = {
     {AMDGPU_IBC_HSC_TEMP, RSMI_TEMP_TYPE_BASEBOARD_IBC_HSC},
     {AMDGPU_IBC_TEMP, RSMI_TEMP_TYPE_BASEBOARD_IBC}};
 
+// Wire ID of the REVISION attribute. Kept outside the flag so that a build without revisioned
+// support still recognises such tables instead of reading their renumbered IDs as the legacy ones.
+static constexpr std::uint32_t kRevisionAttrId = 106;
+
 struct DynamicBoardTempMetrics {
   metrics_table_header_t common_header{};
   std::uint32_t attr_count{};
@@ -102,10 +106,12 @@ static const std::map<details::AMDGpuMetricAttributeId_t, rsmi_temperature_type_
          RSMI_TEMP_TYPE_GPUBOARD_VDDCR_11_HBM_B},
         {details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDCR_HBM_D,
          RSMI_TEMP_TYPE_GPUBOARD_VDDCR_11_HBM_D},
+#ifdef ENABLE_REVISIONED_BOARD_TEMPS
         {details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDIO_HBM_B,
          RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_B},
         {details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDIO_HBM_D,
          RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_D},
+#endif
         {details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDIO_04_HBM_B,
          RSMI_TEMP_TYPE_GPUBOARD_VDDIO_04_HBM_B},
         {details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDIO_04_HBM_D,
@@ -180,6 +186,7 @@ static const std::map<details::AMDGpuMetricAttributeId_t, rsmi_temperature_type_
         {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_IBC, RSMI_TEMP_TYPE_BASEBOARD_IBC},
 };
 
+#ifdef ENABLE_REVISIONED_BOARD_TEMPS
 // Tables for drivers that report AMDGPU_METRICS_ATTR_ID_REVISION. The attribute IDs after NODE_ID
 // differ from the tables above, so each layout is looked up in its own table.
 static const std::map<RevisionedBoardTempAttrId_t, rsmi_temperature_type_t>
@@ -272,6 +279,7 @@ static const std::map<RevisionedBoardTempAttrId_t, rsmi_temperature_type_t>
         {RevisionedBoardTempAttrId_t::SYSTEM_TEMP_AMC_THERMAL_FPGA_DX,
          RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_FPGA_DX},
 };
+#endif  // ENABLE_REVISIONED_BOARD_TEMPS
 
 static bool read_dynamic_scalar_value(const std::byte* data,
                                       details::AMDGpuMetricAttributeType_t attr_type,
@@ -451,7 +459,7 @@ static rsmi_status_t read_dynamic_board_temp_metrics(const char* filename,
     }
 
     // The attribute's presence is what marks the layout, whether or not its value is available.
-    if (attr_id == static_cast<std::uint32_t>(RevisionedBoardTempAttrId_t::REVISION)) {
+    if (attr_id == kRevisionAttrId) {
       metrics.has_revision = true;
     }
 
@@ -818,9 +826,14 @@ rsmi_status_t get_gpuboard_temp_value_dynamic(const char* filename,
     return status;
   }
 
-  return metrics.has_revision
-             ? lookup_dynamic_temp(metrics, revisioned_gpuboard_temp_map, temperature_type, value)
-             : lookup_dynamic_temp(metrics, dynamic_gpuboard_temp_map, temperature_type, value);
+  if (metrics.has_revision) {
+#ifdef ENABLE_REVISIONED_BOARD_TEMPS
+    return lookup_dynamic_temp(metrics, revisioned_gpuboard_temp_map, temperature_type, value);
+#else
+    return RSMI_STATUS_NOT_SUPPORTED;
+#endif
+  }
+  return lookup_dynamic_temp(metrics, dynamic_gpuboard_temp_map, temperature_type, value);
 }
 
 rsmi_status_t get_baseboard_temp_value_dynamic(const char* filename,
@@ -836,9 +849,14 @@ rsmi_status_t get_baseboard_temp_value_dynamic(const char* filename,
     return status;
   }
 
-  return metrics.has_revision
-             ? lookup_dynamic_temp(metrics, revisioned_baseboard_temp_map, temperature_type, value)
-             : lookup_dynamic_temp(metrics, dynamic_baseboard_temp_map, temperature_type, value);
+  if (metrics.has_revision) {
+#ifdef ENABLE_REVISIONED_BOARD_TEMPS
+    return lookup_dynamic_temp(metrics, revisioned_baseboard_temp_map, temperature_type, value);
+#else
+    return RSMI_STATUS_NOT_SUPPORTED;
+#endif
+  }
+  return lookup_dynamic_temp(metrics, dynamic_baseboard_temp_map, temperature_type, value);
 }
 
 }  // namespace amd::smi
