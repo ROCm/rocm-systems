@@ -157,10 +157,10 @@ ncclResult_t rcclOverrideProtocol(const char* ncclProtoStr[], float table[][NCCL
 ncclResult_t rcclOverrideAlgorithm(const char* ncclAlgoStr[], float table[][NCCL_NUM_PROTOCOLS],
                                    struct ncclTaskColl* info);
 void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes, struct ncclTaskColl* info);
-// Arch-table AllReduce Tree-over-Ring switch (rcclArchThresholds::arTreeMaxPerRank;
-// single-node comms of rankScaledMinRanks+ ranks, NCCL_ALGO / NCCL_PROTO unset, cost
-// table offering Tree LL and LL128). Call before rcclUpdateCollectiveProtocol, which
-// then picks the Tree protocol.
+// Arch-table AllReduce Tree-over-Ring switch (rcclArchThresholds::arTreeMaxPerRank on
+// single-node comms of rankScaledMinRanks+ ranks, arTreeMaxPerRankMultiNode on more nodes at
+// 8 ranks per node; NCCL_ALGO / NCCL_PROTO unset, cost table offering Tree LL, LL128 and Simple). Call before
+// rcclUpdateCollectiveProtocol, which then picks the Tree protocol.
 void rcclUpdateCollectiveAlgorithm(struct ncclComm* comm, size_t nBytes, struct ncclTaskColl* info,
                                    float table[][NCCL_NUM_PROTOCOLS]);
 // Arch-table channel cap for Ring Simple ReduceScatter
@@ -291,6 +291,8 @@ bool rcclCeArGraphSafe(struct ncclComm* comm);
 RCCL_PARAM_DECLARE(CeAllReduce);
 RCCL_PARAM_DECLARE(ForceCeAllReduce);
 RCCL_PARAM_DECLARE(CeReduceScatter);
+RCCL_PARAM_DECLARE(CeReducePerChunk);
+RCCL_PARAM_DECLARE(CeReducePerChunkSlots);
 // Is CE AllReduce enabled for this comm? RCCL_CE_ALLREDUCE wins when set;
 // otherwise CE AllReduce is on only for the arch it is tuned for (gfx1250) and
 // off elsewhere, independent of that arch table's ceNonRegMax/ceRegMax entries.
@@ -367,6 +369,9 @@ RCCL_PARAM_DECLARE(DdaLLThreshold);
 RCCL_PARAM_DECLARE(DdaLL128);
 RCCL_PARAM_DECLARE(DdaLL128Threshold);
 RCCL_PARAM_DECLARE(DdaEnable);
+// Defined in enqueue.cc. When 0, addon launches through rcclAddonLaunch skip doneEvent
+// wait/record; destroy/abort must device-sync before tearing down peer mappings.
+RCCL_PARAM_DECLARE(AddonDoneEventOrdering);
 extern int64_t ncclParamP2pDisable();
 
 // Value of RCCL_DDA_THRESHOLD / RCCL_DDA_LL_THRESHOLD / RCCL_DDA_LL128_THRESHOLD
@@ -398,6 +403,10 @@ size_t rcclDdaLL128OneShotThreshold(const ncclComm* comm);
 // Ceiling for the DDA LL two-shot AllReduce: RCCL_DDA_LL_TWOSHOT_THRESHOLD when
 // set; on rank-scaled comms the AllReduce LL tier cap; else the env var's default.
 size_t rcclDdaLLTwoShotThreshold(const ncclComm* comm);
+// Ceiling for the DDA LL one-shot AllReduce tier: RCCL_DDA_LL_ONESHOT_THRESHOLD when
+// set, else the arch table's ddaLargeCommArLLOneShotMax where it applies, else the
+// env var's default.
+size_t rcclDdaLLOneShotThreshold(const ncclComm* comm);
 // Largest registered gfx1250 AllReduce that graph capture keeps on fabric DDA instead of Ring; 0 = no re-route.
 size_t rcclDdaArRegCaptureMaxBytes(const ncclComm* comm);
 // Whether an eager registered AllReduce of `bytes` has a shard the DDA LL128 two-shot takes over from CE-registered.
@@ -407,6 +416,8 @@ bool rcclDdaArRegEagerShardFits(const ncclComm* comm, size_t bytes);
 int rcclDdaFabricVmmBlocks(const ncclComm* comm);
 // DDA LL128 AllGather block size for this total from the arch table, or 0 when it sets none.
 int rcclDdaFabricAgLL128Threads(const ncclComm* comm, size_t totalBytes);
+// Narrow DDA LL one-shot block width for this comm from the arch table (ddaNarrowThreads), or 0 when it sets none.
+int rcclDdaFabricNarrowThreads(const ncclComm* comm);
 // Blocks the DDA LL128 AllGather may launch for this total: the init cap, lowered by the arch table.
 int rcclDdaFabricAgLL128Blocks(const ncclComm* comm, size_t totalBytes);
 // DDA LL128 AllToAll block size for this total from the arch table, or 0 when it sets none.
