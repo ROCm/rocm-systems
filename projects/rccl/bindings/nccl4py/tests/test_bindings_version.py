@@ -8,7 +8,8 @@ they were generated for, and RCCL gates fields on it: ``ncclCommQueryProperties`
 fills the 2.31 ``ncclCommProperties_t`` fields (``commHash`` ..
 ``devCommRuntimeVersionSize``) only for ``version >= 2.31.0``.
 
-Run through ``bindings_pytest.sh``; the query tests need one GPU and skip without one.
+Run through ``bindings_pytest.sh`` or the ``test/nccl4py`` build-smoke harness
+(``GPU_SMOKE_TESTS``); the query tests need one GPU and skip without one.
 """
 
 import ctypes

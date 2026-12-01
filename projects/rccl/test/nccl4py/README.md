@@ -37,6 +37,7 @@ It exercises:
 | `test_shim_surface.py` | HIP `cuda.core` shim (optional; self-skips without visible GPUs) |
 | `test_window_flags.py` | Python GIN_ONLY flag reaches RCCL window registration (1 GPU; isolated subprocesses) |
 | `test_group_window.py` | `register_window()` inside `nccl.core.group()` returns a handle (2 GPUs; self-skips on fewer) |
+| `test_bindings_version.py` | Every versioned struct's `version` stamp is within the loaded RCCL's NCCL release, and `ncclCommQueryProperties` fills the 2.31 fields (query cases: 1 GPU; self-skip without one) |
 
 The harness also runs an out-of-process `import nccl.bindings` check against
 the uv env after the wheel is installed. The `test_loader_stubs.py` module
