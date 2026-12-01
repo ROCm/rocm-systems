@@ -1135,14 +1135,11 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       break;
     }
     case RDC_FI_GPU_TEMP:
-    case RDC_FI_MEMORY_TEMP:
-    case RDC_FI_GPU_JUNCTION_TEMP: {
+    case RDC_FI_MEMORY_TEMP: {
       int64_t i64 = 0;
       amdsmi_temperature_type_t sensor_type = AMDSMI_TEMPERATURE_TYPE_EDGE;
       if (field_id == RDC_FI_MEMORY_TEMP) {
         sensor_type = AMDSMI_TEMPERATURE_TYPE_VRAM;
-      } else if (field_id == RDC_FI_GPU_JUNCTION_TEMP) {
-        sensor_type = AMDSMI_TEMPERATURE_TYPE_JUNCTION;
       }
       value->status =
           amdsmi_get_temp_metric(processor_handle, sensor_type, AMDSMI_TEMP_CURRENT, &i64);

@@ -57,7 +57,6 @@ FLD_DESC_ENT(RDC_FI_VCLK0,               "Current Video clock 0 frequency",     
 FLD_DESC_ENT(RDC_FI_DCLK0,               "Current Display clock 0 frequency",           "DCLK0",            true)
 FLD_DESC_ENT(RDC_FI_MEMORY_TEMP,         "Memory temperature in millidegrees Celsius",  "MEMORY_TEMP",      true)
 FLD_DESC_ENT(RDC_FI_GPU_TEMP,            "GPU temperature in millidegrees Celsius",     "GPU_TEMP",         true)
-FLD_DESC_ENT(RDC_FI_GPU_JUNCTION_TEMP,   "Junction/hotspot temperature in millideg C",  "JUNCTION_TEMP",    true)
 FLD_DESC_ENT(RDC_FI_POWER_USAGE,         "Power usage in microwatts",                   "POWER_USAGE",      true)
 FLD_DESC_ENT(RDC_FI_GPU_ENERGY,          "GPU energy accumulator in microjoules",        "GPU_ENERGY",      true)
 FLD_DESC_ENT(RDC_FI_PCIE_TX,             "PCIe Tx utilization in bytes/second",         "PCIE_TX",          true)

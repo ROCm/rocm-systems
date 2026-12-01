@@ -159,7 +159,7 @@ rdc_status_t RdcSmiLib::rdc_telemetry_fields_query(uint32_t field_ids[MAX_NUM_FI
       RDC_FI_GPU_COUNT,                RDC_FI_DEV_NAME,               RDC_FI_GPU_CLOCK,
       RDC_FI_MEM_CLOCK,                RDC_FI_GPU_CLOCK_MIN,          RDC_FI_GPU_CLOCK_MAX,
       RDC_FI_SOC_CLOCK,                RDC_FI_VCLK0,                  RDC_FI_DCLK0,
-      RDC_FI_MEMORY_TEMP,              RDC_FI_GPU_TEMP,               RDC_FI_GPU_JUNCTION_TEMP,
+      RDC_FI_MEMORY_TEMP,              RDC_FI_GPU_TEMP,               
       RDC_FI_POWER_USAGE,              RDC_FI_GPU_ENERGY,             RDC_FI_PCIE_TX,
       RDC_FI_PCIE_RX,
       RDC_FI_PCIE_BANDWIDTH,           RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY, RDC_FI_PCIE_NAK_RCVD_COUNT_ACC,
