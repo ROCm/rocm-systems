@@ -41,7 +41,6 @@ RUST_KEYWORDS = {
 EXPECTED_RECORDS = 973  # Pinned C snapshot; update only with the headers.
 
 
-
 def rust_probe(c_lines: list[str]) -> str:
     source = [
         "#[path = " + json.dumps(str(BINDINGS)) + "] mod abi;",
