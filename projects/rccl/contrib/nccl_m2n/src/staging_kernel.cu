@@ -359,7 +359,7 @@ __global__ __launch_bounds__(directThreads(STAGING_WARP_SIZE), 1) void StagingRe
 
           if (is_root_warp && lane_id == 0) {
             uint64_t base_offset = local_pipeline_tail_base[t] - local_put_counter_base[t];
-            lsa_rdma_wait_for_credits(gin, fc, base_offset);
+            lsa_rdma_wait_for_credits(gin, rdma_region, fc, base_offset);
             type1_slot = (int)(fc.shadowTail % (uint64_t)fc.peerNumSlots);
           }
 
@@ -894,12 +894,34 @@ __device__ __forceinline__ size_t pipe_ready_offset(const StagingKernelParams* p
   return (size_t)channel * params->pipeReadyChannelStride + params->pipeReadySlotOffset;
 }
 
-__device__ __forceinline__ void pipe_wait_ready(ncclGin& gin, ncclWindow_t window, size_t offset) {
+__device__ __forceinline__ void pipe_wait_ready(ncclGin& gin, ncclWindow_t window, size_t offset, bool lsa_peer) {
   char* staging_base = (char*)ncclGetLocalPointer(window, 0);
+  if (lsa_peer) {
+    uint64_t* shadow = (uint64_t*)(staging_base + offset + CTRL_FIELD_PIPE_READY_LSA_SHADOW);
+    const uint64_t* ready = (const uint64_t*)(staging_base + offset + CTRL_FIELD_PIPE_READY_LSA);
+    const uint64_t generation = ld_acquire_gpu(shadow) + 1;
+    while (ld_acquire_sys(ready) < generation) {
+    }
+    st_release_gpu(shadow, generation);
+    return;
+  }
   uint64_t* shadow = (uint64_t*)(staging_base + offset + CTRL_FIELD_PIPE_READY_SHADOW);
   const uint64_t generation = ld_acquire_sys(shadow) + 1;
   gin.waitSignal(ncclCoopThread(), window, offset + CTRL_FIELD_PIPE_READY, generation);
   st_release_sys(shadow, generation);
+}
+
+__device__ __forceinline__ void pipe_signal_ready(ncclGin& gin, ncclTeam world, const StagingKernelParams* params,
+                                                  const StagingPipePeerEdge& source, int channel) {
+  ncclWindow_t window = pipe_edge_rdma_window(params, source);
+  const size_t offset = pipe_ready_offset(params, channel);
+  if (source.fc.lsaPeer) {
+    atomic_add_release_sys((uint64_t*)ncclGetLsaPointer(window, offset + CTRL_FIELD_PIPE_READY_LSA,
+                                                        source.fc.lsaPeerRank),
+                           1);
+    return;
+  }
+  gin.signal(world, source.peerWorldRank, ncclGin_WeakVASignalInc{window, offset + CTRL_FIELD_PIPE_READY});
 }
 
 __device__ __forceinline__ void pipe_wait_target_ready(const StagingKernelParams* params,
@@ -911,7 +933,7 @@ __device__ __forceinline__ void pipe_wait_target_ready(const StagingKernelParams
       continue;
     }
     ncclGin& gin = pipe_edge_uses_split_b(target) ? ginB : ginA;
-    pipe_wait_ready(gin, pipe_edge_rdma_window(params, target), pipe_ready_offset(params, channel));
+    pipe_wait_ready(gin, pipe_edge_rdma_window(params, target), pipe_ready_offset(params, channel), target.fc.lsaPeer);
   }
 }
 
@@ -1095,6 +1117,11 @@ __global__ __launch_bounds__(pipeTrainerThreads(STAGING_WARP_SIZE), 1) void Stag
   const int warp_id = threadIdx.x / STAGING_WARP_SIZE;
   const int lane_id = threadIdx.x % STAGING_WARP_SIZE;
   __shared__ int pack_slot;
+  __shared__ int trainer_ctrl_batch;
+  __shared__ int trainer_ctrl_first_slot;
+  __shared__ size_t trainer_copy_local;
+  __shared__ size_t trainer_copy_remote;
+  __shared__ size_t trainer_copy_bytes;
 #if defined(__HIP_PLATFORM_AMD__)
   barrier_subset_init();
 #endif
@@ -1118,23 +1145,28 @@ __global__ __launch_bounds__(pipeTrainerThreads(STAGING_WARP_SIZE), 1) void Stag
   /* Trainer stage A: control warp.
    *
    * Lane 0 waits for generator readiness, posts locally packed staging slots
-   * to the generator FIFO, and increments the remote tail. */
+   * to the generator FIFO, and increments the remote tail.  For an LSA-peer
+   * target the whole warp copies each slot into the generator's staging. */
   if (warp_id == 0) {
-    if (lane_id == 0) {
-      for (int t = 0; t < params->numRdmaTargets; t++) {
-        const StagingPipeTrainerEdge& target_edge = pipe_plan->rdmaTargets[channel_id][t];
-        const StagingPipePeerEdge& target = target_edge.peer;
-        if (!pipe_edge_active(target)) {
-          continue;
-        }
+    for (int t = 0; t < params->numRdmaTargets; t++) {
+      const StagingPipeTrainerEdge& target_edge = pipe_plan->rdmaTargets[channel_id][t];
+      const StagingPipePeerEdge& target = target_edge.peer;
+      if (!pipe_edge_active(target)) {
+        continue;
+      }
 
-        StagingFlowCtrl local_fc = target_edge.localFc;
-        ncclGin& target_gin = pipe_edge_uses_split_b(target) ? ginB : ginA;
-        ncclTeam target_world = pipe_edge_uses_split_b(target) ? worldB : worldA;
-        ncclWindow_t target_window = pipe_edge_rdma_window(params, target);
-        uint64_t local_put_counter_base = target_gin.readCounter(local_fc.localPutCounter);
+      const bool lsa_peer = target.fc.lsaPeer;
+      StagingFlowCtrl local_fc = target_edge.localFc;
+      ncclGin& target_gin = pipe_edge_uses_split_b(target) ? ginB : ginA;
+      ncclTeam target_world = pipe_edge_uses_split_b(target) ? worldB : worldA;
+      ncclWindow_t target_window = pipe_edge_rdma_window(params, target);
+      StagingFlowCtrl rdma_fc = target.fc;
+      uint64_t local_put_counter_base = 0;
+      const size_t chunkSize = target.logicalChunkSize;
+      const PipeChunkRange chunks = pipe_chunk_range(target);
 
-        StagingFlowCtrl rdma_fc = target.fc;
+      if (lane_id == 0) {
+        local_put_counter_base = rdma_read_put_counter(target_gin, rdma_region, local_fc);
         rdma_fc.shadowTail = staging_cursor_load(rdma_region, rdma_fc.cursorTailOffset);
         rdma_fc.headSignalBase = 0;
         /* Pack warps may publish this call's first local tail before the
@@ -1143,12 +1175,11 @@ __global__ __launch_bounds__(pipeTrainerThreads(STAGING_WARP_SIZE), 1) void Stag
         local_fc.lastTailVal = rdma_fc.shadowTail;
 
         pipe_wait_target_ready(params, pipe_plan->rdmaTargets[channel_id], t, t + 1, channel_id, ginA, ginB);
+      }
 
-        const size_t chunkSize = target.logicalChunkSize;
-        const PipeChunkRange chunks = pipe_chunk_range(target);
-
-        size_t chunks_done = 0;
-        while (chunks_done < chunks.count) {
+      size_t chunks_done = 0;
+      while (chunks_done < chunks.count) {
+        if (lane_id == 0) {
           size_t first_recv_offset = 0;
           int num_new = 0;
           PIPE_SPIN_INIT(rdma_staging_poll_wait);
@@ -1157,10 +1188,15 @@ __global__ __launch_bounds__(pipeTrainerThreads(STAGING_WARP_SIZE), 1) void Stag
                               chunks_done, local_fc.lastTailVal + 1,
                               staging_cursor_load(rdma_region, local_fc.localTailOffset) - local_fc.lsaTailBase);
           }
-          int batch = pipe_clip_batch(num_new, chunks.count - chunks_done);
-          int first_slot = pipe_slot_from_offset(local_fc, first_recv_offset);
+          trainer_ctrl_batch = pipe_clip_batch(num_new, chunks.count - chunks_done);
+          trainer_ctrl_first_slot = pipe_slot_from_offset(local_fc, first_recv_offset);
+        }
+        __syncwarp();
+        const int batch = trainer_ctrl_batch;
+        const int first_slot = trainer_ctrl_first_slot;
 
-          for (int bi = 0; bi < batch; bi++) {
+        for (int bi = 0; bi < batch; bi++) {
+          if (lane_id == 0) {
             int this_slot = (first_slot + bi) % local_fc.peerNumSlots;
             size_t local_recv_offset = local_fc.peerDataOffset + (size_t)this_slot * local_fc.peerChunkSize;
             size_t byte_start = (chunks.start + chunks_done + (size_t)bi) * chunkSize;
@@ -1174,23 +1210,42 @@ __global__ __launch_bounds__(pipeTrainerThreads(STAGING_WARP_SIZE), 1) void Stag
 #endif
             int remote_slot = (int)(rdma_fc.shadowTail % (uint64_t)rdma_fc.peerNumSlots);
             size_t remote_offset = rdma_fc.peerDataOffset + (size_t)remote_slot * rdma_fc.peerChunkSize;
-            target_gin.put(target_world, target.peerWorldRank, target_window, remote_offset, target_window,
-                           local_recv_offset, chunk_bytes, ncclGin_None{},
-                           ncclGin_CounterInc{local_fc.localPutCounter});
-            rdma_signal(target_gin, target_world, rdma_region, rdma_fc);
-            staging_cursor_store(rdma_region, rdma_fc.cursorTailOffset, rdma_fc.shadowTail);
+            if (lsa_peer) {
+              trainer_copy_local = local_recv_offset;
+              trainer_copy_remote = remote_offset;
+              trainer_copy_bytes = chunk_bytes;
+            } else {
+              target_gin.put(target_world, target.peerWorldRank, target_window, remote_offset, target_window,
+                             local_recv_offset, chunk_bytes, ncclGin_None{},
+                             ncclGin_CounterInc{local_fc.localPutCounter});
+              rdma_signal(target_gin, target_world, rdma_region, rdma_fc);
+              staging_cursor_store(rdma_region, rdma_fc.cursorTailOffset, rdma_fc.shadowTail);
+            }
           }
-          chunks_done += (size_t)batch;
+          if (lsa_peer) {
+            __syncwarp();
+            rdma_lsa_copy(rdma_region, target.fc, trainer_copy_remote, trainer_copy_local, trainer_copy_bytes,
+                          STAGING_WARP_SIZE, lane_id);
+            __syncwarp();
+            if (lane_id == 0) {
+              rdma_signal(target_gin, target_world, rdma_region, rdma_fc);
+              staging_cursor_store(rdma_region, rdma_fc.cursorTailOffset, rdma_fc.shadowTail);
+              rdma_put_counter_add(rdma_region, local_fc, 1);
+            }
+          }
         }
-        if (chunks.count > 0) {
-          uint64_t counter_done = local_put_counter_base + (uint64_t)chunks.count;
-          PIPE_SPIN_INIT(rdma_put_counter_wait);
-          while (target_gin.readCounter(local_fc.localPutCounter) < counter_done) {
-            PIPE_SYNC_TIMEOUT(rdma_put_counter_wait, params, trace_epoch, channel_id, target.peerWorldRank,
-                              chunks_done, counter_done, target_gin.readCounter(local_fc.localPutCounter));
-          }
+        chunks_done += (size_t)batch;
+        __syncwarp();
+      }
+      if (lane_id == 0 && chunks.count > 0) {
+        uint64_t counter_done = local_put_counter_base + (uint64_t)chunks.count;
+        PIPE_SPIN_INIT(rdma_put_counter_wait);
+        while (rdma_read_put_counter(target_gin, rdma_region, local_fc) < counter_done) {
+          PIPE_SYNC_TIMEOUT(rdma_put_counter_wait, params, trace_epoch, channel_id, target.peerWorldRank,
+                            chunks_done, counter_done, rdma_read_put_counter(target_gin, rdma_region, local_fc));
         }
       }
+      __syncwarp();
     }
   }
 
@@ -1218,7 +1273,7 @@ __global__ __launch_bounds__(pipeTrainerThreads(STAGING_WARP_SIZE), 1) void Stag
       if (is_root_warp) {
         fc.shadowTail = staging_cursor_load(rdma_region, fc.localTailOffset);
         fc.lastTailVal = fc.shadowTail;
-        local_counter_base_offset = fc.shadowTail - target_gin.readCounter(fc.localPutCounter);
+        local_counter_base_offset = fc.shadowTail - rdma_read_put_counter(target_gin, rdma_region, fc);
       }
 
       const size_t chunkSize = target.logicalChunkSize;
@@ -1229,10 +1284,10 @@ __global__ __launch_bounds__(pipeTrainerThreads(STAGING_WARP_SIZE), 1) void Stag
         if (is_root_warp && lane_id == 0) {
           uint64_t baseOffset = local_counter_base_offset;
 #ifdef STAGING_PIPE_SYNC_TIMEOUT_DEBUG
-          lsa_rdma_wait_for_credits_debug(target_gin, fc, baseOffset, params, trace_epoch, channel_id,
+          lsa_rdma_wait_for_credits_debug(target_gin, rdma_region, fc, baseOffset, params, trace_epoch, channel_id,
                                           "lsa_rdma_credit_wait", target.peerWorldRank, chunk);
 #else
-          lsa_rdma_wait_for_credits(target_gin, fc, baseOffset);
+          lsa_rdma_wait_for_credits(target_gin, rdma_region, fc, baseOffset);
 #endif
           pack_slot = (int)(fc.shadowTail % (uint64_t)fc.peerNumSlots);
         }
@@ -1256,9 +1311,11 @@ __global__ __launch_bounds__(pipeTrainerThreads(STAGING_WARP_SIZE), 1) void Stag
   }
 
   __syncthreads();
-  ginA.flush(ncclCoopCta());
-  if (call.splitComm) {
-    ginB.flush(ncclCoopCta());
+  if (!call.ginDisabled) {
+    ginA.flush(ncclCoopCta());
+    if (call.splitComm) {
+      ginB.flush(ncclCoopCta());
+    }
   }
   __syncthreads();
 }
@@ -1306,6 +1363,9 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
   __shared__ PipeQueueDesc cur_desc;
   __shared__ int rdma_ctrl_batch;
   __shared__ int rdma_ctrl_first_slot;
+  __shared__ size_t ring_copy_local;
+  __shared__ size_t ring_copy_remote;
+  __shared__ size_t ring_copy_bytes;
   __shared__ __align__(8) uint64_t tma_mbar[PIPE_GENERATOR_QUEUE_DEPTH];
   extern __shared__ char tma_tile_smem[];
   char* tma_tile_base = (char*)(((uintptr_t)tma_tile_smem + 127ULL) & ~127ULL);
@@ -1365,9 +1425,7 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
         ncclGin& source_gin = pipe_edge_uses_split_b(source) ? ginB : ginA;
         if (threadIdx.x == 0) {
           ncclTeam source_world = pipe_edge_uses_split_b(source) ? worldB : worldA;
-          source_gin.signal(source_world, source.peerWorldRank,
-                            ncclGin_WeakVASignalInc{pipe_edge_rdma_window(params, source),
-                                                    pipe_ready_offset(params, channel_id) + CTRL_FIELD_PIPE_READY});
+          pipe_signal_ready(source_gin, source_world, params, source, channel_id);
         }
         __syncthreads();
       }
@@ -1424,13 +1482,14 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
           const bool ring_active = DoRingForward && (params->numRingTargets > 0) && ring_idx >= 0 &&
                                    ring_idx < params->numRdmaTargets &&
                                    pipe_edge_active(pipe_plan->rdmaTargets[channel_id][ring_idx].peer);
+          const bool ring_lsa_peer = ring_active && pipe_plan->rdmaTargets[channel_id][ring_idx].peer.fc.lsaPeer;
           if (lane_id == 0 && ring_active) {
             const StagingPipePeerEdge& ring_target = pipe_plan->rdmaTargets[channel_id][ring_idx].peer;
             ring_fc = ring_target.fc;
             ncclGin& ring_gin = pipe_edge_uses_split_b(ring_target) ? ginB : ginA;
             ring_fc.shadowTail = staging_cursor_load(rdma_region, ring_fc.cursorTailOffset);
             ring_fc.headSignalBase = 0;
-            ring_counter_val = ring_gin.readCounter(ring_fc.localPutCounter);
+            ring_counter_val = rdma_read_put_counter(ring_gin, rdma_region, ring_fc);
             ring_target_rank = ring_target.peerWorldRank;
           }
 
@@ -1443,7 +1502,7 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
               while ((num_new = rdma_poll(source_gin, rdma_region, poll_fc, &first_recv_offset)) == 0) {
                 PIPE_SYNC_TIMEOUT(rdma_poll_wait, params, trace_epoch, channel_id, s, chunks_done,
                                   poll_fc.lastTailVal + 1,
-                                  source_gin.readSignal(poll_fc.localTailSignal) - poll_fc.tailSignalBase);
+                                  rdma_read_tail(source_gin, rdma_region, poll_fc));
               }
               int batch = pipe_clip_batch(num_new, chunks.count - chunks_done);
               rdma_ctrl_batch = batch;
@@ -1489,11 +1548,32 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
 #endif
                   int remote_slot = (int)(ring_fc.shadowTail % (uint64_t)ring_fc.peerNumSlots);
                   size_t remote_offset = ring_fc.peerDataOffset + (size_t)remote_slot * ring_fc.peerChunkSize;
-                  ring_gin.put(ring_world, ring_target_rank, ring_window, remote_offset, ring_window, recv_offset,
-                               this_bytes, ncclGin_None{}, ncclGin_CounterInc{ring_fc.localPutCounter});
+                  if (ring_lsa_peer) {
+                    ring_copy_local = recv_offset;
+                    ring_copy_remote = remote_offset;
+                    ring_copy_bytes = this_bytes;
+                  } else {
+                    ring_gin.put(ring_world, ring_target_rank, ring_window, remote_offset, ring_window, recv_offset,
+                                 this_bytes, ncclGin_None{}, ncclGin_CounterInc{ring_fc.localPutCounter});
+                    rdma_signal(ring_gin, ring_world, rdma_region, ring_fc);
+                    staging_cursor_store(rdma_region, ring_fc.cursorTailOffset, ring_fc.shadowTail);
+                  }
+                  ring_counter_val++;
+                }
+              }
+
+              if (ring_active && ring_lsa_peer) {
+                const StagingPipePeerEdge& ring_target = pipe_plan->rdmaTargets[channel_id][ring_idx].peer;
+                __syncwarp();
+                rdma_lsa_copy(rdma_region, ring_target.fc, ring_copy_remote, ring_copy_local, ring_copy_bytes,
+                              STAGING_WARP_SIZE, lane_id);
+                __syncwarp();
+                if (lane_id == 0) {
+                  ncclGin& ring_gin = pipe_edge_uses_split_b(ring_target) ? ginB : ginA;
+                  ncclTeam ring_world = pipe_edge_uses_split_b(ring_target) ? worldB : worldA;
                   rdma_signal(ring_gin, ring_world, rdma_region, ring_fc);
                   staging_cursor_store(rdma_region, ring_fc.cursorTailOffset, ring_fc.shadowTail);
-                  ring_counter_val++;
+                  rdma_put_counter_add(rdma_region, ring_fc, 1);
                 }
               }
 
@@ -1567,9 +1647,10 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
                 const StagingPipePeerEdge& ring_target = pipe_plan->rdmaTargets[channel_id][ring_idx].peer;
                 ncclGin& ring_gin = pipe_edge_uses_split_b(ring_target) ? ginB : ginA;
                 PIPE_SPIN_INIT(rdma_ring_counter_wait);
-                while (ring_gin.readCounter(ring_fc.localPutCounter) < ring_counter_val) {
+                while (rdma_read_put_counter(ring_gin, rdma_region, ring_fc) < ring_counter_val) {
                   PIPE_SYNC_TIMEOUT(rdma_ring_counter_wait, params, trace_epoch, channel_id, ring_target.peerWorldRank,
-                                    chunks_done, ring_counter_val, ring_gin.readCounter(ring_fc.localPutCounter));
+                                    chunks_done, ring_counter_val,
+                                    rdma_read_put_counter(ring_gin, rdma_region, ring_fc));
                 }
               }
               release_fc.lastTailVal = rdma_release_head_base + (uint64_t)chunks_done;
@@ -1612,7 +1693,7 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
         }
         __syncthreads();
 
-        if (active) {
+        if (active && !call.ginDisabled) {
           source_gin.flush(ncclCoopCta());
           if (call.splitComm) {
             ginB.flush(ncclCoopCta());

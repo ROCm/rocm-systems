@@ -313,6 +313,35 @@ static void setFcLsaConsumer(StagingFlowCtrl* fc, size_t channelBase, int mySour
   fc->lsaHeadBase = 0;
 }
 
+static bool stagingLsaTeamRank(const StagingTransferDescriptor* desc, int worldRank, int* lsaRank) {
+  if (desc->lsaTeamSize <= 0) {
+    return false;
+  }
+  const int rank = worldRank - desc->lsaTeamBase;
+  if (rank < 0 || rank >= desc->lsaTeamSize) {
+    return false;
+  }
+  *lsaRank = rank;
+  return true;
+}
+
+/* Path D words reuse control fields RDMA edges otherwise leave unused: the
+ * consumer tail sits in the receiver's per-source entry, the producer head and
+ * put counter in the producer's local-pipeline entry for that target. */
+static size_t stagingLsaPeerTailOffset(size_t ctrlSlotBase, int sourceIdxOnDest) {
+  return ctrlSlotBase + (size_t)sourceIdxOnDest * STAGING_CTRL_ENTRY_SIZE + CTRL_FIELD_RDMA_TAIL;
+}
+
+static size_t stagingLsaPeerHeadOffset(size_t ctrlSlotBase, int targetIdxOnSource) {
+  return ctrlSlotBase + (size_t)(STAGING_LOCAL_FC_BASE + targetIdxOnSource) * STAGING_CTRL_ENTRY_SIZE +
+         CTRL_FIELD_LSA_HEAD;
+}
+
+static size_t stagingLsaPeerCounterOffset(size_t ctrlSlotBase, int targetIdxOnSource) {
+  return ctrlSlotBase + (size_t)(STAGING_LOCAL_FC_BASE + targetIdxOnSource) * STAGING_CTRL_ENTRY_SIZE +
+         CTRL_FIELD_LSA_TAIL;
+}
+
 struct StagingRdmaSignalLayout {
   bool dense;
   int channelsPerPeer;
@@ -923,6 +952,15 @@ ncclResult_t stagingPrepareTransfer(const StagingBufferState* state, const Stagi
         setFcRdmaSignals(fc, rdmaSignalLayout, ch, channelPeerRank, numRdmaSources, rdmaJ, myTargetIdxOnSource,
                          srcNumTargets);
         fc->cursorHeadOffset = ctrlSlotBase + (size_t)j * STAGING_CTRL_ENTRY_SIZE + CTRL_FIELD_CURSOR_HEAD;
+        if (stagingLsaTeamRank(desc, fc->remoteRank, &fc->lsaPeerRank)) {
+          const int producerTargetIdx = desc->targetIndexOnSource[j];
+          NCCL_M2N_CHECK_ARG(j < STAGING_MAX_REMOTES && producerTargetIdx >= 0 && producerTargetIdx < MAX_TARGETS, R,
+                             "[STAGING] LSA-peer RDMA source %d has invalid control indices (producer target %d)", j,
+                             producerTargetIdx);
+          fc->lsaPeer = true;
+          fc->localTailOffset = stagingLsaPeerTailOffset(ctrlSlotBase, j);
+          fc->remoteHeadOffset = stagingLsaPeerHeadOffset(ctrlSlotBase, producerTargetIdx);
+        }
       }
 
       for (int j = 0; j < desc->numSources; j++) {
@@ -1001,6 +1039,15 @@ ncclResult_t stagingPrepareTransfer(const StagingBufferState* state, const Stagi
         fc->localPutCounter = stagingRdmaCounterId(rdmaSignalLayout, ch, channelPeerRank, rdmaJ, numRdmaTargets);
         fc->cursorTailOffset =
           ctrlSlotBase + (size_t)(STAGING_LOCAL_FC_BASE + j) * STAGING_CTRL_ENTRY_SIZE + CTRL_FIELD_CURSOR_TAIL;
+        if (stagingLsaTeamRank(desc, fc->remoteRank, &fc->lsaPeerRank)) {
+          NCCL_M2N_CHECK_ARG(mySrcIdxOnDest >= 0 && mySrcIdxOnDest < STAGING_MAX_REMOTES, R,
+                             "[STAGING] LSA-peer RDMA target %d has invalid source index on dest %d", j,
+                             mySrcIdxOnDest);
+          fc->lsaPeer = true;
+          fc->remoteTailOffset = stagingLsaPeerTailOffset(ctrlSlotBase, mySrcIdxOnDest);
+          fc->localHeadOffset = stagingLsaPeerHeadOffset(ctrlSlotBase, j);
+          fc->putCounterOffset = stagingLsaPeerCounterOffset(ctrlSlotBase, j);
+        }
       }
 
       for (int j = 0; j < desc->numTargets; j++) {
@@ -1074,6 +1121,10 @@ ncclResult_t stagingPrepareTransfer(const StagingBufferState* state, const Stagi
           setFcLocalPipeline(lrf, desc->myWorldRank, ctrlSlotBase, ctrlIdx, targetDataOff, targetSlots, chunkSize,
                              CTRL_FIELD_RDMA_TAIL, CTRL_FIELD_RDMA_HEAD);
           lrf->localPutCounter = stagingRdmaCounterId(rdmaSignalLayout, ch, channelPeerRank, rdmaJ, numRdmaTargets);
+          if (params->rdmaTargets[ch][rdmaJ].fc.lsaPeer) {
+            lrf->lsaPeer = true;
+            lrf->putCounterOffset = stagingLsaPeerCounterOffset(ctrlSlotBase, j);
+          }
         } else {
           int targetRank = groupPeersByChannel ? targetRankInGroup(desc, j, peerGroup, peerGroupCount) : j;
           NCCL_M2N_CHECK_ARG((size_t)targetRank < maxChannelPeerCount, R,
