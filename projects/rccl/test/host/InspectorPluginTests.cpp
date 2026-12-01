@@ -9,10 +9,7 @@
 //
 // inspector.cc is compiled by test/host/inspector_wrapper.cc, which also holds
 // the stubs for the plugin's sibling TUs and the C forwarders these tests call.
-// The plugin vendors its own nccl/ headers, which collide with RCCL's, so this
-// TU deliberately includes none of them and reaches the code under test only
-// through those forwarders. Add a forwarder there when a new test needs to
-// reach further into the plugin.
+// Reaches inspector.cc only through the C forwarders in inspector_wrapper.cc.
 //
 // ---------------------------------------------------------------------------
 // InspectorOutputFileTest -- output-file creation contract
@@ -299,10 +296,10 @@ TEST_F(InspectorOutputFileTest,
 }
 
 TEST_F(InspectorOutputFileTest,
-       GetOrCreateFileHandle_PreCreatedWorldWritableFile_IsRefused) {
+       GetOrCreateFileHandle_PreCreatedWorldWritableFile_IsNarrowed) {
   // The creation mode is only applied when open() creates the file, so a file
-  // another local user left at the predictable output path keeps its 0666 and
-  // the job writes its telemetry into something that user can still forge.
+  // left at the predictable output path keeps its 0666 unless the writer
+  // narrows it. The file is ours, so it is opened, but its write bits go.
   const std::string path = root_ + "/nccl_inspector_metrics_uuid0.prom";
   WriteFile(path, "");
   ASSERT_EQ(chmod(path.c_str(), 0666), 0);
@@ -311,13 +308,59 @@ TEST_F(InspectorOutputFileTest,
   const int opened = test_inspectorGetOrCreateFileHandle(
       dumper.get(), "uuid0", path.c_str(), /*currentTime=*/1);
 
-  if (opened == 1) {
-    const int perms = PermsOf(path);
-    EXPECT_EQ(perms & S_IWGRP, 0)
-        << "wrote into a group-writable file, mode " << std::oct << perms;
-    EXPECT_EQ(perms & S_IWOTH, 0)
-        << "wrote into a world-writable file, mode " << std::oct << perms;
+  ASSERT_EQ(opened, 1);
+  const int perms = PermsOf(path);
+  EXPECT_EQ(perms & S_IWGRP, 0)
+      << "wrote into a group-writable file, mode " << std::oct << perms;
+  EXPECT_EQ(perms & S_IWOTH, 0)
+      << "wrote into a world-writable file, mode " << std::oct << perms;
+}
+
+TEST_F(InspectorOutputFileTest,
+       GetOrCreateFileHandle_PreCreatedFileOwnedByAnotherUser_IsRefused) {
+  if (geteuid() != 0) GTEST_SKIP() << "needs root to chown";
+  const std::string path = root_ + "/nccl_inspector_metrics_uuid0.prom";
+  WriteFile(path, "original contents\n");
+  ASSERT_EQ(chown(path.c_str(), 65534, 65534), 0);
+
+  ScopedDumper dumper(root_, /*sampleIntervalUsecs=*/0);
+  const int opened = test_inspectorGetOrCreateFileHandle(
+      dumper.get(), "uuid0", path.c_str(), /*currentTime=*/1);
+
+  EXPECT_EQ(opened, 0) << "opened a file owned by another user";
+  EXPECT_EQ(ReadFile(path), "original contents\n") << "file was clobbered";
+}
+
+TEST_F(InspectorOutputFileTest,
+       GetOrCreateFileHandle_NewFileUnderRestrictiveUmask_IsWorldReadable) {
+  // A scraper running as another user must still be able to read the file.
+  umask(077);
+  ScopedDumper dumper(root_, /*sampleIntervalUsecs=*/0);
+  const std::string path = root_ + "/nccl_inspector_metrics_uuid0.prom";
+
+  ASSERT_EQ(test_inspectorGetOrCreateFileHandle(dumper.get(), "uuid0",
+                                                path.c_str(), /*currentTime=*/1),
+            1);
+
+  EXPECT_EQ(PermsOf(path), 0644);
+}
+
+TEST_F(InspectorOutputFileTest,
+       GetOrCreateFileHandle_PreExistingContent_IsReplaced) {
+  // fdopen(fd, "w") does not truncate, so the writer must do it itself or a
+  // periodic flush leaves stale bytes after the new content.
+  const std::string path = root_ + "/nccl_inspector_metrics_uuid0.prom";
+  WriteFile(path, "stale\n");
+  ASSERT_EQ(chmod(path.c_str(), 0600), 0);
+
+  {
+    ScopedDumper dumper(root_, /*sampleIntervalUsecs=*/0);
+    ASSERT_EQ(test_inspectorGetOrCreateFileHandle(
+                  dumper.get(), "uuid0", path.c_str(), /*currentTime=*/1),
+              1);
   }
+
+  EXPECT_EQ(ReadFile(path), "");
 }
 
 }  // namespace
