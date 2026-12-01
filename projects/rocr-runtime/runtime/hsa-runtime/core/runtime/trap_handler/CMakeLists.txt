@@ -144,6 +144,7 @@ endfunction(build_kernel)
 function(build_kernel_for_devices TRAP_HANDLER_NAME)
 
   set(HSACO_TARG_LIST "")
+  set(HSACO_MISSING_LIST "")
 
   list(LENGTH TARGET_DEVS dev_count)
   math(EXPR dev_count "${dev_count} - 1")
@@ -152,6 +153,11 @@ function(build_kernel_for_devices TRAP_HANDLER_NAME)
     list(GET POSTFIX ${ind} post)
     list(GET SOURCE_SUFFIX ${ind} suffix)
     list(GET ASM_DEFSYM ${ind} defsym)
+    hsa_clang_supports_target(${dev} supported)
+    if(NOT supported)
+      list(APPEND HSACO_MISSING_LIST "${TRAP_HANDLER_NAME}_${post}")
+      continue()
+    endif()
     if(${CMAKE_VERBOSE_MAKEFILE})
       message("\n  Generating: ${dev} ...")
     endif()
@@ -159,6 +165,7 @@ function(build_kernel_for_devices TRAP_HANDLER_NAME)
   endforeach(ind)
 
   set(HSACO_TARG_LIST ${HSACO_TARG_LIST} PARENT_SCOPE)
+  set(HSACO_MISSING_LIST ${HSACO_MISSING_LIST} PARENT_SCOPE)
 
 endfunction(build_kernel_for_devices)
 
@@ -169,6 +176,9 @@ function(generate_bytecodeStrm HeaderFILE)
 
   separate_arguments(ARG_LIST UNIX_COMMAND "${CMAKE_CURRENT_BINARY_DIR}/${HeaderFILE}.h")
   set(ARG_LIST ${ARG_LIST} ${HSACO_TARG_LIST})
+  if(HSACO_MISSING_LIST)
+    set(ARG_LIST ${ARG_LIST} --missing ${HSACO_MISSING_LIST})
+  endif()
 
   ## Add a custom command that generates amd_trap_handler_v2.h
   ## This depends on all the generated code object files and the Python generator script.
@@ -191,4 +201,9 @@ endfunction(generate_bytecodeStrm)
 ##==========================================
 
 build_kernel_for_devices("kCodeTrapHandlerV2")
+# A clang that can assemble none of the targets is broken, not just older than ROCr.
+if(NOT HSACO_TARG_LIST)
+  get_property(clang_path TARGET clang PROPERTY LOCATION)
+  message(FATAL_ERROR "${clang_path} cannot assemble any trap handler target: ${TARGET_DEVS}")
+endif()
 generate_bytecodeStrm("amd_trap_handler_v2")

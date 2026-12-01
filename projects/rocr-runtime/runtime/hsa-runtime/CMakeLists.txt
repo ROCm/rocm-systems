@@ -319,6 +319,29 @@ endif()
 
 target_sources( ${CORE_RUNTIME_TARGET} PRIVATE ${SRCS} ${SRC_OS} ${SRC_XDNA} )
 
+## Sets RESULT to whether the caller's imported clang can assemble for TARGET_ID. Kernels for
+## targets it cannot are not built, and GpuAgent rejects GPUs that need them.
+function(hsa_clang_supports_target TARGET_ID RESULT)
+  get_property(known GLOBAL PROPERTY HSA_CLANG_SUPPORTS_${TARGET_ID} SET)
+  if(NOT known)
+    get_property(clang_path TARGET clang PROPERTY LOCATION)
+    set(probe ${CMAKE_BINARY_DIR}/clang_probe_${TARGET_ID})
+    file(WRITE ${probe}.s "")
+    execute_process(COMMAND ${clang_path} -x assembler -target amdgcn-amd-amdhsa -mcpu=${TARGET_ID}
+                            -c -o ${probe}.o ${probe}.s
+                    RESULT_VARIABLE probe_result OUTPUT_QUIET ERROR_QUIET)
+    if(probe_result EQUAL 0)
+      set(supported ON)
+    else()
+      set(supported OFF)
+      message(WARNING "${clang_path} cannot assemble for ${TARGET_ID}; building without its kernels")
+    endif()
+    set_property(GLOBAL PROPERTY HSA_CLANG_SUPPORTS_${TARGET_ID} ${supported})
+  endif()
+  get_property(supported GLOBAL PROPERTY HSA_CLANG_SUPPORTS_${TARGET_ID})
+  set(${RESULT} ${supported} PARENT_SCOPE)
+endfunction()
+
 ## Depend on trap handler target.
 add_subdirectory( ${CMAKE_CURRENT_SOURCE_DIR}/core/runtime/trap_handler )
 add_dependencies( ${CORE_RUNTIME_TARGET} amd_trap_handler_v2 )

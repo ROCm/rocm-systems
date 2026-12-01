@@ -102,6 +102,8 @@ namespace rocr {
 namespace AMD {
 const uint64_t CP_DMA_DATA_TRANSFER_CNT_MAX = (1 << 26) - 1;
 
+static bool ShadersBuilt(const core::Isa* isa, uint32_t asic_revision);
+
 GpuAgent::GpuAgent(HSAuint32 node, const HsaNodeProperties& node_props, bool xnack_mode,
                    uint32_t index, core::DriverType driver_type)
     : GpuAgentInt(node, driver_type),
@@ -252,6 +254,12 @@ GpuAgent::GpuAgent(HSAuint32 node, const HsaNodeProperties& node_props, bool xna
     supported_isas_.push_back(core::IsaRegistry::GetIsa(supported_isas_[0]->GetIsaGeneric()));
   }
 
+  if (!ShadersBuilt(isa, properties_.Capability.ui32.ASICRevision)) {
+    const std::string msg_str = "Agent creation failed.\nThis runtime was built without the kernels for " +
+                                isa->GetProcessorName() + ".\n";
+    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ISA, msg_str.c_str());
+  }
+
   if (supported_isas_[0]->GetMajorVersion() == 12 && supported_isas_[0]->GetMinorVersion() >= 5) {
     extended_aql_dispatch_supported_ = true;
     workgroup_clusters_supported_ = true;
@@ -354,38 +362,38 @@ GpuAgent::~GpuAgent() {
   regions_.clear();
 }
 
-void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_target,
-                              void*& code_buf, size_t& code_buf_size) const {
-  // Select precompiled shader implementation from name/target.
-  struct ASICShader {
-    const void* code;
-    size_t size;
-    int num_sgprs;
-    int num_vgprs;
-  };
+namespace {
+// Precompiled shader implementations, selected by name and ISA.
+struct ASICShader {
+  const void* code;
+  size_t size;
+  int num_sgprs;
+  int num_vgprs;
+};
 
-  struct CompiledShader {
-    ASICShader compute_7;
-    ASICShader compute_8;
-    ASICShader compute_9;
-    ASICShader compute_90a;
-    ASICShader compute_942;
-    ASICShader compute_1010;
-    ASICShader compute_10;
-    ASICShader compute_11;
-    ASICShader compute_12;
-    ASICShader compute_1250;
-    // Only populated where a gfx1250 revision 0 part needs a different blob.
-    // Left zeroed elsewhere, in which case compute_1250 is used for every
-    // revision.  Note that compute_1250 is the blob WITHOUT the revision 0
-    // instruction fixup, so any entry that supplies a gfx1250 trap handler
-    // must fill this slot as well; leaving it zeroed hands a revision 0 part
-    // a handler that is missing the fixup it requires.
-    ASICShader compute_1250_rev0;
-    ASICShader compute_13;
-  };
+struct CompiledShader {
+  ASICShader compute_7;
+  ASICShader compute_8;
+  ASICShader compute_9;
+  ASICShader compute_90a;
+  ASICShader compute_942;
+  ASICShader compute_1010;
+  ASICShader compute_10;
+  ASICShader compute_11;
+  ASICShader compute_12;
+  ASICShader compute_1250;
+  // Only populated where a gfx1250 revision 0 part needs a different blob.
+  // Left zeroed elsewhere, in which case compute_1250 is used for every
+  // revision.  Note that compute_1250 is the blob WITHOUT the revision 0
+  // instruction fixup, so any entry that supplies a gfx1250 trap handler
+  // must fill this slot as well; leaving it zeroed hands a revision 0 part
+  // a handler that is missing the fixup it requires.
+  ASICShader compute_1250_rev0;
+  ASICShader compute_13;
+};
 
-  std::map<std::string, CompiledShader> compiled_shaders = {
+const std::map<std::string, CompiledShader>& CompiledShaders() {
+  static const std::map<std::string, CompiledShader> compiled_shaders = {
       {"TrapHandler",
        {
            {NULL, 0, 0, 0},                                                 // gfx7
@@ -463,14 +471,17 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
            {NULL, 0, 0, 0},                                                 // gfx1250_rev0 (no revision-specific blob)
            {kCodeFill13, sizeof(kCodeFill13), 19, 8},                       // gfx13
        }}};
+  return compiled_shaders;
+}
 
-  auto compiled_shader_it = compiled_shaders.find(func_name);
-  assert(compiled_shader_it != compiled_shaders.end() &&
-         "Precompiled shader unavailable");
+using ShaderIterator = std::map<std::string, CompiledShader>::const_iterator;
 
-  ASICShader* asic_shader = NULL;
+// The table entry for an ISA, or NULL if the table has none.
+const ASICShader* SelectShader(ShaderIterator compiled_shader_it, const core::Isa* isa,
+                               uint32_t asic_revision) {
+  const ASICShader* asic_shader = NULL;
 
-  switch (supported_isas()[0]->GetMajorVersion()) {
+  switch (isa->GetMajorVersion()) {
     case 7:
       asic_shader = &compiled_shader_it->second.compute_7;
       break;
@@ -478,16 +489,16 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
       asic_shader = &compiled_shader_it->second.compute_8;
       break;
     case 9:
-      if((supported_isas()[0]->GetMinorVersion() == 0) && (supported_isas()[0]->GetStepping() == 10)) {
+      if((isa->GetMinorVersion() == 0) && (isa->GetStepping() == 10)) {
         asic_shader = &compiled_shader_it->second.compute_90a;
-      } else if(supported_isas()[0]->GetMinorVersion() == 4 || supported_isas()[0]->GetMinorVersion() == 5) {
+      } else if(isa->GetMinorVersion() == 4 || isa->GetMinorVersion() == 5) {
         asic_shader = &compiled_shader_it->second.compute_942;
       } else {
         asic_shader = &compiled_shader_it->second.compute_9;
       }
       break;
     case 10:
-      if(supported_isas()[0]->GetMinorVersion() == 1)
+      if(isa->GetMinorVersion() == 1)
         asic_shader = &compiled_shader_it->second.compute_1010;
       else
         asic_shader = &compiled_shader_it->second.compute_10;
@@ -496,16 +507,16 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
         asic_shader = &compiled_shader_it->second.compute_11;
       break;
     case 12:
-        if (supported_isas()[0]->GetMinorVersion() == 5 &&
-            supported_isas()[0]->GetStepping() == 0 &&
-            properties_.Capability.ui32.ASICRevision == 0) {
+        if (isa->GetMinorVersion() == 5 &&
+            isa->GetStepping() == 0 &&
+            asic_revision == 0) {
           // The trap-during-VOP3PX PC fixup in the second-level trap handler
           // applies to gfx1250 (12.5.0) revision 0 only.  Later 12.5 steppings
           // such as gfx1251 always use compute_1250, even when KFD reports
           // ASICRevision 0.  Every later gfx1250 revision uses the blob
           // assembled without the fixup.  Shaders that do not vary by
           // revision leave this slot zeroed.
-          ASICShader& rev0 = compiled_shader_it->second.compute_1250_rev0;
+          const ASICShader& rev0 = compiled_shader_it->second.compute_1250_rev0;
           // An entry that supplies the later-revision blob must supply the
           // revision 0 blob too.  Falling back would hand a revision 0 part
           // the blob assembled without the fixup, and the check below cannot
@@ -515,7 +526,7 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
                  "Incomplete shader table entry for this revision");
           asic_shader =
               (rev0.code != NULL) ? &rev0 : &compiled_shader_it->second.compute_1250;
-        } else if (supported_isas()[0]->GetMinorVersion() >= 5) {
+        } else if (isa->GetMinorVersion() >= 5) {
           asic_shader = &compiled_shader_it->second.compute_1250;
         } else {
           asic_shader = &compiled_shader_it->second.compute_12;
@@ -525,8 +536,33 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
       asic_shader = &compiled_shader_it->second.compute_13;
       break;
     default:
-      assert(false && "Precompiled shader unavailable for target");
+      break;
   }
+  return asic_shader;
+}
+}  // namespace
+
+// Stands in for blobs the build's clang could not assemble; see the header generators.
+extern const unsigned char kShaderNotBuilt[1] = {};
+
+// False if the table has no entry for the ISA, or one of its blobs was not built.
+static bool ShadersBuilt(const core::Isa* isa, uint32_t asic_revision) {
+  for (auto it = CompiledShaders().begin(); it != CompiledShaders().end(); ++it) {
+    const ASICShader* asic_shader = SelectShader(it, isa, asic_revision);
+    if (asic_shader == NULL || asic_shader->code == kShaderNotBuilt) return false;
+  }
+  return true;
+}
+
+void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_target,
+                              void*& code_buf, size_t& code_buf_size) const {
+  auto compiled_shader_it = CompiledShaders().find(func_name);
+  assert(compiled_shader_it != CompiledShaders().end() &&
+         "Precompiled shader unavailable");
+
+  const ASICShader* asic_shader = SelectShader(compiled_shader_it, supported_isas()[0],
+                                               properties_.Capability.ui32.ASICRevision);
+  assert(asic_shader != NULL && "Precompiled shader unavailable for target");
 
   assert((asic_shader->code && asic_shader->size && asic_shader->num_sgprs && asic_shader->num_vgprs)
           && "Invalid shader");
