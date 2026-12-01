@@ -50,7 +50,7 @@ python3 sample-vcn-engine-busy.py --rocm-path <path_to_rocm_installation> --gpu 
 
 ## What is sampled
 
-The script reads only two `amd-smi metric` fields, `VCN_BUSY` and `JPEG_BUSY`:
+The script runs `amd-smi metric --usage` and reads only two of its fields, `VCN_BUSY` and `JPEG_BUSY`:
 
 - **MI series** (MI300X, MI350, ...): one `XCP_0` row per field, with one slot per engine, for example 4 VCN engines and 32 JPEG cores on MI300X. Some `amd-smi` builds print one row per XCP partition on a partitioned GPU.
 - **Navi**: `VCN_BUSY` is a single device-wide value, reported as engine 0. It includes JPEG decoding, so video and JPEG work cannot be told apart. Navi has no `JPEG_BUSY`, so no JPEG information is reported.

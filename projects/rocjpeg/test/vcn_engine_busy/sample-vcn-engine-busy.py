@@ -274,10 +274,12 @@ def _label(xcp, block):
 # ---------------------------------------------------------------- sampling
 
 def smi_cmd(smi, gpu, use_json, sudo=False):
-    """The amd-smi command for one sample: "amd-smi metric -g <gpu> [--json]". With --sudo
-    it runs under "sudo -n", which never prompts: without passwordless sudo it fails, and
-    that shows up as the sample's error."""
-    return ((["sudo", "-n"] if sudo else []) + [smi, "metric", "-g", str(gpu)]
+    """The amd-smi command for one sample: "amd-smi metric -g <gpu> --usage [--json]".
+    --usage limits amd-smi to the usage section, which holds VCN_BUSY and JPEG_BUSY;
+    without it every sample also reads power, clocks, temperatures, ECC counters and the
+    rest, only to be discarded. With --sudo it runs under "sudo -n", which never prompts:
+    without passwordless sudo it fails, and that shows up as the sample's error."""
+    return ((["sudo", "-n"] if sudo else []) + [smi, "metric", "-g", str(gpu), "--usage"]
             + (["--json"] if use_json else []))
 
 
