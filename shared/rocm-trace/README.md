@@ -77,7 +77,10 @@ ROCM_TRACE_DEFINE_PROVIDER(rocm_hip, HIP);
 
 if (ROCM_TRACE_ENABLED(rocm_hip, "serialize_request", ROCM_TRACE_LEVEL_INFORMATION,
                        ROCM_TRACE_KW_SERIALIZE)) {
-  /* serialize this dispatch */
+  /* serialize this dispatch, and record that it was */
+  TraceLoggingWrite(rocm_hip, "serialize_request",
+                    TraceLoggingLevel(ROCM_TRACE_LEVEL_INFORMATION),
+                    TraceLoggingKeyword(ROCM_TRACE_KW_SERIALIZE));
 }
 ```
 
@@ -85,6 +88,11 @@ if (ROCM_TRACE_ENABLED(rocm_hip, "serialize_request", ROCM_TRACE_LEVEL_INFORMATI
 SDK; on Linux the runtime links the LTTng flavour of microsoft/tracelogging and
 liblttng-ust. Plain data events need no `ROCM_TRACE_ENABLED`: `TraceLoggingWrite`
 checks its own event.
+
+On LTTng, `ROCM_TRACE_ENABLED` finds only events that a `TraceLoggingWrite` in the
+same module defines, by name; for any other name it asserts, or stays false with
+assertions off. So an event that is checked must also be written in that module, as
+in the example. There is no way yet to declare an event that is only checked.
 
 ## Build and test
 
