@@ -319,7 +319,7 @@ jobs:
           REPORT_ONLY: ${{ inputs.report_only }}
           JOB_TIMEOUT_MINUTES: ${{ inputs.job_timeout_minutes }}
           # Nodes to keep out of the allocation, as a SLURM hostlist.
-          MADENGINE_SLURM_EXCLUDE: ${{ vars.RCCL_MADENGINE_SLURM_EXCLUDE || '' }}
+          MADENGINE_SLURM_EXCLUDE: ${{ vars.RCCL_MADENGINE_SLURM_EXCLUDE || 'cv350-rck-g03-[c10-08,c16-18,c17-08,c17-18,c19-18,e07-18]' }}
           # Same reason as JOB_TIMEOUT_MINUTES below. The webhook also has a
           # second one: Actions echoes the expanded run block into the log,
           # and this value arrives as an input, not a secret, so nothing
