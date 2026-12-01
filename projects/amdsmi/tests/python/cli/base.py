@@ -79,8 +79,9 @@ Verdict = collections.namedtuple("Verdict", "message counts_as_failure")
 # same command on each GPU (``members``, in GPU order) and the codes each GPU may
 # answer with (``member_conds``). With ``exact`` the all-GPU code must equal the
 # aggregate of the codes the members returned; otherwise it may be any aggregate
-# the members' expected codes can produce.
-GroupCheck = collections.namedtuple("GroupCheck", "members member_conds exact")
+# the members' observed codes, or their drift (see _codes_after_drift), can
+# produce. ``ok`` is the sweep-wide set of codes every command accepts.
+GroupCheck = collections.namedtuple("GroupCheck", "members member_conds exact ok")
 
 
 def _aggregate_exit_code(codes):
@@ -137,6 +138,29 @@ def _reachable_aggregates(per_gpu_codes):
     if len(failing) > 1 and len(set().union(*failing)) > 1:
         reachable.add(int(AmdSmiExitCode.MIXED_DEVICE_ERRORS))
     return sorted(reachable)
+
+
+def _codes_after_drift(allowed, ok, observed):
+    """The codes one GPU's run may have answered with in the all-GPU run.
+
+    The all-GPU run happens before the per-GPU runs, so a command whose answer
+    moves at runtime can differ between them -- but only by the codes the command
+    allows beyond the sweep-wide ``ok``. A GPU that returned such a code was
+    drifting, so any code it allows may have been the earlier one; otherwise it
+    answered what it returned, or drifted.
+
+    Args:
+        allowed: the exit codes the command allows on this GPU.
+        ok: the exit codes every command in the sweep allows.
+        observed: the exit code this GPU's own run returned.
+
+    Returns:
+        set: the exit codes the GPU may have answered with in the all-GPU run.
+    """
+    allowed = {int(code) for code in allowed}
+    drift = allowed - {int(code) for code in ok}
+    observed = int(observed)
+    return allowed if observed in drift else {observed} | drift
 
 
 # --clk-level placeholder -> the clock name the CLI expects. PCIE is sized from
@@ -257,9 +281,10 @@ class TestCliBase(unittest.TestCase):
 
     # Options whose answer can change between two runs of the same command: a DPM
     # table's length and a clock's range move at runtime, and a memory partition
-    # write only queues a change. An all-GPU run of these is checked against every
-    # aggregate its per-GPU expectations allow, not against what the per-GPU runs
-    # returned. --clk-level is one too, except for PCIE, whose level count is fixed.
+    # write only queues a change. The all-GPU run precedes the per-GPU runs, so
+    # these can answer differently in it. It is checked against what the per-GPU
+    # runs returned and the drift codes, not only the aggregate of the returned
+    # codes. --clk-level is one too, except for PCIE, whose level count is fixed.
     RUNTIME_DEPENDENT_OPTIONS = frozenset({"--clk-limit", "--memory-partition"})
 
     # Device selectors other than --gpu; a command naming one does not target GPUs.
@@ -1097,7 +1122,10 @@ class TestCliBase(unittest.TestCase):
                         self._per_gpu_cond(member, cond, gpu) for gpu, member in enumerate(members)
                     ]
                     check = GroupCheck(
-                        tuple(members), tuple(member_conds), self._aggregate_is_exact(cmd)
+                        tuple(members),
+                        tuple(member_conds),
+                        self._aggregate_is_exact(cmd),
+                        tuple(ok),
                     )
                     queue(cmd, check)
                     for member, member_cond in zip(members, member_conds):
@@ -1449,7 +1477,10 @@ class TestCliBase(unittest.TestCase):
             accept = [_aggregate_exit_code(member_rcs)]
         else:
             accept = _reachable_aggregates(
-                [self._accepted_codes(cond) for cond in check.member_conds]
+                [
+                    _codes_after_drift(self._accepted_codes(cond), check.ok, member_rc)
+                    for cond, member_rc in zip(check.member_conds, member_rcs)
+                ]
             )
         verdict = self._grade(accept, rc, file_error, detail)
         codes = ", ".join(f"GPU {gpu} rc={code}" for gpu, code in enumerate(member_rcs))
