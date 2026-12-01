@@ -140,6 +140,22 @@ groups:
   WslDxg:
     - rocrtstFunc.Heap_Reservation
 
+  # Listed individually because group membership is matched by exact name.
+  # Only blocked_tests is matched with fnmatch, so a "SwapCopyTest.*" entry
+  # here would match nothing and leave the suite ungrouped.
+  SwapCopy:
+    - SwapCopyTest.TC_SWAP_001_BasicSwapSmall
+    - SwapCopyTest.TC_SWAP_002_VariousSizes
+    - SwapCopyTest.TC_SWAP_003_UnalignedSizes
+    - SwapCopyTest.TC_SWAP_004_LargeBuffer
+    - SwapCopyTest.TC_SWAP_005_DoubleSwapRestoresOriginal
+    - SwapCopyTest.TC_SWAP_006_SignalDependencies
+    - SwapCopyTest.TC_SWAP_007_NullPointerValidation
+    - SwapCopyTest.TC_SWAP_008_ZeroSizeHandling
+    - SwapCopyTest.TC_SWAP_009_SameBuffer
+    - SwapCopyTest.TC_SWAP_010_ChainedSwaps
+    - SwapCopyTest.TC_SWAP_011_ShaderFallbackPath
+
 # ==============================================================================
 # PLATFORM-SPECIFIC TEST CONFIGURATIONS
 # ==============================================================================
@@ -227,10 +243,14 @@ platforms:
       # not exist here, so the test would only ever report itself skipped.
       - rocrtstFunc.Heap_Reservation
 
-  # FFM Simulator - only Core and Extended groups allowed
+  # FFM Simulator - only the groups named here are allowed. A suite that
+  # belongs to no group is skipped outright on this platform, so a suite meant
+  # to run here has to appear in groups: above and be named in allowed_groups.
   FFM_SIMULATOR:
-    allowed_groups: [Core, Extended]
+    allowed_groups: [Core, Extended, SwapCopy]
     blocked_tests:
+      # 100MB each way. Correct under simulation but far too slow to be useful.
+      - SwapCopyTest.TC_SWAP_004_LargeBuffer
       - rocrtstFunc.Memory_Max_Mem
       - rocrtstFunc.Memory_Available  # Uses max & available mem; not accurate
       - rocrtstPerf.Memory_Async_Copy # NUMA topology test; may be skipped on single-node systems
@@ -241,7 +261,10 @@ platforms:
       - rocrtstFunc.TrapHandler_Generic
       # Reads host KFD sysfs directly; under FFM model mode (HSA_MODEL_TOPOLOGY)
       # that path is absent and the model exposes only DoorbellType 2 GPUs, so
-      # there is nothing deprecated to skip. DoorbellTypeValidation.* (pure
-      # logic) still runs on FFM.
+      # there is nothing deprecated to skip.
+      #
+      # DoorbellTypeValidation.* is pure logic and would be safe here, but it
+      # belongs to no group and so is skipped on this platform like any other
+      # ungrouped suite. Running it here means giving it a group entry.
       - rocrtstFunc.GpuDiscoveryDeprecatedDoorbellTest
 
