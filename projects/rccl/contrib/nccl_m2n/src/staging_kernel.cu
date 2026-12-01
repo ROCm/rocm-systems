@@ -639,14 +639,14 @@ ncclResult_t launchStagingReshardDirect(StagingKernelParams* devParams, struct n
   return ncclSuccess;
 }
 
-__device__ __forceinline__ int pipe_gin_context(const struct ncclDevComm& devComm, int channel_id, int context_base,
+__device__ __forceinline__ int pipe_gin_context(const struct ncclDevComm& devComm, int context_key, int context_base,
                                                 int context_count) {
   int available = (int)devComm.ginContextCount - context_base;
   if (available <= 0 || context_count <= 0) {
     return 0;
   }
   int span = min(context_count, available);
-  return context_base + (channel_id % span);
+  return context_base + (context_key % span);
 }
 
 __device__ __forceinline__ bool staging_peer_uses_split_b(const StagingPeerInfo& peer) {
@@ -1085,9 +1085,10 @@ __global__ __launch_bounds__(pipeTrainerThreads(STAGING_WARP_SIZE), 1) void Stag
     return;
   }
 
-  ncclGin ginA{devCommA, pipe_gin_context(devCommA, channel_id, 0, (int)devCommA.ginContextCount)};
+  const int gin_context_key = pipe_plan->ginContextKey[channel_id];
+  ncclGin ginA{devCommA, pipe_gin_context(devCommA, gin_context_key, 0, (int)devCommA.ginContextCount)};
   const int ctxPerSlotB = call.splitComm ? call.splitCommBContextCount : (int)devCommB.ginContextCount;
-  ncclGin ginB{devCommB, pipe_gin_context(devCommB, channel_id, call.splitCommBContextBase, ctxPerSlotB)};
+  ncclGin ginB{devCommB, pipe_gin_context(devCommB, gin_context_key, call.splitCommBContextBase, ctxPerSlotB)};
   ncclTeam worldA = ncclTeamWorld(devCommA);
   ncclTeam worldB = ncclTeamWorld(devCommB);
   StagingRegion rdma_region = params->rdmaRegions[channel_id];
@@ -1325,9 +1326,10 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
 
   if constexpr (DoRdmaSources) {
     if (run_rdma_sources) {
-      ncclGin ginA{devCommA, pipe_gin_context(devCommA, channel_id, 0, (int)devCommA.ginContextCount)};
+      const int gin_context_key = pipe_plan->ginContextKey[channel_id];
+      ncclGin ginA{devCommA, pipe_gin_context(devCommA, gin_context_key, 0, (int)devCommA.ginContextCount)};
       const int ctxPerSlotB = call.splitComm ? call.splitCommBContextCount : (int)devCommB.ginContextCount;
-      ncclGin ginB{devCommB, pipe_gin_context(devCommB, channel_id, call.splitCommBContextBase, ctxPerSlotB)};
+      ncclGin ginB{devCommB, pipe_gin_context(devCommB, gin_context_key, call.splitCommBContextBase, ctxPerSlotB)};
       ncclTeam worldA = ncclTeamWorld(devCommA);
       ncclTeam worldB = ncclTeamWorld(devCommB);
 

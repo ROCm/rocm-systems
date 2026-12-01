@@ -319,7 +319,7 @@ struct StagingPipeTrainerEdge {
 struct StagingPipeDevicePlan {
   /* Immutable per-shape plan uploaded once per cache slot.  Active-channel
    * launch maps compact gridDim.x while preserving channel ids used for
-   * staging-buffer, GIN context, and counter indexing. */
+   * staging-buffer and counter indexing. */
   StagingPipeTrainerEdge rdmaTargets[STAGING_MAX_CHANNELS][MAX_TARGETS];
   StagingPipePeerEdge lsaTargets[STAGING_MAX_CHANNELS][MAX_TARGETS];
   StagingPipePeerEdge rdmaSources[STAGING_MAX_CHANNELS][MAX_SOURCES];
@@ -335,6 +335,8 @@ struct StagingPipeDevicePlan {
   int numTrainerRdmaLaunchChannels;
   int numGeneratorRdmaLaunchChannels;
   int numGeneratorLsaLaunchChannels;
+  // Picks the channel's GIN context; must match on both ends of every edge on the channel.
+  int ginContextKey[STAGING_MAX_CHANNELS];
 };
 
 /* ======================================================================

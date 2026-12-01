@@ -512,6 +512,14 @@ static void stagingBuildPipeDevicePlan(const StagingKernelParams* params, Stagin
       hasLsaSource = hasLsaSource || plan->lsaSources[ch][s].active;
       stagingMakePipeCopyLayout(&lsaSource->plan, false, &plan->lsaSourceLayouts[ch][s]);
     }
+    // A group's channel ids step by the group count, so keying on channel_id can put the whole group on one context.
+    plan->ginContextKey[ch] = ch;
+    for (int t = 0; t < MAX_TARGETS; t++) {
+      if (plan->rdmaTargets[ch][t].peer.active) plan->ginContextKey[ch] = plan->rdmaTargets[ch][t].peer.channelRank;
+    }
+    for (int s = 0; s < MAX_SOURCES; s++) {
+      if (plan->rdmaSources[ch][s].active) plan->ginContextKey[ch] = plan->rdmaSources[ch][s].channelRank;
+    }
     if (hasRdmaTarget && plan->numTrainerRdmaLaunchChannels < STAGING_MAX_CHANNELS) {
       plan->trainerRdmaLaunchChannels[plan->numTrainerRdmaLaunchChannels++] = ch;
     }
