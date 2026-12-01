@@ -60,8 +60,8 @@ TEST(GpuUnit, ClkFreqIgnoresIndexLessCurrentLine) {
   ScopedAmdsmiInit smi_init;
   amdsmi_frequencies_t freqs{};
 
-  amdsmi_status_t status = ReadClkFreq("card_test_fclk", "pp_dpm_fclk",
-                                       kFclkWithIndexLessLine, AMDSMI_CLK_TYPE_DF, &freqs);
+  amdsmi_status_t status = ReadClkFreq("card_test_fclk", "pp_dpm_fclk", kFclkWithIndexLessLine,
+                                       AMDSMI_CLK_TYPE_DF, &freqs);
 
   EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(freqs.num_supported, 2u);
@@ -77,12 +77,12 @@ TEST(GpuUnit, ClkFreqParsesWellFormedTable) {
   ScopedAmdsmiInit smi_init;
   amdsmi_frequencies_t freqs{};
 
-  amdsmi_status_t status = ReadClkFreq("card_test_sclk", "pp_dpm_sclk", kSclkWellFormed,
-                                       AMDSMI_CLK_TYPE_SYS, &freqs);
+  amdsmi_status_t status =
+      ReadClkFreq("card_test_sclk", "pp_dpm_sclk", kSclkWellFormed, AMDSMI_CLK_TYPE_SYS, &freqs);
 
   EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(freqs.num_supported, 3u);
-  EXPECT_EQ(freqs.current, 1u);
+  ASSERT_EQ(freqs.current, 1u);
   EXPECT_EQ(freqs.frequency[freqs.current], 400000000u);
 }
 
