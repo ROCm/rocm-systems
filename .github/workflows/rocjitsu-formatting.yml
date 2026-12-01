@@ -47,7 +47,6 @@ jobs:
             emulation/mirage
             emulation/rocjitsu
             runtimes
-            projects/rocr-runtime/runtime/hsa-runtime/inc
             .github
           persist-credentials: false
 
