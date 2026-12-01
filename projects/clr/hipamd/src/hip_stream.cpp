@@ -450,7 +450,7 @@ hipError_t hipDeviceGetStreamPriorityRange(int* leastPriority, int* greatestPrio
 
 // ================================================================================================
 hipError_t hipStreamGetFlags_common(hipStream_t stream, unsigned int* flags) {
-  if (flags == nullptr || stream == nullptr) {
+  if (flags == nullptr || stream == nullptr || stream == hipStreamLegacy) {
     return hipErrorInvalidValue;
   }
   getStreamPerThread(stream);
@@ -874,7 +874,7 @@ hipError_t hipStreamGetPriority_common(hipStream_t stream, int* priority) {
     return hipErrorInvalidValue;
   }
 
-  if (stream == nullptr) {
+  if (stream == nullptr || stream == hipStreamLegacy) {
     *priority = 0;
     return hipSuccess;
   }
@@ -923,8 +923,8 @@ hipError_t hipExtStreamGetCUMask(hipStream_t stream, uint32_t cuMaskSize, uint32
     defaultCUMask.push_back((1u << remainingBits) - 1);
   }
 
-  // Null/per-thread stream: return globalCUMask if defined, otherwise the default.
-  if (stream == nullptr || stream == hipStreamPerThread) {
+  // Null/legacy/per-thread stream: return globalCUMask if defined, otherwise the default.
+  if (stream == nullptr || stream == hipStreamLegacy || stream == hipStreamPerThread) {
     const auto& src = !info.globalCUMask_.empty() ? info.globalCUMask_ : defaultCUMask;
     std::copy(src.begin(), src.end(), cuMask);
     HIP_RETURN(hipSuccess);
@@ -963,7 +963,7 @@ hipError_t hipStreamGetDevice(hipStream_t stream, hipDevice_t* device) {
     HIP_RETURN(hipErrorContextIsDestroyed);
   }
 
-  if (stream == nullptr) {
+  if (stream == nullptr || stream == hipStreamLegacy) {
     *device = hip::getCurrentDevice()->deviceId();
     HIP_RETURN(hipSuccess);
   }
