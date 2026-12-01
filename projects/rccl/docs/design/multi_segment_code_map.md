@@ -178,7 +178,7 @@ These files exist only in the fork. Design: [NET/IB P2P](multi_segment_netib_wir
 |---|---|---|
 | `seg_p2p_mseg.h` | `RCCL_IB_MSEG_MAX_DEVS`, `RCCL_IB_MSEG_MAX_RECVS`, `RCCL_IB_CTS_INLINE_SEGS` | limits; up to 4 segments fit inline in the CTS slot |
 | `seg_p2p_mseg.h` | `NCCL_IB_CTS_NREQS_LAYOUT`, `IbMsegCtsNreqs`, `IbMsegCtsHasLayout` | the layout bit in the CTS `nreqs` field |
-| `seg_p2p_mseg.h` | `IbMsegSegmentIndexForRange`, `IbMsegCtsRemoteLayoutValid` | find the segment for a range; validate a peer-written layout |
+| `seg_p2p_mseg.h` | `IbMsegSegmentIndexForRange`, `IbMsegCtsRemoteLayoutValid` | find the segment for a range by offset; validate a peer-written layout |
 | `seg_p2p_mseg.h` | `rcclIbLayoutBlobBytes`, `rcclIbLayoutBlobOff`, `rcclIbLayoutBlobRkeys`, `rcclIbLayoutBlobValid` | the out-of-line layout blob for more than 4 segments |
 | `seg_p2p_mseg.h` | `IbMsegSegmentForZeroLengthOffset`, `IbMsegBytesRemainingInSegment` | edge cases at segment ends |
 | `seg_p2p_mseg.h` | `rcclIbSegLayoutRef`, `IbMsegSegLayout` | the 192-byte layout slot the receiver writes with the CTS |

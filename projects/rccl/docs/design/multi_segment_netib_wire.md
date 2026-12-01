@@ -34,14 +34,13 @@ sequenceDiagram
 
 The shared structures are in `net_ib_multiseg/seg_p2p_mseg.h` and `seg_p2p.cc`, written without plugin-specific symbols; the plugin's comm and slot types are in `net_ib_multiseg/common_mseg.h`.
 
-**Composite MR handle.** `IbMsegMrHandle` (`common_mseg.h`) embeds a `rcclIbSegMr`; `mrs[]` aliases segment 0, so single-segment code is unchanged. The arrays are sized from the walked count:
+**Composite MR handle.** `IbMsegMrHandle` (`common_mseg.h`) embeds a `rcclIbSegMr`; `mrs[]` aliases segment 0, so single-segment code is unchanged. The arrays are sized from the walked count. The walked segments are contiguous, so the handle keeps one base VA and the same offset table RMA uses, and every lookup goes through `rcclIbSegIndexOf`; registration rejects a segment list with a gap:
 
 ```c
 struct rcclIbSegMr {
   int nSegments;            // 1 (or 0) is one MR
-  uintptr_t* segStart;      // VA start of each segment
-  size_t* segLen;
-  uint64_t* segOff;         // nSegments + 1 offsets from segStart[0]
+  uintptr_t base;           // VA of segment 0
+  uint64_t* segOff;         // nSegments + 1 offsets from base
   void** segMrs;            // [s * RCCL_IB_MSEG_MAX_DEVS + dev]
   void* layoutBlob;         // receive side, nSegments > RCCL_IB_CTS_INLINE_SEGS only
   size_t layoutBytes;
