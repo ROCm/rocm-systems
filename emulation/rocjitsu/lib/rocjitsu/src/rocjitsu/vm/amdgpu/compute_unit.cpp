@@ -2114,18 +2114,34 @@ void ComputeUnitCore::report_memory_wait(void *context,
   auto &wf = *static_cast<Wavefront *>(context);
   auto &cu = wf.raw_cu();
   const bool replay = hazard.producer.counter == WaitCounterKind::X;
-  const auto count = replay ? ++cu.xcnt_diagnostic_count_ : ++cu.memory_wait_diagnostic_count_;
-  if (count > kMaxMemoryWaitDiagnostics) {
+  const bool observe = !replay && cu.plugin_group_->observes_register_hazards();
+  auto &count = replay ? cu.xcnt_diagnostic_count_ : cu.memory_wait_diagnostic_count_;
+  const bool warn = !hazard.producer.reported && ++count <= kMaxMemoryWaitDiagnostics;
+  if (!warn && !observe) {
+    return;
+  }
+  const auto max_wait =
+      WaitCounterPolicy::maximum_dependency_wait(cu.arch(), hazard.producer.counter);
+  const auto required = max_wait.succeeded() ? std::min(hazard.required_wait, max_wait.value())
+                                             : hazard.required_wait;
+  if (observe) {
+    using Dependency = RegisterHazardObservation::Dependency;
+    const auto dependency = hazard.producer.export_source     ? Dependency::ExportSource
+                            : hazard.producer.gds_source_lock ? Dependency::GdsSource
+                                                              : Dependency::MemoryResult;
+    cu.plugin_group_->onAmdgpuRegisterHazard(
+        {dependency, hazard.producer.pc, hazard.consumer_pc, hazard.reg, hazard.lanes, hazard.bytes,
+         hazard.write, hazard.producer.counter, required, hazard.producer.instruction,
+         hazard.consumer_instruction},
+        wf);
+  }
+  if (!warn) {
     return;
   }
   const auto model = waitcnt_model(cu.arch());
   const std::string_view counter_name =
       model.succeeded() ? wait_counter_name(hazard.producer.counter, model.value())
                         : wait_counter_name(hazard.producer.counter);
-  const auto max_wait =
-      WaitCounterPolicy::maximum_dependency_wait(cu.arch(), hazard.producer.counter);
-  const auto required = max_wait.succeeded() ? std::min(hazard.required_wait, max_wait.value())
-                                             : hazard.required_wait;
   const auto register_name = [&] {
     switch (hazard.reg.cls) {
     case RegClass::VGPR:
@@ -2198,6 +2214,12 @@ void ComputeUnitCore::lock_gds_sources(const Instruction &inst, Wavefront &wf, u
   lock({RegClass::EXEC, 0, static_cast<uint8_t>(wf.wf_size() / 32)}, ~uint64_t{0});
 }
 
+void ComputeUnitCore::bind_memory_wait(MemoryWaitScoreboard &scoreboard, const Instruction &inst,
+                                       Wavefront &wf) {
+  scoreboard.bind(wf.pc, &wf, &ComputeUnitCore::report_memory_wait,
+                  plugin_group_->observes_register_hazards(wf) ? &inst : nullptr);
+}
+
 void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf) {
   track_memory_wait(inst, wf, nullptr);
 }
@@ -2233,7 +2255,7 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
                             ? WaitEventKind::Ds
                             : WaitEventKind::VmemNoSamplerLoad;
       auto &scoreboard = wf.ensure_memory_wait_scoreboard();
-      scoreboard.bind(wf.pc, &wf, &ComputeUnitCore::report_memory_wait);
+      bind_memory_wait(scoreboard, inst, wf);
       uint64_t lanes = scalar ? ~uint64_t{0}
                        : info->exec_masked
                            ? wf.memory_exec(inst)
@@ -2311,7 +2333,7 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
     }
   }
   auto &scoreboard = wf.ensure_memory_wait_scoreboard();
-  scoreboard.bind(wf.pc, &wf, &ComputeUnitCore::report_memory_wait);
+  bind_memory_wait(scoreboard, inst, wf);
   const auto xevent =
       config_.xcnt_checks_enabled()
           ? std::ranges::find(classified, WaitCounterKind::X, &ClassifiedEvent::counter)
@@ -2483,6 +2505,9 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
       scoreboard.access(d.reg, shared_lanes, d.bytes, true, lds_write_order);
     }
   }
+  if (wf.instruction_execution_failed()) [[unlikely]] {
+    return;
+  }
   // FLAT's actual route determines which completion proves translation. Only
   // map X to a position issued below for this instruction: zero-EXEC operations
   // may be skipped by an empty completion queue while older X entries remain.
@@ -2635,6 +2660,7 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
           result.order = order.fifo;
           result.writeback = order.writeback;
           if (feedback_wait) {
+            result.instruction = scoreboard.bound_instruction();
             feedback_wait->result = result;
             feedback_wait->ordered_native_result = ordered_native_result(event.kind);
             texel->feedback_wait = std::move(feedback_wait);
@@ -3462,7 +3488,7 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
           waitcheck_detail::WaitcheckTarget::is_xcnt_drain(*inst)))) {
       wait_state->before(*inst, config_.arch, active->exec());
     }
-    wait_state->bind(active->pc, active, &ComputeUnitCore::report_memory_wait);
+    bind_memory_wait(*wait_state, *inst, *active);
   }
   const bool deferred_texel_feedback =
       config_.memory_wait_checks_enabled() && (inst->flags() & CONDITIONAL_LAST_VGPR_DEF);
@@ -3504,6 +3530,10 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
       }
       if (wait_state && !check_prepared_memory) {
         wait_state->check_instruction(*inst, *active);
+        if (active->instruction_execution_failed()) [[unlikely]] {
+          fail_current_instruction();
+          return IssueOutcome::Issued;
+        }
         wait_checked = true;
       }
       const bool submitted = may_submit && window->submit_mma(decoded.value());
@@ -3532,6 +3562,10 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
   if (wait_state) {
     if (!wait_checked && !check_prepared_memory) {
       wait_state->check_instruction(*inst, *active);
+      if (active->instruction_execution_failed()) [[unlikely]] {
+        fail_current_instruction();
+        return IssueOutcome::Issued;
+      }
     }
     // An explicit wait reads its threshold operands before it can retire producers.
     if (inst->is_waitcnt() && !WaitCounterPolicy::is_gfx10_sopk_wait(*inst, config_.arch)) {
@@ -3553,6 +3587,10 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
     }
     if (!check_prepared_memory) {
       track_memory_wait(*inst, *active, &deferred_gds_sources);
+      if (active->instruction_execution_failed()) [[unlikely]] {
+        fail_current_instruction();
+        return IssueOutcome::Issued;
+      }
     }
   }
 
@@ -3697,15 +3735,16 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
   const uint32_t executing_process = active->process_id();
   const util::Result execution_result =
       execute_instruction(inst, *active, &execution_failure_detail_);
-  if (check_prepared_memory && wait_state) {
-    wait_state->check_instruction(*inst, *active);
+  if (execution_result.succeeded() && check_prepared_memory) {
+    if (wait_state) {
+      wait_state->check_instruction(*inst, *active);
+    }
+    if (!active->instruction_execution_failed()) {
+      track_memory_wait(*inst, *active, &deferred_gds_sources);
+    }
   }
 
-  if (check_prepared_memory) {
-    track_memory_wait(*inst, *active, &deferred_gds_sources);
-  }
-
-  if (execution_result.failed()) [[unlikely]] {
+  if (execution_result.failed() || active->instruction_execution_failed()) [[unlikely]] {
     // GWS rejection already cancels the dispatch and publishes its failure.
     // Its retained error belongs to the halted slot, whose identity was reset.
     if (active->is_halted()) {
@@ -3741,6 +3780,10 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
   if (wait_state && checks_gds_source_lifetime(config_.arch) && !inst->is_memory_wait_producer()) {
     if (auto reg = active->instruction_exec_write()) {
       wait_state->access(*reg, ~uint64_t{0}, MemoryWaitScoreboard::kFullDwordByteMask, true);
+      if (active->instruction_execution_failed()) [[unlikely]] {
+        fail_current_instruction();
+        return IssueOutcome::Issued;
+      }
     }
   }
 

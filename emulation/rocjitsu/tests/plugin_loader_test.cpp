@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/plugins/plugin_loader.h"
 #include "rocjitsu/vm/plugins/plugin_sink.h"
 #include "rocjitsu/vm/rj_vm.h"
@@ -17,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #ifndef PLUGIN_LOADER_FIXTURE_DIR
 #error "PLUGIN_LOADER_FIXTURE_DIR must be defined"
@@ -309,6 +311,37 @@ TEST_F(PluginLoaderTest, RejectedFileOnlyCandidateDiscardsSimulationSummary) {
   EXPECT_TRUE(rejected);
   EXPECT_NE(diagnostic.find("missing"), std::string::npos);
   EXPECT_EQ(diagnostic.find("No races detected."), std::string::npos);
+}
+
+TEST_F(PluginLoaderTest, RegisterHazardObserverRequiresOrdinaryCheckingOnEachCu) {
+  const char *config =
+      R"({"wait_checking":"on","max_ticks":100,"num_threads":1,"cpu_dispatch_threads":1,
+    "vm":{"arch":"cdna4","gpu":{"pci":{"vram_aperture_bytes":2097152}}},"topology":{"root":{
+    "type":"soc","name":"soc","children":[{"name":"xcd0","type":"xcd","children":[
+    {"name":"se0","type":"shader_engine","children":[{"name":"cu[0:2]","type":"compute_unit"}]},
+    {"name":"cp","type":"command_processor"},{"name":"l2","type":"l2_cache"}]},
+    {"name":"vram","type":"gpu_memory"}]}}})";
+  rj_vm_t *raw = nullptr;
+  ASSERT_EQ(rj_vm_create_from_string(config, RJ_VM_MODE_DEFAULT, &raw), ROCJITSU_STATUS_SUCCESS);
+  std::unique_ptr<rj_vm_t, decltype(&rj_vm_destroy)> vm(raw, rj_vm_destroy);
+  std::vector<rocjitsu::amdgpu::ComputeUnitCore *> units;
+  vm->soc->for_each_cu([&](rocjitsu::amdgpu::ComputeUnitCore *cu) { units.push_back(cu); });
+  ASSERT_EQ(units.size(), 2u);
+  const char *observer = R"({"plugins":{"hazards":{}}})";
+  using rocjitsu::amdgpu::MemoryWaitDiagnostics;
+  ASSERT_EQ(rj_vm_load_plugins(raw, observer, PLUGIN_LOADER_FIXTURE_DIR), ROCJITSU_STATUS_SUCCESS);
+  const auto *installed = &vm->soc->plugin_group();
+  ASSERT_TRUE(installed->observes_register_hazards());
+  for (bool replay : {false, true}) {
+    units.back()->restore_wait_diagnostics(
+        replay ? MemoryWaitDiagnostics::Warn : MemoryWaitDiagnostics::Off,
+        replay ? MemoryWaitDiagnostics::Warn : MemoryWaitDiagnostics::Off);
+    EXPECT_EQ(rj_vm_load_plugins(raw, observer, PLUGIN_LOADER_FIXTURE_DIR),
+              ROCJITSU_STATUS_INVALID_ARGUMENT);
+    EXPECT_EQ(&vm->soc->plugin_group(), installed);
+  }
+  EXPECT_EQ(rj_vm_load_plugins(raw, R"({"plugins":{"good":{}}})", PLUGIN_LOADER_FIXTURE_DIR),
+            ROCJITSU_STATUS_SUCCESS);
 }
 
 TEST_F(PluginLoaderTest, CApiEmptyInputRemovesInstalledPlugins) {
