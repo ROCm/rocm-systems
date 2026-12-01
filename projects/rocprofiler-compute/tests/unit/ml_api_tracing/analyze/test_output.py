@@ -3,6 +3,7 @@
 
 """Unit tests for ML API operator reports and summaries."""
 
+import sys
 from typing import Dict, List
 
 import pandas as pd
@@ -274,7 +275,7 @@ def test_print_operator_node_long_kernel_wraps(capsys):
     assert not any(line.strip().startswith("(id 7)") for line in output_lines)
 
 
-def test_print_operator_node_folds_identical_children(capsys):
+def test_show_call_tree_folds_identical_children(capsys):
     first = CallTreeNode(name="aten::addmm", file_name="net.py", line_number=10)
     first.invocation_ids.add("1")
     first.kernels["addmm"] = KernelStats(
@@ -297,7 +298,7 @@ def test_print_operator_node_folds_identical_children(capsys):
     rollup_node_stats(first)
     rollup_node_stats(second)
     rollup_node_stats(parent)
-    print_operator_node(parent, {})
+    show_call_tree({"1": [parent]}, {})
     output = capsys.readouterr().out
     assert output.count("aten::addmm") == 1
     assert "calls: 2" in output
@@ -944,3 +945,26 @@ def test_build_operator_summary_skips_cpu_only_nodes_and_handles_zero_root_total
     assert summary.iloc[0]["Total_GPU"] == 0.0
     assert summary.iloc[0]["Mean_Per_Dispatch"] == 0.0
     assert pd.isna(summary.iloc[0]["Pct_Total_GPU"])
+
+
+def test_print_operator_node_handles_nesting_deeper_than_the_recursion_limit(capsys):
+    nesting = sys.getrecursionlimit() + 100
+    node = CallTreeNode(
+        name="leaf",
+        kernels={"gemm": KernelStats(1, 10.0, 10.0, 10.0)},
+        invocation_ids={"0"},
+    )
+    for level in range(nesting - 1):
+        node = CallTreeNode(
+            name=f"op{level}", children=[node], invocation_ids={str(level)}
+        )
+    rollup_node_stats(node)
+
+    print_operator_node(node, {"gemm": 0})
+
+    output = capsys.readouterr().out
+    operator_lines = [
+        line for line in output.splitlines() if "└─ op" in line or "└─ leaf" in line
+    ]
+    assert len(operator_lines) == nesting
+    assert "leaf" in operator_lines[-1]
