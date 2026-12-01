@@ -24,6 +24,14 @@ typedef uint32_t StagingVec16 __attribute__((vector_size(16)));
 #define STAGING_MEMCPY_UNROLL 4
 #endif
 
+#ifndef STAGING_MEMCPY_SHIFTED_UNROLL
+#if defined(__HIP_DEVICE_COMPILE__) && !defined(__GFX9__)
+#define STAGING_MEMCPY_SHIFTED_UNROLL 2
+#else
+#define STAGING_MEMCPY_SHIFTED_UNROLL STAGING_MEMCPY_UNROLL
+#endif
+#endif
+
 template <typename W>
 __host__ __device__ __forceinline__ void staging_copy_words(W* __restrict__ d, const W* __restrict__ s, size_t n,
                                                             size_t T, size_t t, bool ilp) {
@@ -65,7 +73,7 @@ template <int WS>
 __host__ __device__ __forceinline__ void staging_copy_vec16_shifted(StagingVec16* __restrict__ d,
                                                                     const StagingVec16* __restrict__ s, size_t n,
                                                                     unsigned shift, size_t T, size_t t, bool ilp) {
-  constexpr int U = STAGING_MEMCPY_UNROLL;
+  constexpr int U = STAGING_MEMCPY_SHIFTED_UNROLL;
   size_t p = t;
   for (; ilp && p + (size_t)(U - 1) * T < n; p += (size_t)U * T) {
     StagingVec16 lo[U], hi[U];
