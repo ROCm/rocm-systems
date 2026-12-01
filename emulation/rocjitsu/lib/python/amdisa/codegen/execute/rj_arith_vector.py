@@ -389,6 +389,17 @@ def gen_vector32(ctx: ExecuteContext) -> str | None:
             '    return;\n'
             '  }\n'
         )
+    elif (
+        (arch.startswith('rdna') or arch == 'cdna5')
+        and is_vop3
+        and mnemonic == 'V_ADD_LSHL_U32'
+    ):
+        fast_path = (
+            '  if (!inst_.clamp && inst_.src0 <= OPR_SRC_SGPR_MAX &&\n'
+            '      inst_.src2 == OPR_SRC_POS_INT_MIN + 2 &&\n'
+            f'      amdgpu::arith::try_add_shift2(wf, {dst[0]}, {src[0]}, {src[1]}))\n'
+            '    return;\n'
+        )
     if mnemonic in VOP2_LOGIC:
         fast_path += vop2_logic_path(ctx, api, 1)
     return (
@@ -426,6 +437,19 @@ def gen_conditional(ctx: ExecuteContext) -> str | None:
     condition = (
         f'amdgpu::read_wave_mask_scalar({src[2]}, wf)' if is_vop3 else 'wf.vcc_mask()'
     )
+    if (
+        (ctx.arch_name.startswith('rdna') or ctx.arch_name == 'cdna5')
+        and is_vop3
+        and not half
+    ):
+        lines += [
+            f'  const uint64_t condition_mask = {condition};',
+            '  if (!modifiers && inst_.src0 == OPR_SRC_NEG_INT_MIN &&',
+            '      inst_.src1 == inst_.vdst + OPR_SRC_VGPR_MIN &&',
+            f'      amdgpu::arith::try_cndmask_inplace_ones(wf, {dst[0]}, {src[1]}, condition_mask))',
+            '    return;',
+        ]
+        condition = 'condition_mask'
     api = 'rj_arith_' + mnemonic.lower()
     lines += [
         f'  amdgpu::arith::execute_conditional<{str(half).lower()}>(*this, wf, {wave_api(api, 32)}, {wave_api(api, 64)},',

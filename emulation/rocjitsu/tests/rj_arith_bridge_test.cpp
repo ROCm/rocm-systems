@@ -131,6 +131,29 @@
 namespace rocjitsu::amdgpu {
 namespace {
 
+// Check written half results numerically in Loose; all other storage stays exact.
+void expect_half_arithmetic(uint32_t actual, uint32_t expected, uint32_t half_mask, bool loose) {
+  if (!loose) {
+    EXPECT_EQ(actual, expected);
+    return;
+  }
+  EXPECT_EQ(actual & ~half_mask, expected & ~half_mask);
+  for (unsigned shift : {0U, 16U}) {
+    if (!(half_mask & (0xffffU << shift))) {
+      continue;
+    }
+    const float got = util::f16_to_f32(uint16_t(actual >> shift));
+    const float want = util::f16_to_f32(uint16_t(expected >> shift));
+    if (std::isnan(want)) {
+      EXPECT_TRUE(std::isnan(got));
+    } else if (std::isinf(want)) {
+      EXPECT_EQ(got, want);
+    } else {
+      EXPECT_NEAR(got, want, 0x1p-24f + 1e-3f * std::abs(want));
+    }
+  }
+}
+
 class WriteRecorder : public ExecutionPlugin {
 public:
   WriteRecorder() : ExecutionPlugin("rj_arith_write_recorder") {}
@@ -3186,9 +3209,9 @@ TEST(ArithBridgeTest, HalfFmaFormsRoundingPartialAccumulatorsAndState) {
               for (uint32_t lane = 0; lane < lanes; ++lane) {
                 const uint32_t half =
                     !rejected && ((exec_mask >> lane) & 1) ? (rounding == 1 ? 0x3c01 : 0x3c00) : 1;
-                EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, lane), packed(half))
-                    << rdna3 << '/' << form << '/' << rounding << '/' << policy_index << '/'
-                    << shift;
+                expect_half_arithmetic(fixture.cu->read_vgpr(fixture.base() + 2, lane),
+                                       packed(half), 0xffffU << shift,
+                                       policy_index == 1 && !rejected && ((exec_mask >> lane) & 1));
               }
               const uint32_t causes =
                   policy_index == 2 && !rejected
@@ -11973,7 +11996,7 @@ TEST(ArithBridgeTest, Gfx1250HalfWmmaUsesLibraryPolicyAndInlineAccumulator) {
             cu->write_vgpr(base + reg, lane, 0);
           }
         }
-        cu->write_vgpr(base, 0, 0x7b00U);     // 2^119.
+        cu->write_vgpr(base, 0, 0x7b80U);     // 2^120: overflow FP32 before BF16 packing.
         cu->write_vgpr(base + 8, 0, 0x3f80U); // 1.
         cu->write_vgpr(base + 24, 0, test.packed_c ? 0x7f7fU : 0x7f7f0000U);
         for (bool saturate : {false, true}) {
@@ -11983,7 +12006,8 @@ TEST(ArithBridgeTest, Gfx1250HalfWmmaUsesLibraryPolicyAndInlineAccumulator) {
           auto decoded = decoder->decode_window(code);
           ASSERT_TRUE(decoded.succeeded());
           ASSERT_TRUE(cu->execute_instruction(decoded.value().get(), *wave).succeeded());
-          EXPECT_EQ(cu->read_vgpr(base + 16, 0) & 0xffffU, saturate ? 0x7f7fU : 0x7f80U);
+          const uint32_t half = cu->read_vgpr(base + 16, 0) & 0xffffU;
+          EXPECT_EQ(half, saturate ? 0x7f7fU : 0x7f80U);
         }
         wave->set_mode_raw(0);
       }
@@ -12003,7 +12027,13 @@ TEST(ArithBridgeTest, Gfx1250HalfWmmaUsesLibraryPolicyAndInlineAccumulator) {
           ASSERT_TRUE(inline_instruction.succeeded());
           ASSERT_TRUE(cu->execute_instruction(inline_instruction.value().get(), *wave).succeeded());
           const uint32_t half = selector == 248 ? (test.bf16 ? 0x3e22U : 0x3118U) : selector - 128;
-          EXPECT_EQ(cu->read_vgpr(base + 16, 0), half | (half << 16));
+          const uint32_t actual = cu->read_vgpr(base + 16, 0);
+          // Loose native BF16 dots may flush subnormal C; scalar and ordinary
+          // float selectors still check the exact inline encoding.
+          const bool native_bf16 =
+              test.bf16 && selector != 248 &&
+              (cu->arithmetic_flags() & RJ_ARITH_CPU_MASK) >= RJ_ARITH_CPU_X86_64_ZEN4;
+          EXPECT_TRUE(actual == (half | (half << 16)) || (native_bf16 && actual == 0));
         }
       }
     }
@@ -12297,7 +12327,7 @@ TEST(ArithBridgeTest, Gfx1250MatrixUsesLibraryPolicyAndInlineAccumulator) {
             cu->write_vgpr(base + reg, lane, 0);
           }
         }
-        cu->write_vgpr(base, 0, 0x7b00U);     // 2^119.
+        cu->write_vgpr(base, 0, 0x7b80U);     // 2^120: overflow FP32 before BF16 packing.
         cu->write_vgpr(base + 8, 0, 0x3f80U); // 1.
         cu->write_vgpr(base + 24, 0, test.packed_c ? 0x7f7fU : 0x7f7f0000U);
         for (bool saturate : {false, true}) {
@@ -12307,7 +12337,8 @@ TEST(ArithBridgeTest, Gfx1250MatrixUsesLibraryPolicyAndInlineAccumulator) {
           auto decoded = decoder->decode_window(code);
           ASSERT_TRUE(decoded.succeeded());
           ASSERT_TRUE(cu->execute_instruction(decoded.value().get(), *wave).succeeded());
-          EXPECT_EQ(cu->read_vgpr(base + 16, 0) & 0xffffU, saturate ? 0x7f7fU : 0x7f80U);
+          const uint32_t half = cu->read_vgpr(base + 16, 0) & 0xffffU;
+          EXPECT_EQ(half, saturate ? 0x7f7fU : 0x7f80U);
         }
         wave->set_mode_raw(0);
       }
@@ -12327,7 +12358,13 @@ TEST(ArithBridgeTest, Gfx1250MatrixUsesLibraryPolicyAndInlineAccumulator) {
           ASSERT_TRUE(inline_instruction.succeeded());
           ASSERT_TRUE(cu->execute_instruction(inline_instruction.value().get(), *wave).succeeded());
           const uint32_t half = selector == 248 ? (test.bf16 ? 0x3e22U : 0x3118U) : selector - 128;
-          EXPECT_EQ(cu->read_vgpr(base + 16, 0), half | (half << 16));
+          const uint32_t actual = cu->read_vgpr(base + 16, 0);
+          // Loose native BF16 dots may flush subnormal C; scalar and ordinary
+          // float selectors still check the exact inline encoding.
+          const bool native_bf16 =
+              test.bf16 && selector != 248 &&
+              (cu->arithmetic_flags() & RJ_ARITH_CPU_MASK) >= RJ_ARITH_CPU_X86_64_ZEN4;
+          EXPECT_TRUE(actual == (half | (half << 16)) || (native_bf16 && actual == 0));
         }
       }
     }
@@ -12706,7 +12743,7 @@ TEST(ArithBridgeTest, Gfx1250FloatingWmmaUsesLibraryPolicyAndInlineAccumulator) 
             cu->write_vgpr(base + reg, lane, 0);
           }
         }
-        cu->write_vgpr(base, 0, 0x7b00U);     // 2^119.
+        cu->write_vgpr(base, 0, 0x7b80U);     // 2^120: overflow FP32 before BF16 packing.
         cu->write_vgpr(base + 8, 0, 0x3f80U); // 1.
         cu->write_vgpr(base + 24, 0, test.packed_c ? 0x7f7fU : 0x7f7f0000U);
         for (bool saturate : {false, true}) {
@@ -12716,7 +12753,8 @@ TEST(ArithBridgeTest, Gfx1250FloatingWmmaUsesLibraryPolicyAndInlineAccumulator) 
           auto decoded = decoder->decode_window(code);
           ASSERT_TRUE(decoded.succeeded());
           ASSERT_TRUE(cu->execute_instruction(decoded.value().get(), *wave).succeeded());
-          EXPECT_EQ(cu->read_vgpr(base + 16, 0) & 0xffffU, saturate ? 0x7f7fU : 0x7f80U);
+          const uint32_t half = cu->read_vgpr(base + 16, 0) & 0xffffU;
+          EXPECT_EQ(half, saturate ? 0x7f7fU : 0x7f80U);
         }
         wave->set_mode_raw(0);
       }
@@ -12738,7 +12776,13 @@ TEST(ArithBridgeTest, Gfx1250FloatingWmmaUsesLibraryPolicyAndInlineAccumulator) 
           ASSERT_TRUE(inline_instruction.succeeded());
           ASSERT_TRUE(cu->execute_instruction(inline_instruction.value().get(), *wave).succeeded());
           const uint32_t half = selector == 248 ? (test.bf16 ? 0x3e22U : 0x3118U) : selector - 128;
-          EXPECT_EQ(cu->read_vgpr(base + 2 * factors, 0), half | (half << 16));
+          const uint32_t actual = cu->read_vgpr(base + 2 * factors, 0);
+          // Loose native BF16 dots may flush subnormal C; scalar and ordinary
+          // float selectors still check the exact inline encoding.
+          const bool native_bf16 =
+              test.bf16 && selector != 248 &&
+              (cu->arithmetic_flags() & RJ_ARITH_CPU_MASK) >= RJ_ARITH_CPU_X86_64_ZEN4;
+          EXPECT_TRUE(actual == (half | (half << 16)) || (native_bf16 && actual == 0));
         }
       }
     }
@@ -13227,10 +13271,16 @@ TEST(ArithBridgeTest, CdnaFloatDotPairSumAndAccumulation) {
           fixture.wave->set_exec(0x8000000000000001ULL);
           fixture.wave->set_mode_raw(0); // Guest denormal controls do not affect DOT.
           fixture.wave->set_trapsts(0x10);
+          // Compatibility distinguishes pair-first rounding at 2^24. Loose
+          // uses small C so either native accumulation order is valid.
+          const uint32_t initial =
+              semantics == ArithmeticSemantics::Loose ? 0x3f800000U : 0x4b800000U;
+          const uint32_t result =
+              semantics == ArithmeticSemantics::Loose ? 0x40400000U : 0x4b800001U;
           for (int lane = 0; lane < 64; ++lane) {
             fixture.cu->write_vgpr(fixture.base(), lane, bf16 ? 0x3f803f80U : 0x3c003c00U);
             fixture.cu->write_vgpr(fixture.base() + 1, lane, bf16 ? 0x3f803f80U : 0x3c003c00U);
-            fixture.cu->write_vgpr(fixture.base() + 2, lane, 0x4b800000U);
+            fixture.cu->write_vgpr(fixture.base() + 2, lane, initial);
           }
           std::vector<uint32_t> words;
           if (form == 0) {
@@ -13272,9 +13322,9 @@ TEST(ArithBridgeTest, CdnaFloatDotPairSumAndAccumulation) {
           ASSERT_TRUE(instruction.succeeded());
           ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
                           .succeeded());
-          EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, 0), 0x4b800001U);
-          EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, 63), 0x4b800001U);
-          EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, 1), 0x4b800000U);
+          EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, 0), result);
+          EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, 63), result);
+          EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, 1), initial);
           EXPECT_EQ(fixture.wave->trapsts(), 0x10U);
         }
       }
@@ -13323,8 +13373,11 @@ TEST(ArithBridgeTest, CdnaMixedMadRoundingAndAliasing) {
             expected <<= 16;
           }
           for (unsigned lane = 0; lane < 64; ++lane) {
-            EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, lane),
-                      lane == 0 || lane == 63 ? expected : 0x3a000000U);
+            expect_half_arithmetic(fixture.cu->read_vgpr(fixture.base() + 2, lane),
+                                   lane == 0 || lane == 63 ? expected : 0x3a000000U,
+                                   output == 2 ? 0xffff0000U : 0xffffU,
+                                   semantics == ArithmeticSemantics::Loose && output != 0 &&
+                                       (lane == 0 || lane == 63));
           }
         }
       }
@@ -16022,7 +16075,9 @@ TEST(ArithBridgeTest, CdnaHalfFmaPolicyAndHalfWrites) {
                 const bool flushes_mac_subnormals = arch == rocjitsu::IsaFamily::Cdna4 && form == 2;
                 const uint32_t expected =
                     rounding == 1 && !flushes_mac_subnormals ? 0x3c01 : 0x3c00;
-                EXPECT_EQ(actual, high || preserve_high ? packed(expected) : expected);
+                expect_half_arithmetic(actual, high || preserve_high ? packed(expected) : expected,
+                                       high ? 0xffff0000U : 0xffffU,
+                                       semantics == ArithmeticSemantics::Loose);
               } else {
                 EXPECT_EQ(actual, packed(1));
               }
@@ -16266,8 +16321,10 @@ TEST(ArithBridgeTest, CdnaPackedHalfArithmetic) {
               value = (value << 16) | (value >> 16);
             }
             for (unsigned lane = 0; lane < lanes; ++lane) {
-              EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), lane),
-                        lane == 0 || lane == lanes - 1 ? value : inputs[0]);
+              expect_half_arithmetic(fixture.cu->read_vgpr(fixture.base(), lane),
+                                     lane == 0 || lane == lanes - 1 ? value : inputs[0], ~0U,
+                                     semantics == ArithmeticSemantics::Loose &&
+                                         (lane == 0 || lane == lanes - 1));
             }
             EXPECT_EQ(fixture.wave->trapsts(), 0x10U);
           }
@@ -18004,8 +18061,8 @@ TEST(ArithBridgeTest, Gfx1250Bf16Math) {
           uint32_t *d[] = {output.data()};
           const uint32_t *a[] = {input.data()};
           uint32_t status = 0;
-          ASSERT_EQ(operation.call(uint64_t(semantics) << 16, uint32_t(wave.exec()), modifiers, d,
-                                   a, &status),
+          ASSERT_EQ(operation.call(fixture.cu->arithmetic_flags(), uint32_t(wave.exec()), modifiers,
+                                   d, a, &status),
                     RJ_ARITH_SUCCESS);
           std::array<uint32_t, 2> words{};
           if (encoding) {
@@ -18030,7 +18087,15 @@ TEST(ArithBridgeTest, Gfx1250Bf16Math) {
           }
           EXPECT_EQ(written_lanes, wave.exec());
           for (int lane = 0; lane < 32; ++lane) {
-            EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + destination, lane), output[lane]);
+            const uint32_t actual = fixture.cu->read_vgpr(fixture.base() + destination, lane);
+            const unsigned shift = high ? 16 : 0;
+            if (semantics == ArithmeticSemantics::Loose && ((wave.exec() >> lane) & 1) &&
+                ((output[lane] >> shift) & 0x7fffU) > 0x7f80U) {
+              EXPECT_GT((actual >> shift) & 0x7fffU, 0x7f80U);
+              EXPECT_EQ(actual & ~(0xffffU << shift), output[lane] & ~(0xffffU << shift));
+            } else {
+              EXPECT_EQ(actual, output[lane]);
+            }
           }
           EXPECT_EQ(wave.trapsts(), 0U);
         }
@@ -19197,7 +19262,12 @@ TEST(ArithBridgeTest, OlderRadeonFp64Arithmetic) {
             const uint64_t actual =
                 f.cu->read_vgpr(f.base() + destination, lane) |
                 (uint64_t(f.cu->read_vgpr(f.base() + destination + 1, lane)) << 32);
-            EXPECT_EQ(actual, wanted) << lane;
+            if (semantics == ArithmeticSemantics::Loose && ((exec_mask >> lane) & 1) &&
+                std::isnan(std::bit_cast<double>(wanted))) {
+              EXPECT_TRUE(std::isnan(std::bit_cast<double>(actual))) << lane;
+            } else {
+              EXPECT_EQ(actual, wanted) << lane;
+            }
           }
           EXPECT_EQ(f.wave->trapsts(), 0x100U);
         };

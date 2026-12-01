@@ -105,7 +105,9 @@ int rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a(uint64_t flags, uint64_t controls
 
 // Older BF16 and gfx90a FP16 MFMA: A/B use M*K*batch/128 VGPRs; C/D use M*M*batch/64.
 // CBSZ/ABID/BLGP fields are packed as above. gfx908 broadcasts across Wave64
-// and preserves denormals. gfx90a selects adjacent M-lane groups and always
+// and preserves denormals in Compatibility. Loose/allow-Loose may use native BF16
+// flushing, including when a tiny input would produce a normal result. gfx90a selects
+// adjacent M-lane groups and always
 // flushes input-format A/B denormals, FP32 C denormals and final FP32 denormals.
 // Other FP controls and EXEC are ignored. Loose, allow-Loose and Compatibility
 // are supported; the inherited models are not empirically qualified. D may

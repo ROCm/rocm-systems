@@ -339,6 +339,13 @@ public:
   std::optional<GpuVmAccess> access;
   VmTransferToken transfer_token;
   std::vector<TensorDmaTransferElement> elements;
+  // Fully resident 2D loads can recover every address from the descriptor.
+  std::optional<uint32_t> dense_lds_base;
+  uint64_t dense_global_address(size_t element) const {
+    const uint32_t width = desc.tile_dims[0];
+    const uint64_t offset = (element / width) * desc.global_strides[0] + element % width;
+    return desc.global_base + offset * desc.elem_size;
+  }
   // Payload is in tile order. Stores snapshot LDS at issue, and loads publish to
   // LDS only after the last global access completes.
   std::vector<uint8_t> payload;
@@ -572,6 +579,11 @@ inline void append_copy(TensorDmaState &state, Wavefront &wf, uint64_t lds_alloc
 // Copy contiguous LDS runs together, preserving tile order for overlapping
 // iterations. A clipped element copies only its in-range prefix.
 inline void copy_tensor_lds(TensorDmaState &state, Wavefront &wf) {
+  if (state.dense_lds_base) {
+    wf.lds().write(*state.dense_lds_base, state.payload.data(),
+                   static_cast<uint32_t>(state.payload.size()));
+    return;
+  }
   const uint32_t size = state.desc.elem_size;
   for (size_t i = 0; i < state.elements.size();) {
     const auto &first = state.elements[i];
@@ -705,21 +717,28 @@ inline util::Result prepare_tensor(TensorDmaState &state, Wavefront &wf) {
                     *element_count, kMaxMaterializedElements));
     return util::Result::failure();
   }
-  // The allocation bound is used only while materializing elements; resume,
-  // completion and observation work from the elements it produced.
   const uint64_t lds_allocation_end = tensor_dma_lds_allocation_end(wf);
   if (!validate_materialization_address_ranges(desc, layout, wf, state.store_from_lds,
                                                lds_allocation_end)) [[unlikely]] {
     return util::Result::failure();
   }
-  state.elements.reserve(static_cast<size_t>(*element_count));
-  auto append_element = [&](uint64_t global_element, uint64_t iteration_lds_element,
-                            uint64_t tile_element, bool in_bounds) {
-    append_copy(state, wf, lds_allocation_end, global_element, iteration_lds_element, tile_element,
-                in_bounds);
-  };
-  for_each_tensor_element(desc, layout, append_element);
-  state.payload.resize(state.elements.size() * desc.elem_size);
+  const uint64_t lds_base = uint64_t{wf.lds_base()} + desc.lds_base;
+  const size_t payload_bytes = static_cast<size_t>(*element_count) * desc.elem_size;
+  if (!state.store_from_lds && !desc.gather && !desc.pad && !desc.iterate && desc.rank() == 2 &&
+      desc.tile_dims[0] && desc.tile_dims[0] <= desc.tensor_dims[0] && desc.tile_dims[1] &&
+      desc.tile_dims[1] <= desc.tensor_dims[1] && lds_base <= lds_allocation_end &&
+      payload_bytes <= lds_allocation_end - lds_base) {
+    state.dense_lds_base = static_cast<uint32_t>(lds_base);
+  } else {
+    state.elements.reserve(static_cast<size_t>(*element_count));
+    auto append_element = [&](uint64_t global_element, uint64_t iteration_lds_element,
+                              uint64_t tile_element, bool in_bounds) {
+      append_copy(state, wf, lds_allocation_end, global_element, iteration_lds_element,
+                  tile_element, in_bounds);
+    };
+    for_each_tensor_element(desc, layout, append_element);
+  }
+  state.payload.resize(payload_bytes);
   if (state.store_from_lds) {
     copy_tensor_lds(state, wf);
   }
@@ -766,6 +785,10 @@ inline bool materialize_observed_addresses(const void *context, std::span<uint64
 /// Stores read only in-bounds elements. Bytes outside the wave's LDS allocation
 /// are omitted.
 inline std::vector<TensorDmaLdsRange> tensor_dma_lds_ranges(const TensorDmaState &state) {
+  if (state.dense_lds_base) {
+    return {
+        {.address = *state.dense_lds_base, .bytes = static_cast<uint32_t>(state.payload.size())}};
+  }
   std::vector<TensorDmaLdsRange> ranges;
   ranges.reserve(state.elements.size());
   for (const TensorDmaTransferElement &element : state.elements) {
@@ -810,8 +833,10 @@ inline void report_completed_tensor_dma(const Instruction &inst, Wavefront &wf,
     return;
   }
 
-  const size_t observed_address_count = static_cast<size_t>(
-      std::ranges::count_if(state.elements, &TensorDmaTransferElement::in_bounds));
+  const size_t observed_address_count =
+      state.dense_lds_base ? state.payload.size() / state.desc.elem_size
+                           : static_cast<size_t>(std::ranges::count_if(
+                                 state.elements, &TensorDmaTransferElement::in_bounds));
   if (observed_address_count == 0) {
     return;
   }
@@ -858,10 +883,56 @@ inline void arrive_atomic_barrier(const TensorDmaDescriptor &desc, Wavefront &wf
   }
 }
 
+// Return the number of complete elements copied. A declined span leaves the
+// scalar transfer responsible for fault reporting and resumable partial bytes.
+inline size_t try_dense_transfer(TensorDmaState &state, Wavefront &wf, size_t remaining) {
+  if (state.completed_bytes || state.transfer_token.pending() ||
+      (!state.access && wf.process_id() != 0)) {
+    return 0;
+  }
+  const size_t width = state.desc.tile_dims[0];
+  const size_t size = state.desc.elem_size;
+  const size_t column = state.next_element % width;
+  const uint64_t address = state.dense_global_address(state.next_element);
+  const size_t row_bytes = width * size;
+  auto dest = std::as_writable_bytes(std::span(state.payload)).subspan(state.next_element * size);
+
+  if (state.access && column == 0 && remaining / width >= 2 &&
+      state.desc.global_strides[0] > width && row_bytes <= GpuVmAccess::kMaxContiguousBytes) {
+    const size_t rows = std::min(remaining / width, GpuVmAccess::kMaxReadRows);
+    const size_t copied = state.access->try_read_rows(address, state.desc.global_strides[0] * size,
+                                                      row_bytes, dest.first(rows * row_bytes));
+    if (copied) {
+      return copied * width;
+    }
+  }
+
+  constexpr size_t page_size = IdentityAddressSpaceTranslator::kPageSize;
+  const size_t limit =
+      std::min(GpuVmAccess::kMaxContiguousBytes, page_size - (address % page_size));
+  const size_t contiguous = state.desc.global_strides[0] == width ? remaining : width - column;
+  const size_t count = std::min(contiguous, limit / size);
+  if (count < 2) {
+    return 0;
+  }
+  const bool copied =
+      state.access
+          ? state.access->try_read_contiguous(address, dest.first(count * size))
+          : wf.read_gpu_memory(
+                address,
+                std::span(state.payload).subspan(state.next_element * size, count * size)) ==
+                VmAccessOutcome::Complete;
+  return copied ? count : 0;
+}
+
 // A declined batch has no observable effect. Only the element access below
 // publishes faults or advances resumable progress, preserving precise addresses.
 inline size_t try_coalesced_transfer(TensorDmaState &state, Wavefront &wf) {
-  constexpr size_t kCopyBufferBytes = 256;
+  if (state.dense_lds_base) {
+    return try_dense_transfer(state, wf,
+                              state.payload.size() / state.desc.elem_size - state.next_element);
+  }
+  constexpr size_t kCopyBufferBytes = GpuVmAccess::kMaxContiguousBytes;
   constexpr uint64_t kPageBytes = IdentityAddressSpaceTranslator::kPageSize;
   const auto &first = state.elements[state.next_element];
   if (state.transfer_token.pending() || (!state.access && wf.process_id() != 0) ||
@@ -916,31 +987,35 @@ inline VmAccessOutcome resume_tensor_dma_state(TensorDmaState &state, Wavefront 
     }
   }
 
-  while (state.next_element < state.elements.size()) {
+  const size_t elements =
+      state.dense_lds_base ? state.payload.size() / state.desc.elem_size : state.elements.size();
+  while (state.next_element < elements) {
     if constexpr (Coalesce) {
       if (const size_t count = try_coalesced_transfer(state, wf)) {
         state.next_element += count;
         continue;
       }
     }
-    TensorDmaTransferElement &element = state.elements[state.next_element];
-    if (!element.in_bounds) {
+    if (!state.dense_lds_base && !state.elements[state.next_element].in_bounds) {
       ++state.next_element;
       continue;
     }
 
+    const uint64_t address = state.dense_lds_base
+                                 ? state.dense_global_address(state.next_element)
+                                 : state.elements[state.next_element].global_address;
     const uint32_t size = state.desc.elem_size;
     auto bytes = std::span(state.payload).subspan(state.next_element * size, size);
     VmAccessOutcome outcome;
     if (state.access) {
       outcome = state.store_from_lds
-                    ? state.access->write(element.global_address, std::as_bytes(bytes),
-                                          state.completed_bytes, state.transfer_token)
-                    : state.access->read(element.global_address, std::as_writable_bytes(bytes),
+                    ? state.access->write(address, std::as_bytes(bytes), state.completed_bytes,
+                                          state.transfer_token)
+                    : state.access->read(address, std::as_writable_bytes(bytes),
                                          state.completed_bytes, state.transfer_token);
     } else {
-      outcome = state.store_from_lds ? wf.write_gpu_memory(element.global_address, bytes)
-                                     : wf.read_gpu_memory(element.global_address, bytes);
+      outcome = state.store_from_lds ? wf.write_gpu_memory(address, bytes)
+                                     : wf.read_gpu_memory(address, bytes);
     }
     if (outcome != VmAccessOutcome::Complete) {
       state.outcome = outcome;
