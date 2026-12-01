@@ -622,10 +622,10 @@ TEST(ExecutionThreadBudgetTest, OlderCdnaPresetsUseDispatchWorkers) {
 }
 
 TEST(ExecutionThreadBudgetTest, DesktopTablesStopAtTheMeasuredCeiling) {
-  for (const auto *name : {"gfx1100_w7900", "gfx1151", "gfx1201_r9700"}) {
+  for (const auto *name : {"gfx1100_w7900.json", "gfx1151_8060s.json", "gfx1201_r9700.json"}) {
     util::StringDiagnostic settings_diagnostic;
     auto settings_result = config::load_execution_thread_settings(
-        std::string(CONFIG_DIR) + "/" + name + ".json", rocjitsu::kEmbeddedSchema,
+        std::string(CONFIG_DIR) + "/" + name, rocjitsu::kEmbeddedSchema,
         settings_diagnostic.emitter());
     ASSERT_TRUE(settings_result.succeeded()) << settings_diagnostic.message();
     auto settings = std::move(settings_result).value();
@@ -1076,9 +1076,9 @@ TEST(XcdPartitioningTest, LoaderResolvesZeroThreadsAcrossExtraGpuBuilds) {
 // than in a CI grep keeps every config covered as new ones are added.
 TEST(XcdPartitioningTest, ShippedConfigsOmitNumThreadsExceptTheDocumentedPin) {
   const std::set<std::string> kPinnedConfigs = {
-      "gfx950_mi350x_kmd_2gpu.json",      "gfx950_mi355x_kmd_2gpu.json",
-      "gfx1250_mi455x_kmd_4gpu.json",     "gfx1250_mi455x_kmd_2node_net.json",
-      "gfx1250_mi455x_4gpu_scaleup.json", "gfx1250_mi455x_kmd_4node_2gpu_if.json",
+      "gfx950_mi350x_kmd_2gpu.json",           "gfx1250_mi455x_kmd_4gpu.json",
+      "gfx1250_mi455x_kmd_2node_net.json",     "gfx1250_mi455x_4gpu_scaleup.json",
+      "gfx1250_mi455x_kmd_4node_2gpu_if.json",
   };
   std::set<std::string> saw_pinned_configs;
   uint32_t configs_checked = 0;
