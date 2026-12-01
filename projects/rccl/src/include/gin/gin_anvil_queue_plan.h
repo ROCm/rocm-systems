@@ -63,8 +63,8 @@ inline int ginAnvilPlanRemoteQueues(std::vector<uint64_t> remoteGpus, int localQ
   return static_cast<int>(used.size());
 }
 
-// Most queues one split put spans. On 4P16G (16 ranks, 12 queues) 3 balances every queue; 6 and 12
-// measured slower, since each extra piece costs a descriptor and a quiet.
+// Most queues one split put spans. On 4P16G (16 ranks, 12 queues) 3 balances every queue; cutting
+// each put into 6 or 12 pieces over those same 3 queues measured slower.
 constexpr int kGinAnvilMaxSplitSegments = 4;
 
 // How the device splits large puts once ranks share SDMA queues. handles is the factory's

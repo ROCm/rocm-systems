@@ -216,4 +216,35 @@ TEST(GinSplitPut, OneRoundSpreadsOverReceivers) {
   EXPECT_EQ(ginSplitQueueIndex(0, 5, 16, 12, 1), (11 + 16) % 12);
 }
 
+// Within one sub-round, the pieces s of a sender's puts land on distinct queues, so lanes posting
+// together never race for a ring, and every peer is posted in exactly one sub-round.
+TEST(GinSplitPut, OneSubRoundPostsToDistinctQueues) {
+  const struct {
+    int nRanks;
+    int queues;
+    int parts;
+    int rounds;
+  } cases[] = {{16, 12, 3, 2}, {6, 4, 2, 2}, {9, 6, 2, 2}, {13, 12, 4, 2}, {24, 16, 2, 2}, {4, 3, 3, 2}};
+  for (const auto& c : cases) {
+    ASSERT_EQ(ginSplitPostRounds(c.nRanks, c.queues), c.rounds) << c.nRanks << "/" << c.queues;
+    for (int rank = 0; rank < c.nRanks; ++rank) {
+      for (int s = 0; s < c.parts; ++s) {
+        std::vector<std::vector<bool>> used(c.rounds, std::vector<bool>(c.queues, false));
+        for (int peer = 0; peer < c.nRanks; ++peer) {
+          const int r = ginSplitPostRound(peer, rank, c.nRanks, c.queues);
+          ASSERT_GE(r, 0);
+          ASSERT_LT(r, c.rounds);
+          const int q = ginSplitQueueIndex(peer, rank, c.nRanks, c.queues, s);
+          EXPECT_FALSE(used[r][q]) << c.nRanks << " ranks, rank " << rank << " peer " << peer << " piece " << s
+                                   << " shares queue " << q << " in sub-round " << r;
+          used[r][q] = true;
+        }
+      }
+    }
+  }
+  EXPECT_EQ(ginSplitPostRound(1, 1, 16, 12), 0);
+  EXPECT_EQ(ginSplitPostRound(0, 4, 16, 12), 1) << "12 ranks ahead";
+  EXPECT_EQ(ginSplitPostRound(3, 4, 16, 12), 1) << "15 ranks ahead";
+}
+
 }  // namespace

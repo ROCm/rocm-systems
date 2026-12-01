@@ -138,6 +138,22 @@ GIN_SDMA_HD inline int ginSplitQueueIndex(int peer, int rank, int nRanks, int qu
   return static_cast<int>((static_cast<long long>(part) * nRanks + rel) % queues);
 }
 
+// Puts issued together by the lanes of one wave reach the same queue with piece s when their
+// peers are a multiple of `queues` apart (rel and rel + queues), and the lane that reserves ring
+// space first goes first. Lanes usually map to absolute peers, so that order differs per sender
+// and receivers load unevenly over time. Each piece is therefore posted in ginSplitPostRounds
+// sub-rounds, the put to the peer rel ranks ahead in sub-round rel / queues. The rels of one
+// sub-round are at most `queues` consecutive values, so they land on distinct queues, and every
+// sender fills each queue in the same rel order.
+GIN_SDMA_HD inline int ginSplitPostRounds(int nRanks, int queues) {
+  return (nRanks + queues - 1) / queues;
+}
+
+GIN_SDMA_HD inline int ginSplitPostRound(int peer, int rank, int nRanks, int queues) {
+  const int rel = ((peer - rank) % nRanks + nRanks) % nRanks;
+  return rel / queues;
+}
+
 }  // namespace gin_sdma
 
 #endif  // _NCCL_DEVICE_GIN_ANVIL_SDMA_PUT_POLICY_H_

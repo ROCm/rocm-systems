@@ -2282,6 +2282,54 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_SplitSpreadsPiecesOverPooledQueues) {
   }
 }
 
+// Two lanes of one wave put at once, lane i to peers[i], unsignaled.
+__global__ void kernelSplitPutTwoLanes(TemplateHarness* h, int peer0, int peer1) {
+  if (threadIdx.x >= 2) return;
+  ncclGinCtx ginCtx{};
+  ginCtx.handle = &h->ctx;
+  ginCtx.nRanks = kSplitRanks;
+  ncclGinSignalDescriptor sig{};
+  sig.type = NCCL_GIN_SIGNAL_TYPE_NONE;
+  ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA>::call(
+      ginCtx, ncclCoopThread{}, threadIdx.x == 0 ? peer0 : peer1, true, reinterpret_cast<ncclGinWindow_t>(&h->dstMh),
+      0, reinterpret_cast<ncclGinWindow_t>(&h->srcMh), 0, kSplitBytes, sig, ncclGinSignalInc, 0, false, 0, false,
+      nullptr, cuda::thread_scope_system, cuda::thread_scope_system);
+}
+
+// From rank 1, peer 1 is 0 ranks ahead and peer 0 is 3: every piece of both puts lands on the same
+// queue ((rel + 4s) mod 3), and the put to rel 0 posts first on each one, whichever lane carries it.
+TEST_F(GinAnvilSdmaTemplateTest, Put_SplitPostsInSenderRelativeOrder) {
+  const struct {
+    int peer0;
+    int peer1;
+  } lanes[] = {{0, 1}, {1, 0}};
+  for (const auto& l : lanes) {
+    SCOPED_TRACE(::testing::Message() << "lane 0 -> peer " << l.peer0 << ", lane 1 -> peer " << l.peer1);
+    SplitEnv env;
+    DeviceBuffer<uint8_t> dstPeer0{kSplitBytes};
+    std::vector<uintptr_t> vas(kSplitRanks, reinterpret_cast<uintptr_t>(env.dst.ptr));
+    vas[0] = reinterpret_cast<uintptr_t>(dstPeer0.ptr);
+    env.remoteVas.copyFrom(vas);
+    sdma_anvil::SdmaStubLog log{};
+    {
+      StubRecordOnlyScope recordOnly;
+      ASSERT_TRUE(readStubLog().recordOnly);
+      kernelSplitPutTwoLanes<<<1, 2>>>(env.h.ptr, l.peer0, l.peer1);
+      HIP_EXPECT(hipGetLastError());
+      HIP_EXPECT(hipDeviceSynchronize());
+      log = readStubLog();
+    }
+    ASSERT_EQ(log.count, 6U);
+    for (unsigned i = 0; i < 6; ++i) {
+      const unsigned piece = i / 2;
+      uint8_t* const dst = (i % 2 == 0 ? env.dst.ptr : dstPeer0.ptr) + piece * kPiece;
+      EXPECT_EQ(log.calls[i].op, sdma_anvil::kSdmaStubPut) << "call " << i;
+      EXPECT_EQ(log.calls[i].tag, 10 + static_cast<int>(piece)) << "call " << i;
+      EXPECT_EQ(log.calls[i].dst, static_cast<void*>(dst)) << "call " << i << (i % 2 == 0 ? ": rel 0" : ": rel 3");
+    }
+  }
+}
+
 // A weak signal after a split put drains the queues the pieces went to, then signals.
 TEST_F(GinAnvilSdmaTemplateTest, Put_SplitWeakSignalDrainsItsQueuesFirst) {
   SplitEnv env;
