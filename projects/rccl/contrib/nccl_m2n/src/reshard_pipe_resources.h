@@ -77,4 +77,28 @@ inline bool reshardBuildPipeCommBResourcePlan(int parentCapacity, int lanes, int
   return true;
 }
 
+/* PIPE dense GIN map: one (peer, channel-rank) slot per edge channel, sized
+ * channelsPerPeer * peerCapacity per control slot. */
+struct ReshardPipeGinMapShape {
+  int channelsPerPeer;
+  int peerCapacity;
+};
+
+/* Keeps the configured slot budget, but when no rank has as many RDMA peers as
+ * peersPerSlot, widens the per-peer channel stride (up to maxChannels) so an
+ * edge's channel group can span more channels. peerBound must be rank-uniform. */
+inline ReshardPipeGinMapShape reshardPipeGinMapShape(int channelsPerPeer, int peersPerSlot, int peerBound,
+                                                     int maxChannels) {
+  ReshardPipeGinMapShape shape{channelsPerPeer, peersPerSlot};
+  if (channelsPerPeer <= 0 || peersPerSlot <= 0) return shape;
+  const int64_t budget = (int64_t)channelsPerPeer * (int64_t)peersPerSlot;
+  const int64_t peers = peerBound > 1 ? peerBound : 1;
+  for (int64_t next = (int64_t)shape.channelsPerPeer * 2;
+       next <= maxChannels && budget % next == 0 && budget / next >= peers; next *= 2) {
+    shape.channelsPerPeer = (int)next;
+  }
+  shape.peerCapacity = (int)(budget / shape.channelsPerPeer);
+  return shape;
+}
+
 #endif

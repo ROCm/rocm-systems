@@ -7,6 +7,7 @@
 /* Host-only coverage: no CUDA/NCCL/GTest dependency. Build directly with
  * c++ -std=c++17 -I../src pipe_commb_resources_test.cc -o /tmp/pipe_resources_test
  * or use the Make/CMake target pipe_commb_resources_test. */
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
@@ -92,6 +93,38 @@ int main() {
   CHECK(reshardCheckedResourceProduct(0, 8, &product) && product == 0);
   CHECK(!reshardCheckedResourceProduct(-1, 8, &product));
   CHECK(!reshardCheckedResourceProduct(std::numeric_limits<int>::max(), 2, &product));
+
+  // GIN map shape keeps the slot budget and widens channels per peer only while every peer still fits.
+  auto shape = [](int cpp, int peers, int bound, int maxCh) { return reshardPipeGinMapShape(cpp, peers, bound, maxCh); };
+  ReshardPipeGinMapShape g = shape(8, 16, 16, 64);
+  CHECK(g.channelsPerPeer == 8 && g.peerCapacity == 16);
+  g = shape(8, 16, 2, 64);
+  CHECK(g.channelsPerPeer == 64 && g.peerCapacity == 2);
+  g = shape(8, 16, 1, 64);
+  CHECK(g.channelsPerPeer == 64 && g.peerCapacity == 2); // capped by maxChannels
+  g = shape(8, 16, 3, 64);
+  CHECK(g.channelsPerPeer == 32 && g.peerCapacity == 4);
+  g = shape(8, 16, 5, 64);
+  CHECK(g.channelsPerPeer == 16 && g.peerCapacity == 8);
+  g = shape(8, 16, 9, 64);
+  CHECK(g.channelsPerPeer == 8 && g.peerCapacity == 16);
+  g = shape(8, 16, 17, 64);
+  CHECK(g.channelsPerPeer == 8 && g.peerCapacity == 16); // over capacity: unchanged, caller rejects
+  g = shape(64, 16, 1, 64);
+  CHECK(g.channelsPerPeer == 64 && g.peerCapacity == 16);
+  g = shape(6, 5, 1, 64);
+  CHECK(g.channelsPerPeer == 6 && g.peerCapacity == 5); // budget 30 is not divisible by 12
+  g = shape(0, 16, 1, 64);
+  CHECK(g.channelsPerPeer == 0 && g.peerCapacity == 16);
+  for (int cpp : {1, 2, 4, 8, 16}) {
+    for (int peers : {1, 4, 16, 32}) {
+      for (int bound = 1; bound <= peers; bound++) {
+        g = shape(cpp, peers, bound, 64);
+        CHECK(g.channelsPerPeer * g.peerCapacity == cpp * peers);
+        CHECK(g.peerCapacity >= bound && g.channelsPerPeer >= cpp && g.channelsPerPeer <= std::max(cpp, 64));
+      }
+    }
+  }
 
   std::puts("PIPE commB resources: PASS (stable namespaces, exhaustion, control ranges, C1/C2/C4/C8 lanes, overflow)");
   return 0;

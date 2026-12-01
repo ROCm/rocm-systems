@@ -2959,9 +2959,13 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
   const int staging_num_ctas = staging->numChannels;
   StagingBufferEventGuard stagingEvent(comm, stagingPoolKey, workStream);
 
+  ReshardPipeGinMapShape pipeGinMap{0, 0};
   if (copyAlgo == RESHARD_COPY_ALGO_PIPE) {
-    desc.pipeGinPeerCapacity = reshardGetPipeGinPeersPerSlot();
-    desc.pipeGinChannelsPerPeer = reshardGetPipeGinChannelsPerPeer();
+    const int pipeGinPeerBound = (int)std::min(maxPeerGroupSize, (size_t)std::numeric_limits<int>::max());
+    pipeGinMap = reshardPipeGinMapShape(reshardGetPipeGinChannelsPerPeer(), reshardGetPipeGinPeersPerSlot(),
+                                        pipeGinPeerBound, STAGING_MAX_CHANNELS);
+    desc.pipeGinPeerCapacity = pipeGinMap.peerCapacity;
+    desc.pipeGinChannelsPerPeer = pipeGinMap.channelsPerPeer;
   }
 
   ncclWindow_t staging_window = nullptr;
@@ -3029,8 +3033,8 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
   /* Buffer capacity is reusable allocation headroom. DevComm GIN resources
    * are collective and use the algorithm's rank-uniform resource plan. */
   const int resourceStagingChannels = activeStagingChannels;
-  const int pipeGinPeersPerSlot = (copyAlgo == RESHARD_COPY_ALGO_PIPE) ? reshardGetPipeGinPeersPerSlot() : 0;
-  const int pipeGinChannelsPerPeer = (copyAlgo == RESHARD_COPY_ALGO_PIPE) ? reshardGetPipeGinChannelsPerPeer() : 0;
+  const int pipeGinPeersPerSlot = pipeGinMap.peerCapacity;
+  const int pipeGinChannelsPerPeer = pipeGinMap.channelsPerPeer;
   {
     StagingProfileScope profileScope(profile.get(), STAGING_PROFILE_RESOLVE_GIN_COUNTS);
     ReshardMeshInterval srcInterval{};
