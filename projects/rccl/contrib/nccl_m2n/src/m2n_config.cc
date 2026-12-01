@@ -177,6 +177,21 @@ void resetReshardRuntimeConfig() {
   gReshardStagingBucketsImplicitDefault = true;
 }
 
+/* Size env values with an unparsable value are reported instead of silently
+ * keeping the default. */
+static bool readReshardEnvSize(const char* name, size_t* out) {
+  const char* value = getenv(name);
+  if (value == nullptr) {
+    return false;
+  }
+  if (parseM2nEnvSize(value, out, false)) {
+    return true;
+  }
+  RESHARD_WARN(-1, "ignoring %s=\"%s\"; expected a positive integer, optionally with a K, M or G suffix", name,
+               value);
+  return false;
+}
+
 void resolveReshardStagingRuntimeConfig() {
   const bool hostRma = gReshardCopyAlgorithm == RESHARD_COPY_ALGO_PIPE &&
                        gReshardPipeNetMode == RESHARD_PIPE_NET_HOST_RMA;
@@ -195,11 +210,11 @@ void resolveReshardStagingRuntimeConfig() {
     config.numChannelsFixed = true;
   }
   size_t sizeValue = 0;
-  if (parseM2nEnvSize(getenv("NCCL_RESHARD_STAGING_CHANNEL_SIZE"), &sizeValue, false)) {
+  if (readReshardEnvSize("NCCL_RESHARD_STAGING_CHANNEL_SIZE", &sizeValue)) {
     config.channelDataSize = sizeValue;
     config.channelDataSizeExplicit = true;
   }
-  if (parseM2nEnvSize(getenv("NCCL_RESHARD_STAGING_CHUNK_SIZE"), &sizeValue, false)) {
+  if (readReshardEnvSize("NCCL_RESHARD_STAGING_CHUNK_SIZE", &sizeValue)) {
     config.chunkSize = sizeValue;
   }
   if (parseM2nNonNegativeEnvInt(getenv("NCCL_RESHARD_STAGING_PEERS_PER_CHANNEL"), &value)) {
@@ -344,13 +359,13 @@ void applyReshardEnv() {
   if (parseM2nPositiveEnvInt(getenv("NCCL_RESHARD_DST_DOMAIN_SIZE"), &n)) gReshardDstDomainSize = n;
 
   size_t sizeValue;
-  if (parseM2nEnvSize(getenv("NCCL_RESHARD_ELEMENTS_PER_CHUNK"), &sizeValue, false)) {
+  if (readReshardEnvSize("NCCL_RESHARD_ELEMENTS_PER_CHUNK", &sizeValue)) {
     gReshardElementsPerChunk = sizeValue;
   }
 
   /* Cache chunk-size override so prepareReshardParams doesn't touch
    * getenv on the hot path. */
-  if (parseM2nEnvSize(getenv("NCCL_RESHARD_CHUNK_SIZE"), &sizeValue, false)) {
+  if (readReshardEnvSize("NCCL_RESHARD_CHUNK_SIZE", &sizeValue)) {
     gReshardChunkSizeBytes = sizeValue;
   }
 

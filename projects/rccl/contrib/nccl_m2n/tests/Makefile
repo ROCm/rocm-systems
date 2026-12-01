@@ -80,6 +80,16 @@ $(BINDIR)/pipe_commb_resources_test: $(TESTSDIR)/pipe_commb_resources_test.cc $(
 
 tests: pipe_commb_resources_test
 
+.PHONY: env_parse_test
+env_parse_test: $(BINDIR)/env_parse_test
+	$<
+
+$(BINDIR)/env_parse_test: $(TESTSDIR)/env_parse_test.cc $(SRCDIR)/m2n_env_parse.h
+	@mkdir -p $(BINDIR)
+	$(CXX) -std=c++17 -Wall -Wextra -I$(SRCDIR) $< -o $@
+
+tests: env_parse_test
+
 ifeq ($(GTEST_AVAILABLE),0)
 
 # No gtest source available — emit a friendly no-op for every gtest-
