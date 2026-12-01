@@ -8,16 +8,37 @@ include(rj_find_rocm_library)
 if(PROJECT_IS_TOP_LEVEL)
     set(rj_subproject_binary_dir "${CMAKE_CURRENT_BINARY_DIR}/subproject")
     add_test(
-        NAME cmake.add_subdirectory
+        NAME cmake.configure_subproject
         COMMAND
-            ${CMAKE_COMMAND} -S "${CMAKE_CURRENT_SOURCE_DIR}/subproject" -B
+            ${CMAKE_COMMAND} -G "${CMAKE_GENERATOR}" -S
+            "${CMAKE_CURRENT_SOURCE_DIR}/subproject" -B
             "${rj_subproject_binary_dir}" -DBUILD_TESTING=ON
+            "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+            "-DROCM_PATH=${ROCM_PATH}"
             "-DRJ_RUNTIME_API_HEADERS_SOURCE_DIR=${RJ_RUNTIME_API_HEADERS_SOURCE_DIR}"
             "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
             "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
             "-DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=${googletest_SOURCE_DIR}"
             "-DFETCHCONTENT_SOURCE_DIR_FLATBUFFERS=${flatbuffers_SOURCE_DIR}"
             "-DFETCHCONTENT_BASE_DIR=${rj_subproject_binary_dir}/third_party"
+    )
+    set_tests_properties(
+        cmake.configure_subproject
+        PROPERTIES FIXTURES_SETUP rj_subproject
+    )
+
+    # Exercise a source-relative test registration in the configured child.
+    add_test(
+        NAME cmake.add_subdirectory
+        COMMAND
+            ${CMAKE_CTEST_COMMAND} --test-dir
+            "${rj_subproject_binary_dir}/rocjitsu" -C "$<CONFIG>" -R
+            "^CommandProcessorSdmaBoundaryTest$" --no-tests=error
+            --output-on-failure
+    )
+    set_tests_properties(
+        cmake.add_subdirectory
+        PROPERTIES FIXTURES_REQUIRED rj_subproject
     )
 endif()
 
