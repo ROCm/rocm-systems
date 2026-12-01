@@ -510,10 +510,10 @@ get_indirect()
     static auto const _libomni = get_env(env_vars::LIBRARY, "librocprof-sys.so");
     static auto const _libcausal =
         get_env(env_vars::CAUSAL_API_LIBRARY, "librocprof-sys-causal-api.so");
-    static auto const _libdlib  = get_env(env_vars::DL_LIBRARY, "librocprof-sys-dl.so");
-    g_get_indirect_in_progress    = true;
-    static auto* _instance = new indirect{_libomni, _libcausal, _libdlib};
-    g_get_indirect_in_progress    = false;
+    static auto const _libdlib = get_env(env_vars::DL_LIBRARY, "librocprof-sys-dl.so");
+    g_get_indirect_in_progress = true;
+    static auto* _instance     = new indirect{_libomni, _libcausal, _libdlib};
+    g_get_indirect_in_progress = false;
     return *_instance;
 }
 
