@@ -455,8 +455,8 @@ HIP_TEST_CASE(Unit_hipMalloc_double_alloc_on_same_pointer) {
 
   HIP_CHECK(hipStreamCreate(&stream));
 
-  HIP_CHECK(hipMemsetAsync(d1, 0, sizeof(float) * size, stream));
   HIP_CHECK(hipMemsetAsync(d2, 0x3Fu, sizeof(float) * size, stream));
+  HIP_CHECK(hipMemsetAsync(d1, 0, sizeof(float) * size, stream));
 
   HIP_CHECK(hipMemcpyAsync(d1, d2, sizeof(float) * size, hipMemcpyDeviceToDevice, stream));
 
