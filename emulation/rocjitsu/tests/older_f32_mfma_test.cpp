@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Older floating MFMA broadcast mapping, guest/fixed denormals and accumulator banks.
+#include "rj_arith/rj_arith.h"
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
@@ -43,7 +44,9 @@ void broadcast_banks_and_denormals(int format) {
     ScopedIsaExecutionBackend backend(arch == rocjitsu::IsaFamily::Cdna1
                                           ? &cdna1::execution_backend()
                                           : &cdna2::execution_backend());
-    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::Compatibility}) {
+    for (auto semantics :
+         {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactEmpiricalAllowLoose,
+          ArithmeticSemantics::Compatibility}) {
       ComputeUnitCore::Config config{};
       config.arch = arch;
       config.arithmetic = {semantics};
@@ -69,7 +72,7 @@ void broadcast_banks_and_denormals(int format) {
             // normal factors can separately produce an FP32 subnormal result.
             const uint16_t av =
                 format == 1 ? (tiny_output ? 0 : 1 + lane) : (tiny_output ? 0x0080 : 0x0040 + lane);
-            const uint16_t bv = format == 1 ? 0x3c00 : (tiny_output ? 0x3d80 : 0x4080);
+            const uint16_t bv = format == 1 ? 0x3c00 : (tiny_output ? 0x3d80 : 0x7e80);
             for (unsigned reg = 0; reg < 2; ++reg) {
               input[0][reg][lane] = uint32_t(av) * 0x10001U;
               input[0][8 + reg][lane] = uint32_t(bv) * 0x10001U;
@@ -173,8 +176,20 @@ void broadcast_banks_and_denormals(int format) {
                 for (unsigned bank = 0; bank < 2; ++bank) {
                   for (unsigned reg = 0; reg < 40; ++reg) {
                     for (unsigned lane = 0; lane < 64; ++lane) {
-                      ASSERT_EQ(cu->read_vgpr(base + bank * 256 + reg, lane),
-                                expected[bank][reg][lane])
+                      const uint32_t actual = cu->read_vgpr(base + bank * 256 + reg, lane);
+                      const bool native_bf16 =
+                          format == 2 && arch == rocjitsu::IsaFamily::Cdna1 &&
+                          semantics != ArithmeticSemantics::Compatibility &&
+                          (cu->arithmetic_flags() & RJ_ARITH_CPU_MASK) >= RJ_ARITH_CPU_X86_64_ZEN4;
+                      const bool written =
+                          bank == 1 && reg >= destination && reg < destination + 4U;
+                      // Subnormal A times a large B makes a normal legacy product;
+                      // native BF16 may flush it, retaining only the initial C.
+                      const uint32_t native_value = !written || tiny_output || inline_c
+                                                        ? 0
+                                                        : input[1][16 + reg - destination][lane];
+                      ASSERT_TRUE(actual == expected[bank][reg][lane] ||
+                                  (native_bf16 && written && actual == native_value))
                           << arch << ',' << mode << ',' << tiny_output << ',' << bank << ',' << reg
                           << ',' << lane;
                     }

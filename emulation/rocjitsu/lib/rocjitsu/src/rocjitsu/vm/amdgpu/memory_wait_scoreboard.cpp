@@ -2227,7 +2227,8 @@ void MemoryWaitScoreboard::xcnt_ordered_write(RegisterRef reg, uint64_t lanes, u
   }
 }
 
-void MemoryWaitScoreboard::before(const Instruction &inst, rocjitsu::IsaFamily arch) {
+void MemoryWaitScoreboard::before(const Instruction &inst, rocjitsu::IsaFamily arch,
+                                  uint64_t exec) {
   using namespace waitcheck_detail;
   // Most kernels wait well before a queue is full. Avoid classifying the
   // incoming instruction twice unless some ordered class can force progress.
@@ -2246,7 +2247,7 @@ void MemoryWaitScoreboard::before(const Instruction &inst, rocjitsu::IsaFamily a
       for (const auto &event : events) {
         // Fixed-domain FLAT reserves both counter slots before reading its address.
         // Targets with address-dependent counters apply capacity after routing.
-        if (!flat_issues_both_counter_domains(arch) &&
+        if (!flat_issues_both_counter_domains(arch, exec) &&
             inst.amdgpu_memory_addressing() == MemoryAddressing::Flat &&
             (event.counter == WaitCounterKind::Load || event.counter == WaitCounterKind::Store ||
              event.counter == WaitCounterKind::Ds)) {
