@@ -4,4 +4,7 @@
 add_subdirectory(buffering)
 add_subdirectory(common)
 add_subdirectory(codeobj)
+if(ROCPROFILER_BUILD_CODEOBJ_READER)
+    add_subdirectory(codeobj-reader)
+endif()
 add_subdirectory(tool)
