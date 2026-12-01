@@ -599,21 +599,35 @@ TEST(RiscVAtomicTest, UsesOperandWidthAndReturnsTheOldValue) {
 
 TEST(RiscVAtomicTest, AddWrapsAtTheOperandWidth) {
   constexpr uint64_t address = 0x1000;
+  constexpr uint64_t kAllBitsSet = std::numeric_limits<uint64_t>::max();
+  constexpr int64_t kSignedMax = std::numeric_limits<int64_t>::max();
+  constexpr struct {
+    uint32_t funct3;
+    uint64_t initial;
+    int64_t expected_rd;
+    uint64_t expected_memory;
+  } cases[] = {
+      {2, kAllBitsSet, -1, 0xffffffff00000000ULL}, // amoadd.w
+      {3, kAllBitsSet, -1, 0},                     // amoadd.d
+      {3, kSignedMax, kSignedMax, 0x8000000000000000ULL},
+  };
   simdojo::SparseMemory memory("memory");
-  for (bool word : {true, false}) {
-    SCOPED_TRACE(word);
-    memory.write64(address, std::numeric_limits<uint64_t>::max());
+  for (const auto &test_case : cases) {
+    SCOPED_TRACE(::testing::Message()
+                 << "funct3=" << test_case.funct3 << " initial=" << test_case.initial);
+    memory.write64(address, test_case.initial);
     rocjitsu::risc_v::HartState hart;
     hart.memory = &memory;
     hart.write_xreg(1, address);
     hart.write_xreg(2, 1);
-    auto instruction = rocjitsu::risc_v::Decoder::decode(encode_r(0, 2, 1, word ? 2 : 3, 3, 0x2f));
+    auto instruction =
+        rocjitsu::risc_v::Decoder::decode(encode_r(0, 2, 1, test_case.funct3, 3, 0x2f));
     ASSERT_NE(instruction, nullptr);
     instruction->execute(*instruction, &hart);
 
     EXPECT_FALSE(hart.halted);
-    EXPECT_EQ(hart.read_xreg(3), -1);
-    EXPECT_EQ(memory.read64(address), word ? 0xffffffff00000000 : 0);
+    EXPECT_EQ(hart.read_xreg(3), test_case.expected_rd);
+    EXPECT_EQ(memory.read64(address), test_case.expected_memory);
   }
 }
 
