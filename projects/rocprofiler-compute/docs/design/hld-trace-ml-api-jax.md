@@ -2,7 +2,9 @@
 
 ## System Context
 
-- rocprofiler-compute provides an ML API trace pipeline under `--trace-ml-api`:
+- rocprofiler-compute provides an ML API trace pipeline under `--trace-ml-api`.
+  JAX tracing is behind `--experimental` (`--experimental --trace-ml-api jax`).
+  Bare `--trace-ml-api` also includes `jax`.
   - It wraps each framework call in a ROCTX range, so the kernels launched
     share `Correlation_ID` and `GUID` with the marker.
   - This is used to group the kernels under the operation that launched them.
@@ -19,7 +21,10 @@
     - The only identity available at the call, which is where a marker can be
       placed, is the compiled function.
   - Without an outer `jit`, each op is compiled and executed on its own when
-    Python reaches it (`x @ x`, `jax.numpy.sum`, …). That is eager dispatch.
+    Python reaches it. That is eager dispatch. On JAX 0.11.0 many `jax.numpy`
+    helpers are themselves jitted: `x @ x` marks `jax.jit.matmul` and
+    `jnp.sum` marks `jax.jit._reduce_sum`. `jax.lax.dot_general` marks
+    `jax.dot_general`.
 - Assumptions:
   - The HLD was planned by considering JAX 0.11.0, where `jax.jit` can be
     wrapped by intercepting `jaxlib._jax.PjitFunction`.
@@ -63,17 +68,17 @@
   `inject_roctx`.
 - `jax.jit` / `jax.pmap` / `jax.shard_map` open a range around each compiled
   call.
-- Eager ops (no outer `jit`) open a range at primitive dispatch, named
-  `jax.{primitive}` (for example `jax.dot_general`). There is no `jax.eager`.
-  The primitive carries its own name at dispatch; we prefix `jax.`. We do not
-  ship a list of primitive names.
+- Eager ops (no outer `jit`) open a range at the call that actually runs.
+  When that call is a jitted helper, the marker is `jax.jit.<helper>` rather
+  than `jax.{primitive}`. There is no `jax.eager`. `jax.lax.dot_general`
+  marks `jax.dot_general`.
 - A nested or inner call does not open a second range; its kernels stay under
   the outer marker.
   - JAX compiles nested `jit` into the outer module, so the outer call is one
     `Execute`.
   - rocprofiler-compute emits one marker for that `Execute`. If an inner
     wrapper still runs while that range is open, it does not open another.
-- `Execute` runs inside the range, so kernels join to that marker.
+- `Execute` runs inside the range, so same-thread kernels join to that marker.
 
 ### At a glance
 
@@ -121,12 +126,17 @@
     dispatch.
   - Otherwise read the primitive's name from that call, push `jax.{name}` with
     the caller `file:line`, run the original dispatch (the one-op `Execute`),
-    then pop. `x @ x` therefore marks `jax.dot_general`; `jax.numpy.sum`
-    marks `jax.reduce_sum`.
+    then pop. On JAX 0.11.0 many `jax.numpy` helpers are themselves jitted,
+    so the `PjitFunction.__call__` range opens first and the primitive wrap
+    is skipped. `x @ x` marks `jax.jit.matmul`; `jnp.sum` marks
+    `jax.jit._reduce_sum`. They do not mark `jax.dot_general` or
+    `jax.reduce_sum`. `jax.lax.dot_general` marks `jax.dot_general`.
 - JAX dispatch is asynchronous: the callable returns before the GPU finishes
   ([Asynchronous dispatch](https://docs.jax.dev/en/latest/async_dispatch.html)).
   - The range encloses the host-side launch enqueue, not GPU completion.
-  - Those enqueues inherit the marker's correlation id.
+  - Same-thread enqueues inherit the marker's correlation id. An enqueue on
+    another thread does not. JAX kernels launched on a worker thread are not
+    attributed to the originating region.
   - `GUID` is the rocprofiler-sdk database/import identifier
     ([rocpd schema](https://github.com/ROCm/rocm-systems/blob/develop/projects/rocprofiler-sdk/source/lib/python/rocpd/README.md)).
     All marker and kernel rows from that instance share it.
@@ -193,8 +203,8 @@ train_step(w, x)                 # line 13
   - Kernels underneath sorted by total GPU time.
   - A per-operator summary table follows the tree.
 - A direct call to `matmul_relu` is its own root, `jax.jit.matmul_relu`.
-- An eager op in the same run is its own root, for example `jax.dot_general`,
-  with that op's kernels underneath.
+- An eager `jax.lax.dot_general` in the same run is its own root,
+  `jax.dot_general`. `x @ x` is `jax.jit.matmul`, not `jax.dot_general`.
 
 ```
 ================================================================================
@@ -218,13 +228,14 @@ jax.jit.train_step jax_workload.py:13 (calls: N, dispatches: M, total: T)
 - Extend the existing `--trace-ml-api` integration tests (Torch / Triton) with
   a JAX backend. Same profile → analyze path; no separate harness.
 - Those tests assert the following on a profiled workload:
-  - An outer `jax.jit` / `jax.pmap` / `jax.shard_map` call emits one range
-    `jax.jit.<fn>`, `jax.pmap.<fn>`, or `jax.shard_map.<fn>`. An outer eager
-    op emits `jax.{primitive}`. Nested or inner calls do not emit a second
-    range.
+  - GPU tests assert `|jax`, `jax.jit.train_step`, `jax.jit.matmul_relu`,
+    `jax.dot_general`, and nested skip. They do not assert `jax.pmap` /
+    `jax.shard_map` markers: those calls launch on worker threads, so the
+    kernels are not attributed to the originating region. Without any GPU
+    work under the region, it is skipped.
   - Kernels launched by that call appear under that marker, with the caller
     `file:line` and the call's dispatch count and GPU time.
-- Unit tests cover marker naming and the "range already open" skip, without a
+- Unit tests cover the jit, primitive, pmap, and shard_map wraps without a
   GPU workload.
 - **Security.** Same in-process `inject_roctx` injector as the other backends.
   Analysis reads the trace files the workload produced.
@@ -237,6 +248,13 @@ Limitations:
 - This wrap list is planned coverage, not a closed inventory of every GPU
   launch. Other JAX or XLA paths may still enqueue kernels without a
   `jax.*` marker; those cases need to be confirmed on real traces.
+- JAX kernels launched on a worker thread are not attributed to the
+  originating region.
+- Auto-tuning and non-deterministic workloads cause pass-marker mismatches
+  in multi-pass collection.
+- GPU tests do not assert `jax.pmap` / `jax.shard_map` markers. Those calls
+  launch on worker threads, so the kernels are not attributed to the
+  originating region. Without any GPU work under the region, it is skipped.
 
 Design trade-offs:
 
