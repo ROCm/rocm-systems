@@ -384,7 +384,7 @@ if(TARGET consan_hsa_runner)
             if(gpu STREQUAL "gfx942")
                 set(_config gfx942_cdna3_kmd)
             elseif(gpu STREQUAL "gfx950")
-                set(_config gfx950_mi355x_kmd)
+                set(_config gfx950_mi350x_kmd)
             elseif(gpu STREQUAL "gfx1100")
                 set(_config gfx1100_w7900)
             elseif(gpu STREQUAL "gfx1201")
@@ -517,6 +517,11 @@ if(TARGET consan_hsa_runner)
                         endforeach()
                     endforeach()
                 endif()
+                foreach(_scenario IN LISTS _uniform_store_cases)
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                        ${_scenario} ${_threads} production analysis
+                    )
+                endforeach()
                 foreach(
                     _fixture
                     IN
@@ -580,6 +585,9 @@ if(TARGET consan_hsa_runner)
                         endforeach()
                     endforeach()
                 endforeach()
+                consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                    wide_dual_b32_normal_collision ${_wave_size} production analysis
+                )
                 foreach(_peer IN ITEMS overlap adjacent disjoint)
                     consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
                         wide_b8_${_peer} ${_threads} production analysis

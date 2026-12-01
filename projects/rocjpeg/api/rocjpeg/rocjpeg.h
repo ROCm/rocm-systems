@@ -158,7 +158,10 @@ typedef struct {
                            Set all four coordinates to 0 to decode the full image. Otherwise the rectangle must lie
                            within the image, 0 <= left < right <= width and 0 <= top < bottom <= height, where right
                            and bottom are exclusive; the decode functions return ROCJPEG_STATUS_INVALID_PARAMETER
-                           for any other rectangle. */
+                           for any other rectangle. For ROCJPEG_OUTPUT_NATIVE and ROCJPEG_OUTPUT_YUV_PLANAR output of
+                           an image with subsampled chroma, the chroma of the output starts with the chroma sample
+                           that covers the left column and the top row of the rectangle, also when left or top is
+                           odd. */
     struct {
         uint32_t width; /**< Target width of the picture to be resized. */
         uint32_t height; /**< Target height of the picture to be resized. */
@@ -317,7 +320,9 @@ typedef struct {
     uint32_t min_height; /**< Minimum supported image height in pixels. */
     uint32_t max_width; /**< Maximum supported image width in pixels. */
     uint32_t max_height; /**< Maximum supported image height in pixels. */
-    uint32_t subsampling_mask; /**< Supported chroma subsamplings; each bit represents a RocJpegChromaSubsampling enum. */
+    uint32_t subsampling_mask; /**< Supported chroma subsamplings; each bit represents a RocJpegChromaSubsampling enum.
+                                    For ROCJPEG_CSS_440, only images whose luma (Y) sampling factors are 1x2 are
+                                    supported, not those with 2x2 luma sampling (see rocJpegGetImageInfo()). */
     uint32_t output_format_mask; /**< Output formats supported for every subsampling in subsampling_mask;
                                       each bit represents a RocJpegOutputFormat enum. */
     uint32_t hw_rgb_subsampling_mask; /**< Chroma subsamplings for which the output formats in hw_rgb_output_format_mask
@@ -372,8 +377,19 @@ RocJpegStatus ROCJPEGAPI rocJpegDestroy(RocJpegHandle handle);
  * specified by the `jpeg_stream_handle`. The information is stored in the provided output parameters `num_components`,
  * `subsampling`, `widths`, and `heights`.
  *
+ * The width and height of a subsampled chroma component are rounded up, as the JPEG standard (ITU-T T.81) defines
+ * them. For example, for ROCJPEG_CSS_420, widths[1] and widths[2] are (widths[0] + 1) / 2, and heights[1] and
+ * heights[2] are (heights[0] + 1) / 2: with an odd width or height, the last chroma column or row covers only the
+ * last column or row of the image.
+ *
  * This function does not wait for decodes running on the same `handle`, so it can be called from another thread
  * while a decode is in progress, for example to prepare the next batch of images.
+ *
+ * An image whose luma (Y) sampling factors are 2x2 and whose chroma (Cb and Cr) sampling factors are 2x1
+ * (horizontal x vertical) is reported as ROCJPEG_CSS_440, with the chroma at full width and half height. This
+ * sampling layout is not supported by the decode functions: rocJpegDecode() and rocJpegDecodeAsync() return
+ * ROCJPEG_STATUS_JPEG_NOT_SUPPORTED for such an image, and rocJpegDecodeBatched() and rocJpegDecodeBatchedAsync()
+ * for a batch that contains one. 4:4:0 images whose luma sampling factors are 1x2 (Cb and Cr 1x1) are supported.
  *
  * @param handle The handle to the RocJpegDecoder instance.
  * @param jpeg_stream_handle The handle to the RocJpegStream instance representing the JPEG image.
