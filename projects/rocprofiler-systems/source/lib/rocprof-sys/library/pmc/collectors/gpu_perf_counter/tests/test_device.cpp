@@ -543,10 +543,9 @@ TEST_F(SdkPmcDeviceTest, RawCounterSampleIsIntervalDelta)
     const enabled_metrics enabled{ {} };
     for(size_t i = 0; i < k_waves_interval.size(); ++i)
     {
-        auto const value =
-            find_value(dev.sample_metrics(enabled, k_timestamps.at(i)), k_waves_id);
-        ASSERT_TRUE(value.has_value()) << "sample " << i;
-        EXPECT_DOUBLE_EQ(*value, k_waves_interval.at(i)) << "sample " << i;
+        SCOPED_TRACE(i);
+        expect_value(dev.sample_metrics(enabled, k_timestamps.at(i)), k_waves_id,
+                     k_waves_interval.at(i));
     }
 }
 
@@ -570,10 +569,9 @@ TEST_F(SdkPmcDeviceTest, ConstantDerivedCounterSampleIsItsValue)
     const enabled_metrics enabled{ {} };
     for(size_t i = 0; i < k_timestamps.size(); ++i)
     {
-        auto const value =
-            find_value(dev.sample_metrics(enabled, k_timestamps.at(i)), k_simd_num_id);
-        ASSERT_TRUE(value.has_value()) << "sample " << i;
-        EXPECT_DOUBLE_EQ(*value, k_simd_num) << "sample " << i;
+        SCOPED_TRACE(i);
+        expect_value(dev.sample_metrics(enabled, k_timestamps.at(i)), k_simd_num_id,
+                     k_simd_num);
     }
 }
 
@@ -620,11 +618,10 @@ TEST_F(SdkPmcDeviceTest, DerivedRatioCounterSampleIsEvaluatedOnIntervalDeltas)
     const enabled_metrics enabled{ {} };
     for(size_t i = 0; i < k_timestamps.size(); ++i)
     {
+        SCOPED_TRACE(i);
         auto const result = dev.sample_metrics(enabled, k_timestamps.at(i));
-        auto const value  = find_value(result, k_mfma_util_id);
-        ASSERT_TRUE(value.has_value()) << "sample " << i;
-        EXPECT_DOUBLE_EQ(*value, k_mfma_util_interval.at(i)) << "sample " << i;
-        EXPECT_EQ(result.size(), 1U) << "inputs must not be reported, sample " << i;
+        expect_value(result, k_mfma_util_id, k_mfma_util_interval.at(i));
+        EXPECT_EQ(result.size(), 1U) << "inputs must not be reported";
     }
 }
 
@@ -687,8 +684,8 @@ TEST_F(SdkPmcDeviceTest, RequestedInputWithTwoInstancesIsReportedAndReduced)
     }
 }
 
-// The SDK returns records only for the counters in the counter config, so a record of
-// any other counter is a broken invariant, not a value to drop.
+// The SDK returns records only for the counters in the counter config. A record of any
+// other counter fails the sample, so the collector disables the device.
 TEST_F(SdkPmcDeviceTest, RecordOfCounterOutsideTheConfigThrows)
 {
     constexpr counter_id_t  k_waves_id     = 10;
@@ -705,7 +702,7 @@ TEST_F(SdkPmcDeviceTest, RecordOfCounterOutsideTheConfigThrows)
     auto const            sample = [&dev, &enabled] {
         [[maybe_unused]] const auto& result = dev.sample_metrics(enabled, k_timestamp);
     };
-    EXPECT_THROW(sample(), std::logic_error);
+    EXPECT_THROW(sample(), std::runtime_error);
 }
 
 }  // namespace rocprofsys::pmc::collectors::gpu_perf_counter::testing

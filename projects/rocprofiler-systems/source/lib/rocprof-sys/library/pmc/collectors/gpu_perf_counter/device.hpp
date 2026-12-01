@@ -299,7 +299,7 @@ private:
         auto const itr = m_record_roles.find(counter_id);
         if(itr == m_record_roles.end())
         {
-            throw std::logic_error(fmt::format(
+            throw std::runtime_error(fmt::format(
                 "GPU {}: record of counter {} that is not in the counter config",
                 m_agent->device_type_index, counter_id));
         }
