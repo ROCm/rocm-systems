@@ -154,9 +154,10 @@ __device__ __forceinline__ void leanBarSync(ncclLsaBarrierSession<ncclCoopCta>& 
 
 // `count` is the FULL element count (== base*nRanks, aligned by
 // ReduceGetCollByteCount). A warp-strided pack-unrolled loop (U outstanding
-// coalesced loads per source) with 2-way peer ILP and a source-0 prefetch of the
-// next tile, folding sources in ascending rank order. Remote loads are latency
-// bound, so even small messages need U loads in flight per thread.
+// coalesced loads per source) folds sources in ascending rank order, with
+// sources 1..3 loaded together (4-byte and wider types), the rest in pairs, and
+// a source-0 prefetch of the next tile. Remote loads are latency bound, so even
+// small messages need U loads in flight per thread.
 template <typename T>
 __device__ __forceinline__ void ginReduceBody(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t count, int root, struct ncclDevComm devComm, int redOp) {
   const int nRanks = devComm.nRanks;
@@ -184,7 +185,14 @@ __device__ __forceinline__ void ginReduceBody(ncclWindow_t sendwin, size_t sendo
   const size_t tile = (size_t)U * WARP;
   const size_t gridStride = nWarps * tile;
 
+  // ncclGetLsaPointer is linear in the peer, so peer 0 and the peer stride are resolved once.
+  // Called per source it reloads the window descriptor, which the compiler cannot hoist past the
+  // stores to the root, and waiting for that reload also drains the remote loads already in flight.
   const Pack* src0Base = (const Pack*)ncclGetLsaPointer(sendwin, sendoffset, 0) + myBaseP;
+  const size_t peerStride = (nRanks > 1)
+      ? (size_t)((const char*)ncclGetLsaPointer(sendwin, sendoffset, 1) - (const char*)ncclGetLsaPointer(sendwin, sendoffset, 0))
+      : 0;
+  auto srcBase = [&](int s) { return (const Pack*)((const char*)src0Base + (size_t)s * peerStride); };
   size_t wbase = warpId * tile;
   Pack seed[U];
   if (wbase + tile <= nPacks) {
@@ -201,9 +209,30 @@ __device__ __forceinline__ void ginReduceBody(ncclWindow_t sendwin, size_t sendo
         #pragma unroll
         for (int e = 0; e < VEC; e++) acc[u][e] = gin_sdma_reduce::preOp(redOp, seed[u].e[e], nRanks);
       int s = 1;
+      if constexpr (sizeof(T) >= 4) {
+        // Sources 1..3 load together, so a 4-rank tile costs one remote round trip. Narrower
+        // types spill past 128 VGPRs holding three tiles, so they keep the pairs below.
+        Pack t[3][U];
+        #pragma unroll
+        for (int k = 0; k < 3; k++)
+          if (k + 1 < nRanks) {
+            const Pack* sp = srcBase(k + 1) + p0;
+            #pragma unroll
+            for (int u = 0; u < U; u++) t[k][u] = sp[(size_t)u * WARP];
+          }
+        #pragma unroll
+        for (int k = 0; k < 3; k++)
+          if (k + 1 < nRanks)
+            #pragma unroll
+            for (int u = 0; u < U; u++)
+              #pragma unroll
+              for (int e = 0; e < VEC; e++)
+                acc[u][e] = gin_sdma_reduce::combine(redOp, acc[u][e], gin_sdma_reduce::preOp(redOp, t[k][u].e[e], nRanks));
+        s = 4;
+      }
       for (; s + 1 < nRanks; s += 2) {
-        const Pack* sa = (const Pack*)ncclGetLsaPointer(sendwin, sendoffset, s)     + myBaseP + p0;
-        const Pack* sb = (const Pack*)ncclGetLsaPointer(sendwin, sendoffset, s + 1) + myBaseP + p0;
+        const Pack* sa = srcBase(s) + p0;
+        const Pack* sb = srcBase(s + 1) + p0;
         Pack ta[U], tb[U];
         #pragma unroll
         for (int u = 0; u < U; u++) ta[u] = sa[(size_t)u * WARP];
@@ -221,7 +250,7 @@ __device__ __forceinline__ void ginReduceBody(ncclWindow_t sendwin, size_t sendo
             acc[u][e] = gin_sdma_reduce::combine(redOp, acc[u][e], gin_sdma_reduce::preOp(redOp, tb[u].e[e], nRanks));
       }
       for (; s < nRanks; s++) {
-        const Pack* sp = (const Pack*)ncclGetLsaPointer(sendwin, sendoffset, s) + myBaseP + p0;
+        const Pack* sp = srcBase(s) + p0;
         Pack t[U];
         #pragma unroll
         for (int u = 0; u < U; u++) t[u] = sp[(size_t)u * WARP];
@@ -250,12 +279,31 @@ __device__ __forceinline__ void ginReduceBody(ncclWindow_t sendwin, size_t sendo
       for (int u = 0; u < U; u++) {
         const size_t pk = wbase + (size_t)u * WARP + (size_t)lane;
         if (pk >= nPacks) continue;
-        Pack v = ((const Pack*)ncclGetLsaPointer(sendwin, sendoffset, 0))[myBaseP + pk];
+        // The first FLAT sources' loads are issued before the first combine, so they share one
+        // round trip. Wider batches spill for 1-byte types. Behind a branch, types narrower than
+        // 4 bytes wait for each load in turn, so they load unconditionally (fewer ranks reload the
+        // last source); for wider types the compiler turns that form into dependent selects.
+        constexpr int FLAT = 4;
+        Pack t[FLAT];
+        #pragma unroll
+        for (int k = 0; k < FLAT; k++) {
+          if constexpr (sizeof(T) >= 4) {
+            if (k < nRanks) t[k] = srcBase(k)[pk];
+          } else {
+            t[k] = srcBase(k < nRanks ? k : nRanks - 1)[pk];
+          }
+        }
         T acc[VEC];
         #pragma unroll
-        for (int e = 0; e < VEC; e++) acc[e] = gin_sdma_reduce::preOp(redOp, v.e[e], nRanks);
-        for (int s = 1; s < nRanks; s++) {
-          Pack vs = ((const Pack*)ncclGetLsaPointer(sendwin, sendoffset, s))[myBaseP + pk];
+        for (int e = 0; e < VEC; e++) acc[e] = gin_sdma_reduce::preOp(redOp, t[0].e[e], nRanks);
+        #pragma unroll
+        for (int k = 1; k < FLAT; k++)
+          if (k < nRanks)
+            #pragma unroll
+            for (int e = 0; e < VEC; e++)
+              acc[e] = gin_sdma_reduce::combine(redOp, acc[e], gin_sdma_reduce::preOp(redOp, t[k].e[e], nRanks));
+        for (int s = FLAT; s < nRanks; s++) {
+          Pack vs = srcBase(s)[pk];
           #pragma unroll
           for (int e = 0; e < VEC; e++)
             acc[e] = gin_sdma_reduce::combine(redOp, acc[e], gin_sdma_reduce::preOp(redOp, vs.e[e], nRanks));
