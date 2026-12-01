@@ -44,7 +44,7 @@ Panel Config:
         value: Value
         unit: Unit
       metric:
-        AI L0:
+        AI GL0:
           value: SUM($wave_size * (SQ_INSTS_VALU_sum - SQ_WMMA_VALU_INSTS_sum) + 8192 * SQ_WMMA_VALU_INSTS_sum) / (128 * SUM(TCP_REQ_sum))
           unit: FLOPs/Byte
         AI LDS:
@@ -90,7 +90,7 @@ Panel Config:
       includes requests the Infinity Cache serves. The counters cannot separate
       them, so this can be higher than true VRAM traffic and can exceed the
       measured VRAM peak.
-    AI L0: >-
+    AI GL0: >-
       Arithmetic intensity relative to GL0 (TCP) requests, at 128 bytes per
       TCP_REQ as an upper bound on GL0 bytes. The FLOP numerator is the VALU
       FLOPs excluding the WMMA instructions already counted in SQ_INSTS_VALU,
