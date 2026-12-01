@@ -99,17 +99,18 @@ static ncclResult_t ncclAllReduceDdaIpcTyped(const void* sendbuff, void* recvbuf
     treeOk && dda::common::ddaAllReduceTreeIpcStagesInKernel(sizeBytes, ddaAllReduceTreeIpcKernelCopyMaxBytes(comm));
   if (treeCopyInKernel) {
     if (inPlace) {
-      launch(dda::common::ddaAllReduceTreeIpc<T, kDdaNranks, false, true, true>);
+      launch(
+        dda::common::ddaAllReduceTreeIpc<T, kDdaNranks, /*hasAcc=*/false, /*kCopyInKernel=*/true, /*kInPlace=*/true>);
     } else {
-      launch(dda::common::ddaAllReduceTreeIpc<T, kDdaNranks, false, true>);
+      launch(dda::common::ddaAllReduceTreeIpc<T, kDdaNranks, /*hasAcc=*/false, /*kCopyInKernel=*/true>);
     }
   } else if (treeOk) {
     CUDACHECK(cudaMemcpyAsync(comm->ddaScratch, sendbuff, count * sizeof(T), cudaMemcpyDeviceToDevice, stream));
-    launch(dda::common::ddaAllReduceTreeIpc<T, kDdaNranks, false>);
+    launch(dda::common::ddaAllReduceTreeIpc<T, kDdaNranks, /*hasAcc=*/false>);
   } else if (inPlace) {
-    launch(dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, false, true>);
+    launch(dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, /*hasAcc=*/false, /*kInPlace=*/true>);
   } else {
-    launch(dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, false>);
+    launch(dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, /*hasAcc=*/false>);
   }
 
   CUDACHECK(cudaGetLastError());

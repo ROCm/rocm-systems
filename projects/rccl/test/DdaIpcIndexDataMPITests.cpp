@@ -360,8 +360,12 @@ TEST_F(DdaIpcMPI_IndexData, ReduceScatter) {
 
 // Cap 0 and 2 MiB, out of place then in place, sizes around the flat/tree split and the cap; rounds rotate the order.
 TEST_F(DdaIpcMPI_IndexData, AllReduceTreeStaging) {
-  const std::string skip =
-    mpiCoordinatedSkipReason(rcclCeAllReduceEnabled(getActiveCommunicator()), "CE AllReduce routes away from DDA IPC");
+  const ncclComm* comm = getActiveCommunicator();
+  // The env cap wins over the table cap ScopedTreeKernelCopyCap sets, so both rounds would take the same path.
+  const bool capNotSteerable =
+    comm->archThresholds == nullptr || std::getenv("RCCL_DDA_AR_TREE_KERNEL_COPY_MAX_BYTES") != nullptr;
+  const std::string skip = mpiCoordinatedSkipReason(rcclCeAllReduceEnabled(comm) || capNotSteerable,
+                                                    "CE AllReduce or the env routes away from the staging cap");
   if (!skip.empty()) {
     GTEST_SKIP() << skip;
   }
