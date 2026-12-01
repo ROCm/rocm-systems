@@ -91,6 +91,7 @@ jobs:
           sparse-checkout: |
             projects/hipfile
             .github/workflows
+          persist-credentials: false
       - name: Authenticating to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -330,6 +331,25 @@ jobs:
       contents: read
       packages: read
     uses: ./.github/workflows/hipfile-iwyu.yml
+    with:
+      ci_image: ${{ needs.Precheck.outputs.default_ci_image }}
+
+  # Builds the API documentation with Doxygen, which fails on any Doxygen
+  # warning, and checks that the PDF builds. Compiler- and
+  # standard-independent, so run once against a single fixed image.
+  doxygen:
+    if: >-
+      ${{
+        !cancelled() && (
+          needs.build_CI_image.result == 'success' ||
+          needs.build_CI_image.result == 'skipped'
+        )
+      }}
+    needs: [Precheck, build_CI_image]
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/hipfile-doxygen.yml
     with:
       ci_image: ${{ needs.Precheck.outputs.default_ci_image }}
 

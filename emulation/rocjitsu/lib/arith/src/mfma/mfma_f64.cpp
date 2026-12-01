@@ -94,39 +94,63 @@ uint64_t step_fma64_gfx950(uint64_t a, uint64_t b, uint64_t c) {
   return bit_cast<uint64_t>(__builtin_fma(as_double(a), as_double(b), as_double(c)));
 }
 
+// Keep exact and source-abs stack buffers out of the SIMD dispatch prologue.
 template <int M, int Batch>
-int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
-                    const uint32_t *const *b, const uint32_t *const *c) {
+[[gnu::noinline]] void evaluate_gfx950_loose_abs(uint64_t flags, uint64_t neg, uint64_t abs_mask,
+                                                 uint32_t *const *d, const uint32_t *const *a,
+                                                 const uint32_t *const *b,
+                                                 const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE);
-  if (int error = validate(flags, controls & ~0x3fULL,
-                           kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
-    return error;
+  constexpr int Outputs = 2 * M * M * Batch / 64;
+  uint32_t abs_a_hi[64], abs_b_hi[64], abs_c_hi[Outputs / 2][64];
+  const uint32_t *abs_a_ptrs[2] = {a[0], a[1]};
+  const uint32_t *abs_b_ptrs[2] = {b[0], b[1]};
+  const uint32_t *abs_c_ptrs[Outputs];
+  for (int reg = 0; reg < Outputs; ++reg) {
+    abs_c_ptrs[reg] = c[reg];
   }
-  if (reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  const uint64_t neg = controls & 7ULL;
-  const uint64_t abs_mask = (controls >> 3) & 7ULL;
-  const bool qualified = neg == 0 && abs_mask <= 4;
-  if (!qualified &&
-      (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-  if ((!is_exact(flags) || !qualified) && abs_mask == 0) {
-#if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
-      dense_f64_x86_64_v4<M, Batch>(neg, d, a, b, c);
-      return RJ_ARITH_SUCCESS;
+  if (abs_mask & 1) {
+    for (int lane = 0; lane < 64; ++lane) {
+      abs_a_hi[lane] = a[1][lane] & 0x7fffffffU;
     }
+    abs_a_ptrs[1] = abs_a_hi;
+  }
+  if (abs_mask & 2) {
+    for (int lane = 0; lane < 64; ++lane) {
+      abs_b_hi[lane] = b[1][lane] & 0x7fffffffU;
+    }
+    abs_b_ptrs[1] = abs_b_hi;
+  }
+  if (abs_mask & 4) {
+    for (int reg = 0; reg < Outputs; reg += 2) {
+      for (int lane = 0; lane < 64; ++lane) {
+        abs_c_hi[reg / 2][lane] = c[reg + 1][lane] & 0x7fffffffU;
+      }
+      abs_c_ptrs[reg + 1] = abs_c_hi[reg / 2];
+    }
+  }
+  const uint32_t *const *pa = (abs_mask & 1) ? abs_a_ptrs : a;
+  const uint32_t *const *pb = (abs_mask & 2) ? abs_b_ptrs : b;
+  const uint32_t *const *pc = (abs_mask & 4) ? abs_c_ptrs : c;
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    dense_f64_x86_64_v4<M, Batch>(neg, d, pa, pb, pc);
+    return;
+  }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
-      dense_f64_x86_64_v3<M, Batch>(neg, d, a, b, c);
-      return RJ_ARITH_SUCCESS;
-    }
-#endif
+  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    dense_f64_x86_64_v3<M, Batch>(neg, d, pa, pb, pc);
+    return;
   }
+#endif
+  dense_f64_kernel<M, Batch, 64>(neg, d, pa, pb, pc);
+}
+
+template <int M, int Batch>
+[[gnu::noinline]] void evaluate_gfx950_exact(uint64_t neg, uint64_t abs_mask, uint32_t *const *d,
+                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *const *c) {
   constexpr int Outputs = 2 * M * M * Batch / 64;
   constexpr int groups = 64 / M;
   constexpr int batch_groups = (64 + M * M - 1) / (M * M);
@@ -172,6 +196,48 @@ int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const
       d[reg + 1][lane] = uint32_t(bits >> 32);
     }
   }
+}
+
+template <int M, int Batch>
+int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
+                    const uint32_t *const *b, const uint32_t *const *c) {
+  using namespace rocjitsu::arith;
+  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+  if (int error = validate(flags, controls & ~0x3fULL,
+                           kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
+    return error;
+  }
+  if (reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  const uint64_t neg = controls & 7ULL;
+  const uint64_t abs_mask = (controls >> 3) & 7ULL;
+  const bool qualified = neg == 0 && abs_mask <= 4;
+  if (!qualified &&
+      (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  }
+  if (!is_exact(flags) || !qualified) {
+    if (abs_mask == 0) {
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+      if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+        dense_f64_x86_64_v4<M, Batch>(neg, d, a, b, c);
+        return RJ_ARITH_SUCCESS;
+      }
+#endif
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+      if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+        dense_f64_x86_64_v3<M, Batch>(neg, d, a, b, c);
+        return RJ_ARITH_SUCCESS;
+      }
+#endif
+      dense_f64_kernel<M, Batch, 64>(neg, d, a, b, c);
+      return RJ_ARITH_SUCCESS;
+    }
+    evaluate_gfx950_loose_abs<M, Batch>(flags, neg, abs_mask, d, a, b, c);
+    return RJ_ARITH_SUCCESS;
+  }
+  evaluate_gfx950_exact<M, Batch>(neg, abs_mask, d, a, b, c);
   return RJ_ARITH_SUCCESS;
 }
 
