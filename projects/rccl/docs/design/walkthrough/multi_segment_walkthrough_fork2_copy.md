@@ -91,7 +91,7 @@ The copy calls no `net_ib` function, and `net_ib` calls none of the copy's. They
 - `rcclIbGdrFlushOps` and `rcclIbGdrFlushOpsFor(net)` in `net.h`: one table of the six flag entry points per plugin. It returns `net_ib`'s set for `&ncclNetIb`, the copy's for `&ncclNetIbMseg` (HIP only), and `NULL` for every other net, including IB-CAST. It is `inline` because the host unit-test binaries compile `init.cc` without `transport/net.cc`.
 - Common helpers the copy includes unchanged: `ibvwrap.h`, `mlx5/mlx5dvwrap.h`, `socket.h`, `ib_gid_utils.h`, `net_ib_limits.h` (`MAX_IB_DEVS` and friends), `gin/gin_host.h`, `profiler/net_ib.h` and the core headers.
 
-State is not shared: the copy has its own device table (`IbMsegDevs`, `IbMsegNDevs`), merged devices, async and port recovery threads, MR cache and WQE latency globals. Anything outside the copy that reads `ncclIbDevs` sees only `net_ib`'s devices; that is why RAS skips its live-speed fixup on IB-MSEG.
+State is not shared: the copy has its own device table (`IbMsegDevs`, `IbMsegNDevs`), merged devices, async and port recovery threads, MR cache and WQE latency globals. The MR cache is sorted by address; as in develop, releasing an entry shifts the later entries down, so lookups still find the remaining ranges. Anything outside the copy that reads `ncclIbDevs` sees only `net_ib`'s devices; that is why RAS skips its live-speed fixup on IB-MSEG.
 
 ### Producing and re-syncing the copy
 
