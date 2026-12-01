@@ -209,8 +209,10 @@ connect_publisher(pid_t pid, const std::array<uint8_t, 16>& pinned, rcmf_session
             final_status = RCMF_PERMISSION_DENIED;
             continue;
         }
+        std::string path = root;
+        path.append("/").append(name);
         file_descriptor socket;
-        const int       status = connect_candidate(pid, root + "/" + name, socket, peer_mismatch);
+        const int       status = connect_candidate(pid, path, socket, peer_mismatch);
         if(status != RCMF_OK)
         {
             if(status != RCMF_NOT_FOUND) final_status = status;
