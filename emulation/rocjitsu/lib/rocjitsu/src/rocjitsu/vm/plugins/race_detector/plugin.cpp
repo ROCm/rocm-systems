@@ -306,9 +306,11 @@ void drain_wave_counters(WaveRaceState &state, rocjitsu::IsaFamily arch) {
 
 void register_global_load(WaveRaceState &rs, const InstructionSnapshot &instruction,
                           const amdgpu::VectorMemState &d, const amdgpu::Wavefront &wf,
-                          uint64_t result_lanes, const amdgpu::MemoryIssueInfo &issue) {
+                          uint64_t result_lanes, const amdgpu::MemoryIssueInfo &issue,
+                          amdgpu::VmemWriteback writeback) {
   const auto obligations = issue.counter_obligations();
-  const auto order = vgpr_writeback_order(memoryOrderForObligations(obligations), wf.cu().arch());
+  const VgprWriteOrder order{
+      vgpr_writeback_order(memoryOrderForObligations(obligations), wf.cu().arch()), writeback};
   std::vector<uint32_t> registers;
   if (result_lanes) {
     if (auto destinations = validated_load_destinations(d, wf)) {
@@ -337,8 +339,8 @@ routed_flat_issue_info(const amdgpu::MemoryAccessObservation &access,
     return std::nullopt;
   }
 
-  // On RDNA1 through RDNA3.5 a generic FLAT result needs both counter
-  // acknowledgments, even when all requesting lanes use one route.
+  // Preserve both issue domains on legacy RDNA. Result dependencies can be
+  // refined after routing.
   if (amdgpu::flat_requires_both_counters(arch) && access.active_lane_mask != 0 &&
       (access.is_load || access.request_lane_mask == 0)) {
     return decoded;
@@ -1051,22 +1053,26 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
     return;
   }
   const uint64_t shared_lanes = access.flat_local_lane_mask | access.flat_dds_lane_mask;
+  const bool dual_flat_access =
+      amdgpu::flat_access_requires_both_counters(arch, access.request_lane_mask, shared_lanes);
   if (routed && !access.is_load && amdgpu::flat_issues_both_counter_domains(arch) &&
-      !amdgpu::flat_requires_both_counters(arch) && access.active_lane_mask) {
+      !dual_flat_access && access.active_lane_mask) {
     routed = decoded->for_flat_memory_domains((access.active_lane_mask & ~shared_lanes) != 0,
                                               (access.active_lane_mask & shared_lanes) != 0);
   }
-  const bool split_results = routed && access.is_load &&
-                             !amdgpu::flat_requires_both_counters(arch) &&
+  const bool split_results = routed && access.is_load && !dual_flat_access &&
                              (amdgpu::flat_issues_both_counter_domains(arch) ||
                               (shared_lanes && (access.active_lane_mask & ~shared_lanes))) &&
                              !inst.data_as<amdgpu::VectorMemState>()->lds_dst;
+  const bool gfx10 = arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
   if (split_results) {
     const auto &state = *inst.data_as<amdgpu::VectorMemState>();
-    // GFX12 allocates both counter positions, even when only one route has lanes.
-    // Each destination lane completes with the pipeline that supplies its value.
+    // Keep both issue positions on fixed-domain targets. Each destination lane
+    // follows the pipeline that supplies its value.
     register_global_load(*rs, instruction, state, wf, state.exec_mask & ~shared_lanes,
-                         decoded->for_flat_memory_domains(true, false));
+                         decoded->for_flat_memory_domains(true, false),
+                         gfx10 ? amdgpu::VmemWriteback::GenericFlat
+                               : amdgpu::VmemWriteback::Ordinary);
     routed = decoded->for_flat_memory_domains(false, true);
     if (!(state.exec_mask & shared_lanes)) {
       const auto lds = routed->counter_obligations();
@@ -1078,14 +1084,13 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
   const auto &issue = routed ? *routed : *decoded;
   const auto obligations = issue.counter_obligations();
   const MemoryOrderClass memoryOrder = memoryOrderForObligations(obligations);
-  const bool gfx10 = arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
   const bool typed_vmem = amdgpu::has_ordered_vmem_reads(arch);
   VgprWriteOrder writeOrder{vgpr_writeback_order(memoryOrder, arch),
                             gfx10 && routed && access.is_load ? amdgpu::VmemWriteback::GenericFlat
                             : typed_vmem && memoryOrder == MemoryOrderClass::VMEM
                                 ? amdgpu::vmem_read_type(arch, inst.mnemonic())
                                 : amdgpu::VmemWriteback::Ordinary};
-  if (routed && access.is_load && amdgpu::flat_requires_both_counters(arch) &&
+  if (routed && access.is_load && dual_flat_access &&
       amdgpu::has_ordered_flat_lds_writeback(arch)) {
     writeOrder.flat_lds_lanes = shared_lanes;
   }

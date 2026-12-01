@@ -5,16 +5,16 @@
 
 from collections.abc import Sequence
 from dataclasses import replace
-from typing import Dict, Iterator, List, Optional, Set, Tuple
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 
 import numpy as np
 import pandas as pd
 
+from ml_api_tracing.analyze.call_tree_walk import iter_post_order, iter_pre_order
 from ml_api_tracing.analyze.definitions import (
     CallTreeForest,
     CallTreeNode,
     KernelStats,
-    NodeRollup,
 )
 from ml_api_tracing.analyze.errors import (
     KernelSequenceLengthMismatchError,
@@ -30,71 +30,14 @@ from ml_api_tracing.marker_format import split_operator_args
 from utils.utils_common import NS_TO_MS
 
 
-def rollup_node_stats(node: CallTreeNode) -> NodeRollup:
-    """Bottom-up rollup over this node and all descendants.
+def rollup_node_stats(node: CallTreeNode) -> None:
+    """Set the inclusive totals on this node and all its descendants.
 
-    Sets inclusive fields on node: kernel_launches, total_duration_ms,
-    min_dispatch_ns, max_dispatch_ns, mean_dispatch_ns.
-
-    Subtrees with no positive-duration dispatch leave min/max as None.
-    Mean is None only when there are no launches; zero-duration launches
-    contribute to the mean and can produce 0.
+    Min and max stay None without a positive-duration dispatch. Mean is None only
+    when there are no launches, and zero-duration launches count towards it.
     """
-    child_rollups = [rollup_node_stats(child) for child in node.children]
-    return _roll_up_from_child_rollups(node, child_rollups)
-
-
-def _roll_up_from_child_rollups(
-    node: CallTreeNode, child_rollups: Sequence[NodeRollup]
-) -> NodeRollup:
-    """Set node's inclusive fields from its kernels and its children's rollups.
-
-    The children's rollups are already complete, so the node does not walk its
-    descendants again. Kernels are added first, then each child in order.
-    """
-    launches = 0
-    total_duration_ns = 0.0
-    minimum_durations: List[float] = []
-    maximum_durations: List[float] = []
-
-    for stats in node.kernels.values():
-        launches += stats.launches
-        total_duration_ns += stats.total_duration_ns
-        if stats.min_duration_ns is not None:
-            minimum_durations.append(stats.min_duration_ns)
-        if stats.max_duration_ns is not None:
-            maximum_durations.append(stats.max_duration_ns)
-
-    for child_rollup in child_rollups:
-        launches += child_rollup.launches
-        total_duration_ns += child_rollup.total_duration_ns
-        if child_rollup.min_dispatch_ns is not None:
-            minimum_durations.append(child_rollup.min_dispatch_ns)
-        if child_rollup.max_dispatch_ns is not None:
-            maximum_durations.append(child_rollup.max_dispatch_ns)
-
-    node.kernel_launches = launches
-    node.total_duration_ms = total_duration_ns * NS_TO_MS
-    node.min_dispatch_ns = min(minimum_durations, default=None)
-    node.max_dispatch_ns = max(maximum_durations, default=None)
-    node.mean_dispatch_ns = total_duration_ns / launches if launches > 0 else None
-
-    return NodeRollup(
-        launches=launches,
-        total_duration_ns=total_duration_ns,
-        min_dispatch_ns=node.min_dispatch_ns,
-        max_dispatch_ns=node.max_dispatch_ns,
-    )
-
-
-def iter_call_tree_paths(
-    nodes: List[CallTreeNode], parent_path: Tuple[str, ...] = ()
-) -> Iterator[Tuple[CallTreeNode, Tuple[str, ...]]]:
-    """Yield each node depth-first with its operator path from the root."""
-    for node in nodes:
-        path = parent_path + (node.name,)
-        yield node, path
-        yield from iter_call_tree_paths(node.children, path)
+    for current in iter_post_order([node]):
+        _roll_up_from_children(current)
 
 
 def nest_marker_intervals(
@@ -244,12 +187,30 @@ def validate_all_markers_nested(
 def fold_identical_sibling_subtrees(
     nodes: List[CallTreeNode],
 ) -> List[CallTreeNode]:
-    """Merge siblings with matching operator, source location, backend,
-    kernel names, and child shape.
+    """Merge sibling subtrees of the same shape, at every level.
 
-    Returns new nodes sorted by total GPU duration. Does not mutate nodes.
+    Shape is the operator, location, backend, kernel names and set of child
+    shapes. Returns new nodes sorted by total GPU duration; nodes are not mutated.
     """
-    return [node for node, _rollup in _fold_siblings(nodes, {})]
+    shape_of = _subtree_shapes(nodes)
+    top = CallTreeNode(name="")
+    pending = [(top, nodes)]
+    while pending:
+        parent, siblings = pending.pop()
+        groups: Dict[int, List[CallTreeNode]] = {}
+        for sibling in siblings:
+            groups.setdefault(shape_of[id(sibling)], []).append(sibling)
+        for group in groups.values():
+            merged = _merge_group_node(group)
+            parent.children.append(merged)
+            pending.append((
+                merged,
+                [child for node in group for child in node.children],
+            ))
+    for node in iter_post_order([top]):
+        node.children.sort(key=lambda child: child.total_duration_ms, reverse=True)
+        _roll_up_from_children(node)
+    return top.children
 
 
 def copy_matched_operator_subtree(
@@ -264,16 +225,50 @@ def copy_matched_operator_subtree(
     descendant, including Torch, Triton and nested user regions.
     """
     matched_node_ids = {id(node) for node in matched_nodes}
+    copies = _copy_scoped_nodes(
+        [root for roots in forest.values() for root in roots], matched_node_ids
+    )
     subtree: CallTreeForest = {}
     for thread_id, roots in forest.items():
-        kept_roots: List[CallTreeNode] = []
-        for root in roots:
-            scoped_root = _copy_scoped_operator_node(root, matched_node_ids, set())
-            if scoped_root is not None:
-                kept_roots.append(scoped_root[0])
+        kept_roots = [copies[id(root)] for root in roots if id(root) in copies]
         if kept_roots:
             subtree[thread_id] = kept_roots
     return subtree
+
+
+def _roll_up_from_children(node: CallTreeNode) -> None:
+    """Set node's inclusive fields from its kernels and its children's fields.
+
+    The children's fields must already be complete. Kernels are added first,
+    then each child in order.
+    """
+    launches = 0
+    total_duration_ns = 0.0
+    minimum_durations: List[float] = []
+    maximum_durations: List[float] = []
+
+    for stats in node.kernels.values():
+        launches += stats.launches
+        total_duration_ns += stats.total_duration_ns
+        if stats.min_duration_ns is not None:
+            minimum_durations.append(stats.min_duration_ns)
+        if stats.max_duration_ns is not None:
+            maximum_durations.append(stats.max_duration_ns)
+
+    for child in node.children:
+        launches += child.kernel_launches
+        total_duration_ns += child.total_duration_ns
+        if child.min_dispatch_ns is not None:
+            minimum_durations.append(child.min_dispatch_ns)
+        if child.max_dispatch_ns is not None:
+            maximum_durations.append(child.max_dispatch_ns)
+
+    node.kernel_launches = launches
+    node.total_duration_ns = total_duration_ns
+    node.total_duration_ms = total_duration_ns * NS_TO_MS
+    node.min_dispatch_ns = min(minimum_durations, default=None)
+    node.max_dispatch_ns = max(maximum_durations, default=None)
+    node.mean_dispatch_ns = total_duration_ns / launches if launches > 0 else None
 
 
 def _optional_marker_file_name(value: object) -> Optional[str]:
@@ -434,13 +429,14 @@ def _overlapping_marker_error(
 
 def _launcher_thread_id_from_tree(node: CallTreeNode) -> Optional[str]:
     """Find the first launcher thread ID on this node or its descendants."""
-    if node.launcher_thread_id is not None:
-        return node.launcher_thread_id
-    for child in node.children:
-        found = _launcher_thread_id_from_tree(child)
-        if found is not None:
-            return found
-    return None
+    return next(
+        (
+            current.launcher_thread_id
+            for current in iter_pre_order([node])
+            if current.launcher_thread_id is not None
+        ),
+        None,
+    )
 
 
 def _interval_contains(node: CallTreeNode, start: float, end: float) -> bool:
@@ -454,19 +450,25 @@ def _deepest_containing_node(
     nodes: List[CallTreeNode], start: float, end: float
 ) -> Optional[CallTreeNode]:
     """Find the innermost marker that contains the worker's start and end times."""
-    for node in nodes:
-        if not _interval_contains(node, start, end):
-            continue
-        nested = _deepest_containing_node(node.children, start, end)
-        return nested if nested is not None else node
-    return None
+    deepest: Optional[CallTreeNode] = None
+    candidates = nodes
+    while True:
+        container = next(
+            (node for node in candidates if _interval_contains(node, start, end)),
+            None,
+        )
+        if container is None:
+            return deepest
+        deepest = container
+        candidates = container.children
 
 
 def _prune_cpu_only_call_tree_node(node: CallTreeNode) -> bool:
     """Drop CPU-only children. True if this node has kernel work."""
-    node.children = [
-        child for child in node.children if _prune_cpu_only_call_tree_node(child)
-    ]
+    for current in iter_post_order([node]):
+        current.children = [
+            child for child in current.children if child.kernels or child.children
+        ]
     return bool(node.kernels) or bool(node.children)
 
 
@@ -477,34 +479,27 @@ def _nested_invocation_keys(
     return {
         (node.thread_id or "", invocation_id)
         for roots in forest.values()
-        for node, _path in iter_call_tree_paths(roots)
+        for node in iter_pre_order(roots)
         for invocation_id in node.invocation_ids
     }
 
 
-def _subtree_shape_key(node: CallTreeNode, shape_keys: Dict[int, tuple]) -> tuple:
-    """Return a hashable key for a node's operator, location, kernels and children.
-
-    shape_keys caches finished keys by node id. A node is keyed once even when
-    its ancestors are folded at several levels.
-    """
-    shape_key = shape_keys.get(id(node))
-    if shape_key is None:
+def _subtree_shapes(roots: List[CallTreeNode]) -> Dict[int, int]:
+    """Map each node's id to a small integer that equal shapes share."""
+    shape_ids: Dict[tuple, int] = {}
+    shape_of: Dict[int, int] = {}
+    for node in iter_post_order(roots):
         line_number = "" if node.line_number is None else str(node.line_number)
-        child_keys = tuple(
-            sorted(_subtree_shape_key(child, shape_keys) for child in node.children)
-        )
-        kernel_names = tuple(sorted(node.kernels))
-        shape_key = (
+        shape = (
             node.name,
             node.file_name or "",
             line_number,
             node.backend or "",
-            kernel_names,
-            child_keys,
+            tuple(sorted(node.kernels)),
+            tuple(sorted({shape_of[id(child)] for child in node.children})),
         )
-        shape_keys[id(node)] = shape_key
-    return shape_key
+        shape_of[id(node)] = shape_ids.setdefault(shape, len(shape_ids))
+    return shape_of
 
 
 def _add_kernel_stats(
@@ -544,34 +539,15 @@ def _merge_args_invocations(
         destination.setdefault(args_blob, set()).update(recorded_invocation_ids)
 
 
-def _fold_siblings(
-    nodes: List[CallTreeNode], shape_keys: Dict[int, tuple]
-) -> List[Tuple[CallTreeNode, NodeRollup]]:
-    """Fold identical siblings; return each new node with its completed rollup."""
-    groups: Dict[tuple, List[CallTreeNode]] = {}
-    for node in nodes:
-        groups.setdefault(_subtree_shape_key(node, shape_keys), []).append(node)
-    folded = [
-        _merge_identical_sibling_group(group, shape_keys) for group in groups.values()
-    ]
-    folded.sort(key=lambda folded_node: folded_node[0].total_duration_ms, reverse=True)
-    return folded
-
-
-def _merge_identical_sibling_group(
-    group: List[CallTreeNode], shape_keys: Dict[int, tuple]
-) -> Tuple[CallTreeNode, NodeRollup]:
+def _merge_group_node(group: List[CallTreeNode]) -> CallTreeNode:
+    """Merge identical siblings into one node without children."""
     first = group[0]
     kernels: Dict[str, KernelStats] = {}
     for node in group:
         for kernel_name, stats in node.kernels.items():
             _add_kernel_stats(kernels, kernel_name, stats)
-    folded_children = _fold_siblings(
-        [child for node in group for child in node.children], shape_keys
-    )
     merged = CallTreeNode(
         name=first.name,
-        children=[child for child, _child_rollup in folded_children],
         kernels=kernels,
         file_name=first.file_name,
         line_number=first.line_number,
@@ -582,55 +558,50 @@ def _merge_identical_sibling_group(
     for node in group:
         merged.invocation_ids.update(node.invocation_ids)
         _merge_args_invocations(merged.args_invocations, node.args_invocations)
-    rollup = _roll_up_from_child_rollups(
-        merged, [child_rollup for _child, child_rollup in folded_children]
-    )
-    return merged, rollup
+    return merged
 
 
-def _copy_subtree(node: CallTreeNode) -> CallTreeNode:
-    """Copy a node and its descendants; the copies share the kernel stats."""
-    return replace(node, children=[_copy_subtree(child) for child in node.children])
+def _copy_scoped_nodes(
+    roots: List[CallTreeNode], matched_node_ids: Set[int]
+) -> Dict[int, CallTreeNode]:
+    """Copy the nodes that copy_matched_operator_subtree keeps.
 
-
-def _copy_scoped_operator_node(
-    node: CallTreeNode,
-    matched_node_ids: Set[int],
-    inherited_backends: Set[str],
-) -> Optional[Tuple[CallTreeNode, NodeRollup]]:
-    """Copy one node, keeping match kernels and in-scope descendant kernels.
-
-    Returns the copy with its completed rollup, or None when nothing under the
-    node is kept. Ancestors use the rollups of their kept children instead of
-    walking the copied descendants again.
+    Returns the copy of each kept root, keyed by the id of the original root.
+    The copies carry completed rollups.
     """
-    node_is_match = id(node) in matched_node_ids
-    if node_is_match and node.backend == USER_REGION_BACKEND:
-        copied_subtree = _copy_subtree(node)
-        return copied_subtree, rollup_node_stats(copied_subtree)
-    descendant_backends = inherited_backends
-    if node_is_match and node.backend is not None:
-        descendant_backends = set(inherited_backends)
-        descendant_backends.add(node.backend)
-    kept_children: List[Tuple[CallTreeNode, NodeRollup]] = []
-    for child in node.children:
-        scoped_child = _copy_scoped_operator_node(
-            child,
-            matched_node_ids,
-            descendant_backends,
+    # Top-down: decide which nodes keep their own kernels. A node does when it
+    # matches, sits under a matched user region, or has a backend that a matched
+    # ancestor brought into scope.
+    no_scope: Tuple[FrozenSet[str], bool] = (frozenset(), False)
+    scope: Dict[int, Tuple[FrozenSet[str], bool]] = {}
+    keeps_kernels: Dict[int, bool] = {}
+    for node in iter_pre_order(roots):
+        backends_in_scope, under_user_region = scope.pop(id(node), no_scope)
+        is_match = id(node) in matched_node_ids
+        under_user_region = under_user_region or (
+            is_match and node.backend == USER_REGION_BACKEND
         )
-        if scoped_child is not None:
-            kept_children.append(scoped_child)
-    backend_in_scope = node.backend is not None and node.backend in inherited_backends
-    keep_kernels = node_is_match or backend_in_scope
-    if not keep_kernels and not kept_children:
-        return None
-    copied_node = replace(
-        node,
-        children=[child for child, _child_rollup in kept_children],
-        kernels=node.kernels if keep_kernels else {},
-    )
-    rollup = _roll_up_from_child_rollups(
-        copied_node, [child_rollup for _child, child_rollup in kept_children]
-    )
-    return copied_node, rollup
+        keeps_kernels[id(node)] = (
+            is_match or under_user_region or node.backend in backends_in_scope
+        )
+        if is_match and node.backend is not None:
+            backends_in_scope = backends_in_scope | {node.backend}
+        if backends_in_scope or under_user_region:
+            for child in node.children:
+                scope[id(child)] = (backends_in_scope, under_user_region)
+    # Bottom-up: copy the kept nodes and roll up the copies. Entries are removed
+    # once their parent has used them.
+    copies: Dict[int, CallTreeNode] = {}
+    for node in iter_post_order(roots):
+        kept_children = [
+            copies.pop(id(child)) for child in node.children if id(child) in copies
+        ]
+        keeps = keeps_kernels.pop(id(node))
+        if not keeps and not kept_children:
+            continue
+        copy = replace(
+            node, children=kept_children, kernels=node.kernels if keeps else {}
+        )
+        _roll_up_from_children(copy)
+        copies[id(node)] = copy
+    return copies
