@@ -26,6 +26,8 @@ void SetBootstrapNranks(int nranks);
 void SetBootstrapIntResult(const int* values, int count);
 void SetFactoryCreateFail(bool fail);
 void SetFactoryNullHandles(bool nullHandles);
+// What gin_anvil_sdma_get_split_plan reports; the default is no split.
+void SetFactorySplitPlan(int segments, int queueCount, const int* slots);
 // my_host_id the plugin passed to the last gin_anvil_sdma_create.
 uint64_t GetFactoryHostId();
 // remote_hosts_ok the plugin passed to the last gin_anvil_sdma_create.

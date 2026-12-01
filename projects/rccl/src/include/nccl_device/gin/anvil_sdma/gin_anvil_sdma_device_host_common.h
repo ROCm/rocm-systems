@@ -15,7 +15,7 @@ struct ncclGinAnvilIpcBufEntry;
 #define NCCL_GIN_ANVIL_SDMA_NET_VERSION 115
 
 /** Must match host plugin and device kernel build; checked on device. */
-#define NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC 0xA6E17112u
+#define NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC 0xA6E17113u
 
 /** Default SDMA threshold (bytes). Transfers of at most this size use inlined IPC flat stores;
  *  larger transfers use direct Anvil SDMA. */
@@ -23,6 +23,9 @@ struct ncclGinAnvilIpcBufEntry;
 
 /** Default off until SDMA signal VA bind is stable on MI355; opt-in via NCCL_GIN_ANVIL_SDMA_FUSED_SIGNAL=1. */
 #define NCCL_GIN_ANVIL_SDMA_FUSED_SIGNAL_DEFAULT 0u
+
+/** Smallest put split across shared SDMA queues; NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES, 0 = never split. */
+#define NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES_DEFAULT (4u << 20)
 
 /** sdmaDirty is a uint64_t bitmask; one bit per (peer, channel) slot. */
 #define NCCL_GIN_ANVIL_SDMA_DIRTY_BITS 64
@@ -46,6 +49,10 @@ struct ncclGinAnvilSdmaGPUContext {
   int ipcTableCount;
   uintptr_t* signal_remote_addrs;  // [nRanks] peer signal region bases (GDA signal_raddrs pattern)
   uint32_t ipcSignalPeer;          // 1=shader IPC atomic signalPeer, 0=SDMA ATOMIC packet (default)
+  const int* splitSlots;           // [splitQueueCount] queueHandles index of each distinct queue
+  int splitQueueCount;
+  int splitSegments;               // queues one split put spans; <2 = never split
+  uint32_t splitMinBytes;          // smallest put that is split; 0 = never split
 };
 
 struct ncclGinAnvilSdmaMemHandle {

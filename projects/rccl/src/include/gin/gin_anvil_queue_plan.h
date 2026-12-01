@@ -7,8 +7,9 @@
 #ifndef _GIN_ANVIL_QUEUE_PLAN_H_
 #define _GIN_ANVIL_QUEUE_PLAN_H_
 
-// Which SDMA queues the GIN Anvil factory gives the GPUs on other hosts. Pure host code with no
-// Anvil dependency, so rccl-UnitTestsGinSdmaPolicy can pin it without a GPU.
+// Which SDMA queues the GIN Anvil factory gives the GPUs on other hosts, and how large puts are
+// split once those queues are shared. Pure host code with no Anvil dependency, so
+// rccl-UnitTestsGinSdmaPolicy can pin it without a GPU.
 
 #include <algorithm>
 #include <cstdint>
@@ -60,6 +61,41 @@ inline int ginAnvilPlanRemoteQueues(std::vector<uint64_t> remoteGpus, int localQ
   std::unordered_set<uint64_t> used;
   for (uint64_t gpu : remoteGpus) used.insert(shareOf[gpu]);
   return static_cast<int>(used.size());
+}
+
+// Most queues one split put spans. On 4P16G (16 ranks, 12 queues) 3 balances every queue; 6 and 12
+// measured slower, since each extra piece costs a descriptor and a quiet.
+constexpr int kGinAnvilMaxSplitSegments = 4;
+
+// How the device splits large puts once ranks share SDMA queues. handles is the factory's
+// [rank * numChannels + ch] table (nullptr where a rank has no queue). slots gets, for each distinct
+// queue in table order, the first index that names it: the device posts to handles[slot] and marks
+// dirty bit slot. Returns the queues one put spans, Q / gcd(nRanks, Q) for Q distinct queues, capped
+// at kGinAnvilMaxSplitSegments; with nRanks * that over Q pieces each, every queue carries the same
+// bytes in an all-to-all. Returns 1 with slots empty when Q divides nRanks, with more than one
+// channel (the dirty bit would no longer be the slot), or when a slot falls past the dirty mask.
+inline int ginAnvilPlanSplitPut(const std::vector<const void*>& handles, int nRanks, int numChannels, int dirtyBits,
+                                std::vector<int>& slots) {
+  slots.clear();
+  if (numChannels != 1 || nRanks < 2 || static_cast<int>(handles.size()) < nRanks) return 1;
+  std::unordered_set<const void*> seen;
+  for (int slot = 0; slot < nRanks; ++slot) {
+    const void* h = handles[static_cast<size_t>(slot)];
+    if (h != nullptr && seen.insert(h).second) slots.push_back(slot);
+  }
+  const int queues = static_cast<int>(slots.size());
+  int a = nRanks, b = queues;
+  while (b != 0) {
+    const int t = a % b;
+    a = b;
+    b = t;
+  }
+  const int segments = queues > 0 ? std::min(queues / a, kGinAnvilMaxSplitSegments) : 1;
+  if (segments < 2 || slots.back() >= dirtyBits) {
+    slots.clear();
+    return 1;
+  }
+  return segments;
 }
 
 #endif  // _GIN_ANVIL_QUEUE_PLAN_H_

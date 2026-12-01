@@ -4,7 +4,7 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// Host unit tests for the pure GIN Anvil-SDMA put-segmentation math in
+// Host unit tests for the pure GIN Anvil-SDMA put-segmentation and split math in
 // projects/rccl/src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma_put_policy.h.
 // These validate the exact loop that ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA>
 // drives on device -- the header is compiled here as plain host C++
@@ -130,6 +130,90 @@ TEST(GinPutSeg, DenseScanAroundCapMultiples) {
 // maxSeg == 0 is a caller error; guard returns 0 (no puts) rather than dividing.
 TEST(GinPutSeg, ZeroCapIsGuarded) {
   EXPECT_EQ(ginPutSegmentCount(1 * kGiB, 0), 0u);
+}
+
+// Pieces tile [0,bytes) in order, start on kGinSplitAlignBytes, and only trailing pieces are empty.
+TEST(GinSplitPut, PiecesTileThePut) {
+  const size_t sizes[] = {1, 4095, 4096, 4097, 3 * 4096 - 1, 4 * kMiB, 4 * kMiB + 1, 64 * kMiB / 3, 1 * kGiB + 7};
+  for (size_t bytes : sizes) {
+    for (size_t parts = 1; parts <= 4; ++parts) {
+      size_t next = 0;
+      bool sawEmpty = false;
+      for (size_t i = 0; i < parts; ++i) {
+        const PutSegment p = ginSplitPartAt(bytes, parts, i);
+        EXPECT_EQ(p.offset, next) << bytes << "/" << parts << " piece " << i;
+        EXPECT_EQ(p.offset % kGinSplitAlignBytes == 0 || p.offset == bytes, true);
+        if (p.bytes == 0) sawEmpty = true;
+        EXPECT_FALSE(sawEmpty && p.bytes != 0) << "non-empty piece after an empty one";
+        EXPECT_EQ(p.isFinal, p.offset + p.bytes >= bytes);
+        next = p.offset + p.bytes;
+      }
+      EXPECT_EQ(next, bytes) << bytes << "/" << parts;
+    }
+  }
+  EXPECT_EQ(ginSplitPartAt(4 * kMiB, 3, 0).bytes, 1400832u);
+  EXPECT_EQ(ginSplitPartAt(4 * kMiB, 0, 0).bytes, 0u);
+}
+
+// Over an all-to-all (every rank puts to every rank), the pieces load each pooled queue equally
+// when parts = queues / gcd(nRanks, queues), and the pieces of one put land on distinct queues.
+TEST(GinSplitPut, AllToAllLoadsEveryQueueEqually) {
+  const struct {
+    int nRanks;
+    int queues;
+    int parts;
+  } cases[] = {{16, 12, 3}, {6, 4, 2}, {9, 6, 2}, {13, 12, 12}, {24, 16, 2}};
+  for (const auto& c : cases) {
+    for (int rank = 0; rank < c.nRanks; ++rank) {
+      std::vector<int> load(c.queues, 0);
+      for (int peer = 0; peer < c.nRanks; ++peer) {
+        std::vector<bool> used(c.queues, false);
+        for (int s = 0; s < c.parts; ++s) {
+          const int q = ginSplitQueueIndex(peer, rank, c.nRanks, c.queues, s);
+          ASSERT_GE(q, 0);
+          ASSERT_LT(q, c.queues);
+          EXPECT_FALSE(used[q]) << "rank " << rank << " peer " << peer << " reuses queue " << q;
+          used[q] = true;
+          ++load[q];
+        }
+      }
+      for (int q = 0; q < c.queues; ++q) {
+        EXPECT_EQ(load[q], c.nRanks * c.parts / c.queues) << c.nRanks << " ranks, queue " << q;
+      }
+    }
+  }
+}
+
+// Capped below queues / gcd, the busiest queue still carries at most one piece more than the average.
+TEST(GinSplitPut, CappedPiecesStayNearlyBalanced) {
+  const int nRanks = 13, queues = 12, parts = 4;
+  std::vector<int> load(queues, 0);
+  for (int peer = 0; peer < nRanks; ++peer) {
+    for (int s = 0; s < parts; ++s) ++load[ginSplitQueueIndex(peer, 0, nRanks, queues, s)];
+  }
+  for (int q = 0; q < queues; ++q) {
+    EXPECT_GE(load[q], nRanks * parts / queues);
+    EXPECT_LE(load[q], nRanks * parts / queues + 1);
+  }
+}
+
+// Every sender uses the same pool index for piece s of its put to the peer rel ranks ahead, so
+// queues that drain in step carry pieces for distinct receivers instead of converging on a few.
+TEST(GinSplitPut, OneRoundSpreadsOverReceivers) {
+  const int nRanks = 16, queues = 12, parts = 3;
+  for (int rel = 0; rel < nRanks; ++rel) {
+    for (int s = 0; s < parts; ++s) {
+      std::vector<int> senders(nRanks, 0);
+      for (int rank = 0; rank < nRanks; ++rank) {
+        const int peer = (rank + rel) % nRanks;
+        EXPECT_EQ(ginSplitQueueIndex(peer, rank, nRanks, queues, s), (rel + s * nRanks) % queues);
+        ++senders[peer];
+      }
+      for (int p = 0; p < nRanks; ++p) EXPECT_EQ(senders[p], 1);
+    }
+  }
+  EXPECT_EQ(ginSplitQueueIndex(15, 0, 16, 12, 0), 3);
+  EXPECT_EQ(ginSplitQueueIndex(0, 5, 16, 12, 1), (11 + 16) % 12);
 }
 
 }  // namespace

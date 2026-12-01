@@ -2162,6 +2162,232 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_ThreadModeIgnoredDataLands) {
   expectSdmaModeDataLands(NCCL_GIN_RESOURCE_SHARING_THREAD);
 }
 
+// Split puts: 4 ranks on 3 queues (tags 10, 11, 12), slot 3 sharing slot 0's queue as a remote GPU
+// shares a set past the engine count. Rank 1 splits puts of at least kSplitBytes into 3 pieces.
+constexpr int kSplitRanks = 4;
+constexpr size_t kSplitBytes = 3 * gin_sdma::kGinSplitAlignBytes;
+constexpr size_t kPiece = gin_sdma::kGinSplitAlignBytes;
+
+struct SplitEnv {
+  DeviceBuffer<uint8_t> src{kSplitBytes};
+  DeviceBuffer<uint8_t> dst{kSplitBytes};
+  DeviceBuffer<uint64_t> signals{2};
+  DeviceBuffer<uint64_t> dirty{1};
+  DeviceBuffer<uint64_t> counters{1};
+  DeviceBuffer<uintptr_t> sigAddrs{kSplitRanks};
+  DeviceBuffer<uintptr_t> remoteVas{kSplitRanks};
+  DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> q{3};
+  DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> row{kSplitRanks};
+  DeviceBuffer<int> slots{3};
+  DeviceBuffer<TemplateHarness> h{1};
+  TemplateHarness host{};
+
+  SplitEnv() {
+    src.zero();
+    dst.zero();
+    signals.zero();
+    dirty.zero();
+    counters.zero();
+    std::memset(&host, 0, sizeof(host));
+    host.ctx.layoutMagic = NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC;
+    host.ctx.numChannels = 1;
+    host.ctx.nRanks = kSplitRanks;
+    host.ctx.rank = 1;
+    host.ctx.sdmaDirty = dirty.ptr;
+    host.ctx.signals = signals.ptr;
+    host.ctx.nSignals = 2;
+    host.ctx.counters = counters.ptr;
+    host.ctx.nCounters = 1;
+    sigAddrs.copyFrom(std::vector<uintptr_t>(kSplitRanks, reinterpret_cast<uintptr_t>(signals.ptr)));
+    host.ctx.signal_remote_addrs = sigAddrs.ptr;
+
+    std::vector<sdma_anvil::SdmaQueueDeviceHandle> queues(3);
+    for (int i = 0; i < 3; ++i) queues[i].tag = 10 + i;
+    q.copyFrom(queues);
+    row.copyFrom(std::vector<sdma_anvil::SdmaQueueDeviceHandle*>{q.ptr, q.ptr + 1, q.ptr + 2, q.ptr});
+    host.ctx.queueHandles = reinterpret_cast<void**>(row.ptr);
+    slots.copyFrom(std::vector<int>{0, 1, 2});
+    host.ctx.splitSlots = slots.ptr;
+    host.ctx.splitQueueCount = 3;
+    host.ctx.splitSegments = 3;
+    host.ctx.splitMinBytes = kSplitBytes;
+
+    remoteVas.copyFrom(std::vector<uintptr_t>(kSplitRanks, reinterpret_cast<uintptr_t>(dst.ptr)));
+    host.dstMh.baseAddr = reinterpret_cast<uintptr_t>(dst.ptr);
+    host.dstMh.remote_vas = remoteVas.ptr;
+    host.srcMh.baseAddr = reinterpret_cast<uintptr_t>(src.ptr);
+    h.upload(host);
+    resetQuietCount();
+    resetThreadfenceCount();
+  }
+
+  unsigned long long polls(int index) {
+    sdma_anvil::SdmaQueueDeviceHandle handle{};
+    HIP_EXPECT(hipMemcpy(&handle, q.ptr + index, sizeof(handle), hipMemcpyDeviceToHost));
+    return handle.polls;
+  }
+};
+
+enum class SplitSignal { kNone, kWeak, kStrong };
+
+__global__ void kernelSplitPut(TemplateHarness* h, int peer, size_t bytes, SplitSignal signal, bool hasCounter) {
+  if (threadIdx.x != 0) return;
+  ncclGinCtx ginCtx{};
+  ginCtx.handle = &h->ctx;
+  ginCtx.nRanks = kSplitRanks;
+  ncclGinSignalDescriptor sig{};
+  sig.type = signal == SplitSignal::kNone ? NCCL_GIN_SIGNAL_TYPE_NONE : NCCL_GIN_SIGNAL_TYPE_INDEXED;
+  sig.indexedSignal.signalId = 0;
+  sig.isStrong = signal == SplitSignal::kStrong;
+  ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA>::call(
+      ginCtx, ncclCoopThread{}, peer, true, reinterpret_cast<ncclGinWindow_t>(&h->dstMh), 0,
+      reinterpret_cast<ncclGinWindow_t>(&h->srcMh), 0, bytes, sig, ncclGinSignalInc, 0, hasCounter, 0, false,
+      nullptr, cuda::thread_scope_system, cuda::thread_scope_system);
+}
+
+static sdma_anvil::SdmaStubLog recordSplitPut(SplitEnv& env, int peer, size_t bytes, SplitSignal signal,
+                                              bool hasCounter = false) {
+  StubRecordOnlyScope recordOnly;
+  EXPECT_TRUE(readStubLog().recordOnly);
+  kernelSplitPut<<<1, 1>>>(env.h.ptr, peer, bytes, signal, hasCounter);
+  HIP_EXPECT(hipGetLastError());
+  HIP_EXPECT(hipDeviceSynchronize());
+  return readStubLog();
+}
+
+static void expectPiece(const sdma_anvil::SdmaStubLog& log, unsigned i, const SplitEnv& env, int tag) {
+  const size_t off = i * kPiece;
+  EXPECT_EQ(log.calls[i].op, sdma_anvil::kSdmaStubPut) << "piece " << i;
+  EXPECT_EQ(log.calls[i].tag, tag) << "piece " << i;
+  EXPECT_EQ(log.calls[i].dst, static_cast<void*>(env.dst.ptr + off)) << "piece " << i;
+  EXPECT_EQ(log.calls[i].src, static_cast<void*>(env.src.ptr + off)) << "piece " << i;
+  EXPECT_EQ(log.calls[i].size, kPiece) << "piece " << i;
+}
+
+// Piece s of a put to the peer rel ranks ahead goes to pool index (rel + 4s) mod 3, and each
+// queue's own slot is marked dirty so Flush drains it. No signal, so nothing is quieted.
+TEST_F(GinAnvilSdmaTemplateTest, Put_SplitSpreadsPiecesOverPooledQueues) {
+  const struct {
+    int peer;
+    int tags[3];
+  } cases[] = {{3, {12, 10, 11}}, {2, {11, 12, 10}}, {1, {10, 11, 12}}};
+  for (const auto& c : cases) {
+    SCOPED_TRACE(::testing::Message() << "peer " << c.peer);
+    SplitEnv env;
+    const sdma_anvil::SdmaStubLog log = recordSplitPut(env, c.peer, kSplitBytes, SplitSignal::kNone);
+    ASSERT_EQ(log.count, 3U);
+    for (unsigned i = 0; i < 3; ++i) expectPiece(log, i, env, c.tags[i]);
+    EXPECT_EQ(env.dirty.download(), 0b111ULL);
+    EXPECT_EQ(readQuietCount(), 0ULL);
+  }
+}
+
+// A weak signal after a split put drains the queues the pieces went to, then signals.
+TEST_F(GinAnvilSdmaTemplateTest, Put_SplitWeakSignalDrainsItsQueuesFirst) {
+  SplitEnv env;
+  const sdma_anvil::SdmaStubLog log = recordSplitPut(env, 3, kSplitBytes, SplitSignal::kWeak);
+  ASSERT_EQ(log.count, 6U);
+  const int tags[3] = {12, 10, 11};
+  for (unsigned i = 0; i < 3; ++i) {
+    expectPiece(log, i, env, tags[i]);
+    EXPECT_EQ(log.calls[3 + i].op, sdma_anvil::kSdmaStubQuiet) << i;
+    EXPECT_EQ(log.calls[3 + i].tag, tags[i]) << i;
+  }
+  EXPECT_EQ(env.signals.copyTo()[0], 1ULL);
+  EXPECT_EQ(readThreadfenceCount(), 1ULL) << "signalPeer's release only";
+}
+
+// A counter also drains them, and keeps fenceBeforeSignal's system release.
+TEST_F(GinAnvilSdmaTemplateTest, Put_SplitCounterDrainsItsQueuesFirst) {
+  SplitEnv env;
+  const sdma_anvil::SdmaStubLog log = recordSplitPut(env, 2, kSplitBytes, SplitSignal::kNone, /*hasCounter=*/true);
+  ASSERT_EQ(log.count, 6U);
+  for (unsigned i = 3; i < 6; ++i) EXPECT_EQ(log.calls[i].op, sdma_anvil::kSdmaStubQuiet) << i;
+  EXPECT_EQ(env.counters.download(), 1ULL);
+  EXPECT_EQ(readThreadfenceCount(), 1ULL);
+}
+
+// A strong signal orders every earlier put to the peer, which may sit on any pooled queue, so it
+// drains the whole pool once instead of the pieces' queues.
+TEST_F(GinAnvilSdmaTemplateTest, Put_SplitStrongSignalDrainsThePool) {
+  SplitEnv env;
+  const sdma_anvil::SdmaStubLog log = recordSplitPut(env, 3, kSplitBytes, SplitSignal::kStrong);
+  ASSERT_EQ(log.count, 6U);
+  for (unsigned i = 0; i < 3; ++i) {
+    EXPECT_EQ(log.calls[3 + i].op, sdma_anvil::kSdmaStubQuiet) << i;
+    EXPECT_EQ(log.calls[3 + i].tag, 10 + static_cast<int>(i)) << i;
+  }
+  EXPECT_EQ(env.signals.copyTo()[0], 1ULL);
+}
+
+// Under splitMinBytes, or with splitting off (0), a put stays whole on the peer's own queue and
+// marks the peer's bit; slot 3 uses queue 10.
+TEST_F(GinAnvilSdmaTemplateTest, Put_SplitOnlyFromSplitMinBytes) {
+  for (const uint32_t minBytes : {static_cast<uint32_t>(kSplitBytes + 1), 0u}) {
+    SCOPED_TRACE(::testing::Message() << "splitMinBytes " << minBytes);
+    SplitEnv env;
+    env.host.ctx.splitMinBytes = minBytes;
+    env.h.upload(env.host);
+    const sdma_anvil::SdmaStubLog log = recordSplitPut(env, 3, kSplitBytes, SplitSignal::kNone);
+    ASSERT_EQ(log.count, 1U);
+    EXPECT_EQ(log.calls[0].tag, 10);
+    EXPECT_EQ(log.calls[0].size, kSplitBytes);
+    EXPECT_EQ(env.dirty.download(), 1ULL << 3);
+  }
+}
+
+// The copying stub moves the bytes, so the pieces must reassemble the whole buffer.
+__global__ void kernelFillPattern(uint8_t* buf, size_t n) {
+  for (size_t i = threadIdx.x; i < n; i += blockDim.x) buf[i] = static_cast<uint8_t>(i * 7 + 3);
+}
+
+TEST_F(GinAnvilSdmaTemplateTest, Put_SplitPiecesReassembleThePut) {
+  SplitEnv env;
+  kernelFillPattern<<<1, 256>>>(env.src.ptr, kSplitBytes);
+  syncAndCheck();
+  kernelSplitPut<<<1, 1>>>(env.h.ptr, 3, kSplitBytes, SplitSignal::kWeak, false);
+  syncAndCheck();
+  EXPECT_EQ(env.dst.copyTo(), env.src.copyTo());
+  EXPECT_EQ(env.signals.copyTo()[0], 1ULL);
+}
+
+// With the pool active, FlushAsync for any peer asks Wait to drain every pooled queue (each once,
+// though two slots share queue 10), since a split put marked the pool's bits, not the peer's.
+TEST_F(GinAnvilSdmaTemplateTest, FlushAsync_SplitPoolRequestDrainsEveryPooledQueue) {
+  SplitEnv env;
+  DeviceBuffer<ncclGinRequest_t> d_req(1);
+  d_req.zero();
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3);
+  syncAndCheck();
+  EXPECT_EQ(readRequest(d_req).channelMask, 0u) << "nothing dirty, nothing to wait for";
+
+  env.dirty.upload(1ULL << 0);
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3);
+  syncAndCheck();
+  const ncclGinAnvilSdmaRequest req = readRequest(d_req);
+  EXPECT_EQ(req.peer, nccl::gin::anvil::detail::kSdmaPoolPeer);
+  EXPECT_NE(req.channelMask, 0u);
+  EXPECT_EQ(req.target, nccl::gin::anvil::detail::kSdmaLiveTarget);
+  kernelWait<<<1, 1>>>(env.h.ptr, d_req.ptr, nullptr);
+  syncAndCheck();
+  for (int i = 0; i < 3; ++i) EXPECT_EQ(env.polls(i), 1ULL) << "queue " << 10 + i;
+}
+
+// A fused signal rides the last copy on one queue, so a fused put is never split.
+TEST_F(GinAnvilSdmaTemplateTest, Put_FusedSignalPutStaysWhole) {
+  if (!sdmaIsOss7()) {
+    GTEST_SKIP() << "fused SDMA signal needs SDMA_IS_OSS7";
+  }
+  SplitEnv env;
+  env.host.ctx.fusedSdmaSignal = 1;
+  env.h.upload(env.host);
+  const sdma_anvil::SdmaStubLog log = recordSplitPut(env, 3, kSplitBytes, SplitSignal::kWeak);
+  ASSERT_EQ(log.count, 1U);
+  EXPECT_EQ(log.calls[0].op, sdma_anvil::kSdmaStubPutSignal);
+  EXPECT_EQ(log.calls[0].tag, 10);
+  EXPECT_EQ(log.calls[0].size, kSplitBytes);
+}
+
 #endif  // NCCL_GIN_ANVIL_SDMA_ENABLE
 
 }  // namespace RcclUnitTesting

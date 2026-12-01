@@ -35,6 +35,8 @@ static_assert(sizeof(ncclGinAnvilSdmaRequest) <= sizeof(ncclGinRequest_t),
 
 // The request has room for one queue target, so a request spanning several channels waits on their live targets.
 static constexpr uint64_t kSdmaLiveTarget = ~0ULL;
+// Request peer for "every pooled queue" (splitPoolActive), always with kSdmaLiveTarget.
+static constexpr int kSdmaPoolPeer = -1;
 
 NCCL_DEVICE_INLINE bool anvilCtxValid(ncclGinAnvilSdmaGPUContext* rsCtx) {
   return rsCtx != nullptr && loadConst(&rsCtx->layoutMagic) == NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC;
@@ -150,6 +152,69 @@ NCCL_DEVICE_INLINE ::sdma_anvil::SdmaQueueDeviceHandle* queueHandle(ncclGinAnvil
   return loadConst(handles + peer * numCh + effCh);
 }
 
+// Puts are split across the pooled queues only once ranks share queues (the
+// factory leaves splitSegments at 1 otherwise) and splitMinBytes is nonzero.
+// While that holds, a put to one peer can sit on any pooled queue, so every
+// "queues to this peer" drain covers the whole pool.
+NCCL_DEVICE_INLINE bool splitPoolActive(ncclGinAnvilSdmaGPUContext* rsCtx) {
+  return loadConst(&rsCtx->splitSegments) > 1 && loadConst(&rsCtx->splitMinBytes) != 0 &&
+         loadConst(&rsCtx->splitSlots) != nullptr && loadConst(&rsCtx->queueHandles) != nullptr;
+}
+
+NCCL_DEVICE_INLINE int splitSegmentsFor(ncclGinAnvilSdmaGPUContext* rsCtx, size_t bytes) {
+  if (!splitPoolActive(rsCtx) || bytes < loadConst(&rsCtx->splitMinBytes)) return 1;
+  return loadConst(&rsCtx->splitSegments);
+}
+
+NCCL_DEVICE_INLINE ::sdma_anvil::SdmaQueueDeviceHandle* poolHandle(ncclGinAnvilSdmaGPUContext* rsCtx, int j,
+                                                                   int* slotOut = nullptr) {
+  auto** handles = (::sdma_anvil::SdmaQueueDeviceHandle**)loadConst(&rsCtx->queueHandles);
+  const int slot = loadConst(loadConst(&rsCtx->splitSlots) + j);
+  if (slotOut != nullptr) *slotOut = slot;
+  return loadConst(handles + slot);
+}
+
+NCCL_DEVICE_INLINE void quietPool(ncclGinAnvilSdmaGPUContext* rsCtx) {
+  const int nq = loadConst(&rsCtx->splitQueueCount);
+#pragma unroll 1
+  for (int j = 0; j < nq; ++j) {
+    if (auto* h = poolHandle(rsCtx, j)) ::sdma_anvil::quiet(*h);
+  }
+}
+
+// Posts one put as `parts` pieces on distinct pooled queues (gin_sdma::ginSplitQueueIndex),
+// each segmented to kGinPutSegBytes, and marks each queue's own dirty bit after its doorbell
+// so Flush drains it. With quietAfter the call also drains those queues, which is what a
+// weak signal or counter after a one-queue put gets from fenceBeforeSignal.
+NCCL_DEVICE_INLINE void splitPut(ncclGinAnvilSdmaGPUContext* rsCtx, int peer, char* dst, char* src, size_t bytes,
+                                 int parts, bool quietAfter) {
+  const int nRanks = loadConst(&rsCtx->nRanks);
+  const int rank = loadConst(&rsCtx->rank);
+  const int nq = loadConst(&rsCtx->splitQueueCount);
+  const size_t segMax = gin_sdma::kGinPutSegBytes;
+#pragma unroll 1
+  for (int part = 0; part < parts; ++part) {
+    const gin_sdma::PutSegment piece = gin_sdma::ginSplitPartAt(bytes, parts, part);
+    if (piece.bytes == 0) continue;
+    int slot = 0;
+    auto* h = poolHandle(rsCtx, gin_sdma::ginSplitQueueIndex(peer, rank, nRanks, nq, part), &slot);
+    if (h == nullptr) continue;
+    const size_t nSeg = gin_sdma::ginPutSegmentCount(piece.bytes, segMax);
+    for (size_t si = 0; si < nSeg; ++si) {
+      const gin_sdma::PutSegment seg = gin_sdma::ginPutSegmentAt(piece.bytes, segMax, si);
+      ::sdma_anvil::put(*h, dst + piece.offset + seg.offset, src + piece.offset + seg.offset, seg.bytes);
+    }
+    markSdmaDirty(rsCtx, slot, /*numCh=*/1, /*effCh=*/0);
+  }
+  if (!quietAfter) return;
+#pragma unroll 1
+  for (int part = 0; part < parts; ++part) {
+    if (gin_sdma::ginSplitPartAt(bytes, parts, part).bytes == 0) continue;
+    auto* h = poolHandle(rsCtx, gin_sdma::ginSplitQueueIndex(peer, rank, nRanks, nq, part));
+    if (h != nullptr) ::sdma_anvil::quiet(*h);
+  }
+}
+
 // Weak signals quiet only when this call itself posted SDMA: the signal orders
 // its own payload and nothing earlier. Pure IPC puts (A2A small messages) touch
 // no queue and skip quiet(). Strong signals take quietPeerQueues instead.
@@ -195,8 +260,13 @@ NCCL_DEVICE_INLINE bool skipFenceBeforeSignal(bool needSdmaQuiet, bool hasSignal
 // fenceBeforeStrongFusedSignal). The barrier does not use this path. It
 // reports no strong-signal support, so fenceFlush (quietOwnedSdmaDirtyBits,
 // then coop.sync()) plus a weak signal is the equivalent the barrier contract
-// requires.
+// requires. While puts are split (splitPoolActive) the queues to the peer are
+// the whole pool.
 NCCL_DEVICE_INLINE void quietPeerQueues(ncclGinAnvilSdmaGPUContext* rsCtx, int peer) {
+  if (splitPoolActive(rsCtx)) {
+    quietPool(rsCtx);
+    return;
+  }
   auto** handles = (::sdma_anvil::SdmaQueueDeviceHandle**)loadConst(&rsCtx->queueHandles);
   if (handles == nullptr) return;
   int numCh = loadConst(&rsCtx->numChannels);
@@ -348,6 +418,21 @@ NCCL_DEVICE_INLINE ncclResult_t drainChannels(ncclGinAnvilSdmaGPUContext* rsCtx,
 }
 
 template <bool HasTimeout>
+NCCL_DEVICE_INLINE ncclResult_t drainPool(ncclGinAnvilSdmaGPUContext* rsCtx, uint32_t* abortFlag, uint64_t startCycle,
+                                          uint64_t timeoutCycles) {
+  if (!splitPoolActive(rsCtx)) return ncclSuccess;
+  const int nq = loadConst(&rsCtx->splitQueueCount);
+  for (int j = 0; j < nq; ++j) {
+    auto* handle = poolHandle(rsCtx, j);
+    if (handle == nullptr) continue;
+    ncclResult_t ret =
+      waitFlushed<HasTimeout>(handle, ::sdma_anvil::quietTarget(*handle), abortFlag, startCycle, timeoutCycles);
+    if (ret != ncclSuccess) return ret;
+  }
+  return ncclSuccess;
+}
+
+template <bool HasTimeout>
 NCCL_DEVICE_INLINE ncclResult_t waitRequest(ncclGinCtx ctx, ncclGinRequest_t& request, uint32_t* abortFlag,
                                             uint64_t timeoutCycles) {
   auto& req = reinterpret_cast<ncclGinAnvilSdmaRequest&>(request);
@@ -355,7 +440,9 @@ NCCL_DEVICE_INLINE ncclResult_t waitRequest(ncclGinCtx ctx, ncclGinRequest_t& re
   ncclResult_t ret = ncclSuccess;
   if (req.channelMask != 0 && anvilCtxValid(rsCtx)) {
     uint64_t startCycle = HasTimeout ? clock64() : 0;
-    if (req.target == kSdmaLiveTarget) {
+    if (req.peer == kSdmaPoolPeer) {
+      ret = drainPool<HasTimeout>(rsCtx, abortFlag, startCycle, timeoutCycles);
+    } else if (req.target == kSdmaLiveTarget) {
       ret = drainChannels<HasTimeout>(rsCtx, req.peer, req.channelMask, abortFlag, startCycle, timeoutCycles);
     } else if (auto* handle = channelHandle(rsCtx, req.peer, __builtin_ctz(req.channelMask))) {
       ret = waitFlushed<HasTimeout>(handle, req.target, abortFlag, startCycle, timeoutCycles);
@@ -389,6 +476,8 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
     using nccl::gin::anvil::detail::queueHandle;
     using nccl::gin::anvil::detail::resolveRemotePeerVa;
     using nccl::gin::anvil::detail::signalPeer;
+    using nccl::gin::anvil::detail::splitPut;
+    using nccl::gin::anvil::detail::splitSegmentsFor;
     using nccl::gin::anvil::ipcPut;
     using nccl::utility::loadConst;
     bool hasSignal = signal.type != NCCL_GIN_SIGNAL_TYPE_NONE;
@@ -443,29 +532,38 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
             if (remoteSig != nullptr) sdmaFusedSignal = true;
           }
           if (sdmaFusedSignal && strongSignal) fenceBeforeStrongFusedSignal(rsCtx, peer);
-          issuedSdmaThisCall = true;
           __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
-          // The SDMA linear-copy count field is 30 bits (max 1 GiB), and a single
-          // fused copy+signal >=256 MiB stalls the engine on MI355X, so split any
-          // large put into <= kGinPutSegBytes (128 MiB) segments. The backend runs
-          // a single in-order SDMA queue per peer (numChannels forced to 1), so the
-          // fused signal on the FINAL segment (or the explicit SignalInc emitted
-          // below when the copy is not fused) still means the whole message landed.
-          // See gin_anvil_sdma_put_policy.h. A <=128 MiB put is one segment, so the
-          // common path is unchanged.
-          const size_t segMax = gin_sdma::kGinPutSegBytes;
-          const size_t nSeg = gin_sdma::ginPutSegmentCount(bytes, segMax);
-          for (size_t si = 0; si < nSeg; ++si) {
-            const gin_sdma::PutSegment seg = gin_sdma::ginPutSegmentAt(bytes, segMax, si);
-            void* segDst = static_cast<void*>(static_cast<char*>(dstAddr) + seg.offset);
-            void* segSrc = static_cast<void*>(static_cast<char*>(srcAddr) + seg.offset);
-            if (seg.isFinal && sdmaFusedSignal) {
-              ::sdma_anvil::putSignal(*handle, segDst, segSrc, seg.bytes, remoteSig);
-            } else {
-              ::sdma_anvil::put(*handle, segDst, segSrc, seg.bytes);
+          // A fused signal rides the last copy of one queue, so a fused put stays whole.
+          const int splitParts = sdmaFusedSignal ? 1 : splitSegmentsFor(rsCtx, bytes);
+          if (splitParts > 1) {
+            // A strong signal drains the whole pool below (quietPeerQueues), so only a weak
+            // signal or a counter needs this call's own queues drained here.
+            splitPut(rsCtx, peer, static_cast<char*>(dstAddr), static_cast<char*>(srcAddr), bytes, splitParts,
+                     (hasSignal || hasCounter) && !strongSignal);
+          } else {
+            issuedSdmaThisCall = true;
+            // The SDMA linear-copy count field is 30 bits (max 1 GiB), and a single
+            // fused copy+signal >=256 MiB stalls the engine on MI355X, so split any
+            // large put into <= kGinPutSegBytes (128 MiB) segments. The backend runs
+            // a single in-order SDMA queue per peer (numChannels forced to 1), so the
+            // fused signal on the FINAL segment (or the explicit SignalInc emitted
+            // below when the copy is not fused) still means the whole message landed.
+            // See gin_anvil_sdma_put_policy.h. A <=128 MiB put is one segment, so the
+            // common path is unchanged.
+            const size_t segMax = gin_sdma::kGinPutSegBytes;
+            const size_t nSeg = gin_sdma::ginPutSegmentCount(bytes, segMax);
+            for (size_t si = 0; si < nSeg; ++si) {
+              const gin_sdma::PutSegment seg = gin_sdma::ginPutSegmentAt(bytes, segMax, si);
+              void* segDst = static_cast<void*>(static_cast<char*>(dstAddr) + seg.offset);
+              void* segSrc = static_cast<void*>(static_cast<char*>(srcAddr) + seg.offset);
+              if (seg.isFinal && sdmaFusedSignal) {
+                ::sdma_anvil::putSignal(*handle, segDst, segSrc, seg.bytes, remoteSig);
+              } else {
+                ::sdma_anvil::put(*handle, segDst, segSrc, seg.bytes);
+              }
             }
+            markSdmaDirty(rsCtx, peer, loadConst(&rsCtx->numChannels), effectiveChannel(rsCtx, blockId));
           }
-          markSdmaDirty(rsCtx, peer, loadConst(&rsCtx->numChannels), effectiveChannel(rsCtx, blockId));
         }
       }
     }
@@ -753,6 +851,15 @@ struct ncclGinApi_FlushAsync<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
       uint64_t dirty =
         dirtyPtr == nullptr ? 0
                             : __scoped_atomic_load_n(dirtyPtr, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+      // A split put to this peer marked the pooled queues it used, not the peer's bit.
+      if (nccl::gin::anvil::detail::splitPoolActive(rsCtx)) {
+        if (dirty != 0) {
+          request->peer = nccl::gin::anvil::detail::kSdmaPoolPeer;
+          request->channelMask = 1;
+          request->target = kSdmaLiveTarget;
+        }
+        return;
+      }
       uint32_t mask = nccl::gin::anvil::detail::dirtyChannelMask(dirty, peer, loadConst(&rsCtx->numChannels));
       request->channelMask = mask;
       if (__builtin_popcount(mask) > 1) {

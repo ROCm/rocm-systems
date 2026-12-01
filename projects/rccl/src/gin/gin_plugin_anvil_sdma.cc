@@ -178,6 +178,9 @@ struct ginAnvilCollCtx {
   uint64_t* sdma_dirty_d;
   int numChannels;
   int sdmaChannelStride;
+  const int* splitSlots;
+  int splitQueueCount;
+  int splitSegments;
   // Every rank opted in to fabric registration (RCCL_GIN_ANVIL_FABRIC_MEM).
   bool fabricMem;
 };
@@ -198,6 +201,9 @@ struct ginAnvilGinCtx {
   uint64_t* sdma_dirty_d;
   int numChannels;
   int sdmaChannelStride;
+  const int* splitSlots;
+  int splitQueueCount;
+  int splitSegments;
   uintptr_t** signal_remote_addrs_dev;
   void* signalSpanLsaSelf;
 };
@@ -433,6 +439,21 @@ static size_t ginAnvilSdmaThresholdFromEnv() {
   return (size_t)NCCL_GIN_ANVIL_SDMA_THRESHOLD_DEFAULT;
 }
 
+// Smallest put the device splits across shared SDMA queues. Parsed like the SDMA
+// threshold; 0 turns splitting off, and values past UINT32_MAX saturate.
+static uint32_t ginAnvilSplitMinBytesFromEnv() {
+  const char* e = getenv("NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES");
+  if (e && e[0] && !std::isspace(static_cast<unsigned char>(e[0])) && *e != '-') {
+    errno = 0;
+    char* end = nullptr;
+    unsigned long long v = strtoull(e, &end, 10);
+    if (end != e && *end == '\0' && errno != ERANGE) {
+      return v > std::numeric_limits<uint32_t>::max() ? std::numeric_limits<uint32_t>::max() : (uint32_t)v;
+    }
+  }
+  return NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES_DEFAULT;
+}
+
 static int ginAnvilSdmaNumChannels() {
   // Forced to a single SDMA channel. Multi-channel (>=4 channels) at
   // >=256 MiB/peer aborts with a fail-loud "unhandled system error" on
@@ -521,6 +542,7 @@ static ncclResult_t ginAnvilConnect(void* ctx, void* handles[], int nranks, int 
   cctx->sdma_dirty_d = dirty;
   cctx->numChannels = gin_anvil_sdma_get_num_channels(h);
   cctx->sdmaChannelStride = gin_anvil_sdma_get_channel_stride(h);
+  cctx->splitSegments = gin_anvil_sdma_get_split_plan(h, &cctx->splitSlots, &cctx->splitQueueCount);
 
   INFO(NCCL_INIT, "GIN anvil-sdma: standalone SDMA queues (%d ranks, %d ch, spread=%d)", nranks, cctx->numChannels,
        cctx->sdmaChannelStride);
@@ -1438,6 +1460,7 @@ static ncclResult_t ginAnvilCreateContext(void* collComm, ncclGinConfig_t* confi
   ncclResult_t ret = ncclSuccess;
   auto* ctx = new ginAnvilGinCtx{};
   size_t threshold = 0;
+  uint32_t splitMinBytes = 0;
   ctx->signalSpanLsaSelf = nullptr;
   ctx->nRanks = cctx->nranks;
   ctx->rank = cctx->rank;
@@ -1450,6 +1473,9 @@ static ncclResult_t ginAnvilCreateContext(void* collComm, ncclGinConfig_t* confi
   ctx->sdma_dirty_d = cctx->sdma_dirty_d;
   ctx->numChannels = cctx->numChannels;
   ctx->sdmaChannelStride = cctx->sdmaChannelStride;
+  ctx->splitSlots = cctx->splitSlots;
+  ctx->splitQueueCount = cctx->splitQueueCount;
+  ctx->splitSegments = cctx->splitSegments;
 
   if (!cctx->gpu_queue_handles || !cctx->sdma_dirty_d) {
     WARN("GIN anvil-sdma: missing SDMA infrastructure (handles=%p dirty=%p)", cctx->gpu_queue_handles,
@@ -1487,6 +1513,7 @@ static ncclResult_t ginAnvilCreateContext(void* collComm, ncclGinConfig_t* confi
   }
 
   threshold = ginAnvilSdmaThresholdFromEnv();
+  splitMinBytes = ginAnvilSplitMinBytesFromEnv();
   for (int contextId = 0; contextId < ctx->nContexts; contextId++) {
     ncclGinAnvilSdmaGPUContext* gpuCtx = &ctx->gpuCtxHost[contextId];
     gpuCtx->layoutMagic = NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC;
@@ -1504,6 +1531,10 @@ static ncclResult_t ginAnvilCreateContext(void* collComm, ncclGinConfig_t* confi
                               : (uint32_t)threshold;
     gpuCtx->fusedSdmaSignal = ginAnvilFusedSignalFromEnv();
     gpuCtx->ipcSignalPeer = ginAnvilIpcSignalPeerFromEnv();
+    gpuCtx->splitSlots = ctx->splitSlots;
+    gpuCtx->splitQueueCount = ctx->splitQueueCount;
+    gpuCtx->splitSegments = ctx->splitSegments;
+    gpuCtx->splitMinBytes = splitMinBytes;
     gpuCtx->counters =
         ctx->counters != nullptr ? ctx->counters + (size_t)contextId * (size_t)config->nCounters : nullptr;
     ncclGinAnvilIpcTableGetDevice(&gpuCtx->ipcTable, &gpuCtx->ipcTableCount);
@@ -1531,10 +1562,10 @@ static ncclResult_t ginAnvilCreateContext(void* collComm, ncclGinConfig_t* confi
   *outDevHandle = ctx->devHandle;
   INFO(NCCL_INIT,
        "GIN anvil-sdma: context created (v%d, %d logical contexts, %d signals, %d counters, sdmaThreshold=%u, "
-       "%d channels, spread=%d, fusedSignal=%u)",
+       "%d channels, spread=%d, fusedSignal=%u, split=%d of %d queues from %u bytes)",
        NCCL_GIN_ANVIL_SDMA_NET_VERSION, ctx->nContexts, config->nSignals, config->nCounters,
        ctx->gpuCtxHost[0].sdmaThreshold, ctx->numChannels, ctx->gpuCtxHost[0].sdmaChannelStride,
-       ctx->gpuCtxHost[0].fusedSdmaSignal);
+       ctx->gpuCtxHost[0].fusedSdmaSignal, ctx->splitSegments, ctx->splitQueueCount, splitMinBytes);
   return ncclSuccess;
 
 fail:

@@ -475,10 +475,55 @@ TEST_F(GinAnvilPluginTest, CreateContext_EnvAndCounters) {
   EXPECT_EQ(hostCtx.sdmaThreshold, 256u);
   EXPECT_EQ(hostCtx.fusedSdmaSignal, 1u);
   EXPECT_NE(hostCtx.counters, nullptr);
+  EXPECT_EQ(hostCtx.splitSegments, 1);
+  EXPECT_EQ(hostCtx.splitQueueCount, 0);
+  EXPECT_EQ(hostCtx.splitSlots, nullptr);
+  EXPECT_EQ(hostCtx.splitMinBytes, NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES_DEFAULT);
 
   EXPECT_EQ(plugin_.destroyContext(ginCtx), ncclSuccess);
   plugin_.closeColl(coll);
   plugin_.finalize(ictx);
+}
+
+// The factory's split plan reaches every logical context, and NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES
+// sets the split size, saturating past 32 bits; 0 turns splitting off and junk keeps the default.
+TEST_F(GinAnvilPluginTest, CreateContext_SplitPlanAndMinBytes) {
+  static const int slots[3] = {0, 2, 5};
+  GinAnvilPluginStubs::SetFactorySplitPlan(3, 3, slots);
+  const struct {
+    const char* env;
+    uint32_t expect;
+  } cases[] = {{"1048576", 1048576u},
+               {"0", 0u},
+               {"99999999999", 0xFFFFFFFFu},
+               {"-1", NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES_DEFAULT},
+               {"4M", NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES_DEFAULT}};
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.env);
+    ScopedEnv mb("NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES", c.env);
+    void* ictx = nullptr;
+    initCtx(&ictx);
+    void* coll = nullptr;
+    connectColl(ictx, &coll);
+    ncclGinConfig_t cfg{};
+    cfg.nContexts = 2;
+    void* ginCtx = nullptr;
+    ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+    ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+
+    ncclGinAnvilSdmaGPUContext hostCtx[2]{};
+    ASSERT_EQ(hipMemcpy(hostCtx, devHandle->handle, sizeof(hostCtx), hipMemcpyDeviceToHost), hipSuccess);
+    for (const auto& h : hostCtx) {
+      EXPECT_EQ(h.splitSegments, 3);
+      EXPECT_EQ(h.splitQueueCount, 3);
+      EXPECT_EQ(h.splitSlots, slots);
+      EXPECT_EQ(h.splitMinBytes, c.expect);
+    }
+
+    EXPECT_EQ(plugin_.destroyContext(ginCtx), ncclSuccess);
+    plugin_.closeColl(coll);
+    plugin_.finalize(ictx);
+  }
 }
 
 // AICOMRCCL-2339: the counter span is allocated after the nContexts-slot GPU

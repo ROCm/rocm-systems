@@ -103,6 +103,41 @@ GIN_SDMA_HD inline PutSegment ginPutSegmentAt(size_t bytes, size_t maxSeg, size_
   return s;
 }
 
+// ---------------------- splitting across shared queues ----------------------
+//
+// Once ranks share SDMA queues (more peers than engines), a put at or above the
+// split threshold is cut into `parts` pieces, each posted to its own queue, so an
+// all-to-all loads every queue with the same bytes (see ginAnvilPlanSplitPut).
+// Each piece is then segmented to kGinPutSegBytes like any other copy.
+
+// Piece boundaries are rounded to this so no piece starts mid-page.
+static constexpr size_t kGinSplitAlignBytes = 4096;
+
+// The i-th (0-based, i < parts) of `parts` pieces tiling [0,bytes). Pieces are
+// ceil(bytes/parts) rounded up to kGinSplitAlignBytes, so trailing pieces of a
+// small put can be empty; callers skip those.
+GIN_SDMA_HD inline PutSegment ginSplitPartAt(size_t bytes, size_t parts, size_t i) {
+  PutSegment s{0, 0, false};
+  if (parts == 0) return s;
+  size_t chunk = (bytes + parts - 1) / parts;
+  chunk = (chunk + kGinSplitAlignBytes - 1) / kGinSplitAlignBytes * kGinSplitAlignBytes;
+  s.offset = i * chunk < bytes ? i * chunk : bytes;
+  const size_t rem = bytes - s.offset;
+  s.bytes = rem > chunk ? chunk : rem;
+  s.isFinal = (s.offset + s.bytes >= bytes);
+  return s;
+}
+
+// Pool index of piece `part` of a put from `rank` to `peer` over `queues` pooled
+// queues. Counting peers from the sender (rel = peer - rank mod nRanks) and
+// stepping pieces by nRanks keeps the queues of one round on distinct
+// receivers: indexing by peer instead sends every rank's piece s to the same few
+// GPUs at once, which measured at a third of the bandwidth on 4P16G.
+GIN_SDMA_HD inline int ginSplitQueueIndex(int peer, int rank, int nRanks, int queues, int part) {
+  const int rel = ((peer - rank) % nRanks + nRanks) % nRanks;
+  return static_cast<int>((static_cast<long long>(part) * nRanks + rel) % queues);
+}
+
 }  // namespace gin_sdma
 
 #endif  // _NCCL_DEVICE_GIN_ANVIL_SDMA_PUT_POLICY_H_

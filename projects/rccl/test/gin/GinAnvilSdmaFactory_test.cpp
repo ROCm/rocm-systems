@@ -345,6 +345,27 @@ TEST_F(GinAnvilSdmaFactoryTest, Getters_NullHandle) {
   EXPECT_EQ(gin_anvil_sdma_get_n_ranks(nullptr), 0);
   EXPECT_EQ(gin_anvil_sdma_get_num_channels(nullptr), 0);
   EXPECT_EQ(gin_anvil_sdma_get_channel_stride(nullptr), 0);
+  const int* slots = reinterpret_cast<const int*>(0x1);
+  int poolSize = -1;
+  EXPECT_EQ(gin_anvil_sdma_get_split_plan(nullptr, &slots, &poolSize), 1);
+  EXPECT_EQ(slots, nullptr);
+  EXPECT_EQ(poolSize, 0);
+}
+
+// A queue per rank leaves every put whole.
+TEST_F(GinAnvilSdmaFactoryTest, Create_QueuePerRankDoesNotSplitPuts) {
+  if (gin_anvil_sdma_probe() <= 0) {
+    GTEST_SKIP() << "Anvil SDMA probe failed";
+  }
+  CreateOut out{};
+  ASSERT_EQ(tryCreate(1, 0, 0, mockAllgatherFillDevices, 1, &out), 0);
+  const int* slots = reinterpret_cast<const int*>(0x1);
+  int poolSize = -1;
+  EXPECT_EQ(gin_anvil_sdma_get_split_plan(out.handle, &slots, &poolSize), 1);
+  EXPECT_EQ(slots, nullptr);
+  EXPECT_EQ(poolSize, 0);
+  EXPECT_EQ(gin_anvil_sdma_get_split_plan(out.handle, nullptr, nullptr), 1);
+  destroyOut(&out);
 }
 
 // F10: multi-channel loopback (exercises channel stride + multi-queue setup).
@@ -845,6 +866,27 @@ TEST_F(GinAnvilSdmaFactoryTest, Create_RemoteGpusShareQueuesPastTheEngineCount) 
     }
   }
   EXPECT_EQ(static_cast<int>(remote.size()), engines - 1);
+
+  // engines + 1 ranks on engines queues: puts split over min(engines, kGinAnvilMaxSplitSegments)
+  // queues, and the pool names each queue once, by the first rank that uses it.
+  const int* slotsDev = nullptr;
+  int poolSize = 0;
+  EXPECT_EQ(gin_anvil_sdma_get_split_plan(out.handle, &slotsDev, &poolSize),
+            std::min(engines, kGinAnvilMaxSplitSegments));
+  ASSERT_EQ(poolSize, engines);
+  ASSERT_NE(slotsDev, nullptr);
+  std::vector<int> slots(static_cast<size_t>(poolSize));
+  ASSERT_EQ(hipMemcpy(slots.data(), slotsDev, slots.size() * sizeof(int), hipMemcpyDeviceToHost), hipSuccess);
+  std::vector<void*> pooled;
+  for (int slot : slots) {
+    ASSERT_GE(slot, 0);
+    ASSERT_LT(slot, nRanks);
+    EXPECT_EQ(std::find(h.begin(), h.begin() + slot, h[static_cast<size_t>(slot)]), h.begin() + slot)
+      << "slot " << slot << " is not the first rank on its queue";
+    pooled.push_back(h[static_cast<size_t>(slot)]);
+  }
+  std::sort(pooled.begin(), pooled.end());
+  EXPECT_EQ(std::unique(pooled.begin(), pooled.end()), pooled.end());
 
   // The same remote GPUs in reverse rank order, then each GPU on the shared queue alone. Planned
   // afresh, a lone GPU would get a set of its own; only the recorded placement keeps the one that
