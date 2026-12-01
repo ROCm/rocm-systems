@@ -634,8 +634,8 @@ def main():
         # GPU lists every JPEG core, VCN by VCN (MI300X: 4 VCNs x 8 cores), so which slice
         # lights up shows which VCN the work reached -- a device-to-engine binding no
         # interface reports directly. A partitioned GPU's rows each number their own cores
-        # from 0, so there "VCN k" is the partition's k-th VCN. Only rows with more cores
-        # than one VCN holds are folded.
+        # from 0, so there "VCN k" is the partition's k-th VCN. Only rows whose cores span
+        # more than one VCN are folded.
         n = 0
         if block == "JPEG":
             n = a.cores_per_vcn
@@ -644,23 +644,29 @@ def main():
                 # MI300X. No breakdown when the counts do not divide exactly.
                 vcn = per.get((xcp, "VCN"), {})
                 n = len(means) // len(vcn) if vcn and len(means) % len(vcn) == 0 else 0
-        if n > 0 and len(means) > n:
-            nv = (len(means) + n - 1) // n  # VCN count, rounding a partial slice up
+        # Core i belongs to VCN i // n, by its slot index rather than its position among
+        # the cores with values, so an N/A core leaves a gap instead of shifting the
+        # cores after it into the wrong VCN. A VCN with no core holding a value is left out.
+        groups = {}
+        if n > 0:
+            for i in sorted(means):
+                groups.setdefault(i // n, []).append(i)
+        if len(groups) > 1:
             parts = []
-            # Each VCN's slice of cores: how many are engaged, and their mean busy.
-            for v in range(nv):
-                idx = [i for i in sorted(means) if i // n == v]
+            active = []  # VCNs with at least one engaged core: the ones this run reached
+            # Each VCN's cores: how many are engaged, and their mean busy.
+            for v in sorted(groups):
+                idx = groups[v]
                 eng = [i for i in idx if means[i] > a.engaged_threshold]
+                if eng:
+                    active.append(v)
                 mb = _mean([means[i] for i in eng]) if eng else 0.0
                 parts.append("VCN%d cores %d-%d: %d/%d engaged, %.0f%%"
-                             % (v, v * n, v * n + len(idx) - 1, len(eng), len(idx), mb))
+                             % (v, idx[0], idx[-1], len(eng), len(idx), mb))
             out.append("         by VCN -> " + "  |  ".join(parts))
-            # VCNs with at least one engaged core: the engines this run actually reached.
-            active = [v for v in range(nv)
-                      if any(means[i] > a.engaged_threshold
-                             for i in sorted(means) if i // n == v)]
             out.append("         VCNs reached: %s (%d of %d)"
-                       % (",".join(str(v) for v in active) or "none", len(active), nv))
+                       % (",".join(str(v) for v in active) or "none", len(active),
+                          len(groups)))
     # Print the summary to stderr (the CSV may be on stdout), save a copy next to the CSV,
     # and say where both files went.
     summary = "\n".join(out)
