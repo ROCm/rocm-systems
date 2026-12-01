@@ -132,7 +132,7 @@ public:
                 output.read.reset();
                 output.write.reset();
                 auto args = std::vector<std::string>{binary.string()};
-                if(late) args.push_back("--late");
+                if(late) args.emplace_back("--late");
                 if(!co_load.empty()) args.insert(args.end(), {"--with-undef", undef_path.string()});
                 if(!library.empty()) args.push_back(library_path.string());
                 args.insert(args.end(), {"--file", file_path_});

@@ -22,6 +22,26 @@
 
 #include "fixture.hpp"
 
+extern "C" {
+#if defined(RCOT_FIXTURE_LARGE_BSS)
+__attribute__((used)) volatile uint8_t rcot_fixture_large_bss[64 * 1024] = {};
+#endif
+#if defined(RCOT_FIXTURE_PAGE_REGISTRY)
+__attribute__((section(".bss.rcot_registry"), aligned(4096))) rcot_registry_page _rcot_page = {};
+asm(".globl _amdgpu_code_object_registry\n"
+    ".type _amdgpu_code_object_registry,@object\n"
+    ".set _amdgpu_code_object_registry, _rcot_page + 4088\n");
+#else
+RCOT_FIXTURE_REGISTRY_VISIBILITY RCOT_FIXTURE_REGISTRY_SECTION struct amd_code_object_registry_v1
+    _amdgpu_code_object_registry = {};
+#endif
+__attribute__((visibility("default"))) struct r_debug _amdgpu_r_debug = {};
+#if defined(RCOT_FIXTURE_INACTIVE_R_DEBUG)
+__attribute__((
+    visibility("hidden"))) struct amd_code_object_registry_v1 _rcot_fallback_registry = {};
+#endif
+}
+
 using rcot_test::elf_size;
 using rcot_test::fixture;
 
