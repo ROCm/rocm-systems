@@ -28,7 +28,7 @@ per-bottleneck details.
 Supported hardware
 ==================
 
-The memory bandwidth analysis feature is currently available for AMD Instinct MI350 Series GPUs (gfx950).
+The memory bandwidth analysis feature is currently available for AMD Instinct™ MI350 Series GPUs (gfx950).
 
 Profiling
 =========

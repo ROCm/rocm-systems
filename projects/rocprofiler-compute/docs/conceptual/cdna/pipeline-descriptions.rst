@@ -46,7 +46,7 @@ and are treated as no-ops.
 
 .. note::
 
-   On GCN GPUs and the CDNA architecture-based AMD Instinct MI100 GPUs, there are slots for up to 10
+   On GCN GPUs and the CDNA architecture-based AMD Instinct™ MI100 GPUs, there are slots for up to 10
    wavefronts in the instruction buffer, but generally occupancy is limited by
    other factors to 32 waves per :doc:`compute unit <compute-unit>`.
    On the CDNA2 architecture-based AMD Instinct :ref:`MI2XX <mixxx-note>` Series GPUs, there are only 8

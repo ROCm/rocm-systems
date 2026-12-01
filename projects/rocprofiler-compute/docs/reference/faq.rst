@@ -24,7 +24,7 @@ When ROCm Compute Profiler detects values exceeding their theoretical peaks, it 
 How do compute and memory partition modes affect metrics?
 =========================================================
 
-On AMD Instinct MI300 and MI350 series GPUs, the active partition modes change
+On AMD Instinct™ MI300 and MI350 series GPUs, the active partition modes change
 how counters are normalized and how percent-of-peak metrics are calculated. See
 :doc:`/conceptual/cdna/compute-memory-partition`.
 
