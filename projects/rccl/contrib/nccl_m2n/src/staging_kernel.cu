@@ -1469,6 +1469,8 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
                                    ring_idx < params->numRdmaTargets &&
                                    pipe_edge_active(pipe_plan->rdmaTargets[channel_id][ring_idx].peer);
           const bool ring_lsa_peer = ring_active && pipe_plan->rdmaTargets[channel_id][ring_idx].peer.fc.lsaPeer;
+          // A slot read only by this CTA's unpack can be returned as soon as that chunk is unpacked.
+          const bool release_per_chunk = !ring_active && (!DoLsaForward || params->numLsaFollowers == 0);
           if (lane_id == 0 && ring_active) {
             const StagingPipePeerEdge& ring_target = pipe_plan->rdmaTargets[channel_id][ring_idx].peer;
             ring_fc = ring_target.fc;
@@ -1505,6 +1507,10 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
                 while ((q_tail - q_done) >= (unsigned int)PIPE_GENERATOR_QUEUE_DEPTH) {
                   PIPE_SYNC_TIMEOUT(rdma_queue_wait, params, trace_epoch, channel_id, source.peerWorldRank,
                                     logical_chunk, q_tail - PIPE_GENERATOR_QUEUE_DEPTH + 1, q_done);
+                }
+                if (release_per_chunk) {
+                  release_fc.lastTailVal = rdma_release_head_base + (uint64_t)q_done;
+                  rdma_release_flush(source_gin, source_world, rdma_region, release_fc);
                 }
                 unsigned int q_idx = q_tail % (unsigned int)PIPE_GENERATOR_QUEUE_DEPTH;
                 int this_slot = (first_slot + bi) % poll_fc.peerNumSlots;
@@ -1600,6 +1606,10 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
             if (lane_id == 0) {
               PIPE_SPIN_INIT(rdma_q_done_wait);
               while (q_done < (unsigned int)chunks_done) {
+                if (release_per_chunk) {
+                  release_fc.lastTailVal = rdma_release_head_base + (uint64_t)q_done;
+                  rdma_release_flush(source_gin, source_world, rdma_region, release_fc);
+                }
                 PIPE_SYNC_TIMEOUT(rdma_q_done_wait, params, trace_epoch, channel_id, source.peerWorldRank,
                                   chunks_done, chunks_done, q_done);
               }
