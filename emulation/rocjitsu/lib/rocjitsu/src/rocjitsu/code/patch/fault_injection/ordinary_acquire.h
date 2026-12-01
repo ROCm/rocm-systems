@@ -30,12 +30,13 @@ struct OrdinaryAcquireMember {
 /// @brief One acquire-qualified load and its exact cache/wait association.
 /// @details `offset` and member offsets locate instructions in pristine `.text`.
 /// `byte_offset` is the signed displacement encoded in the load; an instruction
-/// at `offset = 0` can encode `byte_offset = -4`. Cache members
-/// are an ordered list, not a fixed load/cache pair. Raw scope is present only when
-/// the load encodes a scope field; cache instructions need not encode the same
-/// raw scope, but a modern invalidate must cover the load's scope. Legacy profiles define an
-/// implicit Agent scope and leave this field absent; their cache modifiers are not scope-field
-/// encodings. This query does not advertise any particular mutation or execution support.
+/// at `offset = 0` can encode `byte_offset = -4`. Cache and wait members are
+/// ordered by source offset. CDNA5 includes the wait that completes the invalidate
+/// and allows SE-scope invalidation on gfx1250/gfx1251, which do not use MTYPE NC.
+/// On RDNA4 the invalidate must cover the load's scope. `raw_scope` describes the
+/// encoded load scope when present. Legacy profiles define an implicit Agent scope
+/// and leave this field absent. This query does not advertise any particular
+/// mutation or execution support.
 struct OrdinaryAcquireSite {
   uint64_t offset = 0;
   uint32_t instruction_size = 0;
@@ -95,6 +96,8 @@ struct OrdinaryAcquireSelector {
 /// @details Inventories contain qualified sites only, in pristine source order.
 /// Endpoint owners must be complete and equal; the kernel name only selects a
 /// real affected owner. Shared helper container identity is preserved separately.
+/// CDNA5 requires a completion wait within 64 bytes of the invalidate's end,
+/// along an exact straight-line path in the same container with the same owners.
 /// Facts and source handles expire with the context. Successful discovery proves
 /// neither that a future rewrite can be emitted nor runtime/detector behavior.
 [[nodiscard]] FailureOr<OrdinaryAcquireInventory>
