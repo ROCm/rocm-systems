@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -221,7 +222,11 @@ public:
   /// may issue before cancelling that instruction with this snapshot.
   IssueSnapshot issue_snapshot() const { return issued_; }
   bool cancel_last_issue(uint64_t pc, const IssueSnapshot &before);
-  void before(const Instruction &inst, rocjitsu::IsaFamily arch);
+  /// Apply counter capacity for the given EXEC mask and any explicit instruction waits.
+  void before(const Instruction &inst, rocjitsu::IsaFamily arch, uint64_t exec = ~uint64_t{0});
+  /// Whether an instruction issued with EXEC zero can count toward this classified counter.
+  static bool counts_with_zero_exec(const Instruction &inst, rocjitsu::IsaFamily arch,
+                                    WaitCounterKind counter);
   /// Return whether address preparation can change which lanes supply VDATA.
   static bool needs_prepared_payload_lanes(const Instruction &inst, rocjitsu::IsaFamily arch);
   void check_instruction(const Instruction &inst, Wavefront &wf);

@@ -178,7 +178,7 @@ static bool ginGateAllows(uint64_t ginTypeBitMask, const struct ncclComm* comm) 
 }
 
 // GIN connection type once ncclGinSetDefaultBackend has run. That can drop every active backend
-// (Anvil SDMA alone on a multi-host communicator), and FULL or RAIL with none left would make
+// (Anvil SDMA alone on a multi-host communicator outside a vmm fabric pod), and FULL or RAIL with none left would make
 // query and connect report a backend that is gone.
 static ncclGinConnectionType_t ginConnectionType(const struct ncclComm* comm, bool globalCrossNicSupport) {
   if (!comm->ginState.supported) return NCCL_GIN_CONNECTION_NONE;
@@ -270,7 +270,7 @@ RCCL_PARAM(TdmLl128Enable, "TDM_LL128_ENABLE", 0);
 #endif
 
 /**
- * Used on gfx1151 (StrixHalo) to set the nChannels for ncclTopoPreset before determining number of nodes.
+ * Used on gfx1151 (StrixHalo) and gfx117x to set the nChannels for ncclTopoPreset before determining number of nodes.
  */
 RCCL_PARAM(InitChannels, "INIT_CHANNELS", -1);
 
@@ -1976,6 +1976,10 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     int nc;
     int romeTopoModelIdx;
     int treeCompact;
+    // CE ReduceScatter per-chunk mode and resolved staging-slot count. Ranks that
+    // disagree size peer windows differently and can SDMA past them.
+    int ceReducePerChunk;
+    int ceReduceNumStagingSlots;
     bool blocking;
     bool pivotA2AEnabled;
     bool ll128Enabled;
@@ -2294,7 +2298,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   NCCLCHECKGOTO(ncclTopoPrintGraph(comm->topo, ringGraph), ret, fail);
 
   {
-    const bool isGfx1151 = IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx1151");
+    const bool isGfx_115x_117x = rcclIsGfx1151Gfx117x(comm->topo->nodes[GPU].nodes[0].gpu.gcn);
     const bool isGfx_110x_120x = IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx110") ||
                                  IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx120");
     const bool p2pDisabled = ncclParamP2pDisable();
@@ -2304,9 +2308,9 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
      */
     const bool intraGraphGen = rcclParamIntraGraphGen() || (p2pDisabled && isGfx_110x_120x);
 
-    if (isGfx1151 || intraGraphGen) {
+    if (isGfx_115x_117x || intraGraphGen) {
       /**
-       * GFX1151 (1 GPU/node): Uses Walecki + Greedy construction to generate 'nChannels'
+       * GFX1151 and GFX117x (1 GPU/node): Uses Walecki + Greedy construction to generate 'nChannels'
        * edge-balanced Hamiltonian rings. For N nodes, N/2 perfect rings are guaranteed;
        * additional channels are balanced via greedy heuristics to saturate Fat-Tree/Clos fabrics.
        * Note: nNodes is only known AFTER bootstrapAllGather (Postset), but nChannels
@@ -2321,7 +2325,8 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
        */
       int initChannels = (int)rcclParamInitChannels();
       int defaultNumChannels =
-        isGfx1151 ? 6 /* 2 X (comm->nNodes - 1) */ : ((isGfx_110x_120x && p2pDisabled) ? 56 : ringGraph->nChannels);
+        isGfx_115x_117x ? 6 /* 2 X (comm->nNodes - 1) */
+                        : ((isGfx_110x_120x && p2pDisabled) ? 56 : ringGraph->nChannels);
       int numChannels = initChannels > 0 ? initChannels : defaultNumChannels;
       ringGraph->minChannels = 1;
       ringGraph->maxChannels = std::min(MAXCHANNELS / 2, numChannels);
@@ -2582,6 +2587,16 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   allGather3Data[rank].cpuVendor = comm->cpuVendor;
   allGather3Data[rank].romeTopoModelIdx = comm->topo->romeTopoModelIdx;
   allGather3Data[rank].treeCompact = ncclParamTreeCompact() ? 1 : 0;
+  {
+    // The layout ncclCeInit would pick if this comm resolves to one node; the
+    // comparison below runs only once comm->nNodes is known. With CE ReduceScatter
+    // off the per-chunk knobs do not reach the layout.
+    const bool ceRsEnabled = rcclParamCeReduceScatter() != 0;
+    allGather3Data[rank].ceReducePerChunk =
+        ncclCeReduceScatterPerChunkEnabled(ceRsEnabled, (int)rcclParamCeReducePerChunk()) ? 1 : 0;
+    allGather3Data[rank].ceReduceNumStagingSlots = (int)ncclCeReduceScatterNumStagingSlots(
+        ceRsEnabled, (int)rcclParamCeReducePerChunk(), rcclParamCeReducePerChunkSlots());
+  }
   allGather3Data[rank].blocking = comm->config.blocking;
   (void)getHostName(allGather3Data[rank].hostname, sizeof(allGather3Data[rank].hostname), '\0');
   allGather3Data[rank].p2pnChannelsPerPeer = comm->p2pnChannelsPerPeer;
@@ -2692,6 +2707,26 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     comm->minNetCount = std::min(comm->minNetCount, allGather3Data[r].localNetCountByBw);
     comm->minLocalNetBw = std::min(comm->minLocalNetBw, allGather3Data[r].localNetBw);
   }
+
+  // RCCL_CE_REDUCE_PER_CHUNK / RCCL_CE_REDUCE_PER_CHUNK_SLOTS size each rank's CE
+  // staging and signal windows whenever ncclCeInit sees comm->nNodes == 1, which
+  // MNNVL also reports for multi-host gfx1250. Ranks that disagree write past
+  // peers' windows. Gate on the same comm->nNodes so the check and the sizing agree.
+  if (comm->nNodes == 1) {
+    for (int r = 0; r < nranks; r++) {
+      if (allGather3Data[r].ceReducePerChunk != allGather3Data[rank].ceReducePerChunk ||
+          allGather3Data[r].ceReduceNumStagingSlots != allGather3Data[rank].ceReduceNumStagingSlots) {
+        WARN("RCCL_CE_REDUCE_PER_CHUNK/SLOTS mismatch: rank %d (%s) has perChunk=%d slots=%d, "
+             "rank %d (%s) has perChunk=%d slots=%d; all ranks must set the same values",
+             rank, allGather3Data[rank].hostname, allGather3Data[rank].ceReducePerChunk,
+             allGather3Data[rank].ceReduceNumStagingSlots, r, allGather3Data[r].hostname,
+             allGather3Data[r].ceReducePerChunk, allGather3Data[r].ceReduceNumStagingSlots);
+        ret = ncclInvalidUsage;
+        goto fail;
+      }
+    }
+  }
+
   if (rank == 0) {
     INFO(NCCL_INIT, "Local Net device counts across ranks: min %d max %d", minLocalNetCount, maxLocalNetCount);
     INFO(NCCL_INIT, "Local CollNet device counts across ranks: min %d max %d", minLocalCollNetCount,

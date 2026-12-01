@@ -27,7 +27,7 @@
 #include "rocjitsu/isa/arch/amdgpu/rdna4/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/ds_transpose.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/register_modifiers.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/memory_issue.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/tensor_dma.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
@@ -36,6 +36,7 @@
 #include "rocjitsu/vm/amdgpu/hwreg.h"
 #include "rocjitsu/vm/amdgpu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/memory_wait_scoreboard.h"
 #include "rocjitsu/vm/amdgpu/register_access.h"
 #include "rocjitsu/vm/amdgpu/texel_byte_range.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
@@ -45,12 +46,22 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <ios>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <span>
+#include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace rocjitsu {
 namespace amdgpu {
@@ -1985,7 +1996,7 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
     if (const auto *issue = inst->amdgpu_memory_issue_info()) {
       const uint64_t requests = transpose_request_lane_mask(d, wf.wf_size());
       const uint64_t shared = (flat_local_lane_mask | flat_dds_lane_mask) & requests;
-      if (flat_issues_both_counter_domains(arch())) {
+      if (flat_issues_both_counter_domains(arch(), wf.exec())) {
         d.routed_issue_info = *issue;
       } else {
         // A clipped CDNA2 private lane still returns zero on the VMEM completion bus.
@@ -2213,6 +2224,10 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
       const auto counter = scalar                                     ? smem_wait_counter(model)
                            : completion == MemoryCompletionClass::LDS ? WaitCounterKind::Ds
                                                                       : WaitCounterKind::Load;
+      if (wf.exec() == 0 &&
+          !MemoryWaitScoreboard::counts_with_zero_exec(inst, config_.arch, counter)) {
+        return;
+      }
       const auto kind = scalar ? WaitEventKind::Smem
                         : completion == MemoryCompletionClass::LDS
                             ? WaitEventKind::Ds
@@ -2323,11 +2338,8 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
            : MemoryWaitScoreboard::FlatLanes{};
   const uint64_t flat_shared_lanes = planned_flat.shared;
   const uint64_t flat_requests = planned_flat.requests;
-  const bool issue_both = flat && flat_issues_both_counter_domains(config_.arch);
+  const bool issue_both = flat && flat_issues_both_counter_domains(config_.arch, wf.exec());
   const auto flat_counter_lanes = [&](WaitCounterKind counter) {
-    if (flat_requires_both_counters(config_.arch)) {
-      return flat_requests;
-    }
     return counter == WaitCounterKind::Ds ? flat_requests & flat_shared_lanes
                                           : flat_requests & ~flat_shared_lanes;
   };
@@ -2442,11 +2454,8 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
       }
     }
   }
-  // Check all writes before adding any new dependencies. FLAT has the same
-  // destination on two counters; those entries are not writes racing each other.
+  // Check all writes before adding the per-route FLAT dependencies.
   const bool flat_result = defs != classified.end() && defs->kind == WaitEventKind::FlatLoad;
-  const bool dual_flat_result = flat_result && flat_access_requires_both_counters(
-                                                   config_.arch, flat_requests, flat_shared_lanes);
   const bool gfx10_flat_result = flat_result && (config_.arch == rocjitsu::IsaFamily::Rdna1 ||
                                                  config_.arch == rocjitsu::IsaFamily::Rdna2);
   const auto vmem_write_order = !gfx10_flat_result && has_ordered_vmem_writeback(config_.arch) &&
@@ -2489,6 +2498,10 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
   std::optional<WaitCounterKind> xcnt_completion;
   for (const auto &event : classified) {
     const auto counter = event.counter;
+    if (wf.exec() == 0 &&
+        !MemoryWaitScoreboard::counts_with_zero_exec(inst, config_.arch, counter)) {
+      continue;
+    }
     if (is_flat_memory_counter(counter) && !issues_flat_counter(counter)) {
       continue;
     }
@@ -2607,14 +2620,10 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
       for (size_t i = 0; i < num_destinations; ++i) {
         const auto &d = destinations[i];
         uint64_t lanes = d.lanes;
-        if (event.kind == WaitEventKind::FlatLoad && !dual_flat_result) {
+        if (event.kind == WaitEventKind::FlatLoad) {
           lanes &= counter == WaitCounterKind::Ds ? flat_shared_lanes : ~flat_shared_lanes;
         }
         MemoryWaitScoreboard::Event result{sequence, wf.pc, lanes, d.reg, counter, d.bytes};
-        if (dual_flat_result && has_ordered_flat_lds_writeback(config_.arch)) {
-          result.writeback_lanes =
-              counter == WaitCounterKind::Ds ? flat_shared_lanes : ~flat_shared_lanes;
-        }
         // FLAT's LDS-serviced lanes share native LDS's order class, so partial
         // waits retire them together. Only qualified targets also write them
         // to registers in order with native LDS results.
@@ -3444,7 +3453,7 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
         (inst->has_embedded_memory_wait() || inst->is_memory_wait_producer() ||
          (config_.arch == rocjitsu::IsaFamily::Cdna5 &&
           waitcheck_detail::WaitcheckTarget::is_xcnt_drain(*inst)))) {
-      wait_state->before(*inst, config_.arch);
+      wait_state->before(*inst, config_.arch, active->exec());
     }
     wait_state->bind(active->pc, active, &ComputeUnitCore::report_memory_wait);
   }
@@ -3519,7 +3528,7 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
     }
     // An explicit wait reads its threshold operands before it can retire producers.
     if (inst->is_waitcnt() && !WaitCounterPolicy::is_gfx10_sopk_wait(*inst, config_.arch)) {
-      wait_state->before(*inst, config_.arch);
+      wait_state->before(*inst, config_.arch, active->exec());
     }
   }
 

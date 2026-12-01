@@ -175,21 +175,17 @@ load_config_from_string_for_node_valid(config::LoadedConfig &output, const std::
 }
 
 std::string config_load_error(const std::string &path, bool validate_only) {
-  try {
-    util::StringDiagnostic diagnostic;
-    if (validate_only) {
-      if (config::validate_config(path, kEmbeddedSchema, diagnostic.emitter()).failed()) {
-        return diagnostic.message();
-      }
-    } else {
-      if (config::load_config(path, kEmbeddedSchema, diagnostic.emitter()).failed()) {
-        return diagnostic.message();
-      }
+  util::StringDiagnostic diagnostic;
+  if (validate_only) {
+    if (config::validate_config(path, kEmbeddedSchema, diagnostic.emitter()).failed()) {
+      return diagnostic.message();
     }
-    return {};
-  } catch (const std::exception &error) {
-    return error.what();
+  } else {
+    if (config::load_config(path, kEmbeddedSchema, diagnostic.emitter()).failed()) {
+      return diagnostic.message();
+    }
   }
+  return {};
 }
 
 std::vector<uint8_t> read_binary_file(const std::string &path) {
@@ -1837,8 +1833,9 @@ TEST(ConfigLoaderTest, ResolvesGenerationTopologyThroughDbtGuestFileEntryPoint) 
 // parts do not describe a bus at all.
 TEST(ConfigLoaderTest, DefaultsThePciSectionWhenTheFileOmitsIt) {
   util::StringDiagnostic identity_diagnostic;
-  auto identity_result = config::load_device_identity(
-      CONFIG_DIR_PATH + "/gfx1151.json", rocjitsu::kEmbeddedSchema, identity_diagnostic.emitter());
+  auto identity_result =
+      config::load_device_identity(CONFIG_DIR_PATH + "/gfx1151_8060s.json",
+                                   rocjitsu::kEmbeddedSchema, identity_diagnostic.emitter());
   ASSERT_TRUE(identity_result.succeeded()) << identity_diagnostic.message();
   const auto identity = std::move(identity_result).value();
   const config::PciDeviceConfig fallback;
@@ -2181,19 +2178,17 @@ TEST(ConfigLoaderTest, DirectCuShaderArrayGeometryRequiresMatchingCount) {
   }
 }
 
-// The gfx950_mi355x configs keep existing callers working until those names are
-// reassigned to MI355X (ROCm/rocm-systems#14644). Until then they must not drift
-// from the MI350X configs they duplicate.
-TEST(ConfigLoaderTest, DeprecatedGfx950Mi355xConfigsMatchMi350x) {
-  for (const char *variant : {"", "_kmd", "_kmd_2gpu"}) {
-    SCOPED_TRACE(variant);
-    std::string legacy_json;
-    std::string mi350x_json;
-    ASSERT_TRUE(read_config_file_valid(legacy_json,
-                                       CONFIG_DIR_PATH + "/gfx950_mi355x" + variant + ".json"));
-    ASSERT_TRUE(read_config_file_valid(mi350x_json,
-                                       CONFIG_DIR_PATH + "/gfx950_mi350x" + variant + ".json"));
-    EXPECT_EQ(legacy_json, mi350x_json);
+TEST(ConfigLoaderTest, ShippedConfigsUseDeclaredSchemaFields) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(rocjitsu::kEmbeddedSchema)) << parser.error_;
+  for (const auto &entry : std::filesystem::directory_iterator(CONFIG_DIR_PATH)) {
+    if (entry.path().extension() != ".json") {
+      continue;
+    }
+    SCOPED_TRACE(entry.path().filename().string());
+    std::string json;
+    ASSERT_TRUE(read_config_file_valid(json, entry.path().string()));
+    EXPECT_TRUE(parser.ParseJson(json.c_str())) << parser.error_;
   }
 }
 
@@ -2315,21 +2310,21 @@ TEST(ConfigLoaderTest, LoadRdnaKmdConfigs) {
             amdgpu::SdmaPacketDialect::Gfx11Plus);
 
   config::LoadedConfig rdna35;
-  ASSERT_TRUE(test::load_valid_config(CONFIG_DIR_PATH + "/gfx1151.json", rdna35));
+  ASSERT_TRUE(test::load_valid_config(CONFIG_DIR_PATH + "/gfx1151_8060s.json", rdna35));
   EXPECT_EQ(rdna35.soc()->arch(), rocjitsu::IsaFamily::Rdna3_5);
-  EXPECT_EQ(rdna35.device.gpu_id, 5510u);
+  EXPECT_EQ(rdna35.device.gpu_id, 36524u);
   EXPECT_EQ(rdna35.device.device_id, 0x1586u);
-  EXPECT_EQ(rdna35.device.family_id, 0x91u);
+  EXPECT_EQ(rdna35.device.family_id, 0x96u);
   EXPECT_EQ(rdna35.device.gfx_target_version, 110501u);
   EXPECT_EQ(rdna35.device.revision_id, 0u);
-  EXPECT_EQ(rdna35.device.pci_revision_id, 0u);
-  EXPECT_EQ(rdna35.device.simd_count, 64u);
+  EXPECT_EQ(rdna35.device.pci_revision_id, 0xd1u);
+  EXPECT_EQ(rdna35.device.simd_count, 80u);
   EXPECT_EQ(rdna35.device.num_shader_engines, 2u); // 2 SEs of 2 arrays
   EXPECT_EQ(rdna35.device.num_shader_arrays_per_engine, 2u);
-  EXPECT_EQ(rdna35.device.num_cu_per_sh, 8u);
+  EXPECT_EQ(rdna35.device.num_cu_per_sh, 10u);
   EXPECT_EQ(rdna35.device.simd_per_cu, 2u);
-  EXPECT_EQ(rdna35.device.num_sdma_queues_per_engine, 2u);
-  EXPECT_EQ(rdna35.device.vram_type, kmd::kAmdgpuVramTypeGddr6);
+  EXPECT_EQ(rdna35.device.num_sdma_queues_per_engine, 6u);
+  EXPECT_EQ(rdna35.device.vram_type, 12u); // AMDGPU_VRAM_TYPE_LPDDR5
   EXPECT_EQ(rdna35.device.simd_count, rdna35.device.num_shader_engines *
                                           rdna35.device.num_shader_arrays_per_engine *
                                           rdna35.device.num_cu_per_sh * rdna35.device.simd_per_cu);
@@ -2337,7 +2332,7 @@ TEST(ConfigLoaderTest, LoadRdnaKmdConfigs) {
                                              rdna35.device.num_shader_arrays_per_engine,
                                          rdna35.device.num_shader_arrays_per_engine),
             2u);
-  EXPECT_EQ(kmd::drm_cu_active_number(rdna35.device.simd_count, rdna35.device.simd_per_cu), 32u);
+  EXPECT_EQ(kmd::drm_cu_active_number(rdna35.device.simd_count, rdna35.device.simd_per_cu), 40u);
   EXPECT_EQ(kmd::external_rev_id_for_gfx_target_version(rdna35.device.gfx_target_version,
                                                         rdna35.device.revision_id),
             0xc1u);
@@ -2345,7 +2340,7 @@ TEST(ConfigLoaderTest, LoadRdnaKmdConfigs) {
   EXPECT_EQ(kmd::num_hw_gfx_contexts_for_gfx_target_version(rdna35.device.gfx_target_version), 8u);
   EXPECT_EQ(rdna35.soc()->num_xcds(), 1u);
   EXPECT_EQ(rdna35.soc()->xcd(0)->num_shader_engines(), 2u);
-  EXPECT_EQ(rdna35.soc()->xcd(0)->shader_engine(0)->num_compute_units(), 16u);
+  EXPECT_EQ(rdna35.soc()->xcd(0)->shader_engine(0)->num_compute_units(), 20u);
   EXPECT_TRUE(rdna35.soc()->xcd(0)->command_processor()->packed_tid());
   EXPECT_EQ(rdna35.soc()->sdma_queue_scheduler().packet_dialect(),
             amdgpu::SdmaPacketDialect::Gfx11Plus);
@@ -2398,7 +2393,7 @@ TEST(ConfigLoaderTest, Gfx1151Radeon8060SLoadsAndWiresAllComputeUnits) {
 
 TEST(ConfigLoaderTest, Gfx1151HighSgprsAndVccStayWithinTheirWave) {
   config::LoadedConfig loaded;
-  ASSERT_TRUE(test::load_valid_config(CONFIG_DIR_PATH + "/gfx1151.json", loaded));
+  ASSERT_TRUE(test::load_valid_config(CONFIG_DIR_PATH + "/gfx1151_8060s.json", loaded));
   auto *cu = loaded.soc()->xcd(0)->shader_engine(0)->compute_unit(0);
   ASSERT_NE(cu, nullptr);
   // RDNA3.5 ISA section 3.3.1: s0-s105 are general-purpose registers;
@@ -4123,7 +4118,7 @@ TEST(ConfigLoaderTest, RejectsInvalidComponentIntegersWithoutThrowing) {
                                R"(","value":")" + value + R"("}]}]}}})";
       const std::string message =
           std::string(field.key) + " must start with a decimal integer in unsigned long range";
-      EXPECT_NO_THROW(expect_config_target_failure(json, message.c_str()));
+      expect_config_target_failure(json, message.c_str());
       rj_vm_t sentinel;
       rj_vm_t *output = &sentinel;
       EXPECT_EQ(rj_vm_create_from_string(json.c_str(), RJ_VM_MODE_DEFAULT, &output),
@@ -4159,7 +4154,7 @@ TEST(ConfigLoaderTest, PropagatesRootComputeUnitFailure) {
   const std::string json = R"({"vm":{"arch":"cdna3"},"topology":{
     "root":{"name":"rejected","type":"compute_unit","config":[
       {"key":"num_wf_slots","value":"33"}]}}})";
-  EXPECT_NO_THROW(expect_config_target_failure(json, "num_wf_slots exceeds the ISA maximum of 32"));
+  expect_config_target_failure(json, "num_wf_slots exceeds the ISA maximum of 32");
 }
 
 TEST(ConfigLoaderTest, RejectsInvalidCuAfterConstructingSibling) {
@@ -4179,7 +4174,7 @@ TEST(ConfigLoaderTest, RejectsInvalidCuAfterConstructingSibling) {
         {"name":"accepted","type":"compute_unit"},
         {"name":"rejected","type":"compute_unit","config":[{"key":")") +
                              test_case.key + R"(","value":")" + test_case.value + R"("}]}]}}})";
-    EXPECT_NO_THROW(expect_config_target_failure(json, test_case.message));
+    expect_config_target_failure(json, test_case.message);
 
     rj_vm_t sentinel;
     rj_vm_t *output = &sentinel;
@@ -4388,11 +4383,9 @@ TEST(ConfigLoaderTest, ComponentFailuresReturnDiagnosticsWithoutThrowing) {
     auto json = functional_quantum_checkpoint_config(1, 1);
     ASSERT_TRUE(replace_exactly_once(json, c.before, c.after));
     util::StringDiagnostic diagnostic;
-    EXPECT_NO_THROW({
-      const auto result =
-          config::load_config_from_string(json, kEmbeddedSchema, diagnostic.emitter());
-      EXPECT_TRUE(result.failed());
-    });
+    const auto result =
+        config::load_config_from_string(json, kEmbeddedSchema, diagnostic.emitter());
+    EXPECT_TRUE(result.failed());
     EXPECT_EQ(diagnostic.message(), c.diagnostic);
   }
 }

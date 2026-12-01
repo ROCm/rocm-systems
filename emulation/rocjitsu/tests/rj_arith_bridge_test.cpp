@@ -20617,35 +20617,63 @@ TEST(ArithBridgeTest, Bf16SdwaOutput) {
 }
 
 TEST(ArithBridgeTest, Gfx950Fp8NarrowSplitOutputDenormAndGfx1250WidenQualification) {
-  // 1. gfx950 FP8/BF8 narrowing rejects strict modes when F32 and F16/64 output-denormal bits
-  // disagree (0x330 vs 0x3c0), while Compatibility/Loose/AllowLoose continue using the FP32 field.
-  for (uint32_t mode : {0x330U, 0x3c0U, 0x3f0U, 0x300U}) {
-    const bool split = mode == 0x330U || mode == 0x3c0U;
-    const bool preserve_f32 = (mode & 0x20U) != 0;
+  // 1. MI350X split-MODE captures (w3c_asym_denorm_mxfp.bin, 0x200..0x2f0 and 0x030/0x0c0)
+  // establish that gfx950 FP8/BF8 narrowing follows MODE.FP_DENORM_16_64[1] (MODE[7]) exclusively
+  // and ignores FP_DENORM_32 across all semantics, including strict modes 2 and 3.
+  constexpr uint32_t kSplitModes[] = {
+      0x200U, 0x210U, 0x220U, 0x230U, 0x240U, 0x250U, 0x260U, 0x270U, 0x280U, 0x290U,
+      0x2a0U, 0x2b0U, 0x2c0U, 0x2d0U, 0x2e0U, 0x2f0U, 0x030U, 0x0c0U, 0x330U, 0x3c0U,
+  };
+  for (uint32_t mode : kSplitModes) {
+    const bool preserve_f16_f64 = (mode & 0x80U) != 0;
     for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose,
                            ArithmeticSemantics::BitExactEmpiricalAllowLoose,
                            ArithmeticSemantics::BitExactEmpiricalNoFpStatus,
                            ArithmeticSemantics::BitExactEmpirical}) {
-      const bool rejected =
-          split && (semantics == ArithmeticSemantics::BitExactEmpiricalNoFpStatus ||
-                    semantics == ArithmeticSemantics::BitExactEmpirical);
       BridgeFixture f(rocjitsu::IsaFamily::Cdna4, 64, {semantics});
       f.wave->set_exec(1);
       f.wave->set_mode_raw(mode);
-      f.cu->write_vgpr(f.base(), 0, 0x3c000000U);
-      f.cu->write_vgpr(f.base() + 1, 0, 0x3c000000U);
-      f.cu->write_vgpr(f.base() + 2, 0, rejected ? 0xdeadbeefU : 0U);
-      auto inst = f.decoder->decode_window(
+
+      // Captured MI350X row idx=43: A=-0.0f (0x80000000), B=-0.00781965f (0xbc003c00, FP8 -subnorm
+      // 0x84), old=0xbeef03ff -> 0xbeef8080 when MODE[7]=0 (0x230) vs 0xbeef8480 when MODE[7]=1
+      // (0x2c0).
+      f.cu->write_vgpr(f.base(), 0, 0x80000000U);
+      f.cu->write_vgpr(f.base() + 1, 0, 0xbc003c00U);
+      f.cu->write_vgpr(f.base() + 2, 0, 0xbeef03ffU);
+      auto pk_fp8 = f.decoder->decode_window(
           cdna4::build_vop3(cdna4::kVCvtPkFp8F32Vop3, {.vdst = 2, .src0 = 256, .src1 = 257}));
-      ASSERT_TRUE(inst.succeeded());
-      f.recorder->writes.clear();
-      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !rejected);
-      if (rejected) {
-        EXPECT_TRUE(f.recorder->writes.empty());
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0xdeadbeefU);
-      } else {
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), preserve_f32 ? 0x00000404U : 0U);
-      }
+      ASSERT_TRUE(pk_fp8.succeeded());
+      ASSERT_TRUE(f.cu->execute_instruction(pk_fp8.value().get(), *f.wave).succeeded());
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), preserve_f16_f64 ? 0xbeef8480U : 0xbeef8080U)
+          << std::hex << "mode=0x" << mode << " sem=" << static_cast<int>(semantics);
+
+      // BF8 subnormal 2^-15 (0x38000000 -> BF8 0x02) and stochastic SR forms follow the same gate.
+      f.cu->write_vgpr(f.base(), 0, 0xb8000000U);     // -2^-15 -> BF8 0x82 or flushed 0x80
+      f.cu->write_vgpr(f.base() + 1, 0, 0x38000000U); // +2^-15 -> BF8 0x02 or flushed 0x00
+      f.cu->write_vgpr(f.base() + 2, 0, 0xdead0000U);
+      auto pk_bf8 = f.decoder->decode_window(
+          cdna4::build_vop3(cdna4::kVCvtPkBf8F32Vop3, {.vdst = 2, .src0 = 256, .src1 = 257}));
+      ASSERT_TRUE(pk_bf8.succeeded());
+      ASSERT_TRUE(f.cu->execute_instruction(pk_bf8.value().get(), *f.wave).succeeded());
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), preserve_f16_f64 ? 0xdead0282U : 0xdead0080U);
+
+      f.cu->write_vgpr(f.base(), 0, 0x3c000000U); // +2^-7 -> FP8 0x04 or flushed 0x00
+      f.cu->write_vgpr(f.base() + 1, 0, 0U);      // seed = 0
+      f.cu->write_vgpr(f.base() + 2, 0, 0xa5a5a5ffU);
+      auto sr_fp8 = f.decoder->decode_window(
+          cdna4::build_vop3(cdna4::kVCvtSrFp8F32Vop3, {.vdst = 2, .src0 = 256, .src1 = 257}));
+      ASSERT_TRUE(sr_fp8.succeeded());
+      ASSERT_TRUE(f.cu->execute_instruction(sr_fp8.value().get(), *f.wave).succeeded());
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), preserve_f16_f64 ? 0xa5a5a504U : 0xa5a5a500U);
+
+      f.cu->write_vgpr(f.base(), 0, 0xb8000000U); // -2^-15 -> BF8 0x82 or flushed 0x80
+      f.cu->write_vgpr(f.base() + 1, 0, 0U);      // seed = 0
+      f.cu->write_vgpr(f.base() + 2, 0, 0xa5a5a5ffU);
+      auto sr_bf8 = f.decoder->decode_window(
+          cdna4::build_vop3(cdna4::kVCvtSrBf8F32Vop3, {.vdst = 2, .src0 = 256, .src1 = 257}));
+      ASSERT_TRUE(sr_bf8.succeeded());
+      ASSERT_TRUE(f.cu->execute_instruction(sr_bf8.value().get(), *f.wave).succeeded());
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), preserve_f16_f64 ? 0xa5a5a582U : 0xa5a5a580U);
     }
   }
 

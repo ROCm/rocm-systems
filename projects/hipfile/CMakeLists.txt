@@ -243,6 +243,11 @@ include(HipFileAddLibraries)
 #-----------------------------------------------------------------------------
 option(HIPFILE_USE_CODE_COVERAGE "Build with code coverage flags (llvm C++ only)" OFF)
 
+if(HIPFILE_USE_CODE_COVERAGE AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR
+        "HIPFILE_USE_CODE_COVERAGE requires Clang as the C++ compiler (CMAKE_CXX_COMPILER)")
+endif()
+
 #----------------------------------------------
 # Clang "safe buffer" warnings and suggestions
 #----------------------------------------------

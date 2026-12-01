@@ -71,12 +71,10 @@ public:
   /// a returned permit keeps admitted ingress live until the effect ends.
   using IngressHandler = std::function<MemoryIngressAdmission(uint32_t, const GpuVmAccess &,
                                                               std::span<const MemoryIngressSpan>)>;
-  /// Optional cache-only translated System read. A null completion probes
-  /// resident bytes; a completion carries returned bytes' stamp and origin.
-  /// The handler must independently prove current alias, translation, and
-  /// writer authority before returning a hit or installing a line.
+  /// A null fill probes resident peer bytes. A returned fill offers sampled
+  /// bytes for installation after the requester revalidates its mapping.
   using PeerCacheReadHandler = std::function<bool(uint32_t, const GpuVmAccess &, uint64_t,
-                                                  std::span<std::byte>, const VmCompletedRead *)>;
+                                                  std::span<std::byte>, const PendingCacheFill *)>;
   static constexpr std::size_t MAX_WAIT_COUNTER_TOKENS =
       MemoryIssueInfo::MAX_COUNTER_OBLIGATIONS * MemoryCounterObligation::MAX_COUNTER_INCREMENT;
 
