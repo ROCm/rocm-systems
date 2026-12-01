@@ -702,8 +702,7 @@ TEST_F(TuningGeneralMicrotest, ChannelSelectionHandlesTreeNvlsPatAndCollnet) {
   EXPECT_EQ(3, midCollnet.nChannels);
 }
 
-// NCCL 2.32.3 (ced24261) gives PAT its own thread budget, so one-RPN PAT sheds channels for small
-// messages like Ring. Without it the budget is 0 and PAT runs on every channel at any size.
+// One-RPN PAT has its own thread budget, so it sheds channels for small messages like Ring.
 TEST_F(TuningGeneralMicrotest, OneRpnPatChannelsScaleWithDefaultThreads) {
   InitThreadThresholds(8);
   EXPECT_EQ(NCCL_MAX_NTHREADS, comm_->tuningContext.maxThreads[NCCL_ALGO_PAT][NCCL_PROTO_SIMPLE]);
