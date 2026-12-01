@@ -1075,8 +1075,11 @@ ncclResult_t ncclCeAllGather(struct ncclComm* comm, struct ncclCeCollArgs* args,
 
   NCCLCHECKGOTO(ncclCeInitBatchOpsParams(&batchOpsParams, lsaSize), ret, fail);
 
-  // Ensure all ranks are ready before starting transfers
-  NCCLCHECKGOTO(ncclMemOpSync(comm, stream, args), ret, fail);
+  // Ensure all ranks are ready before starting transfers. The DDA-scratch path instead syncs after its copy-back
+  // (ncclLaunchCeColl), so a peer's scratch is already free when this call pushes into it.
+  if (!args->useDda) {
+    NCCLCHECKGOTO(ncclMemOpSync(comm, stream, args), ret, fail);
+  }
 
   // declare-then-assign: NCCLCHECKGOTO's goto can't cross a scalar initialization.
   bool agUseMulticast;
@@ -1154,8 +1157,11 @@ ncclResult_t ncclCeAlltoAll(struct ncclComm* comm, struct ncclCeCollArgs* args, 
   struct ncclCeBatchOpsParams batchOpsParams = {};
   NCCLCHECKGOTO(ncclCeInitBatchOpsParams(&batchOpsParams, lsaSize), ret, fail);
 
-  // Ensure all ranks are ready before starting transfers
-  NCCLCHECKGOTO(ncclMemOpSync(comm, stream, args), ret, fail);
+  // Ensure all ranks are ready before starting transfers. The DDA-scratch path instead syncs after its copy-back
+  // (ncclLaunchCeColl), so a peer's scratch is already free when this call pushes into it.
+  if (!args->useDda) {
+    NCCLCHECKGOTO(ncclMemOpSync(comm, stream, args), ret, fail);
+  }
 
   // Copy data to other ranks: send data chunk for each destination rank
   for (int r = 0; r < lsaSize; r++) {
@@ -1329,8 +1335,11 @@ ncclResult_t ncclCeScatter(struct ncclComm* comm, struct ncclCeCollArgs* args, c
   NCCLCHECKGOTO(ncclCeInitBatchOpsParams(&batchOpsParams, lsaSize), ret, fail);
   NCCLCHECKGOTO(ncclDevrWorldToLsaRank(comm, args->rootRank, &rootLsaRank), ret, fail);
 
-  // Ensure all ranks are ready before starting transfers
-  NCCLCHECKGOTO(ncclMemOpSync(comm, stream, args), ret, fail);
+  // Ensure all ranks are ready before starting transfers. The DDA-scratch path instead syncs after its copy-back
+  // (ncclLaunchCeColl), so a peer's scratch is already free when this call pushes into it.
+  if (!args->useDda) {
+    NCCLCHECKGOTO(ncclMemOpSync(comm, stream, args), ret, fail);
+  }
 
   if (myLsaRank == rootLsaRank) {
     // Check if this is an in-place scatter operation
@@ -1395,8 +1404,11 @@ ncclResult_t ncclCeGather(struct ncclComm* comm, struct ncclCeCollArgs* args, cu
   NCCLCHECKGOTO(ncclCeInitBatchOpsParams(&batchOpsParams, 1), ret, fail);
   NCCLCHECKGOTO(ncclDevrWorldToLsaRank(comm, args->rootRank, &rootLsaRank), ret, fail);
 
-  // Ensure all ranks are ready before starting transfers
-  NCCLCHECKGOTO(ncclMemOpSync(comm, stream, args), ret, fail);
+  // Ensure all ranks are ready before starting transfers. The DDA-scratch path instead syncs after its copy-back
+  // (ncclLaunchCeColl), so a peer's scratch is already free when this call pushes into it.
+  if (!args->useDda) {
+    NCCLCHECKGOTO(ncclMemOpSync(comm, stream, args), ret, fail);
+  }
 
   if (myLsaRank == rootLsaRank) {
     // Root rank copies its own data to the correct position in receive buffer
@@ -4194,6 +4206,13 @@ ncclResult_t ncclLaunchCeColl(struct ncclComm* comm, struct ncclKernelPlan* plan
                     ret, fail);
       break;
     }
+  }
+  // The DDA-scratch path's entry sync moved here, after the copy-back: no rank leaves the call, and so no peer's
+  // next call pushes into this rank's scratch, until every rank has copied its result out. Every rank syncs,
+  // including the non-root ranks of a Gather that copied nothing. A failed collective skips it, as a failure inside
+  // one skips that collective's own syncs.
+  if (args->useDda && ret == ncclSuccess) {
+    NCCLCHECKGOTO(ncclMemOpSync(comm, stream, args), ret, fail);
   }
 
 exit:
