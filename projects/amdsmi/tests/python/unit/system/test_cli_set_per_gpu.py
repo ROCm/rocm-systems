@@ -748,7 +748,7 @@ class TestAggregateExitCode(unittest.TestCase):
             cli_base._reachable_aggregates([OK] * 63 + [[INVALID_VALUE]]), [INVALID_VALUE, MIXED]
         )
 
-    def test_only_runtime_dependent_commands_accept_any_allowed_aggregate(self):
+    def test_only_runtime_dependent_commands_may_drift_between_runs(self):
         conds = dict(_sweep(GFX908_GFX1030))
         exact = {
             _set("--power-cap 1 ppt0"): True,
@@ -762,6 +762,20 @@ class TestAggregateExitCode(unittest.TestCase):
         }
         for cmd, expected in exact.items():
             self.assertEqual(conds[cmd].exact, expected, cmd)
+        self.assertEqual(tuple(conds[_set("--clk-level SCLK 0 1 2")].ok), tuple(OK))
+
+    def test_codes_after_drift(self):
+        allowed = [PASS, NOT_SUPPORTED, INVALID_VALUE]
+        for observed, expected in [
+            (PASS, {0, 198}),
+            (NOT_SUPPORTED, {2, 198}),
+            (INVALID_VALUE, {0, 2, 198}),
+            (MIXED, {204, 198}),
+        ]:
+            with self.subTest(observed=observed):
+                self.assertEqual(cli_base._codes_after_drift(allowed, OK, observed), expected)
+        self.assertEqual(cli_base._codes_after_drift([0, 2], [0, 2], 2), {2})
+        self.assertEqual(cli_base._codes_after_drift([0, 2, 1], [0, 2], 0), {0, 1})
 
 
 class TestGroupGrading(unittest.TestCase):
@@ -788,20 +802,77 @@ class TestGroupGrading(unittest.TestCase):
         _, failure = self._grade(GFX90A_X2_GFX1100, cmd, INVALID_VALUE, rcs)
         self.assertIn(cmd, failure)
 
-    def test_runtime_dependent_commands_accept_any_allowed_aggregate(self):
+    def test_runtime_dependent_commands_accept_what_the_per_gpu_runs_returned(self):
+        clk = _set("--clk-level FCLK 0 1 2")
         cases = [
-            (GFX90A_GFX1201, _set("--clk-level FCLK 0 1 2"), MIXED, [NOT_SUPPORTED] * 2),
+            (GFX90A_GFX1201, clk, NOT_SUPPORTED, [NOT_SUPPORTED] * 2),
+            (GFX90A_GFX1201, clk, PASS, [PASS] * 2),
+            (GFX908_GFX1030, _set("--clk-limit SCLK MAX 1210"), PASS, [PASS] * 2),
+            (GFX908_GFX1030, _set("--memory-partition NPS1"), NOT_SUPPORTED, [NOT_SUPPORTED] * 2),
+            (GFX90A_GFX1201, clk, NOT_SUPPORTED, [PASS, NOT_SUPPORTED]),
+            (GFX90A_GFX1201, clk, MIXED, [NOT_SUPPORTED] * 2),
             (GFX908_GFX1030, _set("--clk-limit SCLK MAX 1210"), INVALID_VALUE, [PASS] * 2),
             (GFX908_GFX1030, _set("--memory-partition NPS1"), MIXED, [NOT_SUPPORTED] * 2),
         ]
         for host, cmd, all_gpu_rc, per_gpu_rcs in cases:
-            with self.subTest(cmd=cmd):
+            with self.subTest(cmd=cmd, all_gpu_rc=all_gpu_rc, per_gpu_rcs=per_gpu_rcs):
                 _, failure = self._grade(host, cmd, all_gpu_rc, per_gpu_rcs)
                 self.assertIsNone(failure)
         # An aggregate no combination of per-GPU codes can produce still fails.
+        _, failure = self._grade(GFX90A_GFX1201, clk, INVAL, [NOT_SUPPORTED] * 2)
+        self.assertIn(clk, failure)
+
+    def test_runtime_dependent_commands_reject_a_code_no_observed_run_explains(self):
+        clk = _set("--clk-level FCLK 0 1 2")
+        limit = _set("--clk-limit SCLK MAX 1210")
+        memory = _set("--memory-partition NPS1")
+        cases = [
+            (GFX90A_GFX1201, clk, PASS, [NOT_SUPPORTED] * 2),
+            (GFX90A_GFX1201, clk, PASS, [PASS, NOT_SUPPORTED]),
+            (GFX90A_GFX1201, clk, NOT_SUPPORTED, [PASS] * 2),
+            (GFX90A_GFX1201, clk, MIXED, [PASS] * 2),
+            (GFX90A_GFX1201, clk, INVAL, [PASS] * 2),
+            (GFX908_GFX1030, limit, MIXED, [PASS] * 2),
+            (GFX908_GFX1030, limit, NOT_SUPPORTED, [PASS] * 2),
+            (GFX908_GFX1030, memory, MIXED, [PASS] * 2),
+            (GFX908_GFX1030, memory, NOT_SUPPORTED, [PASS] * 2),
+            (GFX908_GFX1030, memory, INVALID_VALUE, [PASS] * 2),
+            # A drifted GPU does not excuse the other codes.
+            (GFX90A_GFX1201, clk, INVAL, [INVALID_VALUE] * 2),
+            (GFX90A_GFX1201, clk, INVAL, [PASS, INVALID_VALUE]),
+        ]
+        for host, cmd, all_gpu_rc, per_gpu_rcs in cases:
+            with self.subTest(cmd=cmd, all_gpu_rc=all_gpu_rc, per_gpu_rcs=per_gpu_rcs):
+                _, failure = self._grade(host, cmd, all_gpu_rc, per_gpu_rcs)
+                self.assertIsNotNone(failure)
+                self.assertIn(cmd, failure)
+
+    def test_runtime_dependent_commands_accept_drift_between_the_runs(self):
+        clk = _set("--clk-level FCLK 0 1 2")
+        cases = [
+            (GFX90A_GFX1201, clk, INVALID_VALUE, [PASS] * 2),
+            (GFX90A_GFX1201, clk, PASS, [INVALID_VALUE] * 2),
+            (GFX90A_GFX1201, clk, INVALID_VALUE, [INVALID_VALUE] * 2),
+            (GFX90A_GFX1201, clk, MIXED, [PASS, INVALID_VALUE]),
+            (GFX90A_GFX1201, clk, INVALID_VALUE, [PASS, INVALID_VALUE]),
+            (GFX908_GFX1030, _set("--clk-limit SCLK MAX 1210"), PASS, [INVALID_VALUE] * 2),
+            (GFX908_GFX1030, _set("--memory-partition NPS1"), INVAL, [PASS] * 2),
+            (GFX908_GFX1030, _set("--memory-partition NPS1"), PASS, [INVAL] * 2),
+            # A drift may take any code the command allows, so a GPU that
+            # returned NOT_SUPPORTED may have drifted to its drift code.
+            (GFX90A_GFX1201, clk, INVALID_VALUE, [NOT_SUPPORTED] * 2),
+            (GFX908_GFX1030, _set("--clk-limit SCLK MAX 1210"), INVALID_VALUE, [NOT_SUPPORTED] * 2),
+            (GFX908_GFX1030, _set("--memory-partition NPS1"), INVAL, [NOT_SUPPORTED] * 2),
+        ]
+        for host, cmd, all_gpu_rc, per_gpu_rcs in cases:
+            with self.subTest(cmd=cmd, all_gpu_rc=all_gpu_rc, per_gpu_rcs=per_gpu_rcs):
+                _, failure = self._grade(host, cmd, all_gpu_rc, per_gpu_rcs)
+                self.assertIsNone(failure)
+
+    def test_a_drifted_member_outside_its_codes_still_fails_the_run(self):
         cmd = _set("--clk-level FCLK 0 1 2")
-        _, failure = self._grade(GFX90A_GFX1201, cmd, INVAL, [NOT_SUPPORTED] * 2)
-        self.assertIn(cmd, failure)
+        _, failure = self._grade(GFX90A_GFX1201, cmd, MIXED, [MIXED, PASS])
+        self.assertIn(_on_gpu(cmd, 0), failure)
 
     def test_a_gpu_outside_its_codes_fails_even_when_the_aggregate_matches(self):
         cmd = _set("--power-cap 1 ppt0")
