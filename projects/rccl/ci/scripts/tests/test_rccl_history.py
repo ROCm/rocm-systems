@@ -124,7 +124,7 @@ class Summary(unittest.TestCase):
     def test_a_table_row_per_leg_and_precision_a_missing_leg_included(self):
         legs = [{"baseline": "release:10.1.0", "label": "release-10.1.0"},
                 {"baseline": "release:7.13.0", "label": "release-7.13.0"}]
-        prefix = "madengine-results-llama-3.1-70b-training-2N-gfx950-dcgpu"
+        prefix = "madengine-results-ruby-llama-3.1-70b-training-2N-gfx950-dcgpu"
         with tempfile.TemporaryDirectory() as tmp:
             leg = Path(tmp) / f"{prefix}-release-10.1.0"
             leg.mkdir()
