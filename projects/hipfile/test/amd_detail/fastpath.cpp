@@ -591,7 +591,9 @@ TEST_P(FastpathIoParam, IoFallsBackIfFastpathDisabledAfterScore)
     EXPECT_CALL(mcfg, fastpath()).WillOnce(Return(false));
     EXPECT_CALL(mhip, hipGetLastError).Times(1);
     EXPECT_CALL(*m_fallback, score).WillOnce(Return(SCORE_ACCEPT));
-    EXPECT_CALL(*m_fallback, io).WillOnce(Return(DEFAULT_IO_SIZE));
+    EXPECT_CALL(*m_fallback, io(GetParam(), Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET,
+                                DEFAULT_BUFFER_OFFSET))
+        .WillOnce(Return(DEFAULT_IO_SIZE));
 
     ssize_t nbytes =
         backend->io(GetParam(), mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET);
@@ -935,7 +937,9 @@ TEST_P(FastpathIoParam, IoThrowsAFallbackEligibleENODEV)
             FAIL() << "Invalid IoType";
     }
 
-    EXPECT_CALL(*m_fallback, io).WillOnce(Return(DEFAULT_IO_SIZE));
+    EXPECT_CALL(*m_fallback, io(GetParam(), Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET,
+                                DEFAULT_BUFFER_OFFSET))
+        .WillOnce(Return(DEFAULT_IO_SIZE));
     EXPECT_CALL(*m_fallback, score).WillOnce(Return(SCORE_ACCEPT));
 
     ssize_t nbytes =
@@ -966,7 +970,9 @@ TEST_P(FastpathIoParam, IoThrowsAFallbackEligibleEREMOTEIO)
             FAIL() << "Invalid IoType";
     }
 
-    EXPECT_CALL(*m_fallback, io).WillOnce(Return(DEFAULT_IO_SIZE));
+    EXPECT_CALL(*m_fallback, io(GetParam(), Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET,
+                                DEFAULT_BUFFER_OFFSET))
+        .WillOnce(Return(DEFAULT_IO_SIZE));
     EXPECT_CALL(*m_fallback, score).WillOnce(Return(SCORE_ACCEPT));
 
     ssize_t nbytes =
@@ -996,7 +1002,9 @@ TEST_P(FastpathIoParam, IoThrowsAFallbackEligibleENOTTY)
             FAIL() << "Invalid IoType";
     }
 
-    EXPECT_CALL(*m_fallback, io).WillOnce(Return(DEFAULT_IO_SIZE));
+    EXPECT_CALL(*m_fallback, io(GetParam(), Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET,
+                                DEFAULT_BUFFER_OFFSET))
+        .WillOnce(Return(DEFAULT_IO_SIZE));
     EXPECT_CALL(*m_fallback, score).WillOnce(Return(SCORE_ACCEPT));
 
     ssize_t nbytes =
