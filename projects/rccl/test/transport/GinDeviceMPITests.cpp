@@ -7680,9 +7680,8 @@ float rsSymDecode(ncclDataType_t type, const uint8_t* in, bool fp8Fnuz) {
 std::string railRingAllGatherSkipReason() {
   if (requestedGinType() == NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA)
     return "Skipping symmetric AllGather (RailRing_LsaST) for rocSHMEM-GDA";
-  // anvil-sdma is single-node. Symmetric AllGather is a multi-node test.
-  if (requestedGinType() == NCCL_NET_DEVICE_GIN_ANVIL_SDMA)
-    return "Symmetric AllGather not supported for anvil-sdma: single-node backend";
+  // anvil-sdma needs no explicit check: anvilSingleNodeReason() (inside ginProxyTestSkipReason()) skips it
+  // multi-node and crossNodeReason() skips single-node.
   if (auto reason = ginProxyTestSkipReason(); !reason.empty()) return reason;
   if (auto reason = crossNodeReason(); !reason.empty()) return reason;
   int ranksPerNode = 0;
@@ -8310,6 +8309,15 @@ TEST_F(GinMPIDeviceTests, AllGather_RailRing_MultiChunk) {
 
   // 3,149,836 bytes: lsaRank 1 sends chunks at 1, 2 and 3 MiB (the last 4108 bytes), then wraps to 0.
   constexpr size_t count = 787459;
+  // Mirror agAlgoHier's start offset for lsaRank 1 (multiplier 1) so a change to either kernel constant
+  // fails the build instead of leaving a test that no longer rotates, wraps or ends ragged.
+  constexpr size_t kChunkBytes = ncclSymkAllGather_RailRing_ChunkSize;
+  constexpr size_t kBlockBytes = count * sizeof(float);
+  constexpr size_t kLsaRank1Start =
+    static_cast<size_t>(ncclSymkMcPerRankOffsetBytes) % kBlockBytes / kChunkBytes * kChunkBytes;
+  static_assert(kLsaRank1Start != 0, "lsaRank 1 must start past chunk 0 so its chunk walk wraps");
+  static_assert(kBlockBytes - kLsaRank1Start > kChunkBytes, "lsaRank 1 must send >=2 chunks before wrapping");
+  static_assert(kBlockBytes % kChunkBytes != 0, "the block must end on a ragged chunk");
   const size_t sendBytes = count * sizeof(float);
   const size_t recvElems = count * static_cast<size_t>(nRanks);
   const size_t recvBytes = recvElems * sizeof(float);
