@@ -163,7 +163,7 @@ void resetReshardRuntimeConfig() {
   gReshardPipeGinPeersPerSlot = STAGING_PIPE_GIN_PEERS_PER_SLOT;
   gReshardPipeGinChannelsPerPeer = STAGING_PIPE_GIN_CHANNELS_PER_PEER;
   gReshardPipeControlSlots = STAGING_PIPE_CONTROL_SLOTS;
-  gReshardPipeNoCopyIlpMask = 0;
+  gReshardPipeNoCopyIlpMask = -1;
   gReshardPipeLaunchOrder = true;
   gReshardPipeLsaPeers = true;
   gReshardPipeTdm = true;
@@ -337,7 +337,7 @@ void applyReshardEnv() {
                    STAGING_PIPE_MAX_CONTROL_SLOTS);
     }
   }
-  if (parseM2nPositiveEnvInt(getenv("NCCL_RESHARD_PIPE_NO_COPY_ILP"), &n)) {
+  if (parseM2nNonNegativeEnvInt(getenv("NCCL_RESHARD_PIPE_NO_COPY_ILP"), &n)) {
     gReshardPipeNoCopyIlpMask = n;
   }
   // Zero means no explicit PACK cap; PIPE keeps its default of four lanes.
