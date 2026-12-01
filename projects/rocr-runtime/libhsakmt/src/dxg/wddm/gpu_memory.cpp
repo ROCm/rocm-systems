@@ -411,75 +411,96 @@ ErrorCode GpuMemory::CreatePhysicalMemory() {
   if (!priv_drv_data)
     return ErrorCode::OutOfMemory;
 
-  memset(priv_drv_data, 0, total_size);
-  Wkmi::FillinAllocPrivDrvData(priv_drv_data, priv_alloc_data_size);
-
   priv_alloc_data = static_cast<unsigned char*>(priv_drv_data) + priv_drv_data_size;
   auto alloc_info = reinterpret_cast<D3DDDI_ALLOCATIONINFO2*>(
        static_cast<unsigned char*>(priv_alloc_data) + priv_alloc_data_size * num_allocations);
 
-  size_t size = desc_.size;
-  uint64_t addr = desc_.gpu_addr;
-  char *cpu_addr = static_cast<char *>(desc_.cpu_addr);
   const auto &device_info = GetDevice()->DeviceInfo();
 
-  for (size_t i = 0; i < num_allocations; i++) {
+  // Host-accessible local mem: try GPU-local visible FB on large-BAR parts, fall back to GART.
+  const bool try_visible_fb =
+      IsLocal() && (desc_.mem_flags & Wkmi::kHostAccess) &&
+      GetDevice()->LocalVisibleHeapSize() != 0;
 
-    void* priv_data = (void*)((char*)priv_alloc_data + priv_alloc_data_size * i);
-    size_t block_size = std::min(size, WDDMDevice::GpuMemoryChunkSize);
+  auto status = ErrorCode::Success;
+  for (int attempt = 0; attempt < (try_visible_fb ? 2 : 1); ++attempt) {
+    uint32_t attempt_flags = desc_.mem_flags;
+    if (try_visible_fb && attempt == 0) attempt_flags |= Wkmi::kHostAccessVisibleFB;
 
-    if (IsUserMemory() || IsSystem()) {
-      Wkmi::SetAllocationInfo(priv_data, block_size, desc_.domain, 0, desc_.mem_flags, desc_.engine_flag, device_info);
-      alloc_info[i].pSystemMem = static_cast<void *>(cpu_addr);
-      cpu_addr += block_size;
-    } else {
-      Wkmi::SetAllocationInfo(priv_data, block_size, desc_.domain, addr, desc_.mem_flags, desc_.engine_flag, device_info);
+    // SetAllocationInfo ORs flags in, so reset the private data before each attempt.
+    memset(priv_drv_data, 0, total_size);
+    Wkmi::FillinAllocPrivDrvData(priv_drv_data, priv_alloc_data_size);
+
+    size_t size = desc_.size;
+    uint64_t addr = desc_.gpu_addr;
+    char *cpu_addr = static_cast<char *>(desc_.cpu_addr);
+
+    for (size_t i = 0; i < num_allocations; i++) {
+
+      void* priv_data = (void*)((char*)priv_alloc_data + priv_alloc_data_size * i);
+      size_t block_size = std::min(size, WDDMDevice::GpuMemoryChunkSize);
+
+      if (IsUserMemory() || IsSystem()) {
+        Wkmi::SetAllocationInfo(priv_data, block_size, desc_.domain, 0, attempt_flags, desc_.engine_flag, device_info);
+        alloc_info[i].pSystemMem = static_cast<void *>(cpu_addr);
+        cpu_addr += block_size;
+      } else {
+        Wkmi::SetAllocationInfo(priv_data, block_size, desc_.domain, addr, attempt_flags, desc_.engine_flag, device_info);
+      }
+
+      size -= block_size;
+      addr += block_size;
+
+      alloc_info[i].pPrivateDriverData = priv_data;
+      alloc_info[i].PrivateDriverDataSize = priv_alloc_data_size;
+      alloc_info[i].VidPnSourceId = D3DDDI_ID_UNINITIALIZED;
     }
 
-    size -= block_size;
-    addr += block_size;
+    D3DKMT_CREATEALLOCATION args = {};
+    args.hDevice = device_->DeviceHandle();
+    args.pPrivateDriverData = priv_drv_data;
+    args.PrivateDriverDataSize = priv_drv_data_size;
+    args.NumAllocations = num_allocations;
+    args.pAllocationInfo2 = alloc_info;
 
-    alloc_info[i].pPrivateDriverData = priv_data;
-    alloc_info[i].PrivateDriverDataSize = priv_alloc_data_size;
-    alloc_info[i].VidPnSourceId = D3DDDI_ID_UNINITIALIZED;
+    /* The PhysicallyContiguous flag causes allocation failure
+     * args.Flags.PhysicallyContiguous = IsPhysicalContiguous();
+     */
+
+    SharedHandleInfo shared_info;
+    if (IsShared()) {
+      shared_info.size = desc_.size;
+      shared_info.client_size = desc_.client_size;
+      shared_info.domain = desc_.domain;
+      shared_info.adapter_luid = desc_.adapter_luid;
+      shared_info.flags = static_cast<uint32_t>(desc_.flags.reserved);
+      shared_info.mem_flags = attempt_flags;
+      shared_info.pid = dxg_runtime->parent_pid;
+      shared_info.gpu_addr = desc_.gpu_addr;
+      args.pPrivateRuntimeData = &shared_info;
+      args.PrivateRuntimeDataSize = sizeof(shared_info);
+      args.Flags.NtSecuritySharing = 1;
+      args.Flags.CreateShared = 1;
+      args.Flags.CreateResource = 1;
+    }
+
+    status = d3dthunk::CreateAllocation(&args);
+    if (status == ErrorCode::Success) {
+      for (size_t i = 0; i < num_allocations; i++)
+        alloc_handles_ptr_[i] = alloc_info[i].hAllocation;
+
+      resource_ = args.hResource;
+      is_phymem_created = 1;
+      break;
+    }
+
+    // The visible-FB placement is an optimization; on any failure retry with the known-good GART.
+    if (!(try_visible_fb && attempt == 0))
+      break;
+
+    pr_warn("[host-alloc] visible-FB placement failed (code=%d); retrying in GART\n", static_cast<int>(status));
   }
 
-  D3DKMT_CREATEALLOCATION args = {};
-  args.hDevice = device_->DeviceHandle();
-  args.pPrivateDriverData = priv_drv_data;
-  args.PrivateDriverDataSize = priv_drv_data_size;
-  args.NumAllocations = num_allocations;
-  args.pAllocationInfo2 = alloc_info;
-
-  /* The PhysicallyContiguous flag causes allocation failure
-   * args.Flags.PhysicallyContiguous = IsPhysicalContiguous();
-   */
-
-  SharedHandleInfo shared_info;
-  if (IsShared()) {
-    shared_info.size = desc_.size;
-    shared_info.client_size = desc_.client_size;
-    shared_info.domain = desc_.domain;
-    shared_info.adapter_luid = desc_.adapter_luid;
-    shared_info.flags = static_cast<uint32_t>(desc_.flags.reserved);
-    shared_info.mem_flags = desc_.mem_flags;
-    shared_info.pid = dxg_runtime->parent_pid;
-    shared_info.gpu_addr = desc_.gpu_addr;
-    args.pPrivateRuntimeData = &shared_info;
-    args.PrivateRuntimeDataSize = sizeof(shared_info);
-    args.Flags.NtSecuritySharing = 1;
-    args.Flags.CreateShared = 1;
-    args.Flags.CreateResource = 1;
-  }
-
-  auto status = d3dthunk::CreateAllocation(&args);
-  if (status == ErrorCode::Success) {
-    for (size_t i = 0; i < num_allocations; i++)
-      alloc_handles_ptr_[i] = alloc_info[i].hAllocation;
-
-    resource_ = args.hResource;
-    is_phymem_created = 1;
-  }
   free(priv_drv_data);
   return status;
 }
