@@ -1382,7 +1382,9 @@ class TestCdna5Profile:
         isa_output = source_root / 'rocjitsu' / 'isa' / 'arch' / 'amdgpu' / 'generated'
 
         helper = (rocjitsu / 'scripts' / 'generate-amdisa.sh').read_text()
-        assert '--include-root "$rocjitsu/lib/rocjitsu/src"' in helper
+        assert '--include-root "$stage"' in helper
+        assert '--isa-output "$stage/' in helper
+        assert '--regenerate-operations' in helper
 
         config = _codegen_config(str(isa_output), include_root=str(source_root))
         assert config.generated_include_base == 'rocjitsu/isa/arch/amdgpu/generated'
