@@ -607,11 +607,12 @@ The intended iteration loop for this directory:
 
 ## Running and rebuilding
 
-The `rccl-UnitTestsMicroTuningPipeline{Model,Ring,Tree}` binaries cover
-`src/tuning/pipeline_model/{pipeline_model,ring,tree}.cc` and their shared header.
-They check topology steps, chunk and slice sizes, bandwidth caps, and timing errors.
-Channel selection and final time conversion are faked in the common model tests.
-The binaries use `test_categories_micro_tuning.yaml` and require no GPU or HIP runtime.
+The `rccl-UnitTestsMicroTuning{PipelineModel,PipelineRing,PipelineTree,GenkModel,Rubin}`
+binaries cover the pipeline models and sizing header, general-kernel sizing, and
+the inherited Rubin policy. They use `test_categories_micro_tuning.yaml` with no
+GPU or HIP runtime. Channel selection and final time conversion are faked in the
+common pipeline tests; the Genk tests control the kernel mask and base-model costs.
+Direct Genk/Rubin tests do not enable those paths in AMD platform dispatch.
 
 RCCL's canonical build entry point is `./install.sh` (never `cmake`
 directly). The two-phase pattern for this directory is: one full

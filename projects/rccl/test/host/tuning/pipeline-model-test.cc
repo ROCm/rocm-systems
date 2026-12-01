@@ -86,6 +86,27 @@ TEST_F(PipelineModelMicrotest, TimingUsesFirstSliceLatencyAndTheActiveBottleneck
   EXPECT_FLOAT_EQ(15, pipelineModel(4000, 3, {0, 99, 1}, {1, 6, 1000}));
 }
 
+TEST_F(PipelineModelMicrotest, PrecomputeRoundsChannelPayloadsAndAppliesProtocolSliceSizes) {
+  struct Case { int proto, channels; size_t bytes, channel, nominal, chunk, slice; };
+  for (auto c : {Case{NCCL_PROTO_SIMPLE, 3, 4096, 1366, 4096, 1366, 704},
+                 {NCCL_PROTO_SIMPLE, 2, 521, 261, 4096, 261, 192},
+                 {NCCL_PROTO_SIMPLE, 2, 1, 1, 4096, 1, 1},
+                 {NCCL_PROTO_SIMPLE, 0, 4096, 0, 4096, 0, 0},
+                 {NCCL_PROTO_LL, 2, 521, 261, 512, 261, 261},
+                 {NCCL_PROTO_LL128, 2, 521, 261, 896, 261, 261}}) {
+    SCOPED_TRACE(::testing::Message() << c.proto << "/" << c.channels << "/" << c.bytes);
+    input_.nBytes = c.bytes;
+    result_.proto = c.proto;
+    result_.nChannels = c.channels;
+    ncclTuningPipeline pipeline{};
+    ASSERT_EQ(ncclSuccess, ncclTuningPreComputePipeline(&input_, &result_, &pipeline));
+    EXPECT_EQ(c.channel, pipeline.channelSize);
+    EXPECT_EQ(c.nominal, pipeline.nominalChunkSize);
+    EXPECT_EQ(c.chunk, pipeline.chunkSize);
+    EXPECT_EQ(c.slice, pipeline.sliceSize);
+  }
+}
+
 TEST_F(PipelineModelMicrotest, SimRejectsMissingStateOrValidityCallback) {
   EXPECT_EQ(ncclInternalError, ncclTuningPipelineModelSim(&input_, &result_, nullptr));
   state_.pipeline.isValid = nullptr;

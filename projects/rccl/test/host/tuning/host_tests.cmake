@@ -16,6 +16,8 @@ set(_MICRO_TUNING_DEFS
   PIPELINE_MODEL_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/tuning/pipeline_model/pipeline_model.cc"
   PIPELINE_RING_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/tuning/pipeline_model/ring.cc"
   PIPELINE_TREE_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/tuning/pipeline_model/tree.cc"
+  GENK_MODEL_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/tuning/genk_model.cc"
+  RUBIN_H_PATH="${RCCL_HOST_HIPIFY_DIR}/src/tuning/platforms/rubin.h"
   ALGORITHM_REGISTRY_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/config/algorithm_registry.cc"
   WRAP_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/rccl_wrap.cc"
   SYM_MODEL_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/tuning/sym_model.cc"
@@ -114,6 +116,14 @@ foreach(_unit IN ITEMS Model Ring Tree)
       fakes/nccl_fakes.cc
       ${RCCL_HOST_HIPIFY_DIR}/src/tuning/tuning_general.cc)
 endforeach()
+
+rccl_add_tuning_micro_binary(rccl-UnitTestsMicroTuningGenkModel genk-model-test.cc
+  SOURCES
+    fakes/nccl_fakes.cc
+    fakes/sym_kernels_index_fakes.cc)
+
+rccl_add_tuning_micro_binary(rccl-UnitTestsMicroTuningRubin rubin-test.cc
+  SOURCES fakes/nccl_fakes.cc)
 
 # sym_kernels_host.cc only exists when sym kernels are generated.
 if(_MICRO_BUILD_SYM_KERNELS)
