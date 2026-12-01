@@ -92,7 +92,14 @@ def test_list_jax_operators_prints_call_tree(
     out = captured.out + captured.err
     assert "JAX Operator Call Tree:" in out
     assert "jax.jit.train_step" in out
+    assert "jax.jit.matmul_relu" in out
     assert "jax.dot_general" in out
+    child_lines = [
+        line
+        for line in out.splitlines()
+        if line.lstrip().startswith(("├─", "└─")) and "jax.jit.matmul_relu" in line
+    ]
+    assert child_lines == []
 
 
 def test_jax_operator_train_step_selects_kernels(
@@ -111,25 +118,6 @@ def test_jax_operator_train_step_selects_kernels(
     out = captured.out + captured.err
     assert "Matched JAX Operators:" in out
     assert "jax.jit.train_step" in out
-
-
-def test_nested_jit_not_child_of_train_step(
-    jax_trace_profiled_workload, binary_handler_analyze_rocprof_compute, capsys
-):
-    code = binary_handler_analyze_rocprof_compute([
-        "--experimental",
-        "analyze",
-        "--list-operators",
-        "jax",
-        "--path",
-        jax_trace_profiled_workload,
-    ])
-    assert code == 0
-    captured = capsys.readouterr()
-    out = captured.out + captured.err
-    child_lines = [
-        line
-        for line in out.splitlines()
-        if line.lstrip().startswith(("├─", "└─")) and "jax.jit.matmul_relu" in line
-    ]
-    assert child_lines == []
+    assert "JAX operator filter selected" in out
+    assert "jax.jit.matmul_relu" not in out
+    assert "jax.dot_general" not in out

@@ -22,7 +22,7 @@ _BACKEND_NAME = "jax"
 _jax_thread_local = threading.local()
 
 
-def patch_jax_entry_points() -> None:
+def _patch_jax_entry_points() -> None:
     """Wrap JAX compiled-call and primitive-dispatch entry points."""
     _wrap_jit_compiled_call()
     _wrap_mapped_factory("pmap", "jax.pmap")
@@ -323,7 +323,7 @@ class JaxBackend:
             )
             return
         _register_framework_root()
-        patch_jax_entry_points()
+        _patch_jax_entry_points()
 
 
 register(JaxBackend())

@@ -9,6 +9,20 @@ import pytest
 from ml_api_tracing.inject_roctx import backend_contract
 from utils import csv_compression
 
+
+class FindSpecWithout:
+    """Behave like find_spec but report one name as missing."""
+
+    def __init__(self, absent_name, real_find_spec):
+        self.absent_name = absent_name
+        self.real_find_spec = real_find_spec
+
+    def __call__(self, name, *args, **kwargs):
+        if name == self.absent_name:
+            return None
+        return self.real_find_spec(name, *args, **kwargs)
+
+
 TEST_GUID = "00000000-0000-0000-0000-000000000001"
 TEST_GUID_OTHER = "00000000-0000-0000-0000-000000000002"
 LINEAR_FORWARD_WIRE = (
@@ -31,6 +45,11 @@ class UnreadableDtype:
     @property
     def dtype(self):
         raise ValueError("dtype is unavailable")
+
+
+@pytest.fixture
+def find_spec_without():
+    return FindSpecWithout
 
 
 @pytest.fixture

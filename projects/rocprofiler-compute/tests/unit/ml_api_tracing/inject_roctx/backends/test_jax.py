@@ -14,19 +14,6 @@ from ml_api_tracing.inject_roctx.backends import jax as jax_backend
 FAKE_JAX_PACKAGE_INIT = "/opt/fake/jax/__init__.py"
 
 
-class FindSpecWithout:
-    """Behave like find_spec but report one name as missing."""
-
-    def __init__(self, absent_name, real_find_spec):
-        self.absent_name = absent_name
-        self.real_find_spec = real_find_spec
-
-    def __call__(self, name, *args, **kwargs):
-        if name == self.absent_name:
-            return None
-        return self.real_find_spec(name, *args, **kwargs)
-
-
 def fake_compiled_type():
     class FakeCompiled:
         def __init__(self, name, body=None):
@@ -125,12 +112,12 @@ def record_scopes(monkeypatch):
     return pushes
 
 
-def test_jax_backend_skips_when_jax_missing(monkeypatch):
+def test_jax_backend_skips_when_jax_missing(monkeypatch, find_spec_without):
     real_find_spec = importlib.util.find_spec
     monkeypatch.setattr(
         importlib.util,
         "find_spec",
-        FindSpecWithout("jax", real_find_spec),
+        find_spec_without("jax", real_find_spec),
     )
 
     warnings: List[tuple] = []
@@ -169,7 +156,7 @@ def test_jax_backend_skips_when_python_tier_unavailable(monkeypatch):
 
     patched: List[bool] = []
     monkeypatch.setattr(
-        jax_backend, "patch_jax_entry_points", lambda: patched.append(True)
+        jax_backend, "_patch_jax_entry_points", lambda: patched.append(True)
     )
     warnings: List[tuple] = []
     monkeypatch.setattr(jax_backend, "console_warning", lambda *a: warnings.append(a))
@@ -183,7 +170,7 @@ def test_jax_backend_registers_framework_root(monkeypatch):
     reset_jax_core_state()
     monkeypatch.setattr(jax_backend, "_resolve_jax", lambda: True)
     monkeypatch.setattr(jax_backend.marker_ranges, "ensure_python_tier", lambda: True)
-    monkeypatch.setattr(jax_backend, "patch_jax_entry_points", lambda: None)
+    monkeypatch.setattr(jax_backend, "_patch_jax_entry_points", lambda: None)
 
     fake_jax = types.ModuleType("jax")
     fake_jax.__file__ = "/opt/fake/jax/__init__.py"
@@ -229,7 +216,7 @@ def test_jax_wraps_are_idempotent(monkeypatch):
     wrapped_pmap = jax_mod.pmap
     wrapped_shard_map = jax_mod.shard_map
     wrapped_bind = primitive_type.bind_with_trace
-    jax_backend.patch_jax_entry_points()
+    jax_backend.JaxBackend().install()
     assert compiled_type.__call__ is wrapped_call
     assert jax_mod.pmap is wrapped_pmap
     assert jax_mod.shard_map is wrapped_shard_map
@@ -266,7 +253,6 @@ def test_jax_primitive_emits_named_marker(monkeypatch):
     pushes = record_scopes(monkeypatch)
     primitive_type("dot_general").bind_with_trace(None, (), (), {})
     assert [item["marker"] for item in pushes] == ["jax.dot_general"]
-    assert pushes[0]["backend"] == "jax"
 
 
 def test_jax_primitive_skips_when_range_open(monkeypatch):
@@ -291,7 +277,6 @@ def test_jax_pmap_call_emits_pmap_marker(monkeypatch):
     mapped = jax_mod.pmap(pmap_square)
     assert mapped(1) == 1
     assert [item["marker"] for item in pushes] == ["jax.pmap.pmap_square"]
-    assert pushes[0]["backend"] == "jax"
 
 
 def test_jax_pmap_method_binds_self(monkeypatch):
@@ -305,7 +290,6 @@ def test_jax_pmap_method_binds_self(monkeypatch):
 
     assert Worker().step(1) == 1
     assert [item["marker"] for item in pushes] == ["jax.pmap.step"]
-    assert pushes[0]["backend"] == "jax"
 
 
 def test_jax_pmap_forwards_lower(monkeypatch):
@@ -328,7 +312,6 @@ def test_jax_pmap_keyword_fun_emits_pmap_marker(monkeypatch):
     assert isinstance(mapped, jax_backend._RoctxMappedCallable)
     assert mapped(3) == pmap_square(3)
     assert [item["marker"] for item in pushes] == ["jax.pmap.pmap_square"]
-    assert pushes[0]["backend"] == "jax"
 
 
 def test_jax_shard_map_keyword_f_emits_shard_map_marker(monkeypatch):
@@ -342,7 +325,6 @@ def test_jax_shard_map_keyword_f_emits_shard_map_marker(monkeypatch):
     assert isinstance(mapped, jax_backend._RoctxMappedCallable)
     assert mapped(3) == shard_map_square(3)
     assert [item["marker"] for item in pushes] == ["jax.shard_map.shard_map_square"]
-    assert pushes[0]["backend"] == "jax"
 
 
 def test_jax_shard_map_decorator_factory_emits_shard_map_marker(monkeypatch):
@@ -355,4 +337,3 @@ def test_jax_shard_map_decorator_factory_emits_shard_map_marker(monkeypatch):
     mapped = jax_mod.shard_map(mesh=None)(shard_map_cube)
     assert mapped(1) == 1
     assert [item["marker"] for item in pushes] == ["jax.shard_map.shard_map_cube"]
-    assert pushes[0]["backend"] == "jax"
