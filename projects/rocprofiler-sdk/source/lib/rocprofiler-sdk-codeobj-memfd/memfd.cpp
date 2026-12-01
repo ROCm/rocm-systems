@@ -388,7 +388,17 @@ rcmf_reconnect(rcmf_session_t* session)
     session->uri.clear();
     try
     {
-        return connect_publisher(session->pid, session->uuid, session);
+        const int status = connect_publisher(session->pid, session->uuid, session);
+        if(status == RCMF_OK) return status;
+        if(status == RCMF_NOT_FOUND)
+            return fail(status, "no live RCMF publisher for pid %d", session->pid);
+        if(status == RCMF_PERMISSION_DENIED)
+            return fail(status,
+                        "permission or peer mismatch reconnecting RCMF publisher for pid %d",
+                        session->pid);
+        if(status == RCMF_ERROR && last_error[0] == '\0')
+            return fail(status, "failed to reconnect RCMF publisher for pid %d", session->pid);
+        return status;
     } catch(const std::bad_alloc&)
     {
         return fail(
@@ -408,6 +418,7 @@ rcmf_read(rcmf_session_t* session, rcmf_object_t* out, int timeout_ms)
         return fail(RCMF_INVALID_ARGUMENT, "invalid RCMF session, output, or timeout");
     if(out->size < RCMF_OBJECT_V1_SIZE)
         return fail(RCMF_INVALID_ARGUMENT, "out->size is smaller than RCMF_OBJECT_V1_SIZE");
+    if(!session->socket.is_open()) return fail(RCMF_ERROR, "RCMF session is not connected");
     if(session->poisoned) return fail(RCMF_ERROR, "RCMF session is poisoned by a protocol error");
     const auto start = std::chrono::steady_clock::now();
     try
@@ -514,12 +525,15 @@ rcmf_read(rcmf_session_t* session, rcmf_object_t* out, int timeout_ms)
                            fields.uri_size);
                 if(uri.find('\0') != std::string::npos)
                     return protocol_fail(session, "OBJECT URI contains a NUL byte");
-                const auto     previous           = session->objects.find(fields.load_id);
-                const bool     had_object         = previous != session->objects.end();
-                const uint32_t old_state          = had_object ? previous->second.fields.state : 0;
-                const bool     publisher_no_bytes = (fields.flags & RCMF_FLAG_NO_BYTES) != 0;
-                bool           client_no_bytes    = false;
-                int            fd                 = -1;
+                const auto     previous   = session->objects.find(fields.load_id);
+                const bool     had_object = previous != session->objects.end();
+                const uint32_t old_state  = had_object ? previous->second.fields.state : 0;
+                if(had_object && old_state == RCMF_STATE_UNLOADED &&
+                   fields.state == RCMF_STATE_LIVE)
+                    return protocol_fail(session, "OBJECT transitioned UNLOADED to LIVE");
+                const bool publisher_no_bytes = (fields.flags & RCMF_FLAG_NO_BYTES) != 0;
+                bool       client_no_bytes    = false;
+                int        fd                 = -1;
                 if(publisher_no_bytes)
                 {
                     if(verify_empty_blob(message.memfd.get()) != 1)
@@ -545,19 +559,23 @@ rcmf_read(rcmf_session_t* session, rcmf_object_t* out, int timeout_ms)
                     fd = -1;
                 }
                 stored_object updated{fields, uri, fd};
-                const bool    transition = had_object && old_state == RCMF_STATE_LIVE &&
+                if(had_object && fd == -1 && previous->second.memfd >= 0)
+                {
+                    updated.memfd = previous->second.memfd;
+                    updated.fields.flags &= ~static_cast<uint32_t>(RCMF_FLAG_NO_BYTES);
+                }
+                const bool transition = had_object && old_state == RCMF_STATE_LIVE &&
                                         fields.state == RCMF_STATE_UNLOADED;
                 const bool changed = !had_object || old_state != fields.state;
                 session->objects.insert_or_assign(fields.load_id, std::move(updated));
-                if(!changed && !client_no_bytes && !publisher_no_bytes) continue;
-                if(had_object && !changed && publisher_no_bytes && !transition) continue;
+                if(!changed) continue;
                 const auto& object = session->objects.find(fields.load_id)->second;
                 fill_output(*session,
                             *out,
                             object,
                             message.header.sequence,
                             transition ? RCMF_EVENT_UNLOAD : RCMF_EVENT_OBJECT);
-                if(client_no_bytes || publisher_no_bytes)
+                if(!transition && (client_no_bytes || publisher_no_bytes))
                     return fail(RCMF_NO_BYTES,
                                 "code object bytes unavailable for load %llu",
                                 static_cast<unsigned long long>(fields.load_id));

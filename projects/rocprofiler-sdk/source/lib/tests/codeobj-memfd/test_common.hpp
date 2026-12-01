@@ -36,6 +36,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -195,6 +196,22 @@ public:
     {
         write_all(input_.get(), value + '\n');
         return read_line(output_.get());
+    }
+
+    void wait_for_packets(uint64_t minimum)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+        while(true)
+        {
+            const std::string response = command("sent");
+            ASSERT_EQ(response.compare(0, 5, "SENT "), 0) << response;
+            if(std::stoull(response.substr(5)) >= minimum) return;
+            ASSERT_GT(std::chrono::duration_cast<std::chrono::milliseconds>(
+                          deadline - std::chrono::steady_clock::now())
+                          .count(),
+                      0)
+                << response;
+        }
     }
 
     int exit_target()

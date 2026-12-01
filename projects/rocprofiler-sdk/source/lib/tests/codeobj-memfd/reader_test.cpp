@@ -46,6 +46,34 @@ expect_poisoned_error(rcmf_session_t* session)
     EXPECT_EQ(read_status(session, object), RCMF_ERROR) << rcmf_last_error();
 }
 
+file_descriptor
+make_compare_blob(const std::string& bytes)
+{
+    file_descriptor fd{::memfd_create("rcmf-compare", MFD_CLOEXEC)};
+    if(!fd.is_open()) throw std::runtime_error("compare memfd_create failed");
+    write_all(fd.get(), bytes);
+    return fd;
+}
+
+struct scoped_xdg_runtime_dir
+{
+    scoped_xdg_runtime_dir()
+    {
+        const char* current = ::getenv("XDG_RUNTIME_DIR");
+        existed             = current != nullptr;
+        if(existed) value = current;
+    }
+    ~scoped_xdg_runtime_dir()
+    {
+        if(existed)
+            (void) ::setenv("XDG_RUNTIME_DIR", value.c_str(), 1);
+        else
+            (void) ::unsetenv("XDG_RUNTIME_DIR");
+    }
+    bool        existed = false;
+    std::string value;
+};
+
 TEST(rcmf_protocol, frozen_layout_and_values)
 {
     EXPECT_EQ(RCMF_WIRE_MAGIC, 0x464d4352u);
@@ -179,6 +207,67 @@ TEST(rcmf, client_detected_bad_fds_set_no_bytes_and_allow_unload)
     }
 }
 
+TEST(rcmf, reconnect_skips_unchanged_client_no_bytes)
+{
+    publisher_fixture target;
+    auto              session = open_ok(target.pid());
+    expect_end(read_ok(session.get()), 0);
+    ASSERT_EQ(target.command("bad_hash 4"), "OK");
+    rcmf_object_t object = {};
+    EXPECT_EQ(read_status(session.get(), object), RCMF_NO_BYTES);
+    ASSERT_EQ(target.command("drop"), "OK");
+    reconnect_ok(session.get());
+    expect_end(read_ok(session.get()), 1);
+}
+
+TEST(rcmf, reconnect_no_bytes_unload_transition_returns_unload)
+{
+    publisher_fixture target;
+    auto              session = open_ok(target.pid());
+    expect_end(read_ok(session.get()), 0);
+    ASSERT_EQ(target.command("bad_hash 4"), "OK");
+    rcmf_object_t object = {};
+    EXPECT_EQ(read_status(session.get(), object), RCMF_NO_BYTES);
+    ASSERT_EQ(target.command("drop"), "OK");
+    ASSERT_EQ(target.command("unload 4 5000"), "OK");
+    reconnect_ok(session.get());
+    const auto unload = read_ok(session.get());
+    EXPECT_EQ(unload.type, RCMF_EVENT_UNLOAD);
+    EXPECT_EQ(unload.load_id, 4u);
+    EXPECT_EQ(unload.state, RCMF_STATE_UNLOADED);
+    EXPECT_EQ(unload.unload_ns, 5000u);
+    EXPECT_EQ(unload.memfd, -1);
+    expect_end(read_ok(session.get()), 2);
+}
+
+TEST(rcmf, unloaded_to_live_object_poisons_session)
+{
+    publisher_fixture target;
+    ASSERT_EQ(target.command("load 1"), "OK");
+    ASSERT_EQ(target.command("unload 1 4000"), "OK");
+    auto session = open_ok(target.pid());
+    expect_object(read_ok(session.get()), 1, RCMF_STATE_UNLOADED);
+    expect_end(read_ok(session.get()), 2);
+    ASSERT_EQ(target.command("reload 1"), "OK");
+    expect_poisoned_error(session.get());
+}
+
+TEST(rcmf, duplicate_bad_fd_preserves_previous_valid_blob)
+{
+    publisher_fixture target;
+    ASSERT_EQ(target.command("load 1"), "OK");
+    auto       session = open_ok(target.pid());
+    const auto object  = read_ok(session.get());
+    expect_object(object, 1);
+    expect_end(read_ok(session.get()), 1);
+    ASSERT_EQ(target.command("bad_hash 1"), "OK");
+    ASSERT_EQ(target.command("unload 1 5000"), "OK");
+    const auto unload = read_ok(session.get());
+    EXPECT_EQ(unload.type, RCMF_EVENT_UNLOAD);
+    EXPECT_EQ(unload.memfd, object.memfd);
+    expect_blob(unload.memfd);
+}
+
 TEST(rcmf, invalid_no_bytes_placeholders_are_fatal_and_poison_session)
 {
     for(const char* fault : {"unsealed_empty", "nonempty_empty"})
@@ -195,8 +284,9 @@ TEST(rcmf, zero_timeout_polls_ready_packets)
 {
     publisher_fixture target;
     ASSERT_EQ(target.command("load 1"), "OK");
-    auto          session = open_ok(target.pid());
-    rcmf_object_t object  = {};
+    auto session = open_ok(target.pid());
+    target.wait_for_packets(4);  // HELLO, SNAPSHOT_BEGIN, OBJECT, and SNAPSHOT_END.
+    rcmf_object_t object = {};
     EXPECT_EQ(read_status(session.get(), object, 0), RCMF_OK) << rcmf_last_error();
     EXPECT_EQ(object.type, RCMF_EVENT_OBJECT);
     EXPECT_EQ(read_status(session.get(), object, 0), RCMF_OK) << rcmf_last_error();
@@ -362,6 +452,20 @@ TEST(rcmf, reconnect_closes_redundant_descriptors)
     EXPECT_EQ(open_fd_count(), before);
 }
 
+TEST(rcmf, failed_reconnect_read_errors_without_waiting)
+{
+    publisher_fixture target;
+    auto              session = open_ok(target.pid());
+    expect_end(read_ok(session.get()), 0);
+    ASSERT_EQ(target.exit_target(), 0);
+    EXPECT_EQ(rcmf_reconnect(session.get()), RCMF_NOT_FOUND);
+    EXPECT_NE(std::strstr(rcmf_last_error(), "no live RCMF publisher"), nullptr)
+        << rcmf_last_error();
+    rcmf_object_t object = {};
+    EXPECT_EQ(read_status(session.get(), object, -1), RCMF_ERROR);
+    EXPECT_STRNE(rcmf_last_error(), "");
+}
+
 TEST(rcmf, reconnect_rejects_replacement_uuid_but_fresh_open_accepts_it)
 {
     publisher_fixture target;
@@ -525,27 +629,20 @@ TEST(rcmf, unsafe_socket_roots_are_rejected)
 
 TEST(rcmf, socket_mode_empty_environment_and_overlong_root_are_checked)
 {
-    publisher_fixture target;
+    scoped_xdg_runtime_dir restore_xdg;
+    publisher_fixture      target;
     for(const auto& entry : fs::directory_iterator{target.directory()})
         ASSERT_EQ(::chmod(entry.path().c_str(), 0644), 0);
     rcmf_session_t* raw = nullptr;
     EXPECT_EQ(rcmf_open(target.pid(), &raw), RCMF_PERMISSION_DENIED);
 
-    const char*       previous_xdg = ::getenv("XDG_RUNTIME_DIR");
-    const std::string saved_xdg    = previous_xdg != nullptr ? previous_xdg : "";
+    const fs::path xdg      = target.directory() / "xdg";
+    const fs::path fallback = xdg / ("rocm-codeobj-v1-" + std::to_string(::getuid()));
+    ASSERT_EQ(::mkdir(xdg.c_str(), 0700), 0);
+    ASSERT_EQ(::mkdir(fallback.c_str(), 0700), 0);
     ASSERT_EQ(::setenv("ROCM_CODEOBJ_SOCKET_DIR", "", 1), 0);
-    ASSERT_EQ(::setenv("XDG_RUNTIME_DIR", "", 1), 0);
-    const fs::path fallback = fs::path{"/tmp"} / ("rocm-codeobj-v1-" + std::to_string(::getuid()));
-    if(::mkdir(fallback.c_str(), 0700) != 0)
-    {
-        ASSERT_EQ(errno, EEXIST);
-    }
-    ASSERT_EQ(::chmod(fallback.c_str(), 0700), 0);
+    ASSERT_EQ(::setenv("XDG_RUNTIME_DIR", xdg.c_str(), 1), 0);
     EXPECT_EQ(rcmf_open(0x7ffffff0, &raw), RCMF_NOT_FOUND) << rcmf_last_error();
-    if(previous_xdg != nullptr)
-        (void) ::setenv("XDG_RUNTIME_DIR", saved_xdg.c_str(), 1);
-    else
-        (void) ::unsetenv("XDG_RUNTIME_DIR");
 
     const std::string overlong(5000, 'x');
     ASSERT_EQ(::setenv("ROCM_CODEOBJ_SOCKET_DIR", overlong.c_str(), 1), 0);
@@ -654,6 +751,29 @@ TEST(rcmf, handshake_progress_is_bounded)
         std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start)
             .count(),
         10);
+}
+
+TEST(verify, compare_blobs_identical)
+{
+    const std::string bytes(32, 'a');
+    auto              first  = make_compare_blob(bytes);
+    auto              second = make_compare_blob(bytes);
+    EXPECT_EQ(rocprofiler::codeobj::memfd::compare_blobs(first.get(), second.get(), bytes.size()),
+              1);
+}
+
+TEST(verify, compare_blobs_same_size_different_bytes)
+{
+    auto first  = make_compare_blob(std::string(32, 'a'));
+    auto second = make_compare_blob(std::string(32, 'b'));
+    EXPECT_EQ(rocprofiler::codeobj::memfd::compare_blobs(first.get(), second.get(), 32), 0);
+}
+
+TEST(verify, compare_blobs_different_sizes)
+{
+    auto first  = make_compare_blob(std::string(32, 'a'));
+    auto second = make_compare_blob(std::string(31, 'a'));
+    EXPECT_EQ(rocprofiler::codeobj::memfd::compare_blobs(first.get(), second.get(), 32), 0);
 }
 
 TEST(xxh64, published_vectors)

@@ -151,6 +151,8 @@ public:
 
     void pause() { paused_ = true; }
 
+    uint64_t sent_packets() const { return sent_packets_.load(); }
+
     void enqueue(outgoing event)
     {
         {
@@ -285,7 +287,9 @@ private:
             if(ready <= 0) return false;
             const ssize_t sent = ::sendmsg(socket_.get(), &msg, MSG_NOSIGNAL);
             if(sent < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-            return sent == static_cast<ssize_t>(bytes.size());
+            if(sent != static_cast<ssize_t>(bytes.size())) return false;
+            ++sent_packets_;
+            return true;
         }
     }
 
@@ -339,6 +343,7 @@ private:
     std::atomic<bool>       stop_{false};
     std::atomic<bool>       paused_{false};
     std::atomic<bool>       overflow_{false};
+    std::atomic<uint64_t>   sent_packets_{0};
 };
 
 class publisher
@@ -626,6 +631,11 @@ private:
         uint64_t           id = 0;
         input >> action >> id;
         if(action == "quit" || action == "exit") return false;
+        if(action == "sent")
+        {
+            std::cout << "SENT " << (client_ ? client_->sent_packets() : 0) << '\n' << std::flush;
+            return true;
+        }
         if(action == "drop")
             close_connection();
         else if(action == "pause")
@@ -663,6 +673,18 @@ private:
                                   action != "unsealed");
                 if(no_bytes) add_gap_locked(RCMF_WIRE_GAP_ARCHIVE);
             }
+        }
+        else if(action == "reload")
+        {
+            const std::lock_guard<std::mutex> lock{archive_mutex_};
+            const auto                        it =
+                std::find_if(records_.begin(), records_.end(), [id](const record& item) {
+                    return item.fields.load_id == id;
+                });
+            if(it == records_.end()) throw std::runtime_error("unknown reload id");
+            it->fields.state = RCMF_STATE_LIVE;
+            it->sequence     = next_sequence_++;
+            if(client_) client_->enqueue(object_event(*it));
         }
         else if(action == "unload")
         {
