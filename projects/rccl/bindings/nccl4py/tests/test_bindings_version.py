@@ -45,7 +45,11 @@ def queried_properties():
 
 def test_control_query_fills_rank(queried_properties):
     loaded, under_test = bindings.get_library_path(), os.environ["NCCL_LIBRARY"]
-    assert os.path.realpath(loaded) == os.path.realpath(under_test), (loaded, under_test)
+    # Like dlopen, the loader searches the library path for a name without a slash.
+    if "/" in under_test:
+        assert os.path.realpath(loaded) == os.path.realpath(under_test), (loaded, under_test)
+    else:
+        assert os.path.basename(loaded) == under_test, (loaded, under_test)
     assert (queried_properties.rank, queried_properties.n_ranks) == (0, 1)
 
 
