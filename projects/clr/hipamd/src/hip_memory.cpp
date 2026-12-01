@@ -3049,6 +3049,31 @@ static inline unsigned int getBatchCopyFlags(hipExtMemcpyAttributes* attrs, size
 }
 
 // ================================================================================================
+// Merging pays off only in large batches, where the host cost per copy dominates. In a small batch
+// the larger copies leave the GPU with fewer work groups and add dispatches, and it ran slower
+// (kimi routing trace, ~600 copies per call: latency +15%).
+static constexpr size_t kMinEntriesToMergeBatchCopies = 2048;
+
+// Extends the last op of `ops` instead of appending a new one when the new copy continues it: same
+// memory objects on both sides, both ranges adjacent, and the same linear copy attributes (swap and
+// indirect copies never merge). The batch has no ordering between its entries, so the merged op
+// copies the same bytes, and two adjacent in-bounds ranges stay in bounds. Returns true if merged.
+static inline bool tryMergeBatchCopyOp(std::vector<amd::BatchCopyOp>& ops, amd::Memory* srcMemory,
+                                       amd::Memory* dstMemory, size_t srcOffset, size_t dstOffset,
+                                       size_t size, const amd::CopyMetadata& metadata) {
+  if (ops.empty()) return false;
+  amd::BatchCopyOp& last = ops.back();
+  if (last.srcMemory != srcMemory || last.dstMemory != dstMemory ||
+      last.metadata.flags_ != metadata.flags_ ||
+      metadata.copyOpType_ != amd::CopyMetadata::kCopyOpLinear ||
+      last.srcOffset + last.size != srcOffset || last.dstOffset + last.size != dstOffset) {
+    return false;
+  }
+  last.size += size;
+  return true;
+}
+
+// ================================================================================================
 hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* sizesDst,
                            hipExtMemcpyWait* waits, hipExtMemcpySignal* signals,
                            size_t count,
@@ -3240,6 +3265,8 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
   const unsigned int kExtOpFlagMask =
       hipMemcpyFlagExtOpSwap | hipMemcpyFlagExtOpIndirectSrc | hipMemcpyFlagExtOpIndirectDst;
   size_t attrIdx = 0;
+  const bool mergeAdjacent =
+      !DEBUG_CLR_DISABLE_BATCH_COPY_MERGE && count >= kMinEntriesToMergeBatchCopies;
 
   for (size_t i = 0; i < count; ++i) {
     hip::MemcpyType type;
@@ -3327,7 +3354,10 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
           copy_ops_by_device[device_id].emplace_back(srcMemories[i], dstMemories[i],
                                                      srcOffsets[i] + sizeB, dstOffsets[i] + sizeB,
                                                      sizes[i] - sizeB, tailMeta);
-        } else {
+        } else if (!(mergeAdjacent &&
+                     tryMergeBatchCopyOp(copy_ops_by_device[device_id], srcMemories[i],
+                                         dstMemories[i], srcOffsets[i], dstOffsets[i], sizes[i],
+                                         metadata))) {
           copy_ops_by_device[device_id].emplace_back(srcMemories[i], dstMemories[i], srcOffsets[i],
                                                      dstOffsets[i], sizes[i], metadata, sizeB);
         }

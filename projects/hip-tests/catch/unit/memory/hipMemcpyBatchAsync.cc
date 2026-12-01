@@ -1990,6 +1990,203 @@ HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_D2D_BroadcastsWithShaderCopy) {
 }
 #endif
 
+namespace {
+
+constexpr size_t kMergeBufBytes = 1024 * kOneKiB;
+constexpr int kMergeBufCount = 4;  // 0 and 1 hold source data, 2 and 3 are destinations
+
+// One entry of a batch, as buffer indexes and offsets into the four buffers.
+struct MergeEntry {
+  int src;
+  size_t src_off;
+  int dst;
+  size_t dst_off;
+  size_t size;
+};
+
+uint8_t MergeByte(int buf, size_t i) { return static_cast<uint8_t>(i * 31 + buf * 17 + 5); }
+
+// Runs `entries` as one batch over four device allocations that start with distinct patterns, and
+// checks every byte of every allocation against a host model: each entry copies from the initial
+// contents, and the bytes no entry writes are unchanged. The destination ranges must be disjoint
+// from each other and from every source range.
+void RunMergeBatch(const std::vector<MergeEntry>& entries,
+                   std::vector<hipMemcpyAttributes> attrs, std::vector<size_t> attrs_idxs) {
+  StreamGuard stream_guard(Streams::created);
+  std::vector<LinearAllocGuard<uint8_t>> bufs;
+  std::vector<std::vector<uint8_t>> expected(kMergeBufCount, std::vector<uint8_t>(kMergeBufBytes));
+  for (int b = 0; b < kMergeBufCount; ++b) {
+    bufs.emplace_back(LinearAllocs::hipMalloc, kMergeBufBytes);
+    for (size_t i = 0; i < kMergeBufBytes; ++i) {
+      expected[b][i] = MergeByte(b, i);
+    }
+    HIP_CHECK(hipMemcpy(bufs[b].ptr(), expected[b].data(), kMergeBufBytes, hipMemcpyHostToDevice));
+  }
+
+  std::vector<void*> dsts;
+  std::vector<void*> srcs;
+  std::vector<size_t> sizes;
+  for (const MergeEntry& e : entries) {
+    srcs.push_back(bufs[e.src].ptr() + e.src_off);
+    dsts.push_back(bufs[e.dst].ptr() + e.dst_off);
+    sizes.push_back(e.size);
+    for (size_t i = 0; i < e.size; ++i) {
+      expected[e.dst][e.dst_off + i] = MergeByte(e.src, e.src_off + i);
+    }
+  }
+
+  size_t fail_idx = ~size_t{0};
+  HIP_CHECK(hipMemcpyBatchAsync(dsts.data(), srcs.data(), sizes.data(), entries.size(),
+                                attrs.data(), attrs_idxs.data(), attrs.size(), &fail_idx,
+                                stream_guard.stream()));
+  HIP_CHECK(hipStreamSynchronize(stream_guard.stream()));
+
+  std::vector<uint8_t> got(kMergeBufBytes);
+  for (int b = 0; b < kMergeBufCount; ++b) {
+    HIP_CHECK(hipMemcpy(got.data(), bufs[b].ptr(), kMergeBufBytes, hipMemcpyDeviceToHost));
+    for (size_t i = 0; i < kMergeBufBytes; ++i) {
+      if (got[i] != expected[b][i]) {
+        INFO("buffer " << b << ", byte " << i);
+        REQUIRE(got[i] == expected[b][i]);
+      }
+    }
+  }
+}
+
+}  // namespace
+
+/**
+ * Test Description
+ * ------------------------
+ * - The runtime merges a batch entry into the previous copy when both of its ranges continue that
+ * copy inside the same two allocations and the copy attributes match. A merge only changes how many
+ * copies the runtime issues, so the data is what shows whether it was right.
+ * - Verifies every byte of the source and destination allocations after batches whose entries are
+ * adjacent in source and destination, adjacent in one of them only, not adjacent, adjacent by
+ * offset but in a different source or destination allocation, adjacent inside one allocation used
+ * as source and destination, split across attribute groups, of mixed sizes, and a randomized
+ * mix of all of these.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemcpyBatchAsync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.1
+ */
+HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_D2D_AdjacentEntries) {
+  // The runtime merges only batches of a few thousand entries, so every section is that large.
+  constexpr size_t kChunk = 64;
+  constexpr size_t kChunks = 2560;
+#if HT_AMD
+  const hipMemcpyFlags flag = GENERATE(hipMemcpyFlagDefault, hipMemcpyFlagExtPreferCE);
+#else
+  const hipMemcpyFlags flag = hipMemcpyFlagDefault;
+#endif
+  const std::vector<hipMemcpyAttributes> attrs = {
+      {hipMemcpySrcAccessOrderAny, {}, {}, static_cast<unsigned int>(flag)}};
+  const std::vector<size_t> attrs_idxs = {0};
+
+  // `stride_src` and `stride_dst` are the distances between entries: kChunk makes them adjacent.
+  const auto chunked = [&](size_t stride_src, size_t stride_dst) {
+    std::vector<MergeEntry> entries;
+    for (size_t i = 0; i < kChunks; ++i) {
+      entries.push_back({0, 1 * kOneKiB + i * stride_src, 2, 3 * kOneKiB + i * stride_dst, kChunk});
+    }
+    return entries;
+  };
+
+  SECTION("Adjacent in source and destination") {
+    RunMergeBatch(chunked(kChunk, kChunk), attrs, attrs_idxs);
+  }
+  SECTION("Adjacent in source, gaps in destination") {
+    RunMergeBatch(chunked(kChunk, 2 * kChunk), attrs, attrs_idxs);
+  }
+  SECTION("Adjacent in destination, gaps in source") {
+    RunMergeBatch(chunked(2 * kChunk, kChunk), attrs, attrs_idxs);
+  }
+  SECTION("Gaps in source and destination") {
+    RunMergeBatch(chunked(2 * kChunk, 2 * kChunk), attrs, attrs_idxs);
+  }
+  SECTION("Adjacent offsets in a different source allocation") {
+    // Every seventh entry reads allocation 1 at the offset where the previous entry stopped
+    // reading allocation 0.
+    std::vector<MergeEntry> entries = chunked(kChunk, kChunk);
+    for (size_t i = 3; i < kChunks; i += 7) {
+      entries[i].src = 1;
+    }
+    RunMergeBatch(entries, attrs, attrs_idxs);
+  }
+  SECTION("Adjacent offsets in a different destination allocation") {
+    std::vector<MergeEntry> entries = chunked(kChunk, kChunk);
+    for (size_t i = 2; i < kChunks; i += 5) {
+      entries[i].dst = 3;
+    }
+    RunMergeBatch(entries, attrs, attrs_idxs);
+  }
+  SECTION("Source and destination in the same allocation") {
+    // Sources in the lower half of allocation 1, destinations in its upper half.
+    std::vector<MergeEntry> entries;
+    for (size_t i = 0; i < kChunks; ++i) {
+      entries.push_back({1, i * kChunk, 1, kMergeBufBytes / 2 + i * kChunk, kChunk});
+    }
+    RunMergeBatch(entries, attrs, attrs_idxs);
+  }
+  SECTION("Entries of different sizes") {
+    std::vector<MergeEntry> entries;
+    size_t offset = 0;
+    const size_t cycle[] = {1, 7, 64, 3, 300, 16};
+    for (size_t i = 0; i < kChunks; ++i) {
+      const size_t size = cycle[i % std::size(cycle)];
+      entries.push_back({0, offset, 2, offset + 100, size});
+      offset += size;
+    }
+    RunMergeBatch(entries, attrs, attrs_idxs);
+  }
+  SECTION("Attributes change in the middle of an adjacent run") {
+    // The first half uses the first attribute and the second half the second, so the run is cut.
+    const std::vector<hipMemcpyAttributes> two_attrs = {
+        {hipMemcpySrcAccessOrderAny, {}, {}, hipMemcpyFlagDefault},
+        {hipMemcpySrcAccessOrderStream, {}, {}, static_cast<unsigned int>(flag)}};
+    RunMergeBatch(chunked(kChunk, kChunk), two_attrs, {0, kChunks / 2});
+  }
+  SECTION("Small batch, adjacent") {
+    std::vector<MergeEntry> entries = chunked(kChunk, kChunk);
+    entries.resize(8);
+    RunMergeBatch(entries, attrs, attrs_idxs);
+  }
+  SECTION("Randomized runs") {
+    uint32_t state = 12345;
+    const auto next = [&state](size_t bound) {
+      state = state * 1664525u + 1013904223u;
+      return static_cast<size_t>(state >> 8) % bound;
+    };
+    // Per destination allocation, the next unwritten offset; destinations never overlap.
+    size_t cursor[2] = {0, 0};
+    std::vector<MergeEntry> entries;
+    for (size_t i = 0; i < 4000; ++i) {
+      const size_t size = 16 + next(112);
+      MergeEntry e{};
+      const bool continue_src = !entries.empty() && next(100) < 75 &&
+                                entries.back().src_off + entries.back().size + size <= kMergeBufBytes;
+      if (continue_src) {
+        e.src = entries.back().src;
+        e.src_off = entries.back().src_off + entries.back().size;
+      } else {
+        e.src = static_cast<int>(next(2));
+        e.src_off = next(kMergeBufBytes - size);
+      }
+      const bool continue_dst = !entries.empty() && next(100) < 75;
+      e.dst = continue_dst ? entries.back().dst : static_cast<int>(2 + next(2));
+      size_t& cur = cursor[e.dst - 2];
+      e.dst_off = cur + (next(2) != 0 ? 0 : 16 + next(48));
+      e.size = size;
+      cur = e.dst_off + size;
+      entries.push_back(e);
+    }
+    RunMergeBatch(entries, attrs, attrs_idxs);
+  }
+}
+
 #if HT_AMD && !defined(_WIN32)
 
 namespace {

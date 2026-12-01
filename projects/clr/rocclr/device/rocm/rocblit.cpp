@@ -3531,20 +3531,22 @@ bool KernelBlitManager::copyBufferBatch(const std::vector<amd::BatchCopyOp>& cop
       gpu().Barriers().AddExternalSignal(priorSignal);
     }
 
+    // Group by power-of-two size class, not exact size: one dispatch per group, and merged adjacent
+    // copies (ihipMemcpyBatch) have many distinct sizes.
     std::map<size_t, std::vector<amd::BatchCopyOp>, std::greater<size_t>>
         d2d_copy_ops_by_size;
     {
-      // Count per size first so each group is allocated once instead of regrown.
+      // Count per class first so each group is allocated once instead of regrown.
       std::map<size_t, size_t, std::greater<size_t>> size_counts;
       for (const auto &op : d2dCopyOps) {
-        ++size_counts[op.size];
+        ++size_counts[amd::log2(op.size)];
       }
       for (const auto &[size, n] : size_counts) {
         d2d_copy_ops_by_size[size].reserve(n);
       }
     }
     for (const auto &op : d2dCopyOps) {
-      d2d_copy_ops_by_size[op.size].push_back(op);
+      d2d_copy_ops_by_size[amd::log2(op.size)].push_back(op);
     }
 
     for (const auto &copy_ops_by_size_entry : d2d_copy_ops_by_size) {

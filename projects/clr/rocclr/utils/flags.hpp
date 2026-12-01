@@ -229,6 +229,8 @@ release(bool, DEBUG_CLR_BLIT_KERNARG_OPT, false,                              \
         "Enable blit kernel arguments optimization")                          \
 release(bool, DEBUG_CLR_DISABLE_MEMOBJ_CACHE, false,                          \
         "Disable the hipMemcpyBatchAsync memory-object range cache")          \
+release(bool, DEBUG_CLR_DISABLE_BATCH_COPY_MERGE, false,                       \
+        "Disable merging adjacent hipMemcpyBatchAsync copies into one op")    \
 release(bool, ROC_SKIP_KERNEL_ARG_COPY, false,                                \
         "If true, then runtime can skip kernel arg copy")                     \
 release(bool, GPU_STREAMOPS_CP_WAIT, false,                                   \
