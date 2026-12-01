@@ -141,6 +141,22 @@ def test_list_metrics_selects_a_metric_id_in_every_table(
     assert first_column_ids(capsys.readouterr().out) == ["2.1.9", "11.2.2"]
 
 
+def test_list_metrics_lists_a_per_channel_metric_id_as_its_block(
+    binary_handler_analyze_rocprof_compute, capsys
+):
+    """A metric id shown only in a per-channel table lists that table's block: its
+    rows exist only with a workload's channel count."""
+    return_code = binary_handler_analyze_rocprof_compute([
+        "--list-metrics",
+        "l2.chan_atomic",
+        "--debug-list-metrics-gfx-id",
+        "gfx950",
+    ])
+    assert return_code == 0
+
+    assert "18. L2 Cache (per Channel)" in capsys.readouterr().out
+
+
 def test_list_metrics_defaults_to_current_gpu(
     binary_handler_analyze_rocprof_compute, capsys
 ):
