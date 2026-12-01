@@ -180,6 +180,23 @@ static_assert(offsetof(hsa_amd_queue_create_desc_t, engine) == 40, "ABI: engine 
 static_assert(sizeof(((hsa_amd_queue_create_desc_t*)0)->engine) == 32, "ABI: engine union size");
 static_assert(offsetof(hsa_amd_queue_create_desc_t, traffic_class) == 72, "ABI: traffic_class");
 static_assert(offsetof(hsa_amd_queue_create_desc_t, reserved) == 76, "ABI: reserved tail");
+// Same lock on the copy-operation descriptor. This struct has shipped, so a
+// layout change here is only safe alongside a HSA_AMD_MEMORY_COPY_OP_VERSION
+// bump; pinning the offsets is what forces that pairing to be deliberate.
+static_assert(sizeof(hsa_amd_memory_copy_op_t) == 136,
+              "hsa_amd_memory_copy_op_t ABI layout changed");
+static_assert(alignof(hsa_amd_memory_copy_op_t) == 8,
+              "hsa_amd_memory_copy_op_t alignment changed");
+static_assert(offsetof(hsa_amd_memory_copy_op_t, version) == 0, "ABI: copy op version");
+static_assert(offsetof(hsa_amd_memory_copy_op_t, type) == 2, "ABI: copy op type");
+static_assert(offsetof(hsa_amd_memory_copy_op_t, num_entries) == 4, "ABI: copy op num_entries");
+static_assert(sizeof(((hsa_amd_memory_copy_op_t*)0)->num_entries) == 4,
+              "ABI: copy op num_entries width");
+static_assert(offsetof(hsa_amd_memory_copy_op_t, traffic_class) == 8,
+              "ABI: copy op traffic_class");
+static_assert(offsetof(hsa_amd_memory_copy_op_t, reserved2) == 10, "ABI: copy op reserved2");
+static_assert(offsetof(hsa_amd_memory_copy_op_t, completion_signal) == 16,
+              "ABI: copy op completion_signal");
 // Engine-specific parameter layouts.
 static_assert(sizeof(hsa_amd_compute_queue_params_t) == 32, "ABI: compute params size");
 static_assert(offsetof(hsa_amd_compute_queue_params_t, cu_mask) == 0, "ABI: compute.cu_mask");
@@ -583,6 +600,11 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
         return HSA_STATUS_ERROR_INVALID_ARGUMENT;
     }
 
+    for (const auto& r : op.reserved2) {
+      if (r != 0)
+        return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    }
+
     const bool is_indirect =
         (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRC ||
          op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_DST ||
@@ -628,7 +650,7 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
         // Multi-linear: arrays of src/dst/size, one signal for all entries.
         if (op.src_list == nullptr || op.dst_list == nullptr ||
             op.dst_agent_list == nullptr || op.size_list == nullptr ||
-            op.num_entries > 65536 || op.reserved0 != 0)
+            op.num_entries > HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES || op.reserved0 != 0)
           return HSA_STATUS_ERROR_INVALID_ARGUMENT;
         for (uint32_t d = 0; d < op.num_entries; ++d) {
           IS_BAD_PTR(op.src_list[d]);
@@ -658,7 +680,7 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
         // own pointer-to-pointer slot in `op.src_list` / `op.dst_list`.
         if (op.src_list == nullptr || op.dst_list == nullptr ||
             op.dst_agent_list == nullptr || op.size_list == nullptr ||
-            op.num_entries > 1024 || op.reserved0 != 0)
+            op.num_entries > HSA_AMD_MEMORY_COPY_OP_MAX_INDIRECT_ENTRIES || op.reserved0 != 0)
           return HSA_STATUS_ERROR_INVALID_ARGUMENT;
         for (uint32_t d = 0; d < op.num_entries; ++d) {
           IS_BAD_PTR(op.src_list[d]);
@@ -682,7 +704,7 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
       break;
     case HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST:
       if (op.dst_list == nullptr || op.dst_agent_list == nullptr ||
-          op.num_entries == 0 || op.num_entries > 65536 || op.unused_size != 0)
+          op.num_entries == 0 || op.num_entries > HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES || op.unused_size != 0)
         return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       for (uint32_t d = 0; d < op.num_entries; ++d) {
         IS_BAD_PTR(op.dst_list[d]);
@@ -694,7 +716,7 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
       if (op.num_entries > 0) {
         if (op.src_list == nullptr || op.dst_list == nullptr ||
             op.dst_agent_list == nullptr || op.size_list == nullptr ||
-            op.num_entries > 65536 || op.reserved0 != 0)
+            op.num_entries > HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES || op.reserved0 != 0)
           return HSA_STATUS_ERROR_INVALID_ARGUMENT;
         for (uint32_t d = 0; d < op.num_entries; ++d) {
           IS_BAD_PTR(op.src_list[d]);
@@ -713,8 +735,9 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
       }
       break;
     case HSA_AMD_MEMORY_COPY_OP_RECT:
-      if (op.num_entries == 0 || op.rect_src == nullptr || op.rect_dst == nullptr ||
-          op.range_list == nullptr || op.dst_agent_list == nullptr || op.reserved0 != 0) {
+      if (op.num_entries == 0 || op.num_entries > HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES ||
+          op.rect_src == nullptr || op.rect_dst == nullptr || op.range_list == nullptr ||
+          op.dst_agent_list == nullptr || op.reserved0 != 0) {
         return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       }
       for (uint32_t index = 0; index < op.num_entries; ++index) {

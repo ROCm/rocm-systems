@@ -571,13 +571,16 @@ fn batch_copy_entry_point_and_descriptor_match_the_public_abi() {
     assert_eq!(align_of::<HsaAmdMemoryCopyWait>(), 8);
     assert_eq!(size_of::<HsaAmdMemoryCopySignal>(), 24);
     assert_eq!(align_of::<HsaAmdMemoryCopySignal>(), 8);
-    assert_eq!(size_of::<HsaAmdMemoryCopyOp>(), 128);
+    assert_eq!(size_of::<HsaAmdMemoryCopyOp>(), 136);
     assert_eq!(align_of::<HsaAmdMemoryCopyOp>(), 8);
-    assert_eq!(std::mem::offset_of!(HsaAmdMemoryCopyOp, source), 16);
-    assert_eq!(std::mem::offset_of!(HsaAmdMemoryCopyOp, size), 48);
-    assert_eq!(std::mem::offset_of!(HsaAmdMemoryCopyOp, wait), 64);
-    assert_eq!(std::mem::offset_of!(HsaAmdMemoryCopyOp, signal), 96);
-    assert_eq!(std::mem::offset_of!(HsaAmdMemoryCopyOp, reserved), 120);
+    assert_eq!(std::mem::offset_of!(HsaAmdMemoryCopyOp, entry_count), 4);
+    assert_eq!(std::mem::offset_of!(HsaAmdMemoryCopyOp, reserved2), 10);
+    assert_eq!(std::mem::offset_of!(HsaAmdMemoryCopyOp, completion_signal), 16);
+    assert_eq!(std::mem::offset_of!(HsaAmdMemoryCopyOp, source), 24);
+    assert_eq!(std::mem::offset_of!(HsaAmdMemoryCopyOp, size), 56);
+    assert_eq!(std::mem::offset_of!(HsaAmdMemoryCopyOp, wait), 72);
+    assert_eq!(std::mem::offset_of!(HsaAmdMemoryCopyOp, signal), 104);
+    assert_eq!(std::mem::offset_of!(HsaAmdMemoryCopyOp, reserved), 128);
 }
 
 #[test]

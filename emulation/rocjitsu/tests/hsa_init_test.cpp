@@ -107,6 +107,20 @@ TEST_F(HsaTest, SdmaPublishesCompletePackets) {
 
 TEST_F(HsaTest, SdmaSwapExchangesBuffersAndCompletes) {
 #if defined(HSA_AMD_MEMORY_COPY_OP_VERSION)
+#if HSA_AMD_MEMORY_COPY_OP_VERSION >= 2
+  // Query the linked runtime rather than the compiled header: a runtime older
+  // than the header rejects the operation correctly, which is not a regression.
+  uint16_t runtime_ext_version_minor = 0;
+  if (hsa_system_get_info(HSA_AMD_SYSTEM_INFO_EXT_VERSION_MINOR, &runtime_ext_version_minor) !=
+          HSA_STATUS_SUCCESS ||
+      runtime_ext_version_minor < HSA_AMD_MEMORY_COPY_OP_VERSION_EXT_MINOR) {
+    GTEST_SKIP() << "Linked ROCr runtime reports HSA_AMD_INTERFACE_VERSION_MINOR "
+                 << runtime_ext_version_minor
+                 << ", which predates hsa_amd_memory_copy_op_t version "
+                 << HSA_AMD_MEMORY_COPY_OP_VERSION
+                 << " (needs >= " << HSA_AMD_MEMORY_COPY_OP_VERSION_EXT_MINOR << ")";
+  }
+#endif
   hsa_agent_t gpu{};
   ASSERT_EQ(hsa_iterate_agents(
                 [](hsa_agent_t agent, void *data) -> hsa_status_t {

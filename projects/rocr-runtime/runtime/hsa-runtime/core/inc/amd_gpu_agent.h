@@ -329,7 +329,7 @@ class GpuAgent : public GpuAgentInt {
   // same hive runs on the SDMA engine recommended for that peer, as DmaCopy does.
   hsa_status_t DmaCopyRect(const hsa_amd_memory_copy_rect_ptr_t* srcs,
                            const hsa_amd_memory_copy_rect_ptr_t* dsts, const hsa_dim3_t* ranges,
-                           uint16_t num_rects, hsa_amd_copy_direction_t dir,
+                           uint32_t num_rects, hsa_amd_copy_direction_t dir,
                            std::vector<core::Signal*>& dep_signals, core::Signal& out_signal,
                            core::Agent* peer_agent = nullptr);
 
@@ -926,7 +926,7 @@ class GpuAgent : public GpuAgentInt {
       hsa_amd_memory_copy_op_type_t op,
       core::Signal& out_signal,
       std::vector<core::Signal*>& dep_signals,
-      uint16_t num_entries,
+      uint32_t num_entries,
       const void* const* src_list,
       void* const* dst_list,
       const hsa_agent_t* dst_agent_list,

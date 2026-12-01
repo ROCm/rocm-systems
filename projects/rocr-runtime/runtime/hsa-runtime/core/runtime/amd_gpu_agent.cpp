@@ -1642,7 +1642,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
     hsa_amd_memory_copy_op_type_t op,
     core::Signal& out_signal,
     std::vector<core::Signal*>& dep_signals,
-    uint16_t num_entries,
+    uint32_t num_entries,
     const void* const* src_list,
     void* const* dst_list,
     const hsa_agent_t* dst_agent_list,
@@ -2107,10 +2107,10 @@ uint32_t GpuAgent::MaxBroadcastDestinations() const {
   // because this query carries no size and so could not describe a
   // size-dependent ceiling honestly.
   //
-  // What remains is the limit of the request itself:
-  // hsa_amd_memory_copy_op_t::num_entries is a uint16_t, so no larger count
-  // can even be expressed.
-  return std::numeric_limits<decltype(hsa_amd_memory_copy_op_t::num_entries)>::max();
+  // What remains is the limit of the request itself: the largest destination
+  // count the batch copy entry point accepts. The field carrying it is wider
+  // than that bound, so the bound comes from the header, not from the field.
+  return HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES;
 }
 
 hsa_status_t GpuAgent::DmaCopyBroadcast(
@@ -2120,7 +2120,7 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
   core::Signal* out_signal_obj = core::Signal::Convert(op.completion_signal);
   core::Signal& out_signal = *out_signal_obj;
 
-  const uint16_t num_entries = op.num_entries;
+  const uint32_t num_entries = op.num_entries;
 
   // Size thresholds for multi-destination copy path selection.
   // kMulticastMaxSize: gfx125+ multicast/fan-out crossover (256 KB).
@@ -2301,7 +2301,7 @@ hsa_status_t GpuAgent::DmaCopyBatchFallback(
       sig->WaitRelaxed(HSA_SIGNAL_CONDITION_EQ, 0, UINT64_MAX,
                        HSA_WAIT_STATE_BLOCKED);
     if (op.num_entries > 0) {
-      for (uint16_t d = 0; d < op.num_entries; ++d) {
+      for (uint32_t d = 0; d < op.num_entries; ++d) {
         hsa_status_t status =
             DmaCopy(op.dst_list[d], op.src_list[d], op.size_list[d]);
         // On error, leave the completion signal untouched and return, matching
@@ -2387,7 +2387,7 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
         constexpr size_t kB2BMaxSize = 64 * 1024;
         const auto b2b_flag = core::Runtime::runtime_singleton_->flag().sdma_linear_b2b();
         bool all_b2b = true;
-        for (uint16_t e = 0; e < op.num_entries; e++) {
+        for (uint32_t e = 0; e < op.num_entries; e++) {
           if (b2b_flag != Flag::SDMA_ENABLE &&
               !(b2b_flag == Flag::SDMA_DEFAULT &&
                 op.size_list[e] >= kB2BMinSize && op.size_list[e] <= kB2BMaxSize)) {
@@ -2442,7 +2442,7 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
       core::Agent* peer = nullptr;
       if (!from_host) {
         peer = core::Agent::Convert(op.dst_agent_list[0]);
-        for (uint16_t e = 1; e < op.num_entries; ++e) {
+        for (uint32_t e = 1; e < op.num_entries; ++e) {
           if (op.dst_agent_list[e].handle != op.dst_agent_list[0].handle) {
             peer = nullptr;
             break;
@@ -2467,7 +2467,7 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
 
 hsa_status_t GpuAgent::DmaCopyRect(const hsa_amd_memory_copy_rect_ptr_t* srcs,
                                    const hsa_amd_memory_copy_rect_ptr_t* dsts,
-                                   const hsa_dim3_t* ranges, uint16_t num_rects,
+                                   const hsa_dim3_t* ranges, uint32_t num_rects,
                                    hsa_amd_copy_direction_t dir,
                                    std::vector<core::Signal*>& dep_signals,
                                    core::Signal& out_signal, core::Agent* peer_agent) {

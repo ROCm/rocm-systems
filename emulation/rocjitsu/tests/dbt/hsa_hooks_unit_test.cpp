@@ -534,7 +534,7 @@ hsa_status_t HSA_API fake_amd_memory_async_batch_copy(const hsa_amd_memory_copy_
       if (op.dst_agent_list == nullptr) {
         return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       }
-      for (uint16_t entry_idx = 0; entry_idx < op.num_entries; ++entry_idx) {
+      for (uint32_t entry_idx = 0; entry_idx < op.num_entries; ++entry_idx) {
         g_last_batch_src_agents.push_back(op.src_agent.handle);
         g_last_batch_dst_agents.push_back(op.dst_agent_list[entry_idx].handle);
       }
@@ -544,7 +544,7 @@ hsa_status_t HSA_API fake_amd_memory_async_batch_copy(const hsa_amd_memory_copy_
       if (op.num_entries == 0 || op.dst_agent_list == nullptr) {
         return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       }
-      for (uint16_t entry_idx = 0; entry_idx < op.num_entries; ++entry_idx) {
+      for (uint32_t entry_idx = 0; entry_idx < op.num_entries; ++entry_idx) {
         g_last_batch_src_agents.push_back(op.src_agent.handle);
         g_last_batch_dst_agents.push_back(op.dst_agent_list[entry_idx].handle);
       }

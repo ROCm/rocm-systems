@@ -101,9 +101,12 @@
  *          deprecation period.
  * - 1.40 - hsa_amd_agent_info_t: HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS
  * - 1.41 - hsa_amd_signal_batch_create: HSA_AMD_SIGNAL_UNCACHED
+ * - 1.42 - hsa_amd_memory_copy_op_t: num_entries widened to uint32_t and the padding
+ *          after traffic_class made explicit as reserved2, changing the size of the
+ *          struct. HSA_AMD_MEMORY_COPY_OP_VERSION is raised to 2 accordingly.
  */
 #define HSA_AMD_INTERFACE_VERSION_MAJOR 1
-#define HSA_AMD_INTERFACE_VERSION_MINOR 41
+#define HSA_AMD_INTERFACE_VERSION_MINOR 42
 
 #ifdef __cplusplus
 extern "C" {
@@ -1090,9 +1093,10 @@ typedef enum hsa_amd_agent_info_s {
    * a given copy depends on the transfer size and on how many destinations
    * the packet can describe, and is not observable here - a request larger
    * than one routing can take is served by the other rather than rejected.
-   * The reported count therefore holds at every transfer size, and is the
-   * limit of ::hsa_amd_memory_copy_op_t::num_entries itself on any agent able
-   * to service a broadcast at all.
+   * The reported count therefore holds at every transfer size, and on any
+   * agent able to service a broadcast at all it is the largest value this API
+   * accepts in ::hsa_amd_memory_copy_op_t::num_entries. That field is wider
+   * than the accepted maximum, so its width is not the bound.
    * The type of this attribute is uint32_t.
    */
   HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS = 0xA12A
@@ -2495,7 +2499,28 @@ typedef enum {
  * Callers must set the @c version field to this value.  The runtime rejects
  * operations whose version it does not recognise.
  */
-#define HSA_AMD_MEMORY_COPY_OP_VERSION 1
+#define HSA_AMD_MEMORY_COPY_OP_VERSION 2
+
+/**
+ * @brief Extension minor version that introduced @c HSA_AMD_MEMORY_COPY_OP_VERSION.
+ *
+ * A runtime reporting a lower @c HSA_AMD_SYSTEM_INFO_EXT_VERSION_MINOR only accepts the
+ * previous descriptor layout, so a caller built against this header must compare the
+ * reported minor against this value before submitting a batch copy.
+ */
+#define HSA_AMD_MEMORY_COPY_OP_VERSION_EXT_MINOR 42
+
+/**
+ * @brief Largest value accepted in @c hsa_amd_memory_copy_op_t::num_entries for
+ * the LINEAR, LINEAR_SWAP, BROADCAST and RECT forms.
+ */
+#define HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES 65536
+
+/**
+ * @brief Largest value accepted in @c hsa_amd_memory_copy_op_t::num_entries for
+ * the LINEAR_INDIRECT_* forms.
+ */
+#define HSA_AMD_MEMORY_COPY_OP_MAX_INDIRECT_ENTRIES 1024
 
 /*
 [Provisional API]
@@ -2621,7 +2646,8 @@ typedef struct hsa_amd_memory_copy_rect_ptr_s {
  *   src_agent       -- common source agent (GPU or CPU); if CPU, all dst_agent_list entries must be GPU
  *   dst_agent_list  -- caller-owned array of num_entries destination agents
  *   reserved0       -- must be 0
- *   num_entries     -- number of boxes (>= 1); every range component must be >= 1
+ *   num_entries     -- number of boxes (>= 1, <= HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES);
+ *                      every range component must be >= 1
  *
  * Future-proofing unions (reserved, must not be used):
  *   src_agent_list           -- reserved for future gather operations
@@ -2630,8 +2656,9 @@ typedef struct hsa_amd_memory_copy_rect_ptr_s {
 typedef struct hsa_amd_memory_copy_op_s {
   uint16_t version;                       /**< Struct version. Must be HSA_AMD_MEMORY_COPY_OP_VERSION. */
   uint16_t type;                          /**< Operation type (hsa_amd_memory_copy_op_type_t) */
-  uint16_t num_entries;                    /**< Number of entries for multi-entry forms (LINEAR / SWAP / INDIRECT_*: 0 = scalar form; BROADCAST: always >= 1) */
+  uint32_t num_entries;                   /**< Number of entries for multi-entry forms (LINEAR / SWAP / INDIRECT_*: 0 = scalar form; BROADCAST: always >= 1) */
   uint16_t traffic_class;                 /**< QoS traffic class. 0 = default/unspecified. */
+  uint16_t reserved2[3];                  /**< Reserved for future use. Must be zero. */
   hsa_signal_t completion_signal;         /**< Completion signal for this operation */
   union {
     void* src;                            /**< Source pointer (or void** for INDIRECT_SRC/SRCDST) */

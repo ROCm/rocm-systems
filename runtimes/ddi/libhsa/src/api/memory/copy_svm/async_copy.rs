@@ -111,6 +111,11 @@ pub unsafe extern "C" fn hsa_amd_memory_async_batch_copy(
         {
             return INVALID_ARGUMENT;
         }
+        // SAFETY: operation_count is non-zero and copy_operations is non-null,
+        // so the leading version field of the first descriptor is readable.
+        if let Err(status) = unsafe { batch_copy_version_prefix(copy_operations) } {
+            return status;
+        }
         // SAFETY: The HSA caller supplies readable descriptors and dependency
         // handles. Every pointer list is copied into worker-owned storage
         // before this call returns.

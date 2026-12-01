@@ -67,7 +67,7 @@ class BlitSdmaBase : public core::Blit {
                                   size_t linear_copy_size_override, int rec_engine) = 0;
   virtual hsa_status_t SubmitCopyRectCommand(const hsa_amd_memory_copy_rect_ptr_t* srcs,
                                              const hsa_amd_memory_copy_rect_ptr_t* dsts,
-                                             const hsa_dim3_t* ranges, uint16_t num_rects,
+                                             const hsa_dim3_t* ranges, uint32_t num_rects,
                                              std::vector<core::Signal*>& dep_signals,
                                              core::Signal& out_signal) = 0;
 
@@ -283,7 +283,7 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
 
   virtual hsa_status_t SubmitCopyRectCommand(const hsa_amd_memory_copy_rect_ptr_t* srcs,
                                              const hsa_amd_memory_copy_rect_ptr_t* dsts,
-                                             const hsa_dim3_t* ranges, uint16_t num_rects,
+                                             const hsa_dim3_t* ranges, uint32_t num_rects,
                                              std::vector<core::Signal*>& dep_signals,
                                              core::Signal& out_signal) override;
 

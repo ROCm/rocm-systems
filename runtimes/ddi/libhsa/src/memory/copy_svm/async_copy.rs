@@ -6,6 +6,19 @@
 use super::*;
 use crate::admission::{ApiLeaseScope, InFlightToken, InFlightTracker};
 
+/// Layout version this implementation accepts in `HsaAmdMemoryCopyOp::version`.
+/// Mirrors `HSA_AMD_MEMORY_COPY_OP_VERSION` in `hsa_ext_amd.h`.
+const COPY_OP_VERSION: u16 = 2;
+
+/// Largest accepted `entry_count` for the linear, swap and broadcast forms.
+/// Mirrors `HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES`. The field is wider than this
+/// bound, so the bound has to be checked rather than left to the field width.
+const MAX_ENTRIES: u32 = 65536;
+
+/// Largest accepted `entry_count` for the indirect forms.
+/// Mirrors `HSA_AMD_MEMORY_COPY_OP_MAX_INDIRECT_ENTRIES`.
+const MAX_INDIRECT_ENTRIES: u32 = 1024;
+
 /// Keeps nested native retirement admitted through the worker's cleanup tail.
 /// The body must release retained resources even if ordinary admission closed.
 fn with_copy_worker_lease(
@@ -310,6 +323,27 @@ fn batch_copy_mode(operation: u16) -> Result<BatchCopyMode, Status> {
 /// The C caller owns the array for the duration of the entry point. Alignment
 /// and Rust slice-size limits are checked before forming a shared reference.
 #[allow(unsafe_code)]
+/// Reads the `version` prefix of the first descriptor without assuming a stride.
+///
+/// `version` is the leading `u16` of every layout, so this is readable before
+/// the record size is known. Forming a slice of the current record first would
+/// over-read storage sized for an older, shorter layout.
+pub(crate) unsafe fn batch_copy_version_prefix(
+    operations: *const HsaAmdMemoryCopyOp,
+) -> Result<(), Status> {
+    if operations.is_null() || (operations as usize) % align_of::<u16>() != 0 {
+        return Err(INVALID_ARGUMENT);
+    }
+    // SAFETY: The caller supplies at least one readable descriptor, and every
+    // layout of it begins with the version field.
+    let version = unsafe { operations.cast::<u16>().read_unaligned() };
+    if version != COPY_OP_VERSION {
+        return Err(INVALID_ARGUMENT);
+    }
+    Ok(())
+}
+
+#[allow(unsafe_code)]
 pub(crate) unsafe fn batch_slice<'a, T>(
     pointer: *const T,
     count: usize,
@@ -328,10 +362,10 @@ pub(crate) unsafe fn batch_slice<'a, T>(
 /// Decodes copy entries from the caller’s batch descriptor.
 unsafe fn batch_copy_entries(op: HsaAmdMemoryCopyOp) -> Result<Vec<BatchCopyEntry>, Status> {
     let mode = batch_copy_mode(op.operation)?;
-    if matches!(mode, BatchCopyMode::Indirect { .. }) && op.entry_count > 1024 {
+    if matches!(mode, BatchCopyMode::Indirect { .. }) && op.entry_count > MAX_INDIRECT_ENTRIES {
         return Err(INVALID_ARGUMENT);
     }
-    let count = usize::from(op.entry_count.max(1));
+    let count = usize::try_from(op.entry_count.max(1)).map_err(|_| INVALID_ARGUMENT)?;
     let mut entries = Vec::new();
     entries
         .try_reserve_exact(count)
@@ -675,7 +709,7 @@ struct RectBatchEntry {
 /// Decodes every box before native address resolution or publication.
 #[allow(unsafe_code)]
 unsafe fn rect_batch_entries(op: HsaAmdMemoryCopyOp) -> Result<Vec<RectBatchEntry>, Status> {
-    let count = usize::from(op.entry_count);
+    let count = usize::try_from(op.entry_count).map_err(|_| INVALID_ARGUMENT)?;
     if count == 0 || op.secondary_size != 0 {
         return Err(INVALID_ARGUMENT);
     }
@@ -824,9 +858,11 @@ pub(crate) unsafe fn prepare_batch_copy(
         .try_reserve_exact(operations.len())
         .map_err(|_| OUT_OF_RESOURCES)?;
     for &op in operations {
-        if op.version != 1
+        if op.version != COPY_OP_VERSION
             || op.operation > 6
+            || op.entry_count > MAX_ENTRIES
             || op.reserved != [0]
+            || op.reserved2 != [0; 3]
             || op.wait.reserved != 0
             || op.wait.function > 6
             || op.wait.scope > 2

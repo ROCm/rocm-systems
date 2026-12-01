@@ -1506,9 +1506,11 @@ pub struct HsaAmdMemoryCopyOp {
     /// Operation kind encoded by this copy control or descriptor.
     pub(crate) operation: u16,
     /// Number of multi-copy entries; zero selects the scalar form.
-    pub(crate) entry_count: u16,
+    pub(crate) entry_count: u32,
     /// Requested queue or copy traffic class.
     pub(crate) traffic_class: u16,
+    /// Reserved ABI storage; initialized to zero.
+    pub(crate) reserved2: [u16; 3],
     /// Signal decremented when the copy operation completes.
     pub(crate) completion_signal: HsaSignal,
     /// Source pointer or caller-owned source-pointer list.
