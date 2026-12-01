@@ -1,0 +1,279 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+// Packed FP32 arithmetic over two VGPRs per operand. Selectors address whole
+// FP32 words; both results are staged before publishing potentially aliased outputs.
+
+#include "common/packed_alu.h"
+#include "common/simd.h"
+#include "common/validation.h"
+#include "fp/binary.h"
+#include "rj_arith/detail/rj_arith_common.h"
+#include "rj_arith/detail/rj_arith_fp.h"
+
+#include <stdint.h>
+
+namespace {
+
+enum class Operation { Add, Mul, Fma };
+
+#if defined(RJ_ARITH_HAVE_X86_64_V3) || defined(RJ_ARITH_HAVE_X86_64_V4)
+// Execute a validated Loose result through the existing numeric kernel, avoiding nested
+// public validation and dispatch. Return false when no SIMD backend is available.
+template <Operation Op>
+bool try_loose_simd(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
+                    const uint32_t *a, const uint32_t *b, const uint32_t *c) {
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if constexpr (Op == Operation::Fma) {
+      rocjitsu::arith::fma_x86_64_v4(flags, exec_mask, mode, d, a, b, c);
+    } else {
+      constexpr auto operation =
+          Op == Operation::Add ? rocjitsu::arith::Binary::Add : rocjitsu::arith::Binary::Mul;
+      rocjitsu::arith::binary_x86_64_v4(operation, flags, exec_mask, mode, d, a, b);
+    }
+    return true;
+  }
+#endif
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if constexpr (Op == Operation::Fma) {
+      rocjitsu::arith::fma_x86_64_v3(flags, exec_mask, mode, d, a, b, c);
+    } else {
+      constexpr auto operation =
+          Op == Operation::Add ? rocjitsu::arith::Binary::Add : rocjitsu::arith::Binary::Mul;
+      rocjitsu::arith::binary_x86_64_v3(operation, flags, exec_mask, mode, d, a, b);
+    }
+    return true;
+  }
+#endif
+  return false;
+}
+
+#endif
+
+// Evaluate both selected FP32 results without changing host FP controls. Compatibility
+// retains guest rounding and the inherited per-operation denormal/NaN policy.
+template <int Lanes, bool OldCdna, Operation Op = Operation::Fma, bool Gfx950 = false>
+int packed_arithmetic(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
+                      const uint32_t *const *a, const uint32_t *const *b,
+                      const uint32_t *const *c) {
+  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
+  flags = rocjitsu::arith::resolve_compatibility(
+      flags,
+      Gfx950 ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS : RJ_ARITH_SEMANTICS_LOOSE);
+  constexpr uint64_t guest =
+      rocjitsu::arith::kFmaGuestFpFlags | (OldCdna ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
+  constexpr uint32_t all_modifiers =
+      RJ_ARITH_PK_NEG_LO_A | RJ_ARITH_PK_NEG_LO_B | RJ_ARITH_PK_NEG_LO_C | RJ_ARITH_PK_NEG_HI_A |
+      RJ_ARITH_PK_NEG_HI_B | RJ_ARITH_PK_NEG_HI_C | RJ_ARITH_PK_CLAMP | RJ_ARITH_PK_LO_A_HIGH |
+      RJ_ARITH_PK_LO_B_HIGH | RJ_ARITH_PK_LO_C_HIGH | RJ_ARITH_PK_HI_A_LOW | RJ_ARITH_PK_HI_B_LOW |
+      RJ_ARITH_PK_HI_C_LOW;
+  constexpr uint32_t c_modifiers =
+      RJ_ARITH_PK_NEG_LO_C | RJ_ARITH_PK_NEG_HI_C | RJ_ARITH_PK_LO_C_HIGH | RJ_ARITH_PK_HI_C_LOW;
+  constexpr uint32_t known = Op == Operation::Fma ? all_modifiers : all_modifiers & ~c_modifiers;
+  if (int error = rocjitsu::arith::validate(flags, mode & ~uint64_t(known), guest)) {
+    return error;
+  }
+  if constexpr (Gfx950) {
+    if (rocjitsu::arith::reports_fp_status(flags)) {
+      return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    }
+  } else if ((flags & RJ_ARITH_SEMANTICS_MASK) >=
+             RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  }
+  if (!exec_mask) {
+    return RJ_ARITH_SUCCESS;
+  }
+  if constexpr (!Gfx950) {
+    flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) |
+            (compatibility ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
+                           : RJ_ARITH_SEMANTICS_LOOSE);
+  }
+  const bool flush_output = flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+  if constexpr (Op != Operation::Fma) {
+    // Packed ADD/MUL flush after FP32 rounding, unlike FMA's intermediate
+    // tininess test. gfx942/gfx1250 always quiet signaling NaNs; gfx950 honors MODE.IEEE.
+    flags = (flags & ~RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) | (Gfx950 ? 0 : RJ_ARITH_FP_IEEE_MODE);
+  }
+  uint32_t result[2][Lanes];
+  for (int word = 0; word < 2; ++word) {
+    const uint32_t selected = word ? (~(mode >> 10) & 7) : ((mode >> 7) & 7);
+    const uint32_t arithmetic =
+        rocjitsu::arith::packed_half_instruction_flags(uint32_t(mode), word) &
+        ~(RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B | RJ_ARITH_ALU_HIGH_C);
+    for (int first = 0; first < Lanes; first += 32) {
+      const uint32_t block_exec_mask = uint32_t(exec_mask >> first);
+      if (!block_exec_mask) {
+        continue;
+      }
+      uint32_t *out[] = {result[word] + first};
+      const uint32_t *x[] = {a[selected & 1] + first};
+      const uint32_t *y[] = {b[(selected >> 1) & 1] + first};
+      int error;
+      const uint32_t *z = Op == Operation::Fma ? c[(selected >> 2) & 1] + first : nullptr;
+#if defined(RJ_ARITH_HAVE_X86_64_V3) || defined(RJ_ARITH_HAVE_X86_64_V4)
+      if (!compatibility && !rocjitsu::arith::is_exact(flags) &&
+          try_loose_simd<Op>(flags, block_exec_mask, arithmetic, *out, *x, *y, z)) {
+        error = RJ_ARITH_SUCCESS;
+      } else
+#endif
+          if constexpr (Op == Operation::Fma) {
+        error = OldCdna ? rj_arith_v_fma_f32_w32(flags, block_exec_mask, arithmetic, out, x, y, &z,
+                                                 nullptr)
+                        : rj_arith_v_fma_f32_w32_gfx12(flags, block_exec_mask, arithmetic, out, x,
+                                                       y, &z, nullptr);
+      } else if constexpr (Op == Operation::Add) {
+        error = OldCdna
+                    ? rj_arith_v_add_f32_w32(flags, block_exec_mask, arithmetic, out, x, y, nullptr)
+                    : rj_arith_v_add_f32_w32_gfx12(flags, block_exec_mask, arithmetic, out, x, y,
+                                                   nullptr);
+      } else {
+        error = OldCdna
+                    ? rj_arith_v_mul_f32_w32(flags, block_exec_mask, arithmetic, out, x, y, nullptr)
+                    : rj_arith_v_mul_f32_w32_gfx12(flags, block_exec_mask, arithmetic, out, x, y,
+                                                   nullptr);
+      }
+      if (error) {
+        return error;
+      }
+    }
+  }
+  // Staging both words also preserves cross-word selectors when D overlaps a source.
+  for (int word = 0; word < 2; ++word) {
+    for (int lane = 0; lane < Lanes; ++lane) {
+      if ((exec_mask >> lane) & 1) {
+        uint32_t value = result[word][lane];
+        if constexpr (Op != Operation::Fma) {
+          if (flush_output && !(value & 0x7f800000U)) {
+            value &= 0x80000000U;
+          }
+        }
+        d[word][lane] = value;
+      }
+    }
+  }
+  return RJ_ARITH_SUCCESS;
+}
+
+} // namespace
+
+// Evaluate selected packed FP32 results, preserving inactive lanes and input aliases.
+int rj_arith_v_pk_fma_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, const uint32_t *const *c,
+                                     [[maybe_unused]] uint32_t *trapsts) {
+  return packed_arithmetic<32, true>(flags, exec_mask, instruction_flags, d, a, b, c);
+}
+
+// Evaluate selected packed FP32 results, preserving inactive lanes and input aliases.
+int rj_arith_v_pk_fma_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, const uint32_t *const *c,
+                                     [[maybe_unused]] uint32_t *trapsts) {
+  return packed_arithmetic<64, true>(flags, exec_mask, instruction_flags, d, a, b, c);
+}
+
+// Evaluate selected packed FP32 results, preserving inactive lanes and input aliases.
+int rj_arith_v_pk_fma_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c,
+                                      [[maybe_unused]] uint32_t *excp_flag_user) {
+  return packed_arithmetic<32, false>(flags, exec_mask, instruction_flags, d, a, b, c);
+}
+
+// Evaluate paired FP32 results, preserving inactive lanes and source aliases.
+int rj_arith_v_pk_add_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+  return packed_arithmetic<32, true, Operation::Add>(flags, exec_mask, instruction_flags, d, a, b,
+                                                     nullptr);
+}
+
+// Evaluate paired FP32 results, preserving inactive lanes and source aliases.
+int rj_arith_v_pk_add_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+  return packed_arithmetic<64, true, Operation::Add>(flags, exec_mask, instruction_flags, d, a, b,
+                                                     nullptr);
+}
+
+// Evaluate paired FP32 results, preserving inactive lanes and source aliases.
+int rj_arith_v_pk_add_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      [[maybe_unused]] uint32_t *excp_flag_user) {
+  return packed_arithmetic<32, false, Operation::Add>(flags, exec_mask, instruction_flags, d, a, b,
+                                                      nullptr);
+}
+
+// Evaluate paired FP32 results, preserving inactive lanes and source aliases.
+int rj_arith_v_pk_mul_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+  return packed_arithmetic<32, true, Operation::Mul>(flags, exec_mask, instruction_flags, d, a, b,
+                                                     nullptr);
+}
+
+// Evaluate paired FP32 results, preserving inactive lanes and source aliases.
+int rj_arith_v_pk_mul_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+  return packed_arithmetic<64, true, Operation::Mul>(flags, exec_mask, instruction_flags, d, a, b,
+                                                     nullptr);
+}
+
+// Evaluate paired FP32 results, preserving inactive lanes and source aliases.
+int rj_arith_v_pk_mul_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      [[maybe_unused]] uint32_t *excp_flag_user) {
+  return packed_arithmetic<32, false, Operation::Mul>(flags, exec_mask, instruction_flags, d, a, b,
+                                                      nullptr);
+}
+
+int rj_arith_v_pk_fma_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, const uint32_t *const *c,
+                                     [[maybe_unused]] uint32_t *trapsts) {
+  return packed_arithmetic<32, true, Operation::Fma, true>(flags, exec_mask, instruction_flags, d,
+                                                           a, b, c);
+}
+
+int rj_arith_v_pk_fma_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, const uint32_t *const *c,
+                                     [[maybe_unused]] uint32_t *trapsts) {
+  return packed_arithmetic<64, true, Operation::Fma, true>(flags, exec_mask, instruction_flags, d,
+                                                           a, b, c);
+}
+
+int rj_arith_v_pk_add_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+  return packed_arithmetic<32, true, Operation::Add, true>(flags, exec_mask, instruction_flags, d,
+                                                           a, b, nullptr);
+}
+
+int rj_arith_v_pk_add_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+  return packed_arithmetic<64, true, Operation::Add, true>(flags, exec_mask, instruction_flags, d,
+                                                           a, b, nullptr);
+}
+
+int rj_arith_v_pk_mul_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+  return packed_arithmetic<32, true, Operation::Mul, true>(flags, exec_mask, instruction_flags, d,
+                                                           a, b, nullptr);
+}
+
+int rj_arith_v_pk_mul_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+  return packed_arithmetic<64, true, Operation::Mul, true>(flags, exec_mask, instruction_flags, d,
+                                                           a, b, nullptr);
+}
