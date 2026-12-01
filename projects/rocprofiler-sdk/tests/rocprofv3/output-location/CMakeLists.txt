@@ -93,3 +93,14 @@ rocprofiler_add_integration_execute_test(
     LABELS "integration-tests"
     PRELOAD "${PRELOAD_ENV}"
     PASS_REGULAR_EXPRESSION "Option 'output_directory' has conflicting values")
+
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+rocprofiler_add_integration_execute_test(
+    rocprofv3-test-fixed-prefix-children
+    COMMAND
+        ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/fixed_prefix_children.py
+        $<TARGET_FILE:rocprofiler-sdk::rocprofv3> $<TARGET_FILE:reproducible-dispatch-count>
+    DEPENDS rocprofiler-sdk::rocprofv3 reproducible-dispatch-count
+    TIMEOUT 120
+    LABELS "integration-tests;rocpd"
+    PRELOAD "${PRELOAD_ENV}")

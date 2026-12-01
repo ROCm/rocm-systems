@@ -5164,6 +5164,16 @@ rocprofiler_configure(uint32_t                 version,
         return compose_tmp_file_name(tool::get_config(), type);
     };
 
+    // A literal prefix names the root process's output. Descendants inherit the
+    // root PID across exec and expand their own PID when constructing file names.
+    auto& prefix = tool::get_config().output_file;
+    if(!prefix.empty() && tool::format_path(prefix) == prefix)
+    {
+        constexpr auto root_pid_var = "ROCPROF_OUTPUT_ROOT_PID";
+        common::set_env(root_pid_var, getpid(), 0);
+        if(common::get_env(root_pid_var, getpid()) != getpid()) prefix += "_%pid%";
+    }
+
     if(!tool::get_config().extra_counters_contents.empty())
     {
         std::string contents(tool::get_config().extra_counters_contents);
