@@ -711,13 +711,13 @@ TEST_F(TuningGeneralMicrotest, OneRpnPatChannelsScaleWithDefaultThreads) {
   const size_t fourChannels = 4ull * NCCL_MAX_NTHREADS * NCCL_SIMPLE_THREAD_THRESHOLD;
   ncclTuningResult_t tiny = GetChannels(NCCL_ALGO_PAT, NCCL_PROTO_SIMPLE, 1);
   EXPECT_EQ(1, tiny.nChannels);
-  EXPECT_EQ(NCCL_MAX_NTHREADS / WARP_SIZE, tiny.nWarps);
+  EXPECT_EQ(kFullBlockWarps, tiny.nWarps);
   ncclTuningResult_t mid = GetChannels(NCCL_ALGO_PAT, NCCL_PROTO_SIMPLE, fourChannels);
   EXPECT_EQ(4, mid.nChannels);
-  EXPECT_EQ(NCCL_MAX_NTHREADS / WARP_SIZE, mid.nWarps);
+  EXPECT_EQ(kFullBlockWarps, mid.nWarps);
   ncclTuningResult_t large = GetChannels(NCCL_ALGO_PAT, NCCL_PROTO_SIMPLE, 1ull << 30);
   EXPECT_EQ(8, large.nChannels);
-  EXPECT_EQ(NCCL_MAX_NTHREADS / WARP_SIZE, large.nWarps);
+  EXPECT_EQ(kFullBlockWarps, large.nWarps);
 }
 
 // Control for the test above: Ring has the same default budget, so it scales the same way on any tree.
