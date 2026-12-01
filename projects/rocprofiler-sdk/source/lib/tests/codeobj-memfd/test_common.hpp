@@ -117,7 +117,7 @@ fs::path
 publisher_path()
 {
     const fs::path self      = fs::read_symlink("/proc/self/exe");
-    const fs::path candidate = self.parent_path() / "rcmf-test-publisher";
+    fs::path       candidate = self.parent_path() / "rcmf-test-publisher";
     if(fs::is_regular_file(candidate)) return candidate;
     const fs::path build = fs::path{RCMF_FIXTURE_BINARY_DIR} / "rcmf-test-publisher";
     if(fs::is_regular_file(build)) return build;
@@ -155,6 +155,7 @@ public:
             if(!fault.empty()) args.insert(args.end(), {"--fault", fault});
             if(spoof) args.insert(args.end(), {"--spoof-pid", std::to_string(::getpid() + 1)});
             std::vector<char*> argv;
+            argv.reserve(args.size() + 1);
             for(auto& arg : args)
                 argv.push_back(arg.data());
             argv.push_back(nullptr);
