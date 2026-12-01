@@ -30,7 +30,8 @@ Compare individual test results as well as suite results: an additional skipped
 case does not establish parity.
 
 The release corpus workflow runs qualified Vulkan CTS compute, texel-buffer,
-and storage-image cases on `gfx1100`, `gfx1151`, and `gfx1201`. See the
+and storage-image cases on `gfx1010`, `gfx1030`, `gfx1100`, `gfx1151`, and
+`gfx1201`. See the
 [corpus test guide](../tests/corpus/README.md#vulkan-compute-texel-buffer-and-storage-image-cts)
 for a local smoke command using the same runner and dependencies as CI.
 
