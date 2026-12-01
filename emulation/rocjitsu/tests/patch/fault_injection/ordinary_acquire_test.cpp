@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "ordinary_fixture.h"
+#include "rocjitsu/code/basic_block.h"
 #include "rocjitsu/code/kernel_scope.h"
 #include "rocjitsu/code/patch/fault_injection/ordinary_acquire.h"
 #include "rocjitsu/code/relocation_function_table.h"
@@ -71,13 +72,15 @@ bool has_function_range(const AmdGpuCodeObject &source, uint64_t entry, uint64_t
 
 TEST_P(FaultOrdinaryAcquire, SameBlockKeepsExactLoadWaitCacheAndMatchingScopes) {
   const test::OrdinaryTargetCase &fixture = GetParam();
+  const bool cdna5 = fixture.arch == IsaFamily::Cdna5;
+  const uint64_t function_size = cdna5 ? 40 : 36;
   for (uint32_t scope : {2u, 3u}) {
     SCOPED_TRACE(scope);
     const std::vector<uint8_t> image = test::make_ordinary_elf(fixture, scope, -4, true);
     ASSERT_FALSE(image.empty());
     const FaultMutationContext context(image);
     ASSERT_EQ(context.source().target_id(), fixture.target);
-    ASSERT_TRUE(has_function_range(context.source(), 0, 36));
+    ASSERT_TRUE(has_function_range(context.source(), 0, function_size));
     FaultMutationError error;
     const FailureOr<OrdinaryAcquireInventory> found =
         discover_ordinary_acquires(context, "test_kernel", error);
@@ -94,14 +97,14 @@ TEST_P(FaultOrdinaryAcquire, SameBlockKeepsExactLoadWaitCacheAndMatchingScopes) 
     EXPECT_EQ(site.raw_scope, scope);
     EXPECT_EQ(site.path, OrdinaryAcquirePath::SameBlock);
     EXPECT_EQ(site.container_entry, 0u);
-    EXPECT_EQ(site.container_size, 36u);
+    EXPECT_EQ(site.container_size, function_size);
     EXPECT_EQ(site.container_name, "test_kernel");
     EXPECT_FALSE(site.polling_loop_header);
     ASSERT_EQ(site.cache_members.size(), 1u);
     EXPECT_EQ(site.cache_members.front().offset, 20u);
     EXPECT_EQ(site.cache_members.front().instruction_size, 12u);
     EXPECT_EQ(site.cache_members.front().form, "global_inv");
-    ASSERT_EQ(site.wait_members.size(), 1u);
+    ASSERT_EQ(site.wait_members.size(), cdna5 ? 2u : 1u);
     EXPECT_EQ(site.wait_members.front().offset, 12u);
     EXPECT_EQ(site.wait_members.front().instruction_size, 4u);
     EXPECT_EQ(site.wait_members.front().form, "s_wait_loadcnt");
@@ -113,6 +116,10 @@ TEST_P(FaultOrdinaryAcquire, SameBlockKeepsExactLoadWaitCacheAndMatchingScopes) 
         source_instruction_matches(context, 20, test::ordinary_cache_words(scope), "global_inv"));
     const std::array<uint32_t, 1> wait = {test::kOrdinaryWaitLoadZero};
     EXPECT_TRUE(source_instruction_matches(context, 12, wait, "s_wait_loadcnt"));
+    if (cdna5) {
+      EXPECT_EQ(site.wait_members.back().offset, 32u);
+      EXPECT_TRUE(source_instruction_matches(context, 32, wait, "s_wait_loadcnt"));
+    }
     const FailureOr<OrdinaryAcquireSelection> selected =
         select_ordinary_acquire(found.value(), {}, error);
     ASSERT_TRUE(selected.succeeded()) << error.message;
@@ -134,9 +141,11 @@ TEST_P(FaultOrdinaryAcquire, OriginalMalformedAndUnqualifiedShapesNeverBecomeRaw
                          bool cache = true) {
     std::vector<uint32_t> words(access.begin(), access.end());
     words.insert(words.end(), middle.begin(), middle.end());
-    if (cache)
+    if (cache) {
       words.insert(words.end(), test::kOrdinaryAcquireCache.begin(),
                    test::kOrdinaryAcquireCache.end());
+      test::append_ordinary_invalidate_wait(words, fixture.arch);
+    }
     return words;
   };
   const std::array<uint32_t, 1> wait = {test::kOrdinaryWaitLoadZero};
@@ -181,7 +190,8 @@ TEST_P(FaultOrdinaryAcquire, OriginalMalformedAndUnqualifiedShapesNeverBecomeRaw
 }
 
 TEST_P(FaultOrdinaryAcquire, LaterCacheDoesNotMakeTheFirstExactAssociationAmbiguous) {
-  const FaultMutationContext context(test::make_ordinary_elf(GetParam(), 2, 0, false, true));
+  const test::OrdinaryTargetCase &fixture = GetParam();
+  const FaultMutationContext context(test::make_ordinary_elf(fixture, 2, 0, false, true));
   FaultMutationError error;
   const FailureOr<OrdinaryAcquireInventory> found =
       discover_ordinary_acquires(context, "test_kernel", error);
@@ -189,11 +199,14 @@ TEST_P(FaultOrdinaryAcquire, LaterCacheDoesNotMakeTheFirstExactAssociationAmbigu
   ASSERT_EQ(found.value().sites().size(), 1u);
   ASSERT_EQ(found.value().sites().front().cache_members.size(), 1u);
   EXPECT_EQ(found.value().sites().front().cache_members.front().offset, 16u);
-  EXPECT_TRUE(source_instruction_matches(context, 28, test::kOrdinaryAcquireCache, "global_inv"));
+  const uint64_t second_cache_offset = fixture.arch == IsaFamily::Cdna5 ? 32 : 28;
+  EXPECT_TRUE(source_instruction_matches(context, second_cache_offset, test::kOrdinaryAcquireCache,
+                                         "global_inv"));
 }
 
 TEST_P(FaultOrdinaryAcquire, CacheAdmissionOrderAndAmbiguousContainersKeepOriginalBoundaries) {
   const test::OrdinaryTargetCase &fixture = GetParam();
+  const uint64_t function_size = fixture.arch == IsaFamily::Cdna5 ? 36 : 32;
   const std::array<uint32_t, 3> load = test::ordinary_load_words();
   {
     SCOPED_TRACE("invalid native cache padding is rejected");
@@ -203,6 +216,7 @@ TEST_P(FaultOrdinaryAcquire, CacheAdmissionOrderAndAmbiguousContainersKeepOrigin
     std::vector<uint32_t> words(load.begin(), load.end());
     words.push_back(test::kOrdinaryWaitLoadZero);
     words.insert(words.end(), padded_cache.begin(), padded_cache.end());
+    test::append_ordinary_invalidate_wait(words, fixture.arch);
     const std::vector<uint8_t> image = test::make_ordinary_words_elf(fixture, std::move(words));
     const FaultMutationContext context(image);
     ASSERT_TRUE(source_instruction_matches(context, 0, load, "global_load_b32"));
@@ -225,6 +239,7 @@ TEST_P(FaultOrdinaryAcquire, CacheAdmissionOrderAndAmbiguousContainersKeepOrigin
     words.push_back(test::kOrdinaryWaitLoadZero);
     words.insert(words.end(), test::kOrdinaryAcquireCache.begin(),
                  test::kOrdinaryAcquireCache.end());
+    test::append_ordinary_invalidate_wait(words, fixture.arch);
     const std::vector<uint8_t> image = test::make_ordinary_words_elf(fixture, std::move(words));
     const FaultMutationContext context(image);
     ASSERT_TRUE(source_instruction_matches(context, 0, load, "global_load_b32"));
@@ -262,7 +277,7 @@ TEST_P(FaultOrdinaryAcquire, CacheAdmissionOrderAndAmbiguousContainersKeepOrigin
     std::vector<uint8_t> image = test::make_ordinary_elf(fixture);
     ASSERT_TRUE(test::add_ordinary_function_symbol(image, 0, alias_size, "overlapping_alias"));
     const FaultMutationContext context(image);
-    ASSERT_TRUE(has_function_range(context.source(), 0, 32));
+    ASSERT_TRUE(has_function_range(context.source(), 0, function_size));
     ASSERT_TRUE(has_function_range(context.source(), 0, alias_size));
     ASSERT_TRUE(source_instruction_matches(context, 0, load, "global_load_b32"));
     ASSERT_TRUE(source_instruction_matches(context, 16, test::kOrdinaryAcquireCache, "global_inv"));
@@ -276,7 +291,7 @@ TEST_P(FaultOrdinaryAcquire, CacheAdmissionOrderAndAmbiguousContainersKeepOrigin
   {
     SCOPED_TRACE("identical-bound aliases retain the actual container");
     std::vector<uint8_t> image = test::make_ordinary_elf(fixture);
-    ASSERT_TRUE(test::add_ordinary_function_symbol(image, 0, 32, "same_extent_alias"));
+    ASSERT_TRUE(test::add_ordinary_function_symbol(image, 0, function_size, "same_extent_alias"));
     const FaultMutationContext context(image);
     FaultMutationError error;
     const FailureOr<OrdinaryAcquireInventory> found =
@@ -284,14 +299,16 @@ TEST_P(FaultOrdinaryAcquire, CacheAdmissionOrderAndAmbiguousContainersKeepOrigin
     ASSERT_TRUE(found.succeeded()) << error.message;
     ASSERT_EQ(found.value().sites().size(), 1u);
     EXPECT_EQ(found.value().sites().front().container_entry, 0u);
-    EXPECT_EQ(found.value().sites().front().container_size, 32u);
+    EXPECT_EQ(found.value().sites().front().container_size, function_size);
     EXPECT_EQ(found.value().sites().front().container_name, "test_kernel");
     EXPECT_TRUE(std::ranges::equal(context.image(), image));
   }
 }
 
 TEST_P(FaultOrdinaryAcquire, ExactFallthroughCanJoinAnAdditionalCachePredecessor) {
-  const FaultMutationContext context(test::make_ordinary_fallthrough_elf(GetParam()));
+  const test::OrdinaryTargetCase &fixture = GetParam();
+  const bool cdna5 = fixture.arch == IsaFamily::Cdna5;
+  const FaultMutationContext context(test::make_ordinary_fallthrough_elf(fixture));
   FaultMutationError error;
   const FailureOr<OrdinaryAcquireInventory> found =
       discover_ordinary_acquires(context, "test_kernel", error);
@@ -302,10 +319,16 @@ TEST_P(FaultOrdinaryAcquire, ExactFallthroughCanJoinAnAdditionalCachePredecessor
   EXPECT_EQ(site.path, OrdinaryAcquirePath::ExactFallthroughJoin);
   ASSERT_EQ(site.cache_members.size(), 1u);
   EXPECT_EQ(site.cache_members.front().offset, 24u);
+  ASSERT_EQ(site.wait_members.size(), cdna5 ? 2u : 1u);
+  EXPECT_EQ(site.wait_members.front().offset, 16u);
+  if (cdna5) {
+    EXPECT_EQ(site.wait_members.back().offset, 36u);
+  }
   EXPECT_FALSE(site.polling_loop_header);
 }
 
 TEST_P(FaultOrdinaryAcquire, OriginalPollingLoopAndBoundedAddressBookkeepingAreRetained) {
+  const bool cdna5 = GetParam().arch == IsaFamily::Cdna5;
   for (uint32_t prefix_words : {0u, 32u}) {
     SCOPED_TRACE(prefix_words);
     const FaultMutationContext context(test::make_ordinary_poll_elf(GetParam(), prefix_words));
@@ -321,8 +344,11 @@ TEST_P(FaultOrdinaryAcquire, OriginalPollingLoopAndBoundedAddressBookkeepingAreR
     EXPECT_EQ(*site.polling_loop_header, 0u);
     ASSERT_EQ(site.cache_members.size(), 1u);
     EXPECT_EQ(site.cache_members.front().offset, prefix_words * 4 + 40);
-    ASSERT_EQ(site.wait_members.size(), 1u);
+    ASSERT_EQ(site.wait_members.size(), cdna5 ? 2u : 1u);
     EXPECT_EQ(site.wait_members.front().offset, prefix_words * 4 + 12);
+    if (cdna5) {
+      EXPECT_EQ(site.wait_members.back().offset, prefix_words * 4 + 52);
+    }
   }
   for (const std::vector<uint8_t> &image : {test::make_ordinary_poll_elf(GetParam(), 33),
                                             test::make_ordinary_poll_elf(GetParam(), 0, true)}) {
@@ -360,6 +386,7 @@ TEST_P(FaultOrdinaryAcquire, WaitAndGapBoundsMatchTheOriginalQualifier) {
     words.insert(words.end(), nops, build_s_nop(0, fixture.arch).value());
     words.insert(words.end(), test::kOrdinaryAcquireCache.begin(),
                  test::kOrdinaryAcquireCache.end());
+    test::append_ordinary_invalidate_wait(words, fixture.arch);
     const FaultMutationContext context(test::make_ordinary_words_elf(fixture, std::move(words)));
     FaultMutationError error;
     const FailureOr<OrdinaryAcquireInventory> found =
@@ -368,7 +395,7 @@ TEST_P(FaultOrdinaryAcquire, WaitAndGapBoundsMatchTheOriginalQualifier) {
     EXPECT_EQ(found.value().sites().size(), nops == 15 ? 1u : 0u);
   }
   // ALU dependency waits do not guarantee completion of the global load.
-  std::vector<uint32_t> words = test::ordinary_acquire_words();
+  std::vector<uint32_t> words = test::ordinary_acquire_words(fixture.arch);
   words[3] = 0xbf88ff9eu; // s_wait_alu
   const FaultMutationContext context(test::make_ordinary_words_elf(fixture, std::move(words)));
   FaultMutationError error;
@@ -378,8 +405,10 @@ TEST_P(FaultOrdinaryAcquire, WaitAndGapBoundsMatchTheOriginalQualifier) {
   EXPECT_TRUE(found.value().sites().empty());
 }
 
-TEST_P(FaultOrdinaryAcquire, InvalidateScopeMustCoverLoadAndUseNativeEncoding) {
+TEST_P(FaultOrdinaryAcquire, InvalidateScopeFollowsTargetCoverageAndUsesNativeEncoding) {
+  const test::OrdinaryTargetCase &fixture = GetParam();
   for (uint32_t load_scope : {2u, 3u}) {
+    const uint32_t minimum_cache_scope = fixture.arch == IsaFamily::Cdna5 ? 1 : load_scope;
     for (uint32_t cache_scope : {0u, 1u, 2u, 3u}) {
       SCOPED_TRACE(load_scope);
       SCOPED_TRACE(cache_scope);
@@ -388,17 +417,18 @@ TEST_P(FaultOrdinaryAcquire, InvalidateScopeMustCoverLoadAndUseNativeEncoding) {
       std::vector<uint32_t> words(load.begin(), load.end());
       words.push_back(test::kOrdinaryWaitLoadZero);
       words.insert(words.end(), cache.begin(), cache.end());
-      const FaultMutationContext context(test::make_ordinary_words_elf(GetParam(), words));
+      test::append_ordinary_invalidate_wait(words, fixture.arch);
+      const FaultMutationContext context(test::make_ordinary_words_elf(fixture, words));
       ASSERT_TRUE(source_instruction_matches(context, 16, cache, "global_inv"));
       FaultMutationError error;
       const FailureOr<OrdinaryAcquireInventory> found =
           discover_ordinary_acquires(context, "test_kernel", error);
       ASSERT_TRUE(found.succeeded()) << error.message;
-      EXPECT_EQ(found.value().sites().size(), cache_scope >= load_scope ? 1u : 0u);
+      EXPECT_EQ(found.value().sites().size(), cache_scope >= minimum_cache_scope ? 1u : 0u);
     }
   }
   // The old fixture decoded as global_inv but was not a native cache encoding.
-  std::vector<uint32_t> words = test::ordinary_acquire_words();
+  std::vector<uint32_t> words = test::ordinary_acquire_words(fixture.arch);
   words[4] = 0xee0ac000u;
   const FaultMutationContext context(test::make_ordinary_words_elf(GetParam(), words));
   FaultMutationError error;
@@ -408,14 +438,179 @@ TEST_P(FaultOrdinaryAcquire, InvalidateScopeMustCoverLoadAndUseNativeEncoding) {
   EXPECT_TRUE(found.value().sites().empty());
 }
 
+TEST_P(FaultOrdinaryAcquire, ShaderEngineInvalidateQualifiesOnlyOnCdna5) {
+  const test::OrdinaryTargetCase &fixture = GetParam();
+  for (uint32_t load_scope : {2u, 3u}) {
+    SCOPED_TRACE(load_scope);
+    const std::array<uint32_t, 3> load = test::ordinary_load_words(load_scope);
+    const std::array<uint32_t, 3> cache = test::ordinary_cache_words(1);
+    std::vector<uint32_t> words(load.begin(), load.end());
+    words.push_back(test::kOrdinaryWaitLoadZero);
+    words.insert(words.end(), cache.begin(), cache.end());
+    words.push_back(test::kOrdinaryWaitLoadZero);
+    const FaultMutationContext context(test::make_ordinary_words_elf(fixture, words));
+    ASSERT_TRUE(source_instruction_matches(context, 0, load, "global_load_b32"));
+    ASSERT_TRUE(source_instruction_matches(context, 16, cache, "global_inv"));
+    FaultMutationError error;
+    const FailureOr<OrdinaryAcquireInventory> found =
+        discover_ordinary_acquires(context, "test_kernel", error);
+    ASSERT_TRUE(found.succeeded()) << error.message;
+    // GFX12.5 allows SE invalidate for Device/System acquire when MTYPE NC is
+    // unused. gfx1250 and gfx1251 do not use NC. RDNA4 still needs coverage.
+    EXPECT_EQ(found.value().sites().size(), fixture.arch == IsaFamily::Cdna5 ? 1u : 0u);
+    if (!found.value().sites().empty()) {
+      EXPECT_EQ(found.value().sites().front().raw_scope, load_scope);
+      EXPECT_EQ(found.value().sites().front().cache_members.front().offset, 16u);
+    }
+  }
+}
+
+TEST_P(FaultOrdinaryAcquire, Cdna5RequiresInvalidateCompletionBeforeFollowingMemory) {
+  const test::OrdinaryTargetCase &fixture = GetParam();
+  const bool cdna5 = fixture.arch == IsaFamily::Cdna5;
+  const std::array<uint32_t, 3> load = test::ordinary_load_words();
+  // Load into a different register from a different address after the invalidate.
+  constexpr std::array<uint32_t, 3> following_load = {0xee050006u, 0x00080008u, 12u};
+  struct TrailingSequence {
+    std::vector<uint32_t> words;
+    std::optional<OrdinaryAcquireMember> completion;
+  };
+  const uint32_t nop = build_s_nop(0, fixture.arch).value();
+  std::vector<uint32_t> at_bound(16, nop);
+  at_bound.push_back(test::kOrdinaryWaitLoadZero);
+  std::vector<uint32_t> beyond_bound(17, nop);
+  beyond_bound.push_back(test::kOrdinaryWaitLoadZero);
+  const std::array<TrailingSequence, 8> trailing_sequences = {{
+      {.words = {}, .completion = std::nullopt},
+      // LOADcnt 1 can leave the invalidate outstanding. DSCNT 0 cannot wait for it.
+      {.words = {0xbfc00001u}, .completion = std::nullopt},
+      {.words = {0xbfc60000u}, .completion = std::nullopt},
+      {.words = {0xbfa00000u, test::kOrdinaryWaitLoadZero}, .completion = std::nullopt},
+      {.words = {test::kOrdinaryDelay, test::kOrdinaryWaitLoadZero},
+       .completion =
+           OrdinaryAcquireMember{.offset = 32, .instruction_size = 4, .form = "s_wait_loadcnt"}},
+      {.words = {0xbfc80001u},
+       .completion = OrdinaryAcquireMember{.offset = 28,
+                                           .instruction_size = 4,
+                                           .form = "s_wait_loadcnt_dscnt"}},
+      {.words = std::move(at_bound),
+       .completion =
+           OrdinaryAcquireMember{.offset = 92, .instruction_size = 4, .form = "s_wait_loadcnt"}},
+      {.words = std::move(beyond_bound), .completion = std::nullopt},
+  }};
+  for (size_t index = 0; index < trailing_sequences.size(); ++index) {
+    SCOPED_TRACE(index);
+    const TrailingSequence &suffix = trailing_sequences[index];
+    std::vector<uint32_t> words(load.begin(), load.end());
+    words.push_back(test::kOrdinaryWaitLoadZero);
+    words.insert(words.end(), test::kOrdinaryAcquireCache.begin(),
+                 test::kOrdinaryAcquireCache.end());
+    words.insert(words.end(), suffix.words.begin(), suffix.words.end());
+    const uint64_t next_load_offset = 28 + suffix.words.size() * sizeof(uint32_t);
+    words.insert(words.end(), following_load.begin(), following_load.end());
+    words.push_back(test::kOrdinaryWaitLoadZero);
+    const FaultMutationContext context(test::make_ordinary_words_elf(fixture, words));
+    ASSERT_TRUE(
+        source_instruction_matches(context, next_load_offset, following_load, "global_load_b32"));
+    FaultMutationError error;
+    const FailureOr<OrdinaryAcquireInventory> found =
+        discover_ordinary_acquires(context, "test_kernel", error);
+    ASSERT_TRUE(found.succeeded()) << error.message;
+    const bool qualified = !cdna5 || suffix.completion.has_value();
+    EXPECT_EQ(found.value().sites().size(), qualified ? 1u : 0u);
+    if (!found.value().sites().empty() && qualified) {
+      const OrdinaryAcquireSite &site = found.value().sites().front();
+      EXPECT_EQ(site.offset, 0u);
+      ASSERT_EQ(site.wait_members.size(), cdna5 ? 2u : 1u);
+      EXPECT_EQ(site.wait_members.front().offset, 12u);
+      if (cdna5) {
+        const OrdinaryAcquireMember &expected = *suffix.completion;
+        EXPECT_EQ(site.wait_members.back(), expected);
+        const std::array<uint32_t, 1> wait = {
+            suffix.words[(expected.offset - 28) / sizeof(uint32_t)]};
+        EXPECT_TRUE(source_instruction_matches(context, expected.offset, wait, expected.form));
+      }
+    }
+  }
+}
+
+TEST_P(FaultOrdinaryAcquire, IncompleteCdna5InvalidateDoesNotTakeFirstOrdinal) {
+  const test::OrdinaryTargetCase &fixture = GetParam();
+  const bool cdna5 = fixture.arch == IsaFamily::Cdna5;
+  const std::array<uint32_t, 3> first_load = test::ordinary_load_words();
+  const std::array<uint32_t, 3> second_load = test::ordinary_load_words(2, 4);
+  std::vector<uint32_t> words(first_load.begin(), first_load.end());
+  words.push_back(test::kOrdinaryWaitLoadZero);
+  words.insert(words.end(), test::kOrdinaryAcquireCache.begin(), test::kOrdinaryAcquireCache.end());
+  words.insert(words.end(), second_load.begin(), second_load.end());
+  words.push_back(test::kOrdinaryWaitLoadZero);
+  words.insert(words.end(), test::kOrdinaryAcquireCache.begin(), test::kOrdinaryAcquireCache.end());
+  words.push_back(test::kOrdinaryWaitLoadZero);
+  const FaultMutationContext context(test::make_ordinary_words_elf(fixture, words));
+  ASSERT_TRUE(source_instruction_matches(context, 0, first_load, "global_load_b32"));
+  ASSERT_TRUE(source_instruction_matches(context, 28, second_load, "global_load_b32"));
+  FaultMutationError error;
+  const FailureOr<OrdinaryAcquireInventory> found =
+      discover_ordinary_acquires(context, "test_kernel", error);
+  ASSERT_TRUE(found.succeeded()) << error.message;
+  EXPECT_EQ(found.value().sites().size(), cdna5 ? 1u : 2u);
+  const FailureOr<OrdinaryAcquireSelection> selected =
+      select_ordinary_acquire(found.value(), {}, error);
+  ASSERT_TRUE(selected.succeeded()) << error.message;
+  const OrdinaryAcquireSite &site = selected.value().site();
+  EXPECT_EQ(site.offset, cdna5 ? 28u : 0u);
+  EXPECT_EQ(site.byte_offset, cdna5 ? 4 : 0);
+  ASSERT_EQ(site.wait_members.size(), cdna5 ? 2u : 1u);
+  EXPECT_EQ(site.wait_members.front().offset, cdna5 ? 40u : 12u);
+  if (cdna5) {
+    EXPECT_EQ(site.wait_members.back().offset, 56u);
+    const std::array<uint32_t, 1> wait = {test::kOrdinaryWaitLoadZero};
+    EXPECT_TRUE(source_instruction_matches(context, 56, wait, "s_wait_loadcnt"));
+  }
+}
+
+TEST_P(FaultOrdinaryAcquire, InvalidateCompletionCanFollowAnExactFallthrough) {
+  const test::OrdinaryTargetCase &fixture = GetParam();
+  const bool cdna5 = fixture.arch == IsaFamily::Cdna5;
+  // The entry's skip branch makes the final wait a separate block leader.
+  std::vector<uint32_t> words{test::ordinary_vccz_branch(7, fixture.arch)};
+  const std::vector<uint32_t> acquire = test::ordinary_acquire_words(fixture.arch);
+  words.insert(words.end(), acquire.begin(), acquire.end());
+  if (!cdna5)
+    words.push_back(test::kOrdinaryWaitLoadZero);
+  const FaultMutationContext context(test::make_ordinary_words_elf(fixture, words));
+  FaultMutationError error;
+  const FailureOr<const FaultSourceFacts *> facts = context.source_facts("test_kernel", error);
+  ASSERT_TRUE(facts.succeeded()) << error.message;
+  const std::vector<BasicBlock *>::const_iterator block =
+      std::ranges::find(facts.value()->blocks, 4u, &BasicBlock::start_offset);
+  ASSERT_NE(block, facts.value()->blocks.end());
+  ASSERT_EQ((*block)->end_offset(), 32u);
+  ASSERT_FALSE((*block)->has_terminator());
+  ASSERT_EQ((*block)->successors().size(), 1u);
+  EXPECT_EQ((*block)->successors().front()->start_offset(), 32u);
+
+  const FailureOr<OrdinaryAcquireInventory> found =
+      discover_ordinary_acquires(context, "test_kernel", error);
+  ASSERT_TRUE(found.succeeded()) << error.message;
+  ASSERT_EQ(found.value().sites().size(), 1u);
+  const OrdinaryAcquireSite &site = found.value().sites().front();
+  EXPECT_EQ(site.offset, 4u);
+  ASSERT_EQ(site.wait_members.size(), cdna5 ? 2u : 1u);
+  EXPECT_EQ(site.wait_members.front().offset, 16u);
+  EXPECT_EQ(site.wait_members.back().offset, cdna5 ? 32u : 16u);
+}
+
 TEST_P(FaultOrdinaryAcquire, OnlyLoadCompletionWaitsBecomeAcquireMembers) {
+  const test::OrdinaryTargetCase &fixture = GetParam();
+  const bool cdna5 = fixture.arch == IsaFamily::Cdna5;
   // llvm-mc literals: loadcnt, dscnt, ALU, and combined loadcnt/dscnt waits.
   for (uint32_t wait : {0xbfc00000u, 0xbfc00001u, 0xbfc60000u, 0xbf88ff9eu, 0xbfc80000u,
                         0xbfc80001u, 0xbfc80100u}) {
     SCOPED_TRACE(wait);
-    std::vector<uint32_t> words = test::ordinary_acquire_words();
+    std::vector<uint32_t> words = test::ordinary_acquire_words(fixture.arch);
     words[3] = wait;
-    const FaultMutationContext context(test::make_ordinary_words_elf(GetParam(), words));
+    const FaultMutationContext context(test::make_ordinary_words_elf(fixture, words));
     FaultMutationError error;
     const FailureOr<OrdinaryAcquireInventory> found =
         discover_ordinary_acquires(context, "test_kernel", error);
@@ -423,32 +618,42 @@ TEST_P(FaultOrdinaryAcquire, OnlyLoadCompletionWaitsBecomeAcquireMembers) {
     const bool completes_load = wait == 0xbfc00000u || wait == 0xbfc80000u || wait == 0xbfc80001u;
     ASSERT_EQ(found.value().sites().size(), completes_load ? 1u : 0u);
     if (completes_load) {
-      ASSERT_EQ(found.value().sites().front().wait_members.size(), 1u);
-      EXPECT_EQ(found.value().sites().front().wait_members.front().offset, 12u);
+      const OrdinaryAcquireSite &site = found.value().sites().front();
+      ASSERT_EQ(site.wait_members.size(), cdna5 ? 2u : 1u);
+      EXPECT_EQ(site.wait_members.front().offset, 12u);
+      if (cdna5) {
+        EXPECT_EQ(site.wait_members.back().offset, 28u);
+      }
     }
   }
-  std::vector<uint32_t> words = test::ordinary_acquire_words();
+  std::vector<uint32_t> words = test::ordinary_acquire_words(fixture.arch);
   words.insert(words.begin() + 3, 0xbfc60000u);
-  const FaultMutationContext context(test::make_ordinary_words_elf(GetParam(), words));
+  const FaultMutationContext context(test::make_ordinary_words_elf(fixture, words));
   FaultMutationError error;
   const FailureOr<OrdinaryAcquireInventory> found =
       discover_ordinary_acquires(context, "test_kernel", error);
   ASSERT_TRUE(found.succeeded()) << error.message;
   ASSERT_EQ(found.value().sites().size(), 1u);
-  ASSERT_EQ(found.value().sites().front().wait_members.size(), 1u);
-  EXPECT_EQ(found.value().sites().front().wait_members.front().offset, 16u);
+  const OrdinaryAcquireSite &site = found.value().sites().front();
+  ASSERT_EQ(site.wait_members.size(), cdna5 ? 2u : 1u);
+  EXPECT_EQ(site.wait_members.front().offset, 16u);
+  if (cdna5) {
+    EXPECT_EQ(site.wait_members.back().offset, 32u);
+  }
 }
 
 TEST_P(FaultOrdinaryAcquire, IncompleteAcquiresDoNotShiftQualifiedOrdinals) {
-  std::vector<uint32_t> words = test::ordinary_acquire_words();
-  words[5] = 1u << 18; // Device load followed by shader-engine invalidate.
-  std::vector<uint32_t> outstanding = test::ordinary_acquire_words();
+  const test::OrdinaryTargetCase &fixture = GetParam();
+  std::vector<uint32_t> words = test::ordinary_acquire_words(fixture.arch);
+  // Device load followed by an invalidate narrower than the target requires.
+  words[5] = fixture.arch == IsaFamily::Cdna5 ? 0 : 1u << 18;
+  std::vector<uint32_t> outstanding = test::ordinary_acquire_words(fixture.arch);
   outstanding[3] = 0xbfc00001u;
   words.insert(words.end(), outstanding.begin(), outstanding.end());
   const uint64_t expected_offset = words.size() * sizeof(uint32_t);
-  const std::vector<uint32_t> qualified = test::ordinary_acquire_words();
+  const std::vector<uint32_t> qualified = test::ordinary_acquire_words(fixture.arch);
   words.insert(words.end(), qualified.begin(), qualified.end());
-  const FaultMutationContext context(test::make_ordinary_words_elf(GetParam(), words));
+  const FaultMutationContext context(test::make_ordinary_words_elf(fixture, words));
   FaultMutationError error;
   const FailureOr<OrdinaryAcquireInventory> found =
       discover_ordinary_acquires(context, "test_kernel", error);
@@ -462,9 +667,10 @@ TEST_P(FaultOrdinaryAcquire, IncompleteAcquiresDoNotShiftQualifiedOrdinals) {
 
 TEST_P(FaultOrdinaryAcquire, OrdinalsCountOnlyQualifiedLoadsAndExactNeverFallsBack) {
   const test::OrdinaryTargetCase &fixture = GetParam();
+  const uint64_t sequence_size = fixture.arch == IsaFamily::Cdna5 ? 32 : 28;
   std::vector<uint32_t> words;
   for (uint32_t scope : {0u, 2u, 3u}) {
-    const std::vector<uint32_t> sequence = test::ordinary_acquire_words(scope);
+    const std::vector<uint32_t> sequence = test::ordinary_acquire_words(fixture.arch, scope);
     words.insert(words.end(), sequence.begin(), sequence.end());
   }
   const FaultMutationContext context(test::make_ordinary_words_elf(fixture, std::move(words)));
@@ -477,7 +683,7 @@ TEST_P(FaultOrdinaryAcquire, OrdinalsCountOnlyQualifiedLoadsAndExactNeverFallsBa
     const FailureOr<OrdinaryAcquireSelection> selected =
         select_ordinary_acquire(found.value(), {.exact = std::nullopt, .ordinal = ordinal}, error);
     ASSERT_TRUE(selected.succeeded()) << error.message;
-    EXPECT_EQ(selected.value().site().offset, 28u * (ordinal + 1));
+    EXPECT_EQ(selected.value().site().offset, sequence_size * (ordinal + 1));
     const FailureOr<OrdinaryAcquireSelection> exact = select_ordinary_acquire(
         found.value(), {.exact = selected.value(), .ordinal = SIZE_MAX}, error);
     ASSERT_TRUE(exact.succeeded()) << error.message;
@@ -495,10 +701,12 @@ TEST_P(FaultOrdinaryAcquire, OrdinalsCountOnlyQualifiedLoadsAndExactNeverFallsBa
 }
 
 TEST_P(FaultOrdinaryAcquire, GenuineSharedHelperContainerKeepsBothOwnersAndExactIdentity) {
-  const std::vector<uint8_t> image = test::make_shared_ordinary_elf(GetParam());
+  const test::OrdinaryTargetCase &fixture = GetParam();
+  const uint64_t function_size = fixture.arch == IsaFamily::Cdna5 ? 36 : 32;
+  const std::vector<uint8_t> image = test::make_shared_ordinary_elf(fixture);
   ASSERT_FALSE(image.empty());
   const FaultMutationContext context(image);
-  ASSERT_TRUE(has_function_range(context.source(), 512, 32));
+  ASSERT_TRUE(has_function_range(context.source(), 512, function_size));
   FaultMutationError error;
   const FailureOr<OrdinaryAcquireInventory> first =
       discover_ordinary_acquires(context, "test_kernel0", error);
@@ -511,7 +719,7 @@ TEST_P(FaultOrdinaryAcquire, GenuineSharedHelperContainerKeepsBothOwnersAndExact
   const OrdinaryAcquireSite &site = first.value().sites().front();
   EXPECT_EQ(site.offset, 512u);
   EXPECT_EQ(site.container_entry, 512u);
-  EXPECT_EQ(site.container_size, 32u);
+  EXPECT_EQ(site.container_size, function_size);
   EXPECT_EQ(site.container_name, "function@512");
   ASSERT_EQ(site.cache_members.size(), 1u);
   EXPECT_EQ(site.cache_members.front().offset, 528u);
@@ -535,6 +743,7 @@ TEST_P(FaultOrdinaryAcquire, GenuineSharedHelperContainerKeepsBothOwnersAndExact
 
 TEST_P(FaultOrdinaryAcquire, ZeroSizedKernelAndSharedHelperKeepOriginalAcquireQualification) {
   const test::OrdinaryTargetCase &fixture = GetParam();
+  const uint64_t function_size = fixture.arch == IsaFamily::Cdna5 ? 36 : 32;
   for (bool shared : {false, true}) {
     SCOPED_TRACE(shared);
     std::vector<uint8_t> image =
@@ -542,12 +751,12 @@ TEST_P(FaultOrdinaryAcquire, ZeroSizedKernelAndSharedHelperKeepOriginalAcquireQu
     const uint64_t entry = shared ? 512 : 0;
     ASSERT_TRUE(test::zero_ordinary_function_size(image, entry));
     const FaultMutationContext context(image);
-    EXPECT_FALSE(has_function_range(context.source(), entry, 32));
+    EXPECT_FALSE(has_function_range(context.source(), entry, function_size));
     const std::vector<TextFunctionSymbolExtent> extents =
         discover_text_function_symbol_extents(context.source());
     const auto extent =
         std::ranges::find_if(extents, [&](const TextFunctionSymbolExtent &candidate) {
-          return candidate.range.start_offset == entry && candidate.range.size == 32;
+          return candidate.range.start_offset == entry && candidate.range.size == function_size;
         });
     ASSERT_NE(extent, extents.end());
     EXPECT_TRUE(extent->inferred_from_zero);
@@ -559,7 +768,7 @@ TEST_P(FaultOrdinaryAcquire, ZeroSizedKernelAndSharedHelperKeepOriginalAcquireQu
     const OrdinaryAcquireSite &site = found.value().sites().front();
     EXPECT_EQ(site.offset, entry);
     EXPECT_EQ(site.container_entry, entry);
-    EXPECT_EQ(site.container_size, 32u);
+    EXPECT_EQ(site.container_size, function_size);
     EXPECT_EQ(site.container_name, shared ? "function@512" : "test_kernel");
     ASSERT_EQ(site.cache_members.size(), 1u);
     EXPECT_EQ(site.cache_members.front().offset, entry + 16);
@@ -676,13 +885,14 @@ TEST(FaultOrdinaryAcquireIdentity, CrossingARealFunctionBoundaryCannotUseKernelO
   words.push_back(test::kOrdinaryWaitLoadZero);
   words.push_back(test::kOrdinaryDelay);
   words.insert(words.end(), test::kOrdinaryAcquireCache.begin(), test::kOrdinaryAcquireCache.end());
+  test::append_ordinary_invalidate_wait(words, fixture.arch);
   words.push_back(build_s_endpgm(fixture.arch).value());
   std::vector<uint8_t> image = test::make_amdgpu_kernel_elf(
       words, 0, 3, fixture.machine, 3, 0, false, false, false, false, fixture.wave == 32);
   image[EI_DATA] = ELFDATA2LSB;
   image[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V5;
   ASSERT_TRUE(test::add_ordinary_function_symbol(image, 0, 24, "test_kernel"));
-  ASSERT_TRUE(test::add_ordinary_function_symbol(image, 24, 16, "cache_helper"));
+  ASSERT_TRUE(test::add_ordinary_function_symbol(image, 24, 20, "cache_helper"));
 
   // Establish complete source ownership independently of acquire qualification.
   // Both exact members belong to one kernel despite their distinct containers.
@@ -704,7 +914,7 @@ TEST(FaultOrdinaryAcquireIdentity, CrossingARealFunctionBoundaryCannotUseKernelO
 
   const FaultMutationContext context(image);
   ASSERT_TRUE(has_function_range(context.source(), 0, 24));
-  ASSERT_TRUE(has_function_range(context.source(), 24, 16));
+  ASSERT_TRUE(has_function_range(context.source(), 24, 20));
   EXPECT_TRUE(source_instruction_matches(context, 4, load, "global_load_b32"));
   EXPECT_TRUE(source_instruction_matches(context, 24, test::kOrdinaryAcquireCache, "global_inv"));
   FaultMutationError error;

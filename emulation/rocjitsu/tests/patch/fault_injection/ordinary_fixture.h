@@ -70,6 +70,11 @@ inline constexpr std::array<uint32_t, 3> kOrdinaryAcquireCache = ordinary_cache_
 inline constexpr uint32_t kOrdinaryWaitLoadZero = 0xbfc00000u;
 inline constexpr uint32_t kOrdinaryDelay = 0xbf870001u;
 
+inline void append_ordinary_invalidate_wait(std::vector<uint32_t> &words, IsaFamily arch) {
+  if (arch == IsaFamily::Cdna5)
+    words.push_back(kOrdinaryWaitLoadZero);
+}
+
 inline bool add_ordinary_function_symbol(std::vector<uint8_t> &image, uint64_t offset,
                                          uint64_t size, std::string_view name) {
   Elf64_Ehdr header = {};
@@ -152,8 +157,9 @@ inline std::vector<uint8_t> make_ordinary_words_elf(const OrdinaryTargetCase &fi
   return image;
 }
 
-inline std::vector<uint32_t> ordinary_acquire_words(uint32_t scope = 2, int32_t offset = 0,
-                                                    bool delay = false, bool second_cache = false) {
+inline std::vector<uint32_t> ordinary_acquire_words(IsaFamily arch, uint32_t scope = 2,
+                                                    int32_t offset = 0, bool delay = false,
+                                                    bool second_cache = false) {
   const std::array<uint32_t, 3> cache = ordinary_cache_words(scope);
   const std::array<uint32_t, 3> load = ordinary_load_words(scope, offset);
   std::vector<uint32_t> words(load.begin(), load.end());
@@ -161,16 +167,19 @@ inline std::vector<uint32_t> ordinary_acquire_words(uint32_t scope = 2, int32_t 
   if (delay)
     words.push_back(kOrdinaryDelay);
   words.insert(words.end(), cache.begin(), cache.end());
-  if (second_cache)
+  append_ordinary_invalidate_wait(words, arch);
+  if (second_cache) {
     words.insert(words.end(), cache.begin(), cache.end());
+    append_ordinary_invalidate_wait(words, arch);
+  }
   return words;
 }
 
 inline std::vector<uint8_t> make_ordinary_elf(const OrdinaryTargetCase &fixture, uint32_t scope = 2,
                                               int32_t offset = 0, bool delay = false,
                                               bool second_cache = false) {
-  return make_ordinary_words_elf(fixture,
-                                 ordinary_acquire_words(scope, offset, delay, second_cache));
+  return make_ordinary_words_elf(
+      fixture, ordinary_acquire_words(fixture.arch, scope, offset, delay, second_cache));
 }
 
 inline uint32_t ordinary_vccz_branch(int16_t displacement, IsaFamily arch) {
@@ -187,6 +196,7 @@ inline std::vector<uint8_t> make_ordinary_fallthrough_elf(const OrdinaryTargetCa
   words.push_back(kOrdinaryWaitLoadZero);
   words.push_back(kOrdinaryDelay);
   words.insert(words.end(), kOrdinaryAcquireCache.begin(), kOrdinaryAcquireCache.end());
+  append_ordinary_invalidate_wait(words, fixture.arch);
   return make_ordinary_words_elf(fixture, std::move(words));
 }
 
@@ -206,6 +216,7 @@ inline std::vector<uint8_t> make_ordinary_poll_elf(const OrdinaryTargetCase &fix
   words.push_back(0xbfa40000u | static_cast<uint16_t>(loop_delta));
   words.insert(words.end(), {0xbf118004u, 0xbead0080u, 0x980080c1u, 0xbf028016u, 0xee0ac07cu,
                              0x00080000u, 0x00000000u});
+  append_ordinary_invalidate_wait(words, fixture.arch);
   return make_ordinary_words_elf(fixture, std::move(words));
 }
 
@@ -225,7 +236,7 @@ inline std::vector<uint8_t> make_shared_ordinary_elf(const OrdinaryTargetCase &f
     words[start] = build_s_call_b64(30, (destination - entry - 4) / 4, fixture.arch).value();
     words[start + 1] = end;
   }
-  const std::vector<uint32_t> body = ordinary_acquire_words();
+  const std::vector<uint32_t> body = ordinary_acquire_words(fixture.arch);
   words.insert(words.end(), body.begin(), body.end());
   words.push_back(build_s_setpc_b64(30, fixture.arch).value());
   std::vector<uint8_t> image = make_amdgpu_two_kernel_elf(words, 0, 3, fixture.machine,
@@ -245,7 +256,8 @@ inline std::vector<uint8_t> make_shared_ordinary_elf(const OrdinaryTargetCase &f
   }
   if (!add_ordinary_function_symbol(image, 0, 8, "test_kernel0") ||
       !add_ordinary_function_symbol(image, 256, second_owner ? 8 : 4, "test_kernel1") ||
-      !add_ordinary_function_symbol(image, 512, 32, "shared_acquire_helper"))
+      !add_ordinary_function_symbol(image, 512, (body.size() + 1) * sizeof(uint32_t),
+                                    "shared_acquire_helper"))
     return {};
   return image;
 }

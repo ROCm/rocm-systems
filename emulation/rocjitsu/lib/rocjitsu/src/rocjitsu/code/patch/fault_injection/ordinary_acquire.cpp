@@ -173,6 +173,16 @@ std::optional<uint32_t> modern_invalidate_scope(const AcquirePoint &cache) {
   return (words[1] & kScopeMask) >> 18;
 }
 
+bool invalidate_covers_load(OrdinaryAcquireProfile profile, uint32_t cache_scope,
+                            uint32_t load_scope) {
+  // GFX1250/GFX1251 do not use MTYPE NC, so an SE invalidate is sufficient
+  // even for an agent or system acquire. RDNA4 still needs the load's scope.
+  constexpr uint32_t kShaderEngineScope = 1;
+  const uint32_t minimum_scope =
+      profile == OrdinaryAcquireProfile::Cdna5GlobalB32 ? kShaderEngineScope : load_scope;
+  return cache_scope >= minimum_scope;
+}
+
 bool completes_global_loads(const AcquirePoint &point) {
   if (point.bytes.size() != sizeof(uint32_t))
     return false;
@@ -212,6 +222,8 @@ struct AcquirePathProof {
   std::vector<uint64_t> proof_offsets;
 };
 
+constexpr uint64_t kMaximumBookkeepingBytes = 64;
+
 OrdinaryAcquireMember member_of(const Instruction &instruction) {
   return {.offset = instruction.src_loc(),
           .instruction_size = static_cast<uint32_t>(instruction.size()),
@@ -242,10 +254,43 @@ bool scan_bookkeeping(const BasicBlock &block, uint64_t begin, uint64_t end,
   return expected == end;
 }
 
+bool exact_fallthrough(const BasicBlock &source, const BasicBlock &destination) {
+  return !source.has_terminator() && source.end_offset() == destination.start_offset() &&
+         source.successors().size() == 1 && source.successors().front() == &destination;
+}
+
+bool prove_invalidate_completion(const AcquirePoint &cache,
+                                 const std::map<uint64_t, AcquirePoint> &points,
+                                 AcquirePathProof &proof) {
+  const uint64_t begin = cache.instruction->src_loc() + cache.bytes.size();
+  uint64_t expected = begin;
+  const BasicBlock *block = cache.block;
+  for (std::map<uint64_t, AcquirePoint>::const_iterator candidate = points.lower_bound(begin);
+       candidate != points.end() && candidate->first - begin <= kMaximumBookkeepingBytes;
+       ++candidate) {
+    const AcquirePoint &point = candidate->second;
+    if (candidate->first != expected || !compatible_endpoints(cache, point) ||
+        !bounded_bookkeeping(*point.instruction))
+      return false;
+    if (point.block != block) {
+      if (candidate->first != point.block->start_offset() ||
+          !exact_fallthrough(*block, *point.block))
+        return false;
+      block = point.block;
+    }
+    proof.proof_offsets.push_back(expected);
+    if (completes_global_loads(point)) {
+      proof.waits.push_back(member_of(*point.instruction));
+      return true;
+    }
+    expected += point.bytes.size();
+  }
+  return false;
+}
+
 std::optional<AcquirePathProof> prove_acquire_path(const AcquirePoint &load,
                                                    const AcquirePoint &cache,
                                                    const std::map<uint64_t, AcquirePoint> &points) {
-  constexpr uint64_t kMaximumBookkeepingBytes = 64;
   constexpr uint64_t kMaximumLoopPrefixBytes = 128;
   if (!compatible_endpoints(load, cache) || !load.block || !cache.block)
     return std::nullopt;
@@ -264,8 +309,7 @@ std::optional<AcquirePathProof> prove_acquire_path(const AcquirePoint &load,
       return std::nullopt;
     return proof;
   }
-  if (!source.has_terminator() && source.end_offset() == boundary.start_offset() &&
-      source.successors().size() == 1 && source.successors().front() == &boundary) {
+  if (exact_fallthrough(source, boundary)) {
     if (!scan_bookkeeping(source, load_end, source.end_offset(), *load.container, points, proof) ||
         !scan_bookkeeping(boundary, boundary.start_offset(), cache_begin, *load.container, points,
                           proof) ||
@@ -477,14 +521,16 @@ FailureOr<OrdinaryAcquireInventory> discover_ordinary_acquires(const FaultMutati
     const uint64_t load_end = item.first + static_cast<uint64_t>(load.instruction->size());
     std::vector<Association> single_matches;
     for (std::map<uint64_t, AcquirePoint>::const_iterator candidate = points.lower_bound(load_end);
-         candidate != points.end() && candidate->first - load_end <= 64; ++candidate) {
+         candidate != points.end() && candidate->first - load_end <= kMaximumBookkeepingBytes;
+         ++candidate) {
       const AcquirePoint &cache = candidate->second;
       if (profile->classify_cache(cache.instruction->mnemonic()) != AcquireCacheKind::Single ||
           !compatible_endpoints(load, cache))
         continue;
       if (cache.instruction->mnemonic() == "global_inv") {
         const std::optional<uint32_t> cache_scope = modern_invalidate_scope(cache);
-        if (!cache_scope || !decoded->raw_scope || *cache_scope < *decoded->raw_scope)
+        if (!cache_scope || !decoded->raw_scope ||
+            !invalidate_covers_load(profile->id, *cache_scope, *decoded->raw_scope))
           continue;
       }
       const std::optional<AcquirePathProof> proof = prove_acquire_path(load, cache, points);
@@ -499,6 +545,11 @@ FailureOr<OrdinaryAcquireInventory> discover_ordinary_acquires(const FaultMutati
         std::ranges::any_of(association->caches, [&](const AcquirePoint *cache) {
           return claimed_caches.contains(cache->instruction->src_loc());
         }))
+      continue;
+    // GFX12.5 tracks GLOBAL_INV in LOADcnt. Extend the proof until the
+    // invalidate completes, without passing another memory operation.
+    if (profile->id == OrdinaryAcquireProfile::Cdna5GlobalB32 &&
+        !prove_invalidate_completion(*association->caches.front(), points, association->proof))
       continue;
     OrdinaryAcquireSite site = {.offset = item.first,
                                 .instruction_size = static_cast<uint32_t>(load.instruction->size()),
