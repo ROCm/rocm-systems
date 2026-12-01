@@ -556,6 +556,78 @@ ph_get_correlated_events(ph_ctx_t          ctx,
 }
 
 ph_result_t
+ph_get_event_groups(ph_ctx_t                       ctx,
+                    const ph_event_group_filter_t* filter,
+                    ph_event_group_list_t*         groups,
+                    ph_future_t                    future)
+{
+    if(groups != nullptr) *groups = ph_event_group_list_t{};
+    if(ctx == nullptr) return PH_RESULT_INVALID_CONTEXT;
+    if(filter == nullptr || groups == nullptr ||
+       filter->size < sizeof(ph_event_group_filter_t))
+    {
+        return PH_RESULT_INVALID_ARGUMENT;
+    }
+    if(filter->source != PH_EVENT_GROUP_SOURCE_INDEX &&
+       filter->source != PH_EVENT_GROUP_SOURCE_DATABASE)
+    {
+        return PH_RESULT_INVALID_ARGUMENT;
+    }
+    if((filter->track_count != 0 && filter->tracks == nullptr) ||
+       (filter->event_type_count != 0 && filter->event_types == nullptr) ||
+       (filter->event_count != 0 && filter->events == nullptr))
+    {
+        return PH_RESULT_INVALID_ARGUMENT;
+    }
+    for(uint32_t index = 0; index < filter->event_count; ++index)
+    {
+        if(!is_duration_event_type(filter->events[index].type))
+        {
+            return PH_RESULT_INVALID_ARGUMENT;
+        }
+    }
+
+    // The caller's arrays only have to live for this call, and a future runs
+    // the request later.
+    struct request_t
+    {
+        ph_event_group_filter_t filter{};
+        std::vector<uint32_t>   tracks;
+        std::vector<uint32_t>   event_types;
+        std::vector<ph_event_t> events;
+    };
+    auto request    = std::make_shared<request_t>();
+    request->filter = *filter;
+    request->tracks.assign(filter->tracks, filter->tracks + filter->track_count);
+    request->event_types.assign(filter->event_types,
+                                filter->event_types + filter->event_type_count);
+    request->events.assign(filter->events, filter->events + filter->event_count);
+    request->filter.tracks      = request->tracks.data();
+    request->filter.event_types = request->event_types.data();
+    request->filter.events      = request->events.data();
+
+    return run_operation(ctx, future, [ctx, request, groups]() -> ph_result_t {
+        if(const auto ready = ctx->wait_until_ready(); ready != PH_RESULT_SUCCESS)
+        {
+            return ready;
+        }
+        *groups = ctx->get_event_groups(request->filter);
+        return PH_RESULT_SUCCESS;
+    });
+}
+
+ph_result_t
+ph_release_event_groups(ph_ctx_t ctx, ph_event_group_list_t* groups)
+{
+    if(ctx == nullptr) return PH_RESULT_INVALID_CONTEXT;
+    if(groups == nullptr) return PH_RESULT_INVALID_ARGUMENT;
+    return guard_call([ctx, groups]() {
+        ctx->release_event_groups(groups);
+        return PH_RESULT_SUCCESS;
+    });
+}
+
+ph_result_t
 ph_get_call_stack(ph_ctx_t          ctx,
                   const ph_event_t* event,
                   ph_call_stack_t*  call_stack,

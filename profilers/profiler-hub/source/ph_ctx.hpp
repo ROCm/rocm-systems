@@ -3,6 +3,7 @@
 #include "cached_track_reader.hpp"
 #include "common/connection_pool.hpp"
 #include "common/thread_pool.hpp"
+#include "event_group_index.hpp"
 #include "event_query.hpp"
 #include "histogram_grid.hpp"
 #include "pending_futures.hpp"
@@ -21,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 struct ph_future;
@@ -111,11 +113,15 @@ struct ph_ctx
         uint32_t        track_id,
         uint64_t        event_id,
         ph_event_type_t event_type);
-    [[nodiscard]] ph_call_stack_t              get_call_stack(uint32_t        track_id,
-                                                              uint64_t        event_id,
-                                                              ph_event_type_t event_type);
-    [[nodiscard]] ph_region_details_t          get_region_details(uint32_t track_id,
-                                                                  uint64_t event_id);
+    /** Pointers in @p filter are read before this returns. */
+    [[nodiscard]] ph_event_group_list_t get_event_groups(
+        const ph_event_group_filter_t& filter);
+    void                              release_event_groups(ph_event_group_list_t* groups);
+    [[nodiscard]] ph_call_stack_t     get_call_stack(uint32_t        track_id,
+                                                     uint64_t        event_id,
+                                                     ph_event_type_t event_type);
+    [[nodiscard]] ph_region_details_t get_region_details(uint32_t track_id,
+                                                         uint64_t event_id);
     [[nodiscard]] ph_kernel_dispatch_details_t get_kernel_dispatch_details(
         uint32_t track_id,
         uint64_t event_id);
@@ -165,15 +171,19 @@ private:
     void prepare_track_store(profiler_hub::read_progress_t& progress);
     void attach_track_store();
     [[nodiscard]] profiler_hub::histogram_grid_t histogram_grid(size_t max_buckets) const;
-    [[nodiscard]] bool        load_all_tracks(const stop_requested_fn&       stop_requested,
-                                              profiler_hub::read_progress_t& progress);
-    void                      initialize_node_info();
-    void                      initialize_node_agents();
-    void                      initialize_node_processes();
-    void                      initialize_node_threads();
-    void                      initialize_node_streams();
-    void                      initialize_node_queues();
-    void                      initialize_node_pmc_infos();
+    [[nodiscard]] bool load_all_tracks(const stop_requested_fn&       stop_requested,
+                                       profiler_hub::read_progress_t& progress);
+    void               collect_event_group_keys(profiler_hub::read_progress_t& progress);
+    /** The group index, read from the track cache on first use. Null when
+     *  neither the trace read nor the cache produced one. */
+    [[nodiscard]] const profiler_hub::event_group_index* group_index();
+    void                                                 initialize_node_info();
+    void                                                 initialize_node_agents();
+    void                                                 initialize_node_processes();
+    void                                                 initialize_node_threads();
+    void                                                 initialize_node_streams();
+    void                                                 initialize_node_queues();
+    void                                                 initialize_node_pmc_infos();
     void                      initialize_stream_hardware_links();
     [[nodiscard]] const char* keep_event_name(std::string_view text);
 
@@ -220,6 +230,24 @@ private:
         std::vector<std::shared_ptr<profiler_hub::reader_types::node_info_t>> nodes;
         ph_node_t                                                             node{};
     };
+
+    struct placed_event_t
+    {
+        uint32_t track_id{};
+        uint32_t nesting_depth{};
+    };
+
+    /** Track and depth ph_get_track_events() reports for @p event. Empty
+     *  when no track of @p held holds it. */
+    [[nodiscard]] std::optional<placed_event_t> place_event(
+        trace_source_t&                                     held,
+        const profiler_hub::reader_types::timeline_event_t& event);
+    [[nodiscard]] std::optional<uint32_t> source_index_of_event(
+        uint32_t        track_id,
+        uint64_t        event_id,
+        ph_event_type_t event_type);
+    [[nodiscard]] profiler_hub::event_group_result_t read_event_groups_from_database(
+        const profiler_hub::event_group_selection_t& selection);
 
     ph_ctx(std::vector<accepted_source_t> accepted, std::string cache_directory);
     [[nodiscard]] static std::vector<accepted_source_t> accept_traces(
@@ -268,7 +296,16 @@ private:
     std::mutex                          m_correlated_events_mutex;
     std::deque<std::vector<ph_event_t>> m_correlated_events;
     std::mutex                          m_event_name_mutex;
-    std::deque<std::string>             m_event_names;
+    // Node-based, so a kept name does not move when the set grows.
+    std::unordered_set<std::string> m_event_names;
+
+    // Built by the trace read, or read from the track cache by group_index().
+    profiler_hub::event_group_index m_group_index;
+    bool                            m_group_index_ready{ false };
+    bool                            m_group_keys_failed{ false };
+    std::once_flag                  m_group_index_once;
+    std::mutex                      m_group_result_mutex;
+    std::deque<std::unique_ptr<profiler_hub::event_group_result_t>> m_group_results;
 
     struct call_stack_hold
     {

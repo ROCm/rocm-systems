@@ -351,6 +351,41 @@ extern "C"
                                          ph_future_t       future);
 
     /**
+     * @brief Returns complete groups of related events.
+     *        Related events share a non-zero stack id. The filter chooses which
+     *        groups are returned; each returned group holds every member,
+     *        including members outside the window, on other tracks, or of
+     *        other event types. A stack id of 0, and a stack id that no other
+     *        duration event shares, forms no group.
+     * @param ctx Context to query.
+     * @param filter Selects the groups. See ph_event_group_filter_t.
+     * @param groups Out parameter receiving the groups; it is set to an empty
+     *        list before any other work, so it is valid on failure.
+     * @param future Same contract as ph_get_correlated_events().
+     * @return PH_RESULT_SUCCESS on success, PH_RESULT_INVALID_CONTEXT if
+     *         @p ctx is null, PH_RESULT_INVALID_ARGUMENT if @p filter or
+     *         @p groups is null, @p filter->size is too small, a requested
+     *         event is not a duration event, or @p filter->source is unknown,
+     *         PH_RESULT_INTERNAL_ERROR on failure.
+     * @note Unlike ph_get_correlated_events(), every member reaches every
+     *       other member, whatever its event type.
+     * @note The lists and every name in them stay valid until
+     *       ph_release_event_groups() or ph_ctx_free().
+     */
+    ph_result_t ph_get_event_groups(ph_ctx_t                       ctx,
+                                    const ph_event_group_filter_t* filter,
+                                    ph_event_group_list_t*         groups,
+                                    ph_future_t                    future);
+
+    /**
+     * @brief Frees a result of ph_get_event_groups().
+     * @param groups Result to free. Cleared on success. May be empty.
+     * @return PH_RESULT_SUCCESS on success, PH_RESULT_INVALID_CONTEXT if
+     *         @p ctx is null, PH_RESULT_INVALID_ARGUMENT if @p groups is null.
+     */
+    ph_result_t ph_release_event_groups(ph_ctx_t ctx, ph_event_group_list_t* groups);
+
+    /**
      * @brief Reconstructs the overlapping-region call stack for @p event.
      *        A region event is the top frame, followed by the active caller
      *        regions on its track. The name of each region is the frame
