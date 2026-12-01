@@ -579,8 +579,9 @@ constexpr int kWarpSizeCacheDevices = 64;
 /* Cached per thread and device: on HIP the attribute queries rebuild the whole
  * device-properties struct, and this runs on every staging launch. Failures are
  * not cached. */
+thread_local int cachedWarpSize[kWarpSizeCacheDevices] = {};
+
 ncclResult_t stagingDeviceWarpSize(int* warp_size) {
-  static thread_local int cachedWarpSize[kWarpSizeCacheDevices] = {};
   int cudaDev = -1;
   NCCL_M2N_CUDACHECK(cudaGetDevice(&cudaDev));
   const bool cacheable = cudaDev >= 0 && cudaDev < kWarpSizeCacheDevices;
@@ -616,6 +617,10 @@ ncclResult_t stagingDeviceWarpSize(int* warp_size) {
 #ifdef NCCL_M2N_TESTING
 ncclResult_t stagingDeviceWarpSizeForTest(int* warp_size) {
   return stagingDeviceWarpSize(warp_size);
+}
+
+int stagingCachedWarpSizeForTest(int cudaDev) {
+  return cudaDev >= 0 && cudaDev < kWarpSizeCacheDevices ? cachedWarpSize[cudaDev] : 0;
 }
 #endif
 
