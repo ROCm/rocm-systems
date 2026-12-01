@@ -2581,6 +2581,8 @@ typedef struct hsa_amd_memory_copy_rect_ptr_s {
  *   dst_agent_list   -- caller-owned array of num_entries destination agents
  *   size_list        -- caller-owned array of num_entries swap sizes in bytes
  *   num_entries      -- number of entries (>= 1, <= 65536)
+ *   The two regions of an exchange must be identical or disjoint; the result
+ *   of exchanging partially overlapping regions is undefined.
  *
  * LINEAR_SWAP (single, when num_entries == 0):
  *   src, src_agent  -- first buffer pointer and agent (modified in place)
@@ -2588,6 +2590,8 @@ typedef struct hsa_amd_memory_copy_rect_ptr_s {
  *   src_size        -- size of the source region in bytes
  *   dst_size        -- size of the destination region in bytes
  *   num_entries     -- 0
+ *   The two regions of an exchange must be identical or disjoint; the result
+ *   of exchanging partially overlapping regions is undefined.
  *
  * LINEAR_INDIRECT_SRC / _DST / _SRCDST: one or more indirect transfers whose
  * source and/or destination address is resolved at execution time by the
@@ -2716,6 +2720,10 @@ typedef struct hsa_amd_memory_copy_op_s {
  *
  * @retval ::HSA_STATUS_ERROR_INVALID_ARGUMENT copy_ops is NULL, num_copy_ops
  * is 0, any src/dst pointers are NULL, or completion_signal is invalid.
+ *
+ * @retval ::HSA_STATUS_ERROR_OUT_OF_RESOURCES A LINEAR_SWAP op served by the
+ * shader blit needs more dispatches than one blit queue reservation holds while
+ * dep_signals is non-empty; split the op into smaller ones.
  */
 hsa_status_t HSA_API
     hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* copy_ops,
