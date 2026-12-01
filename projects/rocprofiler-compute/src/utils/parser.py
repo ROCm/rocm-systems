@@ -96,10 +96,12 @@ def build_dfs(
             alias_tokens, arch
         )
     else:
-        user_metric_filter = None
-        profile_panel_filter = convert_filter_blocks_to_panel_ids(
-            shown_saved_blocks(profiling_config.get("filter_blocks", []), arch), arch
-        )
+        saved_blocks = profiling_config.get("filter_blocks", [])
+        shown_blocks = shown_saved_blocks(saved_blocks, arch)
+        # A saved selection whose ids the views all dropped selects no rows, so
+        # analyze shows only the panels every workload shows.
+        user_metric_filter = [] if saved_blocks and not shown_blocks else None
+        profile_panel_filter = convert_filter_blocks_to_panel_ids(shown_blocks, arch)
 
     arch_configs.panel_configs = expand_placeholder_ranges(
         arch_configs.panel_configs, sys_info
