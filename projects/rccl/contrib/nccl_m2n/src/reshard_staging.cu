@@ -2996,7 +2996,11 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
         (desc.maxEdgeBytes > 0 && pipeChunkSize > 0) ? (1 + (desc.maxEdgeBytes - 1) / pipeChunkSize) : 0;
       pipeCall.splitComm = false;
       pipeCall.hasLocalFanout = desc.hasLocalFanout;
-      pipeCall.noCopyIlpMask = reshardGetPipeNoCopyIlpMask();
+      int pipeDevice = 0;
+      int pipeWarpSize = 0;
+      NCCL_M2N_CUDACHECK(cudaGetDevice(&pipeDevice));
+      NCCL_M2N_CUDACHECK(cudaDeviceGetAttribute(&pipeWarpSize, cudaDevAttrWarpSize, pipeDevice));
+      pipeCall.noCopyIlpMask = reshardGetPipeNoCopyIlpMask(desc.hasLocalFanout, pipeWarpSize);
       pipeCall.splitCommBContextBase = 0;
       pipeCall.splitCommBContextCount = 0;
     } else {

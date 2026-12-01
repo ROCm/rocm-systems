@@ -205,8 +205,8 @@ inline int gReshardPipeGinChannelsPerPeer = STAGING_PIPE_GIN_CHANNELS_PER_PEER;
  * control region in every staging channel and its own GIN signal bank. Must be
  * the same on every rank. */
 inline int gReshardPipeControlSlots = STAGING_PIPE_CONTROL_SLOTS;
-/* NCCL_RESHARD_PIPE_NO_COPY_ILP: STAGING_PIPE_COPY_SITE_* bits whose copies keep one load in flight per thread. */
-inline int gReshardPipeNoCopyIlpMask = 0;
+/* NCCL_RESHARD_PIPE_NO_COPY_ILP: STAGING_PIPE_COPY_SITE_* bits whose copies keep one load in flight; -1 is auto. */
+inline int gReshardPipeNoCopyIlpMask = -1;
 inline bool gReshardPipeLaunchOrder = true;
 /* Stream execution mode populated at first ncclM2nInit from
  * NCCL_RESHARD_USE_INTERNAL_STREAMS. Internal streams are the default; false
@@ -331,8 +331,10 @@ inline int reshardGetGinContextCount() {
 inline int reshardGetPipeControlSlots() {
   return gReshardPipeControlSlots;
 }
-inline int reshardGetPipeNoCopyIlpMask() {
-  return gReshardPipeNoCopyIlpMask;
+/* On wave32, an unrolled trainer pack into local-fanout leaders (also read by LSA followers) loses bandwidth. */
+inline int reshardGetPipeNoCopyIlpMask(bool hasLocalFanout, int deviceWarpSize) {
+  if (gReshardPipeNoCopyIlpMask >= 0) return gReshardPipeNoCopyIlpMask;
+  return (hasLocalFanout && deviceWarpSize == 32) ? STAGING_PIPE_COPY_SITE_TRAINER_PACK : 0;
 }
 inline int reshardGetPipeGinPeersPerSlot() {
   return gReshardPipeGinPeersPerSlot;
