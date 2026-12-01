@@ -72,6 +72,8 @@
 #include "core/inc/amd_gpu_pm4.h"
 #include "core/inc/hsa_amd_tool_int.hpp"
 #include "core/inc/amd_core_dump.hpp"
+// TEMPORARY INSTRUMENTATION - Remove before merging.
+#include "core/inc/submit_prof.h"
 
 namespace rocr {
 namespace AMD {
@@ -490,6 +492,22 @@ uint64_t AqlQueue::AddWriteIndexRelease(uint64_t value) {
 }
 
 void AqlQueue::StoreRelaxed(hsa_signal_value_t value) {
+  // TEMPORARY INSTRUMENTATION - Remove before merging. See core/inc/submit_prof.h.
+  // Times the doorbell on both paths: an MMIO store on KFD, the
+  // hsaKmtQueueRingDoorbell -> D3DKMT submit on DXG.
+  const bool prof = core::SubmitProf::Enabled();
+  uint64_t prof_t0 = 0;
+  if (prof && core::SubmitProf::HeaderCensus()) {
+    // Header of the packet being published, read before the CP can consume it.
+    // Opt-in: this reads back the just-written packet from the uncached AQL
+    // ring, ~0.65 us per doorbell on gfx1201, which perturbs the enqueue rate.
+    const auto* ring = reinterpret_cast<const uint16_t*>(amd_queue_.hsa_queue.base_address);
+    const uint64_t slot = uint64_t(value) % amd_queue_.hsa_queue.size;
+    core::SubmitProf::I().Header(
+        atomic::Load(ring + slot * (sizeof(core::AqlPacket) / sizeof(uint16_t)),
+                     std::memory_order_acquire));
+  }
+  if (prof) prof_t0 = core::SubmitProf::NowNs();
   if (core::Runtime::runtime_singleton_->thunkLoader()->IsDTIF() ||
         core::Runtime::runtime_singleton_->thunkLoader()->IsDXG()) {
     HSAKMT_CALL(hsaKmtQueueRingDoorbell(queue_id_, value));
@@ -499,6 +517,9 @@ void AqlQueue::StoreRelaxed(hsa_signal_value_t value) {
     *(signal_.hardware_doorbell_ptr) = uint64_t(value);
     /* signal_ is allocated as uncached so we do not need read-back to flush WC */
   }
+  if (prof)
+    core::SubmitProf::I().Doorbell(uint64_t(value), LoadReadIndexRelaxed(), prof_t0,
+                                   core::SubmitProf::NowNs() - prof_t0);
   return;
 }
 
