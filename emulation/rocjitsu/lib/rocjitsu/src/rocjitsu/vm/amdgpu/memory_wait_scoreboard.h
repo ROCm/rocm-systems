@@ -160,7 +160,8 @@ public:
     uint16_t fifo;
     VmemWriteback writeback;
   };
-  explicit MemoryWaitScoreboard(MemoryWaitShadow &shadow) : pending_(shadow) {
+  explicit MemoryWaitScoreboard(MemoryWaitShadow &shadow, const Wavefront *wave = nullptr)
+      : pending_(shadow), wave_(wave) {
     last_order_.fill(kUnordered);
   }
   class Event {
@@ -308,6 +309,7 @@ private:
                      WriteOrder ordered_write_order, const DeferredWrite *deferred);
   void rebuild_mask();
   void clear_destination(const Event &event);
+  void record_event(Event event, bool ordered_native_result);
   void check_image_atomic_payload(const Instruction &inst, const Operand &payload,
                                   const Wavefront &wf, uint64_t lanes);
   void retire_completed();
@@ -347,6 +349,7 @@ private:
   // not make their shared register byte independently clearable.
   bool may_overlap_ = false;
   MemoryWaitShadow &pending_;
+  const Wavefront *wave_;
   // Reuse classification storage for consecutive pending-result and counter-capacity checks.
   std::vector<waitcheck_detail::ClassifiedEvent> classification_scratch_;
   std::vector<Event> events_;

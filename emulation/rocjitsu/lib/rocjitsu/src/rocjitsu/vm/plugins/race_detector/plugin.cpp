@@ -847,6 +847,7 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
     auto state = std::make_unique<RaceWavefrontState>();
     state->race_state =
         std::shared_ptr<WaveRaceState>(detector, &detector->getWaveRaceState(static_cast<int>(w)));
+    state->race_state->setSharedVgprs(wavefronts[w]->logical_shared_vgprs());
     wavefronts[w]->set_plugin_state(slot_index(), std::move(state));
   }
 }

@@ -5876,9 +5876,14 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
             rocjitsu::kmd::drm_cu_active_number(gpu->simd_count, gpu->simd_per_cu);
         if (rdna_compute) {
           for (uint32_t se = 0; se < std::min(dev.num_shader_engines, 8u); ++se) {
+            // The capture supplies an active count. Assign dense logical CU IDs
+            // within each SE for drivers that count the bits in this mask.
+            uint32_t active = dev.cu_active_number / dev.num_shader_engines +
+                              (se < dev.cu_active_number % dev.num_shader_engines);
             for (uint32_t sa = 0; sa < std::min(dev.num_shader_arrays_per_engine, 2u); ++sa) {
-              dev.cu_bitmap[se % 4][sa + (se / 4) * 2] =
-                  util::mask<uint32_t>(std::min(dev.num_cu_per_sh, 32u));
+              const uint32_t count = std::min({active, dev.num_cu_per_sh, 32u});
+              dev.cu_bitmap[se % 4][sa + (se / 4) * 2] = util::mask<uint32_t>(count);
+              active -= count;
             }
           }
           dev.num_shader_visible_vgprs = major == 10 ? 1024 : 1536;

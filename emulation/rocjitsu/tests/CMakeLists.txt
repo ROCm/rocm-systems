@@ -3047,6 +3047,13 @@ if(NOT (RJ_ENABLE_UBSAN AND RJ_UBSAN_VPTR))
 endif()
 rj_add_interposer_test_suite(InterposerDupTest ${_rj_interposer_dup_tests})
 rj_add_interposer_test_suite(InterposerDrmTest ${_rj_interposer_drm_tests})
+foreach(_config IN ITEMS gfx1010_rx5700xt gfx1030_rx6800xt)
+    rj_add_interposer_test_suite(
+        InterposerDrmTest
+        Gfx10CuBitmapMatchesActiveCount
+        CONFIG "${PROJECT_SOURCE_DIR}/configs/${_config}.json"
+    )
+endforeach()
 foreach(_config IN ITEMS gfx1100_w7900 gfx1151_8060s gfx1201_r9700)
     rj_add_interposer_test_suite(
         InterposerDrmTest
@@ -3107,7 +3114,7 @@ set(_rj_interposer_pm4_tests
     ContextRegisterLoadRejectsRangeOverflow
     ContextRegisterLoadsRejectComputeEngine
     ClearStatePushPopRestoresContextAcrossSubmissions
-    ClearStateResetUsesRdna3Defaults
+    ClearStateResetRestoresContextDefaults
     InvalidClearStateFailsBeforeFollowingWrite
     ShadowRegisterLoadsUseSparseMemoryOffsets
     MemoryAtomicsApplyIntegerOperationsAtBothWidths
