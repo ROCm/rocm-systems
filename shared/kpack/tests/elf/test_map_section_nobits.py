@@ -31,6 +31,7 @@ binary.
 """
 
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -52,7 +53,14 @@ from rocm_kpack.elf import (
     PF_R,
     PF_W,
 )
-from rocm_kpack.elf.types import EM_PPC64
+from rocm_kpack.elf.types import ELF_MAGIC, EM_PPC64, get_arch_config
+
+# ELF identification fields kpack depends on (System V ABI, ELF64).
+EI_CLASS = 4
+EI_DATA = 5
+ELFCLASS64 = 2
+ELFDATA2LSB = 1
+E_MACHINE_OFFSET = 18
 
 KPACK_REF_SECTION = ".rocm_kpack_ref"
 KPACK_REF_CONTENT = b"\x5a" * 0xB0
@@ -109,6 +117,28 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def _unsupported_target_reason(binary: Path) -> str | None:
+    """Why kpack cannot handle the compiler's output, or None if it can.
+
+    Only the ELF class, byte order and ``e_machine`` are inspected.  Anything
+    else that is wrong with the file (bad magic, truncation, a parser
+    regression) is left for ``ElfSurgery.load()`` to report as a test failure.
+    """
+    header = binary.read_bytes()[: E_MACHINE_OFFSET + 2]
+    if len(header) < E_MACHINE_OFFSET + 2 or header[:4] != ELF_MAGIC:
+        return None
+    if header[EI_CLASS] != ELFCLASS64:
+        return "not a 64-bit ELF (ELFCLASS64)"
+    if header[EI_DATA] != ELFDATA2LSB:
+        return "not a little-endian ELF (ELFDATA2LSB)"
+    e_machine = struct.unpack_from("<H", header, E_MACHINE_OFFSET)[0]
+    try:
+        get_arch_config(e_machine)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
 def _build(
     tmp_path_factory: pytest.TempPathFactory, name: str, source: str, *flags: str
 ) -> Path:
@@ -122,10 +152,11 @@ def _build(
         check=True,
         capture_output=True,
     )
-    try:
-        ElfSurgery.load(binary).arch_config
-    except ValueError as exc:
-        pytest.skip(f"C compiler target is not supported by kpack: {exc}")
+    reason = _unsupported_target_reason(binary)
+    if reason is not None:
+        pytest.skip(f"C compiler target is not supported by kpack: {reason}")
+    # A supported target must parse; an error here is a real failure, not a skip.
+    ElfSurgery.load(binary)
     return binary
 
 
