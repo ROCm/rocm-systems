@@ -453,9 +453,12 @@ jobs:
               -DRJ_INSTALL_TESTS=ON
             )
           elif [[ "${{ matrix.name }}" == tsan ]]; then
-            # Race the mapped video-memory and guest-memory accesses under
-            # ThreadSanitizer: the VFIO server and its core tests build here
-            # too. The socket-level races run with the system CTS in Release.
+            # Build the VFIO server and its core tests under ThreadSanitizer.
+            # That races the mapped video-memory accesses (VramStore and the
+            # L2 line fill) and runs the vfio-user benchmark check against a
+            # sanitized server. It does not race mapped guest memory: those
+            # tests need the socket client, which lives in the system CTS, and
+            # the system CTS runs only in Release, without a sanitizer.
             CMAKE_CONFIG_FLAGS+=(-DROCJITSU_ENABLE_VFIO=ON)
           fi
 

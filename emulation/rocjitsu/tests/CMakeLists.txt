@@ -935,9 +935,6 @@ if(ROCJITSU_ENABLE_VFIO)
         rocjitsu_tests
         PRIVATE rocjitsu_vmm_vfu libvfio-user::libvfio-user
     )
-    # The dispatch test serves a whole machine, so it needs a real config
-    # rather than a synthesized one.
-    rj_add_test_path(rocjitsu_tests RJ_VFU_TEST_CONFIG_PATH "${CMAKE_SOURCE_DIR}/configs/gfx1250_mi455x.json")
 endif()
 # util/shared_memory.h is implemented for x86-64 only; elsewhere it is stubs.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")

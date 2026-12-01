@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "scoped_temp.h"
+#include "test_paths.h"
 
 #include "embedded_schema.h"
 #include "rocjitsu/config/config_loader.h"
@@ -44,13 +45,13 @@ constexpr std::chrono::seconds kServerDeadline{30};
 
 /// @brief The one-GPU config the other server tests serve.
 std::filesystem::path single_function_config() {
-  return std::filesystem::path(RJ_VFU_TEST_CONFIG_PATH);
+  return std::filesystem::path(rocjitsu::test::config_path("gfx1250_mi455x.json"));
 }
 
 /// @brief The same machine four times over, which a server presents as a
 /// group of four functions.
 std::filesystem::path grouped_function_config() {
-  return single_function_config().parent_path() / "gfx1250_mi455x_kmd_4gpu.json";
+  return std::filesystem::path(rocjitsu::test::config_path("gfx1250_mi455x_kmd_4gpu.json"));
 }
 
 /// @brief Read a shipped config and make it ask for @p threads dispatch threads.
