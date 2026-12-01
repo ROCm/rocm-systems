@@ -6536,9 +6536,9 @@ TEST_F(DevicePointerAccessorTest, MultimemWithNvls_OffsetsFromMulticastBase) {
 TEST_F(DevicePointerAccessorTest, LsaPointerGinOnlyWindow_ReturnsInvalidUsage) {
   win.winFlags = NCCL_WIN_GIN_ONLY;
   for (int lsaRank : {0, 1}) {
-    void* out = nullptr;
+    void* out = reinterpret_cast<void*>(0xdead);  // sentinel: the refusal must not write it
     EXPECT_EQ(ncclGetLsaDevicePointer(Handle(), 0x40, lsaRank, &out), ncclInvalidUsage) << "lsaRank=" << lsaRank;
-    EXPECT_EQ(out, nullptr);
+    EXPECT_EQ(out, reinterpret_cast<void*>(0xdead));
   }
 }
 
@@ -6573,9 +6573,9 @@ TEST_F(DevicePointerAccessorTest, MultimemGinOnlyWindow_ReturnsInvalidUsage) {
   win.winFlags = NCCL_WIN_GIN_ONLY;
   ncclMultimemHandle mm{};
   mm.mcBasePtr = reinterpret_cast<void*>(0x700000);
-  void* out = nullptr;
+  void* out = reinterpret_cast<void*>(0xdead);  // sentinel: the refusal must not write it
   EXPECT_EQ(ncclGetMultimemDevicePointer(Handle(), 0x40, mm, &out), ncclInvalidUsage);
-  EXPECT_EQ(out, nullptr);
+  EXPECT_EQ(out, reinterpret_cast<void*>(0xdead));
 }
 
 
@@ -6847,6 +6847,7 @@ TEST_F(CommWindowRegisterImplTest, GinOnlyWindow_SkipsRmaCeInit) {
 // Branch: a symmetric collective window needs every capability, so asking for it
 // together with GIN_ONLY is refused before anything is queued.
 TEST_F(CommWindowRegisterImplTest, CollSymmetricWithGinOnly_ReturnsInvalidArgument) {
+  out = reinterpret_cast<ncclWindow_vidmem*>(0xdead);  // sentinel: cleared on entry, before the refusal
   EXPECT_EQ(ncclCommWindowRegister_impl(comm, kUserPtr, 8192, &out, NCCL_WIN_COLL_SYMMETRIC | NCCL_WIN_GIN_ONLY),
             ncclInvalidArgument);
   EXPECT_EQ(out, nullptr);
@@ -7402,9 +7403,9 @@ TEST_F(DevrGetLsaTeamPtrMCTest, NoNvlsSupport_ReturnsInvalidUsage) {
 TEST_F(DevrGetLsaTeamPtrMCTest, GinOnlyWindow_ReturnsInvalidUsage) {
   ncclTeam team = SeedBoundTeam(2, 0, 1);
   win.winFlags = NCCL_WIN_GIN_ONLY;
-  void* out = nullptr;
+  void* out = reinterpret_cast<void*>(0xdead);  // sentinel: the refusal must not write it
   EXPECT_EQ(ncclDevrGetLsaTeamPtrMC(comm, &win, 0x40, team, &out), ncclInvalidUsage);
-  EXPECT_EQ(out, nullptr);
+  EXPECT_EQ(out, reinterpret_cast<void*>(0xdead));
 }
 
 // Branch: null arguments are caught before anything is read.

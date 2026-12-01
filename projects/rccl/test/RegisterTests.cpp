@@ -789,9 +789,17 @@ static void testWindowRegisterGinOnly(bool ginOnly) {
     }
 
     ASSERT_EQ(ncclSuccess, ncclCommWindowRegister(comm, bufs[0], bufferSize, &wins[0], NCCL_WIN_COLL_SYMMETRIC));
+    // NCCL_WIN_ENABLE=0, or a comm without symmetric or host-RMA support, declines registration: success with no
+    // window. That is not what this test checks, so skip rather than fail.
+    if (wins[0] == nullptr) {
+        for (void* buf : bufs) NCCLCHECK(ncclMemFree(buf));
+        NCCLCHECK(ncclCommDestroy(comm));
+        SkipOrHandToParent(kGinOnlySkipFileEnv, "Window registration declined (NCCL_WIN_ENABLE=0 or no symmetric "
+                                                "window support); skipping.");
+        return;
+    }
     ASSERT_EQ(ncclSuccess, ncclCommWindowRegister(comm, bufs[1], bufferSize, &wins[1],
                                                   ginOnly ? NCCL_WIN_GIN_ONLY : NCCL_WIN_DEFAULT));
-    ASSERT_NE(nullptr, wins[0]);
     ASSERT_NE(nullptr, wins[1]);
 
     void* ptr = nullptr;
