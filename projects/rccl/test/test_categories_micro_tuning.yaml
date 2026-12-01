@@ -10,6 +10,7 @@ test_categories:
       - "Collnet*"
       - "CostModel*"
       - "Pat*"
+      - "Pipeline*"
       - "SymModel*"
       - "SymTdmEndpoints/SymModelTdmSelectionTest.*"
       - "Tree*"

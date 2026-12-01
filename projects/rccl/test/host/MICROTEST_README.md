@@ -607,6 +607,12 @@ The intended iteration loop for this directory:
 
 ## Running and rebuilding
 
+The `rccl-UnitTestsMicroTuningPipeline{Model,Ring,Tree}` binaries cover
+`src/tuning/pipeline_model/{pipeline_model,ring,tree}.cc` and their shared header.
+They check topology steps, chunk and slice sizes, bandwidth caps, and timing errors.
+Channel selection and final time conversion are faked in the common model tests.
+The binaries use `test_categories_micro_tuning.yaml` and require no GPU or HIP runtime.
+
 RCCL's canonical build entry point is `./install.sh` (never `cmake`
 directly). The two-phase pattern for this directory is: one full
 `install.sh` to configure + build everything, then a tight
