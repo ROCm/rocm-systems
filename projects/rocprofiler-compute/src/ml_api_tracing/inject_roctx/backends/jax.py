@@ -194,7 +194,7 @@ def _wrap_mapped_factory(attr: str, marker_prefix: str) -> None:
         return
     console_log(
         "ml api trace",
-        f"Wrapped jax.{attr} compiled calls with ROCTX markers",
+        f"Wrapped jax.{attr} factory with ROCTX markers",
     )
 
 
