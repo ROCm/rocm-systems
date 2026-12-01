@@ -30,13 +30,13 @@ constexpr char kPsk[] = "rccl-transport-encryption-key-32";  // the 32-byte mini
 #if defined(NCCL_TLS_BACKEND_OPENSSL3)
 // Sends the root named by `id` a valid plaintext socket hello. Returns true if the
 // root drops the connection, which only a listener that demands TLS does.
-bool rootRefusesPlaintextHello(const ncclUniqueId& id) {
+bool rootRefusesPlaintextHello(const ncclUniqueId& id, long timeoutMs) {
   struct ncclBootstrapHandle handle;
   std::copy(reinterpret_cast<const char*>(&id), reinterpret_cast<const char*>(&id) + sizeof(handle),
             reinterpret_cast<char*>(&handle));
   int fd = socket(handle.addr.sa.sa_family, SOCK_STREAM, 0);
   if (fd < 0) return false;
-  struct timeval timeout = {2, 0};  // a plaintext root keeps the socket open waiting for more
+  struct timeval timeout = {timeoutMs / 1000, (timeoutMs % 1000) * 1000};  // a plaintext root keeps the socket open waiting for more
   if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0) {
     close(fd);  // without the timeout the recv loop below could hang
     return false;
@@ -66,7 +66,7 @@ bool someRootRefusesPlaintextHello() {
   for (int attempt = 0; attempt < 3; attempt++) {
     ncclUniqueId id;
     if (ncclGetUniqueId(&id) != ncclSuccess) return false;
-    if (rootRefusesPlaintextHello(id)) return true;
+    if (rootRefusesPlaintextHello(id, 2000)) return true;
   }
   return false;
 }
@@ -115,6 +115,12 @@ TEST(TransportEncryption, PlaintextBootstrapByDefault) {
     ncclComm_t comm = nullptr;
     ASSERT_EQ(ncclCommInitRank(&comm, 1, id, 0), ncclSuccess);
     EXPECT_EQ(ncclCommDestroy(comm), ncclSuccess);
+#if defined(NCCL_TLS_BACKEND_OPENSSL3)
+    // The probe must come back negative against a plaintext root, or it proves nothing above. A short
+    // timeout is safe here: expiring early still reads as "not refused", the expected answer.
+    ASSERT_EQ(ncclGetUniqueId(&id), ncclSuccess);
+    EXPECT_FALSE(rootRefusesPlaintextHello(id, 500)) << "a root with no PSK dropped a plaintext hello";
+#endif
   });
 }
 
