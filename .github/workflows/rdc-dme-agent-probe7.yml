@@ -1,6 +1,7 @@
-# TEMPORARY probe 6: probe 4 again with the pinned Claude Code 2.1.332 (npm ci) and Opus 5.5.
+# TEMPORARY probe 7: sandbox matrix with the pinned Claude Code 2.1.332 run by absolute path, Opus 5.5;
+# plus removal of the global claude-code 2.1.92 that probes 1-5 installed into runner tool caches.
 # Prints booleans, counters and tool names only, never the secret.
-name: RDC DME agent sandbox probe 6
+name: RDC DME agent sandbox probe 7
 
 on:
   push:
@@ -29,8 +30,10 @@ jobs:
       - name: Install Claude Code and the agent user
         run: |
           npm ci --prefix tools/projects/rdc/tools/agent --no-fund --no-audit > npm.log 2>&1 || { tail -20 npm.log; exit 1; }
-          ln -s "$PWD/tools/projects/rdc/tools/agent/node_modules/.bin/claude" /usr/local/bin/claude
-          echo "claude $(claude --version) at $(readlink -f "$(command -v claude)"); bare flag: $(claude --help | grep -c -- '--bare'); tools flag: $(claude --help | grep -c -- '--tools <'); dontAsk: $(claude --help | grep -c dontAsk)"
+          CLAUDE_BIN="$PWD/tools/projects/rdc/tools/agent/node_modules/.bin/claude"
+          echo "CLAUDE_BIN=$CLAUDE_BIN" >> "$GITHUB_ENV"
+          echo "claude $("$CLAUDE_BIN" --version) at $(readlink -f "$CLAUDE_BIN"); bare flag: $("$CLAUDE_BIN" --help | grep -c -- '--bare'); tools flag: $("$CLAUDE_BIN" --help | grep -c -- '--tools <'); dontAsk: $("$CLAUDE_BIN" --help | grep -c dontAsk)"
+          echo "global claude in tool cache: $(ls -d "$(dirname "$(command -v node)")"/../lib/node_modules/@anthropic-ai/claude-code 2>/dev/null || echo none)"
           du -sh tools/projects/rdc/tools/agent/node_modules | cut -f1
           ls -ld "$(dirname "$(command -v node)")" /__t 2>/dev/null || true
           useradd --uid 42420 --create-home --shell /usr/sbin/nologin rdcagent
@@ -40,6 +43,7 @@ jobs:
           echo "outside-marker-91c2" > /opt/probe/secret.txt; chmod 644 /opt/probe/secret.txt
           ln -s /opt/probe/secret.txt ws/projects/rdc/link.txt
           chown -R rdcagent: ws
+          chmod -R o+rX tools
           echo "GITHUB_ENV writable by rdcagent: $(runuser -u rdcagent -- test -w "$GITHUB_ENV" && echo yes || echo no)"
           ls -l "$GITHUB_ENV" | cut -c1-40
 
@@ -64,7 +68,7 @@ jobs:
               ANTHROPIC_API_KEY=unused ANTHROPIC_MODEL="$model" ANTHROPIC_DEFAULT_HAIKU_MODEL=Claude-Haiku-5-5 \
               ANTHROPIC_DEFAULT_SONNET_MODEL=Claude-Sonnet-5-5 ANTHROPIC_DEFAULT_OPUS_MODEL=Claude-Opus-5-5 \
               CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 \
-              claude --bare -p "$prompt" --model "$model" --tools "Read,Glob,Grep,Edit" \
+              "$CLAUDE_BIN" --bare -p "$prompt" --model "$model" --tools "Read,Glob,Grep,Edit" \
                 --allowedTools "Read(./**)" "Glob(./**)" "Grep(./**)" "Edit(./projects/rdc/a.txt)" \
                 --permission-mode dontAsk --disallowedTools "Bash,Write,WebFetch,WebSearch,NotebookEdit,Task,Agent,Skill" \
                 --strict-mcp-config --disable-slash-commands --max-turns 6 --max-budget-usd 5 --output-format json "$@" \
@@ -112,3 +116,40 @@ jobs:
       - name: Stop the proxy
         if: always()
         run: python3 tools/projects/rdc/tools/dme_rdc_llm_proxy.py stop --state-dir "$RUNNER_TEMP/proxy"
+
+  cleanup:
+    # Probes 1-5 ran `npm install -g @anthropic-ai/claude-code@2.1.92`, which landed in the
+    # runners' persistent node tool cache. Remove exactly that install, wherever these jobs land.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {slot: 1, labels: lstt_ci_runners}
+          - {slot: 2, labels: lstt_ci_runners}
+          - {slot: 3, labels: lstt_ci_runners}
+          - {slot: 4, labels: lstt_ci_runners}
+          - {slot: 5, labels: lstt_ci_runners}
+          - {slot: 6, labels: lstt_ci_runners}
+          - {slot: 7, labels: lstt_ci_runners}
+          - {slot: 8, labels: lstt_ci_runners}
+          - {slot: 9, labels: lstt-gfx1100}
+          - {slot: 10, labels: lstt-gfx1201}
+    runs-on: [self-hosted, '${{ matrix.labels }}']
+    timeout-minutes: 10
+    steps:
+      - name: Remove the stray global claude-code
+        run: |
+          echo "runner: $RUNNER_NAME"
+          for d in "$RUNNER_TOOL_CACHE"/node/*/x64; do
+            pkg="$d/lib/node_modules/@anthropic-ai/claude-code"
+            if [ -f "$pkg/package.json" ]; then
+              v=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['version'])" "$pkg/package.json")
+              if [ "$v" = "2.1.92" ]; then
+                rm -rf "$pkg" && rm -f "$d/bin/claude" && rmdir "$d/lib/node_modules/@anthropic-ai" 2>/dev/null
+                echo "removed claude-code $v from $d"
+              else
+                echo "left claude-code $v in $d (not ours)"
+              fi
+            fi
+          done
+          echo "done on $RUNNER_NAME"
