@@ -31,7 +31,7 @@ static unsigned char pattern(size_t i) {
   return (unsigned char)(i * 131u + 7u);
 }
 
-static bool runCase(int threads, size_t srcOff, size_t dstOff, size_t n) {
+static bool runCase(int threads, size_t srcOff, size_t dstOff, size_t n, bool ilp) {
   const size_t srcAlloc = (srcOff + n + kReadGranule - 1) / kReadGranule * kReadGranule;
   unsigned char* src = static_cast<unsigned char*>(::operator new(srcAlloc > 0 ? srcAlloc : 1, std::align_val_t(16)));
   for (size_t i = 0; i < srcAlloc; i++) src[i] = pattern(i);
@@ -42,15 +42,15 @@ static bool runCase(int threads, size_t srcOff, size_t dstOff, size_t n) {
 
   char* d = reinterpret_cast<char*>(dst + kGuard + dstOff);
   const char* s = reinterpret_cast<const char*>(src + srcOff);
-  for (int t = 0; t < threads; t++) staging_memcpy(d, s, n, threads, t);
+  for (int t = 0; t < threads; t++) staging_memcpy(d, s, n, threads, t, ilp);
 
   bool ok = true;
   for (size_t i = 0; i < dstAlloc && ok; i++) {
     const size_t lo = kGuard + dstOff;
     const unsigned char want = (i >= lo && i < lo + n) ? pattern(srcOff + i - lo) : 0xA5;
     if (dst[i] != want) {
-      std::fprintf(stderr, "mismatch: threads=%d src_off=%zu dst_off=%zu n=%zu at %zd\n", threads, srcOff, dstOff, n,
-                   (ptrdiff_t)i - (ptrdiff_t)lo);
+      std::fprintf(stderr, "mismatch: threads=%d ilp=%d src_off=%zu dst_off=%zu n=%zu at %zd\n", threads, (int)ilp,
+                   srcOff, dstOff, n, (ptrdiff_t)i - (ptrdiff_t)lo);
       ok = false;
     }
   }
@@ -61,6 +61,7 @@ static bool runCase(int threads, size_t srcOff, size_t dstOff, size_t n) {
 
 int main() {
   const int threadCounts[] = {1, 3, 32, 64, 512};
+  const bool ilpModes[] = {true, false};
   const size_t sizes[] = {0, 1, 3, 4, 15, 16, 17, 31, 63, 64, 65, 100, 255, 1000, 4099, 16386, 65541};
   int cases = 0;
   int failures = 0;
@@ -68,8 +69,10 @@ int main() {
     for (size_t srcOff = 0; srcOff < 16; srcOff++) {
       for (size_t dstOff = 0; dstOff < 16; dstOff++) {
         for (size_t n : sizes) {
-          cases++;
-          if (!runCase(threads, srcOff, dstOff, n)) failures++;
+          for (bool ilp : ilpModes) {
+            cases++;
+            if (!runCase(threads, srcOff, dstOff, n, ilp)) failures++;
+          }
         }
       }
     }

@@ -288,7 +288,14 @@ struct StagingPipeCallParams {
    * memory with the Tensor Data Mover (gfx1250) instead of reading the
    * leader's window in place. Requires the TDM dynamic shared memory. */
   bool lsaTdm;
+  /* STAGING_PIPE_COPY_SITE_* bits whose copies keep one load in flight per thread. */
+  int noCopyIlpMask;
 };
+
+#define STAGING_PIPE_COPY_SITE_TRAINER_PACK 1
+#define STAGING_PIPE_COPY_SITE_RDMA_UNPACK 2
+#define STAGING_PIPE_COPY_SITE_LSA_UNPACK 4
+#define STAGING_PIPE_COPY_SITE_RING_FORWARD 8
 
 struct StagingPipeCopyLayout {
   /* Compact copy descriptor used by the PIPE kernels.  It keeps only the
