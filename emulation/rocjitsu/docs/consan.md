@@ -196,13 +196,18 @@ accounting. No cross-dispatch LDS candidate is formed.
 The runtime neither compiles nor diagnoses races. Its transport completion does
 not synchronize guest LDS accesses.
 
-Applications integrating the plugin must check completion values and finish
-status. The plugin tracks signals successfully created through the hooked
+In either mode, applications must check completion values and finish status.
+The plugin tracks signals successfully created through the hooked
 `hsa_signal_create` or, when provided by the runtime, `hsa_amd_signal_create`
-after plugin installation. Dispatch completions must be fresh, dedicated signals
-initialized to `1`. Signals created before installation, imported from another
-process, or obtained through other APIs or by bypassing the hooks are untracked.
-They cannot be used as dispatch completions and receive no failure notification.
+after plugin installation. Signals created before installation, imported from
+another process, or obtained through other APIs or by bypassing the hooks are
+untracked and receive no failure notification.
+
+In controlled mode, every dispatch completion must be a fresh, dedicated tracked
+signal initialized to `1`. In application mode, the original dispatch completion
+must be null. The [multi-entry runner](../tests/patch/consan/consan_multi_entry_runner.cpp)
+leaves that field null, puts its own tracked signal on a following barrier on
+the same queue, and waits for the barrier signal.
 
 When the plugin rejects a dispatch before submission, it records failure and
 stores `-1` to its tracked application completion signal, unless pending work
@@ -221,15 +226,15 @@ check it before reading kernel output. A timeout or any other completion value
 is an execution failure.
 The [example runner](../tests/patch/consan/consan_hsa_runner.cpp) enforces these checks.
 
-Keep resources alive until their ownership handoffs have drained. The runner
-uses a successful `rj_consan_drain()` before releasing each completed dispatch's
-signal. Call `rj_consan_finish()` while HSA and the remaining dispatch resources
-are still alive, and check for return `0` before tearing them down or calling
-`hsa_shut_down`. A nonzero finish status means the capture was not successfully
-saved, even if earlier kernels completed normally. The plugin
-refuses HSA shutdown until finish reaches its terminal state. Shutdown acceptance
-does not establish capture success; the application must retain the finish
-status. A failed finish does not promise recovery from work still in flight.
+Keep resources alive until their ownership handoffs have drained. The controlled
+runner uses a successful `rj_consan_drain()` before releasing each completed
+dispatch's signal. Call `rj_consan_finish()` while HSA and the remaining dispatch
+resources are still alive, and check for return `0` before tearing them down or
+calling `hsa_shut_down`. A nonzero finish status means the capture was not saved
+successfully, even if earlier kernels completed normally. In controlled mode the
+plugin refuses HSA shutdown until finish reaches its terminal state. The
+application must retain the finish status to determine capture success. A failed
+finish does not promise recovery from work still in flight.
 Unexpected C++ exceptions terminate the process and do not promise recovery,
 cleanup or completion of outstanding work.
 
@@ -419,11 +424,9 @@ The LDS and execution-trace analyzers select their checks from the saved scope;
 queue restrictions and host signal forwarding do not establish guest LDS
 ordering. LDS barrier ordering still requires the GPU barrier observations.
 
-This format separation does not itself enable a new runtime path. The current
-application adapter continues to admit selected execution-trace entries only;
-selected LDS application admission is a separate runtime capability. The shared
-capture codecs and analyzers can represent and validate either transport for a
-qualified scope without falsely claiming conditions enforced by the other mode.
+The application adapter admits selected entries with qualified LDS or execution
+trace facts. The shared capture codecs and analyzers validate the declared
+execution conditions and apply the checks for the saved analysis scope.
 
 The producer contract changed with this interpretation. Regenerate prepared
 artifacts and captures together; older producer contracts are rejected rather
