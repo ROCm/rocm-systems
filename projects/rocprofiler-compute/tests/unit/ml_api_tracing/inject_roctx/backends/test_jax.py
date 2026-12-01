@@ -36,6 +36,7 @@ def fake_primitive_type():
             self.name = name
 
         def bind_with_trace(self, *args, **kwargs):
+            self.bind_kwargs = kwargs
             return None
 
     return FakePrimitive
@@ -57,6 +58,7 @@ def install_fake_jax(monkeypatch, jax_package_init=FAKE_JAX_PACKAGE_INIT):
 
         mapped.__name__ = name
         mapped.lower = lambda *args, **kwargs: "lowered"
+        mapped.factory_kwargs = kwargs
         return mapped
 
     def fake_shard_map(fun=None, /, **kwargs):
@@ -212,6 +214,23 @@ def test_jax_jit_call_emits_jit_marker_with_caller_location(monkeypatch):
     assert pushes[0]["location"].startswith("test_jax.py:")
 
 
+def test_jax_compiled_call_forwards_compiled_marker_and_original_keywords(monkeypatch):
+    _jax_mod, compiled_type, _primitive_type = install_jax_backend(monkeypatch)
+    pushes = record_scopes(monkeypatch)
+    received = []
+
+    def keyword_payload(*args, **kwargs):
+        received.append((args, kwargs))
+        return kwargs["compiled"]
+
+    compiled = compiled_type("keyword_payload", body=keyword_payload)
+    assert compiled(compiled=1, marker="user", original="user_original") == 1
+    assert received == [
+        ((), {"compiled": 1, "marker": "user", "original": "user_original"})
+    ]
+    assert [item["marker"] for item in pushes] == ["jax.jit.keyword_payload"]
+
+
 def test_compiled_function_name_falls_back_to_wrapped_then_unknown():
     wrapped = types.SimpleNamespace(
         __name__=None, __wrapped__=types.SimpleNamespace(__name__="inner")
@@ -268,6 +287,15 @@ def test_jax_primitive_emits_named_marker(monkeypatch):
     _jax_mod, _compiled_type, primitive_type = install_jax_backend(monkeypatch)
     pushes = record_scopes(monkeypatch)
     primitive_type("dot_general").bind_with_trace(None, (), (), {})
+    assert [item["marker"] for item in pushes] == ["jax.dot_general"]
+
+
+def test_jax_primitive_bind_forwards_primitive_keyword(monkeypatch):
+    _jax_mod, _compiled_type, primitive_type = install_jax_backend(monkeypatch)
+    pushes = record_scopes(monkeypatch)
+    primitive = primitive_type("dot_general")
+    primitive.bind_with_trace(primitive="payload")
+    assert primitive.bind_kwargs == {"primitive": "payload"}
     assert [item["marker"] for item in pushes] == ["jax.dot_general"]
 
 
@@ -328,6 +356,24 @@ def test_jax_pmap_keyword_fun_emits_pmap_marker(monkeypatch):
     assert isinstance(mapped, jax_backend._RoctxMappedCallable)
     assert mapped(3) == pmap_square(3)
     assert [item["marker"] for item in pushes] == ["jax.pmap.pmap_square"]
+
+
+def test_jax_pmap_factory_forwards_marker_prefix_and_original_keywords(monkeypatch):
+    jax_mod, _compiled_type, _primitive_type = install_jax_backend(monkeypatch)
+    pushes = record_scopes(monkeypatch)
+
+    def pmap_passthrough(value):
+        return value
+
+    mapped = jax_mod.pmap(
+        fun=pmap_passthrough, marker_prefix="user", original="user_original"
+    )
+    assert mapped.factory_kwargs == {
+        "marker_prefix": "user",
+        "original": "user_original",
+    }
+    assert mapped(1) == 1
+    assert [item["marker"] for item in pushes] == ["jax.pmap.pmap_passthrough"]
 
 
 def test_jax_shard_map_keyword_f_emits_shard_map_marker(monkeypatch):
