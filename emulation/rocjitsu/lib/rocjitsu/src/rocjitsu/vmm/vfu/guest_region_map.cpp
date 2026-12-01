@@ -3,21 +3,31 @@
 
 #include "rocjitsu/vmm/vfu/guest_region_map.h"
 
+#include <algorithm>
 #include <iterator>
 #include <limits>
 
 namespace rocjitsu {
 
-bool GuestRegionMap::insert(const simdojo::DmaRegion &region, std::byte *host_address) {
+bool GuestRegionMap::insert(const simdojo::DmaRegion &region, std::byte *host_address,
+                            uint64_t covered_length) {
+  covered_length = std::min<uint64_t>(covered_length, region.length);
+  // A host address promises the whole window, so a window covered short of
+  // its length never keeps one.
+  if (covered_length < region.length) {
+    host_address = nullptr;
+  }
   const auto [entry, inserted] = regions_.try_emplace(
-      region.guest_phys, Window{.region = region, .host_address = host_address});
+      region.guest_phys,
+      Window{.region = region, .host_address = host_address, .covered_length = covered_length});
   if (inserted) {
     return true;
   }
-  // The address always follows the latest report, even for a window that is
-  // otherwise unchanged, so a lookup can never hand out one the transport has
-  // since replaced.
+  // The address and the covered length always follow the latest report, even
+  // for a window that is otherwise unchanged, so a lookup can never hand out an
+  // address the transport has since replaced or admit bytes it no longer maps.
   entry->second.host_address = host_address;
+  entry->second.covered_length = covered_length;
   // A window at a known address but a different length is a different window,
   // so it replaces the stale record rather than being ignored: a later transfer
   // splitting on the old boundary would refuse a range that is now valid.
@@ -60,6 +70,39 @@ std::size_t GuestRegionMap::bytes_until_end(uint64_t guest_phys) const {
     return 0;
   }
   return static_cast<std::size_t>(window->region.guest_phys + window->region.length - guest_phys);
+}
+
+bool GuestRegionMap::reaches_uncovered(uint64_t guest_phys, uint64_t length) const {
+  if (length == 0) {
+    return false;
+  }
+  // The last byte, not one past it, so that a span ending at the top of the
+  // address space does not wrap.
+  const uint64_t last = length - 1 > std::numeric_limits<uint64_t>::max() - guest_phys
+                            ? std::numeric_limits<uint64_t>::max()
+                            : guest_phys + (length - 1);
+  // The window that may hold the first byte is the last one starting at or
+  // below it. Every later window the span reaches starts at or below `last`.
+  std::map<uint64_t, Window>::const_iterator window = regions_.upper_bound(guest_phys);
+  if (window != regions_.begin()) {
+    --window;
+  }
+  for (; window != regions_.end() && window->first <= last; ++window) {
+    const Window &candidate = window->second;
+    const simdojo::DmaRegion &region = candidate.region;
+    if (candidate.covered_length >= region.length ||
+        region.length > std::numeric_limits<uint64_t>::max() - region.guest_phys) {
+      continue;
+    }
+    // The uncovered part is [first_uncovered, region end). It is not empty,
+    // so its last byte exists.
+    const uint64_t first_uncovered = region.guest_phys + candidate.covered_length;
+    const uint64_t last_uncovered = region.guest_phys + region.length - 1;
+    if (guest_phys <= last_uncovered && first_uncovered <= last) {
+      return true;
+    }
+  }
+  return false;
 }
 
 std::byte *GuestRegionMap::host_span(uint64_t guest_phys, std::size_t length,

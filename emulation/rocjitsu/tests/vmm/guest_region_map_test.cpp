@@ -325,3 +325,110 @@ TEST(GuestRegionMap, RefusesAnAccessTheWindowDoesNotGrant) {
       << "a window granting nothing";
   EXPECT_EQ(regions.host_span(0x40000, 8, simdojo::DmaAccess::Write), nullptr);
 }
+
+// The transport maps whole pages from the page boundary below a window's file
+// offset, so a window can run on past the end of its mapping. Nothing may
+// build a host address for those bytes, and a transfer is refused whole if it
+// includes even one of them, so that no part of it is moved first.
+TEST(GuestRegionMap, ReportsASpanThatReachesPastWhatAWindowsMappingCovers) {
+  rocjitsu::GuestRegionMap regions;
+  constexpr uint64_t kBase = 0x10000;
+  constexpr uint64_t kCovered = kPageSize / 2;
+  ASSERT_TRUE(regions.insert(window(kBase, kPageSize, kReadWrite), nullptr, kCovered));
+
+  EXPECT_FALSE(regions.reaches_uncovered(kBase, 16));
+  EXPECT_FALSE(regions.reaches_uncovered(kBase, kCovered)) << "all of what is covered";
+  EXPECT_FALSE(regions.reaches_uncovered(kBase + kCovered - 1, 1)) << "the last covered byte";
+
+  EXPECT_TRUE(regions.reaches_uncovered(kBase + kCovered, 1)) << "the first uncovered byte";
+  EXPECT_TRUE(regions.reaches_uncovered(kBase + kCovered - 1, 2)) << "crossing into it";
+  EXPECT_TRUE(regions.reaches_uncovered(kBase, kPageSize)) << "the whole window";
+  EXPECT_TRUE(regions.reaches_uncovered(kBase + kPageSize - 1, 1)) << "the window's last byte";
+  EXPECT_TRUE(regions.reaches_uncovered(kBase + kPageSize - 1, 64)) << "leaving the window";
+  EXPECT_TRUE(regions.reaches_uncovered(kBase - 64, 64 + kPageSize)) << "entering from below";
+
+  EXPECT_FALSE(regions.reaches_uncovered(kBase + kPageSize, 64)) << "past the window";
+  EXPECT_FALSE(regions.reaches_uncovered(kBase - 64, 64)) << "below the window";
+  EXPECT_FALSE(regions.reaches_uncovered(kBase + kCovered, 0)) << "an empty span";
+}
+
+TEST(GuestRegionMap, ReportsNothingUncoveredInWindowsRecordedWhole) {
+  rocjitsu::GuestRegionMap regions;
+  HostPages host{};
+  ASSERT_TRUE(regions.insert(window(0x10000, kPageSize, kReadWrite), host.data()));
+  ASSERT_TRUE(regions.insert(window(0x20000, kPageSize, kReadWrite)));
+  ASSERT_TRUE(regions.insert(window(0x30000, kPageSize, kReadWrite), host.data(), kPageSize));
+  ASSERT_TRUE(regions.insert(window(0x40000, kPageSize, kReadWrite), host.data(), 4 * kPageSize))
+      << "more than the window is all of it";
+
+  EXPECT_FALSE(regions.reaches_uncovered(0, std::numeric_limits<uint64_t>::max()));
+  EXPECT_EQ(regions.host_span(0x30000, 8, simdojo::DmaAccess::Read), host.data());
+  EXPECT_EQ(regions.host_span(0x40000, 8, simdojo::DmaAccess::Read), host.data());
+}
+
+// A span can cross several windows on its way to a short one, and the windows
+// are not shared in address order.
+TEST(GuestRegionMap, FindsAnUncoveredPartInAnyWindowASpanCrosses) {
+  rocjitsu::GuestRegionMap regions;
+  ASSERT_TRUE(regions.insert(window(0x13000, kPageSize, kReadWrite), nullptr, 0x10));
+  ASSERT_TRUE(regions.insert(window(0x10000, kPageSize, kReadWrite)));
+  ASSERT_TRUE(regions.insert(window(0x11000, kPageSize, kReadWrite)));
+  ASSERT_TRUE(regions.insert(window(0x12000, kPageSize, kReadWrite)));
+
+  EXPECT_FALSE(regions.reaches_uncovered(0x10000, 3 * kPageSize));
+  EXPECT_FALSE(regions.reaches_uncovered(0x10000, 3 * kPageSize + 0x10));
+  EXPECT_TRUE(regions.reaches_uncovered(0x10000, 3 * kPageSize + 0x11));
+  EXPECT_TRUE(regions.reaches_uncovered(0x10800, 4 * kPageSize));
+  EXPECT_TRUE(regions.reaches_uncovered(0x13010, 1));
+}
+
+// A window covered short of its length is never given out as host memory,
+// whatever address it was recorded with: the address would be used for bytes
+// the mapping does not hold.
+TEST(GuestRegionMap, LocatesNoHostSpanInAWindowCoveredShortOfItsLength) {
+  rocjitsu::GuestRegionMap regions;
+  HostPages host{};
+  ASSERT_TRUE(regions.insert(window(0x10000, kPageSize, kReadWrite), host.data(), kPageSize - 1));
+
+  EXPECT_EQ(regions.host_span(0x10000, 8, simdojo::DmaAccess::Read), nullptr);
+}
+
+// The covered length follows the latest report, like the host address, so a
+// window shared again with a different mapping is judged by the new one.
+TEST(GuestRegionMap, FollowsTheCoveredLengthOfAWindowSharedAgain) {
+  rocjitsu::GuestRegionMap regions;
+  HostPages host{};
+  ASSERT_TRUE(regions.insert(window(0x10000, kPageSize, kReadWrite), host.data()));
+  ASSERT_FALSE(regions.reaches_uncovered(0x10000, kPageSize));
+
+  EXPECT_FALSE(regions.insert(window(0x10000, kPageSize, kReadWrite), host.data(), 0x100));
+  EXPECT_TRUE(regions.reaches_uncovered(0x10000, kPageSize));
+  EXPECT_FALSE(regions.reaches_uncovered(0x10000, 0x100));
+  EXPECT_EQ(regions.host_span(0x10000, 8, simdojo::DmaAccess::Read), nullptr);
+
+  EXPECT_FALSE(regions.insert(window(0x10000, kPageSize, kReadWrite), host.data()));
+  EXPECT_FALSE(regions.reaches_uncovered(0x10000, kPageSize));
+  EXPECT_EQ(regions.host_span(0x10000, 8, simdojo::DmaAccess::Read), host.data());
+
+  regions.erase(window(0x10000, kPageSize));
+  ASSERT_TRUE(regions.insert(window(0x10000, kPageSize, kReadWrite), nullptr, 0));
+  regions.erase(window(0x10000, kPageSize));
+  EXPECT_FALSE(regions.reaches_uncovered(0x10000, kPageSize)) << "a withdrawn window";
+}
+
+// Addresses and lengths reach this from a client, so the arithmetic may not
+// wrap at the top of the address space.
+TEST(GuestRegionMap, FindsAnUncoveredPartAtTheTopOfTheAddressSpace) {
+  rocjitsu::GuestRegionMap regions;
+  constexpr uint64_t kTop = std::numeric_limits<uint64_t>::max();
+  constexpr uint64_t kBase = kTop - kPageSize + 1;
+  // The window's last byte is the last address but one, the longest a window
+  // there can be without its end wrapping.
+  ASSERT_TRUE(regions.insert(window(kBase, kPageSize - 1, kReadWrite), nullptr, 0x10));
+
+  EXPECT_FALSE(regions.reaches_uncovered(kBase, 0x10));
+  EXPECT_TRUE(regions.reaches_uncovered(kBase, kPageSize));
+  EXPECT_TRUE(regions.reaches_uncovered(kTop - 1, 1));
+  EXPECT_TRUE(regions.reaches_uncovered(kTop - 1, kTop)) << "a length that runs off the end";
+  EXPECT_TRUE(regions.reaches_uncovered(0, kTop));
+}

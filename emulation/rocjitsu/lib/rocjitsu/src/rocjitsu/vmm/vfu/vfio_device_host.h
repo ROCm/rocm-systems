@@ -235,6 +235,9 @@ public:
   ///            byte, with every byte of the window addressable from there, or
   ///            nullptr to leave the window reachable through the library only.
   ///            Ignored, as if nullptr, unless a client is attached.
+  /// @param[in] covered_length How many bytes from the window's first one the
+  ///            library's mapping holds. Every guest-memory access that reaches
+  ///            a byte past them is refused as faulted before any is moved.
   /// @retval true The window was not already known, so the device should be told.
   /// @retval false An identical window was already recorded.
   /// @details A client may re-register a window it already holds, which the
@@ -245,7 +248,8 @@ public:
   /// @ref write_outcome may copy directly, without entering the library, until
   /// @ref forget_guest_region, a client disconnect, or @ref detach withdraws it.
   [[nodiscard]] bool record_guest_region(const simdojo::DmaRegion &region,
-                                         std::byte *host_address = nullptr);
+                                         std::byte *host_address = nullptr,
+                                         uint64_t covered_length = GuestRegionMap::kWholeWindow);
 
   /// @brief Report that a shared window is not one this transport can serve.
   /// @param[in] region The window being declined.

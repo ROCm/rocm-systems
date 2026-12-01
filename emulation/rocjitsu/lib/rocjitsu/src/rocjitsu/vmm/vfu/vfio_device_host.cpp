@@ -8,7 +8,6 @@
 #include "rocjitsu/vmm/vfu/bus_plan.h"
 #include "rocjitsu/vmm/vfu/vfio_target_grants.h"
 
-#include "util/bit.h"
 #include "util/log.h"
 #include "util/shared_memory.h"
 
@@ -257,27 +256,41 @@ constexpr std::array<vfu_region_access_cb_t *, 6> kBarTrampolines = {
 /// fetched over the protocol otherwise remain indistinguishable here.
 bool is_mmap_backed(const vfu_dma_info_t &info) { return info.vaddr != nullptr; }
 
-/// @brief Where this process can address every byte of a shared window, or
-///        nullptr when the library's mapping does not cover all of it.
+/// @brief How many bytes of a shared window, from its first, the library's
+///        mapping holds.
 ///
 /// @details The library maps a window's length rounded up to a whole page,
 /// starting from its file offset rounded down to one, and reports the window at
 /// the offset's remainder inside that mapping. A window whose file offset is
 /// not page aligned can therefore have a tail the mapping does not reach, so
-/// the window is checked against the mapping the library reports rather than
+/// the window is measured against the mapping the library reports rather than
 /// trusted to be addressable for its whole length.
-std::byte *whole_window_address(const vfu_dma_info_t &info) {
+///
+/// The library itself does not make that check: it builds the address of any
+/// byte of the window from the window's start, so a copy into the tail would
+/// land past the mapping, in whatever this process has mapped next.
+///
+/// This bounds a window by its mapping, not by the client's file. The library
+/// maps past the end of a file that is shorter than the window it was shared
+/// for, and does not report the descriptor, so such a window still counts as
+/// covered here and touching its tail raises SIGBUS.
+uint64_t covered_window_bytes(const vfu_dma_info_t &info) {
   if (info.vaddr == nullptr) {
-    return nullptr;
+    return 0;
   }
   const auto mapping_base = reinterpret_cast<std::uintptr_t>(info.mapping.iov_base);
   const auto window_base = reinterpret_cast<std::uintptr_t>(info.vaddr);
-  if (window_base < mapping_base ||
-      !util::is_range_in_bounds(window_base - mapping_base, info.iova.iov_len,
-                                info.mapping.iov_len)) {
-    return nullptr;
+  if (window_base < mapping_base || window_base - mapping_base >= info.mapping.iov_len) {
+    return 0;
   }
-  return static_cast<std::byte *>(info.vaddr);
+  return std::min<uint64_t>(info.iova.iov_len, info.mapping.iov_len - (window_base - mapping_base));
+}
+
+/// @brief Where this process can address every byte of a shared window, or
+///        nullptr when the library's mapping does not cover all of it.
+std::byte *whole_window_address(const vfu_dma_info_t &info) {
+  return covered_window_bytes(info) == info.iova.iov_len ? static_cast<std::byte *>(info.vaddr)
+                                                         : nullptr;
 }
 
 simdojo::DmaRegion to_dma_region(const vfu_dma_info_t &info) {
@@ -304,7 +317,8 @@ void dma_register_trampoline(vfu_ctx_t *ctx, vfu_dma_info_t *info) {
   }
   // A client may re-register a window it already holds; the library reports that
   // as a fresh mapping, so the device is told only about genuinely new ones.
-  if (host_of(ctx).record_guest_region(region, whole_window_address(*info))) {
+  if (host_of(ctx).record_guest_region(region, whole_window_address(*info),
+                                       covered_window_bytes(*info))) {
     device_of(ctx).dma_map(region);
   }
 }
@@ -1139,15 +1153,15 @@ void VfioDeviceHost::note_unreachable_region(const simdojo::DmaRegion &region) {
                   region.guest_phys, region.length));
 }
 
-bool VfioDeviceHost::record_guest_region(const simdojo::DmaRegion &region,
-                                         std::byte *host_address) {
+bool VfioDeviceHost::record_guest_region(const simdojo::DmaRegion &region, std::byte *host_address,
+                                         uint64_t covered_length) {
   const std::lock_guard lock(state_mutex_);
   // Copies that bypass the library read this record holding only the gate, so
   // every change to it is made with the gate held exclusively.
   const std::lock_guard gate(mapped_gate_);
   // An address recorded with no client attached would outlive the check that a
   // copy finding it relies on, so such a window stays on the library path.
-  return guest_regions_.insert(region, attached_ ? host_address : nullptr);
+  return guest_regions_.insert(region, attached_ ? host_address : nullptr, covered_length);
 }
 
 void VfioDeviceHost::forget_guest_region(const simdojo::DmaRegion &region) {
@@ -1257,6 +1271,9 @@ simdojo::DmaAtomicLoadResult VfioDeviceHost::atomic_load(uint64_t guest_phys, ui
       outcome != simdojo::DmaAccessOutcome::Complete) {
     return {.outcome = outcome};
   }
+  if (guest_regions_.reaches_uncovered(guest_phys, width)) {
+    return {.outcome = simdojo::DmaAccessOutcome::Faulted};
+  }
 
   std::vector<std::byte> sgl_storage(dma_sg_size());
   auto *sgl = reinterpret_cast<dma_sg_t *>(sgl_storage.data());
@@ -1297,6 +1314,9 @@ simdojo::DmaAccessOutcome VfioDeviceHost::atomic_store(uint64_t guest_phys, uint
   if (const auto outcome = atomic_destination(guest_phys, width, true);
       outcome != simdojo::DmaAccessOutcome::Complete) {
     return outcome;
+  }
+  if (guest_regions_.reaches_uncovered(guest_phys, width)) {
+    return simdojo::DmaAccessOutcome::Faulted;
   }
 
   std::vector<std::byte> sgl_storage(dma_sg_size());
@@ -1339,6 +1359,9 @@ simdojo::DmaAtomicCompareExchangeResult VfioDeviceHost::compare_exchange(uint64_
   if (const auto outcome = atomic_destination(guest_phys, width, true);
       outcome != simdojo::DmaAccessOutcome::Complete) {
     return {.outcome = outcome};
+  }
+  if (guest_regions_.reaches_uncovered(guest_phys, width)) {
+    return {.outcome = simdojo::DmaAccessOutcome::Faulted};
   }
 
   std::vector<std::byte> sgl_storage(dma_sg_size());
@@ -1391,6 +1414,12 @@ simdojo::DmaAccessOutcome VfioDeviceHost::copy_guest_memory(uint64_t guest_phys,
   const std::lock_guard state_lock(state_mutex_);
   if (ctx_ == nullptr || !attached_ || quiescing_) {
     return simdojo::DmaAccessOutcome::Unavailable;
+  }
+
+  // The library would build an address for every byte of a window, mapped or
+  // not, so a transfer reaching past a short mapping is refused whole here.
+  if (guest_regions_.reaches_uncovered(guest_phys, length)) {
+    return simdojo::DmaAccessOutcome::Faulted;
   }
 
   VfioTargetGrants::PrepareResult targets;
