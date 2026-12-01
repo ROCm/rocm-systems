@@ -37,7 +37,10 @@ bool rootRefusesPlaintextHello(const ncclUniqueId& id) {
   int fd = socket(handle.addr.sa.sa_family, SOCK_STREAM, 0);
   if (fd < 0) return false;
   struct timeval timeout = {5, 0};  // a plaintext root keeps the socket open waiting for more
-  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+  if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0) {
+    close(fd);  // without the timeout the recv loop below could hang
+    return false;
+  }
   socklen_t len = handle.addr.sa.sa_family == AF_INET ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6);
   char hello[NCCL_SOCKET_PLAIN_HELLO_BYTES];
   enum ncclSocketType type = ncclSocketTypeBootstrap;
