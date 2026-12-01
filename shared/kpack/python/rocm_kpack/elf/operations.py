@@ -28,7 +28,11 @@ from .types import (
     page_align_offset,
 )
 from .surgery import ElfSurgery, SectionInfo
-from .phdr_manager import ProgramHeaderManager, create_load_segment
+from .phdr_manager import (
+    ProgramHeaderManager,
+    bss_only_load_offsets,
+    create_load_segment,
+)
 
 
 def _first_non_alloc_file_offset(surgery: ElfSurgery) -> int | None:
@@ -151,11 +155,9 @@ def map_section_to_load(
             insert_offset += page_size
         # A bss-only PT_LOAD (p_filesz == 0) keeps its p_offset, so the new
         # segment must not start at the same offset (NOBITS collision).
-        nobits_offsets = {
-            ph.p_offset
-            for _, ph in surgery.iter_load_segments()
-            if ph.p_filesz == 0
-        }
+        nobits_offsets = bss_only_load_offsets(
+            ph for _, ph in surgery.iter_load_segments()
+        )
         while insert_offset in nobits_offsets:
             insert_offset += page_size
         padding = insert_offset - non_alloc_split
