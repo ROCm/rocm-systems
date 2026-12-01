@@ -286,6 +286,11 @@
           "name": "GdrFlush_RepeatedFlushBurst",
           "description": "50-iteration GPU recv+flush burst over the dma-buf scratchpad; an intermittent QP async-fatal would surface as a non-success flush. The whole burst must stay clean.",
           "test_filter": "GdrFlushTest.RepeatedFlush_NoFaultBurst"
+        },
+        {
+          "name": "GdrFlush_ScratchpadWriteRoundTrip",
+          "description": "The chained flush must write the host sentinel into the RO=0 scratchpad and read it back. Dropping the write leaves the scratchpad zero.",
+          "test_filter": "GdrFlushTest.ScratchpadWrite_RoundTripsSentinel"
         }
       ]
     },
@@ -343,7 +348,13 @@
         }
       ]
     },
-    "gdr_flush_cumem_multinode": {
+    "net_ib_gdr_flush_cast": {
+      "extends": "net_ib_gdr_flush",
+      "env_variables": {
+        "NCCL_NET": "ib-cast",
+        "NCCL_GDR_FLUSH_DISABLE": "0"
+      }
+    },    "gdr_flush_cumem_multinode": {
       "extends": "default",
       "is_gtest": true,
       "binary": "rccl-UnitTestsMPI",
@@ -1862,6 +1873,11 @@
           "test_filter": "Register.ProcessIsolatedRegisterTests"
         },
         {
+          "name": "Register.P2pIpcSegmentReuse",
+          "description": "Verify a reused P2P IPC registration stays in bounds when the registered buffer spans multiple cuMem segments",
+          "test_filter": "Register.P2pIpcSegmentReuse"
+        },
+        {
           "name": "SendRecv.SinglePairs",
           "description": "SendRecv single pairs",
           "test_filter": "SendRecv.SinglePairs"
@@ -2195,7 +2211,7 @@
         {
           "name": "ImplicitLaunchOrder_MultiCommunicatorChain",
           "description": "Test NCCL_LAUNCH_ORDER_IMPLICIT serialization across multiple communicators",
-          "test_filter": "ImplicitLaunchOrderMPITest.MultiCommunicatorChain"
+          "test_filter": "ImplicitLaunchOrderMPITest.MultiCommunicatorChain*"
         }
       ]
     },
@@ -3126,7 +3142,80 @@
           "name": "CE_Gather_8Ranks",
           "description": "Gather CE correctness, root=0 \u2014 default production topology (8 ranks)",
           "test_filter": "CeMPI_Gather.EightRanksRoot0"
+        },
+        {
+          "name": "CE_ReduceScatter_OutOfPlace",
+          "description": "ReduceScatter CE correctness, out-of-place (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.OutOfPlace"
+        },
+        {
+          "name": "CE_ReduceScatter_InPlaceRankVaryingAlignment",
+          "description": "ReduceScatter CE in-place with rank-varying 16B alignment (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.InPlaceRankVaryingAlignment"
+        },
+        {
+          "name": "CE_ReduceScatter_Bfloat16Average",
+          "description": "ReduceScatter CE BF16 Avg (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.Bfloat16Average"
+        },
+        {
+          "name": "CE_ReduceScatter_GroupedBfloat16Average",
+          "description": "ReduceScatter CE BF16 Avg inside ncclGroupStart/End (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedBfloat16Average"
+        },
+        {
+          "name": "CE_ReduceScatter_GroupedPipelinedBfloat16Average",
+          "description": "ReduceScatter CE multi-chunk BF16 Avg inside a group (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedPipelinedBfloat16Average",
+          "timeout": 300
+        },
+        {
+          "name": "CE_ReduceScatter_PerChunk_GroupedPipelinedBfloat16Average",
+          "description": "ReduceScatter CE finite per-chunk reducer on multi-chunk BF16 Avg (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedPipelinedBfloat16Average",
+          "timeout": 300,
+          "env_variables": {
+            "RCCL_CE_REDUCE_PER_CHUNK": "1",
+            "RCCL_CE_REDUCE_MAX_BLOCKS": "64"
+          }
+        },
+        {
+          "name": "CE_ReduceScatter_GroupedTwoChunkNoReuseBfloat16Average",
+          "description": "ReduceScatter CE two-chunk no-reuse BF16 Avg inside a group, two back-to-back calls (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedTwoChunkNoReuseBfloat16Average",
+          "timeout": 300
+        },
+        {
+          "name": "CE_ReduceScatter_PerChunk_GroupedTwoChunkNoReuseBfloat16Average",
+          "description": "ReduceScatter CE finite per-chunk reducer on two-chunk BF16 Avg (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedTwoChunkNoReuseBfloat16Average",
+          "timeout": 300,
+          "env_variables": {
+            "RCCL_CE_REDUCE_PER_CHUNK": "1",
+            "RCCL_CE_REDUCE_MAX_BLOCKS": "64"
+          }
+        },
+        {
+          "name": "CE_ReduceScatter_Bfloat16AverageScalarTail",
+          "description": "ReduceScatter CE BF16 Avg with a scalar tail (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.Bfloat16AverageScalarTail"
+        },
+        {
+          "name": "CE_ReduceScatter_PerChunk_Bfloat16AverageScalarTail",
+          "description": "ReduceScatter CE BF16 Avg scalar tail with RCCL_CE_REDUCE_PER_CHUNK=1 (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.Bfloat16AverageScalarTail",
+          "env_variables": {
+            "RCCL_CE_REDUCE_PER_CHUNK": "1",
+            "RCCL_CE_REDUCE_MAX_BLOCKS": "64"
+          }
+        },
+        {
+          "name": "CE_AllReduce_TwoChunkNoReuse24MiB",
+          "description": "AllReduce CE exactly two chunks per shard, two back-to-back calls (8 ranks)",
+          "test_filter": "CeMPI_AllReduce.TwoChunkNoReuse24MiB",
+          "timeout": 300
         }
+
       ]
     },
     "ce_hier_alltoallv": {
@@ -3566,7 +3655,7 @@
       "num_gpus": 1,
       "timeout": 600,
       "env_variables": {
-        "ARCH": "gfx1250"
+        "ARCH": "gfx942"
       },
       "tests": [
         {
@@ -3731,6 +3820,12 @@
       "name": "GDR Flush Flag - 4 QPs split (2-Node, 2-Rank)",
       "description": "Remote GDR flush flag over 4 QPs with NCCL_IB_SPLIT_DATA_ON_QPS=1",
       "config": "net_ib_gdr_flush_flag_4qps_split",
+      "enabled": true
+    },
+    {
+      "name": "GDR Flush - Whitebox ncclIbIflush (Single-Node, 2-Rank) (IB-CAST)",
+      "description": "Whitebox coverage of the NET/IB GDR flush: dma-buf and peermem RO=0 scratchpad fence, feature-disabled fallback, and repeated-flush burst",
+      "config": "net_ib_gdr_flush_cast",
       "enabled": true
     },
     {
