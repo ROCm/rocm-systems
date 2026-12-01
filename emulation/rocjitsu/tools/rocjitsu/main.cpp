@@ -1006,20 +1006,15 @@ int main(int argc, char *argv[]) {
   rocjitsu::config::DbtGuestConfig dbt_guest_config;
   bool dbt_guest_mode = false;
   if (!abs_config.empty()) {
-    try {
-      auto maybe_dbt_guest = rocjitsu::config::load_dbt_guest_config_from_file(
-          abs_config, launch_config_diagnostic.emitter());
-      if (maybe_dbt_guest.failed()) {
-        std::cerr << std::format("rocjitsu: failed to parse config: {}\n",
-                                 launch_config_diagnostic.message());
-        return 1;
-      }
-      dbt_guest_config = std::move(maybe_dbt_guest.value());
-      dbt_guest_mode = dbt_guest_config.enabled;
-    } catch (const std::exception &e) {
-      std::cerr << std::format("rocjitsu: failed to parse config: {}\n", e.what());
+    auto maybe_dbt_guest = rocjitsu::config::load_dbt_guest_config_from_file(
+        abs_config, launch_config_diagnostic.emitter());
+    if (maybe_dbt_guest.failed()) {
+      std::cerr << std::format("rocjitsu: failed to parse config: {}\n",
+                               launch_config_diagnostic.message());
       return 1;
     }
+    dbt_guest_config = std::move(maybe_dbt_guest.value());
+    dbt_guest_mode = dbt_guest_config.enabled;
   }
   if (dbt_guest_mode && (daemon_mode || attach_mode)) {
     std::cerr << "rocjitsu: dbt_guest mode currently supports local launch only\n";
@@ -1052,30 +1047,27 @@ int main(int argc, char *argv[]) {
   }
 
   if (!dbt_guest_mode && !abs_config.empty()) {
-    try {
-      if (attach_mode) {
-        auto graph = rocjitsu::config::load_system_graph(abs_config, rocjitsu::kEmbeddedSchema,
-                                                         launch_config_diagnostic.emitter());
-        if (graph.failed()) {
-          std::cerr << std::format("rocjitsu: failed to parse config: {}\n",
-                                   launch_config_diagnostic.message());
-          cleanup_runtime_files(my_pid);
-          return 1;
-        }
-        if (graph.value().explicit_manifest)
-          throw std::invalid_argument(
-              "system manifest attach requires daemon node identity checking");
-      }
-      auto validated = rocjitsu::config::validate_config(abs_config, rocjitsu::kEmbeddedSchema,
-                                                         launch_config_diagnostic.emitter());
-      if (validated.failed()) {
+    if (attach_mode) {
+      auto graph = rocjitsu::config::load_system_graph(abs_config, rocjitsu::kEmbeddedSchema,
+                                                       launch_config_diagnostic.emitter());
+      if (graph.failed()) {
         std::cerr << std::format("rocjitsu: failed to parse config: {}\n",
                                  launch_config_diagnostic.message());
         cleanup_runtime_files(my_pid);
         return 1;
       }
-    } catch (const std::exception &e) {
-      std::cerr << std::format("rocjitsu: failed to parse config: {}\n", e.what());
+      if (graph.value().explicit_manifest) {
+        std::cerr << "rocjitsu: failed to parse config: system manifest attach requires daemon "
+                     "node identity checking\n";
+        cleanup_runtime_files(my_pid);
+        return 1;
+      }
+    }
+    auto validated = rocjitsu::config::validate_config(abs_config, rocjitsu::kEmbeddedSchema,
+                                                       launch_config_diagnostic.emitter());
+    if (validated.failed()) {
+      std::cerr << std::format("rocjitsu: failed to parse config: {}\n",
+                               launch_config_diagnostic.message());
       cleanup_runtime_files(my_pid);
       return 1;
     }
