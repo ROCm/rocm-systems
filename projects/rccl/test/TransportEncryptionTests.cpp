@@ -36,7 +36,7 @@ bool rootRefusesPlaintextHello(const ncclUniqueId& id) {
             reinterpret_cast<char*>(&handle));
   int fd = socket(handle.addr.sa.sa_family, SOCK_STREAM, 0);
   if (fd < 0) return false;
-  struct timeval timeout = {5, 0};  // a plaintext root keeps the socket open waiting for more
+  struct timeval timeout = {2, 0};  // a plaintext root keeps the socket open waiting for more
   if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0) {
     close(fd);  // without the timeout the recv loop below could hang
     return false;
@@ -57,6 +57,18 @@ bool rootRefusesPlaintextHello(const ncclUniqueId& id) {
   }
   close(fd);
   return refused;
+}
+
+// The hello starts with the root's random magic, which a TLS root reads as a record header. Rarely
+// that header asks for more bytes than the hello holds and the root waits instead of dropping the
+// connection, so retry against fresh roots (fresh magics) before concluding the root accepts plaintext.
+bool someRootRefusesPlaintextHello() {
+  for (int attempt = 0; attempt < 3; attempt++) {
+    ncclUniqueId id;
+    if (ncclGetUniqueId(&id) != ncclSuccess) return false;
+    if (rootRefusesPlaintextHello(id)) return true;
+  }
+  return false;
 }
 #endif
 
@@ -79,9 +91,7 @@ TEST(TransportEncryption, PskGatesBootstrapSockets) {
     ASSERT_EQ(res, ncclSuccess) << "an OPENSSL3 build must bring the bootstrap up over TLS";
     EXPECT_EQ(ncclCommDestroy(comm), ncclSuccess);
     // A fresh root under the same PSK must drop a plaintext peer: the bootstrap required TLS.
-    ncclUniqueId probeId;
-    ASSERT_EQ(ncclGetUniqueId(&probeId), ncclSuccess);
-    EXPECT_TRUE(rootRefusesPlaintextHello(probeId)) << "a PSK was set, yet the root accepted a plaintext hello";
+    EXPECT_TRUE(someRootRefusesPlaintextHello()) << "a PSK was set, yet the root accepted a plaintext hello";
 #else  // the failed comm is left to the isolated child's exit
     EXPECT_EQ(res, ncclInvalidUsage) << "without a TLS backend the first connect must refuse the PSK";
 #endif
