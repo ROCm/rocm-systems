@@ -552,6 +552,13 @@ add_test(
 )
 
 add_test(
+    NAME test_roofline_csv
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_roofline_csv.xml
+        ${COV_OPTION} tests/unit/test_roofline_csv.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
     NAME test_amdsmi_interface
     COMMAND
         ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_amdsmi_interface.xml
@@ -1381,6 +1388,7 @@ if(${ENABLE_COVERAGE})
         test_ml_api_tracing_orchestrator
         test_utils_profile
         test_common
+        test_roofline_csv
         test_amdsmi_interface
         test_benchmark_base
         test_analysis_cli

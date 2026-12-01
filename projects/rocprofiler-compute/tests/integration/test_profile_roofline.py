@@ -18,6 +18,9 @@ from tests.integration.common import (
     num_kernels,
     skip_unsupported_roofline_soc,
 )
+from tests.roofline_csv import assert_roofline_csv_results
+
+ROOFLINE_TEST_DEVICE = 0
 
 
 @pytest.mark.roofline_validation
@@ -28,7 +31,7 @@ def test_roof_basic_validation(binary_handler_profile_rocprof_compute):
     """
     skip_unsupported_roofline_soc()
 
-    options = ["--roofline-device", "0", "--roofline"]
+    options = ["--roofline-device", str(ROOFLINE_TEST_DEVICE), "--roofline"]
     workload_dir = common.get_output_dir()
     returncode = binary_handler_profile_rocprof_compute(
         config, workload_dir, options, check_success=False, roof=True
@@ -43,25 +46,19 @@ def test_roof_basic_validation(binary_handler_profile_rocprof_compute):
 
 
 @pytest.mark.roofline_validation
-def test_roof_file_validation(binary_handler_profile_rocprof_compute):
-    """Test file validation paths in roofline"""
+def test_roof_file_validation(binary_handler_profile_rocprof_compute, gpu_arch):
+    """Validate measured roofline results for the selected device."""
     skip_unsupported_roofline_soc()
 
-    options = ["--roofline-device", "0", "--roofline"]
+    options = ["--roofline-device", str(ROOFLINE_TEST_DEVICE), "--roofline"]
     workload_dir = common.get_output_dir()
 
     try:
-        returncode = binary_handler_profile_rocprof_compute(
-            config, workload_dir, options, check_success=False, roof=True
+        binary_handler_profile_rocprof_compute(
+            config, workload_dir, options, check_success=True, roof=True
         )
 
-        if returncode == 0:
-            roofline_csv = f"{workload_dir}/roofline.csv"
-            if os.path.exists(roofline_csv):
-                import pandas as pd
-
-                df = pd.read_csv(roofline_csv)
-                assert len(df) >= 0
+        assert_roofline_csv_results(workload_dir, gpu_arch, ROOFLINE_TEST_DEVICE)
 
     finally:
         common.clean_output_dir(config["cleanup"], workload_dir)
@@ -75,7 +72,7 @@ def test_roof_rocpd(
     skip_unsupported_roofline_soc()
 
     workload_dir = common.get_output_dir()
-    options = ["--roofline-device", "0", "--roofline"]
+    options = ["--roofline-device", str(ROOFLINE_TEST_DEVICE), "--roofline"]
     binary_handler_profile_rocprof_compute(config, workload_dir, options, roof=True)
 
     # Validate profile outputs
@@ -132,7 +129,7 @@ def test_roofline_workload_dir_not_set_error():
 def test_roof_workload_dir_validation(binary_handler_profile_rocprof_compute):
     skip_unsupported_roofline_soc()
 
-    options = ["--roofline-device", "0", "--roofline"]
+    options = ["--roofline-device", str(ROOFLINE_TEST_DEVICE), "--roofline"]
 
     workload_dir = common.get_output_dir()
     returncode = binary_handler_profile_rocprof_compute(
@@ -168,7 +165,7 @@ def test_roofline_kernel_filter(binary_handler_profile_rocprof_compute):
 
     options = [
         "--roofline-device",
-        "0",
+        str(ROOFLINE_TEST_DEVICE),
         "--roofline",
         "--overwrite",
     ]
@@ -227,7 +224,7 @@ def test_roofline_kernel_filter(binary_handler_profile_rocprof_compute):
 def test_roof_error_handling(binary_handler_profile_rocprof_compute):
     skip_unsupported_roofline_soc()
 
-    options = ["--roofline-device", "0", "--roofline"]
+    options = ["--roofline-device", str(ROOFLINE_TEST_DEVICE), "--roofline"]
     workload_dir = common.get_output_dir()
 
     returncode = binary_handler_profile_rocprof_compute(  # noqa: F841
@@ -238,30 +235,31 @@ def test_roof_error_handling(binary_handler_profile_rocprof_compute):
 
 
 @pytest.mark.roofline_bench
-def test_bench_only_basic(binary_handler_profile_rocprof_compute):
+def test_bench_only_basic(binary_handler_profile_rocprof_compute, gpu_arch):
     """
     Test that --roofline-bench-only generates roofline.csv standalone (no application
     profiling and no performance counter collection).
     """
     skip_unsupported_roofline_soc()
 
-    options = ["--roofline-device", "0", "--roofline-bench-only"]
+    options = ["--roofline-device", str(ROOFLINE_TEST_DEVICE), "--roofline-bench-only"]
     workload_dir = common.get_output_dir()
 
-    returncode = binary_handler_profile_rocprof_compute(
-        config, workload_dir, options, check_success=True, roof=True
-    )
+    try:
+        binary_handler_profile_rocprof_compute(
+            config, workload_dir, options, check_success=True, roof=True
+        )
 
-    assert returncode == 0
-    workload_path = Path(workload_dir)
-    roofline_csv = workload_path / "roofline.csv"
-    assert roofline_csv.exists(), f"Expected {roofline_csv} to be created"
-    # Bench-only must not produce profiling artifacts
-    assert not (workload_path / "perfmon").exists()
-    assert not (workload_path / "sysinfo.csv").exists()
-    assert not (workload_path / "profiling_config.yaml").exists()
-    assert not sorted(workload_path.glob("results_*.csv.gz"))
-    assert not list(workload_path.glob("pmc_perf_*.csv"))
+        assert_roofline_csv_results(workload_dir, gpu_arch, ROOFLINE_TEST_DEVICE)
+        workload_path = Path(workload_dir)
+        # Bench-only must not produce profiling artifacts
+        assert not (workload_path / "perfmon").exists()
+        assert not (workload_path / "sysinfo.csv").exists()
+        assert not (workload_path / "profiling_config.yaml").exists()
+        assert not list(workload_path.glob("results_*.csv.gz"))
+        assert not list(workload_path.glob("pmc_perf_*.csv"))
+    finally:
+        common.clean_output_dir(config["cleanup"], workload_dir)
 
 
 @pytest.mark.roofline_bench
@@ -283,7 +281,11 @@ def test_bench_only_mutual_exclusion(
     """
     skip_unsupported_roofline_soc()
 
-    options = ["--roofline-device", "0", "--roofline-bench-only"] + conflicting_options
+    options = [
+        "--roofline-device",
+        str(ROOFLINE_TEST_DEVICE),
+        "--roofline-bench-only",
+    ] + conflicting_options
     workload_dir = common.get_output_dir()
 
     returncode = binary_handler_profile_rocprof_compute(
@@ -306,7 +308,7 @@ def test_bench_only_no_roof_mutual_exclusion(binary_handler_profile_rocprof_comp
     """
     skip_unsupported_roofline_soc()
 
-    options = ["--roofline-device", "0", "--roofline-bench-only"]
+    options = ["--roofline-device", str(ROOFLINE_TEST_DEVICE), "--roofline-bench-only"]
     workload_dir = common.get_output_dir()
 
     # roof=False makes the fixture inject --no-roof automatically
@@ -329,7 +331,7 @@ def test_roofline_many_kernels_dynamic_height(binary_handler_profile_rocprof_com
     """
     skip_unsupported_roofline_soc()
 
-    options = ["--roofline-device", "0", "--roofline"]
+    options = ["--roofline-device", str(ROOFLINE_TEST_DEVICE), "--roofline"]
     workload_dir = common.get_output_dir()
 
     returncode = binary_handler_profile_rocprof_compute(

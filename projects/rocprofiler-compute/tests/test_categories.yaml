@@ -38,6 +38,7 @@ test_categories:
       - test_ml_api_tracing_orchestrator
       - test_utils_profile
       - test_common
+      - test_roofline_csv
       - test_amdsmi_interface
       - test_benchmark_base
       - test_analysis_cli
@@ -171,6 +172,7 @@ test_categories:
       - test_ml_api_tracing_orchestrator
       - test_utils_profile
       - test_common
+      - test_roofline_csv
       - test_amdsmi_interface
       - test_benchmark_base
       - test_analysis_cli
@@ -322,6 +324,7 @@ test_categories:
       - test_ml_api_tracing_orchestrator
       - test_utils_profile
       - test_common
+      - test_roofline_csv
       - test_amdsmi_interface
       - test_benchmark_base
       - test_analysis_cli
@@ -473,6 +476,7 @@ test_categories:
       - test_ml_api_tracing_orchestrator
       - test_utils_profile
       - test_common
+      - test_roofline_csv
       - test_amdsmi_interface
       - test_benchmark_base
       - test_analysis_cli
