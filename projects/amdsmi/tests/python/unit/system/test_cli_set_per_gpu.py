@@ -485,6 +485,31 @@ def _group(cmds, cmd):
     return [(text, cond) for text, cond in cmds if text == cmd or text in members]
 
 
+# `amd-smi reset --help` as FindArgs returns it: --profile reads as {reset_profile}.
+RESET_ARGS = [
+    "--gpureset",
+    "--clocks",
+    "--fans",
+    "{reset_profile}",
+    "--xgmierr",
+    "--perf-determinism",
+    "--power-cap",
+    "--gtt",
+    "--clean-local-data",
+]
+
+
+def _reset_sweep(host):
+    test = _make_test(host)
+    set_args = test.FindArgs
+    test.FindArgs = lambda cmd, section: (
+        list(RESET_ARGS) if section == "Reset Arguments:" else set_args(cmd, section)
+    )
+    return test.CreateCmds(
+        "reset", "Reset Arguments:", "Device Arguments:", "Command Modifiers:", ""
+    )
+
+
 class TestPerGpuSweepCoverage(unittest.TestCase):
     def test_single_gpu_sweep_is_unchanged(self):
         host = GFX1151_APU
@@ -559,6 +584,18 @@ class TestPerGpuSweepCoverage(unittest.TestCase):
                 self.assertEqual(
                     [entry for entry in cmds if not _for_other_device(entry[0])], _sweep(host)
                 )
+
+    def test_reset_sweep_gets_no_per_gpu_runs(self):
+        no_per_gpu = mock.patch.object(
+            cli_base.TestCliBase, "PER_GPU_SWEEP_COMMANDS", frozenset(), create=True
+        )
+        for name, host in ALL_HOSTS.items():
+            with self.subTest(host=name):
+                cmds = _reset_sweep(host)
+                with no_per_gpu:
+                    unexpanded = _reset_sweep(host)
+                self.assertTrue(cmds)
+                self.assertEqual(cmds, unexpanded)
 
 
 class TestPerGpuExpectations(unittest.TestCase):
