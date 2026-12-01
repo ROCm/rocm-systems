@@ -1355,8 +1355,12 @@ hsa_status_t GpuAgent::DmaCopy(void* dst, core::Agent& dst_agent,
   // Calculate the number of gang items
   unsigned int gang_factor = 1;
   if (core::Runtime::runtime_singleton_->flag().enable_sdma_gang() != Flag::SDMA_DISABLE &&
-      size >= 4096 && dst_agent.device_type() == core::Agent::kAmdGpuDevice)
-    gang_factor = gang_peers_info_[dst_agent.public_handle().handle];
+      size >= 4096 && dst_agent.device_type() == core::Agent::kAmdGpuDevice) {
+    // Peers that were never registered (e.g. an agent disabled by
+    // ROCR_VISIBLE_DEVICES) have no entry. Look up without inserting one.
+    auto it = gang_peers_info_.find(dst_agent.public_handle().handle);
+    if (it != gang_peers_info_.end()) gang_factor = it->second;
+  }
   // Use non-D2D (auxillary) SDMA engines in the event of xGMI D2D support
   // when xGMI SDMA context is not available.
   // We only gang on platforms with XGMI engines. No need to gang on platforms that use
@@ -1373,7 +1377,7 @@ hsa_status_t GpuAgent::DmaCopy(void* dst, core::Agent& dst_agent,
   // For non-gang H2D/D2H copies, bypass the gang lock entirely.
   // H2D uses BlitHostToDev, D2H uses BlitDevToHost. Since they use separate engines
   // and separate blit objects, no serialization needed.
-  if (gang_factor == 1) {
+  if (gang_factor <= 1) {
     const bool is_h2d = (src_agent.device_type() == core::Agent::kAmdCpuDevice);
     lazy_ptr<core::Blit>& blit = GetBlitObject(is_h2d ? BlitHostToDev : BlitDevToHost);
     std::vector<core::Signal*> no_gang;
@@ -1384,7 +1388,9 @@ hsa_status_t GpuAgent::DmaCopy(void* dst, core::Agent& dst_agent,
   std::lock_guard<std::mutex> lock(sdma_gang_lock_);
   // Manage internal gang signals
   std::vector<core::Signal*> gang_signals;
-  for (int i = 0; i < gang_factor - 1; i++) {
+  // Bound written as i + 1 < gang_factor: gang_factor is unsigned, so
+  // gang_factor - 1 would wrap if it were ever below 1.
+  for (unsigned int i = 0; i + 1 < gang_factor; i++) {
     core::Signal *gang_signal;
 
     // Initial value is 2 where 1 is for gang-leader to ack and
@@ -1633,7 +1639,9 @@ hsa_status_t GpuAgent::DmaPreferredEngine(core::Agent& dst_agent, core::Agent& s
       }
     }
   } else {
-    *recommended_ids_mask = rec_sdma_eng_id_peers_info_[dst_agent.public_handle().handle];
+    // Unregistered peers have no entry. Look up without inserting one.
+    auto it = rec_sdma_eng_id_peers_info_.find(dst_agent.public_handle().handle);
+    *recommended_ids_mask = (it != rec_sdma_eng_id_peers_info_.end()) ? it->second : 0;
   }
   return HSA_STATUS_SUCCESS;
 }
