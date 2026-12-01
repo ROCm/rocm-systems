@@ -621,6 +621,7 @@ def test_post_profiling_roofline_gating(
     args = soc.get_args()
     args.device = 0
     args.filter_blocks = filter_blocks
+    args.set_selected = None
     args.no_roof = False
     args.output_directory = str(tmp_path)
     mock_benchmark = MagicMock()
@@ -635,3 +636,22 @@ def test_post_profiling_roofline_gating(
     soc.post_profiling()
 
     assert mock_benchmark.called is expect_benchmark
+
+
+@pytest.mark.parametrize(
+    ("filter_blocks", "set_selected", "selected"),
+    [
+        pytest.param(["4.1.0"], None, True, id="typed_roofline_row"),
+        pytest.param(["2.1.0"], None, False, id="typed_other_row"),
+        pytest.param([], "compute_thruput_util", False, id="set"),
+    ],
+)
+def test_roofline_selection_reads_the_typed_tokens(
+    filter_blocks: list[str], set_selected: Optional[str], selected: bool
+) -> None:
+    """A typed roofline row id runs the roofline benchmark although profile saves it
+    as its metric id; a --set never does."""
+    soc = offline_soc("gfx942", filter_blocks, False, set_selected)
+    # pre_processing() stores the blocks profile saves back on the args
+    _, soc.get_args().filter_blocks = soc.detect_counters()
+    assert soc.roofline_selected() is selected
