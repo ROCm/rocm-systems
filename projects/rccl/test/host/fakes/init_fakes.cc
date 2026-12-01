@@ -42,6 +42,9 @@ int64_t ncclParamDiagnostics() { return g_loadParam("RUN_DIAGNOSTICS", 0); }
 // src/ras/ras.cc (NCCL 2.32): init.cc gates the progress-counter monitor on RAS being enabled.
 int64_t ncclParamRasEnable() { return g_loadParam("RAS_ENABLE", 1); }
 
+// src/transport/p2p.cc, read by fillInfo; its probe is covered in p2p-test.cc.
+bool rcclCanExportP2pBuffer() { return true; }
+
 // src/cft_dev_runtime.cc: CFT needs CUDA >= 13.3 logical endpoints, so on HIP every capability is off.
 ncclResult_t ncclGpuCftSupport(struct ncclComm*, int* gpuCftSupport, bool* gpuCftMulticastSupport,
                                bool* gpuCftCountedSupport) {

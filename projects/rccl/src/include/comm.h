@@ -620,6 +620,8 @@ struct ncclPeerInfo {
   int nvmlDev;
   int gdrSupport;
   bool hasFineGrain;
+  // Whether this process can export a P2P buffer to another process (see ncclTopoCheckP2p).
+  bool hasIpcExport;
   uint64_t hostHash;
   uint64_t pidHash;
   dev_t shmDev;
@@ -912,6 +914,9 @@ struct ncclComm {
   uint32_t p2pNet;
   uint32_t useIntraNet;
   bool hasFineGrain;
+  // RCCL: ranks in different processes on a host can't use P2P because one can't export P2P buffers
+  // (hasIpcExport). Same for every rank; wherever NCCL_P2P_DISABLE is consulted, this must be too.
+  bool p2pExportBlocked;
 
   // Device side of the communicator (for cudaFree's)
   struct ncclKernelComm* devComm; // actually = &ncclKernelCommAndChannels::comm

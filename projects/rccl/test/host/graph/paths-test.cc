@@ -502,6 +502,39 @@ TEST_F(PathsCommMicrotest, CheckP2p_OtherHostsAndOtherContainersAreNotP2p) {
   EXPECT_EQ(1, cudaP2p);
 }
 
+TEST_F(PathsCommMicrotest, CheckP2p_OtherProcessesNeedBothSidesToExportP2pBuffers) {
+  Use(BuildWithPaths(XgmiSystem(2)));
+  int cudaP2p = -1;
+  peers_[0].pidHash = 1;
+  peers_[1].pidHash = 2;
+  peers_[0].hasIpcExport = true;
+  peers_[1].hasIpcExport = false;
+  EXPECT_EQ(0, P2p(0, 1, nullptr, &cudaP2p, nullptr, comm_.get()));
+  EXPECT_EQ(0, cudaP2p);
+  EXPECT_EQ(0, P2p(1, 0, nullptr, nullptr, nullptr, comm_.get()));
+
+  peers_[1].hasIpcExport = true;
+  EXPECT_EQ(1, P2p(0, 1, nullptr, nullptr, nullptr, comm_.get()));
+
+  // One process exports nothing to itself.
+  peers_[1].hasIpcExport = false;
+  peers_[1].pidHash = 1;
+  EXPECT_EQ(1, P2p(0, 1, nullptr, nullptr, nullptr, comm_.get()));
+}
+
+TEST_F(PathsCommMicrotest, ComputePaths_PeersInProcessesWithoutIpcExportGoThroughTheCpu) {
+  Use(BuildWithPaths(XgmiSystem(2)));
+  ASSERT_EQ(PATH_NVL, Path(system_.get(), GPU, 0, GPU, 1).type);
+  for (int r = 0; r < 2; r++) {
+    peers_[r].pidHash = r + 1;
+    peers_[r].hasIpcExport = false;
+  }
+
+  ASSERT_EQ(ncclSuccess, ncclTopoComputePaths(system_.get(), comm_.get()));
+
+  EXPECT_GT(Path(system_.get(), GPU, 0, GPU, 1).type, PATH_NVL);
+}
+
 class PathsMnnvlMicrotest : public PathsCommMicrotest {
  protected:
   void SetUp() override {
