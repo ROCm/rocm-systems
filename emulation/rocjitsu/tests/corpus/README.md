@@ -154,10 +154,11 @@ reads a scalar-memory result after a nonzero KMCNT wait.
 ## Vulkan compute and buffer CTS
 
 The release configuration runs the corpus's opt-in `vulkan` suite separately on
-`gfx1100` (RDNA3) and `gfx1201` (RDNA4). It installs Mesa RADV and libdrm in
-the job container and builds an unmodified pinned headless Vulkan CTS. CI selects 735
-compute and 2,543 texel-buffer cases, leaving twelve expensive
-maximum-workgroup/LDS stress cases available for local runs. Both targets run
+`gfx1100` (RDNA3), `gfx1151` (RDNA3.5, Strix Halo), and `gfx1201` (RDNA4).
+It installs Mesa RADV and libdrm in the job container and downloads the pinned
+headless Vulkan CTS. CI selects 735 compute and 2,543 texel-buffer cases,
+leaving twelve expensive maximum-workgroup/LDS stress cases available for
+local runs. All three targets run
 in the main corpus workflow's release configuration, after the HIP, DBT, and
 file-limit corpus steps. Vulkan setup and execution use their own prerequisite
 checks, so a Vulkan setup failure cannot suppress that earlier coverage and
