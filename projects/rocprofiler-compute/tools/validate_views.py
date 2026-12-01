@@ -10,7 +10,8 @@ For every arch in METRIC_LIBRARY_PARENT_ARCH, check that:
   types, every row names its metric or its columns' metrics (with a label), and the
   views tree holds only metric library arch directories;
 - every metric a view shows is in the arch's metric library, with a measured peak where
-  the row asks for one;
+  the row asks for one, and a row whose table shows Min, Max or Std Dev reads no
+  summed collectable without its per-dispatch partner;
 - the views show every metric of the arch's library, and each measured peak in a row
   that asks for it.
 
@@ -71,7 +72,11 @@ def _arch_errors(arch: str) -> List[str]:
     library = loader.MetricLibrary.load(loader.default_metric_library_dir(), arch)
     return [
         f"[{arch}] {error}"
-        for error in view_metric_errors(views_from_files(documents), library.metrics)
+        for error in view_metric_errors(
+            views_from_files(documents),
+            library.metrics,
+            library.collectable_formulas(),
+        )
     ]
 
 
