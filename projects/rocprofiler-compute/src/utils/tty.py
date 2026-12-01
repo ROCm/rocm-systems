@@ -446,7 +446,9 @@ def format_table_output(
 
 def _scales_bandwidth(gpu_arch: Optional[str], table_id: int) -> bool:
     """Return whether a table's GB/s rows are shown in readable units: every table
-    on gfx115x and gfx120x, and the memory chart tables on every arch."""
+    on gfx115x and gfx120x, and the memory chart tables on every arch. These are the
+    tables whose rows showed Bytes/s in the panel configs; a unit-based rule for
+    every table replaces this arch and panel list."""
     return (
         is_gfx115x(gpu_arch)
         or is_gfx120x(gpu_arch)
