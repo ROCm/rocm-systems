@@ -56,6 +56,10 @@
 #define MPOL_F_STATIC_NODES     (1 << 15)
 #endif
 
+#ifndef MPOL_F_RELATIVE_NODES
+#define MPOL_F_RELATIVE_NODES   (1 << 14)
+#endif
+
 #define NON_VALID_GPU_ID 0
 
 static bool hsakmt_drm_supports_vm_timeline(uint32_t major, uint32_t minor)
@@ -2749,7 +2753,9 @@ void *hsakmt_fmm_allocate_device(HsaKFDContext *ctx,
 		ioc_flags |= KFD_IOC_ALLOC_MEM_FLAGS_CONTIGUOUS_BEST_EFFORT;
 
 	mem = NULL;
-	if (hsakmt_udmabuf_dev_fd > 0 && aperture == fmm_ctx->svm.dgpu_aperture
+	/* udmabuf mappings are always host RW; skip them when host access is denied */
+	if (hsakmt_udmabuf_dev_fd > 0 && mflags.ui32.HostAccess
+		 && aperture == fmm_ctx->svm.dgpu_aperture
 		 && hsakmt_device_is_apu_by_node_id(ctx, node_id)
 		 && aperture->ops == &mmap_aperture_ops) {
 
@@ -2892,6 +2898,24 @@ static void *fmm_allocate_host_cpu(HsaKFDContext *ctx, void *address, uint64_t M
 	return mem;
 }
 
+/* Returns true if the calling thread has an explicit NUMA memory policy
+ * (e.g. via numactl -m / set_mempolicy). Linux mempolicy is per-thread;
+ * numactl sets it before exec so every thread inherits it, which covers the
+ * common case. When set, ROCr should not override it with a per-agent mbind;
+ * the policy governs host placement.
+ */
+static bool thread_has_explicit_mempolicy(void)
+{
+	int mode = MPOL_DEFAULT;
+
+	/* flags=0, addr=NULL => returns the calling thread's default policy. */
+	if (get_mempolicy(&mode, NULL, 0, NULL, 0) != 0)
+		return false;
+
+	mode &= ~(MPOL_F_STATIC_NODES | MPOL_F_RELATIVE_NODES);
+	return mode != MPOL_DEFAULT;
+}
+
 static int bind_mem_to_numa(uint32_t numa_node_id, void *mem,
 			    uint64_t SizeInBytes, HsaMemFlags mflags)
 {
@@ -2910,6 +2934,16 @@ static int bind_mem_to_numa(uint32_t numa_node_id, void *mem,
 		else
 			return 0;
 	}
+
+	/* Honor an explicit memory policy (e.g. numactl -m) for substitutable
+	 * host allocations: leave placement to that policy instead of forcing the
+	 * per-agent node. Strict (NoSubstitute) allocations - e.g. the udmabuf APU
+	 * path - keep their hard per-agent bind and error handling below.
+	 * HSA_FORCE_MBIND=1 restores the legacy per-agent binding.
+	 */
+	if (!hsakmt_force_mbind && !mflags.ui32.NoSubstitute &&
+	    thread_has_explicit_mempolicy())
+		return 0;
 
 	num_node = numa_max_node() + 1;
 
@@ -3683,7 +3717,17 @@ static void *map_mmio(HsaKFDContext *ctx,
 	pthread_mutex_unlock(&aperture->fmm_mutex);
 
 	if (hsakmt_use_model) {
-		/* FFM handles MMIO internally */
+		// this will make sure the HDP-flush-control page is backed by memory (essentially the flush
+		// would be a no-op, FFM store and potential launches afterwards happen in same host thread,
+		// not even a memory barrier is needed to simulate it)
+		ret = mmap(mem, PAGE_SIZE,
+				 PROT_READ | PROT_WRITE,
+				 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
+				 -1, 0);
+		if (ret == MAP_FAILED) {
+			__fmm_release(ctx, vm_obj, aperture);
+			return NULL;
+		}
 		return mem;
 	}
 
