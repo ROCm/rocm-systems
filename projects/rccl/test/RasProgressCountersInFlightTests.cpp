@@ -11,9 +11,9 @@
 // mirrors the block to the host every NCCL_PROGRESS_COUNTER_MONITOR_POLL_MS, which is how a watchdog sees a
 // hung collective: a bit set in the mirror for a long time and a count that does not move.
 //
-// To hold a collective in flight with one thread, every case first runs a collective on all ranks (the runtime
+// To hold work in flight with one thread, every case first runs the same kind of work on all ranks (the runtime
 // connection of a communicator needs every peer, so it must be done by a group call), and then posts the next
-// collective on rank 0 alone. Its kernel starts, marks its channels active and spins waiting for peers that were
+// one on rank 0 alone. Its kernel starts, marks its channels active and spins waiting for peers that were
 // never launched.
 
 #include <gtest/gtest.h>
@@ -44,6 +44,14 @@ bool AnyActive(const Block& b) {
   return false;
 }
 
+// profiler() START marks a channel with the bit of the batch's slot and nothing else.
+void ExpectActiveOnlyIn(const Block& b, int slot, const std::string& who) {
+  SCOPED_TRACE(who + ":" + Describe(b));
+  for (int c = 0; c < MAXCHANNELS; c++) {
+    if (b.collOpActive[c] != 0) EXPECT_EQ(b.collOpActive[c], 1ull << slot) << "channel " << c;
+  }
+}
+
 // An AllReduce on every rank in one group, drained: counts one AllReduce everywhere and connects the comm.
 void WarmUp(RankSet& rs) {
   ASSERT_NO_FATAL_FAILURE(rs.Group([](Rank& r, int) {
@@ -71,6 +79,7 @@ RAS_ISOLATED_TEST(RasProgressCountersInFlight, ActiveBitsAreVisibleInTheMirrorWh
             ncclSuccess);
   ASSERT_TRUE(WaitFor([&] { return AnyActive(ReadMirror(rs[0].comm)); }))
     << "no channel became active in the mirror: " << Describe(ReadMirror(rs[0].comm));
+  ExpectActiveOnlyIn(ReadMirror(rs[0].comm), ncclFuncAllReduce, "AllReduce in flight, rank 0 mirror");
   EXPECT_EQ(ReadMirror(rs[0].comm).completedWorkCount[ncclFuncAllReduce], 1u)
     << "an unfinished collective must not be counted: " << Describe(ReadMirror(rs[0].comm));
   EXPECT_EQ(hipStreamQuery(rs[0].stream), hipErrorNotReady) << "the collective finished too early to be in flight";
@@ -85,6 +94,56 @@ RAS_ISOLATED_TEST(RasProgressCountersInFlight, ActiveBitsAreVisibleInTheMirrorWh
   for (int i = 0; i < n; i++) {
     const Block dev = ReadDevice(rs[i].comm);
     ExpectOnlySlot(dev, ncclFuncAllReduce, 2, "rank " + std::to_string(i));
+    EXPECT_TRUE(WaitForMirror(rs[i].comm, dev)) << "rank " << i << " mirror: " << Describe(ReadMirror(rs[i].comm));
+  }
+})
+
+// The same for P2P, whose channels are marked with the synthetic P2P slot: rank 0 posts a recv from rank 1 alone,
+// so its kernel starts and waits for the send. The send is posted before anything is checked, so a failed check
+// never leaves the kernel spinning. Whether the finished recv (round 1, base 1) is counted is left to
+// RasProgressCountersP2p.SendRecvToEveryPeer*, which fail today on the channelBase bug.
+RAS_ISOLATED_TEST(RasProgressCountersInFlight, ActiveBitsAreVisibleInTheMirrorWhileAP2pRecvWaits, 2, CountersEnv(),
+                  []() {
+  RankSet rs;
+  ASSERT_NO_FATAL_FAILURE(rs.Init(2, kCount, kCount));
+  // Both directions in one group: connecting the pair needs both ranks.
+  ASSERT_NO_FATAL_FAILURE(rs.Group([](Rank& r, int i) {
+    EXPECT_EQ(ncclSend(r.send, kCount, ncclFloat, 1 - i, r.comm, r.stream), ncclSuccess);
+    EXPECT_EQ(ncclRecv(r.recv, kCount, ncclFloat, 1 - i, r.comm, r.stream), ncclSuccess);
+  }));
+  ASSERT_NO_FATAL_FAILURE(rs.Drain());
+  const Block before = ReadDevice(rs[0].comm);
+  ASSERT_TRUE(WaitForMirror(rs[0].comm, before)) << "mirror never caught up with the warm-up";
+  ASSERT_EQ(hipSetDevice(rs[0].dev), hipSuccess);
+  ASSERT_EQ(hipMemset(rs[0].recv, 0, kCount * sizeof(float)), hipSuccess);
+
+  ASSERT_EQ(ncclRecv(rs[0].recv, kCount, ncclFloat, 1, rs[0].comm, rs[0].stream), ncclSuccess);
+  Block held{};
+  const bool active = WaitFor([&] {
+    held = ReadMirror(rs[0].comm);
+    return AnyActive(held);
+  });
+  const hipError_t query = hipStreamQuery(rs[0].stream);
+
+  ASSERT_EQ(hipSetDevice(rs[1].dev), hipSuccess);
+  ASSERT_EQ(ncclSend(rs[1].send, kCount, ncclFloat, 0, rs[1].comm, rs[1].stream), ncclSuccess);
+  ASSERT_NO_FATAL_FAILURE(rs.Drain());
+
+  EXPECT_TRUE(active) << "no channel became active in the mirror: " << Describe(held);
+  ExpectActiveOnlyIn(held, kP2pSlot, "P2P recv in flight, rank 0 mirror");
+  EXPECT_EQ(held.completedWorkCount[kP2pSlot], before.completedWorkCount[kP2pSlot])
+    << "an unfinished P2P work must not be counted: " << Describe(held);
+  EXPECT_EQ(query, hipErrorNotReady) << "the recv finished too early to be in flight";
+  std::vector<float> received(kCount);
+  ASSERT_EQ(hipSetDevice(rs[0].dev), hipSuccess);
+  ASSERT_EQ(hipMemcpy(received.data(), rs[0].recv, kCount * sizeof(float), hipMemcpyDeviceToHost), hipSuccess);
+  EXPECT_TRUE(std::all_of(received.begin(), received.end(), [](float v) { return v == 1.0f; }))
+    << "the released recv delivered the wrong data";
+  for (int i = 0; i < 2; i++) {
+    const Block dev = ReadDevice(rs[i].comm);
+    for (int c = 0; c < MAXCHANNELS; c++) {
+      EXPECT_EQ(dev.collOpActive[c], 0u) << "rank " << i << " channel " << c << " still active:" << Describe(dev);
+    }
     EXPECT_TRUE(WaitForMirror(rs[i].comm, dev)) << "rank " << i << " mirror: " << Describe(ReadMirror(rs[i].comm));
   }
 })

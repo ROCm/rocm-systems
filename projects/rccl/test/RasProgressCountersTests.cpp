@@ -4,10 +4,8 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// RasProgressCounters: with RAS on and NCCL_PROGRESS_COUNTERS=1, the generic kernel counts the work it
-// completes per ncclFunc_t slot in comm->deviceCountersBlock (profiler() in src/device/common.h), and a
-// per-device monitor thread copies that block into the pinned comm->hostCountersBlock
-// (src/ras/progress_monitor.cc).
+// With RAS on and NCCL_PROGRESS_COUNTERS=1, the kernel counts completed work per slot and the monitor mirrors it
+// into hostCountersBlock. Every test uses one-rank communicators (self send/recv) on one GPU.
 
 #include <gtest/gtest.h>
 #include <rccl/rccl.h>
@@ -26,10 +24,9 @@ namespace RcclUnitTesting {
 namespace {
 
 constexpr int kOps = 3;
-constexpr size_t kCount = 1024;
+constexpr size_t kCount = 1 << 20; // floats per message: 4 MiB, enough to split a send to self across channels
 
-// Creates a one-rank communicator and sends to self kOps times. One-rank collectives are plain copies,
-// so this is how a single rank reaches the generic kernel: each group is one launch with one P2P work.
+// Sends to self kOps times: one-rank collectives are plain copies, so this is how one rank reaches the kernel.
 void sendRecvToSelf(ncclComm_t* comm) {
   ASSERT_EQ(hipSetDevice(0), hipSuccess);
   ncclUniqueId id;
@@ -60,13 +57,13 @@ void sendRecvToSelf(ncclComm_t* comm) {
 } // namespace
 
 TEST(RasProgressCounters, CountSelfSendRecv) {
+  RAS_SKIP_UNLESS_GPUS(1); // in the parent: a GTEST_SKIP inside the isolated child scores as a pass
   RUN_ISOLATED_TEST_WITH_ENV("RasProgressCounters.CountSelfSendRecv", []() {
-    int nGpus = 0;
-    if (hipGetDeviceCount(&nGpus) != hipSuccess || nGpus < 1) GTEST_SKIP() << "requires at least one GPU";
     ncclComm_t comm = nullptr;
     ASSERT_NO_FATAL_FAILURE(sendRecvToSelf(&comm));
     ASSERT_NE(comm->deviceCountersBlock, nullptr) << "NCCL_PROGRESS_COUNTERS=1 allocated no device counters";
     ASSERT_NE(comm->hostCountersBlock, nullptr) << "NCCL_PROGRESS_COUNTERS=1 allocated no host mirror";
+    ASSERT_GT(comm->p2pnChannelsPerPeer, 1) << "a send to self fits one channel, so over-counting would go unseen";
 
     // The stream has drained, so the device block is final; the monitor copies it to the host mirror
     // every NCCL_PROGRESS_COUNTER_MONITOR_POLL_MS.
@@ -74,12 +71,15 @@ TEST(RasProgressCounters, CountSelfSendRecv) {
     ASSERT_EQ(hipMemcpy(&counters, comm->deviceCountersBlock, sizeof(counters), hipMemcpyDeviceToHost), hipSuccess);
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (memcmp(comm->hostCountersBlock, &counters, sizeof(counters)) != 0 &&
-           std::chrono::steady_clock::now() < deadline)
+           std::chrono::steady_clock::now() < deadline) {
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     bool mirrored = memcmp(comm->hostCountersBlock, &counters, sizeof(counters)) == 0;
     ASSERT_EQ(ncclCommDestroy(comm), ncclSuccess);
 
-    // Send/recv counts in the synthetic P2P slot, once per op, on the work's first channel.
+    // Send/recv counts in the synthetic P2P slot, once per op: of the channels the work runs on, only the one equal
+    // to its channelBase counts it. Self send/recv is round 0, whose base 0 is also the channel of part 0 (rounds
+    // above 0: RasProgressCountersP2p).
     constexpr int p2p = NCCL_PROGRESS_P2P_COUNTER_INDEX;
     EXPECT_EQ(counters.completedWorkCount[p2p], uint64_t(kOps)) << "P2P completions not counted";
     EXPECT_NE(counters.completedTimeNs[p2p], 0u) << "P2P completion not timestamped";
@@ -92,9 +92,8 @@ TEST(RasProgressCounters, CountSelfSendRecv) {
 // The same work with NCCL_PROGRESS_COUNTERS unset: counters are opt-in, so the communicator allocates
 // none and the kernel runs without them.
 TEST(RasProgressCounters, DisabledByDefault) {
+  RAS_SKIP_UNLESS_GPUS(1); // in the parent: a GTEST_SKIP inside the isolated child scores as a pass
   RUN_ISOLATED_TEST_WITH_ENV("RasProgressCounters.DisabledByDefault", []() {
-    int nGpus = 0;
-    if (hipGetDeviceCount(&nGpus) != hipSuccess || nGpus < 1) GTEST_SKIP() << "requires at least one GPU";
     ncclComm_t comm = nullptr;
     ASSERT_NO_FATAL_FAILURE(sendRecvToSelf(&comm));
     EXPECT_EQ(comm->deviceCountersBlock, nullptr);

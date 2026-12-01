@@ -64,8 +64,9 @@ inline bool HasGpus(int minGpus) {
 
 #define RAS_SKIP_UNLESS_GPUS(n)                                               \
   do {                                                                        \
-    if (!::RcclUnitTesting::RasCounters::HasGpus(n))                          \
+    if (!::RcclUnitTesting::RasCounters::HasGpus(n)) {                        \
       GTEST_SKIP() << "requires at least " << (n) << " GPUs";                 \
+    }                                                                         \
   } while (0)
 
 // Runs `body` in an isolated child with `env`. The timeout bounds a hang: the runner terminates the child.

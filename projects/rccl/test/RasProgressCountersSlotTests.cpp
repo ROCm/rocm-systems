@@ -174,7 +174,8 @@ RAS_ISOLATED_TEST(RasProgressCountersSlots, MixedCollectivesCountInSeparateSlots
 // KNOWN BUG (these cases fail until it is fixed): channelBase is the raw round index in RCCL, but on at most two
 // nodes the work runs on the channels (base * p2pnChannelsPerPeer + part) & (p2pnChannels - 1)
 // (ncclP2pChannelForPart), which do not contain channel `base` for most rounds. The channel that equals
-// channelBase then never runs the work, so nobody counts it.
+// channelBase then never runs the work, so nobody counts it. With p2pnChannelsPerPeer == 1, part 0 is channel `base`
+// and they pass; gfx942 and gfx950 double it on a single node, so it is at least 2 there.
 // ---------------------------------------------------------------------------------------------------------------
 
 namespace {
