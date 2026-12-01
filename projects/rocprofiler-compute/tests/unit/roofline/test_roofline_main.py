@@ -162,6 +162,29 @@ def test_kernel_traces_stacked_compute_peaks__limiter_names_binding_one() -> Non
     assert "Limited by Compute: FP32 MFMA" in traces[0].hovertemplate
 
 
+def test_kernel_traces_mfma_kernel_with_lower_valu_peak__picks_mfma() -> None:
+    """When both VALU and MFMA peaks are present, a kernel performing above the
+    VALU peak but below the MFMA peak is limited by compute MFMA, not VALU."""
+    ai_data = {"ai_hbm": [[100.0], [50000.0]], "kernelNames": ["kA"]}
+
+    traces, _ = kernel_traces(
+        make_roofline(),
+        ai_data,
+        compute_peaks=[("FP32 VALU", 9000.0), ("FP32 MFMA", 90000.0)],
+    )
+
+    assert "Limited by Compute: FP32 MFMA" in traces[0].hovertemplate
+
+
+def test_kernel_traces_exceeded_memory_roof__limited_by_memory() -> None:
+    traces, _ = kernel_traces(
+        make_roofline(),
+        {"ai_hbm": [[1.0], [5000.0]], "kernelNames": ["kA"]},
+    )
+
+    assert "Limited by Memory: HBM" in traces[0].hovertemplate
+
+
 def test_kernel_traces_name_the_roof_that_binds() -> None:
     """A kernel whose bandwidth roof sits under the compute cap is limited by its
     memory level, and falls back to Unknown when the ceiling data holds no roof

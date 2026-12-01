@@ -30,7 +30,11 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 ### Resolved issues
 
-* Fixed roofline limiter detection misidentifying memory-bound kernels as compute-bound when performance exceeded a memory ceiling.
+* Fixed roofline limiter detection misidentifying memory-bound kernels as compute-bound
+  when performance exceeded a memory ceiling. Affected kernels now show the correct
+  "Limited by Memory" label in the hover tooltip, report percent-of-roof against the
+  binding memory bandwidth, and reposition to the memory-level point in the "Limited by"
+  AI-axis view.
 
 * Fixed kernel points missing from the gfx1250 roofline plot.
 
