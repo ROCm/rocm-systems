@@ -174,9 +174,7 @@ def test_jax_backend_skips_when_python_tier_unavailable(monkeypatch):
     jax_backend.JaxBackend().install()
     assert patched == []
     assert any(
-        "ROCTX bindings not found" in str(args[1])
-        for args in warnings
-        if len(args) > 1
+        "ROCTX bindings not found" in str(args[1]) for args in warnings if len(args) > 1
     )
 
 
