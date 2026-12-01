@@ -2224,6 +2224,51 @@ TEST(ConfigLoaderTest, SerializedHotHookPluginKeepsSharedPoolAcrossProductionTop
   soc->for_each_cp([](auto *cp) { EXPECT_EQ(cp->dispatch_threads(), 8u); });
 }
 
+TEST(ConfigLoaderTest, LoadGfx10RadeonConfigs) {
+  struct RadeonConfig {
+    const char *file;
+    const char *name;
+    rocjitsu::IsaFamily arch;
+    uint32_t device_id;
+    uint64_t unique_id;
+    uint32_t shader_engines;
+    uint32_t active_cus_per_engine;
+  };
+  for (const auto &gpu : {
+           RadeonConfig{"gfx1010_rx5700xt.json", "AMD Radeon RX 5700 XT",
+                        rocjitsu::IsaFamily::Rdna1, 0x731f, 0, 2, 20},
+           RadeonConfig{"gfx1030_rx6800xt.json", "AMD Radeon RX 6800 XT",
+                        rocjitsu::IsaFamily::Rdna2, 0x73bf, 9855699088316979383ULL, 4, 18},
+       }) {
+    SCOPED_TRACE(gpu.file);
+    config::LoadedConfig loaded;
+    ASSERT_TRUE(test::load_valid_config(test::config_path(gpu.file), loaded));
+    const auto &device = loaded.device;
+    EXPECT_EQ(device.device_id, gpu.device_id);
+    EXPECT_EQ(device.unique_id, gpu.unique_id);
+    EXPECT_EQ(device.marketing_name, gpu.name);
+    EXPECT_EQ(device.num_shader_engines, gpu.shader_engines);
+    EXPECT_EQ(device.num_shader_arrays_per_engine, 2u);
+    EXPECT_EQ(device.num_cu_per_sh, 10u);
+    EXPECT_EQ(device.simd_per_cu, 2u);
+    EXPECT_EQ(device.simd_count, 2u * gpu.shader_engines * gpu.active_cus_per_engine);
+
+    ASSERT_NE(loaded.soc(), nullptr);
+    EXPECT_EQ(loaded.soc()->arch(), gpu.arch);
+    ASSERT_EQ(loaded.soc()->num_xcds(), 1u);
+    const auto *xcd = loaded.soc()->xcd(0);
+    ASSERT_EQ(xcd->num_shader_engines(), gpu.shader_engines);
+    for (uint32_t se = 0; se < gpu.shader_engines; ++se) {
+      const auto *engine = xcd->shader_engine(se);
+      ASSERT_EQ(engine->num_compute_units(), gpu.active_cus_per_engine);
+      // The RX 6800 XT capture does not identify the fused CU positions.
+      for (const auto *cu : engine->compute_units()) {
+        EXPECT_EQ(cu->cus_per_shader_array(), gpu.active_cus_per_engine == 20u ? 10u : 0u);
+      }
+    }
+  }
+}
+
 TEST(ConfigLoaderTest, LoadRdnaKmdConfigs) {
   config::LoadedConfig rdna4;
   ASSERT_TRUE(test::load_valid_config(CONFIG_DIR_PATH + "/gfx1201_r9700.json", rdna4));
@@ -8867,6 +8912,43 @@ TEST_P(LocalGfx10CheckpointTest, OrdinaryWaveResumesWithItsShaderState) {
   restored_cu->step();
   EXPECT_EQ(wave->pc, pc + 4);
   EXPECT_EQ(restored_cu->read_sgpr(wave->sgpr_alloc().base + 3), m0);
+}
+
+TEST_P(LocalGfx10CheckpointTest, RestoresWave64SharedVgprsInTheSecondRegisterBlock) {
+  auto *cu = source->soc->xcd(0)->shader_engine(0)->compute_unit(0);
+  // Keep the first block occupied through restore.
+  ASSERT_NE(cu->dispatch_wf(0, 0x1000, 16, 16, 64), nullptr);
+  constexpr uint32_t private_count = 16, shared_count = 120;
+  auto *wave = cu->dispatch_wf(0, 0x1000, 16, private_count + shared_count, 64);
+  ASSERT_NE(wave, nullptr);
+  wave->set_shared_vgpr_count(shared_count);
+  const auto slot = wave->wf_id();
+  const auto base = wave->vgpr_alloc().base;
+  ASSERT_EQ(base, cu->vgpr_allocation_block_size());
+  const auto last_private = base + private_count - 1;
+  const auto first_shared = last_private + 1;
+  const auto last_shared = first_shared + shared_count - 1;
+  cu->write_vgpr(last_private, 5, 11);
+  cu->write_vgpr(last_private, 37, 22);
+  cu->write_vgpr(first_shared, 5, 33);
+  cu->write_vgpr(last_shared, 37, 44);
+
+  ASSERT_EQ(rj_vm_save_checkpoint(source.get(), checkpoint.path().c_str(), 0),
+            ROCJITSU_STATUS_SUCCESS);
+  ASSERT_NO_FATAL_FAILURE(restore());
+  cu = restored->soc->xcd(0)->shader_engine(0)->compute_unit(0);
+  wave = cu->wf(slot);
+  ASSERT_NE(wave, nullptr);
+  ASSERT_EQ(wave->vgpr_alloc().base, base);
+  EXPECT_EQ(wave->shared_vgprs().count, shared_count);
+  EXPECT_EQ(cu->read_vgpr(last_private, 5), 11u);
+  EXPECT_EQ(cu->read_vgpr(last_private, 37), 22u);
+  EXPECT_EQ(cu->read_vgpr(first_shared, 37), 33u);
+  EXPECT_EQ(cu->read_vgpr(last_shared, 5), 44u);
+  cu->write_vgpr(first_shared, 37, 55);
+  EXPECT_EQ(cu->read_vgpr(first_shared, 5), 55u);
+  cu->write_vgpr(last_shared, 5, 66);
+  EXPECT_EQ(cu->read_vgpr(last_shared, 37), 66u);
 }
 
 TEST_P(LocalGfx10CheckpointTest, ProcessOwnedWavePreservesLastCheckpoint) {

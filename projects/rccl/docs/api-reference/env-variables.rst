@@ -1799,8 +1799,8 @@ threshold table introduced for gfx1250.
     * - | ``RCCL_DDA_LL128_RS_THREADS``
         | Threads per block for the batched gfx1250 DDA fabric LL128
           ``ncclReduceScatter`` kernel. When ``0`` (default), resolved from
-          ``ddaRsLL128Threads`` in the arch table: the gfx1250 table uses 256
-          threads on every partition but DPX, and every other case uses 512.
+          ``ddaRsLL128Threads`` in the arch table: the gfx1250 tables use 256
+          threads, and every other case uses 512.
           Values that are not a multiple of 32 from 32 to 512 are ignored. The
           peer-parallel kernel sizes its own block, a warp per rank, up to 512
           threads.
@@ -1815,6 +1815,14 @@ threshold table introduced for gfx1250.
       - | ``-1``: Resolved from the per-arch table at runtime (default).
         | ``0``: Use the batched kernel at every size.
         | ``N`` (bytes): Use the peer-parallel kernel up to ``N``, overriding the table.
+
+    * - | ``RCCL_DDA_AR_TREE_KERNEL_COPY_MAX_BYTES``
+        | Largest single-node DDA IPC ``ncclAllReduce`` message in bytes on the tree
+          path (above 256 KiB) whose kernel copies the send buffer into the DDA
+          scratch itself. Larger tree messages copy it before the kernel launch.
+      - | ``-1``: Resolved from the per-arch table at runtime (default; 4 MiB on gfx942 and gfx950).
+        | ``0``: Copy before the launch at every tree size.
+        | ``N`` (bytes): Copy in the kernel up to ``N``, overriding the table.
 
     * - | ``RCCL_DDA_BC_MAX_BLOCKS``
         | Lowers the per-rank block budget of the DDA Broadcast kernels. The

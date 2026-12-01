@@ -552,7 +552,7 @@ ncclResult_t rcclOverrideChannels(struct ncclComm* comm, ncclFunc_t coll, size_t
     return ncclSuccess;
   }
 
-  if ((comm->nRanks == comm->nNodes) && !IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx1151")) {
+  if ((comm->nRanks == comm->nNodes) && !rcclIsGfx1151Gfx117x(comm->topo->nodes[GPU].nodes[0].gpu.gcn)) {
     INFO(NCCL_TUNING, "RCCL tuning model channel thresholds not applied for single GPU per node case");
     return ncclSuccess;
   }
@@ -1544,6 +1544,11 @@ size_t rcclDdaFabricRsLL128PeerMaxBytes(const ncclComm* comm) {
   const size_t nRanks = (size_t)std::max(comm->nRanks, 0);
   const size_t shard = std::max(table->ddaRsLL128PeerMaxShard, nRanks * table->ddaRsLL128PeerMaxShardPerRank);
   return std::min(nRanks * shard, table->ddaRsLL128PeerMaxBytes);
+}
+
+size_t rcclDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm) {
+  const rcclArchThresholds* table = extAlgoArchTable(comm);
+  return table != nullptr ? table->ddaArTreeKernelCopyMaxBytes : 0;
 }
 
 // Widest window any enabled DDA tier can serve for this collective. The entry

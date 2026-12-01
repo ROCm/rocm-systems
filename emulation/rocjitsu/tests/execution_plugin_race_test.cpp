@@ -2427,11 +2427,8 @@ TEST_F(Gfx1250CounterCapacityRaceTest, PartialDscntWaitCountsDsNop) {
   EXPECT_EQ(event_status(read), EventStatus::WAVE_COMPLETE);
 }
 
-// A buffer instruction whose descriptor TYPE is not 0 is ignored (CDNA5 ISA
-// 9.6). The detector gives it no LOADcnt slot, whether EXEC is active or zero,
-// so it proves no older load complete; if hardware still counted it, that only
-// keeps the older load pending longer. A valid buffer load takes a slot in both
-// cases.
+// TYPE mismatch suppresses a buffer load's data effects (CDNA5 ISA 9.6),
+// while its ordered LOADcnt slot still participates in admission and waits.
 TEST_F(Gfx1250CounterCapacityRaceTest, BufferLoadFillsLoadcnt) {
   vmem_load(0, /*vgpr=*/0);
   for (int index = 0; index < kCapacity - 1; ++index) {
@@ -2441,13 +2438,13 @@ TEST_F(Gfx1250CounterCapacityRaceTest, BufferLoadFillsLoadcnt) {
   EXPECT_FALSE(vgpr_read(0, 0));
 }
 
-TEST_F(Gfx1250CounterCapacityRaceTest, IgnoredBufferLoadDoesNotFillLoadcnt) {
+TEST_F(Gfx1250CounterCapacityRaceTest, TypeMismatchedBufferLoadFillsLoadcnt) {
   vmem_load(0, /*vgpr=*/0);
   for (int index = 0; index < kCapacity - 1; ++index) {
     vmem_load(0, /*vgpr=*/1);
   }
   ASSERT_NO_FATAL_FAILURE(buffer_load(0, /*vgpr=*/2, /*type=*/2));
-  EXPECT_TRUE(vgpr_read(0, 0));
+  EXPECT_FALSE(vgpr_read(0, 0));
 }
 
 TEST_F(Gfx1250CounterCapacityRaceTest, ExecZeroBufferLoadFillsLoadcnt) {
@@ -2459,13 +2456,13 @@ TEST_F(Gfx1250CounterCapacityRaceTest, ExecZeroBufferLoadFillsLoadcnt) {
   EXPECT_FALSE(vgpr_read(0, 0));
 }
 
-TEST_F(Gfx1250CounterCapacityRaceTest, ExecZeroIgnoredBufferLoadDoesNotFillLoadcnt) {
+TEST_F(Gfx1250CounterCapacityRaceTest, ExecZeroTypeMismatchedBufferLoadFillsLoadcnt) {
   vmem_load(0, /*vgpr=*/0);
   for (int index = 0; index < kCapacity - 1; ++index) {
     vmem_load(0, /*vgpr=*/1);
   }
   ASSERT_NO_FATAL_FAILURE(buffer_load(0, /*vgpr=*/2, /*type=*/2, /*exec=*/0));
-  EXPECT_TRUE(vgpr_read(0, 0));
+  EXPECT_FALSE(vgpr_read(0, 0));
 }
 
 TEST_F(Gfx1250CounterCapacityRaceTest, PartialLoadcntWaitCountsExecZeroBufferLoad) {
@@ -2475,11 +2472,55 @@ TEST_F(Gfx1250CounterCapacityRaceTest, PartialLoadcntWaitCountsExecZeroBufferLoa
   EXPECT_FALSE(vgpr_read(0, 0));
 }
 
-TEST_F(Gfx1250CounterCapacityRaceTest, PartialLoadcntWaitDoesNotCountIgnoredExecZeroBufferLoad) {
+TEST_F(Gfx1250CounterCapacityRaceTest, PartialLoadcntWaitCountsTypeMismatchedExecZeroBufferLoad) {
   vmem_load(0, /*vgpr=*/0);
   ASSERT_NO_FATAL_FAILURE(buffer_load(0, /*vgpr=*/2, /*type=*/2, /*exec=*/0));
   wait_loadcnt(0, 1);
+  EXPECT_FALSE(vgpr_read(0, 0));
+}
+
+TEST_F(Gfx1250CounterCapacityRaceTest, TypeMismatchedBufferLoadHoldsALoadcntSlot) {
+  vmem_load(0, /*vgpr=*/0);
+  for (int index = 0; index < kCapacity - 2; ++index) {
+    vmem_load(0, /*vgpr=*/1);
+  }
+  ASSERT_NO_FATAL_FAILURE(buffer_load(0, /*vgpr=*/2, /*type=*/2));
+  vmem_load(0, /*vgpr=*/1);
+  EXPECT_FALSE(vgpr_read(0, 0));
+}
+
+TEST_F(Gfx1250CounterCapacityRaceTest, ExecZeroTypeMismatchedBufferLoadHoldsALoadcntSlot) {
+  vmem_load(0, /*vgpr=*/0);
+  for (int index = 0; index < kCapacity - 2; ++index) {
+    vmem_load(0, /*vgpr=*/1);
+  }
+  ASSERT_NO_FATAL_FAILURE(buffer_load(0, /*vgpr=*/2, /*type=*/2, /*exec=*/0));
+  vmem_load(0, /*vgpr=*/1);
+  EXPECT_FALSE(vgpr_read(0, 0));
+}
+
+TEST_F(Gfx1250CounterCapacityRaceTest, PartialLoadcntWaitCountsTypeMismatchedBufferLoad) {
+  vmem_load(0, /*vgpr=*/0);
+  ASSERT_NO_FATAL_FAILURE(buffer_load(0, /*vgpr=*/2, /*type=*/2));
+  wait_loadcnt(0, 1);
+  EXPECT_FALSE(vgpr_read(0, 0));
+}
+
+TEST_F(Gfx1250CounterCapacityRaceTest,
+       PartialLoadcntWaitAllowingTypeMismatchedLoadKeepsOldestPending) {
+  vmem_load(0, /*vgpr=*/0);
+  ASSERT_NO_FATAL_FAILURE(buffer_load(0, /*vgpr=*/2, /*type=*/2));
+  wait_loadcnt(0, 2);
   EXPECT_TRUE(vgpr_read(0, 0));
+}
+
+TEST_F(Gfx1250CounterCapacityRaceTest, TypeMismatchedBufferLoadHasSlotWithoutRegisterDependency) {
+  ASSERT_TRUE(race_state(0).getWaveMemoryEvents().empty());
+  ASSERT_NO_FATAL_FAILURE(buffer_load(0, /*vgpr=*/2, /*type=*/2));
+  EXPECT_EQ(race_state(0).getWaveMemoryEvents().size(), 1u);
+  EXPECT_FALSE(vgpr_read(0, 2));
+  wait_loadcnt(0, 0);
+  EXPECT_FALSE(race_state(0).hasPendingCounter(WaitCounterType::LOADCNT));
 }
 
 // Transfers that move no data still take a TENSORcnt slot.
@@ -3155,6 +3196,18 @@ TEST_F(ExitedWaveRaceTest, WorkgroupBarrierRetiresImplicitlyWaitedWrite) {
 TEST_F(ExitedWaveRaceTest, ExitAloneDoesNotOrderTheWritersLdsAccess) {
   write_and_exit(/*wait=*/false);
   EXPECT_TRUE(ds_read(0, 64));
+}
+
+TEST_F(ExitedWaveRaceTest, LastWaveReleasesCompletedPeerHistory) {
+  const std::weak_ptr<WaveRaceState> history =
+      static_cast<RaceWavefrontState *>(waves[1]->plugin_state(0))->race_state;
+  write_and_exit(/*wait=*/false);
+  ASSERT_FALSE(history.expired());
+  EXPECT_TRUE(history.lock()->getWaveMemoryEvents().empty());
+  EXPECT_EQ(history.lock()->getDetector()->liveLdsWriteEvents(), 1u);
+  EXPECT_TRUE(ds_read(0, 64));
+  waves[0]->end();
+  EXPECT_TRUE(history.expired());
 }
 
 TEST_F(ExitedWaveRaceTest, ExitWaitAlsoCompletesTensorDmaBeforeTheWorkgroupBarrier) {
@@ -4092,10 +4145,59 @@ TEST(RaceDetectorPluginTest, OversizedWorkgroupReportsFailureBeforeRetainingDete
   EXPECT_TRUE(wavefront->instruction_execution_failed());
   EXPECT_STREQ(wavefront->instruction_execution_error_detail(),
                "race detector workgroup exceeds wave capacity");
-  EXPECT_EQ(race->retainedWorkgroupCount(), 0u);
+  EXPECT_FALSE(wavefront->has_plugin_state(race->slot_index()));
 }
 
-TEST(RaceDetectorPluginTest, CompletedWorkgroupReleasesOnlyItsDetector) {
+TEST(RaceDetectorPluginTest, CancelledWorkgroupReleasesDetector) {
+  PluginFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/2));
+  f.plugin_group_ = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto plugin = std::make_unique<RaceDetectorPlugin>();
+  auto *race = plugin.get();
+  ASSERT_TRUE(f.plugin_group_->add(std::move(plugin)));
+  f.soc->set_plugin_group(f.plugin_group_);
+  f.plugin_group_->onInit();
+
+  std::array<Wavefront *, 2> slots{};
+  for (uint32_t attempt = 0; attempt < 3; ++attempt) {
+    SCOPED_TRACE(attempt);
+    std::array<Wavefront *, 2> waves{};
+    for (size_t w = 0; w < waves.size(); ++w) {
+      waves[w] = f.cu()->dispatch_wf(/*wg_id=*/0, /*pc=*/0, /*sgprs=*/104, /*vgprs=*/256);
+      ASSERT_NE(waves[w], nullptr);
+      waves[w]->set_dispatch_id(1);
+      if (attempt != 0) {
+        EXPECT_EQ(waves[w], slots[w]);
+      }
+    }
+    slots = waves;
+    f.cu()->begin_workgroup(1, 0, waves.size());
+    f.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 256, 104, waves);
+    const auto *state =
+        static_cast<RaceWavefrontState *>(waves[0]->plugin_state(race->slot_index()));
+    const std::weak_ptr<WaveRaceState> detector = state->race_state;
+    EXPECT_FALSE(detector.expired());
+    EXPECT_TRUE(state->race_state->getWaveMemoryEvents().empty());
+
+    // Cover all-cancelled, mixed halt/cancel, and all-halted workgroups using
+    // the same logical identity and physical slots on every attempt.
+    if (attempt != 0) {
+      waves[0]->halt(Wavefront::CpCompletionNotice::Suppress);
+      EXPECT_FALSE(detector.expired());
+    }
+    if (attempt == 2)
+      waves[1]->halt(Wavefront::CpCompletionNotice::Suppress);
+    else
+      f.cu()->abort_workgroup(/*dispatch_id=*/1, /*wg_id=*/0);
+    for (auto *wave : waves) {
+      EXPECT_TRUE(wave->is_halted());
+      EXPECT_FALSE(wave->has_plugin_state(race->slot_index()));
+    }
+    EXPECT_TRUE(detector.expired());
+  }
+}
+
+TEST(RaceDetectorPluginTest, TerminalWavesReleaseOnlyTheirWorkgroupDetector) {
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/3));
   PluginSinkConfig sink_config;
@@ -4114,6 +4216,9 @@ TEST(RaceDetectorPluginTest, CompletedWorkgroupReleasesOnlyItsDetector) {
   ASSERT_NE(first, nullptr);
   ASSERT_NE(second, nullptr);
   ASSERT_NE(next_dispatch, nullptr);
+  first->set_dispatch_id(1);
+  second->set_dispatch_id(1);
+  next_dispatch->set_dispatch_id(2);
   first->set_exec(1u);
   second->set_exec(1u);
   next_dispatch->set_exec(1u);
@@ -4129,11 +4234,18 @@ TEST(RaceDetectorPluginTest, CompletedWorkgroupReleasesOnlyItsDetector) {
   f.plugin_group_->onAmdgpuWorkgroupDispatched(/*dispatch_id=*/2, /*wg_id=*/0,
                                                /*physical_vgpr_count=*/256,
                                                /*physical_sgpr_count=*/104, next_dispatch_waves);
-  EXPECT_EQ(race->retainedWorkgroupCount(), 3u);
+  const auto observe = [&](Wavefront *wave) -> std::weak_ptr<WaveRaceState> {
+    return static_cast<RaceWavefrontState *>(wave->plugin_state(race->slot_index()))->race_state;
+  };
+  const std::weak_ptr<WaveRaceState> first_detector = observe(first);
+  const std::weak_ptr<WaveRaceState> second_detector = observe(second);
+  const std::weak_ptr<WaveRaceState> next_dispatch_detector = observe(next_dispatch);
 
   // Workgroup 0 of dispatch 2 keeps its detector.
-  f.plugin_group_->onAmdgpuWorkgroupCompleted(/*dispatch_id=*/1, /*wg_id=*/0);
-  EXPECT_EQ(race->retainedWorkgroupCount(), 2u);
+  first->halt();
+  EXPECT_TRUE(first_detector.expired());
+  EXPECT_FALSE(second_detector.expired());
+  EXPECT_FALSE(next_dispatch_detector.expired());
 
   // The other workgroup of the dispatch still detects a read before its load
   // completes.
@@ -4154,10 +4266,35 @@ TEST(RaceDetectorPluginTest, CompletedWorkgroupReleasesOnlyItsDetector) {
   EXPECT_NE(sink.str().find("RACE "), std::string::npos);
 
   const std::string summary = race->getSummary();
-  f.plugin_group_->onAmdgpuWorkgroupCompleted(/*dispatch_id=*/1, /*wg_id=*/1);
-  f.plugin_group_->onAmdgpuWorkgroupCompleted(/*dispatch_id=*/2, /*wg_id=*/0);
-  EXPECT_EQ(race->retainedWorkgroupCount(), 0u);
+  second->halt();
+  EXPECT_TRUE(second_detector.expired());
+  EXPECT_FALSE(next_dispatch_detector.expired());
+  next_dispatch->halt();
+  EXPECT_TRUE(next_dispatch_detector.expired());
   EXPECT_EQ(race->getSummary(), summary);
+}
+
+TEST(RaceDetectorPluginTest, DestroyingResidentWavesReleasesDetector) {
+  PluginFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/2));
+  f.plugin_group_ = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto plugin = std::make_unique<RaceDetectorPlugin>();
+  const auto *race = plugin.get();
+  ASSERT_TRUE(f.plugin_group_->add(std::move(plugin)));
+  f.soc->set_plugin_group(f.plugin_group_);
+  f.plugin_group_->onInit();
+  std::array<Wavefront *, 2> waves{};
+  for (auto &wave : waves) {
+    wave = f.cu()->dispatch_wf(0, 0, 104, 256);
+    ASSERT_NE(wave, nullptr);
+  }
+  f.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 256, 104, waves);
+  const std::weak_ptr<WaveRaceState> detector =
+      static_cast<RaceWavefrontState *>(waves[0]->plugin_state(race->slot_index()))->race_state;
+  EXPECT_FALSE(detector.expired());
+  f.engine.reset();
+  // The plugin group is still alive; it must not own the destroyed waves' detector.
+  EXPECT_TRUE(detector.expired());
 }
 
 TEST(RaceDetectorPluginTest, SchedulerReleasesDetectorsAcrossWaveSlotReuse) {
@@ -4185,26 +4322,33 @@ TEST(RaceDetectorPluginTest, SchedulerReleasesDetectorsAcrossWaveSlotReuse) {
     explicit LifetimeObserver(RaceDetectorPlugin &race)
         : ExecutionPlugin("detector_lifetime"), race_(race) {}
 
-    void onAmdgpuWorkgroupDispatched(uint32_t, uint32_t, uint32_t, uint32_t,
+    void onAmdgpuWorkgroupDispatched(uint32_t dispatch, uint32_t workgroup, uint32_t, uint32_t,
                                      std::span<Wavefront *> waves) override {
       ++dispatched;
-      const size_t retained = race_.retainedWorkgroupCount();
-      EXPECT_EQ(retained, dispatched - completed);
-      peak_retained = std::max(peak_retained, retained);
+      const auto *state =
+          static_cast<RaceWavefrontState *>(waves.front()->plugin_state(race_.slot_index()));
+      detectors.emplace(std::pair{dispatch, workgroup}, state->race_state);
+      peak_retained = std::max(peak_retained, retained());
       for (auto *wave : waves) {
         ++slot_uses[wave];
       }
     }
 
-    void onAmdgpuWorkgroupCompleted(uint32_t, uint32_t) override {
+    void onAmdgpuWorkgroupCompleted(uint32_t dispatch, uint32_t workgroup) override {
       ++completed;
-      EXPECT_EQ(race_.retainedWorkgroupCount(), dispatched - completed);
+      EXPECT_TRUE(detectors.at({dispatch, workgroup}).expired());
+    }
+
+    size_t retained() const {
+      return std::ranges::count_if(detectors,
+                                   [](const auto &entry) { return !entry.second.expired(); });
     }
 
     uint32_t dispatched = 0;
     uint32_t completed = 0;
     size_t peak_retained = 0;
     std::map<Wavefront *, uint32_t> slot_uses;
+    std::map<std::pair<uint32_t, uint32_t>, std::weak_ptr<WaveRaceState>> detectors;
 
   private:
     RaceDetectorPlugin &race_;
@@ -4228,7 +4372,7 @@ TEST(RaceDetectorPluginTest, SchedulerReleasesDetectorsAcrossWaveSlotReuse) {
     ASSERT_TRUE(f.plugin_group_->add(std::move(plugin)));
     auto observer = std::make_unique<LifetimeObserver>(*race);
     LifetimeObserver *lifetime = observer.get();
-    // Observe counts after the race plugin processes each lifecycle callback.
+    // Observe ownership after the race plugin installs each workgroup's state.
     ASSERT_TRUE(f.plugin_group_->add(std::move(observer)));
     f.soc->set_plugin_group(f.plugin_group_);
     f.plugin_group_->onInit();
@@ -4239,7 +4383,7 @@ TEST(RaceDetectorPluginTest, SchedulerReleasesDetectorsAcrossWaveSlotReuse) {
     const uint32_t code[] = {S_NOP, load[0], load[1], read[0], S_ENDPGM};
     const uint64_t kernel = f.write_kernel(0x1000, code, std::size(code));
     test::AqlQueue queue(f.mem, f.cp());
-    EXPECT_EQ(race->retainedWorkgroupCount(), 0u);
+    EXPECT_EQ(lifetime->retained(), 0u);
 
     std::string previous_output;
     std::string previous_summary;
@@ -4256,7 +4400,7 @@ TEST(RaceDetectorPluginTest, SchedulerReleasesDetectorsAcrossWaveSlotReuse) {
       ASSERT_EQ(lifetime->completed, dispatch * 4);
       EXPECT_EQ(register_probe->probed_waves, dispatch * 8);
       EXPECT_EQ(lifetime->peak_retained, 2u);
-      EXPECT_EQ(race->retainedWorkgroupCount(), 0u);
+      EXPECT_EQ(lifetime->retained(), 0u);
       EXPECT_TRUE(f.cu(0)->is_idle());
       EXPECT_TRUE(f.cu(1)->is_idle());
       ASSERT_EQ(lifetime->slot_uses.size(), 4u);
@@ -4752,7 +4896,8 @@ TEST(RaceDetectorPluginTest, OnlySuccessfulRdna2EndpgmCompletesTheLegacyWaitCoun
   for (int i : {0, 1, 2}) {
     auto &wave = *waves[i];
     auto *state = static_cast<RaceWavefrontState *>(wave.plugin_state(race->slot_index()));
-    auto *logical = state->race_state;
+    // Inspect the counter history after the terminal hook releases the wave state.
+    std::shared_ptr<WaveRaceState> logical = state->race_state;
     const std::array<uint32_t, 1> nop{0xbf800000};
     for (auto counter : counters) {
       logical->registerEvent(InstructionSnapshot{wave.pc, nop}, MemoryEventType::GLOBAL_TO_VGPR,
@@ -5079,7 +5224,7 @@ TEST(RaceDetectorPluginTest, Rdna2CounterOnlyIssuesKeepBoundedHistory) {
         return;
       }
       auto *wave =
-          static_cast<RaceWavefrontState *>(wf.plugin_state(race.slot_index()))->race_state;
+          static_cast<RaceWavefrontState *>(wf.plugin_state(race.slot_index()))->race_state.get();
       EXPECT_TRUE(wave->getWaveMemoryEvents().empty());
       EXPECT_LE(wave->getDetector()->events().size(), EventRegistry::kTrimAttemptInterval);
       saw_marker = true;
@@ -9326,6 +9471,87 @@ TEST(RaceDetectorPluginTest, Gfx11FlatVmemReplacementUsesTheWritebackClassAndWri
       wf->set_address_space({});
       cu->set_gpu_vm(nullptr);
       wf->halt();
+    }
+  }
+}
+
+TEST(RaceDetectorPluginTest, Gfx10WaitAndRaceChecksFollowSharedVgprLanes) {
+  enum Access { Read, Write, ReadLowAfterD16, ReadLowAfterD16Hi };
+  struct Case {
+    Access access;
+    uint8_t reg, producer_lane, consumer_lane;
+    bool wait, hazard;
+  };
+  // The 64-bit load to v[15:16] straddles the private and shared allocations.
+  const Case cases[] = {
+      {Read, 16, 2, 34, false, true},
+      {Write, 16, 34, 2, false, true},
+      {Read, 15, 2, 34, false, false},
+      {Read, 15, 2, 2, false, true},
+      {Read, 16, 2, 35, false, false},
+      {Read, 16, 2, 34, true, false},
+      {ReadLowAfterD16, 16, 2, 34, false, true},
+      {ReadLowAfterD16Hi, 16, 2, 34, false, false},
+  };
+  for (const char *arch : {"rdna1", "rdna2"}) {
+    for (uint32_t shared : {0u, 16u}) {
+      for (const auto &c : cases) {
+        SCOPED_TRACE(testing::Message() << arch << " shared=" << shared << " access=" << c.access
+                                        << " v" << +c.reg << " producer=" << +c.producer_lane
+                                        << " consumer=" << +c.consumer_lane << " wait=" << c.wait);
+        PluginFixture f;
+        ASSERT_NO_FATAL_FAILURE(f.initialize(2, arch, 64, 106, 32));
+        PluginSinkConfig sinks;
+        auto &sink = sinks.emplace<StringSink>();
+        f.plugin_group_ = std::make_shared<ExecutionPluginGroup>(std::move(sinks));
+        ASSERT_TRUE(f.plugin_group_->add(std::make_unique<RaceDetectorPlugin>()));
+        f.soc->set_plugin_group(f.plugin_group_);
+        f.plugin_group_->onInit();
+        auto *cu = f.cu();
+        cu->set_functional_quantum(1);
+        auto *wave = cu->dispatch_wf_at(0, 0, 0x8000, 106, 32, 64, 1);
+        ASSERT_NE(wave, nullptr);
+        ASSERT_NE(wave->vgpr_alloc().base, 0u);
+        wave->set_shared_vgpr_count(shared);
+        wave->set_lds_size(256);
+        std::array waves{wave};
+        f.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 32, 106, waves);
+
+        const bool half = c.access == ReadLowAfterD16 || c.access == ReadLowAfterD16Hi;
+        const auto ds = half ? rdna2::build_ds(c.access == ReadLowAfterD16 ? rdna2::kDsReadU16D16
+                                                                           : rdna2::kDsReadU16D16Hi,
+                                               {.addr = 6, .vdst = 16})
+                             : rdna2::build_ds(rdna2::kDsReadB64, {.addr = 6, .vdst = 15});
+        std::vector<uint32_t> program{ds[0], ds[1],
+                                      c.wait ? 0xbf8cc07fu : 0xbf800000u}; // lgkmcnt(0) or nop
+        if (half) {
+          const auto store =
+              rdna2::build_ds(rdna2::kDsWriteB16, {.offset0 = 8, .addr = 6, .data0 = c.reg});
+          program.insert(program.end(), store.begin(), store.end());
+        } else if (c.access == Read) {
+          program.push_back(rdna2::build_vop1(rdna2::kVMovB32Vop1,
+                                              {.src0 = uint16_t(256 + c.reg), .vdst = 3})[0]);
+        } else {
+          program.push_back(
+              rdna2::build_vop1(rdna2::kVMovB32Vop1, {.src0 = 128, .vdst = c.reg})[0]);
+        }
+        program.push_back(0xbf810000u);
+        f.mem->load_image(reinterpret_cast<const uint8_t *>(program.data()), program.size() * 4,
+                          wave->pc);
+        wave->set_exec(uint64_t{1} << c.producer_lane);
+        ASSERT_TRUE(cu->step());
+        wave->set_exec(uint64_t{1} << c.consumer_lane);
+        f.run_until_idle();
+        ASSERT_TRUE(cu->is_idle());
+        const bool hazard = c.hazard && (shared || c.consumer_lane == c.producer_lane);
+        EXPECT_EQ(cu->memory_wait_diagnostic_count(), unsigned(hazard));
+        EXPECT_EQ(sink.str().find("RACE ") != std::string::npos, hazard) << sink.str();
+        if (hazard) {
+          EXPECT_NE(sink.str().find(std::format("reg={} wave=0 lane={} ", c.reg, c.consumer_lane)),
+                    std::string::npos)
+              << sink.str();
+        }
+      }
     }
   }
 }
