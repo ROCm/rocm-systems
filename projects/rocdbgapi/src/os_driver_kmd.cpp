@@ -1243,7 +1243,7 @@ kmd_driver_t::init_adapter (D3DKMT_HANDLE adapter)
   bool use_adapter = false;
   for (UINT chain_id = 0; chain_id < count.Count; ++chain_id)
     {
-      static constexpr uint16_t PCIE_VENSOR_ID_AMD = 0x1002;
+      static constexpr uint16_t PCIE_VENDOR_ID_AMD = 0x1002;
 
       D3DKMT_QUERY_DEVICE_IDS device_ids {};
       device_ids.PhysicalAdapterIndex = chain_id;
@@ -1257,7 +1257,7 @@ kmd_driver_t::init_adapter (D3DKMT_HANDLE adapter)
       if (m_d3d.api.query_adapter_info (&phys_query_info) != STATUS_SUCCESS)
         return AMD_DBGAPI_STATUS_ERROR_NOT_SUPPORTED;
 
-      if (device_ids.DeviceIds.VendorID == PCIE_VENSOR_ID_AMD)
+      if (device_ids.DeviceIds.VendorID == PCIE_VENDOR_ID_AMD)
         {
           kmd::agent_t agent{ { adapter, create_device.hDevice, chain_id },
                               {} };
