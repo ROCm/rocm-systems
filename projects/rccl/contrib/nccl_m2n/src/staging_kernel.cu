@@ -999,13 +999,51 @@ __device__ __forceinline__ void pipe_copy_unpack_layout_parallel(char* dst_user_
   }
 }
 
+/* One warp per inner run: each run is copied by a whole warp (coalesced),
+ * and the group's warps work on different runs. */
+template <bool Pack>
+__device__ __forceinline__ void pipe_copy_layout_warp(char* staging, char* user, const StagingPipeCopyLayout& layout,
+                                                      size_t byte_start, size_t num_bytes, int warp_group_threads,
+                                                      int thread_in_group) {
+  const size_t inner = layout.innerSize;
+  const size_t first_iter = byte_start / inner;
+  const size_t last_byte = byte_start + num_bytes;
+  const size_t num_iters = (last_byte + inner - 1) / inner - first_iter;
+  const size_t num_warps = (size_t)(warp_group_threads / STAGING_WARP_SIZE);
+  const int lane = thread_in_group % STAGING_WARP_SIZE;
+
+  for (size_t i = (size_t)(thread_in_group / STAGING_WARP_SIZE); i < num_iters; i += num_warps) {
+    const size_t iter = first_iter + i;
+    const size_t user_offset = pipe_layout_offset(layout, iter);
+    const size_t iter_byte_start = iter * inner;
+    const size_t copy_start = (iter_byte_start >= byte_start) ? 0 : (byte_start - iter_byte_start);
+    const size_t copy_end = (iter_byte_start + inner <= last_byte) ? inner : (last_byte - iter_byte_start);
+    char* staging_ptr = staging + (iter_byte_start + copy_start - byte_start);
+    char* user_ptr = user + user_offset + copy_start;
+    if (Pack) {
+      staging_memcpy(staging_ptr, user_ptr, copy_end - copy_start, STAGING_WARP_SIZE, lane);
+    } else {
+      staging_memcpy(user_ptr, staging_ptr, copy_end - copy_start, STAGING_WARP_SIZE, lane);
+    }
+  }
+}
+
+/* Inner runs shorter than this are copied one thread per run. */
+#define PIPE_THREAD_PER_RUN_MAX_BYTES 64
+
+__device__ __forceinline__ bool pipe_use_warp_per_run(const StagingPipeCopyLayout& layout, size_t bytes, int threads) {
+  return bytes / layout.innerSize >= (size_t)(threads / STAGING_WARP_SIZE);
+}
+
 __device__ __forceinline__ void pipe_pack_chunk(char* staging_dst, const char* user_src,
                                                 const StagingPipeCopyLayout& layout, size_t byte_start, size_t bytes,
                                                 int threads, int thread_in_group) {
   if (layout.isContiguous) {
     staging_copy_contig(staging_dst, user_src + layout.baseOffset + byte_start, bytes, threads, thread_in_group);
-  } else if (layout.innerSize < (size_t)threads * STAGING_PARALLEL_INNER_THRESHOLD) {
+  } else if (layout.innerSize < PIPE_THREAD_PER_RUN_MAX_BYTES) {
     pipe_copy_pack_layout_parallel(staging_dst, user_src, layout, byte_start, bytes, threads, thread_in_group);
+  } else if (pipe_use_warp_per_run(layout, bytes, threads)) {
+    pipe_copy_layout_warp<true>(staging_dst, (char*)user_src, layout, byte_start, bytes, threads, thread_in_group);
   } else {
     pipe_copy_pack_layout(staging_dst, user_src, layout, byte_start, bytes, threads, thread_in_group);
   }
@@ -1016,8 +1054,10 @@ __device__ __forceinline__ void pipe_unpack_chunk(char* user_dst, const char* st
                                                   int threads, int thread_in_group) {
   if (layout.isContiguous) {
     staging_copy_contig(user_dst + layout.baseOffset + byte_start, staging_src, bytes, threads, thread_in_group);
-  } else if (layout.innerSize < (size_t)threads * STAGING_PARALLEL_INNER_THRESHOLD) {
+  } else if (layout.innerSize < PIPE_THREAD_PER_RUN_MAX_BYTES) {
     pipe_copy_unpack_layout_parallel(user_dst, staging_src, layout, byte_start, bytes, threads, thread_in_group);
+  } else if (pipe_use_warp_per_run(layout, bytes, threads)) {
+    pipe_copy_layout_warp<false>((char*)staging_src, user_dst, layout, byte_start, bytes, threads, thread_in_group);
   } else {
     pipe_copy_unpack_layout(user_dst, staging_src, layout, byte_start, bytes, threads, thread_in_group);
   }
