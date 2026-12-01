@@ -142,7 +142,9 @@ public:
     return diagnostic_total(&DiagnosticCounters::backing_writes);
   }
   /// Backing reads split by cause; together they sum to backing_read_transactions().
-  /// Fills read a missing line, or part of one, into this L2: the L2's own misses.
+  /// Backing reads issued to fill a line, or part of one, into this L2. Not a count of distinct
+  /// demand misses: every CC read refetches its line, and a read whose transfer fails counts
+  /// again when it is retried.
   uint64_t backing_fill_transactions() const {
     return diagnostic_total(&DiagnosticCounters::backing_fills);
   }

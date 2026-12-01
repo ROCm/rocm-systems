@@ -5334,9 +5334,16 @@ TEST_F(ScalarRamBatchTest, SealedUncachedWidthsCopyOnceWithoutPopulatingCache) {
       std::array<uint32_t, 16> words;
       words.fill(kSentinel);
       const uint64_t before = l2_.backing_read_transactions();
+      const uint64_t uncached_before = l2_.backing_uncached_read_transactions();
+      const uint64_t fills_before = l2_.backing_fill_transactions();
+      const uint64_t atomics_before = l2_.backing_atomic_transactions();
       ASSERT_EQ(l1_.load(kBase, width, words.data(), kVmid, true), Outcome::Complete);
       expect_words(words, width);
       EXPECT_EQ(l2_.backing_read_transactions() - before, 1u);
+      // Width 1 reads through L2Cache::read; wider loads copy in try_read_scalar_ram.
+      EXPECT_EQ(l2_.backing_uncached_read_transactions() - uncached_before, 1u) << width;
+      EXPECT_EQ(l2_.backing_fill_transactions(), fills_before) << width;
+      EXPECT_EQ(l2_.backing_atomic_transactions(), atomics_before) << width;
     }
   }
   EXPECT_TRUE(faults_.empty());
@@ -9252,8 +9259,8 @@ TEST(TranslatedLocalCache, ExactHandlePtePolicyAndFabricBoundaryRefetchOwnerData
   EXPECT_EQ(backing->reads, 8u);
 }
 
-// backing_read_transactions() counts every backing read. Its parts separate the
-// L2's own misses (fills) from reads that bypass it, such as the per-dword UC
+// backing_read_transactions() counts every backing read. Its parts separate reads
+// issued to fill lines from reads that bypass the L2, such as the per-dword UC
 // scalar loads of kernel arguments, and from atomics performed at the backing.
 TEST(L2CacheTest, BackingReadsSplitIntoFillsUncachedReadsAndAtomics) {
   GpuMemory memory("memory");
