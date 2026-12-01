@@ -450,6 +450,14 @@ void MemoryAsyncBatchCopy::LinearMultiTest() {
     auto entry_size = [&](uint32_t e) { return entry_sizes[e % ARRAY_SIZE(entry_sizes)]; };
     const std::string tag = std::to_string(n) + " entries";
 
+    // Each leg's destination is poisoned before the leg and read back whole after it,
+    // so an overrun on any leg, not only device to host, shows up in the slot tails.
+    uint8_t* h_poison = static_cast<uint8_t*>(AllocHost(res, c, total));
+    uint8_t* h_check = static_cast<uint8_t*>(AllocHost(res, c, total));
+    ASSERT_TRUE(h_poison && h_check);
+    memset(h_poison, kPoison, total);
+    ASSERT_TRUE(Stage(res, dev, c.gpu, h_poison, c.cpu, total));
+
     // Host to device.
     {
       hsa_signal_t done;
@@ -462,8 +470,15 @@ void MemoryAsyncBatchCopy::LinearMultiTest() {
           MultiOp(HSA_AMD_MEMORY_COPY_OP_LINEAR, done, c.cpu, m)};
       ASSERT_TRUE(RunBatch(res, ops, done, (tag + " H2D").c_str()));
     }
+    ASSERT_TRUE(Stage(res, h_check, c.cpu, dev, c.gpu, total));
+    for (uint32_t e = 0; e < n; ++e) {
+      const size_t size = entry_size(e);
+      ASSERT_TRUE(IsPoison(h_check + e * kStride + size, kStride - size))
+          << tag << " H2D entry " << e << " wrote past its size";
+    }
 
     // Device to device, then device to host.
+    ASSERT_TRUE(Stage(res, dev2, c.gpu, h_poison, c.cpu, total));
     {
       hsa_signal_t done;
       ASSERT_TRUE(NewSignal(res, 1, &done));
@@ -474,6 +489,12 @@ void MemoryAsyncBatchCopy::LinearMultiTest() {
       std::vector<hsa_amd_memory_copy_op_t> ops = {
           MultiOp(HSA_AMD_MEMORY_COPY_OP_LINEAR, done, c.gpu, m)};
       ASSERT_TRUE(RunBatch(res, ops, done, (tag + " D2D").c_str()));
+    }
+    ASSERT_TRUE(Stage(res, h_check, c.cpu, dev2, c.gpu, total));
+    for (uint32_t e = 0; e < n; ++e) {
+      const size_t size = entry_size(e);
+      ASSERT_TRUE(IsPoison(h_check + e * kStride + size, kStride - size))
+          << tag << " D2D entry " << e << " wrote past its size";
     }
     {
       memset(h_dst, kPoison, total);
@@ -743,6 +764,19 @@ void MemoryAsyncBatchCopy::SwapTest() {
       // The rest of the slot was not part of the swap.
       ASSERT_TRUE(SameBytes(h_out + off + entry_sizes[e], h_a + off + entry_sizes[e],
                             kStride - entry_sizes[e], what + " tail"));
+    }
+
+    // Stage the second buffer back, the same way as the first. Its entries must hold
+    // the first buffer's data, and its tails must be untouched.
+    memset(h_out, 0, total);
+    ASSERT_TRUE(Stage(res, h_out, c.cpu, dev_b, c.gpu, total));
+    for (uint32_t e = 0; e < n; ++e) {
+      const size_t off = e * kStride;
+      const std::string what = "multi-entry swap entry " + std::to_string(e);
+      ASSERT_TRUE(SameBytes(h_out + off, h_a + off, entry_sizes[e], what + " second buffer"));
+      // The rest of the slot was not part of the swap.
+      ASSERT_TRUE(SameBytes(h_out + off + entry_sizes[e], h_b + off + entry_sizes[e],
+                            kStride - entry_sizes[e], what + " second buffer tail"));
     }
   }
 
