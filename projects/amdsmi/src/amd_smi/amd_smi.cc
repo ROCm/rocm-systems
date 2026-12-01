@@ -8106,11 +8106,24 @@ namespace {
 // XGMI link width as HSMP protocol version >= 7 only, but does not enforce it.
 // Older versions would issue an unsupported mailbox command and can leave the
 // out-params untouched while still reporting success.
+// Additionally, even with protocol version 7 the read-back only returns data on
+// Family 1Ah Model 50h-5Fh. On other parts (e.g. Turin) the request is accepted
+// but the firmware just echoes it, so the getters would report 0 as success.
 amdsmi_status_t check_hsmp_proto_ver_ge7() {
   uint32_t hsmp_proto_ver = 0;
   esmi_status_t ret = esmi_hsmp_proto_ver_get(&hsmp_proto_ver);
   if (ret != ESMI_SUCCESS) return amd::smi::esmi_to_amdsmi_status(ret);
   if (hsmp_proto_ver < 7) return AMDSMI_STATUS_NOT_SUPPORTED;
+
+  uint32_t cpu_family = 0;
+  uint32_t cpu_model = 0;
+  amdsmi_status_t status = amdsmi_get_cpu_family(&cpu_family);
+  if (status != AMDSMI_STATUS_SUCCESS) return status;
+  status = amdsmi_get_cpu_model(&cpu_model);
+  if (status != AMDSMI_STATUS_SUCCESS) return status;
+  if (cpu_family != 0x1A || cpu_model < 0x50 || cpu_model > 0x5F)
+    return AMDSMI_STATUS_NOT_SUPPORTED;
+
   return AMDSMI_STATUS_SUCCESS;
 }
 }  // namespace

@@ -9846,8 +9846,9 @@ amdsmi_status_t amdsmi_set_cpu_xgmi_width(amdsmi_processor_handle processor_hand
  * count of lanes: 0 => 4 lanes on family 19h model 10h and 2 lanes on other
  * models, 1 => 8 lanes, 2 => 16 lanes.
  *
- * @note HSMP protocol version 7 or later is required. Returns
- * ::AMDSMI_STATUS_NOT_SUPPORTED for older protocol versions.
+ * @note HSMP protocol version 7 or later is required, and the CPU must be
+ * Family 1Ah Model 50h-5Fh (read-back is not populated by firmware on other
+ * models). Returns ::AMDSMI_STATUS_NOT_SUPPORTED otherwise.
  *
  * @param[in] processor_handle Cpu socket which to query
  *
@@ -9928,8 +9929,9 @@ amdsmi_status_t amdsmi_cpu_apb_disable(amdsmi_processor_handle processor_handle,
  *
  * @platform{cpu_bm}
  *
- * @note HSMP protocol version 7 or later is required. Returns
- * ::AMDSMI_STATUS_NOT_SUPPORTED for older protocol versions.
+ * @note HSMP protocol version 7 or later is required, and the CPU must be
+ * Family 1Ah Model 50h-5Fh (read-back is not populated by firmware on other
+ * models). Returns ::AMDSMI_STATUS_NOT_SUPPORTED otherwise.
  *
  * @param[in] processor_handle Cpu socket which to query
  *
@@ -10027,8 +10029,9 @@ amdsmi_status_t amdsmi_set_cpu_df_pstate_range(amdsmi_processor_handle processor
  *
  * @platform{cpu_bm}
  *
- * @note HSMP protocol version 7 or later is required. Returns
- * ::AMDSMI_STATUS_NOT_SUPPORTED for older protocol versions.
+ * @note HSMP protocol version 7 or later is required, and the CPU must be
+ * Family 1Ah Model 50h-5Fh (read-back is not populated by firmware on other
+ * models). Returns ::AMDSMI_STATUS_NOT_SUPPORTED otherwise.
  *
  * @param[in] processor_handle Cpu socket which to query
  *

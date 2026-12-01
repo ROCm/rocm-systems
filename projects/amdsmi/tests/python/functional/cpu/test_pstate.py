@@ -19,6 +19,26 @@ def _skip_unless_hsmp_writes_allowed(test):
         test.skipTest(f"issues real HSMP writes; set {_HSMP_WRITES_ENV}=1 to run")
 
 
+def _hsmp_readback_unsupported(cpu):
+    """True when the HSMP read-back getters are expected to return NOT_SUPPORTED.
+
+    Read-back needs HSMP protocol >= 7 and Family 1Ah Model 50h-5Fh; on other
+    parts (e.g. Turin) the firmware only echoes the request.
+    """
+    try:
+        proto_ver = amdsmi.amdsmi_get_cpu_hsmp_proto_ver(cpu)
+    except amdsmi.AmdSmiLibraryException:
+        proto_ver = None
+    if proto_ver is not None and proto_ver < 7:
+        return True
+    try:
+        family = amdsmi.amdsmi_get_cpu_family()
+        model = amdsmi.amdsmi_get_cpu_model()
+    except amdsmi.AmdSmiLibraryException:
+        return False
+    return not (family == 0x1A and 0x50 <= model <= 0x5F)
+
+
 class TestCpuPstate(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -223,11 +243,7 @@ class TestCpuPstate(unittest.TestCase):
             with self.common.status_sweep():
                 for i, cpu in enumerate(cpu_handles):
                     msg = f"\t### amdsmi_get_cpu_apb_status(cpu={i}):"
-                    try:
-                        proto_ver = amdsmi.amdsmi_get_cpu_hsmp_proto_ver(cpu)
-                    except amdsmi.AmdSmiLibraryException:
-                        proto_ver = None
-                    if proto_ver is not None and proto_ver < 7:
+                    if _hsmp_readback_unsupported(cpu):
                         with self.assertRaises(amdsmi.AmdSmiLibraryException) as context:
                             amdsmi.amdsmi_get_cpu_apb_status(cpu)
                         self.assertEqual(
@@ -425,11 +441,7 @@ class TestCpuPstate(unittest.TestCase):
             with self.common.status_sweep():
                 for i, cpu in enumerate(cpu_handles):
                     msg = f"\t### amdsmi_get_cpu_df_pstate_range(cpu={i}):"
-                    try:
-                        proto_ver = amdsmi.amdsmi_get_cpu_hsmp_proto_ver(cpu)
-                    except amdsmi.AmdSmiLibraryException:
-                        proto_ver = None
-                    if proto_ver is not None and proto_ver < 7:
+                    if _hsmp_readback_unsupported(cpu):
                         with self.assertRaises(amdsmi.AmdSmiLibraryException) as context:
                             amdsmi.amdsmi_get_cpu_df_pstate_range(cpu)
                         self.assertEqual(
