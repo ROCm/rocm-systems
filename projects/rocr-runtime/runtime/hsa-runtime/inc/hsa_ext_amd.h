@@ -2863,8 +2863,9 @@ typedef struct hsa_amd_memory_copy_op_v2_s {
  * for its type, or completion_signal is invalid: nothing is queued, and
  * @p fail_index is untouched. Also returned, with @p fail_index set, for an
  * entry whose agent cannot service its op type at submission time, for
- * example a broadcast, swap, indirect, or rect op routed to an agent with
- * SDMA disabled.
+ * example a broadcast, indirect, or rect op routed to an agent with SDMA
+ * disabled, or a swap op on an agent with neither an SDMA swap packet nor a
+ * swap shader for its ISA.
  *
  * @retval ::HSA_STATUS_ERROR_OUT_OF_RESOURCES An already-validated entry
  * could not be queued, for example because its num_entries exceeds what the

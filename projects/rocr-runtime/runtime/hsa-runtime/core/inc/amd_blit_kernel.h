@@ -43,7 +43,9 @@
 #ifndef HSA_RUNTIME_CORE_INC_AMD_BLIT_KERNEL_H_
 #define HSA_RUNTIME_CORE_INC_AMD_BLIT_KERNEL_H_
 
+#include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <vector>
 #include <atomic>
@@ -115,9 +117,65 @@ class BlitKernel : public core::Blit {
   virtual void GangLeader(bool gang_leader) override {}
   virtual bool GangLeader() const override { return false; }
 
+  /// @brief The compute-shader blit is the swap fallback wherever the matching
+  /// shader is built for the agent's ISA. Initialize() registers a kernel only
+  /// when its shader exists, so presence is the capability.
+  bool SupportsSwapCopyCommand() const override {
+    return kernels_.count(KernelType::SwapCopy) != 0;
+  }
+
+  /// @brief Submit a batch of swap copy commands. Entries and oversized
+  /// entries are split across dispatches; all of them share @p out_signal.
+  virtual hsa_status_t SubmitSwapCopyCommand(
+      uint32_t num_entries, void* const* addr_a_list, void* const* addr_b_list,
+      const size_t* size_list, std::vector<core::Signal*>& dep_signals,
+      core::Signal& out_signal) override;
+
+  /// Keep the base class' single-pair convenience overload visible; declaring
+  /// the N-entry override above would otherwise hide it for callers holding a
+  /// BlitKernel rather than a core::Blit.
+  using core::Blit::SubmitSwapCopyCommand;
+
   const uint16_t kInvalidPacketHeader = HSA_PACKET_TYPE_INVALID;
 
+  /// Work-items per workgroup in a blit dispatch, and the bytes one work-item
+  /// exchanges in the swap shader's vectorized phase.
+  static constexpr uint32_t kBlitWorkgroupSize = 64;
+  static constexpr uint32_t kSwapBytesPerWorkitem = 16;
+
+  /// Bytes one swap dispatch exchanges. KernelArgs::swap::swap_size is a
+  /// uint32_t, and the bound is rounded down to a multiple of the shader's
+  /// 16-byte chunk so every chunk boundary stays 16-byte aligned - the shader
+  /// splits its grid into a 16-byte phase and a trailing-byte phase, and a
+  /// boundary that was not a multiple of 16 would give the tail of one chunk
+  /// and the head of the next inconsistent phase assignments.
+  /// The shader also forms its byte offset as a 32-bit global_id times the
+  /// chunk size, so the trailing-byte work-items and the workgroup rounding
+  /// are reserved out of the top of the range to keep that product in range.
+  static constexpr size_t kMaxSwapBytesPerDispatch =
+      (size_t(UINT32_MAX) - size_t(kSwapBytesPerWorkitem) *
+                                (kBlitWorkgroupSize + kSwapBytesPerWorkitem - 1)) &
+      ~size_t(kSwapBytesPerWorkitem - 1);
+
+  /// Largest flat work-item index the cap above can produce, after the two
+  /// phases are summed and the grid is rounded up to a whole workgroup.
+  static constexpr size_t kMaxSwapGridSize =
+      ((kMaxSwapBytesPerDispatch / kSwapBytesPerWorkitem + kSwapBytesPerWorkitem - 1 +
+        kBlitWorkgroupSize - 1) /
+       kBlitWorkgroupSize) *
+      kBlitWorkgroupSize;
+
+  static_assert((kMaxSwapGridSize - 1) * uint64_t(kSwapBytesPerWorkitem) <= uint64_t(UINT32_MAX),
+                "swap shader indexes bytes with a 32-bit global_id * chunk product");
+
  private:
+  /// Divides the ring size to give the largest reservation a splittable
+  /// submission may take. Two, so that no reservation ever needs the ring to
+  /// be more than half empty: the ring carries traffic this blit neither
+  /// issued nor can retire, so a reservation sized to the ring would wait on
+  /// that traffic to disappear entirely. See MaxReservationPackets.
+  static constexpr uint32_t kReservationRingDivisor = 2;
+
   union KernelArgs {
     struct __ALIGNED__(16) {
       uint64_t phase1_src_start;
@@ -150,6 +208,12 @@ class BlitKernel : public core::Blit {
       uint32_t fill_value;
       uint32_t num_workitems;
     } fill;
+
+    struct __ALIGNED__(16) {
+      uint64_t addr_a;     // First buffer address
+      uint64_t addr_b;     // Second buffer address
+      uint32_t swap_size;  // Size to swap in bytes
+    } swap;
   };
 
   // Index after which bytes will have been written.
@@ -158,8 +222,19 @@ class BlitKernel : public core::Blit {
     uint64_t bytes;
   };
 
+  /// True when the ring is large enough to hold num_packet packets at once.
+  /// A reservation that fails this can never be satisfied, so the submission
+  /// has to be rejected rather than waited on.
+  ///
+  /// This is the ring's hard limit, which is what a submission that cannot be
+  /// split has to be measured against. A submission that can be split is
+  /// bounded more tightly, by MaxReservationPackets, and a request larger than
+  /// that bound is served by taking several reservations rather than refused.
+  bool ReservationFits(uint32_t num_packet) const;
+
   /// Reserve a slot in the queue buffer. The call will wait until the queue
-  /// buffer has a room.
+  /// buffer has a room. Must only be called for a reservation that satisfies
+  /// ReservationFits.
   uint64_t AcquireWriteIndex(uint32_t num_packet);
 
   /// Update the queue doorbell register with ::write_index. This
@@ -170,6 +245,36 @@ class BlitKernel : public core::Blit {
   void PopulateQueue(uint64_t index, uint64_t code_handle, void* args,
                      uint32_t grid_size_x, hsa_signal_t completion_signal);
 
+  /// Emit BARRIER_AND packets to gate the following dispatch on @p dep_signals.
+  /// Packets are written starting at @p barrier_start_index (one packet per up
+  /// to five dependent signals). Shared by the linear and swap copy submit
+  /// paths. @p completion_signal is attached to the last barrier packet;
+  /// pass a zero handle when a following dispatch carries the signal instead.
+  void SubmitDependentSignalBarriers(uint64_t barrier_start_index,
+                                     std::vector<core::Signal*>& dep_signals,
+                                     hsa_signal_t completion_signal = {0});
+
+  /// Complete a zero-byte copy. Still honors @p dep_signals: @p out_signal is
+  /// only released once they have fired.
+  hsa_status_t SubmitEmptyCopyCommand(std::vector<core::Signal*>& dep_signals,
+                                      core::Signal& out_signal);
+
+  /// Largest reservation, in packets, that a splittable submission may take.
+  ///
+  /// Always at most half the ring, so a reservation never requires the ring to
+  /// be more than half empty. The ring is shared with the agent's other blits
+  /// and with the queue's PM4 path, none of which take reservation_lock_, so a
+  /// reservation that needs the ring empty is not reliably satisfiable at all.
+  /// Never returns zero.
+  uint32_t MaxReservationPackets() const;
+
+  /// Dispatch packets that still fit in one reservation once
+  /// @p num_barrier_packet barrier packets have taken their place in it.
+  /// Bounded by MaxReservationPackets, not by the ring size, so a request
+  /// needing more dispatches than this is split across reservations.
+  /// Never returns zero.
+  uint32_t MaxDispatchesPerReservation(uint32_t num_barrier_packet) const;
+
   KernelArgs* ObtainAsyncKernelCopyArg();
 
   void RecordBlitHistory(uint64_t size, uint64_t index);
@@ -179,6 +284,7 @@ class BlitKernel : public core::Blit {
     CopyAligned,
     CopyMisaligned,
     Fill,
+    SwapCopy,
   };
 
   struct KernelCode {
