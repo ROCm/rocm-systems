@@ -70,16 +70,16 @@ TEST(Gfx950ComparisonTest, MasksDx10ClampTrapstsAndBitExactEmpirical) {
 
     for (const auto &f : formats) {
       SCOPED_TRACE(::testing::Message() << int(semantics) << '/' << f.bits);
-      // Lane 0: sNaN vs 1.0
+      // Lane 0 and lane 63: sNaN vs 1.0 (lane 63 exercises upper-half Wave64 status accumulation)
       // Lane 1: qNaN vs 1.0
       // Lane 2: subnormal vs 1.0
       // Lane 3: subnormal vs +Inf (nonfinite suppresses INPUT_DENORM on MI350X)
-      // Lanes 4..63: 1.0 vs 1.0
+      // Lanes 4..62: 1.0 vs 1.0
       for (int lane = 0; lane < 64; ++lane) {
-        const uint64_t av = lane == 0   ? f.signaling
-                            : lane == 1 ? f.quiet
-                            : lane <= 3 ? f.subnormal
-                                        : f.one;
+        const uint64_t av = (lane == 0 || lane == 63) ? f.signaling
+                            : lane == 1               ? f.quiet
+                            : lane <= 3               ? f.subnormal
+                                                      : f.one;
         const uint64_t bv = lane == 3 ? f.inf : f.one;
         cu->write_vgpr(base, lane, uint32_t(av));
         cu->write_vgpr(base + 1, lane, uint32_t(av >> 32));
@@ -122,7 +122,7 @@ TEST(Gfx950ComparisonTest, MasksDx10ClampTrapstsAndBitExactEmpirical) {
               if (opcode == f.always) {
                 expected = exec_mask;
               } else if (opcode == f.equal || opcode == f.cmpx_eq) {
-                expected = exec_mask & ~0xfULL;
+                expected = exec_mask & ~(0xfULL | (1ULL << 63));
               } else if (opcode == f.less) {
                 // Lanes 2 and 3 have subnormal (or +0 when flushed) < 1.0 / +Inf.
                 expected = exec_mask & 0xcULL;
@@ -135,7 +135,7 @@ TEST(Gfx950ComparisonTest, MasksDx10ClampTrapstsAndBitExactEmpirical) {
 
               uint32_t expected_causes = 0;
               if (reports_mode && !dx10_clamp) {
-                if ((exec_mask & 1ULL) || (clamp && (exec_mask & 2ULL))) {
+                if ((exec_mask & (1ULL | (1ULL << 63))) || (clamp && (exec_mask & 2ULL))) {
                   expected_causes |= RJ_ARITH_EXCEPTION_INVALID;
                 }
                 if (!flush_in && (exec_mask & 4ULL)) {

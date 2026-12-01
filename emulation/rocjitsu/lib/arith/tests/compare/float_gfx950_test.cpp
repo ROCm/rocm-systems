@@ -36,13 +36,16 @@ template <int Bits, int Lanes, typename Call> void check_gfx950_compare(Call cal
   using Mask = WaveMask<Lanes>;
   auto input = make_compare_float_inputs<Bits, Lanes>();
   for (int half = 0; half < (Bits == 16 ? 2 : 1); ++half) {
-    // Lane 0: sNaN vs +normal; Lane 1: qNaN vs +normal;
-    // Lane 2: +subnormal vs +normal; Lane 3: +subnormal vs +Inf (nonfinite suppresses denorm).
+    // Lane 0 and Lanes-1: sNaN vs +normal (Lanes-1 checks upper-half Wave64 status);
+    // Lane 1: qNaN vs +normal; Lane 2: +subnormal vs +normal;
+    // Lane 3: +subnormal vs +Inf (nonfinite suppresses denorm).
     write_compare_operand(input.v, 0, Bits, compare_class_value<Bits>(half ? 1 : 0), half);
+    write_compare_operand(input.v, Lanes - 1, Bits, compare_class_value<Bits>(half ? 1 : 0), half);
     write_compare_operand(input.v, 1, Bits, compare_class_value<Bits>(half ? 0 : 1), half);
     write_compare_operand(input.v, 2, Bits, compare_class_value<Bits>(7), half);
     write_compare_operand(input.v, 3, Bits, compare_class_value<Bits>(7), half);
     write_compare_operand(input.v + 2, 0, Bits, compare_class_value<Bits>(8), half);
+    write_compare_operand(input.v + 2, Lanes - 1, Bits, compare_class_value<Bits>(8), half);
     write_compare_operand(input.v + 2, 1, Bits, compare_class_value<Bits>(8), half);
     write_compare_operand(input.v + 2, 2, Bits, compare_class_value<Bits>(8), half);
     write_compare_operand(input.v + 2, 3, Bits, compare_class_value<Bits>(9), half);
@@ -62,19 +65,20 @@ template <int Bits, int Lanes, typename Call> void check_gfx950_compare(Call cal
       accepted);
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
-      for (int scenario = 0; scenario < (Bits == 64 ? 8 : 10); ++scenario) {
-        Mask exec_mask = scenario == 2 || scenario == 3 ? Mask(2)
-                         : scenario == 4                ? Mask(1)
-                         : scenario == 5                ? Mask(0)
-                         : scenario == 6                ? Mask(4)
-                         : scenario == 7                ? Mask(8)
-                                                        : ~Mask(0);
+      for (int scenario = 0; scenario < (Bits == 64 ? 9 : 11); ++scenario) {
+        Mask exec_mask = scenario == 2 || scenario == 3      ? Mask(2)
+                         : scenario == 4                     ? Mask(1)
+                         : scenario == 5                     ? Mask(0)
+                         : scenario == 6                     ? Mask(4)
+                         : scenario == 7                     ? Mask(8)
+                         : scenario == (Bits == 64 ? 8 : 10) ? (Mask(1) << (Lanes - 1))
+                                                             : ~Mask(0);
         uint64_t mode = scenario == 3 || scenario == 5 ? RJ_ARITH_ALU_CLAMP : 0;
         mode |= RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_B;
         if ((scenario == 1 || scenario == 9) && Bits == 16) {
           mode |= RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B;
         }
-        if (scenario == 8) {
+        if (scenario == 8 && Bits != 64) {
           mode |= dpp_modes[0];
         }
         if (scenario == 9) {

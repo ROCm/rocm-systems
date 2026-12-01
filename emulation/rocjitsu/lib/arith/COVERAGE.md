@@ -205,7 +205,9 @@ No new empirical hardware qualification is claimed for this inherited model.
 Gfx950 (MI350X) FP16/FP32/FP64 comparisons (`V_CMP_*` and `V_CMPX_*`, including
 `F`/`TRU`, VOP3 `CLAMP`, and SDWA) are empirically calibrated across all 16
 predicates in both numeric and `TRAPSTS` reporting modes (`BitExactEmpirical`
-and `Compatibility`). Guest `MODE.DX10_CLAMP == 1` suppresses `TRAPSTS` causes;
+and `Compatibility`). Guest `MODE.DX10_CLAMP == 1` suppresses `TRAPSTS` causes
+(captured on MI350X at `MODE = 0x3f0` with `IEEE = 1`; `0x1f0` with `IEEE = 0`
+follows the same `DX10_CLAMP` gate pending a dedicated `0x1f0` capture);
 `MODE.DX10_CLAMP == 0` (`RJ_ARITH_FP_DX10_CLAMP_OFF`) accumulates `INVALID`
 (signaling NaNs, or any NaN with `CLAMP`) and `INPUT_DENORM` (unflushed finite
 subnormal pairs, suppressed when paired with `±Inf` or `NaN`).
