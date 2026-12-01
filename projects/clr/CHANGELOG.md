@@ -7,7 +7,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 ### Added
 * New HIP APIs
     - Graph Management: added graph and graph-node identifier query APIs.
-      * `hipGraphNodeGetLocalId`returns a graph-local identifier for a graph node.
+      * `hipGraphNodeGetLocalId` returns a graph-local identifier for a graph node.
       * `hipGraphNodeGetToolsId` returns the node identifier used by profiling tools.
       * `hipGraphGetId` returns a graph identifier.
       * `hipGraphExecGetId` returns an executable graph identifier.
@@ -15,11 +15,11 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
       * `hipMemcpyWithAttributesAsync` performs a single asynchronous 1D copy using attributes specified in a `hipMemcpyAttributes` structure without requiring the operation arrays used by `hipMemcpyBatchAsync`.
       * `hipMemcpy3DWithAttributesAsync` performs a single asynchronous 3D copy described by a `hipMemcpy3DBatchOp` structure without requiring the operation list used by `hipMemcpy3DBatchAsync`.
       * `hipArrayGetMemoryRequirements` returns the size and alignment requirements for the memory backing a HIP array.
-      * HIP array API compatibility: added the following APIs for CUDA source compatibility. Sparse arrays and multiplanar arrays are not supported on AMD GPUs; both APIs return `hipErrorNotSupported`.
-        - `hipArrayGetSparseProperties` returns the layout properties of a sparse HIP array in a `hipArraySparseProperties` structure.
-        - `hipArrayGetPlane` returns a format plane of a multiplanar HIP array.
+      * HIP array API compatibility: added the following APIs for CUDA source compatibility. Sparse arrays and multiplanar arrays are not supported on AMD GPUs.
+        - `hipArrayGetSparseProperties` zeroes the output `hipArraySparseProperties` structure and returns `hipErrorNotSupported`.
+        - `hipArrayGetPlane` validates its arguments and returns `hipErrorNotSupported` for valid inputs.
     - Execution affinity: support for execution-affinity queries and CUDA API parity.
-      * `hipDeviceGetExecAffinitySupport` reports whether a device supports a given execution-affinity type and returns the device's CU-masking granularity. `hipExecAffinityTypeCUCount` is always reported as supported. Two HIP-specific extension types, `hipExtExecAffinityTypeGranularityCU` and `hipExtExecAffinityTypeGranularityWGP` report the granularity applied to CU mask.
+      * `hipDeviceGetExecAffinitySupport` reports whether a device supports a given execution-affinity type and returns the device's CU-masking granularity. `hipExecAffinityTypeCUCount` is always reported as supported. Two HIP-specific extension types, `hipExtExecAffinityTypeGranularityCU` and `hipExtExecAffinityTypeGranularityWGP`, report the granularity applied to CU mask.
 
 ### Resolved issues
 
