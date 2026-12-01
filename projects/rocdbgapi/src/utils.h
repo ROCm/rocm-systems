@@ -638,24 +638,35 @@ struct doubly_linked_entry_t : private not_copyable_t
 
   doubly_linked_entry_t (doubly_linked_entry_t &&rhs) noexcept
   {
-    m_next = rhs.m_next;
-    m_prev = rhs.m_prev;
-    m_next->m_prev = this;
-    m_prev->m_next = this;
-    rhs.m_next = rhs.m_prev = nullptr;
+    take_links (rhs);
   }
   doubly_linked_entry_t &operator= (doubly_linked_entry_t &&rhs) noexcept
   {
-    m_next = rhs.m_next;
-    m_prev = rhs.m_prev;
-    m_next->m_prev = this;
-    m_prev->m_next = this;
-    rhs.m_next = rhs.m_prev = nullptr;
+    if (this != &rhs)
+      {
+        dbgapi_assert (!is_inserted () && "already inserted");
+        take_links (rhs);
+      }
     return *this;
   }
 
   doubly_linked_entry_t () = default;
   bool is_inserted () const { return m_prev != nullptr; }
+
+private:
+  /* Take RHS's place in its list, if it is in one.  RHS is left not
+     inserted.  */
+  void take_links (doubly_linked_entry_t &rhs)
+  {
+    if (!rhs.is_inserted ())
+      return;
+
+    m_next = rhs.m_next;
+    m_prev = rhs.m_prev;
+    m_next->m_prev = this;
+    m_prev->m_next = this;
+    rhs.m_next = rhs.m_prev = nullptr;
+  }
 };
 
 } /* namespace detail */
@@ -727,33 +738,17 @@ public:
   }
   doubly_linked_list_t (doubly_linked_list_t &&rhs) noexcept
   {
-    if (rhs.empty ())
-      {
-        m_head.m_prev = &m_head;
-        m_head.m_next = &m_head;
-      }
-    else
-      {
-        m_head = rhs.m_head;
-        m_head.m_next->m_prev = &m_head;
-        m_head.m_prev->m_next = &m_head;
-        m_element_count = rhs.m_element_count;
-      }
+    m_head.m_prev = &m_head;
+    m_head.m_next = &m_head;
+    take_elements (rhs);
   }
 
   doubly_linked_list_t &operator= (doubly_linked_list_t &&rhs) noexcept
   {
-    if (rhs.empty ())
+    if (this != &rhs)
       {
-        m_head.m_prev = &m_head;
-        m_head.m_next = &m_head;
-      }
-    else
-      {
-        m_head = rhs.m_head;
-        m_head.m_next->m_prev = &m_head;
-        m_head.m_prev->m_next = &m_head;
-        m_element_count = rhs.m_element_count;
+        clear ();
+        take_elements (rhs);
       }
     return *this;
   }
@@ -797,6 +792,25 @@ public:
     for (auto it = begin (); it != end ();)
       it = remove (*it);
     dbgapi_assert (m_head.m_prev == &m_head && m_head.m_next == &m_head);
+  }
+
+private:
+  /* Move all of RHS's elements to this list, which must be empty.  RHS is
+     left empty.  */
+  void take_elements (doubly_linked_list_t &rhs)
+  {
+    dbgapi_assert (empty ());
+    if (rhs.empty ())
+      return;
+
+    m_head.m_next = rhs.m_head.m_next;
+    m_head.m_prev = rhs.m_head.m_prev;
+    m_head.m_next->m_prev = &m_head;
+    m_head.m_prev->m_next = &m_head;
+    m_element_count = rhs.m_element_count;
+
+    rhs.m_head.m_next = rhs.m_head.m_prev = &rhs.m_head;
+    rhs.m_element_count = 0;
   }
 };
 
