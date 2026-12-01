@@ -16,7 +16,7 @@ txa.async_load_bw:
 txa.async_load_inst:
   name: TXA Async Load Instruction
   formula: SUM(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: (Instructions + $normUnit)
   description: Number of async load instructions processed by TXA.
 txa.async_store_bw:
   name: TXA Async Store Bandwidth
@@ -26,7 +26,7 @@ txa.async_store_bw:
 txa.async_store_inst:
   name: TXA Async Store Instruction
   formula: SUM(TX_VCA_ASYNC_STORE_WAVEFRONT_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: (Instructions + $normUnit)
   description: Number of async store instructions processed by TXA.
 txa.block_load_inst:
   name: TXA Block Load Instruction
@@ -131,7 +131,7 @@ txa.gl0_store_bw:
 txa.lds_atomics_insts:
   name: LDS Atomics Instructions
   formula: SUM(TX_VCA_LDS_ATOMIC_WAVEFRONTS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: (Instructions + $normUnit)
   description: Number of LDS atomic instructions processed by TXA.
 txa.lds_bw_atomics:
   name: LDS Atomic Bandwidth
@@ -160,12 +160,12 @@ txa.lds_insts:
 txa.lds_load_insts:
   name: LDS Load Instructions
   formula: SUM(TX_VCA_LDS_LOAD_WAVEFRONTS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: (Instructions + $normUnit)
   description: Number of LDS load instructions processed by TXA.
 txa.lds_store_insts:
   name: LDS Store Instructions
   formula: SUM(TX_VCA_LDS_STORE_WAVEFRONTS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: (Instructions + $normUnit)
   description: Number of LDS store instructions processed by TXA.
 txa.req_bus_stall_rate:
   name: TXA Request Bus Stall Rate
@@ -201,12 +201,12 @@ txa.tdm_async_cluster_load_req:
 txa.tdm_async_load_req:
   name: TDM Async Load Requests
   formula: SUM(TX_VCA_TENSOR_ASYNC_LOAD_DMA_REQUEST_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: (Requests + $normUnit)
   description: Number of TDM async load requests processed by TXA.
 txa.tdm_async_store_req:
   name: TDM Async Store Requests
   formula: SUM(TX_VCA_TENSOR_ASYNC_STORE_DMA_REQUEST_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: (Requests + $normUnit)
   description: Number of TDM async store requests processed by TXA.
 txa.tdm_insts:
   name: TDM Instructions

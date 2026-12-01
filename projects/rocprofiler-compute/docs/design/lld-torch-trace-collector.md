@@ -23,6 +23,7 @@ and leaves call-tree construction to analysis.
 | [trace_csv.py](../../src/ml_api_tracing/analyze/trace_csv.py) | Marker and counter file discovery and CSV loading |
 | [pass_matching.py](../../src/ml_api_tracing/analyze/pass_matching.py) | Joining passes, parsing markers, and matching operator calls across passes |
 | [call_tree.py](../../src/ml_api_tracing/analyze/call_tree.py) | Nesting, launcher attachment, traversal, and statistical rollup |
+| [call_tree_walk.py](../../src/ml_api_tracing/analyze/call_tree_walk.py) | Pre-order and post-order walks over call trees that do not use recursion |
 | [output.py](../../src/ml_api_tracing/analyze/output.py) | Operator listing and matched-operator reports, summary table and terminal formatting |
 | [selection.py](../../src/ml_api_tracing/analyze/selection.py) | Matches `--operator` patterns to operators and maps their kernels to dispatches |
 | [torch_trace_collector.cpp](../../src/lib/torch_trace_collector/torch_trace_collector.cpp) | Process-wide callback installation, range lifetime, and launcher debug info |

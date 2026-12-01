@@ -549,8 +549,10 @@ and every other live wave has acquired that completion.
 
 On RDNA and CDNA5 every issued generic `FLAT_*` instruction occupies a
 vector-memory and an LDS counter position, including when EXEC is empty. On
-RDNA1 through RDNA 3.5 a live destination needs sufficient waits on both
-counters. RDNA4 and CDNA5 track the returned lanes by their address domain.
+RDNA1 through RDNA3.5 a nonempty FLAT access whose resolved requests all use
+VMEM needs only the relevant VMEM wait for data completion. LDS requests or
+unresolved addresses require both domains for the whole result. RDNA4 and CDNA5
+track the returned lanes by their address domain.
 For CDNA1–4 the simulator models counter participation and
 result readiness by address domain. The CDNA3 and CDNA4 ISA guides, section
 10.2, describe joint VM and LGKM completion. CDNA hardware qualification is
@@ -569,10 +571,9 @@ Before reading the address operands, neither domain is guaranteed to need a
 counter slot. A full LDS counter followed by a global-only FLAT therefore cannot
 prove an older LDS result complete.
 
-Global and scratch lanes share the VMEM domain. On RDNA1 through RDNA3.5 a FLAT
-result needs both counter waits. On targets with independent completion, each lane
-only waits for the pipeline that returned its result. Functional execution completes
-retryable global/scratch work before accessing LDS.
+Global and scratch lanes share the VMEM domain. On targets with independent
+completion, each lane only waits for the pipeline that returned its result.
+Functional execution completes retryable global/scratch work before accessing LDS.
 LDS validation and interval registration are bounded by the CU backing capacity.
 For RDNA4 FLAT LDS, they also stop at the captured workgroup allocation end,
 retaining only complete memory elements; a lane whose first element does not fit

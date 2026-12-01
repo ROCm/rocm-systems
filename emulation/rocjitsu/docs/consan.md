@@ -177,11 +177,12 @@ original code-object files nor live HSA state.
 
 ## Available analysis
 
-`LdsRaceDetection` is the only implemented analysis. It checks ordinary native
-LDS reads/writes and admitted relaxed LDS atomic accesses at naturally aligned addresses, using the same observations
-for two checks. All supported targets admit ordinary single-range b8, b16, b32,
-b64, b96, and b128: gfx942/gfx950 wave64, gfx1100/gfx1201 wave32 or wave64, and
-gfx1250 wave32.
+`LdsRaceDetection` is the only implemented analysis. It checks ordinary native LDS
+reads/writes, admitted Group-FLAT loads/stores, and admitted relaxed LDS atomics
+at naturally aligned addresses. It uses the same observations for two checks.
+All supported targets admit ordinary single-range b8, b16, b32, b64, b96, and
+b128 native LDS operations on gfx942/gfx950 wave64, gfx1100/gfx1201 wave32 or
+wave64, and gfx1250 wave32.
 
 | Check | What it reports |
 | --- | --- |
@@ -232,7 +233,55 @@ gfx942/gfx950 use the corresponding `ds_write_*` and `ds_read_*` names.
 Access probes capture addresses before an aliased load can overwrite them, record actual byte
 widths and byte immediates, and preserve every guest result word. For b96 the
 range spans three dwords. Its effective start must be 16-byte aligned so the
-range is independent of the launch alignment mode. FLAT forms remain unsupported. The minimum fixed LDS extent remains four bytes.
+range is independent of the launch alignment mode. The minimum fixed LDS extent is four bytes.
+
+On all seven supported target/wave profiles, Group-FLAT B32 loads and stores
+record four-byte LDS ranges. Unsigned and signed halfword loads, D16 low/high
+loads, and low/high halfword stores record two bytes. B64 and B128 loads and
+stores accept two- and four-word data tuples, respectively. They record a single
+eight- or sixteen-byte range. A native access that overlaps any part of the tuple
+can produce a finding. The saved site identifies the Group-FLAT origin and its
+byte width.
+
+Preparation follows the shared-aperture high word through register copies
+into the address VGPR pair. A site is exact when the shared high word is proven
+on every incoming path for every active lane. The probe samples the low word
+before the access, including when a load overwrites an address register, and
+adds the byte displacement. gfx942, gfx950, and gfx1100 use 8-byte instructions.
+gfx1201 and gfx1250 use 12-byte VFLAT instructions with a signed displacement.
+
+The default policy also admits a scalar pointer-high select between a known
+shared high word and either an unknown SGPR or the inline zero used in a
+null-pointer check. Its range and findings are conditional on the shared high
+word being selected. The guest executes the original instruction on either
+branch. If the other arm selects a valid global address, its sampled low word
+can fall outside the LDS allocation. Replay then reports
+`invalid_or_out_of_bounds_effective_range` and marks coverage incomplete.
+
+The default policy also recognizes two local hip-moi specializations,
+`hip_moi::context::lds_load_at<unsigned>` and `lds_store_at<unsigned>`.
+A single kernel calls a uniquely named, sized ELF function with one direct call.
+The straight-line body must preserve the call's return SGPR pair and return to the
+caller's continuation. The matching four-byte read or write must be the body's
+last memory operation. Its condition is the API contract that the pointer
+belongs to this workgroup's LDS. Known non-group address facts take precedence.
+The saved site retains the calling kernel as its owner and identifies the helper
+premise at the original instruction PC. Other specializations, ambiguous
+function symbols and additional calls have no helper-contract qualification.
+
+The original PCs of observed LDS accesses and workgroup barrier completions
+must increase along the executed path through the caller and helper. Replay
+uses those PCs to assign each access to its barrier phase. For example, a
+helper load that executes before a caller barrier must have a lower PC than
+the barrier completion. A helper store that executes before a caller LDS read
+must likewise have a lower PC than that read.
+
+Append `--flat-policy=strict` to the prepare command to observe proven sites
+only. Known global/private accesses and unresolved pointers are excluded under
+both policies. Saved analysis reports the policy, original site offsets,
+conditional premises and exclusion reasons. An unresolved or policy-excluded
+site leaves coverage incomplete. Preparing an entry requires at least one
+observed site. Barrier ordering still requires independent completion evidence.
 
 Two-address native LDS loads and stores support 32- and 64-bit elements.
 One guest instruction produces one occurrence and shares the four sampled
@@ -365,6 +414,53 @@ early closed interval can still confirm an unordered pair after later journal
 loss. Same-instruction store collisions use exact address and lane-mask evidence
 independently of barrier position. Capacity loss is reported separately from
 malformed-evidence integrity issues.
+
+By default, the analyzer reports every observed same-instruction store
+collision. To suppress collisions for an intentional same-value store, replay
+the same capture with `--suppress-uniform-store-collisions`. Prepare can prove
+native single-range B8, B16, B32, B64, B96, and B128 stores on gfx942 and
+gfx950 wave64 (`ds_write_*`), gfx1100 and gfx1201 wave32 or wave64, and
+gfx1250 wave32 (`ds_store_*`). A plain four-byte `v_mov_b32` of an SGPR or
+inline constant establishes uniform bytes in a VGPR. The entire address and
+all bytes selected for the payload must be uniform in the store's active
+lanes. B96 and B128 require three and four complete payload words,
+respectively. Each word can come from a different broadcast.
+
+B8 and B16 select the low byte or halfword. Their `_d16_hi` variants select
+bits 23:16 or 31:16. A native D16 load invalidates its destination half. Bytes
+already uniform in the opposite half stay uniform under both the preservation
+and SRAM-ECC zeroing behaviors described above. A plain register shift
+(`v_lshlrev_b32` or `v_lshrrev_b32`) by inline 8 carries each previously
+proved byte to its new position. For example, a high-half load into a
+broadcast word followed by a right shift of eight leaves byte zero proved for
+a B8 store. Byte one comes from the loaded half and a B16 store still reports
+its collision. The proof tracks bytes derived from the broadcast within one
+basic block. A register clobber or possible EXEC expansion invalidates it,
+including expansion into lanes 32–63 on wave64.
+
+The proof assumes the original program orders register dependencies as required
+by the target ISA. For example, an asynchronous load into a VGPR must complete
+before a VALU broadcast overwrites that VGPR. A wait at the store occurs after
+both instructions. The [waitcheck reference](sphinx/reference/waitcheck.md)
+describes how to check the original code object for these hazards.
+
+Two-address B32/B64 stores, including stride-64 forms, keep their collision
+diagnostics for both range ordinals. Each range uses its own displacement and
+DATA0 or DATA1 payload, subject to the target's coincident-offset rule.
+Group-FLAT B16 (low/high), B32, B64, and B128 stores also keep their observed
+collisions. Shared-aperture proofs, selected-high or helper assumptions, and
+gfx1250 scalar-base addressing qualify the LDS range. Uniform-store suppression
+would additionally require the full effective address and selected payload
+for that form.
+Earlier captures without proofs keep their original findings under either policy.
+
+JSON records the effective option in `suppress_uniform_store_collisions` and
+identifies each proved original site under its entry's `uniform_store_proofs`.
+`raw_collision_groups`, `suppressed_collision_groups`, and `collision_groups`
+count observed, suppressed, and remaining groups. The corresponding
+`*_lane_pairs` counts measure pairs of lanes. A suppressed self-collision
+still supplies a write observation for cross-wave read/write and write/write
+checks.
 
 The analyzer keeps ordered, confirmed unordered, and unresolved pairs separate.
 Only confirmed conflicts contribute to the findings exit status; incomplete
