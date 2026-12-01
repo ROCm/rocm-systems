@@ -23,6 +23,7 @@
 #ifndef RCMF_TEST_COMMON_HPP_
 #define RCMF_TEST_COMMON_HPP_
 
+#include "common/filesystem.hpp"
 #include "internal.hpp"
 
 #include <fcntl.h>
@@ -36,7 +37,6 @@
 #include <atomic>
 #include <cerrno>
 #include <cstring>
-#include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -44,7 +44,7 @@
 
 namespace
 {
-namespace fs = std::filesystem;
+namespace fs = rocprofiler::common::filesystem;
 using rocprofiler::codeobj::memfd::file_descriptor;
 using rocprofiler::codeobj::memfd::xxh64;
 
@@ -82,6 +82,7 @@ read_line(int fd)
     {
         pollfd    descriptor = {fd, POLLIN, 0};
         const int ready      = ::poll(&descriptor, 1, 5000);
+        if(ready < 0 && errno == EINTR) continue;
         if(ready <= 0) throw std::runtime_error("fixture response timeout");
         char          buffer[256];
         const ssize_t amount = ::read(fd, buffer, sizeof(buffer));
@@ -91,6 +92,24 @@ read_line(int fd)
     }
     if(output.back() == '\n') output.pop_back();
     return output;
+}
+
+int
+wait_pid(pid_t child)
+{
+    int status = 0;
+    while(true)
+    {
+        const pid_t result = ::waitpid(child, &status, 0);
+        if(result == child) return status;
+        if(result < 0 && errno == EINTR) continue;
+        if(result < 0 && errno == ECHILD) return status;
+        if(result < 0)
+        {
+            if(::kill(child, SIGKILL) != 0 && errno != ESRCH)
+                throw std::runtime_error("fixture SIGKILL failed");
+        }
+    }
 }
 
 fs::path
@@ -165,7 +184,7 @@ public:
         fs::remove(directory_.string() + "-link", ec);
     }
 
-    publisher_fixture(const publisher_fixture&)            = delete;
+    publisher_fixture(const publisher_fixture&) = delete;
     publisher_fixture& operator=(const publisher_fixture&) = delete;
 
     pid_t           pid() const { return child_; }
@@ -183,9 +202,8 @@ public:
         write_all(input_.get(), "exit\n");
         input_.reset();
         output_.reset();
-        int status = 0;
-        if(::waitpid(child_, &status, 0) < 0) throw std::runtime_error("waitpid failed");
-        child_ = -1;
+        const int status = wait_pid(child_);
+        child_           = -1;
         return status;
     }
 
@@ -211,8 +229,7 @@ private:
         }
         input_.reset();
         output_.reset();
-        int status = 0;
-        if(::waitpid(child_, &status, 0) < 0) (void) ::kill(child_, SIGKILL);
+        (void) wait_pid(child_);
         child_ = -1;
     }
 
@@ -237,6 +254,25 @@ open_ok(pid_t pid)
     EXPECT_EQ(rcmf_open(pid, &raw), RCMF_OK) << rcmf_last_error();
     if(raw == nullptr) throw std::runtime_error(rcmf_last_error());
     return session_ptr{raw};
+}
+
+void
+reconnect_ok(rcmf_session_t* session)
+{
+    ASSERT_NE(session, nullptr);
+    EXPECT_EQ(rcmf_reconnect(session), RCMF_OK) << rcmf_last_error();
+}
+
+unsigned
+open_fd_count()
+{
+    unsigned count = 0;
+    for(const auto& entry : fs::directory_iterator{"/proc/self/fd"})
+    {
+        (void) entry;
+        ++count;
+    }
+    return count;
 }
 
 int

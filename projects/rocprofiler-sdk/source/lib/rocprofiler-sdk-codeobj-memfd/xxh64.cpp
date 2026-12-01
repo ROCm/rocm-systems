@@ -70,7 +70,11 @@ xxh64(const void* data, size_t size, uint64_t seed)
 {
     const auto*   bytes = static_cast<const uint8_t*>(data);
     const uint8_t empty = 0;
-    if(bytes == nullptr) bytes = &empty;
+    if(bytes == nullptr)
+    {
+        if(size != 0) return 0;
+        bytes = &empty;
+    }
     const auto* end  = bytes + size;
     uint64_t    hash = 0;
     if(size >= 32)
