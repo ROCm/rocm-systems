@@ -91,12 +91,18 @@ $(BINDIR)/env_parse_test: $(TESTSDIR)/env_parse_test.cc $(SRCDIR)/m2n_env_parse.
 tests: env_parse_test
 
 .PHONY: staging_memcpy_test
-staging_memcpy_test: $(BINDIR)/staging_memcpy_test
-	$<
+staging_memcpy_test: $(BINDIR)/staging_memcpy_test $(BINDIR)/staging_memcpy_test_shifted_u2
+	$(BINDIR)/staging_memcpy_test
+	$(BINDIR)/staging_memcpy_test_shifted_u2
 
 $(BINDIR)/staging_memcpy_test: $(TESTSDIR)/staging_memcpy_test.cc $(SRCDIR)/staging_memcpy.h
 	@mkdir -p $(BINDIR)
 	$(CXX) -std=c++17 -Wall -Wextra -I$(SRCDIR) $< -o $@
+
+# The unroll the wave32 device build uses for misaligned bodies.
+$(BINDIR)/staging_memcpy_test_shifted_u2: $(TESTSDIR)/staging_memcpy_test.cc $(SRCDIR)/staging_memcpy.h
+	@mkdir -p $(BINDIR)
+	$(CXX) -std=c++17 -Wall -Wextra -DSTAGING_MEMCPY_SHIFTED_UNROLL=2 -I$(SRCDIR) $< -o $@
 
 tests: staging_memcpy_test
 
