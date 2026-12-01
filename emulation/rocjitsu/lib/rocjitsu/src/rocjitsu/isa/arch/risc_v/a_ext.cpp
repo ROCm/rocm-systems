@@ -4,7 +4,7 @@
 #include "rocjitsu/isa/arch/risc_v/a_ext.h"
 
 #include "rocjitsu/vm/risc_v/hart_state.h"
-#include "rocjitsu/vm/risc_v/memory.h"
+#include "simdojo/components/sparse_memory.h"
 
 #include <algorithm>
 
@@ -23,9 +23,9 @@ LrWInst::LrWInst(uint32_t raw)
 }
 void LrWInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
-  int64_t val = sext32(static_cast<int32_t>(m->read32(addr)));
+  int64_t val = sext32(static_cast<int32_t>(memory.read32(addr)));
   h->write_xreg(rd.encoding_value_, val);
   h->reservation_valid = true;
   h->reservation_addr = addr;
@@ -43,10 +43,10 @@ ScWInst::ScWInst(uint32_t raw)
 }
 void ScWInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
   if (h->reservation_valid && h->reservation_addr == addr) {
-    m->write32(addr, static_cast<uint32_t>(h->read_xreg(rs2.encoding_value_)));
+    memory.write32(addr, static_cast<uint32_t>(h->read_xreg(rs2.encoding_value_)));
     h->write_xreg(rd.encoding_value_, 0);
   } else {
     h->write_xreg(rd.encoding_value_, 1);
@@ -66,12 +66,12 @@ AmoswapWInst::AmoswapWInst(uint32_t raw)
 }
 void AmoswapWInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
-  int64_t old_val = sext32(static_cast<int32_t>(m->read32(addr)));
+  int64_t old_val = sext32(static_cast<int32_t>(memory.read32(addr)));
   int64_t rs2_val = h->read_xreg(rs2.encoding_value_);
   int64_t new_val = rs2_val;
-  m->write32(addr, static_cast<uint32_t>(new_val));
+  memory.write32(addr, static_cast<uint32_t>(new_val));
   h->write_xreg(rd.encoding_value_, old_val);
 }
 
@@ -87,12 +87,12 @@ AmoaddWInst::AmoaddWInst(uint32_t raw)
 }
 void AmoaddWInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
-  int64_t old_val = sext32(static_cast<int32_t>(m->read32(addr)));
+  int64_t old_val = sext32(static_cast<int32_t>(memory.read32(addr)));
   int64_t rs2_val = h->read_xreg(rs2.encoding_value_);
   int64_t new_val = static_cast<int32_t>(static_cast<uint32_t>(old_val + rs2_val));
-  m->write32(addr, static_cast<uint32_t>(new_val));
+  memory.write32(addr, static_cast<uint32_t>(new_val));
   h->write_xreg(rd.encoding_value_, old_val);
 }
 
@@ -108,12 +108,12 @@ AmoxorWInst::AmoxorWInst(uint32_t raw)
 }
 void AmoxorWInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
-  int64_t old_val = sext32(static_cast<int32_t>(m->read32(addr)));
+  int64_t old_val = sext32(static_cast<int32_t>(memory.read32(addr)));
   int64_t rs2_val = h->read_xreg(rs2.encoding_value_);
   int64_t new_val = static_cast<int32_t>(static_cast<uint32_t>(old_val ^ rs2_val));
-  m->write32(addr, static_cast<uint32_t>(new_val));
+  memory.write32(addr, static_cast<uint32_t>(new_val));
   h->write_xreg(rd.encoding_value_, old_val);
 }
 
@@ -129,12 +129,12 @@ AmoandWInst::AmoandWInst(uint32_t raw)
 }
 void AmoandWInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
-  int64_t old_val = sext32(static_cast<int32_t>(m->read32(addr)));
+  int64_t old_val = sext32(static_cast<int32_t>(memory.read32(addr)));
   int64_t rs2_val = h->read_xreg(rs2.encoding_value_);
   int64_t new_val = static_cast<int32_t>(static_cast<uint32_t>(old_val & rs2_val));
-  m->write32(addr, static_cast<uint32_t>(new_val));
+  memory.write32(addr, static_cast<uint32_t>(new_val));
   h->write_xreg(rd.encoding_value_, old_val);
 }
 
@@ -150,12 +150,12 @@ AmoorWInst::AmoorWInst(uint32_t raw)
 }
 void AmoorWInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
-  int64_t old_val = sext32(static_cast<int32_t>(m->read32(addr)));
+  int64_t old_val = sext32(static_cast<int32_t>(memory.read32(addr)));
   int64_t rs2_val = h->read_xreg(rs2.encoding_value_);
   int64_t new_val = static_cast<int32_t>(static_cast<uint32_t>(old_val | rs2_val));
-  m->write32(addr, static_cast<uint32_t>(new_val));
+  memory.write32(addr, static_cast<uint32_t>(new_val));
   h->write_xreg(rd.encoding_value_, old_val);
 }
 
@@ -171,12 +171,12 @@ AmominWInst::AmominWInst(uint32_t raw)
 }
 void AmominWInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
-  int64_t old_val = sext32(static_cast<int32_t>(m->read32(addr)));
+  int64_t old_val = sext32(static_cast<int32_t>(memory.read32(addr)));
   int64_t rs2_val = h->read_xreg(rs2.encoding_value_);
   int64_t new_val = std::min(old_val, rs2_val);
-  m->write32(addr, static_cast<uint32_t>(new_val));
+  memory.write32(addr, static_cast<uint32_t>(new_val));
   h->write_xreg(rd.encoding_value_, old_val);
 }
 
@@ -192,12 +192,12 @@ AmomaxWInst::AmomaxWInst(uint32_t raw)
 }
 void AmomaxWInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
-  int64_t old_val = sext32(static_cast<int32_t>(m->read32(addr)));
+  int64_t old_val = sext32(static_cast<int32_t>(memory.read32(addr)));
   int64_t rs2_val = h->read_xreg(rs2.encoding_value_);
   int64_t new_val = std::max(old_val, rs2_val);
-  m->write32(addr, static_cast<uint32_t>(new_val));
+  memory.write32(addr, static_cast<uint32_t>(new_val));
   h->write_xreg(rd.encoding_value_, old_val);
 }
 
@@ -213,13 +213,13 @@ AmominuWInst::AmominuWInst(uint32_t raw)
 }
 void AmominuWInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
-  int64_t old_val = sext32(static_cast<int32_t>(m->read32(addr)));
+  int64_t old_val = sext32(static_cast<int32_t>(memory.read32(addr)));
   int64_t rs2_val = h->read_xreg(rs2.encoding_value_);
   int64_t new_val = static_cast<int64_t>(
       std::min(static_cast<uint64_t>(old_val), static_cast<uint64_t>(rs2_val)));
-  m->write32(addr, static_cast<uint32_t>(new_val));
+  memory.write32(addr, static_cast<uint32_t>(new_val));
   h->write_xreg(rd.encoding_value_, old_val);
 }
 
@@ -235,13 +235,13 @@ AmomaxuWInst::AmomaxuWInst(uint32_t raw)
 }
 void AmomaxuWInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
-  int64_t old_val = sext32(static_cast<int32_t>(m->read32(addr)));
+  int64_t old_val = sext32(static_cast<int32_t>(memory.read32(addr)));
   int64_t rs2_val = h->read_xreg(rs2.encoding_value_);
   int64_t new_val = static_cast<int64_t>(
       std::max(static_cast<uint64_t>(old_val), static_cast<uint64_t>(rs2_val)));
-  m->write32(addr, static_cast<uint32_t>(new_val));
+  memory.write32(addr, static_cast<uint32_t>(new_val));
   h->write_xreg(rd.encoding_value_, old_val);
 }
 
@@ -256,9 +256,9 @@ LrDInst::LrDInst(uint32_t raw)
 }
 void LrDInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
-  int64_t val = static_cast<int64_t>(m->read64(addr));
+  int64_t val = static_cast<int64_t>(memory.read64(addr));
   h->write_xreg(rd.encoding_value_, val);
   h->reservation_valid = true;
   h->reservation_addr = addr;
@@ -276,10 +276,10 @@ ScDInst::ScDInst(uint32_t raw)
 }
 void ScDInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
   if (h->reservation_valid && h->reservation_addr == addr) {
-    m->write64(addr, static_cast<uint64_t>(h->read_xreg(rs2.encoding_value_)));
+    memory.write64(addr, static_cast<uint64_t>(h->read_xreg(rs2.encoding_value_)));
     h->write_xreg(rd.encoding_value_, 0);
   } else {
     h->write_xreg(rd.encoding_value_, 1);
@@ -299,12 +299,12 @@ AmoswapDInst::AmoswapDInst(uint32_t raw)
 }
 void AmoswapDInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
-  int64_t old_val = static_cast<int64_t>(m->read64(addr));
+  int64_t old_val = static_cast<int64_t>(memory.read64(addr));
   int64_t rs2_val = h->read_xreg(rs2.encoding_value_);
   int64_t new_val = rs2_val;
-  m->write64(addr, static_cast<uint64_t>(new_val));
+  memory.write64(addr, static_cast<uint64_t>(new_val));
   h->write_xreg(rd.encoding_value_, old_val);
 }
 
@@ -320,12 +320,12 @@ AmoaddDInst::AmoaddDInst(uint32_t raw)
 }
 void AmoaddDInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
-  int64_t old_val = static_cast<int64_t>(m->read64(addr));
+  int64_t old_val = static_cast<int64_t>(memory.read64(addr));
   int64_t rs2_val = h->read_xreg(rs2.encoding_value_);
   int64_t new_val = old_val + rs2_val;
-  m->write64(addr, static_cast<uint64_t>(new_val));
+  memory.write64(addr, static_cast<uint64_t>(new_val));
   h->write_xreg(rd.encoding_value_, old_val);
 }
 
@@ -341,12 +341,12 @@ AmoxorDInst::AmoxorDInst(uint32_t raw)
 }
 void AmoxorDInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
-  int64_t old_val = static_cast<int64_t>(m->read64(addr));
+  int64_t old_val = static_cast<int64_t>(memory.read64(addr));
   int64_t rs2_val = h->read_xreg(rs2.encoding_value_);
   int64_t new_val = old_val ^ rs2_val;
-  m->write64(addr, static_cast<uint64_t>(new_val));
+  memory.write64(addr, static_cast<uint64_t>(new_val));
   h->write_xreg(rd.encoding_value_, old_val);
 }
 
@@ -362,12 +362,12 @@ AmoandDInst::AmoandDInst(uint32_t raw)
 }
 void AmoandDInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
-  int64_t old_val = static_cast<int64_t>(m->read64(addr));
+  int64_t old_val = static_cast<int64_t>(memory.read64(addr));
   int64_t rs2_val = h->read_xreg(rs2.encoding_value_);
   int64_t new_val = old_val & rs2_val;
-  m->write64(addr, static_cast<uint64_t>(new_val));
+  memory.write64(addr, static_cast<uint64_t>(new_val));
   h->write_xreg(rd.encoding_value_, old_val);
 }
 
@@ -383,12 +383,12 @@ AmoorDInst::AmoorDInst(uint32_t raw)
 }
 void AmoorDInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
-  int64_t old_val = static_cast<int64_t>(m->read64(addr));
+  int64_t old_val = static_cast<int64_t>(memory.read64(addr));
   int64_t rs2_val = h->read_xreg(rs2.encoding_value_);
   int64_t new_val = old_val | rs2_val;
-  m->write64(addr, static_cast<uint64_t>(new_val));
+  memory.write64(addr, static_cast<uint64_t>(new_val));
   h->write_xreg(rd.encoding_value_, old_val);
 }
 
@@ -404,12 +404,12 @@ AmominDInst::AmominDInst(uint32_t raw)
 }
 void AmominDInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
-  int64_t old_val = static_cast<int64_t>(m->read64(addr));
+  int64_t old_val = static_cast<int64_t>(memory.read64(addr));
   int64_t rs2_val = h->read_xreg(rs2.encoding_value_);
   int64_t new_val = std::min(old_val, rs2_val);
-  m->write64(addr, static_cast<uint64_t>(new_val));
+  memory.write64(addr, static_cast<uint64_t>(new_val));
   h->write_xreg(rd.encoding_value_, old_val);
 }
 
@@ -425,12 +425,12 @@ AmomaxDInst::AmomaxDInst(uint32_t raw)
 }
 void AmomaxDInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
-  int64_t old_val = static_cast<int64_t>(m->read64(addr));
+  int64_t old_val = static_cast<int64_t>(memory.read64(addr));
   int64_t rs2_val = h->read_xreg(rs2.encoding_value_);
   int64_t new_val = std::max(old_val, rs2_val);
-  m->write64(addr, static_cast<uint64_t>(new_val));
+  memory.write64(addr, static_cast<uint64_t>(new_val));
   h->write_xreg(rd.encoding_value_, old_val);
 }
 
@@ -446,13 +446,13 @@ AmominuDInst::AmominuDInst(uint32_t raw)
 }
 void AmominuDInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
-  int64_t old_val = static_cast<int64_t>(m->read64(addr));
+  int64_t old_val = static_cast<int64_t>(memory.read64(addr));
   int64_t rs2_val = h->read_xreg(rs2.encoding_value_);
   int64_t new_val = static_cast<int64_t>(
       std::min(static_cast<uint64_t>(old_val), static_cast<uint64_t>(rs2_val)));
-  m->write64(addr, static_cast<uint64_t>(new_val));
+  memory.write64(addr, static_cast<uint64_t>(new_val));
   h->write_xreg(rd.encoding_value_, old_val);
 }
 
@@ -468,13 +468,13 @@ AmomaxuDInst::AmomaxuDInst(uint32_t raw)
 }
 void AmomaxuDInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = h->read_xreg(rs1.encoding_value_);
-  int64_t old_val = static_cast<int64_t>(m->read64(addr));
+  int64_t old_val = static_cast<int64_t>(memory.read64(addr));
   int64_t rs2_val = h->read_xreg(rs2.encoding_value_);
   int64_t new_val = static_cast<int64_t>(
       std::max(static_cast<uint64_t>(old_val), static_cast<uint64_t>(rs2_val)));
-  m->write64(addr, static_cast<uint64_t>(new_val));
+  memory.write64(addr, static_cast<uint64_t>(new_val));
   h->write_xreg(rd.encoding_value_, old_val);
 }
 

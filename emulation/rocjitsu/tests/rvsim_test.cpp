@@ -1,6 +1,7 @@
 // Copyright (c) 2025 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "rocjitsu/isa/arch/risc_v/decoder.h"
 #include "rocjitsu/vm/risc_v/hart.h"
 #include "simdojo/sim/clock_domain.h"
 #include "simdojo/sim/component.h"
@@ -16,6 +17,20 @@
 
 namespace {
 
+constexpr uint32_t encode_r(uint32_t funct7, uint32_t rs2, uint32_t rs1, uint32_t funct3,
+                            uint32_t rd, uint32_t opcode = 0x33) {
+  return (funct7 << 25) | (rs2 << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | opcode;
+}
+
+constexpr uint32_t encode_i(uint32_t imm, uint32_t rs1, uint32_t funct3, uint32_t rd,
+                            uint32_t opcode = 0x13) {
+  return (imm << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | opcode;
+}
+
+constexpr uint32_t encode_csr(uint32_t csr, uint32_t rs1, uint32_t funct3, uint32_t rd) {
+  return (csr << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | 0x73;
+}
+
 /// Helper: build a single-hart topology, load a program, and run it.
 class RvSimTest : public ::testing::Test {
 protected:
@@ -28,7 +43,7 @@ protected:
 
     auto maybe_clk = engine_->topology().add_clock_domain(
         "core_clk",
-        /*frequency_hz=*/simdojo::TICKS_PER_SECOND, 0, admission_diagnostic.emitter());
+        /*frequency_hz=*/simdojo::TICKS_PER_SECOND / 2, 0, admission_diagnostic.emitter());
     ASSERT_TRUE(maybe_clk.succeeded()) << admission_diagnostic.message();
     auto *clk = maybe_clk.value();
 
@@ -290,6 +305,251 @@ TEST_F(RvSimTest, ShiftsAndLogic) {
   EXPECT_EQ(s.read_xreg(4), 15);
   EXPECT_EQ(s.read_xreg(5), 0);
   EXPECT_EQ(s.read_xreg(6), 32);
+}
+
+TEST(RvDecoderTest, PreservesEncodedImmediatesForDisassembly) {
+  auto lui = rocjitsu::risc_v::Decoder::decode(0x00010337);   // lui x6, 0x10
+  auto auipc = rocjitsu::risc_v::Decoder::decode(0x12345297); // auipc x5, 0x12345
+  auto srai = rocjitsu::risc_v::Decoder::decode(0x40515093);  // srai x1, x2, 5
+
+  ASSERT_NE(lui, nullptr);
+  ASSERT_NE(auipc, nullptr);
+  ASSERT_NE(srai, nullptr);
+  ASSERT_NE(lui->src_operand(0), nullptr);
+  ASSERT_NE(auipc->src_operand(0), nullptr);
+  ASSERT_NE(srai->src_operand(1), nullptr);
+  EXPECT_EQ(lui->src_operand(0)->encoding_value(), 0x10);
+  EXPECT_EQ(auipc->src_operand(0)->encoding_value(), 0x12345);
+  EXPECT_EQ(srai->src_operand(1)->encoding_value(), 5);
+}
+
+TEST(RvDecoderTest, RejectsReservedRv64ImmediateEncodings) {
+  constexpr struct {
+    uint32_t valid_word;
+    uint32_t reserved_word;
+    const char *mnemonic;
+  } cases[] = {
+      {0x28715093, 0x28615093, "orc.b"},
+      {0x60011093, 0x62011093, "clz"},
+      {0x6001109b, 0x6201109b, "clzw"},
+      {0x01f1109b, 0x03f1109b, "slliw"},
+  };
+  for (const auto &test_case : cases) {
+    SCOPED_TRACE(test_case.mnemonic);
+    auto instruction = rocjitsu::risc_v::Decoder::decode(test_case.valid_word);
+    ASSERT_NE(instruction, nullptr);
+    EXPECT_EQ(instruction->mnemonic(), test_case.mnemonic);
+    EXPECT_EQ(rocjitsu::risc_v::Decoder::decode(test_case.reserved_word), nullptr);
+    EXPECT_EQ(rocjitsu::risc_v::Decoder::decode(test_case.valid_word & ~0x3u), nullptr);
+  }
+
+  auto instruction = rocjitsu::risc_v::Decoder::decode(0x0bf1109b); // slli.uw x1, x2, 63
+  ASSERT_NE(instruction, nullptr);
+  EXPECT_EQ(instruction->mnemonic(), "slli.uw");
+  ASSERT_NE(instruction->src_operand(1), nullptr);
+  EXPECT_EQ(instruction->src_operand(1)->encoding_value(), 63);
+}
+
+TEST_F(RvSimTest, ExecutesZbaShiftAndAdd) {
+  const uint32_t program[] = {
+      0x00300093,                 // addi x1, x0, 3
+      0x00500113,                 // addi x2, x0, 5
+      encode_r(0x10, 2, 1, 2, 3), // sh1add x3, x1, x2
+      encode_r(0x10, 2, 1, 4, 4), // sh2add x4, x1, x2
+      encode_r(0x10, 2, 1, 6, 5), // sh3add x5, x1, x2
+      0x00100073,                 // ebreak
+  };
+  load_and_run(program, std::size(program));
+
+  EXPECT_EQ(hart_->state().read_xreg(3), 11);
+  EXPECT_EQ(hart_->state().read_xreg(4), 17);
+  EXPECT_EQ(hart_->state().read_xreg(5), 29);
+}
+
+TEST_F(RvSimTest, ExecutesZbsSingleBitOperations) {
+  const uint32_t program[] = {
+      0x00100093,                 // addi x1, x0, 1
+      0x00500113,                 // addi x2, x0, 5
+      encode_r(0x14, 2, 1, 1, 3), // bset x3, x1, x2
+      encode_r(0x24, 2, 3, 5, 4), // bext x4, x3, x2
+      encode_r(0x24, 2, 3, 1, 5), // bclr x5, x3, x2
+      encode_r(0x34, 2, 1, 1, 6), // binv x6, x1, x2
+      0x00100073,                 // ebreak
+  };
+  load_and_run(program, std::size(program));
+
+  EXPECT_EQ(hart_->state().read_xreg(3), 33);
+  EXPECT_EQ(hart_->state().read_xreg(4), 1);
+  EXPECT_EQ(hart_->state().read_xreg(5), 1);
+  EXPECT_EQ(hart_->state().read_xreg(6), 33);
+}
+
+TEST_F(RvSimTest, ExecutesZbkbLogicalAndPackOperations) {
+  const uint32_t program[] = {
+      0x0f000093,                 // addi x1, x0, 0xf0
+      0x00f00113,                 // addi x2, x0, 0x0f
+      encode_r(0x20, 2, 1, 7, 3), // andn x3, x1, x2
+      encode_r(0x20, 2, 1, 6, 4), // orn x4, x1, x2
+      encode_r(0x20, 2, 1, 4, 5), // xnor x5, x1, x2
+      encode_r(0x04, 2, 1, 4, 6), // pack x6, x1, x2
+      0x00100073,                 // ebreak
+  };
+  load_and_run(program, std::size(program));
+
+  const auto &state = hart_->state();
+  EXPECT_EQ(static_cast<uint64_t>(state.read_xreg(3)), 0xf0u);
+  EXPECT_EQ(static_cast<uint64_t>(state.read_xreg(4)), 0xfffffffffffffff0ULL);
+  EXPECT_EQ(static_cast<uint64_t>(state.read_xreg(5)), 0xffffffffffffff00ULL);
+  EXPECT_EQ(static_cast<uint64_t>(state.read_xreg(6)), 0x0000000f000000f0ULL);
+}
+
+TEST_F(RvSimTest, ExecutesZbbMinMaxOperations) {
+  const uint32_t program[] = {
+      0xffb00093,                 // addi x1, x0, -5
+      0x00300113,                 // addi x2, x0, 3
+      encode_r(0x05, 2, 1, 4, 3), // min x3, x1, x2
+      encode_r(0x05, 2, 1, 6, 4), // max x4, x1, x2
+      encode_r(0x05, 2, 1, 5, 5), // minu x5, x1, x2
+      encode_r(0x05, 2, 1, 7, 6), // maxu x6, x1, x2
+      0x00100073,                 // ebreak
+  };
+  load_and_run(program, std::size(program));
+
+  EXPECT_EQ(hart_->state().read_xreg(3), -5);
+  EXPECT_EQ(hart_->state().read_xreg(4), 3);
+  EXPECT_EQ(hart_->state().read_xreg(5), 3);
+  EXPECT_EQ(hart_->state().read_xreg(6), -5);
+}
+
+struct BitManipulationCase {
+  const char *mnemonic;
+  uint32_t instruction;
+  uint64_t rs1;
+  uint64_t rs2;
+  uint64_t expected;
+};
+
+class RvBitManipulationTest : public RvSimTest,
+                              public ::testing::WithParamInterface<BitManipulationCase> {};
+
+TEST_P(RvBitManipulationTest, ExecutesInstruction) {
+  const auto &test_case = GetParam();
+  SCOPED_TRACE(test_case.mnemonic);
+  auto instruction = rocjitsu::risc_v::Decoder::decode(test_case.instruction);
+  ASSERT_NE(instruction, nullptr);
+  ASSERT_EQ(instruction->mnemonic(), test_case.mnemonic);
+
+  auto &state = hart_->state();
+  state.write_xreg(1, std::bit_cast<int64_t>(test_case.rs1));
+  state.write_xreg(2, std::bit_cast<int64_t>(test_case.rs2));
+  state.write_xreg(3, std::bit_cast<int64_t>(~test_case.expected));
+  const uint32_t program[] = {test_case.instruction, 0x00100073}; // ebreak
+  load_and_run(program, std::size(program));
+
+  EXPECT_EQ(static_cast<uint64_t>(state.read_xreg(3)), test_case.expected);
+}
+
+constexpr uint64_t kUnsignedWordSource = 0xfedcba9880000001ULL;
+constexpr uint64_t kFullWidthAddend = 0x100000005ULL;
+constexpr uint64_t kFullWidthRotateSource = 0x8000000000000001ULL;
+constexpr uint64_t kWordRotateSource = 0x89abcdef80000001ULL;
+constexpr uint64_t kFullWidthCountSource = 0x0100000000000100ULL;
+constexpr uint64_t kWordCountSource = 0xffff000000000100ULL;
+constexpr uint64_t kUpperBitsOnly = 0xffffffff00000000ULL;
+
+// All instructions write x3 and read x1. Register forms also read x2.
+constexpr BitManipulationCase kBitManipulationCases[] = {
+    {"add.uw", encode_r(0x04, 2, 1, 0, 3, 0x3b), kUnsignedWordSource, kFullWidthAddend,
+     0x180000006ULL},
+    {"sh1add.uw", encode_r(0x10, 2, 1, 2, 3, 0x3b), kUnsignedWordSource, kFullWidthAddend,
+     0x200000007ULL},
+    {"sh2add.uw", encode_r(0x10, 2, 1, 4, 3, 0x3b), kUnsignedWordSource, kFullWidthAddend,
+     0x300000009ULL},
+    {"sh3add.uw", encode_r(0x10, 2, 1, 6, 3, 0x3b), kUnsignedWordSource, kFullWidthAddend,
+     0x50000000dULL},
+    {"slli.uw", encode_i(0x080, 1, 1, 3, 0x1b), kUnsignedWordSource, 0, 0x80000001ULL},
+    {"slli.uw", encode_i(0x081, 1, 1, 3, 0x1b), kUnsignedWordSource, 0, 0x100000002ULL},
+    {"slli.uw", encode_i(0x0bf, 1, 1, 3, 0x1b), kUnsignedWordSource, 0, 0x8000000000000000ULL},
+
+    {"rol", encode_r(0x30, 2, 1, 1, 3), kFullWidthRotateSource, 63, 0xc000000000000000ULL},
+    {"ror", encode_r(0x30, 2, 1, 5, 3), kFullWidthRotateSource, 64, kFullWidthRotateSource},
+    {"ror", encode_r(0x30, 2, 1, 5, 3), kFullWidthRotateSource, 63, 3},
+    {"rori", encode_i(0x63f, 1, 5, 3), kFullWidthRotateSource, 0, 3},
+    {"rolw", encode_r(0x30, 2, 1, 1, 3, 0x3b), kWordRotateSource, 0, 0xffffffff80000001ULL},
+    {"rolw", encode_r(0x30, 2, 1, 1, 3, 0x3b), kWordRotateSource, 31, 0xffffffffc0000000ULL},
+    {"rolw", encode_r(0x30, 2, 1, 1, 3, 0x3b), kWordRotateSource, 32, 0xffffffff80000001ULL},
+    {"rorw", encode_r(0x30, 2, 1, 5, 3, 0x3b), kWordRotateSource, 0, 0xffffffff80000001ULL},
+    {"rorw", encode_r(0x30, 2, 1, 5, 3, 0x3b), kWordRotateSource, 31, 3},
+    {"rorw", encode_r(0x30, 2, 1, 5, 3, 0x3b), kWordRotateSource, 32, 0xffffffff80000001ULL},
+    {"roriw", encode_i(0x601, 1, 5, 3, 0x1b), kWordRotateSource, 0, 0xffffffffc0000000ULL},
+    {"roriw", encode_i(0x61f, 1, 5, 3, 0x1b), kWordRotateSource, 0, 3},
+
+    {"clz", encode_i(0x600, 1, 1, 3), 0, 0, 64},
+    {"clz", encode_i(0x600, 1, 1, 3), kFullWidthCountSource, 0, 7},
+    {"ctz", encode_i(0x601, 1, 1, 3), 0, 0, 64},
+    {"ctz", encode_i(0x601, 1, 1, 3), kFullWidthCountSource, 0, 8},
+    {"cpop", encode_i(0x602, 1, 1, 3), 0, 0, 0},
+    {"cpop", encode_i(0x602, 1, 1, 3), kFullWidthCountSource, 0, 2},
+    {"clzw", encode_i(0x600, 1, 1, 3, 0x1b), kUpperBitsOnly, 0, 32},
+    {"clzw", encode_i(0x600, 1, 1, 3, 0x1b), kWordCountSource, 0, 23},
+    {"ctzw", encode_i(0x601, 1, 1, 3, 0x1b), kUpperBitsOnly, 0, 32},
+    {"ctzw", encode_i(0x601, 1, 1, 3, 0x1b), kWordCountSource, 0, 8},
+    {"cpopw", encode_i(0x602, 1, 1, 3, 0x1b), kUpperBitsOnly, 0, 0},
+    {"cpopw", encode_i(0x602, 1, 1, 3, 0x1b), kWordCountSource, 0, 1},
+
+    {"sext.b", encode_i(0x604, 1, 1, 3), 0x123456789abcde80ULL, 0, 0xffffffffffffff80ULL},
+    {"sext.h", encode_i(0x605, 1, 1, 3), 0x123456789abc8001ULL, 0, 0xffffffffffff8001ULL},
+    {"orc.b", encode_i(0x287, 1, 5, 3), 0x0100800000004200ULL, 0, 0xff00ff000000ff00ULL},
+    {"brev8", encode_i(0x687, 1, 5, 3), 0x0123456789abcdefULL, 0, 0x80c4a2e691d5b3f7ULL},
+    {"rev8", encode_i(0x6b8, 1, 5, 3), 0x0123456789abcdefULL, 0, 0xefcdab8967452301ULL},
+    {"packh", encode_r(0x04, 2, 1, 7, 3), 0x123456789abcdef0ULL, 0xfedcba9876543281ULL, 0x81f0},
+    {"packw", encode_r(0x04, 2, 1, 4, 3, 0x3b), 0x123456789abcdef0ULL, 0x76543210fedc8001ULL,
+     0xffffffff8001def0ULL},
+
+    {"bclri", encode_i(0x4bf, 1, 1, 3), 0x8000000000000003ULL, 0, 3},
+    {"bexti", encode_i(0x4bf, 1, 5, 3), 0x8000000000000000ULL, 0, 1},
+    {"bexti", encode_i(0x480, 1, 5, 3), 0x8000000000000000ULL, 0, 0},
+    {"binvi", encode_i(0x6bf, 1, 1, 3), 3, 0, 0x8000000000000003ULL},
+    {"bseti", encode_i(0x2bf, 1, 1, 3), 0, 0, 0x8000000000000000ULL},
+};
+
+INSTANTIATE_TEST_SUITE_P(Rv64, RvBitManipulationTest, ::testing::ValuesIn(kBitManipulationCases));
+
+TEST_F(RvSimTest, McycleCountsHartClockEdgesAndAcceptsWrites) {
+  using rocjitsu::risc_v::kCsrMcycle;
+  const uint32_t program[] = {
+      0x00700193,                      // addi x3, x0, 7
+      encode_csr(kCsrMcycle, 0, 2, 2), // csrrs x2, mcycle, x0
+      encode_csr(kCsrMcycle, 3, 1, 0), // csrrw x0, mcycle, x3
+      encode_csr(kCsrMcycle, 0, 2, 4), // csrrs x4, mcycle, x0
+      0x00100073,                      // ebreak
+  };
+  load_and_run(program, std::size(program));
+
+  EXPECT_EQ(hart_->state().read_xreg(2), 2);
+  EXPECT_EQ(hart_->state().read_xreg(4), 8);
+  EXPECT_EQ(hart_->state().read_csr(kCsrMcycle), 9u);
+}
+
+TEST_F(RvSimTest, McountinhibitCycleBitReadsZeroWhileMcycleAdvances) {
+  using rocjitsu::risc_v::kCsrMcountinhibit;
+  using rocjitsu::risc_v::kCsrMcycle;
+  constexpr uint32_t kCycleInhibit = 1;
+  constexpr uint32_t kInstretInhibit = 4;
+  const uint32_t program[] = {
+      encode_csr(kCsrMcountinhibit, kCycleInhibit | kInstretInhibit, 6, 0), // csrsi
+      encode_csr(kCsrMcountinhibit, 0, 2, 1), // csrr x1, mcountinhibit
+      encode_csr(kCsrMcycle, 0, 2, 2),        // csrr x2, mcycle
+      0x00000013,                             // nop
+      encode_csr(kCsrMcycle, 0, 2, 3),        // csrr x3, mcycle
+      0x00100073,                             // ebreak
+  };
+  load_and_run(program, std::size(program));
+
+  const auto &state = hart_->state();
+  EXPECT_EQ(state.read_xreg(1), kInstretInhibit);
+  EXPECT_EQ(state.read_xreg(2), 3);
+  EXPECT_EQ(state.read_xreg(3), 5);
 }
 
 } // namespace
