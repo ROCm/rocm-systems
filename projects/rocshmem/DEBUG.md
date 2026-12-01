@@ -10,6 +10,24 @@ When using Open MPI as the launch  mechanism, you can use `OMPI_MCA_mpi_abort_de
 
 Look into `scripts/functional_tests/GDB_README` about an alternative technique that deploys multiple `xterm` to gdb into parallel processes.
 
+GPU debug info level
+--------------------
+
+rocSHMEM is built with `-fgpu-rdc`, so every executable links the device code of the whole library once per GPU target. Full device debug info (variable locations and types) roughly triples that device code and can push executables past the 2 GiB that x86-64 relocations can address (`relocation R_X86_64_PC32 out of range` at link time).
+
+The `ROCSHMEM_DEVICE_DEBUG_INFO` option controls the *device* (GPU) debug info level whenever debug info is enabled; host debug info is never changed:
+
+| Value | Device debug info |
+|---|---|
+| `AUTO` (default) | `FULL` for `CMAKE_BUILD_TYPE=Debug`, `LINES` for any other build type |
+| `FULL` | Whatever the build flags request (e.g. full `-g`) |
+| `LINES` | Line tables only (`-gline-tables-only`): file:line, function names and inlined frames |
+| `NONE` | No device debug info (`-g0`) |
+
+Debug info counts as enabled when `CMAKE_CXX_FLAGS`/`CMAKE_CXX_FLAGS_<BUILD_TYPE>` contain a debug flag (for example `RelWithDebInfo`, or `-g1` injected by a super-project) or when `ASAN=ON`. A build without debug info is not changed.
+
+Line tables are enough for device stack traces (including device ASAN reports), profiler source mapping, and `rocgdb` breakpoints, stepping and backtraces. To inspect device local variables and structures in `rocgdb`, build with `-DCMAKE_BUILD_TYPE=Debug` or pass `-DROCSHMEM_DEVICE_DEBUG_INFO=FULL`.
+
 How to use the address sanitizer (ASAN)
 ---------------------------------------
 

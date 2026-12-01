@@ -135,7 +135,9 @@ _rocshmem_set_native_link_jobs(${PROJECT_NAME})
 target_compile_options(
   ${PROJECT_NAME}
   PRIVATE
-    $<$<BOOL:${ASAN}>:-fsanitize=address -g>
+    $<$<BOOL:${ASAN}>:-fsanitize=address>
+    # Host-only -g: device debug level comes from cmake/DeviceDebugInfo.cmake.
+    "$<$<BOOL:${ASAN}>:SHELL:-Xarch_host -g>"
 )
 
 target_link_options(

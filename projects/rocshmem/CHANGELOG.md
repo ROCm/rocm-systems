@@ -59,6 +59,12 @@
   pSync allocation, from `BARRIER_SYNC_SIZE + 1` to `2 * BARRIER_SYNC_SIZE + 1`, to back the
   double-buffered alltoall/fcollect thread-puts fast path. This changes the size of internal
   pSync buffers; rocSHMEM has no stable binary ABI, so this does not require a version bump.
+* Builds with debug info (e.g. `RelWithDebInfo`) now emit line-table-only GPU debug info by
+  default, controlled by the new `ROCSHMEM_DEVICE_DEBUG_INFO` option (`AUTO`, `FULL`, `LINES`,
+  `NONE`; `AUTO` keeps full GPU debug info for `Debug` builds). Full device DWARF across many GPU
+  targets pushed `-fgpu-rdc` executables such as `rocshmem_functional_tests` past the 2 GiB
+  relocation limit (`R_X86_64_PC32 out of range`). Host debug info is unchanged, and `ASAN=ON`
+  now adds `-g` to the host compilation only. See `DEBUG.md`.
 
 ## rocSHMEM 3.8.0 for ROCm 10.2
 
