@@ -590,7 +590,9 @@ TEST_P(FastpathIoParam, IoFallsBackIfFastpathDisabledAfterScore)
 
     EXPECT_CALL(mcfg, fastpath()).WillOnce(Return(false));
     EXPECT_CALL(mhip, hipGetLastError).Times(1);
-    EXPECT_CALL(*m_fallback, score).WillOnce(Return(SCORE_ACCEPT));
+    EXPECT_CALL(*m_fallback,
+                score(Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET))
+        .WillOnce(Return(SCORE_ACCEPT));
     EXPECT_CALL(*m_fallback, io(GetParam(), Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET,
                                 DEFAULT_BUFFER_OFFSET))
         .WillOnce(Return(DEFAULT_IO_SIZE));
@@ -608,7 +610,9 @@ TEST_P(FastpathIoParam, IoThrowsBackendDisabledIfFallbackRejects)
     backend->register_fallback_backend(m_fallback);
 
     EXPECT_CALL(mcfg, fastpath()).WillOnce(Return(false));
-    EXPECT_CALL(*m_fallback, score).WillOnce(Return(SCORE_REJECT));
+    EXPECT_CALL(*m_fallback,
+                score(Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET))
+        .WillOnce(Return(SCORE_REJECT));
 
     ASSERT_THROW(
         backend->io(GetParam(), mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET),
@@ -940,7 +944,9 @@ TEST_P(FastpathIoParam, IoThrowsAFallbackEligibleENODEV)
     EXPECT_CALL(*m_fallback, io(GetParam(), Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET,
                                 DEFAULT_BUFFER_OFFSET))
         .WillOnce(Return(DEFAULT_IO_SIZE));
-    EXPECT_CALL(*m_fallback, score).WillOnce(Return(SCORE_ACCEPT));
+    EXPECT_CALL(*m_fallback,
+                score(Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET))
+        .WillOnce(Return(SCORE_ACCEPT));
 
     ssize_t nbytes =
         backend->io(GetParam(), mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET);
@@ -973,7 +979,9 @@ TEST_P(FastpathIoParam, IoThrowsAFallbackEligibleEREMOTEIO)
     EXPECT_CALL(*m_fallback, io(GetParam(), Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET,
                                 DEFAULT_BUFFER_OFFSET))
         .WillOnce(Return(DEFAULT_IO_SIZE));
-    EXPECT_CALL(*m_fallback, score).WillOnce(Return(SCORE_ACCEPT));
+    EXPECT_CALL(*m_fallback,
+                score(Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET))
+        .WillOnce(Return(SCORE_ACCEPT));
 
     ssize_t nbytes =
         backend->io(GetParam(), mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET);
@@ -1005,7 +1013,9 @@ TEST_P(FastpathIoParam, IoThrowsAFallbackEligibleENOTTY)
     EXPECT_CALL(*m_fallback, io(GetParam(), Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET,
                                 DEFAULT_BUFFER_OFFSET))
         .WillOnce(Return(DEFAULT_IO_SIZE));
-    EXPECT_CALL(*m_fallback, score).WillOnce(Return(SCORE_ACCEPT));
+    EXPECT_CALL(*m_fallback,
+                score(Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET))
+        .WillOnce(Return(SCORE_ACCEPT));
 
     ssize_t nbytes =
         backend->io(GetParam(), mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET);
@@ -1023,7 +1033,9 @@ TEST_P(FastpathIoParam, FallbackRejectsIoRequest)
     backend->register_fallback_backend(m_fallback);
 
     expect_io();
-    EXPECT_CALL(*m_fallback, score).WillOnce(Return(SCORE_REJECT));
+    EXPECT_CALL(*m_fallback,
+                score(Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET))
+        .WillOnce(Return(SCORE_REJECT));
     EXPECT_CALL(mhip, hipGetLastError).Times(0);
     EXPECT_CALL(mstats, error).Times(1);
 
