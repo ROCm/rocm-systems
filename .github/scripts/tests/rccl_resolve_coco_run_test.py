@@ -62,6 +62,13 @@ class BaselinePinWiringTest(unittest.TestCase):
         )
         self.assertIn("REQUIRE_BASELINE_SHA: ${{ inputs.require_baseline_sha }}", text)
 
+    def test_the_harness_is_skipped_only_for_a_fork_pr_with_no_app_id(self):
+        """A trusted run that lost its App id must still fail at the checkout."""
+        text = self.ACTION.read_text(encoding="utf-8")
+        fork = "inputs.client-id == '' && github.event.pull_request.head.repo.fork == true"
+        self.assertIn("if: ${{ !(" + fork + ") }}", text)
+        self.assertIn("NO_HARNESS_CHECKOUT: ${{ " + fork + " }}", text)
+
     def test_the_pr_workflow_requires_the_pin(self):
         """Only PR runs pin the baseline, so only this workflow needs to require it."""
         text = (self.WORKFLOWS / "rccl-coco-pr.yml").read_text(encoding="utf-8")
@@ -523,6 +530,35 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(outputs["mode"], "nightly")
         self.assertNotIn("--baseline-sha", outputs["coco_args"])
+
+    def test_a_run_with_no_harness_reports_permanent_and_still_pins_the_baseline(self):
+        """A fork run has no App id: no clone, no probe, the merge-base is still read."""
+        with mock.patch.object(
+            resolve, "resolve_merge_base", return_value=MERGE_BASE
+        ) as merge_base:
+            code, outputs, _ = self.run_main(
+                HARNESS_DIR=self.harness(""),
+                NO_HARNESS_CHECKOUT="true",
+                REQUIRE_BASELINE_SHA="true",
+                EVENT_NAME="pull_request",
+                PR_NUMBER="42",
+                PR_SHA=HEAD,
+                PR_REPO="ROCm/rocm-systems",
+            )
+        self.assertEqual(code, 0)
+        merge_base.assert_called_once()
+        self.assertEqual(outputs["coco_ref"], "permanent")
+        self.assertIn(f"--baseline-sha {MERGE_BASE}", outputs["coco_args"])
+
+    def test_a_run_with_no_harness_and_no_pr_makes_no_api_call(self):
+        code, outputs, _ = self.run_main(
+            HARNESS_DIR=self.harness(""),
+            NO_HARNESS_CHECKOUT="true",
+            EVENT_NAME="workflow_dispatch",
+            PERIODIC_MODE="nightly",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(outputs["coco_ref"], "permanent")
 
     def test_a_required_pin_on_an_old_harness_fails_the_setup(self):
         code, outputs, out = self.run_main(

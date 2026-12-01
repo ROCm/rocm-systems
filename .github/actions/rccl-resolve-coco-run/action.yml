@@ -1,8 +1,9 @@
 name: 'Resolve coco run parameters'
 description: >-
-  Check out the coco harness at the requested ref and resolve which coco run
-  this trigger maps to: pr/nightly/weekly/monthly mode, trigger_kind, the
-  pinned harness commit, and the coco CLI flags to pass.
+  Check out the coco harness at the requested ref (unless this is a fork pull
+  request with no GitHub App id) and resolve which coco run this trigger maps to: pr/nightly/weekly/
+  monthly mode, trigger_kind, the pinned harness commit, and the coco CLI flags
+  to pass.
 
 inputs:
   coco_ref:
@@ -41,18 +42,24 @@ inputs:
     required: false
     default: 'false'
   client-id:
-    description: 'GitHub App client ID used to mint the harness checkout token.'
-    required: true
+    description: >-
+      GitHub App client ID used to mint the harness checkout token. Empty on a
+      fork pull request, which gets no secrets: the harness is then not checked
+      out and coco_ref is reported as `permanent`. Empty on any other event, the
+      checkout fails.
+    required: false
+    default: ''
   app-private-key:
     description: 'Private key for client-id.'
-    required: true
+    required: false
+    default: ''
 
 outputs:
   mode:
     description: 'pr | nightly | weekly | monthly'
     value: ${{ steps.resolve.outputs.mode }}
   coco_ref:
-    description: 'Resolved commit SHA of the checked-out coco harness.'
+    description: 'Resolved commit SHA of the checked-out coco harness, or `permanent` on a fork run.'
     value: ${{ steps.resolve.outputs.coco_ref }}
   coco_args:
     description: 'Additional coco CLI flags for this run.'
@@ -74,12 +81,19 @@ runs:
   using: 'composite'
   steps:
     - name: Checkout the coco harness
+      if: ${{ !(inputs.client-id == '' && github.event.pull_request.head.repo.fork == true) }}
       uses: ./.github/actions/rccl-checkout-coco-harness
       with:
         ref: ${{ inputs.coco_ref }}
         path: _coco
         client-id: ${{ inputs.client-id }}
         app-private-key: ${{ inputs.app-private-key }}
+
+    # The next step runs in _coco, so it must exist when nothing was checked out.
+    - name: Skip the coco harness checkout
+      if: ${{ inputs.client-id == '' && github.event.pull_request.head.repo.fork == true }}
+      shell: bash
+      run: mkdir -p _coco
 
     - name: Resolve run parameters
       id: resolve
@@ -89,6 +103,7 @@ runs:
         DRY_RUN: ${{ inputs.dry_run }}
         # Where the "Checkout the coco harness" step put it; the probe reads its CLI.
         HARNESS_DIR: ${{ github.workspace }}/_coco
+        NO_HARNESS_CHECKOUT: ${{ inputs.client-id == '' && github.event.pull_request.head.repo.fork == true }}
         REQUIRE_BASELINE_SHA: ${{ inputs.require_baseline_sha }}
         PR_NUMBER: ${{ github.event_name == 'pull_request' && github.event.pull_request.number || inputs.pr_number }}
         PR_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || inputs.pr_sha }}
