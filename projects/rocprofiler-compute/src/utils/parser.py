@@ -88,7 +88,7 @@ def build_dfs(
 
     if filter_metrics and arch:
         warn_numeric_metric_ids(filter_metrics, arch)
-    saved_blocks = [str(t) for t in profiling_config.get("filter_blocks", [])]
+    saved_blocks = shown_saved_blocks(profiling_config.get("filter_blocks", []), arch)
     if not filter_metrics and any(METRIC_LIBRARY_ID_RE.match(t) for t in saved_blocks):
         # Saved metric ids (--set, or -b with metric ids) filter rows, as -b does.
         filter_metrics = saved_blocks
@@ -103,9 +103,7 @@ def build_dfs(
         )
     else:
         user_metric_filter = None
-        profile_panel_filter = convert_filter_blocks_to_panel_ids(
-            shown_saved_blocks(profiling_config.get("filter_blocks", []), arch), arch
-        )
+        profile_panel_filter = convert_filter_blocks_to_panel_ids(saved_blocks, arch)
 
     arch_configs.panel_configs = expand_placeholder_ranges(
         arch_configs.panel_configs, sys_info
