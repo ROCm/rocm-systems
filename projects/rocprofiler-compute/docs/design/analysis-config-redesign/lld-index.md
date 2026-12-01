@@ -96,7 +96,7 @@ flowchart LR
     L2["Layer 2 YAML<br/>(base arch + {arch}/ overrides)"]
     L3["Layer 3 YAML<br/>(views/)"]
     LML["MetricLibrary.load()<br/>(metric_library/loader.py)"]
-    LV["load_views()<br/>(layer3_reader.py)"]
+    LV["load_views()<br/>(utils_common.py)"]
     V2P["views_to_panel_configs()"]
     BD["build_dfs()<br/>(parser.py, unchanged)"]
     AC["ArchConfig"]

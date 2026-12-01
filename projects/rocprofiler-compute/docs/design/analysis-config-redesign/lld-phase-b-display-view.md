@@ -77,7 +77,10 @@ src/rocprof_compute_soc/views/
     ...                       # one file per panel file of the arch
 ```
 
-Each metric library arch has its own directory with one view per panel file.
+Each metric library arch has its own directory with one view per panel file. Views
+are per arch rather than shared files with per-row arch filters: each view mirrors one
+panel file of its arch (see the constraint below), the archs' libraries and panels
+differ, and one directory shows everything an arch displays without merging files.
 
 ### Constraint: preserve current panel structure in Stage 7
 
@@ -145,10 +148,9 @@ name differs from the metric's name, and keeps the display fields above.
 ### Validation
 
 `tools/validate_views.py` (pre-commit) checks the view files: their names, fields and render
-types, that every metric they show is in the arch's metric library, that their Min,
-Max and Std Dev columns have the per-dispatch partners they read and their simple-box
-rows read no summed collectable, and that they show every metric and every measured peak
-of the library.
+types, that every metric they show is in the arch's metric library, that the rows of
+their Min, Max and Std Dev tables read no summed collectable without its per-dispatch
+partner, and that they show every metric and every measured peak of the library.
 
 
 ## Stage 8 -- Cutover
@@ -163,9 +165,8 @@ selection read the views, with each metric from the metric library:
 | Analyze panel configs | `generate_configs()`, `rocprof_compute_analyze/analysis_base.py` | `arch_panel_configs()`, `utils/analysis_views.py`: `views_to_panel_configs()` of the arch's views |
 | `--list-metrics` | `_build_arch_metric_details()`, `rocprof_compute_base.py` | `arch_panel_configs()` |
 | Memory chart | `PanelConfigs.for_arch()`, `memory_chart/loader.py` | `arch_panel_configs()` |
-| `-b` panel aliases (analyze, profile, `--list-metrics`, `--list-blocks`) | `get_arch_panel_id_to_alias()`, `utils/analysis_views.py` | The `alias` of each view |
-| Profile counters for metric library ids (`-b`, `--set`) | `detect_counters()`, `rocprof_compute_soc/soc_base.py` | `MetricLibrary.get_counters_for_metrics()` |
-| Profile counters (no filter, other `-b` ids) and metric-aware counter grouping | `detect_counters()`, `_append_expressions_for_filter_token()` and `_iter_profile_metrics()`, `rocprof_compute_soc/soc_base.py` | `arch_panel_configs()`, through `_profile_panel_configs()` |
+| `-b` panel aliases (analyze, profile, `--list-metrics`, `--list-blocks`) | `get_arch_panel_id_to_alias()`, `utils/utils_common.py` | The `alias` of each view |
+| Profile counters (no filter, `-b`, `--set`) and metric-aware counter grouping | `detect_counters()` and `_iter_profile_metrics()`, `rocprof_compute_soc/soc_base.py` | The metric ids of the selected view rows (`load_views()` and `iter_view_rows()`, `utils/utils_common.py`), with their counters from `MetricLibrary.get_counters_for_metrics()` |
 | Collectables and built-in variables | `Collectables.of_arch()`, `rocprof_compute_soc/metric_library/loader.py` | `MetricLibrary.collectable_formulas()` |
 | Counter grouping inspector, metric health report, membw tree spec check | `tools/` | `arch_panel_configs()` |
 
@@ -186,8 +187,10 @@ views_to_panel_configs(load_views(arch), library.metrics, library.collectable_fo
 ```
 
 
-**`detect_counters()` in `soc_base.py`** -- reads the formulas of the selected rows from
-the panel configs of the views, so a row's counters are its library metric's.
+**`detect_counters()` in `soc_base.py`** -- turns the selection into the metric ids of
+the view rows it selects and collects their counters from the metric library, so a
+row's counters are its library metric's. Profile builds no panel configs and does not
+import `analysis_views.py`.
 
 **`Collectables.of_arch()` in the metric library loader** -- returns
 `MetricLibrary.collectable_formulas()`; `analysis_configs/collectables/` is removed.

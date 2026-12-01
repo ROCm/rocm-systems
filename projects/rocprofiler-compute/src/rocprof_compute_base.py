@@ -394,8 +394,6 @@ class RocProfCompute:
         sys_info: Optional[Dict[str, Any]],
     ) -> Dict[str, Tuple[str, str, str]]:
         """Map the ids of arch's panel configs to (name, unit, description)."""
-        if not loader.has_metric_library(arch):
-            console_error("Unsupported arch")
         panel_configs = arch_panel_configs(arch)
         # Converted here: utils.metrics.expression imports utils_common.
         return {
@@ -407,9 +405,10 @@ class RocProfCompute:
 
     @demarcate
     def list_sets(self) -> None:
-        library = loader.MetricLibrary.load(
-            loader.default_metric_library_dir(), self.__mspec.gpu_arch
-        )
+        arch = self.__mspec.gpu_arch
+        if not loader.has_metric_library(arch):
+            console_error("Unsupported arch")
+        library = loader.MetricLibrary.load(loader.default_metric_library_dir(), arch)
         sets_info = library.sets
 
         if not sets_info:

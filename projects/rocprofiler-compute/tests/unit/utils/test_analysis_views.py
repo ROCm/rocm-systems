@@ -223,19 +223,25 @@ def test_view_schema_errors():
 
 def test_view_metric_errors():
     """The shipped gfx942 views, with a metric and a measured peak the library lacks,
-    and a metric and a measured peak no row shows."""
+    a Min/Max row whose metric reads a summed collectable without a per-dispatch
+    partner, and a metric and a measured peak no row shows."""
     views = load_views(ARCH)
     library = loader.MetricLibrary.load(loader.default_metric_library_dir(), ARCH)
-    assert view_metric_errors(views, library.metrics) == []
+    collectables = library.collectable_formulas()
+    assert view_metric_errors(views, library.metrics, collectables) == []
     broken = copy.deepcopy(views)
     rows = dict(iter_view_rows(broken))
     rows["11.2.0"]["metric"] = "compute.made_up"
     rows["2.2.11"]["peak"] = "empirical"
     del rows["4.1.0"]["peak"]
     rows["16.2.0"]["metric"] = "compute.ipc_issued"
-    assert view_metric_errors(broken, library.metrics) == [
+    # Wavefront Launch Stats (7.1) shows Min and Max; $numActiveCUs is summed
+    broken[700]["tables"][0]["metrics"].append({"metric": "spi.workgroups_per_cu"})
+    assert view_metric_errors(broken, library.metrics, collectables) == [
         "2.2.11 compute.branch_util has no 'peak_empirical'",
         "11.2.0 compute.made_up: not a metric of the arch's library",
+        "7.1.10 spi.workgroups_per_cu: Min, Max and Std Dev read $numActiveCUs, "
+        "which has no numActiveCUs_per_dispatch",
         "vl1d.stalled_on_l2_data: no view shows it",
         "compute.valu_flops_f16: no row shows its 'peak_empirical'",
     ]
