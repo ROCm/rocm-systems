@@ -662,35 +662,55 @@ To see a list of available sets, use the ``--list-sets`` option.
                   |_|                                           |_|
 
    Available Sets:
-   ===================================================================================================================
-   Set Option                          Set Title                           Metric Name                    Metric ID
-   -------------------------------------------------------------------------------------------------------------------
-   compute_thruput_util                Compute Throughput Utilization      SALU Utilization               compute.salu_util
-                                                                           VALU Utilization               compute.valu_util
-                                                                           VMEM Utilization               compute.vmem_util
-                                                                           Branch Utilization             compute.branch_util
-
-   launch_stats                        Launch Stats                        Grid Size                      dispatch.grid_size
-                                                                           Workgroup Size                 dispatch.workgroup_size
-                                                                           Dispatched Wavefronts          spi.dispatched_wavefronts
-                                                                           VGPRs                          dispatch.vgprs
-                                                                           AGPRs                          dispatch.agprs
-                                                                           SGPRs                          dispatch.sgprs
-                                                                           LDS Allocation                 dispatch.lds_allocation
-                                                                           Scratch Allocation             dispatch.scratch_allocation
-
-   mem_thruput                         Memory Throughput                   Theoretical LDS Bandwidth      lds.theoretical_bw
-                                                                           LDS Bank Conflicts per Access  lds.bank_conflicts_access
-                                                                           vL1D Utilization               vl1d.util
-                                                                           L2 Utilization                 l2.util
-
-   compute_thruput_flops               Compute Throughput FLOPS            MFMA FLOPs (F8)                compute.mfma_flops_f8
-                                                                           MFMA FLOPs (MXF8)              compute.mfma_flops_mxf8
-                                                                           MFMA FLOPs (BF16)              compute.mfma_flops_bf16
-                                                                           MFMA FLOPs (F16)               compute.mfma_flops_f16
-                                                                           MFMA FLOPs (F32)               compute.mfma_flops_f32
-                                                                           MFMA FLOPs (F64)               compute.mfma_flops_f64
-                                                                           MFMA IOPs (INT8)               compute.mfma_iops_int8
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   | Set Option            | Set Title                      | Metric Name                   | Metric ID                   |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   | compute_thruput_util  | Compute Throughput Utilization | SALU Utilization              | compute.salu_util           |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   |                       |                                | VALU Utilization              | compute.valu_util           |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   |                       |                                | VMEM Utilization              | compute.vmem_util           |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   |                       |                                | Branch Utilization            | compute.branch_util         |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   | launch_stats          | Launch Stats                   | Grid Size                     | dispatch.grid_size          |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   |                       |                                | Workgroup Size                | dispatch.workgroup_size     |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   |                       |                                | Dispatched Wavefronts         | spi.dispatched_wavefronts   |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   |                       |                                | VGPRs                         | dispatch.vgprs              |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   |                       |                                | AGPRs                         | dispatch.agprs              |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   |                       |                                | SGPRs                         | dispatch.sgprs              |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   |                       |                                | LDS Allocation                | dispatch.lds_allocation     |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   |                       |                                | Scratch Allocation            | dispatch.scratch_allocation |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   | mem_thruput           | Memory Throughput              | Theoretical LDS Bandwidth     | lds.theoretical_bw          |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   |                       |                                | LDS Bank Conflicts per Access | lds.bank_conflicts_access   |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   |                       |                                | vL1D Utilization              | vl1d.util                   |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   |                       |                                | L2 Utilization                | l2.util                     |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   | compute_thruput_flops | Compute Throughput FLOPS       | MFMA FLOPs (F8)               | compute.mfma_flops_f8       |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   |                       |                                | MFMA FLOPs (MXF8)             | compute.mfma_flops_mxf8     |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   |                       |                                | MFMA FLOPs (BF16)             | compute.mfma_flops_bf16     |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   |                       |                                | MFMA FLOPs (F16)              | compute.mfma_flops_f16      |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   |                       |                                | MFMA FLOPs (F32)              | compute.mfma_flops_f32      |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   |                       |                                | MFMA FLOPs (F64)              | compute.mfma_flops_f64      |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
+   |                       |                                | MFMA IOPs (INT8)              | compute.mfma_iops_int8      |
+   +-----------------------+--------------------------------+-------------------------------+-----------------------------+
 
    Usage Examples:
    rocprof-compute profile --set compute_thruput_util  # Profile this set
