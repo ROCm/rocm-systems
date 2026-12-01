@@ -37,13 +37,18 @@ from utils.utils_common import (
     PLACEHOLDER_RANGE_KEY,
     RAW_CSV_TABLE,
     VIEW_FILE_RE,
+    format_row_id,
     iter_view_rows,
     mapping_field_errors,
     numbered_view_tables,
     row_metric_ids,
     view_table_render,
 )
-from utils.utils_counter_defs import per_dispatch_partner, summed_collectables
+from utils.utils_counter_defs import (
+    PER_DISPATCH_SUFFIX,
+    per_dispatch_partner,
+    summed_collectables,
+)
 
 # Table kinds, which are also the panel configs' data source keys.
 RENDERS = (METRIC_TABLE, RAW_CSV_TABLE, "pc_sampling_table")
@@ -120,15 +125,26 @@ def view_schema_errors(documents: Dict[str, Any]) -> List[str]:
 
 
 def view_metric_errors(
-    views: Dict[int, Dict[str, Any]], metrics: Dict[str, Dict[str, Any]]
+    views: Dict[int, Dict[str, Any]],
+    metrics: Dict[str, Dict[str, Any]],
+    collectables: Dict[str, str],
 ) -> List[str]:
     """Return what in an arch's views does not match its metric library, including
-    the library's metrics and measured peaks that no row shows."""
+    the library's metrics and measured peaks that no row shows.
+
+    Args:
+        views: The arch's views (load_views()).
+        metrics: The arch's MetricLibrary.metrics.
+        collectables: The arch's MetricLibrary.collectable_formulas().
+    """
     errors = [
         f"{position} {error}"
         for position, row in iter_view_rows(views)
         for error in _row_metric_errors(row, metrics)
     ]
+    errors.extend(
+        _aggregate_errors(views, metrics, _per_dispatch_partners(collectables))
+    )
     return errors + _unshown_metric_errors(views, metrics)
 
 
@@ -371,6 +387,32 @@ def _row_metric_errors(
     return errors
 
 
+def _aggregate_errors(
+    views: Dict[int, Dict[str, Any]],
+    metrics: Dict[str, Dict[str, Any]],
+    partners: Dict[str, Optional[str]],
+) -> List[str]:
+    """Report each row of a Min, Max or Std Dev table whose formula reads a summed
+    collectable without a per-dispatch partner, whose Min and Max would be wrong."""
+    errors = []
+    for panel_id, view in views.items():
+        for table_id, table in numbered_view_tables(panel_id, view):
+            if not AGGREGATE_COLUMNS.keys() & set(table.get("header", {})):
+                continue
+            for index, row in enumerate(table.get("metrics", [])):
+                metric = metrics.get(row.get("metric"))
+                if metric is None:
+                    continue
+                per_kernel = _PerKernelFormula(partners)
+                per_kernel.visit(parse_equation(metric["formula"]))
+                errors.extend(
+                    f"{format_row_id(table_id, index)} {row['metric']}: Min, Max and "
+                    f"Std Dev read ${name}, which has no {name}{PER_DISPATCH_SUFFIX}"
+                    for name in sorted(per_kernel.unpartnered)
+                )
+    return errors
+
+
 def _unshown_metric_errors(
     views: Dict[int, Dict[str, Any]], metrics: Dict[str, Dict[str, Any]]
 ) -> List[str]:
@@ -397,10 +439,12 @@ def _unshown_metric_errors(
 class _PerKernelFormula(ast.NodeTransformer):
     """Turn the syntax tree of a metric formula into its value per kernel: each
     SUM(x) and AVG(x) becomes x, and each summed collectable (one value for all
-    dispatches) becomes its per-dispatch partner."""
+    dispatches) becomes its per-dispatch partner. unpartnered collects the summed
+    collectables that have no partner and so stay one value for all dispatches."""
 
     def __init__(self, partners: Dict[str, Optional[str]]) -> None:
         self.partners = partners
+        self.unpartnered: Set[str] = set()
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
         self.generic_visit(node)
@@ -411,5 +455,11 @@ class _PerKernelFormula(ast.NodeTransformer):
     def visit_Name(self, node: ast.Name) -> ast.Name:
         if not node.id.startswith("$"):
             return node
-        partner = self.partners.get(node.id[1:])
-        return ast.Name(f"${partner}", ast.Load()) if partner else node
+        name = node.id[1:]
+        if name not in self.partners:
+            return node
+        partner = self.partners[name]
+        if partner is None:
+            self.unpartnered.add(name)
+            return node
+        return ast.Name(f"${partner}", ast.Load())
