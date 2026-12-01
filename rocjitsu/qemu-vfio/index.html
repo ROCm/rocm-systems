@@ -750,6 +750,34 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#run-the-system-cts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Run the system CTS
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Run the system CTS">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#measuring-vfio-host-overhead" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Measuring VFIO host overhead
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#standard-peer-bar-transport" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1908,6 +1936,34 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#run-the-system-cts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Run the system CTS
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Run the system CTS">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#measuring-vfio-host-overhead" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Measuring VFIO host overhead
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#standard-peer-bar-transport" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2221,18 +2277,53 @@ The single-GPU guest qualification recipe uses <code>configs/gfx1250_mi455x.json
 The launcher can also expose multiple local gfx1250 GPUs from a matching
 configuration, including <code>configs/gfx1250_mi455x_kmd_4gpu.json</code>. QEMU owns the
 guest, while rocjitsu supplies the emulated PCI devices and GPU models.</p>
-<p>The repository provides the VFIO-user server and
-<code>scripts/run-vfio-guest.py</code>. It does not build or distribute a guest kernel,
-initramfs, AMDGPU package, ROCm runtime, or rocBLAS payload. Those inputs must
-come from one mutually compatible public release or nightly. Record their
-versions and SHA-256 digests when publishing a result.
-The <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/tests/guest/README.md">pod guest payload recipe</a> pins the external
-QEMU, libvfio-user, driver, kernel, and ROCm inputs used by the same-host
-peer/RCCL gates. It also distinguishes the zero-patch final driver module
-from earlier diagnostic patch runs.
+<p>This repository provides the VFIO-user server and <code>scripts/run-vfio-guest.py</code>.
+The Release CI job uses actions from rocjitsu-test-corpus <code>develop</code> to build or
+restore patched QEMU, the guest kernel and its stock AMDGPU modules. It packs
+the HIP probe, current RCCL rank binary and pinned guest runtime libraries into
+separate initramfs images. The corpus also publishes qualified guest bundles as
+workflow artifacts. For local runs, follow the
+<a href="https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/guest/README.md">guest build recipe</a>.
 The <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/scripts/run-rccl-pod-vfio.py">four-node VFIO pod controller</a> uses
 <code>configs/gfx1250_mi455x_kmd_4node_2gpu_if.json</code> to launch the mixed local
 peer and inter-node NET workload described by that recipe.</p>
+<h2 id="run-the-system-cts">Run the system CTS<a class="headerlink" href="#run-the-system-cts" title="Permanent link">&para;</a></h2>
+<p>The core suite covers the PCI device model, BAR planning and DMA interval
+bookkeeping. The socket client, transport lifecycle tests, guest probes and
+scale-up and scale-out workloads live in rocjitsu-test-corpus. From the
+rocjitsu source directory, clone the corpus <code>develop</code> branch used by Release
+CI, then configure and run the transport checks. To reproduce a specific CI
+run, fetch and check out the commit recorded in its <strong>Checkout VFIO system CTS</strong>
+step before configuring.</p>
+<div class="highlight"><pre><span></span><code><span class="nv">CORPUS</span><span class="o">=</span><span class="k">$(</span>mktemp<span class="w"> </span>-d<span class="k">)</span>
+git<span class="w"> </span>clone<span class="w"> </span>--depth<span class="o">=</span><span class="m">1</span><span class="w"> </span>--branch<span class="w"> </span>develop<span class="w"> </span>https://github.com/ROCm/rocjitsu-test-corpus.git<span class="w"> </span><span class="s2">"</span><span class="nv">$CORPUS</span><span class="s2">"</span>
+
+cmake<span class="w"> </span>-S<span class="w"> </span>.<span class="w"> </span>-B<span class="w"> </span>build-vfio<span class="w"> </span>-G<span class="w"> </span>Ninja<span class="w"> </span>-DCMAKE_BUILD_TYPE<span class="o">=</span>Release<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-DROCJITSU_ENABLE_VFIO<span class="o">=</span>ON<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-DROCJITSU_SYSTEM_CTS_DIR<span class="o">=</span><span class="s2">"</span><span class="nv">$CORPUS</span><span class="s2">/corpus/system-cts"</span>
+cmake<span class="w"> </span>--build<span class="w"> </span>build-vfio
+ctest<span class="w"> </span>--test-dir<span class="w"> </span>build-vfio/tests/system-cts<span class="w"> </span>-LE<span class="w"> </span>workload<span class="w"> </span>--no-tests<span class="o">=</span>error<span class="w"> </span>--output-on-failure
+</code></pre></div>
+<p>The <a href="https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md">system CTS guide</a> describes the full corpus command,
+guest artifact manifest, numerical checks and directed route evidence.</p>
+<h3 id="measuring-vfio-host-overhead">Measuring VFIO host overhead<a class="headerlink" href="#measuring-vfio-host-overhead" title="Permanent link">&para;</a></h3>
+<p>Run the same GART transfer on both revisions with a Release build. It exercises
+page-table walks, BAR grant admission, and committed peer reads and writes.
+On the corpus-enabled build, count the host notifications with:</p>
+<div class="highlight"><pre><span></span><code>strace<span class="w"> </span>-f<span class="w"> </span>-qq<span class="w"> </span>-yy<span class="w"> </span>-e<span class="w"> </span><span class="nv">trace</span><span class="o">=</span>write<span class="w"> </span>-o<span class="w"> </span>/tmp/vfio-writes.log<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>build-vfio/tests/system-cts/vfio_system_cts<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--gtest_filter<span class="o">=</span>VfioTargetGrants.Gfx12GartPeerReadWriteUsesFabricWithStockPageTableWalks<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--gtest_repeat<span class="o">=</span><span class="m">3</span>
+rg<span class="w"> </span>-c<span class="w"> </span><span class="s1">'anon_inode:\[eventfd\]'</span><span class="w"> </span>/tmp/vfio-writes.log
+</code></pre></div>
+<p>An idle server needs no quiesce wake on peer completion. A server draining
+a grant must wake when the final permit leaves. Check both conditions with
+<code>VfioQuiesceWake.SignalsOnlyWhileAHostIsWaitingForPermits</code> and the held-effect
+reset, UNMAP, and detach cases. Compare CPU time and wall time separately
+for transport-only, guest boot, and guest payload phases. Record the QEMU
+accelerator, payload sizes, active ranks, directed bytes, CPU affinity, and
+logging flags with each comparison. Eventfd write counts and simulated link
+ticks measure different things.</p>
 <h2 id="standard-peer-bar-transport">Standard peer BAR transport<a class="headerlink" href="#standard-peer-bar-transport" title="Permanent link">&para;</a></h2>
 <p>The pinned QEMU sends a standard, descriptorless <code>VFIO_USER_DMA_MAP</code> when a
 requester maps another GPU's PCI BAR. The VFIO host decodes that IOVA against

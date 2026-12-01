@@ -1464,6 +1464,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#peer-memory-transfers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Peer memory transfers
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -2475,6 +2486,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#peer-memory-transfers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Peer memory transfers
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -3267,6 +3289,26 @@ destructor if the engine is still built.</p>
 <p>[7] G. Karypis and V. Kumar, "A Fast and High Quality Multilevel Scheme for
     Partitioning Irregular Graphs," <em>SIAM Journal on Scientific Computing</em>,
     vol. 20, no. 1, pp. 359-392, 1998.</p>
+<h2 id="peer-memory-transfers">Peer memory transfers<a class="headerlink" href="#peer-memory-transfers" title="Permanent link">&para;</a></h2>
+<p>The rocjitsu <code>PeerMemoryFabric</code> component models a routed request and reply.
+Each router uses Simdojo's typed ports for <code>PeerMemoryMessage</code>. The fabric
+chooses the route, and each link determines when the message reaches the
+next router.</p>
+<p>KFD retains bytes in a buffer object's shared file mapping. VFIO resolves a
+peer BAR grant and retains a mapping of the owning GPU's VRAM file. Both put
+the resulting <code>RetainedMemoryRange</code> and the owner GPU ID on the request.</p>
+<p>For example, two GPU virtual addresses can map the same four bytes of an
+IPC-exported buffer. Both views carry the same numeric backing ID and file
+offset. When a cacheable KFD read samples those bytes, the requester GPU's
+<code>DeviceCacheCoherence</code> registers a <code>PendingCacheFill</code> for the reply. A write
+through either alias invalidates pending fills for the same backing line.
+The load still returns its sampled bytes. A write to a different line leaves
+the fill eligible. The CU can install the bytes once, after it revalidates the
+mapping and acquires the requester cache lock. Ordinary DMA and UC VFIO reads
+return their bytes directly.</p>
+<p>A queued write also retains its original mapping. If the requester unmaps
+and reuses the address before the target admits the write, the grant and VM
+checks reject the old request.</p>
 
 
 

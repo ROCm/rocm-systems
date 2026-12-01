@@ -1838,18 +1838,20 @@ satisfy this gate. Peer BAR access must retain its local fabric effects and
 fail-closed lifetime checks through a standard transport path. A NET-only
 fallback does not satisfy this requirement.</p>
 <h2 id="run-this-gate">Run this gate<a class="headerlink" href="#run-this-gate" title="Permanent link">&para;</a></h2>
-<p>Run both controllers from <code>emulation/rocjitsu</code> in the <code>rocm-systems</code> checkout;
-they resolve <code>scripts/</code> relative to the working directory. Use a fresh, short
+<p>The commands below use paths relative to <code>emulation/rocjitsu</code> in the
+<code>rocm-systems</code> checkout. The controllers locate their helper scripts beside
+their entry points. Use a fresh, short
 <code>--output</code> path under <code>/tmp</code> because the daemon socket paths live below it.
 Use <code>configs/gfx1250_mi455x_kmd_4node_2gpu_if.json</code> with
 <code>scripts/run-rccl-pod-vfio.py</code> and <code>scripts/run-rccl-pod-emulated.py</code>. The
 current controllers require exactly four nodes with two GPUs each, even though
 the gate's topology contract allows at least two GPUs per node. They reject a
-larger shape rather than selecting a subset. The <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/tests/guest/README.md#build-and-pack-the-guest-payloads">guest artifact recipe</a>
-identifies the external QEMU, driver, kernel, firmware, ROCm, and RCCL inputs,
-packages the guest payload, and gives the current-build VFIO command. Supply
-matching local artifacts before using that command. Run the equivalent
-emulated KFD mode from the same directory with the current binaries:</p>
+larger shape rather than selecting a subset. The corpus Release checks select
+each MI455X node and run the eight-rank workload in both modes. Use
+<code>--case four-node</code> with the corpus pytest entry point to repeat these checks
+locally. Build the QEMU and driver base and the two workload images with the
+<a href="https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/guest/README.md">guest build recipe</a>.
+The emulated KFD controller accepts the current binaries directly.</p>
 <div class="highlight"><pre><span></span><code>python3<span class="w"> </span>scripts/run-rccl-pod-emulated.py<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--rocjitsu<span class="w"> </span>build-vfio/tools/rocjitsu/rocjitsu<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--config<span class="w"> </span>configs/gfx1250_mi455x_kmd_4node_2gpu_if.json<span class="w"> </span><span class="se">\</span>
@@ -1908,7 +1910,7 @@ awk<span class="w"> </span><span class="s1">'$6 ~ /\/lib(rccl|amdhip64|hsa-runti
 all three hashes for every rank in both modes.</p>
 <p>For VFIO, capture the same map and hashes <strong>inside each guest</strong> after each
 rank has loaded its libraries and before it exits. Add the probe to the staged
-copy of <code>tests/guest/rccl_pod_init</code> after it starts both ranks. Its <code>$!</code> values
+copy of <code>corpus/system-cts/guest/rccl_pod_init</code> after it starts both ranks. Its <code>$!</code> values
 identify subshells, so find the two rank processes by matching <code>/proc/*/exe</code>
 to <code>/opt/rocjitsu/bin/hip_rccl_gfx1250_test</code>; poll until each map contains all
 three libraries. Use <code>/tmp</code> for temporary files inside the guest, then print
