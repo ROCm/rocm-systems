@@ -91,6 +91,7 @@ groups:
     - rocrtstFunc.Signal_Create_Concurrently
     - rocrtstFunc.Memory_Available
     - rocrtstPerf.Memory_Async_Copy
+    - rocrtstPerf.Memory_Async_Copy_Blit
 
   Extended:
     - rocrtstNeg.Memory_Negative_Tests
@@ -130,6 +131,7 @@ groups:
 
   Performance:
     - rocrtstPerf.Memory_Async_Copy_On_Engine
+    - rocrtstPerf.Memory_Async_Copy_On_Engine_Blit
     - rocrtstPerf.ENQUEUE_LATENCY
     - rocrtstPerf.AQL_Dispatch_Time_Single_SpinWait
     - rocrtstPerf.AQL_Dispatch_Time_Single_Interrupt
@@ -209,6 +211,7 @@ platforms:
       - rocrtstFunc.GL2_PersistingCache_NegativeInvalidSize
       - rocrtstFunc.GL2_PersistingCache_NegativeCPUAgent
       - rocrtstPerf.Memory_Async_Copy_On_Engine
+      - rocrtstPerf.Memory_Async_Copy_On_Engine_Blit
       - rocrtstNeg.Memory_Negative_Tests
       - rocrtstNeg.Queue_Validation_InvalidDimension
       - rocrtstNeg.Queue_Validation_InvalidGroupMemory
@@ -235,6 +238,7 @@ platforms:
       - rocrtstFunc.Memory_Max_Mem
       - rocrtstFunc.Memory_Available  # Uses max & available mem; not accurate
       - rocrtstPerf.Memory_Async_Copy # NUMA topology test; may be skipped on single-node systems
+      - rocrtstPerf.Memory_Async_Copy_Blit
       # These negative tests require device exceptions to call
       # error callback. It doesn't currently do this.
       - rocrtstNeg.*
