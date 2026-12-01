@@ -24,7 +24,7 @@
 #include "staging_memcpy.h"
 
 /* staging_memcpy may read the rest of the aligned src granule holding its last byte. */
-static constexpr size_t kReadGranule = 4;
+static constexpr size_t kReadGranule = 16;
 static constexpr size_t kGuard = 32;
 
 static unsigned char pattern(size_t i) {
