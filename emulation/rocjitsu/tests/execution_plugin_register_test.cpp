@@ -1188,44 +1188,52 @@ TEST(ExecutionPluginTest, DppObservationReportsExactSourceAndDestinationLanes) {
 
     // V_MOV_B32 with a partial row/bank mask. Only lane 0 survives EXEC and the
     // destination mask. Source observation is determined from every active
-    // destination before row/bank commit filtering; dpp_ctrl=0 selects the
-    // first source lane of each active quad.
+    // destination before row/bank commit filtering; on CDNA4, quad_perm does not
+    // fetch inactive source lanes (dpp_fi_ = 0), whereas row_newbcast (ROW_SHARE)
+    // fetches inactive source lanes (dpp_fi_ = 1).
     auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
-    uint32_t words[2] = {
-        vop1_encode(/*opcode=*/1, kDst, amdgpu::SRC_DPP),
-        vop1_dpp_word(kSrc, /*dpp_ctrl=*/0, /*row_mask=*/0x1, /*bank_mask=*/0x5),
-    };
-    for (bool force_scalar : {false, true}) {
-      SCOPED_TRACE(force_scalar ? "scalar" : "simd");
-      ForceScalarOverride force_scalar_override(force_scalar);
-      for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-        cu->write_vgpr(vb + kDst, lane, kOldDst);
+    for (const auto &[dpp_ctrl, expected_reads] : {
+             std::pair<uint32_t, uint64_t>{0u, 0x0101'1010'1010'0001ULL},
+             std::pair<uint32_t, uint64_t>{static_cast<uint32_t>(amdgpu::dpp::ROW_SHARE_BASE),
+                                           0x0001'0001'0001'0001ULL},
+         }) {
+      uint32_t words[2] = {
+          vop1_encode(/*opcode=*/1, kDst, amdgpu::SRC_DPP),
+          vop1_dpp_word(kSrc, dpp_ctrl, /*row_mask=*/0x1, /*bank_mask=*/0x5),
+      };
+      for (bool force_scalar : {false, true}) {
+        SCOPED_TRACE(testing::Message() << "dpp_ctrl=0x" << std::hex << dpp_ctrl << " "
+                                        << (force_scalar ? "scalar" : "simd"));
+        ForceScalarOverride force_scalar_override(force_scalar);
+        for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+          cu->write_vgpr(vb + kDst, lane, kOldDst);
+        }
+
+        Instruction *inst = decode_valid(*decoder, words);
+        ASSERT_NE(inst, nullptr);
+        plugin->events.clear();
+        EXPECT_TRUE(cu->execute_instruction(inst, *wf).succeeded());
+        delete inst;
+
+        for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+          const uint64_t lane_bit = uint64_t{1} << lane;
+          const uint32_t expected =
+              (kPartialExecMask & kDppWriteMask & lane_bit) ? kSrcValue : kOldDst;
+          EXPECT_EQ(cu->read_vgpr_storage(vb + kDst, lane), expected) << "lane " << lane;
+        }
+
+        const auto reads = vgpr_read_events(*plugin);
+        ASSERT_EQ(reads.size(), 1u);
+        EXPECT_EQ(reads[0].physical_reg, vb + kSrc);
+        EXPECT_EQ(reads[0].lane_mask, expected_reads);
+        EXPECT_EQ(reads[0].byte_mask, ExecutionPlugin::kFullByteMask);
+
+        const auto writes = vgpr_write_events(*plugin);
+        ASSERT_EQ(writes.size(), 1u);
+        EXPECT_EQ(writes[0].physical_reg, vb + kDst);
+        EXPECT_EQ(writes[0].lane_mask, 1u);
+        EXPECT_EQ(writes[0].byte_mask, ExecutionPlugin::kFullByteMask);
       }
-
-      Instruction *inst = decode_valid(*decoder, words);
-      ASSERT_NE(inst, nullptr);
-      plugin->events.clear();
-      EXPECT_TRUE(cu->execute_instruction(inst, *wf).succeeded());
-      delete inst;
-
-      for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-        const uint64_t lane_bit = uint64_t{1} << lane;
-        const uint32_t expected =
-            (kPartialExecMask & kDppWriteMask & lane_bit) ? kSrcValue : kOldDst;
-        EXPECT_EQ(cu->read_vgpr_storage(vb + kDst, lane), expected) << "lane " << lane;
-      }
-
-      const auto reads = vgpr_read_events(*plugin);
-      ASSERT_EQ(reads.size(), 1u);
-      EXPECT_EQ(reads[0].physical_reg, vb + kSrc);
-      EXPECT_EQ(reads[0].lane_mask, 0x1111'1010'1111'1001ULL);
-      EXPECT_EQ(reads[0].byte_mask, ExecutionPlugin::kFullByteMask);
-
-      const auto writes = vgpr_write_events(*plugin);
-      ASSERT_EQ(writes.size(), 1u);
-      EXPECT_EQ(writes[0].physical_reg, vb + kDst);
-      EXPECT_EQ(writes[0].lane_mask, 1u);
-      EXPECT_EQ(writes[0].byte_mask, ExecutionPlugin::kFullByteMask);
     }
   }
 }

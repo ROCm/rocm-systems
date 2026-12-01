@@ -412,8 +412,8 @@ void check_gfx950(Call call, Call reference) {
 TEST(CdnaMath, Gfx950ExactAndQualification) {
   check_gfx950<32, true, false>(rj_arith_v_rcp_f32_w32_gfx950, rj_arith_v_rcp_f32_w32);
   check_gfx950<64, true, false>(rj_arith_v_rcp_f32_w64_gfx950, rj_arith_v_rcp_f32_w64);
-  check_gfx950<32, false, false>(rj_arith_v_rsq_f32_w32_gfx950, rj_arith_v_rsq_f32_w32);
-  check_gfx950<64, false, false>(rj_arith_v_rsq_f32_w64_gfx950, rj_arith_v_rsq_f32_w64);
+  check_gfx950<32, true, false>(rj_arith_v_rsq_f32_w32_gfx950, rj_arith_v_rsq_f32_w32);
+  check_gfx950<64, true, false>(rj_arith_v_rsq_f32_w64_gfx950, rj_arith_v_rsq_f32_w64);
   check_gfx950<32, false, false>(rj_arith_v_sqrt_f32_w32_gfx950, rj_arith_v_sqrt_f32_w32);
   check_gfx950<64, false, false>(rj_arith_v_sqrt_f32_w64_gfx950, rj_arith_v_sqrt_f32_w64);
   check_gfx950<32, true, false>(rj_arith_v_exp_f32_w32_gfx950, rj_arith_v_exp_f32_w32);

@@ -13838,7 +13838,16 @@ class CodeGenerator:
                         _dpp_struct, 'fi'
                     )
                     _dpp_fi_ctor_stmt = (
-                        ' dpp_fi_ = dp->fi;' if _dpp_struct_has_fi else ''
+                        ' dpp_fi_ = dp->fi;'
+                        if _dpp_struct_has_fi
+                        else (
+                            (
+                                ' dpp_fi_ = dp->dpp_ctrl >= amdgpu::dpp::ROW_SHARE_BASE && '
+                                'dp->dpp_ctrl <= amdgpu::dpp::ROW_SHARE_MAX;'
+                            )
+                            if self.isa_spec.arch_name == 'cdna4'
+                            else ''
+                        )
                     )
                     if _enc_base:
                         # A raw selector owns a DPP extension only when the

@@ -744,9 +744,9 @@ int gfx950_binary(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const
     const bool requested_mode2 =
         (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
     const bool has_sdwa = (mode & RJ_ARITH_ALU_SDWA) != 0;
-    const bool uncaptured_sdwa =
-        has_sdwa && (Op != rocjitsu::arith::Binary::Mul ||
-                     (mode & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP)) != 0);
+    const bool active_sdwa_omod =
+        has_sdwa &&
+        (rocjitsu::arith::rdna3_output_modifiers(flags, mode) & RJ_ARITH_ALU_OMOD_MASK) != 0;
     const bool uncaptured_dpp = (mode >> 32) != 0;
     mode &= ~uint64_t(RJ_ARITH_ALU_SDWA);
     flags = rocjitsu::arith::resolve_compatibility(
@@ -757,14 +757,14 @@ int gfx950_binary(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const
     if (rocjitsu::arith::reports_fp_status(flags)) {
       return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
     }
-    const rocjitsu::arith::HalfOutputPolicy output{compatibility && uncaptured_sdwa,
-                                                   compatibility && has_sdwa, true};
+    const rocjitsu::arith::HalfOutputPolicy output{compatibility && active_sdwa_omod,
+                                                   compatibility && active_sdwa_omod, true};
     const bool exact = rocjitsu::arith::is_exact(flags);
     if (int error = half_binary<Op, false, true, true>(flags, 0, mode, nullptr, nullptr, nullptr,
                                                        exact, output)) {
       return error;
     }
-    if (requested_mode2 && (uncaptured_dpp || uncaptured_sdwa)) {
+    if (requested_mode2 && (uncaptured_dpp || active_sdwa_omod)) {
       return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
     }
     if constexpr (sizeof(Mask) == 4) {

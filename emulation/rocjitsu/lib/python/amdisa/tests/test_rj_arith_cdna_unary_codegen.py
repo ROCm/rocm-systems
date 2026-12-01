@@ -43,10 +43,7 @@ def test_integral_unary_policy_and_operands(arch, name, vop3):
     assert guard < reject < execute
     assert (
         'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body[guard:reject]
-    ) == (arch != 'cdna4' or not vop3)
-    if arch == 'cdna4' and not vop3:
-        assert 'amdgpu::SRC_DPP' in body[guard:reject]
-        assert 'amdgpu::SRC_SDWA' in body[guard:reject]
+    ) == (arch != 'cdna4')
     assert 'wf.cu().arithmetic_flags()' in body
     assert 'dst, src' in body
     assert ('RJ_ARITH_ALU_OMOD_2' in body) == vop3

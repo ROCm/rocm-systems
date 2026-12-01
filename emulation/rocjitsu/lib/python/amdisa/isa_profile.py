@@ -2191,6 +2191,12 @@ class Cdna4Profile(CdnaProfile):
         return False
 
     @property
+    def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
+        # MI350X (gfx950) silicon suppresses DPP writes on inactive EXEC sources when
+        # BOUND_CTRL=0 and substitutes +0 when BOUND_CTRL=1.
+        return True
+
+    @property
     def mfma_scale_vop3px2_specs(self) -> tuple[MfmaScaleVop3px2Spec, ...]:
         return (
             MfmaScaleVop3px2Spec(

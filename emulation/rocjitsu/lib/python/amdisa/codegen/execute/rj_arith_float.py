@@ -611,17 +611,6 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         else wave_api(api, 64)
     )
     lines = cdna_qualification_guard(arch) if mnemonic == 'V_FREXP_EXP_I32_F32' else []
-    if arch == 'cdna4' and not is_vop3 and mnemonic in CDNA_MATH_F32:
-        lines += [
-            '  if ((inst_.src0 == amdgpu::SRC_SDWA || inst_.src0 == amdgpu::SRC_DPP) && wf.exec()) {',
-            '    const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
-            '    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||',
-            '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
-            '      wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
-            '      return;',
-            '    }',
-            '  }',
-        ]
     modifiers = '0'
     if is_vop3:
         lines += [
@@ -2971,24 +2960,14 @@ def gen_packed_fma16(ctx: ExecuteContext) -> str | None:
 def cdna4_qualification_guard(
     *, e32_routed: bool = False, allow_plain_sdwa: bool = False
 ) -> list[str]:
-    """Reject mode 3 on active CDNA4 waves, and mode 2 on uncaptured DPP/SDWA routes."""
-    sdwa_cond = (
-        'inst_.src0 == amdgpu::SRC_SDWA && (sdwa_omod_ || sdwa_clamp_)'
-        if allow_plain_sdwa
-        else 'inst_.src0 == amdgpu::SRC_SDWA'
-    )
-    mode2_cond = (
-        ' ||\n      (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS &&\n'
-        f'       (inst_.src0 == amdgpu::SRC_DPP || ({sdwa_cond})))'
-        if e32_routed
-        else ''
-    )
+    """Reject mode 3 on active CDNA4 waves; lib/arith enforces active-SDWA-OMOD boundaries."""
+    del e32_routed, allow_plain_sdwa
     return [
         '  if (!wf.exec()) {',
         '    return;',
         '  }',
         '  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
-        f'  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL{mode2_cond}) {{',
+        '  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
         '    wf.report_instruction_execution_error(',
         '        amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
         '    return;',
@@ -3649,17 +3628,6 @@ def gen_float_unary16(ctx: ExecuteContext) -> str | None:
         if is_vop3 or mnemonic == 'V_FREXP_EXP_I16_F16':
             writer = ', amdgpu::arith::HalfUnaryWriter{true}'
         elif mnemonic != 'V_FREXP_EXP_I16_F16':
-            if arch == 'cdna4' and mnemonic in CDNA_MATH_F16:
-                lines += [
-                    '  if ((inst_.src0 == amdgpu::SRC_SDWA || inst_.src0 == amdgpu::SRC_DPP) && wf.exec()) {',
-                    '    const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
-                    '    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||',
-                    '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
-                    '      wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
-                    '      return;',
-                    '    }',
-                    '  }',
-                ]
             lines += [
                 '  const uint64_t modifiers = inst_.src0 == amdgpu::SRC_SDWA',
                 '      ? RJ_ARITH_ALU_SDWA | uint64_t(sdwa_omod_) * RJ_ARITH_ALU_OMOD_2 |',

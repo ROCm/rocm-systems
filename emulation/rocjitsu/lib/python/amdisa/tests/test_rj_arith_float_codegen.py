@@ -1923,7 +1923,7 @@ def test_cdna_fp32_arithmetic_routes_guest_modes_and_state(arch):
                 guard = routed.index('RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL')
                 assert (
                     'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in routed
-                ) == (arch != 'cdna4' or encoding == 'ENC_VOP2')
+                ) == (arch != 'cdna4')
                 assert (
                     guard
                     < routed.index('return;', guard)
@@ -1945,7 +1945,9 @@ def test_cdna_fp32_arithmetic_routes_guest_modes_and_state(arch):
         for wave in (32, 64):
             api = f'rj_arith_v_fma_f32_w{wave}' + ('_gfx12' if arch == 'cdna5' else '')
             assert api + ',' in body
-        assert 'SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body
+        assert ('SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body) == (
+            arch != 'cdna4' or name != 'V_FMAC_F32'
+        )
         source = (root / 'vop2_exec.cpp').read_text()
         method = (
             'void '
@@ -2516,7 +2518,7 @@ def test_cdna_half_exponent_qualification(arch, vop3):
             'amdgpu::arith::execute_'
         )
         assert ('RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body) == (
-            arch != 'cdna4' or not vop3
+            arch != 'cdna4'
         )
 
 
@@ -3312,10 +3314,7 @@ def test_cdna_math_preserves_destination_and_status_policy(arch, name, vop3):
         assert 'compatibility_all_exec=*/true' in body
     if arch != 'cdna5' and not vop3:
         assert 'execute_cdna_float_unary(' in body
-        assert (
-            '(inst_.src0 == amdgpu::SRC_SDWA || inst_.src0 == amdgpu::SRC_DPP) && wf.exec()'
-            in body
-        ) == (arch == 'cdna4')
+        assert 'SRC_SDWA || inst_.src0 == amdgpu::SRC_DPP' not in body
     else:
         assert 'execute_cdna_float_unary' not in body
 
@@ -3352,10 +3351,7 @@ def test_cdna_half_math_binding(arch, name, vop3):
         else:
             assert 'sdwa_half_math_writer(*this)' in body
             assert 'sdwa_omod_' in body and 'sdwa_clamp_' in body
-            assert (
-                '(inst_.src0 == amdgpu::SRC_SDWA || inst_.src0 == amdgpu::SRC_DPP) && wf.exec()'
-                in body
-            ) == (arch == 'cdna4')
+            assert 'SRC_SDWA || inst_.src0 == amdgpu::SRC_DPP' not in body
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4'])
@@ -3922,7 +3918,7 @@ def test_inherited_exponents_preserve_integer_output_and_qualification(arch):
             assert f'rj_arith_v_frexp_exp_i32_f{bits}_w32' in body
             assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL' in body
             assert ('RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body) == (
-                arch != 'cdna4' or bits == 64 or not vop3
+                arch != 'cdna4' or bits == 64
             )
             assert 'UnsupportedOperandValue' in body
             assert 'inst_.omod' not in body and 'inst_.clamp' not in body

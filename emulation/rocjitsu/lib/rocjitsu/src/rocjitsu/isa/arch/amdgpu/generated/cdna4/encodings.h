@@ -484,7 +484,7 @@ public:
       modifiers.bank_mask = dpp_bank_mask_;
       modifiers.bound_ctrl = dpp_bound_ctrl_;
       modifiers.fi = dpp_fi_;
-      modifiers.inactive_uses_bound_ctrl = false;
+      modifiers.inactive_uses_bound_ctrl = true;
       modifiers.src0 = src_operand(0);
       return;
     }
@@ -633,7 +633,7 @@ public:
       modifiers.bank_mask = dpp_bank_mask_;
       modifiers.bound_ctrl = dpp_bound_ctrl_;
       modifiers.fi = dpp_fi_;
-      modifiers.inactive_uses_bound_ctrl = false;
+      modifiers.inactive_uses_bound_ctrl = true;
       modifiers.src0 = src_operand(0);
       return;
     }
