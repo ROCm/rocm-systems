@@ -35,6 +35,7 @@ class GraphNode;
 class GraphExecBase;
 class GraphExecClassic;
 class GraphExecSegmented;
+class ChildGraphNode;
 class UserObject;
 class GraphKernelNode;
 class GraphMemAllocNode;
@@ -780,6 +781,7 @@ class Graph {
   /// returns all the nodes in the graph
   const std::vector<Node>& GetNodes() const { return vertices_; }
   const std::vector<Node>& GetTopoOrder() const { return topoOrder_; }
+  bool HasSegments() const { return !segments_.empty(); }
   //! Returns an owned copy of the update topological order.
   std::vector<Node> GetUpdateTopoOrder();
   /// returns all the edges in the graph
@@ -1056,7 +1058,14 @@ class Graph {
 
   std::unordered_map<Node, Node> clonedNodes_;
 
+ public:
+  //! The child graph node holding this graph, or null for a standalone graph. Lets a node
+  //! inside a child graph be mapped back to its ChildGraphNode without RTTI.
+  ChildGraphNode* GetOwningNode() const { return owningNode_; }
+  void SetOwningNode(ChildGraphNode* node) { owningNode_ = node; }
+
  private:
+  ChildGraphNode* owningNode_ = nullptr;
   friend class GraphExecBase;
   friend class GraphExecSegmented;
   friend class GraphExecClassic;
@@ -1178,7 +1187,7 @@ class GraphExecBase : public amd::ReferenceCountedObject, public Graph {
 
   //! A node of this instantiated graph, paired with the exec object that owns its
   //! segment/packet state. For a top-level node that is this graphExec; for a node
-  //! inside a child graph it is the ChildGraphNode holding that node.
+  //! inside a child graph it is the child exec held by the ChildGraphNode.
   struct ResolvedExecNode {
     GraphNode* node = nullptr;
     GraphExecBase* owner = nullptr;
@@ -1519,17 +1528,31 @@ class GraphExecSegmented : public GraphExecBase {
 };
 
 
-class ChildGraphNode : public GraphNode, public GraphExecSegmented {
+//! A graph node that runs a nested graph.
+//!
+//! The node holds its child graph instead of being one, and owns it:
+//!  - In a graph that is still being built, childGraph_ is a plain Graph cloned from the
+//!    graph passed to hipGraphAddChildGraphNode / hipGraphAddNode.
+//!  - Every copy of the node (made by instantiate and by hipGraphClone) holds a
+//!    GraphExecSegmented built from the source node's child graph; childExec_ points at it.
+//!    That object is both the child's topology and its execution state (segments, streams,
+//!    packet batches), so the parent exec uses GetChildGraph() directly as the child's exec
+//!    (e.g. segment.child_graph_ptr).
+class ChildGraphNode : public GraphNode {
  protected:
   // Copy Constructor. This is protected to prevent accidental copies causing unexpected behaviors.
-  ChildGraphNode(const ChildGraphNode& rhs) : GraphNode(rhs), GraphExecSegmented() {
-    rhs.Graph::clone(this, /*clonesNodes=*/true);
+  ChildGraphNode(const ChildGraphNode& rhs) : GraphNode(rhs) {
+    childExec_ = new GraphExecSegmented();
+    rhs.childGraph_->clone(childExec_, /*cloneNodes=*/true);
+    childGraph_ = childExec_;
+    childGraph_->SetOwningNode(this);
     graphCaptureStatus_ = rhs.graphCaptureStatus_;
   }
 
  public:
-  ChildGraphNode(Graph* g) : GraphNode(hipGraphNodeTypeGraph, "solid", "rectangle"), GraphExecSegmented() {
-    g->clone(this);
+  ChildGraphNode(Graph* g) : GraphNode(hipGraphNodeTypeGraph, "solid", "rectangle") {
+    childGraph_ = g->clone();
+    childGraph_->SetOwningNode(this);
     graphCaptureStatus_ = false;
   }
 
@@ -1540,6 +1563,8 @@ class ChildGraphNode : public GraphNode, public GraphExecSegmented {
       command->release();
     }
     commands_.clear();
+    // The node owns its child graph. A child exec is deleted directly, not released.
+    delete childGraph_;
   }
 
   // Delete copy-assignment operator to prevent accidental copies causing unexpected behaviors.
@@ -1547,7 +1572,11 @@ class ChildGraphNode : public GraphNode, public GraphExecSegmented {
 
   GraphNode* clone() const override { return new ChildGraphNode(*this); }
 
-  Graph* GetChildGraph() override { return this; }
+  //! The child graph. For a node of an executable graph this is also the child's exec.
+  Graph* GetChildGraph() override { return childGraph_; }
+
+  //! The child's exec state. Null unless this node is a copy, i.e. part of an exec.
+  GraphExecSegmented* GetChildExec() const { return childExec_; }
 
   void SetGraphCaptureStatus(bool status) { graphCaptureStatus_ = status; }
 
@@ -1555,53 +1584,13 @@ class ChildGraphNode : public GraphNode, public GraphExecSegmented {
 
   bool GraphCaptureEnabled() override { return graphCaptureStatus_; }
 
-  std::vector<Node>& GetChildGraphNodeOrder() { return topoOrder_; }
-
   void SetStream(hip::Stream* stream) override { stream_ = stream; }
 
   bool TopologicalOrder(std::vector<Node>& TopoOrder) override {
-    return Graph::TopologicalOrder(TopoOrder);
+    return childGraph_->TopologicalOrder(TopoOrder);
   }
 
-  hipError_t EnqueueCommands(hip::Stream* stream) override {
-    // Note: For segmented graphs, EnqueueSegment now calls EnqueueSegmentedGraph recursively
-    // This method is kept as a fallback for non-segmented execution or legacy paths
-    if (graphCaptureStatus_ || !segments_.empty()) {
-      // Use hierarchical segment-based enqueue via EnqueueSegmentedGraph
-      // Use this child graph's own parallel_streams_, so pass empty vector
-      hipError_t status = hipSuccess;
-      amd::Command* last_cmd = EnqueueSegmentedGraph(stream, {}, &status);
-
-      if (last_cmd != nullptr) {
-        // This is a fallback path - we don't need to track the command
-        last_cmd->release();
-      }
-
-      if (status != hipSuccess) {
-        ClPrint(amd::LOG_ERROR, amd::LOG_CODE,
-                "[hipGraph] ChildGraphNode::EnqueueCommands failed with status=%d", status);
-      }
-      return status;
-    } else {
-      // Classic path: no segments, no AQL capture — walk topoOrder_ directly.
-      // Populate topoOrder_ on first launch if not yet done.
-      if (topoOrder_.empty()) {
-        Graph::TopologicalOrder(topoOrder_);
-      }
-      for (auto* node : topoOrder_) {
-        node->SetStream(stream);
-        hipError_t status = node->CreateCommand(node->GetQueue());
-        if (status != hipSuccess) {
-          return status;
-        }
-        status = node->EnqueueCommands(stream);
-        if (status != hipSuccess) {
-          return status;
-        }
-      }
-    }
-    return hipSuccess;
-  }
+  hipError_t EnqueueCommands(hip::Stream* stream) override;
 
   hipError_t SetParams(const Graph* childGraph) {
     if (!HasSameTopology(childGraph)) {
@@ -1612,8 +1601,7 @@ class ChildGraphNode : public GraphNode, public GraphExecSegmented {
 
   hipError_t SetParams(GraphNode* node) override {
     const ChildGraphNode* childGraphNode = static_cast<ChildGraphNode const*>(node);
-    return SetParamsInternal(static_cast<const Graph*>(childGraphNode),
-                             parentAllowsKernargReuse_);
+    return SetParamsInternal(childGraphNode->childGraph_, parentAllowsKernargReuse_);
   }
 
   //! Set by the parent exec's BeginAQLPacketUpdates with its kernarg-reuse decision.
@@ -1621,7 +1609,7 @@ class ChildGraphNode : public GraphNode, public GraphExecSegmented {
 
   bool HasSameTopology(const Graph* childGraph) const {
     const std::vector<Node>& newNodes = childGraph->GetNodes();
-    const std::vector<Node>& oldNodes = Graph::GetNodes();
+    const std::vector<Node>& oldNodes = childGraph_->GetNodes();
     if (newNodes.size() != oldNodes.size()) {
       return false;
     }
@@ -1653,41 +1641,24 @@ class ChildGraphNode : public GraphNode, public GraphExecSegmented {
 
   bool HasSameTopology(const GraphNode* node) const override {
     const ChildGraphNode* childGraphNode = static_cast<const ChildGraphNode*>(node);
-    return HasSameTopology(static_cast<const Graph*>(childGraphNode));
+    return HasSameTopology(childGraphNode->childGraph_);
   }
 
   virtual std::string GetLabel(hipGraphDebugDotFlags flag) override {
-    return std::to_string(GraphNode::GetID()) + "\n" + "graph_" + std::to_string(Graph::GetID());
+    return std::to_string(GraphNode::GetID()) + "\n" + "graph_" +
+        std::to_string(childGraph_->GetID());
   }
 
   virtual void GenerateDOT(std::ostream& fout, hipGraphDebugDotFlags flag) override {
-    Graph::GenerateDOT(fout, flag);
+    childGraph_->GenerateDOT(fout, flag);
   }
 
  private:
-  hipError_t SetParamsInternal(const Graph* childGraph, bool allowKernargReuse) {
-    const std::vector<Node>& newNodes = childGraph->GetNodes();
-    const std::vector<Node>& oldNodes = Graph::GetNodes();
-    BeginAQLPacketUpdates(allowKernargReuse);
-    MAKE_SCOPE_GUARD(endAQLPacketUpdates, [&]() { EndAQLPacketUpdates(); });
-    for (std::vector<Node>::size_type i = 0; i != newNodes.size(); i++) {
-      if (!oldNodes[i]->NeedsRecapture() && oldNodes[i]->HasSameParams(newNodes[i])) {
-        continue;
-      }
-      hipError_t status = oldNodes[i]->SetParams(newNodes[i]);
-      if (status != hipSuccess) {
-        return status;
-      }
-      status = UpdateAQLPacket(oldNodes[i]);
-      oldNodes[i]->SetNeedsRecapture(status != hipSuccess);
-      if (status != hipSuccess) {
-        return status;
-      }
-    }
-    return hipSuccess;
-  }
+  hipError_t SetParamsInternal(const Graph* childGraph, bool allowKernargReuse);
 
   bool graphCaptureStatus_;
+  Graph* childGraph_ = nullptr;              //!< Owned; see the class comment.
+  GraphExecSegmented* childExec_ = nullptr;  //!< == childGraph_ for node copies, else null.
   bool parentAllowsKernargReuse_ = false;
 };
 
