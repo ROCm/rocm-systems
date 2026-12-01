@@ -507,14 +507,14 @@ get_indirect()
 {
     rocprofsys_preinit_library();
 
-    static auto const _libomni = get_env(env_vars::LIBRARY, "librocprof-sys.so");
-    static auto const _libcausal =
+    static auto const libomni = get_env(env_vars::LIBRARY, "librocprof-sys.so");
+    static auto const libcausal =
         get_env(env_vars::CAUSAL_API_LIBRARY, "librocprof-sys-causal-api.so");
-    static auto const _libdlib = get_env(env_vars::DL_LIBRARY, "librocprof-sys-dl.so");
+    static auto const libdlib = get_env(env_vars::DL_LIBRARY, "librocprof-sys-dl.so");
     g_get_indirect_in_progress = true;
-    static auto* _instance     = new indirect{ _libomni, _libcausal, _libdlib };
+    static auto* instance     = new indirect{ libomni, libcausal, libdlib };
     g_get_indirect_in_progress = false;
-    return *_instance;
+    return *instance;
 }
 
 auto&
