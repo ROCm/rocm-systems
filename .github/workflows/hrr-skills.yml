@@ -160,7 +160,7 @@ jobs:
       # than discover on a red run.
       - name: Run skillscope structural checks
         run: |
-          uvx --from git+https://github.com/amd/skillscope@68b69e2eff60c41f5d5482bb89f24e07ce4fbebb skillscope \
+          uvx --from git+https://github.com/amd/skillgauge@68b69e2eff60c41f5d5482bb89f24e07ce4fbebb skillscope \
             --repo . structural \
             --skills-dir 'projects/hrr/skills/*' \
             --skill-files skill-card.md \
