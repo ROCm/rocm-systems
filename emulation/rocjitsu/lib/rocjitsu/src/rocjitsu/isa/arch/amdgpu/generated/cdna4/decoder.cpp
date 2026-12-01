@@ -9,7 +9,6 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/vop3p.h"
 #include <bit>
-#include <format>
 
 namespace rocjitsu {
 namespace cdna4 {
@@ -136,7 +135,7 @@ DecodeResult DecoderImpl::decode(const MachineInst *opcode, const DecodeErrorEmi
 
 DecodeResult DecoderImpl::decodeInvalid(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
-  return emit_error.emit() << "Invalid instruction opcode: " << std::format("{:X}", *opcode);
+  return invalid_instruction_opcode(*opcode, emit_error);
 }
 
 DecodeResult DecoderImpl::subDecodeVopc(const MachineInst *opcode,
