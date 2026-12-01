@@ -637,12 +637,9 @@ static ncclResult_t ginAnvilRegMrSymFabric(ginAnvilCollCtx* cctx, void* data, si
     if (ag != ncclSuccess) return ag;
   }
 
-  // Setup is the one vote that stays in front of exchangeMemPtrs: that call is
-  // itself collective, so a rank that failed setup cannot skip it. Everything
-  // after exchange (publishing the buffer, installing remote VAs) is local.
-  // Those failures are carried in publishOk and checked once, below. A
-  // one-sided return would leave peers blocked in that vote. When the vote
-  // fails, each rank drops whatever it already published.
+  // exchangeMemPtrs is collective, so the setup vote stays in front of it.
+  // Later failures are local: carry them in publishOk to the one vote below,
+  // and roll back what this rank published when that vote fails.
   int publishOk = 1;
   bool refTaken = false;
 

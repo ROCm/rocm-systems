@@ -1008,8 +1008,7 @@ TEST_F(GinAnvilPluginTest, RegMrSym_FabricRefcountAndExchangeFail) {
   void* gh1 = nullptr;
   void* mh2 = nullptr;
   void* gh2 = nullptr;
-  // First registration: fabric vote, setup vote, then one vote after publish.
-  // There is no separate vote between exchange and publish.
+  // First registration: the fabric vote, the setup vote and the publish vote.
   const int gathersBeforeFirst = GinAnvilPluginStubs::GetBootstrapAllGatherCalls();
   ASSERT_EQ(plugin_.regMrSym(coll, data, 4096, 0, 0, &mh1, &gh1), ncclSuccess);
   EXPECT_EQ(GinAnvilPluginStubs::GetBootstrapAllGatherCalls() - gathersBeforeFirst, 3);
@@ -1139,12 +1138,15 @@ TEST_F(GinAnvilPluginTest, RegMrSym_FabricPeerRejectsAfterPublish_RollsBack) {
 
   void* data = reinterpret_cast<void*>(0x80001000ULL);
   const int hipBefore = GinAnvilPluginStubs::GetLiveHipAllocationCount();
+  const int hipAllocsBefore = GinAnvilPluginStubs::GetHipAllocationCalls();
   const int gathersBefore = GinAnvilPluginStubs::GetBootstrapAllGatherCalls();
   void* mh = nullptr;
   void* gh = nullptr;
   EXPECT_NE(plugin_.regMrSym(coll, data, 4096, 0, 0, &mh, &gh), ncclSuccess);
   EXPECT_EQ(GinAnvilPluginStubs::GetBootstrapAllGatherCalls() - gathersBefore, 3);
   EXPECT_EQ(GinAnvilPluginStubs::GetFabricExchangeCalls(), 1);
+  // devHandle and remote_vas_dev: the rank published before the vote failed.
+  EXPECT_EQ(GinAnvilPluginStubs::GetHipAllocationCalls() - hipAllocsBefore, 2);
   EXPECT_EQ(GinAnvilPluginStubs::GetLiveHipAllocationCount(), hipBefore);
   {
     ncclGinAnvilFabricTestState st{};

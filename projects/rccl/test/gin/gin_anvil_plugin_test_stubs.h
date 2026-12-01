@@ -77,6 +77,8 @@ int GetLastIntraNodeBarrierTag();
 // Reset() clears it, so allocations from earlier tests are not tracked.
 bool IsLiveHipAllocation(const void* ptr);
 int GetLiveHipAllocationCount();
+// Successful hipMalloc and hipExtMallocWithFlags calls since Reset(), freed or not.
+int GetHipAllocationCalls();
 // Fail the next hipExtMallocWithFlags call once with hipErrorOutOfMemory.
 void SetFailNextExtMalloc(bool fail);
 

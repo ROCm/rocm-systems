@@ -78,6 +78,7 @@ struct State {
   uintptr_t lsaInputBase = 0;
   bool lsaInputBaseSet = false;
   std::set<const void*> liveHipAllocs;
+  int hipAllocationCalls = 0;
   bool failNextExtMalloc = false;
 };
 
@@ -145,6 +146,7 @@ int GetLastIntraNodeBarrierRank() { return g.lastIntraNodeBarrier.rank; }
 int GetLastIntraNodeBarrierTag() { return g.lastIntraNodeBarrier.tag; }
 bool IsLiveHipAllocation(const void* ptr) { return g.liveHipAllocs.count(ptr) == 1; }
 int GetLiveHipAllocationCount() { return static_cast<int>(g.liveHipAllocs.size()); }
+int GetHipAllocationCalls() { return g.hipAllocationCalls; }
 void SetFailNextExtMalloc(bool fail) { g.failNextExtMalloc = fail; }
 
 }  // namespace GinAnvilPluginStubs
@@ -176,7 +178,10 @@ extern "C" hipError_t hipMalloc(void** ptr, size_t size) {
   using Fn = hipError_t (*)(void**, size_t);
   static Fn real = reinterpret_cast<Fn>(dlsym(RTLD_NEXT, "hipMalloc"));
   const hipError_t err = real(ptr, size);
-  if (err == hipSuccess) GinAnvilPluginStubs::g.liveHipAllocs.insert(*ptr);
+  if (err == hipSuccess) {
+    GinAnvilPluginStubs::g.liveHipAllocs.insert(*ptr);
+    ++GinAnvilPluginStubs::g.hipAllocationCalls;
+  }
   return err;
 }
 
@@ -189,7 +194,10 @@ extern "C" hipError_t hipExtMallocWithFlags(void** ptr, size_t sizeBytes, unsign
   using Fn = hipError_t (*)(void**, size_t, unsigned int);
   static Fn real = reinterpret_cast<Fn>(dlsym(RTLD_NEXT, "hipExtMallocWithFlags"));
   const hipError_t err = real(ptr, sizeBytes, flags);
-  if (err == hipSuccess) GinAnvilPluginStubs::g.liveHipAllocs.insert(*ptr);
+  if (err == hipSuccess) {
+    GinAnvilPluginStubs::g.liveHipAllocs.insert(*ptr);
+    ++GinAnvilPluginStubs::g.hipAllocationCalls;
+  }
   return err;
 }
 
