@@ -145,4 +145,17 @@ TEST(LoggerEnvTest, DocumentedEnvSelectsCpAndSuppressesVm) {
                      testing::Not(testing::HasSubstr("[rj log VM]"))));
 }
 
+// With neither variable set, compiled-in groups must stay quiet (default WARN).
+TEST(LoggerEnvTest, UnsetEnvSuppressesGroupOutput) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(
+      {
+        unsetenv("RJ_LOG");
+        unsetenv("RJ_LOG_GROUPS");
+        emit_vm_cp_output();
+        std::exit(0);
+      },
+      testing::ExitedWithCode(0), testing::Not(testing::HasSubstr("[rj log")));
+}
+
 } // namespace
