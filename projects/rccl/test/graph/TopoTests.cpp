@@ -274,6 +274,58 @@ protected:
     addNic(cpu, nicBus, dev);
   }
 
+  // A gfx1250 GPU in gpuDomain and a NIC (net + gin + rma) in nicDomain, each on its own root port
+  // off the host bridge, as on Helios: every NIC is PATH_PHB from every GPU before the rewrite.
+  void addGpuAndGinNic(struct ncclXmlNode* cpu, int gpuDomain, int nicDomain, int dev, int rank,
+                       const char* gcn, bool addGpu = true) {
+    char gpuBus[32], nicBus[32];
+    snprintf(gpuBus, sizeof(gpuBus), "%04x:04:00.0", gpuDomain);
+    snprintf(nicBus, sizeof(nicBus), "%04x:03:00.0", nicDomain);
+    if (addGpu) addGpuPci(cpu, gpuBus, gcn, rank, rank, NCCL_TOPO_UNDEF);
+    struct ncclXmlNode* pci = addNic(cpu, nicBus, dev);
+    struct ncclXmlNode* nic = nullptr;
+    for (int i = 0; i < pci->nSubs; i++) {
+      if (strcmp(pci->subs[i]->name, "nic") == 0) nic = pci->subs[i];
+    }
+    ASSERT_NE(nic, nullptr);
+    for (const char* name : {"gin", "rma"}) {
+      struct ncclXmlNode* sub = nullptr;
+      ASSERT_EQ(xmlAddNode(xml, nic, name, &sub), ncclSuccess);
+      ASSERT_EQ(xmlSetAttrInt(sub, "dev", dev), ncclSuccess);
+      ASSERT_EQ(xmlSetAttrInt(sub, "speed", 200000), ncclSuccess);
+      ASSERT_EQ(xmlSetAttrInt(sub, "gdr", 1), ncclSuccess);
+    }
+  }
+
+  static int nodeIndexForDomain(struct ncclTopoSystem* s, int type, int domain) {
+    for (int n = 0; n < s->nodes[type].count; n++) {
+      if (NCCL_BUSID_DOMAIN(s->nodes[type].nodes[n].net.busId) == (uint64_t)domain) return n;
+    }
+    return -1;
+  }
+
+  // Builds a gfx1250-style GPU whose only GIN/RMA NIC is in another PCI domain and checks what
+  // ncclTopoGetLocal{Gin,Rma}Devs return for it.
+  void checkCrossDomainGinNic(const char* gcn, ncclResult_t expected) {
+    const uint64_t host = 0xf5;
+    struct ncclXmlNode* cpu = addSystemCpu(host);
+    addGpuAndGinNic(cpu, /*gpuDomain=*/1, /*nicDomain=*/2, /*dev=*/0, /*rank=*/0, gcn);
+    struct ncclTopoSystem* built = buildSystemWithPaths(host);
+    ASSERT_NE(built, nullptr);
+
+    std::unique_ptr<struct ncclComm> comm(new ncclComm());
+    memset(comm.get(), 0, sizeof(*comm));
+    comm->topo = built;
+    comm->rank = 0;
+    comm->nRanks = 1;
+
+    int devs[NCCL_TOPO_MAX_NODES];
+    int count = 0;
+    EXPECT_EQ(ncclTopoGetLocalGinDevs(comm.get(), devs, &count), expected);
+    EXPECT_EQ(ncclTopoGetLocalRmaDevs(comm.get(), devs, &count), expected);
+    ncclTopoFree(built);
+  }
+
   // The same pair, but hung directly off one shared PCIe switch instead of the host bridge, which
   // ncclTopoSetPaths() rates PATH_PIX. That is nearer than the PATH_PXB the same-domain rewrite
   // installs, so it is the shape that shows whether the rewrite's fromType guards hold.
@@ -2447,6 +2499,83 @@ TEST_F(TopoTest, UaloeFabric_FullCliqueFitsPathFrontier) {
 
   ncclTopoFree(built);
 }
+
+// ROCM-34699 / PLAT-219049. On Helios every GPU and NIC hangs off the host bridge, so before the
+// rewrite a GPU sees all NICs of its socket at PATH_PHB. With one rank per node, GIN then opened
+// connections on ionic_0 and ionic_1 for GPU0 and spread its contexts over both, but a gfx1250 NIC
+// can only DMA the GPU in its own PCI domain, and the cross-domain transfers hard-hung the host.
+// GIN and RMA nodes now carry the NIC busId and get the same-domain rewrite NET already had.
+TEST_F(TopoTest, SameDomainGinPaths_Gfx1250PicksOnlyTheAttachedNic) {
+  const uint64_t host = 0xf4;
+  struct ncclXmlNode* cpu = addSystemCpu(host);
+  addGpuAndGinNic(cpu, /*gpuDomain=*/1, /*nicDomain=*/1, /*dev=*/0, /*rank=*/0, "gfx1250");
+  addGpuAndGinNic(cpu, /*gpuDomain=*/1, /*nicDomain=*/2, /*dev=*/1, /*rank=*/0, "gfx1250", /*addGpu=*/false);
+
+  struct ncclTopoSystem* built = buildSystemWithPaths(host);
+  ASSERT_NE(built, nullptr);
+  ASSERT_EQ(built->nodes[GPU].count, 1);
+  ASSERT_EQ(built->nodes[GIN].count, 2);
+  ASSERT_EQ(built->nodes[RMA].count, 2);
+
+  struct ncclTopoNode* gpu = built->nodes[GPU].nodes;
+  for (int type : {GIN, RMA}) {
+    SCOPED_TRACE(testing::Message() << "type " << topoNodeTypeStr[type]);
+    const int local = nodeIndexForDomain(built, type, 1);
+    const int other = nodeIndexForDomain(built, type, 2);
+    ASSERT_GE(local, 0);
+    ASSERT_GE(other, 0);
+    EXPECT_EQ(gpu->paths[type][local].type, PATH_PXB);
+    EXPECT_EQ(built->nodes[type].nodes[local].paths[GPU][0].type, PATH_PXB);
+    EXPECT_EQ(gpu->paths[type][other].type, PATH_PHB);
+  }
+
+  std::unique_ptr<struct ncclComm> comm(new ncclComm());
+  memset(comm.get(), 0, sizeof(*comm));
+  comm->topo = built;
+  comm->rank = 0;
+  comm->nRanks = 1;
+
+  int devs[NCCL_TOPO_MAX_NODES];
+  int count = 0;
+  ASSERT_EQ(ncclTopoGetLocalGinDevs(comm.get(), devs, &count), ncclSuccess);
+  EXPECT_EQ(count, 1);
+  EXPECT_EQ(devs[0], built->nodes[GIN].nodes[nodeIndexForDomain(built, GIN, 1)].net.dev);
+  ASSERT_EQ(ncclTopoGetLocalRmaDevs(comm.get(), devs, &count), ncclSuccess);
+  EXPECT_EQ(count, 1);
+  EXPECT_EQ(devs[0], built->nodes[RMA].nodes[nodeIndexForDomain(built, RMA, 1)].net.dev);
+
+  ncclTopoFree(built);
+}
+
+// If the only GIN NIC left for a gfx1250 GPU is in another PCI domain (for example NCCL_IB_HCA
+// names only the wrong NIC), RCCL must refuse it with ncclInvalidUsage instead of using it and
+// hanging the host. RCCL_ALLOW_CROSS_DOMAIN_NIC=1 lifts the guard.
+TEST_F(TopoTest, CrossDomainGinNic_Gfx1250IsRefused) {
+  // RCCL_PARAM caches the override for the whole process.
+  RUN_ISOLATED_TEST(
+      "CrossDomainGinNic_Gfx1250IsRefused",
+      [this]() {
+        ::unsetenv("RCCL_ALLOW_CROSS_DOMAIN_NIC");
+        checkCrossDomainGinNic("gfx1250", ncclInvalidUsage);
+      });
+}
+
+TEST_F(TopoTest, CrossDomainGinNic_Gfx1250OverrideAllowsIt) {
+  RUN_ISOLATED_TEST_WITH_ENV(
+      "CrossDomainGinNic_Gfx1250OverrideAllowsIt",
+      [this]() { checkCrossDomainGinNic("gfx1250", ncclSuccess); },
+      {{"RCCL_ALLOW_CROSS_DOMAIN_NIC", "1"}});
+}
+
+TEST_F(TopoTest, CrossDomainGinNic_OtherArchIsAllowed) {
+  RUN_ISOLATED_TEST(
+      "CrossDomainGinNic_OtherArchIsAllowed",
+      [this]() {
+        ::unsetenv("RCCL_ALLOW_CROSS_DOMAIN_NIC");
+        checkCrossDomainGinNic("gfx942", ncclSuccess);
+      });
+}
+
 
 #else // !(__HIP_PLATFORM_AMD__ || __HIPCC__)
 

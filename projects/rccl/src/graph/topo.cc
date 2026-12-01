@@ -540,7 +540,8 @@ static ncclResult_t ncclTopoAddNet(struct ncclXmlNode* xmlNet, struct ncclXmlNod
 // system->nodes[NET]) and are looked up by ncclTopoGetLocalGinDev for
 // device-API kernels (-D 3 / -D 4 in rccl-tests).
 static ncclResult_t ncclTopoAddGin(struct ncclXmlNode* xmlNet, struct ncclXmlNode* parent,
-                                   struct ncclTopoSystem* system, struct ncclTopoNode* nic, int systemId) {
+                                   struct ncclTopoSystem* system, struct ncclTopoNode* nic, int systemId,
+                                   int64_t busId) {
   int dev;
   NCCLCHECK(xmlGetAttrInt(xmlNet, "dev", &dev));
 
@@ -559,6 +560,9 @@ static ncclResult_t ncclTopoAddGin(struct ncclXmlNode* xmlNet, struct ncclXmlNod
     NCCLCHECK(xmlGetAttrUint64Default(parent, "device", &net->net.device, UINT64_MAX));
   }
 
+  // RCCL: keep the NIC PCI busId so the gfx1250 same-domain checks see GIN/RMA devices too.
+  net->net.busId = busId;
+
   NCCLCHECK(ncclTopoAddNetAsic(xmlNet, netId, net));
   NCCLCHECK(xmlGetAttrInt(xmlNet, "rail", &net->net.railId));
   NCCLCHECK(xmlGetAttrInt(xmlNet, "plane", &net->net.planeId));
@@ -569,7 +573,8 @@ static ncclResult_t ncclTopoAddGin(struct ncclXmlNode* xmlNet, struct ncclXmlNod
 }
 
 static ncclResult_t ncclTopoAddRma(struct ncclXmlNode* xmlNet, struct ncclXmlNode* parent,
-                                   struct ncclTopoSystem* system, struct ncclTopoNode* nic, int systemId) {
+                                   struct ncclTopoSystem* system, struct ncclTopoNode* nic, int systemId,
+                                   int64_t busId) {
   int dev;
   NCCLCHECK(xmlGetAttrInt(xmlNet, "dev", &dev));
 
@@ -587,6 +592,9 @@ static ncclResult_t ncclTopoAddRma(struct ncclXmlNode* xmlNet, struct ncclXmlNod
     NCCLCHECK(xmlGetAttrUint64Default(parent, "vendor", &net->net.vendor, UINT64_MAX));
     NCCLCHECK(xmlGetAttrUint64Default(parent, "device", &net->net.device, UINT64_MAX));
   }
+
+  // RCCL: keep the NIC PCI busId so the gfx1250 same-domain checks see GIN/RMA devices too.
+  net->net.busId = busId;
 
   NCCLCHECK(ncclTopoAddNetAsic(xmlNet, netId, net));
   NCCLCHECK(xmlGetAttrInt(xmlNet, "rail", &net->net.railId));
@@ -618,8 +626,8 @@ ncclResult_t ncclTopoAddNic(struct ncclXmlNode* xmlNic, struct ncclTopoSystem* s
     // XML net nodes without "dev" attribute will be ignore
     if (index == -1) continue;
     if (net) NCCLCHECK(ncclTopoAddNet(xmlNet, parent, system, nic, systemId, busId));
-    if (gin) NCCLCHECK(ncclTopoAddGin(xmlNet, parent, system, nic, systemId));
-    if (rma) NCCLCHECK(ncclTopoAddRma(xmlNet, parent, system, nic, systemId));
+    if (gin) NCCLCHECK(ncclTopoAddGin(xmlNet, parent, system, nic, systemId, busId));
+    if (rma) NCCLCHECK(ncclTopoAddRma(xmlNet, parent, system, nic, systemId, busId));
   }
   return ncclSuccess;
 }
@@ -2737,6 +2745,40 @@ ncclResult_t ncclTopoGetLocalGinDev(struct ncclTopoSystem* system, int rank, int
   return ncclTopoGetLocalNetType(system, GIN, rank, channelId, id, dev);
 }
 
+// On gfx1250 (MI45x) a NIC can only DMA the memory of the GPU in its own PCI domain. A NIC in
+// another domain does not fail cleanly: the transfer stalls the root complex and hard-hangs the
+// host (ROCM-34699, PLAT-219049). The topology still rates such a NIC as close as the right one
+// when both hang off the host bridge, so refuse it here with a readable error instead.
+RCCL_PARAM(AllowCrossDomainNic, "ALLOW_CROSS_DOMAIN_NIC", 0);
+
+static ncclResult_t rcclTopoCheckNicDomain(struct ncclTopoSystem* system, int type, int rank, int dev) {
+  if (rcclParamAllowCrossDomainNic()) return ncclSuccess;
+  int g;
+  NCCLCHECK(ncclTopoRankToIndex(system, rank, &g, /*showWarn=*/true));
+  struct ncclTopoNode* gpu = system->nodes[GPU].nodes + g;
+  if (!IsArchMatch(gpu->gpu.gcn, "gfx1250")) return ncclSuccess;
+  struct ncclTopoNode* net = NULL;
+  for (int n = 0; n < system->nodes[type].count; n++) {
+    if (system->nodes[type].nodes[n].net.dev == dev) {
+      net = system->nodes[type].nodes + n;
+      break;
+    }
+  }
+  if (net == NULL || net->net.busId == 0) return ncclSuccess;
+  // Partitions overlay their index on the id; the PCI function is the physical device.
+  struct ncclTopoNode* phys = gpu->gpu.parent ? gpu->gpu.parent : gpu;
+  int64_t gpuBusId = NCCL_TOPO_ID_LOCAL_ID(phys->id) & ~NCCL_TOPO_MLOPART_MASK;
+  if (gpuBusId == 0 || NCCL_BUSID_DOMAIN(gpuBusId) == NCCL_BUSID_DOMAIN(net->net.busId)) return ncclSuccess;
+  char gpuBus[NVML_DEVICE_PCI_BUS_ID_BUFFER_SIZE], nicBus[NVML_DEVICE_PCI_BUS_ID_BUFFER_SIZE];
+  NCCLCHECK(int64ToBusId(gpuBusId, gpuBus));
+  NCCLCHECK(int64ToBusId(net->net.busId, nicBus));
+  WARN("%s device %d (NIC %s) is not attached to GPU %s (rank %d). On gfx1250 a NIC can only access the "
+       "memory of the GPU in its own PCI domain, and using it can hang the host. Select a NIC in PCI domain "
+       "%04lx (check NCCL_IB_HCA), or set RCCL_ALLOW_CROSS_DOMAIN_NIC=1 to override.",
+       topoNodeTypeStr[type], dev, nicBus, gpuBus, rank, (unsigned long)NCCL_BUSID_DOMAIN(gpuBusId));
+  return ncclInvalidUsage;
+}
+
 ncclResult_t ncclTopoGetLocalGinDevs(struct ncclComm* comm, int* localGinDevs, int* localGinCount) {
   for (int c = 0; c < NCCL_TOPO_MAX_NODES; c++) {
     NCCLCHECK(ncclTopoGetLocalGinDev(comm->topo, comm->rank, c, NULL, localGinDevs + c));
@@ -2744,6 +2786,9 @@ ncclResult_t ncclTopoGetLocalGinDevs(struct ncclComm* comm, int* localGinDevs, i
       *localGinCount = c;
       break;
     }
+  }
+  for (int c = 0; c < *localGinCount; c++) {
+    NCCLCHECK(rcclTopoCheckNicDomain(comm->topo, GIN, comm->rank, localGinDevs[c]));
   }
   return ncclSuccess;
 }
@@ -2759,6 +2804,9 @@ ncclResult_t ncclTopoGetLocalRmaDevs(struct ncclComm* comm, int* localRmaDevs, i
       *localRmaCount = c;
       break;
     }
+  }
+  for (int c = 0; c < *localRmaCount; c++) {
+    NCCLCHECK(rcclTopoCheckNicDomain(comm->topo, RMA, comm->rank, localRmaDevs[c]));
   }
   return ncclSuccess;
 }
