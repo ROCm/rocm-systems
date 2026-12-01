@@ -698,9 +698,11 @@ struct Info : public amd::EmbeddedObject {
 
   bool pcie_atomics_;  //!< Pcie atomics support flag
 
-  bool virtualMemoryManagement_;       //!< Virtual memory management support
-  size_t virtualMemAllocGranularityMinimum_;  //!< minimum virtual memory allocation size/addr granularity
-  size_t virtualMemAllocGranularityRecommended_;  //!< recommended virtual memory allocation size/addr granularity
+  bool virtualMemoryManagement_;                  //!< Virtual memory management support
+  size_t virtualMemAllocGranularityMinimum_;      //!< minimum virtual memory allocation size/addr
+                                                  //!< granularity
+  size_t virtualMemAllocGranularityRecommended_;  //!< recommended virtual memory allocation
+                                                  //!< size/addr granularity
   uint32_t driverNodeId_;
   //! Number of Physical SGPRs per SIMD
   uint32_t sgprsPerSimd_;
@@ -720,11 +722,11 @@ struct Info : public amd::EmbeddedObject {
 
   uint32_t numberOfXccs_;  //! The number of XCC(s) on the device
 
-  bool fabric_handle_; //!< fabric handle support flag
+  bool fabric_handle_;       //!< fabric handle support flag
   bool hasExpertSchedMode_;  //! Device supports expert scheduling mode
 
-  bool dmabufSupported_;  //!< DMABuf support flag
-  bool hostAllocDmabufSupported_;  //!< Host-alloc DMABuf support flag
+  bool dmabufSupported_;                   //!< DMABuf support flag
+  bool hostAllocDmabufSupported_;          //!< Host-alloc DMABuf support flag
   bool gpuDirectRdmaWithHipVmmSupported_;  //!< GPU Direct RDMA with HIP VMM (DMA-Buf + HIP VMM)
 
   uint32_t maxDynDataPrefetchRegions_;  //!< Max L2 prefetch regions (0 if unsupported)
@@ -734,11 +736,11 @@ struct Info : public amd::EmbeddedObject {
 class Settings {
  public:
   enum KernelArgImpl {
-    HostKernelArgs = 0,        //!< Kernel Arguments are put into host memory
-    DeviceKernelArgs,          //!< Device memory kernel arguments with no memory
-                               //!< ordering workaround (e.g. XGMI)
-    DeviceKernelArgsReadback   //!< Device memory kernel arguments with kernel
-                               //!< argument readback workaround
+    HostKernelArgs = 0,       //!< Kernel Arguments are put into host memory
+    DeviceKernelArgs,         //!< Device memory kernel arguments with no memory
+                              //!< ordering workaround (e.g. XGMI)
+    DeviceKernelArgsReadback  //!< Device memory kernel arguments with kernel
+                              //!< argument readback workaround
   };
 
   uint64_t extensions_;  //!< Supported OCL extensions
@@ -762,11 +764,11 @@ class Settings {
       uint gwsInitSupported_ : 1;             //!< Check if GWS is supported on this machine.
       uint kernel_arg_opt_ : 1;               //!< Enables kernel arg optimization for blit kernels
       uint kernel_arg_impl_ : 2;              //!< Kernel argument implementation
-      uint sdma_swap_supported_ : 1;         //!< SDMA linear swap copy (gfx94x/gfx95x)
-      uint sdma_asymmetric_swap_supported_ : 1; //!< SDMA native asymmetric swap
-      uint groupMemCarveout_ : 1;             //!< Group memory carveout functionality
-      uint sdma_indirect_supported_ : 1;     //!< SDMA linear indirect copy (gfx1250+)
-      uint aql_device_ring_buf_ : 1;          //!< Place the AQL queue ring buffer in device memory
+      uint sdma_swap_supported_ : 1;          //!< SDMA linear swap copy (gfx94x/gfx95x)
+      uint sdma_asymmetric_swap_supported_ : 1;  //!< SDMA native asymmetric swap
+      uint groupMemCarveout_ : 1;                //!< Group memory carveout functionality
+      uint sdma_indirect_supported_ : 1;         //!< SDMA linear indirect copy (gfx1250+)
+      uint aql_device_ring_buf_ : 1;  //!< Place the AQL queue ring buffer in device memory
       uint reserved_ : 7;
     };
     uint value_;
@@ -777,7 +779,7 @@ class Settings {
 
   //! Virtual destructor as this class is used as a base class and is also used
   //! to delete the derived classes.
-  virtual ~Settings(){};
+  virtual ~Settings() {};
 
   //! Check the specified extension
   bool checkExtension(uint name) const {
@@ -787,8 +789,8 @@ class Settings {
   //! Enable the specified extension
   void enableExtension(uint name) { extensions_ |= static_cast<uint64_t>(1) << name; }
 
-  size_t stagedXferSize_ = 0;     //!< Staged buffer size
-  size_t sdma_swap_alignment_ = 0;  //!< SDMA swap address alignment
+  size_t stagedXferSize_ = 0;          //!< Staged buffer size
+  size_t sdma_swap_alignment_ = 0;     //!< SDMA swap address alignment
   size_t sdma_indirect_max_size_ = 0;  //!< Max SDMA indirect copy size
 
  private:
@@ -874,7 +876,7 @@ class Memory {
   };
 
   //! Default destructor for the device memory object
-  virtual ~Memory(){};
+  virtual ~Memory() {};
 
   //! Releases virtual objects associated with this memory
   void releaseVirtual();
@@ -1074,7 +1076,7 @@ class Sampler {
   Sampler() : hwSrd_(0), hwState_(nullptr) {}
 
   //! Default destructor for the device memory object
-  virtual ~Sampler(){};
+  virtual ~Sampler() {};
 
   //! Returns device specific HW state for the sampler
   uint64_t hwSrd() const { return hwSrd_; }
@@ -1421,8 +1423,7 @@ class VirtualDevice : public amd::ReferenceCountedObject {
   virtual bool dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>& flatPacketData,
                                           const std::vector<uint32_t>& validFullHeaders,
                                           amd::AccumulateCommand* vcmd = nullptr,
-                                          bool attach_signal = false,
-                                          bool pre_patched = false,
+                                          bool attach_signal = false, bool pre_patched = false,
                                           bool blocking = false,
                                           const std::vector<uint8_t>* flatMetadataData = nullptr) {
     return false;
@@ -1445,7 +1446,7 @@ class VirtualDevice : public amd::ReferenceCountedObject {
   device::BlitManager* blitMgr_;  //!< Blit manager
 
   std::recursive_mutex execution_;  //!< Lock to serialise access to all device objects
-  uint index_;              //!< The virtual device unique index
+  uint index_;                      //!< The virtual device unique index
   mutable std::atomic<uint64_t> queued_async_handlers_ = 0;  //!< Outstanding HSA async handlers
 
   //! Creates buffer object from image
@@ -1462,7 +1463,7 @@ class VirtualDevice : public amd::ReferenceCountedObject {
 
   //! Get copy command type from original copy command type and memory object types
   cl_command_type getCopyCommandType(cl_command_type type, const cl_mem_object_type srcType,
-                                 const cl_mem_object_type dstType) {
+                                     const cl_mem_object_type dstType) {
     if (srcType == CL_MEM_OBJECT_IMAGE1D_BUFFER) {
       if (dstType == CL_MEM_OBJECT_IMAGE1D_BUFFER) {
         type = CL_COMMAND_COPY_BUFFER;
@@ -1500,7 +1501,7 @@ class MemObjMap : public AllStatic {
     size_t poffset;                            ///< Offset within the allocation
     int owners_process_id;                     ///< ID of the process that owns the allocation
     int owners_device_id;                      ///< ID of the device that owns the allocation
-    char reserved[LP64_SWITCH(16, 8)];        ///< Reserved for future extensions
+    char reserved[LP64_SWITCH(16, 8)];         ///< Reserved for future extensions
 
     bool operator<(const IpcMemHandle& h) const {
       int cmp = std::memcmp(ipc_handle, h.ipc_handle, AMD_IPC_MEM_HANDLE_SIZE);
@@ -1521,20 +1522,17 @@ class MemObjMap : public AllStatic {
   static amd::Memory* FindOverlap(const void* ptr, size_t size);
   //!< Batched version: find multiple mem objects in one lock acquisition
   static void FindMemObjBatch(const void* const* ptrs, size_t count,
-                              std::vector<amd::Memory*>& memories,
-                              std::vector<size_t>& offsets, Device* dev = nullptr);
+                              std::vector<amd::Memory*>& memories, std::vector<size_t>& offsets,
+                              Device* dev = nullptr);
   //!< Batched pairs version: find src/dst pairs in one lock acquisition
-  static void FindMemObjBatchPairs(const void* const* srcs, const void* const* dsts,
-                                   size_t count,
+  static void FindMemObjBatchPairs(const void* const* srcs, const void* const* dsts, size_t count,
                                    std::vector<amd::Memory*>& src_memories,
                                    std::vector<amd::Memory*>& dst_memories,
                                    std::vector<size_t>& src_offsets,
-                                   std::vector<size_t>& dst_offsets,
-                                   Device* dev = nullptr);
+                                   std::vector<size_t>& dst_offsets, Device* dev = nullptr);
   //!< Single pair version: find one src/dst pair in one lock acquisition
-  static void FindMemObjPairs(const void* src, const void* dst,
-                              amd::Memory*& src_memory, amd::Memory*& dst_memory,
-                              size_t& src_offset, size_t& dst_offset,
+  static void FindMemObjPairs(const void* src, const void* dst, amd::Memory*& src_memory,
+                              amd::Memory*& dst_memory, size_t& src_offset, size_t& dst_offset,
                               Device* dev = nullptr);
   static void UpdateAccess(amd::Device* peerDev);
   //!< Purge all user allocated memories on the given device
@@ -1745,7 +1743,6 @@ class Isa {
  */
 class Device : public RuntimeObject {
  protected:
-
  public:
   // The structures below for MGPU launch match the device library format
   struct MGSyncData {
@@ -1898,8 +1895,8 @@ class Device : public RuntimeObject {
   virtual device::Program* createProgram(amd::Program& owner, option::Options* options = NULL) = 0;
 
   //! Allocate a chunk of device memory as a cache for a CL memory object
-  virtual device::Memory* createMemory(
-      Memory& owner, Memory::ErrorCode* errorCode = nullptr) const = 0;
+  virtual device::Memory* createMemory(Memory& owner,
+                                       Memory::ErrorCode* errorCode = nullptr) const = 0;
 
   //! Allocate a chunk of device memory with address alignment
   virtual device::Memory* createMemory(size_t size, size_t alignment = 0) const = 0;
@@ -1952,8 +1949,8 @@ class Device : public RuntimeObject {
    * @param[IN/OUT] size_copied: actual size read.
    * @param[IN/OUT] status: additional status.
    */
-  virtual bool amdFileRead(amd::Os::FileDesc handle, void* devicePtr, uint64_t size, int64_t file_offset,
-                       uint64_t* size_copied, int32_t* status) = 0;
+  virtual bool amdFileRead(amd::Os::FileDesc handle, void* devicePtr, uint64_t size,
+                           int64_t file_offset, uint64_t* size_copied, int32_t* status) = 0;
 
   /**
    * Write data from device memory to a file.
@@ -1964,8 +1961,8 @@ class Device : public RuntimeObject {
    * @param[IN/OUT] size_copied: actual size copied.
    * @param[IN/OUT] status: additional status.
    */
-  virtual bool amdFileWrite(amd::Os::FileDesc handle, void* devicePtr, uint64_t size, int64_t file_offset,
-                       uint64_t* size_copied, int32_t* status) = 0;
+  virtual bool amdFileWrite(amd::Os::FileDesc handle, void* devicePtr, uint64_t size,
+                            int64_t file_offset, uint64_t* size_copied, int32_t* status) = 0;
 
   virtual bool importExtSemaphore(void** extSemaphore, const amd::Os::FileDesc& handle,
                                   amd::ExternalSemaphoreHandleType sem_handle_type) = 0;
@@ -1979,8 +1976,7 @@ class Device : public RuntimeObject {
   /**
    * @copydoc amd::Context::hostAlloc
    */
-  virtual void* hostAlloc(size_t size, size_t alignment,
-                          MemorySegment mem_seg = kNoAtomics,
+  virtual void* hostAlloc(size_t size, size_t alignment, MemorySegment mem_seg = kNoAtomics,
                           const void* agentInfo = nullptr, bool allowAllAgentsAccess = true) const {
     ShouldNotCallThis();
     return NULL;
@@ -1989,18 +1985,18 @@ class Device : public RuntimeObject {
   //! Flags for deviceLocalAlloc method
   typedef union {
     struct {
-      uint32_t atomics_ : 1;           //!< True if atomics support is required
-      uint32_t pseudo_fine_grain_ : 1; //!< True if pseudo fine grain memory is required
-      uint32_t contiguous_ : 1;        //!< True if contiguous memory allocation is required
-      uint32_t executable_ : 1;        //!< True if executable memory is required
-      uint32_t uncached_ : 1;          //!< True if uncached memory is required
-      uint32_t reserved_ : 27;         //!< Reserved for future use
+      uint32_t atomics_ : 1;            //!< True if atomics support is required
+      uint32_t pseudo_fine_grain_ : 1;  //!< True if pseudo fine grain memory is required
+      uint32_t contiguous_ : 1;         //!< True if contiguous memory allocation is required
+      uint32_t executable_ : 1;         //!< True if executable memory is required
+      uint32_t uncached_ : 1;           //!< True if uncached memory is required
+      uint32_t reserved_ : 27;          //!< Reserved for future use
     };
     uint32_t data_;
   } AllocationFlags;
 
-  virtual void* deviceLocalAlloc(
-      size_t size, const AllocationFlags& flags = AllocationFlags{}, bool allowAllAgentsAccess = true) const {
+  virtual void* deviceLocalAlloc(size_t size, const AllocationFlags& flags = AllocationFlags{},
+                                 bool allowAllAgentsAccess = true) const {
     ShouldNotCallThis();
     return NULL;
   }
@@ -2167,8 +2163,7 @@ class Device : public RuntimeObject {
    * @param count Number of access permissions
    */
   virtual bool SetMemAccess(void* va_addr, size_t va_size, VmmAccess access_flags,
-                            VmmLocationType = VmmLocationType::kDevice,
-                            int numaNode = -1) = 0;
+                            VmmLocationType = VmmLocationType::kDevice, int numaNode = -1) = 0;
 
   /**
    * Get Access permisions for a virtual memory object.
@@ -2213,7 +2208,8 @@ class Device : public RuntimeObject {
    * @param osHandle os handle/fdesc/void*
    * @param amd_mem_obj amd_mem_obj with hsa_handle/memory_obj.
    */
-  virtual amd::Memory* ImportShareableVMMHandle(void* osHandle, amd::Memory::HandleType handle_type) {
+  virtual amd::Memory* ImportShareableVMMHandle(void* osHandle,
+                                                amd::Memory::HandleType handle_type) {
     ShouldNotCallThis();
     return nullptr;
   }
@@ -2289,7 +2285,7 @@ class Device : public RuntimeObject {
   virtual size_t SubmissionBatchLimit() const { return DEBUG_CLR_MAX_BATCH_SIZE; }
 
   virtual uint32_t getPreferredNumaNode() const {
-    return static_cast<uint32_t>(-1); //!< PAL doesn't support it
+    return static_cast<uint32_t>(-1);  //!< PAL doesn't support it
   }
 
   //! Number of host NUMA nodes (CPU agents) usable for host-NUMA VMM allocations.
@@ -2337,8 +2333,8 @@ class Device : public RuntimeObject {
     static constexpr int kCompletionSignal = -1;
     static constexpr int kExtDispatchDepSignal = -2;
 
-    uint8_t* packet;      // original dispatchPackets pointer (for UpdateAQLPacket matching)
-    uint8_t* flat_packet; // pointer into flatPacketData (patched directly at launch)
+    uint8_t* packet;       // original dispatchPackets pointer (for UpdateAQLPacket matching)
+    uint8_t* flat_packet;  // pointer into flatPacketData (patched directly at launch)
     int hw_event_index;
     int dep_slot;  // kCompletionSignal, kExtDispatchDepSignal, or 0-4 for barrier dep_signal[slot]
   };
@@ -2560,21 +2556,21 @@ class Device : public RuntimeObject {
   static AppProfile appProfile_;  //!< application profile
   amd::Context* context_;         //!< Context
 
-  static amd::Context* glb_ctx_;              //!< Global context with all devices
+  static amd::Context* glb_ctx_;               //!< Global context with all devices
   static std::recursive_mutex p2p_stage_ops_;  //!< Lock to serialise cache for the P2P resources
-  static Memory* p2p_stage_;                  //!< Staging resources
-  std::vector<Device*> enabled_p2p_devices_;  //!< List of user enabled P2P devices for this device
+  static Memory* p2p_stage_;                   //!< Staging resources
+  std::vector<Device*> enabled_p2p_devices_;   //!< List of user enabled P2P devices for this device
 
   std::once_flag heap_initialized_;  //!< Heap buffer initialization flag
   std::once_flag heap_allocated_;    //!< Heap buffer allocation flag
 
   device::Memory* heap_buffer_;  //!< Preallocated heap buffer for memory allocations on device
 
-  amd::Memory* arena_mem_obj_;                          //!< Arena memory object
-  uint64_t stack_size_{1024};                           //!< Device stack size
-  device::Memory* initial_heap_buffer_;                 //!< Initial heap buffer
-  uint64_t initial_heap_size_{HIP_INITIAL_DM_SIZE};     //!< Initial device heap size
-  amd::Monitor activeQueuesLock_{};                     //!< Guards access to the activeQueues set
+  amd::Memory* arena_mem_obj_;                       //!< Arena memory object
+  uint64_t stack_size_{1024};                        //!< Device stack size
+  device::Memory* initial_heap_buffer_;              //!< Initial heap buffer
+  uint64_t initial_heap_size_{HIP_INITIAL_DM_SIZE};  //!< Initial device heap size
+  amd::Monitor activeQueuesLock_{};                  //!< Guards access to the activeQueues set
   std::unordered_map<amd::CommandQueue*, bool> activeQueues;  //!< The set of active queues
   std::atomic<int8_t> group_mem_carveout_hint_{-1};  //!< LDS carveout %, -1 = no preference
  private:
@@ -2593,7 +2589,7 @@ class Device : public RuntimeObject {
 
   std::map<uintptr_t, amd::Memory*>
       devMemObjMap_;  //!< Per-device VA map for interleaved device VAs (Windows)
-  static constexpr int kDefaultNumaNode = -1;         //! Default NUMA node value for SVM operations
+  static constexpr int kDefaultNumaNode = -1;  //! Default NUMA node value for SVM operations
   // Tracks all amd::Memory objects allocated via hostcall for this device.
   std::vector<amd::Memory*> hostcall_allocated_memories_;
 };

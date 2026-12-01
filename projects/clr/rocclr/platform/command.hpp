@@ -37,20 +37,18 @@ namespace amd {
 constexpr uint32_t kDynDataPrefetchMaxRegions = 2;
 
 struct DynDataPrefetchRegion {
-  void*    baseAddress;
-  size_t   burstSize;
+  void* baseAddress;
+  size_t burstSize;
   uint32_t numBursts;
   uint32_t stride;
 };
 
 struct DynDataPrefetchConfig {
-  uint32_t             numRegions;
-  uint8_t              hints;
+  uint32_t numRegions;
+  uint8_t hints;
   DynDataPrefetchRegion regions[kDynDataPrefetchMaxRegions];
 
-  DynDataPrefetchConfig() : numRegions(0), hints(0) {
-    memset(regions, 0, sizeof(regions));
-  }
+  DynDataPrefetchConfig() : numRegions(0), hints(0) { memset(regions, 0, sizeof(regions)); }
 
   bool isEnabled() const { return numRegions > 0; }
 };
@@ -98,12 +96,12 @@ class Event : public RuntimeObject {
   std::atomic<int32_t> status_;            //!< current execution status.
   std::atomic_flag notified_;              //!< Command queue was notified
 
-  void* hw_event_;        //!< HW event ID associated with SW event
-  std::atomic<Event*> notify_event_;   //!< Notify event, which should contain HW signal
+  void* hw_event_;                          //!< HW event ID associated with SW event
+  std::atomic<Event*> notify_event_;        //!< Notify event, which should contain HW signal
   std::atomic<int32_t> event_entry_scope_;  //!< Command entry scope
                                             //!< 2 - system scope, 1 - device scope,
                                             //!< 0 - ignore, -1 - invalid
-  std::vector<void*> dep_hw_events_;  //!< Dependent HW events associated with SW event
+  std::vector<void*> dep_hw_events_;        //!< Dependent HW events associated with SW event
  protected:
   static const EventWaitList nullWaitList;
   const Device* device_;  //!< Device, this event associated with
@@ -123,7 +121,7 @@ class Event : public RuntimeObject {
     uint64_t end_;
 
     uint64_t correlation_id_;
-    bool enabled_;             //!< Profiling enabled for the wave limiter
+    bool enabled_;  //!< Profiling enabled for the wave limiter
     //! The command's barriers capture timestamps: it was created under queue or activity
     //! profiling, or is a timed event marker. enabled_ alone may only track the batch.
     bool timed_;
@@ -251,24 +249,16 @@ class Event : public RuntimeObject {
   }
 
   //! Set dependent hardware events
-  void setDepHwEvents(const std::vector<void*> &hw_events) {
-    dep_hw_events_ = hw_events;
-  }
+  void setDepHwEvents(const std::vector<void*>& hw_events) { dep_hw_events_ = hw_events; }
 
   //! Get dependent hardware events
-  const std::vector<void*>& getDepHwEvents() const {
-    return dep_hw_events_;
-  }
+  const std::vector<void*>& getDepHwEvents() const { return dep_hw_events_; }
 
   //! Add a dependent hardware event
-  void addDepHwEvent(void* hw_event) {
-    dep_hw_events_.push_back(hw_event);
-  }
+  void addDepHwEvent(void* hw_event) { dep_hw_events_.push_back(hw_event); }
 
   //! Clear dependent hardware events
-  void clearDepHwEvents() {
-    dep_hw_events_.clear();
-  }
+  void clearDepHwEvents() { dep_hw_events_.clear(); }
 };
 
 union CopyMetadata {
@@ -281,20 +271,20 @@ union CopyMetadata {
   };
 
   enum CopyOpType {
-    kCopyOpLinear          = 0,
-    kCopyOpBroadcast       = 1,
-    kCopyOpSwap            = 2,
-    kCopyOpIndirectSrc     = 3,
-    kCopyOpIndirectDst     = 4,
-    kCopyOpIndirectSrcDst  = 5,
+    kCopyOpLinear = 0,
+    kCopyOpBroadcast = 1,
+    kCopyOpSwap = 2,
+    kCopyOpIndirectSrc = 3,
+    kCopyOpIndirectDst = 4,
+    kCopyOpIndirectSrcDst = 5,
   };
 
   struct {
     uint32_t isAsync_ : 1;
     uint32_t copyEnginePreference_ : 2;
-    uint32_t srcAccessOrder_ : 2;       //!< Source access ordering for batch copies
-    uint32_t copyOpType_ : 3;           //!< Operation type (CopyOpType)
-    uint32_t reserved_ : 24;            //!< Reserved for future use
+    uint32_t srcAccessOrder_ : 2;  //!< Source access ordering for batch copies
+    uint32_t copyOpType_ : 3;      //!< Operation type (CopyOpType)
+    uint32_t reserved_ : 24;       //!< Reserved for future use
   };
   uint32_t flags_;
   CopyMetadata() : flags_(0) {}
@@ -327,13 +317,15 @@ struct GraphKernargSlot {
 
 struct GraphPacketCaptureContext {
   std::vector<uint8_t*>* gpuPackets = nullptr;  //!< Receives the captured GPU packets
-  std::vector<uint8_t*>* gpuMetadataPackets = nullptr;  //!< Metadata packets (parallel to gpuPackets); null disables metadata capture
-  std::vector<uint8_t*>* reusableGpuPackets = nullptr;  //!< Prior capture's packets eligible for buffer reuse
+  std::vector<uint8_t*>* gpuMetadataPackets =
+      nullptr;  //!< Metadata packets (parallel to gpuPackets); null disables metadata capture
+  std::vector<uint8_t*>* reusableGpuPackets =
+      nullptr;  //!< Prior capture's packets eligible for buffer reuse
   std::vector<uint8_t*>* reusableGpuMetadataPackets = nullptr;
   std::vector<GraphKernargSlot>* kernargSlots = nullptr;  //!< Per-node kernarg slot cache
-  size_t* kernargSlotIndex = nullptr;  //!< Next slot to consume in kernargSlots
+  size_t* kernargSlotIndex = nullptr;                     //!< Next slot to consume in kernargSlots
   bool reuseKernargSlots = true;  //!< Reuse matching kernarg slots instead of allocating fresh
-  GraphKernelArgManager* kernArgMgr = nullptr;  //!< KernelMgr for graph
+  GraphKernelArgManager* kernArgMgr = nullptr;       //!< KernelMgr for graph
   const std::string** capturedKernelName = nullptr;  //!< Kernel under capture
 };
 
@@ -354,7 +346,7 @@ class Command : public Event {
   std::vector<void*> data_;
   const Event* waitingEvent_;  //!< Waiting event associated with the marker
 
-  bool packetCapturing_ = false;       //!< Flag to enable/disable graph gpu packet capture
+  bool packetCapturing_ = false;  //!< Flag to enable/disable graph gpu packet capture
   GraphPacketCaptureContext* graphCapture_ = nullptr;  //!< Capture context, owned by the graph node
   address kernArgOffset_ = nullptr;  //!< KernelArg buffer to used when graph capturing is enabled
  protected:
@@ -401,7 +393,8 @@ class Command : public Event {
   }
   bool getPktCapturingState() const { return packetCapturing_; }
 
-  //! Sets AQL capture state and context; a non-null ctx->gpuMetadataPackets also captures metadata packets.
+  //! Sets AQL capture state and context; a non-null ctx->gpuMetadataPackets also captures metadata
+  //! packets.
   void setPktCapturingState(bool state, GraphPacketCaptureContext* ctx) {
     packetCapturing_ = state;
     graphCapture_ = ctx;
@@ -1241,18 +1234,23 @@ class CopyMemoryCommand : public TwoMemoryArgsCommand {
 
 //! Structure to hold individual copy operation info for batch copies
 struct BatchCopyOp {
-  Memory* srcMemory;       //!< Source memory object
-  Memory* dstMemory;       //!< Destination memory object
-  size_t srcOffset;        //!< Offset in source buffer
-  size_t dstOffset;        //!< Offset in destination buffer
-  size_t size;             //!< Size of the copy in bytes
-  size_t sizeB{0};         //!< Swap dst-side size (0 = symmetric)
-  CopyMetadata metadata;   //!< Copy metadata for this operation
+  Memory* srcMemory;      //!< Source memory object
+  Memory* dstMemory;      //!< Destination memory object
+  size_t srcOffset;       //!< Offset in source buffer
+  size_t dstOffset;       //!< Offset in destination buffer
+  size_t size;            //!< Size of the copy in bytes
+  size_t sizeB{0};        //!< Swap dst-side size (0 = symmetric)
+  CopyMetadata metadata;  //!< Copy metadata for this operation
 
-  BatchCopyOp(Memory* src, Memory* dst, size_t srcOff, size_t dstOff,
-              size_t sz, CopyMetadata meta = CopyMetadata(), size_t szB = 0)
-      : srcMemory(src), dstMemory(dst), srcOffset(srcOff),
-        dstOffset(dstOff), size(sz), sizeB(szB), metadata(meta) {}
+  BatchCopyOp(Memory* src, Memory* dst, size_t srcOff, size_t dstOff, size_t sz,
+              CopyMetadata meta = CopyMetadata(), size_t szB = 0)
+      : srcMemory(src),
+        dstMemory(dst),
+        srcOffset(srcOff),
+        dstOffset(dstOff),
+        size(sz),
+        sizeB(szB),
+        metadata(meta) {}
 };
 
 //! Structure to hold pageable host-to-device write operation info for batch
@@ -1320,16 +1318,13 @@ class BatchCopyMemoryCommand : public Command {
 
  public:
   BatchCopyMemoryCommand(HostQueue& queue, cl_command_type cmdType,
-                         const EventWaitList& eventWaitList,
-                         std::vector<BatchCopyOp>&& copyOps)
-      : Command(queue, cmdType, eventWaitList),
-        copyOps_(std::move(copyOps)) {}
+                         const EventWaitList& eventWaitList, std::vector<BatchCopyOp>&& copyOps)
+      : Command(queue, cmdType, eventWaitList), copyOps_(std::move(copyOps)) {}
 
   BatchCopyMemoryCommand(HostQueue& queue, cl_command_type cmdType,
                          const EventWaitList& eventWaitList,
                          const std::vector<BatchCopyOp>& copyOps)
-      : Command(queue, cmdType, eventWaitList),
-        copyOps_(copyOps) {}
+      : Command(queue, cmdType, eventWaitList), copyOps_(copyOps) {}
 
   virtual void submit(device::VirtualDevice& device) { device.submitBatchCopyMemory(*this); }
 
@@ -1859,9 +1854,7 @@ class AccumulateCommand : public Command {
   }
 
   //! Return graph kernel dispatches in AQL packet order.
-  const std::vector<KernelDispatch>& getKernelDispatches() const {
-    return kernel_dispatches_;
-  }
+  const std::vector<KernelDispatch>& getKernelDispatches() const { return kernel_dispatches_; }
 
   //! The command implementation
   virtual void submit(device::VirtualDevice& device) { device.submitAccumulate(*this); }

@@ -249,10 +249,9 @@ class DmaBlitManager : public device::HostBlitManager {
                     std::vector<ProfilingSignal*>* outBatchSignals = nullptr) const;
 
   //! Batch version of rocrCopyBuffer
-  bool rocrCopyBufferBatch(
-      const std::vector<hsa_amd_memory_copy_op_t>& copyOps,
-      const std::vector<hsa_signal_t>* externalWaitEvents = nullptr,
-      std::vector<ProfilingSignal*>* outBatchSignals = nullptr) const;
+  bool rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_op_t>& copyOps,
+                           const std::vector<hsa_signal_t>* externalWaitEvents = nullptr,
+                           std::vector<ProfilingSignal*>* outBatchSignals = nullptr) const;
 
   // Get Pinned Host Memory or Staging Buffer
   void getBuffer(const_address hostMem,  //!< Host Mem Address
@@ -278,8 +277,8 @@ class DmaBlitManager : public device::HostBlitManager {
   const size_t MinSizeForPinnedXfer;  //!< Mininum copy size for Pinned Copy
   const size_t StagingXferSize;       //!< Copy size for Staging Buffer Copy
 
-  bool completeOperation_;        //!< DMA blit manager must complete operation
-  amd::Context* context_;         //!< A dummy context
+  bool completeOperation_;  //!< DMA blit manager must complete operation
+  amd::Context* context_;   //!< A dummy context
 
  private:
   //! Disable copy constructor
@@ -648,24 +647,32 @@ class KernelBlitManager : public DmaBlitManager {
   //! Disable operator=
   KernelBlitManager& operator=(const KernelBlitManager&);
 
-  amd::Program* program_;             //!< GPU program object
-  amd::Kernel* kernels_[BlitTotal];   //!< GPU kernels for blit
-  size_t xferBufferSize_;             //!< Transfer buffer size
+  amd::Program* program_;                     //!< GPU program object
+  amd::Kernel* kernels_[BlitTotal];           //!< GPU kernels for blit
+  size_t xferBufferSize_;                     //!< Transfer buffer size
   mutable std::recursive_mutex lockXferOps_;  //!< Lock transfer operation
 };
 
-static const char* BlitName[KernelBlitManager::BlitTotal] = {
-    "__amd_rocclr_fillBufferUnAligned",  "__amd_rocclr_fillBufferAligned2D",
-    "__amd_rocclr_copyBuffer",         "__amd_rocclr_copyBufferAligned",
-    "__amd_rocclr_copyBufferRect",     "__amd_rocclr_copyBufferRectAligned",
-    "__amd_rocclr_streamOpsWrite",     "__amd_rocclr_streamOpsWait",
-    "__amd_rocclr_scheduler",          "__amd_rocclr_gwsInit",
-    "__amd_rocclr_initHeap",           "__amd_rocclr_batchMemOp",
-    "__amd_rocclr_streamOpsIncrement", "__amd_rocclr_streamOpsDecrement",
-    "__amd_rocclr_copyBufferBatch",
-    "__amd_rocclr_fillImage",          "__amd_rocclr_copyImage",
-    "__amd_rocclr_copyImage1DA",       "__amd_rocclr_copyImageToBuffer",
-    "__amd_rocclr_copyBufferToImage"};
+static const char* BlitName[KernelBlitManager::BlitTotal] = {"__amd_rocclr_fillBufferUnAligned",
+                                                             "__amd_rocclr_fillBufferAligned2D",
+                                                             "__amd_rocclr_copyBuffer",
+                                                             "__amd_rocclr_copyBufferAligned",
+                                                             "__amd_rocclr_copyBufferRect",
+                                                             "__amd_rocclr_copyBufferRectAligned",
+                                                             "__amd_rocclr_streamOpsWrite",
+                                                             "__amd_rocclr_streamOpsWait",
+                                                             "__amd_rocclr_scheduler",
+                                                             "__amd_rocclr_gwsInit",
+                                                             "__amd_rocclr_initHeap",
+                                                             "__amd_rocclr_batchMemOp",
+                                                             "__amd_rocclr_streamOpsIncrement",
+                                                             "__amd_rocclr_streamOpsDecrement",
+                                                             "__amd_rocclr_copyBufferBatch",
+                                                             "__amd_rocclr_fillImage",
+                                                             "__amd_rocclr_copyImage",
+                                                             "__amd_rocclr_copyImage1DA",
+                                                             "__amd_rocclr_copyImageToBuffer",
+                                                             "__amd_rocclr_copyBufferToImage"};
 
 inline void KernelBlitManager::setArgument(amd::Kernel* kernel, size_t index, size_t size,
                                            const void* value, size_t offset,

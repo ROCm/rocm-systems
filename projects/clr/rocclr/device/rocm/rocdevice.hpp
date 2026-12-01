@@ -73,13 +73,13 @@ class ProfilingSignal : public amd::ReferenceCountedObject {
 
   //! Reuse bookkeeping, touched only by the owning RetiringSignalTracker. Kept out of flags_
   //! because timestamp processing updates flags_ from other threads.
-  uint64_t use_seq_ = 0;         //!< Queue sequence of the last use, 0 if unused
+  uint64_t use_seq_ = 0;                     //!< Queue sequence of the last use, 0 if unused
   uint64_t use_aql_slot_ = kInvalidAqlSlot;  //!< AQL packet completing the use, if it retires
                                              //!< in queue order
-  uint64_t use_queue_gen_ = 0;   //!< HW queue generation the packet was submitted to
-  bool use_fence_ = false;       //!< The packet was published with the barrier bit
-  bool use_retired_ = true;      //!< The last use is known to be complete
-  bool armed_ = false;           //!< The value holds kInitSignalValueOne, visible to the GPU
+  uint64_t use_queue_gen_ = 0;               //!< HW queue generation the packet was submitted to
+  bool use_fence_ = false;                   //!< The packet was published with the barrier bit
+  bool use_retired_ = true;                  //!< The last use is known to be complete
+  bool armed_ = false;             //!< The value holds kInitSignalValueOne, visible to the GPU
   bool in_device_memory_ = false;  //!< Host stores to the value need FlushSignalStores
   bool binary_use_ = false;  //!< The current use starts at 1 and only its packet decrements it
   bool timed_use_ = true;    //!< The current use captures timestamps
@@ -112,9 +112,9 @@ class ProfilingSignal : public amd::ReferenceCountedObject {
 
   //! Cached timing data - populated when signal completes, avoids repeated HSA calls
   struct CachedTiming {
-    uint64_t start_ = 0;   //!< Cached start timestamp from HSA
-    uint64_t end_ = 0;     //!< Cached end timestamp from HSA
-    bool valid_ = false;   //!< True if timing data has been cached
+    uint64_t start_ = 0;  //!< Cached start timestamp from HSA
+    uint64_t end_ = 0;    //!< Cached end timestamp from HSA
+    bool valid_ = false;  //!< True if timing data has been cached
   };
   CachedTiming cached_timing_;
 
@@ -209,7 +209,7 @@ class Sampler : public device::Sampler {
 class NullDevice : public amd::Device {
  public:
   //! constructor
-  NullDevice(){};
+  NullDevice() {};
 
   //! create the device
   bool create(const amd::Isa& isa);
@@ -245,8 +245,8 @@ class NullDevice : public amd::Device {
   virtual void deregisterSvmMemory(void* ptr) const { ShouldNotReachHere(); }
 
   //! Just returns nullptr for the dummy device
-  device::Memory* createMemory(
-      amd::Memory& owner, amd::Memory::ErrorCode* errorCode) const override {
+  device::Memory* createMemory(amd::Memory& owner,
+                               amd::Memory::ErrorCode* errorCode) const override {
     ShouldNotReachHere();
     return nullptr;
   }
@@ -370,14 +370,14 @@ class NullDevice : public amd::Device {
 
   //! Empty implementation on Null device
   bool amdFileRead(amd::Os::FileDesc handle, void* devicePtr, uint64_t size, int64_t file_offset,
-                uint64_t* size_copied, int32_t* status) override {
+                   uint64_t* size_copied, int32_t* status) override {
     ShouldNotReachHere();
     return false;
   }
 
   //! Empty implementation on Null device
   bool amdFileWrite(amd::Os::FileDesc handle, void* devicePtr, uint64_t size, int64_t file_offset,
-                 uint64_t* size_copied, int32_t* status) override {
+                    uint64_t* size_copied, int32_t* status) override {
     ShouldNotReachHere();
     return false;
   }
@@ -478,8 +478,8 @@ class Device : public NullDevice {
   virtual device::Program* createProgram(amd::Program& owner,
                                          amd::option::Options* options = nullptr) override;
 
-  virtual device::Memory* createMemory(
-      amd::Memory& owner, amd::Memory::ErrorCode* errorCode) const override;
+  virtual device::Memory* createMemory(amd::Memory& owner,
+                                       amd::Memory::ErrorCode* errorCode) const override;
   virtual device::Memory* createMemory(size_t size, size_t alignment = 0) const override;
   //! Sampler object allocation
   virtual bool createSampler(const amd::Sampler& owner,  //!< abstraction layer sampler object
@@ -515,19 +515,20 @@ class Device : public NullDevice {
       void* gfxContext,         //!< HGLRC/GLXContext handle
       bool validateOnly         //!< Only validate if the device can inter-operate with
                                 //!< pDevice/pContext, do not bind.
-  ) override;
+      ) override;
 
   //! Gets free memory on a GPU device
   virtual bool globalFreeMemory(size_t* freeMemory) const override;
-  virtual void* hostAlloc(size_t size, size_t alignment,
-                          MemorySegment mem_seg = MemorySegment::kNoAtomics,
-                          const void* agentInfo = nullptr, bool allowAllAgentsAccess = true) const override;  // nullptr uses default CPU agent
+  virtual void* hostAlloc(
+      size_t size, size_t alignment, MemorySegment mem_seg = MemorySegment::kNoAtomics,
+      const void* agentInfo = nullptr,
+      bool allowAllAgentsAccess = true) const override;  // nullptr uses default CPU agent
   virtual void hostFree(void* ptr, size_t size = 0) const override;
 
-  virtual bool amdFileRead(amd::Os::FileDesc handle, void* devicePtr, uint64_t size, int64_t file_offset,
-                        uint64_t* size_copied, int32_t* status) override;
-  virtual bool amdFileWrite(amd::Os::FileDesc handle, void* devicePtr, uint64_t size, int64_t file_offset,
-                         uint64_t* size_copied, int32_t* status) override;
+  virtual bool amdFileRead(amd::Os::FileDesc handle, void* devicePtr, uint64_t size,
+                           int64_t file_offset, uint64_t* size_copied, int32_t* status) override;
+  virtual bool amdFileWrite(amd::Os::FileDesc handle, void* devicePtr, uint64_t size,
+                            int64_t file_offset, uint64_t* size_copied, int32_t* status) override;
 
   bool deviceAllowAccess(void* dst) const override;
 
@@ -549,21 +550,24 @@ class Device : public NullDevice {
   bool getVmmAllocInfo(amd::Memory& amd_mem_obj, amd::Device::VmmLocationType* location_type,
                        int* device_id, size_t* size) const override;
 
-  void* deviceLocalAlloc(size_t size,
-                        const AllocationFlags& flags = AllocationFlags{}, bool allowAllAgentsAccess = true) const override;
+  void* deviceLocalAlloc(size_t size, const AllocationFlags& flags = AllocationFlags{},
+                         bool allowAllAgentsAccess = true) const override;
   void* reserveMemory(size_t size, size_t alignment) const;
   void releaseMemory(void* ptr, size_t size) const;
   void memFree(void* ptr, size_t size) const;
 
   virtual void* svmAlloc(amd::Context& context, size_t size, size_t alignment,
-                         cl_svm_mem_flags flags = CL_MEM_READ_WRITE, void* svmPtr = nullptr) const override;
+                         cl_svm_mem_flags flags = CL_MEM_READ_WRITE,
+                         void* svmPtr = nullptr) const override;
 
   virtual void svmFree(void* ptr) const override;
 
   virtual bool SetSvmAttributes(const void* dev_ptr, size_t count, amd::MemoryAdvice advice,
-                                bool use_cpu = false, int numa_id = kDefaultNumaNode) const override;
+                                bool use_cpu = false,
+                                int numa_id = kDefaultNumaNode) const override;
   virtual bool GetSvmAttributes(void** data, size_t* data_sizes, int* attributes,
-                                size_t num_attributes, const void* dev_ptr, size_t count) const override;
+                                size_t num_attributes, const void* dev_ptr,
+                                size_t count) const override;
   virtual size_t ScratchLimitCurrent() const final;
   virtual bool UpdateScratchLimitCurrent(size_t limit) const final;
   virtual size_t PersistingL2CacheSizeCurrent() const final;
@@ -576,14 +580,13 @@ class Device : public NullDevice {
   virtual cl_int virtualUnmap(void* va, size_t size) override;
 
   virtual bool SetMemAccess(void* va_addr, size_t va_size, VmmAccess access_flags,
-                            VmmLocationType = VmmLocationType::kDevice,
-                            int numaNode = -1) override;
+                            VmmLocationType = VmmLocationType::kDevice, int numaNode = -1) override;
   virtual bool GetMemAccess(void* va_addr, VmmAccess* access_flags_ptr) const override;
   virtual bool ValidateMemAccess(amd::Memory& mem, bool read_write) const override { return true; }
 
   virtual VmmExportStatus ExportShareableVMMHandle(amd::Memory& amd_mem_obj, int flags,
-                                                 void* shareableHandle,
-                                                 amd::Memory::HandleType handle_type) override;
+                                                   void* shareableHandle,
+                                                   amd::Memory::HandleType handle_type) override;
 
   bool ImportShareableHSAHandle(void* osHandle, uint64_t* hsa_handle_ptr,
                                 amd::Memory::HandleType handle_type) const;
@@ -596,7 +599,8 @@ class Device : public NullDevice {
 
   virtual bool IsHwEventReady(const amd::Event& event, bool wait = false,
                               amd::SyncPolicy policy = amd::SyncPolicy::Auto) const override;
-  virtual void getHwEventTime(const amd::Event& event, uint64_t* start, uint64_t* end) const override;
+  virtual void getHwEventTime(const amd::Event& event, uint64_t* start,
+                              uint64_t* end) const override;
   virtual void ReleaseGlobalSignal(void* signal) const override;
   virtual void RetainGlobalSignal(void* signal) const override;
   virtual bool CreateHwEvents(int count, bool batched,
@@ -718,8 +722,7 @@ class Device : public NullDevice {
   hsa_queue_t* acquireQueue(
       uint32_t queue_size_hint, bool coop_queue = false, const std::vector<uint32_t>& cuMask = {},
       amd::CommandQueue::Priority priority = amd::CommandQueue::Priority::Normal,
-      bool managed = false, bool dedicated_queue = false,
-      hsa_queue_t* preferred = nullptr,
+      bool managed = false, bool dedicated_queue = false, hsa_queue_t* preferred = nullptr,
       const std::unordered_set<uint64_t>* excluded_ids = nullptr,
       void** metadata_ring_buffer = nullptr);
 
@@ -728,8 +731,8 @@ class Device : public NullDevice {
                     bool managed = false);
 
   hsa_queue_t* AcquireActiveQueue(amd::CommandQueue::Priority priority,
-                                   hsa_queue_t* preferred = nullptr,
-                                   const std::unordered_set<uint64_t>* excluded_ids = nullptr);
+                                  hsa_queue_t* preferred = nullptr,
+                                  const std::unordered_set<uint64_t>* excluded_ids = nullptr);
   bool ReleaseActiveQueue(hsa_queue_t* queue, amd::CommandQueue::Priority priority);
 
   //! Look up per-queue extras (metadata ring buffer and placement).
@@ -742,7 +745,8 @@ class Device : public NullDevice {
   address MGSync() const { return mg_sync_; }
 
   //! Returns value for corresponding Link Attributes in a vector, given other device
-  virtual bool findLinkInfo(const amd::Device& other_device, std::vector<LinkAttrType>* link_attr) override;
+  virtual bool findLinkInfo(const amd::Device& other_device,
+                            std::vector<LinkAttrType>* link_attr) override;
 
   //! Returns a GPU memory object from AMD memory object
   roc::Memory* getGpuMemory(amd::Memory* mem  //!< Pointer to AMD memory object
@@ -777,13 +781,11 @@ class Device : public NullDevice {
   bool isXgmi() const override { return isXgmi_; }
 
   //! SDMA engine allocation for per-stream affinity
-  uint32_t AllocateSdmaEngine(VirtualGPU* vgpu, HwQueueEngine engine_type,
-                              hsa_agent_t peerAgent, hsa_agent_t copyAgent) const {
+  uint32_t AllocateSdmaEngine(VirtualGPU* vgpu, HwQueueEngine engine_type, hsa_agent_t peerAgent,
+                              hsa_agent_t copyAgent) const {
     return sdma_engine_allocator_.AllocateEngine(vgpu, engine_type, peerAgent, copyAgent);
   }
-  void ReleaseSdmaEngine(VirtualGPU* vgpu) const {
-    sdma_engine_allocator_.ReleaseEngine(vgpu);
-  }
+  void ReleaseSdmaEngine(VirtualGPU* vgpu) const { sdma_engine_allocator_.ReleaseEngine(vgpu); }
   //! Returns the map of code objects to kernels
   const auto& KernelMap() const { return kernel_map_; }
   //! Adds a kernel to the kernel map
@@ -856,8 +858,8 @@ class Device : public NullDevice {
   hsa_amd_memory_pool_t gpu_fine_grained_segment_;
   hsa_amd_memory_pool_t gpu_ext_fine_grained_segment_;
   hsa_amd_memory_pool_t device_signal_pool_{0};  //!< Pool for signals in device memory, if any
-  bool graph_device_signals_ = false;  //!< Graph signals live in device_signal_pool_
-  bool queue_device_signals_ = false;  //!< Queue signals live in device_signal_pool_
+  bool graph_device_signals_ = false;            //!< Graph signals live in device_signal_pool_
+  bool queue_device_signals_ = false;            //!< Queue signals live in device_signal_pool_
   //! Armed HW events that graphs take their signal sets from and give back when destroyed
   mutable std::vector<void*> graph_hw_events_;
   mutable std::mutex graph_hw_events_lock_;
@@ -869,12 +871,12 @@ class Device : public NullDevice {
   size_t gpuvm_segment_max_alloc_;
   size_t alloc_granularity_;
   static constexpr bool offlineDevice_ = false;
-  VirtualGPU* xferQueue_;  //!< Transfer queue, created on demand
+  VirtualGPU* xferQueue_;                 //!< Transfer queue, created on demand
   mutable std::once_flag xferQueueOnce_;  //!< Serialises lazy creation of xferQueue_
-  VirtualGPU* coopQueue_;  //!< Cooperative-launch queue, created on demand
+  VirtualGPU* coopQueue_;                 //!< Cooperative-launch queue, created on demand
   mutable std::once_flag coopQueueOnce_;  //!< Serialises lazy creation of coopQueue_
 
-  std::atomic<size_t> freeMem_;       //!< Total of free memory available
+  std::atomic<size_t> freeMem_;               //!< Total of free memory available
   mutable std::recursive_mutex vgpusAccess_;  //!< Lock to serialise virtual gpu list access
   bool hsa_exclusive_gpu_access_;  //!< TRUE if current device was moved into exclusive GPU access
                                    //!< mode
@@ -886,8 +888,8 @@ class Device : public NullDevice {
 
 #ifdef _WIN32
   // D3D interop device properties
-  LUID deviceLuid_;     //!< Adapter LUID for D3D interop validation
-  bool luidValid_;      //!< True if LUID was successfully extracted from HSA
+  LUID deviceLuid_;  //!< Adapter LUID for D3D interop validation
+  bool luidValid_;   //!< True if LUID was successfully extracted from HSA
 #endif
 
   struct QueueInfo {
@@ -924,7 +926,7 @@ class Device : public NullDevice {
   };
   //! a vector for keeping Pool of HSA queues with low, normal and high priorities for recycling
   std::vector<std::map<hsa_queue_t*, QueueInfo, QueueCompare>> queuePool_;
-  amd::Monitor active_queue_access_;            //!< Lock to serialise virtual gpu list access
+  amd::Monitor active_queue_access_;  //!< Lock to serialise virtual gpu list access
   std::atomic<uint32_t> num_queues_[QueuePriority::Total] = {};  //!< Per-priority queue counters
 
   //! Use dynamic queues mode to get a queue from pool
@@ -945,27 +947,27 @@ class Device : public NullDevice {
   //! Read and Write mask for device<->host
   uint32_t maxSdmaReadMask_;
   uint32_t maxSdmaWriteMask_;
-  bool isXgmi_;  //!< Flag to indicate if there is XGMI between CPU<->GPU
-  bool isAPU_ = false;  //!< Flag to indicate the agent shares physical memory with the CPU
+  bool isXgmi_;                 //!< Flag to indicate if there is XGMI between CPU<->GPU
+  bool isAPU_ = false;          //!< Flag to indicate the agent shares physical memory with the CPU
   bool pm4_emulation_ = false;  //!< Flag to indicate if PM4 emulation is enabled
-  uint32_t numHwPipes_;  //!< Number of hardware pipes
+  uint32_t numHwPipes_;         //!< Number of hardware pipes
 
   //! SDMA engine allocator for per-stream affinity
   struct SdmaEngineAllocator {
-    amd::Monitor lock_;  //!< Protects the allocation state
+    amd::Monitor lock_;                                         //!< Protects the allocation state
     std::unordered_map<VirtualGPU*, uint32_t> vgpu_to_engine_;  //!< VirtualGPU -> engine mask
     //! Peer agent handle -> engines ROCr has reported as usable for P2P with that peer
     std::unordered_map<uint64_t, uint32_t> peer_engine_mask_;
     std::atomic<uint32_t> next_rr_engine_{0};  //!< RR counter for sdma engine selection
-    const Device& device_;  //!< Reference to parent device for accessing masks
+    const Device& device_;                     //!< Reference to parent device for accessing masks
 
     SdmaEngineAllocator(const Device& device) : device_(device) {}
 
     //! Allocate an SDMA engine for a VirtualGPU
     //! Queries HSA for engine status and preferred engines, then allocates
     //! For inter-GPU copies, strongly prefers recommended engines even if already allocated
-    uint32_t AllocateEngine(VirtualGPU* vgpu, HwQueueEngine engine_type,
-                           hsa_agent_t peerAgent, hsa_agent_t copyAgent);
+    uint32_t AllocateEngine(VirtualGPU* vgpu, HwQueueEngine engine_type, hsa_agent_t peerAgent,
+                            hsa_agent_t copyAgent);
 
     //! Release engine allocation for a VirtualGPU
     void ReleaseEngine(VirtualGPU* vgpu);

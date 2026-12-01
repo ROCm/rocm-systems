@@ -66,8 +66,7 @@ bool Device::Create() {
   // Create managed memory pool
   const hipMemPoolProps props = {.allocType = hipMemAllocationTypeManaged,
                                  .handleTypes = hipMemHandleTypeNone,
-                                 .location = {.type = hipMemLocationTypeDevice,
-                                              .id = deviceId_}};
+                                 .location = {.type = hipMemLocationTypeDevice, .id = deviceId_}};
   default_managed_mem_pool_ = new MemoryPool(this, &props);
   if (default_managed_mem_pool_ == nullptr) {
     return false;
@@ -405,8 +404,8 @@ bool Device::StreamCaptureBlocking() {
 // ================================================================================================
 hipError_t Device::EnablePeerAccess(int peerDeviceId) {
   std::scoped_lock lock(lock_);
-  if (std::find(userEnabledPeers_.begin(), userEnabledPeers_.end(), peerDeviceId)
-      != userEnabledPeers_.end()) {
+  if (std::find(userEnabledPeers_.begin(), userEnabledPeers_.end(), peerDeviceId) !=
+      userEnabledPeers_.end()) {
     return hipErrorPeerAccessAlreadyEnabled;
   }
   userEnabledPeers_.push_back(peerDeviceId);
@@ -664,7 +663,7 @@ hipError_t ihipGetDeviceProperties(hipDeviceProp_t* props, int device) {
   memcpy(deviceProps.uuid.bytes, info.uuid_, sizeof(info.uuid_));
   deviceProps.totalGlobalMem = info.globalMemSize_;
   const size_t ldsPerMultiprocessor = static_cast<size_t>(info.localMemSizePerCU_) *
-      (deviceHandle->settings().enableWgpMode_ ? 2 : 1);
+                                      (deviceHandle->settings().enableWgpMode_ ? 2 : 1);
   deviceProps.sharedMemPerBlock = info.localMemSizePerCU_;
   deviceProps.sharedMemPerMultiprocessor = ldsPerMultiprocessor;
   deviceProps.regsPerBlock = info.availableRegistersPerCU_;
@@ -685,7 +684,8 @@ hipError_t ihipGetDeviceProperties(hipDeviceProp_t* props, int device) {
   deviceProps.multiProcessorCount = info.maxComputeUnits_;
   deviceProps.l2CacheSize = info.l2CacheSize_;
   deviceProps.maxThreadsPerMultiProcessor = info.maxThreadsPerCU_;
-  deviceProps.maxBlocksPerMultiProcessor = static_cast<int>(info.maxThreadsPerCU_ / info.wavefrontWidth_);
+  deviceProps.maxBlocksPerMultiProcessor =
+      static_cast<int>(info.maxThreadsPerCU_ / info.wavefrontWidth_);
   deviceProps.computeMode = 0;
   deviceProps.clockInstructionRate = info.timeStampFrequency_;
   deviceProps.arch.hasGlobalInt32Atomics = 1;
@@ -877,7 +877,7 @@ hipError_t hipGetDevicePropertiesR0000(hipDeviceProp_tR0000* prop, int device) {
   ::strncpy(deviceProps.name, info.boardName_, sizeof(deviceProps.name));
   deviceProps.totalGlobalMem = info.globalMemSize_;
   const size_t ldsPerMultiprocessor = static_cast<size_t>(info.localMemSizePerCU_) *
-      (deviceHandle->settings().enableWgpMode_ ? 2 : 1);
+                                      (deviceHandle->settings().enableWgpMode_ ? 2 : 1);
   deviceProps.sharedMemPerBlock = info.localMemSizePerCU_;
   deviceProps.regsPerBlock = info.availableRegistersPerCU_;
   deviceProps.warpSize = info.wavefrontWidth_;
@@ -933,8 +933,7 @@ hipError_t hipGetDevicePropertiesR0000(hipDeviceProp_tR0000* prop, int device) {
   deviceProps.cooperativeMultiDeviceUnmatchedBlockDim = info.cooperativeMultiDeviceGroups_;
   deviceProps.cooperativeMultiDeviceUnmatchedSharedMem = info.cooperativeMultiDeviceGroups_;
 
-  deviceProps.maxTexture1DLinear =
-      std::min(kPixelSizeMax * info.imageMaxBufferSize_, kInt32Max);
+  deviceProps.maxTexture1DLinear = std::min(kPixelSizeMax * info.imageMaxBufferSize_, kInt32Max);
   deviceProps.maxTexture1D = std::min(info.image1DMaxWidth_, kInt32Max);
   deviceProps.maxTexture2D[0] = std::min(info.image2DMaxWidth_, kInt32Max);
   deviceProps.maxTexture2D[1] = std::min(info.image2DMaxHeight_, kInt32Max);
@@ -965,7 +964,7 @@ hipError_t hipGetDevicePropertiesR0000(hipDeviceProp_tR0000* prop, int device) {
 
 // ================================================================================================
 hipError_t hipGetProcAddress_common(const char* symbol, void** pfn, int hipVersion, uint64_t flags,
-                             hipDriverProcAddressQueryResult* symbolStatus) {
+                                    hipDriverProcAddressQueryResult* symbolStatus) {
   if (symbol == nullptr || *symbol == '\0' || pfn == nullptr) {
     return hipErrorInvalidValue;
   }

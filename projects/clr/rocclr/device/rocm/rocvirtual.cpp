@@ -179,31 +179,31 @@ static inline void logAqlDispatchPacket(const Device& dev, const hsa_queue_t* qu
   const char* prefix = formatVirtualPipePrefix(buf, sizeof(buf), dev, queue);
   const uint64_t rptr = Hsa::queue_load_read_index_relaxed(queue);
 
-  emitAqlLine(sink, amd::LOG_DETAIL_DEBUG, aqlFormat(
-          "SWq=0x%zx, HWq=0x%zx, id=%d, priority=%d,%s Dispatch Header = "
-          "0x%x (type=%d, barrier=%d, acquire=%d, release=%d), "
-          "setup=%d, grid=[%u, %u, %u], workgroup=[%u, %u, %u], "
-          "private_seg_size=%u, group_seg_size=%u, kernel_obj=0x%zx, "
-          "kernarg_address=0x%zx, completion_signal=0x%zx, "
-          "rptr=%" PRIu64 ", wptr=%" PRIu64,
-          queue, queue->base_address, queue->id, static_cast<int>(priority), prefix, header,
-          extractAqlBits(header, HSA_PACKET_HEADER_TYPE, HSA_PACKET_HEADER_WIDTH_TYPE),
-          extractAqlBits(header, HSA_PACKET_HEADER_BARRIER, HSA_PACKET_HEADER_WIDTH_BARRIER),
-          extractAqlBits(header, HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE,
-                         HSA_PACKET_HEADER_WIDTH_SCACQUIRE_FENCE_SCOPE),
-          extractAqlBits(header, HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE,
-                         HSA_PACKET_HEADER_WIDTH_SCRELEASE_FENCE_SCOPE),
-          pkt->setup, pkt->grid_size_x, pkt->grid_size_y, pkt->grid_size_z,
-          pkt->workgroup_size_x, pkt->workgroup_size_y, pkt->workgroup_size_z,
-          pkt->private_segment_size, pkt->group_segment_size, pkt->kernel_object,
-          pkt->kernarg_address, pkt->completion_signal.handle,
-          rptr, wptr));
+  emitAqlLine(
+      sink, amd::LOG_DETAIL_DEBUG,
+      aqlFormat("SWq=0x%zx, HWq=0x%zx, id=%d, priority=%d,%s Dispatch Header = "
+                "0x%x (type=%d, barrier=%d, acquire=%d, release=%d), "
+                "setup=%d, grid=[%u, %u, %u], workgroup=[%u, %u, %u], "
+                "private_seg_size=%u, group_seg_size=%u, kernel_obj=0x%zx, "
+                "kernarg_address=0x%zx, completion_signal=0x%zx, "
+                "rptr=%" PRIu64 ", wptr=%" PRIu64,
+                queue, queue->base_address, queue->id, static_cast<int>(priority), prefix, header,
+                extractAqlBits(header, HSA_PACKET_HEADER_TYPE, HSA_PACKET_HEADER_WIDTH_TYPE),
+                extractAqlBits(header, HSA_PACKET_HEADER_BARRIER, HSA_PACKET_HEADER_WIDTH_BARRIER),
+                extractAqlBits(header, HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE,
+                               HSA_PACKET_HEADER_WIDTH_SCACQUIRE_FENCE_SCOPE),
+                extractAqlBits(header, HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE,
+                               HSA_PACKET_HEADER_WIDTH_SCRELEASE_FENCE_SCOPE),
+                pkt->setup, pkt->grid_size_x, pkt->grid_size_y, pkt->grid_size_z,
+                pkt->workgroup_size_x, pkt->workgroup_size_y, pkt->workgroup_size_z,
+                pkt->private_segment_size, pkt->group_segment_size, pkt->kernel_object,
+                pkt->kernarg_address, pkt->completion_signal.handle, rptr, wptr));
 }
 
 // The preloaded kernargs are split across three arrays separated by the interleaved
 // header dwords, so map a logical dword index onto the right section.
-static inline uint32_t metadataPreloadDword(
-    const hsa_amd_metadata_kernel_dispatch_packet_t* meta, uint16_t dword_idx) {
+static inline uint32_t metadataPreloadDword(const hsa_amd_metadata_kernel_dispatch_packet_t* meta,
+                                            uint16_t dword_idx) {
   constexpr uint16_t kSection0Dwords = sizeof(meta->kernarg_preload_0_14) / sizeof(uint32_t);
   constexpr uint16_t kSection1Dwords = sizeof(meta->kernarg_preload_15_29) / sizeof(uint32_t);
   if (dword_idx < kSection0Dwords) {
@@ -227,21 +227,20 @@ static inline void logAqlMetadataPacket(const Device& dev, const hsa_queue_t* qu
   // can reach here with a corrupted descriptor, so clamp the length before indexing.
   constexpr uint16_t kMaxPreloadDwords =
       (sizeof(meta->kernarg_preload_0_14) + sizeof(meta->kernarg_preload_15_29) +
-       sizeof(meta->kernarg_preload_30_31)) / sizeof(uint32_t);
-  const uint16_t preloadDwords =
-      std::min<uint16_t>(desc.kernarg_preload.length, kMaxPreloadDwords);
+       sizeof(meta->kernarg_preload_30_31)) /
+      sizeof(uint32_t);
+  const uint16_t preloadDwords = std::min<uint16_t>(desc.kernarg_preload.length, kMaxPreloadDwords);
   char preloadBlob[kMaxPreloadDwords * 11 + 1];
   size_t preloadOffset = 0;
   for (uint16_t dword_idx = 0; dword_idx < preloadDwords; ++dword_idx) {
-    preloadOffset += snprintf(preloadBlob + preloadOffset, sizeof(preloadBlob) - preloadOffset,
-                              "%s0x%08x", (dword_idx == 0) ? "" : " ",
-                              metadataPreloadDword(meta, dword_idx));
+    preloadOffset +=
+        snprintf(preloadBlob + preloadOffset, sizeof(preloadBlob) - preloadOffset, "%s0x%08x",
+                 (dword_idx == 0) ? "" : " ", metadataPreloadDword(meta, dword_idx));
   }
   preloadBlob[preloadOffset] = '\0';
 
   // Dump the launch descriptor as a raw dword blob (13 dwords / 52 bytes).
-  constexpr size_t kNumLaunchDescriptorDwords =
-      sizeof(meta->launch_descriptor) / sizeof(uint32_t);
+  constexpr size_t kNumLaunchDescriptorDwords = sizeof(meta->launch_descriptor) / sizeof(uint32_t);
   const uint32_t* launchDwords = reinterpret_cast<const uint32_t*>(&meta->launch_descriptor);
   char launchDescriptorBlob[kNumLaunchDescriptorDwords * 11 + 1];
   size_t offset = 0;
@@ -250,14 +249,16 @@ static inline void logAqlMetadataPacket(const Device& dev, const hsa_queue_t* qu
                        "%s0x%08x", (dword_idx == 0) ? "" : " ", launchDwords[dword_idx]);
   }
 
-  emitAqlLine(sink, amd::LOG_EXTRA_DEBUG, aqlFormat(
+  emitAqlLine(
+      sink, amd::LOG_EXTRA_DEBUG,
+      aqlFormat(
           "SWq=0x%zx, HWq=0x%zx, id=%d, Metadata Packet [wptr=%" PRIu64 "]: "
           "header=[0x%x, 0x%x, 0x%x, 0x%x], event_id=0x%x, "
           "kernel_code_entry_byte_offset=0x%llx, compute_pgm_rsrc1=0x%x, compute_pgm_rsrc2=0x%x, "
           "compute_pgm_rsrc3=0x%x, kernel_code_properties=0x%x, "
           "kernarg_preload=[length=%u, offset=%u, dwords=[%s]], launch_descriptor=[%s]",
-          queue, queue->base_address, queue->id, wptr,
-          meta->header0, meta->header1, meta->header2, meta->header3, meta->event_id,
+          queue, queue->base_address, queue->id, wptr, meta->header0, meta->header1, meta->header2,
+          meta->header3, meta->event_id,
           static_cast<unsigned long long>(desc.kernel_code_entry_byte_offset),
           desc.compute_pgm_rsrc1, desc.compute_pgm_rsrc2, desc.compute_pgm_rsrc3,
           desc.kernel_code_properties, desc.kernarg_preload.length, desc.kernarg_preload.offset,
@@ -274,34 +275,36 @@ static inline void logAqlDispatchPacketExtended(
   const char* prefix = formatVirtualPipePrefix(buf, sizeof(buf), dev, queue);
   const uint64_t rptr = Hsa::queue_load_read_index_relaxed(queue);
 
-  emitAqlLine(sink, amd::LOG_DETAIL_DEBUG, aqlFormat(
-          "SWq=0x%zx, HWq=0x%zx, id=%d, priority=%d,%s Dispatch Header = "
-          "0x%x (type=%d, barrier=%d, acquire=%d, release=%d), "
-          "setup=%d, cluster_count=[%u, %u, %u], cluster_size=[%u, %u, %u], "
-          "workgroup=[%u, %u, %u], private_seg_size=%u, group_seg_size=%u, "
-          "group_mem_carveout=%u, kernel_obj=0x%zx, "
-          "kernarg_address=0x%zx, dep_signal=0x%zx, completion_signal=0x%zx, "
-          "rptr=%" PRIu64 ", wptr=%" PRIu64,
-          queue, queue->base_address, queue->id, static_cast<int>(priority), prefix, header,
-          extractAqlBits(header, HSA_PACKET_HEADER_TYPE, HSA_PACKET_HEADER_WIDTH_TYPE),
-          extractAqlBits(header, HSA_PACKET_HEADER_BARRIER, HSA_PACKET_HEADER_WIDTH_BARRIER),
-          extractAqlBits(header, HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE,
-                         HSA_PACKET_HEADER_WIDTH_SCACQUIRE_FENCE_SCOPE),
-          extractAqlBits(header, HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE,
-                         HSA_PACKET_HEADER_WIDTH_SCRELEASE_FENCE_SCOPE),
-          pkt->setup, pkt->cluster_count_x, pkt->cluster_count_y, pkt->cluster_count_z,
-          pkt->cluster_size_x, pkt->cluster_size_y, pkt->cluster_size_z, pkt->workgroup_size_x,
-          pkt->workgroup_size_y, pkt->workgroup_size_z, pkt->private_segment_size,
-          pkt->group_segment_size, static_cast<unsigned>(pkt->perf_hint.group_mem_carveout),
-          pkt->kernel_object, pkt->kernarg_address, pkt->dep_signal.handle,
-          pkt->completion_signal.handle, rptr, wptr));
+  emitAqlLine(
+      sink, amd::LOG_DETAIL_DEBUG,
+      aqlFormat("SWq=0x%zx, HWq=0x%zx, id=%d, priority=%d,%s Dispatch Header = "
+                "0x%x (type=%d, barrier=%d, acquire=%d, release=%d), "
+                "setup=%d, cluster_count=[%u, %u, %u], cluster_size=[%u, %u, %u], "
+                "workgroup=[%u, %u, %u], private_seg_size=%u, group_seg_size=%u, "
+                "group_mem_carveout=%u, kernel_obj=0x%zx, "
+                "kernarg_address=0x%zx, dep_signal=0x%zx, completion_signal=0x%zx, "
+                "rptr=%" PRIu64 ", wptr=%" PRIu64,
+                queue, queue->base_address, queue->id, static_cast<int>(priority), prefix, header,
+                extractAqlBits(header, HSA_PACKET_HEADER_TYPE, HSA_PACKET_HEADER_WIDTH_TYPE),
+                extractAqlBits(header, HSA_PACKET_HEADER_BARRIER, HSA_PACKET_HEADER_WIDTH_BARRIER),
+                extractAqlBits(header, HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE,
+                               HSA_PACKET_HEADER_WIDTH_SCACQUIRE_FENCE_SCOPE),
+                extractAqlBits(header, HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE,
+                               HSA_PACKET_HEADER_WIDTH_SCRELEASE_FENCE_SCOPE),
+                pkt->setup, pkt->cluster_count_x, pkt->cluster_count_y, pkt->cluster_count_z,
+                pkt->cluster_size_x, pkt->cluster_size_y, pkt->cluster_size_z,
+                pkt->workgroup_size_x, pkt->workgroup_size_y, pkt->workgroup_size_z,
+                pkt->private_segment_size, pkt->group_segment_size,
+                static_cast<unsigned>(pkt->perf_hint.group_mem_carveout), pkt->kernel_object,
+                pkt->kernarg_address, pkt->dep_signal.handle, pkt->completion_signal.handle, rptr,
+                wptr));
 
   logAqlMetadataPacket(dev, queue, meta, wptr, sink);
 }
 
-static inline void logAqlBarrierPacket(const Device& dev, const hsa_queue_t* queue,
-                                       uint16_t header, const hsa_barrier_and_packet_t* pkt,
-                                       uint64_t wptr, amd::CommandQueue::Priority priority,
+static inline void logAqlBarrierPacket(const Device& dev, const hsa_queue_t* queue, uint16_t header,
+                                       const hsa_barrier_and_packet_t* pkt, uint64_t wptr,
+                                       amd::CommandQueue::Priority priority,
                                        AqlLogSink sink = AqlLogSink::kLog) {
   char buf[32];
   const char* prefix = formatVirtualPipePrefix(buf, sizeof(buf), dev, queue);
@@ -309,22 +312,22 @@ static inline void logAqlBarrierPacket(const Device& dev, const hsa_queue_t* que
 
   uint16_t pktType = extractAqlBits(header, HSA_PACKET_HEADER_TYPE, HSA_PACKET_HEADER_WIDTH_TYPE);
   const char* typeStr = (pktType == HSA_PACKET_TYPE_BARRIER_OR) ? "Barrier-OR" : "Barrier-AND";
-  emitAqlLine(sink, amd::LOG_DETAIL_DEBUG, aqlFormat(
-          "SWq=0x%zx, HWq=0x%zx, id=%d, priority=%d,%s %s Header = "
-          "0x%x (type=%d, barrier=%d, acquire=%d, release=%d), "
-          "dep_signal=[0x%zx, 0x%zx, 0x%zx, 0x%zx, 0x%zx], "
-          "completion_signal=0x%zx, rptr=%" PRIu64 ", wptr=%" PRIu64,
-          queue, queue->base_address, queue->id, static_cast<int>(priority), prefix, typeStr, header,
-          pktType,
-          extractAqlBits(header, HSA_PACKET_HEADER_BARRIER, HSA_PACKET_HEADER_WIDTH_BARRIER),
-          extractAqlBits(header, HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE,
-                         HSA_PACKET_HEADER_WIDTH_SCACQUIRE_FENCE_SCOPE),
-          extractAqlBits(header, HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE,
-                         HSA_PACKET_HEADER_WIDTH_SCRELEASE_FENCE_SCOPE),
-          pkt->dep_signal[0].handle, pkt->dep_signal[1].handle,
-          pkt->dep_signal[2].handle, pkt->dep_signal[3].handle,
-          pkt->dep_signal[4].handle,
-          pkt->completion_signal.handle, rptr, wptr));
+  emitAqlLine(
+      sink, amd::LOG_DETAIL_DEBUG,
+      aqlFormat("SWq=0x%zx, HWq=0x%zx, id=%d, priority=%d,%s %s Header = "
+                "0x%x (type=%d, barrier=%d, acquire=%d, release=%d), "
+                "dep_signal=[0x%zx, 0x%zx, 0x%zx, 0x%zx, 0x%zx], "
+                "completion_signal=0x%zx, rptr=%" PRIu64 ", wptr=%" PRIu64,
+                queue, queue->base_address, queue->id, static_cast<int>(priority), prefix, typeStr,
+                header, pktType,
+                extractAqlBits(header, HSA_PACKET_HEADER_BARRIER, HSA_PACKET_HEADER_WIDTH_BARRIER),
+                extractAqlBits(header, HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE,
+                               HSA_PACKET_HEADER_WIDTH_SCACQUIRE_FENCE_SCOPE),
+                extractAqlBits(header, HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE,
+                               HSA_PACKET_HEADER_WIDTH_SCRELEASE_FENCE_SCOPE),
+                pkt->dep_signal[0].handle, pkt->dep_signal[1].handle, pkt->dep_signal[2].handle,
+                pkt->dep_signal[3].handle, pkt->dep_signal[4].handle, pkt->completion_signal.handle,
+                rptr, wptr));
 }
 
 static inline void logAqlBarrierValuePacket(const Device& dev, const hsa_queue_t* queue,
@@ -336,13 +339,15 @@ static inline void logAqlBarrierValuePacket(const Device& dev, const hsa_queue_t
   const char* prefix = formatVirtualPipePrefix(buf, sizeof(buf), dev, queue);
   const uint64_t rptr = Hsa::queue_load_read_index_relaxed(queue);
 
-  emitAqlLine(sink, amd::LOG_DETAIL_DEBUG, aqlFormat(
+  emitAqlLine(
+      sink, amd::LOG_DETAIL_DEBUG,
+      aqlFormat(
           "SWq=0x%zx, HWq=0x%zx, id=%d, priority=%d,%s BarrierValue Header = 0x%x AmdFormat = 0x%x "
           "(type=%d, barrier=%d, acquire=%d, release=%d), "
           "signal=0x%zx, value=0x%llx, mask=0x%llx, cond=%s, "
           "completion_signal=0x%zx, rptr=%" PRIu64 ", wptr=%" PRIu64,
-          queue, queue->base_address, queue->id, static_cast<int>(priority), prefix,
-          header, HSA_AMD_PACKET_TYPE_BARRIER_VALUE,
+          queue, queue->base_address, queue->id, static_cast<int>(priority), prefix, header,
+          HSA_AMD_PACKET_TYPE_BARRIER_VALUE,
           extractAqlBits(header, HSA_PACKET_HEADER_TYPE, HSA_PACKET_HEADER_WIDTH_TYPE),
           extractAqlBits(header, HSA_PACKET_HEADER_BARRIER, HSA_PACKET_HEADER_WIDTH_BARRIER),
           extractAqlBits(header, HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE,
@@ -350,7 +355,10 @@ static inline void logAqlBarrierValuePacket(const Device& dev, const hsa_queue_t
           extractAqlBits(header, HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE,
                          HSA_PACKET_HEADER_WIDTH_SCRELEASE_FENCE_SCOPE),
           pkt->signal.handle, pkt->value, pkt->mask,
-          pkt->cond == 0 ? "EQ" : pkt->cond == 1 ? "NE" : pkt->cond == 2 ? "LT" : "GTE",
+          pkt->cond == 0   ? "EQ"
+          : pkt->cond == 1 ? "NE"
+          : pkt->cond == 2 ? "LT"
+                           : "GTE",
           pkt->completion_signal.handle, rptr, wptr));
 }
 
@@ -447,9 +455,8 @@ void Timestamp::checkGpuTime(ProfilingSignal* single_signal, bool completed) {
         ClPrint(amd::LOG_INFO, amd::LOG_TS,
                 "Signal = (0x%lx), Translated start/end = %ld / %ld, Elapsed = %ld ns, "
                 "ticks start/end = %ld / %ld, Ticks elapsed = %ld, Engine = %u",
-                sig->signal_.handle, sig_start, sig_end, sig_end - sig_start,
-                amdSignal->start_ts, amdSignal->end_ts, amdSignal->end_ts - amdSignal->start_ts,
-                sig->engine_);
+                sig->signal_.handle, sig_start, sig_end, sig_end - sig_start, amdSignal->start_ts,
+                amdSignal->end_ts, amdSignal->end_ts - amdSignal->start_ts, sig->engine_);
       }
     };
 
@@ -483,8 +490,8 @@ void Timestamp::checkGpuTime(ProfilingSignal* single_signal, bool completed) {
         final_end = ((sdmaEnd != 0) ? sdmaEnd : end) * ticksToTime_;
       } else {
         // Batch copy and all other commands — min/max across all engines
-        final_start = std::min(sdmaEnd != 0 ? sdmaStart : start,
-                               end != 0 ? start : sdmaStart) * ticksToTime_;
+        final_start =
+            std::min(sdmaEnd != 0 ? sdmaStart : start, end != 0 ? start : sdmaStart) * ticksToTime_;
         final_end = std::max(sdmaEnd, end) * ticksToTime_;
       }
 
@@ -501,8 +508,7 @@ void Timestamp::checkGpuTime(ProfilingSignal* single_signal, bool completed) {
 
 // ================================================================================================
 // Extract timing from a single signal and update accumulators
-void Timestamp::ExtractSignalTiming(ProfilingSignal* signal,
-                                    uint64_t& start, uint64_t& end,
+void Timestamp::ExtractSignalTiming(ProfilingSignal* signal, uint64_t& start, uint64_t& end,
                                     uint64_t& sdmaStart, uint64_t& sdmaEnd, bool completed) {
   // Ensure timing data is cached
   if (!signal->IsTimingCached()) {
@@ -525,8 +531,8 @@ void Timestamp::ExtractSignalTiming(ProfilingSignal* signal,
   // TranslateTime returns 0 for these cases. Skip accumulation to avoid corrupting timing.
   if (sig_start == 0 || sig_end == 0 || sig_end < sig_start) {
     ClPrint(amd::LOG_WARNING, amd::LOG_TS,
-            "Invalid signal timing: start=%lu, end=%lu, signal=0x%lx",
-            sig_start, sig_end, signal->signal_.handle);
+            "Invalid signal timing: start=%lu, end=%lu, signal=0x%lx", sig_start, sig_end,
+            signal->signal_.handle);
     signal->flags_.timing_processed_ = true;
     return;
   }
@@ -1175,9 +1181,8 @@ void VirtualGPU::RetiringSignalTracker::ClosePins() {
 void VirtualGPU::RetiringSignalTracker::ReleasePins(bool release_all) {
   for (auto pins = closed_pins_.begin(); pins != closed_pins_.end();) {
     // AQL consumers precede close_aql and the others own a use below close_seq
-    const bool consumers_passed =
-        pins->consumers_passed ||
-        (pins->queue_gen == queue_gen_ && pins->close_aql <= retired_below_);
+    const bool consumers_passed = pins->consumers_passed || (pins->queue_gen == queue_gen_ &&
+                                                             pins->close_aql <= retired_below_);
     if (release_all || (consumers_passed && oldest_unretired_seq_ >= pins->close_seq)) {
       for (ProfilingSignal* signal : pins->signals) {
         signal->release();
@@ -1281,8 +1286,8 @@ hsa_signal_t VirtualGPU::HwQueueTracker::ActiveSignal(hsa_signal_value_t init_va
     PlaceForUse(timing_only);
   }
   ProfilingSignal* prof_signal = signal_list_[current_id_];
-  const bool blocking_callback = enqueHandler && ts->command().Callback() != nullptr &&
-                                 ts->command().Callback()->blocking_;
+  const bool blocking_callback =
+      enqueHandler && ts->command().Callback() != nullptr && ts->command().Callback()->blocking_;
   BeginUse(prof_signal, init_val, aql_slot, barrier_bit, blocking_callback);
   prof_signal->binary_use_ = (init_val == kInitSignalValueOne) && !blocking_callback;
   prof_signal->timed_use_ = true;
@@ -1476,7 +1481,8 @@ void VirtualGPU::LegacySignalTracker::AcquireSlot() {
 
     // Ensure that signals of the same type are created with the same interrupt flag,
     // as the tracking list depends on this for reuse.
-    if ((signal != nullptr) && CreateSignal(signal.get(), signal_list_[current_id_]->flags_.interrupt_)) {
+    if ((signal != nullptr) &&
+        CreateSignal(signal.get(), signal_list_[current_id_]->flags_.interrupt_)) {
       signal_list_[current_id_]->release();
       signal_list_[current_id_] = signal.release();
     } else {
@@ -1564,9 +1570,9 @@ hsa_status_t VirtualGPU::RetiringSignalTracker::SetAsyncHandler(ProfilingSignal*
   // sampled the value and harvested the timing
   signal->retain();
   auto* tracked_arg = new TrackedHandlerArg{ts, signal};
-  const hsa_status_t result = Hsa::signal_async_handler(
-      signal->signal_, HSA_SIGNAL_CONDITION_LT, init_value, &HsaAmdSignalHandlerTracked,
-      tracked_arg);
+  const hsa_status_t result =
+      Hsa::signal_async_handler(signal->signal_, HSA_SIGNAL_CONDITION_LT, init_value,
+                                &HsaAmdSignalHandlerTracked, tracked_arg);
   if (HSA_STATUS_SUCCESS != result) {
     signal->release();
     delete tracked_arg;
@@ -1740,8 +1746,8 @@ bool VirtualGPU::processMemObjects(const amd::Kernel& kernel, const_address para
         mem = memories[index];
         const void* globalAddress = *reinterpret_cast<const void* const*>(params + desc.offset_);
         if (mem == nullptr) {
-          ClPrint(amd::LOG_DEBUG, amd::LOG_KERN, "Arg%d: %s %s = ptr:%p ", i, desc.typeName_.c_str(),
-                  desc.name_.c_str(), globalAddress);
+          ClPrint(amd::LOG_DEBUG, amd::LOG_KERN, "Arg%d: %s %s = ptr:%p ", i,
+                  desc.typeName_.c_str(), desc.name_.c_str(), globalAddress);
           //! This condition is for SVM fine-grain
           if (dev().isFineGrainedSystem(true)) {
             // Sync AQL packets
@@ -2011,7 +2017,8 @@ std::string VirtualGPU::AnalyzeAqlQueueBody() const {
       &(reinterpret_cast<hsa_kernel_dispatch_packet_t*>(gpu_queue_->base_address))[slot];
   const hsa_kernel_dispatch_packet_t packet = *aql_loc;
   const uint16_t header = packet.header;
-  const auto pkt_type = extractAqlBits(header, HSA_PACKET_HEADER_TYPE, HSA_PACKET_HEADER_WIDTH_TYPE);
+  const auto pkt_type =
+      extractAqlBits(header, HSA_PACKET_HEADER_TYPE, HSA_PACKET_HEADER_WIDTH_TYPE);
   const auto* meta = metadata_preloader_.GetMetadataPacket(slot);
 
   auto lookupKernelName = [&](uint64_t kernel_object) {
@@ -2033,9 +2040,10 @@ std::string VirtualGPU::AnalyzeAqlQueueBody() const {
       logAqlDispatchPacketExtended(dev(), gpu_queue_, header, ext, index, priority_, meta,
                                    AqlLogSink::kStderr);
     } else {
-      fprintf(stderr, "VGPU(%p) Queue(%p) rptr=%" PRIu64 ", wptr=%" PRIu64
-             ". Vendor packet (amd_format=%d)\n",
-             this, gpu_queue_, read, index, static_cast<int>(vendor_hdr->AmdFormat));
+      fprintf(stderr,
+              "VGPU(%p) Queue(%p) rptr=%" PRIu64 ", wptr=%" PRIu64
+              ". Vendor packet (amd_format=%d)\n",
+              this, gpu_queue_, read, index, static_cast<int>(vendor_hdr->AmdFormat));
     }
   } else if (pkt_type == HSA_PACKET_TYPE_KERNEL_DISPATCH ||
              (index == read && packet.kernel_object != 0)) {
@@ -2064,8 +2072,8 @@ std::string VirtualGPU::AnalyzeAqlQueueBody() const {
 //   AQL body NT → metadata direct writes → sfence(body→hdr) → metadata headers →
 //   sfence → AQL header → sfence → doorbell
 template <typename AqlPacket>
-void VirtualGPU::writePacketToRingBuffer(AqlPacket* aql_loc, AqlPacket* packet,
-                                         uint16_t header, uint16_t rest, uint64_t slot_index) {
+void VirtualGPU::writePacketToRingBuffer(AqlPacket* aql_loc, AqlPacket* packet, uint16_t header,
+                                         uint16_t rest, uint64_t slot_index) {
   if (use_movdir64b_) {
     metadata_preloader_.SetMetadata(packet, header, slot_index, true, device_mem_ring_buf_);
     amd::nontemporalStoreFence();
@@ -2106,8 +2114,8 @@ AqlSlotReservation VirtualGPU::ReserveAqlSlots(size_t packet_count) {
     }
     const uint64_t barrier_bit_slot_before_reservation =
         largest_aql_barrier_bit_slot_->load(std::memory_order_acquire);
-    const uint64_t observed_write_index = Hsa::queue_cas_write_index_screlease(
-        gpu_queue_, write_index, write_index + packet_count);
+    const uint64_t observed_write_index =
+        Hsa::queue_cas_write_index_screlease(gpu_queue_, write_index, write_index + packet_count);
     if (observed_write_index == write_index) {
       return {write_index, packet_count, barrier_bit_slot_before_reservation};
     }
@@ -2116,8 +2124,8 @@ AqlSlotReservation VirtualGPU::ReserveAqlSlots(size_t packet_count) {
 }
 
 // ================================================================================================
-void VirtualGPU::OptimizeStreamOrderingBarrier(
-    uint16_t& header, const AqlSlotReservation& reservation) const {
+void VirtualGPU::OptimizeStreamOrderingBarrier(uint16_t& header,
+                                               const AqlSlotReservation& reservation) const {
   if (!roc_device_.settings().aql_barrier_opt_) {
     return;
   }
@@ -2132,8 +2140,8 @@ void VirtualGPU::OptimizeStreamOrderingBarrier(
 }
 
 // ================================================================================================
-void VirtualGPU::RecordAqlPacketHeader(const AqlSlotReservation& reservation,
-                                       size_t packet_offset, uint16_t header) {
+void VirtualGPU::RecordAqlPacketHeader(const AqlSlotReservation& reservation, size_t packet_offset,
+                                       uint16_t header) {
   assert(packet_offset < reservation.packet_count);
   assert(largest_aql_barrier_bit_slot_ != nullptr);
   if ((header & kBarrierBit) != 0) {
@@ -2183,8 +2191,7 @@ bool VirtualGPU::dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header, ui
     // can retrieve this correlation ID to attribute waves to specific dispatch locations.
     // reserved2 exists only on the standard (non-ext) dispatch packet.
     if constexpr (std::is_same_v<AqlPacket, hsa_kernel_dispatch_packet_t>) {
-      if (amd::activity_prof::IsEnabled(OP_ID_DISPATCH) &&
-          !dev().settings().ext_dispatch_packet_) {
+      if (amd::activity_prof::IsEnabled(OP_ID_DISPATCH) && !dev().settings().ext_dispatch_packet_) {
         packet->reserved2 = timestamp_->command().profilingInfo().correlation_id_;
       }
     }
@@ -2216,10 +2223,10 @@ bool VirtualGPU::dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header, ui
       packet->setup = static_cast<uint8_t>((rest >> 8) & 0xFF);
     }
     if (dev().settings().ext_dispatch_packet_) {
-      logAqlDispatchPacketExtended(
-          roc_device_, gpu_queue_, header,
-          reinterpret_cast<hsa_amd_ext_kernel_dispatch_packet_t*>(packet), index, priority_,
-          metadata_preloader_.GetMetadataPacket(index & queueMask));
+      logAqlDispatchPacketExtended(roc_device_, gpu_queue_, header,
+                                   reinterpret_cast<hsa_amd_ext_kernel_dispatch_packet_t*>(packet),
+                                   index, priority_,
+                                   metadata_preloader_.GetMetadataPacket(index & queueMask));
     } else {
       logAqlDispatchPacket(roc_device_, gpu_queue_, header,
                            reinterpret_cast<hsa_kernel_dispatch_packet_t*>(packet), index,
@@ -2292,9 +2299,9 @@ void VirtualGPU::adjustHeader(uint16_t& header) {
 void VirtualGPU::dispatchBlockingWait(hsa_kernel_dispatch_packet_t* packet) {
   auto wait_signals = Barriers().WaitingSignal();
   if (dev().settings().ext_dispatch_packet_ && wait_signals.size() == 1 && packet != nullptr) {
-      // The Ext Dispatch Packet supports only one dependent signal
-      auto ext_packet = reinterpret_cast<hsa_amd_ext_kernel_dispatch_packet_t*>(packet);
-      ext_packet->dep_signal = wait_signals[0];
+    // The Ext Dispatch Packet supports only one dependent signal
+    auto ext_packet = reinterpret_cast<hsa_amd_ext_kernel_dispatch_packet_t*>(packet);
+    ext_packet->dep_signal = wait_signals[0];
   } else {
     // AQL dispatch doesn't support dependent signals and extra barrier packet must be generated
     for (uint32_t i = 0; i < wait_signals.size(); ++i) {
@@ -2310,9 +2317,9 @@ void VirtualGPU::dispatchBlockingWait(hsa_kernel_dispatch_packet_t* packet) {
 }
 
 // ================================================================================================
-template <typename AqlPacket>
-bool VirtualGPU::dispatchAqlPacket(AqlPacket* packet, uint16_t header,
-                                   uint16_t rest, bool blocking, bool attach_signal) {
+template <typename AqlPacket> bool VirtualGPU::dispatchAqlPacket(AqlPacket* packet, uint16_t header,
+                                                                 uint16_t rest, bool blocking,
+                                                                 bool attach_signal) {
   if (command_ != nullptr && command_->getPktCapturingState()) {
     adjustHeader(header);
     packet->header = header;
@@ -2345,8 +2352,7 @@ bool VirtualGPU::dispatchAqlPacket(AqlPacket* packet, uint16_t header,
 // with its body, so the header/body ordering within a segment is guaranteed by the single 64B
 // store and no intra-packet fence is needed.  This mirrors the single-dispatch staged path
 // (MetaDataPreloader::SetPacket): MOVDIR64B when available, otherwise non-temporal stores.
-static inline void writeMetadataPacketToRing(uint8_t* dst, const uint8_t* src,
-                                             bool use_movdir64b) {
+static inline void writeMetadataPacketToRing(uint8_t* dst, const uint8_t* src, bool use_movdir64b) {
   static constexpr size_t kMetaSize = 256;
   for (size_t off = 0; off < kMetaSize; off += 64) {
     if (use_movdir64b) {
@@ -2391,8 +2397,7 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
     return false;
   }
 
-  static constexpr size_t kMetaPktSize =
-      sizeof(hsa_amd_metadata_kernel_dispatch_packet_t);
+  static constexpr size_t kMetaPktSize = sizeof(hsa_amd_metadata_kernel_dispatch_packet_t);
   if (flatMetadataData != nullptr && !flatMetadataData->empty()) {
     if (flatMetadataData->size() != numPackets * kMetaPktSize) {
       return false;
@@ -2410,14 +2415,13 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
   // Unpack first/last headers; apply system-scope once for the whole batch.
   // validFullHeaders stores the AQL full_header dword: low 16 = header, high 16 = setup.
   uint16_t firstHeader = static_cast<uint16_t>(validFullHeaders[0]);
-  uint16_t firstSetup  = static_cast<uint16_t>(validFullHeaders[0] >> 16);
-  uint16_t lastHeader  = static_cast<uint16_t>(validFullHeaders[numPackets - 1]);
+  uint16_t firstSetup = static_cast<uint16_t>(validFullHeaders[0] >> 16);
+  uint16_t lastHeader = static_cast<uint16_t>(validFullHeaders[numPackets - 1]);
   const uint8_t firstPacketType =
       extractAqlBits(firstHeader, HSA_PACKET_HEADER_TYPE, HSA_PACKET_HEADER_WIDTH_TYPE);
-  const bool firstPacketIsKernel =
-      firstPacketType == HSA_PACKET_TYPE_KERNEL_DISPATCH ||
-      (firstPacketType == HSA_PACKET_TYPE_VENDOR_SPECIFIC &&
-       (firstSetup & 0xFF) == HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH);
+  const bool firstPacketIsKernel = firstPacketType == HSA_PACKET_TYPE_KERNEL_DISPATCH ||
+                                   (firstPacketType == HSA_PACKET_TYPE_VENDOR_SPECIFIC &&
+                                    (firstSetup & 0xFF) == HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH);
   const bool firstHeaderRequestedBarrier =
       firstPacketIsKernel && ((firstHeader & kBarrierBit) != 0);
   if (TestAndClearStateFlag(kAddSystemScope)) {
@@ -2443,9 +2447,8 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
   // Clear fence dirty if the last packet has system-scope release, matching
   // the single-dispatch path in dispatchGenericAqlPacket (set dirty on reserve,
   // then conditionally clear if system scope).
-  auto expected_fence_state =
-      extractAqlBits(lastHeader, HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE,
-                     HSA_PACKET_HEADER_WIDTH_SCRELEASE_FENCE_SCOPE);
+  auto expected_fence_state = extractAqlBits(lastHeader, HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE,
+                                             HSA_PACKET_HEADER_WIDTH_SCRELEASE_FENCE_SCOPE);
   if (expected_fence_state == amd::Device::kCacheStateSystem) {
     setFenceDirty(false);
   }
@@ -2492,9 +2495,8 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
     const uint8_t amdFormat = static_cast<uint8_t>((validFullHeaders[i] >> 16) & 0xFF);
     const bool isBaseKernelDispatch = (pktType == HSA_PACKET_TYPE_KERNEL_DISPATCH);
     const bool isKernelDispatch =
-        isBaseKernelDispatch ||
-        (pktType == HSA_PACKET_TYPE_VENDOR_SPECIFIC &&
-         amdFormat == HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH);
+        isBaseKernelDispatch || (pktType == HSA_PACKET_TYPE_VENDOR_SPECIFIC &&
+                                 amdFormat == HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH);
     // A segmented graph's cross-stream dependencies are BARRIER_AND/OR or vendor
     // BARRIER_VALUE packets.  They carry the timing of the wait they perform,
     // so report them alongside the dispatches instead of dropping their signal.
@@ -2575,9 +2577,8 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
     const uint8_t amdFormat = static_cast<uint8_t>((validFullHeaders[i] >> 16) & 0xFF);
     const bool isBaseKernelDispatch = (pktType == HSA_PACKET_TYPE_KERNEL_DISPATCH);
     const bool isKernelDispatch =
-        isBaseKernelDispatch ||
-        (pktType == HSA_PACKET_TYPE_VENDOR_SPECIFIC &&
-         amdFormat == HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH);
+        isBaseKernelDispatch || (pktType == HSA_PACKET_TYPE_VENDOR_SPECIFIC &&
+                                 amdFormat == HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH);
     if (record_dispatches && packetSignal != nullptr &&
         (pktType == HSA_PACKET_TYPE_BARRIER_AND || pktType == HSA_PACKET_TYPE_BARRIER_OR ||
          (pktType == HSA_PACKET_TYPE_VENDOR_SPECIFIC &&
@@ -2588,9 +2589,8 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
     }
     if (isKernelDispatch) {
       auto kit = dev().KernelMap().find(hostPkt->kernel_object);
-      const char* kname = kit != dev().KernelMap().end()
-                              ? kit->second.getDemangledName().c_str()
-                              : "<unknown>";
+      const char* kname =
+          kit != dev().KernelMap().end() ? kit->second.getDemangledName().c_str() : "<unknown>";
       if (record_dispatches) {
         // index() is this vGPU's slot, i.e. the stream this batch was dispatched
         // on — a segmented graph spreads its packets over several of them.
@@ -2601,8 +2601,8 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
         }
       }
       if (kLogBatch) {
-        ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_KERN2,
-                "Graph ShaderName : %s, device id : %u", kname, dev().index());
+        ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_KERN2, "Graph ShaderName : %s, device id : %u",
+                kname, dev().index());
         if (isBaseKernelDispatch) {
           logAqlDispatchPacket(roc_device_, gpu_queue_, hdr, hostPkt, slotIdx, priority_);
         } else {
@@ -2616,9 +2616,9 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
                amdFormat == HSA_AMD_PACKET_TYPE_BARRIER_VALUE) {
       ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_KERN2,
               "Graph ShaderName : [Graph vendor barrier value], device id : %u", dev().index());
-      logAqlBarrierValuePacket(
-          roc_device_, gpu_queue_, hdr,
-          reinterpret_cast<const hsa_amd_barrier_value_packet_t*>(hostPkt), slotIdx, priority_);
+      logAqlBarrierValuePacket(roc_device_, gpu_queue_, hdr,
+                               reinterpret_cast<const hsa_amd_barrier_value_packet_t*>(hostPkt),
+                               slotIdx, priority_);
     } else if (kLogBatch &&
                (pktType == HSA_PACKET_TYPE_BARRIER_AND || pktType == HSA_PACKET_TYPE_BARRIER_OR)) {
       // Inline barriers placed in the batch by BuildSyncPlan never go through
@@ -2630,9 +2630,9 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
         if (bpkt->dep_signal[k].handle != 0) has_dep = true;
       }
       const char* tag = has_dep
-          ? " [Graph cross dep barrier]"
-          : (bpkt->completion_signal.handle != 0 ? " [Graph completion barrier]"
-                                                 : " [Graph batch barrier]");
+                            ? " [Graph cross dep barrier]"
+                            : (bpkt->completion_signal.handle != 0 ? " [Graph completion barrier]"
+                                                                   : " [Graph batch barrier]");
       ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_KERN2, "Graph ShaderName :%s, device id : %u", tag,
               dev().index());
       logAqlBarrierPacket(roc_device_, gpu_queue_, hdr, bpkt, slotIdx, priority_);
@@ -2644,11 +2644,11 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
   // ring or more, which the CP cannot tell apart from an empty queue.
   uint64_t lastIndex = 0;
   size_t chunk_size = std::min(kLead, kPeriod);
-  for (size_t chunkStart = 0; chunkStart < numPackets; ) {
-    const size_t chunkEnd  = std::min(chunkStart + chunk_size, numPackets);
+  for (size_t chunkStart = 0; chunkStart < numPackets;) {
+    const size_t chunkEnd = std::min(chunkStart + chunk_size, numPackets);
     const size_t thisChunk = chunkEnd - chunkStart;
     const bool isFirstChunk = (chunkStart == 0);
-    const bool isLastChunk  = (chunkEnd == numPackets);
+    const bool isLastChunk = (chunkEnd == numPackets);
 
     AqlSlotReservation reservation = ReserveAqlSlots(thisChunk);
     const uint64_t chunkFirstIndex = reservation.start_slot;
@@ -2707,8 +2707,8 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
       if (profiled || kLogBatch) {
         for (size_t i = chunkStart; i < chunkEnd; ++i) {
           const uint64_t slotIdx = (chunkFirstIndex + (i - chunkStart)) & queueMask;
-          auto* slot = reinterpret_cast<hsa_kernel_dispatch_packet_t*>(
-              queueBase + slotIdx * kPacketSize);
+          auto* slot =
+              reinterpret_cast<hsa_kernel_dispatch_packet_t*>(queueBase + slotIdx * kPacketSize);
           ProfilingSignal* packetSignal = nullptr;
           if (profiled) {
             packetSignal = attachPacketSignal(slot, i, i == numPackets - 1);
@@ -2728,8 +2728,7 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
       // write in forward order — packet 0 is already committed.
       for (size_t i = (isFirstChunk ? 1 : chunkStart); i < chunkEnd; ++i) {
         const uint64_t idx = chunkFirstIndex + (i - chunkStart);
-        auto* aql_loc =
-            reinterpret_cast<uint32_t*>(queueBase + (idx & queueMask) * kPacketSize);
+        auto* aql_loc = reinterpret_cast<uint32_t*>(queueBase + (idx & queueMask) * kPacketSize);
         const uint32_t dword = validFullHeaders[i];
         const uint16_t hdr = (i == numPackets - 1) ? lastHeader : static_cast<uint16_t>(dword);
         packet_store_release(aql_loc, hdr, static_cast<uint16_t>(dword >> 16));
@@ -2750,12 +2749,11 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
         const uint64_t slotIdx = (chunkFirstIndex + (i - chunkStart)) & queueMask;
         alignas(64) hsa_kernel_dispatch_packet_t stg;
         std::memcpy(&stg, flatPacketData.data() + i * kPacketSize, kPacketSize);
-        ProfilingSignal* packetSignal =
-            attachPacketSignal(&stg, i, i == numPackets - 1);
+        ProfilingSignal* packetSignal = attachPacketSignal(&stg, i, i == numPackets - 1);
         const uint32_t dword = validFullHeaders[i];
-        const uint16_t hdr = (i == 0)                 ? firstHeader
-                             : (i == numPackets - 1)  ? lastHeader
-                                                      : static_cast<uint16_t>(dword);
+        const uint16_t hdr = (i == 0)                ? firstHeader
+                             : (i == numPackets - 1) ? lastHeader
+                                                     : static_cast<uint16_t>(dword);
         const uint16_t setup = (i == 0) ? firstSetup : static_cast<uint16_t>(dword >> 16);
         *reinterpret_cast<uint32_t*>(&stg) = hdr | (static_cast<uint32_t>(setup) << 16);
         auto* dst = queueBase + slotIdx * kPacketSize;
@@ -3018,7 +3016,8 @@ void VirtualGPU::ResetQueueStates() {
 
 // ================================================================================================
 bool VirtualGPU::releaseGpuMemoryFence(bool skip_cpu_wait) {
-  if (GetStateFlag(kHasPendingDispatch) || isFenceDirty() || !Barriers().IsExternalSignalListEmpty()) {
+  if (GetStateFlag(kHasPendingDispatch) || isFenceDirty() ||
+      !Barriers().IsExternalSignalListEmpty()) {
     // Dispatch barrier packet into the queue
     dispatchBarrierPacket(kBarrierPacketHeader);
     ClearStateFlag(kHasPendingDispatch);
@@ -3052,7 +3051,8 @@ VirtualGPU::VirtualGPU(Device& device, bool profiling, bool cooperative,
       barriers_(device.QueueDeviceSignals()
                     ? std::unique_ptr<HwQueueTracker>(new RetiringSignalTracker(*this))
                     : std::unique_ptr<HwQueueTracker>(new LegacySignalTracker(*this))),
-      managed_buffer_(*this, kStagingPoolNumSignals * device.settings().stagedXferSize_, kStagingPoolNumSignals),
+      managed_buffer_(*this, kStagingPoolNumSignals * device.settings().stagedXferSize_,
+                      kStagingPoolNumSignals),
       managed_kernarg_buffer_(*this, device.settings().kernargPoolSize_, kKernArgPoolNumSignals),
       cuMask_(cuMask),
       priority_(priority),
@@ -3091,8 +3091,8 @@ VirtualGPU::VirtualGPU(Device& device, bool profiling, bool cooperative,
   constexpr uint16_t sysAcquireAgentReleaseHBits =
       (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
       (HSA_FENCE_SCOPE_AGENT << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
-  constexpr uint16_t vendorSpecificHBits = (HSA_PACKET_TYPE_VENDOR_SPECIFIC
-                                            << HSA_PACKET_HEADER_TYPE);
+  constexpr uint16_t vendorSpecificHBits =
+      (HSA_PACKET_TYPE_VENDOR_SPECIFIC << HSA_PACKET_HEADER_TYPE);
 
   if (device.settings().fenceScopeAgent_) {
     const auto& isa = device.isa();
@@ -3200,8 +3200,8 @@ VirtualGPU::~VirtualGPU() {
 bool VirtualGPU::create() {
   // Pick a reasonable queue size
   uint32_t queue_size = ROC_AQL_QUEUE_SIZE;
-  SetGpuQueue(roc_device_.acquireQueue(queue_size, GetStateFlag(kCooperative), cuMask_, priority_, false,
-                                       dedicated_queue_));
+  SetGpuQueue(roc_device_.acquireQueue(queue_size, GetStateFlag(kCooperative), cuMask_, priority_,
+                                       false, dedicated_queue_));
   if (!gpu_queue_) return false;
 
   if (dev().isa().versionMajor() == 12 && dev().isa().versionMinor() >= 5) {
@@ -3292,7 +3292,8 @@ bool VirtualGPU::ManagedBuffer::Create(Device::MemorySegment mem_segment) {
       }
     }
   } else {
-    pool_base_ = reinterpret_cast<address>(gpu_.dev().hostAlloc(pool_size_, 0, mem_segment, nullptr, false));
+    pool_base_ =
+        reinterpret_cast<address>(gpu_.dev().hostAlloc(pool_size_, 0, mem_segment, nullptr, false));
   }
   if (pool_base_ == nullptr) {
     return false;
@@ -3335,8 +3336,7 @@ address VirtualGPU::ManagedBuffer::Acquire(uint32_t size, uint32_t alignment) {
     } else {
       Hsa::signal_silent_store_relaxed(chunk_signal, kInitSignalValueOne);
     }
-    ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_KERN, "Issue barrier to flush chunk %d",
-            active_chunk_);
+    ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_KERN, "Issue barrier to flush chunk %d", active_chunk_);
     // Currently don't skip wait signal check, because SDMA engine cna be used in staging copy
     constexpr bool kSkipSignal = false;
     // Dispatch a barrier packet into the queue
@@ -3528,7 +3528,7 @@ void VirtualGPU::profilingBegin(amd::Command& command, bool sdmaProfiling) {
     if (hw_event != nullptr) {
       Barriers().AddExternalSignal(reinterpret_cast<ProfilingSignal*>(hw_event));
     } else if (static_cast<amd::Command*>(*it)->queue() != command.queue() &&
-                ((*it)->status() != CL_COMPLETE)) {
+               ((*it)->status() != CL_COMPLETE)) {
       LogPrintfError("Waiting event(%p) doesn't have a HSA signal!\n", *it);
     } else {
       // Assume serialization on the same queue...
@@ -4024,9 +4024,9 @@ void VirtualGPU::SubmitSvmDiscardBatchAsync(amd::SvmDiscardBatchAsyncCommand& co
     sizes_vec.push_back(command.Sizes()[idx]);
   }
 
-  hsa_status_t status = Hsa::svm_discard_batch_async(dev_ptrs_vec.data(), sizes_vec.data(),
-                                                      command.Count(), wait_events.size(),
-                                                      wait_events.data(), active);
+  hsa_status_t status =
+      Hsa::svm_discard_batch_async(dev_ptrs_vec.data(), sizes_vec.data(), command.Count(),
+                                   wait_events.size(), wait_events.data(), active);
   ClPrint(amd::LOG_DEBUG, amd::LOG_COPY,
           "HSA discard batch async count=%zu, wait_event=0x%zx, completion_signal=0x%zx",
           command.Count(), wait_events.empty() ? 0 : wait_events[0].handle, active.handle);
@@ -4124,8 +4124,9 @@ bool VirtualGPU::copyMemory(cl_command_type type, amd::Memory& srcMem, amd::Memo
         const size_t elemSize = dstMem.asImage()->getImageFormat().getElementSize();
         realDstOrigin.c[0] *= elemSize;
       }
-      result = blitMgr().copyImageToBuffer(*srcDevMem, *dstDevMem, srcOrigin, realDstOrigin, size,
-                                   entire, dstRect.rowPitch_, dstRect.slicePitch_, copyMetadata);
+      result =
+          blitMgr().copyImageToBuffer(*srcDevMem, *dstDevMem, srcOrigin, realDstOrigin, size,
+                                      entire, dstRect.rowPitch_, dstRect.slicePitch_, copyMetadata);
       break;
     }
     case CL_COMMAND_COPY_BUFFER_TO_IMAGE: {
@@ -4134,8 +4135,9 @@ bool VirtualGPU::copyMemory(cl_command_type type, amd::Memory& srcMem, amd::Memo
         const size_t elemSize = srcMem.asImage()->getImageFormat().getElementSize();
         realSrcOrigin.c[0] *= elemSize;
       }
-      result = blitMgr().copyBufferToImage(*srcDevMem, *dstDevMem, realSrcOrigin, dstOrigin, size,
-                                   entire, srcRect.rowPitch_, srcRect.slicePitch_, copyMetadata);
+      result =
+          blitMgr().copyBufferToImage(*srcDevMem, *dstDevMem, realSrcOrigin, dstOrigin, size,
+                                      entire, srcRect.rowPitch_, srcRect.slicePitch_, copyMetadata);
       break;
     }
     default:
@@ -4328,13 +4330,11 @@ void VirtualGPU::submitCopyMemoryP2P(amd::CopyMemoryP2PCommand& cmd) {
           amd::Coord3D cpSize(copy_size);
 
           // Perform 2 step transfer with staging buffer
-          result &= srcDevMem->dev().xferMgr().copyBuffer(*srcDevMem, *dstStgMem, srcOrigin,
-                                                          stageOffset, cpSize, false,
-                                                          cmd.copyMetadata());
+          result &= srcDevMem->dev().xferMgr().copyBuffer(
+              *srcDevMem, *dstStgMem, srcOrigin, stageOffset, cpSize, false, cmd.copyMetadata());
           srcOrigin.c[0] += copy_size;
-          result &= dstDevMem->dev().xferMgr().copyBuffer(*srcStgMem, *dstDevMem, stageOffset,
-                                                          dstOrigin, cpSize, false,
-                                                          cmd.copyMetadata());
+          result &= dstDevMem->dev().xferMgr().copyBuffer(
+              *srcStgMem, *dstDevMem, stageOffset, dstOrigin, cpSize, false, cmd.copyMetadata());
           dstOrigin.c[0] += copy_size;
         } while (left_size > 0);
       }
@@ -4976,8 +4976,8 @@ void VirtualGPU::submitFillMemory(amd::FillMemoryCommand& cmd) {
     // IsQueueIdle() short-circuits to true when this HW queue has never been written, so check
     // the tracked completion signal separately: a barrier signal can still be outstanding.
     const ProfilingSignal* last_signal = Barriers().GetLastSignal();
-    const bool signal_idle = last_signal == nullptr ||
-                             Hsa::signal_load_relaxed(last_signal->signal_) == 0;
+    const bool signal_idle =
+        last_signal == nullptr || Hsa::signal_load_relaxed(last_signal->signal_) == 0;
     const bool nothing_pending = IsQueueIdle() && signal_idle && !IsPendingDispatch() &&
                                  !isFenceDirty() && Barriers().IsExternalSignalListEmpty();
     const bool is_1d = cmd.size()[1] == 1 && cmd.size()[2] == 1;
@@ -5044,8 +5044,8 @@ void VirtualGPU::submitStreamOperation(amd::StreamOperationCommand& cmd) {
     }
     // Use a blit kernel to perform the wait operation
     else {
-      // Even though the blit kernel uses an atomic with system scope, we still need to add system scope on
-      // the AQLPacket because atomics on kernels can bypass L2 cache on some hardware.
+      // Even though the blit kernel uses an atomic with system scope, we still need to add system
+      // scope on the AQLPacket because atomics on kernels can bypass L2 cache on some hardware.
       addSystemScope();
 
       // mask is applied on value before performing
@@ -5289,9 +5289,9 @@ bool VirtualGPU::createSchedulerParam() {
     }
 
 #if defined(_WIN32)
-  if (!isSchedulerQueueThreadRunning()) {
-    std::call_once(scheduler_thread_init_, [this]() { startSchedulerQueueThread(); });
-  }
+    if (!isSchedulerQueueThreadRunning()) {
+      std::call_once(scheduler_thread_init_, [this]() { startSchedulerQueueThread(); });
+    }
 #endif  // _WIN32
     return true;
   }
@@ -5310,13 +5310,11 @@ void VirtualGPU::startSchedulerQueueThread() {
   schedulerQueueThread_ = std::thread([this]() {
     uint64_t updated_write_index = 0;
     while (isSchedulerQueueThreadRunning()) {
-
       // Wait until scheduler events are added or thread termination
       {
         std::unique_lock<std::mutex> lock(scheduler_mutex_);
         scheduler_cv_.wait(lock, [this]() {
-          return !pendingSchedulerEvents_.empty() ||
-                 !isSchedulerQueueThreadRunning();
+          return !pendingSchedulerEvents_.empty() || !isSchedulerQueueThreadRunning();
         });
       }
 
@@ -5341,12 +5339,10 @@ void VirtualGPU::startSchedulerQueueThread() {
         {
           std::lock_guard<std::mutex> lock(scheduler_mutex_);
           pendingSchedulerEvents_.erase(
-            std::remove_if(pendingSchedulerEvents_.begin(),
-                           pendingSchedulerEvents_.end(),
-                           [](hsa_signal_t signal) {
-                             return (Hsa::signal_load_relaxed(signal) == 0);
-                           }),
-                    pendingSchedulerEvents_.end());
+              std::remove_if(
+                  pendingSchedulerEvents_.begin(), pendingSchedulerEvents_.end(),
+                  [](hsa_signal_t signal) { return (Hsa::signal_load_relaxed(signal) == 0); }),
+              pendingSchedulerEvents_.end());
           has_active_events = !pendingSchedulerEvents_.empty();
         }
       }
@@ -5753,112 +5749,120 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
     return false;
   }
 
-      // Initialize the dispatch Packet
-    static_assert(sizeof(hsa_kernel_dispatch_packet_t)
-                  == sizeof(hsa_amd_ext_kernel_dispatch_packet_t));
+  // Initialize the dispatch Packet
+  static_assert(sizeof(hsa_kernel_dispatch_packet_t) ==
+                sizeof(hsa_amd_ext_kernel_dispatch_packet_t));
 
-    alignas(64) union {
-      hsa_kernel_dispatch_packet_t kernelDispatch;
-      hsa_amd_ext_kernel_dispatch_packet_t extKernelDispatch;
-    } dispatchPacketUnion;
+  alignas(64) union {
+    hsa_kernel_dispatch_packet_t kernelDispatch;
+    hsa_amd_ext_kernel_dispatch_packet_t extKernelDispatch;
+  } dispatchPacketUnion;
 
-    auto& dispatchPacket = dispatchPacketUnion.kernelDispatch;
-    memset(&dispatchPacket, 0, sizeof(dispatchPacket));
+  auto& dispatchPacket = dispatchPacketUnion.kernelDispatch;
+  memset(&dispatchPacket, 0, sizeof(dispatchPacket));
 
-    uint32_t newGlobalSize[3] = {global[0], global[1], global[2]};
+  uint32_t newGlobalSize[3] = {global[0], global[1], global[2]};
 
-    dispatchPacket.header = kInvalidAql;
-    dispatchPacket.kernel_object = gpuKernel.KernelCodeHandle();
+  dispatchPacket.header = kInvalidAql;
+  dispatchPacket.kernel_object = gpuKernel.KernelCodeHandle();
 
-    // dispatchPacket.header = aqlHeader_;
-    // dispatchPacket.setup |= sizes.dimensions() << HSA_KERNEL_DISPATCH_PACKET_SETUP_DIMENSIONS;
+  // dispatchPacket.header = aqlHeader_;
+  // dispatchPacket.setup |= sizes.dimensions() << HSA_KERNEL_DISPATCH_PACKET_SETUP_DIMENSIONS;
 
-    bool extDispatchPacket =
-        (sizes.dimensions() > 0 && sizes.cluster()[0] > 1) ||
-        (sizes.dimensions() > 1 && sizes.cluster()[1] > 1) ||
-        (sizes.dimensions() > 2 && sizes.cluster()[2] > 1) ||
-        dev().settings().ext_dispatch_packet_;
+  bool extDispatchPacket = (sizes.dimensions() > 0 && sizes.cluster()[0] > 1) ||
+                           (sizes.dimensions() > 1 && sizes.cluster()[1] > 1) ||
+                           (sizes.dimensions() > 2 && sizes.cluster()[2] > 1) ||
+                           dev().settings().ext_dispatch_packet_;
 
-    if (extDispatchPacket) {
-      auto& dispatchPacketExt = dispatchPacketUnion.extKernelDispatch;
+  if (extDispatchPacket) {
+    auto& dispatchPacketExt = dispatchPacketUnion.extKernelDispatch;
 
-      dispatchPacketExt.cluster_size_x = sizes.dimensions() > 0 ? sizes.cluster()[0] : 1;
-      dispatchPacketExt.cluster_size_y = sizes.dimensions() > 1 ? sizes.cluster()[1] : 1;
-      dispatchPacketExt.cluster_size_z = sizes.dimensions() > 2 ? sizes.cluster()[2] : 1;
+    dispatchPacketExt.cluster_size_x = sizes.dimensions() > 0 ? sizes.cluster()[0] : 1;
+    dispatchPacketExt.cluster_size_y = sizes.dimensions() > 1 ? sizes.cluster()[1] : 1;
+    dispatchPacketExt.cluster_size_z = sizes.dimensions() > 2 ? sizes.cluster()[2] : 1;
 
-      // Round up both divisions to support OpenCL 2.0 non-uniform workgroups where
-      // newGlobalSize may not be a multiple of local or cluster size.
-      dispatchPacketExt.cluster_count_x = sizes.dimensions() > 0
-          ? amd::divRoundUp(amd::divRoundUp(newGlobalSize[0], (uint32_t)local[0]), (uint32_t)sizes.cluster()[0]) : 1;
-      dispatchPacketExt.cluster_count_y = sizes.dimensions() > 1
-          ? amd::divRoundUp(amd::divRoundUp(newGlobalSize[1], (uint32_t)local[1]), (uint32_t)sizes.cluster()[1]) : 1;
-      dispatchPacketExt.cluster_count_z = sizes.dimensions() > 2
-          ? amd::divRoundUp(amd::divRoundUp(newGlobalSize[2], (uint32_t)local[2]), (uint32_t)sizes.cluster()[2]) : 1;
+    // Round up both divisions to support OpenCL 2.0 non-uniform workgroups where
+    // newGlobalSize may not be a multiple of local or cluster size.
+    dispatchPacketExt.cluster_count_x =
+        sizes.dimensions() > 0
+            ? amd::divRoundUp(amd::divRoundUp(newGlobalSize[0], (uint32_t)local[0]),
+                              (uint32_t)sizes.cluster()[0])
+            : 1;
+    dispatchPacketExt.cluster_count_y =
+        sizes.dimensions() > 1
+            ? amd::divRoundUp(amd::divRoundUp(newGlobalSize[1], (uint32_t)local[1]),
+                              (uint32_t)sizes.cluster()[1])
+            : 1;
+    dispatchPacketExt.cluster_count_z =
+        sizes.dimensions() > 2
+            ? amd::divRoundUp(amd::divRoundUp(newGlobalSize[2], (uint32_t)local[2]),
+                              (uint32_t)sizes.cluster()[2])
+            : 1;
 
-    } else {
-      dispatchPacket.grid_size_x = sizes.dimensions() > 0 ? newGlobalSize[0] : 1;
-      dispatchPacket.grid_size_y = sizes.dimensions() > 1 ? newGlobalSize[1] : 1;
-      dispatchPacket.grid_size_z = sizes.dimensions() > 2 ? newGlobalSize[2] : 1;
-    }
+  } else {
+    dispatchPacket.grid_size_x = sizes.dimensions() > 0 ? newGlobalSize[0] : 1;
+    dispatchPacket.grid_size_y = sizes.dimensions() > 1 ? newGlobalSize[1] : 1;
+    dispatchPacket.grid_size_z = sizes.dimensions() > 2 ? newGlobalSize[2] : 1;
+  }
 
-    if (dev().settings().groupMemCarveout_) {
-      const int requestedPercent = devKernel->workGroupInfo()->groupMemCarveout_;
-      // -1 falls back to the device setting, which may also be -1 (no preference).
-      int percent = requestedPercent >= 0 ? requestedPercent : dev().GetGroupMemCarveout();
+  if (dev().settings().groupMemCarveout_) {
+    const int requestedPercent = devKernel->workGroupInfo()->groupMemCarveout_;
+    // -1 falls back to the device setting, which may also be -1 (no preference).
+    int percent = requestedPercent >= 0 ? requestedPercent : dev().GetGroupMemCarveout();
 
-      if (!devKernel->workGroupInfo()->hasFuncPreferredShmemCarveout_) {
-        // hipFuncSetCacheConfig() has priority (regardless of being called before of after this
-        // function), so only use the coarse carveout if the former was not called
-        switch (devKernel->workGroupInfo()->coarseMemCarveout_) {
+    if (!devKernel->workGroupInfo()->hasFuncPreferredShmemCarveout_) {
+      // hipFuncSetCacheConfig() has priority (regardless of being called before of after this
+      // function), so only use the coarse carveout if the former was not called
+      switch (devKernel->workGroupInfo()->coarseMemCarveout_) {
         case 0:
           // hipFuncCachePreferNone; the coarse setting is "off"
           break;
-        case 1: // hipFuncCachePreferShared
+        case 1:  // hipFuncCachePreferShared
           percent = 100;
           break;
-        case 2: // hipFuncCachePreferL1
+        case 2:  // hipFuncCachePreferL1
           percent = 0;
           break;
-        case 3: // hipFuncCachePreferEqual
+        case 3:  // hipFuncCachePreferEqual
           percent = 50;
           break;
         default:
           assert(false && "Unexpected hipFuncCache_t value");
           percent = 0;
-        }
-      }
-
-      auto& dispatchPacketExt = dispatchPacketUnion.extKernelDispatch;
-      if (dev().isa().versionMajor() == 12 && dev().isa().versionMinor() == 5) {
-        dispatchPacketExt.perf_hint.group_mem_carveout = 127;
-      } else {
-        dispatchPacketExt.perf_hint.group_mem_carveout = amd::encodeGroupMemCarveout(percent);
       }
     }
 
-    dispatchPacket.workgroup_size_x = sizes.dimensions() > 0 ? local[0] : 1;
-    dispatchPacket.workgroup_size_y = sizes.dimensions() > 1 ? local[1] : 1;
-    dispatchPacket.workgroup_size_z = sizes.dimensions() > 2 ? local[2] : 1;
-
-    dispatchPacket.kernarg_address = argBuffer;
-    dispatchPacket.group_segment_size = ldsUsage + sharedMemBytes;
-    dispatchPacket.private_segment_size = devKernel->workGroupInfo()->privateMemSize_;
-
-    if ((devKernel->workGroupInfo()->usedStackSize_ & 0x1) == 0x1) {
-      dispatchPacket.private_segment_size =
-          std::max<uint64_t>(dev().StackSize(), dispatchPacket.private_segment_size);
-      const size_t maxStackSize = dev().MaxStackSize();
-      // we return an explicit error when we exceed the max stack size limit
-      if (dispatchPacket.private_segment_size > maxStackSize) {
-        LogPrintfError("Scratch size (%u) exceeds max allowed (%zu) for kernel : %s",
-                       dispatchPacket.private_segment_size, maxStackSize,
-                       gpuKernel.getDemangledName().c_str());
-        return false;
-      }
+    auto& dispatchPacketExt = dispatchPacketUnion.extKernelDispatch;
+    if (dev().isa().versionMajor() == 12 && dev().isa().versionMinor() == 5) {
+      dispatchPacketExt.perf_hint.group_mem_carveout = 127;
+    } else {
+      dispatchPacketExt.perf_hint.group_mem_carveout = amd::encodeGroupMemCarveout(percent);
     }
+  }
 
-    // Pass the header accordingly
-    auto aqlHeaderWithOrder = aqlHeader_;
+  dispatchPacket.workgroup_size_x = sizes.dimensions() > 0 ? local[0] : 1;
+  dispatchPacket.workgroup_size_y = sizes.dimensions() > 1 ? local[1] : 1;
+  dispatchPacket.workgroup_size_z = sizes.dimensions() > 2 ? local[2] : 1;
+
+  dispatchPacket.kernarg_address = argBuffer;
+  dispatchPacket.group_segment_size = ldsUsage + sharedMemBytes;
+  dispatchPacket.private_segment_size = devKernel->workGroupInfo()->privateMemSize_;
+
+  if ((devKernel->workGroupInfo()->usedStackSize_ & 0x1) == 0x1) {
+    dispatchPacket.private_segment_size =
+        std::max<uint64_t>(dev().StackSize(), dispatchPacket.private_segment_size);
+    const size_t maxStackSize = dev().MaxStackSize();
+    // we return an explicit error when we exceed the max stack size limit
+    if (dispatchPacket.private_segment_size > maxStackSize) {
+      LogPrintfError("Scratch size (%u) exceeds max allowed (%zu) for kernel : %s",
+                     dispatchPacket.private_segment_size, maxStackSize,
+                     gpuKernel.getDemangledName().c_str());
+      return false;
+    }
+  }
+
+  // Pass the header accordingly
+  auto aqlHeaderWithOrder = aqlHeader_;
 
   if (vcmd != nullptr) {
     if (vcmd->getAnyOrderLaunchFlag()) {
@@ -5871,53 +5875,53 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
   }
 
   // Copy scheduler's AQL packet for possible relaunch from the scheduler itself
-    if (aql_packet != nullptr) {
-      *aql_packet = dispatchPacket;
-      if (extDispatchPacket) {
-        aql_packet->header = (HSA_PACKET_TYPE_VENDOR_SPECIFIC << HSA_PACKET_HEADER_TYPE) |
-                              (1 << HSA_PACKET_HEADER_BARRIER) |
-                              (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_ACQUIRE_FENCE_SCOPE) |
-                              (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_RELEASE_FENCE_SCOPE);
-        // For an ext-dispatch vendor packet byte+2 is amd_format, not setup; set
-        // amd_format=EXT_KERNEL_DISPATCH and shift setup (dimensions) into byte+3.
-        aql_packet->setup = static_cast<uint16_t>(HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH
-                              | ((sizes.dimensions()
-                                  << HSA_KERNEL_DISPATCH_PACKET_SETUP_DIMENSIONS) << 8));
-      } else {
-        aql_packet->header = (HSA_PACKET_TYPE_KERNEL_DISPATCH << HSA_PACKET_HEADER_TYPE) |
-                              (1 << HSA_PACKET_HEADER_BARRIER) |
-                              (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_ACQUIRE_FENCE_SCOPE) |
-                              (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_RELEASE_FENCE_SCOPE);
-        aql_packet->setup = static_cast<uint16_t>(sizes.dimensions()
-                              << HSA_KERNEL_DISPATCH_PACKET_SETUP_DIMENSIONS);
-      }
-    }
-
-
-    uint16_t rest = 0;
+  if (aql_packet != nullptr) {
+    *aql_packet = dispatchPacket;
     if (extDispatchPacket) {
-      // When launching an AQL packet, the 32 bits has to be written atomically for CP to track,
-      // on normal dispatch packet, first 32 bits are header & setup. In ext dispatch packet,
-      // the first 32 bits are header, amd_format, setup. Update the "rest" of the 32 bits, so we
-      // can commit it atomically in packet_store_release.
-      rest = (HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH
-              | ((sizes.dimensions() << HSA_KERNEL_DISPATCH_PACKET_SETUP_DIMENSIONS) << 8));
+      aql_packet->header = (HSA_PACKET_TYPE_VENDOR_SPECIFIC << HSA_PACKET_HEADER_TYPE) |
+                           (1 << HSA_PACKET_HEADER_BARRIER) |
+                           (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_ACQUIRE_FENCE_SCOPE) |
+                           (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_RELEASE_FENCE_SCOPE);
+      // For an ext-dispatch vendor packet byte+2 is amd_format, not setup; set
+      // amd_format=EXT_KERNEL_DISPATCH and shift setup (dimensions) into byte+3.
+      aql_packet->setup = static_cast<uint16_t>(
+          HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH |
+          ((sizes.dimensions() << HSA_KERNEL_DISPATCH_PACKET_SETUP_DIMENSIONS) << 8));
     } else {
-      rest = (sizes.dimensions() << HSA_KERNEL_DISPATCH_PACKET_SETUP_DIMENSIONS);
+      aql_packet->header = (HSA_PACKET_TYPE_KERNEL_DISPATCH << HSA_PACKET_HEADER_TYPE) |
+                           (1 << HSA_PACKET_HEADER_BARRIER) |
+                           (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_ACQUIRE_FENCE_SCOPE) |
+                           (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_RELEASE_FENCE_SCOPE);
+      aql_packet->setup =
+          static_cast<uint16_t>(sizes.dimensions() << HSA_KERNEL_DISPATCH_PACKET_SETUP_DIMENSIONS);
     }
+  }
 
-    metadata_preloader_.PrepareDispatch(gpuKernel.MetadataKernelDescriptor(),
-                                        gpuKernel.MetadataPreloadLength(),
-                                        gpuKernel.MetadataPreloadOffset());
 
-    bool dispatched = extDispatchPacket
-        ? dispatchAqlPacket(&dispatchPacketUnion.extKernelDispatch, aqlHeaderWithOrder, rest,
-                            GPU_FLUSH_ON_EXECUTION, attach_signal)
-        : dispatchAqlPacket(&dispatchPacket, aqlHeaderWithOrder, rest,
-                            GPU_FLUSH_ON_EXECUTION, attach_signal);
-    if (!dispatched) {
-      return false;
-    }
+  uint16_t rest = 0;
+  if (extDispatchPacket) {
+    // When launching an AQL packet, the 32 bits has to be written atomically for CP to track,
+    // on normal dispatch packet, first 32 bits are header & setup. In ext dispatch packet,
+    // the first 32 bits are header, amd_format, setup. Update the "rest" of the 32 bits, so we
+    // can commit it atomically in packet_store_release.
+    rest = (HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH |
+            ((sizes.dimensions() << HSA_KERNEL_DISPATCH_PACKET_SETUP_DIMENSIONS) << 8));
+  } else {
+    rest = (sizes.dimensions() << HSA_KERNEL_DISPATCH_PACKET_SETUP_DIMENSIONS);
+  }
+
+  metadata_preloader_.PrepareDispatch(gpuKernel.MetadataKernelDescriptor(),
+                                      gpuKernel.MetadataPreloadLength(),
+                                      gpuKernel.MetadataPreloadOffset());
+
+  bool dispatched = extDispatchPacket ? dispatchAqlPacket(&dispatchPacketUnion.extKernelDispatch,
+                                                          aqlHeaderWithOrder, rest,
+                                                          GPU_FLUSH_ON_EXECUTION, attach_signal)
+                                      : dispatchAqlPacket(&dispatchPacket, aqlHeaderWithOrder, rest,
+                                                          GPU_FLUSH_ON_EXECUTION, attach_signal);
+  if (!dispatched) {
+    return false;
+  }
 
   // Output printf buffer
   if (!printfDbg()->output(*this, printfEnabled, gpuKernel.printfInfo())) {
@@ -5965,7 +5969,8 @@ void VirtualGPU::submitKernel(amd::NDRangeKernelCommand& vcmd) {
   if (vcmd.cooperativeGroups()) {
     {
       // Hold execution() across reacquire + fence: ReleaseHwQueue() nulls gpu_queue_ under the
-      // same mutex, so an unlocked window could leave it null before dispatchBarrierPacket() derefs.
+      // same mutex, so an unlocked window could leave it null before dispatchBarrierPacket()
+      // derefs.
       std::scoped_lock lock(execution());
 
       // Dynamic queues may have reclaimed an idle stream's HW queue; reacquire before the fence.
@@ -5974,7 +5979,8 @@ void VirtualGPU::submitKernel(amd::NDRangeKernelCommand& vcmd) {
         vcmd.setStatus(CL_INVALID_OPERATION);
         return;
       }
-      // Wait for the execution on the current queue, since the coop groups will use the device queue
+      // Wait for the execution on the current queue, since the coop groups will use the device
+      // queue
       releaseGpuMemoryFence(kSkipCpuWait);
     }
 
@@ -6069,8 +6075,8 @@ void VirtualGPU::submitMarker(amd::Marker& vcmd) {
 
     if (vcmd.ipcDepSignal() != nullptr) {
       hsa_signal_t s;
-      s.handle = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(
-          vcmd.ipcDepSignal()->getHandle()));
+      s.handle =
+          static_cast<uint64_t>(reinterpret_cast<uintptr_t>(vcmd.ipcDepSignal()->getHandle()));
       WaitCompleteSignal(s);
     } else if (timestamp_ != nullptr || vcmd.profilingInfo().signal_required_ ||
                ipc_s.handle != 0) {
@@ -6178,8 +6184,7 @@ void VirtualGPU::submitExternalSemaphoreCmd(amd::ExternalSemaphoreCmd& cmd) {
   std::scoped_lock lock(execution());
 
   // Unwrap the CLR-visible handle; null guard for holder/queue.
-  const auto* holder =
-      static_cast<const hsa_amd_external_semaphore_t*>(cmd.sem_ptr());
+  const auto* holder = static_cast<const hsa_amd_external_semaphore_t*>(cmd.sem_ptr());
   if (holder == nullptr || gpu_queue_ == nullptr) {
     cmd.setStatus(CL_INVALID_OPERATION);
     return;
@@ -6193,14 +6198,12 @@ void VirtualGPU::submitExternalSemaphoreCmd(amd::ExternalSemaphoreCmd& cmd) {
     // before the signal so external observers see it last.
     dispatchBarrierPacket(kBarrierPacketHeader);
 
-    hsa_status_t s =
-        hsa_amd_queue_signal_external_semaphore(gpu_queue_, *holder, cmd.fence());
+    hsa_status_t s = hsa_amd_queue_signal_external_semaphore(gpu_queue_, *holder, cmd.fence());
     if (s != HSA_STATUS_SUCCESS) {
       LogError("Failed to signal external semaphore");
     }
   } else {
-    hsa_status_t s =
-        hsa_amd_queue_wait_external_semaphore(gpu_queue_, *holder, cmd.fence());
+    hsa_status_t s = hsa_amd_queue_wait_external_semaphore(gpu_queue_, *holder, cmd.fence());
     if (s != HSA_STATUS_SUCCESS) {
       LogError("Failed to wait on external semaphore");
     } else {
@@ -6351,22 +6354,20 @@ void VirtualGPU::submitPerfCounter(amd::PerfCounterCommand& vcmd) {
 }
 
 // ================================================================================================
-void *VirtualGPU::getOrCreateHostcallBuffer() {
+void* VirtualGPU::getOrCreateHostcallBuffer() {
   if (hostcallBuffer_ != nullptr) {
     return hostcallBuffer_;
   }
 
   // The number of packets required in each buffer is at least equal to the
   // maximum number of waves supported by the device.
-  auto wavesPerCu =
-      dev().info().maxThreadsPerCU_ / dev().info().wavefrontWidth_;
+  auto wavesPerCu = dev().info().maxThreadsPerCU_ / dev().info().wavefrontWidth_;
   auto numPackets = dev().info().maxComputeUnits_ * wavesPerCu;
 
   auto size = amd::getHostcallBufferSize(numPackets);
   auto align = amd::getHostcallBufferAlignment();
 
-  hostcallBuffer_ = dev().hostAlloc(
-      size, align, Device::MemorySegment::kAtomics, nullptr, false);
+  hostcallBuffer_ = dev().hostAlloc(size, align, Device::MemorySegment::kAtomics, nullptr, false);
   if (!hostcallBuffer_) {
     ClPrint(amd::LOG_ERROR, amd::LOG_QUEUE, "Failed to create hostcall buffer");
     return nullptr;
@@ -6403,10 +6404,10 @@ void *VirtualGPU::getOrCreateHostcallBuffer() {
 
   uint32_t zero = 0;
   // xferMgr() is synchronous, so the fill completes before any kernel reads it.
-  if (!dev().xferMgr().fillBuffer(*occupiedMem, &zero, sizeof(zero), amd::Coord3D(occupiedSize, 1, 1),
-                                  amd::Coord3D(0, 0, 0), amd::Coord3D(occupiedSize, 1, 1), true)) {
-    ClPrint(amd::LOG_ERROR, amd::LOG_QUEUE,
-            "Failed to zero-initialize hostcall occupied bitfield");
+  if (!dev().xferMgr().fillBuffer(*occupiedMem, &zero, sizeof(zero),
+                                  amd::Coord3D(occupiedSize, 1, 1), amd::Coord3D(0, 0, 0),
+                                  amd::Coord3D(occupiedSize, 1, 1), true)) {
+    ClPrint(amd::LOG_ERROR, amd::LOG_QUEUE, "Failed to zero-initialize hostcall occupied bitfield");
     occupiedBuf->release();
     dev().hostFree(hostcallBuffer_, hostcallBufferSize_);
     hostcallBuffer_ = nullptr;
@@ -6423,8 +6424,7 @@ void *VirtualGPU::getOrCreateHostcallBuffer() {
 
 #ifdef USE_NEW_HOSTCALL_IMPL
   if (!amd::enableHostcalls(dev(), hostcallBuffer_, numPackets, occupiedBuf)) {
-    ClPrint(amd::LOG_ERROR, amd::LOG_QUEUE,
-            "Failed to register hostcall buffer %p with listener",
+    ClPrint(amd::LOG_ERROR, amd::LOG_QUEUE, "Failed to register hostcall buffer %p with listener",
             hostcallBuffer_);
     occupiedBuf->release();
     dev().hostFree(hostcallBuffer_, hostcallBufferSize_);
@@ -6432,10 +6432,9 @@ void *VirtualGPU::getOrCreateHostcallBuffer() {
     hostcallBufferSize_ = 0;
     return nullptr;
   }
-#else  // !USE_NEW_HOSTCALL_IMPL
+#else   // !USE_NEW_HOSTCALL_IMPL
   if (!amd::enableHostcalls(dev(), hostcallBuffer_, numPackets)) {
-    ClPrint(amd::LOG_ERROR, amd::LOG_QUEUE,
-            "Failed to register hostcall buffer %p with listener",
+    ClPrint(amd::LOG_ERROR, amd::LOG_QUEUE, "Failed to register hostcall buffer %p with listener",
             hostcallBuffer_);
     dev().hostFree(hostcallBuffer_, hostcallBufferSize_);
     hostcallBuffer_ = nullptr;
@@ -6447,10 +6446,8 @@ void *VirtualGPU::getOrCreateHostcallBuffer() {
 }
 
 // ================================================================================================
-static void convertDynDataPrefetchToHsa(const amd::DynDataPrefetchRegion* regions,
-                                        uint8_t hints,
-                                        amd_data_prefetch_t* hw,
-                                        uint32_t numRegions) {
+static void convertDynDataPrefetchToHsa(const amd::DynDataPrefetchRegion* regions, uint8_t hints,
+                                        amd_data_prefetch_t* hw, uint32_t numRegions) {
   for (uint32_t i = 0; i < numRegions && i < amd::kDynDataPrefetchMaxRegions; ++i) {
     const auto& r = regions[i];
 
@@ -6464,8 +6461,8 @@ static void convertDynDataPrefetchToHsa(const amd::DynDataPrefetchRegion* region
     hw[i].stride = static_cast<uint32_t>(r.stride / 256u);
     hw[i].cooperative = 1;
     hw[i].temporal = hints & 0x3u;
-    hw[i].scope = 2; // DEVICE
-    hw[i].mode = 1; // ABSOLUTE_VA
+    hw[i].scope = 2;  // DEVICE
+    hw[i].mode = 1;   // ABSOLUTE_VA
   }
 }
 
@@ -6490,11 +6487,8 @@ uint32_t VirtualGPU::MetaDataPreloader::FillKernelDispatchMetadata(
 
     if (dyn_data_prefetch_enabled_ && dyn_data_prefetch_num_regions_ > 0) {
       m->launch_descriptor.version = launch_descriptor_version_;
-      convertDynDataPrefetchToHsa(
-          dyn_data_prefetch_regions_,
-          dyn_data_prefetch_hints_,
-          m->launch_descriptor.prefetch,
-          dyn_data_prefetch_num_regions_);
+      convertDynDataPrefetchToHsa(dyn_data_prefetch_regions_, dyn_data_prefetch_hints_,
+                                  m->launch_descriptor.prefetch, dyn_data_prefetch_num_regions_);
     }
 
     // Write event_id from amd_signal_t directly (non-interrupt signals have event_id == 0).
@@ -6510,14 +6504,13 @@ uint32_t VirtualGPU::MetaDataPreloader::FillKernelDispatchMetadata(
     // kernel_descriptor_t (Code Object V3 Kernel Descriptor) from the AQL packet, from bytes
     // llvm::amdhsa::KERNEL_CODE_ENTRY_BYTE_OFFSET_OFFSET(16) to sizeof(kernel_descriptor_t).
     // See include/llvm/Support/AMDHSAKernelDescriptor.h.
-    std::memcpy(&m->kernel_descriptor, pending_descriptor_,
-                sizeof(m->kernel_descriptor));
+    std::memcpy(&m->kernel_descriptor, pending_descriptor_, sizeof(m->kernel_descriptor));
 
     // Fill hsa_amd_metadata_kernel_dispatch_packet->kernarg_preload_* fields
     constexpr uint16_t kPreload_limit =
-        (sizeof(m->kernarg_preload_0_14) +
-         sizeof(m->kernarg_preload_15_29) +
-         sizeof(m->kernarg_preload_30_31)) / sizeof(uint32_t);
+        (sizeof(m->kernarg_preload_0_14) + sizeof(m->kernarg_preload_15_29) +
+         sizeof(m->kernarg_preload_30_31)) /
+        sizeof(uint32_t);
 
     uint16_t preload_length = pending_preload_length_;
     if (preload_length > kPreload_limit) {
@@ -6587,10 +6580,9 @@ uint32_t VirtualGPU::MetaDataPreloader::FillKernelDispatchMetadata(
 //
 // The ROCR allocator guarantees the metadata ring buffer is 4KiB-aligned with
 // 256B packets, so every slot is naturally 64B-aligned.
-void VirtualGPU::MetaDataPreloader::SetPacket(
-    hsa_kernel_dispatch_packet_t* aql,  uint16_t header,
-    hsa_amd_metadata_kernel_dispatch_packet_t* metadata,
-    bool use_movdir64b, bool device_mem_ring_buf) {
+void VirtualGPU::MetaDataPreloader::SetPacket(hsa_kernel_dispatch_packet_t* aql, uint16_t header,
+                                              hsa_amd_metadata_kernel_dispatch_packet_t* metadata,
+                                              bool use_movdir64b, bool device_mem_ring_buf) {
   assert(pending_descriptor_ != nullptr);
 
   // Staging is only needed for device-memory (WC) ring buffers to avoid
@@ -6639,4 +6631,4 @@ void VirtualGPU::MetaDataPreloader::SetPacket(
     metadata->header0 = metadata_header;
   }
 }
-}  // End of roc namespace
+}  // namespace amd::roc

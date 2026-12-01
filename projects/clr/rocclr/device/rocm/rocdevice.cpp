@@ -738,8 +738,7 @@ bool Device::create() {
 #ifdef _WIN32
   // Extract adapter LUID for D3D interop validation
   hsa_status_t luid_status = Hsa::agent_get_info(
-      bkendDevice_, static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_LUID),
-      &deviceLuid_);
+      bkendDevice_, static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_LUID), &deviceLuid_);
   luidValid_ = luid_status == HSA_STATUS_SUCCESS;
   if (!luidValid_) {
     LogWarning("Could not extract LUID from HSA agent - D3D interop may not work correctly");
@@ -778,7 +777,8 @@ bool Device::create() {
   mapCache_->push_back(nullptr);
 
   // Create signal for HMM prefetch operation on device
-  if (HSA_STATUS_SUCCESS != Hsa::signal_create(kInitSignalValueOne, 0, nullptr, &prefetch_signal_)) {
+  if (HSA_STATUS_SUCCESS !=
+      Hsa::signal_create(kInitSignalValueOne, 0, nullptr, &prefetch_signal_)) {
     return false;
   }
 
@@ -889,7 +889,7 @@ hsa_status_t Device::iterateGpuMemoryPoolCallback(hsa_amd_memory_pool_t pool, vo
 
           // Query the recommended granularity for this pool.
           stat = Hsa::memory_pool_get_info(pool, HSA_AMD_MEMORY_POOL_INFO_RUNTIME_ALLOC_GRANULE,
-                                              &(dev->info_.virtualMemAllocGranularityMinimum_));
+                                           &(dev->info_.virtualMemAllocGranularityMinimum_));
           if (stat != HSA_STATUS_SUCCESS) {
             LogPrintfError(
                 "Cannot query HSA_AMD_MEMORY_POOL_INFO_RUNTIME_ALLOC_GRANULE info"
@@ -898,7 +898,7 @@ hsa_status_t Device::iterateGpuMemoryPoolCallback(hsa_amd_memory_pool_t pool, vo
           }
           // Query the recommended granularity for this pool.
           stat = Hsa::memory_pool_get_info(pool, HSA_AMD_MEMORY_POOL_INFO_RUNTIME_ALLOC_REC_GRANULE,
-                                              &(dev->info_.virtualMemAllocGranularityRecommended_));
+                                           &(dev->info_.virtualMemAllocGranularityRecommended_));
           if (stat != HSA_STATUS_SUCCESS) {
             LogPrintfError(
                 "Cannot query HSA_AMD_MEMORY_POOL_INFO_RUNTIME_ALLOC_REC_GRANULE info"
@@ -941,8 +941,7 @@ hsa_status_t Device::iterateCpuMemoryPoolCallback(hsa_amd_memory_pool_t pool, vo
   switch (segment_type) {
     case HSA_REGION_SEGMENT_GLOBAL: {
       uint32_t global_flag = 0;
-      stat =
-          Hsa::memory_pool_get_info(pool, HSA_AMD_MEMORY_POOL_INFO_GLOBAL_FLAGS, &global_flag);
+      stat = Hsa::memory_pool_get_info(pool, HSA_AMD_MEMORY_POOL_INFO_GLOBAL_FLAGS, &global_flag);
       if (stat != HSA_STATUS_SUCCESS) {
         LogPrintfError("HSA_AMD_MEMORY_POOL_INFO_GLOBAL_FLAGS query failed with %x", stat);
         break;
@@ -1051,8 +1050,8 @@ bool Sampler::create(const amd::Sampler& owner) {
       Hsa::sampler_create(dev_.getBackendDevice(), &samplerDescriptor, &hsa_sampler);
 
   if (HSA_STATUS_SUCCESS != status) {
-    ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_RESOURCE,
-             "Sampler creation failed with status: %d", status);
+    ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_RESOURCE, "Sampler creation failed with status: %d",
+            status);
     return false;
   }
 
@@ -1092,14 +1091,14 @@ bool Device::populateOCLDeviceConstants() {
   char unique_id[32] = {0};
   if (HSA_STATUS_SUCCESS ==
       Hsa::agent_get_info(bkendDevice_, static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_UUID),
-                         unique_id)) {
+                          unique_id)) {
     // ROCr gives the UUID info in the format GPU-XXXX with length 20 bytes
     // Strip the first 4 bytes and store only the 16 bytes representing UUID
     std::memcpy(info_.uuid_, unique_id + 4, sizeof(info_.uuid_));
   }
   if (HSA_STATUS_SUCCESS ==
       Hsa::agent_get_info(bkendDevice_, static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_CUID),
-                         unique_id)) {
+                          unique_id)) {
     std::memcpy(info_.cuid_, unique_id, sizeof(info_.cuid_));
   }
   hsa_luid_t localUID = {0};
@@ -1170,18 +1169,16 @@ bool Device::populateOCLDeviceConstants() {
   }
 
   if (info_.globalMemCacheLineSize_ < 256 &&
-      (isa().versionMajor() >= 13 ||
-       (isa().versionMajor() == 12 && isa().versionMinor() >= 5))) {
+      (isa().versionMajor() >= 13 || (isa().versionMajor() == 12 && isa().versionMinor() >= 5))) {
     info_.globalMemCacheLineSize_ = 256;
   }
 
   {
     uint32_t maxPrefetchRegions = 0;
     if (HSA_STATUS_SUCCESS ==
-        Hsa::agent_get_info(
-            bkendDevice_,
-            (hsa_agent_info_t)HSA_AMD_AGENT_INFO_MAX_DATA_PREFETCH_REGIONS,
-            &maxPrefetchRegions)) {
+        Hsa::agent_get_info(bkendDevice_,
+                            (hsa_agent_info_t)HSA_AMD_AGENT_INFO_MAX_DATA_PREFETCH_REGIONS,
+                            &maxPrefetchRegions)) {
       info_.maxDynDataPrefetchRegions_ = maxPrefetchRegions;
     } else {
       info_.maxDynDataPrefetchRegions_ = 0;
@@ -1252,8 +1249,8 @@ bool Device::populateOCLDeviceConstants() {
   checkAtomicSupport();
 
   assert(cpu_agent_info_->fine_grain_pool.handle != 0);
-  if (HSA_STATUS_SUCCESS != Hsa::agent_iterate_memory_pools(
-                                bkendDevice_, Device::iterateGpuMemoryPoolCallback, this)) {
+  if (HSA_STATUS_SUCCESS !=
+      Hsa::agent_iterate_memory_pools(bkendDevice_, Device::iterateGpuMemoryPoolCallback, this)) {
     return false;
   }
 
@@ -1271,9 +1268,10 @@ bool Device::populateOCLDeviceConstants() {
         NamedPool{gpu_fine_grained_segment_, "device fine-grained"}}) {
     bool signal_capable = false;
     if ((candidate.pool.handle != 0) &&
-        (Hsa::memory_pool_get_info(candidate.pool, static_cast<hsa_amd_memory_pool_info_t>(
-                                                       HSA_AMD_MEMORY_POOL_INFO_SIGNAL_CAPABLE),
-                                   &signal_capable) == HSA_STATUS_SUCCESS) &&
+        (Hsa::memory_pool_get_info(
+             candidate.pool,
+             static_cast<hsa_amd_memory_pool_info_t>(HSA_AMD_MEMORY_POOL_INFO_SIGNAL_CAPABLE),
+             &signal_capable) == HSA_STATUS_SUCCESS) &&
         signal_capable) {
       device_signal_pool_ = candidate.pool;
       signal_pool_name = candidate.name;
@@ -1333,8 +1331,7 @@ bool Device::populateOCLDeviceConstants() {
   }
 
   size_t group_segment_size = 0;
-  if (HSA_STATUS_SUCCESS != Hsa::memory_pool_get_info(group_segment_,
-                                                      HSA_AMD_MEMORY_POOL_INFO_SIZE,
+  if (HSA_STATUS_SUCCESS != Hsa::memory_pool_get_info(group_segment_, HSA_AMD_MEMORY_POOL_INFO_SIZE,
                                                       &group_segment_size)) {
     return false;
   }
@@ -1456,9 +1453,12 @@ bool Device::populateOCLDeviceConstants() {
     return false;
   }
   assert(grid_max_dim.x != 0 && grid_max_dim.y != 0 && grid_max_dim.z != 0);
-  info_.maxGridDim_[0] = std::min(grid_max_dim.x, static_cast<uint32_t>(std::numeric_limits<int32_t>::max()));
-  info_.maxGridDim_[1] = std::min(grid_max_dim.y, static_cast<uint32_t>(std::numeric_limits<int32_t>::max()));
-  info_.maxGridDim_[2] = std::min(grid_max_dim.z, static_cast<uint32_t>(std::numeric_limits<int32_t>::max()));
+  info_.maxGridDim_[0] =
+      std::min(grid_max_dim.x, static_cast<uint32_t>(std::numeric_limits<int32_t>::max()));
+  info_.maxGridDim_[1] =
+      std::min(grid_max_dim.y, static_cast<uint32_t>(std::numeric_limits<int32_t>::max()));
+  info_.maxGridDim_[2] =
+      std::min(grid_max_dim.z, static_cast<uint32_t>(std::numeric_limits<int32_t>::max()));
 
   info_.nativeVectorWidthChar_ = info_.preferredVectorWidthChar_ = 4;
   info_.nativeVectorWidthShort_ = info_.preferredVectorWidthShort_ = 2;
@@ -1577,9 +1577,9 @@ bool Device::populateOCLDeviceConstants() {
     info_.maxWriteImageArgs_ = 8;
 
     if (HSA_STATUS_SUCCESS !=
-        Hsa::agent_get_info(bkendDevice_,
-                            static_cast<hsa_agent_info_t>(HSA_EXT_AGENT_INFO_MAX_IMAGE_RORW_HANDLES),
-                            &info_.maxReadWriteImageArgs_)) {
+        Hsa::agent_get_info(
+            bkendDevice_, static_cast<hsa_agent_info_t>(HSA_EXT_AGENT_INFO_MAX_IMAGE_RORW_HANDLES),
+            &info_.maxReadWriteImageArgs_)) {
       return false;
     }
 
@@ -1607,9 +1607,9 @@ bool Device::populateOCLDeviceConstants() {
 
     uint32_t max_array_size = 0;
     if (HSA_STATUS_SUCCESS !=
-        Hsa::agent_get_info(bkendDevice_,
-                            static_cast<hsa_agent_info_t>(HSA_EXT_AGENT_INFO_IMAGE_ARRAY_MAX_LAYERS),
-                            &max_array_size)) {
+        Hsa::agent_get_info(
+            bkendDevice_, static_cast<hsa_agent_info_t>(HSA_EXT_AGENT_INFO_IMAGE_ARRAY_MAX_LAYERS),
+            &max_array_size)) {
       return false;
     }
 
@@ -1617,9 +1617,9 @@ bool Device::populateOCLDeviceConstants() {
 
     uint32_t max_image1da_width = 0;
     if (HSA_STATUS_SUCCESS !=
-        Hsa::agent_get_info(bkendDevice_,
-                            static_cast<hsa_agent_info_t>(HSA_EXT_AGENT_INFO_IMAGE_1DA_MAX_ELEMENTS),
-                            &max_image1da_width)) {
+        Hsa::agent_get_info(
+            bkendDevice_, static_cast<hsa_agent_info_t>(HSA_EXT_AGENT_INFO_IMAGE_1DA_MAX_ELEMENTS),
+            &max_image1da_width)) {
       return false;
     }
 
@@ -1627,9 +1627,9 @@ bool Device::populateOCLDeviceConstants() {
 
     uint32_t max_image2da_width[2] = {0, 0};
     if (HSA_STATUS_SUCCESS !=
-        Hsa::agent_get_info(bkendDevice_,
-                            static_cast<hsa_agent_info_t>(HSA_EXT_AGENT_INFO_IMAGE_2DA_MAX_ELEMENTS),
-                            &max_image2da_width)) {
+        Hsa::agent_get_info(
+            bkendDevice_, static_cast<hsa_agent_info_t>(HSA_EXT_AGENT_INFO_IMAGE_2DA_MAX_ELEMENTS),
+            &max_image2da_width)) {
       return false;
     }
 
@@ -1646,9 +1646,9 @@ bool Device::populateOCLDeviceConstants() {
     info_.image1DMaxWidth_ = max_image1d_width;
 
     if (HSA_STATUS_SUCCESS !=
-        Hsa::agent_get_info(bkendDevice_,
-                            static_cast<hsa_agent_info_t>(HSA_EXT_AGENT_INFO_IMAGE_1DB_MAX_ELEMENTS),
-                            &image_max_dim)) {
+        Hsa::agent_get_info(
+            bkendDevice_, static_cast<hsa_agent_info_t>(HSA_EXT_AGENT_INFO_IMAGE_1DB_MAX_ELEMENTS),
+            &image_max_dim)) {
       return false;
     }
     info_.imageMaxBufferSize_ = (amd::IS_HIP) ? image_max_dim[0] : (1 << 27);
@@ -1779,15 +1779,15 @@ bool Device::populateOCLDeviceConstants() {
   std::string isaName = isa().isaName();
   info_.availableVGPRs_ =
       amd::device::getValueFromIsaMeta(isaName, "AddressableNumVGPRs", addressableNumVGPRs)
-      ? atoi(addressableNumVGPRs.c_str())
-      : 0;
+          ? atoi(addressableNumVGPRs.c_str())
+          : 0;
   info_.vgprsPerSimd_ = amd::device::getValueFromIsaMeta(isaName, "TotalNumVGPRs", totalNumVGPRs)
-      ? atoi(totalNumVGPRs.c_str())
-      : 0;
+                            ? atoi(totalNumVGPRs.c_str())
+                            : 0;
   info_.vgprAllocGranularity_ =
       amd::device::getValueFromIsaMeta(isaName, "VGPRAllocGranule", vGPRAllocGranule)
-      ? atoi(vGPRAllocGranule.c_str())
-      : 0;
+          ? atoi(vGPRAllocGranule.c_str())
+          : 0;
 
   info_.availableRegistersPerCU_ = info_.vgprsPerSimd_ * info_.simdPerCU_ * info_.wavefrontWidth_;
   ClPrint(amd::LOG_INFO, amd::LOG_INIT,
@@ -1799,22 +1799,22 @@ bool Device::populateOCLDeviceConstants() {
   std::string sgprValue;
   info_.availableSGPRs_ =
       (amd::device::getValueFromIsaMeta(isaName, "AddressableNumSGPRs", sgprValue))
-      ? (atoi(sgprValue.c_str()))
-      : 0;
+          ? (atoi(sgprValue.c_str()))
+          : 0;
 
   std::string sgprAllocGranule, trapHandlerEnabled;
   info_.sgprAllocGranularity_ =
       amd::device::getValueFromIsaMeta(isaName, "SGPRAllocGranule", sgprAllocGranule)
-      ? atoi(sgprAllocGranule.c_str())
-      : 0;
+          ? atoi(sgprAllocGranule.c_str())
+          : 0;
   // Comgr reports whether a trap handler is present, but not the size of the
   // SGPR block it reserves per wave, which is arch-independent.
   constexpr uint32_t kTrapNumSgprs = 16;  // LLVM IsaInfo::TRAP_NUM_SGPRS
   info_.sgprTrapHandlerReserve_ =
       (amd::device::getValueFromIsaMeta(isaName, "TrapHandlerEnabled", trapHandlerEnabled) &&
        atoi(trapHandlerEnabled.c_str()) != 0)
-      ? kTrapNumSgprs
-      : 0;
+          ? kTrapNumSgprs
+          : 0;
   ClPrint(amd::LOG_INFO, amd::LOG_INIT, "sgprAllocGranule=%u, sgprTrapHandlerReserve=%u",
           info_.sgprAllocGranularity_, info_.sgprTrapHandlerReserve_);
   std::string imageSupport;
@@ -1869,7 +1869,8 @@ bool Device::populateOCLDeviceConstants() {
 
   ClPrint(amd::LOG_INFO, amd::LOG_INIT, "Gfx Major/Minor/Stepping: %d/%d/%d, Device ID: 0x%x",
           isa().versionMajor(), isa().versionMinor(), isa().versionStepping(), pciDeviceId_);
-  ClPrint(amd::LOG_INFO, amd::LOG_INIT, "Using dev kernel arg wa = %d", settings().kernel_arg_impl_);
+  ClPrint(amd::LOG_INFO, amd::LOG_INIT, "Using dev kernel arg wa = %d",
+          settings().kernel_arg_impl_);
   ClPrint(amd::LOG_INFO, amd::LOG_INIT, "HMM support: %d, XNACK: %d, Direct host access: %d",
           info_.hmmSupported_, info_.hmmCpuMemoryAccessible_, info_.hmmDirectHostAccess_);
   ClPrint(amd::LOG_INFO, amd::LOG_INIT, "Max SDMA Read Mask: 0x%x, Max SDMA Write Mask: 0x%x",
@@ -1890,9 +1891,9 @@ bool Device::populateOCLDeviceConstants() {
   HIP_MEM_POOL_USE_VM &= info_.virtualMemoryManagement_;
 
   // Check Support for Buffer sharing with dma_buf
-  std::ignore = Hsa::system_get_info(
-                    static_cast<hsa_system_info_t>(HSA_AMD_SYSTEM_INFO_DMABUF_SUPPORTED),
-                    &info_.dmabufSupported_);
+  std::ignore =
+      Hsa::system_get_info(static_cast<hsa_system_info_t>(HSA_AMD_SYSTEM_INFO_DMABUF_SUPPORTED),
+                           &info_.dmabufSupported_);
 
   // Support for host-allocated dma_buf buffer sharing (system-wide capability).
   info_.hostAllocDmabufSupported_ = hostVmemSupported_;
@@ -1912,9 +1913,8 @@ bool Device::populateOCLDeviceConstants() {
   } else {
     // this is a temporary override of the ROCr result (when there is cluster support). This line
     // will be removed as soon as ROCr provides the correct result
-    info_.clusterMaxSize_ = info_.clusterMaxSize_ > 1?
-                            info_.maxComputeUnits_ / info_.numberOfShaderEngines_ :
-                            1;
+    info_.clusterMaxSize_ =
+        info_.clusterMaxSize_ > 1 ? info_.maxComputeUnits_ / info_.numberOfShaderEngines_ : 1;
   }
 
   info_.gpuDirectRdmaWithHipVmmSupported_ =
@@ -1931,10 +1931,9 @@ bool Device::populateOCLDeviceConstants() {
 
   // Flag for fabric handle support
   info_.fabric_handle_ = false;
-  if (HSA_STATUS_SUCCESS !=
-      Hsa::system_get_info(
-          static_cast<hsa_system_info_t>(HSA_AMD_SYSTEM_INFO_FABRIC_HANDLES_SUPPORTED),
-          &info_.fabric_handle_)) {
+  if (HSA_STATUS_SUCCESS != Hsa::system_get_info(static_cast<hsa_system_info_t>(
+                                                     HSA_AMD_SYSTEM_INFO_FABRIC_HANDLES_SUPPORTED),
+                                                 &info_.fabric_handle_)) {
     LogError("HSA_AMD_SYSTEM_INFO_FABRIC_HANDLES_SUPPORTED query failed ");
   }
 
@@ -1946,8 +1945,8 @@ device::VirtualDevice* Device::createVirtualDevice(amd::CommandQueue* queue, boo
   std::scoped_lock lock(vgpusAccess());
 
   bool profiling = (queue != nullptr) && queue->properties().test(CL_QUEUE_PROFILING_ENABLE);
-  bool dedicated_queue = (queue != nullptr) && queue->isDedicatedQueue() &&
-                         (settings().dynamic_queues_ >= 2);
+  bool dedicated_queue =
+      (queue != nullptr) && queue->isDedicatedQueue() && (settings().dynamic_queues_ >= 2);
 
   // If amd command queue is null, then it's an internal device queue
   if (queue == nullptr) {
@@ -1959,8 +1958,7 @@ device::VirtualDevice* Device::createVirtualDevice(amd::CommandQueue* queue, boo
   bool q = (queue != nullptr);
   VirtualGPU* virtualDevice =
       new VirtualGPU(*this, profiling, cooperative, q ? queue->cuMask() : defaultCuMask,
-                     q ? queue->priority() : amd::CommandQueue::Priority::Normal,
-                     dedicated_queue);
+                     q ? queue->priority() : amd::CommandQueue::Priority::Normal, dedicated_queue);
 
   if (!q && !cooperative) {
     virtualDevice->PinQueue();
@@ -2002,8 +2000,8 @@ bool Device::globalFreeMemory(size_t* freeMemory) const {
   return true;
 }
 
-bool Device::amdFileRead(amd::Os::FileDesc handle, void* devicePtr, uint64_t size, int64_t file_offset,
-                      uint64_t* size_copied, int32_t* status) {
+bool Device::amdFileRead(amd::Os::FileDesc handle, void* devicePtr, uint64_t size,
+                         int64_t file_offset, uint64_t* size_copied, int32_t* status) {
   hsa_amd_ais_file_handle_t fh{};
   hsa_status_t ret = HSA_STATUS_ERROR;
 #if defined(_WIN32)
@@ -2020,8 +2018,8 @@ bool Device::amdFileRead(amd::Os::FileDesc handle, void* devicePtr, uint64_t siz
   return true;
 }
 
-bool Device::amdFileWrite(amd::Os::FileDesc handle, void* devicePtr, uint64_t size, int64_t file_offset,
-                       uint64_t* size_copied, int32_t* status) {
+bool Device::amdFileWrite(amd::Os::FileDesc handle, void* devicePtr, uint64_t size,
+                          int64_t file_offset, uint64_t* size_copied, int32_t* status) {
   hsa_amd_ais_file_handle_t fh{};
   hsa_status_t ret = HSA_STATUS_ERROR;
 #if defined(_WIN32)
@@ -2190,8 +2188,7 @@ Memory* Device::getRocMemory(amd::Memory* mem) const {
 }
 
 // ================================================================================================
-device::Memory* Device::createMemory(
-    amd::Memory& owner, amd::Memory::ErrorCode* errorCode) const {
+device::Memory* Device::createMemory(amd::Memory& owner, amd::Memory::ErrorCode* errorCode) const {
   if (errorCode != nullptr) {
     *errorCode = amd::Memory::kErrorUnknown;
   }
@@ -2342,8 +2339,8 @@ hsa_amd_memory_pool_t Device::getHostMemoryPool(MemorySegment mem_seg,
 }
 
 // ================================================================================================
-void* Device::hostAlloc(size_t size, size_t alignment, MemorySegment mem_seg,
-                        const void* agentInfo, bool allowAllAgentsAccess) const {
+void* Device::hostAlloc(size_t size, size_t alignment, MemorySegment mem_seg, const void* agentInfo,
+                        bool allowAllAgentsAccess) const {
   void* ptr = nullptr;
   uint32_t memFlags = 0;
   if (mem_seg == kKernArg) {
@@ -2367,8 +2364,7 @@ void* Device::hostAlloc(size_t size, size_t alignment, MemorySegment mem_seg,
   // otherwise only allow access to the local backend device.
   if (allowAllAgentsAccess) {
     stat = Hsa::agents_allow_access(gpu_agents_.size(), &gpu_agents_[0], nullptr, ptr);
-  }
-  else {
+  } else {
     stat = Hsa::agents_allow_access(1, &bkendDevice_, nullptr, ptr);
   }
 
@@ -2384,7 +2380,7 @@ void* Device::hostAlloc(size_t size, size_t alignment, MemorySegment mem_seg,
 // ================================================================================================
 void* Device::hostNumaAlloc(size_t size, size_t alignment, MemorySegment mem_seg) const {
   void* ptr = nullptr;
-  auto numa_node_count = cpu_agents_.size(); // count of host numa nodes
+  auto numa_node_count = cpu_agents_.size();  // count of host numa nodes
   numa::NumaPolicy np(numa_node_count);
   if (!np.GetMemPolicy()) {
     return hostAlloc(size, alignment, mem_seg, cpu_agent_info_);
@@ -2423,7 +2419,7 @@ void* Device::hostLock(void* hostMem, size_t size, const MemorySegment memSegmen
           pool, size, hostMem, deviceMemory, static_cast<int>(memSegment));
   if (status != HSA_STATUS_SUCCESS) {
     ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_LOCK,
-             "Failed to lock memory to pool, failed with hsa_status: %d", status);
+            "Failed to lock memory to pool, failed with hsa_status: %d", status);
     deviceMemory = nullptr;
   }
   return deviceMemory;
@@ -2464,7 +2460,8 @@ uint64_t Device::deviceVmemAlloc(size_t size, uint64_t flags) const {
   // PHYMEM: ROCCLR_MEM_HSA_UNCACHED is passed as HSA_AMD_MEMORY_POOL_UNCACHED_FLAG in |flags|.
   const bool uncached = (flags & HSA_AMD_MEMORY_POOL_UNCACHED_FLAG) != 0;
   const hsa_amd_memory_pool_t& pool = (uncached && gpu_ext_fine_grained_segment_.handle)
-                                       ? gpu_ext_fine_grained_segment_ : gpuvm_segment_;
+                                          ? gpu_ext_fine_grained_segment_
+                                          : gpuvm_segment_;
   LogPrintfError("VMEM alloc: pool (selected)=0x%x, gpu_ext_fine_grained=0x%x, gpuvm=0x%x",
                  pool.handle, gpu_ext_fine_grained_segment_.handle, gpuvm_segment_.handle);
 
@@ -2476,7 +2473,8 @@ uint64_t Device::deviceVmemAlloc(size_t size, uint64_t flags) const {
   }
 
   uint64_t hsa_mem_flags = 0;
-  // gfx120x does not support extended-scope fine-grained memory. So explicitly force the uncached flag.
+  // gfx120x does not support extended-scope fine-grained memory. So explicitly force the uncached
+  // flag.
   if (uncached && isa().versionMajor() == 12 && isa().versionMinor() == 0) {
     hsa_mem_flags |= HSA_AMD_MEMORY_POOL_UNCACHED_FLAG;
   }
@@ -2484,8 +2482,8 @@ uint64_t Device::deviceVmemAlloc(size_t size, uint64_t flags) const {
   hsa_amd_vmem_alloc_handle_t hsa_vmem_handle{};
 
   // We only allow pinned memory at this time.
-  hsa_status_t hsa_status = Hsa::vmem_handle_create(pool, size, MEMORY_TYPE_PINNED, hsa_mem_flags,
-                                                    &hsa_vmem_handle);
+  hsa_status_t hsa_status =
+      Hsa::vmem_handle_create(pool, size, MEMORY_TYPE_PINNED, hsa_mem_flags, &hsa_vmem_handle);
 
   if (hsa_status != HSA_STATUS_SUCCESS) {
     LogPrintfError("Failed hsa_amd_vmem_handle_create! Failed with hsa status: %d", hsa_status);
@@ -2600,8 +2598,8 @@ bool Device::getVmmAllocInfo(amd::Memory& amd_mem_obj, amd::Device::VmmLocationT
 void* Device::reserveMemory(size_t size, size_t alignment) const {
   void* ptr = nullptr;
   // Reserves non registered VA memory using HSA APIs.
-  hsa_status_t status = Hsa::vmem_address_reserve_align(&ptr, size, 0, alignment,
-                                                        HSA_AMD_VMEM_ADDRESS_NO_REGISTER);
+  hsa_status_t status =
+      Hsa::vmem_address_reserve_align(&ptr, size, 0, alignment, HSA_AMD_VMEM_ADDRESS_NO_REGISTER);
   ClPrint(amd::LOG_DEBUG, amd::LOG_MEM, "Reserve hsa device memory %p, size 0x%zx", ptr, size);
   if (status != HSA_STATUS_SUCCESS) {
     LogError("Fail to reserve memory");
@@ -2618,7 +2616,8 @@ void Device::releaseMemory(void* ptr, size_t size) const {
   }
 }
 
-void* Device::deviceLocalAlloc(size_t size, const AllocationFlags& flags, bool allowAllAgentsAccess) const {
+void* Device::deviceLocalAlloc(size_t size, const AllocationFlags& flags,
+                               bool allowAllAgentsAccess) const {
   const hsa_amd_memory_pool_t& pool =
       (flags.pseudo_fine_grain_ && gpu_ext_fine_grained_segment_.handle)
           ? gpu_ext_fine_grained_segment_
@@ -2627,8 +2626,8 @@ void* Device::deviceLocalAlloc(size_t size, const AllocationFlags& flags, bool a
 
   if (pool.handle == 0 || gpuvm_segment_max_alloc_ == 0) {
     ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM,
-            "Invalid argument, pool_handle: 0x%x , max_alloc: %u",
-            pool.handle, gpuvm_segment_max_alloc_);
+            "Invalid argument, pool_handle: 0x%x , max_alloc: %u", pool.handle,
+            gpuvm_segment_max_alloc_);
     return nullptr;
   }
 
@@ -2640,7 +2639,8 @@ void* Device::deviceLocalAlloc(size_t size, const AllocationFlags& flags, bool a
     hsa_mem_flags |= HSA_AMD_MEMORY_POOL_EXECUTABLE_FLAG;
   }
 
-  // gfx120x does not support extended-scope fine-grained memory. So explicitly force the uncached flag.
+  // gfx120x does not support extended-scope fine-grained memory. So explicitly force the uncached
+  // flag.
   if (flags.uncached_ && isa().versionMajor() == 12 && isa().versionMinor() == 0) {
     hsa_mem_flags |= HSA_AMD_MEMORY_POOL_UNCACHED_FLAG;
   }
@@ -2900,8 +2900,8 @@ bool Device::GetMemAccess(void* va_addr, VmmAccess* access_flags_ptr) const {
 
 // ================================================================================================
 amd::Device::VmmExportStatus Device::ExportShareableVMMHandle(amd::Memory& amd_mem_obj, int flags,
-                                                void* shareableHandle,
-                                                amd::Memory::HandleType handle_type) {
+                                                              void* shareableHandle,
+                                                              amd::Memory::HandleType handle_type) {
   hsa_status_t hsa_status = HSA_STATUS_SUCCESS;
   hsa_amd_vmem_alloc_handle_t hsa_vmem_handle{};
   hsa_vmem_handle.handle = amd_mem_obj.getUserData().hsa_handle;
@@ -2911,10 +2911,10 @@ amd::Device::VmmExportStatus Device::ExportShareableVMMHandle(amd::Memory& amd_m
     return amd::Device::VmmExportStatus::kError;
   }
 
-  if (handle_type == amd::Memory::HandleType::kHandleFabric) { //handle type fabric
+  if (handle_type == amd::Memory::HandleType::kHandleFabric) {  // handle type fabric
     hsa_fabric_handle_t fabric_handle;
-    if ((hsa_status = Hsa::vmem_export_fabric_handle(&fabric_handle,
-                        hsa_vmem_handle, flags)) != HSA_STATUS_SUCCESS) {
+    if ((hsa_status = Hsa::vmem_export_fabric_handle(&fabric_handle, hsa_vmem_handle, flags)) !=
+        HSA_STATUS_SUCCESS) {
       LogPrintfError("Failed hsa_vmem_export_fabric_handle with status: %d \n", hsa_status);
       if (hsa_status == static_cast<hsa_status_t>(HSA_STATUS_ERROR_RESOURCE_NOT_READY)) {
         return amd::Device::VmmExportStatus::kResourceNotReady;
@@ -2924,8 +2924,8 @@ amd::Device::VmmExportStatus Device::ExportShareableVMMHandle(amd::Memory& amd_m
     *(reinterpret_cast<hsa_fabric_handle_t*>(shareableHandle)) = fabric_handle;
   } else {
     int dmabuf_fd = 0;
-    if ((hsa_status = Hsa::vmem_export_shareable_handle(&dmabuf_fd,
-                        hsa_vmem_handle, flags)) != HSA_STATUS_SUCCESS) {
+    if ((hsa_status = Hsa::vmem_export_shareable_handle(&dmabuf_fd, hsa_vmem_handle, flags)) !=
+        HSA_STATUS_SUCCESS) {
       LogPrintfError("Failed hsa_vmem_export_shareable_handle with status: %d \n", hsa_status);
       return amd::Device::VmmExportStatus::kError;
     }
@@ -2948,15 +2948,15 @@ bool Device::ImportShareableHSAHandle(void* osHandle, uint64_t* hsa_handle_ptr,
 
   if (handle_type == amd::Memory::HandleType::kHandleFabric) {
     hsa_fabric_handle_t fabric_handle = *(reinterpret_cast<hsa_fabric_handle_t*>(osHandle));
-    if ((hsa_status = Hsa::vmem_import_fabric_handle(fabric_handle, &hsa_vmem_handle))
-                        != HSA_STATUS_SUCCESS) {
+    if ((hsa_status = Hsa::vmem_import_fabric_handle(fabric_handle, &hsa_vmem_handle)) !=
+        HSA_STATUS_SUCCESS) {
       LogPrintfError("Failed hsa_amd_vmem_import_fabric_handle with status: %d \n", hsa_status);
       return false;
     }
   } else {
     int dmabuf_fd = static_cast<int>(reinterpret_cast<uintptr_t>(osHandle));
-    if ((hsa_status = Hsa::vmem_import_shareable_handle(dmabuf_fd, &hsa_vmem_handle))
-                        != HSA_STATUS_SUCCESS) {
+    if ((hsa_status = Hsa::vmem_import_shareable_handle(dmabuf_fd, &hsa_vmem_handle)) !=
+        HSA_STATUS_SUCCESS) {
       LogPrintfError("Failed hsa_amd_vmem_import_shareable_handle with status: %d \n", hsa_status);
       return false;
     }
@@ -3283,7 +3283,7 @@ size_t Device::ScratchLimitCurrent() const {
   uint64_t scratchLimitCurrent = 0;
   hsa_status_t ret =
       Hsa::agent_get_info(bkendDevice_, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_SCRATCH_LIMIT_CURRENT,
-                         &scratchLimitCurrent);
+                          &scratchLimitCurrent);
   if (HSA_STATUS_SUCCESS != ret) {
     LogPrintfError("HSA_AMD_AGENT_INFO_SCRATCH_LIMIT_CURRENT cannot be queried! Err: 0x%xh", ret);
     return 0;
@@ -3303,11 +3303,12 @@ bool Device::UpdateScratchLimitCurrent(size_t limit) const {
 // ================================================================================================
 size_t Device::PersistingL2CacheSizeCurrent() const {
   size_t persistingL2CacheSize = 0;
-  hsa_status_t ret =
-      Hsa::agent_get_info(bkendDevice_, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_REQUEST_PERSISTING_L2_CACHE_SIZE,
-                         &persistingL2CacheSize);
+  hsa_status_t ret = Hsa::agent_get_info(
+      bkendDevice_, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_REQUEST_PERSISTING_L2_CACHE_SIZE,
+      &persistingL2CacheSize);
   if (HSA_STATUS_SUCCESS != ret) {
-    LogPrintfError("HSA_AMD_AGENT_INFO_REQUEST_PERSISTING_L2_CACHE_SIZE cannot be queried! Err: 0x%xh", ret);
+    LogPrintfError(
+        "HSA_AMD_AGENT_INFO_REQUEST_PERSISTING_L2_CACHE_SIZE cannot be queried! Err: 0x%xh", ret);
     return 0;
   }
   return persistingL2CacheSize;
@@ -3316,11 +3317,12 @@ size_t Device::PersistingL2CacheSizeCurrent() const {
 // ================================================================================================
 size_t Device::PersistingL2CacheSizeMax() const {
   size_t persistingL2CacheSizeMax = 0;
-  hsa_status_t ret =
-      Hsa::agent_get_info(bkendDevice_, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_MAX_PERSISTING_L2_CACHE_SIZE,
-                         &persistingL2CacheSizeMax);
+  hsa_status_t ret = Hsa::agent_get_info(
+      bkendDevice_, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_MAX_PERSISTING_L2_CACHE_SIZE,
+      &persistingL2CacheSizeMax);
   if (HSA_STATUS_SUCCESS != ret) {
-    LogPrintfError("HSA_AMD_AGENT_INFO_MAX_PERSISTING_L2_CACHE_SIZE cannot be queried! Err: 0x%xh", ret);
+    LogPrintfError("HSA_AMD_AGENT_INFO_MAX_PERSISTING_L2_CACHE_SIZE cannot be queried! Err: 0x%xh",
+                   ret);
     return 0;
   }
   return persistingL2CacheSizeMax;
@@ -3336,10 +3338,12 @@ bool Device::UpdatePersistingL2CacheSizeCurrent(size_t size) const {
   // HSA API expects size_t* (not uint32_t*) per hsa_ext_amd.h documentation
   // Make a mutable copy since HSA API takes non-const void*
   size_t cache_size = size;
-  hsa_status_t ret = Hsa::agent_set_attribute(bkendDevice_,
-      HSA_AMD_AGENT_ATTRIBUTE_REQUEST_PERSISTING_L2_CACHE_SIZE, &cache_size);
+  hsa_status_t ret = Hsa::agent_set_attribute(
+      bkendDevice_, HSA_AMD_AGENT_ATTRIBUTE_REQUEST_PERSISTING_L2_CACHE_SIZE, &cache_size);
   if (HSA_STATUS_SUCCESS != ret) {
-    LogPrintfError("hsa_amd_agent_set_attribute(PERSISTING_L2_CACHE_SIZE, %zu) failed with err 0x%xh", size, ret);
+    LogPrintfError(
+        "hsa_amd_agent_set_attribute(PERSISTING_L2_CACHE_SIZE, %zu) failed with err 0x%xh", size,
+        ret);
     return false;
   }
   return true;
@@ -3395,8 +3399,8 @@ VirtualGPU* Device::xferQueue() const {
   Device* thisDevice = const_cast<Device*>(this);
   std::call_once(xferQueueOnce_, [thisDevice]() {
     // Create virtual device for internal memory transfer
-    thisDevice->xferQueue_ =
-        reinterpret_cast<VirtualGPU*>(thisDevice->createVirtualDevice(nullptr, /*cooperative=*/false));
+    thisDevice->xferQueue_ = reinterpret_cast<VirtualGPU*>(
+        thisDevice->createVirtualDevice(nullptr, /*cooperative=*/false));
     if (!thisDevice->xferQueue_) {
       return;
     }
@@ -3418,8 +3422,8 @@ VirtualGPU* Device::coopQueue() const {
   Device* thisDevice = const_cast<Device*>(this);
   std::call_once(coopQueueOnce_, [thisDevice]() {
     // Create virtual device for cooperative launches
-    thisDevice->coopQueue_ = reinterpret_cast<VirtualGPU*>(
-        thisDevice->createVirtualDevice(nullptr, amd::IS_HIP && thisDevice->settings().enableCoopGroups_));
+    thisDevice->coopQueue_ = reinterpret_cast<VirtualGPU*>(thisDevice->createVirtualDevice(
+        nullptr, amd::IS_HIP && thisDevice->settings().enableCoopGroups_));
     if (!thisDevice->coopQueue_) {
       return;
     }
@@ -3498,8 +3502,7 @@ void Device::getHwEventTime(const amd::Event& event, uint64_t* start, uint64_t* 
 }
 
 // ================================================================================================
-hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
-                                      hsa_queue_t* preferred,
+hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse, hsa_queue_t* preferred,
                                       const std::unordered_set<uint64_t>* excluded_ids) {
   // Only reuse queues when we've reached the maximum limit, unless forced
   // Below the limit, return nullptr to allow creating new queues
@@ -3517,8 +3520,7 @@ hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
         auto it = queuePool_[qIndex].find(preferred);
         if (it != queuePool_[qIndex].end()) {
           it->second.refCount++;
-          ClPrint(amd::LOG_INFO, amd::LOG_QUEUE,
-                  "Reusing preferred queue: %p refCount: %d",
+          ClPrint(amd::LOG_INFO, amd::LOG_QUEUE, "Reusing preferred queue: %p refCount: %d",
                   it->first->base_address, it->second.refCount);
           return it->first;
         }
@@ -3550,11 +3552,9 @@ hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
           // with coarse-grained read pointer updates, an idle queue can retain a nonzero
           // apparent depth and must not lose to a blocked queue with a smaller reported depth.
           bool first_is_unshared =
-              first_candidate.second.refCount == 0 &&
-              !first_candidate.second.hasDedicatedQueue_;
+              first_candidate.second.refCount == 0 && !first_candidate.second.hasDedicatedQueue_;
           bool second_is_unshared =
-              second_candidate.second.refCount == 0 &&
-              !second_candidate.second.hasDedicatedQueue_;
+              second_candidate.second.refCount == 0 && !second_candidate.second.hasDedicatedQueue_;
           if (first_is_unshared != second_is_unshared) return first_is_unshared;
 
           if (mode >= 1) {
@@ -3579,15 +3579,14 @@ hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
         });
 
     lowest->second.refCount++;
-    ClPrint(amd::LOG_INFO, amd::LOG_QUEUE,
-            "Selected queue (mode=%u): %p refCount: %d, depth: %lu, metric: %lu, pipe: %d%s%s",
-            mode, lowest->first->base_address, lowest->second.refCount,
-            QueueInfo::GetHwQueueDepth(lowest->first),
-            lowest->second.GetLoadMetric(lowest->first, mode),
-            pipe_dist ? (lowest->first->id % num_pipes) : -1,
-            force_reuse ? " (forced)" : "",
-            (excluded_ids && excluded_ids->count(lowest->first->id) > 0)
-                ? " (excluded-fallback)" : "");
+    ClPrint(
+        amd::LOG_INFO, amd::LOG_QUEUE,
+        "Selected queue (mode=%u): %p refCount: %d, depth: %lu, metric: %lu, pipe: %d%s%s", mode,
+        lowest->first->base_address, lowest->second.refCount,
+        QueueInfo::GetHwQueueDepth(lowest->first),
+        lowest->second.GetLoadMetric(lowest->first, mode),
+        pipe_dist ? (lowest->first->id % num_pipes) : -1, force_reuse ? " (forced)" : "",
+        (excluded_ids && excluded_ids->count(lowest->first->id) > 0) ? " (excluded-fallback)" : "");
     return lowest->first;
   }
   return nullptr;
@@ -3598,8 +3597,8 @@ hsa_queue_t* Device::AcquireActiveQueue(amd::CommandQueue::Priority priority,
                                         hsa_queue_t* preferred,
                                         const std::unordered_set<uint64_t>* excluded_ids) {
   uint32_t queue_size = ROC_AQL_QUEUE_SIZE;
-  auto queue = acquireQueue(queue_size, false, std::vector<uint32_t>{},
-                            priority, true, false, preferred, excluded_ids);
+  auto queue = acquireQueue(queue_size, false, std::vector<uint32_t>{}, priority, true, false,
+                            preferred, excluded_ids);
   return queue;
 }
 
@@ -3643,7 +3642,7 @@ hsa_queue_t* Device::acquireQueue(uint32_t queue_size_hint, bool coop_queue,
     qIndex = QueuePriority::Normal;
   }
 
-  { // Lock
+  {  // Lock
     amd::ScopedLock l(active_queue_access_);
 
     assert(queuePool_[QueuePriority::Low].size() <= settings().max_hw_queues_ ||
@@ -3675,7 +3674,7 @@ hsa_queue_t* Device::acquireQueue(uint32_t queue_size_hint, bool coop_queue,
         return queue;
       }
     }
-  } // Lock release
+  }  // Lock release
 
   // Create a new queue.
   uint32_t queue_max_packets = 0;
@@ -3749,8 +3748,8 @@ hsa_queue_t* Device::acquireQueue(uint32_t queue_size_hint, bool coop_queue,
   desc.engine.compute.type = queue_type;
   desc.engine.compute.private_segment_size = HSA_AMD_PRIVATE_SEGMENT_SIZE_DEFAULT;
   if (device_mem_ring_buf) {
-    desc.flags = static_cast<hsa_amd_queue_create_flag_t>(
-        desc.flags | HSA_AMD_QUEUE_CREATE_DEVICE_MEM_RING_BUF);
+    desc.flags = static_cast<hsa_amd_queue_create_flag_t>(desc.flags |
+                                                          HSA_AMD_QUEUE_CREATE_DEVICE_MEM_RING_BUF);
   }
   if (!final_mask.empty()) {
     desc.engine.compute.cu_mask_count = static_cast<uint32_t>(final_mask.size() * 32);
@@ -3801,10 +3800,10 @@ hsa_queue_t* Device::acquireQueue(uint32_t queue_size_hint, bool coop_queue,
 
   if (!metadata_version_queried_) {
     uint8_t major = 0, minor = 0;
-    hsa_amd_queue_get_info(queue,
-        HSA_AMD_QUEUE_INFO_PREFETCH_METADATA_DISPATCH_PKT_VERSION_MAJOR, &major);
-    hsa_amd_queue_get_info(queue,
-        HSA_AMD_QUEUE_INFO_PREFETCH_METADATA_DISPATCH_PKT_VERSION_MINOR, &minor);
+    hsa_amd_queue_get_info(queue, HSA_AMD_QUEUE_INFO_PREFETCH_METADATA_DISPATCH_PKT_VERSION_MAJOR,
+                           &major);
+    hsa_amd_queue_get_info(queue, HSA_AMD_QUEUE_INFO_PREFETCH_METADATA_DISPATCH_PKT_VERSION_MINOR,
+                           &minor);
     if (major < (1 << 3) && minor < (1 << 5)) {
       metadata_version_header_ =
           (static_cast<uint32_t>(major) << HSA_AMD_METADATA_PACKET_HEADER_VERSION_MAJOR) |
@@ -3944,7 +3943,8 @@ void Device::DrainDeferredQueueDestroys() {
     pending.swap(deferredQueueDestroy_);
   }
   for (hsa_queue_t* queue : pending) {
-    ClPrint(amd::LOG_INFO, amd::LOG_QUEUE, "Deleting deferred hardware queue %p", queue->base_address);
+    ClPrint(amd::LOG_INFO, amd::LOG_QUEUE, "Deleting deferred hardware queue %p",
+            queue->base_address);
     Hsa::queue_destroy(queue);
   }
 }
@@ -3972,8 +3972,8 @@ bool Device::findLinkInfo(const hsa_amd_memory_pool_t& pool,
       bkendDevice_, pool, HSA_AMD_AGENT_MEMORY_POOL_INFO_NUM_LINK_HOPS, &hops);
 
   if (hsa_status != HSA_STATUS_SUCCESS) {
-    ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM,
-             "Cannot get hops info, hsa failed with status: %d", hsa_status);
+    ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM, "Cannot get hops info, hsa failed with status: %d",
+            hsa_status);
     return false;
   }
 
@@ -4007,8 +4007,8 @@ bool Device::findLinkInfo(const hsa_amd_memory_pool_t& pool,
           break;
         }
         default: {
-          ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM,
-                   "Invalid LinkAttribute: %d ", link_attr.first);
+          ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM, "Invalid LinkAttribute: %d ",
+                  link_attr.first);
           return false;
         }
       }
@@ -4023,7 +4023,7 @@ bool Device::findLinkInfo(const hsa_amd_memory_pool_t& pool,
 
   if (hsa_status != HSA_STATUS_SUCCESS) {
     ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM,
-             "Cannot retrieve link info, hsa failed with status: %d", hsa_status);
+            "Cannot retrieve link info, hsa failed with status: %d", hsa_status);
     return false;
   }
 
@@ -4060,8 +4060,7 @@ bool Device::findLinkInfo(const hsa_amd_memory_pool_t& pool,
         break;
       }
       default: {
-        ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM,
-                 "Invalid LinkAttribute: %d ", link_attr.first);
+        ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM, "Invalid LinkAttribute: %d ", link_attr.first);
         return false;
       }
     }
@@ -4095,9 +4094,9 @@ void Device::getGlobalCUMask(std::string_view cuMaskStr) {
       std::string_view temp =
           cuMaskStr.substr(std::max(0, end - numCharToRead), std::min(numCharToRead, end));
       end -= numCharToRead;
-      char *endOfConverted = nullptr;
+      char* endOfConverted = nullptr;
       unsigned long ul = std::strtoul(temp.data(), &endOfConverted, 16);
-      if (endOfConverted == temp.data()) { // no conversion could be performed
+      if (endOfConverted == temp.data()) {  // no conversion could be performed
         info_.globalCUMask_ = {};
         availCUs = 0;
         break;
@@ -4159,16 +4158,14 @@ hsa_status_t Device::BackendErrorCallBackHandler(const hsa_amd_event_t* event, v
           roc::VirtualGPU* vgpu = reinterpret_cast<roc::VirtualGPU*>(it);
           bool faulted = false;
           if (vgpu->gpu_queue() != nullptr &&
-              hsa_amd_queue_get_info(vgpu->gpu_queue(),
-                                     HSA_AMD_QUEUE_INFO_VM_FAULT_STATUS,
+              hsa_amd_queue_get_info(vgpu->gpu_queue(), HSA_AMD_QUEUE_INFO_VM_FAULT_STATUS,
                                      &faulted) == HSA_STATUS_SUCCESS &&
               faulted) {
             std::string kernelName = vgpu->AnalyzeAqlQueue();
             const char* kname = kernelName.c_str();
             ClPrint(amd::LOG_NONE, amd::LOG_ALWAYS,
-                    "[%sGPU index: %u, faulting addr: 0x%" PRIx64 ", kernel: %s]",
-                    host_tag.c_str(), roc_dev->index(),
-                    event->memory_fault.virtual_address, kname);
+                    "[%sGPU index: %u, faulting addr: 0x%" PRIx64 ", kernel: %s]", host_tag.c_str(),
+                    roc_dev->index(), event->memory_fault.virtual_address, kname);
           }
         }
       }
@@ -4311,9 +4308,7 @@ bool Device::CreateSignals(uint32_t count, hsa_signal_value_t initial_value, uin
 }
 
 // ================================================================================================
-void Device::DestroyHwEvent(void* hw_event) const {
-  ReleaseGlobalSignal(hw_event);
-}
+void Device::DestroyHwEvent(void* hw_event) const { ReleaseGlobalSignal(hw_event); }
 
 // ================================================================================================
 bool Device::AcquireHwEvents(int count, std::vector<void*>& hw_events) const {
@@ -4410,8 +4405,7 @@ void Device::QuiesceHwEvents(const std::vector<void*>& hw_events) const {
 // ================================================================================================
 uint8_t* Device::CreateBarrierPacket(int num_deps) const {
   static constexpr uint16_t kBarrierNopHeader =
-      (HSA_PACKET_TYPE_BARRIER_AND << HSA_PACKET_HEADER_TYPE) |
-      (1 << HSA_PACKET_HEADER_BARRIER) |
+      (HSA_PACKET_TYPE_BARRIER_AND << HSA_PACKET_HEADER_TYPE) | (1 << HSA_PACKET_HEADER_BARRIER) |
       (HSA_FENCE_SCOPE_NONE << HSA_PACKET_HEADER_ACQUIRE_FENCE_SCOPE) |
       (HSA_FENCE_SCOPE_NONE << HSA_PACKET_HEADER_RELEASE_FENCE_SCOPE);
 
@@ -4561,13 +4555,12 @@ void Device::HiddenHeapInit(const VirtualGPU& gpu) {
 
 // ================================================================================================
 uint32_t Device::SdmaEngineAllocator::AllocateEngine(VirtualGPU* vgpu, HwQueueEngine engine_type,
-                                                      hsa_agent_t peerAgent, hsa_agent_t copyAgent) {
+                                                     hsa_agent_t peerAgent, hsa_agent_t copyAgent) {
   std::scoped_lock lock(lock_);
 
   // Get valid engine mask based on operation type (read vs write)
-  uint32_t validEngineMask = (engine_type == HwQueueEngine::SdmaD2H)
-                              ? device_.maxSdmaReadMask_
-                              : device_.maxSdmaWriteMask_;
+  uint32_t validEngineMask = (engine_type == HwQueueEngine::SdmaD2H) ? device_.maxSdmaReadMask_
+                                                                     : device_.maxSdmaWriteMask_;
 
   // Query HSA for engine status and preferences
   uint32_t freeEngineMask = 0;
@@ -4658,8 +4651,7 @@ uint32_t Device::SdmaEngineAllocator::AllocateEngine(VirtualGPU* vgpu, HwQueueEn
       for (uint32_t mask = selection_mask; mask != 0; mask &= mask - 1) {
         ++engine_count;
       }
-      uint32_t slot =
-          next_rr_engine_.fetch_add(1, std::memory_order_relaxed) % engine_count;
+      uint32_t slot = next_rr_engine_.fetch_add(1, std::memory_order_relaxed) % engine_count;
       // Select the set bit at the zero-based slot index, starting from the least significant bit.
       while (slot != 0) {
         selection_mask &= selection_mask - 1;
@@ -4676,8 +4668,7 @@ uint32_t Device::SdmaEngineAllocator::AllocateEngine(VirtualGPU* vgpu, HwQueueEn
 
   if (candidate_mask == 0) {
     ClPrint(amd::LOG_WARNING, amd::LOG_COPY,
-            "No candidate SDMA engines for VirtualGPU %p, engine_type=%d",
-            vgpu, engine_type);
+            "No candidate SDMA engines for VirtualGPU %p, engine_type=%d", vgpu, engine_type);
     return 0;
   }
 
@@ -4690,8 +4681,8 @@ uint32_t Device::SdmaEngineAllocator::AllocateEngine(VirtualGPU* vgpu, HwQueueEn
   ClPrint(amd::LOG_INFO, amd::LOG_COPY,
           "Assigned SDMA engine to VirtualGPU %p: mask=0x%x, engine_type=%d, "
           "valid_mask=0x%x, preferred_mask=0x%x, allocated_mask=0x%x, is_inter_gpu=%d",
-          vgpu, selected_mask, engine_type, validEngineMask, preferredMask,
-          allocated_mask, is_inter_gpu);
+          vgpu, selected_mask, engine_type, validEngineMask, preferredMask, allocated_mask,
+          is_inter_gpu);
 
   return selected_mask;
 }
@@ -4702,8 +4693,7 @@ void Device::SdmaEngineAllocator::ReleaseEngine(VirtualGPU* vgpu) {
 
   auto it = vgpu_to_engine_.find(vgpu);
   if (it != vgpu_to_engine_.end()) {
-    ClPrint(amd::LOG_DEBUG, amd::LOG_COPY,
-            "Released SDMA engine for VirtualGPU %p: mask=0x%x",
+    ClPrint(amd::LOG_DEBUG, amd::LOG_COPY, "Released SDMA engine for VirtualGPU %p: mask=0x%x",
             vgpu, it->second);
     vgpu_to_engine_.erase(it);
   }
@@ -4730,11 +4720,11 @@ void Device::RemoveKernel(Kernel& gpuKernel) const {
 // ================================================================================================
 ProfilingSignal::~ProfilingSignal() {
   if (signal_.handle != 0) {
-    if (Hsa::signal_load_relaxed(signal_) > 0
-        && !(HIP_SKIP_ABORT_ON_GPU_ERROR && amd::Device::IsGPUInError())) {
+    if (Hsa::signal_load_relaxed(signal_) > 0 &&
+        !(HIP_SKIP_ABORT_ON_GPU_ERROR && amd::Device::IsGPUInError())) {
       LogError("Runtime shouldn't destroy a signal that is still busy!");
       if (Hsa::signal_wait_scacquire(signal_, HSA_SIGNAL_CONDITION_LT, kInitSignalValueOne,
-                                    kUnlimitedWait, HSA_WAIT_STATE_BLOCKED) != 0) {
+                                     kUnlimitedWait, HSA_WAIT_STATE_BLOCKED) != 0) {
       }
     }
     Hsa::signal_destroy(signal_);
@@ -4810,15 +4800,15 @@ void callbackQueue(hsa_status_t status, hsa_queue_t* queue, void* data) {
       size_t global_available_mem = 0;
       if (HSA_STATUS_SUCCESS !=
           Hsa::agent_get_info(dev->getBackendDevice(),
-                             static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_MEMORY_AVAIL),
-                             &global_available_mem)) {
+                              static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_MEMORY_AVAIL),
+                              &global_available_mem)) {
         LogError("HSA_AMD_AGENT_INFO_MEMORY_AVAIL query failed.");
       }
       ClPrint(amd::LOG_NONE, amd::LOG_ALWAYS,
               "Callback: Queue %p Aborting with error : %s Code: 0x%x Available Free mem : %zu MB"
               " [%sGPU index: %u, kernel: %s]",
-              queue->base_address, errorMsg, status, global_available_mem / Mi,
-              host_tag.c_str(), dev->index(), kname);
+              queue->base_address, errorMsg, status, global_available_mem / Mi, host_tag.c_str(),
+              dev->index(), kname);
     } else {
       ClPrint(amd::LOG_NONE, amd::LOG_ALWAYS,
               "Callback: Queue %p aborting with error : %s code: 0x%x"
@@ -4835,10 +4825,9 @@ void callbackQueue(hsa_status_t status, hsa_queue_t* queue, void* data) {
     // Treat it as recoverable rather than aborting.
     const bool invalid_dispatch =
         (status == (hsa_status_t)HSA_STATUS_ERROR_INVALID_DISPATCH_PARAMETERS);
-    const bool should_abort =
-      (is_oom || invalid_dispatch)
-        ? !HIP_SKIP_ABORT_ON_GPU_ERROR
-        : (amd::Os::DumpCoreFile() || !HIP_SKIP_ABORT_ON_GPU_ERROR);
+    const bool should_abort = (is_oom || invalid_dispatch)
+                                  ? !HIP_SKIP_ABORT_ON_GPU_ERROR
+                                  : (amd::Os::DumpCoreFile() || !HIP_SKIP_ABORT_ON_GPU_ERROR);
 
     if (should_abort) {
       abort();
