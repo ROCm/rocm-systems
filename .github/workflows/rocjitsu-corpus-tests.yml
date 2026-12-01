@@ -34,8 +34,8 @@ on:
         required: true
       vulkan_corpus_ref:
         description: "Branch, tag, or SHA used by the Vulkan CTS tests"
-        # Last updated on 2026/11/30.
-        default: "407f88269cbc891a6f8ef314fd73ab8aad49d0f9"
+        # Last updated on 2026/12/01.
+        default: "263ddeb038a37e3b29afea46aee0871759ce7f60"
         required: true
 
 concurrency:
@@ -53,7 +53,7 @@ env:
   ROCJITSU_BUILD_DIR: ${{ github.workspace }}/build
   ROCJITSU_CORPUS_DIR: ${{ github.workspace }}/rocjitsu-test-corpus
   ROCJITSU_VULKAN_CORPUS_DIR: ${{ github.workspace }}/rocjitsu-vulkan-corpus
-  ROCJITSU_VULKAN_CORPUS_REF: 407f88269cbc891a6f8ef314fd73ab8aad49d0f9
+  ROCJITSU_VULKAN_CORPUS_REF: 263ddeb038a37e3b29afea46aee0871759ce7f60
   ROCJITSU_DBT_VENV: ${{ github.workspace }}/gfx1250-dbt-venv-${{ github.run_id }}-${{ github.run_attempt }}
   ROCJITSU_HSACO_CORPUS: ${{ github.workspace }}/gfx1250-packaged-hsacos-${{ github.run_id }}-${{ github.run_attempt }}
   # Pins HIP, race, file-limit, and DBT tests; keep equal to the corpus_ref default.
@@ -258,13 +258,17 @@ jobs:
           CPUS="$(nproc)"
           CORPUS_WORKERS=$(( CPUS / ROCJITSU_CPU_THREAD_BUDGET ))
           (( CORPUS_WORKERS > 0 )) || CORPUS_WORKERS=1
+          # Vulkan CTS runs independent cases faster with two simulator
+          # execution threads per worker.
+          VULKAN_WORKERS=$(( CPUS / 2 ))
+          (( VULKAN_WORKERS > 0 )) || VULKAN_WORKERS=1
           # The GCC DBT lane allows 8 GiB per translation; 64 workers leave
           # memory headroom on the pool's 768 GiB runners.
           DBT_WORKERS=$(( CPUS < 64 ? CPUS : 64 ))
           {
             echo "ROCJITSU_CORPUS_WORKERS=${CORPUS_WORKERS}"
-            echo "VULKAN_CTS_WORKERS=${CORPUS_WORKERS}"
-            echo "VULKAN_CTS_CPU_BUDGET=$(( CORPUS_WORKERS * ROCJITSU_CPU_THREAD_BUDGET ))"
+            echo "VULKAN_CTS_WORKERS=${VULKAN_WORKERS}"
+            echo "VULKAN_CTS_CPU_BUDGET=${CPUS}"
             echo "DBT_WORKERS=${DBT_WORKERS}"
           } >> "${GITHUB_ENV}"
           echo "CPUs: ${CPUS}; corpus workers: ${CORPUS_WORKERS}; simulator execution threads: ${ROCJITSU_CPU_THREAD_BUDGET}; DBT workers: ${DBT_WORKERS}"
@@ -1018,8 +1022,8 @@ jobs:
           sha256sum --check --ignore-missing SHA256SUMS
           tar -xzf vulkan-cts-linux-x64.tar.gz
 
-      # Allow runner headroom for the full compute/buffer selection.
-      - name: Run Vulkan compute and buffer CTS on RDNA3
+      # Allow runner headroom for the qualified compute and image selections.
+      - name: Run Vulkan compute, texel-buffer, and storage-image CTS on RDNA3
         if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' && steps.prepare_vulkan_cts.outcome == 'success' }}
         timeout-minutes: 30
         shell: bash
@@ -1035,7 +1039,7 @@ jobs:
           ROCJITSU_CORPUS_DIR: ${{ env.ROCJITSU_VULKAN_CORPUS_DIR }}
         run: bash "${ROCJITSU_SOURCE_DIR}/tests/corpus/run-vulkan-cts.sh" gfx1151 --case ci
 
-      - name: Run Vulkan compute and buffer CTS on RDNA4
+      - name: Run Vulkan compute, texel-buffer, and storage-image CTS on RDNA4
         if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' && steps.prepare_vulkan_cts.outcome == 'success' }}
         timeout-minutes: 30
         shell: bash

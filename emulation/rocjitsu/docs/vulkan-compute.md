@@ -27,10 +27,9 @@ from a build with the Vulkan runtime driver and SPIR-V compiler backend enabled.
 Compare individual test results as well as suite results: an additional skipped
 case does not establish parity.
 
-The release corpus workflow runs selected Vulkan CTS compute and texel-buffer
-cases on all three targets. Strix Halo also runs qualified storage-image CTS
-cases. See the
-[corpus test guide](../tests/corpus/README.md#vulkan-compute-and-buffer-cts)
+The release corpus workflow runs qualified Vulkan CTS compute, texel-buffer,
+and storage-image cases on all three targets. See the
+[corpus test guide](../tests/corpus/README.md#vulkan-compute-texel-buffer-and-storage-image-cts)
 for a local smoke command using the same runner and dependencies as CI.
 
 ## Scope and limitations
@@ -41,7 +40,7 @@ The Vulkan compute and texel-buffer CTS selection has been validated on W7900
 Launch regressions cover RDNA1/2/3/3.5/4. RDNA1/2 CTS coverage is partial.
 
 Texel-buffer loads, stores and atomics use the buffer instruction path, including
-packed format conversion. Strix Halo's storage-image selection exercises image
+packed format conversion. The storage-image selection exercises image
 atomics, size queries, and a subset of loads and stores. Graphics rendering,
 display, SDMA command streams, and general Vulkan conformance remain outside
 this selection.

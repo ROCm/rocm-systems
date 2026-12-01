@@ -151,13 +151,13 @@ by the corpus SDK nightly.
 `rocblas_sgemm::square_64x64` is excluded because the pinned ROCm SDK kernel
 reads a scalar-memory result after a nonzero KMCNT wait.
 
-## Vulkan compute and buffer CTS
+## Vulkan compute, texel-buffer, and storage-image CTS
 
 The release configuration runs the corpus's opt-in `vulkan` suite separately on
 `gfx1100` (RDNA3), `gfx1151` (RDNA3.5, Strix Halo), and `gfx1201` (RDNA4).
 It installs Mesa RADV and libdrm in the job container and downloads the pinned
-headless Vulkan CTS. The shared CI inventory contains 735 compute and 2,543
-texel-buffer cases. Strix Halo also runs its qualified compute and
+headless Vulkan CTS. Each CI lane runs the base selection of 735 compute and
+2,543 texel-buffer cases plus its qualified selection of additional compute and
 storage-image cases. Twelve maximum-workgroup/LDS stress cases remain
 available for local runs. All three targets run
 in the main corpus workflow's release configuration, after the HIP, DBT, and
