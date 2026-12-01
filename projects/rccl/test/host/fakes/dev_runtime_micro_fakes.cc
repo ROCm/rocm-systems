@@ -500,12 +500,22 @@ ncclResult_t symBindTeamLe(struct ncclComm* comm, struct ncclDevrMemory* mem, nc
 }
 ASSERT_HOOK_MATCHES_PROD(g_devrSymBindTeamLe, symBindTeamLe);
 ncclResult_t symUnbindTeamLe(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId) { return ncclSuccess; }
-ncclResult_t symTeamObtainUcLe(struct ncclComm*, struct ncclDevrTeam*, struct ncclDevrState*, bool*, bool) {
+static ncclResult_t DefaultSymTeamObtainLe(struct ncclComm*, struct ncclDevrTeam*, struct ncclDevrState*, bool*,
+                                           bool) {
   return ncclSuccess;
 }
-ncclResult_t symTeamObtainMcLe(struct ncclComm*, struct ncclDevrTeam*, struct ncclDevrState*, bool*, bool) {
-  return ncclSuccess;
+DevrSymTeamObtainLeFn g_devrSymTeamObtainUcLe = DefaultSymTeamObtainLe;
+DevrSymTeamObtainLeFn g_devrSymTeamObtainMcLe = DefaultSymTeamObtainLe;
+ncclResult_t symTeamObtainUcLe(struct ncclComm* comm, struct ncclDevrTeam* t, struct ncclDevrState* devr,
+                               bool* needBarrier, bool counted) {
+  return g_devrSymTeamObtainUcLe(comm, t, devr, needBarrier, counted);
 }
+ncclResult_t symTeamObtainMcLe(struct ncclComm* comm, struct ncclDevrTeam* t, struct ncclDevrState* devr,
+                               bool* needBarrier, bool counted) {
+  return g_devrSymTeamObtainMcLe(comm, t, devr, needBarrier, counted);
+}
+ASSERT_HOOK_MATCHES_PROD(g_devrSymTeamObtainUcLe, symTeamObtainUcLe);
+ASSERT_HOOK_MATCHES_PROD(g_devrSymTeamObtainMcLe, symTeamObtainMcLe);
 
 // ---------------------------------------------------------------------------
 // Barrier requirement builders (host variants).
@@ -583,6 +593,8 @@ void ResetDevRuntimeMicroFakes() {
   ResetNcclDeviceCoreFakes();
   g_devrComputeCftSizes                         = DefaultComputeCftSizes;
   g_devrSymBindTeamLe                           = DefaultSymBindTeamLe;
+  g_devrSymTeamObtainUcLe                       = DefaultSymTeamObtainLe;
+  g_devrSymTeamObtainMcLe                       = DefaultSymTeamObtainLe;
   g_devrNcclCommRegister                        = DefaultCommRegister;
   g_devrNcclCommDeregister                      = DefaultCommDeregister;
   g_devrRmaProxyDeregister                      = DefaultRmaProxyDeregister;

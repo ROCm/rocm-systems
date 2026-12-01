@@ -97,6 +97,15 @@ extern std::function<ncclResult_t(struct ncclComm*, int* /*cftSize*/, int* /*cft
 // symBindTeamLe (real in cft_dev_runtime.cc); defaults to success.
 extern std::function<ncclResult_t(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId)> g_devrSymBindTeamLe;
 
+// symTeamObtainUcLe / symTeamObtainMcLe create the CFT logical endpoints for a team. The last
+// argument is `counted`, which picks the counted or uncounted slot. Defaults succeed without
+// touching the team; hook them to observe which slot symTeamObtain asks for.
+using DevrSymTeamObtainLeFn = std::function<ncclResult_t(struct ncclComm*, struct ncclDevrTeam*,
+                                                         struct ncclDevrState*, bool* /*needBarrier*/,
+                                                         bool /*counted*/)>;
+extern DevrSymTeamObtainLeFn g_devrSymTeamObtainUcLe;
+extern DevrSymTeamObtainLeFn g_devrSymTeamObtainMcLe;
+
 extern std::function<ncclResult_t(struct ncclComm*)> g_devrRmaProxyConnectOnce;
 extern std::function<ncclResult_t(struct ncclComm*, void*, size_t, void*[NCCL_GIN_MAX_CONNECTIONS])>
     g_devrRmaProxyRegister;
