@@ -70,10 +70,50 @@ struct Gpu0 {
 
 constexpr int64_t kHzPerMHz = 1000000;
 
+// The knobs the fake reads, except RDC_FAKE_LOG and RDC_FAKE_ARM, which name files:
+// a test has no reason to point the fake at a file. A misspelled knob fails the test
+// instead of being ignored.
+constexpr const char* kKnobs[] = {
+    "RDC_FAKE_COUNTER_RESET",
+    "RDC_FAKE_CPER_AFID",
+    "RDC_FAKE_CPER_BYTES",
+    "RDC_FAKE_CPER_COUNT",
+    "RDC_FAKE_CPER_LENGTH",
+    "RDC_FAKE_DELAY_MS",
+    "RDC_FAKE_EVENTS",
+    "RDC_FAKE_EVENT_WAIT_MS",
+    "RDC_FAKE_FAIL",
+    "RDC_FAKE_FAIL_ONCE",
+    "RDC_FAKE_GFXCLK_HOLES",
+    "RDC_FAKE_GFXCLKS",
+    "RDC_FAKE_GPUS",
+    "RDC_FAKE_HIVES",
+    "RDC_FAKE_LONG_STRINGS",
+    "RDC_FAKE_NUM_FREQ",
+    "RDC_FAKE_PARTITIONS",
+    "RDC_FAKE_POISON",
+    "RDC_FAKE_PROCS",
+    "RDC_FAKE_PROCS_GROW",
+    "RDC_FAKE_SENTINEL",
+    "RDC_FAKE_UNFILLED",
+    "RDC_FAKE_VERSION_BUILD_NULL",
+};
+
+bool is_knob(const std::string& name) {
+  for (const char* knob : kKnobs) {
+    if (name == knob) return true;
+  }
+  return false;
+}
+
 // Runs body with an AMD SMI session and a fetcher, in a child process whose fake
 // has only these knobs. The test fails unless the child exits 0; a failure of its
 // own, not one the test had before, makes it exit 1.
 void with_fake(const Knobs& knobs, const std::function<void(RdcMetricFetcherImpl&)>& body) {
+  for (const auto& knob : knobs) {
+    ASSERT_TRUE(is_knob(knob.first))
+        << "with_fake: not a fake knob (add it to kKnobs): " << knob.first;
+  }
   const ::testing::TestResult& result =
       *::testing::UnitTest::GetInstance()->current_test_info()->result();
   const int parts_before = result.total_part_count();
