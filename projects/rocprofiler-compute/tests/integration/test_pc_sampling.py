@@ -486,7 +486,7 @@ def test_pc_sampling_with_sol_block(
     assert code == 0
 
     captured = capsys.readouterr()
-    assert "2.1 System Speed-of-Light" in captured.out
+    assert "2.1 GPU Speed-of-Light" in captured.out
     assert "21. PC Sampling" in captured.out
     # A PC sampling column header only renders when the table has rows.
     assert "active_thread_percent" in captured.out
