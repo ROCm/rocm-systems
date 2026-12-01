@@ -14,6 +14,7 @@
 #include "rocjitsu/vm/amdgpu/coalesced_lane_runs.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/indexed_ds_bounds.h"
 #include "rocjitsu/vm/amdgpu/l1_scalar_cache.h"
@@ -1357,6 +1358,9 @@ read_translated_with_peer_cache(TranslatedMemoryProgress &progress, uint32_t pro
                                 uint64_t address, std::span<std::byte> bytes,
                                 const MemoryPipeline::PeerCacheReadHandler &peer_cache_read) {
   assert(progress.access.has_value());
+  if (!peer_cache_read) {
+    return progress.access->read(address, bytes, progress.completed_bytes, progress.transfer_token);
+  }
   const auto probeable_system_span = [&](uint64_t at, std::size_t size) {
     if (progress.peer_data_route) {
       return true;
@@ -1369,27 +1373,21 @@ read_translated_with_peer_cache(TranslatedMemoryProgress &progress, uint32_t pro
     return translated && translated.translation.domain == VmMemoryDomain::System &&
            translated.translation.contiguous_bytes >= size;
   };
-  if (peer_cache_read && progress.completed_bytes == 0 && !progress.transfer_token.pending() &&
+  if (progress.completed_bytes == 0 && !progress.transfer_token.pending() &&
       probeable_system_span(address, bytes.size()) &&
       peer_cache_read(process_id, *progress.access, address, bytes, nullptr)) {
     progress.completed_bytes = bytes.size();
     return VmAccessOutcome::Complete;
   }
 
-  const size_t previous_bytes = progress.completed_bytes;
-  const VmAccessOutcome outcome =
-      progress.access->read(address, bytes, progress.completed_bytes, progress.transfer_token);
-  if (peer_cache_read && progress.completed_bytes > previous_bytes) {
-    const std::optional<VmCompletedRead> completed_read =
-        progress.transfer_token.take_completed_read();
-    if (completed_read && (completed_read->peer_origin ||
-                           probeable_system_span(address + previous_bytes,
-                                                 progress.completed_bytes - previous_bytes))) {
-      std::span<std::byte> completed =
-          bytes.subspan(previous_bytes, progress.completed_bytes - previous_bytes);
-      (void)peer_cache_read(process_id, *progress.access, address + previous_bytes, completed,
-                            &*completed_read);
-    }
+  std::shared_ptr<const PendingCacheFill> fill;
+  const VmAccessOutcome outcome = progress.access->read_for_cache(
+      address, bytes, progress.completed_bytes, progress.transfer_token, fill);
+  if (fill) {
+    // A synchronous prefix may also have completed in this call.
+    const size_t start = progress.completed_bytes - fill->size;
+    (void)peer_cache_read(process_id, *progress.access, address + start,
+                          bytes.subspan(start, fill->size), fill.get());
   }
   return outcome;
 }

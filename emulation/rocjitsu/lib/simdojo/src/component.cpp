@@ -7,6 +7,13 @@
 
 namespace simdojo {
 
+Port::Port(std::string name, PortID port_id, Component *owner, PortDirection direction,
+           PortProtocol protocol)
+    : Node(std::move(name)), port_id_(port_id), owner_(owner), direction_(direction),
+      protocol_(protocol) {
+  set_parent(owner);
+}
+
 void Component::schedule_event(Event *event, Tick timestamp, std::unique_ptr<Message> message) {
   engine_->schedule_event(event, timestamp, std::move(message));
 }
