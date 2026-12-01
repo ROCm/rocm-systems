@@ -280,6 +280,8 @@ public:
 
 private:
   void indexLdsIntervals(EventId event);
+  void validateAccess(int addr, WaveId wave, int lane, int nBytes,
+                      MemoryOrderClass currentMemoryOrder, bool isWrite, uint8_t atomicBytes) const;
 
   /// A slot for one round. Closed slots keep their storage for reuse, since a
   /// workgroup typically has one or two rounds open at a time.
