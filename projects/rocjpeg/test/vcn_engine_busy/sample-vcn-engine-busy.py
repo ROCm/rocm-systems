@@ -63,6 +63,10 @@ spans several VCNs also gets a per-VCN breakdown. Unless --cores-per-vcn is give
 cores per VCN are worked out from the JPEG and VCN engine counts, and only when both rows have
 readings from slot 0 with no gaps.
 
+Exit status: 0 on success, 1 if no sample had a value, 2 for a usage or setup error or a
+--probe that finds nothing to sample. If the workload fails, the script exits with the
+workload's own exit code (128 + N if signal N killed it), after writing the CSV and summary.
+
 "engaged" means the engine's mean over the steady window exceeds --engaged-threshold.
 The steady window discards --warmup fraction at each end, so process start-up and teardown
 do not drag the mean down.
@@ -582,6 +586,16 @@ def main():
         if proc is not None and proc.poll() is None:
             proc.wait()
 
+    # --- workload exit status. A workload that failed makes this script fail as well,
+    # with the workload's own exit code (128 + N if signal N killed it, as shells report
+    # it), so a launcher or CI job notices a failed decode even though sampling worked.
+    # The CSV and summary are still written first.
+    failed = None
+    if proc is not None and proc.returncode:
+        rc = proc.returncode
+        failed = ((128 - rc, "workload was killed by signal %d" % -rc) if rc < 0
+                  else (rc, "workload exited with code %d" % rc))
+
     # --- summary. No rows means no sample had a value: say why, and replace an earlier
     # run's <out>.summary.txt so it cannot pass for this run's result.
     if not rows:
@@ -590,6 +604,9 @@ def main():
         if a.out:
             with open(a.out + ".summary.txt", "w") as f:
                 f.write(msg + "\n")
+        if failed:
+            print("warning: %s" % failed[1], file=sys.stderr)
+            return failed[0]
         return 1
 
     # span is the time of the last sample. Rows from one sample share t_rel, so the
@@ -684,6 +701,9 @@ def main():
             f.write(summary + "\n")
         p = os.path.abspath(a.out)
         print("\nwrote %s and %s.summary.txt" % (p, p), file=sys.stderr)
+    if failed:
+        print("warning: %s" % failed[1], file=sys.stderr)
+        return failed[0]
     return 0
 
 

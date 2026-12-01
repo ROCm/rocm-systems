@@ -64,3 +64,4 @@ A field that `amd-smi` does not print, or prints only as `N/A`, is left out.
 - **CSV** (`--out`, or stdout): one row per engine per sample, `t_rel,xcp,block,engine,busy`. The `xcp` column appears only when `amd-smi` reports XCP partitions; on Navi the header is `t_rel,block,engine,busy`.
 - **Summary** (stderr, and `<out>.summary.txt`): the sample count, achieved rate, steady window and engaged threshold, then for each block (and XCP): engines engaged, mean busy of the engaged engines, peak, and each engine's mean. A JPEG row that spans several VCNs also gets a per-VCN breakdown.
 - **Raw `amd-smi` output** (`<out>.amdsmi-dump.txt`): written when a sample yields nothing usable, for diagnosis.
+- **Exit status**: 0 on success, 1 if no sample had a value, 2 for a usage or setup error or a `--probe` that finds nothing to sample. If the workload fails, the script exits with the workload's own exit code (128 + N if signal N killed it), after writing the CSV and summary.
