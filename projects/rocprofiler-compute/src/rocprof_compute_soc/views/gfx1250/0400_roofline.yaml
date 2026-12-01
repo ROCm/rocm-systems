@@ -54,4 +54,6 @@ tables:
     label: AI L2
   - metric: gl0.ai
     label: AI L0
+  - metric: lds.ai
+    label: AI LDS
   - metric: compute.total_flops
