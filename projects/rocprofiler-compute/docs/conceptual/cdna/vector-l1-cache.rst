@@ -46,7 +46,7 @@ Together, this complex is known as the vL1D, or Texture Cache per Pipe
    :alt: Performance model of the vL1D Cache on AMD Instinct
    :width: 800
 
-   Performance model of the vL1D Cache on AMD Instinct MI-Series GPUs.
+   Performance model of the vL1D Cache on AMD Instinct™ MI-Series GPUs.
 
 .. _vl1d-sol:
 

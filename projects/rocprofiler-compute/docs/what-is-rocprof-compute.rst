@@ -246,7 +246,7 @@ Roofline micro-benchmark support varies by :ref:`SoC family <def-soc>` independe
      - Counters / SOL support
      - Roofline support
      - Notes
-   * - AMD Instinct™ MI350 Series (CDNA4, gfx950)
+   * - AMD Instinct MI350 Series (CDNA4, gfx950)
      - ✅
      - ✅
      - Full feature support; MI350P support introduced in ROCm Compute Profiler 3.6.0.
