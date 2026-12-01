@@ -308,8 +308,8 @@ class DdaAlltoallFabricPushMicrotest : public ::testing::Test {
   ncclComm& comm() { return mock_.comm; }
 
   // Push CVARs on top of their defaults (PUSH=1, PUSH_PEER=1, TDM=1, PUSH_PEER_PIECES=0, PUSH_PEER_DRAIN=-1).
-  // TDM_PEERS_IN_FLIGHT reads 0 unless listed, so older rows keep the default kernel; ParamOverride({}) is the default.
   void SetParams(std::initializer_list<std::pair<const char*, int64_t>> kv) {
+    // TDM_PEERS_IN_FLIGHT reads 0 unless listed, so older rows keep the default kernel.
     const auto listed = ParamOverride(kv);
     g_loadParam = [listed](const char* env, int64_t deft) {
       return listed(env, std::string(env) == "RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT" ? 0 : deft);

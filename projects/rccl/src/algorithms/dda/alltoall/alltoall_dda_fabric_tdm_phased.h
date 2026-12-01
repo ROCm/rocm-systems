@@ -47,8 +47,7 @@ __device__ __forceinline__ void ddaA2ATdmPhasedWaitEntry(FabricGpuBarrier& barri
   barrier.epochWaitPiece(barrier.epochFlagFrom(from), epoch - 2u, 0);
 }
 
-// One block of the peer-phased push. Arguments, grid, tiles, LDS windows and scratch slots match
-// ddaAllToAllFabricTdmPushPeer. Needs drain > 0 and epoch flags.
+// One block of the peer-phased push; arguments, grid, tiles, LDS and slots match ddaAllToAllFabricTdmPushPeer.
 template <int TileBytes, int UnrollPeers>
 __device__ __forceinline__ void ddaA2ATdmPushPeerPhasedBody(uint8_t* const* __restrict__ peerScratch,
                                                             uint8_t* __restrict__ recvbuff,
@@ -63,6 +62,7 @@ __device__ __forceinline__ void ddaA2ATdmPushPeerPhasedBody(uint8_t* const* __re
   uint8_t* window = ddaA2ATdmPhasedSmem + static_cast<size_t>(warp) * kDdaA2ATdmWindowBytes;
 
   const size_t nTiles = (bytesPerRank + TileBytes - 1) / TileBytes;
+  // Needs drain > 0 and epoch flags (the host rule checks both).
   const unsigned pushBlocks = static_cast<unsigned>(nRanks * blocksPerPeer);
   // Group 0 has the most phases. Every value this launch posts is at most epoch + 1 + span, below the next epoch.
   const unsigned span = static_cast<unsigned>(ddaA2ATdmPhases(nRanks, groups, 0)) * pieces;
@@ -77,8 +77,7 @@ __device__ __forceinline__ void ddaA2ATdmPushPeerPhasedBody(uint8_t* const* __re
   };
   auto pieceBegin = [&](size_t first, size_t stride, size_t p) { return first + p * perPiece * stride; };
 
-  // Deadlock-free with every block resident: drain blocks wait only for pieces, push blocks only for entries, and
-  // every push block posts its entries before its first wait.
+  // Deadlock-free if all blocks are resident: drains wait only for pieces, pushes only for entries posted up front.
   const FabricGpuBarrier::FlagType epoch = barrier.epochBegin();
   if (blockIdx.x >= pushBlocks) {
     // Drain block i of group g follows its phases, copying identities i, i + phases * drain, ... out of own scratch.
