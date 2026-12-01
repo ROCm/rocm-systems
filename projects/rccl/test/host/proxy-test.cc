@@ -2513,6 +2513,51 @@ TEST_F(ProxyServiceLoopMicrotest, Service_ServesAPeerUntilStopThenTearsEverythin
   EXPECT_TRUE(g_ncclOsSetAffinityMasks.empty());
 }
 
+// Records the fds of every poll() the unit makes (through libc_fakes' g_poll) and forwards to the real poll.
+struct SpyOnPoll {
+  std::vector<std::vector<int>> polled;
+  ScopedHook<int(struct pollfd*, nfds_t, int)> hook{g_poll, [this](struct pollfd* fds, nfds_t n, int timeout) {
+                                                      std::vector<int> v;
+                                                      for (nfds_t i = 0; i < n; i++) v.push_back(fds[i].fd);
+                                                      polled.push_back(std::move(v));
+                                                      return ::poll(fds, n, timeout);
+                                                    }};
+};
+
+// The service polls a dense list (listen socket plus live peers), not the whole connection table.
+// Reverting to poll(pollfds, maxProxyConnections + 1, ...) fails both tests below.
+TEST_F(ProxyServiceLoopMicrotest, Service_PollsOnlyTheListenSocketAndLivePeers) {
+  ps_.tpnRanks = 1;  // NCCL_MAX_PROXY_CONNECTIONS slots, far more than the one peer
+  SpyOnPoll spy;
+  Put(Connect(), (int)ncclProxyMsgStop);
+  ncclProxyService(&ps_);
+  ASSERT_GE(spy.polled.size(), 2u);
+  for (const auto& fds : spy.polled) {
+    EXPECT_LE(fds.size(), 2u);
+    for (int fd : fds) EXPECT_NE(fd, NCCL_INVALID_SOCKET);
+  }
+}
+
+TEST_F(ProxyServiceLoopMicrotest, Service_PollListIsCompactedAroundAClosedPeer) {
+  ps_.tpnRanks = 1;
+  SpyOnPoll spy;
+  int a = Connect();  // takes slot 0
+  int b = Connect();  // takes slot 1
+  Put(a, (int)ncclProxyMsgClose);  // frees slot 0 while slot 1 stays live
+  int closes = 0;
+  ScopedHook onClose(g_sock.onClose, [&](int) {
+    if (++closes == 1) Put(b, (int)ncclProxyMsgStop);
+  });
+  ncclProxyService(&ps_);
+  bool sawHole = false;
+  for (const auto& fds : spy.polled) {
+    EXPECT_LE(fds.size(), 3u);
+    for (int fd : fds) EXPECT_NE(fd, NCCL_INVALID_SOCKET);
+    sawHole |= fds.size() == 2;  // listen socket + b only
+  }
+  EXPECT_TRUE(sawHole);
+}
+
 TEST_F(ProxyServiceLoopMicrotest, Service_ClosedOrFailingPeersAreDroppedWhileOthersAreServed) {
   int quiet = Connect();             // forced closed once the service stops
   int closer = Connect();            // sends Close
