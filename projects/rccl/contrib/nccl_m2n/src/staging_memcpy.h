@@ -40,7 +40,12 @@ __host__ __device__ __forceinline__ void staging_copy_words(W* __restrict__ d, c
 }
 
 __host__ __device__ __forceinline__ uint32_t staging_funnel32(uint32_t lo, uint32_t hi, unsigned shift) {
+#if defined(__HIP_DEVICE_COMPILE__) && !defined(__GFX9__)
+  /* The 64-bit shift form costs wave32 PIPE kernels about 25 VGPRs at unroll 4. */
+  return __builtin_amdgcn_alignbit(hi, lo, shift);
+#else
   return (uint32_t)((((uint64_t)hi << 32) | lo) >> shift);
+#endif
 }
 
 /* Bytes [4 * WS + shift / 8, +16) of the 32-byte pair a:b; shift is 0, 8, 16 or 24. */
