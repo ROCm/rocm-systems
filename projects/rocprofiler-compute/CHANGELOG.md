@@ -38,6 +38,12 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 ### Resolved issues
 
+* Fixed roofline limiter detection misidentifying memory-bound kernels as compute-bound
+  when performance exceeded a memory ceiling. Affected kernels now show the correct
+  "Limited by Memory" label in the hover tooltip, report percent-of-roof against the
+  binding memory bandwidth, and reposition to the memory-level point in the "Limited by"
+  AI-axis view.
+
 * Fixed vL1D cache bandwidth on gfx942 and gfx950, which showed twice the actual
   value.
 
@@ -56,8 +62,6 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Fixed Wavefront Occupancy in the System Speed-of-Light panel on gfx1250, which counted wavefronts per CU but compared them with the peak of all CUs.
 
 * Fixed ML API trace analysis stopping with a `RecursionError` on models with deeply nested operator calls.
-
-* Fixed roofline limiter detection misidentifying memory-bound kernels as compute-bound when performance exceeded a memory ceiling.
 
 ### Upcoming changes
 
