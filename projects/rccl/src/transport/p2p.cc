@@ -341,7 +341,7 @@ static ncclResult_t p2pImportShareableBuffer(struct ncclComm* comm, int peer, si
     // cuMem API support
     CUdeviceptr dptr = 0;
     CUmemAllocationHandleType type = ncclCuMemHandleType;
-    CUmemGenericAllocationHandle handle;
+    CUmemGenericAllocationHandle handle{};
     ncclCuDesc* cuDesc = &ipcDesc->cuDesc;
     CUmemAllocationProp prop = {};
     size_t granularity = 0;
@@ -360,6 +360,7 @@ static ncclResult_t p2pImportShareableBuffer(struct ncclComm* comm, int peer, si
     ncclResult_t ret = ncclSuccess;
     // Some ROCm 7.14 runtimes read the imported fd only in cuMemSetAccess, so keep it open until then.
     ncclIpcFd fd = NCCL_INVALID_IPC_FD;
+    bool mapped = false;
     CUmemAccessDesc accessDesc = {};
     // Import and map the remote memory descriptor to the local GPU
     if (type == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
@@ -395,6 +396,7 @@ static ncclResult_t p2pImportShareableBuffer(struct ncclComm* comm, int peer, si
     }
     CUCHECKGOTO(cuMemAddressReserve(&dptr, size, /* alignment */ 0, /* addr */ 0, /* flags */ 0), ret, closeFd);
     CUCHECKGOTO(cuMemMap(dptr, size, /* offset */ 0, handle, /* flags */ 0), ret, closeFd);
+    mapped = true;
 
     TRACE(NCCL_P2P, "Imported shareable buffer size %zu handle %p dptr %p", size, (void*)(uintptr_t)handle,
           (void*)dptr);
@@ -406,7 +408,20 @@ static ncclResult_t p2pImportShareableBuffer(struct ncclComm* comm, int peer, si
     CUCHECKGOTO(cuMemSetAccess(dptr, size, &accessDesc, 1), ret, closeFd);
     TRACE(NCCL_P2P, "Set Access for %p size %zu on dev %d", (void*)dptr, size, accessDesc.location.id);
   closeFd:
-    if (fd != NCCL_INVALID_IPC_FD) SYSCHECK(ncclIpcFdClose(fd), "close");
+    if (fd != NCCL_INVALID_IPC_FD) {
+      int closeRet;
+      SYSCHECKSYNC(ncclIpcFdClose(fd), "close", closeRet);
+      if (closeRet == -1) {
+        WARN("Call to close failed: %s", strerror(errno));
+        // The mapping is not published or tracked, so a failed close must not leave it allocated.
+        if (mapped) {
+          CUCHECKIGNORE(cuMemUnmap(dptr, size));
+          CUCHECKIGNORE(cuMemAddressFree(dptr, size));
+          CUCHECKIGNORE(cuMemRelease(handle));
+        }
+        return ncclSystemError;
+      }
+    }
     NCCLCHECK(ret);
 
     *devMemPtr = (void*)dptr;

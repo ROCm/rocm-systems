@@ -5268,8 +5268,9 @@ TEST_F(P2pShareableBufferMicrotest,
 }
 
 // cuMem POSIX_FD arm, closing the converted fd fails: the fd stays open until
-// set-access, then the SYSCHECK(close(fd)) refuses because the converted handle
-// is not a valid fd, so the system error is propagated before tracking.
+// set-access, then close() refuses because the converted handle is not a valid
+// fd. The mapped VA, reservation, and imported handle are released, and the
+// system error is propagated before the buffer is published or tracked.
 TEST_F(P2pShareableBufferMicrotest,
        Import_CuMemPosixFdCloseFails_Propagates)
 {
@@ -5301,6 +5302,10 @@ TEST_F(P2pShareableBufferMicrotest,
     ScopedHook access(g_hipMemSetAccess,
         [](void*, std::size_t, const hipMemAccessDesc*,
            std::size_t) -> hipError_t { return hipSuccess; });
+    ScopedHook unmap(g_hipMemUnmap, [](void*, size_t) -> hipError_t { return hipSuccess; });
+    ScopedHook addressFree(g_hipMemAddressFree, [](void*, size_t) -> hipError_t { return hipSuccess; });
+    ScopedHook release(g_hipMemRelease,
+        [](hipMemGenericAllocationHandle_t) -> hipError_t { return hipSuccess; });
     ScopedHook track(g_memTrackImportFromPeer,
         [](struct ncclMemManager*, void*, size_t, hipMemGenericAllocationHandle_t,
            hipMemAllocationHandleType, ncclMemType_t, int, int,
@@ -5313,6 +5318,10 @@ TEST_F(P2pShareableBufferMicrotest,
 
     EXPECT_NE(r, ncclSuccess);
     EXPECT_EQ(access.calls, 1);
+    EXPECT_EQ(unmap.calls, 1);
+    EXPECT_EQ(addressFree.calls, 1);
+    EXPECT_EQ(release.calls, 1);
+    EXPECT_EQ(devMem_, nullptr);
 }
 
 // cuMem arm, address-reserve / map / set-access each fail in turn: the import
