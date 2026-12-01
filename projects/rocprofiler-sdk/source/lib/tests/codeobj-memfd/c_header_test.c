@@ -23,13 +23,31 @@
 #include <rocm_codeobj/rcmf_protocol.h>
 #include <rocprofiler-sdk-codeobj/memfd.h>
 
-_Static_assert(RCMF_MAX_URI_SIZE == RCMF_WIRE_MAX_URI_SIZE, "public and wire URI caps differ");
-_Static_assert(RCMF_FLAG_NO_BYTES == RCMF_WIRE_FLAG_NO_BYTES, "NO_BYTES flag differs");
-_Static_assert(RCMF_FLAG_URI_OMITTED == RCMF_WIRE_FLAG_URI_OMITTED, "URI flag differs");
-_Static_assert(RCMF_GAP_ARCHIVE == RCMF_WIRE_GAP_ARCHIVE, "archive GAP differs");
-_Static_assert(RCMF_GAP_DELIVERY == RCMF_WIRE_GAP_DELIVERY, "delivery GAP differs");
-_Static_assert(RCMF_GAP_COLLISION == RCMF_WIRE_GAP_COLLISION, "collision GAP differs");
-_Static_assert(RCMF_GAP_URI_OMITTED == RCMF_WIRE_GAP_URI, "URI GAP differs");
+enum
+{
+    public_uri_cap       = RCMF_MAX_URI_SIZE,
+    wire_uri_cap         = RCMF_WIRE_MAX_URI_SIZE,
+    public_no_bytes      = RCMF_FLAG_NO_BYTES,
+    wire_no_bytes        = RCMF_WIRE_FLAG_NO_BYTES,
+    public_uri_omitted   = RCMF_FLAG_URI_OMITTED,
+    wire_uri_omitted     = RCMF_WIRE_FLAG_URI_OMITTED,
+    public_archive_gap   = RCMF_GAP_ARCHIVE,
+    wire_archive_gap     = RCMF_WIRE_GAP_ARCHIVE,
+    public_delivery_gap  = RCMF_GAP_DELIVERY,
+    wire_delivery_gap    = RCMF_WIRE_GAP_DELIVERY,
+    public_collision_gap = RCMF_GAP_COLLISION,
+    wire_collision_gap   = RCMF_WIRE_GAP_COLLISION,
+    public_uri_gap       = RCMF_GAP_URI_OMITTED,
+    wire_uri_gap         = RCMF_WIRE_GAP_URI
+};
+
+_Static_assert(public_uri_cap == wire_uri_cap, "public and wire URI caps differ");
+_Static_assert(public_no_bytes == wire_no_bytes, "NO_BYTES flag differs");
+_Static_assert(public_uri_omitted == wire_uri_omitted, "URI flag differs");
+_Static_assert(public_archive_gap == wire_archive_gap, "archive GAP differs");
+_Static_assert(public_delivery_gap == wire_delivery_gap, "delivery GAP differs");
+_Static_assert(public_collision_gap == wire_collision_gap, "collision GAP differs");
+_Static_assert(public_uri_gap == wire_uri_gap, "URI GAP differs");
 _Static_assert(offsetof(rcmf_object_t, reserved) == 124, "reserved offset differs");
 
 int
