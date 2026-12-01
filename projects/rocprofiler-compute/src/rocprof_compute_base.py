@@ -335,8 +335,14 @@ class RocProfCompute:
         for token in self.__args.list_metrics:
             listed = expand_metric_ids([token], arch)
             if listed != [token]:
-                # A metric id lists its rows; per-channel tables list no rows.
-                listed = [row for row in listed if row in metric_details] or listed
+                # A metric id lists its rows. Per-channel rows exist only with a
+                # workload's channel count, so such a row lists as its table.
+                listed = list(
+                    dict.fromkeys(
+                        row if row in metric_details else row.rsplit(".", 1)[0]
+                        for row in listed
+                    )
+                )
             selection.extend(listed)
         listed_ids = select_listed_ids(
             list(metric_details),
