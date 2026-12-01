@@ -91,15 +91,6 @@ cd "$ROCSHMEM_DIR"
 
 TOOLS_DIR="$SCRIPT_DIR"
 
-CURRENT_WORKTREE=""
-_cleanup_worktree() {
-  if [[ -n "$CURRENT_WORKTREE" ]]; then
-    git -C "$ROCSHMEM_DIR" worktree remove --force "$CURRENT_WORKTREE" 2>/dev/null || true
-    CURRENT_WORKTREE=""
-  fi
-}
-trap _cleanup_worktree EXIT
-
 _find_build_config() {
   local worktree="$1" config="$2" result=""
   for candidate in \
@@ -130,7 +121,11 @@ measure_commit() {
   echo "  [$sha] building ($GPU_TARGET / $BUILD_CONFIG)..." >&2
   local worktree="/tmp/rocshmem-inline-census-${sha}-$$"
   git -C "$ROCSHMEM_DIR" worktree add "$worktree" "$commit" --detach >&2
-  CURRENT_WORKTREE="$worktree"
+  # measure_commit runs in a command-substitution subshell, so setting
+  # CURRENT_WORKTREE here would be invisible to the parent's EXIT trap. Clean
+  # up from a trap local to this subshell so a failed configure/build (or any
+  # `exit`) does not leave the worktree and its git registration behind.
+  trap "git -C '$ROCSHMEM_DIR' worktree remove --force '$worktree' >/dev/null 2>&1 || true" EXIT
 
   local FOUND_BUILD_CONFIG
   FOUND_BUILD_CONFIG="$(_find_build_config "$worktree" "$BUILD_CONFIG")"
@@ -149,8 +144,8 @@ measure_commit() {
       -DBUILD_FUNCTIONAL_TESTS=ON 2>&1 | tee build.log >&2
   )
 
-  git -C "$ROCSHMEM_DIR" worktree remove "$worktree" >&2 || true
-  CURRENT_WORKTREE=""
+  git -C "$ROCSHMEM_DIR" worktree remove --force "$worktree" >&2 || true
+  trap - EXIT
 
   if [[ ! -f "$binary" ]]; then
     echo "ERROR: expected functional-test binary not found at $binary after build" >&2

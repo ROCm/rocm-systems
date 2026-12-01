@@ -98,22 +98,33 @@ echo "Extracting .hip_fatbin from $BINARY ..." >&2
 objcopy -O binary --only-section=.hip_fatbin "$BINARY" "$FATBIN"
 
 # The bundle's per-arch target triple is versioned (hipv4-, hipv5-, ...) and
-# not worth hardcoding -- probe it directly out of the extracted bundle.
-TARGET_TRIPLE="$(strings "$FATBIN" | grep -m1 -E "^hip[v0-9]*-amdgcn-amd-amdhsa--${ARCH}\$" || true)"
+# may carry feature suffixes (e.g. ...--gfx942:xnack+ for ASAN builds, see
+# cmake/AsanGpuTargets.cmake). Probe the exact target ID out of the extracted
+# bundle: <ARCH> may be the bare arch (matches with or without suffixes) or a
+# full target ID (matches exactly). The complete ID is what the unbundler needs.
+ARCH_BASE="${ARCH%%:*}"
+TARGET_TRIPLE=""
+while IFS= read -r cand; do
+  cand_arch="${cand#*amdgcn-amd-amdhsa--}"
+  if [[ "$cand_arch" == "$ARCH" || "${cand_arch%%:*}" == "$ARCH" ]]; then
+    TARGET_TRIPLE="$cand"
+    break
+  fi
+done < <(strings "$FATBIN" | grep -E '^hip[v0-9]*-amdgcn-amd-amdhsa--[A-Za-z0-9_]+(:[A-Za-z0-9_-]+[+-])*$' | sort -u)
 if [[ -z "$TARGET_TRIPLE" ]]; then
   echo "error: arch '$ARCH' not found in $BINARY's fatbin. Available targets:" >&2
   strings "$FATBIN" | grep -E '^hip[v0-9]*-amdgcn-amd-amdhsa--' | sort -u >&2
   exit 1
 fi
 
-HSACO="$OUTDIR/code_${ARCH}.hsaco"
+HSACO="$OUTDIR/code_${ARCH_BASE}.hsaco"
 echo "Unbundling $TARGET_TRIPLE ..." >&2
 "$BUNDLER" -unbundle -type=o -input="$FATBIN" -targets="$TARGET_TRIPLE" -output="$HSACO"
 
 DISASM="$OUTDIR/full.s"
 SYMTAB="$OUTDIR/symtab.txt"
-echo "Disassembling (mcpu=$ARCH) ..." >&2
-"$OBJDUMP" -d --mcpu="$ARCH" "$HSACO" > "$DISASM"
+echo "Disassembling (mcpu=$ARCH_BASE) ..." >&2
+"$OBJDUMP" -d --mcpu="$ARCH_BASE" "$HSACO" > "$DISASM"
 "$OBJDUMP" -t "$HSACO" > "$SYMTAB"
 
 echo "-> $DISASM ($(wc -l < "$DISASM") lines)"

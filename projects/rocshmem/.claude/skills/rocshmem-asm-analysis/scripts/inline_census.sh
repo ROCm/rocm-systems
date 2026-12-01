@@ -16,7 +16,7 @@
 #              existing fatbin-extract + bundler + objdump pipeline.
 #   bitcode  - librocshmem_device_<arch>.bc, DeviceBitcode.cmake's separate
 #              whole-program, cost-ungated `opt -O3` artifact. Backend-compiled
-#              directly to an object (same technique already used by
+#              to an object and linked to an HSACO with ld.lld (same technique already used by
 #              measure_device_bitcode() in resource_usage_compare.sh
 #              and documented in SKILL.md section E) -- no fatbin/bundler
 #              involved, it's already a single self-contained module.
@@ -68,12 +68,22 @@ else
   OBJDUMP="$ROCM_LLVM_BIN/llvm-objdump"
   command -v "$OBJDUMP" >/dev/null 2>&1 || OBJDUMP="llvm-objdump"
 
+  LLD="$ROCM_LLVM_BIN/ld.lld"
+  command -v "$LLD" >/dev/null 2>&1 || LLD="ld.lld"
+  command -v "$LLD" >/dev/null 2>&1 || { echo "error: required tool not found: ld.lld" >&2; exit 1; }
+
   OBJ="$OUTDIR/bitcode_${ARCH}.o"
+  HSACO="$OUTDIR/bitcode_${ARCH}.hsaco"
   echo "Backend-compiling $BINARY (mcpu=$ARCH) ..." >&2
   "$CLANGXX" -target amdgcn-amd-amdhsa -mcpu="$ARCH" -c "$BINARY" -o "$OBJ"
-  "$OBJDUMP" -d --mcpu="$ARCH" "$OBJ" > "$DISASM"
-  "$OBJDUMP" -t "$OBJ" > "$SYMTAB"
-  rm -f "$OBJ"
+  # The .o is relocatable: call targets (s_add_u32/s_addc_u32 immediates) are
+  # unrelocated until linked, and find_calls() treats them as final PC-relative
+  # offsets. Link into an HSACO first (same step as
+  # tests/functional_tests/CMakeDeviceBitcodeTester.cmake) and disassemble that.
+  "$LLD" -shared "$OBJ" -o "$HSACO"
+  "$OBJDUMP" -d --mcpu="$ARCH" "$HSACO" > "$DISASM"
+  "$OBJDUMP" -t "$HSACO" > "$SYMTAB"
+  rm -f "$OBJ" "$HSACO"
 fi
 
 CSV="$OUTDIR/census_${ARCH}_${ARTIFACT}.csv"
