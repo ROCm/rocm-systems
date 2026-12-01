@@ -88,10 +88,11 @@ def build_dfs(
 
     if filter_metrics and arch:
         warn_numeric_metric_ids(filter_metrics, arch)
-    saved_blocks = shown_saved_blocks(profiling_config.get("filter_blocks", []), arch)
-    if not filter_metrics and any(METRIC_LIBRARY_ID_RE.match(t) for t in saved_blocks):
+    saved_blocks = profiling_config.get("filter_blocks", [])
+    shown_blocks = shown_saved_blocks(saved_blocks, arch)
+    if not filter_metrics and any(METRIC_LIBRARY_ID_RE.match(t) for t in shown_blocks):
         # Saved metric ids (--set, or -b with metric ids) filter rows, as -b does.
-        filter_metrics = saved_blocks
+        filter_metrics = shown_blocks
     if filter_metrics and arch:
         filter_metrics = expand_metric_ids(filter_metrics, arch)
     if filter_metrics:
@@ -102,8 +103,10 @@ def build_dfs(
             alias_tokens, arch
         )
     else:
-        user_metric_filter = None
-        profile_panel_filter = convert_filter_blocks_to_panel_ids(saved_blocks, arch)
+        # A saved selection whose ids the views all dropped selects no rows, so
+        # analyze shows only the panels every workload shows.
+        user_metric_filter = [] if saved_blocks and not shown_blocks else None
+        profile_panel_filter = convert_filter_blocks_to_panel_ids(shown_blocks, arch)
 
     arch_configs.panel_configs = expand_placeholder_ranges(
         arch_configs.panel_configs, sys_info
