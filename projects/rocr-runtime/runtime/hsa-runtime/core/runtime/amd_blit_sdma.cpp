@@ -1581,7 +1581,8 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
       const uint32_t entry_copy_bytes = chunks[i] * per_pkt_dws * sizeof(uint32_t);
 
       if (is_swap) {
-        // Single-count packet; DmaCopyFanOutOp rejects asymmetric swaps.
+        // Single-count packet; asymmetric swaps are rejected up front in the
+        // hsa_amd_memory_async_batch_copy validation pass.
         assert(b_size(d) == size_list[d] && "asymmetric swap reached classic swap builder");
         BuildSwapCopyCommand(command_addr, chunks[i],
                              dst_list[d], const_cast<void*>(src_list[d]), size_list[d]);
@@ -3094,7 +3095,8 @@ void BlitSdma<useGCR, scopeFields>::BuildWaitSignalSwapCommand(
     const core::Signal* wait_signal,
     core::Signal* signal_signal) {
 
-  // Single-count packet; DmaCopyFanOutOp rejects asymmetric swaps.
+  // Single-count packet; asymmetric swaps are rejected up front in the
+  // hsa_amd_memory_async_batch_copy validation pass.
   assert(size_a == size_b && "asymmetric swap reached single-count swap builder");
 
   size_t cur_a = 0, cur_b = 0;
