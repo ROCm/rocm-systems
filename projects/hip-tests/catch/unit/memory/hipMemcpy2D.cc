@@ -344,3 +344,108 @@ HIP_TEST_CASE(Unit_hipMemcpy2D_SameDeviceCopyGrantsPeers) {
     REQUIRE(host_dst[i] == host_src[i] + 1);
   }
 }
+
+/**
+ * A hipMemcpy2DAsync between the host and a buffer on device 1, issued on a device-0 stream
+ * without hipDeviceEnablePeerAccess, grants device 0 access to the buffer, as the copy
+ * commands do: the data round-trips, and a device-0 kernel can then update the buffer.
+ * Test source
+ * ------------------------
+ *  - unit/memory/hipMemcpy2D.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.2
+ */
+HIP_TEST_CASE(Unit_hipMemcpy2D_HostCopyOfPeerBufferFromOtherDeviceStream) {
+  if (HipTest::getDeviceCount() < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+  int can_access_peer = 0;
+  HIP_CHECK(hipDeviceCanAccessPeer(&can_access_peer, 1, 0));
+  if (!can_access_peer) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kPeerAccessUnavailable);
+  }
+
+  // Disable peer access in both directions so residual state from a prior test
+  // cannot mask the absence of the per-copy grant we are testing.
+  HIP_CHECK(hipSetDevice(0));
+  { hipError_t e = hipDeviceDisablePeerAccess(1);
+    if (e != hipSuccess && e != hipErrorPeerAccessNotEnabled) HIP_CHECK(e);
+    static_cast<void>(hipGetLastError()); }
+  HIP_CHECK(hipSetDevice(1));
+  { hipError_t e = hipDeviceDisablePeerAccess(0);
+    if (e != hipSuccess && e != hipErrorPeerAccessNotEnabled) HIP_CHECK(e);
+    static_cast<void>(hipGetLastError()); }
+
+  // Restore device 0 on scope exit (fires even when a REQUIRE throws).
+  struct DevGuard { ~DevGuard() { static_cast<void>(hipSetDevice(0)); } } dg;
+
+  constexpr size_t kWidth      = 16;                       // elements per row
+  constexpr size_t kHeight     = 16;                       // rows
+  constexpr size_t kWidthBytes = kWidth * sizeof(int);     // bytes of data per row
+
+  // Allocate the target buffer on device 1 as a 2D pitched allocation.
+  HIP_CHECK(hipSetDevice(1));
+  int* dev1_ptr = nullptr;
+  size_t dev1_pitch = 0;
+  HIP_CHECK(hipMallocPitch(reinterpret_cast<void**>(&dev1_ptr), &dev1_pitch,
+                           kWidthBytes, kHeight));
+
+  // All copies and the kernel launch use a stream on device 0.
+  HIP_CHECK(hipSetDevice(0));
+  hipStream_t stream0 = nullptr;
+  HIP_CHECK(hipStreamCreate(&stream0));
+
+  // Prepare host source data: simple sequential pattern.
+  std::vector<int> host_src(kWidth * kHeight);
+  for (size_t i = 0; i < host_src.size(); ++i) host_src[i] = static_cast<int>(i + 1);
+
+  // H2D: host -> device-1 pitched buffer from device-0 stream.
+  // ihipMemcpyParam3DDirect must call ihipAllowPeerAccessForFill so device 0
+  // is granted access to the device-1 buffer.
+  HIP_CHECK(hipMemcpy2DAsync(dev1_ptr, dev1_pitch,
+                             host_src.data(), kWidthBytes,
+                             kWidthBytes, kHeight, hipMemcpyHostToDevice, stream0));
+  HIP_CHECK(hipStreamSynchronize(stream0));
+
+  // D2H: device-1 pitched buffer -> host on the same device-0 stream.
+  std::vector<int> host_got(kWidth * kHeight, 0);
+  HIP_CHECK(hipMemcpy2DAsync(host_got.data(), kWidthBytes,
+                             dev1_ptr, dev1_pitch,
+                             kWidthBytes, kHeight, hipMemcpyDeviceToHost, stream0));
+  HIP_CHECK(hipStreamSynchronize(stream0));
+
+  // Verify the round-trip data: every element must match host_src.
+  for (size_t i = 0; i < host_got.size(); ++i) {
+    INFO("element " << i);
+    REQUIRE(host_got[i] == host_src[i]);
+  }
+
+  // Launch a kernel on device 0 that increments every element of the device-1
+  // buffer.  The grant from the H2D copy is what makes this access legal: on
+  // CRUX without the fix, this triggers a page fault (hipErrorIllegalAddress /
+  // error 700) caught by the REQUIRE on hipStreamSynchronize below.
+  const size_t pitch_in_ints = dev1_pitch / sizeof(int);
+  AddOnePitchedKernel<<<dim3(1, 1), dim3(static_cast<unsigned>(kWidth),
+                                         static_cast<unsigned>(kHeight)), 0, stream0>>>(
+      dev1_ptr, pitch_in_ints,
+      static_cast<int>(kWidth), static_cast<int>(kHeight));
+  HIP_CHECK(hipGetLastError());
+  hipError_t sync_err = hipStreamSynchronize(stream0);
+  REQUIRE(sync_err == hipSuccess);  // fails (error 700) on CRUX without the fix
+
+  // Read back and verify every element was incremented by the kernel.
+  HIP_CHECK(hipMemcpy2DAsync(host_got.data(), kWidthBytes,
+                             dev1_ptr, dev1_pitch,
+                             kWidthBytes, kHeight, hipMemcpyDeviceToHost, stream0));
+  HIP_CHECK(hipStreamSynchronize(stream0));
+  for (size_t i = 0; i < host_got.size(); ++i) {
+    INFO("element " << i);
+    REQUIRE(host_got[i] == host_src[i] + 1);
+  }
+
+  HIP_CHECK(hipStreamDestroy(stream0));
+  HIP_CHECK(hipSetDevice(1));
+  HIP_CHECK(hipFree(dev1_ptr));
+  HIP_CHECK(hipSetDevice(0));
+}

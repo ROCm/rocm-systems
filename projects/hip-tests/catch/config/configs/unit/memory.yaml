@@ -2504,6 +2504,9 @@ memory:
   Unit_hipMemcpy2D_SameDeviceCopyGrantsPeers:
     <<: *level_default
     tags: [multigpu, transfer, P1]
+  Unit_hipMemcpy2D_HostCopyOfPeerBufferFromOtherDeviceStream:
+    <<: *level_default
+    tags: [multigpu, transfer, P1]
   Unit_hipMemset3D_PeerBufferFromOtherDevice:
     <<: *level_default
     tags: [multigpu, memset, P1]
