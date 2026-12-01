@@ -29,7 +29,6 @@ namespace {
 using dda::common::ddaBankSize;
 using dda::common::ddaLLBlocksPerPeer;
 using dda::common::ddaLLPeerSlotPkts;
-using dda::common::kDdaLLMaxBytes;
 using nccl_dda_detail::kDdaLLAgMaxBlocksPerPeer;
 
 // Single source of the launch geometry: grid.x = peer (nRanks), grid.y = the
@@ -117,10 +116,6 @@ bool ncclAllToAllDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, void*
   const size_t perChunkBytes = count * ncclTypeSize(datatype);
   // Payload is staged as 8-byte LL packets; each 16B store covers 2 packets.
   if (perChunkBytes % 16 != 0) {
-    return false;
-  }
-  // expand from 8B to 16B
-  if (perChunkBytes * 2 > kDdaLLMaxBytes) {
     return false;
   }
   // One packet carries 8B of payload, so each peer's chunk has to fit the slot the bank gives it.
