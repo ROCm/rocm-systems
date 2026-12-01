@@ -12,6 +12,7 @@
 #include "rocjitsu/config/kfd_device_config.h"
 #include "rocjitsu/config/pci_device_config.h"
 #include "rocjitsu/config/system_graph.h"
+#include "rocjitsu/isa/isa_family.h"
 
 #include "simdojo/sim/simulation.h"
 #include "simdojo/sim/topology.h"
@@ -77,7 +78,6 @@ struct ExecutionThreadAllocation {
 /// Explicit knobs may exceed the budget. With no fitting entry, unspecified knobs use
 /// serial defaults. Clocked mode only allocates engine partitions. Invalid helper
 /// requests or allocation-table entries in functional mode emit a diagnostic and return failure.
-/// Allocation exceptions propagate.
 util::FailureOr<ExecutionThreadAllocation>
 resolve_execution_threads(const ExecutionThreadRequest &request, uint32_t host_threads,
                           uint32_t xcds, std::span<const uint32_t> dispatch_capacities,
@@ -92,7 +92,7 @@ struct ExecutionThreadSettings {
   std::vector<uint32_t> dispatch_capacities;
   bool async_supported = false;
   bool clocked = false;
-  rj_code_arch_t arch = ROCJITSU_CODE_ARCH_INVALID;
+  rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Invalid;
 
   util::FailureOr<ExecutionThreadAllocation> resolve(uint32_t host_threads,
                                                      util::DiagnosticEmitter emit_error) const {
@@ -110,7 +110,6 @@ struct ExecutionThreadSettings {
 /// @param emit_error Destination for failure diagnostics.
 /// @returns Settings for evaluating allocation, or failure after emitting a diagnostic,
 /// including invalid allocation metadata, system-graph validation, or node selection.
-/// @note Allocation and library exceptions may still propagate.
 util::FailureOr<ExecutionThreadSettings>
 load_execution_thread_settings(const std::string &json_path, const std::string &schema_text,
                                util::DiagnosticEmitter emit_error);
@@ -124,14 +123,13 @@ load_execution_thread_settings(const std::string &json_path, const std::string &
 /// @param emit_error Destination for failure diagnostics.
 /// @returns Settings for evaluating allocation, or failure after emitting a diagnostic,
 /// including invalid allocation metadata, system-graph validation, or node selection.
-/// @note Allocation and library exceptions may still propagate.
 util::FailureOr<ExecutionThreadSettings>
 load_execution_thread_settings_from_string(const std::string &json, const std::string &schema_text,
                                            util::DiagnosticEmitter emit_error);
 
 /// Read thread dimensions for one selected node. An empty selector uses the
 /// config's local_node field or defaults only when the graph has one node. Failure
-/// diagnostics and exceptions follow the corresponding non-node overloads.
+/// diagnostics follow the corresponding non-node overloads.
 util::FailureOr<ExecutionThreadSettings>
 load_execution_thread_settings_for_node(const std::string &json_path,
                                         const std::string &schema_text, std::string_view node_id,
@@ -141,7 +139,7 @@ util::FailureOr<ExecutionThreadSettings> load_execution_thread_settings_from_str
     util::DiagnosticEmitter emit_error);
 
 /// @brief Check whether the ISA supports asynchronous MMA execution.
-bool configured_async_mma_supported(rj_code_arch_t arch);
+bool configured_async_mma_supported(rocjitsu::IsaFamily arch);
 /// @brief Create lazy VM-owned resources for the requested helper count.
 std::shared_ptr<amdgpu::matrix_coexecution::ExecutionResources>
 make_async_execution_resources(uint32_t helpers);
@@ -292,14 +290,31 @@ struct DeviceIdentityConfig {
   PciDeviceConfig pci;    ///< Bus shape for PCI-attached front ends.
 };
 
+/// @brief Owned metadata for one selected system node, without its components.
+struct NodeDeviceIdentityConfig {
+  std::string local_node_id; ///< Resolved node selection retained independently of the parser.
+  std::vector<KfdDeviceConfig> devices; ///< Device identities in stable node-local ordinal order.
+  PciDeviceConfig pci;                  ///< Bus shape of the node's GPU profile.
+  uint32_t num_xcc = 0;                 ///< XCD count per GPU from the declarative topology.
+  bool publish_peer_links = true; ///< Whether active KFD metadata advertises legacy peer links.
+};
+
+/// @brief Read selected-node GPU metadata without constructing the simulator.
+/// @details Uses the same identity expansion and node selection as VM creation.
+/// Parsing, selection, and topology-count failures emit a diagnostic and return
+/// failure. Allocation exceptions propagate to the caller. A missing device
+/// identity remains marked absent; this does not validate execution resources.
+util::FailureOr<NodeDeviceIdentityConfig>
+load_node_device_identity_from_string(const std::string &json, const std::string &schema_text,
+                                      std::string_view node_id, util::DiagnosticEmitter emit_error);
+
 /// @brief Read only a config's device identity and bus shape.
 /// @details Building the topology allocates the whole simulated machine, which
 /// for a large part is gigabytes of register files. A front end that only needs
 /// to know which GPU to present should not pay for a machine it never runs.
 /// File-reading, parsing, and device conversion failures emit a diagnostic
 /// and return failure. Explicit system manifests are rejected with a diagnostic
-/// because this entry point does not select a local node. Other validation and
-/// allocation exceptions propagate.
+/// because this entry point does not select a local node.
 /// @param json_path Path to the JSON config file.
 /// @param schema_text FlatBuffers schema text (the .fbs content).
 /// @param emit_error Destination for failure diagnostics.
@@ -308,11 +323,11 @@ util::FailureOr<DeviceIdentityConfig> load_device_identity(const std::string &js
                                                            const std::string &schema_text,
                                                            util::DiagnosticEmitter emit_error);
 
-/// @brief Parse an architecture name string to an rj_code_arch_t enum value.
-rj_code_arch_t parse_arch(const std::string &arch_str);
+/// @brief Parse an architecture name string to an rocjitsu::IsaFamily enum value.
+rocjitsu::IsaFamily parse_arch(const std::string &arch_str);
 
-/// @brief Convert an rj_code_arch_t enum to its string name.
-const char *arch_to_string(rj_code_arch_t arch);
+/// @brief Convert an rocjitsu::IsaFamily enum to its string name.
+const char *arch_to_string(rocjitsu::IsaFamily arch);
 
 /// @brief Parse an execution mode name, defaulting to FUNCTIONAL.
 simdojo::ExecMode parse_exec_mode(const std::string &mode_str);
@@ -327,7 +342,7 @@ simdojo::ExecMode parse_exec_mode(const std::string &mode_str);
 /// @returns Success, or failure with a diagnostic for file-reading, parsing,
 /// KFD/DBT device conversion, architecture/target validation, CU resource limits, system-graph
 /// validation, node selection, component-range, link-expression, or execution-thread allocation
-/// errors. Other validation and allocation exceptions propagate.
+/// errors.
 util::Result validate_config(const std::string &json_path, const std::string &schema_text,
                              util::DiagnosticEmitter emit_error);
 
@@ -335,7 +350,7 @@ util::Result validate_config(const std::string &json_path, const std::string &sc
 /// @details File-reading, parsing, KFD/DBT device conversion, architecture/target
 /// validation, CU resource limits, system-graph validation, node selection, component-range,
 /// link-expression, and execution-thread allocation failures emit a diagnostic and
-/// return failure. Other validation and allocation exceptions propagate.
+/// return failure.
 /// @param json_path Path to the JSON config file.
 /// @param schema_text FlatBuffers schema text (the .fbs content).
 /// @param emit_error Destination for failure diagnostics.
@@ -349,7 +364,7 @@ util::FailureOr<LoadedConfig> load_config(const std::string &json_path,
 /// @details Like the three-argument overload, but uses @p host_threads as the
 /// affinity input to the shared execution budget. Zero means indeterminate and
 /// gives an automatic budget of one. An explicit cpu_thread_budget overrides it.
-/// Failure diagnostics and exceptions follow the three-argument @ref load_config overload.
+/// Failure diagnostics follow the three-argument @ref load_config overload.
 /// @param json_path Path to the JSON config file.
 /// @param schema_text FlatBuffers schema text (the .fbs content).
 /// @param emit_error Destination for failure diagnostics.
@@ -363,8 +378,7 @@ util::FailureOr<LoadedConfig> load_config(const std::string &json_path,
 /// @brief Load simulation config from a JSON string.
 /// @details Parsing, KFD/DBT device conversion, architecture/target validation,
 /// CU resource limits, system-graph validation, node selection, component-range, link-expression,
-/// and execution-thread allocation failures emit a diagnostic and return failure. Other validation
-/// and allocation exceptions propagate.
+/// and execution-thread allocation failures emit a diagnostic and return failure.
 /// @param json JSON configuration string.
 /// @param schema_text FlatBuffers schema text (the .fbs content).
 /// @param emit_error Destination for failure diagnostics.
@@ -375,7 +389,7 @@ util::FailureOr<LoadedConfig> load_config_from_string(const std::string &json,
 
 /// @brief Load simulation config from a JSON string against a stated host width.
 /// @details For host-thread budget behavior, see the four-argument @ref load_config overload.
-/// Failure diagnostics and exceptions follow the three-argument @ref load_config_from_string
+/// Failure diagnostics follow the three-argument @ref load_config_from_string
 /// overload.
 /// @param json JSON configuration string.
 /// @param schema_text FlatBuffers schema text (the .fbs content).
@@ -391,7 +405,7 @@ util::FailureOr<LoadedConfig> load_config_from_string(const std::string &json,
 /// @details This overload takes its helper allocation from the caller. A null resource explicitly
 /// disables asynchronous helpers. The loaded CUs share the supplied resource, which is useful
 /// when several independently loaded topologies must use one bounded helper pool.
-/// Failure diagnostics and exceptions follow the other string-loading overloads.
+/// Failure diagnostics follow the other string-loading overloads.
 /// @param json JSON configuration string.
 /// @param schema_text FlatBuffers schema text (the .fbs content).
 /// @param emit_error Destination for failure diagnostics.
@@ -408,7 +422,7 @@ util::FailureOr<LoadedConfig> load_config_from_string(
 /// if neither selects a node, the graph must contain exactly one node. This
 /// contract applies to both path and string overloads below. The graph remains
 /// owned in the result for later topology and route projections. Failure diagnostics
-/// and exceptions follow the corresponding load_config() overloads.
+/// follow the corresponding load_config() overloads.
 util::FailureOr<LoadedConfig> load_config_for_node(const std::string &json_path,
                                                    const std::string &schema_text,
                                                    std::string_view node_id,

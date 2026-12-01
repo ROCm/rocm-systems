@@ -5,11 +5,10 @@
 // Owns public entry points and their validation/dispatch policy.
 
 // Table extraction follows rocjitsu's execute_v_trig_preop_f64_vop3.
-// GFX1201 captures establish a 1184-bit table and pre-scaling OMOD flush.
+// GFX1201 captures establish a 1184-bit table; gfx1201 and gfx1100 flush before OMOD.
 
 #include "math/trig_preop.h"
 #include "common/validation.h"
-#include "fp/float_output.h"
 #include "rj_arith/detail/rj_arith_math.h"
 
 #include <stdint.h>
@@ -122,19 +121,13 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
                            rocjitsu::arith::minimum(shift, valid_bits)];
     unsigned omod = (mode >> 6) & 3;
     if (omod) {
-      if constexpr (Rdna3) {
-        value = rocjitsu::arith::division_scale_bits<64>(value, omod == 3 ? -1 : int(omod));
-        if (!(value >> 52)) {
-          value = 0;
-        }
+      // gfx1100 and gfx1201 both flush a subnormal table value before scaling.
+      if (!(value >> 52)) {
+        value = 0;
       } else {
+        value += uint64_t(int64_t(omod == 3 ? -1 : int(omod)) * (INT64_C(1) << 52));
         if (!(value >> 52)) {
           value = 0;
-        } else {
-          value += uint64_t(int64_t(omod == 3 ? -1 : int(omod)) * (INT64_C(1) << 52));
-          if (!(value >> 52)) {
-            value = 0;
-          }
         }
       }
     }
@@ -240,4 +233,28 @@ int rj_arith_v_trig_preop_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint
     return error;
   }
   return run_wave64<false>(flags, exec_mask, mode, d, a, b, excp_flag_user);
+}
+
+int rj_arith_v_trig_preop_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                         uint32_t *const *d, const uint32_t *const *a,
+                                         const uint32_t *const *b, uint32_t *state) {
+  flags = rocjitsu::arith::resolve_compatibility(
+      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
+  }
+  flags &= ~(RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_DX10_CLAMP_OFF);
+  return run<true>(flags, exec_mask, mode, d, a, b, state);
+}
+
+int rj_arith_v_trig_preop_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                         uint32_t *const *d, const uint32_t *const *a,
+                                         const uint32_t *const *b, uint32_t *state) {
+  flags = rocjitsu::arith::resolve_compatibility(
+      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
+  }
+  flags &= ~(RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_DX10_CLAMP_OFF);
+  return run_wave64<true>(flags, exec_mask, mode, d, a, b, state);
 }

@@ -611,6 +611,12 @@ ncclResult_t ncclTopoCheckGdr(struct ncclTopoSystem* system, int rank, int64_t n
     if (gpu->gpu.mloPart == NCCL_TOPO_UNDEF || gdrSupport) netGdrLevel = PATH_P2C;
 #endif
   }
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+  // An integrated GPU sits on the root complex and its memory is system memory, so every NIC is at least PHB away
+  // and there is no peer PCIe traffic for the PXB limit to avoid. Limited to gfx117x; other APUs (gfx1151,
+  // MI300A) keep PXB until GDR is validated on them, and NCCL_NET_GDR_LEVEL=PHB opts them in.
+  if (gpu->gpu.integrated && IsArchMatch(gpu->gpu.gcn, "gfx117")) netGdrLevel = std::max(netGdrLevel, (int)PATH_PHB);
+#endif
   if (system->netGdrLevel != -2) netGdrLevel = system->netGdrLevel;
   NCCLCHECK(ncclGetLevel(&ncclTopoUserGdrLevel, NULL, "NCCL_NET_GDR_LEVEL"));
   if (ncclTopoUserGdrLevel != -2) netGdrLevel = ncclTopoUserGdrLevel;
@@ -664,26 +670,6 @@ ncclResult_t ncclTopoCheckGdr(struct ncclTopoSystem* system, int rank, int64_t n
            distance, netGdrLevel, read, ncclTopoGdrModeStr[*gdrMode]);
   TRACE(NCCL_GRAPH | NCCL_NET, "GPU Direct RDMA Enabled for %s", gpuNetMsg);
 #endif
-  return ncclSuccess;
-}
-
-ncclResult_t ncclTopoIsGdrAvail(struct ncclTopoSystem* system, int rank, bool* avail) {
-  int netNum = system->nodes[NET].count;
-  enum ncclTopoGdrMode useGdr = ncclTopoGdrModeDisable;
-  *avail = false;
-  for (int n = 0; n < netNum; n++) {
-    int64_t netId = system->nodes[NET].nodes[n].id;
-    NCCLCHECK(ncclTopoCheckGdr(system, rank, netId, 1, &useGdr));
-    if (useGdr) {
-      *avail = true;
-      break;
-    }
-    NCCLCHECK(ncclTopoCheckGdr(system, rank, netId, 0, &useGdr));
-    if (useGdr) {
-      *avail = true;
-      break;
-    }
-  }
   return ncclSuccess;
 }
 
@@ -1238,7 +1224,7 @@ ncclResult_t ncclTopoTrimSystem(struct ncclTopoSystem* system, struct ncclComm* 
   system->inter = system->nodes[GPU].count == comm->nRanks ? 0 : 1;
 exit:
   free(domains);
-  if (ids) free(ids);
+  free(ids);
   return ret;
 fail:
   goto exit;
@@ -1361,7 +1347,17 @@ NCCL_PARAM(P2pCuReduceScaleEnable, "P2P_CU_REDUCE_SCALE_ENABLE", 0);
 // uses deliberately oversubscribes channels across rounds.
 // Unset defaults to on for gfx1250, off elsewhere.
 RCCL_PARAM(SaturateP2pNChannels, "SATURATE_P2P_NCHANNELS", RCCL_VALUE_UNSET);
+// The gfx1250 CE P2P path allocates one staging buffer and event ring per channel;
+// its connections share one stream per proxy thread. Capping channels limits VMM
+// resources and avoids over-subscribing SDMA queues.
+RCCL_PARAM(P2pCeChannelsPerPeer, "P2P_CE_CHANNELS_PER_PEER", 16);
 extern int64_t ncclParamWorkArgsBytes();
+
+int rcclP2pCeChannelsPerPeerCap(int current, int pool, bool isGfx1250, bool useMemcpy, int64_t configuredCap) {
+  if (!isGfx1250 || !useMemcpy || configuredCap <= 0 || pool <= 0) return current;
+  int cap = pow2Down((int)std::min<int64_t>(configuredCap, pool));
+  return std::min(current, std::max(1, cap));
+}
 
 ncclResult_t ncclTopoComputeP2pChannelsPerPeer(struct ncclComm* comm) {
   int g = 0;
@@ -1380,7 +1376,6 @@ ncclResult_t ncclTopoComputeP2pChannelsPerPeer(struct ncclComm* comm) {
 }
 
 ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
-  /* here we already honor comm->max/minCTAs for p2pnChannels. */
   if (comm->sharedRes->owner != comm) {
     comm->p2pnChannels = std::min(comm->nChannels, ncclMaxP2pNchannels());
     comm->p2pnChannels =
@@ -1465,6 +1460,8 @@ ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
     }
     comm->p2pnChannelsPerPeer = std::min(comm->p2pnChannelsPerPeer, MAXCHANNELS);
   }
+  // Rounding up may exceed maxCTAs, which bounds the grid of every kernel; round down to honor it.
+  comm->p2pnChannels = std::min(comm->p2pnChannels, pow2Down(comm->config.maxCTAs));
 
   // Pick p2pnChannelsPerPeer so a P2P plan tiles the channel pool without wrapping.
   // Saturates gridDim.x for alltoall-style workloads. On by default for gfx1250,
@@ -1701,7 +1698,7 @@ ncclResult_t ncclTopoSplitNvLink(struct ncclTopoSystem* system, int* splitNvLink
   *splitNvLink = nvlDomains == 2 ? 1 : 0;
 
 exit:
-  if (nvlDomain) free(nvlDomain);
-  if (nvlDomainCount) free(nvlDomainCount);
+  free(nvlDomain);
+  free(nvlDomainCount);
   return res;
 }

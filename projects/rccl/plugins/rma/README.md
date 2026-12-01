@@ -91,7 +91,7 @@ Get moves data from a (likely remote) source buffer to a local target buffer. Ge
 not required to be completed in the order they are requested.
 
 **Signal**
-Signal increments a target memory address by a fixed value. There's 2 types of visibility guarantees:
+Signal increments a target memory address by a fixed value. There are two types of visibility guarantees:
 strong and weak. The visibility of a *strong* signal guarantees the completion/visibility of all previous
 puts and signals, including the bundled put in the case of put+signal. The visibility of a *weak*
 signal guarantees the completion/visibility of the bundled put (in the case of put+signal), but makes
@@ -115,6 +115,9 @@ peers. A `collComm` is initialized in several steps:
 
 `ncclImpl` initializes a TCP socket in `listen` and stores it in `listenComm`. The address of the socket is included in `handle` so
 that all peers can connect to the socket.
+
+Since v17, `connect` also receives `abortFlag` (may be NULL). It becomes non-zero when the communicator is
+aborted; any blocking wait on the `collComm` should then return an error.
 
 ### Context Setup
 

@@ -593,6 +593,8 @@ class NetIbCastSchedulerNqpsMicrotest : public NetIbCastSchedulerTxMicrotest {
 
 TEST_F(NetIbCastSchedulerNqpsMicrotest, EffectiveNqps_SchedulerOff_RotatesByRequestId) {
   req_.desc.parms.enable = false;
+  base().splitDataOnQps = 1;
+  base().nDataQps = 1;
   req_.id = 7;
   int start = -1;
   bool wrr = true;
@@ -601,7 +603,7 @@ TEST_F(NetIbCastSchedulerNqpsMicrotest, EffectiveNqps_SchedulerOff_RotatesByRequ
   EXPECT_FALSE(wrr);
 }
 
-TEST_F(NetIbCastSchedulerNqpsMicrotest, EffectiveNqps_DisabledSchedulerKeepsEveryQpInFailoverAccounting) {
+TEST_F(NetIbCastSchedulerNqpsMicrotest, EffectiveNqps_DisabledSchedulerKeepsDefaultQpAccounting) {
   for (bool ainicDefault : {false, true}) {
     g_rcclUseAinicValue = ainicDefault;
     if (ainicDefault) {
@@ -618,16 +620,35 @@ TEST_F(NetIbCastSchedulerNqpsMicrotest, EffectiveNqps_DisabledSchedulerKeepsEver
         base().schedParms = Init();
         ASSERT_FALSE(base().schedParms.enable);
         req_.desc.parms = base().schedParms;
+        base().splitDataOnQps = splitData;
+        base().nDataQps = 2;
+        const int expectedNqps = splitData ? base().nqps : base().nDataQps;
         req_.id = 7;
         int start = -1;
         bool wrr = true;
-        EXPECT_EQ(Pick(&start, &wrr), base().nqps);
+        EXPECT_EQ(Pick(&start, &wrr), expectedNqps);
         EXPECT_EQ(start, 7 % base().nqps);
         EXPECT_FALSE(wrr);
-        EXPECT_EQ(IbCastCommBaseGetNqpsPerRequest(&base()), base().nqps);
+        EXPECT_EQ(IbCastCommBaseGetDefaultNqpsPerRequest(&base()), expectedNqps);
       }
     }
   }
+}
+
+// NCCL_IB_SPLIT_DATA_ON_QPS=0 (the default): one QP per device, as net_ib does.
+TEST_F(NetIbCastSchedulerNqpsMicrotest, EffectiveNqps_SchedulerOffNoSplitOnQps_UsesTheDataQps) {
+  req_.desc.parms.enable = false;
+  // The scheduler parameters are ignored while it is off.
+  req_.desc.parms.splitData = true;
+  req_.desc.parms.doWrr = true;
+  base().splitDataOnQps = 0;
+  base().nDataQps = 2;
+  req_.id = 7;
+  int start = -1;
+  bool wrr = true;
+  EXPECT_EQ(Pick(&start, &wrr), 2);
+  EXPECT_EQ(start, 7 % 3);
+  EXPECT_FALSE(wrr);
 }
 
 TEST_F(NetIbCastSchedulerNqpsMicrotest, EffectiveNqps_SingleQpComm_UsesIt) {
@@ -641,7 +662,7 @@ TEST_F(NetIbCastSchedulerNqpsMicrotest, EffectiveNqps_SingleQpComm_UsesIt) {
 }
 
 TEST_F(NetIbCastSchedulerNqpsMicrotest, EffectiveNqps_SplitData_SplitsOnlyFromTheMinimum) {
-  req_.id = 2;
+  req_.id = 4;
   req_.desc.parms.splitData = true;
   req_.desc.parms.splitDataMin = 1000;
   req_.send.size = 1500;
@@ -654,7 +675,7 @@ TEST_F(NetIbCastSchedulerNqpsMicrotest, EffectiveNqps_SplitData_SplitsOnlyFromTh
 
   req_.send.size = 1499;
   EXPECT_EQ(Pick(&start, &wrr), 1);
-  EXPECT_EQ(start, 2);
+  EXPECT_EQ(start, 1);
   EXPECT_FALSE(wrr);
 }
 
@@ -706,13 +727,33 @@ TEST_F(NetIbCastSchedulerNqpsMicrotest, EffectiveNqps_Wrr_SpendsTokensRoundRobin
   EXPECT_EQ(picks, (std::vector<int>{0, 2, 0, 2, 0}));
 }
 
-TEST_F(NetIbCastSchedulerNqpsMicrotest, EffectiveNqps_WrrBeforeFirstUpdate_StaysOnTheCommQp) {
-  req_.desc.parms.doWrr = true;
-  int start = -1;
-  bool wrr = true;
-  EXPECT_EQ(Pick(&start, &wrr), 1);
-  EXPECT_EQ(start, 2);
-  EXPECT_FALSE(wrr);
+TEST_F(NetIbCastSchedulerNqpsMicrotest, EffectiveNqps_WrrBeforeFirstUpdate_RotatesUntilEveryQpHasASample) {
+  for (bool splitData : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "splitData=" << splitData);
+    req_.desc.parms.doWrr = true;
+    req_.desc.parms.splitData = splitData;
+    req_.desc.parms.splitDataMin = 1000;
+    req_.send.size = 2999;
+    base().qpTxSchedInit = false;
+    base().rrQpTxSched = {};
+    for (int qp = 0; qp < base().nqps; ++qp) base().qpTxStats[qp] = {};
+    for (int requestId = 0; requestId < base().nqps; ++requestId) {
+      req_.id = requestId;
+      int start = -1;
+      bool wrr = true;
+      ASSERT_EQ(Pick(&start, &wrr), 1);
+      ASSERT_EQ(start, requestId);
+      EXPECT_FALSE(wrr);
+      base().qpTxStats[start].rtt = 100.0;
+      base().qpTxStats[start].minRttSample = 100;
+      IbCastQpSchedUpdateTx(&base());
+      EXPECT_EQ(base().qpTxSchedInit, requestId == base().nqps - 1);
+    }
+    int start = -1;
+    bool wrr = false;
+    EXPECT_EQ(Pick(&start, &wrr), 1);
+    EXPECT_TRUE(wrr);
+  }
 }
 
 TEST_F(NetIbCastSchedulerTxMicrotest, Remap_HandsOutFreeSlotsUntilExhausted) {
