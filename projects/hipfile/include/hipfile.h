@@ -19,6 +19,13 @@
 #include <sys/socket.h>
 #endif
 
+/*!
+ * @brief Marks a function as exported from the hipFile library
+ * @ingroup core
+ *
+ * With compilers that support GCC's attributes, this gives the function
+ * default symbol visibility. Otherwise, it expands to nothing.
+ */
 #if defined(__GNUC__)
 #define HIPFILE_API __attribute__((visibility("default")))
 #else
@@ -187,8 +194,15 @@ typedef enum hipFileOpError {
 HIPFILE_API
 const char *hipFileGetOpErrorString(hipFileOpError_t status);
 
-// Ignoring return values from hipFile APIs is discouraged.
-// In C++17 and C23 and up, we can make that emit a warning.
+/*!
+ * @brief Marks a function whose return value shouldn't be ignored
+ * @ingroup core
+ *
+ * Ignoring return values from hipFile APIs is discouraged. In C++17 and
+ * later, and in C23 and later, this expands to `[[nodiscard]]`, so the
+ * compiler warns when a caller ignores the return value. Otherwise, it
+ * expands to nothing.
+ */
 #if (defined(__cplusplus) && __cplusplus >= 201703L) ||                                                      \
     (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
 #define HIPFILE_NODISCARD [[nodiscard]]
