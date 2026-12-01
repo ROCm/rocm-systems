@@ -2513,7 +2513,7 @@ TEST_F(ProxyServiceLoopMicrotest, Service_ServesAPeerUntilStopThenTearsEverythin
   EXPECT_TRUE(g_ncclOsSetAffinityMasks.empty());
 }
 
-// Records the fds of every poll() the unit makes (through libc_fakes' g_poll) and forwards to the real poll.
+// Records the fds of every poll() the unit makes, then forwards to the real poll.
 struct SpyOnPoll {
   std::vector<std::vector<int>> polled;
   ScopedHook<int(struct pollfd*, nfds_t, int)> hook{g_poll, [this](struct pollfd* fds, nfds_t n, int timeout) {
@@ -2525,7 +2525,6 @@ struct SpyOnPoll {
 };
 
 // The service polls a dense list (listen socket plus live peers), not the whole connection table.
-// Reverting to poll(pollfds, maxProxyConnections + 1, ...) fails both tests below.
 TEST_F(ProxyServiceLoopMicrotest, Service_PollsOnlyTheListenSocketAndLivePeers) {
   ps_.tpnRanks = 1;  // NCCL_MAX_PROXY_CONNECTIONS slots, far more than the one peer
   SpyOnPoll spy;
@@ -2543,19 +2542,21 @@ TEST_F(ProxyServiceLoopMicrotest, Service_PollListIsCompactedAroundAClosedPeer) 
   SpyOnPoll spy;
   int a = Connect();  // takes slot 0
   int b = Connect();  // takes slot 1
+  int listenFd = ps_.listenSock->socketDescriptor;  // read now: the unit frees listenSock on exit
+  int bFd = g_sock.acceptFds.back();
   Put(a, (int)ncclProxyMsgClose);  // frees slot 0 while slot 1 stays live
   int closes = 0;
   ScopedHook onClose(g_sock.onClose, [&](int) {
     if (++closes == 1) Put(b, (int)ncclProxyMsgStop);
   });
   ncclProxyService(&ps_);
-  bool sawHole = false;
   for (const auto& fds : spy.polled) {
     EXPECT_LE(fds.size(), 3u);
     for (int fd : fds) EXPECT_NE(fd, NCCL_INVALID_SOCKET);
-    sawHole |= fds.size() == 2;  // listen socket + b only
   }
-  EXPECT_TRUE(sawHole);
+  ASSERT_FALSE(spy.polled.empty());
+  // The last poll, after a closed, has no stale fd for a: just the listen socket and b.
+  EXPECT_EQ(spy.polled.back(), (std::vector<int>{listenFd, bFd}));
 }
 
 TEST_F(ProxyServiceLoopMicrotest, Service_ClosedOrFailingPeersAreDroppedWhileOthersAreServed) {
