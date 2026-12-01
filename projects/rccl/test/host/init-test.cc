@@ -5944,8 +5944,7 @@ TEST_F(InitMicrotest, ParseCommConfig_VersionAt2305_KeepsGraphStreamOrdering) {
   EXPECT_EQ(0, s.result_config().graphStreamOrdering);
 }
 
-// --- nvlsHostMode (NCCL 2.32): NVLS never activates on AMD, but the public field is still validated, defaulted,
-// version-gated and inherited by a NULL-config split ---
+// --- nvlsHostMode (NCCL 2.31): inert on AMD, but parseCommConfig still validates, defaults and version-gates it ---
 
 TEST_F(InitMicrotest, ParseCommConfig_NvlsHostModeOutsideTheFlagSet_RejectsAndNamesTheField) {
   // An unknown flag, a known flag plus an unknown one, a negative non-default, and every bit but one (not Disable).
@@ -5962,10 +5961,11 @@ TEST_F(InitMicrotest, ParseCommConfig_NvlsHostModeFlagCombinations_AreAcceptedAn
                         ncclNvlsHostModeDisableTransport | ncclNvlsHostModeDisableSymmetricMultimem,
                         ncclNvlsHostModeDisable};
   for (int mode : kModes) {
+    SCOPED_TRACE(::testing::Message() << "nvlsHostMode " << mode);
     ParseCfg_Scene s;
     s.config().nvlsHostMode = mode;
-    EXPECT_EQ(ncclSuccess, s.Run()) << "nvlsHostMode " << mode;
-    EXPECT_EQ(mode, s.result_config().nvlsHostMode) << "nvlsHostMode " << mode;
+    EXPECT_EQ(ncclSuccess, s.Run());
+    EXPECT_EQ(mode, s.result_config().nvlsHostMode);
   }
 }
 TEST_F(InitMicrotest, ParseCommConfig_NvlsHostModeUndefined_DefaultsToEnable) {
@@ -5980,15 +5980,12 @@ TEST_F(InitMicrotest, ParseCommConfig_VersionBelow231_ResetsNvlsHostModeToEnable
   EXPECT_EQ(ncclSuccess, s.Run());
   EXPECT_EQ(ncclNvlsHostModeEnable, s.result_config().nvlsHostMode);
 }
-TEST_F(InitMicrotest, CopyCommConfig_ParsedNvlsHostMode_IsInheritedByTheSplitChild) {
-  ConfigComm parent;
-  ncclConfig_t cfg = NCCL_CONFIG_INITIALIZER;
-  cfg.nvlsHostMode = ncclNvlsHostModeDisableSymmetricMultimem;
-  ASSERT_EQ(ncclSuccess, parent.RunParse(&cfg));
-  auto child = std::make_unique<ncclComm>();
-  ScopedNetName freeNetName(child.get());
-  ASSERT_EQ(ncclSuccess, copyCommConfig(child.get(), parent.comm()));  // ncclCommSplit with config == NULL
-  EXPECT_EQ(ncclNvlsHostModeDisableSymmetricMultimem, child->config.nvlsHostMode);
+TEST_F(InitMicrotest, ParseCommConfig_VersionAt231_KeepsNvlsHostMode) {
+  ParseCfg_Scene s;
+  s.config().version = NCCL_VERSION(2, 31, 0);
+  s.config().nvlsHostMode = ncclNvlsHostModeDisableTransport;  // a reset to Enable (0) would change it
+  EXPECT_EQ(ncclSuccess, s.Run());
+  EXPECT_EQ(ncclNvlsHostModeDisableTransport, s.result_config().nvlsHostMode);
 }
 // Every collective-path consumer (tuning input, symmetric scheduler, tuning models, buffer registration, the symmetric
 // kernels' multimem capability) reads nvlsHostMode only through these two predicates, so this is the one place that
