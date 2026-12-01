@@ -114,7 +114,8 @@ rcmf_reconnect(rcmf_session_t* session);
  * Return the next OBJECT, UNLOAD, SNAPSHOT_END or GAP event, or EOF.
  * timeout_ms is infinite when negative one and polls once when zero.
  * Sessions are single-threaded: do not call rcmf_read or rcmf_close concurrently.
- * On NO_BYTES, OBJECT or UNLOAD metadata is returned with memfd=-1 and NO_BYTES set.
+ * NO_BYTES applies to OBJECT byte-fetch results: metadata has memfd=-1 and NO_BYTES set.
+ * UNLOAD still returns RCMF_OK with metadata and memfd=-1.
  * Fatal protocol errors poison the session. Other errors return no event.
  */
 RCMF_PUBLIC_API int
