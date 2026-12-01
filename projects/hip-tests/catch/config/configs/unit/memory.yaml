@@ -1034,6 +1034,9 @@ memory:
   Unit_hipExtMemcpyBatchAsync_Wait_PageableProducer:
     <<: *level_2
     tags: [P1]
+  Unit_hipExtMemcpyBatchAsync_Wait_ShaderProducer:
+    <<: *level_2
+    tags: [P1]
   Unit_hipExtMemcpyBatchAsync_StreamCapture_Negative:
     <<: *level_2
     tags: [P1]

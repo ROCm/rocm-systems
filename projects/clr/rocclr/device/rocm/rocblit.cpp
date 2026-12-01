@@ -3481,18 +3481,10 @@ bool KernelBlitManager::copyBufferBatch(const std::vector<amd::BatchCopyOp>& cop
   const bool kSkipCpuWait = true;
   gpu().releaseGpuMemoryFence(kSkipCpuWait);
 
-  // Capture prior wait events and signal before any work.
-  std::vector<hsa_signal_t> priorWaitEvents =
-      gpu().Barriers().WaitingSignal(HwQueueEngine::Unknown);
-  ProfilingSignal* priorSignal = gpu().Barriers().GetLastSignal();
-  // Held until the command's final barrier so the batch's own signals can't rearm it.
-  if (priorSignal != nullptr) {
-    gpu().Barriers().HoldSignal(priorSignal);
-  }
-
   // Partition into intra-device (kernel blit) and inter-device (DMA batch) groups.
   std::vector<amd::BatchCopyOp> d2dCopyOps;
   std::vector<amd::BatchCopyOp> p2pCopyOps;
+  bool hasWait = false;
 
   for (const auto& op : copyOps) {
     device::Memory* srcDevMem = op.srcMemory->getDeviceMemory(
@@ -3518,6 +3510,55 @@ bool KernelBlitManager::copyBufferBatch(const std::vector<amd::BatchCopyOp>& cop
       dst_ops.reserve(copyOps.size());
     }
     dst_ops.push_back(op);
+    if (!useShaderCopyPath) {
+      hasWait |= op.wait.function != 0;
+    }
+  }
+
+  // Dispatches the shader copies, one dispatch per copy size.
+  const auto dispatchShaderCopies = [&]() {
+    std::map<size_t, std::vector<amd::BatchCopyOp>, std::greater<size_t>> d2d_copy_ops_by_size;
+    {
+      // Count per size first so each group is allocated once instead of regrown.
+      std::map<size_t, size_t, std::greater<size_t>> size_counts;
+      for (const auto& op : d2dCopyOps) {
+        ++size_counts[op.size];
+      }
+      for (const auto& [size, n] : size_counts) {
+        d2d_copy_ops_by_size[size].reserve(n);
+      }
+    }
+    for (const auto& op : d2dCopyOps) {
+      d2d_copy_ops_by_size[op.size].push_back(op);
+    }
+    for (const auto& copy_ops_by_size_entry : d2d_copy_ops_by_size) {
+      if (!ShaderCopyBufferBatch(copy_ops_by_size_entry.second)) {
+        LogError(
+            "KernelBlitManager::ShaderCopyBufferBatch: Intra-device batch "
+            "copy failed!");
+        return false;
+      }
+    }
+    return true;
+  };
+
+  // A wait may depend on a lower-index shader copy, so the shader copies of a batch with waits
+  // go first, as ordinary dispatches, and the SDMA ops follow them.
+  const bool shaderFirst = hasWait && !d2dCopyOps.empty();
+  if (shaderFirst) {
+    if (!dispatchShaderCopies()) {
+      return false;
+    }
+    d2dCopyOps.clear();
+  }
+
+  // Capture prior wait events and signal before the SDMA submission.
+  std::vector<hsa_signal_t> priorWaitEvents =
+      gpu().Barriers().WaitingSignal(HwQueueEngine::Unknown);
+  ProfilingSignal* priorSignal = gpu().Barriers().GetLastSignal();
+  // Held until the command's final barrier so the batch's own signals can't rearm it.
+  if (priorSignal != nullptr) {
+    gpu().Barriers().HoldSignal(priorSignal);
   }
 
   // Dispatch inter-device/pagelocked read/write batch first so SDMA engines start early.
@@ -3561,31 +3602,7 @@ bool KernelBlitManager::copyBufferBatch(const std::vector<amd::BatchCopyOp>& cop
       gpu().Barriers().AddExternalSignal(priorSignal);
     }
 
-    std::map<size_t, std::vector<amd::BatchCopyOp>, std::greater<size_t>>
-        d2d_copy_ops_by_size;
-    {
-      // Count per size first so each group is allocated once instead of regrown.
-      std::map<size_t, size_t, std::greater<size_t>> size_counts;
-      for (const auto &op : d2dCopyOps) {
-        ++size_counts[op.size];
-      }
-      for (const auto &[size, n] : size_counts) {
-        d2d_copy_ops_by_size[size].reserve(n);
-      }
-    }
-    for (const auto &op : d2dCopyOps) {
-      d2d_copy_ops_by_size[op.size].push_back(op);
-    }
-
-    for (const auto &copy_ops_by_size_entry : d2d_copy_ops_by_size) {
-      const auto &copy_ops_by_size = copy_ops_by_size_entry.second;
-      if (!ShaderCopyBufferBatch(copy_ops_by_size)) {
-        LogError("KernelBlitManager::ShaderCopyBufferBatch: Intra-device batch "
-                 "copy failed!");
-        intraOk = false;
-        break;
-      }
-    }
+    intraOk = dispatchShaderCopies();
 
     // Track non-Compute intra signals as external so the final barrier
     // synchronizes the compute stream with them.

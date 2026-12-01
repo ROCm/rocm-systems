@@ -5,9 +5,11 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <numeric>
 #include <thread>
@@ -1700,6 +1702,122 @@ HIP_TEST_CASE(Unit_hipExtMemcpyBatchAsync_Wait_PageableProducer) {
   CHECK(completed);
   RequireDeviceFilled(d_dst, kSizeBytes, kVal);
   if (leadingWait) RequireDeviceFilled(d_dst_lead, kSizeBytes, kVal);
+
+  cleanup();
+}
+
+/**
+ * Test Description
+ * ------------------------
+ * - One batch where a lower-index shader copy sets the flag that more copies than the signal
+ *   ring holds wait on. The batch completes without a host release.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipExtMemcpyBatchAsync.cc
+ */
+HIP_TEST_CASE(Unit_hipExtMemcpyBatchAsync_Wait_ShaderProducer) {
+  constexpr size_t kCopyBytes = 16 * sizeof(int);
+  constexpr int kVal = 0x5a;
+
+  // Past the ring's 16 x ROC_SIGNAL_POOL_SIZE signals.
+  const char* poolEnv = std::getenv("ROC_SIGNAL_POOL_SIZE");
+  const size_t pool =
+      poolEnv != nullptr ? std::clamp<size_t>(std::strtoul(poolEnv, nullptr, 10), 1, 1024) : 64;
+  const size_t kCopies = 16 * pool + 6;
+
+  uint64_t* d_flags = nullptr;  // [0] wait flag, [1] constant 1
+  unsigned char* d_src = nullptr;
+  unsigned char* d_dst = nullptr;
+  HIP_CHECK(hipMalloc(&d_flags, 2 * sizeof(uint64_t)));
+  HIP_CHECK(hipMalloc(&d_src, kCopies * kCopyBytes));
+  HIP_CHECK(hipMalloc(&d_dst, kCopies * kCopyBytes));
+  const uint64_t initialFlags[2] = {0, 1};
+  HIP_CHECK(hipMemcpy(d_flags, initialFlags, sizeof(initialFlags), hipMemcpyHostToDevice));
+  const std::vector<int> values(kCopies * kCopyBytes / sizeof(int), kVal);
+  HIP_CHECK(hipMemcpy(d_src, values.data(), kCopies * kCopyBytes, hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemset(d_dst, 0, kCopies * kCopyBytes));
+  HIP_CHECK(hipDeviceSynchronize());
+
+  // Producer: a copy with no engine preference (shader path) sets flags[0] from flags[1].
+  std::vector<void*> srcs{&d_flags[1]};
+  std::vector<void*> dsts{&d_flags[0]};
+  std::vector<size_t> sizes{sizeof(uint64_t)};
+  std::vector<hipExtMemcpyWait> waits(1);
+  std::vector<hipExtMemcpyAttributes> attrs(1);
+  attrs[0].srcAccessOrder = hipMemcpySrcAccessOrderStream;
+  for (size_t i = 0; i < kCopies; ++i) {
+    srcs.push_back(d_src + i * kCopyBytes);
+    dsts.push_back(d_dst + i * kCopyBytes);
+    sizes.push_back(kCopyBytes);
+    hipExtMemcpyWait wait{};
+    wait.addr = &d_flags[0];
+    wait.value = 1;
+    wait.mask = 0xffffffffull;
+    wait.compareOp = hipExtMemcpyWaitEq;
+    waits.push_back(wait);
+    hipExtMemcpyAttributes attr{};
+    attr.srcAccessOrder = hipMemcpySrcAccessOrderStream;
+    attr.flags = hipMemcpyFlagExtPreferCE;
+    attrs.push_back(attr);
+  }
+  std::vector<size_t> attrsIdxs(srcs.size());
+  std::iota(attrsIdxs.begin(), attrsIdxs.end(), 0);
+
+  hipStream_t stream;
+  HIP_CHECK(hipStreamCreate(&stream));
+  auto cleanup = [&]() {
+    HIP_CHECK(hipFree(d_flags));
+    HIP_CHECK(hipFree(d_src));
+    HIP_CHECK(hipFree(d_dst));
+    HIP_CHECK(hipStreamDestroy(stream));
+  };
+
+  // A stuck batch blocks inside the call, so the release comes from another thread.
+  std::atomic<bool> completed{false};
+  std::atomic<bool> released{false};
+  std::thread rescuer([&]() {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!completed && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (!completed) {
+      released = true;
+      hipStream_t rescue;
+      uint64_t* h_one = nullptr;
+      HIP_CHECK_THREAD(hipHostMalloc(&h_one, sizeof(uint64_t)));
+      *h_one = 1;
+      HIP_CHECK_THREAD(hipStreamCreateWithFlags(&rescue, hipStreamNonBlocking));
+      HIP_CHECK_THREAD(
+          hipMemcpyAsync(&d_flags[0], h_one, sizeof(uint64_t), hipMemcpyHostToDevice, rescue));
+      HIP_CHECK_THREAD(hipStreamSynchronize(rescue));
+      HIP_CHECK_THREAD(hipStreamDestroy(rescue));
+      HIP_CHECK_THREAD(hipHostFree(h_one));
+    }
+  });
+
+  const hipError_t err =
+      hipExtMemcpyBatchAsync(dsts.data(), srcs.data(), sizes.data(), nullptr, waits.data(), nullptr,
+                             srcs.size(), attrs.data(), attrsIdxs.data(), attrs.size(), stream);
+  if (err == hipSuccess) {
+    while (!released) {
+      if (hipStreamQuery(stream) == hipSuccess) {
+        completed = true;
+        break;
+      }
+    }
+  } else {
+    completed = true;
+  }
+  rescuer.join();
+  HIP_CHECK_THREAD_FINALIZE();
+  if (err == hipErrorNotSupported) {
+    cleanup();
+    HIP_SKIP_TEST(HipTest::SkipReason::kSdmaWaitSignalUnsupported);
+  }
+  HIP_CHECK(err);
+  HIP_CHECK(hipStreamSynchronize(stream));
+  CHECK(completed);
+  RequireDeviceFilled(d_dst, kCopies * kCopyBytes, kVal);
 
   cleanup();
 }
