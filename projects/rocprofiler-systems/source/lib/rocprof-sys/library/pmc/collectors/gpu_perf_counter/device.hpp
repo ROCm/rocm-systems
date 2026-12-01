@@ -69,9 +69,6 @@ public:
         return m_counter_meta;
     }
 
-    /// @brief The SDK context this device starts and stops.
-    [[nodiscard]] Backend::context_id_t get_context() const noexcept { return m_context; }
-
     [[nodiscard]] const metrics& sample_metrics(
         [[maybe_unused]] const enabled_metrics& enabled,
         [[maybe_unused]] std::uint64_t          timestamp)

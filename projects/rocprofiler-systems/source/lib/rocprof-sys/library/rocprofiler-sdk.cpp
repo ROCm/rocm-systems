@@ -1276,15 +1276,9 @@ tool_attach_init([[maybe_unused]] rocprofiler_client_detach_t detach_func,
         ::rocprofsys::state::process::set(::rocprofsys::state::process::Active);
     }
 
-    // Start the contexts provided by the SDK, except those of the GPU perf-counter
-    // provider: its devices start them when they sample.
+    // Start all contexts provided by the SDK
     for(std::uint64_t i = 0; i < context_ids_length; ++i)
     {
-        if(pmc::owns_gpu_perf_counter_context(context_ids[i].handle))
-        {
-            continue;
-        }
-
         ROCPROFILER_CALL(rocprofiler_start_context(context_ids[i]));
     }
 
