@@ -19,7 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <thread>
+#include <pthread.h>
 #include <vector>
 
 namespace rocjitsu::amdgpu {
@@ -162,8 +162,8 @@ private:
                                                          uint32_t queue_id) const;
   [[nodiscard]] Handle allocate_locked(std::shared_ptr<QueueRecord> queue);
   [[nodiscard]] QueuePrepareCloseStatus detach(Handle handle, bool force) noexcept;
-  void ensure_worker_locked();
-  void worker_loop(std::stop_token stop_token);
+  void ensure_worker_locked(decltype(&pthread_create) create_thread = &pthread_create);
+  void worker_loop();
   void scan_host_doorbells_locked();
   [[nodiscard]] std::shared_ptr<QueueRecord> select_queue_locked();
   [[nodiscard]] std::optional<std::chrono::steady_clock::time_point>
@@ -177,7 +177,8 @@ private:
   std::condition_variable condition_;
   std::vector<Slot> slots_;
   std::vector<uint32_t> free_slots_;
-  std::jthread worker_;
+  pthread_t worker_{};
+  bool worker_started_ = false;
   SdmaPacketDialect dialect_;
   std::size_t next_slot_ = 0;
   bool shutting_down_ = false;

@@ -26,7 +26,7 @@ void fp8_narrow_x86_64_v3(uint32_t exec_mask, uint32_t mode, bool saturate, uint
 // Narrow FP16/FP32 to FP8/BF8. Preserve destination lanes outside exec_mask.
 // Half selects FP16 inputs: packed forms read both halves of A and ignore B;
 // stochastic forms read the selected A half and seed B. Requires validated controls.
-template <bool Bf8, bool Stochastic, bool Half = false>
+template <bool Bf8, bool Stochastic, bool Half = false, bool Gfx12PackedFp8 = false>
 void fp8_narrow_x86_64_v4(uint32_t exec_mask, uint32_t mode, bool saturate, uint32_t *d,
                           const uint32_t *a, const uint32_t *b, Fp8NarrowPolicy policy,
                           bool flush_out = false);

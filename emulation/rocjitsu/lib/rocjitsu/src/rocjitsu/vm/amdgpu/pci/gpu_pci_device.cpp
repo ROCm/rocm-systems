@@ -336,9 +336,8 @@ bool GpuPciDevice::publish_discovery_table() {
   // therefore miss by the remainder for any capacity that is not a whole number
   // of megabytes, and the driver would read zeros and reject the signature with
   // no hint that the address was the problem. Deriving the address from the
-  // value the device already committed to in reset_registers() is what keeps
-  // the two from drifting; configs/gfx1151.json is one of the capacities that
-  // would otherwise miss, by 446464 bytes.
+  // whole-megabyte value set in reset_registers() keeps the discovery table
+  // at the address the driver reads.
   const uint64_t reported_bytes = static_cast<uint64_t>(vram_megabytes_) << 20;
   if (reported_bytes < kDiscoveryOffsetFromTopOfVram) {
     util::Logger::warn(std::format("{}: {} bytes of video memory has no room for a discovery "
