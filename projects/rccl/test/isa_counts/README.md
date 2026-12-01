@@ -98,7 +98,9 @@ the expected one, and for recorded values the command that rewrites them. When a
 change is intended, run that command and commit the diff, so reviewers see each
 kernel and metric that moved. `--update` rewrites only the toolchain and arches
 it ran, and never a fixed limit: change those by hand. It names each recorded
-kernel it drops because nothing measures it any more. Two runs on one tree and
+kernel it drops because nothing measures it any more, warns when it lowers a
+floor or raises a ceiling, keeps an arch's values when one of its compiles
+fails, and writes nothing when a check fails. Two runs on one tree and
 toolchain write identical files.
 
 ## Toolchains

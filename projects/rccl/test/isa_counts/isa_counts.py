@@ -20,6 +20,7 @@ Environment (all optional):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import itertools
 import json
 import os
@@ -335,9 +336,15 @@ class Runner:
     def _symk_dir(self):
         return os.path.join(self.workdir, "symk_gensrc")
 
+    def _asm_path(self, tc, arch, src):
+        """The .s path for `src`: its basename and a hash of its path, as TUs may share a basename."""
+        tag = hashlib.sha1(src.encode()).hexdigest()[:8]
+        name = f"{os.path.basename(src)}.{tag}.s"
+        return os.path.join(self.workdir, tc.name, arch, name)
+
     def _compile(self, job):
         tc, arch, src = job
-        out = os.path.join(self.workdir, tc.name, arch, os.path.basename(src) + ".s")
+        out = self._asm_path(tc, arch, src)
         os.makedirs(os.path.dirname(out), exist_ok=True)
         cmd = tc.command(arch, "-S", *self.tree.flags(tc), "-o", out, src)
         proc = subprocess.run(cmd, capture_output=True, text=True)
@@ -447,16 +454,39 @@ class Runner:
                     result.update_command = self.regenerate_command(result)
                     result.add("fail", msg)
         if update and recorded and new and tc.key:
-            new = {arch: dict(sorted(kernels.items())) for arch, kernels in new.items()}
             old = entry.get("golden", {}).get(tc.key, {})
+            for arch in sorted(broken & set(new)):
+                result.messages.append(
+                    f"--update kept the {arch} golden (ROCm {tc.key}): a compile failed"
+                )
+            new = {
+                a: dict(sorted(k.items())) for a, k in new.items() if a not in broken
+            }
             for arch, kernels in new.items():
                 for name in sorted(set(old.get(arch, {})) - set(kernels)):
                     result.messages.append(
                         f"--update removed {arch} (ROCm {tc.key}) {name}: no longer measured"
                     )
-            entry.setdefault("golden", {}).setdefault(tc.key, {}).update(new)
-            entry["golden"] = dict(sorted(entry["golden"].items(), key=_version_order))
-            entry["golden"][tc.key] = dict(sorted(entry["golden"][tc.key].items()))
+                for name, values in kernels.items():
+                    for metric, value in values.items():
+                        self._warn_loosened(result, arch, name, metric, value, old)
+            if new:
+                entry.setdefault("golden", {}).setdefault(tc.key, {}).update(new)
+                ordered = sorted(entry["golden"].items(), key=_version_order)
+                entry["golden"] = dict(ordered)
+                entry["golden"][tc.key] = dict(sorted(entry["golden"][tc.key].items()))
+
+    def _warn_loosened(self, result, arch, kernel, metric, value, old):
+        """Warn when --update lowers a floor or raises a ceiling: it no longer gates that change."""
+        was = old.get(arch, {}).get(kernel, {}).get(metric)
+        policy = result.entry["checks"][metric]
+        if was is None or value is None:
+            return
+        if (policy == "floor" and value < was) or (policy == "ceiling" and value > was):
+            result.messages.append(
+                f"warning: --update moved the {metric} {policy} of {arch} (ROCm "
+                f"{result.toolchain.key}) {kernel} from {was} to {value}; commit it only if intended"
+            )
 
     def _fail(self, result, arch, kernel, metric, actual, want, evidence):
         rocm = f"ROCm {result.toolchain.key}"
@@ -477,6 +507,9 @@ def golden_files(names):
     all_paths = [os.path.join(GOLDEN_DIR, f) for f in files if f.endswith(".json")]
     paths = [n for n in names if n.endswith(".json")] or all_paths
     goldens = [Golden(p) for p in paths]
+    # GuardTest registers a test per entry: no entry would make the guards pass checking nothing.
+    if not any(g.entries for g in goldens):
+        raise SystemExit(f"no golden entries in {', '.join(paths) or GOLDEN_DIR}")
     seen = [e["name"] for g in goldens for e in g.entries]
     if len(seen) != len(set(seen)):
         raise ValueError(f"entry names must be unique: {sorted(seen)}")
@@ -561,7 +594,9 @@ def main(argv=None):
         if r.messages:
             print("  " + r.report().replace("\n", "\n  "))
         failed |= r.status == "fail"
-    if args.update:
+    if args.update and failed:
+        print("goldens not updated: fix the failures above first")
+    elif args.update:
         for g in goldens:
             if os.path.isfile(g.path) and g.save():
                 print(f"updated {g.path}")

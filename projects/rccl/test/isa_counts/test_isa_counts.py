@@ -13,6 +13,7 @@ fail without a compiler or tree.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -290,6 +291,20 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual((m["store_loops"], m["store_loop_max_vmem_loads"]), (0, None))
         self.assertEqual(kernel_metrics(asm, "absent"), (None, None))
 
+    def test_tdm_metrics(self):
+        # Six more TDM loads outside the deep loop and eight scratch accesses in it make
+        # every tdm_* value distinct, so each metric is pinned to its own count.
+        tdm = "    tensor_load_to_lds s[12:15], s[16:23]\n"
+        scratch = "    scratch_load_b32 v1, off, off offset:4\n"
+        asm = TdmAnalyzerTest.ASM.replace(".LBB0_1:", tdm * 6 + ".LBB0_1:", 1)
+        asm = asm.replace(scratch, scratch * 8)
+        m, _ = kernel_metrics(asm, TdmAnalyzerTest.KERNEL)
+        expect = dict(tdm_loads=7, tdm_loop_loops=2, tdm_loop_tdm_loads=1)
+        expect.update(
+            tdm_loop_lds_reads=5, tdm_loop_lds_serialized=3, tdm_loop_scratch=8
+        )
+        self.assertEqual({k: m[k] for k in expect}, expect)
+
     def test_calls_on_gfx9_and_gfx1250(self):
         # gfx1250 prints s_swappc_b64 and s_call_b64 as s_swap_pc_i64 and s_call_i64.
         # s_setpc_b64 (s_set_pc_i64 on gfx1250) is a return, not a call.
@@ -427,6 +442,7 @@ class GoldenLogicTest(unittest.TestCase):
             entry["golden"],
             {"7.2": {"gfx942": {"ncclSymkDevKernel_AllGather_LL": {"occupancy": 8}}}},
         )
+        self.assertEqual(result.status, "fail")
         self.assertIn(
             "store_loops = 1, expected <= 0 (max, fixed limit)", result.report()
         )
@@ -453,6 +469,77 @@ class GoldenLogicTest(unittest.TestCase):
                 "gfx950": {kernel: {"occupancy": 5}},
             },
         )
+        warning = "warning: --update moved the occupancy floor of gfx942 (ROCm 7.2) "
+        self.assertIn(warning + f"{kernel} from 9 to 8", result.report())
+        # Raising a floor tightens it: no warning.
+        result, _ = self.run_check(golden, occupancy=10, update=True)
+        self.assertNotIn("warning", result.report())
+
+    def test_update_warns_when_a_ceiling_rises(self):
+        kernel = "ncclSymkDevKernel_AllGather_LL"
+        self.ENTRY = dict(self.ENTRY, checks={"vgpr": "ceiling"})
+        for was, warns in ((30, True), (40, False), (50, False)):
+            with self.subTest(was=was):
+                golden = {"7.2": {"gfx942": {kernel: {"vgpr": was}}}}
+                result, entry = self.run_check(golden, update=True)
+                self.assertEqual(entry["golden"]["7.2"]["gfx942"][kernel], {"vgpr": 40})
+                self.assertEqual("ceiling of gfx942" in result.report(), warns)
+
+    def test_update_keeps_an_arch_whose_compile_failed(self):
+        # One TU of the unit fails: its kernels must keep their recorded values.
+        tmp = tempfile.mkdtemp()
+        rs = "ncclSymkDevKernel_ReduceScatter_LD_sum_f32"
+        recorded = {
+            "ncclSymkDevKernel_AllGather_LL": {"occupancy": 9},
+            rs: {"occupancy": 4},
+        }
+        tus = [{"source": "a.cpp"}, {"source": "b.cpp"}]
+        entry = dict(self.ENTRY, tu=tus, kernels=["ncclSymkDevKernel_*"])
+        tc = isa_counts.Toolchain("default", "clang", None)
+        tc.key = "7.2"
+        runner = isa_counts.Runner(isa_counts.Tree(tmp), tmp, 1, (tc, tc))
+        compiled = {
+            (tc, "gfx942", os.path.join(tmp, "a.cpp")): (0, METRICS_ASM, ""),
+            (tc, "gfx942", os.path.join(tmp, "b.cpp")): (1, "", "error: boom"),
+        }
+        # With no 7.2 golden yet, nothing is recorded either, not even an empty section.
+        for key in ("7.2", "10.2"):
+            golden = {key: {"gfx942": dict(recorded)}}
+            entry["golden"] = dict(golden)
+            g = isa_counts.Golden(os.path.join(tmp, "g.json"), [entry])
+            result = isa_counts.Result(g, entry, tc)
+            work = [("gfx942", tus, entry["kernels"])]
+            runner._check(result, work, compiled, True)
+            self.assertEqual(result.status, "fail")
+            self.assertIn("--update kept the gfx942 golden (ROCm 7.2)", result.report())
+            self.assertEqual(entry["golden"], golden)
+
+    def test_update_does_not_save_a_failed_run(self):
+        path = os.path.join(tempfile.mkdtemp(), "g.json")
+        before = isa_counts.dump_json({"entries": [self.ENTRY]}) + "\n"
+
+        def run(runner, goldens, arches, update):
+            # What --update does to the entry, then the run's status.
+            (entry,) = goldens[0].entries
+            entry["golden"] = {"7.2": {}}
+            result = isa_counts.Result(goldens[0], entry, runner.default)
+            result.add(status, status)
+            return [result]
+
+        for status in ("fail", "ok"):
+            with open(path, "w") as f:
+                f.write(before)
+            with self.subTest(status=status), mock.patch.object(
+                isa_counts.Runner, "run", run
+            ), mock.patch("sys.stdout"):
+                rc = isa_counts.main(
+                    [path, "--update", "--build-dir", os.path.dirname(path)]
+                )
+                with open(path) as f:
+                    saved = f.read() != before
+                self.assertEqual(
+                    (rc, saved), (1, False) if status == "fail" else (0, True)
+                )
 
     def test_recorded_kernel_that_is_no_longer_measured(self):
         # ReduceScatter_LD_* still matches sum, so only the golden notices avg is gone.
@@ -505,7 +592,9 @@ class GoldenLogicTest(unittest.TestCase):
 
     @mock.patch.object(isa_counts, "REQUIRE_RECORDED", False)
     def test_missing_golden(self):
-        self.assertIn("nothing recorded yet", self.run_check()[0].report())
+        result, _ = self.run_check()
+        self.assertEqual(result.status, "fail")
+        self.assertIn("nothing recorded yet", result.report())
         other = {"10.2": {"gfx942": {}}}
         result, _ = self.run_check(other)
         self.assertEqual(result.status, "skip")
@@ -548,6 +637,37 @@ class GoldenLogicTest(unittest.TestCase):
         result, _ = self.run_check({"7.2": {}})
         self.assertEqual(result.status, "fail")
         self.assertIn("compiled out or renamed", result.report())
+
+    def test_asm_path_is_unique_per_source(self):
+        tmp = tempfile.mkdtemp()
+        tc = isa_counts.Toolchain("default", "clang", None)
+        runner = isa_counts.Runner(isa_counts.Tree(tmp), tmp, 1, (tc, tc))
+        # gensrc:symmetric/all_gather.cpp, symk_gensrc:all_gather and a source: file.
+        srcs = [
+            os.path.join(
+                tmp, "build", "hipify", "gensrc", "symmetric", "all_gather.cpp"
+            ),
+            os.path.join(tmp, "symk_gensrc", "all_gather.cpp"),
+            os.path.join(tmp, "goldens", "all_gather.cpp"),
+        ]
+        paths = [runner._asm_path(tc, "gfx942", src) for src in srcs]
+        self.assertEqual(len(set(paths)), len(srcs))
+        self.assertEqual(paths[0], runner._asm_path(tc, "gfx942", srcs[0]))
+        self.assertTrue(
+            all(os.path.basename(p).startswith("all_gather.cpp.") for p in paths)
+        )
+
+    def test_no_golden_entries_fails(self):
+        tmp = tempfile.mkdtemp()
+        empty = os.path.join(tmp, "empty.json")
+        with open(empty, "w") as f:
+            json.dump({"entries": []}, f)
+        for golden_dir in (os.path.join(tmp, "missing"), os.path.join(tmp, "e"), tmp):
+            os.makedirs(os.path.join(tmp, "e"), exist_ok=True)
+            with self.subTest(golden_dir=golden_dir), mock.patch.object(
+                isa_counts, "GOLDEN_DIR", golden_dir
+            ), self.assertRaisesRegex(SystemExit, "no golden entries"):
+                isa_counts.golden_files([])
 
     def test_matrix_and_format(self):
         entry = dict(self.ENTRY, tu={"symk_gensrc": "rs_{ty}"}, kernels=["K_{ty}"])

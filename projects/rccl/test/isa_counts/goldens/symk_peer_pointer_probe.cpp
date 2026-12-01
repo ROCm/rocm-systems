@@ -4,10 +4,9 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// Same shape as allgather_LL_body (src/device/symmetric/all_gather.cuh): the communicator sits in the kernarg segment,
-// like ncclSymkDevWorkArgs, and each iteration broadcasts one LL packet to every LSA peer. The real kernels' loops also
-// load user data, so only a probe that isolates the peer-pointer lookup can hold a limit of 0 loads.
-// Not covered: bcast() inlined into a callee taking the comm by reference (gfx1250 fp8), which reloads it per store.
+// Shaped like allgather_LL_body (src/device/symmetric/all_gather.cuh): comm in kernarg, one LL packet per LSA peer per
+// iteration and no user-data loads in the loop, so its limit of 0 vector loads holds.
+// Not covered: bcast() in an out-of-line callee taking the comm by reference (gfx1250 fp8), which reloads it per store.
 #include "nccl_device.h"
 #include "sym_kernels.h"
 #include "symmetric/kernel.h"
