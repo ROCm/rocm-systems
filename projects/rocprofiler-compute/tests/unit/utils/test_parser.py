@@ -197,6 +197,21 @@ class TestBuildDfs:
         # System panel always present; block 1100 in filter; block 200 dropped.
         assert set(ac.dfs.keys()) == {1, 101, 1101}
 
+    def test_saved_metric_id_the_views_dropped_is_skipped(self, caplog):
+        """A workload saved with a metric id that gfx942's views no longer show still
+        analyzes its other saved blocks, with a warning naming the id."""
+        ac = _two_block_config()
+        build_dfs(
+            ac,
+            filter_metrics=None,
+            sys_info=_sys_info(),
+            profiling_config={"filter_blocks": ["11", "compute.dropped_metric"]},
+            arch="gfx942",
+        )
+
+        assert set(ac.dfs.keys()) == {1, 101, 1101}
+        assert "'compute.dropped_metric'" in caplog.text
+
     def test_system_panels_and_data_source_zero_always_present(self):
         ac = _two_block_config()
         build_dfs(

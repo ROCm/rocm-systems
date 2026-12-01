@@ -17,7 +17,6 @@ from pc_sampling.pc_sampling_profile import (
     PC_SAMPLING_DEFAULT_INTERVALS,
     pc_sampling_interval_limits,
 )
-from rocprof_compute_soc.metric_library import loader
 from rocprof_compute_soc.soc_base import OmniSoC_Base
 from roofline.run_benchmark import BENCHMARKING_SUPPORTED, run_roofline_benchmark
 from utils.analysis_views import arch_panel_configs
@@ -394,8 +393,6 @@ class RocProfCompute:
         sys_info: Optional[Dict[str, Any]],
     ) -> Dict[str, Tuple[str, str, str]]:
         """Map the ids of arch's panel configs to (name, unit, description)."""
-        if not loader.has_metric_library(arch):
-            console_error("Unsupported arch")
         panel_configs = arch_panel_configs(arch)
         # Converted here: utils.metrics.expression imports utils_common.
         return {
