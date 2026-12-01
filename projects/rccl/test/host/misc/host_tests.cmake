@@ -86,13 +86,16 @@ rccl_add_misc_micro_binary(rccl-UnitTestsMicroMiscArgcheck argcheck-test.cc)
 rccl_add_misc_micro_binary(rccl-UnitTestsMicroMiscCrypt crypt-test.cc)
 
 # crypt.cc with the OpenSSL 3 TLS backend. crypt-test.cc covers the build without TLS support.
-find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL Crypto)
-rccl_add_misc_micro_binary(rccl-UnitTestsMicroMiscCryptOpenssl3 crypt-openssl3-test.cc
-  EXTRA_DEFS NCCL_TLS_BACKEND_OPENSSL3=1
-  SOURCES
-    fakes/debug_fakes.cc
-    fakes/socket_fakes.cc)
-target_include_directories(rccl-UnitTestsMicroMiscCryptOpenssl3 PRIVATE ${OPENSSL_INCLUDE_DIR})
+# In-tree (BUILD_TESTS) builds need OpenSSL 3 only with TLS_BACKEND=OPENSSL3; standalone builds always do.
+if(NOT BUILD_TESTS OR TLS_BACKEND STREQUAL "OPENSSL3")
+  find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL Crypto)
+  rccl_add_misc_micro_binary(rccl-UnitTestsMicroMiscCryptOpenssl3 crypt-openssl3-test.cc
+    EXTRA_DEFS NCCL_TLS_BACKEND_OPENSSL3=1
+    SOURCES
+      fakes/debug_fakes.cc
+      fakes/socket_fakes.cc)
+  target_include_directories(rccl-UnitTestsMicroMiscCryptOpenssl3 PRIVATE ${OPENSSL_INCLUDE_DIR})
+endif()
 
 rccl_add_misc_micro_binary(rccl-UnitTestsMicroMiscDvsymbols dvsymbols-test.cc
   PROCESS_ISOLATED
