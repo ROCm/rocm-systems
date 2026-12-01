@@ -397,6 +397,15 @@ testResult_t ReduceDeviceTime(struct threadArgs* args, ncclDataType_t type, nccl
 }
 #endif
 
+// Tier report for -D 3: every rank reads its slice from every peer and stores it
+// into the root, all over LSA, with no size-based crossover.
+testResult_t ReduceGetDeviceImplInfo(int /*deviceImpl*/, size_t /*count*/, ncclDataType_t /*type*/,
+    int /*nRanks*/, int /*lsaSize*/, char* algoOut, char* protoOut) {
+  snprintf(algoOut, 16, "%s", "T-DIRECT");
+  snprintf(protoOut, 16, "%s", "LSA");
+  return testSuccess;
+}
+
 struct testColl reduceTest = {
   "Reduce",
   ReduceGetCollByteCount,
@@ -406,7 +415,8 @@ struct testColl reduceTest = {
   ReduceGetAlgoProtoChannels,
   NULL,
   NULL,
-  ReduceDeviceTime
+  ReduceDeviceTime,
+  ReduceGetDeviceImplInfo
 };
 
 void ReduceGetBuffSize(size_t *sendcount, size_t *recvcount, size_t count, int nranks) {

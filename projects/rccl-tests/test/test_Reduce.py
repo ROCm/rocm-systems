@@ -289,6 +289,18 @@ def test_ReduceGinSdmaDevtime(request, mode):
         "devtime lines {} expected size {} and {} CTAs".format(lines, want, REDUCE_CTAS))
 
 
+# -A 1 reports the device kernel's tier, not the host ncclReduce dispatch.
+@_reduce_gin_skip
+def test_ReduceGinSdmaTierReport(request):
+    total_bytes = 4 * MiB
+    rc, out = _run_reduce_gin_sdma(request, total_bytes, "float", "sum", 0, extra=["-A", "1"])
+    _assert_reduce_ok(rc, out, "-D 3 -A 1 at {} bytes".format(total_bytes),
+                      total_bytes, REDUCE_NP)
+    rows = [l for l in out.splitlines() if REDUCE_ROW_RE.match(l)]
+    assert all(l.split()[-3:-1] == ["T-DIRECT", "LSA"] for l in rows), (
+        "-D 3 rows should report T-DIRECT / LSA:\n{}".format("\n".join(rows)))
+
+
 # Requests the device modes cannot serve fail on every rank instead of hanging
 # or exiting 0 without results.
 @_reduce_gin_skip
