@@ -110,6 +110,16 @@ __device__ __forceinline__ uint64_t ld_acquire_gpu(const uint64_t* ptr) {
   return val;
 }
 
+// Atomic add at system scope, ordered after this thread's prior writes.
+__device__ __forceinline__ void atomic_add_release_sys(uint64_t* ptr, uint64_t val) {
+#if defined(__HIP_PLATFORM_AMD__)
+  __hip_atomic_fetch_add(ptr, val, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_SYSTEM);
+#else
+  __threadfence_system();
+  atomicAdd_system((unsigned long long*)ptr, (unsigned long long)val);
+#endif
+}
+
 // --- Scope-selecting wrappers (branch on isLocal) ---
 
 // Store with release semantics — selects GPU or system scope.
@@ -174,6 +184,43 @@ __device__ __forceinline__ void staging_pipe_check_timeout(StagingKernelParams* 
 // Layer 2: Flow Control Primitives
 // ============================================================================
 
+// Path D (fc.lsaPeer): RDMA-role edge to an LSA-reachable peer.  The peer
+// writes absolute tail/head values into this rank's staging control words,
+// so no GIN signal, counter or NIC is involved.
+__device__ __forceinline__ uint64_t* staging_ctrl_word(StagingRegion& region, size_t offset) {
+  return (uint64_t*)((char*)ncclGetLocalPointer(region.window, 0) + offset);
+}
+
+__device__ __forceinline__ uint64_t rdma_read_head(ncclGin& gin, StagingRegion& region, const StagingFlowCtrl& fc) {
+  if (fc.lsaPeer) {
+    return ld_acquire_sys(staging_ctrl_word(region, fc.localHeadOffset));
+  }
+  return gin.readSignal(fc.localHeadSignal) - fc.headSignalBase;
+}
+
+__device__ __forceinline__ uint64_t rdma_read_tail(ncclGin& gin, StagingRegion& region, const StagingFlowCtrl& fc) {
+  if (fc.lsaPeer) {
+    return ld_acquire_sys(staging_ctrl_word(region, fc.localTailOffset));
+  }
+  return gin.readSignal(fc.localTailSignal) - fc.tailSignalBase;
+}
+
+// Put completion count for the producer's local slot; Path D copies are
+// synchronous and bump a staging word instead of a GIN counter.
+__device__ __forceinline__ uint64_t rdma_read_put_counter(ncclGin& gin, StagingRegion& region,
+                                                          const StagingFlowCtrl& fc) {
+  if (fc.lsaPeer) {
+    return ld_acquire_gpu(staging_ctrl_word(region, fc.putCounterOffset));
+  }
+  return gin.readCounter(fc.localPutCounter);
+}
+
+// Single writer (the control lane that issued the copy).
+__device__ __forceinline__ void rdma_put_counter_add(StagingRegion& region, const StagingFlowCtrl& fc, uint64_t n) {
+  uint64_t* ptr = staging_ctrl_word(region, fc.putCounterOffset);
+  st_release_gpu(ptr, ld_acquire_gpu(ptr) + n);
+}
+
 // ----------------------------------------------------------------------------
 // 2a. wait_for_credits — Producer spins until consumer has freed ring slots
 // ----------------------------------------------------------------------------
@@ -201,8 +248,8 @@ __device__ __forceinline__ void rdma_wait_for_credits(ncclGin& gin, StagingRegio
       // Back-pressure: ring buffer full, wait for consumer to release
     }
   } else {
-    // Remote RDMA: read head from gin signal
-    while ((fc.shadowTail - (gin.readSignal(fc.localHeadSignal) - fc.headSignalBase)) >= (uint64_t)fc.peerNumSlots) {
+    // Remote RDMA: read head from gin signal (or the Path D head word)
+    while ((fc.shadowTail - rdma_read_head(gin, region, fc)) >= (uint64_t)fc.peerNumSlots) {
       // Back-pressure: ring buffer full, wait for remote consumer
     }
   }
@@ -251,8 +298,9 @@ __device__ __forceinline__ void lsa_wait_for_credits(StagingRegion& region, Stag
 //
 // The consumer (Type 4) still uses staging_poll() for the tail (data
 // availability) — that path is unchanged.
-__device__ __forceinline__ void lsa_rdma_wait_for_credits(ncclGin& gin, StagingFlowCtrl& fc, uint64_t base_offset) {
-  while ((fc.shadowTail - gin.readCounter(fc.localPutCounter) - base_offset) >= (uint64_t)fc.peerNumSlots) {
+__device__ __forceinline__ void lsa_rdma_wait_for_credits(ncclGin& gin, StagingRegion& region, StagingFlowCtrl& fc,
+                                                          uint64_t base_offset) {
+  while ((fc.shadowTail - rdma_read_put_counter(gin, region, fc) - base_offset) >= (uint64_t)fc.peerNumSlots) {
     // Back-pressure: ring buffer full, wait for DMA completion
   }
 }
@@ -276,10 +324,10 @@ __device__ __forceinline__ void rdma_wait_for_credits_debug(ncclGin& gin, Stagin
       observed = ld_acquire_gpu(local_head_ptr);
     }
   } else {
-    uint64_t observed = gin.readSignal(fc.localHeadSignal) - fc.headSignalBase;
+    uint64_t observed = rdma_read_head(gin, region, fc);
     while ((fc.shadowTail - observed) >= (uint64_t)fc.peerNumSlots) {
       staging_pipe_check_timeout(params, epoch, channel_id, label, peer, progress, expected, observed, start);
-      observed = gin.readSignal(fc.localHeadSignal) - fc.headSignalBase;
+      observed = rdma_read_head(gin, region, fc);
     }
   }
 }
@@ -299,16 +347,17 @@ __device__ __forceinline__ void lsa_wait_for_credits_debug(StagingRegion& region
   }
 }
 
-__device__ __forceinline__ void lsa_rdma_wait_for_credits_debug(ncclGin& gin, StagingFlowCtrl& fc,
-                                                                 uint64_t base_offset, StagingKernelParams* params,
-                                                                 uint64_t epoch, int channel_id, const char* label,
-                                                                 int peer, size_t progress) {
+__device__ __forceinline__ void lsa_rdma_wait_for_credits_debug(ncclGin& gin, StagingRegion& region,
+                                                                 StagingFlowCtrl& fc, uint64_t base_offset,
+                                                                 StagingKernelParams* params, uint64_t epoch,
+                                                                 int channel_id, const char* label, int peer,
+                                                                 size_t progress) {
   const unsigned long long start = STAGING_PIPE_SYNC_CLOCK();
   const uint64_t expected = fc.shadowTail - (uint64_t)fc.peerNumSlots + 1 - base_offset;
-  uint64_t observed = gin.readCounter(fc.localPutCounter);
+  uint64_t observed = rdma_read_put_counter(gin, region, fc);
   while ((fc.shadowTail - observed - base_offset) >= (uint64_t)fc.peerNumSlots) {
     staging_pipe_check_timeout(params, epoch, channel_id, label, peer, progress, expected, observed, start);
-    observed = gin.readCounter(fc.localPutCounter);
+    observed = rdma_read_put_counter(gin, region, fc);
   }
 }
 #endif
@@ -351,6 +400,9 @@ __device__ __forceinline__ void rdma_signal(ncclGin& gin, ncclTeam world, Stagin
     char* staging_base = (char*)ncclGetLocalPointer(region.window, 0);
     uint64_t* local_tail_scratch = (uint64_t*)(staging_base + fc.localTailOffset);
     st_release_gpu(local_tail_scratch, fc.shadowTail);
+  } else if (fc.lsaPeer) {
+    // Path D: absolute tail into the peer's control word (single producer per word)
+    st_release_sys((uint64_t*)ncclGetLsaPointer(region.window, fc.remoteTailOffset, fc.lsaPeerRank), fc.shadowTail);
   } else {
     // Remote RDMA: standalone gin.signal to increment tail on the peer
     gin.signal(world, fc.remoteRank, ncclGin_SignalInc{fc.remoteTailSignal});
@@ -433,9 +485,9 @@ __device__ __forceinline__ int staging_poll(StagingRegion& region, StagingFlowCt
 __device__ __forceinline__ int rdma_poll(ncclGin& gin, StagingRegion& region, StagingFlowCtrl& fc,
                                          size_t* receive_offset // OUT: offset of first new chunk in data region
 ) {
-  // Read tail from gin signal (remote RDMA producer incremented it).
-  // Subtract base to get 0-based counter.
-  uint64_t current_tail = gin.readSignal(fc.localTailSignal) - fc.tailSignalBase;
+  // Read tail from gin signal (remote RDMA producer incremented it) or the
+  // Path D tail word.  Subtract base to get 0-based counter.
+  uint64_t current_tail = rdma_read_tail(gin, region, fc);
 
   if (current_tail <= fc.lastTailVal) {
     return 0; // No new chunks
@@ -476,6 +528,8 @@ __device__ __forceinline__ void rdma_release(ncclGin& gin, ncclTeam world, Stagi
     char* staging_base = (char*)ncclGetLocalPointer(region.window, 0);
     uint64_t* local_head_scratch = (uint64_t*)(staging_base + fc.localHeadOffset);
     st_release_gpu(local_head_scratch, fc.lastTailVal);
+  } else if (fc.lsaPeer) {
+    st_release_sys((uint64_t*)ncclGetLsaPointer(region.window, fc.remoteHeadOffset, fc.lsaPeerRank), fc.lastTailVal);
   } else {
     // Remote RDMA: standalone gin.signal to increment head on the peer.
     // We increment once per consumed chunk to keep the remote
@@ -503,6 +557,8 @@ __device__ __forceinline__ void rdma_release_flush(ncclGin& gin, ncclTeam world,
     char* staging_base = (char*)ncclGetLocalPointer(region.window, 0);
     uint64_t* local_head_scratch = (uint64_t*)(staging_base + fc.localHeadOffset);
     st_release_gpu(local_head_scratch, fc.lastTailVal);
+  } else if (fc.lsaPeer) {
+    st_release_sys((uint64_t*)ncclGetLsaPointer(region.window, fc.remoteHeadOffset, fc.lsaPeerRank), fc.lastTailVal);
   } else {
     for (uint64_t i = 0; i < consumed_since_release; i++) {
       gin.signal(world, fc.remoteRank, ncclGin_SignalInc{fc.remoteHeadSignal});
@@ -635,6 +691,16 @@ __device__ __forceinline__ void staging_fc_load_base(StagingRegion& region, Stag
 // resolving pointers (local staging, LSA-mapped remote staging, or user
 // buffer) before calling these functions.
 // ============================================================================
+
+// Path D data move: copy one chunk into the LSA peer's staging slot and make
+// it visible system-wide before the caller publishes the tail.
+__device__ __forceinline__ void rdma_lsa_copy(StagingRegion& region, const StagingFlowCtrl& fc, size_t remote_offset,
+                                              size_t local_offset, size_t nbytes, int threads, int thread_in_group) {
+  char* dst = (char*)ncclGetLsaPointer(region.window, remote_offset, fc.lsaPeerRank);
+  const char* src = (const char*)ncclGetLocalPointer(region.window, 0) + local_offset;
+  staging_memcpy(dst, src, nbytes, threads, thread_in_group);
+  __threadfence_system();
+}
 
 // Copy mode enum
 enum StagingCopyMode {
