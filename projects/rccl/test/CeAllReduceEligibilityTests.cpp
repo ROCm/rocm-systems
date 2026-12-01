@@ -14,6 +14,7 @@
 #include "bitops.h"
 #include "gtest/gtest.h"
 #include "nccl.h"
+#include "rccl_arch_thresholds.h"
 #include "rccl_common.h"
 #include "graph.h"
 #include "rccl_decision.h"
@@ -391,8 +392,13 @@ TEST(RcclCeAllReduceEligibility, RcclUseCeAllReduce_Isolated)
 
                     // No eligible case survives a driver outside the CE range.
                     const bool expected = tc.expected && isCeRuntimeDriverSupported();
+                    // rcclUseCeAr2Shot is eligibility only; rcclSelectAllReduce applies the
+                    // RCCL_CE_AR_2SHOT_MIN/MAX_BYTES window separately, so check both like it does.
+                    const size_t msgBytes = tc.count * ncclTypeSize(tc.datatype);
                     const bool result =
-                        rcclUseCeAr2Shot(mock.get(), tc.count, tc.datatype, tc.op, /*acc=*/nullptr);
+                        rcclUseCeAr2Shot(mock.get(), tc.count, tc.datatype, tc.op, /*acc=*/nullptr) &&
+                        rcclWindowFits(msgBytes, rcclCeAr2ShotMin(mock.get()),
+                                       rcclCeNonRegMax(mock.get(), ncclFuncAllReduce));
                     EXPECT_EQ(result, expected) << tc.name;
                 })
                 .withEnvironment(env)
