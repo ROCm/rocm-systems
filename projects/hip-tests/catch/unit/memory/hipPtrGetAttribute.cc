@@ -119,10 +119,11 @@ HIP_TEST_CASE(Unit_hipPtrGetAttribute_Simple) {
   char* ptr3 = reinterpret_cast<char*>(data);
   REQUIRE(ptr3 == A_d);
 
-  // HIP_POINTER_ATTRIBUTE_RANGE_SIZE
-  HIP_CHECK(hipPointerGetAttribute(&datatype, HIP_POINTER_ATTRIBUTE_RANGE_SIZE,
+  // HIP_POINTER_ATTRIBUTE_RANGE_SIZE (a size_t)
+  size_t rangeSize = 0;
+  HIP_CHECK(hipPointerGetAttribute(&rangeSize, HIP_POINTER_ATTRIBUTE_RANGE_SIZE,
                                    reinterpret_cast<hipDeviceptr_t>(A_d)));
-  REQUIRE(datatype == Nbytes);
+  REQUIRE(rangeSize == Nbytes);
 
   unsigned int bufId1, bufId2;
   // HIP_POINTER_ATTRIBUTE_BUFFER_ID
@@ -135,4 +136,38 @@ HIP_TEST_CASE(Unit_hipPtrGetAttribute_Simple) {
   HIP_CHECK(hipFree(A_d));
   HIP_CHECK(hipHostFree(A_Pinned_h));
   HIP_CHECK(hipFree(A_Hmm));
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - HIP_POINTER_ATTRIBUTE_RANGE_SIZE of a 5 GiB allocation must read 5 GiB into a
+ *    size_t whose upper bytes were preset to all ones. The attribute used to be
+ *    written with a 32-bit store: 5 GiB read as 1 GiB, upper bytes untouched.
+ *  - A 1 GiB allocation is the control.
+ * Test source
+ * ------------------------
+ *  - unit/memory/hipPtrGetAttribute.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.2
+ */
+HIP_TEST_CASE(Unit_hipPointerGetAttribute_Positive_RangeSizeOver4GiB) {
+  constexpr size_t kGiB = size_t{1} << 30;
+  size_t free_mem = 0, total_mem = 0;
+  HIP_CHECK(hipMemGetInfo(&free_mem, &total_mem));
+  if (free_mem < 7 * kGiB) {
+    HIP_SKIP_TEST("Needs about 7 GiB of free device memory");
+    return;
+  }
+  for (size_t size : {kGiB, 5 * kGiB}) {
+    char* p = nullptr;
+    HIP_CHECK(hipMalloc(&p, size));
+    size_t range_size = ~size_t{0};
+    HIP_CHECK(hipPointerGetAttribute(&range_size, HIP_POINTER_ATTRIBUTE_RANGE_SIZE,
+                                     reinterpret_cast<hipDeviceptr_t>(p + 4096)));
+    INFO("allocation " << size << " bytes, RANGE_SIZE read " << range_size);
+    REQUIRE(range_size == size);
+    HIP_CHECK(hipFree(p));
+  }
 }

@@ -225,7 +225,8 @@ HIP_TEST_CASE(Unit_hipPointerGetAttribute_HostDeviceOrdinal) {
   size_t Nbytes = 0;
   Nbytes = N * sizeof(int);
   int* A_h;
-  unsigned int data = 0, data1 = 0;
+  unsigned int data = 0;
+  size_t data1 = 0;
   A_h = reinterpret_cast<int*>(malloc(Nbytes));
   for (unsigned int i = 0; i < N; i++) {
     A_h[i] = INT_VAL;

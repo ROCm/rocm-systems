@@ -4704,10 +4704,14 @@ hipError_t ihipPointerGetAttributes(void* data, hipPointer_attribute attribute,
       break;
     }
     case HIP_POINTER_ATTRIBUTE_RANGE_SIZE: {
+      // The range size is a size: write all of a size_t, as callers ported from CUDA expect. A
+      // 32-bit store cannot describe allocations of 4 GiB or more and leaves the upper bytes of a
+      // size_t untouched. NOTE (ABI): callers that pass a 32-bit variable (as hip-tests
+      // hipDrvPtrGetAttributes.cc does) must switch to size_t together with this change.
       if (memObj) {
-        *reinterpret_cast<uint32_t*>(data) = memObj->getSize();
+        *reinterpret_cast<size_t*>(data) = memObj->getSize();
       } else {
-        *reinterpret_cast<uint32_t*>(data) = 0;
+        *reinterpret_cast<size_t*>(data) = 0;
         status = hipErrorInvalidValue;
       }
       break;

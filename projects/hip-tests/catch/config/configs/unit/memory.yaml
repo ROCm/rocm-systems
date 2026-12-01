@@ -1399,6 +1399,9 @@ memory:
   Unit_hipPtrGetAttribute_Simple:
     <<: *level_default
     tags: [query, P1]
+  Unit_hipPointerGetAttribute_Positive_RangeSizeOver4GiB:
+    <<: *level_default
+    tags: [query]
   Unit_hipMemPoolApi_Basic:
     <<: *level_default
     tags: [stream, P1]

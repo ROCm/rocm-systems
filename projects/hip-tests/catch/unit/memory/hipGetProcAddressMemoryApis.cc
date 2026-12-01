@@ -1097,10 +1097,10 @@ HIP_TEST_CASE(Unit_hipGetProcAddress_MemoryApisSetAndGetAttributes) {
     REQUIRE(startAddrWithPtr == startAddr);
 
     // HIP_POINTER_ATTRIBUTE_RANGE_SIZE
-    int rangeSizeVal;
+    size_t rangeSizeVal;
     HIP_CHECK(hipPointerGetAttribute(&rangeSizeVal, HIP_POINTER_ATTRIBUTE_RANGE_SIZE,
                                      reinterpret_cast<hipDeviceptr_t>(devPtr1)));
-    int rangeSizeValWithPtr;
+    size_t rangeSizeValWithPtr;
     HIP_CHECK(dyn_hipPointerGetAttribute_ptr(&rangeSizeValWithPtr, HIP_POINTER_ATTRIBUTE_RANGE_SIZE,
                                              reinterpret_cast<hipDeviceptr_t>(devPtr1)));
     REQUIRE(rangeSizeValWithPtr == rangeSizeVal);
@@ -1160,7 +1160,7 @@ HIP_TEST_CASE(Unit_hipGetProcAddress_MemoryApisSetAndGetAttributes) {
 
     unsigned int memoryType = -1;
     void* devicePointer = nullptr;
-    unsigned int rangeSize = -1;
+    size_t rangeSize = static_cast<size_t>(-1);
     void* startAddress = nullptr;
     void* requiredData[] = {&memoryType, &devicePointer, &rangeSize, &startAddress};
 
@@ -1168,7 +1168,7 @@ HIP_TEST_CASE(Unit_hipGetProcAddress_MemoryApisSetAndGetAttributes) {
 
     unsigned int memoryTypeWithPtr = -1;
     void* devicePointerWithPtr = nullptr;
-    unsigned int rangeSizeWithPtr = -1;
+    size_t rangeSizeWithPtr = static_cast<size_t>(-1);
     void* startAddressWithPtr = nullptr;
     void* requiredDataWithPtr[] = {&memoryTypeWithPtr, &devicePointerWithPtr, &rangeSizeWithPtr,
                                    &startAddressWithPtr};
