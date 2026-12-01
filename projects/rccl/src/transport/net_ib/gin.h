@@ -36,6 +36,9 @@ struct ncclGinIbCollComm {
   ncclResult_t (*getGidIndex)(struct ibv_context* context, uint8_t portNum, struct ibv_port_attr* portAttr,
                               int* gidIndex);
   bool gdakiUnsupported;
+  // RCCL_GIN_WRITE_ONLY: signals without RDMA atomics or reads (see gin.cc).
+  bool writeOnly;
+  struct ncclGinIbWoCollState* wo;
 };
 
 #endif
