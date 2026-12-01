@@ -41,6 +41,11 @@ constexpr unsigned kThreads = 256;  // the production launcher's block size
 constexpr unsigned kBlocks = (kPackets + kThreads - 1) / kThreads;
 constexpr uint32_t kFlag = 2;  // epoch cells start at 1, so the kernel uses flag 2 and bank 0
 constexpr float kUntouched = -1.0f;
+
+// One bank holding a 1 MiB-payload slot per rank; the kernel derives its slot from the bank it is given.
+constexpr size_t rsBankBytes(int nRanks) {
+  return (size_t)nRanks * ((1u << 20) / 8) * sizeof(LLPacket16);
+}
 constexpr auto kWatchdog = std::chrono::seconds(30);
 constexpr auto kSettle = std::chrono::milliseconds(20);  // lets every thread finish its first read of the late lines
 constexpr auto kPrefetchFaultWait = std::chrono::milliseconds(500);  // a prefetch VM fault is reported asynchronously
@@ -80,7 +85,7 @@ class DdaReduceScatterFabricLL : public DeviceTestBase {
 protected:
   void SetUp() override {
     DeviceTestBase::SetUp();
-    peers_.Init(kRanks, dda::common::ddaLLRsBankBytes(kRanks));
+    peers_.Init(kRanks, rsBankBytes(kRanks));
 
     std::vector<float> send(kRecvCount * kRanks);
     for (int r = 0; r < kRanks; ++r) {
@@ -109,7 +114,8 @@ protected:
 
   volatile uint32_t* line(int owner, int sender, size_t pk) {
     LLPacket16* base = static_cast<LLPacket16*>(peers_.Host(owner));
-    return reinterpret_cast<volatile uint32_t*>(&base[sender * dda::common::kDdaLLRsSlotStridePkts + pk]);
+    const size_t slot = dda::common::ddaLLPeerSlotPkts(rsBankBytes(kRanks), kRanks);
+    return reinterpret_cast<volatile uint32_t*>(&base[sender * slot + pk]);
   }
 
   // Writes the payload before the flags, as one 16B store would make them visible together to the poller.
@@ -163,7 +169,7 @@ protected:
   void launch() {
     hipLaunchKernelGGL((dda::common::ddaReduceScatterFabricLL<float, 0>), dim3(kBlocks), dim3(kThreads), 0, stream_,
                        peers_.DevPeers<float>(), dRecv_, dSend_, kRecvCount, kSelf, kRanks, dEpoch_,
-                       static_cast<int>(kBlocks), dda::common::ddaLLRsBankBytes(kRanks),
+                       static_cast<int>(kBlocks), rsBankBytes(kRanks),
                        DdaKernelParams{peers_.AbortFlag()});
     ASSERT_EQ(hipGetLastError(), hipSuccess);
   }
@@ -250,7 +256,7 @@ class DdaReduceScatterFabricSpreadLL : public DeviceTestBase {
 protected:
   void SetUp() override {
     DeviceTestBase::SetUp();
-    peers_.Init(nRanks_, dda::common::ddaLLRsBankBytes(nRanks_));
+    peers_.Init(nRanks_, rsBankBytes(nRanks_));
     HIP_CHECK(hipMalloc(&dSend_, nRanks_ * kShardBytes));
     HIP_CHECK(hipMalloc(&dRecv_, kShardBytes));
     HIP_CHECK(hipMalloc(&dEpoch_, kEpochCells * sizeof(uint32_t)));
@@ -270,13 +276,14 @@ protected:
     peers_.Release();
     HIP_CHECK(hipFree(dSend_));
     nRanks_ = nRanks;
-    peers_.Init(nRanks_, dda::common::ddaLLRsBankBytes(nRanks_));
+    peers_.Init(nRanks_, rsBankBytes(nRanks_));
     HIP_CHECK(hipMalloc(&dSend_, nRanks_ * kShardBytes));
   }
 
   volatile uint32_t* line(int owner, int sender, size_t pk) {
     LLPacket16* base = static_cast<LLPacket16*>(peers_.Host(owner));
-    return reinterpret_cast<volatile uint32_t*>(&base[sender * dda::common::kDdaLLRsSlotStridePkts + pk]);
+    const size_t slot = dda::common::ddaLLPeerSlotPkts(rsBankBytes(nRanks_), nRanks_);
+    return reinterpret_cast<volatile uint32_t*>(&base[sender * slot + pk]);
   }
 
   // Random words, so a misplaced packet or a reordered fold changes the result bits. Halves pack two 16-bit values.
@@ -368,7 +375,7 @@ protected:
   void launch(Kernel kernel, unsigned grid, uint32_t* recv) {
     kernel<<<dim3(grid), dim3(kThreads), 0, stream_>>>(
       peers_.DevPeers<T>(), reinterpret_cast<T*>(recv), reinterpret_cast<const T*>(dSend_), kShardBytes / sizeof(T),
-      self_, nRanks_, dEpoch_, static_cast<int>(kEpochCells), dda::common::ddaLLRsBankBytes(nRanks_),
+      self_, nRanks_, dEpoch_, static_cast<int>(kEpochCells), rsBankBytes(nRanks_),
       DdaKernelParams{peers_.AbortFlag()});
     ASSERT_EQ(hipGetLastError(), hipSuccess);
   }
@@ -557,7 +564,7 @@ TEST_F(DdaReduceScatterFabricLL, PrefetchStaysInsideSendbuffEndingAtUnmappedPage
     *peers_.AbortFlag() = 1;
     hipLaunchKernelGGL((dda::common::ddaReduceScatterFabricLL<float, 0>), dim3(1), dim3(kThreads), 0, stream_,
                        peers_.DevPeers<float>(), dRecv_, send, count, kSelf, kRanks, dEpoch_, 1,
-                       dda::common::ddaLLRsBankBytes(kRanks), DdaKernelParams{peers_.AbortFlag()});
+                       rsBankBytes(kRanks), DdaKernelParams{peers_.AbortFlag()});
     ASSERT_EQ(hipGetLastError(), hipSuccess);
     ASSERT_TRUE(finishes()) << "kernel did not exit on abort, shard bytes " << count * sizeof(float);
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess) << "shard bytes " << count * sizeof(float);
