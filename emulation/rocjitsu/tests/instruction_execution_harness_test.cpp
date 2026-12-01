@@ -3798,24 +3798,34 @@ TEST_F(Cdna4BlockScaleMfmaExecutionTest, PrefixModifierBitsAreIgnoredAcrossAllSe
     }
 
     // Inline negative constant C (-1.0f = 243) with zeroed A/B also keeps its sign when
-    // prefix C-position modifier bits (w0[10], w1[31]) are set.
+    // prefix C-position modifier bits (w1[31] for neg[2] and w0[10] for neg_hi[2]) are set
+    // individually or together (under the former wmma_c_modifier decoding, either bit alone
+    // turned -1.0f into +1.0f).
     for (uint32_t reg = 0; reg < 4; ++reg) {
       for (uint32_t lane = 0; lane < 64; ++lane) {
         test_cu->write_vgpr(base + kSrc0 + reg, lane, 0u);
         test_cu->write_vgpr(base + kSrc1 + reg, lane, 0u);
       }
     }
-    auto inline_words = make_cdna4_mfma_scale_words(45, 1, /*+1.0f=*/242, /*+1.0f=*/242, 0, 0, 4, 4,
-                                                    kDst, vgpr_src(kSrc0), vgpr_src(kSrc1),
-                                                    /*-1.0f=*/243);
-    inline_words[0] |= 1u << 10;
-    inline_words[1] |= 1u << 31;
-    std::unique_ptr<Instruction> inline_inst(decode_valid(*decoder, inline_words.data()));
-    ASSERT_NE(inline_inst, nullptr);
-    ASSERT_TRUE(static_cast<amdgpu::ComputeUnitCore &>(*test_cu)
-                    .execute_instruction(inline_inst.get(), *test_wf)
-                    .succeeded());
-    EXPECT_EQ(test_cu->read_vgpr(base + kDst, 0), std::bit_cast<uint32_t>(-1.0f));
+    for (auto [c_neg, c_neg_hi] : {std::pair{4u, 0u}, std::pair{0u, 4u}, std::pair{4u, 4u}}) {
+      for (uint32_t reg = 0; reg < 4; ++reg) {
+        for (uint32_t lane = 0; lane < 64; ++lane) {
+          test_cu->write_vgpr(base + kDst + reg, lane, 0xdeadbeefU);
+        }
+      }
+      auto inline_words =
+          make_cdna4_mfma_scale_words(45, 1, /*+1.0f=*/242, /*+1.0f=*/242, 0, 0, 4, 4, kDst,
+                                      vgpr_src(kSrc0), vgpr_src(kSrc1), /*-1.0f=*/243);
+      inline_words[0] |= c_neg_hi << 8;
+      inline_words[1] |= c_neg << 29;
+      std::unique_ptr<Instruction> inline_inst(decode_valid(*decoder, inline_words.data()));
+      ASSERT_NE(inline_inst, nullptr);
+      ASSERT_TRUE(static_cast<amdgpu::ComputeUnitCore &>(*test_cu)
+                      .execute_instruction(inline_inst.get(), *test_wf)
+                      .succeeded());
+      EXPECT_EQ(test_cu->read_vgpr(base + kDst, 0), std::bit_cast<uint32_t>(-1.0f))
+          << "c_neg=" << c_neg << " c_neg_hi=" << c_neg_hi;
+    }
     test_wf->halt();
   }
 }
