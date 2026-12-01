@@ -307,7 +307,26 @@ AqlQueue::AqlQueue(core::SharedQueue* shared_queue, GpuAgent* agent, size_t req_
         cwsr_buf_ = agent_->coarsegrain_allocator()(cwsr_info.min_save_area_size, core::MemoryRegion::AllocateExecutable | core::MemoryRegion::AllocateUncached);
         if (!cwsr_buf_) break;
 
-        DrmDriver::CreateQueueInParams queueIn(*agent_, DrmDriver::AQL_QUEUE, ring_buf_, ring_buf_alloc_bytes_, (uint64_t) &amd_queue_.read_dispatch_id, (uint64_t) &amd_queue_.write_dispatch_id, (uint64_t) eop_buf_, (uint64_t) cwsr_buf_, cwsr_info.min_save_area_size);
+        // Fill the CWSR save area header for the DRM path.
+        // On KFD, fill_cwsr_header() in the thunk writes ErrorEventId and
+        // ErrorReason into the header. On DRM, the thunk is not involved in
+        // queue creation, so we fill the header here.
+        {
+          auto* header = reinterpret_cast<HsaUserContextSaveAreaHeader*>(cwsr_buf_);
+          memset(header, 0, sizeof(HsaUserContextSaveAreaHeader));
+          header->ErrorReason = &exception_signal_->signal_.value;
+          if (queue_event())
+            header->ErrorEventId = queue_event()->EventId;
+          fprintf(stderr, "[SLTH] AqlQueue: filled CWSR header for DRM queue, "
+                  "ErrorReason=%p, ErrorEventId=%u\n",
+                  (void*)header->ErrorReason, header->ErrorEventId);
+        }
+
+        uint32_t err_event_id = queue_event() ? queue_event()->EventId : 0;
+        volatile int64_t *err_reason_va = &exception_signal_->signal_.value;
+        fprintf(stderr, "[SLTH] AqlQueue: DRM CreateQueue with error_event_id=%u, error_reason_va=%p\n",
+                err_event_id, (void*)err_reason_va);
+        DrmDriver::CreateQueueInParams queueIn(*agent_, DrmDriver::AQL_QUEUE, ring_buf_, ring_buf_alloc_bytes_, (uint64_t) &amd_queue_.read_dispatch_id, (uint64_t) &amd_queue_.write_dispatch_id, (uint64_t) eop_buf_, (uint64_t) cwsr_buf_, cwsr_info.min_save_area_size, err_event_id, err_reason_va);
         DrmDriver::CreateQueueOutParams queueOut;
 
         if (static_cast<DrmDriver&>(agent_->driver()).CreateQueue(&queueIn, &queueOut) != HSA_STATUS_SUCCESS)
@@ -389,6 +408,7 @@ AqlQueue::AqlQueue(core::SharedQueue* shared_queue, GpuAgent* agent, size_t req_
   InitScratchSRD();
 
   if (core::Runtime::runtime_singleton_->KfdVersion().supports_exception_debugging) {
+    fprintf(stderr, "[SLTH] AqlQueue: registering DynamicQueueEventsHandler<false> + ExceptionHandler (supports_exception_debugging=true)\n");
     if (AMD::hsa_amd_signal_async_handler(amd_queue_.queue_inactive_signal, HSA_SIGNAL_CONDITION_NE,
                                           0, DynamicQueueEventsHandler<false>,
                                           this) != HSA_STATUS_SUCCESS)
@@ -400,6 +420,7 @@ AqlQueue::AqlQueue(core::SharedQueue* shared_queue, GpuAgent* agent, size_t req_
       throw AMD::hsa_exception(HSA_STATUS_ERROR_OUT_OF_RESOURCES,
                                "Queue event handler failed registration.\n");
   } else {
+    fprintf(stderr, "[SLTH] AqlQueue: registering DynamicQueueEventsHandler<true> (supports_exception_debugging=false, no ExceptionHandler)\n");
     if (AMD::hsa_amd_signal_async_handler(amd_queue_.queue_inactive_signal, HSA_SIGNAL_CONDITION_NE,
                                           0, DynamicQueueEventsHandler<true>,
                                           this) != HSA_STATUS_SUCCESS)
@@ -1491,6 +1512,8 @@ void AqlQueue::HandleInsufficientScratch(hsa_signal_value_t& error_code,
 template <bool HandleExceptions>
 bool AqlQueue::DynamicQueueEventsHandler(hsa_signal_value_t error_code, void* arg) {
   AqlQueue* queue = (AqlQueue*)arg;
+  fprintf(stderr, "[SLTH] DynamicQueueEventsHandler<HandleExceptions=%d>: error_code=0x%lx, queue=%p\n",
+          HandleExceptions, (unsigned long)error_code, arg);
   hsa_status_t errorCode = HSA_STATUS_SUCCESS;
   bool fatal = false;
   bool changeWait = false;
@@ -1609,6 +1632,8 @@ bool AqlQueue::DynamicQueueEventsHandler(hsa_signal_value_t error_code, void* ar
 }
 
 bool AqlQueue::ExceptionHandler(hsa_signal_value_t error_code, void* arg) {
+  fprintf(stderr, "[SLTH] ExceptionHandler: error_code=0x%lx, queue=%p\n",
+          (unsigned long)error_code, arg);
   struct queue_error_t {
     uint32_t code;
     hsa_status_t status;

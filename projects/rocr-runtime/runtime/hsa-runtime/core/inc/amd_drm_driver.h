@@ -90,8 +90,14 @@ public:
     uint64_t  extra_va;      // Compute: EOP va, SDMA: CSA va
     uint64_t  cwsr_va;       // Compute: CWSR buffer va
     uint32_t  cwsr_size;     // Compute: CWSR buffer size
+    // Exception event delivery for DRM userqueues.
+    // When the kernel supports SQ interrupt delivery for DRM userqueues,
+    // error_event_id identifies the KFD event to signal and error_reason_va
+    // is the userspace address where the kernel writes the exception code.
+    uint32_t  error_event_id;
+    volatile int64_t *error_reason_va;
 
-    CreateQueueInParams(GpuAgent &gpu_agent, queue_type type, void *ring_buf, uint32_t ring_buf_size, uint64_t rptr_addr, uint64_t wptr_addr, uint64_t extra_va, uint64_t cwsr_va = 0, uint32_t cwsr_size = 0) : gpu_agent(gpu_agent), type(type), ring_buf(ring_buf), ring_buf_size(ring_buf_size), rptr_addr(rptr_addr), wptr_addr(wptr_addr), extra_va(extra_va), cwsr_va(cwsr_va), cwsr_size(cwsr_size) { }
+    CreateQueueInParams(GpuAgent &gpu_agent, queue_type type, void *ring_buf, uint32_t ring_buf_size, uint64_t rptr_addr, uint64_t wptr_addr, uint64_t extra_va, uint64_t cwsr_va = 0, uint32_t cwsr_size = 0, uint32_t error_event_id = 0, volatile int64_t *error_reason_va = nullptr) : gpu_agent(gpu_agent), type(type), ring_buf(ring_buf), ring_buf_size(ring_buf_size), rptr_addr(rptr_addr), wptr_addr(wptr_addr), extra_va(extra_va), cwsr_va(cwsr_va), cwsr_size(cwsr_size), error_event_id(error_event_id), error_reason_va(error_reason_va) { }
   };
 
   // Class containing queue creation output parameters for DRM interface
@@ -155,6 +161,8 @@ public:
   /// @return HSA_STATUS_SUCCESS if driver found and opened.
   /// @return HSA_STATUS_ERROR if unable to find or open DRM driver.
   static hsa_status_t DiscoverDriver(std::unique_ptr<core::Driver>& driver);
+
+  hsa_status_t Init() override;
 
   hsa_status_t CreateQueue(const CreateQueueInParams *queueIn, CreateQueueOutParams *queueOut);
   hsa_status_t DestroyQueue(const DestroyQueueInParams *queueIn);

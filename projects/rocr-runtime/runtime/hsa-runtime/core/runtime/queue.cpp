@@ -50,6 +50,7 @@ namespace core {
 std::atomic<uint64_t> Queue::hsa_queue_counter_(0);
 
 void Queue::DefaultErrorHandler(hsa_status_t status, hsa_queue_t* source, void* data) {
+  fprintf(stderr, "[SLTH] DefaultErrorHandler: status=%d, queue=%p\n", status, source);
   if (core::Runtime::runtime_singleton_->flag().enable_queue_fault_message()) {
     const char* msg = "UNKNOWN ERROR";
     HSA::hsa_status_string(status, &msg);

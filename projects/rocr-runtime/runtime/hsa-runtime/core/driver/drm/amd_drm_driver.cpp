@@ -158,6 +158,27 @@ int DrmSvmOp(amdgpu_device_handle dev, uint32_t op, uint64_t start, uint64_t siz
 DrmDriver::DrmDriver(std::string devnode_name)
     : KfdDriver(core::DriverType::DRM, std::move(devnode_name)) {}
 
+hsa_status_t DrmDriver::Init() {
+  hsa_status_t ret = KfdDriver::Init();
+  if (ret != HSA_STATUS_SUCCESS)
+    return ret;
+
+  fprintf(stderr, "[SLTH] DrmDriver::Init: KFD supports_exception_debugging=%d\n",
+          core::Runtime::runtime_singleton_->KfdVersion().supports_exception_debugging);
+  if (!core::Runtime::runtime_singleton_->KfdVersion().supports_exception_debugging) {
+    // KFD's hsaKmtRuntimeEnable may report no exception debugging support
+    // (e.g. firmware lacks DebugSupportedFirmware). On the DRM path the kernel
+    // installs the L1 CWSR trap handler itself and supports
+    // AMDGPU_VM_OP_SET_L2_TRAP for the userspace L2 trap handler independently
+    // of KFD's debug capability. Enable exception debugging so that
+    // BindTrapHandler() assembles and installs the L2 trap handler.
+    core::Runtime::runtime_singleton_->KfdVersion(true, false);
+    fprintf(stderr, "[SLTH] DrmDriver::Init: overriding supports_exception_debugging=true for DRM L2 trap handler\n");
+  }
+
+  return HSA_STATUS_SUCCESS;
+}
+
 hsa_status_t DrmDriver::DiscoverDriver(std::unique_ptr<core::Driver>& driver) {
   auto tmp_driver = std::unique_ptr<core::Driver>(new DrmDriver("/dev/kfd"));
 
@@ -222,6 +243,14 @@ hsa_status_t DrmDriver::CreateQueue(const CreateQueueInParams *queueIn, CreateQu
     // queue_percentage=0 means suspended (AMDGPU_USERQ_IS_ACTIVE checks > 0);
     // default to fully scheduled, matching ModifyQueueInParams.
     compute_mqd.queue_percentage = AMDGPU_USERQ_MAX_QUEUE_PERCENTAGE;
+
+    // Exception event delivery — ready for kernel support.
+    // When the kernel adds error_event_id / error_reason_va fields to the
+    // compute MQD, uncomment the lines below to pass them through:
+    // compute_mqd.error_event_id = drmQueueIn->error_event_id;
+    // compute_mqd.error_reason_va = (uint64_t)drmQueueIn->error_reason_va;
+    fprintf(stderr, "[SLTH] DrmDriver::CreateQueue: error_event_id=%u, error_reason_va=%p (not yet passed to kernel)\n",
+            drmQueueIn->error_event_id, (void*)drmQueueIn->error_reason_va);
     mqd_in = &compute_mqd;
     // This is an HSA AQL queue — tell the kernel/MES to configure it in AQL mode.
     // Previously set SECURE (1<<2) which made MES treat it as a non-AQL (PM4) TMZ
@@ -608,15 +637,21 @@ hsa_status_t DrmDriver::SetTrapHandler(uint32_t node_id, const void* base, uint6
     tma_size = kDrmTrapTmaSize;
   }
 
+  fprintf(stderr, "[SLTH] DrmDriver::SetTrapHandler: node=%u, tba=0x%lx, tba_sz=%lu, tma=0x%lx, tma_sz=%lu\n",
+          node_id, (unsigned long)reinterpret_cast<uint64_t>(base),
+          (unsigned long)base_size, (unsigned long)tma_va, (unsigned long)tma_size);
   int result = DrmCwsrSetL2Trap(
                                             dev,
                                             reinterpret_cast<uint64_t>(base),
                                             static_cast<uint32_t>(base_size),
                                             tma_va, static_cast<uint32_t>(tma_size));
-  if (result == 0)
+  if (result == 0) {
+    fprintf(stderr, "[SLTH] DrmDriver::SetTrapHandler: L2 trap installed successfully for node %u\n", node_id);
     return HSA_STATUS_SUCCESS;
+  }
 
   const int err = errno;
+  fprintf(stderr, "[SLTH] DrmDriver::SetTrapHandler: DrmCwsrSetL2Trap failed, result=%d, errno=%d\n", result, err);
   // The level-2 trap handler is genuinely optional only when the kernel has no
   // per-file CWSR object (user queues disabled): the kernel installs the
   // first-level handler itself and reports EOPNOTSUPP. Treat that as non-fatal.

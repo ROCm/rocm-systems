@@ -354,6 +354,12 @@ GpuAgent::~GpuAgent() {
 
 void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_target,
                               void*& code_buf, size_t& code_buf_size) const {
+  fprintf(stderr, "[SLTH] AssembleShader: func_name=%s, target=%d, ISA major=%u minor=%u stepping=%u, node=%u\n",
+          func_name, (int)assemble_target,
+          supported_isas()[0]->GetMajorVersion(),
+          supported_isas()[0]->GetMinorVersion(),
+          supported_isas()[0]->GetStepping(),
+          node_id());
   // Select precompiled shader implementation from name/target.
   struct ASICShader {
     const void* code;
@@ -483,9 +489,14 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
         asic_shader = &compiled_shader_it->second.compute_11;
       break;
     case 12:
+        fprintf(stderr, "[SLTH] AssembleShader: case 12, minor=%u, stepping=%u, ASICRevision=%u\n",
+                supported_isas()[0]->GetMinorVersion(),
+                supported_isas()[0]->GetStepping(),
+                properties_.Capability.ui32.ASICRevision);
         if (supported_isas()[0]->GetMinorVersion() == 5 &&
             supported_isas()[0]->GetStepping() == 0 &&
             properties_.Capability.ui32.ASICRevision == 0) {
+          fprintf(stderr, "[SLTH] AssembleShader: selecting compute_1250_rev0\n");
           // The trap-during-VOP3PX PC fixup in the second-level trap handler
           // applies to gfx1250 (12.5.0) revision 0 only.  Later 12.5 steppings
           // such as gfx1251 always use compute_1250, even when KFD reports
@@ -503,8 +514,10 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
           asic_shader =
               (rev0.code != NULL) ? &rev0 : &compiled_shader_it->second.compute_1250;
         } else if (supported_isas()[0]->GetMinorVersion() >= 5) {
+          fprintf(stderr, "[SLTH] AssembleShader: selecting compute_1250\n");
           asic_shader = &compiled_shader_it->second.compute_1250;
         } else {
+          fprintf(stderr, "[SLTH] AssembleShader: selecting compute_12\n");
           asic_shader = &compiled_shader_it->second.compute_12;
         }
       break;
@@ -521,6 +534,8 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
   code_buf_size = AlignUp(header_size + asic_shader->size, 0x1000);
 
   if (core::Runtime::runtime_singleton_->flag().enable_drm()) {
+    fprintf(stderr, "[SLTH] AssembleShader: DRM mode, allocating GTT BO with render VM mapping, size=%zu, node=%u\n",
+            code_buf_size, node_id());
     // DRM mode: GTTAccess + node_id creates a GTT BO with a DRM render VM
     // mapping. The kernel's AMDGPU_VM_OP_SET_L2_TRAP validates that TBA is
     // mapped in the render VM. Runtime::system_allocator() is used because the
@@ -532,12 +547,16 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
                                       core::MemoryRegion::AllocateGTTAccess,
                                   node_id());
   } else {
+    fprintf(stderr, "[SLTH] AssembleShader: KFD mode, allocating executable buffer, size=%zu\n",
+            code_buf_size);
     code_buf = system_allocator()(code_buf_size, 0x1000,
                                   core::MemoryRegion::AllocateExecutable |
                                       core::MemoryRegion::AllocateExecutableBlitKernelObject |
                                       core::MemoryRegion::AllocateNonPaged);
   }
   assert(code_buf != NULL && "Code buffer allocation failed");
+  fprintf(stderr, "[SLTH] AssembleShader: %s shader allocated at %p, code_size=%zu, shader_size=%zu\n",
+          func_name, code_buf, code_buf_size, asic_shader->size);
 
   memset(code_buf, 0, code_buf_size);
 
@@ -3646,6 +3665,7 @@ void GpuAgent::BindTrapHandler() {
   uint64_t tma_size = 0;
 
   if (core::Runtime::runtime_singleton_->KfdVersion().supports_exception_debugging) {
+    fprintf(stderr, "[SLTH] BindTrapHandler: supports_exception_debugging=true, assembling TrapHandlerKfdExceptions for node %u\n", node_id());
     AssembleShader("TrapHandlerKfdExceptions", AssembleTarget::ISA, trap_code_buf_,
                    trap_code_buf_size_);
   } else {
@@ -3697,8 +3717,11 @@ void GpuAgent::BindTrapHandler() {
   }
 
   // Bind the trap handler to this node.
+  fprintf(stderr, "[SLTH] BindTrapHandler: calling SetTrapHandler for node %u, trap_code_buf=%p, size=%zu, tma=%p, tma_size=%lu\n",
+          node_id(), trap_code_buf_, trap_code_buf_size_, tma_addr, (unsigned long)tma_size);
   [[maybe_unused]] hsa_status_t trap_err =
       driver().SetTrapHandler(node_id(), trap_code_buf_, trap_code_buf_size_, tma_addr, tma_size);
+  fprintf(stderr, "[SLTH] BindTrapHandler: SetTrapHandler returned %d for node %u\n", trap_err, node_id());
   assert(trap_err == HSA_STATUS_SUCCESS && "SetTrapHandler() failed");
 }
 
