@@ -43,8 +43,11 @@ set(_rocm_trace_hip_generate
     "${Python3_EXECUTABLE}" "${CLR_ROCM_TRACE_DIR}/scripts/rocm_trace_gen.py"
     --config "${CMAKE_CURRENT_LIST_DIR}/rocm_trace_hip.yaml"
     --output-dir "${CMAKE_CURRENT_LIST_DIR}"
-    -I "${PROJECT_BINARY_DIR}/include" -I "${CMAKE_CURRENT_LIST_DIR}/../../include"
-    -I "${HIP_COMMON_INCLUDE_DIR}" -D __HIP_PLATFORM_AMD__
+    # The sources first: the build tree's include directory also holds copies of the HIP
+    # headers, made at build time, which go stale when a table entry is added. It is needed
+    # only for the generated hip/hip_version.h.
+    -I "${CMAKE_CURRENT_LIST_DIR}/../../include" -I "${HIP_COMMON_INCLUDE_DIR}"
+    -I "${PROJECT_BINARY_DIR}/include" -D __HIP_PLATFORM_AMD__
     --resource-dir "${CLR_ROCM_TRACE_RESOURCE_DIR}")
 
 if(CLR_ROCM_TRACE_RESOURCE_DIR)

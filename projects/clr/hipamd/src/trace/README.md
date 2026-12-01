@@ -92,8 +92,9 @@ the checked-in files differ. Without a CLR build, from the repository root:
 python3 shared/rocm-trace/scripts/rocm_trace_gen.py \
     --config projects/clr/hipamd/src/trace/rocm_trace_hip.yaml \
     --output-dir projects/clr/hipamd/src/trace \
-    -I <build>/hipamd/include -I projects/clr/hipamd/include -I projects/hip/include \
+    -I projects/clr/hipamd/include -I projects/hip/include -I <build>/hipamd/include \
     -D __HIP_PLATFORM_AMD__ --resource-dir "$(clang -print-resource-dir)"
 ```
 
-`<build>/hipamd/include` holds the build's `hip/hip_version.h`.
+`<build>/hipamd/include` holds the build's `hip/hip_version.h`. It goes last: it also holds copies
+of the HIP headers, made at build time, which are stale after a table change.
