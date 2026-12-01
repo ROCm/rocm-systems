@@ -113,7 +113,7 @@ DOCS_SECTIONS: Dict[str, Dict[str, Optional[Dict[str, Optional[str]]]]] = {
             "Scalar Data Cache": "WGP Scalar Data Cache",
         },
     },
-    "gfx1201": {"Workgroup Processor (WGP)": WGP_DOCS_SECTIONS},
+    "gfx120x": {"Workgroup Processor (WGP)": WGP_DOCS_SECTIONS},
     "gfx1250": {
         "Workgroup Manager (SPI)": {
             title: f"SPI {title}"

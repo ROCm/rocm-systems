@@ -18,7 +18,7 @@ compute.insts_internal:
   counters: [GRBM_GUI_ACTIVE, SQ_INSTS_INTERNAL_sum, SQ_WAVES]
 compute.insts_lds:
   formula: SUM(SQ_INSTS_LDS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: (Instructions + $normUnit)
   counters: [GRBM_GUI_ACTIVE, SQ_INSTS_LDS_sum, SQ_WAVES]
 compute.insts_salu:
   formula: SUM(SQ_INSTS_SALU_sum) / SUM($denom)
@@ -168,10 +168,6 @@ dispatch.lds_allocation:
 dispatch.scratch_allocation:
   formula: AVG(Scratch_Per_Workitem)
   unit: Bytes per Work-item
-  counters: [GRBM_GUI_ACTIVE, SQ_WAVES]
-dispatch.scratch_allocation_per_wave:
-  formula: AVG(Scratch_Per_Workitem) * $wave_size / 1024
-  unit: KB per Wavefront
   counters: [GRBM_GUI_ACTIVE, SQ_WAVES]
 dispatch.sgprs:
   formula: AVG(SGPR)
@@ -418,11 +414,11 @@ gl2.atomic_req:
   counters: [GL2C_ATOMIC_sum, GRBM_GUI_ACTIVE, SQ_WAVES]
 gl2.ea_rd_req_dram:
   formula: SUM(GL2C_EA_RDREQ_DRAM_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: (Requests + $normUnit)
   counters: [GL2C_EA_RDREQ_DRAM_sum, GRBM_GUI_ACTIVE, SQ_WAVES]
 gl2.ea_wr_req_dram:
   formula: SUM(GL2C_EA_WRREQ_DRAM_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: (Requests + $normUnit)
   counters: [GL2C_EA_WRREQ_DRAM_sum, GRBM_GUI_ACTIVE, SQ_WAVES]
 gl2.fabric_rd_bw:
   formula: SUM(GL2C_EA_RDREQ_32B_sum * 32 + GL2C_EA_RDREQ_64B_sum * 64 + GL2C_EA_RDREQ_96B_sum * 96 + GL2C_EA_RDREQ_128B_sum * 128) / SUM(End_Timestamp - Start_Timestamp)
@@ -580,9 +576,9 @@ wave.occupancy:
   peak: $max_waves_per_cu * $cu_per_gpu
   counters: [GRBM_GUI_ACTIVE, SQ_BUSY_CYCLES_avr, SQ_WAVES, SQ_WAVE_CYCLES_sum]
 wave.occupancy_pct:
-  formula: 100 * SUM(SQ_WAVE_CYCLES_sum) / SUM(SQ_BUSY_CYCLES_sum * 2 * $max_waves_per_cu)
+  formula: 100 * SUM(SQ_WAVE_CYCLES_sum) / SUM(SQ_BUSY_CYCLES_avr) / ($max_waves_per_cu * $cu_per_gpu)
   unit: Percent
-  counters: [GRBM_GUI_ACTIVE, SQ_BUSY_CYCLES_sum, SQ_WAVES, SQ_WAVE_CYCLES_sum]
+  counters: [GRBM_GUI_ACTIVE, SQ_BUSY_CYCLES_avr, SQ_WAVES, SQ_WAVE_CYCLES_sum]
 wave.wait_for_any:
   formula: 100 * SUM(SQ_WAIT_ANY) / SUM(SQ_WAVE_CYCLES)
   unit: Percent

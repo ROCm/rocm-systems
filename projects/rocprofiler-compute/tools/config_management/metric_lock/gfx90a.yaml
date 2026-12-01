@@ -330,10 +330,6 @@ dispatch.scratch_allocation:
   formula: AVG(Scratch_Per_Workitem)
   unit: Bytes per Work-item
   counters: [GRBM_GUI_ACTIVE, SQ_WAVES]
-dispatch.scratch_allocation_per_wave:
-  formula: AVG(Scratch_Per_Workitem) * $wave_size / 1024
-  unit: KB per Wavefront
-  counters: [GRBM_GUI_ACTIVE, SQ_WAVES]
 dispatch.sgprs:
   formula: AVG(SGPR)
   unit: Registers
@@ -526,7 +522,7 @@ l2.atomic_req:
 l2.bw:
   formula: 128 * SUM(TCC_REQ_sum) / SUM(End_Timestamp - Start_Timestamp)
   unit: GB/s
-  peak: $max_sclk / 1000 * 64 * TO_INT($total_l2_chan)
+  peak: $max_sclk / 1000 * 128 * TO_INT($total_l2_chan)
   counters: [GRBM_GUI_ACTIVE, SQ_WAVES, TCC_REQ_sum]
 l2.cc_req:
   formula: SUM(TCC_CC_REQ_sum) / SUM($denom)
@@ -1188,9 +1184,9 @@ wave.occupancy:
   peak: $max_waves_per_cu * $cu_per_gpu
   counters: [GRBM_GUI_ACTIVE, SQ_LEVEL_WAVES_ACCUM, SQ_WAVES]
 wave.occupancy_pct:
-  formula: 100 * SUM(SQ_LEVEL_WAVES_ACCUM) / SUM($GRBM_GUI_ACTIVE_PER_XCD * $numActiveCUs * $max_waves_per_cu)
+  formula: 100 * SUM(SQ_LEVEL_WAVES_ACCUM) / SUM($GRBM_GUI_ACTIVE_PER_XCD * $cu_per_gpu * $max_waves_per_cu)
   unit: Percent
-  counters: [GRBM_GUI_ACTIVE, SQ_BUSY_CU_CYCLES, SQ_LEVEL_WAVES_ACCUM, SQ_WAVES]
+  counters: [GRBM_GUI_ACTIVE, SQ_LEVEL_WAVES_ACCUM, SQ_WAVES]
 wave.restored:
   formula: AVG(SQ_WAVES_RESTORED)
   unit: Wavefronts
