@@ -15,7 +15,7 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Added the arguments of each Triton launch to the operator call tree, for example `args=(x_ptr=float32[64x64], out_ptr=float32[64x64], n=4096, BLOCK_SIZE=1024)`.
 
 * Added JAX to experimental ML API tracing.
-  * Profile with `--experimental --trace-ml-api jax`.
+  * Profile with `--experimental --trace-ml-api jax`. With no values, `--trace-ml-api` now traces `torch`, `triton`, and `jax`.
   * Analyze with `--list-operators jax` / `--operator jax:PATTERN`.
 
 ### Changed
