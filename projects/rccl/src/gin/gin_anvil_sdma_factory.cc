@@ -7,10 +7,13 @@
 #ifdef ENABLE_ROCSHMEM_GIN
 
 #include "gin/gin_anvil_sdma_factory.h"
+#include "gin/gin_anvil_queue_plan.h"
 
 #include "sdma/anvil.hpp"
 #include <hip/hip_runtime.h>
 #include <cstdlib>
+#include <mutex>
+#include <unordered_map>
 #include <vector>
 #include <cstring>
 #include <algorithm>
@@ -56,16 +59,10 @@ static uint64_t ginAnvilRemotePeerKey(int myDev, const gin_anvil_sdma_peer_t& p)
          ((static_cast<uint64_t>(myDev) + 1) * 0xBF58476D1CE4E5B9ull);
 }
 
-// How many remote-peer queue sets fit beside the local ones with every queue on an engine of its
-// own. Two busy fabric queues sharing an engine run far slower than one queue carrying both peers
-// (MI450 4P16G A2A: about 190 vs 450 GB/s), so past that point remote GPUs share queues instead. ROCr's
-// own SDMA queue is not counted: it idles during a collective, so the queue paired with it runs
-// at full rate.
-static int ginAnvilRemoteQueueSets(int localQueueSets, int remoteGpus, int numChannels, uint32_t engines) {
-  if (engines == 0 || remoteGpus == 0) return remoteGpus;
-  const int fit = static_cast<int>(engines) / numChannels - localQueueSets;
-  return std::max(1, std::min(remoteGpus, fit));
-}
+// Remote-GPU placements (ginAnvilPlanRemoteQueues) per local GPU. Like the queues they name, they
+// outlive the communicator that made them.
+static std::mutex remoteShareMutex;
+static std::unordered_map<int, std::unordered_map<uint64_t, uint64_t>> remoteShareByDev;
 
 extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, uint64_t my_host_id,
                                      int remote_hosts_ok,
@@ -117,6 +114,8 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
     return -1;
   }
 
+  // Committed to remoteShareByDev only once this create succeeds.
+  std::unordered_map<uint64_t, uint64_t> shareOf;
   if (remotePeers > 0) {
     std::vector<int> localDevs;
     std::vector<uint64_t> remoteGpus;
@@ -129,18 +128,19 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
         remoteGpus.push_back(remoteKeys[static_cast<size_t>(i)]);
       }
     }
+    {
+      std::lock_guard<std::mutex> lock(remoteShareMutex);
+      shareOf = remoteShareByDev[myDev];
+    }
+    for (auto it = shareOf.begin(); it != shareOf.end();) {
+      it = sdma_anvil::anvil.getRemotePeerQueue(it->second, 0) != nullptr ? std::next(it) : shareOf.erase(it);
+    }
     const uint32_t engines = sdma_anvil::anvil.sdmaEngineCount();
-    const int sets = ginAnvilRemoteQueueSets(static_cast<int>(localDevs.size()),
-                                             static_cast<int>(remoteGpus.size()), numChannels, engines);
-    // Remote GPU k shares the queues of GPU k % sets, keyed as that GPU alone would be, so a later
-    // create reaching that GPU reuses them.
-    if (sets < static_cast<int>(remoteGpus.size())) {
-      for (int i = 0; i < nRanks; ++i) {
-        if (sameHost[static_cast<size_t>(i)]) continue;
-        uint64_t& key = remoteKeys[static_cast<size_t>(i)];
-        const size_t k = static_cast<size_t>(std::find(remoteGpus.begin(), remoteGpus.end(), key) - remoteGpus.begin());
-        key = remoteGpus[k % static_cast<size_t>(sets)];
-      }
+    const int sets = ginAnvilPlanRemoteQueues(remoteGpus, static_cast<int>(localDevs.size()), numChannels,
+                                              engines, shareOf);
+    for (int i = 0; i < nRanks; ++i) {
+      uint64_t& key = remoteKeys[static_cast<size_t>(i)];
+      if (!sameHost[static_cast<size_t>(i)]) key = shareOf.at(key);
     }
     INFO(NCCL_INIT,
          "GIN anvil-sdma: %d of %d peers are on other hosts: %zu remote GPUs on %d SDMA queue set(s), "
@@ -237,6 +237,11 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
   impl->sdmaChannelStride = ginAnvilSpreadChannelsFromEnv();
   impl->deviceHandles_d = dev_row;
   impl->sdmaDirty_d = dirty;
+
+  if (remotePeers > 0) {
+    std::lock_guard<std::mutex> lock(remoteShareMutex);
+    remoteShareByDev[myDev] = std::move(shareOf);
+  }
 
   *out_handle = impl;
   *out_gpu_handles = dev_row;
