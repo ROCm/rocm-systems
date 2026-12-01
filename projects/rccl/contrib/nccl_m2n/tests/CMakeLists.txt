@@ -52,6 +52,11 @@ target_include_directories(env_parse_test PRIVATE "${NCCL_M2N_SOURCE_DIR}/src")
 set_target_properties(env_parse_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME env_parse_test COMMAND env_parse_test)
 
+add_executable(pipe_copy_ilp_test pipe_copy_ilp_test.cc)
+target_include_directories(pipe_copy_ilp_test PRIVATE "${NCCL_M2N_SOURCE_DIR}/src")
+set_target_properties(pipe_copy_ilp_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME pipe_copy_ilp_test COMMAND pipe_copy_ilp_test)
+
 add_executable(staging_memcpy_test staging_memcpy_test.cc)
 target_include_directories(staging_memcpy_test PRIVATE "${NCCL_M2N_SOURCE_DIR}/src")
 set_target_properties(staging_memcpy_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
