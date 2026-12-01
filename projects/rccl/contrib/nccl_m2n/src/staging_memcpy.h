@@ -15,7 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 
-/* Independent loads each thread issues before its stores. */
+/* Independent loads each thread issues before its stores; ilp=false keeps one load in flight. */
 /* A native vector keeps the unrolled 16-byte loads ahead of the stores; the
  * HIP uint4 struct copy lets the compiler interleave them again. */
 typedef uint32_t StagingVec16 __attribute__((vector_size(16)));
@@ -26,10 +26,10 @@ typedef uint32_t StagingVec16 __attribute__((vector_size(16)));
 
 template <typename W>
 __host__ __device__ __forceinline__ void staging_copy_words(W* __restrict__ d, const W* __restrict__ s, size_t n,
-                                                            size_t T, size_t t) {
+                                                            size_t T, size_t t, bool ilp) {
   constexpr int U = STAGING_MEMCPY_UNROLL;
   size_t p = t;
-  for (; p + (size_t)(U - 1) * T < n; p += (size_t)U * T) {
+  for (; ilp && p + (size_t)(U - 1) * T < n; p += (size_t)U * T) {
     W v[U];
 #pragma unroll
     for (int u = 0; u < U; u++) v[u] = s[p + (size_t)u * T];
@@ -64,10 +64,10 @@ __host__ __device__ __forceinline__ StagingVec16 staging_shift16(StagingVec16 a,
 template <int WS>
 __host__ __device__ __forceinline__ void staging_copy_vec16_shifted(StagingVec16* __restrict__ d,
                                                                     const StagingVec16* __restrict__ s, size_t n,
-                                                                    unsigned shift, size_t T, size_t t) {
+                                                                    unsigned shift, size_t T, size_t t, bool ilp) {
   constexpr int U = STAGING_MEMCPY_UNROLL;
   size_t p = t;
-  for (; p + (size_t)(U - 1) * T < n; p += (size_t)U * T) {
+  for (; ilp && p + (size_t)(U - 1) * T < n; p += (size_t)U * T) {
     StagingVec16 lo[U], hi[U];
 #pragma unroll
     for (int u = 0; u < U; u++) {
@@ -86,7 +86,7 @@ __host__ __device__ __forceinline__ void staging_copy_vec16_shifted(StagingVec16
 // back to narrower copies.  Reads may touch the rest of the last aligned
 // 16-byte src granule, never beyond it.  dst and src must not overlap.
 __host__ __device__ __forceinline__ void staging_memcpy(char* dst, const char* src, size_t nbytes,
-                                                        int warp_group_threads, int thread_in_group) {
+                                                        int warp_group_threads, int thread_in_group, bool ilp = true) {
   const size_t T = (size_t)warp_group_threads;
   const size_t t = (size_t)thread_in_group;
   size_t head = (size_t)((16 - ((uintptr_t)dst & 15)) & 15);
@@ -106,14 +106,14 @@ __host__ __device__ __forceinline__ void staging_memcpy(char* dst, const char* s
   switch (k >> 2) {
     case 0:
       if (k == 0) {
-        staging_copy_words(d, s, n16, T, t);
+        staging_copy_words(d, s, n16, T, t, ilp);
       } else {
-        staging_copy_vec16_shifted<0>(d, s, n16, shift, T, t);
+        staging_copy_vec16_shifted<0>(d, s, n16, shift, T, t, ilp);
       }
       break;
-    case 1: staging_copy_vec16_shifted<1>(d, s, n16, shift, T, t); break;
-    case 2: staging_copy_vec16_shifted<2>(d, s, n16, shift, T, t); break;
-    default: staging_copy_vec16_shifted<3>(d, s, n16, shift, T, t); break;
+    case 1: staging_copy_vec16_shifted<1>(d, s, n16, shift, T, t, ilp); break;
+    case 2: staging_copy_vec16_shifted<2>(d, s, n16, shift, T, t, ilp); break;
+    default: staging_copy_vec16_shifted<3>(d, s, n16, shift, T, t, ilp); break;
   }
   for (size_t b = n16 * 16 + t; b < nbytes; b += T) {
     dst[b] = src[b];

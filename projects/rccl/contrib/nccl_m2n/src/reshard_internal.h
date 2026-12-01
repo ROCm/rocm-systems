@@ -207,6 +207,8 @@ inline int gReshardPipeGinChannelsPerPeer = STAGING_PIPE_GIN_CHANNELS_PER_PEER;
 inline int gReshardPipeControlSlots = STAGING_PIPE_CONTROL_SLOTS;
 /* NCCL_RESHARD_PIPE_CTAS_PER_CU: if positive, PIPE launches pad LDS so at most this many PIPE CTAs share a CU. */
 inline int gReshardPipeCtasPerCu = 0;
+/* NCCL_RESHARD_PIPE_NO_COPY_ILP: STAGING_PIPE_COPY_SITE_* bits whose copies keep one load in flight per thread. */
+inline int gReshardPipeNoCopyIlpMask = 0;
 inline bool gReshardPipeLaunchOrder = true;
 /* PIPE RDMA-role edges to LSA-team peers use peer-mapped memory instead of GIN. */
 inline bool gReshardPipeLsaPeers = true;
@@ -335,6 +337,9 @@ inline int reshardGetPipeControlSlots() {
 }
 inline int reshardGetPipeCtasPerCu() {
   return gReshardPipeCtasPerCu;
+}
+inline int reshardGetPipeNoCopyIlpMask() {
+  return gReshardPipeNoCopyIlpMask;
 }
 inline int reshardGetPipeGinPeersPerSlot() {
   return gReshardPipeGinPeersPerSlot;
