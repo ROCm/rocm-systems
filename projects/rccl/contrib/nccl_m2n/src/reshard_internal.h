@@ -336,10 +336,8 @@ inline int reshardGetGinContextCount() {
 inline int reshardGetPipeControlSlots() {
   return gReshardPipeControlSlots;
 }
-/* On wave32, an unrolled trainer pack into local-fanout leaders (also read by LSA followers) loses bandwidth. */
 inline int reshardGetPipeNoCopyIlpMask(bool hasLocalFanout, int deviceWarpSize) {
-  if (gReshardPipeNoCopyIlpMask >= 0) return gReshardPipeNoCopyIlpMask;
-  return (hasLocalFanout && deviceWarpSize == 32) ? STAGING_PIPE_COPY_SITE_TRAINER_PACK : 0;
+  return reshardPipeNoCopyIlpMask(gReshardPipeNoCopyIlpMask, hasLocalFanout, deviceWarpSize);
 }
 inline int reshardGetPipeGinPeersPerSlot() {
   return gReshardPipeGinPeersPerSlot;
