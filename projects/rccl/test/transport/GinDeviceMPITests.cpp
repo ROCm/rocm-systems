@@ -7622,9 +7622,8 @@ std::string intraNodeSymReason() {
 std::string railRingAllGatherSkipReason() {
   if (requestedGinType() == NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA)
     return "Skipping symmetric AllGather (RailRing_LsaST) for rocSHMEM-GDA";
-  // anvil-sdma is single-node. Symmetric AllGather is a multi-node test.
-  if (requestedGinType() == NCCL_NET_DEVICE_GIN_ANVIL_SDMA)
-    return "Symmetric AllGather not supported for anvil-sdma: single-node backend";
+  // anvil-sdma needs no explicit check: anvilSingleNodeReason() (inside ginProxyTestSkipReason()) skips it
+  // multi-node and crossNodeReason() skips single-node.
   if (auto reason = ginProxyTestSkipReason(); !reason.empty()) return reason;
   if (auto reason = crossNodeReason(); !reason.empty()) return reason;
   int ranksPerNode = 0;
