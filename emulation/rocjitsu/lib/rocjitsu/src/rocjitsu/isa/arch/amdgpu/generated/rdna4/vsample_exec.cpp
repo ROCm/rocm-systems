@@ -5,6 +5,7 @@
 // See lib/python/amdisa/README.md for regeneration instructions.
 
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/vsample.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/gfx12_cache_flags.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_sample.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_transfer.h"
@@ -29,7 +30,8 @@ void ImageMsaaLoadVsample::execute_impl(amdgpu::Wavefront &wf) {
 void ImageSampleVsample::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.dmask && !inst_.r128 && !inst_.tfe && !inst_.lwe &&
       amdgpu::use_linear_image_path(wf, inst_.rsrc, inst_.samp, inst_.dim, inst_.unorm, true)) {
-    auto d = std::make_unique<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+    std::unique_ptr<amdgpu::VectorMemState> d =
+        acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
     d->is_load = true;
     d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
     d->wait_counter_type = amdgpu::WaitCounterType::SAMPLECNT;
@@ -54,7 +56,8 @@ void ImageSampleVsample::execute_impl(amdgpu::Wavefront &wf) {
     set_data(std::move(d));
     return;
   }
-  auto d = std::make_unique<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  std::unique_ptr<amdgpu::VectorMemState> d =
+      acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
   d->is_load = true;
   d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
   d->wait_counter_type = amdgpu::WaitCounterType::SAMPLECNT;
@@ -69,15 +72,17 @@ void ImageSampleVsample::execute_impl(amdgpu::Wavefront &wf) {
                                       .lwe = bool(inst_.lwe),
                                       .unorm = bool(inst_.unorm)},
                                      inst_.samp, amdgpu::ImageSampleMode::Implicit)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
 void ImageSampleDVsample::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.dmask && !inst_.r128 && !inst_.tfe && !inst_.lwe &&
       amdgpu::use_linear_image_path(wf, inst_.rsrc, inst_.samp, inst_.dim, inst_.unorm, true)) {
-    auto d = std::make_unique<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+    std::unique_ptr<amdgpu::VectorMemState> d =
+        acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
     d->is_load = true;
     d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
     d->wait_counter_type = amdgpu::WaitCounterType::SAMPLECNT;
@@ -102,7 +107,8 @@ void ImageSampleDVsample::execute_impl(amdgpu::Wavefront &wf) {
     set_data(std::move(d));
     return;
   }
-  auto d = std::make_unique<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  std::unique_ptr<amdgpu::VectorMemState> d =
+      acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
   d->is_load = true;
   d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
   d->wait_counter_type = amdgpu::WaitCounterType::SAMPLECNT;
@@ -117,15 +123,17 @@ void ImageSampleDVsample::execute_impl(amdgpu::Wavefront &wf) {
                                       .lwe = bool(inst_.lwe),
                                       .unorm = bool(inst_.unorm)},
                                      inst_.samp, amdgpu::ImageSampleMode::Derivatives)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
 void ImageSampleLVsample::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.dmask && !inst_.r128 && !inst_.tfe && !inst_.lwe &&
       amdgpu::use_linear_image_path(wf, inst_.rsrc, inst_.samp, inst_.dim, inst_.unorm, true)) {
-    auto d = std::make_unique<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+    std::unique_ptr<amdgpu::VectorMemState> d =
+        acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
     d->is_load = true;
     d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
     d->wait_counter_type = amdgpu::WaitCounterType::SAMPLECNT;
@@ -150,7 +158,8 @@ void ImageSampleLVsample::execute_impl(amdgpu::Wavefront &wf) {
     set_data(std::move(d));
     return;
   }
-  auto d = std::make_unique<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  std::unique_ptr<amdgpu::VectorMemState> d =
+      acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
   d->is_load = true;
   d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
   d->wait_counter_type = amdgpu::WaitCounterType::SAMPLECNT;
@@ -165,8 +174,9 @@ void ImageSampleLVsample::execute_impl(amdgpu::Wavefront &wf) {
                                       .lwe = bool(inst_.lwe),
                                       .unorm = bool(inst_.unorm)},
                                      inst_.samp, amdgpu::ImageSampleMode::Explicit)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -178,7 +188,8 @@ void ImageSampleBVsample::execute_impl(amdgpu::Wavefront &wf) {
 void ImageSampleLzVsample::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.dmask && !inst_.r128 && !inst_.tfe && !inst_.lwe &&
       amdgpu::use_linear_image_path(wf, inst_.rsrc, inst_.samp, inst_.dim, inst_.unorm, true)) {
-    auto d = std::make_unique<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+    std::unique_ptr<amdgpu::VectorMemState> d =
+        acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
     d->is_load = true;
     d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
     d->wait_counter_type = amdgpu::WaitCounterType::SAMPLECNT;
@@ -203,7 +214,8 @@ void ImageSampleLzVsample::execute_impl(amdgpu::Wavefront &wf) {
     set_data(std::move(d));
     return;
   }
-  auto d = std::make_unique<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  std::unique_ptr<amdgpu::VectorMemState> d =
+      acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
   d->is_load = true;
   d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
   d->wait_counter_type = amdgpu::WaitCounterType::SAMPLECNT;
@@ -218,8 +230,9 @@ void ImageSampleLzVsample::execute_impl(amdgpu::Wavefront &wf) {
                                       .lwe = bool(inst_.lwe),
                                       .unorm = bool(inst_.unorm)},
                                      inst_.samp, amdgpu::ImageSampleMode::Zero)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -299,13 +312,107 @@ void ImageSampleCLzOVsample::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void ImageGather4Vsample::execute_impl(amdgpu::Wavefront &wf) {
-  wf.report_instruction_execution_error(
-      amdgpu::InstructionExecutionError::UnimplementedInstruction);
+  if (inst_.dmask && !inst_.r128 && !inst_.tfe && !inst_.lwe &&
+      amdgpu::use_linear_image_path(wf, inst_.rsrc, inst_.samp, inst_.dim, inst_.unorm, true)) {
+    std::unique_ptr<amdgpu::VectorMemState> d =
+        acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+    d->is_load = true;
+    d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
+    d->wait_counter_type = amdgpu::WaitCounterType::SAMPLECNT;
+    d->dst_reg_base = wf.vgpr_alloc().base + 0u + inst_.vdata;
+    if (amdgpu::prepare_image_sample(wf, *d, inst_.rsrc, inst_.samp,
+                                     amdgpu::gfx12_image_address_registers(inst_),
+                                     {.dmask = inst_.dmask,
+                                      .dim = inst_.dim,
+                                      .a16 = bool(inst_.a16),
+                                      .d16 = bool(inst_.d16),
+                                      .r128 = bool(inst_.r128),
+                                      .tfe = bool(inst_.tfe),
+                                      .lwe = bool(inst_.lwe),
+                                      .da = true,
+                                      .unorm = bool(inst_.unorm),
+                                      .mip = false,
+                                      .gather = true},
+                                     amdgpu::ImageSampleMode::Implicit)
+            .failed()) {
+      return;
+    }
+    set_data(std::move(d));
+    return;
+  }
+  std::unique_ptr<amdgpu::VectorMemState> d =
+      acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  d->is_load = true;
+  d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
+  d->wait_counter_type = amdgpu::WaitCounterType::SAMPLECNT;
+  if (amdgpu::prepare_image_transfer(wf, *d, inst_.rsrc, inst_.vdata,
+                                     amdgpu::gfx12_image_address_registers(inst_),
+                                     {.dmask = uint32_t(inst_.dmask),
+                                      .dim = uint32_t(inst_.dim),
+                                      .a16 = bool(inst_.a16),
+                                      .d16 = bool(inst_.d16),
+                                      .r128 = bool(inst_.r128),
+                                      .tfe = bool(inst_.tfe),
+                                      .lwe = bool(inst_.lwe),
+                                      .unorm = bool(inst_.unorm),
+                                      .gather = true},
+                                     inst_.samp, amdgpu::ImageSampleMode::Implicit)
+          .failed()) {
+    return;
+  }
+  set_data(std::move(d));
 }
 
 void ImageGather4LVsample::execute_impl(amdgpu::Wavefront &wf) {
-  wf.report_instruction_execution_error(
-      amdgpu::InstructionExecutionError::UnimplementedInstruction);
+  if (inst_.dmask && !inst_.r128 && !inst_.tfe && !inst_.lwe &&
+      amdgpu::use_linear_image_path(wf, inst_.rsrc, inst_.samp, inst_.dim, inst_.unorm, true)) {
+    std::unique_ptr<amdgpu::VectorMemState> d =
+        acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+    d->is_load = true;
+    d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
+    d->wait_counter_type = amdgpu::WaitCounterType::SAMPLECNT;
+    d->dst_reg_base = wf.vgpr_alloc().base + 0u + inst_.vdata;
+    if (amdgpu::prepare_image_sample(wf, *d, inst_.rsrc, inst_.samp,
+                                     amdgpu::gfx12_image_address_registers(inst_),
+                                     {.dmask = inst_.dmask,
+                                      .dim = inst_.dim,
+                                      .a16 = bool(inst_.a16),
+                                      .d16 = bool(inst_.d16),
+                                      .r128 = bool(inst_.r128),
+                                      .tfe = bool(inst_.tfe),
+                                      .lwe = bool(inst_.lwe),
+                                      .da = true,
+                                      .unorm = bool(inst_.unorm),
+                                      .mip = false,
+                                      .gather = true},
+                                     amdgpu::ImageSampleMode::Explicit)
+            .failed()) {
+      return;
+    }
+    set_data(std::move(d));
+    return;
+  }
+  std::unique_ptr<amdgpu::VectorMemState> d =
+      acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  d->is_load = true;
+  d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
+  d->wait_counter_type = amdgpu::WaitCounterType::SAMPLECNT;
+  if (amdgpu::prepare_image_transfer(wf, *d, inst_.rsrc, inst_.vdata,
+                                     amdgpu::gfx12_image_address_registers(inst_),
+                                     {.dmask = uint32_t(inst_.dmask),
+                                      .dim = uint32_t(inst_.dim),
+                                      .a16 = bool(inst_.a16),
+                                      .d16 = bool(inst_.d16),
+                                      .r128 = bool(inst_.r128),
+                                      .tfe = bool(inst_.tfe),
+                                      .lwe = bool(inst_.lwe),
+                                      .unorm = bool(inst_.unorm),
+                                      .gather = true},
+                                     inst_.samp, amdgpu::ImageSampleMode::Explicit)
+          .failed()) {
+    return;
+  }
+  set_data(std::move(d));
 }
 
 void ImageGather4BVsample::execute_impl(amdgpu::Wavefront &wf) {
@@ -316,7 +423,8 @@ void ImageGather4BVsample::execute_impl(amdgpu::Wavefront &wf) {
 void ImageGather4LzVsample::execute_impl(amdgpu::Wavefront &wf) {
   if (inst_.dmask && !inst_.r128 && !inst_.tfe && !inst_.lwe &&
       amdgpu::use_linear_image_path(wf, inst_.rsrc, inst_.samp, inst_.dim, inst_.unorm, true)) {
-    auto d = std::make_unique<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+    std::unique_ptr<amdgpu::VectorMemState> d =
+        acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
     d->is_load = true;
     d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
     d->wait_counter_type = amdgpu::WaitCounterType::SAMPLECNT;
@@ -341,7 +449,8 @@ void ImageGather4LzVsample::execute_impl(amdgpu::Wavefront &wf) {
     set_data(std::move(d));
     return;
   }
-  auto d = std::make_unique<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  std::unique_ptr<amdgpu::VectorMemState> d =
+      acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
   d->is_load = true;
   d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
   d->wait_counter_type = amdgpu::WaitCounterType::SAMPLECNT;
@@ -357,8 +466,9 @@ void ImageGather4LzVsample::execute_impl(amdgpu::Wavefront &wf) {
                                       .unorm = bool(inst_.unorm),
                                       .gather = true},
                                      inst_.samp, amdgpu::ImageSampleMode::Zero)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
