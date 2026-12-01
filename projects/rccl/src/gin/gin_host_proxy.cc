@@ -770,7 +770,11 @@ static ncclResult_t ncclGinProxyProgress(void* ginCtx) {
       }
     }
   }
-  if (rmaBackend->rmaProgress) rmaBackend->rmaProgress(ctx->rmaCtx);
+  if (rmaBackend->rmaProgress) {
+    ncclResult_t ret = rmaBackend->rmaProgress(ctx->rmaCtx);
+    if (ret) ctx->hasError = ret;
+    NCCLCHECK(ret);
+  }
 
   return ncclSuccess;
 }

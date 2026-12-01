@@ -885,6 +885,7 @@ if(BUILD_TESTS)
       transport/NetIbCast/NetIbCastMultiplaneTests.cpp
       transport/NetIbCast/NetIbCastUdmaTests.cpp
       transport/Gin/GinMtuNegotiationTests.cpp
+      transport/Gin/GinWriteOnlyTests.cpp
       common/main_fixtures.cpp
       common/EnvVars.cpp
       common/GpuCountProbe.cpp

@@ -424,8 +424,14 @@ ncclResult_t IbCastRmaIbProxyGetProperties(int dev, ncclNetProperties_t* props) 
   return ncclSuccess;
 }
 
+RCCL_PARAM_DECLARE(GinWriteOnly);
+
 ncclResult_t IbCastRmaIbProxyConnect(void* ctx, void* handles[], int nranks, int rank, void* listenComm,
                                      void** collComm, volatile uint32_t* abortFlag) {
+  if (rcclParamGinWriteOnly() == 1) {
+    WARN("NET/IB-CAST/GIN: RCCL_GIN_WRITE_ONLY=1 is supported only with NCCL_NET=IB");
+    return ncclInvalidUsage;
+  }
   // Check the current GPU supports GDR
   NCCLCHECK(IbCastGinIbGdrGpuSupport(/*gdaki*/ false));
 
