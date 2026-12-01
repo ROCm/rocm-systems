@@ -1230,9 +1230,10 @@ class TestCliBase(unittest.TestCase):
     def _pcie_level_cond(self, level_words, gpu_index, cond):
         """The codes ``set --clk-level PCIE`` answers with on one GPU.
 
-        The CLI refuses a level at or past the GPU's PCIe level count before it
-        writes anything. Without a level list the CLI fails reading the bandwidth
-        table first, so the command keeps its own codes.
+        The CLI switches the GPU to the MANUAL performance level, then refuses a
+        level at or past the GPU's PCIe level count. This assumes the switch
+        succeeds; if it fails, the CLI returns that failure instead. Without a
+        level list the command keeps its own codes.
 
         Args:
             level_words: the words after ``PCIE``; the levels are the leading digits.

@@ -9,8 +9,9 @@ GPUs' results into one exit code. On a multi-GPU host the sweep therefore also
 runs each such command once per GPU, grades each GPU against its own data, and
 checks the all-GPU code against the aggregate of the per-GPU codes.
 
-The per-GPU values below are what CI runners reported, and each host's
-``baseline`` is the set sweep those runners ran before the per-GPU runs existed.
+The per-GPU values below are what CI runners reported, except the fixtures
+marked as derived, and each host's ``baseline`` is the set sweep those runners
+ran before the per-GPU runs existed.
 """
 
 import collections
@@ -211,8 +212,9 @@ def _with_cap(gpu, cap):
     return dict(gpu, static=dict(gpu["static"], limit=limit))
 
 
-# Per-GPU data CI runners reported. The gfx/mem/fclk ranges are the metric clock
-# limits when the baseline was read; dpm is the settable-level info read then.
+# Per-GPU data CI runners reported (derived fixtures are marked where built). The
+# gfx/mem/fclk ranges are the metric clock limits when the baseline was read; dpm is
+# the settable-level info read then.
 XGMI_PLPD = {"num_supported": 2, "current_id": 1}
 GFX908 = _gpu(
     cap=_cap(0, 290, 290),
@@ -698,7 +700,7 @@ class TestPerGpuExpectations(unittest.TestCase):
         self.assertEqual(test._pcie_level_cond(["0", "1", "2"], 2, OK), OK)
         self.assertEqual(test._pcie_level_cond(["3"], 2, OK), [INVALID_VALUE])
         self.assertEqual(test._pcie_level_cond(["0", "--gpu", "2"], 2, OK), OK)
-        # No PCIe level list: the CLI fails reading bandwidth before it validates.
+        # No PCIe level list: the command keeps its own codes.
         self.assertEqual(_make_test(GFX1151_APU)._pcie_level_cond(["0"], 0, OK), OK)
 
     def test_other_commands_keep_their_codes_on_each_gpu(self):
