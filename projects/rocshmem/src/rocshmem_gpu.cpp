@@ -489,14 +489,9 @@ __device__ inline Context *get_base_internal_ctx(rocshmem_ctx_t ctx) {
   return reinterpret_cast<Context *>(ctx.ctx_opaque);
 }
 
-/*
- * Plain per-backend accessors, one per compiled-in backend. A prior version
- * of this file routed these through a `DirectBackendContext<BackendType>`
- * trait + a templated `get_backend_ctx<B>()`, but with at most three backends
- * ever compiled in (USE_GDA/USE_RO/USE_IPC) that template machinery bought
- * nothing over naming the three casts directly -- it only added a trait
- * struct, three partial specializations, and a template function to read.
- */
+/* Plain per-backend accessors; at most three backends are ever compiled in
+ * (USE_GDA/USE_RO/USE_IPC), so a named cast per backend is simpler than a
+ * templated trait. */
 #if defined(USE_GDA)
 __device__ inline GDAContext *get_gda_ctx(rocshmem_ctx_t ctx) {
   return static_cast<GDAContext *>(get_base_internal_ctx(ctx));
@@ -656,24 +651,14 @@ __device__ inline void *direct_ctx_shmem_ptr(rocshmem_ctx_t ctx,
 }
 
 /*
- * The barrier-family and sync-family helpers below are deliberately
- * __noinline__, unlike every other direct_ctx_* helper in this file. Each
- * one expands (under all_backends) to a 3-way GDA/RO/IPC switch over a full
- * collective synchronization implementation (internal_sync/
- * internal_direct_barrier/internal_atomic_barrier, plus a quiet() call) --
- * inlining that into shared test kernels that call multiple of the
- * regular/wave/wg variants from one kernel body grows resource usage enough
- * to drop occupancy by a full wave (5->4 waves/SIMD, confirmed via gfx950
- * all_backends resource-usage comparison). Unlike putmem/getmem (hot-loop,
- * per-call overhead dominates), barrier/sync calls are infrequent and
- * network-round-trip-dominated, so the call overhead __noinline__ costs here
- * is not worth an occupancy regression.
- *
- * This list is deliberately exactly these 10 functions -- the set that was
- * actually measured. AMO ops and the broadcast/alltoall/fcollect-mem
- * variants do not get the same switch-over-a-heavy-collective shape (they're
- * a single DISPATCH call, same as put/get), so they stay plain `inline` like
- * everything else here and let the compiler's cost model decide.
+ * barrier/sync are __noinline__: each expands (all_backends) to a 3-way
+ * GDA/RO/IPC switch over a full collective implementation, and inlining that
+ * into shared kernels calling multiple variants drops occupancy by a full
+ * wave. Infrequent, round-trip-dominated calls, so the call overhead is
+ * cheap relative to an occupancy regression. AMO below is __noinline__ for
+ * the same reason (GDA's amo_* is a per-NIC-provider WQE loop, not a flat
+ * DISPATCH call); broadcast/alltoall/fcollect-mem *are* flat DISPATCH calls
+ * and stay plain `inline`.
  */
 #define ROCSHMEM_DIRECT_CTX_SYNC_HELPER(NAME, STAT, BACKEND_FUNC) \
   __device__ __noinline__ void direct_ctx_##NAME(rocshmem_ctx_t ctx) { \
@@ -1029,22 +1014,20 @@ __device__ inline int direct_ctx_fcollect_wave(rocshmem_ctx_t ctx,
 }
 
 /*
- * AMO direct_ctx_* helpers. These were __noinline__ in a prior version of
- * this file "to be safe," but that was never measured: an AMO wrapper here
- * is one DISPATCH_RET call, the same shape as put/get above, not the
- * switch-over-a-full-collective shape that justified noinline on the
- * barrier/sync family. Left as plain `inline` so the compiler's cost model
- * decides, same as everything else in this file.
+ * AMO direct_ctx_* helpers. __noinline__ despite looking like a single
+ * DISPATCH_RET call: GDA's amo_* is a per-NIC-provider WQE-construction
+ * loop, so `inline` here duplicates that loop into every type-specific AMO
+ * wrapper instead of sharing one out-of-line copy per type.
  */
 template <typename T>
-__device__ inline T direct_ctx_amo_fetch_add(rocshmem_ctx_t ctx, void *dst,
+__device__ __noinline__ T direct_ctx_amo_fetch_add(rocshmem_ctx_t ctx, void *dst,
                                               T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_FADD);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx, amo_fetch_add(dst, value, pe));
 }
 
 template <typename T>
-__device__ inline T direct_ctx_amo_fetch_cas(rocshmem_ctx_t ctx, void *dst,
+__device__ __noinline__ T direct_ctx_amo_fetch_cas(rocshmem_ctx_t ctx, void *dst,
                                               T value, T cond, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_FCSWAP);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx,
@@ -1052,63 +1035,63 @@ __device__ inline T direct_ctx_amo_fetch_cas(rocshmem_ctx_t ctx, void *dst,
 }
 
 template <typename T>
-__device__ inline void direct_ctx_amo_add(rocshmem_ctx_t ctx, void *dst,
+__device__ __noinline__ void direct_ctx_amo_add(rocshmem_ctx_t ctx, void *dst,
                                            T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_ADD);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, amo_add(dst, value, pe));
 }
 
 template <typename T>
-__device__ inline void direct_ctx_amo_set(rocshmem_ctx_t ctx, void *dst,
+__device__ __noinline__ void direct_ctx_amo_set(rocshmem_ctx_t ctx, void *dst,
                                            T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_SET);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, amo_set(dst, value, pe));
 }
 
 template <typename T>
-__device__ inline T direct_ctx_amo_swap(rocshmem_ctx_t ctx, void *dst,
+__device__ __noinline__ T direct_ctx_amo_swap(rocshmem_ctx_t ctx, void *dst,
                                          T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_SWAP);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx, amo_swap(dst, value, pe));
 }
 
 template <typename T>
-__device__ inline T direct_ctx_amo_fetch_and(rocshmem_ctx_t ctx, void *dst,
+__device__ __noinline__ T direct_ctx_amo_fetch_and(rocshmem_ctx_t ctx, void *dst,
                                               T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_FETCH_AND);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx, amo_fetch_and(dst, value, pe));
 }
 
 template <typename T>
-__device__ inline void direct_ctx_amo_and(rocshmem_ctx_t ctx, void *dst,
+__device__ __noinline__ void direct_ctx_amo_and(rocshmem_ctx_t ctx, void *dst,
                                            T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_AND);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, amo_and(dst, value, pe));
 }
 
 template <typename T>
-__device__ inline T direct_ctx_amo_fetch_or(rocshmem_ctx_t ctx, void *dst,
+__device__ __noinline__ T direct_ctx_amo_fetch_or(rocshmem_ctx_t ctx, void *dst,
                                              T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_FETCH_OR);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx, amo_fetch_or(dst, value, pe));
 }
 
 template <typename T>
-__device__ inline void direct_ctx_amo_or(rocshmem_ctx_t ctx, void *dst,
+__device__ __noinline__ void direct_ctx_amo_or(rocshmem_ctx_t ctx, void *dst,
                                           T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_OR);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, amo_or(dst, value, pe));
 }
 
 template <typename T>
-__device__ inline T direct_ctx_amo_fetch_xor(rocshmem_ctx_t ctx, void *dst,
+__device__ __noinline__ T direct_ctx_amo_fetch_xor(rocshmem_ctx_t ctx, void *dst,
                                               T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_FETCH_XOR);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(ctx, amo_fetch_xor(dst, value, pe));
 }
 
 template <typename T>
-__device__ inline void direct_ctx_amo_xor(rocshmem_ctx_t ctx, void *dst,
+__device__ __noinline__ void direct_ctx_amo_xor(rocshmem_ctx_t ctx, void *dst,
                                            T value, int pe) {
   get_base_internal_ctx(ctx)->ctxStats.incStat(NUM_ATOMIC_XOR);
   ROCSHMEM_DIRECT_BACKEND_DISPATCH(ctx, amo_xor(dst, value, pe));
