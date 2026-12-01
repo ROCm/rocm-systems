@@ -281,10 +281,12 @@ std::string sdmaGinAllReduceEnvSkipReason() {
   return "";
 }
 
-// Comm-side subset of ginAllReduceBaseEligible in gin_all_reduce_sdma.cu.
+// Comm-side subset of ginAllReduceBaseEligible in gin_all_reduce_sdma.cu. The arch gate is the
+// library's, not the test's: RCCL only routes AllReduce to the GIN-SDMA kernels on gfx950, so other
+// archs (e.g. the MI450/MI455 runners) skip here. Widen this together with the library gate.
 std::string sdmaGinAllReduceCommSkipReason(ncclComm_t comm) {
   if (comm->archName == nullptr || std::strstr(comm->archName, "gfx950") == nullptr)
-    return "GIN-SDMA AllReduce is gfx950-only";
+    return "GIN-SDMA AllReduce is gfx950-only (ginAllReduceBaseEligible)";
   return sdmaInternalA2ACommSkipReason(comm);
 }
 
@@ -5181,16 +5183,17 @@ void runGinSdmaTwoShotAllReduce(ncclComm_t comm, hipStream_t stream, MPI_Comm mp
   void* dRecv = nullptr;
   ASSERT_EQ(ncclSuccess, ncclMemAlloc(&dSend, bytes));
   ASSERT_EQ(ncclSuccess, ncclMemAlloc(&dRecv, bytes));
+  // Cleanup failures are test failures too; the caller's HasFailure() vote picks them up.
   auto memCleanup = makeScopeGuard([&]() {
-    if (dSend) (void)ncclMemFree(dSend);
-    if (dRecv) (void)ncclMemFree(dRecv);
+    if (dSend) EXPECT_EQ(ncclSuccess, ncclMemFree(dSend));
+    if (dRecv) EXPECT_EQ(ncclSuccess, ncclMemFree(dRecv));
   });
   ncclWindow_t sendWin = nullptr, recvWin = nullptr;
   ASSERT_EQ(ncclSuccess, ncclCommWindowRegister(comm, dSend, bytes, &sendWin, NCCL_WIN_COLL_SYMMETRIC));
   ASSERT_EQ(ncclSuccess, ncclCommWindowRegister(comm, dRecv, bytes, &recvWin, NCCL_WIN_COLL_SYMMETRIC));
   auto winCleanup = makeScopeGuard([&]() {
-    if (sendWin) (void)ncclCommWindowDeregister(comm, sendWin);
-    if (recvWin) (void)ncclCommWindowDeregister(comm, recvWin);
+    if (sendWin) EXPECT_EQ(ncclSuccess, ncclCommWindowDeregister(comm, sendWin));
+    if (recvWin) EXPECT_EQ(ncclSuccess, ncclCommWindowDeregister(comm, recvWin));
   });
 
   int algo = -1, protocol = -1, maxChannels = -1;
@@ -5267,7 +5270,7 @@ TEST_F(GinMPIDeviceTests, AllReduce_SdmaGinTwoShot) {
       EXPECT_NE(nullptr, sub);
       if (sub) runGinSdmaTwoShotAllReduce(sub, stream, subMpi);
     }
-    if (sub) (void)ncclCommDestroy(sub);
+    if (sub) EXPECT_EQ(ncclSuccess, ncclCommDestroy(sub));
     if (subMpi != MPI_COMM_NULL) MPI_Comm_free(&subMpi);
     ASSERT_MPI_TRUE(!::testing::Test::HasFailure());
   }
