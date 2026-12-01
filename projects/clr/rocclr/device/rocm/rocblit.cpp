@@ -375,7 +375,10 @@ bool DmaBlitManager::copyBufferBatch(const std::vector<amd::BatchCopyOp>& copyOp
 
 // ================================================================================================
 bool DmaBlitManager::CopyBufferRectBatch(const std::vector<amd::BatchCopyRectOp>& copy_ops) const {
-  constexpr uint32_t kMaxEntries = 65535;
+  // Take the bound from the header rather than restating it: this was a
+  // separate copy of the old field width, which no longer matches what the
+  // API accepts now that num_entries is wider than 16 bits.
+  constexpr uint32_t kMaxEntries = HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES;
   struct RectGroup {
     hsa_agent_t src_agent;
     std::vector<hsa_amd_memory_copy_rect_ptr_t> srcs;
@@ -436,7 +439,7 @@ bool DmaBlitManager::CopyBufferRectBatch(const std::vector<amd::BatchCopyRectOp>
     hsa_amd_memory_copy_op_t rect_op = {};
     rect_op.version = HSA_AMD_MEMORY_COPY_OP_VERSION;
     rect_op.type = HSA_AMD_MEMORY_COPY_OP_RECT;
-    rect_op.num_entries = static_cast<uint16_t>(group.srcs.size());
+    rect_op.num_entries = static_cast<uint32_t>(group.srcs.size());
     rect_op.rect_src = group.srcs.data();
     rect_op.rect_dst = group.dsts.data();
     rect_op.range_list = group.ranges.data();
@@ -999,7 +1002,7 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
         swap.dst_list = stored.dsts.data();
         swap.dst_agent_list = stored.dst_agents.data();
         swap.size_list = stored.sizes.data();
-        swap.num_entries = static_cast<uint16_t>(stored.srcs.size());
+        swap.num_entries = static_cast<uint32_t>(stored.srcs.size());
         finalOps.push_back(swap);
       }
     }
@@ -1014,7 +1017,7 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
         bcast.src_agent = linear_src_agent;
         bcast.dst_list = broadcast_entry.dsts.data();
         bcast.dst_agent_list = broadcast_entry.dst_agents.data();
-        bcast.num_entries = static_cast<uint16_t>(broadcast_entry.dsts.size());
+        bcast.num_entries = static_cast<uint32_t>(broadcast_entry.dsts.size());
         bcast.size = broadcast_entry.tmpl.size;
         finalOps.push_back(bcast);
       } else {
@@ -1039,7 +1042,7 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
       multi.dst_list = stored.dsts.data();
       multi.dst_agent_list = stored.dst_agents.data();
       multi.size_list = stored.sizes.data();
-      multi.num_entries = static_cast<uint16_t>(stored.srcs.size());
+      multi.num_entries = static_cast<uint32_t>(stored.srcs.size());
       finalOps.push_back(multi);
     } else if (linear_pending.srcs.size() == 1) {
       hsa_amd_memory_copy_op_t linear = {};
@@ -1070,7 +1073,7 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
       indirect.dst_list = stored.dsts.data();
       indirect.dst_agent_list = stored.dst_agents.data();
       indirect.size_list = stored.sizes.data();
-      indirect.num_entries = static_cast<uint16_t>(stored.srcs.size());
+      indirect.num_entries = static_cast<uint32_t>(stored.srcs.size());
       finalOps.push_back(indirect);
     }
 

@@ -1909,7 +1909,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyMulticastCommand(
 template <bool useGCR, bool scopeFields>
 hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCopyRectCommand(
     const hsa_amd_memory_copy_rect_ptr_t* srcs, const hsa_amd_memory_copy_rect_ptr_t* dsts,
-    const hsa_dim3_t* ranges, uint16_t num_rects, std::vector<core::Signal*>& dep_signals,
+    const hsa_dim3_t* ranges, uint32_t num_rects, std::vector<core::Signal*>& dep_signals,
     core::Signal& out_signal) {
   // Use dword buffer to accommodate different packet sizes
   std::vector<uint32_t> pkts;
@@ -1937,7 +1937,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCopyRectCommand(
   // Every box is checked and built before the single submission, so a failing
   // box leaves the ring and the completion signal untouched.
   uint64_t size = 0;
-  for (uint16_t i = 0; i < num_rects; ++i) {
+  for (uint32_t i = 0; i < num_rects; ++i) {
     const hsa_pitched_ptr_t* dst = &dsts[i].pitched_ptr;
     const hsa_dim3_t* dst_offset = &dsts[i].offset;
     const hsa_pitched_ptr_t* src = &srcs[i].pitched_ptr;

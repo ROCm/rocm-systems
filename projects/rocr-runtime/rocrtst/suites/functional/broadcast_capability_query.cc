@@ -91,20 +91,16 @@ void NoteCeiling(hsa_agent_t agent, uint32_t max_dests) {
        (max_dests == 0 ? " (cannot broadcast; the acceptance test asserts it refuses one)" : ""));
 }
 
-// The ceiling of the field the operation describes its destination count with.
+// The largest destination count this API accepts. The field carrying it is
+// wider than this, so the field width is not the bound.
 // Every reported value is bounded by this.
 //
-// Spelled as the literal the header documents rather than re-derived from
-// decltype(num_entries), which is the same expression the runtime answers the
-// query with. Deriving it there and here would move both ends together and
-// leave nothing to compare against. The static_assert keeps the literal
-// honest: widening the field turns this into a build break here instead of a
-// bound that silently follows the implementation.
+// Spelled as the literal the header documents, so that changing the documented
+// bound breaks the build here rather than silently moving both ends together.
 uint32_t ApiCeiling() {
-  static_assert(std::numeric_limits<decltype(hsa_amd_memory_copy_op_t::num_entries)>::max() ==
-                    65535,
-                "num_entries is no longer 16-bit; update the documented broadcast ceiling");
-  return 65535;
+  static_assert(HSA_AMD_MEMORY_COPY_OP_MAX_ENTRIES == 65536,
+                "the accepted destination maximum changed; update the documented ceiling");
+  return 65536;
 }
 
 // A broadcast refused within the reported ceiling has two causes that the
@@ -260,7 +256,7 @@ hsa_amd_memory_copy_op_t MakeBroadcastOp(hsa_agent_t gpu, const void* src,
   std::memset(&op, 0, sizeof(op));
   op.version = HSA_AMD_MEMORY_COPY_OP_VERSION;
   op.type = HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST;
-  op.num_entries = static_cast<uint16_t>(dsts.size());
+  op.num_entries = static_cast<uint32_t>(dsts.size());
   op.completion_signal = completion;
   op.src = const_cast<void*>(src);
   op.src_agent = gpu;
@@ -300,7 +296,7 @@ TEST_F(BroadcastCapabilityQuery, GpuAgentsReportADocumentedCeiling) {
     NoteCeiling(gpu, max_dests);
     EXPECT_LE(max_dests, ApiCeiling())
         << AgentName(gpu) << " reported " << max_dests
-        << ", above the ceiling of the num_entries field " << ApiCeiling();
+        << ", above the largest destination count the API accepts, " << ApiCeiling();
     EXPECT_TRUE(max_dests == 0 || max_dests >= kSmallestBroadcast)
         << AgentName(gpu) << " reported " << max_dests
         << ", which is neither zero nor enough for a two-destination broadcast";
@@ -612,16 +608,10 @@ TEST_F(BroadcastCapabilityQuery, AdvertisedCeilingIsHonoured) {
       }
     }
 
-    // One past the ceiling. Only meaningful when the reported value is below
-    // the num_entries field's own limit - at the field limit there is no
-    // representable larger count to ask for. At this transfer size the agent
-    // takes its most restrictive route, so the request the ceiling excludes
-    // must be refused rather than quietly serviced by a different route.
-    if (max_dests >= ApiCeiling()) {
-      Note(AgentName(gpu) + " reports the num_entries field's own limit (" +
-           std::to_string(max_dests) + "), so no larger count is representable and the "
-           "over-the-ceiling arm cannot be driven on this agent");
-    } else {
+    // One past the ceiling. At this transfer size the agent takes its most
+    // restrictive route, so the request the ceiling excludes must be refused
+    // rather than quietly serviced by a different route.
+    {
       const uint32_t over = max_dests + 1;
       std::vector<void*> dsts(over);
       std::vector<hsa_agent_t> dst_agents(over, gpu);
