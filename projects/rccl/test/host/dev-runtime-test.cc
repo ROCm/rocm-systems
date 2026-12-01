@@ -5494,9 +5494,8 @@ TEST_F(DevrWindowRegisterInGroupSymTest, MisalignedWindow_ReturnsInvalidArgument
   EXPECT_EQ(comm->devrState.winSortedCount, 0);
 }
 
-// Branch: NCCL_WIN_CFT_COUNTED on a communicator without counted CFT support is
-// rejected up front. The check sits before ncclCommRegister, so nothing has been
-// registered yet: the reject must not deregister, retain or create anything.
+// Branch: NCCL_WIN_CFT_COUNTED without comm counted support is rejected before
+// ncclCommRegister, so nothing was registered and nothing may be deregistered.
 TEST_F(DevrWindowRegisterInGroupSymTest, CountedWindowWithoutCommSupport_ReturnsInvalidArgumentBeforeRegistering) {
   ScopedHook range(g_hipMemGetAddressRange, AddressRangeOf(4096));
   ScopedHook dereg(g_devrNcclCommDeregister, [](const ncclComm_t, void*) { return ncclSuccess; });
