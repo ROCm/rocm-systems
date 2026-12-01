@@ -90,6 +90,8 @@ struct TestEnv {
 
   void (*barrier)(TestEnv* env);
   int (*allreduceMinInt)(TestEnv* env, int local);
+  /* Kills the test job. Used when a queued DIRECT kernel would hang the harness. */
+  void (*abortJob)(TestEnv* env);
   bool (*isRank0Printer)(TestEnv* env);
   void* ctx;
 };
@@ -1406,6 +1408,13 @@ static inline CaseResult checkPipeHostRmaSupport(TestEnv* env) {
   return makePass();
 }
 
+/* StagingReshardKernel_Direct waits in a world GIN barrier, so a rank that
+ * already queued it cannot return into the harness stream sync. */
+static bool testResolvedCopyAlgorithmIsDirect() {
+  const char* copyAlgorithm = getenv("NCCL_RESHARD_COPY_ALGORITHM");
+  return copyAlgorithm != nullptr && strcasecmp(copyAlgorithm, "DIRECT") == 0;
+}
+
 static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
   const bool asyncOrdering = tc.bAsyncOrdering && env->alternateStream != nullptr;
   /* ----- 1. feasibility check (single source of truth, see
@@ -1585,6 +1594,8 @@ static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
   cudaGraph_t graph = nullptr;
   ncclResult_t r = ncclSuccess;
   bool serialValidationPassed = true;
+  /* True while this rank has a DIRECT kernel queued and not yet synchronized. */
+  bool unsyncedDirectLaunch = false;
   if (tc.bGraphCapture) {
     if (tc.bGraphCapturePrewarmed) {
       r = reshard(env->stream);
@@ -1614,6 +1625,7 @@ static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
     for (int call = 0; call < 3; call++) {
       cudaStream_t callStream = (call % 2 == 0) ? env->stream : env->alternateStream;
       r = reshard(callStream);
+      if (r == ncclSuccess && testResolvedCopyAlgorithmIsDirect()) unsyncedDirectLaunch = true;
       if (call + 1 < 3) {
         env->barrier(env);
       }
@@ -1624,12 +1636,14 @@ static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
   } else if (tc.serialRepeats > 1) {
     for (int call = 0; call < tc.serialRepeats; call++) {
       r = reshard(env->stream);
+      if (r == ncclSuccess && testResolvedCopyAlgorithmIsDirect()) unsyncedDirectLaunch = true;
       const int localCallOk = (r == ncclSuccess) ? 1 : 0;
       if (env->allreduceMinInt(env, localCallOk) == 0) {
         r = ncclSystemError;
         break;
       }
       TEST_CUDACHECK(cudaStreamSynchronize(env->stream));
+      unsyncedDirectLaunch = false;
       env->barrier(env);
       const int localDataOk = validateDest() ? 1 : 0;
       if (env->allreduceMinInt(env, localDataOk) == 0) {
@@ -1655,13 +1669,29 @@ static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
 #endif
   } else {
     r = reshard(env->stream);
+    if (r == ncclSuccess && testResolvedCopyAlgorithmIsDirect()) unsyncedDirectLaunch = true;
   }
 
-  if (r != ncclSuccess) {
+  /* A reshard error can be rank-local: agree on it before returning, or the ranks that
+   * succeeded wait in the barrier/allreduce below while the failed ones move on. */
+  const int localCallOk = (r == ncclSuccess) ? 1 : 0;
+  if (env->allreduceMinInt(env, localCallOk) == 0) {
+    /* 0 means this rank still has a DIRECT kernel queued. The min is 0 when any rank
+     * does: that kernel is inside the world GIN barrier, and returning lets the local
+     * harness hang in cudaStreamSynchronize. Abort instead of returning. */
+    const int noneQueued = env->allreduceMinInt(env, unsyncedDirectLaunch ? 0 : 1);
+    if (noneQueued == 0) {
+      fprintf(stderr,
+              "rank %d: DIRECT reshard failed after a kernel was queued; aborting so peers are not left in the "
+              "world GIN barrier\n",
+              env->rank);
+      if (env->abortJob != nullptr) env->abortJob(env);
+      abort();
+    }
     if (window != nullptr) {
       TEST_NCCL_COMM_CHECK(env->comm, ncclCommWindowDeregister(env->comm, window));
     }
-    return makeFail("reshard call returned error");
+    return makeFail((r != ncclSuccess) ? "reshard call returned error" : "reshard call failed on another rank");
   }
 
   if (testUsesNonBlockingComm()) {
