@@ -108,7 +108,7 @@ ROCm Compute Profiler's analysis report is organized into the following views:
      - What percentage of the GPU's theoretical peak performance the kernel achieves, across compute and memory subsystems.
      - :ref:`CDNA Speed-of-Light <sys-sol>`, :ref:`RDNA Speed-of-Light <sys-sol-rdna>`
    * - Hardware block Speed-of-Light
-     - Which specific hardware block — the compute unit, a cache level, the command processor, or the workgroup manager — is the bottleneck for a kernel, based on utilization and stall metrics for that block.
+     - Which specific hardware block (the compute unit, a cache level, the command processor, or the workgroup manager) is the bottleneck for a kernel, based on utilization and stall metrics for that block.
      - :ref:`profiling-hw-component-filtering`, :doc:`conceptual/performance-model`
    * - Memory chart
      - Read, write, and atomic transaction counts, hit rates, and latencies at each level of the memory hierarchy: LDS, the L1 caches, the L2 cache, and HBM.
@@ -123,7 +123,7 @@ ROCm Compute Profiler's analysis report is organized into the following views:
      - Breakdown of VALU, VMEM, scalar, LDS, and matrix (MFMA/WMMA) instructions issued by a kernel.
      - :doc:`conceptual/cdna/pipeline-metrics`
    * - Baseline comparison
-     - Side-by-side comparison of any of the preceding views across two or more profiled runs of the same SoC — for example, before and after an optimization.
+     - Side-by-side comparison of any of the preceding views across two or more profiled runs of the same SoC, for example, before and after an optimization.
      - :ref:`analysis-baseline-comparison`
 
 .. _glance-cli-tools:
@@ -277,4 +277,4 @@ Roofline micro-benchmark support varies by :ref:`SoC family <def-soc>` independe
    * - AMD Instinct MI50, MI60 (Vega 20)
      - ❌
      - ❌
-     - —
+     - N/A

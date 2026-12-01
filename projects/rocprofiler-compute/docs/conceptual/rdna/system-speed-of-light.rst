@@ -147,12 +147,13 @@ memory hierarchy runs GL0 (TCP Cache) -> GL1 -> GL2 -> system memory via GCEA. E
 ceiling is one peak transfer per cycle, scaled by instance count and
 ``Max SCLK``:
 
-* GL0 (TCP Cache): One 128-byte cacheline per cycle per CU --
+* GL0 (TCP Cache): One 128-byte cacheline per cycle per CU:
   ``CU per GPU * 128 B/cycle * Max SCLK``
-* GL2: One 128-byte request per cycle per L2 bank --
+* GL1: One 128-byte request per cycle per GL1C instance: ``(CU per GPU / 8) * 128 B/cycle * Max SCLK``
+* GL2: One 128-byte request per cycle per L2 bank:
   ``Total L2 Channels * 128 B/cycle * Max SCLK``
 * SQC (scalar data cache and instruction cache): One 64-byte Texture Cache (TC) request per
-  cycle per SQC instance -- ``SQC per GPU * 64 B/cycle * Max SCLK``
+  cycle per SQC instance: ``SQC per GPU * 64 B/cycle * Max SCLK``
 
 RDNA4 metrics
 =============
