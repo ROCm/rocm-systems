@@ -3,8 +3,10 @@
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <type_traits>
@@ -193,29 +195,93 @@ TEST(GpuUnit, DynamicGpuboardTempLayoutIsChosenByRevisionPresence) {
   }
 }
 
-TEST(GpuUnit, DynamicGpuboardTempRevisionedLayoutMapsNodeAndVrSensors) {
-  FakeSysfsTree tree;
-  const auto path =
-      WriteRawBoardTempTable<int16_t>(tree, {{Id(RevId::NODE_TEMP_EAM_FPGA_TEMP), 50},
-                                             {Id(RevId::NODE_TEMP_EAM_PCB_TEMP_SENSOR_9), 51},
-                                             {Id(RevId::VR_TEMP_VDDCR_X0), 52},
-                                             {Id(RevId::VR_TEMP_VDDIO_HBM_B), 53},
-                                             {Id(RevId::VR_TEMP_VDDAN_075), 54},
-                                             {Id(RevId::REVISION), 1}});
+// Wire IDs are literals, deliberately not RevId, so reordering RevId cannot change both the table
+// written here and the decoder under test. The IDs and names below are the agreed layout
+struct WireSensor {
+  uint32_t id;
+  const char* name;
+  rsmi_temperature_type_t type;
+};
 
-  const std::vector<std::pair<rsmi_temperature_type_t, int64_t>> expected = {
-      {RSMI_TEMP_TYPE_GPUBOARD_NODE_FPGA, 50000},
-      {RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_9, 51000},
-      {RSMI_TEMP_TYPE_GPUBOARD_VDDCR_X0, 52000},
-      {RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_B, 53000},
-      {RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075, 54000}};
-  for (const auto& [type, millidegrees] : expected) {
+constexpr WireSensor kGpuboardWire[] = {
+    {54, "NODE_TEMP_EAM_IBC1", RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_1},
+    {55, "NODE_TEMP_EAM_IBC2", RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_2},
+    {56, "NODE_TEMP_EAM_IBC3", RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_3},
+    {57, "NODE_TEMP_EAM_VDD_18_POL", RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18},
+    {58, "NODE_TEMP_EAM_VDD_18_HBM_B_POL", RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_B},
+    {59, "NODE_TEMP_EAM_VDD_18_HBM_D_POL", RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_D},
+    {60, "NODE_TEMP_EAM_54V_FUSE", RSMI_TEMP_TYPE_GPUBOARD_NODE_54V_FUSE},
+    {61, "NODE_TEMP_EAM_PCB_TEMP_SENSOR_0", RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_0},
+    {62, "NODE_TEMP_EAM_PCB_TEMP_SENSOR_1", RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_1},
+    {63, "NODE_TEMP_EAM_PCB_TEMP_SENSOR_2", RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_2},
+    {64, "NODE_TEMP_EAM_PCB_TEMP_SENSOR_3", RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_3},
+    {65, "NODE_TEMP_EAM_PCB_TEMP_SENSOR_4", RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_4},
+    {66, "NODE_TEMP_EAM_PCB_TEMP_SENSOR_5", RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_5},
+    {67, "NODE_TEMP_EAM_PCB_TEMP_SENSOR_6", RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_6},
+    {68, "NODE_TEMP_EAM_PCB_TEMP_SENSOR_7", RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_7},
+    {69, "NODE_TEMP_EAM_PCB_TEMP_SENSOR_8", RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_8},
+    {70, "NODE_TEMP_EAM_PCB_TEMP_SENSOR_9", RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_9},
+    {71, "NODE_TEMP_EAM_GPU_THERMAL_SENSOR_0", RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_0},
+    {72, "NODE_TEMP_EAM_GPU_THERMAL_SENSOR_1", RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_1},
+    {73, "NODE_TEMP_EAM_GPU_THERMAL_SENSOR_2", RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_2},
+    {74, "NODE_TEMP_EAM_GPU_THERMAL_SENSOR_3", RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_3},
+    {75, "NODE_TEMP_EAM_FPGA_TEMP", RSMI_TEMP_TYPE_GPUBOARD_NODE_FPGA},
+    {76, "VR_TEMP_VDDCR_SOCIO_A", RSMI_TEMP_TYPE_GPUBOARD_VDDCR_SOCIO_A},
+    {77, "VR_TEMP_VDDCR_SOCIO_C", RSMI_TEMP_TYPE_GPUBOARD_VDDCR_SOCIO_C},
+    {78, "VR_TEMP_VDDCR_X0", RSMI_TEMP_TYPE_GPUBOARD_VDDCR_X0},
+    {79, "VR_TEMP_VDDCR_X1", RSMI_TEMP_TYPE_GPUBOARD_VDDCR_X1},
+    {80, "VR_TEMP_VDDIO_HBM_B", RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_B},
+    {81, "VR_TEMP_VDDIO_HBM_D", RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_D},
+    {82, "VR_TEMP_VDDIO_04_HBM_B", RSMI_TEMP_TYPE_GPUBOARD_VDDIO_04_HBM_B},
+    {83, "VR_TEMP_VDDIO_04_HBM_D", RSMI_TEMP_TYPE_GPUBOARD_VDDIO_04_HBM_D},
+    {84, "VR_TEMP_VDDCR_HBM_B", RSMI_TEMP_TYPE_GPUBOARD_VDDCR_HBM_B},
+    {85, "VR_TEMP_VDDCR_HBM_D", RSMI_TEMP_TYPE_GPUBOARD_VDDCR_HBM_D},
+    {86, "VR_TEMP_VDDCR_075_HBM_B", RSMI_TEMP_TYPE_GPUBOARD_VDDCR_075_HBM_B},
+    {87, "VR_TEMP_VDDCR_075_HBM_D", RSMI_TEMP_TYPE_GPUBOARD_VDDCR_075_HBM_D},
+    {88, "VR_TEMP_VDDIO_11_GTA_A", RSMI_TEMP_TYPE_GPUBOARD_VDDIO_11_GTA_A},
+    {89, "VR_TEMP_VDDIO_11_GTA_C", RSMI_TEMP_TYPE_GPUBOARD_VDDIO_11_GTA_C},
+    {90, "VR_TEMP_VDDAN_075_GTA_A", RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075_GTA_A},
+    {91, "VR_TEMP_VDDAN_075_GTA_C", RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075_GTA_C},
+    {92, "VR_TEMP_VDDCR_075_UCIE", RSMI_TEMP_TYPE_GPUBOARD_VDDCR_075_UCIE},
+    {93, "VR_TEMP_VDDIO_065_UCIEAA", RSMI_TEMP_TYPE_GPUBOARD_VDDIO_065_UCIEAA},
+    {94, "VR_TEMP_VDDIO_065_UCIEAM_A", RSMI_TEMP_TYPE_GPUBOARD_VDDIO_065_UCIEAM_A},
+    {95, "VR_TEMP_VDDIO_065_UCIEAM_C", RSMI_TEMP_TYPE_GPUBOARD_VDDIO_065_UCIEAM_C},
+    {96, "VR_TEMP_VDDAN_075", RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075},
+};
+
+constexpr WireSensor kBaseboardWire[] = {
+    {97, "SYSTEM_TEMP_AMC_THERMAL_SENSOR_1", RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_1},
+    {98, "SYSTEM_TEMP_AMC_THERMAL_SENSOR_2", RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_2},
+    {99, "SYSTEM_TEMP_AMC_THERMAL_SENSOR_3", RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_3},
+    {100, "SYSTEM_TEMP_AMC_THERMAL_SENSOR_4", RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_4},
+    {101, "SYSTEM_TEMP_AMC_THERMAL_FPGA_DX", RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_FPGA_DX},
+};
+constexpr uint32_t kRevisionWireId = 106;
+
+// Each sensor reads back its own wire ID in degrees, so any two swapped IDs are visible.
+TEST(GpuUnit, DynamicRevisionedLayoutMapsEveryWireIdToItsSensor) {
+  std::vector<std::pair<uint32_t, int16_t>> attrs;
+  for (const auto& s : kGpuboardWire) attrs.emplace_back(s.id, static_cast<int16_t>(s.id));
+  for (const auto& s : kBaseboardWire) attrs.emplace_back(s.id, static_cast<int16_t>(s.id));
+  attrs.emplace_back(kRevisionWireId, 1);
+  FakeSysfsTree tree;
+  const auto path = WriteRawBoardTempTable<int16_t>(tree, attrs);
+
+  for (const auto& s : kGpuboardWire) {
     int64_t value = 0;
-    EXPECT_EQ(amd::smi::get_gpuboard_temp_value_dynamic(path.c_str(), type, &value),
+    EXPECT_EQ(amd::smi::get_gpuboard_temp_value_dynamic(path.c_str(), s.type, &value),
               RSMI_STATUS_SUCCESS)
-        << "type " << type;
-    EXPECT_EQ(value, millidegrees) << "type " << type;
+        << s.name;
+    EXPECT_EQ(value, static_cast<int64_t>(s.id) * 1000) << s.name;
   }
+  for (const auto& s : kBaseboardWire) {
+    int64_t value = 0;
+    EXPECT_EQ(amd::smi::get_baseboard_temp_value_dynamic(path.c_str(), s.type, &value),
+              RSMI_STATUS_SUCCESS)
+        << s.name;
+    EXPECT_EQ(value, static_cast<int64_t>(s.id) * 1000) << s.name;
+  }
+
   // Sensors the table does not carry stay unsupported, including ones from the legacy layout.
   int64_t value = 0;
   EXPECT_EQ(amd::smi::get_gpuboard_temp_value_dynamic(path.c_str(),
