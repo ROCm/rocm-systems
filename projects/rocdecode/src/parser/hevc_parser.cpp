@@ -1663,18 +1663,17 @@ ParserResult HevcVideoParser::ParsePps(uint8_t *nalu, size_t size) {
     uint32_t pps_id = Parser::ExpGolomb::ReadUe(nalu, offset);
     CHECK_ALLOWED_RANGE("pps_pic_parameter_set_id", pps_id, 0, 63);
     HevcPicParamSet *pps_ptr = &pps_list_[pps_id];
-    uint32_t pps_sps_id = Parser::ExpGolomb::ReadUe(nalu, offset);
-    CHECK_ALLOWED_RANGE("pps_seq_parameter_set_id", pps_sps_id, 0, 15);
-    if (sps_list_[pps_sps_id].is_received == 0) {
+    memset(pps_ptr, 0, sizeof(HevcPicParamSet));
+
+    pps_ptr->pps_pic_parameter_set_id = pps_id;
+    pps_ptr->pps_seq_parameter_set_id = Parser::ExpGolomb::ReadUe(nalu, offset);
+    CHECK_ALLOWED_RANGE("pps_seq_parameter_set_id", pps_ptr->pps_seq_parameter_set_id, 0, 15);
+    if (sps_list_[pps_ptr->pps_seq_parameter_set_id].is_received == 0) {
         ErrorLog(g_rocdec_logger, "Empty SPS is referred.");
         return PARSER_WRONG_STATE;
     }
     // Use the SPS this PPS refers to, not the last parsed one.
-    HevcCtbGeometry geometry = DeriveCtbGeometry(&sps_list_[pps_sps_id]);
-    memset(pps_ptr, 0, sizeof(HevcPicParamSet));
-
-    pps_ptr->pps_pic_parameter_set_id = pps_id;
-    pps_ptr->pps_seq_parameter_set_id = pps_sps_id;
+    HevcCtbGeometry geometry = DeriveCtbGeometry(&sps_list_[pps_ptr->pps_seq_parameter_set_id]);
     pps_ptr->dependent_slice_segments_enabled_flag = Parser::GetBit(nalu, offset);
     pps_ptr->output_flag_present_flag = Parser::GetBit(nalu, offset);
     pps_ptr->num_extra_slice_header_bits = Parser::ReadBits(nalu, offset, 3);
