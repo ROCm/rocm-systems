@@ -101,7 +101,7 @@ static void Track(void* p) {
   std::lock_guard<std::mutex> lock(g_leftoverMutex);
   if (p != nullptr) g_leftovers.insert(p);
 }
-static void ProxyTestFree(void* p) {
+static void TrackedFree(void* p) {
   if (p != nullptr && p == g_watchedFree) g_watchedFreed = true;
   {
     std::lock_guard<std::mutex> lock(g_leftoverMutex);
@@ -109,7 +109,7 @@ static void ProxyTestFree(void* p) {
   }
   std::free(p);
 }
-static void* ProxyTestMalloc(size_t n) {
+static void* TrackedMalloc(size_t n) {
   void* p = g_mallocCalls++ == g_mallocFailAt ? nullptr : std::malloc(n);
   Track(p);
   return p;
@@ -138,15 +138,14 @@ static hipError_t ProxyTestHipDeviceSynchronize() {
 #define ncclCalloc(...) ProxyTestCalloc(__FILE__, __LINE__, __func__, __VA_ARGS__)
 #undef ncclRealloc
 #define ncclRealloc(ptr, o, n) ProxyTestRealloc(ptr, o, n, __FILE__, __LINE__, __func__)
-#define malloc(n) ProxyTestMalloc(n)
-#define free(p) ProxyTestFree(p)
 #define hipDeviceSynchronize ProxyTestHipDeviceSynchronize
 
+#include "fakes/libc_fakes.h"
+#include "fakes/libc_seam.h"
 #include "fakes/param_redirect.h"
 #include PROXY_CC_PATH
+#include "fakes/libc_seam_undef.h"
 
-#undef malloc
-#undef free
 #undef hipDeviceSynchronize
 
 namespace {
@@ -192,6 +191,9 @@ class ProxyFixture : public ::testing::Test {
 
   std::vector<int> fds_;
   std::unique_ptr<ncclComm> comm_ = std::make_unique<ncclComm>();
+  // The unit's malloc/free, through libc_seam.h: failure injection and leftover tracking.
+  ScopedHook<void*(size_t)> malloc_{g_malloc, TrackedMalloc};
+  ScopedHook<void(void*)> free_{g_free, TrackedFree};
   ScopedHook<hipError_t(int)> setDevice_{g_hipSetDevice, [](int dev) {
     std::lock_guard<std::mutex> lock(g_hipMutex);
     g_hipSetDevices.push_back(dev);
@@ -2262,7 +2264,7 @@ class ProxyServiceFixture : public ProxyFixture {
     ps_.listenSock = nullptr;
   }
   static void CloseUnlessClosed(int fd) {
-    if (std::find(g_closedFds.begin(), g_closedFds.end(), fd) == g_closedFds.end()) close(fd);
+    if (std::find(g_closedSocketFds.begin(), g_closedSocketFds.end(), fd) == g_closedSocketFds.end()) close(fd);
   }
 
   // A client the service will accept on its next poll; returns the client's end.
