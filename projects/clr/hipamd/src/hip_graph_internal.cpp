@@ -3518,14 +3518,19 @@ hipError_t ChildGraphNode::EnqueueCommands(hip::Stream* stream) {
 
 // ================================================================================================
 hipError_t ChildGraphNode::SetParamsInternal(const Graph* childGraph, bool allowKernargReuse) {
+  // A node of a graph that is still being built has no child exec, hence no packets to
+  // update: only the node params are copied, and instantiate captures them later.
   GraphExecSegmented* exec = childExec_;
-  if (exec == nullptr) {
-    return hipErrorInvalidValue;
-  }
   const std::vector<Node>& newNodes = childGraph->GetNodes();
   const std::vector<Node>& oldNodes = childGraph_->GetNodes();
-  exec->BeginAQLPacketUpdates(allowKernargReuse);
-  MAKE_SCOPE_GUARD(endAQLPacketUpdates, [&]() { exec->EndAQLPacketUpdates(); });
+  if (exec != nullptr) {
+    exec->BeginAQLPacketUpdates(allowKernargReuse);
+  }
+  MAKE_SCOPE_GUARD(endAQLPacketUpdates, [&]() {
+    if (exec != nullptr) {
+      exec->EndAQLPacketUpdates();
+    }
+  });
   for (std::vector<Node>::size_type i = 0; i != newNodes.size(); i++) {
     if (!oldNodes[i]->NeedsRecapture() && oldNodes[i]->HasSameParams(newNodes[i])) {
       continue;
@@ -3533,6 +3538,9 @@ hipError_t ChildGraphNode::SetParamsInternal(const Graph* childGraph, bool allow
     hipError_t status = oldNodes[i]->SetParams(newNodes[i]);
     if (status != hipSuccess) {
       return status;
+    }
+    if (exec == nullptr) {
+      continue;
     }
     status = exec->UpdateAQLPacket(oldNodes[i]);
     oldNodes[i]->SetNeedsRecapture(status != hipSuccess);
