@@ -117,7 +117,8 @@ add_test(
     COMMAND
         ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/code/consan/test_configure.py --build
-        ${PROJECT_BINARY_DIR} --rocm ${ROCM_PATH}
+        ${PROJECT_BINARY_DIR} --cache "${CMAKE_BINARY_DIR}/CMakeCache.txt"
+        --rocm ${ROCM_PATH}
 )
 
 set(RJ_CONSAN_TEST_ARTIFACT_ROOT

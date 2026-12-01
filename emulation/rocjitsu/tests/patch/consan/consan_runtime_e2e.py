@@ -384,7 +384,7 @@ class Driver:
         assert len(roots) == 1, 'mixed build trees'
         cache = (roots.pop() / 'CMakeCache.txt').read_text()
         assert (
-            f'CMAKE_HOME_DIRECTORY:INTERNAL={args.source}' in cache
+            f'rocm_jit_suite_SOURCE_DIR:STATIC={args.source}' in cache.splitlines()
         ), 'wrong source checkout'
         for path in [*binaries, fixture]:
             self.inputs[str(path)] = identity(path)

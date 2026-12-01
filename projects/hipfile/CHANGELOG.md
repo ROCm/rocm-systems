@@ -27,6 +27,7 @@
 * Renamed the CMake target for building API documentation with Doxygen from doc to `hipfile-doc` to avoid naming conflicts when hipFile is integrated into larger CMake projects. When `HIPFILE_BUILD_DOCS` is enabled, build the documentation using `cmake --build <build-dir> --target hipfile-doc`.
 * Updated the `hipfile-doc` target to use the same Doxygen configuration as the published API documentation for consistent output. The target generates HTML, XML, and LaTeX files in the build directory's `docs` folder. It also generates a PDF (`docs/latex/refman.pdf`) if `pdflatex`, `makeindex`, and `make` are available. Doxygen warnings now cause the build to fail, and the profiler-specific `hipfile-api-trace.h` header is excluded.
 * The API reference now documents the `HIPFILE_API` and `HIPFILE_NODISCARD` macros.
+* The installed `batch-roundtrip` example now builds as C++17, like the other installed examples. Previously, its `CMakeLists.txt` required C++20.
 
 ### Fixed
 
@@ -36,6 +37,7 @@
 * Per-GPU I/O statistics are now attributed to the GPU that owns the I/O buffer instead of the caller's active HIP device. Previously, `hipFileGetStatsL3()` and `ais-stats` could report counters against the wrong GPU when the active device differed from the buffer's device.
 * `hipfile.h` now includes `<time.h>`, which declares the `struct timespec` used by `hipFileBatchIOGetStatus()`. Previously, C code that included `<time.h>` after `hipfile.h` got an incompatible pointer type error or warning when passing a `struct timespec *` to `hipFileBatchIOGetStatus()`.
 * Configuring hipFile with `HIPFILE_CXX_STANDARD=26` and a CMake older than 3.30, which C++26 requires, now fails with an error that names `HIPFILE_CXX_STANDARD` and the CMake version needed. Previously, the error only said that CMake didn't know the `cxx_std_26` compiler feature.
+* Configuring hipFile with `HIPFILE_USE_CODE_COVERAGE=ON` and a C++ compiler other than Clang (such as GCC) now fails with an error. Previously, the build succeeded without coverage instrumentation, and the missing coverage data only showed up when generating the report.
 * Building hipFile with GCC 15 or later no longer warns about every line indented with spaces. The build now uses `-Wleading-whitespace=spaces`, which warns about tabs in indentation, instead of `-Wleading-whitespace=tabs`.
 * Optimized builds now correctly enable `_FORTIFY_SOURCE=3` for hipFile when compiling with `-O2`, `-O3`, or `-Os` (i.e., the `Release`, `RelWithDebInfo`, and `MinSizeRel` build types). This applies when using Clang, or GCC 12 or later. Previously, the build checked the wrong CMake variable to detect the build type's optimization level, so `_FORTIFY_SOURCE` only activated when `-O2`, `-O3`, or `-Os` appeared directly in `CMAKE_CXX_FLAGS`.  This also meant multi-config generators (e.g., Ninja Multi-Config) were never handled. The check now runs per-configuration, covering all standard optimized build types and multi-config generators. With Clang and glibc 2.40 or later, fortified builds turn off `-Wused-but-marked-unused`, which glibc's fortified `printf`-family functions trigger.
 * `hipFileReadAsync()` and `hipFileWriteAsync()` on the null stream now finish the transfer before returning, as documented. Previously, they queued the transfer and returned before it finished.
@@ -44,6 +46,7 @@
 * Files on an ext4 file system mounted with `data=ordered` now use the fastpath when other mount options follow `data=` in the mount table (for example, `data=ordered,stripe=32`). Previously, hipFile couldn't recognize the journaling mode in that case, and all I/O to the file system silently used the fallback path. `ais-check` already reported these file systems correctly.
 * `hipfile.h` no longer triggers `-Wundef` when compiled as C++11 or C++14. Previously, it tested `__STDC_VERSION__`, which C++ doesn't define, so those builds failed with `-Wundef -Werror`.
 * `hipFileHandleRegister()` now returns `hipFileInvalidFileType` for a file descriptor that isn't a regular file or a block device, and does so before reopening it. Previously, it reopened any file descriptor, so registering a named pipe (FIFO) that had no writer hung forever, registering a character device ran the device's open handler, and registering a socket returned `hipFileInternalError`. Some character devices, such as `/dev/null`, could be registered before and now can't.
+* `ais-stats -p` now rejects a PID that isn't a positive decimal integer, with an error that names it. Previously, it ignored trailing characters, so `-p 1234junk` attached to process 1234, and it read text that wasn't a number as 0, which failed with "Failed to create context for target process.".
 
 ### Removed
 

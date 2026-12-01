@@ -746,6 +746,20 @@ bool ImageAddressing::contains(uint32_t x, uint32_t y, uint32_t z) const {
   return x < width_ && y < height_ && z < depth_;
 }
 
+bool ImageAddressing::has_supported_base(uint64_t base) const {
+  const uint32_t alignment_bits =
+      config_.arch == rocjitsu::IsaFamily::Rdna4 && block_bits_ ? 8 : block_bits_;
+  return (base & ((uint64_t{1} << alignment_bits) - 1)) == 0;
+}
+
+uint64_t ImageAddressing::byte_address(uint64_t base, uint32_t x, uint32_t y, uint32_t z,
+                                       uint32_t sample) const {
+  const uint64_t offset = byte_offset(x, y, z, sample);
+  return config_.arch == rocjitsu::IsaFamily::Rdna4
+             ? gfx12_image_address_from_offset(base, offset, block_bits_)
+             : base + offset;
+}
+
 uint64_t ImageAddressing::byte_offset(uint32_t x, uint32_t y, uint32_t z, uint32_t sample) const {
   assert(contains(x, y, z) && sample < layout_.samples);
   const uint32_t element_bytes = layout_.element_bytes;
