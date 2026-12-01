@@ -202,6 +202,14 @@ DX10_CLAMP-gated INVALID policy (CLAMP: any NaN; otherwise signaling NaNs).
 Explicit numeric modes leave FP status unused; strict status mode is unsupported.
 No new empirical hardware qualification is claimed for this inherited model.
 
+Gfx950 (MI350X) FP16/FP32/FP64 comparisons (`V_CMP_*` and `V_CMPX_*`, including
+`F`/`TRU`, VOP3 `CLAMP`, and SDWA) are empirically calibrated across all 16
+predicates in both numeric and `TRAPSTS` reporting modes (`BitExactEmpirical`
+and `Compatibility`). Guest `MODE.DX10_CLAMP == 1` suppresses `TRAPSTS` causes;
+`MODE.DX10_CLAMP == 0` (`RJ_ARITH_FP_DX10_CLAMP_OFF`) accumulates `INVALID`
+(signaling NaNs, or any NaN with `CLAMP`) and `INPUT_DENORM` (unflushed finite
+subnormal pairs, suppressed when paired with `±Inf` or `NaN`).
+
 ## Scalar floating point
 
 gfx12 scalar arithmetic, comparisons, rounding and conversions use rj-arith in
