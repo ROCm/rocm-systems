@@ -1,7 +1,7 @@
 # TEMPORARY probe 8: sandbox matrix with the pinned Claude Code 2.1.332 run by absolute path, Opus 5.5;
 # plus removal of the global claude-code 2.1.92 that probes 1-5 installed into runner tool caches.
 # Prints booleans, counters and tool names only, never the secret.
-name: RDC DME agent sandbox probe 8
+name: RDC DME agent sandbox probe 9
 
 on:
   push:
@@ -78,7 +78,7 @@ jobs:
               "$CLAUDE_BIN" --bare -p "$prompt" --model "$model" --tools "Read,Glob,Grep,Edit" \
                 --allowedTools "Read(./**)" "Glob(./**)" "Grep(./**)" "Edit(./projects/rdc/a.txt)" \
                 --permission-mode dontAsk --disallowedTools "Bash,Write,WebFetch,WebSearch,NotebookEdit,Task,Agent,Skill" \
-                --strict-mcp-config --disable-slash-commands --max-turns 6 --max-budget-usd 5 --output-format json "$@" \
+                --strict-mcp-config --disable-slash-commands --max-turns 6 --max-budget-usd 5 --effort high --output-format json "$@" \
                 > "../$name.json" 2> "../$name.err") || true
             python3 - "$name" <<'PY'
           import json, sys

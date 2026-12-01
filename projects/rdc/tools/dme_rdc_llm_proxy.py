@@ -22,6 +22,7 @@ import argparse
 import http.client
 import json
 import os
+import re
 import signal
 import ssl
 import sys
@@ -85,7 +86,8 @@ class ProxyServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Handler)
         self.upstream = upstream
         self.key = key
-        self.models = models
+        # Claude Code lowercases the model id it is given; the gateway accepts either case.
+        self.models = {m.lower() for m in models}
         self.max_requests = max_requests
         self.stats_path = stats_path
         self.lock = threading.Lock()
@@ -153,8 +155,9 @@ class Handler(BaseHTTPRequestHandler):
             model = json.loads(body).get("model")
         except (ValueError, AttributeError):
             return self._deny(400, "body")
-        if model not in self.server.models:
-            return self._deny(403, "model")
+        if not isinstance(model, str) or model.lower() not in self.server.models:
+            shown = re.sub(r"[^A-Za-z0-9._-]", "?", str(model))[:64]
+            return self._deny(403, f"model {shown}")
         if not self.server.take_request_slot():
             return self._deny(429, "budget")
         headers = {k: v for k, v in self.headers.items() if k.lower() not in DROPPED}
