@@ -11,6 +11,7 @@
 #include <hip/hip_runtime.h>
 
 #include "bootstrap.h"
+#include "common/EncryptionTestHelpers.hpp"
 #include "common/ProcessIsolatedTestRunner.hpp"
 
 #include <algorithm>
@@ -25,13 +26,6 @@ namespace RcclUnitTesting {
 namespace {
 
 constexpr char kPsk[] = "rccl-transport-encryption-key-32";  // the 32-byte minimum
-
-ncclEncryptionConfig_t makeConfig(int mode, const char* psk) {
-  ncclEncryptionConfig_t config = NCCL_ENCRYPTION_CONFIG_INITIALIZER;
-  config.mode = mode;
-  config.psk = psk;
-  return config;
-}
 
 #if defined(NCCL_TLS_BACKEND_OPENSSL3)
 // Sends the root named by `id` a valid plaintext socket hello. Returns true if the
@@ -71,11 +65,9 @@ TEST(TransportEncryption, PskGatesBootstrapSockets) {
     if (hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount < 1) GTEST_SKIP() << "requires a GPU";
     ASSERT_EQ(hipSetDevice(0), hipSuccess);
 
-    ncclEncryptionConfig_t config = makeConfig(NCCL_ENCRYPTION_MODE_PSK, kPsk);
-    ASSERT_EQ(ncclSetEncryption(&config), ncclSuccess);
+    ASSERT_EQ(SetPsk(kPsk), ncclSuccess);
     // A refused config (31-byte key) must leave the stored PSK in force for the init below.
-    config = makeConfig(NCCL_ENCRYPTION_MODE_PSK, kPsk + 1);
-    EXPECT_EQ(ncclSetEncryption(&config), ncclInvalidArgument);
+    EXPECT_EQ(SetPsk(kPsk + 1), ncclInvalidArgument);
     ncclUniqueId id;
     ASSERT_EQ(ncclGetUniqueId(&id), ncclSuccess);
     ncclComm_t comm = nullptr;
@@ -92,7 +84,7 @@ TEST(TransportEncryption, PskGatesBootstrapSockets) {
 #endif
 
     // A NULL config resets to NCCL_ENCRYPTION_MODE_NONE: the same init then runs in plaintext.
-    ASSERT_EQ(ncclSetEncryption(nullptr), ncclSuccess);
+    ASSERT_EQ(ClearPsk(), ncclSuccess);
     ASSERT_EQ(ncclGetUniqueId(&id), ncclSuccess);
     ASSERT_EQ(ncclCommInitRank(&comm, 1, id, 0), ncclSuccess);
     EXPECT_EQ(ncclCommDestroy(comm), ncclSuccess);
