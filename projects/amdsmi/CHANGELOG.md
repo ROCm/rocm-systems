@@ -13,6 +13,7 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - Available in `amdsmi_temperature_type_t`, `AmdSmiTemperatureType` and the `amd-smi metric` GPU board and baseboard output.
   - Readings require a driver whose ``gpuboard_temp`` and ``baseboard_temp`` tables include the ``REVISION`` attribute. That driver renumbers the attribute IDs, so the library selects the matching ID table by whether ``REVISION`` is present.
   - On those drivers the older ``GPUBOARD_NODE_*`` (retimer, OAM X) and ``BASEBOARD_*`` (UBB, HSC, retimer, IBC) sensors are not reported. On drivers without ``REVISION`` the previous sensors read as before and the new ones are not supported.
+  - ABI: `AMDSMI_TEMPERATURE_TYPE_GPUBOARD_LAST` in `amdsmi_temperature_type_t` grows from 175 to 181 to cover the new voltage regulator types. Code built against the older header stops at 175 and does not see them.
   - Built in by default; configure with `-DENABLE_REVISIONED_BOARD_TEMPS=OFF` to disable it, in which case the new types read as not supported.
 
 - **Added ``amd-smi metric --nic --rdma [idx]`` and the Python ``amdsmi_get_nic_rdma_port_statistics()``**.  
