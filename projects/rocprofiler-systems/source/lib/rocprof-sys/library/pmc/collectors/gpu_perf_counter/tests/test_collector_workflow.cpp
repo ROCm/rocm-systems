@@ -181,12 +181,7 @@ setup_provider_expectations(const std::shared_ptr<MockBackendImpl>& mock,
                            _, _, _, _))
         .WillOnce(Return(MockBackend::status_success));
 
-    // `sessions` is how often the context is started and stopped; 0 expects neither.
-    if(sessions == 0)
-    {
-        return;
-    }
-
+    // `sessions` is how often the context is started and stopped.
     EXPECT_CALL(*mock, start_context(::testing::Field(&MockBackend::context_id_t::handle,
                                                       context_handle_out)))
         .Times(static_cast<int>(sessions))
@@ -703,26 +698,6 @@ TEST_F(SdkPmcCollectorWorkflowTest, UnsupportedDerivedCounterIsNotCollected)
 
     EXPECT_THAT(*config_ids, ::testing::ElementsAre(k_waves_id));
     EXPECT_THAT(reported_counter_names(*provider), ::testing::ElementsAre("SQ_WAVES"));
-}
-
-TEST_F(SdkPmcCollectorWorkflowTest, ProviderOwnsOnlyItsOwnContexts)
-{
-    constexpr std::uint64_t k_agent_handle   = 42;
-    constexpr std::uint32_t k_context_handle = 100;
-    constexpr std::uint64_t k_counter_id     = 10;
-
-    std::vector<counter_setup> counters = {
-        { .id = MockBackend::counter_id_t{ k_counter_id }, .name = "SQ_WAVES" },
-    };
-    setup_provider_expectations(m_mock, k_agent_handle, counters, k_context_handle, 0);
-
-    auto const provider = std::make_shared<MockProvider>(
-        std::vector<std::shared_ptr<rocprofsys::agent>>{
-            make_agent(k_agent_handle, 0, "GPU 0") },
-        test_settings_policy::get_gpu_perf_counter_enabled_metrics());
-
-    EXPECT_TRUE(provider->owns_context(k_context_handle));
-    EXPECT_FALSE(provider->owns_context(k_context_handle + 1));
 }
 
 // An attach session ends by shutting its collector down; the next one builds a new

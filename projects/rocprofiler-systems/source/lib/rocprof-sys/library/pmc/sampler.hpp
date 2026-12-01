@@ -65,13 +65,6 @@ postfork_child_reset_sampler_lock();
  */
 void
 register_gpu_perf_counter_source(const std::vector<std::shared_ptr<agent>>& agent_list);
-
-/**
- * Whether @p context_handle is an SDK context of the GPU perf-counter provider. The
- * collector starts these itself, so an attach must not start them.
- */
-[[nodiscard]] bool
-owns_gpu_perf_counter_context(std::uint64_t context_handle);
 #endif
 
 }  // namespace rocprofsys::pmc

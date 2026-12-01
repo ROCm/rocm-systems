@@ -783,14 +783,6 @@ TEST_F(SdkPmcDeviceTest, InstancesDecodedToOneCounterIdKeepTheirOwnHistory)
     }
 }
 
-TEST_F(SdkPmcDeviceTest, GetContextReturnsTheConstructedContext)
-{
-    const device<MockBackend> dev(mock_backend, test_context, test_agent,
-                                  test_profile_config, {});
-
-    EXPECT_EQ(dev.get_context().handle, test_context.handle);
-}
-
 // A detach stops the device; the next attach must be able to start it again.
 TEST_F(SdkPmcDeviceTest, StopLetsTheNextSampleStartTheContextAgain)
 {
