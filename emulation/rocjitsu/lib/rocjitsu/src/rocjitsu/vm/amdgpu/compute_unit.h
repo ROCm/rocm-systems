@@ -2569,9 +2569,12 @@ public:
 
   /// @brief Write a value to the VGPR file.
   void write_vgpr(uint32_t reg_idx, uint32_t lane, uint32_t val) override {
-    if (reg_idx < vgpr_file_.total_regs() && lane < Isa::WF_SIZE_MAX) {
-      auto &reg = vgpr_file_[reg_idx];
-      reg[lane] = val;
+    if (reg_idx >= vgpr_file_.total_regs() || lane >= Isa::WF_SIZE_MAX) {
+      return;
+    }
+    auto &reg = vgpr_file_[reg_idx];
+    reg[lane] = val;
+    if constexpr (Isa::WF_SIZE_MAX == 64) {
       if (this->arch() == IsaFamily::Rdna1 || this->arch() == IsaFamily::Rdna2) {
         const Wavefront *wf = vgpr_owner(reg_idx);
         if (wf && wf->shared_vgprs().contains(reg_idx)) {
