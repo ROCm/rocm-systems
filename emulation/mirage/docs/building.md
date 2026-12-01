@@ -40,7 +40,9 @@ Builtin **profiles** are not read from disk or written to it. Each is
 derived from the agent it pins, whenever it is asked for, so there is
 nothing to seed and nothing to go stale on upgrade. A profile file is
 always one you wrote, and it shadows the builtin of that name until you
-delete it. To give a shipped profile another name, add it to the top-level
+delete it. The selected config's filename stem always works as a profile name.
+Set the optional top-level `agent_name` to preserve a stored agent name such
+as `mi350x`. That name also selects the profile. To add other names, use the
 `profile_aliases` array in the selected GPU config. Mirage checks at build
 time that each name is lowercase and unique across profiles.
 

@@ -18,21 +18,6 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-/// The names mirage addressed its first three agents by, before it read
-/// the whole directory.
-///
-/// They are not derivable — `gfx1250_mi455x` describes an MI455X and
-/// mirage has always called it `mi450x` — and they are load-bearing:
-/// `--profile` defaults to `mi350x`, the shipped topologies name
-/// `MI350X` and `MI300X`, and every agent and profile a user already has
-/// on disk was written under them. Everything else is addressed by its
-/// config's file stem, which is unique and needs no table.
-const ESTABLISHED_NAMES: [(&str, &str); 3] = [
-    ("gfx942_cdna3", "mi300x"),
-    ("gfx950_mi350x", "mi350x"),
-    ("gfx1250_mi455x", "mi450x"),
-];
-
 /// One config that could become an agent, before the pick below.
 struct Candidate {
     stem: String,
@@ -84,10 +69,11 @@ fn main() {
         // MI210's only config and is therefore taken as it is.
         candidates.sort_by_key(|c| (variant_rank(&c.stem), c.stem.len(), c.stem.clone()));
         let chosen = candidates.remove(0);
-        let name = ESTABLISHED_NAMES
-            .iter()
-            .find_map(|(stem, name)| (*stem == chosen.stem).then_some((*name).to_string()))
-            .unwrap_or_else(|| chosen.stem.clone());
+        let name = match chosen.config.get("agent_name") {
+            None => chosen.stem.clone(),
+            Some(serde_json::Value::String(name)) => name.clone(),
+            Some(_) => panic!("agent_name in {}.json must be a string", chosen.stem),
+        };
         if let Some((taken, _)) = presets.get(&name) {
             panic!(
                 "rocjitsu configs {taken}.json and {}.json both want the mirage name \
@@ -96,20 +82,6 @@ fn main() {
             );
         }
         presets.insert(name, (chosen.stem, chosen.config));
-    }
-
-    // A rocjitsu config that is renamed or retired takes a mirage name
-    // with it, and the three below are the ones nothing on a user's disk
-    // survives losing. Fail here, where the fix is to add the new stem to
-    // the table above, rather than shipping a mirage whose default
-    // `--profile mi350x` names nothing.
-    for (stem, name) in ESTABLISHED_NAMES {
-        assert!(
-            presets.get(name).is_some_and(|(chosen, _)| chosen == stem),
-            "no rocjitsu config maps to the mirage name {name:?}: it came from \
-             configs/{stem}.json, which is no longer the config chosen for its \
-             device. Point ESTABLISHED_NAMES at the config that replaced it."
-        );
     }
 
     let mut output = String::from("pub(crate) static PRESETS: &[Preset] = &[\n");
@@ -122,7 +94,12 @@ fn main() {
                     panic!("invalid profile_aliases in {stem}.json: {error}")
                 })
             });
-        for profile_name in std::iter::once(name.clone()).chain(aliases) {
+        // The selected file stem and the stored agent name both address the profile.
+        let stem_alias = (stem != name).then(|| stem.clone());
+        for profile_name in std::iter::once(name.clone())
+            .chain(stem_alias)
+            .chain(aliases)
+        {
             check_name(&profile_name, stem);
             assert!(
                 !profiles.contains_key(&profile_name),
