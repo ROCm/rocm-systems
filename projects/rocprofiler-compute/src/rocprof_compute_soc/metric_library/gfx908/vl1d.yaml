@@ -17,10 +17,8 @@ vl1d.bw_util:
   formula: 100 * 64 * SUM(TCP_TOTAL_CACHE_ACCESSES_sum) / SUM(End_Timestamp - Start_Timestamp) / ($max_sclk / 1000 * 64 * $cu_per_gpu)
   unit: Percent
   description: >-
-    Percentage of the peak theoretical vL1D cache bandwidth used by the bytes looked up
-    in the vL1D cache by VMEM instructions. The number of bytes is the number of cache
-    lines requested times the cache line size; a partial request counts as a full cache
-    line.
+    Percentage of the peak vL1D cache bandwidth used by VMEM instructions. Each cache
+    lookup counts as 64 bytes, so unaligned or partial accesses overstate the bandwidth.
 vl1d.cache_accesses:
   name: vL1D Cache Accesses
   formula: SUM(TCP_TOTAL_CACHE_ACCESSES_sum) / SUM($denom)
@@ -31,9 +29,9 @@ vl1d.cache_bw:
   formula: 64 * SUM(TCP_TOTAL_CACHE_ACCESSES_sum) / SUM(End_Timestamp - Start_Timestamp)
   unit: GB/s
   description: >-
-    The number of bytes per second looked up in the vL1D cache by VMEM instructions. The
-    number of bytes is the number of cache lines requested times the cache line size; a
-    partial request counts as a full cache line.
+    The number of bytes per second moved between the CU and the vL1D cache by VMEM
+    instructions. Each cache lookup counts as 64 bytes, so unaligned or partial accesses
+    overstate the bandwidth.
   peak: $max_sclk / 1000 * 64 * $cu_per_gpu
 vl1d.cache_hits:
   name: vL1D Cache Hits

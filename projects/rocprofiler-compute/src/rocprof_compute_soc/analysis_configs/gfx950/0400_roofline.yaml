@@ -160,8 +160,9 @@ Panel Config:
       if only a single value is requested in a cache line, the data movement will
       still be counted as a full cache line. The peak empirically measured bandwidth
       achievable on the specific accelerator is displayed alongside for comparison.
-    L1 Cache Bandwidth: The lookup bandwidth between the CU and the vL1D cache
-      from VMEM instructions. Each TCP_TOTAL_CACHE_ACCESSES counts as 64 bytes.
+    L1 Cache Bandwidth: The number of bytes per second moved between the CU and
+      the vL1D cache by VMEM instructions. Each cache lookup counts as 64 bytes,
+      so unaligned or partial accesses overstate the bandwidth.
     LDS Bandwidth: Indicates the maximum amount of bytes that could have been loaded
       from, stored to, or atomically updated in the LDS per unit time (see LDS Bandwidth
       example for more detail). The peak empirically measured LDS bandwidth achievable
