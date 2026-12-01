@@ -245,15 +245,20 @@ __global__ void hybridBarrierTimeoutKernel(struct ncclDevComm devComm,
     {
         ncclBarrierSession<ncclCoopCta> bar{
             ncclCoopCta(), ncclTeamTagWorld(), gin, /*index=*/0u};
+        // clock64(), not wall_clock64(): sync() counts timeoutCycles in clock64() ticks, so elapsed
+        // must use the same arch-dependent unit to be compared against the budget.
         const uint64_t start = clock64();
         ncclResult_t r = bar.sync(ncclCoopCta(), cuda::memory_order_relaxed,
                                   ncclGinFenceLevel::None, timeoutCycles);
         const uint64_t elapsed = clock64() - start;
         // Only the thread waiting on a peer sees that peer's timeout.
-        if (r != ncclSuccess) atomicCAS(&out->result, static_cast<int>(ncclSuccess), static_cast<int>(r));
+        if (r != ncclSuccess) atomicCAS(&out->result, -1, static_cast<int>(r));
         if (threadIdx.x == 0) out->elapsedCycles = elapsed;
     }
     gin.flush(ncclCoopCta());
+    __syncthreads();
+    // No thread saw a failure: report success. The host's -1 sentinel survives only if the kernel never ran.
+    if (threadIdx.x == 0) atomicCAS(&out->result, -1, static_cast<int>(ncclSuccess));
 }
 
 bool waitStreamWithin(hipStream_t stream, int seconds) {
@@ -269,6 +274,7 @@ struct HybridBarrierRun {
     int result = -1;
     unsigned long long elapsedCycles = 0;
     bool finishedInTime = false;
+    hipError_t launchError = hipSuccess;
 };
 
 // Present ranks run first with a bounded wait; absent ranks then run a zero-budget
@@ -278,16 +284,19 @@ HybridBarrierRun runHybridBarrier(ncclDevComm devComm, hipStream_t stream,
     HybridBarrierRun run;
     HybridBarrierOut* dOut = nullptr;
     if (hipMalloc(&dOut, sizeof(*dOut)) != hipSuccess) return run;
-    HybridBarrierOut init{static_cast<int>(ncclSuccess), 0};
+    // -1 sentinel: the kernel always overwrites it, so a launch that never ran cannot read as success.
+    HybridBarrierOut init{-1, 0};
     (void)hipMemcpy(dOut, &init, sizeof(init), hipMemcpyHostToDevice);
     MPI_Barrier(MPI_COMM_WORLD);
     if (!isAbsent) {
         hybridBarrierTimeoutKernel<<<1, 256, 0, stream>>>(devComm, timeoutCycles, dOut);
+        run.launchError = hipGetLastError();
         run.finishedInTime = waitStreamWithin(stream, kHybridKernelWaitSeconds);
     }
     MPI_Barrier(MPI_COMM_WORLD);
     if (isAbsent) {
         hybridBarrierTimeoutKernel<<<1, 256, 0, stream>>>(devComm, /*timeoutCycles=*/0ULL, dOut);
+        run.launchError = hipGetLastError();
         run.finishedInTime = true;
     }
     (void)hipStreamSynchronize(stream);
@@ -826,12 +835,13 @@ TEST_F(HybridBarrierTimeoutMPITest, HealthyBarrierReturnsSuccess)
     if (!setUpHybridDevComm(&comm, &stream, &devComm, &roles)) HYBRID_SETUP_OR_BAIL();
     SCOPE_EXIT((void)ncclDevCommDestroy(comm, &devComm));
     HybridBarrierRun run = runHybridBarrier(devComm, stream, /*isAbsent=*/false, kHealthyTimeoutCycles);
+    ASSERT_MPI_EQ(hipSuccess, run.launchError);
     ASSERT_MPI_TRUE(run.finishedInTime);
     ASSERT_MPI_EQ(static_cast<int>(ncclSuccess), run.result);
 }
 
 // A is absent. B's LSA stage times out, yet B must still signal C on the rail,
-// so C (10x+ budget) succeeds; D's rail stage times out on A.
+// so C (25x B's budget) succeeds; D's rail stage times out on A.
 TEST_F(HybridBarrierTimeoutMPITest, AbsentLsaPeerStillSignalsRail)
 {
     ncclComm_t comm{}; hipStream_t stream{}; ncclDevComm devComm{}; HybridRoles roles;
@@ -841,6 +851,7 @@ TEST_F(HybridBarrierTimeoutMPITest, AbsentLsaPeerStillSignalsRail)
     const uint64_t budget = roles.isC ? kHealthyTimeoutCycles : kShortTimeoutCycles;
     HybridBarrierRun run = runHybridBarrier(devComm, stream, roles.isA, budget);
     const int expected = static_cast<int>(roles.isC ? ncclSuccess : ncclTimeout);
+    ASSERT_MPI_EQ(hipSuccess, run.launchError);
     bool ok = roles.isA || (run.finishedInTime && run.result == expected);
     EXPECT_TRUE(ok) << (roles.isB ? "B" : roles.isC ? "C" : "D") << " expected "
                     << ncclGetErrorString(static_cast<ncclResult_t>(expected)) << ", got "
@@ -858,6 +869,7 @@ TEST_F(HybridBarrierTimeoutMPITest, AbsentLsaAndRailPeersShareOneBudget)
     const bool isAbsent = roles.isA || roles.isC;
     HybridBarrierRun run = runHybridBarrier(devComm, stream, isAbsent, kShortTimeoutCycles);
     const unsigned long long maxCycles = kShortTimeoutCycles + kShortTimeoutCycles / 2;
+    ASSERT_MPI_EQ(hipSuccess, run.launchError);
     bool ok = isAbsent || (run.finishedInTime && run.result == static_cast<int>(ncclTimeout) &&
                            run.elapsedCycles >= kShortTimeoutCycles && run.elapsedCycles < maxCycles);
     EXPECT_TRUE(ok) << (roles.isB ? "B" : "D") << " expected ncclTimeout within ["
