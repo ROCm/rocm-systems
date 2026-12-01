@@ -603,7 +603,7 @@ private:
 };
 
 TEST(WorkgroupInfoDispatchTest, Cdna3AndCdna4IncludeWaveId) {
-  for (const char *config : {"gfx942_cdna3.json", "gfx950_mi355x.json"}) {
+  for (const char *config : {"gfx942_cdna3.json", "gfx950_mi350x.json"}) {
     SCOPED_TRACE(config);
     XcdDistributionFixture fx;
     ASSERT_NO_FATAL_FAILURE(fx.initialize(Threading::Single, 1, test::config_path(config)));
@@ -630,7 +630,7 @@ TEST(WorkgroupInfoDispatchTest, Cdna3AndCdna4IncludeWaveId) {
 }
 
 TEST(WorkgroupInfoDispatchTest, ZeroUserSgprsPutInfoFirstInBothAqlQueuePaths) {
-  for (const char *config : {"gfx942_cdna3.json", "gfx950_mi355x.json"}) {
+  for (const char *config : {"gfx942_cdna3.json", "gfx950_mi350x.json"}) {
     const rocjitsu::IsaFamily arch = std::string_view(config).starts_with("gfx942")
                                          ? rocjitsu::IsaFamily::Cdna3
                                          : rocjitsu::IsaFamily::Cdna4;

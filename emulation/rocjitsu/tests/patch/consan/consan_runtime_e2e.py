@@ -16,6 +16,8 @@ import sys
 import tempfile
 import time
 
+from group_flat_width_oracle import FLAT_WIDTH_CASES, assert_flat_width_observations
+
 # Row publication flags from the shared ConSan wire contract.
 ROW_ENTERED = 1
 ROW_EXITED = 2
@@ -26,6 +28,20 @@ CASES = (
     'disjoint',
     'read_read',
     'collision',
+    'uniform_store_read',
+    'uniform_store_write',
+    'uniform_store_varying',
+    *(
+        f'uniform_b{bits}_{half}_{variant}'
+        for bits in (8, 16)
+        for half in ('low', 'high')
+        for variant in ('read', 'varying')
+    ),
+    *(
+        f'uniform_b{bits}_{case}'
+        for bits in (64, 96, 128)
+        for case in ('read', 'varying')
+    ),
     'single_lane',
     'repeat',
     'repeat_race',
@@ -62,6 +78,46 @@ CASES = (
         for form in ('u32', 'u64', 'f32', 'f64', 'cas')
         for peer in ('count', 'read', 'write', 'atomic', 'adjacent')
     ),
+    *(
+        f'flat_{direction}_{mode}'
+        for direction in ('load', 'store')
+        for mode in ('scalar', 'backward')
+    ),
+    *(
+        f'flat_load_{scenario}'
+        for scenario in (
+            'overlap',
+            'adjacent',
+            'empty',
+            'ordered',
+            'offset',
+            'readread',
+            'likely',
+            'strict',
+            'helper',
+            'helperordered',
+            'helperstrict',
+            'provenstrict',
+            'alternate',
+            'unknown',
+            'unknownstrict',
+            'nongroup',
+            'nongroupstrict',
+        )
+    ),
+    *(
+        f'flat_store_{scenario}'
+        for scenario in (
+            'overlap',
+            'adjacent',
+            'ordered',
+            'tail',
+            'helper',
+            'helperordered',
+            'helperstrict',
+        )
+    ),
+    *FLAT_WIDTH_CASES,
     'wide_u8',
     'wide_i8_alias_high',
     'wide_d16_u8',
@@ -75,6 +131,7 @@ CASES = (
     'wide_u16',
     'wide_i16',
     'wide_b64',
+    'wide_dual_b32_normal_collision',
     *(
         f'wide_dual_b{bits}_{spacing}_{scenario}'
         for bits in (32, 64)
@@ -135,6 +192,16 @@ def build_root(path):
         if (parent / 'CMakeCache.txt').is_file():
             return parent
     raise AssertionError(f'no worktree CMake build owns {path}')
+
+
+def uniform_store_width(case):
+    if case.startswith('uniform_b'):
+        return int(case.split('_')[1][1:]) // 8
+    return 4
+
+
+def uniform_store_masks(wave_size):
+    return (3 << 62, 1 << 63) if wave_size == 64 else (3, 1)
 
 
 class Driver:
@@ -238,9 +305,18 @@ class Driver:
         )
         if args.fixture_kind == 'named-assembly':
             fixture = fixture_directory / f'{fixture_name}.hsaco'
-        elif fixture_name.startswith(('transpose_', 'atomic_')):
+        elif fixture_name.startswith(('transpose_', 'atomic_', 'flat_')):
+            # Run both policies against identical original bytes.
+            source_name = {
+                'flat_load_helperstrict': 'flat_load_helper',
+                'flat_store_helperstrict': 'flat_store_helper',
+                'flat_load_strict': 'flat_load_likely',
+                'flat_load_provenstrict': 'flat_load_overlap',
+                'flat_load_unknownstrict': 'flat_load_unknown',
+                'flat_load_nongroupstrict': 'flat_load_nongroup',
+            }.get(fixture_name, fixture_name)
             fixture = fixture_directory / (
-                'width-' + fixture_name.replace('_', '-') + '.hsaco'
+                'width-' + source_name.replace('_', '-') + '.hsaco'
             )
         elif fixture_name.startswith('wide_'):
             name = {'wide_alias': 'b128-alias', 'wide_collision': 'b64-collision'}.get(
@@ -308,7 +384,7 @@ class Driver:
         assert len(roots) == 1, 'mixed build trees'
         cache = (roots.pop() / 'CMakeCache.txt').read_text()
         assert (
-            f'CMAKE_HOME_DIRECTORY:INTERNAL={args.source}' in cache
+            f'rocm_jit_suite_SOURCE_DIR:STATIC={args.source}' in cache.splitlines()
         ), 'wrong source checkout'
         for path in [*binaries, fixture]:
             self.inputs[str(path)] = identity(path)
@@ -339,8 +415,22 @@ class Driver:
         wide = fixture_name.startswith('wide_')
         if fixture_name.startswith('transpose_'):
             mode = fixture_name
+        if fixture_name.startswith('uniform_b'):
+            mode = (
+                fixture_name
+                if uniform_store_width(fixture_name) < 4
+                else 'wide_' + fixture_name.split('_')[1]
+            )
+        if fixture_name.startswith('uniform_store_'):
+            mode = 'defined'
         if fixture_name.startswith('atomic_'):
             mode = fixture_name if fixture_name.endswith('_count') else 'defined'
+        if fixture_name.startswith('flat_'):
+            mode = (
+                fixture_name.replace('flat_saddr', 'flat_')
+                if fixture_name in FLAT_WIDTH_CASES and fixture_name.endswith('_values')
+                else 'defined'
+            )
         if wide:
             mode = (
                 'wide_b128'
@@ -377,7 +467,7 @@ class Driver:
         if (
             synchronized
             or wide
-            or fixture_name.startswith(('transpose_', 'atomic_'))
+            or fixture_name.startswith(('transpose_', 'atomic_', 'flat_', 'uniform_'))
             or fixture_name == 'mixed_barrier'
             or (grouped and args.case not in ('grouped_oversized', 'grouped_edge'))
             or (
@@ -396,9 +486,10 @@ class Driver:
                 'original-baseline',
                 [args.runner, original, entry, launches, mode, '--baseline'],
             )
-        preparation = self.run(
-            'prepare', [args.prepare, original, args.target, entry, artifact]
-        )
+        command = [args.prepare, original, args.target, entry, artifact]
+        if args.case.startswith('flat_') and args.case.endswith('strict'):
+            command.append('--flat-policy=strict')
+        preparation = self.run('prepare', command)
         profile = next(
             token.split('=', 1)[1]
             for token in preparation.split()
@@ -736,7 +827,80 @@ class Driver:
                     mask,
                 )
 
+    def assert_flat_observations(self, decoded, fixture):
+        _, direction, scenario = fixture.split('_')
+        flat_store = direction == 'store'
+        high = 1 << (self.args.wave_size - 1)
+        ordered = scenario.endswith('ordered')
+        omitted = scenario in (
+            'helperstrict',
+            'strict',
+            'unknown',
+            'unknownstrict',
+            'nongroup',
+            'nongroupstrict',
+        )
+        expected = [(1 if scenario == 'readread' or (flat_store and omitted) else 2, 4)]
+        if not omitted:
+            expected.append((1, 8 if scenario == 'tail' else 4))
+            flat = decoded['sites'][0 if flat_store else 1]
+            assert flat['origin'] == 'group_flat'
+            assert flat['confidence'] == (
+                'conservative'
+                if scenario in ('likely', 'alternate', 'helper', 'helperordered')
+                else 'exact'
+            )
+        assert [(s['access'], s['width']) for s in decoded['sites']] == expected
+        (execution,) = decoded['executions']
+        assert (
+            execution['grid_x']
+            == execution['workgroup_size_x']
+            == 2 * self.args.wave_size
+        )
+        assert len(execution['rows']) == 2
+        for wave, row in enumerate(execution['rows']):
+            assert row['wave'] == wave and row['serial'] == execution['serial'] == 1
+            assert row['status'] == ROW_ENTERED | ROW_EXITED and row['loss'] == 0
+            assert row['final_phase'] == len(row['completions']) == int(ordered)
+            if ordered:
+                (barrier,) = row['completions']
+                assert barrier['commit'] == 0x43534243 and barrier['participants'] == 2
+                assert barrier['sequence'] == 1 - wave
+            if (wave == 1 and scenario == 'empty') or (
+                omitted and wave == int(not flat_store)
+            ):
+                assert row['final_sequence'] == 0 and not row['records']
+                continue
+            (record,) = row['records']
+            assert (
+                record['site'] == (0 if omitted else wave)
+                and row['final_sequence'] == record['sequence'] == 1
+            )
+            assert record['commit'] == 0x43534143 and record['flags'] == 1
+            assert record['phase'] == int(ordered and wave == 1)
+            if wave and scenario == 'alternate':
+                # This branch reads the global output buffer through its valid full pointer.
+                # Its low dword is allocator-dependent; it is never an exact LDS observation.
+                assert (record['width'], record['mask']) == (4, high)
+                continue
+            writer_collision = (
+                flat_store and scenario in ('overlap', 'helper') and wave == 0
+            )
+            assert (record['width'], record['offset'], record['mask']) == (
+                8 if wave and scenario == 'tail' else 4,
+                1016 if wave and scenario in ('adjacent', 'tail') else 1020,
+                high | (high >> 1) if writer_collision else high,
+            )
+
     def assert_observations(self, decoded, fixture):
+        if fixture in FLAT_WIDTH_CASES:
+            assert_flat_width_observations(
+                decoded, fixture, self.args.wave_size, ROW_ENTERED | ROW_EXITED
+            )
+            return
+        if fixture.startswith('flat_'):
+            self.assert_flat_observations(decoded, fixture)
+            return
         if fixture.startswith('atomic_'):
             self.assert_atomic_observations(decoded, fixture)
             return
@@ -767,6 +931,9 @@ class Driver:
             'disjoint': 4,
             'read_read': 2,
             'collision': 1,
+            'uniform_store_read': 2,
+            'uniform_store_write': 2,
+            'uniform_store_varying': 2,
             'single_lane': 1,
             'alias': 4,
             'immediate': 2,
@@ -775,6 +942,8 @@ class Driver:
             'empty': 0,
         }
         kinds = {site['id']: site['access'] for site in decoded['sites']}
+        store_width = uniform_store_width(fixture)
+        subword = store_width < 4
         for index, execution in enumerate(decoded['executions']):
             assert execution['serial'] == index + 1
             assert execution['argument_u32'] == 7 + 16 * index
@@ -809,7 +978,11 @@ class Driver:
                 sequences = set()
                 for record in row['records']:
                     assert record['commit'] == 0x43534143
-                    assert record['width'] == 4 and record['flags'] == 1
+                    if subword:
+                        width = (4, 2, store_width, store_width, 4)[record['site']]
+                    else:
+                        width = store_width if record['site'] < 2 else 4
+                    assert record['width'] == width and record['flags'] == 1
                     assert record['site'] in kinds
                     assert record['mask'] > 0
                     sequences.add(record['sequence'])
@@ -824,11 +997,41 @@ class Driver:
                     else (
                         wave_count
                         if self.args.fixture_kind == 'hip' and fixture == 'read_read'
-                        else expected[fixture]
+                        else (
+                            (7 if subword else 3)
+                            if fixture.startswith('uniform_b')
+                            else expected[fixture]
+                        )
                     )
                 )
             )
             assert len(observations) == count, observations
+            if fixture.startswith('uniform_'):
+                writer_mask, peer_mask = uniform_store_masks(self.args.wave_size)
+                if subword:
+                    first_lane = writer_mask & -writer_mask
+                    expected_rows = [
+                        (0, kind, site, mask, offset)
+                        for site, kind in ((0, 2), (1, 1))
+                        for mask, offset in ((first_lane, 32), (first_lane << 1, 36))
+                    ]
+                    expected_rows += [
+                        (0, 2, 2, writer_mask, 0),
+                        (0, 1, 3, writer_mask, 0),
+                        (1, 1, 4, peer_mask, 0),
+                    ]
+                else:
+                    expected_rows = [(0, 2, 0, writer_mask, 0)]
+                    if store_width > 4:
+                        expected_rows.append((0, 1, 1, writer_mask, 0))
+                    peer_kind = 2 if fixture == 'uniform_store_write' else 1
+                    expected_rows.append(
+                        (1, peer_kind, len(expected_rows), peer_mask, store_width - 4)
+                    )
+                assert [
+                    (wave, kind, record['site'], record['mask'], record['offset'])
+                    for wave, kind, record in observations
+                ] == expected_rows
             if fixture in ('race', 'read_read', 'high_lane'):
                 assert [
                     (wave, kind, record['mask'], record['offset'])
@@ -927,6 +1130,22 @@ class Driver:
         width = 4 if '_b32_' in fixture else 8
         scale = width * (64 if '_stride64_' in fixture else 1)
         offsets = [3 * scale, 5 * scale]
+        if fixture.endswith('_collision'):
+            (site,) = decoded['sites']
+            assert (site['access'], site['width'], site['range_offsets']) == (
+                2,
+                4,
+                offsets,
+            )
+            (execution,) = decoded['executions']
+            (row,) = execution['rows']
+            assert row['status'] == ROW_ENTERED | ROW_EXITED and row['loss'] == 0
+            assert row['final_sequence'] == 1
+            assert sorted(
+                (rec['site'], rec['sequence'], rec['offset'], rec['width'], rec['mask'])
+                for rec in row['records']
+            ) == [(0, 1, 8, 4, 1), (0, 1, 16, 4, 2)]
+            return
         values = fixture.endswith('_values_high')
         mask = 1 << (self.args.wave_size - 1) if values else 1
         if values:
@@ -1179,7 +1398,7 @@ def parse_target_arguments(parser, argv=None):
     parser.add_argument(
         '--threads',
         type=int,
-        help='threads per workgroup (default: two waves for atomic cases, otherwise 64)',
+        help='threads per workgroup (default: two waves for atomic and Group-FLAT cases, otherwise 64)',
     )
     parser.add_argument('--workgroups', type=int, default=1)
     parser.add_argument(
@@ -1191,10 +1410,10 @@ def parse_target_arguments(parser, argv=None):
     parser.add_argument('--config', type=lambda value: Path(value).resolve())
     parser.add_argument('--require-agent', action='store_true')
     args = parser.parse_args(argv)
-    atomic = args.case.startswith('atomic_')
+    two_waves = args.case.startswith(('atomic_', 'flat_'))
     if args.threads is None:
-        args.threads = 2 * args.wave_size if atomic else 64
-    if atomic and (args.threads != 2 * args.wave_size or args.workgroups != 1):
+        args.threads = 2 * args.wave_size if two_waves else 64
+    if two_waves and (args.threads != 2 * args.wave_size or args.workgroups != 1):
         parser.error(
             f'{args.case} requires one workgroup of two full waves '
             f'(--workgroups 1 --threads {2 * args.wave_size})'
