@@ -491,7 +491,13 @@ ASSERT_HOOK_MATCHES_PROD(g_devrComputeCftSizes, computeCftSizes);
 // these are link satisfiers on paths no suite in this binary reaches. Success
 // rather than ::abort() so a future CFT test fails on its own assertion
 // instead of taking the whole binary down.
-ncclResult_t symBindTeamLe(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId) { return ncclSuccess; }
+static ncclResult_t DefaultSymBindTeamLe(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId) { return ncclSuccess; }
+std::function<ncclResult_t(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId)> g_devrSymBindTeamLe =
+    DefaultSymBindTeamLe;
+ncclResult_t symBindTeamLe(struct ncclComm* comm, struct ncclDevrMemory* mem, ncclCftLeId le) {
+  return g_devrSymBindTeamLe(comm, mem, le);
+}
+ASSERT_HOOK_MATCHES_PROD(g_devrSymBindTeamLe, symBindTeamLe);
 ncclResult_t symUnbindTeamLe(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId) { return ncclSuccess; }
 ncclResult_t symTeamObtainUcLe(struct ncclComm*, struct ncclDevrTeam*, struct ncclDevrState*, bool*, bool) {
   return ncclSuccess;
@@ -575,6 +581,7 @@ void ResetDevRuntimeMicroFakes() {
   g_devrNcclCommWindowDeregister                = DefaultCommWindowDeregister;
   ResetNcclDeviceCoreFakes();
   g_devrComputeCftSizes                         = DefaultComputeCftSizes;
+  g_devrSymBindTeamLe                           = DefaultSymBindTeamLe;
   g_devrNcclCommRegister                        = DefaultCommRegister;
   g_devrNcclCommDeregister                      = DefaultCommDeregister;
   g_devrRmaProxyDeregister                      = DefaultRmaProxyDeregister;

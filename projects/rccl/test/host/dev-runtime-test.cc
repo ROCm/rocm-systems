@@ -2546,6 +2546,22 @@ TEST_F(SymMemoryRegisterRmaTest, GinOnlyWindow_SkipsConnectAndRegister) {
   EXPECT_EQ(reg.calls, 0);
 }
 
+// symMemoryUnregister: a GIN-only window took no RMA MR, so even with the proxy up
+// and a non-null rmaHostWins[0] it releases nothing; an ordinary window releases it.
+TEST_F(SymMemoryRegisterRmaTest, Unregister_GinOnlyWindow_SkipsRmaDeregister) {
+  for (const bool ginOnly : {true, false}) {
+    SCOPED_TRACE(ginOnly ? "GIN-only window" : "ordinary window");
+    comm->devrState.rmaProxyEnabled = true;
+    mem.winFlags = ginOnly ? NCCL_WIN_GIN_ONLY : NCCL_WIN_DEFAULT;
+    mem.rmaHostWins[0] = reinterpret_cast<void*>(0x1);
+    ScopedHook rmaDereg(g_devrRmaProxyDeregister, [](ncclComm*, void*[]) { return ncclSuccess; });
+
+    symMemoryUnregister(comm, &mem);
+    EXPECT_EQ(rmaDereg.calls, ginOnly ? 0 : 1);
+  }
+  mem.rmaHostWins[0] = nullptr;
+}
+
 // Branch: the proxy is unreachable, so nothing is registered against it.
 TEST_F(SymMemoryRegisterRmaTest, ConnectFails_ReturnsErrorWithoutRegistering) {
   ScopedHook connect(g_devrRmaProxyConnectOnce, [](ncclComm*) { return ncclSystemError; });
@@ -2655,7 +2671,7 @@ protected:
         const int winFlags = r < static_cast<int>(winFlagsPerRank.size()) ? winFlagsPerRank[r] : 0;
         info[r] = GatheredSegmentInfo{mine.numSegments, mine.hasSysmemSegment,
                                       ncclDevrRegisterMaskFromWinFlags(winFlags), mine.totalSize,
-                                      /*hostCftMode=*/0, /*candidateRegistryId=*/UINT64_MAX};
+                                      comm->config.hostCftMode, /*candidateRegistryId=*/UINT64_MAX};
       }
       return ncclSuccess;
     };
@@ -2896,6 +2912,73 @@ TEST_F(SymMemoryObtainRegisterTest, LinksOntoMemHeadAndReportsOut) {
   // memHead must keep pointing at `obtained` so TearDown destroys that object;
   // a missing entry is left alone, not dereferenced.
   obtained->next = nullptr;
+}
+
+
+// ---------------------------------------------------------------------------
+// symMemoryObtain, CFT: with GPU CFT support, a window registered for CFT looks up
+// the CFT teams and binds to each team's logical endpoints (the UC one once, every
+// MC one). A GIN-only window is not registered for CFT, so it does neither, also
+// when NCCL_WIN_CFT_COUNTED asks for the counted endpoints. hostCftMode is Disable
+// so team creation is skipped and the lookups and binds are all that is observable.
+
+class SymMemoryObtainCftTest : public SymMemoryObtainSetupTest {
+protected:
+  std::vector<unsigned char> teamStorage;
+
+  void SetUp() override {
+    DevRuntimeMicroTest::SetUp();
+    SymMemoryObtainSetupTest::SetUp();
+    comm->gpuCftSupport = 1;
+    comm->config.hostCftMode = ncclHostCftDisable;
+    // One team with live UC and MC endpoints in both the plain and counted slots.
+    teamStorage.assign(sizeof(ncclDevrTeam) + sizeof(int), 0);
+    auto* t = reinterpret_cast<ncclDevrTeam*>(teamStorage.data());
+    t->team.nRanks = 1;
+    t->team.stride = 1;
+    for (int counted : {0, 1}) {
+      t->ucLeId[counted] = 0x10 + counted;
+      t->mcLeId[counted] = 0x20 + counted;
+    }
+    comm->devrState.teamHead = t;
+  }
+
+  void TearDown() override {
+    comm->devrState.teamHead = nullptr;  // borrowed storage, not malloc'd
+    SymMemoryObtainSetupTest::TearDown();
+  }
+};
+
+TEST_F(SymMemoryObtainCftTest, GinOnlyWindow_SkipsCftTeamsAndEndpointBinds) {
+  for (const int winFlags : {NCCL_WIN_DEFAULT, NCCL_WIN_CFT_COUNTED, NCCL_WIN_GIN_ONLY,
+                             NCCL_WIN_GIN_ONLY | NCCL_WIN_CFT_COUNTED}) {
+    SCOPED_TRACE(::testing::Message() << "winFlags=0x" << std::hex << winFlags);
+    const bool ginOnly = (winFlags & NCCL_WIN_GIN_ONLY) != 0;
+    const int counted = (winFlags & NCCL_WIN_CFT_COUNTED) ? 1 : 0;
+    ScopedHook gather(g_devrBootstrapAllGather,
+                      GatherReporting({{1, false, 4096}, {1, false, 4096}}, {winFlags, winFlags}));
+    ScopedHook ucTeam(g_ncclTeamCft, [](ncclComm_t, ncclCftTeamMode_t) { return ncclTeam_t{}; });
+    ScopedHook mcTeam(g_ncclTeamCftMultimem, [](ncclComm_t) { return ncclTeam_t{}; });
+    std::vector<ncclCftLeId> bound;
+    ScopedHook bind(g_devrSymBindTeamLe, [&](ncclComm*, ncclDevrMemory*, ncclCftLeId le) {
+      bound.push_back(le);
+      return ncclSuccess;
+    });
+
+    ASSERT_EQ(Obtain(/*numSegments=*/1, /*size=*/4096, /*hasSysmem=*/false, winFlags), ncclSuccess);
+    if (ginOnly) {
+      EXPECT_EQ(ucTeam.calls, 0);
+      EXPECT_EQ(mcTeam.calls, 0);
+      EXPECT_TRUE(bound.empty());
+    } else {
+      EXPECT_EQ(ucTeam.calls, 1);
+      EXPECT_EQ(mcTeam.calls, 1);
+      EXPECT_EQ(bound, std::vector<ncclCftLeId>({static_cast<ncclCftLeId>(0x10 + counted),
+                                                 static_cast<ncclCftLeId>(0x20 + counted)}));
+    }
+    symMemoryDestroy(comm, obtained);
+    obtained = nullptr;
+  }
 }
 
 
@@ -6258,6 +6341,28 @@ TEST_F(DevicePointerAccessorTest, MultimemWithNvls_OffsetsFromMulticastBase) {
   void* out = nullptr;
   ASSERT_EQ(ncclGetMultimemDevicePointer(Handle(), 0x40, mm, &out), ncclSuccess);
   EXPECT_EQ(out, reinterpret_cast<void*>(0x700000 + win.bigOffset + 0x40));
+}
+
+// ncclDevrWinRegEnabled is what every per-capability gate asks; the CFT and
+// ncclPutSignal suites fake it, so the real mapping is pinned here. GIN_ONLY keeps
+// only GIN, whatever it is combined with; any other flags keep every capability.
+TEST(DevrWinRegEnabledTest, GinOnly_EnablesOnlyGin) {
+  const struct {
+    int capability;
+    const char* name;
+  } caps[] = {{ncclDevrRegisterGin, "Gin"},
+              {ncclDevrRegisterLsa, "Lsa"},
+              {ncclDevrRegisterCft, "Cft"},
+              {ncclDevrRegisterRma, "Rma"}};
+  for (const int winFlags : {NCCL_WIN_DEFAULT, NCCL_WIN_COLL_SYMMETRIC, NCCL_WIN_CFT_COUNTED, NCCL_WIN_GIN_ONLY,
+                             NCCL_WIN_GIN_ONLY | NCCL_WIN_CFT_COUNTED}) {
+    const bool ginOnly = (winFlags & NCCL_WIN_GIN_ONLY) != 0;
+    for (const auto& cap : caps) {
+      const bool expected = !ginOnly || cap.capability == ncclDevrRegisterGin;
+      EXPECT_EQ(ncclDevrWinRegEnabled(winFlags, static_cast<ncclDevrRegisterCapability>(cap.capability)), expected)
+          << "winFlags=0x" << std::hex << winFlags << " capability=" << cap.name;
+    }
+  }
 }
 
 // Branch: a GIN-only window has no LSA mapping, so the multimem accessor refuses it.

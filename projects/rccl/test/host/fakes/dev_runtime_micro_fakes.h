@@ -94,6 +94,8 @@ extern std::function<ncclResult_t(void*, size_t, struct ncclComm*, bool, int)> g
 // dev_runtime_micro_fakes.cc. (The CFT team accessors it also added are in
 // fakes/nccl_device_core_fakes.h with the rest of the ncclTeam* family.)
 extern std::function<ncclResult_t(struct ncclComm*, int* /*cftSize*/, int* /*cftMcSize*/)> g_devrComputeCftSizes;
+// symBindTeamLe (real in cft_dev_runtime.cc); defaults to success.
+extern std::function<ncclResult_t(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId)> g_devrSymBindTeamLe;
 
 extern std::function<ncclResult_t(struct ncclComm*)> g_devrRmaProxyConnectOnce;
 extern std::function<ncclResult_t(struct ncclComm*, void*, size_t, void*[NCCL_GIN_MAX_CONNECTIONS])>
