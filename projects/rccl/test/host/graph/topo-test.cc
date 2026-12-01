@@ -2008,31 +2008,34 @@ TEST_F(TopoMicrotest, GetXmlCpuArch_KnownBug_NoCpuArchCrashes) {
   ::testing::GTEST_FLAG(death_test_style) = style;
 }
 
-// A <gpu> without gcn (any NVIDIA-style topology file) crashes the system build.
-// Pins AICOMRCCL-3026; a fix flips this pin.
-TEST_F(TopoMicrotest, GetSystemFromXml_KnownBug_GpuWithoutGcnCrashes) {
-  XmlPtr xml = MustParseXml(System(Cpu(0, "<pci busid=\"0000:10:00.0\" class=\"0x120000\" link_speed=\"\" "
-                                          "link_width=\"16\"><gpu dev=\"0\" sm=\"90\" arch=\"0\" rank=\"0\" "
-                                          "gdr=\"1\"/></pci>")));
-  ncclTopoSystem* system = nullptr;
-  const std::string style = ::testing::GTEST_FLAG(death_test_style);
-  ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+// A <gpu> without gcn (any NVIDIA-style topology file) is rejected instead of crashing the system build.
+TEST_F(TopoMicrotest, GetSystemFromXml_GpuWithoutGcnIsAnError) {
+  SystemPtr system = BuildSystem(System(Cpu(0, "<pci busid=\"0000:10:00.0\" class=\"0x120000\" link_speed=\"\" "
+                                               "link_width=\"16\"><gpu dev=\"0\" sm=\"90\" arch=\"0\" rank=\"0\" "
+                                               "gdr=\"1\"/></pci>")),
+                                 ncclInternalError);
 
-  EXPECT_EXIT(ncclTopoGetSystemFromXml(xml.get(), &system, 0), DEATH_BY_SEGV, "");
-  ::testing::GTEST_FLAG(death_test_style) = style;
+  EXPECT_TRUE(Logged("Attribute gcn of node gpu not found"));
 }
 
-TEST_F(TopoMicrotest, GetFusionEnv_ReadsEnvOrDefaultsByPlatform) {
+// AMD compCaps that RUBIN_AND_LATER() matches (gfx115x -> 115, gfx1250 -> 125), plus 107 and ones it does not.
+static constexpr int kAmdAndRubinRangeCompCaps[] = {60, 94, 95, 107, 115, 125};
+
+// The Vera Rubin defaults (PHB merge level, RAIL policy) never apply on AMD, whatever the compCap or CPU.
+TEST_F(TopoMicrotest, GetFusionEnv_ReadsEnvOrDefaultsToPortOnAmd) {
   int level = -1;
   const char* force = "unset";
 
   ASSERT_EQ(ncclSuccess, ncclTopoGetFusionEnv(&level, &force, 60, NCCL_TOPO_CPU_ARCH_X86));
   EXPECT_EQ(PATH_PORT, level);
   EXPECT_EQ(nullptr, force);
-  ASSERT_EQ(ncclSuccess, ncclTopoGetFusionEnv(&level, nullptr, 107, NCCL_TOPO_CPU_ARCH_ARM));
-  EXPECT_EQ(PATH_PHB, level);
-  ASSERT_EQ(ncclSuccess, ncclTopoGetFusionEnv(&level, nullptr, 107, NCCL_TOPO_CPU_ARCH_X86));
-  EXPECT_EQ(PATH_PORT, level);
+  for (int compCap : kAmdAndRubinRangeCompCaps) {
+    for (int cpuArch : {NCCL_TOPO_CPU_ARCH_X86, NCCL_TOPO_CPU_ARCH_ARM}) {
+      level = -1;
+      ASSERT_EQ(ncclSuccess, ncclTopoGetFusionEnv(&level, nullptr, compCap, cpuArch));
+      EXPECT_EQ(PATH_PORT, level) << "compCap " << compCap << " cpuArch " << cpuArch;
+    }
+  }
   RcclUnitTesting::ScopedEnv mergeLevel("NCCL_NET_MERGE_LEVEL", "PIX");
   RcclUnitTesting::ScopedEnv forceMerge("NCCL_NET_FORCE_MERGE", "a,b");
   ASSERT_EQ(ncclSuccess, ncclTopoGetFusionEnv(&level, &force, 60, NCCL_TOPO_CPU_ARCH_X86));
@@ -2040,13 +2043,14 @@ TEST_F(TopoMicrotest, GetFusionEnv_ReadsEnvOrDefaultsByPlatform) {
   EXPECT_STREQ("a,b", force);
 }
 
-TEST_F(TopoMicrotest, GetMergePolicy_RailOnVeraRubinOrByEnv) {
+TEST_F(TopoMicrotest, GetMergePolicy_RailOnlyByEnvOnAmd) {
   int policy = -1;
 
-  ASSERT_EQ(ncclSuccess, ncclTopoGetMergePolicy(&policy, 60, NCCL_TOPO_CPU_ARCH_ARM));
-  EXPECT_EQ(NCCL_NET_MERGE_POLICY_ALL, policy);
-  ASSERT_EQ(ncclSuccess, ncclTopoGetMergePolicy(&policy, 107, NCCL_TOPO_CPU_ARCH_ARM));
-  EXPECT_EQ(NCCL_NET_MERGE_POLICY_RAIL, policy);
+  for (int compCap : kAmdAndRubinRangeCompCaps) {
+    policy = -1;
+    ASSERT_EQ(ncclSuccess, ncclTopoGetMergePolicy(&policy, compCap, NCCL_TOPO_CPU_ARCH_ARM));
+    EXPECT_EQ(NCCL_NET_MERGE_POLICY_ALL, policy) << "compCap " << compCap;
+  }
   for (const char* env : {"rail", "ALL", "both"}) {
     RcclUnitTesting::ScopedEnv policyEnv("NCCL_NET_MERGE_POLICY", env);
     ASSERT_EQ(ncclSuccess, ncclTopoGetMergePolicy(&policy, 60, NCCL_TOPO_CPU_ARCH_X86));

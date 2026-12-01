@@ -18,9 +18,16 @@ import subprocess
 
 import pytest
 
-CPU_SMOKE_TESTS = ("tests/test_rocm_extensions.py",)
+CPU_SMOKE_TESTS = (
+    "tests/test_rocm_extensions.py",
+    "tests/test_comm_properties_facade.py",
+)
 
-GPU_SMOKE_TESTS = ("tests/test_shim_surface.py", "tests/test_group_window.py")
+GPU_SMOKE_TESTS = (
+    "tests/test_shim_surface.py",
+    "tests/test_group_window.py",
+    "tests/test_window_flags.py",
+)
 
 
 @pytest.mark.nccl4py

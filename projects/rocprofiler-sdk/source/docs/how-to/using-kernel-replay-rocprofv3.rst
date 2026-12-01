@@ -71,6 +71,11 @@ stopped and dispatch thread trace runs on that pass only. There is no separate p
 ``rocprofv3`` uses callback dispatch counting for counter records; ``replay_pass`` is emitted on
 that path. The thread-trace pass has no counter record.
 
+``--kernel-replay-beta-enabled`` only acknowledges the beta; it does not select kernel replay.
+Passing it without ``--replay-mode kernel`` or an input-file job with ``replay_mode: kernel`` is
+rejected rather than ignored, so a command line that asks only for the acknowledgement cannot
+quietly fall back to application replay.
+
 .. code-block:: bash
 
    rocprofv3 --pmc SQ_WAVES GRBM_COUNT --pmc GRBM_GUI_ACTIVE --replay-mode kernel --kernel-replay-beta-enabled -- <application_path>
