@@ -74,6 +74,11 @@ static bool localIsRank0Printer(TestEnv* env) {
   return env->rank == 0;
 }
 
+static void localAbortJob(TestEnv* env) {
+  (void)env;
+  abort();
+}
+
 /* ======================================================================
  * gtest parameter registry state.
  * ====================================================================*/
@@ -348,6 +353,7 @@ static void* threadMain(void* p) {
   env.verbose = a->verbose;
   env.barrier = localBarrier;
   env.allreduceMinInt = localAllreduceMinInt;
+  env.abortJob = localAbortJob;
   env.isRank0Printer = localIsRank0Printer;
   env.ctx = a->ctx;
 
