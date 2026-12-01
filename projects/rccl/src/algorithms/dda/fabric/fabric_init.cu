@@ -28,7 +28,6 @@ using nccl_dda_detail::ddaFabricMaxNBlocksForScratch;
 using nccl_dda_detail::ddaFabricRegionLayout;
 using nccl_dda_detail::ddaLLEpochCount;
 using nccl_dda_detail::DdaFabricRegionLayout;
-using nccl_dda_detail::kDdaRegionCe;
 using nccl_dda_detail::kDdaRegionCount;
 using nccl_dda_detail::kDdaRegionLL;
 using nccl_dda_detail::kDdaRegionLL128;
@@ -39,7 +38,6 @@ using nccl_dda_detail::DdaFabricMaxBlocksOverride;
 // Fixed per-protocol scratch region sizes (see nccl_dda_detail::DdaFabricRegion). 0 disables a region and every tier
 // that stages through it; a message that does not fit its region falls back to the next tier. Must match on every rank.
 RCCL_PARAM(DdaFabricSimpleBufferSize, "DDA_FABRIC_SIMPLE_BUFFER_SIZE", 256LL * 1024 * 1024);
-RCCL_PARAM(DdaFabricCeBufferSize, "DDA_FABRIC_CE_BUFFER_SIZE", 256LL * 1024 * 1024);
 RCCL_PARAM(DdaFabricLLBufferSize, "DDA_FABRIC_LL_BUFFER_SIZE", 8LL * 1024 * 1024);
 RCCL_PARAM(DdaFabricLL128BufferSize, "DDA_FABRIC_LL128_BUFFER_SIZE", 64LL * 1024 * 1024);
 // RCCL_DDA_A2A_PUSH_PEER_EPOCH: 1 (default) uses epoch flags for the peer-major vector and TDM alltoall pushes, 0 the
@@ -49,7 +47,7 @@ RCCL_PARAM(DdaA2APushPeerEpoch, "DDA_A2A_PUSH_PEER_EPOCH", 1);
 
 namespace {
 
-const char* const kDdaRegionNames[kDdaRegionCount] = {"Simple", "CE", "LL", "LL128"};
+const char* const kDdaRegionNames[kDdaRegionCount] = {"Simple", "LL", "LL128"};
 
 // Points `out` at the region [offset, offset + bytes) of every rank's scratch. Leaves it empty when bytes == 0.
 ncclResult_t ddaFabricBuildRegion(int nRanks, int rank, const std::vector<void*>& peerBases, size_t offset,
@@ -117,13 +115,12 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
   }
   if (getenv("RCCL_DDA_FABRIC_BUFFER_SIZE") != nullptr) {
     WARN("ncclDdaFabricCommInit: RCCL_DDA_FABRIC_BUFFER_SIZE is ignored; the fabric DDA scratch is sized per protocol "
-         "by RCCL_DDA_FABRIC_SIMPLE_BUFFER_SIZE, RCCL_DDA_FABRIC_CE_BUFFER_SIZE, RCCL_DDA_FABRIC_LL_BUFFER_SIZE and "
-         "RCCL_DDA_FABRIC_LL128_BUFFER_SIZE");
+         "by RCCL_DDA_FABRIC_SIMPLE_BUFFER_SIZE, RCCL_DDA_FABRIC_LL_BUFFER_SIZE and RCCL_DDA_FABRIC_LL128_BUFFER_SIZE");
   }
 
   // One allocation, one region per protocol, fixed by CVARs: nothing here depends on nRanks or the tuning tables.
-  const int64_t requested[kDdaRegionCount] = {rcclParamDdaFabricSimpleBufferSize(), rcclParamDdaFabricCeBufferSize(),
-                                              rcclParamDdaFabricLLBufferSize(), rcclParamDdaFabricLL128BufferSize()};
+  const int64_t requested[kDdaRegionCount] = {rcclParamDdaFabricSimpleBufferSize(), rcclParamDdaFabricLLBufferSize(),
+                                              rcclParamDdaFabricLL128BufferSize()};
   const DdaFabricRegionLayout layout = ddaFabricRegionLayout(requested);
   const size_t bytes = layout.total;
   if (bytes == 0) {
@@ -190,11 +187,9 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
   }
 
   INFO(NCCL_INIT,
-       "ncclDdaFabricCommInit: allocating %zu-byte scratch: Simple %zu @0x%zx, CE %zu @0x%zx, LL %zu @0x%zx, "
-       "LL128 %zu @0x%zx",
-       bytes, layout.bytes[kDdaRegionSimple], layout.offset[kDdaRegionSimple], layout.bytes[kDdaRegionCe],
-       layout.offset[kDdaRegionCe], layout.bytes[kDdaRegionLL], layout.offset[kDdaRegionLL],
-       layout.bytes[kDdaRegionLL128], layout.offset[kDdaRegionLL128]);
+       "ncclDdaFabricCommInit: allocating %zu-byte scratch: Simple %zu @0x%zx, LL %zu @0x%zx, LL128 %zu @0x%zx",
+       bytes, layout.bytes[kDdaRegionSimple], layout.offset[kDdaRegionSimple], layout.bytes[kDdaRegionLL],
+       layout.offset[kDdaRegionLL], layout.bytes[kDdaRegionLL128], layout.offset[kDdaRegionLL128]);
 
   // Owned resources: handed to comm on success, freed at `fail` otherwise.
   // All declared before any goto so the cleanup label is reachable without
@@ -293,7 +288,6 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
   comm->ddaScratchIsVmm = true;
   comm->ddaPeerPtrsDev = regions[kDdaRegionSimple].peersDev;
   comm->ddaPeerPtrsHost = regions[kDdaRegionSimple].peersHost;
-  comm->ddaRegionCe = regions[kDdaRegionCe];
   comm->ddaRegionLL = regions[kDdaRegionLL];
   comm->ddaRegionLL128 = regions[kDdaRegionLL128];
   comm->ddaFabricBarrierState = barrierState;
@@ -301,10 +295,10 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
   comm->ddaLLEpochDev = epochDev;
   comm->ddaLLEpochLen = (int)epochLen;
   INFO(NCCL_INIT,
-       "ncclDdaFabricCommInit: nRanks %d, scratch %zu bytes (vmm, gfx1250 fabric path; Simple %zu, CE %zu, LL %zu, "
+       "ncclDdaFabricCommInit: nRanks %d, scratch %zu bytes (vmm, gfx1250 fabric path; Simple %zu, LL %zu, "
        "LL128 %zu), FabricGpuBarrier nBlocks=%d, peer tables on device",
-       nRanks, bytes, regions[kDdaRegionSimple].bytes, regions[kDdaRegionCe].bytes, regions[kDdaRegionLL].bytes,
-       regions[kDdaRegionLL128].bytes, nBlocksMax);
+       nRanks, bytes, regions[kDdaRegionSimple].bytes, regions[kDdaRegionLL].bytes, regions[kDdaRegionLL128].bytes,
+       nBlocksMax);
   INFO(NCCL_INIT,
        "ncclDdaFabricCommInit: CU count=%d, local max blocks=%d, communicator max blocks=%d",
        comm->cuCount, localBlocksMax, nBlocksMax);
@@ -342,7 +336,6 @@ ncclResult_t ncclDdaFabricCommFini(ncclComm* comm) {
   ddaFabricFreeRegion(&simple);
   comm->ddaPeerPtrsDev = nullptr;
   comm->ddaPeerPtrsHost = nullptr;
-  ddaFabricFreeRegion(&comm->ddaRegionCe);
   ddaFabricFreeRegion(&comm->ddaRegionLL);
   ddaFabricFreeRegion(&comm->ddaRegionLL128);
   CUDACHECKIGNORE(cudaFree(comm->ddaLLEpochDev));

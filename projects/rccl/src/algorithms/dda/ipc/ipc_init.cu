@@ -238,9 +238,8 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   comm->ddaScratch = scratch;
   comm->ddaScratchBytes = bytes;
   comm->ddaPeerPtrsDev = peerDev;
-  // The IPC path has one scratch for every protocol: CE-scratch and DDA Broadcast LL read it through these aliases
+  // The IPC path has one scratch for every protocol: DDA Broadcast LL reads it through this alias
   // (not owned; freed with ddaScratch). There is no IPC LL128 tier.
-  comm->ddaRegionCe = {scratch, bytes, peerDev, comm->ddaPeerPtrsHost};
   comm->ddaRegionLL = {scratch, bytes, peerDev, comm->ddaPeerPtrsHost};
   comm->ddaRegionLL128 = {};
   comm->ddaIpcBarrierState = barrierState;
@@ -338,8 +337,7 @@ ncclResult_t ncclDdaIpcCommFini(ncclComm* comm) {
     delete comm->ddaIpcBarrierState;
     comm->ddaIpcBarrierState = nullptr;
   }
-  // The CE and LL regions alias ddaScratch and its peer tables; drop them before those are freed.
-  comm->ddaRegionCe = {};
+  // The LL region aliases ddaScratch and its peer tables; drop it before those are freed.
   comm->ddaRegionLL = {};
   comm->ddaRegionLL128 = {};
   CUDACHECKIGNORE(cudaFree(comm->ddaPeerPtrsDev));

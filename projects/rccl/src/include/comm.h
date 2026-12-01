@@ -685,7 +685,7 @@ class ncclFabricMemHandler;
 
 // [RCCL] One sub-range of the DDA scratch. On the fabric path every rank's region
 // sits at the same offset in that rank's scratch allocation; on the IPC path the
-// CE and LL regions alias ddaScratch.
+// LL region aliases ddaScratch.
 struct ncclDdaScratchRegion {
   void* self;       // this rank's region base; nullptr when bytes == 0
   size_t bytes;     // usable bytes; 0 disables every tier that uses the region
@@ -739,16 +739,15 @@ struct ncclComm {
   // DDA. The scratch buffer and peer-pointer table below are shared by both the
   // IPC path (ncclDdaIpcCommInit) and the fabric/VMM path (ncclDdaFabricCommInit);
   // only one path is active per comm. On the fabric path they describe only the
-  // Simple region of the scratch allocation; CE, LL and LL128 have their own
-  // regions (ddaRegion*). The handler and barrier-state pointers are path-specific.
+  // Simple region of the scratch allocation, which CE-scratch shares; LL and LL128
+  // have their own regions (ddaRegion*). The handler and barrier-state pointers are path-specific.
   ncclIpcMemHandler* ddaIpcMemHandler; /* IPC path only */
   ncclFabricMemHandler* ddaFabricMemHandler; /* fabric path only */
   void* ddaScratch;
   size_t ddaScratchBytes;
   void* ddaPeerPtrsDev;
-  // Per-protocol scratch regions. Owned on the fabric path; aliases of ddaScratch
-  // (CE, LL) or empty (LL128) on the IPC path.
-  struct ncclDdaScratchRegion ddaRegionCe;
+  // Per-protocol scratch regions. Owned on the fabric path; an alias of ddaScratch
+  // (LL) or empty (LL128) on the IPC path.
   struct ncclDdaScratchRegion ddaRegionLL;
   struct ncclDdaScratchRegion ddaRegionLL128;
   // The single VMM allocation holding every fabric region; freed at teardown.

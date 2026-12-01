@@ -2536,7 +2536,7 @@ ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, vo
       // Branch #2: CE via DDA scratch (unregistered windows).
       // Fires either via RCCL_FORCE_CE or automatically when totalBytes falls in the
       // [ceNonRegMin, ceNonRegMax] window from the arch table.  The scratch buffer
-      // CE region must be large enough to hold the receive (ddaRegionCe.bytes >= totalBytes).
+      // must be large enough to hold the receive (ddaScratchBytes >= totalBytes).
       const bool ceScratch =
         !ceCapturing && ncclCeScratchAvailable(comm, ncclFuncAllGather, (int)ncclSum, datatype, winRegType);
       const size_t agCeNonRegMax = rcclCeNonRegMaxTab(archTable, ncclFuncAllGather);
@@ -2545,13 +2545,13 @@ ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, vo
       if (rcclForceCeScratchEnabled(comm) && ceScratch &&
           winRegType == ncclSymSendNonregRecvNonreg &&
           !hasSysmemSegment &&
-          comm->ddaRegionCe.self != nullptr && totalBytes <= comm->ddaRegionCe.bytes &&
+          comm->ddaScratch != nullptr && totalBytes <= (size_t)comm->ddaScratchBytes &&
           ((comm->config.CTAPolicy & NCCL_CTA_POLICY_ZERO) || agCeNonRegWindow)) {
         decision->algo = RCCL_CE_SCRATCH;
         return rcclSelectDone("AG", query, decision);
       }
-      if (!query) INFO(NCCL_TUNING, "AG CE-scratch disqualified: ceScratch=%d hasSysmem=%d ceRegion=%p totalBytes=%zu ceRegionBytes=%zu forceCeScratch=%d agCeNonRegWindow=%d",
-           (int)ceScratch, (int)hasSysmemSegment, comm->ddaRegionCe.self, totalBytes, comm->ddaRegionCe.bytes, (int)rcclForceCeScratchEnabled(comm), (int)agCeNonRegWindow);
+      if (!query) INFO(NCCL_TUNING, "AG CE-scratch disqualified: ceScratch=%d hasSysmem=%d ddaScratch=%p totalBytes=%zu ddaScratchBytes=%zu forceCeScratch=%d agCeNonRegWindow=%d",
+           (int)ceScratch, (int)hasSysmemSegment, comm->ddaScratch, totalBytes, (size_t)comm->ddaScratchBytes, (int)rcclForceCeScratchEnabled(comm), (int)agCeNonRegWindow);
       // Branch #3: CE via registered symmetric windows. Taken when symk is not
       // eligible and the size is within ceRegMax, or when CTAPolicy=ZERO forces
       // CE for every size.
@@ -3047,14 +3047,14 @@ ncclResult_t rcclSelectAlltoAll(struct ncclComm* comm, const void* sendbuff, voi
 
     // (6) CE scratch: unregistered buffers, RCCL_FORCE_CE, recv fits in DDA scratch.
     // Guard a2aWinRegType to reject registered recv windows (they must not be routed through
-    // the DDA CE scratch region; that would clobber the user recv buffer).  Mirrors AllGather Branch #2 at
+    // ddaScratch; that would clobber the user recv buffer).  Mirrors AllGather Branch #2 at
     // line ~1643 and the taskAppend funnel guard at enqueue.cc:3978.
     // CTAPolicy_ZERO bypasses the size window; RCCL_FORCE_CE=0 disables CE-scratch entirely.
     const size_t a2aCeNonRegMax = rcclCeNonRegMaxTab(archTable, ncclFuncAlltoAll);
     const size_t a2aCeNonRegMin = rcclCeNonRegMinTab(archTable, ncclFuncAlltoAll);
     const bool a2aCeNonRegWindow = rcclWindowFits(totalBytes, a2aCeNonRegMin, a2aCeNonRegMax);
     if (rcclForceCeScratchEnabled(comm) && !a2aHasSysmem &&
-        comm->ddaRegionCe.self != nullptr && totalBytes <= comm->ddaRegionCe.bytes &&
+        comm->ddaScratch != nullptr && totalBytes <= comm->ddaScratchBytes &&
         ((comm->config.CTAPolicy & NCCL_CTA_POLICY_ZERO) || a2aCeNonRegWindow) &&
         ncclCeScratchAvailable(comm, ncclFuncAlltoAll, ncclDevSum, datatype, a2aWinRegType)) {
       decision->algo = RCCL_CE_SCRATCH;

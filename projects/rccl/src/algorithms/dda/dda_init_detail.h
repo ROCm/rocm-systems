@@ -32,10 +32,11 @@ constexpr int kDdaNranks = dda::common::NRANKS;
 // at the same offsets on every rank. A flag word of one protocol must never hold
 // another protocol's data: the LL/LL128 receivers accept a line as soon as its
 // flag matches the epoch, so stale Simple, CE or LL128 bytes in an LL flag slot
-// could otherwise pass for this epoch's data. Each size comes from its own CVAR
-// (RCCL_DDA_FABRIC_{SIMPLE,CE,LL,LL128}_BUFFER_SIZE); a tier whose message does
+// could otherwise pass for this epoch's data. Simple and CE-scratch share the
+// Simple region. Each size comes from its own CVAR
+// (RCCL_DDA_FABRIC_{SIMPLE,LL,LL128}_BUFFER_SIZE); a tier whose message does
 // not fit its region fails eligibility and falls back to the next tier.
-enum DdaFabricRegion { kDdaRegionSimple = 0, kDdaRegionCe, kDdaRegionLL, kDdaRegionLL128, kDdaRegionCount };
+enum DdaFabricRegion { kDdaRegionSimple = 0, kDdaRegionLL, kDdaRegionLL128, kDdaRegionCount };
 
 // Region granule: keeps every region base 128B-aligned for LL128 lines.
 constexpr size_t kDdaFabricRegionAlign = 4096;
