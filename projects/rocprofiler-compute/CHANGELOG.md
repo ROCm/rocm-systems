@@ -46,6 +46,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Fixed Wavefront Occupancy in the System Speed-of-Light panel on gfx1250, which counted wavefronts per CU but compared them with the peak of all CUs.
 
+* Fixed ML API trace analysis stopping with a `RecursionError` on models with deeply nested operator calls.
+
 ### Upcoming changes
 
 ### Known issues

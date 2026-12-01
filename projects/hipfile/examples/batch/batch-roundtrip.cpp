@@ -66,10 +66,11 @@ struct BatchRequest {
 };
 
 template <typename Integral>
-    requires std::is_integral_v<Integral>
 Integral
 parse_integral(std::string_view text)
 {
+    static_assert(std::is_integral_v<Integral>, "parse_integral requires an integral type");
+
     Integral    value{};
     const char *end{text.data() + text.size()};
     const auto  result = std::from_chars(text.data(), end, value, 10);

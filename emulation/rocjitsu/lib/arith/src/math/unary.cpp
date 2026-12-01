@@ -6,6 +6,7 @@
 // FP32 transcendental flushing follows rocjitsu's shared execution models
 // and is checked against gfx1201 hardware captures.
 
+#include "math/unary.h"
 #include "common/alu.h"
 #include "common/sdwa_dispatch.h"
 #include "common/sdwa_output.h"
@@ -220,6 +221,14 @@ int unary_loose(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
+  if constexpr (rocjitsu::arith::unary_flushes_f32<Op>) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+      rocjitsu::arith::unary_loose_x86_64_v4<Op>(flags, exec_mask, uint32_t(modifiers), d[0], a[0]);
+      return RJ_ARITH_SUCCESS;
+    }
+  }
+#endif
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
   if constexpr (Op == rocjitsu::arith::Unary::Fract) {
     if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
       rocjitsu::arith::fract_x86_64_v4(flags, exec_mask, uint32_t(modifiers), d, a,
@@ -236,8 +245,6 @@ int unary_loose(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t
       return RJ_ARITH_SUCCESS;
     }
   }
-#endif
-#if defined(RJ_ARITH_HAVE_X86_64_V4)
   if constexpr (rocjitsu::arith::unary_rounds_f32<Op>) {
     if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
       rocjitsu::arith::round_exact_x86_64_v4(Op, exec_mask, uint32_t(modifiers), d[0], a[0], flags);
@@ -246,9 +253,7 @@ int unary_loose(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if ((rocjitsu::arith::unary_rounds_f32<Op> || Op == rocjitsu::arith::Unary::FrexpMant ||
-       Op == rocjitsu::arith::Unary::Fract || !(flags & RJ_ARITH_FP_ROUND_MASK)) &&
-      rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
     rocjitsu::arith::unary_x86_64_v3(Op, exec_mask, modifiers, d[0], a[0], flags);
     return RJ_ARITH_SUCCESS;
   }
@@ -316,7 +321,7 @@ int unary_loose(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t
     } else {
       result[lane] = rocjitsu::arith::as_bits(rocjitsu::arith::alu_output_f32(value, output_mode));
     }
-    if constexpr (Op == rocjitsu::arith::Unary::Fract) {
+    if constexpr (Op == rocjitsu::arith::Unary::Fract || Op == rocjitsu::arith::Unary::FrexpMant) {
       uint32_t raw = rocjitsu::arith::as_bits(rocjitsu::arith::alu_input(a[0][lane], modifiers));
       if (!(flags & RJ_ARITH_FP_IEEE_MODE) && (raw & 0x7fffffff) > 0x7f800000 &&
           (!(modifiers & RJ_ARITH_ALU_CLAMP) || PreserveClampNan)) {
@@ -409,6 +414,42 @@ int unary_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *co
     }
   }
   return RJ_ARITH_SUCCESS;
+}
+
+template <rocjitsu::arith::Unary Op, typename Mask>
+int gfx950_unary_f32(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
+                     const uint32_t *const *a, uint32_t *trapsts) {
+  const bool requested_mode2 =
+      (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+  flags = rocjitsu::arith::resolve_compatibility(
+      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
+  }
+  if (rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  const uint64_t core_flags =
+      Op == rocjitsu::arith::Unary::Fract
+          ? flags
+          : rocjitsu::arith::sdwa_fixed_round_flags(flags, instruction_flags);
+  return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
+      flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
+        if (int error =
+                unary<Op, true, false, true>(core_flags, 0, core_mode, nullptr, nullptr, trapsts)) {
+          return error;
+        }
+        if (requested_mode2 &&
+            ((instruction_flags >> 32) || (instruction_flags & RJ_ARITH_ALU_SDWA))) {
+          return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+        }
+        if constexpr (sizeof(Mask) == 4) {
+          return unary<Op, true, false, true>(core_flags, exec_mask, core_mode, d, a, trapsts);
+        } else {
+          return unary_wave64<Op, true, false, true>(core_flags, exec_mask, core_mode, d, a,
+                                                     trapsts);
+        }
+      });
 }
 
 } // namespace
@@ -1496,4 +1537,88 @@ int rj_arith_v_fract_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask, uint64_t
   }
   return unary_wave64<rocjitsu::arith::Unary::Fract, true, true, false, true>(flags, exec_mask,
                                                                               mode, d, a);
+}
+
+int rj_arith_v_trunc_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    uint32_t *trapsts) {
+  return gfx950_unary_f32<rocjitsu::arith::Unary::Trunc>(flags, exec_mask, instruction_flags, d, a,
+                                                         trapsts);
+}
+
+int rj_arith_v_trunc_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    uint32_t *trapsts) {
+  return gfx950_unary_f32<rocjitsu::arith::Unary::Trunc>(flags, exec_mask, instruction_flags, d, a,
+                                                         trapsts);
+}
+
+int rj_arith_v_ceil_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   uint32_t *trapsts) {
+  return gfx950_unary_f32<rocjitsu::arith::Unary::Ceil>(flags, exec_mask, instruction_flags, d, a,
+                                                        trapsts);
+}
+
+int rj_arith_v_ceil_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   uint32_t *trapsts) {
+  return gfx950_unary_f32<rocjitsu::arith::Unary::Ceil>(flags, exec_mask, instruction_flags, d, a,
+                                                        trapsts);
+}
+
+int rj_arith_v_floor_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    uint32_t *trapsts) {
+  return gfx950_unary_f32<rocjitsu::arith::Unary::Floor>(flags, exec_mask, instruction_flags, d, a,
+                                                         trapsts);
+}
+
+int rj_arith_v_floor_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    uint32_t *trapsts) {
+  return gfx950_unary_f32<rocjitsu::arith::Unary::Floor>(flags, exec_mask, instruction_flags, d, a,
+                                                         trapsts);
+}
+
+int rj_arith_v_rndne_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    uint32_t *trapsts) {
+  return gfx950_unary_f32<rocjitsu::arith::Unary::Rndne>(flags, exec_mask, instruction_flags, d, a,
+                                                         trapsts);
+}
+
+int rj_arith_v_rndne_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    uint32_t *trapsts) {
+  return gfx950_unary_f32<rocjitsu::arith::Unary::Rndne>(flags, exec_mask, instruction_flags, d, a,
+                                                         trapsts);
+}
+
+int rj_arith_v_frexp_mant_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts) {
+  return gfx950_unary_f32<rocjitsu::arith::Unary::FrexpMant>(flags, exec_mask, instruction_flags, d,
+                                                             a, trapsts);
+}
+
+int rj_arith_v_frexp_mant_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, uint32_t *trapsts) {
+  return gfx950_unary_f32<rocjitsu::arith::Unary::FrexpMant>(flags, exec_mask, instruction_flags, d,
+                                                             a, trapsts);
+}
+
+int rj_arith_v_fract_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    uint32_t *trapsts) {
+  return gfx950_unary_f32<rocjitsu::arith::Unary::Fract>(flags, exec_mask, instruction_flags, d, a,
+                                                         trapsts);
+}
+
+int rj_arith_v_fract_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    uint32_t *trapsts) {
+  return gfx950_unary_f32<rocjitsu::arith::Unary::Fract>(flags, exec_mask, instruction_flags, d, a,
+                                                         trapsts);
 }

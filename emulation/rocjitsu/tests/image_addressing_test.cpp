@@ -626,7 +626,18 @@ TEST_P(AllImageAddressingTest, BaseAlignmentDependsOnTheStorageBlock) {
   addressing = amdgpu::ImageAddressing::prepare(config, layout);
   ASSERT_TRUE(addressing);
   EXPECT_TRUE(addressing->has_supported_base(kBase));
-  EXPECT_FALSE(addressing->has_supported_base(kBase + 256));
+  EXPECT_EQ(addressing->has_supported_base(kBase + 256), arch() == rocjitsu::IsaFamily::Rdna4);
+  EXPECT_FALSE(addressing->has_supported_base(kBase + 1));
+}
+
+TEST(ImageAddressingTest, Gfx12TiledBaseBitsXorWithTheTexelOffset) {
+  const auto config = amdgpu::default_image_address_config(rocjitsu::IsaFamily::Rdna4);
+  const amdgpu::ImageLayout layout{
+      .width = 64, .height = 64, .element_bytes = 4, .swizzle_mode = 2};
+  const auto addressing = amdgpu::ImageAddressing::prepare(config, layout);
+  ASSERT_TRUE(addressing);
+  EXPECT_EQ(addressing->byte_address(kBase + 256, 0, 0, 0), kBase + 256);
+  EXPECT_EQ(addressing->byte_address(kBase + 256, 0, 8, 0), kBase);
 }
 
 TEST(ImageAddressingTest, Gfx11ZModeMipTailUsesThe32BitDepthThresholdOnBothAxes) {
