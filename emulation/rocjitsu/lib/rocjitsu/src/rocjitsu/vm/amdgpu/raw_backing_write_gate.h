@@ -91,48 +91,49 @@ public:
   };
 
   [[nodiscard]] std::optional<Permit> try_acquire(uint64_t begin, uint64_t size) noexcept {
-    if (!valid(begin, size))
+    if (!valid(begin, size)) {
       return std::nullopt;
+    }
     static std::atomic<size_t> next_shard{0};
     static thread_local const size_t index =
         next_shard.fetch_add(1, std::memory_order_relaxed) % kShards;
     auto &shard = shards_[index];
     std::lock_guard lock(shard.mutex);
-    if (shard.next_id == 0)
-      return std::nullopt;
-    const Span requested{begin, size};
-    for (const Entry &closed : closed_)
-      if (overlaps(requested, closed.span))
-        return std::nullopt;
-    try {
-      const uint64_t id = shard.next_id;
-      shard.active.push_back({requested, id});
-      ++shard.next_id;
-      return Permit(this, index, id);
-    } catch (const std::bad_alloc &) {
+    if (shard.next_id == 0) {
       return std::nullopt;
     }
+    const Span requested{begin, size};
+    for (const Entry &closed : closed_) {
+      if (overlaps(requested, closed.span)) {
+        return std::nullopt;
+      }
+    }
+    const uint64_t id = shard.next_id;
+    shard.active.push_back({requested, id});
+    ++shard.next_id;
+    return Permit(this, index, id);
   }
 
   [[nodiscard]] std::optional<Closed> try_close(uint64_t begin, uint64_t size) noexcept {
-    if (!valid(begin, size))
-      return std::nullopt;
-    auto locks = lock_all_shards();
-    if (next_id_ == 0)
-      return std::nullopt;
-    const Span requested{begin, size};
-    for (const auto &shard : shards_)
-      for (const Entry &active : shard.active)
-        if (overlaps(requested, active.span))
-          return std::nullopt;
-    try {
-      const uint64_t id = next_id_;
-      closed_.push_back({requested, id});
-      ++next_id_;
-      return Closed(this, id);
-    } catch (const std::bad_alloc &) {
+    if (!valid(begin, size)) {
       return std::nullopt;
     }
+    auto locks = lock_all_shards();
+    if (next_id_ == 0) {
+      return std::nullopt;
+    }
+    const Span requested{begin, size};
+    for (const auto &shard : shards_) {
+      for (const Entry &active : shard.active) {
+        if (overlaps(requested, active.span)) {
+          return std::nullopt;
+        }
+      }
+    }
+    const uint64_t id = next_id_;
+    closed_.push_back({requested, id});
+    ++next_id_;
+    return Closed(this, id);
   }
 
 private:
@@ -168,7 +169,15 @@ private:
   // Raw writes on independent CU workers only touch their own shard. Closing
   // a controlled range takes every shard in order so the overlap check and
   // publication are atomic with respect to all outstanding permits.
+  // A large CU pool should not share its ordinary write locks. Under TSan,
+  // leave space in the held-lock tracker for the caller's other locks.
+#if defined(__SANITIZE_THREAD__)
   static constexpr size_t kShards = 16;
+#elif defined(__has_feature)
+  static constexpr size_t kShards = __has_feature(thread_sanitizer) ? 16 : 64;
+#else
+  static constexpr size_t kShards = 64;
+#endif
   struct alignas(64) Shard {
     std::mutex mutex;
     std::vector<Entry> active;
@@ -176,8 +185,9 @@ private:
   };
   std::array<std::unique_lock<std::mutex>, kShards> lock_all_shards() {
     std::array<std::unique_lock<std::mutex>, kShards> locks;
-    for (size_t i = 0; i < kShards; ++i)
+    for (size_t i = 0; i < kShards; ++i) {
       locks[i] = std::unique_lock(shards_[i].mutex);
+    }
     return locks;
   }
 

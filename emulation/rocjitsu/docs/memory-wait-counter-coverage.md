@@ -36,8 +36,9 @@ Each ordered counter has monotonically increasing issue and retirement positions
 `Q` issued entries, a wait with threshold `N` proves completion through `max(0, Q-N)`. A
 later, weaker wait cannot undo completion. Instructions without register results occupy
 positions too. An instruction contributing to two counters contributes to both
-independently. Counter occupancy and the readiness of individual returned lanes are
-separate: each register dependency follows the pipeline that writes those lanes.
+independently. Counter occupancy and register readiness are tracked separately.
+Some targets determine readiness per lane from its return pipeline. See
+[FLAT register readiness](#flat-register-readiness) for the target rules.
 
 Scalar memory is unordered: nonzero waits do not prove individual results ready. This
 includes cache operations; their bank-level counter increments are not simulated. Routed
@@ -45,12 +46,12 @@ SMEM transfers use the decoded `MemoryCounterObligation::counter_increment()` fo
 both admission and issue accounting (two units for transfers larger than a DWORD),
 but readiness still requires zero. Mixed hardware event types sharing a counter retain separate ordered-class
 positions: a nonzero wait proves an ordered result complete only when at least that
-many younger operations in its own class follow it. Generic FLAT on older CDNA is treated
-conservatively as unordered. Zero waits reset this ordering state. FLAT contributes only
-to memory domains used by its resolved requests; register dependencies follow the
-resolved routing masks. Mixed global/shared FLAT functional execution separates
-the lanes by address space; the diagnostic checker tracks their counter obligations
-independently of this functional execution.
+many younger operations in its own class follow it. Generic FLAT on CDNA1–4 is
+treated conservatively as unordered. Zero waits reset this ordering state.
+Each issued generic FLAT instruction occupies both its vector-memory and LDS
+counter positions. This includes empty EXEC on RDNA and CDNA5. On CDNA1–4,
+generic FLAT contributes both positions when EXEC is nonzero.
+Functional execution routes the requesting lanes by address space.
 
 GFX12 block transfers use their issue-time M0 DWORD mask for register dependencies.
 Disabled load destinations and store-data words do not require completion or replay
@@ -64,15 +65,27 @@ incoming register checks cover those actual sources, including the VGPR0 fallbac
 Legacy VMEM writeback can avoid an overwrite warning only when the pending result
 and the incoming producer share an ordered completion class. On legacy RDNA,
 ordinary loads, image samples and BVH results share VMcnt but keep separate
-classes. A newer result supersedes a fully covered older dependency only within
+writeback classes. On RDNA1/2 the VMCNT updates for ordinary loads and image
+samples occur in issue order across both kinds. A nonzero wait can therefore
+release an older load even when the younger load uses the other pipeline.
+Overlapping register writes from different pipelines still require a wait.
+A newer result supersedes a fully covered older dependency only within
 the same ordered class; other classes and unordered results remain tracked.
+On RDNA1 through RDNA3.5, a partial VMcnt wait retires these reads in issue
+order across writeback classes. RDNA3 ISA §5.6 distinguishes VGPR write order
+from in-order counter decrement. LLVM's SIInsertWaitcnts normalizes sample and
+BVH reads to VMEM reads on these targets in counterOutOfOrder, while checking
+the VMEM writeback type separately for overwrites.
 
 Indexed LDS results are written to registers in issue order on every target, so
 an incoming indexed LDS load does not need a wait before overwriting a pending
 indexed LDS result in both the runtime and static checkers. RDNA3/3.5 section
 12.5, RDNA4 sections 5.7.1.4 and 12.5, and CDNA5 sections 5.7.1.4 and 11.2 state
-this directly; CDNA1-4 and RDNA1/2 section 4.4 order LGKM results of the same
-type. GDS and SMEM results have no ordered class and still require a wait.
+this directly. CDNA1-4 and RDNA1/2 section 4.4 order LGKM results of the same
+type. On RDNA1/2 the runtime also allows a GDS return to overwrite an older
+GDS return in issue order. Overlapping LDS and GDS results still require a
+wait. Other targets retain conservative GDS writeback checks, and scalar
+memory results require a wait on all targets.
 
 On RDNA3, RDNA3.5, RDNA4 and CDNA5, FLAT's LDS-serviced lanes share that order:
 incoming LDS-routed FLAT lanes and incoming indexed LDS loads can overwrite
@@ -110,8 +123,8 @@ or an explicit `vm_vsrc` wait releases it. FLAT load sources likewise require
 both routes. Source reads still require their own waits, even when the destination
 is an ordered overwrite.
 
-Before reading an incoming producer's operands, the checker applies the finite
-counter bound to each qualified ordered class in that counter. A capacity of `C`
+At admission, the checker applies the incoming producer's finite counter bound
+to each qualified ordered class in that counter. A capacity of `C`
 and an incoming increment of `U` leave at most `C-U` old counter units before
 admission, including when the incoming producer itself is unordered. Younger operations from a
 different completion class cannot prove readiness. Capacities come from the
@@ -126,10 +139,8 @@ completion order on the same counter. CDNA5 async loads and stores use separate
 completion classes. Async barrier arrive orders with async loads. Proven completion also releases the
 associated replay translation prefix.
 
-FLAT admission is address-dependent, so the checker applies its memory-counter
-capacity constraints after routing, before checking result writeback. The instruction
-cannot use an unused domain's full counter to prove an older request complete. Address
-and other source operands are read before this inference is available.
+Issued generic FLAT reserves both counter positions before reading its address
+operands. A wave with empty EXEC on CDNA1–4 retains the existing no-issue model.
 
 ## VMEM completion and EXP source protection
 
@@ -151,8 +162,8 @@ obligations on all supported CDNA and RDNA targets. Source-data release must
 not gate a returning atomic's destination or memory completion. On legacy-counter
 targets such as gfx942, gfx950 and gfx1151, a returning GLOBAL atomic followed
 by `s_waitcnt vmcnt(0)` releases its result; no wait or an EXP-only wait leaves
-that result pending. Generic FLAT retains its separate
-VMEM/DS obligations for the resolved request domains. The FLAT-to-LDS tests
+that result pending. Generic FLAT follows the target-specific VMEM and LDS
+[counter rules](#flat-register-readiness). The FLAT-to-LDS tests
 wait for LGKM and the target's VMEM/store counters before a workgroup barrier,
 making the write visible to other waves without an EXP wait. The counter waits
 alone do not replace that barrier.
@@ -184,17 +195,20 @@ source-reuse guarantees on every target. The narrower rule is that a
 source-only obligation cannot serve as a destination or memory-completion
 requirement.
 
-Static waitcheck separately protects GDS source VGPRs and EXEC until an EXP
-wait on legacy targets other than CDNA4. Generated GDS metadata retains its
-LGKM and EXP obligations on those targets, but the dynamic detector's
-whole-event obligations do not implement this source-only protection. GDS data
-operations, such as DS loads, stores and atomics with `GDS=1`, are
-unimplemented and fail when executed. GWS operations (`ds_gws_*`) do execute
-with `GDS=1` on CDNA1–3 and RDNA1–3.5. They publish a zero-payload request
-through the local-memory pipeline, so their retained EXP obligation adds an
-EXPCNT token in emulation. That accounting is still not source VGPR/EXEC
-protection, and decoded-metadata and static-checker coverage do not establish
-dynamic GDS source/EXEC protection.
+RDNA1, RDNA2, RDNA3 and RDNA3.5 execute indexed GDS loads, stores and atomics.
+RDNA1/2 apply the M0 GDS window to participating lanes. RDNA3/3.5 ordinary
+indexed accesses use the first active lane. Append and consume count the full
+EXEC mask. RDNA1 and RDNA2 execute the supported single-DWORD ordered count. For
+`DS_ORDERED_COUNT`, the race plugin checks the first active lane's outgoing
+source VGPR until its EXPCNT event
+retires. It checks the returned value across the whole wave until the separate
+LGKMCNT event retires. On RDNA1 and RDNA2 the runtime checker protects the issued GDS source VGPRs
+and EXEC until EXPCNT permits an overwrite. Static waitcheck also covers the
+source registers on legacy targets other than CDNA4.
+
+GWS operations (`ds_gws_*`) execute with `GDS=1` on CDNA1–3 and RDNA1–3.5.
+They issue a zero-payload request through the local-memory pipeline and add an
+EXPCNT token on targets whose GWS metadata specifies that obligation.
 
 The external
 [`race` suite](https://github.com/ROCm/rocjitsu-test-corpus#rocjitsu-race-detector-integration)
@@ -208,27 +222,24 @@ retain older-target GDS obligations and check the CDNA4 fallback policy.
 
 ## FLAT register readiness
 
-FLAT contributes to VMEM when at least one lane requests global/scratch memory and
-to DS when at least one lane requests LDS memory. This conditional-participation
-rule is the runtime model across AMD GPU targets; physical validation on every
-architecture is not established. Its global/scratch and LDS portions can complete independently;
-RDNA4 ISA section 5.7.1.3 describes complementary lane masks for these portions.
-The checker uses the resolved address of each lane to associate a returned VGPR
-lane with its counter.
-For example, if lane 0 loads from LDS and lane 1 loads from global memory, a zero
-DS wait releases lane 0's register dependency while lane 1 still needs a VMEM wait.
-A consumer reading both lanes needs both; a consumer reading only lane 0 does not.
+Issued generic FLAT takes one vector-memory counter position and one LDS
+counter position. The simulator tracks a returned VGPR lane on the counter
+for its resolved route. VMEM and scratch lanes wait on the target's VMEM
+load counter, and LDS lanes wait on its LDS counter. For a mixed load, each
+wait releases only the lanes returned by that pipeline.
 
-This distinction also appears in LLVM's AMDGPU wait insertion:
-[`mayAccessVMEMThroughFlat` and `mayAccessLDSThroughFlat`](https://github.com/llvm/llvm-project/blob/1ac93e094347b45208f215c98038606432c87d60/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp#L4769)
-exclude the irrelevant address space when it is known from the memory operand.
-[`getEventsFor`](https://github.com/llvm/llvm-project/blob/1ac93e094347b45208f215c98038606432c87d60/llvm/lib/Target/AMDGPU/Utils/AMDGPUHWEvents.cpp#L110)
-then adds only the relevant completion events. Unknown FLAT pointers require both;
-the runtime checker has per-lane routing information unavailable to static codegen.
-Requiring both waits for every returned lane would warn about accesses that this
-policy accepts. Avoiding such false positives takes priority over diagnosing an
-unproven additional whole-instruction requirement. This does not treat a successful
-run without a wait as proof of an architectural completion guarantee.
+The RDNA1/2 and CDNA1–4 ISA guides describe whole-instruction completion
+after both counter positions retire. Per-route VGPR readiness on those
+targets is a simulator policy that still needs hardware qualification.
+Static wait checking tracks both possible routes when it cannot determine
+the address space.
+
+LLVM uses compile-time memory operand address spaces when inserting waits.
+The `mayAccessVMEMThroughFlat` and `mayAccessLDSThroughFlat` predicates let
+`getEventsFor` select events for the relevant address spaces. Unknown generic
+FLAT pointers conservatively get both events.
+[Address-space predicates](https://github.com/llvm/llvm-project/blob/1ac93e094347b45208f215c98038606432c87d60/llvm/lib/Target/AMDGPU/SIInstrInfo.cpp#L4769)
+and [FLAT event selection](https://github.com/llvm/llvm-project/blob/1ac93e094347b45208f215c98038606432c87d60/llvm/lib/Target/AMDGPU/AMDGPUHWEvents.cpp#L120).
 
 A hardware probe on gfx1100 and gfx1201 used inline assembly to load LDS in even
 lanes and global memory in odd lanes, then immediately add to the returned value.
@@ -236,8 +247,7 @@ With only the DS wait, all 1,048,576 global-lane observations per device were wr
 and all LDS-lane observations were correct. Waiting for both produced no errors;
 omitting both broke both lane groups. VMEM-only waits happened to leave both groups
 ready in this probe, which does not establish a guarantee for the LDS lanes.
-These observations support keeping the lanes separate; they do not establish
-wait requirements on untested architectures or under all schedules.
+The probe tested only those two targets.
 
 ## Producer accounting
 
@@ -245,9 +255,9 @@ wait requirements on untested architectures or under all schedules.
 |---|---|
 | Global, scratch, buffer, typed buffer, image loads and returning atomics | Load queue; track returned registers |
 | Stores and atomics without return | Store queue, or the shared legacy VMEM queue; no destination register |
-| Generic FLAT loads, stores and atomics | Only the VMEM/DS queues used by resolved requests; returned lanes depend on DS for the shared aperture and VMEM for global/scratch |
+| Generic FLAT loads, stores and atomics | Issued instructions occupy both vector-memory and LDS queues. See [FLAT register readiness](#flat-register-readiness) for result dependencies. |
 | LDS, including permutation, swizzle and DS no-op | DS/legacy LGKM queue; returning forms track registers |
-| GDS data operations (decoded metadata; execution unimplemented) | LGKM and, on legacy targets other than CDNA4, EXP. Static waitcheck separately protects source VGPRs and EXEC |
+| GDS data operations, including indexed accesses on RDNA1/2/3/3.5 and ordered count on RDNA1/2/3.5 | LGKM and, on legacy targets other than CDNA4, EXP. For GFX10 ordered count, the race plugin checks the contributing lane's source through EXP and the whole-wave result through LGKM. On RDNA3.5, the streamout ordered count returns through the first active lane or lane zero for empty EXEC. On RDNA1/2 the runtime checker protects source VGPRs and EXEC through EXP. Static waitcheck also tracks those sources on the other qualified legacy targets. |
 | GWS (`ds_gws_*`; executes on CDNA1–3 and RDNA1–3.5) | Zero-payload request on the DS/legacy LGKM queue with the GDS completion class, plus EXP; no register results. Static waitcheck separately protects source VGPRs and EXEC |
 | Scalar loads, atomics, cache operations, timestamps, barrier-state and wave-ID queries | KM/legacy LGKM queue; returned scalar registers are tracked |
 | Messages, including message returns | KM/legacy LGKM queue. Return forms contribute two units, with the result pending through the return unit |
@@ -262,9 +272,11 @@ wait requirements on untested architectures or under all schedules.
 | Tensor DMA loads/stores | TENSOR queue |
 | gfx1250 scalar address operations and multi-group VMEM, including async LDS transfers | X translation queue; protect source dwords against overwrite, plus VMEM EXEC. One X unit per instruction, independently of completion-counter units. Tensor DMA has no X event |
 
-Zero-EXEC vector producers generally still contribute positions behind pending requests;
-an empty queue may skip them. FLAT contributes no VMEM/DS position without a requesting
-lane. Scalar producers do not depend on EXEC. Prefetches that do not
+Zero-EXEC vector producers generally still contribute positions behind pending requests.
+The checker may skip bookkeeping on an empty queue. On RDNA and CDNA5 generic
+FLAT contributes both positions even with empty EXEC. CDNA1–4 use both counters
+when EXEC is nonzero. Empty-EXEC generic FLAT on CDNA1–4 remains unqualified.
+Scalar producers do not depend on EXEC. Prefetches that do not
 increment completion counters contribute no entries.
 If a zero-EXEC instruction occupies an X position but no completion position, it
 has no completion-to-X mapping. Waiting on that empty completion counter cannot
