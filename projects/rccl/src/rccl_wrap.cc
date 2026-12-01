@@ -330,7 +330,7 @@ void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes, s
      * for gfx120x with __MEMORY_SCOPE_SYSTEM in prims_ll.h
      * causing poor performance but keeps the LL protocol functional
      */
-    bool p2p_disabled = ncclParamP2pDisable();
+    bool p2p_disabled = ncclParamP2pDisable() || comm->p2pExportBlocked;
     if (p2p_disabled) {
       info->protocol = NCCL_PROTO_SIMPLE;
     }

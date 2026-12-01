@@ -14,6 +14,7 @@
 #include "transport.h"
 #include "device.h"
 #include "xml.h"
+#include <atomic>
 
 // Pre-compute GPU->NIC, GPU->GPU and NIC->GPU paths
 
@@ -360,6 +361,16 @@ ncclResult_t ncclTopoCheckP2p(struct ncclComm* comm, struct ncclTopoSystem* syst
         return ncclSuccess;
       }
     } else if (info1->shmDev != info2->shmDev) {
+      return ncclSuccess;
+    } else if (info1->pidHash != info2->pidHash && (!info1->hasIpcExport || !info2->hasIpcExport)) {
+      // RCCL: such pairs must be routed like NCCL_P2P_DISABLE routes them (see comm->p2pExportBlocked), not only
+      // refused by p2pCanConnect.
+      static std::atomic<bool> logged{false};
+      if (!logged.exchange(true)) {
+        INFO(NCCL_INIT | NCCL_P2P, "P2P disabled between processes: a P2P buffer cannot be exported to another "
+             "process (hasIpcExport %d/%d; check HSA_ENABLE_IPC_MODE_LEGACY)", info1->hasIpcExport,
+             info2->hasIpcExport);
+      }
       return ncclSuccess;
     }
   }
