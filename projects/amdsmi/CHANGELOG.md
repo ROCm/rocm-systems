@@ -10,9 +10,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Added more GPU board and baseboard temperature types**.  
   - Added 22 `GPUBOARD_NODE_*` types (`IBC_1` to `IBC_3`, `VDD_18*`, `54V_FUSE`, `PCB_TEMP_SENSOR_0` to `9`, `GPU_THERMAL_SENSOR_0` to `3`, `FPGA`), 6 `GPUBOARD_*` voltage regulator types (`VDDCR_X0`, `VDDCR_X1`, `VDDIO_HBM_B/D`, `VDDCR_HBM_B/D`) and 5 `BASEBOARD_*` types (`AMC_THERMAL_FPGA_DX`, `AMC_THERMAL_SENSOR_1` to `4`).
-  - Available in `amdsmi_temperature_type_t`, `AmdSmiTemperatureType` and the `amd-smi metric` GPU board and baseboard output.
-  - Readings require a driver whose ``gpuboard_temp`` and ``baseboard_temp`` tables include the ``REVISION`` attribute. That driver renumbers the attribute IDs, so the library selects the matching ID table by whether ``REVISION`` is present.
-  - On those drivers the older ``GPUBOARD_NODE_*`` (retimer, OAM X) and ``BASEBOARD_*`` (UBB, HSC, retimer, IBC) sensors are not reported. On drivers without ``REVISION`` the previous sensors read as before and the new ones are not supported.
+  - Available in `amdsmi_temperature_type_t`, `AmdSmiTemperatureType`, and in the board temperatures of `amd-smi metric` and `amd-smi monitor` (baseboard ones also in `amd-smi node`).
+  - Readings come from drivers that publish the newer ``gpuboard_temp`` and ``baseboard_temp`` sensor layout. The library recognizes a table's layout by the sensors it carries, not by its ``REVISION`` attribute; a table with a ``REVISION`` other than 1 reads as not supported.
+  - On the newer layout the older ``GPUBOARD_NODE_*`` (retimer, OAM X) and ``BASEBOARD_*`` (UBB, HSC, retimer, IBC) sensors are not reported, and the readings of ``GPUBOARD_VDDCR_VDD0/1`` and ``GPUBOARD_VDDCR_11_HBM_B/D`` move to ``GPUBOARD_VDDCR_X0/X1`` and ``GPUBOARD_VDDCR_HBM_B/D``. On the older layout the new types are not supported, except ``GPUBOARD_VDDIO_HBM_B/D``.
   - ABI: `AMDSMI_TEMPERATURE_TYPE_GPUBOARD_LAST` in `amdsmi_temperature_type_t` grows from 175 to 181 to cover the new voltage regulator types. Code built against the older header stops at 175 and does not see them.
   - Built in by default; configure with `-DENABLE_REVISIONED_BOARD_TEMPS=OFF` to disable it, in which case the new types read as not supported.
 

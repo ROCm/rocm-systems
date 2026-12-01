@@ -65,11 +65,12 @@ enum amdgpu_node_temp {
 };
 
 #ifdef ENABLE_REVISIONED_BOARD_TEMPS
-// Attribute IDs used by the dynamic board temperature tables of drivers that report
-// AMDGPU_METRICS_ATTR_ID_REVISION. These drivers renumber every attribute after NODE_ID relative
-// to AMDGpuMetricAttributeId_t, so the same ID names a different sensor in the two layouts. The
-// values are wire IDs and must match the driver's enum amdgpu_metrics_attr_id. IDs below
-// NODE_TEMP_EAM_IBC1 are identical in both layouts and are not repeated here.
+// Attribute IDs of the second layout of the dynamic board temperature tables. It renumbers the
+// sensors after NODE_ID relative to AMDGpuMetricAttributeId_t, so the same ID names a different
+// sensor in the two layouts. The values are wire IDs and must match the driver's enum
+// amdgpu_metrics_attr_id. IDs below NODE_TEMP_EAM_IBC1 are identical in both layouts and are not
+// repeated here. REVISION does not identify the layout; rocm_smi_board_temp.cc says how a table's
+// layout is recognised.
 enum class RevisionedBoardTempAttrId_t : uint32_t {
   NODE_TEMP_EAM_IBC1 = 54,
   NODE_TEMP_EAM_IBC2,
@@ -123,8 +124,7 @@ enum class RevisionedBoardTempAttrId_t : uint32_t {
   RESERVED_1,
   XGMI_READ_BANDWIDTH_ACC,
   XGMI_WRITE_BANDWIDTH_ACC,
-  // Present only in tables of drivers that use this layout. Its presence selects the layout; its
-  // value is not interpreted.
+  // Same ID in both layouts.
   REVISION,
 };
 
