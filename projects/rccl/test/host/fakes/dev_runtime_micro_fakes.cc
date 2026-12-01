@@ -488,17 +488,28 @@ ASSERT_HOOK_MATCHES_PROD(g_devrComputeCftSizes, computeCftSizes);
 
 // The bind/obtain half. Every call site is guarded by a live logical-endpoint
 // id or an explicit CFT request, and a zero-initialised comm has neither, so
-// these are link satisfiers on paths no suite in this binary reaches. Success
-// rather than ::abort() so a future CFT test fails on its own assertion
-// instead of taking the whole binary down.
+// the bind/unbind fakes are link satisfiers on paths no suite in this binary
+// reaches. Success rather than ::abort() so a future CFT test fails on its own
+// assertion instead of taking the whole binary down. The two obtain fakes are
+// hookable, so a suite can observe which counted/uncounted slot is requested.
 ncclResult_t symBindTeamLe(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId) { return ncclSuccess; }
 ncclResult_t symUnbindTeamLe(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId) { return ncclSuccess; }
-ncclResult_t symTeamObtainUcLe(struct ncclComm*, struct ncclDevrTeam*, struct ncclDevrState*, bool*, bool) {
+static ncclResult_t DefaultSymTeamObtainLe(struct ncclComm*, struct ncclDevrTeam*, struct ncclDevrState*, bool*,
+                                           bool) {
   return ncclSuccess;
 }
-ncclResult_t symTeamObtainMcLe(struct ncclComm*, struct ncclDevrTeam*, struct ncclDevrState*, bool*, bool) {
-  return ncclSuccess;
+DevrSymTeamObtainLeFn g_devrSymTeamObtainUcLe = DefaultSymTeamObtainLe;
+DevrSymTeamObtainLeFn g_devrSymTeamObtainMcLe = DefaultSymTeamObtainLe;
+ncclResult_t symTeamObtainUcLe(struct ncclComm* comm, struct ncclDevrTeam* t, struct ncclDevrState* devr,
+                               bool* needBarrier, bool counted) {
+  return g_devrSymTeamObtainUcLe(comm, t, devr, needBarrier, counted);
 }
+ncclResult_t symTeamObtainMcLe(struct ncclComm* comm, struct ncclDevrTeam* t, struct ncclDevrState* devr,
+                               bool* needBarrier, bool counted) {
+  return g_devrSymTeamObtainMcLe(comm, t, devr, needBarrier, counted);
+}
+ASSERT_HOOK_MATCHES_PROD(g_devrSymTeamObtainUcLe, symTeamObtainUcLe);
+ASSERT_HOOK_MATCHES_PROD(g_devrSymTeamObtainMcLe, symTeamObtainMcLe);
 
 // ---------------------------------------------------------------------------
 // Barrier requirement builders (host variants).
@@ -575,6 +586,8 @@ void ResetDevRuntimeMicroFakes() {
   g_devrNcclCommWindowDeregister                = DefaultCommWindowDeregister;
   ResetNcclDeviceCoreFakes();
   g_devrComputeCftSizes                         = DefaultComputeCftSizes;
+  g_devrSymTeamObtainUcLe                       = DefaultSymTeamObtainLe;
+  g_devrSymTeamObtainMcLe                       = DefaultSymTeamObtainLe;
   g_devrNcclCommRegister                        = DefaultCommRegister;
   g_devrNcclCommDeregister                      = DefaultCommDeregister;
   g_devrRmaProxyDeregister                      = DefaultRmaProxyDeregister;

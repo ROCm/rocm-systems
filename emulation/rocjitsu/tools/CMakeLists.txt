@@ -16,7 +16,7 @@ set(RJ_TOOL_OBJECT_LIBS
 
 add_library(rocjitsu_tooling STATIC dbt_translate.cpp)
 target_include_directories(rocjitsu_tooling PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_include_directories(rocjitsu_tooling PUBLIC ${CMAKE_SOURCE_DIR})
+target_include_directories(rocjitsu_tooling PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(
     rocjitsu_tooling
     PUBLIC ${RJ_TOOL_OBJECT_LIBS} util flatbuffers Threads::Threads
