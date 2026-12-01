@@ -33,8 +33,7 @@
 #endif
 
 #ifdef __cplusplus
-extern "C"
-{
+extern "C" {
 #endif
 
 typedef struct rcot_session rcot_session_t;

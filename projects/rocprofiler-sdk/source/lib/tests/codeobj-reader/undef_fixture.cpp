@@ -32,8 +32,7 @@ _amdgpu_code_object_registry()
     return 0;
 }
 #elif defined(RCOT_ZERO_REGISTRY) || defined(RCOT_EMPTY_REGISTRY)
-extern "C"
-{
+extern "C" {
 #    if defined(RCOT_EMPTY_REGISTRY)
 __attribute__((
     visibility("default"))) struct amd_code_object_registry_v1 _amdgpu_code_object_registry = {

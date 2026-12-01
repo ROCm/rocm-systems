@@ -62,8 +62,7 @@
 #    define RCOT_FIXTURE_REGISTRY_SECTION
 #endif
 
-extern "C"
-{
+extern "C" {
 #if defined(RCOT_FIXTURE_LARGE_BSS)
 __attribute__((used)) volatile uint8_t rcot_fixture_large_bss[64 * 1024] = {};
 #endif
@@ -134,7 +133,7 @@ public:
         if(extra_data_ != nullptr) (void) ::munmap(extra_data_, extra_size_);
     }
 
-    fixture(const fixture&)            = delete;
+    fixture(const fixture&) = delete;
     fixture& operator=(const fixture&) = delete;
 
     void initialize(const std::string& file_path)

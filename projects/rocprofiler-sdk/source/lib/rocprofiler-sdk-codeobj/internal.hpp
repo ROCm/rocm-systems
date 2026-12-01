@@ -49,7 +49,7 @@ public:
     {}
     ~file_descriptor() { reset(); }
 
-    file_descriptor(const file_descriptor&)            = delete;
+    file_descriptor(const file_descriptor&) = delete;
     file_descriptor& operator=(const file_descriptor&) = delete;
     file_descriptor(file_descriptor&& other) noexcept
     : m_fd{other.release()}

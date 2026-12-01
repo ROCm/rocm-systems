@@ -172,27 +172,43 @@ fetch_bytes_impl(const target_memory& memory, owned_record& record, std::vector<
     {
         if(record.fields.elf_size == 0 || record.fields.elf_size > max_elf_size ||
            record.fields.elf_size > std::numeric_limits<size_t>::max())
-            return no_bytes(record, bytes);
+        {
+            no_bytes(record, bytes);
+            return;
+        }
         bytes.resize(static_cast<size_t>(record.fields.elf_size));
         if(!memory.read(record.fields.elf_addr, bytes.data(), bytes.size()) ||
            xxh64(bytes.data(), bytes.size()) != record.fields.hash ||
            !valid_amd_elf(bytes, record.fields.flags))
-            return no_bytes(record, bytes);
+        {
+            no_bytes(record, bytes);
+            return;
+        }
         record.fields.elf = bytes.data();
         return;
     }
 
     file_range range;
     if(record.uri.size() > max_uri_size || !parse_file_uri(record.uri, range))
-        return no_bytes(record, bytes);
+    {
+        no_bytes(record, bytes);
+        return;
+    }
 
     const std::string path = "/proc/" + std::to_string(memory.pid()) + "/root" + range.path;
     auto              fd = file_descriptor{::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK)};
-    if(!fd.is_open()) return no_bytes(record, bytes);
+    if(!fd.is_open())
+    {
+        no_bytes(record, bytes);
+        return;
+    }
 
     struct stat statbuf = {};
     if(::fstat(fd.get(), &statbuf) != 0 || !S_ISREG(statbuf.st_mode) || statbuf.st_size < 0)
-        return no_bytes(record, bytes);
+    {
+        no_bytes(record, bytes);
+        return;
+    }
     if(range.whole_file)
     {
         range.offset = 0;
@@ -203,13 +219,19 @@ fetch_bytes_impl(const target_memory& memory, owned_record& record, std::vector<
        !identity_matches(statbuf, record) ||
        range.offset > static_cast<uint64_t>(statbuf.st_size) ||
        range.size > static_cast<uint64_t>(statbuf.st_size) - range.offset)
-        return no_bytes(record, bytes);
+    {
+        no_bytes(record, bytes);
+        return;
+    }
 
     bytes.resize(static_cast<size_t>(range.size));
     if(!pread_all(fd.get(), range.offset, bytes.data(), bytes.size()) ||
        ::fstat(fd.get(), &statbuf) != 0 || !identity_matches(statbuf, record) ||
        !valid_amd_elf(bytes, record.fields.flags))
-        return no_bytes(record, bytes);
+    {
+        no_bytes(record, bytes);
+        return;
+    }
     record.fields.elf = bytes.data();
 }
 }  // namespace
