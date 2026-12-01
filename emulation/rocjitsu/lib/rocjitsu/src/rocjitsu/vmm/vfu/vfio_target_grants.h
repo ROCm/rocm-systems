@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include "rocjitsu/vm/amdgpu/gpu_backing_range.h"
+
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device.h"
 #include "simdojo/components/pci_bar_address_decoder.h"
@@ -34,9 +36,12 @@ public:
   VfioQuiesceWake(const VfioQuiesceWake &) = delete;
   VfioQuiesceWake &operator=(const VfioQuiesceWake &) = delete;
   [[nodiscard]] int fd() const noexcept { return fd_; }
-  void notify() const noexcept;
+  void set_waiting(bool waiting) noexcept;
+  void notify_if_waiting() noexcept;
 
 private:
+  std::mutex mutex_;
+  bool waiting_ = false;
   int fd_ = -1;
 };
 
@@ -98,6 +103,11 @@ public:
     std::size_t length = 0;
     std::shared_ptr<std::byte> mapped_bytes;
     std::shared_ptr<amdgpu::VmTransferEffectGate> effect_gate;
+
+    [[nodiscard]] amdgpu::GpuBackingRange retain_backing_range() const noexcept {
+      return {owner_gpu_id, simdojo::RetainedMemoryRange::from_mapping(mapped_bytes, backing_id,
+                                                                       backing_offset, length)};
+    }
   };
 
   enum class PeerKind : uint8_t {
@@ -192,9 +202,6 @@ private:
   // An unmapped or route-denied peer IOVA remains known for its requester's
   // session. A stale GPU PTE must not reinterpret it as ordinary RAM.
   std::map<SessionKey, std::map<uint64_t, uint64_t>> known_peer_ranges_;
-  // If retaining a denied range fails, refuse every copy until this session
-  // retires: VFIO-user cannot reject the DMA_MAP callback after the fact.
-  std::vector<bool> failed_peer_range_records_;
   std::shared_ptr<AdmissionLifetime> admission_lifetime_;
 };
 
