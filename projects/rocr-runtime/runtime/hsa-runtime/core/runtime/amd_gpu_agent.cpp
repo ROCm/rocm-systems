@@ -2463,14 +2463,19 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
         return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
       wait_deps.reserve(1);
       signal_deps.reserve(1);
-      // Submitted commands may still touch the chain; from here it is leaked on any failure.
+      // Submitted commands may still touch the chain, so it is leaked on failures after the wait.
       chain = {wait_done.release(), op_done.release(), chain_done.release()};
       op.completion_signal = core::Signal::Convert(chain[1]);
     }
     if (has_wait) {
       status = ws_blit->SubmitMemoryWait(op.wait.addr, op.wait.function, op.wait.value,
                                          op.wait.mask, dep_signals, *chain[0]);
-      if (status != HSA_STATUS_SUCCESS) return status;
+      if (status != HSA_STATUS_SUCCESS) {
+        // Nothing reached the ring yet.
+        for (core::Signal* sig : chain)
+          if (sig) sig->DestroySignal();
+        return status;
+      }
       wait_deps.push_back(chain[0]);
       op_deps = &wait_deps;
     }
