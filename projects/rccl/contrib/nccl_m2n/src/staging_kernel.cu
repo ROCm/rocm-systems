@@ -899,7 +899,8 @@ __device__ __forceinline__ void pipe_copy_aligned(char* dst, const char* src, si
 
 __device__ __forceinline__ void pipe_copy_pack_layout(char* dst_staging, const char* src_user_buffer,
                                                       const StagingPipeCopyLayout& layout, size_t byte_start,
-                                                      size_t num_bytes, int warp_group_threads, int thread_in_group) {
+                                                      size_t num_bytes, int warp_group_threads, int thread_in_group,
+                                                      bool ilp) {
   const size_t inner = layout.innerSize;
   size_t first_iter = byte_start / inner;
   size_t first_offset = byte_start % inner;
@@ -913,7 +914,7 @@ __device__ __forceinline__ void pipe_copy_pack_layout(char* dst_staging, const c
     size_t avail = inner - iter_start;
     size_t iter_bytes = pipe_min_size(avail, bytes_remaining);
     staging_memcpy(dst_staging + dst_write_offset, src_user_buffer + src_offset + iter_start, iter_bytes,
-                   warp_group_threads, thread_in_group);
+                   warp_group_threads, thread_in_group, ilp);
     dst_write_offset += iter_bytes;
     bytes_remaining -= iter_bytes;
     iter++;
@@ -922,7 +923,8 @@ __device__ __forceinline__ void pipe_copy_pack_layout(char* dst_staging, const c
 
 __device__ __forceinline__ void pipe_copy_unpack_layout(char* dst_user_buffer, const char* src_staging,
                                                         const StagingPipeCopyLayout& layout, size_t byte_start,
-                                                        size_t num_bytes, int warp_group_threads, int thread_in_group) {
+                                                        size_t num_bytes, int warp_group_threads, int thread_in_group,
+                                                        bool ilp) {
   const size_t inner = layout.innerSize;
   size_t first_iter = byte_start / inner;
   size_t first_offset = byte_start % inner;
@@ -936,7 +938,7 @@ __device__ __forceinline__ void pipe_copy_unpack_layout(char* dst_user_buffer, c
     size_t avail = inner - iter_start;
     size_t iter_bytes = pipe_min_size(avail, bytes_remaining);
     staging_memcpy(dst_user_buffer + dst_offset + iter_start, src_staging + src_read_offset, iter_bytes,
-                   warp_group_threads, thread_in_group);
+                   warp_group_threads, thread_in_group, ilp);
     src_read_offset += iter_bytes;
     bytes_remaining -= iter_bytes;
     iter++;
@@ -1004,7 +1006,7 @@ __device__ __forceinline__ void pipe_copy_unpack_layout_parallel(char* dst_user_
 template <bool Pack>
 __device__ __forceinline__ void pipe_copy_layout_warp(char* staging, char* user, const StagingPipeCopyLayout& layout,
                                                       size_t byte_start, size_t num_bytes, int warp_group_threads,
-                                                      int thread_in_group) {
+                                                      int thread_in_group, bool ilp) {
   const size_t inner = layout.innerSize;
   const size_t first_iter = byte_start / inner;
   const size_t last_byte = byte_start + num_bytes;
@@ -1021,9 +1023,9 @@ __device__ __forceinline__ void pipe_copy_layout_warp(char* staging, char* user,
     char* staging_ptr = staging + (iter_byte_start + copy_start - byte_start);
     char* user_ptr = user + user_offset + copy_start;
     if (Pack) {
-      staging_memcpy(staging_ptr, user_ptr, copy_end - copy_start, STAGING_WARP_SIZE, lane);
+      staging_memcpy(staging_ptr, user_ptr, copy_end - copy_start, STAGING_WARP_SIZE, lane, ilp);
     } else {
-      staging_memcpy(user_ptr, staging_ptr, copy_end - copy_start, STAGING_WARP_SIZE, lane);
+      staging_memcpy(user_ptr, staging_ptr, copy_end - copy_start, STAGING_WARP_SIZE, lane, ilp);
     }
   }
 }
@@ -1037,29 +1039,30 @@ __device__ __forceinline__ bool pipe_use_warp_per_run(const StagingPipeCopyLayou
 
 __device__ __forceinline__ void pipe_pack_chunk(char* staging_dst, const char* user_src,
                                                 const StagingPipeCopyLayout& layout, size_t byte_start, size_t bytes,
-                                                int threads, int thread_in_group) {
+                                                int threads, int thread_in_group, bool ilp) {
   if (layout.isContiguous) {
-    staging_copy_contig(staging_dst, user_src + layout.baseOffset + byte_start, bytes, threads, thread_in_group);
+    staging_copy_contig(staging_dst, user_src + layout.baseOffset + byte_start, bytes, threads, thread_in_group, ilp);
   } else if (layout.innerSize < PIPE_THREAD_PER_RUN_MAX_BYTES) {
     pipe_copy_pack_layout_parallel(staging_dst, user_src, layout, byte_start, bytes, threads, thread_in_group);
   } else if (pipe_use_warp_per_run(layout, bytes, threads)) {
-    pipe_copy_layout_warp<true>(staging_dst, (char*)user_src, layout, byte_start, bytes, threads, thread_in_group);
+    pipe_copy_layout_warp<true>(staging_dst, (char*)user_src, layout, byte_start, bytes, threads, thread_in_group, ilp);
   } else {
-    pipe_copy_pack_layout(staging_dst, user_src, layout, byte_start, bytes, threads, thread_in_group);
+    pipe_copy_pack_layout(staging_dst, user_src, layout, byte_start, bytes, threads, thread_in_group, ilp);
   }
 }
 
 __device__ __forceinline__ void pipe_unpack_chunk(char* user_dst, const char* staging_src,
                                                   const StagingPipeCopyLayout& layout, size_t byte_start, size_t bytes,
-                                                  int threads, int thread_in_group) {
+                                                  int threads, int thread_in_group, bool ilp) {
   if (layout.isContiguous) {
-    staging_copy_contig(user_dst + layout.baseOffset + byte_start, staging_src, bytes, threads, thread_in_group);
+    staging_copy_contig(user_dst + layout.baseOffset + byte_start, staging_src, bytes, threads, thread_in_group, ilp);
   } else if (layout.innerSize < PIPE_THREAD_PER_RUN_MAX_BYTES) {
     pipe_copy_unpack_layout_parallel(user_dst, staging_src, layout, byte_start, bytes, threads, thread_in_group);
   } else if (pipe_use_warp_per_run(layout, bytes, threads)) {
-    pipe_copy_layout_warp<false>((char*)staging_src, user_dst, layout, byte_start, bytes, threads, thread_in_group);
+    pipe_copy_layout_warp<false>((char*)staging_src, user_dst, layout, byte_start, bytes, threads, thread_in_group,
+                                 ilp);
   } else {
-    pipe_copy_unpack_layout(user_dst, staging_src, layout, byte_start, bytes, threads, thread_in_group);
+    pipe_copy_unpack_layout(user_dst, staging_src, layout, byte_start, bytes, threads, thread_in_group, ilp);
   }
 }
 
@@ -1228,7 +1231,7 @@ __global__ __launch_bounds__(pipeTrainerThreads(STAGING_WARP_SIZE), 1) void Stag
         size_t this_bytes = pipe_min_size(chunkSize, remaining);
         const StagingPipeCopyLayout& target_layout = pipe_plan->rdmaTargetLayouts[channel_id][target.copyLayoutIndex];
         pipe_pack_chunk(staging_dst, user_src, target_layout, byte_start, this_bytes, PIPE_TRAINER_PACK_THREADS,
-                        thread_in_group);
+                        thread_in_group, (call.noCopyIlpMask & STAGING_PIPE_COPY_SITE_TRAINER_PACK) == 0);
         barrier_sync_subset(PIPE_TRAINER_PACK_BARRIER_ID, PIPE_TRAINER_PACK_THREADS);
         if (is_root_warp && lane_id == 0) {
           rdma_signal(target_gin, target_world, rdma_region, fc);
@@ -1580,7 +1583,8 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
             const StagingPipeCopyLayout& source_layout =
               pipe_plan->rdmaSourceLayouts[channel_id][source.copyLayoutIndex];
             pipe_unpack_chunk(user_dst, staging_src, source_layout, cur_desc.byte_start, cur_desc.bytes,
-                              PIPE_GENERATOR_UNPACK_THREADS, unpack_thread);
+                              PIPE_GENERATOR_UNPACK_THREADS, unpack_thread,
+                              (call.noCopyIlpMask & STAGING_PIPE_COPY_SITE_RDMA_UNPACK) == 0);
             /* Do not advance q_done until the full unpack group has consumed the slot. */
             barrier_sync_subset(PIPE_GENERATOR_UNPACK_BARRIER_ID, PIPE_GENERATOR_UNPACK_THREADS);
             if (is_unpack_leader) {
@@ -1759,7 +1763,8 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
             const StagingPipeCopyLayout& source_layout =
               pipe_plan->lsaSourceLayouts[channel_id][source.copyLayoutIndex];
             pipe_unpack_chunk(user_dst, tile_src, source_layout, cur_desc.byte_start, cur_desc.bytes,
-                              PIPE_GENERATOR_UNPACK_THREADS, unpack_thread);
+                              PIPE_GENERATOR_UNPACK_THREADS, unpack_thread,
+                              (call.noCopyIlpMask & STAGING_PIPE_COPY_SITE_LSA_UNPACK) == 0);
             const int last_tile = cur_desc.last_tile;
             /* Keep the tile queued until the full unpack group has consumed it. */
             barrier_sync_subset(PIPE_GENERATOR_UNPACK_BARRIER_ID, PIPE_GENERATOR_UNPACK_THREADS);

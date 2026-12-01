@@ -2984,6 +2984,7 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
         (desc.maxEdgeBytes > 0 && pipeChunkSize > 0) ? (1 + (desc.maxEdgeBytes - 1) / pipeChunkSize) : 0;
       pipeCall.splitComm = false;
       pipeCall.hasLocalFanout = desc.hasLocalFanout;
+      pipeCall.noCopyIlpMask = reshardGetPipeNoCopyIlpMask();
       pipeCall.splitCommBContextBase = 0;
       pipeCall.splitCommBContextCount = 0;
     } else {
