@@ -7922,8 +7922,8 @@ TEST_F(P2pProxyCeMicrotestIsolated, ProxyConnect_StreamCreateFails_Propagates)
     });
 }
 
-// On architectures that share the CE copy stream, every connection of a proxy uses one non-blocking
-// stream, created by the first connect and destroyed with the last connection.
+// Every connection of a proxy uses one non-blocking CE copy stream, created by the first connect and
+// destroyed with the last connection, on every architecture (AICOMRCCL-4050), not only gfx1250.
 TEST_F(P2pProxyCeMicrotestIsolated, ProxyConnect_SharedStream_LivesUntilTheLastConnectionIsFreed)
 {
     RUN_ISOLATED_TEST("P2p_ProxyConnect_SharedStream_LivesUntilTheLastConnectionIsFreed", []() {
@@ -7947,26 +7947,30 @@ TEST_F(P2pProxyCeMicrotestIsolated, ProxyConnect_SharedStream_LivesUntilTheLastC
             return hipSuccess;
         });
 
-        ncclProxyState state{};
-        state.cudaArch = 1250;
-        ncclProxyConnection conns[2]{};
-        char fifoStorage = 0;
-        char* fifo = &fifoStorage;
-        for (auto& conn : conns) {
-            conn.needsProxyProgress = 1;
-            conn.transportResources = std::calloc(1, sizeof(p2pShmProxyInfo));
-            int done = 0;
-            ASSERT_EQ(p2pTransport.send.proxyConnect(&conn, &state, &fifo, sizeof(void*), nullptr, 0, &done),
-                      ncclSuccess);
-            EXPECT_EQ(static_cast<p2pShmProxyInfo*>(conn.transportResources)->stream, shared);
-        }
-        EXPECT_EQ(creates, 1);
+        for (int cudaArch : {942, 950, 1250, 1200}) {
+            SCOPED_TRACE(testing::Message() << "cudaArch=" << cudaArch);
+            creates = destroys = 0;
+            ncclProxyState state{};
+            state.cudaArch = cudaArch;
+            ncclProxyConnection conns[2]{};
+            char fifoStorage = 0;
+            char* fifo = &fifoStorage;
+            for (auto& conn : conns) {
+                conn.needsProxyProgress = 1;
+                conn.transportResources = std::calloc(1, sizeof(p2pShmProxyInfo));
+                int done = 0;
+                ASSERT_EQ(p2pTransport.send.proxyConnect(&conn, &state, &fifo, sizeof(void*), nullptr, 0, &done),
+                          ncclSuccess);
+                EXPECT_EQ(static_cast<p2pShmProxyInfo*>(conn.transportResources)->stream, shared);
+            }
+            EXPECT_EQ(creates, 1);
 
-        ASSERT_EQ(p2pTransport.send.proxyFree(&conns[0], &state), ncclSuccess);
-        EXPECT_EQ(destroys, 0) << "another connection still uses the stream";
-        ASSERT_EQ(p2pTransport.send.proxyFree(&conns[1], &state), ncclSuccess);
-        EXPECT_EQ(destroys, 1);
-        EXPECT_EQ(state.p2pCeStream, nullptr);
+            ASSERT_EQ(p2pTransport.send.proxyFree(&conns[0], &state), ncclSuccess);
+            EXPECT_EQ(destroys, 0) << "another connection still uses the stream";
+            ASSERT_EQ(p2pTransport.send.proxyFree(&conns[1], &state), ncclSuccess);
+            EXPECT_EQ(destroys, 1);
+            EXPECT_EQ(state.p2pCeStream, nullptr);
+        }
         rcclShutdownFlag().store(false, std::memory_order_release);
     });
 }
