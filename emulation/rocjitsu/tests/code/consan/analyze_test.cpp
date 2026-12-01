@@ -336,14 +336,17 @@ TEST_F(ConSanAnalysis, DualStoreCollisionsIncludeDifferentOrdinalsOfOneOccurrenc
   EXPECT_NE(rendered.find("\"second\":"), std::string::npos);
 }
 
-TEST_F(ConSanAnalysis, DualStrideOffsetsDoNotTruncateOrInvalidateTheOtherValidRange) {
+TEST_F(ConSanAnalysis, InvalidFirstStride64RangeRetainsTheSecondValidConflict) {
   Manifest &manifest = test::manifest(capture_.header);
   manifest.sites[0].width = 8;
+  manifest.sites[1].width = 8;
+  // Ordinal 0 starts at 65656, which would alias byte 120 if narrowed to 16 bits.
+  // Ordinal 1 ends exactly at the fixture's 128-byte LDS extent.
   manifest.sites[0].lds_ranges = {
-      .shape = LdsRangeShape::DualStride64, .offset0 = 0, .offset1 = 255};
-  EXPECT_EQ(manifest.sites[0].lds_ranges.byte_offset(1, 8), 130560u);
-  access(0, 0, 1, 16);
-  access(1, 1, 1, 16);
+      .shape = LdsRangeShape::DualStride64, .offset0 = 128, .offset1 = 0};
+  EXPECT_EQ(manifest.sites[0].lds_ranges.byte_offset(0, 8), 65536u);
+  access(0, 0, 1, 120);
+  access(1, 1, 1, 120);
   const FailureOr<LdsRaceResult> result = analyze();
   ASSERT_TRUE(result.succeeded()) << error_.message();
   const LdsRaceExecutionResult &execution = result.value().executions.front();
@@ -351,6 +354,13 @@ TEST_F(ConSanAnalysis, DualStrideOffsetsDoNotTruncateOrInvalidateTheOtherValidRa
   EXPECT_EQ(execution.rejected_records, 1u);
   EXPECT_EQ(execution.valid_observations, 2u);
   EXPECT_EQ(execution.cross_wave_pairs, 1u);
+  ASSERT_EQ(execution.cross_wave_examples.size(), 1u);
+  const LdsRaceFinding &finding = execution.cross_wave_examples.front();
+  const LdsRaceParticipant &dual = finding.first.site == 0 ? finding.first : finding.second;
+  EXPECT_EQ(dual.site, 0u);
+  EXPECT_EQ(dual.range_id, 1u);
+  EXPECT_EQ(dual.offset, 120u);
+  EXPECT_EQ(dual.width, 8u);
 }
 
 TEST_F(ConSanAnalysis, DualCoincidentOffsetsFollowTheConcreteTargetSemantics) {
