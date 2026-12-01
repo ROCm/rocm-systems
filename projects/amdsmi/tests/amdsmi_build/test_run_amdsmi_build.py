@@ -255,7 +255,7 @@ class SummarizeTests(unittest.TestCase):
             self.assertIn("unit test (exit 1)", summary.read_text())
 
 
-class SkipVerifyTests(unittest.TestCase):
+class VerifyModeTests(unittest.TestCase):
     PROJECT_DIR = Path(__file__).resolve().parents[2]
 
     def _parse(self, *extra):
@@ -273,15 +273,21 @@ class SkipVerifyTests(unittest.TestCase):
         with mock.patch.object(sys, "argv", argv):
             return rab.parse_args()
 
-    def test_flag_defaults_to_off_and_turns_on(self):
-        self.assertFalse(self._parse().skip_verify)
-        self.assertTrue(self._parse("--skip-verify").skip_verify)
+    def test_mode_defaults_to_auto(self):
+        self.assertEqual(self._parse().verify_mode, "auto")
 
-    def _install(self, skip_verify):
+    def test_mode_can_be_chosen(self):
+        self.assertEqual(self._parse("--verify-mode", "full").verify_mode, "full")
+        self.assertEqual(self._parse("--verify-mode", "no-gpu").verify_mode, "no-gpu")
+
+    def test_skip_verify_is_the_same_as_no_gpu(self):
+        self.assertEqual(self._parse("--skip-verify").verify_mode, "no-gpu")
+
+    def _install(self, mode, ldd_output="libc.so.6 => /lib/libc.so.6\n"):
         """Run install_package with the commands recorded, not run, and with the
-        /opt/rocm and /usr paths pointed at a temp tree that holds a fake amd-smi,
-        so the symlink step runs for real inside the temp tree. Returns the
-        recorded commands, the rooted amd-smi path and the rooted symlink path."""
+        /opt/rocm and /usr paths pointed at a temp tree that holds a fake amd-smi and
+        libamd_smi.so, so the symlink step runs for real inside the temp tree. Returns
+        the recorded commands, the rooted amd-smi path and whether it was linked."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
 
@@ -291,17 +297,23 @@ class SkipVerifyTests(unittest.TestCase):
             rocm_binary = rooted("/opt/rocm/bin/amd-smi")
             rocm_binary.parent.mkdir(parents=True)
             rocm_binary.write_text("#!/usr/bin/env python3\n")
+            lib = rooted("/opt/rocm/lib/libamd_smi.so")
+            lib.parent.mkdir(parents=True)
+            lib.write_text("")
             cfg = SimpleNamespace(
                 package_manager="apt",
                 refresh_apt=False,
                 retries=1,
                 log_dir=root / "logs",
-                skip_verify=skip_verify,
+                verify_mode=mode,
             )
             commands = []
 
             def fake_run(cmd, name, **_kwargs):
                 commands.append([str(part) for part in cmd])
+                log = root / f"{len(commands)}.log"
+                log.write_text(ldd_output if cmd[0] == "ldd" else "")
+                return log
 
             with mock.patch.object(rab, "run_command", fake_run), mock.patch.object(
                 rab, "Path", rooted
@@ -312,37 +324,99 @@ class SkipVerifyTests(unittest.TestCase):
         return commands, str(rocm_binary), linked
 
     @staticmethod
-    def _verify_commands(commands, rocm_binary):
-        """The commands that check the install: amd-smi version, and the Python
-        import and amdsmi_init check."""
+    def _needs_driver(commands, rocm_binary):
+        """The commands that need the amdgpu driver: amd-smi version, and the Python
+        check that calls amdsmi_init."""
         return [
             cmd
             for cmd in commands
             if cmd == [rocm_binary, "version"] or any("amdsmi_init" in part for part in cmd)
         ]
 
-    def test_skip_verify_skips_only_the_driver_checks(self):
-        commands, rocm_binary, _ = self._install(skip_verify=True)
-        self.assertEqual(commands[0][:2], ["apt", "install"])
-        # No `amd-smi version` and no amdsmi_init call: both need the driver.
-        verify = self._verify_commands(commands, rocm_binary)
-        self.assertEqual(verify, [])
-        # The import check still runs, so a package that does not import is caught.
-        imports = [cmd for cmd in commands[1:] if "-c" in cmd and "import amdsmi" in cmd[-1]]
-        self.assertEqual(len(imports), 1)
-        self.assertEqual(len(commands), 2)
+    def test_full_mode_runs_the_driver_checks(self):
+        commands, rocm_binary, _ = self._install("full")
+        needs_driver = self._needs_driver(commands, rocm_binary)
+        self.assertIn([rocm_binary, "version"], needs_driver)
+        self.assertEqual(len(needs_driver), 2)
 
-    def test_verification_still_runs_by_default(self):
-        commands, rocm_binary, _ = self._install(skip_verify=False)
-        verify = self._verify_commands(commands, rocm_binary)
-        self.assertIn([rocm_binary, "version"], verify)
-        self.assertTrue(any("amdsmi_init" in part for cmd in verify for part in cmd))
+    def test_no_gpu_mode_checks_without_the_driver(self):
+        commands, rocm_binary, _ = self._install("no-gpu")
+        self.assertEqual(self._needs_driver(commands, rocm_binary), [])
+        self.assertEqual([cmd[0] for cmd in commands[1:2]], ["ldd"])
+        self.assertIn([rocm_binary, "--help"], commands)
+        self.assertTrue(any(cmd[1:2] == ["-c"] and "import amdsmi" in cmd[-1] for cmd in commands))
 
-    def test_amd_smi_is_linked_with_and_without_the_flag(self):
-        for skip_verify in (True, False):
-            with self.subTest(skip_verify=skip_verify):
-                _, _, linked = self._install(skip_verify=skip_verify)
+    def test_no_gpu_mode_fails_on_a_missing_library_dependency(self):
+        with self.assertRaises(rab.CommandError):
+            self._install("no-gpu", ldd_output="libgone.so.1 => not found\n")
+
+    def test_auto_mode_follows_the_hardware(self):
+        for has_gpu, expected in ((True, "full"), (False, "no-gpu")):
+            with self.subTest(has_gpu=has_gpu):
+                with mock.patch.object(rab, "host_has_amd_gpu", return_value=has_gpu):
+                    self.assertEqual(rab.resolve_verify_mode("auto"), expected)
+        self.assertEqual(rab.resolve_verify_mode("full"), "full")
+        self.assertEqual(rab.resolve_verify_mode("no-gpu"), "no-gpu")
+
+    def test_auto_mode_picks_the_checks_from_the_hardware(self):
+        for has_gpu, driver_checks in ((True, 2), (False, 0)):
+            with self.subTest(has_gpu=has_gpu), mock.patch.object(
+                rab, "host_has_amd_gpu", return_value=has_gpu
+            ):
+                commands, rocm_binary, _ = self._install("auto")
+                self.assertEqual(len(self._needs_driver(commands, rocm_binary)), driver_checks)
+
+    def test_amd_smi_is_linked_in_every_mode(self):
+        for mode in ("full", "no-gpu"):
+            with self.subTest(mode=mode):
+                _, _, linked = self._install(mode)
                 self.assertTrue(linked)
+
+
+class HostHasAmdGpuTests(unittest.TestCase):
+    """host_has_amd_gpu over a fake /sys/bus/pci/devices."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.devices = self.root / "devices"
+        self.devices.mkdir()
+
+    def _add(self, bdf, vendor, pci_class, driver=""):
+        dev = self.devices / bdf
+        dev.mkdir()
+        (dev / "vendor").write_text(vendor + "\n")
+        (dev / "class").write_text(pci_class + "\n")
+        if driver:
+            (dev / "driver").symlink_to(self.root / "drivers" / driver)
+
+    def test_a_display_class_gpu_counts(self):
+        self._add("0000:03:00.0", "0x1002", "0x030000")
+        self.assertTrue(rab.host_has_amd_gpu(self.devices))
+
+    def test_a_processing_accelerator_counts(self):
+        self._add("0001:01:00.0", "0x1002", "0x120000")
+        self.assertTrue(rab.host_has_amd_gpu(self.devices))
+
+    def test_a_gpu_with_the_amdgpu_driver_counts(self):
+        self._add("0000:05:00.0", "0x1002", "0x120000", "amdgpu")
+        self.assertTrue(rab.host_has_amd_gpu(self.devices))
+
+    def test_a_passed_through_gpu_does_not_count(self):
+        self._add("0000:06:00.0", "0x1002", "0x120000", "vfio-pci")
+        self.assertFalse(rab.host_has_amd_gpu(self.devices))
+
+    def test_other_amd_and_non_amd_devices_do_not_count(self):
+        self._add("0000:03:00.1", "0x1002", "0x040300")  # the GPU's audio function
+        self._add("0000:00:18.0", "0x1022", "0x060000")  # a CPU host bridge
+        self._add("0000:04:00.0", "0x10de", "0x030000")  # another vendor's display
+        self.assertFalse(rab.host_has_amd_gpu(self.devices))
+
+    def test_unreadable_entries_and_missing_sysfs_are_skipped(self):
+        self._add("0000:09:00.0", "garbage", "0x120000")
+        self.assertFalse(rab.host_has_amd_gpu(self.devices))
+        self.assertFalse(rab.host_has_amd_gpu(self.root / "absent"))
 
 
 if __name__ == "__main__":
