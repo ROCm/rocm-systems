@@ -85,7 +85,7 @@ read_uri(const target_memory& memory,
     {
         const uint64_t page_remaining = 4096 - (current & 0xfff);
         const size_t   chunk          = static_cast<size_t>(
-            std::min<uint64_t>({256, page_remaining, max_uri_size - output.size()}));
+            std::min({uint64_t{256}, page_remaining, uint64_t{max_uri_size - output.size()}}));
         char buffer[256] = {};
         if(!memory.read(current, buffer, chunk)) return uri_result::error;
         const void*  nul    = std::memchr(buffer, '\0', chunk);

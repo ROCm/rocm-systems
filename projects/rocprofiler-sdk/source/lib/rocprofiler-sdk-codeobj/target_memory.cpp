@@ -36,18 +36,31 @@
 
 namespace rocprofiler::codeobj
 {
+namespace
+{
+void*
+remote_address(uint64_t address)
+{
+    // Supported Linux ABIs use the same flat representation for uintptr_t and remote addresses.
+    static_assert(sizeof(void*) == sizeof(uintptr_t));
+    const auto value = static_cast<uintptr_t>(address);
+    void*      ptr   = nullptr;
+    std::memcpy(&ptr, &value, sizeof(ptr));
+    return ptr;
+}
+}  // namespace
+
 const char*
 errno_text(int error, char* buffer, size_t size)
 {
-    auto result = ::strerror_r(error, buffer, size);
-    if constexpr(std::is_same_v<decltype(result), int>)
-    {
-        if(result == 0) return buffer;
-    }
-    else
-    {
-        if(result != nullptr) return result;
-    }
+    // Generic lambda instantiates only the branch for the active XSI (int) or GNU (char*) API.
+    const char* text = [buffer](auto result) -> const char* {
+        if constexpr(std::is_same_v<decltype(result), int>)
+            return result == 0 ? buffer : nullptr;
+        else
+            return result;
+    }(::strerror_r(error, buffer, size));
+    if(text != nullptr) return text;
     (void) std::snprintf(buffer, size, "errno %d", error);
     return buffer;
 }
@@ -132,8 +145,7 @@ target_memory::read(uint64_t address, void* output, size_t size) const
     while(done < size)
     {
         iovec   local  = {bytes + done, size - done};
-        iovec   remote = {reinterpret_cast<void*>(static_cast<uintptr_t>(address + done)),
-                          size - done};
+        iovec   remote = {remote_address(address + done), size - done};
         ssize_t result;
         do
         {
@@ -181,7 +193,7 @@ target_memory::readv(const memory_region* regions, size_t count) const
             return false;
         }
         local[i]  = {region.output, region.size};
-        remote[i] = {reinterpret_cast<void*>(static_cast<uintptr_t>(region.address)), region.size};
+        remote[i] = {remote_address(region.address), region.size};
         total += region.size;
     }
 

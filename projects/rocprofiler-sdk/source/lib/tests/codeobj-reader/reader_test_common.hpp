@@ -176,7 +176,7 @@ public:
         (void) ::unlink(file_path_.c_str());
     }
 
-    target_fixture(const target_fixture&)            = delete;
+    target_fixture(const target_fixture&) = delete;
     target_fixture& operator=(const target_fixture&) = delete;
 
     pid_t              pid() const { return child_; }
