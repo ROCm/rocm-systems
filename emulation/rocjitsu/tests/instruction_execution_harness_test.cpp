@@ -7733,15 +7733,32 @@ TEST(Gfx1250CvtF16Test, PackedStochasticConversionsUseSeparateSeedHalves) {
     std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
     ASSERT_NE(inst, nullptr);
     SCOPED_TRACE(inst->mnemonic());
-    auto check = [&](uint32_t src0, uint32_t src1, uint32_t seed, uint32_t expected) {
+    auto execute = [&](uint32_t src0, uint32_t src1, uint32_t seed) {
       cu->write_vgpr(vb + 5, 0, src0);
       cu->write_vgpr(vb + 6, 0, src1);
       cu->write_vgpr(vb + 7, 0, seed);
       ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+    };
+    auto check = [&](uint32_t src0, uint32_t src1, uint32_t seed, uint32_t expected) {
+      ASSERT_NO_FATAL_FAILURE(execute(src0, src1, seed));
       EXPECT_EQ(cu->read_vgpr(vb + 2, 0), expected) << "seed " << seed;
     };
 
     wf->set_mode_raw(0);
+    // Test the entire CTS seed sweep without requiring a particular distribution.
+    std::array<unsigned, 2> seen{};
+    for (uint32_t i = 0; i < 256; ++i) {
+      const auto seed = 0x10000u * (i + 1) + 0x9e3779b9u * i;
+      ASSERT_NO_FATAL_FAILURE(execute(format_case.midpoint, format_case.midpoint, seed));
+      const auto result = cu->read_vgpr(vb + 2, 0);
+      for (size_t component = 0; component < seen.size(); ++component) {
+        const uint32_t bits = uint16_t(result >> (16 * component));
+        ASSERT_GE(bits, format_case.one) << seed;
+        ASSERT_LE(bits, uint32_t(format_case.one) + 1) << seed;
+        seen[component] |= 1u << (bits - format_case.one);
+      }
+    }
+    EXPECT_EQ(seen, (std::array{3u, 3u}));
     check(format_case.midpoint, format_case.midpoint, pack16(format_case.round_up_seed, 0),
           pack16(format_case.one + 1, format_case.one));
     check(format_case.midpoint, format_case.midpoint, pack16(0, format_case.round_up_seed),
@@ -8933,6 +8950,60 @@ TEST(Cdna4GprIdxTest, WideConversionIndexesResolvedBaseBeforeDwordOffsets) {
   }
 }
 
+TEST(Gfx1250CvtFp8Test, StochasticBytePacksPreservePreviouslyWrittenBytes) {
+  amdgpu::GpuMemory memory("gfx1250_sr_byte_memory");
+  amdgpu::L2Cache l2("gfx1250_sr_byte_l2");
+  amdgpu::ComputeUnitCore::Config cfg{};
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
+  cfg.num_wf_slots = 1;
+  cfg.sgprs_per_wf = 106;
+  cfg.vgprs_per_wf = 32;
+  cfg.lds_size_kb = 64;
+  Gfx1250MemoryTestCu cu("gfx1250_sr_byte", cfg, &memory, &l2);
+  auto *wf = cu.dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(1);
+  auto decoder = Decoder::create(cfg.arch);
+  ASSERT_NE(decoder, nullptr);
+  const auto vb = wf->vgpr_alloc().base;
+  // v_cvt_sr_{fp8,bf8}_{f32,f16} v2, v5[.l], v6 byte_sel:n.
+  constexpr struct {
+    uint32_t instruction, expected;
+    bool half;
+  } formats[] = {{0xd76b0002, 0x4430c038, false},
+                 {0xd76c0002, 0x4238c03c, false},
+                 {0xd7740002, 0x4430c038, true},
+                 {0xd7750002, 0x4238c03c, true}};
+  constexpr std::array inputs{1.0f, -2.0f, 0.5f, 3.0f};
+  for (auto [instruction, expected, half] : formats) {
+    SCOPED_TRACE(instruction);
+    for (uint32_t initial : {0u, 0xaabbccddu}) {
+      cu.write_vgpr(vb + 2, 0, initial);
+      for (uint32_t byte = 0; byte < inputs.size(); ++byte) {
+        const uint32_t words[] = {instruction | (byte << 13), 0x02020d05};
+        std::unique_ptr<Instruction> inst(decode_valid(*decoder, words));
+        ASSERT_NE(inst, nullptr);
+        cu.write_vgpr(vb + 5, 0,
+                      half ? util::f32_to_f16(inputs[byte])
+                           : std::bit_cast<uint32_t>(inputs[byte]));
+        cu.write_vgpr(vb + 6, 0, (byte + 1) * 0x111);
+        ASSERT_TRUE(cu.execute_instruction(inst.get(), *wf).succeeded());
+        const uint32_t mask = UINT32_MAX >> (24 - 8 * byte);
+        EXPECT_EQ(cu.read_vgpr(vb + 2, 0), (initial & ~mask) | (expected & mask)) << byte;
+      }
+    }
+  }
+  const uint32_t preserve_words[] = {0xd76b4002, 0x02020d05};
+  std::unique_ptr<Instruction> preserve(decode_valid(*decoder, preserve_words));
+  ASSERT_NE(preserve, nullptr);
+  cu.write_vgpr(vb + 2, 0, 0xaabbccdd);
+  cu.write_vgpr(vb + 5, 0, std::bit_cast<uint32_t>(3.0f));
+  cu.write_vgpr(vb + 6, 0, 0x9999);
+  ASSERT_TRUE(cu.execute_instruction(preserve.get(), *wf).succeeded());
+  EXPECT_EQ(cu.read_vgpr(vb + 2, 0), 0xaa44ccdd);
+  wf->halt();
+}
+
 TEST(Gfx1250CvtFp8Test, E5M3ClampSelectsUnsignedFp8Format) {
   amdgpu::GpuMemory gpu_mem("gfx1250_cvt_fp8_e5m3_mem");
   amdgpu::L2Cache l2("gfx1250_cvt_fp8_e5m3_l2");
@@ -9021,8 +9092,10 @@ TEST(Gfx1250CvtFp8Test, E5M3ClampSelectsUnsignedFp8Format) {
     return exponent == 0 ? std::ldexp(float(mantissa), -17)
                          : std::ldexp(float(8 + mantissa), exponent - 18);
   };
-  for (uint32_t selector = 0; selector < 4; ++selector) {
-    const uint32_t words[] = {0xd5ec8001U | (selector << 10), 0x00000100U};
+  // v_cvt_f32_fp8_e64 v1, v0 byte_sel:0..3 clamp.
+  constexpr std::array decode_headers{0xd5ec8001U, 0xd5ec9001U, 0xd5ec8801U, 0xd5ec9801U};
+  for (uint32_t selector = 0; selector < decode_headers.size(); ++selector) {
+    const uint32_t words[] = {decode_headers[selector], 0x02010100U};
     std::unique_ptr<Instruction> inst(decode_valid(*decoder, words));
     ASSERT_NE(inst, nullptr);
     for (uint32_t byte = 0; byte < 256; ++byte) {
