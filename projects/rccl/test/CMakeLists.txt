@@ -54,8 +54,8 @@ if(BUILD_TESTS)
   )
 
   # The kernel-count leak guards, the __hip_atomic_* poison probe
-  # (src/include/test_poison_hip_atomics.py) and the LL peer-pointer ISA guard
-  # (test/test_symk_peer_pointer_isa.py) are intentionally NOT registered as
+  # (src/include/test_poison_hip_atomics.py) and the kernel ISA count guards
+  # (test/isa_counts/test_isa_counts.py) are intentionally NOT registered as
   # ctest cases here: nothing in RCCL CI runs `ctest`, so an add_test() would
   # never gate. They run in CI via the CPU-only host-test pipeline instead --
   # see test/host/run_host_tests.sh (the `guards` phase, folded into `run`).

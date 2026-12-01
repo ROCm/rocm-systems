@@ -114,6 +114,18 @@ the entries skip, with the reason. `RCCL_ISA_TDM_ROCM_PATH` points them at a TDM
 ROCm, and then a ROCm without TDM fails them, as does `RCCL_ISA_TDM_REQUIRED=1`.
 
 Environment: `RCCL_BUILD_DIR`, `HIPCXX`, `ROCM_PATH`, `RCCL_ISA_TDM_ROCM_PATH`,
-`RCCL_ISA_TDM_REQUIRED`, `RCCL_ISA_JOBS` (parallel compiles)
-and `RCCL_ISA_TEST_KEEP_DIR` (keep sources and `.s` files).
+`RCCL_ISA_TDM_REQUIRED`, `RCCL_ISA_JOBS` (parallel compiles),
+`RCCL_ISA_TEST_KEEP_DIR` (keep sources and `.s` files) and
+`RCCL_ISA_TEST_ALLOW_SKIP=1` (skip instead of fail without a compiler or tree).
 
+## Guards
+
+| File | Entry | Checks | Why bounded |
+|------|-------|--------|-------------|
+| `symk_peer_pointer.json` | `ll_probe_peer_loop` | `max` 0 vector loads and store-draining waits in the probe's LL peer loop | the probe isolates the peer-pointer lookup, so any load is the lookup |
+| | `ll_store_loops` | `max` 7 vector loads per production LL store loop | user data costs up to 3; a lookup that reads memory costs 2 per peer, 16 for 8 unrolled peers |
+| `symk_tdm_deep_loop.json` | `tdm_deep_loop_lds_overlap` | `max` 4 serialized LDS reads in the TmaLD deep loop (tdm) | a value cached across the loop serialized 16 or more; the code before it at most 4 |
+| `symk_ld_occupancy.json` | `ld_occupancy`, `tdm_ld_occupancy` | occupancy `floor` of the LD kernels | occupancy may rise; a lost wave fails |
+
+No guard uses `exact`: counts such as loads per loop or VGPRs move with
+unrelated codegen changes, and exact values would fail on them.

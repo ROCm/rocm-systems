@@ -764,7 +764,7 @@ if(GENERATE_SYM_KERNELS)
   endforeach()
 endif()
 
-# dl_add_fat_object's flags with Release optimization, for test/test_symk_peer_pointer_isa.py, which adds compiler, arch and includes.
+# dl_add_fat_object's flags with Release optimization, for test/isa_counts/isa_counts.py, which adds compiler, arch and includes.
 string(REPLACE ";" "\n" _fo_flags "-DRCCL_DEVICE_LINKER;${_link_def_flags};${DL_RELEASE_OPT_FLAGS};${DL_INHERITED_FLAGS};-std=c++17;-fPIC")
 file(WRITE "${DEVICE_BUILD_DIR}/fat_object_flags.txt" "${_fo_flags}\n")
 

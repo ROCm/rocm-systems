@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "name": "tdm_deep_loop_lds_overlap",
+      "about": "reduceDeep() with EnableTma stages each peer tile into LDS with tensor_load_to_lds and every lane reads it back. The reads overlap only if the inlined kernel leaves registers to keep several in flight: a value cached across the deep loop (e.g. by ncclSymkWorldPointerGetter) serialized 16 or more, the code before it at most 4. On the EnableTma path, recompute it per use. bf16 and fp8 read one LDS value at a time and are not checked. tdm_loop_* minimums catch a TDM path compiled out (NCCL_SYMK_TILE_TDM, TDM_SUPPORTED).",
+      "tu": {"symk_gensrc": "reduce_scatter_{red}_{ty}"},
+      "matrix": {
+        "red": ["sum", "avg"],
+        "ty": ["f32", "f16"]
+      },
+      "kernels": ["ncclSymkDevKernel_ReduceScatter_TmaLD_{red}_{ty}"],
+      "arches": ["gfx1250"],
+      "toolchain": "tdm",
+      "checks": {
+        "tdm_loop_loops": {"min": 1},
+        "tdm_loop_tdm_loads": {"min": 1},
+        "tdm_loop_lds_reads": {"min": 1},
+        "tdm_loop_lds_serialized": {"max": 4}
+      }
+    }
+  ]
+}

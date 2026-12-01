@@ -1,0 +1,139 @@
+{
+  "entries": [
+    {
+      "name": "ld_occupancy",
+      "about": "ReduceScatter_LD and AllReduce_RSxLD_AGxST are register-bound: a few more VGPRs or SGPRs cost a wave per SIMD. A value held across the LD loops or the LSA barrier wait (e.g. peer-pointer fields cached by ncclSymkWorldPointerGetter) costs the registers that set it. f8e5m2 compiles the same loops as f8e4m3.",
+      "tu": [
+        {"symk_gensrc": "reduce_scatter_sum_{ty}"},
+        {"symk_gensrc": "reduce_scatter_avg_{ty}"},
+        {"symk_gensrc": "all_reduce_sum_{ty}"}
+      ],
+      "matrix": {
+        "ty": ["f32", "f16", "bf16", "f8e4m3"]
+      },
+      "kernels": ["ncclSymkDevKernel_ReduceScatter_LD_*_{ty}", "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_{ty}"],
+      "arches": ["gfx942", "gfx950", "gfx1250"],
+      "checks": {"occupancy": "floor"},
+      "golden": {
+        "7.2": {
+          "gfx1250": {
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_bf16": {"occupancy": 9},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f16": {"occupancy": 10},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f32": {"occupancy": 12},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f8e4m3": {"occupancy": 8},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_bf16": {"occupancy": 10},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f16": {"occupancy": 10},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f32": {"occupancy": 16},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f8e4m3": {"occupancy": 8},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_bf16": {"occupancy": 9},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f16": {"occupancy": 10},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f32": {"occupancy": 16},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f8e4m3": {"occupancy": 8}
+          },
+          "gfx942": {
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_bf16": {"occupancy": 4},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f16": {"occupancy": 4},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f32": {"occupancy": 7},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f8e4m3": {"occupancy": 4},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_bf16": {"occupancy": 5},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f16": {"occupancy": 4},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f32": {"occupancy": 7},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f8e4m3": {"occupancy": 4},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_bf16": {"occupancy": 4},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f16": {"occupancy": 4},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f32": {"occupancy": 7},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f8e4m3": {"occupancy": 4}
+          },
+          "gfx950": {
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_bf16": {"occupancy": 7},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f16": {"occupancy": 7},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f32": {"occupancy": 7},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f8e4m3": {"occupancy": 5},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_bf16": {"occupancy": 7},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f16": {"occupancy": 7},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f32": {"occupancy": 7},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f8e4m3": {"occupancy": 5},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_bf16": {"occupancy": 7},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f16": {"occupancy": 7},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f32": {"occupancy": 7},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f8e4m3": {"occupancy": 5}
+          }
+        }
+      }
+    },
+    {
+      "name": "tdm_ld_occupancy",
+      "about": "As ld_occupancy, with a TDM toolchain, where the Tma* kernels keep their TDM path.",
+      "tu": [
+        {"symk_gensrc": "reduce_scatter_sum_{ty}"},
+        {"symk_gensrc": "reduce_scatter_avg_{ty}"},
+        {"symk_gensrc": "all_reduce_sum_{ty}"}
+      ],
+      "matrix": {
+        "ty": ["f32", "f16", "bf16", "f8e4m3"]
+      },
+      "kernels": ["ncclSymkDevKernel_ReduceScatter_LD_*_{ty}", "ncclSymkDevKernel_ReduceScatter_TmaLD_*_{ty}", "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_{ty}", "ncclSymkDevKernel_AllReduce_RSxTmaLD_AGxTmaST_sum_{ty}"],
+      "arches": ["gfx1250"],
+      "toolchain": "tdm",
+      "checks": {"occupancy": "floor"},
+      "golden": {
+        "10.2": {
+          "gfx1250": {
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_bf16": {"occupancy": 10},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f16": {"occupancy": 12},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f32": {"occupancy": 16},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f8e4m3": {"occupancy": 9},
+            "ncclSymkDevKernel_AllReduce_RSxTmaLD_AGxTmaST_sum_bf16": {"occupancy": 8},
+            "ncclSymkDevKernel_AllReduce_RSxTmaLD_AGxTmaST_sum_f16": {"occupancy": 8},
+            "ncclSymkDevKernel_AllReduce_RSxTmaLD_AGxTmaST_sum_f32": {"occupancy": 8},
+            "ncclSymkDevKernel_AllReduce_RSxTmaLD_AGxTmaST_sum_f8e4m3": {"occupancy": 8},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_bf16": {"occupancy": 10},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f16": {"occupancy": 12},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f32": {"occupancy": 16},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f8e4m3": {"occupancy": 8},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_bf16": {"occupancy": 10},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f16": {"occupancy": 12},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f32": {"occupancy": 12},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f8e4m3": {"occupancy": 8},
+            "ncclSymkDevKernel_ReduceScatter_TmaLD_avg_bf16": {"occupancy": 9},
+            "ncclSymkDevKernel_ReduceScatter_TmaLD_avg_f16": {"occupancy": 8},
+            "ncclSymkDevKernel_ReduceScatter_TmaLD_avg_f32": {"occupancy": 8},
+            "ncclSymkDevKernel_ReduceScatter_TmaLD_avg_f8e4m3": {"occupancy": 9},
+            "ncclSymkDevKernel_ReduceScatter_TmaLD_sum_bf16": {"occupancy": 9},
+            "ncclSymkDevKernel_ReduceScatter_TmaLD_sum_f16": {"occupancy": 9},
+            "ncclSymkDevKernel_ReduceScatter_TmaLD_sum_f32": {"occupancy": 8},
+            "ncclSymkDevKernel_ReduceScatter_TmaLD_sum_f8e4m3": {"occupancy": 9}
+          }
+        },
+        "10.3": {
+          "gfx1250": {
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_bf16": {"occupancy": 10},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f16": {"occupancy": 12},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f32": {"occupancy": 16},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f8e4m3": {"occupancy": 8},
+            "ncclSymkDevKernel_AllReduce_RSxTmaLD_AGxTmaST_sum_bf16": {"occupancy": 8},
+            "ncclSymkDevKernel_AllReduce_RSxTmaLD_AGxTmaST_sum_f16": {"occupancy": 8},
+            "ncclSymkDevKernel_AllReduce_RSxTmaLD_AGxTmaST_sum_f32": {"occupancy": 8},
+            "ncclSymkDevKernel_AllReduce_RSxTmaLD_AGxTmaST_sum_f8e4m3": {"occupancy": 8},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_bf16": {"occupancy": 10},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f16": {"occupancy": 10},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f32": {"occupancy": 12},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f8e4m3": {"occupancy": 8},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_bf16": {"occupancy": 10},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f16": {"occupancy": 12},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f32": {"occupancy": 12},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f8e4m3": {"occupancy": 8},
+            "ncclSymkDevKernel_ReduceScatter_TmaLD_avg_bf16": {"occupancy": 9},
+            "ncclSymkDevKernel_ReduceScatter_TmaLD_avg_f16": {"occupancy": 9},
+            "ncclSymkDevKernel_ReduceScatter_TmaLD_avg_f32": {"occupancy": 8},
+            "ncclSymkDevKernel_ReduceScatter_TmaLD_avg_f8e4m3": {"occupancy": 8},
+            "ncclSymkDevKernel_ReduceScatter_TmaLD_sum_bf16": {"occupancy": 9},
+            "ncclSymkDevKernel_ReduceScatter_TmaLD_sum_f16": {"occupancy": 9},
+            "ncclSymkDevKernel_ReduceScatter_TmaLD_sum_f32": {"occupancy": 8},
+            "ncclSymkDevKernel_ReduceScatter_TmaLD_sum_f8e4m3": {"occupancy": 8}
+          }
+        }
+      }
+    }
+  ]
+}

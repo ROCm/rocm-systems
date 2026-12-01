@@ -7,12 +7,15 @@ golden entry (device code only: no GPU, no librccl.so) and fails on any check th
 does not hold. CI runs this in the `guards` phase of test/host/run_host_tests.sh,
 where the "toolchain": "tdm" entries skip until CI has a ROCm with amd_gfx1250_TDM.h.
 
-Environment: as isa_counts.py.
+Environment: as isa_counts.py, plus RCCL_ISA_TEST_ALLOW_SKIP=1 to skip instead of
+fail without a compiler or tree.
 """
 
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -21,6 +24,7 @@ import isa_counts
 from asm_metrics import _spills, _wait_keep, analyze, analyze_tdm_deep_loop
 from asm_metrics import find_functions, function_name, kernel_metrics
 
+ALLOW_SKIP = os.environ.get("RCCL_ISA_TEST_ALLOW_SKIP") == "1"
 PROBE_KERNEL = "SymkPeerPointerProbe"
 
 
@@ -373,7 +377,33 @@ class GoldenLogicTest(unittest.TestCase):
                 isa_counts.Golden("x.json", [dict(self.ENTRY, checks=bad)])
 
 
+DEFAULT = isa_counts.toolchains()[0]
 TREE = isa_counts.Tree()
+
+
+class ToolchainTest(unittest.TestCase):
+    """Makes a run without a compiler or tree red: a fully skipped suite exits 0."""
+
+    @unittest.skipIf(ALLOW_SKIP, "RCCL_ISA_TEST_ALLOW_SKIP=1")
+    def test_hip_compiler_available(self):
+        msg = "no HIP compiler found: set ROCM_PATH or HIPCXX, or RCCL_ISA_TEST_ALLOW_SKIP=1"
+        self.assertIsNotNone(DEFAULT.hipcxx, msg)
+
+    @unittest.skipIf(ALLOW_SKIP, "RCCL_ISA_TEST_ALLOW_SKIP=1")
+    def test_hipified_tree_available(self):
+        self.assertIsNone(
+            TREE.missing(),
+            f"no configured, hipified tree under {TREE.build}: configure RCCL and build "
+            "hipify_all, or point RCCL_BUILD_DIR at a build that has one",
+        )
+
+    @unittest.skipIf(TREE.missing(), "no hipified tree")
+    def test_tdm_compiler_is_not_hipcxx(self):
+        """A bad RCCL_ISA_TDM_ROCM_PATH fails the TDM entries even with no HIPCXX."""
+        env = dict(os.environ, HIPCXX="/no", RCCL_ISA_TDM_ROCM_PATH="/no")
+        cmd = [sys.executable, __file__, "GuardTest.test_tdm_deep_loop_lds_overlap"]
+        out = subprocess.run(cmd, env=env, capture_output=True, text=True).stderr
+        self.assertRegex(out, r"(?s)no HIP compiler under /no\).*\nFAILED")
 
 
 class GuardTest(unittest.TestCase):
