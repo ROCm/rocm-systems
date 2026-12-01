@@ -1230,21 +1230,34 @@ kmd_driver_t::init_adapter (D3DKMT_HANDLE adapter)
         warning ("D3DKMTDestroyDevice failed");
     });
 
-  PROXY_ADAPTER_INFO proxy_info{};
+  D3DKMT_PHYSICAL_ADAPTER_COUNT count{};
   D3DKMT_QUERYADAPTERINFO query_info{};
-  query_info.Type = KMTQAITYPE_UMDRIVERPRIVATE;
-  query_info.pPrivateDriverData = &proxy_info;
-  query_info.PrivateDriverDataSize = sizeof (proxy_info);
+  query_info.Type = KMTQAITYPE_PHYSICALADAPTERCOUNT;
+  query_info.pPrivateDriverData = &count;
+  query_info.PrivateDriverDataSize = sizeof (count);
   query_info.hAdapter = adapter;
 
   if (m_d3d.api.query_adapter_info (&query_info) != STATUS_SUCCESS)
     return AMD_DBGAPI_STATUS_ERROR_NOT_SUPPORTED;
 
   bool use_adapter = false;
-  for (size_t chain_id = 0; chain_id < proxy_info.numChainedGpus; ++chain_id)
+  for (UINT chain_id = 0; chain_id < count.Count; ++chain_id)
     {
       static constexpr uint16_t PCIE_VENSOR_ID_AMD = 0x1002;
-      if (proxy_info.VendorID[chain_id] == PCIE_VENSOR_ID_AMD)
+
+      D3DKMT_QUERY_DEVICE_IDS device_ids {};
+      device_ids.PhysicalAdapterIndex = chain_id;
+
+      D3DKMT_QUERYADAPTERINFO phys_query_info{};
+      phys_query_info.Type = KMTQAITYPE_PHYSICALADAPTERDEVICEIDS;
+      phys_query_info.pPrivateDriverData = &device_ids;
+      phys_query_info.PrivateDriverDataSize = sizeof (device_ids);
+      phys_query_info.hAdapter = adapter;
+
+      if (m_d3d.api.query_adapter_info (&phys_query_info) != STATUS_SUCCESS)
+        return AMD_DBGAPI_STATUS_ERROR_NOT_SUPPORTED;
+
+      if (device_ids.DeviceIds.VendorID == PCIE_VENSOR_ID_AMD)
         {
           kmd::agent_t agent{ { adapter, create_device.hDevice, chain_id },
                               {} };
