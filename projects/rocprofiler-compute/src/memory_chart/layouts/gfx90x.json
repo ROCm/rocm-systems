@@ -4,15 +4,16 @@
   "scope": {"labels": ["GPU (XCD)", "Fabric / Memory"], "split": "data_fabric"},
   "blocks": [
     {"id": "cu", "title": "Compute Units", "column": 0, "row": 0, "order": 0, "style": "list", "content": [
-      {"metric_id": "wave.occupancy_pct", "title": "Wave Occ", "category": "util", "bar": false},
-      {"metric_id": "dispatch.vgprs", "title": "vGPRs", "category": "util", "bar": false},
-      {"metric_id": "dispatch.sgprs", "title": "sGPRs", "category": "util", "bar": false},
-      {"metric_id": "dispatch.scratch_allocation_per_wave", "title": "Scratch/Wave", "category": "util", "bar": false},
-      {"metric_id": "dispatch.lds_allocation", "title": "LDS Alloc", "category": "util", "bar": false},
-      {"metric_id": "spi.workgroups_per_cu", "title": "Workgroups/CU", "category": "util", "bar": false}
+      {"metric_id": "wave.occupancy_pct", "title": "Wavefront Occupancy", "category": "util", "bar": true},
+      {"metric_id": "dispatch.vgprs", "title": "VGPRs", "category": "neutral", "bar": false},
+      {"metric_id": "dispatch.sgprs", "title": "SGPRs", "category": "neutral", "bar": false},
+      {"metric_id": "dispatch.agprs", "title": "AGPRs", "category": "neutral", "bar": false},
+      {"metric_id": "dispatch.scratch_allocation", "title": "Scratch Allocation", "category": "neutral", "bar": false},
+      {"metric_id": "dispatch.lds_allocation", "title": "LDS Allocation", "category": "neutral", "bar": false},
+      {"metric_id": "spi.workgroups_per_cu", "title": "Workgroups per CU", "category": "neutral", "bar": false}
     ]},
 
-    {"id": "vl1d", "title": "VL1D", "column": 1, "row": 0, "order": 0, "style": "panel", "content": [
+    {"id": "vl1d", "title": "vL1D", "column": 1, "row": 0, "order": 0, "style": "panel", "content": [
       {"metric_id": "vl1d.hit_rate", "title": "Hit", "category": "hit", "bar": true},
       {"metric_id": "vl1d.coalescing", "title": "Coalesce", "category": "neutral", "bar": true}
     ]},

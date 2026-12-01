@@ -100,7 +100,7 @@ tables:
     round: 0
   - metric: dispatch.lds_allocation
     round: 0
-  - metric: dispatch.scratch_allocation_per_wave
+  - metric: dispatch.scratch_allocation
     round: 3
   - metric: dispatch.workgroups_per_wgp
     label: Workgroups

@@ -272,7 +272,7 @@ def show_roofline(
                     print(f"{base_indent}├─ {table_name}", file=output)
 
                     table_string = get_table_string(
-                        df, transpose=False, decimal=args.decimal
+                        df, transpose=False, decimal=args.debug_table_decimal
                     )
                     indented_table = textwrap.indent(table_string, table_indent_prefix)
                     print(indented_table, file=output)
@@ -311,7 +311,9 @@ def process_table_data(
     if args.time_unit and has_time_data(base_df):
         base_df = convert_time_columns(base_df, args.time_unit)
     if scale_bandwidth:
-        base_df = scale_bw_columns(base_df, BANDWIDTH_VALUE_COLUMNS, args.decimal)
+        base_df = scale_bw_columns(
+            base_df, BANDWIDTH_VALUE_COLUMNS, args.debug_table_decimal
+        )
 
     result_df = pd.DataFrame(index=base_df.index)
 
@@ -354,17 +356,19 @@ def process_table_data(
                         ).fillna(0.0)
 
                         # Calculate absolute and percent differences
-                        absolute_diff = (cur_series - base_series).round(args.decimal)
+                        absolute_diff = (cur_series - base_series).round(
+                            args.debug_table_decimal
+                        )
                         percent_diff = (
                             absolute_diff / base_series.replace(0, 1) * 100
-                        ).round(args.decimal)
+                        ).round(args.debug_table_decimal)
 
                         if args.verbose >= 2:
                             console_log("---------", header, percent_diff)
 
                         # Format as "value (percent%)"
                         formatted_diff = (
-                            cur_series.round(args.decimal).astype(str)
+                            cur_series.round(args.debug_table_decimal).astype(str)
                             + " ("
                             + percent_diff.astype(str)
                             + "%)"
@@ -375,7 +379,8 @@ def process_table_data(
                         # Base run - just add the rounded values
                         cur_df_copy = copy.deepcopy(cur_df)
                         cur_df_copy[header] = [
-                            _safe_round_value(x, args.decimal) for x in base_df[header]
+                            _safe_round_value(x, args.debug_table_decimal)
+                            for x in base_df[header]
                         ]
                         result_df = pd.concat([result_df, cur_df_copy[header]], axis=1)
 
@@ -428,7 +433,10 @@ def format_table_output(
     # fash for now.
     transpose = table_type != "raw_csv_table" and table_config.get("columnwise", False)
 
-    content += get_table_string(df, transpose=transpose, decimal=args.decimal) + "\n"
+    content += (
+        get_table_string(df, transpose=transpose, decimal=args.debug_table_decimal)
+        + "\n"
+    )
 
     return content
 
@@ -642,30 +650,31 @@ def show_all(
                     and Layouts.for_arch(gpu_arch) is not None
                 )
 
+                if is_mem_chart and len(runs) == 1:
+                    # The chart rounds each value when it draws it.
+                    # Metric tables are indexed by Metric_ID.
+                    table_df = first_run.dfs[table_config["id"]]
+                    if (
+                        not table_df.empty
+                        and table_df.index.name == "Metric_ID"
+                        and "Value" in table_df.columns
+                    ):
+                        mem_chart_data.update(zip(table_df.index, table_df["Value"]))
+                    # Skip individual table output; merged chart emitted below
+                    continue
+
                 # A single run shows bandwidth in readable units; a comparison of
-                # runs keeps GB/s, and the memory chart takes the raw values.
+                # runs keeps GB/s.
                 processed_df = process_table_data(
                     args,
                     runs,
                     table_config,
                     table_type,
                     comparable_columns,
-                    scale_bandwidth=len(runs) == 1 and not is_mem_chart,
+                    scale_bandwidth=len(runs) == 1,
                 )
 
                 if processed_df.empty:
-                    continue
-
-                if is_mem_chart and len(runs) == 1:
-                    # Metric tables are indexed by Metric_ID
-                    has_cols = (
-                        processed_df.index.name == "Metric_ID"
-                        and "Value" in processed_df.columns
-                    )
-                    if has_cols:
-                        table_mem = dict(zip(processed_df.index, processed_df["Value"]))
-                        mem_chart_data.update(table_mem)
-                    # Skip individual table output; merged chart emitted below
                     continue
 
                 panel_content += format_table_output(
@@ -744,7 +753,9 @@ def show_kernel_stats(
                         )
                         print(
                             get_table_string(
-                                display_df, transpose=False, decimal=args.decimal
+                                display_df,
+                                transpose=False,
+                                decimal=args.debug_table_decimal,
                             ),
                             file=output,
                         )
@@ -754,7 +765,9 @@ def show_kernel_stats(
                         print("Dispatch list", file=output)
                         print(
                             get_table_string(
-                                single_df, transpose=False, decimal=args.decimal
+                                single_df,
+                                transpose=False,
+                                decimal=args.debug_table_decimal,
                             ),
                             file=output,
                         )

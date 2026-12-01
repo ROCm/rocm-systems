@@ -2445,7 +2445,8 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
   // Check all writes before adding any new dependencies. FLAT has the same
   // destination on two counters; those entries are not writes racing each other.
   const bool flat_result = defs != classified.end() && defs->kind == WaitEventKind::FlatLoad;
-  const bool dual_flat_result = flat_result && flat_requires_both_counters(config_.arch);
+  const bool dual_flat_result = flat_result && flat_access_requires_both_counters(
+                                                   config_.arch, flat_requests, flat_shared_lanes);
   const bool gfx10_flat_result = flat_result && (config_.arch == rocjitsu::IsaFamily::Rdna1 ||
                                                  config_.arch == rocjitsu::IsaFamily::Rdna2);
   const auto vmem_write_order = !gfx10_flat_result && has_ordered_vmem_writeback(config_.arch) &&
