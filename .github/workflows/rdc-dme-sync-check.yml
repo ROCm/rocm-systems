@@ -299,9 +299,9 @@ jobs:
           umask 022
           npm ci --prefix "$agent_dir" --ignore-scripts --no-fund --no-audit > "$RUN/npm.log" 2>&1 \
             || { tail -20 "$RUN/npm.log"; exit 1; }
-          if find "$agent_dir/node_modules" \( ! -user root -o -perm /022 \) -print -quit | grep -q .; then
-            echo "::error::node_modules is writable by other users"; exit 1
-          fi
+          # Symlinks (node_modules/.bin) always show mode 777; check the files and directories.
+          bad=$(find "$agent_dir/node_modules" ! -type l \( ! -user root -o -perm /022 \) -print -quit)
+          if [ -n "$bad" ]; then echo "::error::writable by other users: ${bad#"$agent_dir/"}"; exit 1; fi
           cli="$agent_dir/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
           echo "claude $("$cli" --version)"
           python3 -m venv "$RUN/fmt"
