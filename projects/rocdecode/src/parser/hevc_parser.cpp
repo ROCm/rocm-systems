@@ -1439,6 +1439,8 @@ ParserResult HevcVideoParser::ParseVps(uint8_t *nalu, size_t size) {
             CHECK_ALLOWED_RANGE("hrd_layer_set_idx", p_vps->hrd_layer_set_idx[i], (p_vps->vps_base_layer_internal_flag ? 0 : 1), p_vps->vps_num_layer_sets_minus1);
             if (i > 0) {
                 p_vps->cprms_present_flag[i] = Parser::GetBit(nalu, offset);
+            } else {
+                p_vps->cprms_present_flag[0] = 1;  // inferred to be 1 (7.4.3.1)
             }
             //parse HRD parameters
             ParserResult ret;
