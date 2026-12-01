@@ -3,7 +3,6 @@
 
 // Deliberately independent C ABI declaration: the runtime package does not
 // require rocprofiler-register headers merely to verify its dynamic boundary.
-#define AMD_INTERNAL_BUILD
 #include <hsa/hsa_api_trace.h>
 
 #include <atomic>
@@ -205,8 +204,8 @@ rocprofiler_register_prepare_library_api_table_v2(uint64_t id,
     // A known worker owns a delegated cleanup lease before prepare returns.
     // Holding it exercises the post-prepare drain without replaying prepare.
     std::thread([generation] {
-      delayed_cleanup_status = provider.run_cleanup(
-          provider.data, generation, paused_cleanup, nullptr);
+      delayed_cleanup_status = provider.run_cleanup(provider.data, generation,
+                                                    paused_cleanup, nullptr);
       std::lock_guard lock(pause_mutex);
       cleanup_finished = true;
       pause_cv.notify_all();

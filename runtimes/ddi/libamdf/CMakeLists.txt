@@ -11,13 +11,15 @@ target_link_libraries(
     runtime_amdf_static
     INTERFACE rocm_runtime::runtime_headers
 )
+install(
+    FILES "$<TARGET_FILE:runtime_amdf_static>"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+)
 
 if(BUILD_TESTING)
     add_executable(amdf_smoke_static tests/abi/native_c_smoke.c)
     target_compile_features(amdf_smoke_static PRIVATE c_std_11)
-    target_link_libraries(
-        amdf_smoke_static PRIVATE rocm_runtime::amdf_static
-    )
+    target_link_libraries(amdf_smoke_static PRIVATE rocm_runtime::amdf_static)
     add_test(NAME amdf.smoke.static COMMAND amdf_smoke_static)
     set_tests_properties(amdf.smoke.static PROPERTIES LABELS "host;abi")
     add_executable(amdf_layout tests/abi/amdf_layout.c)

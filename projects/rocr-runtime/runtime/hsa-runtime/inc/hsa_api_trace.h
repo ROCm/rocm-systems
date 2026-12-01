@@ -45,19 +45,11 @@
 
 #include "hsa.h"
 #include "hsa_api_trace_version.h"
-#ifdef AMD_INTERNAL_BUILD
 #include "hsa_ext_image.h"
 #include "hsa_ext_amd.h"
 #include "hsa_ext_finalize.h"
 #include "hsa_amd_tool.h"
 #include "hsa_ven_amd_pc_sampling.h"
-#else
-#include "inc/hsa_ext_image.h"
-#include "inc/hsa_ext_amd.h"
-#include "inc/hsa_ext_finalize.h"
-#include "inc/hsa_amd_tool.h"
-#include "inc/hsa_ven_amd_pc_sampling.h"
-#endif
 
 #include <string.h>
 #include <assert.h>

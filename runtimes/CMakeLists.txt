@@ -18,9 +18,16 @@ set_property(
     PROPERTY STRINGS Debug Release RelWithDebInfo MinSizeRel
 )
 
+include(GNUInstallDirs)
 include(CTest)
 # Plain C/C++ components and headers.
 add_subdirectory(api-headers)
+install(
+    DIRECTORY api-headers/include/
+    DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+    FILES_MATCHING
+    PATTERN "*.h"
+)
 
 # ============================================================================
 # Rust components: all Rust subdirectories must be bracketed by initialize/finalize.
