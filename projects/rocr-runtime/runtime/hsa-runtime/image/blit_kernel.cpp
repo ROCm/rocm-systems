@@ -43,6 +43,7 @@
 #include "blit_kernel.h"
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <sstream>
 #include <string>
 
@@ -234,6 +235,10 @@ hsa_status_t BlitKernel::CopyBufferToImage(
     BlitQueue& blit_queue, const std::vector<BlitCodeInfo>& blit_code_catalog,
     const void* src_memory, size_t src_row_pitch, size_t src_slice_pitch,
     const Image& dst_image, const hsa_ext_image_region_t& image_region) {
+  // An agent whose blit code object failed to load has an empty catalog, so
+  // every kernel op below would be an out-of-range lookup.
+  if (blit_code_catalog.size() != KERNEL_OP_COUNT) return HSA_STATUS_ERROR_INVALID_ISA_NAME;
+
   if (dst_image.desc.geometry == HSA_EXT_IMAGE_GEOMETRY_1DB) {
     ImageManager* manager = ImageRuntime::instance()->image_manager(dst_image.component);
 
@@ -341,6 +346,8 @@ hsa_status_t BlitKernel::CopyImageToBuffer(
     BlitQueue& blit_queue, const std::vector<BlitCodeInfo>& blit_code_catalog,
     const Image& src_image, void* dst_memory, size_t dst_row_pitch,
     size_t dst_slice_pitch, const hsa_ext_image_region_t& image_region) {
+  if (blit_code_catalog.size() != KERNEL_OP_COUNT) return HSA_STATUS_ERROR_INVALID_ISA_NAME;
+
   if (src_image.desc.geometry == HSA_EXT_IMAGE_GEOMETRY_1DB) {
     ImageManager* manager = ImageRuntime::instance()->image_manager(src_image.component);
 
@@ -450,6 +457,8 @@ hsa_status_t BlitKernel::CopyImage(
     const Image& dst_image, const Image& src_image,
     const hsa_dim3_t& dst_origin, const hsa_dim3_t& src_origin,
     const hsa_dim3_t size, KernelOp copy_type) {
+  if (blit_code_catalog.size() != KERNEL_OP_COUNT) return HSA_STATUS_ERROR_INVALID_ISA_NAME;
+
   assert(src_image.component.handle == dst_image.component.handle);
 
   const Image* src_image_view = &src_image;
@@ -551,6 +560,8 @@ hsa_status_t BlitKernel::FillImage(
     BlitQueue& blit_queue, const std::vector<BlitCodeInfo>& blit_code_catalog,
     const Image& image, const void* pattern,
     const hsa_ext_image_region_t& region) {
+  if (blit_code_catalog.size() != KERNEL_OP_COUNT) return HSA_STATUS_ERROR_INVALID_ISA_NAME;
+
   hsa_kernel_dispatch_packet_t packet = { };
 
   const BlitCodeInfo& blit_code =
@@ -909,6 +920,12 @@ hsa_status_t BlitKernel::ConvertImage(const Image& original_image,
 
 hsa_status_t BlitKernel::LaunchKernel(BlitQueue& blit_queue,
                                       hsa_kernel_dispatch_packet_t& packet) {
+  // The image manager leaves the queue null when the blit code object for this
+  // agent could not be loaded, which now includes a target the toolchain that
+  // built this runtime could not compile the kernels for.  That part is
+  // otherwise fully supported, so the image entry points reach here.
+  if (blit_queue.queue_ == NULL) return HSA_STATUS_ERROR_INVALID_ISA_NAME;
+
   static const uint16_t kInvalidPacketHeader = HSA_PACKET_TYPE_INVALID;
 
   static const uint16_t kDispatchPacketHeader =
@@ -1048,6 +1065,16 @@ hsa_status_t BlitKernel::GetPatchedBlitObject(const char* agent_name,
   } else if (sname == "gfx1310") {
     *blit_code_object = ocl_blit_object_gfx1310;
   } else {
+    *blit_code_object = NULL;
+    return HSA_STATUS_ERROR_INVALID_ISA_NAME;
+  }
+
+  // The toolchain that built this runtime may not have been able to build
+  // every target above, in which case the collator defined a zeroed stub in
+  // place of the code object.  Treat that exactly like an unknown ISA.
+  static const uint8_t kElfMagic[] = {0x7f, 'E', 'L', 'F'};
+  if (memcmp(*blit_code_object, kElfMagic, sizeof(kElfMagic)) != 0) {
+    *blit_code_object = NULL;
     return HSA_STATUS_ERROR_INVALID_ISA_NAME;
   }
 

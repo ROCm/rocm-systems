@@ -42,6 +42,28 @@
 ################################################################################
 
 opencl_blit_file="$1"
+shift
+
+# Remaining arguments, if any, follow --absent and name the objects this
+# toolchain could not build.  blit_kernel.cpp declares one object per target
+# unconditionally, so each still needs a definition here.
+absent=""
+if [ "$1" = "--absent" ]
+then
+    shift
+    absent="$*"
+fi
+
+is_absent() {
+    for name in $absent
+    do
+        if [ "$name" = "$1" ]
+        then
+            return 0
+        fi
+    done
+    return 1
+}
 
 if ! command -v xxd >/dev/null
 then
@@ -63,7 +85,24 @@ EOF
 
 for file in ocl_blit_object*
 do
+    # An object left over from an earlier configure must not be emitted
+    # alongside the stub for the same target.
+    if is_absent "$file"
+    then
+        continue
+    fi
     xxd -i $file
+    echo -e '\n'
+done
+
+# Four zero bytes, which GetPatchedBlitObject rejects because they are not an
+# ELF header.
+for name in $absent
+do
+    echo "unsigned char ${name}[] = {"
+    echo "  0x00, 0x00, 0x00, 0x00"
+    echo "};"
+    echo "unsigned int ${name}_len = 0;"
     echo -e '\n'
 done
 

@@ -184,6 +184,36 @@ if(NOT EXISTS "${BITCODE_DIR}")
   message(FATAL_ERROR "BITCODE_DIR does not exist: ${BITCODE_DIR}")
 endif()
 
+# Check if device-libs bitcode is following old or new layout
+if(EXISTS "${BITCODE_DIR}/opencl.amdgcn.bc")
+  set(BITCODE_ARGS "-nogpulib
+    -Xclang -mlink-bitcode-file -Xclang ${BITCODE_DIR}/opencl.amdgcn.bc
+    -Xclang -mlink-bitcode-file -Xclang ${BITCODE_DIR}/ockl.amdgcn.bc
+    -Xclang -mlink-bitcode-file -Xclang ${BITCODE_DIR}/ocml.amdgcn.bc")
+else()
+  set(BITCODE_ARGS "--hip-device-lib-path=${BITCODE_DIR}")
+endif()
+
+# Drop the targets this toolchain cannot build, whether the ISA is unknown to
+# clang or the device libraries do not cover it.  TARGET_DEVICES itself is left
+# alone - it names what was asked for, and the diagnostics need it to say what
+# was dropped from what.  The kernels below build KERNEL_TARGET_DEVICES.
+set(GFX_TARGET_PROBE_MODULE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/hsa-runtime/cmake_modules/amd_gfx_target_probe.cmake")
+if(EXISTS "${GFX_TARGET_PROBE_MODULE}" AND EXISTS "${CLANG}")
+  include("${GFX_TARGET_PROBE_MODULE}")
+  separate_arguments(PROBE_BITCODE_ARGS UNIX_COMMAND "${BITCODE_ARGS}")
+  amd_filter_gfx_targets("${CLANG}" opencl "${TARGET_DEVICES}"
+                         KERNEL_TARGET_DEVICES UNSUPPORTED_DEVICES
+                         -Xclang -finclude-default-header ${PROBE_BITCODE_ARGS}
+                         -cl-std=CL${OPENCL_VER})
+else()
+  set(KERNEL_TARGET_DEVICES ${TARGET_DEVICES})
+  message(WARNING
+    "No GFX target probe (module ${GFX_TARGET_PROBE_MODULE}, clang ${CLANG}) - "
+    "building every target in TARGET_DEVICES unfiltered")
+endif()
+
 #
 # Print out the build configuration being used:
 #
@@ -202,7 +232,7 @@ message("--------Proj Src Dir: " ${PROJECT_SOURCE_DIR})
 message("--------Proj Bld Dir: " ${PROJECT_BINARY_DIR})
 message("--------Proj Lib Dir: " ${PROJECT_BINARY_DIR}/lib)
 message("--------Proj Exe Dir: " ${PROJECT_BINARY_DIR}/bin)
-message("------Target Devices: ${TARGET_DEVICES}")
+message("------Target Devices: ${KERNEL_TARGET_DEVICES}")
 message("----------Clang path: " ${CLANG})
 message("----------OpenCL Dir: " ${OPENCL_DIR})
 message("-------OpenCL version " ${OPENCL_VER})
@@ -290,19 +320,19 @@ function(build_sample_for_devices S_NAME HAS_KERNEL)
   target_link_libraries(${SNAME_EXE} hsa-runtime64::hsa-runtime64 c stdc++ dl pthread rt)
   set(HSACO_TARG_LIST PARENT_SCOPE)
 
-  foreach(t ${TARGET_DEVICES})
+  foreach(t ${KERNEL_TARGET_DEVICES})
     process_sample(${S_NAME} ${t} ${HAS_KERNEL})
   endforeach(t)
 endfunction(build_sample_for_devices)
 
 function(add_symlink_to_exe DST)
-  foreach(td ${TARGET_DEVICES})
+  foreach(td ${KERNEL_TARGET_DEVICES})
   endforeach(td)
 endfunction(add_symlink_to_exe)
 
 
 # Make directories for each possible target device
-foreach(td ${TARGET_DEVICES})
+foreach(td ${KERNEL_TARGET_DEVICES})
   file(MAKE_DIRECTORY ${PROJECT_BINARY_DIR}/${td})
 endforeach(td)
 
@@ -313,16 +343,6 @@ endforeach(td)
 set (HSACO_TARG_LIST "" CACHE INTERNAL HSACO_TARG_LIST)
 
 set(KERN_SUFFIX "kernels.hsaco")
-
-# Check if device-libs bitcode is following old or new layout
-if(EXISTS "${BITCODE_DIR}/opencl.amdgcn.bc")
-  set(BITCODE_ARGS "-nogpulib
-    -Xclang -mlink-bitcode-file -Xclang ${BITCODE_DIR}/opencl.amdgcn.bc
-    -Xclang -mlink-bitcode-file -Xclang ${BITCODE_DIR}/ockl.amdgcn.bc
-    -Xclang -mlink-bitcode-file -Xclang ${BITCODE_DIR}/ocml.amdgcn.bc")
-else()
-  set(BITCODE_ARGS "--hip-device-lib-path=${BITCODE_DIR}")
-endif()
 
 set(CL_FILE_LIST
                "${PROJECT_SOURCE_DIR}/binary_search/binary_search_kernels.cl")

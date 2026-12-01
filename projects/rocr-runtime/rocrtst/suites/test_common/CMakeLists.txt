@@ -342,6 +342,41 @@ endif()
 list(TRANSFORM TARGET_DEVICES REPLACE ":.*$" "")
 list(REMOVE_DUPLICATES TARGET_DEVICES)
 
+# Check if device-libs bitcode is following old or new layout
+if(EXISTS "${BITCODE_DIR}/opencl.amdgcn.bc")
+  set(BITCODE_ARGS "-nogpulib
+    -Xclang -mlink-bitcode-file -Xclang ${BITCODE_DIR}/opencl.amdgcn.bc
+    -Xclang -mlink-bitcode-file -Xclang ${BITCODE_DIR}/ockl.amdgcn.bc
+    -Xclang -mlink-bitcode-file -Xclang ${BITCODE_DIR}/ocml.amdgcn.bc")
+else()
+  set(BITCODE_ARGS "--hip-device-lib-path=${BITCODE_DIR}")
+endif()
+
+# Drop the targets this toolchain cannot build, whether the ISA is unknown to
+# clang or the device libraries do not cover it.  The default list names every
+# target the suite knows about, and it outlives any one toolchain.  Kernels are
+# loaded per target at run time, so a dropped target costs only its own kernels.
+# The probe uses the same flags as the kernel builds below, since a target can
+# pass the ISA check and still fail to link.
+# TARGET_DEVICES itself is left alone - it names what was asked for, and the
+# diagnostics need it to say what was dropped from what.  The kernels below
+# build KERNEL_TARGET_DEVICES.
+set(GFX_TARGET_PROBE_MODULE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../runtime/hsa-runtime/cmake_modules/amd_gfx_target_probe.cmake")
+if(EXISTS "${GFX_TARGET_PROBE_MODULE}" AND EXISTS "${CLANG}")
+  include("${GFX_TARGET_PROBE_MODULE}")
+  separate_arguments(PROBE_BITCODE_ARGS UNIX_COMMAND "${BITCODE_ARGS}")
+  amd_filter_gfx_targets("${CLANG}" opencl "${TARGET_DEVICES}"
+                         KERNEL_TARGET_DEVICES UNSUPPORTED_DEVICES
+                         -include ${OPENCL_INC_DIR}/opencl-c.h ${PROBE_BITCODE_ARGS}
+                         -cl-std=CL${OPENCL_VER} -mcode-object-version=4)
+else()
+  set(KERNEL_TARGET_DEVICES ${TARGET_DEVICES})
+  message(WARNING
+    "No GFX target probe (module ${GFX_TARGET_PROBE_MODULE}, clang ${CLANG}) - "
+    "building every target in TARGET_DEVICES unfiltered")
+endif()
+
 # Build type configuration
 string(TOLOWER "${ROCRTST_BLD_TYPE}" tmp)
 if("${tmp}" STREQUAL release)
@@ -370,7 +405,7 @@ message("--------Proj Src Dir: " ${PROJECT_SOURCE_DIR})
 message("--------Proj Bld Dir: " ${PROJECT_BINARY_DIR})
 message("--------Proj Lib Dir: " ${PROJECT_BINARY_DIR}/lib)
 message("--------Proj Exe Dir: " ${PROJECT_BINARY_DIR}/bin)
-message("------Target Devices: ${TARGET_DEVICES}")
+message("------Target Devices: ${KERNEL_TARGET_DEVICES}")
 message("----------Clang path: " ${CLANG})
 message("------OpenCL Inc Dir: " ${OPENCL_INC_DIR})
 message("-------OpenCL version " ${OPENCL_VER})
@@ -505,7 +540,7 @@ function(build_kernel S_NAME TARG_DEV)
 endfunction(build_kernel)
 
 function(build_sample_for_devices S_NAME)
-  foreach(t ${TARGET_DEVICES})
+  foreach(t ${KERNEL_TARGET_DEVICES})
     build_kernel(${S_NAME} ${t})
   endforeach(t)
   set(HSACO_TARG_LIST ${HSACO_TARG_LIST} PARENT_SCOPE)
@@ -524,7 +559,7 @@ function(build_kernel_kernarg_preload S_NAME TARG_DEV)
 endfunction(build_kernel_kernarg_preload)
 
 function(build_sample_for_devices_kernarg_preload S_NAME)
-  foreach(t ${TARGET_DEVICES})
+  foreach(t ${KERNEL_TARGET_DEVICES})
     build_kernel_kernarg_preload(${S_NAME} ${t})
   endforeach(t)
   set(HSACO_TARG_LIST ${HSACO_TARG_LIST} PARENT_SCOPE)
@@ -533,7 +568,7 @@ endfunction(build_sample_for_devices_kernarg_preload)
 # Make directories for each possible target device
 # List of symlinks per directory
 set(ROCRTST_LINKS_LIST "")
-foreach(td ${TARGET_DEVICES})
+foreach(td ${KERNEL_TARGET_DEVICES})
   file(MAKE_DIRECTORY ${PROJECT_BINARY_DIR}/${td})
   add_custom_command(OUTPUT "${PROJECT_BINARY_DIR}/${td}/${ROCRTST}" COMMAND ${CMAKE_COMMAND} -E create_symlink "../${ROCRTST}" "${td}/${ROCRTST}" COMMENT "BUILDING ${td}/${ROCRTST}" VERBATIM)
   set(ROCRTST_LINKS_LIST ${ROCRTST_LINKS_LIST} "${PROJECT_BINARY_DIR}/${td}/${ROCRTST}")
@@ -546,16 +581,6 @@ endforeach(td)
 # Kernel Build Section
 ######################
 set(KERN_SUFFIX "kernels.hsaco")
-
-# Check if device-libs bitcode is following old or new layout
-if(EXISTS "${BITCODE_DIR}/opencl.amdgcn.bc")
-  set(BITCODE_ARGS "-nogpulib
-    -Xclang -mlink-bitcode-file -Xclang ${BITCODE_DIR}/opencl.amdgcn.bc
-    -Xclang -mlink-bitcode-file -Xclang ${BITCODE_DIR}/ockl.amdgcn.bc
-    -Xclang -mlink-bitcode-file -Xclang ${BITCODE_DIR}/ocml.amdgcn.bc")
-else()
-  set(BITCODE_ARGS "--hip-device-lib-path=${BITCODE_DIR}")
-endif()
 
 # Test Case Template example
 set(BITCODE_LIBS "${COMMON_BITCODE_LIBS}")
