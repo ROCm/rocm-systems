@@ -1,4 +1,4 @@
-# Formatting checks for the emulation/ subtrees.
+# Formatting checks for the emulation/ and runtimes/ subtrees.
 name: "rocjitsu-formatting"
 
 on:
@@ -13,6 +13,7 @@ on:
     paths:
       - "emulation/mirage/**"
       - "emulation/rocjitsu/**"
+      - "runtimes/**"
       - ".github/scripts/collect_rocjitsu_afl_results.py"
       - ".github/scripts/rocjitsu_fuzz_report.js"
       - ".github/scripts/rocjitsu_benchmark_report.js"
@@ -45,6 +46,8 @@ jobs:
           sparse-checkout: |
             emulation/mirage
             emulation/rocjitsu
+            runtimes
+            projects/rocr-runtime/runtime/hsa-runtime/inc
             .github
           persist-credentials: false
 
