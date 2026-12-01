@@ -1094,6 +1094,9 @@ graph:
   Unit_hipGraphNodeSetParams_Positive:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphNodeSetParams_Positive_ChildGraph:
+    <<: *level_default
+    tags: [node, child]
   Unit_hipGraphExecGetFlags_Negative:
     <<: *level_default
     tags: [exec]
