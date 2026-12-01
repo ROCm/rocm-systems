@@ -10,6 +10,10 @@ add_subdirectory(aqlprofile)
 add_subdirectory(rocprofiler-sdk)
 add_subdirectory(rocprofiler-sdk-attach)
 
+if(ROCPROFILER_BUILD_CODEOBJ_READER)
+    add_subdirectory(rocprofiler-sdk-codeobj)
+endif()
+
 set(CMAKE_INSTALL_DEFAULT_COMPONENT_NAME "roctx")
 add_subdirectory(rocprofiler-sdk-roctx)
 
