@@ -113,10 +113,6 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
   if (!rcclParamDdaEnable()) {
     return ncclSuccess;
   }
-  if (getenv("RCCL_DDA_FABRIC_BUFFER_SIZE") != nullptr) {
-    WARN("ncclDdaFabricCommInit: RCCL_DDA_FABRIC_BUFFER_SIZE is ignored; the fabric DDA scratch is sized per protocol "
-         "by RCCL_DDA_FABRIC_SIMPLE_BUFFER_SIZE, RCCL_DDA_FABRIC_LL_BUFFER_SIZE and RCCL_DDA_FABRIC_LL128_BUFFER_SIZE");
-  }
 
   // One allocation, one region per protocol, fixed by CVARs: nothing here depends on nRanks or the tuning tables.
   const int64_t requested[kDdaRegionCount] = {rcclParamDdaFabricSimpleBufferSize(), rcclParamDdaFabricLLBufferSize(),
