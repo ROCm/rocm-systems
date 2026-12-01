@@ -1142,13 +1142,9 @@ launched them. Enable it with the ``--trace-ml-api jax`` option. It writes the
 same ``ml_api_trace`` output as Torch and Triton trace and is analyzed the same
 way.
 
-Marker names are ``jax.jit.<fn>``, ``jax.pmap.<fn>``, ``jax.shard_map.<fn>``,
-and ``jax.{primitive}``. A nested or inner JAX call does not open a second
-range; its kernels stay under the outer marker. Deprecated ``pjit`` calls use
-the same compiled type as ``jax.jit``, so they show as ``jax.jit.<fn>``.
-
-Kernels launched from another thread are not attributed. ROCTx correlation is
-thread-local, and there is no timestamp fallback in analyze.
+A nested or inner JAX call is not listed as a child operator; its kernels stay
+under the outer compiled call or eager primitive. Kernels launched from another
+thread are not attributed.
 
 .. warning::
 
