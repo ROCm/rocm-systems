@@ -19,6 +19,10 @@ of them must step past bss-only offsets:
 * ``normalize_phdr_vaddr()`` when it moves the relocated table above the
   address ceiling of an executable.
 
+Every step is a whole page of the *target* page size (64 KiB on PPC64), and the
+moved table must start on such a page boundary so that it never shares a
+virtual page with another segment.
+
 These tests build small debug-info ELFs with the system C compiler, so they do
 not depend on the bundled (Git LFS) test assets.  The bss-only segments are
 created by repurposing non-essential program headers (PT_GNU_STACK, ...) of the
@@ -131,9 +135,10 @@ def debug_elf(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return _build(tmp_path_factory, "nobits_elf", MINIMAL_SOURCE)
 
 
-@pytest.fixture(scope="module")
-def large_page_elf(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """``debug_elf`` laid out for 64 KiB pages and marked as a PPC64 binary.
+def _build_large_page(
+    tmp_path_factory: pytest.TempPathFactory, name: str, source: str
+) -> Path:
+    """Build ``source`` laid out for 64 KiB pages and mark it as a PPC64 binary.
 
     kpack derives the page size from ``e_machine`` alone, so relabelling a
     binary whose segments are already 64 KiB-congruent exercises the PPC64 page
@@ -141,8 +146,8 @@ def large_page_elf(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """
     binary = _build(
         tmp_path_factory,
-        "nobits_large_page_elf",
-        MINIMAL_SOURCE,
+        name,
+        source,
         f"-Wl,-z,max-page-size={PPC64_PAGE_SIZE:#x}",
     )
     surgery = ElfSurgery.load(binary)
@@ -153,9 +158,23 @@ def large_page_elf(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope="module")
+def large_page_elf(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """``debug_elf`` with 64 KiB pages."""
+    return _build_large_page(tmp_path_factory, "nobits_large_page_elf", MINIMAL_SOURCE)
+
+
+@pytest.fixture(scope="module")
 def fat_executable(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A debug-info executable with .hip_fatbin, a wrapper, and a large .bss."""
     return _build(tmp_path_factory, "nobits_fat_exe", FAT_BINARY_SOURCE)
+
+
+@pytest.fixture(scope="module")
+def large_page_fat_executable(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """``fat_executable`` with 64 KiB pages."""
+    return _build_large_page(
+        tmp_path_factory, "nobits_large_page_fat_exe", FAT_BINARY_SOURCE
+    )
 
 
 @pytest.fixture(scope="module")
@@ -284,6 +303,43 @@ def _phdr_table_load(surgery: ElfSurgery) -> ProgramHeader:
     return covering[0]
 
 
+def _assert_table_on_own_pages(surgery: ElfSurgery) -> None:
+    """The table's PT_LOAD shares no virtual page with any other PT_LOAD.
+
+    Two segments in one virtual page must be backed by the same file page.  The
+    relocated table never is, so it has to start on a page of its own, where a
+    page is the *target* page size (64 KiB on PPC64), not 4 KiB.
+    """
+    page = surgery.page_size
+    table = _phdr_table_load(surgery)
+    table_pages = range(
+        table.p_vaddr // page, (table.p_vaddr + table.p_memsz - 1) // page + 1
+    )
+    for idx, ph in surgery.iter_load_segments():
+        if ph.p_memsz == 0 or (
+            ph.p_offset == table.p_offset and ph.p_vaddr == table.p_vaddr
+        ):
+            continue
+        first = ph.p_vaddr // page
+        last = (ph.p_vaddr + ph.p_memsz - 1) // page
+        assert (
+            last < table_pages.start or first >= table_pages.stop
+        ), f"program header table at {table.p_vaddr:#x} shares a {page:#x} page with PT_LOAD {idx} at {ph.p_vaddr:#x}"
+
+
+def _map_and_normalize(binary: Path, nobits_offsets: list[int]) -> ElfSurgery:
+    """Map .rocm_kpack_ref and normalize the table, with traps planted first."""
+    surgery = _prepare(binary, nobits_offsets)
+    result = map_section_to_load(surgery, KPACK_REF_SECTION)
+    assert result.success, result.error
+    relocated_offset = surgery.ehdr.e_phoff
+    assert normalize_phdr_vaddr(surgery)
+    assert (
+        surgery.ehdr.e_phoff != relocated_offset
+    ), "fixture must make normalize_phdr_vaddr() move the table"
+    return surgery
+
+
 class TestMapSectionNobitsCollision:
     """map_section_to_load() must not reuse a bss-only PT_LOAD's p_offset."""
 
@@ -393,25 +449,49 @@ class TestRelocatedPhdrTableNobitsCollision:
 
     def test_normalize_phdr_vaddr_skips_bss_only_offset(self, fat_executable: Path):
         """The offset normalize_phdr_vaddr() moves the table to avoids a trap."""
-        probe = _prepare(fat_executable, [FAR_OFFSET])
-        result = map_section_to_load(probe, KPACK_REF_SECTION)
-        assert result.success, result.error
-        relocated_offset = probe.ehdr.e_phoff
-        assert normalize_phdr_vaddr(probe)
+        probe = _map_and_normalize(fat_executable, [FAR_OFFSET])
         normalized_offset = probe.ehdr.e_phoff
-        assert (
-            normalized_offset != relocated_offset
-        ), "fixture must make normalize_phdr_vaddr() move the table"
 
-        surgery = _prepare(fat_executable, [normalized_offset])
+        surgery = _map_and_normalize(fat_executable, [normalized_offset])
         page = surgery.page_size
-        result = map_section_to_load(surgery, KPACK_REF_SECTION)
-        assert result.success, result.error
-        assert normalize_phdr_vaddr(surgery)
 
         assert surgery.ehdr.e_phoff == normalized_offset + page
         table_load = _phdr_table_load(surgery)
         assert table_load.p_vaddr == table_load.p_offset
+        _assert_table_on_own_pages(surgery)
+        _assert_clean(surgery)
+
+    def test_normalize_phdr_vaddr_rounds_to_target_page_size(
+        self, large_page_fat_executable: Path
+    ):
+        """On a 64 KiB-page target the moved table starts on a 64 KiB boundary.
+
+        Rounding to 4 KiB would put the table in the same 64 KiB virtual page
+        as .rocm_kpack_ref while backing it with a different file page.
+        """
+        surgery = _map_and_normalize(large_page_fat_executable, [])
+        assert surgery.page_size == PPC64_PAGE_SIZE
+
+        table_load = _phdr_table_load(surgery)
+        assert table_load.p_vaddr == table_load.p_offset
+        assert table_load.p_offset % PPC64_PAGE_SIZE == 0
+        _assert_table_on_own_pages(surgery)
+        _assert_clean(surgery)
+
+    def test_normalize_phdr_vaddr_skips_bss_only_offset_on_large_pages(
+        self, large_page_fat_executable: Path
+    ):
+        """The 64 KiB table offset also steps past a trap, by 64 KiB."""
+        probe = _map_and_normalize(large_page_fat_executable, [FAR_OFFSET])
+        normalized_offset = probe.ehdr.e_phoff
+        assert normalized_offset % PPC64_PAGE_SIZE == 0
+
+        surgery = _map_and_normalize(large_page_fat_executable, [normalized_offset])
+
+        assert surgery.ehdr.e_phoff == normalized_offset + PPC64_PAGE_SIZE
+        table_load = _phdr_table_load(surgery)
+        assert table_load.p_vaddr == table_load.p_offset
+        _assert_table_on_own_pages(surgery)
         _assert_clean(surgery)
 
 
@@ -443,6 +523,7 @@ class TestFullTransformNobitsCollision:
         page = probe.page_size
         table_load = _phdr_table_load(probe)
         assert table_load.p_vaddr == table_load.p_offset
+        _assert_table_on_own_pages(probe)
         normalized_offset = table_load.p_offset
 
         transformed = _transform(fat_executable, tmp_path, [normalized_offset])
@@ -450,4 +531,5 @@ class TestFullTransformNobitsCollision:
         assert transformed.ehdr.e_phoff == normalized_offset + page
         table_load = _phdr_table_load(transformed)
         assert table_load.p_vaddr == table_load.p_offset
+        _assert_table_on_own_pages(transformed)
         _assert_clean(transformed)

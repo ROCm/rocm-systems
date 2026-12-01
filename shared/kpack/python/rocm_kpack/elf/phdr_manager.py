@@ -388,7 +388,11 @@ def normalize_phdr_vaddr(surgery: ElfSurgery) -> bool:
     if cover is None or cover.p_offset != e_phoff or cover.p_vaddr == cover.p_offset:
         return False
 
-    page_ceiling = round_up_to_page(ceiling)
+    # Round with the target page size, not the 4 KiB default: on a 64 KiB
+    # target a 4 KiB-rounded table could share a virtual page with another
+    # segment while being backed by a different file page.
+    page_size = surgery.page_size
+    page_ceiling = round_up_to_page(ceiling, page_size)
     pt_phdr = surgery._phdrs[pt_phdr_idx] if pt_phdr_idx is not None else None
 
     def _pin(idx: int, source: ProgramHeader, vaddr: int, offset: int) -> None:
@@ -421,12 +425,12 @@ def normalize_phdr_vaddr(surgery: ElfSurgery) -> bool:
     # slots), not just e_phnum*e_phentsize, so the file actually contains every
     # byte the relocated PT_LOAD claims (otherwise it could map past EOF).
     table = bytes(surgery.data[e_phoff : e_phoff + cover.p_filesz])
-    new_off = round_up_to_page(max(len(surgery.data), page_ceiling))
+    new_off = round_up_to_page(max(len(surgery.data), page_ceiling), page_size)
     # The moved table must not start at the p_offset of a bss-only PT_LOAD
     # (NOBITS collision). Stepping up keeps it above the address ceiling.
     nobits_offsets = bss_only_load_offsets(ph for _, ph in surgery.iter_load_segments())
     while new_off in nobits_offsets:
-        new_off += surgery.page_size
+        new_off += page_size
     pad = new_off - len(surgery.data)
     if pad > 0:
         surgery.append_bytes(b"\x00" * pad, "padding for PHDR vaddr normalization")
