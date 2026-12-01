@@ -1,7 +1,7 @@
 # Vulkan compute through RADV
 
-Rocjitsu runs native compute shaders emitted by Mesa RADV for its RDNA3,
-RDNA3.5, and RDNA4 models. The Vulkan loader, RADV, ACO, and libdrm run
+rocjitsu runs native compute shaders emitted by Mesa RADV for its RDNA1,
+RDNA2, RDNA3, RDNA3.5, and RDNA4 models. The Vulkan loader, RADV, ACO, and libdrm run
 normally. The Linux interposer supplies the DRM device and sends PM4 submissions
 through the existing command processor and wavefront execution path. Supported commands
 include direct/indirect dispatch, shader registers, DMA copy/fill, memory waits
@@ -20,7 +20,9 @@ LD_LIBRARY_PATH=/lib/x86_64-linux-gnu DRI_PRIME= \
   --config configs/gfx1100_w7900.json -- /path/to/compute-workload
 ```
 
-Use `gfx1151_8060s.json` for Strix Halo or `gfx1201_r9700.json` for RDNA4. For
+The RX 5700 XT and RX 6800 XT use `gfx1010_rx5700xt.json` and
+`gfx1030_rx6800xt.json`. Use `gfx1151_8060s.json` for Strix Halo or
+`gfx1201_r9700.json` for RDNA4. For
 hardware, omit the rocjitsu launcher and select the corresponding physical device
 with `DRI_PRIME`. Run IREE workloads
 from a build with the Vulkan runtime driver and SPIR-V compiler backend enabled.
@@ -28,7 +30,7 @@ Compare individual test results as well as suite results: an additional skipped
 case does not establish parity.
 
 The release corpus workflow runs qualified Vulkan CTS compute, texel-buffer,
-and storage-image cases on all three targets. See the
+and storage-image cases on `gfx1100`, `gfx1151`, and `gfx1201`. See the
 [corpus test guide](../tests/corpus/README.md#vulkan-compute-texel-buffer-and-storage-image-cts)
 for a local smoke command using the same runner and dependencies as CI.
 
@@ -37,7 +39,8 @@ for a local smoke command using the same runner and dependencies as CI.
 The Vulkan compute and texel-buffer CTS selection has been validated on W7900
 (`gfx1100`), Radeon 8060S (`gfx1151`), and R9700 (`gfx1201`).
 
-Launch regressions cover RDNA1/2/3/3.5/4. RDNA1/2 CTS coverage is partial.
+Local runs of the compute, texel-buffer, and storage-image CTS selection also
+cover the simulated RX 5700 XT and RX 6800 XT with Mesa RADV and AMDVLK.
 
 Texel-buffer loads, stores and atomics use the buffer instruction path, including
 packed format conversion. The storage-image selection exercises image

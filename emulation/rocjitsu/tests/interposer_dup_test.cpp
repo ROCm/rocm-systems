@@ -35,6 +35,7 @@ RJ_DIAGNOSTIC_POP
 #include <array>
 #include <atomic>
 #include <barrier>
+#include <bit>
 #include <cerrno>
 #include <chrono>
 #include <climits>
@@ -1822,6 +1823,31 @@ TEST(InterposerDrmTest, DeviceInfoReportsActiveCuCount) {
   EXPECT_EQ(device.device_id, 30112u);
   EXPECT_EQ(device.cu_active_number, 256u);
 
+  EXPECT_EQ(close(drm), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
+TEST(InterposerDrmTest, Gfx10CuBitmapMatchesActiveCount) {
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  const int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+  drm_amdgpu_info_device device{};
+  ASSERT_TRUE(query_drm_device_info(drm, &device));
+  ASSERT_TRUE(device.device_id == 0x731fu || device.device_id == 0x73bfu);
+  const uint32_t expected_cus = device.device_id == 0x731fu ? 40u : 72u;
+  EXPECT_EQ(device.cu_active_number, expected_cus);
+  ASSERT_EQ(device.num_shader_engines, device.device_id == 0x731fu ? 2u : 4u);
+  ASSERT_EQ(device.num_shader_arrays_per_engine, 2u);
+  ASSERT_EQ(device.num_cu_per_sh, 10u);
+  uint32_t total = 0;
+  for (const auto &row : device.cu_bitmap) {
+    for (uint32_t mask : row) {
+      EXPECT_EQ(mask >> device.num_cu_per_sh, 0u);
+      total += std::popcount(mask);
+    }
+  }
+  EXPECT_EQ(total, expected_cus);
   EXPECT_EQ(close(drm), 0);
   EXPECT_EQ(close(kfd), 0);
 }
