@@ -39,6 +39,7 @@
 #include <cinttypes>
 #include <cstdarg>
 #include <mutex>
+#include <utility>
 
 
 /**
@@ -1086,6 +1087,8 @@ void VirtualGPU::RetiringSignalTracker::Reclaim() {
     // Another holder, such as an event, a pinned GPU wait or a pending async handler, may still
     // read the old use
     if (signal->referenceCount() > 1) {
+      // Reported before the signal is parked and leaves signal_list_; the use is retired
+      EmitIfCopyTraced(signal);
       if (!ReplaceWithSpare(slot)) {
         oldest_unretired_seq_ = std::min(oldest_unretired_seq_, signal->use_seq_);
         num_armed = retired[retired_idx].num_armed_before;
@@ -1385,7 +1388,7 @@ std::vector<hsa_signal_t>& VirtualGPU::HwQueueTracker::WaitingSignal(HwQueueEngi
       const Settings& settings = gpu_.dev().settings();
       if (settings.cpu_wait_for_signal_) {
         // Wait on CPU for completion if requested
-        CpuWaitForSignal(external_signals_[i]);
+        CpuWaitForSignal(external_signals_[i], /*owned=*/false);
       } else {
         // Add HSA signal for tracking on GPU
         waiting_signals_.push_back(external_signals_[i]->signal_);
@@ -1406,7 +1409,7 @@ std::vector<hsa_signal_t>& VirtualGPU::HwQueueTracker::WaitingSignal(HwQueueEngi
 }
 
 // ================================================================================================
-bool VirtualGPU::HwQueueTracker::CpuWaitForSignal(ProfilingSignal* signal) {
+bool VirtualGPU::HwQueueTracker::CpuWaitForSignal(ProfilingSignal* signal, bool owned) {
   // Wait for the current signal to complete
   if (Hsa::signal_load_relaxed(signal->signal_) > 0) {
     ClPrint(amd::LOG_DEBUG, amd::LOG_COPY, "Host wait on completion_signal=0x%zx",
@@ -1418,12 +1421,12 @@ bool VirtualGPU::HwQueueTracker::CpuWaitForSignal(ProfilingSignal* signal) {
     }
   }
 
-  ProcessSignalTiming(signal);
+  ProcessSignalTiming(signal, owned);
   return true;
 }
 
 // ================================================================================================
-void VirtualGPU::HwQueueTracker::ProcessSignalTiming(ProfilingSignal* signal) {
+void VirtualGPU::HwQueueTracker::ProcessSignalTiming(ProfilingSignal* signal, bool owned) {
   // Process this signal's timing before signal reuse
   // This copies timing to the Timestamp
   if (signal->ts_ != nullptr) {
@@ -1434,6 +1437,62 @@ void VirtualGPU::HwQueueTracker::ProcessSignalTiming(ProfilingSignal* signal) {
     // No timestamp, so no timing to read
     std::scoped_lock lock(signal->LockSignalOps());
     signal->flags_.timing_processed_ = true;
+  }
+  if (owned) {
+    EmitIfCopyTraced(signal);
+  }
+}
+
+// ================================================================================================
+bool VirtualGPU::HwQueueTracker::TagCopySignal(ProfilingSignal* sig, uint64_t tool_data,
+                                               uint32_t engine, uint32_t flags) {
+  return TagCopyUse(sig->copy_trace_, pending_copy_traces_, tool_data, engine, flags);
+}
+
+// ================================================================================================
+void VirtualGPU::HwQueueTracker::ClearCopyTrace(ProfilingSignal* sig) {
+  static_cast<void>(ClearCopyUse(sig->copy_trace_, pending_copy_traces_));  // untagged is fine
+}
+
+// ================================================================================================
+void VirtualGPU::HwQueueTracker::EmitIfCopyTraced(ProfilingSignal* sig) {
+  if (sig->copy_trace_.tool_data == 0) {
+    return;
+  }
+  hipToolsCopyRecord rec =
+      TakeCopyComplete(sig->copy_trace_, pending_copy_traces_, sig->signal_.handle);
+  const t___hipToolsCopy fn = amd::CopyToolsFn();
+  if (fn == nullptr) {
+    return;
+  }
+  // A GPU-error escape in WaitForSignal returns with the use unfinished: report no times
+  const bool finished = Hsa::signal_load_relaxed(sig->signal_) <= 0 &&
+                        !(HIP_SKIP_ABORT_ON_GPU_ERROR && amd::Device::IsGPUInError());
+  hsa_status_t status = HSA_STATUS_ERROR;
+  uint64_t start = 0;
+  uint64_t end = 0;
+  if (finished && rec.engine == HIP_TOOLS_COPY_ENGINE_COPY_KERNEL) {
+    hsa_amd_profiling_dispatch_time_t time = {};
+    status = Hsa::profiling_get_dispatch_time(gpu_.gpu_device(), sig->signal_, &time);
+    start = time.start;
+    end = time.end;
+  } else if (finished) {  // SDMA or a ROCr blit kernel
+    hsa_amd_profiling_async_copy_time_t time = {};
+    status = Hsa::profiling_get_async_copy_time(sig->signal_, &time);
+    start = time.start;
+    end = time.end;
+  }
+  SetCopyTimes(rec, status == HSA_STATUS_SUCCESS, start, end);
+  fn(&rec);
+}
+
+// ================================================================================================
+void VirtualGPU::HwQueueTracker::DrainTracedCopies() {
+  for (size_t i = 0; pending_copy_traces_ != 0 && i < signal_list_.size(); ++i) {
+    ProfilingSignal* sig = signal_list_[i];
+    if (sig->copy_trace_.tool_data != 0 && Hsa::signal_load_relaxed(sig->signal_) <= 0) {
+      EmitIfCopyTraced(sig);
+    }
   }
 }
 
@@ -1531,6 +1590,7 @@ void VirtualGPU::LegacySignalTracker::WaitNext() {
 
 // ================================================================================================
 void VirtualGPU::LegacySignalTracker::ResetCurrentSignal() {
+  ClearCopyTrace(signal_list_[current_id_]);
   // Reset the signal and return
   Hsa::signal_silent_store_relaxed(signal_list_[current_id_]->signal_, 0);
   // Fallback to the previous signal
@@ -1607,6 +1667,7 @@ bool VirtualGPU::RetiringSignalTracker::WaitCurrent() {
 // ================================================================================================
 void VirtualGPU::RetiringSignalTracker::ResetCurrentSignal() {
   ProfilingSignal* signal = signal_list_[current_id_];
+  ClearCopyTrace(signal);
   // Fallback to the previous signal
   current_id_ = (current_id_ == 0) ? (signal_list_.size() - 1) : (current_id_ - 1);
   // The failed use never ran, so the slot is idle and proves nothing about earlier packets
@@ -2165,7 +2226,8 @@ void VirtualGPU::CompleteAqlSubmission(const AqlSlotReservation& reservation) {
 // ================================================================================================
 template <typename AqlPacket>
 bool VirtualGPU::dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header, uint16_t rest,
-                                          bool blocking, bool attach_signal) {
+                                          bool blocking, bool attach_signal,
+                                          hipToolsCopyRecord* copy) {
   const uint32_t queueSize = gpu_queue_->size;
   const uint32_t queueMask = queueSize - 1;
 
@@ -2179,12 +2241,24 @@ bool VirtualGPU::dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header, ui
   RecordAqlPacketHeader(reservation, 0, header);
   CompleteAqlSubmission(reservation);
 
-  bool attachSignal = timestamp_ != nullptr || attach_signal;
+  uint64_t copy_tool_data = 0;
+  if (copy != nullptr) {
+    if (const t___hipToolsCopy fn = CopyToolsFn()) {
+      copy->phase = HIP_TOOLS_COPY_SUBMIT;
+      copy->ring_va = reinterpret_cast<uint64_t>(gpu_queue_->base_address);
+      copy->position = index;
+      fn(copy);
+      copy_tool_data = copy->tool_data;
+    }
+  }
+  const bool copy_capture = copy_tool_data != 0;
+
+  bool attachSignal = timestamp_ != nullptr || attach_signal || copy_capture;
   const bool barrier_bit = (header & kBarrierBit) != 0;
   // Get active signal for current dispatch if profiling is necessary
-  packet->completion_signal =
-      Barriers().ActiveSignal(kInitSignalValueOne, timestamp_, attachSignal, index, barrier_bit,
-                              /*timing_only=*/timestamp_ != nullptr && !attach_signal);
+  packet->completion_signal = Barriers().ActiveSignal(
+      kInitSignalValueOne, timestamp_, attachSignal, index, barrier_bit,
+      /*timing_only=*/(timestamp_ != nullptr || copy_capture) && !attach_signal);
 
   if (timestamp_ != nullptr) {
     // If profiling is enabled, store the correlation ID in the dispatch packet. The profiler
@@ -2208,7 +2282,15 @@ bool VirtualGPU::dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header, ui
     blocking = true;
   }
   if (packet->completion_signal.handle != 0) {
-    packet->completion_signal = Barriers().GetLastSignal()->PacketHandle(timestamp_ != nullptr);
+    // Without the capture term the hint is TS_OFF and the CP writes no times for the copy
+    packet->completion_signal =
+        Barriers().GetLastSignal()->PacketHandle(timestamp_ != nullptr || copy_capture);
+    if (copy_capture) {
+      // A fresh use is never tagged, so the refusal case can't occur here
+      static_cast<void>(Barriers().TagCopySignal(
+          Barriers().GetLastSignal(), copy_tool_data, HIP_TOOLS_COPY_ENGINE_COPY_KERNEL,
+          copy->entry_count > 1 ? HIP_TOOLS_COPY_FLAG_SHARED : 0));
+    }
   }
 
   TrackQueueProgress(*packet, index);
@@ -2317,9 +2399,10 @@ void VirtualGPU::dispatchBlockingWait(hsa_kernel_dispatch_packet_t* packet) {
 }
 
 // ================================================================================================
-template <typename AqlPacket> bool VirtualGPU::dispatchAqlPacket(AqlPacket* packet, uint16_t header,
-                                                                 uint16_t rest, bool blocking,
-                                                                 bool attach_signal) {
+template <typename AqlPacket>
+bool VirtualGPU::dispatchAqlPacket(AqlPacket* packet, uint16_t header, uint16_t rest, bool blocking,
+                                   bool attach_signal, hipToolsCopyRecord* copy) {
+  // Graph capture records the packet for a later launch: the copy is not traced
   if (command_ != nullptr && command_->getPktCapturingState()) {
     adjustHeader(header);
     packet->header = header;
@@ -2342,7 +2425,7 @@ template <typename AqlPacket> bool VirtualGPU::dispatchAqlPacket(AqlPacket* pack
     return true;
   } else {
     dispatchBlockingWait(reinterpret_cast<hsa_kernel_dispatch_packet_t*>(packet));
-    return dispatchGenericAqlPacket(packet, header, rest, blocking, attach_signal);
+    return dispatchGenericAqlPacket(packet, header, rest, blocking, attach_signal, copy);
   }
 }
 // ================================================================================================
@@ -3006,6 +3089,7 @@ bool VirtualGPU::IsQueueIdle() const {
 
 // ================================================================================================
 void VirtualGPU::ResetQueueStates() {
+  Barriers().DrainTracedCopies();
   // Release all memory dependencies
   memoryDependency().clear();
 
@@ -3122,6 +3206,12 @@ VirtualGPU::VirtualGPU(Device& device, bool profiling, bool cooperative,
 }
 
 // ================================================================================================
+void VirtualGPU::FlushCopyTraces() {
+  std::scoped_lock lock(execution());
+  Barriers().DrainTracedCopies();
+}
+
+// ================================================================================================
 VirtualGPU::~VirtualGPU() {
   // Release SDMA engine assignment for this VirtualGPU
   ReleaseSdmaEngines();
@@ -3140,6 +3230,7 @@ VirtualGPU::~VirtualGPU() {
     }
     // Release the resources of signal
     releaseGpuMemoryFence();
+    Barriers().DrainTracedCopies();
   }
 
   // Release any retained coalescing-window signal not freed via releaseGpuMemoryFence.
@@ -3475,6 +3566,12 @@ void releaseSdmaProfiling() {
   }
 }
 }  // namespace
+
+// ================================================================================================
+void EnableCopyProfilingOnce() {
+  static std::once_flag copy_profiling_on;
+  std::call_once(copy_profiling_on, acquireSdmaProfiling);
+}
 
 // ================================================================================================
 /* profilingBegin, when profiling is enabled, creates a timestamp to save in
@@ -5484,6 +5581,9 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
                                       uint32_t sharedMemBytes, amd::NDRangeKernelCommand* vcmd,
                                       hsa_kernel_dispatch_packet_t* aql_packet,
                                       bool attach_signal) {
+  // Taken before nested work: processMemObjects may run a backing-store copy kernel and
+  // HiddenHeapInit a heap kernel, which must neither consume nor clear the caller's unit
+  hipToolsCopyRecord* copy = std::exchange(pending_copy_, nullptr);
   device::Kernel* devKernel = const_cast<device::Kernel*>(kernel.getDeviceKernel(dev()));
   Kernel& gpuKernel = static_cast<Kernel&>(*devKernel);
   size_t ldsUsage = gpuKernel.WorkgroupGroupSegmentByteSize();
@@ -5914,11 +6014,12 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
                                       gpuKernel.MetadataPreloadLength(),
                                       gpuKernel.MetadataPreloadOffset());
 
-  bool dispatched = extDispatchPacket ? dispatchAqlPacket(&dispatchPacketUnion.extKernelDispatch,
-                                                          aqlHeaderWithOrder, rest,
-                                                          GPU_FLUSH_ON_EXECUTION, attach_signal)
-                                      : dispatchAqlPacket(&dispatchPacket, aqlHeaderWithOrder, rest,
-                                                          GPU_FLUSH_ON_EXECUTION, attach_signal);
+  bool dispatched =
+      extDispatchPacket
+          ? dispatchAqlPacket(&dispatchPacketUnion.extKernelDispatch, aqlHeaderWithOrder, rest,
+                              GPU_FLUSH_ON_EXECUTION, attach_signal, copy)
+          : dispatchAqlPacket(&dispatchPacket, aqlHeaderWithOrder, rest, GPU_FLUSH_ON_EXECUTION,
+                              attach_signal, copy);
   if (!dispatched) {
     return false;
   }

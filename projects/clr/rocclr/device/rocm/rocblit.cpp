@@ -34,6 +34,208 @@ inline Memory& DmaBlitManager::gpuMem(device::Memory& mem) const {
 }
 
 // ================================================================================================
+// Copy tracing through __hipToolsCopy_fn. The helpers run only when a copy tool is loaded.
+namespace {
+//! KFD gpu_id of an agent (cached at init): 0 for a CPU agent, or when ROCr can't tell
+uint32_t AgentGpuId(hsa_agent_t agent) { return Device::agentGpuId(agent); }
+
+//! KFD gpu_id of the GPU owning a memory object: 0 for host memory
+uint32_t MemoryGpuId(const device::Memory& memory) {
+  return Device::agentGpuIdByIndex(static_cast<const Memory&>(memory).getOwningAgentIndex());
+}
+
+//! KFD gpu_id per endpoint address of a ROCr batch, from the memory objects' real owners, taken
+//! before the batch rewrites peer agents for engine selection. An address has one owner.
+using EndpointGpuIds = std::map<const void*, uint32_t>;
+
+//! The endpoint's gpu_id from the batch map; the descriptor's agent if it isn't there
+uint32_t EndpointGpuId(const EndpointGpuIds& ids, const void* ptr, hsa_agent_t agent) {
+  const auto it = ids.find(ptr);
+  return (it != ids.end()) ? it->second : AgentGpuId(agent);
+}
+
+hipToolsCopyEntry MakeEntry(const void* dst, uint32_t dst_gpu, const void* src, uint32_t src_gpu,
+                            size_t bytes, const amd::CopyMetadata& metadata) {
+  hipToolsCopyEntry entry = {};
+  if (src_gpu == 0) {
+    entry.direction = (dst_gpu == 0) ? 0 : 1;
+  } else if (dst_gpu == 0) {
+    entry.direction = 2;
+  } else {
+    entry.direction = (src_gpu == dst_gpu) ? 3 : 4;
+  }
+  entry.kind = metadata.copyKind_;
+  entry.src_gpu = src_gpu;
+  entry.dst_gpu = dst_gpu;
+  entry.src = src;
+  entry.dst = dst;
+  entry.bytes = bytes;
+  return entry;
+}
+
+uint32_t AsyncFlag(const amd::CopyMetadata& metadata) {
+  return metadata.isAsync_ ? HIP_TOOLS_COPY_FLAG_ASYNC : 0;
+}
+
+//! KFD gpu_id of the GPU whose engine ROCr uses: the source agent's, unless that is the host
+uint32_t EngineGpuId(uint32_t src_gpu, uint32_t dst_gpu) {
+  return (src_gpu != 0) ? src_gpu : dst_gpu;
+}
+
+//! The copy tool for ROCr copy-API (SDMA or ROCr blit) copies on gpu's queue, or null. On gfx12.5
+//! and later, turning ROCr's copy profiling on is safe only with ROCr #15402 (BlitSdma timestamp
+//! ordering), which this runtime can't detect, so those copies are never traced there. Copy
+//! kernels are unaffected.
+t___hipToolsCopy SdmaCopyToolsFn(const VirtualGPU& gpu) {
+  const t___hipToolsCopy fn = gpu.CopyToolsFn();
+  if (fn == nullptr) {
+    return nullptr;
+  }
+  const amd::Isa& isa = gpu.dev().isa();
+  const uint32_t target_version =
+      isa.versionMajor() * 10000 + isa.versionMinor() * 100 + isa.versionStepping();
+  if (target_version < 120500) {
+    return fn;
+  }
+  static std::once_flag logged;
+  std::call_once(logged, [] {
+    LogWarning(
+        "Copy tracing: SDMA/ROCr copies on gfx12.5+ are not traced; enabling ROCr copy "
+        "profiling there requires ROCr #15402");
+  });
+  return nullptr;
+}
+
+//! One SUBMIT per ROCr op, for the completion signal ActiveSignal just handed out
+void NotifySdmaSubmit(VirtualGPU& gpu, ProfilingSignal* sig, uint32_t engine, uint32_t engine_gpu,
+                      const hipToolsCopyEntry* entries, uint32_t count, uint32_t submit_flags,
+                      uint32_t complete_flags) {
+  const t___hipToolsCopy fn = SdmaCopyToolsFn(gpu);
+  if (fn == nullptr) {
+    return;
+  }
+  hipToolsCopyRecord rec = {};
+  rec.size = sizeof(rec);
+  rec.phase = HIP_TOOLS_COPY_SUBMIT;
+  rec.engine = engine;
+  rec.flags = submit_flags;
+  rec.engine_gpu = engine_gpu;
+  rec.entry_count = count;
+  rec.entries = entries;
+  rec.signal = sig->signal_.handle;
+  fn(&rec);
+  if (rec.tool_data != 0) {
+    EnableCopyProfilingOnce();
+    // A fresh use is never tagged, so the refusal case can't occur here
+    static_cast<void>(gpu.Barriers().TagCopySignal(
+        sig, rec.tool_data, engine,
+        complete_flags | ((count > 1) ? HIP_TOOLS_COPY_FLAG_SHARED : 0)));
+  }
+}
+
+//! NotifySdmaSubmit for a one-entry op on the queue's last signal; the engine is copy_agent's GPU,
+//! or peer_agent's when copy_agent is the host
+void NotifySdmaCopy(VirtualGPU& gpu, uint32_t engine, hsa_agent_t copy_agent,
+                    hsa_agent_t peer_agent, const void* dst, hsa_agent_t dst_agent, const void* src,
+                    hsa_agent_t src_agent, size_t bytes, const amd::CopyMetadata& metadata,
+                    uint32_t complete_flags = 0) {
+  if (SdmaCopyToolsFn(gpu) == nullptr) {
+    return;
+  }
+  const hipToolsCopyEntry entry =
+      MakeEntry(dst, AgentGpuId(dst_agent), src, AgentGpuId(src_agent), bytes, metadata);
+  NotifySdmaSubmit(gpu, gpu.Barriers().GetLastSignal(), engine,
+                   EngineGpuId(AgentGpuId(copy_agent), AgentGpuId(peer_agent)), &entry, 1,
+                   AsyncFlag(metadata), complete_flags);
+}
+
+//! NotifySdmaSubmit for one ROCr batch op, which completes on sig. Endpoint gpu_ids come from ids
+//! (the real owners); engine_gpu from the descriptor's agents, which pick ROCr's engine.
+void NotifySdmaBatchOp(VirtualGPU& gpu, ProfilingSignal* sig, const hsa_amd_memory_copy_op_t& op,
+                       const EndpointGpuIds& ids, uint32_t submit_flags) {
+  std::vector<hipToolsCopyEntry> entries;
+  entries.reserve(op.num_entries == 0 ? 1 : op.num_entries);
+  const auto add = [&](const void* dst, hsa_agent_t dst_agent, const void* src, size_t bytes) {
+    entries.push_back(MakeEntry(dst, EndpointGpuId(ids, dst, dst_agent), src,
+                                EndpointGpuId(ids, src, op.src_agent), bytes, amd::CopyMetadata()));
+  };
+  hsa_agent_t first_dst_agent = op.dst_agent;
+  switch (op.type) {
+    case HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST:
+      first_dst_agent = op.dst_agent_list[0];
+      for (uint32_t i = 0; i < op.num_entries; ++i) {
+        add(op.dst_list[i], op.dst_agent_list[i], op.src, op.size);
+      }
+      break;
+    case HSA_AMD_MEMORY_COPY_OP_RECT:
+      first_dst_agent = op.dst_agent_list[0];
+      for (uint32_t i = 0; i < op.num_entries; ++i) {
+        const hsa_dim3_t& range = op.range_list[i];
+        add(op.rect_dst[i].pitched_ptr.base, op.dst_agent_list[i], op.rect_src[i].pitched_ptr.base,
+            size_t{range.x} * range.y * range.z);
+      }
+      break;
+    default:  // LINEAR, SWAP and INDIRECT_*: scalar or multi-entry form
+      if (op.num_entries == 0) {
+        add(op.dst, op.dst_agent, op.src,
+            (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP) ? op.src_size : op.size);
+      } else {
+        first_dst_agent = op.dst_agent_list[0];
+      }
+      for (uint32_t i = 0; i < op.num_entries; ++i) {
+        add(op.dst_list[i], op.dst_agent_list[i], op.src_list[i], op.size_list[i]);
+      }
+      break;
+  }
+  NotifySdmaSubmit(gpu, sig, HIP_TOOLS_COPY_ENGINE_ROCR_SELECTED,
+                   EngineGpuId(AgentGpuId(op.src_agent), AgentGpuId(first_dst_agent)),
+                   entries.data(), static_cast<uint32_t>(entries.size()), submit_flags, 0);
+}
+
+//! Hands a copy-kernel unit to gpu's next submitKernelInternal, which reports it from
+//! dispatchGenericAqlPacket. rec and entries must outlive that call
+void PendKernelUnit(VirtualGPU& gpu, hipToolsCopyRecord& rec, const hipToolsCopyEntry* entries,
+                    uint32_t count, uint32_t flags) {
+  rec = {};
+  rec.size = sizeof(rec);
+  rec.engine = HIP_TOOLS_COPY_ENGINE_COPY_KERNEL;
+  rec.flags = flags;
+  rec.engine_gpu = AgentGpuId(gpu.dev().getBackendDevice());
+  rec.entry_count = count;
+  rec.entries = entries;
+  gpu.pending_copy_ = &rec;
+}
+
+//! Storage for a one-entry copy-kernel unit, on the submitting caller's stack
+struct KernelCopyUnit {
+  hipToolsCopyEntry entry;
+  hipToolsCopyRecord rec;
+};
+
+//! PendKernelUnit for one copy, when a copy tool is loaded
+void PendKernelCopy(VirtualGPU& gpu, KernelCopyUnit& unit, const void* dst, uint32_t dst_gpu,
+                    const void* src, uint32_t src_gpu, size_t bytes,
+                    const amd::CopyMetadata& metadata) {
+  if (gpu.CopyToolsFn() != nullptr) {
+    unit.entry = MakeEntry(dst, dst_gpu, src, src_gpu, bytes, metadata);
+    PendKernelUnit(gpu, unit.rec, &unit.entry, 1, AsyncFlag(metadata));
+  }
+}
+
+//! PendKernelCopy between two memory objects, at byte offsets into them
+void PendKernelCopy(VirtualGPU& gpu, KernelCopyUnit& unit, device::Memory& dst, size_t dst_offset,
+                    device::Memory& src, size_t src_offset, size_t bytes,
+                    const amd::CopyMetadata& metadata) {
+  if (gpu.CopyToolsFn() != nullptr) {
+    Memory& dst_mem = static_cast<Memory&>(dst);
+    Memory& src_mem = static_cast<Memory&>(src);
+    PendKernelCopy(gpu, unit, dst_mem.getDeviceMemory() + dst_offset, MemoryGpuId(dst_mem),
+                   src_mem.getDeviceMemory() + src_offset, MemoryGpuId(src_mem), bytes, metadata);
+  }
+}
+}  // namespace
+
+// ================================================================================================
 bool DmaBlitManager::readBuffer(device::Memory& srcMemory, void* dstHost,
                                 const amd::Coord3D& origin, const amd::Coord3D& size, bool entire,
                                 amd::CopyMetadata copyMetadata) const {
@@ -310,6 +512,8 @@ bool DmaBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory& d
               "completion_signal=0x%zx",
               dstMem.base, srcMem.base, (wait_events.size() != 0) ? wait_events[0].handle : 0,
               active.handle);
+      NotifySdmaCopy(gpu(), HIP_TOOLS_COPY_ENGINE_ROCR_SELECTED, agent, agent, dstMem.base,
+                     dstAgent, srcMem.base, srcAgent, size[0] * size[1] * size[2], copyMetadata);
 
       hsa_status_t status =
           Hsa::memory_async_copy_rect(&dstMem, &offset, &srcMem, &offset, &dim, agent, direction,
@@ -323,6 +527,11 @@ bool DmaBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory& d
       // Fall to line by line copies
       const hsa_signal_value_t kInitVal = size[2] * size[1];
       hsa_signal_t active = gpu().Barriers().ActiveSignal(kInitVal, gpu().timestamp());
+      // One unit for every row: which rows the signal's times cover is unproven
+      NotifySdmaCopy(gpu(), HIP_TOOLS_COPY_ENGINE_ROCR_SELECTED, agent, agent,
+                     reinterpret_cast<address>(dst) + dstRect.offset(0, 0, 0), dstAgent,
+                     reinterpret_cast<address>(src) + srcRect.offset(0, 0, 0), srcAgent,
+                     size[0] * size[1] * size[2], copyMetadata, HIP_TOOLS_COPY_FLAG_PARTIAL);
 
       for (size_t z = 0; z < size[2]; ++z) {
         for (size_t y = 0; y < size[1]; ++y) {
@@ -387,6 +596,8 @@ bool DmaBlitManager::CopyBufferRectBatch(const std::vector<amd::BatchCopyRectOp>
   const hsa_agent_t backend_device = dev().getBackendDevice();
 
   gpu().releaseGpuMemoryFence(kSkipCpuWait);
+  const bool tracing = SdmaCopyToolsFn(gpu()) != nullptr;
+  EndpointGpuIds endpoint_gpus;
 
   for (const amd::BatchCopyRectOp& op : copy_ops) {
     const Memory& src_memory =
@@ -408,6 +619,10 @@ bool DmaBlitManager::CopyBufferRectBatch(const std::vector<amd::BatchCopyRectOp>
                                      op.src_rect.slicePitch_};
     hsa_pitched_ptr_t dst_pitched = {dst_base + op.dst_rect.offset(0, 0, 0), op.dst_rect.rowPitch_,
                                      op.dst_rect.slicePitch_};
+    if (tracing) {  // the memory objects' owners, not the peer-rewritten agents
+      endpoint_gpus[src_pitched.base] = MemoryGpuId(src_memory);
+      endpoint_gpus[dst_pitched.base] = MemoryGpuId(dst_memory);
+    }
     hsa_dim3_t range = {static_cast<uint32_t>(op.size[0]), static_cast<uint32_t>(op.size[1]),
                         static_cast<uint32_t>(op.size[2])};
 
@@ -448,6 +663,9 @@ bool DmaBlitManager::CopyBufferRectBatch(const std::vector<amd::BatchCopyRectOp>
     gpu().Barriers().SetActiveEngine(from_host ? HwQueueEngine::SdmaH2D : HwQueueEngine::SdmaD2H);
     copy_op.completion_signal = gpu().Barriers().ActiveSignal(1, gpu().timestamp());
     group_signals.push_back(gpu().Barriers().GetLastSignal());
+    if (tracing) {
+      NotifySdmaBatchOp(gpu(), group_signals.back(), copy_op, endpoint_gpus, 0);
+    }
   }
 
   const hsa_status_t status =
@@ -679,6 +897,9 @@ inline bool DmaBlitManager::rocrCopyBuffer(address dst, hsa_agent_t& dstAgent, c
               copyEngine, dst, src, size, forceSDMA, EngineOpName(engine),
               (wait_events.size() != 0) ? wait_events[0].handle : 0, active.handle);
 
+      NotifySdmaCopy(gpu(),
+                     forceSDMA ? HIP_TOOLS_COPY_ENGINE_SDMA : HIP_TOOLS_COPY_ENGINE_ROCR_SELECTED,
+                     copyAgent, peerAgent, dst, dstAgent, src, srcAgent, size, copyMetadata);
       status =
           Hsa::memory_async_copy_on_engine(dst, peerAgent, src, copyAgent, size, wait_events.size(),
                                            wait_events.data(), active, copyEngine, forceSDMA);
@@ -694,6 +915,8 @@ inline bool DmaBlitManager::rocrCopyBuffer(address dst, hsa_agent_t& dstAgent, c
             dst, src, size, (wait_events.size() != 0) ? wait_events[0].handle : 0, active.handle,
             EngineOpName(engine));
 
+    NotifySdmaCopy(gpu(), HIP_TOOLS_COPY_ENGINE_ROCR_SELECTED, copyAgent, peerAgent, dst, dstAgent,
+                   src, srcAgent, size, copyMetadata);
     status = Hsa::memory_async_copy(dst, peerAgent, src, copyAgent, size, wait_events.size(),
                                     wait_events.data(), active);
   }
@@ -758,6 +981,9 @@ bool DmaBlitManager::hsaCopyBatch(const std::vector<amd::BatchCopyOp>& copyOps,
 
   hsa_agent_t cpuAgent = dev().getCpuAgent();
   hsa_agent_t backendDevice = dev().getBackendDevice();
+  const bool tracing = SdmaCopyToolsFn(gpu()) != nullptr;
+  BatchCopyTrace trace;
+  trace.flags = AsyncFlag(copyOps.front().metadata);
 
   for (const auto& op : copyOps) {
     const Memory& srcMem =
@@ -767,6 +993,10 @@ bool DmaBlitManager::hsaCopyBatch(const std::vector<amd::BatchCopyOp>& copyOps,
 
     address src = reinterpret_cast<address>(srcMem.getDeviceMemory()) + op.srcOffset;
     address dst = reinterpret_cast<address>(dstMem.getDeviceMemory()) + op.dstOffset;
+    if (tracing) {  // the memory objects' owners, not the peer-rewritten agents below
+      trace.endpoint_gpus[src] = MemoryGpuId(srcMem);
+      trace.endpoint_gpus[dst] = MemoryGpuId(dstMem);
+    }
 
     // Owning agents are cached at memory creation time.
     hsa_agent_t srcAgent = srcMem.getOwningAgent();
@@ -814,13 +1044,15 @@ bool DmaBlitManager::hsaCopyBatch(const std::vector<amd::BatchCopyOp>& copyOps,
     hsaCopyOps.push_back(hsaOp);
   }
 
-  return rocrCopyBufferBatch(hsaCopyOps, externalWaitEvents, outBatchSignals);
+  return rocrCopyBufferBatch(hsaCopyOps, externalWaitEvents, outBatchSignals,
+                             tracing ? &trace : nullptr);
 }
 
 // ================================================================================================
 bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_op_t>& copyOps,
                                          const std::vector<hsa_signal_t>* externalWaitEvents,
-                                         std::vector<ProfilingSignal*>* outBatchSignals) const {
+                                         std::vector<ProfilingSignal*>* outBatchSignals,
+                                         const BatchCopyTrace* trace) const {
   if (copyOps.empty()) {
     return true;
   }
@@ -1074,6 +1306,9 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
     for (auto& op : finalOps) {
       op.completion_signal = gpu().Barriers().ActiveSignal(1, gpu().timestamp());
       groupSignals.push_back(gpu().Barriers().GetLastSignal());
+      if (trace != nullptr) {
+        NotifySdmaBatchOp(gpu(), groupSignals.back(), op, trace->endpoint_gpus, trace->flags);
+      }
     }
 
     for (size_t i = 0; i < finalOps.size(); ++i) {
@@ -1241,6 +1476,10 @@ bool DmaBlitManager::hsaCopyStagedOrPinned(const_address hostSrc, address hostDs
       status = false;
       break;
     }
+    amd::CopyMetadata chunkMetadata = copyMetadata;
+    if (outBuffer.pinnedMem_ == nullptr) {
+      chunkMetadata.copyKind_ = hostToDev ? 1 : 2;  // through the staging buffer
+    }
     if (hostToDev) {                          // H2D Path
       if (outBuffer.pinnedMem_ == nullptr) {  // Copy to Staging Buffer
         // Wait for prior GPU work before the CPU reads hostSrc — a host-function
@@ -1255,7 +1494,7 @@ bool DmaBlitManager::hsaCopyStagedOrPinned(const_address hostSrc, address hostDs
       ClPrint(amd::LOG_DEBUG, amd::LOG_COPY, "HSA Async Copy staged H2D, Async=%d",
               copyMetadata.isAsync_);
       address dst = hostDst + copyOffset;
-      status = rocrCopyBuffer(dst, dstAgent, stagingBuffer, srcAgent, copysize, copyMetadata);
+      status = rocrCopyBuffer(dst, dstAgent, stagingBuffer, srcAgent, copysize, chunkMetadata);
       if (!status) {
         // Release Pinned Memory back to pool if any
         releaseBuffer(outBuffer);
@@ -1265,7 +1504,7 @@ bool DmaBlitManager::hsaCopyStagedOrPinned(const_address hostSrc, address hostDs
       ClPrint(amd::LOG_DEBUG, amd::LOG_COPY, "HSA Async Copy staged D2H, Async=%d",
               copyMetadata.isAsync_);
       const_address src = static_cast<const_address>(hostSrc) + copyOffset;
-      status = rocrCopyBuffer(stagingBuffer, dstAgent, src, srcAgent, copysize, copyMetadata);
+      status = rocrCopyBuffer(stagingBuffer, dstAgent, src, srcAgent, copysize, chunkMetadata);
       if (status) {
         if (outBuffer.pinnedMem_ == nullptr) {
           // Wait for current signal of previous rocr copy if its not pinned mem
@@ -1611,7 +1850,12 @@ bool KernelBlitManager::copyBufferToImageKernel(
 
   // Execute the blit
   address parameters = captureArguments(kernels_[blitType]);
+  KernelCopyUnit copy_unit;
+  PendKernelCopy(gpu(), copy_unit, dstMemory, 0, srcMemory, srcOrigin[0],
+                 size[0] * size[1] * size[2] * dstImage->getImageFormat().getElementSize(),
+                 copyMetadata);
   result = gpu().submitKernelInternal(ndrange, *kernels_[blitType], parameters, nullptr);
+  gpu().pending_copy_ = nullptr;
   releaseArguments(parameters);
 
   return result;
@@ -1804,7 +2048,12 @@ bool KernelBlitManager::copyImageToBufferKernel(
 
   // Execute the blit
   address parameters = captureArguments(kernels_[blitType]);
+  KernelCopyUnit copy_unit;
+  PendKernelCopy(gpu(), copy_unit, dstMemory, dstOrigin[0], srcMemory, 0,
+                 size[0] * size[1] * size[2] * srcImage->getImageFormat().getElementSize(),
+                 copyMetadata);
   result = gpu().submitKernelInternal(ndrange, *kernels_[blitType], parameters, nullptr);
+  gpu().pending_copy_ = nullptr;
   releaseArguments(parameters);
 
   return result;
@@ -1960,7 +2209,12 @@ bool KernelBlitManager::copyImage(device::Memory& srcMemory, device::Memory& dst
 
   // Execute the blit
   address parameters = captureArguments(kernels_[blitType]);
+  KernelCopyUnit copy_unit;
+  PendKernelCopy(gpu(), copy_unit, dstMemory, 0, srcMemory, 0,
+                 size[0] * size[1] * size[2] * srcImage->getImageFormat().getElementSize(),
+                 copyMetadata);
   result = gpu().submitKernelInternal(ndrange, *kernels_[blitType], parameters, nullptr);
+  gpu().pending_copy_ = nullptr;
   releaseArguments(parameters);
 
   synchronize();
@@ -2228,7 +2482,11 @@ bool KernelBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory
 
   // Execute the blit
   address parameters = captureArguments(kernels_[blitType]);
+  KernelCopyUnit copy_unit;
+  PendKernelCopy(gpu(), copy_unit, dstMemory, dstRectIn.start_, srcMemory, srcRectIn.start_,
+                 sizeIn[0] * sizeIn[1] * sizeIn[2], copyMetadata);
   result = gpu().submitKernelInternal(ndrange, *kernels_[blitType], parameters, nullptr);
+  gpu().pending_copy_ = nullptr;
   releaseArguments(parameters);
 
   if (amd::IS_HIP) {
@@ -2338,9 +2596,11 @@ bool KernelBlitManager::readBuffer(device::Memory& srcMemory, void* dstHost,
         // from staging buffer to unpinned dst. Also attach a signal to the dispatch packet
         // itself that we can wait on without extra barrier packet.
         gpu().addSystemScope();
+        copyMetadata.copyKind_ = (outBuffer.pinnedMem_ == nullptr) ? 2 : 0;
         result =
             shaderCopyBuffer(stagingBuffer, currentSrcAddr, dstOrigin, origin, copySize, entire,
-                             dev().settings().limit_blit_wg_, copyMetadata, kAttachSignal);
+                             dev().settings().limit_blit_wg_, copyMetadata, kAttachSignal,
+                             /*dst_gpu=*/0, MemoryGpuId(srcMemory));
         if (!result) {
           break;
         }
@@ -2486,9 +2746,10 @@ bool KernelBlitManager::writeBuffer(const void* srcHost, device::Memory& dstMemo
           kAttachSignal = true;
           gpu().addSystemScope();
         }
-        result =
-            shaderCopyBuffer(currentDstAddr, stagingBuffer, origin, srcOrigin, copySize, entire,
-                             dev().settings().limit_blit_wg_, copyMetadata, kAttachSignal);
+        copyMetadata.copyKind_ = (outBuffer.pinnedMem_ == nullptr) ? 1 : 0;
+        result = shaderCopyBuffer(currentDstAddr, stagingBuffer, origin, srcOrigin, copySize,
+                                  entire, dev().settings().limit_blit_wg_, copyMetadata,
+                                  kAttachSignal, MemoryGpuId(dstMemory), /*src_gpu=*/0);
         if (!result) {
           break;
         }
@@ -2865,7 +3126,8 @@ bool KernelBlitManager::fillBuffer3D(device::Memory& memory, const void* pattern
 bool KernelBlitManager::shaderCopyBuffer(address dst, address src, const amd::Coord3D& dstOrigin,
                                          const amd::Coord3D& srcOrigin, const amd::Coord3D& sizeIn,
                                          bool entire, const uint32_t blitWg,
-                                         amd::CopyMetadata copyMetadata, bool attachSignal) const {
+                                         amd::CopyMetadata copyMetadata, bool attachSignal,
+                                         uint32_t dst_gpu, uint32_t src_gpu) const {
   constexpr uint32_t kBlitType = BlitCopyBuffer;
   constexpr uint32_t kMaxAlignment = 2 * sizeof(uint64_t);
   amd::Coord3D size(sizeIn[0]);
@@ -2914,8 +3176,12 @@ bool KernelBlitManager::shaderCopyBuffer(address dst, address src, const amd::Co
 
   // Execute the blit
   address parameters = captureArguments(kernels_[kBlitType]);
+  KernelCopyUnit copy_unit;
+  PendKernelCopy(gpu(), copy_unit, dst + dstOrigin[0], dst_gpu, src + srcOrigin[0], src_gpu,
+                 sizeIn[0], copyMetadata);
   bool result = gpu().submitKernelInternal(ndrange, *kernels_[kBlitType], parameters, nullptr, 0,
                                            nullptr, nullptr, attachSignal);
+  gpu().pending_copy_ = nullptr;
   releaseArguments(parameters);
 
   return result;
@@ -2988,7 +3254,9 @@ bool KernelBlitManager::ShaderCopyBufferBatch(
         !source_svm_atomics && source_device_memory->isHostMemDirectAccess();
 
     raw_copy_operations.push_back({source_address, destination_address, copy_operation.size,
-                                   copy_operation.metadata, needs_system_scope, false});
+                                   copy_operation.metadata, needs_system_scope, false,
+                                   MemoryGpuId(*source_device_memory),
+                                   MemoryGpuId(*destination_device_memory)});
   }
 
   return ShaderCopyBufferBatchRaw(raw_copy_operations);
@@ -3031,6 +3299,11 @@ bool KernelBlitManager::ShaderCopyBufferBatchRaw(
         static_cast<CopyBufferBatchDescriptor*>(descriptor_buffer);
     uint64_t max_aligned_element_count = 0;
     bool needs_system_scope = false;
+    const bool tracing = gpu().CopyToolsFn() != nullptr;
+    std::vector<hipToolsCopyEntry> chunk_entries;
+    if (tracing) {
+      chunk_entries.reserve(operation_count);
+    }
 
     for (size_t descriptor_index = 0; descriptor_index < operation_count; ++descriptor_index) {
       const BatchRawCopyOp& copy_operation = copy_operations[operation_offset + descriptor_index];
@@ -3047,6 +3320,11 @@ bool KernelBlitManager::ShaderCopyBufferBatchRaw(
 
       descriptors[descriptor_index] = {source_address, destination_address, aligned_element_count,
                                        aligned_element_size, trailing_byte_count};
+      if (tracing) {
+        chunk_entries.push_back(MakeEntry(copy_operation.dst, copy_operation.dst_gpu,
+                                          copy_operation.src, copy_operation.src_gpu,
+                                          copy_operation.size, copy_operation.metadata));
+      }
     }
 
     const uint32_t max_workgroups_per_copy = std::max<uint32_t>(
@@ -3072,9 +3350,16 @@ bool KernelBlitManager::ShaderCopyBufferBatchRaw(
       gpu().addSystemScope();
     }
     const bool is_last_dispatch = (operation_offset + operation_count) == copy_operations.size();
+    hipToolsCopyRecord copy_unit;
+    if (tracing) {  // one unit per dispatch, with an entry per descriptor
+      PendKernelUnit(gpu(), copy_unit, chunk_entries.data(),
+                     static_cast<uint32_t>(chunk_entries.size()),
+                     AsyncFlag(copy_operations[operation_offset].metadata));
+    }
     const bool submit_result =
         gpu().submitKernelInternal(nd_range, *kernel, parameters, nullptr, 0, nullptr, nullptr,
                                    is_last_dispatch && attach_signal);
+    gpu().pending_copy_ = nullptr;
     releaseArguments(parameters);
     if (!submit_result) {
       return false;
@@ -3150,9 +3435,11 @@ bool KernelBlitManager::WriteBufferBatch(
         pinned_buffers.push_back(buffer_state);
       } else {
         memcpy(buffer_state.buffer_, src_addr + copy_offset, copy_size);
-        staging_copy_ops.push_back({buffer_state.buffer_,
-                                    dst_memory->getDeviceMemory() + op.dst_offset + copy_offset,
-                                    copy_size, op.metadata, false, false});
+        amd::CopyMetadata staged_metadata = op.metadata;
+        staged_metadata.copyKind_ = 1;  // stage in
+        staging_copy_ops.push_back(
+            {buffer_state.buffer_, dst_memory->getDeviceMemory() + op.dst_offset + copy_offset,
+             copy_size, staged_metadata, false, false, /*src_gpu=*/0, MemoryGpuId(*dst_memory)});
         staging_batch_size += copy_size;
       }
 
@@ -3178,7 +3465,8 @@ bool KernelBlitManager::WriteBufferBatch(
         Memory* dst_memory = dev().getRocMemory(op.dstMemory);
         staging_copy_ops.push_back({src_memory->getDeviceMemory() + op.srcOffset,
                                     dst_memory->getDeviceMemory() + op.dstOffset, op.size,
-                                    op.metadata, kNeedsSystemScope, kAttachSignal});
+                                    op.metadata, kNeedsSystemScope, kAttachSignal,
+                                    MemoryGpuId(*src_memory), MemoryGpuId(*dst_memory)});
       }
     }
     pinned_copy_ops.clear();
@@ -3270,8 +3558,11 @@ bool KernelBlitManager::ReadBufferBatch(const std::vector<amd::BatchReadMemoryOp
                                      op.metadata);
         pinned_buffers.push_back(buffer_state);
       } else {
+        amd::CopyMetadata staged_metadata = op.metadata;
+        staged_metadata.copyKind_ = 2;  // stage out
         staging_copy_ops.push_back({src_memory->getDeviceMemory() + op.src_offset + copy_offset,
-                                    buffer_state.buffer_, copy_size, op.metadata, true, true});
+                                    buffer_state.buffer_, copy_size, staged_metadata, true, true,
+                                    MemoryGpuId(*src_memory), /*dst_gpu=*/0});
         staging_read_backs.push_back({buffer_state.buffer_, dst_addr + copy_offset, copy_size});
         staging_batch_size += copy_size;
       }
@@ -3298,7 +3589,8 @@ bool KernelBlitManager::ReadBufferBatch(const std::vector<amd::BatchReadMemoryOp
         Memory* dst_memory = dev().getRocMemory(op.dstMemory);
         staging_copy_ops.push_back({src_memory->getDeviceMemory() + op.srcOffset,
                                     dst_memory->getDeviceMemory() + op.dstOffset, op.size,
-                                    op.metadata, kNeedsSystemScope, kAttachSignal});
+                                    op.metadata, kNeedsSystemScope, kAttachSignal,
+                                    MemoryGpuId(*src_memory), MemoryGpuId(*dst_memory)});
       }
     }
     pinned_copy_ops.clear();
@@ -3505,7 +3797,8 @@ bool KernelBlitManager::copyBuffer(device::Memory& srcMemory, device::Memory& ds
       result =
           shaderCopyBuffer(reinterpret_cast<address>(dstMemory.virtualAddress()),
                            reinterpret_cast<address>(srcMemory.virtualAddress()), dstOrigin,
-                           srcOrigin, sizeIn, entire, blitWg, copyMetadata, !copyMetadata.isAsync_);
+                           srcOrigin, sizeIn, entire, blitWg, copyMetadata, !copyMetadata.isAsync_,
+                           MemoryGpuId(dstMemory), MemoryGpuId(srcMemory));
     }
   }
 

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <hip/hip_runtime.h>
+#include <hip/amd_detail/hip_tools_copy.h>
 
 // Define some version macros for the API table. Use similar naming conventions to HSA-runtime
 // (MAJOR and STEP versions). Three groups at this time:
@@ -47,7 +48,7 @@
 // - Reset any of the *_STEP_VERSION defines to zero if the corresponding *_MAJOR_VERSION increases
 #define HIP_API_TABLE_STEP_VERSION 0
 #define HIP_COMPILER_API_TABLE_STEP_VERSION 0
-#define HIP_TOOLS_API_TABLE_STEP_VERSION 1
+#define HIP_TOOLS_API_TABLE_STEP_VERSION 2
 #define HIP_RUNTIME_API_TABLE_STEP_VERSION 39
 
 // HIP API interface
@@ -1897,6 +1898,12 @@ struct HipToolsDispatchTable {
 
   // DO NOT EDIT ABOVE!
   // HIP_TOOLS_API_TABLE_STEP_VERSION == 2
+  // rocclr calls it for every copy unit. HIP installs its LTTng copy tool here by default; a tool
+  // may replace it, or wrap it by saving and calling the previous value.
+  t___hipToolsCopy __hipToolsCopy_fn;
+
+  // DO NOT EDIT ABOVE!
+  // HIP_TOOLS_API_TABLE_STEP_VERSION == 3
 
   // ******************************************************************************************* //
   //

@@ -93,7 +93,8 @@
 #define ROCM_TRACE_KW_STATE 0x04ULL
 /* serialize_request (control): run the process's kernels one at a time */
 #define ROCM_TRACE_KW_SERIALIZE 0x08ULL
-/* copy_complete (control): time SDMA copies */
+/* sdma_copy_submit, sdma_copy_complete, blit_copy_submit, blit_copy_complete;
+   the *_complete events are controls: enabling one times those copies */
 #define ROCM_TRACE_KW_COPY_TIME 0x10ULL
 /* code_object_bytes (control): emit code-object bytes loaded from memory */
 #define ROCM_TRACE_KW_CODE_BYTES 0x20ULL

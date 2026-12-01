@@ -268,6 +268,7 @@ void Device::destroyAllStreams() {
     }
   }
   for (auto* stream : toBeDeleted) {
+    if (device::VirtualDevice* vd = stream->vdev()) vd->FlushCopyTraces();
     hip::Stream::Destroy(stream);
   }
   hip::tls.stream_per_thread_obj_.Clear();

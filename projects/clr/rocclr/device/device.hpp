@@ -1330,6 +1330,9 @@ class VirtualDevice : public amd::ReferenceCountedObject {
   //! Destroy this virtual device.
   virtual ~VirtualDevice() {}
 
+  //! Reports finished traced copies; a no-op on backends without copy tracing.
+  virtual void FlushCopyTraces() {}
+
   //! Return the physical device for this virtual device.
   const amd::Device& device() const { return device_(); }
   virtual uint64_t getQueueID() = 0;

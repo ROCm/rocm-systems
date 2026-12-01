@@ -13,6 +13,7 @@
 #include "device/blit.hpp"
 #include "device/rocm/rocdefs.hpp"
 #include "device/rocm/rocsched.hpp"
+#include <map>
 
 /*! \addtogroup ROC Blit Implementation
  *  @{
@@ -248,10 +249,18 @@ class DmaBlitManager : public device::HostBlitManager {
                     const std::vector<hsa_signal_t>* externalWaitEvents = nullptr,
                     std::vector<ProfilingSignal*>* outBatchSignals = nullptr) const;
 
-  //! Batch version of rocrCopyBuffer
+  //! Copy tracing for a ROCr batch: SUBMIT flags, and the KFD gpu_id owning each endpoint
+  //! address, taken from the memory objects before peer agents are rewritten for engine selection
+  struct BatchCopyTrace {
+    uint32_t flags = 0;
+    std::map<const void*, uint32_t> endpoint_gpus;
+  };
+
+  //! Batch version of rocrCopyBuffer. trace is set when a copy tool is loaded
   bool rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_op_t>& copyOps,
                            const std::vector<hsa_signal_t>* externalWaitEvents = nullptr,
-                           std::vector<ProfilingSignal*>* outBatchSignals = nullptr) const;
+                           std::vector<ProfilingSignal*>* outBatchSignals = nullptr,
+                           const BatchCopyTrace* trace = nullptr) const;
 
   // Get Pinned Host Memory or Staging Buffer
   void getBuffer(const_address hostMem,  //!< Host Mem Address
@@ -568,6 +577,8 @@ class KernelBlitManager : public DmaBlitManager {
     amd::CopyMetadata metadata;
     bool needs_system_scope;
     bool attach_signal;
+    uint32_t src_gpu;  //!< KFD gpu_id owning src, 0 for host memory; for copy tracing
+    uint32_t dst_gpu;  //!< KFD gpu_id owning dst, 0 for host memory; for copy tracing
   };
 
   //! Copies a buffer object to an image object
@@ -624,7 +635,8 @@ class KernelBlitManager : public DmaBlitManager {
   bool shaderCopyBuffer(address dst, address src, const amd::Coord3D& dstOrigin,
                         const amd::Coord3D& srcOrigin, const amd::Coord3D& size, bool entire,
                         const uint32_t blitWg, amd::CopyMetadata copyMetadata,
-                        bool attachSignal = false) const;
+                        bool attachSignal = false, uint32_t dst_gpu = 0,
+                        uint32_t src_gpu = 0) const;  //!< *_gpu: owners for copy tracing, 0 host
 
   //! Returns true if a linear buffer copy should use the shader path.
   bool useShaderCopyBufferPath(const Memory& srcMemory, const Memory& dstMemory, size_t size,

@@ -21,8 +21,11 @@ namespace trace {
 void InstallProbes(HipDispatchTable* table);
 void InstallProbes(HipCompilerDispatchTable* table);
 
-// The tools table holds runtime callbacks for profilers, not API functions: nothing to install.
-inline void InstallProbes(HipToolsDispatchTable*) {}
+// The tools table holds runtime callbacks for profilers: install the built-in copy tool.
+void InstallProbes(HipToolsDispatchTable* table);
+
+// Default __hipToolsCopy_fn: writes the rocm_hip copy events. Stateless; any thread.
+void CopyTraceTool(hipToolsCopyRecord* record);
 
 }  // namespace trace
 }  // namespace hip

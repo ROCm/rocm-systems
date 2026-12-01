@@ -121,5 +121,9 @@ void InstallProbes(HipCompilerDispatchTable* table) {
   if (Enabled()) rocm_trace_install_HipCompilerDispatchTable(table);
 }
 
+void InstallProbes(HipToolsDispatchTable* table) {
+  if (Enabled()) table->__hipToolsCopy_fn = &CopyTraceTool;
+}
+
 }  // namespace trace
 }  // namespace hip
