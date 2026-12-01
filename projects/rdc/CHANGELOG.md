@@ -4,6 +4,11 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 ## RDC 1.5.0 for ROCm 10.3.0
 
+### Added
+
+- **`RDC_FI_PROF_FETCH_SIZE` reports the raw kilobytes a GPU fetched from video memory during the profiler sample window** (not yet validated on hardware).
+  - It matches the Device Metrics Exporter metric `GPU_PROF_FETCH_SIZE`; `RDC_FI_PROF_EVAL_MEM_R_BW` still reports the same counter as a rate.
+
 ### Changed
 
 - **`rdc_policy_register()` returns `RDC_ST_GROUP_NOT_FOUND` for a GPU group that does not exist**, and through `rdcd` it returns `RDC_ST_MAX_LIMIT` when `rdcd` already serves 64 policy registrations from all of its clients. Through `rdcd`, it also waits up to 5 seconds for `rdcd` to admit the registration; with an `rdcd` older than this release, the first registration of a connection takes up to 5 seconds.
