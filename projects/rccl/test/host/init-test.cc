@@ -5990,6 +5990,39 @@ TEST_F(InitMicrotest, CopyCommConfig_ParsedNvlsHostMode_IsInheritedByTheSplitChi
   ASSERT_EQ(ncclSuccess, copyCommConfig(child.get(), parent.comm()));  // ncclCommSplit with config == NULL
   EXPECT_EQ(ncclNvlsHostModeDisableSymmetricMultimem, child->config.nvlsHostMode);
 }
+// Every collective-path consumer (tuning input, symmetric scheduler, tuning models, buffer registration, the symmetric
+// kernels' multimem capability) reads nvlsHostMode only through these two predicates, so this is the one place that
+// pins what a parsed mode means to them. On AMD comm->nvlsSupport stays 0, so every mode must then read as disabled.
+TEST_F(InitMicrotest, ParseCommConfig_NvlsHostMode_ResolvesToTheTwoNvlsPredicatesCollectivesConsult) {
+  struct Case {
+    int mode;
+    bool transportWhenNvlsSupported;
+    bool symmetricMultimemWhenNvlsSupported;
+  };
+  const Case kCases[] = {
+    {ncclNvlsHostModeDefault, true, true},
+    {ncclNvlsHostModeEnable, true, true},
+    {ncclNvlsHostModeDisableTransport, false, true},
+    {ncclNvlsHostModeDisableSymmetricMultimem, true, false},
+    {ncclNvlsHostModeDisableTransport | ncclNvlsHostModeDisableSymmetricMultimem, false, false},
+    {ncclNvlsHostModeDisable, false, false},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(::testing::Message() << "nvlsHostMode " << c.mode);
+    ConfigComm cc;
+    ncclConfig_t cfg = NCCL_CONFIG_INITIALIZER;
+    cfg.nvlsHostMode = c.mode;
+    ASSERT_EQ(ncclSuccess, cc.RunParse(&cfg));
+
+    cc.comm()->nvlsSupport = 1;
+    EXPECT_EQ(c.transportWhenNvlsSupported, ncclNvlsTransportEnabled(cc.comm()));
+    EXPECT_EQ(c.symmetricMultimemWhenNvlsSupported, ncclNvlsSymmetricMultimemEnabled(cc.comm()));
+
+    cc.comm()->nvlsSupport = 0;
+    EXPECT_FALSE(ncclNvlsTransportEnabled(cc.comm())) << "no NVLS hardware: the flag cannot turn the transport on";
+    EXPECT_FALSE(ncclNvlsSymmetricMultimemEnabled(cc.comm())) << "no NVLS hardware: the flag cannot turn multimem on";
+  }
+}
 
 // --- graphStreamOrdering=0 is unsupported with graph mixing and is forced back to 1 (init.cc:3452) ---
 
