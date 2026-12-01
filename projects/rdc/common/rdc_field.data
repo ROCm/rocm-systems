@@ -68,6 +68,7 @@ FLD_DESC_ENT(RDC_FI_PCIE_NAK_RCVD_COUNT_ACC, "PCIe nak received counter",       
 FLD_DESC_ENT(RDC_FI_PCIE_NAK_SENT_COUNT_ACC, "PCIe nak sent counter",                   "PCIE_NAK_SENT_COUNT", true)
 FLD_DESC_ENT(RDC_FI_PCIE_SPEED,          "Current PCIe speed in MT/s",                  "PCIE_SPEED",       true)
 FLD_DESC_ENT(RDC_FI_PCIE_MAX_SPEED,      "Maximum PCIe speed in MT/s",                  "PCIE_MAX_SPEED",   true)
+FLD_DESC_ENT(RDC_FI_PCIE_BANDWIDTH_ACC, "PCIe bidirectional accumulated bandwidth in GB/s", "PCIE_BIDIR_BW_ACC", true)
 FLD_DESC_ENT(RDC_FI_PCIE_REPLAY_ROLLOVER,"PCIe replay rollover count",                  "PCIE_REPLAY_ROLL", true)
 
 FLD_DESC_ENT(RDC_FI_GPU_UTIL,            "GPU busy percentage",                         "GPU_UTIL",         true)

@@ -484,4 +484,22 @@ TEST(FieldValues, ABulkFetchOfUnfilledMetricsDoesNotDependOnTheStack) {
             });
 }
 
+// RDC_FI_PCIE_BANDWIDTH_ACC: the GPU metrics' accumulated PCIe bandwidth, a counter that grows
+// with time, so only its range is checked; it fails when the GPU metrics cannot be read.
+TEST(FieldValues, PcieBandwidthAccIsTheGpuMetricsAccumulator) {
+  with_fake({}, [](RdcMetricFetcherImpl& fetcher) {
+    rdc_field_value value = dirty_value();
+    ASSERT_EQ(fetcher.fetch_smi_field(0, RDC_FI_PCIE_BANDWIDTH_ACC, &value), RDC_ST_OK);
+    EXPECT_EQ(value.status, AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(value.type, INTEGER);
+    EXPECT_GE(value.value.l_int, 0);
+    EXPECT_LT(value.value.l_int, int64_t{24} * 3600 * 1000);
+  });
+  with_fake({{"RDC_FAKE_FAIL", "amdsmi_get_gpu_metrics_info"}}, [](RdcMetricFetcherImpl& fetcher) {
+    rdc_field_value value = dirty_value();
+    EXPECT_NE(fetcher.fetch_smi_field(0, RDC_FI_PCIE_BANDWIDTH_ACC, &value), RDC_ST_OK);
+    EXPECT_NE(value.status, AMDSMI_STATUS_SUCCESS);
+  });
+}
+
 }  // namespace

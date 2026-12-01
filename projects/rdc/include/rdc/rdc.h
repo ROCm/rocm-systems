@@ -216,6 +216,7 @@ typedef enum {
   RDC_FI_PCIE_SPEED,                       //!< Current PCIe speed in MT/s
   RDC_FI_PCIE_MAX_SPEED,                   //!< Maximum PCIe speed in MT/s
   RDC_FI_PCIE_REPLAY_ROLLOVER,             //!< PCIe replay rollover count
+  RDC_FI_PCIE_BANDWIDTH_ACC,               //!< PCIe bidirectional accumulated bandwidth (GB/s)
 
   /**
    * @brief GPU usage related fields

@@ -44,6 +44,7 @@
     {"dme": "PCIE_NACK_RECEIVED_COUNT", "rdc": "RDC_FI_PCIE_NAK_RCVD_COUNT_ACC", "status": "mapped"},
     {"dme": "PCIE_RX", "rdc": "RDC_FI_PCIE_RX", "status": "mapped"},
     {"dme": "PCIE_TX", "rdc": "RDC_FI_PCIE_TX", "status": "mapped"},
+    {"dme": "PCIE_BIDIRECTIONAL_BANDWIDTH", "rdc": "RDC_FI_PCIE_BANDWIDTH_ACC", "status": "mapped", "note": "gpu_metrics pcie_bandwidth_acc in GB/s, device level"},
     {"dme": "GPU_ECC_CORRECT_TOTAL", "rdc": "RDC_FI_ECC_CORRECT_TOTAL", "status": "mapped"},
     {"dme": "GPU_ECC_UNCORRECT_TOTAL", "rdc": "RDC_FI_ECC_UNCORRECT_TOTAL", "status": "mapped"},
     {"dme": "GPU_ECC_DEFERRED_TOTAL", "rdc": "RDC_FI_ECC_DEFERRED_TOTAL", "status": "mapped"},
