@@ -655,7 +655,7 @@ TEST_F(RasDiagnostics, DisabledByDefault)
 // consistent, and one completion line naming the communicator's rank count.
 TEST_F(RasDiagnostics, InitTimeReportCompletes)
 {
-    runRasCases({{"InitTimeReportCompletes", 2, []() {
+    runRasCases({{"InitTimeReportCompletes", 1, []() {
         ASSERT_GT(setRasEnv(true), 0);
         const int nGpus = usableGpus();
         StdoutToFile capture;
@@ -669,6 +669,7 @@ TEST_F(RasDiagnostics, InitTimeReportCompletes)
         ASSERT_FALSE(report.lines.empty());
         EXPECT_EQ(report.count(kRasHeader), 1) << report.dump();
         EXPECT_EQ(report.lines.front(), kRasHeader) << report.dump();
+        EXPECT_EQ(report.count(kRasSkipped), 0) << report.dump();
         EXPECT_EQ(report.lines.back().rfind(kRasDone, 0), 0u) << report.dump();
         ASSERT_NO_FATAL_FAILURE(expectCompleteReport(report, nGpus, std::to_string(nGpus) + " ranks"));
     }}});
@@ -901,13 +902,23 @@ TEST_F(RasDiagnostics, ReportIncludesPciChecks)
         ASSERT_NO_FATAL_FAILURE(initAll(comms, 1));
         const auto commGuards = guardComms(comms);
 
-        const RasReport report = parseRasReport(rasRequest(port, "DIAGNOSTICS", "", kReportWait));
+        const std::string response = rasRequest(port, "DIAGNOSTICS", "", kReportWait);
+        EXPECT_EQ(response.find("ERROR: diagnostics summary failed"), std::string::npos) << response;
+        const RasReport report = parseRasReport(response);
         ASSERT_NO_FATAL_FAILURE(expectCompleteReport(report, 1, "1 RAS peers"));
         const auto pci = report.checkLines("rdma_topo check: ");
         ASSERT_EQ(pci.size(), 1u) << report.dump();
-        EXPECT_EQ(commIdOf(pci.front()), commIdOf(report.checkLines(kEnv).front())) << report.dump();
+        const std::string commId = commIdOf(report.checkLines(kEnv).front());
+        ASSERT_FALSE(commId.empty()) << report.dump();
+        EXPECT_EQ(commIdOf(pci.front()), commId) << report.dump();
         if(pci.front().find("not usable") != std::string::npos)
-            EXPECT_EQ(pci.front().find("): "), std::string::npos) << pci.front();
+        {
+            std::set<std::string> expected;
+            for(const char* state : {"ran", "not applicable", "needs root", "inconclusive", "unavailable", "not tried"})
+                expected.insert(std::string(kTagInfo) + "rdma_topo check: not usable on 1/1 ranks in comm "
+                                + commId + " (" + state + ")");
+            EXPECT_EQ(expected.count(pci.front()), 1u) << pci.front();
+        }
     }}});
 }
 
