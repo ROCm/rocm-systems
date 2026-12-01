@@ -40,7 +40,7 @@ python3 sample-vcn-engine-busy.py --rocm-path <path_to_rocm_installation> --gpu 
 | `--json` | off | Read the `amd-smi --json` output instead of its text output. |
 | `--warmup FRACTION` | `0.15` | Fraction of the run discarded at each end before averaging. |
 | `--engaged-threshold PERCENT` | `1.0` | An engine counts as engaged if its mean over the steady window exceeds this. |
-| `--cores-per-vcn N` | *(auto)* | JPEG cores per VCN, used to split each JPEG row into per-VCN slices. By default it is worked out for each XCP from its JPEG and VCN engine counts (8 on MI300/MI325/MI308, 10 on MI350/MI400); `0` turns the breakdown off. |
+| `--cores-per-vcn N` | *(auto)* | JPEG cores per VCN, used to split each JPEG row into per-VCN slices. By default it is worked out for each XCP from its JPEG and VCN engine counts (8 on MI300/MI325/MI308, 10 on MI350/MI400), when both rows have readings from slot 0 with no gaps; `0` turns the breakdown off. |
 | `--pidfile PATH` | *(none)* | Write this process's PID here, so a launcher can stop sampling with `SIGTERM`. |
 | `--sudo` | off | Run `amd-smi` under `sudo -n`. |
 | `--probe` | off | Take one sample, print what was parsed, and exit. |

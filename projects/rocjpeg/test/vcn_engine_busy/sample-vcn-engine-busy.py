@@ -59,8 +59,9 @@ CSV: t_rel,xcp,block,engine,busy          one row per engine per sample
 Summary to stderr and to <out>.summary.txt: a header with the sample count, achieved rate,
 steady window and engaged threshold; then per block (and per XCP on partitioned GPUs):
 engines engaged, mean busy of engaged engines, peak, and each engine's mean. A JPEG row that
-spans several VCNs also gets a per-VCN breakdown; the JPEG cores per VCN are worked out from
-the JPEG and VCN engine counts unless --cores-per-vcn is given.
+spans several VCNs also gets a per-VCN breakdown. Unless --cores-per-vcn is given, the JPEG
+cores per VCN are worked out from the JPEG and VCN engine counts, and only when both rows have
+readings from slot 0 with no gaps.
 
 "engaged" means the engine's mean over the steady window exceeds --engaged-threshold.
 The steady window discards --warmup fraction at each end, so process start-up and teardown
@@ -381,7 +382,8 @@ def main():
                     help="JPEG cores per VCN, used to fold each JPEG_BUSY row into "
                          "per-VCN slices. By default it is worked out for each XCP from "
                          "its JPEG and VCN engine counts (8 on MI300/MI325/MI308, 10 on "
-                         "MI350/MI400); 0 turns the per-VCN breakdown off")
+                         "MI350/MI400), when both rows have readings from slot 0 with no "
+                         "gaps; 0 turns the per-VCN breakdown off")
     ap.add_argument("--pidfile", default=None,
                     help="write this process's PID here at startup, so a launcher that "
                          "fully detached us can still find and stop us")
@@ -641,9 +643,15 @@ def main():
             n = a.cores_per_vcn
             if n is None:
                 # Not given: this XCP's JPEG engines per VCN engine, e.g. 32 / 4 = 8 on
-                # MI300X. No breakdown when the counts do not divide exactly.
+                # MI300X. Only when both rows have readings from slot 0 with no gaps (an
+                # N/A slot inside a row would give the wrong ratio) and the counts divide
+                # exactly; otherwise there is no breakdown.
                 vcn = per.get((xcp, "VCN"), {})
-                n = len(means) // len(vcn) if vcn and len(means) % len(vcn) == 0 else 0
+                n = 0
+                if (vcn and sorted(means) == list(range(len(means)))
+                        and sorted(vcn) == list(range(len(vcn)))
+                        and len(means) % len(vcn) == 0):
+                    n = len(means) // len(vcn)
         # Core i belongs to VCN i // n, by its slot index rather than its position among
         # the cores with values, so an N/A core leaves a gap instead of shifting the
         # cores after it into the wrong VCN. A VCN with no core holding a value is left out.
