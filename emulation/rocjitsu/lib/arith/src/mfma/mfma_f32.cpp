@@ -415,7 +415,7 @@ int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const
   if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
-  const uint64_t loose_flags = flags & ~RJ_ARITH_FP16_OVFL;
+  [[maybe_unused]] const uint64_t loose_flags = flags & ~RJ_ARITH_FP16_OVFL;
   const uint64_t loose_controls = controls & ~0x7fULL;
   if (cbsz <= 0 || cbsz > 4) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)

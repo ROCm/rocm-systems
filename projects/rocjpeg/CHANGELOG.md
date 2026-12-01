@@ -18,11 +18,14 @@ Documentation for rocJPEG is available at
 * Fixed `rocjpeg_benchmark.py` results. Wall times of a minute or more were saved in minutes or hours instead of seconds, an option that `jpegDecodePerf` rejected produced a row of zeros instead of an error, and Number of Images counted the `.jpg` files directly in the folder instead of the images `jpegDecodePerf` decoded.
 * Fixed `rocjpeg_benchmark.py` benchmarking every image in the folder of a single image given with `-i` and the default `-n 1`, failing on Python 3.6, and saving no images, without an error, when `-o` was not an existing directory.
 * Fixed the build using no GPU targets when `AMDGPU_TARGETS` or `GPU_ARCHS` is set in the environment but empty. An empty value is now treated the same as an unset one and the default target list applies.
+* Fixed wrong colors in the cropped output of 4:2:0, 4:2:2, and 4:4:0 images when the crop is done after decoding (`hw_roi_decode` is 0 in `RocJpegDecodeCaps`) and the left or top coordinate of the crop rectangle is odd. With an odd left coordinate, U and V were swapped in the native, YUV planar, RGB, and RGB planar outputs of 4:2:0 and 4:2:2 images. With an odd top coordinate, every other row of the RGB and RGB planar outputs of 4:2:0 and 4:4:0 images took its chroma from the neighboring chroma row.
 * Fixed `rocJpegDecodeBatched` and `rocJpegDecodeBatchedAsync` crashing when an element of the stream handle array is null. They now return `ROCJPEG_STATUS_INVALID_PARAMETER` without decoding any image in the batch, as `rocJpegDecode` does for a null stream handle.
+* Fixed `rocJpegGetImageInfo` reporting 4:4:0 JPEGs whose luma is sampled 2x2 (Cb and Cr 2x1) as `ROCJPEG_CSS_422`, and the decode APIs returning success for them without decoding the image, which left the output blank or holding the pixels of an image decoded earlier on the same handle. These images are now reported as `ROCJPEG_CSS_440`, and the decode APIs (`rocJpegDecode`, `rocJpegDecodeAsync`, `rocJpegDecodeBatched`, and `rocJpegDecodeBatchedAsync`) return `ROCJPEG_STATUS_JPEG_NOT_SUPPORTED` for them.
 
 ### Changed
 
 * The decode APIs (`rocJpegDecode`, `rocJpegDecodeAsync`, `rocJpegDecodeBatched`, and `rocJpegDecodeBatchedAsync`) now return `ROCJPEG_STATUS_INVALID_PARAMETER` when the crop rectangle in `RocJpegDecodeParams` does not lie within the image.
+* `rocJpegStreamParse` now returns `ROCJPEG_STATUS_BAD_JPEG` for a JPEG whose scan header selects Huffman table 2 or 3, which baseline JPEG does not allow. Such streams were previously accepted.
 * The `jpegDecodePerf` sample accepts up to 64 decoding threads (`-t`), up from 32.
 * `rocjpeg_benchmark.py` requires the `-i` (`--images_path`) option. Its default image folder did not exist.
 
