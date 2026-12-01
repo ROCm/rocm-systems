@@ -11622,6 +11622,70 @@ TEST(ArithBridgeTest, InterpolationRtzOverridesGuestNearest) {
   }
 }
 
+TEST(ArithBridgeTest, ClassAndOrderedEqualityMasksMatchHostAcrossTargets) {
+  using rocjitsu::IsaFamily;
+  constexpr struct {
+    IsaFamily arch;
+    unsigned lanes;
+  } targets[] = {{IsaFamily::Cdna3, 64}, {IsaFamily::Cdna4, 64}, {IsaFamily::Rdna3, 32},
+                 {IsaFamily::Rdna3, 64}, {IsaFamily::Rdna4, 32}, {IsaFamily::Rdna4, 64},
+                 {IsaFamily::Cdna5, 32}};
+  // One raw representative for each architectural class bit, in bit order.
+  constexpr uint64_t samples[][10] = {
+      {0x7c01, 0x7e00, 0xfc00, 0xbc00, 0x8001, 0x8000, 0, 1, 0x3c00, 0x7c00},
+      {0x7f800001, 0x7fc00000, 0xff800000, 0xbf800000, 0x80000001, 0x80000000, 0, 1, 0x3f800000,
+       0x7f800000},
+      {0x7ff0000000000001, 0x7ff8000000000000, 0xfff0000000000000, 0xbff0000000000000,
+       0x8000000000000001, 0x8000000000000000, 0, 1, 0x3ff0000000000000, 0x7ff0000000000000},
+  };
+  // CLASS F16/F32/F64 and ordered EQ F32, with explicit source registers
+  // v0 (v[0:1] for F64) and v2. Compare results go to VCC.
+  constexpr std::array cdna_words{0x7c280500U, 0x7c200500U, 0x7c240500U, 0x7c840500U};
+  constexpr std::array current_words{0x7cfa0500U, 0x7cfc0500U, 0x7cfe0500U, 0x7c240500U};
+  for (const auto &[arch, lanes] : targets) {
+    SCOPED_TRACE(testing::Message() << arch << " wave" << lanes);
+    BridgeFixture fixture(arch, lanes);
+    ASSERT_FALSE(::testing::Test::HasFailure());
+    const bool legacy = arch == IsaFamily::Cdna3 || arch == IsaFamily::Cdna4;
+    const auto &words = legacy ? cdna_words : current_words;
+    const uint64_t full_exec = lanes == 32 ? UINT32_MAX : UINT64_MAX;
+    fixture.wave->set_exec(full_exec);
+    for (unsigned width = 0; width < std::size(samples); ++width) {
+      SCOPED_TRACE(width);
+      auto inst = fixture.decoder->decode_window(std::array{words[width]});
+      ASSERT_TRUE(inst.succeeded());
+      for (unsigned bit = 0; bit <= 10; ++bit) {
+        const auto mask = bit == 10 ? 0x3ffu : 1u << bit;
+        uint64_t expected = 0;
+        for (unsigned lane = 0; lane < lanes; ++lane) {
+          const unsigned category = lane % 10;
+          const uint64_t raw = samples[width][category];
+          fixture.cu->write_vgpr(fixture.base(), lane, uint32_t(raw));
+          fixture.cu->write_vgpr(fixture.base() + 1, lane, uint32_t(raw >> 32));
+          fixture.cu->write_vgpr(fixture.base() + 2, lane, mask);
+          if (mask & (1u << category))
+            expected |= 1ull << lane;
+        }
+        ASSERT_TRUE(fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).succeeded());
+        EXPECT_EQ(fixture.wave->vcc_mask(), expected) << bit;
+      }
+    }
+    auto eq = fixture.decoder->decode_window(std::array{words.back()});
+    ASSERT_TRUE(eq.succeeded());
+    uint64_t expected = 0;
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+      const float a = float(lane % 4);
+      const float b = float(lane % 5);
+      fixture.cu->write_vgpr(fixture.base(), lane, std::bit_cast<uint32_t>(a));
+      fixture.cu->write_vgpr(fixture.base() + 2, lane, std::bit_cast<uint32_t>(b));
+      if (a == b)
+        expected |= 1ull << lane;
+    }
+    ASSERT_TRUE(fixture.cu->execute_instruction(eq.value().get(), *fixture.wave).succeeded());
+    EXPECT_EQ(fixture.wave->vcc_mask(), expected);
+  }
+}
+
 TEST(ArithBridgeTest, DecodedClassCompareStrictStatusIsArchitectureSpecific) {
   for (bool gfx11 : {false, true}) {
     const util::FailureOr<ArithmeticPolicy> maybe_policy =
