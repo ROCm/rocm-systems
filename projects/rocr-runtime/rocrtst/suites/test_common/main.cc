@@ -57,6 +57,7 @@
 #include "suites/functional/memory_atomics.h"
 #include "suites/functional/memory_allocation.h"
 #include "suites/functional/memory_fragment.h"
+#include "suites/functional/device_mem_no_host_access.h"
 #include "suites/functional/memory_fill.h"
 #include "suites/functional/deallocation_notifier.h"
 #include "suites/functional/virtual_memory.h"
@@ -88,6 +89,7 @@
 #include "suites/functional/signal_concurrent.h"
 #include "suites/functional/signal_allocation_validation.h"
 #include "suites/functional/signal_wait_multi.h"
+#include "suites/functional/signal_yielding_poll.h"
 #include "suites/functional/metadata_prefetch.h"
 #include "suites/functional/aql_barrier_bit.h"
 #include "suites/functional/signal_kernel.h"
@@ -214,6 +216,14 @@ TEST(rocrtstFunc, MemoryAllocateContiguousTest) {
   RunCustomTestEpilog(&ma);
 }
 
+TEST(rocrtstFunc, MemoryFill_Long_Dependency_Copy) {
+  MemoryFill mf;
+
+  if (!RunCustomTestProlog(&mf)) return;
+  mf.LongDependencyCopyTest();
+  RunCustomTestEpilog(&mf);
+}
+
 TEST(rocrtstFunc, MemoryFillTest) {
   MemoryFill mf;
   if (!RunCustomTestProlog(&mf)) return;
@@ -302,6 +312,41 @@ TEST(rocrtstFunc, Signal_Wait_All_Satisfying_Values) {
   if (!RunCustomTestProlog(&swm)) return;
   swm.TestWaitAllReportsSatisfyingValues();
   RunCustomTestEpilog(&swm);
+}
+
+TEST(rocrtstFunc, Signal_Yielding_Poll_Long_Wait_Yields_Cpu) {
+  SignalYieldingPollTest syp(true);
+  if (!RunCustomTestProlog(&syp)) return;
+  syp.TestLongWaitYieldsCpu();
+  RunCustomTestEpilog(&syp);
+}
+
+TEST(rocrtstFunc, Signal_Yielding_Poll_Nap_Honors_Timeout) {
+  SignalYieldingPollTest syp(true);
+  if (!RunCustomTestProlog(&syp)) return;
+  syp.TestNapHonorsTimeout();
+  RunCustomTestEpilog(&syp);
+}
+
+TEST(rocrtstFunc, Signal_Yielding_Poll_Completion_During_Nap) {
+  SignalYieldingPollTest syp(true);
+  if (!RunCustomTestProlog(&syp)) return;
+  syp.TestCompletionDuringNap();
+  RunCustomTestEpilog(&syp);
+}
+
+TEST(rocrtstFunc, Signal_Yielding_Poll_Active_Hint_Widens_Hot_Window) {
+  SignalYieldingPollTest syp(true);
+  if (!RunCustomTestProlog(&syp)) return;
+  syp.TestActiveHintWidensHotWindow();
+  RunCustomTestEpilog(&syp);
+}
+
+TEST(rocrtstFunc, Signal_Busy_Wait_Default_Keeps_Spinning) {
+  SignalYieldingPollTest syp(false);
+  if (!RunCustomTestProlog(&syp)) return;
+  syp.TestDefaultKeepsSpinning();
+  RunCustomTestEpilog(&syp);
 }
 
 /* Temporary: Disable CU Masking until it is fixed */
@@ -667,6 +712,20 @@ TEST(rocrtstFunc, Memory_Fragment_Coherence_Test) {
     RunCustomTestEpilog(&mf);
 }
 
+TEST(rocrtstFunc, Device_Mem_No_Host_Access_Default_Test) {
+    DeviceMemNoHostAccess dm(false);
+    if (!RunCustomTestProlog(&dm)) return;
+    dm.CpuAccessTest();
+    RunCustomTestEpilog(&dm);
+}
+
+TEST(rocrtstFunc, Device_Mem_No_Host_Access_Enabled_Test) {
+    DeviceMemNoHostAccess dm(true);
+    if (!RunCustomTestProlog(&dm)) return;
+    dm.CpuAccessTest();
+    RunCustomTestEpilog(&dm);
+}
+
 TEST(rocrtstFunc, DISABLED_DebugBasicTests) {
     DebugBasicTest mt;
     if (!RunCustomTestProlog(&mt)) return;
@@ -762,6 +821,7 @@ TEST(rocrtstFunc, AgentPropertiesTests) {
     if (!RunCustomTestProlog(&propTest)) return;
     propTest.QueryAgentUUID();
     propTest.QueryAgentClockCounters();
+    propTest.QueryGpuShaderEngineTopology();
     RunCustomTestEpilog(&propTest);
 }
 

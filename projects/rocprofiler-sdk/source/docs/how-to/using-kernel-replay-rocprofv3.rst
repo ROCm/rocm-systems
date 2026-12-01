@@ -9,34 +9,35 @@ Using kernel replay with rocprofv3
 ======================================
 
 ``rocprofv3 --replay-mode kernel --kernel-replay-beta-enabled`` collects several hardware-counter
-groups in **one application run**. For each kernel dispatch, the profiler copies that GPU's tracked
-device memory to the host, runs the dispatch once per ``--pmc`` group, and copies the memory back
-between passes. Every group sees the same captured inputs.
+groups in **one application run**. For each kernel dispatch the filters select, the profiler saves
+a snapshot of that GPU's tracked device memory, runs the dispatch once per ``--pmc`` group, and
+restores the snapshot between passes. Every group sees the same captured inputs.
 
 .. code-block:: text
 
    one process, one dispatch of kernel K on one GPU
 
-   host RAM                              GPU device memory
-   +---------------------------+         +-------------------------------+
-   | snapshot (full copy)      | <------ | hipMalloc / coarse-grained    |
-   | held until the dispatch   | ------> | __device__ and __constant__   |
-   | finishes                  |         +-------------------------------+
-                                             restored before pass 1, 2, ...
-                                             left as the last pass wrote it
+   snapshot                                  the application's device memory
+   +-------------------------------+         +-------------------------------+
+   | device memory first,          | <------ | hipMalloc / coarse-grained    |
+   | pinned host memory for what   | ------> | __device__ and __constant__   |
+   | does not fit                  |         +-------------------------------+
+   +-------------------------------+           restored before pass 1, 2, ...
+     kept for later replays                    left as the last pass wrote it
 
    GPU time -------------------------------------------------------------------->
    pass 0: execute K, counters = group 0
-           restore snapshot
+           restore what K changed
    pass 1: execute K, counters = group 1
-           restore snapshot
+           restore what K changed
    pass 2: execute K, counters = group 2
    application continues; it observes one completion, and the memory of the last pass
 
-The copy covers every tracked coarse-grained allocation owned by that dispatch's GPU, plus
+The snapshot covers every tracked coarse-grained allocation owned by that dispatch's GPU, plus
 module-scope ``__device__`` and ``__constant__`` variables. It is the GPU's tracked footprint, which
-is wider than the buffers the kernel's source names. Host RAM use and copy time scale with that
-footprint. Details of the inventory are in :ref:`kernel-replay-memory-snapshot`.
+is wider than the buffers the kernel's source names. The snapshot needs free memory of that size,
+and the time to take it grows with the footprint. `What memory comes back`_ and `Cost`_ have the
+details, and :ref:`kernel-replay-memory-snapshot` is the inventory.
 
 Without ``--replay-mode kernel``, several ``--pmc`` groups use :ref:`using-application-replay`: the
 whole application runs again from the start, once per group.
@@ -65,16 +66,17 @@ How it compares
    * - **Kernel replay**
      - One dispatch, in place
      - Device snapshot and restore between passes
-     - ``N`` times the kernel, plus ``N`` snapshot copies
+     - ``N`` times the kernel, plus one snapshot and ``N - 1`` restores
    * - Counter group rotation (``pmc_groups``)
      - Nothing. Later dispatches sample other groups
      - None
      - One application run. Groups are from different dispatches
 
 Kernel replay collects counters. :ref:`using-spm` streams counter samples over time from hardware
-ring buffers, which is a different measurement. :ref:`using-thread-trace` and :ref:`using-pc-sampling`
-are rejected on this command line; a custom tool can enable them on selected passes
-(:ref:`using-kernel-replay`).
+ring buffers, which is a different measurement. :ref:`using-thread-trace`, :ref:`using-pc-sampling`,
+and SPM are rejected on this command line. A custom tool can stop thread trace or place SPM on
+selected passes (:ref:`using-kernel-replay`). PC sampling covers the whole GPU and cannot be
+limited to a pass, so collect it in a separate run.
 
 Collecting counters
 ===================
@@ -82,6 +84,11 @@ Collecting counters
 ``--replay-mode kernel`` requires counter collection (``--pmc``, an input-file ``pmc`` line, or
 ``pmc_groups``) and ``--kernel-replay-beta-enabled``. The number of passes is the number of counter
 groups that GPU can collect. There is no pass-count flag.
+
+``--kernel-replay-beta-enabled`` only acknowledges the beta; it does not select kernel replay.
+Passing it without ``--replay-mode kernel`` or an input-file job with ``replay_mode: kernel`` is
+rejected rather than ignored, so a command line that asks only for the acknowledgement cannot
+quietly fall back to application replay.
 
 .. code-block:: bash
 
@@ -135,10 +142,24 @@ rocpd
 The default output format is ``rocpd``. Convert with ``rocpd convert`` as described in
 :ref:`using-rocpd-output-format`.
 
+The ``counters_collection`` view, which ``rocpd convert`` uses for counter CSV and Perfetto output,
+has one row per dispatch and counter. A counter repeated across groups is collected by every pass
+whose group lists it, and the view reports the mean of those passes, so a sanity counter such as
+``SQ_WAVES`` in every group reads the same as it does in a single pass. The individual passes stay
+in the database: a ``rocpd_pmc_event`` row from a pass after the first carries the pass index as
+``replay_pass`` in its ``extdata`` column, and a row without it belongs to pass 0. The
+``pmc_events`` view, which has one row per counter instance and pass, reports it as a
+``replay_pass`` column.
+
+The mean counts only passes that contain that counter. For a run without kernel replay, all PMC
+rows are untagged, so ``counters_collection`` keeps its existing columns and continues to report
+the sum across hardware instances.
+
 What memory comes back
 ======================
 
 Between passes, kernel replay restores:
+
 
 * Coarse-grained device allocations from ``hipMalloc``, ``hsa_amd_memory_pool_allocate``, and
   ``hsa_memory_allocate``. See
@@ -147,13 +168,35 @@ Between passes, kernel replay restores:
 
 It leaves these as the application last wrote them:
 
-* Unified and managed memory.
+* Fine-grained device memory, and unified and managed memory.
 * ``hipMallocAsync`` and other stream-ordered pools.
-* Host memory, fine-grained memory, kernarg, and executable allocations.
+* Host memory, another GPU's memory, kernarg, and executable allocations.
+* Device state that is not exposed as a variable symbol, such as internal or static state.
 
-The copy is a full in-memory copy of every tracked region. Cost is proportional to tracked bytes
-times passes. The last pass is left in place, so the application continues with the memory that
-pass produced. :ref:`kernel-replay-memory-snapshot` is the inventory and the restore path.
+The snapshot is a full copy of every tracked region. Restores copy back what the kernel changed, or
+everything when that is cheaper. The last pass is left in place, so the application continues with
+the memory that pass produced.
+
+Dispatches that run once instead
+--------------------------------
+
+Kernel replay declines a dispatch it cannot replay safely. The dispatch runs once, as it would
+without replay, and ``rocprofv3`` warns. This happens when:
+
+* A kernel argument points to memory outside the snapshot, for example fine-grained, managed, or
+  host memory.
+* The kernarg buffer cannot be verified and read.
+* The snapshot does not fit in the memory available for it (see `Cost`_).
+* The loaded executable's module-scope variables cannot be listed.
+* The SDK does not know the kernel.
+
+The argument check is best effort. It reads the pointers the kernel's metadata describes, by-value
+arguments of at least 16 bytes, and printf, hostcall, and heap pointers. It can miss an indirect
+pointer or a pointer inside a small aggregate, and writes through such a pointer accumulate across
+passes. A scalar that looks like a pointer can also decline a dispatch that would have been safe.
+Some runtime copy and fill kernels skip the check, and an overlapping copy among them may not repeat
+exactly. The warnings are diagnostics; the output has no per-dispatch field that says whether a
+dispatch was replayed, other than the passes it reports.
 
 When to use kernel replay
 =========================
@@ -168,8 +211,11 @@ Use it when:
 
 Prefer application replay or counter-group rotation when:
 
-* The tracked device footprint is large. Snapshot and restore bandwidth can dominate a short kernel.
+* The tracked device footprint is larger than the memory free for a snapshot, or the copies would
+  dominate a short kernel. See `Cost`_.
 * The application uses HIP graphs, unified memory, or ``hipMallocAsync`` for the buffers kernels write.
+* The application allocates device memory as it runs and has little to spare. The snapshot is kept
+  in device memory between replays.
 * You only need one counter group, or later dispatches can sample other groups.
 
 .. _kernel-replay-rocprofv3-advanced:
@@ -188,15 +234,29 @@ groups, so the pass index and the group stay aligned.
 Filters
 -------
 
-``--kernel-include-regex``, ``--kernel-exclude-regex``, and ``--kernel-iteration-range`` are applied
-per dispatch on the first pass. A dispatch they reject is still replayed, without counters.
+``--kernel-include-regex``, ``--kernel-exclude-regex``, and ``--kernel-iteration-range`` choose
+which dispatches are replayed. A dispatch they select is replayed once per group. Every other
+dispatch runs once, without counters, a snapshot, or a queue drain. For example,
+``--kernel-include-regex '^Cijk_'`` replays each matching GEMM kernel and runs the ``memset``
+kernels around it once.
+
+.. code-block:: bash
+
+   rocprofv3 --pmc SQ_WAVES GRBM_COUNT --pmc GRBM_GUI_ACTIVE \
+             --kernel-include-regex saxpy --kernel-iteration-range 2-3 \
+             --replay-mode kernel --kernel-replay-beta-enabled -- <application_path>
+
+The filters are asked once per launch, before the first pass, so ``--kernel-iteration-range``
+counts the launches the application made and not the passes. The command above replays the second
+and third launch of each kernel whose name matches ``saxpy``. Filtering is the main way to keep a
+replay run short: see `Cost`_ and :ref:`kernel-filtering`.
 
 ``--selected-regions``
 ----------------------
 
 A dispatch launched while ``roctxProfilerPause`` has stopped counter collection gets one pass. It
-runs once, with no snapshot, no queue drain, and no counters. Replay resumes on the next dispatch
-after ``roctxProfilerResume``. Marker ranges themselves are described in
+runs once, with no snapshot, no queue drain, and no counters, and it does not count toward
+``--kernel-iteration-range``. Replay resumes on the next dispatch after ``roctxProfilerResume``. Marker ranges themselves are described in
 :ref:`using-rocprofiler-sdk-roctx`.
 
 Other services
@@ -205,10 +265,12 @@ Other services
 ``--att``, PC sampling, and ``--spm`` are rejected together with ``--replay-mode kernel``. The
 command line has no per-pass switch, so any other service would stay enabled for every pass and
 report each kernel once per pass, all under the one dispatch id replay reuses. Collect those in a
-separate run, or from a custom tool that toggles contexts per pass (:ref:`using-kernel-replay`).
+separate run. A custom tool can stop thread trace or place SPM on selected passes
+(:ref:`using-kernel-replay`); PC sampling ignores per-pass control.
 
-There is no ``--kernel-replay-passes`` flag. The CLI does not wire an early-exit callback or the
-localized start/stop context callbacks. Those are SDK tool APIs.
+There is no ``--kernel-replay-passes`` flag, and no flag that chooses where the snapshot is kept.
+The CLI does not wire an early-exit callback, the localized start/stop context callbacks, or the
+snapshot options. Those are SDK tool APIs.
 
 Cost
 ----
@@ -219,10 +281,23 @@ For one replayed dispatch the tool pays:
 * One restore before every pass after the first.
 * The kernel itself, once per group.
 
-A phase of ``K`` dispatches pays that snapshot once per dispatch. A short kernel over a large pool
-spends more time in the copy than on the GPU. ``ROCPROFILER_LOG_LEVEL=info`` logs the phase times
-for a replayed dispatch. The fields and the nightly measurements are in
-:ref:`kernel-replay-performance`.
+The snapshot is kept in device memory first, and in pinned host memory for what does not fit.
+``rocprofv3`` uses the SDK's defaults: at most half of the device's memory and at most half of the
+host's available memory, with 5% of the free device memory left to the application. The SDK keeps
+that memory for later replays, so it is allocated once and grows only when a snapshot outgrows it.
+A snapshot that does not fit is declined, and the dispatch runs once.
+
+The copies run on the GPU. Restores are queued with the pass, and they copy back only the 16 KiB
+tiles the kernel changed, or everything when that is cheaper. A build of the SDK without
+copy kernels for the GPU falls back to a snapshot in pinned host memory and copies from the host,
+which is slower.
+
+A phase of ``K`` replayed dispatches pays the snapshot once per dispatch, and a snapshot is a full
+copy of the footprint. A short kernel over a large pool can still spend more time in the copy than
+in the kernel. The filters above choose which dispatches pay it.
+``rocprofv3 --log-level info`` logs, for each replayed dispatch, how the restores are done, the
+snapshot's bytes in device and pinned host memory, and how many tiles a pass changed. It does not
+log times. :ref:`kernel-replay-performance` describes the cost model.
 
 Clocks and caches
 -----------------
@@ -249,12 +324,11 @@ These cases are outside what the snapshot covers:
   during the window. The copy is not fenced.
 * A kernel that participates in an inter-process collective. There is no MPI coordination, and
   replaying one rank's kernel leaves the other ranks waiting. Stay on application replay for that
-  kernel.
-* A drain that does not finish. The process aborts after about 60 seconds rather than continuing
-  on a partial window.
-
-Host memory holds a second copy of the tracked device footprint for the dispatch. Under host memory
-pressure the snapshot is declined and the dispatch runs once.
+  kernel, or filter it out.
+* A drain, or one of the SDK's copy kernels, that does not finish. The process aborts after about
+  60 seconds rather than continuing on a partial window.
+* A restore that fails. The process aborts, because part of the snapshot has already been written
+  back.
 
 See also
 ========
@@ -264,7 +338,7 @@ See also
 * :ref:`kernel-replay-sdk-api` — payload and operations
 * :ref:`kernel-replay-callback-api` — API contract
 * :ref:`kernel-replay-memory-snapshot` — what ``snap()`` and ``restore()`` capture
-* :ref:`kernel-replay-performance` — phase timings
+* :ref:`kernel-replay-performance` — the cost model
 * :ref:`kernel-counter-collection` — ``--pmc``, input files, and group rotation
 * :ref:`gpu-performance-level` — pinning clocks
 * :ref:`using-rocprofiler-sdk-roctx` — markers and ``roctxProfilerPause``

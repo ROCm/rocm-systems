@@ -19,7 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <thread>
+#include <pthread.h>
 #include <vector>
 
 namespace rocjitsu::amdgpu {
@@ -59,7 +59,7 @@ struct SdmaQueueProgress {
 /// @brief Frontend observer for queue progress, separate from packet semantics.
 /// @details Invoked without the scheduler mutex while the queue remains in an
 /// active service turn. Detach therefore waits for an admitted observer to
-/// return, and observers must not synchronously detach their own queue.
+/// return. Observers must not throw or synchronously detach their own queue.
 using SdmaQueueProgressObserver = std::function<void(const SdmaQueueProgress &)>;
 
 /// @brief Independently schedules and executes all SDMA queues for one SoC.
@@ -110,12 +110,6 @@ public:
   /// @brief Force-cancel and detach during reset or frontend teardown.
   [[nodiscard]] bool detach(Handle handle) noexcept;
 
-  /// @brief Fail the next worker startup with a thread-creation error.
-  void fail_next_worker_start_for_testing() {
-    std::lock_guard lock(mutex_);
-    fail_next_worker_start_for_testing_ = true;
-  }
-
   /// @brief Update host doorbell mappings and exclude concurrent scans.
   void set_process_doorbell_base(uint32_t process_id, void *base);
   /// @brief Service one host-polled queue through a captured doorbell for tests.
@@ -154,6 +148,7 @@ public:
   const std::shared_ptr<DeviceCacheCoherence> &cache_coherence() const { return coherence_; }
 
 private:
+  friend class SdmaQueueSchedulerTestAccess;
   class QueueRecord;
 
   class Slot {
@@ -167,8 +162,8 @@ private:
                                                          uint32_t queue_id) const;
   [[nodiscard]] Handle allocate_locked(std::shared_ptr<QueueRecord> queue);
   [[nodiscard]] QueuePrepareCloseStatus detach(Handle handle, bool force) noexcept;
-  void ensure_worker_locked();
-  void worker_loop(std::stop_token stop_token);
+  void ensure_worker_locked(decltype(&pthread_create) create_thread = &pthread_create);
+  void worker_loop();
   void scan_host_doorbells_locked();
   [[nodiscard]] std::shared_ptr<QueueRecord> select_queue_locked();
   [[nodiscard]] std::optional<std::chrono::steady_clock::time_point>
@@ -182,11 +177,11 @@ private:
   std::condition_variable condition_;
   std::vector<Slot> slots_;
   std::vector<uint32_t> free_slots_;
-  std::jthread worker_;
+  pthread_t worker_{};
+  bool worker_started_ = false;
   SdmaPacketDialect dialect_;
   std::size_t next_slot_ = 0;
   bool shutting_down_ = false;
-  bool fail_next_worker_start_for_testing_ = false;
 };
 
 } // namespace rocjitsu::amdgpu
