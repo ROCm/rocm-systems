@@ -231,9 +231,6 @@ def _roctx_bind_with_trace(primitive: object, *args: Any, **kwargs: Any) -> obje
     )
 
 
-_roctx_bind_with_trace._roctx_wrapped = True
-
-
 def _wrap_primitive_bind_with_trace() -> None:
     """Replace Primitive.bind_with_trace with _roctx_bind_with_trace."""
     primitive = _CoreState.primitive
@@ -244,7 +241,7 @@ def _wrap_primitive_bind_with_trace() -> None:
             "jax Primitive is not available; skipping primitive instrumentation.",
         )
         return
-    if getattr(bind_with_trace, "_roctx_wrapped", False):
+    if _CoreState.bind_with_trace is not None:
         return
     try:
         _CoreState.bind_with_trace = bind_with_trace
