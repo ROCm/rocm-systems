@@ -202,8 +202,8 @@ RAS_ISOLATED_TEST(RasProgressCounters, GpuTimerOffsetIsCalibratedWhenCountersAre
 
 // completedTimeNs is documented (and named) as nanoseconds on the GPU timer: two completions a known host time
 // apart must be that far apart in completedTimeNs. The host sleep is a lower bound for the gap (sleep_for never
-// returns early and the second op runs after it); 3x leaves room for a slow launch on a loaded node.
-// KNOWN BUG: on AMD the kernel stores raw wall_clock64() ticks (100 MHz on gfx942), so the gap is ~10x short.
+// returns early and the second op runs after it); 3x leaves room for a slow launch on a loaded node. On AMD the
+// kernel reads wall_clock64() (100 MHz on gfx942), so this also checks that the ticks are scaled to nanoseconds.
 RAS_ISOLATED_TEST(RasProgressCounters, CompletionTimestampDeltaIsInNanoseconds, 1, CountersEnv(), []() {
   SelfComm sc;
   ASSERT_NO_FATAL_FAILURE(sc.Init(0));
@@ -226,7 +226,6 @@ RAS_ISOLATED_TEST(RasProgressCounters, CompletionTimestampDeltaIsInNanoseconds, 
 // within 100 ms of the host clock now: the drain-to-read latency is microseconds and the calibration error is
 // the launch round trip. The comm idles for 500 ms first so that a GPU clock that does not tick in
 // nanoseconds drifts visibly away from the host clock between calibration and the op.
-// KNOWN BUG: ticks are mixed with nanoseconds in the calibration, so the mapped time runs ~10x slow.
 RAS_ISOLATED_TEST(RasProgressCounters, CompletionTimeMapsToTheHostClock, 1, CountersEnv(), []() {
   SelfComm sc;
   ASSERT_NO_FATAL_FAILURE(sc.Init(0));

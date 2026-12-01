@@ -709,11 +709,26 @@ struct ncclDevProfilerPhases {
 
 // Shared layout for device progress counters and their pinned host mirror.
 // Each channel owns one active-slot bitmask to avoid inter-channel atomics.
+// completedTimeNs is in nanoseconds on the GPU timer; adding gpuTimerOffsetNs maps it onto clockNano().
 struct ncclProgressCountersBlock {
   uint64_t completedWorkCount[NCCL_NUM_PROGRESS_COUNTERS];
   uint64_t completedTimeNs[NCCL_NUM_PROGRESS_COUNTERS];
   uint64_t collOpActive[MAXCHANNELS];
 };
+
+// [RCCL] Scale of the device globaltimer() to nanoseconds. On AMD it reads wall_clock64(), which ticks at
+// hipDeviceAttributeWallClockRate; on NVIDIA %globaltimer already counts nanoseconds and the scale is {1, 0}.
+struct ncclGpuTimerScale {
+  uint32_t nsPerTick;     // integer part of the nanoseconds per tick
+  uint32_t nsPerTickFrac; // fractional part, in units of 2^-32 ns
+};
+
+// ticks * (nsPerTick + nsPerTickFrac / 2^32), rounded down. Splitting ticks into 32-bit halves keeps every
+// partial product within 64 bits, so this is exact for any result below 2^64 ns (~584 years).
+inline __host__ __device__ uint64_t ncclGpuTimerTicksToNs(uint64_t ticks, struct ncclGpuTimerScale scale) {
+  uint64_t fracNs = (ticks >> 32) * scale.nsPerTickFrac + (((ticks & 0xffffffffull) * scale.nsPerTickFrac) >> 32);
+  return ticks * scale.nsPerTick + fracNs;
+}
 
 struct ncclKernelComm {
   int rank;
@@ -754,6 +769,8 @@ struct ncclKernelComm {
 
   // GPU-resident progress-counter block; null when GPU progress counters are disabled.
   struct ncclProgressCountersBlock* progressCounters;
+  // Converts globaltimer() to progressCounters->completedTimeNs; set only when progressCounters is.
+  struct ncclGpuTimerScale progressTimerScale;
 
 #ifdef ENABLE_FAULT_INJECTION
   uint64_t faults;

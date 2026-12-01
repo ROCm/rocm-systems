@@ -123,14 +123,12 @@ test_categories:
       - "DdaAllReduceFabricLL.*"
       - "DdaAllReduceFabricLL128PeerPar.*"
       - "RasDiagnostics.*"
-      # RAS progress counters. Registered by exact name: the tests that assert the documented behaviour of the
-      # known timestamp defect (RasProgressCounters.CompletionTimestampDeltaIsInNanoseconds and
-      # RasProgressCounters.CompletionTimeMapsToTheHostClock) fail until it is fixed, so they are not registered
-      # yet: add them with the fix.
       - "RasProgressCounters.CountSelfSendRecv"
       - "RasProgressCounters.DisabledByDefault"
       - "RasProgressCounters.GatedOffWhenRasIsDisabled"
       - "RasProgressCounters.GpuTimerOffsetIsCalibratedWhenCountersAreEnabled"
+      - "RasProgressCounters.CompletionTimestampDeltaIsInNanoseconds"
+      - "RasProgressCounters.CompletionTimeMapsToTheHostClock"
       - "RasProgressCounters.CommsOnOneDeviceCountAndMirrorSeparately"
       - "RasProgressCounters.DestroyingOneCommLeavesTheOthersMirrorWorking"
       - "RasProgressCountersSlots.*"

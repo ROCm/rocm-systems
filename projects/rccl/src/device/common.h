@@ -479,7 +479,7 @@ __device__ __forceinline__ uint32_t progressCounterScanBatch() {
 __device__ __forceinline__ void progressCounterPublishCompletedSlot(int slot, uint32_t count) {
   struct ncclProgressCountersBlock* counters = ncclShmem.comm.progressCounters;
   if (count == 0 || counters == nullptr) return;
-  counters->completedTimeNs[slot] = globaltimer();
+  counters->completedTimeNs[slot] = ncclGpuTimerTicksToNs(globaltimer(), ncclShmem.comm.progressTimerScale);
   // Publish the count after the timestamp. Future consumers that require
   // stronger snapshot ordering may need a device fence here.
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
