@@ -15,7 +15,8 @@ target_include_directories(
 target_link_libraries(rcmf-test-xxh64
                       PRIVATE rocprofiler-sdk::rocprofiler-sdk-build-flags)
 
-add_executable(rcmf-test-publisher publisher.cpp $<TARGET_OBJECTS:rcmf-test-xxh64>)
+add_executable(rcmf-test-publisher publisher.cpp publisher_support.hpp
+                                   $<TARGET_OBJECTS:rcmf-test-xxh64>)
 target_include_directories(
     rcmf-test-publisher PRIVATE ${RCMF_FIXTURE_INCLUDE} ${RCMF_PUBLIC_INCLUDE}
                                 ${RCMF_WIRE_INCLUDE})
@@ -31,8 +32,9 @@ target_compile_options(rcmf-c-header-test PRIVATE -Wall -Wextra -Werror)
 set_target_properties(rcmf-c-header-test PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 
 add_executable(
-    codeobj-memfd-reader-tests reader_test.cpp ${RCMF_FIXTURE_INCLUDE}/verify.cpp
-                               $<TARGET_OBJECTS:rcmf-test-xxh64>)
+    codeobj-memfd-reader-tests
+    reader_test.cpp reader_protocol_test.cpp ${RCMF_FIXTURE_INCLUDE}/verify.cpp
+    $<TARGET_OBJECTS:rcmf-test-xxh64>)
 target_include_directories(
     codeobj-memfd-reader-tests
     PRIVATE ${RCMF_FIXTURE_INCLUDE} ${RCMF_PUBLIC_INCLUDE} ${RCMF_WIRE_INCLUDE}
@@ -59,7 +61,7 @@ install(
 # TSAN requires ASLR disabled: setarch $(uname -m) -R.
 rocprofiler_add_unit_test(
     TARGET codeobj-memfd-reader-tests
-    SOURCES reader_test.cpp
+    SOURCES reader_test.cpp reader_protocol_test.cpp
     ENVIRONMENT
         "LD_LIBRARY_PATH=${PROJECT_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}:${CMAKE_LIBRARY_OUTPUT_DIRECTORY}:${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}:$ENV{LD_LIBRARY_PATH}"
     )
