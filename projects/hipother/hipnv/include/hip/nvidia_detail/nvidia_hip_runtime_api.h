@@ -2641,6 +2641,10 @@ inline static hipError_t hipMipmappedArrayGetMemoryRequirements(
   return hipCUDAErrorTohipError(
       cudaMipmappedArrayGetMemoryRequirements(memoryRequirements, mipmap, device));
 }
+inline static hipError_t hipArrayGetMemoryRequirements(
+    hipArrayMemoryRequirements* memoryRequirements, hipArray_t array, hipDevice_t device) {
+  return hipCUDAErrorTohipError(cudaArrayGetMemoryRequirements(memoryRequirements, array, device));
+}
 
 inline static hipError_t hipArrayGetSparseProperties(hipArraySparseProperties* sparseProperties,
                                                      hipArray_t array) {
@@ -4817,6 +4821,13 @@ inline static hipError_t hipArray3DGetDescriptor(HIP_ARRAY3D_DESCRIPTOR* pArrayD
                                                  hipArray_t array) {
   return hipCUResultTohipError(cuArray3DGetDescriptor(pArrayDescriptor, (CUarray)array));
 }
+
+#if CUDA_VERSION >= CUDA_11020
+inline static hipError_t hipArrayGetPlane(hipArray_t* pPlaneArray, hipArray_t hArray,
+                                          unsigned int planeIdx) {
+  return hipCUResultTohipError(cuArrayGetPlane((CUarray*)pPlaneArray, (CUarray)hArray, planeIdx));
+}
+#endif
 
 inline static hipError_t hipStreamBeginCapture(hipStream_t stream, hipStreamCaptureMode mode) {
   return hipCUDAErrorTohipError(cudaStreamBeginCapture(stream, mode));
