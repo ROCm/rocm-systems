@@ -58,6 +58,8 @@ apis:
     out: [pArrayDescriptor]
   hipArrayGetInfo:
     out: [desc, extent, flags]
+  hipArrayGetMemoryRequirements:
+    out: [memoryRequirements]
   hipCreateSurfaceObject:
     out: [pSurfObject]
   hipCreateTextureObject:
@@ -100,6 +102,8 @@ apis:
     out: [mem_pool]
   hipDeviceGetDevResource:
     out: [resource]
+  hipDeviceGetExecAffinitySupport:
+    out: [pi]
   hipDeviceGetExecutionCtx:
     out: [ctx]
   hipDeviceGetLimit:
@@ -254,12 +258,16 @@ apis:
     out: [event_out]
   hipGraphExecGetFlags:
     out: [flags]
+  hipGraphExecGetId:
+    out: [graphId]
   hipGraphExternalSemaphoresSignalNodeGetParams:
     out: [params_out]
   hipGraphExternalSemaphoresWaitNodeGetParams:
     out: [params_out]
   hipGraphGetEdges:
     out: [numEdges]
+  hipGraphGetId:
+    out: [graphId]
   hipGraphGetNodes:
     out: [numNodes]
   hipGraphGetRootNodes:
@@ -288,6 +296,10 @@ apis:
     out: [pNumDependentNodes]
   hipGraphNodeGetEnabled:
     out: [isEnabled]
+  hipGraphNodeGetLocalId:
+    out: [nodeId]
+  hipGraphNodeGetToolsId:
+    out: [toolsId]
   hipGraphNodeGetType:
     out: [pType]
   hipGraphicsGLRegisterBuffer:
@@ -522,6 +534,8 @@ apis:
     out: [object_out]
 
 # Documented as outputs, not recorded as outputs (the pointer is recorded on enter):
+#   hipArrayGetPlane.pPlaneArray: the call always fails: multiplanar arrays are not implemented
+#   hipArrayGetSparseProperties.sparseProperties: the call always fails: sparse arrays are not supported
 #   hipDevSmResourceSplitByCount.result: an array of *nbGroups elements, or NULL to query the count
 #   hipDeviceGetGraphMemAttribute.value: is not a pointer to a complete type
 #   hipDeviceGetLuid.luid: 8 bytes of binary LUID, not text
