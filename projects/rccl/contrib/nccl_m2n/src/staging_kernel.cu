@@ -1101,9 +1101,6 @@ __global__ __launch_bounds__(pipeTrainerThreads(STAGING_WARP_SIZE), 1) void Stag
   __shared__ int pack_slot;
   __shared__ int trainer_ctrl_batch;
   __shared__ int trainer_ctrl_first_slot;
-  __shared__ size_t trainer_copy_local;
-  __shared__ size_t trainer_copy_remote;
-  __shared__ size_t trainer_copy_bytes;
 #if defined(__HIP_PLATFORM_AMD__)
   barrier_subset_init();
 #endif
@@ -1127,17 +1124,16 @@ __global__ __launch_bounds__(pipeTrainerThreads(STAGING_WARP_SIZE), 1) void Stag
   /* Trainer stage A: control warp.
    *
    * Lane 0 waits for generator readiness, posts locally packed staging slots
-   * to the generator FIFO, and increments the remote tail.  For an LSA-peer
-   * target the whole warp copies each slot into the generator's staging. */
+   * to the generator FIFO, and increments the remote tail.  LSA-peer targets
+   * are skipped: the pack warps write those straight into the generator. */
   if (warp_id == 0) {
     for (int t = 0; t < params->numRdmaTargets; t++) {
       const StagingPipeTrainerEdge& target_edge = pipe_plan->rdmaTargets[channel_id][t];
       const StagingPipePeerEdge& target = target_edge.peer;
-      if (!pipe_edge_active(target)) {
+      if (!pipe_edge_active(target) || target.fc.lsaPeer) {
         continue;
       }
 
-      const bool lsa_peer = target.fc.lsaPeer;
       StagingFlowCtrl local_fc = target_edge.localFc;
       ncclGin& target_gin = pipe_edge_uses_split_b(target) ? ginB : ginA;
       ncclTeam target_world = pipe_edge_uses_split_b(target) ? worldB : worldA;
@@ -1192,28 +1188,11 @@ __global__ __launch_bounds__(pipeTrainerThreads(STAGING_WARP_SIZE), 1) void Stag
 #endif
             int remote_slot = (int)(rdma_fc.shadowTail % (uint64_t)rdma_fc.peerNumSlots);
             size_t remote_offset = rdma_fc.peerDataOffset + (size_t)remote_slot * rdma_fc.peerChunkSize;
-            if (lsa_peer) {
-              trainer_copy_local = local_recv_offset;
-              trainer_copy_remote = remote_offset;
-              trainer_copy_bytes = chunk_bytes;
-            } else {
-              target_gin.put(target_world, target.peerWorldRank, target_window, remote_offset, target_window,
-                             local_recv_offset, chunk_bytes, ncclGin_None{},
-                             ncclGin_CounterInc{local_fc.localPutCounter});
-              rdma_signal(target_gin, target_world, rdma_region, rdma_fc);
-              staging_cursor_store(rdma_region, rdma_fc.cursorTailOffset, rdma_fc.shadowTail);
-            }
-          }
-          if (lsa_peer) {
-            __syncwarp();
-            rdma_lsa_copy(rdma_region, target.fc, trainer_copy_remote, trainer_copy_local, trainer_copy_bytes,
-                          STAGING_WARP_SIZE, lane_id);
-            __syncwarp();
-            if (lane_id == 0) {
-              rdma_signal(target_gin, target_world, rdma_region, rdma_fc);
-              staging_cursor_store(rdma_region, rdma_fc.cursorTailOffset, rdma_fc.shadowTail);
-              rdma_put_counter_add(rdma_region, local_fc, 1);
-            }
+            target_gin.put(target_world, target.peerWorldRank, target_window, remote_offset, target_window,
+                           local_recv_offset, chunk_bytes, ncclGin_None{},
+                           ncclGin_CounterInc{local_fc.localPutCounter});
+            rdma_signal(target_gin, target_world, rdma_region, rdma_fc);
+            staging_cursor_store(rdma_region, rdma_fc.cursorTailOffset, rdma_fc.shadowTail);
           }
         }
         chunks_done += (size_t)batch;
@@ -1235,7 +1214,9 @@ __global__ __launch_bounds__(pipeTrainerThreads(STAGING_WARP_SIZE), 1) void Stag
    *
    * The pack group waits for local FIFO credit, gathers one logical chunk from
    * the source tensor into local staging memory, then publishes the local tail
-   * consumed by the control warp above. */
+   * consumed by the control warp above.  For an LSA-peer target it waits for
+   * the generator's credit instead, packs straight into the generator's slot
+   * and publishes the remote tail itself. */
   if (warp_id >= PIPE_TRAINER_PACK_WARP_START && warp_id < PIPE_TRAINER_PACK_WARP_START + PIPE_TRAINER_PACK_WARPS) {
     const int pack_warp = warp_id - PIPE_TRAINER_PACK_WARP_START;
     const int thread_in_group = pack_warp * STAGING_WARP_SIZE + lane_id;
@@ -1248,14 +1229,23 @@ __global__ __launch_bounds__(pipeTrainerThreads(STAGING_WARP_SIZE), 1) void Stag
         continue;
       }
 
-      StagingFlowCtrl fc = target_edge.localFc;
+      const bool lsa_peer = target.fc.lsaPeer;
+      StagingFlowCtrl fc = lsa_peer ? target.fc : target_edge.localFc;
       ncclGin& target_gin = pipe_edge_uses_split_b(target) ? ginB : ginA;
       ncclTeam target_world = pipe_edge_uses_split_b(target) ? worldB : worldA;
       uint64_t local_counter_base_offset = 0;
       if (is_root_warp) {
-        fc.shadowTail = staging_cursor_load(rdma_region, fc.localTailOffset);
-        fc.lastTailVal = fc.shadowTail;
-        local_counter_base_offset = fc.shadowTail - rdma_read_put_counter(target_gin, rdma_region, fc);
+        if (lsa_peer) {
+          fc.shadowTail = staging_cursor_load(rdma_region, fc.cursorTailOffset);
+          fc.headSignalBase = 0;
+          if (lane_id == 0) {
+            pipe_wait_target_ready(params, pipe_plan->rdmaTargets[channel_id], t, t + 1, channel_id, ginA, ginB);
+          }
+        } else {
+          fc.shadowTail = staging_cursor_load(rdma_region, fc.localTailOffset);
+          fc.lastTailVal = fc.shadowTail;
+          local_counter_base_offset = fc.shadowTail - rdma_read_put_counter(target_gin, rdma_region, fc);
+        }
       }
 
       const size_t chunkSize = target.logicalChunkSize;
@@ -1264,19 +1254,29 @@ __global__ __launch_bounds__(pipeTrainerThreads(STAGING_WARP_SIZE), 1) void Stag
       for (size_t chunk = 0; chunk < chunks.count; chunk++) {
         size_t global_chunk = chunks.start + chunk;
         if (is_root_warp && lane_id == 0) {
-          uint64_t baseOffset = local_counter_base_offset;
+          if (lsa_peer) {
 #ifdef STAGING_PIPE_SYNC_TIMEOUT_DEBUG
-          lsa_rdma_wait_for_credits_debug(target_gin, rdma_region, fc, baseOffset, params, trace_epoch, channel_id,
-                                          "lsa_rdma_credit_wait", target.peerWorldRank, chunk);
+            rdma_wait_for_credits_debug(target_gin, rdma_region, fc, params, trace_epoch, channel_id,
+                                        "rdma_credit_wait", target.peerWorldRank, chunk);
 #else
-          lsa_rdma_wait_for_credits(target_gin, rdma_region, fc, baseOffset);
+            rdma_wait_for_credits(target_gin, rdma_region, fc);
 #endif
+          } else {
+            uint64_t baseOffset = local_counter_base_offset;
+#ifdef STAGING_PIPE_SYNC_TIMEOUT_DEBUG
+            lsa_rdma_wait_for_credits_debug(target_gin, rdma_region, fc, baseOffset, params, trace_epoch, channel_id,
+                                            "lsa_rdma_credit_wait", target.peerWorldRank, chunk);
+#else
+            lsa_rdma_wait_for_credits(target_gin, rdma_region, fc, baseOffset);
+#endif
+          }
           pack_slot = (int)(fc.shadowTail % (uint64_t)fc.peerNumSlots);
         }
         barrier_sync_subset(PIPE_TRAINER_PACK_BARRIER_ID, PIPE_TRAINER_PACK_THREADS);
 
-        char* staging_base = (char*)ncclGetLocalPointer(rdma_region.window, 0);
-        char* staging_dst = staging_base + fc.peerDataOffset + (size_t)pack_slot * fc.peerChunkSize;
+        const size_t slot_offset = fc.peerDataOffset + (size_t)pack_slot * fc.peerChunkSize;
+        char* staging_dst = lsa_peer ? (char*)ncclGetLsaPointer(rdma_region.window, slot_offset, fc.lsaPeerRank)
+                                     : (char*)ncclGetLocalPointer(rdma_region.window, 0) + slot_offset;
         const char* user_src = (const char*)call.srcBuffer;
         size_t byte_start = global_chunk * chunkSize;
         size_t remaining = target.totalBytes - byte_start;
@@ -1284,9 +1284,16 @@ __global__ __launch_bounds__(pipeTrainerThreads(STAGING_WARP_SIZE), 1) void Stag
         const StagingPipeCopyLayout& target_layout = pipe_plan->rdmaTargetLayouts[channel_id][target.copyLayoutIndex];
         pipe_pack_chunk(staging_dst, user_src, target_layout, byte_start, this_bytes, PIPE_TRAINER_PACK_THREADS,
                         thread_in_group);
+        if (lsa_peer) {
+          // Every writer publishes its peer stores before the root's tail store.
+          __threadfence_system();
+        }
         barrier_sync_subset(PIPE_TRAINER_PACK_BARRIER_ID, PIPE_TRAINER_PACK_THREADS);
         if (is_root_warp && lane_id == 0) {
           rdma_signal(target_gin, target_world, rdma_region, fc);
+          if (lsa_peer) {
+            staging_cursor_store(rdma_region, fc.cursorTailOffset, fc.shadowTail);
+          }
         }
       }
     }
