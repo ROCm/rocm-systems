@@ -27,7 +27,7 @@
 #include "rocjitsu/isa/arch/amdgpu/rdna4/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/ds_transpose.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/register_modifiers.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/memory_issue.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/tensor_dma.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
@@ -36,6 +36,7 @@
 #include "rocjitsu/vm/amdgpu/hwreg.h"
 #include "rocjitsu/vm/amdgpu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/memory_wait_scoreboard.h"
 #include "rocjitsu/vm/amdgpu/register_access.h"
 #include "rocjitsu/vm/amdgpu/texel_byte_range.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
@@ -45,12 +46,22 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <ios>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <span>
+#include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace rocjitsu {
 namespace amdgpu {
@@ -2213,6 +2224,10 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
       const auto counter = scalar                                     ? smem_wait_counter(model)
                            : completion == MemoryCompletionClass::LDS ? WaitCounterKind::Ds
                                                                       : WaitCounterKind::Load;
+      if (wf.exec() == 0 &&
+          !MemoryWaitScoreboard::counts_with_zero_exec(inst, config_.arch, counter)) {
+        return;
+      }
       const auto kind = scalar ? WaitEventKind::Smem
                         : completion == MemoryCompletionClass::LDS
                             ? WaitEventKind::Ds
@@ -2483,6 +2498,10 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
   std::optional<WaitCounterKind> xcnt_completion;
   for (const auto &event : classified) {
     const auto counter = event.counter;
+    if (wf.exec() == 0 &&
+        !MemoryWaitScoreboard::counts_with_zero_exec(inst, config_.arch, counter)) {
+      continue;
+    }
     if (is_flat_memory_counter(counter) && !issues_flat_counter(counter)) {
       continue;
     }

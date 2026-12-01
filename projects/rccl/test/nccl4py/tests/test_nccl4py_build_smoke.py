@@ -27,6 +27,7 @@ GPU_SMOKE_TESTS = (
     "tests/test_shim_surface.py",
     "tests/test_group_window.py",
     "tests/test_window_flags.py",
+    "tests/test_coll_config.py",
 )
 
 
