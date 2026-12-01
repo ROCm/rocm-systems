@@ -1278,10 +1278,10 @@ class StaticCommands:
                         "insertion_priority": ps_info["insertion_priority"].name,
                         "ramp_enabled": ps_info["ramp_enabled"],
                         "ramp_max_ramp_up_rate": self.helpers.unit_format(
-                            self.logger, ps_info["ramp_max_ramp_up_rate"], "%PL/sec"
+                            self.logger, ps_info["ramp_max_ramp_up_rate"], "tenths of %PL/sec"
                         ),
                         "ramp_max_ramp_down_rate": self.helpers.unit_format(
-                            self.logger, ps_info["ramp_max_ramp_down_rate"], "%PL/sec"
+                            self.logger, ps_info["ramp_max_ramp_down_rate"], "tenths of %PL/sec"
                         ),
                         "ramp_min_time_at_power_floor": self.helpers.unit_format(
                             self.logger, ps_info["ramp_min_time_at_power_floor"], "sec"

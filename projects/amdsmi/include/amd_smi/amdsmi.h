@@ -11232,11 +11232,12 @@ typedef enum {
   AMDSMI_POWER_STABILIZATION_PARAM_INSERTION_PRIORITY,     //!< ::amdsmi_hawk_insertion_priority_t
                                                            //!< value
   AMDSMI_POWER_STABILIZATION_PARAM_RAMP_ENABLE,            //!< Enable/disable Ramp Management (0/1)
-  AMDSMI_POWER_STABILIZATION_PARAM_RAMP_MAX_RAMP_UP_RATE,  //!< Max ramp-up rate, %PL/sec
-                                                           //!< (100 disables ramp-up management)
-  AMDSMI_POWER_STABILIZATION_PARAM_RAMP_MAX_RAMP_DOWN_RATE,       //!< Max ramp-down rate, %PL/sec
-                                                                  //!< (100 disables ramp-down
-                                                                  //!< management)
+  AMDSMI_POWER_STABILIZATION_PARAM_RAMP_MAX_RAMP_UP_RATE,  //!< Max ramp-up rate, tenths of
+                                                           //!< %PL/sec (1000 disables ramp-up
+                                                           //!< management)
+  AMDSMI_POWER_STABILIZATION_PARAM_RAMP_MAX_RAMP_DOWN_RATE,       //!< Max ramp-down rate, tenths
+                                                                  //!< of %PL/sec (1000 disables
+                                                                  //!< ramp-down management)
   AMDSMI_POWER_STABILIZATION_PARAM_RAMP_MIN_TIME_AT_POWER_FLOOR,  //!< Minimum time at Power Floor,
                                                                   //!< seconds
   AMDSMI_POWER_STABILIZATION_PARAM_RAMP_STOP_DELAY,               //!< Ramp stop delay, seconds
@@ -11263,8 +11264,8 @@ typedef struct {
                                           //!< returns ::AMDSMI_STATUS_UNEXPECTED_DATA
                                           //!< and leaves this field unwritten
   bool ramp_enabled;                      //!< Ramp Management enabled
-  uint32_t ramp_max_ramp_up_rate;         //!< Max ramp-up rate, %PL/sec
-  uint32_t ramp_max_ramp_down_rate;       //!< Max ramp-down rate, %PL/sec
+  uint32_t ramp_max_ramp_up_rate;         //!< Max ramp-up rate, tenths of %PL/sec
+  uint32_t ramp_max_ramp_down_rate;       //!< Max ramp-down rate, tenths of %PL/sec
   uint32_t ramp_min_time_at_power_floor;  //!< Minimum time at Power Floor, seconds
   uint32_t ramp_stop_delay;               //!< Ramp stop delay, seconds
   uint64_t reserved[11];                  //!< Reserved for future use
@@ -11318,8 +11319,8 @@ amdsmi_status_t amdsmi_get_power_stabilization_info(amdsmi_processor_handle proc
  *  @param[in] value New value. Every parameter, including
  *  ::AMDSMI_POWER_STABILIZATION_PARAM_RAMP_MAX_RAMP_UP_RATE and
  *  ::AMDSMI_POWER_STABILIZATION_PARAM_RAMP_MAX_RAMP_DOWN_RATE despite being a
- *  %PL/sec rate, is a plain int64_t; this parameter's sysfs node does not
- *  accept floating-point values.
+ *  tenths-of-%PL/sec rate, is a plain int64_t; this parameter's sysfs node does
+ *  not accept floating-point values.
  *
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success,
  *          ::AMDSMI_STATUS_NOT_SUPPORTED if Power Stabilization is not

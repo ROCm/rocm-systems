@@ -6968,8 +6968,8 @@ Field | Description
 `delay` | Insertion delay, milliseconds
 `insertion_priority` | HAWK insertion priority (`AmdSmiHawkInsertionPriority`)
 `ramp_enabled` | Ramp Management enabled
-`ramp_max_ramp_up_rate` | Max ramp-up rate, %PL/sec (100 disables ramp-up management)
-`ramp_max_ramp_down_rate` | Max ramp-down rate, %PL/sec (100 disables ramp-down management)
+`ramp_max_ramp_up_rate` | Max ramp-up rate, tenths of %PL/sec (1000 disables ramp-up management)
+`ramp_max_ramp_down_rate` | Max ramp-down rate, tenths of %PL/sec (1000 disables ramp-down management)
 `ramp_min_time_at_power_floor` | Minimum time at Power Floor, seconds
 `ramp_stop_delay` | Ramp stop delay, seconds
 
@@ -7019,7 +7019,7 @@ Input parameters:
 
 * `processor_handle` the device handle
 * `param_id` parameter to set (`AmdSmiPowerStabilizationParamId`)
-* `value` new value, written as a signed 64-bit integer: every `param_id`, including `RAMP_MAX_RAMP_UP_RATE` and `RAMP_MAX_RAMP_DOWN_RATE` despite being a %PL/sec rate, accepts an `int` only (`bool` is rejected since it is an `int` subclass; this parameter's sysfs node cannot accept floating-point values)
+* `value` new value, written as a signed 64-bit integer: every `param_id`, including `RAMP_MAX_RAMP_UP_RATE` and `RAMP_MAX_RAMP_DOWN_RATE` despite being a tenths-of-%PL/sec rate, accepts an `int` only (`bool` is rejected since it is an `int` subclass; this parameter's sysfs node cannot accept floating-point values)
 
 Output: None
 

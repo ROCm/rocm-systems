@@ -2083,8 +2083,8 @@ GPU: 0
         DELAY: 50 ms
         INSERTION_PRIORITY: GUARANTEED
         RAMP_ENABLED: True
-        RAMP_MAX_RAMP_UP_RATE: 10 %PL/sec
-        RAMP_MAX_RAMP_DOWN_RATE: 15 %PL/sec
+        RAMP_MAX_RAMP_UP_RATE: 10 tenths of %PL/sec
+        RAMP_MAX_RAMP_DOWN_RATE: 15 tenths of %PL/sec
         RAMP_MIN_TIME_AT_POWER_FLOOR: 5 sec
         RAMP_STOP_DELAY: 2 sec
 ```
@@ -2111,8 +2111,8 @@ KEY | Accepted values
 `delay` | Integer, milliseconds
 `insertion_priority` | `OPPORTUNISTIC`, `GUARANTEED`, `DYNAMIC` (by name), or the integer value
 `ramp_enable` | `0`/`1`, `on`/`off`, `true`/`false`
-`ramp_max_ramp_up_rate` | Integer, %PL/sec (100 disables ramp-up management)
-`ramp_max_ramp_down_rate` | Integer, %PL/sec (100 disables ramp-down management)
+`ramp_max_ramp_up_rate` | Integer, tenths of %PL/sec (1000 disables ramp-up management)
+`ramp_max_ramp_down_rate` | Integer, tenths of %PL/sec (1000 disables ramp-down management)
 `ramp_min_time_at_power_floor` | Integer, seconds
 `ramp_stop_delay` | Integer, seconds
 

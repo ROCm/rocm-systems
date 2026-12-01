@@ -8249,9 +8249,9 @@ def amdsmi_set_power_stabilization_param(
         processor_handle: GPU processor handle
         param_id: Parameter to set
         value: New value, written as a signed 64-bit integer -- every
-        param_id, including the two ramp rates despite being a %PL/sec
-        rate, is an int64_t (this parameter's sysfs node cannot accept
-        floating-point values).
+        param_id, including the two ramp rates despite being a
+        tenths-of-%PL/sec rate, is an int64_t (this parameter's sysfs
+        node cannot accept floating-point values).
 
     Raises:
         AmdSmiParameterException: If processor_handle, param_id, or value is
