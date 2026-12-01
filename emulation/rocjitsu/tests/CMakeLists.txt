@@ -392,25 +392,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/corpus/test-run-corpus-tests.py -v
     )
-    add_test(
-        NAME VfioGuestRunUnitTest
-        COMMAND
-            ${Python3_EXECUTABLE} -B
-            ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_run_vfio_guest.py -v
-    )
-    add_test(
-        NAME RcclScaleoutRunUnitTest
-        COMMAND
-            ${Python3_EXECUTABLE} -B
-            ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_run_rccl_scaleout.py -v
-    )
-    add_test(
-        NAME RcclPodEmulatedNodeUnitTest
-        COMMAND
-            ${Python3_EXECUTABLE} -B
-            ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_run_rccl_pod_emulated_node.py
-            -v
-    )
 endif()
 
 add_test(
@@ -419,23 +400,6 @@ add_test(
 )
 if(NOT ROCJITSU_ENABLE_VFIO)
     set_tests_properties(RocjitsuVfioCapabilityCheck PROPERTIES WILL_FAIL TRUE)
-endif()
-
-if(ROCJITSU_ENABLE_VFIO)
-    # Alias validation runs before binding and checks that the selected-node
-    # effective config is removed when the VFIO process exits.
-    add_test(
-        NAME RocjitsuVfioRepeatedSocketsRejectAliases
-        COMMAND
-            ${Python3_EXECUTABLE} -B
-            ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_vfio_cli.py
-            $<TARGET_FILE:rocjitsu_bin>
-            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/fabric_node_projection.json
-    )
-    set_tests_properties(
-        RocjitsuVfioRepeatedSocketsRejectAliases
-        PROPERTIES TIMEOUT 15
-    )
 endif()
 
 add_test(
@@ -530,8 +494,7 @@ add_executable(
     coalesced_lane_runs_test.cpp
     gpu_vm_service_test.cpp
     gpu_vm_translation_test.cpp
-    fabric_endpoint_test.cpp
-    canonical_line_freshness_test.cpp
+    peer_memory_fabric_test.cpp
     legacy_page_table_cache_test.cpp
     config_test.cpp
     rj_vm_config_test.cpp
@@ -883,22 +846,12 @@ endif()
 if(ROCJITSU_ENABLE_VFIO)
     target_sources(
         rocjitsu_tests
-        PRIVATE
-            vmm/bus_plan_test.cpp
-            vmm/guest_region_map_test.cpp
-            vmm/vfio_user_client.cpp
-            vmm/vfio_device_host_test.cpp
+        PRIVATE vmm/bus_plan_test.cpp vmm/guest_region_map_test.cpp
     )
     target_link_libraries(
         rocjitsu_tests
         PRIVATE rocjitsu_vmm_vfu libvfio-user::libvfio-user
     )
-    # Keep the fault in the host's final link: the wrapper replaces one
-    # vfu_run_ctx result after the library has answered a client request.
-    target_link_options(rocjitsu_tests PRIVATE "LINKER:--wrap=vfu_run_ctx")
-    # Serving now builds a whole machine, so a test that drives the server end to
-    # end needs a real config rather than a synthesized one.
-    rj_add_test_path(rocjitsu_tests RJ_VFU_TEST_CONFIG_PATH "${CMAKE_SOURCE_DIR}/configs/gfx1250_mi455x.json")
 endif()
 if(RJ_ENABLE_EXPENSIVE_CHECKS)
     target_sources(
@@ -1360,26 +1313,6 @@ if(RJ_BUILD_CONSAN_ANALYZER)
     )
     rj_configure_target(consan_analysis_test WARNINGS)
     rj_add_gtest_tests(consan_analysis_test)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_library(
-            consan_analyze_allocation_failure
-            SHARED
-            code/consan/analyze_allocation_failure.cpp
-        )
-        target_link_libraries(
-            consan_analyze_allocation_failure
-            PRIVATE ${CMAKE_DL_LIBS}
-        )
-        rj_configure_target(consan_analyze_allocation_failure WARNINGS)
-        add_test(
-            NAME ConSanAnalysis.CliUnexpectedException
-            COMMAND
-                ${Python3_EXECUTABLE} -B
-                ${CMAKE_CURRENT_SOURCE_DIR}/code/consan/analyze_exception_test.py
-                --analyzer $<TARGET_FILE:rj_consan_analyze> --injector
-                $<TARGET_FILE:consan_analyze_allocation_failure>
-        )
-    endif()
     if(CMAKE_NM AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(
             NAME ConSanAnalysis.SymbolBoundary
@@ -1631,26 +1564,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
     rj_configure_target(cache_allocation_failure_test WARNINGS)
     rj_add_gtest_tests(cache_allocation_failure_test)
-
-    # Keep allocation injection isolated from the main test executable.
-    add_executable(
-        queue_registration_allocation_failure_test
-        queue_registration_allocation_failure_test.cpp
-    )
-    target_link_libraries(
-        queue_registration_allocation_failure_test
-        PRIVATE
-            ${RJ_OBJECT_LIBS}
-            util
-            flatbuffers
-            Threads::Threads
-            GTest::gtest_main
-    )
-    rj_configure_target(queue_registration_allocation_failure_test PRIVATE_INCLUDES WARNINGS)
-    rj_add_test_path(queue_registration_allocation_failure_test RJ_KFD_MMAP_TEST_CONFIG
-                     "${CMAKE_SOURCE_DIR}/configs/gfx950_mi350x.json"
-    )
-    rj_add_gtest_tests(queue_registration_allocation_failure_test)
 
     # Native dispatch must extract both the relative tables and their factories
     # from a static archive, including when the C++ objects use LTO.
@@ -4722,7 +4635,7 @@ if(RJ_ENABLE_HIP_TESTS)
             OUTPUT ${HIP_TEST_BIN}
             COMMAND
                 ${AMDCXX} -x hip --offload-arch=${ARG_ARCH}
-                --rocm-path=${ROCM_PATH} -std=c++20 -O2
+                --rocm-path=${ROCM_PATH} -std=c++20 -O2 -fno-exceptions
                 ${RJ_HIP_SANITIZER_FLAGS} -isystem ${GTEST_INC}
                 -I${CMAKE_CURRENT_SOURCE_DIR}
                 -I${PROJECT_SOURCE_DIR}/lib/util/include -o ${HIP_TEST_BIN}
@@ -5449,7 +5362,7 @@ if(RJ_ENABLE_HIP_TESTS AND RJ_HIP_RUNTIME_SUPPORTS_GFX950)
         OUTPUT ${CVT_NARROW_BIN}
         COMMAND
             ${AMDCXX} -x hip --offload-arch=gfx950 --rocm-path=${ROCM_PATH}
-            -std=c++20 ${RJ_HIP_SANITIZER_FLAGS}
+            -std=c++20 -fno-exceptions ${RJ_HIP_SANITIZER_FLAGS}
             "-I$<JOIN:$<TARGET_PROPERTY:util,INTERFACE_INCLUDE_DIRECTORIES>,;-I>"
             -o ${CVT_NARROW_BIN}
             ${CMAKE_CURRENT_SOURCE_DIR}/hip_cvt_narrow_test.cpp
@@ -5701,4 +5614,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             "include(\"rocjitsu_tests.token.cmake\")\n"
         )
     endif()
+endif()
+
+set(ROCJITSU_SYSTEM_CTS_DIR
+    ""
+    CACHE PATH
+    "System CTS directory from rocjitsu-test-corpus"
+)
+if(ROCJITSU_SYSTEM_CTS_DIR)
+    if(NOT ROCJITSU_ENABLE_VFIO)
+        message(FATAL_ERROR "The system CTS requires ROCJITSU_ENABLE_VFIO=ON")
+    endif()
+    add_subdirectory("${ROCJITSU_SYSTEM_CTS_DIR}" system-cts)
 endif()

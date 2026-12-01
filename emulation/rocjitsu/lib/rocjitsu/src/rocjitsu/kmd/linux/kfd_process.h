@@ -21,6 +21,7 @@
 #include "rocjitsu/vm/amdgpu/prt_residency.h"
 #include "rocjitsu/vm/amdgpu/raw_backing_write_gate.h"
 #include "rocjitsu/vm/amdgpu/vm_mutation_epoch.h"
+#include "simdojo/components/retained_memory_range.h"
 #include "util/distributed_shared_mutex.h"
 #include "util/intrusive_shared_ptr.h"
 #include "util/unique_handle.h"
@@ -136,7 +137,7 @@ public:
     [[nodiscard]] std::byte *data() const { return static_cast<std::byte *>(mapping_); }
     [[nodiscard]] size_t size() const { return size_; }
     [[nodiscard]] uint32_t gpu_id() const { return gpu_id_; }
-    [[nodiscard]] uint64_t backing_id() const { return backing_id_; }
+    [[nodiscard]] uint64_t backing_id() const { return backing_identity_.id; }
     [[nodiscard]] bool controlled_peer_for_testing() const { return controlled_peer_for_testing_; }
 
   private:
@@ -144,7 +145,7 @@ public:
     size_t size_ = 0;
     uint32_t gpu_id_ = 0;
     const bool controlled_peer_for_testing_ = false;
-    const uint64_t backing_id_;
+    simdojo::BackingStoreIdentity backing_identity_;
   };
 
   /// @brief Request-bounded view of canonical BO bytes for a future peer route.

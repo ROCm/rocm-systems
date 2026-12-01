@@ -24,8 +24,7 @@
 #include "rocjitsu/vm/amdgpu/memory_side_cache.h"
 #include "rocjitsu/vm/amdgpu/sdma_queue_binding_factory.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "rocjitsu/vm/fabric_endpoint.h"
-#include "simdojo/components/backing_store_id.h"
+#include "rocjitsu/vm/peer_memory_fabric.h"
 
 #include "rocjitsu/base/rj_compiler.h"
 RJ_DIAGNOSTIC_PUSH
@@ -52,7 +51,6 @@ RJ_DIAGNOSTIC_POP
 #include <limits>
 #include <linux/sched.h>
 #include <linux/types.h>
-#include <new>
 #include <poll.h>
 #include <pthread.h>
 #include <shared_mutex>
@@ -1328,8 +1326,7 @@ KfdProcess::KfdProcess(uint32_t process_id, uint32_t num_gpus)
       next_gpu_va_(0x1000000000ULL), gpu_state_(num_gpus) {}
 
 KfdProcess::GpuBacking::GpuBacking(size_t size, uint32_t gpu_id, bool controlled_peer_for_testing)
-    : size_(size), gpu_id_(gpu_id), controlled_peer_for_testing_(controlled_peer_for_testing),
-      backing_id_(simdojo::allocate_backing_store_id()) {}
+    : size_(size), gpu_id_(gpu_id), controlled_peer_for_testing_(controlled_peer_for_testing) {}
 
 KfdProcess::GpuBacking::~GpuBacking() {
   if (mapping_) {
@@ -2487,7 +2484,7 @@ SimulatedKfd::admit_private_uc_gtt_copy_source(uint32_t process_id, uint32_t gpu
 bool SimulatedKfd::try_gpu_peer_cache_read(uint32_t process_id, uint32_t gpu_id,
                                            const amdgpu::GpuVmAccess &expected, uint64_t address,
                                            std::span<std::byte> bytes,
-                                           const CanonicalLineFreshness::ReadStamp *stamp,
+                                           const amdgpu::PendingCacheFill *pending_fill,
                                            amdgpu::ComputeUnitCore &cu, SoC &soc, bool scalar) {
   constexpr uint64_t kLineBytes = amdgpu::L2Cache::LINE_SIZE;
   if (bytes.empty() || bytes.size() > kLineBytes - (address & (kLineBytes - 1)) ||
@@ -2507,9 +2504,7 @@ bool SimulatedKfd::try_gpu_peer_cache_read(uint32_t process_id, uint32_t gpu_id,
       granted.admission.domain != KfdProcess::GpuGrantDomain::Vram ||
       granted.admission.generation == 0 || granted.admission.first_extent_bytes < bytes.size() ||
       !granted.backing || granted.backing.backing_id() == 0 ||
-      granted.backing.owner_gpu_id() != granted.admission.owner_gpu_id ||
-      (stamp &&
-       !stamp->covers(granted.backing.backing_id(), granted.backing.file_offset(), bytes.size()))) {
+      granted.backing.owner_gpu_id() != granted.admission.owner_gpu_id) {
     return false;
   }
 
@@ -2590,9 +2585,9 @@ bool SimulatedKfd::try_gpu_peer_cache_read(uint32_t process_id, uint32_t gpu_id,
 
   std::span<uint8_t> data(reinterpret_cast<uint8_t *>(bytes.data()), bytes.size());
   const uint64_t cache_identity = live->cache_identity();
-  if (stamp) {
-    CanonicalLineFreshness::FillAuthority fill = stamp->try_acquire_fill(
-        granted.backing.backing_id(), granted.backing.file_offset(), bytes.size());
+  if (pending_fill) {
+    auto fill = soc.cache_coherence()->try_begin_peer_fill(
+        *pending_fill, current.backing.backing_id(), current.backing.file_offset(), bytes.size());
     if (!fill) {
       return false;
     }
@@ -3679,7 +3674,7 @@ void SimulatedKfd::init_command_processors_locked() {
              soc = gpus_[i].soc](bool scalar) -> amdgpu::MemoryPipeline::PeerCacheReadHandler {
           return [ingress_access, gpu_id, cu, soc, scalar](
                      uint32_t process_id, const amdgpu::GpuVmAccess &expected, uint64_t address,
-                     std::span<std::byte> bytes, const amdgpu::VmCompletedRead *completed) {
+                     std::span<std::byte> bytes, const amdgpu::PendingCacheFill *fill) {
             const std::shared_ptr<CuIngressAccess> access = ingress_access.lock();
             if (!access) {
               return false;
@@ -3700,8 +3695,7 @@ void SimulatedKfd::init_command_processors_locked() {
               driver = access->driver;
             }
             return driver->try_gpu_peer_cache_read(process_id, gpu_id, expected, address, bytes,
-                                                   completed ? &completed->stamp : nullptr, *cu,
-                                                   *soc, scalar);
+                                                   fill, *cu, *soc, scalar);
           };
         };
         cu->set_peer_cache_read_handlers(make_peer_read(true), make_peer_read(false));
@@ -3969,18 +3963,18 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
                (!local_write && !endpoint->endpoint->can_route(gpu_id, admission.owner_gpu_id))) {
              return {};
            }
-           FabricEndpoint *const selected_endpoint = endpoint->endpoint;
+           PeerMemoryFabric *const selected_endpoint = endpoint->endpoint;
            auto backing = granted.backing.retain_backing_range();
            const bool cacheable_peer = admission.cacheable;
-           FabricEndpoint::EffectAdmission admit_effect =
+           PeerMemoryFabric::EffectAdmission admit_effect =
                [proc, gpu_id, address, size, alias, endpoint_access, selected_endpoint,
                 effect_access, peer_alias_ingress, peer_line_gate,
                 address_space = std::move(address_space), execution = executing_access,
                 cacheable_peer, local_write,
                 gate](const amdgpu::GpuBackingRange &effect_backing, bool effect_write,
                       amdgpu::MemoryIngressPermit &request_reservation)
-               -> FabricEndpoint::EffectAuthority {
-             FabricEndpoint::EffectAuthority result;
+               -> PeerMemoryFabric::EffectAuthority {
+             PeerMemoryFabric::EffectAuthority result;
              result.outcome = amdgpu::VmAccessOutcome::Revoked;
              if (execution.revoked() || execution.cache_identity() == 0 ||
                  execution.retain_effect_gate() != gate || !effect_backing.storage ||
@@ -4073,7 +4067,7 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
                  alias, effect_backing.storage, std::move(driver_pin),
                  cacheable_peer || effect_write, selection_busy);
              if (selected) {
-               const bool requester_scope_current = std::ranges::any_of(
+               const auto requester_scope = std::ranges::find_if(
                    selected->scopes, [&](const amdgpu::DeviceCacheAliasScope &scope) {
                      return scope.domain.gpu_id == gpu_id && scope.vmid == proc->process_id() &&
                             selected->requester_cache_namespace == execution.cache_namespace() &&
@@ -4081,8 +4075,11 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
                             scope.address <= address && address - scope.address < scope.size &&
                             size <= scope.size - (address - scope.address);
                    });
-               if (!requester_scope_current || !requester_current()) {
+               if (requester_scope == selected->scopes.end() || !requester_current()) {
                  return result;
+               }
+               if (cacheable_peer && !effect_write) {
+                 result.requester_cache = requester_scope->domain.coherence;
                }
                const std::weak_ptr<LivePeerEffectLease> weak_lease = selected->lease;
                result.resolve_writeback =
@@ -4446,13 +4443,7 @@ int SimulatedKfd::close_all_processes() {
   return first_error;
 }
 
-// Allocation failure must not return through a KFD caller with an open
-// transaction. Other unwinding, including pthread_exit, still passes through.
-int SimulatedKfd::close(uint32_t process_id)
-#if defined(__cpp_exceptions)
-    try
-#endif
-{
+int SimulatedKfd::close(uint32_t process_id) {
   std::lock_guard close_lock(close_mutex_);
   std::shared_ptr<PendingClose> pending;
   std::shared_ptr<KfdProcess> candidate;
@@ -5062,33 +5053,19 @@ int SimulatedKfd::close(uint32_t process_id)
   }
   return 0;
 }
-#if defined(__cpp_exceptions)
-catch (const std::bad_alloc &) {
-  std::terminate();
-}
-#endif
 
 int SimulatedKfd::ioctl(unsigned long request, void *arg) {
   return ioctl(local_process_id_, request, arg);
 }
 
 int SimulatedKfd::ioctl(uint32_t process_id, unsigned long request, void *arg, int *target_mem_fd,
-                        int target_proc_fd)
-#if defined(__cpp_exceptions)
-    try
-#endif
-{
+                        int target_proc_fd) {
   auto proc = find_process(process_id);
   if (!proc) {
     return -ESRCH;
   }
   return dispatch_ioctl(*proc, request, arg, target_mem_fd, target_proc_fd);
 }
-#if defined(__cpp_exceptions)
-catch (const std::bad_alloc &) {
-  std::terminate();
-}
-#endif
 
 int SimulatedKfd::dispatch_ioctl(KfdProcess &proc, unsigned long request, void *arg,
                                  int *target_mem_fd, int target_proc_fd) {
@@ -5581,11 +5558,7 @@ void *SimulatedKfd::mmap_observing_host_vma_change(void *addr, size_t length, in
 }
 
 void *SimulatedKfd::mmap(uint32_t process_id, void *addr, size_t length, int prot, int flags,
-                         off_t offset, const std::function<void()> &on_host_vma_change)
-#if defined(__cpp_exceptions)
-    try
-#endif
-{
+                         off_t offset, const std::function<void()> &on_host_vma_change) {
   auto p = find_process(process_id);
   if (!p) {
     errno = ESRCH;
@@ -5640,11 +5613,6 @@ void *SimulatedKfd::mmap(uint32_t process_id, void *addr, size_t length, int pro
   }
   return dispatch_mmap(*p, addr, length, prot, flags, offset, on_host_vma_change);
 }
-#if defined(__cpp_exceptions)
-catch (const std::bad_alloc &) {
-  std::terminate();
-}
-#endif
 
 void *SimulatedKfd::dispatch_mmap(KfdProcess &proc, void *addr, size_t length, int prot, int flags,
                                   off_t offset, const std::function<void()> &on_host_vma_change) {
@@ -6469,11 +6437,7 @@ int SimulatedKfd::munmap_observing_host_vma_change(void *addr, size_t length,
 }
 
 int SimulatedKfd::munmap(uint32_t process_id, void *addr, size_t length,
-                         const std::function<void()> &on_host_vma_change)
-#if defined(__cpp_exceptions)
-    try
-#endif
-{
+                         const std::function<void()> &on_host_vma_change) {
   auto p = find_process(process_id);
   if (!p) {
     return -ESRCH;
@@ -6505,11 +6469,6 @@ int SimulatedKfd::munmap(uint32_t process_id, void *addr, size_t length,
   }
   return dispatch_munmap(*p, addr, length, on_host_vma_change);
 }
-#if defined(__cpp_exceptions)
-catch (const std::bad_alloc &) {
-  std::terminate();
-}
-#endif
 
 void SimulatedKfd::run_host_vma_replacement(std::span<const std::pair<uint64_t, uint64_t>> ranges,
                                             const std::function<bool()> &bare_mapping_change) {

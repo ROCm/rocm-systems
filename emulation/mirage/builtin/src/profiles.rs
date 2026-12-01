@@ -101,6 +101,15 @@ mod tests {
     }
 
     #[test]
+    fn config_stems_select_the_stored_agent() {
+        for preset in crate::presets::PRESETS {
+            let mut expected = profile_named(preset.name).unwrap();
+            expected.name = preset.stem.to_string();
+            assert_eq!(profile_named(preset.stem).unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn strix_halo_profiles_select_the_8060s() {
         let mut canonical = profile_named("gfx1151_8060s").unwrap();
         let MaybeRef::Owned(topology) = &canonical.emulator.topology else {

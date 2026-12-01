@@ -2643,6 +2643,69 @@ TEST(DeviceCacheCoherenceTest, GroupPreparedRejectsDistinctVaCanonicalOverlapAcr
   check_group_prepared_rejects_distinct_va_canonical_overlap(true);
 }
 
+TEST(DeviceCacheCoherenceTest, PendingPeerFillBelongsToOneRequesterRead) {
+  using rocjitsu::amdgpu::DeviceCacheCoherence;
+  using rocjitsu::amdgpu::DeviceCacheOperation;
+  auto requester = std::make_shared<DeviceCacheCoherence>();
+  DeviceCacheCoherence other;
+  constexpr uint64_t backing_id = 7;
+  constexpr uint64_t offset = L2Cache::LINE_SIZE - 4;
+  constexpr size_t bytes = 4;
+
+  auto leases = complete_maintenance(DeviceCacheCoherence::acquire_cache_maintenance_group(
+      std::array{requester}, DeviceCacheOperation::Invalidate));
+  ASSERT_EQ(leases.size(), 1u);
+  EXPECT_FALSE(other.register_peer_fill(leases, backing_id, offset, bytes));
+  EXPECT_FALSE(requester->register_peer_fill(leases, backing_id, offset, bytes + 1));
+  auto fill = requester->register_peer_fill(leases, backing_id, offset, bytes);
+  ASSERT_TRUE(fill);
+  auto sibling = requester->register_peer_fill(leases, backing_id, offset, bytes);
+  ASSERT_TRUE(sibling);
+  leases.clear();
+
+  EXPECT_FALSE(other.try_begin_peer_fill(*fill, backing_id, offset, bytes));
+  EXPECT_FALSE(requester->try_begin_peer_fill(*fill, backing_id + 1, offset, bytes));
+  EXPECT_FALSE(requester->try_begin_peer_fill(*fill, backing_id, offset - 1, bytes));
+  EXPECT_FALSE(requester->try_begin_peer_fill(*fill, backing_id, offset, bytes - 1));
+  EXPECT_TRUE(requester->try_begin_peer_fill(*fill, backing_id, offset, bytes));
+  EXPECT_FALSE(requester->try_begin_peer_fill(*fill, backing_id, offset, bytes));
+
+  {
+    auto maintenance = requester->acquire_cache_maintenance(DeviceCacheOperation::Invalidate);
+    ASSERT_TRUE(maintenance.succeeded());
+  }
+  EXPECT_FALSE(requester->try_begin_peer_fill(*sibling, backing_id, offset, bytes));
+}
+
+TEST(DeviceCacheCoherenceTest, PeerAliasMaintenanceInvalidatesTheSampledBackingLine) {
+  using namespace rocjitsu::amdgpu;
+  auto requester = std::make_shared<DeviceCacheCoherence>();
+  auto owner = std::make_shared<DeviceCacheCoherence>();
+  const std::array domains{DeviceCacheDomain{requester, 11}, DeviceCacheDomain{owner, 12}};
+  const std::array aliases{
+      DeviceCacheAliasScope{domains[1], 73, 0x1000, L2Cache::LINE_SIZE, 23, 101, 7, 0}};
+  auto leases = complete_maintenance(DeviceCacheCoherence::acquire_cache_maintenance_group(
+      std::array{requester}, DeviceCacheOperation::Invalidate));
+  ASSERT_EQ(leases.size(), 1u);
+  auto same_line = requester->register_peer_fill(leases, 7, 12, 4);
+  auto next_line = requester->register_peer_fill(leases, 7, L2Cache::LINE_SIZE, 4);
+  auto other_backing = requester->register_peer_fill(leases, 8, 12, 4);
+  ASSERT_TRUE(same_line && next_line && other_backing);
+  leases.clear();
+
+  auto selected = complete_maintenance(DeviceCacheCoherence::acquire_scoped_alias_maintenance_group(
+      domains, aliases, [](uint32_t, uint32_t, uint64_t, size_t) {
+        ADD_FAILURE() << "empty caches have no dirty lines to resolve";
+        return PreparedCanonicalWritebackTestAccess::rejected();
+      }));
+  ASSERT_EQ(selected.size(), 2u);
+  selected.clear();
+
+  EXPECT_FALSE(requester->try_begin_peer_fill(*same_line, 7, 12, 4));
+  EXPECT_TRUE(requester->try_begin_peer_fill(*next_line, 7, L2Cache::LINE_SIZE, 4));
+  EXPECT_TRUE(requester->try_begin_peer_fill(*other_backing, 8, 12, 4));
+}
+
 TEST(DeviceCacheCoherenceTest, ScopedInvalidatesSelectedCleanLineWithoutEpoch) {
   using rocjitsu::amdgpu::DeviceCacheAliasScope;
   using rocjitsu::amdgpu::DeviceCacheCoherence;
