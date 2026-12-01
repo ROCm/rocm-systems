@@ -33,6 +33,10 @@ def patch_jax_entry_points() -> None:
 def _resolve_jax() -> bool:
     """Bind the jax handles on _CoreState. Returns True if jax is importable."""
     if importlib.util.find_spec("jax") is None:
+        console_warning(
+            "ml api trace",
+            "JAX is not installed; skipping jax instrumentation.",
+        )
         return False
     try:
         import jax
@@ -173,8 +177,6 @@ def _wrap_mapped_factory(attr: str, marker_prefix: str) -> None:
             "ml api trace",
             f"jax.{attr} is not available; skipping {attr} instrumentation.",
         )
-        return
-    if getattr(original, "_roctx_wrapped", False):
         return
     try:
         import jax
@@ -319,10 +321,6 @@ class JaxBackend:
 
     def install(self) -> None:
         if not _resolve_jax():
-            console_warning(
-                "ml api trace",
-                "JAX is not installed; skipping jax instrumentation.",
-            )
             return
         if not marker_ranges.ensure_python_tier():
             console_warning(

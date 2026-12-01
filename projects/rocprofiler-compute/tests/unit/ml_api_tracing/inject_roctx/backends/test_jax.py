@@ -158,9 +158,9 @@ def test_jax_backend_warns_when_import_fails(monkeypatch):
 
     monkeypatch.setattr("builtins.__import__", fail_jax_import)
     jax_backend.JaxBackend().install()
-    assert any(
-        "Could not import jax" in str(args[1]) for args in warnings if len(args) > 1
-    )
+    messages = [str(args[1]) for args in warnings if len(args) > 1]
+    assert any("Could not import jax" in message for message in messages)
+    assert all("JAX is not installed" not in message for message in messages)
 
 
 def test_jax_backend_skips_when_python_tier_unavailable(monkeypatch):
