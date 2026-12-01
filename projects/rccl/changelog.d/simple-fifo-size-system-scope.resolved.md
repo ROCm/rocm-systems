@@ -1,0 +1,1 @@
+* The Simple protocol writes the per-step `connFifo` size that the proxy reads with a system-scope store. On builds with the b128 builtins the size no longer depends on the full post-send fence to reach host memory.

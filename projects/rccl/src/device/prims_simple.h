@@ -198,7 +198,7 @@ class Primitives<T, RedOp, Fan, Direct,
 
     if (flags & (Recv * RoleWaitRecv | Send * RoleWaitSend)) {
       if ((flags & ConnFifoEnabled) && (flags & (Send * RoleWaitSend)))
-        connFifo[step % NCCL_STEPS].size = nelts * sizeof(T);
+        STORE(&connFifo[step % NCCL_STEPS].size, nelts * sizeof(T));
 
       void** ptrs = isSendNotRecv ? (ncclShmem.groups[group].dsts + Dst) : (ncclShmem.groups[group].srcs + Src);
       if ((flags & NetRegMode) && ((!isSendNotRecv && DirectRecv) || (isSendNotRecv && DirectSend))) {
@@ -491,7 +491,7 @@ public:
         // coverity[dead_error_begin]
         dstSize = ncclShmem.groups[group].dstSizes[index];
         ncclShmem.groups[group].dstSizes[index] = 0;
-        if (flags & ConnFifoEnabled) connFifo[step % NCCL_STEPS].size = dstSize * sizeof(T);
+        if (flags & ConnFifoEnabled) STORE(&connFifo[step % NCCL_STEPS].size, dstSize * sizeof(T));
       }
       barrier();
       if (flags & (Recv * (RoleWaitRecv | RolePostRecv) | Send * (RoleWaitSend | RolePostSend))) {
@@ -637,7 +637,7 @@ private:
         if (netRegFlag) {
           if (conn->flags & NCCL_DIRECT_NIC) {
             flags |= NetRegMode;
-            connFifo[step % NCCL_STEPS].size = 0;
+            STORE(&connFifo[step % NCCL_STEPS].size, 0);
           }
         }
       }
@@ -1377,7 +1377,7 @@ __device__ __forceinline__ void patReduce(struct ncclPatStep* ps, struct ncclPat
   // Store conn step here inside the two barriers to make sure next reload will see the update.
   if (postSend && (flags & RolePostSend)) {
     if (peer->connFifo) {
-      peer->connFifo[step % NCCL_STEPS].size = (ps->sendOffset + nelem) * sizeof(T);
+      STORE(&peer->connFifo[step % NCCL_STEPS].size, (ps->sendOffset + nelem) * sizeof(T));
     }
     peer->step = step += StepPerSlice;
     st_relaxed_sys_global(&peer->conn->step, step);
@@ -1536,7 +1536,7 @@ __device__ __forceinline__ void patCopy(struct ncclPatStep* ps, struct ncclPatSh
   // Store conn step here inside the two barriers to make sure next reload will see the update.
   if (postSend && (flags & RolePostSend)) {
     if (peer->connFifo) {
-      peer->connFifo[step % NCCL_STEPS].size = (ps->sendOffset + nelem) * sizeof(T);
+      STORE(&peer->connFifo[step % NCCL_STEPS].size, (ps->sendOffset + nelem) * sizeof(T));
     }
     peer->step = step += StepPerSlice;
     st_relaxed_sys_global(&peer->conn->step, step);
