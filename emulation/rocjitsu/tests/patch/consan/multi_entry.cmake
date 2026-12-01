@@ -35,6 +35,7 @@ foreach(
         unreachable-pc
         local-helper
         native-wide-vgprs
+        native-empty
         alignment
         trace-exits
         unsupported
@@ -54,6 +55,8 @@ foreach(
         set(_variant_defines -DMK_NATIVE_GLOBAL=1 -DMK_UNREACHABLE_PC_READ=1)
     elseif(_variant STREQUAL "native-wide-vgprs")
         set(_variant_defines -DMK_NATIVE_VGPRS=384)
+    elseif(_variant STREQUAL "native-empty")
+        set(_variant_defines -DMK_NATIVE_EMPTY=1)
     elseif(_variant STREQUAL "alignment")
         set(_variant_defines -DMK_EXTENDED_ABI=1 -DMK_A_KERNARG_ALIGNMENT=32)
     elseif(_variant STREQUAL "trace-exits")

@@ -625,6 +625,51 @@ TEST_F(ConSanPrepareImage, PreservesFourByteAlignedNativeScalarSibling) {
   EXPECT_EQ(decoded.value(), artifact.value().facts);
 }
 
+TEST_F(ConSanPrepareImage, PreservesNativeSiblingWithZeroRegistersAndKernargs) {
+  const std::filesystem::path path =
+      std::filesystem::path(CONSAN_MULTI_ENTRY_FIXTURE).parent_path() /
+      "multi-entry-native-empty.hsaco";
+  const std::vector<uint8_t> original = test::read_fixture(path);
+  ASSERT_FALSE(original.empty());
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::array<std::string_view, 2> requested = {"mk_a", "mk_c"};
+  for (const size_t count : {1u, 2u}) {
+    SCOPED_TRACE(count);
+    const FailureOr<PreparationResult> prepared =
+        prepare_image_best_effort(original, target, std::span(requested).first(count), error_);
+    ASSERT_TRUE(prepared.succeeded()) << error_.message;
+    ASSERT_EQ(prepared.value().entries.size(), count);
+    EXPECT_EQ(prepared.value().inventory_entries, 3u);
+    EXPECT_TRUE(prepared.value().entries.front().instrumented);
+    if (count == 2u) {
+      const EntryPreparation &empty = prepared.value().entries.back();
+      EXPECT_FALSE(empty.instrumented);
+      ASSERT_TRUE(empty.no_probes_needed);
+      EXPECT_EQ(empty.no_probes_needed->instruction_count, 1u);
+    }
+    ASSERT_TRUE(prepared.value().artifact);
+    const PreparedImageArtifact &artifact = *prepared.value().artifact;
+    const ImageEntryFacts &native = artifact.facts.entries.back();
+    EXPECT_EQ(native.binding.name, "mk_c");
+    EXPECT_EQ(native.disposition, EntryDisposition::Native);
+    EXPECT_EQ(native.binding.original_kernarg_bytes, 0u);
+    EXPECT_EQ(native.original_sgprs, 0u);
+    EXPECT_EQ(native.original_vgprs, 0u);
+    EXPECT_EQ(native.binding.prepared_sgprs, 0u);
+    EXPECT_EQ(native.binding.prepared_vgprs, 0u);
+    util::StringDiagnostic diagnostic;
+    ASSERT_TRUE(
+        verify_artifact_images(artifact.facts, original, artifact.image, diagnostic.emitter())
+            .succeeded())
+        << diagnostic.message();
+    const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(artifact.facts);
+    ASSERT_TRUE(encoded.succeeded());
+    const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value());
+    ASSERT_TRUE(decoded.succeeded());
+    EXPECT_EQ(decoded.value(), artifact.facts);
+  }
+}
+
 TEST_F(ConSanPrepareImage, ApplicabilityProofPrecedesPrivatePreloadAndShapeQualification) {
   const std::filesystem::path path =
       std::filesystem::path(CONSAN_MULTI_ENTRY_FIXTURE).parent_path() /
