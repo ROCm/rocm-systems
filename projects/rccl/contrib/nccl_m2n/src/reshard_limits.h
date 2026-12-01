@@ -101,6 +101,11 @@ inline constexpr int STAGING_DEFAULT_CONTROL_SLOTS = 1;
 inline constexpr int STAGING_PIPE_CONTROL_SLOTS = 128;
 /* Upper bound for NCCL_RESHARD_PIPE_CONTROL_SLOTS; sizes the host-side slot and plan-cache tables. */
 inline constexpr int STAGING_PIPE_MAX_CONTROL_SLOTS = 256;
+/* PIPE copy sites for StagingPipeCallParams::noCopyIlpMask. */
+inline constexpr int STAGING_PIPE_COPY_SITE_TRAINER_PACK = 1;
+inline constexpr int STAGING_PIPE_COPY_SITE_RDMA_UNPACK = 2;
+inline constexpr int STAGING_PIPE_COPY_SITE_LSA_UNPACK = 4;
+inline constexpr int STAGING_PIPE_COPY_SITE_RING_FORWARD = 8;
 inline constexpr int STAGING_PIPE_GIN_PEERS_PER_SLOT = 16;
 inline constexpr int STAGING_PIPE_GIN_CHANNELS_PER_PEER = 8;
 inline constexpr int STAGING_LSA_FANOUT_MAX_FOLLOWERS = MAX_TARGETS;
