@@ -74,6 +74,8 @@ inline bool parseM2nNonNegativeEnvInt(const char* s, int* out) {
   return true;
 }
 
+/* Accepts a decimal count with an optional binary suffix: K/M/G, optionally
+ * followed by "iB" or "B" (case-insensitive), e.g. 4194304, 4M, 4MiB, 512k. */
 inline bool parseM2nEnvSize(const char* s, size_t* out, bool allowZero) {
   if (s == nullptr || out == nullptr) {
     return false;
@@ -88,9 +90,30 @@ inline bool parseM2nEnvSize(const char* s, size_t* out, bool allowZero) {
   errno = 0;
   char* end = nullptr;
   unsigned long long n = strtoull(s, &end, 10);
-  if (end == s || *end != '\0' || errno == ERANGE) {
+  if (end == s || errno == ERANGE) {
     return false;
   }
+  unsigned shift = 0;
+  switch (*end) {
+    case 'k': case 'K': shift = 10; end++; break;
+    case 'm': case 'M': shift = 20; end++; break;
+    case 'g': case 'G': shift = 30; end++; break;
+    default: break;
+  }
+  if (shift != 0) {
+    if ((end[0] == 'i' || end[0] == 'I') && (end[1] == 'b' || end[1] == 'B')) {
+      end += 2;
+    } else if (end[0] == 'b' || end[0] == 'B') {
+      end++;
+    }
+  }
+  if (*end != '\0') {
+    return false;
+  }
+  if (shift != 0 && n > (std::numeric_limits<unsigned long long>::max() >> shift)) {
+    return false;
+  }
+  n <<= shift;
   if (!allowZero && n == 0) {
     return false;
   }

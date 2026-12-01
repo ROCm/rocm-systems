@@ -47,6 +47,11 @@ target_include_directories(pipe_commb_resources_test PRIVATE "${NCCL_M2N_SOURCE_
 set_target_properties(pipe_commb_resources_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME pipe_commb_resources_test COMMAND pipe_commb_resources_test)
 
+add_executable(env_parse_test env_parse_test.cc)
+target_include_directories(env_parse_test PRIVATE "${NCCL_M2N_SOURCE_DIR}/src")
+set_target_properties(env_parse_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME env_parse_test COMMAND env_parse_test)
+
 # ─── GTest ────────────────────────────────────────────────────────────────────
 # Reuse a parent/package target when possible. The test binaries define their
 # own main(), so only gtest is required. The source fallback compiles
