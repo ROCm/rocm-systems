@@ -43,6 +43,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <random>
 #include <stdexcept>
@@ -63,35 +64,43 @@
 #endif
 
 extern "C" {
-#if defined(RCOT_FIXTURE_LARGE_BSS)
-__attribute__((used)) volatile uint8_t rcot_fixture_large_bss[64 * 1024] = {};
-#endif
 #if defined(RCOT_FIXTURE_PAGE_REGISTRY)
 struct rcot_registry_page
 {
     uint8_t                            prefix[4088];
     struct amd_code_object_registry_v1 registry;
 };
-__attribute__((section(".bss.rcot_registry"), aligned(4096))) rcot_registry_page _rcot_page = {};
-asm(".globl _amdgpu_code_object_registry\n"
-    ".type _amdgpu_code_object_registry,@object\n"
-    ".set _amdgpu_code_object_registry, _rcot_page + 4088\n");
+extern rcot_registry_page _rcot_page;
 #    define _amdgpu_code_object_registry _rcot_page.registry
 #else
-RCOT_FIXTURE_REGISTRY_VISIBILITY RCOT_FIXTURE_REGISTRY_SECTION struct amd_code_object_registry_v1
-    _amdgpu_code_object_registry = {};
+extern RCOT_FIXTURE_REGISTRY_VISIBILITY
+    RCOT_FIXTURE_REGISTRY_SECTION struct amd_code_object_registry_v1 _amdgpu_code_object_registry;
 #endif
-__attribute__((visibility("default"))) struct r_debug _amdgpu_r_debug = {};
+extern __attribute__((visibility("default"))) struct r_debug _amdgpu_r_debug;
 #if defined(RCOT_FIXTURE_INACTIVE_R_DEBUG)
-__attribute__((
-    visibility("hidden"))) struct amd_code_object_registry_v1 _rcot_fallback_registry = {};
+extern __attribute__((
+    visibility("hidden"))) struct amd_code_object_registry_v1 _rcot_fallback_registry;
 #endif
 }
+
+namespace rcot_test
+{
+struct uri_deleter
+{
+    bool owns = true;
+    void operator()(char* pointer) const
+    {
+        if(owns) std::free(pointer);
+    }
+};
+using uri_ptr = std::unique_ptr<char, uri_deleter>;
+}  // namespace rcot_test
 
 namespace
 {
 using rcot_test::elf_size;
 using rcot_test::file_offset;
+using rcot_test::uri_ptr;
 using rocprofiler::codeobj::xxh64;
 
 struct extended_entry
@@ -106,12 +115,12 @@ as_address(const void* pointer)
     return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pointer));
 }
 
-char*
+uri_ptr
 duplicate(const std::string& value)
 {
     auto* copy = ::strdup(value.c_str());
     if(copy == nullptr) throw std::bad_alloc{};
-    return copy;
+    return uri_ptr{copy};
 }
 
 }  // namespace
@@ -125,8 +134,6 @@ public:
     ~fixture()
     {
         stop_writers();
-        for(size_t i = 0; i < slots_; ++i)
-            if(uri_page_ == nullptr || uri_at(i) != page_uri()) std::free(uri_at(i));
         std::free(entries_);
         if(uri_page_ != nullptr) (void) ::munmap(uri_page_, 8192);
         if(memory_data_ != nullptr) (void) ::munmap(memory_data_, 4096);
@@ -146,18 +153,19 @@ public:
         slots_   = 2;
         entries_ = std::calloc(slots_, stride_);
         if(entries_ == nullptr) throw std::bad_alloc{};
+        uris_.resize(slots_);
 
-        auto entry = memory_entry(1);
+        auto entry = memory_entry(1, 0);
         put_entry(0, entry);
 
         const std::string uri = "file://" + rcot_test::percent_encode(file_path_) +
                                 "#offset=" + std::to_string(file_offset) +
                                 "&size=" + std::to_string(elf_size);
-        const auto* file_uri = duplicate(uri);
-        entry                = rcot_test::make_entry(2, 0, 0, as_address(file_uri));
-        entry.file_dev       = file_dev_;
-        entry.file_inode     = file_inode_;
-        entry.file_mtime_ns  = file_mtime_ns_;
+        uris_[1]            = duplicate(uri);
+        entry               = rcot_test::make_entry(2, 0, 0, as_address(uris_[1].get()));
+        entry.file_dev      = file_dev_;
+        entry.file_inode    = file_inode_;
+        entry.file_mtime_ns = file_mtime_ns_;
         put_entry(1, entry);
 
         _amdgpu_code_object_registry.magic      = AMD_CODE_OBJECT_REGISTRY_MAGIC;
@@ -214,8 +222,9 @@ public:
                 void* resized = std::realloc(entries_, target_count * stride_);
                 if(resized == nullptr) throw std::bad_alloc{};
                 entries_ = resized;
+                uris_.resize(target_count);
                 for(size_t i = slots_; i < target_count; ++i)
-                    put_entry(i, memory_entry(1000 + i));
+                    put_entry(i, memory_entry(1000 + i, i));
                 slots_                                = target_count;
                 churn_floor_                          = target_count;
                 _amdgpu_code_object_registry.count    = slots_;
@@ -249,7 +258,7 @@ public:
         else if(kind == "odd_seq")
             return;
         else if(kind == "null_uri")
-            set_first_uri_locked(0);
+            set_first_uri_locked(uri_ptr{});
         else if(kind == "truncated")
             _amdgpu_code_object_registry.entry_size = sizeof(amd_code_object_registry_entry_v1) - 1;
         else if(kind == "huge_elf")
@@ -264,7 +273,7 @@ public:
             auto*            uri  = static_cast<char*>(std::malloc(size));
             if(uri == nullptr) throw std::bad_alloc{};
             std::memset(uri, 'x', size);
-            set_first_uri_locked(as_address(uri));
+            set_first_uri_locked(uri_ptr{uri});
         }
         else
             throw std::invalid_argument("unknown fixture command: " + kind);
@@ -295,7 +304,7 @@ public:
         }
     }
 
-    bool registry_is_anonymous() const
+    static bool registry_is_anonymous()
     {
         std::ifstream  maps{"/proc/self/maps"};
         std::string    line;
@@ -329,10 +338,7 @@ public:
         replace_file_uri("file://" + rcot_test::percent_encode(file_path_) + suffix);
     }
 
-    void long_valid_uri()
-    {
-        set_first_uri(as_address(duplicate("memory://" + std::string(300, 'x'))));
-    }
+    void long_valid_uri() { set_first_uri(duplicate("memory://" + std::string(300, 'x'))); }
 
     void page_boundary_uri()
     {
@@ -351,7 +357,7 @@ public:
                     throw std::runtime_error("URI page mprotect failed");
                 std::memcpy(guard - 16, "memory://page", sizeof("memory://page"));
             }
-            set_first_uri_locked(as_address(page_uri()));
+            set_first_uri_locked(uri_ptr{page_uri(), uri_deleter{false}});
         });
     }
 
@@ -376,29 +382,29 @@ public:
         });
     }
 
-    void set_first_uri_locked(uint64_t address)
+    void set_first_uri_locked(uri_ptr uri)
     {
-        if(uri_page_ == nullptr || uri_at(0) != page_uri()) std::free(uri_at(0));
         auto entry = entry_at(0);
-        entry.uri  = address;
+        entry.uri  = as_address(uri.get());
+        uris_[0]   = std::move(uri);
         put_entry(0, entry);
     }
 
-    void set_first_uri(uint64_t address)
+    void set_first_uri(uri_ptr uri)
     {
-        mutate([&] { set_first_uri_locked(address); });
+        mutate([&] { set_first_uri_locked(std::move(uri)); });
     }
 
     void replace_file_uri(const std::string& uri)
     {
         mutate([&] {
-            auto* replacement = duplicate(uri);
-            std::free(uri_at(1));
+            auto replacement    = duplicate(uri);
             auto entry          = entry_at(1);
-            entry.uri           = as_address(replacement);
+            entry.uri           = as_address(replacement.get());
             entry.file_dev      = file_dev_;
             entry.file_inode    = file_inode_;
             entry.file_mtime_ns = file_mtime_ns_;
+            uris_[1]            = std::move(replacement);
             put_entry(1, entry);
         });
     }
@@ -431,12 +437,13 @@ private:
         _amdgpu_code_object_registry.entries    = as_address(entries_);
     }
 
-    amd_code_object_registry_entry_v1 memory_entry(uint64_t id)
+    amd_code_object_registry_entry_v1 memory_entry(uint64_t id, size_t index)
     {
-        return rcot_test::make_entry(id,
-                                     as_address(memory_data_),
-                                     xxh64(memory_data_, elf_size),
-                                     as_address(duplicate(rcot_test::memory_uri(id))));
+        auto uri   = duplicate(rcot_test::memory_uri(id));
+        auto entry = rcot_test::make_entry(
+            id, as_address(memory_data_), xxh64(memory_data_, elf_size), as_address(uri.get()));
+        uris_[index] = std::move(uri);
+        return entry;
     }
 
     void map_memory(uint8_t variant, bool reuse = false)
@@ -466,14 +473,12 @@ private:
         return entry;
     }
 
-    char* uri_at(size_t index) const { return reinterpret_cast<char*>(entry_at(index).uri); }
-
     void put_entry(size_t index, const amd_code_object_registry_entry_v1& entry)
     {
         std::memcpy(entry_data(index), &entry, sizeof(entry));
     }
 
-    void begin_write()
+    static void begin_write()
     {
         const uint64_t seq = _amdgpu_code_object_registry.seq + 1;
         __atomic_store_n(&_amdgpu_code_object_registry.seq, seq, __ATOMIC_SEQ_CST);
@@ -522,9 +527,10 @@ private:
         void*        resized   = std::realloc(entries_, (old_count + 1) * stride_);
         if(resized == nullptr) return;
         entries_ = resized;
+        uris_.resize(old_count + 1);
         std::memset(entry_data(old_count), 0, stride_);
         slots_ = old_count + 1;
-        put_entry(old_count, memory_entry(id));
+        put_entry(old_count, memory_entry(id, old_count));
         _amdgpu_code_object_registry.entries  = as_address(entries_);
         _amdgpu_code_object_registry.count    = slots_;
         _amdgpu_code_object_registry.capacity = slots_;
@@ -535,12 +541,15 @@ private:
         const size_t count = _amdgpu_code_object_registry.count;
         if(count <= 2) return;
         const size_t index = 2 + random() % (count - 2);
-        char*        uri   = uri_at(index);
-        if(index + 1 < count) std::memmove(entry_data(index), entry_data(count - 1), stride_);
+        if(index + 1 < count)
+        {
+            std::memmove(entry_data(index), entry_data(count - 1), stride_);
+            uris_[index] = std::move(uris_[count - 1]);
+        }
         void* resized = std::realloc(entries_, (count - 1) * stride_);
         if(resized != nullptr) entries_ = resized;
         slots_ = count - 1;
-        std::free(uri);
+        uris_.resize(slots_);
         _amdgpu_code_object_registry.entries  = as_address(entries_);
         _amdgpu_code_object_registry.count    = slots_;
         _amdgpu_code_object_registry.capacity = slots_;
@@ -659,10 +668,11 @@ private:
     uint64_t    file_inode_     = 0;
     uint64_t    file_mtime_ns_  = 0;
 
-    void*  entries_     = nullptr;
-    size_t stride_      = sizeof(amd_code_object_registry_entry_v1);
-    size_t slots_       = 0;
-    size_t churn_floor_ = 2;
+    void*                entries_ = nullptr;
+    std::vector<uri_ptr> uris_;
+    size_t               stride_      = sizeof(amd_code_object_registry_entry_v1);
+    size_t               slots_       = 0;
+    size_t               churn_floor_ = 2;
 
     std::mutex                      writer_mutex_;
     std::mutex                      history_mutex_;

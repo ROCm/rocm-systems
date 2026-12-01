@@ -83,11 +83,13 @@ TEST(codeobj_reader, file_uri_variants_and_live_fetch)
         target_fixture target{"rcot-test-fixture"};
         auto           session = open_session(target.pid());
         ASSERT_NE(session, nullptr) << mode;
-        const std::string expected = std::string{"file://"} +
-                                     rcot_test::percent_encode(target.file_path()) +
-                                     (std::string{mode} == "whole_file"  ? ""
-                                      : std::string{mode} == "query_hex" ? "?offset=0x10&size=0x40"
-                                                                         : "?offset=020&size=0100");
+        const char* suffix = "";
+        if(std::string{mode} == "query_hex")
+            suffix = "?offset=0x10&size=0x40";
+        else if(std::string{mode} == "octal")
+            suffix = "?offset=020&size=0100";
+        const std::string expected =
+            std::string{"file://"} + rcot_test::percent_encode(target.file_path()) + suffix;
         ASSERT_EQ(target.command(std::string{mode} == "whole_file" ? "whole_file"
                                                                    : "uri_absolute " + expected),
                   "OK");
@@ -261,9 +263,11 @@ TEST(xxh64, long_inputs_and_empty_null_pointer)
         std::vector<uint8_t> input(size);
         for(size_t i = 0; i < input.size(); ++i)
             input[i] = static_cast<uint8_t>(i);
-        const uint64_t expected = size == 64   ? 0xf7c67301db6713f0ull
-                                  : size == 80 ? 0xbabc069ffd7e24b3ull
-                                               : 0x0ba25dfd6e891fcfull;
+        uint64_t expected = 0x0ba25dfd6e891fcfull;
+        if(size == 64)
+            expected = 0xf7c67301db6713f0ull;
+        else if(size == 80)
+            expected = 0xbabc069ffd7e24b3ull;
         EXPECT_EQ(rocprofiler::codeobj::xxh64(input.data(), input.size()), expected) << size;
     }
 }
@@ -503,14 +507,15 @@ process_vm_readv(pid_t               pid,
     if(mixed_header_target != nullptr && remote != nullptr && local_count == 1 &&
        remote_count == 1 && remote[0].iov_len == sizeof(amd_code_object_registry_v1))
     {
-        const auto address = reinterpret_cast<uint64_t>(remote[0].iov_base);
+        const auto address = reinterpret_cast<uintptr_t>(remote[0].iov_base);
         if(address != mixed_header_address)
             return real(pid, local, local_count, remote, remote_count, flags);
-        auto*      target = std::exchange(mixed_header_target, nullptr);
+        auto*      remote_bytes = static_cast<char*>(remote[0].iov_base);
+        auto*      target       = std::exchange(mixed_header_target, nullptr);
         uint8_t    header[sizeof(amd_code_object_registry_v1)];
         const auto read_part = [&](size_t offset, size_t size) {
             iovec local_part  = {header + offset, size};
-            iovec remote_part = {reinterpret_cast<void*>(address + offset), size};
+            iovec remote_part = {remote_bytes + offset, size};
             return real(pid, &local_part, 1, &remote_part, 1, 0);
         };
         const ssize_t prefix = read_part(0, offsetof(amd_code_object_registry_v1, seq));
