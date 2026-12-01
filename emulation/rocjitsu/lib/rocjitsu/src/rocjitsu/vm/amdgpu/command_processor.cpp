@@ -798,6 +798,17 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
       std::shared_ptr<uint32_t> lease = std::move(maybe_lease.value());
       scratch_slot = *lease;
       wf->set_scratch_lease(std::move(lease));
+      if (arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2) {
+        // GFX10 shaders program FLAT_SCRATCH or a buffer descriptor themselves.
+        // SPI supplies the wave's byte offset after the enabled system SGPRs.
+        const uint64_t offset = scratch_slot * per_wave_size;
+        if (offset > UINT32_MAX) {
+          return VmAccessOutcome::Malformed;
+        }
+        cu->write_sgpr(sbase + sys_idx, static_cast<uint32_t>(offset));
+        wf->set_scratch_lane_size(pkt.private_segment_fixed_size);
+        return VmAccessOutcome::Complete;
+      }
     } else if (cu->arch() == rocjitsu::IsaFamily::Cdna5 || pkt.queue_ptr != 0) {
       const uint32_t shader_engine_count =
           std::max(scratch_wave_divisor_, scratch_shader_engine_count_);
@@ -3473,10 +3484,9 @@ void CommandProcessor::service_command_streams(simdojo::Tick now) {
     // All DRM queues for this GPU are routed to the same CP. Delay a new
     // dispatch while another queue owns any overlapping scratch range.
     if (entry.pm4_scratch_pool && !entry.execution_begun) {
-      const auto scratch_bytes = [&](const DispatchEntry &dispatch) -> uint64_t {
-        return uint64_t{dispatch.pm4_scratch_waves_per_se} *
-               std::max(scratch_wave_divisor_, scratch_shader_engine_count_) *
-               dispatch.private_segment_fixed_size * dispatch.kernel_wave_size;
+      const auto scratch_bytes = [](const DispatchEntry &dispatch) -> uint64_t {
+        return uint64_t{dispatch.pm4_scratch_slots} * dispatch.private_segment_fixed_size *
+               dispatch.kernel_wave_size;
       };
       const bool busy = std::ranges::any_of(compute_queues_, [&](const auto &other) {
         if (&other == &queue || other.address_space != queue.address_space) {
@@ -3559,6 +3569,7 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
   }
   const bool thread_dimensions = initiator & (1u << 5);
   const auto arch = cus_[0]->config().arch;
+  const bool gfx10 = arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2;
   const uint32_t rsrc1 = regs[kPm4ComputePgmRsrc1], rsrc2 = regs[kPm4ComputePgmRsrc2];
   DispatchEntry dp;
   dp.kind = DispatchPacketKind::Kernel;
@@ -3579,21 +3590,24 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
   }
   if (RJ_AMDHSA_BITS_GET(rsrc2, COMPUTE_PGM_RSRC2_ENABLE_PRIVATE_SEGMENT)) {
     dp.enable_private_segment = true;
-    dp.pm4_scratch_waves_per_se = regs[kPm4ComputeTmpringSize] & 0xfff;
+    const uint32_t waves = regs[kPm4ComputeTmpringSize] & 0xfff;
     const auto properties = isa_properties(arch);
     const uint32_t wave_bytes = ((regs[kPm4ComputeTmpringSize] >> 12) &
                                  util::mask<uint32_t>(properties.compute_tmpring_wavesize_bits)) *
                                 properties.compute_tmpring_wavesize_granule;
-    if (!dp.pm4_scratch_waves_per_se || !wave_bytes) {
+    if (!waves || !wave_bytes) {
       return emit_error.emit() << "PM4 scratch enabled with an empty descriptor";
     }
     dp.private_segment_fixed_size = wave_bytes / dp.kernel_wave_size;
-    dp.pm4_scratch_pool = std::make_shared<Pm4ScratchPool>(
-        dp.pm4_scratch_waves_per_se *
-        std::max(scratch_wave_divisor_, scratch_shader_engine_count_));
-    uint64_t scratch = ((uint64_t{regs[kPm4ComputeScratchHi]} << 32) | regs[kPm4ComputeScratchLo])
-                       << 8;
-    dp.scratch_backing_addr = static_cast<uint64_t>(static_cast<int64_t>(scratch << 16) >> 16);
+    // COMPUTE_TMPRING_SIZE.WAVES is device-wide on GFX10 and per SE on GFX11+.
+    dp.pm4_scratch_slots =
+        gfx10 ? waves : waves * std::max(scratch_wave_divisor_, scratch_shader_engine_count_);
+    dp.pm4_scratch_pool = std::make_shared<Pm4ScratchPool>(dp.pm4_scratch_slots);
+    if (!gfx10) {
+      const uint64_t scratch =
+          ((uint64_t{regs[kPm4ComputeScratchHi]} << 32) | regs[kPm4ComputeScratchLo]) << 8;
+      dp.scratch_backing_addr = static_cast<uint64_t>(static_cast<int64_t>(scratch << 16) >> 16);
+    }
   }
   // Program addresses have 256-byte granularity and are sign-extended from 48 bits.
   uint64_t pc = ((uint64_t{regs[kPm4ComputePgmHi]} << 32) | regs[kPm4ComputePgmLo]) << 8;
@@ -3681,13 +3695,17 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
     if (!dp.pm4_scratch_pool->available(dp.wfs_per_workgroup)) {
       return emit_error.emit() << "PM4 scratch cannot accommodate one workgroup";
     }
-    const uint64_t slots = uint64_t{dp.pm4_scratch_waves_per_se} *
-                           std::max(scratch_wave_divisor_, scratch_shader_engine_count_);
-    const uint64_t bytes = slots * dp.private_segment_fixed_size * dp.kernel_wave_size;
-    const auto access = snapshot_gpu_access(queue.address_space);
-    if (!access || access->query_access(dp.scratch_backing_addr, bytes, VmAccessKind::Atomic) !=
-                       VmAccessOutcome::Complete) {
-      return emit_error.emit() << "PM4 scratch descriptor exceeds its mapped buffer";
+    // On GFX10 the backing address is shader data. Its memory instructions
+    // check the mapping when they use it. Zero also conservatively serializes
+    // scratch dispatches across queues that may share this unknown allocation.
+    if (!gfx10) {
+      const uint64_t bytes =
+          uint64_t{dp.pm4_scratch_slots} * dp.private_segment_fixed_size * dp.kernel_wave_size;
+      const auto access = snapshot_gpu_access(queue.address_space);
+      if (!access || access->query_access(dp.scratch_backing_addr, bytes, VmAccessKind::Atomic) !=
+                         VmAccessOutcome::Complete) {
+        return emit_error.emit() << "PM4 scratch descriptor exceeds its mapped buffer";
+      }
     }
   }
   if (!thread_dimensions && ((dp.grid_wgs_x && dp.workgroup_size_x > UINT32_MAX / dp.grid_wgs_x) ||

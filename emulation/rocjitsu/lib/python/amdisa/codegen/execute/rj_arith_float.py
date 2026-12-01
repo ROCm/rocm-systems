@@ -2905,7 +2905,9 @@ def gen_packed_fma16(ctx: ExecuteContext) -> str | None:
         narrow.append(
             f'(amdgpu::pk16_src_needs_narrowing({selector}, {operand}.size_bits()) ? {1 << index}u : 0u)'
         )
-        if accumulate:
+        # GFX10 PK_FMAC consumes the packed inline word as encoded. Its upper
+        # half is zero for FP16 inline constants and positive integer selectors.
+        if accumulate and arch not in ('rdna1', 'rdna2'):
             replicate.append(
                 f'(amdgpu::dot2_src_needs_half_replication({selector}) ? {1 << index}u : 0u)'
             )

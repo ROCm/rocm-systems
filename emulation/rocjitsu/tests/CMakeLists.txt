@@ -3107,7 +3107,7 @@ set(_rj_interposer_pm4_tests
     ContextRegisterLoadRejectsRangeOverflow
     ContextRegisterLoadsRejectComputeEngine
     ClearStatePushPopRestoresContextAcrossSubmissions
-    ClearStateResetUsesRdna3Defaults
+    ClearStateResetRestoresContextDefaults
     InvalidClearStateFailsBeforeFollowingWrite
     ShadowRegisterLoadsUseSparseMemoryOffsets
     MemoryAtomicsApplyIntegerOperationsAtBothWidths

@@ -4365,7 +4365,7 @@ TEST_F(InterposerPm4Test, ClearStatePushPopRestoresContextAcrossSubmissions) {
   EXPECT_EQ(memory_[1538], 88u);
 }
 
-TEST_F(InterposerPm4Test, ClearStateResetUsesRdna3Defaults) {
+TEST_F(InterposerPm4Test, ClearStateResetRestoresContextDefaults) {
   drm_amdgpu_info_device device{};
   drm_amdgpu_info info{};
   info.query = AMDGPU_INFO_DEV_INFO;
@@ -4383,7 +4383,7 @@ TEST_F(InterposerPm4Test, ClearStateResetUsesRdna3Defaults) {
       packets.insert(packets.end(), words.begin(), words.end());
     };
     // A zero default, three nonzero defaults, and a gap outside the shadow ranges.
-    const uint32_t registers[] = {0, 0xd, 0x81, 0xb5, 0x22};
+    const uint32_t registers[] = {0, 0xd, 0x81, 0xb5, 0x1e8};
     for (uint32_t reg : registers) {
       emit(0x69, {reg, 99});
     }

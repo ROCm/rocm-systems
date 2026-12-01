@@ -6820,7 +6820,10 @@ class CodeGenerator:
     def _vop3_uses_half_selectors(self, inst: Instruction) -> bool:
         if inst.name in _PRESERVING_VOP3_OPSEL:
             return True
-        if getattr(self.isa_spec, 'arch_name', None) == 'rdna2' and inst.name not in (
+        if getattr(self.isa_spec, 'arch_name', None) in (
+            'rdna1',
+            'rdna2',
+        ) and inst.name not in (
             'V_MAD_I16',
             'V_MAD_U16',
         ):

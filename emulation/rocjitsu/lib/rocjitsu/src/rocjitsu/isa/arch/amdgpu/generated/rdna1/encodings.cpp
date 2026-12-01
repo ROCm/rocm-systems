@@ -879,7 +879,10 @@ void Vop3::append_interp_operand(std::string &out, uint8_t index,
 }
 
 bool Vop3::displays_vop3_op_sel() const {
-  return inst_.op == 832 || inst_.op == 843 || (inst_.op >= 862 && inst_.op <= 863);
+  return (inst_.op >= 771 && inst_.op <= 773) || (inst_.op >= 775 && inst_.op <= 782) ||
+         inst_.op == 788 || inst_.op == 832 || inst_.op == 843 ||
+         (inst_.op >= 850 && inst_.op <= 851) || (inst_.op >= 853 && inst_.op <= 854) ||
+         (inst_.op >= 856 && inst_.op <= 857) || (inst_.op >= 862 && inst_.op <= 863);
 }
 
 uint32_t Vop3::vop3_encoded_source_count() const {

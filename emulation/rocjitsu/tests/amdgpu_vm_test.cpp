@@ -14419,7 +14419,12 @@ TEST(Pm4DispatchTest, ScratchUsesTargetRegisterLayout) {
         ASSERT_TRUE(f.cp()->register_drm_queue(std::move(queue)));
         const bool gfx11 = std::string_view(arch) == "rdna3" || std::string_view(arch) == "rdna3_5";
         const uint32_t end_program = legacy ? 0xbf810000 : 0xbfb00000;
-        if (gfx11) {
+        if (legacy) {
+          // s_add_u32 s4, s0, s2; s_addc_u32 s5, s1, 0
+          // s_setreg_b32 hwreg(HW_REG_FLAT_SCR_LO/HI), s4/s5
+          const uint32_t prologue[] = {0x80040200, 0x82058001, 0xb984f814, 0xb985f815, end_program};
+          std::memcpy(code_backing.data(), prologue, sizeof(prologue));
+        } else if (gfx11) {
           // s_getreg_b32 s4, hwreg(HW_REG_STATUS, 29, 1)
           const uint32_t code_words[] = {0xb8840742, end_program};
           std::memcpy(code_backing.data(), code_words, sizeof(code_words));
@@ -14434,9 +14439,14 @@ TEST(Pm4DispatchTest, ScratchUsesTargetRegisterLayout) {
         packet(amdgpu::Pm4Opcode::SetShReg,
                {amdgpu::kPm4ComputeNumThreadX, wave_size * 2 + 2, 1, 1});
         packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmLo, uint32_t(code >> 8), 0});
-        packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmRsrc2, 1});
-        packet(amdgpu::Pm4Opcode::SetShReg,
-               {amdgpu::kPm4ComputeScratchLo, uint32_t(scratch >> 8), 0});
+        if (legacy) {
+          packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmRsrc2, 1u | (2u << 1)});
+          packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputeUserData0, uint32_t(scratch), 0});
+        } else {
+          packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmRsrc2, 1});
+          packet(amdgpu::Pm4Opcode::SetShReg,
+                 {amdgpu::kPm4ComputeScratchLo, uint32_t(scratch >> 8), 0});
+        }
         packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputeTmpringSize, 3u | (units << 12)});
         packet(amdgpu::Pm4Opcode::DispatchDirect, {1, 1, 1, 1u | (wave_size == 32 ? 1u << 15 : 0)});
         std::memcpy(ib_backing.data(), words.data(), words.size() * 4);
