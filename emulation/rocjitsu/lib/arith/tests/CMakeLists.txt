@@ -21,15 +21,28 @@ function(rj_arith_add_test target source)
 endfunction()
 
 rj_arith_add_test(rj_arith_gfx1250_binary_test fp/gfx1250_binary_test.cpp)
+rj_arith_add_test(rj_arith_inherited_math_goldens_test math/inherited_goldens_test.cpp)
 
+rj_arith_add_test(rj_arith_separately_rounded_mad_test fp/separately_rounded_mad_test.cpp)
+rj_arith_add_test(rj_arith_valu_gfx950_test fp/valu_gfx950_test.cpp)
+
+rj_arith_add_test(rj_arith_packed_f64_gfx1251_test fp/packed_f64_gfx1251_test.cpp)
+rj_arith_add_test(rj_arith_conversion_inherited_goldens_test conversion/inherited_goldens_test.cpp)
+
+rj_arith_add_test(rj_arith_packed_u64_gfx1251_test integer/packed_u64_gfx1251_test.cpp)
 rj_arith_add_test(rj_arith_sparse_matrix_i8_test mfma/sparse_matrix_i8_test.cpp)
 rj_arith_add_test(rj_arith_matrix_i8_test mfma/matrix_i8_test.cpp)
 rj_arith_add_test(rj_arith_mfma_f64_test mfma/mfma_f64_test.cpp)
 rj_arith_add_test(rj_arith_mfma_floating_test mfma/mfma_floating_test.cpp)
 rj_arith_add_test(rj_arith_mfma_fp8_test mfma/mfma_fp8_test.cpp)
+rj_arith_add_test(rj_arith_mfma_gfx942_exact_test mfma/gfx942_exact_test.cpp)
+rj_arith_add_test(rj_arith_wmma_gfx1251_f64_test wmma/gfx1251_f64_test.cpp)
 rj_arith_add_test(rj_arith_wmma_gfx1250_f32_test wmma/gfx1250_f32_test.cpp)
 rj_arith_add_test(rj_arith_wmma_gfx1250_fp8_test wmma/gfx1250_fp8_test.cpp)
 rj_arith_add_test(rj_arith_wmma_gfx1250_half_test wmma/gfx1250_half_test.cpp)
+
+rj_arith_add_test(rj_arith_gfx1150_fp32_test fp/gfx1150_fp32_test.cpp)
+rj_arith_add_test(rj_arith_gfx908_fp32_test fp/gfx908_fp32_test.cpp)
 
 # One explicit source, executable and arithmetic test per instruction.
 foreach(
@@ -104,6 +117,7 @@ foreach(
     IN
     ITEMS
         v_add_sub
+        v_gfx10_half_binary
         v_round_f64
         v_div_fixup
         v_div_fmas
@@ -147,6 +161,10 @@ foreach(
     set(target "rj_arith_${test_name}_test")
     rj_arith_add_test(${target} fp/${mnemonic}_test.cpp)
 endforeach()
+target_compile_definitions(
+    rj_arith_fma64_variants_test
+    PRIVATE RJ_ARITH_IMPL_NAMESPACE=test_fma64
+)
 
 # Conversion layouts share contract checks; family references remain independent.
 foreach(
@@ -185,6 +203,14 @@ foreach(
     rj_arith_add_test(${target} dot/${family}_test.cpp)
 endforeach()
 
+# Match the dispatcher's independently optional BF16 backend, not just the host tier.
+if(RJ_ARITH_ENABLE_X86_64 AND RJ_ARITH_COMPILER_X86_64_V4_BF16)
+    target_compile_definitions(
+        rj_arith_dot_dot2_test
+        PRIVATE RJ_ARITH_HAVE_X86_64_V4_BF16=1
+    )
+endif()
+
 # Graphics families retain their independent interpolation and selection references.
 foreach(family IN ITEMS cube interp mullit)
     set(target "rj_arith_graphics_${family}_test")
@@ -214,14 +240,30 @@ endforeach()
 foreach(
     family
     IN
-    ITEMS round root_reciprocal log_exp decompose trig rcp_iflag preop
+    ITEMS
+        cdna_preop
+        bf16_gfx1250
+        tanh_gfx1250
+        round
+        root_reciprocal
+        log_exp
+        decompose
+        trig
+        rcp_iflag
+        preop
+        cdna_half
+        cdna_unary
 )
     set(target "rj_arith_math_${family}_test")
     rj_arith_add_test(${target} math/${family}_test.cpp)
 endforeach()
 
 # VOPD wrappers retain the ordinary instructions' arithmetic and status contracts.
-foreach(family IN ITEMS alu fused dot gfx1250)
+foreach(
+    family
+    IN
+    ITEMS alu fused dot gfx1150 gfx1250
+)
     set(target "rj_arith_dual_${family}_test")
     rj_arith_add_test(${target} dual/${family}_test.cpp)
 endforeach()
@@ -230,7 +272,9 @@ endforeach()
 rj_arith_add_test(rj_arith_cpu_test common/cpu_test.cpp)
 target_compile_definitions(
     rj_arith_cpu_test
-    PRIVATE RJ_ARITH_IMPL_NAMESPACE=test_cpu
+    PRIVATE
+        RJ_ARITH_IMPL_NAMESPACE=test_cpu
+        "$<FILTER:$<TARGET_PROPERTY:rj_arith,COMPILE_DEFINITIONS>,INCLUDE,^RJ_ARITH_HAVE_>"
 )
 add_subdirectory(headers)
 
@@ -271,6 +315,9 @@ foreach(
         integer_ordering
         class
         float_equality
+        float_gfx908
+        float_native_gfx10
+        float_half_gfx10
         float_ordered
         float_gfx1150
         float_unordered
@@ -328,7 +375,29 @@ foreach(
         state
         relative
         pseudo
+        gfx1150_fp
 )
     set(target "rj_arith_scalar_${family}_test")
     rj_arith_add_test(${target} scalar/${family}_test.cpp)
 endforeach()
+
+rj_arith_add_test(rj_arith_interp_gfx10_test graphics/interp_gfx10_test.cpp)
+
+if(RJ_ARITH_ENABLE_X86_64)
+    foreach(tier IN ITEMS v3 v4)
+        set(target rj_arith_bvh_rounding_${tier}_test)
+        rj_arith_add_test(${target} graphics/bvh_rounding_test.cpp)
+        target_compile_options(${target} PRIVATE -march=x86-64-${tier})
+        target_compile_definitions(
+            ${target}
+            PRIVATE RJ_ARITH_IMPL_NAMESPACE=test_bvh_${tier}
+        )
+        if(tier STREQUAL "v4")
+            target_compile_definitions(${target} PRIVATE RJ_ARITH_BVH_AVX512=1)
+        endif()
+    endforeach()
+endif()
+
+rj_arith_add_test(rj_arith_bvh_test graphics/bvh_test.cpp)
+
+rj_arith_add_test(rj_arith_image_lod_test graphics/image_lod_test.cpp)
