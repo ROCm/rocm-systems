@@ -705,6 +705,28 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#workgroup-lifetime" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Workgroup lifetime
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#event-lifetime" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Event lifetime
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#barriers" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1892,6 +1914,28 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#workgroup-lifetime" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Workgroup lifetime
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#event-lifetime" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Event lifetime
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#barriers" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2288,6 +2332,18 @@ races. Some examples:</p>
 <p>Detection is at byte granularity: D16 (half-register) loads only flag races on
 the affected bytes, and LDS races are tracked per byte.</p>
 <h2 id="how-it-works">How it works<a class="headerlink" href="#how-it-works" title="Permanent link">&para;</a></h2>
+<h3 id="workgroup-lifetime">Workgroup lifetime<a class="headerlink" href="#workgroup-lifetime" title="Permanent link">&para;</a></h3>
+<p>Participating waves share ownership of their workgroup's race detector. Each
+wave's plugin state holds an aliasing pointer to its detector-owned history.
+Halting or cancelling a wave releases that pointer and its instruction trace,
+but surviving peers keep all histories, including those of ended waves.
+Ending a wave does not establish LDS ordering with its peers.</p>
+<p>The last wave to halt or be cancelled releases the detector. Cleanup does not
+depend on successful workgroup completion, so setup rollback and dispatch
+cancellation release it as well. Destroying resident wave slots also releases
+their ownership. Kernel names and recorded report summaries have a separate
+plugin lifetime and remain available after a detector is released.</p>
+<h3 id="event-lifetime">Event lifetime<a class="headerlink" href="#event-lifetime" title="Permanent link">&para;</a></h3>
 <p>Every in-flight memory operation has an <strong>event</strong> that goes through the
 following lifecycle:</p>
 <ol>
