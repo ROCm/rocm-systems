@@ -3318,13 +3318,16 @@ TEST(ExecutionPluginTest, BatchedMfmaBroadcastReadObservationMatchesHardware) {
     // CBSZ=2, ABID=1 selects these A lanes on both MI300X and MI355X.
     constexpr uint64_t a_lanes = 0x00f0'00f0'00f0'00f0;
     for (bool integer : {false, true}) {
-      const auto words = arch == rocjitsu::IsaFamily::Cdna3
-          ? cdna3::build_vop3p_mfma(
-                integer ? cdna3::kVMfmaI324x4x416bI8Vop3pMfma : cdna3::kVMfmaF324x4x116bF32Vop3pMfma,
-                {.vdst = 32, .cbsz = 2, .abid = 1, .src0 = 256, .src1 = 257, .src2 = 128})
-          : cdna4::build_vop3p_mfma(
-                integer ? cdna4::kVMfmaI324x4x416bI8Vop3pMfma : cdna4::kVMfmaF324x4x116bF32Vop3pMfma,
-                {.vdst = 32, .cbsz = 2, .abid = 1, .src0 = 256, .src1 = 257, .src2 = 128});
+      const auto words =
+          arch == rocjitsu::IsaFamily::Cdna3
+              ? cdna3::build_vop3p_mfma(
+                    integer ? cdna3::kVMfmaI324x4x416bI8Vop3pMfma
+                            : cdna3::kVMfmaF324x4x116bF32Vop3pMfma,
+                    {.vdst = 32, .cbsz = 2, .abid = 1, .src0 = 256, .src1 = 257, .src2 = 128})
+              : cdna4::build_vop3p_mfma(
+                    integer ? cdna4::kVMfmaI324x4x416bI8Vop3pMfma
+                            : cdna4::kVMfmaF324x4x116bF32Vop3pMfma,
+                    {.vdst = 32, .cbsz = 2, .abid = 1, .src0 = 256, .src1 = 257, .src2 = 128});
       for (uint32_t lane = 0; lane < 64; ++lane) {
         wf->debug_write_vgpr(
             0, lane, integer ? (lane + 1) * 0x01010101u : std::bit_cast<uint32_t>(float(lane + 1)));

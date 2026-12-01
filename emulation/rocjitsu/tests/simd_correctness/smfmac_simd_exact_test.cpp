@@ -745,11 +745,14 @@ TEST(Cdna4MatrixControlTest, DenseF32AndBf16ClampFiniteOverflowOnly) {
       }
       fx.wf->set_mode_raw(amdgpu::Wavefront::FP16_OVFL_BIT);
       for (uint8_t abid : {0, 1}) {
-        SCOPED_TRACE(::testing::Message()
-                     << "BF16=" << bf16 << " ABID=" << unsigned(abid) << " scalar=" << force_scalar);
-        const auto words = cdna4::build_vop3p_mfma(
-            opcode, {.vdst = DST_OFF, .cbsz = 1, .abid = abid, .src0 = 256 + A_OFF,
-                     .src1 = 256 + B_OFF, .src2 = 256 + INDEX_OFF});
+        SCOPED_TRACE(::testing::Message() << "BF16=" << bf16 << " ABID=" << unsigned(abid)
+                                          << " scalar=" << force_scalar);
+        const auto words = cdna4::build_vop3p_mfma(opcode, {.vdst = DST_OFF,
+                                                            .cbsz = 1,
+                                                            .abid = abid,
+                                                            .src0 = 256 + A_OFF,
+                                                            .src1 = 256 + B_OFF,
+                                                            .src2 = 256 + INDEX_OFF});
         std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
         ASSERT_NE(instruction, nullptr);
         ASSERT_TRUE(fx.cu->execute_instruction(instruction.get(), *fx.wf).succeeded());

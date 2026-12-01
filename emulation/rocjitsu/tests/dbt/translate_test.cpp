@@ -1077,7 +1077,7 @@ TEST(BinaryTranslatorE2E, MfmaABroadcastTranslationPreservesHardwareLaneSelectio
       {cdna4::kVMfmaI3232x32x42bI8Vop3pMfma, 1},
   }};
   const auto endpgm = build_s_endpgm(rocjitsu::IsaFamily::Cdna4);
-  ASSERT_TRUE(endpgm);
+  ASSERT_TRUE(endpgm.succeeded());
   for (const BroadcastCase &test : cases) {
     for (uint8_t cbsz = 0; cbsz <= test.max_cbsz; ++cbsz) {
       for (uint8_t abid = 0; abid < (1u << cbsz); ++abid) {
