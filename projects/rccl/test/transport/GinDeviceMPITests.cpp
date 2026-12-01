@@ -8039,7 +8039,7 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_Symmetric_Avg) {
 // rsAlgoHier with counts that span several chunks and end in a partial one.
 // NCCL_SYM_RS_GIN_CHUNK_SIZE=4096 sizes the per-block accumulator to 8 KiB (2048
 // floats, the chunk cap) and NCCL_SYM_CTAS=1 gives one block the whole count.
-// NCCL_PARAM caches both, so the CI entry sets them for a fresh process.
+// NCCL_PARAM caches both on first read, so they must come from the launch environment.
 TEST_F(GinMPIDeviceTests, ReduceScatter_RailA2AChunkRemainder) {
   if (requestedGinType() == NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA)
     GTEST_SKIP() << "Skipping symmetric ReduceScatter (RailA2A_LsaLD) for rocSHMEM-GDA";
@@ -8058,8 +8058,12 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_RailA2AChunkRemainder) {
     GTEST_SKIP() << "Requires 2-8 ranks";
 
   constexpr uint32_t kChunkBytes = 4096;
-  MPIHelpers::MpiEnvGuard chunkEnv("NCCL_SYM_RS_GIN_CHUNK_SIZE", "4096");
-  MPIHelpers::MpiEnvGuard ctasEnv("NCCL_SYM_CTAS", "1");
+  auto envIs = [](const char* name, const char* value) {
+    const char* e = std::getenv(name);
+    return e != nullptr && std::strcmp(e, value) == 0;
+  };
+  if (!MPIHelpers::allRanksTrue(envIs("NCCL_SYM_RS_GIN_CHUNK_SIZE", "4096") && envIs("NCCL_SYM_CTAS", "1")))
+    GTEST_SKIP() << "Requires NCCL_SYM_RS_GIN_CHUNK_SIZE=4096 and NCCL_SYM_CTAS=1 in the launch environment on every rank";
 
   ASSERT_EQ(ncclSuccess, createTestCommunicator());
   ncclComm_t  comm   = getActiveCommunicator();
@@ -8114,12 +8118,10 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_RailA2AChunkRemainder) {
     ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncReduceScatter, count, ncclFloat32, ncclSum, dSend,
                                                    dRecv, /*graphCapturing=*/0, &algo, &proto, &nCh));
     ASSERT_MPI_EQ(static_cast<int>(RCCL_SYMMETRIC), algo);
-    // The query initialized the symmetric state; the pinned chunk and CTA count must be in effect.
-    if (auto reason = mpiCoordinatedSkipReason(
-            comm->symkState.kcomm.rsGinAccumBytesPerBlock != kAccumBytes || nCh != 1,
-            "NCCL_SYM_RS_GIN_CHUNK_SIZE / NCCL_SYM_CTAS were read before this test; run it in its own process");
-        !reason.empty())
-      GTEST_SKIP() << reason;
+    // The query initialized the symmetric state. Both vars came from the launch environment, so a mismatch
+    // means the accumulator sizing or the CTA override changed and the counts above no longer test chunking.
+    ASSERT_MPI_EQ(kAccumBytes, comm->symkState.kcomm.rsGinAccumBytesPerBlock);
+    ASSERT_MPI_EQ(1, nCh);
 
     std::vector<float> hostRecv(recvElems, -1.0f);
     std::fill(hostRecv.begin() + count, hostRecv.end(), kGuard);
