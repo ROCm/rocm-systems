@@ -3,10 +3,12 @@
 
 """Unit tests for ML operator selection."""
 
+import sys
+
 import pandas as pd
 import pytest
 
-from ml_api_tracing.analyze.call_tree import iter_call_tree_paths
+from ml_api_tracing.analyze.call_tree_walk import iter_call_tree_paths
 from ml_api_tracing.analyze.definitions import CallTreeNode, KernelStats
 from ml_api_tracing.analyze.selection import (
     analyze_dispatch_ids_from_pmc_keys,
@@ -132,6 +134,7 @@ def test_select_operators_preserves_payload_and_overlapping_matches_once(
     addmm.start_timestamp = 10.0
     addmm.end_timestamp = 60.0
     addmm.kernel_launches = 1
+    addmm.total_duration_ns = 50.0
     addmm.total_duration_ms = 50.0 * 1e-6
     addmm.min_dispatch_ns = 50.0
     addmm.max_dispatch_ns = 50.0
@@ -282,3 +285,19 @@ def test_intersect_dispatch_ids_by_kernel_empty_selection_returns_no_dispatches(
     kernel_top = pd.DataFrame({"Kernel_Name": ["target"]})
 
     assert intersect_dispatch_ids_by_kernel([1], raw_pmc, kernel_top, []) == []
+
+
+def test_select_operators_handles_nesting_deeper_than_the_recursion_limit():
+    nesting = sys.getrecursionlimit() + 100
+    node = CallTreeNode(
+        name="leaf",
+        backend="torch",
+        kernels={"gemm": KernelStats(1, 10.0, 10.0, 10.0, [(1, "gemm")])},
+    )
+    for level in range(nesting - 1):
+        node = CallTreeNode(name=f"op{level}", backend="torch", children=[node])
+
+    subtree, pmc_group_keys = select_operators({"1": [node]}, {"torch": ["leaf"]})
+
+    assert pmc_group_keys == [(1, "gemm")]
+    assert len(list(iter_call_tree_paths(subtree["1"]))) == nesting

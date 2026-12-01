@@ -142,7 +142,7 @@ Memory chart - LDS (Local Data Share):
   LDS Instructions:
     plain: Number of LDS instructions issued, including FLAT instructions that resolve to LDS. It counts instructions, not data movement, so it does not distinguish reads from writes.
     rst: Number of LDS instructions issued, including FLAT instructions that resolve to LDS. It counts instructions, not data movement, so it does not distinguish reads from writes.
-    unit: Count per Normalization Unit
+    unit: Instructions per Normalization Unit
   LDS Utilization:
     plain: Percentage of the LDS cycle budget across all CUs spent servicing indexed (non-direct, non-interpolation) accesses, measured over GPU-active cycles. Because two CUs share a workgroup processor's LDS, a saturated LDS reads well below 100% on this architecture.
     rst: Percentage of the LDS cycle budget across all CUs spent servicing indexed (non-direct, non-interpolation) accesses, measured over GPU-active cycles. Because two CUs share a workgroup processor's LDS, a saturated LDS reads well below 100% on this architecture.
@@ -238,7 +238,7 @@ Memory chart - GCEA to System Memory:
     unit: Count per Normalization Unit
 Memory chart - Workgroup Processors (WGPs):
   Wavefront Occupancy:
-    plain: Percentage of the maximum wavefronts per WGP that are resident, averaged over GPU-active cycles.
+    plain: Percentage of the maximum wavefronts on all WGPs that are resident, averaged over GPU-active cycles.
     rst: Resident :ref:`wavefronts <desc-wavefront>` per WGP, averaged over GPU-active cycles, as a percent of the maximum wavefronts per WGP.
     unit: Percent
   VGPRs:
@@ -253,10 +253,10 @@ Memory chart - Workgroup Processors (WGPs):
     plain: 'The number of bytes of LDS memory (or, shared memory) allocated per workgroup. Note: This may also be larger than what was requested at compile time due to both allocation granularity and dynamic per-dispatch LDS allocations.'
     rst: 'The number of bytes of LDS memory (or, shared memory) allocated per :ref:`workgroup <desc-workgroup>`. Note: This may also be larger than what was requested at compile time due to both allocation granularity and dynamic per-dispatch LDS allocations.'
     unit: Bytes per Workgroup
-  Scratch Allocation per Wave:
-    plain: 'The amount of scratch memory requested per wavefront, in KB: the scratch bytes requested per work-item multiplied by the wavefront size. Scratch memory is used for stack memory on the accelerator, as well as for register spills and restores.'
-    rst: 'The amount of scratch memory requested per :ref:`wavefront <desc-wavefront>`, in KB: the scratch bytes requested per :ref:`work-item <desc-work-item>` multiplied by the wavefront size. Scratch memory is used for stack memory on the accelerator, as well as for register spills and restores.'
-    unit: KB per Wavefront
+  Scratch Allocation:
+    plain: The number of bytes of scratch memory per work-item. Scratch memory holds the stack and register spills.
+    rst: The number of bytes of scratch memory per work-item. Scratch memory holds the stack and register spills.
+    unit: Bytes per Work-item
   Workgroups:
     plain: The number of workgroups in the launch divided by the number of WGPs.
     rst: The number of :ref:`workgroups <desc-workgroup>` in the launch divided by the number of WGPs.
@@ -469,7 +469,7 @@ Wave Instruction Mix:
   Instructions - LDS:
     plain: Number of LDS instructions issued, including FLAT instructions that resolve to LDS. It counts instructions, not data movement, so it does not distinguish reads from writes.
     rst: Number of LDS instructions issued, including FLAT instructions that resolve to LDS. It counts instructions, not data movement, so it does not distinguish reads from writes.
-    unit: Count per Normalization Unit
+    unit: Instructions per Normalization Unit
 VMEM Instruction Mix:
   Instructions - VMEM Flat:
     plain: Number of flat-addressed VMEM instructions issued.
@@ -670,11 +670,11 @@ GL2 Cache Request Statistics:
   EA Read Requests (DRAM):
     plain: Number of GL2 read requests sent through the EA toward system memory.
     rst: Number of GL2 read requests sent through the EA toward system memory.
-    unit: Count per Normalization Unit
+    unit: Requests per Normalization Unit
   EA Write Requests (DRAM):
     plain: Number of GL2 write requests sent through the EA toward system memory.
     rst: Number of GL2 write requests sent through the EA toward system memory.
-    unit: Count per Normalization Unit
+    unit: Requests per Normalization Unit
 GL2 Cache Bandwidth:
   GL2 Cache Read Bandwidth:
     plain: The number of bytes per second read from the L2 cache. It shows L2 cache read traffic and helps identify memory subsystem bottlenecks.
