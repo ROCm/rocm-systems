@@ -131,9 +131,6 @@ def _roctx_compiled_call(compiled: object, *args: Any, **kwargs: Any) -> object:
     )
 
 
-_roctx_compiled_call._roctx_wrapped = True
-
-
 def _wrap_mapped_result(compiled: object, marker_prefix: str) -> object:
     """Return a marked callable for a pmap or shard_map result."""
     if getattr(compiled, "_roctx_wrapped", False):
@@ -208,10 +205,10 @@ def _wrap_jit_compiled_call() -> None:
             "jax.jit is not available; skipping jit instrumentation.",
         )
         return
+    if _CoreState.compiled_call is not None:
+        return
     try:
         compiled_type = type(jit(_identity))
-        if getattr(compiled_type.__call__, "_roctx_wrapped", False):
-            return
         _CoreState.compiled_call = compiled_type.__call__
         compiled_type.__call__ = _roctx_compiled_call
     except Exception as exc:
