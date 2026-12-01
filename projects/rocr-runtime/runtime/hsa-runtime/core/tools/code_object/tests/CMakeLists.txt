@@ -22,6 +22,7 @@ find_package(Threads REQUIRED)
 add_executable(
     rocr-code-object-publisher-tests
     publisher_test.cpp
+    publisher_server_test.cpp
     ../code_object.cpp
     ../memfd_publisher.cpp
     ../memfd_server.cpp
