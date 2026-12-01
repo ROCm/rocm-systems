@@ -121,7 +121,7 @@ TEST(CpuUnit, PublicCpuGetterReturnsMapErrorForUnmappedEsmiStatusAndKeepsOutput)
   ASSERT_EQ(amd::smi::esmi_status_map.count(static_cast<esmi_status_t>(kUnmapped)), 0u);
 
   amd::smi::amdsmi_library_init_ref_acquire();  // the getter checks the library is initialized
-  int dummy = 0;  // the getter only rejects a null handle
+  int dummy = 0;                                // the getter only rejects a null handle
   const auto handle = reinterpret_cast<amdsmi_processor_handle>(&dummy);
   constexpr uint32_t kSentinel = 0xDEADBEEF;
   uint32_t proto_ver = kSentinel;
@@ -162,31 +162,53 @@ TEST(CpuUnit, EsmiStatusMapErrMsgForSharedStatusUsesChosenEsmiCode) {
 
 TEST(CpuUnit, EsmiStatusMapErrMsgUnmappedStatusesReturnMapErrorAndKeepOutput) {
   // Every status defined in amdsmi_status_t. Update this list when a status is added to amdsmi.h.
-  const std::vector<amdsmi_status_t> all_statuses = {
-      AMDSMI_STATUS_SUCCESS,           AMDSMI_STATUS_INVAL,
-      AMDSMI_STATUS_NOT_SUPPORTED,     AMDSMI_STATUS_NOT_YET_IMPLEMENTED,
-      AMDSMI_STATUS_FAIL_LOAD_MODULE,  AMDSMI_STATUS_FAIL_LOAD_SYMBOL,
-      AMDSMI_STATUS_DRM_ERROR,         AMDSMI_STATUS_API_FAILED,
-      AMDSMI_STATUS_TIMEOUT,           AMDSMI_STATUS_RETRY,
-      AMDSMI_STATUS_NO_PERM,           AMDSMI_STATUS_INTERRUPT,
-      AMDSMI_STATUS_IO,                AMDSMI_STATUS_ADDRESS_FAULT,
-      AMDSMI_STATUS_FILE_ERROR,        AMDSMI_STATUS_OUT_OF_RESOURCES,
-      AMDSMI_STATUS_INTERNAL_EXCEPTION, AMDSMI_STATUS_INPUT_OUT_OF_BOUNDS,
-      AMDSMI_STATUS_INIT_ERROR,        AMDSMI_STATUS_REFCOUNT_OVERFLOW,
-      AMDSMI_STATUS_DIRECTORY_NOT_FOUND, AMDSMI_STATUS_IPC_ERROR,
-      AMDSMI_STATUS_BUSY,              AMDSMI_STATUS_NOT_FOUND,
-      AMDSMI_STATUS_NOT_INIT,          AMDSMI_STATUS_NO_SLOT,
-      AMDSMI_STATUS_DRIVER_NOT_LOADED, AMDSMI_STATUS_MORE_DATA,
-      AMDSMI_STATUS_NO_DATA,           AMDSMI_STATUS_INSUFFICIENT_SIZE,
-      AMDSMI_STATUS_UNEXPECTED_SIZE,   AMDSMI_STATUS_UNEXPECTED_DATA,
-      AMDSMI_STATUS_NON_AMD_CPU,       AMDSMI_STATUS_NO_ENERGY_DRV,
-      AMDSMI_STATUS_NO_MSR_DRV,        AMDSMI_STATUS_NO_HSMP_DRV,
-      AMDSMI_STATUS_NO_HSMP_SUP,       AMDSMI_STATUS_NO_HSMP_MSG_SUP,
-      AMDSMI_STATUS_HSMP_TIMEOUT,      AMDSMI_STATUS_NO_DRV,
-      AMDSMI_STATUS_FILE_NOT_FOUND,    AMDSMI_STATUS_ARG_PTR_NULL,
-      AMDSMI_STATUS_AMDGPU_RESTART_ERR, AMDSMI_STATUS_SETTING_UNAVAILABLE,
-      AMDSMI_STATUS_CORRUPTED_EEPROM,  AMDSMI_STATUS_MAP_ERROR,
-      AMDSMI_STATUS_UNKNOWN_ERROR};
+  const std::vector<amdsmi_status_t> all_statuses = {AMDSMI_STATUS_SUCCESS,
+                                                     AMDSMI_STATUS_INVAL,
+                                                     AMDSMI_STATUS_NOT_SUPPORTED,
+                                                     AMDSMI_STATUS_NOT_YET_IMPLEMENTED,
+                                                     AMDSMI_STATUS_FAIL_LOAD_MODULE,
+                                                     AMDSMI_STATUS_FAIL_LOAD_SYMBOL,
+                                                     AMDSMI_STATUS_DRM_ERROR,
+                                                     AMDSMI_STATUS_API_FAILED,
+                                                     AMDSMI_STATUS_TIMEOUT,
+                                                     AMDSMI_STATUS_RETRY,
+                                                     AMDSMI_STATUS_NO_PERM,
+                                                     AMDSMI_STATUS_INTERRUPT,
+                                                     AMDSMI_STATUS_IO,
+                                                     AMDSMI_STATUS_ADDRESS_FAULT,
+                                                     AMDSMI_STATUS_FILE_ERROR,
+                                                     AMDSMI_STATUS_OUT_OF_RESOURCES,
+                                                     AMDSMI_STATUS_INTERNAL_EXCEPTION,
+                                                     AMDSMI_STATUS_INPUT_OUT_OF_BOUNDS,
+                                                     AMDSMI_STATUS_INIT_ERROR,
+                                                     AMDSMI_STATUS_REFCOUNT_OVERFLOW,
+                                                     AMDSMI_STATUS_DIRECTORY_NOT_FOUND,
+                                                     AMDSMI_STATUS_IPC_ERROR,
+                                                     AMDSMI_STATUS_BUSY,
+                                                     AMDSMI_STATUS_NOT_FOUND,
+                                                     AMDSMI_STATUS_NOT_INIT,
+                                                     AMDSMI_STATUS_NO_SLOT,
+                                                     AMDSMI_STATUS_DRIVER_NOT_LOADED,
+                                                     AMDSMI_STATUS_MORE_DATA,
+                                                     AMDSMI_STATUS_NO_DATA,
+                                                     AMDSMI_STATUS_INSUFFICIENT_SIZE,
+                                                     AMDSMI_STATUS_UNEXPECTED_SIZE,
+                                                     AMDSMI_STATUS_UNEXPECTED_DATA,
+                                                     AMDSMI_STATUS_NON_AMD_CPU,
+                                                     AMDSMI_STATUS_NO_ENERGY_DRV,
+                                                     AMDSMI_STATUS_NO_MSR_DRV,
+                                                     AMDSMI_STATUS_NO_HSMP_DRV,
+                                                     AMDSMI_STATUS_NO_HSMP_SUP,
+                                                     AMDSMI_STATUS_NO_HSMP_MSG_SUP,
+                                                     AMDSMI_STATUS_HSMP_TIMEOUT,
+                                                     AMDSMI_STATUS_NO_DRV,
+                                                     AMDSMI_STATUS_FILE_NOT_FOUND,
+                                                     AMDSMI_STATUS_ARG_PTR_NULL,
+                                                     AMDSMI_STATUS_AMDGPU_RESTART_ERR,
+                                                     AMDSMI_STATUS_SETTING_UNAVAILABLE,
+                                                     AMDSMI_STATUS_CORRUPTED_EEPROM,
+                                                     AMDSMI_STATUS_MAP_ERROR,
+                                                     AMDSMI_STATUS_UNKNOWN_ERROR};
 
   std::set<amdsmi_status_t> mapped;
   for (const auto& entry : amd::smi::esmi_status_map) mapped.insert(entry.second);

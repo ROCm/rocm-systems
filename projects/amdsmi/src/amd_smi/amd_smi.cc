@@ -7808,8 +7808,8 @@ amdsmi_status_t amdsmi_set_cpu_pwr_efficiency_mode(amdsmi_processor_handle proce
 
   sock_ind = static_cast<uint8_t>(std::stoi(proc_id, NULL, 0));
 
-  const esmi_status_t esmi_ret =
-      esmi_pwr_efficiency_mode_set( sock_ind, power_efficiency_mode, &pwreffmode_util, &pwreffmode_pptlimit);
+  const esmi_status_t esmi_ret = esmi_pwr_efficiency_mode_set(
+      sock_ind, power_efficiency_mode, &pwreffmode_util, &pwreffmode_pptlimit);
   if (esmi_ret != ESMI_SUCCESS) return amd::smi::esmi_to_amdsmi_status(esmi_ret);
 
   *utilization = pwreffmode_util;
