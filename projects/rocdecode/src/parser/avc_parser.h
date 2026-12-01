@@ -116,6 +116,7 @@ protected:
     int32_t active_pps_id_;
 
     AvcNalUnitHeader   slice_nal_unit_header_;
+    bool               gap_pic_dropped_; // a picture was dropped at a frame_num gap; its remaining slices go with it
     std::vector<AvcSliceInfo> slice_info_list_;
     std::vector<RocdecAvcSliceParams> slice_param_list_;
 

@@ -26,6 +26,7 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 * Fixed HEVC long-term reference pictures signalled with `delta_poc_msb_present_flag` equal to 1 matching a decoded picture buffer slot that no longer holds a picture, which could pass the decoder a reference frame that is the picture currently being decoded. Both long-term reference picture set derivation branches now require the matching slot to still hold a picture, as the short-term branches already did.
 * Fixed the `videoDecodeMem` sample hanging at the end of IVF and MKV input with recent FFmpeg versions.
 * Fixed HEVC picture parameter sets being validated against the most recently parsed sequence parameter set instead of the one they reference. The slice header now derives its coding tree block geometry from the active sequence parameter set.
+* Fixed a single gap in H.264 `frame_num` discarding every later picture until the next IDR.
 
 ## rocDecode 1.12.0 for ROCm 10.2.0
 

@@ -39,6 +39,7 @@ AvcVideoParser::AvcVideoParser() {
     prev_ref_pic_bottom_field_ = 0;
     curr_ref_pic_bottom_field_ = 0;
     max_long_term_frame_idx_ = NO_LONG_TERM_FRAME_INDICES;
+    gap_pic_dropped_ = false;
 
     slice_info_list_.assign(INIT_SLICE_LIST_NUM, {{0}});
     slice_param_list_.assign(INIT_SLICE_LIST_NUM, {0});
@@ -187,6 +188,16 @@ ParserResult AvcVideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                         break;      // ignore and continue to next nal_unit
                     }
 
+                    // A picture dropped at a frame_num gap takes its remaining slices with it, so
+                    // no partial picture is decoded from them.
+                    if (gap_pic_dropped_) {
+                        if (!IsNewPicture(&slice_info_list_[0].slice_header, &slice_nal_unit_header_,
+                                          &curr_slice_header, &nal_unit_header_)) {
+                            break;
+                        }
+                        gap_pic_dropped_ = false;
+                    }
+
                     // A single packet may carry more than one coded picture (e.g. a complementary
                     // field pair). If this slice starts a new primary coded picture (7.4.1.2.4),
                     // finalize the picture accumulated so far before starting the new one.
@@ -231,7 +242,20 @@ ParserResult AvcVideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
 
                         // Decode gaps in frame_num if needed (8.2.5.2)
                         if (DecodeFrameNumGaps() == PARSER_NOT_SUPPORTED) {
+                            // Drop every reference and empty the DPB, as the IDR and MMCO 5 paths
+                            // do, so the pictures after the gap start from a clean state.
+                            for (int j = 0; j < AVC_MAX_DPB_FRAMES; j++) {
+                                dpb_buffer_.frame_buffer_list[j].is_reference = kUnusedForReference;
+                                dpb_buffer_.field_pic_list[j * 2].is_reference = kUnusedForReference;
+                                dpb_buffer_.field_pic_list[j * 2 + 1].is_reference = kUnusedForReference;
+                            }
                             FlushDpb();
+                            dpb_buffer_.num_short_term = 0;
+                            dpb_buffer_.num_long_term = 0;
+                            dpb_buffer_.num_short_term_ref_fields = 0;
+                            dpb_buffer_.num_long_term_ref_fields = 0;
+                            dpb_buffer_.dpb_fullness = 0;
+                            gap_pic_dropped_ = true;
                             break;
                         }
 
@@ -2103,6 +2127,11 @@ ParserResult AvcVideoParser::DecodeFrameNumGaps() {
         prev_ref_frame_num_ = 0;
     } else if ((p_slice_header->frame_num != prev_ref_frame_num_) && (p_slice_header->frame_num != ((prev_ref_frame_num_ + 1) % max_frame_num))) {
         ErrorLog(g_rocdec_logger, "Support for gaps in frame_num is currently disabled.");
+        // Resynchronise so the pictures after the gap are not all seen as gaps too. The caller
+        // drops this picture only.
+        if (slice_nal_unit_header_.nal_ref_idc) {
+            prev_ref_frame_num_ = p_slice_header->frame_num;
+        }
         return PARSER_NOT_SUPPORTED;
         #if 0
         int unused_short_term_frame_num = (prev_ref_frame_num_ + 1) % max_frame_num;
