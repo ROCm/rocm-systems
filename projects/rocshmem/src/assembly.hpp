@@ -40,16 +40,6 @@ namespace rocshmem {
   __VA_ARGS__                                   \
   DO_PRAGMA(GCC diagnostic pop)
 
-// XNACK-Replay (gfx1250/MI450): a memory instruction may re-execute until its
-// address translation completes (tracked by XCNT). s_wait_loadcnt only waits
-// for data, not translation, so hand-written asm needs this fence after a
-// global load/store.
-#if defined(__gfx1250__) || defined(__gfx1250_strict__)
-#define ROCSHMEM_XNACK_XCNT_WAIT "\ns_wait_xcnt 0x0"
-#else
-#define ROCSHMEM_XNACK_XCNT_WAIT ""
-#endif
-
 // read_value is a genuine global address (symmetric heap / IPC-mapped
 // remote); assigned_value is local, so only the read needs the atomic.
 __device__ __forceinline__ void refresh_volatile_sbyte(volatile int *assigned_value,
@@ -153,19 +143,22 @@ make_buffer_resource(const void* base, uint32_t num_bytes) {
   return rsrc;
 }
 
+// Byte-layout helper for decomposing/composing a 16-byte value into two
+// 64-bit halves (see AsmAccess below).
+struct Uint128Halves {
+  uint64_t lo;
+  uint64_t hi;
+};
+
 // Any policy but Standard requires a genuine global address (symmetric heap,
 // or an IPC/RDMA-mapped remote of it); Standard instead falls back to a
 // plain load/store. T selects both the access width and the value type;
-// only 1/2/4/8/16-byte T are supported. The non-16-byte SystemScope path
-// goes through atomic::load/store (atomic.hpp) at relaxed/system scope,
-// relying on compiler address-space inference to emit global_atomic_*
-// rather than flat_atomic_*.
-//
-// KNOWN GAP (gfx90a / GFX11 only): __scoped_atomic_{load,store}_n on these
-// two targets emits only the "glc" cache bit for every scope/order
-// combination, never "glc slc", so SystemScope does not bypass L2 there as
-// the asm it replaces did. gfx942/gfx950 and GFX12/gfx1250[-strict] are
-// unaffected.
+// only 1/2/4/8/16-byte T are supported. The SystemScope path goes through
+// atomic::load/store (atomic.hpp) at relaxed/system scope, relying on
+// compiler address-space inference to emit global_atomic_* rather than
+// flat_atomic_*. gfx90a/GFX11 are a KNOWN GAP: the atomic builtins only ever
+// emit the "glc" cache bit there, never "glc slc", so SystemScope doesn't
+// bypass L2 on those two targets.
 template <typename T, CachePolicy LoadPolicy = CachePolicy::Standard,
           CachePolicy StorePolicy = LoadPolicy>
 struct AsmAccess {
@@ -174,29 +167,17 @@ struct AsmAccess {
                 "AsmAccess only supports 1/2/4/8/16-byte types");
   using type = T;
 
-  // No native 128-bit atomic exists, so a 16-byte T keeps the raw asm here
-  // under SystemScope; every other width goes through the atomic builtins.
+  // No native 128-bit atomic exists, so a 16-byte T is split into two
+  // 64-bit atomic halves.
   static __device__ __forceinline__ type load(void* src) {
     if constexpr (LoadPolicy == CachePolicy::Standard) {
       return *reinterpret_cast<type*>(src);
     } else if constexpr (sizeof(T) == 16) {
-      type val{};
-#if defined(__gfx942__) || defined(__gfx950__)
-      asm volatile("global_load_dwordx4 %0 %1 off sc0 sc1\n"
-                   "s_waitcnt vmcnt(0)" : "=&v"(val) : "v"(src) : "memory");
-#elif defined(__gfx90a__) || defined(__GFX11__)
-      asm volatile("global_load_dwordx4 %0 %1 off glc slc\n"
-                   "s_waitcnt vmcnt(0)" : "=&v"(val) : "v"(src) : "memory");
-#elif defined(__GFX12__)
-      asm volatile("global_load_b128 %0 %1 off scope:SCOPE_SYS\n"
-                   "s_wait_loadcnt 0x0" ROCSHMEM_XNACK_XCNT_WAIT
-                   : "=&v"(val)
-                   : "v"(src)
-                   : "memory");
-#else
-      val = *reinterpret_cast<type*>(src);
-#endif
-      return val;
+      auto* halves = reinterpret_cast<uint64_t*>(src);
+      Uint128Halves h{
+          atomic::load<atomic::memory_scope::system, atomic::memory_order::relaxed>(halves),
+          atomic::load<atomic::memory_scope::system, atomic::memory_order::relaxed>(halves + 1)};
+      return __builtin_bit_cast(type, h);
     } else {
       return atomic::load<atomic::memory_scope::system, atomic::memory_order::relaxed>(
           reinterpret_cast<const type*>(src));
@@ -207,18 +188,10 @@ struct AsmAccess {
     if constexpr (StorePolicy == CachePolicy::Standard) {
       *reinterpret_cast<type*>(dst) = val;
     } else if constexpr (sizeof(T) == 16) {
-#if defined(__gfx942__) || defined(__gfx950__)
-      asm volatile("global_store_dwordx4 %0 %1 off sc0 sc1" : : "v"(dst), "v"(val) : "memory");
-#elif defined(__gfx90a__) || defined(__GFX11__)
-      asm volatile("global_store_dwordx4 %0 %1 off glc slc" : : "v"(dst), "v"(val) : "memory");
-#elif defined(__GFX12__)
-      asm volatile("global_store_b128 %0 %1 off scope:SCOPE_SYS" ROCSHMEM_XNACK_XCNT_WAIT
-                   :
-                   : "v"(dst), "v"(val)
-                   : "memory");
-#else
-      *reinterpret_cast<type*>(dst) = val;
-#endif
+      Uint128Halves h = __builtin_bit_cast(Uint128Halves, val);
+      auto* halves = reinterpret_cast<uint64_t*>(dst);
+      atomic::store<atomic::memory_scope::system, atomic::memory_order::relaxed>(halves, h.lo);
+      atomic::store<atomic::memory_scope::system, atomic::memory_order::relaxed>(halves + 1, h.hi);
     } else {
       atomic::store<atomic::memory_scope::system, atomic::memory_order::relaxed>(
           reinterpret_cast<type*>(dst), val);
