@@ -5939,12 +5939,17 @@ TEST(Gfx1250ExecutionTest, SwmmacIu8K128SignsAndClamp) {
   auto &cu = *sim.cu();
   const auto base = wf->vgpr_alloc().base;
   auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
-  for (uint8_t signs : {0, 1, 2}) {
+  for (uint8_t signs : {0, 1, 2, 3}) {
+    const int64_t a = (signs & 1) ? -128 : 128;
+    const int64_t b = (signs & 2) ? -1 : 255;
+    const int32_t accumulator = a * b < 0 ? INT32_MIN + 4 : INT32_MAX - 4;
     for (uint8_t clamp : {0, 1}) {
+      SCOPED_TRACE(testing::Message()
+                   << "signs=" << unsigned(signs) << " clamp=" << unsigned(clamp));
       for (uint32_t lane = 0; lane < 32; ++lane) {
         for (uint32_t reg = 0; reg < 8; ++reg) {
           cu.write_vgpr(base + reg, lane, 0x80808080U);
-          cu.write_vgpr(base + 40 + reg, lane, signs ? 0 : INT32_MAX);
+          cu.write_vgpr(base + 40 + reg, lane, static_cast<uint32_t>(accumulator));
         }
         for (uint32_t reg = 16; reg < 32; ++reg) {
           cu.write_vgpr(base + reg, lane, 0xffffffffU);
@@ -5959,11 +5964,13 @@ TEST(Gfx1250ExecutionTest, SwmmacIu8K128SignsAndClamp) {
       std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
       ASSERT_NE(inst, nullptr);
       ASSERT_TRUE(cu.execute_instruction(inst.get(), *wf).succeeded());
-      const uint32_t expected = signs == 1   ? uint32_t(-2088960)
-                                : signs == 2 ? uint32_t(-8192)
-                                : clamp      ? uint32_t(INT32_MAX)
-                                             : uint32_t(INT32_MAX) + 2088960U;
-      EXPECT_EQ(cu.read_vgpr(base + 40, 0), expected);
+      const int64_t sum = accumulator + 64 * a * b;
+      const uint32_t expected =
+          static_cast<uint32_t>(clamp ? std::clamp<int64_t>(sum, INT32_MIN, INT32_MAX) : sum);
+      for (uint32_t reg = 0; reg < 8; ++reg)
+        for (uint32_t lane = 0; lane < 32; ++lane)
+          EXPECT_EQ(cu.read_vgpr(base + 40 + reg, lane), expected)
+              << "reg=" << reg << " lane=" << lane;
     }
   }
 }
