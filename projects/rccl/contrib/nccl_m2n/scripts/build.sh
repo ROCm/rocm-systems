@@ -5,8 +5,8 @@ set -eo pipefail
 D=$(dirname "$(readlink -f "$0")")
 WHAT=${1:-all}
 want() { [[ $WHAT == $1 || $WHAT == all ]]; }
-# Not GPU_ARCHS: the Primus image sets that to "native".
-M2N_GPU_ARCHS=${M2N_GPU_ARCHS:-gfx90a;gfx942;gfx950}
+# M2N_GPU_ARCHS, not GPU_ARCHS: the Primus image sets that to "native". gfx1250 keeps the wave32 kernels compiling.
+M2N_GPU_ARCHS=${M2N_GPU_ARCHS:-gfx90a;gfx942;gfx950;gfx1250}
 
 if [[ $WHAT != py ]]; then
   . $D/env.sh

@@ -28,25 +28,24 @@
 #include <mutex>
 #include <utility>
 
-/* Role partitioning in the staging kernels is done in hardware warps. A role
- * boundary inside a wavefront would let a lane-0 spin in one role stall the
- * other role for good, so every role spans whole wavefronts of the target:
- * 64 lanes on GFX9 (MI300, MI355), 32 lanes on newer AMD targets (gfx1250).
- *
- * STAGING_WARP_SIZE is the device pass's per-target wavefront size, as in
- * nccl_device/coop.h. The HIP host pass is shared by all offload targets, so
- * its value only satisfies kernel attributes there: host code sizes launches
- * from stagingDeviceWarpSize() and the *Threads() helpers below, which also
- * checks that the device's code object was built for that warp size. */
-#if defined(__HIP_PLATFORM_AMD__)
-#if defined(__HIP_DEVICE_COMPILE__) && !defined(__GFX9__)
-#define STAGING_WARP_SIZE 32
-#else
-#define STAGING_WARP_SIZE 64
-#endif
+/* Roles span whole wavefronts, so a lane-0 spin in one role cannot stall
+ * another. Device-pass value only; host code sizes launches from stagingDeviceWarpSize(). */
+#if defined(WARP_SIZE)
+#define STAGING_WARP_SIZE WARP_SIZE
+#elif defined(__HIP_PLATFORM_AMD__)
+#error "staging_kernel.cu needs WARP_SIZE from nccl_device/coop.h"
 #else
 #define STAGING_WARP_SIZE 32
 #endif
+
+/* WARP_SIZE follows __GFX9__, not the compiled wavefront size, so a non-GFX9
+ * build with -mwavefrontsize64 would put two roles in one wave. The builtin is
+ * a per-target constant, so this folds away when the sizes match. */
+__device__ __forceinline__ void stagingCheckWavefrontSize() {
+#if defined(__HIP_DEVICE_COMPILE__)
+  if (__builtin_amdgcn_wavefrontsize() != STAGING_WARP_SIZE) __builtin_trap();
+#endif
+}
 
 // ============================================================================
 // Error-check macros (host-side only)
@@ -256,6 +255,7 @@ __host__ __device__ constexpr int directThreads(int warp_size) {
  * budget below the 65536 SM limit. */
 __global__ __launch_bounds__(directThreads(STAGING_WARP_SIZE), 1) void StagingReshardKernel_Direct(
   StagingKernelParams* __restrict__ params, ncclDevComm devComm) {
+  stagingCheckWavefrontSize();
   const int channel_id = (int)blockIdx.x;
 #if defined(__HIP_PLATFORM_AMD__)
   barrier_subset_init();
@@ -574,40 +574,50 @@ __global__ __launch_bounds__(directThreads(STAGING_WARP_SIZE), 1) void StagingRe
 
 namespace {
 
+constexpr int kWarpSizeCacheDevices = 64;
+
 /* Cached per thread and device: on HIP the attribute queries rebuild the whole
- * device-properties struct, and this runs on every staging launch. */
+ * device-properties struct, and this runs on every staging launch. Failures are
+ * not cached. */
 ncclResult_t stagingDeviceWarpSize(int* warp_size) {
-  static thread_local int cachedDev = -1;
-  static thread_local int cachedWarpSize = 0;
+  static thread_local int cachedWarpSize[kWarpSizeCacheDevices] = {};
   int cudaDev = -1;
   NCCL_M2N_CUDACHECK(cudaGetDevice(&cudaDev));
-  if (cudaDev != cachedDev) {
-    int ws = 0;
-    NCCL_M2N_CUDACHECK(cudaDeviceGetAttribute(&ws, cudaDevAttrWarpSize, cudaDev));
-    if (ws != 32 && ws != 64) {
-      NCCL_M2N_FAIL(ncclInternalError, -1, "Unsupported warp size %d on CUDA device %d", ws, cudaDev);
-    }
-#if defined(__HIP_PLATFORM_AMD__)
-    /* A code object built for another wavefront size (e.g. -mwavefrontsize64
-     * on gfx1250) would get fewer threads than its roles need and hang. All
-     * staging kernels share one geometry rule, so checking one is enough. */
-    cudaFuncAttributes attr{};
-    NCCL_M2N_CUDACHECK(cudaFuncGetAttributes(&attr, reinterpret_cast<const void*>(StagingReshardKernel_Direct)));
-    if (attr.maxThreadsPerBlock != directThreads(ws)) {
-      NCCL_M2N_FAIL(ncclInternalError, -1,
-                    "Staging kernels on CUDA device %d were built for another warp size "
-                    "(DIRECT max threads %d, expected %d for warp size %d)",
-                    cudaDev, attr.maxThreadsPerBlock, directThreads(ws), ws);
-    }
-#endif
-    cachedDev = cudaDev;
-    cachedWarpSize = ws;
+  const bool cacheable = cudaDev >= 0 && cudaDev < kWarpSizeCacheDevices;
+  if (cacheable && cachedWarpSize[cudaDev] != 0) {
+    *warp_size = cachedWarpSize[cudaDev];
+    return ncclSuccess;
   }
-  *warp_size = cachedWarpSize;
+  int ws = 0;
+  NCCL_M2N_CUDACHECK(cudaDeviceGetAttribute(&ws, cudaDevAttrWarpSize, cudaDev));
+  if (ws != 32 && ws != 64) {
+    NCCL_M2N_FAIL(ncclInternalError, -1, "Unsupported warp size %d on CUDA device %d", ws, cudaDev);
+  }
+#if defined(__HIP_PLATFORM_AMD__)
+  /* The launch bound of the loaded code object must match the geometry for
+   * this warp size. All staging kernels share one geometry rule, so checking
+   * one is enough. */
+  cudaFuncAttributes attr{};
+  NCCL_M2N_CUDACHECK(cudaFuncGetAttributes(&attr, reinterpret_cast<const void*>(StagingReshardKernel_Direct)));
+  if (attr.maxThreadsPerBlock != directThreads(ws)) {
+    NCCL_M2N_FAIL(ncclInternalError, -1,
+                  "Staging kernels on CUDA device %d were built for another warp size "
+                  "(DIRECT max threads %d, expected %d for warp size %d)",
+                  cudaDev, attr.maxThreadsPerBlock, directThreads(ws), ws);
+  }
+#endif
+  if (cacheable) cachedWarpSize[cudaDev] = ws;
+  *warp_size = ws;
   return ncclSuccess;
 }
 
 } // namespace
+
+#ifdef NCCL_M2N_TESTING
+ncclResult_t stagingDeviceWarpSizeForTest(int* warp_size) {
+  return stagingDeviceWarpSize(warp_size);
+}
+#endif
 
 // ============================================================================
 // Host-Side Launch Wrapper — Direct Algorithm
@@ -752,8 +762,8 @@ __host__ __device__ constexpr int pipeGeneratorThreads(int warp_size) {
 static_assert(PIPE_TRAINER_PACK_THREADS % 64 == 0 && PIPE_GENERATOR_UNPACK_THREADS % 64 == 0,
               "PIPE role sizes must be whole wavefronts on wave32 and wave64 targets");
 
-/* Launch geometry validated on hardware; revalidate wave32 and wave64 targets
- * before changing it. */
+/* Launch geometry per wavefront size. The kernel role layouts depend on these
+ * values, so a change needs a hardware run on both sizes. */
 static_assert(directThreads(64) == 512 && directThreads(32) == 384, "DIRECT launch geometry changed");
 static_assert(pipeTrainerThreads(64) == 576 && pipeTrainerThreads(32) == 544, "PIPE trainer launch geometry changed");
 static_assert(pipeGeneratorThreads(64) == 576 && pipeGeneratorThreads(32) == 544,
@@ -1030,6 +1040,7 @@ __device__ __forceinline__ void pipe_unpack_chunk(char* user_dst, const char* st
 __global__ __launch_bounds__(pipeTrainerThreads(STAGING_WARP_SIZE), 1) void StagingReshardKernel_PipeTrainer(
   StagingKernelParams* params, const StagingPipeDevicePlan* pipe_plan, StagingPipeCallParams call,
   struct ncclDevComm devCommA, struct ncclDevComm devCommB) {
+  stagingCheckWavefrontSize();
   /* One active CTA owns one logical staging channel.  The launch map skips
    * idle channels so blockIdx.x is compact while channel_id remains stable. */
   int channel_id = -1;
@@ -1222,6 +1233,7 @@ template <int TmaTileSize, bool DoRdmaSources, bool DoRingForward, bool DoLsaFor
 __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void StagingReshardKernel_PipeGenerator(
   StagingKernelParams* params, const StagingPipeDevicePlan* pipe_plan, StagingPipeCallParams call,
   struct ncclDevComm devCommA, struct ncclDevComm devCommB) {
+  stagingCheckWavefrontSize();
   /* Generator CTAs can be role-specialized at launch:
    *   RDMA phase: poll trainer/ring input and unpack/forward it.
    *   LSA phase : TMA-pull from an in-domain leader and unpack it.
