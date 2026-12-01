@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include "common/ErrCode.hpp"
+#include "common/IsolatedChildSkip.hpp"
 #include "common/ProcessIsolatedTestRunner.hpp"
 #include "p2p.h"  // ncclIpcRegInfo, for the segment count of a buffer's IPC import
 // p2p.h pulls in RCCL's internal NCCLCHECK, which `return`s; the void tests here use the
@@ -753,12 +754,17 @@ static void testWindowRegisterSingleRankNonSymTeardown() {
  * @brief NCCL_WIN_GIN_ONLY is rejected with NCCL_WIN_COLL_SYMMETRIC; a GIN-only window (or, for the
  *        control, a second ordinary one) next to an ordinary window must refuse LSA and peer pointer queries.
  */
-static void testWindowRegisterGinOnly(bool ginOnly) {
-    SKIP_IF_NO_GPU();
+static constexpr const char* kGinOnlySkipFileEnv = "RCCL_UT_GIN_ONLY_SKIP_FILE";
 
+static void testWindowRegisterGinOnly(bool ginOnly) {
+    // A skip in this isolated child scores as a pass, so hand it to the parent instead.
+    if (!hasGpuAvailable()) {
+        SkipOrHandToParent(kGinOnlySkipFileEnv, "This test requires at least 1 GPU device.");
+        return;
+    }
     // Registering hangs on GPUs without VMM (see testWindowRegisterSingleRankNonSymTeardown).
     if (!deviceSupportsCuMemVmm(0)) {
-        GTEST_SKIP() << "Window registration requires cuMem VMM support; skipping on this GPU.";
+        SkipOrHandToParent(kGinOnlySkipFileEnv, "Window registration requires cuMem VMM support; skipping on this GPU.");
         return;
     }
 
@@ -890,12 +896,19 @@ TEST(Register, P2pIpcSegmentReuse)
  */
 TEST(Register, WindowRegisterGinOnly)
 {
-    auto config = [](const char* name, bool ginOnly) {
+    const std::string skipFile = "/tmp/rccl_ut_gin_only_skip_" + std::to_string(getpid());
+    std::remove(skipFile.c_str());
+    auto config = [&skipFile](const char* name, bool ginOnly) {
         return ProcessIsolatedTestRunner::TestConfig(name, [ginOnly]() { testWindowRegisterGinOnly(ginOnly); })
-            .setVariable("NCCL_CUMEM_ENABLE", "1");
+            .setVariable("NCCL_CUMEM_ENABLE", "1")
+            .setVariable(kGinOnlySkipFileEnv, skipFile);
     };
     RUN_ISOLATED_TESTS(config("WindowRegisterGinOnly", true),
                        config("WindowRegisterAllCapabilities", false));
+    const std::string reason = TakeHandedSkip(skipFile);
+    if (!reason.empty()) {
+        GTEST_SKIP() << reason;
+    }
 }
 
 } // namespace RcclUnitTesting

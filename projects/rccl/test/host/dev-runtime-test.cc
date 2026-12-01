@@ -1480,6 +1480,39 @@ TEST_F(SymMemoryMapLsaTest, GinOnlyWindow_MapsOnlyOwnSlotWithoutExchange) {
   EXPECT_EQ(mappedHandle, memHandles[0]);
 }
 
+// symMemoryUnmapLsaTeam: a GIN-only window mapped only our own slot, so only that slot
+// is unmapped; an LSA window unmaps every rank's slot. Run with self=1 so the two
+// branches touch different slots.
+TEST_F(SymMemoryMapLsaTest, UnmapLsaTeam_GinOnlyWindow_UnmapsOnlyOwnSlot) {
+  for (const bool ginOnly : {true, false}) {
+    SCOPED_TRACE(ginOnly ? "GIN-only window" : "LSA window");
+    mem.winFlags = ginOnly ? NCCL_WIN_GIN_ONLY : NCCL_WIN_DEFAULT;
+    mem.bigOffset = 0x1000;
+    comm->devrState.lsaDomainSelf = 1;
+    comm->devrState.lsaFlatBase = reinterpret_cast<void*>(0x300000);
+    const uintptr_t base = 0x300000 + mem.bigOffset;
+    const size_t bigSize = comm->devrState.bigSize;
+    ScopedHook range(g_hipMemGetAddressRange, [&](hipDeviceptr_t* pbase, size_t* psize, hipDeviceptr_t dptr) {
+      *pbase = dptr;
+      *psize = segmentSizes[0];
+      return hipSuccess;
+    });
+    std::vector<uintptr_t> unmapped;
+    ScopedHook unmap(g_hipMemUnmap, [&](void* ptr, size_t size) {
+      EXPECT_EQ(size, segmentSizes[0]);
+      unmapped.push_back(reinterpret_cast<uintptr_t>(ptr));
+      return hipSuccess;
+    });
+
+    symMemoryUnmapLsaTeam(comm, &mem);
+    if (ginOnly) {
+      EXPECT_EQ(unmapped, std::vector<uintptr_t>({base + 1 * bigSize}));
+    } else {
+      EXPECT_EQ(unmapped, std::vector<uintptr_t>({base, base + 1 * bigSize}));
+    }
+  }
+}
+
 // The message array is sized from the widest rank, so a peer with more segments
 // than us still has room. Two ranks x 2 segments each = 4 messages.
 TEST_F(SymMemoryMapLsaTest, SizesMessagesFromWidestRank) {
@@ -2501,6 +2534,18 @@ TEST_F(SymMemoryRegisterRmaTest, MultiSegment_ConnectsWithoutRegistering) {
   EXPECT_EQ(reg.calls, 0);
 }
 
+// Branch: a GIN-only window is not registered for RMA, so the proxy is neither
+// connected nor handed the memory.
+TEST_F(SymMemoryRegisterRmaTest, GinOnlyWindow_SkipsConnectAndRegister) {
+  mem.winFlags = NCCL_WIN_GIN_ONLY;
+  ScopedHook connect(g_devrRmaProxyConnectOnce, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook reg(g_devrRmaProxyRegister, [](ncclComm*, void*, size_t, void*[]) { return ncclSuccess; });
+
+  EXPECT_EQ(symMemoryRegisterRma(comm, &mem), ncclSuccess);
+  EXPECT_EQ(connect.calls, 0);
+  EXPECT_EQ(reg.calls, 0);
+}
+
 // Branch: the proxy is unreachable, so nothing is registered against it.
 TEST_F(SymMemoryRegisterRmaTest, ConnectFails_ReturnsErrorWithoutRegistering) {
   ScopedHook connect(g_devrRmaProxyConnectOnce, [](ncclComm*) { return ncclSystemError; });
@@ -2588,16 +2633,18 @@ protected:
     ResetDevRuntimeMicroFakes();
   }
 
-  ncclResult_t Obtain(int numSegments = 1, size_t size = 4096, bool hasSysmem = false) {
+  ncclResult_t Obtain(int numSegments = 1, size_t size = 4096, bool hasSysmem = false, int winFlags = 0) {
     return symMemoryObtain(comm, memHandles.data(), numSegments, reinterpret_cast<void*>(0x100000), size,
-                           /*winFlags=*/0, &obtained, hasSysmem);
+                           winFlags, &obtained, hasSysmem);
   }
 
   // Publish per-rank info back through the all-gather, as peers would. The
   // buffer is sized by comm->nRanks, so clamp: a table longer than the comm
   // overflows it and corrupts the heap for whatever runs next.
-  std::function<ncclResult_t(void*, void*, int)> GatherReporting(std::vector<SegmentInfo> perRank) {
-    return [this, perRank](void*, void* buf, int size) {
+  // winFlagsPerRank gives each rank's window flags (default 0 for every rank).
+  std::function<ncclResult_t(void*, void*, int)> GatherReporting(std::vector<SegmentInfo> perRank,
+                                                                 std::vector<int> winFlagsPerRank = {}) {
+    return [this, perRank, winFlagsPerRank](void*, void* buf, int size) {
       EXPECT_EQ(size, static_cast<int>(sizeof(GatheredSegmentInfo))) << "SegmentInfo mirror drifted from dev_runtime.cc";
       auto* info = static_cast<GatheredSegmentInfo*>(buf);
       const int n = std::min(static_cast<int>(perRank.size()), comm->nRanks);
@@ -2605,8 +2652,9 @@ protected:
       // fields are published for every rank, since any disagreement is fatal.
       for (int r = 0; r < comm->nRanks; r++) {
         const SegmentInfo mine = r < n ? perRank[r] : SegmentInfo{};
+        const int winFlags = r < static_cast<int>(winFlagsPerRank.size()) ? winFlagsPerRank[r] : 0;
         info[r] = GatheredSegmentInfo{mine.numSegments, mine.hasSysmemSegment,
-                                      ncclDevrRegisterMaskFromWinFlags(/*winFlags=*/0), mine.totalSize,
+                                      ncclDevrRegisterMaskFromWinFlags(winFlags), mine.totalSize,
                                       /*hostCftMode=*/0, /*candidateRegistryId=*/UINT64_MAX};
       }
       return ncclSuccess;
@@ -2662,6 +2710,32 @@ TEST_F(SymMemoryObtainSetupTest, AsymmetricPeerSizes_TrackMinAndMax) {
   win.memory = obtained;
   win.size = 16384;
   EXPECT_EQ(ncclDevrWindowLsaMinSize(&win), 4096u);
+}
+
+// Branch: ranks disagree on the window's register mask. A GIN-only rank would skip the
+// LSA all-gather and barrier its peers enter and hang them, so every rank must refuse
+// before allocating or mapping anything, whichever side is GIN-only.
+TEST_F(SymMemoryObtainSetupTest, MismatchedGinOnlyWinFlags_RejectedBeforeAllocating) {
+  for (const bool selfGinOnly : {true, false}) {
+    SCOPED_TRACE(selfGinOnly ? "self GIN-only, peer default" : "self default, peer GIN-only");
+    const int selfFlags = selfGinOnly ? NCCL_WIN_GIN_ONLY : NCCL_WIN_DEFAULT;
+    const int peerFlags = selfGinOnly ? NCCL_WIN_DEFAULT : NCCL_WIN_GIN_ONLY;
+    ScopedHook gather(g_devrBootstrapAllGather,
+                      GatherReporting({{1, false, 4096}, {1, false, 4096}}, {selfFlags, peerFlags}));
+    ScopedHook alloc(g_devrSpaceAlloc, [](ncclSpace*, int64_t, int64_t, int, int64_t* out) {
+      *out = 0;
+      return ncclSuccess;
+    });
+    ScopedHook lsaGather(g_devrBootstrapIntraNodeAllGather,
+                         [](void*, int*, int, int, void*, int) { return ncclSuccess; });
+
+    EXPECT_EQ(Obtain(/*numSegments=*/1, /*size=*/4096, /*hasSysmem=*/false, selfFlags), ncclInvalidUsage);
+    EXPECT_EQ(gather.calls, 1);
+    EXPECT_EQ(alloc.calls, 0);
+    EXPECT_EQ(lsaGather.calls, 0);
+    EXPECT_EQ(obtained, nullptr);
+    EXPECT_EQ(comm->devrState.memHead, nullptr);
+  }
 }
 
 // Branch: the space allocation fails, so nothing is mapped or linked.
@@ -6186,6 +6260,18 @@ TEST_F(DevicePointerAccessorTest, MultimemWithNvls_OffsetsFromMulticastBase) {
   EXPECT_EQ(out, reinterpret_cast<void*>(0x700000 + win.bigOffset + 0x40));
 }
 
+// Branch: a GIN-only window has no LSA mapping, so the multimem accessor refuses it.
+// NVLS is on so the refusal must come from the window flags, which are checked first.
+TEST_F(DevicePointerAccessorTest, MultimemGinOnlyWindow_ReturnsInvalidUsage) {
+  comm->nvlsSupport = 1;
+  win.winFlags = NCCL_WIN_GIN_ONLY;
+  ncclMultimemHandle mm{};
+  mm.mcBasePtr = reinterpret_cast<void*>(0x700000);
+  void* out = nullptr;
+  EXPECT_EQ(ncclGetMultimemDevicePointer(Handle(), 0x40, mm, &out), ncclInvalidUsage);
+  EXPECT_EQ(out, nullptr);
+}
+
 
 // ---------------------------------------------------------------------------
 // ncclGinResourcesRequested answers whether a requirements set asks for any GIN
@@ -6442,6 +6528,19 @@ TEST_F(CommWindowRegisterImplTest, HostRmaOnly_QueuesTask) {
 TEST_F(CommWindowRegisterImplTest, FirstWindow_QueuesRmaCeInit) {
   ASSERT_EQ(ncclCommWindowRegister_impl(comm, kUserPtr, 8192, &out, 0), ncclSuccess);
   EXPECT_FALSE(ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue));
+}
+
+// Branch: a GIN-only window is not registered for RMA, so its registration is
+// queued but the RMA CE init is not, and nothing reaches the RMA proxy.
+TEST_F(CommWindowRegisterImplTest, GinOnlyWindow_SkipsRmaCeInit) {
+  ScopedHook connect(g_devrRmaProxyConnectOnce, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook reg(g_devrRmaProxyRegister, [](ncclComm*, void*, size_t, void*[]) { return ncclSuccess; });
+
+  ASSERT_EQ(ncclCommWindowRegister_impl(comm, kUserPtr, 8192, &out, NCCL_WIN_GIN_ONLY), ncclSuccess);
+  EXPECT_FALSE(ncclIntruQueueEmpty(&comm->devrState.regTaskQueue));
+  EXPECT_TRUE(ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue));
+  EXPECT_EQ(connect.calls, 0);
+  EXPECT_EQ(reg.calls, 0);
 }
 
 // Branch: already initialised, so no second init is queued.
