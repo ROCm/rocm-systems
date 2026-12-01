@@ -38,6 +38,8 @@
 
 #include "core/tools/code_object/tests/publisher_test.hpp"
 
+#include <stdexcept>
+
 namespace {
 
 using code_object_test::Client;
@@ -80,6 +82,22 @@ TEST_F(PublisherTest, PwriteHandlesPartialAndInterruptedWrites) {
   ASSERT_EQ(pread(fd, output, sizeof(output), 0), sizeof(output));
   EXPECT_EQ(memcmp(output, bytes, sizeof(bytes)), 0);
   close(fd);
+}
+
+TEST_F(PublisherTest, Xxh64HandlesNullInputAndMatchesPublishedVectors) {
+  EXPECT_EQ(rocr::core::tools::Xxh64("", 0), 0xef46db3751d8e999ull);
+  EXPECT_EQ(rocr::core::tools::Xxh64("a", 1), 0xd24ec4f1a98c6e5bull);
+  EXPECT_EQ(rocr::core::tools::Xxh64("abc", 3), 0x44bc2cf5ad770999ull);
+  EXPECT_EQ(rocr::core::tools::Xxh64(nullptr, 0), 0xef46db3751d8e999ull);
+  EXPECT_THROW(rocr::core::tools::Xxh64(nullptr, 1), std::invalid_argument);
+  for (unsigned size : {64u, 80u, 129u}) {
+    std::vector<uint8_t> bytes(size);
+    for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = static_cast<uint8_t>(i);
+    const uint64_t expected = size == 64 ? 0xf7c67301db6713f0ull
+        : size == 80                     ? 0xbabc069ffd7e24b3ull
+                                         : 0x0ba25dfd6e891fcfull;
+    EXPECT_EQ(rocr::core::tools::Xxh64(bytes.data(), bytes.size()), expected) << size;
+  }
 }
 
 TEST_F(PublisherTest, NoInitCleanupDoesNotCreatePublisherBeforeFork) {

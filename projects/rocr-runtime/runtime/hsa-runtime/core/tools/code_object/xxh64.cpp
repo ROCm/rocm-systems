@@ -38,6 +38,8 @@
 
 #include "core/tools/code_object/xxh64.hpp"
 
+#include <stdexcept>
+
 namespace rocr {
 namespace core {
 namespace tools {
@@ -77,7 +79,10 @@ uint64_t MergeRound(uint64_t accumulator, uint64_t value) {
 
 uint64_t Xxh64(const void* data, size_t size, uint64_t seed) {
   static const uint8_t empty = 0;
-  if (data == nullptr && size == 0) data = &empty;
+  if (data == nullptr) {
+    if (size != 0) throw std::invalid_argument("Xxh64 data is null with nonzero size");
+    data = &empty;
+  }
   const auto* p = static_cast<const uint8_t*>(data);
   const auto* end = p + size;
   uint64_t hash = 0;

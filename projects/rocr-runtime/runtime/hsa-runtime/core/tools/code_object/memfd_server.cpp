@@ -342,14 +342,17 @@ void CodeObjectPublisher::ServeClient(int client) {
           event = std::move(live_events_.front());
           live_events_.pop_front();
           have_event = true;
-        } else {
-          DrainWake(wake_fd_);
-          if (!live_events_.empty()) continue;
         }
       }
       if (have_event) {
         if (!SendEvent(client, event)) break;
         continue;
+      }
+      DrainWake(wake_fd_);
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_ || disconnect_client_) break;
+        if (!live_events_.empty()) continue;
       }
 
       pollfd inputs[2] = {{client, POLLIN, 0}, {wake_fd_, POLLIN, 0}};
@@ -378,7 +381,6 @@ void CodeObjectPublisher::CloseClientLocked() {
   subscription_active_ = false;
   disconnect_client_ = false;
   live_events_.clear();
-  DrainWake(wake_fd_);
 }
 
 bool CodeObjectPublisher::ReceiveHello(int client) {
