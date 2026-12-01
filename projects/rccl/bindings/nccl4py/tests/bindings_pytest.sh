@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Builds this tree's nccl/bindings alone (under an empty nccl/__init__.py, so no
-# hip-python) into a cache under $RCCL_BUILD and runs the given tests/ node ids
-# against $RCCL_BUILD/librccl.so (else $NCCL_LIBRARY), e.g.
+# hip-python) into a cache under $RCCL_BUILD (else $XDG_CACHE_HOME or ~/.cache)
+# and runs the given tests/ node ids against $RCCL_BUILD/librccl.so (else
+# $NCCL_LIBRARY), e.g.
 #   bash tests/bindings_pytest.sh test_bindings_version.py::test_control_query_fills_rank
 # Exits with pytest's status, 77 when no Python with Cython>=3.1, numpy, pytest,
 # setuptools and Python.h can be set up, and 2 when librccl.so is missing or the
@@ -17,7 +18,7 @@ case ${RCCL_BUILD:-} in "" | /*) ;; *) RCCL_BUILD=${RCCL_SRC:-.}/$RCCL_BUILD ;; 
 lib=${RCCL_BUILD:+$RCCL_BUILD/librccl.so}
 lib=$(readlink -f "${lib:-${NCCL_LIBRARY:-}}")
 [ -f "$lib" ] || { echo "ERROR: no librccl.so; set RCCL_BUILD or NCCL_LIBRARY"; exit 2; }
-cache=${RCCL_BUILD:-${TMPDIR:-/tmp}}/nccl4py-bindings-pytest
+cache=${RCCL_BUILD:-${XDG_CACHE_HOME:-$HOME/.cache}}/nccl4py-bindings-pytest
 mkdir -p "$cache" && cache=$(cd "$cache" && pwd) || exit 2
 check='import os, sys, sysconfig, Cython, numpy, pytest, setuptools
 ok = tuple(int(v) for v in Cython.__version__.split(".")[:2]) >= (3, 1)
@@ -25,17 +26,20 @@ sys.exit(not ok or not os.path.exists(sysconfig.get_paths()["include"] + "/Pytho
 py=${PYTHON:-python3}
 if ! "$py" -c "$check" 2>/dev/null; then
   py=$cache/venv/bin/python
+  exec 9>"$cache/venv.lock" && flock 9 || exit 2  # a concurrent run waits, then reuses the venv
   if ! "$py" -c "$check" 2>/dev/null; then  # set up a private venv once
     rm -rf "$cache/venv"
     deps=("cython>=3.1" numpy pytest setuptools)
     if command -v uv >/dev/null; then
-      uv venv -q "$cache/venv" && uv pip install -q --python "$py" "${deps[@]}"
+      uv venv -q --python "${PYTHON:-python3}" "$cache/venv" &&
+        uv pip install -q --python "$py" "${deps[@]}"
     else
       "${PYTHON:-python3}" -m venv "$cache/venv" && "$py" -m pip install -q "${deps[@]}"
     fi >/dev/null 2>&1
     "$py" -c "$check" 2>/dev/null ||
       { echo "SKIP: no Python with Cython>=3.1, numpy, pytest, setuptools and Python.h"; exit 77; }
   fi
+  exec 9>&-
 fi
 srcs=$(cd "$pkg" && find setup.py nccl/bindings -name '*.py' -o -name '*.pyx' -o -name '*.pxd' |
   sort)
