@@ -79,7 +79,7 @@ def _register_framework_root() -> None:
         )
 
 
-def _identity(value: object) -> object:
+def _jit_compile_probe(value: object) -> object:
     """Return value unchanged so jax.jit can produce a compiled type at install."""
     return value
 
@@ -167,33 +167,34 @@ def _roctx_mapped_factory(
     return _wrap_mapped_result(original(fun, *args, **kwargs), marker_prefix)
 
 
-def _wrap_mapped_factory(attr: str, marker_prefix: str) -> None:
-    """Replace jax.<attr> with a marked factory that forwards compiled attributes."""
-    original = getattr(_CoreState, attr, None)
+def _wrap_mapped_factory(factory_name: str, marker_prefix: str) -> None:
+    """Replace jax.<factory_name> with a marked factory that forwards attributes."""
+    original = getattr(_CoreState, factory_name, None)
     if original is None:
         console_warning(
             "ml api trace",
-            f"jax.{attr} is not available; skipping {attr} instrumentation.",
+            f"jax.{factory_name} is not available; "
+            f"skipping {factory_name} instrumentation.",
         )
         return
     try:
         import jax
 
-        current = getattr(jax, attr, None)
+        current = getattr(jax, factory_name, None)
         if getattr(current, "_roctx_wrapped", False):
             return
         wrapper = partial(_roctx_mapped_factory, original, marker_prefix)
         wrapper._roctx_wrapped = True
-        setattr(jax, attr, wrapper)
+        setattr(jax, factory_name, wrapper)
     except Exception as exc:
         console_warning(
             "ml api trace",
-            f"Could not patch jax.{attr}: {exc}",
+            f"Could not patch jax.{factory_name}: {exc}",
         )
         return
     console_log(
         "ml api trace",
-        f"Wrapped jax.{attr} factory with ROCTX markers",
+        f"Wrapped jax.{factory_name} factory with ROCTX markers",
     )
 
 
@@ -209,7 +210,7 @@ def _wrap_jit_compiled_call() -> None:
     if _CoreState.compiled_call is not None:
         return
     try:
-        compiled_type = type(jit(_identity))
+        compiled_type = type(jit(_jit_compile_probe))
         _CoreState.compiled_call = compiled_type.__call__
         compiled_type.__call__ = _roctx_compiled_call
     except Exception as exc:
@@ -290,10 +291,10 @@ class _RoctxMappedCallable:
         marker = f"{marker_prefix}.{_compiled_function_name(compiled)}"
         return _run_with_jax_range(marker, compiled, *args, **kwargs)
 
-    def __get__(self, obj: object, objtype: object = None) -> object:
-        if obj is None:
+    def __get__(self, instance: object, owner: object = None) -> object:
+        if instance is None:
             return self
-        return types.MethodType(self, obj)
+        return types.MethodType(self, instance)
 
     def __getattr__(self, name: str) -> object:
         return getattr(self._compiled, name)

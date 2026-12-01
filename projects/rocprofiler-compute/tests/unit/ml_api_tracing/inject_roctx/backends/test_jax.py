@@ -54,7 +54,7 @@ def install_fake_jax(monkeypatch, jax_package_init=FAKE_JAX_PACKAGE_INIT):
             return fun(*mapped_args, **mapped_kwargs)
 
         mapped.__name__ = name
-        mapped.lower = lambda *a, **k: "lowered"
+        mapped.lower = lambda *args, **kwargs: "lowered"
         return mapped
 
     def fake_shard_map(fun=None, /, **kwargs):
@@ -121,7 +121,9 @@ def test_jax_backend_skips_when_jax_missing(monkeypatch, find_spec_without):
     )
 
     warnings: List[tuple] = []
-    monkeypatch.setattr(jax_backend, "console_warning", lambda *a: warnings.append(a))
+    monkeypatch.setattr(
+        jax_backend, "console_warning", lambda *args: warnings.append(args)
+    )
 
     jax_backend.JaxBackend().install()
     assert any(
@@ -131,7 +133,9 @@ def test_jax_backend_skips_when_jax_missing(monkeypatch, find_spec_without):
 
 def test_jax_backend_warns_when_import_fails(monkeypatch):
     warnings: List[tuple] = []
-    monkeypatch.setattr(jax_backend, "console_warning", lambda *a: warnings.append(a))
+    monkeypatch.setattr(
+        jax_backend, "console_warning", lambda *args: warnings.append(args)
+    )
     monkeypatch.setattr(
         jax_backend.importlib.util,
         "find_spec",
@@ -159,11 +163,17 @@ def test_jax_backend_skips_when_python_tier_unavailable(monkeypatch):
         jax_backend, "_patch_jax_entry_points", lambda: patched.append(True)
     )
     warnings: List[tuple] = []
-    monkeypatch.setattr(jax_backend, "console_warning", lambda *a: warnings.append(a))
+    monkeypatch.setattr(
+        jax_backend, "console_warning", lambda *args: warnings.append(args)
+    )
 
     jax_backend.JaxBackend().install()
     assert patched == []
-    assert any("ROCTX bindings not found" in str(a[1]) for a in warnings if len(a) > 1)
+    assert any(
+        "ROCTX bindings not found" in str(args[1])
+        for args in warnings
+        if len(args) > 1
+    )
 
 
 def test_jax_backend_registers_framework_root(monkeypatch):
@@ -178,7 +188,7 @@ def test_jax_backend_registers_framework_root(monkeypatch):
 
     roots: List[str] = []
     monkeypatch.setattr(
-        jax_backend.marker_ranges, "add_framework_root", lambda p: roots.append(p)
+        jax_backend.marker_ranges, "add_framework_root", lambda path: roots.append(path)
     )
 
     jax_backend.JaxBackend().install()
@@ -236,16 +246,20 @@ def test_jax_range_emits_marker_after_exception(monkeypatch):
     _jax_mod, compiled_type, _primitive_type = install_jax_backend(monkeypatch)
     pushes = record_scopes(monkeypatch)
 
-    def boom(*args, **kwargs):
+    def failing_body(*args, **kwargs):
         raise ValueError("jit failed")
 
     try:
-        compiled_type("boom", body=boom)()
+        compiled_type("failing", body=failing_body)()
     except ValueError:
         pass
     pushes.clear()
-    assert compiled_type("ok", body=lambda *args, **kwargs: 1)() == 1
-    assert [item["marker"] for item in pushes] == ["jax.jit.ok"]
+
+    def succeeding_body(*args, **kwargs):
+        return 1
+
+    assert compiled_type("succeeding", body=succeeding_body)() == 1
+    assert [item["marker"] for item in pushes] == ["jax.jit.succeeding"]
 
 
 def test_jax_primitive_emits_named_marker(monkeypatch):
@@ -271,34 +285,34 @@ def test_jax_pmap_call_emits_pmap_marker(monkeypatch):
     jax_mod, _compiled_type, _primitive_type = install_jax_backend(monkeypatch)
     pushes = record_scopes(monkeypatch)
 
-    def pmap_square(value):
+    def pmap_passthrough(value):
         return value
 
-    mapped = jax_mod.pmap(pmap_square)
+    mapped = jax_mod.pmap(pmap_passthrough)
     assert mapped(1) == 1
-    assert [item["marker"] for item in pushes] == ["jax.pmap.pmap_square"]
+    assert [item["marker"] for item in pushes] == ["jax.pmap.pmap_passthrough"]
 
 
 def test_jax_pmap_method_binds_self(monkeypatch):
     jax_mod, _compiled_type, _primitive_type = install_jax_backend(monkeypatch)
     pushes = record_scopes(monkeypatch)
 
-    class Worker:
+    class PmapMethodHost:
         @jax_mod.pmap
         def step(self, value):
             return value
 
-    assert Worker().step(1) == 1
+    assert PmapMethodHost().step(1) == 1
     assert [item["marker"] for item in pushes] == ["jax.pmap.step"]
 
 
 def test_jax_pmap_forwards_lower(monkeypatch):
     jax_mod, _compiled_type, _primitive_type = install_jax_backend(monkeypatch)
 
-    def pmap_square(value):
+    def pmap_passthrough(value):
         return value
 
-    assert jax_mod.pmap(pmap_square).lower() == "lowered"
+    assert jax_mod.pmap(pmap_passthrough).lower() == "lowered"
 
 
 def test_jax_pmap_keyword_fun_emits_pmap_marker(monkeypatch):
@@ -332,8 +346,9 @@ def test_jax_shard_map_decorator_factory_emits_shard_map_marker(monkeypatch):
     pushes = record_scopes(monkeypatch)
 
     def shard_map_cube(value):
-        return value
+        return value * value * value
 
     mapped = jax_mod.shard_map(mesh=None)(shard_map_cube)
-    assert mapped(1) == 1
+    assert isinstance(mapped, jax_backend._RoctxMappedCallable)
+    assert mapped(3) == shard_map_cube(3)
     assert [item["marker"] for item in pushes] == ["jax.shard_map.shard_map_cube"]
