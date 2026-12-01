@@ -355,9 +355,13 @@ TEST(xxh64, published_vectors)
         std::vector<uint8_t> bytes(size);
         for(size_t i = 0; i < bytes.size(); ++i)
             bytes[i] = static_cast<uint8_t>(i);
-        const uint64_t expected = size == 64   ? 0xf7c67301db6713f0ull
-                                  : size == 80 ? 0xbabc069ffd7e24b3ull
-                                               : 0x0ba25dfd6e891fcfull;
+        uint64_t expected = 0;
+        if(size == 64)
+            expected = 0xf7c67301db6713f0ull;
+        else if(size == 80)
+            expected = 0xbabc069ffd7e24b3ull;
+        else
+            expected = 0x0ba25dfd6e891fcfull;
         EXPECT_EQ(xxh64(bytes.data(), bytes.size()), expected) << size;
     }
 }

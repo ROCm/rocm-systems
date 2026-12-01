@@ -27,7 +27,7 @@ namespace
 class publisher
 {
 public:
-    publisher(std::string directory, std::string fault, pid_t advertised_pid)
+    publisher(const std::string& directory, std::string fault, pid_t advertised_pid)
     : fault_{std::move(fault)}
     {
         if(::mkdir(directory.c_str(), 0700) != 0 && errno != EEXIST)
@@ -221,7 +221,7 @@ private:
         return {blobs_.emplace(hash, fd.release()).first->second, hash};
     }
 
-    int create_empty_blob(size_t size = 0, bool seal = true)
+    static int create_empty_blob(size_t size = 0, bool seal = true)
     {
         file_descriptor fd{::memfd_create("rocm-codeobj-empty", MFD_ALLOW_SEALING | MFD_CLOEXEC)};
         constexpr int   seals = F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL;

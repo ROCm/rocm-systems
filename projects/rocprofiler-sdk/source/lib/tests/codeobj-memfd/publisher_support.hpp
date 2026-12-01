@@ -115,10 +115,12 @@ watermark_event(uint16_t type, uint64_t sequence, uint64_t gaps)
 outgoing
 gap_event(uint64_t sequence, uint64_t count, uint32_t kind, const char* detail)
 {
-    wire_gap    gap = {count, kind, 0};
-    outgoing    event{WIRE_GAP, sequence, bytes_of(&gap, sizeof(gap))};
-    const auto* begin = reinterpret_cast<const uint8_t*>(detail);
-    event.payload.insert(event.payload.end(), begin, begin + std::strlen(detail));
+    wire_gap     gap = {count, kind, 0};
+    outgoing     event{WIRE_GAP, sequence, bytes_of(&gap, sizeof(gap))};
+    const size_t detail_size    = std::strlen(detail);
+    const size_t payload_offset = event.payload.size();
+    event.payload.resize(payload_offset + detail_size);
+    std::memcpy(event.payload.data() + payload_offset, detail, detail_size);
     return event;
 }
 
