@@ -794,7 +794,6 @@ add_executable(
     race-detector/race_detector_tests.cpp
     race-detector/interval_set_tests.cpp
     big_int_test.cpp
-    log_test.cpp
     data_types_test.cpp
     drm_info_layout_test.cpp
     pci/bar_access_trace_test.cpp
@@ -1521,6 +1520,16 @@ target_link_libraries(
 )
 rj_configure_target(waitcheck_target_test WARNINGS)
 rj_add_gtest_tests(waitcheck_target_test)
+
+# log_test.cpp pins its own RJ_LOG_GROUPS, so util::Logger must not share a
+# binary with code built under the configured mask.
+add_executable(rj_log_test log_test.cpp)
+target_link_libraries(
+    rj_log_test
+    PRIVATE util Threads::Threads GTest::gtest_main
+)
+rj_configure_target(rj_log_test WARNINGS)
+rj_add_gtest_tests(rj_log_test)
 
 add_executable(waitcheck_stream_test analysis/waitcheck_stream_test.cpp)
 target_link_libraries(

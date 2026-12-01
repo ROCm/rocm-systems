@@ -1,6 +1,10 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+// Compile VM and CP in regardless of the build's RJ_LOG_GROUPS. Safe because
+// this file is its own test binary (see tests/CMakeLists.txt).
+#undef RJ_LOG_GROUPS
+#define RJ_LOG_GROUPS 0x3
 #include "util/log.h"
 
 #include <gtest/gtest.h>
@@ -8,6 +12,15 @@
 #include <string>
 
 namespace {
+
+std::string capture_vm_cp_output() {
+  testing::internal::CaptureStderr();
+  util::Logger::vm("vm-variadic");
+  util::Logger::vm([](auto &os) { os << "vm-lambda"; });
+  util::Logger::cp("cp-variadic");
+  util::Logger::cp([](auto &os) { os << "cp-lambda"; });
+  return testing::internal::GetCapturedStderr();
+}
 
 class LoggerRuntimeTest : public ::testing::Test {
 protected:
@@ -42,13 +55,15 @@ TEST_F(LoggerRuntimeTest, ParsesLogGroupMasks) {
   EXPECT_EQ(util::Logger::parse_groups("OFF"), 0u);
   EXPECT_EQ(util::Logger::parse_groups("0"), 0u);
   EXPECT_EQ(util::Logger::parse_groups("ALL"), util::Logger::kAllGroupsMask);
-  EXPECT_EQ(util::Logger::parse_groups("VM"),
-            (1u << util::Logger::GROUP_VM));
-  EXPECT_EQ(util::Logger::parse_groups("CP"),
-            (1u << util::Logger::GROUP_CP));
-  EXPECT_EQ(util::Logger::parse_groups("VM, CP, DRIVER"),
-            (1u << util::Logger::GROUP_VM) | (1u << util::Logger::GROUP_CP) |
-                (1u << util::Logger::GROUP_DRIVER));
+  EXPECT_EQ(util::Logger::parse_groups("VM"), (1u << util::Logger::GROUP_VM));
+  EXPECT_EQ(util::Logger::parse_groups("CP"), (1u << util::Logger::GROUP_CP));
+  EXPECT_EQ(util::Logger::parse_groups("VM, CP, DRIVER"), (1u << util::Logger::GROUP_VM) |
+                                                              (1u << util::Logger::GROUP_CP) |
+                                                              (1u << util::Logger::GROUP_DRIVER));
+  EXPECT_EQ(util::Logger::parse_groups("dbt_hooks,Plugins"),
+            (1u << util::Logger::GROUP_DBT_HOOKS) | (1u << util::Logger::GROUP_PLUGINS));
+  EXPECT_EQ(util::Logger::parse_groups("vm,all"), util::Logger::kAllGroupsMask);
+  EXPECT_EQ(util::Logger::parse_groups("bogus"), 0u);
   EXPECT_EQ(util::Logger::parse_groups("0x3"), 0x3u);
 }
 
@@ -77,14 +92,34 @@ TEST_F(LoggerRuntimeTest, FiltersSeverityLevelsAtRuntime) {
   EXPECT_NE(info_out.find("[rj info] inf\n"), std::string::npos);
 }
 
+TEST_F(LoggerRuntimeTest, GroupHelpersSilentAtWarn) {
+  util::Logger::set_runtime_level(util::Logger::Level::WARN);
+  util::Logger::set_runtime_groups(util::Logger::kAllGroupsMask);
+  EXPECT_EQ(capture_vm_cp_output(), "");
+}
+
+TEST_F(LoggerRuntimeTest, GroupHelpersSilentWhenRuntimeGroupsOff) {
+  util::Logger::set_runtime_level(util::Logger::Level::INFO);
+  util::Logger::set_runtime_groups(util::Logger::parse_groups("OFF"));
+  EXPECT_EQ(capture_vm_cp_output(), "");
+}
+
+TEST_F(LoggerRuntimeTest, GroupHelpersPrintOnlySelectedGroup) {
+  util::Logger::set_runtime_level(util::Logger::Level::INFO);
+  util::Logger::set_runtime_groups(util::Logger::parse_groups("CP"));
+  EXPECT_EQ(capture_vm_cp_output(), "[rj log CP] cp-variadic\n[rj log CP] cp-lambda\n");
+}
+
 TEST_F(LoggerRuntimeTest, RespectsCompileTimeUpperBoundForGroups) {
   util::Logger::set_runtime_level(util::Logger::Level::DEBUG);
   util::Logger::set_runtime_groups(util::Logger::kAllGroupsMask);
-  if constexpr ((util::Logger::groups & (1u << util::Logger::GROUP_VM)) == 0) {
-    EXPECT_FALSE(util::Logger::runtime_group_enabled(util::Logger::GROUP_VM));
-  } else {
-    EXPECT_TRUE(util::Logger::runtime_group_enabled(util::Logger::GROUP_VM));
-  }
+  EXPECT_TRUE(util::Logger::runtime_group_enabled(util::Logger::GROUP_VM));
+  // DRIVER is not compiled in, so the runtime mask cannot enable it.
+  EXPECT_FALSE(util::Logger::runtime_group_enabled(util::Logger::GROUP_DRIVER));
+  testing::internal::CaptureStderr();
+  util::Logger::driver("drv");
+  util::Logger::driver([](auto &os) { os << "drv"; });
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
 }
 
 } // namespace

@@ -24,8 +24,11 @@ namespace util {
 /// @details Log groups are bounded at compile time via a bitmask
 /// (e.g., cmake -DRJ_LOG_GROUPS=VM) and filtered at runtime via environment
 /// variables:
-///   - RJ_LOG=quiet|error|warn|info|debug (default: warn; 1 enables plugin)
+///   - RJ_LOG=quiet|error|warn|info|debug (default: warn; 1 selects warn)
 ///   - RJ_LOG_GROUPS=OFF|ALL|VM,CP,DBT_HOOKS,PLUGINS,DRIVER
+///
+/// Group output requires RJ_LOG=info or higher, and the group must also be
+/// compiled in.
 ///
 /// All output is mutex-protected to prevent interleaved lines from concurrent
 /// threads.
@@ -63,9 +66,9 @@ public:
     GROUP_DRIVER = 4,    ///< KFD driver: ioctl dispatch, process/session state.
   };
 
-  static constexpr unsigned kAllGroupsMask =
-      (1u << GROUP_VM) | (1u << GROUP_CP) | (1u << GROUP_DBT_HOOKS) |
-      (1u << GROUP_PLUGINS) | (1u << GROUP_DRIVER);
+  static constexpr unsigned kAllGroupsMask = (1u << GROUP_VM) | (1u << GROUP_CP) |
+                                             (1u << GROUP_DBT_HOOKS) | (1u << GROUP_PLUGINS) |
+                                             (1u << GROUP_DRIVER);
 
   /// @brief Human-readable group name for log prefixes.
   static constexpr std::string_view group_name(unsigned group_id) {
@@ -143,8 +146,7 @@ public:
       unsigned long parsed = std::strtoul(val.c_str(), nullptr, 16);
       return static_cast<unsigned>(parsed);
     }
-    if (std::all_of(val.begin(), val.end(),
-                    [](unsigned char c) { return std::isdigit(c); })) {
+    if (std::all_of(val.begin(), val.end(), [](unsigned char c) { return std::isdigit(c); })) {
       unsigned long parsed = std::strtoul(val.c_str(), nullptr, 10);
       return static_cast<unsigned>(parsed);
     }
@@ -153,20 +155,15 @@ public:
     size_t start = 0;
     while (start <= val.size()) {
       size_t comma = val.find(',', start);
-      std::string token = normalize_token(val.substr(
-          start, comma == std::string::npos ? std::string::npos : comma - start));
-      if (token == "vm") {
-        mask |= (1u << GROUP_VM);
-      } else if (token == "cp") {
-        mask |= (1u << GROUP_CP);
-      } else if (token == "dbt_hooks") {
-        mask |= (1u << GROUP_DBT_HOOKS);
-      } else if (token == "plugins") {
-        mask |= (1u << GROUP_PLUGINS);
-      } else if (token == "driver") {
-        mask |= (1u << GROUP_DRIVER);
-      } else if (token == "all") {
+      std::string token = normalize_token(
+          val.substr(start, comma == std::string::npos ? std::string::npos : comma - start));
+      if (token == "all") {
         mask |= kAllGroupsMask;
+      }
+      for (unsigned id = GROUP_VM; id <= GROUP_DRIVER; ++id) {
+        if (token == normalize_token(group_name(id))) {
+          mask |= (1u << id);
+        }
       }
       if (comma == std::string::npos) {
         break;
@@ -178,8 +175,7 @@ public:
 
   /// @brief Current runtime log level.
   static Level runtime_level() {
-    return static_cast<Level>(
-        runtime_level_storage().load(std::memory_order_relaxed));
+    return static_cast<Level>(runtime_level_storage().load(std::memory_order_relaxed));
   }
 
   /// @brief Current runtime group bitmask.
@@ -189,8 +185,7 @@ public:
 
   /// @brief Explicitly set runtime level (for programmatic control and unit tests).
   static void set_runtime_level(Level level) {
-    runtime_level_storage().store(static_cast<unsigned>(level),
-                                  std::memory_order_relaxed);
+    runtime_level_storage().store(static_cast<unsigned>(level), std::memory_order_relaxed);
   }
 
   /// @brief Explicitly set runtime group mask (for programmatic control and unit tests).
@@ -215,8 +210,7 @@ public:
 
   /// @brief Returns true when any group logging is enabled at compile time and runtime.
   static bool runtime_enabled() {
-    return groups != 0 && runtime_level() >= Level::INFO &&
-           (groups & runtime_groups()) != 0;
+    return groups != 0 && runtime_level() >= Level::INFO && (groups & runtime_groups()) != 0;
   }
 
   /// @brief Emit debug output. Compiled to nothing in Release builds.
@@ -228,8 +222,7 @@ public:
       std::ostringstream buf;
       buf << "[rj debug] ";
       (buf << ... << args);
-      buf << '
-';
+      buf << '\n';
       emit(buf.str());
     }
   }
@@ -245,8 +238,7 @@ public:
       std::ostringstream buf;
       buf << "[rj debug] ";
       fn(buf);
-      buf << '
-';
+      buf << '\n';
       emit(buf.str());
     }
   }
@@ -262,8 +254,7 @@ public:
       std::ostringstream buf;
       buf << std::format("[rj log {}] ", group_name(GroupId));
       (buf << ... << args);
-      buf << '
-';
+      buf << '\n';
       emit(buf.str());
     }
   }
@@ -285,8 +276,7 @@ public:
       }
       std::ostringstream out;
       out << std::format("[rj log {}] ", group_name(GroupId));
-      out << buf.str() << '
-';
+      out << buf.str() << '\n';
       emit(out.str());
     }
   }
@@ -299,8 +289,7 @@ public:
     std::ostringstream buf;
     buf << "[rj error] ";
     (buf << ... << args);
-    buf << '
-';
+    buf << '\n';
     emit(buf.str());
   }
 
@@ -312,8 +301,7 @@ public:
     std::ostringstream buf;
     buf << "[rj warn] ";
     (buf << ... << args);
-    buf << '
-';
+    buf << '\n';
     emit(buf.str());
   }
 
@@ -325,8 +313,7 @@ public:
     std::ostringstream buf;
     buf << "[rj info] ";
     (buf << ... << args);
-    buf << '
-';
+    buf << '\n';
     emit(buf.str());
   }
 
@@ -393,13 +380,11 @@ public:
 private:
   static std::string normalize_token(std::string_view sv) {
     size_t first = 0;
-    while (first < sv.size() &&
-           std::isspace(static_cast<unsigned char>(sv[first]))) {
+    while (first < sv.size() && std::isspace(static_cast<unsigned char>(sv[first]))) {
       ++first;
     }
     size_t last = sv.size();
-    while (last > first &&
-           std::isspace(static_cast<unsigned char>(sv[last - 1]))) {
+    while (last > first && std::isspace(static_cast<unsigned char>(sv[last - 1]))) {
       --last;
     }
     std::string out(sv.substr(first, last - first));
@@ -424,8 +409,7 @@ private:
   }
 
   static std::atomic<unsigned> &runtime_level_storage() {
-    static std::atomic<unsigned> level{
-        static_cast<unsigned>(load_level_from_env())};
+    static std::atomic<unsigned> level{static_cast<unsigned>(load_level_from_env())};
     return level;
   }
 
