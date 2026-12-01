@@ -2030,12 +2030,10 @@ their CPU feature level, as described in the rj-arith design.</p>
 <li>Expected failures such as a rejected instruction encoding return <code>Result</code> or
   <code>FailureOr&lt;T&gt;</code>. Accept a <code>DiagnosticEmitter</code> when the caller needs the reason;
   its sink is non-owning and must not outlive its callable.</li>
-<li>Exceptions are only for unrecoverable initialization, configuration, or
-  execution failures. Exception types live in <code>util/except.h</code>.</li>
-<li>Do not throw in simulation hot paths (event handlers, instruction execution,
-  cache lookups).</li>
-<li>Do not add <code>try</code>/<code>catch</code> except at a boundary that must translate an error
-  (e.g. the C API layer). Assume code is not exception-safe unless documented.</li>
+<li>C++ exceptions are disabled in supported Linux builds. Use checked native APIs
+  for expected operating-system failures and propagate their errors through results.</li>
+<li>Diagnostic sinks and runtime callbacks must not throw. Preserve ownership,
+  cleanup, and the original failure when propagating results across threads.</li>
 </ul>
 <h2 id="host-floating-point-environment">Host floating-point environment<a class="headerlink" href="#host-floating-point-environment" title="Permanent link">&para;</a></h2>
 <p>Production rocjitsu code assumes the host's default floating-point environment:

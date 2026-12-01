@@ -1834,7 +1834,7 @@ across a complete submission and join, so XCD engine threads waited for one
 another even when pool workers were idle.</p>
 <h2 id="submission-ownership">Submission ownership<a class="headerlink" href="#submission-ownership" title="Permanent link">&para;</a></h2>
 <p>Each <code>CpuDispatchPool::run()</code> now owns its task span, result span, atomic task
-index, exception and completion condition. A short mutex protects an intrusive
+index and completion condition. A short mutex protects an intrusive
 queue of worker assignments. Workers claim an assignment under the mutex, then
 drain its CUs without holding that mutex. Pending submissions rotate when a
 worker takes an assignment. An assigned worker finishes its current submission;
@@ -2184,8 +2184,8 @@ counts instead of allocating a vector of lane nodes for every call. Neither
 implementation lets a caller steal another submission's work: foreign work can
 be waiting for the caller's own submission to finish.</p>
 <h2 id="validation-and-reproduction">Validation and reproduction<a class="headerlink" href="#validation-and-reproduction" title="Permanent link">&para;</a></h2>
-<p>Focused tests cover overlapping submissions, independent completion, exception
-ownership, per-submission width limits, repeated reuse, caller isolation and XCD
+<p>Focused tests cover overlapping submissions, independent completion,
+per-submission width limits, repeated reuse, caller isolation and XCD
 queue/barrier ordering. Policy tests cover affinity, overrides, multiple GPUs,
 topology clamps, discrete granules, preset tables and checkpoint persistence.
 Mirage tests exercise generated configurations and the real CLI override path.</p>
