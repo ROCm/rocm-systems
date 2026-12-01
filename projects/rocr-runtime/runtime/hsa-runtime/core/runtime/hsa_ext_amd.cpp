@@ -646,7 +646,7 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
         IS_BAD_PTR(op.dst);
         dst_agent = core::Agent::Convert(op.dst_agent);
         IS_VALID(dst_agent);
-        if (op.unused_size != 0)
+        if (op.size == 0 || op.unused_size != 0)
           return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       }
       break;
