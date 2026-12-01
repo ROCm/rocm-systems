@@ -106,12 +106,12 @@ void kernel_dispatch_callback(rocprofiler_callback_tracing_record_t record,
 }
 
 void marker_callback(rocprofiler_callback_tracing_record_t record,
-                     rocprofiler_user_data_t*              user_data,
-                     void*                                 callback_data)
+                     rocprofiler_user_data_t* /*user_data*/,
+                     void* callback_data)
 {
     try
     {
-        g_sdk_callbacks->marker_callback(record, user_data, callback_data);
+        g_sdk_callbacks->marker_callback(record, callback_data);
     }
     catch (...)
     {

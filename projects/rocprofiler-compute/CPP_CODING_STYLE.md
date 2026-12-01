@@ -30,7 +30,7 @@ violations. A review flags what the change introduces or moves.
 
 - C++17 for our code. `test-torch-trace-collector` compiles as C++20 only so it can include libtorch headers.
 - RAII for every resource. No raw `new` or `delete`, except the never-destroyed process-lifetime object in [`callback-boundaries.md`](.ai/rules/cpp/callback-boundaries.md).
-- Types are PascalCase.
+- Types are PascalCase or `*_t` snake case.
 - Everything must be unit testable without a GPU. Dependencies come in through a
   virtual interface.
 - We run inside somebody else's callback: no I/O and only brief locks on the

@@ -173,9 +173,8 @@ TEST_F(TestSdkCallbacks, ProvidedDispatchEnqueue_KernelDispatchCbCapturesNothing
 
 TEST_F(TestSdkCallbacks, RangeOpensAndCloses_MarkerCbRecordsOneRange)
 {
-    rocprofiler_user_data_t user_data{};
-    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_ENTER, 10, "aten::mm", user_data);
-    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_EXIT, 10, "aten::mm", user_data);
+    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_ENTER, 10, "aten::mm");
+    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_EXIT, 10, "aten::mm");
 
     ASSERT_EQ(m_tool_data->marker_records.size(), 1);
     const auto& marker = m_tool_data->marker_records[0];
@@ -188,12 +187,10 @@ TEST_F(TestSdkCallbacks, RangeOpensAndCloses_MarkerCbRecordsOneRange)
 
 TEST_F(TestSdkCallbacks, NestedRanges_MarkerCbRecordsEachWithItsOwnTimes)
 {
-    rocprofiler_user_data_t outer{};
-    rocprofiler_user_data_t inner{};
-    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_ENTER, 10, "outer", outer);
-    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_ENTER, 11, "inner", inner);
-    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_EXIT, 11, "inner", inner);
-    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_EXIT, 10, "outer", outer);
+    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_ENTER, 10, "outer");
+    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_ENTER, 11, "inner");
+    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_EXIT, 11, "inner");
+    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_EXIT, 10, "outer");
 
     ASSERT_EQ(m_tool_data->marker_records.size(), 2);
     EXPECT_EQ(m_tool_data->marker_records[0].message, "inner");
@@ -206,15 +203,20 @@ TEST_F(TestSdkCallbacks, NestedRanges_MarkerCbRecordsEachWithItsOwnTimes)
 
 TEST_F(TestSdkCallbacks, MessageChangedBeforeRangeCloses_MarkerCbKeepsTheMessageFromTheOpen)
 {
-    rocprofiler_user_data_t user_data{};
-    std::string             message = "aten::mm";
-    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_ENTER, 10, message.c_str(), user_data);
+    std::string message = "aten::mm";
+    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_ENTER, 10, message.c_str());
     message = "reused buffer";
-    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_EXIT, 10, message.c_str(), user_data);
+    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_EXIT, 10, message.c_str());
 
     ASSERT_EQ(m_tool_data->marker_records.size(), 1);
     EXPECT_EQ(m_tool_data->marker_records[0].message, "aten::mm");
-    EXPECT_TRUE(m_tool_data->open_range_messages.empty());
+}
+
+TEST_F(TestSdkCallbacks, RangeClosedWithoutAnOpen_MarkerCbRecordsNothing)
+{
+    invoke_marker_callback(ROCPROFILER_CALLBACK_PHASE_EXIT, 10, "aten::mm");
+
+    EXPECT_TRUE(m_tool_data->marker_records.empty());
 }
 
 TEST_F(TestSdkCallbacks, ProvidedKernelSymbol_ToolTracingCbDemanglesAndDropsTheKdSuffix)
@@ -373,8 +375,7 @@ void TestSdkCallbacks::invoke_kernel_dispatch_callback(rocprofiler_tracing_opera
 
 void TestSdkCallbacks::invoke_marker_callback(rocprofiler_callback_phase_t phase,
                                               uint64_t                     correlation_id,
-                                              const char*                  message,
-                                              rocprofiler_user_data_t&     user_data)
+                                              const char*                  message)
 {
     rocprofiler_callback_tracing_marker_api_data_t payload = {};
     payload.args.roctxThreadRangeA.message                 = message;
@@ -387,7 +388,7 @@ void TestSdkCallbacks::invoke_marker_callback(rocprofiler_callback_phase_t phase
     record.correlation_id.internal = correlation_id;
     record.payload                 = &payload;
 
-    m_sdk_callbacks->marker_callback(record, &user_data, &m_tool_data);
+    m_sdk_callbacks->marker_callback(record, &m_tool_data);
 }
 
 void TestSdkCallbacks::invoke_tool_tracing_callback(uint64_t           kernel_id,

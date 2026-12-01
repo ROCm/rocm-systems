@@ -387,6 +387,12 @@ python tools/format_yaml.py --fix src/rocprof_compute_soc/analysis_configs/colle
 
 For instructions on building and testing changes to files under the `docs/` folder, see the [ROCm documentation contributing guide](https://rocm.docs.amd.com/en/latest/contribute/contributing.html).
 
+### Design Documents
+
+`docs/design/` holds design documents: high-level designs (HLD) and low-level designs (LLD). Write one with the [design document skill](.ai/skills/rocprof-compute-design-doc.md) and the [writing style rules](.ai/rules/writing-style.md).
+
+A design document records the design as it was when the feature was designed. Update it only while that feature is in progress. Once the feature is done, pull requests leave its design documents unchanged, even when the code moves on.
+
 ## Writing Style
 
 These rules cover how sentences read in documentation, code comments, docstrings, commit messages, pull request descriptions, and design documents. They cover the language only, not what to write. Plain sentences make review faster.

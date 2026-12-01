@@ -22,7 +22,7 @@ static_assert(MarkerWriter::kFileSuffix.size() >= compression::kGzipSuffix.size(
                       compression::kGzipSuffix,
               "MarkerWriter::kFileSuffix must end in the gzip suffix");
 
-void write_row(std::ostream& out, const MarkerRecord& record)
+void write_row(std::ostream& out, const marker_record_t& record)
 {
     out << record.thread_id << ',' << record.correlation_id << ',' << record.start_timestamp << ','
         << record.end_timestamp << ',' << csv::quote(record.message);
