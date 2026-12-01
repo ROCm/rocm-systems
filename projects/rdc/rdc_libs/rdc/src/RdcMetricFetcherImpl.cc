@@ -968,8 +968,7 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
     }
     case RDC_FI_PCIE_SPEED:
     case RDC_FI_PCIE_MAX_SPEED:
-    case RDC_FI_PCIE_REPLAY_ROLLOVER:
-    case RDC_FI_PCIE_BANDWIDTH_BIDIR: {
+    case RDC_FI_PCIE_REPLAY_ROLLOVER: {
       amdsmi_pcie_info_t pcie_info = {};
       value->status = amdsmi_get_pcie_info(processor_handle, &pcie_info);
       value->type = INTEGER;
@@ -979,10 +978,8 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
           raw = pcie_info.pcie_metric.pcie_speed;
         else if (field_id == RDC_FI_PCIE_MAX_SPEED)
           raw = pcie_info.pcie_static.max_pcie_speed;
-        else if (field_id == RDC_FI_PCIE_REPLAY_ROLLOVER)
-          raw = pcie_info.pcie_metric.pcie_replay_roll_over_count;
         else
-          raw = pcie_info.pcie_metric.pcie_bandwidth;
+          raw = pcie_info.pcie_metric.pcie_replay_roll_over_count;
         // Max value means not supported
         if (raw == std::numeric_limits<uint32_t>::max() ||
             raw == std::numeric_limits<uint64_t>::max()) {
