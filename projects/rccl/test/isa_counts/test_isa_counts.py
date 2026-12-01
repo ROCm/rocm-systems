@@ -1,0 +1,506 @@
+#!/usr/bin/env python3
+"""Tests of the isa_counts library and the kernel ISA guards in goldens/.
+
+AnalyzerTest, TdmAnalyzerTest, MetricsTest and GoldenLogicTest pin the asm parser and
+the golden checks on hand-written input and need no compiler. GuardTest compiles each
+golden entry (device code only: no GPU, no librccl.so) and fails on any check that
+does not hold. CI runs this in the `guards` phase of test/host/run_host_tests.sh,
+where the "toolchain": "tdm" entries skip until CI has a ROCm with amd_gfx1250_TDM.h.
+
+Environment: as isa_counts.py, plus RCCL_ISA_TEST_ALLOW_SKIP=1 to skip instead of
+fail without a compiler or tree.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+import isa_counts
+from asm_metrics import _spills, _wait_keep, analyze, analyze_tdm_deep_loop
+from asm_metrics import find_functions, function_name, kernel_metrics
+
+ALLOW_SKIP = os.environ.get("RCCL_ISA_TEST_ALLOW_SKIP") == "1"
+PROBE_KERNEL = "SymkPeerPointerProbe"
+
+
+class AnalyzerTest(unittest.TestCase):
+    """Pins analyze() on hand-written asm."""
+
+    GFX9 = textwrap.dedent("""\
+        SymkPeerPointerProbe:           ; @SymkPeerPointerProbe
+            global_load_dwordx2 v[0:1], v[2:3], off
+            s_waitcnt vmcnt(0)
+        .LBB0_1:                        ; =>This Inner Loop Header: Depth=1
+            global_load_dwordx2 v[4:5], v6, s[0:1] offset:96
+            s_waitcnt vmcnt(1)
+            global_store_dwordx4 v[0:1], v[8:11], off sc0 sc1
+            s_waitcnt vmcnt(0)
+            flat_load_dword v7, v[4:5]
+            s_cbranch_scc1 .LBB0_1
+        ; %bb.2:
+            s_waitcnt vmcnt(0)
+            s_endpgm
+        .Lfunc_end0:
+        """)
+
+    def test_gfx9_counts_in_loop_waits_that_retire_a_store(self):
+        r = analyze(self.GFX9, PROBE_KERNEL)
+        self.assertEqual(r["loops"], 1)
+        self.assertEqual(r["loop_stores"], 1)
+        self.assertEqual(len(r["loop_loads"]), 2)
+        # vmcnt(1) retires the back-edge store, vmcnt(0) the new one. The
+        # waits before and after the loop are not counted.
+        self.assertEqual(r["stall_waits"], ["s_waitcnt vmcnt(1)", "s_waitcnt vmcnt(0)"])
+        self.assertEqual(r["calls"], [])
+
+    def test_gfx9_wait_that_leaves_the_store_in_flight_is_not_a_stall(self):
+        asm = self.GFX9.replace("s_waitcnt vmcnt(1)", "s_waitcnt vmcnt(2)")
+        r = analyze(asm, PROBE_KERNEL)
+        self.assertEqual(r["stall_waits"], ["s_waitcnt vmcnt(0)"])
+
+    def test_gfx12_counts_in_loop_waits_for_in_loop_loads(self):
+        asm = textwrap.dedent("""\
+            SymkPeerPointerProbe:       ; @SymkPeerPointerProbe
+                global_load_b64 v[8:9], v0, s[20:21]
+            .LBB0_1:                    ; =>This Loop Header: Depth=1
+                s_wait_loadcnt 0x0
+                global_store_b128 v[2:3], v[42:45], off th:TH_STORE_NT
+            .LBB0_2:                    ;   Parent Loop BB0_1 Depth=1
+                                        ; =>  This Inner Loop Header: Depth=2
+                global_load_b64 v[2:3], v57, s[80:81] offset:96
+                s_wait_loadcnt_dscnt 0x0
+                s_swappc_b64 s[30:31], s[16:17]
+                s_cbranch_scc1 .LBB0_2
+            .Lfunc_end0:
+            """)
+        r = analyze(asm, PROBE_KERNEL)
+        self.assertEqual(r["loops"], 2)
+        self.assertEqual(r["loop_stores"], 1)
+        self.assertEqual(len(r["loop_loads"]), 1)
+        # The header wait only retires the load issued before the loop, so it
+        # costs the first iteration alone.
+        self.assertEqual(r["stall_waits"], ["s_wait_loadcnt_dscnt 0x0"])
+        self.assertEqual(len(r["calls"]), 1)
+
+    def test_gfx12_combined_wait_reads_loadcnt_from_bits_13_8(self):
+        asm = textwrap.dedent("""\
+            SymkPeerPointerProbe:       ; @SymkPeerPointerProbe
+                global_load_b64 v[8:9], v0, s[20:21]
+            .LBB0_1:                    ; =>This Inner Loop Header: Depth=1
+                global_load_b64 v[2:3], v57, s[80:81]
+                global_load_b64 v[4:5], v57, s[80:81] offset:8
+                s_wait_loadcnt_dscnt 0x201
+                s_wait_loadcnt_dscnt 0x100
+                s_wait_storecnt_dscnt 0x100
+                global_store_b128 v[2:3], v[42:45], off th:TH_STORE_NT
+                s_cbranch_scc1 .LBB0_1
+            .Lfunc_end0:
+            """)
+        r = analyze(asm, PROBE_KERNEL)
+        # loadcnt 2 retires only the load from before the loop, loadcnt 1 the
+        # first in-loop one. storecnt 1 leaves the back-edge store in flight.
+        self.assertEqual(r["stall_waits"], ["s_wait_loadcnt_dscnt 0x100"])
+
+    def test_gfx12_counts_in_loop_waits_that_retire_a_store(self):
+        asm = textwrap.dedent("""\
+            SymkPeerPointerProbe:       ; @SymkPeerPointerProbe
+            .LBB0_1:                    ; =>This Inner Loop Header: Depth=1
+                global_store_b128 v[2:3], v[10:13], off th:TH_STORE_NT
+                global_store_b128 v[2:3], v[14:17], off th:TH_STORE_NT
+                WAIT
+                s_cbranch_scc1 .LBB0_1
+            .Lfunc_end0:
+            """)
+        # Two stores and the one from the previous iteration are in flight.
+        stalls = ["s_wait_storecnt 0x2", "s_wait_storecnt_dscnt 0x1"]
+        for wait in stalls + ["s_wait_storecnt 0x3", "s_wait_storecnt_dscnt 0x300"]:
+            with self.subTest(wait=wait):
+                r = analyze(asm.replace("WAIT", wait), PROBE_KERNEL)
+                self.assertEqual(r["stall_waits"], [wait] if wait in stalls else [])
+
+    def test_wait_keep_decodes_simm16(self):
+        self.assertEqual(_wait_keep("s_wait_loadcnt_dscnt", "0x201", "loadcnt"), 2)
+        self.assertEqual(_wait_keep("s_wait_loadcnt_dscnt", "0x201", "dscnt"), 1)
+        self.assertEqual(_wait_keep("s_wait_storecnt_dscnt", "0x100", "dscnt"), 0)
+        self.assertIsNone(_wait_keep("s_wait_storecnt_dscnt", "0x100", "loadcnt"))
+        self.assertEqual(_wait_keep("s_wait_loadcnt", "0x3", "loadcnt"), 3)
+        self.assertIsNone(_wait_keep("s_wait_loadcnt", "0x0", "dscnt"))
+        self.assertIsNone(_wait_keep("s_waitcnt", "vmcnt(0)", "loadcnt"))
+
+    def test_per_loop_counts_each_access_in_its_innermost_loop(self):
+        asm = textwrap.dedent("""\
+            SymkPeerPointerProbe:       ; @SymkPeerPointerProbe
+                global_store_dwordx4 v[0:1], v[8:11], off
+            .LBB0_1:                    ; =>This Loop Header: Depth=1
+                global_load_dwordx2 v[4:5], v6, s[0:1]
+                global_store_dwordx4 v[0:1], v[8:11], off
+            .LBB0_2:                    ;   Parent Loop BB0_1 Depth=1
+                                        ; =>  This Inner Loop Header: Depth=2
+                global_store_dwordx4 v[0:1], v[8:11], off
+                global_store_dwordx4 v[0:1], v[8:11], off offset:16
+                global_atomic_add v[0:1], v2, off
+                global_atomic_add v3, v[0:1], v2, off sc0
+                s_cbranch_scc1 .LBB0_2
+            ; %bb.3:                    ;   in Loop: Header=BB0_1 Depth=1
+                global_load_dwordx2 v[4:5], v6, s[0:1] offset:8
+                s_cbranch_scc1 .LBB0_1
+            .LBB0_4:                    ; =>This Inner Loop Header: Depth=1
+                global_load_dwordx2 v[4:5], v6, s[0:1]
+                s_cbranch_scc1 .LBB0_4
+            .Lfunc_end0:
+            """)
+        r = analyze(asm, PROBE_KERNEL)
+        # [stores, loads]: a non-returning atomic is a store, a returning one a
+        # load; the inner loop's accesses are not added to its parent's.
+        expect = {"BB0_1": [1, 2], "BB0_2": [3, 1], "BB0_4": [0, 1]}
+        self.assertEqual(dict(r["per_loop"]), expect)
+        self.assertEqual(
+            (r["loops"], r["loop_stores"], len(r["loop_loads"])), (3, 4, 4)
+        )
+        self.assertEqual(
+            (r["counts"]["vmem_stores"], r["counts"]["loop_vmem_stores"]), (5, 4)
+        )
+
+    def test_missing_symbol(self):
+        self.assertIsNone(analyze(self.GFX9, "SomethingElse"))
+
+
+class TdmAnalyzerTest(unittest.TestCase):
+    """Pins analyze_tdm_deep_loop() on hand-written gfx12 asm."""
+
+    # Work loop BB0_1 > deep loop BB0_2 (reads LDS) > tile-load loop BB0_3
+    # (TDM). BB0_4 reads LDS without TDM and stays out of the deep loop.
+    ASM = textwrap.dedent("""\
+        SymkTdmProbe_TmaLD_avg_f32:     ; @SymkTdmProbe_TmaLD_avg_f32
+            ds_load_b128 v[0:3], v9
+            s_wait_dscnt 0x0
+        .LBB0_1:                        ; =>This Loop Header: Depth=1
+            s_wait_kmcnt 0x0
+        .LBB0_2:                        ;   Parent Loop BB0_1 Depth=1
+                                        ; =>  This Loop Header: Depth=2
+            ds_load_b128 v[4:7], v9
+            ds_load_b128 v[8:11], v9 offset:512
+            s_wait_dscnt 0x1
+            s_wait_dscnt 0x0
+        .LBB0_3:                        ;   Parent Loop BB0_1 Depth=1
+                                        ;     Parent Loop BB0_2 Depth=2
+                                        ; =>    This Inner Loop Header: Depth=3
+            tensor_load_to_lds s[12:15], s[16:23]
+            s_cbranch_execnz .LBB0_3
+        ; %bb.4:                        ;   in Loop: Header=BB0_2 Depth=2
+            ds_load_b128 v[4:7], v9
+            s_wait_dscnt 0x0
+            ds_load_b128 v[4:7], v9 offset:512
+            s_wait_loadcnt_dscnt 0x100
+            scratch_load_b32 v1, off, off offset:4
+            ds_store_b128 v9, v[4:7]
+            ds_load_b128 v[4:7], v9 offset:1024
+            s_wait_dscnt 0x1
+            s_wait_dscnt 0x0
+            s_cbranch_scc1 .LBB0_2
+        ; %bb.5:                        ;   in Loop: Header=BB0_1 Depth=1
+            s_cbranch_scc1 .LBB0_1
+        .LBB0_4:                        ; =>This Inner Loop Header: Depth=1
+            ds_load_b128 v[4:7], v9
+            s_wait_dscnt 0x0
+            s_cbranch_scc1 .LBB0_4
+        .Lfunc_end0:
+        ; TotalNumSgprs: 107
+        ; NumVgprs: 123
+        ; ScratchSize: 20
+        ; Occupancy: 8
+        """)
+    KERNEL = "SymkTdmProbe_TmaLD_avg_f32"
+
+    def test_deep_loop_counts(self):
+        r = analyze_tdm_deep_loop(self.ASM, self.KERNEL)
+        # BB0_2 and BB0_3: not the work loop, not the non-TDM loop BB0_4.
+        self.assertEqual(r["region_loops"], 2)
+        self.assertEqual((r["tdm_loads"], r["tdm_loads_all"]), (1, 1))
+        self.assertEqual((r["lds_reads"], r["dscnt_waits"]), (5, 6))
+        # The first pair overlaps. Each later read is waited for alone; a store
+        # ahead of the last one is not a read in flight.
+        self.assertEqual((r["serialized"], r["drain_waits"]), (3, 4))
+        # Waiting for the first pair at once serializes it too.
+        asm = self.ASM.replace("    s_wait_dscnt 0x1\n", "", 1)
+        r = analyze_tdm_deep_loop(asm, self.KERNEL)
+        self.assertEqual((r["serialized"], r["drain_waits"]), (5, 4))
+        self.assertEqual(r["loop_scratch"], 1)
+        resources = (r["vgpr"], r["sgpr"], r["occupancy"], r["scratch"])
+        self.assertEqual(resources, (123, 107, 8, 20))
+        self.assertIsNone(analyze_tdm_deep_loop(self.ASM, "SomethingElse"))
+
+    def test_no_tdm_means_no_deep_loop(self):
+        asm = self.ASM.replace("tensor_load_to_lds", "s_nop 0 ;")
+        r = analyze_tdm_deep_loop(asm, self.KERNEL)
+        self.assertEqual((r["region_loops"], r["lds_reads"]), (0, 0))
+
+
+KERNEL_SYM = "_Z30ncclSymkDevKernel_AllGather_LL21ncclSymkDevWorkArgs4K"
+METRICS_ASM = textwrap.dedent(f"""\
+        .type	{KERNEL_SYM},@function
+    {KERNEL_SYM}:  ; @{KERNEL_SYM}
+        s_load_dwordx2 s[0:1], s[4:5], 0x0
+        ds_write_b32 v0, v1
+    .LBB0_1:                        ; =>This Inner Loop Header: Depth=1
+        s_load_dword s2, s[0:1], 0x8
+        ds_read_b32 v2, v0
+        global_load_dwordx4 v[4:7], v3, s[0:1]
+        STORES
+        s_cbranch_scc1 .LBB0_1
+    .Lfunc_end0:
+    ; TotalNumSgprs: 24
+    ; NumVgprs: 40
+    ; ScratchSize: 0
+    ; Occupancy: 8
+        .type	other,@function
+    amdhsa.kernels:
+      - .name:           {KERNEL_SYM}
+        .sgpr_spill_count: 2
+        .vgpr_spill_count: 0
+    """)
+
+
+class MetricsTest(unittest.TestCase):
+    """Pins kernel_metrics() and the kernel lookup on hand-written asm."""
+
+    def test_metrics(self):
+        store = "    global_store_dwordx4 v[8:9], v[4:7], off\n"
+        asm = METRICS_ASM.replace("    STORES\n", store * 8)
+        m, evidence = kernel_metrics(asm, KERNEL_SYM)
+        expect = dict(
+            loops=1, smem_loads=2, loop_smem_loads=1, lds_stores=1, lds_loads=1
+        )
+        expect.update(loop_lds_stores=0, loop_vmem_stores=8, store_loops=1, calls=0)
+        expect.update(
+            store_loop_max_vmem_loads=1, loop_store_drain_waits=0, tdm_loads=0
+        )
+        expect.update(vgpr=40, sgpr=24, occupancy=8, vgpr_spill=0, sgpr_spill=2)
+        self.assertEqual({k: m[k] for k in expect}, expect)
+        self.assertEqual(
+            evidence["store_loop_max_vmem_loads"], ["BB0_1: 8 stores, 1 loads"]
+        )
+        m, _ = kernel_metrics(asm.replace(store, "", 1), KERNEL_SYM)
+        self.assertEqual((m["store_loops"], m["store_loop_max_vmem_loads"]), (0, None))
+        self.assertEqual(kernel_metrics(asm, "absent"), (None, None))
+
+    def test_store_loop_needs_8_stores_of_its_own(self):
+        store = "    global_store_dwordx4 v[8:9], v[4:7], off\n"
+        load = "    global_load_dwordx4 v[4:7], v3, s[0:1]\n"
+        # BB0_1 keeps 4 stores, its child BB0_2 has 4 more and 5 loads: 8 in the
+        # nest, but no loop has 8 of its own, so there is no store loop.
+        inner = (
+            ".LBB0_2:                        ;   Parent Loop BB0_1 Depth=1\n"
+            "                                ; =>  This Inner Loop Header: Depth=2\n"
+            + store * 4
+            + load * 5
+            + "    s_cbranch_scc1 .LBB0_2\n"
+            "; %bb.3:                        ;   in Loop: Header=BB0_1 Depth=1\n"
+        )
+        asm = METRICS_ASM.replace("Inner Loop Header", "Loop Header")
+        m, _ = kernel_metrics(
+            asm.replace("    STORES\n", store * 4 + inner), KERNEL_SYM
+        )
+        self.assertEqual((m["loops"], m["loop_vmem_stores"]), (2, 8))
+        self.assertEqual((m["store_loops"], m["store_loop_max_vmem_loads"]), (0, None))
+        # With 8 stores in BB0_1, only its own load counts, not BB0_2's 5.
+        m, _ = kernel_metrics(
+            asm.replace("    STORES\n", store * 8 + inner), KERNEL_SYM
+        )
+        self.assertEqual((m["store_loops"], m["store_loop_max_vmem_loads"]), (1, 1))
+
+    def test_spills_come_from_the_kernel_entry(self):
+        asm = "\n  - .name:           other\n    .vgpr_spill_count: 9\n"
+        asm += "  - .name:           k\n    .sgpr_spill_count: 3\n"
+        asm += "    .vgpr_spill_count: 0\n"
+        self.assertEqual(_spills(asm, "k"), (0, 3))
+        self.assertIsNone(_spills(asm, "missing"))
+
+    def test_find_functions_by_name_or_glob(self):
+        self.assertEqual(function_name(KERNEL_SYM), "ncclSymkDevKernel_AllGather_LL")
+        self.assertEqual(function_name("SymkPeerPointerProbe"), "SymkPeerPointerProbe")
+        found = {"ncclSymkDevKernel_AllGather_LL": KERNEL_SYM}
+        self.assertEqual(
+            find_functions(METRICS_ASM, "ncclSymkDevKernel_AllGather_LL"), found
+        )
+        self.assertEqual(find_functions(METRICS_ASM, "*_All*"), found)
+        self.assertEqual(find_functions(METRICS_ASM, "ncclSymkDevKernel_AllGather"), {})
+
+
+class GoldenLogicTest(unittest.TestCase):
+    """Pins the checks, --update and the golden file format without a compiler."""
+
+    ENTRY = {
+        "name": "occ",
+        "tu": {"source": "k.cpp"},
+        "kernels": ["ncclSymkDevKernel_AllGather_*"],
+        "arches": ["gfx942"],
+        "checks": {"occupancy": "floor", "store_loops": {"max": 0}},
+    }
+
+    def run_check(self, golden=None, occupancy=8, update=False, stores=0):
+        tmp = tempfile.mkdtemp()
+        entry = dict(self.ENTRY, **({"golden": golden} if golden else {}))
+        g = isa_counts.Golden(os.path.join(tmp, "g.json"), [entry])
+        tc = isa_counts.Toolchain("default", "clang", None)
+        tc.key = "7.2"
+        runner = isa_counts.Runner(isa_counts.Tree(tmp), tmp, 1, (tc, tc))
+        asm = METRICS_ASM.replace("Occupancy: 8", f"Occupancy: {occupancy}")
+        store = "    global_store_dwordx4 v[8:9], v[4:7], off\n"
+        asm = asm.replace("    STORES\n", store * stores)
+        result = isa_counts.Result(g, entry, tc)
+        work = [("gfx942", [entry["tu"]], entry["kernels"])]
+        runner._check(
+            result,
+            work,
+            {(tc, "gfx942", os.path.join(tmp, "k.cpp")): (0, asm, "")},
+            update,
+        )
+        return result, entry
+
+    def test_policies(self):
+        self.assertEqual(
+            isa_counts.check("exact", 3, 3), (True, "== 3 (exact, golden)")
+        )
+        self.assertFalse(isa_counts.check("floor", 6, 7)[0])
+        self.assertTrue(isa_counts.check("ceiling", 6, 7)[0])
+        self.assertEqual(
+            isa_counts.check({"max": 0}, 2, None), (False, "<= 0 (max, fixed limit)")
+        )
+        self.assertFalse(isa_counts.check("exact", 3, None)[0])
+
+    def test_floor_failure_names_kernel_values_and_update_command(self):
+        golden = {
+            "7.2": {"gfx942": {"ncclSymkDevKernel_AllGather_LL": {"occupancy": 9}}}
+        }
+        result, _ = self.run_check(golden)
+        self.assertEqual(result.status, "fail")
+        self.assertIn(
+            "gfx942 (ROCm 7.2) ncclSymkDevKernel_AllGather_LL: occupancy = 8, ",
+            result.report(),
+        )
+        self.assertIn("expected >= 9 (floor, golden)", result.report())
+        self.assertRegex(
+            result.report(),
+            r"RCCL_BUILD_DIR=\S+ python3 \S+isa_counts.py --update \S+g.json",
+        )
+        self.assertEqual(self.run_check(golden, occupancy=10)[0].status, "ok")
+
+    def test_update_records_values_but_not_fixed_limits(self):
+        result, entry = self.run_check(update=True, stores=8)
+        self.assertEqual(
+            entry["golden"],
+            {"7.2": {"gfx942": {"ncclSymkDevKernel_AllGather_LL": {"occupancy": 8}}}},
+        )
+        self.assertIn(
+            "store_loops = 1, expected <= 0 (max, fixed limit)", result.report()
+        )
+
+    def test_store_loop_limit_without_a_store_loop_fails(self):
+        self.ENTRY = dict(self.ENTRY, checks={"store_loop_max_vmem_loads": {"max": 7}})
+        result, _ = self.run_check(stores=7)
+        self.assertEqual(result.status, "fail")
+        self.assertIn("store_loop_max_vmem_loads = None", result.report())
+        self.assertEqual(self.run_check(stores=8)[0].status, "ok")
+
+    def test_missing_golden(self):
+        self.assertIn("nothing recorded yet", self.run_check()[0].report())
+        other = {"10.2": {"gfx942": {}}}
+        result, _ = self.run_check(other)
+        self.assertEqual(result.status, "skip")
+        self.assertIn("no golden for ROCm 7.2", result.report())
+
+    def test_kernel_that_is_compiled_out_fails(self):
+        self.ENTRY = dict(
+            self.ENTRY, kernels=["ncclSymkDevKernel_ReduceScatter_TmaLD_*"]
+        )
+        result, _ = self.run_check({"7.2": {}})
+        self.assertIn("compiled out or renamed", result.report())
+
+    def test_matrix_and_format(self):
+        entry = dict(self.ENTRY, tu={"symk_gensrc": "rs_{ty}"}, kernels=["K_{ty}"])
+        entry["matrix"] = {"ty": ["f32", "f16"]}
+        self.assertEqual(
+            isa_counts.units(entry)[1], ([{"symk_gensrc": "rs_f16"}], ["K_f16"])
+        )
+        text = isa_counts.dump_json({"a": {"k": {"occupancy": 7}}, "l": [1, 2]})
+        self.assertEqual(
+            text, '{\n  "a": {\n    "k": {"occupancy": 7}\n  },\n  "l": [1, 2]\n}'
+        )
+
+    def test_validation(self):
+        for bad in (
+            {"occupancy": "max"},
+            {"occupancy": {"floor": 1}},
+            {"occupncy": "floor"},
+        ):
+            with self.subTest(checks=bad), self.assertRaises(ValueError):
+                isa_counts.Golden("x.json", [dict(self.ENTRY, checks=bad)])
+
+
+DEFAULT = isa_counts.toolchains()[0]
+TREE = isa_counts.Tree()
+
+
+class ToolchainTest(unittest.TestCase):
+    """Makes a run without a compiler or tree red: a fully skipped suite exits 0."""
+
+    @unittest.skipIf(ALLOW_SKIP, "RCCL_ISA_TEST_ALLOW_SKIP=1")
+    def test_hip_compiler_available(self):
+        msg = "no HIP compiler found: set ROCM_PATH or HIPCXX, or RCCL_ISA_TEST_ALLOW_SKIP=1"
+        self.assertIsNotNone(DEFAULT.hipcxx, msg)
+
+    @unittest.skipIf(ALLOW_SKIP, "RCCL_ISA_TEST_ALLOW_SKIP=1")
+    def test_hipified_tree_available(self):
+        self.assertIsNone(
+            TREE.missing(),
+            f"no configured, hipified tree under {TREE.build}: configure RCCL and build "
+            "hipify_all, or point RCCL_BUILD_DIR at a build that has one",
+        )
+
+    @unittest.skipIf(TREE.missing(), "no hipified tree")
+    def test_tdm_compiler_is_not_hipcxx(self):
+        """A bad RCCL_ISA_TDM_ROCM_PATH fails the TDM entries even with no HIPCXX."""
+        env = dict(os.environ, HIPCXX="/no", RCCL_ISA_TDM_ROCM_PATH="/no")
+        cmd = [sys.executable, __file__, "GuardTest.test_tdm_deep_loop_lds_overlap"]
+        out = subprocess.run(cmd, env=env, capture_output=True, text=True).stderr
+        self.assertRegex(out, r"(?s)no HIP compiler under /no\).*\nFAILED")
+
+
+class GuardTest(unittest.TestCase):
+    """One test per golden entry; compiles them all once, in parallel."""
+
+    @classmethod
+    def setUpClass(cls):
+        runner = isa_counts.Runner(TREE, os.environ.get("RCCL_ISA_TEST_KEEP_DIR"))
+        cls.results = {r.name: r for r in runner.run(isa_counts.golden_files([]))}
+        for r in cls.results.values():
+            for arch, kernels in r.metrics.items():
+                for name, m in kernels.items():
+                    metrics = isa_counts.format_metrics(m, list(r.entry["checks"]))
+                    print(f"{r.name} {arch} {name}: {metrics}")
+
+
+def _guard_test(name):
+    def test(self):
+        result = self.results[name]
+        if result.status == "skip":
+            self.skipTest(result.report())
+        if result.status == "fail":
+            self.fail(result.report())
+
+    return test
+
+
+for _golden in isa_counts.golden_files([]):
+    for _entry in _golden.entries:
+        setattr(GuardTest, f"test_{_entry['name']}", _guard_test(_entry["name"]))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

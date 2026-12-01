@@ -1,0 +1,551 @@
+#!/usr/bin/env python3
+"""Static kernel ISA counts, checked against golden files. See README.md.
+
+Compiles a TU device-only (-S) with the build's flags, measures each kernel with
+asm_metrics.kernel_metrics() and checks the metrics a golden entry selects.
+
+  isa_counts.py [GOLDEN.json | ENTRY ...] [--arch ARCH] [--update] [--json]
+  isa_counts.py --tu KIND:NAME --kernel GLOB --arch ARCH [--tdm]
+
+Environment (all optional):
+  RCCL_BUILD_DIR              configured build dir with hipify/ (default: <rccl>/build)
+  HIPCXX, ROCM_PATH           HIP compiler (default: $ROCM_PATH/bin/amdclang++)
+  RCCL_ISA_TDM_ROCM_PATH      ROCm for the "tdm" entries; no TDM there fails them
+  RCCL_ISA_TDM_REQUIRED=1     fail instead of skip the "tdm" entries without TDM
+  RCCL_ISA_TEST_KEEP_DIR      keep the generated sources and .s files here
+  RCCL_ISA_JOBS               parallel compiles (default: CPU count)
+"""
+
+from __future__ import annotations
+
+import argparse
+import itertools
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+import asm_metrics
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+RCCL_ROOT = os.path.dirname(os.path.dirname(HERE))
+GOLDEN_DIR = os.path.join(HERE, "goldens")
+# generate.py's GPU_TARGETS, as in a build for all three: gfx1250 adds the Tma* kernels.
+SYMK_GPU_TARGETS = "gfx942;gfx950;gfx1250"
+TDM_ARCH = "gfx1250"
+# The TDM_SUPPORTED test of src/device/tdm/tdmCopy.h, in a gfx1250 device pass.
+TDM_PROBE_SRC = """\
+#if !__has_include(<hip/amd_detail/amd_gfx1250_TDM.h>)
+#error "no hip/amd_detail/amd_gfx1250_TDM.h"
+#endif
+#if !__has_builtin(__builtin_amdgcn_tensor_load_to_lds)
+#error "no __builtin_amdgcn_tensor_load_to_lds"
+#endif
+"""
+TU_KINDS = ("source", "gensrc", "symk_gensrc")
+# Recorded per toolchain and arch by --update; the dict forms are fixed limits.
+POLICIES = {"exact": "==", "floor": ">=", "ceiling": "<=", "min": ">=", "max": "<="}
+TDM_REQUIRED = bool(os.environ.get("RCCL_ISA_TDM_ROCM_PATH")) or (
+    os.environ.get("RCCL_ISA_TDM_REQUIRED") == "1"
+)
+
+
+def find_hipcxx(rocm=None):
+    """A clang driver for -x hip, from `rocm` only if given. Not CXX: it is often g++."""
+    val = os.environ.get("HIPCXX")
+    if val and not rocm:
+        return shutil.which(val)
+    root = rocm or os.environ.get("ROCM_PATH", "/opt/rocm")
+    for cand in (
+        os.path.join(root, "bin", "amdclang++"),
+        os.path.join(root, "llvm", "bin", "clang++"),
+    ):
+        if os.access(cand, os.X_OK):
+            return cand
+    return None if rocm else shutil.which("amdclang++")
+
+
+def rocm_version(rocm):
+    """(major, minor, patch) from <rocm>/.info/version, as CMakeLists.txt reads it."""
+    try:
+        with open(os.path.join(rocm, ".info", "version")) as f:
+            m = re.match(r"(\d+)\.(\d+)\.(\d+)", f.read())
+    except OSError:
+        return None
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+class Toolchain:
+    """A HIP compiler and its ROCm. Goldens are kept per ROCm major.minor (`key`)."""
+
+    def __init__(self, name, hipcxx, rocm):
+        self.name, self.hipcxx, self.rocm = name, hipcxx, rocm
+        self.version = rocm_version(rocm) if rocm else None
+        self.key = "%d.%d" % self.version[:2] if self.version else None
+        self._no_tdm = {}
+
+    def command(self, arch, *args):
+        cmd = [self.hipcxx, "-x", "hip", f"--offload-arch={arch}"]
+        if self.rocm and os.path.isdir(os.path.join(self.rocm, "include", "hip")):
+            cmd.append(f"--rocm-path={self.rocm}")
+        return cmd + ["--offload-device-only", *args]
+
+    def tdm_missing(self, workdir):
+        """None if this compiler can build the gfx1250 TDM path, else the reason."""
+        if not self.hipcxx:
+            return f"no HIP compiler under {self.rocm}"
+        if workdir not in self._no_tdm:
+            src = os.path.join(workdir, "tdm_toolchain_probe.cpp")
+            with open(src, "w") as f:
+                f.write(TDM_PROBE_SRC)
+            cmd = self.command(TDM_ARCH, "-fsyntax-only", src)
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            out = (proc.stdout + proc.stderr).splitlines()
+            errors = [ln.split("error: ", 1)[1] for ln in out if "error: " in ln]
+            reason = "; ".join(errors[:2]) or "TDM probe failed"
+            self._no_tdm[workdir] = None if proc.returncode == 0 else reason
+        no = self._no_tdm[workdir]
+        return no and f"{self.hipcxx}: {no}"
+
+
+def toolchains():
+    """(default, tdm): RCCL_ISA_TDM_ROCM_PATH's compiler, or the default one."""
+    rocm = os.environ.get("ROCM_PATH", "/opt/rocm")
+    default = Toolchain("default", find_hipcxx(), rocm)
+    tdm_rocm = os.environ.get("RCCL_ISA_TDM_ROCM_PATH")
+    tdm = Toolchain("tdm", find_hipcxx(tdm_rocm), tdm_rocm) if tdm_rocm else default
+    return default, tdm
+
+
+class Tree:
+    """A configured, hipified RCCL build dir and the device flags it was configured with."""
+
+    def __init__(self, build=None):
+        self.build = build or os.environ.get("RCCL_BUILD_DIR")
+        self.build = self.build or os.path.join(RCCL_ROOT, "build")
+        src = os.path.join(self.build, "hipify", "src")
+        self.gensrc = os.path.join(self.build, "hipify", "gensrc")
+        # hipify/src/include first: build/include/nccl_device/ is a copy that only
+        # copy_nccl_device_headers refreshes.
+        sub = ("include", "include/nccl_device", "include/plugin", "", "device")
+        self.includes = [os.path.join(src, d) for d in sub]
+        self.includes += [self.gensrc, os.path.join(self.build, "include")]
+        # dl_add_fat_object's flags with Release optimization, one per line, written by
+        # the RCCL configure (cmake/DeviceLinker.cmake).
+        self.flags_file = os.path.join(
+            self.build, "device_build", "fat_object_flags.txt"
+        )
+        self.source = RCCL_ROOT
+        try:
+            with open(os.path.join(self.build, "CMakeCache.txt")) as f:
+                m = re.search(r"^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$", f.read(), re.M)
+            self.source = m.group(1) if m else RCCL_ROOT
+        except OSError:
+            pass
+        # The symmetric kernels' generator of the tree this build was configured from.
+        self.symk_generate = os.path.join(
+            self.source, "src", "device", "symmetric", "generate.py"
+        )
+        self.required = [
+            os.path.join(src, "include", "nccl_device.h"),
+            os.path.join(src, "device", "symmetric", "reduce_scatter.h"),
+            os.path.join(self.gensrc, "device_table.h"),
+            os.path.join(self.build, "include", "nccl.h"),
+            self.flags_file,
+        ]
+
+    def missing(self):
+        return next((p for p in self.required if not os.path.isfile(p)), None)
+
+    def flags(self, toolchain):
+        """The configure's flags with ROCM_VERSION as CMake would define it for `toolchain`."""
+        with open(self.flags_file) as f:
+            flags = [ln for ln in f.read().splitlines() if ln]
+        if toolchain.version:
+            flags = [f for f in flags if not f.startswith("-DROCM_VERSION=")]
+            flags.append("-DROCM_VERSION=%d%02d%02d" % toolchain.version)
+        return flags + [f"-I{d}" for d in self.includes]
+
+
+class Golden:
+    """A golden file: {"entries": [entry, ...]}. See README.md for the entry keys."""
+
+    def __init__(self, path, entries=None):
+        self.path = path
+        if entries is None:
+            with open(path) as f:
+                self.data = json.load(f)
+        else:
+            self.data = {"entries": entries}
+        self.entries = self.data["entries"]
+        for e in self.entries:
+            _validate(e, path)
+
+    def save(self):
+        """Rewrite the file canonically; returns True if it changed."""
+        text = dump_json(self.data) + "\n"
+        with open(self.path) as f:
+            if f.read() == text:
+                return False
+        with open(self.path, "w") as f:
+            f.write(text)
+        return True
+
+
+def _validate(entry, path):
+    where = f"{path}: entry {entry.get('name')!r}"
+    for key in ("name", "tu", "kernels", "arches", "checks"):
+        if key not in entry:
+            raise ValueError(f"{where}: no {key!r}")
+    for tu in entry["tu"] if isinstance(entry["tu"], list) else [entry["tu"]]:
+        if len(tu) != 1 or next(iter(tu)) not in TU_KINDS:
+            raise ValueError(f"{where}: a tu is one of {TU_KINDS}")
+    for metric, policy in entry["checks"].items():
+        if metric not in asm_metrics.METRICS:
+            raise ValueError(f"{where}: unknown metric {metric!r}")
+        op = next(iter(policy)) if isinstance(policy, dict) else policy
+        if op not in POLICIES or isinstance(policy, dict) != (op in ("min", "max")):
+            raise ValueError(f"{where}: bad policy {policy!r} for {metric}")
+
+
+def dump_json(value, indent=0):
+    """JSON with every list or dict of scalars on one line, so a kernel is a line."""
+    items = value.values() if isinstance(value, dict) else value
+    if not isinstance(value, (dict, list)) or not any(
+        isinstance(x, (dict, list)) for x in items
+    ):
+        return json.dumps(value)
+    pad = "  " * (indent + 1)
+    if isinstance(value, dict):
+        lines = [
+            f"{pad}{json.dumps(k)}: {dump_json(v, indent + 1)}"
+            for k, v in value.items()
+        ]
+        return "{\n" + ",\n".join(lines) + "\n" + "  " * indent + "}"
+    lines = [pad + dump_json(v, indent + 1) for v in value]
+    return "[\n" + ",\n".join(lines) + "\n" + "  " * indent + "]"
+
+
+def units(entry):
+    """[([tu, ...], kernel globs)], one per combination of the entry's "matrix" values."""
+    matrix = entry.get("matrix", {})
+    tus = entry["tu"] if isinstance(entry["tu"], list) else [entry["tu"]]
+    out = []
+    for values in itertools.product(*matrix.values()):
+        sub = dict(zip(matrix, values))
+        unit_tus = [{k: v.format(**sub) for k, v in tu.items()} for tu in tus]
+        out.append((unit_tus, [k.format(**sub) for k in entry["kernels"]]))
+    return out
+
+
+def check(policy, actual, recorded):
+    """(passed, expectation text) for one metric."""
+    if isinstance(policy, dict):
+        (name, limit), how = next(iter(policy.items())), "fixed limit"
+    else:
+        name, limit, how = policy, recorded, "golden"
+    op = POLICIES[name]
+    if actual is None or limit is None:
+        return False, f"{op} {limit} ({name}, {how}); not measured or not recorded"
+    passed = {"==": actual == limit, ">=": actual >= limit, "<=": actual <= limit}[op]
+    return passed, f"{op} {limit} ({name}, {how})"
+
+
+def _sample(lines, limit=6):
+    more = "\n      ..." if len(lines) > limit else ""
+    return "".join(f"\n      {ln}" for ln in lines[:limit]) + more
+
+
+class Result:
+    """What one entry measured: status 'ok', 'fail' or 'skip', with messages."""
+
+    def __init__(self, golden, entry, toolchain):
+        self.golden, self.entry, self.toolchain = golden, entry, toolchain
+        self.name = entry["name"]
+        self.status, self.messages, self.metrics = "ok", [], {}
+        self.update_command = None
+
+    def add(self, status, message):
+        if status == "fail" or self.status == "ok":
+            self.status = status
+        self.messages.append(message)
+
+    def report(self):
+        text = "\n".join(self.messages)
+        if self.status == "fail" and self.entry.get("about"):
+            text += f"\nWhy {self.name} is checked: {self.entry['about']}"
+            text += f"\nIts checks and fixed limits are in {self.golden.path}."
+        if self.status == "fail" and self.update_command:
+            text += "\nIf the golden values moved on purpose, update them and commit the diff:"
+            text += f"\n  {self.update_command}"
+        return text
+
+
+class Runner:
+    """Compiles and checks golden entries for one build dir."""
+
+    def __init__(self, tree=None, workdir=None, jobs=None, toolchain_pair=None):
+        self.tree = tree or Tree()
+        self.default, self.tdm = toolchain_pair or toolchains()
+        self.workdir = workdir
+        self.jobs = jobs or int(os.environ.get("RCCL_ISA_JOBS") or os.cpu_count() or 4)
+
+    def regenerate_command(self, result):
+        env = f"RCCL_BUILD_DIR={self.tree.build} "
+        if result.toolchain is self.tdm and self.tdm is not self.default:
+            env += f"RCCL_ISA_TDM_ROCM_PATH={self.tdm.rocm} "
+        script = os.path.join(HERE, "isa_counts.py")
+        return f"{env}python3 {script} --update {result.golden.path}"
+
+    def _blocked(self, entry, tc):
+        """(status, reason) if `entry` cannot be compiled here, else None."""
+        missing = self.tree.missing()
+        if missing:
+            return (
+                "skip",
+                f"no configured, hipified tree under {self.tree.build} ({missing})",
+            )
+        if entry.get("toolchain") == "tdm":
+            no_tdm = tc.tdm_missing(self.workdir)
+            if no_tdm:
+                msg = (
+                    f"no TDM toolchain for {TDM_ARCH} ({no_tdm}), so Tma* compiles to LD: "
+                    "set RCCL_ISA_TDM_ROCM_PATH to a ROCm with amd_gfx1250_TDM.h"
+                )
+                return ("fail" if TDM_REQUIRED else "skip"), msg
+        elif not tc.hipcxx:
+            return "skip", "no HIP compiler: set ROCM_PATH or HIPCXX"
+        return None
+
+    def _source(self, golden, tu):
+        kind, name = next(iter(tu.items()))
+        if kind == "source":
+            return os.path.join(os.path.dirname(golden.path), name)
+        if kind == "gensrc":
+            return os.path.join(self.tree.gensrc, name)
+        return os.path.join(self._symk_dir(), name + ".cpp")
+
+    def _symk_dir(self):
+        return os.path.join(self.workdir, "symk_gensrc")
+
+    def _compile(self, job):
+        tc, arch, src = job
+        out = os.path.join(self.workdir, tc.name, arch, os.path.basename(src) + ".s")
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        cmd = tc.command(arch, "-S", *self.tree.flags(tc), "-o", out, src)
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        asm = ""
+        if proc.returncode == 0:
+            with open(out) as f:
+                asm = f.read()
+        return proc.returncode, asm, " ".join(cmd) + "\n" + proc.stdout + proc.stderr
+
+    def run(self, goldens, arches=None, update=False):
+        """[Result] per entry of `goldens`; with `update`, rewrites the recorded values."""
+        if self.workdir is None:
+            with tempfile.TemporaryDirectory() as tmp:
+                self.workdir = tmp
+                try:
+                    return self.run(goldens, arches, update)
+                finally:
+                    self.workdir = None
+        os.makedirs(self.workdir, exist_ok=True)
+        plans, jobs = [], {}
+        for golden in goldens:
+            for entry in golden.entries:
+                tc = self.tdm if entry.get("toolchain") == "tdm" else self.default
+                result = Result(golden, entry, tc)
+                todo = [a for a in entry["arches"] if not arches or a in arches]
+                if not todo:
+                    continue
+                blocked = self._blocked(entry, tc)
+                if blocked:
+                    result.add(*blocked)
+                    todo = []
+                work = [(a, tus, ks) for a in todo for tus, ks in units(entry)]
+                for arch, tus, _ in work:
+                    for tu in tus:
+                        jobs[(tc, arch, self._source(golden, tu))] = None
+                plans.append((result, work))
+        if any(os.path.dirname(src) == self._symk_dir() for _, _, src in jobs):
+            gen = [sys.executable, self.tree.symk_generate, self._symk_dir()]
+            subprocess.run(gen + [SYMK_GPU_TARGETS], check=True, capture_output=True)
+        with ThreadPoolExecutor(self.jobs) as pool:
+            jobs = dict(zip(jobs, pool.map(self._compile, jobs)))
+        for result, work in plans:
+            self._check(result, work, jobs, update)
+        return [result for result, _ in plans]
+
+    def _check(self, result, work, compiled, update):
+        entry, tc = result.entry, result.toolchain
+        recorded = [m for m, p in entry["checks"].items() if isinstance(p, str)]
+        golden = entry.get("golden", {})
+        section = golden.get(tc.key)
+        record = f"record with:\n  {self.regenerate_command(result)}"
+        if recorded and work and (tc.key is None or not (golden or update)):
+            why = "nothing recorded yet"
+            if tc.key is None:
+                why = f"cannot tell the ROCm version of {tc.hipcxx}: set ROCM_PATH"
+            result.add("fail", f"{why}; {record}")
+            return
+        if recorded and work and section is None and not update:
+            checks = ", ".join(recorded)
+            result.add(
+                "skip",
+                f"no golden for ROCm {tc.key}, so {checks} not checked; {record}",
+            )
+        new = {}
+        for arch, tus, kernels in work:
+            asms = []
+            for tu in tus:
+                rc, asm, log = compiled[(tc, arch, self._source(result.golden, tu))]
+                if rc:
+                    result.add("fail", f"{arch}: {tu} failed to compile:\n{log}")
+                asms.append(asm)
+            for spec in kernels:
+                found = {}
+                for asm in reversed(asms):
+                    found.update(
+                        {
+                            n: (asm, s)
+                            for n, s in asm_metrics.find_functions(asm, spec).items()
+                        }
+                    )
+                if not found and all(asms):
+                    msg = f"{arch}: no function matches {spec!r} in {tus}; compiled out or renamed?"
+                    result.add("fail", msg)
+                for name, (asm, sym) in sorted(found.items()):
+                    m, evidence = asm_metrics.kernel_metrics(asm, sym)
+                    result.metrics.setdefault(arch, {})[name] = m
+                    new.setdefault(arch, {})[name] = {k: m[k] for k in recorded}
+                    gold = (section or {}).get(arch, {}).get(name, {})
+                    for metric, policy in entry["checks"].items():
+                        if isinstance(policy, str) and (update or section is None):
+                            continue
+                        ok, want = check(policy, m[metric], gold.get(metric))
+                        if not ok:
+                            self._fail(
+                                result, arch, name, metric, m[metric], want, evidence
+                            )
+        if update and recorded and new and tc.key:
+            new = {arch: dict(sorted(kernels.items())) for arch, kernels in new.items()}
+            entry.setdefault("golden", {}).setdefault(tc.key, {}).update(new)
+            entry["golden"] = dict(sorted(entry["golden"].items(), key=_version_order))
+            entry["golden"][tc.key] = dict(sorted(entry["golden"][tc.key].items()))
+
+    def _fail(self, result, arch, kernel, metric, actual, want, evidence):
+        rocm = f"ROCm {result.toolchain.key}"
+        msg = f"{arch} ({rocm}) {kernel}: {metric} = {actual}, expected {want}"
+        msg += _sample(evidence.get(metric, []))
+        if "golden" in want:
+            result.update_command = self.regenerate_command(result)
+        result.add("fail", msg)
+
+
+def _version_order(item):
+    return tuple(int(x) if x.isdigit() else 0 for x in item[0].split("."))
+
+
+def golden_files(names):
+    """Golden objects for paths or entry names (default: every file in goldens/)."""
+    files = sorted(os.listdir(GOLDEN_DIR)) if os.path.isdir(GOLDEN_DIR) else []
+    all_paths = [os.path.join(GOLDEN_DIR, f) for f in files if f.endswith(".json")]
+    paths = [n for n in names if n.endswith(".json")] or all_paths
+    goldens = [Golden(p) for p in paths]
+    seen = [e["name"] for g in goldens for e in g.entries]
+    if len(seen) != len(set(seen)):
+        raise ValueError(f"entry names must be unique: {sorted(seen)}")
+    wanted = [n for n in names if not n.endswith(".json")]
+    if wanted:
+        for g in goldens:
+            g.entries = [e for e in g.entries if e["name"] in wanted]
+        if not any(g.entries for g in goldens):
+            raise SystemExit(f"no entry named {', '.join(wanted)}")
+    return goldens
+
+
+def measure(tu, kernels, arch, toolchain="default", build=None):
+    """{kernel name: metrics} for globs `kernels` in `tu` (e.g. {"symk_gensrc": "..."})."""
+    entry = {
+        "name": "measure",
+        "tu": tu,
+        "kernels": kernels,
+        "arches": [arch],
+        "checks": {},
+    }
+    if toolchain == "tdm":
+        entry["toolchain"] = "tdm"
+    (result,) = Runner(Tree(build)).run([Golden("<measure>", [entry])])
+    if result.status == "fail":
+        raise RuntimeError("\n".join(result.messages))
+    return result.metrics.get(arch, {})
+
+
+def format_metrics(metrics, keys=None):
+    keys = keys or [k for k, v in metrics.items() if v]
+    return " ".join(f"{k}={metrics[k]}" for k in keys)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawTextHelpFormatter
+    )
+    p.add_argument(
+        "goldens", nargs="*", help="golden files or entry names (default: all)"
+    )
+    p.add_argument("--arch", action="append", help="only these arches (repeatable)")
+    p.add_argument("--update", action="store_true", help="record the measured values")
+    p.add_argument("--build-dir", help="RCCL build dir (default: $RCCL_BUILD_DIR)")
+    p.add_argument(
+        "--jobs", type=int, help="parallel compiles (default: $RCCL_ISA_JOBS)"
+    )
+    p.add_argument("--json", action="store_true", help="print all metrics as JSON")
+    p.add_argument(
+        "--tu", help="measure one TU: source:PATH, gensrc:NAME or symk_gensrc:NAME"
+    )
+    p.add_argument("--kernel", action="append", help="kernel name glob for --tu")
+    p.add_argument(
+        "--tdm", action="store_true", help="compile --tu with the TDM toolchain"
+    )
+    args = p.parse_args(argv)
+    runner = Runner(
+        Tree(args.build_dir), os.environ.get("RCCL_ISA_TEST_KEEP_DIR"), args.jobs
+    )
+    if args.tu:
+        kind, _, name = args.tu.partition(":")
+        if kind == "source":
+            name = os.path.abspath(name)
+        entry = {"name": "adhoc", "tu": {kind: name}, "kernels": args.kernel or ["*"]}
+        entry.update(arches=args.arch or [TDM_ARCH], checks={})
+        entry.update({"toolchain": "tdm"} if args.tdm else {})
+        goldens = [Golden("<--tu>", [entry])]
+    else:
+        goldens = golden_files(args.goldens)
+    results = runner.run(goldens, args.arch, args.update)
+    if args.json:
+        print(dump_json({r.name: r.metrics for r in results}))
+    failed = False
+    for r in results:
+        rocm = f"ROCm {r.toolchain.key}, {r.toolchain.name} toolchain"
+        print(f"== {r.name} ({rocm}): {r.status.upper()}")
+        keys = list(r.entry["checks"]) if not args.tu else None
+        for arch, kernels in r.metrics.items():
+            for name, m in kernels.items():
+                if not args.json:
+                    print(f"  {arch} {name}: {format_metrics(m, keys)}")
+        if r.messages:
+            print("  " + r.report().replace("\n", "\n  "))
+        failed |= r.status == "fail"
+    if args.update:
+        for g in goldens:
+            if os.path.isfile(g.path) and g.save():
+                print(f"updated {g.path}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
