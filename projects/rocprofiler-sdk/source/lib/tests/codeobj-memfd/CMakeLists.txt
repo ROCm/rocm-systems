@@ -30,8 +30,9 @@ target_include_directories(rcmf-c-header-test PRIVATE ${RCMF_PUBLIC_INCLUDE}
 target_compile_options(rcmf-c-header-test PRIVATE -Wall -Wextra -Werror)
 set_target_properties(rcmf-c-header-test PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 
-add_executable(codeobj-memfd-reader-tests reader_test.cpp
-                                          $<TARGET_OBJECTS:rcmf-test-xxh64>)
+add_executable(
+    codeobj-memfd-reader-tests reader_test.cpp ${RCMF_FIXTURE_INCLUDE}/verify.cpp
+                               $<TARGET_OBJECTS:rcmf-test-xxh64>)
 target_include_directories(
     codeobj-memfd-reader-tests
     PRIVATE ${RCMF_FIXTURE_INCLUDE} ${RCMF_PUBLIC_INCLUDE} ${RCMF_WIRE_INCLUDE}
