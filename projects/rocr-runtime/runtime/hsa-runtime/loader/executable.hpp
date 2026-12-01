@@ -638,7 +638,7 @@ public:
   hsa_status_t LoadCodeObject(hsa_agent_t agent, hsa_code_object_t code_object,
                               size_t code_object_size, const char* options, const std::string& uri,
                               hsa_loaded_code_object_t* loaded_code_object, void* load_address,
-                              size_t load_limit) override;
+                              size_t load_limit, int file_fd) override;
 
   hsa_status_t Freeze(const char *options) override;
 

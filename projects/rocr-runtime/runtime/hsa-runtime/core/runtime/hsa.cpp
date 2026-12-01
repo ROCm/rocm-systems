@@ -1781,7 +1781,8 @@ hsa_status_t hsa_executable_load_program_code_object(hsa_executable_t executable
 
   hsa_code_object_t code_object = {reinterpret_cast<uint64_t>(reader->GetCodeObjectMemory())};
   return exec->LoadCodeObject({0}, code_object, reader->GetCodeObjectSize(), options,
-                              reader->GetUri(), loaded_code_object);
+                              reader->GetUri(), loaded_code_object, nullptr, 0,
+                              reader->GetFileDescriptor());
   CATCH;
 }
 
@@ -1806,7 +1807,8 @@ hsa_status_t hsa_executable_load_agent_code_object(hsa_executable_t executable, 
   // Pass the reader's size, as the program-scope entry point above does, so the
   // loader bounds the ELF rather than rediscovering its extent from the mapping.
   return exec->LoadCodeObject(agent, code_object, reader->GetCodeObjectSize(), options,
-                              reader->GetUri(), loaded_code_object);
+                              reader->GetUri(), loaded_code_object, nullptr, 0,
+                              reader->GetFileDescriptor());
   CATCH;
 }
 
