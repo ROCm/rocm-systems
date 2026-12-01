@@ -7,18 +7,24 @@
 #define RJ_LOG_GROUPS 0x3
 #include "util/log.h"
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstdlib>
 #include <string>
 
 namespace {
 
-std::string capture_vm_cp_output() {
-  testing::internal::CaptureStderr();
+void emit_vm_cp_output() {
   util::Logger::vm("vm-variadic");
   util::Logger::vm([](auto &os) { os << "vm-lambda"; });
   util::Logger::cp("cp-variadic");
   util::Logger::cp([](auto &os) { os << "cp-lambda"; });
+}
+
+std::string capture_vm_cp_output() {
+  testing::internal::CaptureStderr();
+  emit_vm_cp_output();
   return testing::internal::GetCapturedStderr();
 }
 
@@ -120,6 +126,23 @@ TEST_F(LoggerRuntimeTest, RespectsCompileTimeUpperBoundForGroups) {
   util::Logger::driver("drv");
   util::Logger::driver([](auto &os) { os << "drv"; });
   EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+}
+
+// Logger reads RJ_LOG and RJ_LOG_GROUPS once per process, so this runs in a
+// re-executed child where nothing has touched Logger before the env is set.
+TEST(LoggerEnvTest, DocumentedEnvSelectsCpAndSuppressesVm) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(
+      {
+        setenv("RJ_LOG", "info", 1);
+        setenv("RJ_LOG_GROUPS", "CP", 1);
+        emit_vm_cp_output();
+        std::exit(0);
+      },
+      testing::ExitedWithCode(0),
+      testing::AllOf(testing::HasSubstr("[rj log CP] cp-variadic\n"),
+                     testing::HasSubstr("[rj log CP] cp-lambda\n"),
+                     testing::Not(testing::HasSubstr("[rj log VM]"))));
 }
 
 } // namespace

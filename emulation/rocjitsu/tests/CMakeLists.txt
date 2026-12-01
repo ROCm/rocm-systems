@@ -1563,7 +1563,7 @@ rj_add_gtest_tests(waitcheck_target_test)
 add_executable(rj_log_test log_test.cpp)
 target_link_libraries(
     rj_log_test
-    PRIVATE util Threads::Threads GTest::gtest_main
+    PRIVATE util Threads::Threads GTest::gmock GTest::gtest_main
 )
 rj_configure_target(rj_log_test WARNINGS)
 rj_add_gtest_tests(rj_log_test)
