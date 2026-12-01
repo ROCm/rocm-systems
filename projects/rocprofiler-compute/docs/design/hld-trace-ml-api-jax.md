@@ -54,13 +54,13 @@
     nesting into a many-to-many join.
 - **Native `Execute` hook.** Hooking `Execute` would open a range around the
   compiled module that launches the kernels. We do not use it:
-  - `Execute` does not know the Python function or caller `file:line`. It
-    cannot link kernels to `jax.jit.<fn>` without another channel from the
-    Python call.
+  - The HLO module name does encode the function (`jit_train_step`). What
+    `Execute` does not have is the caller's Python `file:line`.
   - When the Python wrapper already has a range open, kernels inherit that
     marker's `Correlation_ID`. A nested native range becomes current, so
     kernels inherit `Execute`'s id instead. The join then attaches to the
     module, not `jax.jit.<fn>`.
+  - It stays a later-phase option if the Python wrap misses a launch path.
 
 ## Design
 
@@ -78,6 +78,9 @@
     `Execute`.
   - rocprofiler-compute emits one marker for that `Execute`. If an inner
     wrapper still runs while that range is open, it does not open another.
+  - The "range already open" flag is thread-local. Push and pop of the range,
+    and clearing that flag, happen in `try` / `finally` so an exception still
+    balances the marker.
 - `Execute` runs inside the range, so same-thread kernels join to that marker.
 
 ### At a glance
@@ -109,8 +112,9 @@
   - Calling it always goes through `PjitFunction.__call__`, so replacing
     that one method wraps every jitted function. The object JAX returns
     is still a `PjitFunction`.
-  - The deprecated `pjit` alias returns the same type, so those calls
-    show as `jax.jit.<fn>`.
+  - `jax.experimental.pjit.pjit` (deprecated since JAX 0.8.0 in favor of
+    `jax.jit`) returns the same type, so those calls show as
+    `jax.jit.<fn>`.
   - Each outer call opens `jax.jit.<fn>`, runs the executable, and closes
     the range when the callable returns.
   - A direct call to an inner jitted function is its own outer call, so it
@@ -120,6 +124,9 @@
   - `pmap` maps `fn` over devices. `shard_map` runs `fn` on a mesh.
   - Each outer call opens `jax.pmap.<fn>` or `jax.shard_map.<fn>`, runs the
     executable, and closes the range when the callable returns.
+  - Without that factory wrap, `pmap` still enters an internal
+    `PjitFunction` (`_fun`) and the marker is `jax.jit._fun`, not
+    `jax.pmap.<fn>`.
 - Primitive wrap: `inject_roctx` wraps `jax.extend.core.Primitive`, not
   `jax.numpy`.
   - If a JAX range is already open, do not open another; run the original
@@ -134,12 +141,14 @@
 - JAX dispatch is asynchronous: the callable returns before the GPU finishes
   ([Asynchronous dispatch](https://docs.jax.dev/en/latest/async_dispatch.html)).
   - The range encloses the host-side launch enqueue, not GPU completion.
-  - Same-thread enqueues inherit the marker's correlation id. An enqueue on
-    another thread does not. JAX kernels launched on a worker thread are not
-    attributed to the originating region.
+  - Same-thread enqueues inherit the marker's correlation id at enqueue
+    time, even if the range has already closed when the GPU later runs.
+    An enqueue on another thread does not. JAX kernels launched on a worker
+    thread are not attributed to the originating region.
   - `GUID` is the rocprofiler-sdk database/import identifier
     ([rocpd schema](https://github.com/ROCm/rocm-systems/blob/develop/projects/rocprofiler-sdk/source/lib/python/rocpd/README.md)).
-    All marker and kernel rows from that instance share it.
+    All marker and kernel rows from that instance share it. Analyze
+    renames on-disk `Correlation_Id` to `Correlation_ID` before the join.
   - The join is `Correlation_ID` + `GUID` so a colliding `Correlation_ID`
     from another instance does not match.
 
@@ -171,6 +180,10 @@ rocprofv3 kernel trace :  gemm_fusion_dot_general_0   Correlation_Id = C
   executable with no per-op Python call, so one marker names the function and
   several kernels sit directly under it. Eager JAX is one primitive per
   `Execute`, closer to Triton's one-launch marker.
+- Torch publishes a launcher thread id (`ltid`) on worker-thread markers.
+  Analyze attaches those marker trees to the launcher, so kernels joined
+  to the worker markers land under the originating region. JAX markers
+  leave `ltid` unset (`n/a`). That attach path is a gap for JAX.
 
 ### Analyze display
 
@@ -235,7 +248,8 @@ jax.jit.train_step jax_workload.py:13 (calls: N, dispatches: M, total: T)
     work under the region, it is skipped.
   - Kernels launched by that call appear under that marker, with the caller
     `file:line` and the call's dispatch count and GPU time.
-- Unit tests cover the jit, primitive, pmap, and shard_map wraps without a
+- Unit tests cover the jit, primitive, pmap, and shard_map wraps, the
+  thread-local nested skip, and balanced push/pop on exceptions, without a
   GPU workload.
 - **Security.** Same in-process `inject_roctx` injector as the other backends.
   Analysis reads the trace files the workload produced.
@@ -249,9 +263,15 @@ Limitations:
   launch. Other JAX or XLA paths may still enqueue kernels without a
   `jax.*` marker; those cases need to be confirmed on real traces.
 - JAX kernels launched on a worker thread are not attributed to the
-  originating region.
+  originating region. Torch attaches worker-thread markers, and thereby
+  their kernels, using `ltid`. JAX does not publish `ltid`, so that
+  attach is a gap.
 - Auto-tuning and non-deterministic workloads cause pass-marker mismatches
   in multi-pass collection.
+- AOT `jit(f).lower(...).compile()` is `jax._src.stages.Compiled`, not a
+  `PjitFunction`. That call is not wrapped.
+- Host callbacks, HIP-graph (command buffer) launches, and multi-process
+  `jax.distributed` (one `GUID` per process) are out of scope.
 - GPU tests do not assert `jax.pmap` / `jax.shard_map` markers. Those calls
   launch on worker threads, so the kernels are not attributed to the
   originating region. Without any GPU work under the region, it is skipped.
