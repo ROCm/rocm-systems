@@ -121,7 +121,7 @@ System Speed-of-Light:
     unit: Percent
 Memory chart:
   Wavefront Occupancy:
-    plain: Percentage of the maximum wavefronts per CU that are resident on active CUs, averaged over GPU-active cycles.
+    plain: Percentage of the maximum wavefronts on all CUs that are resident, averaged over GPU-active cycles.
     rst: Resident :ref:`wavefronts <desc-wavefront>` per active :doc:`CU <compute-unit>`, averaged over GPU-active cycles, as a percent of the maximum wavefronts per CU.
     unit: Percent
   VGPRs:
@@ -136,10 +136,10 @@ Memory chart:
     plain: 'The number of bytes of LDS memory (or, shared memory) allocated per workgroup. Note: This may also be larger than what was requested at compile time due to both allocation granularity and dynamic per-dispatch LDS allocations.'
     rst: 'The number of bytes of :ref:`LDS <desc-lds>` memory (or, shared memory) allocated per :ref:`workgroup <desc-workgroup>`. Note: This may also be larger than what was requested at compile time due to both allocation granularity and dynamic per-dispatch LDS allocations.'
     unit: Bytes per Workgroup
-  Scratch Allocation per Wave:
-    plain: 'The amount of scratch memory requested per wavefront, in KB: the scratch bytes requested per work-item multiplied by the wavefront size. Scratch memory is used for stack memory on the accelerator, as well as for register spills and restores.'
-    rst: 'The amount of scratch memory requested per :ref:`wavefront <desc-wavefront>`, in KB: the scratch bytes requested per :ref:`work-item <desc-work-item>` multiplied by the wavefront size. Scratch memory is used for stack memory on the accelerator, as well as for register spills and restores.'
-    unit: KB per Wavefront
+  Scratch Allocation:
+    plain: The number of bytes of scratch memory per work-item. Scratch memory holds the stack and register spills.
+    rst: The number of bytes of scratch memory per work-item. Scratch memory holds the stack and register spills.
+    unit: Bytes per Work-item
   Workgroups per CU:
     plain: The number of workgroups in the launch divided by the number of active CUs.
     rst: The number of :ref:`workgroups <desc-workgroup>` in the launch divided by the number of active :doc:`CUs <compute-unit>`.
@@ -232,6 +232,10 @@ Memory chart:
     plain: The number of bytes per second sent by the L2 over the Infinity Fabric interface by write and atomic operations. Infinity Fabric considers a request atomic only if it targets non-write-cacheable memory, for example, fine-grained or uncached memory allocations.
     rst: The number of bytes sent by the L2 over the :ref:`Infinity Fabric interface <l2-fabric>` by write and atomic operations per unit time.
     unit: GB/s
+  AGPRs:
+    plain: 'The number of accumulation vector general-purpose registers (AGPRs) allocated for the kernel. Note: this may not exactly match the number of AGPRs requested by the compiler due to allocation granularity.'
+    rst: 'The number of accumulation vector general-purpose registers (AGPRs) allocated for the kernel. Note: this may not exactly match the number of AGPRs requested by the compiler due to allocation granularity.'
+    unit: Registers
 Roofline Performance Rates:
   L2 Cache Bandwidth:
     plain: The number of bytes per second transferred across the vL1D-L2 interface by VMEM instructions. The number of bytes is the number of cache lines requested times the cache line size; a partial request counts as a full cache line.

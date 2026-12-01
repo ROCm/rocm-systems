@@ -242,23 +242,23 @@ Memory chart - LDS (Local Data Share):
   LDS Load Instructions:
     plain: Number of LDS load instructions processed by TXA.
     rst: Number of LDS load instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Instructions per Normalization Unit
   LDS Store Instructions:
     plain: Number of LDS store instructions processed by TXA.
     rst: Number of LDS store instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Instructions per Normalization Unit
   LDS Atomics Instructions:
     plain: Number of LDS atomic instructions processed by TXA.
     rst: Number of LDS atomic instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Instructions per Normalization Unit
   TXA Async Load Instruction:
     plain: Number of async load instructions processed by TXA.
     rst: Number of async load instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Instructions per Normalization Unit
   TXA Async Store Instruction:
     plain: Number of async store instructions processed by TXA.
     rst: Number of async store instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Instructions per Normalization Unit
   LDS Utilization:
     plain: Percentage of VMW-busy cycles the LDS controller is executing an LDS operation.
     rst: Percentage of VMW-busy cycles the LDS controller is executing an LDS operation.
@@ -298,11 +298,11 @@ Memory chart - LDS (Local Data Share):
   TDM Async Load Requests:
     plain: Number of TDM async load requests processed by TXA.
     rst: Number of TDM async load requests processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Requests per Normalization Unit
   TDM Async Store Requests:
     plain: Number of TDM async store requests processed by TXA.
     rst: Number of TDM async store requests processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Requests per Normalization Unit
   LDS Utilization - Load:
     plain: Percentage of VMW-busy cycles the LDS is executing a load.
     rst: Percentage of VMW-busy cycles the LDS is executing a load.
@@ -488,14 +488,18 @@ Memory chart - Workgroup Processors (WGPs):
     plain: 'The number of bytes of LDS memory (or, shared memory) allocated per workgroup. Note: This may also be larger than what was requested at compile time due to both allocation granularity and dynamic per-dispatch LDS allocations.'
     rst: 'The number of bytes of LDS memory (or, shared memory) allocated per :ref:`workgroup <desc-workgroup>`. Note: This may also be larger than what was requested at compile time due to both allocation granularity and dynamic per-dispatch LDS allocations.'
     unit: Bytes per Workgroup
-  Scratch Allocation per Wave:
-    plain: 'The amount of scratch memory requested per wavefront, in KB: the scratch bytes requested per work-item multiplied by the wavefront size. Scratch memory is used for stack memory on the accelerator, as well as for register spills and restores.'
-    rst: 'The amount of scratch memory requested per :ref:`wavefront <desc-wavefront>`, in KB: the scratch bytes requested per :ref:`work-item <desc-work-item>` multiplied by the wavefront size. Scratch memory is used for stack memory on the accelerator, as well as for register spills and restores.'
-    unit: KB per Wavefront
+  Scratch Allocation:
+    plain: The number of bytes of scratch memory per work-item. Scratch memory holds the stack and register spills.
+    rst: The number of bytes of scratch memory per work-item. Scratch memory holds the stack and register spills.
+    unit: Bytes per Work-item
   Workgroups:
     plain: The number of workgroups in the launch divided by the number of WGPs.
     rst: The number of :ref:`workgroups <desc-workgroup>` in the launch divided by the number of WGPs.
     unit: Workgroups per WGP
+  AGPRs:
+    plain: Number of accumulation VGPRs allocated per wavefront.
+    rst: Number of accumulation VGPRs allocated per wavefront.
+    unit: Registers
 Roofline Performance Rates:
   VALU FLOPs (FP16):
     plain: The total FP16 floating-point operations executed per second on the VALU.
@@ -597,6 +601,10 @@ Roofline Plot Points:
   AI L0:
     plain: Arithmetic intensity relative to GL0 data bandwidth.
     rst: Arithmetic intensity relative to GL0 data bandwidth.
+    unit: FLOPs/Byte
+  AI LDS:
+    plain: Arithmetic Intensity relative to the Local Data Share (LDS). Higher values indicate more compute per byte of LDS traffic, suggesting effective reuse of shared data within a workgroup. Lower values suggest memory-bound behavior limited by LDS bandwidth or bank-conflict pressure.
+    rst: Arithmetic Intensity relative to the Local Data Share (LDS). Higher values indicate more compute per byte of LDS traffic, suggesting effective reuse of shared data within a workgroup. Lower values suggest memory-bound behavior limited by LDS bandwidth or bank-conflict pressure.
     unit: FLOPs/Byte
   Performance (GFLOPs):
     plain: The total VALU and WMMA floating-point operations executed per second.
@@ -827,7 +835,7 @@ WGP Wavefront Instruction Mix:
   Instructions - LDS:
     plain: Number of LDS instructions issued, including FLAT instructions that resolve to LDS. It counts instructions, not data movement, so it does not distinguish reads from writes.
     rst: Number of LDS instructions issued, including FLAT instructions that resolve to LDS. It counts instructions, not data movement, so it does not distinguish reads from writes.
-    unit: Count per Normalization Unit
+    unit: Instructions per Normalization Unit
 WGP VMEM Instruction Mix:
   Instructions - VMEM Flat:
     plain: Number of flat-addressed VMEM instructions issued.
@@ -1118,15 +1126,15 @@ Shader-TXA Requests - LDS:
   LDS Load Instructions:
     plain: Number of LDS load instructions processed by TXA.
     rst: Number of LDS load instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Instructions per Normalization Unit
   LDS Store Instructions:
     plain: Number of LDS store instructions processed by TXA.
     rst: Number of LDS store instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Instructions per Normalization Unit
   LDS Atomics Instructions:
     plain: Number of LDS atomic instructions processed by TXA.
     rst: Number of LDS atomic instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Instructions per Normalization Unit
 Shader-TXA Requests - VMEM:
   Buffer Instructions:
     plain: Total buffer VMEM instructions processed by TXA.
@@ -1164,11 +1172,11 @@ Shader-TXA Requests - Async Load and Store:
   Async Load Instruction:
     plain: Number of async load instructions processed by TXA.
     rst: Number of async load instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Instructions per Normalization Unit
   Async Store Instruction:
     plain: Number of async store instructions processed by TXA.
     rst: Number of async store instructions processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Instructions per Normalization Unit
   Cluster Load Instruction:
     plain: Number of cluster load instructions processed by TXA.
     rst: Number of cluster load instructions processed by TXA.
@@ -1189,11 +1197,11 @@ Shader-TXA Requests - TDM:
   TDM Async Load Requests:
     plain: Number of TDM async load requests processed by TXA.
     rst: Number of TDM async load requests processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Requests per Normalization Unit
   TDM Async Store Requests:
     plain: Number of TDM async store requests processed by TXA.
     rst: Number of TDM async store requests processed by TXA.
-    unit: Count per Normalization Unit
+    unit: Requests per Normalization Unit
   TDM Async Cluster Load Requests:
     plain: Number of TDM async cluster load requests processed by TXA.
     rst: Number of TDM async cluster load requests processed by TXA.

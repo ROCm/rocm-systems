@@ -69,7 +69,7 @@ compute.insts_internal:
 compute.insts_lds:
   name: Instructions - LDS
   formula: SUM(SQ_INSTS_LDS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: (Instructions + $normUnit)
   description: >-
     Number of LDS instructions issued, including FLAT instructions that resolve to LDS.
     It counts instructions, not data movement, so it does not distinguish reads from

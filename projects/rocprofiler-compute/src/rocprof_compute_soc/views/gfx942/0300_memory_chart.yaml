@@ -16,7 +16,7 @@ tables:
     round: 0
   - metric: dispatch.lds_allocation
     round: 0
-  - metric: dispatch.scratch_allocation_per_wave
+  - metric: dispatch.scratch_allocation
     round: 3
   - metric: spi.workgroups_per_cu
     round: 1
@@ -60,3 +60,5 @@ tables:
   - metric: fabric.wr_atomic_bw
   - metric: fabric.hbm_rd_bw_est
   - metric: fabric.hbm_wr_atomic_bw_est
+  - metric: dispatch.agprs
+    round: 0
