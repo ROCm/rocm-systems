@@ -8,6 +8,8 @@ import sys
 import types
 from typing import List
 
+import pytest
+
 from ml_api_tracing.inject_roctx import marker_ranges
 from ml_api_tracing.inject_roctx.backends import jax as jax_backend
 
@@ -249,17 +251,17 @@ def test_jax_range_emits_marker_after_exception(monkeypatch):
     def failing_body(*args, **kwargs):
         raise ValueError("jit failed")
 
-    try:
+    with pytest.raises(ValueError, match="jit failed"):
         compiled_type("failing", body=failing_body)()
-    except ValueError:
-        pass
-    pushes.clear()
 
     def succeeding_body(*args, **kwargs):
         return 1
 
     assert compiled_type("succeeding", body=succeeding_body)() == 1
-    assert [item["marker"] for item in pushes] == ["jax.jit.succeeding"]
+    assert [item["marker"] for item in pushes] == [
+        "jax.jit.failing",
+        "jax.jit.succeeding",
+    ]
 
 
 def test_jax_primitive_emits_named_marker(monkeypatch):
