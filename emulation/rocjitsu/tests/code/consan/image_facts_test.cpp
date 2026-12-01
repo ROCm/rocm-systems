@@ -273,6 +273,80 @@ TEST(ConSanImageFacts, NativeZeroVgprUsageCannotChangeDuringPreparation) {
   EXPECT_EQ(diagnostic.message(), "native entry changes ABI or resources");
 }
 
+TEST(ConSanImageFacts, NativeZeroSgprUsageRoundTrips) {
+  for (const TargetProfile &target : kNativeLdsTargets) {
+    SCOPED_TRACE(target.name);
+    for (const uint32_t wave_size : {32u, 64u}) {
+      if (!supports_wave(target, wave_size)) {
+        continue;
+      }
+      SCOPED_TRACE(wave_size);
+      for (const bool empty_abi : {false, true}) {
+        SCOPED_TRACE(empty_abi);
+        ImageFacts image =
+            qualified_image(target, wave_size, ScopeKind::NativeLdsNoSynchronization);
+        ImageEntryFacts &native = image.entries.back();
+        native.original_sgprs = 0;
+        native.binding.prepared_sgprs = 0;
+        if (empty_abi) {
+          native.binding.original_kernarg_bytes = 0;
+          native.original_vgprs = 0;
+          native.binding.prepared_vgprs = 0;
+        }
+        util::StringDiagnostic diagnostic;
+        const FailureOr<std::vector<uint8_t>> encoded =
+            encode_image_facts(image, diagnostic.emitter());
+        ASSERT_TRUE(encoded.succeeded()) << diagnostic.message();
+        const FailureOr<ImageFacts> decoded =
+            decode_image_facts(encoded.value(), diagnostic.emitter());
+        ASSERT_TRUE(decoded.succeeded()) << diagnostic.message();
+        EXPECT_EQ(decoded.value(), image);
+        const FailureOr<std::vector<uint8_t>> reencoded = encode_image_facts(decoded.value());
+        ASSERT_TRUE(reencoded.succeeded());
+        EXPECT_EQ(reencoded.value(), encoded.value());
+      }
+    }
+  }
+}
+
+TEST(ConSanImageFacts, SelectedEntriesRetainNonzeroOriginalSgprRequirement) {
+  for (const uint32_t prepared_sgprs : {0u, 16u}) {
+    SCOPED_TRACE(prepared_sgprs);
+    ImageFacts image = example_image();
+    ImageEntryFacts &selected = image.entries.front();
+    selected.original_sgprs = 0;
+    selected.binding.prepared_sgprs = prepared_sgprs;
+    selected.selected->entry = selected.binding;
+    EXPECT_EQ(validate_manifest(*selected.selected).succeeded(), prepared_sgprs != 0);
+    EXPECT_TRUE(validate_image_facts(image).failed());
+    EXPECT_TRUE(encode_image_facts(image).failed());
+  }
+}
+
+TEST(ConSanImageFacts, NativeZeroSgprUsageCannotChangeDuringPreparation) {
+  ImageFacts image = example_image();
+  ImageEntryFacts &native = image.entries.back();
+  native.original_sgprs = 0;
+  native.binding.prepared_sgprs = 0;
+  ASSERT_TRUE(validate_image_facts(image).succeeded());
+  native.binding.prepared_sgprs = 1;
+  util::StringDiagnostic diagnostic;
+  EXPECT_TRUE(validate_image_facts(image, diagnostic.emitter()).failed());
+  EXPECT_EQ(diagnostic.message(), "native entry changes ABI or resources");
+}
+
+TEST(ConSanImageFacts, NativeSgprCountsRetainMaximum) {
+  ImageFacts image = example_image();
+  ImageEntryFacts &native = image.entries.back();
+  native.original_sgprs = 106;
+  native.binding.prepared_sgprs = 106;
+  ASSERT_TRUE(validate_image_facts(image).succeeded());
+  native.original_sgprs = 107;
+  native.binding.prepared_sgprs = 107;
+  EXPECT_TRUE(validate_image_facts(image).failed());
+  EXPECT_TRUE(encode_image_facts(image).failed());
+}
+
 TEST(ConSanImageFacts, NativeVgprsPreserveTheGfx1250AddressableRange) {
   for (const uint32_t vgprs : {384u, 1024u}) {
     SCOPED_TRACE(vgprs);

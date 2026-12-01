@@ -96,8 +96,8 @@ Register counts and kernarg size in the prepared descriptor and AMDHSA note
 are updated together by the shared code-object editor. Missing fields or integer
 encodings too narrow for the requested sizes reject preparation before artifact
 publication. ConSan keeps its own target, argument, and launch admission checks.
-Unselected native entries can retain zero-byte kernarg segments and zero VGPR
-usage; selected entries still require the resources needed for instrumentation.
+Unselected native entries can retain zero-byte kernarg segments and zero SGPR/VGPR
+counts; selected entries still require the resources needed for instrumentation.
 
 The compiled probes use [`DeviceWaveState`](../lib/rocjitsu/src/rocjitsu/code/patch/consan/wave_state.h)
 for counters owned by each wave. State persists in runtime-owned memory across
@@ -649,10 +649,11 @@ Use repeated `--entry` options to select entries in one whole image:
 
 A/B share one prepared ELF and one image table; an unselected C retains its native
 ABI/resources. Keep the printed selection profile with the exact original and
-prepared identities in the launch configuration. The HSA runtime's argument
-alignment query is distinct from the AMDHSA metadata requirement: the pinned
-ROCR code-object-v5 loader reports 16-byte alignment even for metadata alignment
-8. Replacement preserves the HSA query rather than projecting the metadata value.
+prepared identities in the launch configuration. A bound symbol's kernarg
+alignment query reports `max(original metadata alignment, ROCr alignment)`,
+matching packet admission. Metadata alignment 8 with ROCr alignment 16 reports 16;
+metadata alignment 32 with ROCr alignment 16 reports 32. Use the bound symbol's
+reported alignment when reserving kernarg slots.
 
 The registered `ConSanMultiEntrySim.SelectedAB` integration control runs the
 [whole A/B/C assembly fixture](../tests/patch/consan/fixtures/multi_entry.s) with
