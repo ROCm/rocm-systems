@@ -11,6 +11,8 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Added more GPU board and baseboard temperature types**.  
   - Added 22 `GPUBOARD_NODE_*` types (`IBC_1` to `IBC_3`, `VDD_18*`, `54V_FUSE`, `PCB_TEMP_SENSOR_0` to `9`, `GPU_THERMAL_SENSOR_0` to `3`, `FPGA`), 6 `GPUBOARD_*` voltage regulator types (`VDDCR_X0`, `VDDCR_X1`, `VDDIO_HBM_B/D`, `VDDCR_HBM_B/D`) and 5 `BASEBOARD_*` types (`AMC_THERMAL_FPGA_DX`, `SYSTEM_TEMP_AMC_THERMAL_SENSOR_1` to `4`).
   - Available in `amdsmi_temperature_type_t`, `AmdSmiTemperatureType` and the `amd-smi metric` GPU board and baseboard output.
+  - Readings require a driver whose ``gpuboard_temp`` and ``baseboard_temp`` tables include the ``REVISION`` attribute. That driver renumbers the attribute IDs, so the library selects the matching ID table by whether ``REVISION`` is present.
+  - On those drivers the older ``GPUBOARD_NODE_*`` (retimer, OAM X) and ``BASEBOARD_*`` (UBB, HSC, retimer, IBC) sensors are not reported. On drivers without ``REVISION`` the previous sensors read as before and the new ones are not supported.
 
 - **Added ``amd-smi metric --nic --rdma [idx]`` and the Python ``amdsmi_get_nic_rdma_port_statistics()``**.  
   - Prints the RDMA hardware counters of each RDMA port of an AI-NIC. The Python function returns a dictionary of counter name to value.

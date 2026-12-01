@@ -72,7 +72,11 @@ static const std::map<int, rsmi_temperature_type_t> system_temp_map = {
 struct DynamicBoardTempMetrics {
   metrics_table_header_t common_header{};
   std::uint32_t attr_count{};
-  std::map<details::AMDGpuMetricAttributeId_t, int64_t> metric_values{};
+  // True when the table contains the REVISION attribute, which marks the revisioned attribute ID
+  // layout (RevisionedBoardTempAttrId_t) instead of AMDGpuMetricAttributeId_t.
+  bool has_revision{false};
+  // Keyed by the raw attribute ID so the layout can be chosen after the whole table is read.
+  std::map<std::uint32_t, int64_t> metric_values{};
 };
 
 static const std::map<details::AMDGpuMetricAttributeId_t, rsmi_temperature_type_t>
@@ -174,6 +178,99 @@ static const std::map<details::AMDGpuMetricAttributeId_t, rsmi_temperature_type_
          RSMI_TEMP_TYPE_BASEBOARD_OAM_4_5_6_7_3V3_VR},
         {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_IBC_HSC, RSMI_TEMP_TYPE_BASEBOARD_IBC_HSC},
         {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_IBC, RSMI_TEMP_TYPE_BASEBOARD_IBC},
+};
+
+// Tables for drivers that report AMDGPU_METRICS_ATTR_ID_REVISION. The attribute IDs after NODE_ID
+// differ from the tables above, so each layout is looked up in its own table.
+static const std::map<RevisionedBoardTempAttrId_t, rsmi_temperature_type_t>
+    revisioned_gpuboard_temp_map = {
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_IBC1, RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_1},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_IBC2, RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_2},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_IBC3, RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_3},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_VDD_18_POL,
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_VDD_18_HBM_B_POL,
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_B},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_VDD_18_HBM_D_POL,
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_D},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_54V_FUSE,
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_54V_FUSE},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_0,
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_0},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_1,
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_1},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_2,
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_2},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_3,
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_3},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_4,
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_4},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_5,
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_5},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_6,
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_6},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_7,
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_7},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_8,
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_8},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_9,
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_9},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_GPU_THERMAL_SENSOR_0,
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_0},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_GPU_THERMAL_SENSOR_1,
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_1},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_GPU_THERMAL_SENSOR_2,
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_2},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_GPU_THERMAL_SENSOR_3,
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_3},
+        {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_FPGA_TEMP, RSMI_TEMP_TYPE_GPUBOARD_NODE_FPGA},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_SOCIO_A, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_SOCIO_A},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_SOCIO_C, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_SOCIO_C},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_X0, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_X0},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_X1, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_X1},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_HBM_B, RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_B},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_HBM_D, RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_D},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_04_HBM_B,
+         RSMI_TEMP_TYPE_GPUBOARD_VDDIO_04_HBM_B},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_04_HBM_D,
+         RSMI_TEMP_TYPE_GPUBOARD_VDDIO_04_HBM_D},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_HBM_B, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_HBM_B},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_HBM_D, RSMI_TEMP_TYPE_GPUBOARD_VDDCR_HBM_D},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_075_HBM_B,
+         RSMI_TEMP_TYPE_GPUBOARD_VDDCR_075_HBM_B},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_075_HBM_D,
+         RSMI_TEMP_TYPE_GPUBOARD_VDDCR_075_HBM_D},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_11_GTA_A,
+         RSMI_TEMP_TYPE_GPUBOARD_VDDIO_11_GTA_A},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_11_GTA_C,
+         RSMI_TEMP_TYPE_GPUBOARD_VDDIO_11_GTA_C},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDAN_075_GTA_A,
+         RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075_GTA_A},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDAN_075_GTA_C,
+         RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075_GTA_C},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_075_UCIE,
+         RSMI_TEMP_TYPE_GPUBOARD_VDDCR_075_UCIE},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_065_UCIEAA,
+         RSMI_TEMP_TYPE_GPUBOARD_VDDIO_065_UCIEAA},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_065_UCIEAM_A,
+         RSMI_TEMP_TYPE_GPUBOARD_VDDIO_065_UCIEAM_A},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDIO_065_UCIEAM_C,
+         RSMI_TEMP_TYPE_GPUBOARD_VDDIO_065_UCIEAM_C},
+        {RevisionedBoardTempAttrId_t::VR_TEMP_VDDAN_075, RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075},
+};
+
+static const std::map<RevisionedBoardTempAttrId_t, rsmi_temperature_type_t>
+    revisioned_baseboard_temp_map = {
+        {RevisionedBoardTempAttrId_t::SYSTEM_TEMP_AMC_THERMAL_SENSOR_1,
+         RSMI_TEMP_TYPE_BASEBOARD_SYSTEM_TEMP_AMC_THERMAL_SENSOR_1},
+        {RevisionedBoardTempAttrId_t::SYSTEM_TEMP_AMC_THERMAL_SENSOR_2,
+         RSMI_TEMP_TYPE_BASEBOARD_SYSTEM_TEMP_AMC_THERMAL_SENSOR_2},
+        {RevisionedBoardTempAttrId_t::SYSTEM_TEMP_AMC_THERMAL_SENSOR_3,
+         RSMI_TEMP_TYPE_BASEBOARD_SYSTEM_TEMP_AMC_THERMAL_SENSOR_3},
+        {RevisionedBoardTempAttrId_t::SYSTEM_TEMP_AMC_THERMAL_SENSOR_4,
+         RSMI_TEMP_TYPE_BASEBOARD_SYSTEM_TEMP_AMC_THERMAL_SENSOR_4},
+        {RevisionedBoardTempAttrId_t::SYSTEM_TEMP_AMC_THERMAL_FPGA_DX,
+         RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_FPGA_DX},
 };
 
 static bool read_dynamic_scalar_value(const std::byte* data,
@@ -326,6 +423,7 @@ static rsmi_status_t read_dynamic_board_temp_metrics(const char* filename,
   }
 
   metrics.attr_count = attr_count;
+  metrics.has_revision = false;
   metrics.metric_values.clear();
 
   for (uint32_t idx = 0; idx < attr_count; ++idx) {
@@ -339,7 +437,7 @@ static rsmi_status_t read_dynamic_board_temp_metrics(const char* filename,
 
     const auto decoded = details::amdgpu_metrics_decode_attr(encoded_attr);
     const auto attr_type = static_cast<details::AMDGpuMetricAttributeType_t>(decoded.m_attr_type);
-    const auto attr_id = static_cast<details::AMDGpuMetricAttributeId_t>(decoded.m_attr_id);
+    const auto attr_id = static_cast<std::uint32_t>(decoded.m_attr_id);
     const auto attr_instance = decoded.m_attr_instance;
 
     const auto attr_type_size = details::get_metric_bytes(attr_type);
@@ -352,6 +450,11 @@ static rsmi_status_t read_dynamic_board_temp_metrics(const char* filename,
       return RSMI_STATUS_UNEXPECTED_SIZE;
     }
 
+    // The attribute's presence is what marks the layout, whether or not its value is available.
+    if (attr_id == static_cast<std::uint32_t>(RevisionedBoardTempAttrId_t::REVISION)) {
+      metrics.has_revision = true;
+    }
+
     auto value = std::int64_t(0);
     if (read_dynamic_scalar_value(blob.data() + offset, attr_type, &value)) {
       // attr_id is the primary key (not a composed key).
@@ -360,8 +463,7 @@ static rsmi_status_t read_dynamic_board_temp_metrics(const char* filename,
     } else {
       std::ostringstream ss;
       ss << __PRETTY_FUNCTION__ << " | read_dynamic_scalar_value failed"
-         << " | idx=" << idx << " | offset=0x" << std::hex << offset
-         << " | attr_id=" << static_cast<uint32_t>(attr_id)
+         << " | idx=" << idx << " | offset=0x" << std::hex << offset << " | attr_id=" << attr_id
          << " | attr_type=" << static_cast<uint32_t>(attr_type) << " | attr_instance=" << std::dec
          << attr_instance << " | next_offset=0x" << std::hex
          << (offset + static_cast<std::size_t>(total_attr_size));
@@ -682,6 +784,27 @@ rsmi_status_t get_baseboard_temp_value(const amdgpu_baseboard_temp_metrics_v1_0&
   return RSMI_STATUS_NOT_SUPPORTED;
 }
 
+// Finds the attribute that maps to temperature_type in map and returns its value. A sensor the
+// table does not report, or reports as unavailable, is not supported.
+template <typename IdT>
+static rsmi_status_t lookup_dynamic_temp(const DynamicBoardTempMetrics& metrics,
+                                         const std::map<IdT, rsmi_temperature_type_t>& map,
+                                         rsmi_temperature_type_t temperature_type, int64_t* value) {
+  for (const auto& [attr_id, rsmi_type] : map) {
+    if (rsmi_type != temperature_type) {
+      continue;
+    }
+
+    auto metric_it = metrics.metric_values.find(static_cast<std::uint32_t>(attr_id));
+    if (metric_it != metrics.metric_values.end()) {
+      *value = metric_it->second;
+      return RSMI_STATUS_SUCCESS;
+    }
+  }
+
+  return RSMI_STATUS_NOT_SUPPORTED;
+}
+
 rsmi_status_t get_gpuboard_temp_value_dynamic(const char* filename,
                                               rsmi_temperature_type_t temperature_type,
                                               int64_t* value) {
@@ -695,19 +818,9 @@ rsmi_status_t get_gpuboard_temp_value_dynamic(const char* filename,
     return status;
   }
 
-  for (const auto& [attr_id, rsmi_type] : dynamic_gpuboard_temp_map) {
-    if (rsmi_type != temperature_type) {
-      continue;
-    }
-
-    auto metric_it = metrics.metric_values.find(attr_id);
-    if (metric_it != metrics.metric_values.end()) {
-      *value = metric_it->second;
-      return RSMI_STATUS_SUCCESS;
-    }
-  }
-
-  return RSMI_STATUS_NOT_SUPPORTED;
+  return metrics.has_revision
+             ? lookup_dynamic_temp(metrics, revisioned_gpuboard_temp_map, temperature_type, value)
+             : lookup_dynamic_temp(metrics, dynamic_gpuboard_temp_map, temperature_type, value);
 }
 
 rsmi_status_t get_baseboard_temp_value_dynamic(const char* filename,
@@ -723,19 +836,9 @@ rsmi_status_t get_baseboard_temp_value_dynamic(const char* filename,
     return status;
   }
 
-  for (const auto& [attr_id, rsmi_type] : dynamic_baseboard_temp_map) {
-    if (rsmi_type != temperature_type) {
-      continue;
-    }
-
-    auto metric_it = metrics.metric_values.find(attr_id);
-    if (metric_it != metrics.metric_values.end()) {
-      *value = metric_it->second;
-      return RSMI_STATUS_SUCCESS;
-    }
-  }
-
-  return RSMI_STATUS_NOT_SUPPORTED;
+  return metrics.has_revision
+             ? lookup_dynamic_temp(metrics, revisioned_baseboard_temp_map, temperature_type, value)
+             : lookup_dynamic_temp(metrics, dynamic_baseboard_temp_map, temperature_type, value);
 }
 
 }  // namespace amd::smi
