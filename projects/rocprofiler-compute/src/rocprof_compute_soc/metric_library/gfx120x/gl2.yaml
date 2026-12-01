@@ -9,14 +9,14 @@ gl2.atomic_req:
 gl2.ea_rd_req_dram:
   name: EA Read Requests (DRAM)
   formula: SUM(GL2C_EA_RDREQ_DRAM_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: (Requests + $normUnit)
   description: >-
     L2 read requests over EA destined for memory. Infinity Cache can serve these
     requests before they reach VRAM.
 gl2.ea_wr_req_dram:
   name: EA Write Requests (DRAM)
   formula: SUM(GL2C_EA_WRREQ_DRAM_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  unit: (Requests + $normUnit)
   description: >-
     L2 write requests over EA destined for memory. Infinity Cache can absorb these
     requests before they reach VRAM.

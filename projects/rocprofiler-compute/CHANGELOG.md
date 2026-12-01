@@ -24,7 +24,15 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
   * Only percentages use the Util, Hit and Stall colors, and each shows a bar.
   * The Compute Unit box shows AGPRs on GPUs that have them.
 
+* Analyze, `--list-metrics`, and the CSV and DB exports show corrected metric names, units, peaks, and descriptions, and leave out rows that have no value. Some table and metric IDs change, so a numeric metric ID can select a different row.
+
+* `--block` rejects the alias of a block that the architecture doesn't have.
+
 ### Removed
+
+* Removed the PC Sampling block on gfx908, which doesn't support PC sampling.
+
+* Removed duplicate rows from the gfx1250 TXA block.
 
 ### Optimized
 
