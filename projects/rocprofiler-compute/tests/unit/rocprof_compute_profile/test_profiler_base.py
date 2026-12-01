@@ -94,8 +94,11 @@ def _setup_test_files(tmp_path, remaining, setup):
     return remaining
 
 
-def run_pre_processing(tmp_path, selected_blocks, no_roof=False, trace_ml_api=None):
-    """Run pre_processing on a rocprofv3 profiler whose SoC selects the given blocks.
+def run_pre_processing(
+    tmp_path, selected_blocks, no_roof=False, trace_ml_api=None, roofline_selected=True
+):
+    """Run pre_processing on a rocprofv3 profiler whose SoC selects the given blocks
+    and answers roofline_selected().
 
     Returns the gen_sysinfo mock.
     """
@@ -110,6 +113,7 @@ def run_pre_processing(tmp_path, selected_blocks, no_roof=False, trace_ml_api=No
     mock_soc = Mock()
     mock_soc._mspec = SimpleNamespace()
     mock_soc.profiling_setup.return_value = selected_blocks
+    mock_soc.roofline_selected.return_value = roofline_selected
     profiler = rocprof_v3_profiler(
         profiling_args, profiler_mode="rocprofv3", soc=mock_soc
     )
@@ -924,16 +928,18 @@ def test_pre_processing_persists_membw_analysis_config(
 
 
 @pytest.mark.parametrize(
-    ("selected_blocks", "no_roof", "skip_roof"),
-    [(["2"], False, True), (["2", "4"], False, False), ([], False, False),
-     ([], True, True)],
-    ids=["no_roofline_block", "roofline_block", "full_profile", "no_roof"],
+    ("roofline_selected", "no_roof", "skip_roof"),
+    [(False, False, True), (True, False, False), (True, True, True)],
+    ids=["not_selected", "selected", "no_roof"],
 )  # fmt: skip
 def test_pre_processing_records_roofline_in_sysinfo_only_when_selected(
-    tmp_path: Path, selected_blocks, no_roof, skip_roof
+    tmp_path: Path, roofline_selected, no_roof, skip_roof
 ) -> None:
-    """sysinfo.csv lists roofline only when the selected blocks collect it."""
-    gen_sysinfo = run_pre_processing(tmp_path, selected_blocks, no_roof=no_roof)
+    """sysinfo.csv lists roofline only when the SoC's selection runs the roofline
+    benchmark (OmniSoC_Base.roofline_selected()) and --no-roof is not given."""
+    gen_sysinfo = run_pre_processing(
+        tmp_path, ["2"], no_roof=no_roof, roofline_selected=roofline_selected
+    )
     assert gen_sysinfo.call_args.kwargs["skip_roof"] is skip_roof
 
 
