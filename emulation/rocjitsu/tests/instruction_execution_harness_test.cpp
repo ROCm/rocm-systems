@@ -1729,7 +1729,7 @@ template <typename Isa>
 void check_block_transfer_masks(rocjitsu::IsaFamily arch, bool general_completion = false) {
   for (bool scratch : {false, true}) {
     for (bool load : {false, true}) {
-      for (uint32_t mask : {0u, 1u, 0x80000000u, 0x80018089u, 0xffffffffu}) {
+      for (uint32_t mask : {0u, 1u, 0x80000000u, 0x80018089u, 0x42100412u, 0xffffffffu}) {
         SCOPED_TRACE(testing::Message()
                      << "scratch=" << scratch << " load=" << load << " mask=" << mask);
         amdgpu::GpuMemory memory("block_mask_memory");
