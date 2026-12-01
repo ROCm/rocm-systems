@@ -78,7 +78,7 @@ expectNoForceBlocking(StrictMock<MSys> &msys)
 struct HipFileStream : public ::testing::Test {
     HipFileStream()
     {
-        nonnull_stream = reinterpret_cast<hipStream_t>(1);
+        nonnull_stream = reinterpret_cast<hipStream_t>(0x1000);
         expectSignalMemory(mhip, &signal_storage);
         expectNoForceBlocking(msys);
     }
@@ -158,14 +158,17 @@ TEST_F(HipFileStream, register_default_stream_is_noop)
 {
     stream_map.registerStream(nullptr, 0);
     stream_map.registerStream(hipStreamPerThread, 0);
+    stream_map.registerStream(hipStreamLegacy, 0);
     EXPECT_EQ(stream_map.findStream(nullptr), nullptr);
     EXPECT_EQ(stream_map.findStream(hipStreamPerThread), nullptr);
+    EXPECT_EQ(stream_map.findStream(hipStreamLegacy), nullptr);
 }
 
 TEST_F(HipFileStream, deregister_default_stream_is_noop)
 {
     EXPECT_EQ(stream_map.deregisterStream(nullptr), nullptr);
     EXPECT_EQ(stream_map.deregisterStream(hipStreamPerThread), nullptr);
+    EXPECT_EQ(stream_map.deregisterStream(hipStreamLegacy), nullptr);
 }
 
 TEST_F(HipFileStream, deregister_returns_removed_stream)
@@ -191,16 +194,16 @@ TEST(HipFileStreamDestructor, destructor_with_streams_in_use_logs)
     {
         StreamMap stream_map;
         EXPECT_CALL(mhip, hipStreamGetDevice);
-        stream_map.registerStream(reinterpret_cast<hipStream_t>(1), 0);
+        stream_map.registerStream(reinterpret_cast<hipStream_t>(0x1000), 0);
         EXPECT_CALL(msys, syslog);
-        stream = stream_map.findStream(reinterpret_cast<hipStream_t>(1));
+        stream = stream_map.findStream(reinterpret_cast<hipStream_t>(0x1000));
     }
 }
 
 struct HipFileStreamExternal : public HipFileOpened {
     HipFileStreamExternal()
     {
-        nonnull_stream = reinterpret_cast<hipStream_t>(1);
+        nonnull_stream = reinterpret_cast<hipStream_t>(0x1000);
         expectSignalMemory(mhip, &signal_storage);
         expectNoForceBlocking(msys);
     }
@@ -265,15 +268,26 @@ TEST_F(HipFileStream, registered_stream_allocates_signal_slot_on_first_use)
 TEST_F(HipFileStream, default_streams_have_no_signal_slot)
 {
     EXPECT_CALL(mhip, hipStreamGetDevice).Times(2);
+    EXPECT_CALL(mhip, hipGetDevice);
     EXPECT_CALL(mhip, hipStreamGetPriority).Times(0);
     EXPECT_CALL(mhip, hipDeviceGetAttribute).Times(0);
     EXPECT_CALL(mhip, hipExtMallocWithFlags).Times(0);
-    for (auto hip_stream : {static_cast<hipStream_t>(nullptr), hipStreamPerThread}) {
+    for (auto hip_stream : {static_cast<hipStream_t>(nullptr), hipStreamPerThread, hipStreamLegacy}) {
         auto stream = StreamMap::makeDefaultStream(hip_stream);
         EXPECT_EQ(stream->getHipStream(), hip_stream);
         EXPECT_FALSE(stream->canUseStreamWaitValue());
         EXPECT_EQ(stream->signalSlot(), nullptr);
     }
+}
+
+// hipStreamLegacy is a handle value, not a stream object, and hipStreamGetDevice() dereferences it.
+TEST_F(HipFileStream, legacy_stream_uses_current_device_without_stream_lookup)
+{
+    EXPECT_CALL(mhip, hipStreamGetDevice).Times(0);
+    EXPECT_CALL(mhip, hipGetDevice).WillOnce(::testing::Return(3));
+    auto stream = StreamMap::makeDefaultStream(hipStreamLegacy);
+    EXPECT_EQ(stream->getHipStream(), hipStreamLegacy);
+    EXPECT_EQ(stream->getHipDevice(), 3);
 }
 
 TEST_F(HipFileStream, next_and_release_signal_target)
@@ -439,7 +453,7 @@ struct HipFileStreamImplicit : public HipFileOpened {
     uint64_t                            signal_storage{};
     hipFileHandle_t                     fh{};
     void                               *buf{reinterpret_cast<void *>(0x1)};
-    hipStream_t                         nonnull_stream{reinterpret_cast<hipStream_t>(1)};
+    hipStream_t                         nonnull_stream{reinterpret_cast<hipStream_t>(0x1000)};
 };
 
 TEST_F(HipFileStreamImplicit, first_async_lookup_builds_transient_stream)
@@ -461,6 +475,18 @@ TEST_F(HipFileStreamImplicit, default_streams_have_no_signal_slot)
     EXPECT_CALL(mhip, hipExtMallocWithFlags).Times(0);
     EXPECT_EQ(lookup(nullptr).stream->signalSlot(), nullptr);
     EXPECT_EQ(lookup(hipStreamPerThread).stream->signalSlot(), nullptr);
+    EXPECT_EQ(lookup(hipStreamLegacy).stream->signalSlot(), nullptr);
+}
+
+TEST_F(HipFileStreamImplicit, legacy_stream_is_a_default_stream)
+{
+    EXPECT_CALL(mhip, hipStreamGetDevice).Times(0);
+    EXPECT_EQ(hipFileStreamRegister(hipStreamLegacy, 0), HIPFILE_SUCCESS);
+    auto stream = lookup(hipStreamLegacy).stream;
+    ASSERT_NE(stream, nullptr);
+    EXPECT_EQ(stream->getHipStream(), hipStreamLegacy);
+    EXPECT_FALSE(stream->canUseStreamWaitValue());
+    EXPECT_EQ(hipFileStreamDeregister(hipStreamLegacy), HIPFILE_SUCCESS);
 }
 
 TEST_F(HipFileStreamImplicit, register_after_transient_use_succeeds)
