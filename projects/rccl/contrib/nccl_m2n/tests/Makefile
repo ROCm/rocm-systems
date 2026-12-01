@@ -90,6 +90,16 @@ $(BINDIR)/env_parse_test: $(TESTSDIR)/env_parse_test.cc $(SRCDIR)/m2n_env_parse.
 
 tests: env_parse_test
 
+.PHONY: staging_memcpy_test
+staging_memcpy_test: $(BINDIR)/staging_memcpy_test
+	$<
+
+$(BINDIR)/staging_memcpy_test: $(TESTSDIR)/staging_memcpy_test.cc $(SRCDIR)/staging_memcpy.h
+	@mkdir -p $(BINDIR)
+	$(CXX) -std=c++17 -Wall -Wextra -I$(SRCDIR) $< -o $@
+
+tests: staging_memcpy_test
+
 ifeq ($(GTEST_AVAILABLE),0)
 
 # No gtest source available — emit a friendly no-op for every gtest-

@@ -42,6 +42,7 @@
 #define NCCL_STAGING_PRIMITIVES_CUH
 
 #include "staging_types.h"
+#include "staging_memcpy.h"
 
 // ============================================================================
 // Layer 1: PTX Memory Ordering Helpers
@@ -634,60 +635,6 @@ __device__ __forceinline__ void staging_fc_load_base(StagingRegion& region, Stag
 // resolving pointers (local staging, LSA-mapped remote staging, or user
 // buffer) before calling these functions.
 // ============================================================================
-
-// Alignment-aware memcpy: peels a head so dst is aligned, then copies with the
-// widest width the src/dst relative alignment allows.  When src and dst differ
-// mod 4, dst words are built from two aligned src words, so the body never
-// falls back to byte copies.  Reads may touch the rest of the last aligned
-// 4-byte src word, never beyond it.
-__host__ __device__ __forceinline__ void staging_memcpy(char* dst, const char* src, size_t nbytes,
-                                                        int warp_group_threads, int thread_in_group) {
-  const size_t T = (size_t)warp_group_threads;
-  const size_t t = (size_t)thread_in_group;
-  const uintptr_t rel = (uintptr_t)src ^ (uintptr_t)dst;
-  const uintptr_t dst_align = ((rel & 0xF) == 0) ? 16 : 4;
-  size_t head = (size_t)((dst_align - ((uintptr_t)dst & (dst_align - 1))) & (dst_align - 1));
-  if (head > nbytes) head = nbytes;
-  for (size_t b = t; b < head; b += T) {
-    dst[b] = src[b];
-  }
-  dst += head;
-  src += head;
-  nbytes -= head;
-
-  if ((rel & 0xF) == 0) {
-    size_t n16 = nbytes / 16;
-    uint4* d = (uint4*)dst;
-    const uint4* s = (const uint4*)src;
-    for (size_t p = t; p < n16; p += T) {
-      d[p] = s[p];
-    }
-    for (size_t b = n16 * 16 + t; b < nbytes; b += T) {
-      dst[b] = src[b];
-    }
-  } else if ((rel & 0x3) == 0) {
-    size_t n4 = nbytes / 4;
-    uint32_t* d = (uint32_t*)dst;
-    const uint32_t* s = (const uint32_t*)src;
-    for (size_t p = t; p < n4; p += T) {
-      d[p] = s[p];
-    }
-    for (size_t b = n4 * 4 + t; b < nbytes; b += T) {
-      dst[b] = src[b];
-    }
-  } else {
-    const unsigned shift = 8u * (unsigned)((uintptr_t)src & 0x3);
-    const uint32_t* s = (const uint32_t*)((uintptr_t)src & ~(uintptr_t)0x3);
-    size_t n4 = nbytes / 4;
-    uint32_t* d = (uint32_t*)dst;
-    for (size_t p = t; p < n4; p += T) {
-      d[p] = (s[p] >> shift) | (s[p + 1] << (32u - shift));
-    }
-    for (size_t b = n4 * 4 + t; b < nbytes; b += T) {
-      dst[b] = src[b];
-    }
-  }
-}
 
 // Copy mode enum
 enum StagingCopyMode {
