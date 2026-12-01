@@ -4,30 +4,75 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// Host-only microtests for src/ras/diagnostics_xid.cc: Xid/SXid kernel-log parsing, scan windows, guidance and the
-// cross-host summary.
+// Host-only microtests for src/ras/diagnostics_xid.cc: Xid/SXid log collection, parsing, scan windows, guidance
+// and the cross-host summary.
 
 #include <gtest/gtest.h>
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <functional>
 #include <string>
 #include <vector>
 
+#include <fcntl.h>
 #include <unistd.h>
 
+#include "ScopedHook.h"
 #include "comm.h"
+#include "fakes/nccl_fakes.h"
 #include "fakes/ras_diagnostics_test_support.h"
 #include "ras/diagnostics.h"
 
-// CollectLocal's externals: not called here, but linked unless --gc-sections drops it.
-uint64_t getHostHash() { std::abort(); }
-ncclResult_t getHostName(char*, int, const char) { std::abort(); }
-int ncclDiagChildRun(const char*, int, char*, int, bool*) { std::abort(); }
+namespace {
+std::function<int(const char*, int)> g_xidOpen;
+std::function<ssize_t(int, void*, size_t)> g_xidRead;
+std::function<int(int)> g_xidClose;
+std::function<int(clockid_t, timespec*)> g_xidClock;
+std::function<FILE*(const char*, const char*)> g_xidLog;
+std::function<int(const char*, int, char*, int)> g_xidChild;
 
+int XidOpen(const char* path, int flags, ...) { return g_xidOpen(path, flags); }
+ssize_t XidRead(int fd, void* buffer, size_t bytes) { return g_xidRead(fd, buffer, bytes); }
+int XidClose(int fd) { return g_xidClose(fd); }
+off_t XidSeek(int fd, off_t offset, int whence) {
+  EXPECT_EQ(123, fd);
+  EXPECT_EQ(0, offset);
+  EXPECT_EQ(SEEK_SET, whence);
+  return 0;
+}
+int XidClock(clockid_t clock, timespec* time) { return g_xidClock(clock, time); }
+FILE* XidLog(const char* path, const char* mode) {
+  return g_xidLog ? g_xidLog(path, mode) : fopen(path, mode);
+}
+}  // namespace
+
+uint64_t getHostHash() { return 0x1234; }
+ncclResult_t getHostName(char* name, int bytes, const char) {
+  snprintf(name, bytes, "xid-test-host");
+  return ncclSuccess;
+}
+int ncclDiagChildRun(const char* command, int timeout, char* output, int bytes, bool*) {
+  return g_xidChild(command, timeout, output, bytes);
+}
+
+// Redirect only the included collector's I/O; the tests never read the host kernel log.
+#define open XidOpen
+#define read XidRead
+#define close XidClose
+#define lseek XidSeek
+#define clock_gettime XidClock
+#define fopen XidLog
 #include RAS_DIAGNOSTICS_XID_CC_PATH
+#undef fopen
+#undef clock_gettime
+#undef lseek
+#undef close
+#undef read
+#undef open
 
 namespace {
 
@@ -574,6 +619,216 @@ TEST_F(RasDiagnosticsXidSummarizeMicrotest, ReporterFailureIsReturned) {
   Xid(1, 13, 1);
   state_.emitResult = ncclRemoteError;
   EXPECT_EQ(ncclRemoteError, Summarize());
+}
+
+class RasDiagnosticsXidCollectMicrotest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    ras_test::ResetNcclComms();
+    ResetNcclFakes();
+    rasDiagnosticsXidCursor = {};
+    rasDiagnosticsInit();
+    now_ = 20;
+    comm_.comm->compCap = 94;
+    ras_test::InstallNcclComms({comm_.comm.get()});
+  }
+
+  void TearDown() override {
+    free(data_.records);
+    ras_test::ResetNcclComms();
+    ResetNcclFakes();
+    rasDiagnosticsXidCursor = {};
+  }
+
+  void Collect(int events, bool scanned = true, bool truncated = false) {
+    ASSERT_EQ(ncclSuccess, rasDiagnosticsXidCollectLocal(&ctx_, &data_));
+    ASSERT_NE(nullptr, data_.records);
+    ASSERT_EQ(1 + events, data_.nRecords);
+    ASSERT_EQ(sizeof(rasDiagnosticsXidData), static_cast<size_t>(data_.recordStride));
+    ASSERT_EQ(data_.nRecords * data_.recordStride, data_.recordsBytes);
+    const auto& status = Record(0);
+    EXPECT_EQ(RAS_DIAG_XID_RECORD_SCAN_STATUS, status.kind);
+    EXPECT_EQ(0x1234u, status.scan.hostHash);
+    EXPECT_STREQ("xid-test-host", status.scan.hostName);
+    EXPECT_EQ(scanned, status.scan.scanned);
+    EXPECT_EQ(truncated, status.scan.truncated);
+    EXPECT_FALSE(status.scan.preAmpere);
+  }
+
+  const rasDiagnosticsXidData& Record(int index) {
+    return *reinterpret_cast<const rasDiagnosticsXidData*>(data_.records + index * data_.recordStride);
+  }
+
+  ras_test::OwnedComm comm_{1, 2, 3, 0};
+  rasDiagnosticsContext ctx_{};
+  rasDiagnosticsLocalData data_{};
+  int now_ = 10;
+  std::vector<std::string> logs_;
+  HookOf<decltype(g_xidOpen)> open_{g_xidOpen, [](const char* path, int flags) {
+    EXPECT_STREQ("/dev/kmsg", path);
+    EXPECT_EQ(O_RDONLY | O_NONBLOCK | O_CLOEXEC, flags);
+    errno = EACCES;
+    return -1;
+  }};
+  HookOf<decltype(g_xidRead)> read_{g_xidRead, [](int, void*, size_t) -> ssize_t {
+    ADD_FAILURE() << "Unexpected kernel-log read";
+    return 0;
+  }};
+  HookOf<decltype(g_xidClose)> close_{g_xidClose, [](int fd) {
+    EXPECT_EQ(123, fd);
+    return 0;
+  }};
+  HookOf<decltype(g_xidClock)> clock_{g_xidClock, [this](clockid_t clock, timespec* time) {
+    EXPECT_TRUE(clock == CLOCK_MONOTONIC || clock == CLOCK_REALTIME);
+    time->tv_sec = now_;
+    time->tv_nsec = 0;
+    return 0;
+  }};
+  HookOf<decltype(g_xidLog)> log_{g_xidLog, [this](const char* path, const char* mode) -> FILE* {
+    EXPECT_STREQ("r", mode);
+    logs_.emplace_back(path);
+    errno = EACCES;
+    return nullptr;
+  }};
+  HookOf<decltype(g_xidChild)> child_{g_xidChild, [](const char*, int, char*, int) { return 1; }};
+};
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, NoMatchingCommunicatorDoesNotScanOrAdvanceCursor) {
+  ctx_.hasCommFilter = true;
+  ctx_.commFilter = {1, 2, 4};  // Same communicator hash and host, different root process.
+  EXPECT_EQ(ncclSuccess, rasDiagnosticsXidCollectLocal(&ctx_, &data_));
+  EXPECT_EQ(nullptr, data_.records);
+  EXPECT_EQ(0, data_.nRecords);
+  EXPECT_EQ(10000000u, rasDiagnosticsXidCursor.monotonicUsec);
+  EXPECT_EQ(2, clock_.calls);  // Initialization only.
+  EXPECT_EQ(0, open_.calls);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, UnreadyAndNullCommunicatorsDoNotScan) {
+  comm_.comm->peerInfoValid = false;
+  ras_test::InstallNcclComms({nullptr, comm_.comm.get()});
+  EXPECT_EQ(ncclSuccess, rasDiagnosticsXidCollectLocal(&ctx_, &data_));
+  EXPECT_EQ(nullptr, data_.records);
+  EXPECT_EQ(0, open_.calls);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, UnreadableSourcesProduceOneHostStatusForMultipleRanks) {
+  ras_test::OwnedComm second(1, 2, 3, 1);
+  second.comm->compCap = 94;
+  ras_test::InstallNcclComms({comm_.comm.get(), second.comm.get()});
+  ASSERT_NO_FATAL_FAILURE(Collect(0, false));
+  EXPECT_EQ(1, open_.calls);
+  EXPECT_EQ(1, child_.calls);
+  EXPECT_EQ((std::vector<std::string>{"/var/log/kern.log", "/var/log/messages", "/var/log/syslog"}), logs_);
+  EXPECT_EQ(20000000u, rasDiagnosticsXidCursor.monotonicUsec);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, ClockFailureReturnsErrorWithoutScanningOrAdvancing) {
+  ScopedHook clock(g_xidClock, [](clockid_t, timespec*) { errno = EIO; return -1; });
+  EXPECT_EQ(ncclSystemError, rasDiagnosticsXidCollectLocal(&ctx_, &data_));
+  EXPECT_EQ(nullptr, data_.records);
+  EXPECT_EQ(10000000u, rasDiagnosticsXidCursor.monotonicUsec);
+  EXPECT_EQ(0, open_.calls);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, EmptyKmsgIsScannedWithoutFallingBack) {
+  ScopedHook open(g_xidOpen, [](const char*, int) { return 123; });
+  ScopedHook read(g_xidRead, [](int, void*, size_t) -> ssize_t { errno = EAGAIN; return -1; });
+  ASSERT_NO_FATAL_FAILURE(Collect(0));
+  EXPECT_EQ(1, close_.calls);
+  EXPECT_EQ(0, child_.calls);
+  EXPECT_TRUE(logs_.empty());
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgRetriesInterruptedReadsAndKeepsRepeatedEvents) {
+  ScopedHook open(g_xidOpen, [](const char*, int) { return 123; });
+  int calls = 0;
+  ScopedHook read(g_xidRead, [&](int fd, void* buffer, size_t bytes) -> ssize_t {
+    EXPECT_EQ(123, fd);
+    if (++calls == 1) { errno = EINTR; return -1; }
+    if (calls > 3) { errno = EAGAIN; return -1; }
+    const char* line = "3,10,15000000,-;NVRM: Xid (PCI:0000:3b:00): 31";
+    EXPECT_GT(bytes, strlen(line));
+    memcpy(buffer, line, strlen(line));
+    return strlen(line);
+  });
+  ASSERT_NO_FATAL_FAILURE(Collect(1));
+  EXPECT_EQ(RAS_DIAG_XID_RECORD_EVENT, Record(1).kind);
+  EXPECT_EQ(0x1234u, Record(1).event.hostHash);
+  EXPECT_EQ(31u, Record(1).event.value.code);
+  EXPECT_EQ(2, Record(1).event.value.count);
+  EXPECT_EQ(4, calls);
+  EXPECT_EQ(1, close_.calls);
+  EXPECT_EQ(0, child_.calls);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgOverrunMarksTruncationWithoutFallingBack) {
+  ScopedHook open(g_xidOpen, [](const char*, int) { return 123; });
+  ScopedHook read(g_xidRead, [](int, void*, size_t) -> ssize_t { errno = EPIPE; return -1; });
+  ASSERT_NO_FATAL_FAILURE(Collect(0, true, true));
+  EXPECT_EQ(1, close_.calls);
+  EXPECT_EQ(0, child_.calls);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, FailedKmsgDiscardsPartialEventsBeforeDmesgFallback) {
+  ScopedHook open(g_xidOpen, [](const char*, int) { return 123; });
+  int calls = 0;
+  ScopedHook read(g_xidRead, [&](int, void* buffer, size_t) -> ssize_t {
+    if (++calls > 1) { errno = EIO; return -1; }
+    const char* line = "3,10,15000000,-;NVRM: Xid (PCI:0000:3b:00): 13";
+    memcpy(buffer, line, strlen(line));
+    return strlen(line);
+  });
+  ScopedHook child(g_xidChild, [](const char* command, int timeout, char* output, int bytes) {
+    EXPECT_EQ(0u, std::string(command).find("dmesg --color=never --since='"));
+    EXPECT_NE(std::string::npos, std::string(command).find(" --until='"));
+    EXPECT_EQ(1, timeout);
+    snprintf(output, bytes, "[15.000000] NVRM: Xid (PCI:0000:3b:00): 31\n");
+    return 0;
+  });
+  ASSERT_NO_FATAL_FAILURE(Collect(1));
+  EXPECT_EQ(31u, Record(1).event.value.code);
+  EXPECT_EQ(1, child.calls);
+  EXPECT_EQ(1, close_.calls);
+  EXPECT_TRUE(logs_.empty());
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, FailedDmesgFallsBackToFirstReadableRegularLog) {
+  ScopedHook child(g_xidChild, [](const char*, int, char* output, int bytes) {
+    snprintf(output, bytes, "[15.000000] NVRM: Xid (PCI:0000:3b:00): 13\n");
+    return 1;
+  });
+  ScopedHook log(g_xidLog, [&](const char* path, const char*) -> FILE* {
+    logs_.emplace_back(path);
+    if (strcmp(path, "/var/log/messages") != 0) return nullptr;
+    FILE* file = tmpfile();
+    EXPECT_NE(nullptr, file);
+    if (file) {
+      fputs("1970-01-01T00:00:15Z host kernel: NVRM: Xid (PCI:0000:3b:00): 31\n", file);
+      rewind(file);
+    }
+    return file;
+  });
+  ASSERT_NO_FATAL_FAILURE(Collect(1));
+  EXPECT_EQ(31u, Record(1).event.value.code);
+  EXPECT_EQ((std::vector<std::string>{"/var/log/kern.log", "/var/log/messages"}), logs_);
+}
+
+TEST_F(RasDiagnosticsXidCollectMicrotest, ConsecutiveCollectionsReportBoundaryEventOnce) {
+  ScopedHook child(g_xidChild, [](const char*, int, char* output, int bytes) {
+    snprintf(output, bytes, "[15.000000] NVRM: Xid (PCI:0000:3b:00): 13\n"
+                            "[20.000000] NVRM: Xid (PCI:0000:3b:00): 31\n");
+    return 0;
+  });
+  ASSERT_NO_FATAL_FAILURE(Collect(1));
+  EXPECT_EQ(13u, Record(1).event.value.code);
+  free(data_.records);
+  data_ = {};
+  now_ = 30;
+  ASSERT_NO_FATAL_FAILURE(Collect(1));
+  EXPECT_EQ(31u, Record(1).event.value.code);
+  EXPECT_EQ(30000000u, rasDiagnosticsXidCursor.monotonicUsec);
+  EXPECT_EQ(30, rasDiagnosticsXidCursor.realtimeSec);
 }
 
 }  // namespace
