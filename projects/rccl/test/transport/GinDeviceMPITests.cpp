@@ -19,6 +19,7 @@
 #include "SymmetricMemPrereq.hpp"
 #include "TestChecks.hpp"
 #include "comm.h"
+#include "gin/gin_anvil_reach.h"
 #include "graph/topo.h"
 
 #include "nccl_device.h"
@@ -331,8 +332,8 @@ std::string sdmaInternalA2AEnvSkipReason() {
 // Comm-side subset of ncclAllToAllGinSdmaEligible in gin_alltoall_sdma.cu, which is
 // the source of truth. Skipping keeps an ineligible setup from failing opaquely.
 std::string sdmaInternalA2ACommSkipReason(ncclComm_t comm) {
-  if (comm->nNodes != 1)
-    return "GIN-SDMA alltoall is scaleup-only (requires nNodes=1)";
+  if (comm->nNodes != 1 || comm->topo->nHosts > 1)
+    return "GIN-SDMA alltoall is scaleup on one host only (requires nNodes=1 and nHosts=1)";
   if (!comm->symmetricSupport)
     return "GIN-SDMA alltoall requires symmetric memory support";
   if (comm->globalGinSupport != NCCL_GIN_CONNECTION_FULL)
@@ -362,12 +363,33 @@ std::string sdmaInternalAgCommSkipReason(ncclComm_t comm) {
     if (gfx1250 == nullptr || std::strcmp(gfx1250, "1") != 0)
       return "GIN-SDMA allgather on gfx1250 requires NCCL_GIN_ALLGATHER_GFX1250_ENABLE=1";
   }
-  if (comm->nNodes != 1)
-    return "GIN-SDMA allgather is scaleup-only (requires nNodes=1)";
+  if (comm->nNodes != 1 || comm->topo->nHosts > 1)
+    return "GIN-SDMA allgather is scaleup on one host only (requires nNodes=1 and nHosts=1)";
   if (!comm->symmetricSupport)
     return "GIN-SDMA allgather requires symmetric memory support";
   if (comm->globalGinSupport != NCCL_GIN_CONNECTION_FULL)
     return "GIN-SDMA allgather requires full GIN connectivity";
+  return "";
+}
+
+// Restates ginAnvilUseFabricPod in gin_anvil_reach.cc, which is the source of
+// truth, without the two opt-ins. Each condition is one that removes Anvil SDMA
+// from a multi-host communicator.
+std::string fabricPodMissingReason(ncclComm_t comm) {
+  if (comm->MNNVL != 1)
+    return "fabric pod requires MNNVL";
+  if (comm->clique.size != comm->nRanks)
+    return "fabric pod requires one clique covering every rank";
+  if (comm->archName == nullptr || std::strncmp(comm->archName, "gfx1250", 7) != 0)
+    return "fabric pod requires gfx1250";
+  if (!comm->cuMemSupport)
+    return "fabric pod requires cuMem on every rank";
+  if (comm->nRanks > kGinAnvilIpcMaxRanks)
+    return "fabric pod is capped at " + std::to_string(kGinAnvilIpcMaxRanks) + " ranks";
+  for (int r = 0; r < comm->nRanks; ++r) {
+    if (!comm->peerInfo[r].crossNicSupport)
+      return "fabric pod requires cross-NIC GIN on every rank (NCCL_CROSS_NIC=0 makes it rail-connected)";
+  }
   return "";
 }
 
@@ -8557,7 +8579,16 @@ TEST_F(GinProxyNthreadsSplitTests, SplitShare_SecondDevCommPut) {
   runPutWaitRoundTrip(child, getActiveStream());
 }
 
-// AICOMRCCL-3417: 2 hosts, NCCL_GIN_TYPE unset; Anvil SDMA is dropped and PROXY carries the put/signal.
+// Two ranks, two physical hosts, NCCL_GIN_TYPE unset (AICOMRCCL-3417). Outside
+// a gfx1250 fabric pod Anvil SDMA must not stay active, because it can only
+// reach a peer whose memory is fabric-mapped: PROXY is the default, a symmetric
+// window registers, a default DevComm and an explicit PROXY DevComm each
+// complete a cross-host put/signal, and an explicit Anvil DevComm is rejected.
+// Inside one pod (MNNVL, one clique covering the communicator) with
+// RCCL_GIN_ANVIL_FABRIC_POD=1 and RCCL_GIN_ANVIL_FABRIC_MEM=1 on every rank,
+// Anvil stays active and an explicit Anvil DevComm must complete that
+// put/signal itself. With both opt-ins set outside a pod, the test skips and
+// names the missing condition.
 TEST_F(GinMPIDeviceTests, MixedBackends_TwoNodeUnsetType) {
   if (auto reason = mixedBackendTwoNodeSkipReason(); !reason.empty()) GTEST_SKIP() << reason;
   if (auto reason = mpiCoordinatedSkipReason(
@@ -8577,6 +8608,22 @@ TEST_F(GinMPIDeviceTests, MixedBackends_TwoNodeUnsetType) {
 
   ncclCommProperties_t props = NCCL_COMM_PROPERTIES_INITIALIZER;
   ASSERT_MPI_EQ(ncclSuccess, ncclCommQueryProperties(comm, &props));
+  auto envIsOne = [](const char* name) {
+    const char* v = std::getenv(name);
+    return v != nullptr && std::strcmp(v, "1") == 0;
+  };
+  if (envIsOne("RCCL_GIN_ANVIL_FABRIC_POD") && envIsOne("RCCL_GIN_ANVIL_FABRIC_MEM")) {
+    // Both opt-ins ask for Anvil across hosts, so a missing pod condition skips
+    // with its reason instead of passing on the PROXY assertions below.
+    const std::string missing = fabricPodMissingReason(comm);
+    if (auto reason = mpiCoordinatedSkipReason(!missing.empty(), missing.empty() ? nullptr : missing.c_str());
+        !reason.empty())
+      GTEST_SKIP() << reason;
+    // ROCSHMEM_GDA ranks with Anvil, so the default may be either one.
+    ASSERT_MPI_EQ(true, props.ginSupport[NCCL_GIN_TYPE_ANVIL_SDMA]);
+    runPutWaitRoundTrip(comm, getActiveStream(), NCCL_GIN_TYPE_ANVIL_SDMA);
+    return;
+  }
   ASSERT_MPI_EQ(NCCL_GIN_TYPE_PROXY, props.ginType);
   ASSERT_MPI_EQ(true, props.ginSupport[NCCL_GIN_TYPE_PROXY]);
   ASSERT_MPI_EQ(false, props.ginSupport[NCCL_GIN_TYPE_ANVIL_SDMA]);

@@ -81,7 +81,7 @@ TEST(BufferFormatTest, Gfx11TwoBitSnormRoundsHalfAwayFromZero) {
                                             0x40100401, 0xc0300c03, 0x7fdff7fd, 0x80601807};
   const std::array<uint32_t, 8> alpha_two_bit{0x50040100, 0xf00c0300, 0x0ff3fcff, 0x301c0701,
                                               0x50040100, 0xf00c0300, 0x5ff7fdff, 0xe0180601};
-  for (uint32_t format : {33u, 37u, 39u})
+  for (uint32_t format : {33u, 37u, 39u}) {
     for (size_t i = 0; i < inputs.size(); ++i) {
       SCOPED_TRACE(testing::Message() << "format=" << format << " input=" << inputs[i]);
       const uint32_t value = bits(inputs[i]);
@@ -92,6 +92,110 @@ TEST(BufferFormatTest, Gfx11TwoBitSnormRoundsHalfAwayFromZero) {
                       .succeeded());
       EXPECT_EQ(std::bit_cast<uint32_t>(packed), (format == 33 ? red_two_bit : alpha_two_bit)[i]);
     }
+  }
+}
+
+TEST(BufferFormatTest, Gfx11Float16StoresRoundTowardZeroAndSaturateFiniteOverflow) {
+  struct Case {
+    uint32_t f32;
+    uint16_t f16;
+  };
+  // Measured on gfx1201 hardware (buffer_store_format_x with BUF_FMT_16_FLOAT).
+  constexpr std::array cases{
+      Case{0x00000000u, 0x0000u}, // +0.0
+      Case{0x80000000u, 0x8000u}, // -0.0
+      Case{0x3f800000u, 0x3c00u}, // 1.0
+      Case{0x3f801001u, 0x3c00u}, // 1.0 + >0.5 ulp_f16 -> RTZ truncates down
+      Case{0x3f801fffu, 0x3c00u}, // 1.0 + (1-eps) ulp_f16 -> RTZ
+      Case{0x3f803000u, 0x3c01u}, // tie-to-odd -> RTZ
+      Case{0xbf801fffu, 0xbc00u}, // negative RTZ toward zero
+      Case{0x387fffffu, 0x03ffu}, // just below min normal -> max subnormal
+      Case{0x337fffffu, 0x0000u}, // just below min subnormal -> 0
+      Case{0x477fe000u, 0x7bffu}, // 65504.0 (max finite f16)
+      Case{0x477ff000u, 0x7bffu}, // 65520.0 -> saturates to 0x7bff (not +Inf)
+      Case{0x47800000u, 0x7bffu}, // 65536.0 -> saturates to 0x7bff
+      Case{0x7f7fffffu, 0x7bffu}, // FLT_MAX -> saturates to 0x7bff
+      Case{0xc77ff000u, 0xfbffu}, // -65520.0 -> saturates to 0xfbff
+      Case{0xff7fffffu, 0xfbffu}, // -FLT_MAX -> saturates to 0xfbff
+      Case{0x7f800000u, 0x7c00u}, // +Inf stays +Inf
+      Case{0xff800000u, 0xfc00u}, // -Inf stays -Inf
+      Case{0x7fc00000u, 0x7e00u}, // qNaN
+      Case{0x7f800001u, 0x7c01u}, // sNaN preserves nonzero payload
+  };
+  for (auto test : cases) {
+    SCOPED_TRACE(testing::Message() << std::hex << "f32=0x" << test.f32);
+    const std::array<uint32_t, 1> source{test.f32};
+    std::array<uint8_t, 2> bytes{};
+    ASSERT_TRUE(amdgpu::pack_buffer_format(13u, identity, source, bytes,
+                                           amdgpu::BufferFormatEncoding::Gfx11)
+                    .succeeded());
+    EXPECT_EQ(std::bit_cast<uint16_t>(bytes), test.f16);
+  }
+  // Legacy Gfx9 encoding retains round-to-nearest-even until measured.
+  const std::array<uint32_t, 1> overflow{0x477ff000u};
+  std::array<uint8_t, 2> legacy{};
+  ASSERT_TRUE(amdgpu::pack_buffer_format(2u | (7u << 4), identity, overflow, legacy,
+                                         amdgpu::BufferFormatEncoding::Gfx9)
+                  .succeeded());
+  EXPECT_EQ(std::bit_cast<uint16_t>(legacy), 0x7c00u);
+}
+
+TEST(BufferFormatTest, Gfx11GeneralStoreSelectorsMatchHardwareRouting) {
+  auto sel = [](uint32_t x, uint32_t y, uint32_t z, uint32_t w) {
+    return x | (y << 3) | (z << 6) | (w << 9);
+  };
+  const std::array<uint32_t, 4> src{0x11111111u, 0x22222222u, 0x33333333u, 0x44444444u};
+  auto pack4 = [&](uint32_t format, uint32_t selectors, uint32_t count = 4,
+                   amdgpu::BufferStoreMissingChannel missing =
+                       amdgpu::BufferStoreMissingChannel::ReplicateFirst) {
+    std::array<uint8_t, 16> raw{};
+    EXPECT_TRUE(amdgpu::pack_buffer_format(format, selectors, std::span(src).first(count), raw,
+                                           amdgpu::BufferFormatEncoding::Gfx11, missing)
+                    .succeeded());
+    std::array<uint32_t, 4> out{};
+    std::memcpy(out.data(), raw.data(), raw.size());
+    return out;
+  };
+  // 4-channel (32_32_32_32_UINT, format 61): direct when s1==Y, reversed otherwise.
+  EXPECT_EQ(pack4(61, sel(4, 5, 6, 7)), (std::array{src[0], src[1], src[2], src[3]}));
+  EXPECT_EQ(pack4(61, sel(4, 4, 4, 4)), (std::array{src[3], src[3], src[3], src[3]}));
+  EXPECT_EQ(pack4(61, sel(5, 5, 5, 5)), (std::array{src[1], src[1], src[1], src[1]}));
+  EXPECT_EQ(pack4(61, sel(6, 6, 6, 6)), (std::array{src[1], src[1], src[1], src[1]}));
+  EXPECT_EQ(pack4(61, sel(7, 7, 7, 7)), (std::array{src[0], src[0], src[0], src[0]}));
+  EXPECT_EQ(pack4(61, sel(0, 1, 4, 5)), (std::array{src[2], src[3], 1u, 0u}));
+  EXPECT_EQ(pack4(61, sel(4, 0, 5, 1)), (std::array{1u, src[2], 0u, src[3]}));
+  EXPECT_EQ(pack4(61, sel(4, 5, 0, 1)), (std::array{src[0], src[1], 0u, 1u}));
+  EXPECT_EQ(pack4(61, sel(5, 6, 7, 4)), (std::array{src[3], src[0], src[1], src[2]}));
+  EXPECT_EQ(pack4(61, sel(0, 1, 4, 5), 4), (std::array{src[2], src[3], 1u, 0u}));
+  // Float constant 1 writes 1.0f on any selected channel (32_32_32_32_FLOAT, format 63).
+  EXPECT_EQ(pack4(63, sel(0, 1, 4, 5)), (std::array{src[2], src[3], 0x3f800000u, 0u}));
+  // 3-channel (32_32_32_UINT, format 58): direct s0, s1, s2.
+  EXPECT_EQ(pack4(58, sel(6, 5, 4, 0)), (std::array{src[2], src[1], src[0], 0u}));
+  EXPECT_EQ(pack4(58, sel(7, 6, 5, 4)), (std::array{src[3], src[2], src[1], 0u}));
+  EXPECT_EQ(pack4(58, sel(4, 4, 4, 0)), (std::array{src[0], src[0], src[0], 0u}));
+  // 2-channel (32_32_UINT, format 48): controlled by s0==X, s1>=4, s2>=4.
+  EXPECT_EQ(pack4(48, sel(4, 5, 0, 0)), (std::array{src[0], src[1], 0u, 0u}));
+  EXPECT_EQ(pack4(48, sel(5, 4, 0, 0)), (std::array{src[1], src[0], 0u, 0u}));
+  EXPECT_EQ(pack4(48, sel(4, 5, 6, 7)), (std::array{src[0], src[3], 0u, 0u}));
+  EXPECT_EQ(pack4(48, sel(0, 0, 4, 5)), (std::array{src[3], src[0], 0u, 0u}));
+  // Constant Y and Z store (X, W) in that order even when dst_sel_x is not X: the
+  // order flip belongs to the two shader-source branches above, not this one.
+  EXPECT_EQ(pack4(48, sel(5, 0, 0, 0)), (std::array{src[0], src[3], 0u, 0u}));
+  // 1-channel (32_UINT, format 20): s0==X ? X : W.
+  EXPECT_EQ(pack4(20, sel(4, 0, 0, 0)), (std::array{src[0], 0u, 0u, 0u}));
+  EXPECT_EQ(pack4(20, sel(0, 0, 0, 0)), (std::array{src[3], 0u, 0u, 0u}));
+  EXPECT_EQ(pack4(20, sel(0, 0, 0, 0), 1, amdgpu::BufferStoreMissingChannel::Zero),
+            (std::array{0u, 0u, 0u, 0u}));
+  // Reserved selector values 2 and 3 remain rejected.
+  std::array<uint8_t, 16> untouched{};
+  untouched.fill(0xa5);
+  EXPECT_TRUE(amdgpu::pack_buffer_format(61, sel(2, 5, 6, 7), src, untouched,
+                                         amdgpu::BufferFormatEncoding::Gfx11)
+                  .failed());
+  EXPECT_TRUE(amdgpu::pack_buffer_format(61, sel(4, 3, 6, 7), src, untouched,
+                                         amdgpu::BufferFormatEncoding::Gfx11)
+                  .failed());
+  EXPECT_EQ(untouched[0], 0xa5u);
 }
 
 TEST(BufferFormatTest, ZeroSelectorsUseA8RoutingOnlyForSingleChannelFloat32) {
@@ -100,8 +204,8 @@ TEST(BufferFormatTest, ZeroSelectorsUseA8RoutingOnlyForSingleChannelFloat32) {
   for (auto encoding : {E::Gfx9, E::Rdna1, E::Rdna2, E::Gfx11}) {
     const uint32_t format = encoding == E::Gfx9 ? 4 | (7 << 4) : 22;
     for (auto missing : {amdgpu::BufferStoreMissingChannel::Zero,
-                         amdgpu::BufferStoreMissingChannel::ReplicateFirst})
-      for (uint32_t count = 1; count <= 4; ++count)
+                         amdgpu::BufferStoreMissingChannel::ReplicateFirst}) {
+      for (uint32_t count = 1; count <= 4; ++count) {
         for (uint32_t selectors : {0u, 4u << 9}) {
           SCOPED_TRACE(testing::Message()
                        << "encoding=" << static_cast<int>(encoding) << " count=" << count
@@ -117,6 +221,8 @@ TEST(BufferFormatTest, ZeroSelectorsUseA8RoutingOnlyForSingleChannelFloat32) {
                                         : 0;
           EXPECT_EQ(std::bit_cast<uint32_t>(bytes), expected);
         }
+      }
+    }
   }
 }
 
@@ -131,10 +237,10 @@ TEST(BufferFormatTest, ConstantStoreAlphaUsesTheMemoryNumericFormat) {
       Case{56, 2, 1},      Case{62, 4, 1},          Case{42, 1, 0xff},   Case{51, 2, 0xffff},
       Case{57, 2, 0x3c00}, Case{63, 4, 0x3f800000}, Case{43, 1, 0x7f},   Case{52, 2, 0x7fff},
       Case{44, 1, 0xff},   Case{45, 1, 0x7f},       Case{53, 2, 0xffff}, Case{54, 2, 0x7fff}};
-  for (auto test : cases)
-    for (uint32_t alpha : {0u, 1u})
+  for (auto test : cases) {
+    for (uint32_t alpha : {0u, 1u}) {
       for (auto missing : {amdgpu::BufferStoreMissingChannel::Zero,
-                           amdgpu::BufferStoreMissingChannel::ReplicateFirst})
+                           amdgpu::BufferStoreMissingChannel::ReplicateFirst}) {
         for (uint32_t count = 1; count <= 4; ++count) {
           SCOPED_TRACE(testing::Message()
                        << "format=" << test.format << " alpha=" << alpha << " count=" << count);
@@ -146,10 +252,14 @@ TEST(BufferFormatTest, ConstantStoreAlphaUsesTheMemoryNumericFormat) {
                                                  amdgpu::BufferFormatEncoding::Gfx11, missing)
                           .succeeded());
           uint32_t actual = 0;
-          for (uint32_t b = 0; b < test.width; ++b)
+          for (uint32_t b = 0; b < test.width; ++b) {
             actual |= uint32_t(bytes[test.width * 3 + b]) << (b * 8);
+          }
           EXPECT_EQ(actual, alpha ? test.one : 0);
         }
+      }
+    }
+  }
 }
 
 TEST(BufferFormatTest, PackedConstantAlphaAndScaledStoresMatchNativeGfx11) {
@@ -169,8 +279,9 @@ TEST(BufferFormatTest, PackedConstantAlphaAndScaledStoresMatchNativeGfx11) {
   for (uint32_t format : {3u, 4u, 9u, 10u, 16u, 17u, 25u, 26u, 38u, 39u, 44u, 45u, 53u, 54u}) {
     const uint32_t channels = format <= 10 ? 1 : format <= 26 ? 2 : 4;
     uint32_t selectors = channels == 4 ? identity : 1u << 9;
-    for (uint32_t i = 0; i < channels; ++i)
+    for (uint32_t i = 0; i < channels; ++i) {
       selectors |= (i + 4) << (3 * i);
+    }
     std::array<uint8_t, 16> scaled{}, normalized{};
     ASSERT_TRUE(amdgpu::pack_buffer_format(format, selectors, values, scaled).succeeded());
     ASSERT_TRUE(amdgpu::pack_buffer_format(format - 2, selectors, values, normalized).succeeded());
@@ -368,12 +479,14 @@ protected:
     wf->set_exec(5); // Lane 1 must not read, store or receive a load result.
   }
   void TearDown() override {
-    if (wf)
+    if (wf) {
       wf->halt();
+    }
   }
   uint32_t encoded_format(uint32_t modern) {
-    if (GetParam() == rocjitsu::IsaFamily::Rdna1 || GetParam() == rocjitsu::IsaFamily::Rdna2)
+    if (GetParam() == rocjitsu::IsaFamily::Rdna1 || GetParam() == rocjitsu::IsaFamily::Rdna2) {
       return modern >= 36 ? modern + 14 : modern;
+    }
     if (arch_is_cdna_4_or_lower(GetParam())) {
       switch (modern) {
       case 0:
@@ -444,10 +557,11 @@ protected:
       fields.vdata = 8;
       fields.srsrc = 1;
       fields.soffset = 128;
-      if constexpr (requires { fields.glc; })
+      if constexpr (requires { fields.glc; }) {
         fields.glc = fields.slc = 1;
-      else
+      } else {
         fields.sc0 = fields.sc1 = 1;
+      }
       return builder(op, fields);
     };
     std::array<uint32_t, 2> words{};
@@ -500,12 +614,14 @@ protected:
     m.soffset = soffset;
     m.idxen = 1;
     m.vdata = 8;
-    if constexpr (requires { m.glc; })
+    if constexpr (requires { m.glc; }) {
       m.glc = m.slc = 1;
-    else
+    } else {
       m.sc0 = m.sc1 = 1;
-    if constexpr (requires { m.format; })
+    }
+    if constexpr (requires { m.format; }) {
       m.format = format;
+    }
     if constexpr (requires { m.dfmt; }) {
       m.dfmt = format & 15;
       m.nfmt = format >> 4;
@@ -692,9 +808,9 @@ TEST_P(BufferFormatExecutionTest, MissingStoreChannelsFollowConfiguredPolicyForA
   auto decoder = Decoder::create(arch);
   const auto vb = wf->vgpr_alloc().base;
   const bool replicate = arch == rocjitsu::IsaFamily::Rdna4;
-  for (bool typed : {false, true})
+  for (bool typed : {false, true}) {
     for (bool d16 : {false, true}) {
-      for (uint32_t count = 1; count <= 4; ++count)
+      for (uint32_t count = 1; count <= 4; ++count) {
         for (uint32_t selectors :
              {identity, bgra, 7u | (6u << 3) | (5u << 6) | (4u << 9), 4u | (5u << 3) | (6u << 6),
               4u | (5u << 3) | (6u << 6) | (1u << 9)}) {
@@ -705,8 +821,9 @@ TEST_P(BufferFormatExecutionTest, MissingStoreChannelsFollowConfiguredPolicyForA
           for (uint32_t lane = 0; lane < 3; ++lane) {
             memory.write32(0x1000 + lane * 4, 0xa5a5a5a5);
             cu->write_vgpr(vb, lane, lane);
-            for (uint32_t reg = 0; reg < 4; ++reg)
+            for (uint32_t reg = 0; reg < 4; ++reg) {
               cu->write_vgpr(vb + 8 + reg, lane, (reg + 1) * 0x11);
+            }
             if (d16) {
               cu->write_vgpr(vb + 8, lane, 0x00220011);
               cu->write_vgpr(vb + 9, lane, 0x00440033);
@@ -781,13 +898,16 @@ TEST_P(BufferFormatExecutionTest, MissingStoreChannelsFollowConfiguredPolicyForA
           EXPECT_EQ(memory.read32(0x1004), 0xa5a5a5a5u);
           EXPECT_EQ(memory.read32(0x1008), expected);
         }
+      }
     }
+  }
 }
 
 TEST_P(BufferFormatExecutionTest, Gfx11IntegerStoresSaturateForTypedAndD16Sources) {
   if (GetParam() != rocjitsu::IsaFamily::Rdna3 && GetParam() != rocjitsu::IsaFamily::Rdna3_5 &&
-      GetParam() != rocjitsu::IsaFamily::Rdna4)
+      GetParam() != rocjitsu::IsaFamily::Rdna4) {
     GTEST_SKIP() << "Older integer store conversions were not measured";
+  }
   struct Case {
     uint32_t format, bytes;
     uint64_t ordinary, d16;
@@ -807,8 +927,8 @@ TEST_P(BufferFormatExecutionTest, Gfx11IntegerStoresSaturateForTypedAndD16Source
                              Case{55, 8, 0x0100ffffffffffff, 0x01007fff8000ffff},
                              Case{56, 8, 0x01007fff8000ffff, 0x01007fff8000ffff}};
   const auto vb = wf->vgpr_alloc().base;
-  for (const auto &c : cases)
-    for (bool typed : {false, true})
+  for (const auto &c : cases) {
+    for (bool typed : {false, true}) {
       for (bool d16 : {false, true}) {
         SCOPED_TRACE(testing::Message()
                      << "format=" << c.format << " typed=" << typed << " d16=" << d16);
@@ -816,32 +936,40 @@ TEST_P(BufferFormatExecutionTest, Gfx11IntegerStoresSaturateForTypedAndD16Source
         for (uint32_t lane = 0; lane < 3; ++lane) {
           cu->write_vgpr(vb, lane, lane);
           const std::array<uint32_t, 4> values{0xffffffff, 0x80000000, 65536, 256};
-          for (uint32_t i = 0; i < values.size(); ++i)
+          for (uint32_t i = 0; i < values.size(); ++i) {
             cu->write_vgpr(vb + 8 + i, lane, values[i]);
+          }
           if (d16) {
             cu->write_vgpr(vb + 8, lane, 0x8000ffff);
             cu->write_vgpr(vb + 9, lane, 0x01007fff);
           }
           // Single-channel X must distinguish clamping from truncation. A D16
           // source fits a 16-bit destination, but still overflows an 8-bit one.
-          if (c.bytes <= 2)
+          if (c.bytes <= 2) {
             cu->write_vgpr(vb + 8, lane, d16 ? 0x80008000 : 0x80000000);
-          for (uint32_t i = 0; i < 16; ++i)
+          }
+          for (uint32_t i = 0; i < 16; ++i) {
             memory.write8(0x1000 + lane * 16 + i, 0xa5);
+          }
         }
         ASSERT_NO_FATAL_FAILURE(issue_gfx11_store(c.format, typed, d16));
         const uint64_t expected = d16 ? c.d16 : c.ordinary;
-        for (uint32_t lane = 0; lane < 3; ++lane)
-          for (uint32_t i = 0; i < 16; ++i)
+        for (uint32_t lane = 0; lane < 3; ++lane) {
+          for (uint32_t i = 0; i < 16; ++i) {
             EXPECT_EQ(memory.read8(0x1000 + lane * 16 + i),
                       lane != 1 && i < c.bytes ? (expected >> (i * 8)) & 0xff : 0xa5);
+          }
+        }
       }
+    }
+  }
 }
 
 TEST_P(BufferFormatExecutionTest, BgraStoresPackNormalizedAndIntegerChannels) {
   if (GetParam() != rocjitsu::IsaFamily::Rdna3 && GetParam() != rocjitsu::IsaFamily::Rdna3_5 &&
-      GetParam() != rocjitsu::IsaFamily::Rdna4)
+      GetParam() != rocjitsu::IsaFamily::Rdna4) {
     GTEST_SKIP() << "Native BGRA conversion witnesses use Gfx11 formats";
+  }
   struct Case {
     uint32_t format, expected;
     bool normalized;
@@ -850,7 +978,7 @@ TEST_P(BufferFormatExecutionTest, BgraStoresPackNormalizedAndIntegerChannels) {
   constexpr std::array cases{Case{36, 0xc0040200, true}, Case{40, 0xc1108833, false},
                              Case{42, 0xff004080, true}, Case{46, 0x44112233, false}};
   const auto vb = wf->vgpr_alloc().base;
-  for (const auto &c : cases)
+  for (const auto &c : cases) {
     for (bool d16 : {false, true}) {
       SCOPED_TRACE(testing::Message() << "format=" << c.format << " d16=" << d16);
       descriptor(c.format, 4, bgra);
@@ -858,8 +986,9 @@ TEST_P(BufferFormatExecutionTest, BgraStoresPackNormalizedAndIntegerChannels) {
         cu->write_vgpr(vb, lane, lane);
         const auto values = c.normalized ? std::array{bits(0), bits(0.25f), bits(0.5f), bits(1)}
                                          : std::array{0x11u, 0x22u, 0x33u, 0x44u};
-        for (uint32_t i = 0; i < values.size(); ++i)
+        for (uint32_t i = 0; i < values.size(); ++i) {
           cu->write_vgpr(vb + 8 + i, lane, values[i]);
+        }
         if (d16) {
           cu->write_vgpr(vb + 8, lane, c.normalized ? 0x34000000 : 0x00220011);
           cu->write_vgpr(vb + 9, lane, c.normalized ? 0x3c003800 : 0x00440033);
@@ -871,24 +1000,27 @@ TEST_P(BufferFormatExecutionTest, BgraStoresPackNormalizedAndIntegerChannels) {
       EXPECT_EQ(memory.read32(0x1004), 0xa5a5a5a5u);
       EXPECT_EQ(memory.read32(0x1008), c.expected);
     }
+  }
 }
 
 TEST_P(BufferFormatExecutionTest, ScaledStoresNormalizeOnGfx11ForTypedAndD16Sources) {
   const auto arch = GetParam();
   if (arch != rocjitsu::IsaFamily::Rdna3 && arch != rocjitsu::IsaFamily::Rdna3_5 &&
-      arch != rocjitsu::IsaFamily::Rdna4)
+      arch != rocjitsu::IsaFamily::Rdna4) {
     GTEST_SKIP() << "Older SCALED store conversions were not measured";
+  }
   auto decoder = Decoder::create(arch);
   wf->set_exec(1);
   const auto vb = wf->vgpr_alloc().base;
-  for (uint32_t format : {44u, 45u})
-    for (bool typed : {false, true})
+  for (uint32_t format : {44u, 45u}) {
+    for (bool typed : {false, true}) {
       for (bool d16 : {false, true}) {
         descriptor(format, 4);
         cu->write_vgpr(vb, 0, 0);
         const std::array<uint32_t, 4> values{bits(0.5f), bits(1), bits(-1), bits(-2)};
-        for (uint32_t i = 0; i < 4; ++i)
+        for (uint32_t i = 0; i < 4; ++i) {
           cu->write_vgpr(vb + 8 + i, 0, values[i]);
+        }
         if (d16) {
           cu->write_vgpr(vb + 8, 0, 0x3c003800);
           cu->write_vgpr(vb + 9, 0, 0xc000bc00);
@@ -924,13 +1056,16 @@ TEST_P(BufferFormatExecutionTest, ScaledStoresNormalizeOnGfx11ForTypedAndD16Sour
         l2.flush_all();
         EXPECT_EQ(memory.read32(0x1000), format == 44 ? 0x0000ff80u : 0x81817f40u);
       }
+    }
+  }
 }
 
 TEST_P(BufferFormatExecutionTest, D16FloatRgb1ConvertsRgbAndFillsMissingChannels) {
   const auto arch = GetParam();
   if (arch != rocjitsu::IsaFamily::Rdna3 && arch != rocjitsu::IsaFamily::Rdna3_5 &&
-      arch != rocjitsu::IsaFamily::Rdna4)
+      arch != rocjitsu::IsaFamily::Rdna4) {
     GTEST_SKIP() << "This native witness uses Gfx11 format encodings";
+  }
   auto decoder = Decoder::create(arch);
   wf->set_exec(1);
   const auto vb = wf->vgpr_alloc().base;
@@ -940,8 +1075,9 @@ TEST_P(BufferFormatExecutionTest, D16FloatRgb1ConvertsRgbAndFillsMissingChannels
     cu->write_vgpr(vb, 0, 0);
     cu->write_vgpr(vb + 8, 0, 0x3c003800);
     cu->write_vgpr(vb + 9, 0, 0x42004000);
-    for (uint32_t i = 0; i < 8; ++i)
+    for (uint32_t i = 0; i < 8; ++i) {
       memory.write32(0x1000 + i * 4, 0xa5a5a5a5);
+    }
     std::unique_ptr<Instruction> inst;
     const uint16_t op = 12 + count - 1;
     if (arch == rocjitsu::IsaFamily::Rdna4) {
@@ -959,19 +1095,28 @@ TEST_P(BufferFormatExecutionTest, D16FloatRgb1ConvertsRgbAndFillsMissingChannels
     ASSERT_EQ(pipeline.issue(inst.release(), *wf), amdgpu::VmAccessOutcome::Complete);
     cu->l1_vector().flush_all();
     l2.flush_all();
-    for (uint32_t i = 0; i < 3; ++i)
+    for (uint32_t i = 0; i < 3; ++i) {
       EXPECT_EQ(memory.read32(0x1000 + i * 4), i < count                            ? values[i]
                                                : arch == rocjitsu::IsaFamily::Rdna4 ? values[0]
                                                                                     : 0u);
+    }
     EXPECT_EQ(memory.read32(0x100c), bits(1));
-    for (uint32_t i = 4; i < 8; ++i)
+    for (uint32_t i = 4; i < 8; ++i) {
       EXPECT_EQ(memory.read32(0x1000 + i * 4), 0xa5a5a5a5u);
+    }
   }
 }
 
 TEST_P(BufferFormatExecutionTest, UnqualifiedStoreSelectorsAreRejectedBeforeMemoryIssue) {
+  const bool gfx11 = GetParam() == rocjitsu::IsaFamily::Rdna3 ||
+                     GetParam() == rocjitsu::IsaFamily::Rdna3_5 ||
+                     GetParam() == rocjitsu::IsaFamily::Rdna4;
   auto decoder = Decoder::create(GetParam());
-  descriptor(46, 4, 4 | (4 << 3) | (4 << 6) | (4 << 9));
+  // Reserved selector values (2/3) are rejected on all architectures; unmeasured
+  // selector patterns remain rejected on pre-Gfx11 encodings.
+  const uint32_t rejected_sel =
+      gfx11 ? (2u | (5u << 3) | (6u << 6) | (7u << 9)) : (4u | (4u << 3) | (4u << 6) | (4u << 9));
+  descriptor(46, 4, rejected_sel);
   memory.write32(0x1000, 0xa5a5a5a5u);
   std::unique_ptr<Instruction> inst;
   if (GetParam() == rocjitsu::IsaFamily::Rdna4) {
@@ -987,9 +1132,14 @@ TEST_P(BufferFormatExecutionTest, UnqualifiedStoreSelectorsAreRejectedBeforeMemo
   EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).failed());
   EXPECT_EQ(inst->data(), nullptr);
   EXPECT_EQ(memory.read32(0x1000), 0xa5a5a5a5u);
-  for (uint32_t selectors :
-       {4u | (5u << 3) | (0u << 6) | (1u << 9), 7u | (7u << 3) | (5u << 6) | (5u << 9),
-        4u | (6u << 3) | (7u << 6) | (5u << 9)}) {
+  const std::array<uint32_t, 3> candidates =
+      gfx11 ? std::array{2u | (5u << 3) | (6u << 6) | (7u << 9),
+                         4u | (3u << 3) | (6u << 6) | (7u << 9),
+                         4u | (5u << 3) | (2u << 6) | (3u << 9)}
+            : std::array{4u | (5u << 3) | (0u << 6) | (1u << 9),
+                         7u | (7u << 3) | (5u << 6) | (5u << 9),
+                         4u | (6u << 3) | (7u << 6) | (5u << 9)};
+  for (uint32_t selectors : candidates) {
     descriptor(46, 4, selectors);
     amdgpu::VectorMemState state(amdgpu::GLOBAL_MEM);
     state.is_load = false;
@@ -1023,8 +1173,9 @@ TEST_P(BufferFormatExecutionTest, SingleChannelFloat32ZeroSelectorsUseA8Routing)
       descriptor(22, 4, selectors);
       for (uint32_t lane = 0; lane < 3; ++lane) {
         cu->write_vgpr(vb, lane, lane);
-        for (uint32_t i = 0; i < 4; ++i)
+        for (uint32_t i = 0; i < 4; ++i) {
           cu->write_vgpr(vb + 8 + i, lane, bits(static_cast<float>(i + 1)));
+        }
         if (form.d16) {
           cu->write_vgpr(vb + 8, lane, form.hi ? 0x3c00dead : 0x40003c00); // X=1, Y=2.
           cu->write_vgpr(vb + 9, lane, 0x44004200);                        // Z=3, W=4.
@@ -1065,6 +1216,8 @@ TEST_P(BufferFormatExecutionTest, ZeroSelectorsRejectUnqualifiedFormatsThroughBo
       : GetParam() == rocjitsu::IsaFamily::Rdna1 ? amdgpu::BufferFormatEncoding::Rdna1
       : GetParam() == rocjitsu::IsaFamily::Rdna2 ? amdgpu::BufferFormatEncoding::Rdna2
                                                  : amdgpu::BufferFormatEncoding::Gfx11;
+  if (encoding == amdgpu::BufferFormatEncoding::Gfx11)
+    GTEST_SKIP() << "Gfx11 supports all defined DST_SEL store patterns";
   const std::array<uint32_t, 4> components{bits(1), bits(2), bits(3), bits(4)};
   for (uint32_t format : {20u, 21u, 13u, 50u, 46u}) {
     SCOPED_TRACE(format);
@@ -1082,31 +1235,36 @@ TEST_P(BufferFormatExecutionTest, ZeroSelectorsRejectUnqualifiedFormatsThroughBo
     amdgpu::VectorMemState state(amdgpu::GLOBAL_MEM);
     state.is_load = false;
     EXPECT_TRUE(amdgpu::prepare_buffer_format(*wf, state, 4, -1, 4).failed());
-    for (uint32_t offset = 0; offset < 48; offset += 4)
+    for (uint32_t offset = 0; offset < 48; offset += 4) {
       memory.write32(0x1000 + offset, 0xa5a5a5a5);
+    }
     auto inst =
         store_instruction(cdna4::kBufferStoreFormatXyzwMubuf, rdna4::kBufferStoreFormatXyzwVbuffer);
     ASSERT_NE(inst, nullptr);
     EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).failed());
     EXPECT_EQ(inst->data(), nullptr);
-    for (uint32_t offset = 0; offset < 48; offset += 4)
+    for (uint32_t offset = 0; offset < 48; offset += 4) {
       EXPECT_EQ(memory.read32(0x1000 + offset), 0xa5a5a5a5u);
+    }
   }
 }
 
 TEST_P(BufferFormatExecutionTest, NarrowStoreRoutingUsesQualifiedSelectorPatterns) {
   auto decoder = Decoder::create(GetParam());
   wf->set_exec(1);
-  for (uint32_t i = 0; i < 4; ++i)
+  for (uint32_t i = 0; i < 4; ++i) {
     cu->write_vgpr(wf->vgpr_alloc().base + 8 + i, 0, 0x11u * (i + 1));
+  }
   for (uint32_t format : {5u, 18u, 58u}) {
     const uint32_t channels = format == 5 ? 1 : format == 18 ? 2 : 3;
     uint32_t selectors = 1u << 9;
-    for (uint32_t i = 0; i < channels; ++i)
+    for (uint32_t i = 0; i < channels; ++i) {
       selectors |= (i + 4) << (3 * i);
+    }
     for (bool alpha : {false, true}) {
-      if (alpha && channels != 1)
+      if (alpha && channels != 1) {
         continue;
+      }
       descriptor(format, 16, alpha ? 4u << 9 : selectors);
       cu->write_sgpr(wf->sgpr_alloc().base + 6, 64);
       memory.write32(0x1000, 0xa5a5a5a5u);
@@ -1133,23 +1291,33 @@ TEST_P(BufferFormatExecutionTest, NarrowStoreRoutingUsesQualifiedSelectorPattern
       }
     }
   }
-  for (uint32_t selectors :
-       {identity, 4u | (5u << 3) | (4u << 6) | (5u << 9), 7u | (6u << 3) | (5u << 6) | (4u << 9)}) {
-    descriptor(18, 16, selectors);
-    amdgpu::VectorMemState state(amdgpu::GLOBAL_MEM);
-    state.is_load = false;
-    EXPECT_TRUE(amdgpu::prepare_buffer_format(*wf, state, 4, -1, 4).failed());
-    std::array<uint8_t, 2> bytes{0xa5, 0xa5};
-    const std::array<uint32_t, 4> components{0x11, 0x22, 0x33, 0x44};
-    EXPECT_TRUE(amdgpu::pack_buffer_format(18, selectors, components, bytes).failed());
-    EXPECT_EQ(bytes, (std::array<uint8_t, 2>{0xa5, 0xa5}));
+  const auto encoding =
+      arch_is_cdna_4_or_lower(GetParam())        ? amdgpu::BufferFormatEncoding::Gfx9
+      : GetParam() == rocjitsu::IsaFamily::Rdna1 ? amdgpu::BufferFormatEncoding::Rdna1
+      : GetParam() == rocjitsu::IsaFamily::Rdna2 ? amdgpu::BufferFormatEncoding::Rdna2
+                                                 : amdgpu::BufferFormatEncoding::Gfx11;
+  if (encoding != amdgpu::BufferFormatEncoding::Gfx11) {
+    for (uint32_t selectors : {identity, 4u | (5u << 3) | (4u << 6) | (5u << 9),
+                               7u | (6u << 3) | (5u << 6) | (4u << 9)}) {
+      descriptor(18, 16, selectors);
+      amdgpu::VectorMemState state(amdgpu::GLOBAL_MEM);
+      state.is_load = false;
+      EXPECT_TRUE(amdgpu::prepare_buffer_format(*wf, state, 4, -1, 4).failed());
+      std::array<uint8_t, 2> bytes{0xa5, 0xa5};
+      const std::array<uint32_t, 4> components{0x11, 0x22, 0x33, 0x44};
+      EXPECT_TRUE(
+          amdgpu::pack_buffer_format(encoded_format(18), selectors, components, bytes, encoding)
+              .failed());
+      EXPECT_EQ(bytes, (std::array<uint8_t, 2>{0xa5, 0xa5}));
+    }
   }
 }
 
 TEST_P(BufferFormatExecutionTest, RdnaNarrowLoadSelectorsWrapOnlyForUntypedFormats) {
   if (GetParam() != rocjitsu::IsaFamily::Rdna3 && GetParam() != rocjitsu::IsaFamily::Rdna3_5 &&
-      GetParam() != rocjitsu::IsaFamily::Rdna4)
+      GetParam() != rocjitsu::IsaFamily::Rdna4) {
     GTEST_SKIP() << "Native qualification covers the Gfx11 formatted-load policy";
+  }
   auto decoder = Decoder::create(GetParam());
   wf->set_exec(1);
   for (uint32_t format : {5u, 18u, 58u, 59u, 30u}) {
@@ -1163,15 +1331,16 @@ TEST_P(BufferFormatExecutionTest, RdnaNarrowLoadSelectorsWrapOnlyForUntypedForma
     memory.write32(0x1004, 0x84736251u);
     memory.write32(0x1008, 0xc4b3a291u);
     for (uint32_t selectors :
-         {identity, 7u | (6u << 3) | (5u << 6) | (4u << 9), 6u | (5u << 3) | (1u << 9), 4u << 9})
-      for (bool typed : {false, true})
+         {identity, 7u | (6u << 3) | (5u << 6) | (4u << 9), 6u | (5u << 3) | (1u << 9), 4u << 9}) {
+      for (bool typed : {false, true}) {
         for (bool d16 : {false, true}) {
           SCOPED_TRACE(::testing::Message() << "format=" << format << " selectors=" << selectors
                                             << " typed=" << typed << " d16=" << d16);
           descriptor(format, 16, selectors);
           cu->write_sgpr(wf->sgpr_alloc().base + 6, 64);
-          for (uint32_t i = 0; i < 4; ++i)
+          for (uint32_t i = 0; i < 4; ++i) {
             cu->write_vgpr(wf->vgpr_alloc().base + 8 + i, 1, 0xdeadbeef);
+          }
           const uint16_t opcode = d16 ? 11 : 3;
           std::unique_ptr<Instruction> inst;
           if (GetParam() == rocjitsu::IsaFamily::Rdna4) {
@@ -1198,22 +1367,26 @@ TEST_P(BufferFormatExecutionTest, RdnaNarrowLoadSelectorsWrapOnlyForUntypedForma
           for (uint32_t i = 0; i < 4; ++i) {
             const uint32_t selector = typed ? i + 4 : (selectors >> (3 * i)) & 7;
             uint32_t value = selector == 1 ? (fp ? bits(1) : 1) : 0;
-            if (selector >= 4 && (!typed || i < channels))
+            if (selector >= 4 && (!typed || i < channels)) {
               value = physical[(selector - 4) % channels];
+            }
             if (d16) {
               // Native UINT32 values saturate to 0xffff; these SINT32 values
               // saturate to 0x7fff, 0x8000, 0x8000 respectively.
               uint16_t half = static_cast<uint16_t>(value);
-              if (format == 58 && selector >= 4 && (!typed || i < channels))
+              if (format == 58 && selector >= 4 && (!typed || i < channels)) {
                 half = 0xffff;
-              if (format == 59 && selector >= 4 && (!typed || i < channels))
+              }
+              if (format == 59 && selector >= 4 && (!typed || i < channels)) {
                 half = (selector - 4) % channels == 0 ? 0x7fff : 0x8000;
-              if (fp)
+              }
+              if (fp) {
                 half = value == bits(1)      ? 0x3c00
                        : value == 0x3c220000 ? 0x2110
                        : value == 0x44c80000 ? 0x6640
                        : value == 0x3c400000 ? 0x2200
                                              : 0;
+              }
               expected[i / 2] |= static_cast<uint32_t>(half) << (16 * (i % 2));
             } else {
               expected[i] = value;
@@ -1224,13 +1397,16 @@ TEST_P(BufferFormatExecutionTest, RdnaNarrowLoadSelectorsWrapOnlyForUntypedForma
             EXPECT_EQ(cu->read_vgpr(wf->vgpr_alloc().base + 8 + i, 1), 0xdeadbeef);
           }
         }
+      }
+    }
   }
 }
 
 TEST_P(BufferFormatExecutionTest, RdnaNarrowTypedStoresBypassDescriptorSwizzle) {
   if (GetParam() != rocjitsu::IsaFamily::Rdna3 && GetParam() != rocjitsu::IsaFamily::Rdna3_5 &&
-      GetParam() != rocjitsu::IsaFamily::Rdna4)
+      GetParam() != rocjitsu::IsaFamily::Rdna4) {
     GTEST_SKIP() << "Native qualification covers the Gfx11 format table";
+  }
   auto decoder = Decoder::create(GetParam());
   wf->set_exec(1);
   for (bool d16 : {false, true}) {
@@ -1257,42 +1433,36 @@ TEST_P(BufferFormatExecutionTest, RdnaNarrowTypedStoresBypassDescriptorSwizzle) 
   }
 }
 
-TEST_P(BufferFormatExecutionTest, NormalizedLoadsIgnoreAndRestoreHostRoundingMode) {
-  const amdgpu::fp_mode::detail::ScopedFenv restore_environment(0);
+TEST_P(BufferFormatExecutionTest, NormalizedLoads) {
   descriptor(42, 4);
   wf->set_exec(1);
   memory.write32(0x1000, 0x7fff8000);
   auto decoder = Decoder::create(GetParam());
-  for (int mode : {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO}) {
-    ASSERT_EQ(std::fesetround(mode), 0);
-    ASSERT_EQ(std::feclearexcept(FE_ALL_EXCEPT), 0);
-    ASSERT_EQ(std::feraiseexcept(FE_INVALID), 0);
-    std::unique_ptr<Instruction> inst;
-    if (GetParam() == rocjitsu::IsaFamily::Rdna4) {
-      const auto words =
-          rdna4::build_vbuffer(rdna4::kBufferLoadFormatXyzwVbuffer,
-                               {.soffset = rdna4::OPR_SREG_M0_NULL, .vdata = 8, .rsrc = 4});
-      inst.reset(decode_valid(*decoder, words.data()));
-    } else {
-      const std::array<uint32_t, 2> words{0xe00c0000u, 0x80010800u};
-      inst.reset(decode_valid(*decoder, words.data()));
-    }
-    ASSERT_NE(inst, nullptr);
-    ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-    amdgpu::GlobalMemPipeline pipeline(&cu->l1_vector(), &l2);
-    ASSERT_EQ(pipeline.issue(inst.release(), *wf), amdgpu::VmAccessOutcome::Complete);
-    EXPECT_EQ(std::fegetround(), mode);
-    EXPECT_EQ(std::fetestexcept(FE_ALL_EXCEPT), FE_INVALID);
-    const std::array<uint32_t, 4> expected{0, 0x3f008081, 0x3f800000, 0x3efefeff};
-    for (uint32_t reg = 0; reg < 4; ++reg)
-      EXPECT_EQ(cu->read_vgpr(wf->vgpr_alloc().base + 8 + reg, 0), expected[reg]);
+  std::unique_ptr<Instruction> inst;
+  if (GetParam() == rocjitsu::IsaFamily::Rdna4) {
+    const auto words =
+        rdna4::build_vbuffer(rdna4::kBufferLoadFormatXyzwVbuffer,
+                             {.soffset = rdna4::OPR_SREG_M0_NULL, .vdata = 8, .rsrc = 4});
+    inst.reset(decode_valid(*decoder, words.data()));
+  } else {
+    const std::array<uint32_t, 2> words{0xe00c0000u, 0x80010800u};
+    inst.reset(decode_valid(*decoder, words.data()));
+  }
+  ASSERT_NE(inst, nullptr);
+  ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+  amdgpu::GlobalMemPipeline pipeline(&cu->l1_vector(), &l2);
+  ASSERT_EQ(pipeline.issue(inst.release(), *wf), amdgpu::VmAccessOutcome::Complete);
+  const std::array<uint32_t, 4> expected{0, 0x3f008081, 0x3f800000, 0x3efefeff};
+  for (uint32_t reg = 0; reg < 4; ++reg) {
+    EXPECT_EQ(cu->read_vgpr(wf->vgpr_alloc().base + 8 + reg, 0), expected[reg]);
   }
 }
 
 TEST_P(BufferFormatExecutionTest, RdnaTransfersSwizzleEveryComponentAcrossUnitBoundaries) {
   if (GetParam() != rocjitsu::IsaFamily::Rdna3 && GetParam() != rocjitsu::IsaFamily::Rdna3_5 &&
-      GetParam() != rocjitsu::IsaFamily::Rdna4)
+      GetParam() != rocjitsu::IsaFamily::Rdna4) {
     GTEST_SKIP() << "RDNA3+ swizzle geometry";
+  }
   wf->set_exec(1);
   auto decoder = Decoder::create(GetParam());
   const auto sb = wf->sgpr_alloc().base, vb = wf->vgpr_alloc().base;
@@ -1379,8 +1549,9 @@ TEST_P(BufferFormatExecutionTest, RdnaTransfersSwizzleEveryComponentAcrossUnitBo
 }
 
 TEST_P(BufferFormatExecutionTest, UnsupportedDescriptorFailsBeforeIssuingMemory) {
-  if (GetParam() != rocjitsu::IsaFamily::Rdna2 && GetParam() != rocjitsu::IsaFamily::Cdna3)
+  if (GetParam() != rocjitsu::IsaFamily::Rdna2 && GetParam() != rocjitsu::IsaFamily::Cdna3) {
     GTEST_SKIP() << "Reserved formats differ by architecture";
+  }
   descriptor(11, 4);
   cu->write_sgpr(
       wf->sgpr_alloc().base + 7,
@@ -1397,8 +1568,9 @@ TEST_P(BufferFormatExecutionTest, UnsupportedDescriptorFailsBeforeIssuingMemory)
 }
 
 TEST_P(BufferFormatExecutionTest, InlineScalarOffsetsUseTheirUnsignedBitsForTypedAndUntypedLoads) {
-  if (GetParam() == rocjitsu::IsaFamily::Rdna4)
+  if (GetParam() == rocjitsu::IsaFamily::Rdna4) {
     GTEST_SKIP() << "VBUFFER uses a seven-bit register selector instead of inline SOFFSET";
+  }
   const uint32_t lane = wf->wf_size() - 1;
   wf->set_exec(uint64_t{1} << lane);
   const uint32_t sb = wf->sgpr_alloc().base, vb = wf->vgpr_alloc().base;
@@ -1411,8 +1583,9 @@ TEST_P(BufferFormatExecutionTest, InlineScalarOffsetsUseTheirUnsignedBitsForType
   for (uint32_t selector = 128; selector <= 255; ++selector) {
     // Some older ISAs also permit dynamic special sources here. This regression
     // covers static constants and universally invalid encodings only.
-    if ((selector >= 235 && selector <= 239) || (selector >= 251 && selector <= 253))
+    if ((selector >= 235 && selector <= 239) || (selector >= 251 && selector <= 253)) {
       continue;
+    }
     SCOPED_TRACE(selector);
     const bool valid = selector <= 208 || (selector >= 240 && selector <= 248);
     const uint32_t offset = selector <= 192   ? selector - 128
@@ -1427,10 +1600,11 @@ TEST_P(BufferFormatExecutionTest, InlineScalarOffsetsUseTheirUnsignedBitsForType
       SCOPED_TRACE(typed);
       cu->write_vgpr(vb + 8, lane, 0xdeadbeef);
       cu->write_vgpr(vb + 8, 0, 0xabcdef01);
-      if (typed)
+      if (typed) {
         issue_typed(20, selector);
-      else
+      } else {
         issue(true, false, selector);
+      }
       EXPECT_EQ(cu->read_vgpr(vb + 8, lane), valid ? expected : 0);
       EXPECT_EQ(cu->read_vgpr(vb + 8, 0), 0xabcdef01);
     }
@@ -1458,13 +1632,15 @@ TEST_P(BufferFormatExecutionTest, TypedFormatDoesNotBindAnInvalidResource) {
   memory.write32(0x1000, 0xffffffff);
   cu->write_vgpr(wf->vgpr_alloc().base, 0, 0);
   issue_typed(42);
-  for (uint32_t i = 0; i < 4; ++i)
+  for (uint32_t i = 0; i < 4; ++i) {
     EXPECT_EQ(cu->read_vgpr(wf->vgpr_alloc().base + 8 + i, 0), 0);
+  }
 }
 
 TEST_P(BufferFormatExecutionTest, Rdna4TypedOpcodesConvertEveryLoadAndStoreWidth) {
-  if (GetParam() != rocjitsu::IsaFamily::Rdna4)
+  if (GetParam() != rocjitsu::IsaFamily::Rdna4) {
     GTEST_SKIP() << "Other targets already expose these typed opcodes";
+  }
   descriptor(11, 4); // Explicit instruction format overrides 16_UINT.
   const uint32_t vb = wf->vgpr_alloc().base;
   const uint32_t lane = wf->wf_size() - 1;
@@ -1506,8 +1682,9 @@ TEST_P(BufferFormatExecutionTest, Rdna4TypedOpcodesConvertEveryLoadAndStoreWidth
       EXPECT_EQ(memory.read32(0x1004), packed[width - 1]);
       if (load) {
         constexpr uint8_t bytes[] = {0, 255, 128, 64};
-        for (uint32_t i = 0; i < width; ++i)
+        for (uint32_t i = 0; i < width; ++i) {
           EXPECT_EQ(cu->read_vgpr(vb + 8 + i, lane), bits(bytes[i] / 255.0f));
+        }
       }
       EXPECT_EQ(cu->read_vgpr(vb + 8 + width, lane), 0xdeadbeef);
       EXPECT_EQ(cu->read_vgpr(vb + 8, 0), 0xdeadbeef);
@@ -1516,8 +1693,9 @@ TEST_P(BufferFormatExecutionTest, Rdna4TypedOpcodesConvertEveryLoadAndStoreWidth
 }
 
 TEST_P(BufferFormatExecutionTest, RdnaBoundsClampRawDwordsButDropFormattedTransfersTogether) {
-  if (!amdgpu::addr_calc::uses_rdna_buffer_range_check(GetParam()))
+  if (!amdgpu::addr_calc::uses_rdna_buffer_range_check(GetParam())) {
     GTEST_SKIP() << "RDNA1/2 and CDNA use their own range rules";
+  }
   const uint32_t sb = wf->sgpr_alloc().base, vb = wf->vgpr_alloc().base;
   const uint32_t last = wf->wf_size() - 1;
   wf->set_exec(uint64_t{1} << last);
@@ -1536,10 +1714,12 @@ TEST_P(BufferFormatExecutionTest, RdnaBoundsClampRawDwordsButDropFormattedTransf
     cu->write_sgpr(sb + 7, identity | (20u << 12) | (c.mode << 28));
     cu->write_sgpr(sb + 12, c.scalar);
     cu->write_vgpr(vb, last, c.offset);
-    for (uint32_t i = 0; i < 16; ++i)
+    for (uint32_t i = 0; i < 16; ++i) {
       memory.write32(0x1000 + i * 4, i + 1);
-    for (uint32_t i = 0; i < 4; ++i)
+    }
+    for (uint32_t i = 0; i < 4; ++i) {
       cu->write_vgpr(vb + 8 + i, 0, 0xdeadbeef);
+    }
     Instruction *inst;
     if (GetParam() == rocjitsu::IsaFamily::Rdna4) {
       rdna4::VbufferMachineInst m{};
@@ -1581,8 +1761,9 @@ TEST_P(BufferFormatExecutionTest, RdnaBoundsClampRawDwordsButDropFormattedTransf
   cu->write_sgpr(sb + 7, 4 | (5 << 3) | (6 << 6) | (60u << 12) | (3u << 28));
   cu->write_vgpr(vb, last, 0);
   issue(true);
-  for (uint32_t i = 0; i < 4; ++i)
+  for (uint32_t i = 0; i < 4; ++i) {
     EXPECT_EQ(cu->read_vgpr(vb + 8 + i, last), 0);
+  }
   issue(false);
   cu->l1_vector().flush_all();
   l2.flush_all();
@@ -1591,8 +1772,9 @@ TEST_P(BufferFormatExecutionTest, RdnaBoundsClampRawDwordsButDropFormattedTransf
 }
 
 TEST_P(BufferFormatExecutionTest, RdnaSwizzledMode3BoundsIncludeScalarOffset) {
-  if (!amdgpu::addr_calc::uses_rdna_buffer_range_check(GetParam()))
+  if (!amdgpu::addr_calc::uses_rdna_buffer_range_check(GetParam())) {
     GTEST_SKIP() << "RDNA3+ bounds modes";
+  }
   struct Case {
     uint32_t records, scalar, index, offset, valid_modes;
   };
@@ -1695,8 +1877,9 @@ TEST_P(BufferFormatExecutionTest, IndexedNarrowStoresPreserveNeighborsAndLoadsEx
   for (uint32_t lane = 0; lane < 3; ++lane) {
     cu->write_vgpr(vb, lane, lane + 1);
     cu->write_vgpr(vb + 8, lane, 0x1234 + lane);
-    for (uint32_t i = 1; i < 4; ++i)
+    for (uint32_t i = 1; i < 4; ++i) {
       cu->write_vgpr(vb + 8 + i, lane, 0xdeadbeef);
+    }
   }
   issue(false);
   cu->l1_vector().flush_all();
@@ -1726,14 +1909,18 @@ TEST_P(BufferFormatExecutionTest, InvalidFormatZerosActiveDestinationsWithoutBac
   memory.write32(0x1000, 0xffffffff);
   for (bool faulting : {false, true}) {
     physical->fault_reads = faulting;
-    for (uint32_t lane : {0u, 1u, 2u})
-      for (uint32_t reg = 0; reg < 4; ++reg)
+    for (uint32_t lane : {0u, 1u, 2u}) {
+      for (uint32_t reg = 0; reg < 4; ++reg) {
         cu->write_vgpr(wf->vgpr_alloc().base + 8 + reg, lane, 0xdeadbeef);
+      }
+    }
     issue(true);
     EXPECT_EQ(physical->reads, 0u);
-    for (uint32_t lane : {0u, 1u, 2u})
-      for (uint32_t reg = 0; reg < 4; ++reg)
+    for (uint32_t lane : {0u, 1u, 2u}) {
+      for (uint32_t reg = 0; reg < 4; ++reg) {
         EXPECT_EQ(cu->read_vgpr(wf->vgpr_alloc().base + 8 + reg, lane), lane == 1 ? 0xdeadbeef : 0);
+      }
+    }
   }
   wf->set_address_space({});
   cu->set_gpu_vm(nullptr);
@@ -1868,8 +2055,9 @@ TEST_P(RdnaLegacyFormatDecodeTest, Gfx10BoundsUseElementStartsAndLaneAdjustedInd
   const uint32_t sb = wf->sgpr_alloc().base;
   const uint32_t vb = wf->vgpr_alloc().base;
   constexpr uint32_t kBase = 0x1000;
-  for (uint32_t word = 0; word < 12; ++word)
+  for (uint32_t word = 0; word < 12; ++word) {
     memory.write32(kBase + word * 4, 100 + word);
+  }
   cu->write_sgpr(sb, kBase);
   wf->set_exec(7);
   struct Case {

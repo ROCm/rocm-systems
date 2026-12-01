@@ -9,6 +9,7 @@
 #include "hipfile.h"
 #include "mountinfo.h"
 
+#include <cstdint>
 #include <linux/stat.h>
 #include <memory>
 #include <optional>
@@ -40,6 +41,13 @@ struct FileOperationsOutstanding : public std::runtime_error {
     }
 };
 
+/// @brief File is neither a regular file nor a block device
+struct InvalidFileType : public std::runtime_error {
+    InvalidFileType() : std::runtime_error("File is not a regular file or block device")
+    {
+    }
+};
+
 class UnregisteredFile {
 public:
     /// @brief Construct an unregistered file
@@ -48,6 +56,8 @@ public:
     /// is collected from the system.
     ///
     /// @param fd A valid file descriptor
+    /// @throws InvalidFileType if fd isn't a regular file or a block device,
+    ///         or if statx(2) doesn't report its type
     UnregisteredFile(int fd);
 
     /// @brief The file descriptor provided by the client
@@ -135,13 +145,11 @@ public:
     /// if direct I/O is not supported
     virtual uint32_t dioOffsetAlign() const noexcept override;
 
-    /// @brief Whether this file is a block device. If statx did not return type information, this will return
-    /// false.
+    /// @brief Whether this file is a block device
     /// @return True if the file is a block device, false otherwise
     virtual bool isBlockDevice() const noexcept override;
 
-    /// @brief Whether this file is a regular file. If statx did not return type information, this will return
-    /// false.
+    /// @brief Whether this file is a regular file
     /// @return True if the file is a regular file, false otherwise
     virtual bool isRegularFile() const noexcept override;
 
@@ -203,17 +211,17 @@ public:
     virtual ~FileMap();
 
     /// @brief Registers a file. Files must be registered before they can be used with hipFile IO APIs
-    /// @attention A unique_lock on HipFileMutex must be held
+    /// @attention A unique_lock on DriverState::state_mutex must be held
     /// @param uf An unregistered file
     virtual hipFileHandle_t registerFile(UnregisteredFile &&uf);
 
     /// @brief Deregisters the file associated with the provided file handle
-    /// @attention A unique_lock on HipFileMutex must be held
+    /// @attention A unique_lock on DriverState::state_mutex must be held
     /// @param fh The handle of the file to deregister
     virtual void deregisterFile(hipFileHandle_t fh);
 
     /// @brief Look up a file given a hipFileHandle_t
-    /// @attention A shared_lock on HipFileMutex must be held
+    /// @attention A shared_lock on DriverState::state_mutex must be held
     /// @param fh The file handle to lookup the file with
     /// @return If file handle is valid, return a shared pointer to the file, otherwise throw NotRegistered.
     virtual std::shared_ptr<IFile> getFile(hipFileHandle_t fh);
@@ -221,7 +229,7 @@ public:
     virtual void clear();
 
 private:
-    /// File lookup tables.
+    /// File lookup tables. Protected by DriverState::state_mutex
     std::unordered_map<int, std::shared_ptr<IFile>>             from_fd;
     std::unordered_map<hipFileHandle_t, std::shared_ptr<IFile>> from_fh;
 };
