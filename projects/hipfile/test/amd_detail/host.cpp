@@ -49,7 +49,7 @@ HIPFILE_WARN_NO_GLOBAL_CTOR_OFF
 static void
 rand_fill(std::vector<uint8_t> &v)
 {
-    auto fd{open("/dev/urandom", O_RDONLY)};
+    auto fd{open("/dev/urandom", O_RDONLY | O_CLOEXEC)};
     if (fd == -1) {
         throw std::runtime_error("Can't open /dev/urandom");
     }

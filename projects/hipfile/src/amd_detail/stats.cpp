@@ -74,7 +74,7 @@ recvFd(int sockfd) noexcept
     msgh.msg_controllen = sizeof(controlMsg.buff);
     msgh.msg_flags      = 0;
 
-    if (recvmsg(sockfd, &msgh, 0) == -1)
+    if (recvmsg(sockfd, &msgh, MSG_CMSG_CLOEXEC) == -1)
         return -1;
 
     cmsgp = CMSG_FIRSTHDR(&msgh);
@@ -104,7 +104,8 @@ namespace hipFile {
 #endif
 
 StatsContainer::StatsContainer()
-    : m_fd{FileDescriptor::make_managed(Context<Sys>::get()->memfd_create("AISSTATS", MFD_ALLOW_SEALING))},
+    : m_fd{FileDescriptor::make_managed(
+          Context<Sys>::get()->memfd_create("AISSTATS", MFD_ALLOW_SEALING | MFD_CLOEXEC))},
       m_stats{nullptr}
 {
     StatsLevel level{static_cast<StatsLevel>(Context<Configuration>::get()->statsLevel())};
@@ -138,7 +139,7 @@ StatsContainer::~StatsContainer()
 }
 
 StatsServer::StatsServer()
-    : m_efd{FileDescriptor::make_managed(Context<Sys>::get()->eventfd(0, 0))}, m_stats{}
+    : m_efd{FileDescriptor::make_managed(Context<Sys>::get()->eventfd(0, EFD_CLOEXEC))}, m_stats{}
 {
     if (m_stats.getStats())
         m_thread = std::thread(&StatsServer::threadFn, this);
@@ -157,7 +158,7 @@ StatsServer::~StatsServer()
 void
 StatsServer::threadFn()
 {
-    FileDescriptor sock{FileDescriptor::make_managed(socket(AF_UNIX, SOCK_STREAM, 0))};
+    FileDescriptor sock{FileDescriptor::make_managed(socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0))};
     int            fd{m_stats.getFd()};
     pid_t          pid{getpid()};
     if (sock.get() == -1) {
@@ -192,7 +193,7 @@ StatsServer::threadFn()
 
         if (pfd[0].revents & POLLIN) {
             socklen_t addrlen{sizeof(addr)};
-            int       conn{accept(sock.get(), reinterpret_cast<sockaddr *>(&addr), &addrlen)};
+            int       conn{accept4(sock.get(), reinterpret_cast<sockaddr *>(&addr), &addrlen, SOCK_CLOEXEC)};
             if (conn == -1) {
                 continue;
             }
@@ -223,7 +224,7 @@ StatsClient::pollProcess(int timeout) const
 bool
 StatsClient::connectServer()
 {
-    FileDescriptor sock{FileDescriptor::make_managed(socket(AF_UNIX, SOCK_STREAM, 0))};
+    FileDescriptor sock{FileDescriptor::make_managed(socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0))};
     if (sock.get() == -1) {
         return false;
     }

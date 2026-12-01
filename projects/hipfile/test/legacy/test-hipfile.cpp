@@ -77,7 +77,7 @@ main(int argc, char *argv[])
 
     memset(&fd_in, 0, sizeof(hipFileDescr_t));
     fd_in.type      = hipFileHandleTypeOpaqueFD;
-    fd_in.handle.fd = open(fpath_in, O_RDONLY | O_DIRECT);
+    fd_in.handle.fd = open(fpath_in, O_RDONLY | O_DIRECT | O_CLOEXEC);
     if (fd_in.handle.fd < 0) {
         fprintf(stderr, "Could not open %s: %s\n", fpath_in, strerror(errno));
         return 1;
@@ -85,8 +85,9 @@ main(int argc, char *argv[])
 
     fpath_out = argv[2];
     memset(&fd_out, 0, sizeof(hipFileDescr_t));
-    fd_out.type      = hipFileHandleTypeOpaqueFD;
-    fd_out.handle.fd = open(fpath_out, O_WRONLY | O_CREAT | O_DIRECT, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
+    fd_out.type = hipFileHandleTypeOpaqueFD;
+    fd_out.handle.fd =
+        open(fpath_out, O_WRONLY | O_CREAT | O_DIRECT | O_CLOEXEC, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
     if (fd_out.handle.fd < 0) {
         fprintf(stderr, "Could not open %s: %s\n", fpath_out, strerror(errno));
         rc = 1;

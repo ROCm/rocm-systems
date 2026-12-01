@@ -58,7 +58,7 @@ rand_fill(std::vector<uint8_t> &v)
 {
     // *Quickly* fill the vector with data. Reading from /dev/urandom is
     // faster than C++'s prngs and C's rand.
-    auto fd{open("/dev/urandom", O_RDONLY)};
+    auto fd{open("/dev/urandom", O_RDONLY | O_CLOEXEC)};
     if (fd == -1) {
         throw std::runtime_error("Can't open /dev/urandom");
     }

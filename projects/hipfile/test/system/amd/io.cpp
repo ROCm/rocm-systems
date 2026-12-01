@@ -337,7 +337,7 @@ struct HipFileIoHipErrors : public testing::Test {
 TEST_F(HipFileIoHipErrors, FailedFastpathIoSetsHipError)
 {
     // Re-open the tmpfile read-only
-    int ro_fd{open(("/proc/self/fd/" + std::to_string(tmpfile.fd)).c_str(), O_RDONLY)};
+    int ro_fd{open(("/proc/self/fd/" + std::to_string(tmpfile.fd)).c_str(), O_RDONLY | O_CLOEXEC)};
     ASSERT_NE(-1, ro_fd);
     hipFileHandle_t ro_handle{registerFd(ro_fd)};
 

@@ -84,9 +84,6 @@ Checks:
   # counting the examples' findings that examples/.clang-tidy turns off.
   # An alias can report a different number of places than the check it's
   # an alias of when their default options differ, as cert-dcl16-c's do
-  - -android-cloexec-accept  # TODO(1)
-  - -android-cloexec-dup  # TODO(1)
-  - -android-cloexec-open  # TODO(9)
   - -bugprone-crtp-constructor-accessibility  # TODO(1)
   - -bugprone-derived-method-shadowing-base-method  # TODO(2)
   - -bugprone-empty-catch  # TODO(2)
