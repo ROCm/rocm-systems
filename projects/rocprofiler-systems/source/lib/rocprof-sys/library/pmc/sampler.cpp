@@ -555,14 +555,5 @@ register_gpu_perf_counter_source(const std::vector<std::shared_ptr<agent>>& agen
         LOG_ERROR("Failed to register SDK PMC source: {}", runtime_exception.what());
     }
 }
-
-bool
-owns_gpu_perf_counter_context(std::uint64_t context_handle)
-{
-    auto_lock_t lock{ type_mutex<category::amd_smi>() };
-
-    return g_gpu_perf_counter_provider &&
-           g_gpu_perf_counter_provider->owns_context(context_handle);
-}
 #endif
 }  // namespace rocprofsys::pmc
