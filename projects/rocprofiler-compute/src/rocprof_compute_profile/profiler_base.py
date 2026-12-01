@@ -34,7 +34,6 @@ from utils.utils_common import (
     get_job_rank_and_size,
     is_only_pc_sampling,
     print_status,
-    selects_roofline,
 )
 from utils.utils_exceptions import (
     ExecutableNotFoundError,
@@ -282,7 +281,7 @@ class RocProfCompute_Base:
         gen_sysinfo(
             workload_dir=args.output_directory,
             app_cmd=args.remaining,
-            skip_roof=args.no_roof or not selects_roofline(args.filter_blocks),
+            skip_roof=args.no_roof or not self._soc.roofline_selected(),
             mspec=self._soc._mspec,
         )
 
