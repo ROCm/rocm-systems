@@ -112,7 +112,7 @@ main(int argc, char *argv[])
         goto deregister_buf;
     }
 
-    nbytes = hipFileWrite(handle, devbuf, alloc_size, /*file_offset=*/0, /*buf_offset=*/0);
+    nbytes = hipFileWrite(handle, devbuf, alloc_size, /*file_offset=*/0, /*buffer_offset=*/0);
     if (nbytes < 0) {
         fprintf(stderr, "Could not write to %s (%zd) (%s)\n", created_path, nbytes,
                 IS_HIPFILE_ERR(nbytes) ? HIPFILE_ERRSTR(nbytes) : strerror(errno));
@@ -141,7 +141,7 @@ main(int argc, char *argv[])
     if (open_file(created_path, O_RDONLY | O_DIRECT, 0, &fd, &handle))
         goto deregister_buf;
 
-    nbytes = hipFileRead(handle, devbuf, alloc_size, /*file_offset=*/0, /*buf_offset=*/0);
+    nbytes = hipFileRead(handle, devbuf, alloc_size, /*file_offset=*/0, /*buffer_offset=*/0);
     if (nbytes < 0) {
         fprintf(stderr, "Could not read from %s (%zd) (%s)\n", created_path, nbytes,
                 IS_HIPFILE_ERR(nbytes) ? HIPFILE_ERRSTR(nbytes) : strerror(errno));
@@ -162,7 +162,7 @@ main(int argc, char *argv[])
         goto deregister_buf;
     }
 
-    nbytes = hipFileWrite(handle, devbuf, alloc_size, /*file_offset=*/0, /*buf_offset=*/0);
+    nbytes = hipFileWrite(handle, devbuf, alloc_size, /*file_offset=*/0, /*buffer_offset=*/0);
     if (nbytes < 0) {
         fprintf(stderr, "Could not write to %s (%zd) (%s)\n", copied_path, nbytes,
                 IS_HIPFILE_ERR(nbytes) ? HIPFILE_ERRSTR(nbytes) : strerror(errno));

@@ -1764,6 +1764,51 @@ std::string mapping_dump_flags(void *address) {
 
 } // namespace
 
+TEST(InterposerDrmTest, ReportsDrmVersionAndUserQueueMask) {
+  const int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+  drm_version version{};
+  EXPECT_EQ(ioctl(drm, DRM_IOCTL_VERSION, &version), 0);
+  EXPECT_EQ(version.version_major, 3);
+  EXPECT_EQ(version.version_minor, 59);
+  EXPECT_EQ(version.version_patchlevel, 0);
+
+  drm_amdgpu_info_device device{};
+  device.userq_ip_mask = ~0u;
+  EXPECT_TRUE(query_drm_device_info(drm, &device));
+  EXPECT_EQ(device.userq_ip_mask, 0u);
+  EXPECT_EQ(close(drm), 0);
+}
+
+TEST(InterposerDrmTest, VramGemAllocationsStartZeroed) {
+  const int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+  constexpr size_t kSize = 8192;
+
+  for (int allocation = 0; allocation < 2; ++allocation) {
+    SCOPED_TRACE(allocation);
+    drm_amdgpu_gem_create create{};
+    create.in.bo_size = kSize;
+    create.in.domains = AMDGPU_GEM_DOMAIN_VRAM;
+    create.in.domain_flags = AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED;
+    ASSERT_EQ(ioctl(drm, DRM_IOCTL_AMDGPU_GEM_CREATE, &create), 0);
+    drm_amdgpu_gem_mmap offset{};
+    offset.in.handle = create.out.handle;
+    ASSERT_EQ(ioctl(drm, DRM_IOCTL_AMDGPU_GEM_MMAP, &offset), 0);
+    void *view = mmap(nullptr, kSize, PROT_READ | PROT_WRITE, MAP_SHARED, drm,
+                      static_cast<off_t>(offset.out.addr_ptr));
+    ASSERT_NE(view, MAP_FAILED);
+    const auto *bytes = static_cast<const uint8_t *>(view);
+    EXPECT_TRUE(std::all_of(bytes, bytes + kSize, [](uint8_t byte) { return byte == 0; }));
+    std::memset(view, 0xa7, kSize);
+    EXPECT_EQ(munmap(view, kSize), 0);
+    drm_gem_close release{};
+    release.handle = create.out.handle;
+    EXPECT_EQ(ioctl(drm, DRM_IOCTL_GEM_CLOSE, &release), 0);
+  }
+  EXPECT_EQ(close(drm), 0);
+}
+
 TEST(InterposerDrmTest, DeviceInfoReportsActiveCuCount) {
   int kfd = open_kfd();
   ASSERT_GE(kfd, 0);

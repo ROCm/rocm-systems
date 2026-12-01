@@ -6,6 +6,10 @@
  *************************************************************************/
 
 #include "common_cast.h"
+#include <type_traits>
+
+static_assert(std::is_trivially_copyable<ncclIbMr>::value,
+              "ncclIbMr must be trivially copyable for cache entry moves");
 
 // File-local helper. IB-CAST is a self-contained fork of net_ib; mark static so
 // it does not collide with net_ib/reg.cc's identically-named definition at link time.
@@ -111,7 +115,8 @@ ncclResult_t IbCastDeregMrInternal(ncclIbNetCommDevBase* base, ibv_mr* mhandle) 
   for (int i = 0; i < cache->population; i++) {
     if (mhandle == cache->slots[i].mr) {
       if (0 == --cache->slots[i].refs) {
-        memmove(&cache->slots[i], &cache->slots[--cache->population], sizeof(struct ncclIbMr));
+        cache->population--;
+        memmove(cache->slots + i, cache->slots + i + 1, (cache->population - i) * sizeof(struct ncclIbMr));
         if (cache->population == 0) {
           free(cache->slots);
           cache->slots = NULL;

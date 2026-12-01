@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include "rocjitsu/vm/amdgpu/device_cache_line.h"
+
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm_access.h"
@@ -87,7 +89,7 @@ class PreparedCanonicalWriteback;
 /// reconciliation mutex. See L2MaintenanceMutex for admission and publication.
 class L2Cache : public simdojo::Component {
 public:
-  static constexpr uint32_t LINE_SIZE_BITS = 7;
+  static constexpr uint32_t LINE_SIZE_BITS = kDeviceCacheLineBits;
   static constexpr uint32_t NUM_SETS = 2048;
   static constexpr uint32_t ASSOCIATIVITY = 16;
 
@@ -183,8 +185,8 @@ public:
                                           uint64_t admission_generation, uint64_t cache_identity);
 
   /// Optionally fill one L2 line fragment from a canonical peer read.
-  /// The caller must hold exact ingress, current-VM, and canonical-line
-  /// freshness authority through this call. The span must be nonempty and
+  /// The caller holds ingress, the current VM namespace and the requester
+  /// cache fill guard through this call. The span must be nonempty and
   /// contained in one line. A dirty-line refusal leaves tags and replacement
   /// order unchanged; normal epoch reconciliation may discard stale lines.
   /// This method never publishes a dirty victim or sends backing traffic.
@@ -497,10 +499,10 @@ private:
   friend class L1VectorCache;
   VmAccessOutcome fetch_line(uint64_t addr, uint8_t *line_buf, uint32_t vmid,
                              const VmLocalGrantView *local);
-  VmAccessOutcome write_from_l1(const GpuVmAccess &counted, uint64_t addr, const uint8_t *src,
+  VmAccessOutcome write_from_l1(const VmLocalGrantView &counted, uint64_t addr, const uint8_t *src,
                                 uint32_t size, Mtype mtype, uint32_t vmid);
   VmAccessOutcome write_impl(uint64_t addr, const uint8_t *src, uint32_t size, Mtype mtype,
-                             uint32_t vmid, const GpuVmAccess *counted);
+                             uint32_t vmid, const VmLocalGrantView *counted);
   friend class L2CacheTestAccess;
   friend class KfdPreparedProviderTestAccess;
 
@@ -515,6 +517,8 @@ private:
       diagnostics(addr).backing_reads.fetch_add(1, std::memory_order_relaxed);
       diagnostics(addr).backing_writes.fetch_add(1, std::memory_order_relaxed);
       if (vmid == 0) {
+        if ((addr & (size - 1)) != 0)
+          return VmAccessOutcome::Malformed;
         const bool modified =
             backing_memory_->atomic_modify(addr, size, [&](uint8_t *target) { fn(target, 0); });
         return modified ? VmAccessOutcome::Complete : VmAccessOutcome::Malformed;
@@ -649,7 +653,7 @@ private:
                                                       const PreparedCanonicalWriteback &prepared);
   void invalidate_external_line_locked(uint64_t line_addr, uint32_t vmid);
   VmAccessOutcome send_backing(uint64_t addr, uint8_t *data, uint32_t size, simdojo::MessageOp op,
-                               uint32_t vmid = 0);
+                               uint32_t vmid = 0, const GpuVmAccess *borrowed = nullptr);
   VmAccessOutcome send_atomic_backing(uint64_t addr, uint32_t size,
                                       const simdojo::MemoryAtomicMutation &mutation,
                                       uint32_t vmid = 0);

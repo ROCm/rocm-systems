@@ -1984,7 +1984,30 @@ def test_unsupported_swmmac_layout_does_not_emit_sparse_setup(
     assert 'index_base' not in body
     assert 'index_key' not in body
     assert 'exec_swmmac' not in body
-    assert 'throw util::UnimplementedInst(mnemonic());' in body
+    assert 'InstructionExecutionError::UnimplementedInstruction' in body
+    assert body.endswith('  return;')
+    assert 'throw ' not in body
+
+
+@pytest.mark.parametrize(
+    ('mnemonic', 'layout'),
+    [
+        ('V_MFMA_F64_16X16X4_F64', MatrixLayout.MFMA_ACCUMULATOR),
+        ('V_WMMA_I32_16X16X16_IU8', MatrixLayout.WMMA_REPLICATED_HALFWAVE),
+        ('V_WMMA_F32_16X16X32_F16', MatrixLayout.WMMA_REPLICATED_HALFWAVE),
+        ('V_SWMMAC_F32_16X16X32_F16', MatrixLayout.WMMA_SPLIT_K),
+    ],
+)
+def test_matrix_fallbacks_report_unimplemented_without_throwing(mnemonic, layout):
+    body = _gen_mfma(
+        Instruction(mnemonic, 'ENC_VOP3P', 0, []),
+        'test_arch',
+        _matrix_profile(matrix_layout=layout, wave_size=32, wave_size_max=32),
+    )
+
+    assert 'InstructionExecutionError::UnimplementedInstruction' in body
+    assert body.endswith('  return;')
+    assert 'throw ' not in body
 
 
 @pytest.mark.parametrize(
@@ -2980,16 +3003,22 @@ def test_cdna_f64_mfma_uses_blgp_as_neg_immediate():
     ]
     inst = Instruction('V_MFMA_F64_16X16X4_F64', 'ENC_VOP3P_MFMA', 0, operands)
 
-    for arch in ('cdna3', 'cdna4'):
-        body = _gen_mfma(inst, arch)
-        assert 'cu.arithmetic_flags(), inst_.blgp,' in body
+    body_cdna3 = _gen_mfma(inst, 'cdna3')
+    assert 'cu.arithmetic_flags(), inst_.blgp,' in body_cdna3
+
+    body_cdna4 = _gen_mfma(inst, 'cdna4')
+    assert (
+        'cu.arithmetic_flags(), inst_.blgp | (uint64_t(inst_.cbsz) << 3),' in body_cdna4
+    )
 
     body = _gen_mfma(inst, 'cdna2')
     assert 'cu.arithmetic_flags(), 0u,' in body
     assert 'inst_.blgp' not in body
 
     body = _gen_mfma(inst, 'cdna5')
-    assert 'throw util::UnimplementedInst' in body
+    assert 'InstructionExecutionError::UnimplementedInstruction' in body
+    assert body.endswith('  return;')
+    assert 'throw ' not in body
 
     for arch in ('rdna3', 'rdna3_5', 'rdna4'):
         with pytest.raises(ValueError, match='Missing rj-arith matrix binding'):
@@ -10129,7 +10158,9 @@ def test_f32_mfma_library_dispatch(arch, m, k, batch):
         enc_field_names={'acc_cd'},
     )
     assert f'exec_dense_fp_matrix<1, {m * m * batch // 64}, 64>' in body
-    assert f'rj_arith_{name.lower()}_w64' in body
+    target_suffix = '_gfx950' if arch == 'cdna4' else ''
+    assert f'rj_arith_{name.lower()}_w64{target_suffix},' in body
+    assert ('wf.fp_denorm_mode_f32()' in body) == (arch == 'cdna4')
     assert 'inst_.acc_cd' in body
 
 
@@ -10158,11 +10189,14 @@ def test_f64_mfma_library_dispatch(arch, m, batch):
         enc_field_names={'acc_cd'},
     )
     assert f'exec_dense_fp_matrix<2, {outputs}, 64, {outputs}, false, true>' in body
-    assert f'rj_arith_{name.lower()}_w64' in body
-    controls = '0u' if arch == 'cdna2' else 'inst_.blgp'
-    assert f'cu.arithmetic_flags(), {controls}' in body
+    target_suffix = '_gfx950' if arch == 'cdna4' else ''
+    assert f'rj_arith_{name.lower()}_w64{target_suffix},' in body
     if arch == 'cdna2':
+        assert 'cu.arithmetic_flags(), 0u' in body
         assert 'inst_.blgp' not in body
+    else:
+        assert 'cu.arithmetic_flags(), inst_.blgp' in body
+    assert ('inst_.cbsz' in body) == (arch == 'cdna4')
     assert 'inst_.acc_cd' in body
     assert 'amdgpu::RegisterAccess(wf).read_scalar64(src2)' in body
     assert 'std::optional<uint64_t> inline_c' in body
@@ -10253,6 +10287,7 @@ def test_cdna4_mixed_mfma_delegates_with_independent_operand_widths(m, k, output
     )
     assert f'rj_arith_v_mfma_f32_{m}x{m}x{k}_f8f6f4_w64' in body
     assert f'exec_dense_fp_matrix<8, {outputs}, 64>' in body
+    assert 'wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0' in body
     assert 'registers_for(inst_.cbsz), registers_for(inst_.blgp)' in body
     assert 'inst_.cbsz > 4 || inst_.blgp > 4' in body
     assert 'RJ_ARITH_MATRIX_FORMAT_B_SHIFT' in body
