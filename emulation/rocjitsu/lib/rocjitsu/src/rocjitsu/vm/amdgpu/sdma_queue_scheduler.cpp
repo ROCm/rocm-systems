@@ -6,12 +6,15 @@
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/sdma_ring_consumer.h"
+#include "util/log.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cassert>
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <utility>
 
@@ -133,11 +136,23 @@ SdmaQueueScheduler::Handle SdmaQueueScheduler::allocate_locked(std::shared_ptr<Q
   return Handle(slot_index, slot.generation);
 }
 
-void SdmaQueueScheduler::ensure_worker_locked() {
-  if (worker_.joinable()) {
+void SdmaQueueScheduler::ensure_worker_locked(decltype(&pthread_create) create_thread) {
+  if (worker_started_) {
     return;
   }
-  worker_ = std::jthread([this](std::stop_token stop_token) { worker_loop(stop_token); });
+  const int error = create_thread(
+      &worker_, nullptr,
+      [](void *state) -> void * {
+        auto *scheduler = static_cast<SdmaQueueScheduler *>(state);
+        scheduler->worker_loop();
+        return nullptr;
+      },
+      this);
+  if (error != 0) {
+    util::Logger::warn("cannot start SDMA scheduler worker: ", std::strerror(error));
+    std::abort();
+  }
+  worker_started_ = true;
 }
 
 SdmaQueueScheduler::Handle SdmaQueueScheduler::attach(SdmaQueueConfig config,
@@ -422,24 +437,31 @@ bool SdmaQueueScheduler::set_packet_dialect(SdmaPacketDialect dialect) {
 }
 
 void SdmaQueueScheduler::shutdown() noexcept {
+  pthread_t worker{};
+  bool join_worker = false;
   {
-    std::jthread worker;
-    {
-      std::lock_guard lock(mutex_);
-      if (shutting_down_ && !worker_.joinable()) {
-        return;
+    std::lock_guard lock(mutex_);
+    if (shutting_down_ && !worker_started_) {
+      return;
+    }
+    shutting_down_ = true;
+    for (Slot &slot : slots_) {
+      if (slot.queue) {
+        slot.queue->closing_ = true;
       }
-      shutting_down_ = true;
-      for (Slot &slot : slots_) {
-        if (slot.queue) {
-          slot.queue->closing_ = true;
-        }
-      }
-      if (worker_.joinable()) {
-        worker_.request_stop();
-        worker = std::move(worker_);
-      }
-      condition_.notify_all();
+    }
+    if (worker_started_) {
+      worker = worker_;
+      join_worker = true;
+      worker_started_ = false;
+    }
+    condition_.notify_all();
+  }
+  if (join_worker) {
+    const int error = pthread_join(worker, nullptr);
+    if (error != 0) {
+      util::Logger::warn("cannot join SDMA scheduler worker: ", std::strerror(error));
+      std::abort();
     }
   }
   {
@@ -536,22 +558,19 @@ SdmaQueueScheduler::next_wake_deadline_locked() const {
   return deadline;
 }
 
-void SdmaQueueScheduler::worker_loop(std::stop_token stop_token) {
-  while (!stop_token.stop_requested()) {
+void SdmaQueueScheduler::worker_loop() {
+  while (true) {
     std::shared_ptr<QueueRecord> queue;
     uint64_t producer = 0;
     bool synchronize_publication = false;
     {
       std::unique_lock lock(mutex_);
+      if (shutting_down_) {
+        break;
+      }
       scan_host_doorbells_locked();
       queue = select_queue_locked();
       if (!queue) {
-        // shutdown() requests stop while holding mutex_ and then notifies this
-        // condition. Recheck under the same mutex before waiting so the worker
-        // cannot miss that notification between the loop condition and wait().
-        if (stop_token.stop_requested()) {
-          break;
-        }
         const std::optional<std::chrono::steady_clock::time_point> deadline =
             next_wake_deadline_locked();
         if (deadline) {
