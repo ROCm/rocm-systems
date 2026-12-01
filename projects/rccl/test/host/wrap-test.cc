@@ -9290,13 +9290,13 @@ TEST(WrapMicrotestIsolated, DdaFabricRsLL128PeerMaxBytes_FromGfx1250Tables) {
       });
 }
 
-// From 8 ranks the gfx1250 tables run ReduceScatter DDA LL to 1M, and from 32 ranks to 2M. LL128 runs to 256M on SPX
-// (512M from 32 ranks) and to 1M per rank on DPX.
+// The gfx1250 tables run ReduceScatter DDA LL to 1M, and to 2M from 32 ranks. LL128 runs to 224M on SPX and 4M on DPX
+// below 8 ranks, then to 256M on SPX (512M from 32 ranks) and to 1M per rank on DPX.
 TEST(WrapMicrotestIsolated, DdaRsTierCaps_FromGfx1250Tables) {
   RUN_ISOLATED_TEST(
       "Wrap_DdaRsTierCaps_FromGfx1250Tables",
       []() {
-        for (const char* v : {"RCCL_DDA_LL_THRESHOLD", "RCCL_DDA_LL128_THRESHOLD"}) {
+        for (const char* v : {"RCCL_DDA_LL", "RCCL_DDA_LL_THRESHOLD", "RCCL_DDA_LL128", "RCCL_DDA_LL128_THRESHOLD"}) {
           SetMicroEnvAbsent(v);
         }
         ncclComm* comm = MakeCommWithArch("gfx1250");
@@ -9304,7 +9304,8 @@ TEST(WrapMicrotestIsolated, DdaRsTierCaps_FromGfx1250Tables) {
           int nRanks;
           size_t ll, spxLL128, dpxLL128;
         };
-        const Case cases[] = {{8, kMiB, 256 * kMiB, 8 * kMiB},
+        const Case cases[] = {{4, kMiB, 224 * kMiB, 4 * kMiB},
+                              {8, kMiB, 256 * kMiB, 8 * kMiB},
                               {16, kMiB, 256 * kMiB, 16 * kMiB},
                               {32, 2 * kMiB, 512 * kMiB, 32 * kMiB},
                               {64, 2 * kMiB, 512 * kMiB, 64 * kMiB}};
