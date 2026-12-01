@@ -123,10 +123,10 @@ test_categories:
       - "DdaAllReduceFabricLL.*"
       - "DdaAllReduceFabricLL128PeerPar.*"
       - "RasDiagnostics.*"
-      # RAS progress counters. Registered by exact name: the tests that assert the documented behaviour of the two
-      # known defects (RasProgressCounters.CompletionTimestampDeltaIsInNanoseconds,
-      # RasProgressCounters.CompletionTimeMapsToTheHostClock and the RasProgressCountersP2p.* cases other than the
-      # self-send control) fail until those are fixed, so they are not registered yet: add them with the fix.
+      # RAS progress counters. Registered by exact name: the tests that assert the documented behaviour of the
+      # known timestamp defect (RasProgressCounters.CompletionTimestampDeltaIsInNanoseconds and
+      # RasProgressCounters.CompletionTimeMapsToTheHostClock) fail until it is fixed, so they are not registered
+      # yet: add them with the fix.
       - "RasProgressCounters.CountSelfSendRecv"
       - "RasProgressCounters.DisabledByDefault"
       - "RasProgressCounters.GatedOffWhenRasIsDisabled"
@@ -134,7 +134,7 @@ test_categories:
       - "RasProgressCounters.CommsOnOneDeviceCountAndMirrorSeparately"
       - "RasProgressCounters.DestroyingOneCommLeavesTheOthersMirrorWorking"
       - "RasProgressCountersSlots.*"
-      - "RasProgressCountersP2p.SelfSendOnAMultiRankCommCountsOnce"
+      - "RasProgressCountersP2p.*"
       - "RasProgressCountersInFlight.*"
       - "RasClientHelpers.*"
       - "UniqueIdHex.*"

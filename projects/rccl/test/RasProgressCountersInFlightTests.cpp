@@ -100,8 +100,8 @@ RAS_ISOLATED_TEST(RasProgressCountersInFlight, ActiveBitsAreVisibleInTheMirrorWh
 
 // The same for P2P, whose channels are marked with the synthetic P2P slot: rank 0 posts a recv from rank 1 alone,
 // so its kernel starts and waits for the send. The send is posted before anything is checked, so a failed check
-// never leaves the kernel spinning. Whether the finished recv (round 1, base 1) is counted is left to
-// RasProgressCountersP2p.SendRecvToEveryPeer*, which fail today on the channelBase bug.
+// never leaves the kernel spinning. Whether the finished recv (round 1) is counted is left to
+// RasProgressCountersP2p.SendRecvToEveryPeer*.
 RAS_ISOLATED_TEST(RasProgressCountersInFlight, ActiveBitsAreVisibleInTheMirrorWhileAP2pRecvWaits, 2, CountersEnv(),
                   []() {
   RankSet rs;

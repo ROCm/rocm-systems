@@ -412,7 +412,7 @@ struct alignas(16) ncclDevWorkP2p {
   // From the part index, nP2pChannels, and channelBase the device code can
   // calculate which part of the transfer a channel is responsible for.
   uint8_t nP2pChannels; // Always equal to comm->p2pnChannels
-  uint8_t channelBase; // Channel owning first part.
+  uint8_t channelBase; // Round base passed to ncclP2pChannelForPart; not necessarily the channel of part 0.
   // Zero channels indicates no work in that direction.
   uint8_t nSendChannels, nRecvChannels;
   // Chunk size stored in 8 bits via u32fp8Encode/Decode.
@@ -463,8 +463,8 @@ inline __host__ int ncclP2pChannelForPart(int nP2pChannels, int base, int part, 
     return (base * nParts + part) & (nP2pChannels - 1);
   }
 }
-inline __device__ int ncclP2pChannelToPart(int nP2pChannels, int base, int channel, int nParts, int nNodes,
-                                           int shiftSize) {
+inline __host__ __device__ int ncclP2pChannelToPart(int nP2pChannels, int base, int channel, int nParts, int nNodes,
+                                                    int shiftSize) {
   if (shiftSize == -1 && nNodes > 2) {
     // use bit-reversal
     // Only works because nP2pChannels is pow2
@@ -478,6 +478,12 @@ inline __device__ int ncclP2pChannelToPart(int nP2pChannels, int base, int chann
   } else {
     return (channel - base * nParts) & (nP2pChannels - 1);
   }
+}
+// Whether `channel` runs part 0 of a P2P work: exactly one of the channels running the work does, so it is the
+// one that counts the work's completion. That channel need not be `base` (see ncclP2pChannelForPart).
+inline __host__ __device__ bool ncclP2pChannelRunsFirstPart(int nP2pChannels, int base, int channel, int nParts,
+                                                            int nNodes, int shiftSize) {
+  return ncclP2pChannelToPart(nP2pChannels, base, channel, nParts, nNodes, shiftSize) == 0;
 }
 
 struct alignas(16) ncclDevWorkColl {

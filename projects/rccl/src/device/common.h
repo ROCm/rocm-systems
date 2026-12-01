@@ -458,9 +458,14 @@ __device__ __forceinline__ uint32_t progressCounterScanBatch() {
     return ncclShmem.channelId == 0 ? (uint32_t)ncclShmem.nWorks : 0;
   }
   if (ncclShmem.workType == ncclDevWorkTypeP2p) {
+    // P2P completion is owned by the channel running part 0, with the same mapping arguments as sendrecv.h.
     for (int w = 0; w < ncclShmem.nWorks; w++) {
       struct ncclDevWorkP2p* work = (struct ncclDevWorkP2p*)(ncclShmem.workStorage + w * ncclShmem.workSize);
-      if ((int)ncclShmem.channelId == (int)work->channelBase) count++;
+      if (ncclP2pChannelRunsFirstPart(work->nP2pChannels, work->channelBase, ncclShmem.channelId,
+                                      ncclShmem.comm.p2pnChannelsPerPeer, ncclShmem.comm.nNodes,
+                                      ncclShmem.comm.p2pChannelShiftSize)) {
+        count++;
+      }
     }
   } else {
     for (int w = 0; w < ncclShmem.nWorks; w++) {

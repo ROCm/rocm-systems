@@ -3054,20 +3054,21 @@ TEST_F(InitMicrotest, P2pChannelForPart_NNodesTwoVsThree_SelectsDifferentArms) {
   EXPECT_EQ(std::vector<int>({5, 7, 1, 3}), P2pPartMap(8, 3, 4, /*nNodes=*/3, /*shiftSize=*/1));
 }
 
-// --- P2P channel base vs the channels that run the work (src/include/channel.h, device.h) ---
-// The device counts a P2P work on the channel whose id equals work->channelBase (progressCounterScanBatch in
-// src/device/common.h). Host code sets channelBase = ncclP2pChannelBaseForRound(round) and runs the work's parts
-// on ncclP2pChannelForPart(base, part) for part < the work's channel count, which is at most ppp. This checks, on
-// the real mapping functions, that channelBase is one of those channels for a work that uses all ppp parts. That
-// is necessary, not sufficient: a smaller work runs fewer parts, so ppp == nChannels passes here although a
-// one-channel work of a round above 0 runs only on channel 0 and is not counted.
-// The failing cases below pass only after a host-side fix that puts channelBase among the work's channels. A
-// device-side fix (count where ncclP2pChannelToPart(...) == 0, the part src/device/sendrecv.h gives the channel)
-// leaves this mapping as it is, so they must be rewritten or dropped with such a fix. The GPU tests
-// RasProgressCountersP2p.* check the counts whichever side is fixed.
+// --- Which channel counts a P2P work's completion (src/include/device.h, channel.h) ---
+// Host code runs part p of a P2P work on ncclP2pChannelForPart(base, p) for p < the work's channel count
+// (1..ppp), with base = ncclP2pChannelBaseForRound(round), and every work has a part 0. On the device each of those
+// channels sees the work, and progressCounterScanBatch (src/device/common.h) counts it on the channel for which
+// ncclP2pChannelRunsFirstPart(base, channel) holds. This checks, on the production functions, that for every
+// round and every channel count exactly one of the work's parts lands on such a channel and that it is part 0, so
+// each work is counted once. It does not run the kernel: the GPU tests RasProgressCountersP2p.* are the end-to-end
+// check. channelBase itself is not the counting channel in RCCL (on at most two nodes part 0 runs on
+// base * ppp), so a predicate of `channel == base` fails every case below except one channel per peer and the
+// bit-reversal map.
 namespace {
-// Rounds 1..nRanks-1 (round 0 is the self exchange) whose base channel no part of the work maps to.
-std::vector<int> P2pRoundsWhoseBaseChannelRunsNothing(int nNodes, int nRanks, int nChannels, int ppp) {
+// Rounds 0..nRanks-1 that, with or without P2P batching, have a channel count whose work is not counted exactly
+// once, on the channel of part 0.
+std::vector<int> P2pRoundsNotCountedOnceOnPartZero(int nNodes, int nRanks, int nChannels, int ppp,
+                                                   int shiftSize = -1) {
   // Multi-node bases consult the PXN settings; PXN disabled (the default) keeps the plain base stride.
   ScopedHook pxnDisable(g_pxnDisable, [](struct ncclComm*) { return 1; });
   auto comm = std::make_unique<ncclComm>();
@@ -3075,46 +3076,53 @@ std::vector<int> P2pRoundsWhoseBaseChannelRunsNothing(int nNodes, int nRanks, in
   comm->nRanks = nRanks;
   comm->maxLocalRanks = nRanks / nNodes;
   std::vector<int> bad;
-  for (int round = 1; round < nRanks; ++round) {
-    const int base = ncclP2pChannelBaseForRound(comm.get(), round, /*p2pBatchEnable=*/0);
-    bool covered = false;
-    for (int part = 0; part < ppp; ++part) {
-      covered |= ncclP2pChannelForPart(nChannels, base, part, ppp, nNodes, /*shiftSize=*/-1) == base;
+  for (int round = 0; round < nRanks; ++round) {
+    bool once = true;
+    for (int batch = 0; batch <= 1; ++batch) {
+      const int base = ncclP2pChannelBaseForRound(comm.get(), round, batch);
+      for (int nWorkParts = 1; nWorkParts <= ppp; ++nWorkParts) {
+        int counted = 0;
+        for (int part = 0; part < nWorkParts; ++part) {
+          const int channel = ncclP2pChannelForPart(nChannels, base, part, ppp, nNodes, shiftSize);
+          if (ncclP2pChannelRunsFirstPart(nChannels, base, channel, ppp, nNodes, shiftSize)) {
+            ++counted;
+            once &= part == 0;
+          }
+        }
+        once &= counted == 1;
+      }
     }
-    if (!covered) bad.push_back(round);
+    if (!once) bad.push_back(round);
   }
   return bad;
 }
 }  // namespace
 
-TEST_F(InitMicrotest, P2pChannelBase_OneChannelPerPeer_IsRunByItsBaseChannel) {
-  EXPECT_TRUE(P2pRoundsWhoseBaseChannelRunsNothing(/*nNodes=*/1, /*nRanks=*/8, /*nChannels=*/8, /*ppp=*/1).empty());
-  EXPECT_TRUE(P2pRoundsWhoseBaseChannelRunsNothing(2, 16, 16, 1).empty());
+TEST_F(InitMicrotest, P2pProgressCount_OneChannelPerPeer_CountsEachWorkOnceOnPartZero) {
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(/*nNodes=*/1, /*nRanks=*/8, /*nChannels=*/8,
+                                                                  /*ppp=*/1));
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(2, 16, 16, 1));
 }
-TEST_F(InitMicrotest, P2pChannelBase_EveryChannelPerPeer_IsRunByItsBaseChannel) {
-  EXPECT_TRUE(P2pRoundsWhoseBaseChannelRunsNothing(1, 8, 8, /*ppp=*/8).empty());
+TEST_F(InitMicrotest, P2pProgressCount_EveryChannelPerPeer_CountsEachWorkOnceOnPartZero) {
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(1, 8, 8, /*ppp=*/8));
 }
-// KNOWN BUG: the three DISABLED_ cases below assert the intended behaviour and fail until the P2P channel base is
-// fixed (see the GPU tests RasProgressCountersP2p.*). Drop the prefix with the fix; until then run them with
-// --gtest_also_run_disabled_tests --gtest_filter='InitMicrotest.DISABLED_P2pChannelBase_*'. Two channels per peer
-// is the gfx942 single-node default. The expected list is empty so that the failure prints the rounds whose base
-// channel runs nothing: 1-6 here (round 7 runs on channels 6 and 7), 1-14 on two nodes, and 1-4 and 6-7 with four
-// channels per peer.
-TEST_F(InitMicrotest, DISABLED_P2pChannelBase_TwoChannelsPerPeerSingleNode_IsRunByItsBaseChannel) {
-  EXPECT_EQ(std::vector<int>{}, P2pRoundsWhoseBaseChannelRunsNothing(/*nNodes=*/1, /*nRanks=*/8, /*nChannels=*/8,
-                                                                     /*ppp=*/2));
+// Two channels per peer is the gfx942 single-node default.
+TEST_F(InitMicrotest, P2pProgressCount_TwoChannelsPerPeerSingleNode_CountsEachWorkOnceOnPartZero) {
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(/*nNodes=*/1, /*nRanks=*/8, /*nChannels=*/8,
+                                                                  /*ppp=*/2));
 }
-TEST_F(InitMicrotest, DISABLED_P2pChannelBase_TwoChannelsPerPeerTwoNodes_IsRunByItsBaseChannel) {
-  EXPECT_EQ(std::vector<int>{}, P2pRoundsWhoseBaseChannelRunsNothing(/*nNodes=*/2, /*nRanks=*/16, /*nChannels=*/16,
-                                                                     /*ppp=*/2));
+TEST_F(InitMicrotest, P2pProgressCount_TwoChannelsPerPeerTwoNodes_CountsEachWorkOnceOnPartZero) {
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(/*nNodes=*/2, /*nRanks=*/16, /*nChannels=*/16,
+                                                                  /*ppp=*/2));
 }
-TEST_F(InitMicrotest, DISABLED_P2pChannelBase_FourChannelsPerPeerSingleNode_IsRunByItsBaseChannel) {
-  EXPECT_EQ(std::vector<int>{}, P2pRoundsWhoseBaseChannelRunsNothing(1, 8, 16, /*ppp=*/4));
+TEST_F(InitMicrotest, P2pProgressCount_FourChannelsPerPeerSingleNode_CountsEachWorkOnceOnPartZero) {
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(1, 8, 16, /*ppp=*/4));
 }
-// More than two nodes uses the bit-reversal map, whose part 0 is the base channel itself.
-TEST_F(InitMicrotest, P2pChannelBase_ThreeOrMoreNodes_IsRunByItsBaseChannel) {
-  EXPECT_EQ(std::vector<int>{}, P2pRoundsWhoseBaseChannelRunsNothing(/*nNodes=*/4, /*nRanks=*/32, /*nChannels=*/32,
-                                                                     /*ppp=*/2));
+// More than two nodes uses the bit-reversal map, or the shift map when NCCL_P2P_SHIFT_SIZE is set.
+TEST_F(InitMicrotest, P2pProgressCount_ThreeOrMoreNodes_CountsEachWorkOnceOnPartZero) {
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(/*nNodes=*/4, /*nRanks=*/32, /*nChannels=*/32,
+                                                                  /*ppp=*/2));
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(4, 32, 32, /*ppp=*/4, /*shiftSize=*/2));
 }
 
 // --- collNetSupport (coll_net.h:87), reached at init.cc:1614/1868 ---

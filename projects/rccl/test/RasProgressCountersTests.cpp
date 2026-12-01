@@ -77,9 +77,8 @@ TEST(RasProgressCounters, CountSelfSendRecv) {
     bool mirrored = memcmp(comm->hostCountersBlock, &counters, sizeof(counters)) == 0;
     ASSERT_EQ(ncclCommDestroy(comm), ncclSuccess);
 
-    // Send/recv counts in the synthetic P2P slot, once per op: of the channels the work runs on, only the one equal
-    // to its channelBase counts it. Self send/recv is round 0, whose base 0 is also the channel of part 0 (rounds
-    // above 0: RasProgressCountersP2p).
+    // Send/recv counts in the synthetic P2P slot, once per op: of the channels the work runs on, only the one
+    // running part 0 counts it. Self send/recv is round 0 (rounds above 0: RasProgressCountersP2p).
     constexpr int p2p = NCCL_PROGRESS_P2P_COUNTER_INDEX;
     EXPECT_EQ(counters.completedWorkCount[p2p], uint64_t(kOps)) << "P2P completions not counted";
     EXPECT_NE(counters.completedTimeNs[p2p], 0u) << "P2P completion not timestamped";

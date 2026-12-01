@@ -10,7 +10,7 @@
 // that a work spread over several channels counts once:
 //   - collectives: on the work's first channel (work->channelLo),
 //   - batched Broadcast (ncclDevWorkTypeBcast): every work of the batch, on channel 0,
-//   - P2P: on the channel equal to work->channelBase.
+//   - P2P: on the channel running part 0 of the work (ncclP2pChannelRunsFirstPart).
 // The slot is the ncclFunc_t of the task (enqueue.cc addWorkBatchToPlan(..., progressSlot, ...)); every P2P work
 // uses the synthetic slot NCCL_PROGRESS_P2P_COUNTER_INDEX. So the expected value of every test below is the
 // number of works the rank completes, which follows from the enqueue code, not from what a run printed.
@@ -169,13 +169,12 @@ RAS_ISOLATED_TEST(RasProgressCountersSlots, MixedCollectivesCountInSeparateSlots
 //   AlltoAll: a send and a recv per rank, self included  -> n works on every rank,
 //   Gather:   non-root one send to the root; root n recvs (its own contribution included) -> 1 / n,
 //   Scatter:  the mirror image of Gather -> 1 / n.
-// Each work counts once, in the P2P slot, on the channel equal to its channelBase.
+// Each work counts once, in the P2P slot, on the channel running its part 0.
 //
-// KNOWN BUG (these cases fail until it is fixed): channelBase is the raw round index in RCCL, but on at most two
-// nodes the work runs on the channels (base * p2pnChannelsPerPeer + part) & (p2pnChannels - 1)
-// (ncclP2pChannelForPart), which do not contain channel `base` for most rounds. The channel that equals
-// channelBase then never runs the work, so nobody counts it. With p2pnChannelsPerPeer == 1, part 0 is channel `base`
-// and they pass; gfx942 and gfx950 double it on a single node, so it is at least 2 there.
+// That channel is not channelBase: channelBase is the raw round index in RCCL, and on at most two nodes the work
+// runs on the channels (base * p2pnChannelsPerPeer + part) & (p2pnChannels - 1) (ncclP2pChannelForPart), which do
+// not contain channel `base` for most rounds once p2pnChannelsPerPeer > 1 (gfx942 and gfx950 use at least 2 on a
+// single node). Counting on channel `base`, as upstream NCCL does, misses those works.
 // ---------------------------------------------------------------------------------------------------------------
 
 namespace {
@@ -193,8 +192,8 @@ ncclResult_t SendRecvAllPeers(Rank& r, int rank, int n, size_t count) {
 
 } // namespace
 
-// Control that passes today: a rank sending to itself runs round 0, whose base is 0 and is always one of its
-// channels, whatever the communicator size.
+// A rank sending to itself runs round 0, whose base 0 is also the channel of part 0, whatever the communicator
+// size.
 RAS_ISOLATED_TEST(RasProgressCountersP2p, SelfSendOnAMultiRankCommCountsOnce, 2, CountersEnv(), []() {
   RunSlotCase(kSmallCount, 1, 1, [](Rank& r, int rank, int, int) {
     ncclResult_t res = ncclSend(r.send, kSmallCount, ncclFloat, rank, r.comm, r.stream);
