@@ -9,12 +9,9 @@ SymkTdmDeepLoopIsaTest compiles the real ReduceScatter_TmaLD and _LD kernels
 for gfx1250: the TDM deep loop of reduceDeep() must keep its LDS reads in
 flight together.
 
-Device code only (-S), so no GPU and no librccl.so. Needs a HIP compiler and a
-configured, hipified tree (the `hipify` phase of test/host/run_host_tests.sh). Nothing
-in RCCL CI runs ctest; the copy that gates is that script's `guards` phase.
-The TDM guard is local only until CI has a ROCm that ships
-hip/amd_detail/amd_gfx1250_TDM.h: CI skips it. Run it by pointing
-RCCL_ISA_TDM_ROCM_PATH at such a ROCm.
+Device code only (-S): no GPU, no librccl.so. Needs a HIP compiler and a configured,
+hipified tree; CI runs it in the `guards` phase of test/host/run_host_tests.sh. The TDM
+guard skips there until CI has a ROCm with hip/amd_detail/amd_gfx1250_TDM.h.
 
 Environment (all optional):
   RCCL_BUILD_DIR              configured build dir with hipify/ (default: <rccl>/build)
@@ -32,6 +29,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -50,7 +48,7 @@ TDM_REQUIRED = bool(TDM_ROCM_PATH) or os.environ.get("RCCL_ISA_TDM_REQUIRED") ==
 
 # gfx9 retires loads and stores through one counter (vmcnt), in issue order, so
 # a wait for a per-peer load also drains the LL store issued before it. gfx1250
-# has separate load and store counters and gets the gfx12 form of that check.
+# has separate load and store counters, and both are checked.
 ARCHES = ("gfx942", "gfx950", "gfx1250")
 
 # The flags dl_add_fat_object compiles the symmetric kernels with, one per line, written
@@ -187,10 +185,7 @@ def _wait_keep(op, operands, counter):
 
 
 def _retire(queue, keep):
-    """Pop and return what a wait for `keep` outstanding events retires.
-
-    The counters retire in issue order, so that is all but the newest `keep`.
-    """
+    """Pop what a wait leaving `keep` outstanding retires: in issue order, all but the newest."""
     n = max(0, len(queue) - keep)
     retired = queue[:n]
     del queue[:n]
@@ -209,7 +204,8 @@ def analyze(asm, symbol):
       loop_loads   vector loads inside loops (lines)
       stall_waits  waits inside loops that hold back the LL stores (lines): on
                    gfx9 an s_waitcnt vmcnt(N) that retires a store, on gfx12 an
-                   s_wait_loadcnt* that retires a load issued inside a loop
+                   s_wait_storecnt* that retires a store or an s_wait_loadcnt*
+                   that retires a load issued inside a loop
       calls        call instructions (lines); the counts need full inlining
       per_loop     {innermost loop: [vector stores, vector loads]}
     """
@@ -228,8 +224,10 @@ def analyze(asm, symbol):
     back_edges = collections.Counter(headers)
     vm_queue = []  # gfx9 vmcnt events, oldest first: True for a store
     load_queue = []  # gfx12 loadcnt events, oldest first: True if in a loop
+    store_queue = []  # gfx12 storecnt events
     for i, (loop, op, operands) in enumerate(insns):
         vm_queue += [True] * back_edges[i]
+        store_queue += [True] * back_edges[i]
         in_loop = loop is not None
         text = f"{op} {operands}".rstrip()
         if _CALL_RE.match(op):
@@ -237,6 +235,7 @@ def analyze(asm, symbol):
         kind = _vmem_kind(op, operands)
         if kind == "store":
             vm_queue.append(True)
+            store_queue.append(True)
             if in_loop:
                 res["loop_stores"] += 1
                 res["per_loop"][loop][0] += 1
@@ -252,16 +251,16 @@ def analyze(asm, symbol):
                 res["stall_waits"].append(text)
         else:
             keep = _wait_keep(op, operands, "loadcnt")
-            if keep is not None and any(_retire(load_queue, keep)) and in_loop:
+            stall = keep is not None and any(_retire(load_queue, keep))
+            keep = _wait_keep(op, operands, "storecnt")
+            stall |= keep is not None and any(_retire(store_queue, keep))
+            if stall and in_loop:
                 res["stall_waits"].append(text)
     return res
 
 
 def _find_hipcxx(rocm=None):
-    """A clang driver for -x hip, from `rocm` only if given.
-
-    CXX is ignored on purpose: it is often g++.
-    """
+    """A clang driver for -x hip, from `rocm` only if given. Not CXX: it is often g++."""
     val = os.environ.get("HIPCXX")
     if val and not rocm:
         return shutil.which(val)
@@ -394,15 +393,32 @@ class AnalyzerTest(unittest.TestCase):
                 global_load_b64 v[4:5], v57, s[80:81] offset:8
                 s_wait_loadcnt_dscnt 0x201
                 s_wait_loadcnt_dscnt 0x100
-                s_wait_storecnt_dscnt 0x0
+                s_wait_storecnt_dscnt 0x100
                 global_store_b128 v[2:3], v[42:45], off th:TH_STORE_NT
                 s_cbranch_scc1 .LBB0_1
             .Lfunc_end0:
             """)
         r = analyze(asm, PROBE_KERNEL)
         # loadcnt 2 retires only the load from before the loop, loadcnt 1 the
-        # first in-loop one. s_wait_storecnt_dscnt does not wait on loads.
+        # first in-loop one. storecnt 1 leaves the back-edge store in flight.
         self.assertEqual(r["stall_waits"], ["s_wait_loadcnt_dscnt 0x100"])
+
+    def test_gfx12_counts_in_loop_waits_that_retire_a_store(self):
+        asm = textwrap.dedent("""\
+            SymkPeerPointerProbe:       ; @SymkPeerPointerProbe
+            .LBB0_1:                    ; =>This Inner Loop Header: Depth=1
+                global_store_b128 v[2:3], v[10:13], off th:TH_STORE_NT
+                global_store_b128 v[2:3], v[14:17], off th:TH_STORE_NT
+                WAIT
+                s_cbranch_scc1 .LBB0_1
+            .Lfunc_end0:
+            """)
+        # Two stores and the one from the previous iteration are in flight.
+        stalls = ["s_wait_storecnt 0x2", "s_wait_storecnt_dscnt 0x1"]
+        for wait in stalls + ["s_wait_storecnt 0x3", "s_wait_storecnt_dscnt 0x300"]:
+            with self.subTest(wait=wait):
+                r = analyze(asm.replace("WAIT", wait), PROBE_KERNEL)
+                self.assertEqual(r["stall_waits"], [wait] if wait in stalls else [])
 
     def test_wait_keep_decodes_simm16(self):
         self.assertEqual(_wait_keep("s_wait_loadcnt_dscnt", "0x201", "loadcnt"), 2)
@@ -418,10 +434,7 @@ class AnalyzerTest(unittest.TestCase):
 
 
 class ToolchainTest(unittest.TestCase):
-    """Makes a run without a compiler or hipified tree red.
-
-    The ISA checks can only skip then, and a fully skipped suite exits 0.
-    """
+    """Makes a run without a compiler or tree red: a fully skipped suite exits 0."""
 
     @unittest.skipIf(ALLOW_SKIP, "RCCL_ISA_TEST_ALLOW_SKIP=1")
     def test_hip_compiler_available(self):
@@ -438,6 +451,14 @@ class ToolchainTest(unittest.TestCase):
             f"no configured, hipified tree under {BUILD_DIR}: configure RCCL and "
             "build hipify_all, or point RCCL_BUILD_DIR at a build that has one",
         )
+
+    @unittest.skipUnless(HAVE_TREE, "no hipified tree")
+    def test_tdm_compiler_is_not_hipcxx(self):
+        """A bad RCCL_ISA_TDM_ROCM_PATH fails the TDM suite even with no HIPCXX."""
+        env = dict(os.environ, HIPCXX="/no", RCCL_ISA_TDM_ROCM_PATH="/no")
+        cmd = [sys.executable, __file__, "SymkTdmDeepLoopIsaTest"]
+        out = subprocess.run(cmd, env=env, capture_output=True, text=True).stderr
+        self.assertRegex(out, r"(?s)no HIP compiler under /no\).*\nFAILED")
 
 
 @unittest.skipUnless(HIPCXX and HAVE_TREE, "no HIP compiler or hipified tree")
@@ -492,11 +513,9 @@ class SymkPeerPointerIsaTest(unittest.TestCase):
                 if loads:
                     self.fail(
                         f"{arch}: {len(loads)} vector loads inside the LL peer "
-                        f"loop:\n    {_sample(loads)}\n"
-                        "ncclGetResourceBufferPeerPointer (or another bcast() "
-                        "helper) reads memory per peer. Keep the lookup in "
-                        "kernarg/scalar data (lsaFlatBase + peer * stride4G for "
-                        "LSA peers), see core__funcs.h."
+                        f"loop:\n    {_sample(loads)}\nA bcast() helper reads memory "
+                        "per peer. Keep the lookup in kernarg/scalar data (lsaFlatBase "
+                        "+ peer * stride4G for LSA peers), see core__funcs.h."
                     )
 
     def test_no_store_stalling_waits_in_peer_loop(self):
@@ -522,13 +541,10 @@ class SymkPeerPointerIsaTest(unittest.TestCase):
                         self.fail(
                             f"{arch} {sym}: of {len(ll)} loops with >= 8 LL stores, "
                             "these load 8 or more times (once per unrolled peer):"
-                            f"\n    {_sample(bad)}\n"
-                            "The peer-pointer lookup reads memory per peer, see "
-                            "test_no_vector_loads_in_peer_loop."
+                            f"\n    {_sample(bad)}\nThe peer-pointer lookup reads "
+                            "memory per peer, see test_no_vector_loads_in_peer_loop."
                         )
 
-
-# ---- TDM deep-loop guard ----
 
 # reduceDeep() with EnableTma stages each peer tile into LDS with
 # tensor_load_to_lds, then every lane reads it back with ds_load. The reads
@@ -544,7 +560,7 @@ TDM_TYPE_CXX = {"f32": "float", "f16": "half"}
 SERIAL_GROUP = 2
 # A few such reads (a tail, say) are not the regression: the cached getter
 # serialized 16 or more per kernel, the code before it at most 4.
-MAX_SERIALIZED_READS = 8
+MAX_SERIALIZED_READS = 4
 
 # The TDM_SUPPORTED test of src/device/tdm/tdmCopy.h, in a gfx1250 device pass.
 TDM_TOOLCHAIN_PROBE_SRC = """\
@@ -564,10 +580,8 @@ def tdm_probe_symbol(algo, red, ty):
 
 
 def _tdm_probe_source():
-    lines = [
-        f'#include "{h}"'
-        for h in ("sym_kernels.h", "symmetric/kernel.h", "symmetric/reduce_scatter.h")
-    ]
+    hdrs = ("sym_kernels.h", "symmetric/kernel.h", "symmetric/reduce_scatter.h")
+    lines = [f'#include "{h}"' for h in hdrs]
     for algo in ("TmaLD", "LD"):
         for red, ty in TDM_CHECKED:
             lines += [
@@ -778,7 +792,8 @@ class TdmAnalyzerTest(unittest.TestCase):
         self.assertEqual((r["region_loops"], r["lds_reads"]), (0, 0))
 
 
-@unittest.skipUnless(HIPCXX and HAVE_TREE, "no HIP compiler or hipified tree")
+# setUpClass probes TDM_HIPCXX, the RCCL_ISA_TDM_ROCM_PATH compiler, so HIPCXX does not gate this.
+@unittest.skipUnless(HAVE_TREE, "no hipified tree")
 class SymkTdmDeepLoopIsaTest(unittest.TestCase):
 
     @classmethod
@@ -811,10 +826,8 @@ class SymkTdmDeepLoopIsaTest(unittest.TestCase):
         if not self.no_tdm:
             return
         msg = (
-            f"no TDM toolchain for {TDM_ARCH} ({self.no_tdm}), so TmaLD compiles "
-            "to LD. This check is local only until CI has one: set "
-            "RCCL_ISA_TDM_ROCM_PATH to a ROCm that ships "
-            "hip/amd_detail/amd_gfx1250_TDM.h to run it"
+            f"no TDM toolchain for {TDM_ARCH} ({self.no_tdm}), so TmaLD compiles to "
+            "LD: set RCCL_ISA_TDM_ROCM_PATH to a ROCm with amd_gfx1250_TDM.h"
         )
         if TDM_REQUIRED:
             self.fail(msg)
