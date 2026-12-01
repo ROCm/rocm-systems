@@ -33,7 +33,7 @@ extern "C" {
 //  DOXYGEN SETUP
 // ***********************************************************************
 
-// Without the `file`/`defgroup` directives, Doxgyen will not emit
+// Without the `file`/`defgroup` directives, Doxygen will not emit
 // documentation for anything aside from structs in a C header.
 //
 // *ALL* Doxygen comment blocks should have an `ingroup` directive so they
@@ -127,7 +127,7 @@ typedef SSIZE_T ssize_t;
  * @brief hipFile function return codes
  * @ingroup error
  *
- * An error code of -1 indicates a that a C or POSIX error has occurred and
+ * An error code of -1 indicates that a C or POSIX error has occurred and
  * errno is likely to have been set.
  *
  * @note HIPFILE_BASE_ERR + 21 and 32 are intentionally omitted.
@@ -136,7 +136,7 @@ typedef enum hipFileOpError {
     hipFileSuccess                 = 0,                     //!< hipFile operation completed successfully
     hipFileDriverNotInitialized    = HIPFILE_BASE_ERR + 1,  //!< GPU IO driver is not loaded
     hipFileDriverInvalidProps      = HIPFILE_BASE_ERR + 2,  //!< Invalid GPU IO driver property provided
-    hipFileDriverUnsupportedLimit  = HIPFILE_BASE_ERR + 3,  //!< GPU IO Driver property value is unsupported
+    hipFileDriverUnsupportedLimit  = HIPFILE_BASE_ERR + 3,  //!< GPU IO driver property value is unsupported
     hipFileDriverVersionMismatch   = HIPFILE_BASE_ERR + 4,  //!< hipFile version does not match GPU IO driver version
     hipFileDriverVersionReadError  = HIPFILE_BASE_ERR + 5,  //!< Unable to read the GPU IO driver version
     hipFileDriverClosing           = HIPFILE_BASE_ERR + 6,  //!< GPU IO driver is closing and not accepting new requests
@@ -166,10 +166,10 @@ typedef enum hipFileOpError {
     hipFileInternalError           = HIPFILE_BASE_ERR + 30, //!< Internal GPU IO library error
     hipFileGetNewFDFailed          = HIPFILE_BASE_ERR + 31, //!< Unable to obtain a new file descriptor
     /* Value 5032 intentionally unused */
-    hipFileDriverSetupError        = HIPFILE_BASE_ERR + 33, //!< GPU IO Driver initialization error
+    hipFileDriverSetupError        = HIPFILE_BASE_ERR + 33, //!< GPU IO driver initialization error
     hipFileIODisabled              = HIPFILE_BASE_ERR + 34, //!< GPU IO config file prohibits GPU IO on specified file
     hipFileBatchSubmitFailed       = HIPFILE_BASE_ERR + 35, //!< Failed to submit request for batch operation
-    hipFileGPUMemoryPinningFailed  = HIPFILE_BASE_ERR + 36, //!< Failed to allocated pinned device memory
+    hipFileGPUMemoryPinningFailed  = HIPFILE_BASE_ERR + 36, //!< Failed to allocate pinned device memory
     hipFileBatchFull               = HIPFILE_BASE_ERR + 37, //!< Batch operation queue is full
     hipFileAsyncNotSupported       = HIPFILE_BASE_ERR + 38, //!< hipFile async IO is not supported
     hipFileIOMaxError              = HIPFILE_BASE_ERR + 39, //!< Internal flag to mark largest hipFile error code
@@ -189,10 +189,11 @@ const char *hipFileGetOpErrorString(hipFileOpError_t status);
 
 // Ignoring return values from hipFile APIs is discouraged.
 // In C++17 and C23 and up, we can make that emit a warning.
-#if (defined(__cplusplus) && __cplusplus >= 201703L) || __STDC_VERSION__ >= 202311L
-#define __HIPFILE_NODISCARD [[nodiscard]]
+#if (defined(__cplusplus) && __cplusplus >= 201703L) ||                                                      \
+    (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#define HIPFILE_NODISCARD [[nodiscard]]
 #else
-#define __HIPFILE_NODISCARD
+#define HIPFILE_NODISCARD
 #endif
 
 /*!
@@ -202,7 +203,7 @@ const char *hipFileGetOpErrorString(hipFileOpError_t status);
  * @note This struct has the `[[nodiscard]]` attribute in C++ >= 17 and
  *       C >= 23 so unhandled return values will generate warnings
  */
-typedef struct __HIPFILE_NODISCARD hipFileError {
+typedef struct HIPFILE_NODISCARD hipFileError {
     hipFileOpError_t err;         //!< Errors related to hipFile or the GPU IO driver
     hipError_t       hip_drv_err; //!< Errors related to the GPU driver
 } hipFileError_t;
@@ -403,7 +404,7 @@ typedef struct hipFileFSOps {
      */
     int (*getRDMADeviceList)(void *handle, struct sockaddr **hostaddrs);
     /*!
-     * Get the assigned priority of a RDMA device. If -1, there is no preference.
+     * Get the assigned priority of an RDMA device. If -1, there is no preference.
      */
     int (*getRDMADevicePriority)(void *handle, char *, size_t, hoff_t, struct sockaddr *hostaddr);
     /*!
@@ -456,6 +457,10 @@ typedef void *hipFileHandle_t;
  * @note If the library has not already been initialized, the first call to
  *       `hipFileHandleRegister()` will initialize the library and increment
  *       the reference count.
+ *
+ * @note The file must be a regular file or a block device. Any other type of
+ *       file, such as a directory, pipe, socket, or character device, is
+ *       rejected with `hipFileInvalidFileType`.
  *
  * @param [out] fh    \hipfile_handle_param
  * @param [in]  descr Parameters for opening the file
@@ -514,7 +519,7 @@ hipFileError_t hipFileBufDeregister(const void *buffer_base);
  * @param [in] buffer_base   \buffer_base_param
  * @param [in] size          Number of bytes that should be read
  * @param [in] file_offset   Offset into the file that should be read from
- * @param [in] buffer_offset Offset of the GPU buffer that that the data should be written to
+ * @param [in] buffer_offset Offset of the GPU buffer that the data should be written to
  *
  * \max_io_size_note
  *
@@ -770,7 +775,7 @@ hipFileError_t hipFileBatchIOSetUp(hipFileBatchHandle_t *batch_idp, unsigned max
  * @param [in]     iocbp         An array of `nr` batch IO requests to submit to the GPU.
  *                               Data will be read into or written from the buffer specified in
  *                               each request.
- * @param [in]     flags Control Flags for the batch IO. Currently unused.
+ * @param [in]     flags Control flags for the batch IO. Currently unused.
  *
  * @return \hipfile_error_return
  */
@@ -786,7 +791,7 @@ hipFileError_t hipFileBatchIOSubmit(hipFileBatchHandle_t batch_idp, unsigned nr,
  * @param [in] min_nr Minimum number of batch operation statuses that should be returned.
  *                    If `timeout` is exceeded, fewer statuses may be returned.
  * @param [in,out] nr Maximum number of batch operation statuses that can be returned.
- *                    This is parameter is modified to return the number of statuses returned in `iocbp`.
+ *                    This parameter is modified to return the number of statuses returned in `iocbp`.
  *
  * @param [out] iocbp An array containing up to `nr` statuses from the overall batch operation
  * @param [in] timeout Maximum amount of time this function should poll for status updates
@@ -853,11 +858,26 @@ void hipFileBatchIODestroy(hipFileBatchHandle_t batch_idp);
  * @param [in]  buffer_base     \buffer_base_param
  * @param [in]  size_p          Number of bytes that should be read
  * @param [in]  file_offset_p   Offset into the file that should be read from
- * @param [in]  buffer_offset_p Offset of the GPU buffer that that the data should be written to
+ * @param [in]  buffer_offset_p Offset of the GPU buffer that the data should be written to
  * @param [out] bytes_read_p    Number of bytes read
  * @param [in]  stream          \hipstream_param. \hipstream_if_null.
  *
  * \max_io_size_note
+ *
+ * @note A successful return means the read was queued on `stream`, not that it
+ *       finished. Synchronize `stream` before reading `bytes_read_p`, which then
+ *       holds the number of bytes read, or a negative value if the read failed.
+ *       Keep `size_p`, `file_offset_p`, `buffer_offset_p`, and `bytes_read_p`
+ *       valid until then. If the call returns an error, nothing was queued.
+ * @note `hipStreamPerThread` is synchronous too. Async I/O on any other
+ *       unregistered stream runs without registering it; registering a stream with
+ *       `hipFileStreamRegister()` is optional and only improves performance.
+ * @note hipFile reserves the device's greatest stream priority for its fallback
+ *       I/O. A stream created at that priority returns `hipFileAsyncNotSupported`,
+ *       unless the device has only one priority level.
+ * @note `buffer_base` must be device memory. A buffer registered from host
+ *       memory returns `hipFileAsyncNotSupported`; use `hipFileRead()` or
+ *       `hipFileWrite()` for host buffers.
  *
  * @return \hipfile_error_return
  */
@@ -873,11 +893,26 @@ hipFileError_t hipFileReadAsync(hipFileHandle_t fh, void *buffer_base, size_t *s
  * @param [in]  buffer_base     \buffer_base_param
  * @param [in]  size_p          Number of bytes that should be written
  * @param [in]  file_offset_p   Offset into the file that should be written to
- * @param [in]  buffer_offset_p Offset of the GPU buffer that that the data should be read from
+ * @param [in]  buffer_offset_p Offset of the GPU buffer that the data should be read from
  * @param [out] bytes_written_p Number of bytes written
  * @param [in]  stream          \hipstream_param. \hipstream_if_null.
  *
  * \max_io_size_note
+ *
+ * @note A successful return means the write was queued on `stream`, not that it
+ *       finished. Synchronize `stream` before reading `bytes_written_p`, which then
+ *       holds the number of bytes written, or a negative value if the write failed.
+ *       Keep `size_p`, `file_offset_p`, `buffer_offset_p`, and `bytes_written_p`
+ *       valid until then. If the call returns an error, nothing was queued.
+ * @note `hipStreamPerThread` is synchronous too. Async I/O on any other
+ *       unregistered stream runs without registering it; registering a stream with
+ *       `hipFileStreamRegister()` is optional and only improves performance.
+ * @note hipFile reserves the device's greatest stream priority for its fallback
+ *       I/O. A stream created at that priority returns `hipFileAsyncNotSupported`,
+ *       unless the device has only one priority level.
+ * @note `buffer_base` must be device memory. A buffer registered from host
+ *       memory returns `hipFileAsyncNotSupported`; use `hipFileRead()` or
+ *       `hipFileWrite()` for host buffers.
  *
  * @return \hipfile_error_return
  */
@@ -886,12 +921,20 @@ hipFileError_t hipFileWriteAsync(hipFileHandle_t fh, void *buffer_base, size_t *
                                  hoff_t *buffer_offset_p, ssize_t *bytes_written_p, hipStream_t stream);
 
 /*!
- * @brief Register a stream to be used by for asynchronous GPU IO
+ * @brief Register a stream to be used for asynchronous GPU IO
  * @ingroup async
  *
  * @param [in] stream \hipstream_param
  * @param [in] flags Flags that can optimize stream processing if parameters
  *                   are known/are aligned at time of request submission
+ *
+ * @note Registration is an optional optimization: asynchronous I/O on an
+ *       unregistered stream runs without registering it, on a slower path.
+ *       Registering the default stream (a NULL handle or `hipStreamPerThread`)
+ *       does nothing and returns success.
+ * @note hipFile reserves the device's greatest stream priority for its fallback
+ *       I/O. Registering a stream created at that priority returns
+ *       `hipFileInvalidValue`, unless the device has only one priority level.
  *
  * @return \hipfile_error_return
  */
@@ -903,6 +946,18 @@ hipFileError_t hipFileStreamRegister(hipStream_t stream, unsigned flags);
  * @ingroup async
  *
  * @param [in] stream \hipstream_param
+ *
+ * @note Deregister every stream you registered with `hipFileStreamRegister()`
+ *       before destroying it. Deregistering synchronizes the stream, so the call
+ *       waits for all work queued on it, including asynchronous I/O in flight.
+ *       If the stream processed any asynchronous I/O, deregistering it also frees
+ *       the stream's signal memory with `hipFree`, which synchronizes all streams
+ *       on the device. Don't deregister a registered stream that has processed I/O
+ *       while another stream on the same device is blocked, since the `hipFree`
+ *       call will hang until that stream unblocks.
+ *       Don't submit I/O to a stream while it is being deregistered. Deregistering
+ *       the default stream (a NULL handle or `hipStreamPerThread`) does nothing and
+ *       returns success.
  *
  * @return \hipfile_error_return
  */
@@ -1131,16 +1186,18 @@ typedef struct hipFileStatsLevel1 {
 
     uint64_t read_bytes;             //!< Total bytes read
     uint64_t write_bytes;            //!< Total bytes written
-    uint64_t read_bw_bytes_per_sec;  //!< Read bandwidth (bytes/sec), derived from bytes and latency sum
-    uint64_t write_bw_bytes_per_sec; //!< Write bandwidth (bytes/sec), derived from bytes and latency sum
+    uint64_t read_bw_bytes_per_sec;  //!< Read bandwidth (bytes/sec): bytes / wall-clock busy time (union of
+                                     //!< overlapping IO intervals, not sum of per-IO latencies)
+    uint64_t write_bw_bytes_per_sec; //!< Write bandwidth (bytes/sec): bytes / wall-clock busy time (union of
+                                     //!< overlapping IO intervals, not sum of per-IO latencies)
     uint64_t read_lat_avg_us;        //!< Average read latency (us), derived from latency sum and op count
     uint64_t write_lat_avg_us;       //!< Average write latency (us), derived from latency sum and op count
 
     uint64_t read_ops_per_sec;  //!< Read operations per second (zero-filled)
     uint64_t write_ops_per_sec; //!< Write operations per second (zero-filled)
 
-    uint64_t read_lat_sum_us;  //!< Sum of read latencies (us)
-    uint64_t write_lat_sum_us; //!< Sum of write latencies (us)
+    uint64_t read_lat_sum_us;  //!< Sum of read latencies (us); used for latency averages, not bandwidth
+    uint64_t write_lat_sum_us; //!< Sum of write latencies (us); used for latency averages, not bandwidth
 
     hipFileOpCounter_t batch_submit_ops;          //!< Batch submit operation counters (zero-filled)
     hipFileOpCounter_t batch_complete_ops;        //!< Batch complete operation counters (zero-filled)
@@ -1197,30 +1254,34 @@ typedef struct hipFilePerGpuStats {
     char uuid[HIPFILE_GPU_UUID_LEN]; //!< Raw 16-byte GPU UUID; zero-filled if the device cannot report one
 
     uint64_t read_bytes;            //!< Total bytes read
-    uint64_t read_bw_bytes_per_sec; //!< Read bandwidth (bytes/sec), derived from bytes and duration
+    uint64_t read_bw_bytes_per_sec; //!< Read bandwidth (bytes/sec): bytes / per-GPU wall-clock busy time
+                                    //!< (union of overlapping IO intervals, not sum of per-IO durations)
     uint64_t read_utilization;      //!< Read utilization percentage (zero-filled)
-    uint64_t read_duration_us;      //!< Total read duration (us)
-    uint64_t n_total_reads;         //!< Total number of reads across all backends
-    uint64_t n_p2p_reads;           //!< Number of PCIe P2P DMA reads (zero-filled)
-    uint64_t n_nvfs_reads;          //!< Number of fastpath reads
-    uint64_t n_posix_reads;         //!< Number of fallback (POSIX) reads
-    uint64_t n_unaligned_reads;     //!< Number of unaligned reads
-    uint64_t n_dr_reads;            //!< Number of dynamic-routing reads (zero-filled)
-    uint64_t n_sparse_regions;      //!< Number of sparse regions (zero-filled)
-    uint64_t n_inline_regions;      //!< Number of inline regions (zero-filled)
-    uint64_t n_reads_err;           //!< Number of read errors
+    uint64_t
+        read_duration_us;   //!< Sum of per-IO read durations (us); used for latency averages, not bandwidth
+    uint64_t n_total_reads; //!< Total number of reads across all backends
+    uint64_t n_p2p_reads;   //!< Number of PCIe P2P DMA reads (zero-filled)
+    uint64_t n_nvfs_reads;  //!< Number of fastpath reads
+    uint64_t n_posix_reads; //!< Number of fallback (POSIX) reads
+    uint64_t n_unaligned_reads; //!< Number of unaligned reads
+    uint64_t n_dr_reads;        //!< Number of dynamic-routing reads (zero-filled)
+    uint64_t n_sparse_regions;  //!< Number of sparse regions (zero-filled)
+    uint64_t n_inline_regions;  //!< Number of inline regions (zero-filled)
+    uint64_t n_reads_err;       //!< Number of read errors
 
     uint64_t write_bytes;            //!< Total bytes written
-    uint64_t write_bw_bytes_per_sec; //!< Write bandwidth (bytes/sec), derived from bytes and duration
+    uint64_t write_bw_bytes_per_sec; //!< Write bandwidth (bytes/sec): bytes / per-GPU wall-clock busy time
+                                     //!< (union of overlapping IO intervals, not sum of per-IO durations)
     uint64_t write_utilization;      //!< Write utilization percentage (zero-filled)
-    uint64_t write_duration_us;      //!< Total write duration (us)
-    uint64_t n_total_writes;         //!< Total number of writes across all backends
-    uint64_t n_p2p_writes;           //!< Number of PCIe P2P DMA writes (zero-filled)
-    uint64_t n_nvfs_writes;          //!< Number of fastpath writes
-    uint64_t n_posix_writes;         //!< Number of fallback (POSIX) writes
-    uint64_t n_unaligned_writes;     //!< Number of unaligned writes
-    uint64_t n_dr_writes;            //!< Number of dynamic-routing writes (zero-filled)
-    uint64_t n_writes_err;           //!< Number of write errors
+    uint64_t
+        write_duration_us;   //!< Sum of per-IO write durations (us); used for latency averages, not bandwidth
+    uint64_t n_total_writes; //!< Total number of writes across all backends
+    uint64_t n_p2p_writes;   //!< Number of PCIe P2P DMA writes (zero-filled)
+    uint64_t n_nvfs_writes;  //!< Number of fastpath writes
+    uint64_t n_posix_writes; //!< Number of fallback (POSIX) writes
+    uint64_t n_unaligned_writes; //!< Number of unaligned writes
+    uint64_t n_dr_writes;        //!< Number of dynamic-routing writes (zero-filled)
+    uint64_t n_writes_err;       //!< Number of write errors
 
     uint64_t n_mmap;      //!< Number of buffer registrations (global counter, not per-GPU)
     uint64_t n_mmap_ok;   //!< Successful buffer registrations (same as n_mmap)
@@ -1278,7 +1339,7 @@ HIPFILE_API
 hipFileError_t hipFileGetStatsL3(hipFileStatsLevel3_t *stats);
 
 // Not a part of the public API
-#undef __HIPFILE_NODISCARD
+#undef HIPFILE_NODISCARD
 
 #ifdef __cplusplus
 }

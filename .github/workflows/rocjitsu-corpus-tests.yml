@@ -29,13 +29,13 @@ on:
         required: true
       corpus_ref:
         description: "Branch, tag, or SHA used by HIP, race, file-limit, and DBT corpus tests. A missing file-limit matrix is skipped only for a SHA in ROCJITSU_FILE_LIMIT_LEGACY_CORPUS_SHAS that differs from the shared pin."
-        # Last updated on 2026/11/13.
-        default: "f7f6818f7a5965830124d54897ef4bc0329fa505"
+        # Last updated on 2026/11/30.
+        default: "dc53da97af9147705aea167dd57f6e93efd430ba"
         required: true
       vulkan_corpus_ref:
-        description: "Branch, tag, or SHA used by the Vulkan compute/buffer CTS tests"
-        # Last updated on 2026/09/25.
-        default: "4c7fdd08d55bc1801cf1525732d6cabad06e05de"
+        description: "Branch, tag, or SHA used by the Vulkan CTS tests"
+        # Last updated on 2026/12/01.
+        default: "263ddeb038a37e3b29afea46aee0871759ce7f60"
         required: true
 
 concurrency:
@@ -53,11 +53,11 @@ env:
   ROCJITSU_BUILD_DIR: ${{ github.workspace }}/build
   ROCJITSU_CORPUS_DIR: ${{ github.workspace }}/rocjitsu-test-corpus
   ROCJITSU_VULKAN_CORPUS_DIR: ${{ github.workspace }}/rocjitsu-vulkan-corpus
-  ROCJITSU_VULKAN_CORPUS_REF: 4c7fdd08d55bc1801cf1525732d6cabad06e05de
+  ROCJITSU_VULKAN_CORPUS_REF: 263ddeb038a37e3b29afea46aee0871759ce7f60
   ROCJITSU_DBT_VENV: ${{ github.workspace }}/gfx1250-dbt-venv-${{ github.run_id }}-${{ github.run_attempt }}
   ROCJITSU_HSACO_CORPUS: ${{ github.workspace }}/gfx1250-packaged-hsacos-${{ github.run_id }}-${{ github.run_attempt }}
   # Pins HIP, race, file-limit, and DBT tests; keep equal to the corpus_ref default.
-  ROCJITSU_DBT_CORPUS_REF: f7f6818f7a5965830124d54897ef4bc0329fa505
+  ROCJITSU_DBT_CORPUS_REF: dc53da97af9147705aea167dd57f6e93efd430ba
   # Earlier corpus pins that predate corpus/runtime/file-limits. Only manual
   # comparisons against these SHAs, different from the shared pin, may skip.
   ROCJITSU_FILE_LIMIT_LEGACY_CORPUS_SHAS: 8172b0ad3099e1836923a62d51abe65e106b5382
@@ -81,6 +81,9 @@ jobs:
     # and --init. Use the image user with sudo, a Python venv, and tini below.
     container:
       image: ghcr.io/rocm/no_rocm_image_ubuntu24_04@sha256:4150afe4759d14822f0e3f8930e1124f26e11f68b5c7b91ec9a02b20b1ebbb98
+      # ARC maps a named job volume to writable storage for RCCL's per-rank proxy pools.
+      volumes:
+        - rocjitsu-shm-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.name }}:/dev/shm
       env:
         DEBIAN_FRONTEND: noninteractive
     continue-on-error: ${{ matrix.allow_failure }}
@@ -186,6 +189,8 @@ jobs:
     steps:
       - name: Install base dependencies
         run: |
+          sudo -n chmod 1777 /dev/shm
+          df -h /dev/shm
           sudo -n apt-get -o Acquire::Retries=5 update
           sudo -n DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
             build-essential \
@@ -194,6 +199,7 @@ jobs:
             git \
             libclang-rt-dev \
             libdrm-dev \
+            libfdt1 \
             ninja-build \
             tini \
             clang
@@ -220,6 +226,15 @@ jobs:
           path: rocjitsu-test-corpus
           persist-credentials: false
 
+      - name: Checkout VFIO system CTS
+        if: matrix.name == 'release'
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: ROCm/rocjitsu-test-corpus
+          ref: develop
+          path: rocjitsu-vfio-corpus
+          persist-credentials: false
+
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
@@ -243,13 +258,17 @@ jobs:
           CPUS="$(nproc)"
           CORPUS_WORKERS=$(( CPUS / ROCJITSU_CPU_THREAD_BUDGET ))
           (( CORPUS_WORKERS > 0 )) || CORPUS_WORKERS=1
+          # Vulkan CTS runs independent cases faster with two simulator
+          # execution threads per worker.
+          VULKAN_WORKERS=$(( CPUS / 2 ))
+          (( VULKAN_WORKERS > 0 )) || VULKAN_WORKERS=1
           # The GCC DBT lane allows 8 GiB per translation; 64 workers leave
           # memory headroom on the pool's 768 GiB runners.
           DBT_WORKERS=$(( CPUS < 64 ? CPUS : 64 ))
           {
             echo "ROCJITSU_CORPUS_WORKERS=${CORPUS_WORKERS}"
-            echo "VULKAN_CTS_WORKERS=${CORPUS_WORKERS}"
-            echo "VULKAN_CTS_CPU_BUDGET=$(( CORPUS_WORKERS * ROCJITSU_CPU_THREAD_BUDGET ))"
+            echo "VULKAN_CTS_WORKERS=${VULKAN_WORKERS}"
+            echo "VULKAN_CTS_CPU_BUDGET=${CPUS}"
             echo "DBT_WORKERS=${DBT_WORKERS}"
           } >> "${GITHUB_ENV}"
           echo "CPUs: ${CPUS}; corpus workers: ${CORPUS_WORKERS}; simulator execution threads: ${ROCJITSU_CPU_THREAD_BUDGET}; DBT workers: ${DBT_WORKERS}"
@@ -431,8 +450,12 @@ jobs:
             )
           fi
           if [[ "${{ matrix.name }}" == release ]]; then
-            # Exercise stock-driver peer grants in the required Linux lane.
-            CMAKE_CONFIG_FLAGS+=(-DROCJITSU_ENABLE_VFIO=ON)
+            CMAKE_CONFIG_FLAGS+=(
+              -DROCJITSU_ENABLE_VFIO=ON
+              "-DROCJITSU_SYSTEM_CTS_DIR=${GITHUB_WORKSPACE}/rocjitsu-vfio-corpus/corpus/system-cts"
+              "-DROCJITSU_CTS_GUEST_INPUTS=${RUNNER_TEMP}/vfio-cts/images/inputs.json"
+              -DRJ_INSTALL_TESTS=ON
+            )
           fi
 
           CXXFLAGS=""
@@ -458,15 +481,6 @@ jobs:
           cmake --build "${ROCJITSU_BUILD_DIR}" -j
           echo "built=true" >> "${GITHUB_OUTPUT}"
 
-          if [[ "${{ matrix.name }}" == release ]]; then
-            VFIO_DISCOVERY="$(ctest --test-dir "${ROCJITSU_BUILD_DIR}" -N -R '^Vfio(TargetGrants|DeviceHost)')"
-            echo "${VFIO_DISCOVERY}"
-            if ! [[ "${VFIO_DISCOVERY}" =~ Total[[:space:]]Tests:[[:space:]][1-9][0-9]* ]]; then
-              echo "VFIO peer tests were not registered" >&2
-              exit 1
-            fi
-          fi
-
           CTEST_SELECTION=()
           if [[ -n "${TEST_REGEX}" ]]; then
             CTEST_SELECTION=(-R "${TEST_REGEX}")
@@ -475,11 +489,34 @@ jobs:
           ctest --test-dir "${ROCJITSU_BUILD_DIR}" \
             "${CTEST_SELECTION[@]}" \
             -E "${EXCLUDED_TESTS}" \
+            -LE '^system-cts$' \
             --output-on-failure \
             -j
 
+          # Keep both mutation suites present in every lane, including
+          # asan-ubsan and tsan, where all three ConSan components remain OFF.
+          ctest --test-dir "${ROCJITSU_BUILD_DIR}" \
+            -R 'FaultDropBarrier' --no-tests=error --output-on-failure -j
+          ctest --test-dir "${ROCJITSU_BUILD_DIR}" \
+            -R 'FaultMutationCli|FaultLdsCli|CdnaLdsCli' --no-tests=error --output-on-failure -j
+
           echo "${ROCJITSU_BUILD_DIR}/tools/rocjitsu" >> "${GITHUB_PATH}"
           echo "CXXFLAGS=" >> "${GITHUB_ENV}"
+
+      - name: Run corpus VFIO transport and launcher checks
+        if: matrix.name == 'release'
+        uses: ./rocjitsu-vfio-corpus/.github/actions/test-vfio-transport
+        with:
+          build-dir: ${{ env.ROCJITSU_BUILD_DIR }}
+
+      - name: Test installed fault-injection CLI
+        if: matrix.name == 'release'
+        shell: bash
+        run: |
+          FI_INSTALL_PREFIX="$(mktemp -d "${RUNNER_TEMP}/rocjitsu-fi-installed.XXXXXX")"
+          cmake --install "${ROCJITSU_BUILD_DIR}" --prefix "${FI_INSTALL_PREFIX}"
+          ctest --test-dir "${FI_INSTALL_PREFIX}/share/rocjitsu/tests" \
+            -R 'FaultMutationCli|LdsCli' --no-tests=error --output-on-failure
 
       # Debug retains callable inline definitions that optimized builds can hide.
       # Check both compilers without building the simulator or enabling sanitizers.
@@ -630,6 +667,13 @@ jobs:
             --index-url https://rocm.nightlies.amd.com/whl-multi-arch/ \
             "${ROCM_SDK_DEVICE_PACKAGES[@]}"
           rocm-sdk init
+
+      - name: Run corpus VFIO guest and four-node MI455X tests
+        if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' && steps.install_corpus_dependencies.outcome == 'success' }}
+        uses: ./rocjitsu-vfio-corpus/.github/actions/test-vfio-workloads
+        with:
+          rocjitsu: ${{ env.ROCJITSU_SOURCE_DIR }}
+          build-dir: ${{ env.ROCJITSU_BUILD_DIR }}
 
       - name: Run amdisa tests
         if: matrix.name == 'release'
@@ -942,7 +986,7 @@ jobs:
             libdrm-amdgpu1 \
             libpng-dev \
             pkg-config
-          # The recorded RDNA3/RDNA4 selection used these versions. Fail here
+          # The recorded Vulkan CTS baselines used these versions. Fail here
           # if an old container mirror cannot provide RDNA4-capable userspace.
           dpkg --compare-versions "$(dpkg-query -W -f='${Version}' mesa-vulkan-drivers)" ge 25.2.8
           dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libdrm-amdgpu1)" ge 2.4.125
@@ -959,29 +1003,44 @@ jobs:
           path: rocjitsu-vulkan-corpus
           persist-credentials: false
 
-      - name: Build pinned Vulkan CTS
-        id: build_vulkan_cts
+      - name: Prepare pinned Vulkan CTS
+        id: prepare_vulkan_cts
         if: ${{ !cancelled() && matrix.name == 'release' && steps.install_vulkan_dependencies.outcome == 'success' && steps.checkout_vulkan_corpus.outcome == 'success' }}
-        # Includes dependency downloads and a fresh Release build.
         timeout-minutes: 30
         working-directory: ${{ env.ROCJITSU_VULKAN_CORPUS_DIR }}
         shell: bash
+        env:
+          CORPUS_REPOSITORY: ${{ github.event.inputs.corpus_repository || 'ROCm/rocjitsu-test-corpus' }}
+          CORPUS_COMMIT: ${{ steps.checkout_vulkan_corpus.outputs.commit }}
         run: |
           uv pip install -r corpus/vulkan/requirements.txt
           python3 -m pytest tests/test_vulkan_suite.py -q
-          bash scripts/build_vulkan_cts.sh
+          release_url="${GITHUB_SERVER_URL}/${CORPUS_REPOSITORY}/releases/download/prebuilt-${CORPUS_COMMIT}"
+          for asset in vulkan-cts-linux-x64.tar.gz SHA256SUMS; do
+            curl --fail --location --retry 3 --output "${asset}" "${release_url}/${asset}"
+          done
+          sha256sum --check --ignore-missing SHA256SUMS
+          tar -xzf vulkan-cts-linux-x64.tar.gz
 
-      # Allow runner headroom for the full compute/buffer selection.
-      - name: Run Vulkan compute and buffer CTS on RDNA3
-        if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' && steps.build_vulkan_cts.outcome == 'success' }}
+      # Allow runner headroom for the qualified compute and image selections.
+      - name: Run Vulkan compute, texel-buffer, and storage-image CTS on RDNA3
+        if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' && steps.prepare_vulkan_cts.outcome == 'success' }}
         timeout-minutes: 30
         shell: bash
         env:
           ROCJITSU_CORPUS_DIR: ${{ env.ROCJITSU_VULKAN_CORPUS_DIR }}
         run: bash "${ROCJITSU_SOURCE_DIR}/tests/corpus/run-vulkan-cts.sh" gfx1100 --case ci
 
-      - name: Run Vulkan compute and buffer CTS on RDNA4
-        if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' && steps.build_vulkan_cts.outcome == 'success' }}
+      - name: Run Vulkan compute, texel-buffer, and storage-image CTS on RDNA3.5
+        if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' && steps.prepare_vulkan_cts.outcome == 'success' }}
+        timeout-minutes: 30
+        shell: bash
+        env:
+          ROCJITSU_CORPUS_DIR: ${{ env.ROCJITSU_VULKAN_CORPUS_DIR }}
+        run: bash "${ROCJITSU_SOURCE_DIR}/tests/corpus/run-vulkan-cts.sh" gfx1151 --case ci
+
+      - name: Run Vulkan compute, texel-buffer, and storage-image CTS on RDNA4
+        if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' && steps.prepare_vulkan_cts.outcome == 'success' }}
         timeout-minutes: 30
         shell: bash
         env:

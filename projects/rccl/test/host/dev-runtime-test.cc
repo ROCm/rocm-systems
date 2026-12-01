@@ -457,6 +457,16 @@ TEST_F(DevrInitOnceTest, AlreadyInitialised_ReturnsWithoutTouchingState) {
   EXPECT_EQ(comm->devrState.lsaDomainRankList, nullptr);
 }
 
+// Both counted/uncounted UC LE slots must start invalid, or the counted one looks already created.
+TEST_F(DevrInitOnceTest, BothCftLeSlotsStartInvalid) {
+  comm->symmetricSupport = 1;
+  comm->devrState.le[0].baseId = comm->devrState.le[1].baseId = 12345;  // stale, must be overwritten
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  EXPECT_EQ(comm->devrState.le[0].baseId, NCCL_LE_ID_INVALID);
+  EXPECT_EQ(comm->devrState.le[1].baseId, NCCL_LE_ID_INVALID);
+}
+
 // Branch: symmetric path with WIN_STRIDE unset (-1). bigSize comes from the
 // largest peer's memory, rounded up to a 4GB multiple.
 TEST_F(DevrInitOnceTest, SymmetricDefaultStride_SizesFromLargestPeer) {
@@ -1753,12 +1763,29 @@ protected:
   // 2.31 added the CFT leader-election arms (cftUc / cftMc) and an optional
   // needBarrier out-param. Both CFT arms delegate to symTeamObtainUcLe /
   // symTeamObtainMcLe, which need the CFT device APIs this binary does not
-  // provide, so this suite drives the non-CFT path only: both flags stay
-  // false, which is also how every non-CFT production call site invokes it.
-  // 2.32 added the CFT `counted` flag ahead of them; it is likewise false.
+  // provide, so Obtain() drives the non-CFT path only: both flags stay false,
+  // which is also how every non-CFT production call site invokes it. 2.32 added
+  // the CFT `counted` flag ahead of them; it is likewise false. The counted-slot
+  // selection is covered through ObtainCft(), with the LE creation hooked.
   static ncclResult_t Obtain(ncclComm* comm, ncclTeam team, bool multimem, ncclDevrTeam** out) {
     return symTeamObtain(comm, team, multimem, /*counted=*/false, /*cftUc=*/false, /*cftMc=*/false, out,
                          /*needBarrier=*/nullptr);
+  }
+
+  static ncclResult_t ObtainCft(ncclComm* comm, ncclTeam team, bool counted, bool cftUc, bool cftMc,
+                                ncclDevrTeam** out) {
+    return symTeamObtain(comm, team, /*multimem=*/false, counted, cftUc, cftMc, out, /*needBarrier=*/nullptr);
+  }
+
+  // Create the team, then pre-set its LE slots as if earlier registrations had made them.
+  ncclDevrTeam* TeamWithLeSlots(ncclCftLeId uc0, ncclCftLeId uc1, ncclCftLeId mc0, ncclCftLeId mc1) {
+    ncclDevrTeam* t = nullptr;
+    EXPECT_EQ(Obtain(comm, MakeTeam(2, 0, 1), /*multimem=*/false, &t), ncclSuccess);
+    t->ucLeId[0] = uc0;
+    t->ucLeId[1] = uc1;
+    t->mcLeId[0] = mc0;
+    t->mcLeId[1] = mc1;
+    return t;
   }
 };
 
@@ -1777,6 +1804,81 @@ TEST_F(SymTeamObtainTest, EmptyList_CreatesAndLinksTeam) {
   EXPECT_EQ(out->worldRankList[0], 2);
   EXPECT_EQ(out->worldRankList[1], 4);
   EXPECT_EQ(out->worldRankList[2], 6);
+}
+
+// Counted CFT keeps one UC and one MC logical-endpoint slot per counted bit. A new team
+// must start with both slots of both kinds invalid.
+TEST_F(SymTeamObtainTest, NewTeam_AllFourCftLeSlotsStartInvalid) {
+  ncclDevrTeam* t = nullptr;
+  ASSERT_EQ(Obtain(comm, MakeTeam(2, 0, 1), /*multimem=*/false, &t), ncclSuccess);
+  EXPECT_EQ(t->ucLeId[0], NCCL_LE_ID_INVALID);
+  EXPECT_EQ(t->ucLeId[1], NCCL_LE_ID_INVALID);
+  EXPECT_EQ(t->mcLeId[0], NCCL_LE_ID_INVALID);
+  EXPECT_EQ(t->mcLeId[1], NCCL_LE_ID_INVALID);
+}
+
+// Branch: the team exists and has only the uncounted UC slot. A counted request must
+// look at the counted slot, find it invalid, and create it with counted == true.
+TEST_F(SymTeamObtainTest, CountedUcRequest_UncountedSlotOnly_ObtainsTheCountedSlot) {
+  ncclDevrTeam* t = TeamWithLeSlots(/*uc0=*/10, NCCL_LE_ID_INVALID, NCCL_LE_ID_INVALID, NCCL_LE_ID_INVALID);
+  ScopedHook uc(g_devrSymTeamObtainUcLe, [](ncclComm*, ncclDevrTeam*, ncclDevrState*, bool*, bool counted) {
+    EXPECT_TRUE(counted);
+    return ncclSuccess;
+  });
+  ScopedHook mc(g_devrSymTeamObtainMcLe, [](ncclComm*, ncclDevrTeam*, ncclDevrState*, bool*, bool) {
+    ADD_FAILURE() << "MC LE was not requested";
+    return ncclSuccess;
+  });
+
+  ncclDevrTeam* out = nullptr;
+  ASSERT_EQ(ObtainCft(comm, MakeTeam(2, 0, 1), /*counted=*/true, /*cftUc=*/true, /*cftMc=*/false, &out), ncclSuccess);
+  EXPECT_EQ(out, t);
+  EXPECT_EQ(uc.calls, 1);
+}
+
+// Branch: the mirror case. Only the counted UC slot exists, so an uncounted request
+// still has to create the uncounted one.
+TEST_F(SymTeamObtainTest, UncountedUcRequest_CountedSlotOnly_ObtainsTheUncountedSlot) {
+  ncclDevrTeam* t = TeamWithLeSlots(NCCL_LE_ID_INVALID, /*uc1=*/20, NCCL_LE_ID_INVALID, NCCL_LE_ID_INVALID);
+  ScopedHook uc(g_devrSymTeamObtainUcLe, [](ncclComm*, ncclDevrTeam*, ncclDevrState*, bool*, bool counted) {
+    EXPECT_FALSE(counted);
+    return ncclSuccess;
+  });
+
+  ncclDevrTeam* out = nullptr;
+  ASSERT_EQ(ObtainCft(comm, MakeTeam(2, 0, 1), /*counted=*/false, /*cftUc=*/true, /*cftMc=*/false, &out),
+            ncclSuccess);
+  EXPECT_EQ(out, t);
+  EXPECT_EQ(uc.calls, 1);
+}
+
+// Branch: the requested slot is already valid, so the team is returned as is. The other
+// slot being invalid must not trigger a creation.
+TEST_F(SymTeamObtainTest, CountedUcRequest_CountedSlotPresent_CreatesNothing) {
+  ncclDevrTeam* t = TeamWithLeSlots(NCCL_LE_ID_INVALID, /*uc1=*/20, NCCL_LE_ID_INVALID, NCCL_LE_ID_INVALID);
+  ScopedHook uc(g_devrSymTeamObtainUcLe, [](ncclComm*, ncclDevrTeam*, ncclDevrState*, bool*, bool) {
+    return ncclSuccess;
+  });
+
+  ncclDevrTeam* out = nullptr;
+  ASSERT_EQ(ObtainCft(comm, MakeTeam(2, 0, 1), /*counted=*/true, /*cftUc=*/true, /*cftMc=*/false, &out), ncclSuccess);
+  EXPECT_EQ(out, t);
+  EXPECT_EQ(uc.calls, 0);
+}
+
+// Same selection for the MC slot: only the uncounted one exists, a counted MC request
+// creates the counted one.
+TEST_F(SymTeamObtainTest, CountedMcRequest_UncountedSlotOnly_ObtainsTheCountedSlot) {
+  ncclDevrTeam* t = TeamWithLeSlots(NCCL_LE_ID_INVALID, NCCL_LE_ID_INVALID, /*mc0=*/30, NCCL_LE_ID_INVALID);
+  ScopedHook mc(g_devrSymTeamObtainMcLe, [](ncclComm*, ncclDevrTeam*, ncclDevrState*, bool*, bool counted) {
+    EXPECT_TRUE(counted);
+    return ncclSuccess;
+  });
+
+  ncclDevrTeam* out = nullptr;
+  ASSERT_EQ(ObtainCft(comm, MakeTeam(2, 0, 1), /*counted=*/true, /*cftUc=*/false, /*cftMc=*/true, &out), ncclSuccess);
+  EXPECT_EQ(out, t);
+  EXPECT_EQ(mc.calls, 1);
 }
 
 // Branch: a team with the same shape is already present, so it is returned as
@@ -2972,6 +3074,37 @@ TEST_F(SymMemoryObtainTest, DestroyFreesMemory) {
   EXPECT_EQ(comm->devrState.memHead, nullptr);
 }
 
+// A counted CFT window is capped at 256GB. Anything larger is rejected before
+// any memory object is created or linked.
+TEST_F(SymMemoryObtainTest, CountedWindowOver256GB_ReturnsInvalidUsageWithoutLinking) {
+  hipMemGenericAllocationHandle_t memHandle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1);
+  void* userAddr = reinterpret_cast<void*>(0x100000);
+
+  struct ncclDevrMemory* mem = nullptr;
+  EXPECT_EQ(symMemoryObtain(comm, &memHandle, /*numSegments=*/1, userAddr, (256ULL << 30) + 4096,
+                            NCCL_WIN_CFT_COUNTED, &mem),
+            ncclInvalidUsage);
+  EXPECT_EQ(mem, nullptr);
+  EXPECT_EQ(comm->devrState.memHead, nullptr);
+}
+
+// The cap is strictly greater-than: a counted window of exactly 256GB passes the size
+// check and is obtained like any other.
+TEST_F(SymMemoryObtainTest, CountedWindowAt256GB_IsAccepted) {
+  hipMemGenericAllocationHandle_t memHandle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1);
+  void* userAddr = reinterpret_cast<void*>(0x100000);
+
+  struct ncclDevrMemory* mem = nullptr;
+  ASSERT_EQ(symMemoryObtain(comm, &memHandle, /*numSegments=*/1, userAddr, 256ULL << 30, NCCL_WIN_CFT_COUNTED, &mem),
+            ncclSuccess);
+  ASSERT_NE(mem, nullptr);
+  EXPECT_EQ(comm->devrState.memHead, mem);
+  EXPECT_EQ(mem->winFlags, NCCL_WIN_CFT_COUNTED);
+
+  symMemoryDestroy(comm, mem);
+  EXPECT_EQ(comm->devrState.memHead, nullptr);
+}
+
 TEST_F(SymMemoryObtainTest, DestroyIsIdempotent) {
   hipMemGenericAllocationHandle_t memHandle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1);
   void* userAddr = reinterpret_cast<void*>(0x100000);
@@ -2999,6 +3132,30 @@ TEST_F(SymMemoryObtainTest, DestroyIsIdempotent) {
   EXPECT_EQ(comm->devrState.memHead, nullptr);
   EXPECT_EQ(release.calls, releases);
   EXPECT_EQ(unmap.calls, unmaps);
+}
+
+// A registration that owns RCCL-created memory gives its allocTracker bytes back exactly once.
+TEST_F(SymMemoryObtainTest, DestroyReleasesOwnedTrackerBytesOnce) {
+  std::memset(allocTracker, 0, sizeof(allocationTracker) * MAX_ALLOC_TRACK_NGPU);
+  hipMemGenericAllocationHandle_t memHandle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1);
+  struct ncclDevrMemory* mem = nullptr;
+  ASSERT_EQ(symMemoryObtain(comm, &memHandle, /*numSegments=*/1, reinterpret_cast<void*>(0x100000),
+                            /*size=*/4096, /*winFlags=*/0, &mem),
+            ncclSuccess);
+  ASSERT_NE(mem, nullptr);
+  EXPECT_EQ(mem->allocTrackedBytes, 0u);  // a user window owns nothing
+  mem->allocTrackedBytes = 4096;
+  allocTracker[comm->cudaDev].totalAlloc = 1;
+  allocTracker[comm->cudaDev].totalAllocSize = 4096;
+
+  ScopedHook release(g_hipMemRelease, [](hipMemGenericAllocationHandle_t) { return hipSuccess; });
+  symMemoryDestroy(comm, mem);
+  EXPECT_EQ(allocTracker[comm->cudaDev].totalAlloc, 0u);
+  EXPECT_EQ(allocTracker[comm->cudaDev].totalAllocSize, 0u);
+
+  symMemoryDestroy(comm, mem);  // stale pointer: no second untrack
+  EXPECT_EQ(allocTracker[comm->cudaDev].totalAlloc, 0u);
+  EXPECT_EQ(allocTracker[comm->cudaDev].totalAllocSize, 0u);
 }
 
 TEST_F(SymMemoryObtainTest, DestroyIsIdempotentWhileAnotherMemoryIsLinked) {
@@ -5334,6 +5491,36 @@ TEST_F(DevrWindowRegisterInGroupSymTest, MisalignedWindow_ReturnsInvalidArgument
   EXPECT_EQ(dereg.calls, 1);
   EXPECT_EQ(release.calls, retain.calls) << "every retained handle is released exactly once";
   EXPECT_EQ(comm->devrState.winSortedCount, 0);
+}
+
+// Branch: COUNTED without comm counted-CFT support is rejected before ncclCommRegister.
+TEST_F(DevrWindowRegisterInGroupSymTest, CountedWindowWithoutCommSupport_ReturnsInvalidArgumentBeforeRegistering) {
+  ScopedHook range(g_hipMemGetAddressRange, AddressRangeOf(4096));
+  ScopedHook reg(g_devrNcclCommRegister, [](const ncclComm_t, void*, size_t, void**) { return ncclSuccess; });
+  ScopedHook dereg(g_devrNcclCommDeregister, [](const ncclComm_t, void*) { return ncclSuccess; });
+  comm->gpuCftCountedSupport = 0;
+
+  ncclWindow_t out = nullptr;
+  EXPECT_EQ(ncclDevrWindowRegisterInGroup(comm, kUserPtr, 4096, NCCL_WIN_CFT_COUNTED, &out), ncclInvalidArgument);
+  EXPECT_EQ(out, nullptr);
+  EXPECT_EQ(range.calls, 0) << "rejected before the allocation is even resolved";
+  EXPECT_EQ(reg.calls, 0) << "rejected before ncclCommRegister";
+  EXPECT_EQ(dereg.calls, 0) << "nothing was registered, so nothing is deregistered";
+  EXPECT_EQ(comm->devrState.memHead, nullptr);
+  EXPECT_EQ(comm->devrState.winSortedCount, 0);
+}
+
+// Counterpart: with counted support the same flag gets past the guard and the
+// window is created carrying the flag. gpuCftSupport stays 0, so no LE is built.
+TEST_F(DevrWindowRegisterInGroupSymTest, CountedWindowWithCommSupport_RegistersAndRecordsFlag) {
+  ScopedHook range(g_hipMemGetAddressRange, AddressRangeOf(4096));
+  comm->gpuCftCountedSupport = 1;
+
+  ncclWindow_t out = nullptr;
+  ASSERT_EQ(ncclDevrWindowRegisterInGroup(comm, kUserPtr, 4096, NCCL_WIN_CFT_COUNTED, &out), ncclSuccess);
+  EXPECT_NE(out, nullptr);
+  ASSERT_EQ(comm->devrState.winSortedCount, 1);
+  EXPECT_EQ(comm->devrState.winSorted[0].win->winFlags, NCCL_WIN_CFT_COUNTED);
 }
 
 // CPU-backed segments need the elastic-buffer param. Compiled only inside
@@ -7696,6 +7883,7 @@ TEST_F(DevrCommCreateInternalTest, GinForceEnableClear_PassesGate) {
 // request. Stop at cuMemCreate after recording its requested size to avoid
 // constructing the unrelated symmetric-memory window.
 TEST_F(DevrCommCreateInternalTest, GinSignalRegions_UseSetupsRoundedContextCount) {
+  std::memset(allocTracker, 0, sizeof(allocationTracker) * MAX_ALLOC_TRACK_NGPU);
   reqs.ginConnectionType = NCCL_GIN_CONNECTION_FULL;
   // 4 discriminates: the selected backend (3 connections) rounds it to 6.
   reqs.ginContextCount = 4;
@@ -7722,6 +7910,87 @@ TEST_F(DevrCommCreateInternalTest, GinSignalRegions_UseSetupsRoundedContextCount
   EXPECT_EQ(create.calls, 1);
   // ROUNDUP(4, 3) = 6 contexts; shadow and Anvil regions each use 6 * 1 * 8 bytes.
   EXPECT_EQ(allocationSize, 96u);
+  // A failed cuMemCreate is never counted.
+  EXPECT_EQ(allocTracker[comm->cudaDev].totalAlloc, 0u);
+}
+
+// The resource window is counted once cuMemCreate succeeds, and a failure before its
+// registration takes ownership releases both the handle and the count.
+TEST_F(DevrCommCreateInternalTest, ResourceWindow_CountedAtCreateAndReleasedWhenObtainFails) {
+  std::memset(allocTracker, 0, sizeof(allocationTracker) * MAX_ALLOC_TRACK_NGPU);
+  ncclDevResourceRequirements res{};
+  res.bufferSize = 4096;
+  reqs.resourceRequirementsList = &res;
+
+  const auto kHandle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x77);
+  size_t createdSize = 0;
+  ScopedHook create(g_hipMemCreate, [&](hipMemGenericAllocationHandle_t* handle, size_t size,
+                                        const hipMemAllocationProp*, unsigned long long) {
+    *handle = kHandle;
+    createdSize = size;
+    return hipSuccess;
+  });
+  // symMemoryObtain's segment-info exchange is the first gather after the create.
+  auto gatherBeforeCreate = g_devrBootstrapAllGather;
+  uint64_t countedAtObtain = 0;
+  ScopedHook gather(g_devrBootstrapAllGather, [&](void* state, void* data, int size) {
+    if (createdSize == 0) return gatherBeforeCreate(state, data, size);
+    countedAtObtain = allocTracker[comm->cudaDev].totalAllocSize;
+    return ncclSystemError;
+  });
+  int releases = 0;
+  ScopedHook release(g_hipMemRelease, [&](hipMemGenericAllocationHandle_t handle) {
+    if (handle == kHandle) releases++;
+    return hipSuccess;
+  });
+
+  EXPECT_EQ(Create(), ncclSystemError);
+  EXPECT_EQ(create.calls, 1);
+  ASSERT_GT(createdSize, 0u);
+  EXPECT_EQ(countedAtObtain, createdSize);
+  EXPECT_EQ(releases, 1);
+  EXPECT_EQ(allocTracker[comm->cudaDev].totalAlloc, 0u);
+  EXPECT_EQ(allocTracker[comm->cudaDev].totalAllocSize, 0u);
+}
+
+// Once its registration owns the handle, the resource window's count comes back when the
+// registration is dropped: here the window's shadow allocation fails right after the obtain.
+TEST_F(DevrCommCreateInternalTest, ResourceWindow_ReleasedWithItsRegistrationWhenWindowCreateFails) {
+  std::memset(allocTracker, 0, sizeof(allocationTracker) * MAX_ALLOC_TRACK_NGPU);
+  ncclDevResourceRequirements res{};
+  res.bufferSize = 4096;
+  reqs.resourceRequirementsList = &res;
+  comm->devrState.bigSize = 1 << 20;  // room in the big space for symMemoryObtain
+
+  const auto kHandle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x77);
+  size_t createdSize = 0;
+  ScopedHook create(g_hipMemCreate, [&](hipMemGenericAllocationHandle_t* handle, size_t size,
+                                        const hipMemAllocationProp*, unsigned long long) {
+    *handle = kHandle;
+    createdSize = size;
+    return hipSuccess;
+  });
+  auto allocBeforeCreate = g_devrShadowPoolAlloc;
+  uint64_t countedAtWindowCreate = 0;
+  ScopedHook shadowAlloc(g_devrShadowPoolAlloc,
+                         [&](ncclShadowPool* pool, size_t size, void** dev, void** host, hipStream_t stream) {
+                           if (createdSize == 0) return allocBeforeCreate(pool, size, dev, host, stream);
+                           countedAtWindowCreate = allocTracker[comm->cudaDev].totalAllocSize;
+                           return ncclSystemError;
+                         });
+  int releases = 0;
+  ScopedHook release(g_hipMemRelease, [&](hipMemGenericAllocationHandle_t handle) {
+    if (handle == kHandle) releases++;
+    return hipSuccess;
+  });
+
+  EXPECT_EQ(Create(), ncclSystemError);
+  ASSERT_GT(createdSize, 0u);
+  EXPECT_EQ(countedAtWindowCreate, createdSize);
+  EXPECT_EQ(releases, 1);
+  EXPECT_EQ(comm->devrState.memHead, nullptr);
+  EXPECT_EQ(allocTracker[comm->cudaDev].totalAlloc, 0u);
+  EXPECT_EQ(allocTracker[comm->cudaDev].totalAllocSize, 0u);
 }
 
 // Branch: GIN connect fails. GIN must stay unlatched so the next create

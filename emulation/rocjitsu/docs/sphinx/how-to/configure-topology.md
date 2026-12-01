@@ -29,10 +29,11 @@ Pre-built configurations ship in the `configs/` directory:
 | `gfx1250_mi455x_kmd_2node_net.json` | Schematic two-node, one-GPU-per-node RCCL NET fixture |
 | `gfx1250_mi455x_kmd_4node_2gpu_if.json` | Four-node, two-GPU-per-node mixed P2P/NET fixture; see the [same-host RCCL gate](https://rocm.github.io/rocm-systems/rocjitsu/same-host-pod-rccl-gate/#run-this-gate) |
 | `gfx1100_w7900.json` | Single RDNA3 GPU (standalone simulation) |
-| `gfx1151.json` | Single RDNA3.5 GPU (standalone simulation) |
+| `gfx1151_8060s.json` | Single Radeon 8060S with 40 compute units (standalone simulation) |
 | `gfx1201_r9700.json` | Single RDNA4 GPU (standalone simulation) |
 
-`gfx950_mi355x.json`, `gfx950_mi355x_kmd.json` and `gfx950_mi355x_kmd_2gpu.json` are deprecated copies of the `gfx950_mi350x*` configs. Despite their names, they describe an MI350X (PCI device ID `0x75a0`). They remain only so that existing callers keep working; use the `gfx950_mi350x*` names instead. The `gfx950_mi355x*` configs will later describe an MI355X (PCI device ID `0x75a3`); see [#14644](https://github.com/ROCm/rocm-systems/issues/14644).
+For scripts that used the retired `gfx950_mi355x*.json` files, use the corresponding `gfx950_mi350x*.json` paths. All three configurations describe the MI350X (PCI device ID `0x75a0`).
+For existing HIP test builds, see the [CMake cache migration instructions](../conceptual/json-configuration.md#pre-built-configurations).
 
 The `_kmd` suffix identifies presets intended for KFD or daemon use. Select
 the VM mode explicitly: default mode is for caller-driven simulation, while
@@ -89,18 +90,18 @@ Clocked mode always uses a width of one.
 ### `async_helper_threads`
 
 Shared MMA helpers across the VM's CUs. Omission or -1 selects from the target
-table; zero disables helpers. Explicit values range from 0 to 128. The gfx950
-and gfx1250 single-GPU tables enable helpers within the shared thread budget;
-other shipped targets and multi-GPU defaults keep H=0. See
+table. Zero disables helpers. Explicit values range from 0 to 128. All current
+matrix handlers execute synchronously and all shipped presets use zero helpers. See
 [asynchronous MMA execution](../../async-instructions.md).
 
 ### Execution budget and preferred allocations
 
 `cpu_thread_budget` is a ceiling for engines, retained dispatch workers and shared MMA helpers:
 E + sum(D - 1) + H. Its default is process affinity and the target allocation
-table. Desktop/older CDNA presets stop at 24 engine/dispatch threads; gfx950
-adds eight helpers, while gfx1250 uses up to 40 engine/dispatch threads and
-eight helpers. A positive budget overrides affinity. The selector picks the largest fitting
+table. The single-GPU gfx942 and gfx950 presets use up to 48 execution threads,
+and gfx1250 uses up to 64. See the
+[preferred allocations](../../configuration.md#thread-accounting-and-preferred-allocations)
+for per-target granules. A positive budget overrides affinity. The selector picks the largest fitting
 entry in `thread_allocations`; it leaves unused budget between granules.
 Explicit E/D/H knobs take priority and may exceed the automatic budget. A config
 without a table uses serial defaults for unspecified knobs.
