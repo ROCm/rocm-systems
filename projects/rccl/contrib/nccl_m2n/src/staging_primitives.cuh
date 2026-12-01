@@ -731,8 +731,8 @@ enum StagingCopyMode {
 // (Types 3, 4, 5, 8 fan-out) and also for contiguous (same-dim sharding)
 // pack/unpack where the data is one contiguous block.
 __device__ __forceinline__ void staging_copy_contig(char* dst, const char* src, size_t num_bytes,
-                                                    int warp_group_threads, int thread_in_group) {
-  staging_memcpy(dst, src, num_bytes, warp_group_threads, thread_in_group);
+                                                    int warp_group_threads, int thread_in_group, bool ilp = true) {
+  staging_memcpy(dst, src, num_bytes, warp_group_threads, thread_in_group, ilp);
 }
 
 // ----------------------------------------------------------------------------
