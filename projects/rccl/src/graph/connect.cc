@@ -33,9 +33,7 @@ ncclResult_t ncclTopoReconcileGrowChannels(struct ncclComm* comm, int* value) {
   (void)value;
   return ncclSuccess;
 #else
-  return ncclBootstrapAgree(comm, *value, [&](int const* perRank, int nRanks) {
-    for (int r = 0; r < nRanks; r++) *value = std::min(*value, perRank[r]);
-  });
+  return ncclBootstrapAgreeMin(comm, value);
 #endif
 }
 

@@ -4,14 +4,7 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// One bootstrap all-gather plus a caller-supplied reduction. Sits next to
-// bootstrapAllGather. Internal header: not installed, not part of any public
-// surface.
-//
-// Callers that used to open-code this: channel-count grow
-// (ncclTopoReconcileGrowChannels), the GIN connection count in gin_host.cc,
-// the RMA connection count in rma_proxy.cc, and the Anvil-SDMA fabric
-// registration votes.
+// One bootstrap all-gather plus a caller-supplied reduction. Internal header, not installed.
 
 #ifndef NCCL_BOOTSTRAP_AGREE_H_
 #define NCCL_BOOTSTRAP_AGREE_H_
@@ -61,6 +54,19 @@ static inline ncclResult_t ncclBootstrapAgreeAll(struct ncclComm* comm, int loca
   });
   if (ret != ncclSuccess) return ret;
   if (allOk) *allOk = agreed;
+  return ncclSuccess;
+}
+
+// Min-reduces one int per rank into *value. *value is written only on ncclSuccess.
+static inline ncclResult_t ncclBootstrapAgreeMin(struct ncclComm* comm, int* value) {
+  int agreed = *value;
+  ncclResult_t ret = ncclBootstrapAgree(comm, *value, [&agreed](int const* values, int n) {
+    for (int i = 0; i < n; i++) {
+      if (values[i] < agreed) agreed = values[i];
+    }
+  });
+  if (ret != ncclSuccess) return ret;
+  *value = agreed;
   return ncclSuccess;
 }
 

@@ -248,12 +248,7 @@ ncclResult_t ncclGinConnectOnce(struct ncclComm* comm) {
       INFO(NCCL_INIT, "GIN: increased ginCommCount to %d to match GIN_PROXY_NTHREADS", backend->ginCommCount);
     }
 
-    NCCLCHECKGOTO(ncclBootstrapAgree(comm, backend->ginCommCount,
-                                     [&](int const* counts, int nRanks) {
-                                       for (int r = 0; r < nRanks; r++)
-                                         backend->ginCommCount = std::min(backend->ginCommCount, counts[r]);
-                                     }),
-                  ret, fail);
+    NCCLCHECKGOTO(ncclBootstrapAgreeMin(comm, &backend->ginCommCount), ret, fail);
     // After cross-rank min, proxyNthreads may exceed ginCommCount if ranks disagree
     // on NCCL_GIN_PROXY_NTHREADS (atypical — env vars are normally uniform across a job).
     // Extra threads simply idle in the stride loop; no correctness issue.
