@@ -716,16 +716,6 @@ __device__ __forceinline__ void staging_fc_load_base(StagingRegion& region, Stag
 // buffer) before calling these functions.
 // ============================================================================
 
-// Path D data move: copy one chunk into the LSA peer's staging slot and make
-// it visible system-wide before the caller publishes the tail.
-__device__ __forceinline__ void rdma_lsa_copy(StagingRegion& region, const StagingFlowCtrl& fc, size_t remote_offset,
-                                              size_t local_offset, size_t nbytes, int threads, int thread_in_group) {
-  char* dst = (char*)ncclGetLsaPointer(region.window, remote_offset, fc.lsaPeerRank);
-  const char* src = (const char*)ncclGetLocalPointer(region.window, 0) + local_offset;
-  staging_memcpy(dst, src, nbytes, threads, thread_in_group);
-  __threadfence_system();
-}
-
 // Copy mode enum
 enum StagingCopyMode {
   STAGING_COPY_PACK, // Case A: user buffer (strided) → staging (contiguous)
