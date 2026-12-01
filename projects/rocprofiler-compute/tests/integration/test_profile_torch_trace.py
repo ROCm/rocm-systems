@@ -189,15 +189,15 @@ def torch_trace_profiled_workload(
 
 
 def test_torch_trace_profile_csvs(torch_trace_profiled_workload):
-    """Check the native markers and dispatches, and Torch argument, scope, and
-    launcher metadata."""
+    """Check the markers and dispatches from the native tool, and Torch argument,
+    scope, and launcher metadata."""
     workload_dir = torch_trace_profiled_workload
     integration_common.check_csv_files(workload_dir, config.get("num_devices", 1), 1)
 
     # The native tool traces the ranges, so the SDK tool writes no marker trace.
     assert list(Path(workload_dir).glob("**/*marker_api_trace.csv.gz")) == []
     marker_files = sorted(Path(workload_dir).glob("markers_*.csv.gz"))
-    assert marker_files, "No native markers CSV produced"
+    assert marker_files, "No markers CSV from the native tool"
     for marker_file in marker_files:
         dispatch_file = marker_file.with_name(
             marker_file.name.replace("markers_", "dispatch_", 1)

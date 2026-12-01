@@ -31,8 +31,8 @@ _REQUIRED_COUNTER_COLUMNS = (
     "Start_Timestamp",
     "End_Timestamp",
 )
-# Native markers CSV column names mapped to their marker frame names.
-_NATIVE_MARKER_COLUMNS = {
+# Column names of the native tool's markers CSV mapped to their marker frame names.
+_NATIVE_TOOL_MARKER_COLUMNS = {
     "tid": "Thread_Id",
     "correlation_id": "Correlation_ID",
     "start_timestamp": "Start_Timestamp",
@@ -47,37 +47,23 @@ def load_ml_api_trace_pairs(workload_dir: Path) -> List[MlApiTracePair]:
     Native tool output is used when it holds markers. The rocpd conversion is
     read otherwise. The two are never mixed.
     """
-    native_artifacts = utils_analysis.find_native_artifacts(workload_dir)
-    if any(artifact.markers is not None for artifact in native_artifacts):
-        return _load_native_pairs(workload_dir, native_artifacts)
-    return [
-        MlApiTracePair(
-            marker_df=_load_marker_trace_dataframe(marker_path),
-            counter_df=load_counter_trace_dataframe(counter_path),
-        )
-        for marker_path, counter_path in _find_ml_api_trace_csv_pairs(workload_dir)
-    ]
+    native_tool_artifacts = utils_analysis.find_native_artifacts(workload_dir)
+    if not any(artifact.markers is not None for artifact in native_tool_artifacts):
+        return [
+            MlApiTracePair(
+                marker_df=_load_marker_trace_dataframe(marker_path),
+                counter_df=load_counter_trace_dataframe(counter_path),
+            )
+            for marker_path, counter_path in _find_ml_api_trace_csv_pairs(workload_dir)
+        ]
 
-
-def load_counter_trace_dataframe(counter_path: Path) -> pd.DataFrame:
-    """Read the columns needed to match one pass of counter dispatches."""
-    return _unique_dispatches(
-        _normalize_counter_trace_dataframe(pd.read_csv(counter_path), str(counter_path))
-    )
-
-
-def _load_native_pairs(
-    workload_dir: Path, native_artifacts: List[utils_analysis.NativeArtifacts]
-) -> List[MlApiTracePair]:
-    """Pair the native markers of each pass with that pass's native dispatches,
-    in lexical pass order."""
     pairs: List[MlApiTracePair] = []
-    for fbase in sorted({artifact.fbase for artifact in native_artifacts}):
+    for fbase in sorted({artifact.fbase for artifact in native_tool_artifacts}):
         pass_artifacts = [
-            artifact for artifact in native_artifacts if artifact.fbase == fbase
+            artifact for artifact in native_tool_artifacts if artifact.fbase == fbase
         ]
         marker_frames = [
-            _read_native_marker_csv(artifact.pid, artifact.markers)
+            _read_native_tool_marker_csv(artifact.pid, artifact.markers)
             for artifact in pass_artifacts
             if artifact.markers is not None
         ]
@@ -87,23 +73,28 @@ def _load_native_pairs(
         pairs.append(
             MlApiTracePair(
                 marker_df=pd.concat(marker_frames, ignore_index=True),
-                counter_df=_unique_dispatches(
-                    _normalize_counter_trace_dataframe(
-                        counter_rows, f"Native counter CSVs of {fbase}"
-                    )
+                counter_df=_normalize_counter_trace_dataframe(
+                    counter_rows, f"from the native tool for pass {fbase}"
                 ),
             )
         )
     return pairs
 
 
-def _read_native_marker_csv(pid: int, marker_path: Path) -> pd.DataFrame:
-    """Read one process's native markers. The pid fills GUID, as it does for the
-    native counters."""
+def load_counter_trace_dataframe(counter_path: Path) -> pd.DataFrame:
+    """Read the columns needed to match one pass of counter dispatches."""
+    return _normalize_counter_trace_dataframe(
+        pd.read_csv(counter_path), str(counter_path)
+    )
+
+
+def _read_native_tool_marker_csv(pid: int, marker_path: Path) -> pd.DataFrame:
+    """Read the markers that the native tool wrote for one process. The pid
+    fills GUID, as it does for the counters from the native tool."""
     marker_df = (
         pd
         .read_csv(marker_path, dtype={"message": str})
-        .rename(columns=_NATIVE_MARKER_COLUMNS)
+        .rename(columns=_NATIVE_TOOL_MARKER_COLUMNS)
         .assign(GUID=pid)
         # The tool writes ranges as they close; analyze expects them by start.
         .sort_values("Start_Timestamp", kind="stable")
@@ -111,12 +102,6 @@ def _read_native_marker_csv(pid: int, marker_path: Path) -> pd.DataFrame:
     return _required_trace_columns(
         marker_df, _REQUIRED_MARKER_COLUMNS, f"Marker CSV {marker_path}"
     )
-
-
-def _unique_dispatches(counter_df: pd.DataFrame) -> pd.DataFrame:
-    """Keep the first row of each dispatch. Counter rows repeat the dispatch
-    once per counter, and matching needs the dispatch only once."""
-    return counter_df.drop_duplicates(["Dispatch_ID", "GUID"], ignore_index=True)
 
 
 def _find_ml_api_trace_csv_pairs(workload_dir: Path) -> List[Tuple[Path, Path]]:
@@ -156,12 +141,16 @@ def _normalize_marker_trace_dataframe(
 def _normalize_counter_trace_dataframe(
     counter_df: pd.DataFrame, source_name: str
 ) -> pd.DataFrame:
-    """Select required counter columns after normalizing supported ID aliases."""
+    """Select required counter columns after normalizing supported ID aliases.
+
+    Counter rows repeat each dispatch once per counter, and matching needs each
+    dispatch once, so only its first row is kept.
+    """
     counter_df = _rename_column_alias(counter_df, "Correlation_ID", "Correlation_Id")
     counter_df = _rename_column_alias(counter_df, "Dispatch_ID", "Dispatch_Id")
     return _required_trace_columns(
         counter_df, _REQUIRED_COUNTER_COLUMNS, f"Counter CSV {source_name}"
-    )
+    ).drop_duplicates(["Dispatch_ID", "GUID"], ignore_index=True)
 
 
 def _required_trace_columns(

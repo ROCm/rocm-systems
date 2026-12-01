@@ -488,8 +488,7 @@ def run_prof(
         )
         shutil.rmtree(str(out_dir), ignore_errors=True)
         return
-    # The native tool keeps its own markers, so the rocpd copies are made only
-    # without it.
+    # The native tool traced the ROCTX ranges, so the rocpd conversion has none to copy.
     if ml_api_trace_enabled and not native_tool_used:
         # results_*.csv already holds the relabeled counters the ML API trace
         # path needs; copy it and the marker trace to the workload dir.

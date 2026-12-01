@@ -66,7 +66,7 @@ def ml_api_trace_profiled_workload(
 
 def test_ml_api_trace_profile_csvs(ml_api_trace_profiled_workload):
     marker_files = sorted(Path(ml_api_trace_profiled_workload).glob("markers_*.csv.gz"))
-    assert marker_files, "No native markers CSV produced"
+    assert marker_files, "No markers CSV from the native tool"
     functions = []
     for marker_file in marker_files:
         with csv_compression.open_gzip_csv_read(marker_file) as f:

@@ -60,7 +60,7 @@ def test_triton_trace_profile_csvs(triton_trace_profiled_workload):
     # The native tool traces the ranges, so the SDK tool writes no marker trace.
     assert list(Path(workload_dir).glob("**/*marker_api_trace.csv.gz")) == []
     marker_files = sorted(Path(workload_dir).glob("markers_*.csv.gz"))
-    assert marker_files, "No native markers CSV produced"
+    assert marker_files, "No markers CSV from the native tool"
     functions = []
     for marker_file in marker_files:
         dispatch_file = marker_file.with_name(
