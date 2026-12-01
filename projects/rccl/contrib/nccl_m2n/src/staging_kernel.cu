@@ -1929,6 +1929,29 @@ static int pipeCountGeneratorLaunchChannels(const StagingKernelParams* params) {
   return 0;
 }
 
+/* Dynamic LDS beyond used_bytes that keeps at most reshardGetPipeCtasPerCu() PIPE CTAs on one CU. */
+static ncclResult_t pipeResidencyLdsPad(const void* kernel, size_t used_bytes, size_t* pad_bytes) {
+  *pad_bytes = 0;
+  const int ctas_per_cu = reshardGetPipeCtasPerCu();
+  if (ctas_per_cu <= 0) return ncclSuccess;
+  int dev = 0;
+  int lds_per_cu = 0;
+  int lds_per_block = 0;
+  NCCL_M2N_CUDACHECK(cudaGetDevice(&dev));
+  NCCL_M2N_CUDACHECK(cudaDeviceGetAttribute(&lds_per_cu, cudaDevAttrMaxSharedMemoryPerMultiprocessor, dev));
+  NCCL_M2N_CUDACHECK(cudaDeviceGetAttribute(&lds_per_block, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev));
+  cudaFuncAttributes attr;
+  NCCL_M2N_CUDACHECK(cudaFuncGetAttributes(&attr, kernel));
+  const size_t used = (size_t)attr.sharedSizeBytes + used_bytes;
+  const size_t need = (size_t)lds_per_cu / (size_t)(ctas_per_cu + 1) + 1;
+  size_t pad = need > used ? ((need - used + 255) & ~(size_t)255) : 0;
+  if (used + pad > (size_t)lds_per_block) pad = (size_t)lds_per_block > used ? (size_t)lds_per_block - used : 0;
+  RESHARD_DEBUG(-1, "PIPE residency: ctas_per_cu=%d lds_per_cu=%d lds_per_block=%d static=%zu pad=%zu", ctas_per_cu,
+                lds_per_cu, lds_per_block, (size_t)attr.sharedSizeBytes, pad);
+  *pad_bytes = pad;
+  return ncclSuccess;
+}
+
 template <int TmaTileSize, bool DoRdmaSources, bool DoRingForward, bool DoLsaForward, bool DoLsaSources,
           bool SplitMixedRoleCtas = false>
 static ncclResult_t launchPipeGeneratorSpecialized(const StagingKernelParams* hostParams,
@@ -1957,22 +1980,26 @@ static ncclResult_t launchPipeGeneratorSpecialized(const StagingKernelParams* ho
   /* The template booleans below strip unused generator stages from the kernel
    * body.  That keeps RDMA-only, LSA-only, and mixed generator roles on the
    * same data-flow path without carrying every stage's live state. */
-  if constexpr (DoLsaSources) {
-    /* Bind the kernel template instantiation to a local before passing it to
-     * cudaFuncSetAttribute.  Older hipify-perl mistranslates a multi-argument
-     * template-id written directly as a call argument here ("expected '>'");
-     * the local is equivalent for CUDA and NVCC and keeps the ROCm build
-     * portable across hipify-perl versions. */
-    auto pipeGenKernel = StagingReshardKernel_PipeGenerator<TmaTileSize, DoRdmaSources, DoRingForward, DoLsaForward,
-                                                            DoLsaSources, SplitMixedRoleCtas>;
+  /* Bind the kernel template instantiation to a local before passing it to
+   * cudaFuncSetAttribute.  Older hipify-perl mistranslates a multi-argument
+   * template-id written directly as a call argument here ("expected '>'");
+   * the local is equivalent for CUDA and NVCC and keeps the ROCm build
+   * portable across hipify-perl versions. */
+  auto pipeGenKernel = StagingReshardKernel_PipeGenerator<TmaTileSize, DoRdmaSources, DoRingForward, DoLsaForward,
+                                                          DoLsaSources, SplitMixedRoleCtas>;
+  size_t residency_pad = 0;
+  NCCL_M2N_CHECK(
+    pipeResidencyLdsPad(reinterpret_cast<const void*>(pipeGenKernel), dynamic_smem_bytes, &residency_pad));
+  const size_t launch_smem_bytes = dynamic_smem_bytes + residency_pad;
+  if (DoLsaSources || residency_pad > 0) {
     NCCL_M2N_CUDACHECK(
       cudaFuncSetAttribute(pipeGenKernel,
-                           cudaFuncAttributeMaxDynamicSharedMemorySize, dynamic_smem_bytes));
+                           cudaFuncAttributeMaxDynamicSharedMemorySize, (int)launch_smem_bytes));
   }
 #if NCCLM2N_PIPE_HAS_LAUNCH_COMPLETION_EVENT
   if (pipeLaunchOrderingEnabled()) {
     NCCL_M2N_CHECK(
-      (launchPipeKernelOrdered(dim3(grid), dim3(threads_per_cta), dynamic_smem_bytes, stream,
+      (launchPipeKernelOrdered(dim3(grid), dim3(threads_per_cta), launch_smem_bytes, stream,
                                StagingReshardKernel_PipeGenerator<TmaTileSize, DoRdmaSources, DoRingForward,
                                                                   DoLsaForward, DoLsaSources, SplitMixedRoleCtas>,
                                devParams, devPipePlan, call, *devCommA, *devCommB)));
@@ -1981,7 +2008,7 @@ static ncclResult_t launchPipeGeneratorSpecialized(const StagingKernelParams* ho
   {
     StagingReshardKernel_PipeGenerator<TmaTileSize, DoRdmaSources, DoRingForward, DoLsaForward, DoLsaSources,
                                        SplitMixedRoleCtas>
-      <<<grid, threads_per_cta, dynamic_smem_bytes, stream>>>(devParams, devPipePlan, call, *devCommA,
+      <<<grid, threads_per_cta, launch_smem_bytes, stream>>>(devParams, devPipePlan, call, *devCommA,
                                                               *devCommB);
   }
   NCCL_M2N_CUDACHECK(cudaGetLastError());
@@ -2058,16 +2085,23 @@ ncclResult_t launchStagingReshardPipeSplit(const StagingKernelParams* hostParams
     int warp_size = 0;
     NCCL_M2N_CHECK(stagingDeviceWarpSize(&warp_size));
     const int trainer_threads = pipeTrainerThreads(warp_size);
+    size_t trainer_smem_bytes = 0;
+    NCCL_M2N_CHECK(
+      pipeResidencyLdsPad(reinterpret_cast<const void*>(StagingReshardKernel_PipeTrainer), 0, &trainer_smem_bytes));
+    if (trainer_smem_bytes > 0) {
+      NCCL_M2N_CUDACHECK(cudaFuncSetAttribute(StagingReshardKernel_PipeTrainer,
+                                              cudaFuncAttributeMaxDynamicSharedMemorySize, (int)trainer_smem_bytes));
+    }
 #if NCCLM2N_PIPE_HAS_LAUNCH_COMPLETION_EVENT
     if (pipeLaunchOrderingEnabled()) {
-      NCCL_M2N_CHECK((launchPipeKernelOrdered(dim3(trainer_grid), dim3(trainer_threads), 0, stream,
+      NCCL_M2N_CHECK((launchPipeKernelOrdered(dim3(trainer_grid), dim3(trainer_threads), trainer_smem_bytes, stream,
                                             StagingReshardKernel_PipeTrainer, devParams, devPipePlan, *call, *devCommA,
                                             *devCommB)));
     } else
 #endif
     {
-      StagingReshardKernel_PipeTrainer<<<trainer_grid, trainer_threads, 0, stream>>>(devParams, devPipePlan, *call,
-                                                                                     *devCommA, *devCommB);
+      StagingReshardKernel_PipeTrainer<<<trainer_grid, trainer_threads, trainer_smem_bytes, stream>>>(
+        devParams, devPipePlan, *call, *devCommA, *devCommB);
     }
     NCCL_M2N_CUDACHECK(cudaGetLastError());
   }
