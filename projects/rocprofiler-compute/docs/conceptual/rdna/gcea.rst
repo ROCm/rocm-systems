@@ -37,7 +37,7 @@ DRAM read interface
    .. tab-item:: RDNA4
       :sync: gfx120x
 
-      RDNA4 has no GCEA panel. Its L2-to-memory traffic is in the Memory Chart table below.
+      RDNA4 has no GCEA panel. See :doc:`memory-chart` for its L2-to-memory traffic.
 
 DRAM write interface
 --------------------
@@ -55,7 +55,7 @@ DRAM write interface
    .. tab-item:: RDNA4
       :sync: gfx120x
 
-      RDNA4 has no GCEA panel. Its L2-to-memory traffic is in the Memory Chart table below.
+      RDNA4 has no GCEA panel. See :doc:`memory-chart` for its L2-to-memory traffic.
 
 System arbiter (SARB)
 ---------------------
@@ -73,7 +73,7 @@ System arbiter (SARB)
    .. tab-item:: RDNA4
       :sync: gfx120x
 
-      RDNA4 has no GCEA panel. Its L2-to-memory traffic is in the Memory Chart table below.
+      RDNA4 has no GCEA panel. See :doc:`memory-chart` for its L2-to-memory traffic.
 
 Return interface
 ----------------
@@ -91,44 +91,6 @@ Return interface
    .. tab-item:: RDNA4
       :sync: gfx120x
 
-      RDNA4 has no GCEA panel. Its L2-to-memory traffic is in the Memory Chart table below.
+      RDNA4 has no GCEA panel. See :doc:`memory-chart` for its L2-to-memory traffic.
 
-Memory chart: GCEA to system memory
-===================================
-
-The following memory chart table aligns with the on-screen flow out of this stage.
-gfx115x leaves toward system memory. The RDNA4 tab is the L2 to Memory table.
-
-Memory chart - GCEA to system memory
-------------------------------------
-
-.. tab-set::
-   :sync-group: rdna-arch
-
-   .. tab-item:: RDNA3.5
-      :sync: gfx115x
-      :selected:
-
-      .. jinja:: rdna115x-memory-chart-gcea-to-system-memory-gfx115x
-         :file: _templates/metrics_table.j2
-
-   .. tab-item:: RDNA4
-      :sync: gfx120x
-
-      .. jinja:: rdna4-memory-chart-l2-to-memory-gfx120x
-         :file: _templates/metrics_table.j2
-
-``Memory Read Bandwidth`` and ``Memory Write Bandwidth`` count requests that L2 sends
-toward memory, including requests served or absorbed by the Infinity Cache. They
-do not measure the bytes that physically reach VRAM. A value above the VRAM
-peak does not by itself indicate an invalid counter.
-
-Memory chart - Infinity Cache and VRAM
---------------------------------------
-
-gfx115x does not publish an Infinity Cache or VRAM table. Device memory on these
-APUs is system memory, in the table above.
-
-On RDNA4, the Memory Chart draws Infinity Cache and VRAM boxes without metrics,
-because no counter measures them. Do not infer the Infinity Cache hit rate or the
-VRAM bandwidth from the memory-destined traffic in the table above.
+See :doc:`memory-chart` for the Memory Chart metrics at this stage.

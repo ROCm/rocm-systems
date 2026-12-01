@@ -27,7 +27,7 @@ System Speed-of-Light:
     rst: Percentage of scalar data cache accesses that hit in cache.
     unit: Percent
   Scalar Data Cache BW:
-    rst: The bandwidth between the WGP and the scalar data cache for loads from scalar memory instructions.
+    rst: The load bandwidth of scalar memory instructions from the scalar data cache.
     unit: Bytes/s
   Instruction Cache Hit Rate:
     rst: Percentage of instruction cache requests that hit.
@@ -47,7 +47,7 @@ Memory chart - Scalar Data Cache:
     rst: Percentage of scalar data cache accesses that hit in cache.
     unit: Percent
   DCache Load Bandwidth:
-    rst: The bandwidth between the WGP and the scalar data cache for loads from scalar memory instructions.
+    rst: The load bandwidth of scalar memory instructions from the scalar data cache.
     unit: Bytes/s
 Memory chart - GL0 Cache (Vector L0):
   GL0 Hit Rate:

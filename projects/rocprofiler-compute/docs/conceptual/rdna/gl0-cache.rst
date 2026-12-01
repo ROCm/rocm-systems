@@ -11,7 +11,7 @@ GL0 (TCP Vector Cache)
 **GL0** is the vector L0 cache immediately in front of GL1. Hardware counters keep the ``TCP_*`` prefix.
 On RDNA4, Navi 48 has one GL0 instance per CU, each 32 KB with a 128-byte cache line. The CU count depends on the board. Each WGP also has a 128 KB LDS.
 
-For GL1 panels and the GL1 Cache Memory Chart table, see :doc:`gl1-cache`.
+For GL1 panels, see :doc:`gl1-cache`.
 The handoff toward GL2 cache is under :doc:`gl2-cache`.
 
 .. note::
@@ -115,104 +115,4 @@ GL0 stalls
       .. jinja:: rdna4-gl0-stalls-gfx120x
          :file: _templates/metrics_table.j2
 
-Memory chart: path up to GL1
-============================
-
-The following Memory Chart tables align with the on-screen flow through instruction
-and scalar paths, GL0 (TCP), LDS, and the TCP-GL1 interface.
-
-Memory chart - instruction cache
----------------------------------
-
-.. tab-set::
-   :sync-group: rdna-arch
-
-   .. tab-item:: RDNA3.5
-      :sync: gfx115x
-      :selected:
-
-      .. jinja:: rdna115x-memory-chart-instruction-cache-gfx115x
-         :file: _templates/metrics_table.j2
-
-   .. tab-item:: RDNA4
-      :sync: gfx120x
-
-      .. jinja:: rdna4-memory-chart-instruction-cache-gfx120x
-         :file: _templates/metrics_table.j2
-
-Memory chart - scalar data cache
----------------------------------
-
-.. tab-set::
-   :sync-group: rdna-arch
-
-   .. tab-item:: RDNA3.5
-      :sync: gfx115x
-      :selected:
-
-      .. jinja:: rdna115x-memory-chart-scalar-data-cache-gfx115x
-         :file: _templates/metrics_table.j2
-
-   .. tab-item:: RDNA4
-      :sync: gfx120x
-
-      .. jinja:: rdna4-memory-chart-scalar-data-cache-gfx120x
-         :file: _templates/metrics_table.j2
-
-Memory chart - TCP cache (GL0 vector cache)
---------------------------------------------
-
-.. tab-set::
-   :sync-group: rdna-arch
-
-   .. tab-item:: RDNA3.5
-      :sync: gfx115x
-      :selected:
-
-      .. jinja:: rdna115x-memory-chart-tcp-cache-gfx115x
-         :file: _templates/metrics_table.j2
-
-   .. tab-item:: RDNA4
-      :sync: gfx120x
-
-      .. jinja:: rdna4-memory-chart-gl0-cache-gfx120x
-         :file: _templates/metrics_table.j2
-
-Memory chart - LDS (local data share)
---------------------------------------
-
-.. tab-set::
-   :sync-group: rdna-arch
-
-   .. tab-item:: RDNA3.5
-      :sync: gfx115x
-      :selected:
-
-      .. jinja:: rdna115x-memory-chart-lds-local-data-share-gfx115x
-         :file: _templates/metrics_table.j2
-
-   .. tab-item:: RDNA4
-      :sync: gfx120x
-
-      .. jinja:: rdna4-memory-chart-lds-gfx120x
-         :file: _templates/metrics_table.j2
-
-On RDNA4, two CUs share the LDS of a workgroup processor, so a saturated LDS reads well below 100% on ``LDS Utilization``.
-
-Memory chart - TCP-GL1 interface
----------------------------------
-
-.. tab-set::
-   :sync-group: rdna-arch
-
-   .. tab-item:: RDNA3.5
-      :sync: gfx115x
-      :selected:
-
-      .. jinja:: rdna115x-memory-chart-tcp-gl1-interface-gfx115x
-         :file: _templates/metrics_table.j2
-
-   .. tab-item:: RDNA4
-      :sync: gfx120x
-
-      RDNA4 has no GL0-GL1 interface Memory Chart table.
+See :doc:`memory-chart` for the Memory Chart metrics at this stage.

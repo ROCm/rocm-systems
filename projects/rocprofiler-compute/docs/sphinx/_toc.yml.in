@@ -64,6 +64,10 @@ subtrees:
         entries:
         - file: conceptual/rdna/system-speed-of-light.rst
           title: System Speed-of-Light
+        - file: conceptual/rdna/roofline.rst
+          title: Roofline
+        - file: conceptual/rdna/memory-chart.rst
+          title: Memory Chart
         - file: conceptual/rdna/shader-engine.rst
           title: Shader engine
           entries:

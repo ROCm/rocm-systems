@@ -21,8 +21,8 @@
       "files": {
         "0000_top_stats.yaml": "8ff5ddd12ffcd2015ab184bbeefef3a3",
         "0100_system_info.yaml": "690a3492daf91b89479a8929828f5061",
-        "0200_system_speed_of_light.yaml": "ae1c0e493fc216dfc86bd20389ab4008",
-        "0300_memory_chart.yaml": "e947816f1b8db96353af5006cc58d5e8",
+        "0200_system_speed_of_light.yaml": "0eaea245a31c60d3c199778be0a8e3c2",
+        "0300_memory_chart.yaml": "c2c9a143c3a2f19213b57fb0fd6b64d1",
         "0400_roofline.yaml": "c16273992510cceca234ae274e82afe9",
         "0600_workgroup_manager_spi.yaml": "23b7b2dc266a4a0ca588557e2ee0e276",
         "0700_workgroup_processor_wgp.yaml": "87d143b7d89627139baadde923f60aa8",

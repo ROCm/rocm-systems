@@ -14,8 +14,9 @@ achieved application performance on AMD RDNA architectures including:
 * RDNA3.5 architecture based APUs: AMD Ryzen AI Max / Ryzen AI Max+ (gfx115x)
 * RDNA4 architecture based discrete GPUs: AMD Radeon RX 9050 series / Radeon RX 9060 series (Navi 44 / gfx1200) and AMD Radeon RX 9070 series / Radeon AI PRO R9600 series / Radeon AI PRO R9700 series (Navi 48 / gfx1201)
 
-This page covers Navi 44 (gfx1200) and Navi 48 (gfx1201) in one RDNA4 description. For gfx1200 and gfx1201 profiling
-prerequisites, see :ref:`profiling power-gating requirements <profile-rdna-power-gating>`.
+These chapters cover RDNA3.5 (gfx115x) and RDNA4 (gfx1200 and gfx1201).
+Both architectures require power-gating changes before profiling. See
+:ref:`profiling power-gating requirements <profile-rdna-power-gating>`.
 
 .. warning::
 
@@ -87,19 +88,23 @@ hardware blocks. Refer to the following top-level block diagram for each archite
       For more details on AMD RDNA4 architecture, see section 1.2 of the `RDNA4 instruction set architecture <https://gpuopen.com/download/rdna4-instruction-set-architecture.pdf#page=16>`__.
       GL1 is the write-combining buffer between the WGPs and GL2.
 
-Hardware blocks
-================
+Metric chapters
+===============
 
 The chapters below cover RDNA3.5 (gfx115x) and RDNA4 (gfx120x).
 Each metric table has a tab for each generation.
 
 * :doc:`system-speed-of-light`: The top-level metrics and how they count FLOPs and bandwidth.
 
+* :doc:`roofline`: The performance roofs and arithmetic intensity.
+
+* :doc:`memory-chart`: The metrics along the memory hierarchy.
+
 * :doc:`shader-engine`: The shader engine and its blocks.
 
   * :doc:`spi`: The workgroup manager and wave dispatch.
 
-  * :doc:`wgp`: The roofline, waves, instruction mix, and local caches of the workgroup processor.
+  * :doc:`wgp`: The waves, instruction mix, and local caches of the workgroup processor.
 
   * :doc:`gl0-cache`: The vector L0 cache.
 
@@ -118,6 +123,6 @@ Each metric table has a tab for each generation.
 .. note::
 
    * The :doc:`system-speed-of-light`, :doc:`wgp`, :doc:`gl0-cache`, :doc:`gl1-cache`, :doc:`gl2-cache`, :doc:`spi`, and :doc:`grbm` chapters have gfx120x tables.
-   * The roofline is in the :doc:`wgp` chapter. The Memory Chart tables are in the :doc:`wgp`, :doc:`gl0-cache`, :doc:`gl2-cache`, and :doc:`gcea` chapters.
+   * The :doc:`roofline` and :doc:`memory-chart` chapters group their metric tables for both architectures.
    * The :doc:`command-processor` chapter says that gfx120x has no CPC panel. Some panels are missing because the profiler has no public counters for them, not because the hardware lacks that block.
    * ROCm Compute Profiler currently has limited support for WMMA on gfx115x.

@@ -133,8 +133,7 @@ Panel Config:
     DCache Hit Rate: >-
       Percentage of scalar data cache accesses that hit in cache.
     DCache Load Bandwidth: >-
-      The bandwidth between the WGP and the scalar data cache for loads from scalar
-      memory instructions.
+      The load bandwidth of scalar memory instructions from the scalar data cache.
     GL0 Hit Rate: >-
       Percentage of GL0 vector cache requests that hit in cache.
     LDS Instructions: >-

@@ -10,8 +10,7 @@ GL1
 
 **GL1 Cache** is the shared L1 inside each shader array, supplied by GL0 (TCP) and forwarding traffic toward GL2.
 On RDNA3.5 it is a read cache with one GL1 per shader array. On RDNA4 it is a write-combining buffer rather than a cache, and the tool counts one GL1 instance per shader array. GL1 has no hit or miss counter on RDNA4, so the System Speed-of-Light panel has no ``GL1 Cache Hit Rate`` metric, and the roofline has no ``L1`` roof.
-For GL0 panels and Memory Chart metrics through the GL0-GL1 boundary, see
-:doc:`gl0-cache`. For downstream GL2 panels after GL1, see :doc:`gl2-cache`; for GCEA beyond GL2, see :doc:`gcea`.
+For GL0 panels, see :doc:`gl0-cache`. For downstream GL2 panels after GL1, see :doc:`gl2-cache`; for GCEA beyond GL2, see :doc:`gcea`.
 
 .. note::
 
@@ -112,44 +111,4 @@ GL1 Cache stalls
 
       RDNA4 has no GL1 stall table. GL1 reports only ``Total Requests``.
 
-Memory chart: GL1 cache and GL1-GL2 interface
-=============================================
-
-The following Memory Chart tables align with the on-screen flow through GL1
-and the GL1-GL2 interface.
-
-Memory chart - GL1 cache
-------------------------
-
-.. tab-set::
-   :sync-group: rdna-arch
-
-   .. tab-item:: RDNA3.5
-      :sync: gfx115x
-      :selected:
-
-      .. jinja:: rdna115x-memory-chart-gl1-cache-gfx115x
-         :file: _templates/metrics_table.j2
-
-   .. tab-item:: RDNA4
-      :sync: gfx120x
-
-      RDNA4 has no GL1 cache Memory Chart table.
-
-Memory chart - GL1-GL2 interface
---------------------------------
-
-.. tab-set::
-   :sync-group: rdna-arch
-
-   .. tab-item:: RDNA3.5
-      :sync: gfx115x
-      :selected:
-
-      .. jinja:: rdna115x-memory-chart-gl1-gl2-interface-gfx115x
-         :file: _templates/metrics_table.j2
-
-   .. tab-item:: RDNA4
-      :sync: gfx120x
-
-      RDNA4 has no GL1-GL2 interface Memory Chart table.
+See :doc:`memory-chart` for the Memory Chart metrics at this stage.
