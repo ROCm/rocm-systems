@@ -75,7 +75,9 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllGatherFabricLl128 all_gather/
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllGatherIpc all_gather/dda-all-gather-ipc-test.cc
   KERNELS
-  SOURCES ${_MICRO_DDA_COLL_SOURCES})
+  SOURCES
+    ${_MICRO_DDA_COLL_SOURCES}
+    fakes/dda_ipc_nranks_fakes.cc)
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllReduceFabric all_reduce/dda-all-reduce-fabric-test.cc
   KERNELS
@@ -94,6 +96,7 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllReduceFabricLl128 all_reduce/
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllReduceIpc all_reduce/dda-all-reduce-ipc-test.cc
   KERNELS
   SOURCES
+    fakes/dda_ipc_nranks_fakes.cc
     fakes/hip_fakes.cc
     fakes/nccl_fakes.cc)
 
@@ -113,7 +116,9 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAlltoallFabricLl128 alltoall/dda
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAlltoallIpc alltoall/dda-alltoall-ipc-test.cc
   KERNELS
-  SOURCES ${_MICRO_DDA_COLL_SOURCES})
+  SOURCES
+    ${_MICRO_DDA_COLL_SOURCES}
+    fakes/dda_ipc_nranks_fakes.cc)
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaBroadcastFabricLl broadcast/dda-broadcast-fabric-ll-test.cc
   KERNELS
@@ -141,7 +146,9 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaReduceScatterFabricLl128
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaReduceScatterIpc reduce_scatter/dda-reduce-scatter-ipc-test.cc
   KERNELS
-  SOURCES ${_MICRO_DDA_COLL_SOURCES})
+  SOURCES
+    ${_MICRO_DDA_COLL_SOURCES}
+    fakes/dda_ipc_nranks_fakes.cc)
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaFabricGpuBarrier fabric/fabric-gpu-barrier-test.cc
   SOURCES
@@ -189,9 +196,17 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaIpcInit ipc/ipc-init-test.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/algorithms/dda/device/device_buffer.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
 
+rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaIpcMemHandler ipc/ipc-mem-handler-test.cc
+  SOURCES
+    fakes/bootstrap_stubs.cc
+    fakes/hip_fakes.cc
+    fakes/nccl_fakes.cc
+    fakes/utils_fakes.cc)
+
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaIpcLifecycle ipc/dda-ipc-lifecycle-test.cc
   SOURCES
     fakes/bootstrap_stubs.cc
+    fakes/env_fakes.cc  # ncclLoadParam for the RCCL_DDA_NRANKS_RELAX param ipc_init.cu defines
     fakes/hip_fakes.cc
     fakes/nccl_fakes.cc
     fakes/utils_fakes.cc
