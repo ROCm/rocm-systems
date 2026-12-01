@@ -59,12 +59,28 @@ One group needs no second run:
 
 An input file's ``pmc:`` lines are further groups. With both a file and ``--pmc`` flags, each source
 contributes its own passes. See :ref:`kernel-counter-collection` for the combined ordering and for
-JSON and YAML jobs, which each get their own ``pass_n`` directory.
+JSON and YAML jobs. `Output`_ lists the directory each source writes.
 
 Output
 ======
 
-Each pass writes a ``pass_n`` directory. ``n`` starts at 1.
+Each pass writes its own directory under the output directory, numbered from 1. The name depends
+on where the group came from:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - Groups given as
+     - Directories
+   * - Two or more ``--pmc`` flags
+     - ``pass_1/``, ``pass_2/``, ...
+   * - Jobs in a JSON or YAML input file
+     - ``pass_1/``, ``pass_2/``, ...
+   * - ``pmc:`` lines in a text input file
+     - ``pmc_1/``, ``pmc_2/``, ...
+   * - One ``--pmc`` flag and no input file
+     - None. The one run writes to the output directory itself.
 
 .. code-block:: text
 
@@ -74,9 +90,11 @@ Each pass writes a ``pass_n`` directory. ``n`` starts at 1.
    ├── pass_2/
    │   └── counter_collection.csv
 
-There is no combined record and no ``replay_pass`` field. Each directory is one process. Dispatch
-IDs start over in every pass, so a row in ``pass_2`` is a different launch from the row with the
-same ``Dispatch_Id`` in ``pass_1``.
+There is no combined record. Each directory is one process. Dispatch IDs start over in every pass,
+so a row in ``pass_2`` is a different launch from the row with the same ``Dispatch_Id`` in
+``pass_1``. JSON counter records carry a ``replay_pass`` field in every mode. Under application
+replay it is always 0, so it does not identify the pass, and its presence does not tell the replay
+modes apart. The directory identifies the pass.
 
 Correlate rows yourself, by kernel name and by order within the file. ``rocprofv3`` does not match
 launches across passes. The application has to launch the same kernels, on the same devices, in the
@@ -161,14 +179,14 @@ Limitations
      - Snapshot and restore of tracked device memory
      - Untouched
    * - Output
-     - ``pass_n/`` per process
+     - One directory per process (``pass_n/`` or ``pmc_n/``)
      - One directory, ``replay_pass`` in JSON
      - One directory
 
 See also
 ========
 
-* :ref:`kernel-counter-collection` — command lines, input files, and ``pass_n`` layout
+* :ref:`kernel-counter-collection` — command lines and input files
 * :ref:`using-kernel-replay-rocprofv3` — replay one dispatch in process
 * :ref:`using-kernel-replay` — the same service from a custom tool
 * :ref:`gpu-performance-level` — pinning clocks for a comparison

@@ -1204,7 +1204,9 @@ The preceding command collects both counter groups in a single run of ``<applica
 
    - JSON counter records include a ``replay_pass`` field. CSV ``counter_collection.csv`` does **not** add a ``Replay_Pass`` column; passes of a dispatch share ``Dispatch_Id`` and are distinguished by ``Counter_Name``.
 
-   - Only tracked coarse-grained device allocations and HSA-visible module-scope ``__device__`` / ``__constant__`` variables are restored; internal or static state not exposed as symbols is not restored. Argument-memory checks are best effort. Detected unsupported memory or failed required replay checks cause the dispatch to run once without replay. Snapshot is a full in-memory copy; dirty-page hashing is not implemented. See :ref:`using-kernel-replay` for limitations.
+   - Only tracked coarse-grained device allocations and HSA-visible module-scope ``__device__`` / ``__constant__`` variables are restored; internal or static state not exposed as symbols is not restored. Argument-memory checks are best effort. Detected unsupported memory or failed required replay checks cause the dispatch to run once without replay. The snapshot is a full copy kept in device memory, with pinned host memory for what does not fit, and restores between passes copy back what the kernel changed. See :ref:`using-kernel-replay-rocprofv3` and :ref:`using-kernel-replay` for limitations.
+
+   - ``--kernel-include-regex``, ``--kernel-exclude-regex``, and ``--kernel-iteration-range`` choose which dispatches are replayed. The others run once, without counters.
 
    - HIP graph launches are not replayed (warn once, run once).
 
