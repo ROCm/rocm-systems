@@ -3514,10 +3514,10 @@ class AMDSMIHelpers:
             amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_IBC_HSC,
             amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_IBC,
             amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_AMC_THERMAL_FPGA_DX,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_SYSTEM_TEMP_AMC_THERMAL_SENSOR_1,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_SYSTEM_TEMP_AMC_THERMAL_SENSOR_2,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_SYSTEM_TEMP_AMC_THERMAL_SENSOR_3,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_SYSTEM_TEMP_AMC_THERMAL_SENSOR_4,
+            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_AMC_THERMAL_SENSOR_1,
+            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_AMC_THERMAL_SENSOR_2,
+            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_AMC_THERMAL_SENSOR_3,
+            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_AMC_THERMAL_SENSOR_4,
         ]
 
         for temp_type in base_board_temp_types:

@@ -678,14 +678,14 @@ typedef enum {
   AMDSMI_TEMPERATURE_TYPE_BASEBOARD_IBC_HSC,                //!< IBC HSC temperature
   AMDSMI_TEMPERATURE_TYPE_BASEBOARD_IBC,                    //!< IBC temperature
   AMDSMI_TEMPERATURE_TYPE_BASEBOARD_AMC_THERMAL_FPGA_DX,    //!< AMC Thermal FPGA DX temperature
-  AMDSMI_TEMPERATURE_TYPE_BASEBOARD_SYSTEM_TEMP_AMC_THERMAL_SENSOR_1,  //!< AMC Thermal Sensor 1
-                                                                       //!< temperature
-  AMDSMI_TEMPERATURE_TYPE_BASEBOARD_SYSTEM_TEMP_AMC_THERMAL_SENSOR_2,  //!< AMC Thermal Sensor 2
-                                                                       //!< temperature
-  AMDSMI_TEMPERATURE_TYPE_BASEBOARD_SYSTEM_TEMP_AMC_THERMAL_SENSOR_3,  //!< AMC Thermal Sensor 3
-                                                                       //!< temperature
-  AMDSMI_TEMPERATURE_TYPE_BASEBOARD_SYSTEM_TEMP_AMC_THERMAL_SENSOR_4,  //!< AMC Thermal Sensor 4
-                                                                       //!< temperature
+  AMDSMI_TEMPERATURE_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_1,   //!< AMC Thermal Sensor 1
+                                                            //!< temperature
+  AMDSMI_TEMPERATURE_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_2,   //!< AMC Thermal Sensor 2
+                                                            //!< temperature
+  AMDSMI_TEMPERATURE_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_3,   //!< AMC Thermal Sensor 3
+                                                            //!< temperature
+  AMDSMI_TEMPERATURE_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_4,   //!< AMC Thermal Sensor 4
+                                                            //!< temperature
   AMDSMI_TEMPERATURE_TYPE_BASEBOARD_LAST = 249,
   AMDSMI_TEMPERATURE_TYPE__MAX =
       AMDSMI_TEMPERATURE_TYPE_BASEBOARD_LAST  //!< Maximum per GPU temperature type

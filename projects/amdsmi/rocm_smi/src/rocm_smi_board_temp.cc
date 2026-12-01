@@ -262,13 +262,13 @@ static const std::map<RevisionedBoardTempAttrId_t, rsmi_temperature_type_t>
 static const std::map<RevisionedBoardTempAttrId_t, rsmi_temperature_type_t>
     revisioned_baseboard_temp_map = {
         {RevisionedBoardTempAttrId_t::SYSTEM_TEMP_AMC_THERMAL_SENSOR_1,
-         RSMI_TEMP_TYPE_BASEBOARD_SYSTEM_TEMP_AMC_THERMAL_SENSOR_1},
+         RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_1},
         {RevisionedBoardTempAttrId_t::SYSTEM_TEMP_AMC_THERMAL_SENSOR_2,
-         RSMI_TEMP_TYPE_BASEBOARD_SYSTEM_TEMP_AMC_THERMAL_SENSOR_2},
+         RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_2},
         {RevisionedBoardTempAttrId_t::SYSTEM_TEMP_AMC_THERMAL_SENSOR_3,
-         RSMI_TEMP_TYPE_BASEBOARD_SYSTEM_TEMP_AMC_THERMAL_SENSOR_3},
+         RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_3},
         {RevisionedBoardTempAttrId_t::SYSTEM_TEMP_AMC_THERMAL_SENSOR_4,
-         RSMI_TEMP_TYPE_BASEBOARD_SYSTEM_TEMP_AMC_THERMAL_SENSOR_4},
+         RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_4},
         {RevisionedBoardTempAttrId_t::SYSTEM_TEMP_AMC_THERMAL_FPGA_DX,
          RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_FPGA_DX},
 };

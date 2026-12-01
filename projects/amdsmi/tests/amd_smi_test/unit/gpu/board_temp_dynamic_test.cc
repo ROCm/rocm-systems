@@ -240,7 +240,7 @@ TEST(GpuUnit, DynamicBaseboardTempLayoutIsChosenByRevisionPresence) {
                                                {Id(RevId::SYSTEM_TEMP_AMC_THERMAL_FPGA_DX), 63},
                                                {Id(RevId::REVISION), 1}});
     EXPECT_EQ(amd::smi::get_baseboard_temp_value_dynamic(
-                  path.c_str(), RSMI_TEMP_TYPE_BASEBOARD_SYSTEM_TEMP_AMC_THERMAL_SENSOR_1, &value),
+                  path.c_str(), RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_1, &value),
               RSMI_STATUS_SUCCESS);
     EXPECT_EQ(value, 62000);
     EXPECT_EQ(amd::smi::get_baseboard_temp_value_dynamic(
