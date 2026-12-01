@@ -36,6 +36,13 @@ rocprofiler_add_option(
 
 rocprofiler_add_option(ROCPROFILER_BUILD_TESTS "Enable building the tests"
                        ${ROCPROFILER_BUILD_CI})
+set(ROCPROFILER_BUILD_CODEOBJ_MEMFD_DEFAULT OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64")
+    set(ROCPROFILER_BUILD_CODEOBJ_MEMFD_DEFAULT ON)
+endif()
+rocprofiler_add_option(
+    ROCPROFILER_BUILD_CODEOBJ_MEMFD "Enable the memfd code-object reader library"
+    ${ROCPROFILER_BUILD_CODEOBJ_MEMFD_DEFAULT} ADVANCED)
 rocprofiler_add_option(ROCPROFILER_BUILD_SAMPLES "Enable building the code samples"
                        ${ROCPROFILER_BUILD_CI})
 
