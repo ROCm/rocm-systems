@@ -494,6 +494,11 @@ private:
     std::string m_causal_api_lib;
 };
 
+// Thread-local flag: set to true inside get_indirect() just before its
+// static-init guard for _instance locks, so rocprofsys_preload() can detect
+// and skip a re-entrant call on the same thread (AIPROFSYST-894).
+thread_local bool g_get_indirect_in_progress = false;
+
 inline indirect&
 get_indirect() ROCPROFSYS_INTERNAL_API;
 
@@ -506,7 +511,9 @@ get_indirect()
     static auto const _libcausal =
         get_env(env_vars::CAUSAL_API_LIBRARY, "librocprof-sys-causal-api.so");
     static auto const _libdlib  = get_env(env_vars::DL_LIBRARY, "librocprof-sys-dl.so");
-    static auto*      _instance = new indirect{ _libomni, _libcausal, _libdlib };
+    g_get_indirect_in_progress    = true;
+    static auto* _instance = new indirect{_libomni, _libcausal, _libdlib};
+    g_get_indirect_in_progress    = false;
     return *_instance;
 }
 
@@ -1358,7 +1365,22 @@ rocprofsys_preload()
 #if defined(ROCPROFSYS_USE_OMPT) && ROCPROFSYS_USE_OMPT > 0
         // Resolves ompt_start_tool_f, the target of dl's exported ompt_start_tool,
         // before the OpenMP runtime searches for an OMPT tool.
-        if(get_env(env_vars::USE_OMPT, false))
+        //
+        // Guard against recursive_init_error (AIPROFSYST-894, regression from the
+        // ROCM-25067 fix): on GPU OpenMP offloading binaries, the offload library's
+        // .init_array calls omp_offloading.descriptor_reg() before this library's
+        // own init runs. That triggers HSA -> rocprofiler-register -> SDK client
+        // discovery -> rocprofiler_configure -> get_indirect(), which starts loading
+        // librocprof-sys.so. The linker then calls our .init_array as a NEEDED
+        // dependency of librocprof-sys.so -- and calling get_indirect() again here
+        // would re-enter its locked C++ static-init guard and throw
+        // recursive_init_error.
+        //
+        // g_get_indirect_in_progress is a thread-local flag set inside get_indirect()
+        // just before the static-init guard for _instance locks. If it is already
+        // true, get_indirect() is in progress on this thread and must not be called
+        // again.
+        if(get_env(env_vars::USE_OMPT, false) && !g_get_indirect_in_progress)
         {
             (void) get_indirect();
         }
