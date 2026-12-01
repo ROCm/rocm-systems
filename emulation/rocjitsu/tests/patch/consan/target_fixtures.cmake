@@ -204,7 +204,7 @@ foreach(
                     --offload-arch=${_gpu} --rocm-path=${ROCM_PATH}
                     --cuda-device-only -O2 -mcode-object-version=5 -mllvm
                     -amdgpu-enable-vopd=0 ${_wave_size_options}
-                    -DCONSAN_CASE=${_case}
+                    -DCONSAN_CASE=${_case} -fno-exceptions
                     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/native_lds.hip -o
                     ${_bundle}
                 DEPENDS fixtures/native_lds.hip ${AMDCXX}
