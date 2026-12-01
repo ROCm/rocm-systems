@@ -110,6 +110,9 @@ inline constexpr size_t CTRL_FIELD_CURSOR_TAIL = 32;
 inline constexpr size_t CTRL_FIELD_CURSOR_HEAD = 40;
 inline constexpr size_t CTRL_FIELD_PIPE_READY = 48;
 inline constexpr size_t CTRL_FIELD_PIPE_READY_SHADOW = 56;
+/* Readiness from LSA-reachable generators; kept apart from the GIN-written word. */
+inline constexpr size_t CTRL_FIELD_PIPE_READY_LSA = 64;
+inline constexpr size_t CTRL_FIELD_PIPE_READY_LSA_SHADOW = 72;
 
 inline constexpr int MAX_STAGING_BUFFER_ENTRIES = 16;
 

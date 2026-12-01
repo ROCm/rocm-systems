@@ -295,6 +295,25 @@ static void offsetPipeFlowCtrl(StagingFlowCtrl* fc, int signalOffset, int counte
   fc->localPutCounter += counterOffset;
 }
 
+/* A GIN-less DevComm is only valid when no active RDMA-role edge needs GIN. */
+static ncclResult_t stagingCheckPipeAllLsaPeers(const StagingKernelParams* params, int worldRank) {
+  for (int ch = 0; ch < params->numChannels; ch++) {
+    for (int t = 0; t < params->numRdmaTargets; t++) {
+      const StagingPeerInfo& target = params->rdmaTargets[ch][t];
+      NCCL_M2N_CHECK_ARG(!target.active || target.fc.lsaPeer, worldRank,
+                         "ncclReshard: PIPE without GIN, but RDMA target %d (rank %d) on channel %d is not LSA", t,
+                         target.peerWorldRank, ch);
+    }
+    for (int s = 0; s < params->numRdmaSources; s++) {
+      const StagingPeerInfo& source = params->rdmaSources[ch][s];
+      NCCL_M2N_CHECK_ARG(!source.active || source.fc.lsaPeer, worldRank,
+                         "ncclReshard: PIPE without GIN, but RDMA source %d (rank %d) on channel %d is not LSA", s,
+                         source.peerWorldRank, ch);
+    }
+  }
+  return ncclSuccess;
+}
+
 static void applyPipeRdmaOffsets(StagingKernelParams* params, const ReshardSplitComms* splitComms, int signalOffsetA,
                                  int counterOffsetA, int signalOffsetB, int counterOffsetB) {
   const bool split = splitComms != nullptr;
@@ -2734,6 +2753,9 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
   const uint64_t callEpoch = gStagingEpoch.fetch_add(1, std::memory_order_relaxed);
   const bool pipeHostRma =
     (copyAlgo == RESHARD_COPY_ALGO_PIPE) && (reshardGetPipeNetMode() == RESHARD_PIPE_NET_HOST_RMA);
+  /* One LSA team covers the communicator: device PIPE needs no GIN at all. */
+  const bool pipeLsaOnly = copyAlgo == RESHARD_COPY_ALGO_PIPE && !pipeHostRma && reshardUsePipeLsaPeers() &&
+                           propsResult == ncclSuccess && commProps.nLsaTeams == 1;
 
   if (pipeHostRma) {
     if (!commProps.hostRmaSupport) {
@@ -2791,9 +2813,9 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
      * setup's zero-resource RAIL probe instead of allocating a full-GIN
      * world barrier before the actual transfer requirements are known. */
     StagingProfileScope profileScope(profile.get(), STAGING_PROFILE_PROBE_DEV_COMM);
-    NCCL_M2N_CHECK(reshardGetOrCreateDevCommWithRequirements(comm, 0, 0, 0, RESHARD_DEVCOMM_BARRIER_WORLD, 1,
-                                                             NCCLM2N_GIN_RAIL_CONNECTION, workStream, &probeDevComm,
-                                                             &probeDevCommUse));
+    NCCL_M2N_CHECK(reshardGetOrCreateDevCommWithRequirements(
+      comm, 0, 0, 0, RESHARD_DEVCOMM_BARRIER_WORLD, 1, pipeLsaOnly ? NCCL_GIN_CONNECTION_NONE : NCCLM2N_GIN_RAIL_CONNECTION,
+      workStream, &probeDevComm, &probeDevCommUse));
     NCCL_M2N_CHECK(reshardRecordDevCommUse(&probeDevCommUse, workStream));
     lsa_size_from_comm = (probeDevComm.lsaSize > 0) ? probeDevComm.lsaSize : 0;
     NCCL_M2N_CHECK(resolveReshardDomainSizes(world_rank, RESHARD_ALGO_RING, lsa_size_from_comm, lsa_size_from_comm,
@@ -2853,7 +2875,7 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
   int requestedStagingNumCtas = stagingResolveNumChannelsForTransfer(nullptr);
   ReshardSplitComms splitComms{};
   const bool pipeMayAttemptSplit =
-    copyAlgo == RESHARD_COPY_ALGO_PIPE && reshardShouldAttemptPipeSplitComms(srcTensor, dstTensor);
+    copyAlgo == RESHARD_COPY_ALGO_PIPE && !pipeLsaOnly && reshardShouldAttemptPipeSplitComms(srcTensor, dstTensor);
   if (pipeMayAttemptSplit) {
     const int srcRepCount = tensorRepCount(srcTensor);
     const int dstRepCount = tensorRepCount(dstTensor);
@@ -2887,6 +2909,10 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
     NCCL_M2N_CHECK(ensureParentDomainTopology());
     NCCL_M2N_CHECK(buildCurrentStagingDescriptor(&desc));
     requestedStagingNumCtas = finalizeCurrentStagingDescriptor();
+    if (!pipeHostRma && reshardUsePipeLsaPeers() && probeDevComm.lsaSize > 0 && probeDevComm.lsaRank >= 0) {
+      desc.lsaTeamBase = world_rank - probeDevComm.lsaRank;
+      desc.lsaTeamSize = probeDevComm.lsaSize;
+    }
   } else if (copyAlgo != RESHARD_COPY_ALGO_PIPE) {
     NCCL_M2N_CHECK(buildCurrentStagingDescriptor(&desc));
     requestedStagingNumCtas = finalizeCurrentStagingDescriptor();
@@ -3123,7 +3149,14 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
                          resourceGinSignalCount, resourceGinCounterCount, persistentControlSlots);
       const int totalGinSignalCount = resourceGinSignalCount * persistentControlSlots;
       const int totalGinCounterCount = resourceGinCounterCount * persistentControlSlots;
-      if (!pipeHostRma) {
+      if (pipeLsaOnly) {
+        NCCL_M2N_CHECK(stagingCheckPipeAllLsaPeers(pipeLaunchParams, world_rank));
+        NCCL_M2N_CHECK(reshardGetOrCreateDevCommWithRequirements(comm, 0, 0, 0, RESHARD_DEVCOMM_BARRIER_NONE, 1,
+                                                                 NCCL_GIN_CONNECTION_NONE, workStream, &activeDevComm,
+                                                                 &devCommUse));
+        devCommPtr = &activeDevComm;
+        pipeCall.ginDisabled = true;
+      } else if (!pipeHostRma) {
         NCCL_M2N_CHECK(reshardGetOrCreateDevComm(comm, 0, totalGinSignalCount,
                                                  totalGinCounterCount, RESHARD_DEVCOMM_BARRIER_NONE,
                                                  stagingGinContextCount, workStream, &activeDevComm, &devCommUse));

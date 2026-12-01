@@ -201,6 +201,8 @@ inline int gReshardGinContextCount = DEFAULT_GIN_CONTEXT_COUNT;
 inline int gReshardPipeGinPeersPerSlot = STAGING_PIPE_GIN_PEERS_PER_SLOT;
 inline int gReshardPipeGinChannelsPerPeer = STAGING_PIPE_GIN_CHANNELS_PER_PEER;
 inline bool gReshardPipeLaunchOrder = true;
+/* PIPE RDMA-role edges to LSA-team peers use peer-mapped memory instead of GIN. */
+inline bool gReshardPipeLsaPeers = true;
 /* Stream execution mode populated at first ncclM2nInit from
  * NCCL_RESHARD_USE_INTERNAL_STREAMS. Internal streams are the default; false
  * keeps work on caller streams with ordered DevComm reuse. */
@@ -367,6 +369,9 @@ inline bool reshardUseInternalStreams() {
 }
 inline bool reshardUsePipeLaunchOrder() {
   return gReshardPipeLaunchOrder;
+}
+inline bool reshardUsePipeLsaPeers() {
+  return gReshardPipeLsaPeers;
 }
 /* ======================================================================
  * m2n_config.cc — configuration appliers
