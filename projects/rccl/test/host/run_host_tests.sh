@@ -250,7 +250,7 @@ do_symk_peer_pointer_isa() {
   echo "==> Symmetric peer-pointer ISA guards (test/test_symk_peer_pointer_isa.py)"
   local rc=0
   RCCL_BUILD_DIR="$RCCL_BUILD_DIR" python3 "$RCCL_ROOT/test/test_symk_peer_pointer_isa.py" -v || rc=1
-  python3 "$RCCL_ROOT/test/isa_counts/test_isa_counts.py" -v || rc=1
+  RCCL_BUILD_DIR="$RCCL_BUILD_DIR" python3 "$RCCL_ROOT/test/isa_counts/test_isa_counts.py" -v || rc=1
   return "$rc"
 }
 

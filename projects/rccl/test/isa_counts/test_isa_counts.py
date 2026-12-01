@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
-"""Tests of the kernel ISA counts library.
+"""Tests of the isa_counts library and the kernel ISA guards in goldens/.
 
-AnalyzerTest, TdmAnalyzerTest and MetricsTest pin the asm parser on hand-written
-input and need no compiler. CI runs this in the `guards` phase of
-test/host/run_host_tests.sh.
+AnalyzerTest, TdmAnalyzerTest, MetricsTest and GoldenLogicTest pin the asm parser and
+the golden checks on hand-written input and need no compiler. GuardTest compiles each
+golden entry (device code only: no GPU, no librccl.so) and fails on any check that
+does not hold. CI runs this in the `guards` phase of test/host/run_host_tests.sh,
+where the "toolchain": "tdm" entries skip until CI has a ROCm with amd_gfx1250_TDM.h.
+
+Environment: as isa_counts.py.
 """
 
 from __future__ import annotations
 
+import os
+import tempfile
 import textwrap
 import unittest
 
+import isa_counts
 from asm_metrics import _spills, _wait_keep, analyze, analyze_tdm_deep_loop
 from asm_metrics import find_functions, function_name, kernel_metrics
 
@@ -260,6 +267,143 @@ class MetricsTest(unittest.TestCase):
         )
         self.assertEqual(find_functions(METRICS_ASM, "*_All*"), found)
         self.assertEqual(find_functions(METRICS_ASM, "ncclSymkDevKernel_AllGather"), {})
+
+
+class GoldenLogicTest(unittest.TestCase):
+    """Pins the checks, --update and the golden file format without a compiler."""
+
+    ENTRY = {
+        "name": "occ",
+        "tu": {"source": "k.cpp"},
+        "kernels": ["ncclSymkDevKernel_AllGather_*"],
+        "arches": ["gfx942"],
+        "checks": {"occupancy": "floor", "store_loops": {"max": 0}},
+    }
+
+    def run_check(self, golden=None, occupancy=8, update=False, stores=0):
+        tmp = tempfile.mkdtemp()
+        entry = dict(self.ENTRY, **({"golden": golden} if golden else {}))
+        g = isa_counts.Golden(os.path.join(tmp, "g.json"), [entry])
+        tc = isa_counts.Toolchain("default", "clang", None)
+        tc.key = "7.2"
+        runner = isa_counts.Runner(isa_counts.Tree(tmp), tmp, 1, (tc, tc))
+        asm = METRICS_ASM.replace("Occupancy: 8", f"Occupancy: {occupancy}")
+        store = "    global_store_dwordx4 v[8:9], v[4:7], off\n"
+        asm = asm.replace("    STORES\n", store * stores)
+        result = isa_counts.Result(g, entry, tc)
+        work = [("gfx942", [entry["tu"]], entry["kernels"])]
+        runner._check(
+            result,
+            work,
+            {(tc, "gfx942", os.path.join(tmp, "k.cpp")): (0, asm, "")},
+            update,
+        )
+        return result, entry
+
+    def test_policies(self):
+        self.assertEqual(
+            isa_counts.check("exact", 3, 3), (True, "== 3 (exact, golden)")
+        )
+        self.assertFalse(isa_counts.check("floor", 6, 7)[0])
+        self.assertTrue(isa_counts.check("ceiling", 6, 7)[0])
+        self.assertEqual(
+            isa_counts.check({"max": 0}, 2, None), (False, "<= 0 (max, fixed limit)")
+        )
+        self.assertFalse(isa_counts.check("exact", 3, None)[0])
+
+    def test_floor_failure_names_kernel_values_and_update_command(self):
+        golden = {
+            "7.2": {"gfx942": {"ncclSymkDevKernel_AllGather_LL": {"occupancy": 9}}}
+        }
+        result, _ = self.run_check(golden)
+        self.assertEqual(result.status, "fail")
+        self.assertIn(
+            "gfx942 (ROCm 7.2) ncclSymkDevKernel_AllGather_LL: occupancy = 8, ",
+            result.report(),
+        )
+        self.assertIn("expected >= 9 (floor, golden)", result.report())
+        self.assertRegex(
+            result.report(),
+            r"RCCL_BUILD_DIR=\S+ python3 \S+isa_counts.py --update \S+g.json",
+        )
+        self.assertEqual(self.run_check(golden, occupancy=10)[0].status, "ok")
+
+    def test_update_records_values_but_not_fixed_limits(self):
+        result, entry = self.run_check(update=True, stores=8)
+        self.assertEqual(
+            entry["golden"],
+            {"7.2": {"gfx942": {"ncclSymkDevKernel_AllGather_LL": {"occupancy": 8}}}},
+        )
+        self.assertIn(
+            "store_loops = 1, expected <= 0 (max, fixed limit)", result.report()
+        )
+
+    def test_missing_golden(self):
+        self.assertIn("nothing recorded yet", self.run_check()[0].report())
+        other = {"10.2": {"gfx942": {}}}
+        result, _ = self.run_check(other)
+        self.assertEqual(result.status, "skip")
+        self.assertIn("no golden for ROCm 7.2", result.report())
+
+    def test_kernel_that_is_compiled_out_fails(self):
+        self.ENTRY = dict(
+            self.ENTRY, kernels=["ncclSymkDevKernel_ReduceScatter_TmaLD_*"]
+        )
+        result, _ = self.run_check({"7.2": {}})
+        self.assertIn("compiled out or renamed", result.report())
+
+    def test_matrix_and_format(self):
+        entry = dict(self.ENTRY, tu={"symk_gensrc": "rs_{ty}"}, kernels=["K_{ty}"])
+        entry["matrix"] = {"ty": ["f32", "f16"]}
+        self.assertEqual(
+            isa_counts.units(entry)[1], ([{"symk_gensrc": "rs_f16"}], ["K_f16"])
+        )
+        text = isa_counts.dump_json({"a": {"k": {"occupancy": 7}}, "l": [1, 2]})
+        self.assertEqual(
+            text, '{\n  "a": {\n    "k": {"occupancy": 7}\n  },\n  "l": [1, 2]\n}'
+        )
+
+    def test_validation(self):
+        for bad in (
+            {"occupancy": "max"},
+            {"occupancy": {"floor": 1}},
+            {"occupncy": "floor"},
+        ):
+            with self.subTest(checks=bad), self.assertRaises(ValueError):
+                isa_counts.Golden("x.json", [dict(self.ENTRY, checks=bad)])
+
+
+TREE = isa_counts.Tree()
+
+
+class GuardTest(unittest.TestCase):
+    """One test per golden entry; compiles them all once, in parallel."""
+
+    @classmethod
+    def setUpClass(cls):
+        runner = isa_counts.Runner(TREE, os.environ.get("RCCL_ISA_TEST_KEEP_DIR"))
+        cls.results = {r.name: r for r in runner.run(isa_counts.golden_files([]))}
+        for r in cls.results.values():
+            for arch, kernels in r.metrics.items():
+                for name, m in kernels.items():
+                    metrics = isa_counts.format_metrics(m, list(r.entry["checks"]))
+                    print(f"{r.name} {arch} {name}: {metrics}")
+
+
+def _guard_test(name):
+    def test(self):
+        result = self.results[name]
+        if result.status == "skip":
+            self.skipTest(result.report())
+        if result.status == "fail":
+            self.fail(result.report())
+
+    return test
+
+
+for _golden in isa_counts.golden_files([]):
+    for _entry in _golden.entries:
+        setattr(GuardTest, f"test_{_entry['name']}", _guard_test(_entry["name"]))
 
 
 if __name__ == "__main__":
