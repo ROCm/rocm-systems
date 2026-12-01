@@ -36,6 +36,7 @@ from utils.utils_common import (
     convert_filter_blocks_to_panel_ids,
     format_table_id,
     selects_roofline,
+    shown_saved_blocks,
     strip_ansi,
 )
 
@@ -544,8 +545,12 @@ def show_all(
         if hasattr(first_run, "sys_info") and not first_run.sys_info.empty
         else None
     )
+    # build_dfs() has already warned about the saved ids the views no longer show
     filter_panel_ids = convert_filter_blocks_to_panel_ids(
-        profiling_config.get("filter_blocks", []), gpu_arch
+        shown_saved_blocks(
+            profiling_config.get("filter_blocks", []), gpu_arch, warn=False
+        ),
+        gpu_arch,
     )
 
     # Check for valid roofline data once (used to skip roofline tables in the loop)
