@@ -3094,22 +3094,21 @@ TEST_F(InitMicrotest, P2pChannelBase_OneChannelPerPeer_IsRunByItsBaseChannel) {
 TEST_F(InitMicrotest, P2pChannelBase_EveryChannelPerPeer_IsRunByItsBaseChannel) {
   EXPECT_TRUE(P2pRoundsWhoseBaseChannelRunsNothing(1, 8, 8, /*ppp=*/8).empty());
 }
-// KNOWN BUG: the three cases below assert the intended behaviour and fail until the P2P channel base is fixed (see
-// the GPU tests RasProgressCountersP2p.*). They sit in their own suite so the "InitMicrotest.*" regex in
-// test_categories_micro_init.yaml does not select them and keep the precheck red; move them back to InitMicrotest
-// with the fix. Two channels per peer is the gfx942 single-node default. The expected list is empty so that the
-// failure prints the rounds whose base channel runs nothing: 1-6 here (round 7 runs on channels 6 and 7), 1-14 on
-// two nodes, and 1-4 and 6-7 with four channels per peer.
-class KnownDefectP2pChannelBase : public InitMicrotest {};
-TEST_F(KnownDefectP2pChannelBase, TwoChannelsPerPeerSingleNode_IsRunByItsBaseChannel) {
+// KNOWN BUG: the three DISABLED_ cases below assert the intended behaviour and fail until the P2P channel base is
+// fixed (see the GPU tests RasProgressCountersP2p.*). Drop the prefix with the fix; until then run them with
+// --gtest_also_run_disabled_tests --gtest_filter='InitMicrotest.DISABLED_P2pChannelBase_*'. Two channels per peer
+// is the gfx942 single-node default. The expected list is empty so that the failure prints the rounds whose base
+// channel runs nothing: 1-6 here (round 7 runs on channels 6 and 7), 1-14 on two nodes, and 1-4 and 6-7 with four
+// channels per peer.
+TEST_F(InitMicrotest, DISABLED_P2pChannelBase_TwoChannelsPerPeerSingleNode_IsRunByItsBaseChannel) {
   EXPECT_EQ(std::vector<int>{}, P2pRoundsWhoseBaseChannelRunsNothing(/*nNodes=*/1, /*nRanks=*/8, /*nChannels=*/8,
                                                                      /*ppp=*/2));
 }
-TEST_F(KnownDefectP2pChannelBase, TwoChannelsPerPeerTwoNodes_IsRunByItsBaseChannel) {
+TEST_F(InitMicrotest, DISABLED_P2pChannelBase_TwoChannelsPerPeerTwoNodes_IsRunByItsBaseChannel) {
   EXPECT_EQ(std::vector<int>{}, P2pRoundsWhoseBaseChannelRunsNothing(/*nNodes=*/2, /*nRanks=*/16, /*nChannels=*/16,
                                                                      /*ppp=*/2));
 }
-TEST_F(KnownDefectP2pChannelBase, FourChannelsPerPeerSingleNode_IsRunByItsBaseChannel) {
+TEST_F(InitMicrotest, DISABLED_P2pChannelBase_FourChannelsPerPeerSingleNode_IsRunByItsBaseChannel) {
   EXPECT_EQ(std::vector<int>{}, P2pRoundsWhoseBaseChannelRunsNothing(1, 8, 16, /*ppp=*/4));
 }
 // More than two nodes uses the bit-reversal map, whose part 0 is the base channel itself.
