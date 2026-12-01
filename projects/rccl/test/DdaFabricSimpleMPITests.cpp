@@ -29,9 +29,7 @@
  * RCCL_DDA_A2A_PUSH_PEER and RCCL_DDA_A2A_TDM, which are cached per process, so
  * the peer-major vector push, all-peer TDM push and pull tests also skip unless
  * the binary is launched with RCCL_DDA_A2A_TDM=0, RCCL_DDA_A2A_PUSH_PEER=0 or
- * RCCL_DDA_A2A_PUSH=0. On gfx1250 from 3 ranks the default peer-major TDM push
- * runs peer-phased (RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT); =0 runs it on every peer
- * at once.
+ * RCCL_DDA_A2A_PUSH=0.
  */
 
 #ifdef MPI_TESTS_ENABLED
