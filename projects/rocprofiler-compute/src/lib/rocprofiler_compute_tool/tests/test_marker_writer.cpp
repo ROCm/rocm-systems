@@ -33,9 +33,9 @@ std::string TestMarkerWriter::format()
     return csv;
 }
 
-MarkerRecord TestMarkerWriter::make_record(uint64_t correlation_id, const std::string& message)
+marker_record_t TestMarkerWriter::make_record(uint64_t correlation_id, const std::string& message)
 {
-    MarkerRecord record{};
+    marker_record_t record{};
     record.thread_id       = 4242;
     record.correlation_id  = correlation_id;
     record.start_timestamp = 1000;

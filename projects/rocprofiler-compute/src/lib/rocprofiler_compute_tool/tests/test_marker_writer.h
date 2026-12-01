@@ -14,8 +14,8 @@ class TestMarkerWriter : public ::testing::Test
 protected:
     std::string format();
 
-    static rocprofiler_compute_tool::MarkerRecord make_record(uint64_t           correlation_id,
-                                                              const std::string& message);
+    static rocprofiler_compute_tool::marker_record_t make_record(uint64_t           correlation_id,
+                                                                 const std::string& message);
 
     rocprofiler_compute_tool::tool_data_t m_tool_data;
 };

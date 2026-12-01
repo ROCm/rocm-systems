@@ -90,13 +90,10 @@ exit during parse.
 
 ## Analysis path
 
-The native tool writes each process's ROCTX ranges to a markers CSV, and
-profile keeps it unchanged. A kernel carries the correlation id of the
-innermost range open on the thread that launched it. `--list-operators` /
-`--operator` join each pass's markers to its dispatches on `Correlation_ID`
-and `GUID`, parse Function, then nest marker intervals per `Thread_Id`. For
-native tool output, the pid fills `GUID`. Without native markers, analyze
-reads the marker and counter CSVs of the rocpd conversion instead.
+Profile copies marker CSVs unchanged. `--list-operators` / `--operator`
+rename on-disk `Correlation_Id` to `Correlation_ID` and join each pass on
+`Correlation_ID` and `GUID`, parse Function, then nest marker intervals
+per `Thread_Id`.
 
 Coverage issues warn during join and attach, before the call tree is
 printed. Integrity failures abort analyze, so no tree is printed. Plain
