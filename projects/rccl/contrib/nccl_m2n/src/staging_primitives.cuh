@@ -719,10 +719,11 @@ __device__ __forceinline__ void staging_fc_load_base(StagingRegion& region, Stag
 // Path D data move: copy one chunk into the LSA peer's staging slot and make
 // it visible system-wide before the caller publishes the tail.
 __device__ __forceinline__ void rdma_lsa_copy(StagingRegion& region, const StagingFlowCtrl& fc, size_t remote_offset,
-                                              size_t local_offset, size_t nbytes, int threads, int thread_in_group) {
+                                              size_t local_offset, size_t nbytes, int threads, int thread_in_group,
+                                              bool ilp = true) {
   char* dst = (char*)ncclGetLsaPointer(region.window, remote_offset, fc.lsaPeerRank);
   const char* src = (const char*)ncclGetLocalPointer(region.window, 0) + local_offset;
-  staging_memcpy(dst, src, nbytes, threads, thread_in_group);
+  staging_memcpy(dst, src, nbytes, threads, thread_in_group, ilp);
   __threadfence_system();
 }
 
@@ -741,8 +742,8 @@ enum StagingCopyMode {
 // (Types 3, 4, 5, 8 fan-out) and also for contiguous (same-dim sharding)
 // pack/unpack where the data is one contiguous block.
 __device__ __forceinline__ void staging_copy_contig(char* dst, const char* src, size_t num_bytes,
-                                                    int warp_group_threads, int thread_in_group) {
-  staging_memcpy(dst, src, num_bytes, warp_group_threads, thread_in_group);
+                                                    int warp_group_threads, int thread_in_group, bool ilp = true) {
+  staging_memcpy(dst, src, num_bytes, warp_group_threads, thread_in_group, ilp);
 }
 
 // ----------------------------------------------------------------------------
