@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""Unit tests for JAX backend discovery and install."""
+"""Unit tests for JAX backend discovery and entry-point wrappers."""
 
 import importlib
 import sys
