@@ -150,6 +150,16 @@ public:
             }
         }
 
+        // The SDK can report success with no records; zeroed reductions would report 0.
+        const bool has_inputs =
+            std::ranges::any_of(m_input_reductions, [](const input_reduction& input) {
+                return input.count > 0;
+            });
+        if(!has_inputs)
+        {
+            return m_result_cache;
+        }
+
         for(auto& counter : m_interval_counters)
         {
             m_result_cache.push_back(

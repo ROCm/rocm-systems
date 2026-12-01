@@ -135,7 +135,14 @@ private:
         switch(current.kind)
         {
             case node_kind::number: return current.number;
-            case node_kind::input: return read_input(inputs[current.input], current.read);
+            case node_kind::input:
+                if(current.input >= inputs.size())
+                {
+                    throw std::out_of_range(
+                        fmt::format("expression reads input slot {} but {} were given",
+                                    current.input, inputs.size()));
+                }
+                return read_input(inputs[current.input], current.read);
             case node_kind::add:
                 return evaluate_node(current.lhs, inputs) +
                        evaluate_node(current.rhs, inputs);

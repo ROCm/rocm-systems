@@ -152,6 +152,17 @@ TEST(DerivedExpressionTest, DivisionByZeroIntervalIsZero)
     EXPECT_DOUBLE_EQ(expression.evaluate(inputs), 0.0);
 }
 
+TEST(DerivedExpressionTest, EvaluateWithFewerInputsThanSlotsThrows)
+{
+    auto const expression = parse(k_mfma_util);
+
+    auto const inputs        = std::array{ reduction_of({ 1.0 }), reduction_of({ 1.0 }) };
+    auto const evaluate_case = [&expression, &inputs] {
+        [[maybe_unused]] auto const value = expression.evaluate(inputs);
+    };
+    EXPECT_THROW(evaluate_case(), std::out_of_range);
+}
+
 TEST(DerivedExpressionTest, ClassifiesHowASampleIsObtained)
 {
     struct evaluation_case

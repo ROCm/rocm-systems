@@ -625,6 +625,33 @@ TEST_F(SdkPmcDeviceTest, DerivedRatioCounterSampleIsEvaluatedOnIntervalDeltas)
     }
 }
 
+// A successful read can return no records. An interval counter then has no inputs to
+// evaluate, so the sample must not report it.
+TEST_F(SdkPmcDeviceTest, IntervalCounterIsNotReportedWhenReadHasNoRecords)
+{
+    constexpr counter_id_t  k_busy_id       = 1;
+    constexpr counter_id_t  k_active_id     = 2;
+    constexpr counter_id_t  k_simd_num_id   = 3;
+    constexpr counter_id_t  k_simd_count_id = 4;
+    constexpr counter_id_t  k_mfma_util_id  = 50;
+    constexpr std::uint64_t k_timestamp     = 1000;
+
+    device<MockBackend> dev(
+        mock_backend, test_context, test_agent,
+        resolve_counters({ derived_counter(k_mfma_util_id, "MfmaUtil", k_mfma_util) },
+                         { raw_counter(k_busy_id, "SQ_VALU_MFMA_BUSY_CYCLES"),
+                           raw_counter(k_active_id, "GRBM_GUI_ACTIVE"),
+                           constant_counter(k_simd_count_id, "simd_count") },
+                         { derived_counter(k_simd_num_id, "SIMD_NUM", "simd_count") }));
+    expect_cumulative_samples(*m_mock_impl,
+                              std::vector<std::vector<MockBackend::counter_record_t>>(1));
+
+    const enabled_metrics enabled{ {} };
+    auto const            result = dev.sample_metrics(enabled, k_timestamp);
+
+    EXPECT_TRUE(result.empty());
+}
+
 // A counter can be requested itself and be an input of a requested derived counter, and
 // it can have several instances. Every instance is reported and enters the reduction.
 TEST_F(SdkPmcDeviceTest, RequestedInputWithTwoInstancesIsReportedAndReduced)
