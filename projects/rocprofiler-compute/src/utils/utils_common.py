@@ -1042,6 +1042,33 @@ def metric_placements(metric_id: str, arch: str) -> List[str]:
     return placements
 
 
+def shown_saved_blocks(
+    filter_blocks: List[str], arch: Optional[str], warn: bool = True
+) -> List[str]:
+    """Return a workload's saved -b tokens without the metric library ids that arch's
+    views no longer show, so a workload profiled before the views dropped a metric
+    still analyzes; warn names each dropped id. A typed -b id the views don't show
+    stays an error (metric_placements())."""
+    if not arch or not has_views(arch):
+        return list(filter_blocks)
+    shown = {
+        metric_id
+        for _, row in iter_view_rows(load_views(arch))
+        for metric_id in row_metric_ids(row)
+    }
+    kept = []
+    for token in map(str, filter_blocks):
+        if METRIC_LIBRARY_ID_RE.match(token) and token not in shown:
+            if warn:
+                console_warning(
+                    f"Skipping metric id {token!r} saved in the workload: "
+                    f"{canonical_config_arch(arch)} no longer shows it."
+                )
+            continue
+        kept.append(token)
+    return kept
+
+
 def expand_metric_ids(tokens: List[str], arch: str) -> List[str]:
     """Return -b tokens with each metric library id replaced by the numeric ids of
     arch's rows that show it."""

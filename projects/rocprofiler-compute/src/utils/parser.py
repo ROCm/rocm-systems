@@ -33,6 +33,7 @@ from utils.utils_common import (
     format_table_id,
     metric_ids_by_name,
     normalize_filter_to_str_list,
+    shown_saved_blocks,
     warn_numeric_metric_ids,
 )
 from utils.utils_counter_defs import (
@@ -97,7 +98,7 @@ def build_dfs(
     else:
         user_metric_filter = None
         profile_panel_filter = convert_filter_blocks_to_panel_ids(
-            profiling_config.get("filter_blocks", []), arch
+            shown_saved_blocks(profiling_config.get("filter_blocks", []), arch), arch
         )
 
     arch_configs.panel_configs = expand_placeholder_ranges(
