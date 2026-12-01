@@ -1352,7 +1352,6 @@ TEST_P(ConSanGroupFlatSim, GroupFlatUsesTheOriginalPointerAndGuestBarrier) {
     const std::string_view mnemonic = store ? (cdna ? "flat_store_dword" : "flat_store_b32")
                                             : (cdna ? "flat_load_dword" : "flat_load_b32");
     SCOPED_TRACE(form);
-    const bool ordered = scenario.ends_with("ordered");
     const bool empty = scenario == "empty";
     const bool oob = scenario == "oob";
     const std::string fixture = "width-flat-" + std::string(form);
@@ -1412,7 +1411,7 @@ TEST_P(ConSanGroupFlatSim, GroupFlatUsesTheOriginalPointerAndGuestBarrier) {
                                                  scenario == "backward" || scenario == "helper"
                                              ? 1u
                                              : 0u);
-    EXPECT_EQ(analysis.ordered_pairs, ordered ? 1u : 0u);
+    EXPECT_EQ(analysis.ordered_pairs, scenario.ends_with("ordered") ? 1u : 0u);
     EXPECT_EQ(analysis.ordering_unresolved_pairs, 0u);
 #endif
   }
