@@ -132,4 +132,99 @@ TEST(GinPutSeg, ZeroCapIsGuarded) {
   EXPECT_EQ(ginPutSegmentCount(1 * kGiB, 0), 0u);
 }
 
+// The segments of a `bytes` put whose first segment gives up `lead` bytes: the first is maxSeg - lead
+// (or the whole put), the rest are full but the last, they tile the put, and only the last is final.
+std::vector<PutSegment> leadSegments(size_t bytes, size_t lead) {
+  const size_t maxSeg = kGinPutSegBytes;
+  const size_t n = ginPutLeadSegmentCount(bytes, maxSeg, lead);
+  std::vector<PutSegment> segs;
+  size_t offset = 0;
+  for (size_t i = 0; i < n; ++i) {
+    const PutSegment s = ginPutLeadSegmentAt(bytes, maxSeg, lead, i);
+    EXPECT_EQ(s.offset, offset) << "bytes=" << bytes << " lead=" << lead << " i=" << i;
+    EXPECT_LE(s.bytes, i == 0 ? maxSeg - lead : maxSeg) << "bytes=" << bytes << " lead=" << lead << " i=" << i;
+    if (i + 1 < n) EXPECT_EQ(s.bytes, i == 0 ? maxSeg - lead : maxSeg) << "bytes=" << bytes << " lead=" << lead;
+    EXPECT_EQ(s.isFinal, i + 1 == n) << "bytes=" << bytes << " lead=" << lead << " i=" << i;
+    offset += s.bytes;
+    segs.push_back(s);
+  }
+  EXPECT_EQ(offset, bytes) << "bytes=" << bytes << " lead=" << lead;
+  return segs;
+}
+
+// No lead leaves the segments exactly as ginPutSegmentCount / ginPutSegmentAt cut them.
+TEST(GinPutSeg, NoLeadMatchesPlainSegments) {
+  for (const size_t bytes : {size_t{0}, size_t{1}, 128 * kMiB, 128 * kMiB + 1, 341 * kMiB, 2 * kGiB + 3}) {
+    const std::vector<PutSegment> segs = leadSegments(bytes, 0);
+    ASSERT_EQ(segs.size(), ginPutSegmentCount(bytes, kGinPutSegBytes)) << bytes;
+    for (size_t i = 0; i < segs.size(); ++i) {
+      const PutSegment s = ginPutSegmentAt(bytes, kGinPutSegBytes, i);
+      EXPECT_EQ(segs[i].offset, s.offset) << bytes << " " << i;
+      EXPECT_EQ(segs[i].bytes, s.bytes) << bytes << " " << i;
+      EXPECT_EQ(segs[i].isFinal, s.isFinal) << bytes << " " << i;
+    }
+  }
+}
+
+// A lead shortens only the first segment, and the put still tiles around every cap multiple.
+TEST(GinPutSeg, LeadShortensOnlyTheFirstSegment) {
+  const size_t maxSeg = kGinPutSegBytes;
+  for (const size_t lead : {size_t{4096}, maxSeg / 4, maxSeg / 2, maxSeg - 4096}) {
+    for (size_t k = 1; k <= 4; ++k) {
+      for (long d = -2; d <= 2; ++d) leadSegments(k * maxSeg + static_cast<size_t>(d), lead);
+    }
+    const std::vector<PutSegment> segs = leadSegments(2 * maxSeg, lead);
+    ASSERT_EQ(segs.size(), 3u) << lead;
+    EXPECT_EQ(segs[0].bytes, maxSeg - lead);
+    EXPECT_EQ(segs[1].bytes, maxSeg);
+    EXPECT_EQ(segs[2].bytes, lead);
+  }
+  const std::vector<PutSegment> exact = leadSegments(maxSeg + maxSeg / 4, maxSeg / 4);
+  ASSERT_EQ(exact.size(), 2u);
+  EXPECT_EQ(exact[0].bytes, 3 * maxSeg / 4);
+  EXPECT_EQ(exact[1].bytes, maxSeg / 2);
+}
+
+// The lead is rel / nRanks of a segment, rounded down to kGinPutLeadAlignBytes, and only for puts
+// of more than one segment.
+TEST(GinPutSeg, LeadIsRelOverRanksOfASegment) {
+  const size_t maxSeg = kGinPutSegBytes;
+  const size_t big = 341 * kMiB;
+  EXPECT_EQ(ginPutLeadBytes(big, maxSeg, /*peer=*/1, /*rank=*/0, /*nRanks=*/2), maxSeg / 2);
+  EXPECT_EQ(ginPutLeadBytes(big, maxSeg, 1, 2, 4), 3 * maxSeg / 4);  // 3 ranks ahead, wrapping
+  EXPECT_EQ(ginPutLeadBytes(big, maxSeg, 5, 5, 8), 0u);
+  EXPECT_EQ(ginPutLeadBytes(maxSeg, maxSeg, 1, 0, 2), 0u);
+  EXPECT_EQ(ginPutLeadBytes(64 * kMiB, maxSeg, 1, 0, 2), 0u);
+  EXPECT_EQ(ginPutLeadBytes(maxSeg + 1, maxSeg, 1, 0, 2), maxSeg / 2);
+  EXPECT_EQ(ginPutLeadBytes(big, maxSeg, 1, 0, 0), 0u);
+  for (int rel = 0; rel < 12; ++rel) {
+    const size_t lead = ginPutLeadBytes(big, maxSeg, (3 + rel) % 12, 3, 12);
+    EXPECT_EQ(lead % kGinPutLeadAlignBytes, 0u) << rel;
+    EXPECT_LE(lead, maxSeg / 12 * rel) << rel;
+    EXPECT_LT(maxSeg / 12 * rel - lead, kGinPutLeadAlignBytes) << rel;
+  }
+}
+
+// One sender's equal puts open with a different first segment on every queue, so no two of its
+// queues cross a segment boundary at once.
+TEST(GinPutSeg, LeadGivesEveryPeerADifferentFirstSegment) {
+  const size_t maxSeg = kGinPutSegBytes;
+  for (const int nRanks : {2, 3, 4, 8, 12, 16, 64}) {
+    for (const size_t bytes : {maxSeg + 1, 341 * kMiB, 1 * kGiB}) {
+      const int rank = nRanks / 3;
+      std::vector<size_t> firsts;
+      for (int peer = 0; peer < nRanks; ++peer) {
+        const size_t lead = ginPutLeadBytes(bytes, maxSeg, peer, rank, nRanks);
+        ASSERT_LT(lead, maxSeg);
+        firsts.push_back(leadSegments(bytes, lead)[0].bytes);
+      }
+      for (int a = 0; a < nRanks; ++a) {
+        for (int b = a + 1; b < nRanks; ++b) {
+          EXPECT_NE(firsts[a], firsts[b]) << "nRanks=" << nRanks << " bytes=" << bytes << " peers " << a << "," << b;
+        }
+      }
+    }
+  }
+}
+
 }  // namespace

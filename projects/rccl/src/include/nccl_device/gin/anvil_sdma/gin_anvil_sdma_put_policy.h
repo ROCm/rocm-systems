@@ -103,6 +103,38 @@ GIN_SDMA_HD inline PutSegment ginPutSegmentAt(size_t bytes, size_t maxSeg, size_
   return s;
 }
 
+// Alignment of the bytes a put's first segment gives up (ginPutLeadBytes).
+static constexpr size_t kGinPutLeadAlignBytes = 4096;
+
+// A sender puts to each peer on that peer's own queue, and its puts in one call are usually the same
+// size, so without a shift all its queues cross segment boundaries together. Their next copies then
+// start at once, and the sender's egress dips at every crossing. A put of more than one segment to
+// the peer rel ranks ahead therefore gives up rel / nRanks of a segment, rounded down to
+// kGinPutLeadAlignBytes, from its first segment: queue rel crosses its boundaries that much early.
+// Returns 0 for a put of at most one segment, so those stay one copy.
+GIN_SDMA_HD inline size_t ginPutLeadBytes(size_t bytes, size_t maxSeg, int peer, int rank, int nRanks) {
+  if (nRanks <= 0 || bytes <= maxSeg) return 0;
+  const int rel = ((peer - rank) % nRanks + nRanks) % nRanks;
+  return maxSeg / static_cast<size_t>(nRanks) * static_cast<size_t>(rel) / kGinPutLeadAlignBytes *
+         kGinPutLeadAlignBytes;
+}
+
+// ginPutSegmentCount / ginPutSegmentAt for a transfer whose first segment is `lead` bytes shorter
+// than maxSeg (lead < maxSeg; ginPutLeadBytes). lead == 0 gives the same segments as those two.
+GIN_SDMA_HD inline size_t ginPutLeadSegmentCount(size_t bytes, size_t maxSeg, size_t lead) {
+  if (lead == 0 || bytes <= maxSeg - lead) return ginPutSegmentCount(bytes, maxSeg);
+  return 1 + ginPutSegmentCount(bytes - (maxSeg - lead), maxSeg);
+}
+
+GIN_SDMA_HD inline PutSegment ginPutLeadSegmentAt(size_t bytes, size_t maxSeg, size_t lead, size_t i) {
+  const size_t first = maxSeg - lead;
+  if (lead == 0 || bytes <= first) return ginPutSegmentAt(bytes, maxSeg, i);
+  if (i == 0) return PutSegment{0, first, false};
+  PutSegment s = ginPutSegmentAt(bytes - first, maxSeg, i - 1);
+  s.offset += first;
+  return s;
+}
+
 }  // namespace gin_sdma
 
 #endif  // _NCCL_DEVICE_GIN_ANVIL_SDMA_PUT_POLICY_H_

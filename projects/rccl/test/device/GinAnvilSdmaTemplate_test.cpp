@@ -1507,21 +1507,39 @@ static bool sdmaIsOss7() {
   return d_oss7.download() != 0;
 }
 
+struct SegCase {
+  size_t bytes;
+  std::vector<size_t> sizes;  // each SDMA copy's length, in posting order
+};
+
+static constexpr size_t kPutSeg = gin_sdma::kGinPutSegBytes;
+
+// Peer 1 at rel 0: every copy but the last is a full segment.
+static const std::vector<SegCase> kUnshiftedSegCases = {
+    {kPutSeg, {kPutSeg}}, {kPutSeg + 1, {kPutSeg, 1}}, {2 * kPutSeg, {kPutSeg, kPutSeg}}, {2 * kPutSeg + 1, {kPutSeg, kPutSeg, 1}}};
+
+// Peer 1 at rel 3 of 4 (rank 2): a put of more than one segment opens with a quarter segment.
+static const std::vector<SegCase> kRel3Of4SegCases = {{kPutSeg, {kPutSeg}},
+                                                      {kPutSeg + 1, {kPutSeg / 4, 3 * kPutSeg / 4 + 1}},
+                                                      {2 * kPutSeg, {kPutSeg / 4, kPutSeg, 3 * kPutSeg / 4}},
+                                                      {2 * kPutSeg + 1, {kPutSeg / 4, kPutSeg, 3 * kPutSeg / 4 + 1}}};
+
 // H25: Puts above kGinPutSegBytes split at the cap (stub logs only); fused puts the signal on the last segment.
-static void checkMultiSegmentSplit(bool fused) {
-  constexpr size_t kSeg = gin_sdma::kGinPutSegBytes;
+// The put goes to peer 1, which rank and nRanks place rel ranks ahead; the first copy gives up
+// gin_sdma::ginPutLeadBytes, so the expected sizes depend on rel.
+static void checkMultiSegmentSplit(bool fused, int nRanks, int rank, const std::vector<SegCase>& cases) {
   SdmaSignalEnv env(/*threshold=*/0, /*mapDst=*/true, /*remoteSignalAddrs=*/true);
   env.host.ctx.fusedSdmaSignal = fused ? 1 : 0;
+  env.host.ctx.nRanks = nRanks;
+  env.host.ctx.rank = rank;
   env.h.upload(env.host);
   const uintptr_t dst = reinterpret_cast<uintptr_t>(env.dst.ptr);
   const uintptr_t src = reinterpret_cast<uintptr_t>(env.src.ptr);
 
-  struct SegCase {
-    size_t bytes;
-    unsigned nSeg;
-  };
-  for (const SegCase& c : {SegCase{kSeg, 1}, SegCase{kSeg + 1, 2}, SegCase{2 * kSeg, 2}, SegCase{2 * kSeg + 1, 3}}) {
-    SCOPED_TRACE(::testing::Message() << "fused=" << fused << " bytes=" << c.bytes);
+  for (const SegCase& c : cases) {
+    SCOPED_TRACE(::testing::Message() << "fused=" << fused << " nRanks=" << nRanks << " rank=" << rank
+                                      << " bytes=" << c.bytes);
+    const unsigned nSeg = static_cast<unsigned>(c.sizes.size());
     env.signals.zero();
     resetQuietCount();
     sdma_anvil::SdmaStubLog log{};
@@ -1533,21 +1551,23 @@ static void checkMultiSegmentSplit(bool fused) {
       ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
       log = readStubLog();
     }
-    ASSERT_EQ(log.count, fused ? c.nSeg : c.nSeg + 1);
-    for (unsigned i = 0; i < c.nSeg; ++i) {
-      const size_t off = i * kSeg;
-      const bool last = i + 1 == c.nSeg;
+    ASSERT_EQ(log.count, fused ? nSeg : nSeg + 1);
+    size_t off = 0;
+    for (unsigned i = 0; i < nSeg; ++i) {
+      const bool last = i + 1 == nSeg;
       EXPECT_EQ(log.calls[i].op, (last && fused) ? sdma_anvil::kSdmaStubPutSignal : sdma_anvil::kSdmaStubPut) << i;
       EXPECT_EQ(reinterpret_cast<uintptr_t>(log.calls[i].dst), dst + off) << i;
       EXPECT_EQ(reinterpret_cast<uintptr_t>(log.calls[i].src), src + off) << i;
-      EXPECT_EQ(log.calls[i].size, std::min(kSeg, c.bytes - off)) << i;
+      EXPECT_EQ(log.calls[i].size, c.sizes[i]) << i;
       EXPECT_EQ(log.calls[i].signal, (last && fused) ? env.signals.ptr + 1 : nullptr) << i;
+      off += c.sizes[i];
     }
+    EXPECT_EQ(off, c.bytes);
     if (fused) {
       EXPECT_EQ(readQuietCount(), 0ULL);
       EXPECT_EQ(env.signals.copyTo()[1], 0ULL);
     } else {
-      EXPECT_EQ(log.calls[c.nSeg].op, sdma_anvil::kSdmaStubQuiet);
+      EXPECT_EQ(log.calls[nSeg].op, sdma_anvil::kSdmaStubQuiet);
       EXPECT_EQ(readQuietCount(), 1ULL);
       EXPECT_EQ(env.signals.copyTo()[1], 1ULL);
     }
@@ -1555,14 +1575,23 @@ static void checkMultiSegmentSplit(bool fused) {
 }
 
 TEST_F(GinAnvilSdmaTemplateTest, Put_MultiSegmentSplitsAtSegCap) {
-  checkMultiSegmentSplit(/*fused=*/false);
+  checkMultiSegmentSplit(/*fused=*/false, /*nRanks=*/2, /*rank=*/1, kUnshiftedSegCases);
+}
+
+// One sender's queues must not all cross segment boundaries together: the put rel ranks ahead
+// opens with a segment rel / nRanks shorter.
+TEST_F(GinAnvilSdmaTemplateTest, Put_MultiSegmentFirstSegmentShrinksWithRel) {
+  checkMultiSegmentSplit(/*fused=*/false, /*nRanks=*/4, /*rank=*/2, kRel3Of4SegCases);
+  checkMultiSegmentSplit(/*fused=*/false, /*nRanks=*/2, /*rank=*/0,
+                         {{kPutSeg, {kPutSeg}}, {kPutSeg + 1, {kPutSeg / 2, kPutSeg / 2 + 1}}, {2 * kPutSeg, {kPutSeg / 2, kPutSeg, kPutSeg / 2}}});
 }
 
 TEST_F(GinAnvilSdmaTemplateTest, Put_MultiSegmentFusedSignalsLastSegment) {
   if (!sdmaIsOss7()) {
     GTEST_SKIP() << "fused SDMA signal needs SDMA_IS_OSS7 (gfx950)";
   }
-  checkMultiSegmentSplit(/*fused=*/true);
+  checkMultiSegmentSplit(/*fused=*/true, /*nRanks=*/2, /*rank=*/1, kUnshiftedSegCases);
+  checkMultiSegmentSplit(/*fused=*/true, /*nRanks=*/4, /*rank=*/2, kRel3Of4SegCases);
   // Fusion needs SignalInc and no counter: a counter or a SignalAdd keeps one segment unfused (put, then quiet).
   SdmaSignalEnv env(/*threshold=*/0, /*mapDst=*/true, /*remoteSignalAddrs=*/true);
   for (const bool counter : {true, false}) {
