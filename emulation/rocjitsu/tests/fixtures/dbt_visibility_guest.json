@@ -5,7 +5,7 @@
     "host_isa": "gfx950",
     "host_gpu_id": 0,
     "execution_backend": "simulator",
-    "simulator_config": "../../configs/gfx950_mi355x_kmd_2gpu.json",
+    "simulator_config": "dbt_visibility_host.json",
     "guest_device": {
       "gpu_id": 38144,
       "gfx_target_version": 90500,
