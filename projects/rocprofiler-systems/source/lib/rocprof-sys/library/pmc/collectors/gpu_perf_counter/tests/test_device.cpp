@@ -732,4 +732,54 @@ TEST_F(SdkPmcDeviceTest, RecordOfCounterOutsideTheConfigThrows)
     EXPECT_THROW(sample(), std::runtime_error);
 }
 
+// Before SDK 1.0, the records of all instances of a counter decode to one counter id.
+// Each instance's sample must be the delta of its own total, not of another instance's.
+TEST_F(SdkPmcDeviceTest, InstancesDecodedToOneCounterIdKeepTheirOwnHistory)
+{
+    constexpr std::uint64_t k_dimension_bits = 48;  // SDK: base counter in bits 63-48
+    constexpr counter_id_t  k_active_id      = 7;
+    constexpr std::uint64_t k_xcc0_record_id = k_active_id << k_dimension_bits;
+    constexpr std::uint64_t k_xcc1_record_id = k_xcc0_record_id | 1U;
+
+    constexpr std::array<double, 2>        k_xcc0_cumulative = { 100.0, 150.0 };
+    constexpr std::array<double, 2>        k_xcc1_cumulative = { 1000.0, 1200.0 };
+    constexpr std::array<double, 2>        k_xcc0_interval   = { 100.0, 50.0 };
+    constexpr std::array<double, 2>        k_xcc1_interval   = { 1000.0, 200.0 };
+    constexpr std::array<std::uint64_t, 2> k_timestamps      = { 1000, 2000 };
+
+    device<MockBackend> dev(
+        mock_backend, test_context, test_agent,
+        { .requested = { raw_counter(k_active_id, "GRBM_GUI_ACTIVE") } });
+
+    auto samples = std::vector<std::vector<MockBackend::counter_record_t>>{};
+    for(size_t i = 0; i < k_timestamps.size(); ++i)
+    {
+        samples.push_back({ record_of(k_xcc0_record_id, k_xcc0_cumulative.at(i)),
+                            record_of(k_xcc1_record_id, k_xcc1_cumulative.at(i)) });
+    }
+    expect_cumulative_samples(*m_mock_impl, std::move(samples));
+    EXPECT_CALL(*m_mock_impl, query_record_counter_id(_, _))
+        .WillRepeatedly(
+            [](MockBackend::counter_record_t record, MockBackend::counter_id_t* out) {
+                out->handle = record.id >> k_dimension_bits;
+                return MockBackend::status_success;
+            });
+
+    auto const sample_of = [](counter_id_t counter_id, double value) {
+        return ::testing::AllOf(
+            ::testing::Field(&counter_value::counter_id, counter_id),
+            ::testing::Field(&counter_value::value, ::testing::DoubleEq(value)));
+    };
+
+    const enabled_metrics enabled{ {} };
+    for(size_t i = 0; i < k_timestamps.size(); ++i)
+    {
+        SCOPED_TRACE(i);
+        EXPECT_THAT(
+            dev.sample_metrics(enabled, k_timestamps.at(i)),
+            ::testing::ElementsAre(sample_of(k_active_id, k_xcc0_interval.at(i)),
+                                   sample_of(k_active_id, k_xcc1_interval.at(i))));
+    }
+}
+
 }  // namespace rocprofsys::pmc::collectors::gpu_perf_counter::testing

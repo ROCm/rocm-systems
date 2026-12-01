@@ -138,8 +138,9 @@ public:
 
             typename Backend::counter_id_t config_id{};
             m_backend_api->query_record_counter_id(record, &config_id);
-            auto&        role  = role_of(config_id.handle);
-            const double value = role.sample_value(record.counter_value);
+            const auto&  role = role_of(config_id.handle);
+            const double value =
+                role.is_constant ? record.counter_value : interval_delta(record);
             if(role.is_reported)
             {
                 m_result_cache.push_back({ config_id.handle, value });
@@ -180,10 +181,7 @@ public:
         {
             m_backend_api->start_context(m_context);
             m_context_started = true;
-            for(auto& [id, role] : m_record_roles)
-            {
-                role.previous.reset();
-            }
+            m_previous_totals.clear();
             LOG_DEBUG("GPU PMC context started for device {}.",
                       m_agent->device_type_index);
         } catch(const std::exception& e)
@@ -214,20 +212,22 @@ private:
         bool                  is_constant{ false };  // value as is, not a delta
         bool                  is_reported{ false };  // reported under its own id
         std::optional<size_t> input_slot;            // index into m_input_reductions
-        std::optional<double> previous;              // total at the previous sample
-
-        // The SDK reports totals since start_context; a sample is the interval delta.
-        [[nodiscard]] double sample_value(double total)
-        {
-            if(is_constant)
-            {
-                return total;
-            }
-            const double delta = previous ? total - *previous : total;
-            previous           = total;
-            return delta;
-        }
     };
+
+    using record_id_t = decltype(Backend::counter_record_t::id);
+
+    // The SDK reports totals since start_context; a sample is the interval delta. The
+    // history is kept per record id: before SDK 1.0 the instances of a counter share
+    // one decoded counter id, but each has its own record id.
+    [[nodiscard]] double interval_delta(const Backend::counter_record_t& record)
+    {
+        auto [itr, inserted] =
+            m_previous_totals.try_emplace(record.id, record.counter_value);
+        const double delta =
+            inserted ? record.counter_value : record.counter_value - itr->second;
+        itr->second = record.counter_value;
+        return delta;
+    }
 
     // A requested derived counter that rocprof-sys evaluates on its inputs' interval
     // values; the SDK value of a non-linear expression of totals cannot be differenced.
@@ -326,6 +326,7 @@ private:
     std::vector<typename Backend::counter_record_t> m_record_buffer;
     metrics                                         m_result_cache;
     std::unordered_map<counter_id_t, record_role>   m_record_roles;
+    std::unordered_map<record_id_t, double>         m_previous_totals;
     std::vector<input_reduction>                    m_input_reductions;
     std::vector<interval_counter>                   m_interval_counters;
     bool                                            m_context_started = false;
