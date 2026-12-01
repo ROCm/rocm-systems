@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 #include <gtest/gtest.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -44,8 +43,6 @@ std::vector<uint64_t> PublicGpuBdfs() {
 
 // The render node and BDF come from sysfs, so they must not depend on libdrm loading.
 TEST(GpuFunctionalReadOnly, DrmInitWithoutLibdrmKeepsBdfAndRenderNode) {
-  // The DXG (WSL) backend has no DRM sysfs tree to read BDFs and render nodes from.
-  if (access("/dev/dxg", F_OK) == 0) GTEST_SKIP() << "Skipped on WSL: no DRM sysfs on DXG backend";
   amdsmi_status_t status = amdsmi_init(AMDSMI_INIT_AMD_GPUS);
   if (status == AMDSMI_STATUS_DRIVER_NOT_LOADED) GTEST_SKIP() << "amdgpu driver not loaded";
   ASSERT_EQ(status, AMDSMI_STATUS_SUCCESS);

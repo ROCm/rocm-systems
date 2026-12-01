@@ -36,6 +36,9 @@ class WSLGPUBackend : public IGPUBackend {
   // Returns true if TryPopulate succeeded (WSL devices are in use).
   static bool IsActive();
 
+  // BDFs of the GPUs TryPopulate found, decoded from the rocdxg node properties by make_bdf().
+  static std::vector<amdsmi_bdf_t> Bdfs();
+
   // Closes the KFD channel opened by TryPopulate. No-op if never populated.
   static amdsmi_status_t Shutdown();
 
