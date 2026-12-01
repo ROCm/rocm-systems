@@ -148,6 +148,7 @@ void runLifecycle(Lifecycle mode, size_t cycles, bool verifyData = true) {
       hipMemGetAllocationGranularity(&granularity, &prop, hipMemAllocationGranularityMinimum));
   REQUIRE(granularity != 0);
   if (kChunkSize % granularity != 0 || kReservationSize % granularity != 0) {
+    // Leaves the test case (see HIP_SKIP_TEST in runWithComgr); the fixture below does not run.
     HIP_SKIP_TEST("The 16 MiB / 16 GiB regression fixture requires compatible VMM granularity.");
   }
   printEnvironment(device);
@@ -213,6 +214,8 @@ void runLifecycle(Lifecycle mode, size_t cycles, bool verifyData = true) {
 void runWithComgr(Lifecycle mode) {
   const char* path = std::getenv("HIP_TEST_COMGR_PATH");
   if (path == nullptr) {
+    // HIP_SKIP_TEST expands to Catch2's SKIP(), which throws Catch::TestSkipException and leaves
+    // this function, so `path` is never dereferenced when it is null (no `return` needed).
     HIP_SKIP_TEST("Set HIP_TEST_COMGR_PATH to an absolute amd_comgr.dll path.");
   }
   const size_t length = std::strlen(path);
