@@ -24,6 +24,9 @@ class RunCorpusTests(unittest.TestCase):
         self.bin = self.root / 'bin'
         self.bin.mkdir()
         self.calls = self.root / 'calls.jsonl'
+        self.cts_adapter = self.root / 'tests/test_suites/cts.py'
+        self.cts_adapter.parent.mkdir(parents=True)
+        self.cts_adapter.touch()
         self.env = {
             **os.environ,
             'PATH': f'{self.bin}{os.pathsep}{os.environ["PATH"]}',
@@ -91,6 +94,22 @@ sys.exit(1 if os.getenv("CORPUS_TEST_FAIL") and target == "gfx950" and "--last-f
             all(self.option(c, '--suite') == 'iree,kernels,cts' for c in calls)
         )
         self.assertTrue(all('-k' not in c['args'] for c in calls))
+
+    def test_corpus_without_cts_filters_suites_and_skip_lists_on_both_passes(self):
+        self.cts_adapter.unlink()
+        self.env['CORPUS_TEST_FAIL'] = '1'
+        result, calls = self.run_script('--rerun-failed')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(len(calls), 6)
+        self.assertTrue(any('--last-failed' in c['args'] for c in calls))
+        for call in calls:
+            self.assertEqual(self.option(call, '--suite'), 'iree,kernels')
+            target = self.option(call, '--target')
+            skip_config = Path(self.option(call, '--skip-tests-config'))
+            source = SOURCE_DIR / 'tests/corpus' / f'{target}_skip_tests.json'
+            expected = json.loads(source.read_text())
+            expected.pop('cts', None)
+            self.assertEqual(json.loads(skip_config.read_text()), expected)
 
     def test_ubsan_excludes_slow_simulator_cases_from_every_pass(self):
         self.env['CORPUS_TEST_FAIL'] = '1'

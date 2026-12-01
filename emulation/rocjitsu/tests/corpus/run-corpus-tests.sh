@@ -178,6 +178,11 @@ fi
 
 corpus_test_status=0
 corpus_work_dir="$(pwd -P)"
+# Older corpus pins still register the instruction CTS adapter.
+simulator_suites="iree,kernels"
+if [[ -f "${corpus_work_dir}/tests/test_suites/cts.py" ]]; then
+  simulator_suites+=",cts"
+fi
 junit_dir="${corpus_work_dir}/.pytest-artifacts/junit"
 junit_xml_paths=()
 
@@ -338,10 +343,27 @@ for target in "${targets[@]}"; do
   cache_dir="${corpus_work_dir}/.pytest-cache/${name}"
   junit_xml="${junit_dir}/${name}.xml"
 
+  if [[ "${simulator_suites}" == "iree,kernels" ]]; then
+    # New corpus revisions reject skip-list keys for unregistered suites.
+    mkdir -p "${artifact_dir}"
+    filtered_skip_config="${artifact_dir}/skip-tests.json"
+    python3 - "${skip_tests_config_path}" "${filtered_skip_config}" <<'EOF'
+import json
+from pathlib import Path
+import sys
+
+source, destination = map(Path, sys.argv[1:])
+selectors = json.loads(source.read_text())
+selectors.pop("cts", None)
+destination.write_text(json.dumps(selectors, indent=2) + "\n")
+EOF
+    skip_tests_config_path="${filtered_skip_config}"
+  fi
+
   # Only the soft-timeout run is configured to output a JUnit XML report.
   first_run_status=0
   run_pytest "${soft_timeout_seconds}" 0 "${name}" "${rocjitsu_config_path}" \
-    "${skip_tests_config_path}" "${artifact_dir}" "${cache_dir}" "iree,kernels,cts" \
+    "${skip_tests_config_path}" "${artifact_dir}" "${cache_dir}" "${simulator_suites}" \
     --junitxml "${junit_xml}" || first_run_status=$?
   if [[ -f "${junit_xml}" ]]; then
     junit_xml_paths+=("${junit_xml}")
@@ -368,7 +390,7 @@ for target in "${targets[@]}"; do
   echo "::group::(${name}) pytest rerun failed tests"
   if run_pytest "${hard_timeout_seconds}" "${rerun_timeout_seconds}" "${name}" \
        "${rocjitsu_config_path}" "${skip_tests_config_path}" "${artifact_dir}" \
-       "${cache_dir}" "iree,kernels,cts" --last-failed --last-failed-no-failures=none; then
+       "${cache_dir}" "${simulator_suites}" --last-failed --last-failed-no-failures=none; then
     echo "::endgroup::"
     echo "::warning::Retried (${name}) tests passed."
     continue
