@@ -216,11 +216,12 @@ Baseline selection:
 ## `tools/streamProbe` — report how each stream drives the decoder
 
 `stream_probe` runs only the rocDecode parser over video streams (no decoding, no GPU) and
-prints one line per stream: the sequence headers, how many of them reconfigure the decoder
-and which parameter changed (coded size, display area, bit depth, decode surfaces, chroma
-format), the first sequence's format and decode surfaces, the pictures decoded and displayed,
-and for AV1 whether pictures are decoded into a separate film-grain surface. Use it to pick
-conformance streams for targeted tests, such as resolution-change or film-grain streams.
+prints one line per stream: the sequence headers, how many of them change the format and
+which parameter changed (coded size, display area, bit depth, decode surfaces, chroma
+format), how many make the decoder replace its surfaces, the first sequence's format and
+decode surfaces, the pictures decoded and displayed, and for AV1 whether pictures are
+decoded into a separate film-grain surface. Use it to pick conformance streams for targeted
+tests, such as resolution-change or film-grain streams.
 See [`tools/streamProbe/README.md`](tools/streamProbe/README.md).
 
 ## Claude Code Skills

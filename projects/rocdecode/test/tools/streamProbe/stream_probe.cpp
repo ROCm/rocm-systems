@@ -30,7 +30,7 @@ THE SOFTWARE.
 // No decoder is created and nothing is decoded, so it does not use the GPU.
 //
 // Output, one line per input file:
-//   <file> sequences=N reconfigs=N coded_sizes=N size_changes=N display_changes=N depth_changes=N
+//   <file> sequences=N format_changes=N decoder_reconfigs=N coded_sizes=N size_changes=N display_changes=N depth_changes=N
 //          surface_changes=N chroma_changes=N format=<bits>bit/<chroma> surfaces=N pictures=N displayed=N
 //          grain=N fg_surface=N sizes=[WxH ...]
 
@@ -62,7 +62,11 @@ struct StreamStats {
     SequenceFormat first, previous;
     // Sequence callbacks after the first that change at least one parameter, and how many
     // change each one. A callback with no change needs no reconfigure.
-    int reconfigs = 0;
+    int format_changes = 0;
+    // Of those, the ones RocVideoDecoder passes to rocDecReconfigureDecoder: a coded size, bit
+    // depth or decode surface change for which the parser asks for new surfaces. A display
+    // area change alone, ROCDEC_RECONFIG_KEEP_SURFACES and a chroma change (unsupported) don't.
+    int decoder_reconfigs = 0;
     int size_changes = 0;
     int display_changes = 0;
     int depth_changes = 0;
@@ -112,7 +116,9 @@ int ROCDECAPI HandleSequence(void *user_data, RocdecVideoFormat *format) {
         s.depth_changes += depth;
         s.surface_changes += surfaces;
         s.chroma_changes += chroma;
-        s.reconfigs += size || display || depth || surfaces || chroma;
+        s.format_changes += size || display || depth || surfaces || chroma;
+        s.decoder_reconfigs += (size || depth || surfaces) && !chroma &&
+                               format->reconfig_options == ROCDEC_RECONFIG_NEW_SURFACES;
     }
     s.previous = f;
     s.sequences++;
@@ -190,10 +196,10 @@ bool ProbeStream(const char *path) {
     } while (size);
     rocDecDestroyVideoParser(parser);
 
-    printf("%s sequences=%d reconfigs=%d coded_sizes=%zu size_changes=%d display_changes=%d depth_changes=%d "
+    printf("%s sequences=%d format_changes=%d decoder_reconfigs=%d coded_sizes=%zu size_changes=%d display_changes=%d depth_changes=%d "
            "surface_changes=%d chroma_changes=%d format=%s surfaces=%u pictures=%d displayed=%d grain=%d "
            "fg_surface=%d sizes=[%s]%s\n",
-           path, stats.sequences, stats.reconfigs, stats.coded_sizes.size(), stats.size_changes, stats.display_changes,
+           path, stats.sequences, stats.format_changes, stats.decoder_reconfigs, stats.coded_sizes.size(), stats.size_changes, stats.display_changes,
            stats.depth_changes, stats.surface_changes, stats.chroma_changes,
            stats.sequences ? (std::to_string(stats.first.bit_depth) + "bit/" + ChromaName(stats.first.chroma)).c_str() : "none",
            stats.first.surfaces, stats.pictures, stats.displayed,
@@ -208,7 +214,7 @@ int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "Usage: %s <stream> [<stream> ...]\n"
                         "Runs only the rocDecode parser (no decoding, no GPU) and prints one line per stream:\n"
-                        "  <file> sequences=N reconfigs=N coded_sizes=N size_changes=N display_changes=N depth_changes=N\n"
+                        "  <file> sequences=N format_changes=N decoder_reconfigs=N coded_sizes=N size_changes=N display_changes=N depth_changes=N\n"
                         "         surface_changes=N chroma_changes=N format=<bits>bit/<chroma> surfaces=N pictures=N displayed=N\n"
                         "         grain=N fg_surface=N sizes=[WxH ...]\n",
                 argv[0]);
