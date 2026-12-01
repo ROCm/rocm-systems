@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-# Run the pinned compute/buffer CTS on the RDNA3, RDNA3.5, and RDNA4 simulators.
+# Run the pinned Vulkan CTS on the RDNA3, RDNA3.5, and RDNA4 simulators.
 # Usage: ROCJITSU_CORPUS_DIR=/path/to/corpus bash run-vulkan-cts.sh \
 #          [all|gfx1100|gfx1151|gfx1201] [pytest options, e.g. --case smoke]
 # Optional: ROCJITSU_SOURCE_DIR, ROCJITSU_BUILD_DIR,

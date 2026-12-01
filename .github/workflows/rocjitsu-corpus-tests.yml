@@ -33,9 +33,9 @@ on:
         default: "dc53da97af9147705aea167dd57f6e93efd430ba"
         required: true
       vulkan_corpus_ref:
-        description: "Branch, tag, or SHA used by the Vulkan compute/buffer CTS tests"
+        description: "Branch, tag, or SHA used by the Vulkan CTS tests"
         # Last updated on 2026/11/30.
-        default: "40d07121ecd1ac1cac00dab2048ae18218a9a6c9"
+        default: "407f88269cbc891a6f8ef314fd73ab8aad49d0f9"
         required: true
 
 concurrency:
@@ -53,7 +53,7 @@ env:
   ROCJITSU_BUILD_DIR: ${{ github.workspace }}/build
   ROCJITSU_CORPUS_DIR: ${{ github.workspace }}/rocjitsu-test-corpus
   ROCJITSU_VULKAN_CORPUS_DIR: ${{ github.workspace }}/rocjitsu-vulkan-corpus
-  ROCJITSU_VULKAN_CORPUS_REF: 40d07121ecd1ac1cac00dab2048ae18218a9a6c9
+  ROCJITSU_VULKAN_CORPUS_REF: 407f88269cbc891a6f8ef314fd73ab8aad49d0f9
   ROCJITSU_DBT_VENV: ${{ github.workspace }}/gfx1250-dbt-venv-${{ github.run_id }}-${{ github.run_attempt }}
   ROCJITSU_HSACO_CORPUS: ${{ github.workspace }}/gfx1250-packaged-hsacos-${{ github.run_id }}-${{ github.run_attempt }}
   # Pins HIP, race, file-limit, and DBT tests; keep equal to the corpus_ref default.
@@ -1027,7 +1027,7 @@ jobs:
           ROCJITSU_CORPUS_DIR: ${{ env.ROCJITSU_VULKAN_CORPUS_DIR }}
         run: bash "${ROCJITSU_SOURCE_DIR}/tests/corpus/run-vulkan-cts.sh" gfx1100 --case ci
 
-      - name: Run Vulkan compute and buffer CTS on RDNA3.5
+      - name: Run Vulkan compute, texel-buffer, and storage-image CTS on RDNA3.5
         if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' && steps.prepare_vulkan_cts.outcome == 'success' }}
         timeout-minutes: 30
         shell: bash
