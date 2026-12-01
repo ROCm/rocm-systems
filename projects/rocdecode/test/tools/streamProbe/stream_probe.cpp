@@ -165,12 +165,18 @@ bool ProbeStream(const char *path) {
         printf("%s error=rocDecCreateVideoParser:%s\n", path, rocDecGetErrorName(status));
         return false;
     }
-    bool ok = true;
+    std::string error;                       // empty if the whole stream was parsed
     uint8_t *data = nullptr;
     int size = 0;
     int64_t pts = 0;
     do {
         demuxer.Demux(&data, &size, &pts);
+        // An empty packet also comes back on a demux error; report it rather than finishing the
+        // stream early with partial counts.
+        if (demuxer.DemuxFailed()) {
+            error = "demux_failed";
+            break;
+        }
         RocdecSourceDataPacket packet = {};
         packet.payload = data;
         packet.payload_size = static_cast<uint32_t>(size);
@@ -178,7 +184,7 @@ bool ProbeStream(const char *path) {
         packet.pts = pts;
         status = rocDecParseVideoData(parser, &packet);
         if (status != ROCDEC_SUCCESS) {
-            ok = false;
+            error = std::string("rocDecParseVideoData:") + rocDecGetErrorName(status);
             break;
         }
     } while (size);
@@ -192,8 +198,8 @@ bool ProbeStream(const char *path) {
            stats.sequences ? (std::to_string(stats.first.bit_depth) + "bit/" + ChromaName(stats.first.chroma)).c_str() : "none",
            stats.first.surfaces, stats.pictures, stats.displayed,
            stats.grain_pictures, stats.film_grain_surface, stats.size_log.c_str(),
-           ok ? "" : (std::string(" error=rocDecParseVideoData:") + rocDecGetErrorName(status)).c_str());
-    return ok;
+           error.empty() ? "" : (" error=" + error).c_str());
+    return error.empty();
 }
 
 }  // namespace
