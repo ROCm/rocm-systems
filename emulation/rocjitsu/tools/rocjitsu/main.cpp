@@ -1243,6 +1243,10 @@ int main(int argc, char *argv[]) {
   launch_environment.set(rocjitsu::kRpcRequireSelectedDaemonEnv, attach_runtime_dir ? "1" : "0");
   if (launched_daemon_pid) {
     launch_environment.set(rocjitsu::kRpcDaemonPidEnv, std::to_string(*launched_daemon_pid));
+  } else {
+    // LaunchEnvironment starts as a copy of this process's environment. A daemon PID is valid
+    // only when this launcher just forked that daemon for this child.
+    launch_environment.unset(rocjitsu::kRpcDaemonPidEnv);
   }
   launcher::execvp_with_environment(app_argv[0], app_argv, launch_environment);
 

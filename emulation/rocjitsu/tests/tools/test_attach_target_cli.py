@@ -26,7 +26,12 @@ class AttachTargetCliTest(unittest.TestCase):
         self.root = Path(temporary.name)
         self.runtime = self.root / "runtime"
         self.env = dict(os.environ)
-        for key in ("LD_PRELOAD", "ROCJITSU_INVOCATION_DIR"):
+        for key in (
+            "LD_PRELOAD",
+            "ROCJITSU_DAEMON_PID",
+            "ROCJITSU_INVOCATION_DIR",
+            "ROCJITSU_REQUIRE_SELECTED_DAEMON",
+        ):
             self.env.pop(key, None)
         self.env["ROCJITSU_RUNTIME_DIR"] = str(self.runtime)
         self.sockets = []
@@ -87,6 +92,28 @@ class AttachTargetCliTest(unittest.TestCase):
                 lines = result.stdout.splitlines()
                 self.assertEqual(lines, [str(runtime_dir), "1"])
 
+    def test_explicit_attach_clears_inherited_daemon_pid(self):
+        other_runtime = self.root / "other-daemon"
+        self.bind_daemon_socket(other_runtime)
+        self.env["ROCJITSU_DAEMON_PID"] = "4242"
+        self.env["ROCJITSU_INVOCATION_DIR"] = str(self.root / "outer-daemon")
+        self.env["ROCJITSU_REQUIRE_SELECTED_DAEMON"] = "1"
+        result = self.run_attach(
+            other_runtime,
+            command=[
+                sys.executable,
+                "-c",
+                "import os; "
+                "print(os.environ.get('ROCJITSU_INVOCATION_DIR', '')); "
+                "print(os.environ.get('ROCJITSU_REQUIRE_SELECTED_DAEMON', '')); "
+                "print(os.environ.get('ROCJITSU_DAEMON_PID', '<unset>'))",
+            ],
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            result.stdout.splitlines(), [str(other_runtime), "1", "<unset>"]
+        )
+
     def test_nested_local_launch_resets_selected_daemon_requirement(self):
         self.bind_daemon_socket(self.runtime)
         result = self.run_attach(
@@ -101,11 +128,12 @@ class AttachTargetCliTest(unittest.TestCase):
                 "import os; "
                 "fd = os.open('/dev/kfd', os.O_RDONLY); "
                 "os.close(fd); "
-                "print(os.environ.get('ROCJITSU_REQUIRE_SELECTED_DAEMON', ''))",
+                "print(os.environ.get('ROCJITSU_REQUIRE_SELECTED_DAEMON', '')); "
+                "print(os.environ.get('ROCJITSU_DAEMON_PID', '<unset>'))",
             ],
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ["0"])
+        self.assertEqual(result.stdout.splitlines(), ["0", "<unset>"])
 
     def test_rejects_non_socket_target(self):
         runtime_dir = self.root / "not-a-socket"
@@ -116,6 +144,7 @@ class AttachTargetCliTest(unittest.TestCase):
         self.assertIn("no daemon socket", result.stderr)
 
     def test_local_launch_uses_reserved_invocation_directory(self):
+        self.env["ROCJITSU_DAEMON_PID"] = "4242"
         read_fd, write_fd = os.pipe()
         child_pid = os.fork()
         if child_pid == 0:
@@ -134,7 +163,9 @@ class AttachTargetCliTest(unittest.TestCase):
                         "--",
                         sys.executable,
                         "-c",
-                        "import os; print(os.environ.get('ROCJITSU_INVOCATION_DIR', ''))",
+                        "import os; "
+                        "print(os.environ.get('ROCJITSU_INVOCATION_DIR', '')); "
+                        "print(os.environ.get('ROCJITSU_DAEMON_PID', '<unset>'))",
                     ],
                     self.env,
                 )
@@ -148,7 +179,8 @@ class AttachTargetCliTest(unittest.TestCase):
         self.assertTrue(os.WIFEXITED(status), output)
         self.assertEqual(os.WEXITSTATUS(status), 0, output)
         self.assertEqual(
-            output.strip(), str(self.runtime / "invocations" / str(child_pid))
+            output.splitlines(),
+            [str(self.runtime / "invocations" / str(child_pid)), "<unset>"],
         )
         self.assertTrue((self.runtime / str(child_pid) / "daemon.sock").exists())
 
