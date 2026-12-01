@@ -26,12 +26,9 @@ Pre-built simulator configs are in `configs/`:
 | `gfx1151_8060s.json` | Single Radeon 8060S with 40 compute units (standalone simulation) |
 | `gfx1201_r9700.json` | Single RDNA4 GPU (standalone simulation) |
 
-`gfx950_mi355x.json`, `gfx950_mi355x_kmd.json` and `gfx950_mi355x_kmd_2gpu.json`
-are deprecated copies of the `gfx950_mi350x*` configs. Despite their names, they
-describe an MI350X (PCI device ID `0x75a0`). They remain only so that existing
-callers keep working; use the `gfx950_mi350x*` names instead. The
-`gfx950_mi355x*` configs will later describe an MI355X (PCI device ID `0x75a3`);
-see [#14644](https://github.com/ROCm/rocm-systems/issues/14644).
+For scripts that used the retired `gfx950_mi355x*.json` files, use the corresponding `gfx950_mi350x*.json` paths. All three configurations describe the MI350X (PCI device ID `0x75a0`).
+
+Existing HIP test builds can retain the old paths in `CMakeCache.txt`. When reconfiguring, pass `-U RJ_HIP_TEST_CONFIG` if that entry points to the retired single-GPU config, and `-U RJ_HIP_TEST_2GPU_CONFIG` if it points to the retired two-GPU config. CMake restores the corresponding MI350X default for each entry you unset. Keep any custom paths you still use.
 
 `system.coherence_domains` describes GPU membership for inventory and
 validation. Changing that grouping does not grant peer-memory access or change
@@ -58,7 +55,7 @@ reachability; they do not grant peer memory access. Legacy replicated-GPU
 configs retain their XGMI links, hive ID, and XGMI SDMA count for
 compatibility. An explicit manifest suppresses that XGMI discovery metadata
 even when its local ScaleUp or Infinity Fabric routes execute through the
-VM-owned `FabricEndpoint`. Those routes model local effects behind the stock
+VM-owned `PeerMemoryFabric`. Those routes model local effects behind the stock
 driver's UC PCIe peer BAR mappings; they do not establish native XGMI
 discovery or cacheable peer access. Converting a legacy config to a manifest
 therefore changes what ROCr discovers. Legacy single-GPU drivers also keep the
@@ -117,6 +114,7 @@ The example above is intentionally minimal.
 
 | Field | Type | Description |
 |---|---|---|
+| `agent_name` | string | Optional name for the stored Mirage agent. Defaults to the selected config's filename stem. |
 | `profile_aliases` | string array | Optional alternate names for this GPU's builtin Mirage profile. |
 | `max_ticks` | int | Finite tick horizon (0 = unlimited). A finite run also stops if an active primary has no queued work before the limit. |
 | `num_threads` | int | Simdojo engine partitions (one per XCD when partitioned). Omit for the default. |
@@ -191,8 +189,7 @@ the SoCs and is deliberately locality-agnostic. For example, two 8-XCD GPUs
 permit up to 16 partitions, while `num_threads: 4` assigns XCDs from both GPUs
 to each partition.
 
-`gfx950_mi350x_kmd_2gpu.json` (with its deprecated copy
-`gfx950_mi355x_kmd_2gpu.json`), `gfx1250_mi455x_kmd_4gpu.json`,
+`gfx950_mi350x_kmd_2gpu.json`, `gfx1250_mi455x_kmd_4gpu.json`,
 `gfx1250_mi455x_kmd_2node_net.json`, `gfx1250_mi455x_4gpu_scaleup.json`, and
 `gfx1250_mi455x_kmd_4node_2gpu_if.json` are the shipped multi-GPU KMD and
 scale-up fixture configs that pin `num_threads: 1`. Any multi-partition setting

@@ -13,8 +13,11 @@ event loop via the `Functional<Base>` CRTP mixin.
 | `sim_types.h` | Tick, ComponentID, LinkID, PortID, PartitionID, ExitReason, ExitStatus |
 | `event_queue.h` | Event, EventQueueEntry, EventQueue, CrossPartitionQueue |
 | `message.h` | MessageHeader, Message (with uintptr_t payload), MessageQueue |
-| `component.h` | Node, Component, CompositeComponent, Link, Port, QueuedLink |
-| `component.cpp` | Implementation for Component, CompositeComponent, Link |
+| `node.h` | Node identity, parent and hierarchical path |
+| `component.h` | Component and CompositeComponent own ports and child components |
+| `port.h` | Port direction, built-in protocols, typed ports and protocol compatibility |
+| `link.h` | Link and QueuedLink carry messages between ports |
+| `component.cpp` | Component ownership, port construction and link delivery |
 | `clock_domain.h` | ClockDomain (frequency, period, phase offset) |
 | `clocked.h` | `Clocked<Base>` Curiously Recurring Template Pattern (CRTP) mixin for clock-driven components |
 | `topology.h` | Topology, Partition, AdjacencyGraph, Partitioner |
@@ -95,6 +98,13 @@ receiving is handled by calling `Port::set_handler()` to register a
 callback that the engine invokes when a message arrives. Each port has a
 direction (`PortDirection::IN` or `PortDirection::OUT`) and an optional
 protocol tag (`PortProtocol`). `send()` is only valid on `OUT` ports.
+
+Include `simdojo/sim/port.h` to define a model endpoint. For a specialized
+protocol, derive a packet from `Message`, give it a static `protocol_name`,
+and use `TypedPort<Packet, PortDirection::OUT>` and
+`TypedPort<Packet, PortDirection::IN>` at the two ends. A specialized
+output feeds an input with the same protocol name and C++ packet type.
+An `UNTYPED` port can connect to the built-in protocol families.
 
 **Links** are **unidirectional** connections between two ports with a
 propagation latency. Links have an execution mode: `CLOCKED` (default)
@@ -216,6 +226,10 @@ underlying storage. `subview()` takes an offset from that same origin and
 requires the child to fit inside its parent. An owner can also supply byte
 operations through `BackingRangeAccess`, as the peer-fabric coherence tests
 do for an existing `GpuMemory`.
+
+Each KFD buffer backing and PCI VRAM store owns a `BackingStoreIdentity`.
+Construction assigns it a nonzero ID. A mapping or subview copies that
+number and its backing offset so cache maintenance can recognize aliases.
 
 **RegisterFile** (`register_file.h`) provides typed register storage with
 indexed read/write access. **VectorReg** (`vector_reg.h`) models a
@@ -695,3 +709,28 @@ destructor if the engine is still built.
 [7] G. Karypis and V. Kumar, "A Fast and High Quality Multilevel Scheme for
     Partitioning Irregular Graphs," *SIAM Journal on Scientific Computing*,
     vol. 20, no. 1, pp. 359-392, 1998.
+
+## Peer memory transfers
+
+The rocjitsu `PeerMemoryFabric` component models a routed request and reply.
+Each router uses Simdojo's typed ports for `PeerMemoryMessage`. The fabric
+chooses the route, and each link determines when the message reaches the
+next router.
+
+KFD retains bytes in a buffer object's shared file mapping. VFIO resolves a
+peer BAR grant and retains a mapping of the owning GPU's VRAM file. Both put
+the resulting `RetainedMemoryRange` and the owner GPU ID on the request.
+
+For example, two GPU virtual addresses can map the same four bytes of an
+IPC-exported buffer. Both views carry the same numeric backing ID and file
+offset. When a cacheable KFD read samples those bytes, the requester GPU's
+`DeviceCacheCoherence` registers a `PendingCacheFill` for the reply. A write
+through either alias invalidates pending fills for the same backing line.
+The load still returns its sampled bytes. A write to a different line leaves
+the fill eligible. The CU can install the bytes once, after it revalidates the
+mapping and acquires the requester cache lock. Ordinary DMA and UC VFIO reads
+return their bytes directly.
+
+A queued write also retains its original mapping. If the requester unmaps
+and reuses the address before the target admits the write, the grant and VM
+checks reject the old request.
