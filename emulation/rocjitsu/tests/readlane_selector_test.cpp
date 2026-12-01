@@ -17,6 +17,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <utility>
 
 namespace {
 
@@ -94,6 +95,72 @@ TEST_P(ReadlaneSelectorTest, ReadlaneMasksInline64AndLiteralIndices) {
     ASSERT_NE(inst, nullptr);
     ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
     EXPECT_EQ(cu->read_sgpr(wf->sgpr_alloc().base + 4), 0xa5000005u);
+  }
+}
+
+TEST(WaveBallotTest, PreservesMaskAndInverseAcrossWaveSizes) {
+  using Case = std::pair<IsaFamily, uint32_t>;
+  constexpr Case kCases[] = {
+      {IsaFamily::Rdna4, 32},
+      {IsaFamily::Rdna4, 64},
+      {IsaFamily::Cdna5, 32},
+  };
+  for (const auto &[arch, lanes] : kCases) {
+    SCOPED_TRACE(::testing::Message() << static_cast<int>(arch) << " wave" << lanes);
+    amdgpu::GpuMemory memory{"ballot_mem"};
+    amdgpu::L2Cache l2{"ballot_l2"};
+    amdgpu::ComputeUnitCore::Config config{};
+    config.arch = arch;
+    config.num_wf_slots = 1;
+    config.sgprs_per_wf = 106;
+    config.vgprs_per_wf = 32;
+    config.lds_size_kb = 64;
+    std::unique_ptr<amdgpu::ComputeUnitCore> cu;
+    ASSERT_NO_FATAL_FAILURE(
+        rocjitsu::test::initialize_compute_unit(cu, "ballot", config, &memory, &l2));
+    auto decoder = Decoder::create(arch);
+    ASSERT_NE(decoder, nullptr);
+    auto *wave = cu->dispatch_wf(0, 0, config.sgprs_per_wf, config.vgprs_per_wf, lanes);
+    ASSERT_NE(wave, nullptr);
+    ASSERT_EQ(wave->wf_size(), lanes);
+    wave->set_exec(lanes == 64 ? ~uint64_t{0} : uint64_t{0xffffffff});
+    const auto base = wave->vgpr_alloc().base;
+    const auto predicate = [lanes](uint32_t lane) { return lane % 5 == 2 || lane == lanes - 1; };
+    uint64_t expected_mask = 0;
+    for (uint32_t lane = 0; lane < lanes; ++lane) {
+      cu->write_vgpr(base + 3, lane, lane);
+      cu->write_vgpr(base + 8, lane, predicate(lane));
+      if (predicate(lane)) {
+        expected_mask |= uint64_t{1} << lane;
+      }
+    }
+
+    auto execute = [&](std::array<uint32_t, 3> words) {
+      std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
+      ASSERT_NE(instruction, nullptr);
+      ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
+    };
+    // Same instructions as the corpus ballot case. The last lane tests the top mask bit.
+    ASSERT_NO_FATAL_FAILURE(execute({0x7c9a1080})); // v_cmp_ne_u32 vcc, 0, v8
+    ASSERT_NO_FATAL_FAILURE(execute({0x7e20026a})); // v_mov_b32 v16, vcc_lo
+    if (lanes == 64) {
+      ASSERT_NO_FATAL_FAILURE(execute({0x7e22026b})); // v_mov_b32 v17, vcc_hi
+      // v_lshrrev_b64 v[18:19], v3, v[16:17]
+      ASSERT_NO_FATAL_FAILURE(execute({0xd73d0012, 0x02022103}));
+    } else {
+      ASSERT_NO_FATAL_FAILURE(execute({0x32242103})); // v_lshrrev_b32 v18, v3, v16
+    }
+    ASSERT_NO_FATAL_FAILURE(execute({0x36242481})); // v_and_b32 v18, 1, v18
+
+    for (uint32_t lane = 0; lane < lanes; ++lane) {
+      SCOPED_TRACE(lane);
+      EXPECT_EQ(cu->read_vgpr(base + 16, lane), uint32_t(expected_mask));
+      if (lanes == 64) {
+        EXPECT_EQ(cu->read_vgpr(base + 17, lane), uint32_t(expected_mask >> 32));
+      }
+      EXPECT_EQ(cu->read_vgpr(base + 18, lane), uint32_t(predicate(lane)));
+    }
+    wave->halt();
   }
 }
 
