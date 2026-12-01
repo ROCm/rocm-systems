@@ -22,7 +22,7 @@ TEST(RaceDetector, EventRegistry_TrimmedWaveLocalEventsAreNotBarrierQueued) {
   //   * Wave-local events, such as GLOBAL_TO_VGPR, only matter to the wave
   //     that issued them. After s_waitcnt says the load is complete, the race
   //     detector no longer needs to keep the event for a later workgroup
-  //     barrier. EventRegistry is allowed to trim these WAVE_COMPLETE events.
+  //     barrier. EventRegistry can discard these RETIRED events.
   //
   //   * LDS events can matter to other waves in the same workgroup. After
   //     s_waitcnt, they must remain live until s_barrier proves every wave has
@@ -344,8 +344,8 @@ TEST(RaceDetector, SingleWave_DoubleBufferedStoreLoopKeepsOnlyPendingStores) {
   // The registry has not trimmed the last completed store yet: a trim attempt
   // runs while a store is being allocated, when the previous store is still
   // pending, so trimming stops before it.
-  EXPECT_TRUE(detector->events().isTrimmable(EventId{kIterations - 2}));
-  EXPECT_FALSE(detector->events().isTrimmable(EventId{kIterations - 1}));
+  EXPECT_EQ(detector->events().status(EventId{kIterations - 2}), EventStatus::RETIRED);
+  EXPECT_EQ(detector->events().status(EventId{kIterations - 1}), EventStatus::ACTIVE);
 }
 
 TEST(RaceDetector, SingleWave_RetiredLdsEventsAreTrimmed) {

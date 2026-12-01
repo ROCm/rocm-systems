@@ -28,17 +28,10 @@ namespace rocjitsu::plugins::race_detector {
 /// that still participate in cross-wave checks move to a sparse side table,
 /// preserving their IDs and captured instructions until barrier retirement.
 ///
-/// An event is trimmable when it can never be accessed again:
-///   - RETIRED events (retired via retireEvent once every other wave has
-///     acquired them through a barrier).
-///   - WAVE_COMPLETE events without LDS intervals: non-LDS events, and LDS
-///     events that touch no LDS bytes, such as a tensor transfer that moves no
-///     data. These have left all per-wave and per-register lists and were never
-///     indexed for LDS checks; retireEvent is a no-op for them,
-///     so they don't need to wait for a barrier.
-///   - WAVE_COMPLETE LDS events with intervals are NOT trimmable until
-///     retired, because other waves still check them and retireEvent must still
-///     adjust byte counts.
+/// Completed wave-local operations and operations without an LDS footprint
+/// retire when their final counter obligation is satisfied. WAVE_COMPLETE
+/// entries carry LDS evidence for peer waves. Only RETIRED entries can be
+/// discarded when compacting the dense prefix.
 ///
 /// Trimming is attempted every kTrimAttemptInterval allocations. The
 /// trimmable prefix is scanned and erased only if it covers at least half
@@ -170,7 +163,7 @@ public:
     return EventId{id};
   }
 
-  /// Transition ACTIVE → WAVE_COMPLETE after every counter obligation is satisfied.
+  /// Retain completed evidence only while peer waves can still access it.
   void markComplete(EventId id) {
     assert(get(id).status == EventStatus::ACTIVE);
     assert(allWaitCountersSatisfied(id));
@@ -178,7 +171,9 @@ public:
     if (e.writeOrder.flat_lds_lanes) {
       supersededFlatBytes_.erase(id.value);
     }
-    e.status = e.ldsPublished ? EventStatus::RETIRED : EventStatus::WAVE_COMPLETE;
+    const bool retain_lds = !e.ldsPublished && isLdsInvolved(e.type) &&
+                            (!e.ldsIntervals.empty() || e.hasLdsSourceReads);
+    e.status = retain_lds ? EventStatus::WAVE_COMPLETE : EventStatus::RETIRED;
   }
 
   /// Hand an event whose LDS access is in flight off to other waves, at an LDS
@@ -349,7 +344,6 @@ public:
   }
   void markLdsPublished(EventId id) { get(id).ldsPublished = true; }
   EventStatus status(EventId id) const { return get(id).status; }
-  bool isTrimmable(EventId id) const { return isEntryTrimmable(get(id)); }
   uint64_t pc(EventId id) const { return instruction(id).pc(); }
   const InstructionSnapshot &instruction(EventId id) const { return get(id).instruction; }
   /// Packed loads can write fewer bytes in the last destination without
@@ -470,14 +464,6 @@ private:
   }
   EventInfo &get(EventId id) { return const_cast<EventInfo &>(std::as_const(*this).get(id)); }
 
-  static bool isEntryTrimmable(const EventInfo &e) {
-    if (e.status == EventStatus::RETIRED) {
-      return true;
-    }
-    return e.status == EventStatus::WAVE_COMPLETE &&
-           (isWaveLocal(e.type) || (e.ldsIntervals.empty() && !e.hasLdsSourceReads));
-  }
-
   void tryTrimEvents() {
     int trimCount = 0;
     int size = static_cast<int>(entries_.size());
@@ -490,7 +476,7 @@ private:
     }
 
     for (int i = 0; i < trimCount; ++i) {
-      if (!isEntryTrimmable(entries_[i])) {
+      if (entries_[i].status == EventStatus::WAVE_COMPLETE) {
         completed_lds_.emplace(base_offset_ + i, std::move(entries_[i]));
       }
     }
