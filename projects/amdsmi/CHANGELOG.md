@@ -163,6 +163,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed `MEM` and `DF` reporting `N/A` in `amd-smi static --clock` on Renoir and Cezanne APUs**.  
+  - When the live clock matches no DPM table entry, the driver appends it without an index; that line is no longer treated as a frequency level, so the table is reported with `CURRENT_LEVEL: N/A`. Builds with assertions enabled no longer abort.
+
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
 
