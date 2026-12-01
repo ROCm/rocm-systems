@@ -54,8 +54,8 @@ void AfterForkChild() { lttng_ust_after_fork_child(&fork_sigset); }
 // such as liblttng-ust-fork.so built against the same lttng-ust: calling them twice would
 // deadlock on lttng-ust's fork mutex. The library fork() resolves to is asked for the
 // lttng_ust_before_fork it sees (itself, then its dependencies). A wrapper linked against
-// another lttng-ust, such as a distribution's, sees that copy and hooks only it, so this
-// runtime's copy still needs the handlers; libc and other wrappers see none.
+// another lttng-ust copy sees that copy and hooks only it, so this runtime's copy still needs
+// the handlers; libc and other wrappers see none.
 bool ForkHooksAlreadyCalled() {
   Dl_info info{};
   void* fork_symbol = dlsym(RTLD_DEFAULT, "fork");

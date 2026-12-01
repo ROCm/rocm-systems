@@ -29,9 +29,11 @@ design and plan are in sdk-future-design (`proposals/api-tracing-hld.md`,
   `clone()` without `CLONE_VM` and resets the user, group and namespace contexts after `setuid` and
   `setns`; the handlers do not. They are registered when the runtime loads, so a process that forks
   before its first HIP call is covered. They are not registered with `ROCM_TRACE_DISABLE=1`, or
-  when `fork()` resolves to a wrapper that already calls this runtime's lttng-ust; a
-  `liblttng-ust-fork.so` linked against another lttng-ust, such as a distribution's, hooks only
-  that copy, so the handlers stay. The parent's `fork()` takes about 0.1 ms longer. The child
+  when `fork()` resolves to a wrapper that already calls this runtime's lttng-ust; a wrapper
+  linked against another lttng-ust copy hooks only that copy, so the handlers stay. Preloading a
+  distribution's `liblttng-ust-fork.so` is not supported: its unversioned `liblttng-ust` takes over
+  part of the runtime's lttng-ust calls when it is loaded first, and tracing does not work in that
+  process, fork or not. The parent's `fork()` takes about 0.1 ms longer. The child
   re-registers with lttng-ust before `fork()` returns in it: about 5 ms with no session and about
   140 ms while traced, the wait that records its first calls. A child that calls `exec` right away
   pays it too; `posix_spawn` and `vfork` do not run the handlers. `LTTNG_UST_REGISTER_TIMEOUT=0`
