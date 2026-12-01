@@ -1521,17 +1521,16 @@ ENV NCCL_DEBUG=WARN
             "CI-built librccl.so has embedded GPU kernels (%.1f MB)",
             rccl_lib.stat().st_size / 1e6,
         )
-        dockerfile.write_text(f"""\
-FROM {from_ref or base_image}
-COPY {libs}/ /tmp/rccl_ci/
-RUN set -e; \\
-    RCCL_REAL=$(readlink -f /opt/rocm/lib/librccl.so 2>/dev/null || \\
-                find /opt/rocm*/lib -name 'librccl.so.*.*' -not -type l 2>/dev/null | head -1); \\
-    cp /tmp/rccl_ci/librccl.so "$RCCL_REAL"; \\
-    DEP_DIR=$(dirname "$RCCL_REAL"); \\
-{bridge_dep}    rm -rf /tmp/rccl_ci
-ENV NCCL_DEBUG=WARN
-""")
+        # A library that carries its kernels needs no .kpack, but the base may
+        # keep its ROCm in pip wheels rather than under /opt/rocm (the Primus
+        # image does), so the targets are discovered, as for MaxText.
+        swap = _librccl_swap_snippet(
+            bridge=_soname_bridge_discovered(rccl_needed), kpack=False,
+        )
+        dockerfile.write_text(
+            f"FROM {from_ref or base_image}\n"
+            f"COPY {libs}/ /tmp/rccl_ci/\n{swap}\nENV NCCL_DEBUG=WARN\n"
+        )
 
     log.info("%s (RCCL %s), built on the nodes: %s", phase, rccl_lib, tag)
     return tag
