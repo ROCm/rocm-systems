@@ -103,6 +103,12 @@ class StandaloneTests(unittest.TestCase):
         )
         return result, results
 
+    @staticmethod
+    def read_test_output(results):
+        # CTest may compress embedded XML output; its execution log stays plain.
+        tag = (results / "Testing/TAG").read_text().splitlines()[0]
+        return (results / f"Testing/Temporary/LastTest_{tag}.log").read_text()
+
     def test_real_host_contracts_from_relocated_prefixes(self):
         for family, suite in (("runtime-api", "amdf-host"), ("ddi", "ddi-host")):
             with self.subTest(family=family):
@@ -374,9 +380,7 @@ target_compile_options(consumer PRIVATE -Wall -Wextra -Wpedantic -Werror)
         _, results = self.run_suite(
             "runtime-api", "amdf-host", success=False, RUNTIME_PREFIX=prefix
         )
-        self.assertIn(
-            "resolved outside selected image", (results / "junit.xml").read_text()
-        )
+        self.assertIn("resolved outside selected image", self.read_test_output(results))
 
     def test_valid_protocol_variations_reach_the_injected_failure(self):
         # Synthetic providers test the consumer's protocol decisions. Every
@@ -412,7 +416,7 @@ target_compile_options(consumer PRIVATE -Wall -Wextra -Wpedantic -Werror)
                 self.assertEqual(report.attrib["failures"], "1")
                 self.assertIn(
                     f"fixture: {operation} reached",
-                    (results / "junit.xml").read_text(),
+                    self.read_test_output(results),
                 )
 
     @unittest.skipIf(
@@ -424,9 +428,7 @@ target_compile_options(consumer PRIVATE -Wall -Wextra -Wpedantic -Werror)
         self.assertEqual(report.attrib["tests"], "1")
         self.assertEqual(report.attrib["failures"], "1")
         self.assertEqual(report.attrib["skipped"], "0")
-        self.assertIn(
-            "Required KFD access unavailable", (results / "junit.xml").read_text()
-        )
+        self.assertIn("Required KFD access unavailable", self.read_test_output(results))
 
 
 if __name__ == "__main__":
