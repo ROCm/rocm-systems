@@ -54,7 +54,9 @@ class InterruptSignalOverflowEventTest : public testing::Test {
   }
 
   // ROCr clears the mailbox of a signal without an event; event id 0 is a valid event.
-  static bool HasEvent(hsa_signal_t signal) { return Amd(signal)->event_mailbox_ptr != 0; }
+  static bool HasEvent(hsa_signal_t signal) {
+    return signal.handle != 0 && Amd(signal)->event_mailbox_ptr != 0;
+  }
 
   // The overflow event is only used with KFD event age, the same check ROCr makes.
   static bool KfdHasEventAge() {
