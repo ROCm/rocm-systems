@@ -180,6 +180,7 @@ LIB_HDRS := $(SRCDIR)/nccl_m2n.h \
             $(SRCDIR)/reshard_call_setup.h \
             $(SRCDIR)/staging_buffer.h \
             $(SRCDIR)/staging_primitives.cuh \
+            $(SRCDIR)/staging_memcpy.h \
             $(SRCDIR)/staging_types.h \
             $(SRCDIR)/reshard_internal.h \
             $(SRCDIR)/reshard_kernels.cuh

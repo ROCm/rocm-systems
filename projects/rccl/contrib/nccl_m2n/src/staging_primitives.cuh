@@ -42,6 +42,7 @@
 #define NCCL_STAGING_PRIMITIVES_CUH
 
 #include "staging_types.h"
+#include "staging_memcpy.h"
 
 // ============================================================================
 // Layer 1: PTX Memory Ordering Helpers
@@ -634,38 +635,6 @@ __device__ __forceinline__ void staging_fc_load_base(StagingRegion& region, Stag
 // resolving pointers (local staging, LSA-mapped remote staging, or user
 // buffer) before calling these functions.
 // ============================================================================
-
-// Alignment-aware memcpy: picks the widest safe vector width at runtime.
-__device__ __forceinline__ void staging_memcpy(char* dst, const char* src, size_t nbytes, int warp_group_threads,
-                                               int thread_in_group) {
-  uintptr_t align = (uintptr_t)src | (uintptr_t)dst;
-
-  if ((align & 0xF) == 0) {
-    size_t n16 = nbytes / 16;
-    uint4* d = (uint4*)dst;
-    const uint4* s = (const uint4*)src;
-    for (size_t p = (size_t)thread_in_group; p < n16; p += (size_t)warp_group_threads) {
-      d[p] = s[p];
-    }
-    for (size_t b = n16 * 16 + (size_t)thread_in_group; b < nbytes; b += (size_t)warp_group_threads) {
-      dst[b] = src[b];
-    }
-  } else if ((align & 0x3) == 0) {
-    size_t n4 = nbytes / 4;
-    uint32_t* d = (uint32_t*)dst;
-    const uint32_t* s = (const uint32_t*)src;
-    for (size_t p = (size_t)thread_in_group; p < n4; p += (size_t)warp_group_threads) {
-      d[p] = s[p];
-    }
-    for (size_t b = n4 * 4 + (size_t)thread_in_group; b < nbytes; b += (size_t)warp_group_threads) {
-      dst[b] = src[b];
-    }
-  } else {
-    for (size_t b = (size_t)thread_in_group; b < nbytes; b += (size_t)warp_group_threads) {
-      dst[b] = src[b];
-    }
-  }
-}
 
 // Copy mode enum
 enum StagingCopyMode {
