@@ -84,7 +84,7 @@ L2 cache accesses
 =================
 
 This section details the incoming requests to the L2 cache from the
-:doc:`vL1D <vector-l1-cache>` and other clients -- for instance, the
+:doc:`vL1D <vector-l1-cache>` and other clients, for instance, the
 :ref:`sL1D <desc-sL1D>` and :ref:`L1I <desc-l1i>` caches.
 
 .. tab-set::

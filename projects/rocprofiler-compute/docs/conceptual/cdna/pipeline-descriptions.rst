@@ -210,7 +210,7 @@ various AMD GPUs (including the CDNA line), see the
 .. code-block:: shell
    :caption: Partial snapshot of the AMD Matrix Instruction Calculator Tool
 
-    $ ./matrix_calculator.py –architecture cdna2 –instruction v_mfma_f32_4x4x1f32 –detail-instruction
+    $ ./matrix_calculator.py --architecture cdna2 --instruction v_mfma_f32_4x4x1f32 --detail-instruction
     Architecture: CDNA2
     Instruction: V_MFMA_F32_4X4X1F32
         Encoding: VOP3P-MAI

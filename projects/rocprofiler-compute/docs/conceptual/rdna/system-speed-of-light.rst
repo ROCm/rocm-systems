@@ -82,13 +82,13 @@ runs GL0 (TCP Cache) -> GL1 -> GL2 -> system memory via GCEA. Each level's
 ceiling is one peak transfer per cycle, scaled by instance count and
 ``$max_sclk``:
 
-* GL0 (TCP Cache): One 128-byte cacheline per cycle per CU --
+* GL0 (TCP Cache): One 128-byte cacheline per cycle per CU:
   ``$cu_per_gpu * 128 B/cycle * $max_sclk``
-* GL1: One 128-byte request per cycle per GL1C instance -- ``($cu_per_gpu / 8) * 128 B/cycle * $max_sclk``
-* GL2: One 128-byte request per cycle per L2 bank --
+* GL1: One 128-byte request per cycle per GL1C instance: ``($cu_per_gpu / 8) * 128 B/cycle * $max_sclk``
+* GL2: One 128-byte request per cycle per L2 bank:
   ``$total_l2_chan * 128 B/cycle * $max_sclk``
 * SQC (scalar data cache and instruction cache): One 64-byte Texture Cache (TC) request per
-  cycle per SQC instance -- ``$sqc_per_gpu * 64 B/cycle * $max_sclk``
+  cycle per SQC instance: ``$sqc_per_gpu * 64 B/cycle * $max_sclk``
 
 .. Note::
 
