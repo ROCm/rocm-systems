@@ -109,10 +109,10 @@ instruction units, and exceptions.
 
 Finite counter capacity also proves completion. For example, admitting a 64th
 operation to a six-bit counter forces the oldest of 63 outstanding operations in
-one ordered class to complete. The checker applies capacity constraints before reading source
-operands, including both counter domains for generic FLAT on RDNA1–4 and CDNA5.
-On CDNA1–4 it applies the generic FLAT constraints after resolving the requested
-domains. Counter-only operations count, but unordered younger operations
+one ordered class to complete. The checker applies capacity constraints before
+reading source operands, including both counter domains for generic FLAT. On
+CDNA1–4 the generic FLAT constraints apply only when EXEC is nonzero.
+Counter-only operations count, but unordered younger operations
 cannot establish FIFO completion of an older result. RDNA1 and RDNA2 GDS returns form
 their own ordered LGKM class. Scalar-memory results, GDS results on other
 targets, and legacy CDNA FLAT results require a zero wait.

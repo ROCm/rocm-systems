@@ -22,7 +22,7 @@ class Topology;
 
 namespace rocjitsu {
 
-class FabricEndpoint;
+class PeerMemoryFabric;
 
 /// @brief AMDGPU virtual machine modeling a complete SoC hierarchy.
 ///
@@ -43,7 +43,11 @@ public:
     SoC::Config soc;
   };
 
-  explicit VirtualMachine(const Config &config);
+  /// @brief Build the configured topology.
+  /// @param emit_error Destination for failure diagnostics.
+  /// @returns Null if a child configuration is rejected.
+  static std::unique_ptr<VirtualMachine> create(const Config &config,
+                                                util::DiagnosticEmitter emit_error = {});
   VirtualMachine(std::unique_ptr<SoC> soc, bool daemon_mode = false);
   VirtualMachine(std::vector<std::unique_ptr<SoC>> socs, std::vector<uint32_t> gpu_ids,
                  bool daemon_mode = false);
@@ -66,22 +70,27 @@ public:
   const Config &config() const { return config_; }
 
   SimulatedKfd *driver() { return driver_.get(); }
-  FabricEndpoint *fabric_endpoint() { return fabric_endpoint_; }
-  const FabricEndpoint *fabric_endpoint() const { return fabric_endpoint_; }
+  PeerMemoryFabric *peer_memory_fabric() { return peer_memory_fabric_; }
+  const PeerMemoryFabric *peer_memory_fabric() const { return peer_memory_fabric_; }
   const config::SystemPeerRouteProjection &peer_routes() const { return peer_routes_; }
 
   /// Copy the selected node's executable route projection before LoadedConfig
   /// and its global SystemGraph are released. This does not enable peer access.
-  void install_peer_routes(config::SystemPeerRouteProjection routes, simdojo::Topology &topology,
-                           simdojo::ExecMode mode);
+  /// Invalid cache domains emit a diagnostic and return failure.
+  [[nodiscard]] util::Result install_peer_routes(config::SystemPeerRouteProjection routes,
+                                                 simdojo::Topology &topology,
+                                                 simdojo::ExecMode mode,
+                                                 util::DiagnosticEmitter emit_error = {});
 
 private:
+  VirtualMachine();
+
   Config config_;
   SoC *soc_ = nullptr;
   std::vector<SoC *> socs_;
   std::unique_ptr<SimulatedKfd> driver_;
   config::SystemPeerRouteProjection peer_routes_;
-  FabricEndpoint *fabric_endpoint_ = nullptr;
+  PeerMemoryFabric *peer_memory_fabric_ = nullptr;
 };
 
 } // namespace rocjitsu

@@ -115,6 +115,7 @@ hipArrayDestroy
 hipArrayGetInfo
 hipArrayGetDescriptor
 hipArray3DGetDescriptor
+hipArrayGetPlane
 hipMallocArray
 hipMemAdvise
 hipMemAllocPitch
@@ -545,6 +546,7 @@ hipExtSetLoggingParams
 hipMemSetMemPool
 hipMemGetMemPool
 hipMipmappedArrayGetMemoryRequirements
+hipArrayGetMemoryRequirements
 hipKernelGetAttribute
 hipKernelSetAttribute
 hipKernelSetAttributeForDevice
