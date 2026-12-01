@@ -409,9 +409,16 @@ These rules cover how sentences read in documentation, code comments, docstrings
 - Keep the normal order of subject, verb, and object.
 - Put one point in each bullet, also inside note boxes in `.rst` files.
 - Join ideas with periods, commas, parentheses, or colons. Do not use em dashes or en dashes. Hyphens in compound words are fine.
-- Use `*` for multiplication in formulas, not `x` or the Unicode multiplication sign (`×`).
+- Use `*` to represent multiplication, not `x` or the Unicode multiplication sign (`×`).
 - Replace the Unicode ellipsis character (`…`) with three periods (`...`).
-- Apply trademark (™) and registered trademark (®) symbols to the **first** reader-visible prose instance of a trademarked term in each file. Leave all later instances in the same file bare. Do not add symbols inside code blocks, profiler output, metric names, meta keyword tags, link/reference titles, or organization names. The following terms require a trademark symbol on first use: AMD Instinct™, Infinity Fabric™, CDNA™, GCN™, Ryzen™, RDNA™, Radeon™. The following terms require a registered trademark symbol on first use: PCIe®. When a file uses a registered-trademark term, add a disclaimer at the end of the file: `.. rubric:: Disclaimer` followed by the appropriate notice (for example, `PCIe® is a registered trademark of PCI-SIG Corporation.`).
+- Trademark and registered trademark symbols:
+  - Apply ™ or ® to the **first** reader-visible prose instance of a trademarked term in each file. Leave all later instances bare.
+  - Do not add symbols inside code blocks, profiler output, metric names, meta keyword tags, link/reference titles, or organization names.
+  - Trademark terms: AMD Instinct™, Infinity Fabric™, CDNA™, GCN™, Ryzen™, RDNA™, Radeon™.
+  - Registered trademark terms: PCIe®.
+  - When a file uses a registered-trademark term, add a disclaimer at the end of the file: `.. rubric:: Disclaimer` followed by the appropriate notice (for example, `PCIe® is a registered trademark of PCI-SIG Corporation.`).
+- Copyright symbols (©) are allowed in code blocks and profiler output.
+- Math symbols (such as `≈`) are allowed inside `.. math::` directives.
 
 ### Examples
 
