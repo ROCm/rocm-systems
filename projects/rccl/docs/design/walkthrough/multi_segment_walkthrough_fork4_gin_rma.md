@@ -15,7 +15,7 @@ Fork 4 teaches the IB-MSEG RMA backend (`IbMsegRmaIbProxy`, in `src/transport/ne
 | `src/transport/net_ib_multiseg/seg_sym_mseg.h` (new) | Consensus record, status agreement and the gathers that build every rank's offset, VA and key table. |
 | `src/transport/net_ib_multiseg/seg_rma_mseg.h` (new) | Round and send-queue limits, the keep-or-free rule after a post, the handle tag and segment count. |
 | `src/transport/net_ib_multiseg/seg_rma_round_mseg.h` (new) | Per-peer round queues and the pump that posts one round at a time through plugin hooks. |
-| `src/transport/net_ib_multiseg/seg_wr_mseg.h` | Adds the chain builder `rcclIbSegWrIn` and `rcclIbSegAppendWrs` on top of fork 3's one-slice `rcclIbSegFillWr`; the RMA build and the host math tests use it. |
+| `src/transport/net_ib_multiseg/seg_wr_mseg.h` | Unchanged: the RMA build and the host math tests use fork 3's chain builder `rcclIbSegWrIn` and `rcclIbSegAppendWrs`, the one the P2P send uses. |
 | `src/transport/net_ib_multiseg/ib_multiseg_mseg.h` | Declares the `rcclRmaIbProxy*` entries, `rcclRmaReleaseSeqId` and the `rcclRmaIbProxySegStats` test hook. |
 | `src/transport/net_ib_multiseg/gin_mseg.h` | Adds `IbMsegGinIbCollComm::regRecords`. |
 | `src/transport/net_ib_multiseg/common_mseg.h` | Adds `IbMsegNetCommBase::isRma`. |
@@ -265,7 +265,7 @@ flowchart TD
 1. `rcclRmaRankOff` selects each side's own row of offsets from the symmetric table, so the local side splits on this rank's boundaries and the remote side on the peer's.
 2. `rcclRmaSegIndexOf` finds the first and last segment the transfer touches on each side. When `covered` is passed (a round), `rcclRmaRoundClampWindow` limits both windows to `maxWr`, because a partial round touches at most that many segments. A window larger than `maxWr`, or `maxWr` above `RCCL_RMA_MAX_DATA_WRS`, is `ncclInternalError`.
 3. The remote rkeys come from `rcclRmaRemoteRkey` for the QP's `remDevIdx`; the local lkeys come from each segment's MR on the QP's `devIndex`, and a missing local MR is `ncclInternalError`.
-4. Two `rcclIbSegTable`s keep the registration base (segment 0's VA) and point their offsets at the first touched segment, so offsets stay absolute. `seg_wr_mseg.h` `rcclIbSegAppendWrs`, which this fork adds, walks an `rcclIbSegCursor` (`seg_mseg.h`) over both tables. Each slice ends at the nearer of the local and remote boundary and at `RCCL_IB_SGE_MAX_BYTES` (`UINT32_MAX`), and becomes one WR with one SGE, one lkey and one rkey, filled by fork 3's `rcclIbSegFillWr` and linked to the previous WR.
+4. Two `rcclIbSegTable`s keep the registration base (segment 0's VA) and point their offsets at the first touched segment, so offsets stay absolute. `seg_wr_mseg.h` `rcclIbSegAppendWrs`, fork 3's chain builder that the P2P send shares, walks an `rcclIbSegCursor` (`seg_mseg.h`) over both tables. Each slice ends at the nearer of the local and remote boundary and at `RCCL_IB_SGE_MAX_BYTES` (`UINT32_MAX`), and becomes one WR with one SGE, one lkey and one rkey, filled by fork 3's `rcclIbSegFillWr` and linked to the previous WR.
 5. With `covered`, the chain stops at `maxWr` WRs or at the end of a table and reports the bytes it moves. Without it, a chain that runs past `maxWr` or past a table is an error.
 
 ## Posting an operation
@@ -587,7 +587,7 @@ Manual MPI command lines and the full validation set are in [how to run](../mult
 - A new rejection at registration: add it before `reconcile` in `rcclRmaIbProxyRegMrSymDmaBuf` and jump there with `ret` set; never return before `rcclIbSegSymExchange`.
 - How a segment is exported or classified (owner fd, page rounding, host detection): `rcclIbSegExportNext` and `rcclIbSegExportIsHost` in `seg_export_mseg.h`.
 - What the ranks exchange (another per-segment value): `rcclIbSegSymTable` and `rcclIbSegSymExchange` in `seg_sym_mseg.h`, plus the local arrays in `rcclRmaIbProxyRegMrSymDmaBuf`.
-- Slice rules (boundary cuts, maximum slice): `rcclIbSegCursorNext` in `seg_mseg.h`, and `rcclIbSegAppendWrs` and `rcclIbSegFillWr` in `seg_wr_mseg.h`, which fork 3's P2P send shares through `rcclIbSegFillWr`; key selection is in `rcclRmaBuildSegmentedWrs`.
+- Slice rules (boundary cuts, maximum slice): `rcclIbSegCursorNext` in `seg_mseg.h`, and `rcclIbSegAppendWrs` and `rcclIbSegFillWr` in `seg_wr_mseg.h`, which fork 3's P2P send shares; key selection is in `rcclRmaBuildSegmentedWrs`.
 - Queue order or when the next round posts: `rcclRmaRoundPump` and `rcclRmaRoundTailDone` in `seg_rma_round_mseg.h`, and the CQ loop in `IbMsegRmaIbProxyTest`.
 - Keep-or-free after a post: `rcclRmaCompletePostedRequest` in `seg_rma_mseg.h`, applied in `rcclRmaFinishPostedRequest`; the FAILED report is `rcclRmaIbProxyTestFailed`. Which requests a failed doorbell fails: `rcclRmaIbProxyFailBatch`, called from `IbMsegRmaIbProxyPostBatch`.
 - A new multi-segment data entry: add the body in `gin.cc`, declare it in `ib_multiseg_mseg.h`, install it in `rcclRmaIbProxyInstallMultiSeg`, and route one-segment handles through `rcclRmaIbProxyUseSingle`.

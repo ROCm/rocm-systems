@@ -62,7 +62,7 @@ flowchart TD
 
 Operations go through fork 4's rounds. Fork 6 must keep fork 4's round hooks and change only the build and post steps:
 
-- **Build.** The build hook emits slices with fork 4's `rcclIbSegAppendWrs` (`seg_wr_mseg.h`), built on the one-slice `rcclIbSegFillWr` that the P2P send shares, looks up device slots and keys by physical device, then splits any slice above `IbCastMaxPostSendBytes`. A round that runs out of WRs ends early and covers fewer bytes; a single chain that cannot fit is refused with `ncclInternalError`.
+- **Build.** The build hook emits slices with `rcclIbSegAppendWrs` (`seg_wr_mseg.h`), the chain builder the P2P send and RMA already share, looks up device slots and keys by physical device, and sets the builder's `maxWrBytes` to `IbCastMaxPostSendBytes` so no WR exceeds the per-WR cap. A round that runs out of WRs ends early and covers fewer bytes; a single chain that cannot fit is refused with `ncclInternalError`.
 - **IPut, IGet.** Each round posts at most `RCCL_RMA_MAX_DATA_WRS` data WRs and signals only its last WR; the request completes only after every round.
 - **IPutSignal.** The fetch-and-add on the segment holding the signal offset rides the last round.
 - **IFlush.** One loopback read of one byte of `flushSeg`, the first device segment, with the rkey of the slot holding the local device. A window that is all host memory posts nothing.

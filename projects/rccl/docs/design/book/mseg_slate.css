@@ -20,11 +20,15 @@ figure.slate-diagram figcaption .caption-number { font-weight: 600; color: var(-
   .bd-page-width, .bd-main, .bd-content, .bd-article-container, .bd-article { max-width: none !important; width: 100% !important; padding: 0 !important; margin: 0 !important; }
   body { font-size: 10pt; }
   h1 { break-before: page; font-size: 20pt; }
-  #jb-print-docs-body > h1 { break-before: avoid; font-size: 26pt; margin: 0.5in 0 0.3in; }
+  #jb-print-docs-body > h1 { break-before: avoid; margin: 0.5in 0 0.3in; }
   #jb-print-docs-body { break-after: page; }
   h1, h2, h3, h4 { break-inside: avoid; }
-  h2 { font-size: 14pt; break-after: avoid; }
-  h3, h4 { break-after: avoid; }
+  /* Chapters are h2 in the one-page build; each level must stay smaller than the one above. */
+  h2, .bd-article-container h2 { font-size: 18pt; font-weight: 600; break-after: avoid; }
+  h3 { font-size: 14pt; font-weight: 600; }
+  h4 { font-size: 12pt; font-weight: 600; }
+  h5, h6 { font-size: 10.5pt; font-weight: 600; }
+  h3, h4, h5, h6 { break-after: avoid; }
   figure.slate-diagram { break-inside: avoid; page-break-inside: avoid; }
   figure.slate-diagram img { max-height: 8.5in; width: auto; padding: 9px; border-radius: 10px; max-width: calc(100% - 18px); }
   figure.fig-landscape { page: wide; }

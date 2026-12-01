@@ -170,7 +170,7 @@ These files exist only in the fork. Design: [NET/IB P2P](multi_segment_netib_wir
 | `seg_reg_mseg.h` | `rcclIbSegWalkBytes`, `rcclIbSegWalk`, `rcclIbSegWalkBind` | one allocation for the per-segment address, length and offset arrays |
 | `seg_reg_mseg.h` | `IbMsegRegMrDmaBufMultiSeg` (declaration) | defined in `reg.cc` |
 | `seg_wr_mseg.h` | `rcclIbSegFillWr` | fill the WR and SGE for one slice of a local and a remote table |
-| `seg_wr_mseg.h` | `rcclIbSegWrIn`, `rcclIbSegAppendWrs` | fork 4: split one transfer into a chain of per-segment WRs through `rcclIbSegFillWr` |
+| `seg_wr_mseg.h` | `rcclIbSegWrIn`, `rcclIbSegAppendWrs` | the one chain builder for P2P and RMA: split a transfer into per-segment WRs through `rcclIbSegFillWr`, with keys from an array or a per-segment lookup, `wr_id`, a later-segment flag, an optional per-WR byte cap and an optional partial chain |
 
 ### `seg_p2p_mseg.h` and `seg_p2p.cc` (fork 3)
 
@@ -199,7 +199,7 @@ These files exist only in the fork. Design: [NET/IB P2P](multi_segment_netib_wir
 | `p2p_multiseg_mseg.h` | `rcclIbSendCtsRow`, `rcclIbRecvCtsRow`, `rcclIbCtsLayout` | CTS row and layout slot addressing |
 | `p2p_multiseg.cc` | `IbMsegMrForRange` | the MR covering a range on a device |
 | `p2p_multiseg.cc` | `rcclIbCtsRemoteLayout`, `IbMsegCtsRemoteMultiSeg`, `rcclIbBuildRemoteSegmentLayout` | read the receiver's layout from the CTS |
-| `p2p_multiseg.cc` | `rcclIbSegSendNextWr`, `rcclIbAppendSegmentedRequestWrs` | one cursor step and `rcclIbSegFillWr` per request per post |
+| `p2p_multiseg.cc` | `rcclIbSegSendNextWr`, `rcclIbAppendSegmentedRequestWrs` | one `rcclIbSegAppendWrs` call per request per post, plus the zero-length WR |
 | `p2p_multiseg.cc` | `rcclIbSegSendSizesWr`, `rcclIbAppendSegmentedTailWr` | sizes write and the signaled tail |
 | `p2p_multiseg.cc` | `rcclIbFillSendWrs`, `rcclIbSendSliceDone`, `rcclIbMultiSendNeedsSegmented` | sliced send: fill, completion and the decision to segment; the fill counts each post in `segStats` |
 | `p2p_multiseg.cc` | `rcclIbSendCommSegStats` | test hook: reads a send comm's segmented-post counters |
