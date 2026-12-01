@@ -12,15 +12,9 @@
 
 namespace dda::common {
 
-// Peer-phased schedule of the peer-major TDM push (groups = K of RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT, 0 < K < nRanks - 1).
-// The nRanks - 1 non-self offsets are dealt to `groups` groups: group g takes offsets g + 1, g + 1 + groups, ... one
-// after the other (its phases). Offset slots number the offsets group by group, so group g owns the slots
-// [ddaA2ATdmPhaseFirstSlot(g), + ddaA2ATdmPhases(g)) and gets as many blocksPerPeer push blocks (and drain blocks) as
-// it has phases: the grid and the work per block stay the default kernel's. Every rank derives the same schedule, and
-// each push block writes to one peer at a time, so a rank targets about `groups` peers at once and each destination
-// hears from about `groups` sources. The blocks of a group are not synchronized between phases: not a hard cap.
+// Peer-phased schedule: the nRanks - 1 peer offsets go to `groups` (= K) groups; group g takes g + 1, g + 1 + groups...
 
-// Phases (offsets) of group g.
+// Phases (offsets) of group g; it owns that many offset slots and sets of blocksPerPeer push and drain blocks.
 __host__ __device__ constexpr int ddaA2ATdmPhases(int nRanks, int groups, int g) {
   return (nRanks - 2 - g) / groups + 1;
 }
@@ -40,37 +34,21 @@ __host__ __device__ constexpr int ddaA2ATdmPhaseGroup(int nRanks, int groups, in
   return slot < bigSlots ? slot / (perGroup + 1) : extra + (slot - bigSlots) / perGroup;
 }
 
-// Offset that group g pushes in phase q.
+// Offset that group g pushes in phase q. A push block streams one peer at a time; groups do not sync between phases.
 __host__ __device__ constexpr int ddaA2ATdmPhaseOffset(int groups, int g, int q) {
   return g + 1 + q * groups;
 }
 
 #if TDM_SUPPORTED
-// Entry wait of the peer-phased push: rank `from` posted at least the launch's epoch in this block's slot (a later
-// piece of its may already be there). epochWaitPiece waits for epoch + 2 + piece, so piece 0 of epoch - 2 asks for the
-// epoch itself (unsigned wrap is exact); FabricGpuBarrier stays as it is.
+// Entry wait: `from` posted at least this launch's epoch in this slot. epochWaitPiece wants epoch + 2 + piece, so pass
+// epoch - 2u (exact wrap).
 __device__ __forceinline__ void ddaA2ATdmPhasedWaitEntry(FabricGpuBarrier& barrier, int from,
                                                          FabricGpuBarrier::FlagType epoch) {
   barrier.epochWaitPiece(barrier.epochFlagFrom(from), epoch - 2u, 0);
 }
 
-// The work of one block of the peer-phased push for rank selfRank: every argument but `groups` is the default kernel's
-// (ddaAllToAllFabricTdmPushPeer), and so are the grid (nRanks * blocksPerPeer push blocks, then drain * (nRanks - 1)
-// drain blocks), the tiles, the LDS windows, the scratch slots and the results. Needs drain > 0 and epoch flags.
-// - Blocks [0, blocksPerPeer) are the default kernel's group 0: own chunk to own scratch and back to recvbuff.
-// - Push block j of group g (ids = phases * blocksPerPeer blocks) plays identity j of each of the group's offsets in
-//   turn: its waves take UnrollPeers tiles from (j * warps + warp) * UnrollPeers on, stride ids * warps * UnrollPeers,
-//   cut into pieces as the default does. It posts every piece in its own flag slot, piece p of phase q as piece index
-//   q * pieces + p, so one slot carries all of its phases in increasing order and every value stays below the next
-//   launch's epoch (epochEnd gets span = maxPhases * pieces, so the next launch's epoch is epoch + span + 2).
-// - Entry: at start a push block posts the launch's epoch (the lowest value of the launch) to the source rank of every
-//   phase, then waits only for the peer of each phase to have posted it. A post never waits, so no rank waits for
-//   another rank's later phase. An entry and a piece that share a slot (2k = nRanks, or k + k' = nRanks across phases)
-//   stay ordered because every entry is posted before the block's first piece.
-// - Drain block i of group g (phases * drain blocks) follows the same phases, waiting for each identity's pieces in
-//   the source's push block slot (identities i, i + phases * drain, ...) and copying them out of this rank's scratch.
-// Deadlock-free with every block resident (as the default kernel): drain blocks only wait for piece posts, push blocks
-// only for entries, which every block posts before its first wait, and no push block waits for a drain block.
+// One block of the peer-phased push. Arguments, grid, tiles, LDS windows and scratch slots match
+// ddaAllToAllFabricTdmPushPeer. Needs drain > 0 and epoch flags.
 template <int TileBytes, int UnrollPeers>
 __device__ __forceinline__ void ddaA2ATdmPushPeerPhasedBody(uint8_t* const* __restrict__ peerScratch,
                                                             uint8_t* __restrict__ recvbuff,
@@ -86,7 +64,7 @@ __device__ __forceinline__ void ddaA2ATdmPushPeerPhasedBody(uint8_t* const* __re
 
   const size_t nTiles = (bytesPerRank + TileBytes - 1) / TileBytes;
   const unsigned pushBlocks = static_cast<unsigned>(nRanks * blocksPerPeer);
-  // Every value this launch posts is below epoch + 2 + maxPhases * pieces (group 0 has the most phases).
+  // Group 0 has the most phases. Every value this launch posts is at most epoch + 1 + span, below the next epoch.
   const unsigned span = static_cast<unsigned>(ddaA2ATdmPhases(nRanks, groups, 0)) * pieces;
 
   // Pieces of an identity whose waves stride over `stride` tiles, as the default kernel cuts them.
@@ -99,9 +77,11 @@ __device__ __forceinline__ void ddaA2ATdmPushPeerPhasedBody(uint8_t* const* __re
   };
   auto pieceBegin = [&](size_t first, size_t stride, size_t p) { return first + p * perPiece * stride; };
 
+  // Deadlock-free with every block resident: drain blocks wait only for pieces, push blocks only for entries, and
+  // every push block posts its entries before its first wait.
   const FabricGpuBarrier::FlagType epoch = barrier.epochBegin();
   if (blockIdx.x >= pushBlocks) {
-    // Drain block i of group g.
+    // Drain block i of group g follows its phases, copying identities i, i + phases * drain, ... out of own scratch.
     const unsigned idx = blockIdx.x - pushBlocks;
     const int g = ddaA2ATdmPhaseGroup(nRanks, groups, static_cast<int>(idx / drain));
     const int firstSlot = ddaA2ATdmPhaseFirstSlot(nRanks, groups, g);
@@ -156,7 +136,7 @@ __device__ __forceinline__ void ddaA2ATdmPushPeerPhasedBody(uint8_t* const* __re
       }
     }
   } else {
-    // Push block j of group g.
+    // Push block j of group g plays identity j per phase's peer in turn; phase q's piece p is index q * pieces + p.
     const unsigned t = blockIdx.x - static_cast<unsigned>(blocksPerPeer);
     const int g = ddaA2ATdmPhaseGroup(nRanks, groups, static_cast<int>(t / static_cast<unsigned>(blocksPerPeer)));
     const int firstSlot = ddaA2ATdmPhaseFirstSlot(nRanks, groups, g);
@@ -165,14 +145,14 @@ __device__ __forceinline__ void ddaA2ATdmPushPeerPhasedBody(uint8_t* const* __re
     const size_t stride = static_cast<size_t>(phases * blocksPerPeer) * warps * UnrollPeers;
     const size_t first = (j * warps + warp) * UnrollPeers;
     cutPieces(stride);
-    // Entries of every phase first: the launch's epoch, so a later piece in the same slot still raises the value.
+    // Every entry (the launch's epoch) goes out before the first piece, so a slot shared with a piece only rises.
     for (int q = 0; q < phases; ++q) {
       barrier.epochPost((selfRank - ddaA2ATdmPhaseOffset(groups, g, q) + nRanks) % nRanks, epoch);
     }
     const size_t selfOff = static_cast<size_t>(selfRank) * bytesPerRank;
     for (int q = 0; q < phases; ++q) {
       const int peer = (selfRank + ddaA2ATdmPhaseOffset(groups, g, q)) % nRanks;
-      // peer started this launch, so every earlier kernel's reads of its scratch are done.
+      // peer started this launch, so earlier kernels' reads of its scratch are done. Posts never wait on later phases.
       ddaA2ATdmPhasedWaitEntry(barrier, peer, epoch);
       uint8_t* const dst = peerScratch[peer] + selfOff;
       const uint8_t* const src = sendbuff + static_cast<size_t>(peer) * bytesPerRank;
@@ -190,8 +170,7 @@ __device__ __forceinline__ void ddaA2ATdmPushPeerPhasedBody(uint8_t* const* __re
 }
 #endif
 
-// Peer-phased peer-major TDM push (RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT): ddaAllToAllFabricTdmPushPeer's launch with
-// `groups` appended; see ddaA2ATdmPushPeerPhasedBody. All ranks must launch it with the same groups.
+// Peer-phased TDM push: ddaAllToAllFabricTdmPushPeer's launch plus `groups`, which must match on all ranks.
 template <int TileBytes, int UnrollPeers>
 __global__ void __launch_bounds__(kDdaA2ATdmMaxWarpsPerBlock* kDdaA2ATdmWave)
 ddaAllToAllFabricTdmPushPeerPhased(uint8_t* const* __restrict__ peerScratch, uint8_t* __restrict__ recvbuff,

@@ -44,8 +44,7 @@ RCCL_PARAM(DdaA2APushPeerPieces, "DDA_A2A_PUSH_PEER_PIECES", 0);
 // Dedicated drains copy received data from local scratch to recvbuff. All ranks must use the same value.
 // Forced to 0 with RCCL_DDA_A2A_PUSH_PEER_EPOCH=0 (see ddaAllToAllFabricPeerDrain).
 RCCL_PARAM(DdaA2APushPeerDrain, "DDA_A2A_PUSH_PEER_DRAIN", -1);
-// RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT: about how many destinations the peer-major TDM push writes to at a time (see
-// ddaAllToAllFabricTdmPeersInFlight). Negative (default -1): (nRanks - 1) / 2 on gfx1250; 0: all at once; K > 0: K.
+// RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT: about K peers at a time; -1 (default) = the gfx1250 default, 0 = off, K > 0 = K.
 // All ranks must use the same value.
 RCCL_PARAM(DdaA2ATdmPeersInFlight, "DDA_A2A_TDM_PEERS_IN_FLIGHT", -1);
 
@@ -121,18 +120,22 @@ static inline unsigned ddaAllToAllFabricPeerDrain(ncclComm* comm, bool tdm) {
   return drain;
 }
 
-// Destinations in flight K of the peer-major TDM push; 0 = the default kernel (all destinations at once).
-// RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT > 0 sets K, 0 turns the phased kernel off, and a negative value (default) takes
-// K = (nRanks - 1) / 2 on gfx1250 (half the peers, a ratio so it holds at every rank count) and 0 elsewhere.
-// The phased kernel runs only when 0 < K < nRanks - 1 and the call has drain blocks and epoch flags (it needs both).
-// Depends only on the CVAR, the arch, nRanks and the drain and flag choices, so every rank gets the same value.
+// The default K is half the ranks; below this floor (under 8 ranks) the default stays off.
+constexpr int64_t kA2ATdmDefaultMinPeersInFlight = 4;
+
+// K peers in flight of the peer-major TDM push, 0 = the default kernel. Default: nRanks / 2 on gfx1250 if K >= 4.
 static inline int ddaAllToAllFabricTdmPeersInFlight(ncclComm* comm, unsigned drain, bool epochFlags) {
   const int64_t nRanks = comm->nRanks;
+  // An explicit knob wins: 0 is off, K > 0 is K (no floor).
   int64_t k = rcclParamDdaA2ATdmPeersInFlight();
   if (k < 0) {
     const bool gfx1250 = comm->archName != nullptr && IsArchMatch(comm->archName, "gfx1250");
-    k = gfx1250 ? (nRanks - 1) / 2 : 0;
+    k = gfx1250 ? nRanks / 2 : 0;
+    if (k < kA2ATdmDefaultMinPeersInFlight) {
+      k = 0;
+    }
   }
+  // The phased kernel needs 0 < K < nRanks - 1, drain blocks and epoch flags; every input is equal on all ranks.
   if (k <= 0 || k >= nRanks - 1 || drain == 0 || !epochFlags) {
     return 0;
   }

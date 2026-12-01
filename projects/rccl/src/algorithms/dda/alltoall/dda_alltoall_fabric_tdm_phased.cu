@@ -26,8 +26,7 @@ constexpr int kPhasedUnrollPeers = kDdaA2ATdmWindowBytes / kPhasedTileBytes;
 
 } // namespace
 
-// Same once-per-device opt-in as ddaAllToAllFabricTdmPrepare in dda_alltoall_fabric.cu, for this kernel.
-// TODO: move this to ncclDdaFabricCommInit with that one, so it fails at init, not at launch.
+// ddaAllToAllFabricTdmPrepare's once-per-device opt-in for this kernel. TODO: move both to ncclDdaFabricCommInit.
 ncclResult_t ddaAllToAllFabricTdmPhasedPrepare() {
   static std::atomic<uint64_t> doneDevs{0};
   int dev = 0;

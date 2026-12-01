@@ -1751,8 +1751,8 @@ threshold table introduced for gfx1250.
           destination receives from about ``K`` sources at once. It applies only when
           ``K`` is below ``nRanks - 1`` and the push has dedicated drain blocks and
           epoch flags. All ranks must use the same value.
-      - | ``-1`` (or any negative value): ``K = (nRanks - 1) / 2`` on gfx1250, off
-          elsewhere (default).
+      - | ``-1`` (or any negative value): ``K = nRanks / 2`` on gfx1250 from 8 ranks
+          (``K >= 4``); off below 8 ranks and on other architectures (default).
         | ``0``: Off; push to every peer at once.
         | ``K`` (``K >= 1``): Push to about ``K`` peers at a time.
 

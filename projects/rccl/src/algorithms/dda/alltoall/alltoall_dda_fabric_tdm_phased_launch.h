@@ -17,15 +17,12 @@
 
 namespace dda::common {
 
-// Host side of the peer-phased peer-major TDM push (RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT). The kernel
-// ddaAllToAllFabricTdmPushPeerPhased lives in its own TU (dda_alltoall_fabric_tdm_phased.cu), so the TU of the
-// default TDM push keeps its device code; dda_alltoall_fabric.cu reaches it only through these two functions.
+// Host side of the peer-phased TDM push. Its kernel has its own TU, so the default TDM push's TU keeps its device code.
 
 // Opts the kernel into the full dynamic LDS once per device; ncclInvalidUsage when the device offers less.
 ncclResult_t ddaAllToAllFabricTdmPhasedPrepare();
 
-// Launches the kernel with ddaAllToAllFabricTdmPushPeer's launch (8 KiB tiles, two per wave window) and `groups`
-// destinations in flight. The caller checks the launch error.
+// Launches it with ddaAllToAllFabricTdmPushPeer's launch plus `groups`. The caller checks the launch error.
 void ddaAllToAllFabricTdmPhasedLaunch(dim3 grid, dim3 block, int smemBytes, cudaStream_t stream, hipEvent_t stopEvent,
                                       uint8_t* const* scratch, uint8_t* recvbuff, const uint8_t* sendbuff,
                                       size_t bytesPerRank, int selfRank, int nRanks, int blocksPerPeer,
