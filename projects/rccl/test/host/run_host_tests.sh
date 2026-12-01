@@ -30,7 +30,8 @@
 #                   test/test_nccl_device_c99.py (after
 #                   copy_nccl_device_headers),
 #                   test/test_makefile_depflags.py,
-#                   test/test_symk_peer_pointer_isa.py (needs hipify), and the
+#                   test/test_symk_peer_pointer_isa.py (needs hipify),
+#                   test/isa_counts/test_isa_counts.py, and the
 #                   tools/RcclReplayer host checks (make test)
 #   run             run the suite (timestamped log + JUnit XML). Always emits
 #                   llvm source-based coverage profiles (*.profraw) into
@@ -247,7 +248,10 @@ do_nccl_device_c99() {
 # RCCL_ISA_TEST_ALLOW_SKIP=1. The TDM guard skips without a TDM ROCm, as in CI.
 do_symk_peer_pointer_isa() {
   echo "==> Symmetric peer-pointer ISA guards (test/test_symk_peer_pointer_isa.py)"
-  RCCL_BUILD_DIR="$RCCL_BUILD_DIR" python3 "$RCCL_ROOT/test/test_symk_peer_pointer_isa.py" -v
+  local rc=0
+  RCCL_BUILD_DIR="$RCCL_BUILD_DIR" python3 "$RCCL_ROOT/test/test_symk_peer_pointer_isa.py" -v || rc=1
+  python3 "$RCCL_ROOT/test/isa_counts/test_isa_counts.py" -v || rc=1
+  return "$rc"
 }
 
 # Keep Makefile header tracking on -MM (NCCL PR #1806).

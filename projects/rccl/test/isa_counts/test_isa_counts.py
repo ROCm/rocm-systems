@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Tests of the kernel ISA counts library.
+
+AnalyzerTest, TdmAnalyzerTest and MetricsTest pin the asm parser on hand-written
+input and need no compiler. CI runs this in the `guards` phase of
+test/host/run_host_tests.sh.
+"""
+
+from __future__ import annotations
+
+import textwrap
+import unittest
+
+from asm_metrics import _spills, _wait_keep, analyze, analyze_tdm_deep_loop
+from asm_metrics import find_functions, function_name, kernel_metrics
+
+PROBE_KERNEL = "SymkPeerPointerProbe"
+
+
+class AnalyzerTest(unittest.TestCase):
+    """Pins analyze() on hand-written asm."""
+
+    GFX9 = textwrap.dedent("""\
+        SymkPeerPointerProbe:           ; @SymkPeerPointerProbe
+            global_load_dwordx2 v[0:1], v[2:3], off
+            s_waitcnt vmcnt(0)
+        .LBB0_1:                        ; =>This Inner Loop Header: Depth=1
+            global_load_dwordx2 v[4:5], v6, s[0:1] offset:96
+            s_waitcnt vmcnt(1)
+            global_store_dwordx4 v[0:1], v[8:11], off sc0 sc1
+            s_waitcnt vmcnt(0)
+            flat_load_dword v7, v[4:5]
+            s_cbranch_scc1 .LBB0_1
+        ; %bb.2:
+            s_waitcnt vmcnt(0)
+            s_endpgm
+        .Lfunc_end0:
+        """)
+
+    def test_gfx9_counts_in_loop_waits_that_retire_a_store(self):
+        r = analyze(self.GFX9, PROBE_KERNEL)
+        self.assertEqual(r["loops"], 1)
+        self.assertEqual(r["loop_stores"], 1)
+        self.assertEqual(len(r["loop_loads"]), 2)
+        # vmcnt(1) retires the back-edge store, vmcnt(0) the new one. The
+        # waits before and after the loop are not counted.
+        self.assertEqual(r["stall_waits"], ["s_waitcnt vmcnt(1)", "s_waitcnt vmcnt(0)"])
+        self.assertEqual(r["calls"], [])
+
+    def test_gfx9_wait_that_leaves_the_store_in_flight_is_not_a_stall(self):
+        asm = self.GFX9.replace("s_waitcnt vmcnt(1)", "s_waitcnt vmcnt(2)")
+        r = analyze(asm, PROBE_KERNEL)
+        self.assertEqual(r["stall_waits"], ["s_waitcnt vmcnt(0)"])
+
+    def test_gfx12_counts_in_loop_waits_for_in_loop_loads(self):
+        asm = textwrap.dedent("""\
+            SymkPeerPointerProbe:       ; @SymkPeerPointerProbe
+                global_load_b64 v[8:9], v0, s[20:21]
+            .LBB0_1:                    ; =>This Loop Header: Depth=1
+                s_wait_loadcnt 0x0
+                global_store_b128 v[2:3], v[42:45], off th:TH_STORE_NT
+            .LBB0_2:                    ;   Parent Loop BB0_1 Depth=1
+                                        ; =>  This Inner Loop Header: Depth=2
+                global_load_b64 v[2:3], v57, s[80:81] offset:96
+                s_wait_loadcnt_dscnt 0x0
+                s_swappc_b64 s[30:31], s[16:17]
+                s_cbranch_scc1 .LBB0_2
+            .Lfunc_end0:
+            """)
+        r = analyze(asm, PROBE_KERNEL)
+        self.assertEqual(r["loops"], 2)
+        self.assertEqual(r["loop_stores"], 1)
+        self.assertEqual(len(r["loop_loads"]), 1)
+        # The header wait only retires the load issued before the loop, so it
+        # costs the first iteration alone.
+        self.assertEqual(r["stall_waits"], ["s_wait_loadcnt_dscnt 0x0"])
+        self.assertEqual(len(r["calls"]), 1)
+
+    def test_gfx12_combined_wait_reads_loadcnt_from_bits_13_8(self):
+        asm = textwrap.dedent("""\
+            SymkPeerPointerProbe:       ; @SymkPeerPointerProbe
+                global_load_b64 v[8:9], v0, s[20:21]
+            .LBB0_1:                    ; =>This Inner Loop Header: Depth=1
+                global_load_b64 v[2:3], v57, s[80:81]
+                global_load_b64 v[4:5], v57, s[80:81] offset:8
+                s_wait_loadcnt_dscnt 0x201
+                s_wait_loadcnt_dscnt 0x100
+                s_wait_storecnt_dscnt 0x100
+                global_store_b128 v[2:3], v[42:45], off th:TH_STORE_NT
+                s_cbranch_scc1 .LBB0_1
+            .Lfunc_end0:
+            """)
+        r = analyze(asm, PROBE_KERNEL)
+        # loadcnt 2 retires only the load from before the loop, loadcnt 1 the
+        # first in-loop one. storecnt 1 leaves the back-edge store in flight.
+        self.assertEqual(r["stall_waits"], ["s_wait_loadcnt_dscnt 0x100"])
+
+    def test_gfx12_counts_in_loop_waits_that_retire_a_store(self):
+        asm = textwrap.dedent("""\
+            SymkPeerPointerProbe:       ; @SymkPeerPointerProbe
+            .LBB0_1:                    ; =>This Inner Loop Header: Depth=1
+                global_store_b128 v[2:3], v[10:13], off th:TH_STORE_NT
+                global_store_b128 v[2:3], v[14:17], off th:TH_STORE_NT
+                WAIT
+                s_cbranch_scc1 .LBB0_1
+            .Lfunc_end0:
+            """)
+        # Two stores and the one from the previous iteration are in flight.
+        stalls = ["s_wait_storecnt 0x2", "s_wait_storecnt_dscnt 0x1"]
+        for wait in stalls + ["s_wait_storecnt 0x3", "s_wait_storecnt_dscnt 0x300"]:
+            with self.subTest(wait=wait):
+                r = analyze(asm.replace("WAIT", wait), PROBE_KERNEL)
+                self.assertEqual(r["stall_waits"], [wait] if wait in stalls else [])
+
+    def test_wait_keep_decodes_simm16(self):
+        self.assertEqual(_wait_keep("s_wait_loadcnt_dscnt", "0x201", "loadcnt"), 2)
+        self.assertEqual(_wait_keep("s_wait_loadcnt_dscnt", "0x201", "dscnt"), 1)
+        self.assertEqual(_wait_keep("s_wait_storecnt_dscnt", "0x100", "dscnt"), 0)
+        self.assertIsNone(_wait_keep("s_wait_storecnt_dscnt", "0x100", "loadcnt"))
+        self.assertEqual(_wait_keep("s_wait_loadcnt", "0x3", "loadcnt"), 3)
+        self.assertIsNone(_wait_keep("s_wait_loadcnt", "0x0", "dscnt"))
+        self.assertIsNone(_wait_keep("s_waitcnt", "vmcnt(0)", "loadcnt"))
+
+    def test_missing_symbol(self):
+        self.assertIsNone(analyze(self.GFX9, "SomethingElse"))
+
+
+class TdmAnalyzerTest(unittest.TestCase):
+    """Pins analyze_tdm_deep_loop() on hand-written gfx12 asm."""
+
+    # Work loop BB0_1 > deep loop BB0_2 (reads LDS) > tile-load loop BB0_3
+    # (TDM). BB0_4 reads LDS without TDM and stays out of the deep loop.
+    ASM = textwrap.dedent("""\
+        SymkTdmProbe_TmaLD_avg_f32:     ; @SymkTdmProbe_TmaLD_avg_f32
+            ds_load_b128 v[0:3], v9
+            s_wait_dscnt 0x0
+        .LBB0_1:                        ; =>This Loop Header: Depth=1
+            s_wait_kmcnt 0x0
+        .LBB0_2:                        ;   Parent Loop BB0_1 Depth=1
+                                        ; =>  This Loop Header: Depth=2
+            ds_load_b128 v[4:7], v9
+            ds_load_b128 v[8:11], v9 offset:512
+            s_wait_dscnt 0x1
+            s_wait_dscnt 0x0
+        .LBB0_3:                        ;   Parent Loop BB0_1 Depth=1
+                                        ;     Parent Loop BB0_2 Depth=2
+                                        ; =>    This Inner Loop Header: Depth=3
+            tensor_load_to_lds s[12:15], s[16:23]
+            s_cbranch_execnz .LBB0_3
+        ; %bb.4:                        ;   in Loop: Header=BB0_2 Depth=2
+            ds_load_b128 v[4:7], v9
+            s_wait_dscnt 0x0
+            ds_load_b128 v[4:7], v9 offset:512
+            s_wait_loadcnt_dscnt 0x100
+            scratch_load_b32 v1, off, off offset:4
+            ds_store_b128 v9, v[4:7]
+            ds_load_b128 v[4:7], v9 offset:1024
+            s_wait_dscnt 0x1
+            s_wait_dscnt 0x0
+            s_cbranch_scc1 .LBB0_2
+        ; %bb.5:                        ;   in Loop: Header=BB0_1 Depth=1
+            s_cbranch_scc1 .LBB0_1
+        .LBB0_4:                        ; =>This Inner Loop Header: Depth=1
+            ds_load_b128 v[4:7], v9
+            s_wait_dscnt 0x0
+            s_cbranch_scc1 .LBB0_4
+        .Lfunc_end0:
+        ; TotalNumSgprs: 107
+        ; NumVgprs: 123
+        ; ScratchSize: 20
+        ; Occupancy: 8
+        """)
+    KERNEL = "SymkTdmProbe_TmaLD_avg_f32"
+
+    def test_deep_loop_counts(self):
+        r = analyze_tdm_deep_loop(self.ASM, self.KERNEL)
+        # BB0_2 and BB0_3: not the work loop, not the non-TDM loop BB0_4.
+        self.assertEqual(r["region_loops"], 2)
+        self.assertEqual((r["tdm_loads"], r["tdm_loads_all"]), (1, 1))
+        self.assertEqual((r["lds_reads"], r["dscnt_waits"]), (5, 6))
+        # The first pair overlaps. Each later read is waited for alone; a store
+        # ahead of the last one is not a read in flight.
+        self.assertEqual((r["serialized"], r["drain_waits"]), (3, 4))
+        # Waiting for the first pair at once serializes it too.
+        asm = self.ASM.replace("    s_wait_dscnt 0x1\n", "", 1)
+        r = analyze_tdm_deep_loop(asm, self.KERNEL)
+        self.assertEqual((r["serialized"], r["drain_waits"]), (5, 4))
+        self.assertEqual(r["loop_scratch"], 1)
+        resources = (r["vgpr"], r["sgpr"], r["occupancy"], r["scratch"])
+        self.assertEqual(resources, (123, 107, 8, 20))
+        self.assertIsNone(analyze_tdm_deep_loop(self.ASM, "SomethingElse"))
+
+    def test_no_tdm_means_no_deep_loop(self):
+        asm = self.ASM.replace("tensor_load_to_lds", "s_nop 0 ;")
+        r = analyze_tdm_deep_loop(asm, self.KERNEL)
+        self.assertEqual((r["region_loops"], r["lds_reads"]), (0, 0))
+
+
+KERNEL_SYM = "_Z30ncclSymkDevKernel_AllGather_LL21ncclSymkDevWorkArgs4K"
+METRICS_ASM = textwrap.dedent(f"""\
+        .type	{KERNEL_SYM},@function
+    {KERNEL_SYM}:  ; @{KERNEL_SYM}
+        s_load_dwordx2 s[0:1], s[4:5], 0x0
+        ds_write_b32 v0, v1
+    .LBB0_1:                        ; =>This Inner Loop Header: Depth=1
+        s_load_dword s2, s[0:1], 0x8
+        ds_read_b32 v2, v0
+        global_load_dwordx4 v[4:7], v3, s[0:1]
+        STORES
+        s_cbranch_scc1 .LBB0_1
+    .Lfunc_end0:
+    ; TotalNumSgprs: 24
+    ; NumVgprs: 40
+    ; ScratchSize: 0
+    ; Occupancy: 8
+        .type	other,@function
+    amdhsa.kernels:
+      - .name:           {KERNEL_SYM}
+        .sgpr_spill_count: 2
+        .vgpr_spill_count: 0
+    """)
+
+
+class MetricsTest(unittest.TestCase):
+    """Pins kernel_metrics() and the kernel lookup on hand-written asm."""
+
+    def test_metrics(self):
+        store = "    global_store_dwordx4 v[8:9], v[4:7], off\n"
+        asm = METRICS_ASM.replace("    STORES\n", store * 8)
+        m, evidence = kernel_metrics(asm, KERNEL_SYM)
+        expect = dict(
+            loops=1, smem_loads=2, loop_smem_loads=1, lds_stores=1, lds_loads=1
+        )
+        expect.update(loop_lds_stores=0, loop_vmem_stores=8, store_loops=1, calls=0)
+        expect.update(
+            store_loop_max_vmem_loads=1, loop_store_drain_waits=0, tdm_loads=0
+        )
+        expect.update(vgpr=40, sgpr=24, occupancy=8, vgpr_spill=0, sgpr_spill=2)
+        self.assertEqual({k: m[k] for k in expect}, expect)
+        self.assertEqual(
+            evidence["store_loop_max_vmem_loads"], ["BB0_1: 8 stores, 1 loads"]
+        )
+        m, _ = kernel_metrics(asm.replace(store, "", 1), KERNEL_SYM)
+        self.assertEqual((m["store_loops"], m["store_loop_max_vmem_loads"]), (0, 0))
+        self.assertEqual(kernel_metrics(asm, "absent"), (None, None))
+
+    def test_spills_come_from_the_kernel_entry(self):
+        asm = "\n  - .name:           other\n    .vgpr_spill_count: 9\n"
+        asm += "  - .name:           k\n    .sgpr_spill_count: 3\n"
+        asm += "    .vgpr_spill_count: 0\n"
+        self.assertEqual(_spills(asm, "k"), (0, 3))
+        self.assertIsNone(_spills(asm, "missing"))
+
+    def test_find_functions_by_name_or_glob(self):
+        self.assertEqual(function_name(KERNEL_SYM), "ncclSymkDevKernel_AllGather_LL")
+        self.assertEqual(function_name("SymkPeerPointerProbe"), "SymkPeerPointerProbe")
+        found = {"ncclSymkDevKernel_AllGather_LL": KERNEL_SYM}
+        self.assertEqual(
+            find_functions(METRICS_ASM, "ncclSymkDevKernel_AllGather_LL"), found
+        )
+        self.assertEqual(find_functions(METRICS_ASM, "*_All*"), found)
+        self.assertEqual(find_functions(METRICS_ASM, "ncclSymkDevKernel_AllGather"), {})
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
