@@ -9013,6 +9013,57 @@ TEST(Gfx1250CvtFp8Test, E5M3ClampSelectsUnsignedFp8Format) {
   EXPECT_TRUE(cu->execute_instruction(sr_f16_inst.get(), *wf).succeeded());
   EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0xDE38BEEFu);
 
+  // Decode independently of the simulator's FP8 helper. An E5M3 exponent
+  // field of zero represents denormals, and only 0xff represents NaN.
+  auto finite = [](uint32_t byte) {
+    const auto exponent = int(byte >> 3);
+    const auto mantissa = byte & 7;
+    return exponent == 0 ? std::ldexp(float(mantissa), -17)
+                         : std::ldexp(float(8 + mantissa), exponent - 18);
+  };
+  for (uint32_t selector = 0; selector < 4; ++selector) {
+    const uint32_t words[] = {0xd5ec8001U | (selector << 10), 0x00000100U};
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words));
+    ASSERT_NE(inst, nullptr);
+    for (uint32_t byte = 0; byte < 256; ++byte) {
+      SCOPED_TRACE(testing::Message() << "selector=" << selector << " byte=" << byte);
+      const uint32_t shift = selector * 8;
+      cu->write_vgpr(vb, 0, (0x12345678U & ~(0xffu << shift)) | (byte << shift));
+      ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+      const auto got = std::bit_cast<float>(cu->read_vgpr(vb + 1, 0));
+      if (byte == 255)
+        EXPECT_TRUE(std::isnan(got));
+      else
+        EXPECT_EQ(got, finite(byte));
+    }
+  }
+  constexpr uint32_t pack_codes[] = {0x00, 0x01, 0x07, 0x08, 0x40, 0x78, 0x80, 0xc0, 0xfe};
+  for (const auto a : pack_codes) {
+    for (const auto b : pack_codes) {
+      SCOPED_TRACE(testing::Message() << "a=" << a << " b=" << b);
+      cu->write_sgpr(sb + 5, std::bit_cast<uint32_t>(finite(a)));
+      cu->write_sgpr(sb + 6, std::bit_cast<uint32_t>(finite(b)));
+      cu->write_vgpr(vb + 2, 0, 0xa5a5a5a5U);
+      ASSERT_TRUE(cu->execute_instruction(pack_lo_inst.get(), *wf).succeeded());
+      EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0xa5a50000U | (b << 8) | a);
+      cu->write_vgpr(vb + 2, 0, 0xa5a5a5a5U);
+      ASSERT_TRUE(cu->execute_instruction(pack_hi_inst.get(), *wf).succeeded());
+      EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0x0000a5a5U | (b << 24) | (a << 16));
+    }
+  }
+  for (uint32_t byte = 0; byte < 255; ++byte) {
+    SCOPED_TRACE(byte);
+    cu->write_sgpr(sb + 5, std::bit_cast<uint32_t>(finite(byte)));
+    cu->write_sgpr(sb + 6, 0x1234 + byte);
+    cu->write_vgpr(vb + 2, 0, 0xdeadbeefU);
+    ASSERT_TRUE(cu->execute_instruction(sr_inst.get(), *wf).succeeded());
+    EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0xde00beefU | (byte << 16));
+    cu->write_sgpr(sb + 6, 0);
+    cu->write_vgpr(vb + 2, 0, 0);
+    ASSERT_TRUE(cu->execute_instruction(pack_lo_inst.get(), *wf).succeeded());
+    EXPECT_EQ(cu->read_vgpr(vb + 2, 0), byte);
+  }
+
   if (!wf->is_halted()) {
     wf->halt();
   }
