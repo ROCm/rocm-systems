@@ -91,9 +91,8 @@ repos:
     -   id: amdsmi-build-script-tests
         name: amd-smi build script tests
         description: >-
-            Test tests/amdsmi_build/run_amdsmi_build.py: OS profile detection, package
-            location, the --skip-verify install and the CI summary.
-        entry: python3 -B projects/amdsmi/tests/amdsmi_build/test_run_amdsmi_build.py
+            Run every test in tests/amdsmi_build (run_amdsmi_build.py and its helpers).
+        entry: python3 -B -m unittest discover -s projects/amdsmi/tests/amdsmi_build
         language: system
         pass_filenames: false
         files: ^projects/amdsmi/tests/amdsmi_build/
