@@ -362,6 +362,77 @@ TEST(Gfx1250SimulationTest, SLoadB32DoesNotScaleImmediateOffset) {
   EXPECT_EQ(sim.snapshot->snapshots().front().sgpr(4), kExpected);
 }
 
+TEST(Gfx1250SimulationTest, ScalarLoadsCheckWidthsOffsetsAndExtension) {
+  using namespace rocjitsu::amdhsa;
+  struct LoadCase {
+    uint16_t opcode;
+    uint8_t destination;
+    uint32_t offset;
+    uint32_t words;
+    uint32_t narrow_expected;
+  };
+  constexpr LoadCase kLoads[] = {
+      {cdna5::kSLoadB32Smem, 4, 0, 1, 0},
+      {cdna5::kSLoadB64Smem, 6, 4, 2, 0},
+      {cdna5::kSLoadB96Smem, 8, 12, 3, 0},
+      {cdna5::kSLoadB128Smem, 12, 24, 4, 0},
+      {cdna5::kSLoadB256Smem, 16, 40, 8, 0},
+      {cdna5::kSLoadB512Smem, 32, 72, 16, 0},
+      {cdna5::kSLoadI8Smem, 48, 136, 0, 0xffffff81},
+      {cdna5::kSLoadU8Smem, 49, 137, 0, 0xfe},
+      {cdna5::kSLoadI16Smem, 50, 138, 0, 0xffff8001},
+      {cdna5::kSLoadU16Smem, 51, 140, 0, 0xcafe},
+  };
+  std::array<uint8_t, 160> input{};
+  for (uint32_t byte = 0; byte < input.size(); ++byte) {
+    input[byte] = static_cast<uint8_t>(3 + 37 * byte);
+  }
+  const std::array<uint8_t, 6> narrow_bytes{0x81, 0xfe, 0x01, 0x80, 0xfe, 0xca};
+  std::ranges::copy(narrow_bytes, input.begin() + 136);
+  auto word_at = [&](uint32_t offset) {
+    return uint32_t(input[offset]) | (uint32_t(input[offset + 1]) << 8) |
+           (uint32_t(input[offset + 2]) << 16) | (uint32_t(input[offset + 3]) << 24);
+  };
+
+  std::vector<uint32_t> code;
+  for (const auto &load : kLoads) {
+    append_instruction(code,
+                       cdna5::build_smem(load.opcode, {.sbase = 0,
+                                                       .sdata = load.destination,
+                                                       .ioffset = load.offset,
+                                                       .scale_offset = 1,
+                                                       .soffset = amdgpu::kModernNullSelector}));
+  }
+  append_instruction(code, S_WAIT_KMCNT_0_GFX12);
+  append_instruction(code, S_ENDPGM_GFX12);
+
+  constexpr uint64_t kData = 0x400000;
+  uint32_t properties = 0;
+  RJ_AMDHSA_BITS_SET(properties, KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR, 1);
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  for (uint32_t offset = 0; offset < input.size(); offset += sizeof(uint32_t)) {
+    write_global_u32(*sim.memory, kData + offset, word_at(offset));
+  }
+  const auto kernel_object = sim.write_kernel(0x10000, code.data(), code.size(), 104, 32, 2, false,
+                                              false, false, properties, input.size());
+  test::AqlQueue queue(sim.memory, sim.cp());
+  queue.dispatch(kernel_object, 32, 32, kData);
+  step_until_halted(*sim.engine, *sim.cu());
+
+  ASSERT_EQ(sim.snapshot->snapshots().size(), 1u);
+  const auto &wave = sim.snapshot->snapshots().front();
+  for (const auto &load : kLoads) {
+    SCOPED_TRACE(load.offset);
+    if (load.words == 0) {
+      EXPECT_EQ(wave.sgpr(load.destination), load.narrow_expected);
+    }
+    for (uint32_t word = 0; word < load.words; ++word) {
+      EXPECT_EQ(wave.sgpr(load.destination + word), word_at(load.offset + 4 * word));
+    }
+  }
+}
+
 TEST(Gfx1250SimulationTest, SLoadB32WritesVccHalves) {
   using namespace rocjitsu::amdhsa;
 
