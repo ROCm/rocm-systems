@@ -21,8 +21,8 @@ described in [Concurrency and isolation](kernel_replay_concurrency_and_isolation
 
 This is the kernel replay **callback tracing API**. An earlier experimental counting-service
 prototype is not the current contract: there is no dedicated configure function, no pass-count
-environment variable, and no dirty-page hashing. Snapshot and restore are a full in-memory copy.
-Host-side and/or device-side hashing of dirty regions is expected in a future version.
+environment variable. The snapshot is a full copy kept in device memory, with pinned host memory
+for what does not fit, and restores between passes copy back only what the kernel changed.
 
 ## How it fits together
 
@@ -72,8 +72,8 @@ the snapshot, and the isolation rules that how-to links to.
   agent-scoped snapshots, the async completion handler drain, the bounded-wait and abort convention,
   and what is deliberately left un-isolated.
 - **[Memory snapshot and restore](kernel_replay_memory_snapshot.md)** — what is captured and what is
-  excluded, the full in-memory copy (no dirty-page hashing), module-scope `__device__` variable
-  capture, the decline-rather-than-corrupt failure policy, HIP graph behavior, and planned hashing.
+  excluded, where the snapshot is kept, changed-tile restores, module-scope `__device__` variable
+  capture, the decline-rather-than-corrupt failure policy, and HIP graph behavior.
 - **[Performance assessment](kernel_replay_performance.md)** — what replay costs and why: the
   per-dispatch snapshot cost model, the range the regression tests actually cover, the specific
   performance problems visible in the implementation, and how the cost behaves as device capacity
