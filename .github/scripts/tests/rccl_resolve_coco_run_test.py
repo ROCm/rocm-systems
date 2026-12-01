@@ -66,8 +66,19 @@ class BaselinePinWiringTest(unittest.TestCase):
         """A trusted run that lost its App id must still fail at the checkout."""
         text = self.ACTION.read_text(encoding="utf-8")
         fork = "inputs.client-id == '' && github.event.pull_request.head.repo.fork == true"
-        self.assertIn("if: ${{ !(" + fork + ") }}", text)
-        self.assertIn("NO_HARNESS_CHECKOUT: ${{ " + fork + " }}", text)
+        # One step decides, from the caller's flag or this fork condition.
+        self.assertEqual(text.count(fork), 1)
+        self.assertIn(
+            "SKIP: ${{ inputs.skip_harness_checkout == 'true' || (" + fork + ") }}", text
+        )
+        self.assertIn("if: ${{ steps.harness.outputs.skip != 'true' }}", text)
+        self.assertIn("if: ${{ steps.harness.outputs.skip == 'true' }}", text)
+        self.assertIn("NO_HARNESS_CHECKOUT: ${{ steps.harness.outputs.skip }}", text)
+
+    def test_only_the_fork_workflow_skips_the_harness_by_flag(self):
+        for path in self.WORKFLOWS.glob("*.yml"):
+            flagged = "skip_harness_checkout: 'true'" in path.read_text(encoding="utf-8")
+            self.assertEqual(flagged, path.name == "rccl-coco-pr-fork.yml", path.name)
 
     def test_the_pr_workflow_requires_the_pin(self):
         """Only PR runs pin the baseline, so only this workflow needs to require it."""
