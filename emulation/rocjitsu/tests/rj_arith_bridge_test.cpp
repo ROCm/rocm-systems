@@ -16078,17 +16078,21 @@ TEST(ArithBridgeTest, Cdna4LiteralTernaryFrexp64AndMinmax3Omod) {
         EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x7fc00123U);
       }
 
-      f.wave->set_mode_raw(0x200U); // Flush subnormal src0
-      f.cu->write_vgpr(f.base(), 0, 0x00000001U);
-      f.cu->write_vgpr(f.base() + 1, 0, 0x40000000U);
+      f.cu->write_vgpr(f.base(), 0, 0x00400000U);     // 2^-127 (subnormal)
+      f.cu->write_vgpr(f.base() + 1, 0, 0x40800000U); // 4.0f
       const uint32_t fmaak[] = {
-          cdna4::build_vop2(cdna4::kVFmaakF32Vop2, {.src0 = 256, .vsrc1 = 1, .vdst = 2})[0],
-          0xbfc00000U};
+          cdna4::build_vop2(cdna4::kVFmaakF32Vop2, {.src0 = 256, .vsrc1 = 1, .vdst = 2})[0], 0U};
       inst = f.decoder->decode_window(fmaak);
       ASSERT_TRUE(inst.succeeded());
+      f.wave->set_mode_raw(0x200U); // Flush subnormal src0 -> 0.0f
+      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
+      if (!mode3 && semantics != ArithmeticSemantics::Loose) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0U);
+      }
+      f.wave->set_mode_raw(0x2f0U); // Preserve subnormal src0 -> 2^-125 (0x01000000)
       EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
       if (!mode3) {
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0xbfc00000U);
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x01000000U);
       }
     }
 
