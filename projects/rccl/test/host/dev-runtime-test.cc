@@ -2021,6 +2021,31 @@ TEST_F(SymTeamDestroyAllTest, MixedList_FreesEveryTeamWithoutDriverCalls) {
 
 
 // ---------------------------------------------------------------------------
+// ncclDevrWinRegEnabled is what every per-capability gate asks; the CFT and
+// ncclPutSignal suites fake it, so the real mapping is pinned here. GIN_ONLY keeps
+// only GIN, whatever it is combined with; any other flags keep every capability.
+
+TEST(DevrWinRegEnabledTest, GinOnly_EnablesOnlyGin) {
+  const struct {
+    ncclDevrRegisterCapability capability;
+    const char* name;
+  } caps[] = {{ncclDevrRegisterGin, "Gin"},
+              {ncclDevrRegisterLsa, "Lsa"},
+              {ncclDevrRegisterCft, "Cft"},
+              {ncclDevrRegisterRma, "Rma"}};
+  for (const int winFlags : {NCCL_WIN_DEFAULT, NCCL_WIN_COLL_SYMMETRIC, NCCL_WIN_CFT_COUNTED, NCCL_WIN_GIN_ONLY,
+                             NCCL_WIN_GIN_ONLY | NCCL_WIN_CFT_COUNTED}) {
+    const bool ginOnly = (winFlags & NCCL_WIN_GIN_ONLY) != 0;
+    for (const auto& cap : caps) {
+      const bool expected = !ginOnly || cap.capability == ncclDevrRegisterGin;
+      EXPECT_EQ(ncclDevrWinRegEnabled(winFlags, cap.capability), expected)
+          << "winFlags=0x" << std::hex << winFlags << " capability=" << cap.name;
+    }
+  }
+}
+
+
+// ---------------------------------------------------------------------------
 // symMemoryRegisterGin publishes memory to the GIN layer. It splits on whether
 // any rank contributed a CPU-backed segment: without one the whole allocation
 // registers as a single device window; with one it takes the elastic path,
@@ -2549,9 +2574,9 @@ TEST_F(SymMemoryRegisterRmaTest, GinOnlyWindow_SkipsConnectAndRegister) {
 // symMemoryUnregister: a GIN-only window took no RMA MR, so even with the proxy up
 // and a non-null rmaHostWins[0] it releases nothing; an ordinary window releases it.
 TEST_F(SymMemoryRegisterRmaTest, Unregister_GinOnlyWindow_SkipsRmaDeregister) {
+  comm->devrState.rmaProxyEnabled = true;
   for (const bool ginOnly : {true, false}) {
     SCOPED_TRACE(ginOnly ? "GIN-only window" : "ordinary window");
-    comm->devrState.rmaProxyEnabled = true;
     mem.winFlags = ginOnly ? NCCL_WIN_GIN_ONLY : NCCL_WIN_DEFAULT;
     mem.rmaHostWins[0] = reinterpret_cast<void*>(0x1);
     ScopedHook rmaDereg(g_devrRmaProxyDeregister, [](ncclComm*, void*[]) { return ncclSuccess; });
@@ -2610,9 +2635,9 @@ protected:
   // hook to populate what the function then reads back. 2.31 appended
   // hostCftMode and 2.32 added registerMask and candidateRegistryId, all of
   // which every rank must agree on (or, for the registry id, which only gates
-  // reuse). They are filled with what this rank itself reports: a
-  // value-initialised comm's hostCftMode, winFlags=0's register mask, and "no
-  // existing registration".
+  // reuse). GatherReporting fills them with this comm's hostCftMode, the
+  // register mask of each rank's winFlags (0 unless the test gives them), and
+  // "no existing registration".
   struct GatheredSegmentInfo {
     int numSegments;
     bool hasSysmemSegment;
@@ -6343,26 +6368,39 @@ TEST_F(DevicePointerAccessorTest, MultimemWithNvls_OffsetsFromMulticastBase) {
   EXPECT_EQ(out, reinterpret_cast<void*>(0x700000 + win.bigOffset + 0x40));
 }
 
-// ncclDevrWinRegEnabled is what every per-capability gate asks; the CFT and
-// ncclPutSignal suites fake it, so the real mapping is pinned here. GIN_ONLY keeps
-// only GIN, whatever it is combined with; any other flags keep every capability.
-TEST(DevrWinRegEnabledTest, GinOnly_EnablesOnlyGin) {
-  const struct {
-    int capability;
-    const char* name;
-  } caps[] = {{ncclDevrRegisterGin, "Gin"},
-              {ncclDevrRegisterLsa, "Lsa"},
-              {ncclDevrRegisterCft, "Cft"},
-              {ncclDevrRegisterRma, "Rma"}};
-  for (const int winFlags : {NCCL_WIN_DEFAULT, NCCL_WIN_COLL_SYMMETRIC, NCCL_WIN_CFT_COUNTED, NCCL_WIN_GIN_ONLY,
-                             NCCL_WIN_GIN_ONLY | NCCL_WIN_CFT_COUNTED}) {
-    const bool ginOnly = (winFlags & NCCL_WIN_GIN_ONLY) != 0;
-    for (const auto& cap : caps) {
-      const bool expected = !ginOnly || cap.capability == ncclDevrRegisterGin;
-      EXPECT_EQ(ncclDevrWinRegEnabled(winFlags, static_cast<ncclDevrRegisterCapability>(cap.capability)), expected)
-          << "winFlags=0x" << std::hex << winFlags << " capability=" << cap.name;
-    }
+// Branch: a GIN-only window has no LSA mapping, so the LSA accessor refuses it,
+// for our own rank too.
+TEST_F(DevicePointerAccessorTest, LsaPointerGinOnlyWindow_ReturnsInvalidUsage) {
+  win.winFlags = NCCL_WIN_GIN_ONLY;
+  for (int lsaRank : {0, 1}) {
+    void* out = nullptr;
+    EXPECT_EQ(ncclGetLsaDevicePointer(Handle(), 0x40, lsaRank, &out), ncclInvalidUsage) << "lsaRank=" << lsaRank;
+    EXPECT_EQ(out, nullptr);
   }
+}
+
+// Branch: with the flat-VA peer-delta table, the peer accessor checks the window's
+// own LSA registration before reading the table. A GIN-only window is refused
+// without a lookup; an ordinary one reads the table (here: peer not LSA-reachable).
+TEST_F(DevicePointerAccessorTest, PeerPointerGinOnlyWindow_ReturnsInvalidUsage) {
+  int deltaTableDev = 0;
+  int deltas[4] = {NCCL_LSA_PEER_DELTA4G_INVALID, NCCL_LSA_PEER_DELTA4G_INVALID, NCCL_LSA_PEER_DELTA4G_INVALID,
+                   NCCL_LSA_PEER_DELTA4G_INVALID};
+  comm->devrState.lsaPeerDelta4GDev = &deltaTableDev;
+  ScopedHook toHost(g_devrShadowPoolToHost, [&](ncclShadowPool*, void* dev, void** host) {
+    EXPECT_EQ(dev, &deltaTableDev);
+    *host = deltas;
+    return ncclSuccess;
+  });
+  for (const bool ginOnly : {true, false}) {
+    SCOPED_TRACE(ginOnly ? "GIN-only window" : "ordinary window");
+    win.winFlags = ginOnly ? NCCL_WIN_GIN_ONLY : NCCL_WIN_DEFAULT;
+    void* out = reinterpret_cast<void*>(0xdead);
+    EXPECT_EQ(ncclGetPeerDevicePointer(Handle(), 0x40, /*peer=*/1, &out), ginOnly ? ncclInvalidUsage : ncclSuccess);
+    EXPECT_EQ(out, ginOnly ? reinterpret_cast<void*>(0xdead) : nullptr);
+  }
+  EXPECT_EQ(toHost.calls, 1);
+  comm->devrState.lsaPeerDelta4GDev = nullptr;
 }
 
 // Branch: a GIN-only window has no LSA mapping, so the multimem accessor refuses it.
@@ -6636,16 +6674,21 @@ TEST_F(CommWindowRegisterImplTest, FirstWindow_QueuesRmaCeInit) {
 }
 
 // Branch: a GIN-only window is not registered for RMA, so its registration is
-// queued but the RMA CE init is not, and nothing reaches the RMA proxy.
+// queued but the RMA CE init is not.
 TEST_F(CommWindowRegisterImplTest, GinOnlyWindow_SkipsRmaCeInit) {
-  ScopedHook connect(g_devrRmaProxyConnectOnce, [](ncclComm*) { return ncclSuccess; });
-  ScopedHook reg(g_devrRmaProxyRegister, [](ncclComm*, void*, size_t, void*[]) { return ncclSuccess; });
-
   ASSERT_EQ(ncclCommWindowRegister_impl(comm, kUserPtr, 8192, &out, NCCL_WIN_GIN_ONLY), ncclSuccess);
   EXPECT_FALSE(ncclIntruQueueEmpty(&comm->devrState.regTaskQueue));
   EXPECT_TRUE(ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue));
-  EXPECT_EQ(connect.calls, 0);
-  EXPECT_EQ(reg.calls, 0);
+}
+
+// Branch: a symmetric collective window needs every capability, so asking for it
+// together with GIN_ONLY is refused before anything is queued.
+TEST_F(CommWindowRegisterImplTest, CollSymmetricWithGinOnly_ReturnsInvalidArgument) {
+  EXPECT_EQ(ncclCommWindowRegister_impl(comm, kUserPtr, 8192, &out, NCCL_WIN_COLL_SYMMETRIC | NCCL_WIN_GIN_ONLY),
+            ncclInvalidArgument);
+  EXPECT_EQ(out, nullptr);
+  EXPECT_TRUE(ncclIntruQueueEmpty(&comm->devrState.regTaskQueue));
+  EXPECT_TRUE(ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue));
 }
 
 // Branch: already initialised, so no second init is queued.
@@ -7189,6 +7232,16 @@ TEST_F(DevrGetLsaTeamPtrMCTest, NoNvlsSupport_ReturnsInvalidUsage) {
   comm->nvlsSupport = 0;
   void* out = nullptr;
   EXPECT_EQ(ncclDevrGetLsaTeamPtrMC(comm, &win, 0, team, &out), ncclInvalidUsage);
+}
+
+// Branch: a GIN-only window has no LSA mapping, so even a bound team with NVLS
+// gives it no multicast address.
+TEST_F(DevrGetLsaTeamPtrMCTest, GinOnlyWindow_ReturnsInvalidUsage) {
+  ncclTeam team = SeedBoundTeam(2, 0, 1);
+  win.winFlags = NCCL_WIN_GIN_ONLY;
+  void* out = nullptr;
+  EXPECT_EQ(ncclDevrGetLsaTeamPtrMC(comm, &win, 0x40, team, &out), ncclInvalidUsage);
+  EXPECT_EQ(out, nullptr);
 }
 
 // Branch: null arguments are caught before anything is read.

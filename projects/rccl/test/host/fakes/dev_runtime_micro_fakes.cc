@@ -488,9 +488,10 @@ ASSERT_HOOK_MATCHES_PROD(g_devrComputeCftSizes, computeCftSizes);
 
 // The bind/obtain half. Every call site is guarded by a live logical-endpoint
 // id or an explicit CFT request, and a zero-initialised comm has neither, so
-// these are link satisfiers on paths no suite in this binary reaches. Success
-// rather than ::abort() so a future CFT test fails on its own assertion
-// instead of taking the whole binary down.
+// these are link satisfiers on paths most suites never reach. Success rather
+// than ::abort() so a CFT test fails on its own assertion instead of taking the
+// whole binary down. symBindTeamLe is a seam (g_devrSymBindTeamLe) so
+// SymMemoryObtainCftTest can see which endpoints symMemoryObtain binds.
 static ncclResult_t DefaultSymBindTeamLe(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId) { return ncclSuccess; }
 std::function<ncclResult_t(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId)> g_devrSymBindTeamLe =
     DefaultSymBindTeamLe;

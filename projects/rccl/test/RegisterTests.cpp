@@ -750,12 +750,14 @@ static void testWindowRegisterSingleRankNonSymTeardown() {
     NCCLCHECK(ncclCommDestroy(comm));
 }
 
-/**
- * @brief NCCL_WIN_GIN_ONLY is rejected with NCCL_WIN_COLL_SYMMETRIC; a GIN-only window (or, for the
- *        control, a second ordinary one) next to an ordinary window must refuse LSA and peer pointer queries.
- */
+// Names the file a skipping child of Register.WindowRegisterGinOnly writes its reason to.
 static constexpr const char* kGinOnlySkipFileEnv = "RCCL_UT_GIN_ONLY_SKIP_FILE";
 
+/**
+ * @brief With ginOnly, NCCL_WIN_GIN_ONLY is rejected with NCCL_WIN_COLL_SYMMETRIC, and a GIN-only window next to an
+ *        ordinary one refuses LSA and peer pointer queries. Without it (the control), the second window is ordinary
+ *        and answers them.
+ */
 static void testWindowRegisterGinOnly(bool ginOnly) {
     // A skip in this isolated child scores as a pass, so hand it to the parent instead.
     if (!hasGpuAvailable()) {
