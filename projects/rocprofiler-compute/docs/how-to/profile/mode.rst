@@ -719,11 +719,12 @@ that contains both ``roofline.csv`` and application performance counters
    * gfx9 (CDNA1/2/3/4) supports Matrix Fused MultiplyAdd (MFMA).
    * gfx10+ (RDNA3+) supports Wave Matrix Multiply Accumulate (WMMA).
 
-   On RDNA4 (gfx120x, for example Navi 48 on the Radeon RX 9070), the roofline plots the
+   On RDNA4 (gfx120x), the roofline plots the
    ``VRAM``, ``L0``, and ``LDS`` bandwidth roofs. ``VRAM`` is the measured
-   device-memory bandwidth (CSV column ``VRAMBw``). RDNA architectures do not have HBM. On the
-   Radeon RX 9070 and RX 9070 XT, the 256-bit, 20 Gbps VRAM interface peaks at
-   640 GB/s at the default performance level. The measured roof is lower under
+   device-memory bandwidth (CSV column ``VRAMBw``). RDNA architectures do not have HBM.
+   For example, a Navi 48 (gfx1201) GPU with a 256-bit, 20 Gbps VRAM interface
+   has a theoretical peak bandwidth of 640 GB/s at the default performance level.
+   The measured roof is lower under
    ``STABLE_STD``.
 
    The Infinity Cache serves some of the requests that the ``AI VRAM`` point

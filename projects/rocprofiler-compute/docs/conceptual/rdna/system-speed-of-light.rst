@@ -196,7 +196,7 @@ exact resident-wave counts, shader cycles, or occupancy limits from these values
 .. note::
 
    ROCm Compute Profiler 3.11 (ROCm 10.3) used ``SQG_WAVE_CYCLES``, which did not
-   track the true wave count on the Radeon RX 9070.
+   track the true wave count on the tested Navi 48 (gfx1201) GPU.
 
 WGP ``SQ_INST_CYCLES_VALU`` counts the cycles needed to execute VALU operations.
 It is not elapsed GPU time, a FLOP count, or a utilization percentage.

@@ -26,6 +26,11 @@ Ensure ROCm is installed and follow the steps:
       amd-smi          # Monitor GPU health, temperature, utilization
       rocminfo         # Display ROCm platform and GPU properties
 
+   In the GPU agent section of ``rocminfo``, check ``Name`` for the gfx ID
+   (for example, ``gfx1201``) and ``Marketing Name`` for the product name.
+   For RDNA4 GPUs, use the gfx ID to find your GPU in
+   :doc:`../reference/compatible-accelerators`.
+
    If these commands fail:
 
    - Verify that the GPU driver is loaded:
