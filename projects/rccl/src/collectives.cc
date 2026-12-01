@@ -448,14 +448,9 @@ ncclResult_t ncclAllGather_impl(const void* sendbuff, void* recvbuff, size_t sen
                                 ncclComm_t comm, cudaStream_t stream) {
   NVTX3_FUNC_WITH_PARAMS(AllGather, NcclNvtxParamsAllGather,
                          NVTX3_PAYLOAD(comm ? comm->commHash : 0, sendcount * ncclTypeSize(datatype), datatype));
+  NCCLCHECK(ncclEnqueueCommCheck(comm, "AllGather"));
   int chunkSteps, sliceSteps;
   rcclRingSimpleSteps(comm, ncclFuncAllGather, &chunkSteps, &sliceSteps);
-  NCCLCHECK(ncclEnqueueCommCheck(comm, "AllGather"));
-    // RCCL update slice steps for AllGather if single node
-  const bool isGfx950 = IsArchMatch(comm->archName, "gfx950");
-
-  int chunkSteps = (isGfx950 && comm->rcclUseOneSlice) ? 1 : ALLGATHER_CHUNKSTEPS;
-  int sliceSteps = comm->rcclUseOneSlice ? (isGfx950 ? 1 : ALLGATHER_SLICESTEPS_SINGLE_NODE) : ALLGATHER_SLICESTEPS;
   struct ncclInfo info = {ncclFuncAllGather, "AllGather", sendbuff, recvbuff, sendcount,
                           datatype,          ncclSum,     0,        comm,     stream, /* Args */
                           chunkSteps,        sliceSteps,  nullptr};
@@ -835,15 +830,11 @@ ncclResult_t ncclAllReduce_impl(const void* sendbuff, void* recvbuff, size_t cou
   NVTX3_FUNC_WITH_PARAMS(AllReduce, NcclNvtxParamsAllReduce,
                          NVTX3_PAYLOAD(comm ? comm->commHash : 0, count * ncclTypeSize(datatype), op, datatype));
 
-  int chunkSteps, sliceSteps;
-  rcclRingSimpleSteps(comm, ncclFuncAllReduce, &chunkSteps, &sliceSteps);
   // Slice steps and implementation selection read comm, so reject a NULL or revoked comm first.
   NCCLCHECK(ncclEnqueueCommCheck(comm, "AllReduce"));
 
-  // RCCL update slice steps for AllReduce if single node
-  const bool isGfx950 = IsArchMatch(comm->archName, "gfx950");
-  int chunkSteps = (isGfx950 && comm->rcclUseOneSlice) ? 1 : ALLREDUCE_CHUNKSTEPS;
-  int sliceSteps = comm->rcclUseOneSlice ? (isGfx950 ? 1 : ALLREDUCE_SLICESTEPS_SINGLE_NODE) : ALLREDUCE_SLICESTEPS;
+  int chunkSteps, sliceSteps;
+  rcclRingSimpleSteps(comm, ncclFuncAllReduce, &chunkSteps, &sliceSteps);
 
   struct ncclInfo info = {ncclFuncAllReduce, "AllReduce", sendbuff, recvbuff, count,
                           datatype,          op,          0,        comm,     stream, /* Args */
@@ -1302,15 +1293,9 @@ ncclResult_t ncclReduceScatter_impl(const void* sendbuff, void* recvbuff, size_t
                                     ncclRedOp_t op, ncclComm* comm, cudaStream_t stream) {
   NVTX3_FUNC_WITH_PARAMS(ReduceScatter, NcclNvtxParamsReduceScatter,
                          NVTX3_PAYLOAD(comm ? comm->commHash : 0, recvcount * ncclTypeSize(datatype), op, datatype));
+  NCCLCHECK(ncclEnqueueCommCheck(comm, "ReduceScatter"));
   int chunkSteps, sliceSteps;
   rcclRingSimpleSteps(comm, ncclFuncReduceScatter, &chunkSteps, &sliceSteps);
-  NCCLCHECK(ncclEnqueueCommCheck(comm, "ReduceScatter"));
-  // RCCL update slice steps for ReduceScatter if single node
-  const bool isGfx950 = IsArchMatch(comm->archName, "gfx950");
-
-  int chunkSteps = (isGfx950 && comm->rcclUseOneSlice) ? 1 : REDUCESCATTER_CHUNKSTEPS;
-  int sliceSteps =
-    comm->rcclUseOneSlice ? (isGfx950 ? 1 : REDUCESCATTER_SLICESTEPS_SINGLE_NODE) : REDUCESCATTER_SLICESTEPS;
 
   struct ncclInfo info = {ncclFuncReduceScatter,
                           "ReduceScatter",
