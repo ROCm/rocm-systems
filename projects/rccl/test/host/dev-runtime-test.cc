@@ -1764,12 +1764,29 @@ protected:
   // 2.31 added the CFT leader-election arms (cftUc / cftMc) and an optional
   // needBarrier out-param. Both CFT arms delegate to symTeamObtainUcLe /
   // symTeamObtainMcLe, which need the CFT device APIs this binary does not
-  // provide, so this suite drives the non-CFT path only: both flags stay
-  // false, which is also how every non-CFT production call site invokes it.
-  // 2.32 added the CFT `counted` flag ahead of them; it is likewise false.
+  // provide, so Obtain() drives the non-CFT path only: both flags stay false,
+  // which is also how every non-CFT production call site invokes it. 2.32 added
+  // the CFT `counted` flag ahead of them; it is likewise false. The counted-slot
+  // selection is covered through ObtainCft(), with the LE creation hooked.
   static ncclResult_t Obtain(ncclComm* comm, ncclTeam team, bool multimem, ncclDevrTeam** out) {
     return symTeamObtain(comm, team, multimem, /*counted=*/false, /*cftUc=*/false, /*cftMc=*/false, out,
                          /*needBarrier=*/nullptr);
+  }
+
+  static ncclResult_t ObtainCft(ncclComm* comm, ncclTeam team, bool counted, bool cftUc, bool cftMc,
+                                ncclDevrTeam** out) {
+    return symTeamObtain(comm, team, /*multimem=*/false, counted, cftUc, cftMc, out, /*needBarrier=*/nullptr);
+  }
+
+  // Create the team, then pre-set its LE slots as if earlier registrations had made them.
+  ncclDevrTeam* TeamWithLeSlots(ncclCftLeId uc0, ncclCftLeId uc1, ncclCftLeId mc0, ncclCftLeId mc1) {
+    ncclDevrTeam* t = nullptr;
+    EXPECT_EQ(Obtain(comm, MakeTeam(2, 0, 1), /*multimem=*/false, &t), ncclSuccess);
+    t->ucLeId[0] = uc0;
+    t->ucLeId[1] = uc1;
+    t->mcLeId[0] = mc0;
+    t->mcLeId[1] = mc1;
+    return t;
   }
 };
 
@@ -1788,6 +1805,81 @@ TEST_F(SymTeamObtainTest, EmptyList_CreatesAndLinksTeam) {
   EXPECT_EQ(out->worldRankList[0], 2);
   EXPECT_EQ(out->worldRankList[1], 4);
   EXPECT_EQ(out->worldRankList[2], 6);
+}
+
+// Counted CFT keeps one UC and one MC logical-endpoint slot per counted bit. A new team
+// must start with both slots of both kinds invalid.
+TEST_F(SymTeamObtainTest, NewTeam_AllFourCftLeSlotsStartInvalid) {
+  ncclDevrTeam* t = nullptr;
+  ASSERT_EQ(Obtain(comm, MakeTeam(2, 0, 1), /*multimem=*/false, &t), ncclSuccess);
+  EXPECT_EQ(t->ucLeId[0], NCCL_LE_ID_INVALID);
+  EXPECT_EQ(t->ucLeId[1], NCCL_LE_ID_INVALID);
+  EXPECT_EQ(t->mcLeId[0], NCCL_LE_ID_INVALID);
+  EXPECT_EQ(t->mcLeId[1], NCCL_LE_ID_INVALID);
+}
+
+// Branch: the team exists and has only the uncounted UC slot. A counted request must
+// look at the counted slot, find it invalid, and create it with counted == true.
+TEST_F(SymTeamObtainTest, CountedUcRequest_UncountedSlotOnly_ObtainsTheCountedSlot) {
+  ncclDevrTeam* t = TeamWithLeSlots(/*uc0=*/10, NCCL_LE_ID_INVALID, NCCL_LE_ID_INVALID, NCCL_LE_ID_INVALID);
+  ScopedHook uc(g_devrSymTeamObtainUcLe, [](ncclComm*, ncclDevrTeam*, ncclDevrState*, bool*, bool counted) {
+    EXPECT_TRUE(counted);
+    return ncclSuccess;
+  });
+  ScopedHook mc(g_devrSymTeamObtainMcLe, [](ncclComm*, ncclDevrTeam*, ncclDevrState*, bool*, bool) {
+    ADD_FAILURE() << "MC LE was not requested";
+    return ncclSuccess;
+  });
+
+  ncclDevrTeam* out = nullptr;
+  ASSERT_EQ(ObtainCft(comm, MakeTeam(2, 0, 1), /*counted=*/true, /*cftUc=*/true, /*cftMc=*/false, &out), ncclSuccess);
+  EXPECT_EQ(out, t);
+  EXPECT_EQ(uc.calls, 1);
+}
+
+// Branch: the mirror case. Only the counted UC slot exists, so an uncounted request
+// still has to create the uncounted one.
+TEST_F(SymTeamObtainTest, UncountedUcRequest_CountedSlotOnly_ObtainsTheUncountedSlot) {
+  ncclDevrTeam* t = TeamWithLeSlots(NCCL_LE_ID_INVALID, /*uc1=*/20, NCCL_LE_ID_INVALID, NCCL_LE_ID_INVALID);
+  ScopedHook uc(g_devrSymTeamObtainUcLe, [](ncclComm*, ncclDevrTeam*, ncclDevrState*, bool*, bool counted) {
+    EXPECT_FALSE(counted);
+    return ncclSuccess;
+  });
+
+  ncclDevrTeam* out = nullptr;
+  ASSERT_EQ(ObtainCft(comm, MakeTeam(2, 0, 1), /*counted=*/false, /*cftUc=*/true, /*cftMc=*/false, &out),
+            ncclSuccess);
+  EXPECT_EQ(out, t);
+  EXPECT_EQ(uc.calls, 1);
+}
+
+// Branch: the requested slot is already valid, so the team is returned as is. The other
+// slot being invalid must not trigger a creation.
+TEST_F(SymTeamObtainTest, CountedUcRequest_CountedSlotPresent_CreatesNothing) {
+  ncclDevrTeam* t = TeamWithLeSlots(NCCL_LE_ID_INVALID, /*uc1=*/20, NCCL_LE_ID_INVALID, NCCL_LE_ID_INVALID);
+  ScopedHook uc(g_devrSymTeamObtainUcLe, [](ncclComm*, ncclDevrTeam*, ncclDevrState*, bool*, bool) {
+    return ncclSuccess;
+  });
+
+  ncclDevrTeam* out = nullptr;
+  ASSERT_EQ(ObtainCft(comm, MakeTeam(2, 0, 1), /*counted=*/true, /*cftUc=*/true, /*cftMc=*/false, &out), ncclSuccess);
+  EXPECT_EQ(out, t);
+  EXPECT_EQ(uc.calls, 0);
+}
+
+// Same selection for the MC slot: only the uncounted one exists, a counted MC request
+// creates the counted one.
+TEST_F(SymTeamObtainTest, CountedMcRequest_UncountedSlotOnly_ObtainsTheCountedSlot) {
+  ncclDevrTeam* t = TeamWithLeSlots(NCCL_LE_ID_INVALID, NCCL_LE_ID_INVALID, /*mc0=*/30, NCCL_LE_ID_INVALID);
+  ScopedHook mc(g_devrSymTeamObtainMcLe, [](ncclComm*, ncclDevrTeam*, ncclDevrState*, bool*, bool counted) {
+    EXPECT_TRUE(counted);
+    return ncclSuccess;
+  });
+
+  ncclDevrTeam* out = nullptr;
+  ASSERT_EQ(ObtainCft(comm, MakeTeam(2, 0, 1), /*counted=*/true, /*cftUc=*/false, /*cftMc=*/true, &out), ncclSuccess);
+  EXPECT_EQ(out, t);
+  EXPECT_EQ(mc.calls, 1);
 }
 
 // Branch: a team with the same shape is already present, so it is returned as
@@ -2997,16 +3089,21 @@ TEST_F(SymMemoryObtainTest, CountedWindowOver256GB_ReturnsInvalidUsageWithoutLin
   EXPECT_EQ(comm->devrState.memHead, nullptr);
 }
 
-// The cap is strictly greater-than: exactly 256GB is not rejected by the size
-// check. bigSize in this fixture is far smaller, so the call still fails, but on
-// the VA-space allocation rather than with the counted-size error.
-TEST_F(SymMemoryObtainTest, CountedWindowAt256GB_IsNotRejectedBySizeCheck) {
+// The cap is strictly greater-than: a counted window of exactly 256GB passes the size
+// check and is obtained like any other.
+TEST_F(SymMemoryObtainTest, CountedWindowAt256GB_IsAccepted) {
   hipMemGenericAllocationHandle_t memHandle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1);
   void* userAddr = reinterpret_cast<void*>(0x100000);
 
   struct ncclDevrMemory* mem = nullptr;
-  EXPECT_NE(symMemoryObtain(comm, &memHandle, /*numSegments=*/1, userAddr, 256ULL << 30, NCCL_WIN_CFT_COUNTED, &mem),
-            ncclInvalidUsage);
+  ASSERT_EQ(symMemoryObtain(comm, &memHandle, /*numSegments=*/1, userAddr, 256ULL << 30, NCCL_WIN_CFT_COUNTED, &mem),
+            ncclSuccess);
+  ASSERT_NE(mem, nullptr);
+  EXPECT_EQ(comm->devrState.memHead, mem);
+  EXPECT_EQ(mem->winFlags, NCCL_WIN_CFT_COUNTED);
+
+  symMemoryDestroy(comm, mem);
+  EXPECT_EQ(comm->devrState.memHead, nullptr);
 }
 
 TEST_F(SymMemoryObtainTest, DestroyIsIdempotent) {
