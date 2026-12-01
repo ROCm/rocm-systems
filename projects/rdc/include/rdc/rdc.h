@@ -198,6 +198,7 @@ typedef enum {
    */
   RDC_FI_MEMORY_TEMP = 200,  //!< Memory temperature for the device
   RDC_FI_GPU_TEMP,           //!< Current temperature for the device
+  RDC_FI_GPU_JUNCTION_TEMP,  //!< Current junction (hotspot) temperature for the device
   RDC_FI_POWER_USAGE = 300,  //!< Power usage for the device
   RDC_FI_GPU_ENERGY,         //!< GPU energy accumulator (microjoules)
 

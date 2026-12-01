@@ -484,4 +484,22 @@ TEST(FieldValues, ABulkFetchOfUnfilledMetricsDoesNotDependOnTheStack) {
             });
 }
 
+// RDC_FI_GPU_JUNCTION_TEMP: the junction (hotspot) sensor in millidegrees Celsius, not the edge
+// sensor of RDC_FI_GPU_TEMP. The fake serves the hotspot reading from gpu_metrics too, so a
+// failing temperature call must fail the read.
+TEST(FieldValues, JunctionTempIsTheHotspotSensorInMillidegrees) {
+  with_fake({}, [](RdcMetricFetcherImpl& fetcher) {
+    rdc_field_value value = dirty_value();
+    ASSERT_EQ(fetcher.fetch_smi_field(0, RDC_FI_GPU_JUNCTION_TEMP, &value), RDC_ST_OK);
+    EXPECT_EQ(value.status, AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(value.type, INTEGER);
+    EXPECT_EQ(value.value.l_int, Gpu0::TEMP_HOTSPOT_C * 1000);
+  });
+  with_fake({{"RDC_FAKE_FAIL", "amdsmi_get_temp_metric"}}, [](RdcMetricFetcherImpl& fetcher) {
+    rdc_field_value value = dirty_value();
+    EXPECT_NE(fetcher.fetch_smi_field(0, RDC_FI_GPU_JUNCTION_TEMP, &value), RDC_ST_OK);
+    EXPECT_NE(value.status, AMDSMI_STATUS_SUCCESS);
+  });
+}
+
 }  // namespace

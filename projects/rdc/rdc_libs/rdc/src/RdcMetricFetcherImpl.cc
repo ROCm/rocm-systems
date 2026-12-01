@@ -592,11 +592,12 @@ rdc_status_t RdcMetricFetcherImpl::bulk_fetch_smi_fields(
     rdc_gpu_field_t* fields, uint32_t fields_count,
     std::vector<rdc_gpu_field_value_t>& results) {  // NOLINT
   const std::set<rdc_field_t> rdc_bulk_fields = {
-      RDC_FI_GPU_CLOCK,    // current_gfxclk * 1000000
-      RDC_FI_MEMORY_TEMP,  // temperature_mem
-      RDC_FI_GPU_TEMP,     // temperature_edge
-      RDC_FI_POWER_USAGE,  // average_socket_power
-      RDC_FI_GPU_UTIL      // average_gfx_activity
+      RDC_FI_GPU_CLOCK,          // current_gfxclk * 1000000
+      RDC_FI_MEMORY_TEMP,        // temperature_mem
+      RDC_FI_GPU_TEMP,           // temperature_edge
+      RDC_FI_GPU_JUNCTION_TEMP,  // temperature_hotspot
+      RDC_FI_POWER_USAGE,        // average_socket_power
+      RDC_FI_GPU_UTIL            // average_gfx_activity
   };
 
   // To prevent always call the bulk API even if it is not supported,
@@ -654,6 +655,11 @@ rdc_status_t RdcMetricFetcherImpl::bulk_fetch_smi_fields(
         case RDC_FI_GPU_TEMP:  // temperature_edge * 1000
           if (smi_not_available(gpu_metrics.temperature_edge)) continue;
           value.field_value.value.l_int = static_cast<int64_t>(gpu_metrics.temperature_edge) * 1000;
+          break;
+        case RDC_FI_GPU_JUNCTION_TEMP:  // temperature_hotspot * 1000
+          if (smi_not_available(gpu_metrics.temperature_hotspot)) continue;
+          value.field_value.value.l_int =
+              static_cast<int64_t>(gpu_metrics.temperature_hotspot) * 1000;
           break;
         case RDC_FI_POWER_USAGE:  // average_socket_power
           value.field_value.value.l_int = static_cast<int64_t>(gpu_metrics.average_socket_power);
@@ -1152,6 +1158,17 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
             amdsmi_get_temp_metric(processor_handle, sensor_type, AMDSMI_TEMP_CURRENT, &i64);
       }
 
+      value->type = INTEGER;
+      if (value->status == AMDSMI_STATUS_SUCCESS) {
+        value->value.l_int = i64 * 1000;
+      }
+      break;
+    }
+    case RDC_FI_GPU_JUNCTION_TEMP: {
+      // Always the junction (hotspot) sensor; RDC_FI_GPU_TEMP reads it only when edge is missing.
+      int64_t i64 = 0;
+      value->status = amdsmi_get_temp_metric(processor_handle, AMDSMI_TEMPERATURE_TYPE_HOTSPOT,
+                                             AMDSMI_TEMP_CURRENT, &i64);
       value->type = INTEGER;
       if (value->status == AMDSMI_STATUS_SUCCESS) {
         value->value.l_int = i64 * 1000;

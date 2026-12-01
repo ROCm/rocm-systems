@@ -6,6 +6,7 @@
     {"dme": "GPU_AVERAGE_PACKAGE_POWER", "rdc": "RDC_FI_POWER_USAGE", "status": "mapped", "note": "MI2xx variant"},
     {"dme": "GPU_ENERGY_CONSUMED", "rdc": "RDC_FI_GPU_ENERGY", "status": "mapped"},
     {"dme": "GPU_EDGE_TEMPERATURE", "rdc": "RDC_FI_GPU_TEMP", "status": "mapped"},
+    {"dme": "GPU_JUNCTION_TEMPERATURE", "rdc": "RDC_FI_GPU_JUNCTION_TEMP", "status": "mapped", "note": "device scope; RDC reports millidegrees C, DME reports degrees C"},
     {"dme": "GPU_MEMORY_TEMPERATURE", "rdc": "RDC_FI_MEMORY_TEMP", "status": "mapped"},
     {"dme": "GPU_HBM_TEMPERATURE", "rdc": null, "status": "skipped", "reason": "Deprecated in DME, use MEMORY_TEMP"},
     {"dme": "GPU_VOLTAGE", "rdc": null, "status": "skipped", "reason": "Deprecated in DME"},
