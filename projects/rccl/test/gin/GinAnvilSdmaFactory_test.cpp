@@ -20,6 +20,7 @@
 #include <hip/hip_runtime.h>
 #include <hsa/hsa_ext_amd.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -773,4 +774,33 @@ TEST_F(GinAnvilSdmaFactoryTest, SpreadChannels_EnvAtoi) {
     EXPECT_EQ(gin_anvil_sdma_get_channel_stride(out.handle), 0);
     destroyOut(&out);
   }
+}
+
+// The 4P16G case on one GPU: 15 remote GPUs and itself would need more queues than the GPU has SDMA
+// engines, and two busy fabric queues on one engine are far slower than one queue carrying both
+// peers. The remote GPUs then spread over the engines left after the self queue. Last in the file
+// because the remote queues stay on the process-global singleton.
+TEST_F(GinAnvilSdmaFactoryTest, Create_RemoteGpusShareQueuesPastTheEngineCount) {
+  if (gin_anvil_sdma_probe() <= 0) {
+    GTEST_SKIP() << "Anvil SDMA probe failed";
+  }
+  constexpr int kRanks = 16;
+  g_peerTable.assign(kRanks, PeerSpec{0, 0});
+  for (int i = 1; i < kRanks; ++i) g_peerTable[static_cast<size_t>(i)] = PeerSpec{i - 1, 0x60};
+
+  CreateOut out{};
+  ASSERT_EQ(tryCreate(kRanks, 0, 0, mockAllgatherPeerTable, 1, &out, /*remoteHostsOk=*/1), 0);
+  const std::vector<void*> h = queueHandles(out, kRanks);
+  std::vector<void*> remote;
+  for (int i = 1; i < kRanks; ++i) {
+    ASSERT_NE(h[static_cast<size_t>(i)], nullptr) << "rank " << i;
+    EXPECT_NE(h[static_cast<size_t>(i)], h[0]) << "rank " << i;
+    if (std::find(remote.begin(), remote.end(), h[static_cast<size_t>(i)]) == remote.end()) {
+      remote.push_back(h[static_cast<size_t>(i)]);
+    }
+  }
+  const int engines = static_cast<int>(sdma_anvil::anvil.sdmaEngineCount());
+  const int expected = engines == 0 ? kRanks - 1 : std::max(1, std::min(kRanks - 1, engines - 1));
+  EXPECT_EQ(static_cast<int>(remote.size()), expected) << "engines=" << engines;
+  destroyOut(&out);
 }

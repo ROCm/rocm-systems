@@ -43,7 +43,9 @@ typedef struct {
  * With remote_hosts_ok set, each peer on another host (a different host_id)
  * gets SDMA queues of its own on this GPU, keyed by its host and ordinal and
  * reused by later creates, and no peer access; without it, such a peer fails
- * creation.
+ * creation. When the local and remote queues together would outnumber this
+ * GPU's SDMA engines, remote GPUs share queues instead, as evenly as the
+ * engines allow.
  *
  * @param my_device_id  HIP ordinal for this rank (typically hipGetDevice).
  * @param my_host_id    Host identity for this rank; 0 makes every peer local.

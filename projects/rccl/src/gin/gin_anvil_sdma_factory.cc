@@ -56,6 +56,17 @@ static uint64_t ginAnvilRemotePeerKey(int myDev, const gin_anvil_sdma_peer_t& p)
          ((static_cast<uint64_t>(myDev) + 1) * 0xBF58476D1CE4E5B9ull);
 }
 
+// How many remote-peer queue sets fit beside the local ones with every queue on an engine of its
+// own. Two busy fabric queues sharing an engine run far slower than one queue carrying both peers
+// (MI450 4P16G A2A: about 190 vs 450 GB/s), so past that point remote GPUs share queues instead. ROCr's
+// own SDMA queue is not counted: it idles during a collective, so the queue paired with it runs
+// at full rate.
+static int ginAnvilRemoteQueueSets(int localQueueSets, int remoteGpus, int numChannels, uint32_t engines) {
+  if (engines == 0 || remoteGpus == 0) return remoteGpus;
+  const int fit = static_cast<int>(engines) / numChannels - localQueueSets;
+  return std::max(1, std::min(remoteGpus, fit));
+}
+
 extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, uint64_t my_host_id,
                                      int remote_hosts_ok,
                                      int (*allgather)(void* ctx, void* buf, size_t bytes_per_rank),
@@ -84,7 +95,8 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
 
   const int myDev = peers[static_cast<size_t>(myRank)].device_id;
 
-  // A peer on another host is keyed by host, ordinal and myDev, and gets no peer access.
+  // A peer on another host is keyed by host, ordinal and myDev, and gets no peer access. Remote GPUs
+  // share queues only once there are more queues than this GPU has SDMA engines.
   std::vector<char> sameHost(static_cast<size_t>(nRanks), 1);
   std::vector<uint64_t> remoteKeys(static_cast<size_t>(nRanks), 0);
   int remotePeers = 0;
@@ -99,14 +111,41 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
     if (remote) remoteKeys[static_cast<size_t>(i)] = ginAnvilRemotePeerKey(myDev, p);
     remotePeers += remote ? 1 : 0;
   }
-  if (remotePeers > 0) {
-    INFO(NCCL_INIT, "GIN anvil-sdma: %d of %d peers are on other hosts; each gets its own SDMA queue",
-         remotePeers, nRanks);
-  }
 
   if (!sdma_anvil::initEndpoint()) {
     WARN("GIN anvil-sdma: Anvil SDMA init failed");
     return -1;
+  }
+
+  if (remotePeers > 0) {
+    std::vector<int> localDevs;
+    std::vector<uint64_t> remoteGpus;
+    for (int i = 0; i < nRanks; ++i) {
+      if (sameHost[static_cast<size_t>(i)]) {
+        const int dev = peers[static_cast<size_t>(i)].device_id;
+        if (std::find(localDevs.begin(), localDevs.end(), dev) == localDevs.end()) localDevs.push_back(dev);
+      } else if (std::find(remoteGpus.begin(), remoteGpus.end(), remoteKeys[static_cast<size_t>(i)]) ==
+                 remoteGpus.end()) {
+        remoteGpus.push_back(remoteKeys[static_cast<size_t>(i)]);
+      }
+    }
+    const uint32_t engines = sdma_anvil::anvil.sdmaEngineCount();
+    const int sets = ginAnvilRemoteQueueSets(static_cast<int>(localDevs.size()),
+                                             static_cast<int>(remoteGpus.size()), numChannels, engines);
+    // Remote GPU k shares the queues of GPU k % sets, keyed as that GPU alone would be, so a later
+    // create reaching that GPU reuses them.
+    if (sets < static_cast<int>(remoteGpus.size())) {
+      for (int i = 0; i < nRanks; ++i) {
+        if (sameHost[static_cast<size_t>(i)]) continue;
+        uint64_t& key = remoteKeys[static_cast<size_t>(i)];
+        const size_t k = static_cast<size_t>(std::find(remoteGpus.begin(), remoteGpus.end(), key) - remoteGpus.begin());
+        key = remoteGpus[k % static_cast<size_t>(sets)];
+      }
+    }
+    INFO(NCCL_INIT,
+         "GIN anvil-sdma: %d of %d peers are on other hosts: %zu remote GPUs on %d SDMA queue set(s), "
+         "%zu local, %u engines",
+         remotePeers, nRanks, remoteGpus.size(), sets, localDevs.size(), engines);
   }
 
   // Queues live in the process-global singleton, so a failed create has to give back the ones it
