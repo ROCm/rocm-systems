@@ -7748,9 +7748,10 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_Symmetric) {
       void* dRecv = nullptr;
       ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&dSend, sendBytes));
       ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&dRecv, recvBytes));
+      // Cleanup failures fail the test; EXPECT is non-fatal, so every rank still runs the collective deregister.
       auto memCleanup = makeScopeGuard([&]() {
-        if (dSend) (void)ncclMemFree(dSend);
-        if (dRecv) (void)ncclMemFree(dRecv);
+        if (dSend) EXPECT_EQ(ncclSuccess, ncclMemFree(dSend));
+        if (dRecv) EXPECT_EQ(ncclSuccess, ncclMemFree(dRecv));
       });
 
       ncclWindow_t sendWin = nullptr, recvWin = nullptr;
@@ -7759,8 +7760,8 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_Symmetric) {
       ASSERT_MPI_EQ(ncclSuccess,
           ncclCommWindowRegister(comm, dRecv, recvBytes, &recvWin, NCCL_WIN_COLL_SYMMETRIC));
       auto winCleanup = makeScopeGuard([&]() {
-        if (sendWin) (void)ncclCommWindowDeregister(comm, sendWin);
-        if (recvWin) (void)ncclCommWindowDeregister(comm, recvWin);
+        if (sendWin) EXPECT_EQ(ncclSuccess, ncclCommWindowDeregister(comm, sendWin));
+        if (recvWin) EXPECT_EQ(ncclSuccess, ncclCommWindowDeregister(comm, recvWin));
       });
 
       // A silent fallback to a non-symmetric backend must not pass.
