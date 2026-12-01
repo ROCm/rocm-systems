@@ -457,8 +457,7 @@ TEST_F(DevrInitOnceTest, AlreadyInitialised_ReturnsWithoutTouchingState) {
   EXPECT_EQ(comm->devrState.lsaDomainRankList, nullptr);
 }
 
-// Counted CFT keeps a second UC logical-endpoint slot next to the uncounted one.
-// Both must start invalid, or symTeamObtain would treat slot 1 as already created.
+// Both counted/uncounted UC LE slots must start invalid, or the counted one looks already created.
 TEST_F(DevrInitOnceTest, BothCftLeSlotsStartInvalid) {
   comm->symmetricSupport = 1;
   comm->devrState.le[0].baseId = comm->devrState.le[1].baseId = 12345;  // stale, must be overwritten
@@ -5494,10 +5493,10 @@ TEST_F(DevrWindowRegisterInGroupSymTest, MisalignedWindow_ReturnsInvalidArgument
   EXPECT_EQ(comm->devrState.winSortedCount, 0);
 }
 
-// Branch: NCCL_WIN_CFT_COUNTED without comm counted support is rejected before
-// ncclCommRegister, so nothing was registered and nothing may be deregistered.
+// Branch: COUNTED without comm counted-CFT support is rejected before ncclCommRegister.
 TEST_F(DevrWindowRegisterInGroupSymTest, CountedWindowWithoutCommSupport_ReturnsInvalidArgumentBeforeRegistering) {
   ScopedHook range(g_hipMemGetAddressRange, AddressRangeOf(4096));
+  ScopedHook reg(g_devrNcclCommRegister, [](const ncclComm_t, void*, size_t, void**) { return ncclSuccess; });
   ScopedHook dereg(g_devrNcclCommDeregister, [](const ncclComm_t, void*) { return ncclSuccess; });
   comm->gpuCftCountedSupport = 0;
 
@@ -5505,6 +5504,7 @@ TEST_F(DevrWindowRegisterInGroupSymTest, CountedWindowWithoutCommSupport_Returns
   EXPECT_EQ(ncclDevrWindowRegisterInGroup(comm, kUserPtr, 4096, NCCL_WIN_CFT_COUNTED, &out), ncclInvalidArgument);
   EXPECT_EQ(out, nullptr);
   EXPECT_EQ(range.calls, 0) << "rejected before the allocation is even resolved";
+  EXPECT_EQ(reg.calls, 0) << "rejected before ncclCommRegister";
   EXPECT_EQ(dereg.calls, 0) << "nothing was registered, so nothing is deregistered";
   EXPECT_EQ(comm->devrState.memHead, nullptr);
   EXPECT_EQ(comm->devrState.winSortedCount, 0);
