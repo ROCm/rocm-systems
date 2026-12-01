@@ -232,7 +232,7 @@ void runWithComgr(Lifecycle mode) {
                           LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)};
   INFO("COMGR path: " << path << "; loader error: " << GetLastError());
   REQUIRE(module.handle != nullptr);
-  using GetVersion = int (*)(size_t*, size_t*);
+  using GetVersion = void (*)(size_t*, size_t*);
   auto getVersion =
       reinterpret_cast<GetVersion>(GetProcAddress(module.handle, "amd_comgr_get_version"));
   REQUIRE(getVersion != nullptr);
