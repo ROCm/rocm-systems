@@ -164,6 +164,7 @@ void resetReshardRuntimeConfig() {
   gReshardPipeGinChannelsPerPeer = STAGING_PIPE_GIN_CHANNELS_PER_PEER;
   gReshardPipeLaunchOrder = true;
   gReshardPipeTdm = true;
+  gReshardPipeLsaPeers = true;
   gReshardCommBConcurrency = kDefaultStagingBucketSlots;
   gReshardPipeCommBParentCapacity = RESHARD_PIPE_DEFAULT_PARENT_CAPACITY;
   gReshardUseInternalStreams = true;
@@ -364,6 +365,11 @@ void applyReshardEnv() {
   bool pipeTdm;
   if (parseBoolEnv(getenv("NCCL_RESHARD_PIPE_TDM"), &pipeTdm)) {
     gReshardPipeTdm = pipeTdm;
+  }
+
+  bool pipeLsaPeers;
+  if (parseBoolEnv(getenv("NCCL_RESHARD_PIPE_LSA_PEERS"), &pipeLsaPeers)) {
+    gReshardPipeLsaPeers = pipeLsaPeers;
   }
 
   bool splitComm;

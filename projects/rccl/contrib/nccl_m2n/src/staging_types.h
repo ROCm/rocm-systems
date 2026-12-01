@@ -109,6 +109,14 @@ struct StagingFlowCtrl {
   /* Path C — local DMA put-completion counter (consumer-side). */
   uint32_t localPutCounter;
 
+  /* Path D — RDMA-role PIPE edge whose peer is in this rank's LSA team.
+   * Data and FIFO words go through peer-mapped staging memory instead of GIN:
+   * the Path A offsets hold absolute tail/head words and putCounterOffset
+   * replaces localPutCounter. */
+  bool lsaPeer;
+  int lsaPeerRank;
+  size_t putCounterOffset;
+
   /* Persistent local cursors used by the PIPE NCCL-style FIFO path.
    * Producers keep their absolute tail locally; consumers keep their absolute
    * consumed head locally.  Peer-visible head/tail still live in the transport
@@ -272,6 +280,8 @@ struct StagingPipeCallParams {
 
   bool splitComm;
   bool hasLocalFanout;
+  /* DevComm was created without GIN (single LSA team): every edge is Path D. */
+  bool ginDisabled;
   int splitCommBContextBase;
   int splitCommBContextCount;
   /* AMD only, set by the generator launcher: stage LSA tiles through shared
@@ -410,6 +420,10 @@ struct StagingTransferDescriptor {
    * peer group). Zero keeps the legacy channel-major map for PACK. */
   int pipeGinPeerCapacity;
   int pipeGinChannelsPerPeer;
+  /* Parent-comm LSA team [lsaTeamBase, lsaTeamBase + lsaTeamSize). PIPE RDMA
+   * edges to ranks inside it use Path D. Zero size disables Path D. */
+  int lsaTeamBase;
+  int lsaTeamSize;
   int peerGroupSizeBound;
   int ctaHeuristicPeerCount;
   size_t maxEdgeBytes;
