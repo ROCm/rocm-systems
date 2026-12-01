@@ -82,6 +82,7 @@ bool roc::Device::isHsaInitialized_ = false;
 bool roc::Device::hostVmemSupported_ = false;
 std::vector<hsa_agent_t> roc::Device::gpu_agents_ ROCCLR_INIT_PRIORITY(101);
 std::vector<AgentInfo> roc::Device::cpu_agents_ ROCCLR_INIT_PRIORITY(101);
+std::vector<uint32_t> roc::Device::gpu_agent_gpu_ids_ ROCCLR_INIT_PRIORITY(101);
 
 address Device::mg_sync_ = nullptr;
 
@@ -171,6 +172,21 @@ int Device::agentGlobalIndex(hsa_agent_t agent) {
     }
   }
   return -1;
+}
+
+uint32_t Device::agentGpuIdByIndex(int index) {
+  return (index >= 0 && static_cast<size_t>(index) < gpu_agent_gpu_ids_.size())
+             ? gpu_agent_gpu_ids_[index]
+             : 0;
+}
+
+uint32_t Device::agentGpuId(hsa_agent_t agent) {
+  for (size_t gpu_idx = 0; gpu_idx < gpu_agents_.size(); ++gpu_idx) {
+    if (gpu_agents_[gpu_idx].handle == agent.handle) {
+      return agentGpuIdByIndex(static_cast<int>(gpu_idx));
+    }
+  }
+  return 0;
 }
 
 // Query HSA_AMD_MEMORY_PROPERTY_AGENT_IS_APU (MI300A reports true despite BASE profile).
@@ -267,6 +283,11 @@ Device::~Device() {
 
   // Destroy internal queues FIRST (before destroying queues in pool)
   // because their destructors will call releaseQueue()
+  // Flush copy tracing before the queues and the trace provider go away
+  for (VirtualGPU* gpu : vgpus_) {
+    if (gpu != nullptr) gpu->FlushCopyTraces();
+  }
+
   delete coopQueue_;
   coopQueue_ = nullptr;
   delete xferQueue_;
@@ -490,6 +511,16 @@ bool Device::init() {
   }
 
   LogPrintfInfo("Initalizing runtime stack, Enumerated GPU agents = %lu", gpu_agents_.size());
+
+  // Copy tracing reports endpoints by KFD gpu_id; a ROCr without the query gives 0
+  gpu_agent_gpu_ids_.assign(gpu_agents_.size(), 0);
+  for (size_t gpu_idx = 0; gpu_idx < gpu_agents_.size(); ++gpu_idx) {
+    if (Hsa::agent_get_info(gpu_agents_[gpu_idx],
+                            static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_DRIVER_UID),
+                            &gpu_agent_gpu_ids_[gpu_idx]) != HSA_STATUS_SUCCESS) {
+      gpu_agent_gpu_ids_[gpu_idx] = 0;
+    }
+  }
 
   for (auto agent : gpu_agents_) {
     std::unique_ptr<Device> roc_device(new Device(agent));
@@ -3404,6 +3435,8 @@ VirtualGPU* Device::xferQueue() const {
     if (!thisDevice->xferQueue_) {
       return;
     }
+    // Entered from any thread under the blit manager's lock, not execution(): no copy tracing
+    thisDevice->xferQueue_->DisableCopyTrace();
     if (thisDevice->xferQueue_->gpu_queue() == nullptr) {
       thisDevice->xferQueue_->SetGpuQueue(
           thisDevice->AcquireActiveQueue(amd::CommandQueue::Priority::Normal));
@@ -3427,6 +3460,8 @@ VirtualGPU* Device::coopQueue() const {
     if (!thisDevice->coopQueue_) {
       return;
     }
+    // Entered under the blit manager's lock, not execution(): no copy tracing
+    thisDevice->coopQueue_->DisableCopyTrace();
     if (thisDevice->coopQueue_->gpu_queue() == nullptr) {
       thisDevice->coopQueue_->SetGpuQueue(
           thisDevice->AcquireActiveQueue(amd::CommandQueue::Priority::Normal));

@@ -8,6 +8,7 @@
 
 #include "top.hpp"
 #include "platform/command_utils.hpp"
+#include "hipamd/include/hip/amd_detail/hip_tools_copy.h"
 
 #include <atomic>
 #include <array>
@@ -17,6 +18,11 @@
 
 namespace amd {
 class Command;
+
+//! HIP hands over the address of HipToolsDispatchTable::__hipToolsCopy_fn when it fills the table
+void SetCopyToolsSlot(t___hipToolsCopy* slot);
+//! The copy tool in that slot, or null when there is none
+t___hipToolsCopy CopyToolsFn();
 }  // namespace amd
 
 enum OpId { OP_ID_DISPATCH = 0, OP_ID_COPY = 1, OP_ID_BARRIER = 2, OP_ID_NUMBER = 3 };

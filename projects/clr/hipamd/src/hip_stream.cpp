@@ -561,6 +561,7 @@ hipError_t hipStreamDestroy(hipStream_t stream) {
   }
   erase_from(hip::tls.capture_streams_);
 
+  if (device::VirtualDevice* vd = s->vdev()) vd->FlushCopyTraces();
   hip::Stream::Destroy(s);
 
   HIP_RETURN(hipSuccess);

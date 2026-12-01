@@ -977,6 +977,9 @@ void UpdateDispatchTable(HipToolsDispatchTable* ptrToolsDispatchTable) {
   ptrToolsDispatchTable->size = sizeof(HipToolsDispatchTable);
   ptrToolsDispatchTable->__hipReportDevices_fn = nullptr;
   ptrToolsDispatchTable->__hipTriggerReportDevices_fn = __hipTriggerReportDevices;
+  ptrToolsDispatchTable->__hipToolsCopy_fn = nullptr;  // trace::InstallProbes or a tool sets it
+  // rocclr reads the slot for every copy unit; set here so a tool works without HIP's tracing.
+  amd::SetCopyToolsSlot(&ptrToolsDispatchTable->__hipToolsCopy_fn);
 }
 
 void UpdateDispatchTable(HipDispatchTable* ptrDispatchTable) {
@@ -1702,6 +1705,37 @@ HIP_ENFORCE_ABI(HipToolsDispatchTable, __hipReportDevices_fn, 0)
 HIP_ENFORCE_ABI(HipToolsDispatchTable, __hipTriggerReportDevices_fn, 1)
 
 // HIP_TOOLS_API_TABLE_STEP_VERSION == 2
+HIP_ENFORCE_ABI(HipToolsDispatchTable, __hipToolsCopy_fn, 2)
+
+// The __hipToolsCopy_fn record types are append-only: tools read them at these offsets (LP64)
+static_assert(offsetof(hipToolsCopyEntry, direction) == 0 &&
+                  offsetof(hipToolsCopyEntry, kind) == 4 &&
+                  offsetof(hipToolsCopyEntry, src_gpu) == 8 &&
+                  offsetof(hipToolsCopyEntry, dst_gpu) == 12 &&
+                  offsetof(hipToolsCopyEntry, src) == 16 &&
+                  offsetof(hipToolsCopyEntry, dst) == 24 &&
+                  offsetof(hipToolsCopyEntry, bytes) == 32 && sizeof(hipToolsCopyEntry) == 40,
+              "ABI break for hipToolsCopyEntry");
+static_assert(offsetof(hipToolsCopyRecord, size) == 0 && offsetof(hipToolsCopyRecord, phase) == 8 &&
+                  offsetof(hipToolsCopyRecord, engine) == 12 &&
+                  offsetof(hipToolsCopyRecord, flags) == 16 &&
+                  offsetof(hipToolsCopyRecord, engine_gpu) == 20 &&
+                  offsetof(hipToolsCopyRecord, entry_count) == 24 &&
+                  offsetof(hipToolsCopyRecord, entries) == 32 &&
+                  offsetof(hipToolsCopyRecord, signal) == 40 &&
+                  offsetof(hipToolsCopyRecord, ring_va) == 48 &&
+                  offsetof(hipToolsCopyRecord, position) == 56 &&
+                  offsetof(hipToolsCopyRecord, start) == 64 &&
+                  offsetof(hipToolsCopyRecord, end) == 72 &&
+                  offsetof(hipToolsCopyRecord, tool_data) == 80 && sizeof(hipToolsCopyRecord) == 88,
+              "ABI break for hipToolsCopyRecord");
+static_assert(HIP_TOOLS_COPY_SUBMIT == 0 && HIP_TOOLS_COPY_COMPLETE == 1 &&
+                  HIP_TOOLS_COPY_ENGINE_SDMA == 1 && HIP_TOOLS_COPY_ENGINE_ROCR_SELECTED == 2 &&
+                  HIP_TOOLS_COPY_ENGINE_COPY_KERNEL == 3 && HIP_TOOLS_COPY_FLAG_ASYNC == 1 &&
+                  HIP_TOOLS_COPY_FLAG_SHARED == 2 && HIP_TOOLS_COPY_FLAG_PARTIAL == 4,
+              "ABI break for the __hipToolsCopy_fn enum values");
+
+// HIP_TOOLS_API_TABLE_STEP_VERSION == 3
 
 // if HIP_ENFORCE_ABI entries are added for each new function pointer in the table, the number below
 // will be +1 of the number in the last HIP_ENFORCE_ABI line. E.g.:
@@ -1709,9 +1743,9 @@ HIP_ENFORCE_ABI(HipToolsDispatchTable, __hipTriggerReportDevices_fn, 1)
 //  HIP_ENFORCE_ABI(<table>, <functor>, 8)
 //
 //  HIP_ENFORCE_ABI_VERSIONING(<table>, 9) <- 8 + 1 = 9
-HIP_ENFORCE_ABI_VERSIONING(HipToolsDispatchTable, 2)
+HIP_ENFORCE_ABI_VERSIONING(HipToolsDispatchTable, 3)
 
-static_assert(HIP_TOOLS_API_TABLE_MAJOR_VERSION == 0 && HIP_TOOLS_API_TABLE_STEP_VERSION == 1,
+static_assert(HIP_TOOLS_API_TABLE_MAJOR_VERSION == 0 && HIP_TOOLS_API_TABLE_STEP_VERSION == 2,
               "If you get this error, add new HIP_ENFORCE_ABI(...) code for the new function "
               "pointers and then update this check so it is true");
 

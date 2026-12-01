@@ -43,6 +43,10 @@ struct AqlSlotReservation {
 //! True while the calling thread is inside HsaAmdSignalHandler (async-events thread).
 bool InAsyncSignalHandler();
 
+//! Turns on ROCr's process-wide copy profiling for copy tracing, once; it is never turned off,
+//! because toggling it remaps ROCr's blit queues
+void EnableCopyProfilingOnce();
+
 // Initial HSA signal value
 constexpr static hsa_signal_value_t kInitSignalValueOne = 1;
 
@@ -209,6 +213,9 @@ class Timestamp : public amd::ReferenceCountedObject {
 
 class VirtualGPU : public device::VirtualDevice {
  public:
+  //! Reports all finished traced copies. Used at stream and device teardown.
+  void FlushCopyTraces() override;
+
   class ManagedBuffer : public amd::EmbeddedObject {
    public:
     //! The number of chunks the arg pool will be divided
@@ -306,8 +313,9 @@ class VirtualGPU : public device::VirtualDevice {
     //! Wait for the curent active signal. Can idle the queue
     virtual bool WaitCurrent();
 
-    //! Process the timing of the completed signal before its reuse. Requires the execution() lock
-    void ProcessSignalTiming(ProfilingSignal* signal);
+    //! Process the timing of the completed signal before its reuse. Requires the execution() lock.
+    //! owned: the signal belongs to this tracker; other queues' signals never touch copy tags.
+    void ProcessSignalTiming(ProfilingSignal* signal, bool owned = true);
 
     //! Update current active engine
     void SetActiveEngine(HwQueueEngine engine = HwQueueEngine::Compute) { engine_ = engine; }
@@ -334,6 +342,13 @@ class VirtualGPU : public device::VirtualDevice {
     //! Adds a raw signal for dependency tracking
     void AddDynamicQueueWait(hsa_signal_t signal) { dynamic_queue_waits_.push_back(signal); }
 
+    //! Tags the current use of an owned signal for a copy COMPLETE. Returns false, and leaves the
+    //! signal alone, if the use is already tagged. Requires the execution() lock
+    bool TagCopySignal(ProfilingSignal* sig, uint64_t tool_data, uint32_t engine, uint32_t flags);
+
+    //! Reports every finished tagged signal; a COMPLETE may still come after a sync returns
+    void DrainTracedCopies();
+
    protected:
     //! Returns the signal attributes for the requested scope and updates interrupt
     uint64_t SignalAttributes(bool& interrupt) const;
@@ -346,8 +361,14 @@ class VirtualGPU : public device::VirtualDevice {
     bool CreateSignals(uint32_t count, bool interrupt, std::vector<ProfilingSignal*>& signals,
                        bool device_memory = true) const;
 
-    //! Wait for the provided signal
-    bool CpuWaitForSignal(ProfilingSignal* signal);
+    //! Wait for the provided signal. owned as in ProcessSignalTiming
+    bool CpuWaitForSignal(ProfilingSignal* signal, bool owned = true);
+
+    //! Reports the COMPLETE of a tagged signal's copy unit and clears the tag
+    void EmitIfCopyTraced(ProfilingSignal* sig);
+
+    //! Drops the tag of a use that never ran; its SUBMIT stays unpaired
+    void ClearCopyTrace(ProfilingSignal* sig);
 
     //! Readies signals entering the pools ActiveSignal swaps interrupt signals in from
     virtual void PreparePooledSignals(const std::vector<ProfilingSignal*>& /*signals*/) {}
@@ -389,6 +410,7 @@ class VirtualGPU : public device::VirtualDevice {
     std::vector<ProfilingSignal*> external_signals_;  //!< External signals for a wait in this queue
     std::vector<hsa_signal_t> dynamic_queue_waits_;  //!< Extra raw signals for a wait in this queue
     std::vector<hsa_signal_t> waiting_signals_;      //!< Current waiting signals in this queue
+    uint32_t pending_copy_traces_ = 0;               //!< Tagged signals awaiting COMPLETE
   };
 
   //! Reads and resets each signal when it is handed out
@@ -845,6 +867,20 @@ class VirtualGPU : public device::VirtualDevice {
   //! Returns a managed buffer for staging copies
   ManagedBuffer& Staging() { return managed_buffer_; }
 
+  //! The copy tool for copies on this queue, or null. Copies are traced only on queues whose
+  //! submissions are serialized by execution() (or by the worker thread that alone submits to the
+  //! queue): the tracker's copy tags have no lock of their own. The device's internal transfer and
+  //! cooperative queues are entered from any thread under their blit manager's lock, and with
+  //! unlocked fences, so they never trace (DisableCopyTrace).
+  t___hipToolsCopy CopyToolsFn() const { return copy_trace_ ? amd::CopyToolsFn() : nullptr; }
+  //! Called once, before first use, for the device's internal queues
+  void DisableCopyTrace() { copy_trace_ = false; }
+
+  //! Copy-kernel unit for the next submitKernelInternal, set by KernelBlitManager under the
+  //! execution() lock. Points to the caller's stack: taken at submitKernelInternal entry, and the
+  //! caller clears it after the call
+  hipToolsCopyRecord* pending_copy_ = nullptr;
+
   //! Adds a pinned memory object into a map
   void addPinnedMem(amd::Memory* mem);
 
@@ -921,9 +957,9 @@ class VirtualGPU : public device::VirtualDevice {
 
   //! Dispatch (or capture, when graph-capturing) a kernel dispatch packet.
   //! Handles both hsa_kernel_dispatch_packet_t and hsa_amd_ext_kernel_dispatch_packet_t.
-  template <typename AqlPacket> bool dispatchAqlPacket(AqlPacket* packet, uint16_t header,
-                                                       uint16_t rest, bool blocking = true,
-                                                       bool attach_signal = false);
+  template <typename AqlPacket>
+  bool dispatchAqlPacket(AqlPacket* packet, uint16_t header, uint16_t rest, bool blocking = true,
+                         bool attach_signal = false, hipToolsCopyRecord* copy = nullptr);
 
   //! Fast-path dispatch: pre-built flat contiguous buffer
   bool dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>& flatPacketData,
@@ -933,9 +969,9 @@ class VirtualGPU : public device::VirtualDevice {
                                   bool blocking = false,
                                   const std::vector<uint8_t>* flatMetadataData = nullptr) override;
 
-  template <typename AqlPacket> bool dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header,
-                                                              uint16_t rest, bool blocking,
-                                                              bool attach_signal = false);
+  template <typename AqlPacket>
+  bool dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header, uint16_t rest, bool blocking,
+                                bool attach_signal = false, hipToolsCopyRecord* copy = nullptr);
 
   bool dispatchCounterAqlPacket(hsa_ext_amd_aql_pm4_packet_t* packet, const uint32_t gfxVersion,
                                 bool blocking, const hsa_ven_amd_aqlprofile_1_00_pfn_t* extApi);
@@ -1163,6 +1199,7 @@ class VirtualGPU : public device::VirtualDevice {
   hsa_queue_t* last_hwq_ = nullptr;  //!< Last HW queue used, for preferred re-acquisition hint
 
   cl_command_type copy_command_type_;     //!< Type of the copy command, used for ROC profiler
+  bool copy_trace_ = true;                //!< Copies on this queue may be traced (CopyToolsFn)
                                           //!< OCL doesn't distinguish different copy types,
                                           //!< but ROC profiler expects D2H or H2D detection
   int fence_state_;                       //!< Fence scope

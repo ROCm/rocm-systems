@@ -284,7 +284,8 @@ union CopyMetadata {
     uint32_t copyEnginePreference_ : 2;
     uint32_t srcAccessOrder_ : 2;  //!< Source access ordering for batch copies
     uint32_t copyOpType_ : 3;      //!< Operation type (CopyOpType)
-    uint32_t reserved_ : 24;       //!< Reserved for future use
+    uint32_t copyKind_ : 2;        //!< Copy tracing: 0 direct, 1 stage in, 2 stage out
+    uint32_t reserved_ : 22;       //!< Reserved for future use
   };
   uint32_t flags_;
   CopyMetadata() : flags_(0) {}
@@ -293,6 +294,7 @@ union CopyMetadata {
         copyEnginePreference_(copyEnginePreference),
         srcAccessOrder_(kSrcAccessOrderStream),
         copyOpType_(kCopyOpLinear),
+        copyKind_(0),
         reserved_(0) {}
   CopyMetadata(bool isAsync, CopyEnginePreference copyEnginePreference,
                SrcAccessOrder srcAccessOrder)
@@ -300,6 +302,7 @@ union CopyMetadata {
         copyEnginePreference_(copyEnginePreference),
         srcAccessOrder_(srcAccessOrder),
         copyOpType_(kCopyOpLinear),
+        copyKind_(0),
         reserved_(0) {}
 };
 

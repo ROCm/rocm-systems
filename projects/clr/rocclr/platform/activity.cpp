@@ -11,6 +11,27 @@
 
 #include <atomic>
 
+namespace amd {
+namespace {
+std::atomic<t___hipToolsCopy*> copy_tools_slot{nullptr};  // points into the HIP tools table
+}  // namespace
+
+void SetCopyToolsSlot(t___hipToolsCopy* slot) { copy_tools_slot.store(slot); }
+
+t___hipToolsCopy CopyToolsFn() {
+  t___hipToolsCopy* slot = copy_tools_slot.load();
+  if (slot == nullptr) {
+    return nullptr;
+  }
+  // A tool may swap the function in the table with an atomic store while copies run
+#if defined(__GNUC__) || defined(__clang__)
+  return __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+#else
+  return std::atomic_ref<t___hipToolsCopy>(*slot).load(std::memory_order_acquire);
+#endif
+}
+}  // namespace amd
+
 namespace amd::activity_prof {
 
 decltype(report_activity) report_activity{nullptr};

@@ -19,6 +19,7 @@
 #include "utils/versions.hpp"
 
 #include "device/rocm/rocrctx.hpp"
+#include "device/rocm/roccopytrace.hpp"
 #include "device/rocm/rocsettings.hpp"
 #include "device/rocm/rocvirtual.hpp"
 #include "device/rocm/rocdefs.hpp"
@@ -83,6 +84,10 @@ class ProfilingSignal : public amd::ReferenceCountedObject {
   bool in_device_memory_ = false;  //!< Host stores to the value need FlushSignalStores
   bool binary_use_ = false;  //!< The current use starts at 1 and only its packet decrements it
   bool timed_use_ = true;    //!< The current use captures timestamps
+  //! Tools copy capture for the current use; set at SUBMIT, cleared when COMPLETE is reported.
+  //! Touched only by this signal's tracker, on the paths that already own it (see
+  //! VirtualGPU::CopyToolsFn for which queues trace)
+  CopyTraceTag copy_trace_;
   //! Bit 0: a host check on any thread loaded the current use's value as 0, unlike use_retired_,
   //! which only the owning tracker updates. The other bits count uses, so a check that loaded the
   //! previous use can't mark this one. Holders keep the signal from being reused, so the value
@@ -442,6 +447,11 @@ class Device : public NullDevice {
   //! occupy [0, numGpuAgents); CPU agents occupy [numGpuAgents, numGpuAgents + numCpuAgents).
   //! Returns -1 if the agent is not one of the enumerated agents.
   static int agentGlobalIndex(hsa_agent_t agent);
+
+  //! KFD gpu_id of a GPU agent, cached at init; 0 for a CPU agent or when ROCr can't tell
+  static uint32_t agentGpuId(hsa_agent_t agent);
+  //! The same for an agentGlobalIndex value
+  static uint32_t agentGpuIdByIndex(int index);
 
   //! Get the CPU agent that is in a 'index' NUMA node
   const hsa_agent_t getCpuAgent(int index) const {
@@ -843,6 +853,7 @@ class Device : public NullDevice {
   static bool hostVmemSupported_;
   static std::vector<hsa_agent_t> gpu_agents_;
   static std::vector<AgentInfo> cpu_agents_;
+  static std::vector<uint32_t> gpu_agent_gpu_ids_;  //!< KFD gpu_id per gpu_agents_ entry
   uint32_t preferred_numa_node_;
   std::vector<hsa_agent_t> p2p_agents_;   //!< List of P2P agents available for this device
   mutable std::mutex lock_allow_access_;  //!< To serialize allow_access calls
