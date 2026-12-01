@@ -7,10 +7,16 @@ find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
 
 macro(runtime_rust_initialize)
     if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|Windows)$")
-        message(FATAL_ERROR "Rust runtime staging is not implemented for ${CMAKE_SYSTEM_NAME}")
+        message(
+            FATAL_ERROR
+            "Rust runtime staging is not implemented for ${CMAKE_SYSTEM_NAME}"
+        )
     endif()
     if(WIN32 AND NOT MSVC)
-        message(FATAL_ERROR "Windows runtimes require an MSVC-compatible toolchain")
+        message(
+            FATAL_ERROR
+            "Windows runtimes require an MSVC-compatible toolchain"
+        )
     endif()
     if(CMAKE_CROSSCOMPILING)
         message(
@@ -137,8 +143,17 @@ function(runtime_rust_library target)
         set(_suffix ".dll")
         set(_filename "${ARG_LIBRARY}.dll")
         set(_implib "${_runtime_library_dir}/${ARG_LIBRARY}.dll.lib")
-        set_property(GLOBAL APPEND PROPERTY _runtime_artifact_args
-            --artifact "${ARG_PACKAGE}" "${ARG_LIBRARY}" ".dll.lib" "${_implib}")
+        set_property(
+            GLOBAL
+            APPEND
+            PROPERTY
+                _runtime_artifact_args
+                    --artifact
+                    "${ARG_PACKAGE}"
+                    "${ARG_LIBRARY}"
+                    ".dll.lib"
+                    "${_implib}"
+        )
         set_property(GLOBAL APPEND PROPERTY _runtime_byproducts "${_implib}")
     elseif(ARG_TYPE STREQUAL "SHARED")
         foreach(required VERSION SOVERSION SONAME_ENV)
@@ -216,9 +231,15 @@ function(runtime_rust_library target)
     add_dependencies(${target} rocm_runtime_rust)
     if(ARG_TYPE STREQUAL "SHARED")
         if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
-            set_target_properties(${target} PROPERTIES IMPORTED_IMPLIB "${_implib}")
+            set_target_properties(
+                ${target}
+                PROPERTIES IMPORTED_IMPLIB "${_implib}"
+            )
         else()
-            set_target_properties(${target} PROPERTIES IMPORTED_SONAME "${_soname}")
+            set_target_properties(
+                ${target}
+                PROPERTIES IMPORTED_SONAME "${_soname}"
+            )
         endif()
     else()
         set(_response "${_runtime_library_dir}/${target}-native-libs.rsp")
@@ -238,7 +259,10 @@ function(runtime_rust_library target)
             target_link_options(${target} INTERFACE "LINKER:@${_response}")
         else()
             # Pass one quoted linker argument, including paths with spaces or commas.
-            target_link_libraries(${target} INTERFACE "-Xlinker \"@${_response}\"")
+            target_link_libraries(
+                ${target}
+                INTERFACE "-Xlinker \"@${_response}\""
+            )
         endif()
         set_property(
             TARGET ${target}
@@ -285,9 +309,10 @@ function(runtime_rust_finalize)
         COMMAND
             "${Python3_EXECUTABLE}"
             "${_runtime_source_dir}/cmake/cargo_artifacts.py" --metadata
-            "${_runtime_binary_dir}/cargo-metadata.json" --system "${CMAKE_SYSTEM_NAME}" ${_artifacts}
-            ${_native_args} -- ${_command} build --workspace --frozen --profile
-            "${_runtime_profile}" --message-format=json ${_links}
+            "${_runtime_binary_dir}/cargo-metadata.json" --system
+            "${CMAKE_SYSTEM_NAME}" ${_artifacts} ${_native_args} -- ${_command}
+            build --workspace --frozen --profile "${_runtime_profile}"
+            --message-format=json ${_links}
         BYPRODUCTS ${_byproducts}
         COMMENT "Building runtime Rust libraries and staging native artifacts"
         WORKING_DIRECTORY "${_runtime_source_dir}"

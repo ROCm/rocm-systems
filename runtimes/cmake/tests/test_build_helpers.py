@@ -153,7 +153,9 @@ add_custom_target(check ALL COMMAND ${_runtime_cargo_command} metadata --frozen
                         continue
                     if addr_source == "missing-addrlib":
                         self.assertNotEqual(result.returncode, 0)
-                        self.assertIn("AddrLib source tree is incomplete", result.stderr)
+                        self.assertIn(
+                            "AddrLib source tree is incomplete", result.stderr
+                        )
                         continue
                     self.assertEqual(
                         result.returncode, 0, result.stdout + result.stderr
@@ -170,7 +172,9 @@ add_custom_target(check ALL COMMAND ${_runtime_cargo_command} metadata --frozen
                         )
                     else:
                         self.assertNotIn('"--config"', settings)
-                    expected_addr = os.path.abspath(root / addr_source) if addr_source else ""
+                    expected_addr = (
+                        os.path.abspath(root / addr_source) if addr_source else ""
+                    )
                     self.assertIn(
                         cmake_set("_runtime_addrlib_source", [expected_addr]), settings
                     )
@@ -241,7 +245,9 @@ file(WRITE "${{CMAKE_BINARY_DIR}}/result" "${{location}}\\n${{soname}}\\n${{envi
                     )
                     self.assertIn("create_symlink;libunrelated.so.7.2;", lines[3])
                 elif system == "Windows":
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(
+                        result.returncode, 0, result.stdout + result.stderr
+                    )
                     lines = (root / "build/result").read_text().splitlines()
                     self.assertTrue(lines[0].endswith("/lib/unrelated.dll"))
                     self.assertEqual(lines[1], "soname-NOTFOUND")
@@ -264,14 +270,20 @@ file(WRITE "${{CMAKE_BINARY_DIR}}/result" "${{location}}\\n${{soname}}\\n${{envi
             ),
             ("Linux", "/tools with spaces:/usr/bin:/bin", ["libfixture.so"]),
         ):
-            with self.subTest(system=system), tempfile.TemporaryDirectory() as directory:
+            with self.subTest(
+                system=system
+            ), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 binary = root / "build"
                 binary.mkdir()
-                (binary / "cargo-metadata.json").write_text(json.dumps({
-                    "workspace_members": ["fixture"],
-                    "packages": [{"name": "fixture", "id": "fixture"}],
-                }))
+                (binary / "cargo-metadata.json").write_text(
+                    json.dumps(
+                        {
+                            "workspace_members": ["fixture"],
+                            "packages": [{"name": "fixture", "id": "fixture"}],
+                        }
+                    )
+                )
                 artifacts = [root / name for name in filenames]
                 for artifact in artifacts:
                     artifact.write_bytes(b"fixture artifact")
@@ -304,13 +316,22 @@ enable_testing()
                 script += cmake_set("CMAKE_SYSTEM_NAME", [system])
                 script += cmake_set("_runtime_source_dir", [helpers.parent.as_posix()])
                 script += cmake_set("_runtime_binary_dir", [binary.as_posix()])
-                script += cmake_set("_runtime_library_dir", [(binary / "lib").as_posix()])
+                script += cmake_set(
+                    "_runtime_library_dir", [(binary / "lib").as_posix()]
+                )
                 script += cmake_set("_runtime_profile", ["dev"])
-                script += cmake_set("_runtime_cargo_command", [
-                    shutil.which("cmake"), "-E", "env",
-                    f"PATH={search_path}", f"CARGO_ENCODED_RUSTFLAGS={flags}",
-                    sys.executable, str(cargo),
-                ])
+                script += cmake_set(
+                    "_runtime_cargo_command",
+                    [
+                        shutil.which("cmake"),
+                        "-E",
+                        "env",
+                        f"PATH={search_path}",
+                        f"CARGO_ENCODED_RUSTFLAGS={flags}",
+                        sys.executable,
+                        str(cargo),
+                    ],
+                )
                 script += f"""include("{helpers.as_posix()}/RuntimeRust.cmake")
 runtime_rust_library(fixture PACKAGE fixture LIBRARY fixture TYPE SHARED
   OUTPUT_NAME fixture VERSION 1.0 SOVERSION 1 SONAME_ENV FIXTURE_SONAME)
@@ -326,13 +347,18 @@ add_test(NAME cargo COMMAND ${{_runtime_cargo_command}} test --workspace)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 for command, invocation in (
                     ("build", ["cmake", "--build", str(binary)]),
-                    ("test", ["ctest", "--test-dir", str(binary), "--output-on-failure"]),
+                    (
+                        "test",
+                        ["ctest", "--test-dir", str(binary), "--output-on-failure"],
+                    ),
                 ):
                     with self.subTest(command=command):
                         result = subprocess.run(
                             invocation, env=environment, capture_output=True, text=True
                         )
-                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertEqual(
+                            result.returncode, 0, result.stdout + result.stderr
+                        )
                         observed = json.loads((root / f"{command}.json").read_text())
                         self.assertEqual(observed["PATH"], search_path)
                         self.assertEqual(observed["CARGO_ENCODED_RUSTFLAGS"], flags)
@@ -340,16 +366,29 @@ add_test(NAME cargo COMMAND ${{_runtime_cargo_command}} test --workspace)
                             observed["FIXTURE_SONAME"],
                             "libfixture.so.1" if system == "Linux" else None,
                         )
-                        expected = ["test", "--workspace"] if command == "test" else [
-                            "build", "--workspace", "--frozen", "--profile", "dev",
-                            "--message-format=json",
-                        ]
+                        expected = (
+                            ["test", "--workspace"]
+                            if command == "test"
+                            else [
+                                "build",
+                                "--workspace",
+                                "--frozen",
+                                "--profile",
+                                "dev",
+                                "--message-format=json",
+                            ]
+                        )
                         self.assertEqual(observed["arguments"], expected)
                         if command == "build":
-                            staged = ["libfixture.so.1.0"] if system == "Linux" else filenames
+                            staged = (
+                                ["libfixture.so.1.0"]
+                                if system == "Linux"
+                                else filenames
+                            )
                             for name in staged:
                                 self.assertEqual(
-                                    (binary / "lib" / name).read_bytes(), b"fixture artifact"
+                                    (binary / "lib" / name).read_bytes(),
+                                    b"fixture artifact",
                                 )
 
     def test_native_host_architectures(self):
@@ -397,7 +436,9 @@ add_test(NAME cargo COMMAND ${{_runtime_cargo_command}} test --workspace)
         with self.assertRaises(ValueError):
             validate_host("ARM64", "aarch64-pc-windows-msvc", "Windows")
         linker = r"C:\Tools with spaces\lld-link.exe"
-        flags = rust_flags({"CARGO_ENCODED_RUSTFLAGS": "--cfg\x1fname=\"two words\""}, linker, "Windows").split("\x1f")
+        flags = rust_flags(
+            {"CARGO_ENCODED_RUSTFLAGS": '--cfg\x1fname="two words"'}, linker, "Windows"
+        ).split("\x1f")
         self.assertIn(f"linker={linker}", flags)
         self.assertNotIn("link-arg=-fuse-ld=lld", flags)
         self.assertEqual(flags[:2], ["--cfg", 'name="two words"'])
@@ -453,11 +494,28 @@ class ArtifactTests(unittest.TestCase):
             )
 
     def test_windows_dll_pair_and_native_response_preserve_names(self):
-        dll = Artifact("workspace#runtime", "rocddi_runtime", ".dll", Path("rocddi_runtime.dll"))
-        implib = Artifact("workspace#runtime", "rocddi_runtime", ".dll.lib", Path("rocddi_runtime.dll.lib"))
-        output = json.dumps({"reason": "compiler-artifact", "package_id": dll.package_id,
-                             "target": {"name": dll.library}, "profile": {"test": False},
-                             "filenames": ["build/rocddi_runtime.dll", "build/rocddi_runtime.dll.lib", "build/rocddi_runtime.pdb"]})
+        dll = Artifact(
+            "workspace#runtime", "rocddi_runtime", ".dll", Path("rocddi_runtime.dll")
+        )
+        implib = Artifact(
+            "workspace#runtime",
+            "rocddi_runtime",
+            ".dll.lib",
+            Path("rocddi_runtime.dll.lib"),
+        )
+        output = json.dumps(
+            {
+                "reason": "compiler-artifact",
+                "package_id": dll.package_id,
+                "target": {"name": dll.library},
+                "profile": {"test": False},
+                "filenames": [
+                    "build/rocddi_runtime.dll",
+                    "build/rocddi_runtime.dll.lib",
+                    "build/rocddi_runtime.pdb",
+                ],
+            }
+        )
         found, _ = collect_messages(output, [dll, implib])
         self.assertEqual(found[dll].name, "rocddi_runtime.dll")
         self.assertEqual(found[implib].name, "rocddi_runtime.dll.lib")
