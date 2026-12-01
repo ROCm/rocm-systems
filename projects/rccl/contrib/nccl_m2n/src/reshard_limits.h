@@ -98,7 +98,7 @@ inline constexpr int STAGING_CTRL_ENTRIES = STAGING_MAX_REMOTES + MAX_TARGETS;
 inline constexpr size_t STAGING_CTRL_REGION_SIZE = (size_t)STAGING_CTRL_ENTRIES * STAGING_CTRL_ENTRY_SIZE;
 static_assert(MAX_SOURCES <= STAGING_CTRL_ENTRIES, "each staging source owns one control entry on the destination");
 inline constexpr int STAGING_DEFAULT_CONTROL_SLOTS = 1;
-inline constexpr int STAGING_PIPE_CONTROL_SLOTS = 32;
+inline constexpr int STAGING_PIPE_CONTROL_SLOTS = 128;
 /* Upper bound for NCCL_RESHARD_PIPE_CONTROL_SLOTS; sizes the host-side slot and plan-cache tables. */
 inline constexpr int STAGING_PIPE_MAX_CONTROL_SLOTS = 256;
 inline constexpr int STAGING_PIPE_GIN_PEERS_PER_SLOT = 16;
