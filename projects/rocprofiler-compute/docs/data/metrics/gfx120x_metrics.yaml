@@ -63,14 +63,6 @@ System Speed-of-Light:
     plain: Percentage of Instruction Cache requests that hit in the cache.
     rst: Percentage of Instruction Cache requests that hit in the cache.
     unit: Percent
-  Wavefront Occupancy:
-    plain: Average number of wavefronts resident on the GPU during kernel execution. Higher occupancy provides more opportunities to hide memory latency through wavefront switching. However, maximum occupancy is not always optimal. Excessive register or LDS usage per wavefront may limit occupancy.
-    rst: Average number of wavefronts resident on the GPU during kernel execution. Higher occupancy provides more opportunities to hide memory latency through wavefront switching. However, maximum occupancy is not always optimal. Excessive register or LDS usage per wavefront may limit occupancy.
-    unit: Wavefronts
-  GL0 Hit Rate:
-    plain: Percentage of GL0 cache requests serviced from cache without accessing GL1. Higher hit rates indicate better data locality and lower memory access latency. Low hit rates may indicate working sets exceeding GL0 capacity or poor access patterns.
-    rst: Percentage of GL0 cache requests serviced from cache without accessing GL1. Higher hit rates indicate better data locality and lower memory access latency. Low hit rates may indicate working sets exceeding GL0 capacity or poor access patterns.
-    unit: Percent
 Memory chart - Instruction Cache:
   L1I Requests:
     plain: Total Instruction Cache fetch requests.

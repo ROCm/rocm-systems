@@ -139,62 +139,6 @@ System Speed-of-Light:
     plain: The number of bytes per second the scalar data cache (sL1D) reads from the GL1 cache. Scalar operations load uniform data shared across all threads in a wavefront, making efficient caching critical for performance.
     rst: The number of bytes per second the scalar data cache (sL1D) reads from the GL1 cache. Scalar operations load uniform data shared across all threads in a wavefront, making efficient caching critical for performance.
     unit: GB/s
-  VALU IOPs:
-    plain: Achieved integer VALU throughput.
-    rst: Achieved integer VALU throughput.
-    unit: GIOP/s
-  VALU Trans FLOPs (FP16):
-    plain: Achieved FP16 transcendental (square root, reciprocal, trig) VALU throughput.
-    rst: Achieved FP16 transcendental (square root, reciprocal, trig) VALU throughput.
-    unit: GFLOP/s
-  VALU Trans FLOPs (FP32):
-    plain: Achieved FP32 transcendental (square root, reciprocal, trig) VALU throughput.
-    rst: Achieved FP32 transcendental (square root, reciprocal, trig) VALU throughput.
-    unit: GFLOP/s
-  VALU Trans FLOPs (FP64):
-    plain: Achieved FP64 transcendental (square root, reciprocal, trig) VALU throughput.
-    rst: Achieved FP64 transcendental (square root, reciprocal, trig) VALU throughput.
-    unit: GFLOP/s
-  Active WGPs:
-    plain: Average number of WGPs that had at least one active wavefront in a cycle.
-    rst: Average number of WGPs that had at least one active wavefront in a cycle.
-    unit: Count
-  Wavefront Occupancy:
-    plain: Average number of wavefronts in flight on GPU.
-    rst: Average number of wavefronts in flight on GPU.
-    unit: Wavefronts
-  LDS Load Bandwidth:
-    plain: The number of bytes read from the LDS into WGP registers, divided by total duration.
-    rst: The number of bytes read from the LDS into WGP registers, divided by total duration.
-    unit: GB/s
-  LDS Store Bandwidth:
-    plain: The number of bytes written from WGP registers to the LDS, divided by total duration.
-    rst: The number of bytes written from WGP registers to the LDS, divided by total duration.
-    unit: GB/s
-  LDS Bank Conflicts per Access:
-    plain: Number of LDS bank conflicts per LDS access.
-    rst: Number of LDS bank conflicts per LDS access.
-    unit: Conflicts per Access
-  GL0 Hit Rate:
-    plain: Percentage of GL0 cache requests that hit in the cache.
-    rst: Percentage of GL0 cache requests that hit in the cache.
-    unit: Percent
-  GL1A Utilization:
-    plain: Percentage of cycles the GL1 Arbiter busy servicing GL0 miss requests.
-    rst: Percentage of cycles the GL1 Arbiter busy servicing GL0 miss requests.
-    unit: Percent
-  GL2 to DRAM Read Latency:
-    plain: Average latency to read data from HBM to GL2.
-    rst: Average latency to read data from HBM to GL2.
-    unit: Cycles
-  GL2 to DRAM Write Latency:
-    plain: Average latency to write data from GL2 to HBM.
-    rst: Average latency to write data from GL2 to HBM.
-    unit: Cycles
-  Instruction Cache Fetch Latency:
-    plain: Average latency to fetch instruction from GL1 to Instruction Cache.
-    rst: Average latency to fetch instruction from GL1 to Instruction Cache.
-    unit: Cycles
 Memory chart - Instruction Cache:
   L1I Requests:
     plain: Total Instruction Cache fetch requests.
