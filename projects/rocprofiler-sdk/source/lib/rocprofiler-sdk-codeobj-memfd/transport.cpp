@@ -60,15 +60,18 @@ private:
 int
 wait_readable(int fd, const deadline& limit)
 {
+    bool attempted = false;
     while(true)
     {
         const int remaining = limit.remaining();
-        if(remaining == 0) return RCMF_TIMEOUT;
+        if(remaining == 0 && attempted) return RCMF_TIMEOUT;
+        attempted            = true;
         pollfd    descriptor = {fd, POLLIN, 0};
         const int result     = ::poll(&descriptor, 1, remaining);
         if(result > 0) return RCMF_OK;
-        if(result < 0 && errno == EINTR) continue;
-        if(result < 0) return fail(RCMF_ERROR, "poll failed with errno %d", errno);
+        if(result == 0) return RCMF_TIMEOUT;
+        if(errno == EINTR) continue;
+        return fail(RCMF_ERROR, "poll failed with errno %d", errno);
     }
 }
 
@@ -93,6 +96,14 @@ valid_length(const wire_header& header)
 }
 
 int
+cmsg_fd(const cmsghdr* cmsg, size_t index)
+{
+    int fd = -1;
+    std::memcpy(&fd, CMSG_DATA(cmsg) + index * sizeof(int), sizeof(fd));
+    return fd;
+}
+
+int
 read_control(msghdr& msg, received_message& message)
 {
     if((msg.msg_flags & (MSG_CTRUNC | MSG_TRUNC)) != 0)
@@ -101,10 +112,9 @@ read_control(msghdr& msg, received_message& message)
             if(cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS &&
                cmsg->cmsg_len >= CMSG_LEN(0))
             {
-                auto*        fds   = reinterpret_cast<int*>(CMSG_DATA(cmsg));
                 const size_t count = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
                 for(size_t i = 0; i < count; ++i)
-                    (void) ::close(fds[i]);
+                    (void) ::close(cmsg_fd(cmsg, i));
             }
         return fail(RCMF_ERROR, "truncated RCMF packet or control data");
     }
@@ -116,12 +126,11 @@ read_control(msghdr& msg, received_message& message)
         const size_t count = bytes / sizeof(int);
         if(count != 1 || message.memfd.is_open() || bytes % sizeof(int) != 0)
         {
-            auto* fds = reinterpret_cast<int*>(CMSG_DATA(cmsg));
             for(size_t i = 0; i < count; ++i)
-                (void) ::close(fds[i]);
+                (void) ::close(cmsg_fd(cmsg, i));
             return fail(RCMF_ERROR, "RCMF message carries unexpected file descriptors");
         }
-        message.memfd.reset(*reinterpret_cast<int*>(CMSG_DATA(cmsg)));
+        message.memfd.reset(cmsg_fd(cmsg, 0));
     }
     return RCMF_OK;
 }
@@ -139,10 +148,12 @@ send_hello(int fd, const wire_hello& hello, int timeout_ms)
     msg.msg_iov    = &iov;
     msg.msg_iovlen = 1;
     deadline limit{timeout_ms};
+    bool     attempted = false;
     while(true)
     {
         const int remaining = limit.remaining();
-        if(remaining == 0) return RCMF_TIMEOUT;
+        if(remaining == 0 && attempted) return RCMF_TIMEOUT;
+        attempted            = true;
         pollfd    descriptor = {fd, POLLOUT, 0};
         const int ready      = ::poll(&descriptor, 1, remaining);
         if(ready < 0 && errno == EINTR) continue;
@@ -163,57 +174,56 @@ receive_message(int fd, int timeout_ms, received_message& message)
     deadline         limit{timeout_ms};
     try
     {
-        const int status = wait_readable(fd, limit);
-        if(status != RCMF_OK) return status;
-        ssize_t packet_size = 0;
         while(true)
         {
-            packet_size = ::recv(fd, nullptr, 0, MSG_PEEK | MSG_TRUNC);
-            if(packet_size < 0 && errno == EINTR) continue;
-            break;
+            const int status = wait_readable(fd, limit);
+            if(status != RCMF_OK) return status;
+            const ssize_t packet_size = ::recv(fd, nullptr, 0, MSG_PEEK | MSG_TRUNC);
+            if(packet_size < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
+                continue;
+            if(packet_size == 0) return RCMF_EOF;
+            if(packet_size < 0)
+                return fail(RCMF_ERROR, "RCMF packet peek failed with errno %d", errno);
+            if(packet_size < static_cast<ssize_t>(sizeof(wire_header)) ||
+               packet_size > static_cast<ssize_t>(sizeof(wire_header) + sizeof(wire_object) +
+                                                  RCMF_MAX_URI_SIZE))
+                return fail(RCMF_ERROR, "RCMF packet exceeds protocol bounds");
+
+            std::vector<uint8_t>  bytes(static_cast<size_t>(packet_size));
+            iovec                 iov = {bytes.data(), bytes.size()};
+            alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))];
+            std::memset(control, 0, sizeof(control));
+            msghdr msg           = {};
+            msg.msg_iov          = &iov;
+            msg.msg_iovlen       = 1;
+            msg.msg_control      = control;
+            msg.msg_controllen   = sizeof(control);
+            const ssize_t amount = ::recvmsg(fd, &msg, MSG_CMSG_CLOEXEC);
+            if(amount < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+            if(amount < 0) return fail(RCMF_ERROR, "RCMF receive failed with errno %d", errno);
+            if(amount == 0) return RCMF_EOF;
+            const int control_status = read_control(msg, incoming);
+            if(control_status != RCMF_OK) return control_status;
+            if(amount != packet_size)
+                return fail(RCMF_ERROR, "RCMF packet size changed during receive");
+
+            std::memcpy(&incoming.header, bytes.data(), sizeof(incoming.header));
+            if(incoming.header.magic != wire_magic || incoming.header.version != wire_version ||
+               incoming.header.reserved != 0 ||
+               incoming.header.payload_size != bytes.size() - sizeof(incoming.header) ||
+               !valid_length(incoming.header))
+                return fail(RCMF_ERROR, "invalid RCMF magic, version, type, or payload length");
+            incoming.payload.assign(bytes.begin() + sizeof(incoming.header), bytes.end());
+            if(incoming.header.type == WIRE_OBJECT && !incoming.memfd.is_open())
+                return fail(RCMF_ERROR, "RCMF OBJECT has no memfd");
+            if(incoming.header.type != WIRE_OBJECT && incoming.memfd.is_open())
+                return fail(RCMF_ERROR, "RCMF non-OBJECT message carries a memfd");
+            message = std::move(incoming);
+            return RCMF_OK;
         }
-        if(packet_size == 0) return RCMF_EOF;
-        if(packet_size < 0) return fail(RCMF_ERROR, "RCMF packet peek failed with errno %d", errno);
-        if(packet_size < static_cast<ssize_t>(sizeof(wire_header)) ||
-           packet_size >
-               static_cast<ssize_t>(sizeof(wire_header) + sizeof(wire_object) + RCMF_MAX_URI_SIZE))
-            return fail(RCMF_ERROR, "RCMF packet exceeds protocol bounds");
-
-        std::vector<uint8_t> bytes(static_cast<size_t>(packet_size));
-        iovec                iov = {bytes.data(), bytes.size()};
-        char                 control[CMSG_SPACE(sizeof(int))];
-        std::memset(control, 0, sizeof(control));
-        msghdr msg         = {};
-        msg.msg_iov        = &iov;
-        msg.msg_iovlen     = 1;
-        msg.msg_control    = control;
-        msg.msg_controllen = sizeof(control);
-        ssize_t amount     = 0;
-        do
-        {
-            amount = ::recvmsg(fd, &msg, MSG_CMSG_CLOEXEC);
-        } while(amount < 0 && errno == EINTR);
-        const int control_status = read_control(msg, incoming);
-        if(control_status != RCMF_OK) return control_status;
-        if(amount != packet_size)
-            return fail(RCMF_ERROR, "RCMF packet size changed during receive");
-
-        std::memcpy(&incoming.header, bytes.data(), sizeof(incoming.header));
-        if(incoming.header.magic != wire_magic || incoming.header.version != wire_version ||
-           incoming.header.reserved != 0 ||
-           incoming.header.payload_size != bytes.size() - sizeof(incoming.header) ||
-           !valid_length(incoming.header))
-            return fail(RCMF_ERROR, "invalid RCMF magic, version, type, or payload length");
-        incoming.payload.assign(bytes.begin() + sizeof(incoming.header), bytes.end());
-        if(incoming.header.type == WIRE_OBJECT && !incoming.memfd.is_open())
-            return fail(RCMF_ERROR, "RCMF OBJECT has no memfd");
-        if(incoming.header.type != WIRE_OBJECT && incoming.memfd.is_open())
-            return fail(RCMF_ERROR, "RCMF non-OBJECT message carries a memfd");
     } catch(const std::bad_alloc&)
     {
         return fail(RCMF_ERROR, "out of memory receiving RCMF message");
     }
-    message = std::move(incoming);
-    return RCMF_OK;
 }
 }  // namespace rocprofiler::codeobj::memfd

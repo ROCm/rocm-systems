@@ -27,8 +27,7 @@
 #include <sys/types.h>
 
 #if defined(__cplusplus)
-extern "C"
-{
+extern "C" {
 #endif
 
 #if defined(_WIN32)
@@ -52,6 +51,11 @@ extern "C"
 #define RCMF_FLAG_NO_BYTES      (1u << 2)
 #define RCMF_FLAG_URI_OMITTED   (1u << 3)
 
+#define RCMF_GAP_ARCHIVE     1u
+#define RCMF_GAP_DELIVERY    2u
+#define RCMF_GAP_COLLISION   3u
+#define RCMF_GAP_URI_OMITTED 4u
+
 typedef enum rcmf_status_t
 {
     RCMF_OK                = 0,
@@ -68,7 +72,7 @@ typedef struct rcmf_session_t rcmf_session_t;
 
 typedef struct rcmf_object_t
 {
-    uint64_t    size; /* input: RCMF_OBJECT_V1_SIZE */
+    uint64_t    size; /* input: at least RCMF_OBJECT_V1_SIZE */
     uint32_t    type;
     uint32_t    snapshot_complete;
     uint64_t    sequence; /* event sequence, or SNAPSHOT_END watermark */
@@ -88,12 +92,13 @@ typedef struct rcmf_object_t
     uint32_t    state; /* OBJECT/UNLOAD state, or GAP kind */
     uint32_t    uri_size;
     int         memfd; /* borrowed until rcmf_close; dup for longer survival */
-    const char* uri;   /* valid until the next rcmf_read on this session */
+    uint32_t    reserved;
+    const char* uri; /* valid until the next rcmf_read on this session */
 } rcmf_object_t;
 
 #if defined(__cplusplus)
 static_assert(sizeof(rcmf_object_t) == RCMF_OBJECT_V1_SIZE, "RCMF v1 object size");
-#else
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(rcmf_object_t) == RCMF_OBJECT_V1_SIZE, "RCMF v1 object size");
 #endif
 
@@ -101,11 +106,16 @@ _Static_assert(sizeof(rcmf_object_t) == RCMF_OBJECT_V1_SIZE, "RCMF v1 object siz
 RCMF_PUBLIC_API int
 rcmf_open(pid_t pid, rcmf_session_t** out);
 
+/* Reconnect an existing session to the same pinned publisher UUID and merge its archive. */
+RCMF_PUBLIC_API int
+rcmf_reconnect(rcmf_session_t* session);
+
 /*
- * Return the next new OBJECT or UNLOAD event. timeout_ms is infinite when negative one.
+ * Return the next OBJECT, UNLOAD, SNAPSHOT_END or GAP event, or EOF.
+ * timeout_ms is infinite when negative one and polls once when zero.
  * Sessions are single-threaded: do not call rcmf_read or rcmf_close concurrently.
- * OBJECT, UNLOAD, SNAPSHOT_END and GAP are events; EOF only means transport closure.
- * On NO_BYTES, metadata is returned with memfd=-1. Other errors return no event.
+ * On NO_BYTES, OBJECT or UNLOAD metadata is returned with memfd=-1 and NO_BYTES set.
+ * Fatal protocol errors poison the session. Other errors return no event.
  */
 RCMF_PUBLIC_API int
 rcmf_read(rcmf_session_t* session, rcmf_object_t* out, int timeout_ms);

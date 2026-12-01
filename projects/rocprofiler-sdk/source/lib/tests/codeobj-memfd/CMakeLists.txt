@@ -51,7 +51,7 @@ target_link_libraries(
 add_dependencies(codeobj-memfd-reader-tests rcmf-test-publisher rcmf-c-header-test)
 
 install(
-    TARGETS rcmf-test-publisher codeobj-memfd-reader-tests
+    TARGETS rcmf-test-publisher
     DESTINATION ${RCMF_TEST_BIN_DIR}
     COMPONENT tests)
 
