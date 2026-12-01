@@ -24,12 +24,18 @@ design and plan are in sdk-future-design (`proposals/api-tracing-hld.md`,
 - `ROCM_TRACE_CAPTURE=scalars` records no strings and no output values; `none` keeps only
   `result` and `exception`.
 - **fork without exec (Linux):** the runtime registers `pthread_atfork` handlers that call
-  lttng-ust's fork hooks, as `liblttng-ust-fork.so` would if preloaded, so the child gets its own
-  trace instead of writing over its parent's. They are registered when the runtime loads, so a
-  process that forks before its first HIP call is covered, and not when `ROCM_TRACE_DISABLE=1` or
-  when that library is preloaded. The parent's `fork()` takes about 0.1 ms longer; the child
-  re-registers with lttng-ust, about 5 ms with no session and about 140 ms while traced, which is
-  the wait that records its first calls.
+  lttng-ust's fork hooks, so the child of `fork()` (or `daemon()`, which calls it) gets its own
+  trace instead of writing over its parent's. `liblttng-ust-fork.so`, when preloaded, also covers
+  `clone()` without `CLONE_VM` and resets the user, group and namespace contexts after `setuid` and
+  `setns`; the handlers do not. They are registered when the runtime loads, so a process that forks
+  before its first HIP call is covered. They are not registered with `ROCM_TRACE_DISABLE=1`, or
+  when `fork()` resolves to a wrapper that already calls this runtime's lttng-ust; a
+  `liblttng-ust-fork.so` linked against another lttng-ust, such as a distribution's, hooks only
+  that copy, so the handlers stay. The parent's `fork()` takes about 0.1 ms longer. The child
+  re-registers with lttng-ust before `fork()` returns in it: about 5 ms with no session and about
+  140 ms while traced, the wait that records its first calls. A child that calls `exec` right away
+  pays it too; `posix_spawn` and `vfork` do not run the handlers. `LTTNG_UST_REGISTER_TIMEOUT=0`
+  skips the wait, in children and at process start, at the cost of the first calls.
 
 ## Building
 

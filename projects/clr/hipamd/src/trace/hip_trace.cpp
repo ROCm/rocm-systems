@@ -50,23 +50,30 @@ void BeforeFork() { lttng_ust_before_fork(&fork_sigset); }
 void AfterForkParent() { lttng_ust_after_fork_parent(&fork_sigset); }
 void AfterForkChild() { lttng_ust_after_fork_child(&fork_sigset); }
 
-// Whether fork() resolves to liblttng-ust-fork's wrapper, which calls the same hooks: calling
-// them twice would deadlock on lttng-ust's fork mutex.
-bool ForkWrapperPreloaded() {
+// Whether fork() resolves to a wrapper that already calls this runtime's lttng-ust fork hooks,
+// such as liblttng-ust-fork.so built against the same lttng-ust: calling them twice would
+// deadlock on lttng-ust's fork mutex. The library fork() resolves to is asked for the
+// lttng_ust_before_fork it sees (itself, then its dependencies). A wrapper linked against
+// another lttng-ust, such as a distribution's, sees that copy and hooks only it, so this
+// runtime's copy still needs the handlers; libc and other wrappers see none.
+bool ForkHooksAlreadyCalled() {
   Dl_info info{};
   void* fork_symbol = dlsym(RTLD_DEFAULT, "fork");
   if (fork_symbol == nullptr || dladdr(fork_symbol, &info) == 0 || info.dli_fname == nullptr) {
     return false;
   }
-  return std::strstr(info.dli_fname, "lttng-ust-fork") != nullptr ||
-         std::strstr(info.dli_fname, "lttng_ust_fork") != nullptr;
+  void* fork_library = dlopen(info.dli_fname, RTLD_LAZY | RTLD_NOLOAD);
+  if (fork_library == nullptr) return false;
+  void* their_hook = dlsym(fork_library, "lttng_ust_before_fork");
+  dlclose(fork_library);
+  return their_hook != nullptr && their_hook == reinterpret_cast<void*>(&lttng_ust_before_fork);
 }
 
 // Registered when the runtime is loaded, so a process that forks before its first HIP call is
 // covered too.
 struct ForkHooks {
   ForkHooks() {
-    if (!DisabledByEnvironment() && !ForkWrapperPreloaded()) {
+    if (!DisabledByEnvironment() && !ForkHooksAlreadyCalled()) {
       pthread_atfork(BeforeFork, AfterForkParent, AfterForkChild);
     }
   }
