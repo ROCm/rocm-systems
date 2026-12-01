@@ -78,12 +78,13 @@ constexpr FakeValueDef kFakeValues[] = {
 #undef FAKE_VALUE
 };
 
-// Reading `id` of GPU `gpu`, see fake_values.inc.
-int64_t V(FakeValueId id, uint32_t gpu) {
-  const FakeValueDef& d = kFakeValues[id];
-  const int64_t v = d.base + d.step * static_cast<int64_t>(gpu);
-  return d.modulo != 0 ? v % d.modulo : v;
-}
+constexpr const char* kFakeValueNames[] = {
+#define FAKE_VALUE(name, base, step, modulo) #name,
+#include "fake_values.inc"
+#undef FAKE_VALUE
+};
+
+constexpr size_t kNumFakeValues = sizeof(kFakeValues) / sizeof(kFakeValues[0]);
 
 struct FakeProc {
   uint32_t gpu;   // socket (physical GPU) index
@@ -142,6 +143,7 @@ struct Config {
   bool long_strings = false;        // ASIC info names fill their buffers, no NUL
   uint32_t gfxclk_holes = 0;        // leading current_gfxclks[] entries not available
   std::vector<uint16_t> gfxclks;    // current_gfxclks[] from the first, if not empty
+  std::vector<bool> shifted;        // DMESYNC_FAKE_SHIFT: readings that report another value
 };
 
 std::mutex g_mutex;  // guards everything below that is not atomic
@@ -166,6 +168,17 @@ size_t g_events_next = 0;                  // RDC_FAKE_EVENTS: the next event to
 std::atomic<uint32_t> g_process_calls{0};  // RDC_FAKE_PROCS_GROW: process-list calls so far
 std::atomic<uint64_t> g_arm_ms{0};  // 1 + now_ms() when RDC_FAKE_ARM first existed, 0 = not yet
 amdsmi_cper_hdr_t g_cper_hdr;       // the header of every simulated CPER entry
+
+// Reading `id` of GPU `gpu`, see fake_values.inc. A reading named in DMESYNC_FAKE_SHIFT reports
+// another value (3 * v + 1, or v moved by half its modulo): the DME sync gates set it to check
+// that a new test notices a changed reading. A test cannot set it (it is not in kKnobs).
+int64_t V(FakeValueId id, uint32_t gpu) {
+  const FakeValueDef& d = kFakeValues[id];
+  const int64_t v = d.base + d.step * static_cast<int64_t>(gpu);
+  const bool shift = static_cast<size_t>(id) < g_cfg.shifted.size() && g_cfg.shifted[id];
+  if (d.modulo != 0) return (shift ? v + d.modulo / 2 + 1 : v) % d.modulo;
+  return shift ? 3 * v + 1 : v;
+}
 
 uint64_t now_ms() {
   return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -332,8 +345,31 @@ void parse_events(const char* v, Config* c) {
   }
 }
 
+// DMESYNC_FAKE_SHIFT=NAME,...: the fake_values.inc readings that report another value.
+std::vector<bool> parse_shifted() {
+  std::vector<bool> shifted(kNumFakeValues, false);
+  const char* v = getenv("DMESYNC_FAKE_SHIFT");
+  if (v == nullptr) return shifted;
+  const std::string all(v);
+  size_t pos = 0;
+  while (pos <= all.size()) {
+    const size_t end = std::min(all.find(',', pos), all.size());
+    const std::string name = all.substr(pos, end - pos);
+    size_t i = 0;
+    while (i < kNumFakeValues && name != kFakeValueNames[i]) ++i;
+    if (i == kNumFakeValues) {
+      fprintf(stderr, "fake amd-smi: DMESYNC_FAKE_SHIFT: '%s' is not a reading\n", name.c_str());
+      abort();
+    }
+    shifted[i] = true;
+    pos = end + 1;
+  }
+  return shifted;
+}
+
 void load_config_locked() {
   Config c;
+  c.shifted = parse_shifted();
   c.gpus = env_u32("RDC_FAKE_GPUS", 4, 1, kMaxGpus);
   c.partitionable = getenv("RDC_FAKE_PARTITIONS") != nullptr;
   c.parts = env_u32("RDC_FAKE_PARTITIONS", 1, 1, kMaxParts);
