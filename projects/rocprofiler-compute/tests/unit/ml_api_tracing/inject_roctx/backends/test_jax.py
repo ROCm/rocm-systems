@@ -102,7 +102,7 @@ def install_fake_jax(monkeypatch, jax_package_init=FAKE_JAX_PACKAGE_INIT):
 
 def reset_jax_core_state():
     jax_backend._CoreState = jax_backend._JaxState()
-    jax_backend._jax_thread_local.depth = 0
+    jax_backend._jax_thread_local.in_range = False
 
 
 def install_jax_backend(monkeypatch, python_tier=True):
@@ -245,7 +245,7 @@ def test_jax_inner_jit_skips_second_marker(monkeypatch):
     assert [item["marker"] for item in pushes] == ["jax.jit.train_step"]
 
 
-def test_jax_range_restores_depth_after_exception(monkeypatch):
+def test_jax_range_emits_marker_after_exception(monkeypatch):
     _jax_mod, compiled_type, _primitive_type = install_jax_backend(monkeypatch)
     pushes = record_scopes(monkeypatch)
 

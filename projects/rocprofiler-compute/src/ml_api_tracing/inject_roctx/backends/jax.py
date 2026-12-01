@@ -107,16 +107,15 @@ def _run_with_jax_range(
     **kwargs: Any,
 ) -> object:
     """Run original inside a JAX ROCTX range, or bare if one is already open."""
-    depth = getattr(_jax_thread_local, "depth", 0)
-    if depth > 0:
+    if getattr(_jax_thread_local, "in_range", False):
         return original(*args, **kwargs)
     location = marker_ranges.resolve_user_caller_location()
     marker_ranges.push_scope(marker, location, backend=_BACKEND_NAME)
-    _jax_thread_local.depth = depth + 1
+    _jax_thread_local.in_range = True
     try:
         return original(*args, **kwargs)
     finally:
-        _jax_thread_local.depth = depth
+        _jax_thread_local.in_range = False
         marker_ranges.pop_scope()
 
 
