@@ -11325,7 +11325,8 @@ amdsmi_status_t amdsmi_get_power_stabilization_info(amdsmi_processor_handle proc
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success,
  *          ::AMDSMI_STATUS_NOT_SUPPORTED if Power Stabilization is not
  *          implemented on this device, the device is multi-VF, or the
- *          driver rejects the write due to an unmet dependency,
+ *          driver rejects the write due to an unmet dependency (e.g.
+ *          host_control_enabled is false),
  *          ::AMDSMI_STATUS_NO_PERM if amd-smi lacks permission to write this parameter,
  *          ::AMDSMI_STATUS_INVAL if param_id is invalid or the driver rejects the value,
  *          ::AMDSMI_STATUS_FILE_ERROR if the write could not complete

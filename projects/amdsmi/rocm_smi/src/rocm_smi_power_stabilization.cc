@@ -8,6 +8,8 @@
 // contract this file implements (through rsmi_dev_power_stabilization_*
 // below).
 
+#include "rocm_smi/rocm_smi_power_stabilization.h"
+
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -118,6 +120,10 @@ const char* power_stabilization_param_relpath(rsmi_power_stabilization_param_id_
   return nullptr;
 }
 
+}  // namespace
+
+namespace amd::smi {
+
 // Shared by both the read (ifstream open failure) and write (open()/write()
 // failure) paths, so a permission-restricted or driver-rejected node is
 // classified identically regardless of which helper hit it. The read path
@@ -146,8 +152,20 @@ rsmi_status_t classify_power_stabilization_errno(int err) {
   if (err == ENOTSUP || err == EOPNOTSUPP || err == ENODEV) {
     return RSMI_STATUS_NOT_SUPPORTED;
   }
+  if (err == EIO) {
+    // The driver returns EIO for a write rejected because host_control_enabled
+    // is false (the host does not currently have control of Power
+    // Stabilization) -- an unmet dependency, not an I/O fault.
+    return RSMI_STATUS_NOT_SUPPORTED;
+  }
   return RSMI_STATUS_FILE_ERROR;
 }
+
+}  // namespace amd::smi
+
+namespace {
+
+using amd::smi::classify_power_stabilization_errno;
 
 // After a successful extraction, trailing non-whitespace content (e.g.
 // "0x10", which `>>` would otherwise silently parse as 0) is rejected

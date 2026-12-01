@@ -3394,7 +3394,7 @@ rsmi_status_t rsmi_dev_power_stabilization_info_get(uint32_t dv_ind,
  *  @retval ::RSMI_STATUS_SUCCESS call was successful
  *  @retval ::RSMI_STATUS_NOT_SUPPORTED Power Stabilization is not implemented
  *  on this device, the device is multi-VF, or the driver rejects the write
- *  due to an unmet dependency
+ *  due to an unmet dependency (e.g. host_control_enabled is false)
  *  @retval ::RSMI_STATUS_INVALID_ARGS param_id is invalid
  */
 rsmi_status_t rsmi_dev_power_stabilization_param_set(uint32_t dv_ind,
