@@ -1725,6 +1725,81 @@ TEST(Gfx1250MemoryExecutionHarness, ExecutesRepresentativeValidAddressStores) {
   }
 }
 
+TEST(Gfx1250MemoryExecutionHarness, AsyncTransfersPreserveWidthAndNeighboringBytes) {
+  constexpr struct {
+    uint16_t load, store;
+    uint32_t bytes;
+  } widths[] = {
+      {cdna5::kGlobalLoadAsyncToLdsB8Vglobal, cdna5::kGlobalStoreAsyncFromLdsB8Vglobal, 1},
+      {cdna5::kGlobalLoadAsyncToLdsB32Vglobal, cdna5::kGlobalStoreAsyncFromLdsB32Vglobal, 4},
+      {cdna5::kGlobalLoadAsyncToLdsB64Vglobal, cdna5::kGlobalStoreAsyncFromLdsB64Vglobal, 8},
+      {cdna5::kGlobalLoadAsyncToLdsB128Vglobal, cdna5::kGlobalStoreAsyncFromLdsB128Vglobal, 16},
+  };
+  for (auto [load_opcode, store_opcode, bytes] : widths) {
+    for (bool load : {true, false}) {
+      SCOPED_TRACE(testing::Message() << "bytes=" << bytes << " load=" << load);
+      amdgpu::GpuMemory memory("async_transfer_memory");
+      amdgpu::L2Cache l2("async_transfer_l2");
+      amdgpu::ComputeUnitCore::Config cfg{};
+      cfg.arch = rocjitsu::IsaFamily::Cdna5;
+      cfg.num_wf_slots = 1;
+      cfg.sgprs_per_wf = 106;
+      cfg.vgprs_per_wf = 32;
+      cfg.lds_size_kb = 64;
+      Gfx1250MemoryTestCu cu("async_transfer", cfg, &memory, &l2);
+      auto *wf = cu.dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+      ASSERT_NE(wf, nullptr);
+      wf->set_exec(0x5);
+      wf->set_lds_base(cu.allocate_lds(256));
+      wf->set_lds_size(256);
+
+      constexpr uint32_t canary = 0xd7d7d7d7;
+      constexpr uint64_t global_base = 0x8000;
+      const auto scalar_base = wf->sgpr_alloc().base;
+      const auto vector_base = wf->vgpr_alloc().base;
+      cu.write_sgpr(scalar_base + 4, uint32_t(global_base));
+      cu.write_sgpr(scalar_base + 5, 0);
+      auto payload = [](uint32_t lane, uint32_t offset) {
+        return 0x12345678 ^ (lane << 24) ^ offset;
+      };
+      for (uint32_t lane = 0; lane < 3; ++lane) {
+        const uint32_t offset = lane * 64;
+        cu.write_vgpr(vector_base, lane, offset + 8);
+        cu.write_vgpr(vector_base + 1, lane, offset + 8);
+        for (uint32_t byte = 0; byte < 32; byte += 4) {
+          const auto value = payload(lane, byte);
+          memory.write32(global_base + offset + byte, load ? value : canary);
+          cu.lds().write32(wf->lds_base() + offset + byte, load ? canary : value);
+        }
+      }
+      const auto words = cdna5::build_vglobal(load ? load_opcode : store_opcode,
+                                              {.saddr = 4, .vdst = 1, .vsrc = 1, .vaddr = 0});
+      auto decoder = Decoder::create(cfg.arch);
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      ASSERT_TRUE(cu.execute_instruction(inst.get(), *wf).succeeded());
+      ASSERT_EQ(cu.route_memory_inst(inst, *wf), amdgpu::VmAccessOutcome::Complete);
+      cu.flush_all();
+
+      for (uint32_t lane = 0; lane < 3; ++lane) {
+        for (uint32_t byte = 0; byte < 32; byte += 4) {
+          const uint32_t address = lane * 64 + byte;
+          uint32_t expected = canary;
+          if (lane != 1 && byte >= 8 && byte < 8 + bytes) {
+            const auto value = payload(lane, byte);
+            expected = bytes == 1 ? (canary & 0xffffff00) | (value & 0xff) : value;
+          }
+          EXPECT_EQ(load ? cu.lds().read32(wf->lds_base() + address)
+                         : memory.read32(global_base + address),
+                    expected)
+              << "lane=" << lane << " byte=" << byte;
+        }
+      }
+      wf->halt();
+    }
+  }
+}
+
 template <typename Isa>
 void check_block_transfer_masks(rocjitsu::IsaFamily arch, bool general_completion = false) {
   for (bool scratch : {false, true}) {
