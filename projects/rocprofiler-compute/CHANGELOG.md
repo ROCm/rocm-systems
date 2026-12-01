@@ -76,6 +76,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 ### Known issues
 
+* Analyze from ROCm 10.3 and earlier can't filter a workload profiled with `--set` or `--block` by this release, because the workload saves metric IDs.
+
 ## ROCm Compute Profiler 3.11.0 for ROCm 10.3.0
 
 ### Added
