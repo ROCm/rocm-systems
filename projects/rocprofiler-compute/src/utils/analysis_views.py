@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Union
 
 from rocprof_compute_soc.metric_library import loader
+from utils.logger import console_error
 from utils.metrics.expression import (
     AGGREGATION_FUNCTIONS,
     format_equation,
@@ -110,12 +111,10 @@ def views_to_panel_configs(
 
 
 def arch_panel_configs(arch: str) -> "OrderedDict[int, Dict[str, Any]]":
-    """Return arch's panel configs, built from its views and metric library.
-
-    An arch without a metric library has no views, so it gets {} and shows no panels.
-    """
+    """Return arch's panel configs, built from its views and metric library; exit
+    with an error for an arch without a metric library, which has no views."""
     if not loader.has_metric_library(arch):
-        return OrderedDict()
+        console_error("Unsupported arch")
     library = loader.MetricLibrary.load(loader.default_metric_library_dir(), arch)
     return views_to_panel_configs(
         load_views(arch), library.metrics, library.collectable_formulas()
