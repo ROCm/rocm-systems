@@ -5,6 +5,7 @@
  */
 
 #include <functional>
+#include <vector>
 
 #include <hip_test_common.hh>
 #include <hip_test_defgroups.hh>
@@ -77,6 +78,42 @@ HIP_TEST_CASE(Unit_hipGraphAddMemcpyNode_Positive_Basic) {
   }
 
   SECTION("Array from/to Host") { Memcpy3DArrayHostShell<async>(Memcpy3DWrapper<async, true>); }
+
+  SECTION("Array from/to pageable host with default kind") {
+    constexpr hipExtent extent{64, 8, 2};
+    constexpr size_t count = extent.width * extent.height * extent.depth;
+    std::vector<int> src(count), dst(count, 0);
+    for (size_t i = 0; i < count; ++i) {
+      src[i] = static_cast<int>(i);
+    }
+    ArrayAllocGuard<int> array(extent);
+
+    hipMemcpy3DParms to_array{};
+    to_array.srcPtr =
+        make_hipPitchedPtr(src.data(), extent.width * sizeof(int), extent.width, extent.height);
+    to_array.dstArray = array.ptr();
+    to_array.extent = extent;
+    to_array.kind = hipMemcpyDefault;
+    hipMemcpy3DParms from_array{};
+    from_array.srcArray = array.ptr();
+    from_array.dstPtr =
+        make_hipPitchedPtr(dst.data(), extent.width * sizeof(int), extent.width, extent.height);
+    from_array.extent = extent;
+    from_array.kind = hipMemcpyDefault;
+
+    hipGraph_t graph = nullptr;
+    hipGraphExec_t graph_exec = nullptr;
+    hipGraphNode_t to_node = nullptr, from_node = nullptr;
+    HIP_CHECK(hipGraphCreate(&graph, 0));
+    HIP_CHECK(hipGraphAddMemcpyNode(&to_node, graph, nullptr, 0, &to_array));
+    HIP_CHECK(hipGraphAddMemcpyNode(&from_node, graph, &to_node, 1, &from_array));
+    HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+    HIP_CHECK(hipGraphLaunch(graph_exec, hipStreamPerThread));
+    HIP_CHECK(hipStreamSynchronize(hipStreamPerThread));
+    REQUIRE(dst == src);
+    HIP_CHECK(hipGraphExecDestroy(graph_exec));
+    HIP_CHECK(hipGraphDestroy(graph));
+  }
 
 #if HT_NVIDIA  // Disabled on AMD due to defect - EXSWHTEC-220
   SECTION("Array from/to Device") { Memcpy3DArrayDeviceShell<async>(Memcpy3DWrapper<async, true>); }
