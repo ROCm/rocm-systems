@@ -721,10 +721,10 @@ def gen_mfma(ctx: ExecuteContext) -> str:
             '      !src2_off ? std::optional<uint64_t>(const_acc) : std::nullopt);'
         )
     elif result_type == 'F64':
-        L.append('  throw util::UnimplementedInst(mnemonic());')
+        L.append(unimplemented)
     elif result_type == 'I32':
         if uses_rdna_wmma_arithmetic:
-            L.append('  throw util::UnimplementedInst(mnemonic());')
+            L.append(unimplemented)
             return '\n'.join(L)
 
         if uses_arith_sparse_integer:
@@ -788,8 +788,8 @@ def gen_mfma(ctx: ExecuteContext) -> str:
 
         if uses_gfx11_wmma_layout:
             # Supported replicated-halfwave forms return through gen_dense_wmma.
-            L.append('  throw util::UnimplementedInst(mnemonic());')
+            L.append(unimplemented)
             return '\n'.join(L)
-        L.append('  throw util::UnimplementedInst(mnemonic());')
+        L.append(unimplemented)
 
     return '\n'.join(L)

@@ -852,9 +852,16 @@ To run the HIP cases locally, follow the corpus's
 [race-suite instructions](https://github.com/ROCm/rocjitsu-test-corpus#rocjitsu-race-detector-integration)
 and point the wrapper at the rocjitsu build being tested. Set
 `ROCJITSU_RACE_CONFIG` to `tests/race-detector/race_test_gfx942_config.json` for gfx942,
-`tests/race-detector/race_test_config.json` for gfx950, `configs/gfx1151.json` for
+`tests/race-detector/race_test_config.json` for gfx950, `configs/gfx1151_8060s.json` for
 gfx1151 or `configs/gfx1250_mi455x.json` for gfx1250, using absolute paths from
-this source tree. The original
+this source tree. For a manual gfx1151 run, point the corpus command at the 8060S
+config in your rocm-systems checkout.
+
+```bash
+export ROCJITSU_RACE_CONFIG="$ROCM_SYSTEMS/emulation/rocjitsu/configs/gfx1151_8060s.json"
+```
+
+The original
 `RaceTest.<target>_<name>` selectors remain available through the corpus's
 `--case` option. Shared atomic and FLAT-to-LDS cases use
 `RaceTest.vmem_<target>_<name>`, for example

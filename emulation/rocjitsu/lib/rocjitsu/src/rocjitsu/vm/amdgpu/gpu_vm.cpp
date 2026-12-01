@@ -362,12 +362,11 @@ void VmTransferEffectGate::revoke() {
 }
 
 VmTransferToken::VmTransferToken(std::unique_ptr<VmDeferredTransfer> operation, std::size_t bytes,
-                                 VmDeferredWriteMaintenance write_maintenance, bool peer_origin)
+                                 VmDeferredWriteMaintenance write_maintenance)
     : operation_(std::move(operation)) {
   if (operation_) {
     operation_->read_result_.resize(bytes);
     operation_->write_maintenance_ = write_maintenance;
-    operation_->peer_origin_ = peer_origin;
   }
 }
 
@@ -375,7 +374,6 @@ VmTransferToken &VmTransferToken::operator=(VmTransferToken &&other) noexcept {
   if (this != &other) {
     cancel();
     operation_ = std::move(other.operation_);
-    completed_read_ = std::move(other.completed_read_);
   }
   return *this;
 }
@@ -385,7 +383,6 @@ void VmTransferToken::cancel() noexcept {
     operation_->cancel();
   }
   operation_.reset();
-  completed_read_.reset();
 }
 
 VmTransferStep AddressSpaceTranslator::read_step(PhysicalMemoryAccess &memory, uint64_t address,
@@ -1222,7 +1219,7 @@ VmAccessOutcome GpuVmAccess::transfer_tokenized(
     uint64_t address, Span bytes, std::size_t &completed_bytes, VmTransferToken &token,
     VmAccessKind access, bool allow_deferred, const VmTransferMaintenance &maintenance,
     const VmTransferIngress &ingress, const VmPrivateUcGttCopySource &copy_source,
-    GpuVmTransferBatch *batch) const {
+    GpuVmTransferBatch *batch, std::shared_ptr<const PendingCacheFill> *fill) const {
   const auto release_batch = [&] {
     if (batch) {
       batch->release();
@@ -1274,7 +1271,8 @@ VmAccessOutcome GpuVmAccess::transfer_tokenized(
       // polling holds the VM revocation lease or caller-owned data pointers.
       if (valid && !operation.submitted_) {
         operation.submitted_ = true;
-        operation.submit();
+        operation.submit(fill ? VmDeferredTransfer::CacheAllocation::RequestFill
+                              : VmDeferredTransfer::CacheAllocation::Bypass);
       }
       const VmAccessOutcome outcome = valid
                                           ? operation.poll(operation.read_result_)
@@ -1289,14 +1287,11 @@ VmAccessOutcome GpuVmAccess::transfer_tokenized(
       }
       if constexpr (!std::is_const_v<typename Span::element_type>) {
         std::ranges::copy(operation.read_result_, bytes.begin() + completed_bytes);
-      }
-      if constexpr (!std::is_const_v<typename Span::element_type>) {
-        if (std::optional<CanonicalLineFreshness::ReadStamp> stamp =
-                operation.completed_read_stamp()) {
-          token.completed_read_ =
-              VmCompletedRead{.stamp = std::move(*stamp), .peer_origin = operation.peer_origin_};
-        } else {
-          token.completed_read_.reset();
+        if (fill) {
+          auto sampled = operation.pending_cache_fill();
+          if (sampled && sampled->size == operation.read_result_.size()) {
+            *fill = std::move(sampled);
+          }
         }
       }
       completed_bytes += operation.read_result_.size();
@@ -1521,6 +1516,14 @@ VmAccessOutcome GpuVmAccess::read(uint64_t address, std::span<std::byte> bytes,
   }
   return transfer_tokenized(address, bytes, completed_bytes, token, access, allow_deferred,
                             maintenance, ingress, copy_source);
+}
+
+VmAccessOutcome GpuVmAccess::read_for_cache(uint64_t address, std::span<std::byte> bytes,
+                                            std::size_t &completed_bytes, VmTransferToken &token,
+                                            std::shared_ptr<const PendingCacheFill> &fill) const {
+  fill.reset();
+  return transfer_tokenized(address, bytes, completed_bytes, token, VmAccessKind::Read, true, {},
+                            {}, {}, nullptr, &fill);
 }
 
 VmAccessOutcome GpuVmAccess::write(uint64_t address, std::span<const std::byte> bytes,
