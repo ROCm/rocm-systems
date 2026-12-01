@@ -3163,7 +3163,7 @@ TEST_F(ExitedWaveRaceTest, LastWaveReleasesCompletedPeerHistory) {
   write_and_exit(/*wait=*/false);
   ASSERT_FALSE(history.expired());
   EXPECT_TRUE(history.lock()->getWaveMemoryEvents().empty());
-  EXPECT_EQ(history.lock()->getDetector()->getLdsWriteEvents().size(), 1u);
+  EXPECT_EQ(history.lock()->getDetector()->liveLdsWriteEvents(), 1u);
   EXPECT_TRUE(ds_read(0, 64));
   waves[0]->end();
   EXPECT_TRUE(history.expired());
