@@ -18,7 +18,8 @@ views_to_panel_configs() builds the panel configs that load_panel_configs() read
 analysis_configs/. Until the cutover, analyze reads only the built-in top stats view
 (--list-stats); tools read the rest.
 view_schema_errors() and view_metric_errors() check the views.
-Standard library and vendored YAML only, so that profile mode can import it.
+Standard library, project code and vendored YAML only, so that the analysis view
+pre-commit hook can import it without other packages.
 """
 
 import ast
