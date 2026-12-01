@@ -139,6 +139,11 @@ int rj_arith_v_lshl_add_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t ins
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, const uint32_t *const *c);
 
+// (A + B) << 2 with a uniform A. B and D may be the same whole register.
+// The inactive destination lanes are preserved.
+int rj_arith_v_add_lshl_u32_s_v_2_w32(uint64_t flags, uint32_t exec_mask, uint32_t *d, uint32_t a,
+                                      const uint32_t *b);
+
 // (A + B) << (C & 31).
 int rj_arith_v_add_lshl_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,

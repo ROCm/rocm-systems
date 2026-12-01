@@ -146,17 +146,39 @@ Foo foo = static_cast<Foo>(bar); // OK but could use auto instead to avoid repet
   diagnostics that must survive a log-groups-OFF build, plus an
   async-signal-safe `::write` backtrace path).
 
+## Register transport and arithmetic SIMD
+
+Raw register transport uses backend-owned blocks in `util/simd.h`. Do not use
+`std::experimental::simd` or add numerical operations to that transport API.
+Use explicit AVX2/AVX-512 intrinsics when enabled by the compiler, with scalar
+fallbacks otherwise. Derive lane counts from the block type. VM objects share
+the configured CPU baseline; transport blocks must not cross compilation-target
+boundaries. Backend namespaces keep feature-dependent types and helpers distinct.
+Arithmetic SIMD backends use explicit ISA intrinsics and names that identify
+their CPU feature level, as described in the rj-arith design.
+
 ## Error Handling
 
 - Expected failures such as a rejected instruction encoding return `Result` or
   `FailureOr<T>`. Accept a `DiagnosticEmitter` when the caller needs the reason;
   its sink is non-owning and must not outlive its callable.
-- Exceptions are only for unrecoverable initialization, configuration, or
-  execution failures. Exception types live in `util/except.h`.
-- Do not throw in simulation hot paths (event handlers, instruction execution,
-  cache lookups).
-- Do not add `try`/`catch` except at a boundary that must translate an error
-  (e.g. the C API layer). Assume code is not exception-safe unless documented.
+- C++ exceptions are disabled in supported Linux builds. Use checked native APIs
+  for expected operating-system failures and propagate their errors through results.
+- Diagnostic sinks and runtime callbacks must not throw. Preserve ownership,
+  cleanup, and the original failure when propagating results across threads.
+
+## Host floating-point environment
+
+Production rocjitsu code assumes the host's default floating-point environment:
+nearest-even rounding, denormals preserved, and exceptions masked. It never
+explicitly changes rounding, denormal controls, exception masks or sticky flags.
+Ordinary arithmetic may raise sticky flags. Guest MODE settings are implemented
+in arithmetic and result bits, not by changing the host environment.
+
+This contract applies to all CPU execution paths, including graphics and memory
+atomics. Memory atomics remain outside rj-arith. Saving/restoring the environment around
+compliant code is unnecessary. Tests may change it to establish a reference or
+check the contract.
 
 ## Formatting
 

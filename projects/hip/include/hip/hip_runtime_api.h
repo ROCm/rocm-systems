@@ -2539,8 +2539,8 @@ hipError_t hipSetDevice(int deviceId);
  *
  * @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
  *
- * @see #hipGetDevice, #hipGetDeviceCount. #hipSetDevice. #hipGetDeviceProperties.
- * #hipSetDeviceFlags. #hipChooseDevice
+ * @see #hipGetDevice, #hipGetDeviceCount, #hipSetDevice, hipGetDeviceProperties,
+ * #hipSetDeviceFlags, hipChooseDevice
  *
  * */
 hipError_t hipSetValidDevices(int* device_arr, int len);
@@ -5755,8 +5755,10 @@ hipError_t hipMemcpyFromSymbolAsync(void* dst, const void* symbol, size_t sizeBy
  * src/dest as the peerDevice argument. If enabling device peer access is not done, the memory copy
  * will still work, but will perform the copy using a staging buffer on the host.
  *
- *  @note If host or dst are not pinned, the memory copy will be performed synchronously. For
- * best performance, use hipHostMalloc to allocate host memory that is transferred asynchronously.
+ *  @note For transfers between device memory and pageable (not pinned) host memory, the function
+ * might be synchronous with respect to the host. If pageable memory must first be staged to pinned
+ * memory, the runtime may synchronize with the stream and stage the copy into pinned memory. For
+ * asynchronous transfers, use hipHostMalloc to allocate the host memory.
  *
  *  @param[out] dst Data being copy to
  *  @param[in]  src Data being copy from

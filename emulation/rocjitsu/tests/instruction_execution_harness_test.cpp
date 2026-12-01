@@ -6,11 +6,12 @@
 ///
 /// For each ISA, iterates auto-generated encodings that are safe to execute on
 /// a zeroed wavefront, decodes them, and calls execute(). Decode failures are
-/// rejected, and UnimplementedInst results must exactly match the explicit
+/// rejected, and unimplemented-instruction results must exactly match the explicit
 /// expectation for that ISA.
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
+#include "float_format_reference.h"
 #include "mma_test_util.h"
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/code/analysis/def_use_chain.h"
@@ -65,8 +66,6 @@
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "test_encodings_util.h"
-#include "util/data_types.h"
-#include "util/except.h"
 #include "util/simd.h"
 #include "util/simd_test_hooks.h"
 
@@ -91,7 +90,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <exception>
 #include <limits>
 #include <memory>
 #include <set>
@@ -142,6 +140,36 @@ TEST(CdnaPairMoveTest, PackedWordsAliasAndInlineConstantsWiden) {
       EXPECT_EQ(cu->read_vgpr(base, 1), 0x7f812345U);
       EXPECT_EQ(cu->read_vgpr(base + 1, 1), 0xffc54321U);
     }
+  }
+}
+
+TEST(CdnaPairMoveTest, UniformScalarPairRespectsPartialExec) {
+  amdgpu::GpuMemory memory("uniform_move");
+  amdgpu::L2Cache l2("uniform_move_l2");
+  amdgpu::ComputeUnitCore::Config config{};
+  config.arch = IsaFamily::Cdna4;
+  config.num_wf_slots = 1;
+  config.sgprs_per_wf = 16;
+  config.vgprs_per_wf = 16;
+  auto cu = amdgpu::ComputeUnitCore::create("uniform_move", config, &memory, &l2);
+  auto *wave = cu->dispatch_wf(0, 0, 16, 16);
+  ASSERT_NE(wave, nullptr);
+  wave->set_exec(0xaaaa'aaaa'aaaa'aaaaULL);
+  cu->write_sgpr(wave->sgpr_alloc().base + 4, 0x12345678u);
+  cu->write_sgpr(wave->sgpr_alloc().base + 5, 0x90abcdefu);
+  const uint32_t base = wave->vgpr_alloc().base;
+  for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+    cu->write_vgpr(base, lane, lane);
+    cu->write_vgpr(base + 1, lane, ~lane);
+  }
+  auto decoder = Decoder::create(config.arch);
+  const auto words = cdna4::build_vop1(cdna4::kVMovB64Vop1, {.src0 = 4, .vdst = 0});
+  std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+  ASSERT_NE(inst, nullptr);
+  ASSERT_TRUE(cu->execute_instruction(inst.get(), *wave).succeeded());
+  for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
+    EXPECT_EQ(cu->read_vgpr(base, lane), lane % 2 ? 0x12345678u : lane);
+    EXPECT_EQ(cu->read_vgpr(base + 1, lane), lane % 2 ? 0x90abcdefu : ~lane);
   }
 }
 
@@ -828,20 +856,12 @@ void run_execution_harness(rocjitsu::IsaFamily arch, std::string_view arch_name,
     ASSERT_NE(wf, nullptr) << "Failed to dispatch WF for " << te.mnemonic;
 
     // Expected rejections use the result and retain a reason for diagnostics.
-    try {
-      if (cu->execute_instruction(inst.get(), *wf).succeeded()) {
-        ++executed;
-      } else if (wf->instruction_execution_error() ==
-                 amdgpu::InstructionExecutionError::UnimplementedInstruction) {
-        unimpl_list.emplace_back(te.mnemonic);
-      } else {
-        execution_fail_list.emplace_back(te.mnemonic);
-      }
-    } catch (const util::UnimplementedInst &) {
+    if (cu->execute_instruction(inst.get(), *wf).succeeded()) {
+      ++executed;
+    } else if (wf->instruction_execution_error() ==
+               amdgpu::InstructionExecutionError::UnimplementedInstruction) {
       unimpl_list.emplace_back(te.mnemonic);
-    } catch (const std::exception &error) {
-      execution_fail_list.emplace_back(std::string(te.mnemonic).append(": ").append(error.what()));
-    } catch (...) {
+    } else {
       execution_fail_list.emplace_back(te.mnemonic);
     }
 
@@ -5911,9 +5931,6 @@ TEST(Rdna4True16Vop3Test, AddF16DppPreservesMaskedDestinationHalf) {
 }
 
 TEST(Rdna4True16Vop3Test, UnaryDpp16ScalarAndSimdMatchMaskedLaneRouting) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-  }
 
   constexpr uint32_t kWaveSize = 32;
   constexpr uint32_t kSrc = 0;
@@ -6002,9 +6019,6 @@ TEST(Rdna4True16Vop3Test, UnaryDpp16ScalarAndSimdMatchMaskedLaneRouting) {
 }
 
 TEST(Rdna4True16Vop3Test, VopcDpp16ScalarAndSimdMatchMaskedLaneRouting) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-  }
 
   constexpr uint32_t kWaveSize = 32;
   constexpr uint32_t kSrc0 = 0;
@@ -6098,9 +6112,6 @@ TEST(Rdna4True16Vop3Test, VopcDpp16ScalarAndSimdMatchMaskedLaneRouting) {
 }
 
 TEST(Rdna4True16Vop3Test, UnaryDpp8ScalarAndSimdMatchPermutedLanes) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-  }
 
   constexpr uint32_t kWaveSize = 32;
   constexpr uint32_t kSrc = 0;
@@ -8844,8 +8855,10 @@ TEST(Gfx1250CvtScaleTest, UnpackSelectsE8M0ScaleLaneAndByte) {
   };
   constexpr Selection f4_f6[] = {{0, 0, 1}, {16, 0, 1}, {0, 2, 3}, {16, 2, 3},
                                  {0, 0, 2}, {16, 0, 2}, {0, 1, 3}, {16, 1, 3}};
-  constexpr Selection f8[] = {{0, 0, 0}, {16, 0, 0}, {0, 2, 2}, {16, 2, 2}, {0, 1, 1},  {16, 1, 1},
-                              {0, 3, 3}, {16, 3, 3}, {0, 0, 1}, {0, 0, 1},  {16, 2, 3}, {16, 2, 3}};
+  // In hardware, Block16 selectors 9 and 10 read the opposite scale half-wave
+  // from the one printed in Table 37.
+  constexpr Selection f8[] = {{0, 0, 0}, {16, 0, 0}, {0, 2, 2}, {16, 2, 2}, {0, 1, 1}, {16, 1, 1},
+                              {0, 3, 3}, {16, 3, 3}, {0, 0, 1}, {16, 0, 1}, {0, 2, 3}, {16, 2, 3}};
   struct Case {
     uint16_t opcode;
     // Every packed element is 1.0 in the source format.

@@ -2836,8 +2836,10 @@ void set_test_flat_domains(ComputeUnitCore &cu, Wavefront &wf, uint64_t shared_l
 
 TEST(MemoryWaitExecutionTest, FlatLanesHaveSeparateDependenciesAndCounterParticipation) {
   for (auto arch :
-       {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna3,
-        rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+       {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3,
+        rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
+        rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Rdna1,
+        rocjitsu::IsaFamily::Rdna2}) {
     for (uint64_t shared_lanes : {0u, 0b0101u, 0b1111u}) {
       for (auto waited : {WaitCounterKind::Load, WaitCounterKind::Ds}) {
         SCOPED_TRACE(static_cast<unsigned>(waited));
@@ -2863,14 +2865,8 @@ TEST(MemoryWaitExecutionTest, FlatLanesHaveSeparateDependenciesAndCounterPartici
         ASSERT_NO_FATAL_FAILURE(inst.initialize(2));
         cu->track_memory_wait(inst, *wf);
         auto &state = *wf->memory_wait_scoreboard();
-        const bool dual_proof =
-            arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5;
-        const bool both_issued =
-            dual_proof || arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5;
-        EXPECT_EQ(state.outstanding(WaitCounterKind::Load),
-                  both_issued || shared_lanes != 0b1111 ? 1u : 0u);
-        EXPECT_EQ(state.outstanding(WaitCounterKind::Ds),
-                  both_issued || shared_lanes != 0 ? 1u : 0u);
+        EXPECT_EQ(state.outstanding(WaitCounterKind::Load), 1u);
+        EXPECT_EQ(state.outstanding(WaitCounterKind::Ds), 1u);
         std::vector<MemoryWaitScoreboard::Hazard> hazards;
         state.bind(0x200, &hazards, [](void *p, const auto &hazard) {
           static_cast<decltype(hazards) *>(p)->push_back(hazard);
@@ -2878,14 +2874,13 @@ TEST(MemoryWaitExecutionTest, FlatLanesHaveSeparateDependenciesAndCounterPartici
         const RegisterRef result{RegClass::VGPR, 2, 1};
         const auto pending =
             waited == WaitCounterKind::Load ? WaitCounterKind::Ds : WaitCounterKind::Load;
-        const uint64_t ready_lanes = dual_proof                      ? 0
-                                     : waited == WaitCounterKind::Ds ? shared_lanes
-                                                                     : 0b1111 & ~shared_lanes;
+        const uint64_t ready_lanes =
+            waited == WaitCounterKind::Ds ? shared_lanes : 0b1111 & ~shared_lanes;
         const uint64_t pending_lanes = 0b1111 & ~ready_lanes;
         state.wait(waited, 0);
         state.access(result, ready_lanes, 0xf, false);
         EXPECT_TRUE(hazards.empty());
-        EXPECT_EQ(state.outstanding(pending), both_issued || pending_lanes ? 1u : 0u);
+        EXPECT_EQ(state.outstanding(pending), 1u);
         state.access(result, pending_lanes, 0xf, false);
         ASSERT_EQ(hazards.size(), pending_lanes ? 1u : 0u);
         if (pending_lanes) {
@@ -3024,13 +3019,10 @@ TEST(MemoryWaitExecutionTest, DecodedFlatPlansMatchExecutedAddressesBeforeAnyReg
           state.check_instruction(inst, *wf);
           cu->track_memory_wait(inst, *wf);
           EXPECT_EQ(observed->reads, 0u);
-          const bool dual_proof =
-              arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2 ||
-              arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5;
-          const bool both = dual_proof || arch == rocjitsu::IsaFamily::Rdna4 || cdna5;
-          EXPECT_EQ(state.outstanding(WaitCounterKind::Ds), both || planned.shared ? 1u : 0u);
-          EXPECT_EQ(state.outstanding(WaitCounterKind::Load),
-                    both || (planned.requests & ~planned.shared) ? 1u : 0u);
+          const bool legacy_cdna = rocjitsu::arch_is_cdna_4_or_lower(arch);
+          const unsigned slots = !legacy_cdna || exec != 0 ? 1u : 0u;
+          EXPECT_EQ(state.outstanding(WaitCounterKind::Ds), slots);
+          EXPECT_EQ(state.outstanding(WaitCounterKind::Load), slots);
           inst.execute(inst, wf);
           ASSERT_NE(inst.data(), nullptr);
           const auto &data = *inst.data_as<VectorMemState>();
@@ -3061,10 +3053,9 @@ TEST(MemoryWaitExecutionTest, DecodedFlatPlansMatchExecutedAddressesBeforeAnyReg
           const RegisterRef destination{RegClass::VGPR, static_cast<uint16_t>(cdna5 ? 514 : 2), 1};
           state.wait(WaitCounterKind::Ds, 0);
           state.access(destination, shared_lanes, 0xf, false);
-          EXPECT_EQ(hazards.size(), dual_proof && shared_lanes ? 1u : 0u);
+          EXPECT_TRUE(hazards.empty());
           state.access(destination, planned.requests & ~shared_lanes, 0xf, false);
-          EXPECT_EQ(hazards.size(),
-                    (dual_proof ? planned.requests : planned.requests & ~shared_lanes) ? 1u : 0u);
+          EXPECT_EQ(hazards.size(), (planned.requests & ~shared_lanes) ? 1u : 0u);
         }
       }
     }
@@ -3513,7 +3504,7 @@ TEST_F(MemoryWaitOrderingTest, NativeLdsDoesNotExemptUnqualifiedFlatWriteback) {
     set_test_flat_domains(*cu, *wf, 0b1111);
     flat_load();
     lds_load();
-    EXPECT_EQ(cu->memory_wait_diagnostic_count(), 2u);
+    EXPECT_EQ(cu->memory_wait_diagnostic_count(), 1u);
   }
 }
 
@@ -3536,16 +3527,13 @@ TEST_F(MemoryWaitOrderingTest, NativeLdsOverwritesOnlyOrderedFlatLdsLanes) {
           wf->memory_wait_scoreboard()->wait(WaitCounterKind::Ds, 0);
         }
         lds_load(dst);
-        // The global-memory and LDS lanes of a FLAT result are separate
-        // pending results. Only the RDNA3+ and CDNA5 guides say the LDS lanes
-        // are written to registers in order with native LDS results.
+        // Only the RDNA3+ and CDNA5 guides order FLAT's LDS lanes with native
+        // LDS writeback.
         const bool ordered_flat =
             arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5 ||
             arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5;
-        const bool dual_flat_result =
-            arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
-        const unsigned global_hazard = dual_flat_result || shared_lanes != 0b1111;
-        const unsigned lds_hazard = dual_flat_result || (!ordered_flat && shared_lanes != 0);
+        const unsigned global_hazard = shared_lanes != 0b1111;
+        const unsigned lds_hazard = !ordered_flat && shared_lanes != 0;
         EXPECT_EQ(cu->memory_wait_diagnostic_count(), wait ? 0u : global_hazard + lds_hazard);
       }
     }
@@ -3677,9 +3665,7 @@ TEST_F(MemoryWaitOrderingTest, PartialOverwriteRetainsUncoveredLanesAndBytes) {
         }
         // CDNA5 SRAM ECC makes the new result cover the entire DWORD.
         const bool pending = read_high || (arch == rocjitsu::IsaFamily::Cdna5 && !disjoint_lanes);
-        const bool dual_proof =
-            arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5;
-        EXPECT_EQ(cu->memory_wait_diagnostic_count(), pending ? (dual_proof ? 2u : 1u) : 0u);
+        EXPECT_EQ(cu->memory_wait_diagnostic_count(), pending ? 1u : 0u);
       }
     }
   }
