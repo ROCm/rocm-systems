@@ -62,10 +62,12 @@ int DumpMonitorInfo(void);
 
 // Saves one environment variable and restores it when destroyed. If the
 // variable was unset, it is unset again. Declare this before a test object so
-// the restore runs after Close().
+// the restore runs after Close(). The two-argument form also sets the variable
+// to value for the lifetime of the object.
 class RestoreEnvironmentVariable {
  public:
   explicit RestoreEnvironmentVariable(const char* name);
+  RestoreEnvironmentVariable(const char* name, const char* value);
   ~RestoreEnvironmentVariable();
 
   RestoreEnvironmentVariable(const RestoreEnvironmentVariable&) = delete;
