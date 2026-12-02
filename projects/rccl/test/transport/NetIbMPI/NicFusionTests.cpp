@@ -1539,6 +1539,9 @@ TEST_F(NetIbMPITest, SendRecvDifferentMemoryTypes) {
         } else {
             if (memType == NCCL_PTR_CUDA) {
                 HIP_TEST_CHECK_GTEST_FAIL(hipMemset(buf, 0, sz));
+                // hipMemset is asynchronous to the host; a clear landing after the
+                // RDMA write would zero the received data.
+                HIP_TEST_CHECK_GTEST_FAIL(hipStreamSynchronize(nullptr));
             } else {
                 memset(buf, 0, sz);
             }
