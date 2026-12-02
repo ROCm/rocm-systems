@@ -1214,6 +1214,8 @@ static testResult_t allocLayoutGpu(bool printSizes, ncclComm_t comm, void** send
 
   LayoutPool pool;
   pool.comm = comm;
+  // Window registration inside a group writes the handle at ncclGroupEnd, so slots must not move.
+  pool.slots.reserve(sizes.size());
   const size_t pad = 8 * (size_t)unalign;
   size_t expectBytes = 0;
   for (size_t size : sizes) {
@@ -1239,19 +1241,16 @@ static testResult_t allocLayoutGpu(bool printSizes, ncclComm_t comm, void** send
     TESTCHECK(allocVmmRange(recvBytes + pad, &slot.recv));
     CUDACHECK(hipMemset(slot.send, 1, sendBytes + pad));
     CUDACHECK(hipMemset(slot.recv, 1, recvBytes + pad));
+    pool.slots.push_back(slot);
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2,19,0)
     if (sendReg && recvReg) {
-      void* sreg = nullptr;
-      void* rreg = nullptr;
-      TESTCHECK(registerLayoutBuffers(comm, slot.send, slot.recv, nullptr, 0, &sreg, &rreg, nullptr));
-      slot.sendReg = sreg;
-      slot.recvReg = rreg;
+      LayoutSlot& kept = pool.slots.back();
+      TESTCHECK(registerLayoutBuffers(comm, kept.send, kept.recv, nullptr, 0, &kept.sendReg, &kept.recvReg, nullptr));
     }
 #else
     (void)sendReg;
     (void)recvReg;
 #endif
-    pool.slots.push_back(slot);
   }
   if (datacheck && expected) TESTCHECK(allocDefaultOne(expected, expectBytes + pad));
   if (bias && test_bias) {
