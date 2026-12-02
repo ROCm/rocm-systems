@@ -481,7 +481,11 @@ def gen_mfma(ctx: ExecuteContext) -> str:
         inline_acc = '!src2_off' if is_dense_iu8_wmma else f'!{s2}.decoded_vgpr()'
         L.append(
             f'      {inline_acc} ? std::optional<uint32_t>(const_acc) : std::nullopt'
-            + (', amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));' if is_dense_i8_mfma else ');')
+            + (
+                ', amdgpu::mfma_a_lane_mask(broadcast), amdgpu::mfma_b_lane_mask(broadcast.blgp));'
+                if is_dense_i8_mfma
+                else ');'
+            )
         )
         return '\n'.join(L)
 
