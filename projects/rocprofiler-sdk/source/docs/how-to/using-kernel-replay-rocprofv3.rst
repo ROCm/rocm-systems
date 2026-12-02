@@ -74,9 +74,9 @@ How it compares
 
 Kernel replay collects counters. :ref:`using-spm` streams counter samples over time from hardware
 ring buffers, which is a different measurement. :ref:`using-thread-trace`, :ref:`using-pc-sampling`,
-and SPM are rejected on this command line. A custom tool can stop thread trace on selected passes
-(:ref:`using-kernel-replay`). PC sampling covers the whole GPU and cannot be limited to a pass, so
-collect it in a separate run.
+and SPM are rejected on this command line. A custom tool can stop thread trace or place SPM on
+selected passes (:ref:`using-kernel-replay`). PC sampling covers the whole GPU and cannot be
+limited to a pass, so collect it in a separate run.
 
 Collecting counters
 ===================
@@ -254,11 +254,13 @@ replay run short: see `Cost`_ and :ref:`kernel-filtering`.
 ``--selected-regions``
 ----------------------
 
-``roctxProfilerPause`` pauses counter collection, not kernel replay. A dispatch launched while
-collection is paused can still drain queues, take a snapshot, and replay without counters.
-``roctxProfilerResume`` resumes counter collection; it does not resume or stop replay. Do not rely on
-pause/resume to protect kernels that are unsafe to replay; exclude them with the kernel replay
-filters. Marker ranges themselves are described in :ref:`using-rocprofiler-sdk-roctx`.
+A dispatch launched while ``roctxProfilerPause`` has stopped counter collection gets one pass. It
+runs once, with no snapshot, no queue drain, and no counters, and it does not count toward
+``--kernel-iteration-range``. Replay resumes on the next dispatch after ``roctxProfilerResume``.
+``rocprofv3`` decides this once, when the dispatch is launched. To keep a kernel that is unsafe to
+replay out of replay everywhere, exclude it with the kernel filters (:ref:`kernel-filtering`) rather
+than relying on a pause. Marker ranges themselves are described in
+:ref:`using-rocprofiler-sdk-roctx`.
 
 Other services
 --------------
@@ -266,8 +268,8 @@ Other services
 ``--att``, PC sampling, and ``--spm`` are rejected together with ``--replay-mode kernel``. The
 command line has no per-pass switch, so any other service would stay enabled for every pass and
 report each kernel once per pass, all under the one dispatch id replay reuses. Collect those in a
-separate run. A custom tool can stop thread trace on selected passes (:ref:`using-kernel-replay`);
-PC sampling ignores per-pass control.
+separate run. A custom tool can stop thread trace or place SPM on selected passes
+(:ref:`using-kernel-replay`); PC sampling ignores per-pass control.
 
 There is no ``--kernel-replay-passes`` flag, and no flag that chooses where the snapshot is kept.
 The CLI does not wire an early-exit callback, the localized start/stop context callbacks, or the
