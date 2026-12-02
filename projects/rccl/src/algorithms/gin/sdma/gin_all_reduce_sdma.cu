@@ -28,6 +28,7 @@
 #include "comm.h"
 #include "debug.h"
 #include "dev_runtime.h"
+#include "gin/gin_anvil_reach.h"
 #include "param.h"
 
 #include <cuda_runtime.h>
@@ -376,12 +377,23 @@ static bool ginAllReduceBaseEligible(ncclComm* comm, const void* sendbuff, void*
   if (!symEligible) return false;
 
   if (comm->globalGinSupport != NCCL_GIN_CONNECTION_FULL) return false;
-  if (comm->nNodes != 1) return false;
+  if (comm->nNodes != 1 || ginAnvilCommSpansHosts(comm)) return false;
   if (comm->nRanks > kGinAllReduceMaxRanks) return false;
   // The DevComm requests SDMA by type, so SDMA only has to be active, not the default.
   if (!ncclGinTypeActive(comm, NCCL_GIN_TYPE_ANVIL_SDMA)) return false;
   // After the cheaper backend check: ncclTeamLsa() can initialize the device runtime.
   if (ncclTeamLsa(comm).nRanks != comm->nRanks) return false;
+  // HIP leaves GPU-only multi-segment windows unregistered with GIN.
+  struct ncclDevrWindow* sendWin = nullptr;
+  struct ncclDevrWindow* recvWin = nullptr;
+  if (ncclDevrFindWindow(comm, sendbuff, &sendWin) != ncclSuccess || sendWin == nullptr ||
+      ncclDevrFindWindow(comm, recvbuff, &recvWin) != ncclSuccess || recvWin == nullptr) {
+    return false;
+  }
+  if ((ncclDevrWindowIsMultiSegment(sendWin) && !ncclDevrWindowHasSysmemSegment(sendWin)) ||
+      (ncclDevrWindowIsMultiSegment(recvWin) && !ncclDevrWindowHasSysmemSegment(recvWin))) {
+    return false;
+  }
   return true;
 }
 

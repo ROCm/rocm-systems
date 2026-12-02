@@ -34,9 +34,9 @@
 //    is not self-contained (a kernel reading memory the snapshot does not cover) would leave the
 //    replay's output behind for the application to consume.
 //
-// Both snapshots are held in host memory at once, so peak host usage is roughly twice the device
-// memory the snapshot covers, and a third transient snapshot is taken when divergence checking is
-// enabled.
+// Both snapshots are held in pinned host memory at once, so peak pinned usage is roughly twice the
+// device memory the snapshot covers, and a third transient snapshot is taken when divergence
+// checking is enabled.
 
 #include "lib/rocprofiler-sdk/kernel_replay/memory_snapshot.hpp"
 #include "lib/rocprofiler-sdk/range_replay/digest.hpp"
@@ -83,10 +83,12 @@ plan_kernarg_layout(const std::vector<recorded_dispatch_t>& dispatches);
 std::vector<hsa::rocprofiler_packet>
 build_pass_packets(const std::vector<recorded_dispatch_t>& dispatches);
 
-// Per-region digests of a snapshot's host copies, ordered by device address so two snapshots of the
-// same regions compare positionally (the inventory itself is unordered).
+// Per-region digests of a snapshot's copies, ordered by device address so two snapshots of the same
+// regions compare positionally. It reads the copies from the host, so the snapshot has to be stored
+// in pinned host memory, which is where snap(hsa_agent_t) puts it. A copy stored on the device is
+// not read.
 digest::region_digests_t
-snapshot_digests(const kernel_replay::memory_snapshot::device_snapshot_t& snapshot);
+snapshot_digests(const kernel_replay::memory_snapshot::snapshot_t& snapshot);
 
 // Capture the range-entry snapshot, if this range is bound and does not have one yet. Called from
 // the queue path while recording the range's first submission, before that submission reaches the
@@ -102,16 +104,6 @@ ensure_entry_snapshot(range_context_t&                      ctx,
 // Blocks the calling thread; holds the range's agent replay lock for the whole window.
 rocprofiler_range_replay_status_t
 execute_range(range_context_t& ctx, uint64_t& divergence_count);
-
-// Sorted base pointers of the allocations the memory tracker holds for `agent`: the set an agent
-// snapshot covers, compared before a restore to detect allocations made or freed since the
-// snapshot.
-std::vector<void*>
-tracked_pointers(hsa_agent_t agent);
-
-// Bytes of device memory held in a snapshot's host copies.
-size_t
-snapshot_bytes(const kernel_replay::memory_snapshot::device_snapshot_t& snapshot);
 
 // True when divergence checking is enabled (ROCPROF_RANGE_REPLAY_VERIFY). Reads the environment
 // once.
