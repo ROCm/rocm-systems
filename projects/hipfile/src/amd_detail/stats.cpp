@@ -12,8 +12,10 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <iomanip>
+#include <memory>
 #include <poll.h>
 #include <sstream>
+#include <syslog.h>
 #include <unistd.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
@@ -244,17 +246,36 @@ StatsClient::connectServer()
     return true;
 }
 
+namespace {
+    // Unmaps a Stats mapping. A failure is logged, not thrown, since a deleter
+    // can't throw.
+    struct StatsUnmapper {
+        void operator()(Stats *stats) const noexcept
+        {
+            try {
+                Context<Sys>::get()->munmap(stats, sizeof(Stats));
+            }
+            catch (...) {
+                Context<Sys>::get()->syslog(LOG_ERR, "Error unmapping the stats shared memory.");
+            }
+        }
+    };
+}
+
 bool
 StatsClient::generateReport(std::ostream &stream) const
 {
     if (m_sfd.get() == -1) {
         return false;
     }
-    void *shm = mmap(nullptr, sizeof(Stats), PROT_READ, MAP_SHARED, m_sfd.get(), 0);
-    if (shm == reinterpret_cast<void *>(-1)) {
-        return false;
-    }
-    Stats *stats = reinterpret_cast<Stats *>(shm);
+    return generateReportFromFd(stream, m_sfd.get());
+}
+
+bool
+StatsClient::generateReportFromFd(std::ostream &stream, int statsFd)
+{
+    void *shm = Context<Sys>::get()->mmap(nullptr, sizeof(Stats), PROT_READ, MAP_SHARED, statsFd, 0);
+    std::unique_ptr<Stats, StatsUnmapper> stats{reinterpret_cast<Stats *>(shm)};
     if (stats == nullptr) {
         return false;
     }
@@ -262,12 +283,11 @@ StatsClient::generateReport(std::ostream &stream) const
            << "\nHipFile Stats Level: " << static_cast<uint64_t>(stats->getLevel()) << '\n';
     switch (stats->getVersion()) {
         case 1:
-            generateReportV1(stream, stats);
+            generateReportV1(stream, stats.get());
             break;
         default:
             break;
     }
-    munmap(stats, sizeof(Stats));
     return true;
 }
 

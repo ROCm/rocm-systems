@@ -10,12 +10,19 @@
 #include "msys.h"
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <new>
+#include <ostream>
 #include <sstream>
+#include <streambuf>
+#include <syslog.h>
+#include <system_error>
 #include <thread>
 #include <vector>
+#include <sys/mman.h>
 
 using namespace hipFile;
 
@@ -285,6 +292,59 @@ TEST_F(HipFileStats, GenerateReportV1TwoGpus)
     std::string str{os.str()};
     ASSERT_GT(std::string::npos, str.find("Total Fastpath Read Size (B): 6"));
     ASSERT_GT(std::string::npos, str.find("Total Fastpath Read Errors: 3"));
+}
+
+namespace {
+// A stream buffer that throws on every write, to make report formatting fail
+struct ThrowingStreambuf : std::streambuf {
+    int_type overflow(int_type /*ch*/) override
+    {
+        throw std::bad_alloc{};
+    }
+};
+}
+
+TEST_F(HipFileStats, GenerateReportFromFd)
+{
+    StrictMock<MSys>   msys{};
+    Stats              stats{};
+    std::ostringstream os{};
+    EXPECT_CALL(msys, mmap(nullptr, sizeof(Stats), PROT_READ, MAP_SHARED, 7, 0))
+        .WillOnce(testing::Return(&stats));
+    EXPECT_CALL(msys, munmap(static_cast<void *>(&stats), sizeof(Stats)));
+    ASSERT_TRUE(StatsClient::generateReportFromFd(os, 7));
+    ASSERT_GT(std::string::npos, os.str().find("AIS-STATS Version: 1"));
+}
+
+TEST_F(HipFileStats, GenerateReportFromFdMmapFailure)
+{
+    StrictMock<MSys>   msys{};
+    std::ostringstream os{};
+    EXPECT_CALL(msys, mmap).WillOnce(testing::Throw(std::system_error{EACCES, std::generic_category()}));
+    ASSERT_THROW(StatsClient::generateReportFromFd(os, 7), std::system_error);
+}
+
+TEST_F(HipFileStats, GenerateReportFromFdUnmapsOnException)
+{
+    StrictMock<MSys>  msys{};
+    Stats             stats{};
+    ThrowingStreambuf buf{};
+    std::ostream      os{&buf};
+    os.exceptions(std::ios::badbit);
+    EXPECT_CALL(msys, mmap).WillOnce(testing::Return(&stats));
+    EXPECT_CALL(msys, munmap(static_cast<void *>(&stats), sizeof(Stats)));
+    ASSERT_THROW(StatsClient::generateReportFromFd(os, 7), std::bad_alloc);
+}
+
+TEST_F(HipFileStats, GenerateReportFromFdLogsMunmapFailure)
+{
+    StrictMock<MSys>   msys{};
+    Stats              stats{};
+    std::ostringstream os{};
+    EXPECT_CALL(msys, mmap).WillOnce(testing::Return(&stats));
+    EXPECT_CALL(msys, munmap).WillOnce(testing::Throw(std::system_error{EINVAL, std::generic_category()}));
+    EXPECT_CALL(msys, syslog(LOG_ERR, testing::_));
+    ASSERT_TRUE(StatsClient::generateReportFromFd(os, 7));
 }
 
 namespace {
