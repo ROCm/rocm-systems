@@ -105,12 +105,20 @@ For example, `blgp:4` broadcasts B from lanes 0–15 on a batched FP32 MFMA.
 A pending load into B in lane 8 requires a wait. A load in lane 40 can still be
 outstanding when the MFMA issues.
 
-On gfx908, `v_mfma_f32_4x4x1f32` and `v_mfma_f32_4x4x4f16` with
-`cbsz:2 abid:1` read A lanes 16–31 in the emulator. For the packed FP16
-instruction this applies to both registers of A. A pending load in lane 20
-therefore warns, while loads in lanes 4, 36 and 52 pass without a warning.
-AMD's matrix calculator includes all four lanes for both instructions. The A
-grouping still needs verification on MI100 hardware.
+On gfx908, the emulator splits the wave into 2^CBSZ equal lane ranges and
+broadcasts A from range ABID. AMD's matrix calculator instead groups adjacent
+blocks of the instruction's M lanes. The two mappings differ for batched 4×4
+and 16×16 forms when the group contains more than one block but fewer than the
+instruction's block count. The checker follows the emulator, so a pending A
+load in a lane that only the calculator selects passes without a warning. The
+A grouping still needs verification on MI100 hardware.
+
+For example, `v_mfma_f32_16x16x1f32` with `cbsz:1 abid:0` reads A lanes 0–31
+in the emulator, while the calculator selects lanes 0–15 and 32–47. A pending
+load in lane 40 therefore gets no warning. With `cbsz:2 abid:1`,
+`v_mfma_f32_4x4x1f32` and packed `v_mfma_f32_4x4x4f16` read lanes 16–31 of
+every A register. A pending load in lane 20 warns, while loads in lanes 4, 36
+and 52, which the calculator also selects, do not.
 [AMD matrix calculator, CBSZ and ABID](https://github.com/ROCm/amd_matrix_instruction_calculator/blob/2ef91896bcdc4d26624f952e5c905c787cd9bc9e/README.md#L653-L656)
 
 The shared target model handles CDNA1 through CDNA5 and RDNA1 through RDNA4, including

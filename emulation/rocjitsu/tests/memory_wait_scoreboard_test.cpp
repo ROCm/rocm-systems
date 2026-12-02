@@ -6562,8 +6562,11 @@ void check_mfma_broadcast_loads(rocjitsu::IsaFamily arch, uint8_t cbsz, uint8_t 
 }
 
 TEST(MemoryWaitExecutionTest, Gfx908MfmaChecksFullWaveAGrouping) {
-  // gfx908 retains full-wave grouping for A.
+  // gfx908 retains full-wave grouping for A. AMD's matrix calculator selects
+  // adjacent blocks instead; docs/memory-wait-diagnostics.md describes the difference.
   check_mfma_broadcast_loads(rocjitsu::IsaFamily::Cdna1, 2, 1, 4, {0xffff0000, 0xffff});
+  check_mfma_broadcast_loads(rocjitsu::IsaFamily::Cdna1, 1, 0, 0, {0xffffffff, ~uint64_t{0}},
+                             cdna1::kVMfmaF3216x16x1f32Vop3pMfma);
 }
 
 TEST(MemoryWaitExecutionTest, Gfx908PackedF16MfmaChecksSecondARegister) {
