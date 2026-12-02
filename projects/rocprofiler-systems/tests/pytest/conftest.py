@@ -17,6 +17,7 @@ import signal
 import subprocess
 import sys
 import traceback
+import warnings
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Generator, Mapping
@@ -43,6 +44,7 @@ from rocprofsys import (
     SysRunRunner,
     TestResult,
     ValidationResult,
+    deny_perf_events_supported,
     detect_gpu,
     discover_build_config,
     environment,
@@ -678,6 +680,18 @@ def pytest_collection_finish(session) -> None:
                 f"CTestTestfile.cmake generation failed due to:\n{failures}",
                 returncode=1,
             )
+        if not session.items:
+            opts = session.config.option
+            active = [
+                f"-m '{opts.markexpr}'" if opts.markexpr else "",
+                f"-k '{opts.keyword}'" if opts.keyword else "",
+            ]
+            filters = " ".join(a for a in active if a) or "none"
+            pytest.exit(
+                f"CTestTestfile.cmake generation collected 0 tests (filters: {filters}); "
+                "check python_files in pytest-generate.ini and the -m/-k filters",
+                returncode=1,
+            )
         raw_path = session.config.getoption("--ctest-output-path", default=None)
         output_path = Path(raw_path) if raw_path else None
         _ctest_generate_tests(session.items, output_path)
@@ -836,6 +850,39 @@ def parse_metadata_settings(metadata_file: Path) -> dict:
         for key, entry in settings.items()
         if isinstance(entry, dict) and "value" in entry
     }
+
+
+def cpu_frequency_available(
+    sysfs_cpu_root: Path = Path("/sys/devices/system/cpu"),
+) -> bool:
+    """Return True if at least one CPU exposes a readable cpufreq ``scaling_cur_freq``.
+
+    With no readable file to sample CPU frequency, there will be no ``Frequency (S)``
+    counter reaching the trace. Containers and VMs often hide cpufreq.
+    """
+    for freq_file in sysfs_cpu_root.glob("cpu[0-9]*/cpufreq/scaling_cur_freq"):
+        try:
+            with freq_file.open("r") as handle:
+                handle.read(1)
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def host_counters_expected(counters: list[str]) -> list[str]:
+    """Drop ``Frequency (S)`` from ``counters`` when cpufreq is unavailable.
+
+    Emits a warning so the dropped check stays visible in the pytest summary.
+    """
+    if "Frequency (S)" not in counters or cpu_frequency_available():
+        return counters
+    warnings.warn(
+        "cpufreq (scaling_cur_freq) is not readable on this host; skipping the "
+        "'Frequency (S)' counter check",
+        stacklevel=2,
+    )
+    return [name for name in counters if name != "Frequency (S)"]
 
 
 def assert_resolved_settings(
@@ -2535,6 +2582,9 @@ def run_test(
         fail_on_not_found: If True, pytest.fail when binary not found (default: False = skip)
         fail_message: Custom failure message (default: "{runner_type} test failed: {output}")
         no_base_env: If true, don't use the base environment (default: False)
+        deny_perf_events: If true, perf_event_open() fails with EPERM for the launched
+                          processes (seccomp filter), regardless of the host's
+                          perf_event_paranoid. Skips if unsupported (default: False)
         **kwargs: Additional runner-specific arguments (see _FUNCTION_ALLOWED_KWARGS for valid kwargs)
 
     Returns:
@@ -2556,6 +2606,7 @@ def run_test(
         fail_on_not_found: bool = False,
         fail_message: str | None = None,
         no_base_env: bool = False,
+        deny_perf_events: bool = False,
         **kwargs,
     ) -> TestResult:
         filtered_kwargs = _filter_kwargs("run_test", runner_type, **kwargs)
@@ -2565,6 +2616,9 @@ def run_test(
                 f"num_procs={num_procs} was provided but no launcher was set. "
                 f"Pass launcher='<launcher_name>' alongside num_procs."
             )
+
+        if deny_perf_events and not deny_perf_events_supported():
+            pytest.skip("Cannot deny perf_event_open() with seccomp on this system")
 
         if runner_type == "causal" and "causal_mode" not in filtered_kwargs:
             pytest.exit("causal_mode is required for causal tests", returncode=1)
@@ -2626,6 +2680,7 @@ def run_test(
                 num_procs=num_procs,
                 working_directory=working_directory,
                 no_base_env=no_base_env,
+                deny_perf_events=deny_perf_events,
                 **filtered_kwargs,
             )
         except FileNotFoundError:
@@ -2985,6 +3040,7 @@ def assert_timemory(subtests, tests_dir, request):
         fail_regex: list[str] | None = None,
         skip_on_fail: bool = False,
         fail_message: str | None = None,
+        root: str = "timemory",
     ) -> None:
         with subtests.test(subtest_name):
             timemory_file = result.output_dir / file_name
@@ -2999,6 +3055,7 @@ def assert_timemory(subtests, tests_dir, request):
                 depths=depths,
                 print_output=print_output,
                 timeout=timeout,
+                root=root,
             )
             output = f"Command: {validation.command}\n\n{validation.message}"
             if not validation.is_valid:
