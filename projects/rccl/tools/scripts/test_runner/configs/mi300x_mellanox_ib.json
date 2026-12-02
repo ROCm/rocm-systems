@@ -385,7 +385,7 @@
         {
           "name": "UBR_MultiSegment_Hybrid_Collectives",
           "description": "Hybrid imported-host AllGather, AllReduce, and ReduceScatter on two nodes. Handle reuse, then the normal algorithm.",
-          "test_filter": "UBR_MultiSegment.DeepEP_HybridAllGather:UBR_MultiSegment.DeepEP_HybridAllReduce:UBR_MultiSegment.DeepEP_HybridReduceScatter"
+          "test_filter": "UBR_MultiSegment.DeepEP_HybridAllGather:UBR_MultiSegment.DeepEP_HybridAllReduce:UBR_MultiSegment.DeepEP_HybridReduceScatter:UBR_MultiSegment.DeepEP_HybridGinOnlyWindowRegistration"
         },
         {
           "name": "DeepEP_Hybrid_Rma_Positive",
