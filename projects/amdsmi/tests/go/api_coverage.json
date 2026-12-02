@@ -1,8 +1,8 @@
 {
   "snapshot": {
     "header": "include/amd_smi/amdsmi.h",
-    "version": "27.2.0",
-    "header_sha256": "b8aeb05f0112f41687f4c42b53a668bf9c848d756cf4eecaab430708332b03d8",
+    "version": "27.3.0",
+    "header_sha256": "92b7695c0be5443253466738c4486c5069007c234b2fdd842d50522f70874d97",
     "note": "Source provenance only; comparison uses declarations and binding type fingerprints, not the whole-file digest. Bound means binding presence, not consumer readiness."
   },
   "reasons": {
@@ -21,7 +21,7 @@
     "_preprocessor_context": "2e64f3b5b5a4f0c0bc56043163ad8223ccc1a5b72753ed2e73aaf1ae947759ff",
     "AMDSMI_GPU_UUID_SIZE": "aea92132c4cbeb263e6ac2bf6c183b5d81737f179f21efdc5863739672f0f470",
     "AMDSMI_LIB_VERSION_MAJOR": "670671cd97404156226e507973f2ab8330d3022ca96e0c93bdbdb320c41adcaf",
-    "AMDSMI_LIB_VERSION_MINOR": "d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35",
+    "AMDSMI_LIB_VERSION_MINOR": "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce",
     "AMDSMI_LIB_VERSION_RELEASE": "5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9",
     "AMDSMI_MAX_ACCELERATOR_PARTITIONS": "2c624232cdd221771294dfbb310aca000a0df6ac8b66b696d90ef06fdefb64a3",
     "AMDSMI_MAX_CP_PROFILE_RESOURCES": "e29c9c180c6279b0b02abd6a1801c7c04082cf486ec027aa13515e4f3884bb6b",
@@ -170,6 +170,7 @@
     "amdsmi_get_gpu_device_cuid": {"signature": "amdsmi_status_t(amdsmi_processor_handle,unsigned int*,char*)", "status": "deferred", "reason": "discovery"},
     "amdsmi_get_gpu_device_uuid": {"signature": "amdsmi_status_t(amdsmi_processor_handle,unsigned int*,char*)", "status": "bound", "reason": "foundation", "go": "GetGpuDeviceUuid"},
     "amdsmi_get_gpu_driver_info": {"signature": "amdsmi_status_t(amdsmi_processor_handle,amdsmi_driver_info_t*)", "status": "bound", "reason": "foundation", "go": "GetGpuDriverInfo", "via": "go_amdsmi_get_driver_info"},
+    "amdsmi_get_gpu_driver_info_v2": {"signature": "amdsmi_status_t(amdsmi_processor_handle,amdsmi_driver_info_v2_t*)", "status": "deferred", "reason": "gpu-query"},
     "amdsmi_get_gpu_ecc_count": {"signature": "amdsmi_status_t(amdsmi_processor_handle,amdsmi_gpu_block_t,amdsmi_error_count_t*)", "status": "bound", "reason": "foundation", "go": "GetGpuEccCount"},
     "amdsmi_get_gpu_ecc_enabled": {"signature": "amdsmi_status_t(amdsmi_processor_handle,uint64_t*)", "status": "bound", "reason": "foundation", "go": "GetGpuEccEnabled"},
     "amdsmi_get_gpu_ecc_status": {"signature": "amdsmi_status_t(amdsmi_processor_handle,amdsmi_gpu_block_t,amdsmi_ras_err_state_t*)", "status": "deferred", "reason": "gpu-query"},

@@ -46,8 +46,10 @@
 #include "util/log.h"
 
 #include <cerrno>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <new>
 #include <string>
 #include <string_view>
 
@@ -68,8 +70,11 @@ public:
   void write(std::string_view msg) override { std::fwrite(msg.data(), 1, msg.size(), stderr); }
 
   static StderrSink &instance() {
-    static StderrSink s;
-    return s;
+    // Late local statistics shutdown can still report through this sink. It
+    // owns no resources, so leave it alive until the containing module unmaps.
+    alignas(StderrSink) static std::byte storage[sizeof(StderrSink)];
+    static auto *sink = ::new (storage) StderrSink();
+    return *sink;
   }
 };
 
@@ -83,13 +88,15 @@ public:
 class FileSink : public PluginSink {
 public:
   explicit FileSink(const std::string &path) : file_(std::fopen(path.c_str(), "w")) {
-    if (!file_)
+    if (!file_) {
       util::Logger::warn("cannot open plugin sink '", path, "': ", std::strerror(errno));
+    }
   }
 
   ~FileSink() override {
-    if (file_)
+    if (file_) {
       std::fclose(file_);
+    }
   }
 
   FileSink(const FileSink &) = delete;
