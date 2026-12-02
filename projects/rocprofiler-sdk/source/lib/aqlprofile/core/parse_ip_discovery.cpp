@@ -71,24 +71,24 @@ read_sysfs_single_int(const fs::path& path)
     return value;
 }
 
-/**
- * @brief Reads base address segments from a sysfs file.
- *
- * This helper function reads a file containing hexadecimal values representing
- * base address segments and parses them into a `base_addr_segments_t` structure.
- *
- * @param fname The path to the sysfs file containing base address segments.
- *
- * @return An `std::optional<base_addr_segments_t>` containing the parsed base address segments
- *         if successful, or `std::nullopt` if the file does not exist, cannot be opened,
- *         or contains invalid data.
- */
 struct parsed_base_addr_segments
 {
     base_addr_segments_t values{};
     size_t               count = 0;
 };
 
+/**
+ * @brief Reads base address segments from a sysfs file.
+ *
+ * This helper function reads a file containing hexadecimal values representing
+ * base address segments and parses them into a `parsed_base_addr_segments` structure.
+ *
+ * @param fname The path to the sysfs file containing base address segments.
+ *
+ * @return An `std::optional<parsed_base_addr_segments>` containing the parsed base address
+ *         segments and how many the file listed if successful, or `std::nullopt` if the file
+ *         does not exist, cannot be opened, or contains invalid data.
+ */
 std::optional<parsed_base_addr_segments>
 read_sysfs_base_addr_segments(const fs::path& path)
 {
@@ -263,16 +263,16 @@ use_custom_ip_discovery_path()
 discovery_table_t
 parse_ip_discovery(uint32_t domain, uint32_t bdf)
 {
-    // /sys/bus/pci/devices/{domain_bdf_str}/ip_discovery/die
-    const auto ip_discover_override = rocprofiler::common::get_env_optional(ip_discovery_path_env);
-    if(ip_discover_override && ip_discover_override->empty())
+    const auto ip_discovery_override = rocprofiler::common::get_env_optional(ip_discovery_path_env);
+    if(ip_discovery_override && ip_discovery_override->empty())
         throw std::runtime_error(std::string{ip_discovery_path_env} + " is set but empty");
 
+    // /sys/bus/pci/devices/{domain_bdf_str}/ip_discovery/die
     const auto sysfs_path =
         fs::path("/sys/bus/pci/devices") / get_domain_bdf_str(domain, bdf) / "ip_discovery/die";
 
     const fs::path die_path =
-        ip_discover_override ? fs::path{*ip_discover_override} / "ip_discovery/die" : sysfs_path;
+        ip_discovery_override ? fs::path{*ip_discovery_override} / "ip_discovery/die" : sysfs_path;
 
     if(!fs::exists(die_path) || !fs::is_directory(die_path))
     {
