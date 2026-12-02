@@ -19,7 +19,6 @@ permissions:
   contents: read
 
 concurrency:
-  # Every PR edit validates its pinned head and base comparison.
   group: ${{ github.workflow }}-${{ github.event.number || github.sha }}
   cancel-in-progress: true
 
@@ -107,8 +106,8 @@ jobs:
             --to-ref ${{ steps.scope.outputs.head }}
 
   formatting-summary:
-    name: ${{ github.event.action == 'edited' && !github.event.changes.base && 'metadata-only / Scoped Formatting Summary' || 'Scoped Formatting Summary' }}
-    if: always() && (github.event.action != 'edited' || github.event.changes.base)
+    name: Scoped Formatting Summary
+    if: always()
     needs: pre-commit
     runs-on: ubuntu-24.04
     timeout-minutes: 1
