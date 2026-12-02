@@ -198,11 +198,12 @@ def show_roofline(
     args: argparse.Namespace,
     runs: dict[str, Any],
     output: Optional[TextIO],
+    gpu_arch: Optional[str],
 ) -> None:
     """Print the roofline section: its heading, the HTML path, and the per-kernel
     4.1 and 4.2 tables. Print nothing if the filter skips roofline or no run has
     roofline data."""
-    if not selects_roofline(args.filter_metrics):
+    if not selects_roofline(args.filter_metrics, gpu_arch):
         return
 
     # Check if any run has valid roofline data (already validated in analysis_base.py)
@@ -554,7 +555,7 @@ def show_all(
     # True if roofline (block 4) is in the active filter
     # or no filter is applied
     roofline_in_filter = (
-        selects_roofline(args.filter_metrics)
+        selects_roofline(args.filter_metrics, gpu_arch)
         if args.filter_metrics
         else (not filter_panel_ids or ROOFLINE_PANEL_ID in filter_panel_ids)
     )
@@ -563,7 +564,7 @@ def show_all(
         # The roofline panel has its own per-kernel layout.
         # With --debug-table-view, tables 401/402 render as normal tables.
         if panel_id == ROOFLINE_PANEL_ID and not args.debug_table_view:
-            show_roofline(args, runs, output)
+            show_roofline(args, runs, output, gpu_arch)
 
         panel_content = ""  # store content of all data_source from one panel
         # Metric id -> value from every table in this panel, drawn as one chart

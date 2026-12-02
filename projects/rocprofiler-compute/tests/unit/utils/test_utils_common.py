@@ -1374,29 +1374,50 @@ def test_is_gfx1250_matches_only_the_supported_architecture():
 @pytest.mark.parametrize(
     ("filter_blocks", "selects"),
     [
-        (None, True),
-        ([], True),
-        (["4"], True),
-        (["roof"], True),
-        (["4.1.1"], True),
-        (["2", "4"], True),
-        (["2", "sol"], False),
-        (["40"], False),
-    ],
-    ids=[
-        "none",
-        "empty",
-        "block_4",
-        "alias",
-        "roofline_metric",
-        "with_other_block",
-        "no_roofline",
-        "block_40",
+        pytest.param(None, True, id="none"),
+        pytest.param([], True, id="empty"),
+        pytest.param(["4"], True, id="block_4"),
+        pytest.param(["4.1"], True, id="table"),
+        pytest.param(["roof"], True, id="alias"),
+        pytest.param(["toy.bw"], True, id="metric_only_roofline_shows"),
+        pytest.param(["toy.flops"], True, id="metric_roofline_also_shows"),
+        pytest.param(["2.1.1"], False, id="row_of_another_block"),
+        pytest.param(["2", "sol"], False, id="no_roofline"),
+        pytest.param(["40"], False, id="block_40"),
     ],
 )
-def test_roofline_selection(filter_blocks, selects):
-    """4, 4.x and the roof alias all count as roofline."""
-    assert utils_common.selects_roofline(filter_blocks) is selects
+def test_roofline_selection(monkeypatch, filter_blocks, selects):
+    """Roofline is selected by anything that reaches its panel."""
+    common.use_toy_views(monkeypatch)
+    assert utils_common.selects_roofline(filter_blocks, "gfx942") is selects
+
+
+@pytest.mark.parametrize(
+    ("token", "names_block"),
+    [("4", True), ("04.1", True), ("roof", True), ("4.1.1", False), ("toy.bw", False)],
+)
+def test_only_the_roofline_block_or_table_names_it(monkeypatch, token, names_block):
+    """gfx908 rejects selecting the roofline block, but not a metric it shows."""
+    common.use_toy_views(monkeypatch)
+    assert utils_common.names_roofline_block([token], "gfx942") is names_block
+
+
+@pytest.mark.parametrize(
+    ("token", "only_membw"),
+    [
+        ("30", True),
+        ("30.1", True),
+        ("membw", True),
+        ("toy.stall", True),
+        ("30.1.0", True),
+        ("toy.busy", False),
+        ("2", False),
+    ],
+)
+def test_membw_analysis_selection(monkeypatch, token, only_membw):
+    """A token that selects only Memory Bandwidth Analysis rows needs its flags."""
+    common.use_toy_views(monkeypatch)
+    assert utils_common.selects_only_membw_analysis(token, "gfx942") is only_membw
 
 
 def test_view_row_index_maps_ids_both_ways(monkeypatch):

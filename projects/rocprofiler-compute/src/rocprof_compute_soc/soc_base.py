@@ -72,9 +72,6 @@ class OmniSoC_Base:
         self.__arch: Optional[str] = None
         # The arch's metric library, read on first use
         self.__library: Optional[loader.MetricLibrary] = None
-        # The -b tokens as typed, before detect_counters() turns row ids into metric
-        # ids; they decide whether the roofline benchmark runs.
-        self.__typed_filter_blocks: Optional[List[str]] = None
         self._mspec = mspec
         # Per IP block, max number of simultaneous counters. GFX IP Blocks.
         self.__perfmon_config: Dict[str, int] = {}
@@ -249,16 +246,17 @@ class OmniSoC_Base:
         return index.metric_ids_under(block_id)
 
     def roofline_selected(self) -> bool:
-        """Return whether the profile runs the roofline benchmark: a full profile, or
-        -b with block 4 (4, 4.x or roof) as typed; --set never does. Row ids typed in
-        -b become metric ids, so the typed tokens decide, not the saved ones."""
+        """Return whether the profile runs the roofline benchmark: a full profile, or a
+        -b selection that reaches the roofline panel; --set never does. A typed row id
+        counts as the metric ids profile saves for it, so the answer is the same before
+        and after detect_counters()."""
         args = self.get_args()
-        typed = (
-            self.__typed_filter_blocks
-            if self.__typed_filter_blocks is not None
-            else args.filter_blocks
+        filter_blocks = row_ids_as_metric_ids(
+            list(args.filter_blocks or []), self.__arch
         )
-        return not getattr(args, "set_selected", None) and selects_roofline(typed)
+        return not getattr(args, "set_selected", None) and selects_roofline(
+            filter_blocks, self.__arch
+        )
 
     @demarcate
     def detect_counters(self) -> Tuple[Set[str], List[str]]:
@@ -267,7 +265,6 @@ class OmniSoC_Base:
         args = self.get_args()
 
         filter_blocks = args.filter_blocks
-        self.__typed_filter_blocks = list(filter_blocks or [])
         if filter_blocks and self.__arch:
             reject_unknown_metric_ids(filter_blocks, self.__arch)
             warn_numeric_metric_ids(filter_blocks, self.__arch)

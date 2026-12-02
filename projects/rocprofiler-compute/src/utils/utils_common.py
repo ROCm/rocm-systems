@@ -47,8 +47,6 @@ METRIC_ID_RE = re.compile(pattern=r"^\d{1,2}(?:\.\d{1,2}){0,2}$")
 # underscores.
 METRIC_LIBRARY_ID_RE = re.compile(r"^[a-z][a-z0-9]*\.[a-z0-9]+(_[a-z0-9]+)*$")
 PC_SAMPLING_BLOCK_IDS = ("21", "pc_sampling")
-# Block 4 and its alias; ids such as 4.1 are roofline metrics
-ROOFLINE_BLOCK_IDS = ("4", "roof")
 PROFILE_OUTPUT_FORMAT = "rocpd"
 # Profile names the native tool's per-pid CSVs <prefix>_<fbase>_<pid>.csv.gz
 # in the workload directory, and analyze reads them back by these prefixes.
@@ -576,12 +574,39 @@ def parse_pmc_perf(pmc_perf_file: str) -> List[str]:
     return jobs[0].get("pmc") or []
 
 
-def selects_roofline(filter_blocks: Optional[List[str]]) -> bool:
-    """Return True if nothing is selected (everything) or a block is 4, 4.x or roof."""
-    return not filter_blocks or any(
-        str(block) in ROOFLINE_BLOCK_IDS or str(block).startswith("4.")
-        for block in filter_blocks
+def selects_roofline(filter_blocks: Optional[List[str]], arch: Optional[str]) -> bool:
+    """Return True if nothing is selected (everything) or the -b tokens reach the
+    roofline panel on arch: its block, a table or row of it, its alias, or a metric
+    library id it shows."""
+    return not filter_blocks or ROOFLINE_PANEL_ID in convert_filter_blocks_to_panel_ids(
+        filter_blocks, arch
     )
+
+
+def names_roofline_block(filter_blocks: List[str], arch: str) -> bool:
+    """Return True if a -b token is the roofline block, one of its tables, or its
+    alias, rather than a metric that a roofline row shows."""
+    roofline_block = str(ROOFLINE_PANEL_ID // 100)
+    alias_panels = ViewRowIndex.for_arch(arch).alias_panels
+    return any(
+        alias_panels.get(token) == roofline_block
+        or (
+            METRIC_ID_RE.match(token) is not None
+            and token.count(".") < 2
+            and int(token.split(".")[0]) == ROOFLINE_PANEL_ID // 100
+        )
+        for token in map(str, filter_blocks)
+    )
+
+
+def selects_only_membw_analysis(token: str, arch: str) -> bool:
+    """Return True if a -b token selects only Memory Bandwidth Analysis (block 30)
+    rows on arch: the block, a table or row of it, its alias, or a metric no other
+    panel shows. A typed row id counts as the metric ids profile saves for it."""
+    panels = convert_filter_blocks_to_panel_ids(
+        row_ids_as_metric_ids([token], arch), arch
+    )
+    return panels == {MEMBW_ANALYSIS_PANEL_ID}
 
 
 def is_only_pc_sampling(filter_blocks: List[str]) -> bool:

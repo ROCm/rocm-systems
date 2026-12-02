@@ -30,6 +30,7 @@ from utils.utils_common import (
     canonical_config_arch,
     iter_view_rows,
     load_views,
+    row_ids_as_metric_ids,
     row_metric_ids,
 )
 from utils.utils_counter_defs import extract_counters_and_variables
@@ -631,17 +632,18 @@ def test_post_profiling_roofline_gating(
 @pytest.mark.parametrize(
     ("filter_blocks", "set_selected", "selected"),
     [
-        pytest.param(["4.1.0"], None, True, id="typed_roofline_row"),
-        pytest.param(["2.1.0"], None, False, id="typed_other_row"),
+        pytest.param(["2.1.1"], None, True, id="row_whose_metric_roofline_shows"),
+        pytest.param(["2.1.0"], None, False, id="other_row"),
         pytest.param([], "compute_thruput_util", False, id="set"),
     ],
 )
-def test_roofline_selection_reads_the_typed_tokens(
-    filter_blocks: list[str], set_selected: Optional[str], selected: bool
+def test_roofline_selection_counts_a_row_as_its_metric(
+    monkeypatch, filter_blocks: list[str], set_selected: Optional[str], selected: bool
 ) -> None:
-    """A typed roofline row id runs the roofline benchmark although profile saves it
-    as its metric id; a --set never does."""
+    """A typed row id runs the roofline benchmark when the roofline panel shows its
+    metric, before and after profile saves it as that metric; a --set never does."""
+    common.use_toy_views(monkeypatch)
     soc = offline_soc("gfx942", filter_blocks, False, set_selected)
-    # pre_processing() stores the blocks profile saves back on the args
-    _, soc.get_args().filter_blocks = soc.detect_counters()
+    assert soc.roofline_selected() is selected
+    soc.get_args().filter_blocks = row_ids_as_metric_ids(filter_blocks, "gfx942")
     assert soc.roofline_selected() is selected
