@@ -95,7 +95,7 @@ The gates run before anything is published:
 
 | Gate | Checks |
 |---|---|
-| G1 | Only those files changed, and the change stays within the size limits. |
+| G1 | Only those files changed, the change stays within the size limits, and it adds no line breaks other than `\n` (CR, form feed, U+2028 and the like), which the patch could not carry. |
 | G1b | Per-file content rules. For example, only enumerator rows inside `rdc_field_t`, and fake changes only inside `amdsmi_*` functions. No preprocessor lines, C-style casts to anything but `void` or an arithmetic type, `static_cast` to a pointer other than `void*`, functional casts to the `void*` handle types, `bit_cast`, file or process calls, state kept between calls (static locals other than `static constexpr`, `thread_local`, atomics, the fetcher's data members), code under `#ifdef ENABLE_ESMI_LIB` (the gates do not build it), or other risky tokens. Fake knobs that name files are refused. |
 | G2 | The mapping keeps its style, and each reason is specific. |
 | G3 | The sync check no longer reports the handled metrics. |
@@ -110,8 +110,11 @@ The gates run before anything is published:
 
 The compile and test gates (G4, G7, G10, G11) run only after the file checks
 pass, and G10 and G11 only after G4 and G7 pass. G3 always runs. The publish job runs the file checks (G1, G1b, G2, G5, G6, G8, G9) again
-on the patch before it commits it; the compile and test gates ran in the agent
-job on the same trees.
+on the patch before it commits it. On the commit the agent job gated, it also
+refuses the patch unless each applied file has the SHA-256 that job recorded
+for the file the gates passed. A held patch published with `publish_run_id`
+after develop moved lands on newer files: only the file checks apply then, and
+the compile and test gates ran on the older base.
 
 These checks are heuristics, not a sandbox. Review a bot PR as untrusted code.
 

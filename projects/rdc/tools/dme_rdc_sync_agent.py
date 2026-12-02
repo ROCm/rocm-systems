@@ -258,6 +258,15 @@ def check_summary(summary: dict, plan_data: dict, agent_path: bool) -> None:
     sha16 = summary.get("patch_sha16")
     if sha16 is not None and not (isinstance(sha16, str) and c.SHA16_RE.fullmatch(sha16)):
         raise c.StepError("the summary's patch hash is malformed")
+    hashes = summary.get("files_sha256")
+    if hashes is not None and not (
+        isinstance(hashes, dict)
+        and all(
+            k in c.ALLOWED and isinstance(v, str) and c.SHA64_RE.fullmatch(v)
+            for k, v in hashes.items()
+        )
+    ):
+        raise c.StepError("the summary's file hashes are malformed")
     base_sha = summary.get("base_sha")
     if base_sha is not None and not (isinstance(base_sha, str) and c.SHA40_RE.fullmatch(base_sha)):
         raise c.StepError("the summary's base commit is malformed")

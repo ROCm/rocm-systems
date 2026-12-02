@@ -115,6 +115,7 @@ def test_package_names_the_artifact_after_the_patch(tmp_path):
     assert name == f"rdc-dme-sync-123-2-{digest[:16]}" and s["patch_sha16"] == digest[:16]
     assert c.sha256_bytes((out / "patch.diff").read_bytes()) == digest
     assert json.loads((out / "summary.json").read_text())["outcome"] == "pr"
+    assert s["files_sha256"] == {REL: c.sha256_bytes(b"a\nb\n")}
 
 
 def test_package_drops_a_patch_the_secret_scan_matches(tmp_path):

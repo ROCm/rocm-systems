@@ -1200,6 +1200,15 @@ def test_g1_rejects_files_outside_the_allowlist(s2_cases, tmp_path):
     ]
 
 
+@pytest.mark.parametrize("ch", ["\r", "\x0c", "\u2028"])
+def test_g1_rejects_line_breaks_the_patch_cannot_carry(s2_cases, tmp_path, ch):
+    case = s2_cases("energy")
+    head = case.fresh_head(tmp_path)
+    edit(head, FETCHER, IN_FETCHER, IN_FETCHER + f"      // a{ch}b\n")
+    res = gates.validate(case.ctx(head=head), only=("G1",))
+    assert errors(res, "G1") == [f"{FETCHER}: line breaks other than \\n (U+{ord(ch):04X})"]
+
+
 def test_g2_rejects_vague_reasons_and_restyled_rows(s2_cases, tmp_path):
     case = s2_cases("energy")
     head = case.fresh_head(tmp_path)

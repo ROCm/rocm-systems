@@ -201,6 +201,12 @@ def target(s2_cases, tmp_path):
     patch = driver.unified_patch(case.base, case.head).encode()
     summ = summary_for(driver.clean_decisions(case.agent))
     summ["handled"] = [case.field["dme"]]
+    summ["base_sha"] = sha
+    summ["files_sha256"] = {
+        rel: c.sha256_bytes((case.head / rel).read_bytes())
+        for rel in c.ALLOWED
+        if (case.head / rel).read_bytes() != (case.base / rel).read_bytes()
+    }
     return case, root, sha, patch, summ
 
 
@@ -248,6 +254,30 @@ def test_prepare_rejects_patches_outside_the_allowlist_or_on_another_base(target
     secret = patch.replace(b"+// The energy counter", b"+// " + b"ab" * 16 + b" The energy counter")
     with pytest.raises(c.StepError):
         publish.prepare(root, tmp_path / "w3", summ, secret, sha, [case.field["dme"]])
+
+
+def test_prepare_refuses_files_that_differ_from_the_gated_ones(target, tmp_path):
+    case, root, sha, patch, summ = target
+    rel = sorted(summ["files_sha256"])[0]
+    wrong = dict(summ, files_sha256=dict(summ["files_sha256"], **{rel: "0" * 64}))
+    with pytest.raises(c.StepError, match="differs from the one the gates passed"):
+        publish.prepare(root, tmp_path / "w1", wrong, patch, sha, [case.field["dme"]])
+    git(root, "reset", "-q", "--hard")
+    missing = dict(summ, files_sha256={})
+    with pytest.raises(c.StepError, match="does not list the gated files"):
+        publish.prepare(root, tmp_path / "w2", missing, patch, sha, [case.field["dme"]])
+
+
+def test_prepare_on_a_moved_base_skips_the_hash_check(target, tmp_path):
+    case, root, sha, patch, summ = target
+    log = root / s2.CHANGELOG
+    log.write_text(log.read_text() + "\nA later develop commit.\n")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qam", "later")
+    moved = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True
+    ).stdout.strip()
+    files = publish.prepare(root, tmp_path / "w", summ, patch, moved, [case.field["dme"]])
+    assert s2.CHANGELOG in files
 
 
 # --- GitHub calls through a fake gh -----------------------------------------------------

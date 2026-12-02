@@ -149,6 +149,15 @@ def prepare(
     failed = {k: v["errors"] for k, v in results.items() if not v["ok"]}
     if failed:
         raise c.StepError("static re-gate failed: " + c.sanitize(json.dumps(failed), 400))
+    # On the base the gates ran on, the applied files must be the ones they passed. A held patch
+    # published after develop moved lands on other files, so only the re-gate above applies.
+    if summary.get("base_sha") == base_sha:
+        hashes = summary.get("files_sha256")
+        if not isinstance(hashes, dict) or sorted(hashes) != files:
+            raise c.StepError("the summary does not list the gated files")
+        for rel in files:
+            if c.sha256_bytes((target / rel).read_bytes()) != hashes[rel]:
+                raise c.StepError(f"{rel}: the applied file differs from the one the gates passed")
     return files
 
 
