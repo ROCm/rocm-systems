@@ -442,7 +442,8 @@ struct IbCastRmaIbProxyCtx {
   int nContexts;
 };
 
-// [RCCL] Each RMA context takes its own top-half chId, so on AINIC it gets its own uDMA pipeline; never sent to peer.
+// [RCCL] Each RMA context takes its own top-half chId, so on AINIC consecutive contexts start on different uDMA
+// pipelines and ncclIbCastSelectUDMA alternates each context's data QPs from there; never sent to peer.
 static std::atomic<unsigned> ibCastRmaContextChIds{0};
 
 ncclResult_t IbCastRmaIbProxyCreateContext(void* collComm, ncclRmaConfig_t* config, void** ginCtx) {
