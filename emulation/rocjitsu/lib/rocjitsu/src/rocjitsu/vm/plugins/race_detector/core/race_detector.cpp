@@ -28,7 +28,8 @@ RaceDetector::RaceDetector(int nWaves, int vgprCount, int sgprCount, Dim3d workg
                            std::function<void(RaceViolation)> raceHandler,
                            CounterCapacities counterCapacities, size_t ldsSizeBytes,
                            bool checkLdsWaw)
-    : ldsSizeBytes_(ldsSizeBytes), checkLdsWaw_(checkLdsWaw), workgroupId(workgroupId), raceHandler(std::move(raceHandler)) {
+    : ldsSizeBytes_(ldsSizeBytes), checkLdsWaw_(checkLdsWaw), workgroupId(workgroupId),
+      raceHandler(std::move(raceHandler)) {
   assert(nWaves >= 0 && validate_wave_count(static_cast<size_t>(nWaves)).succeeded());
   waveRaceStates.reserve(nWaves);
   for (int i = 0; i < nWaves; ++i) {
@@ -602,14 +603,16 @@ void RaceDetector::validateWriteAfterWrite(int addr, WaveId wave, int lane, int 
 }
 
 void RaceDetector::reportUnorderedOverlaps(bool pendingWrites, int addr, WaveId wave, int lane,
-                                          int nBytes, bool isWrite,
-                                          MemoryOrderClass currentMemoryOrder,
-                                          uint8_t atomicBytes) const {
+                                           int nBytes, bool isWrite,
+                                           MemoryOrderClass currentMemoryOrder,
+                                           uint8_t atomicBytes) const {
   anyCheckedLdsEvent(wave, pendingWrites, currentMemoryOrder, addr, addr + nBytes, atomicBytes,
                      [&](EventId eventId) {
-                       if (const auto byte = events_.ldsIntervals(eventId).firstOverlap(addr, addr + nBytes);
+                       if (const auto byte =
+                               events_.ldsIntervals(eventId).firstOverlap(addr, addr + nBytes);
                            byte && !handedOffTo(wave, eventId)) {
-                         raceHandler({RaceViolation::Space::LDS, *byte, wave.value, lane, isWrite, workgroupId, eventId});
+                         raceHandler({RaceViolation::Space::LDS, *byte, wave.value, lane, isWrite,
+                                      workgroupId, eventId});
                        }
                        // Report every conflicting event.
                        return false;
@@ -618,8 +621,10 @@ void RaceDetector::reportUnorderedOverlaps(bool pendingWrites, int addr, WaveId 
 
 bool RaceDetector::mayConflict(const IntervalSet &accessed, WaveId wave, bool isWrite,
                                MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const {
-  return (isWrite && mayConflictWith(accessed, wave, /*pendingWrites=*/false, currentMemoryOrder, atomicBytes)) ||
-         ((!isWrite || checkLdsWaw_) && mayConflictWith(accessed, wave, /*pendingWrites=*/true, currentMemoryOrder, atomicBytes));
+  return (isWrite && mayConflictWith(accessed, wave, /*pendingWrites=*/false, currentMemoryOrder,
+                                     atomicBytes)) ||
+         ((!isWrite || checkLdsWaw_) &&
+          mayConflictWith(accessed, wave, /*pendingWrites=*/true, currentMemoryOrder, atomicBytes));
 }
 
 bool RaceDetector::mayConflictWith(const IntervalSet &accessed, WaveId wave, bool pendingWrites,
@@ -646,14 +651,15 @@ bool RaceDetector::mayConflictWith(const IntervalSet &accessed, WaveId wave, boo
   // The fast path found a chunk with live bytes, so `accessed` is not empty.
   const int start = accessed.begin()->start;
   const int end = (accessed.end() - 1)->end;
-  return anyCheckedLdsEvent(wave, pendingWrites, currentMemoryOrder, start, end, atomicBytes, [&](EventId eventId) {
-    const IntervalSet &bytes = events_.ldsIntervals(eventId);
-    return std::ranges::any_of(accessed,
-                               [&](const Interval &interval) {
-                                 return bytes.overlapsRange(interval.start, interval.end);
-                               }) &&
-           !handedOffTo(wave, eventId);
-  });
+  return anyCheckedLdsEvent(
+      wave, pendingWrites, currentMemoryOrder, start, end, atomicBytes, [&](EventId eventId) {
+        const IntervalSet &bytes = events_.ldsIntervals(eventId);
+        return std::ranges::any_of(accessed,
+                                   [&](const Interval &interval) {
+                                     return bytes.overlapsRange(interval.start, interval.end);
+                                   }) &&
+               !handedOffTo(wave, eventId);
+      });
 }
 
 bool RaceDetector::hasPotentialLdsConflict(int addr, int nBytes,

@@ -1090,8 +1090,8 @@ TEST(RaceDetectorPluginTest, LdsWawOptionControlsOnlyLdsWriteWriteReports) {
       ASSERT_NO_FATAL_FAILURE(ds(1, 8, 7u));
       EXPECT_NE(report.find("write-after-read (WAR)"), std::string::npos) << report;
 
-      ASSERT_NO_FATAL_FAILURE(execute_wait(*fixture.plugin_group_, *waves[0],
-                                           legacy_wait_word(cu.arch(), 63, 0)));
+      ASSERT_NO_FATAL_FAILURE(
+          execute_wait(*fixture.plugin_group_, *waves[0], legacy_wait_word(cu.arch(), 63, 0)));
       ASSERT_NO_FATAL_FAILURE(ds(0, 12, std::nullopt));
       ASSERT_EQ(report.find("RACE "), std::string::npos) << report;
       waves[0]->pc += 16;
@@ -13284,8 +13284,9 @@ TEST(RaceDetectorPluginTest, Gfx10FlatLdsBytesAndReturnedRegistersHaveIndependen
       PluginSinkConfig sinks;
       auto &sink = sinks.emplace<StringSink>();
       f.plugin_group_ = std::make_shared<ExecutionPluginGroup>(std::move(sinks));
-      ASSERT_TRUE(
-          f.plugin_group_->add(std::make_unique<RaceDetectorPlugin>(R"({"lds_waw":true})")));
+      auto plugin = std::make_unique<RaceDetectorPlugin>();
+      ASSERT_TRUE(plugin->initialize(R"({"lds_waw":true})").succeeded());
+      ASSERT_TRUE(f.plugin_group_->add(std::move(plugin)));
       f.soc->set_plugin_group(f.plugin_group_);
       f.plugin_group_->onInit();
       auto *cu = f.cu();

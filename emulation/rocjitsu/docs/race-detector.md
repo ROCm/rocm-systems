@@ -930,9 +930,10 @@ The original
   asynchronous memory writes that overlap a pending load. Scalar-register WAW
   covers instruction writes and scalar loads that overlap pending scalar-memory
   destinations. When enabled, LDS WAW is reported under the rules for LDS
-  reads: an earlier write of another wave must be waited for and followed by
-  a barrier, and an earlier write of the same wave must be waited for or share
-  a class that orders LDS accesses with the later write. Completion-counter
+  reads. Across waves, a wait followed by a workgroup barrier can order the
+  two writes. On gfx1250, acquiring the earlier write through an LDS barrier
+  cell also orders them. Within a wave, the earlier LDS access must complete
+  or share an ordering class with the later write. Completion-counter
   ordering alone does not establish that order: gfx1250 async loads can write
   LDS out of order even though they decrement `asynccnt` in order (CDNA5 ISA
   10.8). Overlapping lanes within a single instruction are not checked against

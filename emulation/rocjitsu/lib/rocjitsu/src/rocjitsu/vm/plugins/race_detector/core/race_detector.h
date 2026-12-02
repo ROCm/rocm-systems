@@ -324,8 +324,8 @@ private:
   /// those are a suffix of it, and the events a barrier has ordered before the
   /// access are never visited, nor is a history whose bounds are disjoint
   /// from [start, end), which must cover the access. Checks earlier writes
-  /// or reads as selected by pendingWrites, exempting matching atomics. Stops at the first event for
-  /// which `matches` returns true.
+  /// or reads as selected by pendingWrites, exempting matching atomics. Stops at the first event
+  /// for which `matches` returns true.
   template <typename Matches>
   bool anyCheckedLdsEvent(WaveId accessor, bool pendingWrites, MemoryOrderClass currentMemoryOrder,
                           int start, int end, uint8_t atomicBytes, Matches matches) const;

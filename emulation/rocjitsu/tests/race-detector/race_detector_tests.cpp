@@ -870,7 +870,8 @@ TEST(RaceDetector, LdsCrossWave_WawNoOverlap) {
 }
 
 TEST(RaceDetector, LdsWawDisabledPreservesReadWriteChecks) {
-  RaceTestBuilder builder(2, 8, 8, 64, Dim3d(0), counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna4),
+  RaceTestBuilder builder(2, 8, 8, 64, Dim3d(0),
+                          counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna4),
                           /*checkLdsWaw=*/false);
   builder.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   builder.ldsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
@@ -3715,6 +3716,30 @@ TEST(RaceDetector, BarrierCell_MayConflictSkipsAHandedOffWrite) {
   EXPECT_EQ(b.raceCount(), 0);
   b.checkLdsRead(/*wave=*/2, /*lane=*/0, kX, /*bytes=*/4);
   expectOneLdsRace(b, /*wave=*/2, kX, /*isWrite=*/false);
+}
+
+TEST(RaceDetector, BarrierCell_OnlyTheAcquiringWaveCanOverwriteTheData) {
+  for (bool waitBeforeArrival : {false, true}) {
+    SCOPED_TRACE(waitBeforeArrival);
+    RaceTestBuilder b = cellBuilder(/*numWaves=*/3);
+    dsWrite(b, 0);
+    if (waitBeforeArrival) {
+      b.waitDscnt(0, 0);
+    }
+    b.cellArrive(0, kCell, Arrival::Ds, /*completes=*/true);
+    pollCell(b, 1);
+
+    const auto bytes = dataBytes();
+    EXPECT_FALSE(
+        b.detector().mayConflict(bytes, WaveId{1}, /*isWrite=*/true, MemoryOrderClass::LDS));
+    b.checkLdsWrite(/*wave=*/1, /*lane=*/0, kX, /*bytes=*/4);
+    ASSERT_FALSE(b.hasRace());
+
+    EXPECT_TRUE(
+        b.detector().mayConflict(bytes, WaveId{2}, /*isWrite=*/true, MemoryOrderClass::LDS));
+    b.checkLdsWrite(/*wave=*/2, /*lane=*/0, kX, /*bytes=*/4);
+    expectOneLdsRace(b, /*wave=*/2, kX, /*isWrite=*/true);
+  }
 }
 
 // A pending arrive is an aligned 64-bit atomic on the cell. An access whose

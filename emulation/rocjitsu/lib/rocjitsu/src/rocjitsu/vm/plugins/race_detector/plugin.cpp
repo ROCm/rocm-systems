@@ -937,8 +937,8 @@ void RaceDetectorPlugin::onAmdgpuMixedFlatLdsAccess(const Instruction &, amdgpu:
                               access.atomic_bytes);
       }
       if (writes) {
-        detector.validateWriteAfterRead(access.address, wave, access.lane, access.bytes, pending.order,
-                               access.atomic_bytes);
+        detector.validateWriteAfterRead(access.address, wave, access.lane, access.bytes,
+                                        pending.order, access.atomic_bytes);
       }
     }
   }
@@ -1350,8 +1350,8 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
                                    atomicBytes);
           }
           if (checkWrites) {
-            detector->validateWriteAfterRead(address, waveId, static_cast<int>(lane), bytes, ldsOrder,
-                                    atomicBytes);
+            detector->validateWriteAfterRead(address, waveId, static_cast<int>(lane), bytes,
+                                             ldsOrder, atomicBytes);
           }
         }
       }
@@ -1460,8 +1460,9 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
         }
         const auto bytes = detector->ldsBytesInRange(ldsAddrs[lane], perLaneBytes, perLaneBytes);
         if (bytes != 0) {
-          detector->validateWriteAfterRead(static_cast<int>(ldsAddrs[lane]), waveId, static_cast<int>(lane),
-                                  static_cast<int>(bytes), ldsWriteOrder);
+          detector->validateWriteAfterRead(static_cast<int>(ldsAddrs[lane]), waveId,
+                                           static_cast<int>(lane), static_cast<int>(bytes),
+                                           ldsWriteOrder);
         }
       }
       if (lds_waw_) {
