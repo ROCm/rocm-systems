@@ -54,6 +54,11 @@ namespace digest
 uint64_t
 hash_bytes(const void* data, size_t size);
 
+// Continues `hash` over `size` more bytes, so a region stored in pieces hashes to the same value as
+// the region in one piece.
+uint64_t
+hash_bytes(const void* data, size_t size, uint64_t hash);
+
 // Per-region digests of one point in time, positionally aligned with the snapshot's block list.
 using region_digests_t = std::vector<uint64_t>;
 

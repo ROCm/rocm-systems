@@ -12,12 +12,16 @@ namespace rocjitsu {
 namespace risc_v {
 
 Hart::Hart(std::string name, const simdojo::ClockDomain &domain)
-    : simdojo::Clocked<simdojo::Component>(std::move(name), domain) {}
+    : simdojo::Clocked<simdojo::Component>(std::move(name), domain) {
+  state_.memory = &memory_;
+}
 
 bool Hart::advance(simdojo::Tick /*now*/) {
-  if (state_.halted)
+  if (state_.halted) {
     return false;
+  }
 
+  ++state_.cycle;
   uint32_t word = memory_.fetch32(state_.pc);
   auto inst = Decoder::decode(word);
   if (!inst) {
@@ -26,8 +30,6 @@ bool Hart::advance(simdojo::Tick /*now*/) {
   }
 
   state_.next_pc = state_.pc + static_cast<uint64_t>(inst->size());
-
-  set_current_memory(&memory_);
 
   assert(inst->execute && "instruction execution backend is not linked");
   inst->execute(*inst, &state_);
