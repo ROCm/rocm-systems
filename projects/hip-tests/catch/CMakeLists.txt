@@ -510,6 +510,9 @@ add_custom_target(build_tests ALL)
 add_dependencies(build_tests hip_tests_config)
 
 # Tests folder
+# TODO: Split host-only, coordination-only cold-fork, and init-environment cases
+# into dedicated executables with appropriate hipTestMain/listener composition.
+# Per-file binaries alone do not isolate incompatible cases within the same file.
 # kernels and hipTestMain provide the KERNELS and Main_Object object libraries
 # referenced by hip_add_exe_to_target. They are required by every test
 # executable built through hip_add_exe_to_target (unit, contract, perf, and

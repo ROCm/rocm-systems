@@ -51,13 +51,14 @@ class HipTestParameterListener : public Catch::EventListenerBase {
 // Register the listener - it will be automatically activated
 CATCH_REGISTER_LISTENER(HipTestParameterListener)
 
-// AMD only. The last-error reset targets the HIP runtime: hipGetLastError and
-// hipExtGetLastError only read a thread-local value and do not initialize it, so the
-// reset is safe even in a process that never used HIP, e.g. a fork-based multiprocess
-// parent. It is not enabled on NVIDIA, where hipGetLastError is cudaGetLastError and
-// could initialize CUDA in such a parent.
 #if HT_AMD
 extern "C" hipError_t hipExtGetLastError(void);
+#endif
+
+// TODO: Give host-only and coordination-only cold-fork cases dedicated executables
+// without this listener. Isolate visibility/hidden-memory initialization scenarios
+// in fresh processes; unconditional cleanup can initialize HIP between direct-run
+// cases before their environment changes or forks. CTest already isolates cases.
 
 /**
  * @brief Clears the sticky thread-local HIP last error after each test case so
@@ -72,7 +73,11 @@ class HipLastErrorResetListener : public Catch::EventListenerBase {
 
   void testCaseEnded(Catch::TestCaseStats const& stats) override {
     hipError_t leftover = hipGetLastError();
+#if HT_AMD
     hipError_t cmdLeftover = hipExtGetLastError();
+#else
+    hipError_t cmdLeftover = hipSuccess;
+#endif
     bool leaked = false;
     if (leftover != hipSuccess) {
       report(stats.testInfo->name, "last error", leftover);
@@ -106,4 +111,3 @@ class HipLastErrorResetListener : public Catch::EventListenerBase {
 };
 
 CATCH_REGISTER_LISTENER(HipLastErrorResetListener)
-#endif  // HT_AMD
