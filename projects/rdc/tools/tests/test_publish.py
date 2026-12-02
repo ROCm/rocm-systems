@@ -216,6 +216,7 @@ def test_prepare_applies_and_regates_the_patch(target, tmp_path):
     case, root, sha, patch, summ = target
     files = publish.prepare(root, tmp_path / "work", summ, patch, sha, [case.field["dme"]])
     assert files == sorted(set(publish.patch_files(patch.decode())))
+    assert not list((tmp_path / "work").glob("*.diff"))  # git apply read it from stdin
     publish.commit(
         root, "feat(rdc): add the DME metric field RDC_FI_GPU_ENERGY", "https://x/runs/1"
     )

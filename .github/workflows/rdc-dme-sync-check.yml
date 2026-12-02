@@ -179,10 +179,27 @@ jobs:
         id: resolve
         run: python3 tools/projects/rdc/tools/dme_rdc_sync_agent.py resolve
 
-      - name: Checkout the target
+      # Two fixed targets, so no computed ref reaches checkout: develop, or,
+      # with base run-ref (which resolve allows only on a
+      # users/<name>/rdc-dme-sync-sandbox-<slug> branch), the commit this run
+      # started from. resolve picks which step runs.
+      - name: Checkout the target (develop)
+        if: steps.resolve.outputs.base_ref == 'develop'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ steps.resolve.outputs.base_ref }}
+          ref: develop
+          path: target
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            projects/rdc/include
+            projects/rdc/tools
+
+      - name: Checkout the target (this run's commit)
+        if: steps.resolve.outputs.base_ref != 'develop'
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
           path: target
           persist-credentials: false
           filter: blob:none

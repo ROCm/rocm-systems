@@ -47,6 +47,19 @@ def test_actions_are_pinned_by_commit():
             assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", step["uses"]), step["uses"]
 
 
+def test_the_target_is_checked_out_only_from_fixed_refs():
+    target = [s for s in JOBS["check"]["steps"] if s.get("with", {}).get("path") == "target"]
+    assert {s["with"]["ref"]: s["if"] for s in target} == {
+        "develop": "steps.resolve.outputs.base_ref == 'develop'",
+        "${{ github.sha }}": "steps.resolve.outputs.base_ref != 'develop'",
+    }
+    a, b = ({k: v for k, v in s["with"].items() if k != "ref"} for s in target)
+    assert a == b
+    for job, step in steps():
+        if step.get("uses", "").startswith("actions/checkout@"):
+            assert "steps." not in str(step.get("with", {}).get("ref", "")), job
+
+
 def test_secret_use():
     for banned in ("secrets: inherit", "toJSON(secrets)", "secrets["):
         assert banned not in TEXT

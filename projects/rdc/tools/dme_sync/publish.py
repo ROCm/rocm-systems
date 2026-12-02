@@ -22,12 +22,15 @@ from . import gates, plan
 TITLE_MAX = 72
 
 
-def git(root: Path, *args: str, check: bool = True, env: dict | None = None) -> str:
+def git(
+    root: Path, *args: str, check: bool = True, env: dict | None = None, stdin: str | None = None
+) -> str:
     p = subprocess.run(
         ["git", *args],
         cwd=root,
+        input=stdin,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=300,
         env={**os.environ, **(env or {})},
         check=False,
@@ -129,9 +132,8 @@ def prepare(
         raise c.StepError("the secret scan matched the patch")
     base = work / "base"
     copy_side(target, base)
-    (work / "patch.diff").write_bytes(patch)
     args = ["apply", "--index", "--whitespace=nowarn"] + [f"--include={f}" for f in c.ALLOWED]
-    git(target, *args, str(work / "patch.diff"))
+    git(target, *args, "-", stdin=text)
     staged = sorted(x for x in git(target, "diff", "--cached", "--name-only").split("\n") if x)
     if staged != files:
         raise c.StepError("the applied change differs from the patch's file list")

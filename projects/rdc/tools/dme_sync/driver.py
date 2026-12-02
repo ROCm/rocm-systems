@@ -375,9 +375,12 @@ def run(
 ) -> dict:
     sandbox.become_subreaper()
     sandbox.ensure_users()
-    for d, mode in ((layout.out, 0o700), (layout.gates, 0o711), (layout.agent, 0o711)):
+    for d, mode in ((layout.out, 0o700), (layout.gates, 0o710), (layout.agent, 0o710)):
         d.mkdir(mode=mode, parents=True, exist_ok=True)
         os.chmod(d, mode)
+    # root owns both; only the user that works in one (through its group) may enter it
+    os.chown(layout.gates, 0, sandbox.GATE_UID)
+    os.chown(layout.agent, 0, sandbox.AGENT_UID)
     for link in [p for p in layout.base.rglob("*") if p.is_symlink()]:
         if not link.resolve().is_relative_to(layout.base.resolve()):
             raise c.StepError(f"a symlink in the target leads outside it: {link.name}")
@@ -404,7 +407,6 @@ def run(
     for d in (layout.home, layout.home / ".claude"):
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chown(d, sandbox.AGENT_UID, sandbox.AGENT_UID)
-    os.chmod(layout.agent, 0o711)
     probe_token = secrets.token_hex(32)
     write_token(layout, probe_token)
     try:
