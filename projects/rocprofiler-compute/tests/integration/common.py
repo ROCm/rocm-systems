@@ -15,18 +15,17 @@ import os
 import re
 import shutil
 import sqlite3
-import subprocess
-from functools import lru_cache
 from pathlib import Path
 
 import common
 import pandas as pd
 import pytest
 import yaml
-from common import SUPPORTED_ARCHS
 from sqlalchemy.dialects import sqlite
 
+from utils import specs
 from utils.analysis_orm import Database
+from utils.mi_gpu_spec import mi_gpu_specs
 from utils.utils_common import canonical_config_arch
 
 # Runtime config options
@@ -213,49 +212,22 @@ def get_num_pmc_file(output_dir):
     ])
 
 
-@lru_cache(maxsize=None)
 def gpu_soc():
-    """Return (arch, model) from rocminfo, e.g. ('gfx942', 'MI300').
+    """Return the GPU arch and series that rocprof-compute detects, e.g.
+    ('gfx942', 'MI300').
 
-    Both are '' when no supported GPU is detected, including when rocminfo is
-    absent from PATH on a CPU-only host.
+    Both are '' on a host without a supported GPU, where the detection exits.
     """
-    # decode with utf-8 to account for rocm-smi changes in latest rocm
     try:
-        rocminfo = (
-            subprocess
-            .run(["rocminfo"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            .stdout.decode("utf-8")
-            .split("\n")
-        )
-    except FileNotFoundError:
+        gpu_arch = specs._extract_soc_info()["gpu_arch"]
+    except SystemExit:
         return "", ""
-    soc_regex = re.compile(r"^\s*Name\s*:\s+ ([a-zA-Z0-9]+)(?:-\w+)*\s*$", re.MULTILINE)
-    devices = list(filter(soc_regex.match, rocminfo))
-    if not devices:
-        return "", ""
-    arch = soc_regex.match(devices[0]).group(1)
-    if arch not in SUPPORTED_ARCHS:
-        return "", ""
-    model = list(SUPPORTED_ARCHS[arch].keys())[0].upper()
-    return arch, model
+    return gpu_arch, mi_gpu_specs.get_gpu_series(gpu_arch)
 
 
-def skip_unsupported_pc_sampling_soc(is_stochastic=False):
+def skip_unsupported_pc_sampling_soc(soc, is_stochastic=False):
     """Skip PC-sampling tests on SoCs that do not support the selected mode."""
-    _, soc = gpu_soc()
-
-    unsupported_socs = {
-        "MI100",
-        "RDNA35_POINT_1",
-        "RDNA35_HALO",
-        "RDNA35_POINT_2",
-        "RDNA35_GORGON_POINT",
-        "NAVI44_1",
-        "NAVI44_2",
-        "NAVI48_1",
-        "NAVI48_2",
-    }
+    unsupported_socs = {"MI100", "RDNA3.5", "RDNA4"}
     if is_stochastic:
         unsupported_socs.add("MI200")
 
@@ -263,13 +235,12 @@ def skip_unsupported_pc_sampling_soc(is_stochastic=False):
         pytest.skip(f"PC sampling is not supported on {soc}")
 
 
-def require_pc_sampling_gpu(is_stochastic=False):
+def require_pc_sampling_gpu(soc, is_stochastic=False):
     """Skip the test unless a GPU that supports the selected PC sampling mode is
     present."""
-    _, soc = gpu_soc()
     if not soc:
         pytest.skip("GPU not supported")
-    skip_unsupported_pc_sampling_soc(is_stochastic=is_stochastic)
+    skip_unsupported_pc_sampling_soc(soc, is_stochastic=is_stochastic)
 
 
 def is_pc_sampling_not_supported(output):
@@ -575,8 +546,7 @@ def clear_rank_env(monkeypatch, *env_vars):
         monkeypatch.delenv(key, raising=False)
 
 
-def skip_unsupported_roofline_soc():
-    _, soc = gpu_soc()
+def skip_unsupported_roofline_soc(soc):
     if soc == "MI100":
         pytest.skip(f"Roofline is not supported on {soc}")
 
