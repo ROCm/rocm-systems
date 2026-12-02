@@ -69,6 +69,7 @@ def lds_analysis():
             'workgroup_count': 2,
             'waves_per_workgroup': 4,
             'valid_observations': 4608,
+            'ordered_pairs': 576,
             'rejected_records': 0,
             'integrity_events': 0,
             'lost_occurrences': 576,
@@ -166,6 +167,23 @@ class PrefillEvidence(unittest.TestCase):
             )
             self.assertEqual(prefill.case_timeout(root, fixture, 'lds'), 49)
 
+    def test_command_timeout_includes_term_grace_and_rounds_down(self):
+        for budget, expected in (
+            (4.2505, ['--kill-after=2.125s', '2.125s']),
+            (12.2505, ['--kill-after=5.000s', '7.250s']),
+        ):
+            with self.subTest(
+                budget=budget
+            ), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                with mock.patch.object(prefill.time, 'monotonic', return_value=0):
+                    commands = prefill.Commands(root, root, {}, budget)
+                    with mock.patch.object(
+                        prefill.subprocess, 'run', return_value=mock.Mock(returncode=0)
+                    ) as run:
+                        commands.run('prepare', ['prepare'])
+                self.assertEqual(run.call_args.args[0][-3:-1], expected)
+
     def test_failed_trace_receipt_and_lds_replay_keep_shared_inputs_available(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -180,7 +198,7 @@ class PrefillEvidence(unittest.TestCase):
             )
             fixture = {
                 'timeout': 60,
-                'setup_seconds': 4,
+                'setup_seconds': 51.2,
                 'model': 'model.hsaco',
                 'helper': 'helper.hsaco',
                 'baseline': {'passed': True},
@@ -197,18 +215,19 @@ class PrefillEvidence(unittest.TestCase):
             }
 
             def failed_trace(commands, stage, _argv, **_kwargs):
-                commands.records.append({'stage': stage, 'exit': 2, 'seconds': 2})
-                raise ValueError('trace preparation failed')
+                commands.records.append({'stage': stage, 'exit': 137, 'seconds': 10.13})
+                raise ValueError('trace preparation timed out')
 
             with mock.patch.object(prefill.Commands, 'run', failed_trace), mock.patch(
                 'builtins.print'
             ):
-                with self.assertRaisesRegex(ValueError, 'trace preparation failed'):
+                with self.assertRaisesRegex(ValueError, 'trace preparation timed out'):
                     prefill.run_case(args, tools, fixture, 'trace')
             trace = json.loads((root / 'trace/result.json').read_text())
             self.assertFalse(trace['passed'])
-            self.assertEqual(trace['stage_elapsed_seconds'], 2)
-            self.assertIn('trace preparation failed', trace['error'])
+            self.assertAlmostEqual(trace['timeout'], 4.4)
+            self.assertEqual(trace['stage_elapsed_seconds'], 10.13)
+            self.assertIn('trace preparation timed out', trace['error'])
 
             def lds_command(commands, stage, argv, **_kwargs):
                 commands.records.append({'stage': stage, 'exit': 0, 'seconds': 0.1})
@@ -240,7 +259,7 @@ class PrefillEvidence(unittest.TestCase):
             ):
                 result = prefill.run_case(args, tools, fixture, 'lds')
             self.assertTrue(result['passed'])
-            self.assertEqual(result['timeout'], 54)
+            self.assertAlmostEqual(result['timeout'], 4.4)
             self.assertTrue((root / 'lds/original/model.hsaco').is_file())
             self.assertEqual((inputs / 'model.hsaco').read_bytes(), b'model')
             self.assertFalse((root / 'trace/artifact').exists())
@@ -350,6 +369,17 @@ class PrefillEvidence(unittest.TestCase):
             analysis['executions'][0][field] = value
             with self.subTest(field=field), self.assertRaises(ValueError):
                 prefill.validate_lds(analysis)
+
+    def test_every_lds_execution_requires_barrier_ordered_pairs(self):
+        for verdict, exit_code in (('no_observed_findings', 0), ('findings', 1)):
+            with self.subTest(verdict=verdict):
+                analysis = lds_analysis()
+                analysis['verdict'] = verdict
+                execution = analysis['executions'][-1]
+                execution['cross_wave_pairs'] = execution['ordered_pairs'] * exit_code
+                execution['ordered_pairs'] = 0
+                with self.assertRaisesRegex(ValueError, 'execution 6.*barrier-ordered'):
+                    prefill.validate_lds(analysis, exit_code)
 
     def test_findings_are_a_completed_analysis_and_input_errors_are_rejected(self):
         analysis = lds_analysis()

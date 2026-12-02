@@ -1019,14 +1019,13 @@ so it still runs when the trace test fails.
 The trace requires 9 selected executions producing 99 entry/exit rows, with
 2 selected and 53 native-uncovered entries. Its result retains
 `lds_analysis: not_performed`. The additional LDS result must report
-`lds_analysis: performed`, six selected matmul executions with nonempty valid
-observations, application completion evidence, and no rejected records or
-integrity events. The 54 other model entries remain native-uncovered in this
-LDS run. Each execution retains 4,608 observations (72 physical dual-range sites, four
-base groups and eight waves) and reports 576 address-group losses. Those losses
-keep `coverage_complete` false; a partial capture cannot claim complete coverage. These
-checks establish analysis of the selected observations, with no full-model
-race-free or physical-GPU coverage claim.
+`lds_analysis: performed`, six selected matmul executions with valid
+observations and barrier-ordered pairs in each, application completion evidence,
+and no rejected records or integrity events. The 54 other model entries remain
+native-uncovered in this LDS run. Each execution retains 4,608 observations
+(72 physical dual-range sites, four base groups and eight waves) and reports
+576 address-group losses. Those losses keep `coverage_complete` false. The
+checks establish analysis of the selected observations on the simulator.
 
 The test uses the checkout's own build and pinned ROCm SDK, Python 3.12, and a
 separate environment with IREE compiler/runtime `3.13.0rc20261006`, NumPy, and
@@ -1034,12 +1033,14 @@ pytest. The exact wheel pins and hashes are in the
 [CI workflow](https://github.com/ROCm/rocm-systems/blob/develop/.github/workflows/rocjitsu-corpus-tests.yml). The shared
 setup and two tests run as separate Release steps rather than being repeated by
 full CTest and required-ConSan selection. Each application uses four simulator
-CPU threads. A 60-second execution budget covers compilation, baseline, and both
-cases. Setup records elapsed command time; the first case reserves half the
-remaining time for its sibling, and the second may reclaim unused time. Each
-case saves its elapsed command time and success or failure independently, so a
-trace timeout cannot consume the LDS allocation. Fixture consumers must run
-sequentially. Environment installation/download time is separate.
+CPU threads. A 60-second command budget covers compilation, baseline, and both
+cases. Setup records elapsed command time. The first case reserves half the
+remaining time for its sibling, and the second may reclaim unused time.
+Command deadlines round down to milliseconds and include TERM grace. Each case
+saves its actual elapsed command time and success or failure independently.
+When the first case overruns during shutdown or supervisor cleanup, its charge
+is capped at its allocation so the second can still run. Fixture consumers
+must run sequentially. Environment installation/download time is separate.
 
 After building the ConSan tools and test dependencies, run from the repository
 root with the pinned upstream checkout available:

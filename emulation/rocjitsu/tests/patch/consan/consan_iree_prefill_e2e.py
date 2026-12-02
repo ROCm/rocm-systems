@@ -32,6 +32,7 @@ LDS_MATMUL = 'prefill_bs1$async_dispatch_3_matmul_Dx128x256_f16xf16xf32'
 SELECTED = (SCATTER, ELEMENTWISE)
 SEQUENCE = (SCATTER, ELEMENTWISE, SCATTER) * 3
 CASES = ('trace', 'lds')
+MAX_TERM_GRACE_MS = 5000
 
 
 def require(condition, message):
@@ -174,6 +175,10 @@ def validate_lds(analysis, exit_code=None):
             'LDS observation count or integrity differs',
         )
         require(
+            row['ordered_pairs'] > 0,
+            f'LDS execution {serial} has no barrier-ordered pairs',
+        )
+        require(
             all(
                 issue['reason']
                 in ('range_reservation_exhausted', 'synchronization_journal_exhausted')
@@ -216,8 +221,11 @@ class Commands:
         self.records = []
 
     def run(self, name, command, environment=None, cwd=None, *, allowed_exits=(0,)):
-        remaining = math.ceil(self.deadline - time.monotonic())
-        require(remaining > 0, 'prefill test deadline exceeded')
+        remaining_ms = math.floor((self.deadline - time.monotonic()) * 1000)
+        require(remaining_ms >= 2, 'prefill test deadline exceeded')
+        # GNU timeout needs positive durations for both TERM and KILL.
+        # Reserve grace inside the remaining time, including for short cases.
+        grace_ms = min(MAX_TERM_GRACE_MS, remaining_ms // 2)
         argv = [str(part) for part in command]
         supervised = [
             'setpriv',
@@ -227,8 +235,8 @@ class Commands:
             'timeout',
             '--foreground',
             '--signal=TERM',
-            '--kill-after=5s',
-            f'{remaining}s',
+            f'--kill-after={grace_ms / 1000:.3f}s',
+            f'{(remaining_ms - grace_ms) / 1000:.3f}s',
             *argv,
         ]
         start = time.monotonic()
@@ -483,6 +491,7 @@ def load_fixture(args, tools):
 
 def case_timeout(directory, fixture, case):
     remaining = fixture['timeout'] - fixture['setup_seconds']
+    first_case_allocation = remaining / len(CASES)
     pending = 1
     for other in CASES:
         if other == case:
@@ -499,10 +508,13 @@ def case_timeout(directory, fixture, case):
             require(
                 result['case'] == other
                 and isinstance(seconds, (int, float))
+                and math.isfinite(seconds)
                 and seconds >= 0,
                 'invalid prefill case budget receipt',
             )
-            remaining -= seconds
+            # Keep the measured elapsed time in the receipt. A late shutdown
+            # or supervisor cleanup must not consume the sibling's allocation.
+            remaining -= min(seconds, first_case_allocation)
         else:
             pending += 1
     # Reserve the other case's opportunity even when this case times out. The
