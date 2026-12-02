@@ -167,12 +167,13 @@ protected:
             << "Rank " << rank_ << " did not log expected DDA fabric marker: " << needle;
     }
 
-    // RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT=0: the peer-major TDM push ran on every peer at once.
-    void expectAllPeersInFlightWhenKnobIsZero()
+    // An explicit RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT=K (no size floor) runs the peer-phased push when K < nRanks - 1.
+    void expectPeersInFlightFromKnob()
     {
-        if(rcclParamDdaA2ATdmPeersInFlight() == 0)
+        const int64_t k = rcclParamDdaA2ATdmPeersInFlight();
+        if(k == 0 || (k > 0 && k < nRanks_ - 1))
         {
-            expectLog("peersInFlight=0");
+            expectLog(("peersInFlight=" + std::to_string(k)).c_str());
         }
     }
 
@@ -588,7 +589,7 @@ TEST_F(DdaFabricSimple, AllToAllPeerTdmPushAlternatingWithLL)
     if(llAllToAllCount() == 0)
         GTEST_SKIP() << "the AllToAll DDA LL tier is off";
     runAllToAllAlternatingWithLL(kAllToAllAlternatingRounds, kAllToAllPeerTdmPushNeedle);
-    expectAllPeersInFlightWhenKnobIsZero();
+    expectPeersInFlightFromKnob();
 }
 
 TEST_F(DdaFabricSimple, AllToAllTdmPushUnalignedChunks)
@@ -601,7 +602,7 @@ TEST_F(DdaFabricSimple, AllToAllTdmPushUnalignedChunks)
                 rcclParamDdaA2APushPeer() ? kAllToAllPeerTdmPushNeedle : kAllToAllTdmPushNeedle);
     if(rcclParamDdaA2APushPeer())
     {
-        expectAllPeersInFlightWhenKnobIsZero();
+        expectPeersInFlightFromKnob();
     }
 }
 
