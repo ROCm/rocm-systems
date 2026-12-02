@@ -264,6 +264,13 @@ def _gates(summary: dict) -> list[str]:
     return out
 
 
+def closes_issue(issue: dict | None, handled: list[str]) -> bool:
+    """Whether the PR for handled may close the tracking issue: only when every marker in it is
+    for this drift set, so merging it drops no other set's retry markers."""
+    marks = c.parse_markers((issue or {}).get("body"))
+    return bool(marks) and all(m["drift"] == c.drift16(handled) for m in marks)
+
+
 def pr_body(
     summary: dict,
     plan_data: dict,

@@ -329,14 +329,13 @@ def cmd_publish(args) -> int:
             title = publish.pr_title(summary)
             publish.commit(target, title, run_url)
             issue = plan.tracking_issue(repo, base)
-            first = c.parse_marker(issue.get("body")) if issue else None
             body = publish.pr_body(
                 summary,
                 plan_data,
                 run_url,
                 int(issue["number"]) if issue else None,
                 publish_from,
-                closes=bool(first) and first["drift"] == c.drift16(handled),
+                closes=publish.closes_issue(issue, handled),
             )
             if c.secret_hits(title + body, allow=shas):
                 raise c.StepError("the secret scan matched the PR text")
