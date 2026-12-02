@@ -12,8 +12,9 @@
 
 namespace rocjitsu::amdgpu {
 
-/// Register numbers are wave-relative. Masks describe the overlapping lanes and bytes.
-/// Captured instructions own their encodings. Synthetic events may carry only a PC.
+/// Register indices are relative to the wave's architectural register bank (e.g. ACC_VGPR 4 for
+/// acc4). Masks describe the overlapping lanes and bytes. Captured instructions own their
+/// encodings. Synthetic events may carry only a PC.
 struct RegisterHazardObservation {
   enum class Dependency { MemoryResult, GdsSource, ExportSource };
   Dependency dependency;

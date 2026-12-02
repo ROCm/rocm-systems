@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/accvgpr_layout.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/register_modifiers.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/isa/isa_traits.h"
 
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 
@@ -2124,13 +2126,20 @@ void ComputeUnitCore::report_memory_wait(void *context,
       WaitCounterPolicy::maximum_dependency_wait(cu.arch(), hazard.producer.counter);
   const auto required = max_wait.succeeded() ? std::min(hazard.required_wait, max_wait.value())
                                              : hazard.required_wait;
+  // The scoreboard stores CDNA1–4 accumulators above the ordinary VGPRs.
+  RegisterRef reg = hazard.reg;
+  if (reg.cls == RegClass::VGPR && reg.index >= ACC_VGPR_OFFSET &&
+      arch_is_cdna_4_or_lower(cu.arch())) {
+    reg.cls = RegClass::ACC_VGPR;
+    reg.index -= ACC_VGPR_OFFSET;
+  }
   if (observe) {
     using Dependency = RegisterHazardObservation::Dependency;
     const auto dependency = hazard.producer.export_source     ? Dependency::ExportSource
                             : hazard.producer.gds_source_lock ? Dependency::GdsSource
                                                               : Dependency::MemoryResult;
     cu.plugin_group_->onAmdgpuRegisterHazard(
-        {dependency, hazard.producer.pc, hazard.consumer_pc, hazard.reg, hazard.lanes, hazard.bytes,
+        {dependency, hazard.producer.pc, hazard.consumer_pc, reg, hazard.lanes, hazard.bytes,
          hazard.write, hazard.producer.counter, required, hazard.producer.instruction,
          hazard.consumer_instruction},
         wf);
@@ -2143,15 +2152,15 @@ void ComputeUnitCore::report_memory_wait(void *context,
       model.succeeded() ? wait_counter_name(hazard.producer.counter, model.value())
                         : wait_counter_name(hazard.producer.counter);
   const auto register_name = [&] {
-    switch (hazard.reg.cls) {
+    switch (reg.cls) {
     case RegClass::VGPR:
-      return std::format("v{}", hazard.reg.index);
+      return std::format("v{}", reg.index);
     case RegClass::SGPR:
-      return std::format("s{}", hazard.reg.index);
+      return std::format("s{}", reg.index);
     case RegClass::TTMP:
-      return std::format("ttmp{}", hazard.reg.index);
+      return std::format("ttmp{}", reg.index);
     case RegClass::ACC_VGPR:
-      return std::format("acc{}", hazard.reg.index);
+      return std::format("acc{}", reg.index);
     case RegClass::EXEC:
       return std::string("exec");
     case RegClass::VCC:

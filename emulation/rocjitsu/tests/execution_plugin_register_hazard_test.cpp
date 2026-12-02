@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "execution_plugin_test_util.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
@@ -96,6 +98,53 @@ TEST(RegisterHazardPluginTest, RetainsEvidenceForEachConsumerUntilWait) {
       EXPECT_TRUE(std::ranges::equal(hazard.producer_instruction->encoding(), load));
       EXPECT_TRUE(std::ranges::equal(hazard.consumer_instruction->encoding(), use));
     }
+  }
+}
+
+TEST(RegisterHazardPluginTest, IdentifiesGfx942Acc4AndGfx1250V260) {
+  for (auto expected_class : {RegClass::ACC_VGPR, RegClass::VGPR}) {
+    const bool gfx942 = expected_class == RegClass::ACC_VGPR;
+    const char *arch = gfx942 ? "cdna3" : "cdna5";
+    SCOPED_TRACE(arch);
+    const unsigned wave_size = gfx942 ? 64 : 32;
+    const unsigned vgprs = gfx942 ? 32 : 512;
+    PluginFixture fixture;
+    ASSERT_NO_FATAL_FAILURE(fixture.initialize(1, arch, wave_size, 104, vgprs));
+    fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+    auto plugin = std::make_unique<HazardProbe>();
+    auto *probe = plugin.get();
+    ASSERT_TRUE(fixture.plugin_group_->add(std::move(plugin)));
+    fixture.soc->set_plugin_group(fixture.plugin_group_);
+    auto *wave = fixture.cu()->dispatch_wf(0, Program::kEntry, 104, vgprs, wave_size);
+    ASSERT_NE(wave, nullptr);
+    wave->set_lds_size(256);
+    wave->set_exec(1);
+
+    Program program;
+    uint64_t producer_pc, consumer_pc;
+    if (gfx942) {
+      producer_pc = program.emit(cdna3::build_ds(cdna3::kDsReadB32Ds, {.acc = 1, .vdst = 4}));
+      consumer_pc = program.emit(
+          cdna3::build_vop3p(cdna3::kVAccvgprReadVop3p, {.vdst = 2, .src0 = vgpr_src(4)}));
+      program.emit(cdna3::build_sopp(cdna3::kSEndpgmSopp));
+    } else {
+      // Bank 1 for both the load destination and the move's first source.
+      program.emit(cdna5::build_sopp(cdna5::kSSetVgprMsbSopp, {.simm16 = 0x41}));
+      producer_pc = program.emit(cdna5::build_vds(cdna5::kDsLoadB32Vds, {.vdst = 4}));
+      consumer_pc =
+          program.emit(cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = vgpr_src(4), .vdst = 2}));
+      program.emit(cdna5::build_sopp(cdna5::kSEndpgmSopp));
+    }
+    fixture.mem->load_image(reinterpret_cast<const uint8_t *>(program.words.data()),
+                            program.words.size() * sizeof(uint32_t), wave->pc);
+    fixture.run_until_idle();
+    ASSERT_EQ(probe->findings.size(), 1u);
+    const auto &hazard = probe->findings.front();
+    EXPECT_EQ(hazard.producer_pc, producer_pc);
+    EXPECT_EQ(hazard.consumer_pc, consumer_pc);
+    EXPECT_EQ(hazard.reg.cls, expected_class);
+    EXPECT_EQ(hazard.reg.index, gfx942 ? 4u : 260u);
+    EXPECT_EQ(hazard.reg.width, 1u);
   }
 }
 
