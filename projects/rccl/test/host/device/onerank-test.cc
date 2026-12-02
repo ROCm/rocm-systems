@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <string>
+#include <cstring>
 #include <vector>
 
 #include <hip/hip_runtime.h>
@@ -271,6 +272,199 @@ TEST_F(OnerankMicrotest, LaunchFailureIsAHipError) {
   launchResult_ = hipErrorLaunchFailure;
   EXPECT_EQ(ncclUnhandledCudaError, LaunchOneRank(Op(ncclDevSum), ncclFloat32, &acc));
   EXPECT_EQ(std::vector<std::string>{"launch"}, trace_);
+}
+
+
+// fp8 widen / narrow launchers for the widened fp8 ReduceScatter (collectives.cc). Their argument lists differ from
+// oneRankReduce's, so they get their own launch hook.
+class OnerankFp8CastMicrotest : public ::testing::Test {
+ protected:
+  void TearDown() override { ResetHipFakes(); }
+
+  struct CastLaunch {
+    const void* fn;
+    dim3 grid;
+    dim3 block;
+    hipStream_t stream;
+    std::vector<uint64_t> args;  // every argument is a pointer or a size_t, copied while the launcher's locals live
+  };
+  std::vector<CastLaunch> launches_;
+  hipError_t launchResult_ = hipSuccess;
+  size_t nArgs_ = 0;
+  size_t floatArg_ = SIZE_MAX;
+  hipStream_t stream_ = reinterpret_cast<hipStream_t>(0x5b);
+  float floatBuf_[4] = {};
+  char fp8Buf_[4] = {};
+
+  ScopedHook<hipError_t(const void*, dim3, dim3, void**, size_t, hipStream_t)> launch_{
+      g_hipLaunchKernel, [this](const void* fn, dim3 grid, dim3 block, void** args, size_t, hipStream_t st) {
+        std::vector<uint64_t> values;
+        for (size_t i = 0; i < nArgs_; i++) {
+          // The one float argument (the narrow launchers' divisor) is 4 bytes; keep its bits in the low half.
+          uint64_t v = 0;
+          if (i == floatArg_) {
+            std::memcpy(&v, args[i], sizeof(float));
+          } else {
+            v = *static_cast<uint64_t*>(args[i]);
+          }
+          values.push_back(v);
+        }
+        launches_.push_back({fn, grid, block, st, values});
+        return launchResult_;
+      }};
+};
+
+TEST_F(OnerankFp8CastMicrotest, WidenPicksThePerFormatKernelAndPassesTheLayout) {
+  nArgs_ = 5;
+  const std::vector<std::pair<ncclDataType_t, const void*>> cases = {
+      {ncclFloat8e4m3, reinterpret_cast<const void*>(&fp8WidenKernel<OneRankFloat8e4m3>)},
+      {ncclFloat8e5m2, reinterpret_cast<const void*>(&fp8WidenKernel<OneRankFloat8e5m2>)}};
+  for (const auto& [type, kernel] : cases) {
+    SCOPED_TRACE(type);
+    launches_.clear();
+    ASSERT_EQ(ncclSuccess, rcclLaunchFp8Widen(floatBuf_, fp8Buf_, /*rowStride=*/1000, /*nRows=*/4, /*chunk=*/300,
+                                              type, stream_));
+    ASSERT_EQ(1u, launches_.size());
+    const CastLaunch& l = launches_[0];
+    EXPECT_EQ(kernel, l.fn);
+    EXPECT_EQ(stream_, l.stream);
+    EXPECT_EQ(512u, l.block.x);
+    EXPECT_EQ(3u, l.grid.x);  // 1200 elements, 512 per block
+    EXPECT_EQ(reinterpret_cast<uint64_t>(floatBuf_), l.args[0]);
+    EXPECT_EQ(reinterpret_cast<uint64_t>(fp8Buf_), l.args[1]);
+    EXPECT_EQ(1000u, l.args[2]);  // rowStride
+    EXPECT_EQ(300u, l.args[3]);   // chunk
+    EXPECT_EQ(1200u, l.args[4]);  // nRows * chunk
+  }
+  // Each format has its own instantiation.
+  EXPECT_NE(cases[0].second, cases[1].second);
+}
+
+TEST_F(OnerankFp8CastMicrotest, NarrowPicksThePerFormatKernelAndPassesTheDivisor) {
+  nArgs_ = 4;
+  floatArg_ = 3;
+  const std::vector<std::pair<ncclDataType_t, const void*>> cases = {
+      {ncclFloat8e4m3, reinterpret_cast<const void*>(&fp8NarrowKernel<OneRankFloat8e4m3>)},
+      {ncclFloat8e5m2, reinterpret_cast<const void*>(&fp8NarrowKernel<OneRankFloat8e5m2>)}};
+  for (const auto& [type, kernel] : cases) {
+    SCOPED_TRACE(type);
+    launches_.clear();
+    ASSERT_EQ(ncclSuccess, rcclLaunchFp8Narrow(fp8Buf_, floatBuf_, /*n=*/513, /*divisor=*/7.0f, type, stream_));
+    ASSERT_EQ(1u, launches_.size());
+    EXPECT_EQ(kernel, launches_[0].fn);
+    EXPECT_EQ(2u, launches_[0].grid.x);
+    EXPECT_EQ(reinterpret_cast<uint64_t>(fp8Buf_), launches_[0].args[0]);
+    EXPECT_EQ(reinterpret_cast<uint64_t>(floatBuf_), launches_[0].args[1]);
+    EXPECT_EQ(513u, launches_[0].args[2]);
+    float divisor = 0;
+    std::memcpy(&divisor, &launches_[0].args[3], sizeof(float));
+    EXPECT_EQ(7.0f, divisor);
+  }
+}
+
+// The grid stops at 4096 blocks; the kernels grid-stride over the rest.
+TEST_F(OnerankFp8CastMicrotest, GridIsCappedAt4096Blocks) {
+  nArgs_ = 4;
+  floatArg_ = 3;
+  ASSERT_EQ(ncclSuccess, rcclLaunchFp8Narrow(fp8Buf_, floatBuf_, size_t(1) << 30, 1.0f, ncclFloat8e4m3, stream_));
+  ASSERT_EQ(1u, launches_.size());
+  EXPECT_EQ(4096u, launches_[0].grid.x);
+}
+
+TEST_F(OnerankFp8CastMicrotest, EmptyCastsDoNotLaunch) {
+  EXPECT_EQ(ncclSuccess, rcclLaunchFp8Widen(floatBuf_, fp8Buf_, 8, 4, 0, ncclFloat8e4m3, stream_));
+  EXPECT_EQ(ncclSuccess, rcclLaunchFp8Widen(floatBuf_, fp8Buf_, 8, 0, 8, ncclFloat8e4m3, stream_));
+  EXPECT_EQ(ncclSuccess, rcclLaunchFp8Narrow(fp8Buf_, floatBuf_, 0, 1.0f, ncclFloat8e4m3, stream_));
+  EXPECT_TRUE(launches_.empty());
+}
+
+TEST_F(OnerankFp8CastMicrotest, NonFp8TypeIsInvalid) {
+  EXPECT_EQ(ncclInvalidArgument, rcclLaunchFp8Widen(floatBuf_, fp8Buf_, 8, 4, 8, ncclFloat32, stream_));
+  EXPECT_EQ(ncclInvalidArgument, rcclLaunchFp8Narrow(fp8Buf_, floatBuf_, 8, 1.0f, ncclFloat16, stream_));
+  EXPECT_TRUE(launches_.empty());
+}
+
+// Two-level path, stage 2: dst[i] = sum over the nSlices fp8 slices of n elements each.
+TEST_F(OnerankFp8CastMicrotest, SumSlicesPicksThePerFormatKernelAndPassesTheLayout) {
+  nArgs_ = 4;
+  const std::vector<std::pair<ncclDataType_t, const void*>> cases = {
+      {ncclFloat8e4m3, reinterpret_cast<const void*>(&fp8SumSlicesKernel<OneRankFloat8e4m3>)},
+      {ncclFloat8e5m2, reinterpret_cast<const void*>(&fp8SumSlicesKernel<OneRankFloat8e5m2>)}};
+  for (const auto& [type, kernel] : cases) {
+    SCOPED_TRACE(type);
+    launches_.clear();
+    ASSERT_EQ(ncclSuccess, rcclLaunchFp8SumSlices(floatBuf_, fp8Buf_, /*nSlices=*/8, /*n=*/1025, type, stream_));
+    ASSERT_EQ(1u, launches_.size());
+    const CastLaunch& l = launches_[0];
+    EXPECT_EQ(kernel, l.fn);
+    EXPECT_EQ(stream_, l.stream);
+    EXPECT_EQ(512u, l.block.x);
+    EXPECT_EQ(3u, l.grid.x);  // one thread per output element: 1025 of them
+    EXPECT_EQ(reinterpret_cast<uint64_t>(floatBuf_), l.args[0]);
+    EXPECT_EQ(reinterpret_cast<uint64_t>(fp8Buf_), l.args[1]);
+    EXPECT_EQ(8u, l.args[2]);
+    EXPECT_EQ(1025u, l.args[3]);
+  }
+  EXPECT_NE(cases[0].second, cases[1].second);
+}
+
+// Two-level path, stage 4: sum nSlices float slices (slice `self` from selfSrc), divide, narrow.
+TEST_F(OnerankFp8CastMicrotest, SumNarrowPicksThePerFormatKernelAndPassesTheDivisor) {
+  nArgs_ = 7;
+  floatArg_ = 6;
+  const float* self = floatBuf_ + 2;
+  const std::vector<std::pair<ncclDataType_t, const void*>> cases = {
+      {ncclFloat8e4m3, reinterpret_cast<const void*>(&fp8SumNarrowKernel<OneRankFloat8e4m3>)},
+      {ncclFloat8e5m2, reinterpret_cast<const void*>(&fp8SumNarrowKernel<OneRankFloat8e5m2>)}};
+  for (const auto& [type, kernel] : cases) {
+    SCOPED_TRACE(type);
+    launches_.clear();
+    ASSERT_EQ(ncclSuccess, rcclLaunchFp8SumNarrow(fp8Buf_, floatBuf_, self, /*self=*/1, /*nSlices=*/4, /*n=*/513,
+                                                  /*divisor=*/24.0f, type, stream_));
+    ASSERT_EQ(1u, launches_.size());
+    const CastLaunch& l = launches_[0];
+    EXPECT_EQ(kernel, l.fn);
+    EXPECT_EQ(2u, l.grid.x);
+    EXPECT_EQ(reinterpret_cast<uint64_t>(fp8Buf_), l.args[0]);
+    EXPECT_EQ(reinterpret_cast<uint64_t>(floatBuf_), l.args[1]);
+    EXPECT_EQ(reinterpret_cast<uint64_t>(self), l.args[2]);
+    EXPECT_EQ(1u, l.args[3]);
+    EXPECT_EQ(4u, l.args[4]);
+    EXPECT_EQ(513u, l.args[5]);
+    float divisor = 0;
+    std::memcpy(&divisor, &l.args[6], sizeof(float));
+    EXPECT_EQ(24.0f, divisor);
+  }
+  EXPECT_NE(cases[0].second, cases[1].second);
+}
+
+TEST_F(OnerankFp8CastMicrotest, EmptyTwoLevelStepsDoNotLaunch) {
+  EXPECT_EQ(ncclSuccess, rcclLaunchFp8SumSlices(floatBuf_, fp8Buf_, 8, 0, ncclFloat8e4m3, stream_));
+  EXPECT_EQ(ncclSuccess, rcclLaunchFp8SumNarrow(fp8Buf_, floatBuf_, floatBuf_, 0, 2, 0, 1.0f, ncclFloat8e5m2, stream_));
+  EXPECT_TRUE(launches_.empty());
+}
+
+TEST_F(OnerankFp8CastMicrotest, TwoLevelStepsRejectNonFp8Types) {
+  EXPECT_EQ(ncclInvalidArgument, rcclLaunchFp8SumSlices(floatBuf_, fp8Buf_, 8, 4, ncclBfloat16, stream_));
+  EXPECT_EQ(ncclInvalidArgument,
+            rcclLaunchFp8SumNarrow(fp8Buf_, floatBuf_, floatBuf_, 0, 2, 4, 1.0f, ncclFloat32, stream_));
+  EXPECT_TRUE(launches_.empty());
+}
+
+TEST_F(OnerankFp8CastMicrotest, LaunchFailureIsAHipError) {
+  nArgs_ = 4;
+  launchResult_ = hipErrorLaunchFailure;
+  floatArg_ = 3;
+  EXPECT_EQ(ncclUnhandledCudaError, rcclLaunchFp8Narrow(fp8Buf_, floatBuf_, 8, 1.0f, ncclFloat8e4m3, stream_));
+  nArgs_ = 5;
+  floatArg_ = SIZE_MAX;
+  EXPECT_EQ(ncclUnhandledCudaError, rcclLaunchFp8Widen(floatBuf_, fp8Buf_, 8, 4, 8, ncclFloat8e4m3, stream_));
+  nArgs_ = 4;
+  EXPECT_EQ(ncclUnhandledCudaError, rcclLaunchFp8SumSlices(floatBuf_, fp8Buf_, 2, 4, ncclFloat8e4m3, stream_));
+  nArgs_ = 7;
+  floatArg_ = 6;
+  EXPECT_EQ(ncclUnhandledCudaError,
+            rcclLaunchFp8SumNarrow(fp8Buf_, floatBuf_, floatBuf_, 0, 2, 4, 1.0f, ncclFloat8e4m3, stream_));
 }
 
 }  // namespace

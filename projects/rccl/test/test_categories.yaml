@@ -109,6 +109,7 @@ test_categories:
       - "Fp8Verifiable.*"
       - "Teardown.*"
       - "GraphCaptureStreamOrdering.*"
+      - "DoneEventOrdering.Fp8WidenedReduceScatterStreamAlternation"
       - "LaunchCompletionEvent.*"
       - "Register.*"
       - "CeBatchCaptureRma.*"

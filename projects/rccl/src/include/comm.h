@@ -1049,6 +1049,15 @@ struct ncclComm {
 
   ncclConfig_t config;
   bool allRanksBlocking;
+  // [RCCL] fp8 widened ReduceScatter (rcclFp8WidenedReduceScatter in collectives.cc). The two limits come from
+  // RCCL_FP8_RS_WIDEN_MIN_RANKS and RCCL_FP8_RS_WIDEN_SCRATCH_MB, agreed across ranks at init so that every rank
+  // makes the same widen and chunking decisions. An opted-in comm allocates the scratch at init (see
+  // rcclFp8RsWidenScratch); fp8RsWidenScratchBytes is this rank's size, at least the agreed fp8RsWidenScratchMax.
+  int64_t fp8RsWidenMinRanks;    // 0: widening off
+  bool fp8RsWidenTwoLevel;       // two-level path allowed (see rcclFp8RsWidenTwoLevelAllowed), same on every rank
+  size_t fp8RsWidenScratchMax;  // bytes
+  void* fp8RsWidenScratch;
+  size_t fp8RsWidenScratchBytes;
   // initState is to more conveniently reclaim resources when errors happen.
   ncclResult_t initState;
   // flag to indicate if ncclCommFinalize() is called
