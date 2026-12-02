@@ -2018,17 +2018,24 @@ TEST_F(TopoMicrotest, GetSystemFromXml_GpuWithoutGcnIsAnError) {
   EXPECT_TRUE(Logged("Attribute gcn of node gpu not found"));
 }
 
-TEST_F(TopoMicrotest, GetFusionEnv_ReadsEnvOrDefaultsByPlatform) {
+// AMD compCaps that RUBIN_AND_LATER() matches (gfx115x -> 115, gfx1250 -> 125), plus 107 and ones it does not.
+static constexpr int kAmdAndRubinRangeCompCaps[] = {60, 94, 95, 107, 115, 125};
+
+// The Vera Rubin defaults (PHB merge level, RAIL policy) never apply on AMD, whatever the compCap or CPU.
+TEST_F(TopoMicrotest, GetFusionEnv_ReadsEnvOrDefaultsToPortOnAmd) {
   int level = -1;
   const char* force = "unset";
 
   ASSERT_EQ(ncclSuccess, ncclTopoGetFusionEnv(&level, &force, 60, NCCL_TOPO_CPU_ARCH_X86));
   EXPECT_EQ(PATH_PORT, level);
   EXPECT_EQ(nullptr, force);
-  ASSERT_EQ(ncclSuccess, ncclTopoGetFusionEnv(&level, nullptr, 107, NCCL_TOPO_CPU_ARCH_ARM));
-  EXPECT_EQ(PATH_PHB, level);
-  ASSERT_EQ(ncclSuccess, ncclTopoGetFusionEnv(&level, nullptr, 107, NCCL_TOPO_CPU_ARCH_X86));
-  EXPECT_EQ(PATH_PORT, level);
+  for (int compCap : kAmdAndRubinRangeCompCaps) {
+    for (int cpuArch : {NCCL_TOPO_CPU_ARCH_X86, NCCL_TOPO_CPU_ARCH_ARM}) {
+      level = -1;
+      ASSERT_EQ(ncclSuccess, ncclTopoGetFusionEnv(&level, nullptr, compCap, cpuArch));
+      EXPECT_EQ(PATH_PORT, level) << "compCap " << compCap << " cpuArch " << cpuArch;
+    }
+  }
   RcclUnitTesting::ScopedEnv mergeLevel("NCCL_NET_MERGE_LEVEL", "PIX");
   RcclUnitTesting::ScopedEnv forceMerge("NCCL_NET_FORCE_MERGE", "a,b");
   ASSERT_EQ(ncclSuccess, ncclTopoGetFusionEnv(&level, &force, 60, NCCL_TOPO_CPU_ARCH_X86));
@@ -2036,13 +2043,14 @@ TEST_F(TopoMicrotest, GetFusionEnv_ReadsEnvOrDefaultsByPlatform) {
   EXPECT_STREQ("a,b", force);
 }
 
-TEST_F(TopoMicrotest, GetMergePolicy_RailOnVeraRubinOrByEnv) {
+TEST_F(TopoMicrotest, GetMergePolicy_RailOnlyByEnvOnAmd) {
   int policy = -1;
 
-  ASSERT_EQ(ncclSuccess, ncclTopoGetMergePolicy(&policy, 60, NCCL_TOPO_CPU_ARCH_ARM));
-  EXPECT_EQ(NCCL_NET_MERGE_POLICY_ALL, policy);
-  ASSERT_EQ(ncclSuccess, ncclTopoGetMergePolicy(&policy, 107, NCCL_TOPO_CPU_ARCH_ARM));
-  EXPECT_EQ(NCCL_NET_MERGE_POLICY_RAIL, policy);
+  for (int compCap : kAmdAndRubinRangeCompCaps) {
+    policy = -1;
+    ASSERT_EQ(ncclSuccess, ncclTopoGetMergePolicy(&policy, compCap, NCCL_TOPO_CPU_ARCH_ARM));
+    EXPECT_EQ(NCCL_NET_MERGE_POLICY_ALL, policy) << "compCap " << compCap;
+  }
   for (const char* env : {"rail", "ALL", "both"}) {
     RcclUnitTesting::ScopedEnv policyEnv("NCCL_NET_MERGE_POLICY", env);
     ASSERT_EQ(ncclSuccess, ncclTopoGetMergePolicy(&policy, 60, NCCL_TOPO_CPU_ARCH_X86));

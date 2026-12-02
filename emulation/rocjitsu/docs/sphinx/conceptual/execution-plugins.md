@@ -90,7 +90,7 @@ that multiple sinks can be active at the same time. For example,
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `RJ_RACE` | unset | Set to `1` to load the race detection plugin. |
-| `RJ_LOG` | unset | Set to `1` to load the kernel logging plugin. |
+| `RJ_LOG` | `warn` | Runtime log level: `quiet`, `error`, `warn`, `info`, `debug`. `1` selects `warn`. Does not load a plugin. |
 | `RJ_SINKS` | `stderr` | Comma-separated list of sink types: `stderr`, `stdout`, `file`. |
 | `RJ_SINK_DIR` | *(none)* | Directory for file sinks. Required when `file` appears in `RJ_SINKS`. |
 
@@ -144,10 +144,11 @@ MMA (matrix multiply-accumulate) instruction usage:
 -   **MMA detection**: reports the first MFMA or WMMA instruction seen
     in each dispatch.
 
-The plugin name for file sinks is `logging`.
+The plugin name for file sinks is `logging`. Enable it with a `logging`
+entry in the JSON configuration:
 
-``` bash
-RJ_LOG=1 rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./my_app
+``` json
+{ "plugins": { "logging": {} } }
 ```
 
 ## Usage examples
