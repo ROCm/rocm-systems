@@ -109,6 +109,11 @@ public:
         return hasPattern("Symmetric window reusing system-memory handle");
     }
 
+    bool hasImportedHostOwnerFd() const
+    {
+        return hasPattern("NIC registration uses host owner rank");
+    }
+
     bool hasNETRegistration() const
     {
         return hasPattern("NET register userbuff");
