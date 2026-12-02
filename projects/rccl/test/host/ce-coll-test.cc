@@ -853,7 +853,9 @@ TEST_P(CeAlltoAllvSyncMicrotest, LaunchBatchOps16OpsFreq8_BarrierCountDoesNotDep
 
   EXPECT_EQ(static_cast<size_t>(kOps), current_.copies);
   const size_t expectedBatchCopies = GetParam() == LaunchPath::kBatchAsync ? kOps : 0;
-  EXPECT_EQ(expectedBatchCopies, current_.batchCopies) << "the arm must reach the copy API it is named for";
+  EXPECT_EQ(expectedBatchCopies, current_.batchCopies);
+  // Intra-batch sync keeps copies on the launch stream, even when copy streams are available.
+  EXPECT_EQ(0u, current_.copyStreamCopies);
   EXPECT_EQ(GetParam() == LaunchPath::kGraphCapture ? 2u : 1u, comm->ceColl.ceSeqNum);
 }
 
