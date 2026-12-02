@@ -32,9 +32,9 @@ namespace RcclUnitTesting
     TestBed testBed;
     // PtrUnion writes OCP fp8 on the host. gfx942 needs a separate FNUZ scalar
     // conversion, so this case targets the matching host/device format on gfx950.
-    if (!testBed.ev.isGfx95 || testBed.ev.GetNumDetectedGpus() < 8)
+    if (!testBed.ev.isGfx95 || testBed.ev.GetNumDetectedGpus() < 8 || testBed.ev.maxGpus < 8)
     {
-      GTEST_SKIP() << "This device-scalar test requires eight gfx950 GPUs.";
+      GTEST_SKIP() << "This device-scalar test requires eight gfx950 GPUs and UT_MAX_GPUS >= 8.";
     }
 
     OptionalColArgs options;
