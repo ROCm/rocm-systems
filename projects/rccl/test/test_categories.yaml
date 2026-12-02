@@ -127,6 +127,7 @@ test_categories:
       - "UniqueIdHex.*"
       - "ProfilerApiEventRank.*"
       - "Diagnostics.*"
+      - "DiagnosticsNetBw.*"
       - "HipProbe.*"
     exclude_windows:
       - "*"

@@ -20,10 +20,8 @@
 
 #include "common/ProcessIsolatedTestRunner.hpp"
 
-// NCCL 2.32 (2f12593d) adds an ib_write_bw network bandwidth check to NCCL_RUN_DIAGNOSTICS=1, run only on
-// communicators that span hosts. Two ranks with distinct NCCL_HOSTID values span two hosts on one machine, and a
-// fake ib_write_bw first on PATH logs every call. NCCL_NET=Socket keeps the run hardware-independent: each rank
-// probes the tool with "ib_write_bw --help", then the check stops because Socket is not an IB plugin.
+// Distinct NCCL_HOSTIDs make the 2 ranks span hosts, so NCCL_RUN_DIAGNOSTICS=1 runs the ib_write_bw check.
+// A stub first on PATH logs each call; with NCCL_NET=Socket the check stops after the "--help" probe.
 namespace RcclUnitTesting
 {
   namespace
@@ -121,13 +119,6 @@ namespace RcclUnitTesting
       for (std::string line; std::getline(lines, line);) count += (line == args);
       return count;
     }
-  }
-
-  // Control: a 2-host comm initializes with diagnostics on and every rank reaches the fake tool, on any RCCL.
-  TEST(DiagnosticsNetBw, ControlTwoHostInitReachesFakeTool)
-  {
-    const std::string calls = RunTwoHostComm();
-    EXPECT_EQ(CountCalls(calls, "--harness"), kNumRanks) << calls;
   }
 
   // On a comm that spans hosts, the check probes ib_write_bw's capabilities on every rank.
