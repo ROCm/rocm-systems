@@ -35,8 +35,14 @@ using plugin_detail::resolve_config;
 /// Library handles are kept for the lifetime of the process: plugin objects
 /// (and their vtables/code) live inside these libraries.
 std::vector<util::LibraryHandle> &open_handles() {
+#if defined(RJ_DISABLE_INTERPOSER)
   static std::vector<util::LibraryHandle> handles;
   return handles;
+#else
+  // Runtime finalizers can retain plugin objects beyond DSO finalization.
+  static auto *handles = new std::vector<util::LibraryHandle>();
+  return *handles;
+#endif
 }
 
 bool map_has_key(const flexbuffers::Reference &root, std::string_view key) {

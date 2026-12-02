@@ -46,8 +46,10 @@
 #include "util/log.h"
 
 #include <cerrno>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <new>
 #include <string>
 #include <string_view>
 
@@ -68,8 +70,11 @@ public:
   void write(std::string_view msg) override { std::fwrite(msg.data(), 1, msg.size(), stderr); }
 
   static StderrSink &instance() {
-    static StderrSink s;
-    return s;
+    // Late local statistics shutdown can still report through this sink. It
+    // owns no resources, so leave it alive until the containing module unmaps.
+    alignas(StderrSink) static std::byte storage[sizeof(StderrSink)];
+    static auto *sink = ::new (storage) StderrSink();
+    return *sink;
   }
 };
 

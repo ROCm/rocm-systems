@@ -48,6 +48,10 @@ static const rcclArchThresholds* DefaultDdaFabricRsLL128ShapeTable(const ncclCom
   }
   return t;
 }
+// The attached table's cap, as rccl_wrap.cc reads it; no table: the host copy at every size.
+static size_t DefaultDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm) {
+  return comm != nullptr && comm->archThresholds != nullptr ? comm->archThresholds->ddaArTreeKernelCopyMaxBytes : 0;
+}
 static bool DefaultDdaDatatypeSupported(const ncclComm* comm, ncclDataType_t datatype) {
   switch (datatype) {
   case ncclFloat32:
@@ -79,6 +83,7 @@ std::function<int(const ncclComm*)> g_rcclDdaFabricRsLL128Threads = DefaultDdaFa
 std::function<size_t(const ncclComm*)> g_rcclDdaFabricRsLL128PeerMaxBytes = DefaultDdaFabricRsLL128PeerMaxBytes;
 std::function<const rcclArchThresholds*(const ncclComm*)> g_rcclDdaFabricRsLL128ShapeTable =
   DefaultDdaFabricRsLL128ShapeTable;
+std::function<size_t(const ncclComm*)> g_rcclDdaIpcArTreeKernelCopyMaxBytes = DefaultDdaIpcArTreeKernelCopyMaxBytes;
 std::function<bool(const ncclComm*, ncclDataType_t)> g_rcclDdaDatatypeSupported = DefaultDdaDatatypeSupported;
 
 size_t rcclDdaLLThreshold(const ncclComm* comm, ncclFunc_t func) { return g_rcclDdaLLThreshold(comm, func); }
@@ -107,6 +112,7 @@ size_t rcclDdaFabricRsLL128PeerMaxBytes(const ncclComm* comm) { return g_rcclDda
 const rcclArchThresholds* rcclDdaFabricRsLL128ShapeTable(const ncclComm* comm) {
   return g_rcclDdaFabricRsLL128ShapeTable(comm);
 }
+size_t rcclDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm) { return g_rcclDdaIpcArTreeKernelCopyMaxBytes(comm); }
 bool rcclDdaDatatypeSupported(const ncclComm* comm, ncclDataType_t datatype) {
   return g_rcclDdaDatatypeSupported(comm, datatype);
 }
@@ -129,6 +135,7 @@ void ResetDdaCollSeams() {
   g_rcclDdaFabricRsLL128Threads = DefaultDdaFabricRsLL128Threads;
   g_rcclDdaFabricRsLL128PeerMaxBytes = DefaultDdaFabricRsLL128PeerMaxBytes;
   g_rcclDdaFabricRsLL128ShapeTable = DefaultDdaFabricRsLL128ShapeTable;
+  g_rcclDdaIpcArTreeKernelCopyMaxBytes = DefaultDdaIpcArTreeKernelCopyMaxBytes;
   g_rcclDdaDatatypeSupported = DefaultDdaDatatypeSupported;
 }
 

@@ -492,6 +492,7 @@ L2Cache::read_translated_local(const GpuVmAccess &access, uint64_t addr, std::sp
     return VmAccessOutcome::Malformed;
   }
 
+  statistics_.request(dst.size());
   MemoryIngressAdmission transport = access.admit_pt_rewalk();
   if (transport.outcome != VmAccessOutcome::Complete) {
     return transport.outcome;
@@ -509,6 +510,7 @@ L2Cache::read_translated_local(const GpuVmAccess &access, uint64_t addr, std::sp
     return admission.outcome;
   }
   if (!admission.cacheable) {
+    statistics_.bypass();
     return access.read(addr, std::as_writable_bytes(dst));
   }
 
@@ -530,11 +532,13 @@ L2Cache::read_translated_local(const GpuVmAccess &access, uint64_t addr, std::sp
     if (!current) {
       return VmAccessOutcome::Unavailable;
     }
+    statistics_.hit();
     cache_.lookup(addr, nullptr, 0, identity);
     cache_.read_line(addr, dst.data(), offset, dst.size(), 0, identity);
     return VmAccessOutcome::Complete;
   }
 
+  statistics_.miss();
   std::array<uint8_t, LINE_SIZE> line_bytes{};
   const VmAccessOutcome fetched =
       access.read(line_address, std::as_writable_bytes(std::span<uint8_t>(line_bytes)));
@@ -614,22 +618,28 @@ bool L2Cache::try_read_peer_cached(uint64_t addr, std::span<uint8_t> dst, uint32
     return false;
   }
 
+  statistics_.request(dst.size());
+
   // This optional probe can run under a KFD page-table lease. Do not wait for
   // a cache owner that may need that lease to complete its own operation.
   auto access_lock = try_acquire_peer_cache_access();
   if (!access_lock.owns_lock()) {
+    statistics_.peer_probe_unavailable();
     return false;
   }
   std::unique_lock set_lock(set_mutex(addr), std::try_to_lock);
   if (!set_lock.owns_lock()) {
+    statistics_.peer_probe_unavailable();
     return false;
   }
   const simdojo::CacheTag *tag = cache_.peek(addr, vmid);
   if (tag == nullptr || tag->admission_generation != admission_generation ||
       tag->cache_identity != cache_identity ||
       !CacheStore::bytes_valid(*tag, offset, static_cast<uint32_t>(dst.size()))) {
+    statistics_.miss();
     return false;
   }
+  statistics_.hit();
   cache_.read_line(addr, dst.data(), offset, static_cast<uint32_t>(dst.size()), vmid);
   return true;
 }
@@ -857,7 +867,8 @@ bool L2Cache::guarded_dirty_allocation_victim(uint64_t replacement_addr) {
 }
 
 VmAccessOutcome L2Cache::send_backing(uint64_t addr, uint8_t *data, uint32_t size,
-                                      simdojo::MessageOp op, uint32_t vmid) {
+                                      simdojo::MessageOp op, uint32_t vmid,
+                                      const GpuVmAccess *borrowed) {
   if (op == simdojo::MessageOp::WRITE && direct_controlled_writeback(addr, size, vmid)) {
     return VmAccessOutcome::Unavailable;
   }
@@ -883,14 +894,18 @@ VmAccessOutcome L2Cache::send_backing(uint64_t addr, uint8_t *data, uint32_t siz
     if (gpu_vm_ == nullptr) {
       return VmAccessOutcome::Unavailable;
     }
-    return gpu_vm_->with_vmid_snapshot(vmid, [&](const GpuVmAccess *vm_access) {
+    const auto transfer = [&](const GpuVmAccess *vm_access) {
       if (!vm_access) {
         return VmAccessOutcome::Faulted;
       }
       return op == simdojo::MessageOp::WRITE
                  ? vm_access->write(addr, std::as_bytes(std::span<const uint8_t>(data, size)))
                  : vm_access->read(addr, std::as_writable_bytes(std::span<uint8_t>(data, size)));
-    });
+    };
+    if (borrowed && borrowed->is_current()) {
+      return transfer(borrowed);
+    }
+    return gpu_vm_->with_vmid_snapshot(vmid, transfer);
   }
   assert(req_port_ != nullptr && "L2Cache: req_port_ not set");
   if (req_port_->link() == nullptr ||
@@ -1047,6 +1062,8 @@ bool L2Cache::try_read_scalar_ram(uint64_t addr, uint32_t *dst, uint32_t num_dwo
     const bool copied =
         access->try_read_uncached_ram(addr, std::as_writable_bytes(std::span(dst, num_dwords)));
     if (copied) {
+      statistics_.request(static_cast<uint64_t>(num_dwords) * sizeof(uint32_t));
+      statistics_.bypass();
       diagnostics(addr).backing_reads.fetch_add(1, std::memory_order_relaxed);
     }
     return copied;
@@ -1073,6 +1090,7 @@ VmAccessOutcome L2Cache::read(uint64_t addr, uint8_t *dst, uint32_t size, Mtype 
   if (size == 0) {
     return VmAccessOutcome::Complete;
   }
+  statistics_.request(size);
   const VmAccessAdmission admission = admit_access(addr, size, vmid, VmAccessKind::Read);
   if (!admission) {
     return admission.outcome;
@@ -1089,6 +1107,7 @@ VmAccessOutcome L2Cache::read(uint64_t addr, uint8_t *dst, uint32_t size, Mtype 
         return chunk_admission.outcome;
       }
 
+      statistics_.bypass();
       std::lock_guard set_lock(set_mutex(ea));
       const VmAccessOutcome flush_outcome = flush_line_locked(ea, vmid);
       if (flush_outcome != VmAccessOutcome::Complete) {
@@ -1121,6 +1140,7 @@ VmAccessOutcome L2Cache::read(uint64_t addr, uint8_t *dst, uint32_t size, Mtype 
     std::lock_guard set_lock(set_mutex(ea));
 
     if (!cache_line) {
+      statistics_.bypass();
       const VmAccessOutcome flush_outcome = flush_line_locked(ea, vmid);
       if (flush_outcome != VmAccessOutcome::Complete) {
         return flush_outcome;
@@ -1133,6 +1153,9 @@ VmAccessOutcome L2Cache::read(uint64_t addr, uint8_t *dst, uint32_t size, Mtype 
       copied += chunk;
       continue;
     }
+    if (mtype == Mtype::CC) {
+      statistics_.bypass();
+    }
     CacheStore::Allocation line;
     const VmAccessOutcome lookup =
         lookup_line_locked(ea, vmid, chunk_admission.generation, line, mtype == Mtype::CC);
@@ -1140,11 +1163,15 @@ VmAccessOutcome L2Cache::read(uint64_t addr, uint8_t *dst, uint32_t size, Mtype 
       return lookup;
     }
     if (line.tag && CacheStore::bytes_valid(*line.tag, line_offset, chunk)) {
+      statistics_.hit();
       std::memcpy(dst + copied, line.data + line_offset, chunk);
       copied += chunk;
       continue;
     }
 
+    if (mtype != Mtype::CC) {
+      statistics_.miss();
+    }
     const bool full_line = can_fetch_range(CacheStore::line_address(ea), LINE_SIZE, vmid);
     if (!full_line) {
       const VmAccessOutcome outcome =
@@ -1250,14 +1277,14 @@ VmAccessOutcome L2Cache::write(uint64_t addr, const uint8_t *src, uint32_t size,
   return write_impl(addr, src, size, mtype, vmid, nullptr);
 }
 
-VmAccessOutcome L2Cache::write_from_l1(const GpuVmAccess &counted, uint64_t addr,
+VmAccessOutcome L2Cache::write_from_l1(const VmLocalGrantView &counted, uint64_t addr,
                                        const uint8_t *src, uint32_t size, Mtype mtype,
                                        uint32_t vmid) {
   return write_impl(addr, src, size, mtype, vmid, &counted);
 }
 
 VmAccessOutcome L2Cache::write_impl(uint64_t addr, const uint8_t *src, uint32_t size, Mtype mtype,
-                                    uint32_t vmid, const GpuVmAccess *counted) {
+                                    uint32_t vmid, const VmLocalGrantView *counted) {
   if (size == 0) {
     return VmAccessOutcome::Complete;
   }
@@ -1266,7 +1293,10 @@ VmAccessOutcome L2Cache::write_impl(uint64_t addr, const uint8_t *src, uint32_t 
                            : nullptr;
   // L1 has counted the write on this root. Recheck the live local grant before
   // reusing it. Replacement roots must record their own write.
-  if (!access || access != counted || !access->local_admission(addr, size)) {
+  if (!access || !counted || access->cache_identity() != counted->identity()) {
+    counted = nullptr;
+  }
+  if (!counted || !counted->covers(addr, size)) {
     const auto admission = admit_access(addr, size, vmid, VmAccessKind::Write);
     if (!admission) {
       return admission.outcome;
@@ -1292,8 +1322,8 @@ VmAccessOutcome L2Cache::write_impl(uint64_t addr, const uint8_t *src, uint32_t 
       if (flush_outcome != VmAccessOutcome::Complete) {
         return flush_outcome;
       }
-      const VmAccessOutcome write_outcome = send_backing(ea, const_cast<uint8_t *>(src + copied),
-                                                         chunk, simdojo::MessageOp::WRITE, vmid);
+      const VmAccessOutcome write_outcome = send_backing(
+          ea, const_cast<uint8_t *>(src + copied), chunk, simdojo::MessageOp::WRITE, vmid, access);
       if (write_outcome != VmAccessOutcome::Complete) {
         return write_outcome;
       }
@@ -1307,8 +1337,13 @@ VmAccessOutcome L2Cache::write_impl(uint64_t addr, const uint8_t *src, uint32_t 
     const uint64_t ea = addr + copied;
     const uint32_t line_offset = CacheStore::line_offset(ea);
     const uint32_t chunk = std::min(size - copied, LINE_SIZE - line_offset);
-    const auto local =
-        access ? access->local_admission(CacheStore::line_address(ea), LINE_SIZE) : std::nullopt;
+    const uint64_t line_addr = CacheStore::line_address(ea);
+    std::optional<VmAccessAdmission> local;
+    if (counted && counted->covers(line_addr, LINE_SIZE)) {
+      local = VmAccessAdmission{.generation = counted->generation()};
+    } else if (access) {
+      local = access->local_admission(line_addr, LINE_SIZE);
+    }
     const VmAccessAdmission chunk_admission =
         local ? *local : admit_access(ea, chunk, vmid, VmAccessKind::Write);
     if (!chunk_admission) {
@@ -1328,7 +1363,7 @@ VmAccessOutcome L2Cache::write_impl(uint64_t addr, const uint8_t *src, uint32_t 
         return flush_outcome;
       }
       const VmAccessOutcome outcome = send_backing(ea, const_cast<uint8_t *>(src + copied), chunk,
-                                                   simdojo::MessageOp::WRITE, vmid);
+                                                   simdojo::MessageOp::WRITE, vmid, access);
       if (outcome != VmAccessOutcome::Complete) {
         return outcome;
       }
@@ -1342,8 +1377,8 @@ VmAccessOutcome L2Cache::write_impl(uint64_t addr, const uint8_t *src, uint32_t 
       return fill_outcome;
     }
 
-    const VmAccessOutcome write_outcome = send_backing(ea, const_cast<uint8_t *>(src + copied),
-                                                       chunk, simdojo::MessageOp::WRITE, vmid);
+    const VmAccessOutcome write_outcome = send_backing(
+        ea, const_cast<uint8_t *>(src + copied), chunk, simdojo::MessageOp::WRITE, vmid, access);
     if (write_outcome != VmAccessOutcome::Complete) {
       return write_outcome;
     }
@@ -1368,6 +1403,7 @@ VmAccessOutcome L2Cache::write_impl(uint64_t addr, const uint8_t *src, uint32_t 
 
 VmAccessOutcome L2Cache::fetch_line(uint64_t addr, uint8_t *line_buf, uint32_t vmid,
                                     const VmLocalGrantView *local) {
+  statistics_.request(LINE_SIZE);
   const uint64_t line_addr = CacheStore::line_address(addr);
   const bool same_grant = local && local->covers(line_addr, LINE_SIZE) &&
                           current_cache_identity(vmid) == local->identity();
@@ -1380,6 +1416,7 @@ VmAccessOutcome L2Cache::fetch_line(uint64_t addr, uint8_t *line_buf, uint32_t v
   auto maintenance_lock = acquire_cache_access();
   std::lock_guard set_lock(set_mutex(addr));
   if (!admission.cacheable) {
+    statistics_.bypass();
     const VmAccessOutcome flush_outcome = flush_line_locked(line_addr, vmid);
     if (flush_outcome != VmAccessOutcome::Complete) {
       return flush_outcome;
@@ -1393,10 +1430,13 @@ VmAccessOutcome L2Cache::fetch_line(uint64_t addr, uint8_t *line_buf, uint32_t v
     return lookup;
   }
   if (!line.tag || !CacheStore::bytes_valid(*line.tag, 0, LINE_SIZE)) {
+    statistics_.miss();
     const VmAccessOutcome outcome = fill_line_locked(line_addr, vmid, admission.generation, line);
     if (outcome != VmAccessOutcome::Complete) {
       return outcome;
     }
+  } else {
+    statistics_.hit();
   }
   std::memcpy(line_buf, line.data, LINE_SIZE);
   return VmAccessOutcome::Complete;

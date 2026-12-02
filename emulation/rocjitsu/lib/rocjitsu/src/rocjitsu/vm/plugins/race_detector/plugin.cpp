@@ -8,6 +8,7 @@
 #include "rocjitsu/code/analysis/waitcheck/target.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna3/sgpr_layout.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_buffer.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/instruction_metadata.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/memory_issue.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/instruction.h"
@@ -39,6 +40,7 @@
 #include <functional>
 #include <ios>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -134,58 +136,21 @@ bool exec_zero_memory_issue_counts(rocjitsu::IsaFamily arch) {
          arch == rocjitsu::IsaFamily::Cdna5;
 }
 
-/// Counter obligations retained when wave EXEC is zero.
-/// On CDNA1 through CDNA4, buffer, global and scratch instructions keep VMCNT.
-/// DS and generic FLAT are excluded pending validation of their counter,
-/// routing and completion rules (see docs/race-detector.md).
-///
-/// A gfx1250 memory instruction is skipped only when the counters its encoding names are
-/// all zero (CDNA5 ISA 3.2.2.1): "VMEM can be skipped only if: EXEC == 0 and
-/// LOADcnt / STOREcnt / ASYNCcnt / TENSORcnt == 0", FLAT also requires DScnt ==
-/// 0, and "LDS can be skipped only if: DScnt==0 and EXEC==0". On those counters
-/// it either counts or was skipped because they were empty, so admitting it and
-/// recording its slot are sound. On any other counter, such as the ASYNCcnt of
-/// ds_atomic_async_barrier_arrive_b64, an LDS instruction, it may be skipped
-/// while the counter is nonzero, so that obligation is left out.
-amdgpu::MemoryIssueInfo exec_zero_counted_obligations(const amdgpu::MemoryIssueInfo &info,
-                                                      std::string_view mnemonic) {
-  const bool lds = mnemonic.starts_with("ds_");
-  const bool flat = mnemonic.starts_with("flat_");
-  amdgpu::MemoryIssueInfo counted;
-  counted.exec_masked = info.exec_masked;
-  for (const auto obligation : info.counter_obligations()) {
-    bool counts = false;
-    switch (obligation.wait_counter_type()) {
-    case amdgpu::WaitCounterType::DSCNT:
-      counts = lds || flat;
-      break;
-    case amdgpu::WaitCounterType::LOADCNT:
-    case amdgpu::WaitCounterType::STORECNT:
-    case amdgpu::WaitCounterType::ASYNCCNT:
-    case amdgpu::WaitCounterType::TENSORCNT:
-      counts = !lds;
-      break;
-    case amdgpu::WaitCounterType::VMCNT:
-      counts = !lds && !flat;
-      break;
-    default:
-      break;
-    }
-    if (counts) {
-      counted.counter_obligations_[counted.num_counter_obligations_++] = obligation;
-    }
-  }
-  return counted;
+bool is_buffer_load(const Instruction &inst) {
+  return inst.amdgpu_memory_addressing() == amdgpu::MemoryAddressing::Buffer &&
+         inst.amdgpu_memory_kind() == amdgpu::MemoryKind::Load;
 }
 
-/// A gfx1250 VBUFFER instruction whose resource descriptor TYPE is not a buffer
-/// is ignored (CDNA5 ISA 9.6), so it applies no backpressure and holds no
-/// counter slot. If hardware still counted it, leaving it out only keeps older
-/// operations pending longer.
-bool ignored_memory_issue(const Instruction &inst, const amdgpu::Wavefront &wf) {
+/// Ordinary buffer loads retain their counter slot when TYPE suppresses data.
+/// Other mismatched VBUFFER operations remain conservatively uncounted pending
+/// validation of their counter behavior; that omission can cause false positives.
+bool omits_buffer_counter(const Instruction &inst, const amdgpu::Wavefront &wf) {
   // Every gfx1250 VBUFFER instruction has conditional memory lanes, so others
   // skip decoding their register modifiers.
   if (wf.cu().arch() != rocjitsu::IsaFamily::Cdna5 || !(inst.flags() & CONDITIONAL_MEMORY_LANES)) {
+    return false;
+  }
+  if (is_buffer_load(inst)) {
     return false;
   }
   amdgpu::RegisterModifiers modifiers;
@@ -306,9 +271,11 @@ void drain_wave_counters(WaveRaceState &state, rocjitsu::IsaFamily arch) {
 
 void register_global_load(WaveRaceState &rs, const InstructionSnapshot &instruction,
                           const amdgpu::VectorMemState &d, const amdgpu::Wavefront &wf,
-                          uint64_t result_lanes, const amdgpu::MemoryIssueInfo &issue) {
+                          uint64_t result_lanes, const amdgpu::MemoryIssueInfo &issue,
+                          amdgpu::VmemWriteback writeback) {
   const auto obligations = issue.counter_obligations();
-  const auto order = vgpr_writeback_order(memoryOrderForObligations(obligations), wf.cu().arch());
+  const VgprWriteOrder order{
+      vgpr_writeback_order(memoryOrderForObligations(obligations), wf.cu().arch()), writeback};
   std::vector<uint32_t> registers;
   if (result_lanes) {
     if (auto destinations = validated_load_destinations(d, wf)) {
@@ -330,42 +297,17 @@ void register_global_load(WaveRaceState &rs, const InstructionSnapshot &instruct
 
 std::optional<amdgpu::MemoryIssueInfo>
 routed_flat_issue_info(const amdgpu::MemoryAccessObservation &access,
-                       const amdgpu::MemoryIssueInfo &decoded, rocjitsu::IsaFamily arch,
-                       const Instruction &inst) {
+                       const amdgpu::MemoryIssueInfo &decoded, const Instruction &inst,
+                       bool issue_both) {
   if (access.decoded_space != amdgpu::DecodedMemorySpace::FLAT ||
       (access.route != amdgpu::MemoryRoute::GLOBAL && access.route != amdgpu::MemoryRoute::LOCAL)) {
     return std::nullopt;
   }
 
-  // On RDNA1 through RDNA3.5 a generic FLAT result needs both counter
-  // acknowledgments, even when all requesting lanes use one route.
-  if (amdgpu::flat_requires_both_counters(arch) && access.active_lane_mask != 0 &&
-      (access.is_load || access.request_lane_mask == 0)) {
-    return decoded;
-  }
-  // Routing also captures completions for rejected addresses without any
-  // backing traffic. Synthetic observers may supply only address/mask metadata.
   if (const auto &routed = inst.data_as<amdgpu::VectorMemState>()->routed_issue_info) {
     return routed;
   }
-  if (access.request_lane_mask == 0) {
-    return decoded.for_flat_memory_domains(false, false);
-  }
-  if (amdgpu::flat_requires_both_counters(arch)) {
-    return decoded;
-  }
-
-  const uint64_t shared_lanes =
-      (access.flat_local_lane_mask | access.flat_dds_lane_mask) & access.request_lane_mask;
-  // A mixed route needs both issue domains.
-  if (shared_lanes != 0 && shared_lanes != access.request_lane_mask) {
-    return decoded;
-  }
-  if (access.route != (shared_lanes ? amdgpu::MemoryRoute::LOCAL : amdgpu::MemoryRoute::GLOBAL)) {
-    return std::nullopt;
-  }
-
-  return decoded.for_flat_memory_domains(shared_lanes == 0, shared_lanes != 0);
+  return issue_both ? decoded : decoded.for_flat_memory_domains(false, false);
 }
 
 void register_global_vgpr_result(WaveRaceState &rs, const InstructionSnapshot &instruction,
@@ -740,6 +682,14 @@ util::Result RaceDetectorPlugin::initialize(const char *config_json,
     initialization_failed_ = true;
     return diagnostic.emit() << "Race plugin configuration must be an object";
   }
+  const flexbuffers::Reference lds_waw = root.AsMap()["lds_waw"];
+  if (!lds_waw.IsNull()) {
+    if (!lds_waw.IsBool()) {
+      initialization_failed_ = true;
+      return diagnostic.emit() << "Race plugin 'lds_waw' must be a boolean";
+    }
+    lds_waw_ = lds_waw.AsBool();
+  }
   const flexbuffers::Reference context = root.AsMap()["trace_context"];
   if (context.IsNull()) {
     return util::Result::success();
@@ -775,11 +725,6 @@ std::string RaceDetectorPlugin::getSummary() const {
                                "========================================\n";
 }
 
-size_t RaceDetectorPlugin::retainedWorkgroupCount() const {
-  std::lock_guard<std::mutex> lock(dispatch_mutex_);
-  return detectors_.size();
-}
-
 bool RaceDetectorPlugin::observes_hot_hooks_for_wavefront(const amdgpu::Wavefront *wf) const {
   return wf != nullptr && wf->has_plugin_state(slot_index());
 }
@@ -807,10 +752,9 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
   if (wavefronts.empty())
     return;
   uint32_t num_waves = static_cast<uint32_t>(wavefronts.size());
-  WorkgroupKey key{dispatch_id, wg_id};
 
-  std::vector<amdgpu::Wavefront *> wf_ptrs(wavefronts.begin(), wavefronts.end());
-  auto handler = [this, wf_ptrs, dispatch_id](RaceViolation v) {
+  auto handler = [this, wf_ptrs = std::vector(wavefronts.begin(), wavefronts.end()),
+                  dispatch_id](RaceViolation v) {
     assert(v.wave >= 0 && static_cast<size_t>(v.wave) < wf_ptrs.size() &&
            "wave index out of range");
     amdgpu::Wavefront *wf = wf_ptrs[v.wave];
@@ -898,30 +842,22 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
     }
   };
 
-  // Multi-XCD: workgroups from the same dispatch can arrive on different
-  // partition threads, so the detector map needs protection.
-  std::lock_guard<std::mutex> lock(dispatch_mutex_);
-  detectors_[key] = std::make_unique<RaceDetector>(
+  auto detector = std::make_shared<RaceDetector>(
       static_cast<int>(num_waves), static_cast<int>(physical_vgpr_count),
       static_cast<int>(wavefronts.front()->cu().arch() == rocjitsu::IsaFamily::Cdna3
                            ? std::max<uint32_t>(physical_sgpr_count, cdna3::sgpr_alias_end(102))
                            : physical_sgpr_count),
       Dim3d(static_cast<int>(wg_id)), std::move(handler),
       counterCapacitiesForArch(wavefronts.front()->cu().arch()),
-      wavefronts.front()->lds().size_bytes());
+      wavefronts.front()->lds().size_bytes(), lds_waw_);
 
-  auto &det = *detectors_[key];
   for (uint32_t w = 0; w < num_waves; ++w) {
     auto state = std::make_unique<RaceWavefrontState>();
-    state->race_state = &det.getWaveRaceState(static_cast<int>(w));
+    state->race_state =
+        std::shared_ptr<WaveRaceState>(detector, &detector->getWaveRaceState(static_cast<int>(w)));
+    state->race_state->setSharedVgprs(wavefronts[w]->logical_shared_vgprs());
     wavefronts[w]->set_plugin_state(slot_index(), std::move(state));
   }
-}
-
-void RaceDetectorPlugin::onAmdgpuWorkgroupCompleted(uint32_t dispatch_id, uint32_t wg_id) {
-  // Each wave released its pointer into this detector when it halted.
-  std::lock_guard<std::mutex> lock(dispatch_mutex_);
-  detectors_.erase(WorkgroupKey{dispatch_id, wg_id});
 }
 
 void RaceDetectorPlugin::onAmdgpuWavefrontHalted(amdgpu::Wavefront &wf) {
@@ -1001,9 +937,15 @@ void RaceDetectorPlugin::onAmdgpuMixedFlatLdsAccess(const Instruction &, amdgpu:
                               access.atomic_bytes);
       }
       if (writes) {
-        detector.validateWrite(access.address, wave, access.lane, access.bytes, pending.order,
-                               access.atomic_bytes);
+        detector.validateWriteAfterRead(access.address, wave, access.lane, access.bytes,
+                                        pending.order, access.atomic_bytes);
       }
+    }
+  }
+  if (writes && lds_waw_) {
+    for (const auto &access : pending.lanes) {
+      detector.validateWriteAfterWrite(access.address, wave, access.lane, access.bytes,
+                                       pending.order, access.atomic_bytes);
     }
   }
   if (pending.acquires_barrier_cells) {
@@ -1018,7 +960,7 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
                                                     amdgpu::Wavefront &wf) {
   auto *s = get_state(wf);
   assert(s && s->race_state);
-  auto *rs = s->race_state;
+  auto *rs = s->race_state.get();
   rs->beginRoutedIssue(inst);
   auto *detector = rs->getDetector();
   auto waveId = rs->getWaveId();
@@ -1042,52 +984,56 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
     return;
   }
   const auto arch = wf.cu().arch();
-  auto routed = routed_flat_issue_info(access, *decoded, arch, inst);
-  // Address-dependent FLAT acquires only its routed domains. Admit them before
-  // registering either half of a mixed return.
-  if (routed && access.request_lane_mask && !amdgpu::flat_issues_both_counter_domains(arch) &&
-      rs->prepareForMemoryIssue(*routed).failed()) {
-    report_plugin_failure(wf, "race detector counter capacity or increment is invalid");
-    return;
+  if (arch == rocjitsu::IsaFamily::Cdna3 && access.scratch_lane_mask &&
+      (access.decoded_space == amdgpu::DecodedMemorySpace::SCRATCH ||
+       access.decoded_space == amdgpu::DecodedMemorySpace::FLAT)) {
+    rs->checkScalarRead(wf.memory_wait_shadow().canonical({RegClass::FLAT_SCRATCH, 0, 2}));
   }
+
+  const bool issue_both = amdgpu::flat_issues_both_counter_domains(arch, wf.exec());
+  auto routed = routed_flat_issue_info(access, *decoded, inst, issue_both);
   const uint64_t shared_lanes = access.flat_local_lane_mask | access.flat_dds_lane_mask;
-  if (routed && !access.is_load && amdgpu::flat_issues_both_counter_domains(arch) &&
-      !amdgpu::flat_requires_both_counters(arch) && access.active_lane_mask) {
-    routed = decoded->for_flat_memory_domains((access.active_lane_mask & ~shared_lanes) != 0,
-                                              (access.active_lane_mask & shared_lanes) != 0);
-  }
-  const bool split_results = routed && access.is_load &&
-                             !amdgpu::flat_requires_both_counters(arch) &&
-                             (amdgpu::flat_issues_both_counter_domains(arch) ||
-                              (shared_lanes && (access.active_lane_mask & ~shared_lanes))) &&
-                             !inst.data_as<amdgpu::VectorMemState>()->lds_dst;
-  if (split_results) {
+  const bool split_flat = routed && issue_both && (access.is_load || shared_lanes != 0) &&
+                          !inst.data_as<amdgpu::VectorMemState>()->lds_dst;
+  const bool gfx10 = arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
+  if (split_flat) {
     const auto &state = *inst.data_as<amdgpu::VectorMemState>();
-    // GFX12 allocates both counter positions, even when only one route has lanes.
-    // Each destination lane completes with the pipeline that supplies its value.
-    register_global_load(*rs, instruction, state, wf, state.exec_mask & ~shared_lanes,
-                         decoded->for_flat_memory_domains(true, false));
+    // Reserve both slots. Only the LDS event carries LDS bytes, and each VGPR
+    // lane is attached to the event from the pipeline that returns it.
+    const auto vmem = decoded->for_flat_memory_domains(true, false);
+    if (access.is_load) {
+      register_global_load(*rs, instruction, state, wf, state.exec_mask & ~shared_lanes, vmem,
+                           gfx10 ? amdgpu::VmemWriteback::GenericFlat
+                                 : amdgpu::VmemWriteback::Ordinary);
+    } else {
+      const auto obligations = vmem.counter_obligations();
+      register_counter_slot(*rs, instruction, obligations, memoryOrderForObligations(obligations),
+                            /*is_load=*/false);
+    }
     routed = decoded->for_flat_memory_domains(false, true);
     if (!(state.exec_mask & shared_lanes)) {
-      const auto lds = routed->counter_obligations();
-      rs->registerEvent(instruction, MemoryEventType::LDS_TO_VGPR, {}, 0, 0xf, lds,
-                        memoryOrderForObligations(lds));
+      const auto obligations = routed->counter_obligations();
+      const auto type =
+          access.is_load ? MemoryEventType::LDS_TO_VGPR : MemoryEventType::VGPR_TO_LDS;
+      rs->registerEvent(instruction, type, {}, 0, 0xf, obligations,
+                        memoryOrderForObligations(obligations));
       return;
     }
+  } else if (routed && issue_both && !access.is_load && access.active_lane_mask) {
+    // A VMEM-only store leaves the LDS slot without a memory dependency.
+    routed = decoded->for_flat_memory_domains(true, false);
   }
   const auto &issue = routed ? *routed : *decoded;
   const auto obligations = issue.counter_obligations();
   const MemoryOrderClass memoryOrder = memoryOrderForObligations(obligations);
-  const bool gfx10 = arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
   const bool typed_vmem = amdgpu::has_ordered_vmem_reads(arch);
   VgprWriteOrder writeOrder{vgpr_writeback_order(memoryOrder, arch),
                             gfx10 && routed && access.is_load ? amdgpu::VmemWriteback::GenericFlat
                             : typed_vmem && memoryOrder == MemoryOrderClass::VMEM
                                 ? amdgpu::vmem_read_type(arch, inst.mnemonic())
                                 : amdgpu::VmemWriteback::Ordinary};
-  if (routed && access.is_load && amdgpu::flat_requires_both_counters(arch) &&
-      amdgpu::has_ordered_flat_lds_writeback(arch)) {
-    writeOrder.flat_lds_lanes = shared_lanes;
+  if (split_flat && access.is_load && !amdgpu::has_ordered_flat_lds_writeback(arch)) {
+    writeOrder.completion = MemoryOrderClass::UNORDERED;
   }
   if (memoryOrder == MemoryOrderClass::LDS && amdgpu::has_ordered_lds_direct_writeback(arch) &&
       std::ranges::any_of(obligations, [](auto o) {
@@ -1102,14 +1048,14 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
     const auto &issued = d.routed_issue_info ? *d.routed_issue_info : issue;
     if (d.exec_mask == 0 && !(gfx10 && inst.mnemonic().starts_with("ds_gws_")) &&
         !d.ordered_count && !d.gds_m0) {
-      if (ignored_memory_issue(inst, wf) ||
+      if (omits_buffer_counter(inst, wf) ||
           (!arch_is_rdna(arch) && !exec_zero_memory_issue_counts(arch)) ||
-          (arch_is_cdna_4_or_lower(arch) && wf.exec() != 0)) {
+          (arch_is_cdna_4_or_lower(arch) && wf.exec() != 0 && !(routed && issue_both))) {
         return;
       }
       auto counted = issued;
       if (exec_zero_memory_issue_counts(arch) && wf.exec() == 0) {
-        counted = exec_zero_counted_obligations(issued, inst.mnemonic());
+        counted = issued.for_exec_zero(arch, inst.mnemonic());
       }
       if (counted.empty()) {
         return;
@@ -1130,7 +1076,8 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
                                   {}, obligations, memoryOrder);
         return;
       }
-      if (arch == rocjitsu::IsaFamily::Cdna5 && wf.exec() != 0 && !routed) {
+      if (arch == rocjitsu::IsaFamily::Cdna5 && wf.exec() != 0 && !routed &&
+          !is_buffer_load(inst)) {
         return;
       }
       const bool local = access.route == amdgpu::MemoryRoute::LOCAL;
@@ -1140,10 +1087,10 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
             local ? MemoryEventType::LDS_TO_VGPR : MemoryEventType::GLOBAL_TO_VGPR;
         const auto reg_store =
             local ? MemoryEventType::VGPR_TO_LDS : MemoryEventType::VGPR_TO_GLOBAL;
-        const bool unconditional =
-            gfx10 || issued.counts_with_empty_exec ||
-            (routed && amdgpu::flat_issues_both_counter_domains(arch)) ||
-            (arch == rocjitsu::IsaFamily::Cdna5 && !rs->getWaveMemoryEvents().empty());
+        const bool unconditional = gfx10 || issued.counts_with_empty_exec ||
+                                   (routed && issue_both) ||
+                                   (arch == rocjitsu::IsaFamily::Cdna5 &&
+                                    (wf.exec() != 0 || !rs->getWaveMemoryEvents().empty()));
         for (const auto &obligation : counted.counter_obligations()) {
           if (!unconditional && !rs->hasPendingCounter(obligation.wait_counter_type())) {
             continue;
@@ -1158,7 +1105,7 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       }
       return;
     }
-    if (routed && !split_results && amdgpu::flat_issues_both_counter_domains(arch)) {
+    if (routed && !split_flat && issue_both) {
       for (const auto &obligation : decoded->counter_obligations()) {
         const auto counter = obligation.wait_counter_type();
         if (std::ranges::find(obligations, counter,
@@ -1171,12 +1118,6 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
         }
       }
     }
-  }
-
-  if (wf.cu().arch() == rocjitsu::IsaFamily::Cdna3 && access.scratch_lane_mask &&
-      (access.decoded_space == amdgpu::DecodedMemorySpace::SCRATCH ||
-       access.decoded_space == amdgpu::DecodedMemorySpace::FLAT)) {
-    rs->checkScalarRead(wf.memory_wait_shadow().canonical({RegClass::FLAT_SCRATCH, 0, 2}));
   }
 
   // RDNA2 issues vector memory instructions with empty effective EXEC,
@@ -1254,7 +1195,7 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       }
       return;
     }
-    const uint64_t execMask = split_results ? d.exec_mask & shared_lanes : d.exec_mask;
+    const uint64_t execMask = split_flat ? d.exec_mask & shared_lanes : d.exec_mask;
     const bool native_ds =
         (arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5) &&
         !inst.mnemonic().starts_with("flat_") && !d.lds_stack_inputs;
@@ -1409,9 +1350,23 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
                                    atomicBytes);
           }
           if (checkWrites) {
-            detector->validateWrite(address, waveId, static_cast<int>(lane), bytes, ldsOrder,
-                                    atomicBytes);
+            detector->validateWriteAfterRead(address, waveId, static_cast<int>(lane), bytes,
+                                             ldsOrder, atomicBytes);
           }
+        }
+      }
+    }
+    // Finish WAR checks for the whole instruction before WAW can claim its PC.
+    if (checkWrites && lds_waw_) {
+      for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
+        for (size_t set = 0; set < numAddressSets; ++set) {
+          const int bytes = static_cast<int>(laneBytes[set][lane]);
+          if (bytes == 0) {
+            continue;
+          }
+          const int address = static_cast<int>(addressSets[set][lane]);
+          detector->validateWriteAfterWrite(address, waveId, static_cast<int>(lane), bytes,
+                                            ldsOrder, atomicWidth(address, bytes));
         }
       }
     }
@@ -1490,7 +1445,7 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
         ldsAddrs[lane] =
             d.lds_per_lane_addr ? d.per_lane_lds_addr[lane] : d.lds_base + lane * perLaneBytes;
-        // Check each written lane against pending LDS reads, such as a tensor
+        // Check each written lane against pending LDS accesses, such as a tensor
         // store's source or a DS read, as the DS write path does. That includes
         // the wave's own pending DS reads: the ISA does not establish that a
         // direct-to-LDS write waits for them, so as a conservative rule the
@@ -1500,8 +1455,28 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
         }
         const auto bytes = detector->ldsBytesInRange(ldsAddrs[lane], perLaneBytes, perLaneBytes);
         if (bytes != 0) {
-          detector->validateWrite(static_cast<int>(ldsAddrs[lane]), waveId, static_cast<int>(lane),
-                                  static_cast<int>(bytes), memoryOrder);
+          // An async barrier arrival, tracked as a read of its cell, stays in
+          // order with the same wave's async loads to LDS (CDNA5 ISA 11.2.2).
+          detector->validateWriteAfterRead(static_cast<int>(ldsAddrs[lane]), waveId,
+                                           static_cast<int>(lane), static_cast<int>(bytes),
+                                           memoryOrder);
+        }
+      }
+      if (lds_waw_) {
+        // Two async loads can write LDS out of order even though they decrement
+        // ASYNCcnt in order (CDNA5 ISA 10.8).
+        const auto ldsWriteOrder =
+            memoryOrder == MemoryOrderClass::ASYNC_LOAD ? MemoryOrderClass::UNORDERED : memoryOrder;
+        for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
+          if (!(validLaneMask & (1ULL << lane))) {
+            continue;
+          }
+          const auto bytes = detector->ldsBytesInRange(ldsAddrs[lane], perLaneBytes, perLaneBytes);
+          if (bytes != 0) {
+            detector->validateWriteAfterWrite(static_cast<int>(ldsAddrs[lane]), waveId,
+                                              static_cast<int>(lane), static_cast<int>(bytes),
+                                              ldsWriteOrder);
+          }
         }
       }
       if (obligations.empty()) {
@@ -1621,7 +1596,7 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
     return;
   }
   const InstructionSnapshot &instruction = *current;
-  auto *rs = s->race_state;
+  auto *rs = s->race_state.get();
   auto *detector = rs->getDetector();
   const auto waveId = rs->getWaveId();
   // Tensor transfers from one wave complete on TENSORCNT in issue order (CDNA5
@@ -1652,16 +1627,22 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
   std::vector<LdsByteRange> ranges;
   ranges.reserve(issue.lds_ranges.size());
   for (const auto &range : issue.lds_ranges) {
-    ranges.push_back({.address = range.address, .bytes = range.bytes});
-    const auto bytes = detector->ldsBytesInRange(range.address, range.bytes, kByteGranularity);
+    const uint64_t bytes = detector->ldsBytesInRange(range.address, range.bytes, kByteGranularity);
     if (bytes == 0) {
       continue;
     }
+    ranges.push_back({.address = range.address, .bytes = static_cast<uint32_t>(bytes)});
     const int addr = static_cast<int>(range.address);
     if (issue.is_load) {
-      detector->validateWrite(addr, waveId, -1, static_cast<int>(bytes), ldsAccessOrder);
+      detector->validateWriteAfterRead(addr, waveId, -1, static_cast<int>(bytes), ldsAccessOrder);
     } else {
       detector->validateRead(addr, waveId, -1, static_cast<int>(bytes), ldsAccessOrder);
+    }
+  }
+  if (issue.is_load && lds_waw_) {
+    for (const auto &range : ranges) {
+      detector->validateWriteAfterWrite(static_cast<int>(range.address), waveId, -1,
+                                        static_cast<int>(range.bytes), ldsAccessOrder);
     }
   }
 
@@ -1684,7 +1665,7 @@ void RaceDetectorPlugin::onAmdgpuLdsBarrierArrived(
   using Source = amdgpu::LdsBarrierArrivalObservation::Source;
   auto *s = get_state(wf);
   assert(s && s->race_state);
-  auto *rs = s->race_state;
+  auto *rs = s->race_state.get();
   auto *detector = rs->getDetector();
   const auto waveId = rs->getWaveId();
   // The simulator reports a cell inside the wave's LDS allocation.
@@ -1814,16 +1795,15 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
   // Fixed-domain FLAT reserves both slots before reading its address.
   // Other FLAT requests reserve their slots at routing.
   if (inst.is_memory_op() && (inst.amdgpu_memory_addressing() != amdgpu::MemoryAddressing::Flat ||
-                              amdgpu::flat_issues_both_counter_domains(arch))) {
+                              amdgpu::flat_issues_both_counter_domains(arch, wf.exec()))) {
     const auto *info = inst.amdgpu_memory_issue_info();
     assert(info && "memory instruction reached the race detector without issue metadata");
     util::Result admitted = util::Result::success();
-    if (info && !ignored_memory_issue(inst, wf)) {
+    if (info && !omits_buffer_counter(inst, wf)) {
       if (!info->exec_masked || wf.exec() != 0 || arch_is_rdna(arch)) {
         admitted = s->race_state->prepareForMemoryIssue(*info);
       } else if (exec_zero_memory_issue_counts(arch)) {
-        admitted = s->race_state->prepareForMemoryIssue(
-            exec_zero_counted_obligations(*info, inst.mnemonic()));
+        admitted = s->race_state->prepareForMemoryIssue(info->for_exec_zero(arch, inst.mnemonic()));
       }
     }
     if (admitted.failed()) {

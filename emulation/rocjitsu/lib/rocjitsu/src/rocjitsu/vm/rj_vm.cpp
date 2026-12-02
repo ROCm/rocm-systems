@@ -9,6 +9,7 @@
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/memory_backing.h"
 #include "rocjitsu/kmd/linux/simulated_kfd.h"
+#include "rocjitsu/stats/statistics.h"
 #include "rocjitsu/vm/amdgpu/legacy_address_space.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/gpu_info.h"
@@ -37,6 +38,21 @@ RJ_DIAGNOSTIC_POP
 using namespace rocjitsu;
 
 namespace {
+
+void record_statistics_exit(rj_vm_t *vm, const simdojo::ExitStatus &exit) {
+  if (!vm->vm || !vm->vm->statistics())
+    return;
+  const auto &statistics = vm->vm->statistics();
+  statistics->value.mark_run_complete();
+  const bool orderly = exit.reason == simdojo::ExitReason::EXIT_REQUEST &&
+                       vm->statistics_orderly_stop.load(std::memory_order_acquire);
+  if (exit.code != 0 || (exit.reason != simdojo::ExitReason::COMPLETED && !orderly) ||
+      exit.cause == simdojo::ExitCause::MAX_TICKS ||
+      exit.cause == simdojo::ExitCause::ACTIVE_PRIMARY_STALL)
+    statistics->value.mark_incomplete();
+  for (uint32_t gpu = 0; gpu < vm->vm->num_socs(); ++gpu)
+    vm->vm->soc(gpu)->mark_statistics_incomplete_if_pending();
+}
 
 void shutdown_plugin_group(rj_vm_t *vm) {
   // Host API preconditions keep this outside the simulation-callback interval:
@@ -383,6 +399,9 @@ rj_status_t rj_vm_step(rj_vm_t *vm, int *active) {
   const SimulatedKfd::ScopedIngressCache ingress_cache;
   const amdgpu::GpuVmAccessBatchGuard::ScopedCache execution_cache;
   bool any_active = vm->engine->step();
+  if (!any_active) {
+    record_statistics_exit(vm, vm->engine->last_exit());
+  }
   if (vm->engine->exit_code() != 0) {
     return ROCJITSU_STATUS_ERROR;
   }
@@ -404,6 +423,7 @@ rj_status_t rj_vm_run(rj_vm_t *vm, uint64_t *ticks_executed) {
   const SimulatedKfd::ScopedIngressCache ingress_cache;
   const amdgpu::GpuVmAccessBatchGuard::ScopedCache execution_cache;
   auto exit = vm->engine->run();
+  record_statistics_exit(vm, exit);
 
   if (ticks_executed) {
     *ticks_executed = exit.tick;
@@ -415,10 +435,19 @@ rj_status_t rj_vm_run(rj_vm_t *vm, uint64_t *ticks_executed) {
   return (exit.code == 0) ? ROCJITSU_STATUS_SUCCESS : ROCJITSU_STATUS_ERROR;
 }
 
+void rocjitsu::request_vm_shutdown(rj_vm_t *vm, const char *reason) {
+  if (!vm || !vm->engine)
+    return;
+  vm->statistics_orderly_stop.store(true, std::memory_order_release);
+  vm->engine->request_exit(reason ? reason : "orderly shutdown");
+}
+
 void rj_vm_request_exit(rj_vm_t *vm, const char *reason) {
   if (!vm || !vm->engine) {
     return;
   }
+  if (vm->vm && vm->vm->statistics())
+    vm->vm->statistics()->value.mark_incomplete();
   vm->engine->request_exit(reason ? reason : "shutdown");
 }
 
