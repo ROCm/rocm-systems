@@ -24,19 +24,33 @@
 
 set -e
 
+# Arguments
 TEST_APP=$1
 ROCPROFV3=$2
-OUTPUT_DIR=$3
+OUTPUT_DIR=${3:-${PWD}}
 PC_SAMPLING_METHOD=$4
 PC_SAMPLING_UNIT=$5
 PC_SAMPLING_INTERVAL=$6
 PC_SAMPLING_SKIP_REGEX=${7:-}
 ATTACH_DURATION_MSEC=5000
 
+# The method is part of the output subdirectory, so validate it before cleanup.
+case "${PC_SAMPLING_METHOD}" in
+    host_trap | stochastic) ;;
+    *)
+        echo "Error: unknown PC sampling method '${PC_SAMPLING_METHOD}'"
+        exit 1
+        ;;
+esac
+
+# Set environment variables required for attachment
 export ROCP_TOOL_ATTACH=1
 
-rm -rf "${OUTPUT_DIR}"
-mkdir -p "${OUTPUT_DIR}"
+OUTPUT_SUBDIR="attachment-pc-sampling-${PC_SAMPLING_METHOD}-output"
+
+# Clean up any existing output
+rm -rf "${OUTPUT_DIR}/${OUTPUT_SUBDIR}"
+mkdir -p "${OUTPUT_DIR}/${OUTPUT_SUBDIR}"
 
 if [ -e /proc/sys/kernel/yama/ptrace_scope ]                             \
 && [ "$(cat /proc/sys/kernel/yama/ptrace_scope)" -ne 0 ]                 \
@@ -45,12 +59,12 @@ if [ -e /proc/sys/kernel/yama/ptrace_scope ]                             \
 && [[ $(getcap "$(readlink -f "$(which python3)")") != *"cap_sys_ptrace"* ]]
 then
     echo "This test is skipped. ptrace is not permitted."
-    touch "${OUTPUT_DIR}/skipped"
+    touch "${OUTPUT_DIR}/${OUTPUT_SUBDIR}/skipped"
     exit 0
 fi
 
 APP_PID=""
-APP_LOG="${OUTPUT_DIR}/target.log"
+APP_LOG="${OUTPUT_DIR}/${OUTPUT_SUBDIR}/target.log"
 cleanup() {
     if [ -n "${APP_PID}" ] && kill -0 "${APP_PID}" 2>/dev/null; then
         kill -2 "${APP_PID}" 2>/dev/null || true
@@ -88,13 +102,14 @@ ROCPROFILER_ATTACH_TEST_DELAY_MSEC=1 \
 APP_PID=$!
 wait_for_attach_ready "${APP_PID}"
 
-ROCPROFV3_LOG="${OUTPUT_DIR}/rocprofv3.log"
+ROCPROFV3_LOG="${OUTPUT_DIR}/${OUTPUT_SUBDIR}/rocprofv3.log"
 set +e
-LD_PRELOAD=${ROCPROF_PRELOAD} "${ROCPROFV3}" --attach "${APP_PID}" \
+LD_PRELOAD="${ROCPROF_PRELOAD:-}" "${ROCPROFV3}" --attach "${APP_PID}" \
     --attach-duration-msec "${ATTACH_DURATION_MSEC}" --attach-sync-output --kernel-trace \
     --pc-sampling-beta-enabled --pc-sampling-method "${PC_SAMPLING_METHOD}" \
     --pc-sampling-unit "${PC_SAMPLING_UNIT}" --pc-sampling-interval "${PC_SAMPLING_INTERVAL}" \
-    --output-format json -d "${OUTPUT_DIR}" -o out >"${ROCPROFV3_LOG}" 2>&1
+    --output-format json -d "${OUTPUT_DIR}/${OUTPUT_SUBDIR}" -o out \
+    >"${ROCPROFV3_LOG}" 2>&1
 ROCPROFV3_STATUS=$?
 set -e
 cat "${ROCPROFV3_LOG}"
@@ -103,7 +118,7 @@ if [ -n "${PC_SAMPLING_SKIP_REGEX}" ] \
 && grep -Eq -- "${PC_SAMPLING_SKIP_REGEX}" "${ROCPROFV3_LOG}" "${APP_LOG}"
 then
     echo "This test is skipped. PC sampling is unavailable."
-    touch "${OUTPUT_DIR}/skipped"
+    touch "${OUTPUT_DIR}/${OUTPUT_SUBDIR}/skipped"
     exit 0
 fi
 
@@ -122,7 +137,7 @@ APP_PID=""
 cat "${APP_LOG}"
 trap - EXIT
 
-if [ ! -s "${OUTPUT_DIR}/out_results.json" ]; then
+if [ ! -s "${OUTPUT_DIR}/${OUTPUT_SUBDIR}/out_results.json" ]; then
     echo "PC-sampling attachment did not produce a nonempty JSON result"
     exit 1
 fi
