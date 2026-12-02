@@ -28,6 +28,7 @@
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
+#include "util/diagnostic.h"
 #include "util/result.h"
 #include "util/simd.h"
 #include "util/simd_test_hooks.h"
@@ -3234,6 +3235,8 @@ TEST_F(LdsBarrierCellRaceTest, ArriveAfterATensorArrivalIsNotARace) {
     EXPECT_FALSE(tensor_load(0, {{.address = kTile, .bytes = 16}}));
     EXPECT_FALSE(arrived(0, Source::TensorDma, kCell, /*completes=*/false));
     EXPECT_FALSE(arrive(1, source, kCell, /*completes=*/true));
+    // The next iteration reuses the same tensor destination.
+    wait_tensorcnt(0, 0);
   }
 }
 
