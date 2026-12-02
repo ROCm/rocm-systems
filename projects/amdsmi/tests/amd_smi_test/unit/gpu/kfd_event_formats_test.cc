@@ -642,7 +642,12 @@ void ExpectEvtMessage(const char* what, uint32_t event, const KfdPayload& payloa
   std::vector<amdsmi_evt_notification_data_t> data;
   ASSERT_EQ(GetEvents(kBufferSize, &data, &num_elem, AMDSMI_STATUS_SUCCESS), AMDSMI_STATUS_SUCCESS);
   ASSERT_EQ(num_elem, 1u);
-  EXPECT_EQ(data[0].event, static_cast<amdsmi_evt_notification_type_t>(event));
+  // An unknown event number is reported as it came, so it is no valid event type. Copy the bytes:
+  // loading it as the enum is undefined behavior, which UBSan reports.
+  static_assert(sizeof(amdsmi_evt_notification_type_t) == sizeof(uint32_t), "read as a uint32_t");
+  uint32_t reported_event = 0;
+  std::memcpy(&reported_event, &data[0].event, sizeof(reported_event));
+  EXPECT_EQ(reported_event, event);
   EXPECT_EQ(data[0].processor_handle, gpu.handle());
   const std::string actual = data[0].message;
   if (IsVerbose()) {
