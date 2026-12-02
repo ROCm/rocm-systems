@@ -109,12 +109,16 @@ inline hipError_t ihipGraphAddNode(hip::GraphNode* graphNode, hip::Graph* graph,
   return hipSuccess;
 }
 
-hipError_t ihipGraphAddKernelNode(
-    hip::GraphNode** pGraphNode, hip::Graph* graph, hip::GraphNode* const* pDependencies,
-    size_t numDependencies, const hipKernelNodeParams* pNodeParams,
-    const ihipExtKernelEvents* pNodeEvents = nullptr, bool capture = true, int coopKernel = 0,
-    int devId = -1, int globalWorkSizeX_remainder = 0, int globalWorkSizeY_remainder = 0,
-    int globalWorkSizeZ_remainder = 0, dim3 clusterDim = {0, 0, 0}, uint32_t launchFlags = 0) {
+hipError_t ihipGraphAddKernelNode(hip::GraphNode** pGraphNode, hip::Graph* graph,
+                                  hip::GraphNode* const* pDependencies, size_t numDependencies,
+                                  const hipKernelNodeParams* pNodeParams,
+                                  const ihipExtKernelEvents* pNodeEvents = nullptr,
+                                  bool capture = true, int coopKernel = 0, int devId = -1,
+                                  int globalWorkSizeX_remainder = 0,
+                                  int globalWorkSizeY_remainder = 0,
+                                  int globalWorkSizeZ_remainder = 0,
+                                  dim3 clusterDim = {0, 0, 0},
+                                  uint32_t launchFlags = 0) {
   if (!hip::Graph::isGraphValid(graph)) {
     return hipErrorInvalidValue;
   }
@@ -133,46 +137,27 @@ hipError_t ihipGraphAddKernelNode(
       status != hipSuccess) {
     return status;
   }
-  amd::HIPLaunchParams launch_params(pNodeParams->gridDim.x, pNodeParams->gridDim.y,
-                                     pNodeParams->gridDim.z, pNodeParams->blockDim.x,
-                                     pNodeParams->blockDim.y, pNodeParams->blockDim.z,
-                                     pNodeParams->sharedMemBytes, *device, globalWorkSizeX_remainder,
-                                     globalWorkSizeY_remainder, globalWorkSizeZ_remainder,
-                                     clusterDim.x, clusterDim.y, clusterDim.z);
-  if (!launch_params.IsValidConfig()) {
-    return hipErrorInvalidConfiguration;
-  }
-  hipError_t status = ihipLaunchKernel_validate(func, launch_params, pNodeParams->kernelParams,
-                                                pNodeParams->extra, deviceId, coopKernel);
-  if (hipSuccess != status) {
-    return status;
-  }
+  const LaunchConfig config = MakeLaunchConfigFromGrid(
+      pNodeParams->gridDim, pNodeParams->blockDim, pNodeParams->sharedMemBytes, *device, clusterDim,
+      dim3(globalWorkSizeX_remainder, globalWorkSizeY_remainder, globalWorkSizeZ_remainder),
+      clusterDimsSpecified);
+  IHIP_RETURN_ONFAIL(config.Status(kUnlaunchableConfigRules));
+  IHIP_RETURN_ONFAIL(ihipLaunchKernel_validate(func, config, pNodeParams->kernelParams,
+                                               pNodeParams->extra, deviceId, coopKernel));
 
-  size_t globalWorkSizeX = static_cast<size_t>(pNodeParams->gridDim.x) * pNodeParams->blockDim.x +
-      globalWorkSizeX_remainder;
-  size_t globalWorkSizeY = static_cast<size_t>(pNodeParams->gridDim.y) * pNodeParams->blockDim.y +
-      globalWorkSizeY_remainder;
-  size_t globalWorkSizeZ = static_cast<size_t>(pNodeParams->gridDim.z) * pNodeParams->blockDim.z +
-      globalWorkSizeZ_remainder;
-  if (globalWorkSizeX > std::numeric_limits<uint32_t>::max() ||
-      globalWorkSizeY > std::numeric_limits<uint32_t>::max() ||
-      globalWorkSizeZ > std::numeric_limits<uint32_t>::max()) {
-    return hipErrorInvalidConfiguration;
-  }
-
+  // The grid * block + remainder overflow check is kGridOverflow, already ruled out above.
   auto* kernelNode =
       new hip::GraphKernelNode(pNodeParams, pNodeEvents, coopKernel, globalWorkSizeX_remainder,
                                globalWorkSizeY_remainder, globalWorkSizeZ_remainder, clusterDim,
                                clusterDimsSpecified, launchFlags);
-  status = kernelNode->GetParamCopyStatus();
+  const hipError_t status = kernelNode->GetParamCopyStatus();
   if (status != hipSuccess) {
     delete kernelNode;
     *pGraphNode = nullptr;
     return status;
   }
   *pGraphNode = kernelNode;
-  status = ihipGraphAddNode(*pGraphNode, graph, pDependencies, numDependencies, capture, deviceId);
-  return status;
+  return ihipGraphAddNode(*pGraphNode, graph, pDependencies, numDependencies, capture, deviceId);
 }
 
 hipError_t ihipGraphAddMemcpyNode(hip::GraphNode** pGraphNode, hip::Graph* graph,
@@ -3598,10 +3583,6 @@ hipError_t hipGraphAddExternalSemaphoresSignalNode(
     size_t numDependencies, const hipExternalSemaphoreSignalNodeParams* nodeParams) {
   HIP_INIT_API(hipGraphAddExternalSemaphoresSignalNode, pGraphNode, graph, pDependencies,
                numDependencies, nodeParams);
-  if (pGraphNode == nullptr || graph == nullptr ||
-      (numDependencies > 0 && pDependencies == nullptr) || nodeParams == nullptr) {
-    HIP_RETURN(hipErrorInvalidValue);
-  }
   hip::GraphNode* node = new hip::hipGraphExternalSemSignalNode(nodeParams);
   hipError_t status =
       ihipGraphAddNode(node, reinterpret_cast<hip::Graph*>(graph),
