@@ -3177,6 +3177,15 @@ TEST_F(LdsBarrierCellRaceTest, PollingACellAfterTheWavesOwnAsyncArriveIsNotARace
   EXPECT_FALSE(poll(0));
 }
 
+TEST_F(LdsBarrierCellRaceTest, AsyncLoadToTheCellIsOrderedOnlyWithItsOwnWavesAsyncArrive) {
+  ASSERT_FALSE(arrive(0, Source::AsyncDsAtomic, kCell));
+  EXPECT_FALSE(async_load(0, kCell));
+
+  constexpr uint32_t other_cell = kCell + 16;
+  ASSERT_FALSE(arrive(0, Source::AsyncDsAtomic, other_cell));
+  EXPECT_TRUE(async_load(1, other_cell));
+}
+
 // A plain store to the cell is ordinary LDS data. A tensor transfer's arrival
 // at a cell another wave stores to, with no barrier between them, races with
 // the store in either order: the store can erase the arrival. The arrival has

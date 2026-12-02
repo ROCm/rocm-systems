@@ -1441,11 +1441,6 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
         }
       }
       uint32_t ldsAddrs[64];
-      // Async loads can write LDS out of order even though they decrement
-      // ASYNCcnt in order (CDNA5 ISA 10.8). Keep the event's completion class
-      // for partial waits, but do not use it to order these writes.
-      const auto ldsWriteOrder =
-          memoryOrder == MemoryOrderClass::ASYNC_LOAD ? MemoryOrderClass::UNORDERED : memoryOrder;
       const uint64_t validLaneMask = amdgpu::lds_destination_write_mask(d, wf.cu().arch());
       for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
         ldsAddrs[lane] =
@@ -1460,12 +1455,18 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
         }
         const auto bytes = detector->ldsBytesInRange(ldsAddrs[lane], perLaneBytes, perLaneBytes);
         if (bytes != 0) {
+          // An async barrier arrival, tracked as a read of its cell, stays in
+          // order with the same wave's async loads to LDS (CDNA5 ISA 11.2.2).
           detector->validateWriteAfterRead(static_cast<int>(ldsAddrs[lane]), waveId,
                                            static_cast<int>(lane), static_cast<int>(bytes),
-                                           ldsWriteOrder);
+                                           memoryOrder);
         }
       }
       if (lds_waw_) {
+        // Two async loads can write LDS out of order even though they decrement
+        // ASYNCcnt in order (CDNA5 ISA 10.8).
+        const auto ldsWriteOrder =
+            memoryOrder == MemoryOrderClass::ASYNC_LOAD ? MemoryOrderClass::UNORDERED : memoryOrder;
         for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
           if (!(validLaneMask & (1ULL << lane))) {
             continue;

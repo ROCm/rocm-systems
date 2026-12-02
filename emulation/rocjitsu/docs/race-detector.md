@@ -563,12 +563,13 @@ clock as barriers:
   arriving wave has read. For the same wave, a DS store needs no wait before the
   wave's `ds_atomic_barrier_arrive_rtn_b64`, which stays in order with it, and
   a `s_wait_dscnt` before its `ds_atomic_async_barrier_arrive_b64` or before a
-  tensor transfer that arrives at the cell. A tensor transfer's arrival lasts
-  as long as the transfer: a plain store to the cell after the transfer issues
-  races with the arrival until the transfer is ordered before the store, by the
-  transfer's wave waiting on TENSORcnt and, for another wave, a barrier, or by
-  the storing wave reading the cell once the phase completes. The arrival
-  shares the transfer's one TENSORcnt slot.
+  tensor transfer that arrives at the cell. An async load to the cell stays in
+  order with the same wave's `ds_atomic_async_barrier_arrive_b64` (11.2.2).
+  A tensor transfer's arrival lasts as long as the transfer: a plain store to
+  the cell after the transfer issues races with the arrival until the transfer
+  is ordered before the store, by the transfer's wave waiting on TENSORcnt and,
+  for another wave, a barrier, or by the storing wave reading the cell once the
+  phase completes. The arrival shares the transfer's one TENSORcnt slot.
 
 ```asm
 ; wave 0                                 ; wave 1
