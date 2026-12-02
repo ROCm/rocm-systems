@@ -34,6 +34,9 @@ THE SOFTWARE.
 #include <functional>
 #include <condition_variable>
 #include <queue>
+#include <cctype>
+#include <set>
+#include <sstream>
 #if __cplusplus >= 201703L && __has_include(<filesystem>)
     #include <filesystem>
     namespace fs = std::filesystem;
@@ -43,6 +46,10 @@ THE SOFTWARE.
 #endif
 #include <chrono>
 #include "rocjpeg/rocjpeg.h"
+// A sample that links FFmpeg's libavutil and finds md5.h builds with ENABLE_MD5=1 to support the -md5 and -md5_check options.
+#if defined(ENABLE_MD5) && ENABLE_MD5
+    #include "md5.h"
+#endif
 
 #define CHECK_ROCJPEG(call) {                                             \
     RocJpegStatus rocjpeg_status = (call);                                \
@@ -85,15 +92,19 @@ public:
      * @param crop The crop rectangle.
      * @param argc The number of command line arguments.
      * @param argv The command line arguments.
+     * @param generate_md5 Flag indicating whether to compute the MD5 digest of each decoded image (-md5 or -md5_check),
+     *                     or nullptr if the sample does not support the MD5 options.
+     * @param md5_check_path The reference MD5 file, or directory of reference MD5 files, to compare the digests to (-md5_check).
      */
     static void ParseCommandLine(std::string &input_path, std::string &output_file_path, bool &save_images, int &device_id,
-                                 RocJpegBackend &rocjpeg_backend, RocJpegDecodeParams &decode_params, int *num_threads, int *batch_size, int argc, char *argv[], int *num_iterations = nullptr) {
+                                 RocJpegBackend &rocjpeg_backend, RocJpegDecodeParams &decode_params, int *num_threads, int *batch_size, int argc, char *argv[], int *num_iterations = nullptr,
+                                 bool *generate_md5 = nullptr, std::string *md5_check_path = nullptr) {
         if(argc <= 1) {
-            ShowHelpAndExit("", num_threads != nullptr, batch_size != nullptr, num_iterations != nullptr);
+            ShowHelpAndExit("", num_threads != nullptr, batch_size != nullptr, num_iterations != nullptr, generate_md5 != nullptr);
         }
         for (int i = 1; i < argc; i++) {
             if (!strcmp(argv[i], "-h")) {
-                ShowHelpAndExit("", num_threads != nullptr, batch_size != nullptr, num_iterations != nullptr);
+                ShowHelpAndExit("", num_threads != nullptr, batch_size != nullptr, num_iterations != nullptr, generate_md5 != nullptr);
             }
             if (!strcmp(argv[i], "-i")) {
                 if (++i == argc) {
@@ -186,8 +197,30 @@ public:
                 }
                 continue;
             }
-            ShowHelpAndExit(argv[i], num_threads != nullptr, batch_size != nullptr, num_iterations != nullptr);
+            if (!strcmp(argv[i], "-md5") && generate_md5 != nullptr) {
+                *generate_md5 = true;
+                continue;
+            }
+            if (!strcmp(argv[i], "-md5_check") && generate_md5 != nullptr && md5_check_path != nullptr) {
+                if (++i == argc || argv[i][0] == '\0') {
+                    // Exit with an error, not with the help, so that a check without a reference cannot pass.
+                    std::cerr << "ERROR: -md5_check needs the path of a reference MD5 file or directory" << std::endl;
+                    exit(1);
+                }
+                *generate_md5 = true;
+                *md5_check_path = argv[i];
+                continue;
+            }
+            ShowHelpAndExit(argv[i], num_threads != nullptr, batch_size != nullptr, num_iterations != nullptr, generate_md5 != nullptr);
         }
+#if !(defined(ENABLE_MD5) && ENABLE_MD5)
+        // Fail rather than run without the requested MD5 check.
+        if (generate_md5 != nullptr && *generate_md5) {
+            std::cerr << "ERROR: this build of the sample does not support -md5 and -md5_check; they need the FFmpeg development libraries "
+                         "and share/rocjpeg/test/utils/md5.h when the sample is built" << std::endl;
+            exit(1);
+        }
+#endif
     }
 
     /**
@@ -502,32 +535,22 @@ public:
     }
 
     /**
-     * @brief Saves the image.
+     * @brief Gets the dimensions of the channels of a decoded image, without the pitch padding.
      *
-     * This function saves the image to the specified output file name based on the output image, image width,
-     * image height, chroma subsampling, and output format.
+     * These are the rows that SaveImage writes to a file and that GetImageMd5 covers, channel after channel.
      *
-     * @param output_file_name The output file name.
-     * @param output_image The output image.
+     * @param output_format The output format.
+     * @param subsampling The chroma subsampling.
      * @param img_width The image width.
      * @param img_height The image height.
-     * @param subsampling The chroma subsampling.
-     * @param output_format The output format.
+     * @param widths The array to store the width in bytes of each channel, 0 for an unused channel.
+     * @param heights The array to store the height of each channel, 0 for an unused channel.
+     * @return True if successful, false for an unknown output format or chroma subsampling.
      */
-    void SaveImage(std::string output_file_name, RocJpegImage *output_image, uint32_t img_width, uint32_t img_height,
-                   RocJpegChromaSubsampling subsampling, RocJpegOutputFormat output_format) {
-        uint8_t *hst_ptr = nullptr;
-        FILE *fp;
-        hipError_t hip_status = hipSuccess;
-
-        if (output_image == nullptr || output_image->channel[0] == nullptr || output_image->pitch[0] == 0) {
-            return;
-        }
-
-        uint32_t widths[ROCJPEG_MAX_COMPONENT] = {};
-        uint32_t heights[ROCJPEG_MAX_COMPONENT] = {};
-        uint32_t aliged_heights[ROCJPEG_MAX_COMPONENT] = {};
-
+    static bool GetOutputPlaneDims(RocJpegOutputFormat output_format, RocJpegChromaSubsampling subsampling, uint32_t img_width, uint32_t img_height,
+                                   uint32_t *widths, uint32_t *heights) {
+        std::fill_n(widths, ROCJPEG_MAX_COMPONENT, 0u);
+        std::fill_n(heights, ROCJPEG_MAX_COMPONENT, 0u);
         switch (output_format) {
             case ROCJPEG_OUTPUT_NATIVE:
                 switch (subsampling) {
@@ -555,7 +578,7 @@ public:
                         break;
                     default:
                         std::cout << "Unknown chroma subsampling!" << std::endl;
-                        return;
+                        return false;
                 }
                 break;
             case ROCJPEG_OUTPUT_YUV_PLANAR:
@@ -588,7 +611,7 @@ public:
                         break;
                     default:
                         std::cout << "Unknown chroma subsampling!" << std::endl;
-                        return;
+                        return false;
                 }
                 break;
             case ROCJPEG_OUTPUT_Y:
@@ -605,7 +628,40 @@ public:
                 break;
             default:
                 std::cout << "Unknown output format!" << std::endl;
-                return;
+                return false;
+        }
+        return true;
+    }
+
+    /**
+     * @brief Saves the image.
+     *
+     * This function saves the image to the specified output file name based on the output image, image width,
+     * image height, chroma subsampling, and output format.
+     *
+     * @param output_file_name The output file name.
+     * @param output_image The output image.
+     * @param img_width The image width.
+     * @param img_height The image height.
+     * @param subsampling The chroma subsampling.
+     * @param output_format The output format.
+     */
+    void SaveImage(std::string output_file_name, RocJpegImage *output_image, uint32_t img_width, uint32_t img_height,
+                   RocJpegChromaSubsampling subsampling, RocJpegOutputFormat output_format) {
+        uint8_t *hst_ptr = nullptr;
+        FILE *fp;
+        hipError_t hip_status = hipSuccess;
+
+        if (output_image == nullptr || output_image->channel[0] == nullptr || output_image->pitch[0] == 0) {
+            return;
+        }
+
+        uint32_t widths[ROCJPEG_MAX_COMPONENT] = {};
+        uint32_t heights[ROCJPEG_MAX_COMPONENT] = {};
+        uint32_t aliged_heights[ROCJPEG_MAX_COMPONENT] = {};
+
+        if (!GetOutputPlaneDims(output_format, subsampling, img_width, img_height, widths, heights)) {
+            return;
         }
 
         aliged_heights[0] = align(heights[0], mem_alignment);
@@ -671,6 +727,107 @@ public:
         }
     }
 
+    /**
+     * @brief Gets the name of an output format, as the -fmt option takes it.
+     *
+     * @param output_format The output format.
+     * @return The name of the output format.
+     */
+    static std::string GetOutputFormatName(RocJpegOutputFormat output_format) {
+        switch (output_format) {
+            case ROCJPEG_OUTPUT_NATIVE:
+                return "native";
+            case ROCJPEG_OUTPUT_YUV_PLANAR:
+                return "yuv_planar";
+            case ROCJPEG_OUTPUT_Y:
+                return "y";
+            case ROCJPEG_OUTPUT_RGB:
+                return "rgb";
+            case ROCJPEG_OUTPUT_RGB_PLANAR:
+                return "rgb_planar";
+            default:
+                return "unknown";
+        }
+    }
+
+    /**
+     * @brief Computes the MD5 digest of a decoded image.
+     *
+     * The digest covers the bytes that SaveImage writes for the image: the rows of each channel without the pitch
+     * padding, channel after channel. So it equals the MD5 checksum of the file that the -o option writes for the image.
+     * The sample must be built with MD5 support (ENABLE_MD5=1); otherwise this function fails.
+     *
+     * @param output_image The output image.
+     * @param img_width The image width.
+     * @param img_height The image height.
+     * @param subsampling The chroma subsampling.
+     * @param output_format The output format.
+     * @param md5_digest The string to store the digest in, as 32 lowercase hexadecimal digits.
+     * @return True if successful, false otherwise.
+     */
+    static bool GetImageMd5(const RocJpegImage *output_image, uint32_t img_width, uint32_t img_height, RocJpegChromaSubsampling subsampling,
+                            RocJpegOutputFormat output_format, std::string &md5_digest) {
+#if defined(ENABLE_MD5) && ENABLE_MD5
+        uint32_t widths[ROCJPEG_MAX_COMPONENT] = {};
+        uint32_t heights[ROCJPEG_MAX_COMPONENT] = {};
+        if (output_image == nullptr || !GetOutputPlaneDims(output_format, subsampling, img_width, img_height, widths, heights)) {
+            return false;
+        }
+        MD5Generator md5_generator;
+        if (!md5_generator.InitMd5()) {
+            return false;
+        }
+        std::vector<uint8_t> hst_buf;
+        for (int i = 0; i < ROCJPEG_MAX_COMPONENT; i++) {
+            if (widths[i] == 0 || heights[i] == 0) {
+                continue;
+            }
+            if (output_image->channel[i] == nullptr || output_image->pitch[i] < widths[i]) {
+                std::cerr << "ERROR: channel " << i << " of the output image is missing or its pitch is less than its width" << std::endl;
+                return false;
+            }
+            hst_buf.resize(static_cast<size_t>(widths[i]) * heights[i]);
+            hipError_t hip_status = hipMemcpy2D(hst_buf.data(), widths[i], output_image->channel[i], output_image->pitch[i],
+                                                widths[i], heights[i], hipMemcpyDeviceToHost);
+            if (hip_status != hipSuccess) {
+                std::cerr << "ERROR: hipMemcpy2D failed! (" << hipGetErrorName(hip_status) << ")" << std::endl;
+                return false;
+            }
+            md5_generator.UpdateMd5ForHostBuffer(hst_buf.data(), hst_buf.size());
+        }
+        uint8_t *digest;
+        md5_generator.FinalizeMd5(&digest);
+        std::ostringstream digest_str;
+        for (int i = 0; i < 16; i++) {
+            digest_str << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(digest[i]);
+        }
+        md5_digest = digest_str.str();
+        return true;
+#else
+        std::cerr << "ERROR: this build of the sample does not support MD5 digests; they need the FFmpeg development libraries "
+                     "and share/rocjpeg/test/utils/md5.h when the sample is built" << std::endl;
+        return false;
+#endif
+    }
+
+    /**
+     * @brief Clears the channels of an output image.
+     *
+     * Before an MD5 check, a sample clears its reused output buffers, so that an image whose output is not written
+     * cannot match with the data of an image decoded earlier into the same buffers.
+     *
+     * @param output_image The output image.
+     * @param num_channels The number of channels.
+     * @param channel_sizes The size in bytes of each channel.
+     */
+    static void ClearOutputImage(RocJpegImage *output_image, uint32_t num_channels, const uint32_t *channel_sizes) {
+        for (uint32_t i = 0; i < num_channels; i++) {
+            CHECK_HIP(hipMemset(output_image->channel[i], 0, channel_sizes[i]));
+        }
+        // Wait for the clears, so that they complete before the decode writes the image, whatever stream it uses.
+        CHECK_HIP(hipStreamSynchronize(nullptr));
+    }
+
 private:
     static const int mem_alignment = 16;
     /**
@@ -681,7 +838,7 @@ private:
      * @param option The option to display in the help message (optional).
      * @param show_threads Flag indicating whether to show the number of threads in the help message.
      */
-    static void ShowHelpAndExit(const char *option = nullptr, bool show_threads = false, bool show_batch_size = false, bool show_iterations = false) {
+    static void ShowHelpAndExit(const char *option = nullptr, bool show_threads = false, bool show_batch_size = false, bool show_iterations = false, bool show_md5 = false) {
         std::cout  << "Options:\n"
         "-i     [input path] - input path to a single JPEG image or a directory containing JPEG images - [required]\n"
         "-be    [backend] - select rocJPEG backend (0 for hardware-accelerated JPEG decoding using VCN,\n"
@@ -699,6 +856,12 @@ private:
         if (show_iterations) {
             std::cout << "-n     [iterations] - number of decode iterations per image - [optional - default: 1]\n";
         }
+        if (show_md5) {
+            std::cout << "-md5   - generate the MD5 digest of each decoded image; needs FFmpeg - [optional]\n"
+            "-md5_check [MD5 path] - generate the MD5 digest of each decoded image and compare it to the reference digest in an MD5 file; needs FFmpeg.\n"
+            "                        [MD5 path] is the MD5 file of a single input image, or a directory with an MD5 file for each image\n"
+            "                        named <image name>_<output format>.md5, for example mug_420_native.md5 for mug_420.jpg - [optional]\n";
+        }
         exit(0);
     }
     /**
@@ -713,6 +876,162 @@ private:
     static inline int align(int value, int alignment) {
         return (value + alignment - 1) & ~(alignment - 1);
     }
+};
+
+/**
+ * @class RocJpegMd5Checker
+ * @brief Generates the MD5 digests of decoded images for the -md5 and -md5_check options and compares them to reference digests.
+ *
+ * With -md5_check, the reference digest of an image is read from the -md5_check path or, if the path is a directory, from the
+ * file in it named <image name>_<output format>.md5, where <image name> is the JPEG file name without its extension, as in
+ * the name of the -o output file, and <output format> is the -fmt name of the output format, for example mug_420_native.md5
+ * for mug_420.jpg. The file holds the
+ * digest as 32 hexadecimal digits at the start of its first line, as md5sum writes it. CheckImage can be called from several
+ * threads.
+ */
+class RocJpegMd5Checker {
+public:
+    /**
+     * @brief Constructs the checker.
+     *
+     * @param md5_check_path The reference MD5 file or directory of reference MD5 files (-md5_check), or an empty string
+     *                       to only print the digests (-md5).
+     */
+    explicit RocJpegMd5Checker(const std::string &md5_check_path) : md5_check_path_(md5_check_path) {}
+
+    /**
+     * @brief Generates and prints the MD5 digest of a decoded image and, with -md5_check, compares it to its reference digest.
+     *
+     * The image fails the check if its digest cannot be generated or, with -md5_check, if its reference digest cannot be
+     * read or differs from its digest. Finish reports the result of the check.
+     *
+     * @param output_image The output image.
+     * @param img_width The image width.
+     * @param img_height The image height.
+     * @param subsampling The chroma subsampling.
+     * @param output_format The output format.
+     * @param image_file_path The path of the JPEG file.
+     */
+    void CheckImage(const RocJpegImage *output_image, uint32_t img_width, uint32_t img_height, RocJpegChromaSubsampling subsampling,
+                    RocJpegOutputFormat output_format, const std::string &image_file_path) {
+        // Name the image as the samples name its -o output file: its file name is the path after the last '/' or '\',
+        // and its name is the file name without its extension.
+        const std::string image_file_name = image_file_path.substr(image_file_path.find_last_of("/\\") + 1);
+        const std::string image_name = image_file_name.substr(0, image_file_name.find_last_of('.'));
+        std::string md5_digest;
+        bool passed = RocJpegUtils::GetImageMd5(output_image, img_width, img_height, subsampling, output_format, md5_digest);
+        // Print the messages of an image at once, so that the output of other threads cannot split them.
+        std::ostringstream messages;
+        std::ostringstream errors;
+        std::string ref_md5_file_name;
+        if (!passed) {
+            errors << "ERROR: Failed to generate the MD5 digest of the decoded image: " << image_file_name << std::endl;
+        } else {
+            messages << "MD5 message digest: " << md5_digest << "  " << image_file_name << std::endl;
+            if (!md5_check_path_.empty()) {
+                std::string ref_md5_file_path = md5_check_path_;
+                if (fs::is_directory(md5_check_path_)) {
+                    ref_md5_file_name = image_name + "_" + RocJpegUtils::GetOutputFormatName(output_format) + ".md5";
+                    ref_md5_file_path = (fs::path(md5_check_path_) / ref_md5_file_name).string();
+                }
+                std::string ref_md5_digest;
+                if (!ReadReferenceMd5(ref_md5_file_path, ref_md5_digest, errors)) {
+                    passed = false;
+                } else if (md5_digest == ref_md5_digest) {
+                    messages << "MD5 digest matches the reference MD5 digest: " << ref_md5_digest << std::endl;
+                } else {
+                    messages << "MD5 digest does not match the reference MD5 digest: " << ref_md5_digest << " in " << ref_md5_file_path << std::endl;
+                    passed = false;
+                }
+            }
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::cout << messages.str() << std::flush;
+        std::cerr << errors.str() << std::flush;
+        if (passed) {
+            num_passed_++;
+        } else {
+            num_failed_++;
+        }
+        if (!ref_md5_file_name.empty()) {
+            checked_ref_md5_file_names_.insert(ref_md5_file_name);
+        }
+    }
+
+    /**
+     * @brief Prints the result of the MD5 check and returns whether it passed.
+     *
+     * The check fails if the digest of an image cannot be generated. With -md5_check, it also fails if an image fails its
+     * check, if an image was skipped, or if no image was checked, and, for a directory of images and a directory of reference
+     * MD5 files, if a reference MD5 file for the output format was not checked, for example because its image is missing.
+     *
+     * @param num_skipped_images The number of images that were skipped instead of decoded.
+     * @param is_dir Whether the input path is a directory of images.
+     * @param output_format The output format.
+     * @return True if the check passed, false otherwise.
+     */
+    bool Finish(uint64_t num_skipped_images, bool is_dir, RocJpegOutputFormat output_format) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (md5_check_path_.empty()) {
+            if (num_failed_ != 0) {
+                std::cerr << "ERROR: The MD5 digests of " << num_failed_ << " decoded images could not be generated" << std::endl;
+            }
+            return num_failed_ == 0;
+        }
+        uint64_t num_unchecked_ref_md5_files = 0;
+        if (is_dir && fs::is_directory(md5_check_path_)) {
+            const std::string suffix = "_" + RocJpegUtils::GetOutputFormatName(output_format) + ".md5";
+            for (const auto &entry : fs::directory_iterator(md5_check_path_)) {
+                const std::string file_name = entry.path().filename().string();
+                if (fs::is_regular_file(entry) && file_name.size() > suffix.size() &&
+                    file_name.compare(file_name.size() - suffix.size(), suffix.size(), suffix) == 0 &&
+                    checked_ref_md5_file_names_.count(file_name) == 0) {
+                    num_unchecked_ref_md5_files++;
+                }
+            }
+        }
+        bool passed = num_failed_ == 0 && num_passed_ != 0 && num_skipped_images == 0 && num_unchecked_ref_md5_files == 0;
+        std::cout << "MD5 check " << (passed ? "passed" : "failed") << ": " << num_passed_ << " of " << num_passed_ + num_failed_
+                  << " decoded images match the reference MD5 digests" << std::endl;
+        if (num_skipped_images != 0) {
+            std::cout << "MD5 check: " << num_skipped_images << " skipped images were not checked" << std::endl;
+        }
+        if (num_unchecked_ref_md5_files != 0) {
+            std::cout << "MD5 check: " << num_unchecked_ref_md5_files << " reference MD5 files in " << md5_check_path_
+                      << " were not checked" << std::endl;
+        }
+        return passed;
+    }
+
+private:
+    /**
+     * @brief Reads a reference MD5 digest: 32 hexadecimal digits at the start of the first line of a file.
+     *
+     * @param ref_md5_file_path The reference MD5 file.
+     * @param ref_md5_digest The string to store the digest in, in lowercase.
+     * @param errors The stream to write an error message to.
+     * @return True if successful, false otherwise.
+     */
+    static bool ReadReferenceMd5(const std::string &ref_md5_file_path, std::string &ref_md5_digest, std::ostream &errors) {
+        std::ifstream ref_md5_file(ref_md5_file_path);
+        if (!ref_md5_file.is_open() || !std::getline(ref_md5_file, ref_md5_digest)) {
+            errors << "ERROR: Cannot read the reference MD5 file: " << ref_md5_file_path << std::endl;
+            return false;
+        }
+        ref_md5_digest = ref_md5_digest.substr(0, 32);
+        std::transform(ref_md5_digest.begin(), ref_md5_digest.end(), ref_md5_digest.begin(), [](unsigned char c) { return std::tolower(c); });
+        if (ref_md5_digest.size() != 32 || !std::all_of(ref_md5_digest.begin(), ref_md5_digest.end(), [](unsigned char c) { return std::isxdigit(c); })) {
+            errors << "ERROR: The reference MD5 file does not start with a 32-digit hexadecimal MD5 digest: " << ref_md5_file_path << std::endl;
+            return false;
+        }
+        return true;
+    }
+
+    std::string md5_check_path_;
+    std::mutex mutex_;
+    uint64_t num_passed_ = 0;
+    uint64_t num_failed_ = 0;
+    std::set<std::string> checked_ref_md5_file_names_;
 };
 
 class ThreadPool {

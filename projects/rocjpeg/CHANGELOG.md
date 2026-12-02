@@ -11,6 +11,8 @@ Documentation for rocJPEG is available at
 * Added the `-iter` (`--num_iterations`) option to `rocjpeg_benchmark.py` to decode each image the given number of times, using the `jpegDecodePerf` `-n` option.
 * `rocjpeg_benchmark.py` and its README are installed in `share/rocjpeg/test/rocjpeg_benchmark`.
 * Support for gfx1251
+* Added the `-md5` and `-md5_check` options to the `jpegDecode`, `jpegDecodeBatched`, `jpegDecodeAsync`, and `jpegDecodeBatchedAsync` samples to generate the MD5 digest of each decoded image and compare it to a reference digest. The options need the FFmpeg development libraries when the samples are built, and the `md5.h` header that is installed with the rocJPEG tests in `share/rocjpeg/test/utils`.
+* Added the `jpeg-decode-md5-fmt-native`, `jpeg-decode-batch-md5-fmt-native`, `jpeg-decode-async-md5-fmt-native`, and `jpeg-decode-batch-async-md5-fmt-native` CTests. They decode the images in `share/rocjpeg/images` to the native output format with `rocJpegDecode`, `rocJpegDecodeBatched`, `rocJpegDecodeAsync`, and `rocJpegDecodeBatchedAsync`, and compare their MD5 digests to the reference digests installed in `share/rocjpeg/md5`. The tests run only when FFmpeg is found.
 
 ### Resolved issues
 
