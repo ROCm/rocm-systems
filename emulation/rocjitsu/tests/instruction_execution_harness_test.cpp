@@ -56,7 +56,6 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/hwreg.h"
@@ -10374,7 +10373,6 @@ TEST(HwregTest, CdnaLocationReadsUseBackedTopologyFields) {
     SCOPED_TRACE(arch_case.name);
     amdgpu::GpuMemory memory("identity_mem");
     amdgpu::L2Cache l2("identity_l2");
-    amdgpu::CommandProcessor cp("identity_cp");
     amdgpu::ComputeUnitCore::Config cfg{};
     cfg.arch = arch_case.arch;
     cfg.num_wf_slots = 32;
@@ -10390,22 +10388,11 @@ TEST(HwregTest, CdnaLocationReadsUseBackedTopologyFields) {
               amdgpu::HwregAccessResult::Unsupported);
     EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(4, 8, 8), value),
               amdgpu::HwregAccessResult::Unsupported);
-    cu->set_command_processor(&cp);
-    // A CP without assigned topology must not imply physical XCC zero.
+    // An unassigned CU has no physical XCC ID.
     EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(20), value),
               amdgpu::HwregAccessResult::Unsupported);
     EXPECT_EQ(value, 0u);
-    std::vector<std::unique_ptr<amdgpu::CommandProcessor>> peer_owners;
-    std::vector<amdgpu::CommandProcessor *> peers;
-    for (uint32_t rank = 0; rank < 7; ++rank) {
-      peer_owners.push_back(
-          std::make_unique<amdgpu::CommandProcessor>("peer" + std::to_string(rank)));
-      peers.push_back(peer_owners.back().get());
-    }
-    peers.push_back(&cp);
-    cp.set_xcd_topology(7, peers);
-    // Scratch addressing may differ without changing the physical XCC identity.
-    cp.set_scratch_xcc_layout_for_test(0, 8);
+    cu->set_xcc_id(7);
     cu->set_shader_engine_location(3, 9, 10, 10);
     auto decoder = Decoder::create(cfg.arch);
     ASSERT_NE(decoder, nullptr);
@@ -10449,7 +10436,7 @@ TEST(HwregTest, CdnaLocationReadsUseBackedTopologyFields) {
     EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(4, 13, 3), value),
               amdgpu::HwregAccessResult::Success);
     EXPECT_EQ(value, 3u);
-    cu->set_command_processor(nullptr);
+    cu->set_xcc_id(std::nullopt);
     EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(20, 0, 4), value),
               amdgpu::HwregAccessResult::Unsupported);
     wf->halt();
@@ -10461,7 +10448,6 @@ TEST(HwregTest, CdnaLocationFieldLimitsRejectAliasing) {
     SCOPED_TRACE(arch);
     amdgpu::GpuMemory memory("identity_limits_mem");
     amdgpu::L2Cache l2("identity_limits_l2");
-    amdgpu::CommandProcessor cp("identity_limits_cp");
     amdgpu::ComputeUnitCore::Config config{};
     config.arch = arch;
     config.num_wf_slots = 1;
@@ -10504,25 +10490,15 @@ TEST(HwregTest, CdnaLocationFieldLimitsRejectAliasing) {
             representable ? 15 : 0);
       check(*resident, encode_hwreg(4, 4, 2), Result::Success, slot % 4);
     }
-    cu->set_command_processor(&cp);
     for (uint32_t rank : {15u, 16u}) {
       SCOPED_TRACE(rank);
-      std::vector<std::unique_ptr<amdgpu::CommandProcessor>> owners;
-      std::vector<amdgpu::CommandProcessor *> peers;
-      for (uint32_t peer = 0; peer < rank; ++peer) {
-        owners.push_back(std::make_unique<amdgpu::CommandProcessor>("peer" + std::to_string(peer)));
-        peers.push_back(owners.back().get());
-      }
-      peers.push_back(&cp);
-      cp.set_xcd_topology(rank, peers);
+      cu->set_xcc_id(rank);
       for (auto field : {encode_hwreg(20), encode_hwreg(20, 0, 4)}) {
         check(*wave, field, rank == 15 ? Result::Success : Result::Unsupported,
               rank == 15 ? 15 : 0);
       }
-      // Drop peer pointers before destroying their owners.
-      cp.set_xcd_topology(0, {&cp});
     }
-    cu->set_command_processor(nullptr);
+    cu->set_xcc_id(std::nullopt);
     wave->halt();
   }
 }

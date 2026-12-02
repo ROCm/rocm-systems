@@ -2435,6 +2435,30 @@ TEST(RdnaDispatchTest, Rdna4RejectsWorkgroupAbove64KiBInWgpMode) {
   EXPECT_TRUE(snap->snapshots().empty());
 }
 
+TEST(RdnaDispatchTest, RetirementReleasesOnlyTheIssuingShaderEngine) {
+  VmFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize("rdna4", 2, 10, 64, 128, 256, 2));
+  amdgpu::DispatchEntry entry{};
+  entry.dispatch_id = 7;
+  entry.wgp_mode = true;
+  entry.group_segment_fixed_size = 1024;
+  auto &first = f.se(0)->spi();
+  auto &second = f.se(1)->spi();
+  // Identical reservation keys expose any attempt to find the issuer by scanning.
+  ASSERT_TRUE(first.allocate_workgroup(entry, 0).has_value());
+  auto placement = second.allocate_workgroup(entry, 0);
+  ASSERT_TRUE(placement.has_value());
+  auto *cu = placement->cu;
+  auto *wave = cu->dispatch_wf(0, 0, 32, 8);
+  ASSERT_NE(wave, nullptr);
+  wave->set_dispatch_id(entry.dispatch_id);
+  cu->begin_workgroup(entry.dispatch_id, 0, 1);
+  cu->with_wave_state_locked([&] { wave->halt(); });
+
+  EXPECT_FALSE(second.release_wgp_workgroup(entry.dispatch_id, 0));
+  EXPECT_TRUE(first.release_wgp_workgroup(entry.dispatch_id, 0));
+}
+
 TEST(RdnaDispatchTest, ZeroLdsReservationKeepsWgpBackingUnmaterialized) {
   VmFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize("rdna4", 2, 10, /*lds_size_kb=*/64, /*sgprs_per_wf=*/128));

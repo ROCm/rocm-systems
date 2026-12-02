@@ -19207,7 +19207,8 @@ TEST_P(KfdInstructionRejectionTest, RoutesFailureToQueueOwner) {
   auto group = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
   ASSERT_TRUE(group->add(std::move(lifecycle)));
   soc_->set_plugin_group(group);
-  auto *cu = soc_->xcd(0)->command_processor()->compute_units().front();
+  auto *queue_owner = soc_->xcd(0)->command_processor();
+  auto *cu = queue_owner->compute_units().front();
   if (GetParam().registered) {
     void *doorbell = driver_->mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
                                    static_cast<off_t>(create.doorbell_offset));
@@ -19241,11 +19242,12 @@ TEST_P(KfdInstructionRejectionTest, RoutesFailureToQueueOwner) {
       for (auto *candidate : cp->compute_units()) {
         if (candidate->wf(observed->waves.front()->wf_id()) == observed->waves.front()) {
           cu = candidate;
+          queue_owner = cp;
         }
       }
     });
-    EXPECT_TRUE(cu->command_processor()->has_dispatch_for_test(
-        create.queue_id, driver_->local_process_id(), observed->waves.front()->dispatch_id()));
+    EXPECT_TRUE(queue_owner->has_dispatch_for_test(create.queue_id, driver_->local_process_id(),
+                                                   observed->waves.front()->dispatch_id()));
   } else {
     auto *unregistered = cu->dispatch_wf(0, entry_pc, /*sgprs=*/96, /*vgprs=*/4);
     ASSERT_NE(unregistered, nullptr);
@@ -19336,8 +19338,7 @@ TEST_P(KfdInstructionRejectionTest, RoutesFailureToQueueOwner) {
   for (auto *resident : observed->waves) {
     EXPECT_TRUE(resident->is_halted());
   }
-  EXPECT_TRUE(cu->command_processor()->queue_faulted_for_test(create.queue_id,
-                                                              driver_->local_process_id()));
+  EXPECT_TRUE(queue_owner->queue_faulted_for_test(create.queue_id, driver_->local_process_id()));
 }
 
 INSTANTIATE_TEST_SUITE_P(

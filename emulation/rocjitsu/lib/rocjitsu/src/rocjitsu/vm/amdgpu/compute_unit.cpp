@@ -11,8 +11,8 @@
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 
 #include "rocjitsu/code/analysis/waitcheck/target.h"
+#include "rocjitsu/vm/amdgpu/aql/aql_packet_types.h"
 #include "rocjitsu/vm/amdgpu/async_scoreboard.h"
-#include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/mma_admission.h"
 
 #include "rocjitsu/isa/arch/amdgpu/cdna1/isa.h"
@@ -108,12 +108,7 @@ void InstructionComputeUnitView::export_shader_outputs(Wavefront &wf, uint8_t ta
   handler(wf, packet);
 }
 
-std::optional<uint32_t> ComputeUnitCore::xcc_id() const {
-  if (!cp_) {
-    return std::nullopt;
-  }
-  return cp_->xcc_id();
-}
+std::optional<uint32_t> ComputeUnitCore::xcc_id() const { return physical_xcc_id_; }
 
 bool InstructionComputeUnitView::update_trap_address(bool memory, uint64_t mask, uint64_t value) {
   const auto &update = raw_cu().trap_address_updater_;
@@ -790,7 +785,7 @@ void ComputeUnitCore::free_wavefront_resources(Wavefront &wf) {
   wf.reset();
 }
 
-void ComputeUnitCore::flush_cp_notifications() {
+void ComputeUnitCore::flush_execution_notifications() {
   // Loops because a notification can retire more work and queue another
   // notification behind it; draining to empty keeps that from waiting for whatever
   // takes the wave-state lock next.
@@ -799,10 +794,10 @@ void ComputeUnitCore::flush_cp_notifications() {
     std::vector<PendingExecutionFailure> execution_failures;
     std::vector<PendingDispatchFailure> failures;
     std::vector<PendingQueueException> exceptions;
-    std::vector<std::pair<uint32_t, uint32_t>> ready;
+    std::vector<RetiredWorkgroup> ready;
     {
       std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
-      if (!has_pending_cp_notifications()) {
+      if (!has_pending_execution_notifications()) {
         return;
       }
       failures.swap(pending_dispatch_failures_);
@@ -813,19 +808,12 @@ void ComputeUnitCore::flush_cp_notifications() {
     }
     // The lock is released here, so taking hw_queue_mutex_ below cannot invert
     // against the CP's dispatch path.
-    if (!cp_) {
-      return;
-    }
-    for (const auto &failure : execution_failures) {
-      cp_->notify_execution_failure(failure.queue_id, failure.process_id, failure.reason);
-    }
-    for (const PendingDispatchFailure &failure : failures) {
-      if (failure.vm_outcome) {
-        cp_->notify_dispatch_vm_fault(failure.queue_id, failure.process_id, failure.dispatch_id,
-                                      *failure.vm_outcome);
-      } else {
-        cp_->notify_dispatch_failure(failure.queue_id, failure.process_id, failure.dispatch_id);
-      }
+    if (queue_fault_sink_) {
+      for (const auto &failure : execution_failures)
+        queue_fault_sink_->execution_failure(failure.queue_id, failure.process_id, failure.reason);
+      for (const auto &failure : failures)
+        queue_fault_sink_->dispatch_failure(failure.queue_id, failure.process_id,
+                                            failure.dispatch_id, failure.vm_outcome);
     }
     for (const auto &exception : exceptions) {
       const bool delivered =
@@ -833,12 +821,10 @@ void ComputeUnitCore::flush_cp_notifications() {
               ? queue_exception_handler_(exception.queue_id, exception.process_id, exception.status,
                                          exception.retain_failure_for_debugger,
                                          exception.delivery_policy)
-              : cp_->signal_queue_exception(exception.queue_id, exception.process_id,
-                                            exception.status, /*publish_interrupt=*/false) &&
-                    cp_->publish_queue_exception(
-                        exception.queue_id, exception.process_id, exception.status,
-                        exception.delivery_policy ==
-                            QueueExceptionDeliveryPolicy::WaitForAcknowledgment);
+              : queue_fault_sink_ && queue_fault_sink_->deliver_exception(
+                                         exception.queue_id, exception.process_id, exception.status,
+                                         exception.delivery_policy ==
+                                             QueueExceptionDeliveryPolicy::WaitForAcknowledgment);
       if (!delivered && exception.delivery_policy == QueueExceptionDeliveryPolicy::PublishOrFail) {
         if (auto *sim_engine = engine()) {
           sim_engine->request_exit(
@@ -862,14 +848,10 @@ void ComputeUnitCore::flush_cp_notifications() {
         }
       }
     }
-    for (const auto &[dispatch_id, wg_id] : ready) {
-      cp_->notify_wg_complete(dispatch_id, wg_id);
-    }
-    // A wave can free enough registers/slots for another workgroup before its
-    // own workgroup retires. Retry only after dropping the wave-state lock.
-    if (capacity_changed && cp_->dispatch_threads() <= 1 && engine()) {
-      engine()->schedule_event_now(cp_->doorbell_event());
-    }
+    if (!ready.empty() && retire_)
+      retire_(ready);
+    if (capacity_changed && capacity_event_ && engine())
+      engine()->schedule_event_now(capacity_event_);
   }
 }
 
@@ -1072,7 +1054,7 @@ void ComputeUnitCore::fail_gws_wait(Wavefront &wf, const char *reason) {
                           /*retain_failure_for_debugger=*/false,
                           QueueExceptionDeliveryPolicy::PublishAndCancel);
   }
-  if (cp_ && engine()) {
+  if (queue_fault_sink_ && engine()) {
     pending_execution_failures_.push_back({wf.queue_id(), wf.process_id(), std::string(reason)});
   }
   const InstructionExecutionError prior_error = wf.instruction_execution_error();
@@ -1085,7 +1067,7 @@ void ComputeUnitCore::fail_gws_wait(Wavefront &wf, const char *reason) {
       prior_error == InstructionExecutionError::None ? InstructionExecutionError::GwsFailure
                                                      : prior_error,
       prior_error == InstructionExecutionError::None ? reason : prior_detail);
-  if (!cp_ && engine()) {
+  if (!queue_fault_sink_ && engine()) {
     engine()->request_exit(std::string(reason), 1);
   }
 }
@@ -1250,7 +1232,7 @@ bool ComputeUnitCore::barrier_signal(Wavefront &wf, int32_t barrier_id, uint32_t
     if (barrier_id == kClusterTrapBarrierId && !is_privileged(wf)) {
       return false;
     }
-    return cp_ ? cp_->cluster_barrier_signal(wf, barrier_id) : false;
+    return cluster_ ? cluster_->signal(wf, barrier_id) : false;
   }
 
   auto group = barrier_wgs_.find(wg_key(wf.dispatch_id(), wf.wg_id()));
@@ -1383,7 +1365,7 @@ uint32_t ComputeUnitCore::barrier_state(const Wavefront &wf, int32_t barrier_id)
     if (barrier_id == kClusterTrapBarrierId && !is_privileged(wf)) {
       return 0;
     }
-    return cp_ ? cp_->cluster_barrier_state(wf, barrier_id, allocation_blocks) : 0;
+    return cluster_ ? cluster_->state(wf, barrier_id, allocation_blocks) : 0;
   }
 
   if (group == barrier_wgs_.end() || barrier_id == 0 || barrier_id < kWorkgroupTrapBarrierId) {
@@ -1425,7 +1407,7 @@ void ComputeUnitCore::barrier_wait(Wavefront &wf, int32_t barrier_id) {
       if (!barrier_wgs_.contains(wg_key(wf.dispatch_id(), wf.wg_id()))) {
         return;
       }
-    } else if (!cp_ || !cp_->cluster_barrier_valid(wf, barrier_id)) {
+    } else if (!cluster_ || !cluster_->valid(wf, barrier_id)) {
       return;
     }
   }
@@ -1504,7 +1486,7 @@ void ComputeUnitCore::gws_sema_release_all(Wavefront &wf, uint32_t rid) {
 
 void ComputeUnitCore::release_wf(uint32_t dispatch_id, uint32_t wg_id,
                                  Wavefront::CpCompletionNotice notice) {
-  if (cp_ && notice == Wavefront::CpCompletionNotice::Send) {
+  if (capacity_event_ && notice == Wavefront::CpCompletionNotice::Send) {
     pending_capacity_change_ = true;
   }
   auto key = wg_key(dispatch_id, wg_id);
@@ -1534,7 +1516,7 @@ void ComputeUnitCore::release_wf(uint32_t dispatch_id, uint32_t wg_id,
     // hw_queue_mutex_, and this runs under the wave-state lock, which the CP
     // takes in the other order when it dispatches. WaveStateGuard delivers it
     // once the lock is dropped.
-    if (cp_ && notice == Wavefront::CpCompletionNotice::Send) {
+    if (retire_ && notice == Wavefront::CpCompletionNotice::Send) {
       pending_wg_completions_.emplace_back(dispatch_id, wg_id);
     }
   }
@@ -1601,8 +1583,9 @@ void ComputeUnitCore::abort_dispatch(uint32_t dispatch_id) {
   std::erase_if(barrier_wgs_, [dispatch_id](const auto &entry) {
     return wg_key_dispatch_id(entry.first) == dispatch_id;
   });
-  std::erase_if(pending_wg_completions_,
-                [dispatch_id](const auto &completion) { return completion.first == dispatch_id; });
+  std::erase_if(pending_wg_completions_, [dispatch_id](const auto &completion) {
+    return completion.dispatch_id == dispatch_id;
+  });
   maybe_reset_lds_alloc();
 }
 
@@ -4332,7 +4315,7 @@ uint64_t ComputeUnitCore::run_issue_cycle(uint64_t selected_slots) {
   // after which the serial tick or the dispatch pool also issues for this CU.
   assert((!engine() || pool_driven()) &&
          "a clocked driver must own the CU's execution: set_pool_driven(true)");
-  assert((!cp_ || cp_->dispatch_threads() <= 1) &&
+  assert(!dispatch_worker_owned_ &&
          "a clocked driver needs a single CP dispatch thread, or the pool runs this CU");
   const InstructionFetchScope fetch_scope(*this);
   // The clocked driver times each instruction itself, so it takes the

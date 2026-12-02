@@ -12,7 +12,6 @@
 #include "rocjitsu/vm/amdgpu/buffer_format.h"
 #include "rocjitsu/vm/amdgpu/cluster_lds_multicast.h"
 #include "rocjitsu/vm/amdgpu/coalesced_lane_runs.h"
-#include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
@@ -524,8 +523,8 @@ std::vector<ClusterLdsTarget> resolve_lds_write_targets(VectorMemState &d, Wavef
                                                         ComputeUnitCore &cu) {
   std::vector<ClusterLdsTarget> targets;
   if (d.cluster_multicast && d.cluster_mcast_mask != 0) {
-    if (auto *cp = cu.command_processor()) {
-      targets = cp->cluster_lds_targets(wf.dispatch_id(), wf.wg_id(), d.cluster_mcast_mask);
+    if (auto *cluster = cu.cluster_operations()) {
+      targets = cluster->lds_targets(wf.dispatch_id(), wf.wg_id(), d.cluster_mcast_mask);
     }
   }
 

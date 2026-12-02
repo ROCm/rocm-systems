@@ -1065,7 +1065,7 @@ topology_compute_unit_config(const simdojo::Component *component) {
 }
 
 // Match CP wiring in both build modes, including direct CUs when no SE exists.
-template <typename Fn> void for_each_cp_compute_unit(simdojo::CompositeComponent *parent, Fn &&fn) {
+template <typename Fn> void for_each_compute_unit(simdojo::CompositeComponent *parent, Fn &&fn) {
   uint32_t shader_engine_id = 0;
   bool found_shader_engine = false;
   for (auto &child : parent->children()) {
@@ -1092,8 +1092,11 @@ template <typename Fn> void for_each_cp_compute_unit(simdojo::CompositeComponent
   }
 }
 
-void do_wire_cps(simdojo::CompositeComponent *root, uint32_t cus_per_shader_array,
-                 uint32_t shader_arrays_per_engine) {
+/// Assign each CU its physical shader-engine location. Placement belongs to the
+/// hierarchy, not to the device model: providers without a CommandProcessor
+/// still execute instructions that read these identities and use per-SE scratch.
+void set_cu_locations(simdojo::CompositeComponent *root, uint32_t cus_per_shader_array,
+                      uint32_t shader_arrays_per_engine) {
   std::vector<simdojo::Component *> all;
   root->collect_components(all);
 
@@ -1121,27 +1124,41 @@ void do_wire_cps(simdojo::CompositeComponent *root, uint32_t cus_per_shader_arra
     }
   }
 
+  // Number CUs the way the command processor flattens them: per shader
+  // engine, or as one engine for a group whose CUs sit directly below it.
+  // gfx12 CWSR records identify scratch with a shader engine plus a per-SE
+  // scoreboard slot, so a flat CU ordinal is not enough.
   for (auto *comp : all) {
-    auto *cp = dynamic_cast<amdgpu::CommandProcessor *>(comp);
-    if (!cp) {
+    auto *group = dynamic_cast<simdojo::CompositeComponent *>(comp);
+    if (!group || dynamic_cast<amdgpu::ShaderEngine *>(group)) {
       continue;
     }
-    auto *par = static_cast<simdojo::CompositeComponent *>(cp->parent());
-    if (!par) {
-      continue;
-    }
-
-    // Preserve the physical SE/CU hierarchy when flattening the XCD's CUs into
-    // the command processor. gfx12 CWSR records identify scratch with a shader
-    // engine plus a per-SE scoreboard slot, so a flat CU ordinal is not enough.
-    for_each_cp_compute_unit(
-        par, [&](simdojo::Component *component, uint32_t shader_engine_id, uint32_t cu_index) {
+    for_each_compute_unit(
+        group, [&](simdojo::Component *component, uint32_t shader_engine_id, uint32_t cu_index) {
           auto *cu = dynamic_cast<amdgpu::ComputeUnitCore *>(component);
-          assert(cu && "Full-mode CP wiring requires a constructed compute unit");
+          assert(cu && "CU locations require constructed compute units");
           cu->set_shader_engine_location(shader_engine_id, cu_index, cus_per_shader_array,
                                          cus_per_shader_array ? expected_cus : 0);
-          cp->add_compute_unit(cu);
         });
+  }
+}
+
+void do_wire_cps(simdojo::CompositeComponent *root) {
+  std::vector<simdojo::Component *> all;
+  root->collect_components(all);
+  for (auto *comp : all) {
+    auto *cp = dynamic_cast<amdgpu::CommandProcessor *>(comp);
+    if (!cp)
+      continue;
+    auto *par = static_cast<simdojo::CompositeComponent *>(cp->parent());
+    if (!par)
+      continue;
+    // Flatten the already located physical CUs into the command processor.
+    for_each_compute_unit(par, [&](simdojo::Component *component, uint32_t, uint32_t) {
+      auto *cu = dynamic_cast<amdgpu::ComputeUnitCore *>(component);
+      assert(cu && "Full-mode CP wiring requires a constructed compute unit");
+      cp->add_compute_unit(cu);
+    });
   }
 }
 
@@ -1277,7 +1294,8 @@ util::FailureOr<TopologyBuildResult> build_topology(
   // CU placeholders have no execution topology to wire. Configuration checks
   // must use the declarative topology so both build modes apply them.
   if (build_mode == BuildMode::Full) {
-    do_wire_cps(root, cus_per_shader_array, shader_arrays_per_engine);
+    set_cu_locations(root, cus_per_shader_array, shader_arrays_per_engine);
+    do_wire_cps(root);
   }
 
   if (topology_def->links()) {
@@ -1688,7 +1706,7 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
         }
         uint64_t cu_count = 0;
         uint64_t wave_slots = 0;
-        for_each_cp_compute_unit(xcd, [&](simdojo::Component *component, uint32_t, uint32_t) {
+        for_each_compute_unit(xcd, [&](simdojo::Component *component, uint32_t, uint32_t) {
           ++cu_count;
           const auto &cu_config = *topology_compute_unit_config(component);
           if (uint64_t{cu_config.lds_size_kb} * 1024 > advertised_lds) {
