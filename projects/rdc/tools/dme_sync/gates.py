@@ -2340,7 +2340,18 @@ def read_changed(before: tuple, before2: tuple | None, after: tuple | None) -> b
     return False
 
 
-def _probe_diffs(res: dict) -> tuple[list[tuple], str]:
+def async_fields(fetcher: str) -> frozenset[str]:
+    """The fields the fetcher reads asynchronously: the labels of the cases that set
+    async_fetching (PCIe throughput)."""
+    code = cxx.strip_comments(fetcher)
+    return frozenset(
+        name
+        for labels in re.findall(r"((?:\bcase \w+ : )+)async_fetching =", code)
+        for name in re.findall(r"case (\w+) :", labels)
+    )
+
+
+def _probe_diffs(res: dict, asynchronous: frozenset[str] = frozenset()) -> tuple[list[tuple], str]:
     """(changed keys, problem) for one probe run; a problem means nothing could be compared."""
     if not res.get("built"):
         side = res.get("side", "?")
@@ -2363,11 +2374,26 @@ def _probe_diffs(res: dict) -> tuple[list[tuple], str]:
         first = rows["base1"][key]
         return later is not None and later != first and rows["base2"].get(key) == first
 
+    def in_progress_or_done(key: tuple) -> bool:
+        # An asynchronous field's first read queues the read: whether it has finished by the
+        # next read depends on scheduling, in any run. So in every run, pass 0 either shows
+        # another status than pass 1 (still running) or equals it (done); pass 1 is compared.
+        how, name, entity = key
+        if name not in asynchronous or not how.startswith("P0"):
+            return False
+        later = ("P1" + how[2:], name, entity)
+        for side in ("base1", "base2", "head"):
+            first, last = rows[side].get(key), rows[side].get(later)
+            if first is None or last is None or (first != last and first[:3] == last[:3]):
+                return False
+        return True
+
     changed = [
         key
         for key, before in sorted(rows["base1"].items())
         if not key[1].startswith("+")
         and not warms_up(key)
+        and not in_progress_or_done(key)
         and read_changed(before, rows["base2"].get(key), rows["head"].get(key))
     ]
     return changed, ""
@@ -2390,10 +2416,11 @@ def g11_existing(ctx: Ctx) -> Result:
         if n not in known and n in values
     ]
     probe = probe_test(names, new, probe_apis(ctx))
-    changed, problem = _probe_diffs(ctx.runner.field_probe(probe))
+    asynchronous = async_fields(ctx.text("base", c.FETCHER) or "")
+    changed, problem = _probe_diffs(ctx.runner.field_probe(probe), asynchronous)
     if changed or problem:
         # Once more: only what both runs show counts (async reads can be late on a busy runner).
-        again, problem2 = _probe_diffs(ctx.runner.field_probe(probe))
+        again, problem2 = _probe_diffs(ctx.runner.field_probe(probe), asynchronous)
         changed = (
             sorted(set(changed) & set(again)) if not (problem or problem2) else changed or again
         )
@@ -2403,10 +2430,12 @@ def g11_existing(ctx: Ctx) -> Result:
         return r
     if changed:
         fields = sorted({name for _, name, _ in changed})
+        how, name, entity = changed[0]
         r.errors.append(
             f"{len(changed)} reads of existing fields changed, in "
             + ", ".join(fields[:8])
             + (" and others" if len(fields) > 8 else "")
+            + f" (first: {name}, read {how}, entity {entity})"
             + ": change nothing an existing field reads"
         )
     return r
