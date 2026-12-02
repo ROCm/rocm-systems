@@ -206,9 +206,9 @@ FLD_DESC_ENT(RDC_FI_PROF_VALU_PIPE_ISSUE_UTIL,  "Percent of Active Pipe VALU",  
 FLD_DESC_ENT(RDC_FI_PROF_SM_ACTIVE,             "Ratio of Cycles with active warp on SM","VALUBusy",          true)
 FLD_DESC_ENT(RDC_FI_PROF_OCC_PER_ACTIVE_CU,     "Mean occ per active compute unit",      "OCC_CU",            true)
 FLD_DESC_ENT(RDC_FI_PROF_OCC_ELAPSED,           "Mean occ per active cu over elapsed",   "OCC_CU_ELAPSED",    true)
-FLD_DESC_ENT(RDC_FI_PROF_EVAL_FLOPS_16_PERCENT, "fp16 OPS per cycle, ratio to peak",     "FLOPS_16_PERCENT",  true)
-FLD_DESC_ENT(RDC_FI_PROF_EVAL_FLOPS_32_PERCENT, "fp32 OPS per cycle, ratio to peak",     "FLOPS_32_PERCENT",  true)
-FLD_DESC_ENT(RDC_FI_PROF_EVAL_FLOPS_64_PERCENT, "fp64 OPS per cycle, ratio to peak",     "FLOPS_64_PERCENT",  true)
+FLD_DESC_ENT(RDC_FI_PROF_EVAL_FLOPS_16_PERCENT, "fp16 OPS/cycle over MI200/MI300 peak",  "FLOPS_16_PERCENT",  true)
+FLD_DESC_ENT(RDC_FI_PROF_EVAL_FLOPS_32_PERCENT, "fp32 OPS/cycle over MI200/MI300 peak",  "FLOPS_32_PERCENT",  true)
+FLD_DESC_ENT(RDC_FI_PROF_EVAL_FLOPS_64_PERCENT, "fp64 OPS/cycle over MI200/MI300 peak",  "FLOPS_64_PERCENT",  true)
 // CPC
 FLD_DESC_ENT(RDC_FI_PROF_CPC_CPC_STAT_BUSY,                  "", "CPC_CPC_STAT_BUSY",                  false)
 FLD_DESC_ENT(RDC_FI_PROF_CPC_CPC_STAT_IDLE,                  "", "CPC_CPC_STAT_IDLE",                  false)

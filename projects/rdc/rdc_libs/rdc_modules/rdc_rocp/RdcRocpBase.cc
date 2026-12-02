@@ -328,7 +328,10 @@ rdc_status_t RdcRocpBase::rocp_lookup(rdc_gpu_field_t gpu_field, rdc_field_value
   // Divide eval-field rates by the fixed collection window, not wall-clock, for stable values.
   const double sample_time_ms = static_cast<double>(collection_duration_us_k) / 1000.0;
 
-  // OCC_ELAPSED also needs the occupancy and the elapsed cycles
+  // OCC_ELAPSED also needs the occupancy and the elapsed cycles. Unlike rocp_lookup_bulk(), which
+  // samples them together, this reads each in its own sample, so the three counters come from
+  // different windows. rocp_lookup() has no production caller: the telemetry module uses
+  // rocp_lookup_bulk().
   std::map<std::string, double> sampled_values;
   if (field == RDC_FI_PROF_OCC_ELAPSED) {
     for (const rdc_field_t input : {RDC_FI_PROF_OCC_PER_ACTIVE_CU, RDC_FI_PROF_ELAPSED_CYCLES}) {
@@ -374,10 +377,16 @@ rdc_status_t RdcRocpBase::rocp_lookup_bulk(const std::vector<rdc_gpu_field_t>& f
   }
   uint32_t agent_index = entity_it->second;
 
-  // Collect all unique metric names needed for sampling
+  // Collect the metric names to sample, each once, without relying on rocprofiler-sdk to drop a
+  // repeated counter: fields can share one (ACTIVE_CYCLES and OCC_ELAPSED both read
+  // GRBM_GUI_ACTIVE), and the sampler adds up the records of a name.
   std::vector<std::string> metrics_to_sample;
-  std::map<rdc_field_t, size_t>
-      field_to_metric_index;  // Maps field to position in metrics_to_sample
+  const auto add_metric = [&metrics_to_sample](const std::string& name) {
+    if (std::find(metrics_to_sample.begin(), metrics_to_sample.end(), name) ==
+        metrics_to_sample.end()) {
+      metrics_to_sample.push_back(name);
+    }
+  };
 
   for (size_t i = 0; i < fields.size(); i++) {
     const auto& field = fields[i].field_id;
@@ -392,23 +401,14 @@ rdc_status_t RdcRocpBase::rocp_lookup_bulk(const std::vector<rdc_gpu_field_t>& f
       continue;
     }
 
-    const std::string metric_name = field_it->second;
-
-    // Check if we've already added this metric
-    if (field_to_metric_index.find(field) == field_to_metric_index.end()) {
-      field_to_metric_index[field] = metrics_to_sample.size();
-      metrics_to_sample.push_back(metric_name);
-    }
+    add_metric(field_it->second);
 
     // Special case: RDC_FI_PROF_OCC_ELAPSED also needs the occupancy and the elapsed cycles
     if (field == RDC_FI_PROF_OCC_ELAPSED) {
       for (const rdc_field_t input : {RDC_FI_PROF_OCC_PER_ACTIVE_CU, RDC_FI_PROF_ELAPSED_CYCLES}) {
-        if (field_to_metric_index.find(input) == field_to_metric_index.end()) {
-          auto input_field_it = field_to_metric.find(input);
-          if (input_field_it != field_to_metric.end()) {
-            field_to_metric_index[input] = metrics_to_sample.size();
-            metrics_to_sample.push_back(input_field_it->second);
-          }
+        const auto input_field_it = field_to_metric.find(input);
+        if (input_field_it != field_to_metric.end()) {
+          add_metric(input_field_it->second);
         }
       }
     }
@@ -539,7 +539,10 @@ rdc_status_t RdcRocpBase::apply_field_transformation(
       const bool isMI200 = (target_version.find("gfx90a") != std::string::npos);
       if (isMI200) {
         output->dbl = raw_value / (1024.0F / static_cast<double>(agents[agent_index].simd_per_cu));
-      } else {  // Assume mi300
+      } else {
+        // gfx94x (MI300 series), and gfx950 (MI350 series) as a stopgap: CDNA 4 changed the fp16
+        // and fp64 matrix rates, so on gfx950 this and the fp64 percent below are ratios to the
+        // MI300 peaks, not to its own.
         output->dbl = raw_value / (2048.0F / static_cast<double>(agents[agent_index].simd_per_cu));
       }
     } break;

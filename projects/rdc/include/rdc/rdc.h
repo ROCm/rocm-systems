@@ -364,7 +364,9 @@ typedef enum {
   RDC_FI_PROF_VALU_PIPE_ISSUE_UTIL,
   RDC_FI_PROF_SM_ACTIVE,
   RDC_FI_PROF_OCC_PER_ACTIVE_CU,
-  RDC_FI_PROF_OCC_ELAPSED,            //!< OCC_PER_ACTIVE_CU * ACTIVE_CYCLES / ELAPSED_CYCLES
+  RDC_FI_PROF_OCC_ELAPSED,  //!< OCC_PER_ACTIVE_CU * ACTIVE_CYCLES / ELAPSED_CYCLES
+  // On gfx950 (MI350 series) the fp16 and fp64 percents are ratios to the MI300 peaks, not to
+  // its own: CDNA 4 changed those rates.
   RDC_FI_PROF_EVAL_FLOPS_16_PERCENT,  //!< fp16 ops/cycle over the MI200 or MI300 peak (1.0 = peak)
   RDC_FI_PROF_EVAL_FLOPS_32_PERCENT,  //!< fp32 ops/cycle over the MI200 or MI300 peak (1.0 = peak)
   RDC_FI_PROF_EVAL_FLOPS_64_PERCENT,  //!< fp64 ops/cycle over the MI200 or MI300 peak (1.0 = peak)

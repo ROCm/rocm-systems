@@ -164,11 +164,15 @@ void CounterSampler::sample_counters_with_packing(const std::vector<std::string>
                                                   uint64_t duration) {
   g_sampled = counters;
   g_duration_us = duration;
+  // Like the real sampler, start empty and add up what is sampled for a name. Unlike
+  // rocprofiler-sdk, the fake does not drop a repeated counter: it samples a name each time it is
+  // asked for, so a counter asked for twice reads twice its value.
+  out_values.clear();
   for (const auto& name : counters) {
     const auto& values = g_gpus[gpu_of(agent_.handle)].counters;
     const auto it = values.find(name);
     if (it != values.end()) {
-      out_values[name] = it->second;
+      out_values[name] += it->second;
     }
   }
 }
@@ -332,8 +336,9 @@ TEST_F(RocpFieldsTest, OccElapsedFailsWithoutAnInput) {
 }
 
 // The fields OCC_ELAPSED is derived from can be in the batch too, before or after it: each input
-// is sampled once, and every field reads its own value. (ACTIVE_CYCLES and OCC_ELAPSED both list
-// GRBM_GUI_ACTIVE; rocprofiler-sdk ignores the repeated counter.)
+// is sampled once, and every field reads its own value. ACTIVE_CYCLES and OCC_ELAPSED both read
+// GRBM_GUI_ACTIVE. rocprofiler-sdk drops a repeated counter, but RDC asks for each counter once;
+// the fake does not drop one, so the test fails if RDC asks for a counter twice.
 TEST_F(RocpFieldsTest, OccElapsedWithItsInputsInTheBatch) {
   g_gpus[kMi300].counters = {
       {"MeanOccupancyPerActiveCU", 40.0}, {"GRBM_GUI_ACTIVE", 3.0e8}, {"GRBM_COUNT", 6.0e8}};
@@ -354,6 +359,7 @@ TEST_F(RocpFieldsTest, OccElapsedWithItsInputsInTheBatch) {
       EXPECT_DOUBLE_EQ(reads[i].value, expected.at(order[i])) << order[i];
     }
     EXPECT_EQ(std::count(g_sampled.begin(), g_sampled.end(), "GRBM_COUNT"), 1);
+    EXPECT_EQ(std::count(g_sampled.begin(), g_sampled.end(), "GRBM_GUI_ACTIVE"), 1);
     EXPECT_EQ(std::count(g_sampled.begin(), g_sampled.end(), "MeanOccupancyPerActiveCU"), 1);
   }
 }
