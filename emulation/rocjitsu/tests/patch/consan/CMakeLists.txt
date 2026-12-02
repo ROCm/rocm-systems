@@ -357,6 +357,7 @@ if(RJ_BUILD_CONSAN_RUNTIME AND TARGET consan_original_fixtures)
     add_executable(
         consan_hsa_plugin_test
         ${PROJECT_SOURCE_DIR}/tests/code/consan/hsa_plugin_test.cpp
+        aql_packet_test.cpp
     )
     target_link_libraries(
         consan_hsa_plugin_test
