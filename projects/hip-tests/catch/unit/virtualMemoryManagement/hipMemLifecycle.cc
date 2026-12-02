@@ -83,7 +83,8 @@ void printLoadedModules() {
     char path[MAX_PATH]{};
     if (K32GetModuleFileNameExA(GetCurrentProcess(), modules[i], path, MAX_PATH) == 0) continue;
     std::string lower(path);
-    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(::tolower(c)); });
     if (lower.find("amdhip64") != std::string::npos || lower.find("comgr") != std::string::npos) {
       std::cout << "hipMemLifecycle: loaded " << path << std::endl;
     }
