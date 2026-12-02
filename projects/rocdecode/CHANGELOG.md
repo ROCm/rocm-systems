@@ -30,6 +30,7 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 * Fixed the last HEVC pictures held for reordering being dropped when the end of stream flag is set on a packet that carries data but no slice.
 * Fixed HEVC streams that signal hypothetical reference decoder parameters in the video parameter set failing to decode at all. The first set of these parameters carries the common information even though the flag selecting it is not coded, and the parser was reading it as absent, so the rest of the video parameter set was parsed from the wrong bit position and the parameter set was rejected. Streams carrying these parameters only in the sequence parameter set, which is what most encoders emit, were never affected.
 * Fixed HEVC picture parameter sets being validated against the most recently parsed sequence parameter set instead of the one they reference. The slice header now derives its coding tree block geometry from the active sequence parameter set.
+* Fixed a rejected H.264 sequence parameter set discarding the valid one already stored under the same id, which stopped the stream decoding until a later sequence parameter set arrived.
 
 ## rocDecode 1.12.0 for ROCm 10.2.0
 
