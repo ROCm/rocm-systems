@@ -232,9 +232,18 @@ void TestPowerStabilizationReadWrite::Run(void) {
       DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, ret, AMDSMI_STATUS_SUCCESS);
       CHK_ERR_ASRT(ret)
 
+      // The driver commits power_floor to PMFW asynchronously: an immediate
+      // read often still returns the old value for ~1ms, so poll briefly.
       DISPLAY_AMDSMI_API("amdsmi_get_power_stabilization_info", "gpu=" + std::to_string(dv_ind),
                          VERB(STANDARD));
-      ret = amdsmi_get_power_stabilization_info(processor_handles_[dv_ind], &info);
+      for (int attempt = 0; attempt < 100; ++attempt) {
+        ret = amdsmi_get_power_stabilization_info(processor_handles_[dv_ind], &info);
+        if (ret != AMDSMI_STATUS_SUCCESS ||
+            info.power_floor == static_cast<uint32_t>(new_power_floor)) {
+          break;
+        }
+        usleep(5000);
+      }
       DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, ret, AMDSMI_STATUS_SUCCESS);
       CHK_ERR_ASRT(ret)
       ASSERT_EQ(info.power_floor, static_cast<uint32_t>(new_power_floor));
