@@ -44,6 +44,7 @@ struct Ctx {
   bool rect;      // HSA_AMD_MEMORY_COPY_OP_RECT
   bool swap;      // HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP
   bool indirect;  // HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_*
+  bool broadcast; // HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST, SDMA or shader blit
 };
 
 Ctx MakeCtx(rocrtst::BaseRocR* test) {
@@ -69,6 +70,14 @@ Ctx MakeCtx(rocrtst::BaseRocR* test) {
   // Operation types without a shader fallback need SDMA, and RECT is supported on every agent that
   // copies with SDMA, so its bit tells whether SDMA is in use (HSA_ENABLE_SDMA, full profile).
   c.sdma_ops = c.rect;
+
+  // Broadcast is linear, so a shader blit can serve it when SDMA is off. The agent reports zero
+  // destinations when no routing can, and the API ceiling when either can.
+  uint32_t max_bcast = 0;
+  c.broadcast = hsa_agent_get_info(c.gpu,
+                    static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS),
+                    &max_bcast) == HSA_STATUS_SUCCESS &&
+                max_bcast > 0;
   return c;
 }
 
@@ -617,8 +626,8 @@ void MemoryAsyncBatchCopy::LinearPeerTest() {
 void MemoryAsyncBatchCopy::BroadcastTest() {
   Banner("broadcast");
   const Ctx c = MakeCtx(this);
-  if (!c.sdma_ops) {
-    rocrtst::SkipCurrentTest("broadcast needs SDMA (HSA_ENABLE_SDMA=0 or a full-profile agent)");
+  if (!c.broadcast) {
+    rocrtst::SkipCurrentTest("the agent reports no broadcast destinations");
     return;
   }
 
@@ -1093,7 +1102,7 @@ void MemoryAsyncBatchCopy::MixedOpsTest() {
   memcpy(h_rect_dst, rect_poison.data(), RectJob::kDstBytes);
   ASSERT_TRUE(Stage(res, dev_rect_dst, c.gpu, h_rect_dst, c.cpu, RectJob::kDstBytes));
 
-  const bool with_bcast = c.sdma_ops;
+  const bool with_bcast = c.broadcast;
   const bool with_rect = c.rect;
   const uint32_t num_ops = 2 + (with_bcast ? 1 : 0) + (with_rect ? 1 : 0);
 
