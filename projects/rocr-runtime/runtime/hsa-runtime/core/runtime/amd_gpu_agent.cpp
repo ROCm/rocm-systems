@@ -2133,17 +2133,14 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
         // SDMA engines wins on aggregate bandwidth.
         // HSA_SDMA_MULTICAST: 1=force on, 0=force off, unset=auto (threshold).
         //
-        // The multicast packet addresses at most kMaxMulticastDsts
-        // destinations, so a broadcast with more than that takes fan-out
-        // instead of being rejected for a request the agent can still
-        // complete. Without this guard the accepted destination count would
-        // depend on the transfer size, since only copies at or under the
-        // threshold take the multicast route at all.
+        // The multicast packet addresses at most kMaxMulticastDsts destinations
+        // and needs a non-zero size. Rather than duplicate those preconditions
+        // here, attempt the packet and fall back to fan-out on INVALID_ARGUMENT
+        // (below), which stays in sync with the packet's limits by construction.
         const auto mc_flag = core::Runtime::runtime_singleton_->flag().sdma_multicast();
         const bool use_multicast =
-            (num_entries <= BlitSdmaBase::kMaxMulticastDsts) &&
-            ((mc_flag == Flag::SDMA_ENABLE) ||
-             (mc_flag == Flag::SDMA_DEFAULT && op.size <= kMulticastMaxSize));
+            (mc_flag == Flag::SDMA_ENABLE) ||
+            (mc_flag == Flag::SDMA_DEFAULT && op.size <= kMulticastMaxSize);
         if (use_multicast) {
           // SubmitLinearCopyMulticastCommand picks the WaitSignal packet
           // when profiling is off and the timestamp-capable plain packet when on.
@@ -2155,8 +2152,13 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
                    FormatDstList(op.dst_list, num_entries).c_str(),
                    dep_signals.empty() ? 0 : core::Signal::Convert(dep_signals[0]).handle,
                    core::Signal::Convert(out_signal_obj).handle);
-          return sdma_blit->SubmitLinearCopyMulticastCommand(
+          hsa_status_t st = sdma_blit->SubmitLinearCopyMulticastCommand(
               dsts, op.src, op.size, dep_signals, out_signal, profiling_enabled());
+          // More destinations than one packet can encode: fall through to
+          // fan-out instead of failing the op. A zero-size op is left as the
+          // error it already was (rejected up front by the batch copy
+          // validation), not sent to fan-out.
+          if (st != HSA_STATUS_ERROR_INVALID_ARGUMENT || op.size == 0) return st;
         }
         // Larger than the multicast limit: fall through to fan-out below.
       } else {
@@ -2194,8 +2196,19 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
                    dep_signals.empty() ? 0 : core::Signal::Convert(dep_signals[0]).handle,
                    core::Signal::Convert(out_signal_obj).handle);
           std::vector<void*> dsts(op.dst_list, op.dst_list + num_entries);
-          return sdma_blit->SubmitLinearCopyBroadcastCommand(
+          hsa_status_t st = sdma_blit->SubmitLinearCopyBroadcastCommand(
               dsts, op.src, op.size, dep_signals, out_signal);
+          // The broadcast packet rejects a destination pair whose low address
+          // bits differ (see SDMA_PKT_COPY_LINEAR_BROADCAST::kDstAlignMask_),
+          // which the batch copy API otherwise accepts. Fan-out has no such
+          // constraint, so fall through to it on INVALID_ARGUMENT rather than
+          // failing that op - which, through the batch API, would surface after
+          // earlier ops in the batch already ran. Trying then falling back keeps
+          // the caller in sync with the packet's alignment rule by construction,
+          // instead of duplicating that precondition here. A zero-size op is left
+          // as the error it already was (it is rejected up front by the batch
+          // copy validation), not sent to fan-out.
+          if (st != HSA_STATUS_ERROR_INVALID_ARGUMENT || op.size == 0) return st;
         }
       }
     }

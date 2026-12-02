@@ -75,6 +75,12 @@ class BlitSdmaBase : public core::Blit {
                                      const std::vector<core::Signal*>& dep_signals,
                                      core::Signal& out_signal, std::vector<core::Signal*>& gang_signals) = 0;
 
+  /// @brief Broadcast (one source, N destinations in pairs) linear copy.  Only
+  /// valid when BroadcastSupported() is true.  Returns INVALID_ARGUMENT when the
+  /// packet cannot encode the request (unsupported, empty, zero size, or a
+  /// destination pair whose low address bits differ) - always before any ring or
+  /// signal state is touched, so DmaCopyBroadcast relies on this to retry the
+  /// request via fan-out.
   virtual hsa_status_t SubmitLinearCopyBroadcastCommand(
       const std::vector<void*>& dsts, const void* src, size_t size,
       std::vector<core::Signal*>& dep_signals,
@@ -88,7 +94,10 @@ class BlitSdmaBase : public core::Blit {
   /// epilogue into a single ring reservation: dep_signals[0] folds into each
   /// chunk's packet WAIT and out_signal is decremented by every chunk's SIGNAL
   /// (the count is pre-loaded accordingly); any remaining dep_signals are
-  /// emitted as poll commands.
+  /// emitted as poll commands.  Like the broadcast variant, every
+  /// INVALID_ARGUMENT return (unsupported, empty, zero size, or more than
+  /// kMaxMulticastDsts destinations) is made before any ring or signal state is
+  /// touched, so the caller can safely fall back to fan-out.
   virtual hsa_status_t SubmitLinearCopyMulticastCommand(
       const std::vector<void*>& dsts, const void* src, size_t size,
       std::vector<core::Signal*>& dep_signals,
