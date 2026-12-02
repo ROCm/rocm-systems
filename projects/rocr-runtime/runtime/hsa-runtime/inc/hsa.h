@@ -558,6 +558,13 @@ typedef enum {
    * virtual memory APIs. The type of this attribute is bool.
    */
   HSA_AMD_SYSTEM_INFO_HOST_ALLOC_DMA_BUF_SUPPORTED = 0x20A,
+  /**
+   * Returns true if host memory can be allocated through the virtual memory APIs.
+   * Weaker than HSA_AMD_SYSTEM_INFO_HOST_ALLOC_DMA_BUF_SUPPORTED, which also promises
+   * DMA-BUF export/import: a driver may serve host views without any DMA-BUF support.
+   * Clients that only allocate should query this. The type of this attribute is bool.
+   */
+  HSA_AMD_SYSTEM_INFO_HOST_VMEM_ALLOC_SUPPORTED = 0x20B,
 } hsa_system_info_t;
 
 /**

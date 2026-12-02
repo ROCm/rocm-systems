@@ -327,6 +327,14 @@ bool MapMemory(void* addr, size_t size, MemProt prot, int fd, uint64_t cpu_addr)
 /// Move a same-length mapping onto @p new_addr, leaving @p old_addr unmapped
 bool RemapMemory(void* old_addr, void* new_addr, size_t size);
 
+/// Move a same-length mapping onto @p new_addr, leaving @p old_addr mapped so it is never
+/// briefly free. False when the platform or mapping type refuses it; callers need a fallback.
+bool RemapMemoryKeepSource(void* old_addr, void* new_addr, size_t size);
+
+/// Map an inaccessible page range at exactly @p addr, failing rather than replacing anything
+/// already there. Used to reclaim an address that was briefly free.
+bool ReserveFixedNoReplace(void* addr, size_t size);
+
 /// Close a dmabuf file descriptor and set *dmabuf to -1.
 hsa_status_t DmaBufClose(int* dmabuf);
 

@@ -444,8 +444,10 @@ bool Device::init() {
     return false;
   }
 
+  // hostVmemAlloc() only allocates, so gate on the allocation capability, not on DMA-BUF
+  // export/import which some backends (WDDM/DXG) lack even where host vmem works.
   bool vmem_supported = false;
-  Hsa::system_get_info(HSA_AMD_SYSTEM_INFO_HOST_ALLOC_DMA_BUF_SUPPORTED, &vmem_supported);
+  Hsa::system_get_info(HSA_AMD_SYSTEM_INFO_HOST_VMEM_ALLOC_SUPPORTED, &vmem_supported);
   hostVmemSupported_ = !cpu_agents_.empty() && vmem_supported;
 
   std::string ordinals =
@@ -1927,8 +1929,11 @@ bool Device::populateOCLDeviceConstants() {
                     static_cast<hsa_system_info_t>(HSA_AMD_SYSTEM_INFO_DMABUF_SUPPORTED),
                     &info_.dmabufSupported_);
 
-  // Support for host-allocated dma_buf buffer sharing (system-wide capability).
-  info_.hostAllocDmabufSupported_ = hostVmemSupported_;
+  // Host-allocated dma_buf sharing. This is the sharing capability, not the allocation one
+  // hostVmemSupported_ tracks: a backend can serve host vmem without dma_buf export.
+  std::ignore = Hsa::system_get_info(
+                    static_cast<hsa_system_info_t>(HSA_AMD_SYSTEM_INFO_HOST_ALLOC_DMA_BUF_SUPPORTED),
+                    &info_.hostAllocDmabufSupported_);
 
   // devices with no cluster support; max size is 0
   info_.clusterMaxSize_ = 0;

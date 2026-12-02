@@ -9,6 +9,7 @@
 #include <cassert>
 #include "impl/wddm/gpu_memory.h"
 #include "impl/wddm/device.h"
+#include "util/os.h"
 #include "util/utils.h"
 
 using namespace std;
@@ -648,8 +649,96 @@ ErrorCode GpuMemory::CpuUnmap() {
     pr_err("[cpu-map] D3DKMTUnlock2 failed (code=%d)\n", static_cast<int>(code));
 
   is_cpu_mapped_ = false;
+  cpu_view_va_ = nullptr;
+  cpu_lock_addr_ = nullptr;
   return code;
 }
+
+#if defined(__linux__)
+ErrorCode GpuMemory::CpuMapToVa(void* target_va, size_t size) {
+  if (target_va == nullptr || size == 0)
+    return ErrorCode::InvalidateParams;
+
+  // kSystem's host pointer is the thunk's own mapping from Init(); not ours to relocate.
+  if (desc_.cpu_addr)
+    return ErrorCode::UnSupported;
+
+  // Re-granting the same VA: already mapped and still pinned.
+  if (cpu_view_va_ == target_va)
+    return ErrorCode::Success;
+
+  // One view per allocation: mremap cannot map the PFN range twice, and tearing the first
+  // one down here would leave it aliasing whatever the host maps next.
+  if (cpu_view_va_ != nullptr) {
+    pr_err("[cpu-map] handle already has a CPU view at %p; refusing a second at %p\n",
+           cpu_view_va_, target_va);
+    return ErrorCode::UnSupported;
+  }
+
+  // Lock2 maps a whole allocation, never a sub-range or a multi-chunk span.
+  if (NumChunks() != 1) {
+    pr_err("[cpu-map] cannot map a %zu-chunk allocation as one CPU range\n", NumChunks());
+    return ErrorCode::UnSupported;
+  }
+  if (size != desc_.size) {
+    pr_err("[cpu-map] partial CPU view (%zu of %llu bytes) is not supported\n", size,
+           static_cast<unsigned long long>(desc_.size));
+    return ErrorCode::UnSupported;
+  }
+
+  void* cpu_ptr = nullptr;
+  auto code = CpuMap(&cpu_ptr);
+  if (code != ErrorCode::Success)
+    return code;
+  if (cpu_ptr == nullptr)
+    return ErrorCode::UnSupported;
+
+  // KeepSource would avoid vacating the lock address, but the kernel refuses
+  // MREMAP_DONTUNMAP for VM_PFNMAP, so in practice this falls through to move-then-reclaim.
+  if (!rocr::os::RemapMemoryKeepSource(cpu_ptr, target_va, size)) {
+    if (!rocr::os::RemapMemory(cpu_ptr, target_va, size)) {
+      pr_err("[cpu-map] failed to relocate the lock view %p onto %p\n", cpu_ptr, target_va);
+      CpuUnmap();
+      return ErrorCode::Unknown;
+    }
+
+    // Unlock2 munmaps the lock address, so it must stay ours. mremap leaves it briefly free
+    // and there is no atomic move-and-reclaim, so reclaim without replacing: clobbering a
+    // thread that won the race would corrupt it later via Unlock2. Failing here is safer.
+    if (!rocr::os::ReserveFixedNoReplace(cpu_ptr, size)) {
+      pr_err("[cpu-map] lost the race to reclaim the vacated lock address %p; "
+             "refusing the host grant\n", cpu_ptr);
+      rocr::os::UncommitMemory(target_va, size);
+      CpuUnmap();
+      return ErrorCode::Unknown;
+    }
+  }
+
+  cpu_lock_addr_ = cpu_ptr;
+  cpu_view_va_ = target_va;
+  return ErrorCode::Success;
+}
+
+ErrorCode GpuMemory::CpuUnmapFromVa(void* target_va, size_t size) {
+  if (cpu_view_va_ == nullptr)
+    return ErrorCode::Success;
+  if (cpu_view_va_ != target_va || size != desc_.size)
+    return ErrorCode::InvalidateParams;
+
+  // Return the range to a bare reservation first: the PFN mapping lives at target_va, but
+  // Unlock2 only knows the address it handed out.
+  if (!rocr::os::UncommitMemory(target_va, size)) {
+    pr_err("[cpu-map] failed to return %p to a reservation\n", target_va);
+    return ErrorCode::Unknown;
+  }
+
+  // Drops the pin and munmaps cpu_lock_addr_, ours since the relocation.
+  return CpuUnmap();
+}
+#else
+ErrorCode GpuMemory::CpuMapToVa(void*, size_t) { return ErrorCode::UnSupported; }
+ErrorCode GpuMemory::CpuUnmapFromVa(void*, size_t) { return ErrorCode::UnSupported; }
+#endif  // defined(__linux__)
 
 ErrorCode GpuMemory::Evict() {
 
