@@ -17,6 +17,8 @@ overview:
   Architecture and data-type tables, top-level CDNA block diagrams, MI-series terminology,
   and chapters for:
 
+  * :doc:`cdna/cdna-performance-model`
+
   * :doc:`cdna/system-speed-of-light`
 
   * :doc:`cdna/compute-unit`
@@ -35,6 +37,10 @@ overview:
 
   * :doc:`rdna/system-speed-of-light`
 
+  * :doc:`rdna/roofline`
+
+  * :doc:`rdna/memory-chart`
+  
   * :doc:`rdna/shader-engine` (overview)
 
     * :doc:`rdna/spi`
