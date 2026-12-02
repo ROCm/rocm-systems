@@ -522,6 +522,14 @@ if (NOT BUILD_TESTS_ONLY)
   endif()
   set(ROCSHMEM_VENDOR_STRING "rocSHMEM_v${VERSION_STRING}_${ROCSHMEM_BACKEND}")
 
+  # A TheRock build is relocated after install, so the configure-time prefix
+  # (a CI staging directory) would be misleading.
+  if(DEFINED THEROCK_SUBPROJECT_TARGET)
+    set(ROCSHMEM_INSTALL_PREFIX_STR "relocatable")
+  else()
+    set(ROCSHMEM_INSTALL_PREFIX_STR "${CMAKE_INSTALL_PREFIX}")
+  endif()
+
   configure_file(cmake/rocshmem_config.h.in include/rocshmem/rocshmem_config.h)
 
   # Embed rocshmem_config.h as a C++17 raw string literal so build_info.cpp
