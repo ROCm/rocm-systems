@@ -7,12 +7,12 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 ### Added
 
-* `--trace-ml-api triton` records each kernel's operands on the operator call tree. Tensor entries use dtype and shape. Scalars use their values.
-
 * Added LDS arithmetic intensity points to the gfx1250 roofline.
 
 * Added GPU metrics, the Memory Chart and the roofline for gfx1200.
   * gfx1200 support is experimental and requires the `--experimental` option.
+
+* Added the arguments of each Triton launch to the operator call tree, for example `args=(x_ptr=float32[64x64], n=4096, BLOCK_SIZE=1024)`.
 
 ### Changed
 
