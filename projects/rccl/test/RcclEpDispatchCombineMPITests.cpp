@@ -36,13 +36,16 @@
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -173,11 +176,9 @@ protected:
         numExperts_ = numExperts;
         topk_       = numTopk;
 
-        std::vector<char> uid(static_cast<size_t>(ep_unique_id_size()), 0);
-        int idOk = (rank_ != 0 || ep_get_unique_id(uid.data()) == 0) ? 1 : 0;
-        ASSERT_MPI_EQ(MPI_SUCCESS, MPI_Bcast(uid.data(), static_cast<int>(uid.size()), MPI_BYTE, 0,
-                                             MPI_COMM_WORLD));
-        ASSERT_MPI_EQ(1, idOk);
+        std::vector<char> uid;
+        BroadcastUid(&uid);
+        if (HasFatalFailure() || IsSkipped()) return;
 
         handle_ = ep_create(rank_, nRanks_, uid.data(), kTokens, kHidden, device_);
         ASSERT_MPI_TRUE(handle_ != nullptr);
@@ -194,14 +195,45 @@ protected:
         return static_cast<int>(owners.size());
     }
 
+    // Rank 0 makes a unique id and every rank gets a copy.
+    void BroadcastUid(std::vector<char>* uid)
+    {
+        uid->assign(static_cast<size_t>(ep_unique_id_size()), 0);
+        int idOk = (rank_ != 0 || ep_get_unique_id(uid->data()) == 0) ? 1 : 0;
+        ASSERT_MPI_EQ(MPI_SUCCESS, MPI_Bcast(uid->data(), static_cast<int>(uid->size()), MPI_BYTE, 0,
+                                             MPI_COMM_WORLD));
+        ASSERT_MPI_EQ(1, idOk);
+    }
+
+    // Bounded ep_create: a missed num_ranks rejection would wait in init for ranks that never join.
+    void CreateBounded(const std::vector<char>& uid, int rank, int numRanks, int maxTokens, int hidden,
+                       const char* caseName, void** out)
+    {
+        *out = nullptr;
+        std::promise<void*> result;
+        std::future<void*> done = result.get_future();
+        std::thread worker([&result, uid, rank, numRanks, maxTokens, hidden, dev = device_]() {
+            result.set_value(ep_create(rank, numRanks, uid.data(), maxTokens, hidden, dev));
+        });
+        if (done.wait_for(std::chrono::seconds(60)) != std::future_status::ready) {
+            std::fprintf(stderr, "[rank %d] ep_create timed out after 60s: %s; aborting the MPI job\n",
+                         rank_, caseName);
+            std::fflush(stderr);
+            MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+            std::_Exit(EXIT_FAILURE);
+        }
+        worker.join();
+        *out = done.get();
+    }
+
     // Plan, dispatch, combine with an identity expert, and check every token came back
     // scaled by the number of distinct ranks that own its top-k experts -- see the file
     // header for why that value is computable on the host. Reads numExperts_ and topk_,
     // so it can be re-run after a reconfigure at a different shape.
     void RoundTrip();
 
-    // One dispatch, every output row checked against host routing (payload, and fp8 scales);
-    // rows past nRecv must keep the sentinel.
+    // One dispatch, every output row's metadata and fp8 scales checked against host routing, and
+    // its payload sampled at per-(rank, token) tags; rows past nRecv must keep the sentinel.
     void CheckDispatchOutputs(int useFp8);
 };
 
@@ -382,9 +414,14 @@ void RcclEpDispatchCombineTest::CheckDispatchOutputs(int useFp8)
     }
     const std::vector<int32_t>& hTopk = allTopk[rank_];
 
-    // fp8 rows are opaque bytes to dispatch: tag the first and last 4 bytes with (rank, token).
-    // Scales are unique per (rank, token, block) and exact in float.
-    auto fp8Tag  = [](int s, int t) { return static_cast<uint32_t>(s * kTokens + t + 1); };
+    // Dispatch copies rows as opaque 16B vectors plus a scalar tail, so tag every row with its
+    // (rank, token) in raw bytes at the head, an interior offset off the 16B grid, and the tail.
+    // The rest of a bf16 row keeps TokenValue. Scales are unique per (rank, token, block) and exact in float.
+    const size_t rowBytes = kHidden * xBytes;
+    const size_t tagOffsets[] = {0, rowBytes / 2 + 4, rowBytes - sizeof(uint32_t)};
+    const char*  tagNames[]   = {"outX head", "outX interior", "outX tail"};
+    constexpr int kNumTags    = 3;
+    auto rowTag  = [](int s, int t) { return static_cast<uint32_t>(s * kTokens + t + 1); };
     auto scaleOf = [&](int s, int t, size_t j) {
         return static_cast<float>((static_cast<size_t>(s) * kTokens + t) * hiddenSf + j) + 0.25f;
     };
@@ -393,14 +430,12 @@ void RcclEpDispatchCombineTest::CheckDispatchOutputs(int useFp8)
     std::vector<float>   hXsf(static_cast<size_t>(kTokens) * hiddenSf);
     std::vector<float>   hTopkW(static_cast<size_t>(kTokens) * topk_);
     for (int t = 0; t < kTokens; ++t) {
-        uint8_t* row = hX.data() + static_cast<size_t>(t) * kHidden * xBytes;
-        if (useFp8) {
-            const uint32_t tag = fp8Tag(rank_, t);
-            std::memcpy(row, &tag, sizeof(tag));
-            std::memcpy(row + kHidden - sizeof(tag), &tag, sizeof(tag));
-        } else {
+        uint8_t* row = hX.data() + static_cast<size_t>(t) * rowBytes;
+        if (!useFp8) {
             std::fill_n(reinterpret_cast<__hip_bfloat16*>(row), kHidden, __float2bfloat16(TokenValue(rank_, t)));
         }
+        const uint32_t tag = rowTag(rank_, t);
+        for (size_t off : tagOffsets) std::memcpy(row + off, &tag, sizeof(tag));
         for (size_t j = 0; j < hiddenSf; ++j) {
             hXsf[static_cast<size_t>(t) * hiddenSf + j] = scaleOf(rank_, t, j);
         }
@@ -461,38 +496,30 @@ void RcclEpDispatchCombineTest::CheckDispatchOutputs(int useFp8)
     std::vector<int32_t> gotTopk(static_cast<size_t>(rows) * topk_);
     std::vector<float>   gotTw(static_cast<size_t>(rows) * topk_);
     std::vector<int32_t> gotSrc(static_cast<size_t>(rows));
-    // bf16: first element of each row (every element is identical). fp8: the head and tail tags.
-    std::vector<__hip_bfloat16> gotX0(static_cast<size_t>(rows));
-    std::vector<uint32_t>       gotHead(static_cast<size_t>(rows)), gotTail(static_cast<size_t>(rows));
-    std::vector<float>          gotSf(useFp8 ? static_cast<size_t>(rows) * hiddenSf : 0);
+    // The payload is sampled, not read in full: the three row tags.
+    std::vector<std::vector<uint32_t>> gotTag(kNumTags, std::vector<uint32_t>(static_cast<size_t>(rows)));
+    std::vector<float>                 gotSf(useFp8 ? static_cast<size_t>(rows) * hiddenSf : 0);
     ASSERT_MPI_EQ(hipSuccess,
                   hipMemcpy(gotTopk.data(), b.outTopk, gotTopk.size() * sizeof(int32_t), hipMemcpyDeviceToHost));
     ASSERT_MPI_EQ(hipSuccess, hipMemcpy(gotTw.data(), b.outTw, gotTw.size() * sizeof(float), hipMemcpyDeviceToHost));
     ASSERT_MPI_EQ(hipSuccess,
                   hipMemcpy(gotSrc.data(), b.outSrc, gotSrc.size() * sizeof(int32_t), hipMemcpyDeviceToHost));
+    for (int g = 0; g < kNumTags; ++g) {
+        ASSERT_MPI_EQ(hipSuccess, hipMemcpy2D(gotTag[g].data(), sizeof(uint32_t),
+                                              static_cast<const uint8_t*>(b.outX) + tagOffsets[g], rowBytes,
+                                              sizeof(uint32_t), static_cast<size_t>(rows), hipMemcpyDeviceToHost));
+    }
     if (useFp8) {
-        const uint8_t* outX = static_cast<const uint8_t*>(b.outX);
-        ASSERT_MPI_EQ(hipSuccess, hipMemcpy2D(gotHead.data(), sizeof(uint32_t), outX, kHidden, sizeof(uint32_t),
-                                              static_cast<size_t>(rows), hipMemcpyDeviceToHost));
-        ASSERT_MPI_EQ(hipSuccess, hipMemcpy2D(gotTail.data(), sizeof(uint32_t), outX + kHidden - sizeof(uint32_t),
-                                              kHidden, sizeof(uint32_t), static_cast<size_t>(rows),
-                                              hipMemcpyDeviceToHost));
         ASSERT_MPI_EQ(hipSuccess,
                       hipMemcpy(gotSf.data(), b.outSf, gotSf.size() * sizeof(float), hipMemcpyDeviceToHost));
-    } else {
-        ASSERT_MPI_EQ(hipSuccess, hipMemcpy2D(gotX0.data(), sizeof(__hip_bfloat16), b.outX,
-                                              kHidden * sizeof(__hip_bfloat16), sizeof(__hip_bfloat16),
-                                              static_cast<size_t>(rows), hipMemcpyDeviceToHost));
     }
 
     int32_t        poisonI;
     float          poisonF;
     uint32_t       poisonU;
-    __hip_bfloat16 poisonB;
     std::memset(&poisonI, kPoison, sizeof(poisonI));
     std::memset(&poisonF, kPoison, sizeof(poisonF));
     std::memset(&poisonU, kPoison, sizeof(poisonU));
-    std::memset(&poisonB, kPoison, sizeof(poisonB));
 
     int bad = 0;
     auto report = [&](int row, const char* what, double got, double expected) {
@@ -512,16 +539,14 @@ void RcclEpDispatchCombineTest::CheckDispatchOutputs(int useFp8)
             if (gotTopk[idx] != expTopk) report(i, "outTopk", gotTopk[idx], expTopk);
             if (gotTw[idx] != expTw) report(i, "outTw", gotTw[idx], expTw);
         }
+        for (int g = 0; g < kNumTags; ++g) {
+            if (gotTag[g][i] != rowTag(s, t)) report(i, tagNames[g], gotTag[g][i], rowTag(s, t));
+        }
         if (useFp8) {
-            if (gotHead[i] != fp8Tag(s, t)) report(i, "outX head", gotHead[i], fp8Tag(s, t));
-            if (gotTail[i] != fp8Tag(s, t)) report(i, "outX tail", gotTail[i], fp8Tag(s, t));
             for (size_t j = 0; j < hiddenSf; ++j) {
                 const float got = gotSf[static_cast<size_t>(i) * hiddenSf + j];
                 if (got != scaleOf(s, t, j)) report(i, "outSf", got, scaleOf(s, t, j));
             }
-        } else {
-            const float expX = __bfloat162float(__float2bfloat16(TokenValue(s, t)));
-            if (__bfloat162float(gotX0[i]) != expX) report(i, "outX", __bfloat162float(gotX0[i]), expX);
         }
     }
     for (int i = nRecv; i < rows; ++i) {
@@ -533,14 +558,14 @@ void RcclEpDispatchCombineTest::CheckDispatchOutputs(int useFp8)
                 report(i, "outTw past nRecv", gotTw[idx], poisonF);
             }
         }
+        for (int g = 0; g < kNumTags; ++g) {
+            if (gotTag[g][i] != poisonU) report(i, "outX past nRecv", gotTag[g][i], poisonU);
+        }
         if (useFp8) {
-            if (gotHead[i] != poisonU) report(i, "outX past nRecv", gotHead[i], poisonU);
             for (size_t j = 0; j < hiddenSf; ++j) {
                 const float* got = &gotSf[static_cast<size_t>(i) * hiddenSf + j];
                 if (std::memcmp(got, &poisonF, sizeof(float)) != 0) report(i, "outSf past nRecv", *got, poisonF);
             }
-        } else if (std::memcmp(&gotX0[i], &poisonB, sizeof(poisonB)) != 0) {
-            report(i, "outX past nRecv", __bfloat162float(gotX0[i]), __bfloat162float(poisonB));
         }
     }
     ASSERT_MPI_EQ(0, bad);
@@ -598,6 +623,53 @@ TEST_F(RcclEpDispatchCombineTest, ReconfigureBetweenShapes)
     // reads the same window.
     ASSERT_MPI_EQ(0, ep_configure(handle_, numExperts_, topk_));
     ASSERT_EP_STEP(RoundTrip());
+}
+
+// Each case breaks one ep_create argument. A missed rejection shows as a non-null handle or a timeout.
+TEST_F(RcclEpDispatchCombineTest, CreateRejectsOutOfRangeArguments)
+{
+    if (!EnvReady()) {
+        GTEST_SKIP() << "rccl_ep needs NCCL_CUMEM_ENABLE=1 and 8 ranks on a single node";
+    }
+
+    constexpr int kEpMaxRanks = 16;  // rccl_ep's kMaxRanks. This file stays off rccl_ep's device headers.
+    struct Case { const char* name; int numRanks; int maxTokens; int hidden; };
+    const Case rejected[] = {
+        {"num_ranks kMaxRanks + 1",    kEpMaxRanks + 1, kTokens, kHidden},
+        {"max_tokens_per_rank 0",      nRanks_, 0,       kHidden},
+        {"max_tokens_per_rank -1",     nRanks_, -1,      kHidden},
+        {"hidden 7 (not a multiple)",  nRanks_, kTokens, 7},
+        {"hidden 12 (remainder 4)",    nRanks_, kTokens, 12},
+        {"hidden 0",                   nRanks_, kTokens, 0},
+        {"hidden -8",                  nRanks_, kTokens, -8},
+    };
+    // A rejected create never reaches init, so all rejected cases share one id.
+    std::vector<char> uid;
+    ASSERT_EP_STEP(BroadcastUid(&uid));
+    for (const Case& c : rejected) {
+        SCOPED_TRACE(c.name);
+        void* h        = nullptr;
+        ASSERT_EP_STEP(CreateBounded(uid, rank_, c.numRanks, c.maxTokens, c.hidden, c.name, &h));
+        if (h != nullptr) ep_destroy(h);
+        ASSERT_MPI_TRUE(h == nullptr);
+    }
+
+    {
+        // Valid 1-rank communicator: each rank makes its own, as rank 0 of 1.
+        std::vector<char> localUid(static_cast<size_t>(ep_unique_id_size()), 0);
+        ASSERT_MPI_EQ(0, ep_get_unique_id(localUid.data()));
+        void* solo = nullptr;
+        ASSERT_EP_STEP(CreateBounded(localUid, 0, 1, kTokens, kHidden, "valid single-rank shape", &solo));
+        ASSERT_MPI_TRUE(solo != nullptr);
+        ep_destroy(solo);
+    }
+
+    void* h        = nullptr;
+    ASSERT_EP_STEP(BroadcastUid(&uid));
+    ASSERT_EP_STEP(CreateBounded(uid, rank_, nRanks_, /*maxTokens=*/1, /*hidden=*/8,
+                                "valid minimum shape", &h));
+    handle_ = h;  // TearDown destroys it
+    ASSERT_MPI_TRUE(handle_ != nullptr);
 }
 
 TEST_F(RcclEpDispatchCombineTest, DispatchBf16AndFp8Bandwidth)

@@ -116,7 +116,7 @@ typedef struct {
  * - `ROCJPEG_OUTPUT_Y`: Returns only the luma component (Y) and writes it to the first channel of the RocJpegImage.
  * - `ROCJPEG_OUTPUT_RGB`: Converts the decoded image to interleaved RGB format using the VCN JPEG decoder or HIP kernels and writes it to the first channel of the RocJpegImage.
  * - `ROCJPEG_OUTPUT_RGB_PLANAR`: Converts the decoded image to RGB PLANAR format using the VCN JPEG decoder or HIP kernels and writes the RGB channels to separate channels of the RocJpegImage.
- * - `ROCJPEG_OUTPUT_FORMAT_MAX`: Maximum allowed value for the output format.
+ * - `ROCJPEG_OUTPUT_FORMAT_MAX`: The number of output formats. It is not an output format itself.
  */
 typedef enum {
     /**< return native unchanged decoded YUV image from the VCN JPEG decoder.
@@ -134,7 +134,7 @@ typedef enum {
     ROCJPEG_OUTPUT_RGB = 3,
     /**< convert to RGB PLANAR using VCN JPEG decoder (on MI300+) or HIP kernels and write to first, second, and third channel of RocJpegImage. */
     ROCJPEG_OUTPUT_RGB_PLANAR = 4,
-    ROCJPEG_OUTPUT_FORMAT_MAX = 5 /**< maximum allowed value */
+    ROCJPEG_OUTPUT_FORMAT_MAX = 5 /**< number of output formats; not a valid output format */
 } RocJpegOutputFormat;
 
 /**
@@ -148,7 +148,9 @@ typedef enum {
  * followed by resizing the resulting ROI to the target dimension.
  */
 typedef struct {
-    RocJpegOutputFormat output_format; /**< Output data format. See RocJpegOutputFormat for description. */
+    RocJpegOutputFormat output_format; /**< Output data format. See RocJpegOutputFormat for description. It must be
+                                            a RocJpegOutputFormat value below ROCJPEG_OUTPUT_FORMAT_MAX; the decode
+                                            functions return ROCJPEG_STATUS_INVALID_PARAMETER for any other value. */
     struct {
         int16_t left; /**< Left coordinate of the crop rectangle. */
         int16_t top; /**< Top coordinate of the crop rectangle. */
@@ -158,7 +160,10 @@ typedef struct {
                            Set all four coordinates to 0 to decode the full image. Otherwise the rectangle must lie
                            within the image, 0 <= left < right <= width and 0 <= top < bottom <= height, where right
                            and bottom are exclusive; the decode functions return ROCJPEG_STATUS_INVALID_PARAMETER
-                           for any other rectangle. */
+                           for any other rectangle. For ROCJPEG_OUTPUT_NATIVE and ROCJPEG_OUTPUT_YUV_PLANAR output of
+                           an image with subsampled chroma, the chroma of the output starts with the chroma sample
+                           that covers the left column and the top row of the rectangle, also when left or top is
+                           odd. */
     struct {
         uint32_t width; /**< Target width of the picture to be resized. */
         uint32_t height; /**< Target height of the picture to be resized. */
@@ -215,7 +220,8 @@ RocJpegStatus ROCJPEGAPI rocJpegStreamCreate(RocJpegStreamHandle *jpeg_stream_ha
  * stream handles are being decoded.
  *
  * @param data The pointer to the JPEG stream data.
- * @param length The length of the JPEG stream data.
+ * @param length The length of the JPEG stream data in bytes, at most UINT32_MAX. A larger length returns
+ *               ROCJPEG_STATUS_INVALID_PARAMETER.
  * @param jpeg_stream_handle The handle to the JPEG stream.
  * @return The status of the JPEG stream parsing operation.
  */
@@ -317,7 +323,9 @@ typedef struct {
     uint32_t min_height; /**< Minimum supported image height in pixels. */
     uint32_t max_width; /**< Maximum supported image width in pixels. */
     uint32_t max_height; /**< Maximum supported image height in pixels. */
-    uint32_t subsampling_mask; /**< Supported chroma subsamplings; each bit represents a RocJpegChromaSubsampling enum. */
+    uint32_t subsampling_mask; /**< Supported chroma subsamplings; each bit represents a RocJpegChromaSubsampling enum.
+                                    For ROCJPEG_CSS_440, only images whose luma (Y) sampling factors are 1x2 are
+                                    supported, not those with 2x2 luma sampling (see rocJpegGetImageInfo()). */
     uint32_t output_format_mask; /**< Output formats supported for every subsampling in subsampling_mask;
                                       each bit represents a RocJpegOutputFormat enum. */
     uint32_t hw_rgb_subsampling_mask; /**< Chroma subsamplings for which the output formats in hw_rgb_output_format_mask
@@ -372,8 +380,19 @@ RocJpegStatus ROCJPEGAPI rocJpegDestroy(RocJpegHandle handle);
  * specified by the `jpeg_stream_handle`. The information is stored in the provided output parameters `num_components`,
  * `subsampling`, `widths`, and `heights`.
  *
+ * The width and height of a subsampled chroma component are rounded up, as the JPEG standard (ITU-T T.81) defines
+ * them. For example, for ROCJPEG_CSS_420, widths[1] and widths[2] are (widths[0] + 1) / 2, and heights[1] and
+ * heights[2] are (heights[0] + 1) / 2: with an odd width or height, the last chroma column or row covers only the
+ * last column or row of the image.
+ *
  * This function does not wait for decodes running on the same `handle`, so it can be called from another thread
  * while a decode is in progress, for example to prepare the next batch of images.
+ *
+ * An image whose luma (Y) sampling factors are 2x2 and whose chroma (Cb and Cr) sampling factors are 2x1
+ * (horizontal x vertical) is reported as ROCJPEG_CSS_440, with the chroma at full width and half height. This
+ * sampling layout is not supported by the decode functions: rocJpegDecode() and rocJpegDecodeAsync() return
+ * ROCJPEG_STATUS_JPEG_NOT_SUPPORTED for such an image, and rocJpegDecodeBatched() and rocJpegDecodeBatchedAsync()
+ * for a batch that contains one. 4:4:0 images whose luma sampling factors are 1x2 (Cb and Cr 1x1) are supported.
  *
  * @param handle The handle to the RocJpegDecoder instance.
  * @param jpeg_stream_handle The handle to the RocJpegStream instance representing the JPEG image.
@@ -461,8 +480,11 @@ extern const char* ROCJPEGAPI rocJpegGetErrorName(RocJpegStatus rocjpeg_status);
  * and rocJpegDecodeBatchedAsync()) must not be called from more than one thread at the same time on the
  * same handle.
  *
- * The stream handle and the data it was parsed from are no longer used once this function returns, so they
- * can be parsed again, destroyed, or freed before rocJpegDecodeSync() is called.
+ * The stream handle, the data it was parsed from, and `decode_params` are no longer used once this function
+ * returns, so they can be reused, parsed again, destroyed, or freed before rocJpegDecodeSync() is called.
+ * rocJpegDecodeSync() identifies the pending decode by the `destination` pointer and copies the decoded image to it.
+ * Pass it the same `destination` pointer, not a pointer to a copy of the RocJpegImage, and keep the RocJpegImage
+ * unchanged and its channel buffers allocated until rocJpegDecodeSync() returns.
  *
  * @param handle The rocJPEG handle.
  * @param jpeg_stream_handle The rocJPEG stream handle.
@@ -484,7 +506,7 @@ RocJpegStatus ROCJPEGAPI rocJpegDecodeAsync(RocJpegHandle handle, RocJpegStreamH
  * these calls at the same time on the same handle.
  *
  * @param handle The rocJPEG handle.
- * @param destination A pointer to RocJpegImage where the decoded image will be stored.
+ * @param destination The RocJpegImage pointer passed to rocJpegDecodeAsync(), where the decoded image will be stored.
  * @return A RocJpegStatus indicating the success or failure of the sync operation.
  */
 RocJpegStatus ROCJPEGAPI rocJpegDecodeSync(RocJpegHandle handle, RocJpegImage *destination);
@@ -504,8 +526,12 @@ RocJpegStatus ROCJPEGAPI rocJpegDecodeSync(RocJpegHandle handle, RocJpegImage *d
  * rocJpegDecodeBatched(), rocJpegDecodeAsync(), and rocJpegDecodeBatchedAsync() must not be called from
  * more than one thread at the same time on the same handle.
  *
- * The stream handles and the data they were parsed from are no longer used once this function returns. The stream handles 
- * can then be parsed again, destroyed, or freed before rocJpegDecodeBatchedSync() is called.
+ * The stream handles, the data they were parsed from, and the `jpeg_stream_handles` and `decode_params` arrays
+ * are no longer used once this function returns, so they can be reused, parsed again, destroyed, or freed before
+ * rocJpegDecodeBatchedSync() is called. rocJpegDecodeBatchedSync() identifies the pending decodes by the
+ * `destinations` array and copies the decoded images to it. Pass it the same `destinations` array, not a copy,
+ * and the same `batch_size`, and keep the RocJpegImage structs unchanged and their channel buffers allocated until
+ * rocJpegDecodeBatchedSync() returns.
  *
  * @param handle The rocJPEG handle.
  * @param jpeg_stream_handles An array of rocJPEG stream handles representing the input JPEG streams.
@@ -529,8 +555,8 @@ RocJpegStatus ROCJPEGAPI rocJpegDecodeBatchedAsync(RocJpegHandle handle, RocJpeg
  * same handle.
  *
  * @param handle The rocJPEG handle.
- * @param destinations An array of RocJpegImage pointers identifying the pending batch, as passed to rocJpegDecodeBatchedAsync.
- * @param batch_size The number of images in the batch.
+ * @param destinations The array of RocJpegImage structs passed to rocJpegDecodeBatchedAsync(), identifying the pending batch.
+ * @param batch_size The number of images in the batch, as passed to rocJpegDecodeBatchedAsync().
  * @return A RocJpegStatus indicating the success or failure of the sync operation.
  */
 RocJpegStatus ROCJPEGAPI rocJpegDecodeBatchedSync(RocJpegHandle handle, RocJpegImage *destinations, int batch_size);
