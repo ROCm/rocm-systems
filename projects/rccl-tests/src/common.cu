@@ -827,16 +827,35 @@ testResult_t testStreamSynchronize(int ngpus, cudaStream_t* streams, ncclComm_t*
   return testSuccess;
 }
 
-// Host VMM: native ROCm 7.12 or the 7.0.2.x backport. Matches RCCL's window support.
-#ifndef NCCL_CUMEM_HOST_VERSION_SUPPORTED
-#define NCCL_CUMEM_HOST_VERSION_SUPPORTED(v) \
-  ((v) >= 71260540 || ((v) >= 70051831 && (v) < 70060000))
+// The build probes the HIP headers the way RCCL does: stock ROCm 7.0.2 shares the backport's HIP_VERSION
+// without host VMM, and ncclMemAlloc uses the uncached type whenever HIP declares it.
+#ifndef RCCL_TESTS_HIP_MEM_LOCATION_HOST
+#define RCCL_TESTS_HIP_MEM_LOCATION_HOST 0
+#endif
+#ifndef RCCL_TESTS_HIP_VMM_UNCACHED
+#define RCCL_TESTS_HIP_VMM_UNCACHED 0
+#endif
+#ifndef RCCL_TESTS_HIP_FABRIC_HANDLE
+#define RCCL_TESTS_HIP_FABRIC_HANDLE 0
 #endif
 
-// Same ROCm range in which RCCL's ncclMemAlloc uses hipMemAllocationTypeUncached.
-#ifndef NCCL_CUMEM_UNCACHED_VMM_SUPPORTED
-#define NCCL_CUMEM_UNCACHED_VMM_SUPPORTED(v) NCCL_CUMEM_HOST_VERSION_SUPPORTED(v)
+// Device segments use the type RCCL shares memory with: FABRIC with NCCL_MNNVL_ENABLE=1 on an MNNVL device that
+// supports it, else a POSIX fd. gfx9 parts have no MNNVL.
+static hipMemAllocationHandleType deviceSegmentHandleType(int dev) {
+#if RCCL_TESTS_HIP_FABRIC_HANDLE
+  const char* mnnvl = getenv("NCCL_MNNVL_ENABLE");
+  hipDeviceProp_t prop = {};
+  int fabric = 0;
+  if (mnnvl != nullptr && atoi(mnnvl) == 1 && hipGetDeviceProperties(&prop, dev) == hipSuccess &&
+      strncmp(prop.gcnArchName, "gfx9", 4) != 0 &&
+      hipDeviceGetAttribute(&fabric, hipDeviceAttributeHandleTypeFabricSupported, dev) == hipSuccess && fabric)
+    return hipMemHandleTypeFabric;
+  (void)hipGetLastError();
+#else
+  (void)dev;
 #endif
+  return hipMemHandleTypePosixFileDescriptor;
+}
 
 struct VmmRange {
   void* ptr = nullptr;
@@ -1028,7 +1047,7 @@ static testResult_t allocVmmRange(size_t minBytes, void** out) {
   }
 
   hipMemAllocationProp devProp = {};
-#if NCCL_CUMEM_UNCACHED_VMM_SUPPORTED(HIP_VERSION)
+#if RCCL_TESTS_HIP_VMM_UNCACHED
   // Match ncclMemAlloc on this ROCm build. A pinned window is cached and is
   // not comparable with the uncached baseline allocation.
   devProp.type = hipMemAllocationTypeUncached;
@@ -1037,7 +1056,7 @@ static testResult_t allocVmmRange(size_t minBytes, void** out) {
 #endif
   devProp.location.type = hipMemLocationTypeDevice;
   devProp.location.id = dev;
-  devProp.requestedHandleType = hipMemHandleTypePosixFileDescriptor;
+  devProp.requestedHandleType = deviceSegmentHandleType(dev);
   devProp.allocFlags.gpuDirectRDMACapable = 1;
 
   size_t devGran = 0;
@@ -1048,7 +1067,7 @@ static testResult_t allocVmmRange(size_t minBytes, void** out) {
   }
   size_t gran = devGran;
 
-#if NCCL_CUMEM_HOST_VERSION_SUPPORTED(HIP_VERSION)
+#if RCCL_TESTS_HIP_MEM_LOCATION_HOST
   hipMemAllocationProp hostProp = {};
   if (nHost > 0) {
     hostProp.type = hipMemAllocationTypePinned;
@@ -1065,7 +1084,7 @@ static testResult_t allocVmmRange(size_t minBytes, void** out) {
   }
 #else
   if (nHost > 0) {
-    fprintf(stderr, "elastic host segments need ROCm 7.0.2.2 or 7.12 host VMM\n");
+    fprintf(stderr, "elastic host segments need a HIP with host VMM (hipMemLocationTypeHost)\n");
     return testNotImplemented;
   }
 #endif
@@ -1097,7 +1116,7 @@ static testResult_t allocVmmRange(size_t minBytes, void** out) {
   for (int s = 0; s < nSeg; s++) {
     const bool isHost = s >= nGpu;
     hipMemAllocationProp* prop = &devProp;
-#if NCCL_CUMEM_HOST_VERSION_SUPPORTED(HIP_VERSION)
+#if RCCL_TESTS_HIP_MEM_LOCATION_HOST
     if (isHost) prop = &hostProp;
 #else
     (void)isHost;
@@ -3064,7 +3083,7 @@ int main(int argc, char* argv[], char **envp) {
       }
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2,19,0)
       if (local_register == LOCAL_REGISTER) {
-        printf("elastic layout does not support -R 1; ncclCommRegister skips host segments. Use -R 0 or -R 2\n");
+        printf("elastic layout does not support -R 1; ncclCommRegister skips a buffer that has host-backed segments. Use -R 0 or -R 2\n");
         return testInvalidUsage;
       }
 #endif

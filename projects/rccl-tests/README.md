@@ -215,6 +215,12 @@ All tests support the same set of arguments :
     `./build/all_reduce_perf -b 8 -e 128M -f 2 -g 8 -R 2 --buffer_layout elastic --nsegments 2 --host_segments 1`
 
     Runs without `--buffer_layout` keep the existing single-allocation path, including `-R 0/1/2`.
+
+    RCCL registers these layouts one memory region per segment only with `NCCL_MULTI_SEGMENT_REGISTER=1`, which selects the `IB-MSEG` network plugin in place of IB. Without it, a `multiseg` buffer under `-R 1` stages over the network, and a `-R 2` window gets no RMA or GIN registration. `-R 2` with either layout needs cuMem, which RCCL turns on by itself only on gfx1250; set `NCCL_CUMEM_ENABLE=1` elsewhere, or the window falls back to legacy IPC and fails to register. `elastic` with `-R 2` needs `NCCL_ELASTIC_BUFFER_REGISTER=1` (the default). An `elastic` window gets its RMA and GIN registration only with `NCCL_SYM_REUSE_SYSMEM_HANDLES=1`, because each host segment registers with the fd of the rank that owns it. Host segments are always shared as POSIX fds. Device segments use FABRIC handles with `NCCL_MNNVL_ENABLE=1` on a GPU that supports them, and POSIX fds otherwise, the same rule `ncclMemAlloc` follows.
+
+    Multi-node device window over `IB-MSEG`:
+
+    `NCCL_MULTI_SEGMENT_REGISTER=1 mpirun -np 16 ./build/all_reduce_perf -b 8 -e 128M -f 2 -g 1 -R 2 --buffer_layout multiseg --nsegments 4`
   * `-S,--report_timestamps <0/1>` Add timestamp (`"%Y-%m-%d %H:%M:%S"`) to each performance report line. Default : 0.
   * `-J,--output_file <file>` Write JSON output to filepath. Infer type from suffix (only `json` supported presently).
   * `-T,--timeout <time in seconds>` timeout each test after specified number of seconds. Default : disabled.
