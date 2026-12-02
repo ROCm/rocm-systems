@@ -128,8 +128,14 @@ public:
   // member, for the same by-value-kernel-argument reason as `aborted`: a member
   // read here is a scratch load + vmcnt(0) wait on every barrier, and growing
   // the struct also slows the full-clique kernels.
-  template <bool hasPreviousMemAccess, bool hasSubsequentMemAccess, int kNRanks = 0>
-  __device__ __forceinline__ void syncOnSameBlockIdx(bool& aborted, int nRanksRt = NRANKS) const {
+  //
+  // Neither the template parameter nor the runtime count has a default: both are
+  // required at every call. A defaulted nRanksRt (NRANKS, i.e. 8) is a hang for a
+  // 2..7-rank communicator whose kernel omits it, because the barrier then waits
+  // on peer lanes no rank will ever signal. Making the omission ill-formed is the
+  // compile-time guard against that class of bug.
+  template <bool hasPreviousMemAccess, bool hasSubsequentMemAccess, int kNRanks>
+  __device__ __forceinline__ void syncOnSameBlockIdx(bool& aborted, int nRanksRt) const {
     static_assert(kNRanks >= 0 && kNRanks <= NRANKS, "kNRanks out of range");
     enum class MemFenceType {
       RELEASE_ACQUIRE,

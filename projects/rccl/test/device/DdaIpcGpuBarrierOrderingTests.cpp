@@ -143,9 +143,9 @@ __global__ void flatSync(IpcGpuBarrier bar, uint32_t* const* bufs, int self, int
       // Release-only stand-in for the prior kernel end; with no acquire here, only the barrier orders the reads.
       __syncthreads();
       __builtin_amdgcn_fence(__ATOMIC_RELEASE, "");
-      bar.syncOnSameBlockIdx<false, true>(barAborted, nRanks);
+      bar.syncOnSameBlockIdx<false, true, 0>(barAborted, nRanks);
     } else {
-      bar.syncOnSameBlockIdx<true, true>(barAborted, nRanks);
+      bar.syncOnSameBlockIdx<true, true, 0>(barAborted, nRanks);
     }
     for (int p = 0; p < nRanks; ++p) {
       if (p == self) {
@@ -158,7 +158,7 @@ __global__ void flatSync(IpcGpuBarrier bar, uint32_t* const* bufs, int self, int
         }
       }
     }
-    bar.syncOnSameBlockIdx<true, false>(barAborted, nRanks);
+    bar.syncOnSameBlockIdx<true, false, 0>(barAborted, nRanks);
     // Stands in for the kernel end that follows <true, false> in production.
     __syncthreads();
   }
@@ -172,12 +172,12 @@ __global__ void flatSync(IpcGpuBarrier bar, uint32_t* const* bufs, int self, int
 // Only the nRanks live peers drain, so a signal on a lane at or above nRanks survives for the host to see.
 __global__ void abortedBarrierStaysSilent(IpcGpuBarrier bar, uint32_t* const* flags, int self, int nRanks) {
   bool barAborted = false;
-  bar.syncOnSameBlockIdx<true, true>(barAborted, nRanks);
+  bar.syncOnSameBlockIdx<true, true, 0>(barAborted, nRanks);
   if (threadIdx.x < static_cast<unsigned>(nRanks)) {
     __atomic_store_n(flags[threadIdx.x] + blockIdx.x * kRanks + self, 0u, __ATOMIC_RELAXED);
   }
   __syncthreads();
-  bar.syncOnSameBlockIdx<true, false>(barAborted, nRanks);
+  bar.syncOnSameBlockIdx<true, false, 0>(barAborted, nRanks);
 }
 
 // Uncached is the production scratch; Coarse (cached) is the only allocation where a relaxed release is observable.
