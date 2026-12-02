@@ -16,14 +16,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <span>
 #include <string>
-#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -106,7 +104,9 @@ struct RaceWavefrontState : WavefrontState {
   /// a copy of its encoding, so reports can disassemble it after the code is
   /// rewritten or unmapped.
   RingBuffer<InstructionSnapshot, kTraceHistorySize> trace;
-  WaveRaceState *race_state = nullptr;
+  // Aliases this wave's state while owning the whole workgroup detector. Peers
+  // keep an ended wave's history alive until the last wave releases it.
+  std::shared_ptr<WaveRaceState> race_state;
   struct LdsOperandRead {
     uint32_t address;
     uint32_t bytes;
@@ -157,7 +157,8 @@ class RaceDetectorPlugin : public ExecutionPlugin,
 public:
   RaceDetectorPlugin();
   /// @param config_json Plugin JSON with an optional integer trace_context in
-  ///        [2, kTraceHistorySize]. Null or empty uses the default context.
+  ///        [2, kTraceHistorySize] and boolean lds_waw (default false).
+  ///        Null or empty uses the defaults.
   /// Returns failure with a diagnostic for malformed configuration.
   util::Result initialize(const char *config_json, util::DiagnosticEmitter diagnostic = {});
   ~RaceDetectorPlugin() override;
@@ -175,9 +176,6 @@ public:
   void onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint32_t wg_id,
                                    uint32_t physical_vgpr_count, uint32_t physical_sgpr_count,
                                    std::span<amdgpu::Wavefront *> wavefronts) override;
-
-  /// Release the workgroup's detector. Reported races are still counted.
-  void onAmdgpuWorkgroupCompleted(uint32_t dispatch_id, uint32_t wg_id) override;
 
   void onAmdgpuWavefrontHalted(amdgpu::Wavefront &wf) override;
 
@@ -229,20 +227,10 @@ public:
 
   std::string getSummary() const;
 
-  /// Number of workgroups whose detector state is still held.
-  size_t retainedWorkgroupCount() const;
-
 private:
   size_t trace_context_ = kDefaultTraceContext;
   bool initialization_failed_ = false;
-
-  struct WorkgroupKey {
-    uint32_t dispatch_id;
-    uint32_t workgroup_id;
-    bool operator<(const WorkgroupKey &o) const {
-      return std::tie(dispatch_id, workgroup_id) < std::tie(o.dispatch_id, o.workgroup_id);
-    }
-  };
+  bool lds_waw_ = false;
 
   struct KernelNames {
     std::string name;
@@ -258,12 +246,9 @@ private:
   /// The wave's race state, or nullptr for a wave this plugin does not track.
   /// For hooks that are not filtered by observes_hot_hooks_for_wavefront().
   WaveRaceState *tracked_race_state(const amdgpu::Wavefront &wf) {
-    return wf.has_plugin_state(slot_index()) ? get_state(wf)->race_state : nullptr;
+    return wf.has_plugin_state(slot_index()) ? get_state(wf)->race_state.get() : nullptr;
   }
   void release_wave_state(amdgpu::Wavefront &wf) { wf.clear_plugin_state(slot_index()); }
-
-  mutable std::mutex dispatch_mutex_;
-  std::map<WorkgroupKey, std::unique_ptr<RaceDetector>> detectors_;
 
   mutable std::mutex report_mutex_;
   uint64_t reports_emitted_ = 0;

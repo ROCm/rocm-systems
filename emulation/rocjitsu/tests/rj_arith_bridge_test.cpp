@@ -15956,8 +15956,7 @@ TEST(ArithBridgeTest, CdnaLiteralHalfMad) {
       {0x0001, 0x3c00, 0x0000, 0x0001, 0x0001}, // Guest input/output flushing is ignored.
       {0x7bff, 0x4000, 0x0000, 0x7c00, 0x7bff}, // FP16_OVFL still applies.
   };
-  for (auto arch :
-       {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+  for (auto arch : {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna3}) {
     for (bool multiply_literal : {false, true}) {
       for (bool saturate : {false, true}) {
         for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::Compatibility}) {
@@ -15975,9 +15974,6 @@ TEST(ArithBridgeTest, CdnaLiteralHalfMad) {
               arch == rocjitsu::IsaFamily::Cdna1
                   ? build(cdna1::build_vop2,
                           multiply_literal ? cdna1::kVMadmkF16Vop2 : cdna1::kVMadakF16Vop2)
-              : arch == rocjitsu::IsaFamily::Cdna4
-                  ? build(cdna4::build_vop2,
-                          multiply_literal ? cdna4::kVMadmkF16Vop2 : cdna4::kVMadakF16Vop2)
                   : build(cdna3::build_vop2,
                           multiply_literal ? cdna3::kVMadmkF16Vop2 : cdna3::kVMadakF16Vop2);
           for (const auto &test : cases) {
@@ -16001,6 +15997,185 @@ TEST(ArithBridgeTest, CdnaLiteralHalfMad) {
           }
         }
       }
+    }
+  }
+}
+
+TEST(ArithBridgeTest, Cdna4LiteralTernaryFrexp64AndMinmax3Omod) {
+  for (auto semantics :
+       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactEmpiricalAllowLoose,
+        ArithmeticSemantics::BitExactEmpiricalNoFpStatus, ArithmeticSemantics::BitExactEmpirical,
+        ArithmeticSemantics::Compatibility}) {
+    const bool mode2 = semantics == ArithmeticSemantics::BitExactEmpiricalNoFpStatus;
+    const bool mode3 = semantics == ArithmeticSemantics::BitExactEmpirical;
+
+    // 1. V_MADMK_F16 & V_MADAK_F16: MI350X two-step flushed half MAD + [31:16] zero-extension.
+    for (bool multiply_literal : {false, true}) {
+      BridgeFixture f(rocjitsu::IsaFamily::Cdna4, 64, ArithmeticPolicy{semantics});
+      f.wave->set_exec(1ULL);
+      const uint32_t op0 =
+          cdna4::build_vop2(multiply_literal ? cdna4::kVMadmkF16Vop2 : cdna4::kVMadakF16Vop2,
+                            {.src0 = 256, .vsrc1 = 1, .vdst = 2})[0];
+      auto run_mad = [&](uint32_t mode_raw, uint16_t a, uint16_t b, uint16_t c) {
+        f.wave->set_mode_raw(mode_raw);
+        f.cu->write_vgpr(f.base(), 0, 0xcafe0000U | a);
+        f.cu->write_vgpr(f.base() + 1, 0, multiply_literal ? c : b);
+        f.cu->write_vgpr(f.base() + 2, 0, 0xdeadbeefU);
+        const uint32_t words[] = {op0, 0xf00d0000U | (multiply_literal ? b : c)};
+        auto inst = f.decoder->decode_window(words);
+        EXPECT_TRUE(inst.succeeded());
+        return f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded();
+      };
+      // Two-step rounding (0x3be0 * 0x3be0 -> 0x3bc0, - 0.5 -> 0x3780) + [31:16] zero-extended.
+      EXPECT_EQ(run_mad(0x2f0U, 0x3be0U, 0x3be0U, 0xb800U), !mode3);
+      if (!mode3 && semantics != ArithmeticSemantics::Loose) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x00003780U);
+      }
+      // Mandatory subnormal flush even when FP_DENORM_16_64 allows subnormals.
+      EXPECT_EQ(run_mad(0x2f0U, 0x0001U, 0x3c00U, 0x0000U), !mode3);
+      if (!mode3 && semantics != ArithmeticSemantics::Loose) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x00000000U);
+      }
+      // Guest RTP rounding (1U << 2) and FP16_OVFL saturation.
+      EXPECT_EQ(run_mad(0x2f4U, 0x3c00U, 0x3c00U, 0x1000U), !mode3);
+      if (!mode3) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x00003c01U);
+      }
+      EXPECT_EQ(run_mad(0x2f0U | Wavefront::FP16_OVFL_BIT, 0x7bffU, 0x4000U, 0x0000U), !mode3);
+      if (!mode3) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x00007bffU);
+      }
+      // IEEE=0 preserves sNaN, and fresh 0 * Inf invalid yields -qNaN (0xfe00).
+      EXPECT_EQ(run_mad(0x0f0U, 0x7c01U, 0x3c00U, 0x0000U), !mode3);
+      if (!mode3 && semantics != ArithmeticSemantics::Loose) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x00007c01U);
+      }
+      EXPECT_EQ(run_mad(0x2f0U, 0x0000U, 0x7c00U, 0x0000U), !mode3);
+      if (!mode3 && semantics != ArithmeticSemantics::Loose) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x0000fe00U);
+      }
+    }
+
+    // 2. V_FMAMK_F32 & V_FMAAK_F32: literal sNaN IEEE gating and subnormal flushing.
+    {
+      BridgeFixture f(rocjitsu::IsaFamily::Cdna4, 64, ArithmeticPolicy{semantics});
+      f.wave->set_exec(1ULL);
+      f.cu->write_vgpr(f.base(), 0, 0x3f800000U);
+      f.cu->write_vgpr(f.base() + 1, 0, 0x40000000U);
+      const uint32_t fmamk_snan[] = {
+          cdna4::build_vop2(cdna4::kVFmamkF32Vop2, {.src0 = 256, .vsrc1 = 1, .vdst = 2})[0],
+          0x7f800123U};
+      auto inst = f.decoder->decode_window(fmamk_snan);
+      ASSERT_TRUE(inst.succeeded());
+      f.wave->set_mode_raw(0x0f0U); // IEEE=0 preserves literal sNaN
+      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
+      if (!mode3 && semantics != ArithmeticSemantics::Loose) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x7f800123U);
+      }
+      f.wave->set_mode_raw(0x2f0U); // IEEE=1 quiets literal sNaN
+      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
+      if (!mode3) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x7fc00123U);
+      }
+
+      f.cu->write_vgpr(f.base(), 0, 0x00400000U);     // 2^-127 (subnormal)
+      f.cu->write_vgpr(f.base() + 1, 0, 0x40800000U); // 4.0f
+      const uint32_t fmaak[] = {
+          cdna4::build_vop2(cdna4::kVFmaakF32Vop2, {.src0 = 256, .vsrc1 = 1, .vdst = 2})[0], 0U};
+      inst = f.decoder->decode_window(fmaak);
+      ASSERT_TRUE(inst.succeeded());
+      f.wave->set_mode_raw(0x200U); // Flush subnormal src0 -> 0.0f
+      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
+      if (!mode3 && semantics != ArithmeticSemantics::Loose) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0U);
+      }
+      f.wave->set_mode_raw(0x2f0U); // Preserve subnormal src0 -> 2^-125 (0x01000000)
+      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
+      if (!mode3) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x01000000U);
+      }
+    }
+
+    // 3. V_FREXP_EXP_I32_F64 (VOP1 & VOP3): subnormal renormalization vs flush and nonfinite -> 0.
+    for (bool vop3 : {false, true}) {
+      BridgeFixture f(rocjitsu::IsaFamily::Cdna4, 64, ArithmeticPolicy{semantics});
+      f.wave->set_exec(1ULL);
+      auto run_exp64 = [&](uint32_t mode_raw, uint64_t val, uint8_t neg = 0) {
+        f.wave->set_mode_raw(mode_raw);
+        f.cu->write_vgpr(f.base(), 0, uint32_t(val));
+        f.cu->write_vgpr(f.base() + 1, 0, uint32_t(val >> 32));
+        f.cu->write_vgpr(f.base() + 2, 0, 0xdeadbeefU);
+        if (vop3) {
+          const auto words =
+              cdna4::build_vop3(cdna4::kVFrexpExpI32F64Vop3, {.vdst = 2, .src0 = 256, .neg = neg});
+          auto inst = f.decoder->decode_window(words);
+          EXPECT_TRUE(inst.succeeded());
+          return f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded();
+        }
+        const auto words = cdna4::build_vop1(cdna4::kVFrexpExpI32F64Vop1, {.src0 = 256, .vdst = 2});
+        auto inst = f.decoder->decode_window(words);
+        EXPECT_TRUE(inst.succeeded());
+        return f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded();
+      };
+      EXPECT_EQ(run_exp64(0x2f0U, 0x0000000000000001ULL), !mode3);
+      if (!mode3) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0xfffffbcfU); // -1073
+      }
+      EXPECT_EQ(run_exp64(0x200U, 0x0000000000000001ULL), !mode3);
+      if (!mode3) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0U);
+      }
+      EXPECT_EQ(run_exp64(0x0f0U, 0x7ff0000000000123ULL, 1), !mode3);
+      if (!mode3) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0U);
+      }
+    }
+
+    // 4. V_MINIMUM3_F32 & V_MAXIMUM3_F32 with OMOD & CLAMP across MI350X-captured modes.
+    {
+      BridgeFixture f(rocjitsu::IsaFamily::Cdna4, 64, ArithmeticPolicy{semantics});
+      f.wave->set_exec(1ULL);
+      for (uint32_t mode_raw : {0x2f0U, 0x200U, 0x0f0U, 0x2ffU, 0x3f0U}) {
+        f.wave->set_mode_raw(mode_raw);
+        f.cu->write_vgpr(f.base(), 0, 0x3f800000U);     // 1.0
+        f.cu->write_vgpr(f.base() + 1, 0, 0x40000000U); // 2.0
+        f.cu->write_vgpr(f.base() + 2, 0, 0x40400000U); // 3.0
+        const auto min3_omod2 =
+            cdna4::build_vop3(cdna4::kVMinimum3F32Vop3,
+                              {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258, .omod = 1});
+        auto inst = f.decoder->decode_window(min3_omod2);
+        ASSERT_TRUE(inst.succeeded());
+        EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
+        if (!mode3) {
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + 3, 0), 0x3f800000U); // OMOD gated off
+        }
+
+        const auto max3_clamp =
+            cdna4::build_vop3(cdna4::kVMaximum3F32Vop3,
+                              {.vdst = 3, .clamp = 1, .src0 = 256, .src1 = 257, .src2 = 258});
+        inst = f.decoder->decode_window(max3_clamp);
+        ASSERT_TRUE(inst.succeeded());
+        EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
+        if (!mode3) {
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + 3, 0), 0x3f800000U); // clamped to 1.0
+        }
+      }
+      // Forced IEEE sNaN quieting under IEEE=0 (0x0f0) with OMOD=2 (mul:4).
+      f.wave->set_mode_raw(0x0f0U);
+      f.cu->write_vgpr(f.base(), 0, 0x7f800123U);
+      const auto max3_snan = cdna4::build_vop3(
+          cdna4::kVMaximum3F32Vop3, {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258, .omod = 2});
+      auto inst = f.decoder->decode_window(max3_snan);
+      ASSERT_TRUE(inst.succeeded());
+      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
+      if (!mode3) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 3, 0), 0x7fc00123U);
+      }
+      // Uncaptured effective OMOD (IEEE=0 && flush=1 -> mode_raw=0) stays rejected in mode 2.
+      f.wave->set_mode_raw(0U);
+      f.cu->write_vgpr(f.base(), 0, 0x3f800000U);
+      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(),
+                !mode2 && !mode3);
     }
   }
 }
@@ -20617,35 +20792,63 @@ TEST(ArithBridgeTest, Bf16SdwaOutput) {
 }
 
 TEST(ArithBridgeTest, Gfx950Fp8NarrowSplitOutputDenormAndGfx1250WidenQualification) {
-  // 1. gfx950 FP8/BF8 narrowing rejects strict modes when F32 and F16/64 output-denormal bits
-  // disagree (0x330 vs 0x3c0), while Compatibility/Loose/AllowLoose continue using the FP32 field.
-  for (uint32_t mode : {0x330U, 0x3c0U, 0x3f0U, 0x300U}) {
-    const bool split = mode == 0x330U || mode == 0x3c0U;
-    const bool preserve_f32 = (mode & 0x20U) != 0;
+  // 1. MI350X split-MODE captures (w3c_asym_denorm_mxfp.bin, 0x200..0x2f0 and 0x030/0x0c0)
+  // establish that gfx950 FP8/BF8 narrowing follows MODE.FP_DENORM_16_64[1] (MODE[7]) exclusively
+  // and ignores FP_DENORM_32 across all semantics, including strict modes 2 and 3.
+  constexpr uint32_t kSplitModes[] = {
+      0x200U, 0x210U, 0x220U, 0x230U, 0x240U, 0x250U, 0x260U, 0x270U, 0x280U, 0x290U,
+      0x2a0U, 0x2b0U, 0x2c0U, 0x2d0U, 0x2e0U, 0x2f0U, 0x030U, 0x0c0U, 0x330U, 0x3c0U,
+  };
+  for (uint32_t mode : kSplitModes) {
+    const bool preserve_f16_f64 = (mode & 0x80U) != 0;
     for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose,
                            ArithmeticSemantics::BitExactEmpiricalAllowLoose,
                            ArithmeticSemantics::BitExactEmpiricalNoFpStatus,
                            ArithmeticSemantics::BitExactEmpirical}) {
-      const bool rejected =
-          split && (semantics == ArithmeticSemantics::BitExactEmpiricalNoFpStatus ||
-                    semantics == ArithmeticSemantics::BitExactEmpirical);
       BridgeFixture f(rocjitsu::IsaFamily::Cdna4, 64, {semantics});
       f.wave->set_exec(1);
       f.wave->set_mode_raw(mode);
-      f.cu->write_vgpr(f.base(), 0, 0x3c000000U);
-      f.cu->write_vgpr(f.base() + 1, 0, 0x3c000000U);
-      f.cu->write_vgpr(f.base() + 2, 0, rejected ? 0xdeadbeefU : 0U);
-      auto inst = f.decoder->decode_window(
+
+      // Captured MI350X row idx=43: A=-0.0f (0x80000000), B=-0.00781965f (0xbc003c00, FP8 -subnorm
+      // 0x84), old=0xbeef03ff -> 0xbeef8080 when MODE[7]=0 (0x230) vs 0xbeef8480 when MODE[7]=1
+      // (0x2c0).
+      f.cu->write_vgpr(f.base(), 0, 0x80000000U);
+      f.cu->write_vgpr(f.base() + 1, 0, 0xbc003c00U);
+      f.cu->write_vgpr(f.base() + 2, 0, 0xbeef03ffU);
+      auto pk_fp8 = f.decoder->decode_window(
           cdna4::build_vop3(cdna4::kVCvtPkFp8F32Vop3, {.vdst = 2, .src0 = 256, .src1 = 257}));
-      ASSERT_TRUE(inst.succeeded());
-      f.recorder->writes.clear();
-      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !rejected);
-      if (rejected) {
-        EXPECT_TRUE(f.recorder->writes.empty());
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0xdeadbeefU);
-      } else {
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), preserve_f32 ? 0x00000404U : 0U);
-      }
+      ASSERT_TRUE(pk_fp8.succeeded());
+      ASSERT_TRUE(f.cu->execute_instruction(pk_fp8.value().get(), *f.wave).succeeded());
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), preserve_f16_f64 ? 0xbeef8480U : 0xbeef8080U)
+          << std::hex << "mode=0x" << mode << " sem=" << static_cast<int>(semantics);
+
+      // BF8 subnormal 2^-15 (0x38000000 -> BF8 0x02) and stochastic SR forms follow the same gate.
+      f.cu->write_vgpr(f.base(), 0, 0xb8000000U);     // -2^-15 -> BF8 0x82 or flushed 0x80
+      f.cu->write_vgpr(f.base() + 1, 0, 0x38000000U); // +2^-15 -> BF8 0x02 or flushed 0x00
+      f.cu->write_vgpr(f.base() + 2, 0, 0xdead0000U);
+      auto pk_bf8 = f.decoder->decode_window(
+          cdna4::build_vop3(cdna4::kVCvtPkBf8F32Vop3, {.vdst = 2, .src0 = 256, .src1 = 257}));
+      ASSERT_TRUE(pk_bf8.succeeded());
+      ASSERT_TRUE(f.cu->execute_instruction(pk_bf8.value().get(), *f.wave).succeeded());
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), preserve_f16_f64 ? 0xdead0282U : 0xdead0080U);
+
+      f.cu->write_vgpr(f.base(), 0, 0x3c000000U); // +2^-7 -> FP8 0x04 or flushed 0x00
+      f.cu->write_vgpr(f.base() + 1, 0, 0U);      // seed = 0
+      f.cu->write_vgpr(f.base() + 2, 0, 0xa5a5a5ffU);
+      auto sr_fp8 = f.decoder->decode_window(
+          cdna4::build_vop3(cdna4::kVCvtSrFp8F32Vop3, {.vdst = 2, .src0 = 256, .src1 = 257}));
+      ASSERT_TRUE(sr_fp8.succeeded());
+      ASSERT_TRUE(f.cu->execute_instruction(sr_fp8.value().get(), *f.wave).succeeded());
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), preserve_f16_f64 ? 0xa5a5a504U : 0xa5a5a500U);
+
+      f.cu->write_vgpr(f.base(), 0, 0xb8000000U); // -2^-15 -> BF8 0x82 or flushed 0x80
+      f.cu->write_vgpr(f.base() + 1, 0, 0U);      // seed = 0
+      f.cu->write_vgpr(f.base() + 2, 0, 0xa5a5a5ffU);
+      auto sr_bf8 = f.decoder->decode_window(
+          cdna4::build_vop3(cdna4::kVCvtSrBf8F32Vop3, {.vdst = 2, .src0 = 256, .src1 = 257}));
+      ASSERT_TRUE(sr_bf8.succeeded());
+      ASSERT_TRUE(f.cu->execute_instruction(sr_bf8.value().get(), *f.wave).succeeded());
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), preserve_f16_f64 ? 0xa5a5a582U : 0xa5a5a580U);
     }
   }
 
@@ -21239,8 +21442,7 @@ TEST(ArithBridgeTest, Gfx950ValuFpCalibrationAndQualification) {
           0x40000000U};
       inst = f.decoder->decode_window(literal_fma);
       ASSERT_TRUE(inst.succeeded());
-      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(),
-                !mode2 && !mode3);
+      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
     }
 
     // 3. V_PK_FMA_F32, V_MUL_LEGACY_F32, and V_TRIG_PREOP_F64 accept mode 2 and reject mode 3.

@@ -44,6 +44,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -3782,6 +3783,75 @@ TEST(WrapMicrotest, CommSetP2pShiftSize_BelowLog2UsesExactValue) {
   comm->p2pnChannels = 4; // countOneBits(3) == 2; shiftSize(1) < 2
   EXPECT_EQ(ncclSuccess, rcclCommSetP2pShiftSize(comm));
   EXPECT_EQ(1, comm->p2pChannelShiftSize);
+  DeleteCommWithArch(comm);
+}
+
+TEST(WrapMicrotest, CommSetP2pShiftSize_NegativeNonDefaultUsesBitReversal) {
+  ScopedHook loadParam(g_loadParam, ForceParam("RCCL_P2P_SHIFT_SIZE", int64_t(-2)));
+  ncclComm* comm = MakeZeroedComm();
+  comm->p2pnChannels = 8;
+  comm->p2pnChannelsPerPeer = 4;
+  comm->nNodes = 3;
+  EXPECT_EQ(ncclSuccess, rcclCommSetP2pShiftSize(comm));
+  EXPECT_EQ(-1, comm->p2pChannelShiftSize);
+  DeleteCommWithArch(comm);
+}
+
+// Counts the distinct channels a peer's parts map to from base; each part needs its own.
+static size_t DistinctP2pChannels(const ncclComm* comm, int base) {
+  std::set<int> channels;
+  for (int part = 0; part < comm->p2pnChannelsPerPeer; part++) {
+    channels.insert(ncclP2pChannelForPart(comm->p2pnChannels, base, part, comm->p2pnChannelsPerPeer,
+                                          comm->nNodes, comm->p2pChannelShiftSize));
+  }
+  return channels.size();
+}
+
+TEST(WrapMicrotest, CommSetP2pShiftSize_TooFewChannelsPerShiftGivesEveryPartItsOwnChannel) {
+  ScopedHook loadParam(g_loadParam, ForceParam("RCCL_P2P_SHIFT_SIZE", int64_t(2)));
+  ncclComm* comm = MakeZeroedComm();
+  comm->p2pnChannels = 8;         // 8 >> 2 == 2 distinct channels per base...
+  comm->p2pnChannelsPerPeer = 4;  // ...for 4 parts
+  comm->nNodes = 3;               // the shift map is only used for nNodes > 2
+  RcclUnitTesting::ScopedDebugLogging logging(NCCL_LOG_INFO, NCCL_INIT);
+  const std::string log = RcclUnitTesting::CaptureLog(
+      [&]() { EXPECT_EQ(ncclSuccess, rcclCommSetP2pShiftSize(comm)); });
+  EXPECT_EQ(-1, comm->p2pChannelShiftSize);
+  EXPECT_NE(std::string::npos, log.find("leaves 2 channels for 4 parts per peer; using bit reversal"));
+  for (int base = 0; base < comm->p2pnChannels; base++) {
+    EXPECT_EQ(4u, DistinctP2pChannels(comm, base)) << "base " << base << " shift " << comm->p2pChannelShiftSize;
+  }
+  DeleteCommWithArch(comm);
+}
+
+TEST(WrapMicrotest, CommSetP2pShiftSize_TooFewChannelsOnTwoNodesFallsBackSilently) {
+  ScopedHook loadParam(g_loadParam, ForceParam("RCCL_P2P_SHIFT_SIZE", int64_t(2)));
+  ncclComm* comm = MakeZeroedComm();
+  comm->p2pnChannels = 8;
+  comm->p2pnChannelsPerPeer = 4;
+  comm->nNodes = 2;
+  RcclUnitTesting::ScopedDebugLogging logging(NCCL_LOG_INFO, NCCL_INIT);
+  const std::string log = RcclUnitTesting::CaptureLog(
+      [&]() { EXPECT_EQ(ncclSuccess, rcclCommSetP2pShiftSize(comm)); });
+  EXPECT_EQ(-1, comm->p2pChannelShiftSize);
+  EXPECT_EQ(std::string::npos, log.find("using bit reversal"));
+  for (int base = 0; base < comm->p2pnChannels; base++) {
+    EXPECT_EQ(4u, DistinctP2pChannels(comm, base)) << "base " << base;
+  }
+  DeleteCommWithArch(comm);
+}
+
+TEST(WrapMicrotest, CommSetP2pShiftSize_EnoughChannelsPerShiftKeepsExactValue) {
+  ScopedHook loadParam(g_loadParam, ForceParam("RCCL_P2P_SHIFT_SIZE", int64_t(1)));
+  ncclComm* comm = MakeZeroedComm();
+  comm->p2pnChannels = 8;         // 8 >> 1 == 4 distinct channels per base, one per part
+  comm->p2pnChannelsPerPeer = 4;
+  comm->nNodes = 3;
+  EXPECT_EQ(ncclSuccess, rcclCommSetP2pShiftSize(comm));
+  EXPECT_EQ(1, comm->p2pChannelShiftSize);
+  for (int base = 0; base < comm->p2pnChannels; base++) {
+    EXPECT_EQ(4u, DistinctP2pChannels(comm, base)) << "base " << base;
+  }
   DeleteCommWithArch(comm);
 }
 
@@ -9238,11 +9308,11 @@ TEST(WrapMicrotestIsolated, DdaFabricAgLL128Shape_FromDpxTable) {
       });
 }
 
-// Only the gfx1250 SPX table runs the batched ReduceScatter LL128 kernel on 256 threads. The DPX table,
-// RCCL_IGNORE_ARCH_TABLE=1 and no comm leave 0, which keeps 512.
-TEST(WrapMicrotestIsolated, DdaFabricRsLL128Threads_FromSpxTable) {
+// The gfx1250 tables run the batched ReduceScatter LL128 kernel on 256 threads. RCCL_IGNORE_ARCH_TABLE=1 and no comm
+// leave 0, which keeps 512.
+TEST(WrapMicrotestIsolated, DdaFabricRsLL128Threads_FromGfx1250Tables) {
   RUN_ISOLATED_TEST(
-      "Wrap_DdaFabricRsLL128Threads_FromSpxTable",
+      "Wrap_DdaFabricRsLL128Threads_FromGfx1250Tables",
       []() {
         int64_t ignoreTable = 0;
         g_loadParam = [&ignoreTable](const char* env, int64_t def) -> int64_t {
@@ -9251,7 +9321,7 @@ TEST(WrapMicrotestIsolated, DdaFabricRsLL128Threads_FromSpxTable) {
         ncclComm* comm = MakeCommWithArch("gfx1250");
         comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX);
         ASSERT_NE(nullptr, comm->archThresholds);
-        EXPECT_EQ(0, rcclDdaFabricRsLL128Threads(comm)) << "DPX";
+        EXPECT_EQ(256, rcclDdaFabricRsLL128Threads(comm)) << "DPX";
         comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
         ASSERT_NE(nullptr, comm->archThresholds);
         EXPECT_EQ(256, rcclDdaFabricRsLL128Threads(comm)) << "SPX";
@@ -9262,32 +9332,97 @@ TEST(WrapMicrotestIsolated, DdaFabricRsLL128Threads_FromSpxTable) {
       });
 }
 
-// The gfx1250 SPX table runs the peer-parallel ReduceScatter LL128 kernel to 2M/4M/16M at 4/8/16 ranks and 32M from 32.
-// The DPX table, RCCL_IGNORE_ARCH_TABLE=1 and no comm leave 0, which keeps the batched kernel.
-TEST(WrapMicrotestIsolated, DdaFabricRsLL128PeerMaxBytes_FromSpxTable) {
+// The gfx1250 tables run the peer-parallel ReduceScatter LL128 kernel to 2M/4M/16M at 4/8/16 ranks and 32M from 32.
+// RCCL_IGNORE_ARCH_TABLE=1 and no comm leave 0, which keeps the batched kernel.
+TEST(WrapMicrotestIsolated, DdaFabricRsLL128PeerMaxBytes_FromGfx1250Tables) {
   RUN_ISOLATED_TEST(
-      "Wrap_DdaFabricRsLL128PeerMaxBytes_FromSpxTable",
+      "Wrap_DdaFabricRsLL128PeerMaxBytes_FromGfx1250Tables",
       []() {
         int64_t ignoreTable = 0;
         g_loadParam = [&ignoreTable](const char* env, int64_t def) -> int64_t {
           return std::strcmp(env, "RCCL_IGNORE_ARCH_TABLE") == 0 ? ignoreTable : def;
         };
         ncclComm* comm = MakeCommWithArch("gfx1250");
-        comm->nRanks = 8;
-        comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX);
-        ASSERT_NE(nullptr, comm->archThresholds);
-        EXPECT_EQ(0u, rcclDdaFabricRsLL128PeerMaxBytes(comm)) << "DPX";
-        comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
-        ASSERT_NE(nullptr, comm->archThresholds);
+        const std::pair<rcclTuningPartition, const char*> tables[] = {{RCCL_TUNING_PARTITION_SPX, "SPX"},
+                                                                       {RCCL_TUNING_PARTITION_DPX, "DPX"}};
         const std::pair<int, size_t> cases[] = {
             {4, 2 * kMiB}, {8, 4 * kMiB}, {16, 16 * kMiB}, {32, 32 * kMiB}, {64, 32 * kMiB}};
-        for (const auto& c : cases) {
-          comm->nRanks = c.first;
-          EXPECT_EQ(c.second, rcclDdaFabricRsLL128PeerMaxBytes(comm)) << c.first;
+        for (const auto& t : tables) {
+          comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", t.first);
+          ASSERT_NE(nullptr, comm->archThresholds);
+          for (const auto& c : cases) {
+            comm->nRanks = c.first;
+            EXPECT_EQ(c.second, rcclDdaFabricRsLL128PeerMaxBytes(comm)) << t.second << " " << c.first;
+          }
         }
         ignoreTable = 1;
         EXPECT_EQ(0u, rcclDdaFabricRsLL128PeerMaxBytes(comm)) << "RCCL_IGNORE_ARCH_TABLE=1";
         EXPECT_EQ(0u, rcclDdaFabricRsLL128PeerMaxBytes(nullptr));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// DDA IPC AllReduce tree kernel copy cap: 4 MiB on gfx942 and gfx950, also under RCCL_IGNORE_ARCH_TABLE=1.
+// gfx1250 and no comm give 0.
+TEST(WrapMicrotestIsolated, DdaIpcArTreeKernelCopyMaxBytes_FromTable) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaIpcArTreeKernelCopyMaxBytes_FromTable",
+      []() {
+        int64_t ignoreTable = 0;
+        g_loadParam = [&ignoreTable](const char* env, int64_t def) -> int64_t {
+          return std::strcmp(env, "RCCL_IGNORE_ARCH_TABLE") == 0 ? ignoreTable : def;
+        };
+        for (const char* arch : {"gfx942", "gfx950"}) {
+          ncclComm* comm = MakeCommWithArch(arch);
+          comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
+          ASSERT_NE(nullptr, comm->archThresholds) << arch;
+          ignoreTable = 0;
+          EXPECT_EQ(4 * kMiB, rcclDdaIpcArTreeKernelCopyMaxBytes(comm)) << arch;
+          ignoreTable = 1;
+          EXPECT_EQ(4 * kMiB, rcclDdaIpcArTreeKernelCopyMaxBytes(comm)) << arch << " RCCL_IGNORE_ARCH_TABLE=1";
+          DeleteCommWithArch(comm);
+        }
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
+        ASSERT_NE(nullptr, comm->archThresholds);
+        ignoreTable = 0;
+        EXPECT_EQ(0u, rcclDdaIpcArTreeKernelCopyMaxBytes(comm)) << "gfx1250";
+        EXPECT_EQ(0u, rcclDdaIpcArTreeKernelCopyMaxBytes(nullptr));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// The gfx1250 tables run ReduceScatter DDA LL to 1M, and to 2M from 32 ranks. LL128 runs to 224M on SPX and 4M on DPX
+// below 8 ranks, then to 256M on SPX (512M from 32 ranks) and to 1M per rank on DPX.
+TEST(WrapMicrotestIsolated, DdaRsTierCaps_FromGfx1250Tables) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaRsTierCaps_FromGfx1250Tables",
+      []() {
+        for (const char* v : {"RCCL_DDA_LL", "RCCL_DDA_LL_THRESHOLD", "RCCL_DDA_LL128", "RCCL_DDA_LL128_THRESHOLD"}) {
+          SetMicroEnvAbsent(v);
+        }
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        struct Case {
+          int nRanks;
+          size_t ll, spxLL128, dpxLL128;
+        };
+        const Case cases[] = {{4, kMiB, 224 * kMiB, 4 * kMiB},
+                              {8, kMiB, 256 * kMiB, 8 * kMiB},
+                              {16, kMiB, 256 * kMiB, 16 * kMiB},
+                              {32, 2 * kMiB, 512 * kMiB, 32 * kMiB},
+                              {64, 2 * kMiB, 512 * kMiB, 64 * kMiB}};
+        for (const bool dpx : {false, true}) {
+          comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds(
+              "gfx1250", dpx ? RCCL_TUNING_PARTITION_DPX : RCCL_TUNING_PARTITION_SPX);
+          ASSERT_NE(nullptr, comm->archThresholds);
+          const char* name = dpx ? "DPX" : "SPX";
+          for (const Case& c : cases) {
+            comm->nRanks = c.nRanks;
+            EXPECT_EQ(c.ll, rcclDdaLLThreshold(comm, ncclFuncReduceScatter)) << name << " " << c.nRanks;
+            EXPECT_EQ(dpx ? c.dpxLL128 : c.spxLL128, rcclDdaLL128Threshold(comm, ncclFuncReduceScatter))
+              << name << " " << c.nRanks;
+          }
+        }
         DeleteCommWithArch(comm);
       });
 }

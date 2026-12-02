@@ -94,6 +94,8 @@ extern std::function<ncclResult_t(void*, size_t, struct ncclComm*, bool, int)> g
 // dev_runtime_micro_fakes.cc. (The CFT team accessors it also added are in
 // fakes/nccl_device_core_fakes.h with the rest of the ncclTeam* family.)
 extern std::function<ncclResult_t(struct ncclComm*, int* /*cftSize*/, int* /*cftMcSize*/)> g_devrComputeCftSizes;
+// symBindTeamLe (real in cft_dev_runtime.cc); defaults to success.
+extern std::function<ncclResult_t(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId)> g_devrSymBindTeamLe;
 
 // symTeamObtainUcLe / symTeamObtainMcLe create the CFT logical endpoints for a team. The last
 // argument is `counted`, which picks the counted or uncounted slot. Defaults succeed without

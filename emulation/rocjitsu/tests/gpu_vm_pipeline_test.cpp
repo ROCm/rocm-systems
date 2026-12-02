@@ -10,6 +10,7 @@
 #include "rocjitsu/vm/amdgpu/memory_pipeline.h"
 #include "rocjitsu/vm/graphics/image_address.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
+#include "rocjitsu/vm/plugins/plugin_config_resolver.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 
 #include <gtest/gtest.h>
@@ -17,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -28,8 +30,10 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -172,6 +176,9 @@ public:
     if (domain == amdgpu::VmMemoryDomain::Compatibility || !contains(address, bytes.size())) {
       return amdgpu::VmAccessOutcome::Faulted;
     }
+    if (faulted_write_call == write_calls) {
+      return amdgpu::VmAccessOutcome::Faulted;
+    }
     if (unavailable_write_call == write_calls) {
       unavailable_write_call = 0;
       return amdgpu::VmAccessOutcome::Unavailable;
@@ -281,6 +288,7 @@ public:
   uint32_t unavailable_read_call = 0;
   uint32_t faulted_read_call = 0;
   uint32_t unavailable_write_call = 0;
+  uint32_t faulted_write_call = 0;
   uint32_t unavailable_atomic_load_call = 0;
   uint32_t read_calls = 0;
   uint32_t write_calls = 0;
@@ -4261,10 +4269,44 @@ TEST(GpuVmPipeline, DeferredTensorLoadReportsInstructionPcAtCompletion) {
   EXPECT_EQ(observer->pcs, (std::vector<uint64_t>{kIssuePc}));
 }
 
-// A tensor load whose global read is unavailable is deferred: its wave waits in
-// VM_RETRY with its PC past the instruction, and the next step completes it. It
-// issues once, before any data moves, and its completion reports its own PC.
-TEST(GpuVmPipeline, DeferredTensorLoadIssuesOnceAndCompletesAtItsInstructionPc) {
+stats::ScopeHandle make_tensor_statistics(amdgpu::ComputeUnitCore &cu) {
+  stats::Config config;
+  config.enabled = true;
+  config.include = {"memory.tensor.*"};
+  auto scope = stats::ScopeHandle::make("cu", "cu", stats::ConfigHandle::make(config));
+  cu.set_statistics(scope);
+  return scope;
+}
+
+int64_t read_tensor_statistic(const stats::Scope &scope, std::string_view name) {
+  std::ostringstream output;
+  scope.write_samples(output);
+  std::istringstream lines(output.str());
+  std::string line;
+  while (std::getline(lines, line)) {
+    flexbuffers::Builder builder;
+    if (!plugin_detail::flexbuffer_from_json(line, builder)) {
+      ADD_FAILURE() << "invalid statistics JSON: " << line;
+      continue;
+    }
+    const auto record = flexbuffers::GetRoot(builder.GetBuffer()).AsMap();
+    if (record["metric_id"].AsString().str() != "cu:memory.tensor." + std::string(name))
+      continue;
+    const std::string value = record["value"].AsString().str();
+    int64_t parsed = 0;
+    const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
+    EXPECT_EQ(result.ec, std::errc{});
+    EXPECT_EQ(result.ptr, value.data() + value.size());
+    return parsed;
+  }
+  ADD_FAILURE() << "missing tensor statistic " << name;
+  return 0;
+}
+
+// First attempts and retained retries each accept one instruction and settle one
+// terminal outcome. An unavailable transfer issues once before any data moves;
+// its eventual completion reports the original instruction PC.
+TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
   class TensorDmaStepObserver final : public ExecutionPlugin {
   public:
     TensorDmaStepObserver() : ExecutionPlugin("tensor-dma-step") {}
@@ -4288,59 +4330,101 @@ TEST(GpuVmPipeline, DeferredTensorLoadIssuesOnceAndCompletesAtItsInstructionPc) 
     std::function<void()> on_issue;
   };
 
-  TranslatedPipelineContext context;
-  ASSERT_NO_FATAL_FAILURE(context.initialize());
-  ASSERT_NE(context.wf, nullptr);
-  context.wf->set_lds_base(context.cu->allocate_lds(256));
-  context.wf->set_lds_size(256);
-  auto plugin_group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
-  auto plugin = std::make_unique<TensorDmaStepObserver>();
-  TensorDmaStepObserver *observer = plugin.get();
-  ASSERT_TRUE(plugin_group->add(std::move(plugin)));
-  context.sim.soc->set_plugin_group(plugin_group);
+  for (bool store : {false, true}) {
+    for (auto outcome : {amdgpu::VmAccessOutcome::Complete, amdgpu::VmAccessOutcome::Unavailable,
+                         amdgpu::VmAccessOutcome::Faulted}) {
+      SCOPED_TRACE(store);
+      SCOPED_TRACE(static_cast<int>(outcome));
+      TranslatedPipelineContext context;
+      ASSERT_NO_FATAL_FAILURE(context.initialize());
+      ASSERT_NE(context.wf, nullptr);
+      const auto scope = make_tensor_statistics(*context.cu);
+      const auto metric = [&](std::string_view name) {
+        return read_tensor_statistic(scope->value, name);
+      };
+      context.wf->set_lds_base(context.cu->allocate_lds(256));
+      context.wf->set_lds_size(256);
+      auto plugin_group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+      auto plugin = std::make_unique<TensorDmaStepObserver>();
+      TensorDmaStepObserver *observer = plugin.get();
+      ASSERT_TRUE(plugin_group->add(std::move(plugin)));
+      context.sim.soc->set_plugin_group(plugin_group);
 
-  constexpr uint64_t kCodeAddress = 0x1000;
-  constexpr uint64_t kDataAddress = 0x2000;
-  constexpr uint32_t kValue = 0x12345678u;
-  constexpr uint32_t kSentinel = 0xa5a55a5au;
-  constexpr uint32_t kSNopGfx12 = 0xBF800000u;
-  // tensor_load_to_lds of one i32 element into LDS offset 0.
-  const std::array<uint32_t, 4> code = {0xd0710001u, 0x7c000000u, 0x7c7c0c00u, kSNopGfx12};
-  context.external->store(kCodeAddress, code);
-  context.external->store(kDataAddress, kValue);
-  const uint32_t sgprs = context.wf->sgpr_alloc().base;
-  const std::array<uint32_t, 4> group0{1, 0, static_cast<uint32_t>(kDataAddress),
-                                       static_cast<uint32_t>(kDataAddress >> 32) | 0x80000000u};
-  const std::array<uint32_t, 8> group1{2u << 16, 1u << 16, 0, 1u << 16, 0, 0, 0, 0};
-  for (uint32_t reg = 0; reg < group0.size(); ++reg) {
-    context.cu->write_sgpr(sgprs + reg, group0[reg]);
+      constexpr uint64_t kCodeAddress = 0x1000;
+      constexpr uint64_t kDataAddress = 0x2000;
+      constexpr uint32_t kValue = 0x12345678u;
+      constexpr uint32_t kSentinel = 0xa5a55a5au;
+      constexpr uint32_t kSNopGfx12 = 0xBF800000u;
+      // Load or store one i32 element at LDS offset 0.
+      const std::array<uint32_t, 4> code = {store ? 0xd0714001u : 0xd0710001u, 0x7c000000u,
+                                            0x7c7c0c00u, kSNopGfx12};
+      context.external->store(kCodeAddress, code);
+      context.external->store(kDataAddress, store ? kSentinel : kValue);
+      const uint32_t sgprs = context.wf->sgpr_alloc().base;
+      const std::array<uint32_t, 4> group0{1, 0, static_cast<uint32_t>(kDataAddress),
+                                           static_cast<uint32_t>(kDataAddress >> 32) | 0x80000000u};
+      const std::array<uint32_t, 8> group1{2u << 16, 1u << 16, 0, 1u << 16, 0, 0, 0, 0};
+      for (uint32_t reg = 0; reg < group0.size(); ++reg) {
+        context.cu->write_sgpr(sgprs + reg, group0[reg]);
+      }
+      for (uint32_t reg = 0; reg < group1.size(); ++reg) {
+        context.cu->write_sgpr(sgprs + 12 + reg, group1[reg]);
+      }
+      const uint32_t lds_address = context.wf->lds_base();
+      context.wf->lds().write32(lds_address, store ? kValue : kSentinel);
+      const auto destination_value = [&] {
+        return store ? context.external->load<uint32_t>(kDataAddress)
+                     : context.wf->lds().read32(lds_address);
+      };
+      bool untouched_at_issue = false;
+      observer->on_issue = [&] { untouched_at_issue = destination_value() == kSentinel; };
+      context.wf->pc = kCodeAddress;
+      context.wf->set_exec(1);
+      if (outcome == amdgpu::VmAccessOutcome::Unavailable) {
+        if (store)
+          context.external->unavailable_write_call = 1;
+        else
+          context.external->unavailable_read_call = 2;
+      } else if (outcome == amdgpu::VmAccessOutcome::Faulted) {
+        if (store)
+          context.external->faulted_write_call = 1;
+        else
+          context.external->faulted_read_call = 2;
+      }
+
+      EXPECT_EQ(context.cu->step(), outcome != amdgpu::VmAccessOutcome::Faulted);
+      EXPECT_EQ(observer->issues, 1);
+      EXPECT_TRUE(untouched_at_issue);
+      EXPECT_EQ(observer->lds_ranges,
+                (std::vector<amdgpu::TensorDmaLdsRange>{{.address = lds_address, .bytes = 4}}));
+      EXPECT_EQ(metric("accepted"), 1);
+      if (outcome == amdgpu::VmAccessOutcome::Unavailable) {
+        EXPECT_EQ(context.wf->state(), amdgpu::WfState::VM_RETRY);
+        EXPECT_EQ(destination_value(), kSentinel);
+        EXPECT_TRUE(observer->completion_pcs.empty());
+        EXPECT_EQ(metric("completed"), 0);
+        EXPECT_EQ(metric("pending"), 1);
+        EXPECT_EQ(metric("retry_depth"), 1);
+        static_cast<void>(context.cu->step());
+      }
+      const bool failed = outcome == amdgpu::VmAccessOutcome::Faulted;
+      EXPECT_EQ(observer->issues, 1);
+      EXPECT_EQ(destination_value(), failed ? kSentinel : kValue);
+      EXPECT_EQ(observer->completion_pcs,
+                failed ? std::vector<uint64_t>{} : std::vector<uint64_t>{kCodeAddress});
+      EXPECT_EQ(context.wf->is_halted(), failed);
+      EXPECT_TRUE(context.wf->wait_counters().empty());
+      EXPECT_EQ(metric("accepted"), 1);
+      EXPECT_EQ(metric("completed"), failed ? 0 : 1);
+      EXPECT_EQ(metric("failed"), failed ? 1 : 0);
+      EXPECT_EQ(metric("cancelled"), 0);
+      EXPECT_EQ(metric("pending"), 0);
+      EXPECT_EQ(metric("retry_depth"), 0);
+      EXPECT_EQ(metric("unavailable_attempts"),
+                outcome == amdgpu::VmAccessOutcome::Unavailable ? 1 : 0);
+      EXPECT_EQ(metric("retry_attempts"), outcome == amdgpu::VmAccessOutcome::Unavailable ? 1 : 0);
+    }
   }
-  for (uint32_t reg = 0; reg < group1.size(); ++reg) {
-    context.cu->write_sgpr(sgprs + 12 + reg, group1[reg]);
-  }
-  const uint32_t lds_address = context.wf->lds_base();
-  context.wf->lds().write32(lds_address, kSentinel);
-  bool lds_untouched_at_issue = false;
-  observer->on_issue = [&] {
-    lds_untouched_at_issue = context.wf->lds().read32(lds_address) == kSentinel;
-  };
-  context.wf->pc = kCodeAddress;
-  context.wf->set_exec(1);
-  context.external->unavailable_read_call = 2;
-
-  EXPECT_TRUE(context.cu->step());
-  EXPECT_EQ(context.wf->state(), amdgpu::WfState::VM_RETRY);
-  EXPECT_EQ(observer->issues, 1);
-  EXPECT_TRUE(lds_untouched_at_issue);
-  EXPECT_EQ(observer->lds_ranges,
-            (std::vector<amdgpu::TensorDmaLdsRange>{{.address = lds_address, .bytes = 4}}));
-  EXPECT_EQ(context.wf->lds().read32(lds_address), kSentinel);
-  EXPECT_TRUE(observer->completion_pcs.empty());
-
-  static_cast<void>(context.cu->step());
-  EXPECT_EQ(observer->issues, 1);
-  EXPECT_EQ(context.wf->lds().read32(lds_address), kValue);
-  EXPECT_EQ(observer->completion_pcs, (std::vector<uint64_t>{kCodeAddress}));
 }
 
 TEST(GpuVmPipeline, TensorLoadCompletionFailureStopsResidentAndDeferredExecution) {
@@ -4374,6 +4458,7 @@ TEST(GpuVmPipeline, TensorLoadCompletionFailureStopsResidentAndDeferredExecution
     TranslatedPipelineContext context;
     ASSERT_NO_FATAL_FAILURE(context.initialize());
     ASSERT_NE(context.wf, nullptr);
+    const auto scope = make_tensor_statistics(*context.cu);
     context.wf->set_lds_base(context.cu->allocate_lds(256));
     context.wf->set_lds_size(256);
     auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
@@ -4413,6 +4498,10 @@ TEST(GpuVmPipeline, TensorLoadCompletionFailureStopsResidentAndDeferredExecution
     static_cast<void>(context.cu->step());
     const std::string diagnostic = testing::internal::GetCapturedStderr();
     EXPECT_NE(diagnostic.find("at pc=0x1000"), std::string::npos) << diagnostic;
+    EXPECT_EQ(read_tensor_statistic(scope->value, "accepted"), 1);
+    EXPECT_EQ(read_tensor_statistic(scope->value, "failed"), 1);
+    EXPECT_EQ(read_tensor_statistic(scope->value, "completed"), 0);
+    EXPECT_EQ(read_tensor_statistic(scope->value, "pending"), 0);
     EXPECT_EQ(failures, 1u);
     EXPECT_EQ(observer->completions, 1u);
     EXPECT_EQ(observer->successors, 0u);
