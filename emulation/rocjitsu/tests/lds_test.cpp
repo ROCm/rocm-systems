@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/lds.h"
+#include "rocjitsu/vm/amdgpu/lds_allocation.h"
 
 #include <gtest/gtest.h>
 
@@ -11,6 +12,14 @@
 namespace {
 
 using rocjitsu::amdgpu::Lds;
+
+TEST(LdsTest, RetainedRangeContainsOnlyCompleteRequestedElements) {
+  constexpr auto range = rocjitsu::amdgpu::LdsAllocationRange::from_size(64, 16);
+  EXPECT_EQ(range.retained_bytes(64, 3, 4), 0u);
+  EXPECT_EQ(range.retained_bytes(64, 6, 4), 4u);
+  EXPECT_EQ(range.retained_bytes(75, 8, 4), 4u);
+  EXPECT_EQ(range.retained_bytes(75, 8, 1), 5u);
+}
 
 TEST(LdsTest, ConstructionKeepsLogicalCapacityUnmaterialized) {
   Lds lds(320);

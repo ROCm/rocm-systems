@@ -49,6 +49,27 @@ namespace tool
 {
 namespace
 {
+// fw_version.uCode only holds the low 10 bits of the compute (MEC) microcode version. The full
+// 16-bit version is reported in sdma_fw_version next to uCodeSDMA, when the hsakmt headers have it.
+uint32_t
+get_compute_fw_version(const rocprofiler_agent_v0_t& agent)
+{
+#if defined(HSAKMT_HAS_UCODE_COMPUTE)
+    if(agent.sdma_fw_version.uCodeCompute != 0) return agent.sdma_fw_version.uCodeCompute;
+#endif
+    return agent.fw_version.Value;
+}
+
+uint32_t
+get_sdma_fw_version(const rocprofiler_agent_v0_t& agent)
+{
+#if defined(HSAKMT_HAS_UCODE_COMPUTE)
+    return agent.sdma_fw_version.uCodeSDMA;
+#else
+    return agent.sdma_fw_version.Value;
+#endif
+}
+
 tool::csv_output_file
 get_stats_output_file(const output_config& cfg, std::string_view name)
 {
@@ -226,8 +247,8 @@ generate_csv(const output_config& cfg,
                                                                   itr.num_cp_queues,
                                                                   itr.max_engine_clk_ccompute,
                                                                   itr.max_engine_clk_fcompute,
-                                                                  itr.sdma_fw_version.Value,
-                                                                  itr.fw_version.Value,
+                                                                  get_sdma_fw_version(itr),
+                                                                  get_compute_fw_version(itr),
                                                                   itr.capability.Value,
                                                                   itr.cu_per_engine,
                                                                   itr.max_waves_per_cu,
