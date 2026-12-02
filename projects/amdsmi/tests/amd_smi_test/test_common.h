@@ -64,6 +64,17 @@ inline void DISPLAY_AMDSMI_API(std::string_view func_name, std::string_view desc
   return;
 }
 
+// Prints the verdict line, then one line per accepted code, in the Python tests' layout.
+inline void PrintSuccessVerdict(amdsmi_status_t returnCode, const amdsmi_status_t* accepted,
+                                int numAccepted) {
+  std::cout << "\t===> TEST SUCCESS, AMDSMI API Returned " << std::setw(2) << returnCode << ", "
+            << smi_amdgpu_get_status_string(returnCode, false) << std::endl;
+  for (int i = 0; i < numAccepted; ++i) {
+    std::cout << "\t===>               AMDSMI API Accepted " << std::setw(2) << accepted[i] << ", "
+              << smi_amdgpu_get_status_string(accepted[i], false) << std::endl;
+  }
+}
+
 template <typename... Args>
 inline void DISPLAY_AMDSMI_STATUS(bool isVerbose, std::string_view fileName, uint32_t lineNum,
                                   amdsmi_status_t returnCode, Args... args) {
@@ -85,9 +96,11 @@ inline void DISPLAY_AMDSMI_STATUS(bool isVerbose, std::string_view fileName, uin
   //     1. The API returnCode is checked against all args, expected return codes.
   //        If API returnCode matches any expected return codes, test passes with
   //            TEST SUCCESS, AMDSMI API Returned 0, AMDSMI_STATUS_SUCCESS
+  //            followed by one "AMDSMI API Accepted" line per expected return code
   //     2. If the API returnCode is one of the Not Supported return codes
   //        the test will pass with
   //            TEST SUCCESS, AMDSMI API Returned 2, AMDSMI_STATUS_NOT_SUPPORTED
+  //            followed by the same "AMDSMI API Accepted" lines
   //     3. If the API returnCode is not what was expected or not supported,
   //        the test will fail with
   //            TEST FAILURE, AMDSMI API Returned X1, AMDSMI_STATUS_XX1
@@ -118,9 +131,7 @@ inline void DISPLAY_AMDSMI_STATUS(bool isVerbose, std::string_view fileName, uin
   // Check for successful (expected) return code
   for (int i = 0; i < numRetExpected; ++i) {
     if (returnCode == retExpected[i]) {
-      if (isVerbose)
-        std::cout << "\t===> TEST SUCCESS, AMDSMI API Returned " << returnCode << ", " << status
-                  << std::endl;
+      if (isVerbose) PrintSuccessVerdict(returnCode, retExpected, numRetExpected);
       return;
     }
   }
@@ -135,9 +146,7 @@ inline void DISPLAY_AMDSMI_STATUS(bool isVerbose, std::string_view fileName, uin
       sizeof(NotSupportedErrorCodes) / sizeof(NotSupportedErrorCodes[0]);
   for (int i = 0; i < numNotSupportedErrorCodes; ++i) {
     if (returnCode == NotSupportedErrorCodes[i]) {
-      if (isVerbose)
-        std::cout << "\t===> TEST SUCCESS, AMDSMI API Returned " << returnCode << ", " << status
-                  << std::endl;
+      if (isVerbose) PrintSuccessVerdict(returnCode, retExpected, numRetExpected);
       return;
     }
   }
