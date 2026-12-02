@@ -12,7 +12,8 @@ and effect. Plugin selection uses JSON config entries or the rocjitsu CLI
 `--plugin` flag; plugin sinks are configured with the JSON `sinks` object.
 
 For plugin configuration details, see
-[Execution plugin system](../conceptual/execution-plugins.md). For command-line
+[Execution plugin system](../conceptual/execution-plugins.md), including
+[the wait-checking requirement for the race plugin](../conceptual/execution-plugins.md#race-detector). For command-line
 options that interact with these variables, see [rocjitsu CLI reference](rocjitsu-cli.md).
 
 ## Diagnostic logging
