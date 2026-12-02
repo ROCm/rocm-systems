@@ -7,7 +7,11 @@
 #ifndef _HIP_INCLUDE_HIP_AMD_DETAIL_HIP_FP6_H_
 #define _HIP_INCLUDE_HIP_AMD_DETAIL_HIP_FP6_H_
 
+// hiprtc concatenates the headers verbatim, with amd_hip_fp8.h ahead of this
+// one, so the include must not be left in the generated runtime header.
+#if !defined(__HIPCC_RTC__)
 #include "amd_hip_fp8.h"  // __hip_fp8*_storage_t
+#endif
 typedef __hip_fp8_storage_t __hip_fp6_storage_t;
 typedef __hip_fp8x2_storage_t __hip_fp6x2_storage_t;
 typedef __hip_fp8x4_storage_t __hip_fp6x4_storage_t;
