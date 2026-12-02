@@ -8427,6 +8427,9 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_RailA2AChunkRemainder) {
   constexpr size_t kMaxChunkElts = kAccumBytes / sizeof(float);
   // Full chunks plus a remainder; 2065 and 7145 also leave a non-16-byte tail.
   const std::vector<size_t> counts = {2 * kMaxChunkElts + 1000, kMaxChunkElts + 17, 3 * kMaxChunkElts + 1001};
+  const size_t maxCount = *std::max_element(counts.begin(), counts.end());
+  if (auto reason = gfx1250SymRsSkipReason(comm, maxCount * nRanks * sizeof(float)); !reason.empty())
+    GTEST_SKIP() << reason;
   constexpr size_t kGuardElems = 64;
   constexpr float kGuard = -7777.0f;
   // Shifts every input per repeat so a stale result from the previous round cannot match.
@@ -8445,9 +8448,10 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_RailA2AChunkRemainder) {
     void* dRecv = nullptr;
     ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&dSend, sendBytes));
     ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&dRecv, recvBytes));
+    // Cleanup failures fail the test; EXPECT is non-fatal, so every rank still runs the collective deregister.
     auto memCleanup = makeScopeGuard([&]() {
-      if (dSend) (void)ncclMemFree(dSend);
-      if (dRecv) (void)ncclMemFree(dRecv);
+      if (dSend) EXPECT_EQ(ncclSuccess, ncclMemFree(dSend));
+      if (dRecv) EXPECT_EQ(ncclSuccess, ncclMemFree(dRecv));
     });
 
     ncclWindow_t sendWin = nullptr, recvWin = nullptr;
@@ -8456,15 +8460,15 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_RailA2AChunkRemainder) {
     ASSERT_MPI_EQ(ncclSuccess,
         ncclCommWindowRegister(comm, dRecv, recvBytes, &recvWin, NCCL_WIN_COLL_SYMMETRIC));
     auto winCleanup = makeScopeGuard([&]() {
-      if (sendWin) (void)ncclCommWindowDeregister(comm, sendWin);
-      if (recvWin) (void)ncclCommWindowDeregister(comm, recvWin);
+      if (sendWin) EXPECT_EQ(ncclSuccess, ncclCommWindowDeregister(comm, sendWin));
+      if (recvWin) EXPECT_EQ(ncclSuccess, ncclCommWindowDeregister(comm, recvWin));
     });
 
     // A silent fallback to a non-symmetric backend must not pass.
     int algo = -1, proto = -1, nCh = -1;
     ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncReduceScatter, count, ncclFloat32, ncclSum, dSend,
                                                    dRecv, /*graphCapturing=*/0, &algo, &proto, &nCh));
-    ASSERT_MPI_EQ(static_cast<int>(RCCL_SYMMETRIC), algo);
+    ASSERT_MPI_TRUE(algo == static_cast<int>(RCCL_SYMMETRIC) || algo == static_cast<int>(RCCL_SYMMETRIC_TDM));
     // The query initialized the symmetric state. Both vars came from the launch environment, so a mismatch
     // means the accumulator sizing or the CTA override changed and the counts above no longer test chunking.
     ASSERT_MPI_EQ(kAccumBytes, comm->symkState.kcomm.rsGinAccumBytesPerBlock);
