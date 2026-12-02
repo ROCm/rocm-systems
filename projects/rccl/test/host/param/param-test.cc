@@ -728,6 +728,7 @@ TEST_F(ParamLoadMicrotest, GetEnv_InitializesThePluginAndReadsIt) {
 
 RCCL_PARAM(ParamTestCachedRccl, "PARAM_TEST_CACHED_RCCL", 5);
 RCCL_PARAM(ParamTestUncachedRccl, "PARAM_TEST_UNCACHED_RCCL", 5);
+RCCL_PARAM_NCCL_ALIAS(ParamTestCachedAlias, "PARAM_TEST_CACHED_ALIAS", 5);
 RCCL_PARAM_NCCL_ALIAS(ParamTestUncachedRcclAlias, "PARAM_TEST_UNCACHED_RCCL_ALIAS", 5);
 RCCL_PARAM_NCCL_ALIAS(ParamTestUncachedNcclAlias, "PARAM_TEST_UNCACHED_NCCL_ALIAS", 5);
 
@@ -738,6 +739,16 @@ TEST_F(ParamRcclMicrotest, Cached_KeepsTheFirstValue) {
   EXPECT_EQ(7, rcclParamParamTestCachedRccl());
   g_pluginEnv["RCCL_PARAM_TEST_CACHED_RCCL"] = "8";
   EXPECT_EQ(7, rcclParamParamTestCachedRccl());
+}
+
+// Neither name is listed in NCCL_NO_CACHE, so the first value sticks whichever name changes later.
+TEST_F(ParamRcclMicrotest, NcclAlias_Cached_KeepsTheFirstValue) {
+  g_pluginEnv["NCCL_PARAM_TEST_CACHED_ALIAS"] = "3";
+  EXPECT_EQ(3, rcclParamParamTestCachedAlias());
+  g_pluginEnv["NCCL_PARAM_TEST_CACHED_ALIAS"] = "6";
+  EXPECT_EQ(3, rcclParamParamTestCachedAlias());
+  g_pluginEnv["RCCL_PARAM_TEST_CACHED_ALIAS"] = "4";
+  EXPECT_EQ(3, rcclParamParamTestCachedAlias());
 }
 
 TEST_F(ParamRcclMicrotest, NoCache_ReturnsTheLoadedValueOnEveryCall) {
