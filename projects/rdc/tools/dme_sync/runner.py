@@ -254,14 +254,18 @@ class Runner:
             rc, out, timed_out = self.exec(args, cwd=rdc, timeout=180, env=env)
             res = {"built": True, "passed": rc == 0, "log": out, "timed_out": timed_out}
             if also_filter and not timed_out:
-                # The same tests on their own: a test may not pass only after the others ran.
-                rc, out, timed_out = self.exec(
-                    [args[0], "--gtest_filter=" + ":".join(also_filter)],
-                    cwd=rdc,
-                    timeout=180,
-                    env=env,
-                )
-                res["alone"] = {"passed": rc == 0, "log": out, "timed_out": timed_out}
+                # Each new test in its own process: a test may not pass only after others ran.
+                alone = {"passed": True, "log": "", "timed_out": False}
+                for t in also_filter:
+                    rc, out, timed_out = self.exec(
+                        [args[0], "--gtest_filter=" + t], cwd=rdc, timeout=180, env=env
+                    )
+                    alone["passed"] = alone["passed"] and rc == 0
+                    alone["log"] += out
+                    if timed_out:
+                        alone["timed_out"] = True
+                        break
+                res["alone"] = alone
             if shift and also_filter and not res["timed_out"]:
                 # The same tests with these readings changed in the fake (G10's value check).
                 rc, out, timed_out = self.exec(
