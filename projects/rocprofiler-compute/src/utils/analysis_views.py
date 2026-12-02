@@ -47,7 +47,7 @@ from utils.utils_common import (
 )
 from utils.utils_counter_defs import (
     PER_DISPATCH_SUFFIX,
-    per_dispatch_partner,
+    per_dispatch_collectable,
     summed_collectables,
 )
 
@@ -99,9 +99,9 @@ def views_to_panel_configs(
         metrics: The arch's MetricLibrary.metrics.
         collectables: The arch's MetricLibrary.collectable_formulas().
     """
-    partners = _per_dispatch_partners(collectables)
+    per_dispatch = _per_dispatch_collectables(collectables)
     return OrderedDict(
-        (panel_id, _panel_config(panel_id, views[panel_id], metrics, partners))
+        (panel_id, _panel_config(panel_id, views[panel_id], metrics, per_dispatch))
         for panel_id in sorted(views)
     )
 
@@ -144,7 +144,7 @@ def view_metric_errors(
         for error in _row_metric_errors(row, metrics)
     ]
     errors.extend(
-        _aggregate_errors(views, metrics, _per_dispatch_partners(collectables))
+        _aggregate_errors(views, metrics, _per_dispatch_collectables(collectables))
     )
     return errors + _unshown_metric_errors(views, metrics)
 
@@ -154,14 +154,17 @@ def view_metric_errors(
 # ---------------------------------------------------------------------------
 
 
-def _per_dispatch_partners(collectables: Dict[str, str]) -> Dict[str, Optional[str]]:
-    """Return each summed collectable's per-dispatch partner, or None if it has none.
+def _per_dispatch_collectables(
+    collectables: Dict[str, str],
+) -> Dict[str, Optional[str]]:
+    """Return each summed collectable's <name>_per_dispatch collectable, or None if it
+    has none.
 
     A summed collectable is one value for all dispatches, so a Min, Max or Std Dev
-    over kernels reads its partner instead.
+    over kernels reads its <name>_per_dispatch collectable instead.
     """
     return {
-        name: per_dispatch_partner(name, collectables)
+        name: per_dispatch_collectable(name, collectables)
         for name in summed_collectables(collectables)
     }
 
@@ -170,7 +173,7 @@ def _panel_config(
     panel_id: int,
     view: Dict[str, Any],
     metrics: Dict[str, Dict[str, Any]],
-    partners: Dict[str, Optional[str]],
+    per_dispatch: Dict[str, Optional[str]],
 ) -> Dict[str, Any]:
     return {
         "id": panel_id,
@@ -178,7 +181,7 @@ def _panel_config(
         "data source": [
             {
                 view_table_render(table): _table_config(
-                    table_id, table, metrics, partners
+                    table_id, table, metrics, per_dispatch
                 )
             }
             for table_id, table in numbered_view_tables(panel_id, view)
@@ -191,7 +194,7 @@ def _table_config(
     table_id: int,
     table: Dict[str, Any],
     metrics: Dict[str, Dict[str, Any]],
-    partners: Dict[str, Optional[str]],
+    per_dispatch: Dict[str, Optional[str]],
 ) -> Dict[str, Any]:
     table_config = {"id": table_id}
     table_config.update({key: table[key] for key in TABLE_CONFIG_KEYS if key in table})
@@ -199,7 +202,7 @@ def _table_config(
         return table_config
     columns = [column for column in table["header"] if column != "metric"]
     rows = {
-        row_label(row, metrics): _row_values(row, columns, metrics, partners)
+        row_label(row, metrics): _row_values(row, columns, metrics, per_dispatch)
         for row in table["metrics"]
     }
     if PLACEHOLDER_RANGE_KEY in table:
@@ -212,7 +215,7 @@ def _row_values(
     row: Dict[str, Any],
     columns: List[str],
     metrics: Dict[str, Dict[str, Any]],
-    partners: Dict[str, Optional[str]],
+    per_dispatch: Dict[str, Optional[str]],
 ) -> Dict[str, Any]:
     """Return a row's value in each column, in column order."""
     metric = metrics.get(row.get("metric"))
@@ -226,7 +229,7 @@ def _row_values(
         elif column in MAIN_COLUMNS:
             values[column] = _main_formula(row, metric)
         elif column in AGGREGATE_COLUMNS:
-            values[column] = _aggregate(column, metric, partners)
+            values[column] = _aggregate(column, metric, per_dispatch)
         elif column == "unit":
             values[column] = metric["unit"] if metric else NO_VALUE
         elif column == "peak":
@@ -250,12 +253,14 @@ def _main_formula(row: Dict[str, Any], metric: Optional[Dict[str, Any]]) -> str:
 def _aggregate(
     column: str,
     metric: Optional[Dict[str, Any]],
-    partners: Dict[str, Optional[str]],
+    per_dispatch: Dict[str, Optional[str]],
 ) -> str:
     """Return the column's aggregate over kernels of the metric's per-kernel formula."""
     if metric is None:
         return NO_VALUE
-    per_kernel = _PerKernelFormula(partners).visit(parse_equation(metric["formula"]))
+    per_kernel = _PerKernelFormula(per_dispatch).visit(
+        parse_equation(metric["formula"])
+    )
     function = ast.Name(AGGREGATE_COLUMNS[column], ast.Load())
     return format_equation(ast.Call(function, [per_kernel], []))
 
@@ -391,10 +396,11 @@ def _row_metric_errors(
 def _aggregate_errors(
     views: Dict[int, Dict[str, Any]],
     metrics: Dict[str, Dict[str, Any]],
-    partners: Dict[str, Optional[str]],
+    per_dispatch: Dict[str, Optional[str]],
 ) -> List[str]:
     """Report each row of a Min, Max or Std Dev table whose formula reads a summed
-    collectable without a per-dispatch partner, whose Min and Max would be wrong."""
+    collectable without a <name>_per_dispatch collectable, whose Min and Max would be
+    wrong."""
     errors = []
     for panel_id, view in views.items():
         for table_id, table in numbered_view_tables(panel_id, view):
@@ -404,12 +410,12 @@ def _aggregate_errors(
                 metric = metrics.get(row.get("metric"))
                 if metric is None:
                     continue
-                per_kernel = _PerKernelFormula(partners)
+                per_kernel = _PerKernelFormula(per_dispatch)
                 per_kernel.visit(parse_equation(metric["formula"]))
                 errors.extend(
                     f"{format_row_id(table_id, index)} {row['metric']}: Min, Max and "
                     f"Std Dev read ${name}, which has no {name}{PER_DISPATCH_SUFFIX}"
-                    for name in sorted(per_kernel.unpartnered)
+                    for name in sorted(per_kernel.without_per_dispatch)
                 )
     return errors
 
@@ -440,12 +446,13 @@ def _unshown_metric_errors(
 class _PerKernelFormula(ast.NodeTransformer):
     """Turn the syntax tree of a metric formula into its value per kernel: each
     SUM(x) and AVG(x) becomes x, and each summed collectable (one value for all
-    dispatches) becomes its per-dispatch partner. unpartnered collects the summed
-    collectables that have no partner and so stay one value for all dispatches."""
+    dispatches) becomes its <name>_per_dispatch collectable. without_per_dispatch
+    collects the summed collectables that have none and so stay one value for all
+    dispatches."""
 
-    def __init__(self, partners: Dict[str, Optional[str]]) -> None:
-        self.partners = partners
-        self.unpartnered: Set[str] = set()
+    def __init__(self, per_dispatch: Dict[str, Optional[str]]) -> None:
+        self.per_dispatch = per_dispatch
+        self.without_per_dispatch: Set[str] = set()
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
         self.generic_visit(node)
@@ -457,10 +464,10 @@ class _PerKernelFormula(ast.NodeTransformer):
         if not node.id.startswith("$"):
             return node
         name = node.id[1:]
-        if name not in self.partners:
+        if name not in self.per_dispatch:
             return node
-        partner = self.partners[name]
-        if partner is None:
-            self.unpartnered.add(name)
+        per_dispatch_name = self.per_dispatch[name]
+        if per_dispatch_name is None:
+            self.without_per_dispatch.add(name)
             return node
-        return ast.Name(f"${partner}", ast.Load())
+        return ast.Name(f"${per_dispatch_name}", ast.Load())

@@ -43,8 +43,8 @@ AMMOLITE_VAR_RE = re.compile(r"ammolite__([0-9A-Za-z_]+)")
 COLLECTABLES_DIR = config.analysis_configs_dir / "collectables"
 
 # A collectable whose formula matches is one value for all dispatches. A min or
-# max reads its partner named <name> + PER_DISPATCH_SUFFIX, which has a value per
-# dispatch.
+# max reads the collectable named <name> + PER_DISPATCH_SUFFIX, which has a value
+# per dispatch.
 SUMMED_FORMULA_RE = re.compile(r"\bSUM\(")
 PER_DISPATCH_SUFFIX = "_per_dispatch"
 
@@ -172,11 +172,11 @@ def summed_collectables(collectables: Dict[str, str]) -> Set[str]:
     }
 
 
-def per_dispatch_partner(name: str, collectables: Dict[str, str]) -> Optional[str]:
+def per_dispatch_collectable(name: str, collectables: Dict[str, str]) -> Optional[str]:
     """Return the collectable that holds name's value per dispatch, or None if
     collectables has none."""
-    partner = name + PER_DISPATCH_SUFFIX
-    return partner if partner in collectables else None
+    per_dispatch_name = name + PER_DISPATCH_SUFFIX
+    return per_dispatch_name if per_dispatch_name in collectables else None
 
 
 def counter_to_block(counter: str) -> str:
