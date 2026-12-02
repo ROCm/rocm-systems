@@ -2017,7 +2017,7 @@ hsa_status_t HSA_API intercept_register(hsa_queue_t *, hsa_amd_queue_intercept_h
   return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 }
 
-bool install(HsaApiTable *table) {
+bool install(HsaApiTable *table, const char *catalog_path) {
   if (runtime || table == nullptr || table->core_ == nullptr || table->amd_ext_ == nullptr ||
       table->core_->version.minor_id < sizeof(CoreApiTable) ||
       table->amd_ext_->version.minor_id < kAmdTablePrefixBytes) {
@@ -2053,7 +2053,6 @@ bool install(HsaApiTable *table) {
   }
   std::vector<std::shared_ptr<const LoadedNativeImage>> native_images;
   const char *native_paths = std::getenv("RJ_CONSAN_NATIVE_IMAGES");
-  const char *catalog_path = std::getenv("RJ_CONSAN_APPLICATION_CATALOG");
   std::vector<std::shared_ptr<ImageCapture>> selected_images;
   if (catalog_path != nullptr) {
     if (application == nullptr || *catalog_path == '\0' || artifacts != nullptr ||
@@ -2234,7 +2233,15 @@ bool install(HsaApiTable *table) {
 
 extern "C" RJ_API_EXPORT bool OnLoad(HsaApiTable *table, uint64_t, uint64_t,
                                      const char *const *) noexcept {
-  return install(table);
+  const char *catalog_path = std::getenv("RJ_CONSAN_APPLICATION_CATALOG");
+  const bool installed = install(table, catalog_path);
+  if (!installed && catalog_path != nullptr) {
+    // ROCR discards a tool that returns false and continues HSA initialization.
+    // Exit without running application cleanup inside that initialization.
+    diagnostic("application catalog installation failed");
+    std::_Exit(EXIT_FAILURE);
+  }
+  return installed;
 }
 
 extern "C" RJ_API_EXPORT int rj_consan_drain() noexcept {

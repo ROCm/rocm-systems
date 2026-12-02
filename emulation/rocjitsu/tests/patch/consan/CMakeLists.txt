@@ -546,6 +546,26 @@ if(
             ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/test_runtime_e2e.py
     )
+    set(_catalog_loader_test ConSanRuntimeIntegration.CatalogAdmission)
+    add_test(
+        NAME ${_catalog_loader_test}
+        COMMAND
+            ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/catalog_loader_test.py --prepare
+            $<TARGET_FILE:rj_consan_prepare> --artifact ${_artifact} --original
+            ${_fixture_dir}/race.hsaco --plugin $<TARGET_FILE:hsa_consan>
+            --runtime ${ROCM_PATH}/lib/libhsa-runtime64.so
+            $<TARGET_FILE:rocjitsu_bin> --config
+            ${PROJECT_SOURCE_DIR}/configs/gfx1250_mi455x.json --
+    )
+    rj_test_runtime_dir_env(_runtime ${_catalog_loader_test})
+    set_tests_properties(
+        ${_catalog_loader_test}
+        PROPERTIES
+            TIMEOUT 120
+            LABELS "consan;simulator"
+            ENVIRONMENT "${_runtime}"
+    )
 endif()
 
 # Both environments consume the same scenarios. Runtime cases remain available
