@@ -16,6 +16,7 @@
 #include "plugin.h"
 #include "compiler.h"
 #include "device.h"
+#include "archinfo.h"
 #include "sym_kernels.h"
 #include <cctype>
 #include <cerrno>
@@ -277,10 +278,10 @@ static void profilerClockCalibInit(struct ncclProfilerClockCalib* c) {
   c->slope = 1.0;
 #if defined(__HIP_PLATFORM_AMD__)
   c->gpuNsPerTick = 1.0;
-  int dev = 0, rateKHz = 0;
-  if (cudaGetDevice(&dev) == cudaSuccess &&
-      hipDeviceGetAttribute(&rateKHz, hipDeviceAttributeWallClockRate, dev) == hipSuccess && rateKHz > 0) {
-    c->gpuNsPerTick = 1.0e6 / rateKHz;
+  int dev = 0;
+  if (cudaGetDevice(&dev) == cudaSuccess) {
+    const int rateKHz = GetDeviceWallClockRateInKhz(dev);
+    if (rateKHz > 0) c->gpuNsPerTick = 1.0e6 / rateKHz;
   }
 #endif
   if (cudaStreamCreateWithFlags(&c->stream, cudaStreamNonBlocking) != cudaSuccess) {

@@ -1048,9 +1048,8 @@ static ncclResult_t commAlloc(struct ncclComm* comm, struct ncclComm* parent, in
 static struct ncclGpuTimerScale progressCounterGpuTimerScale(int cudaDev) {
   struct ncclGpuTimerScale scale = {1, 0};
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
-  int rateKHz = 0;
-  if (hipDeviceGetAttribute(&rateKHz, hipDeviceAttributeWallClockRate, cudaDev) != hipSuccess || rateKHz <= 0) {
-    (void)hipGetLastError();
+  const int rateKHz = GetDeviceWallClockRateInKhz(cudaDev);
+  if (rateKHz <= 0) {
     INFO(NCCL_RAS,
          "NCCL progress counters: GPU wall-clock rate unavailable on cudaDev %d; completion timestamps are in raw "
          "GPU timer ticks",

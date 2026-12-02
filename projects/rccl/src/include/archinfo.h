@@ -34,7 +34,10 @@ THE SOFTWARE.
 void GcnArchNameFormat(char* gcnArchName, char* out);
 void convertGcnArchToGcnArchName(const char* gcnArch, const char** gcnArchName);
 int GetGcnArchName(int deviceId, char* out);
-double GetDeviceWallClockRateInKhz(int deviceId);
+// The rate wall_clock64() ticks at on deviceId, in kHz (hipDeviceAttributeWallClockRate), or 0 if the runtime
+// reports none. Every host conversion of device timestamps to nanoseconds should take its rate from here, so that
+// the progress counters and the profiler agree on what a tick is.
+int GetDeviceWallClockRateInKhz(int deviceId);
 bool IsArchMatch(char const* arch, char const* target);
 
 /* Host Code: Must match NCCL_LL128_LINESIZE / NCCL_LL128_LINEELEMS in device
