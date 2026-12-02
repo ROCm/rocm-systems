@@ -200,6 +200,11 @@ inline int gReshardGinContextCount = DEFAULT_GIN_CONTEXT_COUNT;
  * Local LSA fanout uses staging-buffer cursors and does not consume GIN space. */
 inline int gReshardPipeGinPeersPerSlot = STAGING_PIPE_GIN_PEERS_PER_SLOT;
 inline int gReshardPipeGinChannelsPerPeer = STAGING_PIPE_GIN_CHANNELS_PER_PEER;
+/* NCCL_RESHARD_PIPE_CONTROL_SLOTS: persistent PIPE control slots per parent
+ * comm, one per distinct PIPE signature and never released. Each slot costs a
+ * control region in every staging channel and its own GIN signal bank. Must be
+ * the same on every rank. */
+inline int gReshardPipeControlSlots = STAGING_PIPE_CONTROL_SLOTS;
 inline bool gReshardPipeLaunchOrder = true;
 /* Stream execution mode populated at first ncclM2nInit from
  * NCCL_RESHARD_USE_INTERNAL_STREAMS. Internal streams are the default; false
@@ -320,6 +325,9 @@ inline const ReshardStagingRuntimeConfig& reshardGetStagingRuntimeConfig() {
 }
 inline int reshardGetGinContextCount() {
   return gReshardGinContextCount;
+}
+inline int reshardGetPipeControlSlots() {
+  return gReshardPipeControlSlots;
 }
 inline int reshardGetPipeGinPeersPerSlot() {
   return gReshardPipeGinPeersPerSlot;
