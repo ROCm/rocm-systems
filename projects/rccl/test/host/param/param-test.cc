@@ -765,6 +765,22 @@ TEST_F(ParamRcclMicrotest, NcclAlias_NcclNameInNoCache_ReturnsTheLoadedValueOnEv
   EXPECT_EQ(6, rcclParamParamTestUncachedNcclAlias());
 }
 
+RCCL_PARAM_NCCL_ALIAS(ParamTestAllAlias, "PARAM_TEST_ALL_ALIAS", 5);
+
+class ParamRcclMicrotestIsolated : public ParamMicrotest {};
+
+// NCCL_NO_CACHE latches on its first read, so ALL needs a fresh process. Neither name is listed explicitly.
+TEST_F(ParamRcclMicrotestIsolated, NcclAlias_NoCacheAll_ReturnsTheLoadedValueOnEveryCall) {
+  RUN_ISOLATED_TEST("Param_Rccl_NcclAlias_NoCacheAll", []() {
+    g_pluginEnv["NCCL_NO_CACHE"] = "ALL";
+    EXPECT_EQ(5, rcclParamParamTestAllAlias());
+    g_pluginEnv["NCCL_PARAM_TEST_ALL_ALIAS"] = "3";
+    EXPECT_EQ(3, rcclParamParamTestAllAlias());
+    g_pluginEnv["RCCL_PARAM_TEST_ALL_ALIAS"] = "4";
+    EXPECT_EQ(4, rcclParamParamTestAllAlias());
+  });
+}
+
 class ParamEnvFileMicrotest : public ParamMicrotest {};
 
 TEST_F(ParamEnvFileMicrotest, UserHomeDir_IsHome) {
