@@ -421,10 +421,12 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBlockingCommand(const void* cm
 
   std::vector<core::Signal*> gang_signals(0);
 
-  // Submit command and wait for completion
+  // Submit command and wait for completion. On error no packet will ever
+  // decrement the signal, so do not wait on it.
   hsa_status_t ret =
       SubmitCommand(cmd, cmd_size, size, std::vector<core::Signal*>(), *completionSignal,
                     gang_signals);
+  if (ret != HSA_STATUS_SUCCESS) return ret;
   completionSignal->WaitRelaxed(HSA_SIGNAL_CONDITION_EQ, 1, -1, HSA_WAIT_STATE_BLOCKED);
   return ret;
 }
@@ -434,11 +436,15 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCommand(const void* cmd, size_
                                              const std::vector<core::Signal*>& dep_signals,
                                              core::Signal& out_signal,
                                              std::vector<core::Signal*>& gang_signals) {
-  uint32_t num_poll_command = 0;
+  // Reject up front: the reservation size below is uint32_t and would wrap
+  // silently if cmd_size alone already reached the ring size.
+  if (cmd_size >= kQueueSize) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+
+  uint64_t num_poll_command = 0;
   uint32_t num_poll_signals = 0;
 
   // Cached copy of dep_signals[i]->LoadRelaxed
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  std::vector<uint64_t> dep_signals_value(dep_signals.size());
 
   for (size_t i = 0; i < dep_signals.size(); ++i) {
     // The signal is 64 bit value, and poll checks for 32 bit value.
@@ -459,6 +465,23 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCommand(const void* cmd, size_
   // value on host-side. Once all the dependent signals are cleared, DepSignalCompleteHandler
   // will call SubmitCommand(..) again without any dependent-signals.
   if (sw_poll_workaround_ && num_poll_signals) {
+    // The deferred SubmitCommand's status is discarded, so reject now what it
+    // could not reserve: no polls, every optional packet counted at its largest.
+    const uint64_t deferred_size = static_cast<uint64_t>(cmd_size) +
+        (platform_atomic_support_ ? atomic_command_size_ : 2 * fence_command_size_) +
+        2 * timestamp_command_size_ +
+        (out_signal.signal_.event_mailbox_ptr != 0 ? fence_command_size_ + trap_command_size_ : 0) +
+        (enable_sdma_hdp_flush_ && hdp_flush_support_ ? flush_command_size_ : 0) +
+        (useGCR ? gcr_command_size() * 2 : 0) +
+        (gang_leader_ ? gang_signals.size() * (poll_command_size_ + (platform_atomic_support_
+                                                                        ? atomic_command_size_
+                                                                        : fence_command_size_))
+                      : 0);
+    const uint64_t deferred_reserve =
+        (deferred_size < min_submission_size_ ? static_cast<uint64_t>(min_submission_size_)
+         : is_dxg_ ? AlignUp(deferred_size, 64) : deferred_size) + sdma_epilogue_bytes_;
+    if (deferred_reserve >= kQueueSize) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+
     CommandCallBackData* callbackArgs =
       new CommandCallBackData(cmd, cmd_size, size, num_poll_signals, out_signal, gang_signals, this);
 
@@ -478,8 +501,8 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCommand(const void* cmd, size_
     return HSA_STATUS_SUCCESS;
   }
 
-  const uint32_t total_poll_command_size =
-      (num_poll_command * poll_command_size_);
+  const uint64_t total_poll_command_size =
+      num_poll_command * poll_command_size_;
 
   // Load the profiling state early in case the user disable or enable the
   // profiling in the middle of the call.
@@ -532,8 +555,11 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCommand(const void* cmd, size_
   // Add space for cache flush.
   if (useGCR) flush_cmd_size += gcr_command_size() * 2;
 
-  const uint32_t total_command_size = total_poll_command_size + cmd_size + sync_command_size +
-      total_timestamp_command_size + interrupt_command_size + flush_cmd_size + total_gang_command_size;
+  const uint64_t total_command_size_64 = total_poll_command_size + static_cast<uint64_t>(cmd_size) +
+      sync_command_size + total_timestamp_command_size + interrupt_command_size + flush_cmd_size +
+      total_gang_command_size;
+  if (total_command_size_64 >= kQueueSize) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  const uint32_t total_command_size = static_cast<uint32_t>(total_command_size_64);
   const uint32_t pad_size = total_command_size < min_submission_size_ ?
                             min_submission_size_ - total_command_size :
                             is_dxg_ ?
@@ -729,13 +755,13 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBodyWaitSignal(
   const uint32_t wait_dws = inline_wait ? 7 : 0;
   const uint32_t signal_dws = profiling_enabled ? 0 : 5;
   const uint32_t per_pkt_dws = 1 + wait_dws + 6 + signal_dws;
-  const uint32_t total_copy_dws = num_copy_command * per_pkt_dws;
+  const uint64_t total_copy_dws = static_cast<uint64_t>(num_copy_command) * per_pkt_dws;
 
   const uint32_t first_polled_signal = inline_wait ? 1 : 0;
-  const uint32_t extra_polls = static_cast<uint32_t>(dep_signals.size()) - first_polled_signal;
-  const uint32_t extra_poll_bytes = extra_polls * poll_64b_command_size_;
+  const uint64_t extra_polls = dep_signals.size() - first_polled_signal;
+  const uint64_t extra_poll_bytes = extra_polls * poll_64b_command_size_;
 
-  const uint32_t copy_bytes = total_copy_dws * sizeof(uint32_t);
+  const uint64_t copy_bytes_64 = total_copy_dws * sizeof(uint32_t);
 
   const bool has_mailbox = (out_signal.signal_.event_mailbox_ptr != 0);
   const bool emit_prologue = fused_notify && useGCR;
@@ -748,9 +774,12 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBodyWaitSignal(
     if (has_mailbox) epilogue_bytes += fence_command_size_ + trap_command_size_;
   }
 
-  const uint32_t total_command_size =
-      prologue_bytes + extra_poll_bytes + total_timestamp_command_size +
-      copy_bytes + deferred_completion_size + epilogue_bytes;
+  const uint64_t total_command_size_64 = static_cast<uint64_t>(prologue_bytes) +
+      extra_poll_bytes + total_timestamp_command_size + copy_bytes_64 +
+      deferred_completion_size + epilogue_bytes;
+  if (total_command_size_64 >= kQueueSize) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  const uint32_t total_command_size = static_cast<uint32_t>(total_command_size_64);
+  const uint32_t copy_bytes = static_cast<uint32_t>(copy_bytes_64);
 
   const uint32_t pad_size = total_command_size < min_submission_size_
       ? min_submission_size_ - total_command_size
@@ -863,8 +892,8 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitPrologue(
   const bool profiling_enabled = agent_->profiling_enabled();
   const bool emit_deps = !fused_bodies || profiling_enabled;
 
-  uint32_t num_poll_command = 0;
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  uint64_t num_poll_command = 0;
+  std::vector<uint64_t> dep_signals_value(dep_signals.size());
 
   if (emit_deps) {
     for (size_t i = 0; i < dep_signals.size(); ++i) {
@@ -882,7 +911,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitPrologue(
   }
 
   const uint32_t per_poll_size = (is_gfx125plus_) ? poll_64b_command_size_ : poll_command_size_;
-  const uint32_t total_poll_command_size = num_poll_command * per_poll_size;
+  const uint64_t total_poll_command_size = num_poll_command * per_poll_size;
 
   uint64_t* start_ts_addr = nullptr;
   uint64_t* end_ts_addr = nullptr;
@@ -901,8 +930,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitPrologue(
   const size_t prologue_signal_cmd_size =
       is_gfx125plus_ ? fence_64b_command_size_ : fence_command_size_;
 
-  const uint32_t total_command_size = total_poll_command_size +
+  const uint64_t total_command_size_64 = total_poll_command_size +
       total_timestamp_command_size + flush_cmd_size + prologue_signal_cmd_size;
+  if (total_command_size_64 >= kQueueSize) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  const uint32_t total_command_size = static_cast<uint32_t>(total_command_size_64);
   const uint32_t pad_size = total_command_size < min_submission_size_
       ? min_submission_size_ - total_command_size
       : is_dxg_ ? AlignUp(total_command_size, 64) - total_command_size : 0;
@@ -1127,7 +1158,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
     const std::vector<size_t>& sizes_a,
     const std::vector<size_t>& sizes_b,
     bool indirect_src, bool indirect_dst,
-    const std::vector<core::Signal*>& body_deps) {
+    const std::vector<core::Signal*>& body_deps, bool size_check_only) {
 
   // The ops of a batch share out_signal, so completing it takes an atomic
   // decrement: the epilogue's, and the body packets' SIGNAL (a 64-bit atomic
@@ -1153,22 +1184,24 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
   core::Signal& body_done = skip_epilogue ? out_signal : *group_signal;
 
   // --- Prologue size computation ---
-  uint32_t prologue_size = 0;
+  uint64_t prologue_size = 0;
   uint32_t num_poll_command = 0;
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  std::vector<uint64_t> dep_signals_value(dep_signals.size());
 
   if (need_prologue) {
-    const bool emit_deps = profiling_enabled;
+    // A size check counts every dependency and the profiling packets: a
+    // dependency can be raised and profiling can be enabled before the submit.
+    const bool emit_deps = profiling_enabled || size_check_only;
     if (emit_deps) {
       for (size_t i = 0; i < dep_signals.size(); ++i) {
         dep_signals_value[i] = dep_signals[i]->LoadRelaxed();
-        if (dep_signals_value[i]) num_poll_command++;
+        if (dep_signals_value[i] || size_check_only) num_poll_command++;
       }
     }
 
-    prologue_size += num_poll_command * poll_64b_command_size_;
+    prologue_size += static_cast<uint64_t>(num_poll_command) * poll_64b_command_size_;
 
-    if (profiling_enabled) prologue_size += timestamp_command_size_;
+    if (profiling_enabled || size_check_only) prologue_size += timestamp_command_size_;
 
     if (emit_deps && enable_sdma_hdp_flush_ && hdp_flush_support_)
       prologue_size += flush_command_size_;
@@ -1188,7 +1221,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
   constexpr uint32_t kPacketCoreDws = 1 + 6;
 
   std::vector<uint32_t> chunks(num_entries);
-  uint32_t total_chunks = 0;
+  uint64_t total_chunks = 0;
   uint64_t total_bytes = 0;
   for (size_t i = 0; i < num_entries; ++i) {
     const size_t entry_size = is_swap
@@ -1198,15 +1231,19 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
     total_chunks += chunks[i];
     total_bytes += entry_size;
   }
-  const uint32_t body_copy_dws =
+  // Accumulate in 64-bit: total_chunks and the dws/byte counts derived from it
+  // can exceed UINT32_MAX for large fused batches, and a 32-bit reservation
+  // would wrap and under-reserve the ring.
+  const uint64_t body_copy_dws =
       total_chunks * kPacketCoreDws + wait_dws + signal_dws;
-  const uint32_t body_copy_bytes = body_copy_dws * sizeof(uint32_t);
+  const uint64_t body_copy_bytes = body_copy_dws * sizeof(uint32_t);
 
   const uint32_t body_extra_polls = (num_entries != 0 && body_deps.size() > 1)
       ? static_cast<uint32_t>(body_deps.size() - 1) : 0;
-  const uint32_t body_extra_poll_bytes = body_extra_polls * poll_64b_command_size_;
+  const uint64_t body_extra_poll_bytes =
+      static_cast<uint64_t>(body_extra_polls) * poll_64b_command_size_;
 
-  const uint32_t body_size = body_extra_poll_bytes + body_copy_bytes;
+  const uint64_t body_size = body_extra_poll_bytes + body_copy_bytes;
 
   // --- Epilogue size computation ---
   uint32_t epilogue_size = 0;
@@ -1215,7 +1252,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
     epilogue_size += poll_64b_command_size_;
 
     if (useGCR) epilogue_size += gcr_command_size();
-    if (profiling_enabled) epilogue_size += timestamp_command_size_;
+    if (profiling_enabled || size_check_only) epilogue_size += timestamp_command_size_;
 
     epilogue_size += atomic_command_size_;
 
@@ -1224,10 +1261,20 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
   }
 
   // --- Total reservation ---
-  const uint32_t total_command_size = prologue_size + body_size + epilogue_size;
+  // Accumulate in 64-bit before reserving: body_size alone can already exceed
+  // UINT32_MAX for a large fused batch, and a 32-bit total would wrap and
+  // under-reserve the ring.
+  const uint64_t total_command_size_64 =
+      static_cast<uint64_t>(prologue_size) + body_size + epilogue_size;
+  if (total_command_size_64 >= kQueueSize) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  const uint32_t total_command_size = static_cast<uint32_t>(total_command_size_64);
   const uint32_t pad_size = total_command_size < min_submission_size_
       ? min_submission_size_ - total_command_size
       : is_dxg_ ? AlignUp(total_command_size, 64) - total_command_size : 0;
+
+  if (size_check_only)
+    return static_cast<uint64_t>(total_command_size) + pad_size + sdma_epilogue_bytes_ >= kQueueSize
+        ? HSA_STATUS_ERROR_OUT_OF_RESOURCES : HSA_STATUS_SUCCESS;
 
   uint64_t curr_index;
   char* command_addr;
@@ -1402,7 +1449,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
     const std::vector<core::Signal*>& dep_signals,
     core::Signal& out_signal,
     core::Signal* body_signal,
-    const size_t* dst_size_list) {
+    const size_t* dst_size_list, bool size_check_only) {
 
   const size_t num_entries = indices.size();
   if (num_entries == 0) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
@@ -1432,7 +1479,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
     constexpr uint32_t kSignalDws = 5;
 
     std::vector<uint32_t> chunks(num_entries);
-    uint32_t total_chunks = 0;
+    uint64_t total_chunks = 0;
     uint64_t total_bytes = 0;
     for (size_t i = 0; i < num_entries; ++i) {
       const uint32_t d = indices[i];
@@ -1445,18 +1492,28 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
       total_chunks += chunks[i];
       total_bytes += entry_size;
     }
-    const uint32_t total_copy_dws =
+    // Accumulate in 64-bit: a large multi-chunk batch can overflow a 32-bit
+    // dws/byte count and under-reserve the ring.
+    const uint64_t total_copy_dws =
         total_chunks * kPacketCoreDws + wait_dws + kSignalDws;
-    const uint32_t copy_bytes = total_copy_dws * sizeof(uint32_t);
+    const uint64_t copy_bytes_64 = total_copy_dws * sizeof(uint32_t);
 
     const uint32_t extra_polls = (dep_signals.size() > 1)
         ? static_cast<uint32_t>(dep_signals.size() - 1) : 0;
-    const uint32_t extra_poll_bytes = extra_polls * poll_64b_command_size_;
+    const uint64_t extra_poll_bytes =
+        static_cast<uint64_t>(extra_polls) * poll_64b_command_size_;
 
-    const uint32_t total_command_size = extra_poll_bytes + copy_bytes;
+    const uint64_t total_command_size_64 = extra_poll_bytes + copy_bytes_64;
+    if (total_command_size_64 >= kQueueSize) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    const uint32_t copy_bytes = static_cast<uint32_t>(copy_bytes_64);
+    const uint32_t total_command_size = static_cast<uint32_t>(total_command_size_64);
     const uint32_t pad_size = total_command_size < min_submission_size_
         ? min_submission_size_ - total_command_size
         : is_dxg_ ? AlignUp(total_command_size, 64) - total_command_size : 0;
+
+    if (size_check_only)
+      return static_cast<uint64_t>(total_command_size) + pad_size + sdma_epilogue_bytes_ >= kQueueSize
+          ? HSA_STATUS_ERROR_OUT_OF_RESOURCES : HSA_STATUS_SUCCESS;
 
     uint64_t curr_index;
     char* command_addr;
@@ -1547,21 +1604,31 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
         : static_cast<uint32_t>(linear_copy_command_size() / sizeof(uint32_t));
 
     std::vector<uint32_t> chunks(num_entries);
-    uint32_t total_copy_bytes = 0;
+    uint64_t total_copy_bytes_64 = 0;
     uint64_t total_bytes = 0;
     for (size_t i = 0; i < num_entries; ++i) {
       const size_t entry_size = size_list[indices[i]];
       chunks[i] = static_cast<uint32_t>((entry_size + classic_max - 1) / classic_max);
-      total_copy_bytes += chunks[i] * per_pkt_dws * sizeof(uint32_t);
+      total_copy_bytes_64 += static_cast<uint64_t>(chunks[i]) * per_pkt_dws * sizeof(uint32_t);
       total_bytes += entry_size;
     }
 
     const uint32_t signal_cmd_size = platform_atomic_support_
         ? atomic_command_size_ : fence_command_size_;
-    const uint32_t total_command_size = poll_size + total_copy_bytes + signal_cmd_size;
+    // Accumulate in 64-bit: total_copy_bytes_64 alone can overflow a 32-bit
+    // reservation for a large batch and under-reserve the ring.
+    const uint64_t total_command_size_64 =
+        static_cast<uint64_t>(poll_size) + total_copy_bytes_64 + signal_cmd_size;
+    if (total_command_size_64 >= kQueueSize) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    const uint32_t total_copy_bytes = static_cast<uint32_t>(total_copy_bytes_64);
+    const uint32_t total_command_size = static_cast<uint32_t>(total_command_size_64);
     const uint32_t pad_size = total_command_size < min_submission_size_
         ? min_submission_size_ - total_command_size
         : is_dxg_ ? AlignUp(total_command_size, 64) - total_command_size : 0;
+
+    if (size_check_only)
+      return static_cast<uint64_t>(total_command_size) + pad_size + sdma_epilogue_bytes_ >= kQueueSize
+          ? HSA_STATUS_ERROR_OUT_OF_RESOURCES : HSA_STATUS_SUCCESS;
 
     uint64_t curr_index;
     char* command_addr;
@@ -1811,13 +1878,12 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyMulticastCommand(
   const uint32_t wait_dws = dep_signals.empty() ? 0 : 7;
   const uint32_t core_dws = 4 + 2 * num_dsts;
   const uint32_t per_pkt_dws = 1 + wait_dws + core_dws + 5;
-  const uint32_t total_copy_dws = num_copy_command * per_pkt_dws;
+  const uint64_t total_copy_dws = static_cast<uint64_t>(num_copy_command) * per_pkt_dws;
 
-  const uint32_t extra_polls = (dep_signals.size() > 1)
-      ? static_cast<uint32_t>(dep_signals.size() - 1) : 0;
-  const uint32_t extra_poll_bytes = extra_polls * poll_64b_command_size_;
+  const uint64_t extra_polls = (dep_signals.size() > 1) ? dep_signals.size() - 1 : 0;
+  const uint64_t extra_poll_bytes = extra_polls * poll_64b_command_size_;
 
-  const uint32_t copy_bytes = total_copy_dws * sizeof(uint32_t);
+  const uint64_t copy_bytes_64 = total_copy_dws * sizeof(uint32_t);
 
   // Multicast is always issued standalone on a single engine, so the notify
   // prologue (GCR invalidate) and epilogue (poll out_signal, GCR writeback,
@@ -1829,8 +1895,11 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyMulticastCommand(
   if (useGCR) epilogue_bytes += gcr_command_size();
   if (has_mailbox) epilogue_bytes += fence_command_size_ + trap_command_size_;
 
-  const uint32_t total_command_size =
-      prologue_bytes + extra_poll_bytes + copy_bytes + epilogue_bytes;
+  const uint64_t total_command_size_64 = static_cast<uint64_t>(prologue_bytes) +
+      extra_poll_bytes + copy_bytes_64 + epilogue_bytes;
+  if (total_command_size_64 >= kQueueSize) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  const uint32_t total_command_size = static_cast<uint32_t>(total_command_size_64);
+  const uint32_t copy_bytes = static_cast<uint32_t>(copy_bytes_64);
 
   const uint32_t pad_size = total_command_size < min_submission_size_
       ? min_submission_size_ - total_command_size
