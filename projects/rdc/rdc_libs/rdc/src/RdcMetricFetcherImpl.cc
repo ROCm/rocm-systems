@@ -2180,7 +2180,7 @@ rdc_status_t RdcMetricFetcherImpl::delete_smi_handle(RdcFieldKey fk) {
     case RDC_EVNT_XGMI_5_THRPUT: {
       amdsmi_event_handle_t h = 0L;
       if (smi_data_.find(fk) == smi_data_.end()) {
-        return RDC_ST_NOT_SUPPORTED;
+        return RDC_ST_OK;  // no counter to stop
       }
 
       h = smi_data_[fk]->evt_handle;
@@ -2202,7 +2202,7 @@ rdc_status_t RdcMetricFetcherImpl::delete_smi_handle(RdcFieldKey fk) {
       return Smi2RdcError(ret);
     }
     default:
-      return RDC_ST_NOT_SUPPORTED;
+      return RDC_ST_OK;  // not an event field: no counter
   }
   return RDC_ST_OK;
 }

@@ -557,26 +557,38 @@ TEST(FieldStatus, AWatchReportsACounterThatFailsToStart) {
             });
 }
 
+// A stop that AMD SMI reports as not supported is a failure too.
 TEST(FieldStatus, AnUnwatchReportsACounterThatFailsToStop) {
   if (!can_start_counters()) {
     GTEST_SKIP() << "starting an event counter takes CAP_DAC_OVERRIDE";
   }
-  const std::string armed = arm_path("stop");
-  unlink(armed.c_str());
-  with_fake({{"RDC_FAKE_ARM", armed},
-             {"RDC_FAKE_FAIL", "amdsmi_gpu_control_counter=AMDSMI_STATUS_UNKNOWN_ERROR"}},
-            [&armed](RdcMetricFetcherImpl& fetcher) {
-              amd::rdc::RdcMetricFetcherPtr mf(&fetcher, [](amd::rdc::RdcMetricFetcher*) {});
-              auto lib = std::make_shared<amd::rdc::RdcSmiLib>(mf);
-              rdc_gpu_field_t counter = {0, RDC_EVNT_XGMI_0_THRPUT};
-              ASSERT_EQ(lib->rdc_telemetry_fields_watch(&counter, 1), RDC_ST_OK);
-              EXPECT_EQ(lib->rdc_telemetry_fields_watch(&counter, 1), RDC_ST_OK);  // started
-              rdc_gpu_field_t plain = {0, RDC_FI_GPU_TEMP};
-              EXPECT_EQ(lib->rdc_telemetry_fields_unwatch(&plain, 1), RDC_ST_OK);
-              arm(armed);
-              EXPECT_EQ(lib->rdc_telemetry_fields_unwatch(&counter, 1), RDC_ST_UNKNOWN_ERROR);
-            });
-  unlink(armed.c_str());
+  struct Case {
+    const char* status;
+    rdc_status_t expected;
+  };
+  for (const Case& c : {Case{"AMDSMI_STATUS_UNKNOWN_ERROR", RDC_ST_UNKNOWN_ERROR},
+                        Case{"AMDSMI_STATUS_NOT_SUPPORTED", RDC_ST_NOT_SUPPORTED}}) {
+    SCOPED_TRACE(c.status);
+    const std::string armed = arm_path("stop");
+    unlink(armed.c_str());
+    const rdc_status_t expected = c.expected;
+    with_fake({{"RDC_FAKE_ARM", armed},
+               {"RDC_FAKE_FAIL", std::string("amdsmi_gpu_control_counter=") + c.status}},
+              [&armed, expected](RdcMetricFetcherImpl& fetcher) {
+                amd::rdc::RdcMetricFetcherPtr mf(&fetcher, [](amd::rdc::RdcMetricFetcher*) {});
+                auto lib = std::make_shared<amd::rdc::RdcSmiLib>(mf);
+                rdc_gpu_field_t counter = {0, RDC_EVNT_XGMI_0_THRPUT};
+                ASSERT_EQ(lib->rdc_telemetry_fields_watch(&counter, 1), RDC_ST_OK);
+                EXPECT_EQ(lib->rdc_telemetry_fields_watch(&counter, 1), RDC_ST_OK);  // started
+                rdc_gpu_field_t plain = {0, RDC_FI_GPU_TEMP};
+                EXPECT_EQ(lib->rdc_telemetry_fields_unwatch(&plain, 1), RDC_ST_OK);
+                rdc_gpu_field_t never = {0, RDC_EVNT_XGMI_1_THRPUT};  // no counter started
+                EXPECT_EQ(lib->rdc_telemetry_fields_unwatch(&never, 1), RDC_ST_OK);
+                arm(armed);
+                EXPECT_EQ(lib->rdc_telemetry_fields_unwatch(&counter, 1), expected);
+              });
+    unlink(armed.c_str());
+  }
 }
 
 // A failed PCIe throughput read is read again a second later: of the async read, only a
