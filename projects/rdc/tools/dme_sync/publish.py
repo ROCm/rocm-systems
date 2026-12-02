@@ -246,7 +246,12 @@ def _gates(summary: dict) -> list[str]:
 
 
 def pr_body(
-    summary: dict, plan_data: dict, run_url: str, issue: int | None, publish_from: str
+    summary: dict,
+    plan_data: dict,
+    run_url: str,
+    issue: int | None,
+    publish_from: str,
+    closes: bool = True,
 ) -> str:
     handled = plan_data.get("handled") or summary.get("handled") or []
     lines = [
@@ -347,7 +352,8 @@ def pr_body(
         "left missing for a person.",
     ]
     if issue:
-        lines += ["", f"Closes #{issue}"]
+        # An issue that reports another drift set stays open for it.
+        lines += ["", f"{'Closes' if closes else 'Refs'} #{issue}"]
     lines += [
         "",
         c.pr_marker(handled, plan_data.get("base_ref") or summary.get("base_ref", "develop")),
@@ -420,9 +426,37 @@ def issue_title(outcome: str, base: str) -> str:
     return f"[sandbox {base}] {title}" if base != "develop" else title
 
 
+def carry_markers(old_body: str | None, body: str) -> str:
+    """body plus the markers of other drift sets in old_body that a skip rule still reads (a
+    failed set for FAILED_RETRY_DAYS, a held one for HELD_RETRY_DAYS), so the next run does not
+    go back to a set it moved past."""
+    new = c.parse_marker(body)
+    try:
+        today = dt.date.fromisoformat((new or {}).get("at") or "")
+    except ValueError:
+        return body
+    kept = []
+    for m in c.parse_markers(old_body):
+        if m["drift"] == new["drift"] or m["base"] != new["base"] or not m.get("at"):
+            continue
+        try:
+            age = (today - dt.date.fromisoformat(m["at"])).days
+        except ValueError:
+            continue
+        window = {
+            "all_missing": plan.FAILED_RETRY_DAYS,
+            "gates_failed": plan.FAILED_RETRY_DAYS,
+            "held": plan.HELD_RETRY_DAYS,
+        }.get(m.get("outcome") or "", 0)
+        if 0 <= age < window and m["text"] not in kept:
+            kept.append(m["text"])
+    return body + "".join(f"{t}\n" for t in kept)
+
+
 def upsert_issue(repo: str, base: str, outcome: str, body: str) -> int:
     existing = plan.tracking_issue(repo, base)
     title = issue_title(outcome, base)
+    body = carry_markers((existing or {}).get("body"), body)
     if existing is None:
         out = gh_post(
             f"repos/{repo}/issues", {"title": title, "body": body, "labels": [plan.LABEL]}

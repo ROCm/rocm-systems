@@ -44,16 +44,22 @@ Exporter (DME) publishes. All of them run from
   read its job summary. A run that ends in
   `gateway_error`, `sandbox_error` or `agent_failed` sets no skip rule, so the
   next run tries again.
+- A run handles at most 8 drifted metrics, in name order. The skip rules below
+  apply to such a set: when the first 8 failed or their PR was closed, the run
+  takes the next 8, so a set that keeps failing does not starve the metrics
+  after it; a held set keeps its turn. The tracking issue keeps a marker per
+  set for 28 days (14 for a held one).
 - The agent does not run while one of these is true:
   - any bot PR for that base branch is open (`force` does not change this);
-  - the newest bot PR closed without merging was for the same drift;
-  - the tracking issue shows that the same drift failed the gates or found
-    nothing, less than 28 days ago;
-  - the tracking issue shows a held patch for the same drift, less than 14
-    days ago.
+  - a bot PR for the same drift set closed without merging;
+  - the tracking issue shows that the same drift set failed the gates or
+    found nothing, less than 28 days ago;
+  - the tracking issue shows a held patch for the same drift set, less than
+    14 days ago.
 
-  Use `force` to run anyway in the last three cases. Close or merge an open
-  bot PR to let scheduled runs work again.
+  Use `force` to run anyway in the last three cases. It takes the first 8; for
+  a later set, also pass its names in `metrics`. Close or merge an open bot PR
+  to let scheduled runs work again.
 - Runs for one target wait for each other: while a run is queued or running,
   a later one (a `publish_run_id` dispatch too) waits, and a newer one replaces
   a waiting one.
@@ -149,13 +155,13 @@ To stop the workflow, disable it: `gh workflow disable rdc-dme-sync-check.yml`
 | Outcome | Meaning | What to do |
 |---|---|---|
 | `pr` | A draft PR opened (a dry run stops before it: its summary shows what it would publish). | Review it (see below). |
-| `held` | The patch passed and waits for a person. | Read the patch in the run's artifact, then publish it as shown above. For a fresh patch on today's develop instead, rerun with `force`. |
+| `held` | The patch passed and waits for a person. | Read the patch in the run's artifact, then publish it as shown above. For a fresh patch on today's develop instead, rerun with `force` (and the set's names in `metrics` when it is not the first 8). |
 | `all_missing` | Every metric stays `missing`: the agent found no way to serve any of them. Nothing to publish. | Read the reasons in the tracking issue; the run tries again after 28 days. |
 | `gates_failed` | The change failed the gates in every round the run had time and budget for. | The tracking issue lists the last errors. |
 | `gateway_error` | The gateway refused or did not answer (in the preflight, or in every round). | Check the key and `RDC_DME_SYNC_GATEWAY_URL`. |
 | `sandbox_error` | The job could not set up or keep its sandbox: the self-test found something the agent users could change or read, the base's tests do not build, or a confined user's process or file outlived its step. | The run's notes name it; fix the runner or the tools. |
 | `agent_failed` | The agent job failed before it produced a result: the toolchain install (an unreachable package mirror, for example), the CLI or the driver. | Read the agent job's log. |
-| `skipped` | A skip rule applied, or a bot PR opened meanwhile. | Nothing; for a closed-PR, failed or held rule, rerun with `force`. |
+| `skipped` | A skip rule applied, or a bot PR opened meanwhile. | Nothing; for a closed-PR, failed or held rule, rerun with `force` (and the set's names in `metrics` when it is not the first 8). |
 
 A red `check` job with "map them by hand" means DME has metric names that are
 not `GPU_*` or `PCIE_*`: add their rows to the mapping yourself.

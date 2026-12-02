@@ -183,8 +183,19 @@ def compute(
         plan["handled"] = list(inputs["metric_list"])
         plan["other_drift"] = [n for n in names if n not in plan["handled"]]
     else:
-        plan["handled"] = names[: c.MAX_METRICS]
-        plan["deferred"] = names[c.MAX_METRICS :]
+        # A set of MAX_METRICS names that failed or whose PR was closed does not starve the names
+        # after it: the run moves on to the next set. A held set keeps its turn (its issue holds
+        # the publish command), and an open PR holds every set.
+        batches = [names[i : i + c.MAX_METRICS] for i in range(0, len(names), c.MAX_METRICS)]
+        chosen = batches[0] if batches else []
+        if not inputs["force"]:
+            for batch in batches:
+                probe = {"drift16": c.drift16(batch), "base_ref": inputs["base_ref"]}
+                if skip_reason(probe, state, today) not in ("same_outcome", "closed_unmerged"):
+                    chosen = batch
+                    break
+        plan["handled"] = chosen
+        plan["deferred"] = [n for n in names if n not in chosen]
     marker = c.drift16(plan["handled"]) if plan["handled"] else ""
     plan["drift16"] = marker
     if plan["handled"] and not inputs["publish_run_id"]:
@@ -214,16 +225,13 @@ def compute(
 def skip_reason(plan: dict, state: dict, today: dt.date) -> str:
     if state.get("open_prs"):
         return "open_pr"
-    closed = state.get("closed_prs") or []
-    if closed:
-        newest = closed[0]
-        m = c.parse_marker(newest.get("body"))
+    for pr in state.get("closed_prs") or []:
+        m = c.parse_marker(pr.get("body"))
         if m and m["drift"] == plan["drift16"] and m["base"] == plan["base_ref"]:
             return "closed_unmerged"
-    issue = state.get("issue")
-    if issue:
-        m = c.parse_marker(issue.get("body"))
-        if m and m["drift"] == plan["drift16"] and m.get("outcome") and m.get("at"):
+    issue = state.get("issue") or {}
+    for m in c.parse_markers(issue.get("body")):
+        if m["drift"] == plan["drift16"] and m.get("outcome") and m.get("at"):
             try:
                 age = (today - dt.date.fromisoformat(m["at"])).days
             except ValueError:
@@ -269,7 +277,7 @@ def _ours(pr: dict, base: str) -> bool:
 def bot_prs(repo: str, base: str, state: str) -> list[dict]:
     """This workflow's PRs against base. The pulls list returns at most 100 PRs and develop has
     hundreds open, so search finds the rest: every open PR of the app, and its closed PRs with
-    the label (only the newest unmerged one is needed). The newest page of the list covers PRs
+    the label (every unmerged one: each drift set has its own). The newest page of the list covers PRs
     the search index does not have yet."""
     found = {}
     recent = (
@@ -309,8 +317,6 @@ def bot_prs(repo: str, base: str, state: str) -> list[dict]:
         p = gh_json(f"repos/{repo}/pulls/{int(item['number'])}")
         if _ours(p, base):
             found[p["number"]] = p
-            if state == "closed":
-                break
     out = list(found.values())
     if state == "closed":
         out = [p for p in out if not p.get("merged_at")]
