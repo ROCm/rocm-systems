@@ -137,6 +137,19 @@ how many passes to run, and tells the tool when each pass starts.
 The left column is the rest of this page. The right column is :ref:`using-kernel-replay`, which has
 a sample tool for each row.
 
+.. _kernel-replay-rocprofv3-devices:
+
+Supported devices
+=================
+
+Kernel replay has no device list of its own. ``rocprofv3`` uses it to collect counter groups, so it
+applies to the GPUs on which ``rocprofv3`` collects dispatch counters. ``rocprofv3 --list-avail``
+lists the counters of each GPU in the system.
+
+The copies that save and restore device memory run on the GPU, in copy kernels the SDK is built with
+for each GPU target. A build of the SDK without copy kernels for your GPU keeps the snapshot in
+pinned host memory and copies from the host, which is slower. See `Cost`_.
+
 Kernel replay availability and configuration
 =============================================
 
@@ -213,6 +226,37 @@ CLI options
    * - ``--output-format``
      - ``json``, ``csv``, or ``rocpd`` (default). JSON carries the pass number of every record. See
        `rocprofv3 output files`_.
+
+Using input file
+----------------
+
+You can select kernel replay in a JSON or YAML input file. ``replay_mode`` belongs to a job, and
+the groups in the job's ``pmc_groups`` are the passes:
+
+.. code-block:: text
+
+  {
+      "jobs": [
+          {
+              "pmc_groups": [["SQ_WAVES", "GRBM_COUNT"], ["GRBM_GUI_ACTIVE"]],
+              "replay_mode": "kernel",
+              "kernel_include_regex": "saxpy",
+              "kernel_iteration_range": "[2-3]"
+          }
+      ]
+  }
+
+To run the job, give the acknowledgement on the command line. An input file can't give it:
+
+.. code-block:: bash
+
+   rocprofv3 -i input.json --kernel-replay-beta-enabled -- <application_path>
+
+Each job in the file is a run of its own, so the acknowledgement applies to all of them: a file
+can't mix jobs that select kernel replay with jobs that don't. ``rocprofv3`` checks every job before
+it starts the first run. You can also keep ``replay_mode`` out of the file and pass
+``--replay-mode kernel`` on the command line. Without ``replay_mode``, the same ``pmc_groups`` are
+rotated across dispatches instead (see *Iteration based counter multiplexing* in :ref:`using-rocprofv3`).
 
 Example: Vector addition and SAXPY using HIP
 ============================================
