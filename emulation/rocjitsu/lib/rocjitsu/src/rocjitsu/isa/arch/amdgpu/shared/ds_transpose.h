@@ -22,10 +22,13 @@
 /// the source groups.
 
 #include "rocjitsu/vm/amdgpu/mem_state.h"
+#include "util/inline_vector.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <span>
 #include <vector>
 
 namespace rocjitsu {
@@ -219,23 +222,35 @@ inline void transpose_b64_tr_b16(std::vector<uint8_t> &response_data, uint32_t n
   const uint32_t bytes_per_lane_total = num_elems * 4;
   const uint32_t halfwords_per_lane = bytes_per_lane_total / 2;
 
-  std::vector<uint8_t> output(response_data.size(), 0);
+  auto transpose_into = [&](std::span<uint8_t> output) {
+    for (uint32_t dest_lane = 0; dest_lane < wf_size; ++dest_lane) {
+      const uint32_t source_halfword = dest_lane & 3;
+      const uint32_t source_base = (dest_lane & ~0xfu) | ((dest_lane >> 2) & 3);
+      for (uint32_t halfword_index = 0; halfword_index < halfwords_per_lane; ++halfword_index) {
+        const uint32_t source_lane = source_base + source_lane_stride * halfword_index;
+        const uint32_t source_offset = source_lane * bytes_per_lane_total + source_halfword * 2;
+        const uint32_t dest_offset = dest_lane * bytes_per_lane_total + halfword_index * 2;
 
-  for (uint32_t dest_lane = 0; dest_lane < wf_size; ++dest_lane) {
-    const uint32_t source_halfword = dest_lane & 3;
-    const uint32_t source_base = (dest_lane & ~0xfu) | ((dest_lane >> 2) & 3);
-    for (uint32_t halfword_index = 0; halfword_index < halfwords_per_lane; ++halfword_index) {
-      const uint32_t source_lane = source_base + source_lane_stride * halfword_index;
-      const uint32_t source_offset = source_lane * bytes_per_lane_total + source_halfword * 2;
-      const uint32_t dest_offset = dest_lane * bytes_per_lane_total + halfword_index * 2;
-
-      if (source_offset + 2 <= response_data.size() && dest_offset + 2 <= output.size()) {
-        std::memcpy(&output[dest_offset], &response_data[source_offset], 2);
+        if (source_offset + 2 <= response_data.size() && dest_offset + 2 <= output.size()) {
+          std::memcpy(&output[dest_offset], &response_data[source_offset], 2);
+        }
       }
     }
-  }
+  };
 
-  response_data = std::move(output);
+  // A wave64 B64 load returns eight bytes per lane. Preserve the response
+  // allocation so the next issue of the cached instruction can reuse it.
+  constexpr uint32_t kWave64PayloadBytes = 64 * sizeof(uint64_t);
+  if (response_data.size() <= kWave64PayloadBytes) {
+    util::inline_vector<uint8_t, kWave64PayloadBytes> output(
+        static_cast<uint32_t>(response_data.size()), 0);
+    transpose_into(output);
+    std::copy(output.begin(), output.end(), response_data.begin());
+  } else {
+    std::vector<uint8_t> output(response_data.size(), 0);
+    transpose_into(output);
+    response_data = std::move(output);
+  }
 }
 
 /// @brief CDNA4/CDNA5 4-bit element transpose of an eight-byte lane payload.

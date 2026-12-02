@@ -81,6 +81,7 @@ RJ_DIAGNOSTIC_POP
 #include <format>
 #include <functional>
 #include <future>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <new>
@@ -3950,12 +3951,12 @@ TEST(GpuMemoryTest, PageTableNormalizationMergesOnlyEqualOwners) {
         }
         const auto &extents = process.page_table_.at(base >> KfdProcess::kPageShift).host_extents;
         if (first == second) {
-          EXPECT_EQ(extents,
-                    (std::vector<amdgpu::LegacyHostExtent>{{backing.data(), 32, 0, first}}));
+          EXPECT_TRUE(std::ranges::equal(extents, std::initializer_list<amdgpu::LegacyHostExtent>{
+                                                      {backing.data(), 32, 0, first}}));
         } else {
-          EXPECT_EQ(extents,
-                    (std::vector<amdgpu::LegacyHostExtent>{{backing.data(), 16, 0, first},
-                                                           {backing.data() + 16, 16, 16, second}}));
+          EXPECT_TRUE(std::ranges::equal(
+              extents, std::initializer_list<amdgpu::LegacyHostExtent>{
+                           {backing.data(), 16, 0, first}, {backing.data() + 16, 16, 16, second}}));
         }
       }
     }
@@ -3977,10 +3978,10 @@ TEST(GpuMemoryTest, PageTableReplacementPreservesSurvivingOwners) {
       process.map_pages(base + 16, replacement.data(), replacement.size(), amdgpu::Mtype::UC,
                         inserted);
       const auto &extents = process.page_table_.at(base >> KfdProcess::kPageShift).host_extents;
-      EXPECT_EQ(extents,
-                (std::vector<amdgpu::LegacyHostExtent>{{backing.data(), 16, 0, original},
-                                                       {replacement.data(), 16, 16, inserted},
-                                                       {backing.data() + 32, 32, 32, original}}));
+      EXPECT_TRUE(std::ranges::equal(extents, std::initializer_list<amdgpu::LegacyHostExtent>{
+                                                  {backing.data(), 16, 0, original},
+                                                  {replacement.data(), 16, 16, inserted},
+                                                  {backing.data() + 32, 32, 32, original}}));
     }
   }
 }
@@ -3995,10 +3996,12 @@ TEST(GpuMemoryTest, PageTableUnmapPreservesSurvivingOwners) {
     process.map_pages(base, backing.data(), backing.size(), amdgpu::Mtype::UC, owner);
     process.unmap_pages(base + 16, 16);
     const auto &extents = process.page_table_.at(base >> KfdProcess::kPageShift).host_extents;
-    EXPECT_EQ(extents, (std::vector<amdgpu::LegacyHostExtent>{
-                           {backing.data(), 16, 0, owner}, {backing.data() + 32, 32, 32, owner}}));
+    EXPECT_TRUE(std::ranges::equal(
+        extents, std::initializer_list<amdgpu::LegacyHostExtent>{
+                     {backing.data(), 16, 0, owner}, {backing.data() + 32, 32, 32, owner}}));
     process.map_pages(base + 16, backing.data() + 16, 16, amdgpu::Mtype::UC, owner);
-    EXPECT_EQ(extents, (std::vector<amdgpu::LegacyHostExtent>{{backing.data(), 64, 0, owner}}));
+    EXPECT_TRUE(std::ranges::equal(
+        extents, std::initializer_list<amdgpu::LegacyHostExtent>{{backing.data(), 64, 0, owner}}));
   }
 }
 
