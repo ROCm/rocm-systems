@@ -36,7 +36,8 @@ struct DdaLLRsGeom {
 };
 
 // The grid ncclReduceScatterDdaFabricLLBlocks reports: a thread per packet of a shard, or of the message when spread.
-// IPC, never spread: ddaIpcLLBlocks, on the table's wide grid inside its window.
+// IPC, never spread: ddaIpcLLBlocks, on the table's wide grid inside its window. Past the window, where an env-raised
+// RCCL_DDA_IPC_LL_THRESHOLD keeps RS on LL, it is the IPC Simple grid again, as below the window.
 static inline DdaLLRsGeom ddaReduceScatterFabricLLGeom(const ncclComm* comm, size_t shardBytes) {
   if (nccl_dda_detail::ddaLLOnIpc(comm)) {
     const unsigned threads = dda::common::kDdaSimpleThreads;

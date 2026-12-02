@@ -560,7 +560,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
     256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; measured ahead of Ring to here
     0,                    // [1] Reduce          -- not used
     0,                    // [2] AllGather       -- no fabric LL
-    32ULL*1024,           // [3] ReduceScatter   -- 8-rank IPC one-shot; IPC Simple above it
+    32ULL*1024,           // [3] ReduceScatter   -- 8-rank IPC one-shot; ddaIpcLLWide to 512 KiB, IPC Simple above
     4ULL*1024,            // [4] AllReduce       -- 8-rank IPC one-shot; IPC Simple above it
     0,                    // [5] SendRecv        -- not used
     0,                    // [6] Send            -- not used
@@ -725,7 +725,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx942 = {
     256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; measured ahead of Ring to here
     0,                    // [1] Reduce          -- not used
     0,                    // [2] AllGather       -- no fabric LL
-    32ULL*1024,           // [3] ReduceScatter   -- 8-rank IPC one-shot; IPC Simple above it
+    32ULL*1024,           // [3] ReduceScatter   -- 8-rank IPC one-shot; ddaIpcLLWide to 512 KiB, IPC Simple above
     4ULL*1024,            // [4] AllReduce       -- 8-rank IPC one-shot; IPC Simple above it
     0,                    // [5] SendRecv        -- not used
     0,                    // [6] Send            -- not used
