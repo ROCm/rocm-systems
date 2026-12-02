@@ -5,6 +5,8 @@
 #include "fixtures/float_dot/rdna_f16_samples.h"
 #include "fixtures/float_dot/rdna_f8_samples.h"
 #include "rdna_matrix_test_util.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna3/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna3/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -166,6 +168,56 @@ TEST(RdnaWmmaFloat, Rdna4DenseLayoutsMatchScalarProduct) {
       check(IsaFamily::Rdna4, width, {words[0], words[1]}, 0xf0, input,
             std::span<const Sample>(expected).first(words_per_lane * width),
             words_per_lane * width);
+    }
+  }
+}
+
+TEST(RdnaWmmaFloat, Rdna3PackedWmmaPreservesUnselectedHalf) {
+  constexpr uint32_t canary = 0x2a003400;
+  for (bool bfloat : {false, true}) {
+    const auto encode = bfloat ? util::f32_to_bf16_rne : util::f32_to_f16;
+    const uint16_t opcode =
+        bfloat ? rdna3::kVWmmaBf1616x16x16Bf16Vop3p : rdna3::kVWmmaF1616x16x16F16Vop3p;
+    for (uint32_t width : {32, 64}) {
+      for (bool tied : {false, true}) {
+        for (uint8_t high : {0, 1}) {
+          SCOPED_TRACE(testing::Message()
+                       << "bf16=" << bfloat << " tied=" << tied << " opsel=" << unsigned(high));
+          Registers input{};
+          std::array<Sample, 256> expected{};
+          for (uint32_t lane = 0; lane < width; ++lane) {
+            // Each factor contributes exactly one per product. The input C
+            // halves and neighboring D half vary independently of that sum.
+            const uint32_t one = encode(1.0f);
+            for (uint32_t reg = 0; reg < 8; ++reg) {
+              input[reg][lane] = one | (one << 16);
+              input[8 + reg][lane] = one | (one << 16);
+            }
+            for (uint32_t reg = 0; reg < 256 / width; ++reg) {
+              const int low = static_cast<int>((lane + reg) % 7) - 3;
+              const int upper = static_cast<int>((lane + 3 * reg) % 11) - 5;
+              const uint32_t c = uint32_t(encode(static_cast<float>(low))) |
+                                 (uint32_t(encode(static_cast<float>(upper))) << 16);
+              input[16 + reg][lane] = c;
+              const uint32_t d = tied ? c : canary;
+              input[24 + reg][lane] = d;
+              const uint32_t shift = 16 * high;
+              const uint32_t result = encode(static_cast<float>(16 + (high ? upper : low)));
+              const uint32_t word = reg * width + lane;
+              expected[word] = {word, (d & ~(0xffffu << shift)) | (result << shift)};
+            }
+          }
+          const auto words =
+              rdna3::build_vop3p(opcode, {.vdst = 24,
+                                          .op_sel = static_cast<uint8_t>(4 * high),
+                                          .op_sel_hi_2 = 1,
+                                          .src0 = 256,
+                                          .src1 = 264,
+                                          .src2 = static_cast<uint16_t>(tied ? 280 : 272),
+                                          .op_sel_hi = 3});
+          check(IsaFamily::Rdna3, width, {words[0], words[1]}, 0xf0, input, expected);
+        }
+      }
     }
   }
 }
