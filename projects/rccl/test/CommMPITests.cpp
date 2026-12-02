@@ -2491,6 +2491,9 @@ TEST_F(GraphStreamOrderingConfigMPITest, DisabledOrderingGraphCaptureSmoke)
     }
 }
 
+// Defined in rccl_wrap.cc; rccl_common.h declares only the threshold.
+RCCL_PARAM_DECLARE(DirectReduceScatterDisable);
+
 // Direct ReduceScatter (gfx950, 2-16 nodes, PXN on) splits recvcount across the grid with a remainder.
 class DirectReduceScatterMPITest : public MPITestBase
 {};
@@ -2498,7 +2501,8 @@ class DirectReduceScatterMPITest : public MPITestBase
 namespace
 {
 // The grid comes from the tuner: kDrsSweep consecutive counts hit remainder == grid - 1 for any
-// grid up to kDrsSweep; 8191 does for powers of two, 27719 for grids 2-12.
+// grid up to kDrsSweep; 8191 does for powers of two, 27719 for grids 2-12. The sweep covers every
+// grid only while multi-node channels stay capped at 64; raise kDrsSweep if that cap grows.
 constexpr size_t   kDrsSweep      = 64;
 constexpr size_t   kDrsExtra[]    = {8191, 27719};
 constexpr size_t   kDrsGuard      = 256;
@@ -2531,18 +2535,22 @@ TEST_F(DirectReduceScatterMPITest, NonGridMultipleCountsMatchHostReference)
     ASSERT_MPI_EQ(ncclSuccess, ncclCommUserRank(comm, &rank));
     ASSERT_MPI_EQ(ncclSuccess, ncclCommCount(comm, &nRanks));
 
-    const char* algoEnv    = getenv("NCCL_ALGO");
-    const char* disableEnv = getenv("RCCL_DIRECT_REDUCE_SCATTER_DISABLE");
-    const int   nNodes     = comm->nNodes;
+    // Read the gates the way the selector does (ncclGetEnv also sees nccl.conf and empty values).
+    const int64_t threshold = rcclParamDirectReduceScatterThreshold();
+    const int     nNodes    = comm->nNodes;
     const char* why        = nullptr;
     if(comm->archName == nullptr || strstr(comm->archName, "gfx950") == nullptr)
         why = "Direct ReduceScatter runs only on gfx950";
     else if(nNodes != 2 && nNodes != 4 && nNodes != 8 && nNodes != 16)
         why = "Direct ReduceScatter needs 2, 4, 8 or 16 nodes";
-    else if(algoEnv != nullptr && algoEnv[0] != '\0')
+    else if(rcclNcclAlgoEnvIsSet())
         why = "NCCL_ALGO bypasses the RCCL algorithm selector";
-    else if(disableEnv != nullptr && atoi(disableEnv) != 0)
+    else if(rcclParamDirectReduceScatterDisable() != 0)
         why = "RCCL_DIRECT_REDUCE_SCATTER_DISABLE is set";
+    else if(threshold != -1 && threshold < static_cast<int64_t>(kDrsMaxBytes))
+        why = "RCCL_DIRECT_REDUCE_SCATTER_THRESHOLD is below the sweep's 2 MiB top";
+    else if(comm->pxnDisable != 0) // resolved by ncclPxnDisable during init
+        why = "Direct ReduceScatter needs PXN; set NCCL_PXN_DISABLE=0";
     else if(nRanks > kDrsMaxRanks)
         why = "reference values assume at most 128 ranks";
     const std::string skip = mpiCoordinatedSkipReason(why != nullptr, why);
@@ -2573,17 +2581,7 @@ TEST_F(DirectReduceScatterMPITest, NonGridMultipleCountsMatchHostReference)
     ASSERT_MPI_EQ(hipSuccess, hipMalloc(&recvBuf, (maxCount + kDrsGuard) * sizeof(float)));
     auto recvGuard = makeDeviceBufferAutoGuard(recvBuf);
 
-    // The selector resolves the per-comm PXN setting, so query once before reading it.
     int algo = -1, proto = -1, maxChannels = -1;
-    ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncReduceScatter, counts.front(), ncclInt32, ncclSum,
-                                                   sendBuf, recvBuf, /*graphCapturing=*/0, &algo, &proto,
-                                                   &maxChannels));
-    const std::string pxnSkip
-        = mpiCoordinatedSkipReason(comm->pxnDisable != 0, "Direct ReduceScatter needs PXN; set NCCL_PXN_DISABLE=0");
-    if(!pxnSkip.empty())
-    {
-        GTEST_SKIP() << pxnSkip;
-    }
 
     auto runCase = [&](auto tag, ncclDataType_t dt, ncclRedOp_t op, size_t count, auto valueFn) {
         using T = decltype(tag);
