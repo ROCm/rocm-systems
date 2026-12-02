@@ -202,7 +202,7 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 575 · build snapshot" aria-label="Stars: 575">575</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 576 · build snapshot" aria-label="Stars: 576">576</li>
         <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 522 · build snapshot" aria-label="Forks: 522">522</li>
       </ul>
     </div>
@@ -255,7 +255,7 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 575 · build snapshot" aria-label="Stars: 575">575</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 576 · build snapshot" aria-label="Stars: 576">576</li>
         <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 522 · build snapshot" aria-label="Forks: 522">522</li>
       </ul>
     </div>
@@ -525,6 +525,28 @@
     <span class="md-ellipsis">
       
         Usage Examples
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#daemon-lifecycle-and-process-cleanup" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Daemon lifecycle and process cleanup
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#attach-mode-and-runtime-state" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Attach mode and runtime state
       
     </span>
   </a>
@@ -2098,6 +2120,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#daemon-lifecycle-and-process-cleanup" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Daemon lifecycle and process cleanup
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#attach-mode-and-runtime-state" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Attach mode and runtime state
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2547,8 +2591,11 @@ used a backend must exec before attaching to the daemon. These restrictions are
 a cooperative API contract; interposition does not prevent raw syscalls or
 receiving real GPU descriptors over a Unix socket.</p>
 <h2 id="command-line-options">Command-Line Options<a class="headerlink" href="#command-line-options" title="Permanent link">&para;</a></h2>
-<div class="highlight"><pre><span></span><code>Usage: rocjitsu --config &lt;config.json&gt; [--daemon|--attach] -- &lt;app&gt; [args...]
-       rocjitsu --config &lt;config.json&gt; [--node &lt;id&gt;] --vfio-socket &lt;path&gt; [--vfio-socket &lt;path&gt; ...]
+<div class="highlight"><pre><span></span><code>Usage: rocjitsu [options] -- &lt;app&gt; [args...]
+       rocjitsu [options] --daemon
+       rocjitsu --attach &lt;id_or_path&gt; [options] -- &lt;app&gt; [args...]
+       rocjitsu paths [--json]
+       rocjitsu [options] --vfio-socket &lt;path&gt; [--vfio-socket &lt;path&gt; ...]
 </code></pre></div>
 <table>
 <thead>
@@ -2560,19 +2607,35 @@ receiving real GPU descriptors over a Unix socket.</p>
 <tbody>
 <tr>
 <td><code>--config &lt;path&gt;</code></td>
-<td>Path to simulation config JSON (required)</td>
+<td>Path to simulation config JSON. Cannot be combined with <code>--profile</code>.</td>
+</tr>
+<tr>
+<td><code>--profile &lt;name&gt;</code></td>
+<td>Bundled profile config to run. Defaults to <code>mi350x</code> when neither <code>--config</code> nor <code>--profile</code> is supplied outside attach mode.</td>
 </tr>
 <tr>
 <td><code>--node &lt;id&gt;</code></td>
-<td>Select a local node from a multi-node system manifest. Legacy <code>vm.gpu.num_gpus</code> configs need no node selector.</td>
+<td>Select a local node from a multi-node system manifest. Legacy <code>vm.gpu.num_gpus</code> configs need no node selector. Not available with <code>--attach</code>.</td>
+</tr>
+<tr>
+<td><code>--cpu-thread-budget &lt;n&gt;</code>, <code>--cpu-thread-budget=&lt;n&gt;</code></td>
+<td>Replace <code>cpu_thread_budget</code> for this launch only; the source JSON is left unchanged. Zero selects automatic sizing. Not available with <code>--attach</code>.</td>
+</tr>
+<tr>
+<td><code>--wait-checking &lt;mode&gt;</code>, <code>--wait-checking=&lt;mode&gt;</code></td>
+<td>Override wait checking for this launch only. <code>on</code> enables ordinary checks, <code>off</code> disables them, and <code>all</code> also enables gfx1250 XCNT checks. The source JSON is left unchanged. Not available with <code>--attach</code>.</td>
+</tr>
+<tr>
+<td><code>--thread-budget-table</code></td>
+<td>Print engine and dispatch allocations without running a VM.</td>
 </tr>
 <tr>
 <td><code>--daemon</code></td>
 <td>Run in daemon mode: fork a daemon process hosting the simulation engine, then launch the application with the interposer. Without <code>-- &lt;app&gt;</code>, runs the daemon server only.</td>
 </tr>
 <tr>
-<td><code>--attach</code></td>
-<td>Attach to a running daemon. The socket path is resolved as <code>$ROCJITSU_RUNTIME_DIR/daemon.sock</code>, then <code>$XDG_RUNTIME_DIR/rocjitsu/daemon.sock</code>, falling back to <code>/tmp/rocjitsu-&lt;uid&gt;/daemon.sock</code>.</td>
+<td><code>--attach &lt;id_or_path&gt;</code></td>
+<td>Attach to a running daemon. Use <code>default</code> for the current runtime directory, a daemon ID under that runtime directory, a runtime directory path, or a <code>daemon.sock</code> path.</td>
 </tr>
 <tr>
 <td><code>--vfio-socket &lt;path&gt;</code></td>
@@ -2584,21 +2647,34 @@ receiving real GPU descriptors over a Unix socket.</p>
 </tr>
 <tr>
 <td><code>--help</code>, <code>-h</code></td>
-<td>Print usage and exit</td>
+<td>Print usage and exit.</td>
 </tr>
 <tr>
 <td><code>--version</code>, <code>-v</code></td>
-<td>Print version, Git revision, commit date, and commit title, then exit</td>
+<td>Print version, Git revision, commit date, and commit title, then exit.</td>
+</tr>
+<tr>
+<td><code>paths [--json]</code></td>
+<td>Print config/runtime search paths, the daemon socket, and <code>config_handoff_path</code>, the process-independent fallback config handoff opened by the interposer when no invocation directory is set. A launch writes its own handoff under <code>$ROCJITSU_INVOCATION_DIR/config_path</code> inside the exec'd app. <code>--json</code> must follow <code>paths</code>, as in <code>rocjitsu paths --json</code>.</td>
 </tr>
 <tr>
 <td><code>--</code></td>
-<td>Separator between rocjitsu options and the target application command line</td>
+<td>Separator between rocjitsu options and the target application command line.</td>
 </tr>
 </tbody>
 </table>
 <h3 id="usage-examples">Usage Examples<a class="headerlink" href="#usage-examples" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><span class="c1"># Local mode: in-process simulation</span>
+<div class="highlight"><pre><span></span><code><span class="c1"># Local mode with a bundled profile</span>
+rocjitsu<span class="w"> </span>--profile<span class="w"> </span>mi350x<span class="w"> </span>--<span class="w"> </span>./app
+
+<span class="c1"># Local mode with an explicit config</span>
 rocjitsu<span class="w"> </span>--config<span class="w"> </span>configs/gfx950_mi350x_kmd.json<span class="w"> </span>--<span class="w"> </span>./app
+
+<span class="c1"># Inspect runtime and config locations</span>
+rocjitsu<span class="w"> </span>paths<span class="w"> </span>--json
+
+<span class="c1"># Show launch-time CPU thread allocation without starting a VM</span>
+rocjitsu<span class="w"> </span>--profile<span class="w"> </span>mi350x<span class="w"> </span>--cpu-thread-budget<span class="w"> </span><span class="m">8</span><span class="w"> </span>--thread-budget-table
 
 <span class="c1"># Daemon mode: fork daemon + launch app</span>
 rocjitsu<span class="w"> </span>--daemon<span class="w"> </span>--config<span class="w"> </span>configs/gfx950_mi350x_kmd.json<span class="w"> </span>--<span class="w"> </span>./app<span class="w"> </span>args...
@@ -2606,8 +2682,12 @@ rocjitsu<span class="w"> </span>--daemon<span class="w"> </span>--config<span cl
 <span class="c1"># Daemon-only: run server (no app launched)</span>
 rocjitsu<span class="w"> </span>--daemon<span class="w"> </span>--config<span class="w"> </span>configs/gfx950_mi350x_kmd.json
 
-<span class="c1"># Attach to running daemon</span>
-rocjitsu<span class="w"> </span>--attach<span class="w"> </span>--config<span class="w"> </span>configs/gfx950_mi350x_kmd.json<span class="w"> </span>--<span class="w"> </span>./app
+<span class="c1"># Attach to the daemon in the current runtime directory</span>
+rocjitsu<span class="w"> </span>--attach<span class="w"> </span>default<span class="w"> </span>--<span class="w"> </span>./app
+
+<span class="c1"># Attach to a running daemon while validating an explicit config. The client</span>
+<span class="c1"># still uses the daemon's already-running machine.</span>
+rocjitsu<span class="w"> </span>--attach<span class="w"> </span>/run/user/<span class="nv">$UID</span>/rocjitsu<span class="w"> </span>--config<span class="w"> </span>configs/gfx950_mi350x_kmd.json<span class="w"> </span>--<span class="w"> </span>./app
 
 <span class="c1"># Serve the gfx1250 PCI function to a VMM</span>
 rocjitsu<span class="w"> </span>--config<span class="w"> </span>configs/gfx1250_mi455x.json<span class="w"> </span><span class="se">\</span>
@@ -2620,6 +2700,69 @@ rocjitsu<span class="w"> </span>--config<span class="w"> </span>tests/fixtures/f
 </code></pre></div>
 <p>See <a href="../qemu-vfio/">QEMU VFIO-user compute</a> for the supported guest contract and
 launcher.</p>
+<h3 id="daemon-lifecycle-and-process-cleanup">Daemon lifecycle and process cleanup<a class="headerlink" href="#daemon-lifecycle-and-process-cleanup" title="Permanent link">&para;</a></h3>
+<p>Daemon-only mode (<code>rocjitsu --daemon --config ...</code>) runs the daemon in the
+foreground process. It owns the simulation engine directly, handles <code>SIGINT</code> and
+<code>SIGTERM</code>, stops the daemon object, and exits. A service manager or test harness
+that starts this form should wait for that foreground process like any other
+server.</p>
+<p>Daemon launch mode (<code>rocjitsu --daemon --config ... -- ./app</code>) forks one daemon
+child, waits until the child reports that the socket is ready, and then <code>exec</code>s
+the application in the original process. If the daemon fails before it is ready,
+the launcher kills and <code>waitpid</code>s the child before returning an error. Once the
+application has been exec'd, the daemon child has <code>PR_SET_PDEATHSIG</code> set to
+<code>SIGTERM</code>, so the kernel terminates the daemon when the application process
+exits. The daemon's exit status is then collected by whichever process adopts
+it, usually PID 1 or a supervising child subreaper. A supervisor that runs
+repeated launches and adopts rocJITsu daemon children must reap them with
+<code>waitpid</code>; otherwise an exited daemon can remain visible as a zombie until that
+supervisor collects it. If the daemon exits first, daemon-client disconnect
+handling terminates the interposed client process. In either direction,
+rocJITsu does not leave a live launcher-owned daemon behind.</p>
+<p>The runtime files are separate from process lifetime. Launches that <code>exec</code> an
+application cannot run C++ cleanup after a successful <code>exec</code>, so rocJITsu writes
+per-invocation files under a reserved <code>invocations/&lt;pid&gt;</code> runtime directory and
+later reclaims stale invocation directories opportunistically. The reaper removes
+only numeric directories under <code>invocations/</code> whose PID no longer exists and
+does not follow symlinks; named daemon directories directly under the runtime
+root are left alone.</p>
+<h3 id="attach-mode-and-runtime-state">Attach mode and runtime state<a class="headerlink" href="#attach-mode-and-runtime-state" title="Permanent link">&para;</a></h3>
+<p><code>rocjitsu --attach &lt;id_or_path&gt;</code> does not create or reconfigure a daemon. It
+starts the application with the interposer and points it at one existing daemon
+socket. <code>default</code> selects the current runtime directory, resolved from
+<code>ROCJITSU_RUNTIME_DIR</code>, then <code>$XDG_RUNTIME_DIR/rocjitsu</code>, then
+<code>/tmp/rocjitsu-&lt;uid&gt;</code>. Any other identifier selects a subdirectory under that
+runtime directory. A path selects that runtime directory directly; for example,
+<code>--attach ./daemon.sock</code> selects a socket in the current directory while bare
+<code>--attach daemon.sock</code> is treated as a daemon ID. A path ending in <code>daemon.sock</code>
+selects its parent directory. Use <code>rocjitsu paths</code> or <code>rocjitsu paths --json</code> to
+inspect the default paths.</p>
+<p>The daemon has already built its machine from the config it was started with.
+For that reason, attach rejects launch-only settings that would otherwise mutate
+the machine being built, including <code>--profile</code>, <code>--node</code>,
+<code>--cpu-thread-budget</code>, and <code>--wait-checking</code>. <code>--attach &lt;target&gt; --config &lt;path&gt;</code>
+validates the named config, but it does not write a per-PID config handoff and
+does not change the running daemon's config. The attached client gets its active
+machine state from the daemon it connects to.</p>
+<p>The only shared state selected by attach is the runtime directory and its
+well-known daemon socket. The default runtime directory is selected from
+<code>ROCJITSU_RUNTIME_DIR</code>, then <code>$XDG_RUNTIME_DIR/rocjitsu</code>, then
+<code>/tmp/rocjitsu-&lt;uid&gt;</code>. <code>--attach</code> selects <code>default</code>, an ID under that default,
+or an explicit runtime/socket path. To attach a second client to a daemon
+started by <code>rocjitsu --daemon -- ./app</code>, pass the full path to that launch's
+invocation directory, for example <code>&lt;runtime&gt;/invocations/4242</code> for an app with
+PID 4242. A bare <code>--attach 4242</code> looks for a named daemon at
+<code>&lt;runtime&gt;/4242/daemon.sock</code>, and <code>--attach invocations/4242</code> resolves relative
+to the client's working directory. To run independent daemons for the same user,
+give each session its own runtime directory and pass that path to <code>--attach</code>.
+Daemon launch mode passes the exact daemon PID to the exec'd client for ptrace
+authorization. Plain attach mode cannot know a launcher-owned daemon PID, so
+after the daemon handshake it trusts the same-user socket peer in the selected
+runtime directory. A nested <code>rocjitsu</code> command still chooses its own launch
+mode: without <code>--attach</code>, it starts a new independent simulation instead of
+joining the parent daemon.</p>
+<p>A future <code>rocjitsu ps</code> command will list discoverable daemon targets; see
+ROCm/rocm-systems#16298.</p>
 <h2 id="architecture">Architecture<a class="headerlink" href="#architecture" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>Client Process (HIP application)          Daemon Process
 +-----------------------------------+     +-----------------------------------+
