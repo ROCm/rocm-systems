@@ -55,9 +55,11 @@ def madengine_legs() -> list[dict]:
 class WorkflowsMatchConfigs(unittest.TestCase):
 
     def test_dispatch_choices_are_the_configs(self):
-        callee = load_workflow("therock-rccl-test-madengine.yml")
-        options = callee[True]["workflow_dispatch"]["inputs"]["workload"]["options"]
-        self.assertEqual(sorted(options), sorted(tm.WORKLOAD_CONFIGS))
+        for name in ("therock-rccl-test-madengine.yml", "therock-rccl-madengine-history.yml"):
+            workload = load_workflow(name)[True]["workflow_dispatch"]["inputs"]["workload"]
+            with self.subTest(workflow=name):
+                self.assertEqual(sorted(workload["options"]), sorted(tm.WORKLOAD_CONFIGS))
+                self.assertIn(workload["default"], workload["options"])
 
     def test_scheduled_workloads_exist(self):
         legs = madengine_legs()
@@ -70,6 +72,16 @@ class WorkflowsMatchConfigs(unittest.TestCase):
             required = tm.WORKLOAD_CONFIGS[leg["workload"]].get("required_nodes")
             if required is not None:
                 self.assertEqual(int(leg["nodes"]), required, leg)
+
+    def test_schedule_matches_the_job_that_runs_it(self):
+        jobs = load_workflow("therock-rccl-ci-linux.yml")["jobs"]
+        nightly = jobs["therock-test-madengine"]["with"]["workload"]
+        weekly = [e["workload"] for e in
+                  jobs["therock-test-madengine-weekly"]["strategy"]["matrix"]["include"]]
+        self.assertEqual(tm.WORKLOAD_CONFIGS[nightly]["schedule"], "nightly")
+        for workload in weekly:
+            self.assertEqual(tm.WORKLOAD_CONFIGS[workload]["schedule"], "weekly", workload)
+        self.assertEqual(sorted([nightly, *weekly]), sorted(tm.WORKLOAD_CONFIGS))
 
     def test_job_budget_covers_time_limit(self):
         for leg in madengine_legs():

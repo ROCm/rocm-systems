@@ -15,13 +15,13 @@
 #include "state.h"
 
 #include <cerrno>
-#include <cstring>
 #include <fcntl.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <linux/stat.h>
 #include <memory>
 #include <optional>
+#include <ostream>
 #include <stdexcept>
 #include <sys/eventfd.h>
 #include <system_error>
@@ -33,6 +33,16 @@ using namespace std;
 // Put tests inside the macros to suppress the global constructor
 // warnings
 HIPFILE_WARN_NO_GLOBAL_CTOR_OFF
+
+// statx() result for a regular file, the default for file registration
+static struct statx
+regular_file_statx()
+{
+    struct statx stxbuf {};
+    stxbuf.stx_mask = STATX_TYPE | STATX_MODE;
+    stxbuf.stx_mode = S_IFREG;
+    return stxbuf;
+}
 
 struct ExpectUnregisteredFile;
 
@@ -99,12 +109,7 @@ struct ExpectUnregisteredFileBuilder {
 struct ExpectUnregisteredFile {
     ExpectUnregisteredFile(const ExpectUnregisteredFileBuilder &builder)
     {
-        if (builder.m_statx) {
-            EXPECT_CALL(builder.m_msys, statx).WillOnce(Return(builder.m_statx.value()));
-        }
-        else {
-            EXPECT_CALL(builder.m_msys, statx);
-        }
+        EXPECT_CALL(builder.m_msys, statx).WillOnce(Return(builder.m_statx.value_or(regular_file_statx())));
 
         if (builder.m_fd_flags) {
             EXPECT_CALL(builder.m_msys, fcntl(_, F_GETFL, 0)).WillOnce(Return(builder.m_fd_flags.value()));
@@ -258,7 +263,7 @@ TEST_F(HipFileHandle, RocfileHandleRegisterFcntlError)
     rfd.type      = hipFileHandleTypeOpaqueFD;
     rfd.handle.fd = 0xBADF00D;
 
-    EXPECT_CALL(msys, statx);
+    EXPECT_CALL(msys, statx).WillOnce(Return(regular_file_statx()));
     EXPECT_CALL(msys, fcntl).WillOnce(Throw(std::system_error(EBADF, std::generic_category())));
 
     ASSERT_EQ(hipFileHandleRegister(&fh, &rfd), HipFileOpError(hipFileInternalError));
@@ -272,11 +277,76 @@ TEST_F(HipFileHandle, RocfileHandleRegisterLibMountError)
     rfd.type      = hipFileHandleTypeOpaqueFD;
     rfd.handle.fd = 0xBADF00D;
 
-    EXPECT_CALL(msys, statx);
+    EXPECT_CALL(msys, statx).WillOnce(Return(regular_file_statx()));
     EXPECT_CALL(msys, fcntl);
     EXPECT_CALL(mlibmounthelper, getMountInfo).WillOnce(Throw(std::runtime_error("error from test")));
 
     ASSERT_EQ(hipFileHandleRegister(&fh, &rfd), HipFileOpError(hipFileInternalError));
+}
+
+struct FileTypeParam {
+    decltype(statx::stx_mode) mode;
+    const char               *name;
+};
+
+// Readable test parameter in gtest/ctest output
+static void
+PrintTo(const FileTypeParam &param, std::ostream *os)
+{
+    *os << param.name;
+}
+
+struct HipFileHandleInvalidFileType : public HipFileHandle, public WithParamInterface<FileTypeParam> {};
+
+// Registering anything other than a regular file or a block device returns
+// hipFileInvalidFileType, without reopening the file (which can hang on a
+// FIFO) or doing anything else with it. The StrictMocks fail the test if
+// fcntl(), getMountInfo(), or open() is called.
+TEST_P(HipFileHandleInvalidFileType, hipFileHandleRegisterRejectsFileType)
+{
+    hipFileHandle_t fh{};
+    hipFileDescr_t  rfd{};
+    rfd.type      = hipFileHandleTypeOpaqueFD;
+    rfd.handle.fd = 0xBADF00D;
+
+    auto stxbuf{regular_file_statx()};
+    stxbuf.stx_mode = GetParam().mode;
+    EXPECT_CALL(msys, statx).WillOnce(Return(stxbuf));
+
+    ASSERT_EQ(hipFileHandleRegister(&fh, &rfd), HipFileOpError(hipFileInvalidFileType));
+    ASSERT_EQ(fh, nullptr);
+}
+
+TEST_P(HipFileHandleInvalidFileType, UnregisteredFileThrowsForFileType)
+{
+    auto stxbuf{regular_file_statx()};
+    stxbuf.stx_mode = GetParam().mode;
+    EXPECT_CALL(msys, statx).WillOnce(Return(stxbuf));
+
+    ASSERT_THROW(UnregisteredFile{777777}, InvalidFileType);
+}
+
+INSTANTIATE_TEST_SUITE_P(, HipFileHandleInvalidFileType,
+                         Values(FileTypeParam{S_IFIFO, "FIFO"}, FileTypeParam{S_IFCHR, "CharacterDevice"},
+                                FileTypeParam{S_IFSOCK, "Socket"}, FileTypeParam{S_IFDIR, "Directory"},
+                                FileTypeParam{S_IFLNK, "SymbolicLink"}, FileTypeParam{0, "NoType"}),
+                         PrintToStringParamName());
+
+// If statx() doesn't report the file's type, registration can't tell whether
+// reopening the file is safe, so it returns hipFileInvalidFileType
+TEST_F(HipFileHandle, hipFileHandleRegisterRejectsUnknownFileType)
+{
+    hipFileHandle_t fh{};
+    hipFileDescr_t  rfd{};
+    rfd.type      = hipFileHandleTypeOpaqueFD;
+    rfd.handle.fd = 0xBADF00D;
+
+    auto stxbuf{regular_file_statx()};
+    stxbuf.stx_mask &= ~STATX_TYPE;
+    EXPECT_CALL(msys, statx).WillOnce(Return(stxbuf));
+
+    ASSERT_EQ(hipFileHandleRegister(&fh, &rfd), HipFileOpError(hipFileInvalidFileType));
+    ASSERT_EQ(fh, nullptr);
 }
 
 struct ErrnoParam {
@@ -514,6 +584,7 @@ TEST_F(HipFileHandle, UnregisteredFileDioMemAlignMatchesStatxDioMemAlign)
     struct statx stxbuf {};
     stxbuf.stx_mask          = STATX_TYPE | STATX_MODE | STATX_DIOALIGN;
     stxbuf.stx_dio_mem_align = 1234;
+    stxbuf.stx_mode          = S_IFREG;
     ExpectUnregisteredFileBuilder(msys, mlibmounthelper)
         .fd_flags(O_DIRECT)
         .open_fd(open_fd)
@@ -533,6 +604,7 @@ TEST_F(HipFileHandle, UnregisteredFileDioOffsetAlignMatchesStatxDioOffsetAlign)
     struct statx stxbuf {};
     stxbuf.stx_mask             = STATX_TYPE | STATX_MODE | STATX_DIOALIGN;
     stxbuf.stx_dio_offset_align = 1234;
+    stxbuf.stx_mode             = S_IFREG;
     ExpectUnregisteredFileBuilder(msys, mlibmounthelper)
         .fd_flags(O_DIRECT)
         .open_fd(open_fd)
@@ -550,6 +622,7 @@ TEST_F(HipFileHandle, UnregisteredFileDioMemAlignIsPageSizeIfStatxDoesntHaveDioA
     int          open_fd{888888};
     struct statx stxbuf {};
     stxbuf.stx_mask = STATX_TYPE | STATX_MODE;
+    stxbuf.stx_mode = S_IFREG;
     ExpectUnregisteredFileBuilder(msys, mlibmounthelper)
         .fd_flags(O_DIRECT)
         .open_fd(open_fd)
@@ -566,6 +639,7 @@ TEST_F(HipFileHandle, UnregisteredFileDioOffsetAlignIsPageSizeIfStatxDoesntHaveD
     int          open_fd{888888};
     struct statx stxbuf {};
     stxbuf.stx_mask = STATX_TYPE | STATX_MODE;
+    stxbuf.stx_mode = S_IFREG;
     ExpectUnregisteredFileBuilder(msys, mlibmounthelper)
         .fd_flags(O_DIRECT)
         .open_fd(open_fd)
@@ -637,29 +711,6 @@ TEST_F(HipFileHandle, IsBlockDeviceReturnsFalseForRegularFile)
     EXPECT_FALSE(file->isBlockDevice());
 }
 
-TEST_F(HipFileHandle, IsBlockDeviceReturnsFalseWhenStatxTypeNotAvailable)
-{
-    int          fd{0xBADF00D};
-    struct statx stxbuf {};
-    stxbuf.stx_mask = 0;
-    stxbuf.stx_mode = S_IFBLK;
-
-    // Return an eventfd as the file descriptor for the bufferd fd open so that when
-    // FileDescriptor calls close, it has a valid file descriptor to close.
-    int open_fd{eventfd(0, 0)};
-    ASSERT_NE(open_fd, -1);
-
-    ExpectUnregisteredFileBuilder(msys, mlibmounthelper)
-        .fd_flags(O_DIRECT)
-        .statx(stxbuf)
-        .open_fd(open_fd)
-        .build();
-    auto fh{Context<DriverState>::get()->registerFile(fd)};
-    auto file{Context<DriverState>::get()->getFile(fh)};
-
-    EXPECT_FALSE(file->isBlockDevice());
-}
-
 TEST_F(HipFileHandle, IsRegularFileReturnsTrueForRegularFile)
 {
     int          fd{0xBADF00D};
@@ -688,29 +739,6 @@ TEST_F(HipFileHandle, IsRegularFileReturnsFalseForBlockDevice)
     int          fd{0xBADF00D};
     struct statx stxbuf {};
     stxbuf.stx_mask = STATX_TYPE;
-    stxbuf.stx_mode = S_IFBLK;
-
-    // Return an eventfd as the file descriptor for the bufferd fd open so that when
-    // FileDescriptor calls close, it has a valid file descriptor to close.
-    int open_fd{eventfd(0, 0)};
-    ASSERT_NE(open_fd, -1);
-
-    ExpectUnregisteredFileBuilder(msys, mlibmounthelper)
-        .fd_flags(O_DIRECT)
-        .statx(stxbuf)
-        .open_fd(open_fd)
-        .build();
-    auto fh{Context<DriverState>::get()->registerFile(fd)};
-    auto file{Context<DriverState>::get()->getFile(fh)};
-
-    EXPECT_FALSE(file->isRegularFile());
-}
-
-TEST_F(HipFileHandle, IsRegularFileReturnsFalseWhenStatxTypeNotAvailable)
-{
-    int          fd{0xBADF00D};
-    struct statx stxbuf {};
-    stxbuf.stx_mask = 0;
     stxbuf.stx_mode = S_IFBLK;
 
     // Return an eventfd as the file descriptor for the bufferd fd open so that when
