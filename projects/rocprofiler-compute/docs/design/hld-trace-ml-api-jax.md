@@ -23,9 +23,7 @@
       placed, is the compiled function.
   - Without a user `jit`, Python still hits whatever JAX implemented for
     that call. On JAX 0.11.0 many `jax.numpy` helpers are themselves
-    jitted: `x @ x` marks `jax.jit.matmul` and `jnp.sum` marks
-    `jax.jit._reduce_sum`. A primitive that is not inside a jit, such as
-    `jax.lax.dot_general`, is eager dispatch and marks `jax.dot_general`.
+    jitted. A primitive that is not inside a jit is eager dispatch.
 - Assumptions:
   - The HLD was planned by considering JAX 0.11.0, where `jax.jit` can be
     wrapped by intercepting `jaxlib._jax.PjitFunction`.
