@@ -14,7 +14,10 @@ wavefront dispatches, memory instructions, register reads, barriers, etc.
 | `InstructionMixPlugin` | `instruction_mix/` | Records which ISA mnemonics a run executed and how often, per dispatch and in aggregate, for instruction-mix and instruction-coverage reporting. |
 | `PerfsimPlugin` | `perfsim/` | Adapts gfx1250 execution observations to an external Perfsim backend implementing FFM observer APIs v8 through v13. Built only when explicitly enabled. See the [Perfsim adapter README](../lib/rocjitsu/src/rocjitsu/vm/plugins/perfsim/README.md). |
 
-The race plugin requires ordinary register wait checking on every compute unit, with XCNT replay checking disabled. Set top-level `"wait_checking": "on"` or pass `--wait-checking=on`. The loader checks the effective per-CU settings, including overrides.
+The race plugin requires ordinary wait checking on every compute unit, with XCNT replay
+checking disabled. Set top-level `"wait_checking": "on"` or pass
+`--wait-checking=on`. The loader checks the effective settings on each compute
+unit, including overrides. [Configuration and launch examples](#examples)
 
 ### Observing register wait hazards
 
@@ -329,7 +332,7 @@ Interactive use — output goes to stderr (the default):
 ```
 
 ```bash
-rocjitsu --config my_config.json -- ./my_app
+rocjitsu --config my_config.json --wait-checking=on -- ./my_app
 ```
 
 Save race reports to files (for test harnesses):
