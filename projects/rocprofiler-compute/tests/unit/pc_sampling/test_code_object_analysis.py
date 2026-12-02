@@ -51,6 +51,17 @@ def make_code_obj_info(code_objects):
     return {"code_objects": code_objects}
 
 
+def test_parse_captures_load_base_and_leaves_it_none_when_missing():
+    data = make_code_obj_info([
+        {**make_code_object(1, []), "load_base": 0x7F0000001000},
+        make_code_object(2, []),
+    ])
+
+    disassemblies = parse_code_object_info(data)
+
+    assert [d.load_base for d in disassemblies] == [0x7F0000001000, None]
+
+
 def test_parse_returns_one_entry_per_code_object():
     data = make_code_obj_info([
         make_code_object(1, [make_symbol("a", [make_instruction(0x1000)])]),
@@ -117,7 +128,7 @@ def test_parse_empty_dict_returns_empty_list():
 def test_parse_code_object_without_symbols_yields_no_symbols():
     data = make_code_obj_info([{"id": 7}])
     assert parse_code_object_info(data) == [
-        CodeObjectDisassembly(code_object_id=7, symbols=[])
+        CodeObjectDisassembly(code_object_id=7, load_base=None, symbols=[])
     ]
 
 

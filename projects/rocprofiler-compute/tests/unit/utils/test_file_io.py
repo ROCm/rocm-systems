@@ -429,6 +429,17 @@ def test_create_df_pmc_prefers_native_artifacts_over_result_files(tmp_path) -> N
     assert df["SQ_WAVES"].tolist() == [42]
 
 
+def test_create_df_pmc_leaves_out_the_pc_sampling_pass(tmp_path) -> None:
+    """The PC sampling pass is its own run with no counters to join."""
+    write_native_process(tmp_path, "pmc_perf_0", 100, [(1, "SQ_WAVES", 42)], [1])
+    write_native_process(tmp_path, "pc_sampling", 200, [], [1])
+    (tmp_path / "counters_pc_sampling_200.csv.gz").unlink()
+
+    df, _pass_tables = create_df_pmc(str(tmp_path), verbose=0)
+
+    assert df["SQ_WAVES"].tolist() == [42]
+
+
 def test_create_df_pmc_lines_native_counter_sets_up_by_dispatch(tmp_path) -> None:
     """Counters split across passes land on the same dispatch row."""
     write_native_process(tmp_path, "pmc_perf_0", 100, [(1, "SQ_WAVES", 4)], [1])
@@ -490,7 +501,7 @@ def test_create_df_pmc_errors_on_truncated_native_counters(tmp_path) -> None:
 
 def test_read_profiling_csv_rejects_an_aggregation_that_cannot_chunk(tmp_path):
     with pytest.raises(ValueError, match="mean"):
-        file_io._read_profiling_csv(
+        file_io.read_profiling_csv(
             tmp_path / "unused.csv.gz", group_by=("a",), agg={"b": "mean"}
         )
 
@@ -559,7 +570,7 @@ def test_load_kernel_short_names_dedupes_repeated_symbols(tmp_path):
         columns=KERNEL_SYMBOLS_COLUMNS,
     ).to_csv(tmp_path / "rocpd_kernel_symbols_pmc_perf_1.csv.gz", index=False)
 
-    assert load_kernel_short_names(str(tmp_path), []) == {
+    assert load_kernel_short_names(str(tmp_path), {}) == {
         "vecCopy(double*)": "vecCopy",
         "vecAdd()": "vecAdd",
     }
@@ -584,36 +595,22 @@ def test_load_kernel_short_names_prefers_the_native_symbols(tmp_path):
         columns=["kernel_id", "kernel_name", "kernel_short_name"],
     ).to_csv(tmp_path / "kernel_symbols_run0_100.csv.gz", index=False)
 
-    assert load_kernel_short_names(str(tmp_path), []) == {
+    assert load_kernel_short_names(str(tmp_path), {}) == {
         "vecCopy(double*)": "vecCopy",
     }
 
 
 def test_load_kernel_short_names_falls_back_to_the_sampling_results(tmp_path):
-    """A PC-sampling-only workload has no rocpd db, so its JSON carries them."""
-    tool_data_records = [
-        {
-            "kernel_symbols": [
-                {
-                    "formatted_kernel_name": "vecCopy(double*)",
-                    "truncated_kernel_name": "vecCopy",
-                }
-            ]
-        },
-        {
-            "kernel_symbols": [
-                {
-                    "formatted_kernel_name": "vecAdd()",
-                    "truncated_kernel_name": "vecAdd",
-                }
-            ]
-        },
-    ]
-
-    assert load_kernel_short_names(str(tmp_path), tool_data_records) == {
+    """A PC-sampling-only workload has no CSV, so sampling supplies the names."""
+    pc_sampling_short_names = {
         "vecCopy(double*)": "vecCopy",
         "vecAdd()": "vecAdd",
     }
+
+    assert (
+        load_kernel_short_names(str(tmp_path), pc_sampling_short_names)
+        == pc_sampling_short_names
+    )
 
 
 def test_load_kernel_short_names_prefers_the_profiled_csv(tmp_path):
@@ -621,18 +618,8 @@ def test_load_kernel_short_names_prefers_the_profiled_csv(tmp_path):
     pd.DataFrame(
         [("vecCopy(double*)", "vecCopy")], columns=KERNEL_SYMBOLS_COLUMNS
     ).to_csv(tmp_path / "rocpd_kernel_symbols_pmc_perf_0.csv.gz", index=False)
-    tool_data_records = [
-        {
-            "kernel_symbols": [
-                {
-                    "formatted_kernel_name": "vecAdd()",
-                    "truncated_kernel_name": "vecAdd",
-                }
-            ]
-        }
-    ]
 
-    assert load_kernel_short_names(str(tmp_path), tool_data_records) == {
+    assert load_kernel_short_names(str(tmp_path), {"vecAdd()": "vecAdd"}) == {
         "vecCopy(double*)": "vecCopy"
     }
 
@@ -640,22 +627,7 @@ def test_load_kernel_short_names_prefers_the_profiled_csv(tmp_path):
 def test_load_kernel_short_names_falls_back_past_an_empty_csv(tmp_path):
     """A failed extract leaves the file behind, which is a miss, not a mapping."""
     gzip.open(tmp_path / "rocpd_kernel_symbols_pmc_perf_0.csv.gz", "wt").close()
-    tool_data_records = [
-        {
-            "kernel_symbols": [
-                {
-                    "formatted_kernel_name": "vecAdd()",
-                    "truncated_kernel_name": "vecAdd",
-                }
-            ]
-        }
-    ]
 
-    assert load_kernel_short_names(str(tmp_path), tool_data_records) == {
+    assert load_kernel_short_names(str(tmp_path), {"vecAdd()": "vecAdd"}) == {
         "vecAdd()": "vecAdd"
     }
-
-
-def test_load_kernel_short_names_tolerates_a_record_without_symbols(tmp_path):
-    """The fallback runs when things went wrong, so a bare record is not fatal."""
-    assert load_kernel_short_names(str(tmp_path), [{"metadata": {"pid": 1}}]) == {}

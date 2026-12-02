@@ -40,9 +40,14 @@ class CodeObjectSymbol(NamedTuple):
 
 
 class CodeObjectDisassembly(NamedTuple):
-    """A code object and every symbol disassembled from it."""
+    """A code object and every symbol disassembled from it.
+
+    load_base is where the code object was loaded. Samples hold offsets from
+    it. Code object info written before load_base was recorded has none.
+    """
 
     code_object_id: int
+    load_base: Optional[int]
     symbols: list[CodeObjectSymbol]
 
 
@@ -55,6 +60,7 @@ def parse_code_object_info(data: dict[str, Any]) -> list[CodeObjectDisassembly]:
     return [
         CodeObjectDisassembly(
             code_object_id=code_object["id"],
+            load_base=code_object.get("load_base"),
             symbols=[_to_symbol(symbol) for symbol in code_object.get("symbols", [])],
         )
         for code_object in data.get("code_objects", [])

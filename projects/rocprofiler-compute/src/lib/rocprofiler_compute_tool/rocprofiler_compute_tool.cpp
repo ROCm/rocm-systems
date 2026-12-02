@@ -17,6 +17,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstdlib>
 #include <exception>
 #include <fstream>
 #include <iostream>
@@ -175,6 +176,42 @@ void on_hsa_runtime_loaded(rocprofiler_intercept_table_t /*type*/,
     g_sdk_wrapper->start_context(get_client_ctx());
 }
 
+void configure_pc_sampling(pc_sampling_feature_t& pc_sampling)
+{
+    size_t configured_gpus = 0;
+    try
+    {
+        std::unordered_map<uint64_t, agent_record_t> gpu_agents;
+        g_sdk_wrapper->query_available_agents(collect_gpu_agents, &gpu_agents);
+        pc_sampling.create_buffer(get_client_ctx());
+        for (const auto& [handle, agent] : gpu_agents)
+        {
+            const auto status = pc_sampling.configure_agent(get_client_ctx(),
+                                                            rocprofiler_agent_id_t{handle});
+            if (status == ROCPROFILER_STATUS_SUCCESS)
+            {
+                ++configured_gpus;
+                continue;
+            }
+            std::cerr << "[rocprofiler-compute] WARNING: PC sampling is off on GPU node "
+                      << agent.node_id << " (" << agent.name
+                      << "): " << rocprofiler_get_status_string(status) << '\n';
+        }
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << "[rocprofiler-compute] " << error.what() << '\n';
+    }
+
+    if (configured_gpus > 0)
+        return;
+
+    // Fail before the application runs instead of after a run without samples.
+    std::cerr << "[rocprofiler-compute] ERROR: No GPU accepts the requested PC sampling method, "
+                 "unit and interval\n";
+    std::exit(EXIT_FAILURE);
+}
+
 int tool_init(rocprofiler_client_finalize_t, void* user_data)
 {
     assert(user_data);
@@ -223,6 +260,9 @@ int tool_init(rocprofiler_client_finalize_t, void* user_data)
                                                           marker_callback,
                                                           user_data);
     }
+
+    if (tool_data_ptr->get()->pc_sampling->enabled())
+        configure_pc_sampling(*tool_data_ptr->get()->pc_sampling);
     return 0;
 }
 
@@ -275,11 +315,15 @@ std::unique_ptr<tool_data_t> create_tool_data(rocprofiler_client_id_t* /*id*/)
     const auto pc_sampling_method = g_input_parameters->get_pc_sampling_method();
     if (!pc_sampling_method.empty())
     {
-        const auto pc_mode     = parse_pc_sampling_mode(std::string{pc_sampling_method});
-        tool_data->pc_sampling = std::make_shared<pc_sampling_feature_t>(
-            pc_mode,
-            generate_output_filename(output_path, "_code_obj_info.json"),
-            generate_output_directory(output_path, "src"));
+        pc_sampling_settings_t settings;
+        settings.mode = parse_pc_sampling_mode(std::string{pc_sampling_method});
+        settings.unit = parse_pc_sampling_unit(g_input_parameters->get_pc_sampling_unit());
+        settings.interval = parse_pc_sampling_interval(g_input_parameters->get_pc_sampling_interval());
+        settings.samples_path = generate_output_filename(output_path, kPcSamplesFileSuffix);
+        settings.code_object_info_path = generate_output_filename(output_path, "_code_obj_info.json");
+        settings.source_snapshot_path = generate_output_directory(output_path, "src");
+        tool_data->pc_sampling        = std::make_shared<pc_sampling_feature_t>(std::move(settings),
+                                                                                g_sdk_wrapper);
     }
 
     // ROCPROF_COUNTERS env. var. is a string like "pmc: counter1 counter2 ..."

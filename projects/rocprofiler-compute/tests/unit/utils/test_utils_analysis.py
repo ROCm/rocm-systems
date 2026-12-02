@@ -2240,6 +2240,22 @@ def test_find_native_artifacts_skips_an_incomplete_set(tmp_path):
     assert find_native_artifacts(tmp_path) == []
 
 
+def test_find_native_artifacts_finds_the_pc_sampling_pass_without_counters(
+    tmp_path,
+):
+    touch_native_process(
+        tmp_path,
+        "pc_sampling",
+        100,
+        ("dispatch", "kernel_symbols", "agents", "pc_samples"),
+    )
+
+    (artifact,) = find_native_artifacts(tmp_path)
+
+    assert artifact.counters is None
+    assert artifact.pc_samples == tmp_path / "pc_samples_pc_sampling_100.csv.gz"
+
+
 def test_number_gpus_by_node_numbers_every_node_once_in_order():
     agents = pd.DataFrame({"node_id": [5, 2, 3, 2]})
 
