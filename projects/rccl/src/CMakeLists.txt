@@ -130,6 +130,7 @@ set(SRC_FILES
   algorithms/dda/fabric/fabric_gpu_barrier.cu
   algorithms/dda/fabric/fabric_init.cu
   algorithms/dda/fabric/fabric_mem_handler.cc
+  gin/gin_anvil_reach.cc
   gin/gin_host.cc
   gin/gin_host_proxy.cc
   gin/proxy_gpucontext/gpucontext.cc
@@ -170,6 +171,7 @@ set(SRC_FILES
   algorithms/dda/all_reduce/all_reduce_dda_ll.h
   algorithms/dda/all_reduce/all_reduce_dda_ll128.h
   algorithms/dda/all_reduce/all_reduce_dda_ll128_twoshot.h
+  algorithms/dda/all_reduce/all_reduce_dda_ll128_peerpar.h
   algorithms/dda/all_reduce/all_reduce_dda_ll_spread.h
   algorithms/dda/all_reduce/all_reduce_dda_ll_twoshot.h
   algorithms/dda/alltoall/alltoall_dda.h
@@ -178,10 +180,14 @@ set(SRC_FILES
   algorithms/dda/alltoall/alltoall_dda_fabric_ll.h
   algorithms/dda/alltoall/alltoall_dda_fabric_ll128.h
   algorithms/dda/broadcast/broadcast_dda_fabric_ll.h
+  algorithms/dda/broadcast/broadcast_dda_fabric_ll128.h
   algorithms/dda/reduce_scatter/reduce_scatter_dda.h
   algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric.h
   algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll.h
   algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll128.h
+  algorithms/gin/gin_all_gather.h
+  algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll128_peerpar.h
+  algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll_spread.h
   algorithms/gin/gin_alltoall.h
   algorithms/gin/gin_all_reduce.h
   algorithms/gin/gin_all_reduce_policy.h
@@ -218,6 +224,7 @@ set(SRC_FILES
   algorithms/dda/all_reduce/dda_all_reduce.h
   algorithms/dda/alltoall/dda_alltoall.h
   algorithms/dda/broadcast/dda_broadcast.h
+  algorithms/dda/broadcast/broadcast_dda_fabric_ll128_twoshot.h
   algorithms/dda/dda_init_detail.h
   algorithms/dda/reduce_scatter/dda_reduce_scatter.h
   include/debug.h
@@ -240,14 +247,15 @@ set(SRC_FILES
   include/gdrwrap.h
   include/gin.h
   include/gin/gin_anvil_conn_check.h
+  include/gin/gin_anvil_reach.h
   include/gin/gin_host.h
   include/gin/gin_host_anvil_sdma.h
   include/gin/gin_host_proxy.h
   include/gin/gin_host_rocshmem_gda.h
   include/gin/gin_rocshmem_gda_factory.h
   include/gin/gin_type_env.h
+  include/gin/gin_bootstrap_agree.h
   include/dv_dlopen.h
-  include/gin/gin_host_anvil_sdma.h
   include/gin/gin_anvil_sdma_factory.h
   include/git_version.h
   include/graph.h
@@ -480,6 +488,7 @@ set(SRC_FILES
   include/trees.h
   include/tuner.h
   include/tuning.h
+  include/tuning_mask.h
   include/utils.h
   include/warp_speed_plan.h
   init.cc
@@ -696,6 +705,7 @@ if(ENABLE_ROCSHMEM_GIN)
     src/gin/gin_anvil_sdma_factory.cc
     src/gin/gin_anvil_ipc_table_host.cc
     src/gin/gin_anvil_conn_check_device.cc
+    src/algorithms/gin/sdma/gin_all_gather_sdma.cu
     src/algorithms/gin/sdma/gin_alltoall_sdma.cu
     src/algorithms/gin/sdma/gin_all_reduce_sdma.cu
   )
@@ -1057,6 +1067,7 @@ if(ENABLE_DEVICE_LINKER)
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_reduce_scatter_ipc\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_gather_ipc\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_alltoall_ipc\\.cu\\.cpp$")
+  list(FILTER HIP_SOURCES EXCLUDE REGEX "gin_all_gather_sdma\\.cu\\.cpp$")
   # Contains the GIN-SDMA alltoall __global__ kernel and its launch site, so it
   # needs full HIP compilation rather than --offload-host-only.
   list(FILTER HIP_SOURCES EXCLUDE REGEX "gin_alltoall_sdma\\.cu\\.cpp$")

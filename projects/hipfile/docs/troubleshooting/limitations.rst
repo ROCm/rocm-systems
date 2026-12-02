@@ -95,6 +95,14 @@ forces the fallback to compatibility mode.
 Run ``ais-check`` to see how a given mount is classified. For more information,
 see :doc:`/how-to/checking-system-compatibility`.
 
+File types
+==========
+
+``hipFileHandleRegister()`` only registers regular files and block devices.
+For any other type of file, such as a directory, a pipe or FIFO, a socket, or
+a character device, it returns ``hipFileInvalidFileType``. For more
+information, see :doc:`/reference/hipFile-file-registration`.
+
 File descriptor limits
 ======================
 
@@ -123,3 +131,11 @@ current limits with:
 
 The soft limit can be raised up to the hard limit, for example with
 ``ulimit -n <limit>`` before starting the application.
+
+Host memory buffers
+===================
+
+Asynchronous I/O doesn't support a buffer registered from host memory with
+``hipFileBufRegister()``. ``hipFileReadAsync()`` and ``hipFileWriteAsync()``
+return ``hipFileAsyncNotSupported`` for a host buffer; use ``hipFileRead()``
+and ``hipFileWrite()`` instead.
