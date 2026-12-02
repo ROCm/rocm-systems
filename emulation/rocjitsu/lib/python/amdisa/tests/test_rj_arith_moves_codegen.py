@@ -3,6 +3,7 @@
 
 from types import SimpleNamespace
 from amdisa.codegen.execute import ExecuteContext
+from amdisa.__main__ import _PROFILES
 
 
 from pathlib import Path
@@ -18,7 +19,7 @@ def context(arch, name, dst, src, *, is_vop3=False, result_writer=None):
     return ExecuteContext(
         inst=SimpleNamespace(name=name),
         sem=None,
-        profile=None,
+        profile=_PROFILES[arch.replace('rdna3_5', 'rdna3.5')](),
         arch_name=arch,
         dst_ops=dst,
         src_ops=src,
@@ -78,6 +79,14 @@ def test_vector_move_and_conditional_controls(arch):
     )
 
 
+@pytest.mark.parametrize('arch', ['rdna3', 'rdna3_5', 'rdna4', 'cdna5'])
+def test_half_move_uses_encoding_specific_half_selectors(arch):
+    packed = gen_integer16(context(arch, 'V_MOV_B16', ['d'], ['a']))
+    assert 'try_move_vgpr_half(wf, d, a, halves)' in packed
+    vop3 = gen_integer16(context(arch, 'V_MOV_B16', ['d'], ['a'], is_vop3=True))
+    assert 'try_move_vgpr_half(wf, d, a, modifiers)' in vop3
+
+
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4'])
 def test_all_move_and_selection_encodings_route_to_rj_arith(arch):
     root = (
@@ -105,7 +114,7 @@ def test_all_move_and_selection_encodings_route_to_rj_arith(arch):
     assert count == 20  # Six scalar methods, eight MOV and six CNDMASK methods.
 
 
-@pytest.mark.parametrize('arch', ['cdna3', 'cdna4'])
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4'])
 def test_accumulator_moves_reuse_raw_word_copy(arch):
     from amdisa.codegen.execute.rj_arith_vector import ACCUMULATOR_MOVES
 
@@ -113,5 +122,3 @@ def test_accumulator_moves_reuse_raw_word_copy(arch):
         body = gen_vector32(context(arch, name, ['acc_dst'], ['acc_src'], is_vop3=True))
         assert 'execute_move32(*this, wf, acc_dst, acc_src)' in body
         assert 'inst_.' not in body
-        assert gen_vector32(context('cdna2', name, ['d'], ['a'])) is None
-        assert gen_vector32(context('cdna2', name, ['d'], ['a'])) is None

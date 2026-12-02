@@ -16,7 +16,7 @@ set(RJ_TOOL_OBJECT_LIBS
 
 add_library(rocjitsu_tooling STATIC dbt_translate.cpp)
 target_include_directories(rocjitsu_tooling PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_include_directories(rocjitsu_tooling PUBLIC ${CMAKE_SOURCE_DIR})
+target_include_directories(rocjitsu_tooling PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(
     rocjitsu_tooling
     PUBLIC ${RJ_TOOL_OBJECT_LIBS} util flatbuffers Threads::Threads
@@ -37,6 +37,16 @@ rj_configure_target(rocjitsu_translate_cli TOOL)
 add_executable(rj_dbt_translate rj_dbt_translate_main.cpp)
 target_link_libraries(rj_dbt_translate PRIVATE rocjitsu_translate_cli)
 rj_configure_target(rj_dbt_translate TOOL)
+
+add_executable(rj_code_mutate rj_code_mutate.cpp)
+target_link_libraries(
+    rj_code_mutate
+    PRIVATE
+        rocjitsu_cli
+        rocjitsu_dbt_internal
+        rocjitsu_amdgpu_isa_model_registry
+)
+rj_configure_target(rj_code_mutate PRIVATE_INCLUDES WARNINGS)
 
 add_executable(
     rj_decode_benchmark
