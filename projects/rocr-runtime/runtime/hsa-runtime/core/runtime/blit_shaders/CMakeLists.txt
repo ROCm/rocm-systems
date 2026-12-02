@@ -104,6 +104,7 @@ endfunction(build_kernel)
 # Function to build kernels for all devices and shaders
 function(build_kernels_for_devices SHADER_NAMES SHADER_FILES)
 	set(HSACO_TARG_LIST "")
+	set(HSACO_MISSING_LIST "")
 
 	list(LENGTH TARGET_DEVS num_target_devices)
 	math(EXPR num_target_devices "${num_target_devices} - 1")
@@ -118,6 +119,11 @@ function(build_kernels_for_devices SHADER_NAMES SHADER_FILES)
 			list(GET TARGET_DEVS ${device_index} target_device)
 			# Get postfix from list of postfixes
 			list(GET POSTFIX ${device_index} postfix)
+			hsa_clang_supports_target(${target_device} supported)
+			if(NOT supported)
+				list(APPEND HSACO_MISSING_LIST "${shader_name}${postfix}")
+				continue()
+			endif()
 			if(${CMAKE_VERBOSE_MAKEFILE})
 				message("\n  Generating: ${target_device} for ${shader_name} ...")
 			endif()
@@ -134,6 +140,7 @@ function(build_kernels_for_devices SHADER_NAMES SHADER_FILES)
 
 	# Make the list of code object files available in the parent scope
 	set(HSACO_TARG_LIST ${HSACO_TARG_LIST} PARENT_SCOPE)
+	set(HSACO_MISSING_LIST ${HSACO_MISSING_LIST} PARENT_SCOPE)
 
 endfunction(build_kernels_for_devices)
 
@@ -141,12 +148,16 @@ endfunction(build_kernels_for_devices)
 # Function to generate the bytecode stream and create the header file
 function(generate_bytecodeStrm HeaderFILE)
 	set(ARG_LIST "${CMAKE_CURRENT_BINARY_DIR}/${HeaderFILE}.h")
+	set(MISSING_ARGS "")
+	if(HSACO_MISSING_LIST)
+		set(MISSING_ARGS --missing ${HSACO_MISSING_LIST})
+	endif()
 
 	# Add a custom command to generate the header file
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
   add_custom_command(
     OUTPUT ${HeaderFILE}.h
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/create_blit_shader_header.py ${ARG_LIST} ${HSACO_TARG_LIST}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/create_blit_shader_header.py ${ARG_LIST} ${HSACO_TARG_LIST} ${MISSING_ARGS}
     COMMENT "Collating blit shaders..."
     DEPENDS ${HSACO_TARG_LIST} ${CMAKE_CURRENT_SOURCE_DIR}/create_blit_shader_header.py)
 	# Add a custom target that depends on the header file
@@ -157,6 +168,11 @@ endfunction(generate_bytecodeStrm)
 
 # Build kernels for deviceodeCopyAligned
 build_kernels_for_devices("kCodeCopyAligned;kCodeCopyMisaligned;kCodeFill" "blit_copyAligned.s;blit_copyMisaligned.s;blit_fill.s")
+# A clang that can assemble none of the targets is broken, not just older than ROCr.
+if(NOT HSACO_TARG_LIST)
+	get_property(clang_path TARGET clang PROPERTY LOCATION)
+	message(FATAL_ERROR "${clang_path} cannot assemble any blit shader target: ${TARGET_DEVS}")
+endif()
 
 # Generate bytecode stream
 generate_bytecodeStrm("amd_blit_shaders_v2")
