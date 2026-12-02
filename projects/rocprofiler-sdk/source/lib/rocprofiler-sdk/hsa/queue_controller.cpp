@@ -215,12 +215,6 @@ create_amd_queue(hsa_agent_t agent, hsa_amd_queue_create_desc_t* descs, uint32_t
                 // falls back to a system-memory ring. The flags are cleared in the descriptor
                 // below because callers (HIP) read them back after the call to decide how to
                 // write packets and kernel arguments.
-                //
-                // Known limitation: the replacement InterceptQueue does not preserve the
-                // descriptor's priority or CU-mask settings. A CU-partitioned or high-priority
-                // stream may behave differently while profiled. Passing these attributes through
-                // (e.g. via SetPriority / SetCUMasking on the replacement queue) is deferred to a
-                // follow-up change.
                 constexpr uint16_t device_mem_flags =
                     HSA_AMD_QUEUE_CREATE_DEVICE_MEM_RING_BUF |
                     HSA_AMD_QUEUE_CREATE_DEVICE_MEM_QUEUE_DESCRIPTOR;
@@ -233,8 +227,7 @@ create_amd_queue(hsa_agent_t agent, hsa_amd_queue_create_desc_t* descs, uint32_t
                              << (device_mem_requested
                                      ? " (device-memory placement was requested; cleared from "
                                        "the descriptor flags)"
-                                     : "")
-                             << "; priority and CU mask from the descriptor are not preserved";
+                                     : "");
 
                 const auto&    compute_params = descs[desc_idx].engine.compute;
                 const uint32_t ring_packets   = static_cast<uint32_t>(
@@ -259,6 +252,30 @@ create_amd_queue(hsa_agent_t agent, hsa_amd_queue_create_desc_t* descs, uint32_t
                     controller->get_core_table(),
                     controller->get_ext_table(),
                     &intercept_queue);
+
+                // The classic intercept-create API has no descriptor arguments for these.
+                const auto& ext = controller->get_ext_table();
+                auto attr_status = HSA_STATUS_SUCCESS;
+                if(descs[desc_idx].priority != HSA_AMD_QUEUE_PRIORITY_NORMAL)
+                    attr_status = ext.hsa_amd_queue_set_priority_fn(intercept_queue,
+                                                                   descs[desc_idx].priority);
+                if(attr_status == HSA_STATUS_SUCCESS && compute_params.cu_mask_count != 0)
+                    attr_status = ext.hsa_amd_queue_cu_set_mask_fn(intercept_queue,
+                                                                  compute_params.cu_mask_count,
+                                                                  compute_params.cu_mask);
+
+                // REDUCED means ROCr successfully intersected the mask with HSA_CU_MASK.
+                if(attr_status != HSA_STATUS_SUCCESS && attr_status != HSA_STATUS_CU_MASK_REDUCED)
+                {
+                    // Registration normally transfers ownership of these two signals.
+                    const auto& core = controller->get_core_table();
+                    core.hsa_queue_destroy_fn(intercept_queue);
+                    core.hsa_signal_destroy_fn(new_queue->ready_signal);
+                    core.hsa_signal_destroy_fn(new_queue->block_signal);
+                    descs[desc_idx].queue = nullptr;
+                    if(status == HSA_STATUS_SUCCESS) status = attr_status;
+                    break;
+                }
 
                 queue                 = intercept_queue;
                 descs[desc_idx].queue = intercept_queue;
