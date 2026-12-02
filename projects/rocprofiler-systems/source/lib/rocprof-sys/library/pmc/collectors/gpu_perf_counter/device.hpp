@@ -209,9 +209,10 @@ private:
     // How a record's value enters a sample.
     struct record_role
     {
-        bool                  is_constant{ false };  // value as is, not a delta
-        bool                  is_reported{ false };  // reported under its own id
-        std::optional<size_t> input_slot;            // index into m_input_reductions
+        bool is_constant{ false };  // value as is, not a delta
+        bool is_reported{ false };  // reported under its own id
+        // index into m_input_reductions
+        std::optional<size_t> input_slot{ std::nullopt };
     };
 
     using record_id_t = decltype(Backend::counter_record_t::id);
