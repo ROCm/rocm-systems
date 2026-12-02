@@ -557,9 +557,7 @@ teardown(int pid)
     }
 
     const auto tool_status =
-        (status != ROCATTACH_STATUS_SUCCESS)
-            ? status
-            : (retval == 0 ? ROCATTACH_STATUS_SUCCESS : ROCATTACH_STATUS_ERROR);
+        (status == ROCATTACH_STATUS_SUCCESS && retval != 0) ? ROCATTACH_STATUS_ERROR : status;
 
     ROCP_TRACE << "[rocprofiler-sdk-rocattach] Attempting detachment to pid " << pid;
     status = session->detach();
