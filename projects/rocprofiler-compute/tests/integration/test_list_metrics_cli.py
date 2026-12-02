@@ -23,6 +23,15 @@ def first_column_ids(output: str) -> list[str]:
     return re.findall(r"^\| ([0-9.]+) +\|", output, flags=re.MULTILINE)
 
 
+def metric_rows(output: str) -> list[tuple[str, str]]:
+    """Return the (metric ids, numeric id) of the metric table rows of output."""
+    return re.findall(
+        r"^\| ([a-z][a-z0-9_.]*(?:, [a-z0-9_.]+)*) +\| ([0-9.]+) +\|",
+        output,
+        flags=re.MULTILINE,
+    )
+
+
 def arch_panels_from_views(arch: str) -> Dict[str, str]:
     """Return {panel_id_str: title} of arch's views."""
     return {
@@ -115,11 +124,13 @@ def test_list_metrics_selected_blocks(binary_handler_analyze_rocprof_compute, ca
         "\n2. System Speed-of-Light (alias: sol)\n2.1 System Speed-of-Light\n" in output
     )
     assert re.search(
-        r"\| 2\.1\.0 +\| VALU FLOPs +\| GFLOP/s +\| The total floating", output
+        r"\| compute\.valu_flops +\| 2\.1\.0 +\| VALU FLOPs +\| GFLOP/s +\| The total "
+        r"floating",
+        output,
     )
     assert "\n18.1 Aggregate Stats (All channels)\n" in output
     assert "\n18.2 " not in output
-    assert {metric_id.split(".")[0] for metric_id in first_column_ids(output)} == {
+    assert {row_id.split(".")[0] for _, row_id in metric_rows(output)} == {
         "2",
         "18",
     }
@@ -137,9 +148,10 @@ def test_list_metrics_selects_a_metric_id_in_every_table(
     ])
     assert return_code == 0
 
-    assert first_column_ids(capsys.readouterr().out) == ViewRowIndex.for_arch(
-        "gfx950"
-    ).rows_of("compute.salu_util")
+    rows = ViewRowIndex.for_arch("gfx950").rows_of("compute.salu_util")
+    assert metric_rows(capsys.readouterr().out) == [
+        ("compute.salu_util", row_id) for row_id in rows
+    ]
 
 
 def test_list_metrics_lists_a_per_channel_metric_id_as_its_block(

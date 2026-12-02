@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 from typing import (
     Any,
+    Callable,
     Dict,
     Iterator,
     List,
@@ -841,16 +842,20 @@ def format_metric_tables(
     metric_details: Dict[str, Tuple[str, str, str]],
     listed_ids: List[str],
     block_aliases: Dict[str, str],
+    row_metric_ids: Callable[[str], List[str]],
     terminal_width: int,
 ) -> str:
-    """Format a heading per listed block and a table per listed table."""
+    """Format a heading per listed block and a table per listed table. Each row shows
+    its metric ids (row_metric_ids) next to its numeric id."""
     lines: List[str] = []
     for block_id in [metric_id for metric_id in listed_ids if "." not in metric_id]:
         heading = f"{block_id}. {metric_details[block_id][0]}"
         if block_aliases.get(block_id):
             heading += f" (alias: {block_aliases[block_id]})"
         block_tables = [
-            _format_listed_table(table_id, metric_details, listed_ids, terminal_width)
+            _format_listed_table(
+                table_id, metric_details, listed_ids, row_metric_ids, terminal_width
+            )
             for table_id in listed_ids
             if table_id.count(".") == 1 and table_id.split(".")[0] == block_id
         ]
@@ -1586,14 +1591,20 @@ def _format_listed_table(
     table_id: str,
     metric_details: Dict[str, Tuple[str, str, str]],
     listed_ids: List[str],
+    row_metric_ids: Callable[[str], List[str]],
     terminal_width: int,
 ) -> str:
     """Format one table with its heading, or "" if it lists no metrics."""
-    columns = ["Metric_ID", "Metric", "Unit", "Description"]
+    columns = ["Metric_ID", "Numeric_ID", "Metric", "Unit", "Description"]
     rows = [
-        dict(zip(columns, [metric_id, *metric_details[metric_id]]))
-        for metric_id in listed_ids
-        if metric_id.count(".") == 2 and metric_id.rsplit(".", 1)[0] == table_id
+        dict(
+            zip(
+                columns,
+                [", ".join(row_metric_ids(row_id)), row_id, *metric_details[row_id]],
+            )
+        )
+        for row_id in listed_ids
+        if row_id.count(".") == 2 and row_id.rsplit(".", 1)[0] == table_id
     ]
     if not rows:
         return ""

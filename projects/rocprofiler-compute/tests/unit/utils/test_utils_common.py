@@ -27,6 +27,12 @@ from utils.utils_common import (
 )
 
 LISTED_METRIC_IDS = ["0", "2", "2.1", "2.1.0", "2.1.1", "18", "18.1", "18.1.0", "18.2"]
+# The metric ids of the rows of LISTED_METRIC_IDS
+LISTED_ROW_METRIC_IDS = {
+    "2.1.0": ["compute.valu_util"],
+    "2.1.1": ["compute.valu_insts"],
+    "18.1.0": ["toy.a", "toy.b"],
+}
 LISTED_METRIC_DETAILS = {
     "0": ("Top Stats", "", ""),
     "2": ("System Speed-of-Light", "", ""),
@@ -1231,8 +1237,13 @@ def test_select_listed_ids_rejects_invalid_selection(selection):
 
 
 def test_format_metric_tables():
+    """Each row shows its metric ids, then its numeric id."""
     output = utils_common.format_metric_tables(
-        LISTED_METRIC_DETAILS, LISTED_METRIC_IDS, {"2": "sol"}, terminal_width=100
+        LISTED_METRIC_DETAILS,
+        LISTED_METRIC_IDS,
+        {"2": "sol"},
+        LISTED_ROW_METRIC_IDS.get,
+        terminal_width=120,
     )
     lines = output.splitlines()
 
@@ -1242,9 +1253,14 @@ def test_format_metric_tables():
     assert "18.1 Aggregate Stats" in lines
     assert not any(line.startswith("18.2") for line in lines)
     # The long description wraps to fit the terminal width
-    assert max(len(line) for line in lines) <= 100
-    row_start = next(i for i, line in enumerate(lines) if line.startswith("| 2.1.0 "))
-    assert lines[row_start + 1].startswith("|           | ")
+    assert max(len(line) for line in lines) <= 120
+    row_start = next(i for i, line in enumerate(lines) if " | 2.1.0 " in line)
+    cells = [line.split("|")[1:3] for line in lines[row_start : row_start + 2]]
+    assert [[cell.strip() for cell in row] for row in cells] == [
+        ["compute.valu_util", "2.1.0"],
+        ["", ""],
+    ]
+    assert "| toy.a, toy.b " in output
 
 
 # =============================================================================

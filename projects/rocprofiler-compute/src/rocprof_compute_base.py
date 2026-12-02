@@ -366,6 +366,7 @@ class RocProfCompute:
                     metric_details,
                     listed_ids,
                     block_aliases,
+                    index.metric_ids_of,
                     shutil.get_terminal_size().columns,
                 )
             )
