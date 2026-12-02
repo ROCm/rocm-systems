@@ -90,3 +90,15 @@ def test_the_g7_units_compile_here(tmp_path):
     objs = make_runner(tree_copy(tmp_path), tmp_path).compile_objects(tus)
     broken = {tu: info["log"][-300:] for tu, info in objs.items() if info["head"] is None}
     assert broken == {}
+
+
+def test_a_queued_read_keeps_the_status_g11_expects():
+    # fetch_smi_field starts every value as NOT_SUPPORTED, and a queued asynchronous read leaves
+    # it: G11 takes that status (QUEUED_STATUS) as a first read still running.
+    fetcher = (REPO / c.FETCHER).read_text()
+    body = fetcher[fetcher.index("rdc_status_t RdcMetricFetcherImpl::fetch_smi_field") :]
+    body = body[: body.index("fetch_gpu_field_(")]  # where the asynchronous reads are dispatched
+    assert "value->status = AMDSMI_STATUS_NOT_SUPPORTED;" in body
+    header = (REPO / "projects/amdsmi/include/amd_smi/amdsmi.h").read_text()
+    m = re.search(r"\bAMDSMI_STATUS_NOT_SUPPORTED\s*=\s*(\d+)", header)
+    assert m and m.group(1) == gates.QUEUED_STATUS
