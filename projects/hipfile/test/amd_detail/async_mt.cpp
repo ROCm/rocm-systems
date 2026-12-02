@@ -16,6 +16,7 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -330,7 +331,7 @@ main()
         threads[i] = thread{thread_function, static_cast<int>(i), cref(pools)};
     }
 
-    sleep(RUNTIME_S);
+    this_thread::sleep_for(chrono::seconds{RUNTIME_S});
     run_flag = false;
 
     for (size_t i{0}; i < N_THREADS; i++) {

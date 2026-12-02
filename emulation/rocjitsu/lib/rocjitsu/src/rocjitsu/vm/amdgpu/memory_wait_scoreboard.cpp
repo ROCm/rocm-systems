@@ -11,18 +11,31 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/gfx1150_compare_input.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_resource.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/memory_issue.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/register_modifiers.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_resolve.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/buffer_format.h"
+#include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/hwreg.h"
 #include "rocjitsu/vm/amdgpu/ordered_count.h"
+#include "rocjitsu/vm/amdgpu/wavefront.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <vector>
 
 namespace rocjitsu::amdgpu {
 
@@ -2050,6 +2063,33 @@ void MemoryWaitScoreboard::add(Event event, bool ordered_native_result) {
   if (!event.lanes || !event.bytes || !event.reg.width) {
     return;
   }
+  if (event.reg.cls == RegClass::VGPR && wave_ && wave_->shared_vgprs().count) {
+    const auto shared = wave_->logical_shared_vgprs();
+    const unsigned begin = event.reg.index, end = begin + event.reg.width;
+    const unsigned first = std::max(begin, shared.base);
+    const unsigned last = std::min(end, shared.base + shared.count);
+    if (first < last) {
+      // A multi-register result can cross the shared allocation boundary.
+      const auto record_private = [&](unsigned start, unsigned stop) {
+        if (start < stop) {
+          auto part = event;
+          part.reg.index = static_cast<uint16_t>(start);
+          part.reg.width = static_cast<uint8_t>(stop - start);
+          record_event(part, ordered_native_result);
+        }
+      };
+      record_private(begin, first);
+      record_private(last, end);
+      event.reg.index = static_cast<uint16_t>(first);
+      event.reg.width = static_cast<uint8_t>(last - first);
+      event.lanes = shared_vgpr_lanes(event.lanes);
+      event.writeback_lanes = shared_vgpr_lanes(event.writeback_lanes);
+    }
+  }
+  record_event(event, ordered_native_result);
+}
+
+void MemoryWaitScoreboard::record_event(Event event, bool ordered_native_result) {
   event.reg = pending_.canonical(event.reg);
   stamp_order(event);
   // A newer result covering the entire old destination is the stronger
@@ -2227,7 +2267,26 @@ void MemoryWaitScoreboard::xcnt_ordered_write(RegisterRef reg, uint64_t lanes, u
   }
 }
 
-void MemoryWaitScoreboard::before(const Instruction &inst, rocjitsu::IsaFamily arch) {
+bool MemoryWaitScoreboard::counts_with_zero_exec(const Instruction &inst, rocjitsu::IsaFamily arch,
+                                                 WaitCounterKind counter) {
+  // Replay-source lifetime is independent of completion-counter occupancy.
+  if (arch != rocjitsu::IsaFamily::Cdna5 || counter == WaitCounterKind::X) {
+    return true;
+  }
+  const MemoryIssueInfo *info = inst.amdgpu_memory_issue_info();
+  if (!info || !info->exec_masked) {
+    return true;
+  }
+  const MemoryIssueInfo counted = info->for_exec_zero(arch, inst.mnemonic());
+  const WaitcntModel model = waitcnt_model(arch).value();
+  return std::ranges::any_of(
+      counted.counter_obligations(), [&](MemoryCounterObligation obligation) {
+        return canonical_wait_counter(obligation.wait_counter_type(), model) == counter;
+      });
+}
+
+void MemoryWaitScoreboard::before(const Instruction &inst, rocjitsu::IsaFamily arch,
+                                  uint64_t exec) {
   using namespace waitcheck_detail;
   // Most kernels wait well before a queue is full. Avoid classifying the
   // incoming instruction twice unless some ordered class can force progress.
@@ -2244,9 +2303,12 @@ void MemoryWaitScoreboard::before(const Instruction &inst, rocjitsu::IsaFamily a
     auto &events = classification_scratch_;
     if (WaitcheckTarget::classify_events_into(inst, arch, events).succeeded()) {
       for (const auto &event : events) {
+        if (exec == 0 && !counts_with_zero_exec(inst, arch, event.counter)) {
+          continue;
+        }
         // Fixed-domain FLAT reserves both counter slots before reading its address.
         // Targets with address-dependent counters apply capacity after routing.
-        if (!flat_issues_both_counter_domains(arch) &&
+        if (!flat_issues_both_counter_domains(arch, exec) &&
             inst.amdgpu_memory_addressing() == MemoryAddressing::Flat &&
             (event.counter == WaitCounterKind::Load || event.counter == WaitCounterKind::Store ||
              event.counter == WaitCounterKind::Ds)) {

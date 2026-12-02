@@ -943,14 +943,9 @@ def test_fp8_narrow_modes_and_partial_destination(stochastic):
             assert f'rj_arith_{name.lower()}_w64_{suffix}' in body
             assert 'amdgpu::vop3_opsel(inst_)' in body
             assert ('inst_.clamp' in body) == (suffix == 'gfx1250' and kind == 'FP8')
-            assert (
-                '(wf.fp_denorm_mode_f32() & 2) != (wf.fp_denorm_mode_f16_f64() & 2)'
-                in body
-            ) == (arch == 'cdna4')
-            if arch == 'cdna4':
-                assert body.index('UnsupportedOperandValue') < body.index(
-                    'execute_binary32'
-                )
+            assert ('!(wf.fp_denorm_mode_f16_f64() & 2)' in body) == (arch == 'cdna4')
+            assert 'fp_denorm_mode_f32' not in body
+            assert 'UnsupportedOperandValue' not in body
         assert (
             gen_fp8_narrow(context('rdna4', name, ['dst'], ['a', 'b'], is_vop3=False))
             is None

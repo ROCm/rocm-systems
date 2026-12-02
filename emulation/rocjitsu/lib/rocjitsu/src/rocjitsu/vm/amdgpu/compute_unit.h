@@ -219,10 +219,7 @@ public:
   static util::Result validate(const Config &config, util::DiagnosticEmitter emit_error = {});
 
   /// @brief Create a compute unit for the given architecture and execution mode.
-  /// @details Validation finishes before allocating execution state. Allocation failures may still
-  /// throw; already constructed resources are owned by RAII members and are cleaned during
-  /// unwinding. Diagnostic-sink exceptions propagate for both configuration and execution-mode
-  /// rejection.
+  /// @details Validation finishes before allocating execution state.
   /// @param name Human-readable name (e.g., "cu0").
   /// @param config CU configuration parameters.
   /// @param memory Shared GPU memory (not owned).
@@ -1536,6 +1533,10 @@ public:
 
   /// @brief Number of physically stored lanes in each VGPR.
   uint32_t vgpr_storage_lane_count() const { return vgpr_storage_lane_count_; }
+  VgprStorage writable_vgpr_storage(const Wavefront &wf, uint32_t reg) {
+    return {reinterpret_cast<uint32_t *>(raw_vgpr_data(reg)), vgpr_storage_lane_count_,
+            wf.shared_vgprs().contains(reg)};
+  }
 
   /// @brief Raw typed view of a single VGPR as the file's @c simdojo::VectorReg.
   /// @details The abstract CU exposes the VGPR file only as a byte pointer
@@ -1612,7 +1613,6 @@ public:
   /// wavefront retains the reason for caller-owned diagnostics.
   /// Each call clears the previous error. Instruction stubs and operand failures
   /// leave the wavefront active; GWS rejection cancels its dispatch.
-  /// Other host failures inside implemented instructions still raise exceptions.
   util::Result execute_instruction(Instruction *inst, Wavefront &wf,
                                    std::string *failure_detail = nullptr) {
     assert(inst->execute && "instruction execution backend is not linked");
@@ -2569,8 +2569,18 @@ public:
 
   /// @brief Write a value to the VGPR file.
   void write_vgpr(uint32_t reg_idx, uint32_t lane, uint32_t val) override {
-    if (reg_idx < vgpr_file_.total_regs() && lane < Isa::WF_SIZE_MAX) {
-      vgpr_file_[reg_idx][lane] = val;
+    if (reg_idx >= vgpr_file_.total_regs() || lane >= Isa::WF_SIZE_MAX) {
+      return;
+    }
+    auto &reg = vgpr_file_[reg_idx];
+    reg[lane] = val;
+    if constexpr (Isa::WF_SIZE_MAX == 64) {
+      if (this->arch() == IsaFamily::Rdna1 || this->arch() == IsaFamily::Rdna2) {
+        const Wavefront *wf = vgpr_owner(reg_idx);
+        if (wf && wf->shared_vgprs().contains(reg_idx)) {
+          reg[lane ^ 32] = val;
+        }
+      }
     }
   }
 

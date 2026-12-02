@@ -14,6 +14,7 @@
 #include "rocjitsu/vm/amdgpu/coalesced_lane_runs.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/indexed_ds_bounds.h"
 #include "rocjitsu/vm/amdgpu/l1_scalar_cache.h"
@@ -687,8 +688,9 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
   // Resolve the register and the preservation policy once per wave.
   const bool full_wave = (d.wf_size == 32 && result_lanes == UINT32_MAX) ||
                          (d.wf_size == 64 && result_lanes == UINT64_MAX);
-  if (!is_atomic && full_wave && d.elem_size == sizeof(uint16_t) && d.num_elems == 1 &&
-      !d.sign_extend && writes_dword(0) && d.wf_size <= cu.vgpr_storage_lane_count()) {
+  if (!wf.overlaps_shared_vgprs(d.dst_reg_base, vgpr_count) && !is_atomic && full_wave &&
+      d.elem_size == sizeof(uint16_t) && d.num_elems == 1 && !d.sign_extend && writes_dword(0) &&
+      d.wf_size <= cu.vgpr_storage_lane_count()) {
     auto *dst = reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(d.dst_reg_base));
     const uint32_t shift = d.d16_hi ? 16 : 0;
     const uint32_t preserve = (d.d16_hi || d.d16_lo) && !cu.sram_ecc() ? ~(0xffffu << shift) : 0u;
@@ -705,7 +707,8 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
   // writes. Ownership is validated above for ordinary loads and per DWORD for
   // blocks, so this path can use one raw pointer per written register. Memory completion is VM
   // bookkeeping and deliberately has no instruction-side observation to preserve.
-  if (!is_atomic && d.elem_size == sizeof(uint32_t) && !d.sign_extend && !d.d16_hi && !d.d16_lo) {
+  if (!wf.overlaps_shared_vgprs(d.dst_reg_base, vgpr_count) && !is_atomic &&
+      d.elem_size == sizeof(uint32_t) && !d.sign_extend && !d.d16_hi && !d.d16_lo) {
     for (uint32_t i = 0; i < vgpr_count; ++i) {
       if (!writes_dword(i)) {
         continue;
@@ -1357,6 +1360,9 @@ read_translated_with_peer_cache(TranslatedMemoryProgress &progress, uint32_t pro
                                 uint64_t address, std::span<std::byte> bytes,
                                 const MemoryPipeline::PeerCacheReadHandler &peer_cache_read) {
   assert(progress.access.has_value());
+  if (!peer_cache_read) {
+    return progress.access->read(address, bytes, progress.completed_bytes, progress.transfer_token);
+  }
   const auto probeable_system_span = [&](uint64_t at, std::size_t size) {
     if (progress.peer_data_route) {
       return true;
@@ -1369,27 +1375,21 @@ read_translated_with_peer_cache(TranslatedMemoryProgress &progress, uint32_t pro
     return translated && translated.translation.domain == VmMemoryDomain::System &&
            translated.translation.contiguous_bytes >= size;
   };
-  if (peer_cache_read && progress.completed_bytes == 0 && !progress.transfer_token.pending() &&
+  if (progress.completed_bytes == 0 && !progress.transfer_token.pending() &&
       probeable_system_span(address, bytes.size()) &&
       peer_cache_read(process_id, *progress.access, address, bytes, nullptr)) {
     progress.completed_bytes = bytes.size();
     return VmAccessOutcome::Complete;
   }
 
-  const size_t previous_bytes = progress.completed_bytes;
-  const VmAccessOutcome outcome =
-      progress.access->read(address, bytes, progress.completed_bytes, progress.transfer_token);
-  if (peer_cache_read && progress.completed_bytes > previous_bytes) {
-    const std::optional<VmCompletedRead> completed_read =
-        progress.transfer_token.take_completed_read();
-    if (completed_read && (completed_read->peer_origin ||
-                           probeable_system_span(address + previous_bytes,
-                                                 progress.completed_bytes - previous_bytes))) {
-      std::span<std::byte> completed =
-          bytes.subspan(previous_bytes, progress.completed_bytes - previous_bytes);
-      (void)peer_cache_read(process_id, *progress.access, address + previous_bytes, completed,
-                            &*completed_read);
-    }
+  std::shared_ptr<const PendingCacheFill> fill;
+  const VmAccessOutcome outcome = progress.access->read_for_cache(
+      address, bytes, progress.completed_bytes, progress.transfer_token, fill);
+  if (fill) {
+    // A synchronous prefix may also have completed in this call.
+    const size_t start = progress.completed_bytes - fill->size;
+    (void)peer_cache_read(process_id, *progress.access, address + start,
+                          bytes.subspan(start, fill->size), fill.get());
   }
   return outcome;
 }
@@ -1599,16 +1599,20 @@ VmAccessOutcome execute_atomic_rmw(
     if (!(lane_mask & (uint64_t{1} << lane))) {
       continue;
     }
+    // A terminal failure on the admitted view must reach the fault sink, as a
+    // load's does: halting the queue without the memory event leaves the
+    // runtime waiting on a dispatch that will never complete.
     const VmAccessOutcome outcome =
         prepared_boundary_handler && vmid != 0
-            ? d.translated.access->query_access(d.per_lane_addr[lane], esz, VmAccessKind::Atomic)
+            ? d.translated.access->probe(d.per_lane_addr[lane], esz, VmAccessKind::Atomic)
             : l2->preflight_atomic_access(d.per_lane_addr[lane], esz, vmid);
     if (outcome != VmAccessOutcome::Complete) {
       return outcome;
     }
     if (prepared_boundary_handler && vmid != 0) {
       // Use the retained L2 view that will perform the RMW. The admitted view
-      // above is side-effect free, so this remains the only faulting preflight.
+      // above reports only when it fails, so this stays the single report for
+      // a lane it admits.
       const VmAccessOutcome l2_outcome =
           vm_access->admit_access(d.per_lane_addr[lane], esz, VmAccessKind::Atomic).outcome;
       if (l2_outcome != VmAccessOutcome::Complete) {
@@ -2671,7 +2675,8 @@ bool native_ds_atomic_misaligned(const VectorMemState &d, rocjitsu::IsaFamily ar
   }
   for (uint64_t lanes = request_lanes; lanes; lanes &= lanes - 1) {
     const auto lane = std::countr_zero(lanes);
-    if (d.per_lane_addr[lane] % d.elem_size) {
+    if ((d.per_lane_addr[lane] % d.elem_size) ||
+        (d.ds2_active && (d.ds2_per_lane_addr[lane] % d.elem_size))) {
       return true;
     }
   }
@@ -2856,7 +2861,8 @@ LocalMemPipeline::complete_access(Instruction &inst, Wavefront &wf,
     // Both destination ranges were validated before the first writeback.
     // As in the ordinary dword-load path, VM completion does not emit an
     // instruction-side register observation. Resolve storage once per register.
-    if (d.atomic_op == AtomicOp::NONE && !d.lds_stack_inputs && d.num_elems == 1 &&
+    if (!wf.overlaps_shared_vgprs(d.ds2_dst_reg_base, vgpr_count) &&
+        d.atomic_op == AtomicOp::NONE && !d.lds_stack_inputs && d.num_elems == 1 &&
         (d.elem_size == 4 || d.elem_size == 8) && vgpr_count == d.elem_size / 4 &&
         d.wf_size <= cu.vgpr_storage_lane_count()) {
       const uint64_t wave_mask = d.wf_size == 64 ? ~uint64_t{0} : (uint64_t{1} << d.wf_size) - 1;

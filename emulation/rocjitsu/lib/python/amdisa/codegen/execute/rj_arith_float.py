@@ -2014,20 +2014,11 @@ def gen_fp8_narrow(ctx: ExecuteContext) -> str | None:
         '      ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u);',
     ]
     if arch == 'cdna4':
-        # MI350X captures establish 0x3f0 -> preserved and 0x300 -> flushed on
-        # subnormal FP8/BF8 outputs; reject strict execution when the two
-        # output-denormal fields disagree pending a split-field capture.
+        # MI350X split-MODE captures (w3c_asym_denorm_mxfp.bin, 0x200..0x2f0 and
+        # 0x000/0x030/0x0c0/0x0f0) establish that FP8/BF8 narrowing follows
+        # MODE.FP_DENORM_16_64[1] (MODE[7]) exclusively and ignores FP_DENORM_32.
         lines += [
-            '  if (wf.exec() && (wf.fp_denorm_mode_f32() & 2) != (wf.fp_denorm_mode_f16_f64() & 2)) {',
-            '    const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;',
-            '    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||',
-            '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
-            '      wf.report_instruction_execution_error(',
-            '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
-            '      return;',
-            '    }',
-            '  }',
-            '  if (!(wf.fp_denorm_mode_f32() & 2)) { flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS; }',
+            '  if (!(wf.fp_denorm_mode_f16_f64() & 2)) { flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS; }',
         ]
     if half:
         lines.remove('  if (wf.fp16_ovfl()) flags |= RJ_ARITH_FP16_OVFL;')
@@ -2914,7 +2905,9 @@ def gen_packed_fma16(ctx: ExecuteContext) -> str | None:
         narrow.append(
             f'(amdgpu::pk16_src_needs_narrowing({selector}, {operand}.size_bits()) ? {1 << index}u : 0u)'
         )
-        if accumulate:
+        # GFX10 PK_FMAC consumes the packed inline word as encoded. Its upper
+        # half is zero for FP16 inline constants and positive integer selectors.
+        if accumulate and arch not in ('rdna1', 'rdna2'):
             replicate.append(
                 f'(amdgpu::dot2_src_needs_half_replication({selector}) ? {1 << index}u : 0u)'
             )

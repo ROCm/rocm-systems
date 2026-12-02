@@ -296,6 +296,11 @@ std::optional<int> open_proc_maps_snapshot(const char *path, int flags) {
   return snapshot;
 }
 
+bool require_selected_daemon() {
+  const char *require_selected = getenv(rocjitsu::kRpcRequireSelectedDaemonEnv);
+  return require_selected && *require_selected && std::string_view(require_selected) != "0";
+}
+
 /// @brief Connect to the daemon for this invocation's per-PID runtime directory.
 /// @details Connects to <runtime_dir>/daemon.sock. Only when that per-PID
 /// directory does not exist (attach / daemon-only clients that share the
@@ -323,7 +328,7 @@ int connect_to_daemon(const std::string &runtime_dir) {
   // cross-connected to an unrelated daemon at the shared socket.
   const bool dir_absent = rocjitsu::libc_passthrough().access(runtime_dir.c_str(), F_OK) != 0 &&
                           (errno == ENOENT || errno == ENOTDIR);
-  if (dir_absent) {
+  if (dir_absent && !require_selected_daemon()) {
     return try_connect(rocjitsu::rpc_default_socket_path());
   }
   errno = connect_errno;
@@ -539,8 +544,11 @@ public:
     // Prefer the dir the launcher exported before execvp: every descendant
     // (including grandchildren spawned through wrappers like ctest, whose PID
     // differs from the launcher's) inherits the exact directory holding
-    // config_path/daemon.sock. Fall back to this process's PID-scoped default for
-    // attach mode, where no launcher set the variable.
+    // config_path/daemon.sock. Attach mode uses the same variable to name the
+    // selected daemon runtime directory and sets ROCJITSU_REQUIRE_SELECTED_DAEMON
+    // so that selection cannot fall back to the default daemon after validation.
+    // Fall back to this process's PID-scoped default only when no launcher set the
+    // variable.
     // Assigned before resolve() (which flips real().ready() true, the gate every
     // interposed entry point checks) so no reader can observe an empty value.
     // Treat an unset OR empty $ROCJITSU_INVOCATION_DIR as "no launcher dir": an
@@ -5229,6 +5237,12 @@ RJ_INTERPOSER_EXPORT int open(const char *path, int flags, ...) {
     if (auto remote = InterposerContext::ctx.get_or_create_remote()) {
       return remote.fd;
     }
+    if (require_selected_daemon()) {
+      if (errno == 0) {
+        errno = ENODEV;
+      }
+      return -1;
+    }
 
     // ONE combined operation under init_mutex_: creating the backend and taking the
     // application's reference on it must not be separable, or the shutdown policy
@@ -5608,10 +5622,14 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
           drm_file, *static_cast<drm_syncobj_transfer *>(arg)));
     }
     if (type == kDrmIoctlType && nr == kDrmIoctlNrVersion && arg) {
+      // Simulated GEM provides the zero-filled VRAM guaranteed by DRM 3.59.
+      constexpr int kSimulatedDrmVersionMajor = 3;
+      constexpr int kSimulatedDrmVersionMinor = 59;
+      constexpr int kSimulatedDrmVersionPatchlevel = 0;
       auto *ver = static_cast<drm_version *>(arg);
-      ver->version_major = 3;
-      ver->version_minor = 57;
-      ver->version_patchlevel = 0;
+      ver->version_major = kSimulatedDrmVersionMajor;
+      ver->version_minor = kSimulatedDrmVersionMinor;
+      ver->version_patchlevel = kSimulatedDrmVersionPatchlevel;
       static constexpr const char drv_name[] = "amdgpu";
       constexpr size_t kNameStrLen = sizeof(drv_name) - 1;
       // Mirror the kernel's drm_version contract: copy at most the caller's
@@ -5872,9 +5890,14 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
             rocjitsu::kmd::drm_cu_active_number(gpu->simd_count, gpu->simd_per_cu);
         if (rdna_compute) {
           for (uint32_t se = 0; se < std::min(dev.num_shader_engines, 8u); ++se) {
+            // The capture supplies an active count. Assign dense logical CU IDs
+            // within each SE for drivers that count the bits in this mask.
+            uint32_t active = dev.cu_active_number / dev.num_shader_engines +
+                              (se < dev.cu_active_number % dev.num_shader_engines);
             for (uint32_t sa = 0; sa < std::min(dev.num_shader_arrays_per_engine, 2u); ++sa) {
-              dev.cu_bitmap[se % 4][sa + (se / 4) * 2] =
-                  util::mask<uint32_t>(std::min(dev.num_cu_per_sh, 32u));
+              const uint32_t count = std::min({active, dev.num_cu_per_sh, 32u});
+              dev.cu_bitmap[se % 4][sa + (se / 4) * 2] = util::mask<uint32_t>(count);
+              active -= count;
             }
           }
           dev.num_shader_visible_vgprs = major == 10 ? 1024 : 1536;
