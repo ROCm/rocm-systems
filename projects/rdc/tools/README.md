@@ -88,7 +88,7 @@ The gates run before anything is published:
 | Gate | Checks |
 |---|---|
 | G1 | Only those files changed, and the change stays within the size limits. |
-| G1b | Per-file content rules. For example, only enumerator rows inside `rdc_field_t`, and fake changes only inside `amdsmi_*` functions. No preprocessor lines, casts to pointers, file or process calls, state kept between calls (static locals other than `static constexpr`, `thread_local`, atomics, the fetcher's data members), code under `#ifdef ENABLE_ESMI_LIB` (the gates do not build it), or other risky tokens. Fake knobs that name files are refused. |
+| G1b | Per-file content rules. For example, only enumerator rows inside `rdc_field_t`, and fake changes only inside `amdsmi_*` functions. No preprocessor lines, C-style casts to anything but `void` or an arithmetic type, `static_cast` to a pointer other than `void*`, functional casts to the `void*` handle types, `bit_cast`, file or process calls, state kept between calls (static locals other than `static constexpr`, `thread_local`, atomics, the fetcher's data members), code under `#ifdef ENABLE_ESMI_LIB` (the gates do not build it), or other risky tokens. Fake knobs that name files are refused. |
 | G2 | The mapping keeps its style, and each reason is specific. |
 | G3 | The sync check no longer reports the handled metrics. |
 | G4 | No existing enumerator moves. New enumerators are appended and match `rdc_bootstrap.py`. |
@@ -282,9 +282,11 @@ like any other RDC change.
 - **A scheduled PR runs agent-written code in RDC CI** before a person reads
   it. Those jobs run as root on `lstt-ci-runner`, with the Docker socket, and
   TheRock CI also compiles the PR. The gates above are the boundary. They do
-  not stop address arithmetic or memory bugs in new code. Code that gets past
-  them gets the runner: the gateway key while an agent job runs there, and
-  every other secret that runner holds.
+  not stop address arithmetic or memory bugs in new code, and the cast rules
+  are lexical: a pointer can still be formed from an integer without a cast
+  the gates see (through `memcpy`, a type alias or alias template, or
+  `decltype`). Code that gets past them gets the runner: the gateway key while
+  an agent job runs there, and every other secret that runner holds.
 
   Held mode (`RDC_DME_SYNC_AUTO_PUBLISH=false`) closes this: every PR then
   goes through a person who reads the patch first. Other mitigations: a
