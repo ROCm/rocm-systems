@@ -102,6 +102,7 @@ foreach(
         if(_gpu STREQUAL "gfx942")
             list(APPEND _target_recording_cases recording_full_wave)
         endif()
+        set(_tensor_cases)
         set(_transfer_cases)
         if(_legacy)
             set(_transfer_cases
@@ -111,6 +112,14 @@ foreach(
                 direct_lds_adjacent
             )
         elseif(_gpu STREQUAL "gfx1250")
+            set(_tensor_cases
+                tensor_load_b8_overlap
+                tensor_load_b16_overlap
+                tensor_load_b32_overlap
+                tensor_load_b64_adjacent
+                tensor_load_multi
+                tensor_load_b32_rank2
+            )
             set(_transfer_cases
                 async_to_lds_correct
                 async_to_lds_racy
@@ -144,6 +153,7 @@ foreach(
                 ${_names}
                 ${_barrier_cases}
                 ${_transfer_cases}
+                ${_tensor_cases}
                 ${_target_recording_cases}
                 ${_uniform_store_cases}
         )
@@ -172,7 +182,37 @@ foreach(
                     -DCONSAN_METADATA_TARGET="amdgcn-amd-amdhsa-unknown-${_gpu}"
                 )
             endif()
-            if(_case IN_LIST _transfer_cases)
+            if(_case IN_LIST _tensor_cases)
+                set(_case_number 1)
+                set(_includes fixtures/lds_fixture_macros.s)
+                set(_fixture_name ${_case})
+                set(_source fixtures/tensor_load.s)
+                if(_case STREQUAL "tensor_load_multi")
+                    set(_layout_options
+                        -DCONSAN_TENSOR_MULTI=1
+                        -DCONSAN_TENSOR_PEER=32
+                    )
+                    set(_exec 0)
+                elseif(_case STREQUAL "tensor_load_b32_rank2")
+                    set(_layout_options
+                        -DCONSAN_TENSOR_UNSUPPORTED=1
+                        -DCONSAN_TENSOR_PEER=4
+                    )
+                    set(_exec 0x81000009)
+                elseif(_case STREQUAL "tensor_load_b64_adjacent")
+                    set(_layout_options -DCONSAN_TENSOR_PEER=8)
+                    set(_exec 0)
+                else()
+                    string(REGEX MATCH "b([0-9]+)" _bits "${_case}")
+                    math(EXPR _peer "${CMAKE_MATCH_1} / 8 - 1")
+                    set(_layout_options -DCONSAN_TENSOR_PEER=${_peer})
+                    set(_exec 0x81000009)
+                    if(_peer EQUAL 0)
+                        set(_exec -1)
+                    endif()
+                endif()
+                list(APPEND _layout_options -DCONSAN_TENSOR_EXEC=${_exec})
+            elseif(_case IN_LIST _transfer_cases)
                 set(_case_number 1)
                 set(_includes fixtures/lds_fixture_macros.s)
                 set(_fixture_name ${_case})

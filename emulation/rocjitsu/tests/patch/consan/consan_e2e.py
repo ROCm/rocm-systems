@@ -256,6 +256,9 @@ class AnalysisDriver(Driver):
             pairs = transfer_count * {'racy': self.args.wave_size, 'overlap': 1}.get(
                 scenario, 0
             )
+        tensor = case.startswith('tensor_load_')
+        if tensor:
+            pairs = int(case.endswith('_overlap'))
         if case.startswith('uniform_'):
             pairs = collisions = 1
         if case.startswith('atomic_') and case.endswith(('_read', '_write')):
@@ -355,6 +358,7 @@ class AnalysisDriver(Driver):
         assert result['coverage_complete'] == (
             (case not in SITE_SELECTION or case == 'site_dense')
             and case not in WORKGROUP_SELECTION
+            and not tensor
             and not recording_loss
             and not transpose_loss
             and not rejected
@@ -406,10 +410,14 @@ class AnalysisDriver(Driver):
                     'loop_sync_loss': 32,
                     'loop_no_b0_full_journal': 24,
                     'loop_no_b0_sync_loss': 32,
-                }.get(case, transpose_loss + int(recording_loss))
+                }.get(
+                    case,
+                    transpose_loss + int(recording_loss or case == 'tensor_load_multi'),
+                )
             )
             assert analyzed['ordering_uncertain'] == (
                 bool(transpose_loss)
+                or case in ('tensor_load_multi', 'tensor_load_b32_rank2')
                 or recording_loss
                 or bool(rejected)
                 or case
@@ -430,6 +438,49 @@ class AnalysisDriver(Driver):
             )
             assert analyzed['cross_wave_pairs'] == per_launch_pairs
             assert analyzed['collision_groups'] == collisions
+            if tensor:
+                if case == 'tensor_load_b32_rank2':
+                    assert not analyzed.get('tensor_element_sampling')
+                    assert [i['reason'] for i in analyzed['issues']] == [
+                        'tensor_unsupported_descriptor_layout'
+                    ]
+                else:
+                    assert analyzed['tensor_element_sampling']
+                assert (
+                    analyzed['ordered_pairs']
+                    == analyzed['ordering_unresolved_pairs']
+                    == 0
+                )
+                assert (
+                    analyzed['collision_groups']
+                    == analyzed['collision_lane_pairs']
+                    == 0
+                )
+                if pairs:
+                    (finding,) = analyzed['cross_wave_examples']
+                    writer, reader = sorted(
+                        (finding['first'], finding['second']), key=lambda p: p['wave']
+                    )
+                    assert writer['origin'] == 'tensor_to_lds'
+                    assert writer['mask_role'] == 'tensor_samples'
+                    assert (writer['offset'], writer['access'], writer['mask']) == (
+                        128,
+                        'write',
+                        0xFFFFFFFF,
+                    )
+                    width = int(case.split('_')[2][1:]) // 8
+                    assert (
+                        writer['width'],
+                        reader['width'],
+                        reader['offset'],
+                        reader['access'],
+                    ) == (
+                        width,
+                        1,
+                        128 + width - 1,
+                        'read',
+                    )
+                    assert finding['lane_pairs'] == 1
             if transfer_case:
                 ordered = case.endswith('_correct')
                 assert analyzed['ordered_pairs'] == (

@@ -62,6 +62,8 @@ void write_participant(std::ostream &out, const LdsRaceParticipant &value) {
   } else if (value.origin == AccessOrigin::AsyncFromLds) {
     out << ",\"origin\":\"async_from_lds\"";
   }
+  if (value.origin == AccessOrigin::TensorToLds)
+    out << ",\"origin\":\"tensor_to_lds\",\"mask_role\":\"tensor_samples\"";
   if (value.transpose_exec)
     out << ",\"mask_role\":\"transpose_source_lanes\",\"anchor_exec\":" << *value.transpose_exec;
   out << '}';
@@ -237,6 +239,8 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     out << ",\"observed_x\":";
     write_numbers(out, execution.observed_workgroups);
     out << '}';
+    if (execution.tensor_element_sampling)
+      out << ",\"tensor_element_sampling\":true";
     out << ",\"workgroup_count\":" << execution.workgroup_count
         << ",\"waves_per_workgroup\":" << execution.waves_per_workgroup
         << ",\"lds_extent_bytes\":" << execution.lds_extent_bytes

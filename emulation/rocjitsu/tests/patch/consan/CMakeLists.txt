@@ -716,6 +716,16 @@ if(TARGET consan_hsa_runner)
                         endforeach()
                     endforeach()
                 endif()
+                if(_gpu STREQUAL "gfx1250")
+                    foreach(_scenario IN LISTS _tensor_cases)
+                        consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                            ${_scenario} ${_threads} production analysis
+                        )
+                    endforeach()
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                        tensor_load_cell ${_threads} production analysis
+                    )
+                endif()
                 if(_gpu MATCHES "^(gfx942|gfx950|gfx1250)$")
                     set(_transfers direct_lds)
                     if(_gpu STREQUAL "gfx1250")

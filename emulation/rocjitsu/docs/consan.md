@@ -486,12 +486,14 @@ range. Finding examples expose `mask_role` as `transpose_source_lanes` and
 number of logical workitems in the last wave. These reads share the four
 address-group retention limit with ordinary operations. [CDNA5 ISA, section 11.2.4](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf)
 
-Access widths are measured in bytes. `NativeLdsAccess::width` and
-`SiteFacts::width` default to zero, meaning unspecified and invalid. Producers
-must explicitly supply 1, 2, 4, 8, 12, or 16; zero never implies b32 or a zero-length
-access. Manifest admission rejects zero, and a committed observation must match
-its site's width. An all-zero uncommitted report slot still represents vacant
-storage, not an access.
+Access widths are measured in bytes. For a fixed-width site, the producer sets
+`NativeLdsAccess::width` and `SiteFacts::width` to the decoded width of 1, 2,
+4, 8, 12, or 16 bytes. A committed record must match that site width.
+`TensorToLds` uses zero in both static fields to indicate that the descriptor
+supplies the width at issue. Each committed tensor record carries the sampled
+element's width of 1, 2, 4, or 8 bytes. A committed record with width zero is
+invalid for every site. An all-zero uncommitted report slot represents vacant
+storage.
 
 Range admission checks bounds by subtraction before calculating ends. Diagnosis
 sweeps checked ranges, retaining grouped counts for identical ranges, excluding
@@ -548,6 +550,24 @@ conflict. Replay requires the full range to fit in the dispatch's LDS
 allocation and reports an invalid range as incomplete coverage.
 The saved site facts identify the original drain PC. Cross-wave ordering
 still requires a qualified workgroup barrier and the peer completion records.
+
+On gfx1250/w32, `tensor_load_to_lds` records sampled LDS Writes for ordinary
+rank-one dense transfers with D0/D1 in SGPRs and null D2/D3. A same-block
+scalar move or AND with a constant must prove D1's atomic-barrier enable and
+multicast mask clear before site selection. The original kernel must drain
+`s_wait_tensorcnt 0` in the issuing block before its next memory operation,
+synchronization or block exit. The callback runs at issue even with empty
+guest EXEC. It reads the element width (1, 2, 4 or 8 bytes), tile length and
+LDS base from the guest descriptor. Global out-of-bounds elements still
+write zeros to LDS. Null tensors and empty supported tiles record no writes.
+
+Thirty-two deterministic samples select elements of the issuing wave's tile.
+The cell policy filters their starting addresses before the address-group
+quota is applied. The report labels the participant mask `tensor_samples`.
+Several sample bits at one address represent one wave operation. A supported
+nonempty tile sets `tensor_element_sampling` and leaves overall coverage
+incomplete. Recorder loss is reported separately. An unsupported layout or
+tile crossing the dispatch's LDS allocation also leaves coverage incomplete.
 
 Legacy barriers require an original `s_waitcnt` with a zero LGKM threshold
 immediately before `s_barrier`. Preparation rejects sequences with an intervening
