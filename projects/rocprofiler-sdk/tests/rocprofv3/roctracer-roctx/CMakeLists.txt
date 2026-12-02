@@ -56,6 +56,7 @@ rocprofiler_add_integration_execute_test(
     LABELS "integration-tests"
     PRELOAD "${ROCPROFILER_MEMCHECK_PRELOAD_ENV_VALUE}"
     ENVIRONMENT "${roctracer-roctx-rocpd-env}"
+    DISABLED "${TRANSPOSE_ROCTRACER_ROCTX_DISABLED}"
     FIXTURES_REQUIRED rocprofv3-test-roctracer-roctx-trace
     FIXTURES_SETUP rocprofv3-test-roctracer-roctx-trace-rocpd-convert)
 
