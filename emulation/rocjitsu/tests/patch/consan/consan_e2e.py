@@ -21,6 +21,7 @@ from consan_runtime_e2e import (
     HardwareUnavailable,
     REPEATED_RECORDING_SECOND_LANES,
     SITE_SELECTION,
+    TENSOR_TILES,
     WORKGROUP_SELECTION,
     build_root,
     identity,
@@ -431,7 +432,7 @@ class AnalysisDriver(Driver):
             )
             assert analyzed['ordering_uncertain'] == (
                 bool(transpose_loss)
-                or case in ('tensor_load_multi', 'tensor_load_b32_rank2')
+                or case in ('tensor_load_multi', 'tensor_load_b32_extent')
                 or recording_loss
                 or bool(rejected)
                 or case
@@ -453,15 +454,17 @@ class AnalysisDriver(Driver):
             assert analyzed['cross_wave_pairs'] == per_launch_pairs
             assert analyzed['collision_groups'] == collisions
             if tensor:
-                if case == 'tensor_load_b32_rank2':
+                if case == 'tensor_load_b32_extent':
                     assert not analyzed.get('tensor_element_sampling')
                     assert [i['reason'] for i in analyzed['issues']] == [
-                        'tensor_unsupported_descriptor_layout'
+                        'tensor_lds_extent_out_of_bounds'
                     ]
                 elif case == 'tensor_store_b32_masked':
                     assert not analyzed.get('tensor_element_sampling')
                 else:
                     assert analyzed['tensor_element_sampling']
+                    if case in TENSOR_TILES:
+                        assert not analyzed['issues']
                 assert (
                     analyzed['ordered_pairs']
                     == analyzed['ordering_unresolved_pairs']
