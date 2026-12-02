@@ -12267,8 +12267,11 @@ TEST_F(InitMicrotest, InitTransportsRank_SplitChild_SkipsTheDdaConsensusCheck) {
   EXPECT_EQ(0, g_ncclCheckDdaNranksRelaxConsensusCalls);
 }
 
-// Same for a ncclCommGrow child: job->isGrow also keeps it out of the IPC init.
-TEST_F(InitMicrotest, InitTransportsRank_GrowChild_SkipsTheDdaConsensusCheck) {
+// An existing rank of ncclCommGrow keeps its old comm as job->parent and also
+// gets job->isGrow=1, so either `parent == nullptr` or `!isGrow` alone would
+// skip the check here. This scene therefore pins only the combined job gate;
+// the joining-rank scene below isolates the `!isGrow` term.
+TEST_F(InitMicrotest, InitTransportsRank_GrowExistingRank_SkipsTheDdaConsensusCheck) {
   TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
   Tr_ReachAllGather3(c, "gfx900");
   Tr_EnableDdaIpcGate(c);
@@ -12279,6 +12282,24 @@ TEST_F(InitMicrotest, InitTransportsRank_GrowChild_SkipsTheDdaConsensusCheck) {
     if (r != 0) row.ddaNranksRelax = true;
   });
   EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), parent.get(), c.timers()));
+  EXPECT_EQ(0, g_ncclCheckDdaNranksRelaxConsensusCalls);
+}
+
+// A rank that joins ncclCommGrow (it was not in the old comm) has job->parent
+// == NULL and job->isGrow == 1 (init.cc:5633,5644). This scene is otherwise
+// eligible, so only the `!isGrow` term keeps it out of the check. Delete that
+// term from ddaIpcCommInitApplies() and this test fails on the call count,
+// while the existing-rank scene above still passes on its non-null parent.
+TEST_F(InitMicrotest, InitTransportsRank_GrowJoiningRank_SkipsTheDdaConsensusCheck) {
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  Tr_EnableDdaIpcGate(c);
+  c.get()->isGrow = true;
+  g_ncclCheckDdaNranksRelaxConsensusResult = ncclInvalidUsage;
+  const auto gathers = Tr_InstallGathers(c, {}, [](int r, Tr_AllGatherInfo& row) {
+    if (r != 0) row.ddaNranksRelax = true;
+  });
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), /*parent=*/nullptr, c.timers()));
   EXPECT_EQ(0, g_ncclCheckDdaNranksRelaxConsensusCalls);
 }
 
