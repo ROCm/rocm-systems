@@ -8,18 +8,20 @@
 Using kernel replay with rocprofv3
 ======================================
 
-Kernel replay lets you collect **several groups of hardware counters from the same kernel launch,
-in one run of your application**. You do not change or rebuild the application. You add two options
-to the ``rocprofv3`` command line:
+Kernel replay is a GPU profiling technique that runs a kernel launch several times inside one run
+of the application, restoring the kernel's device memory between runs, so that each run can collect
+a different group of hardware counters. Without it, ``rocprofv3`` collects several ``--pmc`` groups
+by running the whole application once per group (:ref:`using-application-replay`).
 
-.. code-block:: bash
+Here are the benefits of using kernel replay:
 
-   rocprofv3 --pmc <group 1> --pmc <group 2> \
-             --replay-mode kernel --kernel-replay-beta-enabled -- <application_path>
+- Collect several counter groups on the same kernel launch
+- Pay for application startup, input, and batch queue time once instead of once per group
+- Compare counter groups on applications that don't repeat exactly from one run to the next
+- Profile without changing or rebuilding the application
 
-It is meant for applications where running everything again is the expensive part: a long startup,
-a large input deck or checkpoint, a job that waits in a batch queue, or a run that does not repeat
-exactly from one execution to the next.
+To try out kernel replay, you can use the ``rocprofv3`` command-line tool, as described on this
+page, or the ROCprofiler-SDK library, as described in :ref:`using-kernel-replay`.
 
 .. warning::
 
@@ -83,15 +85,99 @@ Three things to know before a large run:
 * **Select the kernels you care about.** Every replayed launch pays for a snapshot. The kernel
   filters limit replay to the kernels and launches you name. See `Filters`_.
 
-A complete example
-==================
+Kernel replay availability and configuration
+=============================================
 
-The program
+To use kernel replay, add ``--replay-mode kernel`` and ``--kernel-replay-beta-enabled`` to a
+``rocprofv3`` command that collects counters:
+
+.. code-block:: bash
+
+   rocprofv3 --pmc <group 1> --pmc <group 2> \
+             --replay-mode kernel --kernel-replay-beta-enabled -- <application_path>
+
+``--replay-mode kernel`` requires counter collection (``--pmc``, an input-file ``pmc`` line, or
+``pmc_groups``) and ``--kernel-replay-beta-enabled``. The number of passes is the number of counter
+groups that GPU can collect. There is no pass-count flag.
+
+``--kernel-replay-beta-enabled`` only acknowledges the beta; it does not select kernel replay.
+Passing it without ``--replay-mode kernel`` or an input-file job with ``replay_mode: kernel`` is
+rejected rather than ignored, so a command line that asks only for the acknowledgement cannot
+quietly fall back to application replay.
+
+Here is an example with two groups:
+
+.. code-block:: bash
+
+   rocprofv3 --pmc SQ_WAVES GRBM_COUNT --pmc GRBM_GUI_ACTIVE --replay-mode kernel --kernel-replay-beta-enabled -- <application_path>
+
+In the preceding example, both groups are collected in one run of ``<application_path>``. Each targeted dispatch runs twice.
+Pass 0 collects ``SQ_WAVES`` and ``GRBM_COUNT``. The snapshot is restored. Pass 1 collects
+``GRBM_GUI_ACTIVE``.
+
+A single ``--pmc`` group still works. The tool asks for one pass, and the dispatch takes the
+ordinary path: no snapshot and no restore.
+
+.. code-block:: bash
+
+   rocprofv3 --pmc SQ_WAVES GRBM_COUNT --replay-mode kernel --kernel-replay-beta-enabled -- <application_path>
+
+To check the counters the GPU supports, use:
+
+.. code-block:: bash
+
+   rocprofv3 --list-avail
+
+To check that the counters of one group can be collected together, use ``rocprofv3-avail pmc-check``
+before a long run. See :ref:`using-rocprofv3-avail`. Each ``--pmc``
+group must fit in one hardware pass. Kernel replay does not split a group the hardware cannot
+collect together.
+
+An input file's jobs each describe a run of their own. ``rocprofv3`` runs those jobs as it would
+without ``--replay-mode kernel``, and replay applies inside each job to the groups that job asks
+for.
+
+CLI options
 -----------
 
-``replay_demo.cpp`` launches two kernels on one million elements. ``vecAdd`` writes a separate
-output buffer. ``saxpy`` overwrites its own input ``y``, so running it three times without a
-restore would give the wrong answer.
+.. list-table::
+   :header-rows: 1
+   :widths: 36 64
+
+   * - Option
+     - Description
+   * - ``--replay-mode kernel``
+     - Replays each selected kernel launch once per counter group, in one run of the application.
+       The default, ``--replay-mode application``, runs the application once per group.
+   * - ``--kernel-replay-beta-enabled``
+     - Acknowledges that kernel replay is experimental. Required with ``--replay-mode kernel``.
+   * - ``--pmc <counters>``
+     - One counter group. Repeat the option for each group. The number of groups is the number of
+       passes.
+   * - ``--kernel-include-regex``, ``--kernel-exclude-regex``
+     - Choose the kernels to replay by name. Other kernels run once. See `Filters`_.
+   * - ``--kernel-iteration-range``
+     - Chooses which launches of the selected kernels to replay. See `Filters`_.
+   * - ``--output-format``
+     - ``json``, ``csv``, or ``rocpd`` (default). JSON carries the pass number of every record. See
+       `rocprofv3 output files`_.
+
+Example: Vector addition and SAXPY using HIP
+============================================
+
+The following example demonstrates kernel replay on a HIP application, ``replay_demo.cpp``, that
+launches two kernels on one million elements.
+
+**Key steps:**
+
+1. Allocate three device buffers with ``hipMalloc`` and copy the inputs to the GPU.
+
+2. Launch ``vecAdd``, which writes a separate output buffer.
+
+3. Launch ``saxpy``, which overwrites its own input ``y``. Running it three times without a restore
+   would give the wrong answer.
+
+4. Copy ``y`` back to the host and print the first element.
 
 .. code-block:: cpp
 
@@ -145,16 +231,19 @@ restore would give the wrong answer.
        return 0;
    }
 
-Build it with the HIP compiler:
+Building the HIP application
+----------------------------
+
+To compile the application, use:
 
 .. code-block:: bash
 
    hipcc -O2 replay_demo.cpp -o replay_demo
 
-The command
------------
+Profiling the application with rocprofv3
+----------------------------------------
 
-The command below asks for three counter groups. ``SQ_WAVES`` and ``SQ_INSTS_VALU`` are repeated in
+To collect three counter groups in one run, use the following command. ``SQ_WAVES`` and ``SQ_INSTS_VALU`` are repeated in
 every group on purpose: a counter that every pass collects lets you check that the passes did the
 same work.
 
@@ -166,6 +255,12 @@ same work.
              --replay-mode kernel --kernel-replay-beta-enabled \
              --output-format json csv -d replay_out -o demo -- ./replay_demo
 
+Upon execution, ``rocprofv3`` generates one set of files for all three groups under
+``replay_out/``, such as:
+
+- demo_results.json
+- demo_counter_collection.csv
+
 The application prints the same result it prints without the profiler. Each kernel ran three
 times, and ``y`` still holds one ``saxpy``:
 
@@ -175,11 +270,11 @@ times, and ``y`` still holds one ``saxpy``:
 
 Without the restore between passes, three runs of ``saxpy`` would have left ``8.0`` in ``y``.
 
-The results
------------
+Reading the results
+-------------------
 
-All three groups are in one set of files under ``replay_out/``. The JSON file has one counter
-record per pass. This short script prints one line per pass:
+The JSON file has one counter record per pass. The following script, ``show_passes.py``, prints one
+line per pass:
 
 .. code-block:: python
 
@@ -206,9 +301,13 @@ record per pass. This short script prints one line per pass:
        values = "".join(f"{total[name]:>16.0f}" for name in wanted)
        print(f"{info['dispatch_id']:>8}  {kernel:<8}{rec['replay_pass']:>6}{values}")
 
+To print the two counters every pass collected, use:
+
 .. code-block:: bash
 
    python3 show_passes.py replay_out/demo_results.json SQ_WAVES SQ_INSTS_VALU
+
+Here is the sample output:
 
 .. code-block:: text
 
@@ -222,11 +321,11 @@ record per pass. This short script prints one line per pass:
 
 .. note::
 
-   This listing is illustrative. The counter values are ones the SDK's own test program, whose
+   The preceding output is illustrative. The counter values are ones the SDK's own test program, whose
    kernels these two are modeled on, reported on an AMD Instinct MI325X. Your values depend on the GPU and the
    compiler, and the dispatch IDs depend on what else the application launches.
 
-How to read it:
+In the preceding output:
 
 * **One dispatch ID, several passes.** The three lines for ``vecAdd`` are one launch from the
   application. ``replay_pass`` tells the passes apart.
@@ -239,10 +338,10 @@ How to read it:
   ``GRBM_GUI_ACTIVE`` in pass 1, and ``SQ_INSTS_SALU`` in pass 2. Add those names to the command
   to print them.
 
-`Output`_ describes the JSON, CSV, and rocpd formats in full.
+For the JSON, CSV, and rocpd formats, see `rocprofv3 output files`_.
 
-How it compares
-===============
+Comparing the ways to collect several counter groups
+====================================================
 
 The table uses ``N`` for the number of ``--pmc`` groups.
 
@@ -273,44 +372,8 @@ and SPM are rejected on this command line. A custom tool can stop thread trace o
 selected passes (:ref:`using-kernel-replay`). PC sampling covers the whole GPU and cannot be
 limited to a pass, so collect it in a separate run.
 
-Collecting counters
-===================
-
-``--replay-mode kernel`` requires counter collection (``--pmc``, an input-file ``pmc`` line, or
-``pmc_groups``) and ``--kernel-replay-beta-enabled``. The number of passes is the number of counter
-groups that GPU can collect. There is no pass-count flag.
-
-``--kernel-replay-beta-enabled`` only acknowledges the beta; it does not select kernel replay.
-Passing it without ``--replay-mode kernel`` or an input-file job with ``replay_mode: kernel`` is
-rejected rather than ignored, so a command line that asks only for the acknowledgement cannot
-quietly fall back to application replay.
-
-.. code-block:: bash
-
-   rocprofv3 --pmc SQ_WAVES GRBM_COUNT --pmc GRBM_GUI_ACTIVE --replay-mode kernel --kernel-replay-beta-enabled -- <application_path>
-
-Both groups are collected in one run of ``<application_path>``. Each targeted dispatch runs twice.
-Pass 0 collects ``SQ_WAVES`` and ``GRBM_COUNT``. The snapshot is restored. Pass 1 collects
-``GRBM_GUI_ACTIVE``.
-
-A single ``--pmc`` group still works. The tool asks for one pass, and the dispatch takes the
-ordinary path: no snapshot and no restore.
-
-.. code-block:: bash
-
-   rocprofv3 --pmc SQ_WAVES GRBM_COUNT --replay-mode kernel --kernel-replay-beta-enabled -- <application_path>
-
-List counters with ``rocprofv3 --list-avail`` or ``rocprofv3-avail``, and check a group with
-``rocprofv3-avail pmc-check`` before a long run. See :ref:`using-rocprofv3-avail`. Each ``--pmc``
-group must fit in one hardware pass. Kernel replay does not split a group the hardware cannot
-collect together.
-
-An input file's jobs each describe a run of their own. ``rocprofv3`` runs those jobs as it would
-without ``--replay-mode kernel``, and replay applies inside each job to the groups that job asks
-for.
-
-Output
-======
+rocprofv3 output files
+======================
 
 All groups from one kernel-replay run are written together. There is no ``pass_n/`` directory per
 group. ``pass_n`` is the :ref:`application replay <using-application-replay>` layout.
@@ -374,8 +437,8 @@ Prefer application replay or counter-group rotation when:
 
 .. _kernel-replay-rocprofv3-hpc:
 
-Running on a cluster
-====================
+Using kernel replay with MPI
+============================
 
 Kernel replay is a per-process feature. In an MPI job, each rank that is profiled replays its own
 kernel launches. Put ``rocprofv3`` inside the launcher, as for any other ``rocprofv3`` run
@@ -418,8 +481,8 @@ Plan the run with these points in mind:
 Output goes to one directory per process, as it does without replay. :ref:`using-rocprofv3-with-mpi`
 describes the directory names.
 
-Inside ROCprofiler-SDK
-======================
+Kernel replay in ROCprofiler-SDK
+================================
 
 .. figure:: /data/kernel_replay_sdk_parts.png
    :alt: The application, HIP runtime, ROCr runtime, and GPU on the left; rocprofv3, the ROCprofiler-SDK services used by kernel replay, and the output on the right
@@ -620,6 +683,37 @@ These cases are outside what the snapshot covers:
   60 seconds rather than continuing on a partial window.
 * A restore that fails. The process aborts, because part of the snapshot has already been written
   back.
+
+Troubleshooting
+===============
+
+``rocprofv3`` rejects the command line
+   ``--replay-mode kernel`` needs ``--kernel-replay-beta-enabled`` and at least one counter group
+   (``--pmc``, or ``pmc`` or ``pmc_groups`` in an input file). ``--att``, PC sampling, and
+   ``--spm`` can't be combined with it. Collect those in a separate run. See `Other services`_.
+
+A kernel has only one pass in the output
+   The launch ran once instead of being replayed. Here are the possible causes:
+
+   * The kernel filters didn't select the launch, or counter collection was paused when it was
+     launched. See `Filters`_ and the ``--selected-regions`` section.
+   * There is only one counter group for that GPU. See `Pass count`_.
+   * ``rocprofv3`` printed a warning that it declined the launch, for example because a kernel
+     argument points to memory the snapshot doesn't cover, or the snapshot doesn't fit. See
+     `Dispatches that run once instead`_.
+
+The run takes much longer than a run without replay
+   Every replayed launch pays for a snapshot of the GPU's tracked device memory. Use the kernel
+   filters to replay only the kernels and launches of interest. See `Filters`_ and `Cost`_.
+
+A repeated counter differs between passes
+   A few counters, such as ``SQ_WAVES``, differ slightly from pass to pass. A large difference in
+   an instruction counter means the passes didn't start from the same memory. Check whether the
+   kernel reads memory the snapshot doesn't restore. See `What memory comes back`_.
+
+The process stops during a replayed launch
+   A replay step that doesn't finish stops the process after about 60 seconds, and a restore that
+   fails stops it immediately, rather than continuing with partial data. See `Isolation`_.
 
 See also
 ========
