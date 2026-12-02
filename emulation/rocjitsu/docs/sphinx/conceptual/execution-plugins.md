@@ -98,7 +98,7 @@ JSON config when they need custom settings. `--plugin` is repeatable and require
 that each named plugin load successfully for that launch:
 
 ``` bash
-rocjitsu --plugin race -- ./my_app
+rocjitsu --wait-checking=on --plugin race -- ./my_app
 rocjitsu --profile mi350x --plugin logging -- ./my_app
 ```
 
@@ -106,12 +106,9 @@ rocjitsu --profile mi350x --plugin logging -- ./my_app
 
 ### Race detector
 
-The race detector plugin hooks memory instructions, register reads,
-barriers, and `s_waitcnt` events to detect data races within a
-workgroup. It tracks in-flight memory events through a lifecycle ---
-active, wave-complete, and retired --- and reports when a register or
-LDS byte is accessed before the operation that produced it has been
-properly synchronized.
+The race plugin reports register hazards found by the core memory-wait scoreboard. It checks LDS byte accesses and synchronization within each workgroup and attaches an instruction trace to each report.
+
+The race plugin requires ordinary register wait checking on every compute unit, with XCNT replay checking disabled. Set top-level `"wait_checking": "on"` or pass `--wait-checking=on`. The loader checks the effective per-CU settings, including overrides.
 
 The detector identifies three categories of hazard:
 
@@ -126,14 +123,19 @@ The detector identifies three categories of hazard:
 Detection operates at byte granularity: D16 (half-register) loads flag
 races only on the affected bytes, and LDS races are tracked per byte.
 
-Enable the race detector and direct output to files by selecting the plugin and configuring a file sink:
+Add the following top-level settings to a copy of the target configuration named `my_config.json`.
 
-``` json
-{ "plugins": { "race": {} }, "sinks": { "types": ["file"], "dir": "/tmp/output" } }
+```json
+{
+  "wait_checking": "on",
+  "require_all_plugins": true,
+  "plugins": { "race": {} },
+  "sinks": { "types": ["file"], "dir": "/tmp/output" }
+}
 ```
 
 ``` bash
-rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./my_app
+rocjitsu --config my_config.json -- ./my_app
 # Race reports are written to /tmp/output/race.log
 ```
 
@@ -155,34 +157,6 @@ The plugin name for file sinks is `logging`.
 
 ``` bash
 rocjitsu --plugin logging -- ./my_app
-```
-
-## Usage examples
-
-Interactive use with default stderr output:
-
-``` bash
-rocjitsu --plugin race -- ./my_app
-```
-
-Save race reports to files for CI or scripted workflows:
-
-``` json
-{ "plugins": { "race": {} }, "sinks": { "types": ["file"], "dir": "/tmp/output" } }
-```
-
-``` bash
-rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./my_app
-```
-
-Send output to both stderr and a file simultaneously:
-
-``` json
-{ "plugins": { "race": {} }, "sinks": { "types": ["stderr", "file"], "dir": "/tmp/output" } }
-```
-
-``` bash
-rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./my_app
 ```
 
 ## Related pages
