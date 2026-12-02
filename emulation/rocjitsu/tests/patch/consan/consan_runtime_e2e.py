@@ -1030,12 +1030,10 @@ class Driver:
         ordered = fixture.endswith('_correct')
         adjacent = fixture.endswith('_adjacent')
         lanes = [37] if sparse else range(64)
-        assert [(s['access'], s['width']) for s in decoded['sites']] == [
-            (2, 4),
-            (2, 16),
-            (1, 4),
-            (1, 4 if sparse else 16),
-        ]
+        widths = [4] if self.args.target == 'gfx942' else [4, 16]
+        sites = [(2, width) for width in widths]
+        sites.extend((1, 4 if sparse else width) for width in widths)
+        assert [(s['access'], s['width']) for s in decoded['sites']] == sites
         (execution,) = decoded['executions']
         writer, reader = execution['rows']
         for wave, row in enumerate((writer, reader)):
@@ -1052,12 +1050,13 @@ class Driver:
             expected = []
             for lane in lanes:
                 first = 4 * lane + (4 if wave and adjacent else 0)
-                second = 256 + 16 * lane
-                if wave and sparse:
-                    second += 16 if adjacent else 12
-                expected.extend(
-                    [(2 * wave, first, 1 << lane), (2 * wave + 1, second, 1 << lane)]
-                )
+                site = len(widths) * wave
+                expected.append((site, first, 1 << lane))
+                if len(widths) == 2:
+                    second = 256 + 16 * lane
+                    if wave and sparse:
+                        second += 16 if adjacent else 12
+                    expected.append((site + 1, second, 1 << lane))
             assert sorted(
                 (r['site'], r['offset'], r['mask']) for r in row['records']
             ) == sorted(expected)
