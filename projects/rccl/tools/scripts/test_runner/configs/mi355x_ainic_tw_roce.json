@@ -1184,7 +1184,7 @@
     },
     "mseg_base": {
       "extends": "gtest_base",
-      "description": "Shared env for the IB-MSEG multi-segment suites. Carries no tests: extends merges test lists, so children would inherit them. NCCL_NET=IB selects IB-MSEG under NCCL_MULTI_SEGMENT_REGISTER=1; with RCCL_AINIC_ROCE=1 an unset NCCL_NET selects IB-CAST. The whitebox GDR flush suites (net_ib_gdr_flush_mseg, net_ib_multisegment_flush) are not defined here because this config has no net_ib_gdr_flush suite; the 8-node hierarchical CE job needs more nodes than this cluster's lane.",
+      "description": "Shared env for the IB-MSEG multi-segment suites. Carries no tests: extends merges test lists, so children would inherit them. NCCL_NET=IB selects IB-MSEG under NCCL_MULTI_SEGMENT_REGISTER=1; with RCCL_AINIC_ROCE=1 an unset NCCL_NET selects IB-CAST. The whitebox GDR flush suite net_ib_gdr_flush_mseg is not defined here because this config has no net_ib_gdr_flush suite.",
       "env_variables": {
         "NCCL_MULTI_SEGMENT_REGISTER": "1",
         "NCCL_NET": "IB"
@@ -1219,9 +1219,9 @@
           "test_filter": "NetIbMPITest.GetDeviceCount"
         },
         {
-          "name": "NetIB_Init_DefaultIsIbMseg",
-          "description": "With NCCL_MULTI_SEGMENT_REGISTER=1 and NCCL_NET unset, the fixture drives IB-MSEG, so these suites cannot pass on net_ib",
-          "test_filter": "NetIbMPITest.DefaultPluginIsIbMsegUnderMultiSegmentRegister"
+          "name": "NetIB_Init_NcclNetIbIsIbMseg",
+          "description": "With NCCL_MULTI_SEGMENT_REGISTER=1, NCCL_NET=IB drives IB-MSEG, so these suites cannot pass on net_ib; DefaultIsIbMseg would skip here because AINIC keeps IB-CAST for an unset NCCL_NET",
+          "test_filter": "NetIbMPITest.PluginMatchesNcclNetEnv"
         }
       ]
     },

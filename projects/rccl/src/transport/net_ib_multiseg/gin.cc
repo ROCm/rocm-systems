@@ -652,8 +652,7 @@ ncclResult_t IbMsegRmaIbProxyDestroyContext(void* rmaCtx) {
   return ncclSuccess;
 }
 
-// RCCL: without GDR a GPU VA cannot be registered, so a single-segment GPU buffer passed with fd -1 exports its own
-// DMA-BUF fd (ROCr with its offset, else cuMem for VMM memory). *fd stays -1 when neither applies.
+// RCCL: without GDR, an fd -1 GPU buffer exports its own DMA-BUF fd (ROCr, else cuMem); *fd stays -1 if neither works.
 static void rcclRmaExportSingleSegDmaBuf(void* data, size_t size, int type, int* fd, uint64_t* offset) {
   *fd = -1;
   *offset = 0;

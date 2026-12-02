@@ -340,8 +340,18 @@ static void initPluginLibsOnceFunc() {
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
   {
     const char* envNet = rcclCanonicalNetName(ncclGetEnv("NCCL_NET"));
-    if ((envNet && strcasecmp(envNet, "IB-CAST") == 0 && !extNetPluginRequested) ||
-        (!envNet && rcclUseAinic() && !extNetPluginRequested)) {
+    const bool useCast = !extNetPluginRequested && (envNet ? strcasecmp(envNet, "IB-CAST") == 0 : rcclUseAinic());
+    // RCCL: the switch only fills the internal IB slot; IB-CAST and a loaded external plugin take priority over it.
+    if (ncclParamMultiSegmentRegister() && useCast) {
+      WARN("NCCL_MULTI_SEGMENT_REGISTER=1: IB-CAST (%s) stays the network plugin and RMA backend, so IB-MSEG is not "
+           "used; set NCCL_NET=IB to use IB-MSEG",
+           envNet ? "NCCL_NET" : "AINIC autodetection");
+    } else if (ncclParamMultiSegmentRegister() && extNetPluginRequested) {
+      INFO(NCCL_INIT | NCCL_NET | NCCL_ENV,
+           "NCCL_MULTI_SEGMENT_REGISTER=1: NCCL_NET_PLUGIN=%s is tried first; IB-MSEG is only the internal fallback",
+           envNetPlugin);
+    }
+    if (useCast) {
       ncclNetPluginRegisterInternal(&pluginCounter, &netIbCast, 0);
     } else if (rcclIbMsegRequested(envNet)) {
       ncclNetPluginRegisterInternal(&pluginCounter, &ncclNetIbMseg, 0);

@@ -21,9 +21,10 @@
 // without loading the cast plugin.
 
 TEST(NetPluginSelection, ResolvesNameCaseInsensitively) {
-    EXPECT_EQ(ResolveNetPlugin("IB"), IbSlotNetPlugin());
-    EXPECT_EQ(ResolveNetPlugin("ib"), IbSlotNetPlugin());
-    EXPECT_EQ(ResolveNetPlugin("Ib"), IbSlotNetPlugin());
+    ncclNet_t* const ib = ncclParamMultiSegmentRegister() ? &ncclNetIbMseg : &ncclNetIb;
+    EXPECT_EQ(ResolveNetPlugin("IB"), ib);
+    EXPECT_EQ(ResolveNetPlugin("ib"), ib);
+    EXPECT_EQ(ResolveNetPlugin("Ib"), ib);
     EXPECT_EQ(ResolveNetPlugin("IB-CAST"), &netIbCast);
     EXPECT_EQ(ResolveNetPlugin("ib-cast"), &netIbCast);
     EXPECT_EQ(ResolveNetPlugin("Ib-Cast"), &netIbCast);

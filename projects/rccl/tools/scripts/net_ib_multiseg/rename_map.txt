@@ -1,5 +1,6 @@
 # net_ib symbol -> net_ib_multiseg symbol for every global the copy renames; reverse it to port a fork
-# change back onto net_ib.
+# change back onto net_ib. Reference data only: the copy also renames headers to *_mseg.h, declares net_ib's
+# params extern instead of redefining them, and keeps the hand edits marked "RCCL:".
 ibProviderName IbMsegProviderName
 ncclGinIbAborted IbMsegGinIbAborted
 ncclGinIbAllGather IbMsegGinIbAllGather

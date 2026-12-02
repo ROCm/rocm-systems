@@ -128,6 +128,17 @@ class NetIbMsegRmaSingleMrMicrotest : public ::testing::Test {
 
 bool FdOpen(int fd) { return fcntl(fd, F_GETFD) != -1; }
 
+// Expects one registration of data by VA with fd -1, as the fork does when it cannot or may not export.
+void ExpectRegistersByVaWithFdMinusOne(void* data, IbMsegMrHandle* ibHandle) {
+  g_regMrDmaBuf = [=](void*, void* addr, size_t, int, uint64_t offset, int fd, uint64_t, void** mhandle) {
+    EXPECT_EQ(addr, data);
+    EXPECT_EQ(offset, 0u);
+    EXPECT_EQ(fd, -1);
+    *mhandle = ibHandle;
+    return ncclSuccess;
+  };
+}
+
 // Without GDR a GPU VA cannot be registered, so the fork exports the page-aligned range itself and registers that
 // fd at the offset the export returned.
 TEST_F(NetIbMsegRmaSingleMrMicrotest, RegMrSym_GpuBufferWithoutGdr_RegistersTheExportedFdAtItsOffsetAndClosesIt) {
@@ -211,6 +222,67 @@ TEST_F(NetIbMsegRmaSingleMrMicrotest, RegMrSym_HostBuffer_RegistersByVaWithoutEx
   IbMsegRmaIbProxyMrHandle* handle = nullptr;
 
   ASSERT_EQ(RegMrSym(&data, sizeof(data), NCCL_PTR_HOST, &handle), ncclSuccess);
+  Dereg(handle);
+}
+
+// A caller's fd is registered as given; the fork exports only for fd -1.
+TEST_F(NetIbMsegRmaSingleMrMicrotest, RegMrSymDmaBuf_CallerFdWithoutGdr_RegistersThatFdWithoutExporting) {
+  void* data = reinterpret_cast<void*>(16 * kPage);
+  const int callerFd = open("/dev/null", O_RDONLY);
+  ASSERT_GE(callerFd, 0);
+  g_gdrSupport = [] { return ncclSystemError; };
+  g_regMrDmaBuf = [&](void*, void* addr, size_t, int, uint64_t offset, int fd, uint64_t, void** mhandle) {
+    EXPECT_EQ(addr, data);
+    EXPECT_EQ(offset, 0x3000u);
+    EXPECT_EQ(fd, callerFd);
+    *mhandle = &ibHandle_;
+    return ncclSuccess;
+  };
+  IbMsegRmaIbProxyMrHandle* handle = nullptr;
+
+  ASSERT_EQ(IbMsegRmaIbProxyRegMrSymDmaBuf(&coll_, data, kPage, NCCL_PTR_CUDA, 0x3000, callerFd, 0,
+                                           reinterpret_cast<void**>(&handle)),
+            ncclSuccess);
+  EXPECT_TRUE(FdOpen(callerFd)) << "the caller's fd stays the caller's to close";
+  Dereg(handle);
+  close(callerFd);
+}
+
+TEST_F(NetIbMsegRmaSingleMrMicrotest, RegMrSym_DmaBufUnsupported_RegistersByVaWithoutExporting) {
+  void* data = reinterpret_cast<void*>(16 * kPage);
+  g_gdrSupport = [] { return ncclSystemError; };
+  g_dmaBufSupport = [](int) { return ncclSystemError; };
+  ExpectRegistersByVaWithFdMinusOne(data, &ibHandle_);
+  IbMsegRmaIbProxyMrHandle* handle = nullptr;
+
+  ASSERT_EQ(RegMrSym(data, kPage, NCCL_PTR_CUDA, &handle), ncclSuccess);
+  Dereg(handle);
+}
+
+TEST_F(NetIbMsegRmaSingleMrMicrotest, RegMrSym_DmaBufDisabled_RegistersByVaWithoutExporting) {
+  void* data = reinterpret_cast<void*>(16 * kPage);
+  ScopedHook dmaBufOff(g_loadParam, ParamOverride({{"DMABUF_ENABLE", 0}}));
+  g_gdrSupport = [] { return ncclSystemError; };
+  ExpectRegistersByVaWithFdMinusOne(data, &ibHandle_);
+  IbMsegRmaIbProxyMrHandle* handle = nullptr;
+
+  ASSERT_EQ(RegMrSym(data, kPage, NCCL_PTR_CUDA, &handle), ncclSuccess);
+  Dereg(handle);
+}
+
+TEST_F(NetIbMsegRmaSingleMrMicrotest, RegMrSym_ExportFailsWithoutCuMem_RegistersByVaWithFdMinusOne) {
+  void* data = reinterpret_cast<void*>(16 * kPage);
+  bool exported = false;
+  g_gdrSupport = [] { return ncclSystemError; };
+  g_exportDmaBuf = [&](const void*, size_t, int*, uint64_t*) {
+    exported = true;
+    return HSA_STATUS_ERROR;
+  };
+  ExpectRegistersByVaWithFdMinusOne(data, &ibHandle_);
+  IbMsegRmaIbProxyMrHandle* handle = nullptr;
+
+  ASSERT_EQ(RegMrSym(data, kPage, NCCL_PTR_CUDA, &handle), ncclSuccess);
+  EXPECT_TRUE(exported);
   Dereg(handle);
 }
 

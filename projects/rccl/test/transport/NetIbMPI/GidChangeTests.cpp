@@ -9,6 +9,7 @@
 #if defined(MPI_TESTS_ENABLED) && defined(ENABLE_FAULT_INJECTION)
 
 #include <cstddef>
+#include <cstring>
 #include <fstream>
 
 #include "ibvcore.h"
@@ -61,16 +62,44 @@ static_assert(sizeof(IbMsegGidQpState) == sizeof(ncclIbGidQpState), "IbMsegGidQp
 static_assert(offsetof(IbMsegGidQpState, queryOk) == offsetof(ncclIbGidQpState, queryOk),
               "IbMsegGidQpState.queryOk offset");
 
+// Distinct struct types may not alias, so the IbMseg adapters copy through fork-typed temporaries.
+template <typename To, typename From>
+To CopyAs(const From& from) {
+    static_assert(sizeof(To) == sizeof(From), "fork and net_ib GID structs must match");
+    To to;
+    memcpy(&to, &from, sizeof(to));
+    return to;
+}
+
 const GidTransport kNetIbMseg = {
     "NetIbMseg", &ncclNetIbMseg,
-    [](int d, ncclIbGidState* o) { return IbMsegGidGetDev(d, reinterpret_cast<IbMsegGidState*>(o)); },
-    [](int d, const ncclIbGidState* i) { return IbMsegGidSetDev(d, reinterpret_cast<const IbMsegGidState*>(i)); },
-    [](void* c, int d, ncclIbGidState* o) { return IbMsegGidGetComm(c, d, reinterpret_cast<IbMsegGidState*>(o)); },
+    [](int d, ncclIbGidState* o) {
+        IbMsegGidState t = CopyAs<IbMsegGidState>(*o);
+        ncclResult_t r = IbMsegGidGetDev(d, &t);
+        *o = CopyAs<ncclIbGidState>(t);
+        return r;
+    },
+    [](int d, const ncclIbGidState* i) {
+        IbMsegGidState t = CopyAs<IbMsegGidState>(*i);
+        return IbMsegGidSetDev(d, &t);
+    },
+    [](void* c, int d, ncclIbGidState* o) {
+        IbMsegGidState t = CopyAs<IbMsegGidState>(*o);
+        ncclResult_t r = IbMsegGidGetComm(c, d, &t);
+        *o = CopyAs<ncclIbGidState>(t);
+        return r;
+    },
     [](void* c, int d, const ncclIbGidState* i) {
-        return IbMsegGidSetComm(c, d, reinterpret_cast<const IbMsegGidState*>(i));
+        IbMsegGidState t = CopyAs<IbMsegGidState>(*i);
+        return IbMsegGidSetComm(c, d, &t);
     },
     IbMsegGidChangeEvent,
-    [](void* c, ncclIbGidQpState* o) { return IbMsegGidGetQpState(c, reinterpret_cast<IbMsegGidQpState*>(o)); },
+    [](void* c, ncclIbGidQpState* o) {
+        IbMsegGidQpState t = CopyAs<IbMsegGidQpState>(*o);
+        ncclResult_t r = IbMsegGidGetQpState(c, &t);
+        *o = CopyAs<ncclIbGidQpState>(t);
+        return r;
+    },
     IbMsegGidGetDevState, IbMsegGidGetRecoveryGidIndex, IbMsegGidGetProbingGidIndex, IbMsegGidDriveQpToError,
     IbMsegGidUcSupported,
 };

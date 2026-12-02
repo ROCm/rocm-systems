@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 #include "net_ib_wqe_lat_inspect.h"
 #include "NetIbMsegInspect.hpp"
@@ -56,8 +57,13 @@ inline const WqeLatMonitor& WqeLatIbMseg() {
             struct IbMsegWqeLatMon dummy;
             IbMsegWqeLatMonInit(&dummy);
         },
+        // Distinct struct types may not alias, so read into the fork's type and copy the bytes back.
         [](void* comm, struct ncclIbWqeLatCommState* out) {
-            return IbMsegWqeLatGetCommState(comm, reinterpret_cast<struct IbMsegWqeLatCommState*>(out));
+            struct IbMsegWqeLatCommState s;
+            memcpy(&s, out, sizeof(s));
+            ncclResult_t r = IbMsegWqeLatGetCommState(comm, &s);
+            memcpy(out, &s, sizeof(s));
+            return r;
         },
     };
     return m;

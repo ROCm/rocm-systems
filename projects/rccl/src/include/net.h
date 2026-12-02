@@ -136,8 +136,8 @@ extern rcclIBNicInfo rcclPrimaryNic();
 extern bool rcclUseAinic();
 #endif
 
-// RCCL: RCCL_IB_GDR_FLUSH_FLAG entry points of the transport behind a net vtable (net_ib or its IB-MSEG
-// copy), or NULL for a net without the flag. inline: the unit-test binaries compile init.cc without net.cc.
+// RCCL: RCCL_IB_GDR_FLUSH_FLAG entry points for net_ib and IB-MSEG; NULL for other nets (IB-CAST has no flag).
+// inline: the unit-test binaries compile init.cc without net.cc.
 struct rcclIbGdrFlushOps {
   bool (*localSupport)();
   void (*setFlag)(void* netContext, int enable);

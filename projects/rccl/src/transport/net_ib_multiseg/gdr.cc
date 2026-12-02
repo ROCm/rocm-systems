@@ -59,8 +59,7 @@ static void ibGdrSupportInitOnce() {
 #endif
 }
 
-// Returns ncclSuccess if a device-0 probe confirms GPU registration works. A loaded peer memory client is trusted
-// only when the probe cannot run; it may not serve this NIC's driver.
+// Returns ncclSuccess if a device-0 probe confirms GPU registration; a peer memory client counts only if it cannot run.
 ncclResult_t IbMsegGdrSupport() {
   static std::once_flag once;
   std::call_once(once, ibGdrSupportInitOnce);

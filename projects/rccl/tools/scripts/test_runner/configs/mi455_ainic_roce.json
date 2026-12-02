@@ -7335,17 +7335,11 @@
     },
     "net_ib_initialization_mseg": {
       "extends": "net_ib_initialization",
+      "description": "The inherited NetIB_Init_PluginMatchesEnv pins IB-MSEG for NCCL_NET=IB under the switch; DefaultIsIbMseg is left out because AINIC keeps IB-CAST for an unset NCCL_NET",
       "env_variables": {
         "NCCL_MULTI_SEGMENT_REGISTER": "1",
         "NCCL_NET": "IB"
-      },
-      "tests": [
-        {
-          "name": "NetIB_Init_DefaultIsIbMseg",
-          "description": "With NCCL_MULTI_SEGMENT_REGISTER=1 and NCCL_NET unset, the fixture drives IB-MSEG, so these suites cannot pass on net_ib",
-          "test_filter": "NetIbMPITest.DefaultPluginIsIbMsegUnderMultiSegmentRegister"
-        }
-      ]
+      }
     },
     "net_ib_properties_mseg": {
       "extends": "net_ib_properties",
