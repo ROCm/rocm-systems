@@ -1936,16 +1936,18 @@ rdc_status_t rdc_link_status_get(rdc_handle_t p_rdc_handle, rdc_link_status_t* r
  *
  *  @details Set the given configuration to all nodes belong to the given group.
  *  Once a minute, RDC sets it again on each GPU of the group that no longer has
- *  it, until rdc_config_clear(). When a GPU of the group rejects the setting, the
- *  GPUs that took it get back the group's previous setting of that type, or
- *  their default when the group had none, and the group's settings stay as
- *  they were. A clock limit's default is the automatic performance level, after
- *  which a GPU gets the group's limit of the other clock again. amd-smi switches
- *  a GPU to the manual level before it writes a clock limit, so a GPU that
- *  rejects one goes back to the automatic level too when the group has no
- *  clock limit. On a GPU of the group that AMD SMI cannot identify (see
- *  rdc_device_get_all()), RDC tries to set the configuration within about a
- *  minute after AMD SMI identifies it.
+ *  it, until rdc_config_clear(). When a GPU of the group rejects the setting, or
+ *  AMD SMI fails to look one up, the GPUs that took it get back the group's
+ *  previous setting of that type, or their default when the group had none,
+ *  and the group's settings stay as they were. A clock limit's default is the
+ *  automatic performance level, after which a GPU gets the group's limit of the
+ *  other clock again. amd-smi switches a GPU to the manual level before it
+ *  writes a clock limit, so a GPU that rejects one goes back to the automatic
+ *  level too when the group has no clock limit. A GPU that cannot be put back
+ *  stays as it is, and RDC logs it as an error; when the group has a setting of
+ *  that type, RDC tries to set it again within about a minute. On a GPU of the
+ *  group that AMD SMI cannot identify (see rdc_device_get_all()), RDC tries to
+ *  set the configuration within about a minute after AMD SMI identifies it.
  *
  *  @param[in] p_rdc_handle Node handle
  *
@@ -1955,10 +1957,10 @@ rdc_status_t rdc_link_status_get(rdc_handle_t p_rdc_handle, rdc_link_status_t* r
  *
  *  @retval RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_BAD_PARAMETER The setting type is not one of
- *  ::rdc_config_type_t, the group has no GPU, or the power limit in microwatts
- *  does not fit in 64 bits.
- *  @retval ::RDC_ST_UNKNOWN_ERROR The group cannot be read, or a GPU of the group
- *  rejected the setting.
+ *  ::rdc_config_type_t, the group has no GPU, the power limit in microwatts
+ *  does not fit in 64 bits, or a clock limit is 0 or above UINT32_MAX MHz.
+ *  @retval ::RDC_ST_UNKNOWN_ERROR The group cannot be read, AMD SMI failed to
+ *  look up a GPU of the group, or a GPU of the group rejected the setting.
  */
 rdc_status_t rdc_config_set(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                             rdc_config_setting_t setting);

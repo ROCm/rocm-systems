@@ -134,9 +134,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - `rdc_stop_embedded()` after `rdc_config_set()` no longer aborts with "terminate called without an active exception".
 
 - `rdci config --set` no longer reports success when the setting is rejected.
-  - An empty group, an unknown setting type and a power limit too large to apply are rejected, and when one GPU of the group rejects a setting, the GPUs that already took it get their previous setting back. A clock limit that is put back keeps the group's limit of the other clock, and a GPU that rejects a clock limit goes back to the automatic performance level when the group has no clock limit.
+  - An empty group, an unknown setting type, a power limit too large to apply and a clock limit of 0 or above 4294967295 MHz are rejected, and when one GPU of the group rejects a setting, the GPUs that already took it get their previous setting back. A clock limit that is put back keeps the group's limit of the other clock, and a GPU that rejects a clock limit goes back to the automatic performance level when the group has no clock limit.
 
-- `rdci config --clear` no longer stops at the first GPU it cannot reset. It resets the other GPUs of the group and reports the failure.
+- `rdci config --clear` no longer stops at the first GPU it cannot reset. It resets the other GPUs of the group and reports the failure, and now also puts a GPU whose clock limit was its top frequency back to the automatic performance level.
 
 - `rdcd` now restores a configured clock limit that a GPU lost even when it cannot read that GPU's power cap.
 

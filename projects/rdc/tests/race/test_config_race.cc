@@ -198,3 +198,38 @@ TEST(ConfigRace, SetsAndClearsOfSeveralGroupsAtOnce) {
   }
   EXPECT_EQ(failures.load(), 0);
 }
+
+// All threads set, read and clear one group, so that its last setting goes away
+// at each clear while other threads set it again, instead of only when every
+// thread's own group is clear at once.
+TEST(ConfigRace, SetsAndClearsOfOneGroupAtOnce) {
+  std::atomic<int> failures{0};
+  {
+    amd::rdc::RdcConfigSettingsImpl config(std::make_shared<OneGpuGroups>(),
+                                           std::chrono::milliseconds(1));
+    std::vector<std::thread> threads;
+    for (uint32_t t = 0; t < kThreads; ++t) {
+      threads.emplace_back([&config, &failures, t] {
+        const rdc_config_setting_t power = {RDC_CFG_POWER_LIMIT, 300 + t};
+        for (int round = 0; round < kRounds; ++round) {
+          if (config.rdc_config_set(1, power) != RDC_ST_OK) {
+            failures++;
+          }
+          // Another thread's clear can have removed the setting.
+          rdc_config_setting_list_t list = {};
+          const rdc_status_t got = config.rdc_config_get(1, &list);
+          if (got != RDC_ST_NOT_FOUND && (got != RDC_ST_OK || list.total_settings != 1)) {
+            failures++;
+          }
+          if (config.rdc_config_clear(1) != RDC_ST_OK) {
+            failures++;
+          }
+        }
+      });
+    }
+    for (auto& thread : threads) {
+      thread.join();
+    }
+  }
+  EXPECT_EQ(failures.load(), 0);
+}

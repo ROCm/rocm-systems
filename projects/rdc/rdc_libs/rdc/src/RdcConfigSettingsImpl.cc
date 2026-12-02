@@ -26,6 +26,7 @@ THE SOFTWARE.
 #include <ctime>
 #include <limits>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "amd_smi/amdsmi.h"
@@ -39,7 +40,6 @@ namespace rdc {
 namespace {
 
 constexpr uint64_t kMicrowattsPerWatt = 1'000'000;
-constexpr uint64_t kHzPerMHz = 1'000'000;
 
 // The clock that a clock limit setting limits.
 amdsmi_clk_type_t clock_of(rdc_config_type_t type) {
@@ -57,8 +57,8 @@ amdsmi_status_t apply_setting(amdsmi_processor_handle processor_handle,
 }
 
 // Puts one GPU's setting of the given type back to its default: the default power
-// cap, or the automatic performance level for a clock whose upper limit is not its
-// top frequency level.
+// cap, or the automatic performance level for a clock limit. amd-smi switched the
+// GPU to the manual level for the limit, also for a limit at the top level.
 amdsmi_status_t reset_setting(amdsmi_processor_handle processor_handle, rdc_config_type_t type) {
   if (type == RDC_CFG_POWER_LIMIT) {
     amdsmi_power_cap_info_t cap_info = {};
@@ -77,29 +77,11 @@ amdsmi_status_t reset_setting(amdsmi_processor_handle processor_handle, rdc_conf
     return status;
   }
 
-  const amdsmi_clk_type_t clk = clock_of(type);
-  amdsmi_frequencies_t freqs = {};
-  amdsmi_status_t status = amdsmi_get_clk_freq(processor_handle, clk, &freqs);
+  const amdsmi_status_t status =
+      amdsmi_set_gpu_perf_level(processor_handle, AMDSMI_DEV_PERF_LEVEL_AUTO);
   if (status != AMDSMI_STATUS_SUCCESS) {
-    RDC_LOG(RDC_ERROR, "RdcConfigSettingsImpl: Failed to get clock " << clk << " freq: " << status);
-    return status;
-  }
-  amdsmi_clk_info_t info = {};
-  status = amdsmi_get_clock_info(processor_handle, clk, &info);
-  if (status != AMDSMI_STATUS_SUCCESS) {
-    RDC_LOG(RDC_ERROR, "RdcConfigSettingsImpl: Failed to get clock " << clk << " info: " << status);
-    return status;
-  }
-  // A table with no level, or with more than it holds, has no top level to
-  // compare with: reset anyway.
-  if (freqs.num_supported > 0 && freqs.num_supported <= AMDSMI_MAX_NUM_FREQUENCIES &&
-      info.max_clk * kHzPerMHz == freqs.frequency[freqs.num_supported - 1]) {
-    return AMDSMI_STATUS_SUCCESS;
-  }
-  status = amdsmi_set_gpu_perf_level(processor_handle, AMDSMI_DEV_PERF_LEVEL_AUTO);
-  if (status != AMDSMI_STATUS_SUCCESS) {
-    RDC_LOG(RDC_ERROR,
-            "RdcConfigSettingsImpl: Failed to reset clock " << clk << " limit : " << status);
+    RDC_LOG(RDC_ERROR, "RdcConfigSettingsImpl: Failed to reset clock " << clock_of(type)
+                                                                       << " limit : " << status);
   }
   return status;
 }
@@ -240,6 +222,13 @@ rdc_status_t RdcConfigSettingsImpl::rdc_config_set(rdc_gpu_group_t group_id,
                            << setting.target_value);
     return RDC_ST_BAD_PARAMETER;
   }
+  // A clock limit is in MHz, which amd-smi reports in 32 bits; no clock runs at 0 MHz.
+  if (setting.type != RDC_CFG_POWER_LIMIT &&
+      (setting.target_value == 0 || setting.target_value > std::numeric_limits<uint32_t>::max())) {
+    RDC_LOG(RDC_ERROR, "RdcConfigSettingsImpl::rdc_config_set(): clock limit out of range: "
+                           << setting.target_value);
+    return RDC_ST_BAD_PARAMETER;
+  }
 
   // One change at a time, and none while the monitoring thread checks the GPUs.
   std::lock_guard<std::mutex> lock(mutex_);
@@ -259,8 +248,9 @@ rdc_status_t RdcConfigSettingsImpl::rdc_config_set(rdc_gpu_group_t group_id,
   // The GPUs this call changed, to put back if a later one fails, and the GPU
   // that rejected the setting: before it writes a clock limit, amd-smi switches
   // the GPU to the manual performance level, also when the write then fails.
-  std::vector<amdsmi_processor_handle> changed;
+  std::vector<std::pair<uint32_t, amdsmi_processor_handle>> changed;  // GPU ID, handle
   amdsmi_processor_handle rejecting = nullptr;
+  uint32_t rejecting_gpu = 0;
   amdsmi_status_t amd_ret = AMDSMI_STATUS_SUCCESS;
   for (uint32_t i = 0; i < rdc_group_info.count; ++i) {
     amdsmi_processor_handle processor_handle;
@@ -272,9 +262,9 @@ rdc_status_t RdcConfigSettingsImpl::rdc_config_set(rdc_gpu_group_t group_id,
       continue;
     }
     if (amd_ret != AMDSMI_STATUS_SUCCESS) {
-      RDC_LOG(
-          RDC_ERROR,
-          "RdcConfigSettingsImpl::rdc_config_set(): Failed to get processor handle : " << amd_ret);
+      RDC_LOG(RDC_ERROR,
+              "RdcConfigSettingsImpl::rdc_config_set(): Failed to get processor handle of GPU "
+                  << rdc_group_info.entity_ids[i] << " : " << amd_ret);
       break;
     }
     amd_ret = apply_setting(processor_handle, setting);
@@ -282,9 +272,10 @@ rdc_status_t RdcConfigSettingsImpl::rdc_config_set(rdc_gpu_group_t group_id,
       RDC_LOG(RDC_ERROR, "RdcConfigSettingsImpl::rdc_config_set(): Failed to set setting "
                              << type << " : " << amd_ret);
       rejecting = processor_handle;
+      rejecting_gpu = rdc_group_info.entity_ids[i];
       break;
     }
-    changed.push_back(processor_handle);
+    changed.emplace_back(rdc_group_info.entity_ids[i], processor_handle);
   }
 
   if (amd_ret != AMDSMI_STATUS_SUCCESS) {
@@ -309,21 +300,21 @@ rdc_status_t RdcConfigSettingsImpl::rdc_config_set(rdc_gpu_group_t group_id,
     for (auto it = changed.rbegin(); it != changed.rend(); ++it) {
       amdsmi_status_t undo = AMDSMI_STATUS_SUCCESS;
       if (previous != nullptr) {
-        undo = apply_setting(*it, *previous);
+        undo = apply_setting(it->second, *previous);
       } else if (!clock) {
-        undo = reset_setting(*it, setting.type);
+        undo = reset_setting(it->second, setting.type);
       } else {
         // The GPU took the limit at the manual level, even a limit at the top
         // level. The automatic level also puts the other clock's limit back to
         // the top, so the group's limit of that clock is set again.
-        undo = amdsmi_set_gpu_perf_level(*it, AMDSMI_DEV_PERF_LEVEL_AUTO);
+        undo = amdsmi_set_gpu_perf_level(it->second, AMDSMI_DEV_PERF_LEVEL_AUTO);
         if (undo == AMDSMI_STATUS_SUCCESS && other_clock != nullptr) {
-          undo = apply_setting(*it, *other_clock);
+          undo = apply_setting(it->second, *other_clock);
         }
       }
       if (undo != AMDSMI_STATUS_SUCCESS) {
-        RDC_LOG(RDC_ERROR,
-                "RdcConfigSettingsImpl::rdc_config_set(): Failed to put a GPU back : " << undo);
+        RDC_LOG(RDC_ERROR, "RdcConfigSettingsImpl::rdc_config_set(): Failed to put GPU "
+                               << it->first << " back : " << undo);
       }
     }
     // The GPU that rejected a clock limit kept its limits, but can be at the
@@ -332,8 +323,8 @@ rdc_status_t RdcConfigSettingsImpl::rdc_config_set(rdc_gpu_group_t group_id,
     if (rejecting != nullptr && clock && previous == nullptr && other_clock == nullptr) {
       const amdsmi_status_t undo = amdsmi_set_gpu_perf_level(rejecting, AMDSMI_DEV_PERF_LEVEL_AUTO);
       if (undo != AMDSMI_STATUS_SUCCESS) {
-        RDC_LOG(RDC_ERROR,
-                "RdcConfigSettingsImpl::rdc_config_set(): Failed to put a GPU back : " << undo);
+        RDC_LOG(RDC_ERROR, "RdcConfigSettingsImpl::rdc_config_set(): Failed to put GPU "
+                               << rejecting_gpu << " back : " << undo);
       }
     }
     return RDC_ST_UNKNOWN_ERROR;
@@ -405,9 +396,9 @@ rdc_status_t RdcConfigSettingsImpl::rdc_config_clear(rdc_gpu_group_t group_id) {
       continue;  // a GPU AMD SMI cannot identify has no handle to reset
     }
     if (status != AMDSMI_STATUS_SUCCESS) {
-      RDC_LOG(
-          RDC_ERROR,
-          "RdcConfigSettingsImpl::rdc_config_clear(): Failed to get processor handle : " << status);
+      RDC_LOG(RDC_ERROR,
+              "RdcConfigSettingsImpl::rdc_config_clear(): Failed to get processor handle of GPU "
+                  << rdc_group_info.entity_ids[i] << " : " << status);
       amd_ret = status;
       continue;
     }

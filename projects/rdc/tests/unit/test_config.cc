@@ -620,6 +620,22 @@ TEST_F(Config, SetRejectsAPowerLimitTooLargeForMicrowatts) {
   EXPECT_EQ(gpu(0).cap_uw, largest * kMicro);
 }
 
+// A clock limit is in MHz, which amd-smi reports in 32 bits: a limit of 0, or one
+// above that, reaches no GPU, and is not cached.
+TEST_F(Config, SetRejectsAClockLimitOutOfRange) {
+  const uint64_t largest = std::numeric_limits<uint32_t>::max();
+  for (const uint32_t type : {kGfx, kMem}) {
+    EXPECT_EQ(set(kFirst, type, 0), RDC_ST_BAD_PARAMETER) << type;
+    EXPECT_EQ(set(kFirst, type, largest + 1), RDC_ST_BAD_PARAMETER) << type;
+  }
+  EXPECT_TRUE(calls("amdsmi_set_gpu_clk_limit").empty());
+  EXPECT_EQ(get(kFirst).first, RDC_ST_NOT_FOUND);
+
+  // The largest one that fits reaches the GPU.
+  ASSERT_EQ(set(kFirst, kGfx, largest), RDC_ST_OK);
+  EXPECT_EQ(gpu(0).gfx_max_mhz, largest);
+}
+
 // Clearing a clock limit when amd-smi reports an empty frequency table (or more
 // levels than the table holds) puts the clock back to the automatic level. It
 // used to read the level before the first one, far outside the table.
@@ -646,6 +662,19 @@ INSTANTIATE_TEST_SUITE_P(Config, ClockReset,
                            return std::string(info.param.first == kGfx ? "Gfx" : "Mem") +
                                   (info.param.second == 0 ? "EmptyTable" : "OversizedTable");
                          });
+
+// amd-smi switches a GPU to the manual level for any clock limit, also one at the
+// top level; clearing the limit puts the GPU back to the automatic level. Clearing
+// used to leave a GPU whose limit was the top level at the manual level.
+TEST_F(Config, ClearPutsAClockLimitAtTheTopLevelBackToTheAutomaticLevel) {
+  for (const uint32_t type : {kGfx, kMem}) {
+    reset_fakes();
+    ASSERT_EQ(set(kFirst, type, type == kGfx ? kTopGfxMhz : kTopMemMhz), RDC_ST_OK);
+    ASSERT_TRUE(gpu(0).manual) << type;
+    EXPECT_EQ(clear(kFirst), RDC_ST_OK) << type;
+    EXPECT_FALSE(gpu(0).manual) << type;
+  }
+}
 
 // A set that a GPU rejects puts the GPUs it already changed back to their
 // default, leaves the GPUs after it alone and caches nothing. It used to leave
@@ -691,6 +720,23 @@ TEST_F(Config, ARejectedClockLimitPutsTheGpusItReachedBackToTheAutomaticLevel) {
     EXPECT_EQ(gpus_of(calls("amdsmi_set_gpu_perf_level")), (std::vector<uint32_t>{0, 1})) << mhz;
     EXPECT_EQ(get(kAll).first, RDC_ST_NOT_FOUND) << mhz;
   }
+}
+
+// A rejected clock limit puts the GPUs that took it back to the group's previous
+// limit of that clock, which stays; they and the GPU that rejected it stay at the
+// manual level that limit needs.
+TEST_F(Config, ARejectedClockLimitPutsTheChangedGpusBackToTheGroupsLimit) {
+  ASSERT_EQ(set(kAll, kGfx, 1500), RDC_ST_OK);
+  fail("amdsmi_set_gpu_clk_limit", 2);
+  EXPECT_EQ(set(kAll, kGfx, 1200), RDC_ST_UNKNOWN_ERROR);
+  for (uint32_t i = 0; i < kGpus; ++i) {
+    EXPECT_EQ(gpu(i).gfx_max_mhz, 1500u) << "GPU " << i;
+    EXPECT_TRUE(gpu(i).manual) << "GPU " << i;
+  }
+  EXPECT_TRUE(calls("amdsmi_set_gpu_perf_level").empty());
+  const auto got = get(kAll);
+  EXPECT_EQ(got.first, RDC_ST_OK);
+  EXPECT_EQ(got.second, (std::map<uint32_t, uint64_t>{{kGfx, 1500}}));
 }
 
 // When the group limits the other clock, a rejected limit keeps that limit on
