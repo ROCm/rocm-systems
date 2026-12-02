@@ -1,0 +1,169 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+// Checks the readers and the fetch override in test_upstream_drift.h with inline text. Nothing here
+// uses the network: the fetch tests set the source's local-file variable, so FetchUpstream() never
+// downloads.
+
+#include <gtest/gtest.h>
+#include <unistd.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+
+#include "test_upstream_drift.h"
+
+namespace {
+
+using amd::smi::testing::DescribeEnumDifferences;
+using amd::smi::testing::EnumValues;
+using amd::smi::testing::ExtractDefine;
+using amd::smi::testing::ExtractStruct;
+using amd::smi::testing::FetchResult;
+using amd::smi::testing::FetchUpstream;
+using amd::smi::testing::ParseEnum;
+using amd::smi::testing::UpstreamRecord;
+using amd::smi::testing::UpstreamSource;
+
+constexpr const char* kSha = "5b1541c7b0dae224bec29c626ca31a0c31b57d6b";
+
+// FetchUpstream() caches by `url`, so each test that fetches uses its own.
+UpstreamSource SourceFor(const char* url, const char* local_file_env) {
+  return {"sample.h",
+          url,
+          "https://example.invalid/fallback",
+          "https://example.invalid/feed",
+          local_file_env,
+          kSha,
+          "2026-08-12",
+          "2026-12-02"};
+}
+
+// Sets an environment variable for one test.
+class ScopedEnv {
+ public:
+  ScopedEnv(const char* name, const std::string& value) : name_(name) {
+    setenv(name, value.c_str(), 1);
+  }
+  ~ScopedEnv() { unsetenv(name_); }
+
+ private:
+  const char* name_;
+};
+
+// A file in the temp directory that is removed with it.
+class ScopedTempFile {
+ public:
+  explicit ScopedTempFile(const std::string& text)
+      : path_(std::filesystem::temp_directory_path() /
+              ("upstream_drift_test_" + std::to_string(getpid()))) {
+    std::ofstream(path_) << text;
+  }
+  ~ScopedTempFile() { std::filesystem::remove(path_); }
+  std::string path() const { return path_.string(); }
+
+ private:
+  std::filesystem::path path_;
+};
+
+TEST(SystemUnit, UPSTREAM_DRIFT__ParseEnumReadsValuesAndImplicitSteps) {
+  const std::string header = R"(
+enum sample {
+  SAMPLE_NONE = 0, /* not used */
+  SAMPLE_ONE = 1,  // one
+  SAMPLE_NEXT,
+  SAMPLE_HEX = 0x10,
+  SAMPLE_AFTER_HEX,
+  SAMPLE_MASK = (1 << 3),
+};
+)";
+  const EnumValues values = ParseEnum(header, "sample");
+  EXPECT_EQ(values.at("SAMPLE_NONE"), 0);
+  EXPECT_EQ(values.at("SAMPLE_ONE"), 1);
+  EXPECT_EQ(values.at("SAMPLE_NEXT"), 2);
+  EXPECT_EQ(values.at("SAMPLE_HEX"), 16);
+  EXPECT_EQ(values.at("SAMPLE_AFTER_HEX"), 17);
+  EXPECT_EQ(values.size(), 6u);
+  EXPECT_TRUE(ParseEnum(header, "missing").empty());
+  EXPECT_NE(DescribeEnumDifferences(values, {{"SAMPLE_MASK", 8}}).find("not a plain integer"),
+            std::string::npos)
+      << "an expression is not a number the comparison can trust";
+}
+
+TEST(SystemUnit, UPSTREAM_DRIFT__EnumDifferencesNameEachKind) {
+  const EnumValues library = {{"A", 1}, {"B", 2}, {"C", 3}};
+  const EnumValues upstream = {{"A", 1}, {"B", 5}, {"D", 4}};
+
+  const std::string differences = DescribeEnumDifferences(library, upstream);
+  EXPECT_NE(differences.find("changed: B = 2 here, 5 upstream"), std::string::npos) << differences;
+  EXPECT_NE(differences.find("removed upstream: C = 3"), std::string::npos) << differences;
+  EXPECT_NE(differences.find("added upstream: D = 4"), std::string::npos) << differences;
+  EXPECT_EQ(differences.find("A ="), std::string::npos) << differences;
+  EXPECT_TRUE(DescribeEnumDifferences(library, library).empty());
+}
+
+TEST(SystemUnit, UPSTREAM_DRIFT__ExtractDefineIgnoresFormattingAndLongerNames) {
+  const std::string text = R"(
+#define SAMPLE_SIZE_LONG 99
+#define SAMPLE_SIZE(x)   \
+    ((x) * 4)  /* bytes */
+)";
+  EXPECT_EQ(ExtractDefine(text, "SAMPLE_SIZE"), "#define SAMPLE_SIZE(x) ((x) * 4)");
+  EXPECT_EQ(ExtractDefine(text, "SAMPLE_SIZE_LONG"), "#define SAMPLE_SIZE_LONG 99");
+  EXPECT_TRUE(ExtractDefine(text, "SAMPLE_MISSING").empty());
+}
+
+TEST(SystemUnit, UPSTREAM_DRIFT__ExtractStructIgnoresCommentsAndLayout) {
+  const std::string compact = "struct s { __u32 a; /* x */ __u32 b; };";
+  const std::string spread = "struct s {\n\t__u32 a;\n\t__u32   b;  // y\n};\n";
+  EXPECT_FALSE(ExtractStruct(compact, "s").empty());
+  EXPECT_EQ(ExtractStruct(compact, "s"), ExtractStruct(spread, "s"));
+  EXPECT_NE(ExtractStruct("struct s { __u64 a; };", "s"), ExtractStruct(compact, "s"));
+  EXPECT_TRUE(ExtractStruct(compact, "missing").empty());
+}
+
+TEST(SystemUnit, UPSTREAM_DRIFT__FetchUsesTheLocalFileWithoutDownloading) {
+  const ScopedTempFile file("#define SAMPLE 1\n");
+  const ScopedEnv env("AMDSMI_UPSTREAM_DRIFT_TEST_FILE", file.path());
+  const UpstreamSource source =
+      SourceFor("https://example.invalid/local", "AMDSMI_UPSTREAM_DRIFT_TEST_FILE");
+
+  const FetchResult& fetched = FetchUpstream(source);
+  EXPECT_TRUE(fetched.unable_reason.empty()) << fetched.unable_reason;
+  EXPECT_EQ(fetched.text, "#define SAMPLE 1\n");
+  EXPECT_EQ(fetched.source, "file " + file.path());
+  EXPECT_EQ(&fetched, &FetchUpstream(source)) << "a second call should reuse the first result";
+}
+
+TEST(SystemUnit, UPSTREAM_DRIFT__FetchReportsAMissingLocalFile) {
+  const ScopedEnv env("AMDSMI_UPSTREAM_DRIFT_TEST_MISSING", "/nonexistent/upstream_drift_test");
+  const UpstreamSource source =
+      SourceFor("https://example.invalid/missing", "AMDSMI_UPSTREAM_DRIFT_TEST_MISSING");
+
+  const FetchResult& fetched = FetchUpstream(source);
+  EXPECT_TRUE(fetched.text.empty());
+  EXPECT_NE(fetched.unable_reason.find("AMDSMI_UPSTREAM_DRIFT_TEST_MISSING"), std::string::npos)
+      << fetched.unable_reason;
+}
+
+TEST(SystemUnit, UPSTREAM_DRIFT__RecordNotesOnlyAKnownNewerCommit) {
+  const UpstreamSource source = SourceFor("https://example.invalid/record", "UNUSED");
+  FetchResult fetched;
+
+  fetched.upstream_commit = std::string(kSha) + " (2026-08-12)";
+  EXPECT_EQ(UpstreamRecord(source, fetched).find("NOTE"), std::string::npos);
+
+  fetched.upstream_commit = "0123456789abcdef0123456789abcdef01234567 (2026-09-01)";
+  EXPECT_NE(UpstreamRecord(source, fetched).find("NOTE"), std::string::npos);
+
+  fetched.upstream_commit = "unknown (curl exited with status 22)";
+  EXPECT_EQ(UpstreamRecord(source, fetched).find("NOTE"), std::string::npos);
+
+  fetched.upstream_commit.clear();
+  EXPECT_NE(UpstreamRecord(source, fetched).find("not looked up"), std::string::npos);
+}
+
+}  // namespace
