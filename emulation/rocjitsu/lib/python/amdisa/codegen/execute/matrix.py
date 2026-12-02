@@ -465,7 +465,7 @@ def gen_mfma(ctx: ExecuteContext) -> str:
             )
             inputs, outputs = M * K * B // 256, M * M * B // 64
         if is_dense_i8_mfma:
-            L.append('  const auto broadcast = amdgpu_mfma_broadcast();')
+            L.append('  const auto broadcast = mfma_broadcast();')
         L.append(
             f'  amdgpu::arith::exec_dense_fp_matrix<{inputs}, {outputs}, {lanes}>('
         )
@@ -532,7 +532,7 @@ def gen_mfma(ctx: ExecuteContext) -> str:
             '  uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << RJ_ARITH_MFMA_ABID_SHIFT)'
         )
         L.append('      | (uint64_t(inst_.blgp) << RJ_ARITH_MFMA_BLGP_SHIFT);')
-        L.append('  const auto broadcast = amdgpu_mfma_broadcast();')
+        L.append('  const auto broadcast = mfma_broadcast();')
         L.append(
             f'  amdgpu::arith::exec_dense_fp_matrix<{M * K * B * in_bits // 2048}, {M * N * B // 64}, 64>('
         )

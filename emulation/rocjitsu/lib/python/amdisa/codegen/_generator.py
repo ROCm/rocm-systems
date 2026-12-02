@@ -12375,7 +12375,13 @@ class CodeGenerator:
                                 and inst.name.startswith('V_MFMA_I32_')
                                 and mfma_blocks == 1
                             )
-                            if not single_batch_gfx950_i8:
+                            if single_batch_gfx950_i8:
+                                public_members.append(
+                                    cgen.Line(
+                                        'static constexpr amdgpu::MfmaBroadcast mfma_broadcast() { return {}; }'
+                                    )
+                                )
+                            else:
                                 adjacent_blocks = (
                                     arch == 'cdna2'
                                     or gfx950_f32
@@ -12383,12 +12389,15 @@ class CodeGenerator:
                                 )
                                 public_members.append(
                                     cgen.Line(
-                                        'amdgpu::MfmaBroadcast amdgpu_mfma_broadcast() const override {'
+                                        'amdgpu::MfmaBroadcast mfma_broadcast() const {'
                                         'return {static_cast<uint8_t>(inst_.cbsz), '
                                         'static_cast<uint8_t>(inst_.abid), static_cast<uint8_t>(inst_.blgp), '
                                         f'{rows if adjacent_blocks else 0}, {str(gfx950_f32).lower()}'
                                         '};}'
                                     )
+                                )
+                                access_conditions.append(
+                                    'modifiers.mfma = mfma_broadcast();'
                                 )
                         if dpp_routes_src1:
                             source = self._encoded_source_operands(inst)[1].name

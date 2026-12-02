@@ -9391,7 +9391,10 @@ def test_mfma_broadcast_metadata_excludes_fields_with_other_meanings(
             broadcasts = name.startswith(('VMfmaF32', 'VMfmaI32')) and (
                 'F8f6f4' not in name and not single_batch_i8
             )
-            assert ('amdgpu_mfma_broadcast()' in body) == broadcasts, (arch, name)
+            assert ('modifiers.mfma = mfma_broadcast();' in body) == broadcasts, (
+                arch,
+                name,
+            )
             if broadcasts:
                 broadcast_forms += 1
                 gfx950_f32 = arch == 'cdna4' and name.endswith('F32Vop3pMfma')
@@ -10236,7 +10239,7 @@ def test_dense_integer_mfma_library_dispatch(arch, m, k, batch):
     )
     assert f'rj_arith_{name.lower()}_w64{api_suffix},' in body
     assert 'inst_.cbsz' in body and 'inst_.blgp' in body and 'inst_.acc_cd' in body
-    assert 'amdgpu_mfma_broadcast()' in body
+    assert 'mfma_broadcast()' in body
 
 
 @pytest.mark.parametrize('arch,target', [('cdna1', 'gfx908'), ('cdna2', 'gfx90a')])
@@ -10258,7 +10261,7 @@ def test_older_integer_mfma_keeps_target_controls(arch, target, m, k, batch):
     assert f'rj_arith_v_mfma_i32_{m}x{m}x{k}{batch_suffix}_i8_w64_{target}' in body
     assert f'exec_dense_fp_matrix<{m*k*batch//256}, {outputs}, 64>' in body
     assert 'FP16_OVFL' not in body
-    assert 'amdgpu_mfma_broadcast()' in body
+    assert 'mfma_broadcast()' in body
     assert 'std::optional<uint32_t>(const_acc)' in body
 
 
@@ -10415,7 +10418,7 @@ def test_older_f32_mfma_library_controls(arch, target, m, k, batch):
     batches = f'_{batch}b' if batch > 1 else ''
     assert f'rj_arith_v_mfma_f32_{m}x{m}x{k}{batches}_f32_w64_{target}' in body
     assert 'FP16_OVFL' not in body
-    assert 'amdgpu_mfma_broadcast()' in body
+    assert 'mfma_broadcast()' in body
     assert ('wf.fp_denorm_mode_f32()' in body) == (arch == 'cdna2')
 
 
@@ -10600,7 +10603,7 @@ def test_batched_cdna3_cdna4_mfma_selects_adjacent_a_blocks(
         arch,
         enc_field_names={'acc_cd'},
     )
-    assert 'amdgpu_mfma_broadcast()' in body
+    assert 'mfma_broadcast()' in body
     header = (amdgpu_generated_root / arch / 'vop3p.h').read_text()
     class_name = f'VMfma{result}{m}x{m}x{k}{64 // m}b{fmt.title()}Vop3pMfma'
     decl = header.split(f'class {class_name} :', 1)[1].split('\n};', 1)[0]

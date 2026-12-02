@@ -615,9 +615,6 @@ public:
   /// @brief Query already-decoded modifiers only when a register may be pending.
   virtual void amdgpu_register_modifiers(amdgpu::RegisterModifiers & /*modifiers*/) const {}
 
-  /// @brief Wave64 source broadcast controls shared by MFMA execution and wait checking.
-  virtual amdgpu::MfmaBroadcast amdgpu_mfma_broadcast() const { return {}; }
-
   /// @brief Add registers implicitly written by this instruction.
   virtual void implicit_defs(RegisterSet & /*defs*/) const {}
 
