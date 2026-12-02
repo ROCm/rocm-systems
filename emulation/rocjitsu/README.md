@@ -16,17 +16,21 @@ real hardware. Supports three execution strategies:
 
 | Architecture | GFX Target | ISA Family | Simulation |
 |---|---|---|---|
-| CDNA1&trade; | gfx908 | GFX9 | Experimental |
-| CDNA2&trade; | gfx90a | GFX9 | Experimental |
-| CDNA3&trade; | gfx94x | GFX9 | Beta |
-| CDNA4&trade; | gfx950 | GFX9 | Beta |
-| CDNA5&trade; | gfx1250 | GFX12.5 | Beta |
-| RDNA1&trade; | gfx1010 | GFX10 | Experimental |
-| RDNA2&trade; | gfx1030 | GFX10 | Experimental |
-| RDNA3&trade; | gfx110x | GFX11 | Beta |
-| RDNA3.5&trade; | gfx1151 | GFX11.5 | Experimental |
-| RDNA4&trade; | gfx120x | GFX12 | Beta |
+| CDNA1&trade; | gfx908 | gfx9.08 | Experimental |
+| CDNA2&trade; | gfx90a | gfx9.0a | Experimental |
+| CDNA3&trade; | gfx942 | gfx9.4 | Beta |
+| CDNA4&trade; | gfx950 | gfx9.4 | Beta |
+| CDNA5&trade; | gfx1250 | gfx12.5 | Beta |
+| CDNA5&trade; | gfx1251 | gfx12.5 | Experimental |
+| RDNA1&trade; | gfx1010 | gfx10.1 | Beta |
+| RDNA2&trade; | gfx1030 | gfx10.3 | Beta |
+| RDNA3&trade; | gfx110x | gfx11 | Beta |
+| RDNA3.5&trade; | gfx1151 | gfx11 | Beta |
+| RDNA4&trade; | gfx120x | gfx12 | Beta |
 | RISC-V | RV64I | RV | Experimental |
+
+AMDGPU ISA families follow [LLVM's major subarchitectures](https://llvm.org/docs/AMDGPUUsage.html#amdgpu-major-subarch-table).
+LLVM lists no [generic processor](https://llvm.org/docs/AMDGPUUsage.html#amdgpu-generic-processor-table) for gfx908 or gfx90a.
 
 CDNA4&trade; to CDNA3&trade; dynamic binary translation is experimental.
 
@@ -50,6 +54,7 @@ lib/
       config/           JSON/FlatBuffers configuration
   util/                 Shared utilities
   python/amdisa/        ISA codegen pipeline
+python/                 Python callable execution and sessions
 tools/rocjitsu/         CLI (local, daemon, attach modes)
 configs/                GPU topology JSON files
 schemas/                FlatBuffers schemas
@@ -115,10 +120,10 @@ build/tests/rocjitsu_fp_mode_tests --gtest_filter='BinaryF32/ValuFpModeTest.*'
 
 ```bash
 # Local mode (in-process simulation)
-rocjitsu --config configs/gfx950_mi355x_kmd.json -- ./my_hip_app
+rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./my_hip_app
 
 # Daemon mode (separate daemon process)
-rocjitsu --daemon --config configs/gfx950_mi355x_kmd.json -- ./my_hip_app
+rocjitsu --daemon --config configs/gfx950_mi350x_kmd.json -- ./my_hip_app
 ```
 
 See [docs/rocjitsu-cli.md](docs/rocjitsu-cli.md) for all CLI modes.
@@ -140,11 +145,14 @@ See
 ## Running PyTorch
 
 ```bash
-rocjitsu --daemon --config configs/gfx950_mi355x_kmd.json -- \
+rocjitsu --daemon --config configs/gfx950_mi350x_kmd.json -- \
   python3 -c "import torch; x = torch.randn(4, 4, device='cuda'); print(x @ x)"
 ```
 
 See [docs/building.md](docs/building.md) for container setup with PyTorch.
+
+The [Python API](python/README.md) provides `rocjitsu.run` and persistent `Session`
+workers. Scripts, tests, interactive shells, and notebooks use the same library.
 
 ## Documentation
 
@@ -157,6 +165,7 @@ See [docs/building.md](docs/building.md) for container setup with PyTorch.
 | [Configuration](docs/configuration.md) | JSON config format and topology |
 | [Two-node RCCL NET smoke](docs/rccl-scaleout.md) | Reproduce an unqualified gfx1250 daemon-mode control |
 | [QEMU VFIO-user compute](docs/qemu-vfio.md) | Run a gfx1250 guest and qualify a GEMM workload |
+| [Python API](python/README.md) | Configuration presets, callable workers, and sessions |
 | [CLI & Transport](docs/rocjitsu-cli.md) | CLI modes, daemon RPC protocol |
 | [Race Detector](docs/race-detector.md) | Race detection tutorial and internals |
 | [Debugging with ROCgdb](docs/rocgdb-debugging.md) | Debug emulated GPU kernels with ROCgdb: breakpoints, watchpoints, faults, multi-wave |
@@ -171,6 +180,7 @@ See [docs/building.md](docs/building.md) for container setup with PyTorch.
 | [Simdojo Engine](docs/simdojo.md) | PDES simulation framework |
 | [DBT Design](docs/dbt-design.md) | Binary translator architecture |
 | [DBI Design](docs/dbi-design.md) | Binary instrumentation (in progress) |
+| [Fault Injection](docs/fault-injection.md) | Offline mutation architecture, features, target coverage, and limitations |
 | [Codegen](docs/codegen.md) | ISA codegen pipeline and regen commands |
 | [ISA Target Providers](docs/isa-target-providers.md) | Static target registration and per-component subsets |
 

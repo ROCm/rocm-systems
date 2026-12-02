@@ -9,6 +9,7 @@
 
 #include "vdi_common.hpp"
 #include "hip_prof_api.h"
+#include "hip_error_internal.hpp"
 #include "trace_helper.h"
 #include "rocclr/utils/debug.hpp"
 #include "hip_graph_capture.hpp"
@@ -74,11 +75,11 @@ enum MemcpyType {
   hipCopyBufferP2P,   //!< Memcpy from device A to device B
 };
 
-struct Graph;
-struct GraphNode;
+class Graph;
+class GraphNode;
 class GraphExecBase;
 class GraphExecSegmented;
-struct UserObject;
+class UserObject;
 class Stream;
 
 #define IHIP_IPC_EVENT_HANDLE_SIZE 32
@@ -99,8 +100,6 @@ typedef struct ihipIpcEventHandle_st {
 
 static_assert(sizeof(ihipIpcEventHandle_t) <= sizeof(hipIpcEventHandle_t),
               "ihipIpcEventHandle_t exceeds hipIpcEventHandle_t storage");
-
-const char* ihipGetErrorName(hipError_t hip_error);
 
 } // namespace hip
 
@@ -208,8 +207,8 @@ HIP_PUBLIC_API void __hipOnError(const void *err_info);
     } err_info = {                                                                                 \
       1,                                                                                           \
       hip::tls.last_command_error_,                                                                \
-      hipGetErrorName(hip::tls.last_command_error_),                                               \
-      hipGetErrorString(hip::tls.last_command_error_)                                              \
+      hip::ihipGetErrorName(hip::tls.last_command_error_),                                         \
+      hip::ihipGetErrorString(hip::tls.last_command_error_)                                        \
     };                                                                                             \
     /* The debugger may place a breakpoint at __hipOnError to catch failed API calls. */           \
     __hipOnError((void *) &err_info);                                                              \
@@ -294,10 +293,31 @@ HIP_PUBLIC_API void __hipOnError(const void *err_info);
 #define CHECK_SUPPORTED_DURING_CAPTURE()                                                           \
   INVALIDATE_DEVICE_CAPTURING_AND_RETURN(hipErrorStreamCaptureUnsupported)
 
-// Sync APIs (hipMemset, hipMemcpy, etc.) cannot be called when stream capture is active
-// for any capture mode (Global, ThreadLocal, or Relaxed).
+// Legacy-stream sync APIs (hipMemset, hipMemcpy, etc.) invalidate captures on
+// blocking streams or Global-mode captures. NonBlocking origins with ThreadLocal
+// or Relaxed capture are exempt only if none of their participants are blocking,
+// since a blocking participant retains its implicit legacy-stream dependency.
 #define CHECK_STREAM_CAPTURING()                                                                   \
-  INVALIDATE_DEVICE_CAPTURING_AND_RETURN(hipErrorStreamCaptureImplicit)
+  {                                                                                                \
+    int _devId = hip::ihipGetDevice();                                                             \
+    bool _invalidated = false;                                                                     \
+    {                                                                                              \
+      amd::ScopedLock lock(g_streamSetLock);                                                       \
+      for (auto* _s : g_allCapturingStreams) {                                                    \
+        if (_s->DeviceId() != _devId) {                                                           \
+          continue;                                                                                \
+        }                                                                                          \
+        if ((_s->Flags() & hipStreamNonBlocking) &&                                                \
+            _s->GetCaptureMode() != hipStreamCaptureModeGlobal &&                                 \
+            !_s->HasBlockingParticipant()) {                                                      \
+          continue;                                                                                \
+        }                                                                                          \
+        _s->InvalidateCapture();                                                                   \
+        _invalidated = true;                                                                       \
+      }                                                                                            \
+    }                                                                                              \
+    if (_invalidated) return hipErrorStreamCaptureImplicit;                                        \
+  }
 
 #define STREAM_CAPTURE(name, stream, ...)                                                          \
   hip::getStreamPerThread(stream);                                                                 \
@@ -459,6 +479,16 @@ namespace hip {
     /// Enroll this stream in the capture that `member` takes part in. Membership is tracked on
     /// the capture's origin, so this publishes into the origin's set, not into `member`'s.
     void JoinCapture(hip::Stream* member);
+    /// Returns true if any participant in this capture is a blocking stream.
+    bool HasBlockingParticipant() const {
+      std::scoped_lock lock(lock_);
+      for (auto* participant : captureStreams_) {
+        if ((participant->Flags() & hipStreamNonBlocking) == 0) {
+          return true;
+        }
+      }
+      return false;
+    }
     /// Reset capture parameters, optionally keeping an invalidated status observable.
     /// The single entry point for capture teardown, on the origin and on participants alike,
     /// and the only place the captured graph is disposed of.
@@ -628,6 +658,21 @@ namespace hip {
     int deviceId() const { return deviceId_; }
     void retain() const { context_->retain(); }
     void release() const { context_->release(); }
+
+    void IncrementCtxCreateCount() {
+      std::scoped_lock lock(lock_);
+      ++ctxCreateCount_;
+    }
+
+    bool DecrementCtxCreateCount() {
+      std::scoped_lock lock(lock_);
+      if (ctxCreateCount_ == 0) {
+        return false;
+      }
+      --ctxCreateCount_;
+      return true;
+    }
+
     const std::vector<amd::Device*>& devices() const { return context_->devices(); }
     unsigned int getFlags() const { return flags_; }
     void setFlags(unsigned int flags) { flags_ = flags; }
@@ -724,6 +769,7 @@ namespace hip {
     int deviceId_;                             //!< Cached device ID (avoids linear scan)
     Stream* null_stream_ = nullptr;            //!< Default (null/legacy) stream
     unsigned int flags_;                       //!< Device flags (e.g. hipDeviceScheduleSpin)
+    uint32_t ctxCreateCount_ = 0;              //!< Outstanding hipCtxCreate calls
     std::vector<int> userEnabledPeers_;        //!< Peer device IDs enabled via hipEnablePeerAccess
     std::atomic<bool> isActive_{false};        //!< True once any work has been submitted
 
@@ -816,6 +862,17 @@ namespace hip {
   extern int ihipGetDevice();
 
   extern hipError_t ihipMalloc(void** ptr, size_t sizeBytes, unsigned int flags);
+
+  //! Owner of the storage behind a managed allocation, which determines its lifetime.
+  enum class ManagedMemOwner {
+    kApplication,     //!< Released by the application, or by a device reset
+    kModuleVariable,  //!< Released with the module declaring the __managed__ variable
+  };
+
+  extern hipError_t ihipMallocManaged(void** ptr, size_t size, size_t align = 0,
+                                       bool use_host_ptr = false,
+                                       ManagedMemOwner owner = ManagedMemOwner::kApplication);
+
   extern hipError_t ihipHostMalloc(void** ptr, size_t sizeBytes, unsigned int flags);
   extern hipError_t ihipMemGetInfo(size_t* free, size_t* total);
   extern amd::Memory* getMemoryObject(hip::Device* device, const void* ptr, size_t& offset,
