@@ -26,6 +26,7 @@
  * Environment:
  *  HIP_TEST_PRESSURE_DEVICE       device index (default 0; on an APU + dGPU system either may be 0)
  *  HIP_TEST_PRESSURE_REQUIRE_APU  "1": fail (not skip) unless the device is integrated
+ *  HIP_TEST_PRESSURE_SKIP_FREE_CHECK  "1": do not compare hipMemGetInfo before/after (shared nodes)
  */
 
 #include <hip_test_common.hh>
@@ -150,11 +151,15 @@ Result makeResult(Op op, hipError_t rc) {
   return r;
 }
 
-// True if the runtime still accepts calls. After a sticky device error every API fails, so this
-// says whether cleanup can be trusted.
+// True if the device still executes API calls. hipGetDevice is a host-side query that a sticky
+// device error does not affect, so probe with a tiny allocation. Only an execution error counts
+// as unusable: a small allocation may legitimately fail with OOM under pressure.
 bool deviceUsable() {
-  int device = -1;
-  return hipGetDevice(&device) == hipSuccess;
+  void* probe = nullptr;
+  hipError_t rc = hipMalloc(&probe, 4096);
+  if (rc == hipSuccess) rc = hipFree(probe);
+  (void)hipGetLastError();
+  return !isExecutionError(rc);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -593,6 +598,10 @@ void recover(Env& env, size_t bytes) {
 void requireNoLeak(size_t free_before, size_t free_after, const char* when) {
   INFO(when << ": hipMemGetInfo free before " << free_before << " B, after " << free_after
             << " B (tolerance " << kLeakTolerance << " B)");
+  // hipMemGetInfo is device-wide, so other processes on a shared node can move it. Set
+  // HIP_TEST_PRESSURE_SKIP_FREE_CHECK=1 there and rely on the per-resource accounting instead.
+  const char* skip = std::getenv("HIP_TEST_PRESSURE_SKIP_FREE_CHECK");
+  if (skip != nullptr && std::string(skip) == "1") return;
   REQUIRE(free_after + kLeakTolerance >= free_before);
 }
 }  // namespace
