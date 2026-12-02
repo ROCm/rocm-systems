@@ -15202,6 +15202,26 @@ class CodeGenerator:
                                 'vdst' if _is_compare and not _is_vopc else None
                             )
                             _dpp_preamble = ''
+                            if (
+                                self.isa_spec.arch_name == 'cdna4'
+                                and _supports_dpp_encoding
+                                and 'amdgpu::dpp::ROW_SHARE_BASE' in body
+                            ):
+                                _dpp_preamble += (
+                                    '  if (inst_.src0 == amdgpu::SRC_DPP && '
+                                    'dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&\n'
+                                    '      dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX && wf.exec()) {\n'
+                                    '    const uint64_t semantics = '
+                                    'wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;\n'
+                                    '    if (semantics == '
+                                    'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||\n'
+                                    '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {\n'
+                                    '      wf.report_instruction_execution_error(\n'
+                                    '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
+                                    '      return;\n'
+                                    '    }\n'
+                                    '  }\n'
+                                )
                             stage_src0 = _src0_name and (
                                 not dpp_routes_src1
                                 or _has_sdwa_encoding

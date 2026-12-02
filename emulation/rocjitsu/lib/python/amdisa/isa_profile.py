@@ -2192,8 +2192,10 @@ class Cdna4Profile(CdnaProfile):
 
     @property
     def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
-        # MI350X (gfx950) silicon suppresses DPP writes on inactive EXEC sources when
-        # BOUND_CTRL=0 and substitutes +0 when BOUND_CTRL=1.
+        # MI350X (gfx950) Wave 3B DPP16 captures (quad_perm, row_shl/shr, row_bcast)
+        # suppress writes on inactive EXEC sources when BOUND_CTRL=0 and substitute +0
+        # when BOUND_CTRL=1; row_newbcast (ROW_SHARE) is unmeasured in that capture
+        # and gated in strict exact modes on the calibrated float routes.
         return True
 
     @property

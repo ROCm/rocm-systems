@@ -55,7 +55,10 @@ int gfx950_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_
                 uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
   const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
   const bool omod_captured =
-      (instruction_flags & RJ_ARITH_ALU_SDWA) ? SdwaOmodCaptured : RegisterOmodCaptured;
+      (instruction_flags & RJ_ARITH_ALU_SDWA)
+          ? (SdwaOmodCaptured &&
+             !(flags & (RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)))
+          : RegisterOmodCaptured;
   const bool active_omod = (instruction_flags & RJ_ARITH_ALU_OMOD_MASK) &&
                            !(flags & RJ_ARITH_FP_IEEE_MODE) &&
                            (!DenormGatesOmod || (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS));

@@ -104,7 +104,7 @@ gfx950 FP16 SFU (`v_{rcp,rsq,sqrt,exp,log,sin,cos}_f16_gfx950`), FP32 SFU
 `v_div_fixup_{f16,legacy_f16,f32,f64}_gfx950`) are calibrated against MI350X
 hardware captures and accept mode 2 across register, non-`row_newbcast`
 `DPP16`, and non-prescaled `SDWA` encodings (plus active register `OMOD` on
-`v_{rcp,exp}_f32_gfx950`, active `SDWA` `OMOD` on `v_{rcp,rsq}_f32_gfx950`, and
+`v_{rcp,exp}_f32_gfx950`, active `SDWA` `OMOD` with preserved FP32 subnormals on `v_{rcp,rsq}_f32_gfx950`, and
 mode 3 on unmodified `DIV_SCALE`, which has no architectural FP-status output),
 while legacy `V_{EXP,LOG}_LEGACY_F32`, `DIV_SCALE` `OMOD`/`CLAMP`,
 `row_newbcast` `DPP16`, and uncaptured effective `OMOD` paths remain rejected

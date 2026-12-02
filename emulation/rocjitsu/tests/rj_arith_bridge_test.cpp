@@ -13950,7 +13950,7 @@ TEST(ArithBridgeTest, CdnaBitPacking) {
               } else {
                 const int shift = (lane & 3) * 8;
                 const uint32_t byte = op == 2     ? ((arch == rocjitsu::IsaFamily::Cdna3 ||
-                                                  arch == rocjitsu::IsaFamily::Cdna4)
+                                                      arch == rocjitsu::IsaFamily::Cdna4)
                                                          ? 2
                                                          : 1)
                                       : modifiers ? 0
@@ -21486,6 +21486,25 @@ TEST(ArithBridgeTest, Cdna4SdwaAndDpp16Wave3bExact) {
           (sdwa::DWORD << 8) | (1U << 14) | (sdwa::DWORD << 16)};
       check_mode2_rejected(exp32_sdwa_omod, 0x0f0U);
 
+      // v_{rcp,rsq}_f32_sdwa ... mul:2 at MODE=0x000 (active SDWA OMOD only captured at 0x0f0);
+      // verify v_rcp_f32_sdwa ... mul:2 succeeds at 0x0f0 and both reject at 0x000 without writing.
+      f.wave->clear_instruction_execution_error();
+      f.wave->set_exec(1ULL);
+      f.wave->set_mode_raw(0x0f0U);
+      f.cu->write_vgpr(f.base(), 0, 0x40800000U);
+      f.cu->write_vgpr(f.base() + 2, 0, 0xdeadbeefU);
+      const std::array<uint32_t, 2> rcp32_sdwa_omod{
+          cdna4::build_vop1(cdna4::kVRcpF32Vop1, {.src0 = SRC_SDWA, .vdst = 2})[0],
+          (sdwa::DWORD << 8) | (1U << 14) | (sdwa::DWORD << 16)};
+      inst = f.decoder->decode_window(rcp32_sdwa_omod);
+      ASSERT_TRUE(inst.succeeded());
+      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
+      if (!mode3) {
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x3f000000U);
+      }
+      check_mode2_rejected(rcp32_sdwa_omod, 0x000U);
+      check_mode2_rejected(rsq_sdwa, 0x000U);
+
       // v_add_f32_dpp ... row_newbcast:0 with EXEC=0x2 (uncaptured ROW_SHARE DPP).
       f.cu->write_vgpr(f.base(), 0, 0x40000000U);
       f.cu->write_vgpr(f.base() + 1, 1, 0x40400000U);
@@ -21493,6 +21512,21 @@ TEST(ArithBridgeTest, Cdna4SdwaAndDpp16Wave3bExact) {
           cdna4::build_vop2(cdna4::kVAddF32Vop2, {.src0 = SRC_DPP, .vsrc1 = 1, .vdst = 2})[0],
           0xff000000U | (amdgpu::dpp::ROW_SHARE_BASE << 8)};
       check_mode2_rejected(add32_newbcast, 0x2f0U, 0x2ULL, 1U);
+
+      // v_cvt_{f32_f16,f16_f32,f32_bf16}_dpp ... row_newbcast:0 with EXEC=0x2 at MODE=0x2f0
+      // under both bound_ctrl=0 and bound_ctrl=1.
+      f.cu->write_vgpr(f.base(), 0, 0x00004000U);
+      for (uint32_t bc : {0U, 1U}) {
+        const uint32_t dpp_newbcast_w1 =
+            0xff000000U | (amdgpu::dpp::ROW_SHARE_BASE << 8) | (bc << 19);
+        for (uint32_t op0 :
+             {cdna4::build_vop1(cdna4::kVCvtF32F16Vop1, {.src0 = SRC_DPP, .vdst = 2})[0],
+              cdna4::build_vop1(cdna4::kVCvtF16F32Vop1, {.src0 = SRC_DPP, .vdst = 2})[0],
+              cdna4::build_vop1(cdna4::kVCvtF32Bf16Vop1, {.src0 = SRC_DPP, .vdst = 2})[0]}) {
+          const std::array<uint32_t, 2> cvt_newbcast{op0, dpp_newbcast_w1};
+          check_mode2_rejected(cvt_newbcast, 0x2f0U, 0x2ULL, 1U);
+        }
+      }
     }
   }
 }
