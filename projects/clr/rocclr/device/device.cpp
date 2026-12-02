@@ -74,8 +74,9 @@ static_assert(static_cast<uint32_t>(device::Memory::MemAccess::kMemAccessReadWri
 namespace amd {
 
 bool IsGridDimSupported(const Device& device, const NDRange32& global, const NDRange16& local) {
-  // Gfx12 has 16 bits for the workgroup id in Y/Z. The hardware does not reject a larger grid,
-  // the workgroups beyond the limit just never run.
+  // Gfx12 has 16 bits for the workgroup id in Y/Z. The hardware does not reject a larger grid:
+  // the workgroups beyond the limit run with their id wrapped modulo 65536, so they redo the
+  // first workgroups' work and the work of the higher ids is never done.
   if (device.isa().versionMajor() < 12) {
     return true;
   }
