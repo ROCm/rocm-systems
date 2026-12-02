@@ -15,7 +15,7 @@ set(_hip_built_dir "@HIP_FORTRAN_COMPILER_DIR@")
 set(_hip_libdir "@PACKAGE_HIP_FORTRAN_LIBDIR@")
 set(_hip_incdir "@PACKAGE_HIP_FORTRAN_INCLUDEDIR@")
 
-set(hip_FORTRAN_FOUND FALSE)
+set(hip_Fortran_FOUND FALSE)
 
 if(NOT CMAKE_Fortran_COMPILER_LOADED)
   set(hip-fortran_FOUND FALSE)
@@ -125,9 +125,9 @@ endif()
 
 # The target and the .mod directory, for a project that does not want to spell
 # the target's namespace or that passes the paths to another build system.
-set(hip_FORTRAN_LIBRARIES hip::hip_fortran)
-set(hip_FORTRAN_INCLUDE_DIRS "${_hip_incdir}/${_hip_dir}")
+set(hip_Fortran_LIBRARIES hip::hip_fortran)
+set(hip_Fortran_INCLUDE_DIRS "${_hip_incdir}/${_hip_dir}")
 
-set(hip_FORTRAN_FOUND TRUE)
+set(hip_Fortran_FOUND TRUE)
 
 check_required_components(hip-fortran)
