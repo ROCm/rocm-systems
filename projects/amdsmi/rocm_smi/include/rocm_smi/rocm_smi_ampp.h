@@ -11,6 +11,7 @@
 #ifndef ROCM_SMI_INCLUDE_ROCM_SMI_ROCM_SMI_AMPP_H_
 #define ROCM_SMI_INCLUDE_ROCM_SMI_ROCM_SMI_AMPP_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -52,16 +53,30 @@ rsmi_status_t parse_ampp_writable_slot_mask(const std::string& trimmed_line,
 // parse_ampp_writable_slot_mask above so it can be unit-tested directly.
 bool is_node_scoped_field(const std::string& name);
 
+// True if |name| is safe to surface verbatim as an AMPP profile's display
+// name: valid, non-overlong UTF-8, free of ASCII control characters, and
+// no more than max_bytes - 1 bytes (room for a NUL terminator) -- so it can
+// round-trip through a fixed-size char[max_bytes] buffer (snprintf())
+// without being truncated mid-codepoint, decode cleanly in Python
+// (amdsmi_interface.py's .decode("utf-8") never raises), and never contain
+// a byte str.splitlines() treats as a line boundary the way it does "\n"
+// (e.g. VT 0x0B, FF 0x0C), which would otherwise corrupt the CLI logger's
+// line-oriented rendering. Pure predicate -- no filesystem I/O -- exposed
+// the same way as parse_ampp_writable_slot_mask above so it can be
+// unit-tested directly with adversarial input.
+bool is_safe_ampp_profile_name(const std::string& name, size_t max_bytes);
+
 // Resolves the readable display name for each profile_N directory
 // enumerated under app_modes/: the raw name (raw_names[i])
-// is used as-is when non-empty, unique across the whole set, and not equal
-// to any profile's directory name; otherwise the directory name
-// (directory_names[i], e.g. "profile_2") is used as a fallback. The
-// directory-name check prevents two different profiles from resolving to
-// the same display name (one via its raw name, the other via its own
-// directory-name fallback), which would make name-based lookup ambiguous.
-// Pure string logic -- no filesystem I/O -- exposed the same way as
-// parse_ampp_writable_slot_mask above so it can be unit-tested directly.
+// is used as-is when non-empty, unique across the whole set, not equal to
+// any profile's directory name, and is_safe_ampp_profile_name() (above);
+// otherwise the directory name (directory_names[i], e.g. "profile_2") is
+// used as a fallback. The directory-name check prevents two different
+// profiles from resolving to the same display name (one via its raw name,
+// the other via its own directory-name fallback), which would make
+// name-based lookup ambiguous. Pure string logic -- no filesystem I/O --
+// exposed the same way as parse_ampp_writable_slot_mask above so it can be
+// unit-tested directly.
 //
 // @param[in] directory_names Directory name of each profile (e.g.
 //            "profile_0"), in the same order as raw_names.

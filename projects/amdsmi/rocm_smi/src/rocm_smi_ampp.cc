@@ -499,6 +499,67 @@ bool is_node_scoped_field(const std::string& name) {
 
 bool is_ampp_uncommitted_slot_errno(int err) { return err == EIO; }
 
+bool is_safe_ampp_profile_name(const std::string& name, size_t max_bytes) {
+  if (name.empty() || name.size() >= max_bytes) {
+    return false;
+  }
+  size_t i = 0;
+  while (i < name.size()) {
+    unsigned char c = static_cast<unsigned char>(name[i]);
+    if (c < 0x80) {
+      // Reject ASCII control characters, including VT (0x0B) and FF
+      // (0x0C) -- Python's str.splitlines() treats these as line
+      // boundaries the same as "\n".
+      if (c < 0x20 || c == 0x7F) {
+        return false;
+      }
+      ++i;
+      continue;
+    }
+
+    // Multi-byte UTF-8 lead byte: determine the expected continuation-byte
+    // count and the valid range for the first continuation byte, tightened
+    // where needed to reject overlong encodings and UTF-16 surrogate
+    // halves (never valid in UTF-8).
+    size_t continuation_count;
+    unsigned char min_second_byte = 0x80, max_second_byte = 0xBF;
+    if ((c & 0xE0) == 0xC0) {
+      if (c < 0xC2) return false;  // overlong 2-byte encoding
+      continuation_count = 1;
+    } else if ((c & 0xF0) == 0xE0) {
+      continuation_count = 2;
+      if (c == 0xE0) {
+        min_second_byte = 0xA0;  // overlong otherwise
+      } else if (c == 0xED) {
+        max_second_byte = 0x9F;  // surrogate half (U+D800-U+DFFF) otherwise
+      }
+    } else if ((c & 0xF8) == 0xF0 && c <= 0xF4) {
+      continuation_count = 3;
+      if (c == 0xF0) {
+        min_second_byte = 0x90;  // overlong otherwise
+      } else if (c == 0xF4) {
+        max_second_byte = 0x8F;  // beyond U+10FFFF otherwise
+      }
+    } else {
+      return false;  // stray continuation byte, or beyond U+10FFFF
+    }
+
+    if (i + continuation_count >= name.size()) {
+      return false;  // truncated multi-byte sequence
+    }
+    for (size_t j = 1; j <= continuation_count; ++j) {
+      unsigned char cont = static_cast<unsigned char>(name[i + j]);
+      unsigned char lo = (j == 1) ? min_second_byte : static_cast<unsigned char>(0x80);
+      unsigned char hi = (j == 1) ? max_second_byte : static_cast<unsigned char>(0xBF);
+      if (cont < lo || cont > hi) {
+        return false;
+      }
+    }
+    i += continuation_count + 1;
+  }
+  return true;
+}
+
 std::vector<std::string> resolve_ampp_profile_display_names(
     const std::vector<std::string>& directory_names, const std::vector<std::string>& raw_names) {
   std::unordered_map<std::string, uint32_t> occurrences;
@@ -517,8 +578,9 @@ std::vector<std::string> resolve_ampp_profile_display_names(
   display_names.reserve(directory_names.size());
   for (size_t i = 0; i < directory_names.size(); ++i) {
     const std::string& raw_name = i < raw_names.size() ? raw_names[i] : std::string();
-    const bool usable =
-        !raw_name.empty() && occurrences[raw_name] == 1 && directory_name_set.count(raw_name) == 0;
+    const bool usable = !raw_name.empty() && occurrences[raw_name] == 1 &&
+                        directory_name_set.count(raw_name) == 0 &&
+                        is_safe_ampp_profile_name(raw_name, RSMI_AMPP_MAX_STRING_LENGTH);
     display_names.push_back(usable ? raw_name : directory_names[i]);
   }
   return display_names;

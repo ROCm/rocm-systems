@@ -68,6 +68,17 @@ TEST(GpuUnit, AmppProfileDisplayNameMatchingProfileNPatternWithNoRealCollisionIs
             (std::vector<std::string>{"profile_9"}));
 }
 
+TEST(GpuUnit, AmppProfileDisplayNameUnsafeRawNameFallsBackToDirectoryName) {
+  // A raw name containing a control character (here, an embedded ESC) is
+  // rejected by is_safe_ampp_profile_name() and falls back the same way a
+  // missing or duplicate name does -- see ampp_profile_name_safety_test.cc
+  // for is_safe_ampp_profile_name()'s own exhaustive coverage.
+  std::vector<std::string> dirs{"profile_6"};
+  std::vector<std::string> raw_names{std::string("Custom\x1B_2")};
+  EXPECT_EQ(resolve_ampp_profile_display_names(dirs, raw_names),
+            (std::vector<std::string>{"profile_6"}));
+}
+
 TEST(GpuUnit, AmppProfileDisplayNameRawNameCollidingWithAnotherProfilesDirectoryNameFallsBack) {
   // profile_2's raw name is "profile_9" -- unique among raw_names, but
   // it collides with the real profile_9's directory name. profile_9 itself
