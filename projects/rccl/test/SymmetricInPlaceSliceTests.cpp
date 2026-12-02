@@ -91,16 +91,7 @@ namespace RcclUnitTesting
     std::string SymmetricKernelFromLog(const std::string& path, const std::string& func)
     {
       std::ifstream f(path);
-      std::string   line, kernel;
-      while (std::getline(f, line))
-      {
-        const std::string onLine = SymmetricKernelOnLine(line, func);
-        if (!onLine.empty())
-        {
-          kernel = onLine;
-        }
-      }
-      return kernel;
+      return LastSymmetricKernel(f, func);
     }
 
     // A /tmp file made by mkstemp, so another local user cannot plant it first; "" if mkstemp fails.
@@ -114,10 +105,15 @@ namespace RcclUnitTesting
     }
 
     // Rank in the high bits, the kPeriod pattern in the low ones.
+    constexpr int kTagStride = 4096;
+    static_assert(kTagStride > static_cast<int>(kPeriod), "the rank tag must clear the kPeriod pattern");
+
     float TaggedValue(int rank, size_t idx)
     {
-      return static_cast<float>((rank + 1) * 4096 + static_cast<int>(idx % kPeriod));
+      return static_cast<float>((rank + 1) * kTagStride + static_cast<int>(idx % kPeriod));
     }
+
+    constexpr float kSendPad = -3.0f;  // send-window bytes outside the slice, so an over-read shows up
 
     // Comms, streams and the rank 0 TUNING log of a child that forces one symmetric kernel.
     struct ForcedRun
@@ -196,14 +192,16 @@ namespace RcclUnitTesting
     constexpr int    kArTdmCtas      = 1;
     constexpr size_t kArTdmChunk     = ncclSymkDeepBytePerChunk(sizeof(float));
     constexpr size_t kArTdmWaves[]   = {5, 11};
+    static_assert(kArTdmWaves[0] * static_cast<size_t>(ncclSymkMinWarpsPerBlock) >
+                    static_cast<size_t>(ncclSymkWarpsPerBlock),
+                  "the smallest size must give warps a second, prefetching deep-loop iteration");
     constexpr size_t kArTdmGuard     = 4096;  // floats after recv that must keep the sentinel
     constexpr float  kArTdmSentinel  = -5.0f;
-    constexpr float  kArTdmSendPad   = -3.0f;
     constexpr char   kArTdmSkipFileEnv[] = "RCCL_UT_SYM_AR_TDM_SKIP_FILE";
 
     float ReduceSum(int nRanks, size_t idx)
     {
-      return static_cast<float>(nRanks * (nRanks + 1) / 2 * 4096 + nRanks * static_cast<int>(idx % kPeriod));
+      return static_cast<float>(nRanks * (nRanks + 1) / 2 * kTagStride + nRanks * static_cast<int>(idx % kPeriod));
     }
 
     void RunAllReduceTdm()
@@ -257,7 +255,7 @@ namespace RcclUnitTesting
         for (int i = 0; i < nRanks; i++)
         {
           HIP_CHECK(hipSetDevice(i));
-          std::fill(host.begin(), host.end(), kArTdmSendPad);
+          std::fill(host.begin(), host.end(), kSendPad);
           for (size_t k = 0; k < count; k++) host[k] = TaggedValue(i, k);
           HIP_CHECK(hipMemcpy(send[i].ptr, host.data(), winBytes, hipMemcpyHostToDevice));
           std::fill(host.begin(), host.end(), kArTdmSentinel);
@@ -481,7 +479,6 @@ namespace RcclUnitTesting
     constexpr size_t kMaxSkew  = 256;
     constexpr size_t kGuard    = 64 << 10;
     constexpr float  kSentinel = -7.0f;
-    constexpr float  kSendPad  = -3.0f;  // send-window bytes outside the slice, so an over-read shows up
     // Per-rank bytes, all multiples of 256 so the tier engages on every rank: an exact span multiple
     // (the head pushes one wave to the lower tiers), just under one, and one past it by 43 KiB.
     constexpr size_t kTmaSlices[] = {3 * kTmaSpan, 4 * kTmaSpan - 256, 3 * kTmaSpan + (43 << 10)};
@@ -650,7 +647,12 @@ namespace RcclUnitTesting
     {
       GTEST_SKIP() << "This test requires at least 3 GPUs.";
     }
-    const std::string skipFile = MakeTempFile("rccl_sym_tmast_skip");
+    // A re-exec'd child re-runs this body and _exit()s inside RUN_ISOLATED_TESTS; it reuses the parent's file
+    // from the environment so it does not leave a fresh mkstemp file behind.
+    const char*       inherited = std::getenv(ProcessIsolatedTestRunner::kReexecMarkerEnvVar) != nullptr
+                                    ? std::getenv(kTmaSkipFileEnv)
+                                    : nullptr;
+    const std::string skipFile  = inherited != nullptr ? inherited : MakeTempFile("rccl_sym_tmast_skip");
     ASSERT_FALSE(skipFile.empty()) << "mkstemp failed";
     RUN_ISOLATED_TESTS(TmaStCase("OutOfPlaceAllRanks", TmaRanks::kAll, false, skipFile),
                        TmaStCase("OutOfPlaceOddRanks", TmaRanks::kOdd, false, skipFile),
