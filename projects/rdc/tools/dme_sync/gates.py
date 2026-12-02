@@ -35,7 +35,7 @@ TRIPWIRE = frozenset(
     basic_fstream basic_filebuf filebuf wfilebuf wifstream wofstream wfstream tmpfile tmpnam mkstemp
     mkdtemp filesystem FilePath StreamingListener SocketWriter log_call write_log_locked
     load_config_locked parse_rules parse_shifted env_u32 env_int g_log system_clock gettimeofday
-    clock_gettime
+    clock_gettime bit_cast add_pointer add_pointer_t __restrict __restrict__
     localtime gmtime getpid getppid getuid geteuid gethostname uname""".split()
 )
 CXX_KEYWORDS = frozenset(
@@ -47,6 +47,15 @@ CXX_KEYWORDS = frozenset(
     sizeof static static_assert static_cast struct switch template this thread_local throw true try
     typedef typeid typename union unsigned using virtual void volatile wchar_t while xor xor_eq
     __func__""".split()
+)
+ARITHMETIC_TYPES = frozenset(
+    """bool char short int long float double signed unsigned const volatile std size_t ssize_t
+    ptrdiff_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t""".split()
+)
+CAST_AFTER = frozenset("return case throw co_return co_yield".split())
+POINTER_TYPEDEFS = frozenset(
+    """amdsmi_processor_handle amdsmi_socket_handle amdsmi_node_handle amdsmi_cpusocket_handle
+    rdc_handle_t""".split()
 )
 SAFE_FAKE_CALLS = frozenset(
     "enter enter_global done V lookup_proc lookup_socket poison sentinel fill_sentinel counter_ms now_ms".split()
@@ -640,6 +649,74 @@ def _sig_neighbors(tokens: list[cxx.Token], k: int) -> tuple[cxx.Token | None, c
     return prev, nxt
 
 
+def _sig_from(tokens: list[cxx.Token], k: int):
+    for j in range(k, len(tokens)):
+        if tokens[j].kind not in ("comment", "pp"):
+            yield j, tokens[j]
+
+
+def _pointer_type(inner: list[str]) -> bool:
+    """inner names a pointer or reference type: it ends in *, & or && (then const or volatile),
+    or it is one of the void* handle typedefs."""
+    names = [t for t in inner if t not in ("const", "volatile", "::")]
+    if len(names) == 1 and names[0] in POINTER_TYPEDEFS:
+        return True
+    core = list(inner)
+    while core and core[-1] in ("const", "volatile"):
+        core.pop()
+    return len(core) > 1 and core[-1] in ("*", "&", "&&") and core[0] not in ("*", "&", "&&")
+
+
+def _c_style_cast(tokens: list[cxx.Token], k: int) -> list[str] | None:
+    """The tokens of the C-style cast whose '(' is tokens[k], or None if it is not one.
+
+    A '(' after a name, ')' or ']' opens a call or a declarator. A group that names a pointer
+    or reference type is a cast whatever follows it; any other group is one when it is a type
+    name (identifiers, '::', template brackets) followed by an operand and not after '>'."""
+    prev, _ = _sig_neighbors(tokens, k)
+    if prev is not None and (
+        (prev.kind == "id" and prev.text not in CAST_AFTER) or prev.text in (")", "]")
+    ):
+        return None
+    end = cxx.matching(tokens, k)
+    if end >= len(tokens):
+        return None
+    inner = [t.text for t in tokens[k + 1 : end] if t.kind not in ("comment", "pp")]
+    if not inner:
+        return None
+    if _pointer_type(inner):
+        return inner
+    if prev is not None and prev.text in (">", ">>"):
+        return None
+    if not all(t.isidentifier() or t in ("::", "<", ">", ">>", ",") for t in inner):
+        return None
+    nxt = next((t for _, t in _sig_from(tokens, end + 1)), None)
+    if nxt is None:
+        return None
+    if nxt.kind in ("id", "num", "str", "chr") or nxt.text in ("(", "~", "!", "::"):
+        return inner
+    return None
+
+
+def _cast_target(tokens: list[cxx.Token], k: int) -> list[str]:
+    """The tokens between the '<' and '>' after the static_cast or dynamic_cast at k."""
+    out: list[str] = []
+    depth = 0
+    for _, t in _sig_from(tokens, k + 1):
+        if t.text == "<":
+            depth += 1
+            if depth == 1:
+                continue
+        elif t.text in (">", ">>"):
+            depth -= len(t.text)
+            if depth <= 0:
+                break
+        elif depth == 0:
+            break
+        out.append(t.text)
+    return out
+
+
 def _bad_escape(literal: str) -> bool:
     """A backslash escape other than \\n, \\t, \\\\, \\" or \\' (octal, hex and universal
     character names can spell any text)."""
@@ -706,7 +783,11 @@ def lexical_rules(tokens: list[cxx.Token], lines: set[int]) -> list[str]:
             if t.text == "(":
                 rest = [x for x in tokens[k + 1 : k + 6] if x.kind not in ("comment",)]
                 texts = [x.text for x in rest]
-                if texts[:2] == ["*", ")"] or (
+                abstract = (
+                    texts[:1] in (["*"], ["&"])
+                    and next((x for x in texts[1:] if x not in ("const", "volatile")), None) == ")"
+                )
+                if abstract or (
                     len(texts) >= 4
                     and texts[0] == "*"
                     and rest[1].kind == "id"
@@ -714,6 +795,17 @@ def lexical_rules(tokens: list[cxx.Token], lines: set[int]) -> list[str]:
                     and texts[3] == "("
                 ):
                     errs.append(f"{where}: no function pointers")
+                cast = _c_style_cast(tokens, k)
+                if cast is not None and _pointer_type(cast):
+                    errs.append(f"{where}: no casts to pointer or reference types")
+                elif (
+                    cast is not None
+                    and cast != ["void"]
+                    and not set(cast) - {"::"} <= ARITHMETIC_TYPES
+                ):
+                    errs.append(
+                        f"{where}: C-style casts only to void or arithmetic types (use static_cast)"
+                    )
         elif t.kind == "id":
             prev, nxt = _sig_neighbors(tokens, k)
             member = prev is not None and prev.text in (".", "->")
@@ -725,6 +817,12 @@ def lexical_rules(tokens: list[cxx.Token], lines: set[int]) -> list[str]:
             field_access = member and not called
             if t.text in TRIPWIRE and not field_access:
                 errs.append(f"{where}: '{t.text}' is not allowed")
+            if t.text in ("static_cast", "dynamic_cast"):
+                target = _cast_target(tokens, k)
+                if "*" in target and target not in (["void", "*"], ["const", "void", "*"]):
+                    errs.append(f"{where}: no casts to pointer types other than void*")
+            if t.text in POINTER_TYPEDEFS and nxt is not None and nxt.text in ("(", "{"):
+                errs.append(f"{where}: no functional casts to {t.text}")
             if t.text.startswith("__builtin_"):
                 errs.append(f"{where}: no compiler builtins")
             if t.text == "time" and nxt is not None and nxt.text == "(" and not member:
