@@ -12,6 +12,8 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace
 {
@@ -79,6 +81,7 @@ parse_packet_test_options(int argc, char** argv)
     std::vector<packet_test_architecture>* current_architectures = &options.pmc;
     packet_test_architecture*              current_architecture{};
     packet_test_case*                      current_case{};
+    std::vector<std::pair<std::string, const std::vector<packet_test_architecture>*>> named_kinds{};
 
     static const option long_options[] = {
         {"kind", required_argument, nullptr, 'k'},
@@ -102,6 +105,7 @@ parse_packet_test_options(int argc, char** argv)
                 current_architectures = &architectures_for_kind(options, optarg);
                 current_architecture  = nullptr;
                 current_case          = nullptr;
+                named_kinds.emplace_back(optarg, current_architectures);
                 break;
             case 'g':
                 current_architectures->push_back({optarg, {}});
@@ -157,6 +161,13 @@ parse_packet_test_options(int argc, char** argv)
     }
     for(const auto& architecture : options.att)
         if(architecture.gfx.empty()) throw std::invalid_argument{"gfx name cannot be empty"};
+
+    for(const auto& [kind, architectures] : named_kinds)
+        if(architectures->empty())
+            throw std::invalid_argument{"--kind " + kind + " needs at least one --gfx"};
+    if(options.pmc.empty() && options.spm.empty() && options.att.empty())
+        throw std::invalid_argument{
+            "no architectures given; pass --kind <pmc|spm|att> --gfx <gfx>"};
     return options;
 }
 
@@ -164,6 +175,7 @@ int
 main(int argc, char** argv)
 {
     ::testing::InitGoogleTest(&argc, argv);
+    if(GTEST_FLAG_GET(list_tests)) return RUN_ALL_TESTS();
     try
     {
         get_packet_test_options() = parse_packet_test_options(argc, argv);
