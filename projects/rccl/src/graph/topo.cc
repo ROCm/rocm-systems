@@ -646,6 +646,7 @@ ncclResult_t ncclTopoAddGpu(struct ncclXmlNode* xmlGpu, struct ncclTopoSystem* s
   NCCLCHECK(xmlGetAttrInt(xmlGpu, "dev", &gpu->gpu.dev));
   NCCLCHECK(xmlGetAttrInt(xmlGpu, "gdr", &gpu->gpu.gdrSupport));
   NCCLCHECK(xmlGetAttrIntDefault(xmlGpu, "mlopart", &gpu->gpu.mloPart, NCCL_TOPO_UNDEF));
+  NCCLCHECK(xmlGetAttrIntDefault(xmlGpu, "integrated", &gpu->gpu.integrated, 0));
   // Do not go any further, nvlinks will be added in a second pass
   return ncclSuccess;
 }
@@ -2221,8 +2222,16 @@ ncclResult_t ncclTopoGetXmlCpuArch(ncclXml* xml, int* cpuArch) {
   return ncclSuccess;
 }
 
+// [RCCL] RUBIN_AND_LATER() also matches AMD compCaps (e.g. gfx1250 -> 125); the Vera Rubin NIC fusion
+// defaults (PHB merge level, RAIL policy) never apply on AMD. Same rule as ncclTuningIsRubinPlatform().
 static bool ncclTopoIsVeraRubin(int cudaCompCap, int cpuArch) {
+#if defined(__HIP_PLATFORM_AMD__)
+  (void)cudaCompCap;
+  (void)cpuArch;
+  return false;
+#else
   return cpuArch == NCCL_TOPO_CPU_ARCH_ARM && RUBIN_AND_LATER(cudaCompCap);
+#endif
 }
 
 ncclResult_t ncclTopoGetFusionEnv(int* mergeLevel, const char** forceMerge, int cudaCompCap, int cpuArch) {

@@ -932,7 +932,8 @@ const int Default_8x8_Inter[64] = {
 ParserResult AvcVideoParser::ParseSps(uint8_t *p_stream, size_t size) {
     FunctionEntryLogWithArgs(g_rocdec_logger, RocDecFmtPtr(p_stream) + ", " + ROCDEC_TOSTR(size));
     size_t offset = 0;  // current bit offset
-    AvcSeqParameterSet *p_sps = nullptr;
+    AvcSeqParameterSet sps_tmp;
+    AvcSeqParameterSet *p_sps = &sps_tmp;
 
     // Parse and temporarily store till set id
     uint32_t profile_idc = Parser::ReadBits(p_stream, offset, 8);
@@ -947,7 +948,6 @@ ParserResult AvcVideoParser::ParseSps(uint8_t *p_stream, size_t size) {
     uint32_t seq_parameter_set_id = Parser::ExpGolomb::ReadUe(p_stream, offset);
     CHECK_ALLOWED_RANGE("seq_parameter_set_id", seq_parameter_set_id, 0, 31);
 
-    p_sps = &sps_list_[seq_parameter_set_id];
     memset(p_sps, 0, sizeof(AvcSeqParameterSet));
 
     p_sps->profile_idc = profile_idc;
@@ -1168,6 +1168,8 @@ ParserResult AvcVideoParser::ParseSps(uint8_t *p_stream, size_t size) {
     }
 
     p_sps->is_received = 1;  // confirm SPS with seq_parameter_set_id received (but not activated)
+    sps_list_[seq_parameter_set_id] = sps_tmp;
+    p_sps = &sps_list_[seq_parameter_set_id];
 
     if (g_rocdec_logger.GetLogLevel() >= kRocDecLogDebug) {
         PrintSps(p_sps);
