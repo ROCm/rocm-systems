@@ -32,12 +32,13 @@ inline __m512i load_a_block16_v4(const uint32_t *src, int a_base, int r_mask) {
 
 // Each lane holds four signed bytes. Multiply alternating byte pairs as signed
 // halfwords so their two-product sums retain the full 32-bit range.
+template <int ABlockLanes>
 void batch4_i8(uint64_t controls, bool clamp, uint32_t *const *d, const uint32_t *a,
                const uint32_t *b, const uint32_t *const *c) {
   __m512i result[4][4];
   for (int lane = 0; lane < 64; lane += 16) {
-    int first_a = mfma_a_lane(lane, controls);
-    auto groups = mfma_batch4_groups(lane, first_a, controls);
+    int first_a = mfma_a_lane(lane, controls, ABlockLanes);
+    auto groups = mfma_batch4_groups(lane, first_a, controls, ABlockLanes);
     auto left = _mm512_loadu_si512(a + (first_a & ~15));
     auto right = _mm512_loadu_si512(b + mfma_b_lane(lane, controls));
     auto even = [](__m512i bytes) { return _mm512_srai_epi16(_mm512_slli_epi16(bytes, 8), 8); };
@@ -207,15 +208,13 @@ template <int M, int K, int Batch, bool Wmma, int ABlockLanes>
 void matrix_i8_x86_64_v4(uint64_t controls, bool clamp_overflow, bool clamp_per_pass,
                          uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                          const uint32_t *const *c) {
-  // Gfx90a uses separate A-lane groups; keep the older single-batch shapes
-  // on the generic reducer as well.
-  if constexpr (Wmma || ABlockLanes != 0 || (Batch == 1 && (K == 8 || (M == 16 && K == 16)))) {
+  if constexpr (Wmma || (Batch == 1 && (ABlockLanes != 0 || K == 8 || (M == 16 && K == 16)))) {
     RJ_ARITH_IMPL_NAMESPACE::matrix_i8_kernel<M, K, Batch, Wmma, ABlockLanes>(
         controls, clamp_overflow, clamp_per_pass, d, a, b, c);
   } else if constexpr (M == 4) {
     static_assert(K == 4 && Batch == 16);
     if ((controls & 7u) != 0) {
-      batch4_i8(controls, clamp_overflow, d, a[0], b[0], c);
+      batch4_i8<ABlockLanes>(controls, clamp_overflow, d, a[0], b[0], c);
     } else if (clamp_overflow) {
       batch4_i8_unbroadcast<true>(static_cast<int>((controls >> 7) & 7), d, a[0], b[0], c);
     } else {
@@ -224,9 +223,9 @@ void matrix_i8_x86_64_v4(uint64_t controls, bool clamp_overflow, bool clamp_per_
     return;
   } else if constexpr (K == 4) {
     if (clamp_overflow) {
-      mfma_i8_k4::reduce<M, Batch, true>(controls, d, a[0], b[0], c);
+      mfma_i8_k4::reduce<M, Batch, true, ABlockLanes>(controls, d, a[0], b[0], c);
     } else {
-      mfma_i8_k4::reduce<M, Batch, false>(controls, d, a[0], b[0], c);
+      mfma_i8_k4::reduce<M, Batch, false, ABlockLanes>(controls, d, a[0], b[0], c);
     }
   } else {
     if constexpr (K > 16) {

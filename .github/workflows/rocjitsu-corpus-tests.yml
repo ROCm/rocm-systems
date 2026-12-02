@@ -35,7 +35,7 @@ on:
       vulkan_corpus_ref:
         description: "Branch, tag, or SHA used by the Vulkan CTS tests"
         # Last updated on 2026/12/01.
-        default: "263ddeb038a37e3b29afea46aee0871759ce7f60"
+        default: "7dac11d02cd0c97c5d676d6464509f2ae82697b6"
         required: true
 
 concurrency:
@@ -53,7 +53,9 @@ env:
   ROCJITSU_BUILD_DIR: ${{ github.workspace }}/build
   ROCJITSU_CORPUS_DIR: ${{ github.workspace }}/rocjitsu-test-corpus
   ROCJITSU_VULKAN_CORPUS_DIR: ${{ github.workspace }}/rocjitsu-vulkan-corpus
-  ROCJITSU_VULKAN_CORPUS_REF: 263ddeb038a37e3b29afea46aee0871759ce7f60
+  ROCJITSU_VULKAN_CORPUS_REF: 7dac11d02cd0c97c5d676d6464509f2ae82697b6
+  # The CTS sources and build recipe are unchanged by this case-list update.
+  ROCJITSU_VULKAN_PREBUILT_REF: 263ddeb038a37e3b29afea46aee0871759ce7f60
   ROCJITSU_DBT_VENV: ${{ github.workspace }}/gfx1250-dbt-venv-${{ github.run_id }}-${{ github.run_attempt }}
   ROCJITSU_HSACO_CORPUS: ${{ github.workspace }}/gfx1250-packaged-hsacos-${{ github.run_id }}-${{ github.run_attempt }}
   # Pins HIP, race, file-limit, and DBT tests; keep equal to the corpus_ref default.
@@ -1015,7 +1017,11 @@ jobs:
         run: |
           uv pip install -r corpus/vulkan/requirements.txt
           python3 -m pytest tests/test_vulkan_suite.py -q
-          release_url="${GITHUB_SERVER_URL}/${CORPUS_REPOSITORY}/releases/download/prebuilt-${CORPUS_COMMIT}"
+          prebuilt_commit="$CORPUS_COMMIT"
+          if [[ "$CORPUS_REPOSITORY" == "ROCm/rocjitsu-test-corpus" && "$CORPUS_COMMIT" == "$ROCJITSU_VULKAN_CORPUS_REF" ]]; then
+            prebuilt_commit="$ROCJITSU_VULKAN_PREBUILT_REF"
+          fi
+          release_url="${GITHUB_SERVER_URL}/${CORPUS_REPOSITORY}/releases/download/prebuilt-${prebuilt_commit}"
           for asset in vulkan-cts-linux-x64.tar.gz SHA256SUMS; do
             curl --fail --location --retry 3 --output "${asset}" "${release_url}/${asset}"
           done
@@ -1023,6 +1029,22 @@ jobs:
           tar -xzf vulkan-cts-linux-x64.tar.gz
 
       # Allow runner headroom for the qualified compute and image selections.
+      - name: Run Vulkan compute, texel-buffer, and storage-image CTS on RDNA1
+        if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' && steps.prepare_vulkan_cts.outcome == 'success' }}
+        timeout-minutes: 30
+        shell: bash
+        env:
+          ROCJITSU_CORPUS_DIR: ${{ env.ROCJITSU_VULKAN_CORPUS_DIR }}
+        run: bash "${ROCJITSU_SOURCE_DIR}/tests/corpus/run-vulkan-cts.sh" gfx1010 --case ci
+
+      - name: Run Vulkan compute, texel-buffer, and storage-image CTS on RDNA2
+        if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' && steps.prepare_vulkan_cts.outcome == 'success' }}
+        timeout-minutes: 30
+        shell: bash
+        env:
+          ROCJITSU_CORPUS_DIR: ${{ env.ROCJITSU_VULKAN_CORPUS_DIR }}
+        run: bash "${ROCJITSU_SOURCE_DIR}/tests/corpus/run-vulkan-cts.sh" gfx1030 --case ci
+
       - name: Run Vulkan compute, texel-buffer, and storage-image CTS on RDNA3
         if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' && steps.prepare_vulkan_cts.outcome == 'success' }}
         timeout-minutes: 30

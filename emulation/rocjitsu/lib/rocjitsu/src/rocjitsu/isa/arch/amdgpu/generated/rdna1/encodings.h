@@ -540,7 +540,20 @@ public:
 class Vopc : public IsaInstruction<Isa> {
 public:
   Vopc(std::string_view mnemonic, const VopcMachineInst *inst, ExecuteFn exec_fn);
+  bool has_encoded_dpp() const;
+  void append_mnemonic(std::string &out) const override;
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    if (has_encoded_dpp()) {
+      modifiers.dpp = true;
+      modifiers.control = dpp_ctrl_;
+      modifiers.row_mask = dpp_row_mask_;
+      modifiers.bank_mask = dpp_bank_mask_;
+      modifiers.bound_ctrl = dpp_bound_ctrl_;
+      modifiers.fi = dpp_fi_;
+      modifiers.inactive_uses_bound_ctrl = false;
+      modifiers.src0 = src_operand(0);
+      return;
+    }
     if (inst_.src0 == amdgpu::SRC_SDWA) {
       modifiers.sdwa = true;
       modifiers.src0 = sdwa_src0_operand_;
@@ -569,6 +582,11 @@ public:
     if (inst_.src0 == amdgpu::SRC_SDWA) {
       amdgpu::sdwa::append_source_attributes(out, sdwa_src0_sel_, sdwa_src1_operand_,
                                              sdwa_src1_sel_);
+    }
+    if (has_encoded_dpp()) {
+      amdgpu::dpp::append_dpp16_disassembly(out, dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                                            dpp_bound_ctrl_, dpp_fi_, true,
+                                            amdgpu::dpp::DppCtrlDialect::Gfx10Plus);
     }
   }
   bool default_encoding();
