@@ -1259,8 +1259,12 @@ void Graph::clone(Graph* newGraph, bool cloneNodes) const {
   newGraph->originalTopologyVersion_ = topologyVersion_;
   newGraph->originalGraphId_ = id_;
   newGraph->nextNodeID_ = nextNodeID_;
+  // Child graph nodes copied into an exec need an exec of their own; elsewhere a plain graph.
+  const bool forExec = newGraph->IsExec();
   for (hip::GraphNode* entry : vertices_) {
-    GraphNode* node = entry->clone();
+    GraphNode* node = (forExec && entry->GetType() == hipGraphNodeTypeGraph)
+        ? static_cast<const ChildGraphNode*>(entry)->CloneForExec()
+        : entry->clone();
     node->originalNode_ = entry;
     node->SetParentGraph(newGraph);
     newGraph->vertices_.push_back(node);

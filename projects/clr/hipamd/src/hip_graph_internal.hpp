@@ -1064,6 +1064,9 @@ class Graph {
   ChildGraphNode* GetOwningNode() const { return owningNode_; }
   void SetOwningNode(ChildGraphNode* node) { owningNode_ = node; }
 
+  //! True for an executable graph (GraphExecBase and derived), false for a graph being built.
+  virtual bool IsExec() const { return false; }
+
  private:
   ChildGraphNode* owningNode_ = nullptr;
   friend class GraphExecBase;
@@ -1170,12 +1173,15 @@ class GraphExecBase : public amd::ReferenceCountedObject, public Graph {
     }
     parallel_streams_.clear();
     std::scoped_lock lock(graphExecSetLock_);
-    // Normally erased in hipGraphExecDestroy(), but child graph nodes use delete directly.
+    // Normally already erased by hipGraphExecDestroy() or ~ChildGraphNode(); kept as a backstop.
     graphExecSet_.erase(this);
   }
 
   //! Check executable graphs validity
   static bool isGraphExecValid(GraphExecBase* pGraphExec);
+
+  bool IsExec() const override { return true; }
+
   // Completion callback for a graph launch: re-arms and returns the launch's
   // pooled signals, then drops the launch's reference on the GraphExecBase.
   static void OnLaunchComplete(cl_event event, cl_int command_exec_status, void* user_data);
@@ -1531,20 +1537,26 @@ class GraphExecSegmented : public GraphExecBase {
 //! A graph node that runs a nested graph.
 //!
 //! The node holds its child graph instead of being one, and owns it:
-//!  - In a graph that is still being built, childGraph_ is a plain Graph cloned from the
-//!    graph passed to hipGraphAddChildGraphNode / hipGraphAddNode.
-//!  - Every copy of the node (made by instantiate and by hipGraphClone) holds a
-//!    GraphExecSegmented built from the source node's child graph; childExec_ points at it.
-//!    That object is both the child's topology and its execution state (segments, streams,
-//!    packet batches), so the parent exec uses GetChildGraph() directly as the child's exec
-//!    (e.g. segment.child_graph_ptr).
+//!  - A node in a graph that is being built (at any nesting depth, including nodes copied by
+//!    hipGraphClone) holds a plain Graph; childExec_ is null.
+//!  - A node in an executable graph (at any nesting depth) holds a GraphExecSegmented, also
+//!    pointed to by childExec_. That object is both the child's topology and its execution
+//!    state (segments, streams, packet batches), so the parent exec uses GetChildGraph()
+//!    directly as the child's exec (e.g. segment.child_graph_ptr).
+//! Graph::clone picks the form from the destination graph, so childExec_ != nullptr exactly
+//! when the node belongs to an exec.
 class ChildGraphNode : public GraphNode {
  protected:
-  // Copy Constructor. This is protected to prevent accidental copies causing unexpected behaviors.
-  ChildGraphNode(const ChildGraphNode& rhs) : GraphNode(rhs) {
-    childExec_ = new GraphExecSegmented();
-    rhs.childGraph_->clone(childExec_, /*cloneNodes=*/true);
-    childGraph_ = childExec_;
+  //! Copies rhs. The child is cloned into a new GraphExecSegmented when forExec is set,
+  //! otherwise into a plain Graph.
+  ChildGraphNode(const ChildGraphNode& rhs, bool forExec) : GraphNode(rhs) {
+    if (forExec) {
+      childExec_ = new GraphExecSegmented();
+      rhs.childGraph_->clone(childExec_, /*cloneNodes=*/true);
+      childGraph_ = childExec_;
+    } else {
+      childGraph_ = rhs.childGraph_->clone();
+    }
     childGraph_->SetOwningNode(this);
     graphCaptureStatus_ = rhs.graphCaptureStatus_;
   }
@@ -1563,19 +1575,34 @@ class ChildGraphNode : public GraphNode {
       command->release();
     }
     commands_.clear();
-    // The node owns its child graph. A child exec is deleted directly, not released.
-    delete childGraph_;
+    if (childExec_ != nullptr) {
+      // hipDeviceGraphMemTrim may hold a reference on the child exec, so drop the ownership
+      // reference like hipGraphExecDestroy() does instead of deleting it.
+      childExec_->SetOwningNode(nullptr);
+      {
+        std::scoped_lock lock(GraphExecBase::graphExecSetLock_);
+        GraphExecBase::graphExecSet_.erase(childExec_);
+      }
+      childExec_->release();
+    } else {
+      delete childGraph_;
+    }
   }
 
-  // Delete copy-assignment operator to prevent accidental copies causing unexpected behaviors.
+  // Copies must go through clone() / CloneForExec() so the child is cloned, not shared.
+  ChildGraphNode(const ChildGraphNode&) = delete;
   ChildGraphNode& operator=(const ChildGraphNode&) = delete;
 
-  GraphNode* clone() const override { return new ChildGraphNode(*this); }
+  //! Copy for a graph being built: the child stays a plain Graph.
+  GraphNode* clone() const override { return new ChildGraphNode(*this, /*forExec=*/false); }
+
+  //! Copy for an executable graph: the child becomes a GraphExecSegmented.
+  GraphNode* CloneForExec() const { return new ChildGraphNode(*this, /*forExec=*/true); }
 
   //! The child graph. For a node of an executable graph this is also the child's exec.
   Graph* GetChildGraph() override { return childGraph_; }
 
-  //! The child's exec state. Null unless this node is a copy, i.e. part of an exec.
+  //! The child's exec state. Null unless this node belongs to an executable graph.
   GraphExecSegmented* GetChildExec() const { return childExec_; }
 
   void SetGraphCaptureStatus(bool status) { graphCaptureStatus_ = status; }
@@ -1658,7 +1685,7 @@ class ChildGraphNode : public GraphNode {
 
   bool graphCaptureStatus_;
   Graph* childGraph_ = nullptr;              //!< Owned; see the class comment.
-  GraphExecSegmented* childExec_ = nullptr;  //!< == childGraph_ for node copies, else null.
+  GraphExecSegmented* childExec_ = nullptr;  //!< == childGraph_ in an exec, else null.
   bool parentAllowsKernargReuse_ = false;
 };
 
