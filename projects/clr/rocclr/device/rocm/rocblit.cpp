@@ -2683,6 +2683,10 @@ bool KernelBlitManager::fillBuffer1D(device::Memory& memory, const void* pattern
       isGraphPktCapturing
           ? (unsigned char*)gpu().command()->getGraphKernArg(kCBSize, kCBAlignment, dev().index())
           : (unsigned char*)gpu().allocKernArg(kCBSize, kCBAlignment);
+  if (kernArgBase == nullptr) {
+    LogError("Couldn't allocate fill kernel arguments!");
+    return false;
+  }
 
   assert((patternSize == 1 || patternSize == 2 || patternSize == 4 || patternSize == 8 ||
           patternSize == 16) &&
@@ -2863,6 +2867,10 @@ bool KernelBlitManager::fillBuffer2D(device::Memory& memory, const void* pattern
     auto constBuf = isGraphPktCapturing
                         ? gpu().command()->getGraphKernArg(kCBSize, kCBAlignment, dev().index())
                         : gpu().allocKernArg(kCBSize, kCBAlignment);
+    if (constBuf == nullptr) {
+      LogError("Couldn't allocate fill kernel arguments!");
+      return false;
+    }
     copyFillPattern(constBuf, pattern, patternSize);
 
     constexpr bool kDirectVa = true;
@@ -3929,6 +3937,10 @@ bool KernelBlitManager::batchMemOps(const void* paramArray, size_t paramSize,
   auto constBuf = isGraphPktCapturing
       ? gpu().command()->getGraphKernArg(count * paramSize, kCBAlignment, dev().index())
       : gpu().allocKernArg(count * paramSize, kCBAlignment);
+  if (constBuf == nullptr) {
+    LogError("Couldn't allocate batch memory operation arguments!");
+    return false;
+  }
   if (isGraphPktCapturing) {
     // Every launch of the graph reads these, so keep them out of the CPU cache of a host that
     // maps device memory write-back. An immediate submit keeps plain stores: the locked
