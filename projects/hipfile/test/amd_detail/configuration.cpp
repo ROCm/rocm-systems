@@ -32,7 +32,7 @@ read_while_writing(auto read, auto write)
     constexpr int iterations{1000};
     jthread       writer{[&write] {
         for (int i = 1; i <= iterations; ++i) {
-            write(i % 2 == 1);
+            write(i % 2 != 0);
         }
     }};
     for (int i = 0; i < iterations; ++i) {
