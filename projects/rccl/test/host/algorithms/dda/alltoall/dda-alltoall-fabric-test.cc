@@ -567,7 +567,7 @@ TEST_F(DdaAlltoallFabricPushMicrotest, TdmPeersInFlight_ZeroKeepsTheDefaultKerne
   }
 }
 
-// Unset or negative on gfx1250: K = nRanks / 2 from 8 ranks (K >= 4); fewer ranks keep the default kernel.
+// Unset or negative on gfx1250, 32 MiB per peer: K = nRanks / 2 from 8 ranks (K >= 4); fewer ranks keep the default.
 TEST_F(DdaAlltoallFabricPushMicrotest, TdmPeersInFlight_UnsetIsHalfTheRanksFromEightOnGfx1250) {
   SKIP_WITHOUT_TDM_TOOLCHAIN();
   const std::vector<std::function<int64_t(const char*, int64_t)>> params = {
@@ -581,7 +581,7 @@ TEST_F(DdaAlltoallFabricPushMicrotest, TdmPeersInFlight_UnsetIsHalfTheRanksFromE
       g_loadParam = params[i];
       comm().nRanks = c[0];
       comm().rank = c[0] - 1;
-      const DdaLaunch* launch = RunBytes(4 * kMiB);
+      const DdaLaunch* launch = RunBytes(32 * kMiB);
       ASSERT_NE(launch, nullptr);
       if (c[1] == 0) {
         EXPECT_EQ(launch->kernel, TdmPeerPushKernel());
@@ -596,35 +596,51 @@ TEST_F(DdaAlltoallFabricPushMicrotest, TdmPeersInFlight_UnsetIsHalfTheRanksFromE
   EXPECT_TRUE(copies_.empty());
 }
 
+// 128 MiB per peer clears the default's total-size floor at every rank count.
+constexpr size_t kAboveFloor = 128 * kMiB;
+
 // The rule, also without the TDM toolchain: unset is nRanks / 2 on gfx1250 from K = 4; 0 is off; K < nRanks - 1 wins.
 TEST_F(DdaAlltoallFabricPushMicrotest, TdmPeersInFlight_RuleIsGfx1250OnlyUnlessSet) {
   comm().nRanks = 32;
   g_loadParam = ParamOverride({});
-  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 1, true), 16);
+  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), kAboveFloor, 1, true), 16);
   for (const auto& c : {std::pair<int, int>{7, 0}, {8, 4}, {9, 4}, {12, 6}}) {
     comm().nRanks = c.first;
-    EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 1, true), c.second) << "nRanks " << c.first;
+    EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), kAboveFloor, 1, true), c.second) << "nRanks " << c.first;
   }
   comm().nRanks = 32;
-  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 1, false), 0);
-  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 0, true), 0);
+  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), kAboveFloor, 1, false), 0);
+  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), kAboveFloor, 0, true), 0);
   SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 0}});
-  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 1, true), 0);
+  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), kAboveFloor, 1, true), 0);
   SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 30}});
-  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 1, true), 30);
+  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), kAboveFloor, 1, true), 30);
   SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 31}});
-  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 1, true), 0);
+  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), kAboveFloor, 1, true), 0);
   // The floor applies to the default only: an explicit K = 1 at 4 ranks engages.
   comm().nRanks = 4;
   SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 1}});
-  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 1, true), 1);
+  EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), kAboveFloor, 1, true), 1);
   comm().nRanks = 32;
   for (const char* arch : {"gfx942", "gfx950", static_cast<const char*>(nullptr)}) {
     comm().archName = const_cast<char*>(arch);
     g_loadParam = ParamOverride({});
-    EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 1, true), 0) << (arch ? arch : "null arch");
+    EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), kAboveFloor, 1, true), 0) << (arch ? arch : "null arch");
     SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 8}});
-    EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 1, true), 8) << (arch ? arch : "null arch");
+    EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), kAboveFloor, 1, true), 8) << (arch ? arch : "null arch");
+  }
+}
+
+// The default needs 128 MiB in total: just below it is off, at it on, at 8 to 64 ranks; an explicit K skips the floor.
+TEST_F(DdaAlltoallFabricPushMicrotest, TdmPeersInFlight_DefaultNeedsOneHundredTwentyEightMiBTotal) {
+  for (int nRanks : {8, 16, 32, 64}) {
+    comm().nRanks = nRanks;
+    const size_t atFloor = 128 * kMiB / static_cast<size_t>(nRanks);
+    g_loadParam = ParamOverride({});
+    EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), atFloor, 1, true), nRanks / 2) << "nRanks " << nRanks;
+    EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), atFloor - 1, 1, true), 0) << "nRanks " << nRanks;
+    SetParams({{"RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT", 4}});
+    EXPECT_EQ(ddaAllToAllFabricTdmPeersInFlight(&comm(), 16, 1, true), 4) << "nRanks " << nRanks;
   }
 }
 
