@@ -110,6 +110,13 @@ rocprofiler_spm_create_counter_config(rocprofiler_agent_id_t           agent_id,
     for(size_t i = 0; i < parameters_count; i++)
     {
         const auto* parameter = CHECK_NOTNULL(parameters[i]);
+        // Only the sample interval types are valid. NONE, LAST or an out-of-range value would
+        // otherwise be accepted here and abort the process (or be ignored) when the packet is
+        // built at kernel dispatch.
+        if(parameter->type != ROCPROFILER_SPM_PARAMETER_TYPE_SAMPLE_INTERVAL_SCLK_CYCLES &&
+           parameter->type != ROCPROFILER_SPM_PARAMETER_TYPE_SAMPLE_INTERVAL_REFCLK_CYCLES)
+            return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+
         // Fail before the profile is built. rocprofv3 then stops instead of
         // programming SAMPLE_MODE_REFCLK on an agent that does not support it.
         if(parameter->type == ROCPROFILER_SPM_PARAMETER_TYPE_SAMPLE_INTERVAL_REFCLK_CYCLES &&
