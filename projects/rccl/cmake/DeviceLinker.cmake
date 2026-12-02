@@ -779,7 +779,10 @@ foreach(_opt IN LISTS DL_INHERITED_FLAGS)
     list(APPEND _fo_inherited_flags "${_opt}")
   endif()
 endforeach()
-string(REPLACE ";" "\n" _fo_flags "-DRCCL_DEVICE_LINKER;${_link_def_flags};${DL_RELEASE_OPT_FLAGS};${_fo_inherited_flags};-std=c++17;-fPIC")
+# _link_def_flags may hold -DRCCL_DEVICE_LINKER already: keep each define once.
+set(_fo_defs -DRCCL_DEVICE_LINKER ${_link_def_flags})
+list(REMOVE_DUPLICATES _fo_defs)
+string(REPLACE ";" "\n" _fo_flags "${_fo_defs};${DL_RELEASE_OPT_FLAGS};${_fo_inherited_flags};-std=c++17;-fPIC")
 file(WRITE "${DEVICE_BUILD_DIR}/fat_object_flags.txt" "${_fo_flags}\n")
 
 # The GIN defines go here because these files are filtered out of the rccl
