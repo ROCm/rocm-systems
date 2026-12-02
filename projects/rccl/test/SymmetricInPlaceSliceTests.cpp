@@ -515,7 +515,12 @@ namespace RcclUnitTesting
     {
       GTEST_SKIP() << "This test requires at least 3 GPUs.";
     }
-    const std::string skipFile = MakeTempFile("rccl_sym_tmast_skip");
+    // A re-exec'd child re-runs this body and _exit()s inside RUN_ISOLATED_TESTS; it reuses the parent's file
+    // from the environment so it does not leave a fresh mkstemp file behind.
+    const char*       inherited = std::getenv(ProcessIsolatedTestRunner::kReexecMarkerEnvVar) != nullptr
+                                    ? std::getenv(kTmaSkipFileEnv)
+                                    : nullptr;
+    const std::string skipFile  = inherited != nullptr ? inherited : MakeTempFile("rccl_sym_tmast_skip");
     ASSERT_FALSE(skipFile.empty()) << "mkstemp failed";
     RUN_ISOLATED_TESTS(TmaStCase("OutOfPlaceAllRanks", TmaRanks::kAll, false, skipFile),
                        TmaStCase("OutOfPlaceOddRanks", TmaRanks::kOdd, false, skipFile),
