@@ -592,7 +592,7 @@ ncclResult_t stagingDeviceWarpSize(int* warp_size) {
   int ws = 0;
   NCCL_M2N_CUDACHECK(cudaDeviceGetAttribute(&ws, cudaDevAttrWarpSize, cudaDev));
   if (ws != 32 && ws != 64) {
-    NCCL_M2N_FAIL(ncclInternalError, -1, "Unsupported warp size %d on CUDA device %d", ws, cudaDev);
+    NCCL_M2N_FAIL(ncclInternalError, -1, "Unsupported warp size %d on device %d", ws, cudaDev);
   }
 #if defined(__HIP_PLATFORM_AMD__)
   /* The launch bound of the loaded code object must match the geometry for
@@ -602,7 +602,7 @@ ncclResult_t stagingDeviceWarpSize(int* warp_size) {
   NCCL_M2N_CUDACHECK(cudaFuncGetAttributes(&attr, reinterpret_cast<const void*>(StagingReshardKernel_Direct)));
   if (attr.maxThreadsPerBlock != directThreads(ws)) {
     NCCL_M2N_FAIL(ncclInternalError, -1,
-                  "Staging kernels on CUDA device %d were built for another warp size "
+                  "Staging kernels on device %d were built for another warp size "
                   "(DIRECT max threads %d, expected %d for warp size %d)",
                   cudaDev, attr.maxThreadsPerBlock, directThreads(ws), ws);
   }
