@@ -3,7 +3,11 @@
 
 """Check the historical gfx1100 SDK override and selector references."""
 
+import ast
+import hashlib
 import json
+import math
+import operator
 import re
 from pathlib import Path
 from typing import Any, Dict
@@ -14,6 +18,9 @@ from vendored import yaml
 
 PROJECT = Path(__file__).resolve().parents[3]
 CONTRACT = Path(__file__).with_name("data") / "gfx1100_sdk_contract.json"
+CORRECTIONS = CONTRACT.with_name("gfx1100_cycle_corrections.json")
+CYCLE_INPUTS = CONTRACT.with_name("gfx1100_cycle_inputs.json")
+HISTORICAL_SHA256 = "332bdffb5e594d13d160f2d4c47ea47a18f924964e03489551f4aa7acacb8c8a"
 
 
 def load_contract() -> Dict[str, Any]:
@@ -22,6 +29,9 @@ def load_contract() -> Dict[str, Any]:
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     contract = load_contract()
+    if "cycle_record" in metafunc.fixturenames:
+        records = json.loads(CYCLE_INPUTS.read_text(encoding="utf-8"))["records"]
+        metafunc.parametrize("cycle_record", records, ids=[r["id"] for r in records])
     if "historical_name" in metafunc.fixturenames:
         cases = sorted(contract["definitions"].items())
         metafunc.parametrize(
@@ -73,15 +83,19 @@ def normalize_definition(definition: Dict[str, Any]) -> Dict[str, Any]:
 
 
 @pytest.mark.misc
-def test_historical_gfx1100_definition_matches_sdk(
+def test_gfx1100_definition_matches_effective_contract(
     sdk_config: Dict[str, Any],
     historical_name: str,
     historical_definition: Dict[str, Any],
 ) -> None:
     actual = definitions_for_arch(sdk_config, "gfx1100")
     assert historical_name in actual
+    corrections = json.loads(CORRECTIONS.read_text(encoding="utf-8"))
+    expected = corrections.get(historical_name, {}).get(
+        "definition", historical_definition
+    )
     assert normalize_definition(actual[historical_name]) == normalize_definition(
-        historical_definition
+        expected
     )
 
 
@@ -135,3 +149,61 @@ def test_existing_architecture_selectors_are_preserved(
 ) -> None:
     actual = definitions_for_arch(sdk_config, architecture)
     assert actual[name]["event"] == event
+
+
+@pytest.mark.misc
+def test_historical_fixture_is_immutable() -> None:
+    assert (
+        hashlib.sha256(CONTRACT.read_text(encoding="utf-8").encode("utf-8")).hexdigest()
+        == HISTORICAL_SHA256
+    )
+
+
+@pytest.mark.misc
+def test_correction_boundaries_preserve_history() -> None:
+    corrections = json.loads(CORRECTIONS.read_text(encoding="utf-8"))
+    history = load_contract()["definitions"]
+    assert set(corrections) == {"ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"}
+    for name, correction in corrections.items():
+        assert correction["previous"] == history[name]
+        assert "expression" in correction["definition"]
+        assert "full-cycle native controls" in correction["evidence"]
+
+
+@pytest.mark.misc
+@pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+def test_corrected_definition_matches_recorded_cycle_oracle(
+    sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+) -> None:
+    expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+    raw = cycle_record["raw"]
+    # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+    operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+    pending = [(ast.parse(expression, mode="eval").body, False)]
+    values = {}
+    while pending:
+        node, expanded = pending.pop()
+        if isinstance(node, ast.Constant):
+            values[id(node)] = float(node.value)
+        elif isinstance(node, ast.Name):
+            values[id(node)] = raw[node.id]
+        elif isinstance(node, ast.Call):
+            assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+            assert node.args[1].id in ("sum", "max")
+            values[id(node)] = raw[node.args[0].id]
+        elif isinstance(node, ast.BinOp):
+            if not expanded:
+                pending.extend([(node, True), (node.left, False), (node.right, False)])
+            else:
+                values[id(node)] = operators[type(node.op)](
+                    values[id(node.left)], values[id(node.right)]
+                )
+        else:
+            raise AssertionError(ast.dump(node))
+    actual = values[id(node)]
+    assert math.isclose(
+        actual, cycle_record["corrected_reference"][name], rel_tol=1e-12
+    )
+    assert math.isclose(
+        4 * actual, cycle_record["legacy_reference"][name], rel_tol=1e-12
+    )
