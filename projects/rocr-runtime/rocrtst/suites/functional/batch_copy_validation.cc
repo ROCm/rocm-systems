@@ -77,7 +77,10 @@ uint64_t WaitTimeoutTicks() {
   if (hsa_system_get_info(HSA_SYSTEM_INFO_TIMESTAMP_FREQUENCY, &ticks_per_second) !=
           HSA_STATUS_SUCCESS ||
       ticks_per_second == 0)
-    return UINT64_MAX;
+    // The timestamp frequency is only unavailable on a broken runtime; fall back
+    // to an assumed 1 GHz so the wait stays bounded (a stuck copy fails the test
+    // rather than hanging the run) instead of waiting forever on UINT64_MAX.
+    ticks_per_second = 1000000000ULL;
   // Guard against overflow from a pathological ROCRTST_WAIT_TIMEOUT_SEC.
   const uint64_t seconds = WaitTimeoutSeconds();
   if (seconds > UINT64_MAX / ticks_per_second) return UINT64_MAX;

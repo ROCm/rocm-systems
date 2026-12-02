@@ -2720,7 +2720,10 @@ typedef struct hsa_amd_memory_copy_op_s {
  *
  * @retval ::HSA_STATUS_ERROR_INVALID_ARGUMENT copy_ops is NULL, num_copy_ops
  * is 0, any src/dst pointers are NULL, any op has a zero copy size, or
- * completion_signal is invalid. On this error no op in the batch is submitted.
+ * completion_signal is invalid. These are detected in the up-front validation
+ * pass, before any op in the batch is submitted. Note that the submission stage
+ * can also return this status after earlier ops in the batch have already run
+ * (and decremented the shared completion signal).
  */
 hsa_status_t HSA_API
     hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* copy_ops,
