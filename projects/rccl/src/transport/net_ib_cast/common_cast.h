@@ -72,10 +72,7 @@ enum ncclIbRequestMatchingScheme {
 
 // Values of RCCL_IB_UDMA_POLICY (AINIC QP-to-uDMA pipeline assignment). With QP
 // sharing enabled, the sharing-group alternation replaces the channel affinity
-// of ChannelAffinity, and of collective QPs under P2pRoundRobin. Under every value
-// but DriverDefault, each RMA data QP of a channel takes the pipeline after the
-// previous one (send and receive QPs separately), so the connections of one GIN
-// context spread over the pipelines.
+// of ChannelAffinity, and of collective QPs under P2pRoundRobin.
 enum struct ncclIbCastUDMAPolicy : int {
   // Pin each channel's send QPs, and separately its receive QPs, to one pipeline
   // per device, chosen alternately as each is first seen
