@@ -218,6 +218,9 @@ protected:
         if (rank == 0) {
             *hostMem = kSentinel;
             EXPECT_EQ(hipMemset(gpuMem, 0, sizeof(*gpuMem)), hipSuccess);
+            // hipMemset is asynchronous to the host; a clear landing after the
+            // flush write would erase the sentinel.
+            EXPECT_EQ(hipStreamSynchronize(nullptr), hipSuccess);
         }
 
         const size_t bufferSize = kSmallBufferSize;
@@ -235,6 +238,7 @@ protected:
         void* request = nullptr;
         if (rank == 0) {
             EXPECT_EQ(hipMemset(buffer, 0, bufferSize), hipSuccess);
+            EXPECT_EQ(hipStreamSynchronize(nullptr), hipSuccess);
             void* rb[1] = {buffer};
             size_t rs[1] = {bufferSize};
             int rt[1] = {tag};
