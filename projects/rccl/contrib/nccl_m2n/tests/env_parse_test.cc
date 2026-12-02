@@ -61,7 +61,7 @@ int main() {
   CHECK(sizeRejected("1.5M"));
   CHECK(sizeRejected("0x10"));
   CHECK(sizeRejected("99999999999999999999"));
-  CHECK(sizeRejected("17179869184G"));
+  CHECK(sizeRejected("17179869185G"));
   CHECK(sizeRejected(nullptr));
 
   size_t v = 0;

@@ -136,6 +136,56 @@ TEST_F(DevCommCacheTest, InvalidCapacityEnvironmentDoesNotReplaceCurrentValue) {
   }
 }
 
+class PipeControlSlotsTest : public DevCommCacheTest {
+protected:
+  int savedSlots = 0;
+  std::string savedSlotsEnv;
+  bool hadSlotsEnv = false;
+
+  void SetUp() override {
+    DevCommCacheTest::SetUp();
+    savedSlots = gReshardPipeControlSlots;
+    const char* value = getenv("NCCL_RESHARD_PIPE_CONTROL_SLOTS");
+    if (value != nullptr) { hadSlotsEnv = true; savedSlotsEnv = value; }
+  }
+
+  void TearDown() override {
+    gReshardPipeControlSlots = savedSlots;
+    if (hadSlotsEnv) setenv("NCCL_RESHARD_PIPE_CONTROL_SLOTS", savedSlotsEnv.c_str(), 1);
+    else unsetenv("NCCL_RESHARD_PIPE_CONTROL_SLOTS");
+    DevCommCacheTest::TearDown();
+  }
+};
+
+TEST_F(PipeControlSlotsTest, EnvironmentAcceptsMaximumAndIgnoresLargerValues) {
+  ASSERT_EQ(0, setenv("NCCL_RESHARD_PIPE_CONTROL_SLOTS", "256", 1));
+  applyReshardEnv();
+  EXPECT_EQ(256, gReshardPipeControlSlots);
+  EXPECT_EQ(256, STAGING_PIPE_MAX_CONTROL_SLOTS);
+
+  ASSERT_EQ(0, setenv("NCCL_RESHARD_PIPE_CONTROL_SLOTS", "257", 1));
+  testing::internal::CaptureStdout();
+  applyReshardEnv();
+  const std::string out = testing::internal::GetCapturedStdout();
+  EXPECT_EQ(256, gReshardPipeControlSlots);
+  EXPECT_NE(std::string::npos, out.find("ignoring NCCL_RESHARD_PIPE_CONTROL_SLOTS=257"));
+}
+
+TEST_F(PipeControlSlotsTest, NewSignatureFailsOnceSlotsAreExhausted) {
+  gReshardPipeControlSlots = 2;
+  ReshardStagingPipeSignature signatures[3] = {};
+  for (int i = 0; i < 3; i++) signatures[i].tensorSignature.srcNdims = i + 1;
+  int slot = -1;
+  ASSERT_EQ(ncclSuccess, reshardGetOrCreatePersistentControlSlot(comm, signatures[0], 0, &slot));
+  EXPECT_EQ(0, slot);
+  ASSERT_EQ(ncclSuccess, reshardGetOrCreatePersistentControlSlot(comm, signatures[1], 0, &slot));
+  EXPECT_EQ(1, slot);
+  EXPECT_EQ(ncclInvalidArgument, reshardGetOrCreatePersistentControlSlot(comm, signatures[2], 0, &slot));
+  EXPECT_NE(std::string::npos, std::string(ncclM2nGetLastError()).find("PIPE persistent control slots exhausted"));
+  ASSERT_EQ(ncclSuccess, reshardGetOrCreatePersistentControlSlot(comm, signatures[0], 0, &slot));
+  EXPECT_EQ(0, slot);
+}
+
 struct ReleaseGate {
   cudaStream_t stream = nullptr;
   std::atomic<bool> open{false};

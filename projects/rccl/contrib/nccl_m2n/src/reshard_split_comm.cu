@@ -235,6 +235,7 @@ struct PipeNamespaceMetadata {
   int peersPerControl;
   int channelsPerPeer;
   int contextsPerLane;
+  int controlSlots;
 };
 
 struct SplitMetadataScratch {
@@ -704,7 +705,8 @@ ncclResult_t ensureCommBShared(ncclComm_t comm, const ncclMesh_t* srcMesh, const
   if (reshardGetCopyAlgorithm() == RESHARD_COPY_ALGO_PIPE) {
     const int capacity = gReshardPipeCommBParentCapacity;
     PipeNamespaceMetadata local{-1, capacity, resourceLaneCount, reshardGetPipeGinPeersPerSlot(),
-                                reshardGetPipeGinChannelsPerPeer(), reshardGetGinContextCount()};
+                                reshardGetPipeGinChannelsPerPeer(), reshardGetGinContextCount(),
+                                reshardGetPipeControlSlots()};
     ReshardPipeNamespacePool emptyPool{};
     if (isDst) {
       const ReshardPipeNamespacePool& pool = reuseCommB ?
@@ -724,7 +726,8 @@ ncclResult_t ensureCommBShared(ncclComm_t comm, const ncclMesh_t* srcMesh, const
       NCCL_M2N_CHECK_ARG((!generator || peer.id == agreed.id) && peer.capacity == agreed.capacity &&
                            peer.lanes == agreed.lanes &&
                            peer.peersPerControl == agreed.peersPerControl &&
-                           peer.channelsPerPeer == agreed.channelsPerPeer && peer.contextsPerLane == agreed.contextsPerLane,
+                           peer.channelsPerPeer == agreed.channelsPerPeer &&
+                           peer.contextsPerLane == agreed.contextsPerLane && peer.controlSlots == agreed.controlSlots,
                          parentRank, "split PIPE commB namespace/resource-plan disagreement at parent rank %d", rank);
     }
     pipeNamespaceId = agreed.id;
@@ -873,6 +876,17 @@ ncclResult_t reshardTestBroadcastMaxInt(ncclComm_t comm, cudaStream_t stream, in
   return broadcastMaxInt(comm, stream, localValue, out);
 }
 #endif
+
+ncclResult_t reshardCheckRankUniformInt(ncclComm_t comm, cudaStream_t stream, int value, int rank, const char* what) {
+  int maxValue = 0;
+  int maxNegated = 0;
+  NCCL_M2N_CHECK(broadcastMaxInt(comm, stream, value, &maxValue));
+  NCCL_M2N_CHECK(broadcastMaxInt(comm, stream, -value, &maxNegated));
+  NCCL_M2N_CHECK_ARG(maxValue == -maxNegated, rank,
+                     "%s differs across ranks (min %d, max %d); set the same value on every rank", what, -maxNegated,
+                     maxValue);
+  return ncclSuccess;
+}
 
 int reshardGetPersistentControlSlotCount() {
   return reshardGetPipeControlSlots();

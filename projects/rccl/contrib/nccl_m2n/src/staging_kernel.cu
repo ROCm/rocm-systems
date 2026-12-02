@@ -38,9 +38,7 @@
 #define STAGING_WARP_SIZE 32
 #endif
 
-/* WARP_SIZE follows __GFX9__, not the compiled wavefront size, so a non-GFX9
- * build with -mwavefrontsize64 would put two roles in one wave. The builtin is
- * a per-target constant, so this folds away when the sizes match. */
+/* WARP_SIZE follows __GFX9__, not -mwavefrontsize64; trap if they disagree (folds away otherwise). */
 __device__ __forceinline__ void stagingCheckWavefrontSize() {
 #if defined(__HIP_DEVICE_COMPILE__)
   if (__builtin_amdgcn_wavefrontsize() != STAGING_WARP_SIZE) __builtin_trap();
@@ -595,9 +593,7 @@ ncclResult_t stagingDeviceWarpSize(int* warp_size) {
     NCCL_M2N_FAIL(ncclInternalError, -1, "Unsupported warp size %d on CUDA device %d", ws, cudaDev);
   }
 #if defined(__HIP_PLATFORM_AMD__)
-  /* The launch bound of the loaded code object must match the geometry for
-   * this warp size. All staging kernels share one geometry rule, so checking
-   * one is enough. */
+  /* All staging kernels share one launch bound, so checking DIRECT covers them. */
   cudaFuncAttributes attr{};
   NCCL_M2N_CUDACHECK(cudaFuncGetAttributes(&attr, reinterpret_cast<const void*>(StagingReshardKernel_Direct)));
   if (attr.maxThreadsPerBlock != directThreads(ws)) {
@@ -1735,13 +1731,8 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
         }
 
         if (active && chunks.count > 0 && is_unpack) {
-          /* Generator LSA stage B: unpack warps.
-           *
-           * The unpack leader waits for the next queued tile (on CUDA also for its
-           * TMA mbarrier), then the unpack group scatters it to destination memory:
-           * from shared memory on CUDA, directly from the leader's LSA window on AMD.
-           * The last tile of each logical chunk advances q_done_chunks for LSA
-           * credit release. */
+          /* Generator LSA stage B: scatter each queued tile (CUDA: from shared memory, AMD: from the
+           * leader's LSA window); a chunk's last tile advances q_done_chunks. */
           size_t tiles_done = 0;
           size_t chunks_done = 0;
           while (chunks_done < chunks.count) {
