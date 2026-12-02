@@ -1195,8 +1195,11 @@ TEST_F(NetIbMPITest, FlushRepeated_VNic) {
                     // pattern is the same on all iterations, so after iteration 0 a
                     // flush that did nothing would leave the previous payload in place
                     // and verify clean. Zeroing first makes each iteration prove that
-                    // this transfer's data became visible.
-                    if (rank == 0 && hipMemset(gpuBuffer, 0, size) != hipSuccess) {
+                    // this transfer's data became visible. hipMemset is asynchronous
+                    // to the host, so wait for it before the receive is posted.
+                    if (rank == 0
+                        && (hipMemset(gpuBuffer, 0, size) != hipSuccess
+                            || hipStreamSynchronize(nullptr) != hipSuccess)) {
                         result.ok = false;
                         result.msg = "clearing the GPU receive buffer failed at iteration "
                                      + std::to_string(iter);
