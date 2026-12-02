@@ -2759,7 +2759,8 @@ static ncclResult_t rcclTopoCheckNicDomain(struct ncclTopoSystem* system, int ty
   if (!IsArchMatch(gpu->gpu.gcn, "gfx1250")) return ncclSuccess;
   struct ncclTopoNode* net = NULL;
   for (int n = 0; n < system->nodes[type].count; n++) {
-    if (system->nodes[type].nodes[n].net.dev == dev) {
+    if (system->nodes[type].nodes[n].net.dev == dev &&
+        NCCL_TOPO_ID_SYSTEM_ID(system->nodes[type].nodes[n].id) == NCCL_TOPO_ID_SYSTEM_ID(gpu->id)) {
       net = system->nodes[type].nodes + n;
       break;
     }
