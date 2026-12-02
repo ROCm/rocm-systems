@@ -2169,7 +2169,8 @@ def g10_tests(ctx: Ctx) -> Result:
     if ctx.runner is None:
         r.notes.append("G10 skipped (no runner)")
         return r
-    tests = sorted(new_test_bodies(ctx))
+    bodies = new_test_bodies(ctx)
+    tests = sorted(bodies)
     amd = [
         d
         for d in ctx.decisions()
@@ -2182,7 +2183,12 @@ def g10_tests(ctx: Ctx) -> Result:
     named = sorted(named_readings("\n".join(t for _, t in test_added)) & rows)
     # The target's fake must know the knob; the agent cannot add it (fake_rule, TRIPWIRE).
     can_shift = "DMESYNC_FAKE_SHIFT" in (ctx.text("base", c.FAKE) or "")
-    shift = named if (amd and tests and named and can_shift) else None
+    # Each test with the readings it names; one that names none, with all of them.
+    shift = (
+        {t: sorted(named_readings(bodies[t]) & rows) or named for t in tests}
+        if (amd and tests and named and can_shift)
+        else None
+    )
     run = ctx.runner.unit_tests(mutant=False, also_filter=tests or None, shift=shift)
     if not run["built"]:
         r.errors.append("the field-value tests do not build: " + first_errors(run["log"]))
@@ -2287,7 +2293,7 @@ def g10_tests(ctx: Ctx) -> Result:
     for t in tests:
         if t in passed:
             r.errors.append(
-                f"{t} still passes when the fake's {', '.join(named)} readings change, so it "
+                f"{t} still passes when the fake's {', '.join(shift[t])} readings change, so it "
                 "does not check the value (compare the value with what the reading predicts; "
                 "the fake member must report it through V(k<NAME>, ...))"
             )

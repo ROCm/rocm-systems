@@ -1773,8 +1773,11 @@ class StubRunner:
 
     def __init__(self, full, alone, mutant, shifted=None):
         self.full, self.alone, self.mutant, self.shifted = full, alone, mutant, shifted
+        self.shift = None
 
     def unit_tests(self, mutant=False, filter_tests=None, also_filter=None, shift=None):
+        if shift is not None:
+            self.shift = shift
         if mutant:
             return {"built": True, "passed": False, "log": self.mutant, "timed_out": False}
         res = {
@@ -1855,6 +1858,16 @@ def test_g10_value_check_outcomes(s2_cases, shifted, expect):
     else:
         assert any(expect in e for e in errors(res, "G10")), res["G10"]
     assert not ctx.results.get("needs_validation")
+
+
+def test_g10_shifts_only_the_readings_each_test_names(s2_cases):
+    case = s2_cases("jpeg")
+    ok_line, failed_line = gtest_lines(case)
+    shifted = {"passed": False, "log": failed_line, "timed_out": False}
+    ctx = case.ctx()
+    ctx.runner = StubRunner(full=ok_line, alone=ok_line, mutant=failed_line, shifted=shifted)
+    assert gates.validate(ctx, only=("G10",))["G10"]["ok"]
+    assert ctx.runner.shift == {"FieldValues." + case.field["test_name"]: ["JPEG_BUSY_PCT"]}
 
 
 def test_g10_lists_a_field_when_the_target_fake_cannot_shift(s2_cases):

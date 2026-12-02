@@ -222,7 +222,9 @@ class Runner:
         out: dict[str, str] = {}
         for i in range(0, len(names), 400):
             batch = names[i : i + 400]
-            rc, text, _ = self.exec(["c++filt", *batch], cwd=cwd, timeout=60, cap=SYMBOL_CAP)
+            # "--": a symbol named like an option (an asm label) must not change the others.
+            argv = ["c++filt", "--", *batch]
+            rc, text, _ = self.exec(argv, cwd=cwd, timeout=60, cap=SYMBOL_CAP)
             rows = text.splitlines()
             if rc != 0 or len(rows) != len(batch):
                 raise c.StepError("c++filt failed, so the symbol check cannot run")
@@ -235,7 +237,7 @@ class Runner:
         mutant: bool = False,
         filter_tests: list[str] | None = None,
         also_filter: list[str] | None = None,
-        shift: list[str] | None = None,
+        shift: dict[str, list[str]] | None = None,
     ) -> dict:
         d = self._step_dir(("base", "head") if mutant else ("head",))
         try:
@@ -267,14 +269,24 @@ class Runner:
                         break
                 res["alone"] = alone
             if shift and also_filter and not res["timed_out"]:
-                # The same tests with these readings changed in the fake (G10's value check).
-                rc, out, timed_out = self.exec(
-                    [args[0], "--gtest_filter=" + ":".join(also_filter)],
-                    cwd=rdc,
-                    timeout=180,
-                    env={**env, "DMESYNC_FAKE_SHIFT": ",".join(shift)},
-                )
-                res["shifted"] = {"passed": rc == 0, "log": out, "timed_out": timed_out}
+                # Each new test with the readings it names changed in the fake (G10's value
+                # check): another test's readings could make it fail for the wrong field.
+                shifted = {"passed": True, "log": "", "timed_out": False}
+                for t in also_filter:
+                    if not shift.get(t):
+                        continue
+                    rc, out, timed_out = self.exec(
+                        [args[0], "--gtest_filter=" + t],
+                        cwd=rdc,
+                        timeout=180,
+                        env={**env, "DMESYNC_FAKE_SHIFT": ",".join(shift[t])},
+                    )
+                    shifted["passed"] = shifted["passed"] and rc == 0
+                    shifted["log"] += out
+                    if timed_out:
+                        shifted["timed_out"] = True
+                        break
+                res["shifted"] = shifted
             return res
         finally:
             self._done(d)
