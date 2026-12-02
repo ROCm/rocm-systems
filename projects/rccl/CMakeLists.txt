@@ -83,6 +83,7 @@ option(BUILD_ADDRESS_SANITIZER                 "Enable address sanitizer"       
 option(BUILD_ALL_UNROLLS                       "Also generate unroll factors 8 and 16 on top of the per-arch default set" OFF)
 option(BUILD_BFD                               "Enable custom backtrace (if bfd.h exists)"     OFF)
 option(BUILD_LOCAL_GPU_TARGET_ONLY             "Build only for GPUs detected on this machine"  OFF)
+option(BUILD_M2N                               "Build contrib/nccl_m2n (libnccl_m2n.so)"       ${NCCL_OS_LINUX})
 option(BUILD_SHARED_LIBS                       "Build as shared library"                       ON)
 option(BUILD_TESTS                             "Build unit test programs"                      OFF)
 option(BUILD_PROFILER_ACCL                     "Build the ACCL timing-decomposition profiler"  ${NCCL_OS_LINUX})
@@ -866,6 +867,14 @@ endif()
 # librccl internals, so Release builds must export those symbols.
 option(ENABLE_MPI_TESTS "Enable MPI-based tests" OFF)
 add_subdirectory(src)
+
+# NCCL M2N cross-group transfer library (contrib/nccl_m2n). Built as its own libnccl_m2n.so on top
+# of the librccl.so built here, and shipped in the same package, so a ROCm release that carries
+# RCCL also carries M2N. Needs the rccl target and the staged nccl_device headers, so it is
+# included after src/. Skips itself when the sources are absent or GPU_TARGETS has no wave64 arch.
+if(BUILD_M2N)
+  include(cmake/NcclM2N.cmake)
+endif()
 
 # ACCL timing-decomposition profiler plugin. This is a separately loaded,
 # host-only shared library, so building it for every RCCL package does not add

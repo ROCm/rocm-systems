@@ -23,9 +23,10 @@ contribution process described in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Current contributions
 
-> **RCCL:** these contributions are vendored unchanged from NCCL and are not built,
-> tested or supported on ROCm. Several are CUDA-only (for example `tide/`, which
-> needs sm_90 or later).
+> **RCCL:** except for `nccl_m2n/`, which is ported to ROCm and built into the RCCL
+> package (`libnccl_m2n.so`, `-DBUILD_M2N=OFF` to omit it), these contributions are
+> vendored unchanged from NCCL and are not built, tested or supported on ROCm. Several
+> are CUDA-only (for example `tide/`, which needs sm_90 or later).
 
 | Directory | Description |
 |-----------|-------------|

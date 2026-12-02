@@ -119,6 +119,7 @@ function display_help()
     echo "       --verbose               Show compile commands"
     echo ""
     echo "  Available RCCL-specific CMake options for --cmake-options:"
+    echo "    -DBUILD_M2N=OFF                       Omit contrib/nccl_m2n (libnccl_m2n.so); also skipped when no wave64 (GFX9) target is built (default: ON on Linux)"
     echo "    -DBUILD_PROFILER_ACCL=OFF              Omit the ACCL timing-decomposition profiler (default: ON on Linux)"
     echo "    -DBUILD_PLUGIN_EXAMPLES=ON             Build plugin example libraries: net, tuner, profiler, env, gin, mixed, proxytrace (default: OFF)"
     echo "    -DDWORDX4_INTRINSICS=OFF              Disable dwordx4 intrinsics (default: ON)"
