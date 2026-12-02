@@ -7,6 +7,7 @@
 #pragma once
 
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/stats/statistics.h"
 #include "rocjitsu/vm/amdgpu/cpu_dispatch_pool.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
@@ -36,6 +37,8 @@
 #include <vector>
 
 namespace rocjitsu {
+
+class ExecutionStatistics;
 
 namespace test {
 class SoCTestAccess;
@@ -91,6 +94,15 @@ public:
   const simdojo::CompositeComponent &component_root() const { return *component_root_; }
 
   uint32_t gpu_id() const { return gpu_id_; }
+  /// @brief Bind or clear statistics while producers and plugin callbacks are stopped.
+  /// @details Existing wave-local plugin state must no longer be in use.
+  void set_statistics(StatisticsSessionHandle session, uint32_t gpu_index);
+  const StatisticsSessionHandle &statistics() const { return statistics_; }
+  uint32_t statistics_gpu_index() const { return statistics_gpu_index_; }
+
+  /// @brief Preserve incomplete statistics before outstanding work is cancelled.
+  void mark_statistics_incomplete_if_pending(std::optional<uint32_t> process_id = std::nullopt,
+                                             std::optional<uint32_t> queue_id = std::nullopt);
 
   /// @brief Attach an XCD during topology construction, before its CUs can execute.
   /// @details A null pointer returns failure without changes. Failure diagnostics
@@ -356,6 +368,10 @@ private:
   std::shared_ptr<ExecutionPluginGroup> plugin_group_;
   std::vector<amdgpu::ComputeUnitCore *> all_cus_cache_;
   bool vm_resources_released_ = false;
+  StatisticsSessionHandle statistics_;
+  uint32_t statistics_gpu_index_ = 0;
+  // Owned by plugin_group_; finalized before VM statistics export on every GPU.
+  ExecutionStatistics *execution_statistics_ = nullptr;
 };
 
 } // namespace rocjitsu
