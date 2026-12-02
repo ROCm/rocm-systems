@@ -63,31 +63,68 @@ Hip::hipMemcpy(void *dst, const void *src, size_t sizeBytes, hipMemcpyKind kind)
 }
 
 void
+Hip::hipMemcpyWithStream(void *dst, const void *src, size_t sizeBytes, hipMemcpyKind kind,
+                         hipStream_t stream) const
+{
+    (void)throwOnHipError<Hip::RuntimeError>(::hipMemcpyWithStream(dst, src, sizeBytes, kind, stream));
+}
+
+void
 Hip::hipStreamSynchronize(hipStream_t stream) const
 {
     (void)throwOnHipError<Hip::RuntimeError>(::hipStreamSynchronize(stream));
 }
 
-void *
-Hip::hipHostMalloc(size_t size, unsigned int flags) const
+hipStream_t
+Hip::hipStreamCreateWithPriority(unsigned int flags, int priority) const
 {
-    void *host_ptr;
-    (void)throwOnHipError<Hip::RuntimeError>(::hipHostMalloc(&host_ptr, size, flags));
-    return host_ptr;
+    hipStream_t stream;
+    (void)throwOnHipError<Hip::RuntimeError>(::hipStreamCreateWithPriority(&stream, flags, priority));
+    return stream;
+}
+
+HipStreamPriorityRange
+Hip::hipDeviceGetStreamPriorityRange() const
+{
+    HipStreamPriorityRange range{};
+    (void)throwOnHipError<Hip::RuntimeError>(
+        ::hipDeviceGetStreamPriorityRange(&range.least, &range.greatest));
+    return range;
+}
+
+int
+Hip::hipStreamGetPriority(hipStream_t stream) const
+{
+    int priority{};
+    (void)throwOnHipError<Hip::RuntimeError>(::hipStreamGetPriority(stream, &priority));
+    return priority;
 }
 
 void
-Hip::hipHostFree(void *ptr) const
+Hip::hipStreamDestroy(hipStream_t stream) const
 {
-    (void)throwOnHipError<Hip::RuntimeError>(::hipHostFree(ptr));
+    (void)throwOnHipError<Hip::RuntimeError>(::hipStreamDestroy(stream));
+}
+
+void
+Hip::hipStreamWaitValue64(hipStream_t stream, uint64_t *ptr, uint64_t value, unsigned int flags,
+                          uint64_t mask) const
+{
+    (void)throwOnHipError<Hip::RuntimeError>(::hipStreamWaitValue64(stream, ptr, value, flags, mask));
 }
 
 void *
-Hip::hipHostGetDevicePointer(void *hstPtr, unsigned int flags) const
+Hip::hipExtMallocWithFlags(size_t size, unsigned int flags) const
 {
     void *dev_ptr;
-    (void)throwOnHipError<Hip::RuntimeError>(::hipHostGetDevicePointer(&dev_ptr, hstPtr, flags));
+    (void)throwOnHipError<Hip::RuntimeError>(::hipExtMallocWithFlags(&dev_ptr, size, flags));
     return dev_ptr;
+}
+
+void
+Hip::hipFree(void *ptr) const
+{
+    (void)throwOnHipError<Hip::RuntimeError>(::hipFree(ptr));
 }
 
 HipMemAddressRange
@@ -168,14 +205,6 @@ Hip::hipLaunchHostFunc(hipStream_t stream, hipHostFn_t fn, void *user_data) cons
     (void)throwOnHipError<Hip::RuntimeError>(::hipLaunchHostFunc(stream, fn, user_data));
 }
 
-void
-Hip::hipLaunchKernel(const void *function_address, dim3 numBlocks, dim3 dimBlocks, void **args,
-                     size_t sharedMemBytes, hipStream_t stream) const
-{
-    (void)throwOnHipError<Hip::RuntimeError>(
-        ::hipLaunchKernel(function_address, numBlocks, dimBlocks, args, sharedMemBytes, stream));
-}
-
 int
 Hip::hipDeviceGetAttribute(hipDeviceAttribute_t attr, int device_id) const
 {
@@ -226,5 +255,11 @@ Hip::hipDeviceGetUuid(int device_id) const
     hipUUID uuid{};
     (void)throwOnHipError<Hip::RuntimeError>(::hipDeviceGetUuid(&uuid, device_id));
     return uuid;
+}
+
+hipError_t
+Hip::hipGetLastError() const
+{
+    return ::hipGetLastError();
 }
 }

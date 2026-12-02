@@ -115,6 +115,16 @@ rocprofiler_add_integration_validate_test(
          ${CMAKE_CURRENT_BINARY_DIR}/hsa_code_object_testapp-trace/json_input
     FAIL_REGULAR_EXPRESSION "AssertionError")
 
+# GPU-free unit test for test_code_object_memory candidate ordering and failure behavior.
+rocprofiler_add_integration_validate_test(
+    rocprofv3-test-att-code-object-memory-unit
+    TEST_PATHS test_code_object_memory.py
+    COPY conftest.py
+    CONFIG pytest.ini
+    TIMEOUT 45
+    LABELS "unit-tests"
+    FAIL_REGULAR_EXPRESSION "AssertionError")
+
 function(configure_att_input _FILENAME)
     set(LIB_PATH_LOC "${attdecoder_LIB_DIR}")
     configure_file(${CMAKE_CURRENT_SOURCE_DIR}//${_FILENAME}.in
@@ -472,6 +482,10 @@ if(${IS_TRIPLE_BUFFER_DISABLED})
     set(ATT_NO_INTERCEPT_DISABLE ON)
 endif()
 
+# rocprofv3 rejects --att-no-intercept on a host CPU without AVX-512.
+set(ATT_NO_INTERCEPT_SKIP_REGEX
+    "--att-no-intercept requires a host CPU with AVX-512 support")
+
 set(ATT_NO_INTERCEPT_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/att-no-intercept-out")
 
 rocprofiler_add_integration_execute_test(
@@ -486,6 +500,7 @@ rocprofiler_add_integration_execute_test(
     DISABLED ${ATT_NO_INTERCEPT_DISABLE}
     ENVIRONMENT "ROCPROF_ATT_LIBRARY_PATH=${attdecoder_LIB_DIR}"
     FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}"
+    SKIP_REGULAR_EXPRESSION "${ATT_NO_INTERCEPT_SKIP_REGEX}"
     FIXTURES_SETUP rocprofv3-test-att-no-intercept)
 
 rocprofiler_add_integration_validate_test(
@@ -499,7 +514,8 @@ rocprofiler_add_integration_validate_test(
     DISABLED ${ATT_NO_INTERCEPT_DISABLE}
     FIXTURES_REQUIRED rocprofv3-test-att-no-intercept
     ARGS --att-no-intercept-out-dir ${ATT_NO_INTERCEPT_OUT_DIR}
-    FAIL_REGULAR_EXPRESSION "AssertionError")
+    FAIL_REGULAR_EXPRESSION "AssertionError"
+    SKIP_REGULAR_EXPRESSION "${ATT_NO_INTERCEPT_SKIP_REGEX}")
 
 set(ATT_CODE_OBJECT_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/att-code-object-out")
 
