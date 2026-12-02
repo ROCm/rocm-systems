@@ -17,14 +17,14 @@ INTERFACE library that contributes an include path and nothing to link.
 
 | File | Description |
 |------|-------------|
-| `data_types.h` | Floating-point format conversions: FP16, BF16, FP8 (E4M3), BF8 (E5M2), FP4, FP6. Scalar and vectorized block converters with IEEE-754 rounding modes (truncation, round-to-nearest-even, stochastic). |
+| `data_types.h` | Basic FP16/BF16 conversions for graphics, memory formats and inline operands. |
 | `convert.h` | Type-erasing conversion between opaque C API handles and internal object pointers. |
 
 ### SIMD
 
 | File | Description |
 |------|-------------|
-| `simd.h` | Vectorized operations via `<experimental/simd>` with scalar fallback. Float conversions, integer arithmetic (`mul_hi`, `popcount`, `clz`), rounding, and transcendental approximations (`rcp`, `rsq`, `log`, `exp`). |
+| `simd.h` | Native-width raw register blocks, broadcasts and masked stores for operand transport. |
 | `simd_test_hooks.h` | Test-only seam for forcing scalar execution to compare against SIMD paths. |
 
 ### Memory and Concurrency
@@ -45,7 +45,37 @@ INTERFACE library that contributes an include path and nothing to link.
 | `log.h` | Compile-time and runtime configurable logging with named groups (VM, CP). Thread-safe, supports lazy evaluation via lambda forms. Use `Logger::print<GroupId>()` for group-filtered output. |
 | `result.h` | No-throw `Result` and `FailureOr<T>` return types for expected failures. |
 | `diagnostic.h` | Non-owning diagnostic sinks and stream-style error construction for result-returning APIs. |
-| `except.h` | Exception hierarchy: `Exception` (base), `InvalidInst`, `UnimplementedInst`, `ConfigError`. All derive from `std::exception`. |
+
+### Statistics
+
+`statistics.h` supplies owner-local accumulators in the standalone `stats`
+namespace. The namespace describes the package; its headers belong to the
+`util` target. The accumulators have no simulator, clock, or output
+dependencies. Callers must synchronize shared updates and snapshots.
+
+| Type | Description |
+|------|-------------|
+| `stats::Counter` | Monotonic `uint64_t` counter. Addition and merging saturate on overflow and retain an explicit overflow flag. |
+| `stats::SampledValue` | Current `int64_t` value. An unset value is distinct from an observed zero. It has no implicit merge policy. |
+| `stats::SampleSummary` | Mergeable count, sum, minimum, maximum, mean, and population variance. Nonfinite input and arithmetic overflow set an explicit invalid flag. |
+| `stats::Histogram` | Fixed, finite, strictly increasing upper bounds with inclusive endpoints and an unbounded final bucket. Each bucket accumulates samples in its own interval over the recorder's lifetime; merging requires identical bounds. |
+
+Construct histogram layouts with `stats::Histogram::create()` before recording.
+Updates and successful merges allocate no storage. Snapshot values own their
+data, including histogram bounds and counts, and can outlive the accumulator.
+`merge()` combines observations from independent accumulators; it is not a copy
+operation. Use ordinary copy construction or assignment to duplicate their state.
+An empty summary has count zero and placeholder numeric fields. An invalid
+summary retains a saturated count of finite samples, but its numeric aggregates
+must be treated as unavailable. Neither snapshots nor accumulator merges
+establish a concurrency barrier.
+
+For histogram bounds `{0, 4, 8}`, snapshot counts `{2, 2, 2, 1}` describe seven
+samples: two in each bounded interval and one above `8` in the unbounded bucket.
+The counts are not prefix sums across buckets. `HistogramSnapshot::overflowed`
+means at least one bucket counter exceeded `UINT64_MAX` and saturated; a sample
+in the unbounded bucket does not indicate overflow. The summary separately
+reports count overflow through `SampleSummarySnapshot::count_overflowed`.
 
 ### Miscellaneous
 
