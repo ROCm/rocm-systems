@@ -184,6 +184,9 @@ class ProxyServer(ThreadingHTTPServer):
     def take(self, token: str, size: int) -> str:
         """'' if the request may go, else the reason it may not."""
         with self.lock:
+            # A request checked before the token rotated must not reset the new round's count.
+            if token != self.current_token():
+                return "token"
             if token != self.round_token:
                 self.round_token, self.round_requests = token, 0
             if (
@@ -281,10 +284,13 @@ class Handler(BaseHTTPRequestHandler):
                 seen.add(low)
         why = self.server.take(token, len(body))
         if why:
-            return self._deny(429, why)
+            return self._deny(401 if why == "token" else 429, why)
         if not self.server.slots.acquire(timeout=120):
             return self._deny(429, "concurrency")
         try:
+            # The round may have ended while the request waited for a slot.
+            if self.server.current_token() != token:
+                return self._deny(401, "token")
             self._forward(parts.path + ("?beta=true" if query else ""), body)
         finally:
             self.server.slots.release()

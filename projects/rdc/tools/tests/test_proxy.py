@@ -218,6 +218,33 @@ def test_revoked_token_file_denies_everything(server):
     assert call(server, token="round-token-1")[0] == 401
 
 
+def test_a_stale_token_neither_passes_nor_resets_the_round_count(server, upstream):
+    assert [call(server)[0] for _ in range(2)] == [200, 200]
+    (server.state / "token").write_text("round-token-2")
+    assert call(server, token="round-token-2")[0] == 200
+    # A request checked against round 1's token before the rotation reaches take() now.
+    assert server.take("round-token-1", 10) == "token"
+    assert [call(server, token="round-token-2")[0] for _ in range(3)] == [200, 200, 429]
+    assert len(upstream.seen) == 5
+
+
+def test_a_request_whose_round_ends_while_it_waits_for_a_slot_is_refused(server, upstream):
+    for _ in range(proxy.MAX_CONCURRENT):
+        server.slots.acquire()
+    out = []
+    t = threading.Thread(target=lambda: out.append(call(server)[0]))
+    t.start()
+    deadline = time.monotonic() + 10
+    while server.stats["requests"] < 1 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    (server.state / "token").write_text("round-token-2")
+    server.slots.release()
+    t.join(20)
+    for _ in range(proxy.MAX_CONCURRENT - 1):
+        server.slots.release()
+    assert out == [401] and upstream.seen == []
+
+
 def test_chunked_and_oversized_request_bodies_are_refused(server, upstream):
     conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=20)
     conn.putrequest("POST", "/v1/messages")
