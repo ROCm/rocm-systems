@@ -30,7 +30,8 @@ int ncclPatEnable(struct ncclComm* comm) {
   return 1;
 }
 
-ncclResult_t ncclTuningPatModelInit(struct ncclComm* comm, int id, int enabled[NCCL_NUM_FUNCTIONS]) {
+ncclResult_t ncclTuningPatModelInit(struct ncclComm* comm, int id, int enabled[NCCL_NUM_FUNCTIONS],
+                                    struct ncclTuningModelState* /*internal*/) {
   ncclResult_t ret = ncclSuccess;
   if (ncclPatEnable(comm) == 0) {
     memset(enabled, 0, NCCL_NUM_FUNCTIONS * sizeof(int));
@@ -50,6 +51,10 @@ ncclResult_t ncclTuningPatModelInit(struct ncclComm* comm, int id, int enabled[N
       continue;
     }
     float busBw = std::min(comm->graphs[algo].bwInter, comm->graphs[algo].bwIntra) * comm->graphs[algo].nChannels;
+#if !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
+    // [RCCL] AMD compCaps (gfx11xx, gfx1250 -> 125) would match RUBIN_AND_LATER, so this check is NVIDIA-only.
+    if (RUBIN_AND_LATER(comm->minCompCap) && comm->isOneRPN) busBw *= 0.5f;
+#endif
     if (!comm->isOneRPN) {
       if (!ncclNvlsTransportEnabled(comm)) busBw = 0.0f;
       if (busBw > 0.0f) {
@@ -83,7 +88,8 @@ ncclResult_t ncclTuningPatModelInit(struct ncclComm* comm, int id, int enabled[N
   return ret;
 }
 
-ncclResult_t ncclTuningPatModelSim(struct ncclTuningInput_t* const inputs, struct ncclTuningResult_t* const tuning) {
+ncclResult_t ncclTuningPatModelSim(struct ncclTuningInput_t* const inputs, struct ncclTuningResult_t* const tuning,
+                                   struct ncclTuningModelState* /*internal*/) {
   ncclResult_t ret = ncclSuccess;
   if (inputs->func == ncclFuncReduceScatter && !inputs->comm->isOneRPN &&
       !ncclNvlsSupported(inputs->devRedOp, inputs->datatype)) {
@@ -101,7 +107,7 @@ ncclResult_t ncclTuningPatModelSim(struct ncclTuningInput_t* const inputs, struc
   }
   tuning->timeUs =
     ncclTuningGetTime(inputs, tuning->algo,
-                      &inputs->comm->tuningContext.generalLatencies[inputs->func][tuning->algo][tuning->proto],
-                      &inputs->comm->tuningContext.generalBandwidths[inputs->func][tuning->algo][tuning->proto]);
+                      inputs->comm->tuningContext.generalLatencies[inputs->func][tuning->algo][tuning->proto],
+                      inputs->comm->tuningContext.generalBandwidths[inputs->func][tuning->algo][tuning->proto]);
   return ret;
 }
