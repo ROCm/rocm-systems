@@ -45,6 +45,15 @@ generate_marker_packet_for_kernel(
     const tracing::external_correlation_id_map_t& external_correlation_ids,
     const rocprofiler_dispatch_id_t               dispatch_id);
 
+// Inline-interposition counterpart of the marker packet: the inline path cannot insert packets,
+// so it reports the kernel packet's index in the hardware ring directly.
+void
+notify_inline_dispatch(const hsa_queue_t*                            queue,
+                       uint64_t                                      write_index,
+                       context::correlation_id*                      correlation_id,
+                       const tracing::external_correlation_id_map_t& external_correlation_ids,
+                       rocprofiler_dispatch_id_t                     dispatch_id);
+
 void
 pc_sampling_service_start(context::pc_sampling_service* service);
 
