@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import time
 from pathlib import Path
 
@@ -280,6 +281,32 @@ def test_each_new_test_runs_on_its_own(tmp_path, monkeypatch):
     assert "FieldValues.A" in res["alone"]["log"] and "FieldValues.B" in res["alone"]["log"]
 
 
+def test_each_new_test_runs_with_only_its_readings_shifted(tmp_path, monkeypatch):
+    from conftest import REPO
+
+    calls = []
+    monkeypatch.setattr(runner.Runner, "_build_unit_tests", lambda self, rdc: (True, ""))
+
+    def fake_exec(self, argv, cwd, timeout=None, env=None, cap=0):
+        calls.append((argv[1:], (env or {}).get("DMESYNC_FAKE_SHIFT")))
+        name = argv[1].removeprefix("--gtest_filter=") if len(argv) > 1 else ""
+        return 0, f"[       OK ] {name} (1 ms)\n", False
+
+    monkeypatch.setattr(runner.Runner, "exec", fake_exec)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    r = runner.Runner(REPO, REPO, scratch)
+    res = r.unit_tests(
+        also_filter=["FieldValues.A", "FieldValues.B"],
+        shift={"FieldValues.A": ["X"], "FieldValues.B": ["Y", "Z"]},
+    )
+    assert calls[-2:] == [
+        (["--gtest_filter=FieldValues.A"], "X"),
+        (["--gtest_filter=FieldValues.B"], "Y,Z"),
+    ]
+    assert res["shifted"]["passed"] and "FieldValues.B" in res["shifted"]["log"]
+
+
 def test_answered_counts_successful_gateway_answers():
     before = {"status": {"200": 3, "502": 1, "started": 1}}
     assert driver.answered(before, {"status": {"200": 3, "502": 4, "started": 1}}) == 0
@@ -452,3 +479,12 @@ def test_a_run_that_starts_no_round_sets_no_skip_rule(tmp_path, monkeypatch):
     )
     assert (s["outcome"], s["rounds"]) == ("agent_failed", 0)
     assert any("round 1 not started" in n for n in s["notes"])
+
+
+@pytest.mark.skipif(shutil.which("c++filt") is None, reason="needs c++filt")
+def test_a_symbol_named_like_an_option_does_not_change_the_others(tmp_path):
+    from conftest import REPO
+
+    r = runner.Runner(REPO, REPO, tmp_path)
+    out = r._demangle(tmp_path, ["_ZN1a1bEv", "-p"])
+    assert out == {"_ZN1a1bEv": "a::b()", "-p": "-p"}
