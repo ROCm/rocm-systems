@@ -2069,7 +2069,7 @@ the remaining profiles.
   `N/A (AMPP is not supported on this ASIC/VBIOS)`.
 - `amd-smi set --ampp-activate` / `--ampp-configure` require root/`CAP_SYS_ADMIN`.
 - `--ampp-configure` may only target a slot listed in
-  `app_modes/config/writable_slot_mask`; use `amd-smi static --ampp` first to
+  `app_modes/config/writable_profile_mask`; use `amd-smi static --ampp` first to
   find writable profiles and their field names.
 
 ## Power Stabilization: HAWK insertion and Ramp Management

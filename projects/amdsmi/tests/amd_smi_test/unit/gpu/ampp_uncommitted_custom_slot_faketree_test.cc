@@ -11,13 +11,16 @@
 // genuine -EIO from an uncommitted slot can't be simulated with a regular
 // file in a fake tree -- that specific errno branch is covered directly,
 // without any filesystem I/O, by amd::smi::is_ampp_uncommitted_slot_errno()
-// (see rocm_smi_ampp.h). This file instead locks in the two structurally
-// simulable cases: a slot with real, readable field content, and a slot
-// with zero field files (the pre-existing "never configured" case), in
-// both cases independent of active_profile. See
+// (see rocm_smi_ampp.h). This file locks in the two structurally simulable
+// cases -- a slot with real, readable field content, and a slot with zero
+// field files (the pre-existing "never configured" case) -- plus a third
+// guard: an errno other than EIO (simulated here with chmod 0 -> EACCES)
+// must propagate as a real failure, not be swallowed as "never committed."
+// All three are independent of active_profile. See
 // ampp_node_scoped_field_faketree_test.cc for the fake-Device-tree
 // technique this mirrors.
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include <cstdio>
 #include <filesystem>
@@ -105,4 +108,21 @@ TEST(GpuUnit, AmppFakeTreeNeverConfiguredWritableSlotReturnsNoData) {
   EXPECT_EQ(rsmi_dev_ampp_fields_get(fake.dv_ind(), "profile_5", &num_fields, fields),
             RSMI_STATUS_NO_DATA);
   EXPECT_EQ(num_fields, 0u);
+}
+
+TEST(GpuUnit, AmppFakeTreeUnreadableFieldOnWritableSlotIsAHardFailureNotUncommitted) {
+  if (geteuid() == 0) {
+    GTEST_SKIP() << "chmod 0 has no effect on file permissions for root";
+  }
+  ScopedFakeAmppDevice fake;
+  WriteFile(fake.profile_5_dir() / "ppt0_limit", "1800 W");
+  chmod((fake.profile_5_dir() / "ppt0_limit").c_str(), 0);
+
+  // EACCES is not EIO -- is_ampp_uncommitted_slot_errno() must not treat it
+  // as "never committed," so probe_slot_configured() must propagate the
+  // real failure instead of silently reporting NO_DATA.
+  uint32_t num_fields = 1;
+  rsmi_ampp_field_t field{};
+  EXPECT_EQ(rsmi_dev_ampp_fields_get(fake.dv_ind(), "profile_5", &num_fields, &field),
+            RSMI_STATUS_PERMISSION);
 }

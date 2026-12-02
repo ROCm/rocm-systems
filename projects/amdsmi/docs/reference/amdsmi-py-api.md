@@ -6616,7 +6616,7 @@ Field | Description
 `name` | Driver-provided readable name if present and unique, else the `profile_N` directory name (e.g. `"profile_2"`)
 `index` | Slot index, as parsed from the `profile_N` dirname
 `is_active` | `True` if this is `app_modes/active_profile`
-`is_writable` | `True` if bit `index` is set in `config/writable_slot_mask`
+`is_writable` | `True` if bit `index` is set in `config/writable_profile_mask`
 `is_configured` | `False` for an empty, unconfigured custom slot
 
 Exceptions that can be thrown by `amdsmi_get_ampp_profiles` function:
@@ -6629,7 +6629,7 @@ Exceptions that can be thrown by `amdsmi_get_ampp_profiles` function:
 - `AMDSMI_STATUS_NOT_SUPPORTED` - The device has no `app_modes/` (AMPP not
   implemented on this ASIC)
 - `AMDSMI_STATUS_INVAL` - Invalid parameters
-- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_slot_mask` content is
+- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_profile_mask` content is
   malformed (missing `0x` prefix or unparsable)
 - `AMDSMI_STATUS_OUT_OF_RESOURCES` - The caller-supplied `profiles` buffer
   is smaller than the number of published profiles
@@ -6693,7 +6693,7 @@ Exceptions that can be thrown by `amdsmi_get_ampp_fields` function:
   custom slot
 - `AMDSMI_STATUS_INVAL` - `profile_name` does not match any published
   profile's name or `profile_N` directory name
-- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_slot_mask` content is
+- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_profile_mask` content is
   malformed (missing `0x` prefix or unparsable)
 - `AMDSMI_STATUS_OUT_OF_RESOURCES` - The caller-supplied `fields` buffer is
   smaller than the number of published fields for this profile
@@ -6795,12 +6795,12 @@ Exceptions that can be thrown by `amdsmi_configure_ampp_profile` function:
 #### Possible Library Exceptions
 
 - `AMDSMI_STATUS_NOT_SUPPORTED` - The device has no `app_modes/`, or the
-  profile is not listed in `config/writable_slot_mask`
+  profile is not listed in `config/writable_profile_mask`
 - `AMDSMI_STATUS_NO_PERM` - The caller lacks root/`CAP_SYS_ADMIN`
 - `AMDSMI_STATUS_INVAL` - `profile_name` does not match any published
   profile's name or `profile_N` directory name, `fields` contains a field
   name not recognized for this profile, or `fields` is `None`/empty
-- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_slot_mask` content is
+- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_profile_mask` content is
   malformed (missing `0x` prefix or unparsable)
 
 Example:

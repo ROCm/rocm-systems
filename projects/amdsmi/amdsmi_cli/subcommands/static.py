@@ -1666,28 +1666,29 @@ class StaticCommands:
         if self.logger.is_json_format():
             static_dict["nic"] = int(nic_id)
 
+        # --ampp and --power-stabilization are GPU-only and have no NIC
+        # equivalent -- this NIC has nothing to show for them, whether it
+        # was selected implicitly or via --nic, so skip it entirely rather
+        # than emitting an empty record.
+        gpu_only_flag_requested = (hasattr(args, "ampp") and getattr(args, "ampp")) or (
+            hasattr(args, "power_stabilization") and getattr(args, "power_stabilization")
+        )
+        info_filter = []
+        if hasattr(args, "asic") and getattr(args, "asic"):
+            info_filter.append("asic")
+        if hasattr(args, "bus") and getattr(args, "bus"):
+            info_filter.append("bus")
+        if hasattr(args, "driver") and getattr(args, "driver"):
+            info_filter.append("driver")
+        if hasattr(args, "numa") and getattr(args, "numa"):
+            info_filter.append("numa")
+        if len(info_filter) == 0 and gpu_only_flag_requested:
+            return
+
         if args.nic:
             try:
                 nic_info = amdsmi_interface.amdsmi_get_ainic_info(args.nic, True)
-                info_filter = []
-                if hasattr(args, "asic") and getattr(args, "asic"):
-                    info_filter.append("asic")
-                if hasattr(args, "bus") and getattr(args, "bus"):
-                    info_filter.append("bus")
-                if hasattr(args, "driver") and getattr(args, "driver"):
-                    info_filter.append("driver")
-                if hasattr(args, "numa") and getattr(args, "numa"):
-                    info_filter.append("numa")
-                # --ampp and --power-stabilization are GPU-only and have no
-                # NIC equivalent, so an empty info_filter here does not mean
-                # "no filter was requested" -- don't fall through to the
-                # dump-everything branch below in that case.
-                gpu_only_flag_requested = (hasattr(args, "ampp") and getattr(args, "ampp")) or (
-                    hasattr(args, "power_stabilization") and getattr(args, "power_stabilization")
-                )
-                if len(info_filter) == 0 and gpu_only_flag_requested:
-                    pass
-                elif len(info_filter) == 0 or len(info_filter) == 4:
+                if len(info_filter) == 0 or len(info_filter) == 4:
                     static_dict.update(nic_info)
                 else:
                     nic_info_filtered = {}
