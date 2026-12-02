@@ -5330,7 +5330,7 @@
         {
           "name": "UBR_MultiSegment_Hybrid_Collectives",
           "description": "Hybrid imported-host AllGather, AllReduce, and ReduceScatter. AllGather and ReduceScatter write the CPU tail. AllReduce reads the shared host tail: each host segment is its owner's value, added once per rank that maps it. Handle reuse, then the normal algorithm.",
-          "test_filter": "UBR_MultiSegment.DeepEP_HybridAllGather:UBR_MultiSegment.DeepEP_HybridAllReduce:UBR_MultiSegment.DeepEP_HybridReduceScatter"
+          "test_filter": "UBR_MultiSegment.DeepEP_HybridAllGather:UBR_MultiSegment.DeepEP_HybridAllReduce:UBR_MultiSegment.DeepEP_HybridReduceScatter:UBR_MultiSegment.DeepEP_HybridGinOnlyWindowRegistration"
         },
         {
           "name": "UBR_MultiSegment_Symmetric_Elastic_RmaRegistration",

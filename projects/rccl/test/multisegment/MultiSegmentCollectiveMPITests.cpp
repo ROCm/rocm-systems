@@ -384,6 +384,50 @@ TEST_F(UBR_MultiSegment, DeepEP_HybridAllReduce)
     runHybridWindowCollective("AllReduce");
 }
 
+// A GIN-only hybrid window maps no peer slots, but GIN still registers the
+// imported CPU segments, which only the owner's POSIX fd can back.
+TEST_F(UBR_MultiSegment, DeepEP_HybridGinOnlyWindowRegistration)
+{
+    if (!validateTestPrerequisites(
+            /*min_processes=*/8, /*max_processes=*/8,
+            /*require_power_of_two=*/kNoPowerOfTwoRequired,
+            /*min_nodes=*/2, /*max_nodes=*/2)) {
+        GTEST_SKIP() << "Requires 8 ranks across exactly 2 nodes";
+        return;
+    }
+    if (!isSymSysmemHandleReuseEnabled()) {
+        GTEST_SKIP() << "Requires NCCL_SYM_REUSE_SYSMEM_HANDLES=1";
+        return;
+    }
+    if (!isGinEnabled()) {
+        GTEST_SKIP() << "Requires GIN proxy (NCCL_GIN_TYPE=2)";
+        return;
+    }
+
+    ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
+    ASSERT_TRUE(isCuMemEnabled());
+    ASSERT_TRUE(isWinEnabled());
+    ASSERT_TRUE(isPerRankLoggingEnabled());
+
+    RCCLHybridVmmTests::HybridVmmBuffer hybrid;
+    std::string reason;
+    HYBRID_VMM_SKIP_OR_FAIL(createHybridVmmBuffer(8 * 1024 * 1024, 2 * 1024 * 1024, hybrid, reason), reason);
+    auto hybridCleanup = makeScopeGuard([&]() { RCCLHybridVmmTests::FreeHybridVmm(hybrid); });
+    ASSERT_GT(hybrid.localSize, 1);
+
+    ncclComm_t comm = getActiveCommunicator();
+    ncclWindow_t win = nullptr;
+    ASSERT_MPI_EQ(ncclSuccess, ncclCommWindowRegister(comm, hybrid.ptr, hybrid.totalSize, &win, NCCL_WIN_GIN_ONLY));
+    auto winCleanup = makeScopeGuard([&]() {
+        if (win) HIP_EXPECT(ncclCommWindowDeregister(comm, win));
+    });
+    ASSERT_MPI_NE(win, nullptr);
+
+    REGLogChecker checker = getLogChecker();
+    ASSERT_TRUE(checker.hasImportedHostOwnerFd())
+        << "Expected the imported CPU segments to register with their owner's fd";
+}
+
 TEST_F(UBR_MultiSegment, DeepEP_HybridSingleNodeReduceScatter)
 {
     runHybridWindowCollective("ReduceScatter", /*singleNode=*/true);
