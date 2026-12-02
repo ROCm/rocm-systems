@@ -22,7 +22,7 @@ hipFileStatsCreateContext(hipFileStatsContext_t **context, int targetPid)
         return hipFileStatsInvalidArgument;
     }
     try {
-        *context = reinterpret_cast<hipFileStatsContext_t *>(new StatsClient{targetPid});
+        *context = to_stats_context(new StatsClient{targetPid});
     }
     catch (const std::system_error &e) {
         *context = nullptr;
@@ -43,7 +43,7 @@ hipFileStatsCloseContext(hipFileStatsContext_t *context)
     if (!context) {
         return;
     }
-    delete reinterpret_cast<IStatsClient *>(context);
+    delete from_stats_context(context);
 }
 
 hipFileStatsError_t
@@ -52,7 +52,7 @@ hipFileStatsConnectToTargetProcess(hipFileStatsContext_t *context)
     if (!context) {
         return hipFileStatsInvalidArgument;
     }
-    IStatsClient *client{reinterpret_cast<IStatsClient *>(context)};
+    IStatsClient *client{from_stats_context(context)};
     if (!client->connectServer()) {
         return hipFileStatsTargetProcessNotAccessible;
     }
@@ -65,7 +65,7 @@ hipFileStatsPollTargetProcess(const hipFileStatsContext_t *context, bool block)
     if (!context) {
         return hipFileStatsInvalidArgument;
     }
-    const IStatsClient *client{reinterpret_cast<const IStatsClient *>(context)};
+    const IStatsClient *client{from_stats_context(context)};
     if (!client->pollProcess(block ? -1 : 0)) {
         return hipFileStatsTargetProcessNotAccessible;
     }
@@ -78,7 +78,7 @@ hipFileStatsGenerateReport(const hipFileStatsContext_t *context, int fd)
     if (!context || fd < 0) {
         return hipFileStatsInvalidArgument;
     }
-    const IStatsClient *client{reinterpret_cast<const IStatsClient *>(context)};
+    const IStatsClient *client{from_stats_context(context)};
     std::ostringstream  stream;
     if (!client->generateReport(stream)) {
         return hipFileStatsReportGenerationFailed;

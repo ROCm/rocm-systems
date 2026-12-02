@@ -69,3 +69,16 @@ target_sources(
         ${PROJECT_SOURCE_DIR}/rdc_libs/bootstrap/src/RdcLogger.cc
 )
 target_link_libraries(rdc_race_tests PRIVATE ${CMAKE_DL_LIBS})
+
+# RdcWatchTableImpl checks for a job and enters it as one step, and the cache
+# removes stopped jobs to make room while other threads read job stats.
+# Compiles the watch table, the cache manager and the logger with fakes for
+# what they call.
+target_sources(
+    rdc_race_tests
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_job_limits.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcWatchTableImpl.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcCacheManagerImpl.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/bootstrap/src/RdcLogger.cc
+)
