@@ -42,11 +42,13 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstring>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -56,7 +58,7 @@ namespace range_replay
 {
 namespace
 {
-using snapshot_t = kernel_replay::memory_snapshot::device_snapshot_t;
+using snapshot_t = kernel_replay::memory_snapshot::snapshot_t;
 
 // Queue used by the ring writer below. The interceptor's writer signature carries no user data, so
 // the target queue is passed through thread-local state for the duration of one submission.
@@ -182,27 +184,6 @@ elapsed_ms(phase_clock::duration elapsed)
 }
 }  // namespace
 
-std::vector<void*>
-tracked_pointers(hsa_agent_t agent)
-{
-    auto inventory = kernel_replay::memory_tracker::snap_inventory(agent);
-    auto out       = std::vector<void*>{};
-    out.reserve(inventory.size());
-    for(const auto& [ptr, size] : inventory)
-        out.emplace_back(ptr);
-    std::sort(out.begin(), out.end());
-    return out;
-}
-
-size_t
-snapshot_bytes(const snapshot_t& snapshot)
-{
-    auto total = size_t{0};
-    for(const auto& block : snapshot.blocks)
-        total += block.host_copy.size();
-    return total;
-}
-
 kernarg_placement_t
 plan_kernarg_layout(const std::vector<recorded_dispatch_t>& dispatches)
 {
@@ -236,11 +217,38 @@ build_pass_packets(const std::vector<recorded_dispatch_t>& dispatches)
 digest::region_digests_t
 snapshot_digests(const snapshot_t& snapshot)
 {
+    namespace memory_snapshot = kernel_replay::memory_snapshot;
+
+    // A region's copy can be stored in several pieces. Hash them in the order they sit in the
+    // region, so the digest does not depend on where the pieces were placed.
+    auto extents = std::vector<const memory_snapshot::snapshot_extent_t*>{};
+    extents.reserve(snapshot.extents.size());
+    for(const auto& extent : snapshot.extents)
+        extents.emplace_back(&extent);
+    std::sort(extents.begin(), extents.end(), [](const auto* lhs, const auto* rhs) {
+        return std::tie(lhs->region_index, lhs->region_offset) <
+               std::tie(rhs->region_index, rhs->region_offset);
+    });
+
+    auto hashes = std::vector<uint64_t>(snapshot.regions.size(), digest::hash_bytes(nullptr, 0));
+    for(const auto* extent : extents)
+    {
+        const auto& backing = snapshot.segments.at(extent->segment_index).backing;
+        if(backing.kind() != memory_snapshot::storage_kind::pinned_host) continue;
+        const auto* bytes = static_cast<const std::byte*>(backing.block().data);
+        auto&       hash  = hashes.at(extent->region_index);
+        hash              = digest::hash_bytes(bytes + extent->segment_offset, extent->size, hash);
+    }
+
+    // A region freed before the capture read it has no copy to hash.
     auto keyed = std::vector<std::pair<const void*, uint64_t>>{};
-    keyed.reserve(snapshot.blocks.size());
-    for(const auto& block : snapshot.blocks)
-        keyed.emplace_back(block.gpu_addr,
-                           digest::hash_bytes(block.host_copy.data(), block.host_copy.size()));
+    keyed.reserve(snapshot.regions.size());
+    for(size_t i = 0; i < snapshot.regions.size(); ++i)
+    {
+        const auto& region = snapshot.regions[i];
+        if(region.liveness == memory_snapshot::liveness_kind::retired) continue;
+        keyed.emplace_back(region.live_address, hashes[i]);
+    }
 
     std::sort(keyed.begin(), keyed.end(), [](const auto& lhs, const auto& rhs) {
         return lhs.first < rhs.first;
@@ -265,7 +273,6 @@ ensure_entry_snapshot(range_context_t&                      ctx,
                       const hsa::Queue&                     queue,
                       hsa_amd_queue_intercept_packet_writer writer)
 {
-    if(ctx.host.enabled) return;
     if(ctx.snapshot_taken || !ctx.record.eligible() || ctx.queue == nullptr) return;
     if(!ctx.plan.replay_requested) return;
 
@@ -315,7 +322,7 @@ ensure_entry_snapshot(range_context_t&                      ctx,
     ctx.snapshot_taken    = true;
     const auto snapped_at = phase_clock::now();
 
-    if(!ctx.snapshot.ok)
+    if(!ctx.snapshot.complete())
     {
         ROCP_WARNING << "range replay: snapshot capture failed (memory pressure or copy error); "
                         "this range will not be replayed";
@@ -324,15 +331,16 @@ ensure_entry_snapshot(range_context_t&                      ctx,
         return;
     }
 
-    ctx.snapshot_ptrs = tracked_pointers(ctx.hsa_agent);
+    ctx.snapshot_allocations =
+        kernel_replay::memory_tracker::snap_allocation_identity(ctx.hsa_agent);
 
     ROCP_INFO << fmt::format("range replay: range {} entry: drain {:.3f} ms, snapshot {:.3f} ms "
                              "({} bytes in {} regions)",
                              ctx.record.range_id(),
                              elapsed_ms(drained_at - entry_start),
                              elapsed_ms(snapped_at - drained_at),
-                             snapshot_bytes(ctx.snapshot),
-                             ctx.snapshot.blocks.size());
+                             ctx.snapshot.footprint_bytes(),
+                             ctx.snapshot.regions.size());
 }
 
 rocprofiler_range_replay_status_t
@@ -344,7 +352,7 @@ execute_range(range_context_t& ctx, uint64_t& divergence_count)
     if(!ctx.plan.replay_requested) return ROCPROFILER_RANGE_REPLAY_STATUS_NO_PASS_COUNT;
     if(ctx.record.dispatch_count() == 0 || ctx.queue == nullptr)
         return ROCPROFILER_RANGE_REPLAY_STATUS_NO_DISPATCH;
-    if(!ctx.snapshot_taken || !ctx.snapshot.ok)
+    if(!ctx.snapshot_taken || !ctx.snapshot.complete())
         return ROCPROFILER_RANGE_REPLAY_STATUS_SNAPSHOT_FAILED;
 
     const auto& queue = *ctx.queue;
@@ -364,15 +372,16 @@ execute_range(range_context_t& ctx, uint64_t& divergence_count)
     const auto drained_at = phase_clock::now();
 
     // Every region the entry snapshot covers must still be the same allocation, or restoring it
-    // would write into memory the application has since repurposed.
-    if(tracked_pointers(ctx.hsa_agent) != ctx.snapshot_ptrs)
+    // would write into memory the application has since repurposed. A freed address that was
+    // allocated again is repurposed memory, even at the same size.
+    if(!kernel_replay::memory_tracker::allocations_match(ctx.hsa_agent, ctx.snapshot_allocations))
         return ROCPROFILER_RANGE_REPLAY_STATUS_ALLOCATION_CHANGED_IN_RANGE;
 
     // The state the application must resume with, captured before the first pass overwrites it.
     const auto snap_start    = phase_clock::now();
     const auto exit_snapshot = kernel_replay::memory_snapshot::snap(ctx.hsa_agent);
     const auto snapped_at    = phase_clock::now();
-    if(!exit_snapshot.ok) return ROCPROFILER_RANGE_REPLAY_STATUS_SNAPSHOT_FAILED;
+    if(!exit_snapshot.complete()) return ROCPROFILER_RANGE_REPLAY_STATUS_SNAPSHOT_FAILED;
 
     auto staging = kernarg_staging{};
     if(!staging.reserve(queue, ctx.agent_id, ctx.record.dispatches()))
@@ -449,7 +458,7 @@ execute_range(range_context_t& ctx, uint64_t& divergence_count)
     if(divergence_check_enabled())
     {
         const auto post_snapshot = kernel_replay::memory_snapshot::snap(ctx.hsa_agent);
-        if(post_snapshot.ok)
+        if(post_snapshot.complete())
             divergence_count = digest::count_divergent(snapshot_digests(exit_snapshot),
                                                        snapshot_digests(post_snapshot));
     }
@@ -470,8 +479,8 @@ execute_range(range_context_t& ctx, uint64_t& divergence_count)
         dispatch_count,
         elapsed_ms(drained_at - window_start),
         elapsed_ms(snapped_at - snap_start),
-        snapshot_bytes(exit_snapshot),
-        exit_snapshot.blocks.size(),
+        exit_snapshot.footprint_bytes(),
+        exit_snapshot.regions.size(),
         elapsed_ms(staged_at - snapped_at),
         staging.capacity(),
         staging.origin(),
@@ -487,6 +496,5 @@ execute_range(range_context_t& ctx, uint64_t& divergence_count)
 
     return ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED;
 }
-
 }  // namespace range_replay
 }  // namespace rocprofiler

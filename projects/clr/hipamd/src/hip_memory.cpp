@@ -3220,6 +3220,15 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
     }
   }
 
+  // An asymmetric swap without SDMA support is decomposed into two ops: one extra op per such entry.
+  // sizesDst is non-zero only for swap entries (validated above).
+  size_t extraOps = 0;
+  if (sizesDst != nullptr && !stream.device().settings().sdma_asymmetric_swap_supported_) {
+    for (size_t i = 0; i < count; ++i) {
+      extraOps += (sizesDst[i] != 0 && sizesDst[i] != sizes[i]);
+    }
+  }
+
   // Classify copies by type and group them by the queue device that will execute each batch.
   std::vector<std::vector<amd::BatchCopyOp>> copy_ops_by_device(g_devices.size());
   std::vector<std::vector<amd::BatchWriteMemoryOp>> write_ops_by_device(g_devices.size());
@@ -3301,6 +3310,11 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
               (src_memory_type == hipMemoryTypeDevice && dst_memory_type == hipMemoryTypeHost)
                   ? srcMemories[i]->getUserData().deviceId
                   : dstMemories[i]->getUserData().deviceId;
+        }
+        // Size the vector once on first use: this device receives at most the remaining entries
+        // plus the extra op of each decomposed swap.
+        if (copy_ops_by_device[device_id].capacity() == 0) {
+          copy_ops_by_device[device_id].reserve((count - i) + extraOps);
         }
         if (sizeB > 0 && sizeB != sizes[i]
             && !stream.device().settings().sdma_asymmetric_swap_supported_) {
@@ -4711,6 +4725,28 @@ hipError_t hipArray3DGetDescriptor(HIP_ARRAY3D_DESCRIPTOR* pArrayDescriptor, hip
   HIP_RETURN(ihipArray3DGetDescriptor(pArrayDescriptor, array));
 }
 
+hipError_t hipArrayGetPlane(hipArray_t* pPlaneArray, hipArray_t hArray, unsigned int planeIdx) {
+  HIP_INIT_API(hipArrayGetPlane, pPlaneArray, hArray, planeIdx);
+  CHECK_STREAM_CAPTURE_SUPPORTED();
+
+  if (pPlaneArray == nullptr) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+
+  {
+    amd::ScopedLock lock(hipArraySetLock);
+    if (hip::hipArraySet.find(hArray) == hip::hipArraySet.end()) {
+      HIP_RETURN(hipErrorInvalidHandle);
+    }
+  }
+
+  *pPlaneArray = nullptr;
+
+  ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM,
+          "HIP does not implement multiplanar arrays, so no array has planes to return");
+  HIP_RETURN(hipErrorNotSupported);
+}
+
 hipError_t hipMemcpyParam2DAsync(const hip_Memcpy2D* pCopy, hipStream_t stream) {
   HIP_INIT_API(hipMemcpyParam2DAsync, pCopy);
   STREAM_CAPTURE(hipMemcpyParam2DAsync, stream, pCopy);
@@ -5139,6 +5175,53 @@ hipError_t ihipMipmappedArrayGetMemoryRequirements(hipArrayMemoryRequirements* m
   return hipSuccess;
 }
 
+hipError_t ihipArrayGetMemoryRequirements(hipArrayMemoryRequirements* memoryRequirements,
+                                          hipArray_t array, hipDevice_t device) {
+  if (memoryRequirements == nullptr) {
+    return hipErrorInvalidValue;
+  }
+  if (array == nullptr) {
+    return hipErrorInvalidHandle;
+  }
+  {
+    amd::ScopedLock lock(hipArraySetLock);
+    if (hip::hipArraySet.find(array) == hip::hipArraySet.end()) {
+      return hipErrorInvalidHandle;
+    }
+  }
+  if (device < 0 || static_cast<size_t>(device) >= g_devices.size()) {
+    return hipErrorInvalidDevice;
+  }
+
+  cl_mem cl_mem_obj = reinterpret_cast<cl_mem>(array->data);
+  if (is_valid(cl_mem_obj) == false) {
+    return hipErrorInvalidValue;
+  }
+
+  amd::Image* image = as_amd(cl_mem_obj)->asImage();
+  if (image == nullptr) {
+    return hipErrorInvalidValue;
+  }
+  // A view, such as a mipmap level array, owns no memory of its own. As in CUDA, its requirements
+  // must be queried on the mipmapped array it belongs to.
+  if (image->parent() != nullptr) {
+    return hipErrorInvalidValue;
+  }
+
+  // The values are per device; read them from the device the array was created on.
+  amd::Device* amd_device = g_devices[image->getUserData().deviceId]->devices()[0];
+  device::Memory* device_memory = image->getDeviceMemory(*amd_device, false);
+  size_t size = 0;
+  size_t alignment = 0;
+  if (device_memory == nullptr || !device_memory->getImageMemoryRequirements(&size, &alignment)) {
+    return hipErrorNotSupported;
+  }
+
+  memoryRequirements->size = size;
+  memoryRequirements->alignment = alignment;
+  return hipSuccess;
+}
+
 hipError_t hipMipmappedArrayCreate(hipMipmappedArray_t* mipmapped_array_pptr,
                                    HIP_ARRAY3D_DESCRIPTOR* mipmapped_array_desc_ptr,
                                    unsigned int num_mipmap_levels) {
@@ -5168,6 +5251,34 @@ hipError_t hipMipmappedArrayGetMemoryRequirements(hipArrayMemoryRequirements* me
                                                   hipDevice_t device) {
   HIP_INIT_API(hipMipmappedArrayGetMemoryRequirements, memoryRequirements, mipmap, device);
   HIP_RETURN(ihipMipmappedArrayGetMemoryRequirements(memoryRequirements, mipmap, device));
+}
+
+hipError_t hipArrayGetSparseProperties(hipArraySparseProperties* sparseProperties,
+                                       hipArray_t array) {
+  HIP_INIT_API(hipArrayGetSparseProperties, sparseProperties, array);
+
+  if (sparseProperties == nullptr) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+
+  {
+    amd::ScopedLock lock(hipArraySetLock);
+    if (hip::hipArraySet.find(array) == hip::hipArraySet.end()) {
+      HIP_RETURN(hipErrorInvalidHandle);
+    }
+  }
+
+  *sparseProperties = {};
+
+  amd::Device* device = hip::getCurrentDevice()->devices()[0];
+  LogPrintfError("Sparse arrays not supported on the device %s", device->info().name_);
+  HIP_RETURN(hipErrorNotSupported);
+}
+
+hipError_t hipArrayGetMemoryRequirements(hipArrayMemoryRequirements* memoryRequirements,
+                                         hipArray_t array, hipDevice_t device) {
+  HIP_INIT_API(hipArrayGetMemoryRequirements, memoryRequirements, array, device);
+  HIP_RETURN(ihipArrayGetMemoryRequirements(memoryRequirements, array, device));
 }
 
 hipError_t hipMallocMipmappedArray(hipMipmappedArray_t* mipmappedArray,

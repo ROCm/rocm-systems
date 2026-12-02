@@ -189,10 +189,10 @@ rather than only around a submit, because the dispatches that must honor it are 
 ## Cost
 
 Per range, host replay pays one fence of every compute queue and one snapshot of all tracked device
-memory on every GPU agent (held in host memory until CLOSE). Per extra pass it pays one fence and one
-restore of that snapshot, plus a `memcpy` of each registered host region. The passes themselves run
-at the application's own speed. Size ranges so the snapshot is small relative to the range's
-runtime, just as for packet replay. See [Performance](range_replay_performance.md).
+memory on every GPU agent (held in pinned host memory until CLOSE). Per extra pass it pays one fence
+and one restore of that snapshot, plus a `memcpy` of each registered host region. The passes
+themselves run at the application's own speed. Size ranges so the snapshot is small relative to the
+range's runtime, just as for packet replay. See [Performance](range_replay_performance.md).
 
 ## Tests
 

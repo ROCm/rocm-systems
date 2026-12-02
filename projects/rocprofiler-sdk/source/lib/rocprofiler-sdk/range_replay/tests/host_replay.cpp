@@ -570,7 +570,14 @@ TEST(range_replay_host, allocation_change_after_initial_checks_declines_before_a
             map[item.first] = mt::alloc_info_t{sizeof(int), state.hsa_agent, 1};
         });
         state.tracked = mt::snap_allocation_identity(state.hsa_agent);
-        state.snapshot.blocks.push_back({item.first, std::vector<char>(sizeof(int), 0), true});
+        // A complete snapshot with no storage behind it: a restore that started would fail its
+        // copy.
+        namespace ms          = ::rocprofiler::kernel_replay::memory_snapshot;
+        state.snapshot.status = ms::capture_status::complete;
+        state.snapshot.regions.push_back(
+            ms::snapshot_region_t{sizeof(int), item.first, ms::liveness_kind::tracked_allocation});
+        state.snapshot.segments.emplace_back();
+        state.snapshot.extents.push_back(ms::snapshot_extent_t{sizeof(int), 0, 0, 0, 0});
         ctx.host.agents.emplace_back(std::move(state));
         ctx.host.regions.emplace_back(range_replay::host::capture_region(item.first, sizeof(int)));
     }
