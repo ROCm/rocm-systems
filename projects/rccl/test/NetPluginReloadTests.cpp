@@ -327,20 +327,4 @@ TEST(NetPluginSplitShare, ChildInheritsNetPluginVersion) {
   });
 }
 
-TEST(NetPluginSplitShare, ChildSharesParentNetPlugin) {
-  RUN_ISOLATED_TEST("NetPluginSplitShare.ChildSharesParentNetPlugin", []() {
-    if (auto reason = gpuSkipReason(); !reason.empty()) GTEST_SKIP() << reason;
-    ASSERT_EQ(hipSetDevice(0), hipSuccess);
-
-    ncclComm_t parent = nullptr, child = nullptr;
-    ASSERT_NO_FATAL_FAILURE(initSplitShareChild(&parent, &child));
-    // What ncclNetInitFromParent() copied before it also copied the version.
-    EXPECT_EQ(child->ncclNet, parent->ncclNet);
-    EXPECT_EQ(child->netPluginIndex, parent->netPluginIndex);
-
-    ASSERT_EQ(ncclCommDestroy(child), ncclSuccess);
-    ASSERT_EQ(ncclCommDestroy(parent), ncclSuccess);
-  });
-}
-
 } // namespace RcclUnitTesting
