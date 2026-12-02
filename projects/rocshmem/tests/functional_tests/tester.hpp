@@ -250,7 +250,19 @@
   X(TilePutWave4DStrided,           205)  \
   X(TileGetWave4DStrided,           206)  \
   X(HostPutmemSignal,               207)  \
-  X(HostPutmemSignalAdd,            208)
+  X(HostPutmemSignalAdd,            208)  \
+  X(TileSdmaPut2D,                  209)  \
+  X(TileSdmaGet2D,                  210)  \
+  X(TileSdmaPutWave2D,              211)  \
+  X(TileSdmaGetWave2D,              212)  \
+  X(TileSdmaPutWG2D,                213)  \
+  X(TileSdmaGetWG2D,                214)  \
+  X(TileSdmaShapesPut,              215)  \
+  X(TileSdmaShapesGet,              216)  \
+  X(TileSdmaShapesPutWave,          217)  \
+  X(TileSdmaShapesGetWave,          218)  \
+  X(TileSdmaShapesPutWG,            219)  \
+  X(TileSdmaShapesGetWG,            220)
 
 #define _ROCSHMEM_ENUM_ENTRY(name, val) name##TestType = val,
 enum TestType {

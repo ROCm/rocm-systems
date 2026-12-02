@@ -36,10 +36,12 @@
 #include "mpi_instance.hpp"
 #include "memory/std_allocator.hpp"
 #include "util.hpp"
+#include "assembly.hpp"
 #include "bootstrap/bootstrap.hpp"
 #include "atomic.hpp"
 #include "sdma_policy.hpp"
 #include "lds_stage_policy.hpp"
+#include "tile_memcpy_device.hpp"
 
 namespace rocshmem {
 
@@ -278,6 +280,13 @@ class IpcOnImpl {
     memcpy_wave_lds_stage<Kind>(dst, src, size);
   }
 
+  // Copies a tile whose remote side is already translated into the view. The caller still
+  // quiets afterwards to complete CU stores.
+  template <MemcpyKind Kind, TileScope Scope>
+  __device__ void ipcTileCopy(const TileView &view, [[maybe_unused]] int local_pe) {
+    tile_memcpy_view<Kind, Scope>(view);
+  }
+
   template <atomic::memory_scope scope = atomic::memory_scope::system,
             atomic::memory_order order = atomic::memory_order::release>
   __device__ __forceinline__ void ipcFence() {
@@ -461,6 +470,73 @@ class IpcSdmaImpl : public IpcOnImpl {
     memcpy_wave_lds_stage<Kind>(dst, src, size);
   }
 
+  __device__ static uint64_t sdmaTileBytes(const TileView &view) {
+    uint64_t bytes = view.element_size;
+    for (int d = 0; d < view.ndim; d++) bytes *= view.ext[d];
+    return bytes;
+  }
+
+  // Queue to copy the tile on, with its plan, or nullptr for the CU path: tile SDMA is disabled,
+  // the tile is under the threshold, or it does not map onto SDMA packets. The threshold is per
+  // participating thread, since the CU copy it competes with scales with the thread count.
+  __device__ sdma_anvil::SdmaQueueDeviceHandle *sdmaTilePlan(const TileView &view, int local_pe,
+                                                              uint32_t threads,
+                                                              sdma_anvil::TilePlan *plan) {
+    const size_t threshold = constmem.ipc_sdma_tile_threshold;
+    if (threshold == SDMA_THRESHOLD_DISABLED || sdmaTileBytes(view) / threads < threshold) {
+      return nullptr;
+    }
+    uint64_t ext[TileView::MAX_NDIM];
+    uint64_t src_s[TileView::MAX_NDIM];
+    uint64_t dst_s[TileView::MAX_NDIM];
+    for (int d = 0; d < view.ndim; d++) {
+      ext[d] = view.ext[d];
+      src_s[d] = view.src_s[d];
+      dst_s[d] = view.dst_s[d];
+    }
+    if (!sdma_anvil::planTile(reinterpret_cast<uintptr_t>(view.dst_base),
+                              reinterpret_cast<uintptr_t>(view.src_base), ext, src_s, dst_s,
+                              view.ndim, view.element_size, plan)) {
+      return nullptr;
+    }
+    return sdmaImpl_.sdmaQueue(local_pe);
+  }
+
+  // Every thread of the scope computes the same plan, so all agree on the path without
+  // communicating; one of them submits and waits.
+  template <MemcpyKind Kind, TileScope Scope>
+  __device__ void ipcTileCopy(const TileView &view, int local_pe) {
+    uint32_t threads = 1;
+    if constexpr (Scope == TileScope::Wave) threads = WF_SIZE;
+    if constexpr (Scope == TileScope::Wg) threads = get_flat_block_size();
+    sdma_anvil::TilePlan plan;
+    sdma_anvil::SdmaQueueDeviceHandle *handle = sdmaTilePlan(view, local_pe, threads, &plan);
+    if (handle == nullptr) {
+      IpcOnImpl::ipcTileCopy<Kind, Scope>(view, local_pe);
+      return;
+    }
+    // The engine reads the source from memory, so the release must write back L2. A device-scope
+    // release costs an L2 writeback per wave; for a workgroup, each wave instead waits for its
+    // stores to reach L2 and the leader writes L2 back once for all of them.
+    if constexpr (Scope == TileScope::Wg) {
+      wait_on_vmem_stores(0);
+      __syncthreads();
+      if (is_thread_zero_in_block()) {
+        atomic::threadfence<atomic::memory_scope::device, atomic::memory_order::release>();
+        sdmaImpl_.sdmaTileCopy(handle, plan);
+      }
+      __syncthreads();
+    } else {
+      atomic::threadfence<atomic::memory_scope::device, atomic::memory_order::release>();
+      if (Scope == TileScope::Lane || is_thread_zero_in_wave()) {
+        sdmaImpl_.sdmaTileCopy(handle, plan);
+      }
+    }
+    // SDMA wrote dst to GL2, bypassing L1; the acquire must follow the leader's drain.
+    if constexpr (!is_put(Kind))
+      atomic::threadfence<atomic::memory_scope::device, atomic::memory_order::acquire>();
+  }
+
   template <atomic::memory_scope scope = atomic::memory_scope::system,
             atomic::memory_order order = atomic::memory_order::release>
   __device__ __forceinline__ void ipcFence() {
@@ -575,6 +651,10 @@ class IpcOffImpl {
   template <MemcpyKind Kind = MemcpyKind::Put>
   __device__ void ipcCopy_wave([[maybe_unused]] void *dst, [[maybe_unused]] void *src,
                                [[maybe_unused]] size_t size, [[maybe_unused]] int local_pe) {}
+
+  template <MemcpyKind Kind, TileScope Scope>
+  __device__ void ipcTileCopy([[maybe_unused]] const TileView &view,
+                              [[maybe_unused]] int local_pe) {}
 
   __device__ void ipcQuiet() {}
 

@@ -46,6 +46,8 @@ struct constmem_t {
   size_t lds_stage_put_threshold;  // put transfers smaller than this skip the LDS-staged path
   size_t lds_stage_get_threshold;  // get transfers smaller than this skip the LDS-staged path
   size_t ipc_sdma_threshold;  // SDMA_THRESHOLD_DISABLED = SDMA disabled
+  size_t ipc_sdma_tile_threshold;  // tile bytes per participating thread;
+                                   // SDMA_THRESHOLD_DISABLED = tiles never use SDMA
   uintptr_t heap_base;  // Local symmetric heap base
   size_t heap_size;     // Local symmetric heap size in bytes
 } __attribute__ ((aligned (16)));

@@ -44,8 +44,13 @@ void init_constant_memory(void) {
   const SdmaImpl &sdma = backend->ipcImpl.sdmaImpl_;
   constmem_values.ipc_sdma_threshold =
       sdma.sdmaEnabled ? sdma.sdmaThreshold : SDMA_THRESHOLD_DISABLED;
+  constmem_values.ipc_sdma_tile_threshold =
+      (sdma.sdmaEnabled && envvar::sdma::tile_enabled)
+          ? static_cast<size_t>(envvar::sdma::tile_threshold)
+          : SDMA_THRESHOLD_DISABLED;
 #else
   constmem_values.ipc_sdma_threshold = SDMA_THRESHOLD_DISABLED;
+  constmem_values.ipc_sdma_tile_threshold = SDMA_THRESHOLD_DISABLED;
 #endif
 
   constmem_values.heap_base =

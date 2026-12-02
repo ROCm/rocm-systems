@@ -235,6 +235,10 @@ namespace envvar {
     const var<bool> spread_channels("SPREAD_CHANNELS",
         "Apply wf_id round-robin channel offset for all contexts (default: only for default ctx)",
         false);
+    const var<bool> tile_enabled("TILE_ENABLED",
+        "Use SDMA sub-window copies for IPC tile put/get when SDMA is enabled", true);
+    const var<size_t> tile_threshold("TILE_THRESHOLD",
+        "Minimum IPC tile put/get payload per participating thread, in bytes, to use SDMA", 1024);
   }  // namespace sdma
 
   namespace lds_stage {

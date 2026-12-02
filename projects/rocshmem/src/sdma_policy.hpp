@@ -92,12 +92,16 @@ class SdmaImpl {
   //   effective_channel = (sdmaChannel + wf_id) % numChannels.
   //   When all WGs share one context, the offset spreads N*W wavefronts across
   //   W channels, reducing per-channel CAS contention from N*W to N.
+  __device__ __forceinline__ int sdmaSlot(int local_pe) const {
+    int effective_channel = (sdmaChannel +
+        sdmaChannelStride * (get_flat_block_id() / WF_SIZE)) % numChannels;
+    return local_pe * numChannels + effective_channel;
+  }
+
   template <MemcpyKind Kind = MemcpyKind::Put>
   __device__ sdma_anvil::SdmaQueueDeviceHandle* sdmaCopy(void* dst, void* src,
                                                     size_t size, int local_pe) {
-    int effective_channel = (sdmaChannel +
-        sdmaChannelStride * (get_flat_block_id() / WF_SIZE)) % numChannels;
-    int idx = local_pe * numChannels + effective_channel;
+    int idx = sdmaSlot(local_pe);
     sdma_anvil::SdmaQueueDeviceHandle* handle = deviceHandles_d[idx];
     if (handle != nullptr) {
       // Flush GL0/GL1 → GL2 before submitting the SDMA descriptor.
@@ -118,6 +122,20 @@ class SdmaImpl {
       }
     }
     return handle;
+  }
+
+  // Queue the calling wavefront uses for copies to local_pe; nullptr when SDMA was dropped.
+  __device__ __forceinline__ sdma_anvil::SdmaQueueDeviceHandle* sdmaQueue(int local_pe) const {
+    return deviceHandles_d[sdmaSlot(local_pe)];
+  }
+
+  // Submits a planned tile copy on `handle` and waits for it. Waiting on the tile's own end index
+  // rather than quietAll keeps later submissions from other wavefronts out of the wait. The caller
+  // must have released the source to device scope; no dirty bit is set since the copy is drained.
+  __device__ void sdmaTileCopy(sdma_anvil::SdmaQueueDeviceHandle* handle,
+                               const sdma_anvil::TilePlan& plan) {
+    if (plan.num_packets == 0) return;
+    handle->flushTo(sdma_anvil::putTile(*handle, plan));
   }
 
   // Dirty bits that copies to local_pe can have set.

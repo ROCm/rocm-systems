@@ -355,17 +355,10 @@ __device__ inline bool tile_memcpy_runs(const TileView& view, int worker_id,
 }
 
 // On-node tile put/get via memcpy. Quiet remains the caller's responsibility.
-// Put: dst_data is the remote symmetric pointer; src_data is local.
-// Get: dst_data is local; src_data is the remote symmetric pointer.
+// Put: view.dst_base is the remote symmetric pointer; view.src_base is local.
+// Get: view.dst_base is local; view.src_base is the remote symmetric pointer.
 template <MemcpyKind Kind, TileScope Scope>
-__device__ inline void tile_memcpy_rma(
-    void* dst_data, const void* src_data, const size_t* dst_strides,
-    const size_t* src_strides, const size_t* start_coord,
-    const size_t* boundary, int ndim, size_t element_size) {
-  const TileView view =
-      tile_make_view(dst_data, src_data, dst_strides, src_strides, start_coord,
-                     boundary, ndim, element_size);
-
+__device__ inline void tile_memcpy_view(const TileView& view) {
   int worker_id{0};
   int worker_count{1};
   tile_scope_workers<Scope>(&worker_id, &worker_count);
@@ -447,6 +440,16 @@ __device__ inline void tile_memcpy_rma(
       }
     }
   }
+}
+
+template <MemcpyKind Kind, TileScope Scope>
+__device__ inline void tile_memcpy_rma(
+    void* dst_data, const void* src_data, const size_t* dst_strides,
+    const size_t* src_strides, const size_t* start_coord,
+    const size_t* boundary, int ndim, size_t element_size) {
+  tile_memcpy_view<Kind, Scope>(
+      tile_make_view(dst_data, src_data, dst_strides, src_strides, start_coord,
+                     boundary, ndim, element_size));
 }
 
 }  // namespace rocshmem

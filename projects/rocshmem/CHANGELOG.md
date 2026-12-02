@@ -7,6 +7,14 @@
 
 ### Added
 * Extended the tile API to support **3D and 4D tensors** (in addition to the existing 1D and 2D support) for both the IPC and GDA backends. The `TileView` internal structure now uses fixed-size arrays of `MAX_NDIM=4`, `tile_make_view` uses a generic loop over all dimensions, and `tile_memcpy_rma` includes an N-dimensional strided copy path. The `ndim > 2` guards in the IPC and GDA RMA and reduction operations have been relaxed to `ndim > TileView::MAX_NDIM`. The GDA lane-level `tile_put`/`tile_get` and the `tile_put_gda_workers`/`tile_get_gda_workers` helpers include N-dimensional element-by-element and contiguous paths for ranks 3 and 4.
+* Added SDMA copies for IPC tile put/get (`rocshmem_tile_put`/`get` and their `_wave` and `_wg`
+  variants) in `USE_SDMA` builds. A tile is mapped onto the engine's multi-dimensional linear
+  sub-window copy packets (one packet covers up to three dimensions, split at the packet field
+  limits), or onto linear copy packets when it is contiguous. Tiles the packets cannot express
+  fall back to the load/store copy. Controlled by `ROCSHMEM_SDMA_TILE_ENABLED` and
+  `ROCSHMEM_SDMA_TILE_THRESHOLD` (bytes per participating thread, default 1024). New
+  `tile_sdma_*` functional tests and `scripts/functional_tests/tile_sdma_compare.sh` compare the
+  two paths.
 * Added standalone signal APIs:
     * `rocshmem_signal_add_on_stream` and `rocshmem_signal_set_on_stream`
 * Added Anvil SDMA queues for a peer on another host, reached through its fabric-mapped memory
