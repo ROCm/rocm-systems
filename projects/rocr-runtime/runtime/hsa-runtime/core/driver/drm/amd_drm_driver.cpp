@@ -20,16 +20,6 @@
 #include "core/inc/amd_gpu_agent.h"
 #include "core/inc/exceptions.h"
 
-// TODO(AILIROCR-565): temporary fallback. Remove once the vendored
-// hsakmt/drm/amdgpu_drm.h is synced to the UKI kernel, which defines this
-// opcode (VM op 3, "xnack control"). The #ifndef makes this a no-op once the
-// synced header provides it. NOTE: the current vendored header uses VM op 3 for
-// AMDGPU_VM_OP_GL2_PERSISTING_L2_CACHE -- the op-3 collision is tracked
-// separately for kernel/header reconciliation.
-#ifndef AMDGPU_VM_OP_STALLING_FAULT
-#define AMDGPU_VM_OP_STALLING_FAULT 3
-#endif
-
 namespace rocr {
 namespace AMD {
 
@@ -123,7 +113,12 @@ int DrmCwsrSetL2Trap(amdgpu_device_handle dev, uint64_t tba_va, uint32_t tba_sz,
 // before any queue is created on the VM. Returns 0 on success, or -1 with errno
 // set (drmIoctl semantics).
 int DrmVmSetStallingFault(amdgpu_device_handle dev) {
-  if (dev == nullptr) return -EINVAL;
+  // Match the documented drmIoctl contract (return -1 with errno set), so the
+  // caller's errno read is meaningful on this path rather than stale.
+  if (dev == nullptr) {
+    errno = EINVAL;
+    return -1;
+  }
   union drm_amdgpu_vm args;
   memset(&args, 0, sizeof(args));
   args.in.op = AMDGPU_VM_OP_STALLING_FAULT;
@@ -653,16 +648,21 @@ hsa_status_t DrmDriver::SetTrapHandler(uint32_t node_id, const void* base, uint6
 }
 
 hsa_status_t DrmDriver::BindXnackMode(uint32_t node_id) const {
-  // Decide the XNACK mode from the user's flag, mirroring KfdDriver::BindXnackMode()
-  // so the DRM path owns its decision rather than depending on the KFD path having
-  // set Runtime::XnackEnabled(). The kernel VM op is an enable-only latch: XNACK- is
-  // the GPUVM default and there is no per-VM query or disable op, so STALLING_FAULT
-  // is issued only when the user requested a non-disabled mode. An unset preference
-  // (XNACK_UNCHANGED) leaves the default XNACK-.
-  const HSAint32 mode = core::Runtime::runtime_singleton_->flag().xnack();
-  const bool enable = (mode != Flag::XNACK_REQUEST::XNACK_UNCHANGED) &&
-                      (mode != Flag::XNACK_DISABLE);
-  if (!enable) return HSA_STATUS_SUCCESS;
+  // Honor the single XNACK oracle. Runtime::XnackEnabled() is the resolved mode --
+  // determined (query-based) by KfdDriver::BindXnackMode() during Init(), before any
+  // agent is constructed -- that fixes each agent's advertised ISA target-id
+  // (xnack+/xnack-) and that the code-object loader and the hsa_amd_svm_* entry
+  // points both rely on. The DRM/UKI latch must enforce exactly that state so the
+  // GPUVM matches the advertised target-id; deciding independently from the raw
+  // HSA_XNACK preference here would desync them (e.g. XNACK_UNCHANGED resolving to
+  // xnack+ via the device query while the VM is never latched). The kernel VM op is
+  // an enable-only latch, so there is nothing to issue when XNACK is disabled.
+  //
+  // This consumes XnackEnabled() rather than setting it, which is correct in today's
+  // KFD-present hybrid (KFD resolves and records it before agents exist). When KFD is
+  // removed, the DRM path must resolve the real mode and set XnackEnabled() itself
+  // before agents are built -- tracked as a follow-up.
+  if (!core::Runtime::runtime_singleton_->XnackEnabled()) return HSA_STATUS_SUCCESS;
 
   core::Agent* agent = core::Runtime::runtime_singleton_->agent_by_nodeid(node_id);
   if (agent == nullptr || agent->device_type() != core::Agent::kAmdGpuDevice) {
@@ -673,10 +673,19 @@ hsa_status_t DrmDriver::BindXnackMode(uint32_t node_id) const {
 
   if (DrmVmSetStallingFault(dev) == 0) return HSA_STATUS_SUCCESS;
 
-  // Non-fatal: a kernel that lacks the opcode (older UKI/dev kernel) leaves the
-  // VM in default XNACK-. Surface it once and continue rather than failing agent
-  // init -- XNACK selection is a best-effort, kernel-dependent feature.
+  // Classify the failure the way the sibling DrmDriver::SetTrapHandler does: a kernel
+  // that lacks the STALLING_FAULT opcode reports it as unavailable (EOPNOTSUPP),
+  // which is benign -- the GPUVM stays in default XNACK- and we continue rather than
+  // failing agent init. Any other errno is a real failure and is surfaced. XNACK
+  // selection stays best-effort at the call site, but the degraded case is now
+  // distinguishable in the log instead of collapsed into one status.
   const int err = errno;
+  if (err == EOPNOTSUPP) {
+    debug_print("DrmDriver::BindXnackMode: STALLING_FAULT opcode unavailable "
+                "(EOPNOTSUPP) on node %u; GPUVM stays in default XNACK-\n",
+                node_id);
+    return HSA_STATUS_SUCCESS;
+  }
   debug_print("DrmDriver::BindXnackMode: DRM_IOCTL_AMDGPU_VM STALLING_FAULT on node %u "
               "failed (errno %d); GPUVM stays in default XNACK- mode\n",
               node_id, err);

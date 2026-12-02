@@ -3704,13 +3704,15 @@ void GpuAgent::BindTrapHandler() {
 }
 
 void GpuAgent::BindXnack() {
-  // The driver decides and applies the XNACK mode: DrmDriver::BindXnackMode() reads
-  // the user's XNACK flag and, when enabled, issues the per-GPUVM STALLING_FAULT
-  // latch on this node's render VM -- which is why this runs per-agent, after the
-  // render fd exists and before any queue is created. On the KFD path the driver
-  // call is a no-op (KFD selected XNACK globally in its own BindXnackMode()).
+  // Apply the XNACK mode on the DRM/UKI path: DrmDriver::BindXnackMode() enforces
+  // Runtime::XnackEnabled() (the single oracle that also fixed this agent's ISA
+  // target-id) by issuing the per-GPUVM STALLING_FAULT latch when XNACK is enabled
+  // -- which is why this runs per-agent, after the render fd exists and before any
+  // queue is created. On the KFD path the driver call is a no-op (KFD selected XNACK
+  // globally in its own BindXnackMode()).
   // Best-effort: a failure (e.g. a kernel without the opcode) leaves the GPUVM in
-  // default XNACK- and is already logged by the driver; do not fail agent init.
+  // default XNACK- and is already classified/logged by the driver; do not fail
+  // agent init.
   driver().BindXnackMode(node_id());
 }
 
