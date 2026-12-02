@@ -273,7 +273,7 @@ int HevcVideoParser::SendPicForDecode() {
     dec_pic_params_.pic_width = sps_ptr->pic_width_in_luma_samples;
     dec_pic_params_.pic_height = sps_ptr->pic_height_in_luma_samples;
     dec_pic_params_.curr_pic_idx = curr_pic_info_.dec_buf_idx;
-    dec_pic_params_.field_pic_flag = sps_ptr->profile_tier_level.general_interlaced_source_flag;
+    dec_pic_params_.field_pic_flag = 0; // For now. Need to parse VUI/SEI pic_timing()
     dec_pic_params_.bottom_field_flag = 0; // For now. Need to parse VUI/SEI pic_timing()
     dec_pic_params_.second_field = 0; // For now. Need to parse VUI/SEI pic_timing()
 

@@ -4,6 +4,7 @@
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device.h"
 #include "rocjitsu/isa/isa_family.h"
 
+#include "rocjitsu/stats/statistics.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/hsa_clock.h"
 #include "rocjitsu/vm/amdgpu/pci/graphics_block_model.h"
@@ -1504,6 +1505,8 @@ void GpuPciDevice::close_doorbell_admission_for_reset() {
   if (doorbell_reset_epoch_ == 0) {
     ++doorbell_reset_epoch_;
   }
+  if ((!doorbell_inbox_.empty() || !doorbell_retry_inbox_.empty()) && soc_ && soc_->statistics())
+    soc_->statistics()->value.mark_incomplete();
   doorbell_inbox_.clear();
   doorbell_retry_inbox_.clear();
   doorbell_retry_wake_tick_.reset();
@@ -1622,7 +1625,17 @@ bool GpuPciDevice::program_shader_apertures(uint32_t vmid, uint64_t shared_base,
 
 util::Result GpuPciDevice::reset(simdojo::ResetKind kind, util::DiagnosticEmitter diag) {
   const std::lock_guard reset_lock(doorbell_reset_mutex_);
+  const StatisticsReset::Kind statistics_kind =
+      kind == simdojo::ResetKind::FunctionLevel    ? StatisticsReset::Kind::FunctionLevel
+      : kind == simdojo::ResetKind::LostConnection ? StatisticsReset::Kind::LostConnection
+                                                   : StatisticsReset::Kind::Bus;
+  StatisticsReset statistics_reset =
+      soc_ && soc_->statistics()
+          ? soc_->statistics()->value.observe_reset(soc_->statistics_gpu_index(), statistics_kind)
+          : StatisticsReset{};
   close_doorbell_admission_for_reset();
+  if (soc_)
+    soc_->mark_statistics_incomplete_if_pending();
   const bool restart_transport = quiesce_transport_session();
   util::Logger::warn(std::format("{}: reset requested, kind {}", name(), static_cast<int>(kind)));
   const bool queues_released = teardown_frontend_queues();
@@ -1671,6 +1684,7 @@ util::Result GpuPciDevice::reset(simdojo::ResetKind kind, util::DiagnosticEmitte
     return diag.emit() << "PCI transport session could not be restarted after reset";
   }
   reopen_doorbell_admission_after_reset();
+  statistics_reset.complete();
   return util::Result::success();
 }
 
