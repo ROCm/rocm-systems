@@ -36,6 +36,12 @@
 #define CL_DEVICE_HOST_UNIFIED_MEMORY 0x1035
 #endif
 
+/* AMD-internal 1- and 2-channel sRGB orders, continuing the CL block after CL_ABGR
+ * (0x10C3).
+ */
+#define CL_sR 0x10C4
+#define CL_sRG 0x10C5
+
 #if defined(ATI_ARCH_X86)
 #include <xmmintrin.h>
 #endif /*ATI_ARCH_X86*/

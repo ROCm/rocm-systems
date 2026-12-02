@@ -499,6 +499,18 @@ static constexpr MemoryFormat MemoryFormatMap[] = {
      {Pal::ChannelSwizzle::Z, Pal::ChannelSwizzle::Y, Pal::ChannelSwizzle::X,
       Pal::ChannelSwizzle::W}},
 
+    // sR (AMD internal, HIP sRGB textures over 1-channel 8-bit arrays)
+    {{CL_sR, CL_UNORM_INT8},
+     Pal::ChNumFormat::X8_Srgb,
+     {Pal::ChannelSwizzle::X, Pal::ChannelSwizzle::Zero, Pal::ChannelSwizzle::Zero,
+      Pal::ChannelSwizzle::One}},
+
+    // sRG (AMD internal, HIP sRGB textures over 2-channel 8-bit arrays)
+    {{CL_sRG, CL_UNORM_INT8},
+     Pal::ChNumFormat::X8Y8_Srgb,
+     {Pal::ChannelSwizzle::X, Pal::ChannelSwizzle::Y, Pal::ChannelSwizzle::Zero,
+      Pal::ChannelSwizzle::One}},
+
     // DEPTH
     {{CL_DEPTH, CL_FLOAT},
      Pal::ChNumFormat::X32_Float,

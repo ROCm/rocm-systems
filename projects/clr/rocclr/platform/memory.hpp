@@ -554,6 +554,11 @@ class Image : public Memory {
     //! Return true if this is a valid image format, false otherwise.
     bool isValid() const;
 
+    //! Returns true for the AMD-internal 1- and 2-channel sRGB orders.
+    static bool isAmdInternalSRGB(cl_channel_order order) {
+      return (order == CL_sR) || (order == CL_sRG);
+    }
+
     //! Returns true if this format is supported by runtime, false otherwise
     bool isSupported(const Context& context, cl_mem_object_type image_type = 0,
                      cl_mem_flags flags = 0) const;
