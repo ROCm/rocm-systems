@@ -2453,6 +2453,9 @@ def read_changed(before: tuple, before2: tuple | None, after: tuple | None) -> b
     return False
 
 
+QUEUED_STATUS = "2"  # AMDSMI_STATUS_NOT_SUPPORTED
+
+
 def async_fields(fetcher: str) -> frozenset[str]:
     """The fields the fetcher reads asynchronously: the labels of the cases that set
     async_fetching (PCIe throughput)."""
@@ -2483,9 +2486,14 @@ def _probe_diffs(res: dict, asynchronous: frozenset[str] = frozenset()) -> tuple
         # read earlier changes pass 0 only. That first read is the same in both base runs; a read
         # that grows with time is not, and is compared as one.
         how, name, entity = key
-        later = rows["base1"].get(("P1" + how[2:], name, entity)) if how.startswith("P0") else None
-        first = rows["base1"][key]
-        return later is not None and later != first and rows["base2"].get(key) == first
+        if not how.startswith("P0"):
+            return False
+        later_key = ("P1" + how[2:], name, entity)
+        later, first = rows["base1"].get(later_key), rows["base1"][key]
+        if later is None or later == first or rows["base2"].get(key) != first:
+            return False
+        # The change's first read is the base's first read or, warmed up earlier, its own later one.
+        return rows["head"].get(key) in (first, rows["head"].get(later_key))
 
     def in_progress_or_done(key: tuple) -> bool:
         # An asynchronous field's first read queues the read: whether it has finished by the
@@ -2497,7 +2505,11 @@ def _probe_diffs(res: dict, asynchronous: frozenset[str] = frozenset()) -> tuple
         later = ("P1" + how[2:], name, entity)
         for side in ("base1", "base2", "head"):
             first, last = rows[side].get(key), rows[side].get(later)
-            if first is None or last is None or (first != last and first[:3] == last[:3]):
+            if first is None or last is None:
+                return False
+            # Still running: the read was queued, so the value keeps the status fetch_smi_field
+            # starts it with (AMDSMI_STATUS_NOT_SUPPORTED), and nothing else is accepted.
+            if first != last and (first[:3] == last[:3] or first[1] != QUEUED_STATUS):
                 return False
         return True
 

@@ -1478,6 +1478,10 @@ def test_g11_skips_only_a_first_read_that_warms_up_the_same_way_in_both_base_run
     changed, problem = gates._probe_diffs(run(log(*warm, *grow1), log(*warm, *grow2), log(*head)))
     assert problem == ""
     assert changed == [("P0", "RDC_FI_B", "0")]
+    # A first read that is neither the base's warm-up read nor the change's later read counts.
+    head[0] = ("P0", "RDC_FI_A", 0, "7")
+    changed, _ = gates._probe_diffs(run(log(*warm, *grow1), log(*warm, *grow2), log(*head)))
+    assert changed == [("P0", "RDC_FI_A", "0"), ("P0", "RDC_FI_B", "0")]
 
 
 def test_g11_lets_an_asynchronous_first_read_finish_at_any_time():
@@ -1509,6 +1513,11 @@ def test_g11_lets_an_asynchronous_first_read_finish_at_any_time():
     assert gates._probe_diffs(runs, asynchronous)[0] == [("P0", "RDC_FI_PCIE_RX", "0")]
     runs = run(log(done, later), log(done, later), log(done, ("P1", "RDC_FI_PCIE_RX", 0, "42")))
     assert gates._probe_diffs(runs, asynchronous)[0] == [("P1", "RDC_FI_PCIE_RX", "0")]
+    # A first read that failed with another status is not one still running.
+    failed = ("P0", "RDC_FI_PCIE_RX", 5, "0")
+    for base in (done, queued):
+        runs = run(log(base, later), log(base, later), log(failed, later))
+        assert gates._probe_diffs(runs, asynchronous)[0] == [("P0", "RDC_FI_PCIE_RX", "0")]
 
 
 def test_async_fields_are_the_pcie_throughput_fields():
