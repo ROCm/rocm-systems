@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -230,6 +231,28 @@ class Workflows(unittest.TestCase):
         steps = {s["name"]: s for s in job["steps"]}
         for name in ("Upload results", "Upload repro bundle"):
             self.assertIn("inputs.run_label", steps[name]["with"]["name"])
+
+    def test_the_summary_opens_the_artifacts_the_legs_upload(self):
+        leg = self.history["jobs"]["ab"]["with"]
+        cluster = self.reusable[True]["workflow_call"]["inputs"]["cluster"]["default"]
+        self.assertEqual(leg["workload"], "${{ inputs.workload }}")
+        self.assertEqual(leg["nodes"], "${{ inputs.nodes }}")
+        values = {"inputs.cluster": leg.get("cluster", cluster),
+                  "inputs.workload": "${WORKLOAD}",
+                  "inputs.nodes": "${NODES}",
+                  "inputs.amdgpu_families": leg["amdgpu_families"]}
+        upload = {s["name"]: s for s in self.reusable["jobs"]["test_madengine"]["steps"]}
+        name = upload["Upload results"]["with"]["name"]
+        # rccl_history.summary() appends "-<label>" itself.
+        name = re.sub(r"\$\{\{ inputs\.run_label && format\('-\{0\}', inputs\.run_label\) "
+                      r"\|\| '' \}\}$", "", name)
+        self.assertNotIn("run_label", name)
+        prefix = re.sub(r"\$\{\{ (inputs\.\w+) \}\}", lambda m: values[m.group(1)], name)
+        steps = {s["name"]: s for s in self.history["jobs"]["summary"]["steps"]}
+        summary = steps["Sum up the sweep"]
+        self.assertEqual(summary["env"]["WORKLOAD"], "${{ inputs.workload }}")
+        self.assertEqual(summary["env"]["NODES"], "${{ inputs.nodes }}")
+        self.assertIn(f'--artifact-prefix "{prefix}"', summary["run"])
 
     def test_steps_touching_work_dir_wait_for_the_label_check(self):
         steps = {s["name"]: s for s in self.reusable["jobs"]["test_madengine"]["steps"]}
