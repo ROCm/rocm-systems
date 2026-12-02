@@ -79,7 +79,7 @@ struct QueueState
     bool admission_closed = false;
 
     /// Lifetime interlock. drain_mu is held by whoever dereferences real_rdid for
-    /// a bounded HW drain; destroy_queue() holds it across its whole sequence and
+    /// a HW drain; destroy_queue() holds it across its whole sequence and
     /// clears rdid_valid+real_rdid under it BEFORE the runtime queue can be freed, so
     /// finalization's "skip if it disappeared" test (rdid_valid) is race-free. Leaf:
     /// acquired only at the TOP of the two drain sequences, never under gate_lock /
@@ -232,8 +232,9 @@ void
 fence_all_queue_gates();
 
 // Teardown HW drain across every live queue, race-free against a concurrent
-// hsa_queue_destroy (the drain_mu/rdid_valid interlock). One shared absolute
-// deadline. Caller holds no hub, registry, gate, or drain lock.
+// hsa_queue_destroy (the drain_mu/rdid_valid interlock). The shared absolute
+// deadline is soft: past it the drain logs, then still waits until every
+// already-submitted packet retires. Caller holds no hub, registry, gate, or drain lock.
 void
 drain_all_queues_hw(uint64_t deadline_ns);
 
