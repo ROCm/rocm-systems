@@ -153,7 +153,8 @@ bool ncclAllGatherDdaFabricHierEligible(ncclComm* comm, const void* sendbuff, vo
   if (ddaAllGatherFabricHierWindowLines(comm, bytes) == 0) {
     return false;
   }
-  // The kernel moves 16-byte lines of both user buffers.
+  // The kernel moves 16-byte lines of both user buffers. In-place calls (sendbuff == recvbuff + rank * bytes) are
+  // supported: the kernel skips the own-chunk copy into recvbuff.
   if (bytes % 16 != 0 || !dda::common::ddaUserBuffers16ByteAligned(sendbuff, recvbuff)) {
     return false;
   }

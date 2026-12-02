@@ -63,12 +63,13 @@ __host__ __device__ constexpr int ddaAgHierGroupBlocks(int nBlocks, int nGroups)
   return n > 1 ? n : 1;
 }
 
-// Spins until `word` reaches `value`. One thread calls it.
+// Spins until `word` reaches `value`. One thread calls it. The comparison is on the signed difference, like the
+// barrier's own epoch waits, so it stays correct when the epoch counter wraps.
 __device__ __forceinline__ void agHierWait(uint32_t* abortFlag, FabricGpuBarrier::FlagType* word,
                                            FabricGpuBarrier::FlagType value) {
   cuda::atomic_ref<FabricGpuBarrier::FlagType> ref(*word);
   uint32_t steps = 0;
-  while (ref.load(cuda::memory_order_relaxed) < value) {
+  while (static_cast<int32_t>(ref.load(cuda::memory_order_relaxed) - value) < 0) {
     if (nccl::utility::testAbort(abortFlag, steps)) break;
   }
   cuda::atomic_thread_fence(cuda::memory_order_acquire, cuda::thread_scope_system);
@@ -138,8 +139,9 @@ __device__ __forceinline__ void ddaAgHierScatter(const uint4* src, size_t lo, si
 // of round r only on rounds up to r - 2. Each of those is an earlier post, so the waits cannot form a cycle.
 template <typename T>
 __launch_bounds__(512)
-  __global__ void ddaAllGatherFabricHier(T* const* __restrict__ ipcbuffs, T* __restrict__ recvbuff,
-                                         const T* __restrict__ sendbuff, size_t count, int selfRank, int nRanks,
+  // recvbuff and sendbuff are not __restrict__: an in-place call passes sendbuff == recvbuff + selfRank * count.
+  __global__ void ddaAllGatherFabricHier(T* const* __restrict__ ipcbuffs, T* recvbuff, const T* sendbuff,
+                                         size_t count, int selfRank, int nRanks,
                                          int scaleIn, size_t maxChunkLines, size_t windowLines,
                                          FabricGpuBarrier barrier) {
   using FlagType = FabricGpuBarrier::FlagType;
@@ -211,6 +213,9 @@ __launch_bounds__(512)
                             static_cast<unsigned>((nUnits + nBlocks - 1) / nBlocks) * (g0Max > gMax ? g0Max : gMax);
 
   uint4* const recvLines = reinterpret_cast<uint4*>(recvbuff);
+  // In place, sendbuff already is this rank's slot of recvbuff, so the own chunk is not copied there again. Only that
+  // slot aliases sendbuff; every other slot of recvbuff is written from scratch, and sendbuff is never written.
+  const bool inPlace = (sendbuff == recvbuff + static_cast<size_t>(selfRank) * count);
   const uint4* const selfScratch = reinterpret_cast<const uint4*>(ipcbuffs[selfRank]);
   auto scratchOf = [&](int rank) { return reinterpret_cast<uint4*>(ipcbuffs[rank]); };
 
@@ -244,9 +249,10 @@ __launch_bounds__(512)
     const size_t ownScratch = scratchSlot(selfRank);
     const size_t ownRecv = recvSlot(selfRank);
 
-    // Stores one line into recvbuff at recvOff and into every sibling's scratch at scratchOff.
-    auto storeRecvAndSiblings = [&](size_t recvOff, size_t scratchOff, size_t line, uint4 v) {
-      recvLines[recvOff + line] = v;
+    // Stores one line into recvbuff at recvOff (unless writeRecv is false) and into every sibling's scratch at
+    // scratchOff.
+    auto storeRecvAndSiblings = [&](size_t recvOff, size_t scratchOff, size_t line, uint4 v, bool writeRecv) {
+      if (writeRecv) recvLines[recvOff + line] = v;
 #pragma unroll
       for (int d = 1; d < kDdaAgHierMaxScaleIn; ++d) {
         if (d < scaleIn) scratchOf(sibling(d))[scratchOff + line] = v;
@@ -275,7 +281,9 @@ __launch_bounds__(512)
           if (i < n) {
             auto [lo, hi] = range(i);
             ddaAgHierScatter<false>(sendLines, lo + t, hi, tn,
-                                    [&](size_t line, uint4 v) { storeRecvAndSiblings(ownRecv, ownScratch, line, v); });
+                                    [&](size_t line, uint4 v) {
+                                      storeRecvAndSiblings(ownRecv, ownScratch, line, v, !inPlace);
+                                    });
           }
           if (i > 0) {
             auto [lo, hi] = range(i - 1);
@@ -370,7 +378,7 @@ __launch_bounds__(512)
             // The chunk is in this rank's scratch. Remote-write it to the siblings' scratch, at the slot of its owner,
             // and copy it to recvbuff.
             ddaAgHierScatter<true>(fromSrc, lo + ht, hi, htn, [&](size_t line, uint4 v) {
-              storeRecvAndSiblings(fromRecv, fromScratch, line, v);
+              storeRecvAndSiblings(fromRecv, fromScratch, line, v, /*writeRecv=*/true);
             });
             // Orders every forwarder warp's stores before the leader's system-scope release fence and flag posts.
             half.sync();
