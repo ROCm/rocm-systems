@@ -948,7 +948,17 @@ hsa_status_t Runtime::GetSystemInfo(hsa_system_info_t attribute, void* value) {
       // Host memory DMA-BUF allocation via vmem APIs requires:
       //  - Virtual Memory APIs supported by the driver
       //  - At least one GPU agent (needed for DRM operations)
-      // Also ROCclr's hostVmemAlloc() gate; DXG now serves host views via D3DKMTLock2.
+      //  - A non-DXG backend. The DXG thunk has no hsaKmtQueryDmaBufInfo, so the import side
+      //    cannot recover a host location even on WSL, where allocation itself does work --
+      //    that weaker capability is HSA_AMD_SYSTEM_INFO_HOST_VMEM_ALLOC_SUPPORTED.
+      auto* runtime = core::Runtime::runtime_singleton_;
+      *((bool*)value) = runtime->VirtualMemApiSupported() && !runtime->gpu_agents().empty() &&
+                        !runtime->thunkLoader()->IsDXG();
+      break;
+    }
+    case HSA_AMD_SYSTEM_INFO_HOST_VMEM_ALLOC_SUPPORTED: {
+      // Allocation only -- no DMA-BUF export/import implied. WSL/DXG serves host views
+      // through D3DKMTLock2, so it qualifies here while the DMA-BUF query above stays false.
       auto* runtime = core::Runtime::runtime_singleton_;
       *((bool*)value) = runtime->VirtualMemApiSupported() && !runtime->gpu_agents().empty() &&
                         (!runtime->thunkLoader()->IsDXG() || runtime->thunkLoader()->IsWslDxg());
@@ -4720,7 +4730,8 @@ Runtime::MappedHandleAllowedAgent::~MappedHandleAllowedAgent() {
   }
 }
 
-/* No DRM render node on DXG: Lock2 maps where dxgkrnl picks, then move it onto the client VA. */
+/* No DRM render node on DXG: the thunk places the CPU view on the client's VA, since only
+   it knows where Lock2 landed and when the pin can be dropped. */
 hsa_status_t Runtime::MappedHandleAllowedAgent::DxgEnableHostAccess(
     hsa_access_permission_t perms) {
   if (perms == HSA_ACCESS_PERMISSION_NONE) {
@@ -4737,26 +4748,24 @@ hsa_status_t Runtime::MappedHandleAllowedAgent::DxgEnableHostAccess(
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
 
+  /* Imported vmem handles keep driver_handle.handle == 0: nothing to map, and a null handle
+     would fault inside the thunk. */
+  if (mappedHandle->mem_handle->driver_handle.handle == 0)
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+  if (HSAKMT_CALL(hsaKmtMemoryCpuMapToVa) == nullptr)
+    return HSA_STATUS_ERROR_INVALID_ALLOCATION;
+
   HsaMemoryObjectHandle bo = reinterpret_cast<HsaMemoryObjectHandle>(
       mappedHandle->mem_handle->driver_handle.handle);
-  void* cpuPtr = nullptr;
-  if (HSAKMT_CALL(hsaKmtMemoryCpuMap(bo, &cpuPtr)) != HSAKMT_STATUS_SUCCESS)
-    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
-  /* Device memory has no lockable CPU view on DXG; record the grant and leave va untouched. */
-  if (cpuPtr == nullptr) {
-    permissions = perms;
-    return HSA_STATUS_SUCCESS;
-  }
+  /* NOT_SUPPORTED means no CPU view is deliverable: report it rather than grant a
+     permission whose first use would SIGSEGV. */
+  HSAKMT_STATUS kmt = HSAKMT_CALL(hsaKmtMemoryCpuMapToVa(bo, va, size));
+  if (kmt == HSAKMT_STATUS_NOT_SUPPORTED) return HSA_STATUS_ERROR_INVALID_ALLOCATION;
+  if (kmt != HSAKMT_STATUS_SUCCESS) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
-  if (!rocr::os::RemapMemory(cpuPtr, va, size)) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   dxg_host_mapped = true;
-
-  /* Unlock2 vm_munmap()s the address dxgkrnl chose, so park the hole the move left behind. */
-  if (!rocr::os::UncommitMemory(cpuPtr, size)) {
-    debug_print("DXG: failed to park the vacated lock address %p\n", cpuPtr);
-    return HSA_STATUS_ERROR;
-  }
 
   if (!rocr::os::ProtectMemory(va, size, PermissionsToMemProt(perms))) return HSA_STATUS_ERROR;
 
@@ -4767,8 +4776,15 @@ hsa_status_t Runtime::MappedHandleAllowedAgent::DxgEnableHostAccess(
 hsa_status_t Runtime::MappedHandleAllowedAgent::DxgRemoveHostAccess() {
   if (!dxg_host_mapped) return HSA_STATUS_SUCCESS;
 
-  /* Give va back to the client's reservation. The thunk issues Unlock2 at destroy. */
-  if (!rocr::os::UncommitMemory(va, size)) return HSA_STATUS_ERROR;
+  /* Releases the pin and leaves va as the client's bare reservation. Doing it here rather
+     than at allocation destroy is what stops the pin outliving the grant. */
+  if (HSAKMT_CALL(hsaKmtMemoryCpuUnmapFromVa) == nullptr) return HSA_STATUS_ERROR;
+
+  HsaMemoryObjectHandle bo = reinterpret_cast<HsaMemoryObjectHandle>(
+      mappedHandle->mem_handle->driver_handle.handle);
+  if (HSAKMT_CALL(hsaKmtMemoryCpuUnmapFromVa(bo, va, size)) != HSAKMT_STATUS_SUCCESS)
+    return HSA_STATUS_ERROR;
+
   dxg_host_mapped = false;
   return HSA_STATUS_SUCCESS;
 }

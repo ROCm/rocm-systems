@@ -253,12 +253,15 @@ virtualMemoryManagement:
     <<: *level_default
     disabled:
       targets: [amd_windows]
-      reason: "AIRUNTIME-2892 - needs to be further investigated (SWDEV-555665). gfx1201 (amd_windows) FAILs: HOST_ALLOC_DMA_BUF_SUPPORTED is false on native WDDM/DXG, so ROCclr's hostVmemAlloc() gate is closed and hipMemCreate() rejects a hipMemLocationTypeHost prop. Passes on amd_wsl as of ROCM-33309."
+      reason: "AIRUNTIME-2892 - needs to be further investigated (SWDEV-555665). gfx1201 (amd_windows) FAILs: HOST_VMEM_ALLOC_SUPPORTED is false on native WDDM/DXG, so ROCclr's hostVmemAlloc() gate is closed and hipMemCreate() rejects a hipMemLocationTypeHost prop. Passes on amd_wsl as of ROCM-33309."
   Unit_hipMemSetAccessHost_devicealloc:
     <<: *level_default
     disabled:
       targets: [amd_windows]
       reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_windows) FAILs: Runtime::MappedHandleAllowedAgent::EnableAccess() early-returns HSA_STATUS_ERROR for a CPU agent under native IsDXG(), so hipMemSetAccess() with a host descriptor cannot succeed. ROCM-33309 is IsWslDxg()-gated and does not change that; it only stops the teardown of the failed grant from decommitting the caller's VA reservation, so this is now a clean failure rather than the previously reported crash/abort (access violation). Passes on amd_wsl as of ROCM-33309."
+  Unit_hipMemSetAccessHost_importedHandleNegative: *level_default
+  Unit_hipMemSetAccessHost_grantImpliesDereferenceable: *level_default
+  Unit_hipMemSetAccessHost_twoVirtualAddresses: *level_default
   Unit_hipMemGetAllocationPropertiesFromHandle_functional:
     <<: *level_default
   Unit_hipMemGetAllocationPropertiesFromHandle_Negative:

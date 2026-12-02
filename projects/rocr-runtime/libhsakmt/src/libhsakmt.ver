@@ -111,6 +111,8 @@ hsaKmtMemHandleFree;
 hsaKmtMemHandleFreePreserveMetadata;
 hsaKmtMemoryGetCpuAddr;
 hsaKmtMemoryCpuMap;
+hsaKmtMemoryCpuMapToVa;
+hsaKmtMemoryCpuUnmapFromVa;
 hsaKmtSetSigbusDelay;
 hsaKmtGetAmdGPUDeviceFd;
 hsaKmtSetPersistingCacheSize;
