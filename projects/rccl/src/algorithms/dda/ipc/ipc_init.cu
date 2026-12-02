@@ -76,15 +76,15 @@ void freeDdaIpcScratch(ncclComm* comm, void* scratch, size_t bytes) {
 
 // Whether this communicator takes part in DDA IPC at all. The rank-count rule is
 // ncclDdaIpcNranksSupported(): kDdaNranks by default, any 2..kDdaNranks when
-// RCCL_DDA_NRANKS_RELAX=1.
+// RCCL_DDA_NRANKS_RELAX=1. The rest is the rank-independent half shared with
+// init.cc's relaxed-ranks consensus check.
 bool ddaIpcCommEligible(const ncclComm* comm) {
   if (comm == nullptr) {
     return false;
   }
-  const bool ddaArchSupported =
-    comm->archName != nullptr && (IsArchMatch(comm->archName, "gfx942") || IsArchMatch(comm->archName, "gfx950"));
-  return ncclDdaIpcNranksSupported(comm->nRanks) && comm->nNodes == 1 && comm->bootstrap != nullptr &&
-         !comm->directMode && !comm->MNNVL && ddaArchSupported;
+  return ncclDdaIpcCommEligibleForAnyRankCount(comm->nNodes, comm->bootstrap, comm->directMode, comm->MNNVL != 0,
+                                               comm->archName) &&
+         ncclDdaIpcNranksSupported(comm->nRanks);
 }
 
 // Setting DDA IPC up interleaves rank-local work (the P2P sweep, the scratch and
