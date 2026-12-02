@@ -27,6 +27,9 @@ namespace {
 
 constexpr uint64_t kCompletionTimeoutSec = 60;
 constexpr uint8_t kPoison = 0xA5;
+// Seeds the device-to-device destination in the multi-entry linear test. Distinct from
+// kPoison so a copy past its size changes a tail byte the check can see.
+constexpr uint8_t kD2DSeed = 0x3C;
 constexpr size_t kPage = 4096;
 
 // -----------------------------------------------------------------------------
@@ -477,7 +480,9 @@ void MemoryAsyncBatchCopy::LinearMultiTest() {
           << tag << " H2D entry " << e << " wrote past its size";
     }
 
-    // Device to device, then device to host.
+    // Device to device, then device to host. The destination is seeded with a byte that
+    // differs from the source poison, so an over-copy leaves a value the tail check sees.
+    memset(h_poison, kD2DSeed, total);
     ASSERT_TRUE(Stage(res, dev2, c.gpu, h_poison, c.cpu, total));
     {
       hsa_signal_t done;
@@ -493,8 +498,8 @@ void MemoryAsyncBatchCopy::LinearMultiTest() {
     ASSERT_TRUE(Stage(res, h_check, c.cpu, dev2, c.gpu, total));
     for (uint32_t e = 0; e < n; ++e) {
       const size_t size = entry_size(e);
-      ASSERT_TRUE(IsPoison(h_check + e * kStride + size, kStride - size))
-          << tag << " D2D entry " << e << " wrote past its size";
+      ASSERT_TRUE(SameBytes(h_check + e * kStride + size, h_poison + e * kStride + size,
+                            kStride - size, tag + " D2D entry " + std::to_string(e) + " tail"));
     }
     {
       memset(h_dst, kPoison, total);
