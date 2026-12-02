@@ -135,17 +135,26 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
     for (auto it = shareOf.begin(); it != shareOf.end();) {
       it = sdma_anvil::anvil.getRemotePeerQueue(it->second, 0) != nullptr ? std::next(it) : shareOf.erase(it);
     }
+    // Local queues an earlier create left to GPUs outside this communicator take engines too.
+    int ndev = 0;
+    if (hipGetDeviceCount(&ndev) != hipSuccess) ndev = 0;
+    std::vector<int> heldLocal = localDevs;
+    for (int dev = 0; dev < ndev; ++dev) {
+      if (std::find(heldLocal.begin(), heldLocal.end(), dev) == heldLocal.end() &&
+          sdma_anvil::anvil.getSdmaQueue(myDev, dev, 0) != nullptr)
+        heldLocal.push_back(dev);
+    }
     const uint32_t engines = sdma_anvil::anvil.sdmaEngineCount();
-    const int sets = ginAnvilPlanRemoteQueues(remoteGpus, static_cast<int>(localDevs.size()), numChannels,
-                                              engines, shareOf);
+    const int sets =
+      ginAnvilPlanRemoteQueues(remoteGpus, static_cast<int>(heldLocal.size()), numChannels, engines, shareOf);
     for (int i = 0; i < nRanks; ++i) {
       uint64_t& key = remoteKeys[static_cast<size_t>(i)];
       if (!sameHost[static_cast<size_t>(i)]) key = shareOf.at(key);
     }
     INFO(NCCL_INIT,
          "GIN anvil-sdma: %d of %d peers are on other hosts: %zu remote GPUs on %d SDMA queue set(s), "
-         "%zu local, %u engines",
-         remotePeers, nRanks, remoteGpus.size(), sets, localDevs.size(), engines);
+         "%zu local (%zu with queues held for other communicators), %u engines",
+         remotePeers, nRanks, remoteGpus.size(), sets, localDevs.size(), heldLocal.size(), engines);
   }
 
   // Queues live in the process-global singleton, so a failed create has to give back the ones it

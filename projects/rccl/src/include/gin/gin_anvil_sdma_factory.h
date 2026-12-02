@@ -45,8 +45,10 @@ typedef struct {
  * reused by later creates, and no peer access; without it, such a peer fails
  * creation. When the local and remote queues together would outnumber this
  * GPU's SDMA engines, remote GPUs share queues instead, as evenly as the
- * engines allow, counting the queues earlier creates still hold; a remote GPU
- * keeps the queues it was given in later creates.
+ * engines allow, counting the local and remote queues earlier creates still
+ * hold. A remote GPU keeps the queues it was given in later creates, so sets an
+ * earlier create made stay even when a later one's local queues would have
+ * left room for fewer.
  *
  * @param my_device_id  HIP ordinal for this rank (typically hipGetDevice).
  * @param my_host_id    Host identity for this rank; 0 makes every peer local.
