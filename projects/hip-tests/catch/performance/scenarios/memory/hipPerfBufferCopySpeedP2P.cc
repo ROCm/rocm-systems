@@ -373,10 +373,14 @@ static void testP2PBiDirMemPerf(const int iterations, const bool useHipMemcpyAsy
                                reinterpret_cast<T*>(peerGpuMem[0] + offset),
                                reinterpret_cast<T*>(currentGpuMem[0] + offset),
                                static_cast<size_t>(N));
+            HIP_CHECK(hipGetLastError());
+            if (currentGpu != peerGpu) HIP_CHECK(hipSetDevice(peerGpu));
             hipLaunchKernelGGL(copy_kernel<T>, dim3(blocks), dim3(threadsPerBlock), 0, stream[1],
                                reinterpret_cast<T*>(currentGpuMem[1] + offset),
                                reinterpret_cast<T*>(peerGpuMem[1] + offset),
                                static_cast<size_t>(N));
+            HIP_CHECK(hipGetLastError());
+            if (currentGpu != peerGpu) HIP_CHECK(hipSetDevice(currentGpu));
           }
         }
 
