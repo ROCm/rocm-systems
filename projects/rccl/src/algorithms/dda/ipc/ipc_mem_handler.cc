@@ -13,8 +13,6 @@
 
 #include <cuda_runtime.h>
 
-#include <cstdint>
-#include <cstring>
 #include <vector>
 
 ncclIpcMemHandler::ncclIpcMemHandler(void* bootstrap, int rank, int nranks)
@@ -58,53 +56,38 @@ ncclResult_t ncclIpcMemHandler::exchangeMemPtrs() {
   // The all-gather below is a bootstrap collective, so every rank has to reach
   // it: a rank that returned early -- local pointer never set, handle export
   // failed -- would leave its peers blocked there. Such a rank still takes part
-  // and reports the failure in its slot instead, and every rank then fails
-  // together after the exchange.
-  struct Slot {
-    cudaIpcMemHandle_t handle;
-    uint8_t ok;
-  };
-  std::vector<Slot> slots(static_cast<size_t>(nranks_));
-  Slot& self = slots[static_cast<size_t>(rank_)];
-  std::memset(&self, 0, sizeof(self));
+  // and publishes a zeroed handle in its slot instead. A zeroed handle can
+  // never name a mapping, so peers fail when they try to open it rather than
+  // hanging in the exchange; the rank itself fails right after the all-gather.
+  const int handleBytes = static_cast<int>(sizeof(cudaIpcMemHandle_t));
+  std::vector<cudaIpcMemHandle_t> ipcHandles(static_cast<size_t>(nranks_), cudaIpcMemHandle_t{});
+  ncclResult_t selfResult = ncclSuccess;
   if (memPtrs_[static_cast<size_t>(rank_)] == nullptr) {
     WARN("ncclIpcMemHandler::exchangeMemPtrs: local device pointer was not set");
+    selfResult = ncclInvalidUsage;
   } else {
-    cudaError_t err = cudaIpcGetMemHandle(&self.handle, memPtrs_[static_cast<size_t>(rank_)]);
-    if (err == cudaSuccess) {
-      self.ok = 1;
-    } else {
+    cudaError_t err = cudaIpcGetMemHandle(&ipcHandles[rank_], memPtrs_[static_cast<size_t>(rank_)]);
+    if (err != cudaSuccess) {
       WARN("ncclIpcMemHandler::exchangeMemPtrs: cudaIpcGetMemHandle failed (%s)", cudaGetErrorString(err));
+      selfResult = ncclSystemError;
     }
   }
-  NCCLCHECK(bootstrapAllGather(bootstrap_, slots.data(), static_cast<int>(sizeof(Slot))));
-
-  for (int i = 0; i < nranks_; ++i) {
-    if (slots[static_cast<size_t>(i)].ok == 0) {
-      if (i != rank_) {
-        INFO(NCCL_INIT, "ncclIpcMemHandler::exchangeMemPtrs: rank %d could not export its IPC handle", i);
-      }
-      return ncclSystemError;
-    }
+  NCCLCHECK(bootstrapAllGather(bootstrap_, ipcHandles.data(), handleBytes));
+  if (selfResult != ncclSuccess) {
+    return selfResult;
   }
 
   for (int i = 0; i < nranks_; ++i) {
     if (i == rank_) {
       continue;
     }
-    cudaError_t err = cudaIpcOpenMemHandle(&memPtrs_[static_cast<size_t>(i)], slots[static_cast<size_t>(i)].handle,
-                                           cudaIpcMemLazyEnablePeerAccess);
+    cudaError_t err =
+      cudaIpcOpenMemHandle(&memPtrs_[static_cast<size_t>(i)], ipcHandles[i], cudaIpcMemLazyEnablePeerAccess);
     if (err != cudaSuccess) {
       WARN("ncclIpcMemHandler::exchangeMemPtrs: cudaIpcOpenMemHandle(rank %d) failed (%s)", i,
            cudaGetErrorString(err));
-      // The destructor only closes peer mappings once exchanged_ is set, so
-      // close the ones this loop already opened before failing.
-      for (int j = 0; j < i; ++j) {
-        if (j != rank_) {
-          CUDACHECKIGNORE(cudaIpcCloseMemHandle(memPtrs_[static_cast<size_t>(j)]));
-          memPtrs_[static_cast<size_t>(j)] = nullptr;
-        }
-      }
+      // Keep what this loop already opened: closePeerMappings(), which the
+      // destructor calls, reaps a partial exchange as well as a full one.
       memPtrs_[static_cast<size_t>(i)] = nullptr;
       return ncclUnhandledCudaError;
     }
