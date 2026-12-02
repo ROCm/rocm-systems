@@ -32,9 +32,11 @@ Exporter (DME) publishes. All of them run from
   to an existing field, implements a new field (with code and a unit test),
   records why the metric stays missing, or removes the row of a dropped metric.
 - Trusted gates check the agent's change (see the next section). If the change
-  passes, the workflow opens a **draft PR** from `systems-assistant[bot]`. If
-  there is nothing to publish, it opens or updates **one tracking issue** per
-  base branch (label `rdc-dme-sync`) that says why.
+  passes, the workflow holds the patch for a person, who reads it and publishes
+  it with `publish_run_id` as a **draft PR** from `systems-assistant[bot]`.
+  With `RDC_DME_SYNC_AUTO_PUBLISH=true` it opens that PR itself. If there is
+  nothing to publish, it opens or updates **one tracking issue** per base
+  branch (label `rdc-dme-sync`) that says why.
 - When no drift is left, the tracking issue is closed.
 - A run is red when it ends without a PR, a held patch or a skip; the tracking
   issue says why. A dry run publishes nothing and files no issue, and it
@@ -184,7 +186,7 @@ python3 projects/rdc/tools/dme_rdc_sync_agent.py validate --base <base tree> \
 |---|---|---|
 | `LSTT_GITHUB_AGENTS` | secret | The LLM gateway key. Only the proxy-start step reads it. The agent never sees it. |
 | `APP_ID`, `APP_PRIVATE_KEY` | secrets | The app that opens the PR. Its token is minted with pull-requests write only. |
-| `RDC_DME_SYNC_AUTO_PUBLISH` | variable | Unset: the workflow opens draft PRs itself. `false` = held mode: it opens no PR, and the tracking issue gives the `publish_run_id` command for a person to run after reading the patch. A run of another branch against develop is always held. |
+| `RDC_DME_SYNC_AUTO_PUBLISH` | variable | `true`: the workflow opens draft PRs itself. Unset or any other value = held mode: it opens no PR, and the tracking issue gives the `publish_run_id` command for a person to run after reading the patch. A run of another branch against develop is always held. |
 | `RDC_DME_SYNC_MODEL` | variable | Model for scheduled runs. |
 | `RDC_DME_SYNC_RUNNER` | variable | Runner label for the agent job (default `lstt-ci-runner`, which can reach the gateway). |
 | `RDC_DME_SYNC_GATEWAY_URL` | variable | Gateway URL (https, `*.amd.com`, port 443). |
@@ -288,9 +290,9 @@ like any other RDC change.
   `decltype`). Code that gets past them gets the runner: the gateway key while
   an agent job runs there, and every other secret that runner holds.
 
-  Held mode (`RDC_DME_SYNC_AUTO_PUBLISH=false`) closes this: every PR then
-  goes through a person who reads the patch first. Other mitigations: a
-  gateway-side spend limit, and rotating the key.
+  Held mode (the default; `RDC_DME_SYNC_AUTO_PUBLISH=true` turns it off) closes
+  this: every PR then goes through a person who reads the patch first. Other
+  mitigations: a gateway-side spend limit, and rotating the key.
 - **The agent users can reach the network** inside AMD. The proxy's caps bound
   how much they can use the gateway.
 - **G11 samples; it does not prove.** A change that only costs time (an extra
