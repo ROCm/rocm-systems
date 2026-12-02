@@ -28,9 +28,10 @@ namespace rocjitsu::plugins::race_detector {
 /// that still participate in cross-wave checks move to a sparse side table,
 /// preserving their IDs and captured instructions until barrier retirement.
 ///
-/// Completed wave-local operations and operations without an LDS footprint
-/// retire when their final counter obligation is satisfied. WAVE_COMPLETE
-/// entries carry LDS evidence for peer waves. Only RETIRED entries can be
+/// Completed operations retire when their final counter obligation is
+/// satisfied unless they leave LDS bytes or attached LDS source reads, such as
+/// a barrier-cell arrival, for peer waves to check. Those stay WAVE_COMPLETE
+/// until every other live wave acquires them. Only RETIRED entries are
 /// discarded when compacting the dense prefix.
 ///
 /// Trimming is attempted every kTrimAttemptInterval allocations. The

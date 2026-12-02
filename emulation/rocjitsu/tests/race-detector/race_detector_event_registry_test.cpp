@@ -62,11 +62,10 @@ TEST(RaceDetector, EventRegistry_TrimmedWaveLocalEventsAreNotBarrierQueued) {
 TEST(RaceDetector, EventRegistry_LdsEventsWithoutBytesAreTrimmedOnceComplete) {
   // An LDS event can touch no LDS bytes: an async copy with no active lanes, or
   // a tensor transfer that moves no data. It still holds a counter slot, but no
-  // other wave can race with it, so once its wait completes it is trimmable
-  // like a wave-local event, and must not be queued for barrier retirement.
-  // The workgroup has two waves, so completed LDS events are not retired
-  // immediately as in a single-wave workgroup: only the trim rule for events
-  // without LDS bytes lets these go.
+  // other wave can race with it, so it retires when its wait completes, like a
+  // wave-local event, and must not be queued for barrier retirement. The
+  // workgroup has two waves, so the single-wave rule that retires completed LDS
+  // events at once does not apply.
   int N = EventRegistry::kTrimAttemptInterval;
   RaceDetector detector(/*nWaves=*/
                         2, /*vgprCount=*/2, /*sgprCount=*/2, Dim3d(0), [](RaceViolation) {},
