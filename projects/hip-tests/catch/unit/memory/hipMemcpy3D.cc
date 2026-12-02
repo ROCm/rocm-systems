@@ -301,7 +301,7 @@ HIP_TEST_CASE(Unit_hipMemcpy3D_Negative_OffsetPointerOutOfBounds) {
   constexpr size_t kOobWidth = 3072;
   constexpr size_t kFitWidth = kAllocSize - kOffset;
 
-  const auto Copy = [](char* dst, char* src, size_t width, hipMemcpyKind kind) {
+  const auto Copy = [](char* dst, const char* src, size_t width, hipMemcpyKind kind) {
     return Memcpy3DWrapper(make_hipPitchedPtr(dst, width, width, 1), make_hipPos(0, 0, 0),
                            make_hipPitchedPtr(src, width, width, 1), make_hipPos(0, 0, 0),
                            make_hipExtent(width, 1, 1), kind);
