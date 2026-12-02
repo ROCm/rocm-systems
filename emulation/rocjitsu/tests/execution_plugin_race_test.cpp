@@ -9475,6 +9475,87 @@ TEST(RaceDetectorPluginTest, Gfx11FlatVmemReplacementUsesTheWritebackClassAndWri
   }
 }
 
+TEST(RaceDetectorPluginTest, Gfx10WaitAndRaceChecksFollowSharedVgprLanes) {
+  enum Access { Read, Write, ReadLowAfterD16, ReadLowAfterD16Hi };
+  struct Case {
+    Access access;
+    uint8_t reg, producer_lane, consumer_lane;
+    bool wait, hazard;
+  };
+  // The 64-bit load to v[15:16] straddles the private and shared allocations.
+  const Case cases[] = {
+      {Read, 16, 2, 34, false, true},
+      {Write, 16, 34, 2, false, true},
+      {Read, 15, 2, 34, false, false},
+      {Read, 15, 2, 2, false, true},
+      {Read, 16, 2, 35, false, false},
+      {Read, 16, 2, 34, true, false},
+      {ReadLowAfterD16, 16, 2, 34, false, true},
+      {ReadLowAfterD16Hi, 16, 2, 34, false, false},
+  };
+  for (const char *arch : {"rdna1", "rdna2"}) {
+    for (uint32_t shared : {0u, 16u}) {
+      for (const auto &c : cases) {
+        SCOPED_TRACE(testing::Message() << arch << " shared=" << shared << " access=" << c.access
+                                        << " v" << +c.reg << " producer=" << +c.producer_lane
+                                        << " consumer=" << +c.consumer_lane << " wait=" << c.wait);
+        PluginFixture f;
+        ASSERT_NO_FATAL_FAILURE(f.initialize(2, arch, 64, 106, 32));
+        PluginSinkConfig sinks;
+        auto &sink = sinks.emplace<StringSink>();
+        f.plugin_group_ = std::make_shared<ExecutionPluginGroup>(std::move(sinks));
+        ASSERT_TRUE(f.plugin_group_->add(std::make_unique<RaceDetectorPlugin>()));
+        f.soc->set_plugin_group(f.plugin_group_);
+        f.plugin_group_->onInit();
+        auto *cu = f.cu();
+        cu->set_functional_quantum(1);
+        auto *wave = cu->dispatch_wf_at(0, 0, 0x8000, 106, 32, 64, 1);
+        ASSERT_NE(wave, nullptr);
+        ASSERT_NE(wave->vgpr_alloc().base, 0u);
+        wave->set_shared_vgpr_count(shared);
+        wave->set_lds_size(256);
+        std::array waves{wave};
+        f.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 32, 106, waves);
+
+        const bool half = c.access == ReadLowAfterD16 || c.access == ReadLowAfterD16Hi;
+        const auto ds = half ? rdna2::build_ds(c.access == ReadLowAfterD16 ? rdna2::kDsReadU16D16
+                                                                           : rdna2::kDsReadU16D16Hi,
+                                               {.addr = 6, .vdst = 16})
+                             : rdna2::build_ds(rdna2::kDsReadB64, {.addr = 6, .vdst = 15});
+        std::vector<uint32_t> program{ds[0], ds[1],
+                                      c.wait ? 0xbf8cc07fu : 0xbf800000u}; // lgkmcnt(0) or nop
+        if (half) {
+          const auto store =
+              rdna2::build_ds(rdna2::kDsWriteB16, {.offset0 = 8, .addr = 6, .data0 = c.reg});
+          program.insert(program.end(), store.begin(), store.end());
+        } else if (c.access == Read) {
+          program.push_back(rdna2::build_vop1(rdna2::kVMovB32Vop1,
+                                              {.src0 = uint16_t(256 + c.reg), .vdst = 3})[0]);
+        } else {
+          program.push_back(
+              rdna2::build_vop1(rdna2::kVMovB32Vop1, {.src0 = 128, .vdst = c.reg})[0]);
+        }
+        program.push_back(0xbf810000u);
+        f.mem->load_image(reinterpret_cast<const uint8_t *>(program.data()), program.size() * 4,
+                          wave->pc);
+        wave->set_exec(uint64_t{1} << c.producer_lane);
+        ASSERT_TRUE(cu->step());
+        wave->set_exec(uint64_t{1} << c.consumer_lane);
+        f.run_until_idle();
+        ASSERT_TRUE(cu->is_idle());
+        const bool hazard = c.hazard && (shared || c.consumer_lane == c.producer_lane);
+        EXPECT_EQ(cu->memory_wait_diagnostic_count(), unsigned(hazard));
+        EXPECT_EQ(sink.str().find("RACE ") != std::string::npos, hazard) << sink.str();
+        if (hazard) {
+          EXPECT_NE(sink.str().find(std::format("reg={} wave=0 lane={} ", c.reg, c.consumer_lane)),
+                    std::string::npos)
+              << sink.str();
+        }
+      }
+    }
+  }
+}
+
 TEST(RaceDetectorPluginTest, Gfx10ImageTfeTracksTheLanesThatReceiveStatus) {
   for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
     PluginFixture f;
@@ -13512,7 +13593,8 @@ TEST(ExecutionPluginTest, MfmaSnapshotsReportRacesOnlyOnBroadcastLanes) {
     bool old = util::force_scalar();
     ~ForceScalarGuard() { util::set_force_scalar_for_testing(old); }
   } guard;
-  // cbsz=2 broadcasts A's 16-lane block abid=1 (lanes 16-31); blgp=4 broadcasts B lanes 0-15.
+  // MI355X captures select A lanes 4-7, 20-23, 36-39 and 52-55 for CBSZ=2, ABID=1.
+  // BLGP=4 broadcasts B lanes 0-15.
   const mfma_race::Run run = [](ComputeUnitCore &cu, uint32_t vb, uint32_t acc) {
     rocjitsu::test::execute_mfma_i8(cu, 4, 4, 4, 16, vb + D, vb + A, vb + B, vb + C, acc,
                                     /*cbsz=*/2, /*abid=*/1,
@@ -13520,7 +13602,8 @@ TEST(ExecutionPluginTest, MfmaSnapshotsReportRacesOnlyOnBroadcastLanes) {
   };
   for (bool force_scalar : {false, true}) {
     SCOPED_TRACE(testing::Message() << "force_scalar=" << force_scalar);
-    EXPECT_TRUE(races_on(run, A, /*lane=*/16, ACC_FROM_VGPR, force_scalar));
+    EXPECT_TRUE(races_on(run, A, /*lane=*/4, ACC_FROM_VGPR, force_scalar));
+    EXPECT_FALSE(races_on(run, A, /*lane=*/16, ACC_FROM_VGPR, force_scalar));
     EXPECT_FALSE(races_on(run, A, /*lane=*/0, ACC_FROM_VGPR, force_scalar));
     EXPECT_TRUE(races_on(run, B, /*lane=*/15, ACC_FROM_VGPR, force_scalar));
     EXPECT_FALSE(races_on(run, B, /*lane=*/63, ACC_FROM_VGPR, force_scalar));

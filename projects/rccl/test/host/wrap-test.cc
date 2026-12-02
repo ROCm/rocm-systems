@@ -9292,6 +9292,36 @@ TEST(WrapMicrotestIsolated, DdaFabricRsLL128PeerMaxBytes_FromGfx1250Tables) {
       });
 }
 
+// DDA IPC AllReduce tree kernel copy cap: 4 MiB on gfx942 and gfx950, also under RCCL_IGNORE_ARCH_TABLE=1.
+// gfx1250 and no comm give 0.
+TEST(WrapMicrotestIsolated, DdaIpcArTreeKernelCopyMaxBytes_FromTable) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaIpcArTreeKernelCopyMaxBytes_FromTable",
+      []() {
+        int64_t ignoreTable = 0;
+        g_loadParam = [&ignoreTable](const char* env, int64_t def) -> int64_t {
+          return std::strcmp(env, "RCCL_IGNORE_ARCH_TABLE") == 0 ? ignoreTable : def;
+        };
+        for (const char* arch : {"gfx942", "gfx950"}) {
+          ncclComm* comm = MakeCommWithArch(arch);
+          comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
+          ASSERT_NE(nullptr, comm->archThresholds) << arch;
+          ignoreTable = 0;
+          EXPECT_EQ(4 * kMiB, rcclDdaIpcArTreeKernelCopyMaxBytes(comm)) << arch;
+          ignoreTable = 1;
+          EXPECT_EQ(4 * kMiB, rcclDdaIpcArTreeKernelCopyMaxBytes(comm)) << arch << " RCCL_IGNORE_ARCH_TABLE=1";
+          DeleteCommWithArch(comm);
+        }
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
+        ASSERT_NE(nullptr, comm->archThresholds);
+        ignoreTable = 0;
+        EXPECT_EQ(0u, rcclDdaIpcArTreeKernelCopyMaxBytes(comm)) << "gfx1250";
+        EXPECT_EQ(0u, rcclDdaIpcArTreeKernelCopyMaxBytes(nullptr));
+        DeleteCommWithArch(comm);
+      });
+}
+
 // The gfx1250 tables run ReduceScatter DDA LL to 1M, and to 2M from 32 ranks. LL128 runs to 224M on SPX and 4M on DPX
 // below 8 ranks, then to 256M on SPX (512M from 32 ranks) and to 1M per rank on DPX.
 TEST(WrapMicrotestIsolated, DdaRsTierCaps_FromGfx1250Tables) {

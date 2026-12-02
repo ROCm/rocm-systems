@@ -225,9 +225,12 @@ public:
     return (!gfx10 && min_lod && !resident_mip) || corner_samples;
   }
 
-  /// A zero PITCH field selects native rows for GFX11/12 linear images and
+  /// A zero PITCH field selects native rows for GFX10.3+ linear images and GFX11/12
   /// 2D samples or mip chains.
   uint32_t layout_pitch(rocjitsu::IsaFamily arch, bool sample_2d) const {
+    if (arch == IsaFamily::Rdna2 && !swizzle_mode && pitch == 1) {
+      return 0;
+    }
     const bool native_rows = (!swizzle_mode && (type == kImage1d || type == kImage2d)) ||
                              (type == kImage2d && (sample_2d || max_level));
     return pitch == 1 && has_gfx11_plus_image_operands(arch) && native_rows ? 0u : pitch;

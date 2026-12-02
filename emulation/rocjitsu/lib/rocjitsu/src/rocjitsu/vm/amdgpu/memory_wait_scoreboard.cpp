@@ -2063,6 +2063,33 @@ void MemoryWaitScoreboard::add(Event event, bool ordered_native_result) {
   if (!event.lanes || !event.bytes || !event.reg.width) {
     return;
   }
+  if (event.reg.cls == RegClass::VGPR && wave_ && wave_->shared_vgprs().count) {
+    const auto shared = wave_->logical_shared_vgprs();
+    const unsigned begin = event.reg.index, end = begin + event.reg.width;
+    const unsigned first = std::max(begin, shared.base);
+    const unsigned last = std::min(end, shared.base + shared.count);
+    if (first < last) {
+      // A multi-register result can cross the shared allocation boundary.
+      const auto record_private = [&](unsigned start, unsigned stop) {
+        if (start < stop) {
+          auto part = event;
+          part.reg.index = static_cast<uint16_t>(start);
+          part.reg.width = static_cast<uint8_t>(stop - start);
+          record_event(part, ordered_native_result);
+        }
+      };
+      record_private(begin, first);
+      record_private(last, end);
+      event.reg.index = static_cast<uint16_t>(first);
+      event.reg.width = static_cast<uint8_t>(last - first);
+      event.lanes = shared_vgpr_lanes(event.lanes);
+      event.writeback_lanes = shared_vgpr_lanes(event.writeback_lanes);
+    }
+  }
+  record_event(event, ordered_native_result);
+}
+
+void MemoryWaitScoreboard::record_event(Event event, bool ordered_native_result) {
   event.reg = pending_.canonical(event.reg);
   stamp_order(event);
   // A newer result covering the entire old destination is the stronger
