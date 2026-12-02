@@ -22,10 +22,10 @@ real hardware. Supports three execution strategies:
 | CDNA4&trade; | gfx950 | GFX9 | Beta |
 | CDNA5&trade; | gfx1250 | GFX12.5 | Beta |
 | CDNA5&trade; | gfx1251 | GFX12.5 | Experimental |
-| RDNA1&trade; | gfx1010 | GFX10 | Experimental |
-| RDNA2&trade; | gfx1030 | GFX10 | Experimental |
+| RDNA1&trade; | gfx1010 | GFX10 | Beta |
+| RDNA2&trade; | gfx1030 | GFX10 | Beta |
 | RDNA3&trade; | gfx110x | GFX11 | Beta |
-| RDNA3.5&trade; | gfx1151 | GFX11.5 | Experimental |
+| RDNA3.5&trade; | gfx1151 | GFX11.5 | Beta |
 | RDNA4&trade; | gfx120x | GFX12 | Beta |
 | RISC-V | RV64I | RV | Experimental |
 
