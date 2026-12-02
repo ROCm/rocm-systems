@@ -18,6 +18,7 @@
 #include <ostream>
 #include <sstream>
 #include <streambuf>
+#include <string>
 #include <syslog.h>
 #include <system_error>
 #include <thread>
@@ -294,6 +295,21 @@ TEST_F(HipFileStats, GenerateReportV1TwoGpus)
     ASSERT_GT(std::string::npos, str.find("Total Fastpath Read Errors: 3"));
 }
 
+TEST_F(HipFileStats, GenerateReportV1Histograms)
+{
+    Stats              stats{};
+    std::ostringstream os{};
+    stats.getPerGpuStats(0, StatsBackend::Fastpath)->inUse = 1;
+    StatsClient::generateReportV1(os, &stats);
+    std::string str{os.str()};
+    ASSERT_GT(std::string::npos, str.find("GPU 0:\nIO Size Histogram\nIO Size (KiB)   "));
+    ASSERT_GT(std::string::npos, str.find("  Fastpath Read Size (B)"));
+    ASSERT_GT(std::string::npos, str.find("  Fallback Write Bandwidth (GiB/s)"));
+    ASSERT_GT(std::string::npos, str.find("\n0-4             "));
+    ASSERT_GT(std::string::npos, str.find("\n4-8             "));
+    ASSERT_GT(std::string::npos, str.find("\n65536-...       "));
+}
+
 namespace {
 // A stream buffer that throws on every write, to make report formatting fail
 struct ThrowingStreambuf : std::streambuf {
@@ -334,6 +350,20 @@ TEST_F(HipFileStats, GenerateReportFromFdUnmapsOnException)
     EXPECT_CALL(msys, mmap).WillOnce(testing::Return(&stats));
     EXPECT_CALL(msys, munmap(static_cast<void *>(&stats), sizeof(Stats)));
     ASSERT_THROW(StatsClient::generateReportFromFd(os, 7), std::bad_alloc);
+}
+
+TEST_F(HipFileStats, GenerateReportFromFdStreamFailure)
+{
+    // With the default exception mask, the stream catches the buffer's
+    // exception and sets badbit, so the report must be reported as failed.
+    StrictMock<MSys>  msys{};
+    Stats             stats{};
+    ThrowingStreambuf buf{};
+    std::ostream      os{&buf};
+    EXPECT_CALL(msys, mmap).WillOnce(testing::Return(&stats));
+    EXPECT_CALL(msys, munmap(static_cast<void *>(&stats), sizeof(Stats)));
+    ASSERT_FALSE(StatsClient::generateReportFromFd(os, 7));
+    ASSERT_TRUE(os.bad());
 }
 
 TEST_F(HipFileStats, GenerateReportFromFdLogsMunmapFailure)

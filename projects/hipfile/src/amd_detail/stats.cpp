@@ -13,8 +13,9 @@
 #include <fcntl.h>
 #include <iomanip>
 #include <memory>
+#include <ostream>
 #include <poll.h>
-#include <sstream>
+#include <string>
 #include <syslog.h>
 #include <unistd.h>
 #include <sys/eventfd.h>
@@ -288,7 +289,9 @@ StatsClient::generateReportFromFd(std::ostream &stream, int statsFd)
         default:
             break;
     }
-    return true;
+    // A stream catches errors from its buffer, such as std::bad_alloc, and
+    // sets badbit rather than throwing, so check it here.
+    return !stream.fail();
 }
 
 namespace reportUtil {
@@ -351,18 +354,21 @@ generateReportHistogramV1(
     stream << std::left << std::setw(fw) << "IO Size (KiB)";
     for (const auto &backend : backends) {
         for (const auto &ioType : ioTypes) {
-            std::stringstream header{};
-            header << reportUtil::toString(backend) << ' ' << reportUtil::toString(ioType) << ' ' << op;
-            stream << std::right << std::setw(w) << header.str();
+            std::string header{reportUtil::toString(backend)};
+            header += ' ';
+            header += reportUtil::toString(ioType);
+            header += ' ';
+            header += op;
+            stream << std::right << std::setw(w) << header;
         }
     }
     stream << '\n';
     for (size_t i{}; i < StatsHistogram::MaxBuckets; ++i) {
         auto [lower, upper] = StatsHistogram::bucketRange(i);
-        std::stringstream rowName{};
-        rowName << (lower >> 10) << '-'
-                << (i == StatsHistogram::MaxBuckets - 1 ? "..." : std::to_string(upper >> 10));
-        stream << std::left << std::setw(fw) << rowName.str();
+        std::string rowName{std::to_string(lower >> 10)};
+        rowName += '-';
+        rowName += i == StatsHistogram::MaxBuckets - 1 ? "..." : std::to_string(upper >> 10);
+        stream << std::left << std::setw(fw) << rowName;
         for (const auto &backend : backends) {
             for (const auto &ioType : ioTypes) {
                 if (const auto *perGpuStats{stats->getPerGpuStats(gpuId, backend)}) {

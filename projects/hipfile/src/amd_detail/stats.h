@@ -433,6 +433,7 @@ public:
     bool generateReport(std::ostream &stream) const override;
 
     // Map the stats shared memory from statsFd and write a report from it to stream.
+    // Returns false if the stream fails, since the report may then be incomplete.
     static bool generateReportFromFd(std::ostream &stream, int statsFd);
     static void generateReportV1(std::ostream &stream, const StatsV1 *stats);
 
