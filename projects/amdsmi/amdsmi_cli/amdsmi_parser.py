@@ -3068,7 +3068,9 @@ class AMDSMIParser(argparse.ArgumentParser):
                 set_ampp_configure_help = (
                     "Configure an AMPP (amdsmi power profile) custom slot by staging one or "
                     "more KEY=VALUE fields, then committing them."
-                    "\n\tUse `amd-smi static --ampp` to see writable profiles and field names."
+                    "\n\tUse `amd-smi static --ampp` to see writable profiles, and "
+                    "`amd-smi static --ampp --json` for exact, case-sensitive field names "
+                    "(the human-readable FIELDS block upper-cases them for display)."
                     "\n\tExample: --ampp-configure profile_2 PPT0_Limit=300"
                     "\n\tAlternatively, pass @<path> to restore every writable profile found "
                     "in a JSON file (as produced by `amd-smi static --ampp --json`)."
