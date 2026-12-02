@@ -13,13 +13,12 @@
 // handled and that no value the kernel sends is dropped from the message. The rest make the fake
 // kernel fail the init, mask and stop calls, or serve two GPUs, to check how the library reports
 // and recovers.
-// If upstream cannot be fetched, those comparisons are not run and a message says why (for example
-// a 429 rate limit). The header comes from git.kernel.org, then from GitHub if that fails, one
-// attempt each with no retry, using the first of curl, wget and python3 found on PATH. The newest
-// upstream commit that changed it is read from kernel.org's feed and printed with each comparison,
-// next to the commit last verified (kLastVerifiedUpstreamCommit). The two local headers are read
-// from kfd_headers/ next to the test binary, where the tests package installs them, and from the
-// source tree when the tests run from the build directory.
+// The upstream comparisons use test_upstream_drift.h: if upstream cannot be fetched, they are not
+// run and a message says why (for example a 429 rate limit). The header comes from git.kernel.org,
+// then from GitHub. The newest upstream commit that changed it is printed with each comparison,
+// next to the commit last verified (kKfdIoctlUpstream). The two local headers are read from
+// kfd_headers/ next to the test binary, where the tests package installs them, and from the source
+// tree when the tests run from the build directory.
 //
 // See docs/design/faking-external-interfaces.md for the fake-device pattern.
 //
@@ -30,13 +29,10 @@
 
 #include <fcntl.h>
 #include <gtest/gtest.h>
-#include <spawn.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
-#include <climits>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -49,7 +45,6 @@
 #include <iterator>
 #include <limits>
 #include <map>
-#include <regex>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -63,17 +58,25 @@
 #include "test_base.h"
 #include "test_common.h"
 #include "test_fixture_utils.h"
-
-extern char** environ;
+#include "test_upstream_drift.h"
 
 namespace {
 
+using amd::smi::testing::CollapseSpaces;
+using amd::smi::testing::DescribeEnumDifferences;
+using amd::smi::testing::EnumValues;
+using amd::smi::testing::ExtractDefine;
+using amd::smi::testing::ExtractStruct;
+using amd::smi::testing::FetchResult;
+using amd::smi::testing::FetchUpstream;
+using amd::smi::testing::JoinContinuedLines;
+using amd::smi::testing::ParseEnum;
 using amd::smi::testing::RegisterFakeKfdVersion;
+using amd::smi::testing::ReportUnableToVerify;
 using amd::smi::testing::ScopedFakeIoctl;
 using amd::smi::testing::ScopedOverride;
-
-// An enum as {entry name -> value}, e.g. {"KFD_SMI_EVENT_VMFAULT", 1}.
-using EnumValues = std::map<std::string, long>;
+using amd::smi::testing::UpstreamRecord;
+using amd::smi::testing::UpstreamSource;
 
 // Builds a payload with the kernel's own KFD_EVENT_FMT_* macro; the macro stringifies the call.
 #define KFD_PAYLOAD(call) \
@@ -88,24 +91,6 @@ using EnumValues = std::map<std::string, long>;
 #define KFD_EVENT_ROW(event, format, args, unreported)                          \
   {AMDSMI_EVT_NOTIF_##event, "KFD_SMI_EVENT_" #event, "KFD_EVENT_FMT_" #format, \
    KFD_FIRST_ARG(KFD_EVENT_FMT_##format args), unreported}
-
-struct FetchResult {
-  std::string text;
-  std::string unable_reason;    // empty when text was obtained
-  std::string source;           // where text came from, for verbose output
-  std::string upstream_commit;  // newest upstream commit that changed it, when looked up
-};
-
-struct DownloadTool {
-  std::string name;
-  std::vector<std::string> argv;  // run directly, never through a shell
-};
-
-struct CommandResult {
-  bool started = false;
-  int status = 0;      // as returned by pclose(); 0 on success
-  std::string output;  // the body on success; the tool's error text, or why it did not start
-};
 
 // A payload plus the source text that built it and where, for verbose and failure output.
 struct KfdPayload {
@@ -150,46 +135,25 @@ struct SampleLine {
 };
 
 constexpr size_t kPayloadBufferSize = 256;  // larger than any message the tests build
-constexpr size_t kDownloadChunkSize = 4096;
-constexpr int kConnectTimeoutSeconds = 5;
-constexpr int kDownloadTimeoutSeconds = 20;
 
-// Both serve master's kfd_ioctl.h; the first is tried first.
-constexpr const char* kMainlineHeaderUrl =
+// kfd_event_formats.h matched this upstream file for its KFD_EVENT_FMT_* macros, and rocm_smi's
+// kfd_ioctl.h for the SMI event enums and ioctl definitions. Update last_verified_commit and the
+// two dates when both copies are refreshed from upstream.
+constexpr UpstreamSource kKfdIoctlUpstream = {
+    "kfd_ioctl.h",
     "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"
-    "/plain/include/uapi/linux/kfd_ioctl.h";
-constexpr const char* kMainlineHeaderFallbackUrl =
-    "https://raw.githubusercontent.com/torvalds/linux/master/include/uapi/linux/kfd_ioctl.h";
-// kernel.org's feed of the commits that changed the header; the first entry is the newest.
-constexpr const char* kMainlineCommitFeedUrl =
+    "/plain/include/uapi/linux/kfd_ioctl.h",
+    "https://raw.githubusercontent.com/torvalds/linux/master/include/uapi/linux/kfd_ioctl.h",
     "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"
-    "/atom/include/uapi/linux/kfd_ioctl.h";
-
-// The upstream commit that last changed kfd_ioctl.h when these tests were last compared with it,
-// and the day of that check. kfd_event_formats.h matched it for its KFD_EVENT_FMT_* macros, and
-// rocm_smi's kfd_ioctl.h for the SMI event enums and ioctl definitions. Update all three when the
-// copies are refreshed from upstream.
-constexpr const char* kLastVerifiedUpstreamCommit = "5b1541c7b0dae224bec29c626ca31a0c31b57d6b";
-constexpr const char* kLastVerifiedUpstreamCommitDate = "2026-08-12";
-constexpr const char* kLastVerifiedOn = "2026-12-02";
-
-// python3 fallback: argv[1] is the URL and argv[2] the timeout; refuses a redirect off https.
-constexpr const char* kPythonFetchScript =
-    "import sys, urllib.request\n"
-    "r = urllib.request.urlopen(sys.argv[1], timeout=float(sys.argv[2]))\n"
-    "if not r.geturl().startswith('https://'):\n"
-    "    sys.exit('redirected to a non-https URL: ' + r.geturl())\n"
-    "sys.stdout.write(r.read().decode())\n";
+    "/atom/include/uapi/linux/kfd_ioctl.h",
+    "AMDSMI_KFD_IOCTL_MAINLINE_FILE",
+    "5b1541c7b0dae224bec29c626ca31a0c31b57d6b",
+    "2026-08-12",
+    "2026-12-02",
+};
 
 // Where the tests package installs the two local headers, relative to the test binary.
 constexpr const char* kInstalledHeadersDir = "kfd_headers";
-
-// Stands in for a value that is not a plain integer, so a comparison reports it instead of
-// quietly reading a wrong number.
-constexpr long kUnreadableValue = LONG_MIN;
-
-// strtol base 0: "0x10" is read as hex and "16" as decimal, as in C source.
-constexpr int kAutoDetectBase = 0;
 
 // The enums whose numbers the library relies on: the event ids and the trigger values.
 constexpr const char* kKfdEnums[] = {"kfd_smi_event", "KFD_MIGRATE_TRIGGERS",
@@ -249,212 +213,6 @@ std::string CommittedHeaderPath() {
                           source.substr(0, source.find_last_of('/') + 1) + "kfd_event_formats.h");
 }
 
-bool OnPath(const std::string& tool) {
-  const char* path = std::getenv("PATH");
-  std::istringstream dirs(path != nullptr ? path : "");
-  std::string dir;
-  while (std::getline(dirs, dir, ':')) {
-    if (!dir.empty() && access((dir + "/" + tool).c_str(), X_OK) == 0) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// Runs argv[0] (found on PATH) directly with no shell, stdin from /dev/null and stderr merged
-// into the captured output.
-CommandResult RunCommand(const std::vector<std::string>& argv) {
-  CommandResult result;
-  int fds[2];
-  if (pipe2(fds, O_CLOEXEC) != 0) {
-    result.output = std::strerror(errno);
-    return result;
-  }
-  posix_spawn_file_actions_t actions;
-  posix_spawn_file_actions_init(&actions);
-  posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
-  posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO);
-  posix_spawn_file_actions_adddup2(&actions, fds[1], STDERR_FILENO);
-
-  std::vector<char*> args;
-  for (const std::string& arg : argv) {
-    args.push_back(const_cast<char*>(arg.c_str()));  // posix_spawnp does not modify it
-  }
-  args.push_back(nullptr);
-
-  pid_t pid = 0;
-  const int spawn_error = posix_spawnp(&pid, args[0], &actions, nullptr, args.data(), environ);
-  posix_spawn_file_actions_destroy(&actions);
-  close(fds[1]);  // the child holds the only write end now
-  if (spawn_error != 0) {
-    close(fds[0]);
-    result.output = std::strerror(spawn_error);
-    return result;
-  }
-
-  result.started = true;
-  char buf[kDownloadChunkSize];
-  for (;;) {
-    const ssize_t n = read(fds[0], buf, sizeof(buf));
-    if (n > 0) {
-      result.output.append(buf, static_cast<size_t>(n));
-    } else if (n == 0 || errno != EINTR) {
-      break;
-    }
-  }
-  close(fds[0]);
-  while (waitpid(pid, &result.status, 0) < 0) {
-    if (errno != EINTR) {
-      result.status = -1;
-      break;
-    }
-  }
-  return result;
-}
-
-// A python traceback ends with the exception, so the last line is the useful one.
-std::string LastLine(std::string text) {
-  while (!text.empty() && text.back() == '\n') {
-    text.pop_back();
-  }
-  const size_t last_newline = text.find_last_of('\n');
-  return last_newline == std::string::npos ? text : text.substr(last_newline + 1);
-}
-
-// Downloads `url` with the first of curl, wget and python3 on PATH, or says why it could not.
-FetchResult FetchUrl(const std::string& url) {
-  // Quiet modes print only errors, and stderr joins the output, so a failure keeps its reason.
-  // https only: curl and python3 refuse a redirect to http; wget (whose --https-only affects only
-  // recursive downloads) follows none, which is enough because the URL does not redirect.
-  const std::string connect_timeout = std::to_string(kConnectTimeoutSeconds);
-  const std::string timeout = std::to_string(kDownloadTimeoutSeconds);
-  const std::vector<DownloadTool> kTools = {
-      {"curl",
-       {"curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout",
-        connect_timeout, "--max-time", timeout, url}},
-      {"wget",
-       {"wget", "-q", "-O", "-", "--max-redirect=0", "--timeout=" + timeout, "--tries=1", url}},
-      {"python3", {"python3", "-c", kPythonFetchScript, url, timeout}},
-  };
-  const DownloadTool* tool = nullptr;
-  for (const DownloadTool& candidate : kTools) {
-    if (OnPath(candidate.name)) {
-      tool = &candidate;
-      break;
-    }
-  }
-  if (tool == nullptr) {
-    return {"", "no download tool on PATH (tried curl, wget, python3)", ""};
-  }
-  const CommandResult attempt = RunCommand(tool->argv);
-  if (!attempt.started) {
-    return {"", "could not start " + tool->name + ": " + attempt.output, ""};
-  }
-  if (attempt.status != 0) {
-    std::string reason =
-        tool->name + " exited with status " +
-        std::to_string(WIFEXITED(attempt.status) ? WEXITSTATUS(attempt.status) : attempt.status);
-    const std::string error_line = LastLine(attempt.output);
-    if (!error_line.empty()) {
-      reason += ": " + error_line;
-    }
-    return {"", reason, ""};
-  }
-  const std::string& out = attempt.output;
-  return {out, "", url + " (via " + tool->name + ")"};
-}
-
-// The text between the first `open` and the next `close` after it, or "".
-std::string TextBetween(const std::string& text, const std::string& open,
-                        const std::string& close) {
-  const size_t start = text.find(open);
-  if (start == std::string::npos) {
-    return "";
-  }
-  const size_t end = text.find(close, start + open.size());
-  if (end == std::string::npos) {
-    return "";
-  }
-  return text.substr(start + open.size(), end - start - open.size());
-}
-
-// The newest commit that changed the header, as "<sha> (<date>)", from kernel.org's feed of the
-// file's history, or "unknown (...)". Informational: no comparison depends on it.
-std::string LatestUpstreamCommit() {
-  const FetchResult feed = FetchUrl(kMainlineCommitFeedUrl);
-  if (!feed.unable_reason.empty()) {
-    return "unknown (" + feed.unable_reason + ")";
-  }
-  const std::string entry = TextBetween(feed.text, "<entry>", "</entry>");
-  const std::string sha = TextBetween(entry, "urn:sha1:", "<");
-  const std::string date = TextBetween(entry, "<updated>", "T");
-  if (sha.size() != 40 || date.empty()) {
-    return "unknown (unexpected feed format)";
-  }
-  return sha + " (" + date + ")";
-}
-
-FetchResult FetchMainlineHeader() {
-  if (const char* local = std::getenv("AMDSMI_KFD_IOCTL_MAINLINE_FILE")) {
-    std::string text = ReadTextFile(local);
-    if (text.empty()) {
-      return {"", std::string("AMDSMI_KFD_IOCTL_MAINLINE_FILE=") + local + " is missing or empty",
-              ""};
-    }
-    return {text, "", std::string("file ") + local};
-  }
-  FetchResult result = FetchUrl(kMainlineHeaderUrl);
-  if (result.unable_reason.empty()) {
-    result.upstream_commit = LatestUpstreamCommit();
-    return result;
-  }
-  FetchResult fallback = FetchUrl(kMainlineHeaderFallbackUrl);
-  if (fallback.unable_reason.empty()) {
-    fallback.upstream_commit = "unknown (kernel.org was not reachable)";
-  } else {
-    fallback.unable_reason = std::string(kMainlineHeaderUrl) + ": " + result.unable_reason + "; " +
-                             kMainlineHeaderFallbackUrl + ": " + fallback.unable_reason;
-  }
-  return fallback;
-}
-
-// One download serves every upstream comparison in this binary.
-const FetchResult& MainlineHeader() {
-  static const FetchResult result = FetchMainlineHeader();
-  return result;
-}
-
-std::string CollapseSpaces(const std::string& s) {
-  std::string out;
-  bool pending_space = false;
-  for (char c : s) {
-    if (c == ' ' || c == '\t' || c == '\r') {
-      pending_space = !out.empty();
-    } else {
-      if (pending_space) {
-        out += ' ';
-        pending_space = false;
-      }
-      out += c;
-    }
-  }
-  return out;
-}
-
-// A #define that starts on `line` and continues over backslash-ended lines read from `in`, as one
-// line.
-std::string JoinContinuedLines(std::istream& in, std::string line) {
-  while (!line.empty() && line.back() == '\\') {
-    line.pop_back();
-    std::string next;
-    if (!std::getline(in, next)) {
-      break;
-    }
-    line += ' ' + next;
-  }
-  return line;
-}
-
 // KFD_EVENT_FMT_* name -> definition, with continuation lines joined and whitespace collapsed so
 // reformatting the header does not read as drift.
 std::map<std::string, std::string> ExtractFormats(const std::string& text) {
@@ -483,157 +241,15 @@ std::string LibraryKfdHeaderPath() {
                           source.substr(0, source.find(kTestDirectory)) + kLibraryKfdHeader);
 }
 
-std::string StripComments(const std::string& code) {
-  static const std::regex kComment(R"(/\*[\s\S]*?\*/|//[^\n]*)");
-  return std::regex_replace(code, kComment, " ");
-}
-
-// Reads one enum out of a C header:
-//
-//     enum kfd_smi_event {
-//         KFD_SMI_EVENT_NONE = 0,  /* not used */
-//         KFD_SMI_EVENT_VMFAULT = 1,
-//     };
-//
-// An entry without "= value" is the previous value plus one, as in C.
-EnumValues ParseEnum(const std::string& header, const std::string& name) {
-  EnumValues values;
-  const size_t keyword = header.find("enum " + name + " {");
-  if (keyword == std::string::npos) {
-    return values;
-  }
-  // Only the enum body is scanned, not the whole header. Enum bodies hold no nested braces.
-  const size_t open = header.find('{', keyword);
-  const size_t close = header.find('}', open);
-  const std::string body = StripComments(header.substr(open + 1, close - open - 1));
-
-  long value = 0;
-  for (const std::string& entry : split_string(body, ',')) {  // trimmed, none empty
-    const size_t equals = entry.find('=');
-    if (equals != std::string::npos) {
-      const std::string text = entry.substr(equals + 1);
-      char* rest = nullptr;
-      const long parsed = std::strtol(text.c_str(), &rest, kAutoDetectBase);
-      const bool plain_integer = rest != text.c_str() && amd::smi::trim(std::string(rest)).empty();
-      value = plain_integer ? parsed : kUnreadableValue;
-    }
-    values[amd::smi::trim(entry.substr(0, equals))] = value;
-    if (value != kUnreadableValue) {
-      ++value;
-    }
-  }
-  return values;
-}
-
-std::string DescribeValue(long value) {
-  return value == kUnreadableValue ? "not a plain integer" : std::to_string(value);
-}
-
-// What differs between the library's copy of an enum and the kernel's, one line per entry; empty
-// when they are the same.
-std::string DescribeEnumDifferences(const EnumValues& library, const EnumValues& kernel) {
-  std::ostringstream differences;
-  for (const auto& [entry, value] : library) {
-    const auto in_kernel = kernel.find(entry);
-    if (in_kernel == kernel.end()) {
-      differences << "  removed upstream: " << entry << " = " << DescribeValue(value) << "\n";
-    } else if (in_kernel->second != value) {
-      differences << "  changed: " << entry << " = " << DescribeValue(value) << " here, "
-                  << DescribeValue(in_kernel->second) << " upstream\n";
-    }
-  }
-  for (const auto& [entry, value] : kernel) {
-    if (library.find(entry) == library.end()) {
-      differences << "  added upstream: " << entry << " = " << DescribeValue(value) << "\n";
-    }
-  }
-  return differences.str();
-}
-
-// Comments dropped, line breaks and runs of whitespace collapsed to one space, so reformatting
-// does not read as a change.
-std::string NormalizeCode(const std::string& code) {
-  std::string flat = StripComments(code);
-  std::replace(flat.begin(), flat.end(), '\n', ' ');
-  return CollapseSpaces(flat);
-}
-
-// "#define NAME ..." with its continuation lines, normalised; empty when NAME is not defined.
-std::string ExtractDefine(const std::string& text, const std::string& name) {
-  const std::string prefix = "#define " + name;
-  std::istringstream in(text);
-  std::string line;
-  while (std::getline(in, line)) {
-    const size_t start = line.find_first_not_of(" \t");
-    if (start == std::string::npos || line.compare(start, prefix.size(), prefix) != 0) {
-      continue;
-    }
-    const size_t after = start + prefix.size();
-    if (after < line.size() && std::strchr(" \t(\\", line[after]) == nullptr) {
-      continue;  // a longer name that starts with this one
-    }
-    return NormalizeCode(JoinContinuedLines(in, line.substr(start)));
-  }
-  return "";
-}
-
-// "struct NAME { ... };", normalised; empty when it is not defined.
-std::string ExtractStruct(const std::string& text, const std::string& name) {
-  const size_t start = text.find("struct " + name + " {");
-  const size_t end = start == std::string::npos ? start : text.find("};", start);
-  if (end == std::string::npos) {
-    return "";
-  }
-  return NormalizeCode(text.substr(start, end + 2 - start));
-}
-
-void ReportUnableToVerify(const std::string& what, const std::string& reason) {
-  std::cerr << "[  UNVERIFIED ] Unable to compare " << what << " with upstream "
-            << kMainlineHeaderUrl << "\n                Reason: " << reason
-            << "\n                To check offline, set AMDSMI_KFD_IOCTL_MAINLINE_FILE=<path to a "
-               "downloaded kfd_ioctl.h>.\n";
-}
-
-// True when the newest upstream commit was read and is not the one last verified.
-bool UpstreamHasNewerCommit(const FetchResult& upstream) {
-  const std::string& commit = upstream.upstream_commit;  // "<sha> (<date>)" once it was read
-  constexpr size_t kShaLength = 40;
-  return commit.find_first_not_of("0123456789abcdef") == kShaLength &&
-         commit.compare(0, kShaLength, kLastVerifiedUpstreamCommit) != 0;
-}
-
-// Where the comparison got upstream, its newest commit, and the commit last verified.
-std::string UpstreamRecord(const FetchResult& upstream) {
-  std::string record =
-      "upstream newest commit that changed the header: " +
-      (upstream.upstream_commit.empty() ? std::string("not looked up") : upstream.upstream_commit) +
-      "; last verified: " + kLastVerifiedUpstreamCommit + " (" + kLastVerifiedUpstreamCommitDate +
-      "), checked " + kLastVerifiedOn;
-  if (UpstreamHasNewerCommit(upstream)) {
-    record +=
-        "\n\t      NOTE: upstream changed the header after the last verified commit. Only the "
-        "compared definitions can fail these tests, so a change elsewhere, such as comments, "
-        "still passes; update kLastVerifiedUpstreamCommit when you have reviewed it.";
-  }
-  return record;
-}
-
 // What to do when an upstream drift test fails; `what_to_copy` names the file to refresh.
-std::string UpstreamRefreshSteps(const std::string& what_to_copy) {
-  return std::string("The kernel's kfd_ioctl.h changed; the code under test did not break.\n") +
-         UpstreamRecord(MainlineHeader()) +
-         "\nTo fix:\n"
-         "  1. Download " +
-         kMainlineHeaderUrl +
-         " (or point AMDSMI_KFD_IOCTL_MAINLINE_FILE at a local copy).\n"
-         "  2. " +
-         what_to_copy +
-         "\n"
-         "  3. Handle each new or changed event and field in FormatEvtNotifMessage() "
-         "(rocm_smi/src/rocm_smi_evt_notif.cc), the kEventFormats table in this file and the "
-         "AMDSMI_EVT_NOTIF_* values in include/amd_smi/amdsmi.h. "
-         "GpuUnit.KFD_EVENT_FMT__EveryKernel* name what is missing.\n"
-         "  4. Rerun amdsmitst --gtest_filter='GpuUnit.KFD_EVENT_FMT__*'.";
+std::string KfdRefreshSteps(const std::string& what_to_copy) {
+  return amd::smi::testing::UpstreamRefreshSteps(
+      kKfdIoctlUpstream, what_to_copy,
+      "  3. Handle each new or changed event and field in FormatEvtNotifMessage() "
+      "(rocm_smi/src/rocm_smi_evt_notif.cc), the kEventFormats table in this file and the "
+      "AMDSMI_EVT_NOTIF_* values in include/amd_smi/amdsmi.h. "
+      "GpuUnit.KFD_EVENT_FMT__EveryKernel* name what is missing.\n"
+      "  4. Rerun amdsmitst --gtest_filter='GpuUnit.KFD_EVENT_FMT__*'.");
 }
 
 // The upstream header was fetched, so the missing piece is the local copy; say so.
@@ -641,6 +257,23 @@ std::string LocalFileMissingReason(const std::string& path, const FetchResult& u
   return "upstream was fetched (" + upstream.source + ") but " + path +
          " could not be read; the tests package installs it in " + kInstalledHeadersDir +
          "/ next to the test binary, and runs from the build directory use the source tree";
+}
+
+// Fetches upstream and reads the committed copy at `path`. When either is missing, reports why
+// `what` cannot be compared and returns false.
+bool LoadForComparison(const std::string& what, const std::string& path,
+                       const FetchResult** upstream, std::string* copy) {
+  *upstream = &FetchUpstream(kKfdIoctlUpstream);
+  if (!(*upstream)->unable_reason.empty()) {
+    ReportUnableToVerify(kKfdIoctlUpstream, what, (*upstream)->unable_reason);
+    return false;
+  }
+  *copy = ReadTextFile(path);
+  if (copy->empty()) {
+    ReportUnableToVerify(kKfdIoctlUpstream, what, LocalFileMissingReason(path, **upstream));
+    return false;
+  }
+  return true;
 }
 
 // Every event type, as the functional events test selects them.
@@ -1131,20 +764,22 @@ TEST(GpuUnit, KFD_EVENT_FMT__OnlyEventsInTheMaskAreReported) {
 }
 
 TEST(GpuUnit, KFD_EVENT_FMT__MatchesMainlineKernelHeader) {
-  const FetchResult& upstream = MainlineHeader();
-  if (!upstream.unable_reason.empty()) {
-    ReportUnableToVerify("kfd_event_formats.h", upstream.unable_reason);
+  const std::string what = "kfd_event_formats.h";
+  const std::string committed_path = CommittedHeaderPath();
+  const FetchResult* fetched = nullptr;
+  std::string committed_text;
+  if (!LoadForComparison(what, committed_path, &fetched, &committed_text)) {
     return;
   }
+  const FetchResult& upstream = *fetched;
   const auto mainline = ExtractFormats(upstream.text);
-  ASSERT_FALSE(mainline.empty()) << "Fetched " << kMainlineHeaderUrl
+  ASSERT_FALSE(mainline.empty()) << "Fetched " << kKfdIoctlUpstream.url
                                  << " but it defines no KFD_EVENT_FMT_* macros; the "
                                  << "layouts may have moved or been renamed upstream.";
 
-  const std::string committed_path = CommittedHeaderPath();
-  const auto committed = ExtractFormats(ReadTextFile(committed_path));
+  const auto committed = ExtractFormats(committed_text);
   if (committed.empty()) {
-    ReportUnableToVerify("kfd_event_formats.h", LocalFileMissingReason(committed_path, upstream));
+    ReportUnableToVerify(kKfdIoctlUpstream, what, LocalFileMissingReason(committed_path, upstream));
     return;
   }
 
@@ -1174,16 +809,16 @@ TEST(GpuUnit, KFD_EVENT_FMT__MatchesMainlineKernelHeader) {
   }
   if (IsVerbose()) {
     std::cout << "\t### drift check: kfd_event_formats.h vs " << upstream.source << "\n"
-              << "\t      " << UpstreamRecord(upstream) << "\n"
+              << "\t      " << UpstreamRecord(kKfdIoctlUpstream, upstream) << "\n"
               << detail.str() << "\t      " << identical << " of " << committed.size()
               << " KFD_EVENT_FMT_* macros identical (whitespace and line breaks ignored)\n"
               << "\t===> " << (diff.str().empty() ? "VERIFIED" : "MISMATCH") << std::endl;
   }
 
-  EXPECT_TRUE(diff.str().empty()) << "kfd_event_formats.h differs from " << kMainlineHeaderUrl
+  EXPECT_TRUE(diff.str().empty()) << "kfd_event_formats.h differs from " << kKfdIoctlUpstream.url
                                   << ":\n"
                                   << diff.str()
-                                  << UpstreamRefreshSteps(
+                                  << KfdRefreshSteps(
                                          "Copy the changed KFD_EVENT_FMT_* macros into "
                                          "tests/amd_smi_test/unit/gpu/kfd_event_formats.h.");
 }
@@ -1195,27 +830,23 @@ TEST(GpuUnit, KFD_EVENT_FMT__MatchesMainlineKernelHeader) {
 // UNVERIFIED, and passes, only when the kernel header cannot be downloaded.
 TEST(GpuUnit, KFD_EVENT_FMT__EnumsMatchMainlineKernelHeader) {
   const std::string what = "the event and trigger enums in rocm_smi's kfd_ioctl.h";
-  const FetchResult& upstream = MainlineHeader();
-  if (!upstream.unable_reason.empty()) {
-    ReportUnableToVerify(what, upstream.unable_reason);
-    return;
-  }
   const std::string library_path = LibraryKfdHeaderPath();
-  const std::string library_text = ReadTextFile(library_path);
-  if (library_text.empty()) {
-    ReportUnableToVerify(what, LocalFileMissingReason(library_path, upstream));
+  const FetchResult* fetched = nullptr;
+  std::string library_text;
+  if (!LoadForComparison(what, library_path, &fetched, &library_text)) {
     return;
   }
+  const FetchResult& upstream = *fetched;
 
   if (IsVerbose()) {
     std::cout << "\t### drift check: the event and trigger enums in rocm_smi's kfd_ioctl.h\n"
-              << "\t      " << UpstreamRecord(upstream) << std::endl;
+              << "\t      " << UpstreamRecord(kKfdIoctlUpstream, upstream) << std::endl;
   }
   std::ostringstream all_differences;
   for (const char* name : kKfdEnums) {
     const EnumValues kernel = ParseEnum(upstream.text, name);
     const EnumValues library = ParseEnum(library_text, name);
-    ASSERT_FALSE(kernel.empty()) << "Fetched " << kMainlineHeaderUrl << " but found no enum "
+    ASSERT_FALSE(kernel.empty()) << "Fetched " << kKfdIoctlUpstream.url << " but found no enum "
                                  << name << "; it may have been renamed upstream.";
     ASSERT_FALSE(library.empty()) << "Found no enum " << name << " in " << library_path;
 
@@ -1231,9 +862,9 @@ TEST(GpuUnit, KFD_EVENT_FMT__EnumsMatchMainlineKernelHeader) {
   }
 
   EXPECT_TRUE(all_differences.str().empty())
-      << "rocm_smi's kfd_ioctl.h differs from " << kMainlineHeaderUrl << ":\n"
+      << "rocm_smi's kfd_ioctl.h differs from " << kKfdIoctlUpstream.url << ":\n"
       << all_differences.str()
-      << UpstreamRefreshSteps(
+      << KfdRefreshSteps(
              "Copy the changed enums (kfd_smi_event and the trigger enums) into "
              "rocm_smi/include/rocm_smi/kfd_ioctl.h.");
 }
@@ -1248,17 +879,13 @@ TEST(GpuUnit, KFD_EVENT_FMT__EnumsMatchMainlineKernelHeader) {
 // the kernel header cannot be downloaded.
 TEST(GpuUnit, KFD_EVENT_FMT__SmiIoctlMatchesMainlineKernelHeader) {
   const std::string what = "the SMI event ioctl definitions in rocm_smi's kfd_ioctl.h";
-  const FetchResult& upstream = MainlineHeader();
-  if (!upstream.unable_reason.empty()) {
-    ReportUnableToVerify(what, upstream.unable_reason);
-    return;
-  }
   const std::string library_path = LibraryKfdHeaderPath();
-  const std::string library_text = ReadTextFile(library_path);
-  if (library_text.empty()) {
-    ReportUnableToVerify(what, LocalFileMissingReason(library_path, upstream));
+  const FetchResult* fetched = nullptr;
+  std::string library_text;
+  if (!LoadForComparison(what, library_path, &fetched, &library_text)) {
     return;
   }
+  const FetchResult& upstream = *fetched;
 
   std::ostringstream differences;
   size_t checked = 0;
@@ -1281,7 +908,7 @@ TEST(GpuUnit, KFD_EVENT_FMT__SmiIoctlMatchesMainlineKernelHeader) {
   };
   if (IsVerbose()) {
     std::cout << "\t### drift check: " << what << " vs " << upstream.source << "\n"
-              << "\t      " << UpstreamRecord(upstream) << "\n";
+              << "\t      " << UpstreamRecord(kKfdIoctlUpstream, upstream) << "\n";
   }
   for (const char* name : kSmiIoctlDefines) {
     compare(name, ExtractDefine(library_text, name), ExtractDefine(upstream.text, name));
@@ -1297,9 +924,9 @@ TEST(GpuUnit, KFD_EVENT_FMT__SmiIoctlMatchesMainlineKernelHeader) {
   }
 
   EXPECT_TRUE(differences.str().empty())
-      << "rocm_smi's kfd_ioctl.h differs from " << kMainlineHeaderUrl << ":\n"
+      << "rocm_smi's kfd_ioctl.h differs from " << kKfdIoctlUpstream.url << ":\n"
       << differences.str()
-      << UpstreamRefreshSteps(
+      << KfdRefreshSteps(
              "Copy the changed definitions into rocm_smi/include/rocm_smi/kfd_ioctl.h, and check "
              "how rsmi_event_notification_init() and check_evt_notif_support() in "
              "rocm_smi/src/rocm_smi.cc use them.");
