@@ -123,30 +123,29 @@ def _operand_name(param: object) -> str:
     return ""
 
 
-def _collect_named_operands(source: object) -> List[str]:
-    """Return operand names from params, then arg_names, on source."""
+def _collect_named_operands(source: object) -> List[object]:
+    """Return params, or arg_names when params has no names."""
     for attr in ("params", "arg_names"):
-        names = []
+        operands = []
         for param in getattr(source, attr, None) or ():
-            name = _operand_name(param)
-            if name:
-                names.append(name)
-        if names:
-            return names
+            if _operand_name(param):
+                operands.append(param)
+        if operands:
+            return operands
     return []
 
 
-def _triton_operand_names(instance: object, is_compiled: bool) -> List[str]:
-    """Return kernel operand names for the intercepted launch kind.
+def _triton_operands(instance: object, is_compiled: bool) -> List[object]:
+    """Return kernel operands for the intercepted launch kind.
 
     JITFunction exposes params / arg_names on the instance. CompiledKernel
     does not; names live on src.fn (ASTSource). IRSource has no fn.
     """
     if is_compiled:
         src = getattr(instance, "src", None)
-        names = _collect_named_operands(getattr(src, "fn", None))
-        if names:
-            return names
+        operands = _collect_named_operands(getattr(src, "fn", None))
+        if operands:
+            return operands
     return _collect_named_operands(instance)
 
 
@@ -166,17 +165,21 @@ def _align_triton_positionals(
 
 
 def _lookup_operand(
-    name: str,
+    param: object,
     index: int,
     positionals: Tuple[Any, ...],
     call_kwargs: object,
 ) -> Optional[object]:
-    """Return the positional or the keyword. A missing value is None."""
+    """Return the positional, the keyword, or a signature default."""
     if index < len(positionals):
         return positionals[index]
+    name = _operand_name(param)
     if name in call_kwargs:
         return call_kwargs[name]
-    return None
+    default = getattr(param, "default", inspect.Parameter.empty)
+    if default is inspect.Parameter.empty:
+        return None
+    return default
 
 
 def _render_operand(value: object) -> Optional[str]:
@@ -201,22 +204,22 @@ def _format_triton_args(
     Drops bound self. CompiledKernel also drops the launcher prefix.
     """
     try:
-        names = _triton_operand_names(instance, is_compiled)
-        if not names:
+        operands = _triton_operands(instance, is_compiled)
+        if not operands:
             return "n/a"
         positionals = _align_triton_positionals(
-            instance, is_compiled, call_args, len(names)
+            instance, is_compiled, call_args, len(operands)
         )
         parts = []
-        for index, name in enumerate(names):
+        for index, param in enumerate(operands):
             if len(parts) >= MAX_TENSOR_ARGUMENT_ITEMS:
                 break
             rendered = _render_operand(
-                _lookup_operand(name, index, positionals, call_kwargs)
+                _lookup_operand(param, index, positionals, call_kwargs)
             )
             if rendered is None:
                 continue
-            parts.append(f"{name}={rendered}")
+            parts.append(f"{_operand_name(param)}={rendered}")
         return format_args_blob(parts)
     except Exception:
         return "n/a"
