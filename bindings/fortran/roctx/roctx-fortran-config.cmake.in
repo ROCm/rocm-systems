@@ -13,7 +13,7 @@ set(_roctx_built_dir "@ROCTX_FORTRAN_COMPILER_DIR@")
 set(_roctx_libdir "@PACKAGE_ROCTX_FORTRAN_LIBDIR@")
 set(_roctx_incdir "@PACKAGE_ROCTX_FORTRAN_INCLUDEDIR@")
 
-set(roctx_FORTRAN_FOUND FALSE)
+set(roctx_Fortran_FOUND FALSE)
 
 if(NOT CMAKE_Fortran_COMPILER_LOADED)
   set(roctx-fortran_FOUND FALSE)
@@ -118,9 +118,9 @@ endif()
 
 # The target and the .mod directory, for a project that does not want to spell
 # the target's namespace or that passes the paths to another build system.
-set(roctx_FORTRAN_LIBRARIES roc::roctx_fortran)
-set(roctx_FORTRAN_INCLUDE_DIRS "${_roctx_incdir}/${_roctx_dir}")
+set(roctx_Fortran_LIBRARIES roc::roctx_fortran)
+set(roctx_Fortran_INCLUDE_DIRS "${_roctx_incdir}/${_roctx_dir}")
 
-set(roctx_FORTRAN_FOUND TRUE)
+set(roctx_Fortran_FOUND TRUE)
 
 check_required_components(roctx-fortran)
