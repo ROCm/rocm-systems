@@ -6233,8 +6233,9 @@ TEST(RaceDetectorPluginTest, Rdna2DsChecksAndRecordsOnlyCompleteElementsInWorkgr
       EXPECT_FALSE(events.ldsIntervals(EventId{0}).contains(base + 1024));
     }
     const EventId read{stored ? 1 : 0};
-    if (read_in_range)
+    if (read_in_range) {
       EXPECT_EQ(events.ldsIntervals(read).getTotalBytes(), 4u);
+    }
     EXPECT_EQ(sink.str().find("RACE ") != std::string::npos, test.race);
   }
 }
@@ -6564,8 +6565,6 @@ TEST(RaceDetectorPluginTest, Cdna3ClipsLdsRacesAndIntervalsToTheWorkgroup) {
     const EventId local{int(mixed)};
     EXPECT_EQ(events.ldsIntervals(local).getTotalBytes(), c.bytes);
     EXPECT_FALSE(events.ldsIntervals(local).contains(base + 512));
-    if (mixed) {
-    }
     for (uint32_t offset : {512u, 508u}) {
       cu->write_vgpr(second->vgpr_alloc().base, 0, offset);
       const uint16_t probe = c.probe_load ? cdna3::kDsReadB32 : cdna3::kDsWriteB32;
@@ -8391,8 +8390,6 @@ TEST(RaceDetectorPluginTest, Cdna2ScalarLoadsFollowPrivilegeAndTakenTrapDrain) {
     const auto event = race.getWaveMemoryEvents().front();
     const auto &events = race.getDetector()->events();
     ASSERT_TRUE(events.hasPendingWaitCounter(event, WaitCounterType::LGKMCNT));
-    if (test.ttmp) {
-    }
     cu->step();
     const bool entered = test.handler_installed && !test.privileged;
     ASSERT_EQ(wave->pc, entered ? handler : pc + 12);
