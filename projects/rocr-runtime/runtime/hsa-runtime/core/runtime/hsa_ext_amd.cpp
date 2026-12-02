@@ -646,7 +646,7 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
         IS_BAD_PTR(op.dst);
         dst_agent = core::Agent::Convert(op.dst_agent);
         IS_VALID(dst_agent);
-        if (op.unused_size != 0)
+        if (op.size == 0 || op.unused_size != 0)
           return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       }
       break;
@@ -682,7 +682,8 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
       break;
     case HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST:
       if (op.dst_list == nullptr || op.dst_agent_list == nullptr ||
-          op.num_entries == 0 || op.num_entries > 65536 || op.unused_size != 0)
+          op.num_entries == 0 || op.num_entries > 65536 || op.unused_size != 0 ||
+          op.size == 0)
         return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       for (uint32_t d = 0; d < op.num_entries; ++d) {
         IS_BAD_PTR(op.dst_list[d]);
@@ -736,18 +737,13 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
     }
 
-    const bool is_multi =
-        (op.num_entries > 0);
-
-    bool has_work;
-    if (is_multi)
-      has_work = true;
-    else if (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP)
-      has_work = (op.src_size > 0);
-    else
-      has_work = (op.size > 0);
-
-    if (has_work) {
+    // Every op that reaches here carries non-zero work: the validation above now
+    // rejects zero-size linear, indirect, swap, and broadcast ops, and multi-entry
+    // ops (num_entries > 0) always carry at least one entry. (Previously a zero-size
+    // scalar op fell through here with has_work == false and was silently dropped,
+    // returning SUCCESS without decrementing the shared completion signal.)
+    const bool is_multi = (op.num_entries > 0);
+    {
       core::Agent* copy_agent = nullptr;
       // Ops that carry a multi-entry dst_agent list (broadcast, multi-linear,
       // rect, multi-swap, and multi-indirect) do not have a scalar dst_agent to
