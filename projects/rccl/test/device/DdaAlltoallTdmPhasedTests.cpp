@@ -523,6 +523,27 @@ TEST_F(DdaAlltoallTdmPhased, HeldPushBlockDelaysOnlyItsWork) {
   Check(kChunk, 0);
 }
 
+// Rank 2 push block 1 is held; rank 0's slot for it is preset to phase 0's index, so dropping q * pieces reads early.
+TEST_F(DdaAlltoallTdmPhased, DrainWaitsForItsPhasesPieceIndex) {
+  Build({4, 1, 1, 2}, kChunk);
+  ASSERT_FALSE(HasFatalFailure());
+  AbortFlag go;
+  const int heldRank = 2;
+  const int heldBlock = shape_.blocksPerPeer;  // group 0, identity 0
+  Upload(kChunk, 0);
+  Advance(kChunk, 1, 1);
+  // One piece per phase: phase 1 posts epoch + 3, and epoch + 2 (phase 0's index) must not satisfy its drain.
+  const FlagType early = epoch_ + 2;
+  const size_t n = static_cast<size_t>(shape_.nRanks);
+  const size_t slot = n * grid_ + static_cast<size_t>(heldBlock) * n + heldRank;  // Advance's epoch flag index
+  HIP_CHECK(hipMemcpy(flags_[0] + slot, &early, sizeof(early), hipMemcpyHostToDevice));
+  Launch(kChunk, 1, 1, 0, Hold{heldRank, heldBlock, go.dev(), 0, nullptr, nullptr});
+  std::this_thread::sleep_for(kHoldTime);
+  go.raise();
+  ASSERT_FALSE(waitOrAbort(stream_, abort_, kWatchdog)) << "peer-phased push stuck after the hold";
+  Check(kChunk, 0);
+}
+
 // All of rank 2 is held: its scratch must still be canary when released (no early push), and the call must finish.
 TEST_F(DdaAlltoallTdmPhased, NoPushLandsBeforeTheLateRanksEntry) {
   Build({5, 2, 1, 2}, kChunk);
