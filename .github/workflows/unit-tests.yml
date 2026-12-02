@@ -39,12 +39,11 @@ jobs:
             run: python -B -m unittest discover -s .github/actions/changed-files/tests -v
 
           - suite: formatting
-            include: '^(\.github/workflows/|tools/systems_pr_bot/)'
+            include: '^\.github/workflows/'
             sparse-checkout: |
               .github/actions/changed-files
               .github/workflows
-              tools/systems_pr_bot
-            dependencies: pyyaml requests
+            dependencies: pyyaml
             node-version: 22
             run: |
               python -B -m unittest discover -s .github/workflows/tests -v

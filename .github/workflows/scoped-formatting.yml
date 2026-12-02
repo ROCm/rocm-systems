@@ -42,7 +42,6 @@ jobs:
             sparse-checkout: runtimes
 
           - scope: rocjitsu
-            # The base-branch PR bot still requires this name during rollout.
             check-name: pre-commit
             include: '^(emulation/(mirage|rocjitsu)/|\.github/scripts/((tests/test_)?(collect_rocjitsu_afl_results\.py|rocjitsu_fuzz_report\.js|rocjitsu_benchmark_report\.js|run_rocjitsu_afl_campaign\.py)|tests/test_rocjitsu_benchmark_summary\.mjs)\Z|\.github/workflows/rocjitsu-[^/]*\.yml\Z|\.pre-commit-config\.yaml\Z)'
             sparse-checkout: |
@@ -108,3 +107,15 @@ jobs:
             --config ${{ matrix.config || '.pre-commit-config.yaml' }}
             --from-ref ${{ steps.scope.outputs.base }}
             --to-ref ${{ steps.scope.outputs.head }}
+
+  formatting-summary:
+    name: ${{ github.event.action == 'edited' && !github.event.changes.base && 'metadata-only / Scoped Formatting Summary' || 'Scoped Formatting Summary' }}
+    if: always() && (github.event.action != 'edited' || github.event.changes.base)
+    needs: pre-commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - name: Require every formatting scope to succeed
+        env:
+          FORMATTING_RESULT: ${{ needs.pre-commit.result }}
+        run: test "$FORMATTING_RESULT" = success

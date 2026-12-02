@@ -13,13 +13,15 @@ request, regardless of its target branch or changed paths:
 | CUID | `pre-commit / cuid` | `shared/cuid/.pre-commit-config.yaml` |
 | rocprofiler-compute | `pre-commit / rocprofiler-compute` | `projects/rocprofiler-compute/.pre-commit-config.yaml` |
 
-The PR policy requires all four formatting checks. RocJITsu retains its
-`pre-commit` name. The workflow title identifies the PR number, target branch,
-and target commit. A change of target branch triggers fresh validation even
-when the head commit is unchanged. Title and description edits skip validation
-under a separate, nonrequired check name and use isolated concurrency groups,
-so they cannot cancel validation or replace its results. Each matrix row
-reports its own result; a failure does not cancel the other rows.
+`Scoped Formatting Summary` depends on the complete matrix and succeeds only
+when every scope succeeds. These CI results own formatting validation. The
+centralized ROCm PR bot owns PR-description and label policy; its results table
+does not enforce the scoped formatting checks. Repository branch rules can
+require the summary separately. RocJITsu retains its `pre-commit` check name.
+The workflow title records the PR number, target branch and target commit.
+Retargeting runs fresh validation. Title and description edits skip validation
+under separate check names and concurrency groups. Each matrix row reports
+independently, and a failure does not cancel the remaining rows.
 
 Formatting steps live directly in the workflow. Each row calls the shared
 `.github/actions/changed-files` selector, also used by the unit-test workflow.
@@ -67,7 +69,7 @@ pushes. Metadata-only edits use the same isolation as formatting. Each row
 uses the complete Git-diff selector before provisioning test inputs or
 installing dependencies.
 Changes to the selector or test workflow activate every suite. Formatting
-unit tests exercise the actual policy evaluator and scope patterns. Node tests
+unit tests exercise the production summary and scope patterns. Node tests
 use GitHub's expression evaluator to check metadata edits, retargeting, check
 names, and concurrency. Selector tests build real Git histories, including
 large diffs and blobless sparse checkouts.

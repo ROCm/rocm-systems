@@ -1,172 +1,49 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-"""Exercise independently emitted check results through the policy CLI."""
+"""Exercise the production formatting summary and central code pin."""
 
-import contextlib
-import io
-import itertools
 import os
 from pathlib import Path
-import sys
+import subprocess
 import unittest
-from unittest.mock import Mock, patch
 
-REPOSITORY = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPOSITORY / "tools/systems_pr_bot"))
+import yaml
 
-import policy_check
+WORKFLOWS = Path(__file__).resolve().parents[1]
 
-POLICY_PATH = REPOSITORY / "tools/systems_pr_bot/policy.yml"
-POLICY = policy_check.load_policy(POLICY_PATH)
+
+def load_workflow(name):
+    return yaml.load((WORKFLOWS / name).read_text(), Loader=yaml.BaseLoader)
 
 
 class RequiredCheckIdentityTests(unittest.TestCase):
-    def checks(self, duplicate, reverse=False):
-        scoped = {"name": "pre-commit", "status": "completed", "conclusion": "success"}
-        checks = [duplicate, scoped] if not reverse else [scoped, duplicate]
-        return checks + [
-            {"name": name, "status": "completed", "conclusion": "success"}
-            for name in POLICY.required_checks
-            if name != "pre-commit"
-        ]
-
-    def invoke(self, batches, timeout=5):
-        output = io.StringIO()
-        reads = Mock(side_effect=batches)
-        with contextlib.ExitStack() as stack:
-            stack.enter_context(
-                patch.dict(
-                    os.environ,
-                    {
-                        "GH_TOKEN": "fixture-token",
-                        "OWNER": "ROCm",
-                        "REPO": "rocm-systems",
-                        "PR_NUMBER": "1",
-                        "SHA": "fixture-head",
-                    },
+    def test_summary_requires_the_complete_matrix(self):
+        workflow = load_workflow("scoped-formatting.yml")
+        summary = workflow["jobs"]["formatting-summary"]
+        self.assertEqual(summary["needs"], "pre-commit")
+        step = summary["steps"][0]
+        self.assertEqual(
+            step["env"]["FORMATTING_RESULT"], "${{ needs.pre-commit.result }}"
+        )
+        for result in ("success", "failure", "cancelled", "skipped", "", "queued"):
+            with self.subTest(result=result):
+                executed = subprocess.run(
+                    ["sh", "-eu", "-c", step["run"]],
+                    env={**os.environ, "FORMATTING_RESULT": result},
+                    capture_output=True,
+                    text=True,
                 )
-            )
-            stack.enter_context(
-                patch.object(
-                    policy_check,
-                    "get_pr",
-                    return_value={
-                        "body": "ISSUE ID: #1\nCheck independently emitted formatting results.",
-                        "user": {"login": "human"},
-                    },
-                )
-            )
-            stack.enter_context(
-                patch.object(
-                    policy_check,
-                    "iter_pr_files",
-                    return_value=iter(
-                        [
-                            {
-                                "filename": "projects/rccl/src/init.cc",
-                                "status": "modified",
-                            }
-                        ]
-                    ),
-                )
-            )
-            stack.enter_context(patch.object(policy_check, "get_check_runs", reads))
-            for operation in (
-                "upsert_comment",
-                "remove_label",
-                "update_comment_if_exists",
-                "add_label",
-            ):
-                stack.enter_context(patch.object(policy_check, operation))
-            stack.enter_context(patch.object(policy_check.time, "sleep"))
-            stack.enter_context(
-                patch.object(policy_check.time, "time", side_effect=itertools.count())
-            )
-            stack.enter_context(contextlib.redirect_stdout(output))
-            result = policy_check.main(
-                [
-                    "--policy",
-                    str(POLICY_PATH),
-                    "--timeout-seconds",
-                    str(timeout),
-                    "--poll-seconds",
-                    "0",
-                ]
-            )
-        return result, reads.call_count, output.getvalue()
+                self.assertEqual(executed.returncode == 0, result == "success")
 
-    def test_failure_from_either_producer_blocks_readiness(self):
-        duplicate = {
-            "name": "pre-commit",
-            "status": "completed",
-            "conclusion": "failure",
-        }
-        for reverse in (False, True):
-            with self.subTest(reverse=reverse):
-                checks = self.checks(duplicate, reverse)
-                result, _, output = self.invoke([checks])
-                self.assertEqual(result, 1, output)
-                self.assertIn("pre-commit=failure", output)
-                rows = {
-                    r.name: r for r in policy_check.build_check_results(POLICY, checks)
-                }
-                self.assertFalse(rows["pre-commit"].passed)
-                self.assertFalse(rows["pre-commit"].pending)
-
-    def test_pending_producer_requires_another_poll(self):
-        for conclusion in (None, "success"):
-            duplicate = {
-                "name": "pre-commit",
-                "status": "in_progress",
-                "conclusion": conclusion,
-            }
-            for reverse in (False, True):
-                with self.subTest(conclusion=conclusion, reverse=reverse):
-                    checks = self.checks(duplicate, reverse)
-                    completed = self.checks(
-                        {
-                            "name": "pre-commit",
-                            "status": "completed",
-                            "conclusion": "success",
-                        },
-                        reverse,
-                    )
-                    result, polls, output = self.invoke([checks, completed])
-                    self.assertEqual(result, 0, output)
-                    self.assertEqual(polls, 2, output)
-                    rows = {
-                        r.name: r
-                        for r in policy_check.build_check_results(POLICY, checks)
-                    }
-                    self.assertFalse(rows["pre-commit"].passed)
-                    self.assertTrue(rows["pre-commit"].pending)
-
-    def test_completed_success_neutral_and_skipped_remain_accepted(self):
-        for conclusion in ("success", "neutral", "skipped"):
-            with self.subTest(conclusion=conclusion):
-                result, _, output = self.invoke(
-                    [
-                        self.checks(
-                            {
-                                "name": "pre-commit",
-                                "status": "completed",
-                                "conclusion": conclusion,
-                            }
-                        )
-                    ]
-                )
-                self.assertEqual(result, 0, output)
-
-    def test_missing_required_name_cannot_pass(self):
-        checks = [
-            {"name": name, "status": "completed", "conclusion": "success"}
-            for name in POLICY.required_checks
-            if name != "pre-commit / cuid"
-        ]
-        result, _, output = self.invoke([checks], timeout=0)
-        self.assertEqual(result, 1, output)
-        self.assertIn("Timed out", output)
+    def test_central_policy_code_matches_the_reusable_workflow_pin(self):
+        caller = load_workflow("rocm-pr-bot-scan.yml")
+        job = caller["jobs"]["rocm-pr-bot"]
+        self.assertNotIn("required_check_runs", job["with"])
+        self.assertEqual(
+            job["with"]["bot_ref"], job["uses"].split("@", 1)[1].split()[0]
+        )
+        self.assertNotIn("checkout", str(job))
 
 
 if __name__ == "__main__":

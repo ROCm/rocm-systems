@@ -23,8 +23,18 @@ function context(value) {
 // Evaluate the workflow's actual expressions with GitHub's expression library.
 function evaluate(expression, github, matrix = {}) {
   const tokens = new Lexer(expression).lex().tokens;
-  const parsed = new Parser(tokens, ['github', 'matrix'], []).parse();
-  return new Evaluator(parsed, context({ github, matrix })).evaluate();
+  const always = {
+    name: 'always',
+    minArgs: 0,
+    maxArgs: 0,
+    call: () => new data.BooleanData(true),
+  };
+  const parsed = new Parser(tokens, ['github', 'matrix'], [always]).parse();
+  return new Evaluator(
+    parsed,
+    context({ github, matrix }),
+    new Map([['always', always]]),
+  ).evaluate();
 }
 
 function render(template, github, matrix) {
@@ -100,4 +110,26 @@ for (const [filename, jobName] of [
       }
     }
   });
+
+  if (filename === 'scoped-formatting.yml') {
+    const summary = workflow.jobs['formatting-summary'];
+    test('formatting summary reports validation and isolates metadata skips', () => {
+      for (const event of [
+        github,
+        {
+          ...github,
+          event: { number: 42, action: 'edited', changes: { base: {} } },
+        },
+      ]) {
+        assert.equal(evaluate(`!!(${summary.if})`, event).coerceString(), 'true');
+        assert.equal(render(summary.name, event, {}), 'Scoped Formatting Summary');
+      }
+      const metadata = {
+        ...github,
+        event: { number: 42, action: 'edited', changes: { body: {} } },
+      };
+      assert.equal(evaluate(`!!(${summary.if})`, metadata).coerceString(), 'false');
+      assert.notEqual(render(summary.name, metadata, {}), 'Scoped Formatting Summary');
+    });
+  }
 }
