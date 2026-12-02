@@ -1594,6 +1594,16 @@ TEST_F(RasClientSupportMicrotest, RunComms_MismatchedFwdCounts_ReturnsInternalEr
   EXPECT_TRUE(closed);
 }
 
+// A client in the COMMS state whose collective is already gone must be rejected before coll->data is read.
+TEST_F(RasClientSupportMicrotest, RunComms_NullCollective_ReturnsInternalError) {
+  struct rasClient* client = MakeClient();
+  client->status = RAS_CLIENT_COMMS;
+  client->coll = nullptr;
+  bool closed = false;
+  EXPECT_EQ(rasClientRun(client, &closed), ncclInternalError);
+  EXPECT_TRUE(closed);
+}
+
 namespace {
 
 // Rejection must happen while client->coll is still set, so rasClientRun frees the collective exactly once.
