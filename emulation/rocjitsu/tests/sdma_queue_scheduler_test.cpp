@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -40,6 +41,12 @@ namespace rocjitsu::amdgpu {
 
 class SdmaQueueSchedulerTestAccess {
 public:
+  static void fail_worker_creation(SdmaQueueScheduler &scheduler) {
+    std::lock_guard lock(scheduler.mutex_);
+    scheduler.ensure_worker_locked(+[](pthread_t *, const pthread_attr_t *, void *(*)(void *),
+                                       void *) noexcept { return EAGAIN; });
+  }
+
   static std::shared_ptr<void> retain_queue(SdmaQueueScheduler &scheduler,
                                             SdmaQueueScheduler::Handle handle) {
     std::lock_guard lock(scheduler.mutex_);
@@ -307,6 +314,11 @@ protected:
   SdmaQueueScheduler scheduler_;
   AddressSpaceHandle address_space_;
 };
+
+TEST_F(SdmaQueueSchedulerTest, WorkerCreationFailureIsFatal) {
+  EXPECT_DEATH(SdmaQueueSchedulerTestAccess::fail_worker_creation(scheduler_),
+               "cannot start SDMA scheduler worker:");
+}
 
 TEST_F(SdmaQueueSchedulerTest, ServicesExplicitNotificationAndShutsDownCleanly) {
   memory_->store<uint32_t>(kRing, 0);

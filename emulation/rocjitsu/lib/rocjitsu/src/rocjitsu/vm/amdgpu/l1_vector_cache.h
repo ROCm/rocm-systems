@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "rocjitsu/stats/cache_statistics.h"
+
 #include "rocjitsu/vm/amdgpu/gpu_vm_access.h"
 #include "rocjitsu/vm/amdgpu/memory_transaction.h"
 #include "simdojo/components/cache.h"
@@ -56,6 +58,9 @@ public:
   /// steps, so this must finish before ordinary accesses or maintenance.
   void set_l2(L2Cache *l2);
   void set_gpu_vm(GpuVm *gpu_vm);
+
+  /// Bind optional statistics before execution or while all users are quiescent.
+  void set_statistics(const stats::ScopeHandle &scope) { statistics_.bind(scope); }
 
   /// @param addr_base_offset Low bits of a uniform address contribution applied after
   /// swizzling. This does not change the first-byte addresses in @p addrs; it only keeps the
@@ -112,8 +117,8 @@ public:
                                           uint64_t admission_generation, uint64_t cache_identity);
 
   /// Optionally fill one V$ line fragment from a canonical peer read.
-  /// The caller must hold exact ingress, current-VM, and canonical-line
-  /// freshness authority through this call. The span must be nonempty and
+  /// The caller holds ingress, the current VM namespace and the requester
+  /// cache fill guard through this call. The span must be nonempty and
   /// contained in one line. A dirty-line refusal leaves tags and replacement
   /// order unchanged; normal epoch reconciliation may discard stale lines.
   /// This method never invokes VM admission or backing traffic.
@@ -182,6 +187,7 @@ private:
   uint64_t store_count_ = 0;
   uint64_t store_active_count_ = 0;
   uint64_t store_l2_writes_ = 0;
+  CacheStatistics statistics_;
 };
 
 } // namespace amdgpu

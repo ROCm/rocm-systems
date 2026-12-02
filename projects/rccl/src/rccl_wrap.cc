@@ -266,11 +266,18 @@ void rcclUpdateCollectiveAlgorithm(struct ncclComm* comm, size_t nBytes, struct 
   // switch to Tree would keep the protocol picked for Ring.
   if (rcclNcclAlgoEnvIsSet() || rcclNcclProtoEnvIsSet()) return;
   if (info->func != ncclFuncAllReduce || info->algorithm != NCCL_ALGO_RING) return;
-  const rcclArchThresholds* t = rcclRingTreeTable(comm, /*rankScaled=*/true);
-  if (t == nullptr || t->arTreeMaxPerRank == 0 || nBytes > (uint64_t)comm->nRanks * t->arTreeMaxPerRank) return;
-  // rcclUpdateCollectiveProtocol then picks Tree LL or LL128, so both must be on offer.
+  size_t maxPerRank = 0;
+  if (comm->nNodes == 1) {
+    if (const rcclArchThresholds* t = rcclRingTreeTable(comm, /*rankScaled=*/true)) maxPerRank = t->arTreeMaxPerRank;
+  } else if (comm->nRanks == comm->nNodes * 8) {
+    if (const rcclArchThresholds* t = extAlgoArchTable(comm)) maxPerRank = t->arTreeMaxPerRankMultiNode;
+  }
+  if (maxPerRank == 0 || nBytes > (uint64_t)comm->nRanks * maxPerRank) return;
+  // rcclUpdateCollectiveProtocol then picks Tree LL, LL128 or Simple (above its LL128 ceiling or with LL128 off),
+  // so all three must be on offer.
   if (table[NCCL_ALGO_TREE][NCCL_PROTO_LL] == NCCL_ALGO_PROTO_IGNORE ||
-      table[NCCL_ALGO_TREE][NCCL_PROTO_LL128] == NCCL_ALGO_PROTO_IGNORE)
+      table[NCCL_ALGO_TREE][NCCL_PROTO_LL128] == NCCL_ALGO_PROTO_IGNORE ||
+      table[NCCL_ALGO_TREE][NCCL_PROTO_SIMPLE] == NCCL_ALGO_PROTO_IGNORE)
     return;
   info->algorithm = NCCL_ALGO_TREE;
 }
@@ -545,7 +552,7 @@ ncclResult_t rcclOverrideChannels(struct ncclComm* comm, ncclFunc_t coll, size_t
     return ncclSuccess;
   }
 
-  if ((comm->nRanks == comm->nNodes) && !IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx1151")) {
+  if ((comm->nRanks == comm->nNodes) && !rcclIsGfx1151Gfx117x(comm->topo->nodes[GPU].nodes[0].gpu.gcn)) {
     INFO(NCCL_TUNING, "RCCL tuning model channel thresholds not applied for single GPU per node case");
     return ncclSuccess;
   }
@@ -1537,6 +1544,11 @@ size_t rcclDdaFabricRsLL128PeerMaxBytes(const ncclComm* comm) {
   const size_t nRanks = (size_t)std::max(comm->nRanks, 0);
   const size_t shard = std::max(table->ddaRsLL128PeerMaxShard, nRanks * table->ddaRsLL128PeerMaxShardPerRank);
   return std::min(nRanks * shard, table->ddaRsLL128PeerMaxBytes);
+}
+
+size_t rcclDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm) {
+  const rcclArchThresholds* table = extAlgoArchTable(comm);
+  return table != nullptr ? table->ddaArTreeKernelCopyMaxBytes : 0;
 }
 
 // Widest window any enabled DDA tier can serve for this collective. The entry
@@ -3599,7 +3611,14 @@ ncclResult_t rcclCommSetP2pShiftSize(struct ncclComm* comm) {
   int shiftSize = rcclParamP2pChannelShiftSize();
 
   // Use bit-reversal for default/invalid shiftSize (device uses shiftSize==-1 for that path).
-  if (shiftSize >= nChannelsLog2) {
+  // A shift is only valid if it leaves a distinct channel for every part of a peer: the device
+  // recovers the part from the channel id, masked with (nP2pChannels >> shiftSize) - 1.
+  if (shiftSize < 0 || shiftSize >= nChannelsLog2 || (nP2pChannels >> shiftSize) < comm->p2pnChannelsPerPeer) {
+    // The device reads the shift only past 2 nodes (ncclP2pChannelForPart).
+    if (shiftSize >= 0 && shiftSize < nChannelsLog2 && comm->nNodes > 2) {
+      INFO(NCCL_INIT, "RCCL_P2P_SHIFT_SIZE=%d leaves %d channels for %d parts per peer; using bit reversal",
+           shiftSize, nP2pChannels >> shiftSize, comm->p2pnChannelsPerPeer);
+    }
     comm->p2pChannelShiftSize = -1;
   } else {
     comm->p2pChannelShiftSize = shiftSize;

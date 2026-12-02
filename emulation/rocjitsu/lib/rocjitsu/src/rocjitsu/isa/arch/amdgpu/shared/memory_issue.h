@@ -6,40 +6,24 @@
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter.h"
-#include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/isa/isa_traits.h"
 
 #include <array>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string_view>
 
 namespace rocjitsu::amdgpu {
 
-/// RDNA and gfx1250 allocate a vector-memory and an LDS counter position
-/// for every generic FLAT, even when all requesting lanes resolve to one space.
-/// CDNA1–4 use address-domain participation as an unverified model. CDNA3/4
-/// ISA section 10.2 describes joint VM and LGKM completion.
-[[nodiscard]] constexpr bool flat_issues_both_counter_domains(rocjitsu::IsaFamily arch) {
-  return arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2 ||
-         arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5 ||
-         arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5;
-}
-
-/// GFX10/GFX11 conservatively require both domains for an unresolved FLAT
-/// result. Split-counter targets can establish completion per lane and space.
-[[nodiscard]] constexpr bool flat_requires_both_counters(rocjitsu::IsaFamily arch) {
-  return arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2 ||
-         arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5;
-}
-
-/// Legacy RDNA needs only VMEM completion for FLAT accesses whose requesting
-/// lanes all resolve outside LDS. Both issue positions still count.
-[[nodiscard]] constexpr bool flat_access_requires_both_counters(rocjitsu::IsaFamily arch,
-                                                                uint64_t request_lanes,
-                                                                uint64_t shared_lanes) {
-  return flat_requires_both_counters(arch) &&
-         (request_lanes == 0 || (request_lanes & shared_lanes) != 0);
+/// Generic FLAT allocates both counter positions, including for a single route.
+/// CDNA1–4 section 10.2 specifies both positions for an issued FLAT. Keep the
+/// existing empty-EXEC policy on those targets pending hardware validation.
+[[nodiscard]] constexpr bool flat_issues_both_counter_domains(rocjitsu::IsaFamily arch,
+                                                              uint64_t exec) {
+  return arch_is_rdna(arch) || arch == rocjitsu::IsaFamily::Cdna5 ||
+         (arch_is_cdna_4_or_lower(arch) && exec != 0);
 }
 
 /// @brief Completion ordering associated with an AMDGPU memory issue.
@@ -108,9 +92,8 @@ private:
 /// Each obligation carries its own completion-order class because operations
 /// sharing one counter need not form one FIFO, and one instruction's different
 /// counter domains can have different ordering guarantees. Decoded FLAT metadata
-/// lists both domains. Address routing selects the obligations for each request.
-/// flat_issues_both_counter_domains() selects RDNA1–4 and CDNA5 for additional
-/// counter occupancy in unused domains. CDNA1–4 use the routed domains.
+/// lists both domains. Address routing identifies where each request completes.
+/// Counter occupancy also includes unused domains when required by the ISA.
 /// The dynamic race detector requires every attached obligation for whole-event
 /// completion, including destination-register and memory dependencies. This API
 /// does not represent a separate source-register lifetime. The same obligations
@@ -130,6 +113,43 @@ struct MemoryIssueInfo {
     return {counter_obligations_.data(), num_counter_obligations_};
   }
   [[nodiscard]] bool empty() const { return num_counter_obligations_ == 0; }
+
+  /// @brief Conservatively retain completion obligations for an EXEC-zero issue.
+  /// @details CDNA5 ISA 3.2.2.1 permits skipping VMEM only when its vector
+  /// counters are empty, LDS when DScnt is empty, and FLAT when both are empty.
+  /// Other counters, such as an LDS barrier's ASYNCcnt, prove no progress.
+  /// RDNA retains its counter positions. CDNA1–4 retain non-FLAT VMCNT issues;
+  /// their DS and generic FLAT obligations are omitted to preserve the dynamic
+  /// race detector's current coverage. This is not an exhaustive hardware rule
+  /// for those targets; the core applies this filter only on CDNA5.
+  /// @pre arch and mnemonic describe the instruction that supplied this metadata.
+  [[nodiscard]] MemoryIssueInfo for_exec_zero(rocjitsu::IsaFamily arch,
+                                              std::string_view mnemonic) const {
+    if (!exec_masked || arch_is_rdna(arch)) {
+      return *this;
+    }
+    MemoryIssueInfo result;
+    result.exec_masked = exec_masked;
+    if (arch != rocjitsu::IsaFamily::Cdna5 && !arch_is_cdna_4_or_lower(arch)) {
+      return result;
+    }
+    const bool lds = mnemonic.starts_with("ds_");
+    const bool flat = mnemonic.starts_with("flat_");
+    for (const MemoryCounterObligation obligation : counter_obligations()) {
+      const WaitCounterType counter = obligation.wait_counter_type();
+      const bool counts = counter == WaitCounterType::DSCNT
+                              ? lds || flat
+                              : !lds && (counter == WaitCounterType::LOADCNT ||
+                                         counter == WaitCounterType::STORECNT ||
+                                         counter == WaitCounterType::ASYNCCNT ||
+                                         counter == WaitCounterType::TENSORCNT ||
+                                         (counter == WaitCounterType::VMCNT && !flat));
+      if (counts) {
+        result.counter_obligations_[result.num_counter_obligations_++] = obligation;
+      }
+    }
+    return result;
+  }
 
   /// Select FLAT's VMEM and/or DS obligations for the resolved request domains.
   /// Preserve each selected obligation's counter increment and completion class,

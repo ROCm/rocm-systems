@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -159,7 +160,8 @@ public:
     uint16_t fifo;
     VmemWriteback writeback;
   };
-  explicit MemoryWaitScoreboard(MemoryWaitShadow &shadow) : pending_(shadow) {
+  explicit MemoryWaitScoreboard(MemoryWaitShadow &shadow, const Wavefront *wave = nullptr)
+      : pending_(shadow), wave_(wave) {
     last_order_.fill(kUnordered);
   }
   class Event {
@@ -221,7 +223,11 @@ public:
   /// may issue before cancelling that instruction with this snapshot.
   IssueSnapshot issue_snapshot() const { return issued_; }
   bool cancel_last_issue(uint64_t pc, const IssueSnapshot &before);
-  void before(const Instruction &inst, rocjitsu::IsaFamily arch);
+  /// Apply counter capacity for the given EXEC mask and any explicit instruction waits.
+  void before(const Instruction &inst, rocjitsu::IsaFamily arch, uint64_t exec = ~uint64_t{0});
+  /// Whether an instruction issued with EXEC zero can count toward this classified counter.
+  static bool counts_with_zero_exec(const Instruction &inst, rocjitsu::IsaFamily arch,
+                                    WaitCounterKind counter);
   /// Return whether address preparation can change which lanes supply VDATA.
   static bool needs_prepared_payload_lanes(const Instruction &inst, rocjitsu::IsaFamily arch);
   void check_instruction(const Instruction &inst, Wavefront &wf);
@@ -303,6 +309,7 @@ private:
                      WriteOrder ordered_write_order, const DeferredWrite *deferred);
   void rebuild_mask();
   void clear_destination(const Event &event);
+  void record_event(Event event, bool ordered_native_result);
   void check_image_atomic_payload(const Instruction &inst, const Operand &payload,
                                   const Wavefront &wf, uint64_t lanes);
   void retire_completed();
@@ -342,6 +349,7 @@ private:
   // not make their shared register byte independently clearable.
   bool may_overlap_ = false;
   MemoryWaitShadow &pending_;
+  const Wavefront *wave_;
   // Reuse classification storage for consecutive pending-result and counter-capacity checks.
   std::vector<waitcheck_detail::ClassifiedEvent> classification_scratch_;
   std::vector<Event> events_;
