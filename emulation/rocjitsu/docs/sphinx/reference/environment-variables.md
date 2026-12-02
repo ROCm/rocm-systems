@@ -1,12 +1,12 @@
 ---
 myst:
     html_meta:
-        "description": "Runtime environment variables for rocJITsu, including logging, race detection, output sinks, and path configuration."
-        "keywords": "rocJITsu, ROCm, environment variables, RJ_RACE, RJ_LOG, RJ_SINKS, configuration"
+        "description": "Runtime environment variables for rocjitsu, including logging, race detection, output sinks, and path configuration."
+        "keywords": "rocjitsu, ROCm, environment variables, RJ_RACE, RJ_LOG, RJ_SINKS, configuration"
 ---
 # Environment variable reference
 
-rocJITsu reads environment variables at runtime to control execution
+rocjitsu reads environment variables at runtime to control execution
 plugins, diagnostic output, and path resolution. This page documents
 each variable, its default value, allowed values, and effect.
 
@@ -99,7 +99,7 @@ Override for the runtime directory used by daemon socket resolution.
 |---|---|
 | **Default** | None (falls back to `XDG_RUNTIME_DIR`) |
 | **Allowed values** | Any valid directory path |
-| **Effect** | When set, the daemon socket path resolves to `$ROCJITSU_RUNTIME_DIR/daemon.sock`. This takes priority over `XDG_RUNTIME_DIR`. Used by the `--attach` CLI option to locate a running daemon. |
+| **Effect** | When set, the default daemon socket path resolves to `$ROCJITSU_RUNTIME_DIR/daemon.sock`. This takes priority over `XDG_RUNTIME_DIR`. `rocjitsu --attach default` and attach IDs use this runtime directory; explicit attach paths override it. |
 
 ### `XDG_RUNTIME_DIR`
 

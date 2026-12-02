@@ -10,28 +10,46 @@
 #include "passkey.h"
 #include "sys.h"
 
+#include <cerrno>
 #include <fcntl.h>
 #include <utility>
 #include <string>
+#include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <syslog.h>
 #include <system_error>
-#include <unistd.h>
 
 using namespace std;
 
 namespace hipFile {
 
+// Get the file's statx(2) information, and reject anything that isn't a
+// regular file or a block device. The UnregisteredFile constructor reopens
+// the file through /proc/self/fd, so this has to run first: opening a FIFO
+// can block forever, opening a device node runs its driver's open handler,
+// and opening a socket fails.
+static struct statx
+statxRegularOrBlock(int fd)
+{
+    auto stx = Context<Sys>::get()->statx(fd, "", AT_EMPTY_PATH,
+#if defined(STATX_DIOALIGN)
+                                          STATX_TYPE | STATX_MODE | STATX_DIOALIGN
+#else
+                                          STATX_TYPE | STATX_MODE
+#endif
+    );
+
+    const bool supported{(stx.stx_mask & STATX_TYPE) && (S_ISREG(stx.stx_mode) || S_ISBLK(stx.stx_mode))};
+    if (!supported) {
+        throw InvalidFileType();
+    }
+
+    return stx;
+}
+
 UnregisteredFile::UnregisteredFile(int fd)
     : client_fd(FileDescriptor::make_unmanaged(fd)), buffered_fd{}, unbuffered_fd{},
-      stx{Context<Sys>::get()->statx(fd, "", AT_EMPTY_PATH,
-#if defined(STATX_DIOALIGN)
-                                     STATX_TYPE | STATX_MODE | STATX_DIOALIGN
-#else
-                                     STATX_TYPE | STATX_MODE
-#endif
-                                     )},
-      flags{Context<Sys>::get()->fcntl(fd, F_GETFL, 0)},
+      stx{statxRegularOrBlock(fd)}, flags{Context<Sys>::get()->fcntl(fd, F_GETFL, 0)},
       mountinfo{Context<LibMountHelper>::get()->getMountInfo(makedev(stx.stx_dev_major, stx.stx_dev_minor))},
 #if defined(STATX_DIOALIGN)
       m_dio_mem_align{stx.stx_mask & STATX_DIOALIGN ? stx.stx_dio_mem_align : 4096},
@@ -73,9 +91,8 @@ IFile::handle() const noexcept
 File::File(UnregisteredFile &&uf, const PassKey<FileMap> &)
     : m_client_fd{std::move(uf.client_fd)}, m_buffered_fd{std::move(uf.buffered_fd)},
       m_unbuffered_fd{std::move(uf.unbuffered_fd)}, m_dio_mem_align{uf.m_dio_mem_align},
-      m_dio_offset_align{uf.m_dio_offset_align},
-      m_is_block_device{(uf.stx.stx_mask & STATX_TYPE) && S_ISBLK(uf.stx.stx_mode)},
-      m_is_regular_file{(uf.stx.stx_mask & STATX_TYPE) && S_ISREG(uf.stx.stx_mode)},
+      m_dio_offset_align{uf.m_dio_offset_align}, m_is_block_device{S_ISBLK(uf.stx.stx_mode)},
+      m_is_regular_file{S_ISREG(uf.stx.stx_mode)},
       m_on_ext4_ordered{uf.mountinfo && uf.mountinfo->type == FilesystemType::ext4 &&
                         uf.mountinfo->options.ext4.journaling_mode == ExtJournalingMode::ordered},
       m_on_xfs{uf.mountinfo && uf.mountinfo->type == FilesystemType::xfs},
