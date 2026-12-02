@@ -60,7 +60,6 @@ def internal_init(
     cache_disassembly=True,
 ):
     from . import package
-    from . import bindings
 
     _input = package.flatten_rocpd_yaml_input_file(
         _input, skip_auto_merge=skip_auto_merge, automerge_limit=automerge_limit
@@ -86,10 +85,13 @@ def internal_init(
             codeobj_path_prefix_map=codeobj_path_prefix_map,
             cache_disassembly=cache_disassembly,
         )
-        if not bindings.supported():
-            from . import functions
 
-            functions.create(_connection)
+        from . import functions
+
+        # native and pure-python connections may both lack SQLite math functions
+        functions.create(_connection, ["SQRT"])
+        if not bindings.supported():
+            functions.create(_connection, ["STDDEV_SAMP"])
     return (_connection, _input, _table_info, _schema_version)
 
 

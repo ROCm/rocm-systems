@@ -516,9 +516,9 @@ except ImportError:
         def __init__(
             self,
             connection=None,
-            databases=[],
+            databases=(),
             schema_version=None,
-            supported_features=[],
+            supported_features=(),
             _sv_cls=schema_version,
         ):
             if connection is None:
@@ -535,6 +535,11 @@ except ImportError:
                 self.schema_version = connection.schema_version
                 self.supported_features = list(connection.supported_features)
             else:
+                if not isinstance(connection, sqlite3.Connection):
+                    raise TypeError(
+                        "RocpdImportData cannot be constructed from provided Python object "
+                        f"of type {type(connection).__name__} (databases: {databases})"
+                    )
                 self.connection = connection
                 self.databases = (
                     list(databases)
@@ -648,6 +653,16 @@ except ImportError:
     class Thread(RocpdNamespace):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
+            # mirror the native thread loader in source/types.hpp
+            tid = getattr(self, "tid", None)
+            if not getattr(self, "name", None):
+                self.name = f"Thread {tid}"
+            if (
+                tid is not None
+                and tid == getattr(self, "pid", None)
+                and "[main]" not in self.name
+            ):
+                self.name += " [main]"
 
     def write_perfetto(*args, **kwargs):
         raise RuntimeError(
@@ -666,11 +681,17 @@ except ImportError:
         def __init__(self, *args, **kwargs):
             raise RuntimeError(_PC_SAMPLING_UNSUPPORTED)
 
+    class metadata:
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError(
+                "rocpd metadata requires the rocpd Python bindings (libpyrocpd)"
+            )
+
     # enum-name lookups are unavailable: decoded views report NULL names
     pc_sampling_instruction_type_name = None
     pc_sampling_instruction_not_issued_reason_name = None
 
-    def query_supported_schema_versions(engine=sql_engine.sqlite3, schema_path_hints=[]):
+    def query_supported_schema_versions(engine=sql_engine.sqlite3, schema_path_hints=()):
         """Return supported rocpd SQL schema versions as a list of schema_version."""
         return [
             schema_version(*itr)
@@ -680,11 +701,6 @@ except ImportError:
     def load_schema(engine, kind, options, version, variables):
         """Return the rocpd SQL schema text for the given kind and version."""
         return _py_load_schema(engine, kind, options, version, variables)
-
-    agent = Agent
-    node = Node
-    process = Process
-    thread = Thread
 
     def _query_as_objects(
         conn,

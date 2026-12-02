@@ -27,12 +27,61 @@
 import math
 from .importer import RocpdImportData
 
-__all__ = ["StdDevSamp", "create", "supported_functions"]
+__all__ = [
+    "StdDevSamp",
+    "check_function_availability",
+    "create",
+    "sqrt",
+    "supported_functions",
+]
 
 
 def supported_functions():
     # tuple of supported functions
-    return ("STDDEV_SAMP",)
+    return ("STDDEV_SAMP", "SQRT")
+
+
+def check_function_availability(connection, function_name):
+    """
+    Check if a given SQL function is available in the SQLite database connection.
+
+    This function first attempts to use the modern SQLite pragma_function_list (available in SQLite 3.30.0+)
+    to check for the existence of the specified function. If this approach fails (e.g., on older SQLite versions),
+    it falls back to attempting to execute the function directly in a simple query. If both checks fail,
+    the function is considered unavailable.
+
+    Args:
+        connection: The SQLite database connection object.
+        function_name (str): The name of the SQL function to check.
+
+    Returns:
+        bool: True if the function is available, False otherwise.
+    """
+    cursor = connection.cursor()
+
+    try:
+        # Try the modern approach first (SQLite 3.30.0+)
+        cursor.execute(
+            "SELECT EXISTS(SELECT 1 FROM pragma_function_list WHERE name=?)",
+            (function_name,),
+        )
+        result = cursor.fetchone()[0]
+        return bool(result)
+    except Exception:
+        # Fallback for older SQLite versions (Workaround for RHEL 8)
+        # Try to execute a simple query using the function to see if it exists
+        try:
+            cursor.execute(f"SELECT {function_name}(1)")
+            return True
+        except Exception:
+            return False
+
+
+# Scalar function for use with sqlite3 when SQLite is built without math functions
+def sqrt(x):
+    if x is not None and isinstance(x, (int, float)) and x >= 0:
+        return math.sqrt(x)
+    return None
 
 
 # Aggregate class for use with sqlite3
@@ -70,3 +119,7 @@ def create(connection: RocpdImportData, functions=list(supported_functions())):
 
     if "STDDEV_SAMP" in functions:
         connection.create_aggregate("STDDEV_SAMP", 1, StdDevSamp)
+
+    # pragma_function_list reports lower-case names
+    if "SQRT" in functions and not check_function_availability(connection, "sqrt"):
+        connection.create_function("SQRT", 1, sqrt)

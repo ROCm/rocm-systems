@@ -77,8 +77,6 @@ def format_path(path, tag=os.path.basename(sys.executable)):
 
 
 def connect(input, *args, **kwargs):
-    from .importer import RocpdImportData
-
     return RocpdImportData(input, *args, **kwargs)
 
 
