@@ -226,7 +226,7 @@ uint32_t Signal::WaitMultiple(uint32_t signal_count, const hsa_signal_t* hsa_sig
       if (prior != 0) wait_hint = HSA_WAIT_STATE_ACTIVE;
 
   // Ensure that all signals in the list can be slept on.
-  HsaEvent* overflow = core::Runtime::runtime_singleton_->GetEventPool()->overflow();
+  HsaEvent* overflow = core::Runtime::runtime_singleton_->GetOverflowEvent();
   if (wait_hint != HSA_WAIT_STATE_ACTIVE) {
     for (uint32_t i = 0; i < signal_count; i++) {
       HsaEvent* event = signals[i]->EopEvent();

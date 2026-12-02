@@ -2119,7 +2119,7 @@ void Runtime::AsyncEventsLoop(void* _eventsInfo) {
       // HsaEvent* address does not inherit a stale baseline.
       // Other signals keep the shared overflow event, so its age stays.
       HsaEvent* removed_event = hsa_signal_handle(async_events_.signal_[index])->EopEvent();
-      HsaEvent* overflow = runtime_singleton_->GetEventPool()->overflow();
+      HsaEvent* overflow = runtime_singleton_->GetOverflowEvent();
       if (removed_event != nullptr && removed_event != overflow) event_age_map.erase(removed_event);
       hsa_signal_handle(async_events_.signal_[index])->Release();
       async_events_.CopyIndex(index, async_events_.Size() - 1);
@@ -2137,7 +2137,7 @@ void Runtime::AsyncEventsLoop(void* _eventsInfo) {
       unique_evts = 0;
       return false;
     } else {
-      if (hsa_event == runtime_singleton_->GetEventPool()->overflow()) {
+      if (hsa_event == runtime_singleton_->GetOverflowEvent()) {
         // Already in this wait list (the list is rebuilt from slot 0 each pass).
         if (overflow_slot < unique_evts && hsa_events[overflow_slot] == hsa_event) return true;
         overflow_slot = unique_evts;
@@ -2882,6 +2882,14 @@ hsa_status_t Runtime::Load() {
     return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   }
 
+  // Reserve one KFD event while KFD still has signal events. Interrupt signals created
+  // after they run out share it instead of getting no event, so their waiters and async
+  // handlers keep sleeping in KFD. Only with KFD event age: without it one notification
+  // releases one parked thread, and waiters on different signals sharing the event could
+  // miss their wakeup. Not on the DXG thunk, which this has not been validated on.
+  if (g_use_interrupt_wait && kfd_version.supports_event_age && !thunkLoader_->IsDXG())
+    overflow_event_.reset(InterruptSignal::CreateEvent(HSA_EVENTTYPE_SIGNAL, false));
+
   asyncSignals_.reset(new AsyncEventsInfo(false));
   asyncExceptions_.reset(new AsyncEventsInfo(g_use_interrupt_wait));
 
@@ -3003,6 +3011,7 @@ void Runtime::Unload() {
   // contain allocations from memory regions owned by agents.
   SharedSignalPool.clear();
   EventPool.clear();
+  overflow_event_.reset();
 
   // Release static allocators while agents and the thunk are still valid so
   // system memory regions kept alive by the allocator closures can run
