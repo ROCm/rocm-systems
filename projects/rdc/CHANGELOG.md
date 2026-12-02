@@ -64,6 +64,7 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - With `RDC_BULK_FETCH_ENABLED=true`, a failed read of one GPU's metrics no longer stops the bulk fetch of every GPU until RDC restarts; the fields of that GPU are read one by one for that update. A partition's `RDC_FI_GPU_CLOCK` and `RDC_FI_GPU_UTIL` are no longer the whole GPU's when the bulk fetch is enabled.
 
 - When a GPU's partition count cannot be read, so that the GPU counts as one partition, the partitions past the first are N/A for every field, as they were for `RDC_FI_GPU_CLOCK`. Their memory and activity fields reported values.
+  - With `RDC_BULK_FETCH_ENABLED=true`, the bulk fetch still reads their temperatures and power, as it does for every partition.
 
 - `RDC_FI_PCIE_TX` and `RDC_FI_PCIE_RX` are read again a second after a failed read, instead of staying N/A for 30 seconds.
 

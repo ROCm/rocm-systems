@@ -611,16 +611,18 @@ rdc_status_t RdcMetricFetcherImpl::bulk_fetch_smi_fields(
       RDC_FI_GPU_UTIL      // average_gfx_activity
   };
 
-  // Organize the fields per GPU. A partition's fields are left to its own read
-  // (fetch_gpu_partition_field_()): gpu_metrics holds the whole GPU's clock and activity.
+  // Organize the fields per GPU. A partition's clock and activity are left to its own
+  // read (fetch_gpu_partition_field_()): gpu_metrics holds the whole GPU's.
   std::map<uint32_t, std::vector<rdc_field_t>> bulk_fields;
   for (uint32_t i = 0; i < fields_count; i++) {
-    if (rdc_get_info_from_entity_index(fields[i].gpu_index).entity_role ==
-        RDC_DEVICE_ROLE_PARTITION_INSTANCE) {
+    const rdc_field_t field_id = fields[i].field_id;
+    if ((field_id == RDC_FI_GPU_CLOCK || field_id == RDC_FI_GPU_UTIL) &&
+        rdc_get_info_from_entity_index(fields[i].gpu_index).entity_role ==
+            RDC_DEVICE_ROLE_PARTITION_INSTANCE) {
       continue;
     }
-    if (rdc_bulk_fields.find(fields[i].field_id) != rdc_bulk_fields.end()) {
-      bulk_fields[fields[i].gpu_index].push_back(fields[i].field_id);
+    if (rdc_bulk_fields.find(field_id) != rdc_bulk_fields.end()) {
+      bulk_fields[fields[i].gpu_index].push_back(field_id);
     }
   }
 
