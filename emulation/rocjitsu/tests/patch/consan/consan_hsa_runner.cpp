@@ -135,7 +135,7 @@ int run(int argc, char **argv) {
            "atomic_f64_count, atomic_cas_count, flat_half_values, flat_b64_values, "
            "flat_b128_values, transpose_BITS_SCENARIO, direct_lds_correct, direct_lds_unordered, "
            "async_to_lds_correct, async_to_lds_unordered, async_from_lds_correct, "
-           "async_from_lds_unordered, tensor_load_SCENARIO, observe\n";
+           "async_from_lds_unordered, tensor_load_SCENARIO, tensor_store_SCENARIO, observe\n";
     return 3;
   }
   uint32_t launches = 0;
@@ -168,12 +168,16 @@ int run(int argc, char **argv) {
   const bool flat_half = mode == "flat_half_values";
   const bool tensor_rank2 = mode == "tensor_load_b32_rank2";
   const bool tensor_multi = mode == "tensor_load_multi";
-  const uint32_t tensor_width = mode == "tensor_load_b8_overlap"     ? 1
-                                : mode == "tensor_load_b16_overlap"  ? 2
-                                : mode == "tensor_load_b64_adjacent" ? 8
-                                : mode == "tensor_load_b32_overlap" || tensor_multi || tensor_rank2
-                                    ? 4
-                                    : 0;
+  const bool tensor_store = mode.starts_with("tensor_store_");
+  const bool tensor_masked = mode == "tensor_store_b32_masked";
+  const uint32_t tensor_width =
+      mode == "tensor_load_b8_overlap" || mode == "tensor_store_b8_readread"      ? 1
+      : mode == "tensor_load_b16_overlap" || mode == "tensor_store_b16_overlap"   ? 2
+      : mode == "tensor_load_b64_adjacent" || mode == "tensor_store_b64_adjacent" ? 8
+      : mode == "tensor_load_b32_overlap" || tensor_multi || tensor_rank2 ||
+              mode == "tensor_store_b32_mixed" || tensor_masked
+          ? 4
+          : 0;
   const bool async_transfer = mode == "async_to_lds_correct" || mode == "async_to_lds_unordered" ||
                               mode == "async_from_lds_correct" ||
                               mode == "async_from_lds_unordered";
@@ -430,9 +434,11 @@ int run(int argc, char **argv) {
     std::memset(output, 0, output_bytes);
     if (tensor_width) {
       auto *words = static_cast<uint32_t *>(output);
-      words[0] = 0xf4c38167u;
-      words[1] = 0xb598273du;
+      words[0] = tensor_store ? 0xaaaaaaaaU : 0xf4c38167u;
+      words[1] = tensor_store ? 0xaaaaaaaaU : 0xb598273du;
       words[2] = (tensor_width == 8 ? 3u : tensor_width / 2) << 16;
+      if (tensor_store)
+        words[2] |= 1; // Store ignores the descriptor multicast mask.
       words[5] = 0xfeedaa55u;
     }
     if (direct_lds || mode.starts_with("async_to_lds_")) {
@@ -530,9 +536,23 @@ int run(int argc, char **argv) {
               << last_output[1] << '\n';
     if (tensor_width) {
       const uint32_t mask = tensor_width == 1 ? 0xffu : tensor_width == 2 ? 0xffffu : ~0u;
-      if ((last_output[3] & mask) != (0xf4c38167u & mask) ||
-          (tensor_width == 8 && last_output[4] != 0xb598273du) ||
-          (tensor_multi && last_output[5] != 0)) {
+      if (tensor_store) {
+        const uint64_t payload = 0xb598273df4c38167ull;
+        const uint64_t observed = last_output[0] | (uint64_t{last_output[1]} << 32);
+        for (uint32_t byte = 0; byte < 8; ++byte) {
+          const uint8_t expected =
+              byte < tensor_width && !tensor_masked ? payload >> (8 * byte) : 0xaa;
+          const uint8_t actual = observed >> (8 * byte);
+          // Lane 29 in the peer wave can replace the second source byte with 61.
+          if (actual != expected &&
+              !(mode == "tensor_store_b16_overlap" && byte == 1 && actual == 61)) {
+            std::cerr << mode << " tensor destination mismatch at byte " << byte << '\n';
+            result = 23;
+          }
+        }
+      } else if ((last_output[3] & mask) != (0xf4c38167u & mask) ||
+                 (tensor_width == 8 && last_output[4] != 0xb598273du) ||
+                 (tensor_multi && last_output[5] != 0)) {
         std::cerr << mode << " tensor payload mismatch\n";
         result = 23;
       }
