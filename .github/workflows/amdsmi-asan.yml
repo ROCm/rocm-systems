@@ -129,7 +129,8 @@ jobs:
     runs-on:
       - self-hosted
       - ${{ vars.RUNNER_TYPE }}
-    timeout-minutes: 45
+    # 45 minutes of work plus up to 60 waiting for the host GPU lock.
+    timeout-minutes: 105
     # The UBSan leg is not gating until repo variable AMDSMI_SANITIZE_GATING is
     # 'true'. The ASAN leg always gates.
     continue-on-error: ${{ matrix.sanitizer == 'undefined' && vars.AMDSMI_SANITIZE_GATING != 'true' }}
@@ -143,7 +144,7 @@ jobs:
             name: UBSan GPU tests
     container:
       image: ${{ vars.ASAN_DOCKER_IMAGE || 'ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3' }} # noble, 2026-09-11
-      options: --rm --privileged --device=/dev/kfd --device=/dev/dri --group-add video --cap-add=SYS_PTRACE --security-opt seccomp=unconfined -u root
+      options: --rm --privileged --device=/dev/kfd --device=/dev/dri --group-add video --cap-add=SYS_PTRACE --security-opt seccomp=unconfined -u root -v /var/lock/lstt-ci:/run/lstt-ci-locks
     env:
       # Skip the tests that change GPU settings: a sanitizer abort mid-test would
       # leave them changed on this shared runner. amdsmi-build.yml runs them.
@@ -169,6 +170,7 @@ jobs:
             shared/cuid
             shared/sha256
             .github/workflows
+            .github/scripts
 
       - name: Install build dependencies
         run: |
@@ -225,6 +227,14 @@ jobs:
             echo "::error::libamd_smi.so has no UBSan runtime calls: the build is not instrumented"
             exit 1
           }
+
+      # These steps only read GPU state (AMDSMI_NON_PRIVILEGED skips the tests that
+      # change it), so they share the host GPU lock with other readers and wait only
+      # for a job that does change it. The lock is held until the release step, so
+      # the CLI steps below, which run even after a failed test suite, stay inside it.
+      - name: Acquire host GPU lock
+        timeout-minutes: 65
+        run: sh .github/scripts/gpu-state-lock.sh acquire shared 3600
 
       - name: Run full test suite under ${{ matrix.sanitizer == 'address' && 'ASAN' || 'UBSan' }}
         run: |
@@ -316,6 +326,10 @@ jobs:
             echo "::error::ASAN reported leaks or errors in: amd-smi ${findings[*]}"
             exit 1
           fi
+
+      - name: Release host GPU lock
+        if: always()
+        run: sh .github/scripts/gpu-state-lock.sh release
 
       - name: Upload test results
         if: always()

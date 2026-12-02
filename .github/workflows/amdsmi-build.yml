@@ -84,7 +84,7 @@ jobs:
           - { os: AzureLinux3, package_format: rpm, arch_suffix: .rpm }
     container:
       image: ${{ vars[format('{0}_DOCKER_IMAGE', matrix.os)] || matrix.image }}
-      options: --rm --privileged --device=/dev/kfd --device=/dev/dri --group-add video --cap-add=SYS_PTRACE --security-opt seccomp=unconfined --shm-size=64G --cap-add=SYS_MODULE -v /lib/modules:/lib/modules -u root
+      options: --rm --privileged --device=/dev/kfd --device=/dev/dri --group-add video --cap-add=SYS_PTRACE --security-opt seccomp=unconfined --shm-size=64G --cap-add=SYS_MODULE -v /lib/modules:/lib/modules -u root -v /var/lock/lstt-ci:/run/lstt-ci-locks
 
     steps:
       # An empty container image does not fail the job: it runs on the bare
@@ -114,6 +114,7 @@ jobs:
             shared/cuid
             shared/sha256
             .github/workflows
+            .github/scripts
 
       - name: Mark workspace safe for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -175,6 +176,14 @@ jobs:
             ${{ env.PROJECT_DIR }}/build/amd-smi-lib-*99999-local*.rpm
           if-no-files-found: warn
           retention-days: 7
+
+      # The command and test steps change GPU settings, and several runners share one
+      # GPU, so they take the host GPU lock exclusively. Everything before this step
+      # (build, install, upload) and after the release runs in parallel.
+      - name: Acquire host GPU lock
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 65
+        run: sh .github/scripts/gpu-state-lock.sh acquire exclusive 3600
 
       # The command and test steps run whenever the install succeeded, so a failure
       # in one does not hide the results of the other.
@@ -284,6 +293,10 @@ jobs:
             echo "::error::Failed: ${failed[*]}"
             exit 1
           fi
+
+      - name: Release host GPU lock
+        if: always()
+        run: sh .github/scripts/gpu-state-lock.sh release
 
       - name: AMDSMI Test Results
         if: always()
