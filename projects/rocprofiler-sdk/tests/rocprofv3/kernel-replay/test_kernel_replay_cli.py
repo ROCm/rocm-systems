@@ -285,6 +285,33 @@ def test_replay_without_counter_collection_is_rejected():
         )
 
 
+def reattach(previous, current):
+    """Merge a reattach command line with the previous attachment's settings."""
+    module = rocprofv3()
+    return module.get_args(
+        argparse.Namespace(**current),
+        module.dotdict(previous),
+        filter=module.REATTACH_INVARIANT_FILTER,
+        require_in_both=True,
+    )
+
+
+def test_reattach_cannot_change_replay_mode():
+    """The replay context is configured by the first attachment, so a later one cannot switch
+    replay on or off; it would only relabel the passes in the output."""
+    try:
+        reattach({"replay_mode": None}, {"replay_mode": "kernel"})
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("reattaching with a different --replay-mode should fail")
+
+
+def test_reattach_with_the_same_replay_mode_is_allowed():
+    merged = reattach({"replay_mode": "kernel"}, {"replay_mode": "kernel"})
+    assert merged["replay_mode"] == "kernel"
+
+
 def test_beta_acknowledgement_without_replay_mode_is_rejected():
     """The flag's name reads as if it enabled replay. Accepting it alone would hand back
     application replay to someone who believes they are running kernel replay, and the counter
