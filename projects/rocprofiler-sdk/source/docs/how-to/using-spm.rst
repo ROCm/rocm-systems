@@ -14,7 +14,7 @@ SPM (Streaming Performance Monitor) sampling service for GPU profiling is a prof
 
 Here are the benefits of using SPM to sample counters:
 
-- Identify performance bottlenecks 
+- Identify performance bottlenecks
 - Understand kernel execution behavior
 - fine-grained, time-resolved performance data.
 
@@ -43,7 +43,7 @@ The output lists if ``rocprofv3`` supports SPM
 
       Counter_Name        :   TCC_MISS
       Description         :   Number of cache misses. UC reads count as misses.
-      Block               :   TCC 
+      Block               :   TCC
       SPM                 :   Supported
       Dimensions          :   DIMENSION_INSTANCE[0:15] DIMENSION_XCC[0:7]
 
