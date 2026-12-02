@@ -1879,6 +1879,54 @@ def test_g10_shifts_only_the_readings_each_test_names(s2_cases):
     assert ctx.runner.shift == {"FieldValues." + case.field["test_name"]: ["JPEG_BUSY_PCT"]}
 
 
+def test_g10_judges_a_test_that_names_no_reading_on_its_own(s2_cases, tmp_path):
+    # A batch with JPEG (named reading) and a time-based field whose test names none: the
+    # second test is not shifted, and its field is listed under Needs validation.
+    case = s2_cases("jpeg")
+    head = case.fresh_head(tmp_path)
+    p = head / TEST
+    at = p.read_text().rindex("}  // namespace")
+    extra = (
+        "TEST(FieldValues, DmeSyncTimeBased) {\n"
+        "  with_fake({}, [](RdcMetricFetcherImpl& fetcher) {\n"
+        "    rdc_field_value value;\n"
+        "    ASSERT_EQ(fetcher.fetch_smi_field(0, RDC_FI_GPU_ENERGY, &value), RDC_ST_OK);\n"
+        "    EXPECT_GE(value.value.l_int, 0);\n"
+        "  });\n}\n\n"
+    )
+    p.write_text(p.read_text()[:at] + extra + p.read_text()[at:])
+    summary = json.loads(json.dumps(case.agent))
+    summary["metrics"].append(
+        {
+            "dme": "GPU_ENERGY_X",
+            "decision": "implement",
+            "rdc_field": "RDC_FI_GPU_ENERGY",
+            "source": {"kind": "direct", "api_or_counter": "amdsmi_get_energy_count"},
+        }
+    )
+    name = "FieldValues." + case.field["test_name"]
+    both = f"[       OK ] {name} (1 ms)\n[       OK ] FieldValues.DmeSyncTimeBased (1 ms)\n"
+    failed = f"[  FAILED  ] {name} (1 ms)\n[  FAILED  ] FieldValues.DmeSyncTimeBased (1 ms)\n"
+    shifted = {"passed": False, "log": f"[  FAILED  ] {name} (1 ms)\n", "timed_out": False}
+    ctx = case.ctx(head=head, summary=summary)
+    ctx.runner = StubRunner(full=both, alone=both, mutant=failed, shifted=shifted)
+    res = gates.validate(ctx, only=("G10",))
+    assert res["G10"]["ok"], res["G10"]
+    assert ctx.runner.shift == {name: ["JPEG_BUSY_PCT"]}
+    assert ctx.results.get("needs_validation") == ["RDC_FI_GPU_ENERGY"]
+    # The JPEG test also naming the energy field leaves the energy test unshifted: still listed.
+    edit(
+        head,
+        TEST,
+        "    EXPECT_EQ(value.value.l_int, Gpu0::JPEG_BUSY_PCT);\n",
+        "    EXPECT_EQ(value.value.l_int, Gpu0::JPEG_BUSY_PCT);\n    (void)RDC_FI_GPU_ENERGY;\n",
+    )
+    ctx = case.ctx(head=head, summary=summary)
+    ctx.runner = StubRunner(full=both, alone=both, mutant=failed, shifted=shifted)
+    assert gates.validate(ctx, only=("G10",))["G10"]["ok"]
+    assert ctx.results.get("needs_validation") == ["RDC_FI_GPU_ENERGY"]
+
+
 def test_g10_lists_a_field_when_the_target_fake_cannot_shift(s2_cases):
     case = s2_cases("jpeg")
     ok_line, failed_line = gtest_lines(case)

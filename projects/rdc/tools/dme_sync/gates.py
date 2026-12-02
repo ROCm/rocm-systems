@@ -2176,20 +2176,13 @@ def g10_tests(ctx: Ctx) -> Result:
         for d in ctx.decisions()
         if d.get("decision") == "implement" and (d.get("source") or {}).get("kind") != "profiler"
     ]
-    test_added, _ = diff_lines(
-        ctx.text("base", c.UNIT_TEST) or "", ctx.text("head", c.UNIT_TEST) or ""
-    )
     rows = set(fake_rows(ctx.text("head", c.FAKE_VALUES) or ""))
-    named = sorted(named_readings("\n".join(t for _, t in test_added)) & rows)
+    readings = {t: sorted(named_readings(bodies[t]) & rows) for t in tests}
     # The target's fake must know the knob; the agent cannot add it (fake_rule, TRIPWIRE).
     can_shift = "DMESYNC_FAKE_SHIFT" in (ctx.text("base", c.FAKE) or "")
-    # Each test with the readings it names; one that names none, with all of them.
-    shift = (
-        {t: sorted(named_readings(bodies[t]) & rows) or named for t in tests}
-        if (amd and tests and named and can_shift)
-        else None
-    )
-    run = ctx.runner.unit_tests(mutant=False, also_filter=tests or None, shift=shift)
+    # Each test that names readings runs with those changed; one that names none is not shifted.
+    shift = {t: n for t, n in readings.items() if n} if (amd and can_shift) else {}
+    run = ctx.runner.unit_tests(mutant=False, also_filter=tests or None, shift=shift or None)
     if not run["built"]:
         r.errors.append("the field-value tests do not build: " + first_errors(run["log"]))
         return r
@@ -2250,13 +2243,38 @@ def g10_tests(ctx: Ctx) -> Result:
             r.errors.append(f"{t} did not run against the unchanged fetcher")
     if r.errors:
         return r
-    if not named:
+    # The fields a test that names readings checks; the rest are judged by the no-reading rule.
+    checked = {
+        str(d.get("rdc_field"))
+        for t in tests
+        if readings[t]
+        for d in amd
+        if re.search(rf"\b{re.escape(str(d.get('rdc_field')))}\b", bodies[t])
+    }
+    unchecked = [d for d in amd if str(d.get("rdc_field")) not in checked]
+    # A field a test naming no reading reads keeps that test unshifted: list it for a person.
+    unshifted = [
+        d
+        for d in amd
+        if str(d.get("rdc_field")) in checked
+        and any(
+            not readings[t] and re.search(rf"\b{re.escape(str(d.get('rdc_field')))}\b", bodies[t])
+            for t in tests
+        )
+    ]
+    if unshifted:
+        r.notes.append(
+            "a new test of these fields compares no fake reading (Gpu0::NAME), so G10 cannot "
+            "check that it tests the value: listed under Needs validation"
+        )
+        ctx.results.setdefault("needs_validation", []).extend(d.get("rdc_field") for d in unshifted)
+    if unchecked:
         # A reading that grows with time (the energy counter) has no Gpu0 constant to compare;
         # one the fake reports from fake_values.inc (V()) does.
         sides = [fake_members(ctx.text(s, c.FAKE) or "") for s in ("base", "head")]
         fetcher = ctx.text("head", c.FETCHER) or ""
         served: set[str] = set()
-        for d in amd:
+        for d in unchecked:
             apis, read = field_reads(fetcher, str(d.get("rdc_field")))
             # The declared API too: gpu_metrics fields are read through a helper.
             apis.add(str((d.get("source") or {}).get("api_or_counter") or ""))
@@ -2274,14 +2292,17 @@ def g10_tests(ctx: Ctx) -> Result:
             "the new tests compare no fake reading (Gpu0::NAME), so G10 cannot check that they "
             "test the value: listed under Needs validation"
         )
-        ctx.results.setdefault("needs_validation", []).extend(d.get("rdc_field") for d in amd)
+        ctx.results.setdefault("needs_validation", []).extend(d.get("rdc_field") for d in unchecked)
+    if not checked:
         return r
     if not can_shift:
         r.notes.append(
             "the target's fake cannot change its readings (no DMESYNC_FAKE_SHIFT): whether the "
             "new tests check the value is listed under Needs validation"
         )
-        ctx.results.setdefault("needs_validation", []).extend(d.get("rdc_field") for d in amd)
+        ctx.results.setdefault("needs_validation", []).extend(
+            d.get("rdc_field") for d in amd if str(d.get("rdc_field")) in checked
+        )
         return r
     shifted = run.get("shifted") or {}
     if shifted.get("timed_out") or "log" not in shifted:
@@ -2290,7 +2311,7 @@ def g10_tests(ctx: Ctx) -> Result:
         return r
     passed = set(re.findall(r"^\[       OK \] (\w+\.\w+) \(", shifted["log"], re.MULTILINE))
     failed = set(re.findall(r"^\[  FAILED  \] (\w+\.\w+) \(", shifted["log"], re.MULTILINE))
-    for t in tests:
+    for t in shift:
         if t in passed:
             r.errors.append(
                 f"{t} still passes when the fake's {', '.join(shift[t])} readings change, so it "
