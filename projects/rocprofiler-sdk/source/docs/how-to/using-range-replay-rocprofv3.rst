@@ -21,6 +21,9 @@ Here are the benefits of using range replay:
 - Keep the copies, streams, and host computation of the phase in every pass, because the
   application's own code runs again
 - Pay for application startup, input, and batch queue time once
+- Choose what is repeated: you mark the phase, register the host memory to restore, and keep
+  once-only work out of the repeats. A custom tool also chooses the pass count and what each pass
+  collects
 
 To try out range replay, you mark the phase in the application's source, then use the ``rocprofv3``
 command-line tool, as described on this page, or the ROCprofiler-SDK library, as described in
@@ -81,6 +84,52 @@ Three things to know before you start:
 * **A phase that can't be repeated safely runs once.** The application's results are unchanged, and
   the extra counter groups are not collected. See `When a range is declined`_.
 
+.. _range-replay-rocprofv3-customizing:
+
+Customizing range replay
+========================
+
+Range replay is a service of ROCprofiler-SDK, and ``rocprofv3`` is one tool that uses it. The
+application chooses what a phase is. The tool chooses what the passes are for. The following table
+lists the choices, what ``rocprofv3`` offers for each, and what your own tool can do with
+:ref:`using-range-replay`.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 39 39
+
+   * - What you choose
+     - In the application, or with ``rocprofv3``
+     - With your own tool
+   * - Which code is repeated
+     - The code between ``ROCPROFILER_RANGE_REPLAY_HOST_BEGIN`` and
+       ``rocprofiler_range_replay_end``
+     - The same markers. The tool can also leave a phase alone, by its ``range_id``
+   * - Which host memory is restored
+     - The regions the application registers with ``rocprofiler_range_replay_host_track_memory``
+     - The same
+   * - Which work happens once
+     - The application checks ``rocprofiler_range_replay_get_host_pass``
+     - The same
+   * - How many passes
+     - One per ``--pmc`` group
+     - Any number, chosen for each phase
+   * - When to stop
+     - After the last group
+     - After any pass, for example when a measurement has converged
+   * - What each pass collects
+     - One counter group per pass
+     - Any service the tool can start or stop for a pass
+   * - Whether a phase is repeated
+     - ``roctxProfilerPause`` before the phase, or one ``--pmc`` group
+     - A pass count of 1
+   * - What happens after a decline
+     - The first group is reported, and the others aren't
+     - The tool reads the reason and decides
+   * - Output
+     - JSON, CSV, or rocpd
+     - Whatever the tool writes
+
 Range replay availability and configuration
 ===========================================
 
@@ -93,9 +142,9 @@ To use range replay, add ``--replay-mode range-host`` and ``--kernel-replay-beta
              --replay-mode range-host --kernel-replay-beta-enabled -- <application_path>
 
 The number of passes is the number of ``--pmc`` groups. One group asks for one pass, and the phase
-runs once with no snapshot. ``--att``, PC sampling (:ref:`using-pc-sampling`), and ``--spm``
-(:ref:`using-spm`) are rejected with range replay, as they are with kernel replay. Collect those in
-a separate run.
+runs once with no snapshot. ``--att`` (:ref:`using-thread-trace`), PC sampling
+(:ref:`using-pc-sampling`), and ``--spm`` (:ref:`using-spm`) are rejected with range replay, as
+they are with kernel replay. See `Using range replay with thread trace, SPM, and PC sampling`_.
 
 To check the counters the GPU supports, use:
 
@@ -460,6 +509,52 @@ receive, or a collective waits for a peer that has already moved on. Mark the co
 two communication steps. When the phase can't be separated from the communication, use application
 replay, so that every rank runs again.
 
+.. _range-replay-rocprofv3-services:
+
+Using range replay with thread trace, SPM, and PC sampling
+==========================================================
+
+``rocprofv3`` uses range replay for counter groups only. Thread trace, SPM, and PC sampling stay on
+for a whole run, so with range replay they would report every kernel of the phase once per pass.
+``rocprofv3`` rejects the combination. Collect them in a second run of the same application,
+without the replay options:
+
+.. code-block:: bash
+
+   # Run 1: counter groups over the phase
+   rocprofv3 --pmc SQ_WAVES SQ_INSTS_VALU GRBM_COUNT \
+             --pmc SQ_WAVES SQ_INSTS_VALU GRBM_GUI_ACTIVE \
+             --replay-mode range-host --kernel-replay-beta-enabled \
+             --output-format json -d counters -- <application_path>
+
+   # Run 2: thread trace of one kernel of the phase
+   rocprofv3 --att --kernel-include-regex <kernel_name> -d trace -- <application_path>
+
+The markers can stay in the application for the second run. Without a replay mode, the phase runs
+once.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 38 38
+
+   * - Service
+     - With ``rocprofv3 --replay-mode range-host``
+     - In your own tool
+   * - Counters (``--pmc``)
+     - One group per pass
+     - Can be started or stopped for a pass
+   * - Thread trace (:ref:`using-thread-trace`)
+     - Rejected. Use a separate run
+     - Uses the same per-pass control as under kernel replay. Not tested with range replay in this
+       version
+   * - SPM (:ref:`using-spm`)
+     - Rejected. Use a separate run
+     - Uses the same per-pass control as under kernel replay. Not tested with range replay in this
+       version
+   * - PC sampling (:ref:`using-pc-sampling`)
+     - Rejected. Use a separate run
+     - Collected for the whole GPU. Doesn't follow per-pass control
+
 What memory is restored
 =======================
 
@@ -544,7 +639,7 @@ these rules. :ref:`range-replay-host` is the same contract with the SDK calls na
 Pass count on more than one GPU
 -------------------------------
 
-A range has one pass count, chosen when it opens, before it has bound to a GPU. ``rocprofv3`` uses
+A range has one pass count, chosen when it opens, before any kernel in it has launched. ``rocprofv3`` uses
 the widest counter-group list any GPU was given. Kernel replay can shorten the count per GPU.
 Range replay cannot. Give every GPU in the phase the same groups. A GPU with a shorter list
 repeats an earlier group on the extra passes.
@@ -559,8 +654,8 @@ per dispatch; range replay makes it once, at the marker. See :ref:`using-rocprof
 Checking that the passes match
 ------------------------------
 
-``ROCPROF_RANGE_REPLAY_VERIFY=1`` hashes device memory (and, for host replay, registered host
-memory) after pass 0 and after the last pass. A custom tool reads ``divergence_count`` on ``CLOSE``.
+``ROCPROF_RANGE_REPLAY_VERIFY=1`` hashes device memory and registered host memory after pass 0 and
+after the last pass. A custom tool reads ``divergence_count`` on ``CLOSE``.
 A non-zero count means some region differed, so the passes did not see the same inputs.
 
 The check is byte-exact. Kernels that use floating-point atomics, or reductions whose order follows
@@ -597,8 +692,9 @@ all of them, as long as no other thread does.
 What this command line does not expose
 --------------------------------------
 
-``rocprofv3`` does not offer an early-exit callback or per-pass context toggles. A tool that needs
-those, or that needs the decline reason in its own log, uses :ref:`using-range-replay`.
+``rocprofv3`` does not offer early exit, a pass count that differs from the number of counter
+groups, or a different service on each pass. A tool that needs those, or that needs the reason a
+phase was declined, uses :ref:`using-range-replay`. `Customizing range replay`_ lists the choices.
 
 Troubleshooting
 ===============
@@ -628,9 +724,11 @@ A repeated counter differs between passes
 See also
 ========
 
-* :ref:`kernel-counter-collection` — application replay, ``pass_n``, and input files
+* :ref:`kernel-counter-collection` — counter collection, application replay, and input files
 * :ref:`using-kernel-replay-rocprofv3` — one dispatch in process
 * :ref:`using-range-replay` — the same service from a custom tool
+* :ref:`using-thread-trace`, :ref:`using-spm`, :ref:`using-pc-sampling` — the services to collect in
+  a separate run
 * :ref:`range-replay-sdk-api` — payload and operations
 * :ref:`range-replay-conceptual` — the mechanism
 * :ref:`range-replay-host` — host replay implementation and tests
