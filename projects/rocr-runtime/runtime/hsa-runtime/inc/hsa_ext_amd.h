@@ -1110,7 +1110,12 @@ typedef enum hsa_amd_agent_info_s {
    * operation is supported, not that an SDMA queue is available at the time of
    * the call. ::HSA_AMD_MEMORY_COPY_OP_LINEAR is always supported and
    * ::HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST is supported on every GPU agent
-   * that copies with SDMA, so neither is reported. CPU agents report 0.
+   * that copies with SDMA, so neither is reported. On gfx125+, SWAP and INDIRECT
+   * are reported only when the CPU link has 64-bit platform atomics, because the
+   * copy fan-out refuses those operations without them; without them the copy
+   * fan-out also refuses multi-entry LINEAR and LINEAR_BROADCAST, so the
+   * ::HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST support above does not hold for
+   * every size or destination count. CPU agents report 0.
    * The type of this attribute is uint8_t[8].
    */
   HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES = 0xA12B

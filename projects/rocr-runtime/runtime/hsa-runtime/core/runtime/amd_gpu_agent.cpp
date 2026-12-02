@@ -2545,9 +2545,8 @@ void GpuAgent::GetInfoMemoryCopyProperties(uint8_t value[8]) const {
   // DmaCopyRect rejects ISAs older than gfx9.
   if (major >= 9) setFlag(HSA_AMD_MEMORY_COPY_PROPERTY_RECT);
 
-  // The gfx125+ fan-out completes its shared signal with 64-bit platform atomics and
-  // refuses the copy without them (DmaCopyFanOutOp). Read the same CPU link the SDMA
-  // blit reads, so the query agrees with the copy path.
+  // gfx125+ fan-out refuses copies without 64-bit platform atomics (DmaCopyFanOutOp).
+  // Read the CPU link the SDMA blit reads so the query agrees.
   const bool gfx125plus = BlitSdmaBase::IsaSupportsIndirectCopy(major, minor);
   const core::Runtime::LinkInfo link = core::Runtime::runtime_singleton_->GetLinkInfo(
       node_id(), core::Runtime::runtime_singleton_->cpu_agents()[0]->node_id());
