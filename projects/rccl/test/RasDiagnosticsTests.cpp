@@ -523,6 +523,17 @@ static void expectOneReportPerComm(const RasReport& report, int nComms)
     }
 }
 
+// Request one complete text report and check that each communicator is represented.
+static void requestCompleteReport(int port, int nRanks, RasReport& report, int nComms = 1)
+{
+    const std::string response = rasRequest(port, "DIAGNOSTICS", "", kReportWait);
+    ASSERT_FALSE(response.empty()) << "no response from the RAS client listener on port " << port;
+    EXPECT_EQ(response.find("ERROR: diagnostics summary failed"), std::string::npos) << response;
+    report = parseRasReport(response);
+    ASSERT_NO_FATAL_FAILURE(expectCompleteReport(report, nRanks, "1 RAS peers", 1, nComms));
+    expectOneReportPerComm(report, nComms);
+}
+
 struct RasCase
 {
     const char* name;
@@ -767,12 +778,8 @@ TEST_F(RasDiagnostics, OnDemandClientRequest)
         ASSERT_NO_FATAL_FAILURE(initAll(others, nGpus));
         const auto otherGuards = guardComms(others);
 
-        const std::string response = rasRequest(port, "DIAGNOSTICS", "", kReportWait);
-        ASSERT_FALSE(response.empty()) << "no response from the RAS client listener on port " << port;
-        const RasReport report = parseRasReport(response);
-        EXPECT_EQ(report.count(kRasHeader), 1) << report.dump();
-        ASSERT_NO_FATAL_FAILURE(expectCompleteReport(report, nGpus, "1 RAS peers", 1, 2));
-        expectOneReportPerComm(report, 2);
+        RasReport report;
+        ASSERT_NO_FATAL_FAILURE(requestCompleteReport(port, nGpus, report, 2));
     };
     auto json = []() {
         const int port = setRasEnv(false);
@@ -892,7 +899,7 @@ TEST(RasDiagnosticsWorker, Run)
     EXPECT_EQ(value, 3.0f);
 }
 
-// PCI diagnostics are included in an on-demand report even when rdma_topo is unavailable.
+// The on-demand report includes the rdma_topo result and keeps unavailable-tool details out of its summary.
 TEST_F(RasDiagnostics, ReportIncludesPciChecks)
 {
     runRasCases({{"ReportIncludesPciChecks", 1, []() {
@@ -902,10 +909,8 @@ TEST_F(RasDiagnostics, ReportIncludesPciChecks)
         ASSERT_NO_FATAL_FAILURE(initAll(comms, 1));
         const auto commGuards = guardComms(comms);
 
-        const std::string response = rasRequest(port, "DIAGNOSTICS", "", kReportWait);
-        EXPECT_EQ(response.find("ERROR: diagnostics summary failed"), std::string::npos) << response;
-        const RasReport report = parseRasReport(response);
-        ASSERT_NO_FATAL_FAILURE(expectCompleteReport(report, 1, "1 RAS peers"));
+        RasReport report;
+        ASSERT_NO_FATAL_FAILURE(requestCompleteReport(port, 1, report));
         const auto pci = report.checkLines("rdma_topo check: ");
         ASSERT_EQ(pci.size(), 1u) << report.dump();
         const std::string commId = commIdOf(report.checkLines(kEnv).front());
@@ -914,7 +919,7 @@ TEST_F(RasDiagnostics, ReportIncludesPciChecks)
         if(pci.front().find("not usable") != std::string::npos)
         {
             std::set<std::string> expected;
-            for(const char* state : {"ran", "not applicable", "needs root", "inconclusive", "unavailable", "not tried"})
+            for(const char* state : {"not applicable", "needs root", "inconclusive", "unavailable"})
                 expected.insert(std::string(kTagInfo) + "rdma_topo check: not usable on 1/1 ranks in comm "
                                 + commId + " (" + state + ")");
             EXPECT_EQ(expected.count(pci.front()), 1u) << pci.front();
