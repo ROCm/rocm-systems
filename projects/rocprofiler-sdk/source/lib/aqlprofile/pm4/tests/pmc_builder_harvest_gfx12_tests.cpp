@@ -173,3 +173,42 @@ TEST(PmcBuilderHarvestGfx12Test, Gfx1250NoBitmapAsymmetricFallback)
     for(uint32_t block = 0; block < se * sa; ++block)
         EXPECT_EQ(active[block], (block % sa == 1) ? 0xFFu : 0x1FFu) << "block " << block;
 }
+
+// AID (AIGC) register writes use COPY_DATA MODE = REMOTE_OR_LOCAL_AID instead of the MI450
+// remote-die bits.
+TEST(PmcBuilderHarvestGfx12Test, AidWriteRemoteMode)
+{
+    constexpr uint32_t kAddr  = 0x64E8;  // GL2C_PERFCOUNTER0_SELECT
+    constexpr uint32_t kValue = 0x44;
+    const uint32_t     mode_bits =
+        PACKET3_COPY_DATA__MODE(PACKET3_COPY_DATA__MODE__REMOTE_OR_LOCAL_AID);
+
+    pm4_builder::Gfx12CmdBuilder builder(nullptr);
+    pm4_builder::CmdBuffer       buf;
+    builder.BuildWritePConfigRegPacketToChiplet(
+        &buf, kAddr, kValue, pm4_builder::CHIPLET_XCD0, true);
+    ASSERT_EQ(buf.DwSize(), 6u);
+    const auto* d = static_cast<const uint32_t*>(buf.Data());
+    EXPECT_EQ(d[1] & mode_bits, mode_bits);
+    EXPECT_EQ(d[4] & 0x40000000u, 0u);  // no remote-die bit
+    EXPECT_EQ(d[4] & 0xFFFFu, kAddr);
+    EXPECT_EQ(d[2], kValue);
+}
+
+// Multi-XCC: AID registers can be reached through any XCD (the AID that serves that XCD)
+// instead of aborting for XCDs other than XCD0/XCD4.
+TEST(PmcBuilderHarvestGfx12Test, AidWriteRemoteModeAnyXcd)
+{
+    const uint32_t mode_bits =
+        PACKET3_COPY_DATA__MODE(PACKET3_COPY_DATA__MODE__REMOTE_OR_LOCAL_AID);
+    pm4_builder::Gfx12CmdBuilder builder(nullptr);
+    for(auto xcd :
+        {pm4_builder::CHIPLET_XCD1, pm4_builder::CHIPLET_XCD2, pm4_builder::CHIPLET_XCD6})
+    {
+        pm4_builder::CmdBuffer buf;
+        builder.BuildWritePConfigRegPacketToChiplet(&buf, 0x64E8, 0x44, xcd, true);
+        ASSERT_EQ(buf.DwSize(), 6u);
+        const auto* d = static_cast<const uint32_t*>(buf.Data());
+        EXPECT_EQ(d[1] & mode_bits, mode_bits) << "XCD" << int(xcd);
+    }
+}
