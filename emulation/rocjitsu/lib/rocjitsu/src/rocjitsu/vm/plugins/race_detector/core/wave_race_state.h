@@ -6,6 +6,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/register_set.h"
+#include "rocjitsu/vm/amdgpu/register_allocation.h"
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/event_registry.h"
 #include "rocjitsu/vm/plugins/race_detector/core/instruction_snapshot.h"
@@ -123,6 +124,7 @@ counterCapacitiesForArch(rocjitsu::IsaFamily arch) {
 class WaveRaceState {
 public:
   WaveRaceState(int vgprCount, int sgprCount, WaveId, RaceDetector *, CounterCapacities);
+  void setSharedVgprs(amdgpu::RegAllocation range) { sharedVgprs = range; }
 
   /// A retained unavailable issue blocks the wave until it completes or is
   /// rewound. Keep its changes separate even when the same PC executes again.
@@ -370,6 +372,10 @@ private:
                             const InstructionSnapshot &source) const;
 
   std::vector<std::vector<EventId>> vgprMemoryEvents;
+  amdgpu::RegAllocation sharedVgprs;
+  uint64_t vgprLanes(int reg, uint64_t lanes) const {
+    return sharedVgprs.contains(reg) ? amdgpu::shared_vgpr_lanes(lanes) : lanes;
+  }
   std::vector<std::vector<EventId>> sgprMemoryEvents;
   std::vector<std::vector<EventId>> ttmpMemoryEvents;
 
