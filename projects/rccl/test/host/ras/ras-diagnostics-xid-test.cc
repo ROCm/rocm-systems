@@ -29,16 +29,6 @@
 #include "fakes/ras_diagnostics_test_support.h"
 #include "ras/diagnostics.h"
 
-namespace {
-// The shared libc seam does not cover lseek.
-off_t XidSeek(int fd, off_t offset, int whence) {
-  EXPECT_EQ(123, fd);
-  EXPECT_EQ(0, offset);
-  EXPECT_EQ(SEEK_SET, whence);
-  return 0;
-}
-}  // namespace
-
 uint64_t getHostHash() { return 0x1234; }
 ncclResult_t getHostName(char* name, int bytes, const char) {
   snprintf(name, bytes, "xid-test-host");
@@ -46,16 +36,16 @@ ncclResult_t getHostName(char* name, int bytes, const char) {
 }
 
 // Redirect only the included collector's I/O; the tests never read the host kernel log.
-#define lseek XidSeek
 #include "fakes/libc_seam.h"
 #include RAS_DIAGNOSTICS_XID_CC_PATH
 #include "fakes/libc_seam_undef.h"
-#undef lseek
 
 namespace {
 
 using ras_test::MakeReporter;
 using ras_test::ReporterState;
+
+constexpr int kKmsgFd = 123;
 
 int64_t Bdf(unsigned domain, unsigned bus, unsigned device, unsigned function) {
   return ((int64_t)domain << 20) | ((int64_t)bus << 12) | ((int64_t)device << 4) | function;
@@ -286,14 +276,14 @@ time_t Local(int year, int mon, int day, int hour, int min, int sec) {
   return Utc(year, mon, day, hour, min, sec) - kZoneOffsetSec;
 }
 
-// Pins local time to UTC+05:30 without DST, so local parsing differs from UTC on any CI host.
+// Pin the time zone and restore it afterward. The default distinguishes local parsing from UTC without DST.
 class FixedZone {
  public:
-  FixedZone() {
+  explicit FixedZone(const char* name = "XST-05:30") {
     const char* tz = getenv("TZ");
     hadTz_ = tz != nullptr;
     if (hadTz_) savedTz_ = tz;
-    setenv("TZ", "XST-05:30", 1);
+    setenv("TZ", name, 1);
     tzset();
   }
   ~FixedZone() {
@@ -640,6 +630,7 @@ class RasDiagnosticsXidCollectMicrotest : public ::testing::Test {
     return *reinterpret_cast<const rasDiagnosticsXidData*>(data_.records + index * data_.recordStride);
   }
 
+  FixedZone zone_{"UTC"};
   ras_test::OwnedComm comm_{1, 2, 3, 0};
   rasDiagnosticsContext ctx_{};
   rasDiagnosticsLocalData data_{};
@@ -657,7 +648,13 @@ class RasDiagnosticsXidCollectMicrotest : public ::testing::Test {
     return 0;
   }};
   HookOf<decltype(g_close)> close_{g_close, [](int fd) {
-    EXPECT_EQ(123, fd);
+    EXPECT_EQ(kKmsgFd, fd);
+    return 0;
+  }};
+  HookOf<decltype(g_lseek)> seek_{g_lseek, [](int fd, off_t offset, int whence) -> off_t {
+    EXPECT_EQ(kKmsgFd, fd);
+    EXPECT_EQ(0, offset);
+    EXPECT_EQ(SEEK_SET, whence);
     return 0;
   }};
   HookOf<decltype(g_clockGettime)> clock_{g_clockGettime, [this](clockid_t clock, timespec* time) {
@@ -728,7 +725,7 @@ TEST_F(RasDiagnosticsXidCollectMicrotest, AmpereBoundaryDoesNotMarkTheHostAsOlde
 }
 
 TEST_F(RasDiagnosticsXidCollectMicrotest, EmptyKmsgIsScannedWithoutFallingBack) {
-  ScopedHook open(g_open, [](const char*, int, mode_t) { return 123; });
+  ScopedHook open(g_open, [](const char*, int, mode_t) { return kKmsgFd; });
   ScopedHook read(g_read, [](int, void*, size_t) -> ssize_t { errno = EAGAIN; return -1; });
   ASSERT_NO_FATAL_FAILURE(Collect(0));
   EXPECT_EQ(1, close_.calls);
@@ -737,10 +734,10 @@ TEST_F(RasDiagnosticsXidCollectMicrotest, EmptyKmsgIsScannedWithoutFallingBack) 
 }
 
 TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgRetriesInterruptedReadsAndKeepsRepeatedEvents) {
-  ScopedHook open(g_open, [](const char*, int, mode_t) { return 123; });
+  ScopedHook open(g_open, [](const char*, int, mode_t) { return kKmsgFd; });
   int calls = 0;
   ScopedHook read(g_read, [&](int fd, void* buffer, size_t bytes) -> ssize_t {
-    EXPECT_EQ(123, fd);
+    EXPECT_EQ(kKmsgFd, fd);
     if (++calls == 1) { errno = EINTR; return -1; }
     if (calls > 3) { errno = EAGAIN; return -1; }
     const char* line = "3,10,15000000,-;NVRM: Xid (PCI:0000:3b:00): 31";
@@ -759,7 +756,7 @@ TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgRetriesInterruptedReadsAndKeepsRep
 }
 
 TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgOverrunMarksTruncationWithoutFallingBack) {
-  ScopedHook open(g_open, [](const char*, int, mode_t) { return 123; });
+  ScopedHook open(g_open, [](const char*, int, mode_t) { return kKmsgFd; });
   ScopedHook read(g_read, [](int, void*, size_t) -> ssize_t { errno = EPIPE; return -1; });
   ASSERT_NO_FATAL_FAILURE(Collect(0, true, true));
   EXPECT_EQ(1, close_.calls);
@@ -767,7 +764,7 @@ TEST_F(RasDiagnosticsXidCollectMicrotest, KmsgOverrunMarksTruncationWithoutFalli
 }
 
 TEST_F(RasDiagnosticsXidCollectMicrotest, FailedKmsgDiscardsPartialEventsBeforeDmesgFallback) {
-  ScopedHook open(g_open, [](const char*, int, mode_t) { return 123; });
+  ScopedHook open(g_open, [](const char*, int, mode_t) { return kKmsgFd; });
   int calls = 0;
   ScopedHook read(g_read, [&](int, void* buffer, size_t) -> ssize_t {
     if (++calls > 1) { errno = EIO; return -1; }
@@ -776,8 +773,7 @@ TEST_F(RasDiagnosticsXidCollectMicrotest, FailedKmsgDiscardsPartialEventsBeforeD
     return strlen(line);
   });
   ScopedHook child(g_ncclDiagChildRun, [](const char* command, int timeout, char* output, int bytes, bool*) {
-    EXPECT_EQ(0u, std::string(command).find("dmesg --color=never --since='"));
-    EXPECT_NE(std::string::npos, std::string(command).find(" --until='"));
+    EXPECT_STREQ("dmesg --color=never --since='1970-01-01 01:00:10' --until='1970-01-01 01:00:21'", command);
     EXPECT_EQ(1, timeout);
     snprintf(output, bytes, "[15.000000] NVRM: Xid (PCI:0000:3b:00): 31\n");
     return 0;
