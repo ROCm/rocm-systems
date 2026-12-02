@@ -564,6 +564,17 @@ That wait completes the DMA. A kernel that prepares store input with a DS
 producer must separately ensure the input is ready at issue, for example
 with a guest DS drain after a same-wave write.
 
+For a three-wave pipeline, wave 0 can load a dword into LDS at byte 32 and
+wait for TENSORcnt. After all three waves complete a workgroup barrier,
+wave 1 can read that dword, add to it and write the result at byte 64.
+A second workgroup barrier, with its original zero DS drain before the
+signal, publishes that write to wave 2's tensor store. The store's own
+TENSORcnt wait completes its transfer to global memory. Removing either
+barrier leaves the corresponding sampled pair unordered when the remaining
+journal is complete. A missing completion on any required wave leaves a
+pair unresolved when that barrier is its only ordering witness. Both the
+DMA and the barrier completion callback operate with empty guest EXEC.
+
 The callback runs at issue even with empty guest EXEC. It reads the element
 width (1, 2, 4 or 8 bytes), tile dimensions and LDS base from the guest descriptor.
 A load writes zero for elements outside the global tensor. A store skips
