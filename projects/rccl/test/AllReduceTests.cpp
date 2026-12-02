@@ -375,8 +375,7 @@ namespace RcclUnitTesting
   constexpr std::initializer_list<int> STANDARD_ELEM_COUNTS    = {2048, 384}; // For Sum/Max/Min
   constexpr std::initializer_list<int> PROD_ELEM_COUNTS_MEDIUM = {32}; // For Int32/Uint32 Prod
   constexpr std::initializer_list<int> PROD_ELEM_COUNTS_LARGE  = {64}; // For Int8/Uint8/Int64/Uint64/Float Prod
-  // The three-element tail exercises partial packs after the full Simple-protocol chunks.
-  constexpr std::initializer_list<int> SIMPLE_TAIL_ELEM_COUNTS = {1048576 + 3};
+  constexpr std::initializer_list<int> SIMPLE_TAIL_ELEM_COUNTS = {1048576 + 3}; // For Simple tails
   // gfx1250 uses at most 256 worker threads (four 64-lane warps). With the capped
   // scalar unroll of 64, 16384 f16 elements make one full pass. Exercise two
   // full passes and a 17-element partial tail.
