@@ -117,6 +117,9 @@ def mapping_errors(text: str) -> list[str]:
             continue
         if row.get("status") not in STATUSES:
             errors.append(f"mapping row {i} has an invalid status")
+        elif row["status"] == "mapped" and not (isinstance(row.get("rdc"), str) and row["rdc"]):
+            # The stale-field check skips an empty field, so the row would track nothing.
+            errors.append(f"mapping row {i} is mapped to no RDC field")
         if row["dme"] in seen:
             errors.append(f"mapping row {i} repeats a metric")
         seen.add(row["dme"])
