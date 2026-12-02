@@ -1951,28 +1951,39 @@ consistency over cleverness.</p>
 </code></pre></div>
 <h2 id="namespaces">Namespaces<a class="headerlink" href="#namespaces" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Use the existing namespace for the owning module/library, named after that
-  library (matching its <code>lib/&lt;name&gt;/</code> directory). For example, <code>rocjitsu</code>,
-  <code>simdojo</code>, and <code>util</code> each live in their own top-level namespace.</li>
-<li>Do not introduce new namespaces. Reuse the existing namespace hierarchy,
-  including established sub-namespaces such as <code>rocjitsu::amdgpu</code>.</li>
+<li>Choose namespaces around cohesive packages and their APIs. A namespace does
+  not need to match a directory or CMake target, and the same rule applies to
+  header-only and compiled code.</li>
+<li>Reuse the existing namespace when extending a package, including <code>rocjitsu</code>,
+  <code>simdojo</code>, and established sub-namespaces such as <code>rocjitsu::amdgpu</code>.</li>
+<li>Give a cohesive generic package its own namespace when it provides useful
+  context for its related types. For example, the statistics package uses
+  <code>stats::Counter</code> and <code>stats::Histogram</code> while living under <code>lib/util/</code> and
+  linking through the <code>util</code> target.</li>
+<li>Keep miscellaneous helpers in <code>util</code>. A separate header alone does not
+  establish a package boundary or require a namespace.</li>
 </ul>
-<div class="highlight"><pre><span></span><code><span class="c1">// Reuse the owning library's existing top-level namespace:</span>
-<span class="c1">//   lib/rocjitsu/ -&gt; namespace rocjitsu</span>
-<span class="c1">//   lib/simdojo/  -&gt; namespace simdojo</span>
-<span class="c1">//   lib/util/     -&gt; namespace util</span>
+<div class="highlight"><pre><span></span><code><span class="c1">// Extend the existing simulation package:</span>
 <span class="k">namespace</span><span class="w"> </span><span class="nn">simdojo</span><span class="w"> </span><span class="p">{</span>
 
 <span class="c1">// simdojo module code lives here</span>
 
 <span class="p">}</span><span class="w"> </span><span class="c1">// namespace simdojo</span>
 
-<span class="c1">// Reuse existing sub-namespaces for architecture-specific code:</span>
+<span class="c1">// Reuse the architecture-specific namespace:</span>
 <span class="k">namespace</span><span class="w"> </span><span class="nn">rocjitsu</span><span class="o">::</span><span class="nn">amdgpu</span><span class="w"> </span><span class="p">{</span>
 
 <span class="c1">// gfx-specific code lives here</span>
 
 <span class="p">}</span><span class="w"> </span><span class="c1">// namespace rocjitsu::amdgpu</span>
+
+<span class="c1">// The generic statistics package lives in lib/util/include/util/statistics.h:</span>
+<span class="k">namespace</span><span class="w"> </span><span class="nn">stats</span><span class="w"> </span><span class="p">{</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Counter</span><span class="p">;</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">Histogram</span><span class="p">;</span>
+
+<span class="p">}</span><span class="w"> </span><span class="c1">// namespace stats</span>
 </code></pre></div>
 <h2 id="language-stl-preprocessor">Language, STL &amp; Preprocessor<a class="headerlink" href="#language-stl-preprocessor" title="Permanent link">&para;</a></h2>
 <ul>
