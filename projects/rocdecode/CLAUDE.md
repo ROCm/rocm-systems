@@ -57,6 +57,7 @@ HIP, libva, libdrm_amdgpu, pthreads. Optional: FFmpeg (>= 4.0.4) for samples, ex
 - `rocdec_Decode-HEVC` — low-level C API decode (rocdecDecode sample)
 - `rocDecode_Negative_API_Tests` — invalid parameter tests for all public API functions
 - `video_decodeCaps` — query hardware decoder capabilities (videoDecodeCaps sample)
+- `rocDecode_Device_Context_Test` — decoder on device N used from a thread on device 0: frames on device N, caller's device restored (skipped with fewer than two GPUs)
 
 
 **Extended tests (require FFmpeg + `ENABLE_EXTENDED_TESTS=ON`):**
