@@ -51,10 +51,12 @@ def test_dual_routes_every_slot_and_removes_old_execution(
     for op in profile.vopd_slot_ops:
         assert f'case k{op.enum_name}:' in body
         assert f'return rj_arith_{op.mnemonic}' in body
+        if arch == 'rdna3_5':
+            assert '_gfx1150' not in body
         if arch == 'rdna3_5' and op.mnemonic == 'v_dual_fmac_f32':
             case = body.split('case kVopdFmacF32:', 1)[1].split('case ', 1)[0]
-            assert 'return rj_arith_v_dual_fmac_f32_w32_gfx1150(' in case
-            assert 'return rj_arith_v_dual_fmac_f32_w32(' not in case
+            assert re.search(r'\brj_arith_v_dual_fmac_f32_w32\b', case)
+            assert '_gfx1150' not in case
     for legacy in (
         'execute_slot',
         'uses_src_neg_modifier',

@@ -775,6 +775,7 @@ std::vector<ArithmeticCase> adjacent_fp_cases() {
       add(name + "SignalingNaN", instruction, {{0, 0xff80002au}},
           {{6, exponent ? 0u
                : encoding.arch == rocjitsu::IsaFamily::Rdna3 ||
+                       encoding.arch == rocjitsu::IsaFamily::Rdna3_5 ||
                        encoding.arch == rocjitsu::IsaFamily::Cdna4
                    ? 0xff80002au
                    : 0xffc0002au}},
@@ -793,12 +794,13 @@ std::vector<ArithmeticCase> adjacent_fp_cases() {
         0xf0u);
     add("FixupF16ProvisionalNaN", 6, {{0, 0x7e2au}, {1, 0xbc00u}, {2, 0x3c00u}}, {{6, 0xfc00u}},
         0xf0u);
-    // gfx1100 and gfx950 captures preserve the selected signaling NaN with IEEE mode clear.
+    // gfx1100, gfx1150, and gfx950 preserve the selected signaling NaN with IEEE mode clear.
     add("FixupF16NaNPayload", 6, {{0, 0u}, {1, 0x3c00u}, {2, 0xfc2au}},
-        {{6,
-          encoding.arch == rocjitsu::IsaFamily::Rdna3 || encoding.arch == rocjitsu::IsaFamily::Cdna4
-              ? 0xfc2au
-              : 0xfe2au}},
+        {{6, encoding.arch == rocjitsu::IsaFamily::Rdna3 ||
+                     encoding.arch == rocjitsu::IsaFamily::Rdna3_5 ||
+                     encoding.arch == rocjitsu::IsaFamily::Cdna4
+                 ? 0xfc2au
+                 : 0xfe2au}},
         0xf0u);
   }
   for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna4}) {
@@ -5069,15 +5071,16 @@ TEST(ValuFpModeHelpers, Gfx1150VectorExceptionsAreStickyAndMaskAware) {
     uint32_t lhs, rhs, causes;
   };
   // LLVM gfx1150 encodings, operands v1/v2. VOPD pairs a MUL with MOV.
+  // All vector/VOPD FP ops now share RDNA 3's numeric-only Compatibility contract.
   const Witness cases[] = {
-      {{0x10000501}, 0, 0x7f800000, 0x01},                      // 0 * infinity
-      {{0x06000501}, 0x7f7fffff, 0x7f7fffff, 0x28},             // ADD overflow
-      {{0x08000501}, 0x7f800000, 0x7f800000, 0x01},             // SUB invalid
-      {{0x0a000501}, 0x7f800000, 0x7f800000, 0x01},             // SUBREV invalid
-      {{0x08000501}, 0x7f7fffff, 0xff7fffff, 0x28},             // SUB overflow
-      {{0xd5040000, 0x02020501}, 0x7f800000, 0x7f800000, 0x01}, // E64 SUB invalid
-      {{0xd6130000, 0x02020501}, 0, 0x7f800000, 0x01},          // FMA 0 * infinity + 0
-      {{0xc8d00501, 0x00020104}, 0x7f7fffff, 0x40000000, 0x28}, // dual MUL overflow
+      {{0x10000501}, 0, 0x7f800000, 0},                      // 0 * infinity (RDNA3 contract)
+      {{0x06000501}, 0x7f7fffff, 0x7f7fffff, 0},             // ADD overflow
+      {{0x08000501}, 0x7f800000, 0x7f800000, 0},             // SUB invalid
+      {{0x0a000501}, 0x7f800000, 0x7f800000, 0},             // SUBREV invalid
+      {{0x08000501}, 0x7f7fffff, 0xff7fffff, 0},             // SUB overflow
+      {{0xd5040000, 0x02020501}, 0x7f800000, 0x7f800000, 0}, // E64 SUB invalid
+      {{0xd6130000, 0x02020501}, 0, 0x7f800000, 0},          // FMA 0 * infinity + 0
+      {{0xc8d00501, 0x00020104}, 0x7f7fffff, 0x40000000, 0}, // dual MUL overflow
       {{0xd412806a, 0x02020501}, 0x7fc00000, 0x3f800000, 0x01}, // signaling CMP
       {{0xd412006a, 0x02020501}, 0x7fc00000, 0x3f800000, 0},    // quiet CMP
       {{0xd400806a, 0x02020501}, 0x7e00, 0x3c00, 0x01},         // Signaling CMP_F_F16

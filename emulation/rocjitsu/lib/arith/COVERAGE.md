@@ -51,8 +51,12 @@ have no FP-status output and are excluded from these denominators.
 
 FP64 ADD/MUL/FMA, TRUNC/CEIL/RNDNE/FLOOR, FRACT, FREXP_MANT and FREXP_EXP, the FP16/FP32
 FRACT forms, the FP16/FP32/FP64 and normalized/packed/byte conversions, PACK_B32_F16 and
-VINTERP accept mode 2 on RDNA3 and RDNA4 since the gfx1100 and gfx1201 captures match their
-single numeric model; Compatibility resolves to mode 2 for them. The CDNA3 (`_gfx942`) and CDNA4
+VINTERP accept mode 2 on RDNA3, RDNA3.5, and RDNA4 since the gfx1100, gfx1151, and gfx1201
+captures match their single numeric model; Compatibility resolves to mode 2 for them. In
+general, all non-SALU RDNA3.5 (gfx1150/gfx1151) FP instructions—including FP16/FP32/FP64
+arithmetic, rounding, transcendentals, division helpers, packed FP16, DX9 multiply/FMA,
+MULLIT, and VOPD dual FP32 slots—share RDNA3's unsuffixed exact entry points (mode 2). The
+CDNA3 (`_gfx942`) and CDNA4
 (`_gfx950`) FP64 ADD/MUL/FMA/FMAC and TRUNC/CEIL/RNDNE/FLOOR/FRACT/FREXP_MANT (plus CDNA4
 `FREXP_EXP_I32_F64`), conversion
 (excluding SDWA F16 prescaling), PACK_B32_F16 and unmodified CVT_PKACCUM_U8_F32 entry points
@@ -63,7 +67,7 @@ FP64 kernels stay loose-only until their captures are reviewed per instruction.
 FP16 ADD/SUB/SUBREV/MUL, MULLIT and the RDNA4 V_S_EXP_F16/V_S_LOG_F16 carry their hardware
 rules (first-source NaN priority, FP16 rounding before OMOD, the RDNA3 signaling-NaN and OMOD
 gates, MULLIT's operand substitution before an exact multiply) on the exact path, so they
-accept mode 2 on RDNA3 and RDNA4 and Compatibility resolves to mode 2. Loose keeps its
+accept mode 2 on RDNA3, RDNA3.5, and RDNA4 and Compatibility resolves to mode 2. Loose keeps its
 approximations and may differ from hardware on NaN selection and OMOD overflow. The gfx1250
 (`_gfx1250`) and RDNA2 (`_gfx10`) FP16 arithmetic entries and the gfx1250 MULLIT entry run the
 same rules in Compatibility but stay loose-only until their captures are reviewed.
@@ -319,11 +323,13 @@ mask writes for CMPX. This migration does not newly qualify a numerical model.
 
 ## Older-target FP16 arithmetic
 
-gfx908/gfx90a and gfx1150 ADD/SUB/SUBREV/MUL/LDEXP use the shared CDNA
+gfx908/gfx90a ADD/SUB/SUBREV/MUL/LDEXP use the shared CDNA
 half-arithmetic backends. Compatibility retains destination-rounding tininess,
 unconditional signaling-NaN quieting and guest rounding/denormal/overflow
 controls. gfx908/gfx90a SDWA scales before rounding; ordinary forms round
 before OMOD. These targets introduce no FP-status reporting for these operations.
+gfx1150 shares RDNA 3's unsuffixed exact-capable FP16 arithmetic and LDEXP entry
+points (mode 2).
 
 gfx1010/gfx1030 ADD/SUB/SUBREV/MUL use explicit model variants; LDEXP reuses
 the gfx942 variant. gfx1010 retains encoded-result tininess and quiets input
@@ -383,13 +389,15 @@ reject it. Gfx1150 retains its separate signaling policy.
 
 ## Older Radeon FP64 arithmetic
 
-Rocjitsu uses rj-arith for ADD, MUL, FMA and LDEXP on gfx1010, gfx1030 and
-gfx1150, for both wave widths. These bindings retain the inherited guest
+Rocjitsu uses rj-arith for ADD, MUL, FMA and LDEXP on gfx1010 and gfx1030,
+for both wave widths. These bindings retain the inherited guest
 rounding, denormal, NaN and output-modifier policies. gfx1030 FMA keeps its
 existing Radeon model; the other bindings reuse the CDNA-named entry points
 because their preexisting numerical models agree. This reuse does not establish
 new hardware bit-exact qualification. Compatibility and Loose support these
-bindings, with scalar, AVX2 and AVX-512-v4 paths.
+bindings, with scalar, AVX2 and AVX-512-v4 paths. gfx1150 instead shares
+RDNA 3's unsuffixed exact-capable FP64 arithmetic, division, rounding,
+transcendental, and `TRIG_PREOP` entry points (mode 2).
 
 ## gfx1251 packed FP64
 
@@ -465,8 +473,9 @@ paths where eligible. Loose retains the AVX2 arithmetic path. Compatibility reta
 the inherited MUL exception classifier; its qualification is separate from explicit FP-status
 semantics. SDWA retains output scaling, clamp and destination-byte placement.
 DPP can suppress all stores while Compatibility MUL still accumulates its
-execution-participating causes. Gfx908 ADD/MUL and gfx1150 arithmetic have
-additional status policies and remain separate migrations.
+execution-participating causes. Gfx908 ADD/MUL have additional status policies
+and remain a separate migration; gfx1150 vector and VOPD FP32 arithmetic share
+RDNA 3's unsuffixed exact-capable entry points (mode 2).
 
 ## Older native FP32 FMA
 
@@ -474,35 +483,37 @@ Native FMA and FMAC on gfx908/gfx90a/gfx1010/gfx1030 use the existing FP32
 FMA implementation, as do gfx1010/gfx1030 FMAMK/FMAAK literal forms. These
 bindings preserve the inherited Compatibility model and provide Loose paths,
 using scalar, AVX2 and AVX-512-v4 arithmetic. Reusing the model does not establish
-new hardware qualification. Separately rounded MAC/MAD and gfx1150's additional
-FP-status policy remain separate migrations.
+new hardware qualification. Separately rounded MAC/MAD remain a separate
+migration; gfx1150 FP32 FMA shares RDNA 3's unsuffixed exact entry point (mode 2).
 
 ## Older Legacy/DX9 arithmetic
 
-Legacy FP32 MUL on gfx908/gfx90a/gfx1010/gfx1030 and DX9 MUL on gfx1150
-share the inherited multiply model: guest denormal preparation, positive-zero
+Legacy FP32 MUL on gfx908/gfx90a/gfx1010/gfx1030
+shares the inherited multiply model: guest denormal preparation, positive-zero
 products and unconditional NaN quieting. Both wave APIs support Loose, allow-Loose and Compatibility, with scalar,
-AVX2 and AVX-512 paths; strict exact modes are unsupported. gfx1150 DX9 FMA/FMAC reuse the existing
-DX9 FMA APIs, retaining forced denormal flushing and IEEE-dependent NaN quieting.
+AVX2 and AVX-512 paths; strict exact modes are unsupported. gfx1150 DX9 MUL and
+DX9 FMA/FMAC share RDNA 3's unsuffixed DX9 entry points (mode 2).
 Legal SDWA MUL forms retain their selected destination placement.
 
 ## Older FP32 power-of-two scaling
 
-FP32 LDEXP on gfx908/gfx90a/gfx1010/gfx1030/gfx1150 reuses the gfx942 API's
+FP32 LDEXP on gfx908/gfx90a/gfx1010/gfx1030 reuses the gfx942 API's
 inherited always-quiet NaN, guest rounding and older output-modifier policy.
 Scalar, AVX2 and AVX-512 paths support arbitrary encodings; SIMD repairs only
 subnormal/boundary lanes. Compatibility and allow-Loose use the inherited model;
-explicit exact modes remain unqualified.
+explicit exact modes remain unqualified. gfx1150 shares RDNA 3's unsuffixed
+FP32 LDEXP entry point (mode 2).
 The integer exponent does not receive floating-point source modifiers.
 
 ## Older native math
 
-Gfx908/gfx90a/gfx1010/gfx1030/gfx1150 FP32 RCP, RCP_IFLAG, RSQ and SQRT use
+Gfx908/gfx90a/gfx1010/gfx1030 FP32 RCP, RCP_IFLAG, RSQ and SQRT use
 rj-arith's inherited scalar and SIMD models. FP32 EXP/LOG/SIN/COS also use
 these models on the same targets, as do CDNA1/2 EXP_LEGACY/LOG_LEGACY.
 Compatibility preserves their
 existing numeric and FP-status policy; explicit empirical semantics remain
-unqualified. The VM retains operand access, destination placement and trap delivery.
+unqualified. gfx1150 shares RDNA 3's unsuffixed exact-capable FP16/FP32/FP64
+math and division entry points (mode 2). The VM retains operand access, destination placement and trap delivery.
 
 The gfx942/gfx950 FP32 and FP16 native math APIs also own SDWA output controls
 in scalar, AVX2 and AVX-512 paths. FP32 SIN/RCP_IFLAG retain guest-mode output;
@@ -516,8 +527,8 @@ and FRACT, FP16/FP32) also own inherited SDWA rounded-output scaling and clamp.
 They share the native-unary scalar/AVX2/v4 output passes. Ordinary arithmetic
 and its existing strict-mode/FP-status support are unchanged.
 
-Older FP64 native-math migration also routes TRIG_PREOP on gfx908/gfx90a,
-gfx1010/gfx1030 and gfx1150 through the inherited 1201-bit table and existing
+Older FP64 native-math migration also routes TRIG_PREOP on gfx908/gfx90a and
+gfx1010/gfx1030 through the inherited 1201-bit table and existing
 scalar/AVX2/AVX-512 implementations. Compatibility/Loose remain the supported
 semantics; strict empirical requests are not newly qualified.
 

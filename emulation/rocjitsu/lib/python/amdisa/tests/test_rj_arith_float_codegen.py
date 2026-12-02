@@ -58,6 +58,7 @@ BYTE_SUFFIX = {
 FMA64_SUFFIX = {
     'rdna2': '_gfx10',
     'rdna3': '',
+    'rdna3_5': '',
     'rdna4': '_gfx12',
     'cdna3': '_gfx942',
     'cdna4': '_gfx950',
@@ -65,7 +66,6 @@ FMA64_SUFFIX = {
     'cdna1': '_gfx950',
     'cdna2': '_gfx950',
     'rdna1': '_gfx950',
-    'rdna3_5': '_gfx950',
 }
 
 
@@ -3159,8 +3159,55 @@ def test_gfx1150_float_dot_rejects_unqualified_strict_replay(name, half, accumul
     )
     assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body
 
+    for name in ('V_FMA_MIX_F32', 'V_FMA_MIXLO_F16', 'V_FMA_MIXHI_F16'):
+        body = gen_mixed_fma(
+            context(
+                'rdna3_5',
+                name,
+                ['d'],
+                ['a', 'b', 'c'],
+                enc_name='ENC_VOP3P',
+                opsel_exprs=('lo', 'hi'),
+                op_sel_hi_2_expr='hi_c',
+            )
+        )
+        assert f'rj_arith_{name.lower()}_w32, rj_arith_{name.lower()}_w64,' in body
+        assert 'UnsupportedOperandValue' not in body
+        assert 'true, false);' in body
+    for name, inputs, enc in (
+        ('V_PK_FMA_F16', ['a', 'b', 'c'], 'ENC_VOP3P'),
+        ('V_PK_FMAC_F16', ['a', 'b'], 'ENC_VOP2'),
+    ):
+        body = gen_packed_fma16(
+            context(
+                'rdna3_5',
+                name,
+                ['d'],
+                inputs,
+                enc_name=enc,
+                opsel_exprs=('lo', 'hi'),
+                op_sel_hi_2_expr='hi_c',
+            )
+        )
+        assert f'rj_arith_{name.lower()}_w32,' in body
+        assert f'rj_arith_{name.lower()}_w64,' in body
+        assert 'UnsupportedOperandValue' not in body
+        assert 'if (!wf.exec())' not in body
+    for name, inputs in (('V_FMA_F16', ['a', 'b', 'c']), ('V_FMAC_F16', ['a', 'b'])):
+        body = gen_float_fma16(context('rdna3_5', name, ['d'], inputs, is_vop3=True))
+        assert 'rj_arith_v_fma_f16_w32, rj_arith_v_fma_f16_w64,' in body
+        assert 'UnsupportedOperandValue' not in body
+        assert 'if (!wf.exec())' not in body
+    # All FP64 binary ops on rdna3_5 share unsuffixed RDNA3 kernels with no mode-2 guard.
+    for name in ('V_ADD_F64', 'V_MUL_F64', 'V_MIN_F64', 'V_MAX_F64'):
+        body = gen_float_binary64(
+            context('rdna3_5', name, ['d'], ['a', 'b'], is_vop3=True)
+        )
+        assert_routes_to(body, 'rj_arith_' + name.lower(), '')
+        assert 'UnsupportedOperandValue' not in body
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
+
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
 @pytest.mark.parametrize('op', ['TRUNC', 'CEIL', 'RNDNE', 'FLOOR'])
 def test_older_half_rounding_keeps_policy_and_layout(arch, op):
     from amdisa.codegen.execute.rj_arith_float import gen_float_unary16
@@ -3173,7 +3220,7 @@ def test_older_half_rounding_keeps_policy_and_layout(arch, op):
     assert 'execute_float_unary16' in body
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
 @pytest.mark.parametrize('name', ['V_FREXP_MANT_F16', 'V_FREXP_EXP_I16_F16'])
 def test_older_half_frexp_preserves_operand_and_output_policy(arch, name):
     from amdisa.codegen.execute.rj_arith_float import gen_float_unary16
@@ -3210,7 +3257,7 @@ def test_gfx1250_simple_half_unary_reuses_gfx12_and_preserves_halves(op, vop3):
     assert ('inst_.clamp' in body) == (vop3 and not op.startswith('FREXP_EXP'))
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
 def test_older_half_fract_uses_rounded_result_adapter(arch):
     from amdisa.codegen.execute.rj_arith_float import gen_float_unary16
 
@@ -3436,7 +3483,7 @@ def test_cdna_half_dispatch_does_not_mutate_shared_names():
     assert frozenset(CDNA_MATH_F16) == original
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
 @pytest.mark.parametrize(
     'name', ['V_PK_ADD_F16', 'V_PK_MUL_F16', 'V_PK_MIN_F16', 'V_PK_MAX_F16']
 )
@@ -3484,7 +3531,7 @@ def test_older_cdna_half_binary_handlers_have_no_legacy_route(arch):
             assert 'execute_float_binary16_sdwa' in source
 
 
-def test_gfx1150_half_arithmetic_preserves_inherited_policy_and_halves():
+def test_gfx1150_half_arithmetic_shares_rdna3_exact_entries():
     from amdisa.codegen.execute.rj_arith_float import (
         gen_float_binary16,
         BINARY_ARITHMETIC_F16,
@@ -3495,12 +3542,11 @@ def test_gfx1150_half_arithmetic_preserves_inherited_policy_and_halves():
             body = gen_float_binary16(
                 context('rdna3_5', name, ['d'], ['a', 'b'], is_vop3=vop3)
             )
-            suffix = 'gfx942' if name == 'V_LDEXP_F16' else 'gfx908'
-            assert f'rj_arith_{name.lower()}_w32_{suffix}' in body
-            assert f'rj_arith_{name.lower()}_w64_{suffix}' in body
+            assert_routes_to(body, 'rj_arith_' + name.lower(), '')
             assert 'd, a, b, true);' in body
             assert 'execute_float_binary16_sdwa' not in body
             assert ('RJ_ARITH_ALU_HIGH_D' in body) == vop3
+            assert 'UnsupportedOperandValue' not in body
     root = (
         Path(__file__).resolve().parents[3]
         / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated/rdna3_5'
@@ -3822,7 +3868,7 @@ def test_gfx9_native_fp64_and_fp32_routes_each_encoding(arch):
     assert '/*ldexp=*/true' in body
 
 
-@pytest.mark.parametrize('arch', ['rdna1', 'rdna2', 'rdna3_5'])
+@pytest.mark.parametrize('arch', ['rdna1', 'rdna2'])
 def test_older_radeon_fp64_routes_and_policy(arch):
     from amdisa.codegen.execute.rj_arith_float import gen_float64_word
 
@@ -3878,7 +3924,7 @@ def test_older_radeon_fp64_routes_and_policy(arch):
 
 
 @pytest.mark.parametrize(
-    'arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4', 'cdna5', 'rdna1', 'rdna2', 'rdna3_5']
+    'arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4', 'cdna5', 'rdna1', 'rdna2']
 )
 def test_remaining_integral_f64_keeps_legacy_nan_and_architecture_policy(arch):
     from amdisa.codegen.execute.rj_arith_float import gen_float_unary64
@@ -3903,7 +3949,7 @@ def test_remaining_integral_f64_keeps_legacy_nan_and_architecture_policy(arch):
 
 
 @pytest.mark.parametrize(
-    'arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4', 'cdna5', 'rdna1', 'rdna2', 'rdna3_5']
+    'arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4', 'cdna5', 'rdna1', 'rdna2']
 )
 def test_inherited_exponents_preserve_integer_output_and_qualification(arch):
     from amdisa.codegen.execute.rj_arith_float import (
@@ -3930,7 +3976,7 @@ def test_inherited_exponents_preserve_integer_output_and_qualification(arch):
                 assert '/*integer_result=*/true' in body
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
 def test_remaining_integral_f32_uses_legacy_nan_policy(arch):
     for op in ('TRUNC', 'CEIL', 'RNDNE', 'FLOOR'):
         for vop3 in (False, True):
@@ -3945,7 +3991,7 @@ def test_remaining_integral_f32_uses_legacy_nan_policy(arch):
 
 
 @pytest.mark.parametrize(
-    'arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4', 'cdna5', 'rdna1', 'rdna2', 'rdna3_5']
+    'arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4', 'cdna5', 'rdna1', 'rdna2']
 )
 def test_inherited_mantissas_use_legacy_nan_and_guest_output_policy(arch):
     from amdisa.codegen.execute.rj_arith_float import (
@@ -3979,7 +4025,7 @@ def test_inherited_mantissas_use_legacy_nan_and_guest_output_policy(arch):
 
 
 @pytest.mark.parametrize(
-    'arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4', 'cdna5', 'rdna1', 'rdna2', 'rdna3_5']
+    'arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4', 'cdna5', 'rdna1', 'rdna2']
 )
 def test_inherited_fract_preserves_guest_rounding_and_legacy_output_policy(arch):
     from amdisa.codegen.execute.rj_arith_float import (
@@ -4014,7 +4060,7 @@ def test_inherited_fract_preserves_guest_rounding_and_legacy_output_policy(arch)
                 assert 'inst_.omod' in body and 'inst_.clamp' in body
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
 def test_older_ldexp32_binding(arch):
     from amdisa.codegen.execute.rj_arith_float import gen_older_ldexp32
 
@@ -4063,14 +4109,8 @@ def test_gfx1150_native_fp32_method_routes(name):
         assert len(methods) == (1 if literal else 2)
         for body in methods:
             api = 'v_fma_f32' if fused else name.lower()
-            suffix = (
-                '_gfx1150'
-                if name
-                in ('V_ADD_F32', 'V_SUB_F32', 'V_SUBREV_F32', 'V_MUL_F32', 'V_FMA_F32')
-                else ''
-            )
-            for width in (32, 64):
-                assert f'rj_arith_{api}_w{width}{suffix},' in body
+            assert_routes_to(body, f'rj_arith_{api}', '')
+            assert '_gfx1150' not in body
             assert 'wf.cu().arithmetic_flags()' in body
             if fused:
                 invoke = body.split('amdgpu::arith::execute_float_fma32<', 1)[1]
@@ -4079,7 +4119,7 @@ def test_gfx1150_native_fp32_method_routes(name):
             assert 'try_execute_' not in body
             assert 'arithmetic_flags<' not in body
             if name == 'V_MUL_F32':
-                assert 'compatibility_mul=*/false' in body
+                assert 'compatibility_mul=*/true' in body
 
 
 @pytest.mark.parametrize('arch,count', [('cdna1', 6), ('cdna2', 6), ('rdna1', 8)])
@@ -4167,9 +4207,9 @@ def test_older_binary_fp32_routes(arch):
     ) == (arch in ('cdna3', 'cdna4'))
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
 def test_older_legacy_multiply_bindings(arch):
-    name = 'V_MUL_DX9_ZERO_F32' if arch == 'rdna3_5' else 'V_MUL_LEGACY_F32'
+    name = 'V_MUL_LEGACY_F32'
     for vop3 in ([True] if arch == 'cdna2' else [False, True]):
         body = gen_float_binary32(
             context(arch, name, ['dst'], ['a', 'b'], is_vop3=vop3)
@@ -4177,6 +4217,34 @@ def test_older_legacy_multiply_bindings(arch):
         assert 'execute_legacy_multiply32' in body
         for wave in (32, 64):
             assert f'rj_arith_v_mul_legacy_f32_w{wave},' in body
+
+
+def test_gfx1150_generated_sources_route_all_non_salu_fp_to_unsuffixed_rdna3():
+    """Verify rdna3_5 generated exec files keep only the 30 SALU float _gfx1150 symbols."""
+    root = (
+        Path(__file__).resolve().parents[3]
+        / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated/rdna3_5'
+    )
+    suffixed = set()
+    for path in sorted(root.glob('*_exec.cpp')):
+        text = path.read_text()
+        assert 'RJ_ARITH_SEMANTICS' not in text, path.name
+        for match in re.finditer(r'\b(rj_arith_[a-zA-Z0-9_]+)\b', text):
+            sym = match.group(1)
+            if re.search(r'(_gfx\d+|legacy)', sym):
+                suffixed.add((path.name, sym))
+    assert len(suffixed) == 30, sorted(suffixed)
+    for fname, sym in suffixed:
+        assert fname in ('sop1_exec.cpp', 'sop2_exec.cpp'), (fname, sym)
+        assert sym.startswith('rj_arith_s_') and sym.endswith('_gfx1150'), (fname, sym)
+    # Spot-check V_MUL_DX9_ZERO_F32 routes off legacy multiply onto unsuffixed DX9 entry.
+    for vop3 in (False, True):
+        body = gen_float_binary32(
+            context('rdna3_5', 'V_MUL_DX9_ZERO_F32', ['dst'], ['a', 'b'], is_vop3=vop3)
+        )
+        assert_routes_to(body, 'rj_arith_v_mul_dx9_zero_f32', '')
+        assert 'execute_float_binary32' in body
+        assert 'execute_legacy_multiply32' not in body
 
 
 @pytest.mark.parametrize(
@@ -4296,7 +4364,7 @@ def test_older_fp32_fma_and_mad_reject_active_unqualified_strict_modes(arch):
         assert 'UnsupportedOperandValue' in body
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
 @pytest.mark.parametrize('name', ['V_EXP_F32', 'V_LOG_F32', 'V_SIN_F32', 'V_COS_F32'])
 @pytest.mark.parametrize('vop3', [False, True])
 def test_older_special_math_reuses_existing_policy(arch, name, vop3):
@@ -4305,13 +4373,13 @@ def test_older_special_math_reuses_existing_policy(arch, name, vop3):
     assert f'rj_arith_{name.lower()}_w64_gfx942,' in body
     assert 'guest_rounding=*/false' in body
     assert 'compatibility_all_exec' not in body
-    if not vop3 and arch != 'rdna3_5':
+    if not vop3:
         assert 'execute_cdna_float_unary(' in body
     else:
         assert 'execute_cdna_float_unary' not in body
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
 def test_older_trig_preop_reuses_legacy_table_alongside_ldexp(arch):
     from amdisa.codegen.execute.rj_arith_float import gen_float64_word
 
@@ -4341,7 +4409,7 @@ def test_older_legacy_exp_log_reuses_the_ordinary_math_model(arch, name, vop3):
     assert ('execute_cdna_float_unary(' in body) == (not vop3)
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
 def test_older_native_f64_reuses_raw_host_model(arch):
     from amdisa.codegen.execute.rj_arith_float import gen_float_unary64
 
@@ -4356,7 +4424,7 @@ def test_older_native_f64_reuses_raw_host_model(arch):
                 assert 'inst_.omod' in body and 'inst_.clamp' in body
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
 @pytest.mark.parametrize(
     'name', ['V_RCP_F32', 'V_RCP_IFLAG_F32', 'V_RSQ_F32', 'V_SQRT_F32']
 )
@@ -4369,7 +4437,7 @@ def test_older_roots_reuse_the_inherited_cdna_model(arch, name, vop3):
     assert ('compatibility_all_exec=*/true' in body) == (
         name in {'V_RCP_IFLAG_F32', 'V_SQRT_F32'}
     )
-    if not vop3 and arch != 'rdna3_5':
+    if not vop3:
         assert 'execute_cdna_float_unary(' in body
     else:
         assert 'execute_cdna_float_unary' not in body
@@ -4394,7 +4462,7 @@ def test_gfx1250_half_roots_keep_qualification_and_true16_layout(vop3, op):
         assert 'd, a,' in body
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
 @pytest.mark.parametrize('op', ['RCP', 'RSQ', 'SQRT', 'EXP', 'LOG'])
 def test_older_half_roots_use_fixed_rounding_and_staged_sdwa(arch, op):
     from amdisa.codegen.execute.rj_arith_float import gen_float_unary16
@@ -4409,7 +4477,7 @@ def test_older_half_roots_use_fixed_rounding_and_staged_sdwa(arch, op):
         assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' in body
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
 @pytest.mark.parametrize('op', ['SIN', 'COS'])
 def test_older_half_trig_inherits_policy_and_staged_sdwa(arch, op):
     from amdisa.codegen.execute.rj_arith_float import gen_float_unary16

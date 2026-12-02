@@ -56,14 +56,19 @@ def test_mullit_loose_policy_and_modifiers(arch):
     suffix = {
         'rdna1': '_gfx10',
         'rdna2': '_gfx10',
-        'rdna3_5': '_gfx1150',
+        'rdna3_5': '',
         'rdna3': '',
         'rdna4': '_gfx12',
         'cdna5': '_gfx1250',
     }[arch]
-    assert f'rj_arith_v_mullit_f32_w32{suffix},' in body
-    assert ('rj_arith_v_mullit_f32_w32_gfx12,' in body) == (arch == 'rdna4')
-    assert ('rj_arith_v_mullit_f32_w32_gfx1250' in body) == (arch == 'cdna5')
+    assert re.search(rf'\brj_arith_v_mullit_f32_w32{suffix}\b', body)
+    assert re.search(rf'\brj_arith_v_mullit_f32_w64{suffix}\b', body)
+    assert bool(re.search(r'\brj_arith_v_mullit_f32_w32_gfx12\b', body)) == (
+        arch == 'rdna4'
+    )
+    assert bool(re.search(r'\brj_arith_v_mullit_f32_w32_gfx1250\b', body)) == (
+        arch == 'cdna5'
+    )
     assert (
         gen_mullit(
             context('cdna2', 'V_MULLIT_F32', ['d'], ['a', 'b', 'c'], is_vop3=True)
