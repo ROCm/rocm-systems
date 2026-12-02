@@ -63,6 +63,28 @@ constexpr uint64_t RJ_ARITH_MFMA_CBSZ_MASK = 7ULL;
 constexpr uint64_t RJ_ARITH_MFMA_ABID_SHIFT = 3ULL;
 constexpr uint64_t RJ_ARITH_MFMA_BLGP_SHIFT = 7ULL;
 
+// Batched gfx942/gfx950 F32/F16/BF16/I8 forms broadcast within adjacent M-lane
+// blocks. MI300X and MI355X captures agree with the CDNA3/4 ISA (5-August-2025)
+// section 13.3.6.1 ABID description, which contradicts the full-wave formulas
+// in CDNA3 section 7.1.5.1 and CDNA4 section 7.1.6.1.
+//
+// Pass a Wave64 lane and the matrix block width, or zero for full-wave groups.
+// ABID wraps within the group. This helper leaves the lane unchanged for reserved
+// CBSZ values and groups wider than the wave.
+static inline uint32_t rj_arith_mfma_a_source_lane(uint32_t lane, uint32_t cbsz, uint32_t abid,
+                                                   uint32_t matrix_block_lanes) {
+  if (cbsz == 0 || cbsz > 4) {
+    return lane;
+  }
+  const uint32_t blocks = 1u << cbsz;
+  const uint32_t width = matrix_block_lanes ? matrix_block_lanes : 64u / blocks;
+  if (width > 64u / blocks) {
+    return lane;
+  }
+  const uint32_t group_size = width * blocks;
+  return (lane / group_size) * group_size + (abid % blocks) * width + (lane % width);
+}
+
 // gfx908/gfx90a signed-byte MFMA: A/B use M*K*batch/256 VGPRs each,
 // C/D use M*M*batch/64. CBSZ/ABID/BLGP controls follow the encoded fields above.
 // gfx908 broadcasts across Wave64; gfx90a selects adjacent M-lane block groups.

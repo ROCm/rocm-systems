@@ -745,8 +745,8 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
     return;
   uint32_t num_waves = static_cast<uint32_t>(wavefronts.size());
 
-  std::vector<amdgpu::Wavefront *> wf_ptrs(wavefronts.begin(), wavefronts.end());
-  auto handler = [this, wf_ptrs, dispatch_id](RaceViolation v) {
+  auto handler = [this, wf_ptrs = std::vector(wavefronts.begin(), wavefronts.end()),
+                  dispatch_id](RaceViolation v) {
     assert(v.wave >= 0 && static_cast<size_t>(v.wave) < wf_ptrs.size() &&
            "wave index out of range");
     amdgpu::Wavefront *wf = wf_ptrs[v.wave];
@@ -847,6 +847,7 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
     auto state = std::make_unique<RaceWavefrontState>();
     state->race_state =
         std::shared_ptr<WaveRaceState>(detector, &detector->getWaveRaceState(static_cast<int>(w)));
+    state->race_state->setSharedVgprs(wavefronts[w]->logical_shared_vgprs());
     wavefronts[w]->set_plugin_state(slot_index(), std::move(state));
   }
 }

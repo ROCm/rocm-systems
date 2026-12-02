@@ -66,21 +66,21 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
 int rj_arith_v_mfma_i32_32x32x4_2b_i8_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                           const uint32_t *const *a, const uint32_t *const *b,
                                           const uint32_t *const *c) {
-  return evaluate<32, 4, 2, false>(flags, controls, d, a, b, c);
+  return evaluate<32, 4, 2, false, 32>(flags, controls, d, a, b, c);
 }
 
 // Multiply signed bytes with optional signed saturation.
 int rj_arith_v_mfma_i32_16x16x4_4b_i8_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                           const uint32_t *const *a, const uint32_t *const *b,
                                           const uint32_t *const *c) {
-  return evaluate<16, 4, 4, false>(flags, controls, d, a, b, c);
+  return evaluate<16, 4, 4, false, 16>(flags, controls, d, a, b, c);
 }
 
 // Multiply signed bytes with optional signed saturation.
 int rj_arith_v_mfma_i32_4x4x4_16b_i8_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          const uint32_t *const *c) {
-  return evaluate<4, 4, 16, false>(flags, controls, d, a, b, c);
+  return evaluate<4, 4, 16, false, 4>(flags, controls, d, a, b, c);
 }
 
 // Multiply signed bytes with optional signed saturation.

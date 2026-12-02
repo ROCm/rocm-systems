@@ -31,15 +31,15 @@ inline __m256i load_a_block8_v3(const uint32_t *src, int a_base, bool dup4) {
   return _mm256_inserti128_si256(_mm256_castsi128_si256(v4), v4, 1);
 }
 
-template <bool Clamp>
+template <bool Clamp, int ABlockLanes>
 void batch4_i8_v3(uint64_t controls, uint32_t *const *d, const uint32_t *a, const uint32_t *b,
                   const uint32_t *const *c) {
   __m256i result[4][8];
   for (int lane = 0; lane < 64; lane += 8) {
-    const __m128i a0 =
-        _mm_loadu_si128(reinterpret_cast<const __m128i *>(a + mfma_a_lane(lane, controls)));
-    const __m128i a1 =
-        _mm_loadu_si128(reinterpret_cast<const __m128i *>(a + mfma_a_lane(lane + 4, controls)));
+    const __m128i a0 = _mm_loadu_si128(
+        reinterpret_cast<const __m128i *>(a + mfma_a_lane(lane, controls, ABlockLanes)));
+    const __m128i a1 = _mm_loadu_si128(
+        reinterpret_cast<const __m128i *>(a + mfma_a_lane(lane + 4, controls, ABlockLanes)));
     const __m256i left = _mm256_inserti128_si256(_mm256_castsi128_si256(a0), a1, 1);
     const __m256i right =
         _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + mfma_b_lane(lane, controls)));
@@ -184,24 +184,22 @@ template <int M, int K, int Batch, bool Wmma, int ABlockLanes>
 void matrix_i8_x86_64_v3(uint64_t controls, bool clamp_overflow, bool clamp_per_pass,
                          uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                          const uint32_t *const *c) {
-  // Gfx90a uses separate A-lane groups; keep the older single-batch shapes
-  // on the generic reducer as well.
-  if constexpr (Wmma || ABlockLanes != 0 || (Batch == 1 && (K == 8 || (M == 16 && K == 16)))) {
+  if constexpr (Wmma || (Batch == 1 && (ABlockLanes != 0 || K == 8 || (M == 16 && K == 16)))) {
     RJ_ARITH_IMPL_NAMESPACE::matrix_i8_kernel<M, K, Batch, Wmma, ABlockLanes>(
         controls, clamp_overflow, clamp_per_pass, d, a, b, c);
   } else if constexpr (M == 4) {
     static_assert(K == 4 && Batch == 16);
     if (clamp_overflow) {
-      batch4_i8_v3<true>(controls, d, a[0], b[0], c);
+      batch4_i8_v3<true, ABlockLanes>(controls, d, a[0], b[0], c);
     } else {
-      batch4_i8_v3<false>(controls, d, a[0], b[0], c);
+      batch4_i8_v3<false, ABlockLanes>(controls, d, a[0], b[0], c);
     }
     return;
   } else if constexpr (K == 4) {
     if (clamp_overflow) {
-      mfma_i8_k4::reduce<M, Batch, true>(controls, d, a[0], b[0], c);
+      mfma_i8_k4::reduce<M, Batch, true, ABlockLanes>(controls, d, a[0], b[0], c);
     } else {
-      mfma_i8_k4::reduce<M, Batch, false>(controls, d, a[0], b[0], c);
+      mfma_i8_k4::reduce<M, Batch, false, ABlockLanes>(controls, d, a[0], b[0], c);
     }
   } else {
     if constexpr (K > 16) {

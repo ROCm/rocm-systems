@@ -13551,6 +13551,67 @@ TEST(Pm4DispatchTest, NativeRingFetchesRaw57BitBranchTarget) {
   EXPECT_TRUE(f.cp()->unregister_pm4_queue_registration(registration));
 }
 
+TEST(Pm4DispatchTest, Gfx10Wave64SharedVgprsAliasAcrossHalves) {
+  const uint32_t shader[] = {
+      0x4a040081, // v_add_nc_u32 v2, 1, v0 (lane + 1)
+      0xbefe0380, // s_mov_b32 exec_lo, 0
+      0x7e100302, // v_mov_b32 v8, v2 (upper half writes 33..64)
+      0xbeff0380, // s_mov_b32 exec_hi, 0
+      0xbefe03c1, // s_mov_b32 exec_lo, -1
+      0x7e100302, // v_mov_b32 v8, v2 (lower half writes 1..32)
+      0xbeff03c1, // s_mov_b32 exec_hi, -1
+      0x7e060308, // v_mov_b32 v3, v8
+      SOPP_S_ENDPGM,
+  };
+  for (auto arch : {"rdna1", "rdna2"}) {
+    for (bool shared : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << arch << " shared=" << shared);
+      VmFixture f;
+      ASSERT_NO_FATAL_FAILURE(f.initialize(arch));
+      auto *halts = f.capture_halts();
+      amdgpu::ComputeQueueConfig queue;
+      queue.queue_id = 71;
+      ASSERT_TRUE(f.cp()->register_drm_queue(std::move(queue)));
+      f.mem()->load_image(reinterpret_cast<const uint8_t *>(shader), sizeof(shader), 0x8000);
+      const uint32_t words[] = {
+          0xc0037600,
+          amdgpu::kPm4ComputeNumThreadX,
+          64,
+          1,
+          1,
+          0xc0027600,
+          amdgpu::kPm4ComputePgmLo,
+          0x80,
+          0,
+          0xc0017600,
+          amdgpu::kPm4ComputePgmRsrc1,
+          shared ? 1u : 3u, // 8 or 16 private VGPRs
+          0xc0017600,
+          amdgpu::kPm4ComputePgmRsrc3Gfx10,
+          shared ? 1u : 0u,
+          0xc0031500,
+          1,
+          1,
+          1,
+          1,
+      };
+      f.mem()->load_image(reinterpret_cast<const uint8_t *>(words), sizeof(words), 0x4000);
+      amdgpu::Pm4Submission submission;
+      submission.buffers.push_back({0x4000, std::size(words)});
+      std::vector<bool> completions;
+      submission.complete = [&](bool ok) { completions.push_back(ok); };
+      ASSERT_TRUE(f.cp()->submit_pm4(71, 0, std::move(submission)));
+      f.engine->run();
+      ASSERT_EQ(completions, std::vector<bool>{true});
+      ASSERT_EQ(halts->snapshots().size(), 1u);
+      const auto &wave = halts->snapshots().back();
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        EXPECT_EQ(wave.vgpr(3, lane), (shared ? lane % 32 : lane) + 1) << lane;
+      }
+    }
+  }
+}
+
 TEST(Pm4DispatchTest, Gfx10OrderedAppendReturnsCountsInGridOrder) {
   for (const auto *arch : {"rdna1", "rdna2"}) {
     for (bool per_group : {false, true}) {
@@ -14419,7 +14480,12 @@ TEST(Pm4DispatchTest, ScratchUsesTargetRegisterLayout) {
         ASSERT_TRUE(f.cp()->register_drm_queue(std::move(queue)));
         const bool gfx11 = std::string_view(arch) == "rdna3" || std::string_view(arch) == "rdna3_5";
         const uint32_t end_program = legacy ? 0xbf810000 : 0xbfb00000;
-        if (gfx11) {
+        if (legacy) {
+          // s_add_u32 s4, s0, s2; s_addc_u32 s5, s1, 0
+          // s_setreg_b32 hwreg(HW_REG_FLAT_SCR_LO/HI), s4/s5
+          const uint32_t prologue[] = {0x80040200, 0x82058001, 0xb984f814, 0xb985f815, end_program};
+          std::memcpy(code_backing.data(), prologue, sizeof(prologue));
+        } else if (gfx11) {
           // s_getreg_b32 s4, hwreg(HW_REG_STATUS, 29, 1)
           const uint32_t code_words[] = {0xb8840742, end_program};
           std::memcpy(code_backing.data(), code_words, sizeof(code_words));
@@ -14434,9 +14500,14 @@ TEST(Pm4DispatchTest, ScratchUsesTargetRegisterLayout) {
         packet(amdgpu::Pm4Opcode::SetShReg,
                {amdgpu::kPm4ComputeNumThreadX, wave_size * 2 + 2, 1, 1});
         packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmLo, uint32_t(code >> 8), 0});
-        packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmRsrc2, 1});
-        packet(amdgpu::Pm4Opcode::SetShReg,
-               {amdgpu::kPm4ComputeScratchLo, uint32_t(scratch >> 8), 0});
+        if (legacy) {
+          packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmRsrc2, 1u | (2u << 1)});
+          packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputeUserData0, uint32_t(scratch), 0});
+        } else {
+          packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmRsrc2, 1});
+          packet(amdgpu::Pm4Opcode::SetShReg,
+                 {amdgpu::kPm4ComputeScratchLo, uint32_t(scratch >> 8), 0});
+        }
         packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputeTmpringSize, 3u | (units << 12)});
         packet(amdgpu::Pm4Opcode::DispatchDirect, {1, 1, 1, 1u | (wave_size == 32 ? 1u << 15 : 0)});
         std::memcpy(ib_backing.data(), words.data(), words.size() * 4);

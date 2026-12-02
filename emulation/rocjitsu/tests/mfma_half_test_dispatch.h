@@ -152,7 +152,11 @@ void execute_mfma_half_shape(amdgpu::ComputeUnitCore &cu, uint32_t d, uint32_t a
   if (util::force_scalar()) {
     flags &= ~RJ_ARITH_CPU_MASK;
   }
-  const unsigned block = cu.arch() == rocjitsu::IsaFamily::Cdna2 ? M : 0;
+  const unsigned block = cu.arch() == rocjitsu::IsaFamily::Cdna2 ||
+                                 (Batch > 1 && (cu.arch() == rocjitsu::IsaFamily::Cdna3 ||
+                                                cu.arch() == rocjitsu::IsaFamily::Cdna4))
+                             ? M
+                             : 0;
   const uint64_t a_lanes = amdgpu::mfma_permuted_lane_mask(
       [&](uint32_t lane) { return amdgpu::permute_a_lane(lane, cbsz, abid, block); });
   const uint64_t b_lanes = amdgpu::mfma_permuted_lane_mask(
