@@ -323,8 +323,11 @@ hsa_status_t WDDMDevice::QueryNonLocalVramUsage(
 
 uint64_t WDDMDevice::VramTotal() {
   uint64_t total = LocalHeapSize();
-  if (!IsDgpu())
-    total += NonLocalHeapSize();
+  if (!IsDgpu()) {
+    // cap GART contribution to 4/5 (addressable + runtime headroom); validated on both ROCr Windows and WSL. dGPU unaffected (no GART spill).
+    const uint64_t gart = NonLocalHeapSize();
+    total += (gart / 5) * 4;
+  }
   return total;
 }
 
@@ -1532,54 +1535,14 @@ bool WDDMDevice::UnregisterEvent(uint32_t event_id, HANDLE event_handle) {
 }
 
 // ================================================================================================
-HSAKMT_STATUS WDDMDevice::WaitOnMultipleEvents(HsaEvent* events[], uint32_t num_elems,
+HSAKMT_STATUS WDDMDevice::WaitOnMultipleEvents(HsaEvent* events[], uint64_t event_ages[], uint32_t num_elems,
                                                bool wait_all, uint32_t msec) {
   // num_elems sizes a stack allocation below; bound it to the event table width.
   if (num_elems > kNumberOfHsaEvents) {
     pr_err("event count %u exceeds maximum %u\n", num_elems, kNumberOfHsaEvents);
     return HSAKMT_STATUS_INVALID_PARAMETER;
   }
-#if defined(WIN32)
-  HANDLE* event_handles_ = reinterpret_cast<HANDLE*>(_alloca(sizeof(HANDLE) * num_elems));
-  for (uint32_t i = 0; i < num_elems; ++i) {
-    event_handles_[i] = reinterpret_cast<Event*>(events[i])->GetHandle();
-  }
-  uint32_t time = 0;
-  uint32_t kWaitTimeout = 6000;  // 6 seconds
-  if (!dxg_runtime->disable_wait_timeout_ && (msec > kWaitTimeout)) {
-    msec = kWaitTimeout;
-  }
-  auto wait_msec = (num_elems <= MAXIMUM_WAIT_OBJECTS) ? msec : 1;
-  while (time < msec) {
-    int32_t size_to_process = static_cast<int>(num_elems);
-    // WaitForMultipleObjects can only handle MAXIMUM_WAIT_OBJECTS (64) events at a time.
-    // For larger counts, loop through chunks with 1ms timeout per iteration for
-    // responsiveness. Not efficient, but unavoidable given Windows API constraints.
-    for (uint32_t i = 0; (i <= (num_elems / MAXIMUM_WAIT_OBJECTS)) && (size_to_process > 0); ++i) {
-      auto events_limit = std::min(size_to_process, MAXIMUM_WAIT_OBJECTS);
-      const DWORD ret_code = WaitForMultipleObjects(
-          events_limit, &event_handles_[i * MAXIMUM_WAIT_OBJECTS], wait_all, wait_msec);
-      if (ret_code >= WAIT_OBJECT_0 &&
-          ret_code <= (WAIT_OBJECT_0 + events_limit - 1)) {
-        return HSAKMT_STATUS_SUCCESS;
-      } else if (ret_code == WAIT_TIMEOUT) {
-        // Timeout occurred, continue to next chunk of events.
-        time += wait_msec;
-        if (time >= msec) {
-          break;
-        }
-      } else {
-        // Wait failed with an error.
-        pr_err("WaitForMultipleObjects failed with code %d\n", ret_code);
-        return HSAKMT_STATUS_WAIT_FAILURE;
-      }
-      size_to_process -= MAXIMUM_WAIT_OBJECTS;
-    }
-  }
-#else
-  return Event::WaitOnMultipleEvents(events, num_elems, wait_all, msec);
-#endif
-  return HSAKMT_STATUS_WAIT_TIMEOUT;
+  return Event::WaitOnMultipleEvents(events, event_ages, num_elems, wait_all, msec);
 }
 
 bool WDDMDevice::GetKmdDbgVersion(struct Wkmi::KmdDbgVersion* version) const {
@@ -1597,22 +1560,69 @@ bool WDDMDevice::GetKmdDbgVersion(struct Wkmi::KmdDbgVersion* version) const {
   return false;
 }
 
+#if defined(__linux__)
 bool WDDMDevice::RegisterRuntimeState(uint32_t runtime_state, const void* r_debug,
-                                      bool ttmp_setup_hint) const {
+                                      bool ttmp_setup_hint) {
   int priv_size = Wkmi::GetDebuggerCmdPrivDataSize();
   void* priv_data = alloca(priv_size);
 
-#ifdef WIN32
+  int runtime_state_fd = -1;
+  D3DKMT_HANDLE runtime_state_syncobj = 0;
+
+  {
+    // Hold event_lock_ across syncobj creation and the KMD escape so this
+    // cannot interleave with another event create/destroy. The wait itself
+    // stays outside the lock.
+    std::lock_guard<std::mutex> lock(event_lock_);
+    if (!CreateCpuNotificationEventLocked(&runtime_state_fd, &runtime_state_syncobj))
+      return false;
+
+    memset(priv_data, 0, priv_size);
+    // The completion event is the CPU_NOTIFICATION syncobj bound to
+    // runtime_state_fd. The escape event handle is a Windows event object.
+    Wkmi::FillinRegisterRuntimeStatePrivData(priv_data, runtime_state, r_debug, ttmp_setup_hint,
+                                             nullptr);
+    if (!Escape(priv_data, priv_size, true)) {
+      // KMD never consumed the completion syncobj. Tear it down before
+      // releasing event_lock_, matching CreateEvent()'s failure path.
+      DestroyCpuNotificationEventLocked(runtime_state_fd, runtime_state_syncobj);
+      return false;
+    }
+  }
+
+  struct pollfd pfd = {
+      .fd = runtime_state_fd,
+      .events = POLLIN,
+      .revents = 0,
+  };
+  int poll_ret;
+  int saved_errno;
+  do {
+    poll_ret = poll(&pfd, 1, -1);
+    // poll() sets errno only on -1. POLLERR/POLLHUP/POLLNVAL return >= 0
+    // and leave errno untouched. Snapshot before pr_err: its get_thread_id()
+    // builds a stringstream and can clobber errno.
+    saved_errno = (poll_ret < 0) ? errno : 0;
+  } while (poll_ret < 0 && saved_errno == EINTR);
+  bool ret = poll_ret > 0 && (pfd.revents & POLLIN) != 0;
+  if (!ret) {
+    pr_err("RegisterRuntimeState completion wait failed: poll=%d revents=%#x errno=%d\n",
+           poll_ret, pfd.revents, saved_errno);
+  }
+
+  DestroyCpuNotificationEvent(runtime_state_fd, runtime_state_syncobj);
+  return ret;
+}
+#else
+bool WDDMDevice::RegisterRuntimeState(uint32_t runtime_state, const void* r_debug,
+                                      bool ttmp_setup_hint) {
+  int priv_size = Wkmi::GetDebuggerCmdPrivDataSize();
+  void* priv_data = alloca(priv_size);
+
   HANDLE init_event = CreateEvent(nullptr, true, false, TEXT("RuntimeInitEvent"));
   if (!init_event) {
     return false;
   }
-#else   // !WIN32
-  // It isn't clear yet how system events are going to be shared across OSes.
-  HANDLE init_event = nullptr;
-  pr_warn_once("not supported\n");
-  return false;
-#endif  // !WIN32
 
   memset(priv_data, 0, priv_size);
   Wkmi::FillinRegisterRuntimeStatePrivData(priv_data, runtime_state, r_debug, ttmp_setup_hint,
@@ -1620,15 +1630,14 @@ bool WDDMDevice::RegisterRuntimeState(uint32_t runtime_state, const void* r_debu
 
   bool ret = Escape(priv_data, priv_size, true);
 
-#ifdef WIN32
   if (ret) {
     ret = (WaitForSingleObject(init_event, INFINITE) == WAIT_OBJECT_0);
   }
 
   CloseHandle(init_event);
-#endif  // WIN32
   return ret;
 }
+#endif
 
 bool WDDMDevice::SetTrapHandler(uint64_t tba, uint64_t tma) const {
   int priv_size = Wkmi::GetDebuggerCmdPrivDataSize();
