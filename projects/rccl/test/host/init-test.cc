@@ -12671,7 +12671,6 @@ TEST_F(InitMicrotest, GpuTimerTicksToNs_FractionalNsPerTick_IsRoundedDownAndKeep
 TEST_F(InitMicrotest, GpuTimerTicksToNs_IntegerAndFractionTogether_BothContribute) {
   const ncclGpuTimerScale twentyFourMHz = {41, 2863311530};  // 41 + 2/3 ns per tick
   EXPECT_EQ(9999999999u, ncclGpuTimerTicksToNs(240000000, twentyFourMHz));  // 10 s of ticks, below 2^32
-  // 2^33 ms of ticks (above 2^32) is 8589934592000 ns exactly.
   // 2^33 ms of ticks (above 2^32) is 8589934592000000 ns exactly.
   EXPECT_EQ(8589934591968000u, ncclGpuTimerTicksToNs(24000ull << 33, twentyFourMHz));
 }

@@ -173,6 +173,13 @@ class RankSet {
   };
 
   ~RankSet() {
+    if (abortOnExit_) {
+      for (Rank& r : ranks_) {
+        (void)hipSetDevice(r.dev);
+        if (r.comm != nullptr) (void)ncclCommAbort(r.comm);
+        r.comm = nullptr;
+      }
+    }
     for (Rank& r : ranks_) {
       (void)hipSetDevice(r.dev);
       if (r.stream != nullptr) (void)hipStreamSynchronize(r.stream);
@@ -214,6 +221,11 @@ class RankSet {
   // Gives up ownership of a communicator the test already destroyed or aborted.
   void Forget(int i) { ranks_[i].comm = nullptr; }
 
+  // For work posted on some ranks only, whose kernels wait for peers posted later: if an ASSERT returns before
+  // those are posted, synchronizing the streams would wait for the kernels until the child's timeout. While on,
+  // the destructor aborts the communicators first, which stops the kernels, so the failure is reported at once.
+  void AbortOnExit(bool on) { abortOnExit_ = on; }
+
   // Waits for every stream, so that the device blocks are final.
   void Drain() {
     for (Rank& r : ranks_) {
@@ -235,6 +247,7 @@ class RankSet {
 
  private:
   std::vector<Rank> ranks_;
+  bool abortOnExit_ = false;
 };
 
 } // namespace RasCounters

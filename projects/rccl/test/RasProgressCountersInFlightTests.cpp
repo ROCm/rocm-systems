@@ -74,6 +74,7 @@ RAS_ISOLATED_TEST(RasProgressCountersInFlight, ActiveBitsAreVisibleInTheMirrorWh
   ASSERT_TRUE(WaitForMirror(rs[0].comm, ReadDevice(rs[0].comm))) << "mirror never caught up with the warm-up";
 
   // Rank 0 alone: the kernel starts and waits for the other ranks.
+  rs.AbortOnExit(true);
   ASSERT_EQ(hipSetDevice(rs[0].dev), hipSuccess);
   ASSERT_EQ(ncclAllReduce(rs[0].send, rs[0].recv, kCount, ncclFloat, ncclSum, rs[0].comm, rs[0].stream),
             ncclSuccess);
@@ -91,6 +92,7 @@ RAS_ISOLATED_TEST(RasProgressCountersInFlight, ActiveBitsAreVisibleInTheMirrorWh
               ncclSuccess);
   }
   ASSERT_NO_FATAL_FAILURE(rs.Drain());
+  rs.AbortOnExit(false);
   for (int i = 0; i < n; i++) {
     const Block dev = ReadDevice(rs[i].comm);
     ExpectOnlySlot(dev, ncclFuncAllReduce, 2, "rank " + std::to_string(i));
@@ -157,6 +159,8 @@ RAS_ISOLATED_TEST(RasProgressCountersInFlight, AbortedCollectiveStaysActiveAndUn
   ASSERT_NO_FATAL_FAILURE(rs.Init(n, kCount, kCount));
   ASSERT_NO_FATAL_FAILURE(WarmUp(rs));
 
+  // Rank 0's AllReduce never finishes, so from here on the communicators are only ever aborted.
+  rs.AbortOnExit(true);
   ASSERT_EQ(hipSetDevice(rs[0].dev), hipSuccess);
   ASSERT_EQ(ncclAllReduce(rs[0].send, rs[0].recv, kCount, ncclFloat, ncclSum, rs[0].comm, rs[0].stream),
             ncclSuccess);
