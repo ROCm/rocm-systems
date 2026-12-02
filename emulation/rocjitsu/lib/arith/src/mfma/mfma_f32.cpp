@@ -239,33 +239,6 @@ int rj_arith_v_mfma_f32_16x16x4_f32_w64_gfx90a(uint64_t flags, uint64_t controls
 
 namespace {
 
-int a_lane_f32_gfx950(int lane, int M, int cbsz, int abid) {
-  if (cbsz <= 0 || cbsz > 4) {
-    return lane;
-  }
-  const int num_blocks = 64 / M;
-  const int group = 1 << cbsz;
-  if (group > num_blocks) {
-    return lane % 16;
-  }
-  const int block = lane / M;
-  const int selected = (block & ~(group - 1)) | (abid & (group - 1));
-  return selected * M + (lane % M);
-}
-
-int b_lane_perm_gfx950(int lane, int blgp) {
-  if (blgp == 0) {
-    return lane;
-  }
-  if (blgp <= 2) {
-    return (lane % 32) + (blgp - 1) * 32;
-  }
-  if (blgp == 3) {
-    return (lane + 16) % 64;
-  }
-  return (lane % 16) + (blgp - 4) * 16;
-}
-
 uint32_t step_fma32_gfx950(uint32_t a, uint32_t b, uint32_t c, bool flush_denorm) {
   using namespace rocjitsu::arith;
   auto is_sub = [](uint32_t u) { return (u & 0x7f800000U) == 0 && (u & 0x007fffffU) != 0; };
@@ -348,8 +321,9 @@ template <int M, int K, int Batch>
             (batch % blocks_per_reg) * M + ((row / 4) % multirows) * blocks_per_reg * M + col;
         uint32_t acc = staged_d[oreg][olane];
         for (int k = 0; k < K; ++k) {
-          const int al = a_lane_f32_gfx950(batch * M + k * M * Batch + row, M, cbsz, abid);
-          const int bl = b_lane_perm_gfx950(batch * M + k * M * Batch + col, blgp);
+          const int al = rj_arith_mfma_gfx950_f32_a_source_lane(batch * M + k * M * Batch + row,
+                                                                cbsz, abid, M);
+          const int bl = rj_arith_mfma_b_source_lane(batch * M + k * M * Batch + col, blgp);
           acc = step_fma32_gfx950(staged_a[al], staged_b[bl], acc, flush_in);
         }
         staged_d[oreg][olane] = acc;
@@ -371,7 +345,7 @@ evaluate_gfx950_loose_slow(uint64_t loose_controls, uint64_t loose_flags, int cb
   const uint32_t *perm_a_ptr = a[0];
   if (cbsz > 0 && cbsz <= 4) {
     for (int lane = 0; lane < 64; ++lane) {
-      perm_a[lane] = a[0][a_lane_f32_gfx950(lane, M, cbsz, abid)];
+      perm_a[lane] = a[0][rj_arith_mfma_gfx950_f32_a_source_lane(lane, cbsz, abid, M)];
     }
     perm_a_ptr = perm_a;
   }

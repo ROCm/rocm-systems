@@ -9385,7 +9385,9 @@ def test_mfma_broadcast_metadata_excludes_fields_with_other_meanings(
         for name, body in re.findall(
             r'class (\w+) : public Vop3pMfma \{(.*?)\n\};', header, re.S
         ):
-            single_batch_i8 = arch == 'cdna4' and name.startswith('VMfmaI32') and 'bI8' not in name
+            single_batch_i8 = (
+                arch == 'cdna4' and name.startswith('VMfmaI32') and 'bI8' not in name
+            )
             broadcasts = name.startswith(('VMfmaF32', 'VMfmaI32')) and (
                 'F8f6f4' not in name and not single_batch_i8
             )

@@ -33,18 +33,23 @@ inline uint32_t permute_b_lane(uint32_t lane, uint32_t blgp) {
 /// Lanes read after applying a permutation to a full wave64 operand.
 inline uint64_t mfma_permuted_lane_mask(auto permute) {
   uint64_t lanes = 0;
-  for (uint32_t lane = 0; lane < 64; ++lane)
+  for (uint32_t lane = 0; lane < 64; ++lane) {
     lanes |= uint64_t{1} << permute(lane);
+  }
   return lanes;
 }
 
 inline uint64_t mfma_a_lane_mask(const MfmaBroadcast &broadcast) {
-  const auto [cbsz, abid, blgp, matrix_block_lanes, gfx950_f32] = broadcast;
-  if (gfx950_f32 && cbsz <= 4 && (1u << cbsz) > 64u / matrix_block_lanes) {
-    return 0xffffu;
+  if (broadcast.cbsz == 0) {
+    return ~uint64_t{0};
   }
-  return cbsz == 0 ? ~uint64_t{0} : mfma_permuted_lane_mask([&](uint32_t lane) {
-    return permute_a_lane(lane, cbsz, abid, matrix_block_lanes);
+  // The decoded block width must match the arithmetic path in lib/arith/src/mfma/layout.h.
+  return mfma_permuted_lane_mask([&](uint32_t lane) {
+    if (broadcast.gfx950_f32) {
+      return rj_arith_mfma_gfx950_f32_a_source_lane(lane, broadcast.cbsz, broadcast.abid,
+                                                    broadcast.block_lanes);
+    }
+    return permute_a_lane(lane, broadcast.cbsz, broadcast.abid, broadcast.block_lanes);
   });
 }
 

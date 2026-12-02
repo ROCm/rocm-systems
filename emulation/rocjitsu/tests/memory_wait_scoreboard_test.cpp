@@ -6168,7 +6168,7 @@ TEST(XcntExecutionTest, EmptyExecStoreCannotUseAnOlderCompletionToDrainReplaySou
 }
 
 // Compare the core's predicted footprint with execution's register accesses.
-// Fixed-lane tests separately check MFMA mapping and conservative-check policies.
+// Fixed-lane tests independently check the MFMA broadcast groups.
 class MemoryWaitFootprintObserver final : public ExecutionPlugin {
 public:
   MemoryWaitFootprintObserver() : ExecutionPlugin("wait_footprint_test") {}
@@ -6438,7 +6438,8 @@ TEST(MemoryWaitFootprintTest, MfmaBroadcastChecksOnlySelectedSourceLanes) {
 }
 
 void check_mfma_broadcast_loads(rocjitsu::IsaFamily arch, uint8_t cbsz, uint8_t abid, uint8_t blgp,
-                                const std::array<uint64_t, 2> &checked_lanes) {
+                                const std::array<uint64_t, 2> &checked_lanes,
+                                uint16_t opcode = cdna4::kVMfmaF324x4x116bF32Vop3pMfma) {
   GpuMemory memory("mfma_wait_memory");
   L2Cache l2("mfma_wait_l2");
   ComputeUnitCore::Config config{};
@@ -6454,13 +6455,13 @@ void check_mfma_broadcast_loads(rocjitsu::IsaFamily arch, uint8_t cbsz, uint8_t 
   ASSERT_NE(wf, nullptr);
   auto decoder = Decoder::create(arch);
   util::StringDiagnostic error;
-  const auto words = cdna4::build_vop3p_mfma(cdna4::kVMfmaF324x4x116bF32Vop3pMfma, {.vdst = 64,
-                                                                                    .cbsz = cbsz,
-                                                                                    .abid = abid,
-                                                                                    .src0 = 256,
-                                                                                    .src1 = 272,
-                                                                                    .src2 = 288,
-                                                                                    .blgp = blgp});
+  const auto words = cdna4::build_vop3p_mfma(opcode, {.vdst = 64,
+                                                      .cbsz = cbsz,
+                                                      .abid = abid,
+                                                      .src0 = 256,
+                                                      .src1 = 272,
+                                                      .src2 = 288,
+                                                      .blgp = blgp});
   auto mfma = decoder->decode_window(words, 0, error.emitter());
   ASSERT_TRUE(mfma.succeeded()) << error.message();
   const auto wait_words = cdna4::build_sopp(cdna4::kSWaitcntSopp, {.simm16 = 0});
@@ -6492,8 +6493,9 @@ void check_mfma_broadcast_loads(rocjitsu::IsaFamily arch, uint8_t cbsz, uint8_t 
           EXPECT_EQ(state.events()[0].reg, (RegisterRef{RegClass::VGPR, reg, 1}));
           EXPECT_EQ(state.events()[0].lanes, uint64_t{1} << lane);
           wf->set_exec_raw(exec);
-          if (waited)
+          if (waited) {
             state.before(*wait.value(), arch);
+          }
           state.bind(0x108, &hazards, [](void *context, const auto &hazard) {
             static_cast<decltype(hazards) *>(context)->push_back(hazard);
           });
@@ -6522,6 +6524,16 @@ TEST(MemoryWaitExecutionTest, BatchedMfmaUsesAdjacentABlocksOnCdna2ThroughCdna4)
     SCOPED_TRACE(static_cast<unsigned>(arch));
     check_mfma_broadcast_loads(arch, 2, 1, 4, {0x00f000f000f000f0, 0xffff});
   }
+}
+
+TEST(MemoryWaitExecutionTest, Gfx950MfmaOversizedF32GroupsReadFirstSixteenALanes) {
+  check_mfma_broadcast_loads(rocjitsu::IsaFamily::Cdna4, 3, 1, 4, {0xffff, 0xffff},
+                             cdna4::kVMfmaF3216x16x14bF32Vop3pMfma);
+}
+
+TEST(MemoryWaitExecutionTest, Gfx950SingleBatchI8ReadsBothFullOperands) {
+  check_mfma_broadcast_loads(rocjitsu::IsaFamily::Cdna4, 2, 1, 4, {~uint64_t{0}, ~uint64_t{0}},
+                             cdna4::kVMfmaI3216x16x64I8Vop3pMfma);
 }
 
 TEST(MemoryWaitExecutionTest, MfmaBBroadcastChecksFixedLaneGroups) {

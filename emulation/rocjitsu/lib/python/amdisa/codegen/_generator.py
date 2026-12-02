@@ -12357,6 +12357,7 @@ class CodeGenerator:
                         public_members.append(
                             cgen.Statement('void execute_impl(amdgpu::Wavefront &wf)')
                         )
+                    mfma_blocks = 0
                     if inst_sem:
                         access_conditions = []
                         if inst.name.startswith(('V_MFMA_F32_', 'V_MFMA_I32_')) and (
@@ -12364,16 +12365,17 @@ class CodeGenerator:
                         ):
                             shape = inst.name.split('_')[3]
                             rows, cols = map(int, shape.split('X')[:2])
-                            batch = 64 * (inst.operands[0].size // 32) // (rows * cols)
+                            mfma_blocks = 64 * (inst.operands[0].size // 32) // (rows * cols)
                             arch = self.isa_spec.arch_name
                             gfx950_f32 = arch == 'cdna4' and inst.name.endswith('_F32')
-                            if not (arch == 'cdna4' and inst.name.startswith('V_MFMA_I32_') and batch == 1):
-                                block_lanes = rows if arch == 'cdna2' or gfx950_f32 or (arch in ('cdna3', 'cdna4') and batch > 1) else 0
+                            single_batch_gfx950_i8 = arch == 'cdna4' and inst.name.startswith('V_MFMA_I32_') and mfma_blocks == 1
+                            if not single_batch_gfx950_i8:
+                                adjacent_blocks = arch == 'cdna2' or gfx950_f32 or (arch in ('cdna3', 'cdna4') and mfma_blocks > 1)
                                 public_members.append(cgen.Line(
                                     'amdgpu::MfmaBroadcast amdgpu_mfma_broadcast() const override {'
                                     'return {static_cast<uint8_t>(inst_.cbsz), '
                                     'static_cast<uint8_t>(inst_.abid), static_cast<uint8_t>(inst_.blgp), '
-                                    f'{block_lanes}, {str(gfx950_f32).lower()}'
+                                    f'{rows if adjacent_blocks else 0}, {str(gfx950_f32).lower()}'
                                     '};}'
                                 ))
                         if dpp_routes_src1:
@@ -14552,18 +14554,9 @@ class CodeGenerator:
                         # the instruction block count and an ABID outside the
                         # selected group. CBSZ zero disables broadcasting, so
                         # ABID is deliberately ignored in that case.
-                        broadcast_shape = re.match(
-                            r'V_MFMA_(?:F32|I32)_(\d+)X(\d+)X', inst.name
-                        )
-                        if (
-                            self.isa_spec.arch_name in ('cdna3', 'cdna4')
-                            and broadcast_shape
-                            and 'F8F6F4' not in inst.name.replace('_', '')
-                        ):
-                            rows, cols = map(int, broadcast_shape.groups())
-                            blocks = 64 * (inst.operands[0].size // 32) // (rows * cols)
+                        if self.isa_spec.arch_name in ('cdna3', 'cdna4') and mfma_blocks:
                             ctor_body_parts.append(
-                                f'if ((1u << inst_.cbsz) > {blocks}u || '
+                                f'if ((1u << inst_.cbsz) > {mfma_blocks}u || '
                                 '(inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) '
                                 'flags_ |= INVALID_MFMA_BROADCAST;'
                             )
