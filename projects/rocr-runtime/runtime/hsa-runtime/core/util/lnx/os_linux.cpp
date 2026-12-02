@@ -910,6 +910,49 @@ bool RemapMemory(void* old_addr, void* new_addr, size_t size) {
   return moved == new_addr;
 }
 
+bool RemapMemoryKeepSource(void* old_addr, void* new_addr, size_t size) {
+  if (old_addr == nullptr || new_addr == nullptr || size == 0) return false;
+  if (old_addr == new_addr) return true;
+
+#if defined(MREMAP_DONTUNMAP)
+  // MREMAP_DONTUNMAP leaves old_addr mapped, so it is never briefly free for another thread
+  // to mmap into. The kernel restricts it to private anonymous mappings on some versions, so
+  // a VM_PFNMAP range (/dev/dxg) may be refused with EINVAL -- the caller falls back.
+  void* moved = ::mremap(old_addr, size, size,
+                         MREMAP_MAYMOVE | MREMAP_FIXED | MREMAP_DONTUNMAP, new_addr);
+  if (moved != MAP_FAILED) return moved == new_addr;
+
+  debug_print("mremap(%p -> %p, %zu, DONTUNMAP) failed: %s\n", old_addr, new_addr, size,
+              strerror(errno));
+#endif
+  return false;
+}
+
+bool ReserveFixedNoReplace(void* addr, size_t size) {
+  assert(IsMultipleOf(addr, PageSize()) && "not page aligned!");
+  size = AlignUp(size, PageSize());
+
+#if defined(MAP_FIXED_NOREPLACE)
+  void* mapped = ::mmap(addr, size, PROT_NONE,
+                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+  if (mapped == MAP_FAILED) {
+    debug_print("mmap(%p, %zu, FIXED_NOREPLACE) failed: %s\n", addr, size, strerror(errno));
+    return false;
+  }
+  // Older kernels ignore MAP_FIXED_NOREPLACE and fall back to a hint, so verify the address
+  // instead of trusting the flag, and drop the mapping if it landed elsewhere.
+  if (mapped != addr) {
+    ::munmap(mapped, size);
+    return false;
+  }
+  return true;
+#else
+  (void)addr;
+  (void)size;
+  return false;
+#endif
+}
+
 hsa_status_t DmaBufClose(int* dmabuf) {
   if (dmabuf == nullptr) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   if (*dmabuf < 0) return HSA_STATUS_SUCCESS;
