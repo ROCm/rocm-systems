@@ -716,6 +716,20 @@ if(TARGET consan_hsa_runner)
                         endforeach()
                     endforeach()
                 endif()
+                if(_gpu STREQUAL "gfx950")
+                    foreach(_scenario IN ITEMS correct racy overlap adjacent)
+                        set(_variant production)
+                        if(
+                            _scenario STREQUAL "correct"
+                            OR _scenario STREQUAL "racy"
+                        )
+                            set(_variant production64)
+                        endif()
+                        consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                            direct_lds_${_scenario} ${_threads} ${_variant} analysis
+                        )
+                    endforeach()
+                endif()
                 foreach(
                     _scenario
                     IN

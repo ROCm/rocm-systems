@@ -99,6 +99,14 @@ hsa_amd_memory_pool_t fine_pool(hsa_agent_t cpu) {
   return found;
 }
 
+// Match the source layout of the CDNA direct-to-LDS publication kernel.
+constexpr uint32_t direct_lds_source_word(uint32_t word) {
+  if (word < 64)
+    return 0xd7200000u | (word * 17 + 3);
+  const uint32_t component = word - 64;
+  return 0xd7300000u | ((component / 4) << 4) | (component % 4);
+}
+
 int run(int argc, char **argv) {
   if (argc < 5) {
     std::cerr
@@ -113,7 +121,8 @@ int run(int argc, char **argv) {
            "wide_i16, "
            "wide_b64, wide_b96, wide_b128, atomic_u32_count, atomic_u64_count, atomic_f32_count, "
            "atomic_f64_count, atomic_cas_count, flat_half_values, flat_b64_values, "
-           "flat_b128_values, transpose_BITS_SCENARIO, observe\n";
+           "flat_b128_values, transpose_BITS_SCENARIO, direct_lds_correct, direct_lds_unordered, "
+           "observe\n";
     return 3;
   }
   uint32_t launches = 0;
@@ -144,6 +153,7 @@ int run(int argc, char **argv) {
   const uint32_t flat_width = mode == "flat_b64_values" ? 8 : mode == "flat_b128_values" ? 16 : 0;
   const bool uniform_subword = mode.starts_with("uniform_b8_") || mode.starts_with("uniform_b16_");
   const bool flat_half = mode == "flat_half_values";
+  const bool direct_lds = mode == "direct_lds_correct" || mode == "direct_lds_unordered";
   const bool atomic_cas = mode == "atomic_cas_count";
   const bool atomic_wide = mode == "atomic_u64_count" || mode == "atomic_f64_count";
   const bool defined =
@@ -161,7 +171,7 @@ int run(int argc, char **argv) {
                               : mode == "wide_b128"                                            ? 16
                                                                                                : 0;
   if (!uniform_subword && !flat_width && !flat_half && !atomic_wide && !atomic_cas && !defined &&
-      !synchronized && !grouped && wide_width == 0 && !d16 && !transpose_bits &&
+      !synchronized && !grouped && wide_width == 0 && !d16 && !transpose_bits && !direct_lds &&
       mode != "observe") {
     return 3;
   }
@@ -216,12 +226,15 @@ int run(int argc, char **argv) {
       threads > 1024 || workgroups == 0 || workgroups > 32 || dynamic_group_bytes > 65536) {
     return 3;
   }
+  if (direct_lds && (threads != 128 || wave_size != 64 || workgroups != 1))
+    return 3;
   const uint32_t wave_count = (threads + wave_size - 1) / wave_size;
   const uint32_t output_words =
-      uniform_subword  ? 4u
-      : transpose_bits ? 4u * threads * workgroups
-      : flat_width     ? (2 * flat_width / 4) * wave_count * workgroups
-      : flat_half      ? 6u * wave_count * workgroups
+      direct_lds        ? 320u + 320u + threads
+      : uniform_subword ? 4u
+      : transpose_bits  ? 4u * threads * workgroups
+      : flat_width      ? (2 * flat_width / 4) * wave_count * workgroups
+      : flat_half       ? 6u * wave_count * workgroups
                   : std::max(((wide_width || d16 || atomic_cas) ? 4u : (atomic_wide ? 2u : 1u)) *
                                  wave_count * workgroups,
                              2u);
@@ -386,6 +399,10 @@ int run(int argc, char **argv) {
     std::memcpy(static_cast<uint8_t *>(arguments) + 4, &wave_count, 4);
     std::memcpy(static_cast<uint8_t *>(arguments) + 8, &output, 8);
     std::memset(output, 0, output_bytes);
+    if (direct_lds) {
+      for (uint32_t word = 0; word < 320; ++word)
+        static_cast<uint32_t *>(output)[word] = direct_lds_source_word(word);
+    }
     if (barrier_type && !require(create_completion(&barrier_signal), "barrier completion")) {
       result = 21;
       break;
@@ -474,6 +491,25 @@ int run(int argc, char **argv) {
     std::memcpy(last_output.data(), output, output_bytes);
     std::cout << "launch=" << index + 1 << " input=" << input << " output=" << last_output[0] << ','
               << last_output[1] << '\n';
+    if (direct_lds) {
+      if (mode == "direct_lds_correct") {
+        for (uint32_t word = 0; word < 320; ++word) {
+          if (last_output[320 + word] != direct_lds_source_word(word)) {
+            std::cerr << "direct-to-LDS payload mismatch at word " << word << '\n';
+            result = 23;
+            break;
+          }
+        }
+      }
+      for (uint32_t thread = 0; thread < threads; ++thread) {
+        // The successor of each transfer reads back the guest M0 value.
+        if (last_output[640 + thread] != 0xd7100000u + thread + 0x40000u + 256u) {
+          std::cerr << "direct-to-LDS control mismatch at thread " << thread << '\n';
+          result = 23;
+          break;
+        }
+      }
+    }
     if (uniform_subword) {
       const std::array<uint32_t, 4> expected =
           rocjitsu::consan::test::uniform_subword_output(mode, target);

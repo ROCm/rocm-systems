@@ -38,6 +38,8 @@ struct NativeLdsAccess {
   AccessOrigin origin = AccessOrigin::Native;
   FlatAssumption assumption = FlatAssumption::None;
   UniformStoreProof uniform_store_proof = UniformStoreProof::None;
+  // Direct-to-LDS sites require a same-block original vmcnt(0) before control leaves.
+  uint64_t original_completion_wait = 0;
 };
 
 struct FlatSitePolicy {
