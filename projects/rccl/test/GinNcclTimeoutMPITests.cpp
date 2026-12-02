@@ -47,6 +47,7 @@
  * for timeout cases — never on a precise cycle-to-wallclock mapping.
  */
 
+#include "MPIHelpers.hpp"
 #include "MPITestBase.hpp"
 #include "ResourceGuards.hpp"
 #include "TestChecks.hpp"
@@ -275,6 +276,8 @@ struct HybridBarrierRun {
     unsigned long long elapsedCycles = 0;
     bool finishedInTime = false;
     hipError_t launchError = hipSuccess;
+    bool setupOk = false;  // every rank allocated and seeded its output
+    bool drained = false;  // the stream drained within the deadline, so the result was read
 };
 
 // Present ranks run first with a bounded wait; absent ranks then run a zero-budget
@@ -283,10 +286,17 @@ HybridBarrierRun runHybridBarrier(ncclDevComm devComm, hipStream_t stream,
                                   bool isAbsent, uint64_t timeoutCycles) {
     HybridBarrierRun run;
     HybridBarrierOut* dOut = nullptr;
-    if (hipMalloc(&dOut, sizeof(*dOut)) != hipSuccess) return run;
     // -1 sentinel: the kernel always overwrites it, so a launch that never ran cannot read as success.
-    HybridBarrierOut init{-1, 0};
-    (void)hipMemcpy(dOut, &init, sizeof(init), hipMemcpyHostToDevice);
+    const HybridBarrierOut init{-1, 0};
+    // Voted on by every rank, so one rank's failure cannot strand the others in MPI_Barrier, and an
+    // unseeded output can never read as ncclSuccess.
+    const bool localOk = hipMalloc(&dOut, sizeof(*dOut)) == hipSuccess &&
+                         hipMemcpy(dOut, &init, sizeof(init), hipMemcpyHostToDevice) == hipSuccess;
+    if (!MPIHelpers::allRanksTrue(localOk)) {
+        if (dOut != nullptr) (void)hipFree(dOut);
+        return run;
+    }
+    run.setupOk = true;
     MPI_Barrier(MPI_COMM_WORLD);
     if (!isAbsent) {
         hybridBarrierTimeoutKernel<<<1, 256, 0, stream>>>(devComm, timeoutCycles, dOut);
@@ -299,10 +309,13 @@ HybridBarrierRun runHybridBarrier(ncclDevComm devComm, hipStream_t stream,
         run.launchError = hipGetLastError();
         run.finishedInTime = true;
     }
-    (void)hipStreamSynchronize(stream);
+    // Bounded like the first wait, so a kernel that is still stuck fails the test instead of hanging it.
+    run.drained = waitStreamWithin(stream, kHybridKernelWaitSeconds);
     HybridBarrierOut h{-1, 0};
-    (void)hipMemcpy(&h, dOut, sizeof(h), hipMemcpyDeviceToHost);
-    (void)hipFree(dOut);
+    if (run.drained) {
+        if (hipMemcpy(&h, dOut, sizeof(h), hipMemcpyDeviceToHost) != hipSuccess) h = init;
+        (void)hipFree(dOut);
+    }  // Otherwise dOut is leaked: the kernel may still write it.
     run.result = h.result;
     run.elapsedCycles = h.elapsedCycles;
     MPI_Barrier(MPI_COMM_WORLD);
@@ -835,7 +848,9 @@ TEST_F(HybridBarrierTimeoutMPITest, HealthyBarrierReturnsSuccess)
     if (!setUpHybridDevComm(&comm, &stream, &devComm, &roles)) HYBRID_SETUP_OR_BAIL();
     SCOPE_EXIT((void)ncclDevCommDestroy(comm, &devComm));
     HybridBarrierRun run = runHybridBarrier(devComm, stream, /*isAbsent=*/false, kHealthyTimeoutCycles);
+    ASSERT_MPI_TRUE(run.setupOk);
     ASSERT_MPI_EQ(hipSuccess, run.launchError);
+    ASSERT_MPI_TRUE(run.drained);
     ASSERT_MPI_TRUE(run.finishedInTime);
     ASSERT_MPI_EQ(static_cast<int>(ncclSuccess), run.result);
 }
@@ -851,7 +866,9 @@ TEST_F(HybridBarrierTimeoutMPITest, AbsentLsaPeerStillSignalsRail)
     const uint64_t budget = roles.isC ? kHealthyTimeoutCycles : kShortTimeoutCycles;
     HybridBarrierRun run = runHybridBarrier(devComm, stream, roles.isA, budget);
     const int expected = static_cast<int>(roles.isC ? ncclSuccess : ncclTimeout);
+    ASSERT_MPI_TRUE(run.setupOk);
     ASSERT_MPI_EQ(hipSuccess, run.launchError);
+    ASSERT_MPI_TRUE(run.drained);
     bool ok = roles.isA || (run.finishedInTime && run.result == expected);
     EXPECT_TRUE(ok) << (roles.isB ? "B" : roles.isC ? "C" : "D") << " expected "
                     << ncclGetErrorString(static_cast<ncclResult_t>(expected)) << ", got "
@@ -869,7 +886,9 @@ TEST_F(HybridBarrierTimeoutMPITest, AbsentLsaAndRailPeersShareOneBudget)
     const bool isAbsent = roles.isA || roles.isC;
     HybridBarrierRun run = runHybridBarrier(devComm, stream, isAbsent, kShortTimeoutCycles);
     const unsigned long long maxCycles = kShortTimeoutCycles + kShortTimeoutCycles / 2;
+    ASSERT_MPI_TRUE(run.setupOk);
     ASSERT_MPI_EQ(hipSuccess, run.launchError);
+    ASSERT_MPI_TRUE(run.drained);
     bool ok = isAbsent || (run.finishedInTime && run.result == static_cast<int>(ncclTimeout) &&
                            run.elapsedCycles >= kShortTimeoutCycles && run.elapsedCycles < maxCycles);
     EXPECT_TRUE(ok) << (roles.isB ? "B" : "D") << " expected ncclTimeout within ["
