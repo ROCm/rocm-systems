@@ -61,7 +61,7 @@
     marker's `Correlation_ID`. A nested native range becomes current, so
     kernels inherit `Execute`'s id instead. The join then attaches to the
     module, not `jax.jit.<fn>`.
-  - It stays a later-phase option if the Python wrap misses a launch path.
+  - It stays a later-phase option.
 
 ## Design
 
