@@ -1752,9 +1752,11 @@ threshold table introduced for gfx1250.
           ``K`` is below ``nRanks - 1`` and the push has dedicated drain blocks and
           epoch flags. All ranks must use the same value.
       - | ``-1`` (or any negative value): ``K = nRanks / 2`` on gfx1250 from 8 ranks
-          (``K >= 4``); off below 8 ranks and on other architectures (default).
+          (``K >= 4``) for calls of at least 128 MiB in total (``nRanks`` times the
+          bytes per peer); off otherwise and on other architectures (default).
         | ``0``: Off; push to every peer at once.
-        | ``K`` (``K >= 1``): Push to about ``K`` peers at a time.
+        | ``K`` (``K >= 1``): Push to about ``K`` peers at a time, at any rank count and
+          size.
 
     * - | ``RCCL_DDA_BC``
         | Controls DDA ``ncclBroadcast`` on the gfx1250 fabric path. When ``-1``

@@ -122,16 +122,22 @@ static inline unsigned ddaAllToAllFabricPeerDrain(ncclComm* comm, bool tdm) {
 
 // The default K is half the ranks; below this floor (under 8 ranks) the default stays off.
 constexpr int64_t kA2ATdmDefaultMinPeersInFlight = 4;
+// The default stays off below this total AllToAll size (nRanks x bytes per peer).
+constexpr size_t kA2ATdmDefaultMinTotalBytes = size_t{128} << 20;
 
-// K peers in flight of the peer-major TDM push, 0 = the default kernel. Default: nRanks / 2 on gfx1250 if K >= 4.
-static inline int ddaAllToAllFabricTdmPeersInFlight(ncclComm* comm, unsigned drain, bool epochFlags) {
+// K peers in flight of the peer-major TDM push, 0 = the default kernel. Default: nRanks / 2 on gfx1250 if K >= 4
+// and the total is >= 128 MiB.
+static inline int ddaAllToAllFabricTdmPeersInFlight(ncclComm* comm, size_t bytesPerPeer, unsigned drain,
+                                                    bool epochFlags) {
   const int64_t nRanks = comm->nRanks;
-  // An explicit knob wins: 0 is off, K > 0 is K (no floor).
+  // An explicit knob wins with no floors (for A/B runs): 0 is off, K > 0 is K.
   int64_t k = rcclParamDdaA2ATdmPeersInFlight();
   if (k < 0) {
     const bool gfx1250 = comm->archName != nullptr && IsArchMatch(comm->archName, "gfx1250");
     k = gfx1250 ? nRanks / 2 : 0;
-    if (k < kA2ATdmDefaultMinPeersInFlight) {
+    // The default also needs at least 128 MiB in total; smaller calls keep the default kernel.
+    const size_t totalBytes = bytesPerPeer * static_cast<size_t>(nRanks);
+    if (k < kA2ATdmDefaultMinPeersInFlight || totalBytes < kA2ATdmDefaultMinTotalBytes) {
       k = 0;
     }
   }
@@ -249,7 +255,7 @@ static ncclResult_t ncclAllToAllDdaFabricTyped(const void* sendbuff, void* recvb
       const uint8_t* sendBytes = static_cast<const uint8_t*>(sendbuff);
       uint8_t* recvBytes = static_cast<uint8_t*>(recvbuff);
       uint8_t* const* scratch = reinterpret_cast<uint8_t* const*>(d_ipcbuffs);
-      const int inFlight = ddaAllToAllFabricTdmPeersInFlight(comm, drain, barrierHost.epochFlags());
+      const int inFlight = ddaAllToAllFabricTdmPeersInFlight(comm, count, drain, barrierHost.epochFlags());
       const ncclResult_t prep =
           inFlight > 0 ? dda::common::ddaAllToAllFabricTdmPhasedPrepare()
                        : ddaAllToAllFabricTdmPrepare<
