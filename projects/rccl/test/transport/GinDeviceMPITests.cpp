@@ -8146,6 +8146,18 @@ float rsSymDecode(ncclDataType_t type, const uint8_t* in, bool fp8Fnuz) {
   }
 }
 
+// gfx1250's arch table withdraws symmetric RS below 2 MiB (SPX symMaxR2 = 0, SPX/DPX symMinR2 = 2 MiB),
+// so the symmetric RS tests run there only with the window lifted; the mi455 suites set both vars.
+// Collective: every rank must call it.
+std::string gfx1250SymRsSkipReason(ncclComm_t comm, size_t maxBytes) {
+  const bool gfx1250 = comm->archName != nullptr && std::strstr(comm->archName, "gfx1250") != nullptr;
+  const bool lifted  = rcclParamSymKMinBytes() == 0 && rcclParamSymKMaxBytes() >= static_cast<int64_t>(maxBytes);
+  return mpiCoordinatedSkipReason(gfx1250 && !lifted,
+                                  "Symmetric ReduceScatter is withdrawn on gfx1250 at these sizes; set "
+                                  "RCCL_SYM_K_MIN_BYTES=0 and RCCL_SYM_K_MAX_BYTES=9223372036854775807 in the "
+                                  "launch environment");
+}
+
 }  // namespace
 
 // RailRing_LsaST AllGather gates; the placement check is collective so every rank gets the same verdict.
@@ -8199,16 +8211,8 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_Symmetric) {
   // 1 (alignment/tail edges), 1024 (medium), 65536 (saturating).
   const std::vector<size_t> counts = {1, 1024, size_t{1} << 16};
 
-  // gfx1250's arch table withdraws symmetric RS at every size here (SPX symMaxR2 = 0, symMinR2 = 2 MiB),
-  // so it runs only with the window lifted; the mi455 suites set both vars.
-  const int64_t maxBytes = static_cast<int64_t>(counts.back() * nRanks * sizeof(float));
-  const bool    gfx1250  = comm->archName != nullptr && std::strstr(comm->archName, "gfx1250") != nullptr;
-  const std::string withdrawn = mpiCoordinatedSkipReason(
-      gfx1250 && (rcclParamSymKMinBytes() != 0 || rcclParamSymKMaxBytes() < maxBytes),
-      "Symmetric ReduceScatter is withdrawn on gfx1250 at these sizes; set RCCL_SYM_K_MIN_BYTES=0 and "
-      "RCCL_SYM_K_MAX_BYTES >= 1 MiB in the launch environment");
-  if (!withdrawn.empty())
-    GTEST_SKIP() << withdrawn;
+  if (auto reason = gfx1250SymRsSkipReason(comm, counts.back() * nRanks * sizeof(float)); !reason.empty())
+    GTEST_SKIP() << reason;
 
   for (const RsSymDtype& dt : kRsSymDtypes) {
     const size_t eltSize = ncclTypeSize(dt.type);
