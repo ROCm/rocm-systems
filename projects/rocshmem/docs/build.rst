@@ -140,6 +140,64 @@ tests, as they require MPI to run.
   environment variable to override the job count, for example
   ``BUILD_JOBS=16 ../scripts/build_configs/all_backends``.
 
+CMake presets
+^^^^^^^^^^^^^
+
+As an alternative to the ``scripts/build_configs`` scripts, ``CMakePresets.json``
+(CMake 3.25 or later) provides one preset per script, with the same CMake options.
+Each configuration has a Release preset named after the script (for example ``ro_ipc``)
+and a Debug preset with a ``_debug`` suffix (for example ``ro_ipc_debug``). Each preset
+uses the ``Ninja`` generator, builds in ``build/<preset>``, and installs to
+``~/rocshmem``. To list the available presets, run:
+
+.. code-block:: bash
+
+  cd projects/rocshmem
+  cmake --list-presets=all
+
+To configure and build in one step, run a workflow preset:
+
+.. code-block:: bash
+
+  cmake --workflow --preset all_backends
+
+Or run the configure and build steps separately. Extra options passed on the command
+line override the preset's values:
+
+.. code-block:: bash
+
+  cmake --preset ro_ipc_debug -DGPU_TARGETS=gfx942 --install-prefix /opt/rocshmem
+  cmake --build --preset ro_ipc_debug -j 16
+  cmake --install build/ro_ipc_debug
+
+Unlike the scripts, presets don't install automatically. Run ``cmake --install`` as
+shown above.
+
+To define your own configurations, create a ``CMakeUserPresets.json`` in
+``projects/rocshmem``. Git doesn't track this file. Presets in it can inherit from
+the shared presets. The hidden ``release`` and ``debug`` base presets, the
+``backend-*`` mixins, and the ``asan`` and ``coverage`` mixins are designed to
+be combined. For example:
+
+.. code-block:: json
+
+  {
+    "version": 6,
+    "configurePresets": [
+      {
+        "name": "my_ro_ipc_asan",
+        "inherits": ["asan", "backend-ro-ipc", "debug"],
+        "cacheVariables": { "GPU_TARGETS": "gfx942" }
+      }
+    ],
+    "buildPresets": [
+      { "name": "my_ro_ipc_asan", "configurePreset": "my_ro_ipc_asan" }
+    ]
+  }
+
+Put mixins before ``release`` or ``debug`` in ``inherits``. When parent presets set the
+same variable, the first one listed wins.
+
 Memory allocator options
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
