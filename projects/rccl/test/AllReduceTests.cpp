@@ -8,6 +8,7 @@
 #include "common/ProcessIsolatedTestRunner.hpp"
 #include "SingleProcMemRegTestUtils.hpp"
 #include "StandaloneUtils.hpp"
+#include "ScopedEnv.hpp"
 
 namespace RcclUnitTesting
 {
@@ -374,6 +375,8 @@ namespace RcclUnitTesting
   constexpr std::initializer_list<int> STANDARD_ELEM_COUNTS    = {2048, 384}; // For Sum/Max/Min
   constexpr std::initializer_list<int> PROD_ELEM_COUNTS_MEDIUM = {32}; // For Int32/Uint32 Prod
   constexpr std::initializer_list<int> PROD_ELEM_COUNTS_LARGE  = {64}; // For Int8/Uint8/Int64/Uint64/Float Prod
+  // The three-element tail exercises partial packs after the full Simple-protocol chunks.
+  constexpr std::initializer_list<int> SIMPLE_TAIL_ELEM_COUNTS = {1048576 + 3};
   // gfx1250 uses at most 256 worker threads (four 64-lane warps). With the capped
   // scalar unroll of 64, 16384 f16 elements make one full pass. Exercise two
   // full passes and a 17-element partial tail.
@@ -414,8 +417,7 @@ namespace RcclUnitTesting
       // opt-in per test so unrelated cases are not enabled on a new architecture.
       if (!gfx1250Only && !testBed.ev.isGfx94 && !testBed.ev.isGfx95)
       {
-          TEST_INFO("SKIPPED: AllReduce with Bias is only supported on gfx942 or gfx950 architectures.");
-          return;
+          GTEST_SKIP() << "AllReduce with Bias requires gfx942 or gfx950.";
       }
 
       bool const inPlace       = false;
@@ -486,6 +488,28 @@ namespace RcclUnitTesting
                   BIAS_INCREMENTAL_PATTERN,
                   INPUT_RANK_BASED_PATTERN,
                   true);
+  }
+
+  TEST(AllReduce, BiasSimpleTail_Float32)
+  {
+      ScopedEnv algo("NCCL_ALGO", "Ring");
+      ScopedEnv proto("NCCL_PROTO", "Simple");
+      RunBiasTest(ncclFloat32, ncclSum, BiasTestConstants::SIMPLE_TAIL_ELEM_COUNTS);
+  }
+
+  TEST(AllReduce, BiasSimpleTail_Int8)
+  {
+      ScopedEnv algo("NCCL_ALGO", "Ring");
+      ScopedEnv proto("NCCL_PROTO", "Simple");
+      RunBiasTest(ncclInt8, ncclSum, BiasTestConstants::SIMPLE_TAIL_ELEM_COUNTS,
+                  BiasTestConstants::BIAS_CONSTANT_ONE);
+  }
+
+  TEST(AllReduce, BiasSimpleTail_Float64)
+  {
+      ScopedEnv algo("NCCL_ALGO", "Ring");
+      ScopedEnv proto("NCCL_PROTO", "Simple");
+      RunBiasTest(ncclFloat64, ncclSum, BiasTestConstants::SIMPLE_TAIL_ELEM_COUNTS);
   }
 
   // Int8 Tests
