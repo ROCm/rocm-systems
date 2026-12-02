@@ -1619,6 +1619,167 @@ HIP_TEST_CASE(Unit_hipMemSetAccessHost_devicealloc) {
   HIP_CHECK(hipMemAddressFree(addr, mapSize));
   HIP_CHECK(hipMemRelease(handle));
 }
+
+/**
+ * Granting host access on an IMPORTED handle must fail at the API call, not crash. An
+ * imported handle owns no driver allocation, so there is nothing to build a CPU view from.
+ */
+HIP_TEST_CASE(Unit_hipMemSetAccessHost_importedHandleNegative) {
+  REQUIRE(hipSetDevice(0) == hipSuccess);
+  checkVMMSupported(0);
+
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location.type = hipMemLocationTypeDevice;
+  prop.location.id = 0;
+  prop.requestedHandleTypes = hipMemHandleTypePosixFileDescriptor;
+
+  size_t gran = 0;
+  HIP_CHECK(hipMemGetAllocationGranularity(&gran, &prop, hipMemAllocationGranularityMinimum));
+  const size_t mapSize = gran;
+
+  hipMemGenericAllocationHandle_t handle{};
+  HIP_CHECK(hipMemCreate(&handle, mapSize, &prop, 0));
+
+  int shareable_handle = -1;
+  HIP_CHECK(hipMemExportToShareableHandle(&shareable_handle, handle,
+                                          hipMemHandleTypePosixFileDescriptor, 0));
+
+  hipMemGenericAllocationHandle_t imported_handle{};
+  HIP_CHECK(hipMemImportFromShareableHandle(
+      &imported_handle, reinterpret_cast<void*>(static_cast<uintptr_t>(shareable_handle)),
+      hipMemHandleTypePosixFileDescriptor));
+
+  void* addr = nullptr;
+  HIP_CHECK(hipMemAddressReserve(&addr, mapSize, 0, 0, 0));
+  HIP_CHECK(hipMemMap(addr, mapSize, 0, imported_handle, 0));
+
+  hipMemAccessDesc accHost{};
+  accHost.flags = hipMemAccessFlagsProtReadWrite;
+  accHost.location.type = hipMemLocationTypeHost;
+  accHost.location.id = 0;
+
+  // Must return an error rather than crashing. The specific code is backend-dependent.
+  REQUIRE(hipMemSetAccess(addr, mapSize, &accHost, 1) != hipSuccess);
+  (void)hipGetLastError();
+
+  HIP_CHECK(hipMemUnmap(addr, mapSize));
+  HIP_CHECK(hipMemAddressFree(addr, mapSize));
+  HIP_CHECK(hipMemRelease(imported_handle));
+  HIP_CHECK(hipMemRelease(handle));
+}
+
+/**
+ * A host grant must not be reported as succeeding when no CPU view can be delivered: either
+ * hipMemSetAccess() errors, or the pointer really is usable. Success then SIGSEGV on first
+ * touch turns a diagnosable API failure into a crash deep in user code.
+ */
+HIP_TEST_CASE(Unit_hipMemSetAccessHost_grantImpliesDereferenceable) {
+  REQUIRE(hipSetDevice(0) == hipSuccess);
+  checkVMMSupported(0);
+
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location.type = hipMemLocationTypeDevice;
+  prop.location.id = 0;
+  prop.requestedHandleTypes = hipMemHandleTypeNone;
+
+  constexpr size_t N = 1024;
+  constexpr size_t bytes = N * sizeof(int);
+
+  size_t gran = 0;
+  HIP_CHECK(hipMemGetAllocationGranularity(&gran, &prop, hipMemAllocationGranularityMinimum));
+  const size_t mapSize = ((bytes + gran - 1) / gran) * gran;
+
+  hipMemGenericAllocationHandle_t handle{};
+  HIP_CHECK(hipMemCreate(&handle, mapSize, &prop, 0));
+
+  void* addr = nullptr;
+  HIP_CHECK(hipMemAddressReserve(&addr, mapSize, 0, 0, 0));
+  HIP_CHECK(hipMemMap(addr, mapSize, 0, handle, 0));
+
+  hipMemAccessDesc accHost{};
+  accHost.flags = hipMemAccessFlagsProtReadWrite;
+  accHost.location.type = hipMemLocationTypeHost;
+  accHost.location.id = 0;
+
+  if (hipMemSetAccess(addr, mapSize, &accHost, 1) == hipSuccess) {
+    // The grant was accepted, so the range has to be genuinely usable from the host.
+    int* hostPtr = reinterpret_cast<int*>(addr);
+    for (size_t i = 0; i < N; ++i) hostPtr[i] = static_cast<int>(i);
+    for (size_t i = 0; i < N; ++i) REQUIRE(hostPtr[i] == static_cast<int>(i));
+  } else {
+    (void)hipGetLastError();
+  }
+
+  HIP_CHECK(hipMemUnmap(addr, mapSize));
+  HIP_CHECK(hipMemAddressFree(addr, mapSize));
+  HIP_CHECK(hipMemRelease(handle));
+}
+
+/**
+ * Host access on one handle mapped at two VAs. Backends that relocate a single driver-owned
+ * CPU view cannot serve both at once, so either both work or the second is refused and the
+ * first stays usable. Silently tearing down the first leaves it aliasing other memory.
+ */
+HIP_TEST_CASE(Unit_hipMemSetAccessHost_twoVirtualAddresses) {
+  REQUIRE(hipSetDevice(0) == hipSuccess);
+  checkVMMSupported(0);
+
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location.type = hipMemLocationTypeDevice;
+  prop.location.id = 0;
+  prop.requestedHandleTypes = hipMemHandleTypeNone;
+
+  constexpr size_t N = 256;
+  constexpr size_t bytes = N * sizeof(int);
+
+  size_t gran = 0;
+  HIP_CHECK(hipMemGetAllocationGranularity(&gran, &prop, hipMemAllocationGranularityMinimum));
+  const size_t mapSize = ((bytes + gran - 1) / gran) * gran;
+
+  hipMemGenericAllocationHandle_t handle{};
+  HIP_CHECK(hipMemCreate(&handle, mapSize, &prop, 0));
+
+  void* va1 = nullptr;
+  void* va2 = nullptr;
+  HIP_CHECK(hipMemAddressReserve(&va1, mapSize, 0, 0, 0));
+  HIP_CHECK(hipMemAddressReserve(&va2, mapSize, 0, 0, 0));
+  HIP_CHECK(hipMemMap(va1, mapSize, 0, handle, 0));
+  HIP_CHECK(hipMemMap(va2, mapSize, 0, handle, 0));
+
+  hipMemAccessDesc accHost{};
+  accHost.flags = hipMemAccessFlagsProtReadWrite;
+  accHost.location.type = hipMemLocationTypeHost;
+  accHost.location.id = 0;
+
+  const hipError_t first = hipMemSetAccess(va1, mapSize, &accHost, 1);
+  if (first == hipSuccess) {
+    const hipError_t second = hipMemSetAccess(va2, mapSize, &accHost, 1);
+    (void)hipGetLastError();
+
+    int* p1 = reinterpret_cast<int*>(va1);
+    for (size_t i = 0; i < N; ++i) p1[i] = static_cast<int>(i);
+
+    if (second == hipSuccess) {
+      // Both views are live, so they must refer to the same memory.
+      int* p2 = reinterpret_cast<int*>(va2);
+      for (size_t i = 0; i < N; ++i) REQUIRE(p2[i] == static_cast<int>(i));
+    } else {
+      // The second was refused; the first must be unaffected.
+      for (size_t i = 0; i < N; ++i) REQUIRE(p1[i] == static_cast<int>(i));
+    }
+  } else {
+    (void)hipGetLastError();
+  }
+
+  HIP_CHECK(hipMemUnmap(va1, mapSize));
+  HIP_CHECK(hipMemUnmap(va2, mapSize));
+  HIP_CHECK(hipMemAddressFree(va1, mapSize));
+  HIP_CHECK(hipMemAddressFree(va2, mapSize));
+  HIP_CHECK(hipMemRelease(handle));
+}
 /**
  * End doxygen group VirtualMemoryManagementTest.
  * @}

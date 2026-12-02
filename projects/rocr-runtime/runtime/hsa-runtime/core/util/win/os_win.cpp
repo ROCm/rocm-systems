@@ -481,6 +481,17 @@ bool RemapMemory(void* old_addr [[maybe_unused]], void* new_addr [[maybe_unused]
   return false;
 }
 
+bool RemapMemoryKeepSource(void* old_addr [[maybe_unused]], void* new_addr [[maybe_unused]],
+                           size_t size [[maybe_unused]]) {
+  /* Same as RemapMemory: there is nothing to relocate a view with on Win32. */
+  return false;
+}
+
+bool ReserveFixedNoReplace(void* addr [[maybe_unused]], size_t size [[maybe_unused]]) {
+  /* Only needed by the mremap-based relocation path, which does not exist on Win32. */
+  return false;
+}
+
 hsa_status_t DmaBufClose(int* dmabuf) {
   if (dmabuf) *dmabuf = -1;
   return HSA_STATUS_SUCCESS;

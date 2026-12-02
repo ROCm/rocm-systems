@@ -281,6 +281,12 @@ public:
   // Return a CPU view via D3DKMTLock2. Needs Wkmi::kHostAccess.
   ErrorCode CpuMap(void** out_cpu_addr);
   ErrorCode CpuUnmap();
+
+  // Place the Lock2 CPU view on the caller's reserved target_va, keeping ownership of the
+  // address Lock2 chose. One view per allocation: a second target_va is refused rather than
+  // silently invalidating the first.
+  ErrorCode CpuMapToVa(void* target_va, size_t size);
+  ErrorCode CpuUnmapFromVa(void* target_va, size_t size);
   ErrorCode CreatePhysicalMemory();
   ErrorCode FreePhysicalMemory();
 
@@ -324,6 +330,11 @@ private:
   bool is_phymem_created = false; // status of physical memory allocation
   bool is_sysmem_locked_ = false; // kSystem allocation pinned via D3DKMTLock2
   bool is_cpu_mapped_ = false;    // CPU mapping held via CpuMap()
+
+  // CpuMapToVa() state: the caller VA the view was moved onto, and the address Lock2 picked.
+  // The latter stays ours because Unlock2 munmaps it and must not hit an unrelated mapping.
+  void* cpu_view_va_ = nullptr;
+  void* cpu_lock_addr_ = nullptr;
 
   // Number of outstanding GPU mappings of a user pointer.
   uint32_t mapping_count_ = 1;

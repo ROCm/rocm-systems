@@ -1493,6 +1493,34 @@ hsaKmtMemoryCpuMap(
     void** out_cpu_ptr
 );
 
+/**
+  Place a CPU mapping of Handle on TargetVa, a range the caller has reserved.
+  Drivers that cannot map at a caller-chosen address (WDDM/DXG, where Lock2 maps
+  where the kernel picks) relocate internally and keep owning the vacated address.
+
+  Returns HSAKMT_STATUS_NOT_SUPPORTED if the handle has no CPU-mappable view, or
+  if it already has one at another VA -- only one view per handle is supported.
+*/
+HSAKMT_STATUS
+HSAKMTAPI
+hsaKmtMemoryCpuMapToVa(
+    HsaMemoryObjectHandle Handle,
+    void* TargetVa,
+    HSAuint64 Size
+);
+
+/**
+  Undo hsaKmtMemoryCpuMapToVa(): release the driver pin and leave TargetVa as the
+  caller's reserved, inaccessible range.
+*/
+HSAKMT_STATUS
+HSAKMTAPI
+hsaKmtMemoryCpuUnmapFromVa(
+    HsaMemoryObjectHandle Handle,
+    void* TargetVa,
+    HSAuint64 Size
+);
+
 HSAKMT_STATUS
 HSAKMTAPI
 hsaKmtMemHandleFree(

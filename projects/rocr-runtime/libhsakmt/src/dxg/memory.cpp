@@ -1435,6 +1435,9 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMap(HsaMemoryObjectHandle Handle,
 {
 	CHECK_DXG_OPEN();
   wsl::thunk::GpuMemory *gpu_mem = reinterpret_cast<wsl::thunk::GpuMemory *>(Handle);
+  // Imported vmem handles keep driver_handle.handle == 0, so a null handle is reachable.
+  if (!gpu_mem || !out_cpu_ptr)
+    return HSAKMT_STATUS_INVALID_HANDLE;
   *out_cpu_ptr = nullptr;
   if (gpu_mem->IsSysMemFd()) {
     *out_cpu_ptr = gpu_mem->CpuAddress();
@@ -1449,6 +1452,53 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMap(HsaMemoryObjectHandle Handle,
     return HSAKMT_STATUS_ERROR;
 
   return HSAKMT_STATUS_SUCCESS;
+}
+
+HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuMapToVa(HsaMemoryObjectHandle Handle,
+              void* TargetVa, HSAuint64 Size)
+{
+	CHECK_DXG_OPEN();
+  wsl::thunk::GpuMemory* gpu_mem = reinterpret_cast<wsl::thunk::GpuMemory*>(Handle);
+  if (!gpu_mem)
+    return HSAKMT_STATUS_INVALID_HANDLE;
+  if (!TargetVa || !Size)
+    return HSAKMT_STATUS_INVALID_PARAMETER;
+
+  // No CPU view for this handle: say so rather than grant something undeliverable, which
+  // would surface as a SIGSEGV on first touch. kLocal also excludes IPC imports.
+  if (gpu_mem->IsSysMemFd() || !gpu_mem->IsLocal() || !gpu_mem->IsHostAccessible())
+    return HSAKMT_STATUS_NOT_SUPPORTED;
+
+  switch (gpu_mem->CpuMapToVa(TargetVa, static_cast<size_t>(Size))) {
+    case ErrorCode::Success:
+      return HSAKMT_STATUS_SUCCESS;
+    case ErrorCode::UnSupported:
+      return HSAKMT_STATUS_NOT_SUPPORTED;
+    case ErrorCode::InvalidateParams:
+      return HSAKMT_STATUS_INVALID_PARAMETER;
+    default:
+      return HSAKMT_STATUS_ERROR;
+  }
+}
+
+HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryCpuUnmapFromVa(HsaMemoryObjectHandle Handle,
+              void* TargetVa, HSAuint64 Size)
+{
+	CHECK_DXG_OPEN();
+  wsl::thunk::GpuMemory* gpu_mem = reinterpret_cast<wsl::thunk::GpuMemory*>(Handle);
+  if (!gpu_mem)
+    return HSAKMT_STATUS_INVALID_HANDLE;
+  if (!TargetVa || !Size)
+    return HSAKMT_STATUS_INVALID_PARAMETER;
+
+  switch (gpu_mem->CpuUnmapFromVa(TargetVa, static_cast<size_t>(Size))) {
+    case ErrorCode::Success:
+      return HSAKMT_STATUS_SUCCESS;
+    case ErrorCode::InvalidateParams:
+      return HSAKMT_STATUS_INVALID_PARAMETER;
+    default:
+      return HSAKMT_STATUS_ERROR;
+  }
 }
 
 HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryGetCpuAddr(HsaAMDGPUDeviceHandle DeviceHandle,
