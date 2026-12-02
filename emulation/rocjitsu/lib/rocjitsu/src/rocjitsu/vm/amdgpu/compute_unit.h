@@ -42,6 +42,7 @@
 #include "simdojo/sim/component.h"
 #include "simdojo/sim/exec_mode.h"
 #include "simdojo/sim/simulation.h"
+#include "util/inline_vector.h"
 
 #include <algorithm>
 #include <array>
@@ -2083,13 +2084,13 @@ protected:
   /// The waves of a completed round.
   struct BarrierCompletion {
     /// Every member the round notified.
-    std::vector<Wavefront *> members;
+    util::inline_vector<Wavefront *, 8> members;
     /// The members whose completion bit the round set, so their next wait is
     /// for this round. A member whose bit was still set by an earlier round
     /// keeps that round (CDNA5 ISA 5.6.1).
-    std::vector<Wavefront *> armed;
+    decltype(members) armed;
     /// The members released from a pending s_barrier_wait.
-    std::vector<Wavefront *> woken;
+    decltype(members) woken;
   };
   /// The round `generation` of the barrier with `completion_bit`.
   static BarrierRound barrier_round(uint8_t completion_bit, uint32_t named_barrier_id,

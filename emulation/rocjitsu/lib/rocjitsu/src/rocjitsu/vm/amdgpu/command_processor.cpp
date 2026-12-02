@@ -22,6 +22,7 @@ RJ_DIAGNOSTIC_POP
 #include "simdojo/sim/message.h"
 #include "simdojo/sim/simulation.h"
 #include "util/bit.h"
+#include "util/inline_vector.h"
 #include "util/log.h"
 
 #include <algorithm>
@@ -394,11 +395,12 @@ bool any_active_wavefronts(const std::vector<ComputeUnitCore *> &cus) {
 
 bool plan_cluster_workgroups(const DispatchEntry &entry, uint32_t cluster_base_local_wg_id,
                              size_t next_cu, const std::vector<ComputeUnitCore *> &cus,
-                             std::vector<PlannedWorkgroup> &plan, size_t &planned_next_cu) {
+                             util::inline_vector<PlannedWorkgroup, kMaxClusterWorkgroups> &plan,
+                             size_t &planned_next_cu) {
   plan.clear();
   uint32_t cluster_size = entry.cluster_size();
   constexpr auto kU32Max = std::numeric_limits<uint32_t>::max();
-  std::vector<uint32_t> planned_per_cu(cus.size(), 0);
+  util::inline_vector<uint32_t, 64> planned_per_cu(cus.size(), 0);
   size_t last_cu_idx = next_cu;
 
   for (uint32_t rank = 0; rank < cluster_size; ++rank) {
@@ -2241,7 +2243,7 @@ void CommandProcessor::doorbell_poll_loop(std::stop_token stop) {
       // locking is opaque to the CP; invoking it while holding hw_queue_mutex_ risks a
       // lock-order inversion if that callback ever takes a lock held elsewhere while
       // acquiring hw_queue_mutex_.
-      std::vector<std::pair<InterruptSink, uint32_t>> idle_queues;
+      util::inline_vector<std::pair<InterruptSink, uint32_t>, 1> idle_queues;
       {
         std::lock_guard<std::recursive_mutex> lock(hw_queue_mutex_);
         for (size_t queue_index = 0; queue_index < compute_queues_.size(); ++queue_index) {
@@ -2882,7 +2884,7 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       // convert to a cluster index before asking the shard for its ordinal.
       uint32_t cluster_ordinal = entry.chunk_ordinal_for(entry.dispatched_wgs / cluster_size);
       uint32_t local_wg_id = entry.cluster_base_local_wg_id_for_ordinal(cluster_ordinal);
-      std::vector<PlannedWorkgroup> plan;
+      util::inline_vector<PlannedWorkgroup, kMaxClusterWorkgroups> plan;
       size_t planned_next_cu = next_cu_;
       if (!plan_cluster_workgroups(entry, local_wg_id, next_cu_, cus_, plan, planned_next_cu)) {
         if (!any_active_wavefronts(cus_)) {
@@ -2897,7 +2899,8 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       // otherwise keep their refcount and pin forever, permanently blocking
       // maybe_reset_lds_alloc() on those CUs. Track the committed peers and roll
       // them back before returning the terminal outcome.
-      std::vector<std::pair<ComputeUnitCore *, uint32_t>> committed_peers;
+      util::inline_vector<std::pair<ComputeUnitCore *, uint32_t>, kMaxClusterWorkgroups>
+          committed_peers;
       committed_peers.reserve(plan.size());
       for (const PlannedWorkgroup &planned_workgroup : plan) {
         if (entry.grid_faulted()) {
@@ -3220,7 +3223,7 @@ void CommandProcessor::on_cu_idle() {
   // the CU's own tick event in the ordinary case. Record quiesced CUs because a
   // CU containing only debug-halted waves needs an explicit activation when a
   // newly dispatched wave makes it runnable again.
-  std::vector<bool> was_idle(cus_.size());
+  util::inline_vector<bool, 64> was_idle(cus_.size());
   for (size_t i = 0; i < cus_.size(); ++i) {
     was_idle[i] = cus_[i]->is_idle();
   }

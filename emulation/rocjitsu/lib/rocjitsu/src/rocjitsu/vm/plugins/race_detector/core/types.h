@@ -6,6 +6,7 @@
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/dim3d.h"
 #include "rocjitsu/vm/plugins/race_detector/core/instruction_snapshot.h"
+#include "util/inline_vector.h"
 #include <algorithm>
 #include <compare>
 #include <cstdint>
@@ -136,7 +137,7 @@ struct PendingWaitCount {
 
   [[nodiscard]] bool empty() const { return updates.empty(); }
 
-  std::vector<WaitCounterUpdate> updates;
+  util::inline_vector<WaitCounterUpdate, 1> updates;
 };
 
 } // namespace rocjitsu::plugins::race_detector

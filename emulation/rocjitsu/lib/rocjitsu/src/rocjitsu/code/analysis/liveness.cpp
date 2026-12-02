@@ -14,6 +14,7 @@
 #include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/isa/operand.h"
 #include "rocjitsu/isa/target_registry.h"
+#include "util/inline_vector.h"
 
 #include <algorithm>
 #include <cassert>
@@ -48,7 +49,7 @@ void dfs_reverse_post_order(const BasicBlock &start,
     return;
   }
 
-  std::vector<std::pair<const BasicBlock *, size_t>> stack;
+  util::inline_vector<std::pair<const BasicBlock *, size_t>> stack;
   stack.emplace_back(&start, 0);
 
   while (!stack.empty()) {
@@ -443,8 +444,9 @@ void LivenessAnalysis::analyze(KernelBlockScope blocks, bool restrict_live_befor
     requested_live_before_by_block.resize(blocks.size());
   }
 
-  std::vector<std::vector<size_t>> successors(blocks.size());
-  std::vector<std::vector<size_t>> predecessors(blocks.size());
+  using BlockEdges = util::inline_vector<size_t, 2>;
+  std::vector<BlockEdges> successors(blocks.size());
+  std::vector<BlockEdges> predecessors(blocks.size());
   auto add_edge = [&](const BasicBlock *from, const BasicBlock *to) {
     auto from_it = block_index_.find(from);
     auto to_it = block_index_.find(to);

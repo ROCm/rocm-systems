@@ -12,6 +12,7 @@
 #include "rocjitsu/code/patch/error_report.h"
 #include "rocjitsu/isa/isa_traits.h"
 #include "util/diagnostic.h"
+#include "util/inline_vector.h"
 
 #include <algorithm>
 #include <array>
@@ -70,7 +71,7 @@ bool plan_argument_moves(std::span<const ProbeArgValue> args, const ProbeAbi &ab
                          std::vector<ProbeArgumentMove> &moves, std::optional<uint16_t> &temp,
                          std::string *error) {
   vgpr_bound = std::min(vgpr_bound, 256u);
-  std::vector<ProbeArgumentMove> pending;
+  util::inline_vector<ProbeArgumentMove, kMaxProbeArgVgprs> pending;
   RegisterSet unavailable = live | arg_registers(abi) | probe_argument_registers(args);
   for (size_t index = 0; index < args.size(); ++index) {
     const ProbeArgValue &arg = args[index];
@@ -87,11 +88,10 @@ bool plan_argument_moves(std::span<const ProbeArgValue> args, const ProbeAbi &ab
     }
   }
   while (!pending.empty()) {
-    const std::vector<ProbeArgumentMove>::iterator ready =
-        std::find_if(pending.begin(), pending.end(), [&](const auto &move) {
-          return std::none_of(pending.begin(), pending.end(),
-                              [&](const auto &other) { return other.source == move.destination; });
-        });
+    const auto ready = std::find_if(pending.begin(), pending.end(), [&](const auto &move) {
+      return std::none_of(pending.begin(), pending.end(),
+                          [&](const auto &other) { return other.source == move.destination; });
+    });
     if (ready != pending.end()) {
       moves.push_back(*ready);
       pending.erase(ready);

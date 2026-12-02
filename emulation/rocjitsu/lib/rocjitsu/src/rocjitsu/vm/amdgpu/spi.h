@@ -20,6 +20,7 @@
 #include "rocjitsu/vm/amdgpu/workgroup_key.h"
 #include "util/bit.h"
 #include "util/diagnostic.h"
+#include "util/inline_vector.h"
 #include "util/result.h"
 
 #include <algorithm>
@@ -178,7 +179,7 @@ public:
       uint32_t lds_base = placement->lds_base;
       cu->begin_workgroup(wg.entry->dispatch_id, wg.global_wg_id, wg.entry->wfs_per_workgroup,
                           wg.entry->num_named_barriers);
-      std::vector<Wavefront *> wg_wfs;
+      util::inline_vector<Wavefront *, 8> wg_wfs;
       wg_wfs.reserve(wg.entry->wfs_per_workgroup);
       for (uint32_t w = 0; w < wg.entry->wfs_per_workgroup; ++w) {
         Wavefront *wf =

@@ -21,6 +21,30 @@
 namespace rocjitsu::amdgpu {
 namespace {
 
+TEST(LegacyPageTableEntryTest, InlineAndSpilledHostExtentsSurviveCopiesAndMoves) {
+  std::array<uint8_t, 3> backing{};
+  const LegacyHostExtent first(&backing[0], 1, 0);
+  const LegacyHostExtent second(&backing[1], 1, 1);
+  const LegacyHostExtent third(&backing[2], 1, 2, LegacyHostExtentOwner::Driver,
+                               {LegacyGpuVaOwnerKind::Gem, 42});
+  LegacyPageTableEntry entry(backing.data(), Mtype::RW, 1, 0);
+
+  LegacyPageTableEntry copy = entry;
+  EXPECT_EQ(copy, entry);
+  EXPECT_NE(copy.host_extents.data(), entry.host_extents.data());
+
+  entry.host_extents.push_back(second);
+  entry.host_extents.push_back(third);
+  const LegacyPageTableEntry spilled_copy = entry;
+  copy = std::move(entry);
+
+  ASSERT_EQ(copy.host_extents.size(), 3u);
+  EXPECT_EQ(copy.host_extents[0], first);
+  EXPECT_EQ(copy.host_extents[1], second);
+  EXPECT_EQ(copy.host_extents[2], third);
+  EXPECT_EQ(copy, spilled_copy);
+}
+
 TEST(LegacyPageTableCacheStateTest, RegistrationRequiresMutationSerialization) {
   GpuMemory memory("page_cache_registration");
   LegacyAddressSpace space(memory);

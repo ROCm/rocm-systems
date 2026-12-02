@@ -5,6 +5,7 @@
 
 #include "rocjitsu/code/amdgpu_elf.h"
 #include "rocjitsu/code/file_io.h"
+#include "util/inline_vector.h"
 #include "util/log.h"
 
 #include <cstring>
@@ -275,7 +276,7 @@ void Executable::load_hip_fatbin(const Section &fatbin_section) {
     cursor += static_cast<size_t>(info.bundle_entry_id_size);
 
     auto parts_view = info.bundle_entry_id | std::views::split('-');
-    std::vector<std::string> parts;
+    util::inline_vector<std::string, 8> parts;
     for (const auto &v : parts_view) {
       parts.emplace_back(v.begin(), v.end());
     }

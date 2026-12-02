@@ -38,6 +38,7 @@
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/isa/target_registry.h"
+#include "util/inline_vector.h"
 
 #include <algorithm>
 #include <array>
@@ -1303,9 +1304,9 @@ adopted_root_return_offsets(const BlockOffsetIndex &block_index,
     }
 
     // Forward pass: collect the body's blocks and its candidate return terminators.
-    std::vector<BasicBlock *> stack{entry};
+    util::inline_vector<BasicBlock *> stack{entry};
     std::unordered_set<BasicBlock *> body;
-    std::vector<std::pair<BasicBlock *, uint16_t>> candidates;
+    util::inline_vector<std::pair<BasicBlock *, uint16_t>> candidates;
     while (!stack.empty()) {
       BasicBlock *block = stack.back();
       stack.pop_back();
@@ -1358,7 +1359,7 @@ adopted_root_return_offsets(const BlockOffsetIndex &block_index,
         if (!seen.insert({block, before}).second) {
           continue;
         }
-        std::vector<const Instruction *> ordered;
+        util::inline_vector<const Instruction *> ordered;
         ordered.reserve(block->num_instructions());
         for (const Instruction &inst : block->instructions()) {
           ordered.push_back(&inst);
@@ -1554,7 +1555,7 @@ adopted_root_return_offsets(const BlockOffsetIndex &block_index,
           continue;
         }
         // The instruction list is forward-only, so materialize it to scan upwards from `before`.
-        std::vector<const Instruction *> ordered;
+        util::inline_vector<const Instruction *> ordered;
         ordered.reserve(block->num_instructions());
         for (const Instruction &inst : block->instructions()) {
           ordered.push_back(&inst);

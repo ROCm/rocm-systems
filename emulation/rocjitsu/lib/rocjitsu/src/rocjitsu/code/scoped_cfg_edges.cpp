@@ -5,6 +5,7 @@
 
 #include "rocjitsu/code/basic_block.h"
 #include "rocjitsu/isa/instruction.h"
+#include "util/inline_vector.h"
 
 #include <cassert>
 #include <cstring>
@@ -48,7 +49,7 @@ namespace {
 /// return SGPR as a stopping condition while their continuations retain the
 /// enclosing condition, exposing paths that return directly through an enclosing
 /// pair without mistaking a nested callee's return for the enclosing one.
-[[nodiscard]] std::vector<BasicBlock *>
+[[nodiscard]] util::inline_vector<BasicBlock *>
 function_return_blocks(BasicBlock &callee, uint16_t return_sreg, std::span<const uint8_t> text,
                        const std::unordered_set<BasicBlock *> &allowed_blocks) {
   struct WalkPoint {
@@ -56,9 +57,9 @@ function_return_blocks(BasicBlock &callee, uint16_t return_sreg, std::span<const
     std::optional<uint16_t> terminal_return_sreg;
   };
 
-  std::vector<BasicBlock *> returns;
+  util::inline_vector<BasicBlock *> returns;
   std::unordered_set<BasicBlock *> return_set;
-  std::vector<WalkPoint> stack{{.block = &callee, .terminal_return_sreg = std::nullopt}};
+  util::inline_vector<WalkPoint> stack{{.block = &callee, .terminal_return_sreg = std::nullopt}};
   std::set<std::pair<BasicBlock *, std::optional<uint16_t>>> visited;
 
   while (!stack.empty()) {

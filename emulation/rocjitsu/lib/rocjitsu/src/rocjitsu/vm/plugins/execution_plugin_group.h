@@ -22,6 +22,7 @@
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/plugin_sink.h"
+#include "util/inline_vector.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -898,7 +899,7 @@ private:
 
   private:
     std::mutex &mutex_;
-    std::vector<PluginSink *> children_;
+    util::inline_vector<PluginSink *, 2> children_;
   };
 
 private:
@@ -912,7 +913,7 @@ private:
 
   private:
     friend class ExecutionPluginGroup;
-    std::vector<std::unique_ptr<PluginSink>> children_;
+    util::inline_vector<std::unique_ptr<PluginSink>, 2> children_;
     std::unique_ptr<FanoutSink> fanout_;
   };
 
