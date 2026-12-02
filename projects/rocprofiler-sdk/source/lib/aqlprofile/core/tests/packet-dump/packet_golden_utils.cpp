@@ -132,29 +132,16 @@ page_aligned_size(size_t size)
     return ((size + page_size - 1) / page_size) * page_size;
 }
 
-template <typename Tp>
-class fixed_base_allocator
+// A fresh anonymous mapping starts zero-filled, so large allocations (ATT's trace buffer) cost
+// nothing until aqlprofile touches them.
+class fixed_mapping
 {
 public:
-    using value_type = Tp;
-
-    explicit fixed_base_allocator(uintptr_t address)
-    : address{address}
-    {}
-
-    template <typename Up>
-    fixed_base_allocator(const fixed_base_allocator<Up>& rhs)
-    : address{rhs.address}
-    {}
-
-    Tp* allocate(size_t count)
+    fixed_mapping(uintptr_t address, size_t size)
+    : size_{size}
     {
-        if(count > std::numeric_limits<size_t>::max() / sizeof(Tp))
-            throw std::bad_array_new_length{};
-
-        const size_t size              = count * sizeof(Tp);
-        void* const  requested_address = reinterpret_cast<void*>(address);
-        void* const  mapping           = ::mmap(requested_address,
+        void* const requested_address = reinterpret_cast<void*>(address);
+        void* const mapping           = ::mmap(requested_address,
                                      page_aligned_size(size),
                                      PROT_READ | PROT_WRITE,
                                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
@@ -166,27 +153,22 @@ public:
             ::munmap(mapping, page_aligned_size(size));
             throw std::bad_alloc{};
         }
-        return static_cast<Tp*>(mapping);
+        data_ = mapping;
     }
 
-    void deallocate(Tp* ptr, size_t count) { ::munmap(ptr, page_aligned_size(count * sizeof(Tp))); }
+    ~fixed_mapping() { ::munmap(data_, page_aligned_size(size_)); }
 
-    template <typename Up>
-    bool operator==(const fixed_base_allocator<Up>& rhs) const
-    {
-        return address == rhs.address;
-    }
+    fixed_mapping(const fixed_mapping&) = delete;
+    fixed_mapping(fixed_mapping&&)      = delete;
+    fixed_mapping& operator=(const fixed_mapping&) = delete;
+    fixed_mapping& operator=(fixed_mapping&&) = delete;
 
-    template <typename Up>
-    bool operator!=(const fixed_base_allocator<Up>& rhs) const
-    {
-        return !(*this == rhs);
-    }
+    void* data() const { return data_; }
 
-    uintptr_t address = 0;
+private:
+    void*  data_ = nullptr;
+    size_t size_ = 0;
 };
-
-using fixed_base_vector = std::vector<uint8_t, fixed_base_allocator<uint8_t>>;
 
 struct allocation_observation
 {
@@ -211,7 +193,7 @@ struct packet_capture
     size_t                              allocation_count     = 0;
     size_t                              deallocation_count   = 0;
     bool                                invalid_deallocation = false;
-    std::list<fixed_base_vector>        allocations{};
+    std::list<fixed_mapping>            allocations{};
     std::vector<allocation_observation> allocation_records{};
     std::vector<copy_observation>       copies{};
 };
@@ -233,9 +215,8 @@ allocate_memory(void**                         ptr,
             capture->address_base, capture->allocation_count, static_cast<size_t>(size));
         if(!address) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
-        auto& allocation = capture->allocations.emplace_back(
-            static_cast<size_t>(size), uint8_t{0}, fixed_base_allocator<uint8_t>{*address});
-        *ptr = allocation.data();
+        auto& allocation = capture->allocations.emplace_back(*address, static_cast<size_t>(size));
+        *ptr             = allocation.data();
         capture->allocation_records.push_back({*ptr, static_cast<size_t>(size), flags});
         ++capture->allocation_count;
         return HSA_STATUS_SUCCESS;
@@ -310,11 +291,12 @@ struct command_stream_layout
 
 command_stream_layout
 classify_command_streams(const packet_capture&                                  capture,
-                         const std::vector<std::pair<packet_phase, uintptr_t>>& ib_targets)
+                         const std::vector<std::pair<packet_phase, uintptr_t>>& ib_targets,
+                         std::optional<size_t>                                  allocation_count)
 {
     if(capture.copies.size() != ib_targets.size())
         throw std::runtime_error{"aqlprofile generated an unexpected number of command streams"};
-    if(capture.allocation_records.size() != 2)
+    if(allocation_count && capture.allocation_records.size() != *allocation_count)
         throw std::runtime_error{"aqlprofile generated an unexpected number of allocations"};
 
     constexpr size_t      missing_index = std::numeric_limits<size_t>::max();
@@ -522,7 +504,8 @@ generate_pmc_packet_streams(aqlprofile_agent_handle_t                  agent,
                                          {packet_phase::read, aql_ib_target(packets.read_packet)},
                                          {packet_phase::start, aql_ib_target(packets.start_packet)},
                                          {packet_phase::stop, aql_ib_target(packets.stop_packet)},
-                                     });
+                                     },
+                                     2);
 
         pmc_packet_streams result{};
         result.aql           = packets;
@@ -615,7 +598,8 @@ generate_spm_packet_streams(aqlprofile_agent_handle_t                      agent
                                      {
                                          {packet_phase::start, aql_ib_target(packets.start_packet)},
                                          {packet_phase::stop, aql_ib_target(packets.stop_packet)},
-                                     });
+                                     },
+                                     2);
         const auto descriptor_location =
             locate_allocation(capture, descriptor.data, descriptor.size);
         if(!descriptor_location || descriptor_location->first == layout.command_index)
@@ -652,6 +636,63 @@ generate_spm_packet_streams(aqlprofile_agent_handle_t                      agent
     } catch(...)
     {
         if(!packets_deleted) aqlprofile_spm_delete_packets(handle);
+        throw;
+    }
+}
+
+att_packet_streams
+generate_att_packet_streams(aqlprofile_agent_handle_t                      agent,
+                            const std::vector<aqlprofile_att_parameter_t>& parameters,
+                            uintptr_t                                      allocation_base)
+{
+    if(parameters.size() > std::numeric_limits<uint32_t>::max())
+        throw std::invalid_argument{"ATT parameter list is too large"};
+
+    packet_capture                 capture{allocation_base};
+    const aqlprofile_att_profile_t profile{
+        agent,
+        parameters.empty() ? nullptr : parameters.data(),
+        static_cast<uint32_t>(parameters.size()),
+    };
+
+    constexpr uint64_t                   unassigned_handle = std::numeric_limits<uint64_t>::max();
+    aqlprofile_handle_t                  handle{unassigned_handle};
+    aqlprofile_att_control_aql_packets_t packets{};
+    const hsa_status_t                   status = aqlprofile_att_create_packets(
+        &handle, &packets, profile, allocate_memory, deallocate_memory, memcpy_memory, &capture);
+    if(status != HSA_STATUS_SUCCESS)
+    {
+        if(handle.handle != unassigned_handle) aqlprofile_att_delete_packets(handle);
+        throw std::runtime_error{"aqlprofile_att_create_packets failed with status " +
+                                 std::to_string(static_cast<int>(status))};
+    }
+
+    bool packets_deleted = false;
+    try
+    {
+        auto layout =
+            classify_command_streams(capture,
+                                     {
+                                         {packet_phase::start, aql_ib_target(packets.start_packet)},
+                                         {packet_phase::stop, aql_ib_target(packets.stop_packet)},
+                                     },
+                                     std::nullopt);
+
+        att_packet_streams result{};
+        result.aql           = packets;
+        result.command_base  = layout.allocations.at(layout.command_index).base;
+        result.allocations   = std::move(layout.allocations);
+        result.memory_copies = std::move(layout.memory_copies);
+        result.start = take_phase_stream(capture, result.memory_copies, packet_phase::start);
+        result.stop  = take_phase_stream(capture, result.memory_copies, packet_phase::stop);
+
+        aqlprofile_att_delete_packets(handle);
+        packets_deleted = true;
+        verify_allocations_released(capture);
+        return result;
+    } catch(...)
+    {
+        if(!packets_deleted) aqlprofile_att_delete_packets(handle);
         throw;
     }
 }

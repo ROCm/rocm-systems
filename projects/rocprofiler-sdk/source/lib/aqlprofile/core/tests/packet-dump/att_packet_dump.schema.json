@@ -1,0 +1,390 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "att_packet_dump.schema.json",
+  "title": "AQLProfile ATT packet golden dump",
+  "description": "Schema for deterministic aqlprofile_att_create_packets dumps. Buffer-swap and status packets (aqlprofile_att_get_buffer_packets), code-object markers, and the functions that read GPU-written memory are not captured.",
+  "$ref": "#/$defs/att_dump",
+  "$defs": {
+    "uint32_hex": {
+      "type": "string",
+      "description": "A zero-padded 32-bit unsigned value rendered as lowercase hexadecimal.",
+      "pattern": "^0x[0-9a-f]{8}$"
+    },
+    "uint64_hex": {
+      "type": "string",
+      "description": "A zero-padded 64-bit unsigned value rendered as lowercase hexadecimal.",
+      "pattern": "^0x[0-9a-f]{16}$"
+    },
+    "offset_hex": {
+      "type": "string",
+      "description": "A byte offset rendered as lowercase hexadecimal without a fixed width.",
+      "pattern": "^0x[0-9a-f]+$"
+    },
+    "request": {
+      "type": "object",
+      "description": "Exact aqlprofile_att_profile_t input other than the agent.",
+      "additionalProperties": false,
+      "required": [
+        "parameters"
+      ],
+      "properties": {
+        "parameters": {
+          "type": "array",
+          "description": "aqlprofile_att_parameter_t entries in call order. An empty list selects aqlprofile's defaults, which is the only request dumped so far.",
+          "maxItems": 0
+        }
+      }
+    },
+    "allocation_flags": {
+      "type": "object",
+      "description": "Decoded aqlprofile_buffer_desc_flags_t supplied to the allocation callback.",
+      "additionalProperties": false,
+      "required": [
+        "raw",
+        "host_access",
+        "device_access",
+        "memory_hint"
+      ],
+      "properties": {
+        "raw": {
+          "description": "Raw allocation flag bits.",
+          "$ref": "#/$defs/uint32_hex"
+        },
+        "host_access": {
+          "type": "boolean",
+          "description": "Whether AQLProfile requested host access to the allocation."
+        },
+        "device_access": {
+          "type": "boolean",
+          "description": "Whether AQLProfile requested device access to the allocation."
+        },
+        "memory_hint": {
+          "type": "object",
+          "description": "Requested AQLProfile memory-placement/coherency hint.",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "value"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Symbolic memory-hint enum name.",
+              "enum": [
+                "AQLPROFILE_MEMORY_HINT_NONE",
+                "AQLPROFILE_MEMORY_HINT_HOST",
+                "AQLPROFILE_MEMORY_HINT_DEVICE_UNCACHED",
+                "AQLPROFILE_MEMORY_HINT_DEVICE_COHERENT",
+                "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "AQLPROFILE_MEMORY_HINT_LAST"
+              ]
+            },
+            "value": {
+              "type": "integer",
+              "description": "Numeric memory-hint enum value.",
+              "minimum": 0,
+              "maximum": 5
+            }
+          }
+        }
+      }
+    },
+    "allocation": {
+      "type": "object",
+      "description": "One memory allocation requested while creating the ATT packets.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "observed_call_index",
+        "base",
+        "size_bytes",
+        "flags"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Allocation role inferred from use: command receives the PM4 copies, and output is every other allocation. A role held by several allocations is numbered in observed call order (output_0, output_1, ...).",
+          "pattern": "^(command|output(_[0-9]+)?)$"
+        },
+        "observed_call_index": {
+          "type": "integer",
+          "description": "Zero-based observed allocation-callback order. This is legacy behavior, not necessarily a required ordering.",
+          "minimum": 0
+        },
+        "base": {
+          "description": "Deterministic virtual address returned by the fixture allocator.",
+          "$ref": "#/$defs/uint64_hex"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "description": "Minimum byte size requested through the allocation callback.",
+          "minimum": 1
+        },
+        "flags": {
+          "description": "Access and memory-hint flags supplied with the request.",
+          "$ref": "#/$defs/allocation_flags"
+        }
+      }
+    },
+    "memory_copy": {
+      "type": "object",
+      "description": "One memcpy callback used by AQLProfile to place a phase's PM4 IB into command memory.",
+      "additionalProperties": false,
+      "required": [
+        "observed_call_index",
+        "phase",
+        "destination",
+        "size_bytes"
+      ],
+      "properties": {
+        "observed_call_index": {
+          "type": "integer",
+          "description": "Zero-based observed memcpy-callback order. This is informative rather than normative.",
+          "minimum": 0
+        },
+        "phase": {
+          "type": "string",
+          "description": "Packet phase identified by matching the copy destination to the returned AQL IB target.",
+          "enum": [
+            "start",
+            "stop"
+          ]
+        },
+        "destination": {
+          "type": "object",
+          "description": "Symbolic copy destination inside a captured allocation.",
+          "additionalProperties": false,
+          "required": [
+            "allocation",
+            "offset_bytes"
+          ],
+          "properties": {
+            "allocation": {
+              "description": "Allocation receiving the copied PM4 stream.",
+              "const": "command"
+            },
+            "offset_bytes": {
+              "description": "Byte offset from the command allocation base.",
+              "$ref": "#/$defs/offset_hex"
+            }
+          }
+        },
+        "size_bytes": {
+          "type": "integer",
+          "description": "Actual unpadded number of PM4 bytes copied.",
+          "minimum": 1,
+          "multipleOf": 4
+        }
+      }
+    },
+    "aql_packet": {
+      "type": "object",
+      "description": "Raw 64-byte outer AQL packet containing an INDIRECT_BUFFER command for one phase.",
+      "additionalProperties": false,
+      "required": [
+        "size_bytes",
+        "ib_target",
+        "ib_bytes",
+        "uint32_t"
+      ],
+      "properties": {
+        "size_bytes": {
+          "description": "Total serialized AQL packet size.",
+          "const": 64
+        },
+        "ib_target": {
+          "type": "object",
+          "description": "Symbolic address and placement metadata for the PM4 indirect buffer.",
+          "additionalProperties": false,
+          "required": [
+            "base",
+            "offset_bytes",
+            "align_bytes"
+          ],
+          "properties": {
+            "base": {
+              "description": "Symbolic allocation base used by the target address.",
+              "const": "command_base"
+            },
+            "offset_bytes": {
+              "description": "Byte offset from command_base encoded in the INDIRECT_BUFFER packet.",
+              "$ref": "#/$defs/offset_hex"
+            },
+            "align_bytes": {
+              "type": "integer",
+              "description": "Command-section alignment returned by CommandBufferMgr::Align(1); generation fails if the base or IB target violates it.",
+              "minimum": 1
+            }
+          }
+        },
+        "ib_bytes": {
+          "type": "integer",
+          "description": "PM4 indirect-buffer size encoded by the AQL wrapper.",
+          "minimum": 4,
+          "multipleOf": 4
+        },
+        "uint32_t": {
+          "type": "array",
+          "description": "All 16 raw little-endian AQL dwords as padded hexadecimal strings.",
+          "minItems": 16,
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/uint32_hex"
+          }
+        }
+      }
+    },
+    "pm4_ib": {
+      "type": "object",
+      "description": "Raw PM4 indirect-buffer payload copied into command memory for one phase.",
+      "additionalProperties": false,
+      "required": [
+        "size_bytes",
+        "uint32_t"
+      ],
+      "properties": {
+        "size_bytes": {
+          "type": "integer",
+          "description": "Actual unpadded PM4 stream size.",
+          "minimum": 4,
+          "multipleOf": 4
+        },
+        "uint32_t": {
+          "type": "array",
+          "description": "Raw little-endian PM4 dwords in legacy emission order.",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/uint32_hex"
+          }
+        }
+      },
+      "$comment": "The uint32_t element count multiplied by four must equal size_bytes."
+    },
+    "phase": {
+      "type": "object",
+      "description": "Outer AQL packet and referenced PM4 IB for the START or STOP phase.",
+      "additionalProperties": false,
+      "required": [
+        "aql_packet",
+        "pm4_ib"
+      ],
+      "properties": {
+        "aql_packet": {
+          "description": "Outer AQL INDIRECT_BUFFER wrapper.",
+          "$ref": "#/$defs/aql_packet"
+        },
+        "pm4_ib": {
+          "description": "Referenced PM4 command stream.",
+          "$ref": "#/$defs/pm4_ib"
+        }
+      },
+      "$comment": "aql_packet.ib_bytes must equal pm4_ib.size_bytes."
+    },
+    "response": {
+      "type": "object",
+      "description": "All captured outputs and callback observations from one successful aqlprofile_att_create_packets call.",
+      "additionalProperties": false,
+      "required": [
+        "allocations",
+        "memory_copies",
+        "start",
+        "stop"
+      ],
+      "properties": {
+        "allocations": {
+          "type": "array",
+          "description": "Allocations requested by AQLProfile, in observed call order.",
+          "minItems": 2,
+          "items": {
+            "$ref": "#/$defs/allocation"
+          }
+        },
+        "memory_copies": {
+          "type": "array",
+          "description": "The START and STOP PM4 copies into the command allocation.",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/memory_copy"
+          }
+        },
+        "start": {
+          "description": "Packet that starts thread trace.",
+          "$ref": "#/$defs/phase"
+        },
+        "stop": {
+          "description": "Packet that stops thread trace and flushes its data.",
+          "$ref": "#/$defs/phase"
+        }
+      }
+    },
+    "att_case": {
+      "type": "object",
+      "description": "One aqlprofile_att_create_packets request and its captured response.",
+      "additionalProperties": false,
+      "required": [
+        "request",
+        "response"
+      ],
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/request"
+        },
+        "response": {
+          "$ref": "#/$defs/response"
+        }
+      }
+    },
+    "att_dump": {
+      "type": "object",
+      "description": "ATT packet cases for one architecture.",
+      "additionalProperties": false,
+      "required": [
+        "format_version",
+        "gfx",
+        "topology",
+        "byte_order",
+        "command_base",
+        "att"
+      ],
+      "properties": {
+        "format_version": {
+          "description": "Linear packet-dump format version for compatibility checks.",
+          "const": 1
+        },
+        "gfx": {
+          "type": "string",
+          "description": "GPU architecture name used to register the agent.",
+          "pattern": "^gfx[0-9a-z]+$"
+        },
+        "topology": {
+          "type": "string",
+          "description": "Relative path of the agent and IP-discovery fixture document for this architecture.",
+          "pattern": "^\\.\\./gfx[0-9a-z]+_ip_discovery\\.json$"
+        },
+        "byte_order": {
+          "description": "Byte order used when interpreting raw dword arrays.",
+          "const": "little-endian"
+        },
+        "command_base": {
+          "description": "Canonical deterministic command-allocation address, or null when the document has no cases.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/uint64_hex"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "att": {
+          "type": "array",
+          "description": "ATT cases in generation order.",
+          "items": {
+            "$ref": "#/$defs/att_case"
+          }
+        }
+      }
+    }
+  }
+}

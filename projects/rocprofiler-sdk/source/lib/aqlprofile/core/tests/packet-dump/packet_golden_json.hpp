@@ -22,6 +22,9 @@ namespace aqlprofile
 namespace packet_dump
 {
 std::string
+hex_address(uint64_t address);
+
+std::string
 hex_dword(uint32_t value);
 
 std::string

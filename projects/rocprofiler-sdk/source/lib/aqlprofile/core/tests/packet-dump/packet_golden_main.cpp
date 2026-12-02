@@ -59,6 +59,7 @@ architectures_for_kind(packet_test_options& options, const std::string& kind)
 {
     if(kind == "pmc") return options.pmc;
     if(kind == "spm") return options.spm;
+    if(kind == "att") return options.att;
     throw std::invalid_argument{"unknown packet-test kind: " + kind};
 }
 
@@ -110,6 +111,8 @@ parse_packet_test_options(int argc, char** argv)
             case 'b':
                 if(!current_architecture)
                     throw std::invalid_argument{"--block must follow a --gfx option"};
+                if(current_architectures == &options.att)
+                    throw std::invalid_argument{"--block is not used with --kind att"};
                 current_architecture->cases.push_back({optarg, {}});
                 current_case = &current_architecture->cases.back();
                 break;
@@ -152,6 +155,8 @@ parse_packet_test_options(int argc, char** argv)
             }
         }
     }
+    for(const auto& architecture : options.att)
+        if(architecture.gfx.empty()) throw std::invalid_argument{"gfx name cannot be empty"};
     return options;
 }
 

@@ -26,14 +26,6 @@ using ordered_json = nlohmann::ordered_json;
 
 const size_t command_section_alignment_bytes = aql_profile::CommandBufferMgr::Align(1);
 
-std::string
-hex_address(uint64_t address)
-{
-    std::ostringstream output;
-    output << "0x" << std::hex << std::setfill('0') << std::setw(16) << address;
-    return output.str();
-}
-
 struct decoded_aql_packet
 {
     std::vector<uint8_t> bytes{};
@@ -117,6 +109,14 @@ allocation_bases(const std::vector<packet_allocation>& allocations, uintptr_t co
 }  // namespace
 
 std::string
+hex_address(uint64_t address)
+{
+    std::ostringstream output;
+    output << "0x" << std::hex << std::setfill('0') << std::setw(16) << address;
+    return output.str();
+}
+
+std::string
 hex_dword(uint32_t value)
 {
     std::ostringstream output;
@@ -156,14 +156,38 @@ allocation_role_name(packet_allocation_role role)
     throw std::runtime_error{"unknown packet allocation role"};
 }
 
+namespace
+{
+// A role held by one allocation names it; allocations sharing a role are numbered in call order.
+std::vector<std::string>
+allocation_ids(const std::vector<packet_allocation>& allocations)
+{
+    std::vector<std::string> ids{};
+    ids.reserve(allocations.size());
+    for(auto allocation = allocations.begin(); allocation != allocations.end(); ++allocation)
+    {
+        const auto same_role = [role = allocation->role](const auto& other) {
+            return other.role == role;
+        };
+        std::string id{allocation_role_name(allocation->role)};
+        if(std::count_if(allocations.begin(), allocations.end(), same_role) > 1)
+            id += '_' + std::to_string(std::count_if(allocations.begin(), allocation, same_role));
+        ids.emplace_back(std::move(id));
+    }
+    return ids;
+}
+}  // namespace
+
 ordered_json
 allocations_json(const std::vector<packet_allocation>& allocations)
 {
-    auto result = ordered_json::array();
-    for(const auto& allocation : allocations)
+    const auto ids    = allocation_ids(allocations);
+    auto       result = ordered_json::array();
+    for(size_t index = 0; index < allocations.size(); ++index)
     {
+        const auto& allocation = allocations.at(index);
         result.push_back({
-            {"id", allocation_role_name(allocation.role)},
+            {"id", ids.at(index)},
             {"observed_call_index", allocation.observed_call_index},
             {"base", hex_address(allocation.base)},
             {"size_bytes", allocation.size_bytes},
@@ -187,16 +211,16 @@ ordered_json
 memory_copies_json(const std::vector<packet_memory_copy>& copies,
                    const std::vector<packet_allocation>&  allocations)
 {
-    auto result = ordered_json::array();
+    const auto ids    = allocation_ids(allocations);
+    auto       result = ordered_json::array();
     for(const auto& copy : copies)
     {
-        const auto& allocation = allocations.at(copy.allocation_index);
         result.push_back({
             {"observed_call_index", copy.observed_call_index},
             {"phase", phase_name(copy.phase)},
             {"destination",
              {
-                 {"allocation", allocation_role_name(allocation.role)},
+                 {"allocation", ids.at(copy.allocation_index)},
                  {"offset_bytes", hex_offset(copy.offset_bytes)},
              }},
             {"size_bytes", copy.size_bytes},
