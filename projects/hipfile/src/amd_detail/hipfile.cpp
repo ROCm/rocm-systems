@@ -442,7 +442,14 @@ try {
     }
 
     std::shared_ptr<IBatchContext> batch_context = Context<DriverState>::get()->getBatchContext(batch_idp);
-    BatchOperations                pending_ops{};
+
+    // A batch can never hold more than its capacity, so reject an oversized
+    // submission before reading the requests or allocating space for them.
+    if (nr > batch_context->getCapacity()) {
+        return {hipFileBatchFull, hipSuccess};
+    }
+
+    BatchOperations pending_ops{};
     pending_ops.reserve(nr);
 
     for (unsigned i = 0; i < nr; i++) {
