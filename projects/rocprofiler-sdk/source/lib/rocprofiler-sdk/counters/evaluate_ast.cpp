@@ -854,9 +854,16 @@ EvaluateAST::expand_derived(std::unordered_map<std::string, EvaluateAST>& asts)
         if(auto* ptr = rocprofiler::common::get_val(asts, _metric.name()))
         {
             ptr->expand_derived(asts);
-            _children  = ptr->children();
-            _type      = ptr->type();
-            _reduce_op = ptr->reduce_op();
+            // An alias evaluates exactly like its target: take the target's expression, but keep
+            // this counter's own output id, agent and (per-agent) dimensions.
+            _children             = ptr->children();
+            _type                 = ptr->type();
+            _reduce_op            = ptr->reduce_op();
+            _metric               = ptr->_metric;
+            _raw_value            = ptr->_raw_value;
+            _static_value         = ptr->_static_value;
+            _reduce_dimension_set = ptr->_reduce_dimension_set;
+            _select_dimension_map = ptr->_select_dimension_map;
         }
     }
 }
