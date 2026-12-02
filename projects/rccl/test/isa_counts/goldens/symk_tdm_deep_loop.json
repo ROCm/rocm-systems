@@ -11,6 +11,7 @@
       "kernels": ["ncclSymkDevKernel_ReduceScatter_TmaLD_{red}_{ty}"],
       "arches": ["gfx1250"],
       "toolchain": "tdm",
+      "params": {"serial_group": 2},
       "checks": {
         "tdm_loop_loops": {"min": 1},
         "tdm_loop_tdm_loads": {"min": 1},

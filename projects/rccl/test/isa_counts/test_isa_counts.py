@@ -13,9 +13,10 @@ fail without a compiler or tree.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import textwrap
@@ -40,9 +41,9 @@ class AnalyzerTest(unittest.TestCase):
         .LBB0_1:                        ; =>This Inner Loop Header: Depth=1
             global_load_dwordx2 v[4:5], v6, s[0:1] offset:96
             s_waitcnt vmcnt(1)
-            global_store_dwordx4 v[0:1], v[8:11], off sc0 sc1
-            s_waitcnt vmcnt(0)
             flat_load_dword v7, v[4:5]
+            s_waitcnt vmcnt(0)
+            global_store_dwordx4 v[0:1], v[8:11], off sc0 sc1
             s_cbranch_scc1 .LBB0_1
         ; %bb.2:
             s_waitcnt vmcnt(0)
@@ -55,15 +56,169 @@ class AnalyzerTest(unittest.TestCase):
         self.assertEqual(r["loops"], 1)
         self.assertEqual(r["loop_stores"], 1)
         self.assertEqual(len(r["loop_loads"]), 2)
-        # vmcnt(1) retires the back-edge store, vmcnt(0) the new one. The
-        # waits before and after the loop are not counted.
-        self.assertEqual(r["stall_waits"], ["s_waitcnt vmcnt(1)", "s_waitcnt vmcnt(0)"])
+        # vmcnt(1) retires the store of the previous iteration; vmcnt(0) retires
+        # only loads. The waits before and after the loop are not counted.
+        self.assertEqual(r["stall_waits"], ["s_waitcnt vmcnt(1)"])
         self.assertEqual(r["calls"], [])
+        # A store waited for in its own iteration is not in flight at the next one.
+        asm = self.GFX9.replace(
+            "off sc0 sc1\n", "off sc0 sc1\n    s_waitcnt vmcnt(0)\n"
+        )
+        self.assertEqual(
+            analyze(asm, PROBE_KERNEL)["stall_waits"], ["s_waitcnt vmcnt(0)"]
+        )
 
     def test_gfx9_wait_that_leaves_the_store_in_flight_is_not_a_stall(self):
+        # vmcnt(2) leaves the previous iteration's store in flight; vmcnt(0) retires it.
         asm = self.GFX9.replace("s_waitcnt vmcnt(1)", "s_waitcnt vmcnt(2)")
         r = analyze(asm, PROBE_KERNEL)
         self.assertEqual(r["stall_waits"], ["s_waitcnt vmcnt(0)"])
+
+    def test_store_free_loop_drains_no_store(self):
+        # The store before the loop is retired before it: the loop's waits retire loads only.
+        asm = textwrap.dedent("""\
+            SymkPeerPointerProbe:       ; @SymkPeerPointerProbe
+                global_store_dwordx4 v[0:1], v[8:11], off
+                WAIT
+            .LBB0_1:                    ; =>This Inner Loop Header: Depth=1
+                global_load_dwordx2 v[4:5], v6, s[0:1]
+                WAIT
+                s_cbranch_scc1 .LBB0_1
+            .Lfunc_end0:
+            """)
+        for wait in ("s_waitcnt vmcnt(0)", "s_wait_storecnt 0x0", "s_wait_loadcnt 0x0"):
+            with self.subTest(wait=wait):
+                r = analyze(asm.replace("WAIT", wait), PROBE_KERNEL)
+                expect = ["s_wait_loadcnt 0x0"] if "load" in wait else []
+                self.assertEqual(r["stall_waits"], expect)
+
+    def test_rotated_loop_counts_its_latch_store_once(self):
+        # The latch BB0_1 is laid out before the header BB0_2; it is entered over the back
+        # edge. One store per iteration, as in the same loop laid out in order.
+        rotated = textwrap.dedent("""\
+            SymkPeerPointerProbe:       ; @SymkPeerPointerProbe
+                s_branch .LBB0_2
+            .LBB0_1:                    ;   in Loop: Header=BB0_2 Depth=1
+                global_store_b128 v[2:3], v[10:13], off
+            .LBB0_2:                    ; =>This Inner Loop Header: Depth=1
+                WAIT
+                s_cbranch_scc1 .LBB0_1
+            .Lfunc_end0:
+            """)
+        in_order = textwrap.dedent("""\
+            SymkPeerPointerProbe:       ; @SymkPeerPointerProbe
+            .LBB0_1:                    ; =>This Inner Loop Header: Depth=1
+                WAIT
+                global_store_b128 v[2:3], v[10:13], off
+                s_cbranch_scc1 .LBB0_1
+            .Lfunc_end0:
+            """)
+        for wait, stalls in (
+            ("s_wait_storecnt 0x1", False),
+            ("s_wait_storecnt 0x0", True),
+        ):
+            for asm in (rotated, in_order):
+                with self.subTest(wait=wait, rotated=asm is rotated):
+                    r = analyze(asm.replace("WAIT", wait), PROBE_KERNEL)
+                    self.assertEqual(r["stall_waits"], [wait] if stalls else [])
+
+    def test_wait_on_one_side_of_an_if_else_keeps_the_other_sides_store(self):
+        asm = textwrap.dedent("""\
+            SymkPeerPointerProbe:       ; @SymkPeerPointerProbe
+            .LBB0_1:                    ; =>This Inner Loop Header: Depth=1
+                s_cbranch_scc1 .LBB0_3
+            ; %bb.2:                    ;   in Loop: Header=BB0_1 Depth=1
+                global_store_b128 v[2:3], v[10:13], off
+                s_branch .LBB0_4
+            .LBB0_3:                    ;   in Loop: Header=BB0_1 Depth=1
+                s_wait_storecnt 0x0
+            .LBB0_4:                    ;   in Loop: Header=BB0_1 Depth=1
+                s_wait_storecnt_dscnt 0x0
+                s_cbranch_scc1 .LBB0_1
+            .Lfunc_end0:
+            """)
+        # The else wait runs without the then store; the join wait retires it.
+        r = analyze(asm, PROBE_KERNEL)
+        self.assertEqual(r["stall_waits"], ["s_wait_storecnt_dscnt 0x0"])
+        # Without the join wait the then store reaches the next iteration's else wait.
+        r = analyze(asm.replace("    s_wait_storecnt_dscnt 0x0\n", ""), PROBE_KERNEL)
+        self.assertEqual(r["stall_waits"], ["s_wait_storecnt 0x0"])
+
+    def test_nested_and_split_loops_seed_their_back_edges(self):
+        # One iteration of BB0_1 runs the inner loop BB0_2, which stores and jumps back;
+        # its store is in flight when BB0_2 exits, and so at BB0_1's back edge.
+        nested = textwrap.dedent("""\
+            SymkPeerPointerProbe:       ; @SymkPeerPointerProbe
+            .LBB0_1:                    ; =>This Loop Header: Depth=1
+                s_wait_storecnt 0x0
+            .LBB0_2:                    ;   Parent Loop BB0_1 Depth=1
+                                        ; =>  This Inner Loop Header: Depth=2
+                s_cbranch_scc1 .LBB0_4
+            ; %bb.3:                    ;   in Loop: Header=BB0_2 Depth=2
+                global_store_b128 v[2:3], v[10:13], off
+                s_branch .LBB0_2
+            .LBB0_4:                    ;   in Loop: Header=BB0_1 Depth=1
+                s_cbranch_scc1 .LBB0_1
+            .Lfunc_end0:
+            """)
+        self.assertEqual(
+            analyze(nested, PROBE_KERNEL)["stall_waits"], ["s_wait_storecnt 0x0"]
+        )
+        # The inner back edge is not BB0_1's: its store is waited for before BB0_1's.
+        nested = nested.replace(
+            ".LBB0_4:                    ;   in Loop: Header=BB0_1 Depth=1\n",
+            ".LBB0_4:                    ;   in Loop: Header=BB0_1 Depth=1\n"
+            "    s_wait_storecnt 0x0\n",
+        )
+        nested = nested.replace("    s_branch .LBB0_2", "    s_cbranch_scc1 .LBB0_2")
+        self.assertEqual(
+            analyze(nested, PROBE_KERNEL)["stall_waits"], ["s_wait_storecnt 0x0"]
+        )
+        # The exit block %bb.3 is laid out inside the loop: the store of %bb.2 falls into
+        # it, not into .LBB0_4, and .LBB0_5 waits for it, so no store reaches BB0_1.
+        split = textwrap.dedent("""\
+            SymkPeerPointerProbe:       ; @SymkPeerPointerProbe
+            .LBB0_1:                    ; =>This Inner Loop Header: Depth=1
+                s_wait_storecnt 0x0
+                s_cbranch_scc1 .LBB0_4
+            ; %bb.2:                    ;   in Loop: Header=BB0_1 Depth=1
+                global_store_b128 v[2:3], v[10:13], off
+                s_cbranch_scc1 .LBB0_5
+            ; %bb.3:
+                s_endpgm
+            .LBB0_4:                    ;   in Loop: Header=BB0_1 Depth=1
+                s_cbranch_scc1 .LBB0_1
+            .LBB0_5:                    ;   in Loop: Header=BB0_1 Depth=1
+                s_wait_storecnt 0x0
+                s_branch .LBB0_1
+            .Lfunc_end0:
+            """)
+        self.assertEqual(
+            analyze(split, PROBE_KERNEL)["stall_waits"], ["s_wait_storecnt 0x0"]
+        )
+
+    def test_paths_join_at_their_newest_event(self):
+        # Then: two loads; else: one store. At the join vmcnt(1) keeps the store (else)
+        # or the second load (then) in flight and retires a store on neither path.
+        asm = textwrap.dedent("""\
+            SymkPeerPointerProbe:       ; @SymkPeerPointerProbe
+            .LBB0_1:                    ; =>This Inner Loop Header: Depth=1
+                s_cbranch_scc1 .LBB0_3
+            ; %bb.2:                    ;   in Loop: Header=BB0_1 Depth=1
+                global_load_dwordx2 v[4:5], v6, s[0:1]
+                global_load_dwordx2 v[6:7], v6, s[0:1]
+                s_branch .LBB0_4
+            .LBB0_3:                    ;   in Loop: Header=BB0_1 Depth=1
+                global_store_dwordx4 v[0:1], v[8:11], off
+            .LBB0_4:                    ;   in Loop: Header=BB0_1 Depth=1
+                s_waitcnt vmcnt(1)
+                s_waitcnt vmcnt(0)
+                s_cbranch_scc1 .LBB0_1
+            .Lfunc_end0:
+            """)
+        self.assertEqual(
+            analyze(asm, PROBE_KERNEL)["stall_waits"], ["s_waitcnt vmcnt(0)"]
+        )
 
     def test_gfx12_counts_in_loop_waits_for_in_loop_loads(self):
         asm = textwrap.dedent("""\
@@ -224,18 +379,33 @@ class TdmAnalyzerTest(unittest.TestCase):
         # BB0_2 and BB0_3: not the work loop, not the non-TDM loop BB0_4.
         self.assertEqual(r["region_loops"], 2)
         self.assertEqual((r["tdm_loads"], r["tdm_loads_all"]), (1, 1))
-        self.assertEqual((r["lds_reads"], r["dscnt_waits"]), (5, 6))
+        self.assertEqual(r["lds_reads"], 5)
         # The first pair overlaps. Each later read is waited for alone; a store
         # ahead of the last one is not a read in flight.
-        self.assertEqual((r["serialized"], r["drain_waits"]), (3, 4))
-        # Waiting for the first pair at once serializes it too.
-        asm = self.ASM.replace("    s_wait_dscnt 0x1\n", "", 1)
-        r = analyze_tdm_deep_loop(asm, self.KERNEL)
-        self.assertEqual((r["serialized"], r["drain_waits"]), (5, 4))
+        self.assertEqual(r["serialized"], 3)
         self.assertEqual(r["loop_scratch"], 1)
-        resources = (r["vgpr"], r["sgpr"], r["occupancy"], r["scratch"])
-        self.assertEqual(resources, (123, 107, 8, 20))
         self.assertIsNone(analyze_tdm_deep_loop(self.ASM, "SomethingElse"))
+
+    def test_serial_group(self):
+        # Waiting for the first pair at once serializes it too, a group of 3 does not.
+        pair = self.ASM.replace("    s_wait_dscnt 0x1\n", "", 1)
+        third = "    ds_load_b128 v[12:15], v9 offset:768\n    s_wait_dscnt 0x0\n"
+        triple = pair.replace(
+            "offset:512\n    s_wait_dscnt 0x0\n", "offset:512\n" + third, 1
+        )
+        for asm, serial_group, serialized in (
+            (pair, 2, 5),
+            (pair, 1, 3),
+            (triple, 2, 3),
+            (triple, 3, 6),
+        ):
+            with self.subTest(asm=asm is pair, serial_group=serial_group):
+                r = analyze_tdm_deep_loop(asm, self.KERNEL, serial_group)
+                self.assertEqual(r["serialized"], serialized)
+        defaults = [
+            analyze_tdm_deep_loop(a, self.KERNEL)["serialized"] for a in (pair, triple)
+        ]
+        self.assertEqual(defaults, [5, 3])
 
     def test_no_tdm_means_no_deep_loop(self):
         asm = self.ASM.replace("tensor_load_to_lds", "s_nop 0 ;")
@@ -303,7 +473,11 @@ class MetricsTest(unittest.TestCase):
         expect.update(
             tdm_loop_lds_reads=5, tdm_loop_lds_serialized=3, tdm_loop_scratch=8
         )
+        expect.update(vgpr=123, sgpr=107, occupancy=8, scratch=20)
         self.assertEqual({k: m[k] for k in expect}, expect)
+        pair = asm.replace("    s_wait_dscnt 0x1\n", "", 1)
+        m, _ = kernel_metrics(pair, TdmAnalyzerTest.KERNEL, serial_group=1)
+        self.assertEqual(m["tdm_loop_lds_serialized"], 3)
 
     def test_calls_on_gfx9_and_gfx1250(self):
         # gfx1250 prints s_swappc_b64 and s_call_b64 as s_swap_pc_i64 and s_call_i64.
@@ -340,10 +514,14 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual((m["loops"], m["loop_vmem_stores"]), (2, 8))
         self.assertEqual((m["store_loops"], m["store_loop_max_vmem_loads"]), (0, None))
         # With 8 stores in BB0_1, only its own load counts, not BB0_2's 5.
-        m, _ = kernel_metrics(
-            asm.replace("    STORES\n", store * 8 + inner), KERNEL_SYM
-        )
+        asm = asm.replace("    STORES\n", store * 8 + inner)
+        m, _ = kernel_metrics(asm, KERNEL_SYM)
         self.assertEqual((m["store_loops"], m["store_loop_max_vmem_loads"]), (1, 1))
+        # min_loop_stores sets the unroll: with 4, BB0_2 is a store loop too.
+        m, _ = kernel_metrics(asm, KERNEL_SYM, min_loop_stores=4)
+        self.assertEqual((m["store_loops"], m["store_loop_max_vmem_loads"]), (2, 5))
+        m, _ = kernel_metrics(asm, KERNEL_SYM, min_loop_stores=9)
+        self.assertEqual((m["store_loops"], m["store_loop_max_vmem_loads"]), (0, None))
 
     def test_spills_come_from_the_kernel_entry(self):
         asm = "\n  - .name:           other\n    .vgpr_spill_count: 9\n"
@@ -374,10 +552,15 @@ class GoldenLogicTest(unittest.TestCase):
         "checks": {"occupancy": "floor", "store_loops": {"max": 0}},
     }
 
+    def tmpdir(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return tmp.name
+
     def run_check(
         self, golden=None, occupancy=8, update=False, stores=0, rc=0, kernel=None
     ):
-        tmp = tempfile.mkdtemp()
+        tmp = self.tmpdir()
         entry = dict(self.ENTRY, **({"golden": golden} if golden else {}))
         g = isa_counts.Golden(os.path.join(tmp, "g.json"), [entry])
         tc = isa_counts.Toolchain("default", "clang", None)
@@ -487,7 +670,7 @@ class GoldenLogicTest(unittest.TestCase):
 
     def test_update_keeps_an_arch_whose_compile_failed(self):
         # One TU of the unit fails: its kernels must keep their recorded values.
-        tmp = tempfile.mkdtemp()
+        tmp = self.tmpdir()
         rs = "ncclSymkDevKernel_ReduceScatter_LD_sum_f32"
         recorded = {
             "ncclSymkDevKernel_AllGather_LL": {"occupancy": 9},
@@ -515,7 +698,7 @@ class GoldenLogicTest(unittest.TestCase):
             self.assertEqual(entry["golden"], golden)
 
     def test_update_does_not_save_a_failed_run(self):
-        path = os.path.join(tempfile.mkdtemp(), "g.json")
+        path = os.path.join(self.tmpdir(), "g.json")
         before = isa_counts.dump_json({"entries": [self.ENTRY]}) + "\n"
 
         def run(runner, goldens, arches, update):
@@ -540,6 +723,117 @@ class GoldenLogicTest(unittest.TestCase):
                 self.assertEqual(
                     (rc, saved), (1, False) if status == "fail" else (0, True)
                 )
+
+    def test_json_mode_prints_only_json_on_stdout(self):
+        path = os.path.join(self.tmpdir(), "g.json")
+        with open(path, "w") as f:
+            f.write(isa_counts.dump_json({"entries": [self.ENTRY]}) + "\n")
+        metrics = {"gfx942": {"K": {"occupancy": 8, "calls": 0}}}
+
+        def run(runner, goldens, arches, update):
+            (entry,) = goldens[0].entries
+            result = isa_counts.Result(goldens[0], entry, runner.default)
+            result.metrics = metrics
+            result.add("fail", "gfx942 K: occupancy = 8, expected >= 9")
+            result.update_command = "python3 isa_counts.py --update g.json"
+            return [result]
+
+        for update in ([], ["--update"]):
+            out, err = io.StringIO(), io.StringIO()
+            with self.subTest(update=update), mock.patch.object(
+                isa_counts.Runner, "run", run
+            ), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = isa_counts.main([path, "--json", "--build-dir", path, *update])
+                self.assertEqual(rc, 1)
+                self.assertEqual(json.loads(out.getvalue()), {"occ": metrics})
+                self.assertRegex(err.getvalue(), r"^== occ \(ROCm .*\): FAIL\n")
+                self.assertIn("--update g.json", err.getvalue())
+                self.assertEqual("goldens not updated" in err.getvalue(), bool(update))
+
+    def test_golden_file_by_path_name_or_stem(self):
+        tmp = self.tmpdir()
+        path = os.path.join(tmp, "a.json")
+        with open(path, "w") as f:
+            json.dump({"entries": [self.ENTRY]}, f)
+        with mock.patch.object(isa_counts, "GOLDEN_DIR", tmp):
+            for name in (path, "a.json", "a"):
+                with self.subTest(name=name):
+                    self.assertEqual(isa_counts.golden_path(name), path)
+                    (golden,) = isa_counts.golden_files([name])
+                    self.assertEqual((golden.path, len(golden.entries)), (path, 1))
+            self.assertIsNone(isa_counts.golden_path("occ"))
+            self.assertEqual(isa_counts.golden_files(["occ"])[0].entries, [self.ENTRY])
+            with self.assertRaisesRegex(SystemExit, "no golden file b.json"):
+                isa_counts.golden_path("b.json")
+            with self.assertRaisesRegex(SystemExit, "no entry named b"):
+                isa_counts.golden_files(["b"])
+
+    def test_update_command_sets_the_toolchain_env(self):
+        tmp = self.tmpdir()
+        default = isa_counts.Toolchain(
+            "default", "cc", "/r", {"ROCM_PATH": "/r", "HIPCXX": "/r/bin/amdclang++"}
+        )
+        tdm = isa_counts.Toolchain(
+            "tdm", "cc", "/t+1", {"RCCL_ISA_TDM_ROCM_PATH": "/t+1"}
+        )
+        g = isa_counts.Golden(os.path.join(tmp, "g.json"), [self.ENTRY])
+        script = r"python3 \S+isa_counts.py --update \S+g.json$"
+        env = r"^RCCL_BUILD_DIR=\S+ ROCM_PATH=/r HIPCXX=/r/bin/amdclang\+\+ "
+        for pair, tdm_env in (
+            ((default, tdm), "RCCL_ISA_TDM_ROCM_PATH=/t\\+1 "),
+            ((default, default), ""),
+        ):
+            runner = isa_counts.Runner(isa_counts.Tree(tmp), tmp, 1, pair)
+            for tc in pair:
+                with self.subTest(tc=tc.name, tdm=tdm_env):
+                    result = isa_counts.Result(g, self.ENTRY, tc)
+                    cmd = runner.regenerate_command(result)
+                    self.assertRegex(cmd, env + tdm_env + script)
+
+    def test_toolchains_from_the_environment(self):
+        # The TDM compiler comes from RCCL_ISA_TDM_ROCM_PATH even with HIPCXX set, so a
+        # ROCm without one fails the "tdm" entries, without compiling anything.
+        tmp = self.tmpdir()
+        env = dict(ROCM_PATH=tmp, HIPCXX=sys.executable, RCCL_ISA_TDM_ROCM_PATH="/no")
+        with mock.patch.dict(os.environ, env):
+            default, tdm = isa_counts.toolchains()
+        self.assertEqual(default.hipcxx, sys.executable)
+        self.assertEqual(default.env, {"ROCM_PATH": tmp, "HIPCXX": sys.executable})
+        self.assertIsNone(tdm.hipcxx)
+        self.assertEqual(tdm.env, {"RCCL_ISA_TDM_ROCM_PATH": "/no"})
+        goldens = isa_counts.golden_files(["tdm_deep_loop_lds_overlap"])
+        runner = isa_counts.Runner(isa_counts.Tree(tmp), tmp, 1, (default, tdm))
+        runner.tree.missing = lambda: None
+        with mock.patch.object(isa_counts, "TDM_REQUIRED", True), mock.patch.object(
+            isa_counts.Runner, "_compile", side_effect=AssertionError("compiled")
+        ):
+            (result,) = runner.run(goldens)
+        self.assertEqual(result.status, "fail")
+        self.assertIn("no HIP compiler under /no", result.report())
+        with mock.patch.dict(os.environ, {"ROCM_PATH": tmp}), mock.patch.dict(
+            os.environ, {}
+        ) as environ:
+            for key in ("HIPCXX", "RCCL_ISA_TDM_ROCM_PATH"):
+                environ.pop(key, None)
+            default, tdm = isa_counts.toolchains()
+        self.assertIs(tdm, default)
+        self.assertEqual(default.env, {"ROCM_PATH": tmp})
+
+    def test_params_override_the_metric_defaults(self):
+        self.ENTRY = dict(self.ENTRY, checks={"store_loops": {"max": 0}})
+        self.assertEqual(self.run_check(stores=8)[0].status, "fail")
+        self.ENTRY["params"] = {"min_loop_stores": 9}
+        self.assertEqual(self.run_check(stores=8)[0].status, "ok")
+        tmp = self.tmpdir()
+        runner = isa_counts.Runner(isa_counts.Tree(tmp), tmp, 1, (None, None))
+        tu = {"symk_gensrc": "all_gather"}
+        targets = {"symk_gpu_targets": "gfx950"}
+        default = runner._source(None, self.ENTRY, tu)
+        other = runner._source(None, dict(self.ENTRY, params=targets), tu)
+        self.assertNotEqual(os.path.dirname(default), os.path.dirname(other))
+        self.assertTrue(
+            other.endswith(os.path.join("symk_gensrc.gfx950", "all_gather.cpp"))
+        )
 
     def test_recorded_kernel_that_is_no_longer_measured(self):
         # ReduceScatter_LD_* still matches sum, so only the golden notices avg is gone.
@@ -616,7 +910,7 @@ class GoldenLogicTest(unittest.TestCase):
 
     def test_required_golden_keeps_the_tdm_toolchain_skip(self):
         # Without a TDM ROCm nothing compiles, so there is nothing a golden could check.
-        tmp = tempfile.mkdtemp()
+        tmp = self.tmpdir()
         g = isa_counts.Golden(
             os.path.join(tmp, "g.json"), [dict(self.ENTRY, toolchain="tdm")]
         )
@@ -639,7 +933,7 @@ class GoldenLogicTest(unittest.TestCase):
         self.assertIn("compiled out or renamed", result.report())
 
     def test_asm_path_is_unique_per_source(self):
-        tmp = tempfile.mkdtemp()
+        tmp = self.tmpdir()
         tc = isa_counts.Toolchain("default", "clang", None)
         runner = isa_counts.Runner(isa_counts.Tree(tmp), tmp, 1, (tc, tc))
         # gensrc:symmetric/all_gather.cpp, symk_gensrc:all_gather and a source: file.
@@ -658,7 +952,7 @@ class GoldenLogicTest(unittest.TestCase):
         )
 
     def test_no_golden_entries_fails(self):
-        tmp = tempfile.mkdtemp()
+        tmp = self.tmpdir()
         empty = os.path.join(tmp, "empty.json")
         with open(empty, "w") as f:
             json.dump({"entries": []}, f)
@@ -688,6 +982,14 @@ class GoldenLogicTest(unittest.TestCase):
         ):
             with self.subTest(checks=bad), self.assertRaises(ValueError):
                 isa_counts.Golden("x.json", [dict(self.ENTRY, checks=bad)])
+        for bad in (
+            {"min_loop_store": 8},
+            {"min_loop_stores": "8"},
+            {"symk_gpu_targets": 1},
+        ):
+            with self.subTest(params=bad), self.assertRaises(ValueError):
+                isa_counts.Golden("x.json", [dict(self.ENTRY, params=bad)])
+        isa_counts.Golden("x.json", [dict(self.ENTRY, params=dict(isa_counts.PARAMS))])
 
 
 DEFAULT = isa_counts.toolchains()[0]
@@ -709,15 +1011,6 @@ class ToolchainTest(unittest.TestCase):
             f"no configured, hipified tree under {TREE.build}: configure RCCL and build "
             "hipify_all, or point RCCL_BUILD_DIR at a build that has one",
         )
-
-    @unittest.skipIf(TREE.missing(), "no hipified tree")
-    @unittest.skipIf(DEFAULT.hipcxx is None, "no HIP compiler")
-    def test_tdm_compiler_is_not_hipcxx(self):
-        """A bad RCCL_ISA_TDM_ROCM_PATH fails the TDM entries even with a working HIPCXX."""
-        env = dict(os.environ, HIPCXX=DEFAULT.hipcxx, RCCL_ISA_TDM_ROCM_PATH="/no")
-        cmd = [sys.executable, __file__, "GuardTest.test_tdm_deep_loop_lds_overlap"]
-        out = subprocess.run(cmd, env=env, capture_output=True, text=True).stderr
-        self.assertRegex(out, r"(?s)no HIP compiler under /no\).*\nFAILED")
 
 
 class GuardTest(unittest.TestCase):

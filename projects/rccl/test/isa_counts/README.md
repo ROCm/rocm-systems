@@ -24,13 +24,15 @@ CI runs `test_isa_counts.py` in the `guards` phase of
 export RCCL_BUILD_DIR=<configured build dir with hipify_all built>
 python3 test/isa_counts/test_isa_counts.py            # the guards, as CI runs them
 python3 test/isa_counts/isa_counts.py                 # print the checked metrics
-python3 test/isa_counts/isa_counts.py <golden.json | entry name> --arch gfx950
+python3 test/isa_counts/isa_counts.py <golden file | entry name> --arch gfx950
 python3 test/isa_counts/isa_counts.py --tu symk_gensrc:reduce_scatter_sum_f32 \
     --kernel 'ncclSymkDevKernel_ReduceScatter_LD_*' --arch gfx950   # every metric
 ```
 
-`--json` prints every metric of every kernel. From Python,
-`isa_counts.measure(tu, kernels, arch)` returns `{kernel: metrics}`.
+A golden file is a path, or a file name or stem in `goldens/` (`symk_peer_pointer`).
+`--json` prints every metric of every kernel as one JSON document on stdout, and
+the report on stderr. From Python, `isa_counts.measure(tu, kernels, arch)`
+returns `{kernel: metrics}`.
 
 ## Golden entries
 
@@ -61,6 +63,11 @@ python3 test/isa_counts/isa_counts.py --tu symk_gensrc:reduce_scatter_sum_f32 \
   function, and each kernel recorded in `golden` must still be matched, so a
   kernel that is renamed or compiled out fails, even if its glob matches others.
 - `toolchain`: `"tdm"` compiles with the TDM toolchain (below).
+- `params`: optional; what the metrics assume, default in `PARAMS` (`isa_counts.py`):
+  `min_loop_stores` (vector stores that make a loop a store loop: the LL peer
+  unroll, 8), `serial_group` (LDS reads per wait that count as serialized, 2) and
+  `symk_gpu_targets` (the GPU_TARGETS `symk_gensrc` TUs are generated for). When
+  the code they mirror changes, edit them in the entry.
 - `checks`: metric to policy. Metrics are `METRICS` in `asm_metrics.py`.
 - `golden`: written by `--update`, per ROCm major.minor, arch and kernel.
 
@@ -121,6 +128,15 @@ the entries skip, with the reason. `RCCL_ISA_TDM_ROCM_PATH` points them at a TDM
 ROCm, and then a ROCm without TDM fails them, as does `RCCL_ISA_TDM_REQUIRED=1`.
 `RCCL_ISA_REQUIRE_RECORDED=1` does not fail a skip for a missing TDM toolchain,
 only a TDM ROCm with no golden for its version.
+
+The printed `--update` commands set the `ROCM_PATH`, `HIPCXX` and
+`RCCL_ISA_TDM_ROCM_PATH` of the run, so they record the same toolchains.
+Re-recording is part of moving a ROCm: the PR that moves the CI image
+(`.github/workflows/rccl-host-unit-tests.yml`) to a new ROCm major.minor fails its
+own CI (`RCCL_ISA_REQUIRE_RECORDED=1`) until it runs the printed `--update`
+commands with that ROCm and commits the golden diff. Sections for other ROCm
+versions (e.g. nightlies) are refreshed the same way by whoever moves that ROCm;
+a stale one fails only runs on it.
 
 Environment: `RCCL_BUILD_DIR`, `HIPCXX`, `ROCM_PATH`, `RCCL_ISA_TDM_ROCM_PATH`,
 `RCCL_ISA_TDM_REQUIRED`, `RCCL_ISA_REQUIRE_RECORDED`, `RCCL_ISA_JOBS` (parallel

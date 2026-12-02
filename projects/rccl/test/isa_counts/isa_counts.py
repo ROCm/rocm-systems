@@ -4,7 +4,9 @@
 Compiles a TU device-only (-S) with the build's flags, measures each kernel with
 asm_metrics.kernel_metrics() and checks the metrics a golden entry selects.
 
-  isa_counts.py [GOLDEN.json | ENTRY ...] [--arch ARCH] [--update] [--json]
+  isa_counts.py [GOLDEN | ENTRY ...] [--arch ARCH] [--update] [--json]
+  (GOLDEN: a .json path, or a file name or stem in goldens/; --json prints only JSON
+  on stdout, the report goes to stderr)
   isa_counts.py --tu KIND:NAME --kernel GLOB --arch ARCH [--tdm]
 
 Environment (all optional):
@@ -25,6 +27,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -38,6 +41,13 @@ RCCL_ROOT = os.path.dirname(os.path.dirname(HERE))
 GOLDEN_DIR = os.path.join(HERE, "goldens")
 # generate.py's GPU_TARGETS, as in a build for all three: gfx1250 adds the Tma* kernels.
 SYMK_GPU_TARGETS = "gfx942;gfx950;gfx1250"
+# An entry's "params" and their defaults: the store loop unroll and LDS read group size
+# that kernel_metrics() assumes, and the GPU_TARGETS of the symk_gensrc TUs.
+PARAMS = {
+    "min_loop_stores": asm_metrics.MIN_LOOP_STORES,
+    "serial_group": asm_metrics.SERIAL_GROUP,
+    "symk_gpu_targets": SYMK_GPU_TARGETS,
+}
 TDM_ARCH = "gfx1250"
 # The TDM_SUPPORTED test of src/device/tdm/tdmCopy.h, in a gfx1250 device pass.
 TDM_PROBE_SRC = """\
@@ -58,7 +68,7 @@ TDM_REQUIRED = bool(os.environ.get("RCCL_ISA_TDM_ROCM_PATH")) or (
 REQUIRE_RECORDED = os.environ.get("RCCL_ISA_REQUIRE_RECORDED") == "1"
 
 
-def find_hipcxx(rocm=None):
+def find_hipcxx(rocm: str | None = None) -> str | None:
     """A clang driver for -x hip, from `rocm` only if given. Not CXX: it is often g++."""
     val = os.environ.get("HIPCXX")
     if val and not rocm:
@@ -73,7 +83,7 @@ def find_hipcxx(rocm=None):
     return None if rocm else shutil.which("amdclang++")
 
 
-def rocm_version(rocm):
+def rocm_version(rocm: str) -> tuple[int, int, int] | None:
     """(major, minor, patch) from <rocm>/.info/version, as CMakeLists.txt reads it."""
     try:
         with open(os.path.join(rocm, ".info", "version")) as f:
@@ -84,10 +94,14 @@ def rocm_version(rocm):
 
 
 class Toolchain:
-    """A HIP compiler and its ROCm. Goldens are kept per ROCm major.minor (`key`)."""
+    """A HIP compiler and its ROCm. Goldens are kept per ROCm major.minor (`key`).
 
-    def __init__(self, name, hipcxx, rocm):
+    `env` is the environment that selects it, for the commands a failure prints.
+    """
+
+    def __init__(self, name, hipcxx, rocm, env=None):
         self.name, self.hipcxx, self.rocm = name, hipcxx, rocm
+        self.env = env or {}
         self.version = rocm_version(rocm) if rocm else None
         self.key = "%d.%d" % self.version[:2] if self.version else None
         self._no_tdm = {}
@@ -116,12 +130,20 @@ class Toolchain:
         return no and f"{self.hipcxx}: {no}"
 
 
-def toolchains():
+def toolchains() -> tuple[Toolchain, Toolchain]:
     """(default, tdm): RCCL_ISA_TDM_ROCM_PATH's compiler, or the default one."""
     rocm = os.environ.get("ROCM_PATH", "/opt/rocm")
-    default = Toolchain("default", find_hipcxx(), rocm)
+    env = {"ROCM_PATH": rocm}
+    if os.environ.get("HIPCXX"):
+        env["HIPCXX"] = os.environ["HIPCXX"]
+    default = Toolchain("default", find_hipcxx(), rocm, env)
     tdm_rocm = os.environ.get("RCCL_ISA_TDM_ROCM_PATH")
-    tdm = Toolchain("tdm", find_hipcxx(tdm_rocm), tdm_rocm) if tdm_rocm else default
+    tdm_env = {"RCCL_ISA_TDM_ROCM_PATH": tdm_rocm}
+    tdm = (
+        Toolchain("tdm", find_hipcxx(tdm_rocm), tdm_rocm, tdm_env)
+        if tdm_rocm
+        else default
+    )
     return default, tdm
 
 
@@ -214,9 +236,17 @@ def _validate(entry, path):
         op = next(iter(policy)) if isinstance(policy, dict) else policy
         if op not in POLICIES or isinstance(policy, dict) != (op in ("min", "max")):
             raise ValueError(f"{where}: bad policy {policy!r} for {metric}")
+    for key, value in entry.get("params", {}).items():
+        if key not in PARAMS or type(value) is not type(PARAMS[key]):
+            raise ValueError(f"{where}: bad param {key!r}: {value!r}")
 
 
-def dump_json(value, indent=0):
+def params(entry: dict) -> dict:
+    """PARAMS with the entry's "params" applied."""
+    return {**PARAMS, **entry.get("params", {})}
+
+
+def dump_json(value: object, indent: int = 0) -> str:
     """JSON with every list or dict of scalars on one line, so a kernel is a line."""
     items = value.values() if isinstance(value, dict) else value
     if not isinstance(value, (dict, list)) or not any(
@@ -234,7 +264,7 @@ def dump_json(value, indent=0):
     return "[\n" + ",\n".join(lines) + "\n" + "  " * indent + "]"
 
 
-def units(entry):
+def units(entry: dict) -> list[tuple[list[dict], list[str]]]:
     """[([tu, ...], kernel globs)], one per combination of the entry's "matrix" values."""
     matrix = entry.get("matrix", {})
     tus = entry["tu"] if isinstance(entry["tu"], list) else [entry["tu"]]
@@ -246,7 +276,9 @@ def units(entry):
     return out
 
 
-def check(policy, actual, recorded):
+def check(
+    policy: str | dict, actual: int | None, recorded: int | None
+) -> tuple[bool, str]:
     """(passed, expectation text) for one metric."""
     if isinstance(policy, dict):
         (name, limit), how = next(iter(policy.items())), "fixed limit"
@@ -299,11 +331,16 @@ class Runner:
         self.jobs = jobs or int(os.environ.get("RCCL_ISA_JOBS") or os.cpu_count() or 4)
 
     def regenerate_command(self, result):
-        env = f"RCCL_BUILD_DIR={self.tree.build} "
-        if result.toolchain is self.tdm and self.tdm is not self.default:
-            env += f"RCCL_ISA_TDM_ROCM_PATH={self.tdm.rocm} "
+        """The --update command for `result`'s golden file, with the env of this run's toolchains."""
+        env = {"RCCL_BUILD_DIR": self.tree.build, **self.default.env}
+        if self.tdm is not self.default:
+            env.update(self.tdm.env)
         script = os.path.join(HERE, "isa_counts.py")
-        return f"{env}python3 {script} --update {result.golden.path}"
+        words = [f"{k}={shlex.quote(v)}" for k, v in env.items()]
+        words += [
+            shlex.quote(w) for w in ("python3", script, "--update", result.golden.path)
+        ]
+        return " ".join(words)
 
     def _blocked(self, entry, tc):
         """(status, reason) if `entry` cannot be compiled here, else None."""
@@ -325,16 +362,17 @@ class Runner:
             return "skip", "no HIP compiler: set ROCM_PATH or HIPCXX"
         return None
 
-    def _source(self, golden, tu):
+    def _source(self, golden, entry, tu):
         kind, name = next(iter(tu.items()))
         if kind == "source":
             return os.path.join(os.path.dirname(golden.path), name)
         if kind == "gensrc":
             return os.path.join(self.tree.gensrc, name)
-        return os.path.join(self._symk_dir(), name + ".cpp")
+        return os.path.join(self._symk_dir(entry), name + ".cpp")
 
-    def _symk_dir(self):
-        return os.path.join(self.workdir, "symk_gensrc")
+    def _symk_dir(self, entry):
+        targets = params(entry)["symk_gpu_targets"]
+        return os.path.join(self.workdir, "symk_gensrc." + targets.replace(";", "_"))
 
     def _asm_path(self, tc, arch, src):
         """The .s path for `src`: its basename and a hash of its path, as TUs may share a basename."""
@@ -354,7 +392,12 @@ class Runner:
                 asm = f.read()
         return proc.returncode, asm, " ".join(cmd) + "\n" + proc.stdout + proc.stderr
 
-    def run(self, goldens, arches=None, update=False):
+    def run(
+        self,
+        goldens: list[Golden],
+        arches: list[str] | None = None,
+        update: bool = False,
+    ) -> list[Result]:
         """[Result] per entry of `goldens`; with `update`, rewrites the recorded values."""
         if self.workdir is None:
             with tempfile.TemporaryDirectory() as tmp:
@@ -364,7 +407,7 @@ class Runner:
                 finally:
                     self.workdir = None
         os.makedirs(self.workdir, exist_ok=True)
-        plans, jobs = [], {}
+        plans, jobs, symk = [], {}, {}
         for golden in goldens:
             for entry in golden.entries:
                 tc = self.tdm if entry.get("toolchain") == "tdm" else self.default
@@ -379,11 +422,13 @@ class Runner:
                 work = [(a, tus, ks) for a in todo for tus, ks in units(entry)]
                 for arch, tus, _ in work:
                     for tu in tus:
-                        jobs[(tc, arch, self._source(golden, tu))] = None
+                        jobs[(tc, arch, self._source(golden, entry, tu))] = None
+                if any("symk_gensrc" in tu for _, tus, _ in work for tu in tus):
+                    symk[self._symk_dir(entry)] = params(entry)["symk_gpu_targets"]
                 plans.append((result, work))
-        if any(os.path.dirname(src) == self._symk_dir() for _, _, src in jobs):
-            gen = [sys.executable, self.tree.symk_generate, self._symk_dir()]
-            subprocess.run(gen + [SYMK_GPU_TARGETS], check=True, capture_output=True)
+        for out, targets in sorted(symk.items()):
+            gen = [sys.executable, self.tree.symk_generate, out, targets]
+            subprocess.run(gen, check=True, capture_output=True)
         with ThreadPoolExecutor(self.jobs) as pool:
             jobs = dict(zip(jobs, pool.map(self._compile, jobs)))
         for result, work in plans:
@@ -409,11 +454,13 @@ class Runner:
                 "fail" if REQUIRE_RECORDED else "skip",
                 f"no golden for ROCm {tc.key}{why}, so {checks} not checked; {record}",
             )
-        new, broken = {}, set()
+        new, broken, limits = {}, set(), params(entry)
         for arch, tus, kernels in work:
             asms = []
             for tu in tus:
-                rc, asm, log = compiled[(tc, arch, self._source(result.golden, tu))]
+                rc, asm, log = compiled[
+                    (tc, arch, self._source(result.golden, entry, tu))
+                ]
                 if rc:
                     result.add("fail", f"{arch}: {tu} failed to compile:\n{log}")
                     broken.add(arch)
@@ -431,17 +478,20 @@ class Runner:
                     msg = f"{arch}: no function matches {spec!r} in {tus}; compiled out or renamed?"
                     result.add("fail", msg)
                 for name, (asm, sym) in sorted(found.items()):
-                    m, evidence = asm_metrics.kernel_metrics(asm, sym)
-                    result.metrics.setdefault(arch, {})[name] = m
-                    new.setdefault(arch, {})[name] = {k: m[k] for k in recorded}
+                    values, evidence = asm_metrics.kernel_metrics(
+                        asm, sym, limits["min_loop_stores"], limits["serial_group"]
+                    )
+                    result.metrics.setdefault(arch, {})[name] = values
+                    new.setdefault(arch, {})[name] = {k: values[k] for k in recorded}
                     gold = (section or {}).get(arch, {}).get(name, {})
                     for metric, policy in entry["checks"].items():
                         if isinstance(policy, str) and (update or section is None):
                             continue
-                        ok, want = check(policy, m[metric], gold.get(metric))
+                        value = values[metric]
+                        ok, want = check(policy, value, gold.get(metric))
                         if not ok:
                             self._fail(
-                                result, arch, name, metric, m[metric], want, evidence
+                                result, arch, name, metric, value, want, evidence
                             )
         # A recorded kernel that no glob matches any more, e.g. avg gone while sum keeps
         # ReduceScatter_LD_* alive, is not checked: fail until --update drops it.
@@ -501,11 +551,26 @@ def _version_order(item):
     return tuple(int(x) if x.isdigit() else 0 for x in item[0].split("."))
 
 
-def golden_files(names):
-    """Golden objects for paths or entry names (default: every file in goldens/)."""
+def golden_path(name: str) -> str | None:
+    """The golden file `name` names: a .json path, or a file name or stem in goldens/."""
+    for path in (
+        name,
+        os.path.join(GOLDEN_DIR, name),
+        os.path.join(GOLDEN_DIR, name + ".json"),
+    ):
+        if path.endswith(".json") and os.path.isfile(path):
+            return path
+    if name.endswith(".json"):
+        raise SystemExit(f"no golden file {name} (nor in {GOLDEN_DIR})")
+    return None
+
+
+def golden_files(names: list[str]) -> list[Golden]:
+    """Golden objects for golden files (see golden_path) or entry names (default: every file)."""
     files = sorted(os.listdir(GOLDEN_DIR)) if os.path.isdir(GOLDEN_DIR) else []
     all_paths = [os.path.join(GOLDEN_DIR, f) for f in files if f.endswith(".json")]
-    paths = [n for n in names if n.endswith(".json")] or all_paths
+    found = {n: golden_path(n) for n in names}
+    paths = [p for p in found.values() if p] or all_paths
     goldens = [Golden(p) for p in paths]
     # GuardTest registers a test per entry: no entry would make the guards pass checking nothing.
     if not any(g.entries for g in goldens):
@@ -513,7 +578,7 @@ def golden_files(names):
     seen = [e["name"] for g in goldens for e in g.entries]
     if len(seen) != len(set(seen)):
         raise ValueError(f"entry names must be unique: {sorted(seen)}")
-    wanted = [n for n in names if not n.endswith(".json")]
+    wanted = [n for n, p in found.items() if not p]
     if wanted:
         for g in goldens:
             g.entries = [e for e in g.entries if e["name"] in wanted]
@@ -522,7 +587,13 @@ def golden_files(names):
     return goldens
 
 
-def measure(tu, kernels, arch, toolchain="default", build=None):
+def measure(
+    tu: dict | list[dict],
+    kernels: list[str],
+    arch: str,
+    toolchain: str = "default",
+    build: str | None = None,
+) -> dict[str, dict]:
     """{kernel name: metrics} for globs `kernels` in `tu` (e.g. {"symk_gensrc": "..."})."""
     entry = {
         "name": "measure",
@@ -539,17 +610,19 @@ def measure(tu, kernels, arch, toolchain="default", build=None):
     return result.metrics.get(arch, {})
 
 
-def format_metrics(metrics, keys=None):
+def format_metrics(metrics: dict, keys: list[str] | None = None) -> str:
     keys = keys or [k for k, v in metrics.items() if v]
     return " ".join(f"{k}={metrics[k]}" for k in keys)
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawTextHelpFormatter
     )
     p.add_argument(
-        "goldens", nargs="*", help="golden files or entry names (default: all)"
+        "goldens",
+        nargs="*",
+        help="golden files (path, or name or stem in goldens/) or entry names (default: all)",
     )
     p.add_argument("--arch", action="append", help="only these arches (repeatable)")
     p.add_argument("--update", action="store_true", help="record the measured values")
@@ -557,7 +630,11 @@ def main(argv=None):
     p.add_argument(
         "--jobs", type=int, help="parallel compiles (default: $RCCL_ISA_JOBS)"
     )
-    p.add_argument("--json", action="store_true", help="print all metrics as JSON")
+    p.add_argument(
+        "--json",
+        action="store_true",
+        help="print all metrics as JSON on stdout, and the report on stderr",
+    )
     p.add_argument(
         "--tu", help="measure one TU: source:PATH, gensrc:NAME or symk_gensrc:NAME"
     )
@@ -580,26 +657,28 @@ def main(argv=None):
     else:
         goldens = golden_files(args.goldens)
     results = runner.run(goldens, args.arch, args.update)
+    # With --json, stdout is the JSON document alone.
+    out = sys.stderr if args.json else sys.stdout
     if args.json:
         print(dump_json({r.name: r.metrics for r in results}))
     failed = False
     for r in results:
         rocm = f"ROCm {r.toolchain.key}, {r.toolchain.name} toolchain"
-        print(f"== {r.name} ({rocm}): {r.status.upper()}")
+        print(f"== {r.name} ({rocm}): {r.status.upper()}", file=out)
         keys = list(r.entry["checks"]) if not args.tu else None
         for arch, kernels in r.metrics.items():
-            for name, m in kernels.items():
+            for name, values in kernels.items():
                 if not args.json:
-                    print(f"  {arch} {name}: {format_metrics(m, keys)}")
+                    print(f"  {arch} {name}: {format_metrics(values, keys)}")
         if r.messages:
-            print("  " + r.report().replace("\n", "\n  "))
+            print("  " + r.report().replace("\n", "\n  "), file=out)
         failed |= r.status == "fail"
     if args.update and failed:
-        print("goldens not updated: fix the failures above first")
+        print("goldens not updated: fix the failures above first", file=out)
     elif args.update:
         for g in goldens:
             if os.path.isfile(g.path) and g.save():
-                print(f"updated {g.path}")
+                print(f"updated {g.path}", file=out)
     return 1 if failed else 0
 
 

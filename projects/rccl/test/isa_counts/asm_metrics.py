@@ -3,8 +3,9 @@
 kernel_metrics() returns the standard metric dict (METRICS) that the golden files
 check. It is built from analyze() (loops, memory operations, store-draining waits),
 analyze_tdm_deep_loop() (LDS reads of the TDM deep loop) and the compiler's resource
-comments and metadata. The asm is walked in text order with LLVM's verbose-asm loop
-comments; counts are per instruction in the text, not per executed instruction.
+comments and metadata. The asm is walked in text order, following forward branches,
+with LLVM's verbose-asm loop comments; counts are per instruction in the text, not
+per executed instruction.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import collections
 import fnmatch
 import re
 
+# Defaults of kernel_metrics()'s parameters, which a golden entry's "params" override.
 # A loop with this many vector stores in its body is a store loop: bcast() and the LL
 # store loops unroll their peer loop by 8.
 MIN_LOOP_STORES = 8
@@ -35,13 +37,13 @@ METRICS = {
     "loop_lds_loads": "lds_loads inside loops",
     "loop_lds_stores": "lds_stores inside loops",
     "loop_store_drain_waits": "waits inside loops that retire a store or an in-loop load",
-    "store_loops": f"loops with >= {MIN_LOOP_STORES} vector stores of their own",
+    "store_loops": "loops with >= min_loop_stores vector stores of their own",
     "store_loop_max_vmem_loads": "most vector loads in one store loop (None without a store loop)",
     "tdm_loads": "tensor_load_to_lds",
     "tdm_loop_loops": "loops in the TDM deep loop (0 without a TDM path)",
     "tdm_loop_tdm_loads": "tensor_load_to_lds in the TDM deep loop",
     "tdm_loop_lds_reads": "LDS reads in the TDM deep loop",
-    "tdm_loop_lds_serialized": f"of those, reads issued and drained in groups <= {SERIAL_GROUP}",
+    "tdm_loop_lds_serialized": "of those, reads issued and drained in groups <= serial_group",
     "tdm_loop_scratch": "scratch (spill) accesses in the TDM deep loop",
     "calls": "call instructions (counts assume full inlining)",
     "vgpr": "VGPRs (NumVgprs)",
@@ -77,6 +79,9 @@ _VMCNT_RE = re.compile(r"vmcnt\((\d+)\)")
 _CALL_RE = re.compile(r"^s_(swappc_b64|call_b64|swap_pc_i64|call_i64)$")
 _FUNCTION_RE = re.compile(r"^\s*\.type\s+([^,\s]+),@function", re.M)
 _MANGLED_RE = re.compile(r"_Z(\d+)")
+_TARGET_RE = re.compile(r"\.L(BB\d+_\d+)\b")
+# Instructions after which control does not fall through to the next block.
+_NO_FALLTHROUGH = {"s_branch", "s_endpgm", "s_setpc_b64", "s_set_pc_i64"}
 
 
 def _vmem_kind(op, operands):
@@ -103,7 +108,7 @@ def _mem_class(op, operands):
     return None
 
 
-def function_name(symbol):
+def function_name(symbol: str) -> str:
     """The name of a plain C++ function from its Itanium symbol, else the symbol."""
     m = _MANGLED_RE.match(symbol)
     if m:
@@ -112,7 +117,7 @@ def function_name(symbol):
     return symbol
 
 
-def find_functions(asm, pattern):
+def find_functions(asm: str, pattern: str) -> dict[str, str]:
     """{name: symbol} of the functions whose name or symbol matches the glob `pattern`."""
     found = {}
     for sym in _FUNCTION_RE.findall(asm):
@@ -137,35 +142,38 @@ def _function_body(asm, symbol):
 
 
 def _loop_instructions(body):
-    """Parse the loop comments of a function body.
+    """Parse the loop comments and block labels of a function body.
 
-    Returns [(innermost loop or None, op, operands)] per instruction,
-    {loop: parent loop or None}, and per loop header, in text order, the index
-    of the first instruction after its label.
+    Returns [(innermost loop or None, op, operands)] per instruction, {loop: parent
+    loop or None}, {loop: index of the first instruction after its header's label}
+    and {index: labels of the blocks that start there}.
     """
-    insns, parent, parents, headers = [], {}, [], []
+    insns, parent, parents, headers = [], {}, [], {}
+    starts = collections.defaultdict(list)
     loop = block = None
     for line in body:
         label = _LABEL_RE.match(line)
         if label:
             block, loop, parents = label.group(1), None, []
+            if block:
+                starts[len(insns)].append(block)
         elif not _COMMENT_RE.match(line):
-            m = _INSN_RE.match(line)
-            if m:
-                insns.append((loop, m.group(1), m.group(2).strip()))
+            insn = _INSN_RE.match(line)
+            if insn:
+                insns.append((loop, insn.group(1), insn.group(2).strip()))
             continue
         # The block's label line and the comment lines that follow it.
-        mp = _PARENT_RE.search(line)
-        if mp:
-            parents.append(mp.group(1))
-        mi = _IN_LOOP_RE.search(line)
+        parent_match = _PARENT_RE.search(line)
+        if parent_match:
+            parents.append(parent_match.group(1))
+        in_loop_match = _IN_LOOP_RE.search(line)
         if _HEADER_RE.search(line) and block:
             loop = block
             parent[block] = parents[-1] if parents else None
-            headers.append(len(insns))
-        elif mi:
-            loop = mi.group(1)
-    return insns, parent, headers
+            headers[block] = len(insns)
+        elif in_loop_match:
+            loop = in_loop_match.group(1)
+    return insns, parent, headers, starts
 
 
 def _wait_keep(op, operands, counter):
@@ -189,23 +197,146 @@ def _retire(queue, keep):
     return retired
 
 
-def analyze(asm, symbol):
+def _merge(states):
+    """The vector memory events in flight where the paths of `states` join.
+
+    Events are kept oldest first per counter: "vm" (gfx9 vmcnt, True for a store),
+    "load" (gfx12 loadcnt, True for a load issued in a loop) and "store" (gfx12
+    storecnt). A wait retires the same number of oldest events on every path, so the
+    paths are aligned at their newest event, and an event is True if it is on any path.
+    """
+    merged = {}
+    for key in ("vm", "load", "store"):
+        queues = [state[key] for state in states]
+        n = max(map(len, queues), default=0)
+        merged[key] = [False] * n
+        for queue in queues:
+            for k, event in enumerate(queue, n - len(queue)):
+                merged[key][k] |= event
+    return merged
+
+
+def _step(state, op, operands, in_loop):
+    """Apply one instruction to the events in flight.
+
+    Returns True for a wait that holds back the stores: on gfx9 an s_waitcnt vmcnt(N)
+    that retires a store (loads and stores share vmcnt and retire in issue order), on
+    gfx12 an s_wait_storecnt* that retires a store or an s_wait_loadcnt* that retires
+    a load issued inside a loop.
+    """
+    kind = _vmem_kind(op, operands)
+    if kind == "store":
+        state["vm"].append(True)
+        state["store"].append(True)
+    elif kind == "load":
+        state["vm"].append(False)
+        state["load"].append(in_loop)
+    elif op == "s_waitcnt":
+        vmcnt = _VMCNT_RE.search(operands)
+        return bool(vmcnt) and any(_retire(state["vm"], int(vmcnt.group(1))))
+    else:
+        stall = False
+        for key in ("load", "store"):
+            keep = _wait_keep(op, operands, key + "cnt")
+            stall |= keep is not None and any(_retire(state[key], keep))
+        return stall
+    return False
+
+
+def _branch_target(op, operands):
+    """The block an s_branch or s_cbranch_* jumps to, or None."""
+    if op == "s_branch" or op.startswith("s_cbranch_"):
+        target = _TARGET_RE.match(operands)
+        return target.group(1) if target else None
+    return None
+
+
+def _flow(insns, starts, indices, seeds):
+    """Walk insns[i] for `indices` (ascending) with the vector memory events in flight.
+
+    A block starts with the events of the block before it in the text, unless that one
+    ends in a jump or was skipped, merged with those of every earlier branch to it, so
+    a wait on one side of an if/else does not retire a store of the other side. At a
+    loop header, `seeds` {index: (vmcnt, storecnt) stores} adds the stores that the
+    previous iteration leaves in flight. Returns the indices of the waits that hold
+    back the stores (_step) and {target index: [events at each branch back to it]}.
+    """
+    label_at = {label: i for i, labels in starts.items() for label in labels}
+    state, falls, prev = _merge([]), True, None
+    pending, back, stalls = collections.defaultdict(list), {}, set()
+    for i in indices:
+        falls = falls and (prev is None or i == prev + 1)
+        if i in starts:
+            jumps = [s for label in starts[i] for s in pending.pop(label, [])]
+            state = _merge(([state] if falls else []) + jumps)
+            vm, store = seeds.get(i, (0, 0))
+            state["vm"] += [True] * vm
+            state["store"] += [True] * store
+        loop, op, operands = insns[i]
+        if _step(state, op, operands, loop is not None):
+            stalls.add(i)
+        label = _branch_target(op, operands)
+        if label in label_at:
+            copy = {key: list(events) for key, events in state.items()}
+            if label_at[label] > i:
+                pending[label].append(copy)
+            else:
+                back.setdefault(label_at[label], []).append(copy)
+        falls, prev = op not in _NO_FALLTHROUGH, i
+    return stalls, back
+
+
+def _loop_nest(parent, root):
+    nest = {root}
+    while True:
+        more = {c for c, p in parent.items() if p in nest} - nest
+        if not more:
+            return nest
+        nest |= more
+
+
+def _depth(parent, loop):
+    depth = 0
+    while parent.get(loop):
+        loop, depth = parent[loop], depth + 1
+    return depth
+
+
+def _back_edge_seeds(insns, parent, headers, starts):
+    """{header index: (vmcnt, storecnt) stores} that a loop's previous iteration leaves in flight.
+
+    Each loop is walked once from its header, inner loops first so that their seeds
+    apply in the walk of the outer one. One store is assumed in flight at the header if
+    one is at a branch back to the header, or to a block of the loop laid out before it.
+    A loop without stores, or whose stores are all waited for, leaves none. The blocks
+    of a rotated loop laid out before its header are not walked: their stores are
+    already in flight when the text-order walk reaches the header.
+    """
+    seeds = {}
+    for loop in sorted(headers, key=lambda lp: -_depth(parent, lp)):
+        head, nest = headers[loop], _loop_nest(parent, loop)
+        body = [i for i in range(head, len(insns)) if insns[i][0] in nest]
+        _, back = _flow(insns, starts, body, seeds)
+        edges = [
+            s
+            for target, states in back.items()
+            if target <= head and target < len(insns) and insns[target][0] in nest
+            for s in states
+        ]
+        edge = _merge(edges)
+        seeds[head] = (int(any(edge["vm"])), int(any(edge["store"])))
+    return seeds
+
+
+def analyze(asm: str, symbol: str) -> dict | None:
     """Count what `symbol` and its loops do, or return None if it is absent.
 
-    Walks the asm in text order. At each loop header the previous iteration's
-    stores are assumed in flight (they arrive over the back edge). gfx9 retires
-    loads and stores through one counter (vmcnt), in issue order, so a wait for a
-    load also drains a store issued before it; gfx12 has separate load and store
-    counters, and both are checked.
-
-    Returns a dict:
+    Walks the asm in text order (_flow), with a loop's previous iteration seeded at its
+    header (_back_edge_seeds). Returns a dict:
       loops        loop headers
       loop_stores  vector stores inside loops
       loop_loads   vector loads inside loops (lines)
-      stall_waits  waits inside loops that hold back the stores (lines): on
-                   gfx9 an s_waitcnt vmcnt(N) that retires a store, on gfx12 an
-                   s_wait_storecnt* that retires a store or an s_wait_loadcnt*
-                   that retires a load issued inside a loop
+      stall_waits  waits inside loops that hold back the stores (lines, see _step)
       calls        call instructions (lines); the counts need full inlining
       per_loop     {innermost loop: [vector stores, vector loads]}
       counts       {"<vmem|smem|lds>_<loads|stores>" and "loop_" ones: count}
@@ -213,7 +344,9 @@ def analyze(asm, symbol):
     body = _function_body(asm, symbol)
     if body is None:
         return None
-    insns, _, headers = _loop_instructions(body)
+    insns, parent, headers, starts = _loop_instructions(body)
+    seeds = _back_edge_seeds(insns, parent, headers, starts)
+    stalls, _ = _flow(insns, starts, range(len(insns)), seeds)
     res = {
         "loops": len(headers),
         "loop_stores": 0,
@@ -223,13 +356,7 @@ def analyze(asm, symbol):
         "per_loop": collections.defaultdict(lambda: [0, 0]),
         "counts": collections.Counter(),
     }
-    back_edges = collections.Counter(headers)
-    vm_queue = []  # gfx9 vmcnt events, oldest first: True for a store
-    load_queue = []  # gfx12 loadcnt events, oldest first: True if in a loop
-    store_queue = []  # gfx12 storecnt events
     for i, (loop, op, operands) in enumerate(insns):
-        vm_queue += [True] * back_edges[i]
-        store_queue += [True] * back_edges[i]
         in_loop = loop is not None
         text = f"{op} {operands}".rstrip()
         if _CALL_RE.match(op):
@@ -238,30 +365,14 @@ def analyze(asm, symbol):
         if mem:
             res["counts"][f"{mem[0]}_{mem[1]}s"] += 1
             res["counts"][f"loop_{mem[0]}_{mem[1]}s"] += in_loop
-        kind = mem[1] if mem and mem[0] == "vmem" else None
-        if kind == "store":
-            vm_queue.append(True)
-            store_queue.append(True)
-            if in_loop:
-                res["loop_stores"] += 1
-                res["per_loop"][loop][0] += 1
-        elif kind == "load":
-            vm_queue.append(False)
-            load_queue.append(in_loop)
-            if in_loop:
-                res["loop_loads"].append(text)
-                res["per_loop"][loop][1] += 1
-        elif op == "s_waitcnt":
-            mv = _VMCNT_RE.search(operands)
-            if mv and any(_retire(vm_queue, int(mv.group(1)))) and in_loop:
-                res["stall_waits"].append(text)
-        else:
-            keep = _wait_keep(op, operands, "loadcnt")
-            stall = keep is not None and any(_retire(load_queue, keep))
-            keep = _wait_keep(op, operands, "storecnt")
-            stall |= keep is not None and any(_retire(store_queue, keep))
-            if stall and in_loop:
-                res["stall_waits"].append(text)
+        if in_loop and mem == ("vmem", "store"):
+            res["loop_stores"] += 1
+            res["per_loop"][loop][0] += 1
+        elif in_loop and mem == ("vmem", "load"):
+            res["loop_loads"].append(text)
+            res["per_loop"][loop][1] += 1
+        if in_loop and i in stalls:
+            res["stall_waits"].append(text)
     return res
 
 
@@ -277,9 +388,9 @@ def _resources(asm, symbol):
     }
     res = {}
     for key, name in names.items():
-        m = re.compile(r"^; %s: (\d+)" % name, re.M).search(asm, max(end, 0))
-        if m and end >= 0:
-            res[key] = int(m.group(1))
+        found = re.compile(r"^; %s: (\d+)" % name, re.M).search(asm, max(end, 0))
+        if found and end >= 0:
+            res[key] = int(found.group(1))
     return res
 
 
@@ -293,38 +404,27 @@ def _spills(asm, symbol):
     return None
 
 
-def _loop_nest(parent, root):
-    nest = {root}
-    while True:
-        more = {c for c, p in parent.items() if p in nest} - nest
-        if not more:
-            return nest
-        nest |= more
-
-
-def analyze_tdm_deep_loop(asm, symbol):
+def analyze_tdm_deep_loop(
+    asm: str, symbol: str, serial_group: int = SERIAL_GROUP
+) -> dict | None:
     """Measure the TDM deep loop of `symbol`, or return None if it is absent.
 
     reduceDeep() with EnableTma stages each peer tile into LDS with
     tensor_load_to_lds, then every lane reads it back with ds_load. The deep loop
     is every loop that reads LDS and has a tensor_load_to_lds in its loop nest,
     with its child loops. The asm is walked in text order and DS events retire in
-    issue order, as in analyze(). Returns a dict:
+    issue order. Returns a dict:
       region_loops    loops in the deep loop (0 when the TDM path is absent)
       tdm_loads       tensor_load_to_lds in the deep loop (_all: in the kernel)
       lds_reads       LDS reads in the deep loop
-      dscnt_waits     waits on dscnt in the deep loop
-      drain_waits     of those, waits for dscnt 0 that retire an LDS read
-      serialized      LDS reads issued in groups of <= SERIAL_GROUP, each group
+      serialized      LDS reads issued in groups of <= serial_group, each group
                       waited for before the next read is issued
-      in_flight       mean LDS reads outstanding at the waits that retire one
       loop_scratch    scratch (spill) accesses in the deep loop
-      vgpr, sgpr, occupancy, scratch (bytes) of the kernel
     """
     body = _function_body(asm, symbol)
     if body is None:
         return None
-    insns, parent, _ = _loop_instructions(body)
+    insns, parent, _, _ = _loop_instructions(body)
     reads_lds = {loop for loop, op, _ in insns if loop and _LDS_READ_RE.match(op)}
     has_tdm = {loop for loop, op, _ in insns if loop and op == "tensor_load_to_lds"}
     region = set()
@@ -332,12 +432,11 @@ def analyze_tdm_deep_loop(asm, symbol):
         nest = _loop_nest(parent, loop)
         if nest & has_tdm:
             region |= nest
-    keys = "tdm_loads tdm_loads_all lds_reads dscnt_waits drain_waits serialized"
-    res = dict.fromkeys(keys.split() + ["loop_scratch"], 0)
+    keys = "tdm_loads tdm_loads_all lds_reads serialized loop_scratch"
+    res = dict.fromkeys(keys.split(), 0)
     res["region_loops"] = len(region)
     queue = []  # DS events, oldest first: True for an LDS read
     issued = 0  # deep-loop LDS reads since the last wait that retired one
-    in_flight = []
     for loop, op, operands in insns:
         inside = loop in region
         if op == "tensor_load_to_lds":
@@ -355,34 +454,36 @@ def analyze_tdm_deep_loop(asm, symbol):
             continue
         before = sum(queue)
         retired = sum(_retire(queue, keep))
-        res["dscnt_waits"] += inside
         if inside and retired:
-            in_flight.append(before)
-            res["drain_waits"] += keep == 0
             # Every read in flight was issued since the last such wait, and all retire.
-            if before == issued == retired <= SERIAL_GROUP:
+            if before == issued == retired <= serial_group:
                 res["serialized"] += retired
             issued = 0
-    res["in_flight"] = sum(in_flight) / len(in_flight) if in_flight else 0.0
-    res.update(_resources(asm, symbol))
     return res
 
 
-def kernel_metrics(asm, symbol):
+def kernel_metrics(
+    asm: str,
+    symbol: str,
+    min_loop_stores: int = MIN_LOOP_STORES,
+    serial_group: int = SERIAL_GROUP,
+) -> tuple[dict | None, dict | None]:
     """(METRICS dict, {metric: offending lines}) for `symbol`, or (None, None) if absent.
 
     A metric the asm does not report (e.g. no resource comments) is None.
     """
-    r = analyze(asm, symbol)
-    if r is None:
+    loops = analyze(asm, symbol)
+    if loops is None:
         return None, None
-    tdm = analyze_tdm_deep_loop(asm, symbol)
-    store_loops = {k: v for k, v in r["per_loop"].items() if v[0] >= MIN_LOOP_STORES}
-    m = dict.fromkeys(METRICS)
-    m.update({k: r["counts"][k] for k in _MEM_METRICS})
-    m.update(
-        loops=r["loops"],
-        loop_store_drain_waits=len(r["stall_waits"]),
+    tdm = analyze_tdm_deep_loop(asm, symbol, serial_group)
+    store_loops = {
+        k: v for k, v in loops["per_loop"].items() if v[0] >= min_loop_stores
+    }
+    metrics = dict.fromkeys(METRICS)
+    metrics.update({k: loops["counts"][k] for k in _MEM_METRICS})
+    metrics.update(
+        loops=loops["loops"],
+        loop_store_drain_waits=len(loops["stall_waits"]),
         store_loops=len(store_loops),
         store_loop_max_vmem_loads=max(
             (n for _, n in store_loops.values()), default=None
@@ -393,16 +494,16 @@ def kernel_metrics(asm, symbol):
         tdm_loop_lds_reads=tdm["lds_reads"],
         tdm_loop_lds_serialized=tdm["serialized"],
         tdm_loop_scratch=tdm["loop_scratch"],
-        calls=len(r["calls"]),
+        calls=len(loops["calls"]),
     )
-    m.update(_resources(asm, symbol))
-    m["vgpr_spill"], m["sgpr_spill"] = _spills(asm, symbol) or (None, None)
+    metrics.update(_resources(asm, symbol))
+    metrics["vgpr_spill"], metrics["sgpr_spill"] = _spills(asm, symbol) or (None, None)
     evidence = {
-        "loop_vmem_loads": r["loop_loads"],
-        "loop_store_drain_waits": r["stall_waits"],
-        "calls": r["calls"],
+        "loop_vmem_loads": loops["loop_loads"],
+        "loop_store_drain_waits": loops["stall_waits"],
+        "calls": loops["calls"],
         "store_loop_max_vmem_loads": [
             f"{k}: {s} stores, {n} loads" for k, (s, n) in store_loops.items()
         ],
     }
-    return m, evidence
+    return metrics, evidence
