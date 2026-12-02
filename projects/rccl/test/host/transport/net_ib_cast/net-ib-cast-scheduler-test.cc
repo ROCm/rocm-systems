@@ -603,7 +603,7 @@ TEST_F(NetIbCastSchedulerNqpsMicrotest, EffectiveNqps_SchedulerOff_RotatesByRequ
   EXPECT_FALSE(wrr);
 }
 
-TEST_F(NetIbCastSchedulerNqpsMicrotest, EffectiveNqps_DisabledSchedulerKeepsDefaultQpAccounting) {
+TEST_F(NetIbCastSchedulerNqpsMicrotest, EffectiveNqps_SchedulerOff_PreservesSplitSettingAccounting) {
   for (bool ainicDefault : {false, true}) {
     g_rcclUseAinicValue = ainicDefault;
     if (ainicDefault) {
