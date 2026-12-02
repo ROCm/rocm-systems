@@ -12639,3 +12639,74 @@ TEST_F(InitMicrotest, DevCommSetup_ChannelWithUserRanks_CopiesEachChannelsOwnRan
     comm->channels[c].devRingUserRanks = nullptr;
   }
 }
+
+// ncclGpuTimerTicksToNs (device.h). The 100 MHz wall clock of gfx942 gives {10, 0}, which never reaches either
+// fractional term. A 3 GHz clock gives {0, 1431655765} (2^32 / 3, rounded down) and a 24 MHz clock gives
+// {41, 2863311530}. Expected values were computed by hand from the formula; dropping either fractional term
+// changes at least one of them.
+TEST_F(InitMicrotest, GpuTimerTicksToNs_WholeNsPerTick_IsExactEvenAbove2Pow32) {
+  const ncclGpuTimerScale hundredMHz = {10, 0};
+  EXPECT_EQ(0u, ncclGpuTimerTicksToNs(0, hundredMHz));
+  EXPECT_EQ(1230u, ncclGpuTimerTicksToNs(123, hundredMHz));
+  EXPECT_EQ(uint64_t(10) << 40, ncclGpuTimerTicksToNs(uint64_t(1) << 40, hundredMHz));
+  const ncclGpuTimerScale identity = {1, 0};  // the CUDA scale and the rate-unavailable fallback
+  EXPECT_EQ(uint64_t(1) << 40, ncclGpuTimerTicksToNs(uint64_t(1) << 40, identity));
+}
+
+TEST_F(InitMicrotest, GpuTimerTicksToNs_FractionalNsPerTick_IsRoundedDownAndKeepsBothHalves) {
+  const ncclGpuTimerScale threeGHz = {0, 1431655765};
+  // Below 2^32 ticks only the low-half term contributes: 1e9 ns exactly, less the rounding of the fraction.
+  EXPECT_EQ(999999999u, ncclGpuTimerTicksToNs(3000000000ull, threeGHz));
+  // Exactly 2^32 ticks: the high half is 1 and the low half is 0, so only the high-half term contributes.
+  EXPECT_EQ(1431655765u, ncclGpuTimerTicksToNs(uint64_t(1) << 32, threeGHz));
+  // Three seconds of ticks (9e9 > 2^32) need both halves: high half 2 and low half 410065408.
+  EXPECT_EQ(2999999999u, ncclGpuTimerTicksToNs(9000000000ull, threeGHz));
+  // 2^40 ticks is 366503875925 ns exactly; the documented error bound is 1 ns + ticks * 2^-32 ns = 257 ns.
+  const uint64_t ticks = uint64_t(1) << 40;
+  const uint64_t got = ncclGpuTimerTicksToNs(ticks, threeGHz);
+  EXPECT_EQ(366503875840u, got);
+  EXPECT_LE(366503875925ull - got, 1u + (ticks >> 32));
+}
+
+TEST_F(InitMicrotest, GpuTimerTicksToNs_IntegerAndFractionTogether_BothContribute) {
+  const ncclGpuTimerScale twentyFourMHz = {41, 2863311530};  // 41 + 2/3 ns per tick
+  EXPECT_EQ(9999999999u, ncclGpuTimerTicksToNs(240000000, twentyFourMHz));  // 10 s of ticks, below 2^32
+  // 2^33 ms of ticks (above 2^32) is 8589934592000 ns exactly.
+  EXPECT_EQ(8589934591968u, ncclGpuTimerTicksToNs(24000ull << 33, twentyFourMHz));
+}
+
+// progressCounterGpuTimerScale (init.cc) derives that scale from the wall-clock rate in kHz.
+TEST_F(InitMicrotest, ProgressCounterGpuTimerScale_DerivesIntegerAndFractionFromTheWallClockRate) {
+  int rateKHz = 0;
+  g_hipDeviceGetAttribute = [&](int* pi, hipDeviceAttribute_t attr, int) {
+    if (attr != hipDeviceAttributeWallClockRate) return hipErrorInvalidValue;
+    *pi = rateKHz;
+    return hipSuccess;
+  };
+  struct { int rateKHz; uint32_t nsPerTick; uint32_t frac; } const cases[] = {
+    {100000, 10, 0},             // 100 MHz on gfx942: whole ns, no fraction
+    {3000000, 0, 1431655765},    // 3 GHz: 1e6 does not divide 3e6 kHz
+    {24000, 41, 2863311530},     // 24 MHz: both parts
+  };
+  for (const auto& c : cases) {
+    rateKHz = c.rateKHz;
+    const ncclGpuTimerScale scale = progressCounterGpuTimerScale(/*cudaDev=*/0);
+    EXPECT_EQ(c.nsPerTick, scale.nsPerTick) << c.rateKHz << " kHz";
+    EXPECT_EQ(c.frac, scale.nsPerTickFrac) << c.rateKHz << " kHz";
+  }
+}
+
+TEST_F(InitMicrotest, ProgressCounterGpuTimerScale_RateUnavailable_FallsBackToRawTicks) {
+  for (int rateKHz : {0, -1}) {  // a failed query, then a query that succeeds with a rate no clock can have
+    const bool queryFails = (rateKHz == 0);
+    g_hipDeviceGetAttribute = [&](int* pi, hipDeviceAttribute_t, int) {
+      *pi = rateKHz;
+      return queryFails ? hipErrorInvalidValue : hipSuccess;
+    };
+    ncclGpuTimerScale scale = {};
+    const std::string log = CaptureInfoLog([&] { scale = progressCounterGpuTimerScale(/*cudaDev=*/0); });
+    EXPECT_EQ(1u, scale.nsPerTick);
+    EXPECT_EQ(0u, scale.nsPerTickFrac);
+    EXPECT_NE(std::string::npos, log.find("wall-clock rate unavailable")) << "rate " << rateKHz;
+  }
+}
