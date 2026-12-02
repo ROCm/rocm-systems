@@ -41,8 +41,15 @@
 #include <unordered_map>
 #include <vector>
 
-static_assert(kGinAnvilIpcMaxRanks == NCCL_GIN_ANVIL_IPC_MAX_RANKS,
-              "the cross-host rank cap must match Anvil's IPC peer table");
+static_assert(kGinAnvilMaxRanks == NCCL_GIN_ANVIL_SDMA_DIRTY_BITS,
+              "the cross-host rank cap must match the GIN context's dirty mask");
+
+// Anvil's IPC table holds NCCL_GIN_ANVIL_IPC_MAX_RANKS peers per buffer. A wider
+// communicator leaves its buffers out: the device reaches its windows through the
+// handle's vmmStride or remote_vas and its signals through signal_remote_addrs.
+static bool ginAnvilFitsIpcTable(int nRanks) {
+  return nRanks <= NCCL_GIN_ANVIL_IPC_MAX_RANKS;
+}
 
 #if defined(GIN_ANVIL_PLUGIN_UNIT_TEST)
 namespace GinAnvilPluginTestHooks {
@@ -801,7 +808,7 @@ static ncclResult_t ginAnvilRegMrSymLsa(ginAnvilCollCtx* cctx, void* data, size_
   {
     std::lock_guard<std::mutex> lock(pluginMutex);
     auto& refcount = bufferRegRefcount[data];
-    if (refcount == 0) {
+    if (refcount == 0 && ginAnvilFitsIpcTable(devr->lsaDomainSize)) {
       int rc =
         ncclGinAnvilIpcTableRegisterVmm(lsaSelfAddr, size, devr->lsaDomainSelf, devr->lsaDomainSize, (ptrdiff_t)devr->bigSize);
       if (rc != 0) {
@@ -945,7 +952,7 @@ static ncclResult_t ginAnvilCheckSignalConnectivity(ginAnvilGinCtx* ctx, void* l
   const int nRanks = ctx->nRanks;
   const int lsaTeamSize = devr->lsaTeamSize;
   const int rank = ctx->rank;
-  constexpr int kMaxConnCheckRanks = gin_anvil::conn_check::kMaxConnCheckHostRanks;
+  constexpr int kMaxConnCheckRanks = gin_anvil::conn_check::kMaxConnCheckKernelRanks;
   if (nRanks < 2) return ncclSuccess;
   if (nRanks > kMaxConnCheckRanks) {
     WARN("GIN anvil-sdma: conn-check supports at most %d ranks (got %d)", kMaxConnCheckRanks, nRanks);
@@ -968,8 +975,8 @@ static ncclResult_t ginAnvilCheckSignalConnectivity(ginAnvilGinCtx* ctx, void* l
   bool markedComm = false;
   hipStream_t connStream = nullptr;
   int* missingDev = nullptr;
-  int missingHost[kMaxConnCheckRanks] = {};
-  int gathered[kMaxConnCheckRanks];
+  std::vector<int> missingHost(static_cast<size_t>(nRanks), 0);
+  std::vector<int> gathered(static_cast<size_t>(lsaTeamSize), -1);
   constexpr int MAX_ATTEMPTS = 3;
   int injRank = -1;
   bool ok = false;
@@ -1018,9 +1025,9 @@ static ncclResult_t ginAnvilCheckSignalConnectivity(ginAnvilGinCtx* ctx, void* l
     return bootstrapIntraNodeBarrier(comm->bootstrap, devr->lsaTeamRankList, lsaTeamRank, lsaTeamSize, tag);
   };
 
-  std::fill_n(gathered, lsaTeamSize, -1);
+  std::fill(gathered.begin(), gathered.end(), -1);
   gathered[lsaTeamRank] = setupState;
-  ret = lsaAllgatherInts(gathered);
+  ret = lsaAllgatherInts(gathered.data());
   if (ret != ncclSuccess) {
     WARN("GIN anvil-sdma: conn-check setup allgather failed (rank %d)", rank);
     goto cleanup;
@@ -1122,7 +1129,7 @@ static ncclResult_t ginAnvilCheckSignalConnectivity(ginAnvilGinCtx* ctx, void* l
         failAt(kConnCheckVerify);
       } else if (hipStreamSynchronize(connStream) != hipSuccess) {
         failAt(kConnCheckVerify);
-      } else if (hipMemcpy(missingHost, missingDev, sizeof(int) * (size_t)nRanks, hipMemcpyDeviceToHost) !=
+      } else if (hipMemcpy(missingHost.data(), missingDev, sizeof(int) * (size_t)nRanks, hipMemcpyDeviceToHost) !=
                  hipSuccess) {
         failAt(kConnCheckD2H);
       } else {
@@ -1137,9 +1144,9 @@ static ncclResult_t ginAnvilCheckSignalConnectivity(ginAnvilGinCtx* ctx, void* l
     }
 
     if (localFail) localMissing = lsaTeamSize;
-    std::fill_n(gathered, lsaTeamSize, -1);
+    std::fill(gathered.begin(), gathered.end(), -1);
     gathered[lsaTeamRank] = localMissing;
-    ret = lsaAllgatherInts(gathered);
+    ret = lsaAllgatherInts(gathered.data());
     if (ret != ncclSuccess) {
       warnStep(kConnCheckAllgather);
       goto cleanup;
@@ -1253,14 +1260,19 @@ static ncclResult_t ginAnvilRegisterSignalSpan(struct ncclComm* comm, void* span
     return ncclInvalidUsage;
   }
 
-  uintptr_t* hostAddrs = ginAnvilBuildSignalPeerAddrs(spanLsaSelf, nRanks, ginRank, (ptrdiff_t)devr->bigSize);
-  if (!hostAddrs) return ncclSystemError;
+  if (ginAnvilFitsIpcTable(nRanks)) {
+    uintptr_t* hostAddrs = ginAnvilBuildSignalPeerAddrs(spanLsaSelf, nRanks, ginRank, (ptrdiff_t)devr->bigSize);
+    if (!hostAddrs) return ncclSystemError;
 
-  int rc = ncclGinAnvilIpcTableRegisterExplicit(spanLsaSelf, hostAddrs, nRanks, spanBytes);
-  free(hostAddrs);
-  if (rc != 0) {
-    WARN("GIN anvil-sdma: LSA signal span IPC table register failed for %p size %zu", spanLsaSelf, spanBytes);
-    return ncclSystemError;
+    int rc = ncclGinAnvilIpcTableRegisterExplicit(spanLsaSelf, hostAddrs, nRanks, spanBytes);
+    free(hostAddrs);
+    if (rc != 0) {
+      WARN("GIN anvil-sdma: LSA signal span IPC table register failed for %p size %zu", spanLsaSelf, spanBytes);
+      return ncclSystemError;
+    }
+  } else {
+    INFO(NCCL_INIT, "GIN anvil-sdma: %d ranks exceed the IPC table's %d; signals resolve through signal_remote_addrs",
+         nRanks, NCCL_GIN_ANVIL_IPC_MAX_RANKS);
   }
 
   // Probe the span base once. Every logical context's slot is a constant offset
