@@ -8,6 +8,7 @@
 #ifndef HSA_RUNTIME_CORE_INC_AMD_DRM_DRIVER_H_
 #define HSA_RUNTIME_CORE_INC_AMD_DRM_DRIVER_H_
 
+#include <mutex>
 #include <unordered_map>
 
 #include <amdgpu.h>
@@ -156,6 +157,8 @@ public:
   /// @return HSA_STATUS_ERROR if unable to find or open DRM driver.
   static hsa_status_t DiscoverDriver(std::unique_ptr<core::Driver>& driver);
 
+  hsa_status_t Init() override;
+
   hsa_status_t CreateQueue(const CreateQueueInParams *queueIn, CreateQueueOutParams *queueOut);
   hsa_status_t DestroyQueue(const DestroyQueueInParams *queueIn);
   hsa_status_t ModifyQueue(const ModifyQueueInParams *queueIn);
@@ -168,6 +171,17 @@ public:
                              uint32_t* first_gws) const override;
   hsa_status_t SetTrapHandler(uint32_t node_id, const void* base, uint64_t base_size,
                               const void* buffer_base, uint64_t buffer_base_size) const override;
+
+  hsa_status_t QueryPointerInfo(const void* ptr, const core::MemoryRegion* region,
+                                core::MemoryRegion::AllocateFlags alloc_flags,
+                                const core::DriverMemoryHandle* handle,
+                                HsaPointerInfo* info) const override;
+
+  hsa_status_t MakeMemoryResident(const void* mem, size_t size, uint64_t* alternate_va,
+                                  const HsaMemFlags* mem_flags = nullptr,
+                                  uint32_t num_nodes = 0,
+                                  const uint32_t* nodes = nullptr) const override;
+  hsa_status_t MakeMemoryUnresident(const void* mem) const override;
 
   // Legacy DestroyQueue signature for backward compatibility
   hsa_status_t DestroyQueue(HSA_QUEUEID queue_id) const override;
@@ -261,6 +275,13 @@ public:
   ///
   void FreeDoorbellOffset(core::Agent &agent, uint32_t offset);
 
+  hsa_status_t AllocateMemory(const core::MemoryRegion& mem_region,
+                              core::MemoryRegion::AllocateFlags alloc_flags, size_t size,
+                              uint32_t agent_node_id,
+                              core::DriverMemoryHandle* handle) override;
+
+  hsa_status_t FreeMemory(const core::DriverMemoryHandle& handle) override;
+
   /// @brief Store doorbell info state per agent.
   std::unordered_map<core::Agent *, doorbell_info_t *> db_info_by_agent;
 
@@ -279,6 +300,24 @@ public:
   ///     current KFD path and when PCS support is added to the DRM path.
   ///   - ReleaseResources: called during single-threaded teardown.
   mutable std::unordered_map<core::Agent *, void *> trap_tma_by_agent_;
+
+  // Cached at Init() time — true when HSA_DRM_DRIVER_ENABLED=1.
+  // Avoids repeated flag().enable_drm_interface() lookups.
+  bool drm_interface_enabled_ = false;
+
+  struct DrmBoInfo {
+    amdgpu_bo_handle bo;
+    size_t size;
+    HsaMemFlags flags;
+  };
+
+  /// @brief Maps allocation key → BO info for DRM allocations.
+  /// For mapped allocations the key is the virtual address (fragment allocator
+  /// convention: handle.handle == vaddr). For memory-only (NoAddress)
+  /// allocations the key is the amdgpu_bo_handle pointer cast to uint64_t.
+  /// Protected by vaddr_to_bo_mutex_.
+  mutable std::unordered_map<uint64_t, DrmBoInfo> vaddr_to_bo_;
+  mutable std::mutex vaddr_to_bo_mutex_;
 
 };
 
