@@ -362,9 +362,9 @@ template <int M, int K, int Batch>
 
 template <int M, int K, int Batch>
 [[gnu::noinline]] void
-evaluate_gfx950_loose_slow(uint64_t loose_controls, uint64_t loose_flags, int cbsz, int abid,
-                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                           const uint32_t *const *c) {
+evaluate_gfx950_loose_slow(uint64_t loose_controls, [[maybe_unused]] uint64_t loose_flags, int cbsz,
+                           int abid, uint32_t *const *d, const uint32_t *const *a,
+                           const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
   uint32_t perm_a[64];
   const uint32_t *perm_a_ptr = a[0];

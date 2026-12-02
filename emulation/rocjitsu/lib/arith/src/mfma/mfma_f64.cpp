@@ -96,9 +96,9 @@ uint64_t step_fma64_gfx950(uint64_t a, uint64_t b, uint64_t c) {
 
 // Keep exact and source-abs stack buffers out of the SIMD dispatch prologue.
 template <int M, int Batch>
-[[gnu::noinline]] void evaluate_gfx950_loose_abs(uint64_t flags, uint64_t neg, uint64_t abs_mask,
-                                                 uint32_t *const *d, const uint32_t *const *a,
-                                                 const uint32_t *const *b,
+[[gnu::noinline]] void evaluate_gfx950_loose_abs([[maybe_unused]] uint64_t flags, uint64_t neg,
+                                                 uint64_t abs_mask, uint32_t *const *d,
+                                                 const uint32_t *const *a, const uint32_t *const *b,
                                                  const uint32_t *const *c) {
   using namespace rocjitsu::arith;
   constexpr int Outputs = 2 * M * M * Batch / 64;

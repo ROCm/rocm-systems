@@ -207,8 +207,8 @@ template <int Bits, int K>
 
 // Dispatch a validated gfx12 Wave32 INT8/INT4 tile.
 template <int Bits, int K>
-int integer_validated(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
-                      const uint32_t *const *a, const uint32_t *const *b,
+int integer_validated([[maybe_unused]] uint64_t flags, uint64_t instruction_flags,
+                      uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                       const uint32_t *const *c) {
 #if defined(RJ_ARITH_HAVE_AVX512VNNI)
   bool use_zen4 = rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4);
