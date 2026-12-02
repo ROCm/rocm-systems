@@ -745,7 +745,12 @@ HIP_TEST_CASE(Stress_hipMemMixedAllocation_InjectedFailure) {
   {
     Pool pool(env, &fault);
     const Result pinned = pool.allocPinned(kPinnedBytes);
+    if (!fault.fired) requireOk(env, pinned, "non-injected hipHostMalloc");
+    const bool fault_fired_before_build = fault.fired;
     const Result built = pool.build(kMaxPairs);
+    if (fault_fired_before_build || !fault.fired) {
+      requireOk(env, built, "non-injected build");
+    }
     const Result& got = pinned.ok() ? built : pinned;
     INFO("injected failure surfaced as: " << got.describe());
 
