@@ -103,8 +103,13 @@ even when its eagerly computed value disables all vector lanes.
 MFMA wait checks use the lanes that the emulator reads from each source register.
 For example, `blgp:4` broadcasts B from lanes 0–15 on a batched FP32 MFMA.
 A pending load into B in lane 8 requires a wait. A load in lane 40 can still be
-outstanding when the MFMA issues. On gfx908, A-side checks follow the full-wave
-grouping used by the emulator. The hardware A grouping is still unverified.
+outstanding when the MFMA issues.
+
+On gfx908, `v_mfma_f32_4x4x1f32` with `cbsz:2 abid:1` reads A lanes 16–31
+in the emulator. A pending load in lane 20 therefore warns, while loads in
+lanes 4, 36 and 52 pass without a warning. AMD's matrix calculator includes
+all four lanes. The A grouping for this case still needs verification on MI100
+hardware. [AMD matrix calculator, CBSZ and ABID](https://github.com/ROCm/amd_matrix_instruction_calculator/blob/2ef91896bcdc4d26624f952e5c905c787cd9bc9e/README.md#L653-L656)
 
 The shared target model handles CDNA1 through CDNA5 and RDNA1 through RDNA4, including
 RDNA3.5. Each ordered completion class retains the suffix requested by a wait.
