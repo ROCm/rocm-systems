@@ -385,62 +385,43 @@ class Pool {
     return Result{};
   }
 
-  // Releases everything exactly once, in dependency order. Keeps going after a failure so one bad
-  // call does not leak the rest, and returns the first failure. Never releases a still-mapped
-  // range.
+  // Releases everything exactly once, in dependency order. Keeps going after an ordinary failure
+  // so one bad call does not leak the rest, but stops at the first execution error (the device
+  // cannot be trusted and a further call could block). Returns the first failure, an execution
+  // error taking precedence. Never releases a still-mapped range.
   Result release() {
     Result first;
-    auto note = [&](const Result& r) {
-      if (!r.ok() && first.ok()) first = r;
+    // Runs one release call if `live` and cleanup was not abandoned; `done` runs on success.
+    auto rel = [&](bool live, auto&& call, auto&& done) {
+      if (!live || env_.abandoned) return;
+      ++stats_.release_calls;
+      Result r = real(Op::Release, call());
+      if (r.ok()) {
+        done();
+        ++stats_.released;
+      } else if (first.ok() || r.failure == Failure::Execution) {
+        first = r;
+      }
     };
     for (size_t i = 0; i < kMaxPairs; ++i) {
-      if (ordinary_[i] == nullptr) continue;
-      ++stats_.release_calls;
-      Result r = makeResult(Op::Release, hipFree(ordinary_[i]));
-      if (r.ok()) {
-        ordinary_[i] = nullptr;
-        ++stats_.released;
-      }
-      note(r);
+      rel(
+          ordinary_[i] != nullptr, [&] { return hipFree(ordinary_[i]); },
+          [&] { ordinary_[i] = nullptr; });
     }
     for (size_t i = 0; i < kMaxPairs; ++i) {
-      if (!chunks_[i].mapped) continue;
-      ++stats_.release_calls;
-      Result r = makeResult(Op::Release, hipMemUnmap(address(i), kChunkSize));
-      if (r.ok()) {
-        chunks_[i].mapped = false;
-        ++stats_.released;
-      }
-      note(r);
+      rel(
+          chunks_[i].mapped, [&] { return hipMemUnmap(address(i), kChunkSize); },
+          [&] { chunks_[i].mapped = false; });
     }
     for (size_t i = 0; i < kMaxPairs; ++i) {
-      if (!chunks_[i].created || chunks_[i].mapped) continue;
-      ++stats_.release_calls;
-      Result r = makeResult(Op::Release, hipMemRelease(chunks_[i].handle));
-      if (r.ok()) {
-        chunks_[i].created = false;
-        ++stats_.released;
-      }
-      note(r);
+      rel(
+          chunks_[i].created && !chunks_[i].mapped,
+          [&] { return hipMemRelease(chunks_[i].handle); }, [&] { chunks_[i].created = false; });
     }
-    if (window_ != nullptr && !anyMapped()) {
-      ++stats_.release_calls;
-      Result r = makeResult(Op::Release, hipMemAddressFree(window_, kWindowBytes));
-      if (r.ok()) {
-        window_ = nullptr;
-        ++stats_.released;
-      }
-      note(r);
-    }
-    if (pinned_ != nullptr) {
-      ++stats_.release_calls;
-      Result r = makeResult(Op::Release, hipHostFree(pinned_));
-      if (r.ok()) {
-        pinned_ = nullptr;
-        ++stats_.released;
-      }
-      note(r);
-    }
+    rel(
+        window_ != nullptr && !anyMapped(),
+        [&] { return hipMemAddressFree(window_, kWindowBytes); }, [&] { window_ = nullptr; });
+    rel(pinned_ != nullptr, [&] { return hipHostFree(pinned_); }, [&] { pinned_ = nullptr; });
     return first;
   }
 
@@ -469,9 +450,15 @@ class Pool {
   };
 
   template <typename F> Result step(Op op, F&& call) {
-    hipError_t rc = fault_ != nullptr ? fault_->intercept(op) : hipSuccess;
-    if (rc == hipSuccess) rc = call();
-    return makeResult(op, rc);
+    const hipError_t injected = fault_ != nullptr ? fault_->intercept(op) : hipSuccess;
+    return injected != hipSuccess ? makeResult(op, injected) : real(op, call());
+  }
+  // Result of a real HIP call. An execution error means the device cannot be trusted, so all later
+  // cleanup is skipped (it could block). Injected errors do not go through here.
+  Result real(Op op, hipError_t rc) {
+    Result r = makeResult(op, rc);
+    if (r.failure == Failure::Execution) env_.abandoned = true;
+    return r;
   }
   void* address(size_t i) const { return static_cast<unsigned char*>(window_) + i * kChunkSize; }
   bool anyMapped() const {
@@ -648,6 +635,7 @@ HIP_TEST_CASE(Stress_hipMemMixedAllocation_Recovery) {
     // rejection, not exhaustion.
     void* rejected = nullptr;
     const hipError_t malloc_rc = hipMalloc(&rejected, std::numeric_limits<size_t>::max());
+    if (isExecutionError(malloc_rc)) requireOk(env, makeResult(Op::Malloc, malloc_rc), "oversized");
     if (malloc_rc == hipSuccess) HIP_CHECK(hipFree(rejected));
     HIP_CHECK_ERROR(malloc_rc, hipErrorOutOfMemory);
     REQUIRE(rejected == nullptr);
@@ -662,6 +650,7 @@ HIP_TEST_CASE(Stress_hipMemMixedAllocation_Recovery) {
     const size_t huge = ((total_bytes * 64) / granularity + 1) * granularity;
     hipMemGenericAllocationHandle_t huge_handle{};
     const hipError_t create_rc = hipMemCreate(&huge_handle, huge, &env.prop, 0);
+    if (isExecutionError(create_rc)) requireOk(env, makeResult(Op::Create, create_rc), "oversized");
     if (create_rc == hipSuccess) HIP_CHECK(hipMemRelease(huge_handle));
     INFO("hipMemCreate of " << huge << " B returned " << hipGetErrorName(create_rc));
     REQUIRE((create_rc == hipErrorOutOfMemory || create_rc == hipErrorInvalidValue));
