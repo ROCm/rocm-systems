@@ -1652,6 +1652,29 @@ TEST_F(ConSanAnalysis, AdjacentEffectiveByteRangesAreDisjointWithNonemptyObserva
   EXPECT_TRUE(result.value().coverage_complete);
 }
 
+TEST_F(ConSanAnalysis, AsyncFromLdsChecksFullSourceRangeBeforeJoiningPeerWrite) {
+  Manifest &facts = test::manifest(capture_.header);
+  facts.target = 1250;
+  SiteFacts &source = facts.sites[1];
+  source.origin = AccessOrigin::AsyncFromLds;
+  source.width = 16;
+  source.original_size = source.prepared_guest_size = 12;
+  source.original_completion_wait = source.original_offset + source.original_size;
+  access(0, 0, 1, 124); // Peer writes the last dword of the 128-byte allocation.
+  for (const uint32_t offset : {112u, 120u, UINT32_MAX - 3u}) {
+    SCOPED_TRACE(offset);
+    access(1, 1, 1, offset);
+    const FailureOr<LdsRaceResult> result = analyze();
+    ASSERT_TRUE(result.succeeded()) << error_.message();
+    const LdsRaceExecutionResult &execution = result.value().executions.front();
+    const bool in_bounds = offset == 112;
+    EXPECT_EQ(execution.coverage_complete, in_bounds);
+    EXPECT_EQ(execution.valid_observations, in_bounds ? 2u : 1u);
+    EXPECT_EQ(execution.cross_wave_pairs, in_bounds ? 1u : 0u);
+    EXPECT_EQ(execution.rejected_records, in_bounds ? 0u : 1u);
+  }
+}
+
 TEST_F(ConSanAnalysis, OverlappingReadReadGroupsAreNotConflictCandidates) {
   test::manifest(capture_.header).sites[0].access = AccessKind::Read;
   access(0, 0, 1, 0, 3);

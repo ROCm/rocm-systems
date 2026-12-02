@@ -145,9 +145,9 @@ TEST(ConSanInput, Gfx942DirectToLdsMasksM0To16BitsAndAdmitsOnlyDword) {
   EXPECT_EQ(error.text_offset, site.original_offset);
 }
 
-TEST(ConSanInput, AsyncToLdsUsesVdstAndRequiresOriginalAsyncDrain) {
-  const std::filesystem::path path =
-      test::target_fixture_path({"gfx1250", 32}, "async_to_lds_correct");
+void check_async_transfer(std::string_view fixture, size_t first_transfer, AccessOrigin origin,
+                          AccessKind access) {
+  const std::filesystem::path path = test::target_fixture_path({"gfx1250", 32}, fixture);
   if (path.empty())
     GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
   const std::vector<uint8_t> image = test::read_fixture(path);
@@ -156,7 +156,7 @@ TEST(ConSanInput, AsyncToLdsUsesVdstAndRequiresOriginalAsyncDrain) {
   const FailureOr<InputProgram> input =
       build_input_program(image, target, "lds_producer_consumer", error);
   ASSERT_TRUE(input.succeeded()) << error.message;
-  ASSERT_GE(input.value().accesses.size(), 4u);
+  ASSERT_EQ(input.value().accesses.size(), 8u);
   constexpr std::array<uint32_t, 4> widths = {1, 4, 8, 16};
   const FailureOr<PreparedArtifact> artifact =
       prepare(image, target, "lds_producer_consumer", error);
@@ -170,15 +170,19 @@ TEST(ConSanInput, AsyncToLdsUsesVdstAndRequiresOriginalAsyncDrain) {
   ASSERT_TRUE(prepared.is_valid());
   ASSERT_EQ(prepared.text_sections().size(), 1u);
   const Section &text = *prepared.text_sections().front();
+  ASSERT_EQ(decoded.value().sites.size(), 8u);
+  ASSERT_EQ(decoded.value().barriers.size(), 1u);
+  // In each fixture the peer accesses occupy the other four sites.
+  EXPECT_EQ(std::ranges::count(decoded.value().sites, origin, &SiteFacts::origin), 4);
   for (size_t i = 0; i < widths.size(); ++i) {
-    const NativeLdsAccess &site = input.value().accesses[i];
-    EXPECT_EQ(site.origin, AccessOrigin::AsyncToLds);
-    EXPECT_EQ(site.kind, AccessKind::Write);
+    const NativeLdsAccess &site = input.value().accesses[first_transfer + i];
+    EXPECT_EQ(site.origin, origin);
+    EXPECT_EQ(site.kind, access);
     EXPECT_EQ(site.width, widths[i]);
     EXPECT_EQ(site.guest_size, 12u);
     EXPECT_EQ(site.address_vgpr, 2u); // The global address is a separate operand.
     EXPECT_EQ(site.original_completion_wait, site.original_offset + 12);
-    const SiteFacts &saved = decoded.value().sites[i];
+    const SiteFacts &saved = decoded.value().sites[first_transfer + i];
     EXPECT_EQ(saved.prepared_guest_size, 12u);
     EXPECT_NE(saved.prepared_guest_offset, saved.original_offset);
     EXPECT_EQ(std::memcmp(image.data() + input.value().text_file_offset + saved.original_offset,
@@ -188,7 +192,7 @@ TEST(ConSanInput, AsyncToLdsUsesVdstAndRequiresOriginalAsyncDrain) {
               0);
   }
 
-  const NativeLdsAccess &first = input.value().accesses.front();
+  const NativeLdsAccess &first = input.value().accesses[first_transfer];
   const auto reject_word = [&](uint64_t pc, uint32_t word, InputErrorCode code) {
     std::vector<uint8_t> changed = image;
     std::memcpy(changed.data() + input.value().text_file_offset + pc, &word, sizeof(word));
@@ -204,7 +208,7 @@ TEST(ConSanInput, AsyncToLdsUsesVdstAndRequiresOriginalAsyncDrain) {
   Manifest malformed = decoded.value();
   // A plausible aligned PC past the issue still has to name the real ASYNC
   // drain in both executable images. Here it points to the next address setup.
-  malformed.sites.front().original_completion_wait += 4;
+  malformed.sites[first_transfer].original_completion_wait += 4;
   EXPECT_TRUE(validate_manifest(malformed).succeeded());
   util::StringDiagnostic image_error;
   EXPECT_TRUE(
@@ -212,11 +216,21 @@ TEST(ConSanInput, AsyncToLdsUsesVdstAndRequiresOriginalAsyncDrain) {
           .failed());
   EXPECT_EQ(image_error.message(), "LDS transfer completion does not map to the original drain");
   malformed = decoded.value();
-  malformed.sites.front().access = AccessKind::Read;
+  malformed.sites[first_transfer].access =
+      access == AccessKind::Read ? AccessKind::Write : AccessKind::Read;
   EXPECT_TRUE(validate_manifest(malformed).failed());
   malformed = decoded.value();
-  malformed.sites.front().original_completion_wait = malformed.barriers.front().original_wait;
+  malformed.sites[first_transfer].original_completion_wait =
+      malformed.barriers.front().original_wait;
   EXPECT_TRUE(validate_manifest(malformed).failed());
+}
+
+TEST(ConSanInput, AsyncToLdsUsesVdstAndRequiresOriginalAsyncDrain) {
+  check_async_transfer("async_to_lds_correct", 0, AccessOrigin::AsyncToLds, AccessKind::Write);
+}
+
+TEST(ConSanInput, AsyncFromLdsUsesVsrcAndRequiresOriginalAsyncDrain) {
+  check_async_transfer("async_from_lds_correct", 4, AccessOrigin::AsyncFromLds, AccessKind::Read);
 }
 
 TEST(ConSanInput, UniformStoreProofRequiresTwoLocalBroadcastsCoveringActiveLanes) {

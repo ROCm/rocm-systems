@@ -536,15 +536,16 @@ The original issuing block must drain VM to zero before other memory,
 synchronization or control flow. Disjoint transfers may share a drain.
 
 
-On gfx1250 wave32, `global_load_async_to_lds_b8/b32/b64/b128` with
-a zero encoded offset record an LDS Write at each active lane's explicit
-destination. An original `s_wait_asynccnt 0` must follow each transfer in
-the issuing block before further memory, synchronization or control flow.
-This profile does not infer non-aliasing between pending transfers.
-The unchanged guest wait completes the transfer. An independently
-qualified workgroup barrier supplies the cross-wave ordering evidence.
-Replay rejects a recorded range outside the dispatch's LDS allocation
-and marks coverage incomplete.
+On gfx1250 wave32, the B8, B32, B64 and B128 async global transfers
+with a zero encoded offset record one LDS range per active lane.
+`global_load_async_to_lds_*` records a Write at the LDS destination.
+`global_store_async_from_lds_*` records a Read at the LDS source.
+Both forms require an original `s_wait_asynccnt 0` in the issuing block
+before another memory operation, synchronization or control flow.
+An independently qualified workgroup barrier supplies the cross-wave
+ordering evidence. Two overlapping Read observations produce no
+conflict. Replay requires the full range to fit in the dispatch's LDS
+allocation and reports an invalid range as incomplete coverage.
 The saved site facts identify the original drain PC. Cross-wave ordering
 still requires a qualified workgroup barrier and the peer completion records.
 
