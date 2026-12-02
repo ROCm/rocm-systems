@@ -15,6 +15,14 @@
 
 struct ncclComm;
 
+// The DDA IPC clique size: the participant count the IPC path requires by
+// default, and the maximum it admits when RCCL_DDA_NRANKS_RELAX=1. Host-safe
+// mirror of the device-side constant (nccl_dda_detail::kDdaNranks, itself
+// dda::common::NRANKS in ipc_gpu_barrier.h) so host TUs and headers do not have
+// to include the device-detail header for the value. ipc_init.cu static_asserts
+// the two stay equal.
+inline constexpr int kDdaIpcNranks = 8;
+
 // True when RCCL_DDA_NRANKS_RELAX=1 (allow 2..8-rank DDA IPC AllReduce). Default 0.
 bool ncclDdaNranksRelaxEnabled();
 

@@ -60,6 +60,10 @@ bool IsZeroHandle(const hipIpcMemHandle_t& handle) {
 
 void* PeerMapping(int rank) { return reinterpret_cast<void*>(0xA0000 + 0x1000 * rank); }
 
+// A failing open may still write through its out parameter. Use a value no real
+// mapping could carry, so a slot left holding it is visible in closePeerMappings().
+void* const kFailedOpenPoison = reinterpret_cast<void*>(0xBAD0BAD0);
+
 class IpcMemHandlerMicrotest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -95,7 +99,12 @@ class IpcMemHandlerMicrotest : public ::testing::Test {
       }
       const int peer = RankOf(handle);
       opened_.push_back(peer);
-      if (peer == failOpenOf_) return hipErrorInvalidValue;
+      if (peer == failOpenOf_) {
+        // Write the out parameter before failing: the handler must reset the
+        // slot, or closePeerMappings() would mistake this poison for a mapping.
+        *devPtr = kFailedOpenPoison;
+        return hipErrorInvalidValue;
+      }
       *devPtr = PeerMapping(peer);
       return hipSuccess;
     };
@@ -199,6 +208,10 @@ TEST_F(IpcMemHandlerMicrotest, PartialOpenFailureLeavesOpenedPeersForClosePeerMa
   EXPECT_EQ(ClosedCount(PeerMapping(0)), 1u);
   EXPECT_EQ(ClosedCount(PeerMapping(2)), 1u);
   EXPECT_EQ(ClosedCount(kSelfPtr), 0u);
+  // The failed open wrote kFailedOpenPoison through its out parameter. The
+  // handler reset that slot, so closePeerMappings() never sees it; without the
+  // reset, closed_ would also hold the poison and this count would be 3.
+  EXPECT_EQ(ClosedCount(kFailedOpenPoison), 0u);
   EXPECT_EQ(closed_.size(), 2u);
 
   handler_.reset();

@@ -27,6 +27,11 @@ using nccl_dda_detail::DdaIpcBarrierState;
 using nccl_dda_detail::ddaMaxNBlocksForScratch;
 using nccl_dda_detail::kDdaNranks;
 
+// The host-safe kDdaIpcNranks in dda_all_reduce.h mirrors the device-side
+// clique size used throughout this file; keep the two from drifting.
+static_assert(kDdaIpcNranks == kDdaNranks,
+              "kDdaIpcNranks (dda_all_reduce.h) must equal the device-side DDA IPC clique size");
+
 // Relax the DDA IPC AllReduce eligibility beyond exactly kDdaNranks (8) ranks.
 // When 0 (default) the classic 8-rank-only gate is enforced: collective selection,
 // the 8-rank kernels' arithmetic and therefore results are unchanged from baseline.

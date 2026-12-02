@@ -547,6 +547,9 @@ TEST(DdaIpcMemHandlerMicrotest, PartialOpenFailureClosesMappingsOpenedBeforeTheF
   constexpr int nranks = 4;
   constexpr int selfRank = 0;
   void* const self = reinterpret_cast<void*>(0x1000);
+  // A failing open may still write through its out parameter; no real mapping
+  // can carry this value, so closePeerMappings() must never be handed it.
+  void* const failedOpenPoison = reinterpret_cast<void*>(0xBAD0BAD0);
   int openCalls = 0;
   int closeCalls = 0;
 
@@ -565,10 +568,11 @@ TEST(DdaIpcMemHandlerMicrotest, PartialOpenFailureClosesMappingsOpenedBeforeTheF
     std::memcpy(handle, &ptr, sizeof(ptr));
     return hipSuccess;
   });
-  ScopedHook openHandle(g_hipIpcOpenMemHandle, [&openCalls](void** ptr, hipIpcMemHandle_t handle, unsigned) {
+  ScopedHook openHandle(g_hipIpcOpenMemHandle, [&openCalls, failedOpenPoison](void** ptr, hipIpcMemHandle_t handle,
+                                                                              unsigned) {
     ++openCalls;
     if (openCalls == 2) {
-      *ptr = nullptr;
+      *ptr = failedOpenPoison;
       return hipErrorInvalidValue;
     }
     std::memcpy(ptr, &handle, sizeof(*ptr));
@@ -584,6 +588,10 @@ TEST(DdaIpcMemHandlerMicrotest, PartialOpenFailureClosesMappingsOpenedBeforeTheF
   EXPECT_EQ(ncclUnhandledCudaError, handler.exchangeMemPtrs());
   EXPECT_EQ(2, openCalls);
   EXPECT_EQ(0, closeCalls);
+  // The failed open wrote failedOpenPoison through its out parameter and the
+  // handler reset the slot, so closePeerMappings() closes only peer 1's real
+  // mapping. Without the reset the poisoned slot would be closed here too and
+  // closeCalls below would be 2.
   EXPECT_EQ(ncclSuccess, handler.closePeerMappings());
   EXPECT_EQ(1, closeCalls);
   EXPECT_EQ(ncclSuccess, handler.closePeerMappings());
