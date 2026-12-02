@@ -81,6 +81,12 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
     return -1;
 
   const int numChannels = std::max(1, std::min(8, num_channels));
+  // markSdmaDirty drops a queue past the mask, and a flush would not wait for it.
+  if (nRanks > NCCL_GIN_ANVIL_SDMA_DIRTY_BITS / numChannels) {
+    WARN("GIN anvil-sdma: %d ranks x %d channels exceed the %d-bit dirty mask", nRanks, numChannels,
+         NCCL_GIN_ANVIL_SDMA_DIRTY_BITS);
+    return -1;
+  }
 
   std::vector<gin_anvil_sdma_peer_t> peers(static_cast<size_t>(nRanks), gin_anvil_sdma_peer_t{-1, 0, 0});
   peers[static_cast<size_t>(myRank)] = gin_anvil_sdma_peer_t{my_device_id, 0, my_host_id};
