@@ -2279,33 +2279,40 @@ hsa_status_t GpuAgent::DmaCopyBatchFallback(
 
   switch (op.type) {
   case HSA_AMD_MEMORY_COPY_OP_LINEAR: {
-    // BlitDevToDev linear copy shader, one entry at a time. Covers both the
-    // multi-entry batch (hipMemcpyBatchAsync H2D/D2H) and the single scalar op.
-    // The 3-arg DmaCopy issues blits_[BlitDevToDev] synchronously; under SDMA=0
-    // this is the same shader the single-entry LINEAR path lands on, since
-    // DmaCopyOnEngine forces engine_offset = BlitDevToDev when SDMA is disabled
-    // (covering local H2D/D2H as well as peer entries the copy agent can map).
-    for (core::Signal* sig : dep_signals)
-      sig->WaitRelaxed(HSA_SIGNAL_CONDITION_EQ, 0, UINT64_MAX,
-                       HSA_WAIT_STATE_BLOCKED);
-    if (op.num_entries > 0) {
-      for (uint16_t d = 0; d < op.num_entries; ++d) {
-        hsa_status_t status =
-            DmaCopy(op.dst_list[d], op.src_list[d], op.size_list[d]);
-        // On error, leave the completion signal untouched and return, matching
-        // the normal DmaCopyBatch switch (callee resolves the signal only on
-        // success; the caller propagates the error). Decrementing here would
-        // signal completion for a copy that did not happen.
-        if (status != HSA_STATUS_SUCCESS) return status;
+    // BlitDevToDev linear copy shader. Under SDMA=0 this is the same shader the
+    // single-entry LINEAR path lands on (DmaCopyOnEngine forces engine_offset =
+    // BlitDevToDev when SDMA is disabled), covering the multi-entry batch
+    // (hipMemcpyBatchAsync H2D/D2H) and the single scalar op.
+    //
+    // Submit each entry asynchronously behind dep_signals rather than blocking
+    // the CPU on them and copying synchronously: the call returns before the
+    // copies complete - honouring the async-batch contract - and the blit
+    // decrements out_signal as each entry lands, with the proper release edge so
+    // a consumer waiting with scacquire observes the bytes. out_signal carries
+    // one decrement for the whole op, but each of the n async copies decrements
+    // it once, so pre-add (n - 1) to make the n decrements net to the single op
+    // completion.
+    auto& blit = blits_[BlitDevToDev];
+    const uint32_t n = (op.num_entries > 0) ? op.num_entries : 1u;
+    std::vector<core::Signal*> no_gang;
+    if (n > 1) out_signal.AddRelaxed(n - 1);
+    for (uint32_t d = 0; d < n; ++d) {
+      void* dst = (op.num_entries > 0) ? op.dst_list[d] : op.dst;
+      const void* src = (op.num_entries > 0) ? op.src_list[d] : op.src;
+      size_t sz = (op.num_entries > 0) ? op.size_list[d] : op.size;
+      hsa_status_t status =
+          blit->SubmitLinearCopyCommand(dst, src, sz, dep_signals, out_signal, no_gang);
+      if (status != HSA_STATUS_SUCCESS) {
+        // Entries 0..d-1 are in flight and will each decrement out_signal once;
+        // entries d..n-1 were never submitted. Give back the refcount for the
+        // unsubmitted entries so the shared completion signal is left exactly as
+        // the caller handed it in - matching the DmaCopyBatch error contract (a
+        // failed op counts for nothing). With the (n - 1) pre-add the d in-flight
+        // decrements net to (n - 1 - d), so subtract that back.
+        if (n - 1 > d) out_signal.SubRelaxed(n - 1 - d);
+        return status;
       }
-    } else {
-      hsa_status_t status = DmaCopy(op.dst, op.src, op.size);
-      if (status != HSA_STATUS_SUCCESS) return status;
     }
-    // Release edge so a consumer waiting on the completion signal with
-    // scacquire is guaranteed to observe the copied bytes (mirrors the
-    // synchronous copy-then-signal pattern in CpuAgent::DmaCopy).
-    out_signal.SubRelease(1);
     return HSA_STATUS_SUCCESS;
   }
   case HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST:
