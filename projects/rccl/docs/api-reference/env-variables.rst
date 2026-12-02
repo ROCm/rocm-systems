@@ -935,6 +935,18 @@ in the following table.
         | ``ncclConfig_t`` are rejected with ``ncclInvalidArgument`` at
         | communicator initialization.
 
+    * - | ``RCCL_P2P_SHIFT_SIZE``
+        | Controls how transfer parts are assigned to P2P channels for
+          communicators with more than two nodes. It does not affect channel
+          mapping on one or two nodes.
+      - | Integer shift (default: ``-1``, which selects bit reversal).
+        | A nonnegative shift must be less than ``log2(P2P channel count)``
+          and leave at least one distinct channel per part:
+          ``(P2P channel count >> shift) >= parts per peer``.
+        | Negative or invalid values fall back to ``-1``. For more than two
+          nodes, an in-range shift that leaves too few channels also logs
+          an informational message.
+
     * - | ``RCCL_BCM_LINKS_PATH``
         | Fallback directory for Broadcom PEX inter-switch link topology.
           When the ``switch_discovery`` kernel module's sysfs path

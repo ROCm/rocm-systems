@@ -12,6 +12,7 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/stats/compute_statistics.h"
 #include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
 #include "rocjitsu/vm/amdgpu/cluster_lds_multicast.h"
 #include "rocjitsu/vm/amdgpu/decoded_instruction_cache.h"
@@ -752,6 +753,11 @@ public:
   /// No normal wave/workgroup completion or plugin-completion callback is fired.
   void abort_dispatch(uint32_t dispatch_id);
 
+  /// @brief Bind statistics before execution begins with no owned memory instructions.
+  void set_statistics(const stats::ScopeHandle &scope);
+  /// @brief Settle memory instruction accounting after all producers are quiescent.
+  void finish_statistics();
+
   /// @brief Set the execution plugin group (shared ownership).
   /// @details Replacement refreshes resident waves' hot-hook subscriptions but
   /// does not replay dispatch callbacks or migrate or clear wave-local plugin
@@ -1157,10 +1163,12 @@ public:
         [&] { return defer_queue_exception(nullptr, queue_id, process_id, status); });
   }
 
-  bool has_active_wfs_for_process(uint32_t process_id) const {
+  bool has_active_wfs_for_process(uint32_t process_id,
+                                  std::optional<uint32_t> queue_id = std::nullopt) const {
     std::lock_guard<std::recursive_mutex> lock(wave_state_mutex_);
     for (const auto &w : wfs_) {
-      if (w && !w->is_halted() && w->process_id() == process_id) {
+      if (w && !w->is_halted() && w->process_id() == process_id &&
+          (!queue_id || w->queue_id() == *queue_id)) {
         return true;
       }
     }
@@ -1533,6 +1541,10 @@ public:
 
   /// @brief Number of physically stored lanes in each VGPR.
   uint32_t vgpr_storage_lane_count() const { return vgpr_storage_lane_count_; }
+  VgprStorage writable_vgpr_storage(const Wavefront &wf, uint32_t reg) {
+    return {reinterpret_cast<uint32_t *>(raw_vgpr_data(reg)), vgpr_storage_lane_count_,
+            wf.shared_vgprs().contains(reg)};
+  }
 
   /// @brief Raw typed view of a single VGPR as the file's @c simdojo::VectorReg.
   /// @details The abstract CU exposes the VGPR file only as a byte pointer
@@ -1758,6 +1770,7 @@ protected:
   /// @param wf The issuing wavefront.
   VmAccessOutcome route_memory_inst(std::unique_ptr<Instruction> &inst, Wavefront &wf,
                                     uint64_t deferred_gds_sources = 0);
+  void bind_memory_wait(MemoryWaitScoreboard &scoreboard, const Instruction &inst, Wavefront &wf);
   void track_memory_wait(Instruction &inst, Wavefront &wf, uint64_t *deferred_gds_sources);
   void lock_gds_sources(const Instruction &inst, Wavefront &wf, uint64_t sequence);
 
@@ -1978,6 +1991,7 @@ protected:
   ClusterLdsMulticastEngine *cluster_lds_multicast_engine_ = &default_cluster_lds_multicast_engine_;
   uint32_t next_lds_alloc_ = 0; ///< Next free LDS offset for per-WG allocation.
   std::unordered_set<uint64_t> lds_pinned_clusters_;
+  ComputeStatistics statistics_;
   ScalarMemPipeline scalar_mem_pipeline_;
   GlobalMemPipeline global_mem_pipeline_;
   LocalMemPipeline local_mem_pipeline_;
@@ -2565,8 +2579,18 @@ public:
 
   /// @brief Write a value to the VGPR file.
   void write_vgpr(uint32_t reg_idx, uint32_t lane, uint32_t val) override {
-    if (reg_idx < vgpr_file_.total_regs() && lane < Isa::WF_SIZE_MAX) {
-      vgpr_file_[reg_idx][lane] = val;
+    if (reg_idx >= vgpr_file_.total_regs() || lane >= Isa::WF_SIZE_MAX) {
+      return;
+    }
+    auto &reg = vgpr_file_[reg_idx];
+    reg[lane] = val;
+    if constexpr (Isa::WF_SIZE_MAX == 64) {
+      if (this->arch() == IsaFamily::Rdna1 || this->arch() == IsaFamily::Rdna2) {
+        const Wavefront *wf = vgpr_owner(reg_idx);
+        if (wf && wf->shared_vgprs().contains(reg_idx)) {
+          reg[lane ^ 32] = val;
+        }
+      }
     }
   }
 
