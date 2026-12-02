@@ -451,6 +451,31 @@ class PrefillReport(unittest.TestCase):
         for counter in LDS_COUNTERS:
             self.assertIsNone(trace[counter])
 
+    def test_text_reports_trace_rows_and_events_only_for_trace(self):
+        self.result['passed'] = False
+        trace = self.result['analysis']
+        trace['executions'][0].update(
+            expected_rows=5,
+            completed_rows=2,
+            entry_events=2,
+            exit_events=2,
+            integrity_events=3,
+        )
+        trace.update(
+            transport_complete=False,
+            expected_rows=13,
+            completed_rows=10,
+            entry_events=10,
+            exit_events=10,
+        )
+        text = report.render_report(report.build_report(self.result))
+        other_sections, trace_section = text.split('\nExecution trace controls\n')
+        self.assertIn('captured dispatches: 9', trace_section)
+        self.assertIn('Trace rows completed: 10 / 13 expected', trace_section)
+        self.assertIn('Trace events: 10 entry, 10 exit', trace_section)
+        self.assertNotIn('Trace rows completed:', other_sections)
+        self.assertNotIn('Trace events:', other_sections)
+
     def test_overlapping_loss_counters_are_not_added_together(self):
         analysis_result = report.build_report(self.result)['runs']['all_images'][
             'analysis'
@@ -640,6 +665,37 @@ class PrefillReport(unittest.TestCase):
                 report.render_report(generated),
             )
             self.assertIn('ConSan prefill report', completed.stdout)
+
+    def test_cli_reports_both_controls_from_parent_result(self):
+        del self.result['all_images_analysis']
+        del self.result['analysis']['target']
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            source = directory / 'result.json'
+            source.write_text(json.dumps(self.result))
+            completed = subprocess.run(
+                [sys.executable, str(Path(report.__file__)), '--result', str(source)],
+                capture_output=True,
+                text=True,
+                check=False,
+                env={'PATH': ''},
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            generated = json.loads((directory / 'coverage-report.json').read_text())
+            runs = generated['runs']
+            self.assertIsNone(runs['all_images'])
+            self.assertEqual(runs['trace']['captured_dispatches'], 9)
+            self.assertEqual(runs['pinned_lds']['captured_dispatches'], 6)
+            self.assertIn('Execution trace controls', completed.stdout)
+            self.assertIn('Pinned LDS control', completed.stdout)
+            self.assertIn(
+                'All-image automatic selection\nUnavailable', completed.stdout
+            )
+
+    def test_present_null_all_image_result_is_invalid(self):
+        self.result['all_images_analysis'] = None
+        with self.assertRaisesRegex(ValueError, 'invalid all-image analysis'):
+            report.build_report(self.result)
 
     def test_output_cannot_overwrite_result_source(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -527,29 +527,13 @@ def summarize(images, aggregate=None):
     return output
 
 
-def build_report(result):
-    """Validate owning evidence and keep independently executed runs separate."""
-    summaries = result.get('capture_summaries', {})
-    preparations = result.get('preparation_reports', {})
-    runs = {}
-    for name, source in (('trace', 'analysis'), ('pinned_lds', 'lds_analysis')):
-        analysis = result[source]
-        runs[name] = summarize(
-            [
-                image_report(
-                    analysis,
-                    preparations.get(name),
-                    analysis['original_sha256'],
-                    summaries.get(name),
-                )
-            ]
-        )
-    aggregate = result['all_images_analysis']
+def summarize_all_images(aggregate, capture_summaries):
+    require(isinstance(aggregate, dict), 'invalid all-image analysis')
     require(
         aggregate['scope'] == 'provided_application_images', 'invalid all-image scope'
     )
     static = {}
-    for summary in summaries.get('all_images', []):
+    for summary in capture_summaries:
         original = identity(summary['original_sha256'])
         require(original not in static, 'duplicate static capture image identity')
         static[original] = summary
@@ -593,7 +577,33 @@ def build_report(result):
         )
         images.append(reported)
     require(not static, 'static capture references an unknown application image')
-    runs['all_images'] = summarize(images, aggregate)
+    return summarize(images, aggregate)
+
+
+def build_report(result):
+    """Validate owning evidence and keep independently executed runs separate."""
+    summaries = result.get('capture_summaries', {})
+    preparations = result.get('preparation_reports', {})
+    runs = {}
+    for name, source in (('trace', 'analysis'), ('pinned_lds', 'lds_analysis')):
+        analysis = result[source]
+        runs[name] = summarize(
+            [
+                image_report(
+                    analysis,
+                    preparations.get(name),
+                    analysis['original_sha256'],
+                    summaries.get(name),
+                )
+            ]
+        )
+    runs['all_images'] = (
+        summarize_all_images(
+            result['all_images_analysis'], summaries.get('all_images', [])
+        )
+        if 'all_images_analysis' in result
+        else None
+    )
     return {
         'schema_version': 2,
         'source_test_passed': result.get('passed'),
@@ -616,7 +626,7 @@ def render_report(report):
     lines = [
         'ConSan prefill report',
         f"Source test passed: {display(report['source_test_passed'])}; fresh replay identical: {display(report['fresh_replay_identical'])}",
-        'The three application runs below are independent; do not add their coverage.',
+        'Application runs are independent. Keep coverage scoped to each run.',
         'Preparation exclusions retain native execution and are not compiler/process failures.',
         'No probes needed means the producer proved that this LDS profile has no applicable memory sites.',
         'Native dispatch counts are unknown; inventory entries do not prove execution.',
@@ -627,11 +637,13 @@ def render_report(report):
     ]
     for name, label in RUN_LABELS.items():
         run = report['runs'][name]
+        lines.extend(['', label])
+        if run is None:
+            lines.append('Unavailable (saved result lacks all-image analysis)')
+            continue
         analysis = run['analysis']
         lines.extend(
             [
-                '',
-                label,
                 f"Entry inventory: {run['entry_inventory_count']}; preparation requested: {display(run['preparation_requested_entries'])}; preparation excluded: {display(run['preparation_excluded_entries'])}; not requested: {display(run['entries_not_requested'])}",
                 f"Instrumented entries: {run['instrumented_entries']}; retained native: {run['retained_native_entries']}",
                 f"Preparation classification: no probes needed: {display(run['no_probes_needed_entries'])}; blocked: {display(run['blocked_entries'])}",
@@ -650,6 +662,13 @@ def render_report(report):
         if 'whole_application_coverage' in analysis:
             lines.append(
                 f"Whole-application coverage: {analysis['whole_application_coverage']}"
+            )
+        if analysis['scope'] == 'execution_trace':
+            lines.extend(
+                [
+                    f"Trace rows completed: {analysis['completed_rows']} / {analysis['expected_rows']} expected",
+                    f"Trace events: {analysis['entry_events']} entry, {analysis['exit_events']} exit",
+                ]
             )
         lines.extend(f'{field}: {display(analysis[field])}' for field in LDS_COUNTERS)
         lines.append(

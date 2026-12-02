@@ -1342,17 +1342,20 @@ not added as independent losses. No observed findings with incomplete coverage
 does not establish race freedom. LDS entry/exit callbacks are not counted from
 the access-site facts, which do not carry those boundary mappings.
 
-A saved `result.json` can be summarized without recompiling or executing the
-application, including results that predate the compact static-site metadata:
+The saved-result command reads the combined `result.json` from the fixture
+root. It requires both control analyses (`analysis` and `lds_analysis`).
+Older combined results without `all_images_analysis` still show both controls
+and mark the all-image run unavailable (`runs.all_images` is `null` in JSON).
 
 ```bash
 python emulation/rocjitsu/tests/patch/consan/consan_prefill_report.py \
   --result /path/to/toy-llama-run/result.json --output /path/to/report
 ```
 
-Unavailable preparation or static-site counts in older results are reported as
-unknown, rather than zero. This command formats saved analyzer output; it does
-not run the analyzer again or create new LDS observations.
+The command formats saved analyzer output without recompiling or running the
+application or analyzer. It reports unavailable preparation and static-site
+counts as unknown. The text report shows completed and expected trace rows
+alongside entry and exit event counts.
 
 The test uses the checkout's own build and pinned ROCm SDK, Python 3.12, and a
 separate environment with IREE compiler/runtime `3.13.0rc20261006`, NumPy, and
