@@ -95,7 +95,7 @@ endfunction()
 add_rr_host_api_test(test-range-replay-host-api ENVIRONMENT
                      "RR_API_PASSES=4;RR_API_EXPECT_PASSES=4")
 
-# The tool leaves host_replay unset: the body runs once and packet replay declines it.
+# The tool leaves host_replay unset: the body runs once and the range is not replayed.
 add_rr_host_api_test(test-range-replay-host-api-packet ENVIRONMENT
                      "RR_API_TOOL_MODE=packet;RR_API_PASSES=4;RR_API_EXPECT_PASSES=1")
 

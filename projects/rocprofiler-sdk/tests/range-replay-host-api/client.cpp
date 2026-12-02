@@ -28,8 +28,9 @@
  *
  * Environment:
  *   RR_API_TOOL_MODE   host (default): set host_replay at CONFIG and expect REPLAYED.
- *                      packet: leave host_replay unset and expect a decline -- the range spans two
- *                      queues and copies into device memory, so packet replay cannot re-execute it.
+ *                      packet: leave host_replay unset and expect one run that is not replayed.
+ *                      The range spans two queues and copies into device memory, and recorded
+ *                      packets are not re-submitted in any case.
  *   RR_API_PASSES      total passes including the application's own (default 4)
  *   RR_API_THROW_PASS  pass on which main.cpp's body throws (default -1, never): expect
  *                      BODY_EXCEPTION after that many replayed passes, each entered and exited
@@ -184,7 +185,7 @@ tool_fini(void*)
         if(status == static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED) ||
            status == static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_HOST_JMP_NOT_SET) ||
            status == static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_BODY_EXCEPTION))
-            fail("packet replay should decline this range for a packet-replay reason");
+            fail("a range without host_replay must close with a decline, not as a host range");
     }
     else if(g_throw_pass >= 0)
     {

@@ -1,14 +1,12 @@
 (range-replay-host)=
 # Host range replay
 
-Packet replay records the dispatch packets a range submits and re-submits them. That is cheap, but
-it only reproduces a range whose whole effect is those packets on one queue. A real time-stepping
-loop is not like that. Each step mixes kernels on several streams, device-to-device and host-device
-copies, memsets, graph launches, scratch allocations, and host computation whose results feed the
-next step's kernels. Packet replay declines such a range, and it has to: the recording does not
-contain the copies, the host computation, or the second stream.
+This line does not re-submit recorded packets. A real time-stepping loop mixes kernels on several
+streams, device-to-device and host-device copies, memsets, graph launches, scratch allocations, and
+host computation whose results feed the next step's kernels. Re-submitting dispatch packets cannot
+reproduce that.
 
-Host replay is the alternate path for those ranges. Nothing is recorded. The application's own code
+Host replay is the replay path. Nothing is recorded for re-submit. The application's own code
 between begin and end *is* the program, and each extra pass runs it again. The application either
 brackets that code with a macro and `rocprofiler_range_replay_end`, which jump back with
 `siglongjmp`, or passes it as a function to `rocprofiler_range_replay_host_run`, which calls it once
@@ -80,7 +78,7 @@ never a jump target.
 
 | Tool sets `host_replay` | Application | Result |
 |---|---|---|
-| no | any | packet replay |
+| no | any | one run, `PACKET_REPLAY_UNSUPPORTED` when the tool asked for more than one pass |
 | yes | armed the jump (the macro) | host replay |
 | yes | called `rocprofiler_range_replay_host_run` | host replay |
 | yes | called begin without arming the jump | declined, `HOST_JMP_NOT_SET` (the range runs once) |
@@ -148,7 +146,8 @@ Rules 4 to 7 do: GPU work submitted before the call must be complete, and all GP
 submits must be complete when it returns.
 
 The tool still chooses the replay. Without `host_replay` the body is called once, with pass 0, and
-its dispatches are recorded and packet-replayed as between begin and end.
+the range closes as it does between begin and end: `PACKET_REPLAY_UNSUPPORTED` when the tool asked
+for more than one pass.
 
 When the range cannot be opened, the body still runs once, so the application's work happens
 whether or not a tool replays it, and `host_run` returns the error begin would have returned:
@@ -300,10 +299,10 @@ rather than only around a submit, because the dispatches that must honor it are 
 ## Cost
 
 Per range, host replay pays one fence of every compute queue and one snapshot of all tracked device
-memory on every GPU agent (held in host memory until CLOSE). Per extra pass it pays one fence and one
-restore of that snapshot, plus a `memcpy` of each registered host region. The passes themselves run
-at the application's own speed. Size ranges so the snapshot is small relative to the range's
-runtime, just as for packet replay. See [Performance](range_replay_performance.md).
+memory on every GPU agent (held in pinned host memory until CLOSE). Per extra pass it pays one fence
+and one restore of that snapshot, plus a `memcpy` of each registered host region. The passes
+themselves run at the application's own speed. Size ranges so the snapshot is small relative to the
+range's runtime, just as for packet replay. See [Performance](range_replay_performance.md).
 
 ## Tests
 
@@ -315,14 +314,15 @@ runtime, just as for packet replay. See [Performance](range_replay_performance.m
   `ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS`. It also covers `host_run` with no context (the
   body runs once) and with a NULL body.
 - The `range_replay_host_run` suite in `range-replay-tests` needs no GPU. It tests `host_run`
-  against a tool registered with `rocprofiler_force_configure`: the pass sequence, packet mode,
-  nested entry points in the body, host-region restore, exceptions on the first and on a replayed
-  pass, and the C++ wrapper.
+  against a tool registered with `rocprofiler_force_configure`: the pass sequence, a tool that
+  leaves `host_replay` unset, nested entry points in the body, host-region restore, exceptions on
+  the first and on a replayed pass, and the C++ wrapper.
 - `tests/range-replay-host-api` is the `host_run` integration test. Each step runs kernels on two
   streams joined by events and a host computation that feeds the next step, through the C++
   wrapper. The application checks every pass and the final state bit for bit against a host
-  reference of one execution. Variants check that packet replay declines the range and that a body
-  that throws on pass 1 closes it with `BODY_EXCEPTION`.
+  reference of one execution. Variants check that a range runs once and is not replayed when the
+  tool leaves `host_replay` unset, and that a body that throws on pass 1 closes it with
+  `BODY_EXCEPTION`.
 - `tests/range-replay-host` is the integration test. A time-stepping solver runs inside one range.
   Each step does an FFT, a spectral filter, an inverse FFT, a 5-point stencil, Jacobi sweeps, a
   device-to-device copy, a memset, a device-to-host residual reduced on the host, and a
@@ -331,8 +331,8 @@ runtime, just as for packet replay. See [Performance](range_replay_performance.m
   open-ended pass count stopped by `replay_continue_cb`, and a local counter stop. The checks are
   that every pass ends with the same device checksum and host state and that registered host state
   was rewound. They also check the PASS order, a divergence count of 0, and the exact counter record
-  count. Two negative variants check that packet replay declines the same range and that an unarmed
-  application declines `HOST_JMP_NOT_SET`.
+  count. Two negative variants check that a tool which does not set `host_replay` does not replay
+  the range, and that an unarmed application declines `HOST_JMP_NOT_SET`.
 - `test-range-replay-host-fence-timeout`, in the same directory, sets
   `ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS=1000` and opens a range while a kernel on another
   stream spins on a flag in host memory. The range must decline with `CONCURRENT_DISPATCH` after

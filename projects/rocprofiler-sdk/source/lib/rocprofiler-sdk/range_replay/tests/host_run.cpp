@@ -124,7 +124,7 @@ tool_configured()
 }
 
 // Stands in for a kernel launch: a host range that dispatched nothing declines NO_DISPATCH after
-// pass 0. Counted dispatches are not recorded packets, so packet replay still sees none.
+// pass 0.
 void
 note_dispatch()
 {
@@ -202,7 +202,7 @@ TEST_F(range_replay_host_run, a_tool_that_opts_out_gets_one_call_and_a_close)
                   ROCPROFILER_RANGE_REPLAY_STATUS_NO_PASS_COUNT}));
 }
 
-TEST_F(range_replay_host_run, packet_replay_calls_the_body_once_and_lets_end_replay_it)
+TEST_F(range_replay_host_run, without_host_replay_the_body_runs_once_and_is_not_replayed)
 {
     g_plan   = {4, false};
     auto log = body_log_t{};
@@ -213,11 +213,10 @@ TEST_F(range_replay_host_run, packet_replay_calls_the_body_once_and_lets_end_rep
     EXPECT_EQ(log.host_mode, (std::vector<bool>{false}));
     EXPECT_EQ(g_observed.configs, 1);
     EXPECT_TRUE(g_observed.pass_enters.empty());
-    // Host replay would have replayed the counted dispatch; the packet executor sees no recorded
-    // packet.
+    // Host replay would have replayed the counted dispatch. Recorded packets are not re-submitted.
     EXPECT_EQ(g_observed.closes,
               (std::vector<rocprofiler_range_replay_status_t>{
-                  ROCPROFILER_RANGE_REPLAY_STATUS_NO_DISPATCH}));
+                  ROCPROFILER_RANGE_REPLAY_STATUS_PACKET_REPLAY_UNSUPPORTED}));
 }
 
 TEST_F(range_replay_host_run, a_stopped_context_runs_the_body_once_without_a_range)

@@ -110,9 +110,10 @@ call it. It returns after ``CLOSE``.
     });
 
 With ``host_replay`` set during ``CONFIG``, the SDK restores device memory and registered host memory
-before each extra call. Without it the body runs once and its dispatches are packet-replayed, as
-between begin and end. If the range cannot be opened, the body still runs once and the begin error
-is returned. ``begin``, ``end`` and ``host_run`` called from inside the body return
+before each extra call. Without it the body runs once and the range closes as between begin and
+end, with ``ROCPROFILER_RANGE_REPLAY_STATUS_PACKET_REPLAY_UNSUPPORTED`` when the tool asked for more
+than one pass. If the range cannot be opened, the body still runs once and the begin error is
+returned. ``begin``, ``end`` and ``host_run`` called from inside the body return
 ``ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT``. A body that throws closes the range with
 ``ROCPROFILER_RANGE_REPLAY_STATUS_BODY_EXCEPTION`` and the exception propagates. See
 :ref:`range-replay-host`.

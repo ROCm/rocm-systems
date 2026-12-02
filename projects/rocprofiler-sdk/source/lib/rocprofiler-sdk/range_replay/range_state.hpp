@@ -171,9 +171,9 @@ struct external_decline_t
 // Device state of one GPU agent captured when a host-replay range opens.
 struct host_agent_state_t
 {
-    hsa_agent_t                                       hsa_agent = {.handle = 0};
-    rocprofiler_agent_id_t                            agent_id  = {.handle = 0};
-    kernel_replay::memory_snapshot::device_snapshot_t snapshot  = {};
+    hsa_agent_t                                hsa_agent = {.handle = 0};
+    rocprofiler_agent_id_t                     agent_id  = {.handle = 0};
+    kernel_replay::memory_snapshot::snapshot_t snapshot  = {};
     // Base, size and lifetime of each entry allocation. Reusing a freed address is not unchanged.
     kernel_replay::memory_tracker::tracked_map_t tracked      = {};
     digest::region_digests_t                     exit_digests = {};
@@ -230,12 +230,14 @@ struct range_context_t
     hsa_agent_t            hsa_agent = {.handle = 0};
     rocprofiler_agent_id_t agent_id  = {.handle = 0};
 
-    kernel_replay::memory_snapshot::device_snapshot_t snapshot       = {};
-    bool                                              snapshot_taken = false;
-    // Base pointers of the tracked allocations the snapshot covers, sorted. Re-checked at close: a
-    // range that allocated or freed device memory while open has regions the snapshot cannot
-    // restore, so it is declined rather than replayed against partially-restored inputs.
-    std::vector<void*> snapshot_ptrs = {};
+    kernel_replay::memory_snapshot::snapshot_t snapshot       = {};
+    bool                                       snapshot_taken = false;
+    // The tracked allocations the snapshot covers: base pointer, size and lifetime. Re-checked at
+    // close: a range that allocated or freed device memory while open has regions the snapshot
+    // cannot restore, so it is declined rather than replayed against partially-restored inputs. A
+    // free followed by an allocation at the same address is a different allocation, so the pointer
+    // alone is not enough.
+    kernel_replay::memory_tracker::tracked_map_t snapshot_allocations = {};
 
     std::shared_ptr<external_decline_t> external = {};
 

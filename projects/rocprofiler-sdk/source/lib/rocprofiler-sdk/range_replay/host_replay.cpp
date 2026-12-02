@@ -193,7 +193,7 @@ state_digests(const host_range_state_t& host, std::vector<digest::region_digests
     for(const auto& agent : host.agents)
     {
         const auto snapshot = kernel_replay::memory_snapshot::snap(agent.hsa_agent);
-        if(!snapshot.ok) return false;
+        if(!snapshot.complete()) return false;
         out.emplace_back(snapshot_digests(snapshot));
     }
     auto regions = digest::region_digests_t{};
@@ -420,7 +420,7 @@ try
     {
         agent.tracked  = kernel_replay::memory_tracker::snap_allocation_identity(agent.hsa_agent);
         agent.snapshot = kernel_replay::memory_snapshot::snap(agent.hsa_agent);
-        if(!agent.snapshot.ok ||
+        if(!agent.snapshot.complete() ||
            !kernel_replay::memory_tracker::allocations_match(agent.hsa_agent, agent.tracked))
         {
             ROCP_WARNING << fmt::format(
@@ -432,7 +432,7 @@ try
             host.agents.clear();
             return;
         }
-        device_bytes += snapshot_bytes(agent.snapshot);
+        device_bytes += agent.snapshot.footprint_bytes();
     }
 
     auto host_bytes = size_t{0};
