@@ -8274,6 +8274,8 @@ TEST_F(GinMPIDeviceTests, RailConnection_Create) {
 }
 
 
+namespace {
+
 // Collective: uniformNodeLocalRanks() gives every rank the same verdict, so an
 // uneven placement (e.g. 2+1) skips on every node instead of leaving the
 // larger node blocked in createTestCommunicator().
@@ -8289,7 +8291,9 @@ std::string intraNodeSymReason() {
 // anvil-sdma needs no explicit check: anvilSingleNodeReason() (inside
 // ginProxyTestSkipReason()) skips it multi-node and crossNodeReason() skips it
 // single-node. Every check that reaches MPI returns the same verdict on all
-// ranks, so all ranks make the same collective calls in the same order.
+// ranks, so all ranks make the same collective calls in the same order. The one
+// local check, cuMemReason() inside ginProxyTestSkipReason(), is not collective:
+// it agrees across ranks only when every node has the same runtime and driver.
 std::string symmetricCollSkipReason(const char* kernel) {
   if (requestedGinType() == NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA)
     return std::string("Skipping symmetric ") + kernel + " for rocSHMEM-GDA";
@@ -8298,8 +8302,6 @@ std::string symmetricCollSkipReason(const char* kernel) {
   }
   return "";
 }
-
-namespace {
 
 // Element types for the symmetric RS tests. maxExactSum bounds every partial
 // sum so it stays an exactly representable integer (0 = no bound).
