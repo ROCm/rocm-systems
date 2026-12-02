@@ -18,6 +18,7 @@
 #include "ResourceGuards.hpp"
 #include "SymmetricMemPrereq.hpp"
 #include "TestChecks.hpp"
+#include "algorithms/gin/gin_all_reduce_policy.h"
 #include "comm.h"
 #include "gin/gin_anvil_reach.h"
 #include "graph/topo.h"
@@ -46,6 +47,7 @@
 #include <cstring>
 #include <hip/hip_runtime.h>
 #include <ios>
+#include <numeric>
 #include <string>
 #include <thread>
 #include <vector>
@@ -5580,11 +5582,19 @@ TEST_F(GinMPIDeviceTests, Allgather_SdmaInternal) {
 }
 #undef EXPECT_GIN_SDMA
 
-// >= 256 MiB of float (the GIN two-shot floor) and a multiple of 4 * lcm(1..8) = 3360,
-// so every rank count up to 8 gets a whole, 16-byte aligned slice.
+// 4 floats (16 bytes) times lcm(1..kGinAllReduceMaxRanks), so every rank count the GIN-SDMA
+// AllReduce accepts gets a whole, 16-byte aligned slice.
+constexpr size_t ginArTwoShotQuantum() {
+  size_t l = 1;
+  for (size_t n = 2; n <= static_cast<size_t>(kGinAllReduceMaxRanks); n++) l = std::lcm(l, n);
+  return 4 * l;
+}
+// The smallest such count at or above the GIN two-shot floor.
 constexpr size_t kGinArTwoShotCount =
-    ((size_t{256} << 20) / sizeof(float) + 3359) / 3360 * 3360;
-static_assert(kGinArTwoShotCount % 12 == 0, "count must split evenly over 2 and 3 ranks");
+    (kGinAllReduceGinTwoShotMinBytes / sizeof(float) + ginArTwoShotQuantum() - 1) / ginArTwoShotQuantum() *
+    ginArTwoShotQuantum();
+static_assert(kGinArTwoShotCount * sizeof(float) >= kGinAllReduceGinTwoShotMinBytes,
+              "count must reach the GIN two-shot floor");
 
 // Small integers, so every sum is exact; differs per run, rank and index.
 float ginArTwoShotFill(int run, int rank, size_t i) {
@@ -5592,54 +5602,98 @@ float ginArTwoShotFill(int run, int rank, size_t i) {
                   : static_cast<float>((rank + 1) * 11 + static_cast<int>((i * 3 + 1) % 65519));
 }
 
-// Called by members of `comm` only, so it uses plain gtest checks; the caller
-// votes on MPI_COMM_WORLD afterwards.
+// Called by members of `comm` only. Every failure is voted on `mpiComm` before an early return, so one
+// rank's failure cannot leave its peers in a window registration, the kernel or the next vote. Checks are
+// plain gtest EXPECTs; the caller votes on MPI_COMM_WORLD afterwards.
 void runGinSdmaTwoShotAllReduce(ncclComm_t comm, hipStream_t stream, MPI_Comm mpiComm) {
+  auto anyFailed = [&](bool localOk) { return !MPIHelpers::allRanksTrue(localOk, mpiComm); };
+
   int rank = -1, nRanks = -1;
-  ASSERT_EQ(ncclSuccess, ncclCommUserRank(comm, &rank));
-  ASSERT_EQ(ncclSuccess, ncclCommCount(comm, &nRanks));
+  const bool idOk =
+      ncclCommUserRank(comm, &rank) == ncclSuccess && ncclCommCount(comm, &nRanks) == ncclSuccess;
+  EXPECT_TRUE(idOk) << "ncclCommUserRank or ncclCommCount failed";
+  if (anyFailed(idOk)) return;
   SCOPED_TRACE(::testing::Message() << "nRanks=" << nRanks);
   const size_t count = kGinArTwoShotCount;
   const size_t bytes = count * sizeof(float);
 
+  // Each guard follows its acquisition, so a later failure still releases what came before it.
+  // Cleanup failures are test failures too.
   void* dSend = nullptr;
-  void* dRecv = nullptr;
-  ASSERT_EQ(ncclSuccess, ncclMemAlloc(&dSend, bytes));
-  ASSERT_EQ(ncclSuccess, ncclMemAlloc(&dRecv, bytes));
-  // Cleanup failures are test failures too; the caller's HasFailure() vote picks them up.
-  auto memCleanup = makeScopeGuard([&]() {
+  const ncclResult_t sendAlloc = ncclMemAlloc(&dSend, bytes);
+  EXPECT_EQ(ncclSuccess, sendAlloc);
+  if (sendAlloc != ncclSuccess) dSend = nullptr;
+  auto sendMemCleanup = makeScopeGuard([&]() {
     if (dSend) EXPECT_EQ(ncclSuccess, ncclMemFree(dSend));
+  });
+  void* dRecv = nullptr;
+  const ncclResult_t recvAlloc = ncclMemAlloc(&dRecv, bytes);
+  EXPECT_EQ(ncclSuccess, recvAlloc);
+  if (recvAlloc != ncclSuccess) dRecv = nullptr;
+  auto recvMemCleanup = makeScopeGuard([&]() {
     if (dRecv) EXPECT_EQ(ncclSuccess, ncclMemFree(dRecv));
   });
-  ncclWindow_t sendWin = nullptr, recvWin = nullptr;
-  ASSERT_EQ(ncclSuccess, ncclCommWindowRegister(comm, dSend, bytes, &sendWin, NCCL_WIN_COLL_SYMMETRIC));
-  ASSERT_EQ(ncclSuccess, ncclCommWindowRegister(comm, dRecv, bytes, &recvWin, NCCL_WIN_COLL_SYMMETRIC));
-  auto winCleanup = makeScopeGuard([&]() {
+  if (anyFailed(dSend != nullptr && dRecv != nullptr)) return;
+
+  // Registration is collective, so vote after each one before the next.
+  ncclWindow_t sendWin = nullptr;
+  const ncclResult_t sendReg = ncclCommWindowRegister(comm, dSend, bytes, &sendWin, NCCL_WIN_COLL_SYMMETRIC);
+  EXPECT_EQ(ncclSuccess, sendReg);
+  if (sendReg != ncclSuccess) sendWin = nullptr;
+  auto sendWinCleanup = makeScopeGuard([&]() {
     if (sendWin) EXPECT_EQ(ncclSuccess, ncclCommWindowDeregister(comm, sendWin));
+  });
+  if (anyFailed(sendReg == ncclSuccess)) return;
+  ncclWindow_t recvWin = nullptr;
+  const ncclResult_t recvReg = ncclCommWindowRegister(comm, dRecv, bytes, &recvWin, NCCL_WIN_COLL_SYMMETRIC);
+  EXPECT_EQ(ncclSuccess, recvReg);
+  if (recvReg != ncclSuccess) recvWin = nullptr;
+  auto recvWinCleanup = makeScopeGuard([&]() {
     if (recvWin) EXPECT_EQ(ncclSuccess, ncclCommWindowDeregister(comm, recvWin));
   });
+  if (anyFailed(recvReg == ncclSuccess)) return;
 
   int algo = -1, protocol = -1, maxChannels = -1;
-  ASSERT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllReduce, count, ncclFloat32, ncclSum, dSend,
-                                             dRecv, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+  const ncclResult_t infoRes = rcclGetCollImplInfo(comm, ncclFuncAllReduce, count, ncclFloat32, ncclSum, dSend,
+                                                   dRecv, /*graphCapturing=*/0, &algo, &protocol, &maxChannels);
+  EXPECT_EQ(ncclSuccess, infoRes);
   const char* algoName = nullptr;
-  rcclGetAlgoName(algo, &algoName);
-  ASSERT_EQ(static_cast<int>(RCCL_GIN_SDMA), algo) << "selected " << (algoName ? algoName : "?");
+  if (infoRes == ncclSuccess) EXPECT_EQ(ncclSuccess, rcclGetAlgoName(algo, &algoName));
+  EXPECT_EQ(static_cast<int>(RCCL_GIN_SDMA), algo) << "selected " << (algoName ? algoName : "?");
+  if (anyFailed(infoRes == ncclSuccess && algo == static_cast<int>(RCCL_GIN_SDMA))) return;
 
   std::vector<float> host(count);
   for (int run = 0; run < 2; run++) {
     SCOPED_TRACE(::testing::Message() << "run=" << run);
     for (size_t i = 0; i < count; i++) host[i] = ginArTwoShotFill(run, rank, i);
-    ASSERT_EQ(hipSuccess, hipMemcpy(dSend, host.data(), bytes, hipMemcpyHostToDevice));
     // All-ones bits are NaN, so an unwritten element never matches.
-    ASSERT_EQ(hipSuccess, hipMemset(dRecv, 0xFF, bytes));
-    MPI_Barrier(mpiComm);
+    const bool seeded = hipMemcpy(dSend, host.data(), bytes, hipMemcpyHostToDevice) == hipSuccess &&
+                        hipMemset(dRecv, 0xFF, bytes) == hipSuccess;
+    EXPECT_TRUE(seeded) << "seeding the send or recv buffer failed";
+    // The vote also orders every rank's seeding before any launch.
+    if (anyFailed(seeded)) return;
 
-    ASSERT_EQ(ncclSuccess, ncclAllReduce(dSend, dRecv, count, ncclFloat32, ncclSum, comm, stream));
+    const ncclResult_t launched = ncclAllReduce(dSend, dRecv, count, ncclFloat32, ncclSum, comm, stream);
+    EXPECT_EQ(ncclSuccess, launched);
     // No peer barrier before the readback: a put that lands after the kernel returns shows as NaN.
-    ASSERT_EQ(hipSuccess, syncStreamWithinTimeout(stream, /*seconds=*/120));
+    const hipError_t drain =
+        launched == ncclSuccess ? syncStreamWithinTimeout(stream, /*seconds=*/120) : hipSuccess;
+    EXPECT_EQ(hipSuccess, drain) << (drain == hipErrorNotReady ? "AllReduce did not finish within 120 s"
+                                                               : hipGetErrorString(drain));
+    // A kernel still running on any rank can write into every peer's windows, so all ranks leak their
+    // buffers and windows instead of freeing them under it.
+    if (anyFailed(drain != hipErrorNotReady)) {
+      recvWinCleanup.dismiss();
+      sendWinCleanup.dismiss();
+      recvMemCleanup.dismiss();
+      sendMemCleanup.dismiss();
+      return;
+    }
+    if (anyFailed(launched == ncclSuccess && drain == hipSuccess)) return;
 
-    ASSERT_EQ(hipSuccess, hipMemcpy(host.data(), dRecv, bytes, hipMemcpyDeviceToHost));
+    const bool readOk = hipMemcpy(host.data(), dRecv, bytes, hipMemcpyDeviceToHost) == hipSuccess;
+    EXPECT_TRUE(readOk) << "reading back the recv buffer failed";
+    if (anyFailed(readOk)) return;
     size_t mismatches = 0, firstBad = 0;
     float firstExpected = 0.0f;
     for (size_t i = 0; i < count; i++) {
@@ -5691,7 +5745,8 @@ TEST_F(GinMPIDeviceTests, AllReduce_SdmaGinTwoShot) {
     MPI_Comm_split(MPI_COMM_WORLD, member ? 0 : MPI_UNDEFINED, rank, &subMpi);
     if (member) {
       EXPECT_NE(nullptr, sub);
-      if (sub) runGinSdmaTwoShotAllReduce(sub, stream, subMpi);
+      // The helper votes on subMpi, so every member must enter it or none.
+      if (MPIHelpers::allRanksTrue(sub != nullptr, subMpi)) runGinSdmaTwoShotAllReduce(sub, stream, subMpi);
     }
     if (sub) EXPECT_EQ(ncclSuccess, ncclCommDestroy(sub));
     if (subMpi != MPI_COMM_NULL) MPI_Comm_free(&subMpi);
