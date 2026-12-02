@@ -3518,12 +3518,27 @@ hipError_t Graph::RunOneNode(Node node) {
       // assumption does not hold.  Always treat them as cross-stream deps.
       if (depNode->stream_id_ != node->stream_id_ ||
           depNode->GetType() == hipGraphNodeTypeGraph) {
-        // If there is no wait node on the stream, then assign one
-        if ((wait_order_[depNode->stream_id_] == nullptr) ||
-            // If another node executed on the same stream, then use the latest launch only,
-            // since the same stream has in-order run
-            (wait_order_[depNode->stream_id_]->launch_id_ < depNode->launch_id_)) {
-          wait_order_[depNode->stream_id_] = depNode;
+        // Keep one wait node per stream: the latest launch, since the stream runs in order.
+        // Every dependency edge holds one reference on the dependency's commands (retained
+        // in the edge loop below when the dependency was launched). Only the kept node is
+        // released after this node is enqueued, so the edge reference of a dependency that
+        // is dropped here must be released now, or its commands are never destroyed. This
+        // drops only the edge's reference: the queue holds its own until the command completes.
+        // Example: C (stream 1) depends on A (stream 0, launch 0) and B (stream 0, launch 1).
+        // C waits only on B; A's reference for the A->C edge is released here.
+        Node& kept = wait_order_[depNode->stream_id_];
+        if (kept == nullptr) {
+          kept = depNode;
+        } else {
+          // The older of the two is covered by the newer one on the same stream.
+          Node dropped = depNode;
+          if (kept->launch_id_ < depNode->launch_id_) {
+            dropped = kept;
+            kept = depNode;
+          }
+          for (auto command : dropped->GetCommands()) {
+            command->release();
+          }
         }
       } else {
         // Release nodes that were enqueued on the same stream, since they are not included in the
@@ -3617,7 +3632,17 @@ hipError_t Graph::RunOneNode(Node node) {
   }
   if (node->GetEdges().size() == 0) {
     // Add a leaf node into the list for a wait.
-    // Always use the last node, since it's the latest for the particular queue
+    // Always use the last node, since it's the latest for the particular queue.
+    // RunNodes() releases only the leaf stored last on each stream, so release the extra
+    // leaf reference of an earlier leaf on this stream before it is overwritten; the new
+    // leaf runs after it on the same stream, so waiting on the new leaf still covers it.
+    // The queue holds its own reference until the earlier leaf's commands complete.
+    // Example: leaves L1 then L2 on stream 0; L1's reference is released here, L2's later.
+    if (leafs_[node->stream_id_] != nullptr) {
+      for (auto command : leafs_[node->stream_id_]->GetCommands()) {
+        command->release();
+      }
+    }
     leafs_[node->stream_id_] = node;
     // An extra retain is needed for the leaves in order to be able to later enqueue a marker
     // on the app stream that has these commands in the waitlist.
