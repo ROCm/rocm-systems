@@ -803,18 +803,23 @@ TEST(RaceDetectorPluginTest, LdsWawOptionControlsOnlyLdsWriteWriteReports) {
       ASSERT_NO_FATAL_FAILURE(ds(1, 8, 7u));
       EXPECT_NE(report.find("write-after-read (WAR)"), std::string::npos) << report;
 
-      ASSERT_NO_FATAL_FAILURE(
-          execute_wait(*fixture.plugin_group_, *waves[0], legacy_wait_word(cu.arch(), 63, 0)));
-      ASSERT_NO_FATAL_FAILURE(ds(0, 12, std::nullopt));
-      ASSERT_EQ(report.find("RACE "), std::string::npos) << report;
+      // Issue the load and overwrite through the CU so its register scoreboard sees both.
+      const auto load = cdna4::build_ds(cdna4::kDsReadB32Ds, {.addr = 0, .vdst = 8});
+      const auto overwrite = cdna4::build_vop1(cdna4::kVMovB32Vop1, {.src0 = 128, .vdst = 8});
+      const std::array code{legacy_wait_word(cu.arch(), 63, 0), load[0], load[1], overwrite[0],
+                            S_ENDPGM};
       waves[0]->pc += 16;
-      ASSERT_NO_FATAL_FAILURE(record_register_probe(*fixture.plugin_group_, *waves[0]));
+      cu.write_vgpr(waves[0]->vgpr_alloc().base, 0, 12);
+      fixture.mem->load_image(reinterpret_cast<const uint8_t *>(code.data()), sizeof(code),
+                              waves[0]->pc);
+      fixture.mem->write32(waves[1]->pc, S_ENDPGM);
       const size_t previous = sink.str().size();
-      fixture.plugin_group_->onAmdgpuWriteVgprLanes(waves[0], waves[0]->vgpr_alloc().base + 8, 1,
-                                                    0xf);
+      fixture.run_until_idle();
+      ASSERT_TRUE(cu.is_idle());
       report = sink.str().substr(previous);
-      EXPECT_NE(report.find("type=VGPR"), std::string::npos) << report;
+      EXPECT_NE(report.find("type=VGPR access=write reg=8"), std::string::npos) << report;
       EXPECT_NE(report.find("write-after-write (WAW)"), std::string::npos) << report;
+      EXPECT_EQ(report.find("type=LDS"), std::string::npos) << report;
     }
   }
 }
