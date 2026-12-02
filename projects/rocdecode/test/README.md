@@ -92,8 +92,10 @@ Point the variable at your local stream collection, e.g. add to your shell profi
 export ROCDECODE_CONFORMANCE_DIR="$HOME/Movies/rocDecodeConformance"
 ```
 
-Codecs whose directory is missing are reported as `WARNING` and skipped, so the sweep
-still runs (and CTest still passes) without the full data set.
+The two tools treat a missing codec directory differently. `validate.sh` reports it as
+`WARNING` and carries on, so it still runs (and CTest still passes) without the full data
+set. `run_conformance_sweep.py` treats a requested codec with no corpus as a failure; use
+`--codecs` to run a deliberate subset.
 
 `validate.sh` only ever reads this directory. `run_conformance_sweep.py` can also populate
 it, but only when it is empty: a directory that already holds a corpus is used as it is and
@@ -138,10 +140,10 @@ an existing directory is treated.
 | `ROCDECODE_CONFORMANCE_DIR` | Corpus location. |
 | `ROCDECODE_CONFORMANCE_REQUIRED` | Fail instead of skipping when there is no corpus. |
 
-With no corpus the sweep prints a skip banner and exits `0`, so a green run has not
-necessarily decoded anything. CI sets `ROCDECODE_CONFORMANCE_REQUIRED` everywhere except
-pull requests from forks, where no credentials are issued, so there an unreachable corpus
-fails the job instead.
+An unreachable corpus fails the sweep wherever `ROCDECODE_CONFORMANCE_REQUIRED` is set, and
+CI sets it for every run except pull requests from forks. Without it — fork PRs, and local
+runs — the sweep prints a skip banner and exits `0` instead, so a green run has not
+necessarily decoded anything.
 
 ### Reading the results
 

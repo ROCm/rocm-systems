@@ -322,7 +322,7 @@ if failNum > 0 or teardownNum > 0 or unfinishedNum > 0:
 # this codec. Report it as a skip rather than claiming a pass for work not done.
 if skipNum == streamListSize:
     print("\n" + testLabel + " SKIPPED: no stream in this set is supported by this GPU")
-    sys.exit(0)
+    sys.exit(UNSUPPORTED_CODEC_EXIT_CODE)
 
 if skipNum > 0:
     print("\n" + testLabel + " PASSED on " + str(passNum) + " stream(s), "

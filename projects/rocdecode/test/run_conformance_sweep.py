@@ -11,7 +11,7 @@ per-codec exit codes into a single verdict.
 
 Without a corpus the sweep skips and exits 0, unless
 ROCDECODE_CONFORMANCE_REQUIRED is set, in which case it fails. CI sets it for
-everything except pull requests from forks, which are issued no credentials.
+everything except pull requests from forks, which cannot fetch the corpus.
 
 Environment variables:
   ROCM_PATH                        ROCm install prefix override.
@@ -66,6 +66,13 @@ CODEC_DIR_PREFIXES = {
 
 SKIP_BANNER = "SKIPPING rocDecode conformance"
 
+# The corpus archive nests two levels: the container, then one zip per codec.
+MAX_NESTED_ZIP_PASSES = 2
+
+# run_rocDecode_Conformance.py exits with this when every stream in the set was
+# skipped because this GPU cannot decode the codec.
+UNSUPPORTED_CODEC_EXIT_CODE = 77
+
 
 class CorpusUnavailable(Exception):
     """The corpus cannot be reached for a reason that should skip, not fail.
@@ -97,7 +104,7 @@ AUTH_ERROR_CODES = frozenset(
 )
 
 
-def auth_failure(exc) -> bool:
+def auth_failure(exc: "ClientError") -> bool:
     """Whether this ClientError is a credentials problem rather than a fault."""
     metadata = exc.response.get("ResponseMetadata", {})
     if metadata.get("HTTPStatusCode") in (401, 403):
@@ -111,7 +118,7 @@ class Verdict(str, Enum):
     PASSED = "PASSED"
     FAILED = "FAILED"
     # This GPU cannot decode the codec at all, so nothing was compared.
-    SKIPPED = "SKIPPED"
+    NOT_SUPPORTED = "NOT SUPPORTED"
     # The codec was requested but its streams were not in the corpus.
     MISSING = "MISSING"
 
@@ -157,18 +164,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--bucket",
         default=os.getenv("ROCDECODE_CONFORMANCE_BUCKET", DEFAULT_BUCKET),
-        help=argparse.SUPPRESS,
+        help="Bucket to fetch the corpus from, overriding "
+        "ROCDECODE_CONFORMANCE_BUCKET.",
     )
-    # Comma-separated archive names making up the corpus.
     parser.add_argument(
         "--keys",
         default=os.getenv("ROCDECODE_CONFORMANCE_KEYS", ",".join(DEFAULT_KEYS)),
-        help=argparse.SUPPRESS,
+        help="Comma-separated archive names making up the corpus, overriding "
+        "ROCDECODE_CONFORMANCE_KEYS.",
     )
     parser.add_argument(
         "--region",
         default=os.getenv("AWS_DEFAULT_REGION", DEFAULT_REGION),
-        help=argparse.SUPPRESS,
+        help="Region the corpus is in, overriding AWS_DEFAULT_REGION.",
     )
     return parser.parse_args()
 
@@ -255,10 +263,8 @@ def scan_codec_dirs(root: Path) -> Dict[str, Path]:
 def find_codec_dirs(root: Path) -> Dict[str, Path]:
     """Return {codec: folder}, looking in root and one level below it.
 
-    Both levels are searched, and merged, because the codecs do not all arrive
-    the same way: the zips may or may not carry their own wrapper directory, and
-    HEVC comes from a separate archive from the rest, so it can land at a
-    different depth than the codecs it sits beside.
+    The codec folders sit side by side, either directly in root or one directory
+    below it. Both depths are searched so either is found.
     """
     found = scan_codec_dirs(root)
     if root.is_dir():
@@ -312,8 +318,8 @@ def make_client(region: str, bucket: str):
             logging.info(f"++ corpus is in {actual}, not {region}; reconnecting")
             return boto3.client("s3", region_name=actual)
         # head_bucket also fails when the caller may read the object but not the
-        # itself, which is a legitimate least-privilege policy. Carry on and
-        # let the fetch report any real problem.
+        # bucket itself, which is a legitimate least-privilege policy. Carry on
+        # and let the fetch report any real problem.
         code = exc.response.get("Error", {}).get("Code")
         logging.info(f"++ head_bucket failed ({code}); continuing")
         return client
@@ -346,10 +352,10 @@ def extract_nested_zips(root: Path) -> None:
     so what remains is the folder layout the sweep expects and the corpus is not
     left holding a second, compressed copy of itself.
 
-    Looping rather than making a single pass costs four lines and means a future
-    archive that nests one level deeper does not quietly yield an empty corpus.
+    Looped rather than a single pass so that an archive nested more deeply does
+    not quietly yield an empty corpus.
     """
-    for _ in range(8):
+    for _ in range(MAX_NESTED_ZIP_PASSES):
         archives = sorted(root.rglob("*.zip"))
         if not archives:
             return
@@ -358,8 +364,8 @@ def extract_nested_zips(root: Path) -> None:
             extract_zip(archive_path, archive_path.parent)
             archive_path.unlink()
     raise RuntimeError(
-        f"Still finding nested zips under {root} after 8 extraction passes; "
-        "the archive layout is not what this script expects."
+        f"Still finding nested zips under {root} after {MAX_NESTED_ZIP_PASSES} "
+        "extraction passes; the archive layout is not what this script expects."
     )
 
 
@@ -529,12 +535,6 @@ def build_videodecode(env: Dict[str, str], rocm_path: Path, build_dir: Path) -> 
     return exe
 
 
-# A codec the GPU cannot decode exits 0 just like a pass, so the verdict line is
-# the only thing that tells them apart.
-def child_skip_verdict(codec: str) -> str:
-    return f"Conformance test for {codec} SKIPPED"
-
-
 def run_codec(
     env: Dict[str, str],
     conformance_script: Path,
@@ -543,7 +543,7 @@ def run_codec(
     videodecode_exe: Path,
     results_dir: Path,
     gpu_device_id: int,
-) -> str:
+) -> Verdict:
     """Run one codec's sweep and return its Verdict.
 
     Each codec gets its own results directory. Without that they share one
@@ -571,7 +571,6 @@ def run_codec(
     logging.info(f"++ Exec $ {shlex.join(cmd)}")
     # stderr is folded into stdout so a traceback from the child is printed rather
     # than swallowed, and so the whole transcript is echoed in order.
-    saw_skip = False
     process = subprocess.Popen(
         cmd,
         env=env,
@@ -580,17 +579,14 @@ def run_codec(
         universal_newlines=True,
         bufsize=1,
     )
-    skip_verdict = child_skip_verdict(codec)
     with process.stdout:
         for line in process.stdout:
             print(line, end="", flush=True)
-            if skip_verdict in line:
-                saw_skip = True
     returncode = process.wait()
 
-    if returncode != 0:
-        return Verdict.FAILED
-    return Verdict.SKIPPED if saw_skip else Verdict.PASSED
+    if returncode == UNSUPPORTED_CODEC_EXIT_CODE:
+        return Verdict.NOT_SUPPORTED
+    return Verdict.FAILED if returncode != 0 else Verdict.PASSED
 
 
 def report(results: Dict[str, Verdict]) -> None:
@@ -666,7 +662,7 @@ def main() -> int:
         )
     logging.info(f"++ Using videodecode binary {videodecode_exe}")
 
-    results: Dict[str, str] = {}
+    results: Dict[str, Verdict] = {}
     for codec in requested:
         codec_dir = available.get(codec)
         if codec_dir is None:
@@ -694,8 +690,8 @@ def main() -> int:
 
     report(results)
 
-    # SKIPPED is a GPU that cannot handle the codec, which is not this build's
-    # fault. MISSING is a corpus that should have been there and was not.
+    # NOT_SUPPORTED is a GPU that cannot decode the codec. MISSING is a corpus
+    # that should have been there and was not.
     return (
         1
         if any(s in (Verdict.FAILED, Verdict.MISSING) for s in results.values())

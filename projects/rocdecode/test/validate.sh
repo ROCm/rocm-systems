@@ -330,22 +330,19 @@ if [[ $SKIP_CONFORMANCE -eq 0 ]]; then
       OUT="$RESULTS_DIR/conformance_${TAG}_output.txt"
       # Each codec and memory type gets its own results directory; sharing one
       # makes the tallies run together.
-      if "$PY" run_rocDecode_Conformance.py \
-           --rocDecode_directory "$SCRIPT_DIR/.." \
-           --files_directory "$DIR" \
-           --results_directory "$RESULTS_DIR/$TAG" \
-           ${MEM_ARGS[@]+"${MEM_ARGS[@]}"} \
-           2>&1 | tee "$OUT"; then
-        # Exit 0 is either a pass or a set this GPU cannot decode at all; the
-        # script distinguishes the two only in its verdict line.
-        if grep -q "SKIPPED: no stream in this set" "$OUT"; then
-          RESULTS["$PHASE"]="SKIPPED"
-        else
-          RESULTS["$PHASE"]="PASSED"
-        fi
-      else
-        RESULTS["$PHASE"]="FAILED"
-      fi
+      "$PY" run_rocDecode_Conformance.py \
+        --rocDecode_directory "$SCRIPT_DIR/.." \
+        --files_directory "$DIR" \
+        --results_directory "$RESULTS_DIR/$TAG" \
+        ${MEM_ARGS[@]+"${MEM_ARGS[@]}"} \
+        2>&1 | tee "$OUT"
+      # PIPESTATUS[0] is the script's own status, not tee's. 77 means this GPU
+      # cannot decode the codec at all.
+      case "${PIPESTATUS[0]}" in
+        0)  RESULTS["$PHASE"]="PASSED" ;;
+        77) RESULTS["$PHASE"]="SKIPPED" ;;
+        *)  RESULTS["$PHASE"]="FAILED" ;;
+      esac
     done
   done
   popd > /dev/null
