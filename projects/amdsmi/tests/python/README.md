@@ -295,38 +295,22 @@ sequenceDiagram
 
 ## Tests that write CPU state
 
-Functional or CLI test classes that reference a CPU setter (`amdsmi_set_cpu_*`,
-`amdsmi_cpu_apb_*`) must leave the CPU as they found it:
+A functional or CLI test class that calls a CPU setter (`amdsmi_set_cpu_*`,
+`amdsmi_cpu_apb_*`) must call `self.common.save_cpu_state(self)` in `setUp`, after
+the library is initialized, and `self.common.restore_cpu_state()` in `tearDown`,
+before `amdsmi_shut_down()`. `unit/system/test_cpu_state_restore_guard.py` enforces
+this. CLI classes initialize the library only in `setUpClass`, so one that writes
+CPU state must also initialize it in `setUp`.
 
-- call `self.common.save_cpu_state(self)` in `setUp`, after the library is
-  initialized;
-- call `self.common.restore_cpu_state()` in `tearDown`, before `amdsmi_shut_down()`.
+The restored settings are `CPU_STATE_ENTRIES` in `common/common.py`. A setting
+that does not return to its saved value fails the test with a `RESTORE FAILED`
+line. When a test starts writing a setting that has a getter, add an entry.
 
-CLI test classes initialize the library only in `setUpClass`, so a CLI class that
-writes CPU state must initialize it in `setUp` for the hooks to save anything.
-
-The saved settings are listed in `CPU_STATE_ENTRIES` in `common/common.py`. On
-restore each one is re-read; if it changed, the saved value is written and read
-back, in table order. A setting that does not return to its saved value fails the
-test with one `RESTORE FAILED` line per setting. The failure is raised by a cleanup
-that `save_cpu_state()` registers and that runs after `tearDown`. A
-setting that cannot be read before the test is logged and not restored. When a
-test starts writing a CPU setting that has a getter but no entry, add a
-`CpuStateEntry`.
-
-Not restored:
-
-- DF P-state range, GMI3 and xGMI link width, PCIe link rate and APB: amd-smi has
-  no getter for them.
-- Power-efficiency mode on CPUs other than family 1Ah model 50h-5Fh, where reading
-  it back is not reliable.
-- Socket boost limit: it has no getter, so only each core's boost limit is
-  restored. On multi-socket hosts, cores on sockets other than socket 0 depend on
-  a library fix for CPU core routing.
-
-`unit/system/test_cpu_state_restore_guard.py` fails when a class that references a
-CPU setter is missing either call. It reads source only; its docstring lists what
-it cannot see (for example `amd-smi set` run as a subprocess).
+Not restored: settings without a getter (socket boost limit, DF P-state range,
+GMI3 and xGMI link width, PCIe link rate, APB), LCLK DPM levels on NBIOs other
+than 0, and power-efficiency mode outside family 1Ah model 50h-5Fh. On
+multi-socket hosts, core boost limits on sockets other than 0 need the library
+fix for CPU core routing.
 
 ---
 
