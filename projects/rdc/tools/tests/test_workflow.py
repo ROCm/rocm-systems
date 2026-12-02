@@ -60,6 +60,21 @@ def test_the_target_is_checked_out_only_from_fixed_refs():
             assert "steps." not in str(step.get("with", {}).get("ref", "")), job
 
 
+def test_the_publish_job_keeps_no_token_in_its_checkouts():
+    for step in JOBS["publish"]["steps"]:
+        if step.get("uses", "").startswith("actions/checkout@"):
+            assert step["with"].get("persist-credentials") is False, step.get("name")
+
+
+def test_publish_runs_git_without_the_github_tokens(monkeypatch):
+    from dme_sync import publish
+
+    monkeypatch.setenv("GH_TOKEN", "x")
+    monkeypatch.setenv("GITHUB_TOKEN", "y")
+    env = publish.git_env({"GIT_AUTHOR_NAME": "a"})
+    assert "GH_TOKEN" not in env and "GITHUB_TOKEN" not in env and env["GIT_AUTHOR_NAME"] == "a"
+
+
 def test_secret_use():
     for banned in ("secrets: inherit", "toJSON(secrets)", "secrets["):
         assert banned not in TEXT
@@ -230,10 +245,11 @@ def test_the_conditions_that_decide_what_gets_published():
     delete = [
         s
         for s in JOBS["publish"]["steps"]
-        if s.get("name") == "Delete the branch if no PR was opened"
+        if s.get("name") == "Delete the branch if no PR stays open"
     ]
     assert [s["if"] for s in delete] == [
-        "failure() && steps.push.outcome == 'success' && steps.pr.outputs.number == ''"
+        "failure() && steps.push.outcome == 'success'"
+        " && (steps.pr.outputs.number == '' || steps.check_pr.outputs.closed == 'true')"
     ]
 
 
@@ -265,6 +281,7 @@ def test_every_step_output_the_workflow_reads_is_one_the_tools_write():
         "plan": set(c._OUTPUT_RES),
         "run": set(c._OUTPUT_RES),
         "prep": set(c._OUTPUT_RES),
+        "check_pr": set(c._OUTPUT_RES),
         "pr": {"number"},
         "app": {"token"},
     }

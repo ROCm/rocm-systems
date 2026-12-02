@@ -378,6 +378,7 @@ def cmd_assert_pr(args) -> int:
         publish.gh_post(
             f"repos/{repo}/pulls/{args.number}", {"state": "closed", "body": body}, method="PATCH"
         )
+        c.emit("closed", "true")
         raise c.StepError("the opened PR is not what was published: " + ", ".join(problems))
     publish.gh_post(f"repos/{repo}/issues/{args.number}/labels", {"labels": ["rdc", plan.LABEL]})
     issue = plan.tracking_issue(repo, args.base)
