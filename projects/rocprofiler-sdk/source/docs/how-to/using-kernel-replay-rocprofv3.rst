@@ -184,7 +184,20 @@ launches two kernels on one million elements.
    #include <hip/hip_runtime.h>
 
    #include <cstdio>
+   #include <cstdlib>
    #include <vector>
+
+   // Stop with a message if a HIP call fails.
+   #define HIP_CHECK(call)                                                        \
+       do                                                                         \
+       {                                                                          \
+           hipError_t err = (call);                                               \
+           if(err != hipSuccess)                                                  \
+           {                                                                      \
+               fprintf(stderr, "%s failed: %s\n", #call, hipGetErrorString(err)); \
+               exit(1);                                                           \
+           }                                                                      \
+       } while(0)
 
    // c = a + b
    __global__ void
@@ -212,22 +225,22 @@ launches two kernels on one million elements.
        std::vector<float> host_x(n, 1.0f), host_y(n, 2.0f);
        float *            x = nullptr, *y = nullptr, *z = nullptr;
 
-       hipMalloc(&x, bytes);
-       hipMalloc(&y, bytes);
-       hipMalloc(&z, bytes);
-       hipMemcpy(x, host_x.data(), bytes, hipMemcpyHostToDevice);
-       hipMemcpy(y, host_y.data(), bytes, hipMemcpyHostToDevice);
+       HIP_CHECK(hipMalloc(&x, bytes));
+       HIP_CHECK(hipMalloc(&y, bytes));
+       HIP_CHECK(hipMalloc(&z, bytes));
+       HIP_CHECK(hipMemcpy(x, host_x.data(), bytes, hipMemcpyHostToDevice));
+       HIP_CHECK(hipMemcpy(y, host_y.data(), bytes, hipMemcpyHostToDevice));
 
        vecAdd<<<1024, 1024>>>(x, y, z, n);  // z = x + y
        saxpy<<<512, 512>>>(2.0f, x, y, n);  // y = 2 * x + y
-       hipDeviceSynchronize();
+       HIP_CHECK(hipDeviceSynchronize());
 
-       hipMemcpy(host_y.data(), y, bytes, hipMemcpyDeviceToHost);
+       HIP_CHECK(hipMemcpy(host_y.data(), y, bytes, hipMemcpyDeviceToHost));
        printf("y[0] = %.1f (expected 4.0)\n", host_y[0]);
 
-       hipFree(x);
-       hipFree(y);
-       hipFree(z);
+       HIP_CHECK(hipFree(x));
+       HIP_CHECK(hipFree(y));
+       HIP_CHECK(hipFree(z));
        return 0;
    }
 
