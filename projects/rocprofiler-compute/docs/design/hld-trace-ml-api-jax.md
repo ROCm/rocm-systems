@@ -265,8 +265,8 @@ Limitations:
   requires the same kernel-name set on each matched marker, so those
   extra first-pass kernels cause a pass-marker mismatch. Non-deterministic
   workloads can disagree the same way.
-- AOT `jit(f).lower(...).compile()` is `jax._src.stages.Compiled`, not a
-  `PjitFunction`. That call is not wrapped.
+- Ahead-of-time (AOT) compilation is `jit(f).lower(...).compile()`. The
+  result is not a `PjitFunction`. Such calls are not wrapped.
 - Host callbacks, HIP-graph (command buffer) launches, and multi-process
   `jax.distributed` (one `GUID` per process) are out of scope.
 - Integration tests do not assert `jax.pmap` / `jax.shard_map` markers. Those calls
