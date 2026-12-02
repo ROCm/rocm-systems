@@ -4,7 +4,9 @@
  */
 
 #include "hipfile-test.h"
+#include "mbuffer.h"
 #include "mconfiguration.h"
+#include "mfile.h"
 #include "mstats.h"
 #include "stats.h"
 #include "msys.h"
@@ -12,8 +14,11 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstdint>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <limits>
+#include <memory>
 #include <new>
 #include <ostream>
 #include <sstream>
@@ -537,6 +542,27 @@ TEST_F(HipFileStats, CompleteClosesWindowBeforeDestructor)
     }
     // Dtor must not reopen or double-close the window.
     EXPECT_EQ(0u, activeCount(stats.busyByType(IoType::Read)));
+}
+
+// An IO whose memory address is above INTPTR_MAX is counted as aligned when
+// the address is aligned
+TEST_F(HipFileStats, IoTrackerCountsAlignedIoAboveIntptrMax)
+{
+    constexpr uint32_t align{4096};
+    const uintptr_t    io_addr{static_cast<uintptr_t>(std::numeric_limits<intptr_t>::max()) + 1};
+
+    StrictMock<MStatsCollection> mstats{};
+    auto                         mfile{std::make_shared<StrictMock<MFile>>()};
+    auto                         mbuffer{std::make_shared<StrictMock<MBuffer>>()};
+
+    EXPECT_CALL(*mbuffer, getGpuId).WillOnce(testing::Return(0));
+    EXPECT_CALL(*mbuffer, getBuffer).WillOnce(testing::Return(reinterpret_cast<void *>(io_addr - align)));
+    EXPECT_CALL(*mfile, dioOffsetAlign).WillOnce(testing::Return(align));
+    EXPECT_CALL(*mfile, dioMemAlign).WillOnce(testing::Return(align));
+    EXPECT_CALL(mstats, addIo(IoType::Read, StatsBackend::Fallback, align, testing::_, true, 0));
+
+    StatsIoTracker tracker{IoType::Read, StatsBackend::Fallback, mfile, mbuffer, align, 0, align};
+    tracker.complete(align);
 }
 
 // The lock-free transition path must be race-free and leave the window balanced
