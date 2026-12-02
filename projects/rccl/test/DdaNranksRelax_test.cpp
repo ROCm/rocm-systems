@@ -151,9 +151,9 @@ TEST_F(DdaNranksRelaxTest, DispatchRejectsLowRankWhenRelaxOff)
 // NCCL_NO_CACHE is parsed once, so the relaxed value has to be set before any
 // param read: run in a fresh re-exec'd process with the env pre-set. This proves
 // the eligibility gate opens for every single-node count in [2, kDdaNranks] (and
-// still rejects counts outside that range) when the operator opts in. No
-// test_runner config sets RCCL_DDA_NRANKS_RELAX as an environment variable yet,
-// so this in-process test is what actually covers the relaxed dispatch today.
+// still rejects counts outside that range) when the operator opts in. The
+// dda_nranks_relax_4rank test_runner suites exercise a single 4-rank count on
+// hardware; this test covers the whole range without needing GPUs.
 TEST(DdaNranksRelaxIsolatedTest, RelaxedPathAdmitsTwoThroughEightRanks)
 {
     RUN_ISOLATED_TEST_WITH_ENV(
@@ -179,7 +179,7 @@ TEST(DdaNranksRelaxIsolatedTest, RelaxedPathAdmitsTwoThroughEightRanks)
 
             // AllGather, ReduceScatter and AllToAll are also relaxed by this
             // branch (DdaNranksRelaxCollectives_test.cpp verifies that
-            // directly for all four counts); the 8-rank-only invariant that
+            // directly across the relaxed rank counts); the 8-rank-only invariant that
             // held for them on the AllReduce-only PR does not apply here.
 
             // Counts outside [2, kDdaNranks] stay ineligible.

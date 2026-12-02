@@ -64,7 +64,8 @@ extern std::function<bool(ncclComm*, const void*, void*, size_t, ncclDataType_t)
 #endif
 extern std::function<bool(const struct ncclComm*, size_t, ncclDataType_t, bool, bool)> g_allReduceShouldTakeDdaPath;
 
-// RCCL_DDA_NRANKS_RELAX as seen by rcclSelectAllGather / rcclSelectReduceScatter.
+// RCCL_DDA_NRANKS_RELAX as seen by rcclSelectAllGather / rcclSelectReduceScatter /
+// rcclSelectAlltoAll.
 // False (the default) is the stock 8-rank DDA floor.
 extern bool g_ddaNranksRelaxEnabled;
 

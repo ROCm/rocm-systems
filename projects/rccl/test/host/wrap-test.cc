@@ -13798,8 +13798,8 @@ TEST(WrapMicrotestIsolated, InfoMacroSweep_CtaDirectCallSiteForcedOpenByNegative
 //
 // All three selectors pick their DDA floor with ncclDdaIpcMinRanks() and hand
 // it to rcclDdaEnabled(). Nothing else in this binary reads
-// g_ddaNranksRelaxEnabled, so every other case runs at the stock 8-rank floor
-// and replacing ddaMinRanks with a literal 8 at any of these sites would leave
+// g_ddaNranksRelaxEnabled, so every other case runs at the stock 8-rank floor;
+// without these tests, replacing ddaMinRanks with a literal 8 at any of these sites would leave
 // the suite green -- the relaxed floor is the feature, so it needs its own pin.
 //
 // Each test asserts the pair at a 4-rank comm: refused with the knob off,
