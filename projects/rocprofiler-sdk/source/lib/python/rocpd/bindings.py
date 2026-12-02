@@ -479,25 +479,36 @@ except ImportError:
         def _to_tuple(obj):
             if hasattr(obj, "_as_tuple"):
                 return obj._as_tuple()
-            return (obj.major, obj.minor, obj.patch)
+            if all(hasattr(obj, attr) for attr in ("major", "minor", "patch")):
+                # e.g. a native libpyrocpd.schema_version
+                return (obj.major, obj.minor, obj.patch)
+            return None
 
         def __eq__(self, other):
-            return self._as_tuple() == self._to_tuple(other)
+            other = self._to_tuple(other)
+            return NotImplemented if other is None else self._as_tuple() == other
 
         def __ne__(self, other):
-            return self._as_tuple() != self._to_tuple(other)
+            other = self._to_tuple(other)
+            return NotImplemented if other is None else self._as_tuple() != other
 
         def __lt__(self, other):
-            return self._as_tuple() < self._to_tuple(other)
+            other = self._to_tuple(other)
+            return NotImplemented if other is None else self._as_tuple() < other
 
         def __gt__(self, other):
-            return self._as_tuple() > self._to_tuple(other)
+            other = self._to_tuple(other)
+            return NotImplemented if other is None else self._as_tuple() > other
 
         def __le__(self, other):
-            return self._as_tuple() <= self._to_tuple(other)
+            other = self._to_tuple(other)
+            return NotImplemented if other is None else self._as_tuple() <= other
 
         def __ge__(self, other):
-            return self._as_tuple() >= self._to_tuple(other)
+            other = self._to_tuple(other)
+            return NotImplemented if other is None else self._as_tuple() >= other
+
+        __hash__ = None
 
     class RocpdImportData:
         """Fallback class replicating the interface of libpyrocpd.RocpdImportData."""
@@ -600,6 +611,10 @@ except ImportError:
             """Initialize the RocpdNamespace with data and optional allowed_data filter."""
             if not isinstance(data, dict):
                 raise TypeError("Expected a dict")
+
+            if allowed_data is not None:
+                for attr in allowed_data.values():
+                    setattr(self, attr, None)
 
             for k, v in data.items():
                 if allowed_data is None:
@@ -725,6 +740,8 @@ except ImportError:
                 "model_name",
                 "product_name",
                 "vendor_name",
+                "user_name",
+                "logical_node_id",
             ]
         )
         return _fetch_all_objects(conn, query, factory=Agent, allowed_data=allowed_data)
@@ -745,10 +762,9 @@ except ImportError:
                 "machine_id",
                 "hostname",
                 "system_name",
-                "release",
-                "version",
             ]
         )
+        allowed_data.update({"release": "system_release", "version": "system_version"})
         return _fetch_all_objects(conn, query, factory=Node, allowed_data=allowed_data)
 
     def read_processes(conn, conditions):
