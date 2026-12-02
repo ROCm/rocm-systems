@@ -239,7 +239,7 @@ jax.jit.train_step jax_workload.py:13 (calls: N, dispatches: M, total: T)
 - Extend the existing `--trace-ml-api` integration tests (Torch / Triton) with
   a JAX backend. Same profile → analyze path; no separate harness.
 - Those tests assert the following on a profiled workload:
-  - GPU tests assert `|jax`, `jax.jit.train_step`, `jax.jit.matmul_relu`,
+  - Integration tests assert `|jax`, `jax.jit.train_step`, `jax.jit.matmul_relu`,
     `jax.dot_general`, and nested skip. They do not assert `jax.pmap` /
     `jax.shard_map` markers: those calls launch on worker threads, so the
     kernels are not attributed to the originating region. Without any GPU
@@ -270,7 +270,7 @@ Limitations:
   `PjitFunction`. That call is not wrapped.
 - Host callbacks, HIP-graph (command buffer) launches, and multi-process
   `jax.distributed` (one `GUID` per process) are out of scope.
-- GPU tests do not assert `jax.pmap` / `jax.shard_map` markers. Those calls
+- Integration tests do not assert `jax.pmap` / `jax.shard_map` markers. Those calls
   launch on worker threads, so the kernels are not attributed to the
   originating region. Without any GPU work under the region, it is skipped.
 
