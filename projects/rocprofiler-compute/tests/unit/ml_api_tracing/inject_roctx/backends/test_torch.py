@@ -15,6 +15,7 @@ from ml_api_tracing.inject_roctx.backends.torch_wraps import (
 )
 from ml_api_tracing.marker_format import compose_marker
 from tests.integration.common import require_torch
+from tests.unit.ml_api_tracing.conftest import UnreadableDtype, UnreadableShape
 
 
 class FakeDType:
@@ -71,22 +72,6 @@ def install_tensor_method_wrappers_for_test(monkeypatch, torch_backend, torch_mo
         if method is not None:
             monkeypatch.setattr(torch_module.Tensor, method_name, method)
     torch_backend.install_tensor_method_wrappers()
-
-
-class UnreadableShape:
-    dtype = "torch.float32"
-
-    @property
-    def shape(self):
-        raise RuntimeError("shape is not available before initialization")
-
-
-class UnreadableDtype:
-    shape = (2, 3)
-
-    @property
-    def dtype(self):
-        raise ValueError("dtype is unavailable")
 
 
 class SubclassWrapperInstaller:

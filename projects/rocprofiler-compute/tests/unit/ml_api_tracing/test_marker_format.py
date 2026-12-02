@@ -21,6 +21,7 @@ from ml_api_tracing.marker_format import (
     split_operator_args,
     stacked_marker_function_cell,
 )
+from tests.unit.ml_api_tracing.conftest import UnreadableDtype, UnreadableShape
 
 # Matches MarkerEncoding.NameFields_EncodeOnceAndPreserveEncodedArguments in
 # src/lib/torch_trace_collector/tests/test_torch_trace_collector.cpp.
@@ -28,30 +29,6 @@ NATIVE_ENCODED_MARKER = (
     "aten::add%2F%25:n/a|seqNr=7|tid=11|ftid=13|ltid=17|scope=FUNCTION"
     "|args=(value=%25%7C%3B%0D%0A)|torch"
 )
-
-
-class FakeDType:
-    def __init__(self, name):
-        self._name = name
-
-    def __str__(self):
-        return self._name
-
-
-class RaisingShape:
-    dtype = "float32"
-
-    @property
-    def shape(self):
-        raise RuntimeError("shape unavailable")
-
-
-class RaisingDtype:
-    shape = (2, 3)
-
-    @property
-    def dtype(self):
-        raise ValueError("dtype unavailable")
 
 
 def test_encode_marker_name_wrap_chars():
@@ -314,12 +291,12 @@ def test_stacked_marker_function_cell_checks_only_legacy_first_token(
 
 @pytest.mark.parametrize("dtype_name", ["torch.float32", "float32"])
 def test_render_dtype_shape_formats_dtype_and_two_dims(dtype_name):
-    obj = SimpleNamespace(shape=(2, 4), dtype=FakeDType(dtype_name))
+    obj = SimpleNamespace(shape=(2, 4), dtype=dtype_name)
     assert render_dtype_shape(obj) == "float32[2x4]"
 
 
 def test_render_dtype_shape_joins_three_dims():
-    obj = SimpleNamespace(shape=(2, 3, 4), dtype=FakeDType("torch.float32"))
+    obj = SimpleNamespace(shape=(2, 3, 4), dtype="torch.float32")
     assert render_dtype_shape(obj) == "float32[2x3x4]"
 
 
@@ -328,8 +305,8 @@ def test_render_dtype_shape_joins_three_dims():
     [
         SimpleNamespace(dtype="float32"),
         SimpleNamespace(shape=(2, 4)),
-        RaisingShape(),
-        RaisingDtype(),
+        UnreadableShape(),
+        UnreadableDtype(),
     ],
 )
 def test_render_dtype_shape_returns_none_without_readable_metadata(obj):
