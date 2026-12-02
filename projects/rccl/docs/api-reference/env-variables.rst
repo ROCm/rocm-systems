@@ -1391,6 +1391,13 @@ intended for debugging and development purposes.
           with an error naming the disagreeing ranks and hosts if it does not
           match, rather than allowing ranks to diverge into and out of the DDA
           IPC path and hang waiting for each other.
+        | The check runs only on a communicator that can enter the DDA IPC
+          path: a root communicator that is not a split or grow child, is
+          single-node with one process per GPU, is not MNNVL, runs on
+          ``gfx942``/``gfx950``, and has 2 to 7 ranks. Split and grow
+          children, and communicators that cannot enter the DDA IPC path,
+          skip the check: the variable cannot change their DDA IPC decision,
+          so a mismatch there does not fail initialization.
         | With the knob enabled at 2 to 7 ranks, results are **not** bit-identical
           to the ring path: the DDA IPC kernels reduce in strict rank order rather
           than the ring's chunk-rotated order, and floating-point addition is not
