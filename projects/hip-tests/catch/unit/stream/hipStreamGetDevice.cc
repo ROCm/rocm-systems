@@ -26,6 +26,7 @@
  * Pass device as nullptr and verify hipErrorInvalidValue
  * Pass stream as nullptr and verify hipErrorInvalidValue
  * Pass device as nullptr for hipStreamPerThread and verify hipErrorInvalidValue
+ * Pass device as nullptr for hipStreamLegacy and verify hipErrorInvalidValue
 
  * Test source
  * ------------------------
@@ -41,6 +42,7 @@ HIP_TEST_CASE(Unit_hipStreamGetDevice_Negative) {
   HIP_CHECK(hipStreamCreate(&stream));
   HIP_CHECK_ERROR(hipStreamGetDevice(nullptr, nullptr), hipErrorInvalidValue);
   HIP_CHECK_ERROR(hipStreamGetDevice(hipStreamPerThread, nullptr), hipErrorInvalidValue);
+  HIP_CHECK_ERROR(hipStreamGetDevice(hipStreamLegacy, nullptr), hipErrorInvalidValue);
   HIP_CHECK_ERROR(hipStreamGetDevice(stream, nullptr), hipErrorInvalidValue);
   HIP_CHECK(hipStreamDestroy(stream));
 }
@@ -50,7 +52,7 @@ HIP_TEST_CASE(Unit_hipStreamGetDevice_Negative) {
  * ------------------------
  * - NegativeTest case.
  * Test case to validate hipStreamGetDevice on user created stream,
- * Null stream and hipStreamPerThread.
+ * Null stream, hipStreamLegacy and hipStreamPerThread.
 
  * Test source
  * ------------------------
@@ -70,6 +72,18 @@ HIP_TEST_CASE(Unit_hipStreamGetDevice_Usecase) {
 
     hipDevice_t device_from_stream, device_from_ordinal;
     HIP_CHECK(hipStreamGetDevice(nullptr, &device_from_stream));
+
+    HIP_CHECK(hipDeviceGet(&device_from_ordinal, 0));
+    REQUIRE(device_from_stream == device_from_ordinal);
+
+    CTX_DESTROY();
+  }
+
+  SECTION("Legacy Stream") {
+    CTX_CREATE();
+
+    hipDevice_t device_from_stream, device_from_ordinal;
+    HIP_CHECK(hipStreamGetDevice(hipStreamLegacy, &device_from_stream));
 
     HIP_CHECK(hipDeviceGet(&device_from_ordinal, 0));
     REQUIRE(device_from_stream == device_from_ordinal);
