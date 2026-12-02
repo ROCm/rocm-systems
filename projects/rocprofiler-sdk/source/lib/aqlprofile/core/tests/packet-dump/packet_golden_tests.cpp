@@ -140,7 +140,7 @@ TEST_F(aqlprofile_packet_golden_test, dump_topology)
 {
     const auto&           options = get_packet_test_options();
     std::set<std::string> gfx_names{};
-    for(const auto* architectures : {&options.pmc, &options.spm})
+    for(const auto* architectures : {&options.pmc, &options.spm, &options.att})
         for(const auto& architecture : *architectures)
             gfx_names.insert(architecture.gfx);
 

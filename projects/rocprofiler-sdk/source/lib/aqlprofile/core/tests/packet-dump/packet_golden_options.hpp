@@ -30,6 +30,7 @@ struct packet_test_options
 {
     std::vector<packet_test_architecture> pmc{};
     std::vector<packet_test_architecture> spm{};
+    std::vector<packet_test_architecture> att{};
 };
 
 packet_test_options&

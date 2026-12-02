@@ -1,6 +1,7 @@
 set(AQLPROFILE_PACKET_GOLDEN_TEST_SOURCES
-    packet_golden_tests.cpp packet_golden_spm_tests.cpp packet_golden_main.cpp
-    packet_golden_utils.cpp packet_golden_json.cpp packet_golden_spm_json.cpp)
+    packet_golden_tests.cpp packet_golden_spm_tests.cpp packet_golden_att_tests.cpp
+    packet_golden_main.cpp packet_golden_utils.cpp packet_golden_json.cpp
+    packet_golden_spm_json.cpp packet_golden_att_json.cpp)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(AQLPROFILE_PACKET_ARGS_OUTPUT)
@@ -26,6 +27,7 @@ foreach(AQLPROFILE_PACKET_KIND pmc spm)
         string(APPEND AQLPROFILE_PACKET_ARGS_OUTPUT " ${AQLPROFILE_PACKET_GFX_ARGS}")
     endforeach()
 endforeach()
+string(APPEND AQLPROFILE_PACKET_ARGS_OUTPUT " --kind att --gfx gfx1201 --gfx gfx942")
 string(STRIP "${AQLPROFILE_PACKET_ARGS_OUTPUT}" AQLPROFILE_PACKET_ARGS_OUTPUT)
 separate_arguments(AQLPROFILE_PACKET_ARGS UNIX_COMMAND "${AQLPROFILE_PACKET_ARGS_OUTPUT}")
 

@@ -115,6 +115,16 @@ struct spm_packet_streams
     spm_decode_query_results        decode_queries{};
 };
 
+struct att_packet_streams
+{
+    std::vector<uint8_t>                 start{};
+    std::vector<uint8_t>                 stop{};
+    aqlprofile_att_control_aql_packets_t aql{};
+    uintptr_t                            command_base = 0;
+    std::vector<packet_allocation>       allocations{};
+    std::vector<packet_memory_copy>      memory_copies{};
+};
+
 struct packet_block
 {
     hsa_ven_amd_aqlprofile_block_name_t id{};
@@ -144,6 +154,11 @@ spm_packet_streams
 generate_spm_packet_streams(aqlprofile_agent_handle_t                      agent,
                             const std::vector<aqlprofile_pmc_event_t>&     events,
                             const std::vector<aqlprofile_spm_parameter_t>& parameters,
+                            uintptr_t                                      allocation_base);
+
+att_packet_streams
+generate_att_packet_streams(aqlprofile_agent_handle_t                      agent,
+                            const std::vector<aqlprofile_att_parameter_t>& parameters,
                             uintptr_t                                      allocation_base);
 
 uint32_t
