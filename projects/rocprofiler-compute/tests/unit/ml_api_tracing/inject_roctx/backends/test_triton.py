@@ -327,6 +327,49 @@ def test_format_triton_args_renders_float_and_bool():
     assert blob == "(scale=0.5, flag=True)"
 
 
+def test_format_triton_args_uses_omitted_signature_default():
+    tensor = types.SimpleNamespace(shape=(8,), dtype="float32")
+    kernel = types.SimpleNamespace(
+        params=[
+            types.SimpleNamespace(name="x_ptr"),
+            types.SimpleNamespace(name="BLOCK_SIZE", default=256),
+        ]
+    )
+    blob = triton_backend._format_triton_args(kernel, False, (tensor,), {})
+    assert blob == "(x_ptr=float32[8], BLOCK_SIZE=256)"
+
+
+def test_format_triton_args_renders_constexpr_default():
+    kernel = types.SimpleNamespace(
+        params=[
+            types.SimpleNamespace(
+                name="BLOCK_SIZE",
+                default=types.SimpleNamespace(value=256),
+            )
+        ]
+    )
+    blob = triton_backend._format_triton_args(kernel, False, (), {})
+    assert blob == "(BLOCK_SIZE=256)"
+
+
+def test_format_triton_args_skips_parameter_empty_default():
+    kernel = types.SimpleNamespace(
+        params=[
+            types.SimpleNamespace(name="n", default=inspect.Parameter.empty),
+        ]
+    )
+    blob = triton_backend._format_triton_args(kernel, False, (), {})
+    assert blob == "n/a"
+
+
+def test_format_triton_args_explicit_keyword_wins_over_default():
+    kernel = types.SimpleNamespace(
+        params=[types.SimpleNamespace(name="BLOCK_SIZE", default=256)]
+    )
+    blob = triton_backend._format_triton_args(kernel, False, (), {"BLOCK_SIZE": 128})
+    assert blob == "(BLOCK_SIZE=128)"
+
+
 def test_format_triton_args_caps_at_32_items():
     names = ["p%d" % index for index in range(40)]
     blob = triton_backend._format_triton_args(
