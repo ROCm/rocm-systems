@@ -558,7 +558,7 @@ bool HostcallListener::initSignal(const amd::Device& dev) {
 #endif
   // If the listener thread was not successfully initialized, clean
   // everything up and bail out.
-  if (thread_.state() < Thread::INITIALIZED) {
+  if (thread_.state() != Thread::INITIALIZED) {
     delete doorbell_;
 #ifdef USE_NEW_HOSTCALL_IMPL
     doorbell_ = nullptr;
