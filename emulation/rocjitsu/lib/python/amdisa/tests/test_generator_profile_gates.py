@@ -9405,7 +9405,13 @@ def test_mfma_broadcast_metadata_excludes_fields_with_other_meanings(
                 gfx950_f32 = arch == 'cdna4' and name.endswith('F32Vop3pMfma')
                 rows = int(re.search(r'VMfma[FI]32(\d+)x', name)[1])
                 batched = re.search(r'x\d+(?:2|4|16)b', name) is not None
-                block_lanes = rows if arch == 'cdna2' or gfx950_f32 or (arch in ('cdna3', 'cdna4') and batched) else 0
+                block_lanes = (
+                    rows
+                    if arch == 'cdna2'
+                    or gfx950_f32
+                    or (arch in ('cdna3', 'cdna4') and batched)
+                    else 0
+                )
                 assert (
                     'return {static_cast<uint8_t>(inst_.cbsz), '
                     'static_cast<uint8_t>(inst_.abid), '
@@ -10593,7 +10599,9 @@ def test_generated_f16_sdwa_delegates_output_controls(
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4'])
 @pytest.mark.parametrize('fmt', ['F32', 'F16', 'BF16', 'I8'])
 @pytest.mark.parametrize('m', [4, 16, 32])
-def test_batched_cdna3_cdna4_mfma_selects_adjacent_a_blocks(arch, fmt, m, amdgpu_generated_root):
+def test_batched_cdna3_cdna4_mfma_selects_adjacent_a_blocks(
+    arch, fmt, m, amdgpu_generated_root
+):
     k = 1 if fmt == 'F32' else 4
     result = 'I32' if fmt == 'I8' else 'F32'
     name = f'V_MFMA_{result}_{m}X{m}X{k}_{64 // m}B_{fmt}'
