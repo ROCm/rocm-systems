@@ -114,17 +114,17 @@ add_rr_host_mpi_test(test-range-replay-host-mpi-uneven-passes ENVIRONMENT
                      "RR_MPI_PASSES=4;RR_MPI_PASSES_SPECIAL=2;RR_MPI_EXPECT_PASSES=2")
 
 # Rank 1 leaks a device allocation inside the range (declines ALLOCATION_CHANGED_IN_RANGE
-# = 12): rank 0 declines with PEER_DECLINED = 16, and both run the range once.
+# = 12): rank 0 declines with PEER_DECLINED = 17, and both run the range once.
 add_rr_host_mpi_test(
     test-range-replay-host-mpi-peer-declines
     ENVIRONMENT
-    "RR_MPI_MODE=leak;RR_MPI_PASSES=4;RR_MPI_EXPECT_PASSES=1;RR_MPI_EXPECT_STATUS=16;RR_MPI_SPECIAL_STATUS=12"
+    "RR_MPI_MODE=leak;RR_MPI_PASSES=4;RR_MPI_EXPECT_PASSES=1;RR_MPI_EXPECT_STATUS=17;RR_MPI_SPECIAL_STATUS=12"
     )
 
 # Rank 1 does not arm the jump buffer (HOST_JMP_NOT_SET = 15): rank 0 declines with
-# PEER_DECLINED = 16, and both run the range once.
+# PEER_DECLINED = 17, and both run the range once.
 add_rr_host_mpi_test(
     test-range-replay-host-mpi-peer-unarmed
     ENVIRONMENT
-    "RR_MPI_MODE=unarmed;RR_MPI_PASSES=4;RR_MPI_EXPECT_PASSES=1;RR_MPI_EXPECT_STATUS=16;RR_MPI_SPECIAL_STATUS=15"
+    "RR_MPI_MODE=unarmed;RR_MPI_PASSES=4;RR_MPI_EXPECT_PASSES=1;RR_MPI_EXPECT_STATUS=17;RR_MPI_SPECIAL_STATUS=15"
     )

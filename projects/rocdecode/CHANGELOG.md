@@ -2,12 +2,32 @@
 
 Full documentation for rocDecode is available at [https://rocm.docs.amd.com/projects/rocDecode/en/latest/](https://rocm.docs.amd.com/projects/rocDecode/en/latest/)
 
-## (Unreleased) rocDecode 1.12.1
+## (Unreleased) rocDecode 1.13.0
+
+### Added
+
+* Reference MD5 digests of the planar YUV 4:2:0 decoded output for the AVC, HEVC, AV1 and VP9 test streams, installed to `share/rocdecode/md5`. The `video_decode-AVC`, `video_decode-HEVC`, `video_decode-AV1`, `video_decode-VP9` and `video_decodeMem-HEVC` CTests now pass them to the samples' `-md5_check` option, so a test fails when the decoded output doesn't match its reference.
+* The `videoDecodeAsync` sample, which decodes with separate producer and consumer threads using the rocDecode parser and decoder APIs directly. It compares copying each frame in the display callback with passing the decoded surface pointer to the consumer without a copy. The new `video_decodeAsync-*` CTests show that the no-copy approach is unsafe.
+* A `--mem-type` option for the `perf_regression.py` performance check and the `/perf-check` skill, which measures decode FPS with any output surface memory type and compares the copied and mapped modes against a local per-GPU baseline recorded with the new `--save-baseline` option.
+* A `--mem_type` option for the `run_rocDecode_Conformance.py` and `run_rocDecodeSamples.py` test scripts, which passes the output surface memory type to the samples as `-m` so conformance and performance runs can cover the copied modes as well as the default.
+* A `--mem-type` option for `validate.sh` and matching `m0`, `m1` and `m2` arguments for the `/validate` skill, which run the conformance phase once per listed output surface memory type, so a copied-mode failure that passes the default run is reported.
+* Support for gfx1251
 
 ### Resolved issues
 
 * The `videoDecodeRaw` and `videoDecode` samples now exit with code 77 instead of 1 when the GPU doesn't support the stream's codec, and the `video_decodeRaw-*` and `video_decode-*` CTests report it as skipped instead of failed.
 * The `videoDecodeBatch` sample now checks the GPU's decode capability for each input file first and decodes only the supported files rather than exiting when a file has an unsupported codec.
+* Fixed decoders that one process creates on different compute partitions of the same GPU (DPX, TPX, QPX, or CPX mode) all decoding on the first partition of that GPU that the process used.
+* Fixed corrupted output for the last frames decoded before an AV1 frame size change: they were displayed after the decoder reconfigure had replaced the surfaces holding them.
+* Fixed AV1 streams using super-resolution running the sequence callback on every frame, as if the frame size had changed.
+* Fixed `rocDecGetDecoderCaps` reporting every codec as unsupported when no VA decode profile could be probed. It now returns `ROCDEC_NOT_INITIALIZED` in that case, and the `videoDecodeCaps` sample exits with code 1. `RocVideoDecoder::CodecSupported()` now throws on a failed capability query instead of returning `false`.
+* Fixed the samples and the negative API tests building with no GPU targets when `AMDGPU_TARGETS` or `GPU_ARCHS` is set in the environment but empty. An empty value is now treated the same as an unset one and the default target list applies, so the `videoDecodeRGB` sample no longer fails with `hipErrorInvalidImage`.
+* Fixed the `RocVideoDecoder` utility returning skipped, repeated or corrupt frames after a decoder reconfigure in the `OUT_SURFACE_MEM_DEV_COPIED` and `OUT_SURFACE_MEM_HOST_COPIED` output modes, which affected HEVC streams with a repeated sequence header and VP9 streams with resolution changes.
+* Fixed HEVC short-term reference picture sets derived by inter-RPS prediction not being range checked. A chain of predicted sets in a crafted sequence parameter set could grow the derived picture counts past the decoded picture buffer limit and write past the end of the reference picture set arrays. The derived counts are now checked against the same limit as the explicitly signalled ones, and a set that exceeds it is rejected as an out-of-range parse.
+* Fixed HEVC long-term reference pictures signalled with `delta_poc_msb_present_flag` equal to 1 matching a decoded picture buffer slot that no longer holds a picture, which could pass the decoder a reference frame that is the picture currently being decoded. Both long-term reference picture set derivation branches now require the matching slot to still hold a picture, as the short-term branches already did.
+* Fixed the `videoDecodeMem` sample hanging at the end of IVF and MKV input with recent FFmpeg versions.
+* Fixed HEVC streams that signal hypothetical reference decoder parameters in the video parameter set failing to decode at all. The first set of these parameters carries the common information even though the flag selecting it is not coded, and the parser was reading it as absent, so the rest of the video parameter set was parsed from the wrong bit position and the parameter set was rejected. Streams carrying these parameters only in the sequence parameter set, which is what most encoders emit, were never affected.
+* Fixed HEVC picture parameter sets being validated against the most recently parsed sequence parameter set instead of the one they reference. The slice header now derives its coding tree block geometry from the active sequence parameter set.
 
 ## rocDecode 1.12.0 for ROCm 10.2.0
 

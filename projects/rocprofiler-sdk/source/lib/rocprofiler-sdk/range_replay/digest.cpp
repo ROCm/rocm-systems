@@ -34,12 +34,17 @@ uint64_t
 hash_bytes(const void* data, size_t size)
 {
     constexpr uint64_t offset_basis = 14695981039346656037ULL;
-    constexpr uint64_t prime        = 1099511628211ULL;
+    return hash_bytes(data, size, offset_basis);
+}
 
-    if(data == nullptr) return offset_basis;
+uint64_t
+hash_bytes(const void* data, size_t size, uint64_t hash)
+{
+    constexpr uint64_t prime = 1099511628211ULL;
+
+    if(data == nullptr) return hash;
 
     const auto* bytes = static_cast<const uint8_t*>(data);
-    uint64_t    hash  = offset_basis;
     for(size_t i = 0; i < size; ++i)
     {
         hash ^= bytes[i];
