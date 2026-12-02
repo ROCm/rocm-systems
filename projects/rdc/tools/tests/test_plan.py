@@ -148,6 +148,38 @@ def test_handled_set_is_the_first_eight_sorted_names():
     assert p["drift16"] == c.drift16(names[:8])
 
 
+def test_a_held_back_set_does_not_starve_the_names_after_it():
+    names = [f"GPU_M{i:02d}" for i in range(10)]
+    first, second = names[:8], names[8:]
+    at = (TODAY - dt.timedelta(days=12)).isoformat()
+    rep = report(unmapped=names)
+
+    def state(*markers, closed=()):
+        body = "\n".join(c.issue_marker(m, "develop", o, at) for m, o in markers)
+        return {"open_prs": [], "closed_prs": list(closed), "issue": {"body": body}}
+
+    p = compute(rep=rep, dme=set(names), state=state((first, "all_missing")))
+    assert (p["handled"], p["deferred"], p["skip_reason"]) == (second, first, "")
+    assert p["run_agent"] is True
+    # Both sets held back: the first one is reported as skipped.
+    p = compute(
+        rep=rep, dme=set(names), state=state((second, "gates_failed"), (first, "all_missing"))
+    )
+    assert (p["handled"], p["skip_reason"], p["run_agent"]) == (first, "same_outcome", False)
+    # Any closed bot PR counts, not only the newest.
+    closed = [{"body": c.pr_marker(second, "develop")}, {"body": c.pr_marker(first, "develop")}]
+    p = compute(rep=rep, dme=set(names), state=state(closed=closed))
+    assert (p["handled"], p["skip_reason"]) == (first, "closed_unmerged")
+    # A held set keeps its turn: its issue holds the publish command.
+    p = compute(rep=rep, dme=set(names), state=state((first, "held")))
+    assert (p["handled"], p["skip_reason"], p["run_agent"]) == (first, "held", False)
+    # force takes the first set; an open PR holds every set.
+    p = compute({"INPUT_FORCE": "true"}, rep=rep, dme=set(names), state=state((first, "held")))
+    assert (p["handled"], p["skip_reason"]) == (first, "")
+    p = compute(rep=rep, dme=set(names), state={"open_prs": [{}], "closed_prs": [], "issue": None})
+    assert (p["handled"], p["skip_reason"]) == (first, "open_pr")
+
+
 def test_odd_names_count_as_drift_but_are_never_handled():
     p = compute(rep=report(unmapped=["GPU_A", "gpu-$(x)"]))
     assert p["handled"] == ["GPU_A"] and p["odd_names"] == 1

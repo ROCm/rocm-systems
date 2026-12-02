@@ -197,6 +197,11 @@ def parse_marker(body: str | None) -> dict | None:
     return m.groupdict() if m else None
 
 
+def parse_markers(body: str | None) -> list[dict]:
+    """Every marker in body, first one first (an issue keeps those of earlier drift sets)."""
+    return [m.groupdict() | {"text": m.group(0)} for m in MARKER_RE.finditer(body or "")]
+
+
 def dump_mapping(data: dict) -> str:
     """The mapping file's style: one row per line, `, ` and `: ` separators."""
     keys = list(data.keys())

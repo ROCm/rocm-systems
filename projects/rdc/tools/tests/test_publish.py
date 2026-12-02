@@ -123,6 +123,15 @@ def test_pr_body_has_the_marker_checklist_and_no_raw_agent_text():
     assert "<script>" not in body and "https://x.example" not in body
     assert "fake amd-smi changed" in body and "GPU_Z" in body
     assert c.secret_hits(body, allow=(SHA,)) == 0
+    other = publish.pr_body(
+        summary_for([IMPLEMENT]),
+        plan_data,
+        "https://github.com/x/actions/runs/1",
+        42,
+        "",
+        closes=False,
+    )
+    assert "Refs #42" in other and "Closes #42" not in other
 
 
 def test_pr_body_shows_the_full_evidence_and_shared_counters():
@@ -368,7 +377,7 @@ def test_bot_prs_refuses_incomplete_search_results_and_skips_other_automation(fa
     assert [p["number"] for p in plan.bot_prs(REPO, "develop", "open")] == [4]
 
 
-def test_bot_prs_takes_the_newest_unmerged_closed_pr(fake_gh):
+def test_bot_prs_takes_every_unmerged_closed_pr_newest_first(fake_gh):
     set_responses, calls = fake_gh
     title = "feat(rdc): add the DME metric field RDC_FI_A"
     items = [
@@ -389,8 +398,8 @@ def test_bot_prs_takes_the_newest_unmerged_closed_pr(fake_gh):
             f"repos/{REPO}/pulls/5": {"body": bot_pr(5, closed_at="2026-11-05")},
         }
     )
-    assert [p["number"] for p in plan.bot_prs(REPO, "develop", "closed")] == [6]
-    assert not any(p.endswith("/pulls/9") or p.endswith("/pulls/5") for _, p, _ in calls())
+    assert [p["number"] for p in plan.bot_prs(REPO, "develop", "closed")] == [6, 5]
+    assert not any(p.endswith("/pulls/9") for _, p, _ in calls())
 
 
 def test_upsert_creates_then_updates_and_comments_only_on_a_new_outcome(fake_gh):
@@ -418,6 +427,32 @@ def test_upsert_creates_then_updates_and_comments_only_on_a_new_outcome(fake_gh)
     set_responses({f"repos/{REPO}/issues?state=open": {"body": [issue(7, "gates_failed")]}})
     publish.upsert_issue(REPO, "develop", "held", "body")
     assert [m for m, *_ in calls()] == ["GET", "PATCH", "POST"]
+
+
+def test_the_issue_keeps_the_markers_of_other_live_drift_sets():
+    old = "\n".join(
+        [
+            c.issue_marker(["GPU_A"], "develop", "all_missing", "2026-11-20"),
+            c.issue_marker(["GPU_B"], "develop", "held", "2026-11-25"),
+            c.issue_marker(["GPU_C"], "develop", "gates_failed", "2026-10-01"),
+            c.issue_marker(["GPU_D"], "users/x/rdc-dme-sync-sandbox-s", "held", "2026-11-25"),
+            c.issue_marker(["GPU_E"], "develop", "gateway_error", "2026-11-30"),
+            c.issue_marker(["GPU_F"], "develop", "held", "2026-11-10"),
+            c.issue_marker(["GPU_G"], "develop", "held", "2026-11-26"),
+        ]
+    )
+    body = "text\n" + c.issue_marker(["GPU_B"], "develop", "gates_failed", "2026-12-02") + "\n"
+    out = publish.carry_markers(old, body)
+    marks = c.parse_markers(out)
+    # The new marker stays first. Dropped: GPU_B's old one (replaced), GPU_C's and GPU_F's
+    # (past their windows), GPU_D's (another base), GPU_E's (no skip rule reads it).
+    assert [(m["drift"], m["outcome"]) for m in marks] == [
+        (c.drift16(["GPU_B"]), "gates_failed"),
+        (c.drift16(["GPU_A"]), "all_missing"),
+        (c.drift16(["GPU_G"]), "held"),
+    ]
+    assert c.parse_marker(out)["outcome"] == "gates_failed"
+    assert publish.carry_markers(None, body) == body
 
 
 def test_tracking_issue_ignores_other_authors_and_bases(fake_gh):
