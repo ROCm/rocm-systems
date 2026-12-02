@@ -16,11 +16,7 @@ from typing import Any, Callable, List, Optional, Tuple
 
 from ml_api_tracing.inject_roctx import marker_ranges
 from ml_api_tracing.inject_roctx.backend_contract import register
-from ml_api_tracing.marker_format import (
-    MAX_TENSOR_ARGUMENT_ITEMS,
-    format_args_blob,
-    render_dtype_shape,
-)
+from ml_api_tracing.marker_format import format_args_blob, render_dtype_shape
 from utils.logger import console_log, console_warning
 
 _BACKEND_NAME = "triton"
@@ -212,8 +208,6 @@ def _format_triton_args(
         )
         parts = []
         for index, param in enumerate(operands):
-            if len(parts) >= MAX_TENSOR_ARGUMENT_ITEMS:
-                break
             rendered = _render_operand(
                 _lookup_operand(param, index, positionals, call_kwargs)
             )
