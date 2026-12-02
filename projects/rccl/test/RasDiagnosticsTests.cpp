@@ -796,6 +796,39 @@ TEST_F(RasDiagnostics, OnDemandClientRequest)
     runRasCases({{"Text", 2, text}, {"JsonRejected", 2, json}});
 }
 
+static void checkCommPathTypes(int nGpus)
+{
+    const int port = setRasEnv(false);
+    ASSERT_GT(port, 0);
+    std::vector<ncclComm_t> comms;
+    ASSERT_NO_FATAL_FAILURE(initAll(comms, nGpus));
+    const auto commGuards = guardComms(comms);
+
+    RasReport report;
+    ASSERT_NO_FATAL_FAILURE(requestCompleteReport(port, nGpus, report));
+    const auto paths = report.checkLines("Paths: ");
+    ASSERT_EQ(paths.size(), 1u) << report.dump();
+    const std::string commId = commIdOf(report.checkLines(kEnv).front());
+    ASSERT_FALSE(commId.empty()) << report.dump();
+    EXPECT_EQ(commIdOf(paths.front()), commId) << report.dump();
+    const std::string scope = " across " + std::to_string(nGpus) + " ranks in comm 0x";
+    EXPECT_NE(paths.front().find(scope), std::string::npos) << paths.front();
+    EXPECT_NE(paths.front().find(nGpus == 1 ? "Paths: self across" : "Paths: self+"), std::string::npos)
+        << paths.front();
+}
+
+// A one-rank communicator reports only its self path.
+TEST_F(RasDiagnostics, ReportsSingleRankPathType)
+{
+    runRasCases({{"ReportsSingleRankPathType", 1, []() { checkCommPathTypes(1); }}});
+}
+
+// A two-rank communicator reports its self path and at least one peer path.
+TEST_F(RasDiagnostics, ReportsCommunicatorPathTypes)
+{
+    runRasCases({{"ReportsCommunicatorPathTypes", 2, []() { checkCommPathTypes(2); }}});
+}
+
 // The environment check compares every NCCL_* variable across the ranks of a communicator. Two processes, one rank
 // each, differ in one variable: the report names the variable, the value of each rank and the number of differing
 // variables, and the other checks still pass.
