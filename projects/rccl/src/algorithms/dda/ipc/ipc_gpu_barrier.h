@@ -118,26 +118,19 @@ public:
   // const lets it be read straight from the kernarg segment.
   template <bool hasPreviousMemAccess, bool hasSubsequentMemAccess>
   __device__ __forceinline__ void syncOnSameBlockIdx(bool& aborted) const {
-    enum class MemFenceType {
-      RELEASE_ACQUIRE,
-      RELEASE_ONLY,
-      ACQUIRE_ONLY,
-    };
-
     static_assert(hasPreviousMemAccess || hasSubsequentMemAccess);
 
-    constexpr MemFenceType fenceType =
-      hasPreviousMemAccess && hasSubsequentMemAccess ?
-        MemFenceType::RELEASE_ACQUIRE :
-        (!hasPreviousMemAccess ? MemFenceType::ACQUIRE_ONLY : MemFenceType::RELEASE_ONLY);
-
+    // The set needs a release fence only if this block wrote memory before the
+    // barrier, and the wait needs an acquire fence only if it reads memory after.
+    // Both are tested with if constexpr directly: a constexpr ternary over the
+    // three fence kinds left a coverage counter on an arm no instance takes.
     if constexpr (hasPreviousMemAccess) {
       __syncthreads();
     }
     if (threadIdx.x < NRANKS && !aborted) {
       auto peerRank = threadIdx.x;
       bool signaled = false;
-      if constexpr (fenceType == MemFenceType::ACQUIRE_ONLY) {
+      if constexpr (!hasPreviousMemAccess) {
         signaled = allMailboxes_[peerRank].setFlagNoMemFence(selfRank_, blockIdx.x, params_);
       } else {
         signaled = allMailboxes_[peerRank].setFlagWithMemFence(selfRank_, blockIdx.x, params_);
@@ -145,7 +138,7 @@ public:
 
       bool arrived = false;
       if (signaled) {
-        if constexpr (fenceType == MemFenceType::RELEASE_ONLY) {
+        if constexpr (!hasSubsequentMemAccess) {
           arrived = allMailboxes_[selfRank_].waitFlagNoMemFence(peerRank, blockIdx.x, params_);
         } else {
           arrived = allMailboxes_[selfRank_].waitFlagWithMemFence(peerRank, blockIdx.x, params_);
