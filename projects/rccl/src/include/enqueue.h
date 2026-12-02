@@ -92,6 +92,10 @@ struct rcclAddonLaunchState {
   // Implicit-order decision made in the prologue, so the epilogue applies the same one.
   bool implicitOrdered;
   bool implicitUseLaunchStream;
+  // Set by the caller before the prologue: order this launch through doneEvent even when
+  // RCCL_ADDON_DONE_EVENT_ORDERING=0. For addons whose own resources (a shared scratch) would race across streams
+  // without it, unlike the native path, which always orders.
+  bool forceDoneEventOrdering;
 };
 
 ncclResult_t rcclAddonLaunchBegin(struct ncclComm* comm, cudaStream_t stream, struct rcclAddonLaunchState* state);
@@ -104,12 +108,13 @@ ncclResult_t rcclAddonLaunchEnd(struct ncclComm* comm, cudaStream_t stream,
 // once, matching the native path.
 void rcclLogCollInfo(const struct ncclInfo& info);
 
-template <bool ProfilerEvents, typename LaunchFn>
+template <bool ProfilerEvents, bool ForceDoneEventOrdering = false, typename LaunchFn>
 inline ncclResult_t rcclAddonDoLaunch(struct ncclInfo& info, LaunchFn&& launch) {
   ncclResult_t launchRes = ncclSuccess;
   // profilerRes only used when ProfilerEvents == true.
   [[maybe_unused]] ncclResult_t profilerRes = ncclSuccess;
   struct rcclAddonLaunchState state = {-1, false};
+  state.forceDoneEventOrdering = ForceDoneEventOrdering;
 
   // Saves capturing graph and its validity into state.
   NCCLCHECKGOTO(rcclAddonLaunchBegin(info.comm, info.stream, &state), launchRes, cleanupLaunchEnd);
@@ -149,7 +154,8 @@ cleanupLaunchEnd:
 // when a profiler plugin is loaded. Hierarchical addons must pass ProfilerEvents = false,
 // since their sub-collectives go through ncclEnqueueCheck and generate the events themselves.
 // CE 2-shot collectives also use a different profiling path and must pass ProfilerEvents = false.
-template <bool ProfilerEvents = true, typename LaunchFn>
+// ForceDoneEventOrdering: see rcclAddonLaunchState::forceDoneEventOrdering.
+template <bool ProfilerEvents = true, bool ForceDoneEventOrdering = false, typename LaunchFn>
 inline ncclResult_t rcclAddonLaunch(struct ncclInfo& info, LaunchFn&& launch) {
   ncclResult_t ret = ncclSuccess;
 
@@ -169,7 +175,8 @@ inline ncclResult_t rcclAddonLaunch(struct ncclInfo& info, LaunchFn&& launch) {
   TRACE_CALL("nccl%s(%" PRIx64 ",%" PRIx64 ",%zu,%d,%d,%d,%p,%p)", info.opName,
              reinterpret_cast<int64_t>(info.sendbuff), reinterpret_cast<int64_t>(info.recvbuff), info.count,
              info.datatype, info.op, info.root, info.comm, info.stream);
-  NCCLCHECKGOTO(rcclAddonDoLaunch<ProfilerEvents>(info, std::forward<LaunchFn>(launch)), ret, fail);
+  NCCLCHECKGOTO((rcclAddonDoLaunch<ProfilerEvents, ForceDoneEventOrdering>(info, std::forward<LaunchFn>(launch))), ret,
+                fail);
 
   info.comm->opCount++;
 

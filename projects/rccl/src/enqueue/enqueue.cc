@@ -2624,7 +2624,7 @@ static ncclResult_t rcclAddonCaptureOrderEnd(struct ncclComm* comm, cudaStream_t
 ncclResult_t rcclAddonLaunchBegin(struct ncclComm* comm, cudaStream_t stream, struct rcclAddonLaunchState* state) {
   state->savedDev = -1;
   state->eventOffered = false;
-  state->doneEventOrdering = rcclParamAddonDoneEventOrdering() != 0;
+  state->doneEventOrdering = state->forceDoneEventOrdering || rcclParamAddonDoneEventOrdering() != 0;
   state->capturing = false;
   state->deviceStreamAcquired = false;
   state->deviceStream = nullptr;

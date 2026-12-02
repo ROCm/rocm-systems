@@ -947,6 +947,14 @@ ncclResult_t ncclLaunchOneRank(void* dst, void const* src, size_t nElts, struct 
                                ncclDataType_t type, cudaStream_t stream, cudaEvent_t launchCompletionEvent,
                                void const* acc = nullptr);
 
+// fp8 -> float widening for the fp8 ReduceScatter path (see rcclFp8WidenedReduceScatter).
+// Widen: dst[r * chunk + i] = float(src[r * rowStride + i]) for r < nRows, i < chunk.
+// Narrow: dst[i] = fp8(src[i]) for i < n, rounded once (same conversion as the fp8 reduce kernels).
+// type is ncclFloat8e4m3 or ncclFloat8e5m2; the fp8 encoding is the device's own (FNUZ on gfx942).
+ncclResult_t rcclLaunchFp8Widen(float* dst, void const* src, size_t rowStride, size_t nRows, size_t chunk,
+                                ncclDataType_t type, cudaStream_t stream);
+ncclResult_t rcclLaunchFp8Narrow(void* dst, float const* src, size_t n, ncclDataType_t type, cudaStream_t stream);
+
 // `ncclNvlsSupported()` needs to be in sync with "func_valid" in "src/device/generate.py"
 inline bool ncclNvlsSupported(int devRedOp, int type) {
   switch (type) {

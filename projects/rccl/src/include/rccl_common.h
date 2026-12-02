@@ -29,6 +29,9 @@ THE SOFTWARE.
 #include "sym_kernels.h"
 #include "archinfo.h"
 
+#include <algorithm>
+#include <cstdint>
+
 typedef enum RcclTunableColls {
   RCCL_UNSUPPORTED_TUNABLE = -1,
   RCCL_RS_TUNABLE = 0,    // reduce_scatter index
@@ -98,6 +101,7 @@ typedef enum {
   // resolves to a Tensor Data Mover kernel. Live dispatch always tags RCCL_SYMMETRIC.
   RCCL_SYMMETRIC_TDM,
   RCCL_AG_GIN_SDMA,     // AllGather via GIN LSA/SDMA
+  RCCL_FP8_WIDEN_REDUCESCATTER, // fp8 ReduceScatter run in float (widen, float RS, narrow once)
   RCCL_ALGO_COUNT
 } rcclAddonAlgos_t;
 
@@ -262,6 +266,10 @@ size_t rcclHierarchicalTempBufferSize(int nNodes, bool allGather, bool reduceSca
 ncclResult_t rcclEnsureHierarchicalComms(struct ncclComm* comm);
 // Allocates the hierarchical temp buffer unless it exists. Local to the calling rank.
 ncclResult_t rcclReserveHierarchicalTempBuffer(struct ncclComm* comm);
+// The fp8 widened ReduceScatter's persistent float scratch (comm->fp8RsWidenScratch*), at least `bytes` long. It grows
+// by doubling (rcclFp8RsWidenScratchSize) up to comm->fp8RsWidenScratchMax; an outgrown buffer is kept until
+// commFree, since enqueued or captured work may still use it.
+ncclResult_t rcclFp8RsWidenScratch(struct ncclComm* comm, size_t bytes, float** scratch);
 // Fills in algo/protocol/channels for a hierarchical AllGather or ReduceScatter.
 ncclResult_t rcclHierarchicalAlgoInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_t count, ncclDataType_t dataType,
                                       int* algo, int* protocol, int* maxChannels);
@@ -567,6 +575,40 @@ int rcclWarpSpeedComputeNChannels(struct ncclComm* comm, int nc, int channelMult
                                   int adjustedMaxNchannels, bool userUpdatedMaxChannels);
 int rcclWarpSpeedAdjustChannels(struct ncclComm* comm, struct ncclTaskColl* info, int nc);
 #endif
+
+// fp8 widened ReduceScatter (rcclFp8WidenedReduceScatter in collectives.cc). Every rank must make the same widen
+// and chunking decisions, so the two env values are agreed at init from all ranks' values (rankMinRanks(r),
+// rankScratchMb(r)): widening is off if any rank turns it off (0), otherwise the highest rank threshold and the smallest
+// scratch win. Returns false if the ranks disagreed, so the caller can warn.
+RCCL_PARAM_DECLARE(Fp8RsWidenMinRanks);
+RCCL_PARAM_DECLARE(Fp8RsWidenScratchMb);
+#define RCCL_FP8_RS_WIDEN_MAX_SCRATCH_BUFS 32
+template <typename MinRanksAt, typename ScratchMbAt>
+inline bool rcclAgreeFp8RsWiden(int nRanks, MinRanksAt rankMinRanks, ScratchMbAt rankScratchMb, int64_t* minRanks,
+                                size_t* scratchMax) {
+  bool agree = true;
+  int64_t mr = rankMinRanks(0);
+  int64_t mb = rankScratchMb(0);
+  for (int r = 1; r < nRanks; r++) {
+    const int64_t rmr = rankMinRanks(r);
+    const int64_t rmb = rankScratchMb(r);
+    agree = agree && rmr == mr && rmb == mb;
+    mr = (mr <= 0 || rmr <= 0) ? 0 : std::max(mr, rmr);
+    mb = std::min(mb, rmb);
+  }
+  *minRanks = mr <= 0 ? 0 : mr;
+  // At least 1 MiB, and at most 1 TiB so the shift cannot overflow.
+  *scratchMax = (size_t)std::min<int64_t>(std::max<int64_t>(mb, 1), int64_t(1) << 20) << 20;
+  return agree;
+}
+
+// Size of the next fp8 widened ReduceScatter scratch: the current size doubled (at least 1 MiB) until it covers
+// `bytes`, then capped at `max`, but never below `bytes`.
+inline size_t rcclFp8RsWidenScratchSize(size_t current, size_t bytes, size_t max) {
+  size_t size = std::max<size_t>(current * 2, size_t(1) << 20);
+  while (size < bytes) size *= 2;
+  return std::max(std::min(size, max), bytes);
+}
 
 // Ranks at or below this are not penalized. An FP8 ring above it gets 1024 unless exempted.
 constexpr int kFp8RingPenaltyRanks = 8;

@@ -37,6 +37,7 @@
 #include "fakes/profiler_fakes.h"
 #include "fakes/rccl_wrap_fakes.h"
 #include "fakes/recorder_fakes.h"
+#include "fakes/sched_stubs.h"
 #include "fakes/strongstream_stubs.h"
 #include "fakes/sym_kernels_fakes.h"
 
@@ -169,6 +170,7 @@ struct Fakes {
   ncclResult_t selectResult = ncclSuccess;
   ncclResult_t addonBeginResult = ncclSuccess;
   ncclResult_t addonEndSeen = ncclInternalError;
+  std::vector<bool> addonForceOrdering;  // rcclAddonLaunchState::forceDoneEventOrdering at each prologue
   std::vector<Addon> addons;
   ncclResult_t addonResult = ncclSuccess;
   std::vector<DdaEnabledCall> ddaEnabledCalls;
@@ -435,8 +437,9 @@ struct SharedHooks {
   ScopedHook<void(const ncclInfo&)> logCollInfo{
       g_rcclLogCollInfo, [](const ncclInfo& info) { fake.trace.push_back(std::string("log ") + info.opName); }};
   ScopedHook<ncclResult_t(ncclComm*, hipStream_t, rcclAddonLaunchState*)> addonBegin{
-      g_rcclAddonLaunchBegin, [](ncclComm*, hipStream_t, rcclAddonLaunchState*) {
+      g_rcclAddonLaunchBegin, [](ncclComm*, hipStream_t, rcclAddonLaunchState* state) {
         fake.trace.push_back("begin");
+        fake.addonForceOrdering.push_back(state->forceDoneEventOrdering);
         return fake.addonBeginResult;
       }};
   ScopedHook<ncclResult_t(ncclComm*, hipStream_t, const rcclAddonLaunchState&, ncclResult_t)> addonEnd{
@@ -2200,6 +2203,9 @@ TEST_F(CollectivesMicrotest, ReduceScatter_DdaArmsLaunchAsAddons) {
                    {RCCL_DDA_FABRIC_VMM, "ncclReduceScatterDdaFabric"},
                    {RCCL_DDA_IPC, "ncclReduceScatterDdaIpc"}},
                   [&] { return ReduceScatter(); }, ncclMin, "ReduceScatter");
+  // Other addons keep following RCCL_ADDON_DONE_EVENT_ORDERING; only the fp8 widened ReduceScatter forces it.
+  EXPECT_FALSE(fake.addonForceOrdering.empty());
+  EXPECT_TRUE(std::none_of(fake.addonForceOrdering.begin(), fake.addonForceOrdering.end(), [](bool f) { return f; }));
 }
 
 TEST_F(CollectivesMicrotest, ReduceScatter_DdaArmsRunInsideAProfilerEvent) {
@@ -2269,6 +2275,186 @@ TEST_F(CollectivesMicrotest, ReduceScatter_EmptyDirectCallIsANoOp) {
   EXPECT_EQ(ncclSuccess, ReduceScatter(0));
   EXPECT_TRUE(fake.enqueued.empty());
   EXPECT_FALSE(comm_->enableDirectReduceScatter);
+}
+
+// fp8 ReduceScatter widened to float (AICOMRCCL-4020): inside one addon launch, widen each column chunk into the
+// communicator's persistent scratch, run a float ReduceScatter on it through the native enqueue, then narrow the
+// result back to fp8. The float collective is an enqueued float ReduceScatter whose decision only denies the
+// symmetric kernel, so a nested addon launch cannot reset the outer one.
+class CollectivesFp8WidenMicrotest : public CollectivesMicrotest {
+ protected:
+  struct Widen {
+    float* dst;
+    const void* src;
+    size_t rowStride, nRows, chunk;
+    ncclDataType_t type;
+  };
+  struct Narrow {
+    void* dst;
+    const float* src;
+    size_t n;
+    ncclDataType_t type;
+  };
+
+  void SetUp() override {
+    CollectivesMicrotest::SetUp();
+    comm_->fp8RsWidenMinRanks = 3;
+    comm_->fp8RsWidenScratchMax = size_t(256) << 20;
+    Decide(RCCL_FP8_WIDEN_REDUCESCATTER);
+  }
+
+  void TearDown() override {
+    ResetSchedStubs();
+    ResetCommFakes();
+    for (void* p : allocs_) std::free(p);
+    CollectivesMicrotest::TearDown();
+  }
+
+  ncclResult_t Fp8ReduceScatter(size_t count, ncclRedOp_t op = ncclAvg) {
+    return ncclReduceScatter_impl(fp8Send_.data(), fp8Recv_.data(), count, ncclFloat8e4m3, op, comm_.get(), stream_);
+  }
+
+  std::vector<std::pair<void*, size_t>> mallocs_;
+  std::vector<void*> allocs_;
+  std::vector<Widen> widens_;
+  std::vector<Narrow> narrows_;
+  hipError_t mallocResult_ = hipSuccess;
+  ncclResult_t widenResult_ = ncclSuccess;
+  std::vector<uint8_t> fp8Send_ = std::vector<uint8_t>(kCount * kNRanks);
+  std::vector<uint8_t> fp8Recv_ = std::vector<uint8_t>(kCount * kNRanks);
+
+  // rcclFp8RsWidenScratch (init.cc, tested in init-test): records each request and hands back a fresh host buffer of
+  // that size, or fails while mallocResult_ is set.
+  std::vector<size_t> scratchRequests_;
+  ScopedHook<ncclResult_t(struct ncclComm*, size_t, float**)> scratch_{
+      g_rcclFp8RsWidenScratch, [this](struct ncclComm*, size_t bytes, float** out) -> ncclResult_t {
+        fake.trace.push_back("scratch");
+        scratchRequests_.push_back(bytes);
+        if (mallocResult_ != hipSuccess) return ncclUnhandledCudaError;
+        void* buf = std::malloc(bytes);
+        allocs_.push_back(buf);
+        mallocs_.push_back({buf, bytes});
+        *out = static_cast<float*>(buf);
+        return ncclSuccess;
+      }};
+  ScopedHook<ncclResult_t(float*, void const*, size_t, size_t, size_t, ncclDataType_t, hipStream_t)> widen_{
+      g_rcclLaunchFp8Widen, [this](float* dst, void const* src, size_t rowStride, size_t nRows, size_t chunk,
+                                   ncclDataType_t type, hipStream_t st) {
+        fake.trace.push_back("widen");
+        EXPECT_EQ(stream_, st);
+        widens_.push_back({dst, src, rowStride, nRows, chunk, type});
+        return widenResult_;
+      }};
+  ScopedHook<ncclResult_t(void*, float const*, size_t, ncclDataType_t, hipStream_t)> narrow_{
+      g_rcclLaunchFp8Narrow, [this](void* dst, float const* src, size_t n, ncclDataType_t type, hipStream_t st) {
+        fake.trace.push_back("narrow");
+        EXPECT_EQ(stream_, st);
+        narrows_.push_back({dst, src, n, type});
+        return ncclSuccess;
+      }};
+};
+
+TEST_F(CollectivesFp8WidenMicrotest, WidensReducesInFloatAndNarrowsInsideOneAddonLaunch) {
+  EXPECT_EQ(ncclSuccess, Fp8ReduceScatter(kCount));
+  // One bracket around the whole sequence: its prologue orders the widen after the previous collective, and its
+  // epilogue records doneEvent after the narrow.
+  EXPECT_EQ((std::vector<std::string>{"record", "select", "log ReduceScatter", "begin", "scratch", "widen",
+                                      "enqueue ReduceScatter", "narrow", "end"}),
+            fake.trace);
+  // The scratch is shared by every call on the communicator, so the bracket orders through doneEvent even with
+  // RCCL_ADDON_DONE_EVENT_ORDERING=0.
+  EXPECT_EQ(std::vector<bool>{true}, fake.addonForceOrdering);
+  // The bracket counts the fp8 call. In production each float chunk's ncclEnqueueCheck counts too; the fake
+  // enqueue here does not.
+  EXPECT_EQ(1u, comm_->opCount);
+  // The call asks for exactly one chunk of float send and receive data.
+  EXPECT_EQ(std::vector<size_t>{kCount * (kNRanks + 1) * sizeof(float)}, scratchRequests_);
+  ASSERT_EQ(1u, mallocs_.size());
+  float* scratch = static_cast<float*>(mallocs_[0].first);
+  ASSERT_EQ(1u, widens_.size());
+  EXPECT_EQ(scratch, widens_[0].dst);
+  EXPECT_EQ(fp8Send_.data(), widens_[0].src);
+  EXPECT_EQ(kCount, widens_[0].rowStride);
+  EXPECT_EQ((size_t)kNRanks, widens_[0].nRows);
+  EXPECT_EQ(kCount, widens_[0].chunk);
+  EXPECT_EQ(ncclFloat8e4m3, widens_[0].type);
+  ASSERT_EQ(1u, fake.enqueued.size());
+  const ncclInfo& rs = Info(0);
+  EXPECT_EQ(ncclFloat32, rs.datatype);
+  EXPECT_EQ(ncclAvg, rs.op);
+  EXPECT_EQ(kCount, rs.count);
+  EXPECT_EQ(scratch, rs.sendbuff);
+  EXPECT_EQ(scratch + kCount * kNRanks, rs.recvbuff);
+  EXPECT_EQ(stream_, rs.stream);
+  // The float collective is not re-selected into another addon: its decision denies the symmetric kernel.
+  EXPECT_TRUE(rs.decisionValid);
+  EXPECT_EQ(NCCL_ALGO_RING, rs.decision.algo);
+  ASSERT_EQ(1u, narrows_.size());
+  EXPECT_EQ(fp8Recv_.data(), narrows_[0].dst);
+  EXPECT_EQ(scratch + kCount * kNRanks, narrows_[0].src);
+  EXPECT_EQ(kCount, narrows_[0].n);
+  EXPECT_EQ(ncclFloat8e4m3, narrows_[0].type);
+  EXPECT_EQ(ncclSuccess, fake.addonEndSeen);
+}
+
+// A message larger than the agreed scratch runs in column chunks: chunk k covers elements [o, o+c) of every rank's
+// slice. The scratch never exceeds comm->fp8RsWidenScratchMax.
+TEST_F(CollectivesFp8WidenMicrotest, LargeMessageRunsInColumnChunks) {
+  comm_->fp8RsWidenScratchMax = size_t(1) << 20;
+  const size_t chunk = (size_t(1) << 20) / (sizeof(float) * (kNRanks + 1));
+  const size_t count = 2 * chunk + 5;
+  fp8Send_.assign(count * kNRanks, 0);
+  fp8Recv_.assign(count * kNRanks, 0);
+  EXPECT_EQ(ncclSuccess, Fp8ReduceScatter(count, ncclSum));
+  EXPECT_EQ(std::vector<size_t>{chunk * (kNRanks + 1) * sizeof(float)}, scratchRequests_);
+  EXPECT_LE(scratchRequests_[0], comm_->fp8RsWidenScratchMax);
+  const std::vector<size_t> offsets{0, chunk, 2 * chunk};
+  const std::vector<size_t> sizes{chunk, chunk, 5};
+  ASSERT_EQ(3u, widens_.size());
+  ASSERT_EQ(3u, narrows_.size());
+  ASSERT_EQ(3u, fake.enqueued.size());
+  for (size_t k = 0; k < 3; k++) {
+    SCOPED_TRACE(k);
+    EXPECT_EQ(fp8Send_.data() + offsets[k], widens_[k].src);
+    EXPECT_EQ(count, widens_[k].rowStride);
+    EXPECT_EQ(sizes[k], widens_[k].chunk);
+    EXPECT_EQ(sizes[k], Info(k).count);
+    EXPECT_EQ(ncclSum, Info(k).op);
+    EXPECT_EQ(fp8Recv_.data() + offsets[k], narrows_[k].dst);
+    EXPECT_EQ(sizes[k], narrows_[k].n);
+  }
+  // One launch bracket around every chunk.
+  EXPECT_EQ(1, std::count(fake.trace.begin(), fake.trace.end(), std::string("begin")));
+  EXPECT_EQ(1, std::count(fake.trace.begin(), fake.trace.end(), std::string("end")));
+}
+
+TEST_F(CollectivesFp8WidenMicrotest, ScratchAllocationFailureIsReportedAndEndsTheLaunch) {
+  mallocResult_ = hipErrorOutOfMemory;
+  EXPECT_EQ(ncclUnhandledCudaError, Fp8ReduceScatter(kCount));
+  EXPECT_TRUE(widens_.empty());
+  EXPECT_TRUE(fake.enqueued.empty());
+  EXPECT_EQ(ncclUnhandledCudaError, fake.addonEndSeen);
+}
+
+TEST_F(CollectivesFp8WidenMicrotest, StepFailureStopsTheRest) {
+  widenResult_ = ncclInternalError;
+  EXPECT_EQ(ncclInternalError, Fp8ReduceScatter(kCount));
+  EXPECT_TRUE(fake.enqueued.empty());
+  EXPECT_TRUE(narrows_.empty());
+  EXPECT_EQ(ncclInternalError, fake.addonEndSeen);
+
+  widenResult_ = ncclSuccess;
+  fake.enqueueResults = {ncclRemoteError};
+  EXPECT_EQ(ncclRemoteError, Fp8ReduceScatter(kCount));
+  EXPECT_TRUE(narrows_.empty());
+  EXPECT_EQ(ncclRemoteError, fake.addonEndSeen);
+}
+
+TEST_F(CollectivesFp8WidenMicrotest, EmptyCallIsANoOp) {
+  EXPECT_EQ(ncclSuccess, Fp8ReduceScatter(0));
+  EXPECT_TRUE(mallocs_.empty());
+  EXPECT_TRUE(widens_.empty());
+  EXPECT_TRUE(fake.enqueued.empty());
 }
 
 // AlltoAllv: per-peer Send/Recv, or a size-metadata exchange that feeds the CE planners.

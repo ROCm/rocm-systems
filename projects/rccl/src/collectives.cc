@@ -274,7 +274,8 @@ bool rcclCollectiveMustUseEnqueuePath(ncclComm* comm) {
 // Direct AllGather sets useDirect, and AlltoAll pivot/GDA enqueue a different
 // ncclInfo, before calling ncclEnqueueCheck. Diverting those here drops the
 // algorithm. Every other selected path either already enqueues that same info
-// or skips enqueue entirely (DDA, hier, GIN, CE 2-shot).
+// or skips enqueue entirely (DDA, hier, GIN, CE 2-shot). fp8 widened ReduceScatter
+// enqueues float copies of its info; diverted, it runs the fp8 ring instead.
 static bool rcclEnqueueSetupNeedsSwitch(int algo) {
   switch (algo) {
   case RCCL_DIRECT_ALLGATHER:
@@ -1256,6 +1257,68 @@ static ncclResult_t ncclHierarchicalReduceScatter_Impl(const void* sendbuff, voi
   return ncclSuccess;
 }
 
+// fp8 Sum/Avg ReduceScatter in float (AICOMRCCL-4020). The fp8 ring rounds every partial sum to fp8, so the result
+// drifts from the true sum as the rank count grows, and fp8 avg prescales small inputs to zero. Here the fp8 slices
+// are widened to float, reduced by a float ReduceScatter, and rounded to fp8 once. The wire carries float, 4x the
+// bytes of the fp8 ring. rcclSelectReduceScatter only picks this where the fp8 ring would otherwise run, at
+// comm->fp8RsWidenMinRanks ranks or more (RCCL_FP8_RS_WIDEN_MIN_RANKS, agreed at init; 0 turns it off).
+//
+// The whole sequence runs inside one addon launch (rcclAddonLaunch<false>), like the hierarchical collectives: the
+// launch waits for the previous collective when the stream changes, and records the communicator's doneEvent after
+// the narrow kernel, so a collective on another stream cannot overtake the widen or narrow kernels. The float
+// collective goes straight to the native enqueue on this communicator, so it is also logged, counted and profiled
+// as a float ReduceScatter; a nested addon launch would reset the state this one holds.
+//
+// Work runs in column chunks so the scratch stays bounded: chunk k holds elements [o, o+c) of every rank's slice,
+// packed as [nRanks][c]. In-place (recvbuff = sendbuff + rank*recvcount) is safe because chunk k narrows into
+// [o, o+c) of this rank's slice only after widening has read it. The chunk size depends only on values agreed at
+// init (comm->fp8RsWidenScratchMax) and on the call, so every rank runs the same float collectives.
+//
+// The scratch is a persistent communicator buffer (rcclFp8RsWidenScratch in init.cc), like tempBuff and
+// hierarchicalTempBuffer, so the path needs no memory pool and adds no allocation to a captured graph. A failed
+// allocation returns an error to the caller before the float collective, as any other local launch failure does; the
+// communicator must then be aborted.
+static ncclResult_t rcclFp8WidenedReduceScatter(struct ncclInfo& outer) {
+  ncclComm* comm = outer.comm;
+  const size_t recvcount = outer.count;
+  if (recvcount == 0) return ncclSuccess;
+  const size_t nRanks = (size_t)comm->nRanks;
+  const size_t eltBytes = ncclTypeSize(outer.datatype);
+  const size_t perElem = sizeof(float) * (nRanks + 1);
+  const size_t chunk = std::min(recvcount, std::max<size_t>(comm->fp8RsWidenScratchMax / perElem, 1));
+
+  // ProfilerEvents=false, as for the hierarchical addons: the float collective goes through ncclEnqueueCheck and
+  // emits its own profiler events. With true, the launch would also open an internal group, which would defer that
+  // enqueue past the narrow kernel. ForceDoneEventOrdering=true: the scratch is shared by every call on this
+  // communicator, so a call on another stream must wait for this one's narrow kernel even when
+  // RCCL_ADDON_DONE_EVENT_ORDERING=0, as the native fp8 ring always did.
+  return rcclAddonLaunch</*ProfilerEvents=*/false, /*ForceDoneEventOrdering=*/true>(outer, [&]() -> ncclResult_t {
+    cudaStream_t stream = outer.stream;
+    float* scratch = nullptr;
+    NCCLCHECK(rcclFp8RsWidenScratch(comm, chunk * perElem, &scratch));
+    float* floatSend = scratch;
+    float* floatRecv = scratch + chunk * nRanks;
+    for (size_t o = 0; o < recvcount; o += chunk) {
+      const size_t c = std::min(chunk, recvcount - o);
+      NCCLCHECK(rcclLaunchFp8Widen(floatSend, (const char*)outer.sendbuff + o * eltBytes, recvcount, nRanks, c,
+                                   outer.datatype, stream));
+      // The same collective on float data. The decision only keeps taskAppend from extracting the symmetric kernel;
+      // the native path picks the algorithm and protocol itself, honoring NCCL_ALGO.
+      struct ncclInfo floatInfo = outer;
+      floatInfo.sendbuff = floatSend;
+      floatInfo.recvbuff = floatRecv;
+      floatInfo.count = c;
+      floatInfo.datatype = ncclFloat32;
+      floatInfo.decision = rcclCollDecision{};
+      floatInfo.decision.algo = NCCL_ALGO_RING;
+      floatInfo.decisionValid = true;
+      NCCLCHECK(ncclEnqueueCheck(&floatInfo));
+      NCCLCHECK(rcclLaunchFp8Narrow((char*)outer.recvbuff + o * eltBytes, floatRecv, c, outer.datatype, stream));
+    }
+    return ncclSuccess;
+  });
+}
+
 NCCL_API(ncclResult_t, ncclReduceScatter, const void* sendbuff, void* recvbuff, size_t recvcount,
          ncclDataType_t datatype, ncclRedOp_t op, ncclComm* comm, cudaStream_t stream);
 ncclResult_t ncclReduceScatter_impl(const void* sendbuff, void* recvbuff, size_t recvcount, ncclDataType_t datatype,
@@ -1372,6 +1435,10 @@ ncclResult_t ncclReduceScatter_impl(const void* sendbuff, void* recvbuff, size_t
     return rcclAddonLaunch<false>(info, [&] {
       return ncclHierarchicalReduceScatter_Impl(sendbuff, recvbuff, recvcount, datatype, op, comm, stream);
     });
+  case RCCL_FP8_WIDEN_REDUCESCATTER:
+    INFO(NCCL_COLL, "ReduceScatter: fp8 widened to float: recvcount=%zu datatype=%d op=%d nRanks=%d", recvcount,
+         (int)datatype, (int)op, comm->nRanks);
+    return rcclFp8WidenedReduceScatter(info);
   case RCCL_DIRECT_REDUCESCATTER:
     INFO(NCCL_TUNING,
          "RCCL DIRECT REDUCE-SCATTER recvcount=%zu msgSize=%zu rank=%d nRanks=%d nNodes=%d comm=%p stream=%p "

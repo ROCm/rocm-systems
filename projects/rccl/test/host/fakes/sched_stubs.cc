@@ -24,6 +24,8 @@
 
 ASSERT_HOOK_MATCHES_PROD(g_convertSymTaskDevOp, convertSymTaskDevOp);
 ASSERT_HOOK_MATCHES_PROD(g_ncclLaunchOneRank, ncclLaunchOneRank);
+ASSERT_HOOK_MATCHES_PROD(g_rcclLaunchFp8Widen, rcclLaunchFp8Widen);
+ASSERT_HOOK_MATCHES_PROD(g_rcclLaunchFp8Narrow, rcclLaunchFp8Narrow);
 #undef ASSERT_HOOK_MATCHES_PROD
 
 // scheduler/symmetric_sched.cc
@@ -74,7 +76,27 @@ ncclResult_t ncclLaunchOneRank(void* dst, void const* src, size_t nElts, struct 
   return g_ncclLaunchOneRank(dst, src, nElts, redOp, type, stream, launchCompletionEvent, acc);
 }
 
+static ncclResult_t DefaultLaunchFp8Widen(float*, void const*, size_t, size_t, size_t, ncclDataType_t, hipStream_t) {
+  FailLoudUnfaked("sched_stubs", "rcclLaunchFp8Widen");
+}
+std::function<ncclResult_t(float*, void const*, size_t, size_t, size_t, ncclDataType_t, hipStream_t)>
+    g_rcclLaunchFp8Widen = DefaultLaunchFp8Widen;
+ncclResult_t rcclLaunchFp8Widen(float* dst, void const* src, size_t rowStride, size_t nRows, size_t chunk,
+                                ncclDataType_t type, hipStream_t stream) {
+  return g_rcclLaunchFp8Widen(dst, src, rowStride, nRows, chunk, type, stream);
+}
+static ncclResult_t DefaultLaunchFp8Narrow(void*, float const*, size_t, ncclDataType_t, hipStream_t) {
+  FailLoudUnfaked("sched_stubs", "rcclLaunchFp8Narrow");
+}
+std::function<ncclResult_t(void*, float const*, size_t, ncclDataType_t, hipStream_t)> g_rcclLaunchFp8Narrow =
+    DefaultLaunchFp8Narrow;
+ncclResult_t rcclLaunchFp8Narrow(void* dst, float const* src, size_t n, ncclDataType_t type, hipStream_t stream) {
+  return g_rcclLaunchFp8Narrow(dst, src, n, type, stream);
+}
+
 void ResetSchedStubs() {
   g_convertSymTaskDevOp = DefaultConvertSymTaskDevOp;
   g_ncclLaunchOneRank = DefaultLaunchOneRank;
+  g_rcclLaunchFp8Widen = DefaultLaunchFp8Widen;
+  g_rcclLaunchFp8Narrow = DefaultLaunchFp8Narrow;
 }
