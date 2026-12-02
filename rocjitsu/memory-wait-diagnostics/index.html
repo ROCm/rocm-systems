@@ -1838,7 +1838,8 @@ even when its eagerly computed value disables all vector lanes.</p>
 <p>The shared target model handles CDNA1 through CDNA5 and RDNA1 through RDNA4, including
 RDNA3.5. Each ordered completion class retains the suffix requested by a wait.
 Scalar memory results require a zero wait. A mixed counter can prove an ordered
-result ready only using younger operations in that same completion class. The
+result ready only using younger operations in that same completion class. On gfx1250,
+<code>global_inv</code> shares the ordinary load completion order, including with EXEC zero. The
 <a href="../memory-wait-counter-coverage/">counter coverage document</a> details producer families, multi-counter operations,
 instruction units, and exceptions.</p>
 <p>Finite counter capacity also proves completion. For example, admitting a 64th

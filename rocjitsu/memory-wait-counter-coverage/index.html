@@ -1835,6 +1835,9 @@ positions too. An instruction contributing to two counters contributes to both
 independently. Counter occupancy and register readiness are tracked separately.
 Some targets determine readiness per lane from its return pipeline. See
 <a href="#flat-register-readiness">FLAT register readiness</a> for the target rules.</p>
+<p>On gfx1250, <code>global_inv</code> occupies an ordered LOADcnt position alongside ordinary
+loads, even with EXEC zero. A load followed by <code>global_inv</code> and <code>s_wait_loadcnt 1</code>
+therefore has a ready result.</p>
 <p>Scalar memory is unordered: nonzero waits do not prove individual results ready. This
 includes cache operations; their bank-level counter increments are not simulated. Routed
 SMEM transfers use the decoded <code>MemoryCounterObligation::counter_increment()</code> for
