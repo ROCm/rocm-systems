@@ -631,7 +631,7 @@ TEST(ExecutionPluginTest, DispatchPacketCarriesExecutionShapeAndTargetMetadata) 
   packet.kernel_object = kernel_object;
   test::AqlQueue queue(fixture.mem, fixture.cp());
   queue.submit(packet);
-  ASSERT_NO_THROW(fixture.run_until_idle());
+  fixture.run_until_idle();
 
   auto dispatch = std::ranges::find_if(plugin->events, [](const auto &event) {
     return event.kind == HookEvent::DISPATCH_PACKET_PROCESSED;
@@ -947,7 +947,7 @@ TEST(ThroughputPluginTest, ReportsExactWaveInstructionCountsAsJsonl) {
   const auto &summary = records[1];
   EXPECT_EQ(summary.record, "summary");
   EXPECT_EQ(summary.dispatches, 1u);
-  EXPECT_GT(summary.dispatch_seconds_sum, 0.0);
+  EXPECT_EQ(summary.dispatch_seconds_sum, dispatch.wall_seconds);
   EXPECT_GT(summary.wall_seconds, 0.0);
   EXPECT_GT(summary.mips, 0.0);
   EXPECT_EQ(summary.wave_instructions, dispatch.wave_instructions);

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "group_flat_oracle.h"
 #include "native_d16_oracle.h"
 #include "rocjitsu/code/consan/target.h"
 #include "rocjitsu/hooks/consan/api.h"
@@ -110,7 +111,8 @@ int run(int argc, char **argv) {
            "wide_b8_peer, wide_d16_u8, wide_d16_i8, wide_d16_u16, wide_d16_peer, wide_u16, "
            "wide_i16, "
            "wide_b64, wide_b96, wide_b128, atomic_u32_count, atomic_u64_count, atomic_f32_count, "
-           "atomic_f64_count, atomic_cas_count, transpose_BITS_SCENARIO, observe\n";
+           "atomic_f64_count, atomic_cas_count, flat_half_values, flat_b64_values, "
+           "flat_b128_values, transpose_BITS_SCENARIO, observe\n";
     return 3;
   }
   uint32_t launches = 0;
@@ -138,6 +140,9 @@ int run(int argc, char **argv) {
       return 3;
     }
   }
+  const uint32_t flat_width = mode == "flat_b64_values" ? 8 : mode == "flat_b128_values" ? 16 : 0;
+  const bool uniform_subword = mode.starts_with("uniform_b8_") || mode.starts_with("uniform_b16_");
+  const bool flat_half = mode == "flat_half_values";
   const bool atomic_cas = mode == "atomic_cas_count";
   const bool atomic_wide = mode == "atomic_u64_count" || mode == "atomic_f64_count";
   const bool defined =
@@ -154,8 +159,9 @@ int run(int argc, char **argv) {
                               : mode == "wide_b96"                                             ? 12
                               : mode == "wide_b128"                                            ? 16
                                                                                                : 0;
-  if (!atomic_wide && !atomic_cas && !defined && !synchronized && !grouped && wide_width == 0 &&
-      !d16 && !transpose_bits && mode != "observe") {
+  if (!uniform_subword && !flat_width && !flat_half && !atomic_wide && !atomic_cas && !defined &&
+      !synchronized && !grouped && wide_width == 0 && !d16 && !transpose_bits &&
+      mode != "observe") {
     return 3;
   }
   std::string_view target = "gfx1100";
@@ -208,10 +214,13 @@ int run(int argc, char **argv) {
   }
   const uint32_t wave_count = (threads + wave_size - 1) / wave_size;
   const uint32_t output_words =
-      transpose_bits ? 4u * threads * workgroups
-                     : std::max(((wide_width || d16 || atomic_cas) ? 4u : (atomic_wide ? 2u : 1u)) *
-                                    wave_count * workgroups,
-                                2u);
+      uniform_subword  ? 4u
+      : transpose_bits ? 4u * threads * workgroups
+      : flat_width     ? (2 * flat_width / 4) * wave_count * workgroups
+      : flat_half      ? 6u * wave_count * workgroups
+                  : std::max(((wide_width || d16 || atomic_cas) ? 4u : (atomic_wide ? 2u : 1u)) *
+                                 wave_count * workgroups,
+                             2u);
   const size_t output_bytes = output_words * sizeof(uint32_t);
   if (baseline && (bad_geometry || profiling || reuse_signal || test_statistics || barrier_type)) {
     return 3;
@@ -461,6 +470,13 @@ int run(int argc, char **argv) {
     std::memcpy(last_output.data(), output, output_bytes);
     std::cout << "launch=" << index + 1 << " input=" << input << " output=" << last_output[0] << ','
               << last_output[1] << '\n';
+    if (uniform_subword) {
+      const std::array<uint32_t, 4> expected =
+          rocjitsu::consan::test::uniform_subword_output(mode, target);
+      if (!std::equal(expected.begin(), expected.end(), last_output.begin())) {
+        result = 23;
+      }
+    }
     if (defined) {
       for (uint32_t wave = 0; wave < wave_count; ++wave) {
         const uint32_t expected = mode == "atomic_f32_count"
@@ -468,6 +484,21 @@ int run(int argc, char **argv) {
                                       : input + wave + (mode == "atomic_u32_count" ? 2u : 0u);
         if (last_output[wave] != expected) {
           result = 23;
+        }
+      }
+    }
+    if (flat_width || flat_half) {
+      for (uint32_t wave = 0; wave < wave_count; ++wave) {
+        const std::vector<uint32_t> expected =
+            flat_width ? rocjitsu::consan::test::flat_wide_output(flat_width, input, wave)
+                       : rocjitsu::consan::test::flat_half_output(target, wave);
+        for (size_t word = 0; word < expected.size(); ++word) {
+          const uint32_t observed = last_output[wave * expected.size() + word];
+          if (observed != expected[word]) {
+            std::cerr << "wave " << wave << " word " << word << " expected " << expected[word]
+                      << " observed " << observed << '\n';
+            result = 23;
+          }
         }
       }
     }
@@ -631,13 +662,4 @@ int run(int argc, char **argv) {
 
 } // namespace
 
-int main(int argc, char **argv) {
-  try {
-    return run(argc, argv);
-  } catch (const std::exception &error) {
-    std::cerr << "HSA runner tool failure: " << error.what() << '\n';
-    // An exception is not completion; process teardown reclaims its HSA
-    // resources rather than freeing allocations a GPU may still be using.
-    ::_exit(3);
-  }
-}
+int main(int argc, char **argv) { return run(argc, argv); }

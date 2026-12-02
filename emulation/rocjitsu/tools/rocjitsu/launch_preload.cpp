@@ -119,6 +119,16 @@ void LaunchEnvironment::set(const std::string &name, const std::string &value) {
   envp_dirty_ = true;
 }
 
+void LaunchEnvironment::unset(const std::string &name) {
+  auto first = std::remove_if(entries_.begin(), entries_.end(), [&](const std::string &entry) {
+    return env_name_matches(entry, name);
+  });
+  if (first != entries_.end()) {
+    entries_.erase(first, entries_.end());
+    envp_dirty_ = true;
+  }
+}
+
 void LaunchEnvironment::prepend_path(const std::string &name, const std::string &value) {
   if (const char *old_value = get(name); old_value && *old_value) {
     set(name, value + ":" + old_value);
