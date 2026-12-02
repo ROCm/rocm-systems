@@ -220,7 +220,7 @@ def cmd_run(args) -> int:
 
 
 def cmd_validate(args) -> int:
-    from dme_sync import runner
+    from dme_sync import driver, runner
 
     summary = json.loads(Path(args.summary).read_text()) if args.summary else None
     run = (
@@ -236,7 +236,10 @@ def cmd_validate(args) -> int:
         runner=run,
     )
     only = tuple(args.only.split(",")) if args.only else None
-    res = gates.validate(ctx, only=only)
+    # G4 compares the change's enumerator values with the base header's, as the agent job does.
+    wants_g4 = run is not None and (only is None or "G4" in only)
+    base_values = driver.base_enum_values(Path(args.base), Path(args.scratch)) if wants_g4 else None
+    res = gates.validate(ctx, only=only, base_values=base_values)
     print(json.dumps(res, indent=2))
     return 0 if all(r["ok"] for r in res.values()) else 1
 
