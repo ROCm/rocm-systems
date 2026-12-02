@@ -8,15 +8,10 @@
  * @addtogroup hipMemLifecycle hipMemLifecycle
  * @{
  * @ingroup VirtualMemoryManagementTest
- * Repeated virtual memory lifecycles:
- * `hipMemAddressReserve` -> `hipMemCreate` -> `hipMemMap` -> `hipMemSetAccess` -> data check ->
- * `hipMemUnmap` -> `hipMemRelease` -> `hipMemAddressFree`.
- *
- * Regression coverage for ROCM-26939: on affected runtimes every address range that had physical
+ * Regression coverage for ROCM-26939: on affected runtimes an address range that had physical
  * memory mapped into it was never returned to the runtime's virtual address arena (about 256 GiB),
- * so `hipMemAddressReserve` crashed (access violation reading 0xE0) once the arena was used up.
- * An application that keeps and reuses one reservation hides the problem, hence the three
- * separate cases below.
+ * so `hipMemAddressReserve` crashed once the arena was used up. An application that keeps and
+ * reuses one reservation hides the problem, so the test reserves and frees the range every cycle.
  */
 
 #include <hip_test_common.hh>
@@ -39,57 +34,37 @@
 namespace {
 constexpr size_t kReservationSize = size_t{16} << 30;  // 16 GiB of virtual address space
 constexpr size_t kChunkSize = size_t{16} << 20;        // 16 MiB per physical allocation
-constexpr size_t kChunkCount = 32;                     // 512 MiB of physical memory per cycle
+constexpr size_t kChunkCount = 32;
 constexpr size_t kCycles = 40;
-// 600 cycles of 16 GiB (9.6 TiB) exceed the virtual address arena of every runtime known so far.
-constexpr size_t kCumulativeCycles = 600;
+constexpr size_t kCumulativeCycles = 600;  // 9.6 TiB cumulative, beyond any known arena
 
 enum class Lifecycle { Full, ReserveOnly, ReuseReservation };
 
-// Each 32-bit word of a chunk is unique within a (cycle, chunk) pair, and differs between chunks
-// and between cycles. A mapping that is aliased, misplaced or stale therefore shows up as a
-// mismatch, which a single repeated byte per chunk could not detect.
-inline uint32_t patternWord(size_t cycle, size_t chunk, size_t index) {
+// Unique per (cycle, chunk, word), so an aliased, misplaced or stale mapping is detected.
+uint32_t patternWord(size_t cycle, size_t chunk, size_t index) {
   uint32_t x = static_cast<uint32_t>(index) * 2654435761u;
-  x ^= static_cast<uint32_t>(cycle) * 0x9E3779B1u;
-  x ^= static_cast<uint32_t>(chunk) * 0x85EBCA6Bu;
-  x ^= 0xA5A5A5A5u;
-  x ^= x >> 15;
-  x *= 0x2C1B3C6Du;
-  x ^= x >> 12;
-  return x;
+  x ^= static_cast<uint32_t>(cycle * kChunkCount + chunk) * 0x9E3779B1u;
+  return x ^ (x >> 15);
 }
 
-// Track partial construction as well as the successful path. Nonfatal checks allow all releases
-// to be attempted if a preceding operation failed, so one failure does not leak the rest.
+// Releases whatever was created, so a failed check does not leak into later test cases.
 struct Reservation {
   void* address = nullptr;
-  std::vector<hipMemGenericAllocationHandle_t> handles =
-      std::vector<hipMemGenericAllocationHandle_t>(kChunkCount);
+  hipMemGenericAllocationHandle_t handles[kChunkCount];
   size_t created = 0;
   size_t mapped = 0;
 
-  void* chunkAddress(size_t chunk) const {
-    return static_cast<char*>(address) + chunk * kChunkSize;
-  }
+  char* chunk(size_t i) const { return static_cast<char*>(address) + i * kChunkSize; }
 
-  // Same order as the original report: unmap every chunk, then release every handle.
   void releaseMappings() {
-    for (size_t chunk = 0; chunk < mapped; ++chunk) {
-      CHECK(hipMemUnmap(chunkAddress(chunk), kChunkSize) == hipSuccess);
-    }
-    mapped = 0;
-    for (size_t chunk = 0; chunk < created; ++chunk) {
-      CHECK(hipMemRelease(handles[chunk]) == hipSuccess);
-    }
-    created = 0;
+    for (size_t i = 0; i < mapped; ++i) CHECK(hipMemUnmap(chunk(i), kChunkSize) == hipSuccess);
+    for (size_t i = 0; i < created; ++i) CHECK(hipMemRelease(handles[i]) == hipSuccess);
+    mapped = created = 0;
   }
 
   void releaseAddress() {
-    if (address != nullptr) {
-      CHECK(hipMemAddressFree(address, kReservationSize) == hipSuccess);
-      address = nullptr;
-    }
+    if (address != nullptr) CHECK(hipMemAddressFree(address, kReservationSize) == hipSuccess);
+    address = nullptr;
   }
 
   ~Reservation() {
@@ -99,16 +74,15 @@ struct Reservation {
 };
 
 #if defined(_WIN32) && HT_AMD
-// Prints the loaded HIP and COMGR DLLs (the HIP runtime may be amdhip64_6.dll, amdhip64_7.dll...).
-void printLoadedRuntimeModules() {
+// Prints the loaded HIP and COMGR DLLs so a log identifies the tested binaries.
+void printLoadedModules() {
   HMODULE modules[1024];
   DWORD needed = 0;
   if (!K32EnumProcessModules(GetCurrentProcess(), modules, sizeof(modules), &needed)) return;
-  const size_t count = std::min<size_t>(needed / sizeof(HMODULE), 1024);
-  for (size_t i = 0; i < count; ++i) {
+  for (size_t i = 0; i < std::min<size_t>(needed / sizeof(HMODULE), 1024); ++i) {
     char path[MAX_PATH]{};
-    const DWORD length = K32GetModuleFileNameExA(GetCurrentProcess(), modules[i], path, MAX_PATH);
-    std::string lower(path, length < MAX_PATH ? length : 0);
+    if (K32GetModuleFileNameExA(GetCurrentProcess(), modules[i], path, MAX_PATH) == 0) continue;
+    std::string lower(path);
     std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
     if (lower.find("amdhip64") != std::string::npos || lower.find("comgr") != std::string::npos) {
       std::cout << "hipMemLifecycle: loaded " << path << std::endl;
@@ -117,25 +91,9 @@ void printLoadedRuntimeModules() {
 }
 #endif
 
-// Printed before the first cycle so that a log of a crashed run still identifies the setup.
-void printEnvironment(int device) {
-  hipDeviceProp_t prop{};
-  HIP_CHECK(hipGetDeviceProperties(&prop, device));
-  int runtimeVersion = 0;
-  HIP_CHECK(hipRuntimeGetVersion(&runtimeVersion));
-  std::cout << "hipMemLifecycle: GPU " << device << " " << prop.name;
-#if HT_AMD
-  std::cout << " (" << prop.gcnArchName << ")";
-#endif
-  std::cout << ", HIP runtime version " << runtimeVersion << std::endl;
-#if defined(_WIN32) && HT_AMD
-  printLoadedRuntimeModules();
-#endif
-}
-
-// `verifyData` is false only for the cumulative-address-space case, which exists to exhaust the
-// runtime's address arena quickly and therefore skips the 512 MiB copy and compare of every cycle.
-void runLifecycle(Lifecycle mode, size_t cycles, bool verifyData = true) {
+// ReserveOnly never maps; ReuseReservation keeps one reservation (the application workaround)
+// instead of reserving and freeing the range every cycle. verify: write and compare data.
+void runLifecycle(Lifecycle mode, size_t cycles, bool verify = true) {
   constexpr int device = 0;
   HIP_CHECK(hipSetDevice(device));
   checkVMMSupported(device);
@@ -148,81 +106,68 @@ void runLifecycle(Lifecycle mode, size_t cycles, bool verifyData = true) {
       hipMemGetAllocationGranularity(&granularity, &prop, hipMemAllocationGranularityMinimum));
   REQUIRE(granularity != 0);
   if (kChunkSize % granularity != 0 || kReservationSize % granularity != 0) {
-    // Leaves the test case (see HIP_SKIP_TEST in runWithComgr); the fixture below does not run.
-    HIP_SKIP_TEST("The 16 MiB / 16 GiB regression fixture requires compatible VMM granularity.");
+    HIP_SKIP_TEST("The 16 MiB / 16 GiB fixture requires compatible VMM granularity.");
   }
-  printEnvironment(device);
+
+  hipDeviceProp_t dev{};
+  HIP_CHECK(hipGetDeviceProperties(&dev, device));
+  std::cout << "hipMemLifecycle: GPU " << dev.name << std::endl;
+#if defined(_WIN32) && HT_AMD
+  printLoadedModules();
+#endif
 
   hipMemAccessDesc access{};
   access.location = prop.location;
   access.flags = hipMemAccessFlagsProtReadWrite;
-  std::vector<uint32_t> pattern(kChunkSize / sizeof(uint32_t));
-  std::vector<uint32_t> readback(kChunkSize / sizeof(uint32_t));
-  Reservation reservation;
+  std::vector<uint32_t> host(kChunkSize / sizeof(uint32_t));
+  Reservation r;
   for (size_t cycle = 0; cycle < cycles; ++cycle) {
     INFO("cycle " << cycle);
     // Flushed on purpose: the failure being guarded against is a hard crash, which discards INFO.
-    if (cycles <= kCycles || cycle % 50 == 0 || cycle + 1 == cycles) {
+    if (cycles <= kCycles || cycle % 50 == 0) {
       std::cout << "hipMemLifecycle: cycle " << cycle << "/" << cycles << std::endl;
     }
-    if (reservation.address == nullptr) {
-      HIP_CHECK(hipMemAddressReserve(&reservation.address, kReservationSize, 0, nullptr, 0));
+    if (r.address == nullptr) {
+      HIP_CHECK(hipMemAddressReserve(&r.address, kReservationSize, 0, nullptr, 0));
     }
-    if (mode != Lifecycle::ReserveOnly) {
-      for (size_t chunk = 0; chunk < kChunkCount; ++chunk) {
-        INFO("chunk " << chunk);
-        HIP_CHECK(hipMemCreate(&reservation.handles[chunk], kChunkSize, &prop, 0));
-        ++reservation.created;
-        void* address = reservation.chunkAddress(chunk);
-        HIP_CHECK(hipMemMap(address, kChunkSize, 0, reservation.handles[chunk], 0));
-        ++reservation.mapped;
-        HIP_CHECK(hipMemSetAccess(address, kChunkSize, &access, 1));
-        if (verifyData) {
-          for (size_t i = 0; i < pattern.size(); ++i) pattern[i] = patternWord(cycle, chunk, i);
-          HIP_CHECK(hipMemcpy(address, pattern.data(), kChunkSize, hipMemcpyHostToDevice));
-        }
+    for (size_t i = 0; mode != Lifecycle::ReserveOnly && i < kChunkCount; ++i) {
+      INFO("chunk " << i);
+      HIP_CHECK(hipMemCreate(&r.handles[i], kChunkSize, &prop, 0));
+      ++r.created;
+      HIP_CHECK(hipMemMap(r.chunk(i), kChunkSize, 0, r.handles[i], 0));
+      ++r.mapped;
+      HIP_CHECK(hipMemSetAccess(r.chunk(i), kChunkSize, &access, 1));
+      if (verify) {
+        for (size_t w = 0; w < host.size(); ++w) host[w] = patternWord(cycle, i, w);
+        HIP_CHECK(hipMemcpy(r.chunk(i), host.data(), kChunkSize, hipMemcpyHostToDevice));
       }
-      if (verifyData) {
-        HIP_CHECK(hipDeviceSynchronize());
-        for (size_t chunk = 0; chunk < kChunkCount; ++chunk) {
-          INFO("chunk " << chunk);
-          HIP_CHECK(hipMemcpy(readback.data(), reservation.chunkAddress(chunk), kChunkSize,
-                              hipMemcpyDeviceToHost));
-          // Find the first bad word instead of asserting on 4M elements.
-          size_t bad = 0;
-          while (bad < readback.size() && readback[bad] == patternWord(cycle, chunk, bad)) ++bad;
-          INFO("first mismatch at byte offset " << bad * sizeof(uint32_t));
-          REQUIRE(bad == readback.size());
-        }
+    }
+    if (verify && mode != Lifecycle::ReserveOnly) {
+      for (size_t i = 0; i < kChunkCount; ++i) {
+        INFO("chunk " << i);
+        HIP_CHECK(hipMemcpy(host.data(), r.chunk(i), kChunkSize, hipMemcpyDeviceToHost));
+        size_t bad = 0;  // first mismatching word, instead of asserting on 4M elements
+        while (bad < host.size() && host[bad] == patternWord(cycle, i, bad)) ++bad;
+        INFO("first mismatch at byte offset " << bad * sizeof(uint32_t));
+        REQUIRE(bad == host.size());
       }
-      reservation.releaseMappings();
     }
-    if (mode != Lifecycle::ReuseReservation) {
-      reservation.releaseAddress();
-    }
+    r.releaseMappings();
+    if (mode != Lifecycle::ReuseReservation) r.releaseAddress();
   }
 }
 
 #if defined(_WIN32) && HT_AMD
-// COMGR is loaded from the file named by HIP_TEST_COMGR_PATH before the lifecycle starts.
-//
-// The normal test executable already imports HIP, and HIP loads COMGR itself during its own
-// initialization. When HIP_TEST_COMGR_PATH names the file HIP loads anyway (the usual CI layout:
-// amd_comgr*.dll copied next to the executable), these cases are the same configuration as the
-// plain ones, and the log says so. They do not test "COMGR loaded before HIP"; that needs a binary
-// that delay-loads the HIP DLL.
+// Loads the COMGR DLL named by HIP_TEST_COMGR_PATH, then runs the lifecycle. HIP loads COMGR itself
+// during initialization, so when the variable names the DLL HIP already uses (the usual layout),
+// this equals the plain case. COMGR-before-HIP load order needs a binary that delay-loads HIP.
 void runWithComgr(Lifecycle mode) {
   const char* path = std::getenv("HIP_TEST_COMGR_PATH");
-  if (path == nullptr) {
-    // HIP_SKIP_TEST expands to Catch2's SKIP(), which throws Catch::TestSkipException and leaves
-    // this function, so `path` is never dereferenced when it is null (no `return` needed).
-    HIP_SKIP_TEST("Set HIP_TEST_COMGR_PATH to an absolute amd_comgr.dll path.");
-  }
-  const size_t length = std::strlen(path);
-  REQUIRE(length > 3);
+  if (path == nullptr) HIP_SKIP_TEST("Set HIP_TEST_COMGR_PATH to an absolute amd_comgr.dll path.");
+  REQUIRE(std::strlen(path) > 3);
   REQUIRE(((path[1] == ':' && (path[2] == '\\' || path[2] == '/')) ||
            (path[0] == '\\' && path[1] == '\\')));
-  const char* name = path + length;
+  const char* name = path + std::strlen(path);
   while (name > path && name[-1] != '\\' && name[-1] != '/') --name;
   const bool alreadyLoaded = GetModuleHandleA(name) != nullptr;
 
@@ -241,14 +186,8 @@ void runWithComgr(Lifecycle mode) {
   REQUIRE(getVersion != nullptr);
   size_t major = 0, minor = 0;
   getVersion(&major, &minor);
-  char loaded[MAX_PATH]{};
-  const DWORD loadedLength = GetModuleFileNameA(module.handle, loaded, MAX_PATH);
-  REQUIRE(loadedLength > 0);
-  REQUIRE(loadedLength < MAX_PATH);
-  std::cout << "hipMemLifecycle: COMGR " << loaded << " version " << major << "." << minor
-            << (alreadyLoaded
-                    ? ", already loaded before this test (same configuration as the plain case)"
-                    : ", loaded by this test")
+  std::cout << "hipMemLifecycle: COMGR " << path << " version " << major << "." << minor
+            << (alreadyLoaded ? ", already loaded before this test" : ", loaded by this test")
             << std::endl;
   runLifecycle(mode, kCycles);
 }
@@ -258,9 +197,8 @@ void runWithComgr(Lifecycle mode) {
 /**
  * Test Description
  * ------------------------
- *    - Reserves 16 GiB of address space, maps 32 separate 16 MiB allocations, writes a distinct
- *      pattern to every 32-bit word of every chunk, reads everything back, then unmaps, releases
- *      and frees the address range. Repeats for 40 cycles.
+ *    - 40 cycles of: reserve 16 GiB, create/map/set-access 32 x 16 MiB, write and verify a
+ *      pattern, unmap, release, free the range. Crashes on affected runtimes.
  * ------------------------
  *    - unit/virtualMemoryManagement/hipMemLifecycle.cc
  * Test requirements
@@ -294,9 +232,7 @@ HIP_TEST_CASE(Unit_hipMemLifecycle_ReserveOnly) {
 /**
  * Test Description
  * ------------------------
- *    - Control: reserves once, then maps, checks, unmaps and releases 32 x 16 MiB for 40 cycles
- *      inside the same reservation. This is the application workaround for ROCM-26939 and passes
- *      even on affected runtimes.
+ *    - Control: one reservation reused for 40 map/unmap cycles. Passes on affected runtimes.
  * ------------------------
  *    - unit/virtualMemoryManagement/hipMemLifecycle.cc
  * Test requirements
@@ -313,9 +249,8 @@ HIP_TEST_CASE(Unit_hipMemLifecycle_ReuseReservation) {
 /**
  * Test Description
  * ------------------------
- *    - Full lifecycle for 600 cycles without data checks. The cumulative reservation (9.6 TiB)
- *      exceeds the address arena of any runtime known so far, so a runtime that does not give
- *      freed ranges back fails here even if its arena is too large for the 40 cycle case.
+ *    - 600 reserve/map/unmap/free cycles (9.6 TiB cumulative) without data checks, to catch a
+ *      runtime whose arena is larger than the 40 cycle case needs.
  * ------------------------
  *    - unit/virtualMemoryManagement/hipMemLifecycle.cc
  * Test requirements
@@ -333,8 +268,8 @@ HIP_TEST_CASE(Unit_hipMemLifecycle_CumulativeAddressSpace) {
 /**
  * Test Description
  * ------------------------
- *    - The three cases above with the COMGR DLL named by HIP_TEST_COMGR_PATH loaded first.
- *      Skipped if the variable is not set.
+ *    - The Full, ReserveOnly and ReuseReservation cases with the COMGR DLL named by
+ *      HIP_TEST_COMGR_PATH loaded first. Skipped if the variable is not set.
  * ------------------------
  *    - unit/virtualMemoryManagement/hipMemLifecycle.cc
  * Test requirements
