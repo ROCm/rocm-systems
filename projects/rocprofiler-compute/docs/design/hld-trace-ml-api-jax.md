@@ -2,10 +2,7 @@
 
 ## System Context
 
-- rocprofiler-compute provides an ML API trace pipeline under `--experimental
-  --trace-ml-api`.
-  - `--trace-ml-api jax` selects JAX. Bare `--trace-ml-api` traces `torch`,
-    `triton`, and `jax`.
+- rocprofiler-compute provides an ML API trace pipeline under `--trace-ml-api`:
   - It wraps each framework call in a ROCTX range, so the kernels launched
     share `Correlation_ID` and `GUID` with the marker.
   - This is used to group the kernels under the operation that launched them.
