@@ -197,43 +197,43 @@ add_test(
         ${_rj_cli_failure_script}
 )
 
-add_test(NAME RocjitsuEmulators COMMAND $<TARGET_FILE:rocjitsu_bin> emulators)
+add_test(NAME RocjitsuBackends COMMAND $<TARGET_FILE:rocjitsu_bin> backends)
 set_tests_properties(
-    RocjitsuEmulators
+    RocjitsuBackends
     PROPERTIES
         PASS_REGULAR_EXPRESSION
-            "rocjitsu\\*[ ]+yes[ ]+yes[ ]+ROCm just-in-time GPU emulator"
+            "rocjitsu\\*[ ]+yes[ ]+yes[ ]+ROCm just-in-time GPU emulation backend"
 )
 add_test(
-    NAME RocjitsuEmulatorsLong
-    COMMAND $<TARGET_FILE:rocjitsu_bin> emulators --long
+    NAME RocjitsuBackendsLong
+    COMMAND $<TARGET_FILE:rocjitsu_bin> backends --long
 )
 set_tests_properties(
-    RocjitsuEmulatorsLong
+    RocjitsuBackendsLong
     PROPERTIES PASS_REGULAR_EXPRESSION "rocjitsu \\(default\\)"
 )
 add_test(
-    NAME RocjitsuEmulatorsShortLong
-    COMMAND $<TARGET_FILE:rocjitsu_bin> emulators -l
+    NAME RocjitsuBackendsShortLong
+    COMMAND $<TARGET_FILE:rocjitsu_bin> backends -l
 )
 set_tests_properties(
-    RocjitsuEmulatorsShortLong
+    RocjitsuBackendsShortLong
     PROPERTIES
         PASS_REGULAR_EXPRESSION
             "options:[ ]+async_helper_threads, cpu_dispatch_threads, cpu_thread_budget, exec_mode, gpus_per_node, num_threads, wait_checking"
 )
 add_test(
-    NAME RocjitsuEmulatorsJson
+    NAME RocjitsuBackendsJson
     COMMAND
         ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>" -P
-        ${CMAKE_CURRENT_SOURCE_DIR}/check_rocjitsu_emulators_json.cmake
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_rocjitsu_backends_json.cmake
 )
 add_test(
-    NAME RocjitsuEmulatorsRejectsUnknown
+    NAME RocjitsuBackendsRejectsUnknown
     COMMAND
         ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
-        "-DTEST_ARGS=emulators;--bogus"
-        "-DTEST_REGEX=rocjitsu emulators: unknown flag '--bogus'" -P
+        "-DTEST_ARGS=backends;--bogus"
+        "-DTEST_REGEX=rocjitsu backends: unknown flag '--bogus'" -P
         ${_rj_cli_failure_script}
 )
 

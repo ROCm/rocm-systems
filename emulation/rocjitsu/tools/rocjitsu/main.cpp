@@ -477,10 +477,10 @@ std::vector<std::string> launch_option_key_names() {
   return names;
 }
 
-void print_emulators(bool json, bool long_output) {
+void print_backends(bool json, bool long_output) {
   constexpr std::string_view name = "rocjitsu";
   constexpr std::string_view description =
-      "ROCm just-in-time GPU emulator (cycle-accurate or functional)";
+      "ROCm just-in-time GPU emulation backend (cycle-accurate or functional)";
   constexpr std::string_view support_reason = "software emulator; no special hardware required";
   const std::string runtime = find_interposer_lib();
   const bool installed = !runtime.empty();
@@ -544,10 +544,10 @@ void print_emulators(bool json, bool long_output) {
   std::cout << "\n* = default backend for rocjitsu launches\n";
 }
 
-void print_emulators_usage() {
-  std::cerr << "Usage: rocjitsu emulators [-l|--long] [--json]\n"
+void print_backends_usage() {
+  std::cerr << "Usage: rocjitsu backends [-l|--long] [--json]\n"
                "\n"
-               "List the emulator backends this rocjitsu CLI can run.\n";
+               "List the launch backends this rocjitsu CLI can run.\n";
 }
 
 void print_paths(bool json) {
@@ -1175,7 +1175,7 @@ void print_usage() {
          "       rocjitsu [options] --daemon\n"
          "       rocjitsu --attach <id_or_path> [options] -- <app> [args...]\n"
          "       rocjitsu paths [--json]\n"
-         "       rocjitsu emulators [-l|--long] [--json]\n"
+         "       rocjitsu backends [-l|--long] [--json]\n"
          "       rocjitsu [options] --vfio-socket <path> [--vfio-socket <path> ...]\n"
          "\n"
          "Modes:\n"
@@ -1194,7 +1194,7 @@ void print_usage() {
          "  rocjitsu --config foo.json --vfio-socket /tmp/gpu0.sock --vfio-socket /tmp/gpu1.sock\n"
          "                                               Serve a multi-GPU node to a VMM\n"
          "  rocjitsu paths [--json]                      Print config/runtime paths\n"
-         "  rocjitsu emulators [-l|--long] [--json]       List backend support\n"
+         "  rocjitsu backends [-l|--long] [--json]       List backend support\n"
          "\n"
          "Options:\n"
          "  --config <path>   Simulation config JSON. Cannot be combined with --profile.\n"
@@ -1228,7 +1228,7 @@ void print_usage() {
          "                    and implies --gdb; command lists run rocgdb in batch mode.\n"
          "  --option KEY=VALUE, -o KEY=VALUE\n"
          "                    Override a supported launch config value for this run.\n"
-         "                    Accepted keys are shown by 'rocjitsu emulators --long'.\n"
+         "                    Accepted keys are shown by 'rocjitsu backends --long'.\n"
          "                    Dedicated flags win over --option in either argument order.\n"
          "                    Simulator variables for an implicit debugger daemon must be\n"
          "                    set on rocjitsu itself, not only through --env.\n"
@@ -1284,7 +1284,7 @@ int main(int argc, char *argv[]) {
     return 0;
   }
 
-  if (argc > 1 && std::string_view(argv[1]) == "emulators") {
+  if (argc > 1 && std::string_view(argv[1]) == "backends") {
     bool json = false;
     bool long_output = false;
     for (int i = 2; i < argc; ++i) {
@@ -1294,17 +1294,17 @@ int main(int argc, char *argv[]) {
       } else if (arg == "-l" || arg == "--long") {
         long_output = true;
       } else if (arg == "--help" || arg == "-h") {
-        print_emulators_usage();
+        print_backends_usage();
         return 0;
       } else {
-        std::cerr << std::format("rocjitsu emulators: unknown flag '{}'"
+        std::cerr << std::format("rocjitsu backends: unknown flag '{}'"
                                  "\n",
                                  arg);
-        print_emulators_usage();
+        print_backends_usage();
         return 1;
       }
     }
-    print_emulators(json, long_output);
+    print_backends(json, long_output);
     return 0;
   }
 
