@@ -202,8 +202,8 @@ public:
                 continue;
             }
             if (!strcmp(argv[i], "-md5_check") && generate_md5 != nullptr && md5_check_path != nullptr) {
-                if (++i == argc || argv[i][0] == '\0') {
-                    // Exit with an error, not with the help, so that a check without a reference cannot pass.
+                if (++i == argc || argv[i][0] == '\0' || argv[i][0] == '-') {
+                    // The path is missing or an option took its place: exit with an error, not with the help, so that the check cannot pass.
                     std::cerr << "ERROR: -md5_check needs the path of a reference MD5 file or directory" << std::endl;
                     exit(1);
                 }
