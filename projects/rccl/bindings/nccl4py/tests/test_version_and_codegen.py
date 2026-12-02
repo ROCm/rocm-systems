@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Checks nccl4py's version metadata and the generated ``DevResourceRequirements.next`` link.
+"""Checks nccl4py's version metadata and the generated ``next`` links between struct objects.
 
 No GPU needed. The ``test/nccl4py`` build-smoke harness runs it from ``CPU_SMOKE_TESTS``. Without
 pytest, run ``python3 <this file> version|codegen|control`` with a Python that has nccl4py
@@ -61,19 +61,21 @@ def test_control_bindings_load():
     assert req.buffer_size == 4096 and req.ptr != 0
 
 
-def test_resource_requirements_link_struct_objects():
+def test_next_links_struct_objects():
     from nccl.bindings import nccl as bindings
 
-    head, tail, other = (bindings.DevResourceRequirements() for _ in range(3))
-    head.next = tail  # TypeError while next is a raw address
-    assert head.next is tail
-    # The getter hands back the stored node only while the C field holds its address, so a
-    # second view of the same struct that rewrites the field changes what head.next returns.
-    view = bindings.DevResourceRequirements.from_ptr(head.ptr, owner=head)
-    view.next = other
-    assert head.next is not tail and head.next.ptr == other.ptr
-    head.next = None
-    assert head.next is None and view.next is None
+    for name in ("DevResourceRequirements", "TeamRequirements", "ConfigExt"):
+        cls = getattr(bindings, name)
+        head, tail, other = (cls() for _ in range(3))
+        head.next = tail  # TypeError while next is a raw address
+        assert head.next is tail, name
+        # The getter hands back the stored node only while the C field holds its address, so a
+        # second view of the same struct that rewrites the field changes what head.next returns.
+        view = cls.from_ptr(head.ptr, owner=head)
+        view.next = other
+        assert head.next is not tail and head.next.ptr == other.ptr, name
+        head.next = None
+        assert head.next is None and view.next is None, name
 
 
 def _with_nccl4py(*tests):
@@ -94,7 +96,7 @@ def main(case):
         test_version_from_distribution_metadata()  # standard library only
         return _with_nccl4py(test_package_version_is_core_version)
     if case == "codegen":
-        return _with_nccl4py(test_resource_requirements_link_struct_objects)
+        return _with_nccl4py(test_next_links_struct_objects)
     if case == "control":
         test_control_version_module_runs()
         return _with_nccl4py(test_control_bindings_load)
