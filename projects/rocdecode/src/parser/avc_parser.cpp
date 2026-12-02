@@ -200,8 +200,13 @@ ParserResult AvcVideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                         num_slices_ = 0;
                     }
 
-                    // Save slice NAL unit header of the picture currently being accumulated (first VCL NAL)
+                    // Activate the parameter sets and save slice NAL unit header of the picture currently being
+                    // accumulated (first VCL NAL)
                     if (num_slices_ == 0) {
+                        if (ActivateParameterSets(curr_slice_header.pic_parameter_set_id) != PARSER_OK) {
+                            ErrorLog(g_rocdec_logger, "Error occurred in parameter set activation. This slice NAL unit is skipped.");
+                            break;
+                        }
                         slice_nal_unit_header_ = nal_unit_header_;
                     }
 
@@ -1376,66 +1381,23 @@ ParserResult AvcVideoParser::ParseSliceHeader(uint8_t *p_stream, size_t stream_s
     p_slice_header->slice_type = Parser::ExpGolomb::ReadUe(p_stream, offset);
     CHECK_ALLOWED_RANGE("slice_type", p_slice_header->slice_type, 0, 9);
 
-    // Set active SPS and PPS for the current slice
-    int32_t active_pps_id = Parser::ExpGolomb::ReadUe(p_stream, offset);
-    CHECK_ALLOWED_RANGE("pic_parameter_set_id", active_pps_id, 0, 255);
-    if (pps_list_[active_pps_id].is_received == 0) {
+    // Look up, but do not activate, the PPS and SPS the slice refers to: a picture accumulated before
+    // this slice may still have to be decoded with the active ones. See ActivateParameterSets().
+    int32_t pps_id = Parser::ExpGolomb::ReadUe(p_stream, offset);
+    CHECK_ALLOWED_RANGE("pic_parameter_set_id", pps_id, 0, 255);
+    if (pps_list_[pps_id].is_received == 0) {
         ErrorLog(g_rocdec_logger, "Empty PPS is referred.");
         return PARSER_WRONG_STATE;
     }
-    active_pps_id_ = active_pps_id;
-    p_slice_header->pic_parameter_set_id = active_pps_id;
-    p_pps = &pps_list_[active_pps_id_];
+    p_slice_header->pic_parameter_set_id = pps_id;
+    p_pps = &pps_list_[pps_id];
 
-    int32_t active_sps_id = p_pps->seq_parameter_set_id;
-    if (sps_list_[active_sps_id].is_received == 0) {
+    int32_t sps_id = p_pps->seq_parameter_set_id;
+    if (sps_list_[sps_id].is_received == 0) {
         ErrorLog(g_rocdec_logger, "Empty SPS is referred.");
         return PARSER_WRONG_STATE;
     }
-    if (active_sps_id_ != p_pps->seq_parameter_set_id) {
-        active_sps_id_ = p_pps->seq_parameter_set_id;
-        p_sps = &sps_list_[active_sps_id_];
-        if ( p_sps->is_received == 0) {
-            ErrorLog(g_rocdec_logger, "Empty SPS is referred.");
-            return PARSER_WRONG_STATE;
-        }
-        new_seq_activated_ = true;  // Note: clear this flag after the actions are taken.
-    }
-    p_sps = &sps_list_[active_sps_id_];
-
-    // Check video dimension change
-    uint32_t curr_pic_width = (p_sps->pic_width_in_mbs_minus1 + 1) * AVC_MACRO_BLOCK_SIZE;
-    uint32_t curr_pic_height = (2 - p_sps->frame_mbs_only_flag) * (p_sps->pic_height_in_map_units_minus1 + 1) * AVC_MACRO_BLOCK_SIZE;
-    if ( pic_width_ != curr_pic_width || pic_height_ != curr_pic_height) {
-        pic_width_ = curr_pic_width;
-        pic_height_ = curr_pic_height;
-        // Take care of the case where a new SPS replaces the old SPS with the same id but with different dimensions
-        new_seq_activated_ = true;  // Note: clear this flag after the actions are taken.
-    }
-    // Check DPB buffer size change
-    uint32_t dpb_size = p_sps->max_num_ref_frames + 1;
-    if (dpb_buffer_.dpb_size != dpb_size) {
-        // Need to flush DPB before changing size
-        ParserResult ret;
-        if ((ret = FlushDpb()) != PARSER_OK) {
-            return ret;
-        }
-        dpb_buffer_.dpb_size = dpb_size;
-        dpb_buffer_.dpb_size = dpb_buffer_.dpb_size > AVC_MAX_DPB_FRAMES ? AVC_MAX_DPB_FRAMES : dpb_buffer_.dpb_size;
-        CheckAndAdjustDecBufPoolSize(dpb_buffer_.dpb_size);
-        new_seq_activated_ = true;
-    }
-
-    // Set frame rate if available
-    if (new_seq_activated_) {
-        if (p_sps->vui_seq_parameters.timing_info_present_flag) {
-            frame_rate_.numerator = p_sps->vui_seq_parameters.time_scale;
-            frame_rate_.denominator = 2 * p_sps->vui_seq_parameters.num_units_in_tick;
-        } else {
-            frame_rate_.numerator = 0;
-            frame_rate_.denominator = 0;
-        }
-    }
+    p_sps = &sps_list_[sps_id];
 
     if (p_sps->separate_colour_plane_flag == 1) {
         p_slice_header->colour_plane_id = Parser::ReadBits(p_stream, offset, 2);
@@ -1723,6 +1685,51 @@ ParserResult AvcVideoParser::ParseSliceHeader(uint8_t *p_stream, size_t stream_s
         PrintSliceHeader(p_slice_header);
     }
     FunctionExitLog(g_rocdec_logger);
+    return PARSER_OK;
+}
+
+ParserResult AvcVideoParser::ActivateParameterSets(uint32_t pps_id) {
+    active_pps_id_ = pps_id;
+    AvcPicParameterSet *p_pps = &pps_list_[active_pps_id_];
+    if (active_sps_id_ != p_pps->seq_parameter_set_id) {
+        active_sps_id_ = p_pps->seq_parameter_set_id;
+        new_seq_activated_ = true;  // Note: clear this flag after the actions are taken.
+    }
+    AvcSeqParameterSet *p_sps = &sps_list_[active_sps_id_];
+
+    // Check video dimension change
+    uint32_t curr_pic_width = (p_sps->pic_width_in_mbs_minus1 + 1) * AVC_MACRO_BLOCK_SIZE;
+    uint32_t curr_pic_height = (2 - p_sps->frame_mbs_only_flag) * (p_sps->pic_height_in_map_units_minus1 + 1) * AVC_MACRO_BLOCK_SIZE;
+    if ( pic_width_ != curr_pic_width || pic_height_ != curr_pic_height) {
+        pic_width_ = curr_pic_width;
+        pic_height_ = curr_pic_height;
+        // Take care of the case where a new SPS replaces the old SPS with the same id but with different dimensions
+        new_seq_activated_ = true;  // Note: clear this flag after the actions are taken.
+    }
+    // Check DPB buffer size change
+    uint32_t dpb_size = p_sps->max_num_ref_frames + 1;
+    if (dpb_buffer_.dpb_size != dpb_size) {
+        // Need to flush DPB before changing size
+        ParserResult ret;
+        if ((ret = FlushDpb()) != PARSER_OK) {
+            return ret;
+        }
+        dpb_buffer_.dpb_size = dpb_size;
+        dpb_buffer_.dpb_size = dpb_buffer_.dpb_size > AVC_MAX_DPB_FRAMES ? AVC_MAX_DPB_FRAMES : dpb_buffer_.dpb_size;
+        CheckAndAdjustDecBufPoolSize(dpb_buffer_.dpb_size);
+        new_seq_activated_ = true;
+    }
+
+    // Set frame rate if available
+    if (new_seq_activated_) {
+        if (p_sps->vui_seq_parameters.timing_info_present_flag) {
+            frame_rate_.numerator = p_sps->vui_seq_parameters.time_scale;
+            frame_rate_.denominator = 2 * p_sps->vui_seq_parameters.num_units_in_tick;
+        } else {
+            frame_rate_.numerator = 0;
+            frame_rate_.denominator = 0;
+        }
+    }
     return PARSER_OK;
 }
 
