@@ -1333,6 +1333,44 @@ def test_g11_skips_only_a_first_read_that_warms_up_the_same_way_in_both_base_run
     assert changed == [("P0", "RDC_FI_B", "0")]
 
 
+def test_g11_lets_an_asynchronous_first_read_finish_at_any_time():
+    def log(*rows):
+        return "".join(f"DMESYNC {how} 0 {name} 0 {st} 0 {val}\n" for how, name, st, val in rows)
+
+    def run(base1, base2, head):
+        return {
+            "built": True,
+            **{
+                k: {"rc": 0, "timed_out": False, "log": v}
+                for k, v in (("base1", base1), ("base2", base2), ("head", head))
+            },
+        }
+
+    # RDC reads PCIe throughput asynchronously: its first read may or may not be done.
+    queued, done = ("P0", "RDC_FI_PCIE_RX", 2, "0"), ("P0", "RDC_FI_PCIE_RX", 0, "2000")
+    later = ("P1", "RDC_FI_PCIE_RX", 0, "2000")
+    asynchronous = frozenset({"RDC_FI_PCIE_RX"})
+    for base, head in ((done, queued), (queued, done)):
+        runs = run(log(base, later), log(base, later), log(head, later))
+        assert gates._probe_diffs(runs, asynchronous) == ([], "")
+    # A field the fetcher reads directly is compared.
+    runs = run(log(done, later), log(done, later), log(queued, later))
+    assert gates._probe_diffs(runs)[0] == [("P0", "RDC_FI_PCIE_RX", "0")]
+    # A first read that is neither in progress nor done counts, and so does pass 1.
+    odd = ("P0", "RDC_FI_PCIE_RX", 0, "7")
+    runs = run(log(done, later), log(done, later), log(odd, later))
+    assert gates._probe_diffs(runs, asynchronous)[0] == [("P0", "RDC_FI_PCIE_RX", "0")]
+    runs = run(log(done, later), log(done, later), log(done, ("P1", "RDC_FI_PCIE_RX", 0, "42")))
+    assert gates._probe_diffs(runs, asynchronous)[0] == [("P1", "RDC_FI_PCIE_RX", "0")]
+
+
+def test_async_fields_are_the_pcie_throughput_fields():
+    from conftest import REPO
+
+    fetcher = (REPO / c.FETCHER).read_text()
+    assert gates.async_fields(fetcher) == {"RDC_FI_PCIE_TX", "RDC_FI_PCIE_RX"}
+
+
 def test_named_readings_count_only_code():
     code = 'EXPECT_EQ(v, Gpu0::A);  // Gpu0::B\nconst char* s = "Gpu0::C";\nf(Gpu0 :: D);\n'
     assert gates.named_readings(code) == {"A", "D"}
