@@ -2007,6 +2007,12 @@ AbceEngineSet* Device::getOrCreateAbceEngineSet() {
 
 // ================================================================================================
 device::VirtualDevice* Device::createVirtualDevice(amd::CommandQueue* queue, bool cooperative) {
+  // Destroy queues deferred from the async-events thread before taking vgpusAccess: their
+  // ~AqlQueue waits for that thread, which may itself be waiting for vgpusAccess in ~VirtualGPU.
+  if (!InAsyncSignalHandler() && DeferredQueueCount() > 0) {
+    DrainDeferredQueueDestroys();
+  }
+
   std::scoped_lock lock(vgpusAccess());
   ResolveCpFirmwareCaps();
 
