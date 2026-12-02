@@ -42,10 +42,10 @@ void ncclOsAlignedFree(void* ptr) { free(ptr); }
 
 ncclResult_t ncclOsInitialize() { return ncclSuccess; }
 uint64_t ncclOsGetPid() { return 4321; }
-int g_ncclOsSetFilesLimitCalls = 0;
+std::atomic<int> g_ncclOsSetFilesLimitCalls{0};
 ncclResult_t g_ncclOsSetFilesLimitResult = ncclSuccess;
 ncclResult_t ncclOsSetFilesLimit() {
-  ++g_ncclOsSetFilesLimitCalls;
+  g_ncclOsSetFilesLimitCalls.fetch_add(1, std::memory_order_relaxed);
   return g_ncclOsSetFilesLimitResult;
 }
 char* ncclOsStrSep(char** stringp, const char* delim) { return strsep(stringp, delim); }
@@ -229,7 +229,7 @@ void ResetOsFakes() {
   g_ncclOsTopoGetStrFromSysResult = ncclSuccess;
   g_ncclOsTopoGetStrFromSysCalls = 0;
   g_ncclOsTopoGetStrFromSys = DefaultOsTopoGetStrFromSys;
-  g_ncclOsSetFilesLimitCalls = 0;
+  g_ncclOsSetFilesLimitCalls.store(0, std::memory_order_relaxed);
   g_ncclOsSetFilesLimitResult = ncclSuccess;
   g_pciDeviceClass = kDefaultPciDeviceClass;
   g_pciDeviceClassCalls = 0;

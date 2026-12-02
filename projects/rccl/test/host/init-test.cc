@@ -5482,9 +5482,9 @@ TEST_F(InitMicrotestIsolated, NcclInit_RaisesTheFilesLimitOncePerProcess) {
                              return SysFileText(file, "0", out, maxLen);
                            });
         ASSERT_EQ(ncclSuccess, ncclInit());
-        ASSERT_EQ(1, g_ncclOsSetFilesLimitCalls);
+        ASSERT_EQ(1, g_ncclOsSetFilesLimitCalls.load());
         ASSERT_EQ(ncclSuccess, ncclInit());
-        ASSERT_EQ(1, g_ncclOsSetFilesLimitCalls);
+        ASSERT_EQ(1, g_ncclOsSetFilesLimitCalls.load());
       });
 }
 
@@ -5500,7 +5500,7 @@ TEST_F(InitMicrotestIsolated, NcclInit_FilesLimitRefused_InitGoesOn) {
         g_ncclOsSetFilesLimitResult = ncclInternalError;
         g_bootstrapNetInitFail = true;
         ASSERT_EQ(ncclSystemError, ncclInit());
-        ASSERT_EQ(1, g_ncclOsSetFilesLimitCalls);
+        ASSERT_EQ(1, g_ncclOsSetFilesLimitCalls.load());
       });
 }
 

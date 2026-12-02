@@ -61,7 +61,7 @@ extern std::function<ncclResult_t(struct ncclSocket*, bool)> g_ncclSocketClose;
 #endif
 
 // ncclOsSetFilesLimit(): calls and the result it reports.
-extern int g_ncclOsSetFilesLimitCalls;
+extern std::atomic<int> g_ncclOsSetFilesLimitCalls;
 extern ncclResult_t g_ncclOsSetFilesLimitResult;
 
 // ncclInit() NCCLCHECKs this before its own call_once, so it is the one per-call way to fail ncclInit().
