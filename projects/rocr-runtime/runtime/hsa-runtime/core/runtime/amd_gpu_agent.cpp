@@ -1631,7 +1631,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
     hsa_amd_memory_copy_op_type_t op,
     core::Signal& out_signal,
     std::vector<core::Signal*>& dep_signals,
-    uint16_t num_entries,
+    size_t num_entries,
     const void* const* src_list,
     void* const* dst_list,
     const hsa_agent_t* dst_agent_list,
@@ -1871,12 +1871,44 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
   // would never run either, as the failed op's own decrement never comes. The
   // signals are leaked instead, a few bytes per failed op.
   bool in_flight = false;
+  // An exception after a doorbell must not free signals the engines still use.
+  MAKE_SCOPE_GUARD([&]() {
+    if (!in_flight) return;
+    prologue_signal.release();
+    for (auto& bp : body_signal_ptrs) bp.release();
+  });
   auto fail = [&](hsa_status_t err) {
     if (!in_flight) return err;
-    // gfx125+ bodies already queued on other engines wait for the prologue
-    // signal, which the coordinator's prologue would have set. Set it so they
-    // drain instead of stalling their engines.
-    if (fused && prologue_signal) prologue_signal->StoreRelease(0);
+    // The lost prologue also polled the caller's dependencies, so releasing
+    // it now would let queued bodies run before those deps are satisfied.
+    // Defer the release until the remaining dependencies reach 0.
+    if (fused && prologue_signal) {
+      struct DepRelease {
+        std::atomic<size_t> remaining;
+        core::Signal* prologue;
+      };
+      std::vector<core::Signal*> pending_deps;
+      for (core::Signal* s : dep_signals)
+        if (s->LoadRelaxed() != 0) pending_deps.push_back(s);
+      if (pending_deps.empty()) {
+        prologue_signal->StoreRelease(0);
+      } else {
+        auto* rel = new DepRelease{{pending_deps.size()}, prologue_signal.get()};
+        for (core::Signal* s : pending_deps) {
+          core::Runtime::runtime_singleton_->SetAsyncSignalHandler(
+              core::Signal::Convert(s), HSA_SIGNAL_CONDITION_EQ, 0,
+              [](hsa_signal_value_t, void* arg) -> bool {
+                auto* r = reinterpret_cast<DepRelease*>(arg);
+                if (r->remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                  r->prologue->StoreRelease(0);
+                  delete r;
+                }
+                return false;
+              },
+              reinterpret_cast<void*>(rel));
+        }
+      }
+    }
     LogPrint(HSA_AMD_LOG_FLAG_SDMA,
              "SDMA FanOut: error %d after the first submission, leaking %zu signal(s)",
              static_cast<int>(err), body_signal_ptrs.size() + (prologue_signal ? 1 : 0));
@@ -1950,6 +1982,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
         op, coord_dsts, coord_srcs, coord_sizes_a, coord_sizes_b,
         ind_src, ind_dst, body_deps);
     if (stat != HSA_STATUS_SUCCESS) return fail(stat);
+    in_flight = true;
 
   } else {
     // === Classic path (gfx942 etc.): separate prologue/bodies/epilogue ===
@@ -1968,7 +2001,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
     // Prologue
     if (need_prologue) {
       LogPrint(HSA_AMD_LOG_FLAG_SDMA,
-               "SDMA FanOut(%s) Prologue: coordinator %02u, num_entries=%u, "
+               "SDMA FanOut(%s) Prologue: coordinator %02u, num_entries=%zu, "
                "use_body_signals=%d, completion_signal=0x%zx, prologue_signal=0x%zx",
                op_name, coord_idx, num_entries, use_body_signals,
                core::Signal::Convert(&out_signal).handle,
@@ -2043,12 +2076,12 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
 // Formats a destination pointer list for SDMA debug logging. Only called from
 // within LogPrint (guarded by the log flag), so it costs nothing when SDMA
 // logging is disabled. Caps the output so a large fan-out cannot flood the log.
-static std::string FormatDstList(void* const* dsts, uint32_t num) {
-  constexpr uint32_t kMaxShown = 16;
+static std::string FormatDstList(void* const* dsts, size_t num) {
+  constexpr size_t kMaxShown = 16;
   std::string out = "[";
-  const uint32_t shown = std::min(num, kMaxShown);
+  const size_t shown = std::min(num, kMaxShown);
   char buf[32];
-  for (uint32_t i = 0; i < shown; ++i) {
+  for (size_t i = 0; i < shown; ++i) {
     snprintf(buf, sizeof(buf), "%s%p", i ? ", " : "", dsts[i]);
     out += buf;
   }
@@ -2097,18 +2130,19 @@ uint32_t GpuAgent::MaxBroadcastDestinations() const {
   //
   // What remains is the limit of the request itself:
   // hsa_amd_memory_copy_op_t::num_entries is a uint16_t, so no larger count
-  // can even be expressed.
+  // can even be expressed. The v2 op carries a size_t count, but broadcast
+  // destinations are still bounded by this v1-derived value.
   return std::numeric_limits<decltype(hsa_amd_memory_copy_op_t::num_entries)>::max();
 }
 
 hsa_status_t GpuAgent::DmaCopyBroadcast(
-    const hsa_amd_memory_copy_op_t& op,
+    const core::AmdMemoryCopyOpInternal& op,
     std::vector<core::Signal*>& dep_signals) {
 
   core::Signal* out_signal_obj = core::Signal::Convert(op.completion_signal);
   core::Signal& out_signal = *out_signal_obj;
 
-  const uint16_t num_entries = op.num_entries;
+  const size_t num_entries = op.num_entries;
 
   // Size thresholds for multi-destination copy path selection.
   // kMulticastMaxSize: gfx125+ multicast/fan-out crossover (256 KB).
@@ -2157,7 +2191,7 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
           // when profiling is off and the timestamp-capable plain packet when on.
           std::vector<void*> dsts(op.dst_list, op.dst_list + num_entries);
           LogPrint(HSA_AMD_LOG_FLAG_SDMA,
-                   "SDMA Multicast engine %02u, src=%p, num_entries=%u, size=%zu, "
+                   "SDMA Multicast engine %02u, src=%p, num_entries=%zu, size=%zu, "
                    "dsts=%s, dep_signal=0x%zx, completion_signal=0x%zx",
                    BlitHostToDev, op.src, num_entries, op.size,
                    FormatDstList(op.dst_list, num_entries).c_str(),
@@ -2179,7 +2213,7 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
 
         if (use_linear_b2b) {
           LogPrint(HSA_AMD_LOG_FLAG_SDMA,
-                   "SDMA linearB2B engine %02u, src=%p, num_entries=%u, size=%zu, "
+                   "SDMA linearB2B engine %02u, src=%p, num_entries=%zu, size=%zu, "
                    "dsts=%s, dep_signal=0x%zx, completion_signal=0x%zx",
                    BlitHostToDev, op.src, num_entries, op.size,
                    FormatDstList(op.dst_list, num_entries).c_str(),
@@ -2195,7 +2229,7 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
 
         if (sdma_blit->BroadcastSupported() && op.size < kB2BMinSize) {
           LogPrint(HSA_AMD_LOG_FLAG_SDMA,
-                   "SDMA Broadcast engine %02u, src=%p, num_entries=%u, size=%zu, "
+                   "SDMA Broadcast engine %02u, src=%p, num_entries=%zu, size=%zu, "
                    "dsts=%s, dep_signal=0x%zx, completion_signal=0x%zx",
                    BlitHostToDev, op.src, num_entries, op.size,
                    FormatDstList(op.dst_list, num_entries).c_str(),
@@ -2220,7 +2254,7 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
 
 
 hsa_status_t GpuAgent::DmaCopySwap(
-    const hsa_amd_memory_copy_op_t& op,
+    const core::AmdMemoryCopyOpInternal& op,
     std::vector<core::Signal*>& dep_signals) {
 
   core::Signal* out_signal_obj = core::Signal::Convert(op.completion_signal);
@@ -2246,7 +2280,7 @@ hsa_status_t GpuAgent::DmaCopySwap(
 }
 
 hsa_status_t GpuAgent::DmaCopyIndirect(
-    const hsa_amd_memory_copy_op_t& op,
+    const core::AmdMemoryCopyOpInternal& op,
     std::vector<core::Signal*>& dep_signals) {
 
   core::Signal* out_signal_obj = core::Signal::Convert(op.completion_signal);
@@ -2273,7 +2307,7 @@ hsa_status_t GpuAgent::DmaCopyIndirect(
 }
 
 hsa_status_t GpuAgent::DmaCopyBatchFallback(
-    const hsa_amd_memory_copy_op_t& op,
+    const core::AmdMemoryCopyOpInternal& op,
     std::vector<core::Signal*>& dep_signals) {
   core::Signal& out_signal = *core::Signal::Convert(op.completion_signal);
 
@@ -2289,7 +2323,7 @@ hsa_status_t GpuAgent::DmaCopyBatchFallback(
       sig->WaitRelaxed(HSA_SIGNAL_CONDITION_EQ, 0, UINT64_MAX,
                        HSA_WAIT_STATE_BLOCKED);
     if (op.num_entries > 0) {
-      for (uint16_t d = 0; d < op.num_entries; ++d) {
+      for (size_t d = 0; d < op.num_entries; ++d) {
         hsa_status_t status =
             DmaCopy(op.dst_list[d], op.src_list[d], op.size_list[d]);
         // On error, leave the completion signal untouched and return, matching
@@ -2345,7 +2379,7 @@ void GpuAgent::RetireWaitSignalChains(bool all) {
   }
 }
 
-hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
+hsa_status_t GpuAgent::DmaCopyBatch(const core::AmdMemoryCopyOpInternal* ops,
                                     uint32_t num_ops,
                                     std::vector<core::Signal*>& dep_signals) {
   if (num_ops == 0) {
@@ -2386,7 +2420,7 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
       continue;
     }
 
-    hsa_amd_memory_copy_op_t op = ops[i];
+    core::AmdMemoryCopyOpInternal op = ops[i];
     std::vector<core::Signal*> wait_deps, signal_deps;
     std::vector<core::Signal*>* op_deps = &dep_signals;
     std::array<core::Signal*, 3> chain{};  // wait_done, op_done, chain_done
@@ -2470,7 +2504,7 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
         constexpr size_t kB2BMaxSize = 64 * 1024;
         const auto b2b_flag = core::Runtime::runtime_singleton_->flag().sdma_linear_b2b();
         bool all_b2b = true;
-        for (uint16_t e = 0; e < op.num_entries; e++) {
+        for (size_t e = 0; e < op.num_entries; e++) {
           if (b2b_flag != Flag::SDMA_ENABLE &&
               !(b2b_flag == Flag::SDMA_DEFAULT &&
                 op.size_list[e] >= kB2BMinSize && op.size_list[e] <= kB2BMaxSize)) {
@@ -2522,7 +2556,7 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
       core::Agent* peer = nullptr;
       if (!from_host) {
         peer = core::Agent::Convert(op.dst_agent_list[0]);
-        for (uint16_t e = 1; e < op.num_entries; ++e) {
+        for (size_t e = 1; e < op.num_entries; ++e) {
           if (op.dst_agent_list[e].handle != op.dst_agent_list[0].handle) {
             peer = nullptr;
             break;
@@ -2565,11 +2599,16 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
 
 hsa_status_t GpuAgent::DmaCopyRect(const hsa_amd_memory_copy_rect_ptr_t* srcs,
                                    const hsa_amd_memory_copy_rect_ptr_t* dsts,
-                                   const hsa_dim3_t* ranges, uint16_t num_rects,
+                                   const hsa_dim3_t* ranges, size_t num_rects,
                                    hsa_amd_copy_direction_t dir,
                                    std::vector<core::Signal*>& dep_signals,
                                    core::Signal& out_signal, core::Agent* peer_agent) {
   if (supported_isas()[0]->GetMajorVersion() < 9) return HSA_STATUS_ERROR_INVALID_AGENT;
+
+  // SubmitCopyRectCommand's packet count is still uint16_t; refuse instead of
+  // truncating a v2-only count the SDMA rect packet cannot describe.
+  if (num_rects > std::numeric_limits<uint16_t>::max())
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
   // On platforms with dedicated xGMI engines, rects to another GPU of the hive go on
   // that link's engine, as DmaCopy does for linear copies; the blit queues are shared by every

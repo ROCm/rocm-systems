@@ -1635,6 +1635,16 @@ typedef union rocprofiler_hsa_api_args_t
         hsa_amd_signal_batch_t batch;
     } hsa_amd_signal_batch_destroy;
 #    endif
+#    if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x18
+    struct
+    {
+        const hsa_amd_memory_copy_op_v2_t* copy_ops;
+        uint32_t                           num_copy_ops;
+        uint32_t                           num_dep_signals;
+        const hsa_signal_t*                dep_signals;
+        size_t*                            fail_index;
+    } hsa_amd_memory_async_batch_copy_v2;
+#    endif
 #endif
 } rocprofiler_hsa_api_args_t;
 
