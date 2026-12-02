@@ -215,7 +215,7 @@ protected:
         wave->set_apertures(kSharedBase, kSharedBase + 0xffff, 0, 0, true);
         auto *cu = harness.fixture.cu();
         for (uint32_t lane = 0; lane < 2; ++lane) {
-          for (const auto [reg, address] :
+          for (const auto &[reg, address] :
                {std::pair{16u, kGlobalAddress}, std::pair{18u, kSharedBase + 128},
                 std::pair{20u, lane ? kSharedBase + 128 : kGlobalAddress}}) {
             cu->write_vgpr(wave->vgpr_alloc().base + reg, lane, uint32_t(address));
