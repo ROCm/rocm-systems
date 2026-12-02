@@ -190,6 +190,7 @@ declare -A TEST_NUMBERS=(
   ["signalwaituntil"]="173"
   ["qp_putnbi_poll"]="174"
   ["sdma_putnbi_poll"]="175"
+  ["signal_ops_on_stream"]="176"
   ["tile_put_rowmajor_start_coord"]="177"
   ["tile_get_rowmajor_start_coord"]="178"
   ["tile_put_wave_rowmajor_start_coord"]="179"
@@ -208,19 +209,18 @@ declare -A TEST_NUMBERS=(
   ["tile_get_wave_3d"]="192"
   ["tile_put_wave_4d"]="193"
   ["tile_get_wave_4d"]="194"
-  ["signal_ops_on_stream"]="195"
-  ["tile_put_3d_strided"]="196"
-  ["tile_get_3d_strided"]="197"
-  ["tile_put_wg_3d_strided"]="198"
-  ["tile_get_wg_3d_strided"]="199"
-  ["tile_put_wave_3d_strided"]="200"
-  ["tile_get_wave_3d_strided"]="201"
-  ["tile_put_4d_strided"]="202"
-  ["tile_get_4d_strided"]="203"
-  ["tile_put_wg_4d_strided"]="204"
-  ["tile_get_wg_4d_strided"]="205"
-  ["tile_put_wave_4d_strided"]="206"
-  ["tile_get_wave_4d_strided"]="207"
+  ["tile_put_3d_strided"]="195"
+  ["tile_get_3d_strided"]="196"
+  ["tile_put_wg_3d_strided"]="197"
+  ["tile_get_wg_3d_strided"]="198"
+  ["tile_put_wave_3d_strided"]="199"
+  ["tile_get_wave_3d_strided"]="200"
+  ["tile_put_4d_strided"]="201"
+  ["tile_get_4d_strided"]="202"
+  ["tile_put_wg_4d_strided"]="203"
+  ["tile_get_wg_4d_strided"]="204"
+  ["tile_put_wave_4d_strided"]="205"
+  ["tile_get_wave_4d_strided"]="206"
 )
 
 # Detect which runtime to use
@@ -408,9 +408,9 @@ ExecTest_SLR() {
 
   # Add environment variables and application
   if (( NUM_WF > 0 )); then
-    cmd+=("env" "${env_vars[@]}" "$APP" -a "$TEST_NUM" -w "$NUM_WG" --num-wf "$NUM_WF" ${NOVERIF:+-noverif} -localbuftype ${LOCALBUFTYPE:-heap} ${ROCSHMEM_TEST_ARGS:-} )
+    cmd+=("env" "${env_vars[@]}" "$APP" -a "$TEST_NUM" -w "$NUM_WG" --num-wf "$NUM_WF" ${NOVERIF:+-noverif} -localbuftype ${LOCALBUFTYPE:-heap})
   else
-    cmd+=("env" "${env_vars[@]}" "$APP" -a "$TEST_NUM" -w "$NUM_WG" -z "$NUM_THREADS" ${NOVERIF:+-noverif} -localbuftype ${LOCALBUFTYPE:-heap} ${ROCSHMEM_TEST_ARGS:-} )
+    cmd+=("env" "${env_vars[@]}" "$APP" -a "$TEST_NUM" -w "$NUM_WG" -z "$NUM_THREADS" ${NOVERIF:+-noverif} -localbuftype ${LOCALBUFTYPE:-heap})
   fi
 
   if [[ "" != "$MAX_MSG_SIZE" ]]

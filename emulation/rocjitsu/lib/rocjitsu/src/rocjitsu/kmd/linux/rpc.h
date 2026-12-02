@@ -224,8 +224,9 @@ inline ssize_t rpc_recv_msg(int sock, void *data, size_t data_len, int *fds = nu
 
   ssize_t bytes_received = recvmsg(sock, &msg, MSG_CMSG_CLOEXEC | MSG_WAITALL);
   if (bytes_received <= 0) {
-    if (num_fds)
+    if (num_fds) {
       *num_fds = 0;
+    }
     return bytes_received;
   }
 
@@ -238,10 +239,11 @@ inline ssize_t rpc_recv_msg(int sock, void *data, size_t data_len, int *fds = nu
         size_t count = ancillary_bytes / sizeof(int);
         auto *received = reinterpret_cast<int *>(CMSG_DATA(cmsg));
         for (size_t i = 0; i < count; ++i) {
-          if (fd_count < capacity)
+          if (fd_count < capacity) {
             fds[fd_count] = received[i];
-          else
+          } else {
             ::close(received[i]);
+          }
           ++fd_count;
         }
       }
@@ -273,10 +275,12 @@ inline bool rpc_recv_exact(int sock, void *buffer, size_t total_bytes) {
     msg.msg_iov = &iov;
     msg.msg_iovlen = 1;
     ssize_t bytes_read = recvmsg(sock, &msg, 0);
-    if (bytes_read < 0 && errno == EINTR)
+    if (bytes_read < 0 && errno == EINTR) {
       continue;
-    if (bytes_read <= 0)
+    }
+    if (bytes_read <= 0) {
       return false;
+    }
     cursor += bytes_read;
     remaining -= static_cast<size_t>(bytes_read);
   }
@@ -301,16 +305,19 @@ inline bool rpc_send_exact(int sock, const void *buffer, size_t total_bytes,
   auto *cursor = static_cast<const uint8_t *>(buffer);
   size_t remaining = total_bytes;
   auto report = [&](bool complete) {
-    if (bytes_sent_out)
+    if (bytes_sent_out) {
       *bytes_sent_out = total_bytes - remaining;
+    }
     return complete;
   };
   while (remaining > 0) {
     ssize_t bytes_sent = rpc_send_msg(sock, cursor, remaining);
-    if (bytes_sent < 0 && errno == EINTR)
+    if (bytes_sent < 0 && errno == EINTR) {
       continue;
-    if (bytes_sent <= 0)
+    }
+    if (bytes_sent <= 0) {
       return report(false);
+    }
     cursor += bytes_sent;
     remaining -= static_cast<size_t>(bytes_sent);
   }
@@ -325,10 +332,12 @@ inline bool rpc_send_exact(int sock, const void *buffer, size_t total_bytes,
 /// the filesystem root and make the reapers iterate/delete from "/" or CWD, so we
 /// never return an empty string.
 inline std::string rpc_default_runtime_dir() {
-  if (const char *rj = getenv("ROCJITSU_RUNTIME_DIR"); rj && *rj)
+  if (const char *rj = getenv("ROCJITSU_RUNTIME_DIR"); rj && *rj) {
     return rj;
-  if (const char *xdg = getenv("XDG_RUNTIME_DIR"); xdg && *xdg)
+  }
+  if (const char *xdg = getenv("XDG_RUNTIME_DIR"); xdg && *xdg) {
     return std::string(xdg) + "/rocjitsu";
+  }
   return "/tmp/rocjitsu-" + std::to_string(getuid());
 }
 
@@ -340,14 +349,21 @@ inline std::string rpc_default_config_file_path() {
   return rpc_default_runtime_dir() + "/config_path";
 }
 
-/// @brief Environment variable carrying the resolved per-invocation runtime dir.
+/// @brief Environment variable carrying the resolved runtime dir for this launch.
 /// @details The CLI exports this before execvp, so every descendant process
 /// (direct children and grandchildren spawned through wrappers like ctest)
 /// inherits the exact directory holding config_path/daemon.sock without
-/// re-deriving it from its own PID. Absent in attach mode, where the interposer
-/// falls back to its own PID-scoped runtime dir (which does not exist, so
-/// connect_to_daemon then uses the well-known socket).
+/// re-deriving it from its own PID. Daemon launch mode sets a per-invocation
+/// directory. Attach mode sets the selected daemon runtime directory.
 inline constexpr char kRpcInvocationDirEnv[] = "ROCJITSU_INVOCATION_DIR";
+
+/// @brief Environment variable requiring the selected daemon socket.
+/// @details The CLI writes this for every application launch. Attach mode writes
+/// 1 so a client whose selected daemon disappears before its first KFD open fails
+/// instead of falling back to another backend. Local and daemon-created launches
+/// write 0 so an inherited attach requirement cannot survive into a nested
+/// independent simulation.
+inline constexpr char kRpcRequireSelectedDaemonEnv[] = "ROCJITSU_REQUIRE_SELECTED_DAEMON";
 
 /// @brief Environment variable carrying the PID of the daemon the CLI forked.
 /// @details Exported beside kRpcInvocationDirEnv, and for the same reason: the
@@ -366,12 +382,16 @@ inline constexpr char kRpcInvocationDirEnv[] = "ROCJITSU_INVOCATION_DIR";
 inline constexpr char kRpcDaemonPidEnv[] = "ROCJITSU_DAEMON_PID";
 
 /// @brief Per-invocation runtime directory scoped by PID.
-/// @details The CLI creates <runtime_dir>/<pid>/ before execvp and exports its
-/// path via $ROCJITSU_INVOCATION_DIR so the interposer locates the correct
-/// config/socket without depending on the process-tree shape. All descendants
-/// inherit the same directory through the environment.
+/// @details The CLI creates <runtime_dir>/invocations/<pid>/ before execvp and
+/// exports its path via $ROCJITSU_INVOCATION_DIR so the interposer locates the
+/// correct config/socket without depending on the process-tree shape. All
+/// descendants inherit the same directory through the environment.
+inline std::string rpc_invocation_runtime_root() {
+  return rpc_default_runtime_dir() + "/invocations";
+}
+
 inline std::string rpc_invocation_runtime_dir(pid_t pid) {
-  return rpc_default_runtime_dir() + "/" + std::to_string(pid);
+  return rpc_invocation_runtime_root() + "/" + std::to_string(pid);
 }
 
 /// @brief Per-invocation daemon socket path scoped by PID.

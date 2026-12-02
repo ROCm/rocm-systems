@@ -47,6 +47,7 @@
 #include <cinttypes>
 #include <climits>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <set>
 #include <sstream>
@@ -116,8 +117,6 @@ GpuAgent::GpuAgent(HSAuint32 node, const HsaNodeProperties& node_props, bool xna
       memory_max_frequency_(0),
       enum_index_(index),
       ape1_base_(0),
-      pending_copy_req_ref_(0),
-      pending_copy_stat_check_ref_(0),
       sdma_blit_used_mask_(0),
       scratch_limit_async_threshold_(0),
       scratch_cache_(
@@ -332,7 +331,10 @@ GpuAgent::GpuAgent(HSAuint32 node, const HsaNodeProperties& node_props, bool xna
   const auto link_info =
       core::Runtime::runtime_singleton_->GetLinkInfo(nearest_cpu->node_id(), node_id());
 
-  if (link_info.num_hop >= 1 && !properties_.Integrated) {
+  // With HSA_DEVICE_MEM_NO_HOST_ACCESS the CPU cannot access device memory, so treat the
+  // device as small-BAR.
+  if (link_info.num_hop >= 1 && !properties_.Integrated &&
+      !core::Runtime::runtime_singleton_->flag().device_mem_no_host_access()) {
     large_bar_enabled_ = true;
   }
 
@@ -380,6 +382,7 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
     // must fill this slot as well; leaving it zeroed hands a revision 0 part
     // a handler that is missing the fixup it requires.
     ASICShader compute_1250_rev0;
+    ASICShader compute_13;
   };
 
   std::map<std::string, CompiledShader> compiled_shaders = {
@@ -396,6 +399,9 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
            // GFX12_TODO: Using one for GFX10 for now.
            //             If NULL is used (like GFX11), get an assert.
            {kCodeTrapHandler10, sizeof(kCodeTrapHandler10), 2, 4},          // gfx12
+           {NULL, 0, 0, 0},                                                 // gfx1250
+           {NULL, 0, 0, 0},                                                 // gfx1250_rev0
+           {NULL, 0, 0, 0},                                                 // gfx13
        }},
       {"TrapHandlerKfdExceptions",
        {
@@ -410,6 +416,7 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
            {kCodeTrapHandlerV2_12, sizeof(kCodeTrapHandlerV2_12), 2, 4},    // gfx12
            {kCodeTrapHandlerV2_1250, sizeof(kCodeTrapHandlerV2_1250), 2, 4},  // gfx1250 rev 1+
            {kCodeTrapHandlerV2_1250_rev0, sizeof(kCodeTrapHandlerV2_1250_rev0), 2, 4},  // gfx1250 rev 0
+           {kCodeTrapHandlerV2_13, sizeof(kCodeTrapHandlerV2_13), 2, 4},    // gfx13
        }},
       {"CopyAligned",
        {
@@ -423,6 +430,8 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
            {kCodeCopyAligned11, sizeof(kCodeCopyAligned11), 32, 12},        // gfx11
            {kCodeCopyAligned12, sizeof(kCodeCopyAligned12), 32, 12},        // gfx12
            {kCodeCopyAligned1250, sizeof(kCodeCopyAligned1250), 32, 12},    // gfx1250
+           {NULL, 0, 0, 0},                                                 // gfx1250_rev0 (no revision-specific blob)
+           {kCodeCopyAligned13, sizeof(kCodeCopyAligned13), 32, 12},        // gfx13
        }},
       {"CopyMisaligned",
        {
@@ -436,6 +445,8 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
            {kCodeCopyMisaligned11, sizeof(kCodeCopyMisaligned11), 23, 10},  // gfx11
            {kCodeCopyMisaligned12, sizeof(kCodeCopyMisaligned12), 23, 10},  // gfx12
            {kCodeCopyMisaligned1250, sizeof(kCodeCopyMisaligned1250), 23, 10},  // gfx1250
+           {NULL, 0, 0, 0},                                                     // gfx1250_rev0 (no revision-specific blob)
+           {kCodeCopyMisaligned13, sizeof(kCodeCopyMisaligned13), 23, 10},  // gfx13
        }},
       {"Fill",
        {
@@ -449,6 +460,8 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
            {kCodeFill11, sizeof(kCodeFill11), 19, 8},                       // gfx11
            {kCodeFill12, sizeof(kCodeFill12), 19, 8},                       // gfx12
            {kCodeFill1250, sizeof(kCodeFill1250), 19, 8},                   // gfx1250
+           {NULL, 0, 0, 0},                                                 // gfx1250_rev0 (no revision-specific blob)
+           {kCodeFill13, sizeof(kCodeFill13), 19, 8},                       // gfx13
        }}};
 
   auto compiled_shader_it = compiled_shaders.find(func_name);
@@ -507,6 +520,9 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
         } else {
           asic_shader = &compiled_shader_it->second.compute_12;
         }
+      break;
+    case 13:
+      asic_shader = &compiled_shader_it->second.compute_13;
       break;
     default:
       assert(false && "Precompiled shader unavailable for target");
@@ -576,6 +592,8 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
       int gran_accvgprs = ((gran_vgprs + 1) * 8) / 4 - 1;
       header->max_scratch_backing_memory_byte_size = uint64_t(gran_accvgprs) << 32;
     }
+    header->wavefront_size = supported_isas()[0]->GetWavefront().IsWavefrontSize64() ? AMD_POWERTWO_64 : AMD_POWERTWO_32;
+    header->workitem_vgpr_count = asic_shader->num_vgprs;
   }
 
   // Copy shader code into the GPU-visible buffer.
@@ -625,6 +643,29 @@ void GpuAgent::InitRegionList() {
 
             regions_.push_back(std::make_shared<MemoryRegion>(true, false, false, false, user_visible, this,
                                                 mem_props[mem_idx]));
+
+            // Device kernarg memory. Allocations carry execute permission
+            // without the caller asking for it, so they stay eligible for the
+            // region's fragment allocator and small kernarg buffers no longer
+            // cost one buffer object each. Only host-visible VRAM is useful
+            // here since the CPU writes the arguments, and only on a discrete
+            // GPU: an APU's kernel arguments already live in system memory.
+            //
+            // This is a third view of the same coarse-grained memory. Its pool
+            // reports HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_KERNARG_INIT and no grain
+            // flag, so callers that pick a device pool by grain, including HIP
+            // runtimes that predate this pool, never select it. It is not
+            // published through hsa_agent_iterate_regions at all (see
+            // IterateRegion), as hsa.h requires KERNARG regions to be fine
+            // grained. Inside ROCr, use MemoryRegion::IsGeneralCoarseLocal().
+            //
+            // HSA_AMD_REGION_INFO_HOST_ACCESSIBLE is false here as for all
+            // device memory; HSA_AMD_AGENT_MEMORY_POOL_INFO_ACCESS for the CPU
+            // agent says whether the host can write the arguments.
+            if (!is_apu_node && mem_props[mem_idx].HeapType == HSA_HEAPTYPE_FRAME_BUFFER_PUBLIC) {
+              regions_.push_back(std::make_shared<MemoryRegion>(false, true, false, false, true,
+                                                                this, mem_props[mem_idx]));
+            }
           }
           break;
         }
@@ -831,7 +872,23 @@ void GpuAgent::InitLibDrm() {
 hsa_status_t GpuAgent::IterateRegion(
     hsa_status_t (*callback)(hsa_region_t region, void* data),
     void* data) const {
-  return VisitRegion(true, callback, data);
+  // hsa.h requires a KERNARG region to be fine grained, so the coarse-grained
+  // device kernarg region is published only through the memory pool API.
+  struct Filter {
+    hsa_status_t (*callback)(hsa_region_t region, void* data);
+    void* data;
+  } filter = {callback, data};
+
+  return VisitRegion(
+      true,
+      [](hsa_region_t region, void* data) -> hsa_status_t {
+        const auto* filter = static_cast<const Filter*>(data);
+        const auto* amd_region =
+            static_cast<const AMD::MemoryRegion*>(core::MemoryRegion::Convert(region));
+        if (amd_region->kernarg() && amd_region->IsLocalMemory()) return HSA_STATUS_SUCCESS;
+        return filter->callback(region, filter->data);
+      },
+      &filter);
 }
 
 hsa_status_t GpuAgent::IterateCache(hsa_status_t (*callback)(hsa_cache_t cache, void* data),
@@ -963,6 +1020,10 @@ core::Blit* GpuAgent::CreateBlitSdma(bool use_xgmi, int rec_eng) {
       }
       copy_size_override = copy_size_overrides[1];
       break;
+    case 13:
+      sdma = new BlitSdmaV6();
+      copy_size_override = copy_size_overrides[1];
+      break;
     default:
       assert(false && "Unexpected device major version.");
       return nullptr;
@@ -1053,14 +1114,7 @@ void GpuAgent::InitDma() {
 
   // Decide which engine to use for blits.
   auto blit_lambda = [this](bool prefer_xgmi, lazy_ptr<core::Queue>& queue, bool isHostToDev, uint32_t rec_eng) {
-    Flag::SDMA_OVERRIDE sdma_override = core::Runtime::runtime_singleton_->flag().enable_sdma();
-
-    // User SDMA queues are unstable on gfx8 and unsupported on gfx1013.
-    bool use_sdma =
-        ((supported_isas()[0]->GetMajorVersion() != 8) && (supported_isas()[0]->GetVersion() != std::make_tuple(10, 1, 3)));
-    if (sdma_override != Flag::SDMA_DEFAULT) use_sdma = (sdma_override == Flag::SDMA_ENABLE);
-
-    if (use_sdma && (HSA_PROFILE_BASE == profile_)) {
+    if (PrefersSdmaBlit()) {
       // On gfx90a ensure that HostToDevice queue is created first and so is placed on SDMA0.
       if ((!prefer_xgmi) && (!isHostToDev) && (supported_isas()[0]->GetMajorVersion() == 9) &&
           (supported_isas()[0]->GetMinorVersion() == 0) && (supported_isas()[0]->GetStepping() == 10)) {
@@ -1096,13 +1150,7 @@ void GpuAgent::InitDma() {
       if (ret != nullptr) return ret;
     }
 
-    // pending_copy_stat_check_ref_ will prevent unnecessary compute queue creation
-    // since there is no graceful way to handle lazy loading when the caller needs to know
-    // the status of available SDMA HW resources without a fallback.
-    // Call to isSDMA should be used as a proxy error check if !blit_copy_fallback.
-    auto ret = pending_copy_stat_check_ref_.load(std::memory_order_acquire) ?
-                                              new AMD::BlitKernel(NULL) :
-                                              CreateBlitKernel((*queue).get());
+    auto ret = CreateBlitKernel((*queue).get());
     if (ret == nullptr)
       throw AMD::hsa_exception(HSA_STATUS_ERROR_OUT_OF_RESOURCES, "Blit creation failed.");
     return ret;
@@ -1249,32 +1297,6 @@ hsa_status_t GpuAgent::DmaCopy(void* dst, const void* src, size_t size) {
   return blits_[BlitDevToDev]->SubmitLinearCopyCommand(dst, src, size);
 }
 
-void GpuAgent::SetCopyRequestRefCount(bool set) {
-  std::unique_lock<std::mutex> lock(blit_lock_);
-  while (pending_copy_stat_check_ref_.load(std::memory_order_acquire)) {
-    lock.unlock();
-    os::YieldThread();
-    lock.lock();
-  }
-  if (!set && pending_copy_req_ref_.load(std::memory_order_relaxed))
-    pending_copy_req_ref_.fetch_sub(1, std::memory_order_release);
-  else
-    pending_copy_req_ref_.fetch_add(1, std::memory_order_release);
-}
-
-void GpuAgent::SetCopyStatusCheckRefCount(bool set) {
-  std::unique_lock<std::mutex> lock(blit_lock_);
-  while (pending_copy_req_ref_.load(std::memory_order_acquire)) {
-    lock.unlock();
-    os::YieldThread();
-    lock.lock();
-  }
-  if (!set && pending_copy_stat_check_ref_.load(std::memory_order_relaxed))
-    pending_copy_stat_check_ref_.fetch_sub(1, std::memory_order_release);
-  else
-    pending_copy_stat_check_ref_.fetch_add(1, std::memory_order_release);
-}
-
 // Assign direct peer gang factor to GPU
 void GpuAgent::RegisterGangPeer(core::Agent& peer, unsigned int max_bandwidth_factor) {
   gang_peers_info_[peer.public_handle().handle] = max_bandwidth_factor;
@@ -1353,8 +1375,6 @@ hsa_status_t GpuAgent::DmaCopy(void* dst, core::Agent& dst_agent,
   // and separate blit objects, no serialization needed.
   if (gang_factor == 1) {
     const bool is_h2d = (src_agent.device_type() == core::Agent::kAmdCpuDevice);
-    SetCopyRequestRefCount(true);
-    MAKE_SCOPE_GUARD([&]() { SetCopyRequestRefCount(false); });
     lazy_ptr<core::Blit>& blit = GetBlitObject(is_h2d ? BlitHostToDev : BlitDevToHost);
     std::vector<core::Signal*> no_gang;
     return blit->SubmitLinearCopyCommand(dst, src, size, dep_signals, out_signal, no_gang);
@@ -1390,8 +1410,6 @@ hsa_status_t GpuAgent::DmaCopy(void* dst, core::Agent& dst_agent,
   int gang_sig_count = 0;
   for (int i = 0; i < gang_factor; i++) {
     // Set leader and gang status to blit
-    SetCopyRequestRefCount(true);
-    MAKE_SCOPE_GUARD([&]() { SetCopyRequestRefCount(false); });
     lazy_ptr<core::Blit>& blit = gang_factor > 1 ?
                                  (has_aux_gang ? blits_[i + 1] : blits_[i + DefaultBlitCount]) :
                                  GetBlitObject(dst_agent, src_agent, size);
@@ -1486,8 +1504,6 @@ hsa_status_t GpuAgent::DmaCopyOnEngine(void* dst, core::Agent& dst_agent,
     engine_offset = is_same_gpu && !force_copy_on_sdma ? BlitDevToDev : engine_offset;
   }
 
-  SetCopyRequestRefCount(true);
-  MAKE_SCOPE_GUARD([&]() { SetCopyRequestRefCount(false); });
   lazy_ptr<core::Blit>& blit = GetBlitObject(engine_offset);
 
   if (profiling_enabled()) {
@@ -1515,14 +1531,16 @@ hsa_status_t GpuAgent::DmaCopyOnEngine(void* dst, core::Agent& dst_agent,
 }
 
 bool GpuAgent::DmaEngineIsFree(uint32_t engine_offset) {
-  SetCopyStatusCheckRefCount(true);
-  MAKE_SCOPE_GUARD([&]() { SetCopyStatusCheckRefCount(false); });
   // Atomic load to pair with atomic write in GetBlitObject
   uint32_t mask = sdma_blit_used_mask_.load(std::memory_order_relaxed);
-  bool is_free = !!!(mask & (1 << engine_offset)) ||
-                    (blits_[engine_offset]->isSDMA() &&
-                     !!!blits_[engine_offset]->PendingBytes());
-  return is_free;
+  if (!(mask & (1 << engine_offset))) return true;
+
+  // A status query must not construct the blit, since blits_[] caches it for every
+  // later copy. Nothing is queued on an engine whose blit is not built yet.
+  lazy_ptr<core::Blit>& blit = blits_[engine_offset];
+  if (blit.empty()) return true;
+
+  return blit->isSDMA() && !blit->PendingBytes();
 }
 
 hsa_status_t GpuAgent::DmaCopyStatus(core::Agent& dst_agent, core::Agent& src_agent,
@@ -1632,10 +1650,6 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
     uint32_t coord_engine,
     uint32_t max_engines,
     const size_t* dst_size_list) {
-
-  SetCopyRequestRefCount(true);
-  MAKE_SCOPE_GUARD([&]() { SetCopyRequestRefCount(false); });
-
   if (profiling_enabled())
     out_signal.async_copy_agent(core::Agent::Convert(this->public_handle()));
 
@@ -1793,6 +1807,16 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
   if (requires_multi_packet) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
   const bool fused = coordinator->IsGfx125Plus();
+
+  // gfx125+ fan-out completes the shared out_signal with 64-bit atomics only
+  // (see SubmitFusedCoordinator), so refuse it up front without them.
+  if (fused && !coordinator->PlatformAtomicSupport()) {
+    LogPrint(HSA_AMD_LOG_FLAG_SDMA,
+             "SDMA FanOut(%s): refused, gfx125+ fan-out needs 64-bit platform atomics",
+             op_name);
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
   const bool need_prologue = !fused || profiling_enabled();
 
   // Derive indirection flags from op for SubmitBodies.
@@ -1837,13 +1861,50 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
   std::vector<core::unique_signal_ptr> body_signal_ptrs;
   std::vector<core::Signal*> body_signals_raw;
 
+  // Other ops of the same batch share out_signal, so an epilogue cannot poll
+  // it for a fixed value. When an epilogue runs, the final body packet of each
+  // engine group decrements a private group counter instead; the epilogue
+  // polls that counter to 0 and then decrements out_signal once.
+  const bool use_group_signal =
+      fused ? coordinator->FusedEpilogueRequired(out_signal) : !use_body_signals;
+  if (use_group_signal) {
+    body_signal_ptrs.emplace_back(
+        new core::DefaultSignal(static_cast<hsa_signal_value_t>(engine_groups.size())));
+    if (!body_signal_ptrs.back()->IsValid())
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    body_signals_raw.push_back(body_signal_ptrs.back().get());
+  }
+  core::Signal& body_out = use_group_signal ? *body_signals_raw[0] : out_signal;
+
+  // Once a doorbell has rung, SDMA packets can still poll or decrement the
+  // signals created above, so an error return must not free them: the engine
+  // would touch memory that gets reused. A cleanup deferred to out_signal
+  // would never run either, as the failed op's own decrement never comes. The
+  // signals are leaked instead, a few bytes per failed op.
+  bool in_flight = false;
+  auto fail = [&](hsa_status_t err) {
+    if (!in_flight) return err;
+    // gfx125+ bodies already queued on other engines wait for the prologue
+    // signal, which the coordinator's prologue would have set. Set it so they
+    // drain instead of stalling their engines.
+    if (fused && prologue_signal) prologue_signal->StoreRelease(0);
+    LogPrint(HSA_AMD_LOG_FLAG_SDMA,
+             "SDMA FanOut: error %d after the first submission, leaking %zu signal(s)",
+             static_cast<int>(err), body_signal_ptrs.size() + (prologue_signal ? 1 : 0));
+    prologue_signal.release();
+    for (auto& bp : body_signal_ptrs) bp.release();
+    return err;
+  };
+
   hsa_status_t stat;
 
   if (fused) {
     // === gfx125+ WaitSignal path (1 doorbell for coordinator) ===
 
-    // One final packet per engine group decrements out_signal.
-    out_signal.AddRelaxed(static_cast<uint32_t>(engine_groups.size()));
+    // Without an epilogue the final packet of each engine group decrements
+    // out_signal directly; together they make this op's single decrement.
+    if (!use_group_signal && engine_groups.size() > 1)
+      out_signal.AddRelaxed(static_cast<uint32_t>(engine_groups.size() - 1));
 
     // Gather coordinator group entries.
     std::vector<void*> coord_dsts;
@@ -1878,24 +1939,28 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
                core::Signal::Convert(&out_signal).handle);
       stat = engines[idxs[0]].blit->SubmitBodies(
           op, dst_list, src_list, size_list, idxs,
-          ind_src, ind_dst, body_deps, out_signal, nullptr, dst_size_list);
-      if (stat != HSA_STATUS_SUCCESS) return stat;
+          ind_src, ind_dst, body_deps, body_out, nullptr, dst_size_list);
+      if (stat != HSA_STATUS_SUCCESS) return fail(stat);
+      in_flight = true;
     }
 
     // Coordinator: prologue + coord bodies + epilogue in one doorbell.
     LogPrint(HSA_AMD_LOG_FLAG_SDMA,
              "SDMA FanOut(%s) Coordinator: engine %02u, coord_entries=%zu, "
-             "other_groups=%zu, completion_signal=0x%zx, prologue_signal=%p",
+             "other_groups=%zu, completion_signal=0x%zx, prologue_signal=%p, "
+             "group_signal=%p",
              op_name, coord_idx, coord_dsts.size(),
              engine_groups.size() - (engine_groups.count(coord_idx) ? 1 : 0),
              core::Signal::Convert(&out_signal).handle,
-             prologue_signal ? prologue_signal.get() : nullptr);
+             prologue_signal ? prologue_signal.get() : nullptr,
+             use_group_signal ? &body_out : nullptr);
     stat = coordinator->SubmitFusedCoordinator(
         dep_signals, out_signal,
         prologue_signal.get(),
+        use_group_signal ? &body_out : nullptr,
         op, coord_dsts, coord_srcs, coord_sizes_a, coord_sizes_b,
         ind_src, ind_dst, body_deps);
-    if (stat != HSA_STATUS_SUCCESS) return stat;
+    if (stat != HSA_STATUS_SUCCESS) return fail(stat);
 
   } else {
     // === Classic path (gfx942 etc.): separate prologue/bodies/epilogue ===
@@ -1909,8 +1974,6 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
           return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
         body_signals_raw.push_back(body_signal_ptrs.back().get());
       }
-    } else {
-      out_signal.AddRelaxed(static_cast<uint32_t>(engine_groups.size()));
     }
 
     // Prologue
@@ -1924,6 +1987,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
       stat = coordinator->SubmitPrologue(dep_signals, out_signal,
                                          *prologue_signal, fused);
       if (stat != HSA_STATUS_SUCCESS) return stat;
+      in_flight = true;
     }
 
     // Bodies: one SubmitBodies call per engine group
@@ -1939,8 +2003,9 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
                body_sig);
       stat = engines[idxs[0]].blit->SubmitBodies(
           op, dst_list, src_list, size_list, idxs,
-          ind_src, ind_dst, body_deps, out_signal, body_sig, dst_size_list);
-      if (stat != HSA_STATUS_SUCCESS) return stat;
+          ind_src, ind_dst, body_deps, body_out, body_sig, dst_size_list);
+      if (stat != HSA_STATUS_SUCCESS) return fail(stat);
+      in_flight = true;
       ++grp_idx;
     }
 
@@ -1951,7 +2016,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
              op_name, coord_idx, core::Signal::Convert(&out_signal).handle,
              body_signals_raw.size());
     stat = coordinator->SubmitEpilogue(out_signal, body_signals_raw);
-    if (stat != HSA_STATUS_SUCCESS) return stat;
+    if (stat != HSA_STATUS_SUCCESS) return fail(stat);
   }
 
   // --- Async cleanup: destroy prologue_signal and body_signals when done ---
@@ -2003,6 +2068,51 @@ static std::string FormatDstList(void* const* dsts, uint32_t num) {
   return out;
 }
 
+bool GpuAgent::PrefersSdmaBlit() const {
+  // User SDMA queues are unstable on gfx8 and unsupported on gfx1013.
+  bool use_sdma = (supported_isas()[0]->GetMajorVersion() != 8) &&
+                  (supported_isas()[0]->GetVersion() != std::make_tuple(10, 1, 3));
+
+  const Flag::SDMA_OVERRIDE sdma_override =
+      core::Runtime::runtime_singleton_->flag().enable_sdma();
+  if (sdma_override != Flag::SDMA_DEFAULT) use_sdma = (sdma_override == Flag::SDMA_ENABLE);
+
+  return use_sdma && (HSA_PROFILE_BASE == profile_);
+}
+
+uint32_t GpuAgent::MaxBroadcastDestinations() const {
+  // Only the SDMA engines carry a broadcast. When SDMA is unavailable
+  // DmaCopyBatchFallback has no shader equivalent for broadcast and rejects the
+  // op, so nothing can service it and the agent accepts no destinations at all.
+  // Answered from the SDMA preference rather than from a blit object so that
+  // querying this attribute does not force a blit - and its queue - to be
+  // created as a side effect.
+  //
+  // The preference is what the agent is configured for, which is not identical
+  // to what DmaCopyBroadcast finds at submit time: it tests the H2D blit's
+  // isSDMA(), and blit creation falls back to a kernel blit if CreateBlitSdma
+  // fails to initialise an SDMA queue. An agent in that state reports a ceiling
+  // it will not honour. That is deliberate - this attribute describes the
+  // agent's configuration, not the momentary availability of DMA resources, so
+  // it stays stable across queries and cannot be perturbed by asking. The
+  // header documents that a copy within the ceiling may still be rejected.
+  if (!PrefersSdmaBlit()) return 0;
+
+  // No routing inside DmaCopyBroadcast caps the destination count below the
+  // API's own. The dedicated multicast packet describes at most
+  // BlitSdmaBase::kMaxMulticastDsts destinations, but a request exceeding that
+  // is sent to per-entry fan-out rather than refused, so the count an agent
+  // accepts does not depend on which engine happens to service the copy - or,
+  // equivalently, on the transfer size that selects between them. That matters
+  // because this query carries no size and so could not describe a
+  // size-dependent ceiling honestly.
+  //
+  // What remains is the limit of the request itself:
+  // hsa_amd_memory_copy_op_t::num_entries is a uint16_t, so no larger count
+  // can even be expressed.
+  return std::numeric_limits<decltype(hsa_amd_memory_copy_op_t::num_entries)>::max();
+}
+
 hsa_status_t GpuAgent::DmaCopyBroadcast(
     const hsa_amd_memory_copy_op_t& op,
     std::vector<core::Signal*>& dep_signals) {
@@ -2027,9 +2137,6 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
 
   // Try HW broadcast/multicast or linearB2B on one engine.
   {
-    SetCopyRequestRefCount(true);
-    MAKE_SCOPE_GUARD([&]() { SetCopyRequestRefCount(false); });
-
     lazy_ptr<core::Blit>& blit = GetBlitObject(BlitHostToDev);
     if (blit->isSDMA()) {
       BlitSdmaBase* sdma_blit = static_cast<BlitSdmaBase*>((*blit).get());
@@ -2045,9 +2152,18 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
         // serialised writes become the bottleneck, so fan-out across multiple
         // SDMA engines wins on aggregate bandwidth.
         // HSA_SDMA_MULTICAST: 1=force on, 0=force off, unset=auto (threshold).
+        //
+        // The multicast packet addresses at most kMaxMulticastDsts
+        // destinations, so a broadcast with more than that takes fan-out
+        // instead of being rejected for a request the agent can still
+        // complete. Without this guard the accepted destination count would
+        // depend on the transfer size, since only copies at or under the
+        // threshold take the multicast route at all.
         const auto mc_flag = core::Runtime::runtime_singleton_->flag().sdma_multicast();
-        const bool use_multicast = (mc_flag == Flag::SDMA_ENABLE) ||
-            (mc_flag == Flag::SDMA_DEFAULT && op.size <= kMulticastMaxSize);
+        const bool use_multicast =
+            (num_entries <= BlitSdmaBase::kMaxMulticastDsts) &&
+            ((mc_flag == Flag::SDMA_ENABLE) ||
+             (mc_flag == Flag::SDMA_DEFAULT && op.size <= kMulticastMaxSize));
         if (use_multicast) {
           // SubmitLinearCopyMulticastCommand picks the WaitSignal packet
           // when profiling is off and the timestamp-capable plain packet when on.
@@ -2356,9 +2472,6 @@ hsa_status_t GpuAgent::DmaCopyRect(const hsa_amd_memory_copy_rect_ptr_t* srcs,
                                    std::vector<core::Signal*>& dep_signals,
                                    core::Signal& out_signal, core::Agent* peer_agent) {
   if (supported_isas()[0]->GetMajorVersion() < 9) return HSA_STATUS_ERROR_INVALID_AGENT;
-
-  SetCopyRequestRefCount(true);
-  MAKE_SCOPE_GUARD([&]() { SetCopyRequestRefCount(false); });
 
   // On platforms with dedicated xGMI engines, rects to another GPU of the hive go on
   // that link's engine, as DmaCopy does for linear copies; the blit queues are shared by every
@@ -2773,7 +2886,7 @@ hsa_status_t GpuAgent::GetInfo(hsa_agent_info_t attribute, void* value) const {
       *((uint32_t*)value) = static_cast<uint32_t>(properties_.FamilyID);
       break;
     case HSA_AMD_AGENT_INFO_UCODE_VERSION:
-      *((uint32_t*)value) = static_cast<uint32_t>(properties_.EngineId.ui32.uCode);
+      *((uint32_t*)value) = static_cast<uint32_t>(properties_.uCodeEngineVersions.uCodeCompute);
       break;
     case HSA_AMD_AGENT_INFO_SDMA_UCODE_VERSION:
       *((uint32_t*)value) = static_cast<uint32_t>(properties_.uCodeEngineVersions.uCodeSDMA);
@@ -2886,6 +2999,9 @@ hsa_status_t GpuAgent::GetInfo(hsa_agent_info_t attribute, void* value) const {
       break;
     case HSA_AMD_AGENT_INFO_HOST_ATOMICS_SUPPORTED:
       *static_cast<bool*>(value) = HostAtomicsSupported();
+      break;
+    case HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS:
+      *static_cast<uint32_t*>(value) = MaxBroadcastDestinations();
       break;
     default:
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
@@ -3228,8 +3344,13 @@ void GpuAgent::AcquireQueueMainScratch(ScratchInfo& scratch) {
     }
 
     // Fail scratch allocation if reducing occupancy is disabled.
+    // gfx13+ SPI accounts scratch pressure per CU. The legacy trimming path
+    // reduces queue occupancy by shrinking a per-engine scratch allocation model,
+    // which does not match gfx13 slot accounting. Disable it until trimming is
+    // taught the gfx13 per-CU model.
     if (scratch.cooperative || (!use_reclaim) ||
-        core::Runtime::runtime_singleton_->flag().no_scratch_thread_limiter())
+        core::Runtime::runtime_singleton_->flag().no_scratch_thread_limiter() ||
+        supported_isas()[0]->GetMajorVersion() >= 13)
       return;
 
     // Attempt to trim the maximum number of concurrent waves to allow scratch to fit.
@@ -3419,7 +3540,7 @@ void GpuAgent::TranslateTime(core::Signal* signal, hsa_amd_profiling_dispatch_ti
   uint64_t start, end;
   signal->GetRawTs(start, end);
 
-  if ((start == 0) || (end == 0) || (start < t0_.GPUClockCounter) || (end < t0_.GPUClockCounter)) {
+  if (!RawTsValid(start, end)) {
     debug_print("Signal %p time stamps may be invalid (start=%" PRIu64 ", end=%" PRIu64 ", t0=%" PRIu64 ").\n",
                 &signal->signal_, start, end, t0_.GPUClockCounter);
     time.start = 0;
@@ -3437,7 +3558,7 @@ void GpuAgent::TranslateTime(core::Signal* signal, hsa_amd_profiling_async_copy_
   uint64_t start, end;
   signal->GetRawTs(start, end);
 
-  if ((start == 0) || (end == 0) || (start < t0_.GPUClockCounter) || (end < t0_.GPUClockCounter)) {
+  if (!RawTsValid(start, end)) {
     debug_print("Signal %p async copy time stamps may be invalid (start=%" PRIu64 ", end=%" PRIu64 ", t0=%" PRIu64 ").\n",
                 &signal->signal_, start, end, t0_.GPUClockCounter);
     time.start = 0;
@@ -3466,12 +3587,21 @@ uint64_t GpuAgent::TranslateTime(uint64_t tick) {
 
   std::lock_guard<std::mutex> lock(t1_lock_);
 
-#ifdef _WIN32
-  // On Windows, AQL dispatch timestamps may have a fixed epoch offset from
-  // D3DKMTQueryClockCalibration's GPUClockCounter (same clock domain, different
-  // base).  Subtract the offset before interpolation (0 until first detection).
+  // Packet timestamps may have a fixed epoch offset from GetClockCounters'
+  // GPUClockCounter (same clock domain, different base), e.g. on Windows and WSL
+  // (DXG).  Subtract the offset before interpolation (0 until first detection).
   // gpu_clock_offset_ is read and written under t1_lock_ to avoid data races.
+#ifdef _WIN32
   tick -= gpu_clock_offset_;
+#else
+  // Detect the offset here as well as in RawTsValid, so scalar conversions through
+  // hsa_amd_profiling_convert_tick_to_system_domain (e.g. CLR's batched
+  // CacheTimingFromTicks, which reads raw start_ts/end_ts and converts them
+  // directly) latch it without depending on an earlier signal-based profiling
+  // query.  t1_lock_ is already held, so call the locked helper directly; it is a
+  // no-op once latched.  Detecting before the tick < t0_ branch below also keeps
+  // an epoch-offset tick from seeding historical_clock_ratio_.
+  tick -= ClockEpochOffsetLocked(tick);
 #endif
   // Limit errors due to correlated pair certainty to ~0.5us.
   // extrapolated time < (0.5us / half clock read certainty) * delay between clock measures
@@ -3538,7 +3668,7 @@ bool GpuAgent::current_coherency_type(hsa_amd_coherency_type_t type) {
 }
 
 uint16_t GpuAgent::GetMicrocodeVersion() const {
-  return (properties_.EngineId.ui32.uCode);
+  return (properties_.uCodeEngineVersions.uCodeCompute);
 }
 
 uint16_t GpuAgent::GetSdmaMicrocodeVersion() const {
@@ -3548,6 +3678,40 @@ uint16_t GpuAgent::GetSdmaMicrocodeVersion() const {
 void GpuAgent::SyncClocks() {
   [[maybe_unused]] hsa_status_t sync_err = driver().GetClockCounters(node_id(), &t1_);
   assert(sync_err == HSA_STATUS_SUCCESS && "hsaGetClockCounters error");
+}
+
+bool GpuAgent::RawTsValid(uint64_t start, uint64_t end) {
+  if ((start == 0) || (end == 0)) return false;
+  // The upstream check, lock-free: ticks that do not predate t0_ are valid.  This
+  // is the common case on every platform and keeps t1_lock_ off the native path.
+  if ((start >= t0_.GPUClockCounter) && (end >= t0_.GPUClockCounter)) return true;
+  // A tick predates t0_: valid only if the packet clock lags the calibration clock
+  // by an epoch offset (WSL/DXG, negative offset) that explains it.  A zero or
+  // positive offset (KFD, native Windows) leaves these ticks invalid, as upstream.
+  const int64_t off = ClockEpochOffset(end);
+  if (off >= 0) return false;
+  const uint64_t lag = uint64_t(-off);
+  return (start + lag >= t0_.GPUClockCounter) && (end + lag >= t0_.GPUClockCounter);
+}
+
+int64_t GpuAgent::ClockEpochOffset(uint64_t raw_tick) {
+  std::lock_guard<std::mutex> lock(t1_lock_);
+  return ClockEpochOffsetLocked(raw_tick);
+}
+
+// The caller must hold t1_lock_.  Only a tick that predates t0_ can reveal an
+// offset, so ticks at or after t0_ (every valid tick on KFD) return without asking
+// the driver.  The driver decides whether such a tick is an epoch offset; see
+// KfdDriver::GetTimestampEpochOffset for the WSL heuristic and its limits.
+int64_t GpuAgent::ClockEpochOffsetLocked(uint64_t raw_tick) {
+  if (gpu_clock_offset_ != 0 || raw_tick == 0 || raw_tick >= t0_.GPUClockCounter)
+    return gpu_clock_offset_;
+  int64_t offset = 0;
+  if (driver().GetTimestampEpochOffset(node_id(), raw_tick, t0_, &t1_, &offset) ==
+          HSA_STATUS_SUCCESS &&
+      offset != 0)
+    gpu_clock_offset_ = offset;
+  return gpu_clock_offset_;
 }
 
 hsa_status_t GpuAgent::UpdateTrapHandlerWithPCS(pcs_sampling_data_t* pcs_hosttrap_buffers,
@@ -3609,6 +3773,22 @@ hsa_status_t GpuAgent::UpdateTrapHandlerWithPCS(pcs_sampling_data_t* pcs_hosttra
                                  tma_size);
 }
 
+void GpuAgent::WarnIfNoSecondLevelTrapHandler() {
+  if (!trap_handler_unavailable_) return;
+
+  // One message per agent, however many queues it ends up with.
+  if (queue_exception_warned_.exchange(true)) return;
+
+  // Cap 0 is deliberate: the per-agent latch above bounds this, and a shared
+  // call-site cap would hide the second affected agent.
+  log_warning_n(0,
+                "No second-level trap handler bound for GPU node %u (%s): exception "
+                "debugging is not available to the runtime. A device-side abort will not "
+                "be reported, and on gfx11 the dispatch never retires, so the host may "
+                "wait indefinitely. PC sampling is unavailable.\n",
+                node_id(), supported_isas()[0]->GetIsaName().c_str());
+}
+
 void GpuAgent::BindTrapHandler() {
   if (supported_isas()[0]->GetMajorVersion() == 7) {
     // No trap handler support on Gfx7, soft error.
@@ -3628,19 +3808,9 @@ void GpuAgent::BindTrapHandler() {
         (supported_isas()[0]->GetMinorVersion() == 4 || supported_isas()[0]->GetMinorVersion() == 5)) ||
        (supported_isas()[0]->GetMajorVersion() == 10 && supported_isas()[0]->GetMinorVersion() == 3 &&
         supported_isas()[0]->GetStepping() == 6)) {
-      // No trap handler support without exception handling, soft error.
-      // gfx1036 (Granite Ridge iGPU): KMD does not support the trap handler escape.
-      //
-      // Nothing is bound on this path, and the queue is also created without an event or
-      // an ErrorReason, so there is no way left to deliver a queue exception. Say so once
-      // per agent rather than failing silently - a device-side abort then parks its wave
-      // forever and presents as an unexplained hang rather than as an error.
-      log_warning_n(0,
-                    "No trap handler bound for GPU node %u (%s): the kernel driver does not "
-                    "report support for exception debugging. Queue exceptions such as a "
-                    "device-side abort will not be reported, and a kernel that aborts will "
-                    "leave its dispatch unretired, so the host may wait indefinitely.\n",
-                    node_id(), supported_isas()[0]->GetIsaName().c_str());
+      // No second-level trap handler on this path, soft error. Record it so the
+      // first queue created on this agent can report it.
+      trap_handler_unavailable_ = true;
       return;
     }
 
@@ -3671,16 +3841,16 @@ void GpuAgent::InvalidateCodeCaches(void *ptr, size_t size) {
   // Check for microcode cache invalidation support.
   // This is deprecated in later microcode builds.
   if (supported_isas()[0]->GetMajorVersion() == 7) {
-    if (properties_.EngineId.ui32.uCode < 420) {
+    if (properties_.uCodeEngineVersions.uCodeCompute < 420) {
       // Microcode is handling code cache invalidation.
       return;
     }
   } else if (supported_isas()[0]->GetMajorVersion() == 8 && supported_isas()[0]->GetMinorVersion() == 0) {
-    if (properties_.EngineId.ui32.uCode < 685) {
+    if (properties_.uCodeEngineVersions.uCodeCompute < 685) {
       // Microcode is handling code cache invalidation.
       return;
     }
-  } else if (supported_isas()[0]->GetMajorVersion() > 12) {
+  } else if (supported_isas()[0]->GetMajorVersion() > 13) {
     assert(false && "Code cache invalidation not implemented for this agent");
   }
 
@@ -3890,8 +4060,7 @@ void GpuAgent::InitAllocators() {
     if (amd_region->IsLocalMemory() && amd_region->fine_grain()) {
       finegrain_allocator_ = region_allocator;
       finegrain_deallocator_ = region_deallocator;
-    } else if (amd_region->IsLocalMemory() &&
-               !(amd_region->fine_grain() || amd_region->extended_scope_fine_grain())) {
+    } else if (amd_region->IsGeneralCoarseLocal()) {
       coarsegrain_allocator_ = region_allocator;
       coarsegrain_deallocator_ = region_deallocator;
     }

@@ -10,7 +10,6 @@
 #include "rocjitsu/vm/amdgpu/mtype.h"
 #include "rocjitsu/vm/amdgpu/prt_residency.h"
 #include "rocjitsu/vm/amdgpu/vm_mutation_epoch.h"
-#include "rocjitsu/vm/canonical_line_freshness.h"
 #include "util/intrusive_shared_ptr.h"
 #include "util/result.h"
 
@@ -33,6 +32,7 @@ namespace rocjitsu::amdgpu {
 class GpuVm;
 class GpuVmAccess;
 class GpuVmAccessState;
+struct PendingCacheFill;
 class GpuVmTransferBatch;
 class DeviceCacheMaintenanceLease;
 struct CacheMaintenanceResult;
@@ -154,8 +154,9 @@ public:
   ~MemoryIngressPermit() { reset(); }
 
   void reset() {
-    if (auto release = std::exchange(release_, {}))
+    if (auto release = std::exchange(release_, {})) {
       release();
+    }
     pt_epoch_ = {};
   }
   explicit operator bool() const { return static_cast<bool>(release_); }
@@ -302,12 +303,6 @@ public:
   VmPermissions permissions;
 };
 
-/// @brief One completed read stamp and whether the read used a VFIO peer route.
-struct VmCompletedRead {
-  CanonicalLineFreshness::ReadStamp stamp;
-  bool peer_origin = false;
-};
-
 /// @brief Outcome and address metadata produced by one translation attempt.
 class VmTranslationResult {
 public:
@@ -356,8 +351,9 @@ public:
 
   template <typename Effect> [[nodiscard]] bool commit(Effect &&effect) {
     std::optional<Permit> permit = try_acquire();
-    if (!permit)
+    if (!permit) {
       return false;
+    }
     std::invoke(std::forward<Effect>(effect));
     return true;
   }
@@ -399,14 +395,13 @@ enum class VmDeferredWriteMaintenance : uint8_t { Caller, ControlledLocalEndpoin
 class VmDeferredTransfer {
 public:
   virtual ~VmDeferredTransfer() = default;
-  virtual void submit() = 0;
+  enum class CacheAllocation { Bypass, RequestFill };
+  virtual void submit(CacheAllocation allocation = CacheAllocation::Bypass) = 0;
   [[nodiscard]] virtual VmAccessOutcome poll(std::span<std::byte> read_result) = 0;
   [[nodiscard]] virtual VmAccessOutcome reconcile_revocation(std::span<std::byte> read_result) = 0;
-  /// Owned canonical line versions for a completed deferred read, when the
-  /// provider can prove them. Valid only after poll or reconciliation completes.
-  [[nodiscard]] virtual std::optional<CanonicalLineFreshness::ReadStamp>
-  completed_read_stamp() const {
-    return std::nullopt;
+  /// Available after a successful cacheable read submitted with RequestFill.
+  [[nodiscard]] virtual std::shared_ptr<const PendingCacheFill> pending_cache_fill() const {
+    return {};
   }
   virtual void cancel() noexcept = 0;
 
@@ -421,7 +416,6 @@ private:
   uint64_t address_ = 0;
   VmAccessKind kind_ = VmAccessKind::Read;
   VmDeferredWriteMaintenance write_maintenance_ = VmDeferredWriteMaintenance::Caller;
-  bool peer_origin_ = false;
   bool submitted_ = false;
 };
 
@@ -432,12 +426,13 @@ private:
 class VmTransferToken {
 public:
   VmTransferToken() = default;
-  VmTransferToken(std::unique_ptr<VmDeferredTransfer> operation, std::size_t bytes,
-                  VmDeferredWriteMaintenance write_maintenance = VmDeferredWriteMaintenance::Caller,
-                  bool peer_origin = false);
+  VmTransferToken(
+      std::unique_ptr<VmDeferredTransfer> operation, std::size_t bytes,
+      VmDeferredWriteMaintenance write_maintenance = VmDeferredWriteMaintenance::Caller);
   ~VmTransferToken() {
-    if (operation_)
+    if (operation_) {
       operation_->cancel();
+    }
   }
   VmTransferToken(const VmTransferToken &) = delete;
   VmTransferToken &operator=(const VmTransferToken &) = delete;
@@ -445,17 +440,11 @@ public:
   VmTransferToken &operator=(VmTransferToken &&other) noexcept;
 
   [[nodiscard]] bool pending() const noexcept { return operation_ != nullptr; }
-  /// Take the stamp and peer-route marker of the most recently completed read
-  /// step after its bytes have been copied into the caller's result span.
-  [[nodiscard]] std::optional<VmCompletedRead> take_completed_read() noexcept {
-    return std::exchange(completed_read_, std::nullopt);
-  }
   void cancel() noexcept;
 
 private:
   friend class GpuVmAccess;
   std::unique_ptr<VmDeferredTransfer> operation_;
-  std::optional<VmCompletedRead> completed_read_;
 };
 
 /// @brief Result of one strong compare/exchange against physical backing.
@@ -671,13 +660,15 @@ public:
                                                             uint64_t lane_mask, uint32_t width,
                                                             const AtomicLaneMutation &mutation,
                                                             uint32_t &next_lane) {
-    if (addresses.size() > 64)
+    if (addresses.size() > 64) {
       return VmAccessOutcome::Malformed;
+    }
     uint32_t lane = 0;
     const AtomicMutation lane_mutation = [&](std::span<std::byte> bytes) { mutation(lane, bytes); };
     for (lane = next_lane; lane < addresses.size(); ++lane) {
-      if (!(lane_mask & (1ULL << lane)))
+      if (!(lane_mask & (1ULL << lane))) {
         continue;
+      }
       if (!mutation) {
         next_lane = lane;
         return VmAccessOutcome::Malformed;
@@ -857,8 +848,9 @@ public:
   [[nodiscard]] std::optional<uint64_t> local_grant_generation(uint64_t address, size_t size) const;
   [[nodiscard]] std::optional<VmAccessAdmission> local_admission(uint64_t address,
                                                                  size_t size) const {
-    if (const auto generation = local_grant_generation(address, size))
+    if (const auto generation = local_grant_generation(address, size)) {
       return VmAccessAdmission{.generation = *generation};
+    }
     return std::nullopt;
   }
   [[nodiscard]] VmLocalGrantView local_grant_view(uint64_t address, size_t size) const;
@@ -870,6 +862,10 @@ public:
   /// Whether two snapshots descend from one explicit VM root binding.
   /// Invalidation preserves the lineage; root replacement starts a new one.
   [[nodiscard]] bool same_root_lineage(const GpuVmAccess &other) const;
+  /// @brief Whether this binding raises a VM fault event for its failed translations.
+  /// @details Without a reporter, a terminal fault reaches no runtime event, so
+  /// its issuer must notify the queue owner directly.
+  [[nodiscard]] bool reports_faults() const;
   [[nodiscard]] VmCacheNamespace cache_namespace() const {
     return {.address_space = address_space_, .translation_epoch = info_.translation_epoch};
   }
@@ -959,6 +955,11 @@ public:
                                      const VmTransferMaintenance &maintenance,
                                      const VmTransferIngress &ingress = {},
                                      const VmPrivateUcGttCopySource &copy_source = {}) const;
+  /// Request optional cache placement for this CU read. A completed deferred
+  /// step returns its fill alongside the bytes it contributed to this call.
+  [[nodiscard]] VmAccessOutcome read_for_cache(uint64_t address, std::span<std::byte> bytes,
+                                               std::size_t &completed_bytes, VmTransferToken &token,
+                                               std::shared_ptr<const PendingCacheFill> &fill) const;
   [[nodiscard]] VmAccessOutcome write(uint64_t address, std::span<const std::byte> bytes) const;
   /// @brief Resume a translated write at @p completed_bytes.
   [[nodiscard]] VmAccessOutcome write(uint64_t address, std::span<const std::byte> bytes,
@@ -981,6 +982,14 @@ public:
   /// No-effect refusal; sources must not overlap the admitted guest destination.
   [[nodiscard]] bool try_write_private_dwords(std::span<const VmRamDwordStore> stores,
                                               Mtype instruction_mtype, Mtype expected_mtype) const;
+  static constexpr size_t kMaxReadRows = 64;
+  static constexpr size_t kMaxContiguousBytes = 256;
+  /// Attempt one bounded run of complete rows from ordinary local memory.
+  /// Returns the number of rows copied in order. The remaining destination
+  /// bytes stay untouched and the caller retains exact element-level fallback.
+  /// The caller supplies simulator-owned storage disjoint from guest memory.
+  [[nodiscard]] size_t try_read_rows(uint64_t address, uint64_t stride, size_t row_bytes,
+                                     std::span<std::byte> dst) const;
   /// Copied policy only; never refreshes metadata or authorizes a transfer.
   [[nodiscard]] std::optional<Mtype> cached_private_ram_mtype(uint64_t address,
                                                               const VmMtypeCache &cache) const;
@@ -1028,7 +1037,8 @@ private:
                      VmTransferToken &token, VmAccessKind access, bool allow_deferred,
                      const VmTransferMaintenance &maintenance, const VmTransferIngress &ingress,
                      const VmPrivateUcGttCopySource &copy_source,
-                     GpuVmTransferBatch *batch = nullptr) const;
+                     GpuVmTransferBatch *batch = nullptr,
+                     std::shared_ptr<const PendingCacheFill> *fill = nullptr) const;
 
   AddressSpaceHandle address_space_;
   AddressSpaceInfo info_;
