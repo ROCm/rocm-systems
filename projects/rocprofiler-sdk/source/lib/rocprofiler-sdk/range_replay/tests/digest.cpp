@@ -25,6 +25,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 namespace digest = ::rocprofiler::range_replay::digest;
@@ -60,6 +61,19 @@ TEST(range_replay_digest, empty_and_null_inputs_are_well_defined)
     const auto buffer = std::array<uint8_t, 1>{7};
 
     EXPECT_EQ(digest::hash_bytes(nullptr, 0), digest::hash_bytes(buffer.data(), 0));
+}
+
+TEST(range_replay_digest, hashing_in_pieces_matches_hashing_at_once)
+{
+    const auto buffer = std::array<uint8_t, 7>{1, 2, 3, 4, 5, 6, 7};
+    const auto whole  = digest::hash_bytes(buffer.data(), buffer.size());
+
+    for(size_t cut = 0; cut <= buffer.size(); ++cut)
+    {
+        const auto head = digest::hash_bytes(buffer.data(), cut);
+        EXPECT_EQ(digest::hash_bytes(buffer.data() + cut, buffer.size() - cut, head), whole)
+            << "cut at " << cut;
+    }
 }
 
 TEST(range_replay_digest, matching_digests_report_no_divergence)
