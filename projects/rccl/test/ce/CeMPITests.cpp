@@ -1041,6 +1041,8 @@ protected:
 
     // Max/Min/Prod on symmetric windows: symk does not request non-Sum, so after the first call CE 2-shot can take over from registered.
     // Prod uses a 1.0/2.0 fill so the product across ranks is at most 2^nRanks and exact in float32.
+    // Period 3, not 2: at 2 ranks a period-2 fill gives every element one 1.0 and one 2.0, so the
+    // product equals the max and a Prod routed to the Max reducer would still pass.
     void runCeOnlyAllReduce(ncclRedOp_t op, const char* testId)
     {
         if(!validateTestPrerequisites(kMinRanks2))
@@ -1083,7 +1085,7 @@ protected:
         const auto value = [op](int r, size_t i) {
             if(op == ncclProd)
             {
-                return ((i + static_cast<size_t>(r)) % 2) ? 2.0f : 1.0f;
+                return ((i + static_cast<size_t>(r)) % 3) ? 2.0f : 1.0f;
             }
             return static_cast<float>((i + static_cast<size_t>(r) * kCeOnlyRankStride) % kCeOnlyValueRange);
         };

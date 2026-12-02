@@ -946,6 +946,7 @@ execution_settings:
     quick_env_ce_allreduce: 1200
     quick_env_ce_reducescatter: 1200
     quick_env_ce_reducescatter_per_chunk: 1200
+    quick_env_ce_reducescatter_one_block: 1200
     quick_env_ce_alltoall: 1200
     quick_env_shm_ce_memcpy_send: 1200
     quick_env_shm_ce_memcpy_recv: 1200
