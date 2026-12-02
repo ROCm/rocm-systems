@@ -4058,6 +4058,34 @@ TEST(RaceDetector, BarrierCell_TensorArrivalOfATransferWithNoLdsBytesIsHandedOff
   EXPECT_EQ(b.raceCount(), 1);
 }
 
+// The arrival's cell update is the only LDS evidence of a transfer that touches
+// no LDS bytes. The issuing wave's wait does not order it for other waves, so
+// it outlives registry compaction until a barrier does.
+TEST(RaceDetector, BarrierCell_WaitedTransferWithNoLdsBytesKeepsItsArrivalForPeers) {
+  RaceTestBuilder b = cellBuilder();
+  const EventId transfer{0};
+  b.tensorLoadToLds(0, {});
+  b.cellArrive(0, kCell, Arrival::Tensor, /*completes=*/true);
+  b.waitTensorcnt(0, 0);
+  EXPECT_EQ(b.events().status(transfer), EventStatus::WAVE_COMPLETE);
+
+  for (int i = 0; i < EventRegistry::kTrimAttemptInterval; ++i) {
+    b.globalLoad(/*wave=*/0, /*vgprBase=*/0, /*numRegs=*/1);
+    b.waitcnt(/*wave=*/0, /*vmcnt=*/0);
+  }
+  ASSERT_GT(b.events().trimmedCount(), 0);
+  ASSERT_TRUE(b.events().contains(transfer));
+
+  b.checkLdsWrite(/*wave=*/1, /*lane=*/0, kCell, kBarrierCellBytes);
+  expectOneLdsRace(b, /*wave=*/1, kCell, /*isWrite=*/true);
+  EXPECT_EQ(b.violations().front().conflictingEvent, transfer);
+  EXPECT_TRUE(b.violations().front().conflictsWithBarrierArrive);
+
+  b.barrier();
+  b.checkLdsWrite(/*wave=*/1, /*lane=*/0, kCell, kBarrierCellBytes);
+  EXPECT_EQ(b.raceCount(), 1);
+}
+
 // An atomic of the cell's width cannot interleave with the arrival; any other
 // write of the cell can.
 TEST(RaceDetector, BarrierCell_TensorArrivalExemptsAnAtomicOfTheCellsWidth) {
