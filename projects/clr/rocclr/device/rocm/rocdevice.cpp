@@ -3797,12 +3797,6 @@ hsa_queue_t* Device::acquireQueue(uint32_t queue_size_hint, bool coop_queue,
                                   bool dedicated_queue, hsa_queue_t* preferred,
                                   const std::unordered_set<uint64_t>* excluded_ids,
                                   void** metadata_ring_buffer) {
-  // App-thread context: flush queues deferred from the async thread once they
-  // reach the batch threshold, bounding live deferred queues.
-  if (DeferredQueueCount() >= kDeferredQueueDrainThreshold) {
-    DrainDeferredQueueDestroys();
-  }
-
   hsa_amd_queue_priority_t queue_priority;
   uint qIndex;
   switch (priority) {
@@ -4113,6 +4107,11 @@ void Device::releaseQueue(hsa_queue_t* queue, const std::vector<uint32_t>& cuMas
       ClPrint(amd::LOG_INFO, amd::LOG_QUEUE, "Deleting CG enabled hardware queue %p ",
               queue->base_address);
       Hsa::queue_destroy(queue);
+      // On an app thread this path already waits for the async-events thread, so also release the
+      // queues it deferred instead of leaving them mapped until the next stream is created.
+      if (!InAsyncSignalHandler() && DeferredQueueCount() > 0) {
+        DrainDeferredQueueDestroys();
+      }
     }
   }
 }

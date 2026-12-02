@@ -18,6 +18,9 @@ Verify that default CU mask is set for the stream.
 are ignored and hipExtStreamCreateWithCUMask must return hipSuccess.
 
 5)Negative Testing of hipExtStreamCreateWithCUMask.
+
+6)Create, use and destroy CU-masked streams from several threads at once, each stream running a
+graph whose completion is processed on the async-events thread. The loop must complete.
 */
 
 
@@ -306,6 +309,68 @@ HIP_TEST_CASE(Unit_hipExtStreamCreateWithCUMask_AllCUsMasked) {
     REQUIRE(defaultCUMask[i] == cuMask[i]);
   }
   HIP_CHECK(hipStreamDestroy(stream));
+}
+
+/**
+ * Scenario: Several threads create a CU-masked stream, replay a graph on it, synchronize and
+ * destroy it, in a loop. The last reference to such a stream can be dropped on the async-events
+ * thread, which defers the destruction of its hardware queue to an application thread. The loop
+ * must complete without hanging and every replay must produce the expected result.
+ */
+HIP_TEST_CASE(Unit_hipExtStreamCreateWithCUMask_CreateDestroyStress) {
+  constexpr int kThreads = 4;
+  constexpr int kCycles = 64;
+  constexpr size_t kElements = 1 << 16;
+
+  HIP_CHECK(hipSetDevice(0));
+  hipDeviceProp_t props;
+  HIP_CHECK(hipGetDeviceProperties(&props, 0));
+  std::vector<uint32_t> cuMask;
+  createDefaultCUMask(&cuMask, props.multiProcessorCount);
+
+  auto worker = [&cuMask]() {
+    HIP_CHECK_THREAD(hipSetDevice(0));
+    float *A_d = nullptr, *C_d = nullptr;
+    HIP_CHECK_THREAD(hipMalloc(&A_d, kElements * sizeof(float)));
+    HIP_CHECK_THREAD(hipMalloc(&C_d, kElements * sizeof(float)));
+    std::vector<float> A_h(kElements, 3.0f), C_h(kElements, 0.0f);
+    HIP_CHECK_THREAD(hipMemcpy(A_d, A_h.data(), kElements * sizeof(float), hipMemcpyHostToDevice));
+
+    hipStream_t captureStream;
+    hipGraph_t graph;
+    hipGraphExec_t graphExec;
+    HIP_CHECK_THREAD(hipStreamCreate(&captureStream));
+    HIP_CHECK_THREAD(hipStreamBeginCapture(captureStream, hipStreamCaptureModeThreadLocal));
+    hipLaunchKernelGGL(HipTest::vector_square, dim3(kElements / 256), dim3(256), 0, captureStream,
+                       A_d, C_d, kElements);
+    HIP_CHECK_THREAD(hipStreamEndCapture(captureStream, &graph));
+    HIP_CHECK_THREAD(hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
+
+    for (int cycle = 0; cycle < kCycles; ++cycle) {
+      hipStream_t stream;
+      HIP_CHECK_THREAD(hipExtStreamCreateWithCUMask(&stream, cuMask.size(), cuMask.data()));
+      HIP_CHECK_THREAD(hipGraphLaunch(graphExec, stream));
+      HIP_CHECK_THREAD(hipStreamSynchronize(stream));
+      HIP_CHECK_THREAD(hipStreamDestroy(stream));
+    }
+
+    HIP_CHECK_THREAD(hipMemcpy(C_h.data(), C_d, kElements * sizeof(float), hipMemcpyDeviceToHost));
+    REQUIRE_THREAD(C_h[0] == 9.0f && C_h[kElements - 1] == 9.0f);
+    HIP_CHECK_THREAD(hipGraphExecDestroy(graphExec));
+    HIP_CHECK_THREAD(hipGraphDestroy(graph));
+    HIP_CHECK_THREAD(hipStreamDestroy(captureStream));
+    HIP_CHECK_THREAD(hipFree(A_d));
+    HIP_CHECK_THREAD(hipFree(C_d));
+  };
+
+  std::vector<std::thread> threads;
+  for (int i = 0; i < kThreads; ++i) {
+    threads.emplace_back(worker);
+  }
+  for (auto& thread : threads) {
+    thread.join();
+  }
+  HIP_CHECK_THREAD_FINALIZE();
 }
 
 /**
