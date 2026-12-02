@@ -215,6 +215,14 @@ FailureOr<std::string> json_with_plugin_enabled(std::string_view json, std::stri
   return set_top_level_field(json, "plugins", rewritten_plugins.value(), emit_error);
 }
 
+FailureOr<bool> has_explicit_system(std::string_view json,
+                                    const util::DiagnosticEmitter &emit_error) {
+  auto system = json_top_level_field(json, "system", emit_error);
+  if (system.failed())
+    return Result::failure();
+  return !system.value().empty();
+}
+
 Result validate_system_gpu_count_override(std::string_view json, const LaunchOverrides &overrides,
                                           const util::DiagnosticEmitter &emit_error) {
   if (!overrides.gpus_per_node)
@@ -286,12 +294,13 @@ FailureOr<std::string> json_with_launch_overrides(std::string_view json,
       return emit_error.emit() << "cannot apply exec_mode to the simulation config";
   }
   if (overrides.gpus_per_node) {
-    if (validate_system_gpu_count_override(rewritten, overrides, emit_error).failed())
+    auto explicit_system = has_explicit_system(rewritten, emit_error);
+    if (explicit_system.failed())
       return Result::failure();
-    auto graph = load_system_graph_from_string(rewritten, rocjitsu::kEmbeddedSchema, emit_error);
-    if (graph.failed())
-      return Result::failure();
-    if (!graph.value().explicit_manifest) {
+    if (explicit_system.value()) {
+      if (validate_system_gpu_count_override(rewritten, overrides, emit_error).failed())
+        return Result::failure();
+    } else {
       auto result = json_with_gpu_count(rewritten, *overrides.gpus_per_node, emit_error);
       if (result.failed())
         return Result::failure();

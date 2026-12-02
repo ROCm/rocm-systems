@@ -3599,6 +3599,22 @@ TEST(EffectiveConfigTest, GpusPerNodeUsesConfiguredLocalNode) {
   EXPECT_THAT(diagnostic.message(), testing::HasSubstr("selected system node has 2 GPUs"));
 }
 
+TEST(EffectiveConfigTest, GpusPerNodeRewritesLegacyConfigBeforeGraphValidation) {
+  config::LaunchOverrides overrides;
+  overrides.gpus_per_node = 1;
+
+  auto oversized = config::json_with_launch_overrides(
+      R"({"vm":{"arch":"cdna3","gpu":{"num_gpus":129,"device":{"gpu_id":1,"unique_id":1}}}})",
+      overrides);
+  ASSERT_TRUE(oversized.succeeded());
+  EXPECT_THAT(oversized.value(), testing::HasSubstr(R"("num_gpus":1)"));
+
+  auto missing_device = config::json_with_launch_overrides(
+      R"({"vm":{"arch":"cdna3","gpu":{"num_gpus":2}}})", overrides);
+  ASSERT_TRUE(missing_device.succeeded());
+  EXPECT_THAT(missing_device.value(), testing::HasSubstr(R"("num_gpus":1)"));
+}
+
 TEST(EffectiveConfigTest, GpusPerNodeRejectsLegacyConfigWithoutDeviceIdentity) {
   config::LaunchOverrides overrides;
   overrides.gpus_per_node = 2;
