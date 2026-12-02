@@ -55,6 +55,7 @@ Full documentation for RCCL is available at [https://rccl.readthedocs.io](https:
 * `NCCL_GIN_GDAKI_CQ_TYPE` (default `0`): completion-queue type for the GDAKI IB GIN backend.
 * `NCCL_GIN_GDAKI_Q_COUNTER` (default `1`): diagnostic only. Gives GDAKI queue pairs a dedicated GIN-owned queue-counter set; `0` leaves them on the device's default counter set.
 * `NCCL_NVLS_FIFO_LAYOUT` (default `-1`): selects the NVLS staging-FIFO slot-addressing layout (`0`, `1` or `2`); `-1` picks automatically by topology and architecture.
+* `RCCL_DDA_NRANKS_RELAX` (default `0`, off). When set to `1`, the low-latency DDA IPC AllReduce path accepts any single-node communicator of 2 to 8 ranks on gfx942/gfx950, instead of only the full 8-rank clique. Largest gains are at odd and non-power-of-two rank counts, where the ring is least efficient; 8 ranks is unchanged. The variable is read per process; communicator initialization checks agreement across ranks and fails cleanly, naming the disagreeing ranks, if it is not set identically everywhere, rather than letting ranks diverge into and out of the DDA IPC path and hang. With it enabled below 8 ranks, results are not bit-identical to the ring path because the DDA kernels reduce in strict rank order, and every participating communicator allocates the full DDA IPC scratch buffer.
 
 ### Changed
 * An empty `NCCL_GIN_TYPE` now counts as unset for the in-tree GIN backends, as it already did for the backend filter: Anvil SDMA initializes and `RCCL_GIN_TYPE_LIST` applies. Previously an empty value turned Anvil SDMA off.
