@@ -14,10 +14,25 @@
 // rcclCheckRomeTopoModelIdxConsensus (see RomeTopoConsensusTests.cpp).
 
 #include "algorithms/dda/ipc/dda_nranks_relax_consensus.h"
+#include "algorithms/dda/ipc/ipc_init.h"
 #include "gtest/gtest.h"
 #include <array>
 
 namespace RcclUnitTesting {
+
+// ncclDdaNranksRelaxConsensusMatters() is the gate init.cc uses to decide
+// whether to run the agreement check at all: it must be true exactly when the
+// ncclDdaIpcNranksSupported() answer depends on RCCL_DDA_NRANKS_RELAX, i.e.
+// 2..kDdaIpcNranks-1. Pin both boundaries and the counts just outside them.
+// The predicate is defined inline in ipc_init.h, so this exercises the same
+// body init.cc compiles, not a test stand-in.
+TEST(DdaNranksRelaxConsensus, MattersBoundaryOverRankCounts) {
+  EXPECT_FALSE(ncclDdaNranksRelaxConsensusMatters(1));
+  EXPECT_TRUE(ncclDdaNranksRelaxConsensusMatters(2));
+  EXPECT_TRUE(ncclDdaNranksRelaxConsensusMatters(7));
+  EXPECT_FALSE(ncclDdaNranksRelaxConsensusMatters(8));
+  EXPECT_FALSE(ncclDdaNranksRelaxConsensusMatters(9));
+}
 
 TEST(DdaNranksRelaxConsensus, EmptyRanks) {
   EXPECT_EQ(ncclCheckDdaNranksRelaxConsensus(

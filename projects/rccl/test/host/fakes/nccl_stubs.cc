@@ -38,6 +38,8 @@
 
 #include "nccl_stubs.h"
 
+#include "algorithms/dda/ipc/ipc_init.h"  // kDdaIpcNranks, the real DDA IPC rank-count rules
+
 #include "signature-drift.h"
 ASSERT_HOOK_MATCHES_PROD(g_ncclProfilerPluginFinalize, ncclProfilerPluginFinalize);
 ASSERT_HOOK_MATCHES_PROD(g_ncclProfilerThreadDestroy,  ncclProfilerThreadDestroy);
@@ -85,9 +87,11 @@ ncclResult_t ncclDdaIpcCommInit(struct ncclComm* comm) { ::abort(); }
 // "the real read ran and returned false" apart from "the read was skipped entirely".
 bool g_ncclDdaNranksRelaxEnabled = false;
 bool ncclDdaNranksRelaxEnabled() { return g_ncclDdaNranksRelaxEnabled; }
-// Mirrors the real gate with relax off: only the full kDdaNranks clique is supported.
-bool ncclDdaIpcNranksSupported(int nRanks) { return nRanks == 8; }
-bool ncclDdaNranksRelaxConsensusMatters(int nRanks) { return nRanks >= 2 && nRanks < 8; }
+// Mirrors the real gate with relax off: only the full kDdaIpcNranks clique is
+// supported. ncclDdaNranksRelaxConsensusMatters() is not stubbed: the real body
+// is inline in ipc_init.h, so including that header (above) is the one way every
+// test gets it.
+bool ncclDdaIpcNranksSupported(int nRanks) { return nRanks == kDdaIpcNranks; }
 bool ncclDdaUseFabricPath(struct ncclComm* comm) { return false; }
 ncclResult_t ncclDevrFinalize(struct ncclComm* comm) { return ncclSuccess; }
 bool g_devrIsOneLsaTeamValue = true;

@@ -26,7 +26,7 @@ THE SOFTWARE.
 #include "param.h"
 #include "core.h"
 #include "rccl_decision.h"
-#include "algorithms/dda/all_reduce/dda_all_reduce.h"  // kDdaIpcNranks, the DDA participant floor
+#include "algorithms/dda/ipc/ipc_init.h"  // kDdaIpcNranks, the DDA participant floor
 #include "sym_kernels.h"
 #include "archinfo.h"
 

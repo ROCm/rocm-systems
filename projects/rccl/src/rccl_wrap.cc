@@ -2573,8 +2573,8 @@ ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, vo
     const size_t agDdaVmmMax =
       rcclDdaVmmThresholdCtxTab(archTable, ncclFuncAllGather, winRegType, ceCapturing, comm->nRanks);
     const size_t agDdaEntryMax = rcclDdaEntryThresholdTab(archTable, ncclFuncAllGather, comm->nRanks);
-    // Relaxed DDA rank floor; see rcclDdaEnabled() in rccl_common.h.
-    const int ddaMinRanks = ncclDdaNranksRelaxEnabled() ? 2 : 8;
+    // Relaxed DDA rank floor; see ncclDdaIpcMinRanks() and rcclDdaEnabled().
+    const int ddaMinRanks = ncclDdaIpcMinRanks();
     if (!symEligible && rcclDdaEnabled(comm, totalBytes, agDdaEntryMax, query, "AG", ddaMinRanks)) {
       const bool agFabricArch   = IsArchMatch(comm->archName, "gfx1250");
       if (agFabricArch) {
@@ -2876,8 +2876,8 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
     const size_t rsDdaVmmMax =
       rcclDdaVmmThresholdCtxTab(archTable, ncclFuncReduceScatter, rsWinRegType, /*graphMode=*/false, comm->nRanks);
     const size_t rsDdaEntryMax = rcclDdaEntryThresholdTab(archTable, ncclFuncReduceScatter, comm->nRanks);
-    // Relaxed DDA rank floor; see rcclDdaEnabled() in rccl_common.h.
-    const int ddaMinRanks = ncclDdaNranksRelaxEnabled() ? 2 : 8;
+    // Relaxed DDA rank floor; see ncclDdaIpcMinRanks() and rcclDdaEnabled().
+    const int ddaMinRanks = ncclDdaIpcMinRanks();
     if (!symEligible && rcclDdaEnabled(comm, totalBytes, rsDdaEntryMax, query, "RS", ddaMinRanks)) {
       const bool ddaFabricArch   = IsArchMatch(comm->archName, "gfx1250");
       if (ddaFabricArch) {
@@ -3111,8 +3111,8 @@ ncclResult_t rcclSelectAlltoAll(struct ncclComm* comm, const void* sendbuff, voi
   // Symmetric-registered buffers defer to the symmetric kernel; DDA gated on !a2aSymEligible.
   const size_t a2aDdaMax    = rcclDdaVmmThresholdTab(archTable, ncclFuncAlltoAll, comm->nRanks);
   const size_t a2aDdaEntryMax = rcclDdaEntryThresholdTab(archTable, ncclFuncAlltoAll, comm->nRanks);
-  // Relaxed DDA rank floor; see rcclDdaEnabled() in rccl_common.h.
-  const int a2aDdaMinRanks = ncclDdaNranksRelaxEnabled() ? 2 : 8;
+  // Relaxed DDA rank floor; see ncclDdaIpcMinRanks() and rcclDdaEnabled().
+  const int a2aDdaMinRanks = ncclDdaIpcMinRanks();
   if (!a2aSymEligible && rcclDdaEnabled(comm, totalBytes, a2aDdaEntryMax, query, "A2A", a2aDdaMinRanks)) {
     if (a2aFabricArch) {
       // The entry gate now admits the widest tier, so VMM re-checks its own cap.

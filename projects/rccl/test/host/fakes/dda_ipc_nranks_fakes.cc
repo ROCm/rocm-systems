@@ -14,6 +14,6 @@
 bool g_ddaIpcNranksRelaxed = false;
 
 bool ncclDdaIpcNranksSupported(int nRanks) {
-  if (nRanks == 8) return true;
-  return g_ddaIpcNranksRelaxed && nRanks >= 2 && nRanks <= 8;
+  if (nRanks == kDdaIpcNranks) return true;
+  return g_ddaIpcNranksRelaxed && nRanks >= 2 && nRanks <= kDdaIpcNranks;
 }

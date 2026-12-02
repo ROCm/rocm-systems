@@ -13796,12 +13796,11 @@ TEST(WrapMicrotestIsolated, InfoMacroSweep_CtaDirectCallSiteForcedOpenByNegative
 // RCCL_DDA_NRANKS_RELAX participant-count floor (rccl_wrap.cc AllGather /
 // ReduceScatter / AlltoAll selectors).
 //
-// All three selectors pick their DDA floor with
-//     const int ddaMinRanks = ncclDdaNranksRelaxEnabled() ? 2 : 8;
-// and hand it to rcclDdaEnabled(). Nothing else in this binary reads
+// All three selectors pick their DDA floor with ncclDdaIpcMinRanks() and hand
+// it to rcclDdaEnabled(). Nothing else in this binary reads
 // g_ddaNranksRelaxEnabled, so every other case runs at the stock 8-rank floor
-// and replacing ddaMinRanks with a literal 8 at either site would leave the
-// suite green -- the relaxed floor is the feature, so it needs its own pin.
+// and replacing ddaMinRanks with a literal 8 at any of these sites would leave
+// the suite green -- the relaxed floor is the feature, so it needs its own pin.
 //
 // Each test asserts the pair at a 4-rank comm: refused with the knob off,
 // chosen with it on. Only the pair is conclusive; the "on" half alone would

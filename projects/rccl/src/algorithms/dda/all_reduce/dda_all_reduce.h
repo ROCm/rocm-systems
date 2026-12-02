@@ -17,31 +17,9 @@
 
 struct ncclComm;
 
-// The DDA IPC clique size: the participant count the IPC path requires by
-// default, and the maximum it admits when RCCL_DDA_NRANKS_RELAX=1. Host-safe
-// mirror of the device-side constant (nccl_dda_detail::kDdaNranks, itself
-// dda::common::NRANKS in ipc_gpu_barrier.h) so host TUs and headers do not have
-// to include the device-detail header for the value. ipc_init.cu static_asserts
-// the two stay equal.
-inline constexpr int kDdaIpcNranks = 8;
-
-// True when RCCL_DDA_NRANKS_RELAX=1 (allow 2..8-rank DDA IPC AllReduce). Default 0.
-bool ncclDdaNranksRelaxEnabled();
-
-// Single source of truth for "is nRanks a supported DDA IPC participant count".
-// Exactly kDdaNranks always; any 2..kDdaNranks when RCCL_DDA_NRANKS_RELAX=1.
-// The comm-init gate and the per-collective eligibility gate must agree on this,
-// otherwise comm init allocates IPC resources the eligibility gate then refuses.
-bool ncclDdaIpcNranksSupported(int nRanks);
-
-// True when nRanks sits in the range where ncclDdaIpcNranksSupported()'s answer
-// actually depends on RCCL_DDA_NRANKS_RELAX: 2..kDdaNranks-1. Outside that range
-// (exactly kDdaNranks, or too few/many ranks) the supported/unsupported answer
-// is the same whether or not the knob is set, so a per-rank mismatch in the env
-// var cannot cause ranks to disagree on whether to enter the DDA IPC path. Comm
-// init uses this to decide whether checking RCCL_DDA_NRANKS_RELAX agreement
-// across ranks is even relevant for a given communicator.
-bool ncclDdaNranksRelaxConsensusMatters(int nRanks);
+// kDdaIpcNranks, ncclDdaNranksRelaxEnabled(), ncclDdaIpcNranksSupported(),
+// ncclDdaIpcMinRanks() and ncclDdaNranksRelaxConsensusMatters() are declared in
+// ipc_init.h (included above), which owns the DDA IPC rank-count rules.
 
 // IPC path (single node, kDdaNranks ranks by default; any 2..kDdaNranks when relax is set).
 bool ncclAllReduceDdaIpcEligible(ncclComm* comm, const void* sendbuff, void* recvbuff, size_t count,

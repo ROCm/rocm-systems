@@ -15,8 +15,6 @@
 #include "param.h"
 #include "algorithms/dda/dda_init_detail.h"
 #include "algorithms/dda/ipc/ipc_mem_handler.h"
-#include "algorithms/dda/all_reduce/dda_all_reduce.h"
-
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -27,10 +25,10 @@ using nccl_dda_detail::DdaIpcBarrierState;
 using nccl_dda_detail::ddaMaxNBlocksForScratch;
 using nccl_dda_detail::kDdaNranks;
 
-// The host-safe kDdaIpcNranks in dda_all_reduce.h mirrors the device-side
+// The host-safe kDdaIpcNranks in ipc_init.h mirrors the device-side
 // clique size used throughout this file; keep the two from drifting.
 static_assert(kDdaIpcNranks == kDdaNranks,
-              "kDdaIpcNranks (dda_all_reduce.h) must equal the device-side DDA IPC clique size");
+              "kDdaIpcNranks (ipc_init.h) must equal the device-side DDA IPC clique size");
 
 // Relax DDA IPC eligibility beyond exactly kDdaNranks (8) ranks, for every DDA IPC
 // collective (AllReduce / AllGather / ReduceScatter / AllToAll). When 0 (default) the
@@ -57,10 +55,6 @@ bool ncclDdaIpcNranksSupported(int nRanks) {
     return false;
   }
   return nRanks >= 2 && nRanks <= kDdaNranks;
-}
-
-bool ncclDdaNranksRelaxConsensusMatters(int nRanks) {
-  return nRanks >= 2 && nRanks < kDdaNranks;
 }
 
 #define HIP_CALL(cmd) \

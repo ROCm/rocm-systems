@@ -14,6 +14,14 @@
 
 struct ncclComm;
 
+// The DDA IPC clique size: the participant count the IPC path requires by
+// default, and the maximum it admits when RCCL_DDA_NRANKS_RELAX=1. Host-safe
+// mirror of the device-side constant (nccl_dda_detail::kDdaNranks, itself
+// dda::common::NRANKS in ipc_gpu_barrier.h) so host TUs and headers do not have
+// to include the device-detail header for the value. ipc_init.cu static_asserts
+// the two stay equal.
+inline constexpr int kDdaIpcNranks = 8;
+
 // The communicator-shape half of the DDA IPC comm-init gate: single node, one
 // process per GPU, no MNNVL, and an arch the DDA algorithm runs on. The rank
 // count is the other half (ncclDdaIpcNranksSupported). This half deliberately
@@ -32,6 +40,15 @@ inline bool ncclDdaIpcCommEligibleForAnyRankCount(int nNodes, const void* bootst
 // collective). Default 0. Read per process: must match on every rank of a comm.
 bool ncclDdaNranksRelaxEnabled();
 
+// The participant-count floor every DDA IPC collective's selection gate must
+// pass to rcclDdaEnabled(): kDdaIpcNranks normally, 2 when
+// RCCL_DDA_NRANKS_RELAX=1. One helper because the floor is the same rule for
+// AllReduce / AllGather / ReduceScatter / AllToAll; spelling it out per call
+// site invites the literal-8 / kDdaNranks drift this replaces.
+inline int ncclDdaIpcMinRanks() {
+  return ncclDdaNranksRelaxEnabled() ? 2 : kDdaIpcNranks;
+}
+
 // Single source of truth for "is nRanks a supported single-node DDA IPC
 // participant count": exactly kDdaNranks always; any 2..kDdaNranks when
 // RCCL_DDA_NRANKS_RELAX=1. Shared by the DDA IPC collectives (AllReduce /
@@ -46,8 +63,12 @@ bool ncclDdaIpcNranksSupported(int nRanks);
 // is the same whether or not the knob is set, so a per-rank mismatch in the env
 // var cannot cause ranks to disagree on whether to enter the DDA IPC path. Comm
 // init uses this to decide whether checking RCCL_DDA_NRANKS_RELAX agreement
-// across ranks is even relevant for a given communicator.
-bool ncclDdaNranksRelaxConsensusMatters(int nRanks);
+// across ranks is even relevant for a given communicator. Defined here, not in
+// ipc_init.cu, so every caller (and every host test) uses this one body rather
+// than a stand-in that can drift from it.
+inline bool ncclDdaNranksRelaxConsensusMatters(int nRanks) {
+  return nRanks >= 2 && nRanks < kDdaIpcNranks;
+}
 
 ncclResult_t ncclDdaIpcCommInit(struct ncclComm* comm);
 ncclResult_t ncclDdaIpcCommClosePeerMappings(struct ncclComm* comm);
