@@ -809,7 +809,9 @@ hsa_status_t ImageManagerNv::FillImage(const Image& image, const void* pattern,
     case HSA_EXT_IMAGE_CHANNEL_ORDER_SRGBA:
     case HSA_EXT_IMAGE_CHANNEL_ORDER_SRGB:
     case HSA_EXT_IMAGE_CHANNEL_ORDER_SRGBX:
-    case HSA_EXT_IMAGE_CHANNEL_ORDER_SBGRA: {
+    case HSA_EXT_IMAGE_CHANNEL_ORDER_SBGRA:
+    case HSA_EXT_IMAGE_CHANNEL_ORDER_SR:
+    case HSA_EXT_IMAGE_CHANNEL_ORDER_SRG: {
       // KV and CZ don't have write support for SRGBA image, so convert pattern
       // to standard form and treat the image as RGBA image.
       const float* pattern_f = reinterpret_cast<const float*>(pattern);

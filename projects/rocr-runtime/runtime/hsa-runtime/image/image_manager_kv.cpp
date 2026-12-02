@@ -592,21 +592,33 @@ hsa_status_t ImageManagerKv::CopyImage(const Image& dst_image,
                                                              src_origin, size, copy_type);
   }
 
-  // Source and destination format must be the same, except for
-  // SRGBA <--> RGBA images.
+  // Source and destination format must be the same, except that hsa_ext_image_copy requires an
+  // s-form channel order to match its non-s-form counterpart in both directions.
+  static const struct {
+    hsa_ext_image_channel_order32_t s_order;
+    hsa_ext_image_channel_order32_t order;
+  } kSrgbOrderPairs[] = {
+      {HSA_EXT_IMAGE_CHANNEL_ORDER_SRGBA, HSA_EXT_IMAGE_CHANNEL_ORDER_RGBA},
+      {HSA_EXT_IMAGE_CHANNEL_ORDER_SR, HSA_EXT_IMAGE_CHANNEL_ORDER_R},
+      {HSA_EXT_IMAGE_CHANNEL_ORDER_SRG, HSA_EXT_IMAGE_CHANNEL_ORDER_RG},
+  };
+
   if ((src_type == HSA_EXT_IMAGE_CHANNEL_TYPE_UNORM_INT8) &&
       (dst_type == HSA_EXT_IMAGE_CHANNEL_TYPE_UNORM_INT8)) {
-    if ((src_order == HSA_EXT_IMAGE_CHANNEL_ORDER_SRGBA) &&
-        (dst_order == HSA_EXT_IMAGE_CHANNEL_ORDER_RGBA)) {
-      copy_type = BlitKernel::KERNEL_OP_COPY_IMAGE_STANDARD_TO_LINEAR;
-    } else if ((src_order == HSA_EXT_IMAGE_CHANNEL_ORDER_RGBA) &&
-               (dst_order == HSA_EXT_IMAGE_CHANNEL_ORDER_SRGBA)) {
-      copy_type = BlitKernel::KERNEL_OP_COPY_IMAGE_LINEAR_TO_STANDARD;
+    for (const auto& pair : kSrgbOrderPairs) {
+      if ((src_order == pair.s_order) && (dst_order == pair.order)) {
+        copy_type = BlitKernel::KERNEL_OP_COPY_IMAGE_STANDARD_TO_LINEAR;
+        break;
+      }
+      if ((src_order == pair.order) && (dst_order == pair.s_order)) {
+        copy_type = BlitKernel::KERNEL_OP_COPY_IMAGE_LINEAR_TO_STANDARD;
+        break;
+      }
     }
 
     if (copy_type != BlitKernel::KERNEL_OP_COPY_IMAGE_DEFAULT) {
-      // KV and CZ don't have write support for SRGBA image, so treat the
-      // destination image as RGBA image.
+      // There is no write support for an s-form image, so treat the destination
+      // image as its non-s-form counterpart.
       SQ_IMG_RSRC_WORD1* word1 = reinterpret_cast<SQ_IMG_RSRC_WORD1*>(
           &const_cast<Image&>(dst_image).srd[1]);
 
@@ -661,7 +673,9 @@ hsa_status_t ImageManagerKv::FillImage(const Image& image, const void* pattern,
     case HSA_EXT_IMAGE_CHANNEL_ORDER_SRGBA:
     case HSA_EXT_IMAGE_CHANNEL_ORDER_SRGB:
     case HSA_EXT_IMAGE_CHANNEL_ORDER_SRGBX:
-    case HSA_EXT_IMAGE_CHANNEL_ORDER_SBGRA: {
+    case HSA_EXT_IMAGE_CHANNEL_ORDER_SBGRA:
+    case HSA_EXT_IMAGE_CHANNEL_ORDER_SR:
+    case HSA_EXT_IMAGE_CHANNEL_ORDER_SRG: {
       // KV and CZ don't have write support for SRGBA image, so convert pattern
       // to standard form and treat the image as RGBA image.
       const float* pattern_f = reinterpret_cast<const float*>(pattern);

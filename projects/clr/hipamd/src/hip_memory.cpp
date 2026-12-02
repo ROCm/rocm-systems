@@ -1137,7 +1137,9 @@ amd::Image* ihipImageCreate(const cl_channel_order channelOrder, const cl_channe
   }
 
   amd::Context& context = *hip::getCurrentDevice()->asContext();
-  if (!imageFormat.isSupported(context, imageType)) {
+  const bool internalSRGBImage = amd::Image::Format::isAmdInternalSRGB(channelOrder) &&
+      (imageType != CL_MEM_OBJECT_IMAGE1D_BUFFER);
+  if (!internalSRGBImage && !imageFormat.isSupported(context, imageType)) {
     LogPrintfError("Image type: %u not supported", imageType);
     status = hipErrorInvalidValue;
     return nullptr;

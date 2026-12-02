@@ -474,11 +474,13 @@ void ImageManager::FormatPattern(const hsa_ext_image_format_t& format,
       break;
     case HSA_EXT_IMAGE_CHANNEL_ORDER_R:
     case HSA_EXT_IMAGE_CHANNEL_ORDER_RX:
+    case HSA_EXT_IMAGE_CHANNEL_ORDER_SR:
       index[0] = kR;
       num_channel = 1;
       break;
     case HSA_EXT_IMAGE_CHANNEL_ORDER_RG:
     case HSA_EXT_IMAGE_CHANNEL_ORDER_RGX:
+    case HSA_EXT_IMAGE_CHANNEL_ORDER_SRG:
       index[0] = kR;
       index[1] = kG;
       num_channel = 2;
@@ -547,7 +549,9 @@ void ImageManager::FormatPattern(const hsa_ext_image_format_t& format,
   if ((format.channel_order == HSA_EXT_IMAGE_CHANNEL_ORDER_SRGB) ||
       (format.channel_order == HSA_EXT_IMAGE_CHANNEL_ORDER_SRGBX) ||
       (format.channel_order == HSA_EXT_IMAGE_CHANNEL_ORDER_SRGBA) ||
-      (format.channel_order == HSA_EXT_IMAGE_CHANNEL_ORDER_SBGRA)) {
+      (format.channel_order == HSA_EXT_IMAGE_CHANNEL_ORDER_SBGRA) ||
+      (format.channel_order == HSA_EXT_IMAGE_CHANNEL_ORDER_SR) ||
+      (format.channel_order == HSA_EXT_IMAGE_CHANNEL_ORDER_SRG)) {
     pattern_in_f = reinterpret_cast<const float*>(pattern_in);
 
     new_pattern_in_f[0] = LinearToStandardRGB(pattern_in_f[0]);

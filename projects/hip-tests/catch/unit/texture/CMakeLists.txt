@@ -36,6 +36,7 @@ set(TEST_SRC
     hipTextureObj3DCheckModes.cc
     hipTextureObj1DCheckSRGBModes.cc
     hipTextureObj2DCheckSRGBModes.cc
+    hipTextureObjSRGB1And2Channel.cc
     hipTexObjectCreate.cc
     hipTexObjectTests.cc
     hipTextureObjectTests.cc
