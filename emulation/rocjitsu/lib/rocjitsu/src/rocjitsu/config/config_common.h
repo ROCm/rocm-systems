@@ -37,8 +37,8 @@ parse_arithmetic_config(std::string_view semantics, util::DiagnosticEmitter emit
   auto policy = amdgpu::parse_arithmetic_policy(semantics);
   if (policy.failed()) {
     return emit_error.emit()
-           << field << ": Arithmetic semantics must be loose, bit_exact_empirical_allow_loose, "
-           << "bit_exact_empirical_no_fp_status, bit_exact_empirical, or compatibility";
+           << field << ": Arithmetic semantics must be loose, bit_exact_best_effort, "
+           << "bit_exact_strict, bit_exact_strict_with_fp_status, or compatibility";
   }
   return policy;
 }

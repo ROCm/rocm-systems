@@ -90,7 +90,7 @@ template <int Lanes, bool Gfx12, typename Call> void check_preop(Call call) {
               (scenario & 1 ? RJ_ARITH_ALU_ABS_A : 0) | (scenario & 2 ? RJ_ARITH_ALU_NEG_A : 0) |
               (uint64_t((scenario >> 2) & 3) << 6) | (scenario & 16 ? RJ_ARITH_ALU_CLAMP : 0);
           uint32_t status = 0x80000000U;
-          int wanted = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+          int wanted = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                            ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                            : RJ_ARITH_SUCCESS;
           ASSERT_EQ(
@@ -161,7 +161,7 @@ TEST(TrigPreop, TableTailAndOutputFlushing) {
       uint32_t status = 0;
       hi[0] = 0x7b012345;
       selector[0] = 5;
-      const auto flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+      const auto flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
       ASSERT_EQ(call(flags, 1, 0, d, a, b, &status), 0);
       EXPECT_EQ((uint64_t(dhi[0]) << 32) | dlo[0], 0x0000180cc1180000ULL);
       hi[0] = 0x00012345;
@@ -199,7 +199,7 @@ TEST(TrigPreop, OmodFlushesSubnormalTableValueBeforeScaling) {
           r.v[1][lane] = uint32_t(sample.a >> 32);
           r.v[2][lane] = sample.selector;
         }
-        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
+        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                                RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | input_flush;
         for (int call = 0; call < 3; ++call) {
           SCOPED_TRACE(::testing::Message()

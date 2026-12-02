@@ -18,8 +18,7 @@ namespace {
 template <int Lanes, bool Older, typename Call> void check(Call call) {
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   const auto cpus = rocjitsu::arith::test::supported_cpu_levels();
-  const uint64_t semantics[] = {RJ_ARITH_SEMANTICS_LOOSE,
-                                RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
+  const uint64_t semantics[] = {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
                                 RJ_ARITH_SEMANTICS_COMPATIBILITY};
   std::minstd_rand random;
   uint32_t a[Lanes], b[Lanes], expected[Lanes], actual[Lanes];
@@ -108,8 +107,8 @@ template <int Lanes, bool Older, typename Call> void check(Call call) {
     }
   }
   uint32_t *out = actual;
-  for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                             RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+  for (uint64_t semantics :
+       {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
     EXPECT_EQ(call(semantics, Mask(-1), 0, &out, &ap, &bp, nullptr),
               RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
   }
