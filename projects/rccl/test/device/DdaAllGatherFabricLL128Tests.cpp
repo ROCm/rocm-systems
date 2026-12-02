@@ -358,8 +358,9 @@ TEST_F(DdaAllGatherFabricLL128, AsyncWireStress) {
   }
 }
 
-// Aborted with no peer lines: the staged kernel pushes my lines, copies my slot, drains and publishes its epoch.
-TEST_F(DdaAllGatherFabricLL128, AsyncWireAbortLeavesPeerSlotsUntouched) {
+// Aborted with no peer lines: the staged kernel still pushes my lines to every peer, copies my slot, drains and
+// publishes its epoch.
+TEST_F(DdaAllGatherFabricLL128, AsyncWireAbortStillPushesAndPublishes) {
   ASSERT_TRUE(stagedBuilt()) << "the gfx1250 device pass has no async LDS stores";
   aborted_ = true;
   prepare(Case{6, 5, 0, 3, 512, kLargeBytes, false});

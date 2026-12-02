@@ -56,6 +56,40 @@ __device__ __forceinline__ void ddaLL128AGLocalCopy(T* recvbuff, const T* sendbu
   }
 }
 
+// One launch's LL flag and scratch bank, shared by both kernels so their slot layout cannot drift.
+struct DdaLL128AGBank {
+  uint32_t flag32;    // this block's epoch; its low bit picks the bank
+  uint64_t flag;      // flag32 in both halves of a wire word
+  size_t slotWords;   // per-sender slot stride
+  uint64_t bankWords; // offset of the active bank
+};
+
+// Bumps this block's epoch and derives the flag and the active bank from it.
+__device__ __forceinline__ DdaLL128AGBank ddaLL128AGBankInit(uint32_t* epochDev, int flatBlockId, size_t bankSize,
+                                                             int nRanks) {
+  DdaLL128AGBank bank;
+  bank.flag32 = ddaGetLLEpochInc(epochDev, flatBlockId, 1);
+  bank.flag = ((uint64_t)bank.flag32 << 32) | (uint64_t)bank.flag32;
+  bank.slotWords = ddaLL128AgSlotWords(bankSize, nRanks);
+  // Bank 1 sits at bankSize rather than right after the slots, so every DDA LL
+  // tier sharing this scratch and epoch counter banks at the same byte offsets.
+  bank.bankWords = (uint64_t)(bank.flag32 & 1u) * (uint64_t)(bankSize / sizeof(uint64_t));
+  return bank;
+}
+
+// Slot that `sender` writes in `owner`'s scratch, in the active bank.
+template <typename T>
+__device__ __forceinline__ uint64_t* ddaLL128AGSlot(T* const* peerScratch, int owner, int sender,
+                                                    const DdaLL128AGBank& bank) {
+  return reinterpret_cast<uint64_t*>(peerScratch[owner]) + bank.bankWords + (uint64_t)sender * (uint64_t)bank.slotWords;
+}
+
+// Where `peer`'s payload lands in the local output.
+template <typename T>
+__device__ __forceinline__ int8_t* ddaLL128AGDstBytes(T* recvbuff, int peer, size_t perRankBytes) {
+  return reinterpret_cast<int8_t*>(recvbuff) + (size_t)peer * perRankBytes;
+}
+
 // Phase 2: unpacks this column's peer's slices from my slot, a warp a slice. Stops on abort; stores done on return.
 __device__ __forceinline__ void ddaLL128AGGather(const uint64_t* gatherSlot, int8_t* dstBytes, size_t perRankBytes,
                                                  size_t slicesTotal, uint64_t flag, int warp, int nwarps, int lane,
@@ -106,23 +140,17 @@ __launch_bounds__(1024)
 
   const int flatBlockId = (int)(blockIdx.x * gridDim.y + blockIdx.y);
   const int total = (int)(gridDim.x * gridDim.y);
-  const uint32_t flag32 = ddaGetLLEpochInc(epochDev, flatBlockId, 1);
-  const uint64_t flag = ((uint64_t)flag32 << 32) | (uint64_t)flag32;
-  const size_t slotWords = ddaLL128AgSlotWords(bankSize, nRanks);
-  // Bank 1 sits at bankSize rather than right after the slots, so every DDA LL
-  // tier sharing this scratch and epoch counter banks at the same byte offsets.
-  const uint64_t bankWords = (uint64_t)(flag32 & 1u) * (uint64_t)(bankSize / sizeof(uint64_t));
+  const DdaLL128AGBank bank = ddaLL128AGBankInit(epochDev, flatBlockId, bankSize, nRanks);
+  const uint64_t flag = bank.flag;
 
   // Slices stride by warp within this peer's column only.
   const size_t gwarp = (size_t)blockIdx.y * (size_t)nwarps + (size_t)warp;
   const size_t wstride = (size_t)gridDim.y * (size_t)nwarps;
 
   const int8_t* srcBytes = reinterpret_cast<const int8_t*>(sendbuff);
-  uint64_t* scatterSlot = reinterpret_cast<uint64_t*>(peerScratch[peer]) + bankWords +
-    (uint64_t)selfRank * (uint64_t)slotWords;
-  const uint64_t* gatherSlot = reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) + bankWords +
-    (uint64_t)peer * (uint64_t)slotWords;
-  int8_t* dstBytes = reinterpret_cast<int8_t*>(recvbuff) + (size_t)peer * perRankBytes;
+  uint64_t* scatterSlot = ddaLL128AGSlot(peerScratch, peer, selfRank, bank);
+  const uint64_t* gatherSlot = ddaLL128AGSlot(peerScratch, selfRank, peer, bank);
+  int8_t* dstBytes = ddaLL128AGDstBytes(recvbuff, peer, perRankBytes);
 
   // Phase 1: pack and push this column's slices to the one peer it owns.
   for (size_t s = gwarp; s < slicesTotal; s += wstride) {
@@ -136,7 +164,7 @@ __launch_bounds__(1024)
   ddaLL128AGLocalCopy(recvbuff, sendbuff, perRankBytes, selfRank, flatBlockId, total);
   ddaLL128AGGather(gatherSlot, dstBytes, perRankBytes, slicesTotal, flag, warp, nwarps, lane, flagLane, params);
   __syncthreads();
-  ddaSetLLEpoch(epochDev, epochLen, flatBlockId, total, flag32);
+  ddaSetLLEpoch(epochDev, epochLen, flatBlockId, total, bank.flag32);
 }
 
 // Block size of the staged kernel: its two LDS windows per warp take 64 KiB.
@@ -208,10 +236,8 @@ __launch_bounds__(kDdaLL128AGStageThreads)
 
   const int flatBlockId = (int)(blockIdx.x * gridDim.y + blockIdx.y);
   const int total = (int)(gridDim.x * gridDim.y);
-  const uint32_t flag32 = ddaGetLLEpochInc(epochDev, flatBlockId, 1);
-  const uint64_t flag = ((uint64_t)flag32 << 32) | (uint64_t)flag32;
-  const size_t slotWords = ddaLL128AgSlotWords(bankSize, nRanks);
-  const uint64_t bankWords = (uint64_t)(flag32 & 1u) * (uint64_t)(bankSize / sizeof(uint64_t));
+  const DdaLL128AGBank bank = ddaLL128AGBankInit(epochDev, flatBlockId, bankSize, nRanks);
+  const uint64_t flag = bank.flag;
   const int8_t* srcBytes = reinterpret_cast<const int8_t*>(sendbuff);
 
   // Phase 1: (slice, peer group) units over the slices this row polls, so a row waits only on its own row of the peers.
@@ -248,8 +274,8 @@ __launch_bounds__(kDdaLL128AGStageThreads)
 #pragma unroll 1
       for (int push = 0; push < groupPeers; ++push) {
         const int peerRank = (selfRank + 1 + group + member * (int)groups) % nRanks;
-        uint64_t* wireSlice = reinterpret_cast<uint64_t*>(peerScratch[peerRank]) + bankWords +
-                              (uint64_t)selfRank * (uint64_t)slotWords + (size_t)slice * kDdaLL128WireWordsPerSlice;
+        uint64_t* wireSlice =
+          ddaLL128AGSlot(peerScratch, peerRank, selfRank, bank) + (size_t)slice * kDdaLL128WireWordsPerSlice;
         ddaLL128StagePush<kWire>(stage, wireSlice, cur, flag, flagLane, lane);
         member = member + 1 == groupPeers ? 0 : member + 1;
       }
@@ -262,14 +288,13 @@ __launch_bounds__(kDdaLL128AGStageThreads)
 
   ddaLL128AGLocalCopy(recvbuff, sendbuff, perRankBytes, selfRank, flatBlockId, total);
   const int peer = (selfRank + (int)blockIdx.x + 1) % nRanks;
-  const uint64_t* gatherSlot = reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) + bankWords +
-    (uint64_t)peer * (uint64_t)slotWords;
-  int8_t* dstBytes = reinterpret_cast<int8_t*>(recvbuff) + (size_t)peer * perRankBytes;
+  const uint64_t* gatherSlot = ddaLL128AGSlot(peerScratch, selfRank, peer, bank);
+  int8_t* dstBytes = ddaLL128AGDstBytes(recvbuff, peer, perRankBytes);
   ddaLL128AGGather(gatherSlot, dstBytes, perRankBytes, slicesTotal, flag, warp, nwarps, lane, flagLane, params);
   // The windows are LDS: every async push must be done before the block leaves.
   ddaLL128StageDrain<kWire>();
   __syncthreads();
-  ddaSetLLEpoch(epochDev, epochLen, flatBlockId, total, flag32);
+  ddaSetLLEpoch(epochDev, epochLen, flatBlockId, total, bank.flag32);
 }
 
 } // namespace dda::common
