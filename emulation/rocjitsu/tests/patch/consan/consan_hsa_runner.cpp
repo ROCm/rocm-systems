@@ -138,7 +138,7 @@ int run(int argc, char **argv) {
            "atomic_f64_count, atomic_cas_count, flat_half_values, flat_b64_values, "
            "flat_b128_values, transpose_BITS_SCENARIO, direct_lds_correct, direct_lds_unordered, "
            "async_to_lds_correct, async_to_lds_unordered, async_from_lds_correct, "
-           "async_from_lds_unordered, observe\n";
+           "async_from_lds_unordered, tensor_load_SCENARIO, observe\n";
     return 3;
   }
   uint32_t launches = 0;
@@ -169,6 +169,14 @@ int run(int argc, char **argv) {
   const uint32_t flat_width = mode == "flat_b64_values" ? 8 : mode == "flat_b128_values" ? 16 : 0;
   const bool uniform_subword = mode.starts_with("uniform_b8_") || mode.starts_with("uniform_b16_");
   const bool flat_half = mode == "flat_half_values";
+  const bool tensor_rank2 = mode == "tensor_load_b32_rank2";
+  const bool tensor_multi = mode == "tensor_load_multi";
+  const uint32_t tensor_width = mode == "tensor_load_b8_overlap"     ? 1
+                                : mode == "tensor_load_b16_overlap"  ? 2
+                                : mode == "tensor_load_b64_adjacent" ? 8
+                                : mode == "tensor_load_b32_overlap" || tensor_multi || tensor_rank2
+                                    ? 4
+                                    : 0;
   const bool async_transfer = mode == "async_to_lds_correct" || mode == "async_to_lds_unordered" ||
                               mode == "async_from_lds_correct" ||
                               mode == "async_from_lds_unordered";
@@ -191,7 +199,7 @@ int run(int argc, char **argv) {
                                                                                                : 0;
   if (!uniform_subword && !flat_width && !flat_half && !atomic_wide && !atomic_cas && !defined &&
       !synchronized && !grouped && wide_width == 0 && !d16 && !transpose_bits && !direct_lds &&
-      !async_transfer && mode != "observe") {
+      !async_transfer && !tensor_width && mode != "observe") {
     return 3;
   }
   std::string_view target = "gfx1100";
@@ -250,17 +258,18 @@ int run(int argc, char **argv) {
   }
   if (direct_lds && (threads != 128 || wave_size != 64 || workgroups != 1))
     return 3;
-  if (async_transfer &&
+  if ((async_transfer || tensor_width) &&
       (target != "gfx1250" || threads != 64 || wave_size != 32 || workgroups != 1))
     return 3;
   const uint32_t transfer_words = async_transfer ? 256u : (target == "gfx942" ? 64u : 320u);
   const uint32_t wave_count = (threads + wave_size - 1) / wave_size;
   const uint32_t output_words =
-      (async_transfer || direct_lds) ? 2 * transfer_words + threads
-      : uniform_subword              ? 4u
-      : transpose_bits               ? 4u * threads * workgroups
-      : flat_width                   ? (2 * flat_width / 4) * wave_count * workgroups
-      : flat_half                    ? 6u * wave_count * workgroups
+      tensor_width                     ? 8 + threads
+      : (async_transfer || direct_lds) ? 2 * transfer_words + threads
+      : uniform_subword                ? 4u
+      : transpose_bits                 ? 4u * threads * workgroups
+      : flat_width                     ? (2 * flat_width / 4) * wave_count * workgroups
+      : flat_half                      ? 6u * wave_count * workgroups
                   : std::max(((wide_width || d16 || atomic_cas) ? 4u : (atomic_wide ? 2u : 1u)) *
                                  wave_count * workgroups,
                              2u);
@@ -428,6 +437,13 @@ int run(int argc, char **argv) {
     std::memcpy(static_cast<uint8_t *>(arguments) + 4, &wave_count, 4);
     std::memcpy(static_cast<uint8_t *>(arguments) + 8, &output, 8);
     std::memset(output, 0, output_bytes);
+    if (tensor_width) {
+      auto *words = static_cast<uint32_t *>(output);
+      words[0] = 0xf4c38167u;
+      words[1] = 0xb598273du;
+      words[2] = (tensor_width == 8 ? 3u : tensor_width / 2) << 16;
+      words[5] = 0xfeedaa55u;
+    }
     if (direct_lds || mode.starts_with("async_to_lds_")) {
       for (uint32_t word = 0; word < transfer_words; ++word)
         static_cast<uint32_t *>(output)[word] =
@@ -532,6 +548,26 @@ int run(int argc, char **argv) {
     std::memcpy(last_output.data(), output, output_bytes);
     std::cout << "launch=" << index + 1 << " input=" << input << " output=" << last_output[0] << ','
               << last_output[1] << '\n';
+    if (tensor_width) {
+      const uint32_t mask = tensor_width == 1 ? 0xffu : tensor_width == 2 ? 0xffffu : ~0u;
+      if ((last_output[3] & mask) != (0xf4c38167u & mask) ||
+          (tensor_width == 8 && last_output[4] != 0xb598273du) ||
+          (tensor_multi && last_output[5] != 0)) {
+        std::cerr << mode << " tensor payload mismatch\n";
+        result = 23;
+      }
+      const uint32_t exec = tensor_width == 8 || tensor_multi ? 0
+                            : tensor_width == 1               ? ~0u
+                                                              : 0x81000009u;
+      for (uint32_t tid = 0; tid < threads; ++tid) {
+        const uint32_t updated = (exec >> (tid % wave_size)) & 1u;
+        if (last_output[8 + tid] != (0x1250c000u + tid + updated + 0x81000009u)) {
+          std::cerr << mode << " tensor state mismatch at thread " << tid << '\n';
+          result = 23;
+          break;
+        }
+      }
+    }
     if (direct_lds || async_transfer) {
       if (mode.ends_with("_correct")) {
         for (uint32_t word = 0; word < transfer_words; ++word) {
