@@ -203,8 +203,8 @@ views_to_panel_configs(load_views(arch), library.metrics, library.collectable_fo
 
 **`detect_counters()` in `soc_base.py`** -- turns the selection into the metric ids of
 the view rows it selects and collects their counters from the metric library, so a
-row's counters are its library metric's. Profile builds no panel configs and does not
-import `analysis_views.py`.
+row's counters are its library metric's. `detect_counters()` builds no panel configs;
+only profile's listings (`--list-metrics`) do.
 
 **`Collectables.of_arch()` in the metric library loader** -- returns
 `MetricLibrary.collectable_formulas()`; `analysis_configs/collectables/` is removed.
@@ -228,7 +228,7 @@ backward compatibility.
 | `verify_against_config_template.py`, `parse_config_template.py` | Deleted with the config templates. `tools/validate_views.py` checks the views and `tools/validate_metric_library.py` the library. |
 | `metric_description_manager.py` | Reads the views and the library, and writes one description file per arch, `docs/data/metrics/<arch>_metrics.yaml`, with a section per view table named after its title. |
 | `hash_manager.py`, `hash_checker.py`, `master_config_workflow_script.py` | Replaced by the metric lock: `check_metric_config.py` (the `metric-config-check` pre-commit hook) runs the checks and regenerates `metric_lock/<arch>.yaml` and the description files. |
-| `format_yaml.py` | Checks the metric library's formulas only. |
+| `format_yaml.py` | Checks the metric library's equations (`formula`, `peak`, `peak_empirical`) only. |
 
 ### Validation
 

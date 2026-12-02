@@ -122,19 +122,24 @@ only to scale the library's GB/s rows, where the panel files showed Bytes/s.
 ```mermaid
 flowchart LR
     L2["Layer 2 YAML<br/>(base arch + {arch}/ overrides)"]
+    L3["Layer 3 YAML<br/>(views/)"]
     LML["MetricLibrary.load()<br/>(metric_library/loader.py)"]
+    LV["load_views()<br/>(utils_common.py)"]
     GCM["get_counters_for_metrics()"]
     PC["perfmon_coalesce()<br/>(soc_base.py, unchanged)"]
     PMC["pmc_perf_*.yaml<br/>(one per hardware pass)"]
 
     L2 --> LML
+    L3 --> LV
+    LV -->|metric ids of the selected rows| GCM
     LML -->|MetricLibrary| GCM
     GCM -->|counter set| PC
     PC --> PMC
 ```
 
-`detect_counters()` calls `MetricLibrary.get_counters_for_metrics()` instead of reading
-the panel YAMLs' expressions. The counter set reaches the same `perfmon_coalesce()`
+`detect_counters()` takes the metric ids of the view rows that the selection shows
+(`load_views()`, `iter_view_rows()`) and calls `MetricLibrary.get_counters_for_metrics()`
+on them, instead of reading the panel YAMLs' expressions. The counter set reaches the same `perfmon_coalesce()`
 path.
 
 
