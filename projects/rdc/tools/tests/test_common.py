@@ -83,6 +83,11 @@ def test_drift16_and_markers():
     assert c.parse_marker("<!-- rdc-dme-sync drift=XYZ base=develop -->") is None
 
 
+def test_extract_json_refuses_deep_nesting_as_a_step_error():
+    with pytest.raises(c.StepError, match="nested too deeply"):
+        c.extract_json('{"a": ' + "[" * 100000 + "]" * 100000 + "}")
+
+
 def test_extract_json_from_the_final_message():
     assert c.extract_json('Done.\n```json\n{"metrics": [], "notes": ""}\n```') == {
         "metrics": [],

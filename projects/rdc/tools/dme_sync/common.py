@@ -243,6 +243,8 @@ def extract_json(text: str) -> dict:
         except json.JSONDecodeError:
             i = start + 1
             continue
+        except RecursionError:
+            raise StepError("the agent's final JSON is nested too deeply") from None
         if isinstance(obj, dict):
             found = obj
         i = end
