@@ -449,6 +449,9 @@ jobs:
         with:
           ref: ${{ needs.check.outputs.base_sha }}
           path: target
+          # No write token in .git/config while the patch is applied and parsed: the push and the
+          # branch deletion below pass it themselves.
+          persist-credentials: false
           filter: blob:none
           sparse-checkout: |
             projects/rdc
@@ -477,9 +480,13 @@ jobs:
         id: push
         env:
           BRANCH: ${{ steps.prep.outputs.branch }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           [[ "$BRANCH" =~ ^automation/rdc-dme-sync-[0-9]+-[0-9]+$ ]] || { echo "::error::unexpected branch name"; exit 1; }
-          git -C target push origin "HEAD:refs/heads/$BRANCH"
+          # shellcheck disable=SC2016
+          git -C target -c credential.helper= \
+            -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' \
+            push origin "HEAD:refs/heads/$BRANCH"
 
       - name: Mint the PR token
         if: steps.prep.outputs.pr_ready == 'true'
@@ -507,6 +514,7 @@ jobs:
 
       - name: Check the opened PR
         if: steps.pr.outputs.number != ''
+        id: check_pr
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ steps.pr.outputs.number }}
@@ -518,13 +526,20 @@ jobs:
           python3 tools/projects/rdc/tools/dme_rdc_sync_agent.py assert-pr --number "$NUMBER" --base "$BASE" \
             --branch "$BRANCH" --head-sha "$HEAD_SHA" --files "$RUNNER_TEMP/publish/pr_files.json"
 
-      - name: Delete the branch if no PR was opened
-        if: failure() && steps.push.outcome == 'success' && steps.pr.outputs.number == ''
+      # Also when the check closed the PR it opened: nothing reviews that branch any more.
+      - name: Delete the branch if no PR stays open
+        if: >-
+          failure() && steps.push.outcome == 'success'
+          && (steps.pr.outputs.number == '' || steps.check_pr.outputs.closed == 'true')
         env:
           BRANCH: ${{ steps.prep.outputs.branch }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           [[ "$BRANCH" =~ ^automation/rdc-dme-sync-[0-9]+-[0-9]+$ ]] || exit 1
-          git -C target push origin --delete "refs/heads/$BRANCH"
+          # shellcheck disable=SC2016
+          git -C target -c credential.helper= \
+            -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' \
+            push origin --delete "refs/heads/$BRANCH"
 
   tidy:
     needs: check

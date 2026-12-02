@@ -120,6 +120,7 @@ _OUTPUT_RES = {
     "pr_ready": re.compile(r"^(true|false)$"),
     "branch": re.compile(r"^automation/rdc-dme-sync-[0-9]{1,20}-[0-9]{1,4}$"),
     "head_sha": SHA40_RE,
+    "closed": re.compile(r"^(true|false)$"),
 }
 
 

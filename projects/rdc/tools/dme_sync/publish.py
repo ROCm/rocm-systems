@@ -22,6 +22,12 @@ from . import gates, plan
 TITLE_MAX = 72
 
 
+def git_env(extra: dict | None = None) -> dict:
+    """The environment git runs with here: without the step's GitHub tokens."""
+    env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    return {**env, **(extra or {})}
+
+
 def git(
     root: Path, *args: str, check: bool = True, env: dict | None = None, stdin: str | None = None
 ) -> str:
@@ -32,7 +38,7 @@ def git(
         capture_output=True,
         encoding="utf-8",
         timeout=300,
-        env={**os.environ, **(env or {})},
+        env=git_env(env),
         check=False,
     )
     if check and p.returncode != 0:
@@ -178,7 +184,7 @@ def commit(target: Path, title: str, run_url: str) -> None:
         input=msg,
         text=True,
         capture_output=True,
-        env={**os.environ, **ident},
+        env=git_env(ident),
         timeout=120,
         check=False,
     )
