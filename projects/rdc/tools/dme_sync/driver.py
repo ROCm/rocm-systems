@@ -551,7 +551,10 @@ def run(
     )
     passed = passed_all(results)
     if not passed:
-        if state.rounds and state.unanswered == state.rounds:
+        if not state.rounds:
+            # No change was made, so none failed: a later run may try again.
+            summary["outcome"] = "agent_failed"
+        elif state.unanswered == state.rounds:
             # The preflight passed, then the gateway failed: not the change's fault.
             summary["outcome"] = "gateway_error"
             summary["notes"] = state.notes + ["no round got an answer from the gateway"]

@@ -407,3 +407,48 @@ def test_an_internal_error_is_traced_and_a_step_error_is_not(tmp_path, monkeypat
     assert args.fn(args) == 0
     assert packaged["outcome"] == "sandbox_error"
     assert "Traceback" not in capsys.readouterr().err
+
+
+def test_a_run_that_starts_no_round_sets_no_skip_rule(tmp_path, monkeypatch):
+    layout = driver.Layout(tmp_path / "run")
+    (layout.base / "x").mkdir(parents=True)
+    (layout.base / "x" / "f").write_text("1\n")
+    layout.proxy.mkdir(parents=True)
+
+    class FakeRunner:
+        def __init__(self, *a, **k):
+            pass
+
+        def canary(self):
+            return True, ""
+
+    class Sync:
+        @staticmethod
+        def parse_dme_metrics_from_go(path):
+            return set()
+
+    for name in ("become_subreaper", "ensure_users", "kill_user"):
+        monkeypatch.setattr(sandbox, name, lambda *a, **k: None)
+    monkeypatch.setattr(sandbox, "self_test", lambda *a, **k: [])
+    monkeypatch.setattr(os, "chown", lambda *a, **k: None)
+    monkeypatch.setattr(runner, "Runner", FakeRunner)
+    monkeypatch.setattr(driver, "preflight", lambda *a, **k: True)
+    monkeypatch.setattr(driver, "base_enum_values", lambda layout: {})
+    monkeypatch.setattr(driver, "make_prompt", lambda *a: "p")
+    monkeypatch.setattr(c, "load_sync_check", lambda path: Sync)
+    # The job started 4 hours ago: no time is left for round 1.
+    s = driver.run(
+        layout,
+        ["GPU_A"],
+        "Claude-Opus-5-5",
+        1,
+        1,
+        "develop",
+        "0" * 40,
+        "1" * 40,
+        False,
+        False,
+        job_start=time.time() - 4 * 3600,
+    )
+    assert (s["outcome"], s["rounds"]) == ("agent_failed", 0)
+    assert any("round 1 not started" in n for n in s["notes"])

@@ -426,7 +426,12 @@ class Runner:
                 shutil.copy(config / name, cfg / name)
             if self.user is not None:
                 sandbox.chown_tree(cfg, self.user)
-            added = {f: added_ranges(self._base_text(f), (root / f).read_text()) for f in files}
+            added = {}
+            for f in files:
+                try:
+                    added[f] = added_ranges(self._base_text(f), (root / f).read_text("utf-8"))
+                except UnicodeDecodeError:
+                    return f"{Path(f).name} is not UTF-8"
             for f in files:
                 if f.endswith((".cc", ".h")) and added[f]:
                     # Only the agent's lines: base lines it did not write stay as they are.

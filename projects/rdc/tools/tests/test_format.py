@@ -59,6 +59,20 @@ def test_misspelled_added_lines_go_back_to_the_agent(s2_cases, tmp_path):
     assert isinstance(out, str) and typo in out
 
 
+def test_a_file_that_is_not_utf8_goes_back_to_the_agent(s2_cases, tmp_path):
+    case = s2_cases("energy")
+    head = case.fresh_head(tmp_path)
+    p = head / s2.FETCHER
+    p.write_bytes(
+        p.read_bytes().replace(b"energy_accumulator = 0;", b"energy_accumulator = 0; // \xff", 1)
+    )
+    r = runner.Runner(case.base, head, Path(tempfile.mkdtemp(dir=tmp_path)))
+    assert (
+        r.format_files(changed(case, head), fmt_bin(), CONFIG)
+        == "RdcMetricFetcherImpl.cc is not UTF-8"
+    )
+
+
 def test_a_missing_formatter_config_is_a_setup_error(s2_cases, tmp_path):
     case = s2_cases("energy")
     r = runner.Runner(case.base, case.head, Path(tempfile.mkdtemp(dir=tmp_path)))

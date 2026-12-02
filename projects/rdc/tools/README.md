@@ -163,7 +163,7 @@ To stop the workflow, disable it: `gh workflow disable rdc-dme-sync-check.yml`
 | `gates_failed` | The change failed the gates in every round the run had time and budget for. | The tracking issue lists the last errors. |
 | `gateway_error` | The gateway refused or did not answer (in the preflight, or in every round). | Check the key and `RDC_DME_SYNC_GATEWAY_URL`. |
 | `sandbox_error` | The job could not set up or keep its sandbox: the self-test found something the agent users could change or read, the base's tests do not build, or a confined user's process or file outlived its step. | The run's notes name it; fix the runner or the tools. |
-| `agent_failed` | The agent job failed before it produced a result: the toolchain install (an unreachable package mirror, for example), the CLI or the driver. | Read the agent job's log. |
+| `agent_failed` | The agent job failed before it produced a result: the toolchain install (an unreachable package mirror, for example), the CLI or the driver, or too little time or budget was left to start round 1. | Read the agent job's log. |
 | `skipped` | A skip rule applied, or a bot PR opened meanwhile. | Nothing; for a closed-PR, failed or held rule, rerun with `force` (and the set's names in `metrics` when it is not the first 8). |
 
 A red `check` job with "map them by hand" means DME has metric names that are
