@@ -255,6 +255,30 @@ def test_field_probe_hands_the_base_build_to_root_before_any_change_runs(tmp_pat
     assert runs == [("base", "0", 0), ("base", "1500", 0), ("head", "700", 0)]
 
 
+def test_each_new_test_runs_on_its_own(tmp_path, monkeypatch):
+    from conftest import REPO
+
+    from dme_sync import runner
+
+    calls = []
+    monkeypatch.setattr(runner.Runner, "_build_unit_tests", lambda self, rdc: (True, ""))
+
+    def fake_exec(self, argv, cwd, timeout=None, env=None, cap=0):
+        calls.append(argv[1:])
+        names = argv[1].removeprefix("--gtest_filter=").split(":") if len(argv) > 1 else []
+        return 0, "".join(f"[       OK ] {n} (1 ms)\n" for n in names), False
+
+    monkeypatch.setattr(runner.Runner, "exec", fake_exec)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    r = runner.Runner(REPO, REPO, scratch)
+    res = r.unit_tests(also_filter=["FieldValues.A", "FieldValues.B"])
+    # The whole suite once, then each new test in a process of its own.
+    assert calls == [[], ["--gtest_filter=FieldValues.A"], ["--gtest_filter=FieldValues.B"]]
+    assert res["alone"]["passed"] and not res["alone"]["timed_out"]
+    assert "FieldValues.A" in res["alone"]["log"] and "FieldValues.B" in res["alone"]["log"]
+
+
 def test_answered_counts_successful_gateway_answers():
     before = {"status": {"200": 3, "502": 1, "started": 1}}
     assert driver.answered(before, {"status": {"200": 3, "502": 4, "started": 1}}) == 0
