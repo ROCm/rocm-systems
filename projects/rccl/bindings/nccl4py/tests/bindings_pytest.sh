@@ -48,14 +48,16 @@ key=$( (cd "$pkg" && cat $srcs && "$py" -VV &&
 out=$cache/$key
 if [ ! -e "$out/.built" ]; then
   stage=$(mktemp -d "$cache/stage.XXXXXX") || exit 2
+  trap 'rm -rf "$stage"' EXIT
   (cd "$pkg" && cp --parents $srcs "$stage") && touch "$stage/nccl/__init__.py" || exit 2
   if ! (cd "$stage" && CFLAGS="-O0 -g0" CXXFLAGS="-O0 -g0" \
         "$py" setup.py -q build_ext --inplace -j 8) >"$stage/build.log" 2>&1; then
-    tail -n 40 "$stage/build.log"; rm -rf "$stage"
+    tail -n 40 "$stage/build.log"
     echo "ERROR: building nccl.bindings failed"; exit 2
   fi
   touch "$stage/.built"
   mv -T "$stage" "$out" 2>/dev/null || rm -rf "$stage"  # a concurrent run built it first
+  trap - EXIT
 fi
 args=(); for a in "$@"; do args+=("$tests/$a"); done
 export NCCL_LIBRARY="$lib" PYTHONPATH="$out" PYTHONDONTWRITEBYTECODE=1
