@@ -1439,8 +1439,7 @@ TEST_F(SymImportAndMapForRankTest, SegmentFails_StopsWithoutMappingTheRest) {
 
 // g_loadParam hook that sets one parameter and keeps the others at their defaults.
 static std::function<int64_t(const char*, int64_t)> ParamSetTo(const char* name, int64_t value) {
-  std::string key = name;
-  return [key, value](const char* env, int64_t deftVal) -> int64_t { return key == env ? value : deftVal; };
+  return ParamOverride({{name, value}});
 }
 
 // The host fake defaults NCCL_MULTI_SEGMENT_REGISTER to 0 (the HIP default); this turns it on.
@@ -1528,7 +1527,7 @@ protected:
     commStorage = std::make_unique<ncclComm>();  // value-initialised: POD members zeroed
     comm = commStorage.get();
     comm->bootstrap = reinterpret_cast<void*>(0x1);  // opaque; bootstrap* are seams
-    peers.assign(16, ncclPeerInfo{});  // one host; covers the ranks SetTeam uses
+    peers.assign(16, ncclPeerInfo{});  // one host; SetTeam grows it to the largest rank it installs
     comm->peerInfo = peers.data();
 
     ncclDevrState* devr = &comm->devrState;
@@ -1572,6 +1571,9 @@ protected:
 
 
   void SetTeam(const int* ranks, int n, int self) {
+    const int maxRank = *std::max_element(ranks, ranks + n);
+    if ((size_t)maxRank >= peers.size()) peers.resize(maxRank + 1);
+    comm->peerInfo = peers.data();
     lsaRankList.assign(ranks, ranks + n);
     comm->devrState.lsaDomainRankList = lsaRankList.data();
     comm->devrState.lsaDomainSize = n;
@@ -2172,6 +2174,75 @@ TEST_F(SymMemoryMapLsaTest, ExportFails_OneExporterAmongHostImportersImportsItsF
   ASSERT_NE(mem.hostOwnerFds, nullptr);
   EXPECT_GE(mem.hostOwnerFds[0], 0);
   symMemoryCloseHostOwnerFds(&mem);
+}
+
+// A GIN-only hybrid window maps only its own slot, but GIN registration of an imported host segment still needs
+// the owner's fd, so the messages are exchanged and the one exporter's fd is fetched; no barrier is needed.
+TEST_F(SymMemoryMapLsaTest, GinOnlyHybrid_ImporterFetchesTheOwnersFd) {
+  mem.winFlags = NCCL_WIN_GIN_ONLY;
+  mem.globalHasSysmemSegment = true;
+  ASSERT_EQ(pipe(pipeFds), 0);
+  int asked = -1;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, 1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FetchReturnsPipeFd(&asked));
+  ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
+  ScopedHook map(g_hipMemMap, [](void*, size_t, size_t, hipMemGenericAllocationHandle_t, unsigned long long) {
+    return hipSuccess;
+  });
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(gather.calls, 1);
+  EXPECT_EQ(proxy.calls, 1);
+  EXPECT_EQ(asked, 1);
+  EXPECT_EQ(barrier.calls, 0);
+  EXPECT_EQ(map.calls, 1) << "only the own slot is mapped";
+  EXPECT_EQ(mem.hostOwnerFdStatus, ncclSuccess);
+  ASSERT_NE(mem.hostOwnerFds, nullptr);
+  EXPECT_GE(mem.hostOwnerFds[0], 0);
+}
+
+// The GIN-only creator of the host segment keeps its own exported fd and fetches nothing.
+TEST_F(SymMemoryMapLsaTest, GinOnlyHybrid_CreatorKeepsOwnFd) {
+  mem.winFlags = NCCL_WIN_GIN_ONLY;
+  mem.globalHasSysmemSegment = true;
+  ASSERT_EQ(pipe(pipeFds), 0);
+  int exported = -1;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportsDupOf(&pipeFds[1], &exported));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, hipMemLocationTypeDevice, -1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
+  ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(gather.calls, 1);
+  EXPECT_EQ(proxy.calls, 0);
+  EXPECT_EQ(barrier.calls, 0);
+  ASSERT_NE(mem.hostOwnerFds, nullptr);
+  EXPECT_EQ(mem.hostOwnerFds[0], exported);
+  EXPECT_GE(exported, 0);
+}
+
+// Without a host segment, or with SYM_REUSE_SYSMEM_HANDLES off, nothing consumes owner fds, so a GIN-only window
+// keeps skipping the exchange.
+TEST_F(SymMemoryMapLsaTest, GinOnlyWindow_NoHostSegmentOrReuseOff_SkipsExchange) {
+  mem.winFlags = NCCL_WIN_GIN_ONLY;
+  for (const bool hasSysmem : {true, false}) {
+    SCOPED_TRACE(hasSysmem ? "host segment, reuse off" : "no host segment, reuse on");
+    mem.globalHasSysmemSegment = hasSysmem;
+    ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", hasSysmem ? 0 : 1));
+    ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+    ScopedHook gather(g_devrBootstrapIntraNodeAllGather, [](void*, int*, int, int, void*, int) { return ncclSuccess; });
+    ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
+
+    EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+    EXPECT_EQ(props.calls, 0);
+    EXPECT_EQ(gather.calls, 0);
+    EXPECT_EQ(proxy.calls, 0);
+    EXPECT_EQ(mem.hostOwnerFds, nullptr);
+  }
 }
 #endif
 

@@ -13,13 +13,13 @@
 
 // RCCL: segment limits for multi-segment registrations. Upstream registers one MR for the whole range.
 
-// RCCL: regMrDmaBuf with fd -1 asks a per-segment net plugin to walk the range itself; offset then carries the
-// cuMemGetHandleForAddressRange flags. Core sends it only when the comm's net flag is set.
+// RCCL: regMrDmaBuf / regMrSymDmaBuf with fd -1 ask a per-segment net or RMA plugin to walk the range itself; offset
+// then carries the cuMemGetHandleForAddressRange flags. Core sends it only when the comm's net / RMA flag is set.
 
 // RCCL: most segments one registration takes.
 #define RCCL_IB_REG_SEG_DEFAULT 1024
 
 // RCCL: the one count check. A HIP DMA-BUF export covers one segment, so each segment gets its own MR.
-static inline bool rcclIbSegCountSupported(int nSeg) { return nSeg >= 1 && nSeg <= RCCL_IB_REG_SEG_DEFAULT; }
+static inline bool rcclIbSegCountSupported(int nSeg) { return (nSeg >= 1) && (nSeg <= RCCL_IB_REG_SEG_DEFAULT); }
 
 #endif // RCCL_TRANSPORT_MSEG_H_

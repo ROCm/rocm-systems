@@ -4561,6 +4561,24 @@ TEST_F(NetProxyRegBufferCuMemMicrotest, Reg_MultiSegment_PluginWithoutRegMrDmaBu
   EXPECT_TRUE(exports_.empty());
 }
 
+// RCCL: with the comm flag set, a multi-segment buffer still declines without DMA-BUF or with cuMem off.
+TEST_F(NetProxyRegBufferCuMemMicrotest, Reg_MultiSegment_WithoutDmaBufOrCuMem_Declines) {
+  info_.numSegments = 2;
+  for (bool cuMemOn : {true, false}) {
+    g_cuMemEnable = [cuMemOn] { return cuMemOn ? 1 : 0; };
+    sendRes_.useDmaBuf = recvRes_.useDmaBuf = cuMemOn ? 0 : 1;
+    for (bool send : {true, false}) {
+      SCOPED_TRACE(std::string(cuMemOn ? "useDmaBuf=0" : "cuMem off") + (send ? " send" : " recv"));
+      ASSERT_EQ(Reg(send), ncclSuccess);
+      EXPECT_EQ(resp_, nullptr);
+      EXPECT_TRUE(ncclIntruQueueEmpty(&Conn(send).proxyMemHandleQueue));
+    }
+  }
+  EXPECT_TRUE(net_.regMrDmaBufs.empty());
+  EXPECT_TRUE(net_.regMrs.empty());
+  EXPECT_TRUE(exports_.empty());
+}
+
 // RCCL: a failed per-segment registration declines; no whole-range export, HSA or regMr fallback.
 TEST_F(NetProxyRegBufferCuMemMicrotest, Reg_MultiSegment_PluginFails_Declines) {
   pfn_hsa_amd_portable_export_dmabuf = FakeExportDmaBuf;

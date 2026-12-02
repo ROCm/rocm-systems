@@ -461,8 +461,8 @@ void setXferNetAttrs(struct ncclProxyState* proxyState, struct ncclProxyArgs* ar
 // Forward declaration
 static ncclResult_t sendProxyProgress(struct ncclProxyState* proxyState, struct ncclProxyArgs* args);
 
-// RCCL: fd -1 goes only to a plugin that walks a multi-segment buffer itself (proxyState->rcclMultiSegNet);
-// offset carries the export flags. False means stage.
+// RCCL: fd -1 goes only to a per-segment plugin (proxyState->rcclMultiSegNet, see transport/rccl_mseg.h).
+// False means stage.
 static bool rcclNetRegMultiSeg(struct ncclProxyState* proxyState, void* netComm, void* buffer, size_t size, int flags,
                                void** handle) {
   ncclNet_t* net = proxyState->ncclNet;

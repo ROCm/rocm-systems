@@ -679,6 +679,13 @@ static ncclResult_t symMemoryMapLsa(struct ncclComm* comm, struct ncclDevrMemory
   size_t* segmentSizes = mem->segmentSizes;
   // When LSA registration is not requested, do not import or map peer handles.
   const bool registerLsa = ncclDevrWinRegEnabled(mem->winFlags, ncclDevrRegisterLsa);
+  bool needHostOwners = false;
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+  // RCCL: a GIN-only hybrid window still exchanges messages so importers learn their host segments' owner fds.
+  needHostOwners = !registerLsa && ncclDevrWinRegEnabled(mem->winFlags, ncclDevrRegisterGin) &&
+                   ncclParamSymReuseSysmemHandles() && mem->globalHasSysmemSegment;
+#endif
+  const bool exchangeMessages = registerLsa || needHostOwners;
 
   for (int rank = 0; rank < devr->lsaDomainSize; rank++) {
     maxSegments = std::max(maxSegments, segmentCounts[rank]);
@@ -694,7 +701,7 @@ static ncclResult_t symMemoryMapLsa(struct ncclComm* comm, struct ncclDevrMemory
 
   for (int segment = 0; segment < numSegments; segment++) {
     symLsaMessage* msg = messages + devr->lsaDomainSelf * maxSegments + segment;
-    if (!registerLsa) {
+    if (!exchangeMessages) {
       // The local handle is reused directly, so only its segment size is needed.
       msg->segmentSize = segmentSizes[segment];
     } else {
@@ -719,7 +726,7 @@ static ncclResult_t symMemoryMapLsa(struct ncclComm* comm, struct ncclDevrMemory
     }
   }
 
-  if (registerLsa) {
+  if (exchangeMessages) {
     NCCLCHECKGOTO(bootstrapIntraNodeAllGather(comm->bootstrap, devr->lsaDomainRankList, devr->lsaDomainSelf,
                                               devr->lsaDomainSize, messages, sizeof(symLsaMessage) * maxSegments),
                   ret, fail);
@@ -1079,21 +1086,24 @@ static ncclResult_t symMemoryRegisterGin(struct ncclComm* comm, struct ncclDevrM
       cuMemLocType = static_cast<CUmemLocationType>(CU_MEM_LOCATION_TYPE_HOST_NUMA);
       mem->ginSegmentInfos[segment].memType = cuMemLocType;
     }
-#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
     // RCCL: one device window over several segments only gets here with a per-segment backend (checked above).
-    if (mem->maxGlobalNumSegments > 1 && !mem->globalHasSysmemSegment) {
+    bool ginMultiSeg = false;
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+    ginMultiSeg = (mem->maxGlobalNumSegments > 1) && !mem->globalHasSysmemSegment;
+#endif
+    if (ginMultiSeg) {
       NCCLCHECKGOTO(rcclGinRegisterMultiSeg(comm, mem->primaryAddr, mem->ginSegmentInfos[segment].segmentSize,
                                             mem->ginSegmentInfos[segment].ginHostWins,
                                             mem->ginSegmentInfos[segment].ginDevWins,
                                             mem->ginSegmentInfos[segment].ginWinGenerations, mem->winFlags, ptrType),
                     ret, fail);
-    } else
-#endif
-    NCCLCHECKGOTO(ncclGinRegister(comm, (char*)mem->primaryAddr + offset, mem->ginSegmentInfos[segment].segmentSize,
-                                  mem->ginSegmentInfos[segment].ginHostWins, mem->ginSegmentInfos[segment].ginDevWins,
-                                  mem->ginSegmentInfos[segment].ginWinGenerations,
-                                  mem->winFlags, needDmabuf, ptrType),
-                  ret, fail);
+    } else {
+      NCCLCHECKGOTO(ncclGinRegister(comm, (char*)mem->primaryAddr + offset, mem->ginSegmentInfos[segment].segmentSize,
+                                    mem->ginSegmentInfos[segment].ginHostWins, mem->ginSegmentInfos[segment].ginDevWins,
+                                    mem->ginSegmentInfos[segment].ginWinGenerations, mem->winFlags, needDmabuf,
+                                    ptrType),
+                    ret, fail);
+    }
     numSegmentsRegistered++;
     offset += mem->ginSegmentInfos[segment].segmentSize;
   }

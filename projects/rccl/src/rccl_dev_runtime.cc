@@ -13,6 +13,9 @@
 #include "transport.h"
 #include "transport/rccl_mseg_rma.h"
 
+#if !defined(NCCL_OS_WINDOWS)
+#include <fcntl.h>
+#endif
 #include <mutex>
 #include <vector>
 
@@ -161,6 +164,9 @@ std::vector<rcclHostSegmentFd> rcclHostSegmentFds;
 } // namespace
 
 void rcclHostSegmentFdRegister(void* base, size_t size, int fd) {
+#if !defined(NCCL_OS_WINDOWS)
+  (void)fcntl(fd, F_SETFD, FD_CLOEXEC); // RCCL: kept for the window's lifetime; keep it out of exec'd children.
+#endif
   std::lock_guard<std::mutex> lock(rcclHostSegmentFdsMutex);
   rcclHostSegmentFds.push_back({(uintptr_t)base, size, fd});
 }

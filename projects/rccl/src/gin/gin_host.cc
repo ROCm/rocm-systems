@@ -734,9 +734,9 @@ static ncclResult_t ginRegister(struct ncclComm* comm, void* address, size_t siz
   for (int backendIdx = 0; backendIdx < ginState->numActiveBackends; backendIdx++) {
     struct ncclGinBackendState* backend = &ginState->backends[backendIdx];
     if (backend->closed) continue;
-    // RCCL: fd -1 asks the GIN proxy's per-segment RMA backend to walk the segments (offset carries the export
-    // flags, here 0); other GIN backends keep the plain registration.
-    bool walk = walkSegments && backend->ginType == NCCL_GIN_TYPE_PROXY;
+    // RCCL: fd -1 asks the GIN proxy's per-segment RMA backend to walk the segments (see transport/rccl_mseg.h);
+    // other GIN backends keep the plain registration.
+    bool walk = walkSegments && (backend->ginType == NCCL_GIN_TYPE_PROXY);
     int dmabufFd = walk ? -1 : hostFd;
     uint64_t dmabufOffset = walk ? 0 : hostFdOffset;
     if (multiSegment) {

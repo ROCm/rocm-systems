@@ -429,8 +429,7 @@ ncclResult_t ncclRmaProxyDestroyContext(ncclRma_t* rmaComm, void* rmaProxyCtx) {
 
 // ---- Memory registration ----
 
-// RCCL: a per-segment backend walks a multi-segment window itself, so no whole-range fd is exported; fd -1 asks it
-// to (offset carries the export flags, here 0), and without DMA-BUF it gets regMrSym.
+// RCCL: fd -1 asks a per-segment backend to walk the window (see transport/rccl_mseg.h); no DMA-BUF uses regMrSym.
 static ncclResult_t rcclRmaProxyRegMrSymSegments(ncclRma_t* rmaComm, void* rmaCollComm, ncclNetProperties_t props,
                                                  void* addr, size_t size, void** mhandle) {
   if (ncclParamDmaBufEnable() && rmaComm->regMrSymDmaBuf != nullptr && (props.ptrSupport & NCCL_PTR_DMABUF)) {
