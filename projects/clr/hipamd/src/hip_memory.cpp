@@ -3274,7 +3274,7 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
   std::vector<size_t> hostToHostIndices;
 
   // A wait may depend on any lower-index entry, so a batch with waits is submitted as contiguous
-  // runs of one kind, in input order.
+  // runs of one kind and executing device, in input order.
   enum class RunKind { kNone, kCopy, kWrite, kRead };
   struct Run {
     std::vector<std::vector<amd::BatchCopyOp>> copy_ops;
@@ -3283,6 +3283,7 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
   };
   std::vector<Run> runs;
   RunKind run_kind = RunKind::kNone;
+  int run_device = -1;
   bool ordered = false;
   for (size_t i = 0; waits != nullptr && !ordered && i < count; ++i) {
     ordered = waits[i].compareOp != hipExtMemcpyWaitNone;
@@ -3294,11 +3295,12 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
     write_ops_by_device.assign(g_devices.size(), {});
     read_ops_by_device.assign(g_devices.size(), {});
   };
-  auto startRun = [&](RunKind kind) {
-    if (ordered && run_kind != RunKind::kNone && run_kind != kind) {
+  auto startRun = [&](RunKind kind, int device) {
+    if (ordered && run_kind != RunKind::kNone && (run_kind != kind || run_device != device)) {
       closeRun();
     }
     run_kind = kind;
+    run_device = device;
   };
 
   // Swap and indirect operations require the SDMA batch path. Allow device-to-device
@@ -3442,11 +3444,11 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
             if (status == hipSuccess) status = resolve(signal.addr, true);
             if (status != hipSuccess) return fail(i, status);
           }
-          if constexpr (withWaitSignal) startRun(RunKind::kCopy);
+          if constexpr (withWaitSignal) startRun(RunKind::kCopy, device_id);
           auto& ops = copy_ops_by_device[device_id];
           // Size the vector once on first use: this device receives at most the remaining entries
-          // plus the extra op of each decomposed swap.
-          if (ops.capacity() == 0) {
+          // plus the extra op of each decomposed swap. Ordered runs grow as needed.
+          if (!ordered && ops.capacity() == 0) {
             ops.reserve((count - i) + extraOps);
           }
           if (sizeB > 0 && sizeB != sizes[i] &&
@@ -3476,14 +3478,14 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
           break;
         case hipWriteBuffer: {
           const int device_id = dstMemories[i]->getUserData().deviceId;
-          if constexpr (withWaitSignal) startRun(RunKind::kWrite);
+          if constexpr (withWaitSignal) startRun(RunKind::kWrite, device_id);
           write_ops_by_device[device_id].emplace_back(srcs[i], dstMemories[i], dstOffsets[i],
                                                       sizes[i], metadata);
           break;
         }
         case hipReadBuffer: {
           const int device_id = srcMemories[i]->getUserData().deviceId;
-          if constexpr (withWaitSignal) startRun(RunKind::kRead);
+          if constexpr (withWaitSignal) startRun(RunKind::kRead, device_id);
           read_ops_by_device[device_id].emplace_back(srcMemories[i], dsts[i], srcOffsets[i],
                                                      sizes[i], metadata);
           break;

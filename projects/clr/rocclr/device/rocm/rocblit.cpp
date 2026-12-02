@@ -3550,6 +3550,8 @@ bool KernelBlitManager::copyBufferBatch(const std::vector<amd::BatchCopyOp>& cop
       return false;
     }
     d2dCopyOps.clear();
+    // Publish the shader writes and give the SDMA ops a signal to wait on.
+    gpu().releaseGpuMemoryFence(kSkipCpuWait);
   }
 
   // Capture prior wait events and signal before the SDMA submission.
