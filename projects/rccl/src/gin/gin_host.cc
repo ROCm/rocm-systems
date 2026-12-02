@@ -248,11 +248,19 @@ ncclResult_t ncclGinConnectOnce(struct ncclComm* comm) {
       backend->ginCommCount = ginState->proxyNthreads;
       INFO(NCCL_INIT, "GIN: increased ginCommCount to %d to match GIN_PROXY_NTHREADS", backend->ginCommCount);
     }
+    // A cross-domain NIC invalidates the whole local selection. Keep its zero count even when
+    // connection or proxy-thread overrides request more, so all ranks see it in the allgather.
+    if (nLocalGinDevs == 0) backend->ginCommCount = 0;
 
     ginCommCountHandles[comm->rank] = backend->ginCommCount;
     NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, ginCommCountHandles, sizeof(int)), ret, fail);
     for (int r = 0; r < comm->nRanks; r++) {
       backend->ginCommCount = std::min(backend->ginCommCount, ginCommCountHandles[r]);
+    }
+    if (backend->ginCommCount == 0) {
+      WARN("GIN connect: a rank has no usable NIC (check PCI domains and NCCL_GIN_NCONNECTIONS)");
+      ret = ncclInvalidUsage;
+      goto fail;
     }
     // After cross-rank min, proxyNthreads may exceed ginCommCount if ranks disagree
     // on NCCL_GIN_PROXY_NTHREADS (atypical — env vars are normally uniform across a job).

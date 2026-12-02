@@ -304,9 +304,8 @@ protected:
     return -1;
   }
 
-  // Builds a gfx1250-style GPU whose only GIN/RMA NIC is in another PCI domain and checks what
-  // ncclTopoGetLocal{Gin,Rma}Devs return for it.
-  void checkCrossDomainGinNic(const char* gcn, ncclResult_t expected) {
+  // A rejected NIC yields zero devices so every rank can report the error after its count allgather.
+  void checkCrossDomainGinNic(const char* gcn, int expectedCount) {
     const uint64_t host = 0xf5;
     struct ncclXmlNode* cpu = addSystemCpu(host);
     addGpuAndGinNic(cpu, /*gpuDomain=*/1, /*nicDomain=*/2, /*dev=*/0, /*rank=*/0, gcn);
@@ -321,8 +320,11 @@ protected:
 
     int devs[NCCL_TOPO_MAX_NODES];
     int count = 0;
-    EXPECT_EQ(ncclTopoGetLocalGinDevs(comm.get(), devs, &count), expected);
-    EXPECT_EQ(ncclTopoGetLocalRmaDevs(comm.get(), devs, &count), expected);
+    EXPECT_EQ(ncclTopoGetLocalGinDevs(comm.get(), devs, &count), ncclSuccess);
+    EXPECT_EQ(count, expectedCount);
+    count = -1;
+    EXPECT_EQ(ncclTopoGetLocalRmaDevs(comm.get(), devs, &count), ncclSuccess);
+    EXPECT_EQ(count, expectedCount);
     ncclTopoFree(built);
   }
 
@@ -2548,22 +2550,22 @@ TEST_F(TopoTest, SameDomainGinPaths_Gfx1250PicksOnlyTheAttachedNic) {
 }
 
 // If the only GIN NIC left for a gfx1250 GPU is in another PCI domain (for example NCCL_IB_HCA
-// names only the wrong NIC), RCCL must refuse it with ncclInvalidUsage instead of using it and
-// hanging the host. RCCL_ALLOW_CROSS_DOMAIN_NIC=1 lifts the guard.
+// names only the wrong NIC), report zero devices for the count allgather so every rank can refuse
+// the connection without hanging peers. RCCL_ALLOW_CROSS_DOMAIN_NIC=1 lifts the guard.
 TEST_F(TopoTest, CrossDomainGinNic_Gfx1250IsRefused) {
   // RCCL_PARAM caches the override for the whole process.
   RUN_ISOLATED_TEST(
       "CrossDomainGinNic_Gfx1250IsRefused",
       [this]() {
         ::unsetenv("RCCL_ALLOW_CROSS_DOMAIN_NIC");
-        checkCrossDomainGinNic("gfx1250", ncclInvalidUsage);
+        checkCrossDomainGinNic("gfx1250", 0);
       });
 }
 
 TEST_F(TopoTest, CrossDomainGinNic_Gfx1250OverrideAllowsIt) {
   RUN_ISOLATED_TEST_WITH_ENV(
       "CrossDomainGinNic_Gfx1250OverrideAllowsIt",
-      [this]() { checkCrossDomainGinNic("gfx1250", ncclSuccess); },
+      [this]() { checkCrossDomainGinNic("gfx1250", 1); },
       {{"RCCL_ALLOW_CROSS_DOMAIN_NIC", "1"}});
 }
 
@@ -2572,7 +2574,7 @@ TEST_F(TopoTest, CrossDomainGinNic_OtherArchIsAllowed) {
       "CrossDomainGinNic_OtherArchIsAllowed",
       [this]() {
         ::unsetenv("RCCL_ALLOW_CROSS_DOMAIN_NIC");
-        checkCrossDomainGinNic("gfx942", ncclSuccess);
+        checkCrossDomainGinNic("gfx942", 1);
       });
 }
 

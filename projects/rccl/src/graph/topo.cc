@@ -2788,7 +2788,12 @@ ncclResult_t ncclTopoGetLocalGinDevs(struct ncclComm* comm, int* localGinDevs, i
     }
   }
   for (int c = 0; c < *localGinCount; c++) {
-    NCCLCHECK(rcclTopoCheckNicDomain(comm->topo, GIN, comm->rank, localGinDevs[c]));
+    ncclResult_t result = rcclTopoCheckNicDomain(comm->topo, GIN, comm->rank, localGinDevs[c]);
+    if (result == ncclInvalidUsage) {
+      *localGinCount = 0; // Let every rank reject the domain mismatch after the count allgather.
+      break;
+    }
+    NCCLCHECK(result);
   }
   return ncclSuccess;
 }
@@ -2806,7 +2811,12 @@ ncclResult_t ncclTopoGetLocalRmaDevs(struct ncclComm* comm, int* localRmaDevs, i
     }
   }
   for (int c = 0; c < *localRmaCount; c++) {
-    NCCLCHECK(rcclTopoCheckNicDomain(comm->topo, RMA, comm->rank, localRmaDevs[c]));
+    ncclResult_t result = rcclTopoCheckNicDomain(comm->topo, RMA, comm->rank, localRmaDevs[c]);
+    if (result == ncclInvalidUsage) {
+      *localRmaCount = 0; // Let every rank reject the domain mismatch after the count allgather.
+      break;
+    }
+    NCCLCHECK(result);
   }
   return ncclSuccess;
 }

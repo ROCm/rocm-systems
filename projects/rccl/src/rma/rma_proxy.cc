@@ -550,8 +550,8 @@ ncclResult_t ncclRmaProxyConnectOnce(struct ncclComm* comm) {
   allCommCounts = NULL;
 
   if (rmaCommCount == 0) {
-    WARN("Rma connect : min local net count is zero");
-    ret = ncclSystemError;
+    WARN("RMA connect: a rank selected a NIC outside its GPU's PCI domain");
+    ret = ncclInvalidUsage;
     goto fail;
   }
   rmaProxyState->rmaCommCount = rmaCommCount;
