@@ -230,9 +230,28 @@ context and gap counts still count individual executed instructions. Waits,
 barriers (including split-barrier signals and LDS barrier arrivals), GWS
 operations, and control-flow instructions are always shown individually.
 
+Within a dispatch, the plugin reports each racing PC at most once. By default,
+an observation is also suppressed when its conflicting instruction is the access
+or the conflicting instruction of an earlier report, or was itself observed as
+an access. One pending load that many instructions consume then produces one
+report instead of one per consumer. Such a later access can be a different
+hazard, though. For example, an
+instruction that overwrites a load's destination register reads nothing from the
+load, yet is suppressed once an earlier read of the same register has been
+reported. Set the `deduplicate` plugin option to `"access"` to suppress only
+repeats of an access PC that has already been reported, so every racing
+instruction gets its own report:
+
+```json
+{ "require_all_plugins": true, "plugins": { "race": { "deduplicate": "access" } } }
+```
+
+The default value is `"access_or_conflict"`. Any other value fails
+initialization.
+
 The plugin writes a summary when it is destroyed during VM teardown. It counts
-emitted reports and observations suppressed by the existing PC-based
-deduplication, not affected lanes or independent bugs. A successful application
+emitted reports and observations suppressed by the PC-based deduplication, not
+affected lanes or independent bugs. A successful application
 exit can occur without that teardown, so complete race reports can appear
 without a summary. Its absence does not mean zero races or zero suppressed
 observations. The structured `RACE` header and `END_RACE` delimiter remain
