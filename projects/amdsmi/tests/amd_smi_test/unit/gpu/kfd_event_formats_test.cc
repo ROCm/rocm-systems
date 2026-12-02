@@ -14,10 +14,12 @@
 // kernel fail the init, mask and stop calls, or serve two GPUs, to check how the library reports
 // and recovers.
 // If upstream cannot be fetched, those comparisons are not run and a message says why (for example
-// a 429 rate limit from raw.githubusercontent.com). The download makes one attempt, with no retry,
-// using the first of curl, wget and python3 found on PATH. The two local headers are read from
-// kfd_headers/ next to the test binary, where the tests package installs them, and from the source
-// tree when the tests run from the build directory.
+// a 429 rate limit). The header comes from git.kernel.org, then from GitHub if that fails, one
+// attempt each with no retry, using the first of curl, wget and python3 found on PATH. The newest
+// upstream commit that changed it is read from kernel.org's feed and printed with each comparison,
+// next to the commit last verified (kLastVerifiedUpstreamCommit). The two local headers are read
+// from kfd_headers/ next to the test binary, where the tests package installs them, and from the
+// source tree when the tests run from the build directory.
 //
 // See docs/design/faking-external-interfaces.md for the fake-device pattern.
 //
@@ -89,8 +91,9 @@ using EnumValues = std::map<std::string, long>;
 
 struct FetchResult {
   std::string text;
-  std::string unable_reason;  // empty when text was obtained
-  std::string source;         // where text came from, for verbose output
+  std::string unable_reason;    // empty when text was obtained
+  std::string source;           // where text came from, for verbose output
+  std::string upstream_commit;  // newest upstream commit that changed it, when looked up
 };
 
 struct DownloadTool {
@@ -151,8 +154,24 @@ constexpr size_t kDownloadChunkSize = 4096;
 constexpr int kConnectTimeoutSeconds = 5;
 constexpr int kDownloadTimeoutSeconds = 20;
 
+// Both serve master's kfd_ioctl.h; the first is tried first.
 constexpr const char* kMainlineHeaderUrl =
+    "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"
+    "/plain/include/uapi/linux/kfd_ioctl.h";
+constexpr const char* kMainlineHeaderFallbackUrl =
     "https://raw.githubusercontent.com/torvalds/linux/master/include/uapi/linux/kfd_ioctl.h";
+// kernel.org's feed of the commits that changed the header; the first entry is the newest.
+constexpr const char* kMainlineCommitFeedUrl =
+    "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"
+    "/atom/include/uapi/linux/kfd_ioctl.h";
+
+// The upstream commit that last changed kfd_ioctl.h when these tests were last compared with it,
+// and the day of that check. kfd_event_formats.h matched it for its KFD_EVENT_FMT_* macros, and
+// rocm_smi's kfd_ioctl.h for the SMI event enums and ioctl definitions. Update all three when the
+// copies are refreshed from upstream.
+constexpr const char* kLastVerifiedUpstreamCommit = "5b1541c7b0dae224bec29c626ca31a0c31b57d6b";
+constexpr const char* kLastVerifiedUpstreamCommitDate = "2026-08-12";
+constexpr const char* kLastVerifiedOn = "2026-12-02";
 
 // python3 fallback: argv[1] is the URL and argv[2] the timeout; refuses a redirect off https.
 constexpr const char* kPythonFetchScript =
@@ -302,19 +321,11 @@ std::string LastLine(std::string text) {
   return last_newline == std::string::npos ? text : text.substr(last_newline + 1);
 }
 
-FetchResult FetchMainlineHeader() {
-  if (const char* local = std::getenv("AMDSMI_KFD_IOCTL_MAINLINE_FILE")) {
-    std::string text = ReadTextFile(local);
-    if (text.empty()) {
-      return {"", std::string("AMDSMI_KFD_IOCTL_MAINLINE_FILE=") + local + " is missing or empty",
-              ""};
-    }
-    return {text, "", std::string("file ") + local};
-  }
+// Downloads `url` with the first of curl, wget and python3 on PATH, or says why it could not.
+FetchResult FetchUrl(const std::string& url) {
   // Quiet modes print only errors, and stderr joins the output, so a failure keeps its reason.
   // https only: curl and python3 refuse a redirect to http; wget (whose --https-only affects only
   // recursive downloads) follows none, which is enough because the URL does not redirect.
-  const std::string url = kMainlineHeaderUrl;
   const std::string connect_timeout = std::to_string(kConnectTimeoutSeconds);
   const std::string timeout = std::to_string(kDownloadTimeoutSeconds);
   const std::vector<DownloadTool> kTools = {
@@ -351,6 +362,60 @@ FetchResult FetchMainlineHeader() {
   }
   const std::string& out = attempt.output;
   return {out, "", url + " (via " + tool->name + ")"};
+}
+
+// The text between the first `open` and the next `close` after it, or "".
+std::string TextBetween(const std::string& text, const std::string& open,
+                        const std::string& close) {
+  const size_t start = text.find(open);
+  if (start == std::string::npos) {
+    return "";
+  }
+  const size_t end = text.find(close, start + open.size());
+  if (end == std::string::npos) {
+    return "";
+  }
+  return text.substr(start + open.size(), end - start - open.size());
+}
+
+// The newest commit that changed the header, as "<sha> (<date>)", from kernel.org's feed of the
+// file's history, or "unknown (...)". Informational: no comparison depends on it.
+std::string LatestUpstreamCommit() {
+  const FetchResult feed = FetchUrl(kMainlineCommitFeedUrl);
+  if (!feed.unable_reason.empty()) {
+    return "unknown (" + feed.unable_reason + ")";
+  }
+  const std::string entry = TextBetween(feed.text, "<entry>", "</entry>");
+  const std::string sha = TextBetween(entry, "urn:sha1:", "<");
+  const std::string date = TextBetween(entry, "<updated>", "T");
+  if (sha.size() != 40 || date.empty()) {
+    return "unknown (unexpected feed format)";
+  }
+  return sha + " (" + date + ")";
+}
+
+FetchResult FetchMainlineHeader() {
+  if (const char* local = std::getenv("AMDSMI_KFD_IOCTL_MAINLINE_FILE")) {
+    std::string text = ReadTextFile(local);
+    if (text.empty()) {
+      return {"", std::string("AMDSMI_KFD_IOCTL_MAINLINE_FILE=") + local + " is missing or empty",
+              ""};
+    }
+    return {text, "", std::string("file ") + local};
+  }
+  FetchResult result = FetchUrl(kMainlineHeaderUrl);
+  if (result.unable_reason.empty()) {
+    result.upstream_commit = LatestUpstreamCommit();
+    return result;
+  }
+  FetchResult fallback = FetchUrl(kMainlineHeaderFallbackUrl);
+  if (fallback.unable_reason.empty()) {
+    fallback.upstream_commit = "unknown (kernel.org was not reachable)";
+  } else {
+    fallback.unable_reason = std::string(kMainlineHeaderUrl) + ": " + result.unable_reason + "; " +
+                             kMainlineHeaderFallbackUrl + ": " + fallback.unable_reason;
+  }
+  return fallback;
 }
 
 // One download serves every upstream comparison in this binary.
@@ -529,11 +594,36 @@ void ReportUnableToVerify(const std::string& what, const std::string& reason) {
                "downloaded kfd_ioctl.h>.\n";
 }
 
+// True when the newest upstream commit was read and is not the one last verified.
+bool UpstreamHasNewerCommit(const FetchResult& upstream) {
+  const std::string& commit = upstream.upstream_commit;  // "<sha> (<date>)" once it was read
+  constexpr size_t kShaLength = 40;
+  return commit.find_first_not_of("0123456789abcdef") == kShaLength &&
+         commit.compare(0, kShaLength, kLastVerifiedUpstreamCommit) != 0;
+}
+
+// Where the comparison got upstream, its newest commit, and the commit last verified.
+std::string UpstreamRecord(const FetchResult& upstream) {
+  std::string record =
+      "upstream newest commit that changed the header: " +
+      (upstream.upstream_commit.empty() ? std::string("not looked up") : upstream.upstream_commit) +
+      "; last verified: " + kLastVerifiedUpstreamCommit + " (" + kLastVerifiedUpstreamCommitDate +
+      "), checked " + kLastVerifiedOn;
+  if (UpstreamHasNewerCommit(upstream)) {
+    record +=
+        "\n\t      NOTE: upstream changed the header after the last verified commit. Only the "
+        "compared definitions can fail these tests, so a change elsewhere, such as comments, "
+        "still passes; update kLastVerifiedUpstreamCommit when you have reviewed it.";
+  }
+  return record;
+}
+
 // What to do when an upstream drift test fails; `what_to_copy` names the file to refresh.
 std::string UpstreamRefreshSteps(const std::string& what_to_copy) {
-  return std::string(
-             "The kernel's kfd_ioctl.h changed; the code under test did not break. To fix:\n"
-             "  1. Download ") +
+  return std::string("The kernel's kfd_ioctl.h changed; the code under test did not break.\n") +
+         UpstreamRecord(MainlineHeader()) +
+         "\nTo fix:\n"
+         "  1. Download " +
          kMainlineHeaderUrl +
          " (or point AMDSMI_KFD_IOCTL_MAINLINE_FILE at a local copy).\n"
          "  2. " +
@@ -1084,6 +1174,7 @@ TEST(GpuUnit, KFD_EVENT_FMT__MatchesMainlineKernelHeader) {
   }
   if (IsVerbose()) {
     std::cout << "\t### drift check: kfd_event_formats.h vs " << upstream.source << "\n"
+              << "\t      " << UpstreamRecord(upstream) << "\n"
               << detail.str() << "\t      " << identical << " of " << committed.size()
               << " KFD_EVENT_FMT_* macros identical (whitespace and line breaks ignored)\n"
               << "\t===> " << (diff.str().empty() ? "VERIFIED" : "MISMATCH") << std::endl;
@@ -1116,6 +1207,10 @@ TEST(GpuUnit, KFD_EVENT_FMT__EnumsMatchMainlineKernelHeader) {
     return;
   }
 
+  if (IsVerbose()) {
+    std::cout << "\t### drift check: the event and trigger enums in rocm_smi's kfd_ioctl.h\n"
+              << "\t      " << UpstreamRecord(upstream) << std::endl;
+  }
   std::ostringstream all_differences;
   for (const char* name : kKfdEnums) {
     const EnumValues kernel = ParseEnum(upstream.text, name);
@@ -1185,7 +1280,8 @@ TEST(GpuUnit, KFD_EVENT_FMT__SmiIoctlMatchesMainlineKernelHeader) {
     }
   };
   if (IsVerbose()) {
-    std::cout << "\t### drift check: " << what << " vs " << upstream.source << "\n";
+    std::cout << "\t### drift check: " << what << " vs " << upstream.source << "\n"
+              << "\t      " << UpstreamRecord(upstream) << "\n";
   }
   for (const char* name : kSmiIoctlDefines) {
     compare(name, ExtractDefine(library_text, name), ExtractDefine(upstream.text, name));

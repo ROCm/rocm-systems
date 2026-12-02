@@ -4,6 +4,7 @@
 // The KFD_EVENT_FMT_* payload layouts from the Linux kernel's include/uapi/linux/kfd_ioctl.h
 // (Copyright 2014 Advanced Micro Devices, Inc., MIT license). Compared against upstream master by
 // GpuUnit.KFD_EVENT_FMT__MatchesMainlineKernelHeader; refresh the block from there when it fails.
+// The upstream commit and date it was last verified against are in kfd_event_formats_test.cc.
 
 #ifndef TESTS_AMD_SMI_TEST_UNIT_GPU_KFD_EVENT_FORMATS_H_
 #define TESTS_AMD_SMI_TEST_UNIT_GPU_KFD_EVENT_FORMATS_H_
