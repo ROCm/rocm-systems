@@ -290,17 +290,17 @@ TEST_P(Vector16InlineConstantTest, HighHalfSelectionUsesTheFormattedCarrier) {
   // CDNA1-4 retain the model choice from the manual's generic VOP3A OPSEL
   // description. LLVM rejects OPSEL on these ADD16 forms; the disagreement
   // has no physical qualification here. gfx1100/gfx1201 controls are separate.
-  if (legacy_rdna()) {
-    GTEST_SKIP() << "RDNA1/2 numeric ADD has no OPSEL form; integer ADD OPSEL is not modeled.";
-  }
   for (const auto &[selector, high] : {std::pair{242u, 0x3F80u}, std::pair{248u, 0x3E22u}}) {
     SCOPED_TRACE(selector);
     std::unique_ptr<Instruction> integer = decode(GetParam().add_integer, selector, 1);
-    std::unique_ptr<Instruction> numeric = decode(GetParam().add_float, selector, 1);
     ASSERT_NE(integer, nullptr);
-    ASSERT_NE(numeric, nullptr);
     expect_result(*integer, high);
-    expect_result(*numeric, 0u);
+    // GFX10's promoted V_ADD_F16 encoding uses SDWA for half selection.
+    if (!legacy_rdna()) {
+      std::unique_ptr<Instruction> numeric = decode(GetParam().add_float, selector, 1);
+      ASSERT_NE(numeric, nullptr);
+      expect_result(*numeric, 0u);
+    }
   }
 }
 

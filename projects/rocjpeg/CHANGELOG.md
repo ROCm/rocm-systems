@@ -28,6 +28,7 @@ Documentation for rocJPEG is available at
 * The decode APIs (`rocJpegDecode`, `rocJpegDecodeAsync`, `rocJpegDecodeBatched`, and `rocJpegDecodeBatchedAsync`) now return `ROCJPEG_STATUS_INVALID_PARAMETER` when the crop rectangle in `RocJpegDecodeParams` does not lie within the image.
 * `rocJpegStreamParse` now returns `ROCJPEG_STATUS_BAD_JPEG` for a JPEG whose scan header selects Huffman table 2 or 3, which baseline JPEG does not allow. Such streams were previously accepted.
 * The decode APIs (`rocJpegDecode`, `rocJpegDecodeAsync`, `rocJpegDecodeBatched`, and `rocJpegDecodeBatchedAsync`) now return `ROCJPEG_STATUS_INVALID_PARAMETER` when `output_format` in `RocJpegDecodeParams` is not a `RocJpegOutputFormat` value below `ROCJPEG_OUTPUT_FORMAT_MAX`, instead of returning success without writing the output.
+* `rocJpegStreamParse` now returns `ROCJPEG_STATUS_INVALID_PARAMETER` when `length` is greater than `UINT32_MAX`. Previously only the low 32 bits of the length were used, so a valid JPEG could fail with `ROCJPEG_STATUS_BAD_JPEG` or succeed with part of its scan missing.
 * The `jpegDecodePerf` sample accepts up to 64 decoding threads (`-t`), up from 32.
 * `rocjpeg_benchmark.py` requires the `-i` (`--images_path`) option. Its default image folder did not exist.
 

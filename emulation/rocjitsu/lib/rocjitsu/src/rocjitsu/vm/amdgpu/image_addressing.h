@@ -65,6 +65,7 @@ private:
   uint32_t height_ = 1;         ///< Selected mip height in texels.
   uint32_t depth_ = 1;          ///< Selected mip depth, or unchanged array layer count.
   uint32_t block_bits_ = 0;     ///< Log2 storage-block size in bytes.
+  uint32_t base_xor_mask_ = 0;  ///< Address bits used as a within-block XOR in the image base.
   uint32_t block_width_ = 1;    ///< Storage-block width in texels.
   uint32_t block_height_ = 1;   ///< Storage-block height in texels.
   uint32_t pitch_ = 0;          ///< Resolved texel row pitch.

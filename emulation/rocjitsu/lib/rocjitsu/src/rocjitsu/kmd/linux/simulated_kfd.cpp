@@ -16,11 +16,13 @@
 #include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
+#include "rocjitsu/vm/amdgpu/gpu_vm_access.h"
 #include "rocjitsu/vm/amdgpu/gws_device.h"
 #include "rocjitsu/vm/amdgpu/hsa_clock.h"
 #include "rocjitsu/vm/amdgpu/hwreg.h"
 #include "rocjitsu/vm/amdgpu/iod.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
+#include "rocjitsu/vm/amdgpu/legacy_address_space.h"
 #include "rocjitsu/vm/amdgpu/memory_side_cache.h"
 #include "rocjitsu/vm/amdgpu/sdma_queue_binding_factory.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
@@ -4444,6 +4446,10 @@ int SimulatedKfd::close_all_processes() {
 }
 
 int SimulatedKfd::close(uint32_t process_id) {
+  // Runtime finalizers can close queues after the fallback TLS caches have died.
+  const amdgpu::LegacyAddressSpace::ScopedPteCache translation_cache;
+  const ScopedIngressCache ingress_cache;
+  const amdgpu::GpuVmAccessBatchGuard::ScopedCache execution_cache;
   std::lock_guard close_lock(close_mutex_);
   std::shared_ptr<PendingClose> pending;
   std::shared_ptr<KfdProcess> candidate;
@@ -4538,6 +4544,15 @@ int SimulatedKfd::close(uint32_t process_id) {
   // use alloc_mutex_ independently. Keep allocation teardown under that lock.
   std::vector<std::shared_ptr<const KfdProcess::GpuBacking>> retiring_backings;
   std::unique_lock<std::mutex> op_lock(proc.op_mutex_);
+
+  // Preserve evidence of this client's cancelled work while the retained GPU
+  // bindings can still read its ring cursors. Later teardown revokes those
+  // mappings and force-cancels queues, making an incomplete run look drained.
+  if (!pending->started) {
+    for (GpuDevice &gpu : gpus_)
+      if (gpu.soc)
+        gpu.soc->mark_statistics_incomplete_if_pending(process_id);
+  }
 
   // Process-table removal prevents new source admissions. Revoke every
   // surviving GTT source generation and drain its synchronous readers before
@@ -5060,6 +5075,10 @@ int SimulatedKfd::ioctl(unsigned long request, void *arg) {
 
 int SimulatedKfd::ioctl(uint32_t process_id, unsigned long request, void *arg, int *target_mem_fd,
                         int target_proc_fd) {
+  // Direct interposer calls also need cache owners during late queue teardown.
+  const amdgpu::LegacyAddressSpace::ScopedPteCache translation_cache;
+  const ScopedIngressCache ingress_cache;
+  const amdgpu::GpuVmAccessBatchGuard::ScopedCache execution_cache;
   auto proc = find_process(process_id);
   if (!proc) {
     return -ESRCH;
@@ -8831,6 +8850,8 @@ int SimulatedKfd::destroy_queue_ioctl(KfdProcess &proc, void *arg) {
     }
   }
   if (queue && queue->gpu_ordinal < gpus_.size() && gpus_[queue->gpu_ordinal].soc) {
+    gpus_[queue->gpu_ordinal].soc->mark_statistics_incomplete_if_pending(proc.process_id(),
+                                                                         args->queue_id);
     (void)gpus_[queue->gpu_ordinal].soc->queue_registry().unregister_queue(
         queue->queue_handle, amdgpu::QueueCloseMode::ForceCancel);
   }
