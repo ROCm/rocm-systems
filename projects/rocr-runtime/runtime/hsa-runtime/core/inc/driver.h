@@ -451,6 +451,19 @@ public:
     return HSA_STATUS_ERROR;
   }
 
+  /// @brief Select the XNACK (recoverable GPU page-fault) mode for a node's GPUVM.
+  ///
+  /// The DRM/UKI override enforces Runtime::XnackEnabled() -- the resolved single
+  /// oracle that also fixes each agent's ISA target-id: when XNACK is enabled it
+  /// issues AMDGPU_VM_OP_STALLING_FAULT on the node's render VM to switch it into
+  /// XNACK+; the kernel op is an enable-only latch (XNACK- is the default and needs
+  /// nothing), so XNACK disabled is a no-op. Must be called before any queue is
+  /// created on the node. The default (KFD path) is a no-op -- KfdDriver selects
+  /// XNACK globally in its own (static, platform-wide) BindXnackMode().
+  virtual hsa_status_t BindXnackMode(uint32_t /*node_id*/) const {
+    return HSA_STATUS_SUCCESS;
+  }
+
   /// @brief Gets the device handle for a specific node.
   /// @param node_id Node ID of the agent
   /// @param device_handle Device handle
