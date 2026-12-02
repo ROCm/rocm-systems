@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: MIT
 ARG BASE_IMAGE=python:3.12-slim
 FROM ${BASE_IMAGE}
-RUN python -m pip install --no-cache-dir pytest==8.4.2 pytest-mock==3.14.0 numpy==1.26.4 pandas==2.2.3 rich==14.2.0 sqlalchemy==2.0.44
+RUN python -m pip install --no-cache-dir pytest==8.4.2 pytest-mock==3.14.0 numpy==1.26.4 pandas==2.2.3 rich==14.2.0 sqlalchemy==2.0.44 pyyaml==6.0.3
 WORKDIR /review/compute
 ENV PYTHONPATH=/review/compute/src
 COPY projects/rocprofiler-compute/src src
 COPY projects/rocprofiler-compute/pyproject.toml pyproject.toml
 COPY projects/rocprofiler-compute/tests/conftest.py tests/conftest.py
+COPY projects/rocprofiler-compute/tests/common.py tests/common.py
 COPY projects/rocprofiler-compute/tests/unit tests/unit
 COPY projects/rocprofiler-compute/tests/integration/test_gfx1100_capture_exports.py tests/integration/test_gfx1100_capture_exports.py
 ENTRYPOINT ["python", "-m", "pytest", "-q", "tests/unit/utils/test_metric_contracts.py", "tests/integration/test_gfx1100_capture_exports.py", "tests/unit/utils/test_file_io.py", "tests/unit/utils/test_utils_profile.py"]

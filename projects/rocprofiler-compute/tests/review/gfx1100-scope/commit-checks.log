@@ -1,0 +1,23 @@
+check yaml...............................................................Passed
+fix end of files.........................................................Passed
+trim trailing whitespace.................................................Passed
+ruff check...............................................................Passed
+ruff format..............................................................Passed
+gersemi..................................................................Passed
+clang-format.........................................(no files to check)Skipped
+Reject staged Python bytecode........................(no files to check)Skipped
+Copyright header check...................................................Passed
+Sets metric ID validation............................(no files to check)Skipped
+Metric library validation............................(no files to check)Skipped
+Membw tree spec metric validation....................(no files to check)Skipped
+Hash consistency check...................................................Passed
+Memory chart layout formatting.......................(no files to check)Skipped
+YAML metric equation formatting......................(no files to check)Skipped
+[users/Zhu-Jingwen/gfx1100-capture-provenance 2bc78d430e] fix(rocprofiler-compute): retain gfx1100 capture provenance
+ 15 files changed, 552 insertions(+), 130 deletions(-)
+ create mode 100644 projects/rocprofiler-compute/docker/Dockerfile.gfx1100-scope
+ create mode 100644 projects/rocprofiler-compute/docs/reference/gfx1100_capture_scope.rst
+ create mode 100644 projects/rocprofiler-compute/src/utils/metric_contracts.py
+ create mode 100644 projects/rocprofiler-compute/src/utils/metric_views.py
+ create mode 100644 projects/rocprofiler-compute/tests/integration/test_gfx1100_capture_exports.py
+ create mode 100644 projects/rocprofiler-compute/tests/unit/utils/test_metric_contracts.py

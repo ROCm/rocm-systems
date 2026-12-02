@@ -1,0 +1,116 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile.gfx1100-scope
+#1 transferring dockerfile: 1.06kB done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/python:3.12-slim
+#2 DONE 1.1s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [1/9] FROM docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+#4 CACHED
+
+#5 [internal] load build context
+#5 transferring context: 146.01kB 0.0s done
+#5 DONE 0.0s
+
+#6 [2/9] RUN python -m pip install --no-cache-dir pytest==8.4.2 pytest-mock==3.14.0 numpy==1.26.4 pandas==2.2.3 rich==14.2.0 sqlalchemy==2.0.44 pyyaml==6.0.3
+#6 1.954 Collecting pytest==8.4.2
+#6 2.266   Downloading pytest-8.4.2-py3-none-any.whl.metadata (7.7 kB)
+#6 2.373 Collecting pytest-mock==3.14.0
+#6 2.473   Downloading pytest_mock-3.14.0-py3-none-any.whl.metadata (3.8 kB)
+#6 2.938 Collecting numpy==1.26.4
+#6 3.038   Downloading numpy-1.26.4-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (61 kB)
+#6 3.443 Collecting pandas==2.2.3
+#6 3.543   Downloading pandas-2.2.3-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (89 kB)
+#6 3.738 Collecting rich==14.2.0
+#6 3.838   Downloading rich-14.2.0-py3-none-any.whl.metadata (18 kB)
+#6 4.375 Collecting sqlalchemy==2.0.44
+#6 4.475   Downloading sqlalchemy-2.0.44-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (9.5 kB)
+#6 4.608 Collecting pyyaml==6.0.3
+#6 4.708   Downloading pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl.metadata (2.4 kB)
+#6 4.794 Collecting iniconfig>=1 (from pytest==8.4.2)
+#6 4.895   Downloading iniconfig-2.3.1-py3-none-any.whl.metadata (2.8 kB)
+#6 4.989 Collecting packaging>=20 (from pytest==8.4.2)
+#6 5.089   Downloading packaging-26.4-py3-none-any.whl.metadata (3.5 kB)
+#6 5.177 Collecting pluggy<2,>=1.5 (from pytest==8.4.2)
+#6 5.277   Downloading pluggy-1.7.0-py3-none-any.whl.metadata (5.0 kB)
+#6 5.375 Collecting pygments>=2.7.2 (from pytest==8.4.2)
+#6 5.476   Downloading pygments-2.21.0-py3-none-any.whl.metadata (2.5 kB)
+#6 5.583 Collecting python-dateutil>=2.8.2 (from pandas==2.2.3)
+#6 5.682   Downloading python_dateutil-4.0.0-py3-none-any.whl.metadata (7.3 kB)
+#6 5.811 Collecting pytz>=2020.1 (from pandas==2.2.3)
+#6 5.911   Downloading pytz-2026.6-py2.py3-none-any.whl.metadata (22 kB)
+#6 6.011 Collecting tzdata>=2022.7 (from pandas==2.2.3)
+#6 6.111   Downloading tzdata-2026.6-py2.py3-none-any.whl.metadata (1.4 kB)
+#6 6.203 Collecting markdown-it-py>=2.2.0 (from rich==14.2.0)
+#6 6.303   Downloading markdown_it_py-4.3.0-py3-none-any.whl.metadata (7.9 kB)
+#6 6.631 Collecting greenlet>=1 (from sqlalchemy==2.0.44)
+#6 6.731   Downloading greenlet-3.5.6-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl.metadata (3.8 kB)
+#6 6.829 Collecting typing-extensions>=4.6.0 (from sqlalchemy==2.0.44)
+#6 6.929   Downloading typing_extensions-4.16.0-py3-none-any.whl.metadata (3.3 kB)
+#6 7.019 Collecting mdurl~=0.1 (from markdown-it-py>=2.2.0->rich==14.2.0)
+#6 7.119   Downloading mdurl-0.1.2-py3-none-any.whl.metadata (1.6 kB)
+#6 7.225 Downloading pytest-8.4.2-py3-none-any.whl (365 kB)
+#6 7.457 Downloading pytest_mock-3.14.0-py3-none-any.whl (9.9 kB)
+#6 7.557 Downloading numpy-1.26.4-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (18.0 MB)
+#6 8.124    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 18.0/18.0 MB 32.7 MB/s eta 0:00:00
+#6 8.225 Downloading pandas-2.2.3-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (12.7 MB)
+#6 8.464    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 12.7/12.7 MB 52.9 MB/s eta 0:00:00
+#6 8.564 Downloading rich-14.2.0-py3-none-any.whl (243 kB)
+#6 8.666 Downloading sqlalchemy-2.0.44-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (3.3 MB)
+#6 8.704    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 3.3/3.3 MB 89.5 MB/s eta 0:00:00
+#6 8.804 Downloading pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (807 kB)
+#6 8.813    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 807.9/807.9 kB 92.0 MB/s eta 0:00:00
+#6 8.913 Downloading greenlet-3.5.6-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl (621 kB)
+#6 8.921    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 621.4/621.4 kB 96.7 MB/s eta 0:00:00
+#6 9.021 Downloading iniconfig-2.3.1-py3-none-any.whl (7.6 kB)
+#6 9.121 Downloading markdown_it_py-4.3.0-py3-none-any.whl (96 kB)
+#6 9.221 Downloading packaging-26.4-py3-none-any.whl (140 kB)
+#6 9.322 Downloading pluggy-1.7.0-py3-none-any.whl (27 kB)
+#6 9.422 Downloading pygments-2.21.0-py3-none-any.whl (1.3 MB)
+#6 9.436    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 1.3/1.3 MB 88.9 MB/s eta 0:00:00
+#6 9.536 Downloading python_dateutil-4.0.0-py3-none-any.whl (92 kB)
+#6 9.636 Downloading pytz-2026.6-py2.py3-none-any.whl (506 kB)
+#6 9.742 Downloading typing_extensions-4.16.0-py3-none-any.whl (45 kB)
+#6 9.844 Downloading tzdata-2026.6-py2.py3-none-any.whl (348 kB)
+#6 9.947 Downloading mdurl-0.1.2-py3-none-any.whl (10.0 kB)
+#6 10.07 Installing collected packages: pytz, tzdata, typing-extensions, pyyaml, pygments, pluggy, packaging, numpy, mdurl, iniconfig, greenlet, sqlalchemy, python-dateutil, pytest, markdown-it-py, rich, pytest-mock, pandas
+#6 18.19 Successfully installed greenlet-3.5.6 iniconfig-2.3.1 markdown-it-py-4.3.0 mdurl-0.1.2 numpy-1.26.4 packaging-26.4 pandas-2.2.3 pluggy-1.7.0 pygments-2.21.0 pytest-8.4.2 pytest-mock-3.14.0 python-dateutil-4.0.0 pytz-2026.6 pyyaml-6.0.3 rich-14.2.0 sqlalchemy-2.0.44 typing-extensions-4.16.0 tzdata-2026.6
+#6 18.19 WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+#6 18.57
+#6 18.57 [notice] A new release of pip is available: 25.0.1 -> 26.3
+#6 18.57 [notice] To update, run: pip install --upgrade pip
+#6 DONE 19.4s
+
+#7 [3/9] WORKDIR /review/compute
+#7 DONE 0.0s
+
+#8 [4/9] COPY projects/rocprofiler-compute/src src
+#8 DONE 0.2s
+
+#9 [5/9] COPY projects/rocprofiler-compute/pyproject.toml pyproject.toml
+#9 DONE 0.0s
+
+#10 [6/9] COPY projects/rocprofiler-compute/tests/conftest.py tests/conftest.py
+#10 DONE 0.0s
+
+#11 [7/9] COPY projects/rocprofiler-compute/tests/common.py tests/common.py
+#11 DONE 0.0s
+
+#12 [8/9] COPY projects/rocprofiler-compute/tests/unit tests/unit
+#12 DONE 0.0s
+
+#13 [9/9] COPY projects/rocprofiler-compute/tests/integration/test_gfx1100_capture_exports.py tests/integration/test_gfx1100_capture_exports.py
+#13 DONE 0.0s
+
+#14 exporting to image
+#14 exporting layers
+#14 exporting layers 0.9s done
+#14 writing image sha256:d153aeaf1d1f3de98eb9b649f4c2464e7a9f0e164cc3d76dfccc08fcb39fed05 done
+#14 naming to docker.io/library/codex-gfx1100-scope-review:20261202 done
+#14 DONE 0.9s

@@ -1,0 +1,173 @@
+..........FFFF.......................................................... [ 73%]
+..........................                                               [100%]
+=================================== FAILURES ===================================
+________ test_native_values_remain_original_and_analysis_only_is_masked ________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_native_values_remain_orig0')
+
+    def test_native_values_remain_original_and_analysis_only_is_masked(tmp_path: Path):
+        file = make_workload(tmp_path)
+        original = file.read_bytes()
+        raw = file_io._read_counter_rows(tmp_path).set_index("Counter_Name")
+        assert raw.loc["MemUnitBusy", "Counter_Value"] == 60.0
+        merged, passes = file_io.create_df_pmc(str(tmp_path), 0)
+        assert file.read_bytes() == original
+>       assert pd.isna(merged.loc[0, "MemUnitBusy"])
+E       assert False
+E        +  where False = <function isna at 0x77b0e66b4d60>(60.0)
+E        +    where <function isna at 0x77b0e66b4d60> = pd.isna
+
+tests/integration/test_gfx1100_capture_exports.py:55: AssertionError
+__________ test_capture_values_and_provenance_survive_csv_and_sqlite ___________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_capture_values_and_proven0')
+
+    def test_capture_values_and_provenance_survive_csv_and_sqlite(tmp_path: Path):
+        make_workload(tmp_path)
+        merged, _passes = file_io.create_df_pmc(str(tmp_path), 0)
+        merged.to_csv(tmp_path / "wide.csv", index=False)
+        restored = pd.read_csv(tmp_path / "wide.csv")
+>       assert pd.isna(restored.loc[0, "MemUnitBusy"])
+E       assert False
+E        +  where False = <function isna at 0x77b0e66b4d60>(60.0)
+E        +    where <function isna at 0x77b0e66b4d60> = pd.isna
+
+tests/integration/test_gfx1100_capture_exports.py:69: AssertionError
+____________ test_agent_capture_remains_available_in_capture_scope _____________
+
+self = Index(['GPU_ID', 'Grid_Size', 'Workgroup_Size', 'LDS_Per_Workgroup',
+       'Scratch_Per_Workitem', 'Arch_VGPR', 'Accu...ncyPerActiveCU', 'MemUnitBusy', 'TA_TA_BUSY', 'SQ_WAVES',
+       'Dispatch_ID', 'Dispatch_Unit'],
+      dtype='object')
+key = 'Metric_Analysis_Scope'
+
+    def get_loc(self, key):
+        """
+        Get integer location, slice or boolean mask for requested label.
+
+        Parameters
+        ----------
+        key : label
+
+        Returns
+        -------
+        int if unique index, slice if monotonic index, else mask
+
+        Examples
+        --------
+        >>> unique_index = pd.Index(list('abc'))
+        >>> unique_index.get_loc('b')
+        1
+
+        >>> monotonic_index = pd.Index(list('abbc'))
+        >>> monotonic_index.get_loc('b')
+        slice(1, 3, None)
+
+        >>> non_monotonic_index = pd.Index(list('abcb'))
+        >>> non_monotonic_index.get_loc('b')
+        array([False,  True, False,  True])
+        """
+        casted_key = self._maybe_cast_indexer(key)
+        try:
+>           return self._engine.get_loc(casted_key)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+/usr/local/lib/python3.12/site-packages/pandas/core/indexes/base.py:3805:
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+index.pyx:167: in pandas._libs.index.IndexEngine.get_loc
+    ???
+index.pyx:196: in pandas._libs.index.IndexEngine.get_loc
+    ???
+pandas/_libs/hashtable_class_helper.pxi:7081: in pandas._libs.hashtable.PyObjectHashTable.get_item
+    ???
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+>   ???
+E   KeyError: 'Metric_Analysis_Scope'
+
+pandas/_libs/hashtable_class_helper.pxi:7089: KeyError
+
+The above exception was the direct cause of the following exception:
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_agent_capture_remains_ava0')
+
+    def test_agent_capture_remains_available_in_capture_scope(tmp_path: Path):
+        make_workload(tmp_path, "agent", "capture")
+        merged, _passes = file_io.create_df_pmc(str(tmp_path), 0)
+        assert merged.loc[0, "MemUnitBusy"] == 60.0
+>       assert merged.loc[0, "Metric_Analysis_Scope"] == "capture"
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/integration/test_gfx1100_capture_exports.py:89:
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+/usr/local/lib/python3.12/site-packages/pandas/core/indexing.py:1183: in __getitem__
+    return self.obj._get_value(*key, takeable=self._takeable)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/local/lib/python3.12/site-packages/pandas/core/frame.py:4214: in _get_value
+    series = self._get_item_cache(col)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/local/lib/python3.12/site-packages/pandas/core/frame.py:4638: in _get_item_cache
+    loc = self.columns.get_loc(item)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = Index(['GPU_ID', 'Grid_Size', 'Workgroup_Size', 'LDS_Per_Workgroup',
+       'Scratch_Per_Workitem', 'Arch_VGPR', 'Accu...ncyPerActiveCU', 'MemUnitBusy', 'TA_TA_BUSY', 'SQ_WAVES',
+       'Dispatch_ID', 'Dispatch_Unit'],
+      dtype='object')
+key = 'Metric_Analysis_Scope'
+
+    def get_loc(self, key):
+        """
+        Get integer location, slice or boolean mask for requested label.
+
+        Parameters
+        ----------
+        key : label
+
+        Returns
+        -------
+        int if unique index, slice if monotonic index, else mask
+
+        Examples
+        --------
+        >>> unique_index = pd.Index(list('abc'))
+        >>> unique_index.get_loc('b')
+        1
+
+        >>> monotonic_index = pd.Index(list('abbc'))
+        >>> monotonic_index.get_loc('b')
+        slice(1, 3, None)
+
+        >>> non_monotonic_index = pd.Index(list('abcb'))
+        >>> non_monotonic_index.get_loc('b')
+        array([False,  True, False,  True])
+        """
+        casted_key = self._maybe_cast_indexer(key)
+        try:
+            return self._engine.get_loc(casted_key)
+        except KeyError as err:
+            if isinstance(casted_key, slice) or (
+                isinstance(casted_key, abc.Iterable)
+                and any(isinstance(x, slice) for x in casted_key)
+            ):
+                raise InvalidIndexError(key)
+>           raise KeyError(key) from err
+E           KeyError: 'Metric_Analysis_Scope'
+
+/usr/local/lib/python3.12/site-packages/pandas/core/indexes/base.py:3812: KeyError
+_________ test_false_agent_kernel_metadata_is_rejected_before_reading __________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_false_agent_kernel_metada0')
+
+    def test_false_agent_kernel_metadata_is_rejected_before_reading(tmp_path: Path):
+        make_workload(tmp_path)
+        metadata = json.loads((tmp_path / metric_contracts.CAPTURE_FILE).read_text())
+        metadata["capture_mode"] = "agent"
+        (tmp_path / metric_contracts.CAPTURE_FILE).write_text(json.dumps(metadata))
+>       with pytest.raises(ValueError, match="requires dispatch"):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE <class 'ValueError'>
+
+tests/integration/test_gfx1100_capture_exports.py:97: Failed
+4 failed, 94 passed in 31.78s
