@@ -84,6 +84,10 @@ end_range()
         return 0;
     }
 
+    // The tool configured host replay but the application did not arm the jump. The peers of a
+    // multi-process job still expect this process at their first pass boundary.
+    host::exchange_unarmed_boundary(*live);
+
     // No packet re-submit on this line. A range the tool did not open for host replay has already
     // had its one execution. Close it. An earlier decline (another queue, a foreign thread) is
     // reported as-is. Opt-out stays NO_PASS_COUNT. Anything that would have been packet-replayed
