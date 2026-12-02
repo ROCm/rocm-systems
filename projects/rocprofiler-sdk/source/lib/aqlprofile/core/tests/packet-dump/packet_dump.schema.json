@@ -820,8 +820,8 @@
         },
         "topology": {
           "type": "string",
-          "description": "Relative filename of the agent and IP-discovery fixture document for this architecture.",
-          "pattern": "^gfx[0-9a-z]+_ip_discovery\\.json$"
+          "description": "Relative path of the agent and IP-discovery fixture document for this architecture.",
+          "pattern": "^\\.\\./gfx[0-9a-z]+_ip_discovery\\.json$"
         },
         "block": {
           "description": "Shared block facts and result dimensions.",

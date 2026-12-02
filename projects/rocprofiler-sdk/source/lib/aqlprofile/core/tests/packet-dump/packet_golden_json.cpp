@@ -489,7 +489,7 @@ make_pmc_json_document(const std::string&                   gfx,
     ordered_json document{
         {"format_version", 1},
         {"gfx", gfx},
-        {"topology", gfx + "_ip_discovery.json"},
+        {"topology", "../" + gfx + "_ip_discovery.json"},
         {"block",
          {
              {"name", test_case.block},
