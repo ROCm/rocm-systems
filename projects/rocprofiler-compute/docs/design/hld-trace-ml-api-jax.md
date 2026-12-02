@@ -70,7 +70,6 @@
 - When no jit range is open, the marker is the call that actually runs.
   A jitted helper marks `jax.jit.<helper>` rather than `jax.{primitive}`.
   A primitive bind marks `jax.{name}`. There is no `jax.eager`.
-  `jax.lax.dot_general` marks `jax.dot_general`.
 - A nested or inner call does not open a second range; its kernels stay under
   the outer marker.
   - JAX compiles nested `jit` into the outer module, so the outer call is one
