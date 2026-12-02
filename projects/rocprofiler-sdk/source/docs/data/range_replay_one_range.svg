@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="560" viewBox="0 0 1120 560" font-family="Inter, 'Noto Sans', 'DejaVu Sans', sans-serif">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#64748b"/></marker></defs>
+<rect width="1120" height="560" fill="#ffffff"/>
+<text x="30" y="40" font-size="21" fill="#1f2937" font-weight="700" text-anchor="start">What range replay does with one marked phase</text>
+<text x="30" y="66" font-size="14.5" fill="#4b5563" font-weight="400" text-anchor="start">Example: two --pmc groups, so the code between the two calls runs twice. The application's own run is pass 0.</text>
+<rect x="30" y="96" width="420" height="434" rx="12" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+<text x="50" y="126" font-size="16.5" fill="#1f2937" font-weight="700" text-anchor="start">Your code</text>
+<rect x="50" y="142" width="380" height="50" rx="8" fill="#0d9488"/>
+<text x="240.0" y="163.49" font-size="13.5" fill="#ffffff" font-weight="600" text-anchor="middle">ROCPROFILER_RANGE_REPLAY_HOST_BEGIN</text>
+<text x="240.0" y="181.58" font-size="11.0" fill="#ffffff" font-weight="400" text-anchor="middle">marks where the phase starts</text>
+<rect x="50" y="204" width="380" height="190" rx="10" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
+<text x="66" y="230" font-size="13.5" fill="#4b5563" font-weight="600" text-anchor="start">the phase: your own code</text>
+<rect x="66" y="242" width="348" height="40" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="240.0" y="266.86" font-size="13.5" fill="#1f2937" font-weight="600" text-anchor="middle">kernels on any stream or GPU</text>
+<rect x="66" y="290" width="348" height="40" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="240.0" y="314.86" font-size="13.5" fill="#1f2937" font-weight="600" text-anchor="middle">copies, memsets, HIP graphs</text>
+<rect x="66" y="338" width="348" height="40" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="240.0" y="362.86" font-size="13.5" fill="#1f2937" font-weight="600" text-anchor="middle">host computation</text>
+<rect x="50" y="406" width="380" height="50" rx="8" fill="#0d9488"/>
+<text x="240.0" y="427.49" font-size="13.5" fill="#ffffff" font-weight="600" text-anchor="middle">rocprofiler_range_replay_end()</text>
+<text x="240.0" y="445.58000000000004" font-size="11.0" fill="#ffffff" font-weight="400" text-anchor="middle">restores memory and jumps back, or returns</text>
+<text x="50" y="484" font-size="13.5" fill="#4b5563" font-weight="400" text-anchor="start">After the last pass the call returns and the</text>
+<text x="50" y="503" font-size="13.5" fill="#4b5563" font-weight="400" text-anchor="start">application continues with that pass's results.</text>
+<path d="M 430 431 C 478 431, 478 167, 434 167" fill="none" stroke="#7c3aed" stroke-width="2.5" stroke-dasharray="6 4" marker-end="url(#arrow)"/>
+<rect x="500" y="96" width="590" height="434" rx="12" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+<text x="520" y="126" font-size="16.5" fill="#1f2937" font-weight="700" text-anchor="start">What happens, in order</text>
+<rect x="520" y="144" width="550" height="62" rx="8" fill="#7c3aed"/>
+<text x="536" y="170" font-size="15" fill="#ffffff" font-weight="700" text-anchor="start">1  Save</text>
+<text x="536" y="191" font-size="13" fill="#ffffff" font-weight="400" text-anchor="start">device memory of every GPU, and host memory you registered</text>
+<rect x="520" y="218" width="550" height="62" rx="8" fill="#2563eb"/>
+<text x="536" y="244" font-size="15" fill="#ffffff" font-weight="700" text-anchor="start">2  Pass 0</text>
+<text x="536" y="265" font-size="13" fill="#ffffff" font-weight="400" text-anchor="start">your code runs; counters = first --pmc group</text>
+<rect x="520" y="292" width="550" height="62" rx="8" fill="#7c3aed"/>
+<text x="536" y="318" font-size="15" fill="#ffffff" font-weight="700" text-anchor="start">3  Restore and jump back</text>
+<text x="536" y="339" font-size="13" fill="#ffffff" font-weight="400" text-anchor="start">memory returns to the saved state; execution returns to BEGIN</text>
+<rect x="520" y="366" width="550" height="62" rx="8" fill="#ea580c"/>
+<text x="536" y="392" font-size="15" fill="#ffffff" font-weight="700" text-anchor="start">4  Pass 1</text>
+<text x="536" y="413" font-size="13" fill="#ffffff" font-weight="400" text-anchor="start">your code runs again; counters = second --pmc group</text>
+<rect x="520" y="440" width="550" height="62" rx="8" fill="#64748b"/>
+<text x="536" y="466" font-size="15" fill="#ffffff" font-weight="700" text-anchor="start">5  Continue</text>
+<text x="536" y="487" font-size="13" fill="#ffffff" font-weight="400" text-anchor="start">end() returns; no restore after the last pass</text>
+<text x="486" y="300" font-size="12.5" fill="#7c3aed" font-weight="600" text-anchor="middle">jump</text>
+</svg>

@@ -1,6 +1,6 @@
 .. meta::
-  :description: Application replay, kernel replay, and range replay in rocprofv3, with memory and GPU-execution diagrams
-  :keywords: rocprofv3, application replay, range replay, range-host, replay-mode, roctx, kernel replay
+  :description: Using range replay with rocprofv3 to collect multiple counter groups over a marked phase in a single application run
+  :keywords: rocprofv3, range replay, range-host, replay-mode, kernel replay, application replay, multi-pass counters, MPI, HPC
 
 .. _using-range-replay-rocprofv3:
 
@@ -8,329 +8,494 @@
 Using range replay with rocprofv3
 ================================================
 
-``rocprofv3`` has three ways to collect more hardware-counter groups than fit in one pass.
-Application replay runs the process again. Kernel replay runs one dispatch again. Range replay
-runs a marked phase again. The first two are documented in full under :ref:`kernel-counter-collection`
-and :ref:`using-kernel-replay-rocprofv3`. This page starts from application replay, then covers
-range replay.
+Range replay is a GPU profiling technique that runs a marked phase of the application, such as a
+time step, a solver iteration, or a training step, several times inside one run, restoring memory
+between runs, so that each run can collect a different group of hardware counters over the whole
+phase. :ref:`Kernel replay <using-kernel-replay-rocprofv3>` does the same for one kernel launch,
+and application replay does it by running the whole application again.
+
+Here are the benefits of using range replay:
+
+- Collect several counter groups over a phase whose kernels feed each other
+- Take one memory snapshot for the phase instead of one for every kernel launch in it
+- Keep the copies, streams, and host computation of the phase in every pass, because the
+  application's own code runs again
+- Pay for application startup, input, and batch queue time once
+
+To try out range replay, you mark the phase in the application's source, then use the ``rocprofv3``
+command-line tool, as described on this page, or the ROCprofiler-SDK library, as described in
+:ref:`using-range-replay`.
 
 .. warning::
 
-   ``--replay-mode range`` and ``--replay-mode range-host`` are **experimental**. Pass
-   ``--kernel-replay-beta-enabled`` with either one. The flags and the SDK header
-   ``rocprofiler-sdk/experimental/range_replay.h`` can change. A phase that packet replay cannot
-   reproduce runs once, and the extra counter groups are not collected.
+   Range replay is **experimental**. Pass ``--kernel-replay-beta-enabled`` with
+   ``--replay-mode range-host``. The flags and the SDK header
+   ``rocprofiler-sdk/experimental/range_replay.h`` can change.
 
-Application replay
-==================
+Why range replay is needed
+==========================
 
-Application replay is the default. Each ``--pmc`` flag is one counter group, and the application
-runs once per group in a new process. The tool does not copy device memory. The GPU executes every
-kernel once per process, with the stream overlap the application asked for.
+A GPU can count only a limited number of hardware events during one execution of a kernel, so
+collecting more counters than fit means running the work more than once.
+:ref:`Kernel replay <using-kernel-replay-rocprofv3>` repeats one kernel launch at a time. That fits
+a single kernel. It fits a phase less well, for two reasons:
 
-.. code-block:: text
+* Every replayed launch pays for a snapshot of the GPU's device memory. A phase of a hundred
+  launches pays a hundred times.
+* The kernels of a phase feed each other. Kernel replay measures each kernel on its own, between
+  the kernels around it. It does not repeat the phase as a whole, with its copies and host steps.
 
-   pass 1, one process                          pass 2, a new process
-   host: startup and the whole run              host: startup and the whole run
-   GPU:  A ---- B ---- C                        GPU:  A ---- B ---- C
-         group 1                                      group 2
-   device memory is this process's              device memory is the new process's
-   output: pass_1/                              output: pass_2/
+.. figure:: /data/range_replay_overview.png
+   :alt: Timelines of kernel replay, where each of three kernels is saved, run, restored, and run again, and range replay, where one save is followed by two passes over all three kernels
+   :width: 100%
+
+   Kernel replay takes a snapshot for each kernel launch. Range replay takes one snapshot for the
+   phase and runs the phase once per counter group.
+
+How range replay works
+======================
+
+.. figure:: /data/range_replay_one_range.png
+   :alt: The application's code between the begin macro and the end call on the left, and the order of events on the right: save, pass 0, restore and jump back, pass 1, continue
+   :width: 100%
+
+   One marked phase with two ``--pmc`` groups. Each run of the phase is a *pass*, numbered from 0.
+
+For each phase you mark:
+
+#. At the begin marker, the profiler saves a copy of every GPU's device memory, and of the host
+   memory you registered. This copy is the *snapshot*.
+#. Your code runs. This is pass 0, and it collects the first ``--pmc`` group.
+#. At the end call, the profiler restores the snapshot and execution jumps back to the begin
+   marker. Your code runs again and collects the next group. This repeats once per group.
+#. After the last pass, the end call returns. The application continues with the results of that
+   pass.
+
+Three things to know before you start:
+
+* **The application's source changes.** Two lines mark the phase, and the code between them has to
+  follow a few rules, because execution jumps backward over it. See `Defining a range`_.
+* **Only some memory is restored.** Device buffers from ``hipMalloc``, global ``__device__``
+  variables, and host memory you register are. Files, sockets, and other host state are not. See
+  `What memory is restored`_.
+* **A phase that can't be repeated safely runs once.** The application's results are unchanged, and
+  the extra counter groups are not collected. See `When a range is declined`_.
+
+Range replay availability and configuration
+===========================================
+
+To use range replay, add ``--replay-mode range-host`` and ``--kernel-replay-beta-enabled`` to a
+``rocprofv3`` command that collects counters:
 
 .. code-block:: bash
 
-   rocprofv3 --pmc SQ_WAVES --pmc GRBM_COUNT --replay-mode application -- <application_path>
+   rocprofv3 --pmc <group 1> --pmc <group 2> \
+             --replay-mode range-host --kernel-replay-beta-enabled -- <application_path>
 
-``--replay-mode application`` is optional. Omitting ``--replay-mode`` does the same thing.
-Dispatch IDs start over in each ``pass_n`` directory. Rows match across passes only when the
-application launches the same kernels, on the same devices, in the same order, every time.
-The layout and the input-file rules are in :ref:`kernel-counter-collection`.
+The number of passes is the number of ``--pmc`` groups. One group asks for one pass, and the phase
+runs once with no snapshot. ``--att``, PC sampling (:ref:`using-pc-sampling`), and ``--spm``
+(:ref:`using-spm`) are rejected with range replay, as they are with kernel replay. Collect those in
+a separate run.
 
-Use this when the kernels depend on host progress during the launch, when you want the cache
-state earlier kernels left behind, or when a device snapshot would cost more than running the
-application again.
+To check the counters the GPU supports, use:
 
-Kernel replay, for one dispatch
-===============================
+.. code-block:: bash
 
-:ref:`Kernel replay <using-kernel-replay-rocprofv3>` stays in one process. For each dispatch it
-copies that GPU's tracked device memory aside, runs the dispatch once per group, and copies the
-memory back between passes.
+   rocprofv3 --list-avail
 
-.. code-block:: text
-
-   one process, one dispatch of K
-   GPU:  [pass 0, group 0]  restore  [pass 1, group 1]  restore  [pass 2, group 2]
-   device memory of that GPU is copied to host RAM and written back between passes
-   the application observes one completion, and the memory of the last pass
-
-That granularity fits a single kernel. It does not fit a phase whose kernels feed each other. The
-second kernel of a phase reads what the first one wrote. Re-running the first kernel alone, after
-the phase has moved on, measures a different input than the phase produced.
-
-Range replay
-============
-
-Range replay repeats the phase. You mark the start and the end. One device-memory snapshot covers
-the whole phase, and every ``--pmc`` group is collected inside one run of the application.
-
-Two modes select what "repeat the phase" means.
+CLI options
+-----------
 
 .. list-table::
    :header-rows: 1
-   :widths: 18 28 27 27
+   :widths: 36 64
 
-   * - ``--replay-mode``
-     - What runs again
-     - Device memory
-     - GPU execution inside a pass
-   * - ``application``
-     - The whole process
-     - Not copied
-     - The application's streams, unchanged
-   * - ``kernel``
-     - One dispatch
-     - That GPU, restored between passes
-     - That one dispatch
-   * - ``range``
-     - The recorded dispatches
-     - The one GPU the range bound to, restored between passes
-     - Those dispatches, one after another
-   * - ``range-host``
-     - Your code between the markers
-     - Every GPU, plus host memory you register
-     - Your streams, with the overlap you wrote
+   * - Option
+     - Description
+   * - ``--replay-mode range-host``
+     - Repeats each phase the application marks with ``ROCPROFILER_RANGE_REPLAY_HOST_BEGIN``, once
+       per counter group, in one run of the application.
+   * - ``--replay-mode range``
+     - Treats an outermost ROCTx range as the phase. In this version the phase is **not** repeated:
+       it runs once and only the first counter group is collected. See the note that follows.
+   * - ``--kernel-replay-beta-enabled``
+     - Acknowledges that replay is experimental. Required with both modes.
+   * - ``--pmc <counters>``
+     - One counter group. Repeat the option for each group. The number of groups is the number of
+       passes.
+   * - ``--output-format``
+     - ``json``, ``csv``, or ``rocpd`` (default). JSON carries the pass number of every record. See
+       `rocprofv3 output files`_.
 
-Packet replay (``range``)
--------------------------
+.. note::
 
-The application's own run of the phase is pass 0. The SDK records the dispatches. After the phase
-closes it restores device memory to the state from before the first recorded dispatch, then submits
-the recording again, once per extra group.
+   ``--replay-mode range`` was designed to repeat a phase marked with ``roctxRangePush`` and
+   ``roctxRangePop`` by submitting the recorded kernel launches again, with no change to the
+   application beyond the markers. The SDK in this version does not submit recorded launches
+   again. A phase opened this way runs once, and ``rocprofv3`` doesn't print a warning. Use
+   ``--replay-mode range-host``.
 
-.. code-block:: text
+Defining a range
+================
 
-   application thread                         GPU (one queue)
-   range begin
-     kernel A  ---------------------------->  A runs          (pass 0, group 0)
-     kernel B  ---------------------------->  B runs, reads A's output
-   range end
-     snapshot was taken before A ran
-     restore that snapshot
-     re-submit A, then B  ----------------->  A runs          (pass 1, group 1)
-                                              B runs
-     restore the memory pass 0 left behind
-   application continues with pass 0's results
-
-Recorded dispatches in an extra pass are submitted one at a time, with a barrier between them.
-Pass 0 keeps the overlap the application submitted. Later passes do not. A measurement that
-depends on two kernels running together belongs on ``range-host`` or on application replay.
-
-Host replay (``range-host``)
-----------------------------
-
-Nothing is recorded. ``rocprofiler_range_replay_end`` restores memory and jumps back to the marker,
-and your code runs again. Copies, memsets, several streams, HIP graph launches, and host computation
-are part of every pass, because they are your code.
-
-.. code-block:: text
-
-   ROCPROFILER_RANGE_REPLAY_HOST_BEGIN  <---------------------------+
-     your code: kernels, copies, graphs, host math                  |
-     several streams overlap the way you wrote them                |
-   rocprofiler_range_replay_end                                     |
-     more groups left?                                              |
-       restore every GPU's tracked device memory                    |
-       restore host regions you registered                          |
-       jump back  --------------------------------------------------+
-     otherwise return; the last pass's memory is what you continue with
-
-``rocprofv3`` does not insert the jump. The application opens the range with the macro below.
-``--replay-mode range-host`` is what tells the tool to set host replay on.
-
-Commands
-========
-
-Both modes require ``--pmc`` (or an input-file counter group) and ``--kernel-replay-beta-enabled``.
-``--att``, PC sampling (:ref:`using-pc-sampling`), and ``--spm`` (:ref:`using-spm`) are rejected,
-for the same reason as kernel replay: this command line cannot turn a service on for one pass and
-off for the next.
-
-.. code-block:: bash
-
-   rocprofv3 --pmc SQ_WAVES --pmc TCC_HIT --replay-mode range --kernel-replay-beta-enabled -- ./app
-
-.. code-block:: bash
-
-   rocprofv3 --pmc SQ_WAVES --pmc TCC_HIT --replay-mode range-host --kernel-replay-beta-enabled -- ./app
-
-The number of passes is the number of ``--pmc`` groups. Pass 0 is the application's own run and
-collects the first group. Each later pass collects the next group. One group asks for one pass,
-and the phase runs once with no snapshot.
-
-Marking the phase
-=================
-
-Packet replay (``--replay-mode range``) treats an outermost ROCTx range as the phase. Nested
-ranges stay markers. The marker API is :ref:`using-rocprofiler-sdk-roctx`.
-
-.. code-block:: cpp
-
-   #include <rocprofiler-sdk-roctx/roctx.h>
-
-   roctxRangePush("train_step");
-   train_step();                  // the dispatches in this call are the phase
-   roctxRangePop();
-
-``roctxRangeStart`` / ``roctxRangeStop`` mark a phase the same way. The range that is replayed is
-the outermost one on that thread. An application can also call ``rocprofiler_range_replay_begin``
-and ``rocprofiler_range_replay_end`` itself. Ranges are per thread and do not nest. Only dispatches
-submitted by the thread that opened the range are part of a packet replay.
-
-Host replay ignores ROCTx ranges. Open it in the function that owns the phase:
+To mark the phase, open it with ``ROCPROFILER_RANGE_REPLAY_HOST_BEGIN`` and close it with
+``rocprofiler_range_replay_end``, in the same function and on the same thread:
 
 .. code-block:: cpp
 
    #include <rocprofiler-sdk/experimental/range_replay.h>
 
+   #include <setjmp.h>
+
    rocprofiler_status_t status = ROCPROFILER_STATUS_SUCCESS;
    hipDeviceSynchronize();
-   rocprofiler_range_replay_host_track_memory(&step_state, sizeof(step_state));
    ROCPROFILER_RANGE_REPLAY_HOST_BEGIN(1, status);
 
-   for(int step = 0; step < n_steps; ++step)
-       time_step(step);
+   time_step();                      // the phase: this code runs once per counter group
 
    hipDeviceSynchronize();
    rocprofiler_range_replay_end();   // jumps back for each extra group, then returns
 
-``status`` is the result of the open on the first entry, and success on every re-entry. The rules
-for the code between the macro and ``end`` are under :ref:`range-replay-host-contract`.
+In the preceding code, ``1`` is an identifier you choose for the range, and ``status`` receives the
+result of opening it. Here are the rules for the code between the two calls. The complete list is
+under :ref:`range-replay-host-contract`.
+
+- Wait for all GPU work before the begin marker, and before the end call on every pass.
+  ``hipDeviceSynchronize`` on each device the phase uses is the usual call.
+- Don't keep a C++ object with a destructor alive across the end call. Put such objects in a
+  function the phase calls, or in a nested block that closes before the end call.
+- Register host memory the phase reads and writes with
+  ``rocprofiler_range_replay_host_track_memory(ptr, size)`` before the begin marker, so it is
+  restored with the device memory.
+- Keep work that must happen once, such as writing a file, on pass 0.
+  ``rocprofiler_range_replay_get_host_pass`` returns the current pass.
+- Don't let another thread launch kernels or copy into device memory while the phase is open.
+- Launch every kernel of the phase once before the measured phase. HIP loads a module on the first
+  launch of one of its kernels, and a library might allocate on first use.
+
+Ranges are per thread and don't nest.
+
+Example: A two-kernel phase using HIP
+=====================================
+
+The following example demonstrates range replay on a HIP application, ``range_demo.cpp``, whose
+phase is two kernels that feed each other.
+
+**Key steps:**
+
+1. Allocate three device buffers with ``hipMalloc`` and copy the inputs to the GPU.
+
+2. Run the phase once as a warmup, then reset ``y``.
+
+3. Mark the phase. Inside it, ``saxpy`` updates ``y`` in place, and ``vecAdd`` reads the ``y`` that
+   ``saxpy`` wrote.
+
+4. Copy ``z`` back to the host and print the first element.
+
+.. code-block:: cpp
+
+   #include <hip/hip_runtime.h>
+   #include <rocprofiler-sdk/experimental/range_replay.h>
+
+   #include <setjmp.h>
+
+   #include <cstdio>
+   #include <vector>
+
+   // y = alpha * x + y, in place
+   __global__ void
+   saxpy(float alpha, const float* x, float* y, int n)
+   {
+       const int stride = blockDim.x * gridDim.x;
+       for(int i = blockDim.x * blockIdx.x + threadIdx.x; i < n; i += stride)
+           y[i] = alpha * x[i] + y[i];
+   }
+
+   // c = a + b
+   __global__ void
+   vecAdd(const float* a, const float* b, float* c, int n)
+   {
+       const int stride = blockDim.x * gridDim.x;
+       for(int i = blockDim.x * blockIdx.x + threadIdx.x; i < n; i += stride)
+           c[i] = a[i] + b[i];
+   }
+
+   // The phase: vecAdd reads the y that saxpy wrote.
+   static void
+   phase(const float* x, float* y, float* z, int n)
+   {
+       saxpy<<<512, 512>>>(2.0f, x, y, n);  // y = 2 * x + y
+       vecAdd<<<1024, 1024>>>(x, y, z, n);  // z = x + y
+   }
+
+   int
+   main()
+   {
+       const int          n     = 1 << 20;
+       const size_t       bytes = n * sizeof(float);
+       std::vector<float> host_x(n, 1.0f), host_y(n, 2.0f), host_z(n, 0.0f);
+       float *            x = nullptr, *y = nullptr, *z = nullptr;
+
+       hipMalloc(&x, bytes);
+       hipMalloc(&y, bytes);
+       hipMalloc(&z, bytes);
+       hipMemcpy(x, host_x.data(), bytes, hipMemcpyHostToDevice);
+       hipMemcpy(y, host_y.data(), bytes, hipMemcpyHostToDevice);
+
+       // Warmup, so that the kernels are loaded before the measured phase.
+       phase(x, y, z, n);
+       hipMemcpy(y, host_y.data(), bytes, hipMemcpyHostToDevice);
+       hipDeviceSynchronize();
+
+       rocprofiler_status_t status = ROCPROFILER_STATUS_SUCCESS;
+       ROCPROFILER_RANGE_REPLAY_HOST_BEGIN(1, status);
+
+       phase(x, y, z, n);
+
+       hipDeviceSynchronize();
+       rocprofiler_range_replay_end();
+
+       hipMemcpy(host_z.data(), z, bytes, hipMemcpyDeviceToHost);
+       printf("z[0] = %.1f (expected 5.0)\n", host_z[0]);
+
+       hipFree(x);
+       hipFree(y);
+       hipFree(z);
+       return 0;
+   }
+
+In the preceding code, ``host_x``, ``host_y``, and ``host_z`` are created before the begin marker
+and destroyed after the end call, so no object with a destructor is created inside the phase.
+
+Building the HIP application
+----------------------------
+
+To compile the application and link it with ROCprofiler-SDK, use:
+
+.. code-block:: bash
+
+   hipcc -O2 range_demo.cpp -o range_demo -I/opt/rocm/include -L/opt/rocm/lib -lrocprofiler-sdk
+
+Profiling the application with rocprofv3
+----------------------------------------
+
+To collect two counter groups over the phase in one run, use:
+
+.. code-block:: bash
+
+   rocprofv3 --pmc SQ_WAVES SQ_INSTS_VALU GRBM_COUNT \
+             --pmc SQ_WAVES SQ_INSTS_VALU GRBM_GUI_ACTIVE \
+             --replay-mode range-host --kernel-replay-beta-enabled \
+             --output-format json csv -d range_out -o demo -- ./range_demo
+
+Upon execution, ``rocprofv3`` generates one set of files for both groups under ``range_out/``,
+such as:
+
+- demo_results.json
+- demo_counter_collection.csv
+
+The application prints the same result it prints without the profiler. The phase ran twice, and
+``z`` holds the result of one run of it:
+
+.. code-block:: text
+
+   z[0] = 5.0 (expected 5.0)
+
+Without the restore between passes, the second ``saxpy`` would have started from the ``y`` the
+first one wrote, and ``z[0]`` would be ``7.0``.
+
+Reading the results
+-------------------
+
+The JSON file has one counter record for each kernel launch in each pass, and each record carries
+``replay_pass``. The following script, ``show_passes.py``, prints one line per record:
+
+.. code-block:: python
+
+   #!/usr/bin/env python3
+   """Print one line per replay pass: show_passes.py <results.json> COUNTER [COUNTER ...]"""
+   import collections
+   import json
+   import sys
+
+   tool = json.load(open(sys.argv[1]))["rocprofiler-sdk-tool"]
+   tool = tool[0] if isinstance(tool, list) else tool
+   wanted = sys.argv[2:]
+
+   counter_name = {c["id"]["handle"]: c["name"] for c in tool["counters"]}
+   kernel_name = {k["kernel_id"]: k["formatted_kernel_name"] for k in tool["kernel_symbols"]}
+
+   print("dispatch  kernel    pass" + "".join(f"{name:>16}" for name in wanted))
+   for rec in tool["callback_records"]["counter_collection"]:
+       info = rec["dispatch_data"]["dispatch_info"]
+       total = collections.defaultdict(float)
+       for sample in rec["records"]:
+           total[counter_name[sample["counter_id"]["handle"]]] += sample["value"]
+       kernel = kernel_name[info["kernel_id"]].split("(")[0]
+       values = "".join(f"{total[name]:>16.0f}" for name in wanted)
+       print(f"{info['dispatch_id']:>8}  {kernel:<8}{rec['replay_pass']:>6}{values}")
+
+To print the two counters every pass collected, use:
+
+.. code-block:: bash
+
+   python3 show_passes.py range_out/demo_results.json SQ_WAVES SQ_INSTS_VALU
+
+Here is the layout of the output for the measured phase, without the warmup launches:
+
+.. code-block:: text
+
+   dispatch  kernel    pass        SQ_WAVES   SQ_INSTS_VALU
+        ...  saxpy        0             ...             ...
+        ...  vecAdd       0             ...             ...
+        ...  saxpy        1             ...             ...
+        ...  vecAdd       1             ...             ...
+
+.. note::
+
+   The preceding output shows the layout only. This example has not been run on a GPU, so the page
+   gives no counter values for it.
+
+In the preceding output:
+
+* **Each pass has its own launches.** Unlike kernel replay, the passes of a phase don't share a
+  dispatch ID, because the application's code launched each kernel again. ``replay_pass`` tells
+  the passes apart, and the order of the launches within a pass matches the order in the code.
+* **Pass 0 is the application's own run** of the phase and collects the first ``--pmc`` group.
+  Pass 1 collects the second.
+* **A counter repeated in every group** should agree between passes for the same kernel. Compare
+  it before you trust the counters that differ between groups.
+
+rocprofv3 output files
+======================
+
+One run writes one directory. There is no ``pass_n/`` directory per group. That layout belongs to
+application replay.
+
+JSON
+   Counter records include ``replay_pass`` (0-based). Pass 0 is the application's run and the first
+   ``--pmc`` group. Each execution of a kernel is its own dispatch, so ``dispatch_id`` is not shared
+   across passes.
+
+CSV
+   ``counter_collection.csv`` has no ``Replay_Pass`` column. When each group names different
+   counters, the counter name identifies the group. When the same counter appears in more than one
+   group, use ``--output-format json``.
+
+rocpd
+   The default format. See :ref:`using-rocpd-output-format`.
+
+A phase that is declined still produces pass 0, and the extra groups are absent. ``rocprofv3``
+doesn't write the reason into the counter file. A custom tool reads it from the ``CLOSE`` callback
+(:ref:`using-range-replay`).
+
+Comparing the replay modes
+==========================
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 26 28 26
+
+   * - ``--replay-mode``
+     - What runs again
+     - Memory
+     - Change to the application
+   * - ``application`` (default)
+     - The whole process, once per group
+     - Not copied. Each run is a new process
+     - None
+   * - ``kernel``
+     - One kernel launch
+     - That GPU's device memory, restored between passes
+     - None
+   * - ``range-host``
+     - Your code between the markers
+     - Every GPU's device memory, plus host memory you register
+     - Two lines that mark the phase, and the rules under `Defining a range`_
+
+When to use range replay
+========================
+
+Use range replay when:
+
+* The unit you want to measure is a phase, not one kernel: its kernels read each other's output,
+  or it includes copies, several streams, or host steps.
+* The phase has many kernel launches, so a snapshot per launch would cost more than the kernels.
+* Running the application again is the expensive part, and you can add two lines to its source.
+
+Use :ref:`kernel replay <using-kernel-replay-rocprofv3>` when the unit you care about is one kernel
+launch, or when you can't change the application.
+
+Use application replay when the phase communicates with another process, when the code of the
+phase can't follow the rules under `Defining a range`_, or when you want each group in a new
+process.
+
+Using range replay with MPI
+===========================
+
+Range replay is a per-process feature. Put ``rocprofv3`` inside the launcher, as for any other
+``rocprofv3`` run (:ref:`using-rocprofv3-with-mpi`):
+
+.. code-block:: bash
+
+   srun -n 8 rocprofv3 --pmc SQ_WAVES SQ_INSTS_VALU GRBM_COUNT \
+                       --pmc SQ_WAVES SQ_INSTS_VALU GRBM_GUI_ACTIVE \
+                       --replay-mode range-host --kernel-replay-beta-enabled -- <application_path>
+
+Keep communication with other ranks outside the phase. A rank that jumps back into a send, a
+receive, or a collective waits for a peer that has already moved on. Mark the computation between
+two communication steps. When the phase can't be separated from the communication, use application
+replay, so that every rank runs again.
 
 What memory is restored
 =======================
 
-.. code-block:: text
+Before each pass after the first, range replay restores:
 
-   packet replay, one GPU                    host replay, every GPU
-   host RAM                                  host RAM
-   +----------------------+                  +----------------------+
-   | entry snapshot       |                  | entry snapshot       |
-   | exit snapshot        |                  | registered host bytes|
-   +----------------------+                  +----------------------+
-            |  full copy                              |  full copy
-            v                                         v
-   GPU device memory                         GPU device memory, each GPU
-   hipMalloc / coarse-grained                hipMalloc / coarse-grained
-   __device__ and __constant__               __device__ and __constant__
+* Coarse-grained device allocations, such as buffers from ``hipMalloc``, on every GPU.
+* Module-scope ``__device__`` and ``__constant__`` variables.
+* Host regions registered with ``rocprofiler_range_replay_host_track_memory``.
 
-   not restored, either mode:
-     unified memory, managed memory, hipMallocAsync
-     fine-grained memory, host memory you did not register
-     files, sockets, HIP runtime host state, the clock
+It leaves these as the previous pass wrote them:
 
-Packet replay takes two device snapshots of the one GPU the range bound to. The entry snapshot is
-what each extra pass rewinds to. The exit snapshot is what pass 0 produced, and it is written back
-after the last extra pass so the application continues with its own results.
+* Unified memory, managed memory, and ``hipMallocAsync`` pools.
+* Fine-grained device memory.
+* Host memory you didn't register, files, sockets, the state of random-number generators, and the
+  clock.
 
-Host replay snapshots every GPU, because the phase may touch any of them. It also copies back the
-host regions registered with ``rocprofiler_range_replay_host_track_memory``. The last pass is your
-code as well, so host and device state already match and there is no separate exit restore.
-Register a region while no range is open and it is captured when the next range on that thread
-opens. Register it during pass 0 and it is captured at the call. Registrations during later passes
-are ignored.
+The last pass is your code as well, so there is no restore after it. Register a host region while
+no range is open, and it is captured when the next range on that thread opens. Register it during
+pass 0, and it is captured at the call. Registrations during later passes are ignored.
 
 `HIP memory management <https://rocm.docs.amd.com/projects/HIP/en/latest/how-to/hip_runtime_api/memory_management.html>`_
-describes the allocation kinds above. The snapshot inventory is the one kernel replay uses:
+describes the allocation kinds. The device snapshot is the one kernel replay uses:
 :ref:`kernel-replay-memory-snapshot`.
 
-Output
-======
+When a range is declined
+========================
 
-One run writes one directory. There is no ``pass_n/`` directory; that layout is application replay.
+Range replay declines a phase it can't repeat safely. The phase runs once, the application's
+results are unchanged, and the extra counter groups are not collected. This happens when:
 
-JSON counter records include ``replay_pass``. Pass 0 is the application's run and the first
-``--pmc`` group. Unlike kernel replay, each execution is its own dispatch, so ``dispatch_id`` is
-not shared across passes. ``replay_pass`` is the group.
+* Another thread launches kernels or copies into device memory while the phase is open.
+* GPU work is still running at the begin marker, or at the end of a pass, when the wait for it
+  times out. The wait is 60 seconds by default, and
+  ``ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS`` changes it.
+* The phase leaks a device allocation, or frees a buffer that existed before the phase. Balanced
+  ``hipMalloc`` and ``hipFree`` pairs inside the phase are accepted.
+* A module is unloaded inside the phase.
+* The phase was not opened with ``ROCPROFILER_RANGE_REPLAY_HOST_BEGIN``.
+* The snapshot can't be allocated.
 
-CSV ``counter_collection.csv`` has no ``Replay_Pass`` column. When each group names different
-counters, the counter name is the group. When the same counter appears in more than one group, use
-``--output-format json``.
-
-The default format is ``rocpd``. See :ref:`using-rocpd-output-format`.
-
-A phase that is declined still produces pass 0. The extra groups are absent. ``rocprofv3`` does not
-write the decline reason into the counter file. ``ROCPROFILER_LOG_LEVEL=info`` logs the snapshot and
-restore times for a phase that did replay; the fields are in :ref:`range-replay-performance`. A
-custom tool reads the reason from the ``CLOSE`` callback (:ref:`using-range-replay`).
-
-When packet replay declines the phase
-======================================
-
-Packet replay declines a phase it cannot reproduce, runs pass 0, and skips the extra passes. The
-application's results are unchanged.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 34 66
-
-   * - You will see this when
-     - Status a custom tool reads
-   * - Dispatches on two queues (two HIP streams that did not share a hardware queue)
-     - ``MULTI_QUEUE``
-   * - Dispatches on two GPUs
-     - ``MULTI_AGENT``
-   * - A HIP graph launch inside the phase
-     - ``GRAPH_LAUNCH``
-   * - A copy or memset that writes device memory
-     - ``MEMORY_COPY_IN_RANGE``
-   * - Another thread launches to the same GPU, or copies to it
-     - ``CONCURRENT_DISPATCH``
-   * - ``hipMalloc`` or ``hipFree`` of device memory inside the phase
-     - ``ALLOCATION_CHANGED_IN_RANGE``
-   * - A kernel from a module loaded inside the phase, or a module unloaded
-     - ``CODE_OBJECT_CHANGED_IN_RANGE``
-   * - More than 4096 dispatches
-     - ``PROGRAM_TOO_LARGE``
-   * - No kernel was launched
-     - ``NO_DISPATCH``
-   * - Queue interposition is enabled
-     - ``UNSUPPORTED_QUEUE_PATH``
-
-The first reason wins. :ref:`range-replay-soundness` is why each row is a decline, and the full
-status list.
-
-Host replay accepts several queues, several GPUs, copies and memsets by the phase's own thread,
-HIP graph launches, and balanced ``hipMalloc`` / ``hipFree`` pairs. It still declines another
-thread's launches or copies, GPU work still running when a fence at ``begin`` or at the end of a
-pass times out (``CONCURRENT_DISPATCH``), a device allocation that leaks or frees a buffer that
-existed before the phase, a module unload, a missing jump buffer (``HOST_JMP_NOT_SET``), and a
-snapshot that could not be allocated. A fence times out after 60 seconds by default, and
-``ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS`` changes that; see
-:ref:`range-replay-host-contract`.
-
-Launch every kernel once before the measured phase. HIP loads a module on the first launch of one
-of its kernels, and a library may allocate on first use. Do that work in a warmup step.
-
-Choosing a mode
-===============
-
-Use ``range`` when the phase is kernels on one stream of one GPU, those kernels read and write
-coarse-grained device memory, and you can accept serialized extra passes.
-
-Use ``range-host`` when the phase has several streams, copies, graphs, or host values the kernels
-read, and you can follow :ref:`range-replay-host-contract`.
-
-Use :ref:`kernel replay <using-kernel-replay-rocprofv3>` when the unit you care about is one
-dispatch.
-
-Use application replay when the phase talks to another process, when the kernels wait on the host
-in a way the jump would not replay, or when you want each group in a fresh process.
+:ref:`range-replay-soundness` explains each case and lists the status a custom tool reads.
 
 .. _range-replay-rocprofv3-advanced:
 
-Advanced
-========
+Configuration and overheads
+===========================
+
+This part is reference material: the complete rules for the code in a phase, how the pass count is
+chosen, how to check that the passes match, and what range replay costs.
 
 .. _range-replay-host-contract:
 
@@ -356,8 +521,7 @@ these rules. :ref:`range-replay-host` is the same contract with the SDK calls na
    ``ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS`` milliseconds in total, 60 seconds by default,
    and the phase is then declined with ``CONCURRENT_DISPATCH`` while the application keeps
    running. A lower value, for example ``ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS=1000``,
-   turns a long kernel on another stream or GPU into a quick decline. Only ``range-host`` reads
-   this variable; ``range`` keeps its 60-second wait and stops the application when it runs out.
+   turns a long kernel on another stream or GPU into a quick decline.
 #. No other thread submits GPU work or copies into device memory while the phase is open.
 #. ``hipMalloc`` / ``hipFree`` pairs inside the phase are balanced. ``hipMallocAsync`` caches
    across frees and is not a balanced pair.
@@ -394,11 +558,10 @@ covers what a zero count does and does not prove.
 Cost
 ----
 
-Packet replay pays one snapshot of the phase's GPU per range, plus one restore per extra pass.
-Kernel replay would have paid that once per dispatch. The saving grows with the number of
-dispatches in the phase. A phase of one dispatch is kernel replay plus the recording overhead.
+Kernel replay pays one snapshot per replayed kernel launch. Range replay pays one per phase, so
+the saving grows with the number of launches in the phase.
 
-Host replay pays one snapshot of every GPU, held until the range closes, and one restore of that
+Range replay pays one snapshot of every GPU, held until the range closes, and one restore of that
 snapshot plus a copy of each registered host region per extra pass. The passes themselves run at
 the application's speed.
 
@@ -412,21 +575,42 @@ The tool does not pin clocks and does not flush L1 or L2 between passes. A later
 cache the previous pass filled. Pin a performance level when you compare groups. See
 :ref:`gpu-performance-level`.
 
-Several GPUs and collectives
-----------------------------
+Several GPUs
+------------
 
-Packet replay is one GPU and one queue. Host replay restores every GPU's tracked device memory, and
-the phase's own thread may launch to all of them, as long as no other thread does.
-
-A collective across processes is not replayed safely. One rank jumping back into the collective
-waits for a peer that has moved on. Bracket the compute between the communication, or use
-application replay so every rank runs again.
+Range replay restores every GPU's tracked device memory, and the phase's own thread can launch to
+all of them, as long as no other thread does.
 
 What this command line does not expose
 --------------------------------------
 
 ``rocprofv3`` does not offer an early-exit callback or per-pass context toggles. A tool that needs
 those, or that needs the decline reason in its own log, uses :ref:`using-range-replay`.
+
+Troubleshooting
+===============
+
+Only the first counter group appears in the output
+   The phase ran once. Here are the possible causes:
+
+   * The command used ``--replay-mode range``, which doesn't repeat the phase in this version. Use
+     ``--replay-mode range-host`` and mark the phase with ``ROCPROFILER_RANGE_REPLAY_HOST_BEGIN``.
+   * The phase was declined. See `When a range is declined`_.
+   * Counter collection was paused when the phase opened. See the ``--selected-regions`` section.
+
+``rocprofv3`` rejects the command line
+   Both range modes need ``--kernel-replay-beta-enabled`` and at least one counter group.
+   ``--att``, PC sampling, and ``--spm`` can't be combined with them.
+
+The application crashes or hangs after the first pass
+   Execution jumped back over code that doesn't follow the rules: an object with a destructor that
+   is alive across the end call, a local variable the phase modified, or communication with
+   another process inside the phase. See :ref:`range-replay-host-contract`.
+
+A repeated counter differs between passes
+   The passes didn't start from the same memory. Check for host memory the phase changes but
+   didn't register, and for memory the snapshot doesn't restore. See `What memory is restored`_
+   and the ``ROCPROF_RANGE_REPLAY_VERIFY`` check under `Checking that the passes match`_.
 
 See also
 ========
