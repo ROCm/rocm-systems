@@ -1139,6 +1139,9 @@ ncclResult_t rcclGetAlgoName(int algo, const char** algoName) {
     case rcclAddonAlgos_t::RCCL_HOST_HIER_ALLREDUCE:
       *algoName = "HierAR";
       break;
+    case rcclAddonAlgos_t::RCCL_FP8_WIDEN_REDUCESCATTER:
+      *algoName = "Fp8Wide";
+      break;
     default:
       WARN("Invalid algorithm value: %d", algo);
       return ncclInvalidArgument;
@@ -2900,6 +2903,14 @@ ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataTy
   return ncclSuccess;
 }
 
+// fp8 Sum/Avg ReduceScatter that would run on the fp8 ring is widened to float at or above this many ranks (0
+// disables). 16 is where the ring's fp8 rounding was measured to lose precision (AICOMRCCL-4020); see rcclFp8WidenedReduceScatter in collectives.cc. Read once at init and agreed across ranks
+// (rcclAgreeFp8RsWiden); the selector uses comm->fp8RsWidenMinRanks.
+RCCL_PARAM(Fp8RsWidenMinRanks, "FP8_RS_WIDEN_MIN_RANKS", 16);
+// Upper bound on the persistent float scratch of the widened ReduceScatter, in MiB; larger messages run in column
+// chunks. Agreed across ranks at init like the threshold above (comm->fp8RsWidenScratchMax).
+RCCL_PARAM(Fp8RsWidenScratchMb, "FP8_RS_WIDEN_SCRATCH_MB", 64);
+
 // See the header comment. Consolidates the backend picking formerly inlined in
 // ncclReduceScatter_impl(); the outcome for any given operands is identical.
 ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff, void* recvbuff, size_t recvcount,
@@ -2912,6 +2923,15 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
 
   const size_t typeSize = ncclTypeSize(datatype);
   const size_t totalBytes = (size_t)comm->nRanks * recvcount * typeSize;
+
+  // fp8 widening (rcclFp8WidenedReduceScatter) replaces only the ring fallback below. Outside a group only, since
+  // the widen/narrow kernels must bracket the float collective, and only when every rank is blocking, since a
+  // non-blocking comm can defer the float collective. The threshold and allRanksBlocking are agreed at init, so all
+  // ranks decide alike; ncclGroupDepth is the caller's, so ranks must also agree on grouping, as for the
+  // hierarchical and Direct paths.
+  const bool fp8Widen = (datatype == ncclFloat8e4m3 || datatype == ncclFloat8e5m2) &&
+                        (op == ncclSum || op == ncclAvg) && ncclGroupDepth == 0 && comm->allRanksBlocking &&
+                        recvcount != 0 && comm->fp8RsWidenMinRanks > 0 && comm->nRanks >= comm->fp8RsWidenMinRanks;
 
   if (!rcclNcclAlgoEnvIsSet()) {
     // (1) Symmetric eligibility (sum/avg). Reported last but gates DDA / hierarchical / Direct here.
@@ -3077,6 +3097,12 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
       }
       // symk query failed — fall through to next candidate
     }
+  }
+
+  // Every other backend declined, so this would run the fp8 ring (or PAT). The float collective honors NCCL_ALGO.
+  if (fp8Widen) {
+    decision->algo = RCCL_FP8_WIDEN_REDUCESCATTER;
+    return rcclSelectDone("RS", query, decision);
   }
 
   // (6) Standard ring/pat kernel. Only the query needs algo/proto/channels filled;

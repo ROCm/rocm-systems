@@ -10,6 +10,7 @@
 #include "cudawrap.h"
 #include "common_kernel.h"
 #include <cuda_runtime.h>
+#include <type_traits>
 
 #if defined(__gfx950__)
 #define COLL_UNROLL 1
@@ -78,6 +79,52 @@ __global__ __launch_bounds__(512, 1) void oneRankReduce(void* dst, void* src, vo
     dst = (T*)dst + i0;
     reduceCopy<COLL_UNROLL, 0, RedOp, T, 0, 1, 1, 0, 1, 1, /*PreOpSrcs=*/1>(tid, tn, redOpArg, true, 1, &src, 1, &dst,
                                                                             i1 - i0);
+  }
+}
+
+// fp8 <-> float conversion kernels for the widened fp8 ReduceScatter (collectives.cc). They reuse
+// the stand-in types above so the gfx942 code object finds its kernels (see OneRankEltType).
+template <typename Elt>
+__global__ __launch_bounds__(512, 1) void fp8WidenKernel(float* dst, const void* src, size_t rowStride, size_t chunk,
+                                                         size_t n) {
+  using T = typename OneRankEltType<Elt>::Type;
+  const T* in = (const T*)src;
+  for (size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (size_t)gridDim.x * blockDim.x) {
+    size_t r = i / chunk;
+    size_t c = i - r * chunk;
+    dst[i] = float(in[r * rowStride + c]);
+  }
+}
+
+// float -> fp8 without saturation, as the fp8 ring converts its partials (cvt_pk_fp8_f32 with clamping off): an
+// overflow comes back as NaN (or infinity for OCP e5m2), so amax tracking and loss scaling still see it. The HIP fp8
+// types saturate by default, so they convert through __hip_cvt_float_to_fp8 with __HIP_NOSAT. The software fp8 types
+// used where HIP has none (rccl_float8.h) are converted by their constructor, as the ring on those archs does.
+template <typename T, typename = void>
+struct Fp8HipInterpretation {
+  static constexpr bool kHip = false;
+};
+template <typename T>
+struct Fp8HipInterpretation<T, std::void_t<decltype(T::__default_interpret)>> {
+  static constexpr bool kHip = true;
+};
+
+template <typename T>
+__device__ __forceinline__ void fp8StoreNoSat(T* out, float v) {
+  static_assert(sizeof(T) == sizeof(__hip_fp8_storage_t), "fp8 types are one byte");
+  if constexpr (Fp8HipInterpretation<T>::kHip) {
+    *reinterpret_cast<__hip_fp8_storage_t*>(out) = __hip_cvt_float_to_fp8(v, __HIP_NOSAT, T::__default_interpret);
+  } else {
+    *out = T(v);
+  }
+}
+
+template <typename Elt>
+__global__ __launch_bounds__(512, 1) void fp8NarrowKernel(void* dst, const float* src, size_t n) {
+  using T = typename OneRankEltType<Elt>::Type;
+  T* out = (T*)dst;
+  for (size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (size_t)gridDim.x * blockDim.x) {
+    fp8StoreNoSat(out + i, src[i]);
   }
 }
 } // namespace
@@ -226,4 +273,57 @@ ncclResult_t ncclProfilerProbeGpuClock(unsigned long long* devOut, cudaStream_t 
     return ncclUnhandledCudaError;
   }
   return ncclSuccess;
+}
+
+// ---------------------------------------------------------------------------
+// fp8 widen / narrow launchers (widened fp8 ReduceScatter).
+// ---------------------------------------------------------------------------
+static dim3 rcclFp8CastGrid(size_t n) {
+  return dim3((unsigned)std::min<size_t>(divUp(n, 512), 4096), 1, 1);
+}
+
+ncclResult_t rcclLaunchFp8Widen(float* dst, void const* src, size_t rowStride, size_t nRows, size_t chunk,
+                                ncclDataType_t type, cudaStream_t stream) {
+#if defined(RCCL_FLOAT8)
+  size_t n = nRows * chunk;
+  if (n == 0) return ncclSuccess;
+  void const* kernel;
+  switch (type) {
+  case ncclFloat8e4m3:
+    kernel = (void const*)&fp8WidenKernel<OneRankFloat8e4m3>;
+    break;
+  case ncclFloat8e5m2:
+    kernel = (void const*)&fp8WidenKernel<OneRankFloat8e5m2>;
+    break;
+  default:
+    return ncclInvalidArgument;
+  }
+  void* args[5] = {&dst, &src, &rowStride, &chunk, &n};
+  CUDACHECK(cudaLaunchKernel(kernel, rcclFp8CastGrid(n), dim3(512, 1, 1), args, 0, stream));
+  return ncclSuccess;
+#else
+  return ncclInvalidArgument;
+#endif
+}
+
+ncclResult_t rcclLaunchFp8Narrow(void* dst, float const* src, size_t n, ncclDataType_t type, cudaStream_t stream) {
+#if defined(RCCL_FLOAT8)
+  if (n == 0) return ncclSuccess;
+  void const* kernel;
+  switch (type) {
+  case ncclFloat8e4m3:
+    kernel = (void const*)&fp8NarrowKernel<OneRankFloat8e4m3>;
+    break;
+  case ncclFloat8e5m2:
+    kernel = (void const*)&fp8NarrowKernel<OneRankFloat8e5m2>;
+    break;
+  default:
+    return ncclInvalidArgument;
+  }
+  void* args[3] = {&dst, &src, &n};
+  CUDACHECK(cudaLaunchKernel(kernel, rcclFp8CastGrid(n), dim3(512, 1, 1), args, 0, stream));
+  return ncclSuccess;
+#else
+  return ncclInvalidArgument;
+#endif
 }

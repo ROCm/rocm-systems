@@ -564,6 +564,14 @@ static ncclResult_t commFree(ncclComm_t comm) {
     comm->tempBuff = nullptr;
   }
 
+  // fp8 widened ReduceScatter scratch, current and outgrown (see rcclFp8RsWidenScratch).
+  for (int b = 0; b < comm->fp8RsWidenNScratch; b++) {
+    NCCLCHECK(ncclCudaFree(comm->fp8RsWidenScratch[b], comm->memManager));
+    comm->fp8RsWidenScratch[b] = nullptr;
+  }
+  comm->fp8RsWidenNScratch = 0;
+  comm->fp8RsWidenScratchBytes = 0;
+
   // Free hierarchical AG/RS resources
   if (comm->hierarchicalTempBuffer) {
     NCCLCHECK(ncclCudaFree(comm->hierarchicalTempBuffer, comm->memManager));
@@ -2112,6 +2120,8 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     int ceReducePerChunk;
     int ceReduceNumStagingSlots;
     bool blocking;
+    int64_t fp8RsWidenMinRanks;
+    int64_t fp8RsWidenScratchMb;
     bool pivotA2AEnabled;
     bool ll128Enabled;
     char hostname[128];
@@ -2730,6 +2740,8 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
         ceRsEnabled, (int)rcclParamCeReducePerChunk(), rcclParamCeReducePerChunkSlots());
   }
   allGather3Data[rank].blocking = comm->config.blocking;
+  allGather3Data[rank].fp8RsWidenMinRanks = rcclParamFp8RsWidenMinRanks();
+  allGather3Data[rank].fp8RsWidenScratchMb = rcclParamFp8RsWidenScratchMb();
   (void)getHostName(allGather3Data[rank].hostname, sizeof(allGather3Data[rank].hostname), '\0');
   allGather3Data[rank].p2pnChannelsPerPeer = comm->p2pnChannelsPerPeer;
   allGather3Data[rank].p2pMaxPeers = comm->p2pMaxPeers;
@@ -2779,6 +2791,22 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
       ret = ncclInvalidUsage;
       goto fail;
     }
+  }
+  if (!rcclAgreeFp8RsWiden(
+        nranks, [&](int r) { return allGather3Data[r].fp8RsWidenMinRanks; },
+        [&](int r) { return allGather3Data[r].fp8RsWidenScratchMb; }, &comm->fp8RsWidenMinRanks,
+        &comm->fp8RsWidenScratchMax)) {
+    WARN("RCCL_FP8_RS_WIDEN_MIN_RANKS / RCCL_FP8_RS_WIDEN_SCRATCH_MB differ between ranks; every rank uses min ranks "
+         "%" PRId64 " and scratch %zu MiB. Set them the same on every rank.",
+         comm->fp8RsWidenMinRanks, comm->fp8RsWidenScratchMax >> 20);
+  }
+  if (comm->fp8RsWidenMinRanks > 0) {
+    INFO(NCCL_INIT,
+         "fp8 ReduceScatter widening: from %" PRId64 " ranks (this comm has %d, so %s), scratch up to %zu MiB",
+         comm->fp8RsWidenMinRanks, nranks, nranks >= comm->fp8RsWidenMinRanks ? "on" : "off",
+         comm->fp8RsWidenScratchMax >> 20);
+  } else {
+    INFO(NCCL_INIT, "fp8 ReduceScatter widening: off");
   }
 
   // The hierarchical kernels pair blocks across ranks by index and chunk, so ranks that size their grid,
@@ -3824,6 +3852,24 @@ ncclResult_t rcclReserveHierarchicalTempBuffer(struct ncclComm* comm) {
   const size_t size = rcclHierarchicalTempBufferSize(comm->nNodes, rcclParamHierarchicalAllGather() == 1,
                                                      rcclParamHierarchicalReduceScatter() == 1);
   return ncclCudaMalloc(&comm->hierarchicalTempBuffer, size, comm->memManager);
+}
+
+ncclResult_t rcclFp8RsWidenScratch(struct ncclComm* comm, size_t bytes, float** scratch) {
+  if (comm->fp8RsWidenScratchBytes < bytes) {
+    // Doubling from 1 MiB up to the 1 TiB cap needs at most 21 buffers, so this only guards a future policy change.
+    if (comm->fp8RsWidenNScratch == RCCL_FP8_RS_WIDEN_MAX_SCRATCH_BUFS) {
+      WARN("fp8 widened ReduceScatter: scratch grew %d times; set RCCL_FP8_RS_WIDEN_MIN_RANKS=0 to use the fp8 ring",
+           RCCL_FP8_RS_WIDEN_MAX_SCRATCH_BUFS);
+      return ncclInternalError;
+    }
+    const size_t size = rcclFp8RsWidenScratchSize(comm->fp8RsWidenScratchBytes, bytes, comm->fp8RsWidenScratchMax);
+    char* buf = nullptr;
+    NCCLCHECK(ncclCudaMalloc(&buf, size, comm->memManager));
+    comm->fp8RsWidenScratch[comm->fp8RsWidenNScratch++] = buf;
+    comm->fp8RsWidenScratchBytes = size;
+  }
+  *scratch = static_cast<float*>(comm->fp8RsWidenScratch[comm->fp8RsWidenNScratch - 1]);
+  return ncclSuccess;
 }
 
 ncclResult_t rcclEnsureHierarchicalComms(struct ncclComm* comm) {

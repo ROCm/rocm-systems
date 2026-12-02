@@ -324,6 +324,11 @@ void rcclSetCeAllReduceFastPath(struct ncclComm* comm) { g_rcclSetCeAllReduceFas
 
 int64_t g_rcclParamDdaEnable = 1;  // rccl_wrap.cc:98 RCCL_PARAM default
 int64_t rcclParamDdaEnable() { return g_rcclParamDdaEnable; }
+// rccl_wrap.cc RCCL_PARAM defaults; init.cc reads both to agree them across ranks.
+int64_t g_rcclParamFp8RsWidenMinRanks = 16;
+int64_t rcclParamFp8RsWidenMinRanks() { return g_rcclParamFp8RsWidenMinRanks; }
+int64_t g_rcclParamFp8RsWidenScratchMb = 64;
+int64_t rcclParamFp8RsWidenScratchMb() { return g_rcclParamFp8RsWidenScratchMb; }
 int64_t g_rcclParamDdaLL = 1;                     // RCCL_PARAM(DdaLL) default
 int64_t rcclParamDdaLL() { return g_rcclParamDdaLL; }
 int64_t g_rcclParamDdaLL128 = kDdaThresholdUnset;  // RCCL_PARAM(DdaLL128) default
@@ -436,6 +441,8 @@ void ResetRcclWrapFakes() {
   g_rcclUseReduceScatterDirect = DefaultUseReduceScatterDirect;
   g_rcclSetCeAllReduceFastPath = DefaultSetCeAllReduceFastPath;
   g_rcclParamDdaEnable = 1;
+  g_rcclParamFp8RsWidenMinRanks = 16;
+  g_rcclParamFp8RsWidenScratchMb = 64;
   g_rcclNetRegSegmentCount = DefaultNetRegSegmentCount;
   g_rcclNetGraphRegSegmentCount = DefaultNetRegSegmentCount;
   g_rcclNetRegCommitCalls = 0;
