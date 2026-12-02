@@ -2511,6 +2511,9 @@ TEST_F(NetIbMPITest, MultiRecvGPUShuffled) {
 
                 HIP_TEST_CHECK_GTEST_FAIL(hipMalloc(&gpuBufs[slot], recvSizesArg[slot]));
                 HIP_TEST_CHECK_GTEST_FAIL(hipMemset(gpuBufs[slot], 0xCC, recvSizesArg[slot]));
+                // hipMemset is asynchronous to the host; a fill landing after the RDMA
+                // write would overwrite the received data.
+                HIP_TEST_CHECK_GTEST_FAIL(hipStreamSynchronize(nullptr));
 
                 ASSERT_EQ(RegisterMemory(recvComm, gpuBufs[slot], recvSizesArg[slot],
                                          NCCL_PTR_CUDA, &mhs[slot]),
