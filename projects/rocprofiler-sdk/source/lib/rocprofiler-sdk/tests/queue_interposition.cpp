@@ -505,6 +505,45 @@ TEST(queue_interposition, hw_drain_checks_the_window_across_ring_wrap)
         wait_queue_hw_drained_locked(state, 9, deadline_in(std::chrono::milliseconds{20})));
 }
 
+// Finalization must not stop the stream under a kernel that outlives the close
+// budget (AIPROFSDK-1317): the budget only marks where the drain starts logging.
+TEST(queue_interposition, teardown_hw_drain_waits_past_soft_deadline_for_retirement)
+{
+    auto             dummy_queue = hsa_queue_t{};
+    auto             state       = std::make_shared<QueueState>();
+    alignas(64) char ring[64 * 64];
+    memset(ring, 0, sizeof(ring));
+    uint64_t real_rdid = 0;
+
+    state->ring_buf        = ring;
+    state->ring_size       = 64;
+    state->ring_mask       = 63;
+    state->real_rdid       = &real_rdid;
+    state->next_submit_pos = 2;
+    state->rdid_valid      = true;
+
+    get_pkt(ring, 0, 63)->header = k_retired_header;
+    get_pkt(ring, 1, 63)->header = k_dispatch_header;
+    get_queue_registry().wlock([&](auto& registry) { registry[&dummy_queue] = state; });
+
+    auto  retired  = std::atomic<bool>{false};
+    auto* last_hdr = &get_pkt(ring, 1, 63)->header;
+    auto  retire   = std::async(std::launch::async, [&retired, last_hdr]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds{300});
+        retired.store(true);
+        __atomic_store_n(last_hdr, k_retired_header, __ATOMIC_RELEASE);
+    });
+    auto  cleanup  = common::scope_destructor{[&]() {
+        retire.wait();
+        get_queue_registry().wlock([&](auto& registry) { registry.erase(&dummy_queue); });
+    }};
+
+    drain_all_queues_hw(deadline_in(std::chrono::milliseconds{20}));
+    EXPECT_TRUE(retired.load());
+    EXPECT_EQ(__atomic_load_n(last_hdr, __ATOMIC_ACQUIRE) & 0xFFu,
+              static_cast<unsigned>(HSA_PACKET_TYPE_INVALID));
+}
+
 TEST(queue_interposition, doorbell_out_of_order_does_not_hang)
 {
     auto             state = std::make_shared<QueueState>();

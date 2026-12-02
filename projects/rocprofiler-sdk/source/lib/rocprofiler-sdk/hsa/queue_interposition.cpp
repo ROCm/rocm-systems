@@ -1750,15 +1750,15 @@ drain_all_queues_hw(uint64_t deadline_ns)
         const uint64_t _P = close_admission_and_snapshot_locked(*_state);
         if(wait_queue_hw_drained_locked(*_state, _P, deadline_ns)) continue;
 
-        // The shared budget ran out with packets still in flight on this queue. Not
-        // a loss by itself -- drain_for_teardown() reports any dispatch it strands --
-        // but it is where teardown spent the close budget.
+        // The deadline is only a diagnostic threshold: tearing the stream down under a
+        // live kernel strands it and can fault the CP, so keep waiting until it retires.
         ROCP_INFO << fmt::format(
-            "KFD dispatch-log: teardown HW drain of hsa_queue_t{{.id={}}} reached its deadline "
-            "before packets up to {} retired (read index {})",
+            "KFD dispatch-log: teardown HW drain of hsa_queue_t{{.id={}}} passed its soft "
+            "deadline before packets up to {} retired (read index {}); waiting for retirement",
             _state->hsa_queue ? _state->hsa_queue->id : 0,
             _P,
             __atomic_load_n(_state->real_rdid, __ATOMIC_ACQUIRE));
+        wait_queue_hw_drained_locked(*_state, _P, std::numeric_limits<uint64_t>::max());
     }
 }
 
