@@ -358,6 +358,7 @@ struct RegisterModifiers {
   const Operand *packed_store_data = nullptr; // Only the low half of the final word is stored.
   bool exec_all_if_nonzero = false;
   bool exec_whole_quads = false;
+  MfmaBroadcast mfma;
 
   /// VADDR operand enabling coordinate tracking.
   const Operand *image_address = nullptr;

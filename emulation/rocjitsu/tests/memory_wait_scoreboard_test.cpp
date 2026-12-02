@@ -6560,7 +6560,7 @@ void check_mfma_broadcast_loads(rocjitsu::IsaFamily arch, uint8_t cbsz, uint8_t 
   }
 }
 
-TEST(MemoryWaitExecutionTest, MfmaChecksTheEmulatedASourceLanes) {
+TEST(MemoryWaitExecutionTest, Gfx908MfmaChecksFullWaveAGrouping) {
   // gfx908 retains full-wave grouping for A.
   check_mfma_broadcast_loads(rocjitsu::IsaFamily::Cdna1, 2, 1, 4, {0xffff0000, 0xffff});
 }
@@ -6578,7 +6578,7 @@ TEST(MemoryWaitExecutionTest, Gfx950MfmaOversizedF32GroupsReadFirstSixteenALanes
                              cdna4::kVMfmaF3216x16x14bF32Vop3pMfma);
 }
 
-TEST(MemoryWaitExecutionTest, Gfx950SingleBatchI8ReadsBothFullOperands) {
+TEST(MemoryWaitExecutionTest, Gfx950SingleBatchI8MfmaReadsBothFullOperands) {
   check_mfma_broadcast_loads(rocjitsu::IsaFamily::Cdna4, 2, 1, 4, {~uint64_t{0}, ~uint64_t{0}},
                              cdna4::kVMfmaI3216x16x64I8Vop3pMfma);
 }

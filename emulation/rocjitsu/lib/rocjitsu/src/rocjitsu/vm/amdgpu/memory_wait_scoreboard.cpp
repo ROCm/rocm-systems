@@ -1549,9 +1549,9 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
     }
     if (matrix && !write && reg->cls == RegClass::VGPR) {
       if (op == inst.src_operand(0)) {
-        accessed_lanes &= mfma_a_lane_mask(inst.amdgpu_mfma_broadcast());
+        accessed_lanes &= mfma_a_lane_mask(modifiers.mfma);
       } else if (op == inst.src_operand(1)) {
-        accessed_lanes &= mfma_b_lane_mask(inst.amdgpu_mfma_broadcast().blgp);
+        accessed_lanes &= mfma_b_lane_mask(modifiers.mfma.blgp);
       }
     }
     // Interpolation coefficients are quad broadcasts, including inactive lanes.
