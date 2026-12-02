@@ -1495,6 +1495,30 @@
         }
       ]
     },
+    "symmetric_work_boundaries": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 8,
+      "num_nodes": 1,
+      "num_gpus": 8,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_SYM_CTAS": "4"
+      },
+      "tests": [
+        {
+          "name": "SymmetricKernelCorruptionTest.GroupedAllGather_ChannelBoundaries",
+          "description": "Check grouped AllGather data across exact and partial channel boundaries.",
+          "test_filter": "SymmetricKernelCorruptionTest.GroupedAllGather_ChannelBoundaries"
+        },
+        {
+          "name": "SymmetricKernelCorruptionTest.GroupedReduceScatter_ChannelBoundaries",
+          "description": "Check grouped ReduceScatter data across exact and partial channel boundaries.",
+          "test_filter": "SymmetricKernelCorruptionTest.GroupedReduceScatter_ChannelBoundaries"
+        }
+      ]
+    },
     "unit_tests_standard": {
       "is_gtest": true,
       "binary": "rccl-UnitTests",
@@ -4421,6 +4445,12 @@
       "name": "Unit Tests - Fixtures (Debug)",
       "description": "Non-MPI unit tests accessing internal symbols (Debug only)",
       "config": "unit_tests_fixtures_debug",
+      "enabled": true
+    },
+    {
+      "name": "Symmetric Work Boundaries",
+      "description": "Grouped symmetric collectives on one gfx950 node with eight ranks, one MPI launch per case.",
+      "config": "symmetric_work_boundaries",
       "enabled": true
     },
     {

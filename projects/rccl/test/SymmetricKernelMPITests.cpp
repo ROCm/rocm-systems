@@ -26,18 +26,21 @@
 #include "MPIHelpers.hpp"
 #include "MPITestBase.hpp"
 #include "SymmetricBufferHelpers.hpp"
+#include "SymmetricKernelLog.hpp"
 #include "TestChecks.hpp"
 #include "nccl_device.h"
 #include "rccl/rccl.h"
 #include "rccl_common.h"  // rcclSymKGetInfo, rcclAddonAlgos_t
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <initializer_list>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -236,6 +239,135 @@ protected:
                           << " got=" << static_cast<int>(actVal);
         }
         ASSERT_MPI_TRUE(ok);
+    }
+
+    void runGroupedChannelBoundaryTest(ncclFunc_t func)
+    {
+        SKIP_UNLESS_MPI_PREREQS(8, 8, false, 1, 1);
+
+        // RCCL caches this setting, so the runner sets it before starting each process.
+        const std::string noCtas = mpiCoordinatedSkipReason(
+            MPIHelpers::getEnvParam<int>("NCCL_SYM_CTAS", 0) != 4,
+            "Run this case in its own MPI process with NCCL_SYM_CTAS=4");
+        if(!noCtas.empty())
+        {
+            GTEST_SKIP() << noCtas;
+        }
+
+        const bool  allGather = func == ncclFuncAllGather;
+        const char* funcName  = allGather ? "AllGather" : "ReduceScatter";
+        const char* kernel    = allGather ? "AllGather_ST" : "ReduceScatter_LD";
+        MPIHelpers::MpiEnvUnsetGuard algoGuard("NCCL_ALGO");
+        MPIHelpers::MpiEnvUnsetGuard protoGuard("NCCL_PROTO");
+        MPIHelpers::MpiEnvGuard kernelGuard("NCCL_SYM_KERNEL", kernel);
+        MPIHelpers::MpiEnvGuard debugGuard("NCCL_DEBUG", "INFO");
+        MPIHelpers::MpiEnvGuard subsysGuard("NCCL_DEBUG_SUBSYS", "TUNING");
+        const int rank = MPIEnvironment::world_rank;
+        MPIHelpers::TestLogAssertionContext logs(MPIHelpers::makeNcclDebugFileAssertionOptions(rank));
+        ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
+
+        constexpr int    nRanks       = 8;
+        constexpr size_t elemsPerCell = 1024 / sizeof(float);
+        // Four channels split 13,440 cells at exact and partial task boundaries.
+        const std::array<size_t, 2> cellCounts[] = {{6720, 6720}, {2240, 11200}, {11200, 2240}};
+        auto value = [](int peer, size_t op, size_t index) {
+            return static_cast<float>(1 + peer * 512 + op * 128 + index % 251);
+        };
+
+        for(const auto& cells : cellCounts)
+        {
+            const std::array<size_t, 2> counts = {cells[0] * elemsPerCell, cells[1] * elemsPerCell};
+            std::array<SymBuf, 2> sendBufs;
+            std::array<SymBuf, 2> recvBufs;
+            for(size_t op = 0; op < counts.size(); ++op)
+            {
+                const size_t sendCount = counts[op] * (allGather ? 1 : nRanks);
+                const size_t recvCount = counts[op] * (allGather ? nRanks : 1);
+                const std::string noSym = allocSymBufsSkipReason(
+                    {{sendCount * sizeof(float), &sendBufs[op]}, {recvCount * sizeof(float), &recvBufs[op]}});
+                if(!noSym.empty())
+                {
+                    GTEST_SKIP() << noSym;
+                }
+                ASSERT_MPI_EQ(hipSuccess,
+                              initializeBufferWithPattern<float>(sendBufs[op].ptr, sendCount,
+                                  [rank, op, &value](size_t i) { return value(rank, op, i); }));
+                ASSERT_MPI_EQ(hipSuccess, zeroInitializeBuffer<float>(recvBufs[op].ptr, recvCount));
+            }
+
+            const size_t logStart = rank == 0 ? logs.readNcclDebugLog().size() : 0;
+            ASSERT_MPI_EQ(ncclSuccess, ncclGroupStart());
+            std::array<ncclResult_t, 2> results;
+            for(size_t op = 0; op < counts.size(); ++op)
+            {
+                results[op] = allGather
+                    ? ncclAllGather(sendBufs[op].ptr, recvBufs[op].ptr, counts[op], ncclFloat,
+                                    getActiveCommunicator(), getActiveStream())
+                    : ncclReduceScatter(sendBufs[op].ptr, recvBufs[op].ptr, counts[op], ncclFloat, ncclSum,
+                                        getActiveCommunicator(), getActiveStream());
+            }
+            // Close the group before checking individual calls so no assertion leaves it open.
+            const ncclResult_t groupResult = ncclGroupEnd();
+            ASSERT_MPI_EQ(ncclSuccess, groupResult);
+            for(ncclResult_t result : results)
+            {
+                ASSERT_MPI_EQ(ncclSuccess, result);
+            }
+            ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+
+            bool dispatched = true;
+            if(rank == 0)
+            {
+                const std::string output = logs.readNcclDebugLog().substr(logStart);
+                std::istringstream lines(output);
+                std::string line;
+                int launches = 0;
+                while(std::getline(lines, line))
+                {
+                    const std::string selected = RcclUnitTesting::SymmetricKernelOnLine(line, funcName);
+                    if(!selected.empty())
+                    {
+                        ++launches;
+                        dispatched = dispatched && selected == kernel
+                            && RcclUnitTesting::TokenAfter(line, "nchannels ") == "4"
+                            && RcclUnitTesting::TokenAfter(line, "nWorks ") == "2";
+                    }
+                }
+                dispatched = dispatched && launches == 1;
+                if(!dispatched)
+                {
+                    ADD_FAILURE() << "Expected one " << kernel << " launch with four channels and two works:\n"
+                                  << output;
+                }
+            }
+            ASSERT_MPI_TRUE(dispatched);
+
+            for(size_t op = 0; op < counts.size(); ++op)
+            {
+                const size_t count = counts[op];
+                const size_t recvCount = count * (allGather ? nRanks : 1);
+                size_t errIdx{};
+                float expVal{}, actVal{};
+                const bool ok = verifyBufferData<float>(
+                    recvBufs[op].ptr, recvCount,
+                    [=](size_t i) {
+                        if(allGather)
+                        {
+                            return value(static_cast<int>(i / count), op, i % count);
+                        }
+                        return nRanks * value(0, op, rank * count + i)
+                               + 512.0f * nRanks * (nRanks - 1) / 2;
+                    },
+                    0, 0, &errIdx, &expVal, &actVal);
+                if(!ok)
+                {
+                    ADD_FAILURE() << funcName << " cells=" << cells[0] << "," << cells[1]
+                                  << " op=" << op << " index=" << errIdx
+                                  << " expected=" << expVal << " got=" << actVal;
+                }
+                ASSERT_MPI_TRUE(ok);
+            }
+        }
     }
 
     ncclResult_t allocSymBuf(size_t bytes, SymBuf& sb)
@@ -541,6 +673,16 @@ TEST_F(SymmetricKernelCorruptionTest, GroupedReduceScatter_VaryingSizes)
             << " index=" << errIdx
             << " expected=" << expVal << " got=" << actVal;
     }
+}
+
+TEST_F(SymmetricKernelCorruptionTest, GroupedAllGather_ChannelBoundaries)
+{
+    runGroupedChannelBoundaryTest(ncclFuncAllGather);
+}
+
+TEST_F(SymmetricKernelCorruptionTest, GroupedReduceScatter_ChannelBoundaries)
+{
+    runGroupedChannelBoundaryTest(ncclFuncReduceScatter);
 }
 
 // Mixed AllGather + ReduceScatter in a single group — exercises cross-collective
