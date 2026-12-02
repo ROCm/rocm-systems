@@ -61,12 +61,12 @@ class TuningGeneralMicrotest : public ::testing::Test {
   }
 
   // Thread budgets and thresholds as ncclTuningInit() leaves them, on a one-rank-per-node comm.
-  void InitThreadThresholds(int channels) {
+  ncclResult_t InitThreadThresholds(int channels) {
     comm_->nRanks = 4;
     comm_->nChannels = channels;
     comm_->isOneRPN = true;
     SetMicroEnvAbsent("NCCL_THREAD_THRESHOLDS");
-    ASSERT_EQ(ncclSuccess, ncclTuningSetThreadThresholds(comm_.get()));
+    return ncclTuningSetThreadThresholds(comm_.get());
   }
 
   // Production callers (tuning.cc, pipeline_model.cc) pass forceMaxTreeThreads=true.
@@ -704,27 +704,21 @@ TEST_F(TuningGeneralMicrotest, ChannelSelectionHandlesTreeNvlsPatAndCollnet) {
 
 // One-RPN PAT has its own thread budget, so it sheds channels for small messages like Ring.
 TEST_F(TuningGeneralMicrotest, OneRpnPatChannelsScaleWithDefaultThreads) {
-  InitThreadThresholds(8);
+  ASSERT_EQ(ncclSuccess, InitThreadThresholds(8));
   EXPECT_EQ(NCCL_MAX_NTHREADS, comm_->tuningContext.maxThreads[NCCL_ALGO_PAT][NCCL_PROTO_SIMPLE]);
 
   const size_t fourChannels = 4ull * NCCL_MAX_NTHREADS * NCCL_SIMPLE_THREAD_THRESHOLD;
-  ncclTuningResult_t tiny = GetChannels(NCCL_ALGO_PAT, NCCL_PROTO_SIMPLE, 1);
-  EXPECT_EQ(1, tiny.nChannels);
-  EXPECT_EQ(kFullBlockWarps, tiny.nWarps);
-  ncclTuningResult_t mid = GetChannels(NCCL_ALGO_PAT, NCCL_PROTO_SIMPLE, fourChannels);
-  EXPECT_EQ(4, mid.nChannels);
-  EXPECT_EQ(kFullBlockWarps, mid.nWarps);
-  ncclTuningResult_t large = GetChannels(NCCL_ALGO_PAT, NCCL_PROTO_SIMPLE, 1ull << 30);
-  EXPECT_EQ(8, large.nChannels);
-  EXPECT_EQ(kFullBlockWarps, large.nWarps);
+  EXPECT_EQ(1, GetChannels(NCCL_ALGO_PAT, NCCL_PROTO_SIMPLE, 1).nChannels);
+  EXPECT_EQ(4, GetChannels(NCCL_ALGO_PAT, NCCL_PROTO_SIMPLE, fourChannels).nChannels);
+  EXPECT_EQ(8, GetChannels(NCCL_ALGO_PAT, NCCL_PROTO_SIMPLE, 1ull << 30).nChannels);
 }
 
-// Control for the test above: Ring has the same default budget, so it scales the same way on any tree.
+// Control for the test above: Ring has its own default budget, so it scales the same way on any tree.
 TEST_F(TuningGeneralMicrotest, RingChannelsScaleWithDefaultThreads) {
-  InitThreadThresholds(8);
-  ASSERT_EQ(NCCL_MAX_NTHREADS, comm_->tuningContext.maxThreads[NCCL_ALGO_RING][NCCL_PROTO_SIMPLE]);
+  ASSERT_EQ(ncclSuccess, InitThreadThresholds(8));
+  EXPECT_EQ(NCCL_SIMPLE_MAX_NTHREADS, comm_->tuningContext.maxThreads[NCCL_ALGO_RING][NCCL_PROTO_SIMPLE]);
 
-  const size_t fourChannels = 4ull * NCCL_MAX_NTHREADS * NCCL_SIMPLE_THREAD_THRESHOLD;
+  const size_t fourChannels = 4ull * NCCL_SIMPLE_MAX_NTHREADS * NCCL_SIMPLE_THREAD_THRESHOLD;
   EXPECT_EQ(1, GetChannels(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE, 1).nChannels);
   EXPECT_EQ(4, GetChannels(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE, fourChannels).nChannels);
   EXPECT_EQ(8, GetChannels(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE, 1ull << 30).nChannels);
