@@ -1678,7 +1678,16 @@ class StaticCommands:
                     info_filter.append("driver")
                 if hasattr(args, "numa") and getattr(args, "numa"):
                     info_filter.append("numa")
-                if len(info_filter) == 0 or len(info_filter) == 4:
+                # --ampp and --power-stabilization are GPU-only and have no
+                # NIC equivalent, so an empty info_filter here does not mean
+                # "no filter was requested" -- don't fall through to the
+                # dump-everything branch below in that case.
+                gpu_only_flag_requested = (hasattr(args, "ampp") and getattr(args, "ampp")) or (
+                    hasattr(args, "power_stabilization") and getattr(args, "power_stabilization")
+                )
+                if len(info_filter) == 0 and gpu_only_flag_requested:
+                    pass
+                elif len(info_filter) == 0 or len(info_filter) == 4:
                     static_dict.update(nic_info)
                 else:
                     nic_info_filtered = {}
@@ -1796,7 +1805,14 @@ class StaticCommands:
         if self._static_nics(args, multiple_devices, nic):
             return True  # we do not want to print cpu or gpu if user only wanted nic
 
-        if (hasattr(args, "cpu") and args.cpu) or (hasattr(args, "gpu") and args.gpu):
+        if (
+            (hasattr(args, "cpu") and args.cpu)
+            or (hasattr(args, "gpu") and args.gpu)
+            or (hasattr(args, "ampp") and args.ampp)
+            or (hasattr(args, "power_stabilization") and args.power_stabilization)
+        ):
+            # --ampp and --power-stabilization are GPU-only with no NIC
+            # equivalent, same reason as cpu/gpu above.
             args.nic = None  # we do not want to output nic at the end if user wants only cpu or gpu
 
         # Check if a CPU argument has been set
