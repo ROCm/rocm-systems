@@ -46,8 +46,11 @@ def git(
     return p.stdout
 
 
-def find_summary(repo: str, run_id: str, artifact_id: str = "") -> tuple[dict | None, bytes | None]:
-    """(summary, patch) of this run's agent artifact (newest attempt) or of a given artifact id."""
+def find_summary(
+    repo: str, run_id: str, artifact_id: str = "", attempt: str = ""
+) -> tuple[dict | None, bytes | None]:
+    """(summary, patch) of this run's agent artifact (newest attempt, or only the given attempt)
+    or of a given artifact id."""
     if not artifact_id:
         arts = plan.gh_json(f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100").get(
             "artifacts", []
@@ -57,6 +60,7 @@ def find_summary(repo: str, run_id: str, artifact_id: str = "") -> tuple[dict | 
             (int(pattern.match(a["name"]).group(1)), a)
             for a in arts
             if pattern.match(a.get("name", ""))
+            and (not attempt or pattern.match(a["name"]).group(1) == attempt)
         ]
         if not found:
             return None, None

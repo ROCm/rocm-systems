@@ -895,9 +895,9 @@ def test_publish_of_another_branchs_run_writes_only_its_run_summary(tmp_path, mo
         "decisions": [],
         "generated": "2026-12-01T00:00:00Z",
     }
-    issues = []
+    issues, calls = [], []
     monkeypatch.setattr(publish, "base_is_ancestor", lambda *a: True)
-    monkeypatch.setattr(publish, "find_summary", lambda *a: (summary, None))
+    monkeypatch.setattr(publish, "find_summary", lambda *a: calls.append(a) or (summary, None))
     monkeypatch.setattr(publish, "upsert_issue", lambda *a: issues.append(a) or 5)
     step = tmp_path / "step.md"
     for k, v in {
@@ -923,6 +923,12 @@ def test_publish_of_another_branchs_run_writes_only_its_run_summary(tmp_path, mo
         assert cli.cmd_publish(args) == 1  # gates_failed: the run is red
         assert len(issues) == written, ref
         assert "x: not one of the files" in step.read_text(), ref
+    # An agent job that did not succeed in this attempt: only this attempt's artifact is read.
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    for result, attempt in (("failure", "2"), ("", "2"), ("success", "")):
+        monkeypatch.setenv("AGENT_RESULT", result)
+        cli.cmd_publish(args)
+        assert calls[-1] == (REPO, "9", "", attempt), result
 
 
 def test_check_summary_refuses_a_malformed_base_or_decision_list():
@@ -934,3 +940,16 @@ def test_check_summary_refuses_a_malformed_base_or_decision_list():
         cli.check_summary(dict(good, base_sha="HEAD"), plan_data, False)
     with pytest.raises(c.StepError, match="not a list"):
         cli.check_summary(dict(good, decisions={"a": 1}), plan_data, False)
+
+
+def test_find_summary_reads_only_this_attempt_when_asked(monkeypatch):
+    arts = [
+        {"name": "rdc-dme-sync-77-1-0123456789abcdef", "id": 11, "size_in_bytes": 10},
+        {"name": "rdc-dme-sync-77-2-nopatch", "id": 12, "size_in_bytes": 10},
+    ]
+    monkeypatch.setattr(plan, "gh_json", lambda path: {"artifacts": arts})
+    monkeypatch.setattr(plan, "gh_bytes", lambda path: path.split("/")[-2].encode())
+    monkeypatch.setattr(plan, "read_artifact", lambda data: {"summary.json": b'{"id": %s}' % data})
+    assert publish.find_summary(REPO, "77")[0] == {"id": 12}
+    assert publish.find_summary(REPO, "77", attempt="1")[0] == {"id": 11}
+    assert publish.find_summary(REPO, "77", attempt="3") == (None, None)
