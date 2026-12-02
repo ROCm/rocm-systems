@@ -21,6 +21,7 @@ import pytest
 CPU_SMOKE_TESTS = (
     "tests/test_rocm_extensions.py",
     "tests/test_comm_properties_facade.py",
+    "tests/test_nvls_host_mode_config.py",
     "tests/test_bindings_version.py",
 )
 
