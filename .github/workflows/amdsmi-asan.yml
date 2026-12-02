@@ -232,7 +232,10 @@ jobs:
       # change it), so they share the host GPU lock with other readers and wait only
       # for a job that does change it. The lock is held until the release step, so
       # the CLI steps below, which run even after a failed test suite, stay inside it.
+      # They also require the lock, so a job that could not get it fails instead of
+      # running them without it.
       - name: Acquire host GPU lock
+        id: gpu-lock
         timeout-minutes: 65
         run: sh .github/scripts/gpu-state-lock.sh acquire shared 3600
 
@@ -255,7 +258,7 @@ jobs:
       # sees overflows of ctypes buffers. The interpreter leaks, so no LSan
       # here; the "Check amd-smi CLI for leaks" step covers leaks.
       - name: Run amd-smi CLI under ASAN
-        if: ${{ !cancelled() && matrix.sanitizer == 'address' && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.sanitizer == 'address' && steps.install.outcome == 'success' && steps.gpu-lock.outcome == 'success' }}
         run: |
           set -euo pipefail
           mkdir -p "$RESULTS_DIR/cli"
@@ -290,7 +293,7 @@ jobs:
       # preload, so ASAN loads with the library and sees only its C++
       # allocations. Run the CLI that way, so such a leak fails here too.
       - name: Check amd-smi CLI for leaks
-        if: ${{ !cancelled() && matrix.sanitizer == 'address' && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.sanitizer == 'address' && steps.install.outcome == 'success' && steps.gpu-lock.outcome == 'success' }}
         run: |
           set -euo pipefail
           mkdir -p "$RESULTS_DIR/cli-leaks"

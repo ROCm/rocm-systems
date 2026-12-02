@@ -179,8 +179,11 @@ jobs:
 
       # The command and test steps change GPU settings, and several runners share one
       # GPU, so they take the host GPU lock exclusively. Everything before this step
-      # (build, install, upload) and after the release runs in parallel.
+      # (build, install, upload) and after the release runs in parallel. The steps
+      # below also require the lock, so a job that could not get it fails here instead
+      # of running them without it.
       - name: Acquire host GPU lock
+        id: gpu-lock
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 65
         run: sh .github/scripts/gpu-state-lock.sh acquire exclusive 3600
@@ -188,7 +191,7 @@ jobs:
       # The command and test steps run whenever the install succeeded, so a failure
       # in one does not hide the results of the other.
       - name: AMDSMI Command Tests
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.gpu-lock.outcome == 'success' }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/test-results-${{ matrix.os }}
@@ -237,7 +240,7 @@ jobs:
           path: /tmp/test-results-${{ matrix.os }}
 
       - name: Run AMDSMI, Python, and Example Tests
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.gpu-lock.outcome == 'success' }}
         run: |
           set -euo pipefail
           RESULTS_DIR=/tmp/test-results-${{ matrix.os }}
