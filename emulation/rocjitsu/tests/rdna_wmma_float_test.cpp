@@ -5,7 +5,12 @@
 #include "fixtures/float_dot/rdna_f16_samples.h"
 #include "fixtures/float_dot/rdna_f8_samples.h"
 #include "rdna_matrix_test_util.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "util/data_types.h"
+#include <bit>
+#include <random>
 using namespace rocjitsu;
 using namespace rocjitsu::matrix_test;
 
@@ -76,4 +81,91 @@ TEST(RdnaWmmaFloat, PackedHalvesAndAccumulator) {
   check(rocjitsu::IsaFamily::Rdna4, 32, {0xcc414018u, 0x1c421100u}, 0x000000f0u,
         uniform_input({0xbf803f80u, 0x40404000u, 0xbf000000u, 0x13579bdfu, 0xeeddc988u}),
         {{0, 0xc1080000u}, {255, 0xc1080000u}});
+}
+
+TEST(RdnaWmmaFloat, Rdna4DenseLayoutsMatchScalarProduct) {
+  enum class Format { F32, F16, Bf16, Fp8, Bf8 };
+  const auto encode = [](Format format, int value) -> uint32_t {
+    switch (format) {
+    case Format::F32:
+      return std::bit_cast<uint32_t>(static_cast<float>(value));
+    case Format::F16:
+      return util::f32_to_f16(static_cast<float>(value));
+    case Format::Bf16:
+      return util::f32_to_bf16_rne(static_cast<float>(value));
+    case Format::Fp8: {
+      constexpr uint8_t values[]{0xc4, 0xc0, 0xb8, 0, 0x38, 0x40, 0x44};
+      return values[value + 3];
+    }
+    case Format::Bf8: {
+      constexpr uint8_t values[]{0xc2, 0xc0, 0xbc, 0, 0x3c, 0x40, 0x42};
+      return values[value + 3];
+    }
+    }
+    return 0;
+  };
+  struct Case {
+    uint16_t opcode;
+    Format a, b, acc;
+  };
+  using enum Format;
+  using namespace rocjitsu::rdna4;
+  constexpr Case cases[] = {
+      {kVWmmaF3216x16x16F16Vop3p, F16, F16, F32},
+      {kVWmmaF3216x16x16Bf16Vop3p, Bf16, Bf16, F32},
+      {kVWmmaF1616x16x16F16Vop3p, F16, F16, F16},
+      {kVWmmaBf1616x16x16Bf16Vop3p, Bf16, Bf16, Bf16},
+      {kVWmmaF3216x16x16Fp8Fp8Vop3p, Fp8, Fp8, F32},
+      {kVWmmaF3216x16x16Fp8Bf8Vop3p, Fp8, Bf8, F32},
+      {kVWmmaF3216x16x16Bf8Fp8Vop3p, Bf8, Fp8, F32},
+      {kVWmmaF3216x16x16Bf8Bf8Vop3p, Bf8, Bf8, F32},
+  };
+  std::array<std::array<int, 16>, 16> a{}, b{}, c{};
+  // Keep the CTS input ranges. Every product and sum is exactly representable.
+  std::mt19937 random;
+  for (auto &row : a)
+    for (auto &value : row)
+      value = static_cast<int>(random() % 7) - 3;
+  for (auto &row : b)
+    for (auto &value : row)
+      value = static_cast<int>(random() % 5) - 2;
+  for (auto &row : c)
+    for (auto &value : row)
+      value = static_cast<int>(random() % 9) - 4;
+
+  for (const auto &[opcode, a_format, b_format, acc_format] : cases) {
+    for (uint32_t width : {32, 64}) {
+      const uint32_t slots = 256 / width;
+      const uint32_t factor_bits = a_format == Fp8 || a_format == Bf8 ? 8 : 16;
+      const uint32_t acc_bits = acc_format == F32 ? 32 : 16;
+      const uint32_t words_per_lane = slots * acc_bits / 32;
+      Registers input{};
+      std::array<Sample, 256> expected{};
+      for (uint32_t lane = 0; lane < width; ++lane) {
+        const uint32_t coord = lane % 16;
+        for (uint32_t slot = 0; slot < slots; ++slot) {
+          const uint32_t k =
+              width == 32 ? (slot & 3) + 4 * (lane / 16) + 8 * (slot / 4) : slot + 4 * (lane / 16);
+          const uint32_t factor_bit = slot * factor_bits;
+          input[factor_bit / 32][lane] |= encode(a_format, a[coord][k]) << (factor_bit % 32);
+          input[8 + factor_bit / 32][lane] |= encode(b_format, b[k][coord]) << (factor_bit % 32);
+          const uint32_t row = slot + 8 * ((lane >> 4) & 1) + 4 * (lane >> 5);
+          const uint32_t acc_bit = slot * acc_bits;
+          const uint32_t word = (acc_bit / 32) * width + lane;
+          input[16 + acc_bit / 32][lane] |= encode(acc_format, c[row][coord]) << (acc_bit % 32);
+          int sum = c[row][coord];
+          for (uint32_t i = 0; i < 16; ++i)
+            sum += a[row][i] * b[i][coord];
+          expected[word].word = word;
+          expected[word].bits |= encode(acc_format, sum) << (acc_bit % 32);
+        }
+      }
+      const auto words = build_vop3p(
+          opcode,
+          {.vdst = 24, .opsel_hi_2 = 1, .src0 = 256, .src1 = 264, .src2 = 272, .opsel_hi = 3});
+      check(IsaFamily::Rdna4, width, {words[0], words[1]}, 0xf0, input,
+            std::span<const Sample>(expected).first(words_per_lane * width),
+            words_per_lane * width);
+    }
+  }
 }
