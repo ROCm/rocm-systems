@@ -163,8 +163,7 @@ For host replay this is provided by `peer_sync_cb`, a collective the tool implem
 `MPI_Allreduce` with `MPI_BAND` is enough) and the SDK calls at the end of every pass on every
 process. The ranks AND their "eligible" and "continue" flags, and all of them restore and re-run, or
 all of them stop at the same boundary, before any rank has rewound its memory. See
-[Host range replay](range_replay_host.md#multi-process-jobs-mpi). Packet replay is not supported
-across processes.
+[Host range replay](range_replay_host.md#multi-process-jobs-mpi).
 
 Host-side and network state is the harder limit. Intra-node collectives over xGMI are
 peer-to-peer device writes, which the snapshot covers. Inter-node collectives involve a host proxy

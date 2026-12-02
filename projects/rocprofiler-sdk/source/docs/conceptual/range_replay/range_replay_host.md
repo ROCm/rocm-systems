@@ -210,7 +210,7 @@ Within a node, peer-to-peer device writes land in each rank's own allocations, s
 cover them. Inter-node transfers involve NIC and proxy state that no device snapshot rewinds; bracket
 the compute phases around communication for those jobs. Buffers shared between processes (IPC
 handles, peer-mapped allocations) are not rewound consistently and should not be used inside a range.
-The callback must not submit GPU work. Packet replay is not supported across processes.
+The callback must not submit GPU work.
 
 ## Interaction with services
 
