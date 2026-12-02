@@ -131,6 +131,18 @@ TEST_F(PluginLoaderTest, RequiredNamedPluginReportsFailedName) {
   EXPECT_EQ(diagnostic.message(), "required plugin 'missing' failed to load");
 }
 
+TEST_F(PluginLoaderTest, RequiredPluginNameValidationSeesEmbeddedNulls) {
+  util::StringDiagnostic diagnostic;
+  util::FailureOr<std::shared_ptr<rocjitsu::ExecutionPluginGroup>> group =
+      rocjitsu::PluginLoader::configure_plugin_group(
+          R"({"required_plugins":["good\u0000suffix"],"plugins":{"good":{}}})",
+          PLUGIN_LOADER_FIXTURE_DIR, diagnostic.emitter());
+
+  EXPECT_TRUE(group.failed());
+  EXPECT_NE(diagnostic.message().find("invalid required plugin name"), std::string::npos);
+  EXPECT_EQ(trace().find("good:create\n"), std::string::npos);
+}
+
 TEST_F(PluginLoaderTest, RequiredPluginsRejectsObject) {
   util::StringDiagnostic diagnostic;
   util::FailureOr<std::shared_ptr<rocjitsu::ExecutionPluginGroup>> group =

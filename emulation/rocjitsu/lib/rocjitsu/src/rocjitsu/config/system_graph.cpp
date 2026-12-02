@@ -33,27 +33,7 @@ util::FailureOr<std::string> required_name(const flatbuffers::String *name, std:
 
 using LocalFabricAdjacency = std::vector<std::vector<size_t>>;
 constexpr size_t kNoEndpoint = std::numeric_limits<size_t>::max();
-
-util::Result validate_system_manifest_json(std::string_view json, const std::string &schema_text,
-                                           util::DiagnosticEmitter emit_error) {
-  auto manifest = json_top_level_field(json, "system", emit_error);
-  if (manifest.failed())
-    return util::Result::failure();
-  if (manifest.value().empty())
-    return util::Result::success();
-
-  flatbuffers::IDLOptions options;
-  options.force_defaults = true;
-  flatbuffers::Parser parser(options);
-  parser.opts.skip_unexpected_fields_in_json = false;
-  if (!parser.Parse(schema_text.c_str()))
-    return emit_error.emit() << "Failed to parse schema: " << parser.error_;
-  if (!parser.SetRootType("rocjitsu.fb.SystemManifestDef"))
-    return emit_error.emit() << "Failed to select system manifest schema root";
-  if (!parser.Parse(manifest.value().c_str()))
-    return emit_error.emit() << "Failed to parse JSON config: " << parser.error_;
-  return util::Result::success();
-}
+constexpr uint32_t kMaxLegacyGpuReplicas = 128;
 
 std::pair<size_t, size_t> edge_key(size_t a, size_t b) { return std::minmax(a, b); }
 
@@ -113,6 +93,14 @@ util::FailureOr<SystemGraph> legacy_graph(const fb::SimulationConfig *config,
   const auto *gpu = config->vm() ? config->vm()->gpu() : nullptr;
   const bool has_device = gpu && gpu->device();
   const uint32_t count = has_device ? std::max(1u, gpu->num_gpus()) : 1u;
+  if (!has_device && gpu && gpu->num_gpus() > 1) {
+    return emit_error.emit()
+           << "legacy vm.gpu.num_gpus replication requires vm.gpu.device identity";
+  }
+  if (has_device && count > kMaxLegacyGpuReplicas) {
+    return emit_error.emit() << "legacy vm.gpu.num_gpus supports at most " << kMaxLegacyGpuReplicas
+                             << " GPU replicas";
+  }
   auto base = kfd_device_from_fb(has_device ? gpu->device() : nullptr, "vm.gpu.device", emit_error);
   if (base.failed()) {
     return util::Result::failure();
@@ -535,6 +523,17 @@ util::FailureOr<SystemGraph> system_graph_from_fb(const fb::SimulationConfig *co
   return config->system() ? manifest_graph(config, emit_error) : legacy_graph(config, emit_error);
 }
 
+util::Result validate_system_config_json(std::string_view json, const std::string &schema_text,
+                                         util::DiagnosticEmitter emit_error) {
+  auto strict_json = json_without_top_level_fields(json, kPluginOwnedTopLevelFields, emit_error);
+  if (strict_json.failed()) {
+    return util::Result::failure();
+  }
+  return with_parsed_simulation_config_json(
+      strict_json.value(), schema_text, emit_error,
+      [](const fb::SimulationConfig *) { return util::Result::success(); }, false);
+}
+
 util::FailureOr<SystemGraph> load_system_graph(const std::string &json_path,
                                                const std::string &schema_text,
                                                util::DiagnosticEmitter emit_error) {
@@ -558,9 +557,10 @@ util::FailureOr<SystemGraph> load_system_graph_from_string(const std::string &js
   if (graph.failed() || !has_manifest) {
     return graph;
   }
-  // Preserve the legacy loader's forward-compatible top-level behavior,
-  // but reject misspelled fields within an explicit system manifest.
-  if (validate_system_manifest_json(json, schema_text, emit_error).failed())
+  // Preserve the legacy loader's forward-compatible top-level behavior, but an
+  // explicit manifest opts the full config into strict typo rejection. Plugin
+  // fields remain plugin-owned and are validated when plugins are loaded.
+  if (validate_system_config_json(json, schema_text, emit_error).failed())
     return util::Result::failure();
   return graph;
 }

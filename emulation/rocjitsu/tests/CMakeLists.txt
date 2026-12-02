@@ -368,6 +368,14 @@ add_test(
         ${_rj_cli_failure_script}
 )
 add_test(
+    NAME RocjitsuGpusPerNodeRejectsUnsupportedReplicaCount
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--profile;mi350x;--gpus-per-node;129;--thread-budget-table"
+        "-DTEST_REGEX=supports at most 128 GPU replicas" -P
+        ${_rj_cli_failure_script}
+)
+add_test(
     NAME RocjitsuGpusPerNodeRejectsSystemMismatch
     COMMAND
         ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
@@ -422,19 +430,19 @@ if(ROCJITSU_ENABLE_INTERPOSER)
             ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/fabric_node_projection.json
             --node tray0 --plugin race -- /usr/bin/true
     )
-endif()
-add_test(
-    NAME RocjitsuPluginRepeatedValuesReachLaunchConfig
-    COMMAND
-        ${CMAKE_COMMAND} -E env
-        ROCJITSU_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuPluginRepeatedValuesReachLaunchConfig
-        $<TARGET_FILE:rocjitsu_bin> --profile mi350x --plugin race --plugin
-        instruction-mix -- /bin/sh -c
-        [=[config="$(sed -n '1p' "$ROCJITSU_INVOCATION_DIR/config_path")" &&
+    add_test(
+        NAME RocjitsuPluginRepeatedValuesReachLaunchConfig
+        COMMAND
+            ${CMAKE_COMMAND} -E env
+            ROCJITSU_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuPluginRepeatedValuesReachLaunchConfig
+            $<TARGET_FILE:rocjitsu_bin> --profile mi350x --plugin race --plugin
+            instruction-mix -- /bin/sh -c
+            [=[config="$(sed -n '1p' "$ROCJITSU_INVOCATION_DIR/config_path")" &&
 grep -Fq '"race": {}' "$config" &&
 grep -Fq '"instruction-mix": {}' "$config" &&
 grep -Fq '"required_plugins": ["race", "instruction-mix"]' "$config"]=]
-)
+    )
+endif()
 
 # Keep profile coverage after the complete CPU-budget group so each CLI feature's
 # success and rejection cases stay together.
@@ -856,6 +864,24 @@ set_tests_properties(
 set(_rj_dbt_visibility_config
     "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/dbt_visibility_guest.json"
 )
+file(
+    READ "${PROJECT_SOURCE_DIR}/tests/fixtures/dbt_visibility_host.json"
+    _rj_dbt_self_contained_host
+)
+string(
+    REGEX REPLACE
+    "^\\{"
+    "{\n  \"dbt_guest\": {\n    \"enabled\": true,\n    \"guest_isa\": \"gfx950\",\n    \"host_isa\": \"gfx950\",\n    \"host_gpu_id\": 0,\n    \"execution_backend\": \"simulator\"\n  },"
+    _rj_dbt_self_contained_config
+    "${_rj_dbt_self_contained_host}"
+)
+set(_rj_dbt_self_contained_config_path
+    "${CMAKE_CURRENT_BINARY_DIR}/dbt_self_contained_2gpu.json"
+)
+file(
+    WRITE "${_rj_dbt_self_contained_config_path}"
+    "${_rj_dbt_self_contained_config}"
+)
 add_test(
     NAME RocjitsuLaunchDbtVisibilityOverride
     COMMAND
@@ -907,8 +933,17 @@ add_test(
         "-DTEST_REGEX=--plugin cannot be combined with a dbt_guest simulator_config"
         -P ${_rj_cli_failure_script}
 )
+add_test(
+    NAME RocjitsuDbtSelfContainedRejectsMultiGpuPlugin
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ENVIRONMENT=ROCJITSU_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuDbtSelfContainedRejectsMultiGpuPlugin"
+        "-DTEST_ARGS=--config;${_rj_dbt_self_contained_config_path};--plugin;race;--;/usr/bin/true"
+        "-DTEST_REGEX=--plugin currently supports only one selected GPU; selected node has 2 GPUs"
+        -P ${_rj_cli_failure_script}
+)
 set(_rj_dbt_hardware_config
-    "${CMAKE_SOURCE_DIR}/configs/guest_gfx950_on_gfx1201.json"
+    "${PROJECT_SOURCE_DIR}/configs/guest_gfx950_on_gfx1201.json"
 )
 add_test(
     NAME RocjitsuDbtHardwareRejectsExecMode
@@ -5754,14 +5789,17 @@ if(RJ_ENABLE_HIP_TESTS)
                 rocjitsu_plugin_instruction-mix_so
             )
         endif()
-        add_test(
-            NAME RocjitsuPluginRepeatedMissingHipLaunch
-            COMMAND
-                ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
-                "-DTEST_ARGS=--config;${RJ_HIP_TEST_CONFIG};--plugin;missing;--plugin;instruction-mix;--;${CMAKE_CURRENT_BINARY_DIR}/hip_vector_add_test;--gtest_filter=HipVectorAddTest.CorrectResult"
-                "-DTEST_REGEX=required plugin 'missing' failed to load" -P
-                ${_rj_cli_failure_script}
-        )
+        if(ROCJITSU_ENABLE_INTERPOSER)
+            add_test(
+                NAME RocjitsuPluginRepeatedMissingHipLaunch
+                COMMAND
+                    ${CMAKE_COMMAND}
+                    "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+                    "-DTEST_ARGS=--config;${RJ_HIP_TEST_CONFIG};--plugin;missing;--plugin;instruction-mix;--;${CMAKE_CURRENT_BINARY_DIR}/hip_vector_add_test;--gtest_filter=HipVectorAddTest.CorrectResult"
+                    "-DTEST_REGEX=required plugin 'missing' failed to load" -P
+                    ${_rj_cli_failure_script}
+            )
+        endif()
         if(RJ_HIP_TEST_ARCH MATCHES "^(gfx942|gfx950)$")
             rj_add_hip_test(
                 hip_instruction_failure_test

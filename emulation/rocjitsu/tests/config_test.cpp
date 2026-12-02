@@ -18,6 +18,7 @@
 #include "rocjitsu/config/config_loader.h"
 #include "rocjitsu/config/dbt_guest_config.h"
 #include "rocjitsu/config/effective_config.h"
+#include "rocjitsu/config/json_fields.h"
 #include "rocjitsu/config/pci_device_config.h"
 #include "rocjitsu/config/system_graph.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna3/isa.h"
@@ -3379,6 +3380,15 @@ TEST(ConfigLoaderTest, RoundTripsRuntimeConfigHandoff) {
   EXPECT_EQ(*parsed->resolved_gpu_id, "28851");
 }
 
+TEST(EffectiveConfigTest, TopLevelFieldRemovalAcceptsEmptyObject) {
+  util::StringDiagnostic diagnostic;
+  auto stripped = config::json_without_top_level_fields("{}", config::kPluginOwnedTopLevelFields,
+                                                        diagnostic.emitter());
+
+  ASSERT_TRUE(stripped.succeeded()) << diagnostic.message();
+  EXPECT_EQ(stripped.value(), "{}");
+}
+
 TEST(EffectiveConfigTest, ReplacesTheBudgetAndLeavesEveryOtherFieldAsWritten) {
   const std::string json = R"({
   "max_ticks": 4,
@@ -3533,11 +3543,24 @@ TEST(EffectiveConfigTest, LaunchPluginsPreserveSystemManifestValidation) {
   overrides.plugins = {"race"};
   auto rewritten = config::json_with_launch_overrides(selected.value(), overrides);
   ASSERT_TRUE(rewritten.succeeded());
+  rewritten.value().insert(rewritten.value().find('{') + 1, R"("sinks": {"types": ["stderr"]},)");
 
   util::StringDiagnostic diagnostic;
   auto graph = config::load_system_graph_from_string(rewritten.value(), rocjitsu::kEmbeddedSchema,
                                                      diagnostic.emitter());
   EXPECT_TRUE(graph.succeeded()) << diagnostic.message();
+}
+
+TEST(EffectiveConfigTest, SystemManifestRejectsTopLevelTypos) {
+  std::string fixture_json;
+  ASSERT_TRUE(system_graph_thread_test_config(fixture_json));
+  fixture_json.insert(fixture_json.find('{') + 1, R"("wait_cheking": "off",)");
+
+  util::StringDiagnostic diagnostic;
+  auto graph = config::load_system_graph_from_string(fixture_json, rocjitsu::kEmbeddedSchema,
+                                                     diagnostic.emitter());
+  EXPECT_TRUE(graph.failed());
+  EXPECT_THAT(diagnostic.message(), testing::HasSubstr("Failed to parse JSON config"));
 }
 
 TEST(EffectiveConfigTest, GpusPerNodeUsesConfiguredLocalNode) {
@@ -3557,6 +3580,34 @@ TEST(EffectiveConfigTest, GpusPerNodeUsesConfiguredLocalNode) {
       config::json_with_launch_overrides(selected.value(), overrides, diagnostic.emitter());
   EXPECT_TRUE(mismatch.failed());
   EXPECT_THAT(diagnostic.message(), testing::HasSubstr("selected system node has 2 GPUs"));
+}
+
+TEST(EffectiveConfigTest, GpusPerNodeRejectsLegacyConfigWithoutDeviceIdentity) {
+  config::LaunchOverrides overrides;
+  overrides.gpus_per_node = 2;
+  util::StringDiagnostic diagnostic;
+  auto rewritten = config::json_with_launch_overrides(R"({"vm":{"arch":"cdna3","gpu":{}}})",
+                                                      overrides, diagnostic.emitter());
+  EXPECT_TRUE(rewritten.failed());
+  EXPECT_THAT(diagnostic.message(), testing::HasSubstr("simulation config vm.gpu has no device"));
+}
+
+TEST(SystemGraphTest, RejectsUnsupportedLegacyGpuReplication) {
+  util::StringDiagnostic missing_device_diagnostic;
+  auto missing_device = config::load_system_graph_from_string(
+      R"({"vm":{"arch":"cdna3","gpu":{"num_gpus":2}}})", rocjitsu::kEmbeddedSchema,
+      missing_device_diagnostic.emitter());
+  EXPECT_TRUE(missing_device.failed());
+  EXPECT_THAT(missing_device_diagnostic.message(),
+              testing::HasSubstr("replication requires vm.gpu.device identity"));
+
+  util::StringDiagnostic too_many_diagnostic;
+  auto too_many = config::load_system_graph_from_string(
+      R"({"vm":{"arch":"cdna3","gpu":{"num_gpus":129,"device":{"gpu_id":1,"unique_id":1}}}})",
+      rocjitsu::kEmbeddedSchema, too_many_diagnostic.emitter());
+  EXPECT_TRUE(too_many.failed());
+  EXPECT_THAT(too_many_diagnostic.message(),
+              testing::HasSubstr("supports at most 128 GPU replicas"));
 }
 
 TEST(ConfigLoaderTest, WaitCheckingOverridesEveryCuAndGpu) {
@@ -4058,6 +4109,7 @@ TEST(ConfigLoaderTest, AllowsPluginFieldsDuringStrictDbtValidation) {
         "plugins": {"race": {}},
         "require_all_plugins": true,
         "required_plugins": ["race"],
+        "sinks": {"types": ["stderr"]},
         "dbt_guest": {
           "enabled": false,
           "execution_backend": "hardware"
@@ -4069,9 +4121,20 @@ TEST(ConfigLoaderTest, AllowsPluginFieldsDuringStrictDbtValidation) {
   EXPECT_TRUE(loaded.succeeded()) << diagnostic.message();
 }
 
-TEST(ConfigLoaderTest, AllowsEscapedPluginFieldsDuringStrictDbtValidation) {
+TEST(ConfigLoaderTest, RejectsMalformedJsonWhileIgnoringPluginFields) {
   test::ScopedTempFile file;
   ASSERT_TRUE(write_temp_config(file, R"({
+        "plugins": {"race": {}
+      )"));
+
+  util::StringDiagnostic diagnostic;
+  auto loaded = config::load_dbt_guest_config_from_file(file.path(), diagnostic.emitter());
+  EXPECT_TRUE(loaded.failed());
+}
+
+TEST(ConfigLoaderTest, AllowsEscapedPluginFieldsDuringStrictDbtValidation) {
+  const std::array<std::string, 2> configs{
+      R"({
         "plugin\u0073": {"race": {}},
         "require_all_plugin\u0073": true,
         "required_plugin\u0073": ["race"],
@@ -4079,11 +4142,25 @@ TEST(ConfigLoaderTest, AllowsEscapedPluginFieldsDuringStrictDbtValidation) {
           "enabled": false,
           "execution_backend": "hardware"
         }
-      })"));
+      })",
+      std::string("\xef\xbb\xbf") + R"({
+        "plugin\x73": {"race": {}},
+        "require_all_plugin\x73": true,
+        "required_plugin\x73": ["race"],
+        "dbt_guest": {
+          "enabled": false,
+          "execution_backend": "hardware"
+        }
+      })"};
+  for (const std::string &config_json : configs) {
+    SCOPED_TRACE(config_json);
+    test::ScopedTempFile file;
+    ASSERT_TRUE(write_temp_config(file, config_json));
 
-  util::StringDiagnostic diagnostic;
-  auto loaded = config::load_dbt_guest_config_from_file(file.path(), diagnostic.emitter());
-  EXPECT_TRUE(loaded.succeeded()) << diagnostic.message();
+    util::StringDiagnostic diagnostic;
+    auto loaded = config::load_dbt_guest_config_from_file(file.path(), diagnostic.emitter());
+    EXPECT_TRUE(loaded.succeeded()) << diagnostic.message();
+  }
 }
 
 TEST(ConfigLoaderTest, StillRejectsMisspelledDbtFieldsWithPluginFieldsPresent) {

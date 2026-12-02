@@ -1436,7 +1436,7 @@ int main(int argc, char *argv[]) {
   if (!write_config_for_this_launch())
     return 1;
 
-  if (!dbt_guest_mode && !overrides.plugins.empty() && !abs_config.empty()) {
+  if (!overrides.plugins.empty() && !abs_config.empty()) {
     rocjitsu::FailureOr<uint32_t> selected_gpu_count =
         selected_gpu_count_from_config(abs_config, launch_config_diagnostic.emitter());
     if (selected_gpu_count.failed()) {

@@ -147,6 +147,17 @@ FailureOr<std::string> json_with_gpu_count(std::string_view json, uint32_t count
   if (!is_json_object(gpu.value()))
     return emit_error.emit()
            << "cannot apply gpus_per_node: simulation config vm.gpu must be an object";
+  if (count > 1) {
+    FailureOr<std::string> device = json_top_level_field(gpu.value(), "device", emit_error);
+    if (device.failed())
+      return Result::failure();
+    if (device.value().empty())
+      return emit_error.emit()
+             << "cannot apply gpus_per_node: simulation config vm.gpu has no device";
+    if (!is_json_object(device.value()))
+      return emit_error.emit()
+             << "cannot apply gpus_per_node: simulation config vm.gpu.device must be an object";
+  }
 
   FailureOr<std::string> rewritten_gpu =
       set_top_level_field(gpu.value(), "num_gpus", std::to_string(count), emit_error);

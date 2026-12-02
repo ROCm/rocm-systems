@@ -113,7 +113,7 @@ parse_required_plugins(const flexbuffers::Reference &root, util::DiagnosticEmitt
   for (size_t i = 0; i < plugins.size(); ++i) {
     if (!plugins[i].IsString())
       return emit_error.emit() << "top-level 'required_plugins' entries must be strings";
-    std::string name = plugins[i].AsString().c_str();
+    std::string name = plugins[i].AsString().str();
     if (!is_valid_plugin_name(name))
       return emit_error.emit() << "invalid required plugin name '" << name << "'";
     names.push_back(std::move(name));

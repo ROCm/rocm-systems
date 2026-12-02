@@ -1789,7 +1789,7 @@ auto with_config_json(const std::string &json, const std::string &schema_text,
           return decltype(callback(config))(util::Result::failure());
         }
         if (config->system() &&
-            load_system_graph_from_string(json, schema_text, emit_error).failed()) {
+            validate_system_config_json(json, schema_text, emit_error).failed()) {
           return decltype(callback(config))(util::Result::failure());
         }
         return callback(config);
