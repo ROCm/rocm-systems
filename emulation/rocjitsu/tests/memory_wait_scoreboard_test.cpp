@@ -6485,7 +6485,8 @@ TEST(MemoryWaitFootprintTest, MfmaBroadcastChecksOnlySelectedSourceLanes) {
 
 void check_mfma_broadcast_loads(rocjitsu::IsaFamily arch, uint8_t cbsz, uint8_t abid, uint8_t blgp,
                                 const std::array<uint64_t, 2> &checked_lanes,
-                                uint16_t opcode = cdna4::kVMfmaF324x4x116bF32Vop3pMfma) {
+                                uint16_t opcode = cdna4::kVMfmaF324x4x116bF32Vop3pMfma,
+                                uint8_t a_load_register = 0) {
   GpuMemory memory("mfma_wait_memory");
   L2Cache l2("mfma_wait_l2");
   ComputeUnitCore::Config config{};
@@ -6517,7 +6518,7 @@ void check_mfma_broadcast_loads(rocjitsu::IsaFamily arch, uint8_t cbsz, uint8_t 
   std::vector<MemoryWaitScoreboard::Hazard> hazards;
 
   for (unsigned source = 0; source < 2; ++source) {
-    const uint8_t reg = source == 0 ? 0 : 16;
+    const uint8_t reg = source == 0 ? a_load_register : 16;
     SCOPED_TRACE(static_cast<unsigned>(reg));
     const auto load_words = cdna4::build_flat(cdna4::kFlatLoadDwordFlat,
                                               {.seg = 2, .addr = 4, .saddr = 127, .vdst = reg});
@@ -6563,6 +6564,14 @@ void check_mfma_broadcast_loads(rocjitsu::IsaFamily arch, uint8_t cbsz, uint8_t 
 TEST(MemoryWaitExecutionTest, Gfx908MfmaChecksFullWaveAGrouping) {
   // gfx908 retains full-wave grouping for A.
   check_mfma_broadcast_loads(rocjitsu::IsaFamily::Cdna1, 2, 1, 4, {0xffff0000, 0xffff});
+}
+
+TEST(MemoryWaitExecutionTest, Gfx908PackedF16MfmaChecksSecondARegister) {
+  constexpr auto opcode = cdna1::kVMfmaF324x4x4f16Vop3pMfma;
+  check_mfma_broadcast_loads(rocjitsu::IsaFamily::Cdna1, 2, 1, 0, {0xffff0000, ~uint64_t{0}},
+                             opcode, 1);
+  check_mfma_broadcast_loads(rocjitsu::IsaFamily::Cdna1, 0, 0, 0, {~uint64_t{0}, ~uint64_t{0}},
+                             opcode, 1);
 }
 
 TEST(MemoryWaitExecutionTest, BatchedMfmaUsesAdjacentABlocksOnCdna2ThroughCdna4) {
