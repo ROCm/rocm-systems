@@ -616,6 +616,10 @@ void MemObjMap::UpdateAccess(amd::Device* peerDev) {
   // hsa_amd_agents_allow_access was not called because there was no peer
   std::shared_lock lock(AllocatedLock_);
   for (auto it : MemObjMap_) {
+    // Access to virtual-memory ranges is set only by hipMemSetAccess, as on CUDA.
+    if (it.second->getMemFlags() & CL_MEM_VA_RANGE_AMD) {
+      continue;
+    }
     const std::vector<Device*>& devices = it.second->getContext().devices();
     if (devices.size() == 1 && devices[0] == peerDev) {
       device::Memory* devMem = it.second->getDeviceMemory(*devices[0]);
