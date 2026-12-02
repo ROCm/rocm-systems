@@ -32,22 +32,34 @@ from rocprofiler_sdk.pytest_utils.dotdict import dotdict
 
 
 def pytest_addoption(parser):
-    parser.addoption("--json-input", action="store")
-    parser.addoption("--method", action="store")
-    parser.addoption("--skip-if", action="store")
+    parser.addoption("--json-input", action="store", help="Path to JSON output file")
+    parser.addoption(
+        "--method",
+        action="store",
+        help="PC sampling method under test: host_trap or stochastic",
+    )
+    parser.addoption("--skip-if", action="store", help="Skip test if file exists")
 
 
-@pytest.fixture
-def method(request):
-    return request.config.getoption("--method")
-
-
-@pytest.fixture
-def json_data(request):
+def _skip_if(request):
     skip_file = request.config.getoption("--skip-if")
     if skip_file and os.path.exists(skip_file):
         pytest.skip("PC sampling attachment is unavailable on this system")
 
+
+@pytest.fixture
+def method(request):
+    value = request.config.getoption("--method")
+    if value not in ("host_trap", "stochastic"):
+        pytest.fail(f"Unexpected PC sampling method: {value}")
+    return value
+
+
+@pytest.fixture
+def json_data(request):
+    _skip_if(request)
     filename = request.config.getoption("--json-input")
-    with open(filename, encoding="utf-8") as inp:
+    if not filename:
+        pytest.skip("--json-input not provided")
+    with open(filename, "r") as inp:
         return dotdict(collapse_dict_list(json.load(inp)))

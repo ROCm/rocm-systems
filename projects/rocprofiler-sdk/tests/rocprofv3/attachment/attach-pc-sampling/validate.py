@@ -22,6 +22,10 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
+import sys
+
+import pytest
+
 
 def test_pc_sampling_attach_output(json_data, method):
     tool = json_data["rocprofiler-sdk-tool"]
@@ -64,3 +68,7 @@ def test_pc_sampling_attach_output(json_data, method):
 
     assert correlated_samples > 0, "no correlated PC samples were decoded"
     assert mapped_samples > 0, "no PC samples overlap the retained kernel trace"
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main(["-x", __file__] + sys.argv[1:]))
