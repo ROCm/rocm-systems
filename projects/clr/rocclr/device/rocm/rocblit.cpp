@@ -11,6 +11,7 @@
 #include "device/rocm/rockernel.hpp"
 #include "device/rocm/rocsched.hpp"
 #include "utils/debug.hpp"
+#include "utils/util.hpp"
 #include "utils/nontemporal.hpp"
 #include <algorithm>
 #include <limits>
@@ -3068,7 +3069,7 @@ bool KernelBlitManager::useShaderCopyBufferPath(const Memory& srcMemory, const M
   if (imported && isP2pOrIpc && neitherMemoryIsHostDirectAccess && !isSdmaPreference) {
     uint32_t d2dMask = dev().GetSdmaD2DMask();
     if (d2dMask == 0) d2dMask = dev().GetSdmaValidMask(HwQueueEngine::SdmaD2D);
-    if (&srcMemory.dev() == &dstMemory.dev() && __builtin_popcount(d2dMask) <= 1) {
+    if (&srcMemory.dev() == &dstMemory.dev() && countBitsSet32(d2dMask) <= 1) {
       singleSdmaD2D = true;
     }
   }
