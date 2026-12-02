@@ -3620,9 +3620,10 @@ amdsmi_status_t amdsmi_get_processor_handles(amdsmi_socket_handle socket_handle,
  *  @p processor_handle must be provided for the processor.
  *  Currently, only AMD GPUs are supported.
  *
- *  @param[in] processor_handle A pointer to a ::amdsmi_processor_handle, this
- *  is required to be OAM ID 0 otherwise the API will fail. OAM ID is sourced
- *  from amdsmi_get_gpu_asic_info API.
+ *  @param[in] processor_handle A pointer to a ::amdsmi_processor_handle. On
+ *  ASICs that expose the sysfs pm_dev_attr file, this must be the device with
+ *  the node-manager capability bit set; otherwise it must be OAM ID 0 (sourced
+ *  from amdsmi_get_gpu_asic_info API) or the API will fail.
  *
  *  @param[out] node_handle A pointer to a block of memory where amdsmi_node_handle
  *  will be written.
