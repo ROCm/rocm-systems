@@ -6580,6 +6580,16 @@ TEST(InterposerFreshForkTest, ConcurrentMappingsPreserveIndependentChildBackends
   check_fresh_fork_backends(/*concurrent_mappings=*/true);
 }
 
+TEST(InterposerAttachTest, MissingSelectedDaemonDoesNotOpenLocalBackend) {
+  errno = 0;
+  int kfd = open_kfd();
+  if (kfd >= 0) {
+    close(kfd);
+  }
+  EXPECT_LT(kfd, 0) << "explicit attach must not fall back to a local backend";
+  EXPECT_NE(errno, 0);
+}
+
 // After GPU initialization, local mode supports fork-then-exec only: state lives in
 // this address space, and a driver call holds private driver locks for its whole
 // duration -- sometimes across a blocking wait -- so no atfork prepare handler could

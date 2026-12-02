@@ -296,6 +296,11 @@ std::optional<int> open_proc_maps_snapshot(const char *path, int flags) {
   return snapshot;
 }
 
+bool require_selected_daemon() {
+  const char *require_selected = getenv(rocjitsu::kRpcRequireSelectedDaemonEnv);
+  return require_selected && *require_selected && std::string_view(require_selected) != "0";
+}
+
 /// @brief Connect to the daemon for this invocation's per-PID runtime directory.
 /// @details Connects to <runtime_dir>/daemon.sock. Only when that per-PID
 /// directory does not exist (attach / daemon-only clients that share the
@@ -323,7 +328,7 @@ int connect_to_daemon(const std::string &runtime_dir) {
   // cross-connected to an unrelated daemon at the shared socket.
   const bool dir_absent = rocjitsu::libc_passthrough().access(runtime_dir.c_str(), F_OK) != 0 &&
                           (errno == ENOENT || errno == ENOTDIR);
-  if (dir_absent) {
+  if (dir_absent && !require_selected_daemon()) {
     return try_connect(rocjitsu::rpc_default_socket_path());
   }
   errno = connect_errno;
@@ -539,8 +544,11 @@ public:
     // Prefer the dir the launcher exported before execvp: every descendant
     // (including grandchildren spawned through wrappers like ctest, whose PID
     // differs from the launcher's) inherits the exact directory holding
-    // config_path/daemon.sock. Fall back to this process's PID-scoped default for
-    // attach mode, where no launcher set the variable.
+    // config_path/daemon.sock. Attach mode uses the same variable to name the
+    // selected daemon runtime directory and sets ROCJITSU_REQUIRE_SELECTED_DAEMON
+    // so that selection cannot fall back to the default daemon after validation.
+    // Fall back to this process's PID-scoped default only when no launcher set the
+    // variable.
     // Assigned before resolve() (which flips real().ready() true, the gate every
     // interposed entry point checks) so no reader can observe an empty value.
     // Treat an unset OR empty $ROCJITSU_INVOCATION_DIR as "no launcher dir": an
@@ -5228,6 +5236,12 @@ RJ_INTERPOSER_EXPORT int open(const char *path, int flags, ...) {
     // return -1 or a reused non-KFD descriptor.
     if (auto remote = InterposerContext::ctx.get_or_create_remote()) {
       return remote.fd;
+    }
+    if (require_selected_daemon()) {
+      if (errno == 0) {
+        errno = ENODEV;
+      }
+      return -1;
     }
 
     // ONE combined operation under init_mutex_: creating the backend and taking the
