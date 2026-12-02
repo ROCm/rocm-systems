@@ -130,8 +130,8 @@ Skills are in `.claude/skills/` and have `disable-model-invocation: true`, so Cl
 |---|---|
 | `rocshmem-tests` | Build configs, functional/unit/ctest runs, heatmap and PR-vs-baseline perf runs |
 | `rocshmem-resource-usage` | VGPR/SGPR/scratch/LDS/occupancy before vs after a change (working tree or commit-vs-commit) |
-| `rocshmem-asm-analysis` | Static per-arch GCN assembly for one source file; inlining census of a real build |
+| `rocshmem-asm-analysis` | Per-arch GCN assembly of one source file (`asm.py`); call and inlining checks on a real build (`inline.py`) |
 | `rocshmem-profile-analysis` | ATT (`rocprofv3 --att`) instruction-level stall analysis of one slow kernel |
 | `rocshmem-format` | Format/check C/C++/HIP code with clang-format (changed lines, or specific paths) |
 
-Skill outputs: `asm-runs/`, `profiles/`, logs in the project root; resource-usage and inline-census reports and build caches in `projects/` (sibling of the project dir).
+Skill outputs: `asm-runs/` (assembly, disassembly, inline census), `profiles/`, logs in the project root; resource-usage reports and build caches in `projects/` (sibling of the project dir).
