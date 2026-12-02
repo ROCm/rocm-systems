@@ -5824,6 +5824,81 @@ TEST(Gfx1250ExecutionTest, Wave32ScalarVccHiWritePreservesUpperHalf) {
   EXPECT_EQ(wf->vcc(), 0xffff0000'00000000ULL);
 }
 
+TEST(Gfx1250ExecutionTest, WmmaIu8K64MatchesScalarMatrixProduct) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *wf = sim.dispatch_scratch_wf();
+  ASSERT_NE(wf, nullptr);
+  auto &cu = *sim.cu();
+  const uint32_t base = wf->vgpr_alloc().base;
+  auto decoder = Decoder::create(IsaFamily::Cdna5);
+  for (uint8_t signs : {0, 1, 2, 3}) {
+    const bool signed_a = signs & 1;
+    const bool signed_b = signs & 2;
+    const auto a = [signed_a](uint32_t row, uint32_t k) {
+      if (row == 0)
+        return 1;
+      if (row == 1 && signed_a)
+        return -1;
+      return static_cast<int32_t>((5 * row + 7 * k + k / 8) % 17) - (signed_a ? 8 : -1);
+    };
+    const auto b = [signed_b](uint32_t k, uint32_t col) {
+      if (col == 0)
+        return 1;
+      if (col == 1 && signed_b)
+        return -1;
+      return static_cast<int32_t>((3 * k + 11 * col + k / 4) % 19) - (signed_b ? 9 : -1);
+    };
+    const auto c = [signed_a, signed_b](uint32_t row, uint32_t col) {
+      if (row == 0 && col == 0)
+        return INT32_MAX - 4;
+      if ((row == 1 && col == 0 && signed_a) || (row == 0 && col == 1 && signed_b))
+        return INT32_MIN + 4;
+      return static_cast<int32_t>(17 * row + col) - 127;
+    };
+
+    // AMD's 16x64 fragment interleaves K in eight-element blocks.
+    for (uint32_t lane = 0; lane < 32; ++lane) {
+      const uint32_t coord = lane % 16;
+      for (uint32_t reg = 0; reg < 8; ++reg) {
+        uint32_t a_word = 0, b_word = 0;
+        for (uint32_t byte = 0; byte < 4; ++byte) {
+          const uint32_t k = 16 * (reg / 2) + 8 * (lane / 16) + 4 * (reg % 2) + byte;
+          a_word |= (static_cast<uint32_t>(a(coord, k)) & 255) << (8 * byte);
+          b_word |= (static_cast<uint32_t>(b(k, coord)) & 255) << (8 * byte);
+        }
+        cu.write_vgpr(base + reg, lane, a_word);
+        cu.write_vgpr(base + 8 + reg, lane, b_word);
+        cu.write_vgpr(base + 16 + reg, lane,
+                      static_cast<uint32_t>(c(8 * (lane / 16) + reg, coord)));
+      }
+    }
+
+    for (uint8_t clamp : {0, 1}) {
+      SCOPED_TRACE(testing::Message()
+                   << "signs=" << unsigned(signs) << " clamp=" << unsigned(clamp));
+      const auto words = cdna5::build_vop3p(
+          cdna5::kVWmmaI3216x16x64Iu8Vop3p,
+          {.vdst = 24, .clamp = clamp, .src0 = 256, .src1 = 264, .src2 = 272, .neg = signs});
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      ASSERT_TRUE(cu.execute_instruction(inst.get(), *wf).succeeded());
+      for (uint32_t row = 0; row < 16; ++row) {
+        for (uint32_t col = 0; col < 16; ++col) {
+          int64_t sum = c(row, col);
+          for (uint32_t k = 0; k < 64; ++k)
+            sum += a(row, k) * b(k, col);
+          if (clamp)
+            sum = std::clamp<int64_t>(sum, INT32_MIN, INT32_MAX);
+          const uint32_t reg = row % 8, lane = 16 * (row / 8) + col;
+          EXPECT_EQ(cu.read_vgpr(base + 24 + reg, lane), static_cast<uint32_t>(sum))
+              << "row=" << row << " col=" << col;
+        }
+      }
+    }
+  }
+}
+
 TEST(Gfx1250ExecutionTest, SwmmacIu8K128MatchesIndependentSparseLayoutOracle) {
   ForceScalarGuard scalar_guard;
   Gfx1250Sim sim;
