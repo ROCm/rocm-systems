@@ -1,0 +1,36 @@
+attach_duration_msec: null
+attach_pid: null
+bench_only: false
+debug: false
+debug_list_metrics_gfx_id: null
+device: 0
+experimental: true
+filter_blocks:
+- '21'
+format_rocprof_output: rocpd
+iteration_multiplexing: false
+kernel: null
+kernel_iteration_range: null
+list_available_metrics: false
+list_blocks: null
+list_metrics: null
+list_sets: false
+loglevel: 20
+membw_analysis: false
+mode: profile
+name: vcopy_pcsampling
+no_native_tool: false
+no_roof: false
+output_directory: /app/projects/rocprofiler-compute/pr5_scratch/stored/vcopy_pcsampling/MI350
+overwrite: false
+pc_sampling: true
+pc_sampling_interval: 65536
+pc_sampling_method: stochastic
+quiet: false
+remaining: pr5_scratch/vcopy_g -n 16777216 -b 256 -i 3
+retain_rocpd_output: false
+rocprofiler_sdk_tool_path: /rocm-venv/lib/python3.12/site-packages/_rocm_sdk_devel/lib/rocprofiler-sdk/librocprofiler-sdk-tool.so
+set_selected: null
+specs: false
+trace_ml_api: null
+verbose: 0

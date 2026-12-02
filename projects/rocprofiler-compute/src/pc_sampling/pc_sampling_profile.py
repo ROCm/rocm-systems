@@ -6,11 +6,14 @@ import os
 import shlex
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union, cast
 
-from utils import rocprofv3_avail_interface
+from utils import csv_compression, rocprofv3_avail_interface
 from utils.logger import console_debug, console_error, console_log
 from utils.utils_common import (
+    NATIVE_PC_SAMPLES_PREFIX,
+    NATIVE_PC_SAMPLING_FBASE,
     PC_SAMPLING_BLOCK_IDS,
     capture_subprocess_output,
     get_rocprof_cmd,
@@ -18,6 +21,7 @@ from utils.utils_common import (
 from utils.utils_profile import (
     ProfilerOptions,
     is_live_attach,
+    keep_native_artifacts,
     perform_attach_detach,
 )
 
@@ -93,6 +97,20 @@ def _merge_interval_limits(
     return limits
 
 
+def _require_native_tool_samples(output_directory: Path) -> None:
+    """Stop the profile run when no process collected a PC sample."""
+    pattern = (
+        f"{NATIVE_PC_SAMPLES_PREFIX}_{NATIVE_PC_SAMPLING_FBASE}_*"
+        f".csv{csv_compression.GZIP_SUFFIX}"
+    )
+    if any(output_directory.glob(pattern)):
+        return
+    console_error(
+        "profiling",
+        "PC sampling collected no samples. Try a smaller --pc-sampling-interval.",
+    )
+
+
 class PCSamplingProfile:
     """Standalone PC sampling profile pass.
 
@@ -104,10 +122,12 @@ class PCSamplingProfile:
         self,
         args: argparse.Namespace,
         profiler: str,
+        native_tool_used: bool = False,
     ) -> None:
-        """Store the run config (args, profiler backend)."""
+        """Store the run config (args, profiler backend, native tool use)."""
         self._args = args
         self._profiler = profiler
+        self._native_tool_used = native_tool_used
 
     def is_requested(self) -> bool:
         """Return True if a PC sampling block (21 / pc_sampling) was requested."""
@@ -127,6 +147,10 @@ class PCSamplingProfile:
         start_time = time.time()
         self._launch(profiler_options)
         duration = time.time() - start_time
+        if self._native_tool_used:
+            workload_dir = Path(self._args.output_directory)
+            keep_native_artifacts(workload_dir, workload_dir, NATIVE_PC_SAMPLING_FBASE)
+            _require_native_tool_samples(workload_dir)
 
         console_debug(
             "profiling",

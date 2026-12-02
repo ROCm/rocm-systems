@@ -204,6 +204,44 @@ def test_run_launches_and_logs(monkeypatch):
     )
 
 
+def test_run_with_native_tool_and_no_samples_errors(monkeypatch, tmp_path):
+    """A native tool run that wrote no samples file stops with advice."""
+    monkeypatch.setattr(
+        f"{MODULE}.capture_subprocess_output", Mock(return_value=(True, ""))
+    )
+    mock_error = patch_console(monkeypatch, MODULE, "error")["error"]
+    profile = PCSamplingProfile(
+        args=MockArgs(filter_blocks=["21"], output_directory=str(tmp_path)),
+        profiler="rocprofiler-sdk",
+        native_tool_used=True,
+    )
+
+    profile.run({"APP_CMD": "my_app"}, prior_run_count=0)
+
+    mock_error.assert_called_once()
+    assert "--pc-sampling-interval" in mock_error.call_args.args[1]
+
+
+def test_run_with_native_tool_and_samples_succeeds(monkeypatch, tmp_path):
+    """A samples file from any process is enough, and it is renamed like the
+    counter passes' files."""
+    (tmp_path / "4242_pc_samples.csv.gz").write_bytes(b"")
+    monkeypatch.setattr(
+        f"{MODULE}.capture_subprocess_output", Mock(return_value=(True, ""))
+    )
+    mock_error = patch_console(monkeypatch, MODULE, "error")["error"]
+    profile = PCSamplingProfile(
+        args=MockArgs(filter_blocks=["21"], output_directory=str(tmp_path)),
+        profiler="rocprofiler-sdk",
+        native_tool_used=True,
+    )
+
+    profile.run({"APP_CMD": "my_app"}, prior_run_count=0)
+
+    mock_error.assert_not_called()
+    assert (tmp_path / "pc_samples_pc_sampling_4242.csv.gz").is_file()
+
+
 # ---------------------------------------------------------------------------
 # device interval limits
 # ---------------------------------------------------------------------------

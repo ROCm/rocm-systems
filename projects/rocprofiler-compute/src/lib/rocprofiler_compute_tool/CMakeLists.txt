@@ -26,6 +26,8 @@ add_library(
     agent_writer.cpp
     marker_writer.h
     marker_writer.cpp
+    pc_sample_writer.h
+    pc_sample_writer.cpp
     sdk_wrapper.h
     sdk_wrapper.cpp
     pc_sampling_feature.h

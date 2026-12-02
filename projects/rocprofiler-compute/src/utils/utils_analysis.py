@@ -23,6 +23,7 @@ from utils.utils_common import (
     NATIVE_DISPATCH_PREFIX,
     NATIVE_KERNEL_SYMBOLS_PREFIX,
     NATIVE_MARKERS_PREFIX,
+    NATIVE_PC_SAMPLES_PREFIX,
 )
 from utils.utils_counter_defs import UNIT_COUNTER
 
@@ -54,7 +55,8 @@ COUNTER_RESULTS_COLUMNS: List[str] = [
 
 _NATIVE_ARTIFACT_RE = re.compile(
     rf"^(?P<kind>{NATIVE_COUNTERS_PREFIX}|{NATIVE_DISPATCH_PREFIX}"
-    rf"|{NATIVE_KERNEL_SYMBOLS_PREFIX}|{NATIVE_AGENTS_PREFIX}|{NATIVE_MARKERS_PREFIX})"
+    rf"|{NATIVE_KERNEL_SYMBOLS_PREFIX}|{NATIVE_AGENTS_PREFIX}|{NATIVE_MARKERS_PREFIX}"
+    rf"|{NATIVE_PC_SAMPLES_PREFIX})"
     rf"_(?P<fbase>.+)_(?P<pid>\d+)\.csv\.gz$"
 )
 
@@ -106,16 +108,21 @@ def get_bw_scale_and_unit(value: float) -> tuple[float, str]:
 
 @dataclass(frozen=True)
 class NativeArtifacts:
-    """The CSVs one process wrote for one counter set. markers is None when the
-    process traced no ROCTX ranges."""
+    """The CSVs one process wrote for one counter set or for the PC sampling pass.
+
+    counters is None for the PC sampling pass. pc_samples is None for a counter
+    set, and for a process whose kernels caught no samples. markers is None when
+    the process traced no ROCTX ranges.
+    """
 
     fbase: str
     pid: int
-    counters: Path
+    counters: Optional[Path]
     dispatch: Path
     kernel_symbols: Path
     agents: Path
     markers: Optional[Path]
+    pc_samples: Optional[Path]
 
 
 def validate_workload(path: str) -> None:
@@ -474,7 +481,6 @@ def find_native_artifacts(workload_dir: Path) -> List[NativeArtifacts]:
         found.setdefault(key, {})[match["kind"]] = path
 
     kinds = {
-        NATIVE_COUNTERS_PREFIX,
         NATIVE_DISPATCH_PREFIX,
         NATIVE_KERNEL_SYMBOLS_PREFIX,
         NATIVE_AGENTS_PREFIX,
@@ -487,11 +493,12 @@ def find_native_artifacts(workload_dir: Path) -> List[NativeArtifacts]:
             NativeArtifacts(
                 fbase=fbase,
                 pid=pid,
-                counters=paths[NATIVE_COUNTERS_PREFIX],
+                counters=paths.get(NATIVE_COUNTERS_PREFIX),
                 dispatch=paths[NATIVE_DISPATCH_PREFIX],
                 kernel_symbols=paths[NATIVE_KERNEL_SYMBOLS_PREFIX],
                 agents=paths[NATIVE_AGENTS_PREFIX],
                 markers=paths.get(NATIVE_MARKERS_PREFIX),
+                pc_samples=paths.get(NATIVE_PC_SAMPLES_PREFIX),
             )
         )
     return artifacts

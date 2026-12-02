@@ -3,8 +3,8 @@
 
 """PC sampling analysis utilities.
 
-Helpers for building a normalized PC sampling dataframe from a parsed
-``rocprofiler-sdk-tool[0]`` dict.
+Helpers that aggregate the samples of a PcSamplingProcess into instruction
+lines.
 """
 
 from collections import Counter
@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional
 import numpy as np
 import pandas as pd
 
+from pc_sampling.pc_sampling_process import PcSamplingProcess
 from utils.logger import console_warning
 
 PC_SAMPLING_NOT_ISSUE_PREFIX = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_NOT_ISSUED_REASON_"
@@ -33,19 +34,6 @@ STALL_REASON_KEYS = frozenset({
     "SLEEP_WAIT",
     "LAST",
 })
-
-NORMALIZED_RECORD_COLUMNS = [
-    "inst_index",
-    "code_object_id",
-    "code_object_offset",
-    "dispatch_id",
-    "kernel_id",
-    "wave_issued",
-    "exec_mask",
-    "wave_cnt",
-    "stall_reason",
-    "inst_type",
-]
 
 SOURCE_LINE_MISSING = "N/A"
 
@@ -94,85 +82,15 @@ class SampleCountsRecord(NamedTuple):
     wave_occupancy_percent: Optional[float]
 
 
-def detect_pc_sampling_method(tool_data: dict[str, Any]) -> Optional[str]:
-    """Detect the PC sampling method from the populated buffer record array.
-
-    Prioritizes stochastic over host_trap. Returns None when neither array
-    holds any samples.
-    """
-    buffer_records = tool_data["buffer_records"]
-    if buffer_records["pc_sample_stochastic"]:
-        return "stochastic"
-    if buffer_records["pc_sample_host_trap"]:
-        return "host_trap"
-    return None
-
-
-def load_pc_sample_records(tool_data: dict[str, Any]) -> pd.DataFrame:
-    """Flatten the PC sample arrays into normalized per-sample rows."""
-    buffer_records = tool_data["buffer_records"]
-    samples = (
-        buffer_records["pc_sample_stochastic"] + buffer_records["pc_sample_host_trap"]
-    )
-    # kernel_id via dispatch correlation so kernels sharing a code object are
-    # attributed correctly.
-    dispatch_to_kernel_id = {
-        dispatch["dispatch_info"]["dispatch_id"]: dispatch["dispatch_info"]["kernel_id"]
-        for dispatch in buffer_records["kernel_dispatch"]
-    }
-
-    rows = []
-    for sample in samples:
-        record = sample.get("record", {})
-        pc_info = record.get("pc", {})
-        code_object_id = pc_info.get("code_object_id")
-        code_object_offset = pc_info.get("code_object_offset")
-        inst_index = sample.get("inst_index")
-        # Skip records without the keys needed to place and label the sample.
-        if None in (code_object_id, code_object_offset, inst_index):
-            continue
-        dispatch_id = record.get("dispatch_id")
-        rows.append({
-            "inst_index": inst_index,
-            "code_object_id": code_object_id,
-            "code_object_offset": code_object_offset,
-            "dispatch_id": dispatch_id,
-            "kernel_id": dispatch_to_kernel_id.get(dispatch_id),
-            "wave_issued": record.get("wave_issued"),
-            "exec_mask": record.get("exec_mask"),
-            "wave_cnt": record.get("wave_cnt"),
-            # The SDK stall reason is only valid when the wave did not issue.
-            "stall_reason": (
-                None
-                if record.get("wave_issued")
-                else record.get("snapshot", {}).get("stall_reason")
-            ),
-            "inst_type": record.get("inst_type"),
-        })
-
-    df = pd.DataFrame(rows, columns=NORMALIZED_RECORD_COLUMNS)
-    # A column holding both integers and missing values is inferred as float64,
-    # which cannot hold a 64-bit mask exactly. UInt64 keeps every bit.
-    df["exec_mask"] = pd.array([row["exec_mask"] for row in rows], dtype="UInt64")
-    # When wave_cnt is always None, pandas leaves the column as object dtype,
-    # and np.minimum on an object-dtype NaN silently replaces it with the
-    # scalar bound (100.0) instead of preserving NaN. Float64 keeps the type
-    # nullable and lets the ufunc propagate it correctly.
-    df["wave_cnt"] = df["wave_cnt"].astype("Float64")
-    return df
-
-
 def aggregate_pc_sample_records(
     records_df: pd.DataFrame,
     group_by: list[str],
     sys_info: dict[str, Any],
 ) -> pd.DataFrame:
     """Group normalized records into per-group counts, stall reasons, inst types."""
-    # inst_index and kernel_id are constant within a group; carry the first when
-    # they are not group keys.
-    carried = [
-        column for column in ("inst_index", "kernel_id") if column not in group_by
-    ]
+    # kernel_id is constant within a group; carry the first when it is not a
+    # group key.
+    carried = [column for column in ("kernel_id",) if column not in group_by]
     if records_df.empty:
         return pd.DataFrame(
             columns=[
@@ -192,7 +110,7 @@ def aggregate_pc_sample_records(
         active_lanes=_count_set_bits(records_df["exec_mask"])
     )
     aggregations = {
-        "count": ("inst_index", "size"),
+        "count": ("code_object_offset", "size"),
         "issue_count": ("wave_issued", _aggregate_issue_count),
         "stall_count": ("wave_issued", _aggregate_stall_count),
         "stall_reason": ("stall_reason", _aggregate_stall_reason),
@@ -252,34 +170,31 @@ def aggregate_pc_sample_records(
 
 def enrich_with_metadata(
     aggregated_df: pd.DataFrame,
-    tool_data: dict[str, Any],
+    process: PcSamplingProcess,
     attach: set[str],
 ) -> pd.DataFrame:
-    """Attach the columns named in *attach* by index into *tool_data*."""
+    """Attach the columns named in *attach*, looked up in *process*."""
     df = aggregated_df.copy()
-    strings = tool_data["strings"]
-    instructions = strings["pc_sample_instructions"]
-    comments = strings["pc_sample_comments"]
+    sampled_instructions = [
+        process.instructions.get((code_object_id, code_object_offset), (None, None))
+        for code_object_id, code_object_offset in zip(
+            df["code_object_id"], df["code_object_offset"]
+        )
+    ]
 
     if "instruction" in attach:
-        df["instruction"] = df["inst_index"].apply(
-            lambda index: instructions[index] if index < len(instructions) else None
-        )
+        df["instruction"] = [instruction for instruction, _ in sampled_instructions]
     if "source_line" in attach:
-        # Keep the raw comment; "N/A" (not "") when empty or out of range so the
+        # Keep the raw comment; "N/A" (not "") when empty or unknown so the
         # caller trims real strings and display code keeps the column.
-        df["source_line"] = df["inst_index"].apply(
-            lambda index: (
-                comments[index]
-                if index < len(comments) and comments[index]
-                else SOURCE_LINE_MISSING
-            )
-        )
+        df["source_line"] = [
+            source if source else SOURCE_LINE_MISSING
+            for _, source in sampled_instructions
+        ]
     if "kernel_name" in attach:
-        kernel_id_to_name = {
-            symbol["kernel_id"]: symbol["formatted_kernel_name"]
-            for symbol in tool_data["kernel_symbols"]
-        }
+        kernel_id_to_name = dict(
+            zip(process.kernels["kernel_id"], process.kernels["kernel_name"])
+        )
         # .get (not .map) so an unmapped kernel_id yields None, not NaN.
         df["kernel_name"] = df["kernel_id"].apply(kernel_id_to_name.get)
 
@@ -287,39 +202,32 @@ def enrich_with_metadata(
 
 
 def load_aggregated_pc_sampling(
-    tool_data: dict[str, Any],
+    process: PcSamplingProcess,
     sys_info: dict[str, Any],
 ) -> list[CodeObjectRecord]:
     """Build the normalized code-object tree the analysis DB inserts.
 
-    Runs load -> aggregate -> enrich, grouping samples by
+    Runs aggregate -> enrich, grouping samples by
     (code_object_id, offset, kernel_id) so each line is attributed to the kernel
-    its dispatch ran, then joins the code object catalog (load_base).
+    its dispatch ran, then adds the load_base of each code object.
     """
-    records_df = load_pc_sample_records(tool_data)
     aggregated_df = aggregate_pc_sample_records(
-        records_df,
+        process.samples,
         group_by=["code_object_id", "code_object_offset", "kernel_id"],
         sys_info=sys_info,
     )
     aggregated_df = enrich_with_metadata(
         aggregated_df,
-        tool_data,
+        process,
         attach={"instruction", "source_line", "kernel_name"},
     )
 
-    catalog = {
-        code_object["code_object_id"]: code_object
-        for code_object in tool_data.get("code_objects", [])
-    }
-
     records = []
     for code_object_id, group in aggregated_df.groupby("code_object_id", dropna=False):
-        catalog_entry = catalog.get(code_object_id, {})
         records.append(
             CodeObjectRecord(
                 code_object_id=int(code_object_id),
-                load_base=catalog_entry.get("load_base"),
+                load_base=process.load_bases.get(code_object_id),
                 instruction_lines=[
                     _to_instruction_line_record(row) for row in group.itertuples()
                 ],

@@ -52,6 +52,26 @@ void MockInputParameters::set_pc_sampling_method(const std::string& method)
     m_pc_sampling_method = method;
 }
 
+std::string_view MockInputParameters::get_pc_sampling_unit()
+{
+    return std::string_view{m_pc_sampling_unit};
+}
+
+void MockInputParameters::set_pc_sampling_unit(const std::string& unit)
+{
+    m_pc_sampling_unit = unit;
+}
+
+std::string_view MockInputParameters::get_pc_sampling_interval()
+{
+    return std::string_view{m_pc_sampling_interval};
+}
+
+void MockInputParameters::set_pc_sampling_interval(const std::string& interval)
+{
+    m_pc_sampling_interval = interval;
+}
+
 std::string_view MockInputParameters::get_ml_api_trace()
 {
     return std::string_view{m_ml_api_trace};
@@ -288,6 +308,99 @@ rocprofiler_timestamp_t MockSdkWrapper::get_timestamp()
     return ++m_last_timestamp;
 }
 
+void MockSdkWrapper::create_buffer(rocprofiler_context_id_t context_id,
+                                   size_t /*size*/,
+                                   size_t /*watermark*/,
+                                   rocprofiler_buffer_policy_t     policy,
+                                   rocprofiler_buffer_tracing_cb_t callback,
+                                   void*                           callback_args,
+                                   rocprofiler_buffer_id_t*        buffer_id)
+{
+    buffer_id->handle = m_create_buffer_info.size() + 1;
+    m_create_buffer_info.push_back(
+        {context_id.handle, policy, callback, callback_args, buffer_id->handle});
+}
+
+void MockSdkWrapper::flush_buffer(rocprofiler_buffer_id_t buffer_id)
+{
+    m_flushed_buffers.push_back(buffer_id.handle);
+    for (const auto& buffer : m_create_buffer_info)
+    {
+        if (buffer.buffer != buffer_id.handle || m_records_delivered_on_flush.empty())
+            continue;
+        buffer.callback(rocprofiler_context_id_t{buffer.context},
+                        buffer_id,
+                        m_records_delivered_on_flush.data(),
+                        m_records_delivered_on_flush.size(),
+                        buffer.callback_args,
+                        0);
+    }
+    m_records_delivered_on_flush.clear();
+}
+
+rocprofiler_status_t MockSdkWrapper::configure_pc_sampling_service(rocprofiler_context_id_t context_id,
+                                                                   rocprofiler_agent_id_t agent_id,
+                                                                   rocprofiler_pc_sampling_method_t method,
+                                                                   rocprofiler_pc_sampling_unit_t unit,
+                                                                   uint64_t interval,
+                                                                   rocprofiler_buffer_id_t buffer_id)
+{
+    m_pc_sampling_service_info.push_back(
+        {context_id.handle, agent_id.handle, method, unit, interval, buffer_id.handle});
+    const auto refusal = m_pc_sampling_refusals.find(agent_id.handle);
+    return refusal == m_pc_sampling_refusals.end() ? ROCPROFILER_STATUS_SUCCESS : refusal->second;
+}
+
+std::string_view MockSdkWrapper::pc_sampling_instruction_type_name(rocprofiler_pc_sampling_instruction_type_t type)
+{
+    const auto name = m_instruction_type_names.find(type);
+    return name == m_instruction_type_names.end() ? std::string_view{} : std::string_view{name->second};
+}
+
+std::string_view MockSdkWrapper::pc_sampling_not_issued_reason_name(
+    rocprofiler_pc_sampling_instruction_not_issued_reason_t reason)
+{
+    const auto name = m_not_issued_reason_names.find(reason);
+    return name == m_not_issued_reason_names.end() ? std::string_view{} : std::string_view{name->second};
+}
+
+void MockSdkWrapper::set_pc_sampling_refusal(uint64_t agent_handle, rocprofiler_status_t status)
+{
+    m_pc_sampling_refusals[agent_handle] = status;
+}
+
+void MockSdkWrapper::set_records_delivered_on_flush(std::vector<rocprofiler_record_header_t*> headers)
+{
+    m_records_delivered_on_flush = std::move(headers);
+}
+
+void MockSdkWrapper::set_instruction_type_name(rocprofiler_pc_sampling_instruction_type_t type,
+                                               std::string                                name)
+{
+    m_instruction_type_names[type] = std::move(name);
+}
+
+void MockSdkWrapper::set_not_issued_reason_name(rocprofiler_pc_sampling_instruction_not_issued_reason_t reason,
+                                                std::string name)
+{
+    m_not_issued_reason_names[reason] = std::move(name);
+}
+
+const std::vector<MockSdkWrapper::create_buffer_info>& MockSdkWrapper::get_create_buffer_info() const
+{
+    return m_create_buffer_info;
+}
+
+const std::vector<uint64_t>& MockSdkWrapper::get_flushed_buffers() const
+{
+    return m_flushed_buffers;
+}
+
+const std::vector<MockSdkWrapper::pc_sampling_service_info>& MockSdkWrapper::get_pc_sampling_service_info() const
+{
+    return m_pc_sampling_service_info;
+}
+
 /////////////////////////////////////////////////////////////////////////
 // MockCountersWriter
 void MockCountersWriter::write_counters(rocprofiler_compute_tool::tool_data_t* tool_data)
@@ -306,7 +419,7 @@ const std::vector<MockCountersWriter::write_counters_info>& MockCountersWriter::
     return m_write_counters_args;
 }
 
-void MockCodeObjectWriter::start_code_obj(size_t obj_id)
+void MockCodeObjectWriter::start_code_obj(size_t obj_id, uint64_t /*load_base*/)
 {
     m_empty = false;
     m_start_code_obj_ids.push_back(obj_id);
@@ -365,7 +478,7 @@ void MockPcSamplingCollector::finalize(rocprofiler_compute_tool::code_object_wri
     if (!m_has_code_objects)
         return;
 
-    writer.start_code_obj(1);
+    writer.start_code_obj(1, 0);
     writer.end_code_obj();
 }
 

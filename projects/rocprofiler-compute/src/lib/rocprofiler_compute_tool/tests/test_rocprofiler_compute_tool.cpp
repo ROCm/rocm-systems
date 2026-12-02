@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -67,6 +68,69 @@ TEST_F(TestRocprofilerComputeTool, ProvidedPcSamplingMethod_EnablesPcSampling)
     EXPECT_EQ(tool_data->pc_sampling->code_object_info_path(),
               expected_output_path("out", "_code_obj_info.json"));
     EXPECT_EQ(tool_data->pc_sampling->source_snapshot_path(), expected_output_directory("out", "src"));
+}
+
+TEST_F(TestRocprofilerComputeTool, RocprofilerConfigure_NamesThePcSamplesFile)
+{
+    m_input_parameters->set_output_path("out");
+    m_input_parameters->set_pc_sampling_method("stochastic");
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+    EXPECT_EQ(get_tool_data(cfg)->pc_sampling->samples_path(),
+              expected_output_path("out", "_pc_samples.csv.gz"));
+}
+
+TEST_F(TestRocprofilerComputeTool, ToolInit_WithPcSampling_ConfiguresEveryGpuWithTheRequestedSetup)
+{
+    m_sdk_wrapper->set_available_agents({make_agent(10, ROCPROFILER_AGENT_TYPE_GPU, 2),
+                                         make_agent(11, ROCPROFILER_AGENT_TYPE_CPU, 0),
+                                         make_agent(12, ROCPROFILER_AGENT_TYPE_GPU, 3)});
+    m_input_parameters->set_pc_sampling_method("host_trap");
+    m_input_parameters->set_pc_sampling_unit("time");
+    m_input_parameters->set_pc_sampling_interval("512");
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+
+    ASSERT_EQ(cfg->initialize(nullptr, cfg->tool_data), 0);
+
+    auto services = m_sdk_wrapper->get_pc_sampling_service_info();
+    std::sort(services.begin(),
+              services.end(),
+              [](const auto& left, const auto& right) { return left.agent < right.agent; });
+    ASSERT_EQ(services.size(), 2);
+    EXPECT_EQ(services[0].agent, 10);
+    EXPECT_EQ(services[1].agent, 12);
+    for (const auto& service : services)
+    {
+        EXPECT_EQ(service.method, ROCPROFILER_PC_SAMPLING_METHOD_HOST_TRAP);
+        EXPECT_EQ(service.unit, ROCPROFILER_PC_SAMPLING_UNIT_TIME);
+        EXPECT_EQ(service.interval, 512);
+    }
+}
+
+TEST_F(TestRocprofilerComputeTool, ToolInit_OneGpuRefusesPcSampling_KeepsTheOther)
+{
+    m_sdk_wrapper->set_available_agents({make_agent(10, ROCPROFILER_AGENT_TYPE_GPU, 2),
+                                         make_agent(12, ROCPROFILER_AGENT_TYPE_GPU, 3)});
+    m_sdk_wrapper->set_pc_sampling_refusal(10, ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE);
+    m_input_parameters->set_pc_sampling_method("stochastic");
+    m_input_parameters->set_pc_sampling_unit("cycles");
+    m_input_parameters->set_pc_sampling_interval("1048576");
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+
+    EXPECT_EQ(cfg->initialize(nullptr, cfg->tool_data), 0);
+}
+
+TEST_F(TestRocprofilerComputeTool, ToolInit_NoGpuAcceptsPcSampling_ExitsWithAnError)
+{
+    m_sdk_wrapper->set_available_agents({make_agent(10, ROCPROFILER_AGENT_TYPE_GPU, 2)});
+    m_sdk_wrapper->set_pc_sampling_refusal(10, ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT);
+    m_input_parameters->set_pc_sampling_method("stochastic");
+    m_input_parameters->set_pc_sampling_unit("cycles");
+    m_input_parameters->set_pc_sampling_interval("1000");
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+
+    EXPECT_EXIT(cfg->initialize(nullptr, cfg->tool_data),
+                ::testing::ExitedWithCode(EXIT_FAILURE),
+                "No GPU accepts the requested PC sampling");
 }
 
 TEST_F(TestRocprofilerComputeTool, ProvidedNoPcSamplingMethod_DoesNotEnablePcSampling)
@@ -498,6 +562,7 @@ TEST_F(TestRocprofilerComputeTool, HsaInterceptCallback_AgentQueryFails_StillSta
 
 TEST_F(TestRocprofilerComputeTool, PcSamplingWithoutCounters_InitializesDispatchTracing)
 {
+    m_sdk_wrapper->set_available_agents({make_agent(10, ROCPROFILER_AGENT_TYPE_GPU, 2)});
     m_input_parameters->set_requested_counters("");
     m_input_parameters->set_pc_sampling_method("stochastic");
     const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);

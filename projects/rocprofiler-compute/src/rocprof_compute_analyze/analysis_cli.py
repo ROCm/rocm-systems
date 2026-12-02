@@ -40,7 +40,7 @@ class cli_analysis(OmniAnalyze_Base):
         for path_info in args.path:
             workload = self._runs[path_info[0]]
 
-            pc_sampling_data = self.load_pc_sampling_tool_data(path_info[0])
+            pc_sampling = self.load_pc_sampling(path_info[0])
 
             # No counters collected -- derive scaffolding from the PC sampling
             # kernel trace and skip metrics calculation.
@@ -52,7 +52,7 @@ class cli_analysis(OmniAnalyze_Base):
                     " skipped",
                 )
                 self.build_pc_sampling_only_workload(
-                    workload, path_info[0], args, pc_sampling_data
+                    workload, path_info[0], args, pc_sampling
                 )
                 continue
 
@@ -121,7 +121,7 @@ class cli_analysis(OmniAnalyze_Base):
                 dir_path=path_info[0],
                 args=args,
                 dfs_expressions=self._arch_configs[gpu_arch].dfs_expressions,
-                pc_sampling_tool_data=pc_sampling_data,
+                pc_sampling=pc_sampling,
             )
 
             if self.membw_analysis_collected():

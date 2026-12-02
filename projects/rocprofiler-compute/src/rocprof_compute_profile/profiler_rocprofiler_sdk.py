@@ -17,6 +17,27 @@ from utils.utils_common import (
 from utils.utils_profile import find_attach_tool_library, pc_sampling_unit
 
 
+def _ld_preload_value(
+    args: argparse.Namespace,
+    native_tool_path: Optional[str],
+    include_sdk_tool: bool,
+) -> str:
+    """Join the user's LD_PRELOAD with the libraries the profiler preloads."""
+    # Order: [user's existing LD_PRELOAD] : [our profiler libs]
+    ld_preload_parts = [
+        os.environ.get("LD_PRELOAD"),
+        args.rocprofiler_sdk_tool_path if include_sdk_tool else None,
+        native_tool_path,
+    ]
+    if args.trace_ml_api is not None:
+        # Without this the marker tier's ROCTX calls bind to legacy
+        # libroctx64, which rocprofiler-sdk does not trace.
+        ld_preload_parts.append(
+            _resolve_sdk_roctx_library(args.rocprofiler_sdk_tool_path)
+        )
+    return ":".join(part for part in ld_preload_parts if part)
+
+
 def _resolve_sdk_roctx_library(rocprofiler_sdk_tool_path: str) -> Optional[str]:
     """Locate the rocprofiler-sdk ROCTX library for LD_PRELOAD.
 
@@ -46,21 +67,9 @@ class rocprofiler_sdk_profiler(RocProfCompute_Base):
         args = self.get_args()
         app_cmd = shlex.split(args.remaining)
 
-        # Build LD_PRELOAD: preserve user's existing, then append our libs
-        # Order: [user's existing LD_PRELOAD] : [our profiler libs]
-        ld_preload_parts = [
-            os.environ.get("LD_PRELOAD"),  # User's existing LD_PRELOAD (if any)
-            args.rocprofiler_sdk_tool_path,  # Our rocprofiler-sdk tool
-            native_tool_path,  # Native tool (if provided)
-        ]
-        if args.trace_ml_api is not None:
-            # Without this the marker tier's ROCTX calls bind to legacy
-            # libroctx64, which rocprofiler-sdk does not trace.
-            ld_preload_parts.append(
-                _resolve_sdk_roctx_library(args.rocprofiler_sdk_tool_path)
-            )
-        # Filter out None and empty string values and join with ':'
-        ld_preload_value = ":".join(part for part in ld_preload_parts if part)
+        ld_preload_value = _ld_preload_value(
+            args, native_tool_path, include_sdk_tool=True
+        )
 
         if native_tool_path:
             # Use native tool to collect counters
@@ -174,17 +183,33 @@ class rocprofiler_sdk_profiler(RocProfCompute_Base):
 
         options = self.get_profiler_options(native_tool_path=native_tool_path)
         options.update({
-            # no counter collection for pc sampling
-            "ROCPROF_COUNTER_COLLECTION": "0",
-            "ROCPROF_KERNEL_TRACE": "1",
-            "ROCPROF_OUTPUT_FORMAT": "json",
             "ROCPROF_OUTPUT_PATH": args.output_directory,
-            # %pid% is expanded by rocprofiler-sdk, not by rocprof-compute.
-            "ROCPROF_OUTPUT_FILE_NAME": "%pid%_ps_file",
             "ROCPROFILER_PC_SAMPLING_BETA_ENABLED": "1",
             "ROCPROF_PC_SAMPLING_UNIT": pc_sampling_unit(method),
             "ROCPROF_PC_SAMPLING_INTERVAL": str(args.pc_sampling_interval),
             "ROCPROF_PC_SAMPLING_METHOD": method,
+        })
+        if native_tool_path:
+            # Only one tool can sample a GPU, so the native tool runs alone.
+            if "LD_PRELOAD" in options:
+                options["LD_PRELOAD"] = _ld_preload_value(
+                    args, native_tool_path, include_sdk_tool=False
+                )
+            for sdk_tool_only in (
+                "ROCPROF_COUNTER_COLLECTION",
+                "ROCPROF_KERNEL_TRACE",
+                "ROCPROF_OUTPUT_FORMAT",
+            ):
+                options.pop(sdk_tool_only, None)
+            return options
+
+        options.update({
+            # no counter collection for pc sampling
+            "ROCPROF_COUNTER_COLLECTION": "0",
+            "ROCPROF_KERNEL_TRACE": "1",
+            "ROCPROF_OUTPUT_FORMAT": "json",
+            # %pid% is expanded by rocprofiler-sdk, not by rocprof-compute.
+            "ROCPROF_OUTPUT_FILE_NAME": "%pid%_ps_file",
         })
         return options
 

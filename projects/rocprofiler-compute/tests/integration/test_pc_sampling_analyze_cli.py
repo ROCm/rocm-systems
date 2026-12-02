@@ -7,19 +7,92 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from typing import List, NamedTuple, Optional, Tuple
 
 import common
 import pandas as pd
+import pytest
 
 from tests.integration import common as integration_common
 
-PC_SAMPLING_WORKLOAD = "tests/workloads/vcopy_pc_sampling_only/MI350"
-
-# Source paths recorded in the fixture workload's code object metadata.
+# Source paths recorded in the fixture workloads' code object metadata.
 VCOPY_SOURCE = "/app/projects/rocprofiler-compute/sample/vcopy.cpp"
 HIP_RUNTIME_SOURCE = (
     "/rocm-venv/lib/python3.12/site-packages/_rocm_sdk_devel/include/hip/"
     "amd_detail/amd_hip_runtime.h"
+)
+
+
+class StoredPcSamplingWorkload(NamedTuple):
+    """A stored PC sampling workload and the values analyze reads from it."""
+
+    path: str
+    sampled_line_count: int
+    sample_total: int
+    pid: int
+    source_of_offset_8192: str
+    source_of_offset_8256: str
+    source_line_counts: List[Tuple[str, int]]
+    referenced_source_lines: List[Tuple[str, Optional[int], Optional[str]]]
+
+
+# The SDK tool wrote the first workload and the native tool the second, from
+# separate runs, so their samples and the source line numbers differ.
+STORED_WORKLOADS = [
+    StoredPcSamplingWorkload(
+        path="tests/workloads/vcopy_pc_sampling_only/MI350",
+        sampled_line_count=19,
+        sample_total=857,
+        pid=698961,
+        source_of_offset_8192=(
+            f"{HIP_RUNTIME_SOURCE}:258 -> {HIP_RUNTIME_SOURCE}:317 -> {VCOPY_SOURCE}:36"
+        ),
+        source_of_offset_8256=(
+            f"{HIP_RUNTIME_SOURCE}:? -> {HIP_RUNTIME_SOURCE}:308 -> {VCOPY_SOURCE}:36"
+        ),
+        source_line_counts=[(VCOPY_SOURCE, 227), (HIP_RUNTIME_SOURCE, 414)],
+        referenced_source_lines=[
+            (VCOPY_SOURCE, 36, "    int id = blockIdx.x*blockDim.x+threadIdx."),
+            (VCOPY_SOURCE, 37, "    if (id < n)"),
+            (VCOPY_SOURCE, 38, "      c[id] = a[id];"),
+            (VCOPY_SOURCE, 39, "}"),
+            (HIP_RUNTIME_SOURCE, None, None),
+            (HIP_RUNTIME_SOURCE, 253, "__DEVICE__ unsigned int __hip_get_block_idx_x"),
+            (HIP_RUNTIME_SOURCE, 258, "__DEVICE__ unsigned int __hip_get_block_dim_x"),
+            (HIP_RUNTIME_SOURCE, 308, "  __HIP_DEVICE_BUILTIN(x, __hip_get_block_idx"),
+            (HIP_RUNTIME_SOURCE, 317, "  __HIP_DEVICE_BUILTIN_INTERNAL(x, __hip_get_"),
+        ],
+    ),
+    StoredPcSamplingWorkload(
+        path="tests/workloads/vcopy_pc_sampling_only_native_tool/MI350",
+        sampled_line_count=17,
+        sample_total=855,
+        pid=1141715,
+        source_of_offset_8192=(
+            f"{HIP_RUNTIME_SOURCE}:260 -> {HIP_RUNTIME_SOURCE}:319 -> {VCOPY_SOURCE}:42"
+        ),
+        source_of_offset_8256=(
+            f"{HIP_RUNTIME_SOURCE}:? -> {HIP_RUNTIME_SOURCE}:310 -> {VCOPY_SOURCE}:42"
+        ),
+        source_line_counts=[(VCOPY_SOURCE, 233), (HIP_RUNTIME_SOURCE, 437)],
+        referenced_source_lines=[
+            (VCOPY_SOURCE, 42, "    int id = blockIdx.x*blockDim.x+threadIdx."),
+            (VCOPY_SOURCE, 43, "    if (id < n)"),
+            (VCOPY_SOURCE, 44, "      c[id] = a[id];"),
+            (VCOPY_SOURCE, 45, "}"),
+            (HIP_RUNTIME_SOURCE, None, None),
+            (HIP_RUNTIME_SOURCE, 256, "__DEVICE__ unsigned int __hip_get_block_idx_x"),
+            (HIP_RUNTIME_SOURCE, 260, "__DEVICE__ unsigned int __hip_get_block_dim_x"),
+            (HIP_RUNTIME_SOURCE, 310, "  __HIP_DEVICE_BUILTIN(x, __hip_get_block_idx"),
+            (HIP_RUNTIME_SOURCE, 319, "  __HIP_DEVICE_BUILTIN_INTERNAL(x, __hip_get_"),
+        ],
+    ),
+]
+
+parametrize_stored_workloads = pytest.mark.parametrize(
+    "stored_workload",
+    STORED_WORKLOADS,
+    ids=["sdk_tool_json", "native_tool"],
 )
 
 
@@ -28,12 +101,14 @@ HIP_RUNTIME_SOURCE = (
 # ═══════════════════════════════════════════════════════════════
 
 
+@parametrize_stored_workloads
 def test_pc_sampling_analyze_basic(
     binary_handler_analyze_rocprof_compute,
     capsys,
+    stored_workload,
 ) -> None:
     """Run analyze on block 21 with default options and verify exit code 0."""
-    workload_dir = integration_common.setup_workload_dir(PC_SAMPLING_WORKLOAD)
+    workload_dir = integration_common.setup_workload_dir(stored_workload.path)
     code = binary_handler_analyze_rocprof_compute([
         "analyze",
         "--path",
@@ -49,12 +124,14 @@ def test_pc_sampling_analyze_basic(
     common.clean_output_dir(True, workload_dir)
 
 
+@parametrize_stored_workloads
 def test_pc_sampling_analyze_kernel_filter(
     binary_handler_analyze_rocprof_compute,
     capsys,
+    stored_workload,
 ) -> None:
     """Run analyze on block 21 with a single-kernel filter and verify exit code 0."""
-    workload_dir = integration_common.setup_workload_dir(PC_SAMPLING_WORKLOAD)
+    workload_dir = integration_common.setup_workload_dir(stored_workload.path)
     code = binary_handler_analyze_rocprof_compute([
         "analyze",
         "--path",
@@ -76,13 +153,15 @@ def test_pc_sampling_analyze_kernel_filter(
     common.clean_output_dir(True, workload_dir)
 
 
+@parametrize_stored_workloads
 def test_pc_sampling_analyze_database_output(
     binary_handler_analyze_rocprof_compute,
     monkeypatch,
+    stored_workload,
 ) -> None:
     """Preserve sampled rows, ISA attribution, and dispatches in database output."""
     workload_dir = Path(
-        integration_common.setup_workload_dir(PC_SAMPLING_WORKLOAD)
+        integration_common.setup_workload_dir(stored_workload.path)
     ).resolve()
     db_name = "pc_sampling_db_test"
     db_path = workload_dir / f"{db_name}.db"
@@ -182,15 +261,15 @@ def test_pc_sampling_analyze_database_output(
         assert counts["compute_code_object_store"] > 0
         # Only sampled offsets carry a sample state; the dispatched kernels' full
         # disassembly is added as extra lines, so lines outnumber states.
-        assert state_count == 19
+        assert state_count == stored_workload.sampled_line_count
         assert line_count == 20
         # Un-dispatched ISA is never stored, so no line is left un-attributed.
         assert attributed == line_count
         # inst_type is a per-sample class, so its counts sum to the sample total.
-        assert state_total == 857
+        assert state_total == stored_workload.sample_total
         assert inst_sample_total == state_total
         assert len(db_pc_sampling) == 1
-        assert db_pc_sampling["count"].sum() == 857
+        assert db_pc_sampling["count"].sum() == stored_workload.sample_total
         # The static type is filled from the disassembly, so every sampled line
         # of a real workload carries one.
         sampled_isa = db_isa[db_isa["count"].notna()]
@@ -211,61 +290,32 @@ def test_pc_sampling_analyze_database_output(
         )
         assert pc_sampling_views == [("compute_pc_sampling_summary_view",)]
         assert db_dispatch_count == 3
-        assert db_code_object_process_ids == [(698961,)]
+        assert db_code_object_process_ids == [(stored_workload.pid,)]
         # The chain is rebuilt innermost first.
         assert (
             db_isa.loc[db_isa["offset"] == 8192, "source"].item()
-            == f"{HIP_RUNTIME_SOURCE}:258 -> {HIP_RUNTIME_SOURCE}:317 "
-            f"-> {VCOPY_SOURCE}:36"
+            == stored_workload.source_of_offset_8192
         )
         assert (
             db_isa.loc[db_isa["offset"] == 8256, "source"].item()
-            == f"{HIP_RUNTIME_SOURCE}:? -> {HIP_RUNTIME_SOURCE}:308 "
-            f"-> {VCOPY_SOURCE}:36"
+            == stored_workload.source_of_offset_8256
         )
         # Each file is stored whole, plus one null-line row for the ":?" frame.
-        assert db_source_line_counts == [
-            (VCOPY_SOURCE, 227),
-            (HIP_RUNTIME_SOURCE, 414),
-        ]
-        assert db_referenced_source_lines == [
-            (VCOPY_SOURCE, 36, "    int id = blockIdx.x*blockDim.x+threadIdx."),
-            (VCOPY_SOURCE, 37, "    if (id < n)"),
-            (VCOPY_SOURCE, 38, "      c[id] = a[id];"),
-            (VCOPY_SOURCE, 39, "}"),
-            (HIP_RUNTIME_SOURCE, None, None),
-            (
-                HIP_RUNTIME_SOURCE,
-                253,
-                "__DEVICE__ unsigned int __hip_get_block_idx_x",
-            ),
-            (
-                HIP_RUNTIME_SOURCE,
-                258,
-                "__DEVICE__ unsigned int __hip_get_block_dim_x",
-            ),
-            (
-                HIP_RUNTIME_SOURCE,
-                308,
-                "  __HIP_DEVICE_BUILTIN(x, __hip_get_block_idx",
-            ),
-            (
-                HIP_RUNTIME_SOURCE,
-                317,
-                "  __HIP_DEVICE_BUILTIN_INTERNAL(x, __hip_get_",
-            ),
-        ]
+        assert db_source_line_counts == stored_workload.source_line_counts
+        assert db_referenced_source_lines == stored_workload.referenced_source_lines
     finally:
         common.clean_output_dir(True, str(workload_dir))
 
 
+@parametrize_stored_workloads
 def test_pc_sampling_analyze_csv_output(
     binary_handler_analyze_rocprof_compute,
     monkeypatch,
+    stored_workload,
 ) -> None:
     """Preserve PC sampling totals and dispatch counts in CSV output."""
     workload_dir = Path(
-        integration_common.setup_workload_dir(PC_SAMPLING_WORKLOAD)
+        integration_common.setup_workload_dir(stored_workload.path)
     ).resolve()
     csv_name = "pc_sampling_csv_test"
     monkeypatch.chdir(workload_dir)
@@ -289,7 +339,7 @@ def test_pc_sampling_analyze_csv_output(
         csv_pc_sampling = pd.read_csv(summary_csv)
         csv_kernel = pd.read_csv(csv_dir / "kernel.csv")
         assert len(csv_pc_sampling) == 1
-        assert csv_pc_sampling["count"].sum() == 857
+        assert csv_pc_sampling["count"].sum() == stored_workload.sample_total
         assert csv_pc_sampling["active_thread_percent"].eq(100.0).all()
         assert csv_pc_sampling["wave_occupancy_percent"].gt(0).all()
         assert csv_pc_sampling["wave_occupancy_percent"].le(100).all()
@@ -305,15 +355,17 @@ def test_pc_sampling_analyze_csv_output(
         common.clean_output_dir(True, str(workload_dir))
 
 
+@parametrize_stored_workloads
 def test_pc_sampling_analyze_list_stats(
     binary_handler_analyze_rocprof_compute,
     capsys,
+    stored_workload,
 ) -> None:
     """
     Run analyze with --list-stats on a PC sampling workload
     and verify exit code 0.
     """
-    workload_dir = integration_common.setup_workload_dir(PC_SAMPLING_WORKLOAD)
+    workload_dir = integration_common.setup_workload_dir(stored_workload.path)
     try:
         code = binary_handler_analyze_rocprof_compute([
             "analyze",

@@ -3,6 +3,8 @@
 #pragma once
 #include <rocprofiler-sdk/rocprofiler.h>
 
+#include <string_view>
+
 namespace rocprofiler_compute_tool
 {
 class SdkWrapper
@@ -50,6 +52,34 @@ public:
 
     /// The SDK clock, in nanoseconds, which also stamps kernel dispatches.
     virtual rocprofiler_timestamp_t get_timestamp() = 0;
+
+    virtual void create_buffer(rocprofiler_context_id_t        context_id,
+                               size_t                          size,
+                               size_t                          watermark,
+                               rocprofiler_buffer_policy_t     policy,
+                               rocprofiler_buffer_tracing_cb_t callback,
+                               void*                           callback_args,
+                               rocprofiler_buffer_id_t*        buffer_id) = 0;
+
+    virtual void flush_buffer(rocprofiler_buffer_id_t buffer_id) = 0;
+
+    /// Returns the SDK status instead of throwing: a GPU may refuse the
+    /// requested setup, and the caller reports each refusal.
+    [[nodiscard]] virtual rocprofiler_status_t configure_pc_sampling_service(
+        rocprofiler_context_id_t         context_id,
+        rocprofiler_agent_id_t           agent_id,
+        rocprofiler_pc_sampling_method_t method,
+        rocprofiler_pc_sampling_unit_t   unit,
+        uint64_t                         interval,
+        rocprofiler_buffer_id_t          buffer_id) = 0;
+
+    /// The SDK enum name, or empty for a value the SDK does not know.
+    virtual std::string_view pc_sampling_instruction_type_name(
+        rocprofiler_pc_sampling_instruction_type_t type) = 0;
+
+    /// The SDK enum name, or empty for a value the SDK does not know.
+    virtual std::string_view pc_sampling_not_issued_reason_name(
+        rocprofiler_pc_sampling_instruction_not_issued_reason_t reason) = 0;
 };
 
 class SdkWrapperImpl : public SdkWrapper
@@ -88,5 +118,27 @@ public:
     void query_available_agents(rocprofiler_query_available_agents_cb_t callback, void* user_data) override;
 
     rocprofiler_timestamp_t get_timestamp() override;
+
+    void create_buffer(rocprofiler_context_id_t        context_id,
+                       size_t                          size,
+                       size_t                          watermark,
+                       rocprofiler_buffer_policy_t     policy,
+                       rocprofiler_buffer_tracing_cb_t callback,
+                       void*                           callback_args,
+                       rocprofiler_buffer_id_t*        buffer_id) override;
+
+    void flush_buffer(rocprofiler_buffer_id_t buffer_id) override;
+
+    rocprofiler_status_t configure_pc_sampling_service(rocprofiler_context_id_t         context_id,
+                                                       rocprofiler_agent_id_t           agent_id,
+                                                       rocprofiler_pc_sampling_method_t method,
+                                                       rocprofiler_pc_sampling_unit_t   unit,
+                                                       uint64_t                         interval,
+                                                       rocprofiler_buffer_id_t buffer_id) override;
+
+    std::string_view pc_sampling_instruction_type_name(rocprofiler_pc_sampling_instruction_type_t type) override;
+
+    std::string_view pc_sampling_not_issued_reason_name(
+        rocprofiler_pc_sampling_instruction_not_issued_reason_t reason) override;
 };
 }  // namespace rocprofiler_compute_tool
