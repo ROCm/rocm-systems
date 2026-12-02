@@ -238,10 +238,7 @@ jax.jit.train_step jax_workload.py:13 (calls: N, dispatches: M, total: T)
   a JAX backend. Same profile → analyze path; no separate harness.
 - Those tests assert the following on a profiled workload:
   - Integration tests assert `|jax`, `jax.jit.train_step`, `jax.jit.matmul_relu`,
-    `jax.dot_general`, and nested skip. They do not assert `jax.pmap` /
-    `jax.shard_map` markers: those calls launch on worker threads, so the
-    kernels are not attributed to the originating region. Without any GPU
-    work under the region, it is skipped.
+    `jax.dot_general`, and nested skip.
   - Kernels launched by that call appear under that marker, with the caller
     `file:line` and the call's dispatch count and GPU time.
 - Unit tests cover the jit, primitive, pmap, and shard_map wraps, the
@@ -267,11 +264,10 @@ Limitations:
   workloads can disagree the same way.
 - Ahead-of-time (AOT) compilation is `jit(f).lower(...).compile()`. The
   result is not a `PjitFunction`. Such calls are not wrapped.
-- Host callbacks, HIP-graph (command buffer) launches, and multi-process
-  `jax.distributed` (one `GUID` per process) are out of scope.
-- Integration tests do not assert `jax.pmap` / `jax.shard_map` markers. Those calls
-  launch on worker threads, so the kernels are not attributed to the
-  originating region. Without any GPU work under the region, it is skipped.
+- Host-callback APIs and HIP-graph replay are not wrapped.
+- Integration tests do not assert `jax.pmap` / `jax.shard_map` markers.
+  Those calls launch on worker threads. Without any GPU work under the
+  region, it is skipped.
 
 Design trade-offs:
 
