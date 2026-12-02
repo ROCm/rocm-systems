@@ -1448,6 +1448,7 @@ add_test(
     COMMAND
         ${CMAKE_COMMAND} -E env RJ_ROCJITSU=$<TARGET_FILE:rocjitsu_bin>
         RJ_SIM_CONFIG=${PROJECT_SOURCE_DIR}/configs/gfx1250_mi455x.json
+        RJ_TEST_VFIO=$<BOOL:${ROCJITSU_ENABLE_VFIO}>
         RJ_DBT_CONFIG=${PROJECT_SOURCE_DIR}/configs/guest_gfx950_on_simulated_gfx942.json
         ${Python3_EXECUTABLE} -B
         ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_wait_checking_cli.py -v
