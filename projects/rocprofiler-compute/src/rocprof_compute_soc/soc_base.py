@@ -42,23 +42,16 @@ from utils.utils_common import (
     MEMBW_ANALYSIS_PANEL_ID,
     METRIC_ID_RE,
     METRIC_LIBRARY_ID_RE,
-    METRIC_TABLE,
+    ViewRowIndex,
     add_counter_extra_config_input_yaml,
-    convert_metric_id_to_panel_info,
     create_temp_rocprofiler_metrics_path,
-    get_arch_alias_to_panel_id,
     is_only_pc_sampling,
     is_tcc_channel_counter,
-    iter_view_rows,
-    load_views,
-    metric_placements,
-    numbered_view_tables,
     parse_sets_yaml,
+    reject_unknown_metric_ids,
     row_ids_as_metric_ids,
-    row_metric_ids,
     selects_roofline,
     validate_roofline_csv,
-    view_table_render,
     warn_numeric_metric_ids,
 )
 from vendored import yaml
@@ -77,8 +70,7 @@ class OmniSoC_Base:
         console_debug("[omnisoc init]")
         self.__args = args
         self.__arch: Optional[str] = None
-        # The arch's views and metric library, read on first use
-        self.__views: Optional[Dict[int, Dict[str, Any]]] = None
+        # The arch's metric library, read on first use
         self.__library: Optional[loader.MetricLibrary] = None
         # The -b tokens as typed, before detect_counters() turns row ids into metric
         # ids; they decide whether the roofline benchmark runs.
@@ -101,7 +93,6 @@ class OmniSoC_Base:
 
     def set_arch(self, arch: str) -> None:
         self.__arch = arch
-        self.__views = None
         self.__library = None
 
     def get_arch(self) -> Optional[str]:
@@ -238,59 +229,24 @@ class OmniSoC_Base:
         return gpu_model
 
     def _filter_token_metric_ids(self, raw_token: str) -> List[str]:
-        """Return the metric ids that a -b token selects: a metric library id
-        itself, or the metric ids of the view rows of a block, table or row id, or
-        of a block alias."""
+        """Return the metric library ids that one -b argument selects. A metric library
+        id selects itself. A block, table or numeric row id, or a block alias, selects
+        the metric library ids of its rows."""
+        if METRIC_LIBRARY_ID_RE.match(raw_token):
+            return [raw_token]
+        index = ViewRowIndex.for_arch(self.__arch)
         block_id = raw_token
-        if METRIC_LIBRARY_ID_RE.match(block_id):
-            # An id the arch's views don't show is an error, as in analyze.
-            metric_placements(block_id, self._mspec.gpu_arch)
-            return [block_id]
-        if METRIC_ID_RE.match(block_id):
-            pass
-        else:
-            alias = block_id
-            panel_alias_dict = get_arch_alias_to_panel_id(self._mspec.gpu_arch)
-            if alias not in panel_alias_dict:
-                console_error(f"Invalid --block value {alias!r}.{INVALID_BLOCK_HINT}")
-            block_id = str(panel_alias_dict[alias])
-            console_log(f"alias: {alias}, block id: {block_id}")
-
-        file_id, panel_id, metric_id = convert_metric_id_to_panel_info(block_id)
-        views = self._profile_views()
-        if int(file_id) not in views:
-            console_warning(f"Skipping {block_id}: panel {file_id} not found")
+        if not METRIC_ID_RE.match(block_id):
+            if block_id not in index.alias_panels:
+                console_error(
+                    f"Invalid --block value {block_id!r}.{INVALID_BLOCK_HINT}"
+                )
+            block_id = index.alias_panels[block_id]
+            console_log(f"alias: {raw_token}, block id: {block_id}")
+        if not index.has_numeric_id(block_id):
+            console_warning(f"Skipping {block_id}: not in the {self.__arch} views")
             return []
-        if panel_id is None:
-            return [
-                selected
-                for _, row in iter_view_rows({int(file_id): views[int(file_id)]})
-                for selected in row_metric_ids(row)
-            ]
-
-        tables = {
-            table_id: table
-            for table_id, table in numbered_view_tables(
-                int(file_id), views[int(file_id)]
-            )
-            if view_table_render(table) == METRIC_TABLE
-        }
-        if panel_id not in tables:
-            console_warning(
-                f"Skipping {block_id}: metric table {panel_id} not found in "
-                f"panel {file_id}"
-            )
-            return []
-        rows = tables[panel_id]["metrics"]
-        if metric_id is None:
-            return [selected for row in rows for selected in row_metric_ids(row)]
-        if metric_id >= len(rows):
-            console_warning(
-                f"Skipping {block_id}: metric id {metric_id} not found in "
-                f"panel id {panel_id}"
-            )
-            return []
-        return row_metric_ids(rows[metric_id])
+        return index.metric_ids_under(block_id)
 
     def roofline_selected(self) -> bool:
         """Return whether the profile runs the roofline benchmark: a full profile, or
@@ -313,6 +269,7 @@ class OmniSoC_Base:
         filter_blocks = args.filter_blocks
         self.__typed_filter_blocks = list(filter_blocks or [])
         if filter_blocks and self.__arch:
+            reject_unknown_metric_ids(filter_blocks, self.__arch)
             warn_numeric_metric_ids(filter_blocks, self.__arch)
             filter_blocks = row_ids_as_metric_ids(filter_blocks, self.__arch)
         if args.set_selected and self.__arch:
@@ -397,13 +354,6 @@ class OmniSoC_Base:
             gpu_arch,
         )
 
-    def _profile_views(self) -> Dict[int, Dict[str, Any]]:
-        """Return the arch's analysis views, whose rows name the metrics profile
-        collects counters for."""
-        if self.__views is None:
-            self.__views = load_views(self.__arch)
-        return self.__views
-
     def _profile_library(self) -> loader.MetricLibrary:
         """Return the arch's metric library, which gives each metric's counters."""
         if self.__library is None:
@@ -418,17 +368,17 @@ class OmniSoC_Base:
 
         Block 30 is skipped unless --membw-analysis is set.
         """
-        views = self._profile_views()
-        if not self.get_args().membw_analysis:
-            views = {
-                panel_id: view
-                for panel_id, view in views.items()
-                if panel_id != MEMBW_ANALYSIS_PANEL_ID
-            }
+        index = ViewRowIndex.for_arch(self.__arch)
+        skipped = (
+            None
+            if self.get_args().membw_analysis
+            else str(MEMBW_ANALYSIS_PANEL_ID // 100)
+        )
         metric_ids = [
             metric_id
-            for _, row in iter_view_rows(views)
-            for metric_id in row_metric_ids(row)
+            for block_id in index.panel_aliases
+            if block_id != skipped
+            for metric_id in index.metric_ids_under(block_id)
         ]
         for metric_id in dict.fromkeys(metric_ids):
             yield ProfileMetric(

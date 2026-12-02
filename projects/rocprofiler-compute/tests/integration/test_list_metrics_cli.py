@@ -12,7 +12,7 @@ from common import ROOT
 
 from utils.analysis_views import arch_panel_configs
 from utils.mi_gpu_spec import mi_gpu_specs
-from utils.utils_common import get_arch_panel_id_to_alias
+from utils.utils_common import ViewRowIndex, get_arch_panel_id_to_alias
 
 # Profiled with filter_blocks cu_ins and cu_pipe (blocks 10 and 11) on gfx90a
 FILTERED_WORKLOAD = Path(ROOT) / "tests" / "workloads" / "ipblocks_SQ" / "MI200"
@@ -128,8 +128,7 @@ def test_list_metrics_selected_blocks(binary_handler_analyze_rocprof_compute, ca
 def test_list_metrics_selects_a_metric_id_in_every_table(
     binary_handler_analyze_rocprof_compute, capsys
 ):
-    """A metric library id lists the rows that show it, in Speed of Light and in
-    Compute Pipeline on gfx950."""
+    """A metric library id lists each row that shows it on gfx950."""
     return_code = binary_handler_analyze_rocprof_compute([
         "--list-metrics",
         "compute.salu_util",
@@ -138,7 +137,9 @@ def test_list_metrics_selects_a_metric_id_in_every_table(
     ])
     assert return_code == 0
 
-    assert first_column_ids(capsys.readouterr().out) == ["2.1.9", "11.2.2"]
+    assert first_column_ids(capsys.readouterr().out) == ViewRowIndex.for_arch(
+        "gfx950"
+    ).rows_of("compute.salu_util")
 
 
 def test_list_metrics_lists_a_per_channel_metric_id_as_its_block(

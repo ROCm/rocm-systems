@@ -33,10 +33,8 @@ from utils.utils_analysis import (
 from utils.utils_common import (
     MEMORY_CHART_PANEL_ID,
     ROOFLINE_PANEL_ID,
-    convert_filter_blocks_to_panel_ids,
     format_table_id,
     selects_roofline,
-    shown_saved_blocks,
     strip_ansi,
 )
 
@@ -532,7 +530,6 @@ def show_all(
     runs: dict[str, Any],
     arch_configs: schema.ArchConfig,
     output: Optional[TextIO],
-    profiling_config: dict[str, Any],
 ) -> None:
     """
     Show all panels with their data in plain text mode.
@@ -545,13 +542,7 @@ def show_all(
         if hasattr(first_run, "sys_info") and not first_run.sys_info.empty
         else None
     )
-    # build_dfs() has already warned about the saved ids the views no longer show
-    filter_panel_ids = convert_filter_blocks_to_panel_ids(
-        shown_saved_blocks(
-            profiling_config.get("filter_blocks", []), gpu_arch, warn=False
-        ),
-        gpu_arch,
-    )
+    filter_panel_ids = arch_configs.saved_panel_ids
 
     # Check for valid roofline data once (used to skip roofline tables in the loop)
     has_valid_roofline = any(

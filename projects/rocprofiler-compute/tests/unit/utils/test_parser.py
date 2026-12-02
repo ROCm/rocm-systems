@@ -25,6 +25,7 @@ from utils.parser import (
 )
 from utils.specs import MachineSpecsCDNA
 from utils.utils_common import (
+    ViewRowIndex,
     convert_filter_blocks_to_panel_ids,
     expand_placeholder_ranges,
 )
@@ -263,14 +264,16 @@ class TestBuildDfs:
         assert list(df["Metric"]) == ["M1"]
 
     def test_metric_id_filter_keeps_every_row_that_shows_it(self, monkeypatch):
-        """On the shipped gfx942 views, -b compute.salu_util keeps its Speed of Light
-        and Compute Pipeline rows, as -b 2.1.7 11.2.2 does, without the warning."""
+        """On the shipped gfx942 views, -b compute.salu_util keeps each row that shows
+        it, as typing those row ids does; only the row ids warn."""
         warning = common.patch_console(monkeypatch, "utils.utils_common", "warning")
+        rows = ViewRowIndex.for_arch("gfx942").rows_of("compute.salu_util")
+        tables = {
+            int(block) * 100 + int(table)
+            for block, table, _ in (row.split(".") for row in rows)
+        }
         by_id, by_rows = schema.ArchConfig(), schema.ArchConfig()
-        for ac, tokens in (
-            (by_id, ["compute.salu_util"]),
-            (by_rows, ["2.1.7", "11.2.2"]),
-        ):
+        for ac, tokens in ((by_id, ["compute.salu_util"]), (by_rows, rows)):
             ac.panel_configs = arch_panel_configs("gfx942")
             build_dfs(
                 ac,
@@ -279,12 +282,12 @@ class TestBuildDfs:
                 profiling_config={},
                 arch="gfx942",
             )
-        assert {201, 1102} <= set(by_id.dfs)
-        assert [len(by_id.dfs[table]) for table in (201, 1102)] == [1, 1]
+        assert len(rows) > 1 and tables <= set(by_id.dfs)
+        assert [len(by_id.dfs[table]) for table in sorted(tables)] == [1] * len(tables)
         assert {table: df.to_dict() for table, df in by_id.dfs.items()} == {
             table: df.to_dict() for table, df in by_rows.dfs.items()
         }
-        assert warning["warning"].call_count == 2
+        assert warning["warning"].call_count == len(rows)
 
     def test_whole_block_filter_keeps_every_metric_in_block(self):
         ac = _two_block_config()

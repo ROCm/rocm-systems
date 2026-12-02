@@ -13,6 +13,7 @@ import pandas as pd
 import pytest
 
 from membw_analysis.models import BottleneckNode, MemBwAnalysisResult
+from utils import schema
 from utils.tty import (
     _render_membw_guidance,
     convert_time_columns,
@@ -59,7 +60,7 @@ def make_membw_panel(*, include_panel: bool = True) -> SimpleNamespace:
         if include_panel
         else {}
     )
-    arch_configs = SimpleNamespace(panel_configs=panel_configs)
+    arch_configs = schema.ArchConfig(panel_configs=panel_configs)
     runs = {
         "fixture": SimpleNamespace(
             dfs={3013: metric_dataframe},
@@ -79,7 +80,7 @@ def make_roofline_panel(*, html_path: Optional[str] = None) -> SimpleNamespace:
         "title": "Roofline Performance Rates",
         "header": {"metric": "Metric", "value": "Value"},
     }
-    arch_configs = SimpleNamespace(
+    arch_configs = schema.ArchConfig(
         panel_configs={
             400: {
                 "id": 400,
@@ -115,7 +116,6 @@ def render_roofline_panel(panel: SimpleNamespace, debug_table_view: bool) -> str
         panel.runs,
         panel.arch_configs,
         rendered_output,
-        profiling_config={"filter_blocks": []},
     )
     return rendered_output.getvalue()
 
@@ -409,7 +409,7 @@ def test_show_all_membw_analysis_panel_gate(
         "title": "EA Interface",
         "header": {"metric": "Metric", "value": "Avg", "unit": "Unit"},
     }
-    arch_configs = SimpleNamespace(
+    arch_configs = schema.ArchConfig(
         panel_configs={
             3000: {
                 "id": 3000,
@@ -443,7 +443,6 @@ def test_show_all_membw_analysis_panel_gate(
         runs,
         arch_configs,
         rendered_output,
-        profiling_config={"filter_blocks": []},
     )
 
     output_lines = rendered_output.getvalue().splitlines()
@@ -488,7 +487,7 @@ def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
             "L2 Hit": {"value": "Y", "unit": "Percent"},
         },
     }
-    arch_configs = SimpleNamespace(
+    arch_configs = schema.ArchConfig(
         panel_configs={
             300: {
                 "id": 300,
@@ -519,7 +518,6 @@ def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
         runs,
         arch_configs,
         rendered_output,
-        profiling_config={"filter_blocks": []},
     )
 
     # Values are unscaled and unrounded; units are the config's, not the display's
@@ -556,7 +554,6 @@ def test_show_all_renders_identically_to_file_and_stdout(
             panel.runs,
             panel.arch_configs,
             report_file,
-            profiling_config={"filter_blocks": []},
         )
 
     capsys.readouterr()
@@ -565,7 +562,6 @@ def test_show_all_renders_identically_to_file_and_stdout(
         panel.runs,
         panel.arch_configs,
         sys.stdout,
-        profiling_config={"filter_blocks": []},
     )
 
     file_report = report_path.read_text(encoding="utf-8")
@@ -625,7 +621,7 @@ def test_show_all_debug_table_view_replaces_memory_chart_panel(
     )
     rendered_output = StringIO()
 
-    arch_configs = SimpleNamespace(
+    arch_configs = schema.ArchConfig(
         panel_configs={
             300: {
                 "id": 300,
@@ -660,7 +656,6 @@ def test_show_all_debug_table_view_replaces_memory_chart_panel(
         runs,
         arch_configs,
         rendered_output,
-        profiling_config={"filter_blocks": []},
     )
 
     output = rendered_output.getvalue()

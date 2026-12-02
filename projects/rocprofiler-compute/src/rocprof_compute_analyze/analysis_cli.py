@@ -224,5 +224,4 @@ class cli_analysis(OmniAnalyze_Base):
                 self._runs,
                 arch_config,
                 self._output,
-                self._profiling_config,
             )
