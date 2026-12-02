@@ -2544,9 +2544,18 @@ void GpuAgent::GetInfoMemoryCopyProperties(uint8_t value[8]) const {
 
   // DmaCopyRect rejects ISAs older than gfx9.
   if (major >= 9) setFlag(HSA_AMD_MEMORY_COPY_PROPERTY_RECT);
-  if (BlitSdmaBase::IsaSupportsSwap(major, minor)) setFlag(HSA_AMD_MEMORY_COPY_PROPERTY_SWAP);
-  if (BlitSdmaBase::IsaSupportsIndirectCopy(major, minor))
-    setFlag(HSA_AMD_MEMORY_COPY_PROPERTY_INDIRECT);
+
+  // The gfx125+ fan-out completes its shared signal with 64-bit platform atomics and
+  // refuses the copy without them (DmaCopyFanOutOp). Read the same CPU link the SDMA
+  // blit reads, so the query agrees with the copy path.
+  const bool gfx125plus = BlitSdmaBase::IsaSupportsIndirectCopy(major, minor);
+  const core::Runtime::LinkInfo link = core::Runtime::runtime_singleton_->GetLinkInfo(
+      node_id(), core::Runtime::runtime_singleton_->cpu_agents()[0]->node_id());
+  const bool fanout_atomics = !gfx125plus || link.info.atomic_support_64bit;
+
+  if (BlitSdmaBase::IsaSupportsSwap(major, minor) && fanout_atomics)
+    setFlag(HSA_AMD_MEMORY_COPY_PROPERTY_SWAP);
+  if (gfx125plus && fanout_atomics) setFlag(HSA_AMD_MEMORY_COPY_PROPERTY_INDIRECT);
 }
 
 void GpuAgent::GetAqlInfoProperties(uint8_t value[8]) const {
