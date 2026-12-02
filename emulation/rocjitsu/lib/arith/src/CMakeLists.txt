@@ -170,13 +170,6 @@ endif()
 rj_configure_target(rj_arith WARNINGS)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(rj_arith PRIVATE -ffp-contract=off)
-    if(RJ_ENABLE_ASAN AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        # The generated arithmetic archive is embedded in both test executables
-        # and hook DSOs. Clang's ASan global metadata reports false ODR
-        # violations for its compiler-created vector constants before hook tests
-        # can start.
-        target_compile_options(rj_arith PRIVATE -mllvm -asan-globals=0)
-    endif()
     # Only scalar-result native math needs this errno-free sqrt optimization.
     set_property(
         SOURCE scalar/pseudo_scalar.cpp
@@ -195,4 +188,21 @@ if(RJ_ARITH_ENABLE_X86_64)
     target_compile_options(rj_arith PRIVATE -march=x86-64)
     target_compile_definitions(rj_arith PRIVATE RJ_ARITH_X86_64_QUERY=1)
     include(${CMAKE_CURRENT_SOURCE_DIR}/x86_64.cmake)
+    if(RJ_ENABLE_ASAN AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        # Clang's ASan global metadata reports false ODR violations for
+        # compiler-created vector constants in the optional x86 helper objects
+        # when the hook test loads the hook DSO during GoogleTest discovery.
+        # Keep ASan global redzones enabled for baseline rj_arith sources.
+        set(rj_arith_asan_hook_odr_sources
+            ${rj_arith_x86_64_v3_sources}
+            ${rj_arith_x86_64_v4_sources}
+            ${rj_arith_x86_64_v4_bf16_sources}
+            ${rj_arith_avx512vnni_sources}
+        )
+        set_property(
+            SOURCE ${rj_arith_asan_hook_odr_sources} TARGET_DIRECTORY rj_arith
+            APPEND
+            PROPERTY COMPILE_OPTIONS -mllvm -asan-globals=0
+        )
+    endif()
 endif()
