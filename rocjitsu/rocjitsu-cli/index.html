@@ -202,8 +202,8 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 576 · build snapshot" aria-label="Stars: 576">576</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 522 · build snapshot" aria-label="Forks: 522">522</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 579 · build snapshot" aria-label="Stars: 579">579</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 525 · build snapshot" aria-label="Forks: 525">525</li>
       </ul>
     </div>
   </a>
@@ -255,8 +255,8 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 576 · build snapshot" aria-label="Stars: 576">576</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 522 · build snapshot" aria-label="Forks: 522">522</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 579 · build snapshot" aria-label="Stars: 579">579</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 525 · build snapshot" aria-label="Forks: 525">525</li>
       </ul>
     </div>
   </a>
@@ -2615,15 +2615,39 @@ receiving real GPU descriptors over a Unix socket.</p>
 </tr>
 <tr>
 <td><code>--node &lt;id&gt;</code></td>
-<td>Select a local node from a multi-node system manifest. Legacy <code>vm.gpu.num_gpus</code> configs need no node selector. Not available with <code>--attach</code>.</td>
+<td>Select a local node from a multi-node system manifest. Legacy <code>vm.gpu.num_gpus</code> configs need no node selector. Not available with <code>--attach</code> or <code>dbt_guest</code> mode.</td>
 </tr>
 <tr>
 <td><code>--cpu-thread-budget &lt;n&gt;</code>, <code>--cpu-thread-budget=&lt;n&gt;</code></td>
-<td>Replace <code>cpu_thread_budget</code> for this launch only; the source JSON is left unchanged. Zero selects automatic sizing. Not available with <code>--attach</code>.</td>
+<td>Replace <code>cpu_thread_budget</code> for this launch only; the source JSON is left unchanged. Zero selects automatic sizing. Not available with <code>--attach</code>. Dedicated flags win over <code>--option</code>, regardless of argument order.</td>
 </tr>
 <tr>
 <td><code>--wait-checking &lt;mode&gt;</code>, <code>--wait-checking=&lt;mode&gt;</code></td>
-<td>Override wait checking for this launch only. <code>on</code> enables ordinary checks, <code>off</code> disables them, and <code>all</code> also enables gfx1250 XCNT checks. The source JSON is left unchanged. Not available with <code>--attach</code>.</td>
+<td>Override wait checking for this launch only. <code>on</code> enables ordinary checks, <code>off</code> disables them, and <code>all</code> also enables gfx1250 XCNT checks. The source JSON is left unchanged. Not available with <code>--attach</code>. Dedicated flags win over <code>--option</code>, regardless of argument order.</td>
+</tr>
+<tr>
+<td><code>--option KEY=VALUE</code>, <code>-o KEY=VALUE</code></td>
+<td>Override a supported top-level config value for this launch. Supported keys are <code>cpu_thread_budget</code> and <code>wait_checking</code>; <code>--cpu-thread-budget</code> and <code>--wait-checking</code> take precedence.</td>
+</tr>
+<tr>
+<td><code>--env KEY=VALUE</code></td>
+<td>Add or replace an environment variable for the launched app/debugger. Attach socket lookup uses these child runtime-directory overrides before validating the socket.</td>
+</tr>
+<tr>
+<td><code>--clear-env-vars</code></td>
+<td>Start the launched app/debugger from a scrubbed environment that keeps only basic process/session variables needed for executable lookup, home/terminal/locale behavior, and temporary files: <code>PATH</code>, <code>HOME</code>, <code>TERM</code>, <code>USER</code>, <code>LOGNAME</code>, <code>SHELL</code>, <code>LANG</code>, <code>LC_ALL</code>, and <code>TMPDIR</code>. Apply <code>--env</code> afterward to replace or remove values.</td>
+</tr>
+<tr>
+<td><code>--workdir &lt;dir&gt;</code></td>
+<td>Change to an existing directory before executing the target. Relative app paths are resolved from this directory.</td>
+</tr>
+<tr>
+<td><code>--gdb</code></td>
+<td>Run the launched app under <code>rocgdb</code>. Unless <code>--attach</code> is used, debugger launches implicitly start a daemon so ROCgdb and the inferior share one simulated GPU backend.</td>
+</tr>
+<tr>
+<td><code>--gdb-ex &lt;cmd&gt;</code></td>
+<td>Add a <code>rocgdb</code> command before the program. May be repeated, implies <code>--gdb</code>, and runs ROCgdb in batch mode when commands are present.</td>
 </tr>
 <tr>
 <td><code>--thread-budget-table</code></td>
@@ -2663,6 +2687,7 @@ receiving real GPU descriptors over a Unix socket.</p>
 </tr>
 </tbody>
 </table>
+<p>When <code>--attach</code> is combined with <code>--clear-env-vars</code> and no child runtime override remains, rocjitsu keeps the launcher-selected daemon by exporting the resolved invocation directory. An explicit empty <code>--env ROCJITSU_RUNTIME_DIR=</code> follows the normal child fallback through <code>XDG_RUNTIME_DIR</code> and then <code>/tmp/rocjitsu-&lt;uid&gt;</code>.</p>
 <h3 id="usage-examples">Usage Examples<a class="headerlink" href="#usage-examples" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><span class="c1"># Local mode with a bundled profile</span>
 rocjitsu<span class="w"> </span>--profile<span class="w"> </span>mi350x<span class="w"> </span>--<span class="w"> </span>./app
@@ -2676,11 +2701,29 @@ rocjitsu<span class="w"> </span>paths<span class="w"> </span>--json
 <span class="c1"># Show launch-time CPU thread allocation without starting a VM</span>
 rocjitsu<span class="w"> </span>--profile<span class="w"> </span>mi350x<span class="w"> </span>--cpu-thread-budget<span class="w"> </span><span class="m">8</span><span class="w"> </span>--thread-budget-table
 
+<span class="c1"># Override app environment and working directory</span>
+rocjitsu<span class="w"> </span>--profile<span class="w"> </span>mi350x<span class="w"> </span>--env<span class="w"> </span><span class="nv">HIP_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>--workdir<span class="w"> </span>/tmp/run<span class="w"> </span>--<span class="w"> </span>./app
+
+<span class="c1"># Debug through ROCgdb; this implicitly starts a daemon unless --attach is used</span>
+rocjitsu<span class="w"> </span>--profile<span class="w"> </span>mi350x<span class="w"> </span>--gdb-ex<span class="w"> </span><span class="s1">'break add_one'</span><span class="w"> </span>--gdb-ex<span class="w"> </span>run<span class="w"> </span>--<span class="w"> </span>./app
+
+<span class="c1"># Propagate the app's exit status from a scripted ROCgdb run</span>
+rocjitsu<span class="w"> </span>--profile<span class="w"> </span>mi350x<span class="w"> </span>--gdb-ex<span class="w"> </span>run<span class="w"> </span>--gdb-ex<span class="w"> </span><span class="s1">'quit $_exitcode'</span><span class="w"> </span>--<span class="w"> </span>./app
+
 <span class="c1"># Daemon mode: fork daemon + launch app</span>
 rocjitsu<span class="w"> </span>--daemon<span class="w"> </span>--config<span class="w"> </span>configs/gfx950_mi350x_kmd.json<span class="w"> </span>--<span class="w"> </span>./app<span class="w"> </span>args...
 
 <span class="c1"># Daemon-only: run server (no app launched)</span>
 rocjitsu<span class="w"> </span>--daemon<span class="w"> </span>--config<span class="w"> </span>configs/gfx950_mi350x_kmd.json
+
+<span class="c1"># Multi-node manifest: start one daemon per local node with a distinct runtime</span>
+<span class="nv">ROCJITSU_RUNTIME_DIR</span><span class="o">=</span>/tmp/rocjitsu-node-a<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>rocjitsu<span class="w"> </span>--daemon<span class="w"> </span>--config<span class="w"> </span>configs/system_manifest.json<span class="w"> </span>--node<span class="w"> </span>node-a
+<span class="nv">ROCJITSU_RUNTIME_DIR</span><span class="o">=</span>/tmp/rocjitsu-node-b<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>rocjitsu<span class="w"> </span>--daemon<span class="w"> </span>--config<span class="w"> </span>configs/system_manifest.json<span class="w"> </span>--node<span class="w"> </span>node-b
+
+<span class="c1"># Connect a client to a specific node daemon</span>
+rocjitsu<span class="w"> </span>--attach<span class="w"> </span>/tmp/rocjitsu-node-a<span class="w"> </span>--<span class="w"> </span>./rank0
 
 <span class="c1"># Attach to the daemon in the current runtime directory</span>
 rocjitsu<span class="w"> </span>--attach<span class="w"> </span>default<span class="w"> </span>--<span class="w"> </span>./app
@@ -2737,6 +2780,12 @@ runtime directory. A path selects that runtime directory directly; for example,
 <code>--attach daemon.sock</code> is treated as a daemon ID. A path ending in <code>daemon.sock</code>
 selects its parent directory. Use <code>rocjitsu paths</code> or <code>rocjitsu paths --json</code> to
 inspect the default paths.</p>
+<p><code>--attach --clear-env-vars</code> still uses the daemon socket selected by the
+launcher. If the child environment has no runtime-directory override, attach
+exports the launcher's resolved runtime directory to the interposer. An explicit
+<code>--env ROCJITSU_RUNTIME_DIR=</code> is a child override: it clears that variable for
+attach lookup, so selection falls through to the child <code>XDG_RUNTIME_DIR</code> and
+then <code>/tmp/rocjitsu-&lt;uid&gt;</code>.</p>
 <p>The daemon has already built its machine from the config it was started with.
 For that reason, attach rejects launch-only settings that would otherwise mutate
 the machine being built, including <code>--profile</code>, <code>--node</code>,
@@ -2763,6 +2812,15 @@ mode: without <code>--attach</code>, it starts a new independent simulation inst
 joining the parent daemon.</p>
 <p>A future <code>rocjitsu ps</code> command will list discoverable daemon targets; see
 ROCm/rocm-systems#16298.</p>
+<p>Batch debugger launches return ROCgdb's exit status by default. Use
+<code>--gdb-ex 'quit $_exitcode'</code> after <code>--gdb-ex run</code> when a script should receive
+the debuggee's exit status instead.</p>
+<p>Environment variables that configure the simulator daemon itself must be set on
+the <code>rocjitsu</code> process, not only with <code>--env</code>, when <code>--gdb</code> or <code>--gdb-ex</code>
+implicitly starts a daemon. For example, set <code>RJ_FORCE_SCALAR=1 rocjitsu
+--profile mi350x --gdb -- ./app</code> if the daemon must see that variable; <code>--env
+RJ_FORCE_SCALAR=1</code> reaches ROCgdb and the inferior, but not the daemon that was
+already forked.</p>
 <h2 id="architecture">Architecture<a class="headerlink" href="#architecture" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>Client Process (HIP application)          Daemon Process
 +-----------------------------------+     +-----------------------------------+
