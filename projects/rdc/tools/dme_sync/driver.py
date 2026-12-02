@@ -607,9 +607,14 @@ def package(layout: Layout, summary: dict, run_id: str, attempt: str) -> tuple[s
             )
         else:
             digest = c.sha256_bytes(patch.encode())
-            (out / "patch.diff").write_text(patch)
+            (out / "patch.diff").write_text(patch, encoding="utf-8")
             (out / "patch.sha256").write_text(digest + "\n")
             summary["patch_sha16"] = digest[:16]
+            # What the gates passed, byte for byte: publish checks the applied files against it.
+            summary["files_sha256"] = {
+                rel: c.sha256_bytes((layout.canon / rel).read_bytes())
+                for rel in sandbox.changed_from(layout.base, layout.canon)
+            }
             name = f"rdc-dme-sync-{run_id}-{attempt}-{digest[:16]}"
     summary["generated"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")

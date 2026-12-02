@@ -48,6 +48,7 @@ CXX_KEYWORDS = frozenset(
     typedef typeid typename union unsigned using virtual void volatile wchar_t while xor xor_eq
     __func__""".split()
 )
+LINE_BREAKS = "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
 ARITHMETIC_TYPES = frozenset(
     """bool char short int long float double signed unsigned const volatile std size_t ssize_t
     ptrdiff_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t""".split()
@@ -407,11 +408,19 @@ def g1_paths(ctx: Ctx) -> Result:
             r.errors.append(f"{rel}: binary or too large")
             continue
         try:
-            data.decode("utf-8")
+            raw = data.decode("utf-8")
         except UnicodeDecodeError:
             r.errors.append(f"{rel}: not UTF-8")
             continue
         btext, htext = ctx.text("base", rel) or "", ctx.text("head", rel) or ""
+        # unified_patch splits lines on these too (str.splitlines): they would not reach the PR
+        # as they were gated.
+        braw = b.read_bytes().decode("utf-8", "replace")
+        breaks = sorted({ch for ch in LINE_BREAKS if raw.count(ch) > braw.count(ch)})
+        if breaks:
+            shown = ", ".join(f"U+{ord(ch):04X}" for ch in breaks)
+            r.errors.append(f"{rel}: line breaks other than \\n ({shown})")
+            continue
         if abs(htext.count("\n") - btext.count("\n")) > c.MAX_CHANGED_LINES:
             r.errors.append(f"{rel}: more than {c.MAX_CHANGED_LINES} lines added or removed")
             continue

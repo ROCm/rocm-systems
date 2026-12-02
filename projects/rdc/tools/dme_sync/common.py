@@ -51,6 +51,7 @@ METRIC_RE = re.compile(r"^(GPU|PCIE)_[A-Z0-9_]{1,96}$")
 FIELD_RE = re.compile(r"^RDC_(FI|HEALTH)_[A-Z0-9_]{1,64}$")
 SHA16_RE = re.compile(r"^[0-9a-f]{16}$")
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+SHA64_RE = re.compile(r"^[0-9a-f]{64}$")
 RUN_ID_RE = re.compile(r"^[0-9]{1,20}$")
 SANDBOX_REF_RE = re.compile(r"^users/[A-Za-z0-9_.-]+/rdc-dme-sync-sandbox-[a-z0-9-]+$")
 BRANCH_PREFIX = "automation/rdc-dme-sync-"
