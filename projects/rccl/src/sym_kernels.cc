@@ -104,9 +104,6 @@ constexpr ncclSymkKernelMask kernelMask_GinOnly = 1ull << ncclSymkKernelId_Reduc
                                                   1ull << ncclSymkKernelId_AllGather_RailRing_LsaST |
                                                   1ull << ncclSymkKernelId_AllGather_RailRing_LsaSTMC;
 
-constexpr ncclSymkKernelMask kernelMask_ReduceScatterGin =
-  1ull << ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD | 1ull << ncclSymkKernelId_ReduceScatter_RailA2A_LsaLDMC;
-
 constexpr ncclSymkKernelMask kernelMask_Genk =
   1ull << ncclSymkKernelId_AllReduce_Ring_Simple | 1ull << ncclSymkKernelId_AllReduce_Tree_Simple |
   1ull << ncclSymkKernelId_AllGather_Ring_Simple | 1ull << ncclSymkKernelId_ReduceScatter_Ring_Simple |
@@ -127,6 +124,7 @@ constexpr ncclSymkKernelMask kernelMask_Tma =
   1ull << ncclSymkKernelId_ReduceScatter_TmaLD;
 
 constexpr ncclSymkKernelMask kernelMask_DynamicSmem = (kernelMask_GinOnly & kernelMask_RS) | kernelMask_Tma;
+constexpr ncclSymkKernelMask kernelMask_ReduceScatterGin = kernelMask_GinOnly & kernelMask_RS;
 
 // Needs the LSA team to factor into equal-size packages
 constexpr ncclSymkKernelMask kernelMask_Hier = 1ull << ncclSymkKernelId_AllGather_HierLsaST |
@@ -854,10 +852,9 @@ ncclSymkKernelMask ncclSymkMask(struct ncclComm* comm, ncclFunc_t coll, int /*nc
   kmask &= ~kernelMask_Genk;
 #endif
 
-  // [RCCL] The GIN ReduceScatter kernels store the per-LSA-team partial in T before the avg post-op is applied
-  // (reduce_scatter_gin.cuh), so f16/fp8 avg overflows once lsaRanks * value passes the dtype maximum.
-  // Drop them for those types; the collective then runs on ring (AICOMRCCL-4021).
-  if (coll == ncclFuncReduceScatter && red == ncclDevSumPostDiv &&
+  // [RCCL] GIN RS kernels hold the per-LSA-team partial in T before avg, so f16/fp8 overflow (AICOMRCCL-4021).
+  // A one-rank LSA team posts its input directly, so nothing is narrowed there.
+  if (coll == ncclFuncReduceScatter && red == ncclDevSumPostDiv && ncclTeamLsa(comm).nRanks > 1 &&
       (ty == ncclFloat16 || ty == ncclFloat8e4m3 || ty == ncclFloat8e5m2)) {
     kmask &= ~kernelMask_ReduceScatterGin;
   }
