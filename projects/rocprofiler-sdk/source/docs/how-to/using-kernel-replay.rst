@@ -8,25 +8,78 @@
 Using kernel replay
 ===================
 
-Kernel replay is an experimental ROCprofiler-SDK **callback tracing domain**. A custom tool
-subscribes to ``ROCPROFILER_CALLBACK_TRACING_KERNEL_REPLAY``, tells the SDK how many times to
-re-execute a dispatch, and the SDK snapshots tracked device memory, runs that many passes, and
-restores the snapshot between them so every pass observes identical captured inputs.
+Kernel replay is a ROCprofiler-SDK service that runs a kernel launch several times inside one run
+of the application and restores the kernel's device memory between the runs. A tool that uses the
+service decides, for every kernel launch, whether the launch is replayed, how many passes run, when
+to stop, and what each pass collects.
 
-The domain is not tied to hardware counters. A tool can use it for counters, timing, PC sampling,
-thread trace, or any other per-pass work.
+Here are the benefits of using kernel replay from your own tool:
+
+- Collect measurements that can't share one execution of a kernel, such as several counter groups,
+  or counters and a thread trace, on the same launch
+- Choose the launches to replay with your own rule, and leave every other launch untouched
+- Stop as soon as the tool has what it needs
+- Choose where the memory snapshot is kept
+- Leave the application unchanged. It sees one completed launch.
+
+To try out kernel replay without writing a tool, use ``rocprofv3``, as described in
+:ref:`using-kernel-replay-rocprofv3`. ``rocprofv3`` is one tool built on this service: it runs one
+pass per ``--pmc`` group. The default, one new process per counter group, is
+:ref:`using-application-replay`.
+
+The service is an experimental **callback tracing domain**. A tool subscribes to
+``ROCPROFILER_CALLBACK_TRACING_KERNEL_REPLAY`` and tells the SDK how many times to run a dispatch.
+The SDK snapshots tracked device memory, runs that many passes, and restores the snapshot between
+them so that every pass starts from the same inputs. The domain is not tied to hardware counters.
+A tool can use it for counters, timing, thread trace, SPM, or any other per-pass work.
 
 This page is the custom-tool how-to. The mechanism (the snapshot inventory, the per-GPU lock, the
-pass loop) lives under :ref:`kernel-replay-conceptual` and :ref:`kernel-replay-sdk-api`.
-
-* Collecting counters from the command line: :ref:`using-kernel-replay-rocprofv3`.
-* One new process per counter group, which is the default: :ref:`using-application-replay`.
+pass loop) is described in :ref:`kernel-replay-conceptual` and :ref:`kernel-replay-sdk-api`.
 
 .. warning::
 
    Kernel replay is **experimental**. The public header is
    ``<rocprofiler-sdk/experimental/kernel_replay.h>``. The domain, payload, and limitations
    below are expected to change before a stable release.
+
+.. _kernel-replay-tool-customizing:
+
+What a tool can customize
+=========================
+
+Every choice is made in the tool's callback for the domain, per kernel launch. The samples are
+under ``samples/kernel_replay/`` and are built with ``-DROCPROFILER_BUILD_SAMPLES=ON``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 46 30
+
+   * - Choice
+     - How the tool makes it
+     - Sample
+   * - Whether a launch is replayed
+     - Leave ``replay_pass_count`` unset, or return 1 from it. The launch then runs once, with no
+       snapshot. See `Set replay_pass_count`_.
+     - ``opt_out_client.cpp``
+   * - How many passes run
+     - Return the number from ``replay_pass_count``. The callback receives the launch's kernel,
+       GPU, queue, and sizes.
+     - ``basic_client.cpp``
+   * - When to stop
+     - Set ``replay_continue``. It is asked after each pass, and it can end a fixed loop early or
+       run a loop with no fixed length.
+     - ``early_exit_client.cpp``
+   * - What each pass collects
+     - Call ``replay_start_context`` and ``replay_stop_context`` when a pass starts. See
+       :ref:`kernel-replay-per-pass-services`.
+     - ``counters_client.cpp``, ``att_client.cpp``, ``spm_client.cpp``
+   * - State kept across the passes of a launch
+     - Set ``user_data`` during ``CONFIG``. See `Carry state with user_data`_.
+     - ``basic_client_with_user_data.cpp``
+   * - Where the snapshot is kept
+     - Set ``replay_options->flags`` during ``CONFIG``. See
+       :ref:`kernel-replay-snapshot-placement`.
+     - ``basic_client.cpp`` with ``KR_SNAPSHOT``
 
 Configure the domain
 ====================
@@ -53,8 +106,8 @@ Configuring the domain also enables the device-allocation tracker used for snaps
 A process that never configures the domain does not pay that tracking cost. Only one context may
 subscribe; a second configure call returns ``ROCPROFILER_STATUS_ERROR_SERVICE_ALREADY_CONFIGURED``.
 
-Set ``replay_pass_count``
-=========================
+Set replay_pass_count
+=====================
 
 ``CONFIG`` ``PHASE_ENTER`` is where the tool installs the pass-count callback. The SDK calls
 that callback after ``CONFIG`` ``PHASE_ENTER`` returns:
@@ -128,8 +181,8 @@ Advanced
 A fixed pass count is enough for counter groups. The rest of this page is for a tool that changes
 what a pass collects, stops early, or keeps state across the passes of one dispatch.
 
-Carry state with ``user_data``
-==============================
+Carry state with user_data
+==========================
 
 The tracing callback receives a ``rocprofiler_user_data_t*`` for the current dispatch. Set it
 during ``CONFIG PHASE_ENTER`` to carry state through the complete replay sequence:
@@ -169,29 +222,146 @@ tool state in ``user_data.ptr``, reads the requested maximum from ``replay_pass_
 ``PASS PHASE_EXIT`` update stop the loop through ``replay_continue``, and asserts each row of the
 table above.
 
-Localized context control
-=========================
+.. _kernel-replay-per-pass-services:
 
-During ``PASS`` ``PHASE_ENTER`` the payload carries ``replay_start_context`` /
-``replay_stop_context``. Use them to enable or disable override-aware contexts for that
-pass (for example counters on selected passes and thread trace once) without calling global
-``rocprofiler_start_context`` / ``rocprofiler_stop_context``. PC sampling is agent-wide and does
-not currently honor these callbacks, so it cannot be isolated to one replay pass.
+Collect a different service on each pass
+========================================
 
-Overrides are sticky across passes and scoped to the replay loop. See
-:ref:`kernel-replay-callback-api` for the contract.
+A pass is a place to put a measurement. Give each service its own context, start every context when
+the tool initializes, and choose the contexts for a pass when that pass starts. During ``PASS``
+``PHASE_ENTER`` the payload carries ``replay_start_context`` and ``replay_stop_context``. They turn
+a context on or off for the replay of this launch only, without calling the global
+``rocprofiler_start_context`` and ``rocprofiler_stop_context``.
 
-In-tree examples
-================
+The following callback, from ``samples/kernel_replay/att_client.cpp``, collects dispatch counters on
+pass 0 and a thread trace on pass 1 of the same launch:
 
-* ``samples/kernel_replay/basic_client_with_user_data.cpp`` — threads mutable tool state through
-  ``user_data.ptr`` without a dispatch-id side table.
-* ``tests/kernel-replay-concurrency/`` — custom client that replays one kernel and opts another
-  out, asserting concurrent non-replayed work is not corrupted by snapshot/restore.
-* ``tests/kernel-replay-local-context/`` — custom client that starts/stops per-service contexts
+.. code-block:: cpp
+
+   constexpr uint64_t kPasses  = 2;
+   constexpr uint64_t kAttPass = kPasses - 1;
+
+   // Created and started in tool_init: one context per service.
+   rocprofiler_context_id_t g_replay_ctx{0};    // kernel replay domain
+   rocprofiler_context_id_t g_counters_ctx{0};  // dispatch counting service
+   rocprofiler_context_id_t g_att_ctx{0};       // dispatch thread trace service
+
+   uint64_t
+   replay_pass_count(rocprofiler_kernel_dispatch_info_t, rocprofiler_user_data_t)
+   {
+       return kPasses;
+   }
+
+   void
+   kernel_replay_cb(rocprofiler_callback_tracing_record_t record, rocprofiler_user_data_t*, void*)
+   {
+       if(record.kind != ROCPROFILER_CALLBACK_TRACING_KERNEL_REPLAY) return;
+       auto* p = static_cast<rocprofiler_callback_tracing_kernel_replay_data_t*>(record.payload);
+
+       if(record.operation == ROCPROFILER_KERNEL_REPLAY_CONFIG &&
+          record.phase == ROCPROFILER_CALLBACK_PHASE_ENTER)
+       {
+           p->replay_pass_count = replay_pass_count;
+           return;
+       }
+
+       if(record.operation != ROCPROFILER_KERNEL_REPLAY_PASS ||
+          record.phase != ROCPROFILER_CALLBACK_PHASE_ENTER)
+           return;
+
+       const bool counters = p->current_pass != kAttPass;
+       (counters ? p->replay_start_context : p->replay_stop_context)(g_counters_ctx);
+       (counters ? p->replay_stop_context : p->replay_start_context)(g_att_ctx);
+   }
+
+In the preceding code:
+
+- The choice is **sticky**. A context turned off on one pass stays off on the later passes of the
+  same launch until the tool turns it on again, so a tool positions a context once.
+- The choice is **scoped to the launch**. When the passes finish, every context returns to the
+  state it had before the replay. Global context state is never changed.
+- A local start only undoes a local stop. It can't start a context that is globally stopped.
+- The two calls are valid only during ``PASS`` ``PHASE_ENTER``.
+
+The services differ in how they follow the choice:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Service
+     - Per-pass control
+   * - Dispatch counter collection
+     - Follows the choice on every pass. Each pass can also use a different counter configuration.
+   * - SPM (:ref:`using-spm`)
+     - Follows the choice on every pass.
+   * - Dispatch thread trace (:ref:`using-thread-trace`)
+     - Follows a local stop: a pass whose context is off is not traced.
+   * - Kernel dispatch tracing
+     - Follows a local stop.
+   * - PC sampling (:ref:`using-pc-sampling`)
+     - None. PC sampling covers the whole GPU, so it stays on for every pass. A call that names
+       its context reports success and has no effect.
+   * - Device counting
+     - None. It is not tied to a dispatch.
+
+Keep these services on separate passes:
+
+- Thread trace and SPM. Both add their own instrumentation around the dispatch.
+- Dispatch counters and PC sampling on AMD Instinct MI200 and MI300 series GPUs. Counter collection
+  turns clock gating on around the kernel, and PC sampling needs it off, so sharing a pass can hang
+  the GPU.
+
+See :ref:`kernel-replay-callback-api` for the contract.
+
+Samples and tests
+=================
+
+The samples are small tools, each a shared library that is preloaded onto one HIP application. Each
+shows one choice from `What a tool can customize`_:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 12 54
+
+   * - Sample
+     - Passes
+     - Shows
+   * - ``basic_client.cpp``
+     - 4
+     - Replay only. The application still sees one completed launch.
+   * - ``basic_client_with_user_data.cpp``
+     - 4 asked, 2 run
+     - Tool state carried through ``user_data.ptr``, and a ``PASS`` callback that stops the loop
+       through ``replay_continue``.
+   * - ``counters_client.cpp``
+     - 3
+     - Dispatch counters, with a different counter configuration on each pass.
+   * - ``att_client.cpp``
+     - 2
+     - Counters on pass 0 and a thread trace on pass 1.
+   * - ``spm_client.cpp``
+     - 2
+     - Counters on pass 0 and SPM samples on pass 1.
+   * - ``opt_out_client.cpp``
+     - 3 and 1
+     - One kernel replayed and another left to run once.
+   * - ``early_exit_client.cpp``
+     - 4 asked, 2 run
+     - ``replay_continue`` stops after pass 1.
+   * - ``service_sequence_client.cpp``
+     - 5
+     - PC sampling, thread trace, SPM, and counters in a fixed order across the passes. Its tests
+       are disabled until PC sampling follows per-pass control.
+
+The tests exercise the same service:
+
+* ``tests/kernel-replay-concurrency/`` — a client that replays one kernel and opts another out, and
+  checks that work that is not replayed is not disturbed by the snapshot and restore.
+* ``tests/kernel-replay-local-context/`` — a client that starts and stops per-service contexts
   across passes.
-* ``source/lib/rocprofiler-sdk/kernel_replay/tests/`` — unit tests for configure, local context,
-  and snap/restore.
+* ``source/lib/rocprofiler-sdk/kernel_replay/tests/`` — unit tests for configuration, per-pass
+  contexts, and snapshot and restore.
 
 What is snapshotted
 ===================
@@ -318,6 +488,8 @@ See also
 
 * :ref:`using-application-replay` — one process per counter group
 * :ref:`using-kernel-replay-rocprofv3` — the command-line form of this service
+* :ref:`using-thread-trace`, :ref:`using-spm`, and :ref:`using-pc-sampling` — the services a pass
+  can collect
 * :ref:`kernel-replay-sdk-api` — payload, operations, dispatch counting pattern
 * :ref:`kernel-replay-callback-api` — API contract and source map
 * :ref:`kernel-replay-concurrency` — isolation model

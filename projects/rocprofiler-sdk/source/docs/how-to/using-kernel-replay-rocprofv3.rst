@@ -19,6 +19,8 @@ Here are the benefits of using kernel replay:
 - Pay for application startup, input, and batch queue time once instead of once per group
 - Compare counter groups on applications that don't repeat exactly from one run to the next
 - Profile without changing or rebuilding the application
+- Choose which kernels and which launches are replayed and, in your own tool, how many passes run and
+  what each pass collects
 
 To try out kernel replay, you can use the ``rocprofv3`` command-line tool, as described on this
 page, or the ROCprofiler-SDK library, as described in :ref:`using-kernel-replay`.
@@ -84,6 +86,56 @@ Three things to know before a large run:
   are. Unified, managed, and host memory are not. See `What memory comes back`_.
 * **Select the kernels you care about.** Every replayed launch pays for a snapshot. The kernel
   filters limit replay to the kernels and launches you name. See `Filters`_.
+
+.. _kernel-replay-rocprofv3-customizing:
+
+Customizing kernel replay
+=========================
+
+Kernel replay is a service you configure, not a fixed measurement. You choose what is replayed, how
+many times, and what each pass collects. ``rocprofv3`` offers the choices most runs need. A tool
+built on ROCprofiler-SDK has all of them, because the SDK asks the tool, for every kernel launch,
+how many passes to run, and tells the tool when each pass starts.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 39 39
+
+   * - What you choose
+     - With ``rocprofv3``
+     - With your own tool
+   * - Which kernels are replayed
+     - ``--kernel-include-regex`` and ``--kernel-exclude-regex``. See :ref:`kernel-replay-rocprofv3-filters`.
+     - Any test on the launch: the kernel, the GPU, the queue, or the grid and workgroup size.
+   * - Which launches of a kernel
+     - ``--kernel-iteration-range``
+     - Any rule. The tool answers for each launch.
+   * - Which part of the run
+     - ``--selected-regions`` with ``roctxProfilerPause`` and ``roctxProfilerResume`` in the
+       application
+     - The tool's own state, for example a phase it tracks
+   * - How many passes
+     - One per ``--pmc`` group
+     - Any number, per launch, or no fixed number
+   * - When to stop
+     - After the last group
+     - After any pass, for example when a measurement has settled
+   * - What each pass collects
+     - One counter group per pass
+     - Counters, a thread trace, SPM samples, timing, or nothing, chosen per pass. See
+       :ref:`kernel-replay-rocprofv3-services`.
+   * - Where the snapshot is kept
+     - The SDK's default: device memory, then pinned host memory
+     - Device memory, pinned host memory, or both
+   * - Which processes
+     - ``--profile-mpi-ranks``. See :ref:`kernel-replay-rocprofv3-hpc`.
+     - The processes that load the tool
+   * - Output
+     - JSON, CSV, or rocpd
+     - Whatever the tool writes
+
+The left column is the rest of this page. The right column is :ref:`using-kernel-replay`, which has
+a sample tool for each row.
 
 Kernel replay availability and configuration
 =============================================
@@ -494,6 +546,67 @@ Plan the run with these points in mind:
 Output goes to one directory per process, as it does without replay. :ref:`using-rocprofv3-with-mpi`
 describes the directory names.
 
+.. _kernel-replay-rocprofv3-services:
+
+Using kernel replay with thread trace, SPM, and PC sampling
+===========================================================
+
+Kernel replay, thread trace (:ref:`using-thread-trace`), SPM (:ref:`using-spm`), and PC sampling
+(:ref:`using-pc-sampling`) are separate services of ROCprofiler-SDK. Kernel replay decides how many
+times a kernel launch runs. The other services decide what is collected while it runs. A pass is a
+place to put one of them.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 40 40
+
+   * - Service
+     - With ``rocprofv3 --replay-mode kernel``
+     - In your own tool
+   * - Dispatch counters (``--pmc``)
+     - One group per pass
+     - Any counter configuration on any pass
+   * - Thread trace (``--att``)
+     - Rejected. Collect it in a separate run.
+     - On the passes you choose. ``samples/kernel_replay/att_client.cpp`` collects counters on
+       pass 0 and a thread trace on pass 1 of the same launch.
+   * - SPM (``--spm``)
+     - Rejected. Collect it in a separate run.
+     - On the passes you choose. ``samples/kernel_replay/spm_client.cpp`` collects counters on
+       pass 0 and SPM samples on pass 1.
+   * - PC sampling
+     - Rejected. Collect it in a separate run.
+     - Not per pass. PC sampling covers the whole GPU and stays on for every pass.
+
+``rocprofv3`` has no per-pass switch, so a second service would stay on for every pass and report
+the kernel once per pass, all under the one dispatch ID that replay reuses. That is why the command
+line rejects the combination.
+
+To collect a thread trace and several counter groups for the same kernel launches with
+``rocprofv3``, use the same kernel filters in two runs. Thread trace and kernel replay read the
+filters the same way:
+
+.. code-block:: bash
+
+   rocprofv3 --pmc <group 1> --pmc <group 2> --replay-mode kernel --kernel-replay-beta-enabled \
+             --kernel-include-regex <kernel_name> --kernel-iteration-range <range> \
+             -d pmc_out -- <application_path>
+
+   rocprofv3 --att --kernel-include-regex <kernel_name> --kernel-iteration-range <range> \
+             -d att_out -- <application_path>
+
+The preceding commands are two runs of the application. They measure the same launches only when
+the application launches its kernels in the same order in both runs.
+
+In your own tool, give each service its own context, and turn the contexts on and off at the start
+of each pass. Keep these services on separate passes:
+
+- Thread trace and SPM. Both add their own instrumentation around the launch.
+- Dispatch counters and PC sampling on AMD Instinct MI200 and MI300 series GPUs. Counter collection
+  turns clock gating on around the kernel, and PC sampling needs it off.
+
+See :ref:`kernel-replay-per-pass-services` for the code.
+
 Kernel replay in ROCprofiler-SDK
 ================================
 
@@ -595,6 +708,8 @@ of counter groups collectable on **that dispatch's GPU**. Pass ``i`` maps to gro
 fewer collectable groups than the global ``--pmc`` list is replayed only as many times as it has
 groups, so the pass index and the group stay aligned.
 
+.. _kernel-replay-rocprofv3-filters:
+
 Filters
 -------
 
@@ -629,15 +744,13 @@ than relying on a pause. Marker ranges themselves are described in
 Other services
 --------------
 
-``--att``, PC sampling, and ``--spm`` are rejected together with ``--replay-mode kernel``. The
-command line has no per-pass switch, so any other service would stay enabled for every pass and
-report each kernel once per pass, all under the one dispatch id replay reuses. Collect those in a
-separate run. A custom tool can stop thread trace or place SPM on selected passes
-(:ref:`using-kernel-replay`); PC sampling ignores per-pass control.
+``--att``, PC sampling, and ``--spm`` are rejected together with ``--replay-mode kernel``. See
+:ref:`kernel-replay-rocprofv3-services` for the reason and for what to do instead.
 
 There is no ``--kernel-replay-passes`` flag, and no flag that chooses where the snapshot is kept.
-The CLI does not wire an early-exit callback, the localized start/stop context callbacks, or the
-snapshot options. Those are SDK tool APIs.
+``rocprofv3`` doesn't offer an early exit, a different service on each pass, or the snapshot
+options. Those are available to a tool that uses the SDK. See
+:ref:`kernel-replay-rocprofv3-customizing`.
 
 Cost
 ----
