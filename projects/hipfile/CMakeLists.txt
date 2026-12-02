@@ -55,8 +55,18 @@ set(HIPFILE_THIRD_PARTY_PATH "${CMAKE_CURRENT_SOURCE_DIR}/third-party")
 # NOTE: This has to be done BEFORE any of the HIPFILE_* options are declared!
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/HipFileDeprecatedAISOptions.cmake")
 
+set(HIPFILE_CXX_STANDARDS "20" "23" "26")
 set(HIPFILE_CXX_STANDARD "20" CACHE STRING "C++ standard to build with")
-set_property(CACHE HIPFILE_CXX_STANDARD PROPERTY STRINGS "20" "23" "26")
+set_property(CACHE HIPFILE_CXX_STANDARD PROPERTY STRINGS ${HIPFILE_CXX_STANDARDS})
+
+# The STRINGS property only populates the GUI drop-down; it doesn't stop
+# -D from setting anything else, so check the value here.
+if(NOT HIPFILE_CXX_STANDARD IN_LIST HIPFILE_CXX_STANDARDS)
+    list(JOIN HIPFILE_CXX_STANDARDS ", " _hipfile_cxx_standards)
+    message(FATAL_ERROR
+        "HIPFILE_CXX_STANDARD is '${HIPFILE_CXX_STANDARD}', but it must be "
+        "one of: ${_hipfile_cxx_standards}")
+endif()
 
 # The cxx_std_26 compile feature, which the hipfile_add_* helpers ask for,
 # only works from CMake 3.30 on, with both GCC and Clang. Older versions
