@@ -2,7 +2,7 @@
 """Format generated packet-dump JSON for human inspection.
 
 Examples:
-    python3 format_json.py build/bin/packet-dumps/gfx942/SQ.json
+    python3 format_json.py build/bin/packet-dumps/gfx942/pmc/SQ.json
     python3 format_json.py build/bin/packet-dumps
 """
 

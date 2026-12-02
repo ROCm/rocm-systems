@@ -170,7 +170,7 @@ TEST_F(aqlprofile_packet_golden_test, dump_packets)
         select_fixture(architecture.gfx);
         const aqlprofile_agent_handle_t agent = register_packet_agent(architecture.gfx);
 
-        const fs::path output_directory = packet_dump_path_ / architecture.gfx;
+        const fs::path output_directory = packet_dump_path_ / architecture.gfx / "pmc";
         ASSERT_TRUE(fs::create_directories(output_directory) || fs::is_directory(output_directory));
 
         for(const auto& test_case : architecture.cases)
