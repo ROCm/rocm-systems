@@ -15,15 +15,22 @@
 
 namespace amd::smi {
 
-// Maps an errno observed while reading/writing a power_stabilization/ sysfs
-// node to the closest rsmi_status_t. Pure logic -- no filesystem I/O -- so it
-// can be unit-tested directly.
-//
-// EIO is returned by the driver when host_control_enabled is false (the host
-// does not currently have control of Power Stabilization) and classified as
-// RSMI_STATUS_NOT_SUPPORTED, matching amdsmi_set_power_stabilization_param's
-// documented "driver rejects the write due to an unmet dependency" case.
+// Maps an errno observed while reading or writing a power_stabilization/
+// sysfs node to the closest rsmi_status_t. Pure logic -- no filesystem I/O --
+// so it can be unit-tested directly. EIO has no fixed meaning here: it falls
+// through to RSMI_STATUS_FILE_ERROR, since on the read path it indicates a
+// genuine I/O fault. See classify_power_stabilization_write_errno() for the
+// write-only EIO reinterpretation.
 rsmi_status_t classify_power_stabilization_errno(int err);
+
+// Write-path wrapper around classify_power_stabilization_errno(): the driver
+// returns EIO for a write specifically rejected because host_control_enabled
+// is false (the host does not currently have control of Power
+// Stabilization), matching amdsmi_set_power_stabilization_param's documented
+// "driver rejects the write due to an unmet dependency" case. A read
+// returning EIO has no such meaning, so this reinterpretation must not apply
+// there -- see classify_power_stabilization_errno().
+rsmi_status_t classify_power_stabilization_write_errno(int err);
 
 }  // namespace amd::smi
 
