@@ -460,7 +460,7 @@ def test_a_run_that_starts_no_round_sets_no_skip_rule(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "chown", lambda *a, **k: None)
     monkeypatch.setattr(runner, "Runner", FakeRunner)
     monkeypatch.setattr(driver, "preflight", lambda *a, **k: True)
-    monkeypatch.setattr(driver, "base_enum_values", lambda layout: {})
+    monkeypatch.setattr(driver, "base_enum_values", lambda *a: {})
     monkeypatch.setattr(driver, "make_prompt", lambda *a: "p")
     monkeypatch.setattr(c, "load_sync_check", lambda path: Sync)
     # The job started 4 hours ago: no time is left for round 1.
@@ -488,3 +488,35 @@ def test_a_symbol_named_like_an_option_does_not_change_the_others(tmp_path):
     r = runner.Runner(REPO, REPO, tmp_path)
     out = r._demangle(tmp_path, ["_ZN1a1bEv", "-p"])
     assert out == {"_ZN1a1bEv": "a::b()", "-p": "-p"}
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="needs g++")
+def test_base_enum_values_reads_the_header(tmp_path):
+    from conftest import REPO
+
+    values = driver.base_enum_values(REPO, tmp_path)
+    assert values["RDC_FI_GPU_COUNT"] == 1 and len(set(values.values())) == len(values)
+
+
+def test_local_validate_gives_g4_the_base_values(tmp_path, monkeypatch):
+    import argparse
+
+    import dme_rdc_sync_agent as cli
+
+    from dme_sync import gates
+
+    seen = {}
+    monkeypatch.setattr(driver, "base_enum_values", lambda base, scratch: {"RDC_FI_X": 7})
+    monkeypatch.setattr(
+        gates, "validate", lambda ctx, only=None, base_values=None: seen.update(v=base_values) or {}
+    )
+    args = argparse.Namespace(
+        summary=None,
+        base=str(tmp_path),
+        head=str(tmp_path),
+        scratch=str(tmp_path),
+        metrics="GPU_A",
+        only=None,
+    )
+    assert cli.cmd_validate(args) == 0
+    assert seen["v"] == {"RDC_FI_X": 7}

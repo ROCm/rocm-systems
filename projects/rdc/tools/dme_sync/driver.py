@@ -237,25 +237,18 @@ def sync_report(layout: Layout, tree: Path) -> dict:
         return json.loads(out.read_text())
 
 
-def base_enum_values(layout: Layout) -> dict[str, int]:
+def base_enum_values(base: Path, scratch: Path) -> dict[str, int]:
     """Values of the BASE header's enumerators, from a probe built from it (trusted, as root)."""
-    names = [n for n, _ in gates.enum_entries((layout.base / c.HEADER).read_text())]
+    names = [n for n, _ in gates.enum_entries((base / c.HEADER).read_text())]
     src = ["#include <cstdio>", '#include "rdc/rdc.h"', "int main() {"]
     src += [f'  std::printf("%s=%lld\\n", "{n}", static_cast<long long>({n}));' for n in names]
     src += ["  return 0;", "}"]
     try:
-        with tempfile.TemporaryDirectory(dir=layout.out) as d:
+        with tempfile.TemporaryDirectory(dir=scratch) as d:
             cc, exe = Path(d) / "probe.cc", Path(d) / "probe"
             cc.write_text("\n".join(src) + "\n")
             subprocess.run(
-                [
-                    "g++",
-                    "-std=c++17",
-                    f"-I{layout.base / c.RDC / 'include'}",
-                    str(cc),
-                    "-o",
-                    str(exe),
-                ],
+                ["g++", "-std=c++17", f"-I{base / c.RDC / 'include'}", str(cc), "-o", str(exe)],
                 check=True,
                 capture_output=True,
                 timeout=120,
@@ -424,7 +417,7 @@ def run(
     if not preflight(layout, model, port, state):
         summary.update(outcome="gateway_error", notes=state.notes)
         return summary
-    base_values = base_enum_values(layout)
+    base_values = base_enum_values(layout.base, layout.out)
     sync = c.load_sync_check(layout.sync_check)
     dme_metrics = set(sync.parse_dme_metrics_from_go(layout.dme))
     prompt = make_prompt(layout, metrics)
