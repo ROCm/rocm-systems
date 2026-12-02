@@ -44,14 +44,14 @@ namespace rocshmem {
 // remote); assigned_value is local, so only the read needs the atomic.
 __device__ __forceinline__ void refresh_volatile_sbyte(volatile int *assigned_value,
                                                        volatile char *read_value) {
-  int8_t val = atomic::load<atomic::memory_scope::system, atomic::memory_order::relaxed>(
+  int8_t val = atomic::load_global<atomic::memory_scope::system, atomic::memory_order::relaxed>(
       reinterpret_cast<const int8_t*>(const_cast<char*>(read_value)));
   *assigned_value = static_cast<int>(val);
 }
 
 __device__ __forceinline__ void refresh_volatile_dwordx2(volatile uint64_t *assigned_value,
                                                          volatile uint64_t *read_value) {
-  *assigned_value = atomic::load<atomic::memory_scope::system, atomic::memory_order::relaxed>(
+  *assigned_value = atomic::load_global<atomic::memory_scope::system, atomic::memory_order::relaxed>(
       const_cast<const uint64_t*>(read_value));
 }
 
@@ -154,11 +154,10 @@ struct Uint128Halves {
 // or an IPC/RDMA-mapped remote of it); Standard instead falls back to a
 // plain load/store. T selects both the access width and the value type;
 // only 1/2/4/8/16-byte T are supported. The SystemScope path goes through
-// atomic::load/store (atomic.hpp) at relaxed/system scope, relying on
-// compiler address-space inference to emit global_atomic_* rather than
-// flat_atomic_*. gfx90a/GFX11 are a KNOWN GAP: the atomic builtins only ever
-// emit the "glc" cache bit there, never "glc slc", so SystemScope doesn't
-// bypass L2 on those two targets.
+// atomic::load_global/store_global (atomic.hpp) at relaxed/system scope.
+// gfx90a/GFX11 are a KNOWN GAP: the atomic builtins only ever emit the "glc"
+// cache bit there, never "glc slc", so SystemScope doesn't bypass L2 on those
+// two targets.
 template <typename T, CachePolicy LoadPolicy = CachePolicy::Standard,
           CachePolicy StorePolicy = LoadPolicy>
 struct AsmAccess {
@@ -175,11 +174,11 @@ struct AsmAccess {
     } else if constexpr (sizeof(T) == 16) {
       auto* halves = reinterpret_cast<uint64_t*>(src);
       Uint128Halves h{
-          atomic::load<atomic::memory_scope::system, atomic::memory_order::relaxed>(halves),
-          atomic::load<atomic::memory_scope::system, atomic::memory_order::relaxed>(halves + 1)};
+          atomic::load_global<atomic::memory_scope::system, atomic::memory_order::relaxed>(halves),
+          atomic::load_global<atomic::memory_scope::system, atomic::memory_order::relaxed>(halves + 1)};
       return __builtin_bit_cast(type, h);
     } else {
-      return atomic::load<atomic::memory_scope::system, atomic::memory_order::relaxed>(
+      return atomic::load_global<atomic::memory_scope::system, atomic::memory_order::relaxed>(
           reinterpret_cast<const type*>(src));
     }
   }
@@ -190,10 +189,10 @@ struct AsmAccess {
     } else if constexpr (sizeof(T) == 16) {
       Uint128Halves h = __builtin_bit_cast(Uint128Halves, val);
       auto* halves = reinterpret_cast<uint64_t*>(dst);
-      atomic::store<atomic::memory_scope::system, atomic::memory_order::relaxed>(halves, h.lo);
-      atomic::store<atomic::memory_scope::system, atomic::memory_order::relaxed>(halves + 1, h.hi);
+      atomic::store_global<atomic::memory_scope::system, atomic::memory_order::relaxed>(halves, h.lo);
+      atomic::store_global<atomic::memory_scope::system, atomic::memory_order::relaxed>(halves + 1, h.hi);
     } else {
-      atomic::store<atomic::memory_scope::system, atomic::memory_order::relaxed>(
+      atomic::store_global<atomic::memory_scope::system, atomic::memory_order::relaxed>(
           reinterpret_cast<type*>(dst), val);
     }
   }
