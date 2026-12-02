@@ -16,14 +16,13 @@ Nothing is snapshotted and nothing is restored. Device memory, host memory, and 
 whatever the application does at startup. The GPU executes each kernel once per process, with the
 same stream overlap the application asked for.
 
-.. code-block:: text
+.. figure:: /data/replay_modes_overview.png
+   :alt: Timelines of one run with one counter group, application replay with three processes, and kernel replay with one process where kernel K runs three times
+   :width: 100%
 
-   pass 1, one process                         pass 2, a new process
-   host: startup, load data, ...               host: startup, load data, ...
-   GPU:  kernel A ---- kernel B ---- kernel C  GPU:  kernel A ---- kernel B ---- kernel C
-         counters: group 1                           counters: group 2
-   device memory lives for this process only   device memory is the new process's own
-   output: pass_1/                             output: pass_2/
+   Application replay (middle) runs the whole application once per counter group, each time as a
+   new process with its own output directory. :ref:`Kernel replay <using-kernel-replay-rocprofv3>`
+   (bottom) runs the application once and repeats only the selected kernel.
 
 Hardware limits how many performance counters a GPU can collect from one kernel execution. A second
 ``--pmc`` flag is a second execution of the application, which is what makes the groups fit.
