@@ -72,3 +72,26 @@ TEST(rocprofiler_lib, buffer)
     auto destroy_status = rocprofiler_destroy_buffer(*buffer_id);
     EXPECT_EQ(destroy_status, ROCPROFILER_STATUS_SUCCESS);
 }
+
+TEST(rocprofiler_lib, buffer_destroy_busy_releases_locks)
+{
+    namespace buffer = ::rocprofiler::buffer;
+
+    auto buffer_id = buffer::allocate_buffer();
+    ASSERT_TRUE(buffer_id);
+    auto* buff = buffer::get_buffer(*buffer_id);
+    ASSERT_NE(buff, nullptr);
+
+    // simulate a flush or writer in progress on half 1
+    buff->syncer.at(1).test_and_set();
+
+    EXPECT_EQ(rocprofiler_destroy_buffer(*buffer_id), ROCPROFILER_STATUS_ERROR_BUFFER_BUSY);
+
+    // destroy must release syncer[0] when it returns BUSY
+    EXPECT_FALSE(buff->syncer.at(0).test_and_set()) << "destroy left syncer[0] locked";
+    buff->syncer.at(0).clear();
+
+    // the in-progress work finishes; a retry must succeed
+    buff->syncer.at(1).clear();
+    EXPECT_EQ(rocprofiler_destroy_buffer(*buffer_id), ROCPROFILER_STATUS_SUCCESS);
+}

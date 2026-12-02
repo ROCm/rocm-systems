@@ -345,10 +345,16 @@ rocprofiler_destroy_buffer(rocprofiler_buffer_id_t buffer_id)
 
     if(!buff) return ROCPROFILER_STATUS_ERROR_BUFFER_NOT_FOUND;
 
-    // buffer is currently being flushed or destroyed
-    for(auto& itr : buff->syncer)
+    // buffer is currently being flushed or destroyed. Release the halves already locked before
+    // returning BUSY so writers, flushes and a later destroy are not blocked forever.
+    for(size_t i = 0; i < buff->syncer.size(); ++i)
     {
-        if(itr.test_and_set()) return ROCPROFILER_STATUS_ERROR_BUFFER_BUSY;
+        if(buff->syncer.at(i).test_and_set())
+        {
+            for(size_t j = 0; j < i; ++j)
+                buff->syncer.at(j).clear();
+            return ROCPROFILER_STATUS_ERROR_BUFFER_BUSY;
+        }
     }
 
     for(auto& itr : buff->buffers)
