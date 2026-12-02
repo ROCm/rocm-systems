@@ -80,6 +80,7 @@ struct MoveArgs {
   uint32_t ldsBytes;   // dynamic LDS: staging for G->G, buffers for the LDS cases
   uint32_t ldsOff;     // byte skew of the LDS buffers
   uint32_t ldsStride;  // distance between the two LDS buffers
+  bool     nullStaging;  // G->G: give the chain a null staging pointer (with ldsBytes)
 };
 
 // Global -> Global with the runtime source/destination counts in `a`.
@@ -90,7 +91,8 @@ __global__ void kGlobalToGlobal(MoveArgs a, uint32_t firstWave, uint32_t nWaves)
     const uint32_t w = threadIdx.x / dm::waveSize();
     if (w < firstWave || w >= firstWave + nWaves) return;
     const dm::Team team = dm::Team::waves(firstWave, nWaves);
-    M mover = ChainInit<M>::make(lds + a.ldsOff, a.ldsBytes);  // ldsOff skews the staging base
+    // ldsOff skews the staging base; nullStaging keeps the size but drops the pointer.
+    M mover = ChainInit<M>::make(a.nullStaging ? nullptr : lds + a.ldsOff, a.ldsBytes);
     mover.move(team, dm::memSet<dm::Space::Global, kMaxSrcs>(a.src, a.nSrcs),
                dm::memSet<dm::Space::Global, kMaxDsts>(a.dst, a.nDsts), a.bytes);
   }
@@ -248,10 +250,11 @@ protected:
 
   template<class M>
   void runGlobalToGlobal(const DmCase& c, uint32_t stagingBytes, uint32_t firstWave = 0, uint32_t nWaves = 0,
-                         uint32_t stagingSkew = 0) {
+                         uint32_t stagingSkew = 0, bool nullStaging = false) {
     MoveArgs a = prepare(c, c.nSrcs, c.nDsts);
     a.ldsBytes = stagingBytes;
     a.ldsOff = stagingSkew;
+    a.nullStaging = nullStaging;
     if (nWaves == 0) nWaves = kDmBlock / waveSize_ - firstWave;
     kGlobalToGlobal<M><<<1, kDmBlock, stagingBytes + stagingSkew>>>(a, firstWave, nWaves);
     syncAndCheck();
@@ -433,6 +436,15 @@ class DmStagingSkewTest : public DataMoverBase {};
 
 TEST_F(DmStagingSkewTest, AsyncChainFallsBack) {
   runGlobalToGlobal<AsyncChain>(DmCase{65536, 0, 0, 1, 1, "skewed_staging"}, kStagingBytes, 0, 0, /*stagingSkew=*/1);
+}
+
+// A staging size with a null staging pointer: the LDS DMA links must decline the
+// staged copy (not stage through address 0) and the chain falls back to vector.
+TEST_F(DmStagingSkewTest, NullStagingFallsBack) {
+  const DmCase c{65536, 0, 0, 1, 1, "null_staging"};
+  runGlobalToGlobal<TdmChain>(c, kStagingBytes, 0, 0, 0, /*nullStaging=*/true);
+  if (HasFatalFailure()) return;
+  runGlobalToGlobal<AsyncChain>(c, kStagingBytes, 0, 0, 0, /*nullStaging=*/true);
 }
 
 // Two staged copies issued back to back, one wait(). With kStagingBytes over a

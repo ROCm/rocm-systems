@@ -30,11 +30,12 @@
 ///   using namespace rccl::dm;
 ///   __shared__ uint8_t staging[16384];
 ///   DataMover<SdmaMover, TdmMover<>, VectorMover<>> mover(
-///       SdmaMover(queue, 1 << 20), TdmMover<>(staging, sizeof(staging)), VectorMover<>());
+///       SdmaMover(peerQueue, 1 << 20), TdmMover<>(staging, sizeof(staging)), VectorMover<>());
 ///   Team team = Team::block();
 ///
-///   // Broadcast one peer buffer to the user buffer and the next peer.
-///   mover.move(team, global(recvBuf), global(userBuf, sendBuf), bytes);
+///   // Broadcast a local buffer to two buffers on the peer peerQueue targets. A
+///   // move the SDMA link may take must keep every destination on that device.
+///   mover.move(team, global(myBuf), global(peerBufA, peerBufB), bytes);
 ///
 ///   // Two independent pairs into LDS (TDM on gfx1250, vector+ds elsewhere).
 ///   mover.move(team, global(a, b), lds(ldsA, ldsB), bytes);

@@ -114,7 +114,8 @@ struct LdsDmaMover {
   static constexpr uint32_t kGrain = 256;
 
   /// LDS staging area for Global -> Global, shared by the team's waves. May be
-  /// null when only Global <-> Lds moves are issued. Each wave stages at an
+  /// null when only Global <-> Lds moves are issued; with a null area (or one
+  /// too small for the team) staged moves fall through to the next backend. Each wave stages at an
   /// offset given by its rank within the team, so teams that move concurrently
   /// (e.g. one Team::wave() per wave) need disjoint staging areas.
   uintptr_t staging = 0;
@@ -133,7 +134,7 @@ struct LdsDmaMover {
   DM_INLINE bool accepts(const Team& t, const Src& src, const Dst& dst, size_t) const {
     if (!t.wholeWaves()) return false;
     if constexpr (S == Space::Global && D == Space::Global) {
-      if (windowBytes(t) < 2 * kGrain) return false;
+      if (staging == 0 || windowBytes(t) < 2 * kGrain) return false;
       // Windows are staging + multiples of 256, so the staging base fixes their
       // alignment; the async helper needs it to match the 16-byte-aligned globals.
       if constexpr (Engine::kNeedsMatchedAlignment) {

@@ -17,7 +17,10 @@
 ///
 /// Queue
 ///   One SdmaMover targets one destination device: pass the queue for
-///   (this device -> the device that owns the destination memory). Anvil keeps
+///   (this device -> the device that owns the destination memory). Every
+///   destination of a move it accepts is posted to that queue, and accepts()
+///   does not check where a destination lives, so a move that may reach this
+///   link must keep all of its destinations on that device. Anvil keeps
 ///   one set of queues per destination device for the whole process and the
 ///   GIN Anvil backend uses the same queues, so:
 ///     * use the multi-producer handle (SdmaQueue::deviceHandle()) only. The

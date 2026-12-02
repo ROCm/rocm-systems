@@ -277,6 +277,7 @@ DM_INLINE void regToReg(const Team& t, const RegTile<NPS, NS>& src, RegTile<NPD,
 /// \tparam Unroll Packs in flight per lane per source in the bulk loop.
 template <CachePolicy cp = DEFAULT_CACHE_POLICY, int Unroll = 8>
 struct VectorMover {
+  static_assert(Unroll >= 1, "VectorMover needs at least one pack in flight per lane");
   static constexpr bool kSupported = true;
   static constexpr bool kNonTemporal = (cp & 7u) == static_cast<uint32_t>(TemporalHint::NT);
 
