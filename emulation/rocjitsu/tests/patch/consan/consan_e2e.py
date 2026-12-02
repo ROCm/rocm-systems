@@ -253,7 +253,9 @@ class AnalysisDriver(Driver):
             if case == 'wide_collision'
             else (1 if case == 'collision' else 0)
         )
-        transfer_case = case.startswith(('direct_lds_', 'async_to_lds_'))
+        transfer_case = case.startswith(
+            ('direct_lds_', 'async_to_lds_', 'async_from_lds_')
+        )
         if transfer_case:
             transfer_count = {'gfx942': 1, 'gfx950': 2, 'gfx1250': 4}[self.args.target]
             scenario = case.rsplit('_', 1)[1]
@@ -445,18 +447,32 @@ class AnalysisDriver(Driver):
                     == analyzed['completed_barrier_waves']
                     == (2 if ordered else 0)
                 )
+                from_lds = case.startswith('async_from_lds_')
+                if from_lds:
+                    expected = ('async_from_lds', 'read', 'write')
+                elif case.startswith('async_to_lds_'):
+                    expected = ('async_to_lds', 'write', 'read')
+                else:
+                    expected = ('direct_to_lds', 'write', 'read')
+                observed_endpoints = set()
                 for finding in (
                     analyzed['ordered_examples'] + analyzed['cross_wave_examples']
                 ):
                     transfer, peer = finding['first'], finding['second']
-                    assert (transfer['origin'], transfer['access'], peer['access']) == (
+                    if transfer['wave'] != int(from_lds):
+                        transfer, peer = peer, transfer
+                    assert (
+                        transfer['origin'],
+                        transfer['access'],
+                        peer['access'],
+                    ) == expected
+                    observed_endpoints.add(
                         (
-                            'async_to_lds'
-                            if case.startswith('async_to_lds_')
-                            else 'direct_to_lds'
-                        ),
-                        'write',
-                        'read',
+                            transfer['offset'],
+                            transfer['width'],
+                            peer['offset'],
+                            peer['width'],
+                        )
                     )
                     assert (
                         transfer['original_offset']
@@ -466,22 +482,14 @@ class AnalysisDriver(Driver):
                     endpoints = {(148, 4, 148, 4)}
                     if transfer_count == 2:
                         endpoints.add((848, 16, 860, 4))
-                    if case.startswith('async_to_lds_'):
+                    if case.startswith(('async_to_lds_', 'async_from_lds_')):
                         endpoints = {
                             (116, 1, 116, 1),
                             (244, 4, 247, 1),
                             (488, 8, 495, 1),
                             (976, 16, 991, 1),
                         }
-                    assert {
-                        (
-                            f['first']['offset'],
-                            f['first']['width'],
-                            f['second']['offset'],
-                            f['second']['width'],
-                        )
-                        for f in analyzed['cross_wave_examples']
-                    } == endpoints
+                    assert observed_endpoints == endpoints
             if case.startswith('recording_'):
                 assert result['entries'][0]['address_groups_per_site'] == quota
                 complete = not recording_loss
