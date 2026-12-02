@@ -561,3 +561,20 @@ flags and rejecting uncaptured `MODE.IEEE=0`, input-only or output-only denormal
 flushing (`FP_DENORM` `1` or `2`), or split `F16`/`F32` input-denormal flags in
 strict mode 2 (falling back to Loose in allow-Loose). Mode 3 returns
 `UNSUPPORTED_FP_STATUS` on the DOT2 and mixed FMA entry points.
+
+## RDNA1 (`gfx1010`) FP32 MAC/MAD
+
+RDNA1 (`gfx1010`) separately rounded FP32 MAC/MAD (`V_MAC_F32`,
+`V_MAC_LEGACY_F32`, `V_MAD_F32`, `V_MAD_LEGACY_F32`, `V_MADAK_F32`,
+`V_MADMK_F32`) route to `rj_arith_v_mad_{f32,legacy_f32}_w{32,64}_gfx1010`,
+calibrated against RX 5700 XT (`gfx1010`) IEEE=1, IEEE=0, and SDWA captures
+across scalar, AVX2, and AVX-512-v4. Both Compatibility and mode 2
+(`BIT_EXACT_EMPIRICAL_NO_FP_STATUS`) enforce unconditional input, intermediate
+product, and output denormal flushing with unbounded-exponent tininess
+(`0x3f7fffff * 0x00800000 -> +0.0` across all rounding and denormal modes),
+guest FP32 directed rounding, legacy `0 * Inf = +0` / `0 * NaN = +0` after
+input flush, IEEE=0 signaling-NaN pass-through vs IEEE=1 quieting, IEEE=0
+active `OMOD` regardless of guest `MODE.FP_DENORM_F32`, and `CLAMP` /
+`DX10_CLAMP_OFF`. Mode 3 returns `UNSUPPORTED_FP_STATUS`, Loose retains the
+existing approximate path, and CDNA1/CDNA2 unsuffixed MAD entries remain
+unqualified for strict modes.

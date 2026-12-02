@@ -2625,7 +2625,9 @@ def gen_float_mad32(ctx: ExecuteContext) -> str | None:
     elif name == 'V_MADAK_F32':
         c = 'simm32'
     api = 'rj_arith_v_mad' + ('_legacy' if 'LEGACY' in name else '') + '_f32'
-    lines = unqualified_half_guard()
+    if ctx.arch_name == 'rdna1':
+        api += '_gfx1010'
+    lines = [] if ctx.arch_name == 'rdna1' else unqualified_half_guard()
     modifiers = '0'
     if ctx.is_vop3:
         terms = []

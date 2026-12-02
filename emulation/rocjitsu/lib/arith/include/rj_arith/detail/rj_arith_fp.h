@@ -62,6 +62,33 @@ int rj_arith_v_mad_legacy_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t i
                                   const uint32_t *const *b, const uint32_t *const *c,
                                   uint32_t *excp_flag_user);
 
+// gfx1010 (RDNA1) FP32 MAD/MAC/MADAK/MADMK: round A*B to FP32, then add C and
+// round again. Inputs, intermediate product, and output unconditionally flush
+// denormals with unbounded-exponent tininess (before subnormal packing). Under
+// IEEE=0, signaling NaNs pass through unquieted and OMOD is active regardless
+// of guest denormal mode; under IEEE=1, signaling NaNs quiet and OMOD is
+// ignored. LEGACY forces a +0 product when either flushed multiplier is zero
+// (including 0*Inf and 0*NaN). Supports ABS/NEG, guest rounding, OMOD, CLAMP,
+// and DX10_CLAMP_OFF. Compatibility resolves to mode 2 (bit-exact without FP
+// status); mode 3 returns RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS. Loose retains
+// the fast approximate path.
+int rj_arith_v_mad_f32_w32_gfx1010(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, const uint32_t *const *c,
+                                   uint32_t *excp_flag_user);
+int rj_arith_v_mad_f32_w64_gfx1010(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, const uint32_t *const *c,
+                                   uint32_t *excp_flag_user);
+int rj_arith_v_mad_legacy_f32_w32_gfx1010(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          const uint32_t *const *c, uint32_t *excp_flag_user);
+int rj_arith_v_mad_legacy_f32_w64_gfx1010(uint64_t flags, uint64_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          const uint32_t *const *c, uint32_t *excp_flag_user);
+
 // gfx1250 mixed BF16/FP32 FMA: one VGPR per operand, Wave32. MIX_BF16_A/B/C
 // select BF16 in the half selected by ALU_HIGH_A/B/C; other sources are FP32.
 // Supports source ABS/NEG and CLAMP. MIXLO/MIXHI preserve the other D half.
