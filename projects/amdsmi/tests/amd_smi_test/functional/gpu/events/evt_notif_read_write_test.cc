@@ -55,17 +55,53 @@ bool ResetRequested() {
   return env != nullptr && std::string(env) == "1";
 }
 
-// One reset covers every device in an XGMI hive, so only one device per hive needs one.
+// The hive ID that GPUs reset together have in common, or 0 when the GPU has none.
+uint64_t HiveId(amdsmi_processor_handle handle) {
+  amdsmi_xgmi_info_t xgmi_info = {};
+  if (amdsmi_get_xgmi_info(handle, &xgmi_info) != AMDSMI_STATUS_SUCCESS) {
+    return 0;
+  }
+  return xgmi_info.xgmi_hive_id;
+}
+
+// These GPUs share a hive ID, but a reset covers only that GPU. Anything the library does not
+// positively report as UALoE or UALink, such as an unknown type or an error, counts as not.
+bool IsOnUalinkFabric(amdsmi_processor_handle handle) {
+  amdsmi_fabric_info_t fabric_info = {};
+  if (amdsmi_get_gpu_fabric_info(handle, &fabric_info) != AMDSMI_STATUS_SUCCESS) {
+    return false;
+  }
+  const amdsmi_fabric_type_t type = fabric_info.fabric_info.v1.fabric_type;
+  return type == AMDSMI_FABRIC_TYPE_UALOE || type == AMDSMI_FABRIC_TYPE_UALINK;
+}
+
+// One reset covers a whole XGMI hive, so only the first GPU of each hive needs one. A GPU with no
+// hive ID, or on a UALoE or UALink fabric, is reset on its own.
 std::vector<uint32_t> ResetTargets(const amdsmi_processor_handle* handles, uint32_t count) {
   std::vector<uint32_t> targets;
-  std::set<uint64_t> seen_hives;
-  for (uint32_t i = 0; i < count; ++i) {
-    amdsmi_xgmi_info_t info = {};
-    const bool in_hive =
-        amdsmi_get_xgmi_info(handles[i], &info) == AMDSMI_STATUS_SUCCESS && info.xgmi_hive_id != 0;
-    if (!in_hive || seen_hives.insert(info.xgmi_hive_id).second) {
-      targets.push_back(i);
+  std::set<uint64_t> hives_seen;
+  for (uint32_t gpu = 0; gpu < count; ++gpu) {
+    const uint64_t hive_id = HiveId(handles[gpu]);
+    const bool is_reset_alone = hive_id == 0 || IsOnUalinkFabric(handles[gpu]);
+    const bool is_first_in_hive = !is_reset_alone && hives_seen.insert(hive_id).second;
+    const bool is_target = is_reset_alone || is_first_in_hive;
+    if (is_target) {
+      targets.push_back(gpu);
     }
+
+    if (IsVerbose()) {
+      std::cout << "\t>> gpu: " << gpu << "; hive_id: " << hive_id
+                << "; reset_alone: " << (is_reset_alone ? "T" : "F")
+                << "; reset_target: " << (is_target ? "T" : "F") << std::endl;
+    }
+  }
+
+  if (IsVerbose()) {
+    std::cout << "\t>> reset_targets: " << targets.size() << " [";
+    for (size_t i = 0; i < targets.size(); ++i) {
+      std::cout << (i > 0 ? ", " : "") << targets[i];
+    }
+    std::cout << "]" << std::endl;
   }
   return targets;
 }
@@ -301,7 +337,7 @@ void TestEvtNotifReadWrite::Run(void) {
     ret = amdsmi_get_gpu_event_notification(timeout_ms, &num_elem, data.data());
     const uint64_t read_done_ns = BootTimeNs();
     DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, ret, AMDSMI_STATUS_SUCCESS,
-                          AMDSMI_STATUS_INSUFFICIENT_SIZE, AMDSMI_STATUS_NO_DATA);
+                          AMDSMI_STATUS_NO_DATA);
     if (ret == AMDSMI_STATUS_NO_DATA) {
       IF_VERB(STANDARD) {
         std::cout << (read == 0 ? "\tNo events were collected."
@@ -310,10 +346,9 @@ void TestEvtNotifReadWrite::Run(void) {
       }
       break;
     }
-    if (ret != AMDSMI_STATUS_SUCCESS && ret != AMDSMI_STATUS_INSUFFICIENT_SIZE) {
-      // This should always fail. We want to print out the return code.
+    if (ret != AMDSMI_STATUS_SUCCESS) {
       EXPECT_EQ(ret, AMDSMI_STATUS_SUCCESS)
-          << "Unexpected return code for  amdsmi_get_gpu_event_notification()";
+          << "Unexpected return code for amdsmi_get_gpu_event_notification()";
       break;
     }
     EXPECT_LE(num_elem, max_events)
@@ -337,12 +372,6 @@ void TestEvtNotifReadWrite::Run(void) {
         }
       }
     }
-    IF_VERB(STANDARD) {
-      if (ret == AMDSMI_STATUS_INSUFFICIENT_SIZE) {
-        std::cout << "\t\tBuffer size is " << max_events << ", but more events are available."
-                  << std::endl;
-      }
-    }
   }
 
   // PRE and POST of one reset carry the same sequence number.
@@ -352,15 +381,16 @@ void TestEvtNotifReadWrite::Run(void) {
         << "gpu " << dv_ind << ": GPU_PRE_RESET and GPU_POST_RESET sequence numbers differ";
   }
 
-  // A forced reset must produce both reset events on every device.
-  if (trigger_reset) {
-    for (dv_ind = 0; dv_ind < num_monitor_devs(); ++dv_ind) {
-      const auto& events = seen_events[processor_handles_[dv_ind]];
-      EXPECT_EQ(events.count(AMDSMI_EVT_NOTIF_GPU_PRE_RESET), 1u)
-          << "gpu " << dv_ind << ": GPU_PRE_RESET not received after amdsmi_reset_gpu";
-      EXPECT_EQ(events.count(AMDSMI_EVT_NOTIF_GPU_POST_RESET), 1u)
-          << "gpu " << dv_ind << ": GPU_POST_RESET not received after amdsmi_reset_gpu";
-    }
+  // A forced reset must produce both reset events on every device; without one, neither may appear.
+  for (dv_ind = 0; dv_ind < num_monitor_devs(); ++dv_ind) {
+    const auto& events = seen_events[processor_handles_[dv_ind]];
+    const size_t expected = trigger_reset ? 1u : 0u;
+    EXPECT_EQ(events.count(AMDSMI_EVT_NOTIF_GPU_PRE_RESET), expected)
+        << "gpu " << dv_ind << ": GPU_PRE_RESET "
+        << (trigger_reset ? "not received after" : "received without") << " amdsmi_reset_gpu";
+    EXPECT_EQ(events.count(AMDSMI_EVT_NOTIF_GPU_POST_RESET), expected)
+        << "gpu " << dv_ind << ": GPU_POST_RESET "
+        << (trigger_reset ? "not received after" : "received without") << " amdsmi_reset_gpu";
   }
 
   for (uint32_t dv_ind = 0; dv_ind < num_monitor_devs(); ++dv_ind) {
