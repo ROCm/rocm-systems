@@ -4,7 +4,7 @@
 """Shared metric-evaluation helpers used by evaluation_pipeline and analysis_db."""
 
 import builtins
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import pandas as pd
 
@@ -15,6 +15,16 @@ from utils.logger import console_warning
 # warning. Exposing __import__ alone keeps every other builtin (open, exec,
 # getattr, ...) out of metric expressions.
 EVAL_BUILTINS: Dict[str, Any] = {"__import__": builtins.__import__}
+
+
+def safe_float(value: object) -> Optional[float]:
+    """Convert to float, or None if missing/not numeric."""
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 class ValuDualIssueDetector:
