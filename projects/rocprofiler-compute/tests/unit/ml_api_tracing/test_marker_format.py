@@ -347,6 +347,12 @@ def test_format_args_blob_joins_two_parts():
     )
 
 
+def test_format_args_blob_keeps_32_items():
+    blob = format_args_blob(["p%d" % index for index in range(33)])
+    assert "p31" in blob
+    assert "p32" not in blob
+
+
 def test_format_args_blob_caps_then_encodes_pipe_and_percent():
     blob = format_args_blob(["|" * 400 + "%" * 200])
     assert blob.startswith("(")

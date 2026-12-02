@@ -25,11 +25,7 @@ from ml_api_tracing.inject_roctx.backends.torch_wraps import (
     EXTRA_STRUCTURAL_WRAPS,
     TENSOR_METHOD_WRAPS,
 )
-from ml_api_tracing.marker_format import (
-    MAX_TENSOR_ARGUMENT_ITEMS,
-    format_args_blob,
-    render_dtype_shape,
-)
+from ml_api_tracing.marker_format import format_args_blob, render_dtype_shape
 from utils.logger import console_log, console_warning
 
 _BACKEND_NAME = "torch"
@@ -109,15 +105,11 @@ def format_wrap_args(args: Tuple[object, ...], kwargs: Dict[str, object]) -> str
     """
     items: List[str] = []
     for value in args:
-        if len(items) >= MAX_TENSOR_ARGUMENT_ITEMS:
-            break
         rendered = render_dtype_shape(value)
         if rendered is None:
             continue
         items.append(rendered)
     for name, value in kwargs.items():
-        if len(items) >= MAX_TENSOR_ARGUMENT_ITEMS:
-            break
         rendered = render_dtype_shape(value)
         if rendered is None:
             continue
