@@ -396,10 +396,8 @@ TEST(RaceReportTraceDeathTest, AssertsReversedExecutionOrder) {
 }
 #endif
 
-TEST(RaceReportDescriptionTest, DescribesRegisterAndLdsDirectionsAcrossCompletionStates) {
-  using Space = RaceViolation::Space;
+TEST(RaceReportDescriptionTest, DescribesLdsDirectionsAcrossCompletionStates) {
   const struct {
-    Space space;
     MemoryEventType event_type;
     bool write;
     int owner;
@@ -408,34 +406,24 @@ TEST(RaceReportDescriptionTest, DescribesRegisterAndLdsDirectionsAcrossCompletio
     const char *hazard;
     const char *operation;
   } cases[] = {
-      {Space::VGPR, MemoryEventType::GLOBAL_TO_VGPR, false, 0, false, "VGPR v2", "RAW",
-       "load into VGPRs"},
-      {Space::VGPR, MemoryEventType::LDS_TO_VGPR, true, 0, false, "VGPR v2", "WAW",
-       "load into VGPRs"},
-      {Space::SGPR, MemoryEventType::GLOBAL_TO_SGPR, false, 0, false, "SGPR s2", "RAW",
-       "load into SGPRs"},
-      {Space::TTMP, MemoryEventType::GLOBAL_TO_TTMP, true, 0, false, "TTMP ttmp2", "WAW",
-       "load into TTMPs"},
-      {Space::LDS, MemoryEventType::VGPR_TO_LDS, false, 1, false, "LDS byte 2", "RAW",
+      {MemoryEventType::VGPR_TO_LDS, false, 1, false, "LDS byte 2", "RAW",
        "transfer from VGPRs into LDS"},
-      {Space::LDS, MemoryEventType::VGPR_TO_LDS, false, 1, true, "LDS byte 2", "RAW",
+      {MemoryEventType::VGPR_TO_LDS, false, 1, true, "LDS byte 2", "RAW",
        "transfer from VGPRs into LDS"},
-      {Space::LDS, MemoryEventType::LDS_TO_VGPR, true, 1, false, "LDS byte 2", "WAR",
+      {MemoryEventType::LDS_TO_VGPR, true, 1, false, "LDS byte 2", "WAR",
        "transfer from LDS into VGPRs"},
-      {Space::LDS, MemoryEventType::LDS_TO_VGPR, true, 1, true, "LDS byte 2", "WAR",
+      {MemoryEventType::LDS_TO_VGPR, true, 1, true, "LDS byte 2", "WAR",
        "transfer from LDS into VGPRs"},
-      {Space::LDS, MemoryEventType::LDS_TO_GLOBAL, true, 1, false, "LDS byte 2", "WAR",
+      {MemoryEventType::LDS_TO_GLOBAL, true, 1, false, "LDS byte 2", "WAR",
        "transfer from LDS into global memory"},
-      {Space::LDS, MemoryEventType::GLOBAL_TO_LDS, false, 0, false, "LDS byte 2", "RAW",
-       "load into LDS"},
-      {Space::LDS, MemoryEventType::GLOBAL_TO_LDS, false, 1, true, "LDS byte 2", "RAW",
-       "load into LDS"},
+      {MemoryEventType::GLOBAL_TO_LDS, false, 0, false, "LDS byte 2", "RAW", "load into LDS"},
+      {MemoryEventType::GLOBAL_TO_LDS, false, 1, true, "LDS byte 2", "RAW", "load into LDS"},
   };
   for (const auto &test : cases) {
     SCOPED_TRACE(test.operation);
-    RaceDetector detector(2, 4, 4, Dim3d(0), [](RaceViolation) {}, {}, 65536);
+    RaceDetector detector(2, Dim3d(0), [](RaceViolation) {}, {}, 65536);
     const EventId event = detector.allocateEventId(
-        WaveId{test.owner}, testInstruction(0x100), test.event_type, {2}, 1, 0xf, {},
+        WaveId{test.owner}, testInstruction(0x100), test.event_type, {},
         CounterObligations(WaitCounterType::LGKMCNT, MemoryOrderClass::LDS), MemoryOrderClass::LDS);
     if (test.complete) {
       for (const auto obligation : detector.events().counterObligations(event)) {
@@ -443,11 +431,7 @@ TEST(RaceReportDescriptionTest, DescribesRegisterAndLdsDirectionsAcrossCompletio
       }
       detector.markEventWaveComplete(event);
     }
-    const RaceViolation violation{
-        test.space, 2,
-        0,          test.space == Space::SGPR || test.space == Space::TTMP ? -1 : 3,
-        test.write, Dim3d(1, 2, 3),
-        event};
+    const RaceViolation violation{2, 0, 3, test.write, Dim3d(1, 2, 3), event};
     const std::string report =
         formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Cdna4)
             .value();
@@ -479,13 +463,13 @@ TEST(RaceReportDescriptionTest, DescribesRegisterAndLdsDirectionsAcrossCompletio
 }
 
 TEST(RaceReportDescriptionTest, ReportsOnlyRemainingCounterObligationsAfterAPartialWait) {
-  RaceDetector detector(1, 4, 4, Dim3d(0), [](RaceViolation) {}, {}, 65536);
+  RaceDetector detector(1, Dim3d(0), [](RaceViolation) {}, {}, 65536);
   const EventId event = detector.allocateEventId(
-      WaveId{0}, testInstruction(0x100), MemoryEventType::GLOBAL_TO_VGPR, {2}, 1, 0xf, {},
+      WaveId{0}, testInstruction(0x100), MemoryEventType::GLOBAL_TO_LDS, {},
       CounterObligations(WaitCounterType::LOADCNT, MemoryOrderClass::UNORDERED,
                          WaitCounterType::DSCNT),
       MemoryOrderClass::UNORDERED);
-  const RaceViolation violation{RaceViolation::Space::VGPR, 2, 0, 0, false, Dim3d(0), event};
+  const RaceViolation violation{2, 0, 0, false, Dim3d(0), event};
   EXPECT_NE(formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Rdna4)
                 .value()
                 .find("pending counters: loadcnt, dscnt."),
@@ -522,16 +506,16 @@ TEST(RaceReportDescriptionTest, ArchitecturalCounterNamesPreservePendingSubsetCh
   };
   for (const auto &test : cases) {
     SCOPED_TRACE(test.both);
-    RaceDetector detector(1, 4, 4, Dim3d(0), [](RaceViolation) {}, {}, 65536);
+    RaceDetector detector(1, Dim3d(0), [](RaceViolation) {}, {}, 65536);
     const EventId event = detector.allocateEventId(
-        WaveId{0}, testInstruction(0x100), MemoryEventType::GLOBAL_TO_VGPR, {2}, 1, 0xf, {},
+        WaveId{0}, testInstruction(0x100), MemoryEventType::GLOBAL_TO_LDS, {},
         CounterObligations(test.first, MemoryOrderClass::UNORDERED, test.second),
         MemoryOrderClass::UNORDERED);
-    const RaceViolation violation{RaceViolation::Space::VGPR, 2, 0, 0, false, Dim3d(0), event};
+    const RaceViolation violation{2, 0, 0, false, Dim3d(0), event};
     const std::string prefix =
-        "Race on VGPR v2 [workgroup (0, 0, 0), wave 0, lane 0]: read-after-write (RAW).\n"
+        "Race on LDS byte 2 [workgroup (0, 0, 0), wave 0, lane 0]: read-after-write (RAW).\n"
         "  Current access: read at PC 0x200.\n"
-        "  Conflict: load into VGPRs at PC 0x100, wave 0.\n"
+        "  Conflict: load into LDS at PC 0x100, wave 0.\n"
         "  Completion for wave 0 is not guaranteed; pending counters: ";
     EXPECT_EQ(formatRaceDescription(violation, detector.events(), 0x200, test.arch).value(),
               prefix + test.both + ".\n");
@@ -542,15 +526,15 @@ TEST(RaceReportDescriptionTest, ArchitecturalCounterNamesPreservePendingSubsetCh
 }
 
 TEST(RaceReportDescriptionTest, ExactCrossWaveCompletedReadConflict) {
-  RaceDetector detector(2, 4, 4, Dim3d(0), [](RaceViolation) {}, {}, 65536);
+  RaceDetector detector(2, Dim3d(0), [](RaceViolation) {}, {}, 65536);
   const EventId event = detector.allocateEventId(
-      WaveId{1}, testInstruction(0x100), MemoryEventType::LDS_TO_VGPR, {2}, 1, 0xf, {},
+      WaveId{1}, testInstruction(0x100), MemoryEventType::LDS_TO_VGPR, {},
       CounterObligations(WaitCounterType::LGKMCNT, MemoryOrderClass::LDS), MemoryOrderClass::LDS);
   for (const auto obligation : detector.events().counterObligations(event)) {
     detector.satisfyEventWaitCounter(event, obligation.wait_counter_type());
   }
   detector.markEventWaveComplete(event);
-  const RaceViolation violation{RaceViolation::Space::LDS, 16, 0, 3, true, Dim3d(1, 2, 3), event};
+  const RaceViolation violation{16, 0, 3, true, Dim3d(1, 2, 3), event};
   EXPECT_EQ(formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Rdna3)
                 .value(),
             "Race on LDS byte 16 [workgroup (1, 2, 3), wave 0, lane 3]: write-after-read (WAR).\n"
@@ -561,15 +545,15 @@ TEST(RaceReportDescriptionTest, ExactCrossWaveCompletedReadConflict) {
 }
 
 TEST(RaceReportDescriptionTest, RejectsUnavailableAndRetiredConflicts) {
-  RaceDetector detector(1, 4, 4, Dim3d(0), [](RaceViolation) {}, {}, 65536);
-  RaceViolation violation{RaceViolation::Space::VGPR, 2, 0, 0, false, Dim3d(0), {}};
+  RaceDetector detector(1, Dim3d(0), [](RaceViolation) {}, {}, 65536);
+  RaceViolation violation{2, 0, 0, false, Dim3d(0), {}};
   util::StringDiagnostic diagnostic;
   EXPECT_TRUE(formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Cdna4,
                                     diagnostic.emitter())
                   .failed());
   EXPECT_EQ(diagnostic.message(), "race violation references an unavailable conflicting event");
   violation.conflictingEvent = detector.allocateEventId(
-      WaveId{0}, testInstruction(0x100), MemoryEventType::GLOBAL_TO_VGPR, {2}, 1, 0xf, {},
+      WaveId{0}, testInstruction(0x100), MemoryEventType::GLOBAL_TO_LDS, {},
       CounterObligations(WaitCounterType::VMCNT, MemoryOrderClass::VMEM), MemoryOrderClass::VMEM);
   EXPECT_TRUE(formatRaceDescription(violation, detector.events(), 0x200,
                                     rocjitsu::IsaFamily::Invalid, diagnostic.emitter())

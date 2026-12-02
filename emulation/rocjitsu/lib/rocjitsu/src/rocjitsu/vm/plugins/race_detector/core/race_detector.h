@@ -94,24 +94,20 @@ public:
   /// ldsSizeBytes is the CU backing capacity, independent of workgroup
   /// allocation metadata and the lazily materialized byte count.
   /// checkLdsWaw controls only LDS write-after-write reporting.
-  RaceDetector(int nWaves, int vgprCount, int sgprCount, Dim3d workgroupId,
-               std::function<void(RaceViolation)> raceHandler, CounterCapacities,
-               size_t ldsSizeBytes, bool checkLdsWaw = false);
+  RaceDetector(int nWaves, Dim3d workgroupId, std::function<void(RaceViolation)> raceHandler,
+               CounterCapacities, size_t ldsSizeBytes, bool checkLdsWaw = false);
 
   /// Allocate an event using the counter and ordering implied by its type.
-  EventId allocateEventId(WaveId wave, InstructionSnapshot instruction, MemoryEventType type,
-                          std::vector<uint32_t> registers, uint64_t execMask) {
-    return allocateEventId(wave, instruction, type, std::move(registers), execMask, 0xF, {},
-                           CounterObligations(type), defaultMemoryOrder(type));
+  EventId allocateEventId(WaveId wave, InstructionSnapshot instruction, MemoryEventType type) {
+    return allocateEventId(wave, instruction, type, {}, CounterObligations(type),
+                           defaultMemoryOrder(type));
   }
 
   /// Allocate a workgroup-global event ID and record its metadata.
   EventId allocateEventId(WaveId, InstructionSnapshot instruction, MemoryEventType,
-                          std::vector<uint32_t> registers, uint64_t execMask, uint8_t byteMask,
                           IntervalSet ldsIntervals,
                           std::span<const amdgpu::MemoryCounterObligation> counterObligations,
-                          VgprWriteOrder writeOrder, uint8_t lastRegisterByteMask = 0,
-                          LdsAccess ldsAccess = {});
+                          MemoryOrderClass memoryOrder, LdsAccess ldsAccess = {});
 
   /// Attach the LDS footprint after a mixed FLAT issue successfully translates its global lanes.
   void attachLdsIntervals(EventId event, IntervalSet intervals);
@@ -208,13 +204,6 @@ public:
 
   void restoreRoutedChanges(const EventRegistry::RoutedChanges &changes) {
     events_.restoreRoutedChanges(changes);
-  }
-  void supersedeFlatResult(EventId id, VgprWriteOrder replacement, uint32_t reg, uint64_t lanes,
-                           uint8_t bytes, EventRegistry::RoutedChanges *changes) {
-    events_.supersedeFlatResult(id, replacement, reg, lanes, bytes, changes);
-  }
-  void setConditionalVgprWrite(EventId id, ConditionalVgprWrite feedback) {
-    events_.setConditionalVgprWrite(id, feedback);
   }
   const EventRegistry &events() const { return events_; }
 

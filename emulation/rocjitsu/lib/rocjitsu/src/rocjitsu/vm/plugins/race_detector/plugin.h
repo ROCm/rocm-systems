@@ -22,6 +22,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -137,21 +138,14 @@ struct RaceWavefrontState : WavefrontState {
   };
   std::optional<MixedLdsAccess> mixed_lds;
 
-  // The GFX10 and GFX11 inline image queries write every selected DWORD on the same
-  // active lanes. Gather the actual register writes until execution succeeds.
-  struct ImageQuery {
-    amdgpu::VmemWriteback type;
-    amdgpu::WaitCounterType counter;
-    uint64_t lanes = 0;
-    std::vector<uint32_t> registers;
-  };
-  std::optional<ImageQuery> image_query;
+  // An inline image query takes a counter position only after execution succeeds.
+  std::optional<amdgpu::WaitCounterType> image_query_counter;
 };
 
 class RaceDetectorPlugin : public ExecutionPlugin,
                            public AmdgpuTrapEntryObserver,
                            public AmdgpuImplicitMemoryWaitObserver,
-                           public AmdgpuImageFeedbackObserver,
+                           public AmdgpuRegisterHazardObserver,
                            public AmdgpuMixedFlatLdsObserver,
                            public AmdgpuMemoryCancellationObserver {
 public:
@@ -163,7 +157,10 @@ public:
   util::Result initialize(const char *config_json, util::DiagnosticEmitter diagnostic = {});
   ~RaceDetectorPlugin() override;
 
-  bool observes_sgpr_reads() const override { return true; }
+  bool observes_sgpr_reads() const override { return false; }
+  bool observes_vgpr_reads() const override { return false; }
+  bool observes_vgpr_writes() const override { return false; }
+  bool observes_scalar_register_writes() const override { return false; }
   bool observes_memory_routing() const override { return true; }
   bool observes_tensor_dma_issue() const override { return true; }
   bool observes_lds_barrier_arrival() const override { return true; }
@@ -181,7 +178,8 @@ public:
 
   void onAmdgpuWavefrontCancelled(amdgpu::Wavefront &wf) override;
 
-  void onAmdgpuImageFeedbackQualified(const Instruction &inst, amdgpu::Wavefront &wf) override;
+  void onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObservation &hazard,
+                              const amdgpu::Wavefront &wf) override;
   void onAmdgpuMixedFlatLdsAccess(const Instruction &inst, amdgpu::Wavefront &wf) override;
   void onAmdgpuMemoryAccessCancelled(const Instruction &inst, amdgpu::Wavefront &wf) override;
   void onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObservation &access,
@@ -196,17 +194,6 @@ public:
                                const amdgpu::Wavefront &wf) override;
   void onAmdgpuLdsBarrierArrived(const amdgpu::LdsBarrierArrivalObservation &arrival,
                                  const amdgpu::Wavefront &wf) override;
-
-  void onAmdgpuReadVgprLanes(const amdgpu::Wavefront *wf, uint32_t physical_reg, uint64_t lane_mask,
-                             uint8_t byte_mask = ExecutionPlugin::kFullByteMask) override;
-
-  void onAmdgpuWriteVgprLanes(const amdgpu::Wavefront *wf, uint32_t physical_reg,
-                              uint64_t lane_mask,
-                              uint8_t byte_mask = ExecutionPlugin::kFullByteMask) override;
-
-  void onAmdgpuReadScalarRegister(const amdgpu::Wavefront *wf, RegisterRef reg) override;
-
-  void onAmdgpuWriteScalarRegister(const amdgpu::Wavefront *wf, RegisterRef reg) override;
 
   void onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Instruction &inst,
                                         amdgpu::Wavefront &wf) override;
@@ -250,6 +237,12 @@ private:
   }
   void release_wave_state(amdgpu::Wavefront &wf) { wf.clear_plugin_state(slot_index()); }
 
+  using RegisterSite =
+      std::tuple<uint32_t, uint64_t, uint64_t, RegClass, uint16_t, bool, amdgpu::WaitCounterKind,
+                 amdgpu::RegisterHazardObservation::Dependency>;
+  std::set<RegisterSite> observed_register_races_;
+  void writeReport(uint32_t dispatch, std::string_view space, bool write, int index, int wave,
+                   int lane, Dim3d workgroup, std::string_view fields, std::string_view details);
   mutable std::mutex report_mutex_;
   uint64_t reports_emitted_ = 0;
   uint64_t observations_suppressed_ = 0;

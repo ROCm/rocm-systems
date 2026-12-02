@@ -36,7 +36,7 @@ TEST(RaceDetector, EventRegistry_TrimmedWaveLocalEventsAreNotBarrierQueued) {
   // race bookkeeping.
   int N = EventRegistry::kTrimAttemptInterval;
   RaceDetector detector(/*nWaves=*/
-                        1, /*vgprCount=*/2, /*sgprCount=*/2, Dim3d(0), [](RaceViolation) {},
+                        1, Dim3d(0), [](RaceViolation) {},
                         counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna4),
                         /*ldsSizeBytes=*/64 * 1024);
   auto &wave = detector.getWaveRaceState(0);
@@ -46,7 +46,7 @@ TEST(RaceDetector, EventRegistry_TrimmedWaveLocalEventsAreNotBarrierQueued) {
   // a workgroup barrier.
   for (int i = 0; i < N; ++i) {
     wave.registerEvent(testInstruction(/*pc=*/static_cast<uint64_t>(i)),
-                       MemoryEventType::GLOBAL_TO_VGPR, std::vector<uint32_t>{0}, /*execMask=*/1);
+                       MemoryEventType::GLOBAL_TO_VGPR);
     PendingWaitCount wait;
     wait.add(rocjitsu::amdgpu::WaitCounterType::VMCNT, 0);
     wave.dispatch(wait);
@@ -69,7 +69,7 @@ TEST(RaceDetector, EventRegistry_LdsEventsWithoutBytesAreTrimmedOnceComplete) {
   // without LDS bytes lets these go.
   int N = EventRegistry::kTrimAttemptInterval;
   RaceDetector detector(/*nWaves=*/
-                        2, /*vgprCount=*/2, /*sgprCount=*/2, Dim3d(0), [](RaceViolation) {},
+                        2, Dim3d(0), [](RaceViolation) {},
                         counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna5),
                         /*ldsSizeBytes=*/64 * 1024);
   auto &wave = detector.getWaveRaceState(0);
@@ -134,13 +134,8 @@ TEST(InstructionSnapshotTest, EqualityComparesPcAndEncoding) {
 
 class RaceEventRegistrationTest : public ::testing::Test {
 protected:
-  RaceDetector detector{1,
-                        16,
-                        16,
-                        Dim3d(0),
-                        [this](RaceViolation v) { violations.push_back(v); },
-                        counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna4),
-                        1024};
+  RaceDetector detector{1, Dim3d(0), [this](RaceViolation v) { violations.push_back(v); },
+                        counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna4), 1024};
   std::vector<RaceViolation> violations;
 };
 
@@ -148,13 +143,8 @@ TEST(EventRegistry, CompletedLdsHistoryKeepsItsProducerWhileWaitedLoadsAreTrimme
   for (bool direct_read : {false, true}) {
     SCOPED_TRACE(direct_read);
     std::vector<RaceViolation> violations;
-    RaceDetector detector{2,
-                          16,
-                          16,
-                          Dim3d(0),
-                          [&](RaceViolation v) { violations.push_back(v); },
-                          counterCapacitiesForArch(rocjitsu::IsaFamily::Rdna2),
-                          1024};
+    RaceDetector detector{2, Dim3d(0), [&](RaceViolation v) { violations.push_back(v); },
+                          counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna4), 1024};
     auto &reader = detector.getWaveRaceState(0);
     if (direct_read) {
       reader.recordLdsOperandRead(kInstruction, 64, 4, 0);
@@ -164,7 +154,7 @@ TEST(EventRegistry, CompletedLdsHistoryKeepsItsProducerWhileWaitedLoadsAreTrimme
     wait.add(WaitCounterType::VMCNT, 0);
     constexpr int loads = 4 * EventRegistry::kTrimAttemptInterval;
     for (int i = 0; i != loads; ++i) {
-      reader.registerEvent(kInstruction, MemoryEventType::GLOBAL_TO_VGPR, {0}, 1, 0xf);
+      reader.registerEvent(kInstruction, MemoryEventType::GLOBAL_TO_VGPR);
       reader.dispatch(wait);
     }
     auto &events = detector.events();
@@ -204,8 +194,8 @@ TEST(EventRegistry, CompletedLdsHistoryKeepsItsProducerWhileWaitedLoadsAreTrimme
 
 TEST(EventRegistry, RetainsCapturedInstruction) {
   EventRegistry events;
-  const auto id = events.add(WaveId{0}, kInstruction, MemoryEventType::GLOBAL_TO_VGPR, {2}, 1, 0xf,
-                             {}, kObligations, MemoryOrderClass::UNORDERED);
+  const auto id = events.add(WaveId{0}, kInstruction, MemoryEventType::GLOBAL_TO_VGPR, {},
+                             kObligations, MemoryOrderClass::UNORDERED);
   EXPECT_EQ(events.instruction(id), kInstruction);
 }
 
@@ -214,14 +204,14 @@ TEST_F(RaceEventRegistrationTest, WaveApisRetainCapturedPcAndEncoding) {
   const std::array<uint32_t, 1> addresses{8};
   const std::array<uint32_t, 1> secondAddresses{16};
   auto at = [](int offset) { return InstructionSnapshot(kInstruction.pc() + offset, kWords); };
-  wave.registerEvent(at(0), MemoryEventType::GLOBAL_TO_VGPR, {2}, 1, 0xf, kObligations,
+  wave.registerEvent(at(0), MemoryEventType::GLOBAL_TO_VGPR, kObligations,
                      MemoryOrderClass::UNORDERED);
-  wave.registerScalarLoad(at(1), RegisterRef{RegClass::SGPR, 2, 1}, 1, kObligations,
-                          MemoryOrderClass::UNORDERED);
-  wave.registerLdsEvent(at(2), MemoryEventType::LDS_TO_VGPR, {3}, 1, 1, addresses, 4, 0xf,
+  wave.registerEvent(at(1), MemoryEventType::GLOBAL_TO_SGPR, kObligations,
+                     MemoryOrderClass::UNORDERED);
+  wave.registerLdsEvent(at(2), MemoryEventType::LDS_TO_VGPR, 1, 1, addresses, 4, kObligations,
+                        MemoryOrderClass::UNORDERED);
+  wave.registerLdsEvent(at(3), MemoryEventType::LDS_TO_VGPR, 1, 1, addresses, secondAddresses, 4,
                         kObligations, MemoryOrderClass::UNORDERED);
-  wave.registerLdsEvent(at(3), MemoryEventType::LDS_TO_VGPR, {4}, 1, 1, addresses, secondAddresses,
-                        4, 0xf, kObligations, MemoryOrderClass::UNORDERED);
 
   ASSERT_EQ(detector.events().totalAllocated(), 4);
   for (int i = 0; i < 4; ++i) {
@@ -249,8 +239,7 @@ constexpr std::array kAsyncLoadObligations{
 
 std::unique_ptr<RaceDetector> makeDetector(int nWaves, std::vector<RaceViolation> &violations) {
   return std::make_unique<RaceDetector>(
-      nWaves, /*vgprCount=*/2, /*sgprCount=*/2, Dim3d(0),
-      [&violations](RaceViolation v) { violations.push_back(v); },
+      nWaves, Dim3d(0), [&violations](RaceViolation v) { violations.push_back(v); },
       counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna5), /*ldsSizeBytes=*/64 * 1024);
 }
 

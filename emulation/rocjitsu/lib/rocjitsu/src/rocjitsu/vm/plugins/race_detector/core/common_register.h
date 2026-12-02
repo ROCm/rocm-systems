@@ -14,11 +14,6 @@
 
 namespace rocjitsu::plugins::race_detector {
 
-struct ConditionalVgprWrite {
-  uint32_t reg = 0;
-  uint64_t lanes = 0;
-};
-
 /// Categorizes in-flight memory operations for race detection.
 enum class MemoryEventType {
   GLOBAL_TO_VGPR = 0, ///< Load from global memory to VGPR.
@@ -28,8 +23,7 @@ enum class MemoryEventType {
 
   /// Direct-to-LDS (DTL) loads, including `buffer_load ... lds` and
   /// `scratch_load_lds_dword`, bypass VGPRs and write directly to LDS.
-  /// The source memory space is not recorded. Unlike VGPR_TO_LDS (which has
-  /// VGPR registers), GLOBAL_TO_LDS events have only LDS intervals.
+  /// The source memory space is not recorded.
   ///
   /// The event records the target-specific VMEM/async counter family separately.
   /// The corresponding zero wait must complete before the owning wave can read
@@ -49,9 +43,6 @@ enum class MemoryEventType {
   /// async store carries ASYNCCNT and ASYNC_STORE. defaultWaitCounterType and
   /// defaultMemoryOrder return those of a tensor DMA store (TENSORCNT, TENSOR).
   LDS_TO_GLOBAL,
-
-  /// GFX10 DS_ORDERED_COUNT holds its contributing VGPR lane until EXPCNT retires.
-  GDS_ORDERED_COUNT_SOURCE,
 
   /// A completed GFX10 VALU operand read, visible to peer writes until a barrier.
   LDS_OPERAND_READ,
@@ -79,22 +70,6 @@ public:
   }
 };
 
-/// VMEM result writes can use distinct hardware FIFOs while sharing a counter.
-class VgprWriteOrder {
-public:
-  constexpr VgprWriteOrder(MemoryOrderClass completion,
-                           amdgpu::VmemWriteback type = amdgpu::VmemWriteback::Ordinary)
-      : completion(completion), type(type) {}
-  bool operator==(const VgprWriteOrder &) const = default;
-  MemoryOrderClass completion;
-  amdgpu::VmemWriteback type;
-  // Parameter and direct LDS loads share an EXPCNT stream separate from indexed DS.
-  bool direct_lds = false;
-  // For a GFX11 FLAT read tracked on both counters, each lane writes back in
-  // the FIFO of the memory it accessed.
-  std::optional<uint64_t> flat_lds_lanes;
-};
-
 /// Derive the ordering usable for whole-event hazards such as destination WAW.
 /// Per-counter ordering remains useful for partial waits, but an event spanning
 /// different completion classes is not ordered as a whole.
@@ -113,18 +88,9 @@ memoryOrderForObligations(std::span<const amdgpu::MemoryCounterObligation> oblig
   return order;
 }
 
-/// True if the event loads into a VGPR.
-inline bool isToVgpr(MemoryEventType t) {
-  return t == MemoryEventType::GLOBAL_TO_VGPR || t == MemoryEventType::LDS_TO_VGPR;
-}
-
 inline bool isToLds(MemoryEventType t) {
   return t == MemoryEventType::VGPR_TO_LDS || t == MemoryEventType::GLOBAL_TO_LDS;
 }
-
-inline bool isToSgpr(MemoryEventType t) { return t == MemoryEventType::GLOBAL_TO_SGPR; }
-
-inline bool isToTtmp(MemoryEventType t) { return t == MemoryEventType::GLOBAL_TO_TTMP; }
 
 inline bool isFromLds(MemoryEventType t) {
   return t == MemoryEventType::LDS_TO_VGPR || t == MemoryEventType::LDS_TO_GLOBAL ||
@@ -133,11 +99,6 @@ inline bool isFromLds(MemoryEventType t) {
 
 /// True if the event touches LDS (read or write).
 inline bool isLdsInvolved(MemoryEventType t) { return isToLds(t) || isFromLds(t); }
-
-inline bool isFromVgpr(MemoryEventType t) {
-  return t == MemoryEventType::VGPR_TO_GLOBAL || t == MemoryEventType::VGPR_TO_LDS ||
-         t == MemoryEventType::GDS_ORDERED_COUNT_SOURCE;
-}
 
 /// True if the event doesn't touch LDS — safe to trim at WAVE_COMPLETE.
 inline bool isWaveLocal(MemoryEventType t) { return !isLdsInvolved(t); }
@@ -158,8 +119,6 @@ inline amdgpu::WaitCounterType defaultWaitCounterType(MemoryEventType t) {
     return amdgpu::WaitCounterType::LGKMCNT;
   case MemoryEventType::LDS_TO_GLOBAL:
     return amdgpu::WaitCounterType::TENSORCNT;
-  case MemoryEventType::GDS_ORDERED_COUNT_SOURCE:
-    return amdgpu::WaitCounterType::EXPCNT;
   case MemoryEventType::LDS_OPERAND_READ:
     break;
   }
@@ -181,7 +140,6 @@ inline MemoryOrderClass defaultMemoryOrder(MemoryEventType t) {
   case MemoryEventType::GLOBAL_TO_SGPR:
   case MemoryEventType::GLOBAL_TO_TTMP:
   case MemoryEventType::SCALAR_TO_GLOBAL:
-  case MemoryEventType::GDS_ORDERED_COUNT_SOURCE:
     return MemoryOrderClass::UNORDERED;
   case MemoryEventType::LDS_TO_GLOBAL:
     return MemoryOrderClass::TENSOR;

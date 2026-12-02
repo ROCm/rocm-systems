@@ -1145,7 +1145,6 @@ void check_cdna2_lds_to_buffer_observation(bool buffer_store_first) {
   EXPECT_TRUE(event.contains(136));
   EXPECT_FALSE(event.contains(140));
   EXPECT_FALSE(event.contains(144));
-  EXPECT_EQ(events.execMask(source_event), 0b1101u);
   EXPECT_EQ(events.pendingCounterIncrement(source_event, WaitCounterType::VMCNT), 1);
   EXPECT_EQ(events.pendingCounterIncrement(source_event, WaitCounterType::LGKMCNT), 1);
   const char *expected =
@@ -1275,8 +1274,7 @@ void check_flat_lds_observation(rocjitsu::IsaFamily arch) {
   ASSERT_NE(race_state, nullptr);
   const auto &events = race_state->race_state->getDetector()->events();
   ASSERT_EQ(events.totalAllocated(), 2);
-  EXPECT_EQ(events.execMask(EventId{0}), 0x8u);
-  EXPECT_EQ(events.execMask(EventId{1}), 0x7u);
+
   EXPECT_TRUE(events.ldsIntervals(EventId{0}).empty());
   EXPECT_EQ(events.ldsIntervals(EventId{1}).getTotalBytes(), 12);
   EXPECT_TRUE(events.ldsIntervals(EventId{1}).contains(own_base + 0x40));
@@ -1328,9 +1326,7 @@ void check_flat_lds_observation(rocjitsu::IsaFamily arch) {
     ASSERT_EQ(plugin->accesses.size(), 2u);
     EXPECT_EQ(plugin->accesses[1].request_lane_mask, 1u);
     ASSERT_EQ(events.totalAllocated(), 4);
-    EXPECT_EQ(events.execMask(EventId{2}), 2u);
     EXPECT_EQ(events.pendingCounterIncrement(EventId{2}, WaitCounterType::VMCNT), 1);
-    EXPECT_EQ(events.execMask(EventId{3}), 1u);
     EXPECT_EQ(events.pendingCounterIncrement(EventId{3}, WaitCounterType::LGKMCNT), 1);
     EXPECT_EQ(wave->trapsts() & (1u << 8), 1u << 8);
   }
