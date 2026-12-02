@@ -157,8 +157,9 @@ Enable `RJ_CONSAN_APPLICATION_PROFILE=1` and set
 `RJ_CONSAN_APPLICATION_CATALOG` to the absolute catalog path alongside
 `HSA_TOOLS_LIB`. Catalog configuration excludes the legacy artifact,
 selection-profile, native-images and capture-path variables. Installation
-validates original bytes and selected artifacts before installing hooks. An
-invalid catalog is an error, never a native fallback.
+validates original bytes and selected artifacts before installing hooks. If
+installation fails with `RJ_CONSAN_APPLICATION_CATALOG` set, the plugin prints
+an error and exits the application with a nonzero status during HSA initialization.
 
 An image absent from the catalog can run as its exact original after bounded
 native metadata admission. The runtime warns once for that image identity;

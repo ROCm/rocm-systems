@@ -1310,12 +1310,8 @@ TEST_F(ConSanCatalogHsaPlugin, CatalogedPreparedWrapperCannotEnterNativeInventor
   catalog.close();
   ASSERT_TRUE(catalog);
   initialize_api();
-  ::testing::internal::CaptureStderr();
-  const bool installed = load_(&table_, 0, 0, nullptr);
-  const std::string reason = ::testing::internal::GetCapturedStderr();
-  EXPECT_FALSE(installed);
-  EXPECT_NE(reason.find("reserved prepared kernarg wrapper section"), std::string::npos) << reason;
-  EXPECT_EQ(core_.hsa_code_object_reader_create_from_memory_fn, create_reader);
+  EXPECT_EXIT((void)load_(&table_, 0, 0, nullptr), ::testing::ExitedWithCode(EXIT_FAILURE),
+              "reserved prepared kernarg wrapper section");
 }
 
 TEST_F(ConSanCatalogHsaPlugin, ConcurrentIndependentImageLoadsWaitForTheActiveTransaction) {
@@ -1398,22 +1394,23 @@ TEST_F(ConSanCatalogHsaPlugin, ForeignPreparedImageCannotEnterUnlistedNativeAdmi
   EXPECT_FALSE(std::filesystem::exists(capture_paths_[0]));
 }
 
-TEST_F(ConSanCatalogHsaPlugin, InvalidCatalogAndConflictingLegacyConfigurationDoNotInstallHooks) {
+TEST_F(ConSanCatalogHsaPlugin, InvalidCatalogAndConflictingLegacyConfigurationAreFatal) {
   configure_catalog(false);
   EXPECT_EQ(finish_(), 0);
   unload_();
   installed_ = false;
   ASSERT_EQ(::setenv("RJ_CONSAN_ARTIFACT_DIR", artifact_fixture(), 1), 0);
   initialize_api();
-  EXPECT_FALSE(load_(&table_, 0, 0, nullptr));
-  EXPECT_EQ(core_.hsa_code_object_reader_create_from_memory_fn, create_reader);
+  EXPECT_EXIT((void)load_(&table_, 0, 0, nullptr), ::testing::ExitedWithCode(EXIT_FAILURE),
+              "application catalog requires application mode and excludes legacy image settings");
   ASSERT_EQ(::unsetenv("RJ_CONSAN_ARTIFACT_DIR"), 0);
   std::ofstream file(catalog_path_, std::ios::binary | std::ios::trunc);
   file << "invalid catalog";
   file.close();
+  ASSERT_TRUE(file);
   initialize_api();
-  EXPECT_FALSE(load_(&table_, 0, 0, nullptr));
-  EXPECT_EQ(core_.hsa_code_object_reader_create_from_memory_fn, create_reader);
+  EXPECT_EXIT((void)load_(&table_, 0, 0, nullptr), ::testing::ExitedWithCode(EXIT_FAILURE),
+              "application catalog has invalid extent");
 }
 
 #if defined(CONSAN_MULTI_TRACE_ARTIFACT_FIXTURE)
