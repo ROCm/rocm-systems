@@ -84,6 +84,9 @@ bool isExecutionError(hipError_t rc) {
     case hipErrorLaunchOutOfResources:
     case hipErrorLaunchTimeOut:
     case hipErrorUnknown:
+    case hipErrorAssert:
+    case hipErrorContextIsDestroyed:
+    case hipErrorECCNotCorrectable:
       return true;
     default:
       return false;
