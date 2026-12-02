@@ -332,6 +332,82 @@ TEST_F(ConSanPrepareImage, PreservesCompilerHiddenArgumentsAndNativePrivateAbi) 
   EXPECT_EQ(decoded.value(), artifact.value().facts);
 }
 
+TEST_F(ConSanPrepareImage, OmittedAndZeroRequiredShapesPreserveUnconstrainedEntries) {
+  const std::filesystem::path path =
+      std::filesystem::path(CONSAN_MULTI_ENTRY_FIXTURE).parent_path() / "multi-entry-abi.hsaco";
+  const std::array<std::string_view, 2> selected = {"mk_a", "mk_b"};
+  const std::array<uint32_t, 3> unspecified = {};
+  for (const std::array<bool, 2> zero_shape :
+       {std::array<bool, 2>{false, false}, {true, false}, {false, true}, {true, true}}) {
+    SCOPED_TRACE(zero_shape[0]);
+    SCOPED_TRACE(zero_shape[1]);
+    const bool explicit_shapes = zero_shape[0] || zero_shape[1];
+    std::vector<uint8_t> image = explicit_shapes ? test::read_fixture(path) : original_;
+    ASSERT_FALSE(image.empty());
+    const FailureOr<amdhsa::MetadataDocument> metadata = amdhsa::MetadataDocument::parse(image);
+    ASSERT_TRUE(metadata.succeeded());
+    const amdhsa::MetadataValue *entries = metadata.value().root().field("amdhsa.kernels");
+    ASSERT_NE(entries, nullptr);
+    ASSERT_EQ(entries->array.size(), 3u);
+    const size_t payload_offset = metadata.value().payload().data() - image.data();
+    for (const amdhsa::MetadataValue &entry : entries->array) {
+      const amdhsa::MetadataValue *shape = entry.field(".reqd_workgroup_size");
+      if (!explicit_shapes) {
+        EXPECT_EQ(shape, nullptr);
+        continue;
+      }
+      ASSERT_NE(shape, nullptr);
+      ASSERT_EQ(shape->kind, amdhsa::MetadataValue::Kind::Array);
+      ASSERT_EQ(shape->array.size(), unspecified.size());
+      const bool zero = (zero_shape[0] && entry.text_field_is(".name", "mk_a")) ||
+                        (zero_shape[1] && entry.text_field_is(".name", "mk_c"));
+      if (!zero) {
+        continue;
+      }
+      for (const amdhsa::MetadataValue &dimension : shape->array) {
+        ASSERT_EQ(dimension.kind, amdhsa::MetadataValue::Kind::Integer);
+        ASSERT_EQ(dimension.integer_bytes, 0u);
+        ASSERT_LT(payload_offset + dimension.offset, image.size());
+        image[payload_offset + dimension.offset] = 0;
+      }
+    }
+    const FailureOr<PreparedImageArtifact> artifact =
+        prepare_image(image, *target_profile("gfx1250"), selected, error_);
+    ASSERT_TRUE(artifact.succeeded()) << error_.message;
+    const ImageFacts &facts = artifact.value().facts;
+    ASSERT_EQ(facts.entries.size(), 3u);
+    const ImageEntryFacts &first = facts.entries.front();
+    const ImageEntryFacts &native = facts.entries.back();
+    ASSERT_EQ(first.binding.name, "mk_a");
+    ASSERT_TRUE(first.selected);
+    ASSERT_EQ(native.binding.name, "mk_c");
+    ASSERT_EQ(native.disposition, EntryDisposition::Native);
+    EXPECT_FALSE(native.selected);
+    if (!explicit_shapes || zero_shape[0]) {
+      EXPECT_EQ(first.binding.required_workgroup_size, unspecified);
+      EXPECT_EQ(first.selected->entry.required_workgroup_size, unspecified);
+      EXPECT_TRUE(plan_launch(*first.selected, {{32, 1, 1}, {32, 1, 1}}, 8, 0).succeeded());
+    } else {
+      EXPECT_EQ(first.binding.required_workgroup_size, (std::array<uint32_t, 3>{64, 1, 1}));
+    }
+    EXPECT_EQ(
+        native.binding.required_workgroup_size,
+        (!explicit_shapes || zero_shape[1] ? unspecified : std::array<uint32_t, 3>{32, 2, 1}));
+    util::StringDiagnostic diagnostic;
+    ASSERT_TRUE(verify_artifact_images(facts, image, artifact.value().image, diagnostic.emitter())
+                    .succeeded())
+        << diagnostic.message();
+    const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(facts, diagnostic.emitter());
+    ASSERT_TRUE(encoded.succeeded()) << diagnostic.message();
+    const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value(), diagnostic.emitter());
+    ASSERT_TRUE(decoded.succeeded()) << diagnostic.message();
+    EXPECT_EQ(decoded.value(), facts);
+    const FailureOr<std::vector<uint8_t>> reencoded = encode_image_facts(decoded.value());
+    ASSERT_TRUE(reencoded.succeeded());
+    EXPECT_EQ(reencoded.value(), encoded.value());
+  }
+}
+
 TEST_F(ConSanPrepareImage, PreservesFourByteAlignedNativeScalarSibling) {
   const std::filesystem::path path =
       std::filesystem::path(CONSAN_MULTI_ENTRY_FIXTURE).parent_path() /
@@ -388,6 +464,40 @@ TEST_F(ConSanPrepareImage, SelectedMultidimensionalRequirementsCannotPublishPrep
     EXPECT_TRUE(artifact.failed());
     EXPECT_EQ(error_.code, InputErrorCode::UnsupportedEntry);
     EXPECT_EQ(error_.message, "selected entry requires a 1D workgroup shape");
+  }
+}
+
+TEST_F(ConSanPrepareImage, NativePartiallyZeroRequiredShapesCannotPublishPreparedFacts) {
+  const std::filesystem::path path =
+      std::filesystem::path(CONSAN_MULTI_ENTRY_FIXTURE).parent_path() / "multi-entry-abi.hsaco";
+  const std::vector<uint8_t> original = test::read_fixture(path);
+  ASSERT_FALSE(original.empty());
+  const std::array<std::string_view, 2> selected = {"mk_a", "mk_b"};
+  for (const size_t index : {0u, 1u, 2u}) {
+    SCOPED_TRACE(index);
+    std::vector<uint8_t> image = original;
+    const FailureOr<amdhsa::MetadataDocument> metadata = amdhsa::MetadataDocument::parse(image);
+    ASSERT_TRUE(metadata.succeeded());
+    const amdhsa::MetadataValue *entries = metadata.value().root().field("amdhsa.kernels");
+    ASSERT_NE(entries, nullptr);
+    ASSERT_EQ(entries->array.size(), 3u);
+    const amdhsa::MetadataValue &native = entries->array.back();
+    ASSERT_TRUE(native.text_field_is(".name", "mk_c"));
+    const amdhsa::MetadataValue *shape = native.field(".reqd_workgroup_size");
+    ASSERT_NE(shape, nullptr);
+    ASSERT_EQ(shape->array.size(), 3u);
+    const amdhsa::MetadataValue &dimension = shape->array[index];
+    ASSERT_EQ(dimension.kind, amdhsa::MetadataValue::Kind::Integer);
+    ASSERT_EQ(dimension.integer_bytes, 0u);
+    ASSERT_GT(dimension.integer, 0u);
+    const size_t payload_offset = metadata.value().payload().data() - image.data();
+    ASSERT_LT(payload_offset + dimension.offset, image.size());
+    image[payload_offset + dimension.offset] = 0;
+    const FailureOr<PreparedImageArtifact> artifact =
+        prepare_image(image, *target_profile("gfx1250"), selected, error_);
+    EXPECT_TRUE(artifact.failed());
+    EXPECT_EQ(error_.code, InputErrorCode::UnsupportedEntry);
+    EXPECT_NE(error_.message.find("metadata"), std::string::npos);
   }
 }
 

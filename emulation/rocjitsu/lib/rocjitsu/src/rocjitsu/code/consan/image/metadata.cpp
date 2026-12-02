@@ -6,6 +6,7 @@
 
 #include "rocjitsu/code/amdgpu_elf.h"
 #include "rocjitsu/code/amdhsa_metadata.h"
+#include "rocjitsu/code/consan/contract.h"
 #include "rocjitsu/code/consan/target.h"
 
 #include <bit>
@@ -159,16 +160,16 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
         shape->array.size() != required.size()) {
       return false;
     }
-    uint32_t product = 1;
     for (size_t index = 0; index < required.size(); ++index) {
       const amdhsa::MetadataValue &dimension = shape->array[index];
-      if (dimension.kind != amdhsa::MetadataValue::Kind::Integer || dimension.integer == 0 ||
-          dimension.integer > *maximum / product) {
+      if (dimension.kind != amdhsa::MetadataValue::Kind::Integer || dimension.integer > *maximum) {
         return false;
       }
       required[index] = static_cast<uint32_t>(dimension.integer);
-      product *= required[index];
     }
+  }
+  if (!valid_workgroup_requirement(required, *maximum)) {
+    return false;
   }
   const amdhsa::MetadataValue *arguments = entry.field(".args");
   if (arguments == nullptr || arguments->kind != amdhsa::MetadataValue::Kind::Array) {
