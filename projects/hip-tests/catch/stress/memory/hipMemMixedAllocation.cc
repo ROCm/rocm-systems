@@ -42,6 +42,7 @@
 #include <new>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -53,40 +54,18 @@ constexpr size_t kHostBallastBytes = size_t{256} << 20;
 constexpr size_t kStagingBytes = size_t{4} << 20;
 // A leaked chunk is kChunkSize. Anything below half a chunk is treated as accounting noise.
 constexpr size_t kLeakTolerance = kChunkSize / 2;
-constexpr auto kOpDeadline = std::chrono::seconds(60);
+constexpr int kOpDeadlineSeconds = 60;
 constexpr unsigned char kPinnedPattern = 0x5c;
 constexpr unsigned char kBallastPattern = 0x6d;
 
-// ---------------------------------------------------------------------------------------------
-// Error classification
-// ---------------------------------------------------------------------------------------------
 enum class Op { Reserve, Create, Map, SetAccess, Malloc, HostMalloc, Launch, Sync, Copy, Release };
 enum class Failure { None, AllocationOom, Mapping, Access, Execution, Timeout, Other };
 
 const char* toString(Op op) {
-  switch (op) {
-    case Op::Reserve:
-      return "hipMemAddressReserve";
-    case Op::Create:
-      return "hipMemCreate";
-    case Op::Map:
-      return "hipMemMap";
-    case Op::SetAccess:
-      return "hipMemSetAccess";
-    case Op::Malloc:
-      return "hipMalloc";
-    case Op::HostMalloc:
-      return "hipHostMalloc";
-    case Op::Launch:
-      return "kernel launch";
-    case Op::Sync:
-      return "synchronize";
-    case Op::Copy:
-      return "hipMemcpyAsync";
-    case Op::Release:
-      return "release";
-  }
-  return "?";
+  static const char* const names[] = {
+      "hipMemAddressReserve", "hipMemCreate",  "hipMemMap",   "hipMemSetAccess", "hipMalloc",
+      "hipHostMalloc",        "kernel launch", "synchronize", "hipMemcpyAsync",  "release"};
+  return names[static_cast<int>(op)];
 }
 
 const char* toString(Failure f) {
@@ -151,6 +130,14 @@ Result makeResult(Op op, hipError_t rc) {
   return r;
 }
 
+Result fail(Failure failure, Op op, std::string detail) {
+  Result r;
+  r.failure = failure;
+  r.op = op;
+  r.detail = std::move(detail);
+  return r;
+}
+
 // True if the device still executes API calls. hipGetDevice is a host-side query that a sticky
 // device error does not affect, so probe with a tiny allocation. Only an execution error counts
 // as unusable: a small allocation may legitimately fail with OOM under pressure.
@@ -162,9 +149,6 @@ bool deviceUsable() {
   return !isExecutionError(rc);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Device pattern fill and bounded verification
-// ---------------------------------------------------------------------------------------------
 __host__ __device__ inline uint32_t patternWord(uint32_t seed, size_t index) {
   return seed * 2654435761u + static_cast<uint32_t>(index) * 2246822519u + 0x9e3779b9u;
 }
@@ -209,17 +193,14 @@ Result waitIdle(Env& env) {
   if (rc != hipSuccess) return makeResult(Op::Sync, rc);
   rc = hipEventRecord(event, env.stream);
   if (rc == hipSuccess) {
-    const auto deadline = std::chrono::steady_clock::now() + kOpDeadline;
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(kOpDeadlineSeconds);
     while ((rc = hipEventQuery(event)) == hipErrorNotReady) {
       if (std::chrono::steady_clock::now() > deadline) {
         // The event is intentionally not destroyed: destroying it could block on the stuck GPU.
-        Result timeout;
-        timeout.failure = Failure::Timeout;
-        timeout.op = Op::Sync;
-        timeout.rc = hipErrorNotReady;
-        timeout.detail = "GPU work did not complete within " +
-                         std::to_string(std::chrono::seconds(kOpDeadline).count()) + " s";
-        return timeout;
+        return fail(
+            Failure::Timeout, Op::Sync,
+            "GPU work did not complete within " + std::to_string(kOpDeadlineSeconds) + " s");
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
@@ -235,7 +216,7 @@ hipError_t launchFill(Env& env, void* ptr, size_t bytes, uint32_t seed) {
 }
 
 // Read `bytes` back through the pinned staging buffer and compare with the pattern for `seed`.
-Result verifyRegion(Env& env, const void* src, size_t bytes, uint32_t seed, size_t* verified) {
+Result verifyRegion(Env& env, const void* src, size_t bytes, uint32_t seed) {
   const auto* staging = static_cast<const uint32_t*>(env.staging);
   for (size_t offset = 0; offset < bytes; offset += kStagingBytes) {
     const size_t n = std::min(kStagingBytes, bytes - offset);
@@ -248,15 +229,11 @@ Result verifyRegion(Env& env, const void* src, size_t bytes, uint32_t seed, size
     const size_t first_word = offset / sizeof(uint32_t);
     for (size_t j = 0; j < n / sizeof(uint32_t); ++j) {
       if (staging[j] != patternWord(seed, first_word + j)) {
-        Result mismatch;
-        mismatch.failure = Failure::Other;
-        mismatch.op = Op::Copy;
-        mismatch.detail = "device readback mismatch at byte offset " +
-                          std::to_string(offset + j * sizeof(uint32_t));
-        return mismatch;
+        return fail(Failure::Other, Op::Copy,
+                    "device readback mismatch at byte offset " +
+                        std::to_string(offset + j * sizeof(uint32_t)));
       }
     }
-    if (verified != nullptr) *verified += n;
   }
   return Result{};
 }
@@ -267,9 +244,6 @@ size_t freeMemory() {
   return free_bytes;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Fault injection at the HIP API boundary
-// ---------------------------------------------------------------------------------------------
 // Fails the nth (1-based) call of `op` with `rc` without calling HIP. Everything else, including
 // the allocations made before and after, is real, so a rollback bug leaks real memory.
 struct Fault {
@@ -286,9 +260,6 @@ struct Fault {
   }
 };
 
-// ---------------------------------------------------------------------------------------------
-// The allocation pool under test
-// ---------------------------------------------------------------------------------------------
 // One VA window holding up to kMaxPairs 32 MiB VMM chunks (the aimdo-style commit pattern), a
 // hipMalloc buffer per chunk, and one pinned host buffer. Resources are tracked individually so a
 // partial build can be rolled back exactly.
@@ -297,7 +268,7 @@ class Pool {
   // Each acquired resource (window, handle, mapping, hipMalloc, pinned buffer) is counted once when
   // acquired and once when its release succeeds, so a leak or a double release is visible.
   struct Stats {
-    size_t acquired = 0, released = 0, release_calls = 0, verified_bytes = 0;
+    size_t acquired = 0, released = 0, release_calls = 0;
   };
 
   Pool(Env& env, Fault* fault) : env_(env), fault_(fault) {}
@@ -307,16 +278,15 @@ class Pool {
     if (!env_.abandoned) (void)release();
   }
 
-  Result allocPinned(size_t bytes) {
-    Result r =
-        step(Op::HostMalloc, [&] { return hipHostMalloc(&pinned_, bytes, hipHostMallocDefault); });
+  Result allocPinned() {
+    Result r = step(Op::HostMalloc,
+                    [&] { return hipHostMalloc(&pinned_, kPinnedBytes, hipHostMallocDefault); });
     if (!r.ok()) {
       pinned_ = nullptr;
       return r;
     }
-    pinned_bytes_ = bytes;
     ++stats_.acquired;
-    std::memset(pinned_, kPinnedPattern, bytes);
+    std::memset(pinned_, kPinnedPattern, kPinnedBytes);
     return r;
   }
 
@@ -367,25 +337,20 @@ class Pool {
     if (!r.ok()) return r;
     for (size_t i = 0; i < kMaxPairs; ++i) {
       if (chunks_[i].mapped && chunks_[i].filled) {
-        r = verifyRegion(env_, address(i), kChunkSize, vmmSeed(i), &stats_.verified_bytes);
+        r = verifyRegion(env_, address(i), kChunkSize, vmmSeed(i));
         if (!r.ok()) return r;
       }
       if (ordinary_[i] != nullptr && ordinary_filled_[i]) {
-        r = verifyRegion(env_, ordinary_[i], kChunkSize, ordinarySeed(i), &stats_.verified_bytes);
+        r = verifyRegion(env_, ordinary_[i], kChunkSize, ordinarySeed(i));
         if (!r.ok()) return r;
       }
     }
     if (pinned_ != nullptr) {
       const auto* bytes = static_cast<const unsigned char*>(pinned_);
-      if (!std::all_of(bytes, bytes + pinned_bytes_,
+      if (!std::all_of(bytes, bytes + kPinnedBytes,
                        [](unsigned char v) { return v == kPinnedPattern; })) {
-        Result bad;
-        bad.failure = Failure::Other;
-        bad.op = Op::HostMalloc;
-        bad.detail = "pinned host buffer corrupted";
-        return bad;
+        return fail(Failure::Other, Op::HostMalloc, "pinned host buffer corrupted");
       }
-      stats_.verified_bytes += pinned_bytes_;
     }
     return Result{};
   }
@@ -482,14 +447,10 @@ class Pool {
   void* ordinary_[kMaxPairs]{};
   bool ordinary_filled_[kMaxPairs]{};
   void* pinned_ = nullptr;
-  size_t pinned_bytes_ = 0;
   size_t pairs_ = 0;
   Stats stats_;
 };
 
-// ---------------------------------------------------------------------------------------------
-// Test helpers
-// ---------------------------------------------------------------------------------------------
 void initEnv(Env& env) {
   int count = 0;
   HIP_CHECK(hipGetDeviceCount(&count));
@@ -557,14 +518,19 @@ void requireBalanced(const Pool::Stats& s) {
   REQUIRE(s.release_calls == s.acquired);  // a forgotten or repeated release shows up here
 }
 
+// Consumes an expected error so it cannot leak into the next check.
+void expectClean() {
+  (void)hipGetLastError();
+  REQUIRE(hipGetLastError() == hipSuccess);
+}
+
 // Accepts an allocation OOM (consumes the error, returns true). Anything else must be success.
 bool acceptOom(Env& env, const Result& r, const char* phase) {
   if (r.failure != Failure::AllocationOom) {
     requireOk(env, r, phase);
     return false;
   }
-  (void)hipGetLastError();
-  REQUIRE(hipGetLastError() == hipSuccess);
+  expectClean();
   return true;
 }
 
@@ -572,7 +538,7 @@ bool acceptOom(Env& env, const Result& r, const char* phase) {
 // shape as the test. An allocation OOM here is fine on a small device. Anything else is not.
 void warmUp(Env& env) {
   Pool pool(env, nullptr);
-  acceptOom(env, pool.allocPinned(kPinnedBytes), "warm-up hipHostMalloc");
+  acceptOom(env, pool.allocPinned(), "warm-up hipHostMalloc");
   acceptOom(env, pool.build(kMaxPairs), "warm-up build");
   requireOk(env, pool.verify(), "warm-up verify");
   requireOk(env, pool.release(), "warm-up release");
@@ -586,9 +552,7 @@ void recover(Env& env, size_t bytes) {
   requireOk(env, makeResult(Op::Malloc, hipMalloc(&probe, bytes)), "recovery hipMalloc");
   requireOk(env, makeResult(Op::Launch, launchFill(env, probe, bytes, 0xa7)), "recovery fill");
   requireOk(env, waitIdle(env), "recovery synchronize");
-  size_t verified = 0;
-  requireOk(env, verifyRegion(env, probe, bytes, 0xa7, &verified), "recovery readback");
-  REQUIRE(verified == bytes);
+  requireOk(env, verifyRegion(env, probe, bytes, 0xa7), "recovery readback");
   requireOk(env, makeResult(Op::Release, hipFree(probe)), "recovery hipFree");
   REQUIRE(hipGetLastError() == hipSuccess);
   REQUIRE(deviceUsable());
@@ -606,9 +570,6 @@ void requireNoLeak(size_t free_before, size_t free_after, const char* when) {
 }
 }  // namespace
 
-// ---------------------------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------------------------
 
 /**
  * Test Description
@@ -625,7 +586,7 @@ HIP_TEST_CASE(Stress_hipMemMixedAllocation_Recovery) {
   warmUp(env);
   const size_t base_free = freeMemory();
 
-  size_t oom_events = 0, live_bytes = 0, verified_bytes = 0;
+  size_t oom_events = 0, live_bytes = 0;
   {
     std::vector<unsigned char> host_ballast;
     try {
@@ -635,7 +596,7 @@ HIP_TEST_CASE(Stress_hipMemMixedAllocation_Recovery) {
     }
 
     Pool pool(env, nullptr);
-    oom_events += acceptOom(env, pool.allocPinned(kPinnedBytes), "hipHostMalloc");
+    oom_events += acceptOom(env, pool.allocPinned(), "hipHostMalloc");
     oom_events += acceptOom(env, pool.build(kMaxPairs), "build");
     INFO("completed mixed allocation pairs: " << pool.pairs());
     REQUIRE(pool.pairs() > 0);
@@ -648,8 +609,7 @@ HIP_TEST_CASE(Stress_hipMemMixedAllocation_Recovery) {
     if (malloc_rc == hipSuccess) HIP_CHECK(hipFree(rejected));
     HIP_CHECK_ERROR(malloc_rc, hipErrorOutOfMemory);
     REQUIRE(rejected == nullptr);
-    (void)hipGetLastError();
-    REQUIRE(hipGetLastError() == hipSuccess);
+    expectClean();
 
     size_t total_bytes = 0, unused_free = 0;
     HIP_CHECK(hipMemGetInfo(&unused_free, &total_bytes));
@@ -663,8 +623,7 @@ HIP_TEST_CASE(Stress_hipMemMixedAllocation_Recovery) {
     if (create_rc == hipSuccess) HIP_CHECK(hipMemRelease(huge_handle));
     INFO("hipMemCreate of " << huge << " B returned " << hipGetErrorName(create_rc));
     REQUIRE((create_rc == hipErrorOutOfMemory || create_rc == hipErrorInvalidValue));
-    (void)hipGetLastError();
-    REQUIRE(hipGetLastError() == hipSuccess);
+    expectClean();
     REQUIRE(deviceUsable());
 
     requireOk(env, pool.verify(), "verify after rejected requests");
@@ -675,10 +634,9 @@ HIP_TEST_CASE(Stress_hipMemMixedAllocation_Recovery) {
     requireOk(env, pool.release(), "release");
     REQUIRE(pool.empty());
     requireBalanced(pool.stats());
-    verified_bytes = pool.stats().verified_bytes;
   }
-  std::cout << "[pressure] live GPU bytes " << live_bytes << ", verified " << verified_bytes
-            << " B, allocation OOM events " << oom_events << std::endl;
+  std::cout << "[pressure] live GPU bytes " << live_bytes << ", allocation OOM events "
+            << oom_events << std::endl;
 
   const size_t free_released = freeMemory();
   requireNoLeak(base_free, free_released, "after release");
@@ -739,10 +697,9 @@ HIP_TEST_CASE(Stress_hipMemMixedAllocation_InjectedFailure) {
   fault.op = row.op;
   fault.nth = row.nth;
   fault.rc = row.rc;
-  size_t oom_events = 0;
   {
     Pool pool(env, &fault);
-    const Result pinned = pool.allocPinned(kPinnedBytes);
+    const Result pinned = pool.allocPinned();
     if (!fault.fired) requireOk(env, pinned, "non-injected hipHostMalloc");
     const bool fault_fired_before_build = fault.fired;
     const Result built = pool.build(kMaxPairs);
@@ -757,8 +714,6 @@ HIP_TEST_CASE(Stress_hipMemMixedAllocation_InjectedFailure) {
     REQUIRE(got.failure == row.expect);
     REQUIRE(got.op == row.op);
     REQUIRE(got.rc == row.rc);
-    if (got.failure == Failure::AllocationOom) ++oom_events;
-    if (row.rc == hipErrorLaunchFailure) REQUIRE(oom_events == 0);  // execution error is never OOM
     if (row.op == Op::HostMalloc) {
       REQUIRE(pool.pinned() == nullptr);  // failed allocation returns no stale pointer
     }
