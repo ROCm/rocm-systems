@@ -81,13 +81,13 @@ Configuration::fallback() const noexcept
         }
         return allow_compat;
     }()};
-    return m_fallback_override.value_or(fallback_env);
+    return m_fallback_override.load().value_or(fallback_env);
 }
 
 void
 Configuration::fallback(bool enabled) noexcept
 {
-    m_fallback_override = enabled;
+    m_fallback_override.store(enabled);
 }
 
 unsigned int
@@ -108,13 +108,13 @@ bool
 Configuration::host() const noexcept
 {
     static bool host_env{Environment::host().value_or(true)};
-    return m_host_override.value_or(host_env);
+    return m_host_override.load().value_or(host_env);
 }
 
 void
 Configuration::host(bool enabled) noexcept
 {
-    m_host_override = enabled;
+    m_host_override.store(enabled);
 }
 
 size_t
