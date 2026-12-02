@@ -789,11 +789,26 @@ the additional load/store threshold may be nonzero. Intervening instructions
 are allowed before the signal if they introduce no later LDS. Signal and wait
 still share one block without intervening memory or barrier operations. Probe
 envelope drains never participate in this proof.
+
 In acyclic flow, every path to an exit must pass through each barrier group.
 A barrier loop may instead use one basic block with a conditional self-backedge
 and a forward exit, with all barrier groups inside that block. A preheader may
 bypass the loop for zero iterations. These restrictions give every completed
 iteration the same static barrier order without assuming uniform trip counts.
+
+On gfx950 wave64, zero-offset `buffer_load_dword` and `buffer_load_dwordx4`
+with `offen lds` and a zero scalar offset record a Write for each retained
+active physical lane. Preparation requires a same-block `s_mov_b32 m0, constant`
+followed only by one or more `s_nop` instructions before the transfer. The
+NOPs provide the required M0-to-LDS-DMA wait state on gfx950. The low 18 bits
+of that constant must be width-aligned, and the fixed group allocation must
+cover all 64 lanes at that base, even when the runtime EXEC is sparse. The
+recorder computes `base + lane * width` before cell selection. A zero EXEC
+produces no range. The original issuing block must drain VM to zero before
+other memory, synchronization or control flow. Disjoint transfers may share
+a drain. The saved site facts identify the original VM drain PC. Cross-wave
+ordering still requires a qualified workgroup barrier and the peer completion
+records.
 
 The gfx1250 application subset also admits the specific dense F16 WMMA,
 integer VOP3/VOPD address arithmetic, and ordinary buffer load/store forms used

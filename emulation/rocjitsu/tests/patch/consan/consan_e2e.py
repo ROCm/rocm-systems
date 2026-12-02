@@ -253,6 +253,8 @@ class AnalysisDriver(Driver):
             if case == 'wide_collision'
             else (1 if case == 'collision' else 0)
         )
+        if case.startswith('direct_lds_'):
+            pairs = {'direct_lds_racy': 128, 'direct_lds_overlap': 2}.get(case, 0)
         if case.startswith('uniform_'):
             pairs = collisions = 1
         if case.startswith('atomic_') and case.endswith(('_read', '_write')):
@@ -420,6 +422,38 @@ class AnalysisDriver(Driver):
             )
             assert analyzed['cross_wave_pairs'] == per_launch_pairs
             assert analyzed['collision_groups'] == collisions
+            if case.startswith('direct_lds_'):
+                ordered = case.endswith('_correct')
+                assert analyzed['ordered_pairs'] == (128 if ordered else 0)
+                assert analyzed['ordering_unresolved_pairs'] == 0
+                assert (
+                    analyzed['required_barrier_waves']
+                    == analyzed['completed_barrier_waves']
+                    == (2 if ordered else 0)
+                )
+                for finding in (
+                    analyzed['ordered_examples'] + analyzed['cross_wave_examples']
+                ):
+                    transfer, peer = finding['first'], finding['second']
+                    assert (transfer['origin'], transfer['access'], peer['access']) == (
+                        'direct_to_lds',
+                        'write',
+                        'read',
+                    )
+                    assert (
+                        transfer['original_offset']
+                        == raw['sites'][transfer['site']]['original_offset']
+                    )
+                if case.endswith('_overlap'):
+                    assert {
+                        (
+                            f['first']['offset'],
+                            f['first']['width'],
+                            f['second']['offset'],
+                            f['second']['width'],
+                        )
+                        for f in analyzed['cross_wave_examples']
+                    } == {(148, 4, 148, 4), (848, 16, 860, 4)}
             if case.startswith('recording_'):
                 assert result['entries'][0]['address_groups_per_site'] == quota
                 complete = not recording_loss
