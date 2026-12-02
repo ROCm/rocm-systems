@@ -34,6 +34,7 @@
 #include <cstdlib>
 #include <random>
 #include <typeinfo>
+#include <vector>
 
 TEST(rocprofiler_lib, buffer)
 {
@@ -71,4 +72,60 @@ TEST(rocprofiler_lib, buffer)
 
     auto destroy_status = rocprofiler_destroy_buffer(*buffer_id);
     EXPECT_EQ(destroy_status, ROCPROFILER_STATUS_SUCCESS);
+}
+
+namespace
+{
+void
+collect_records(rocprofiler_context_id_t,
+                rocprofiler_buffer_id_t,
+                rocprofiler_record_header_t** headers,
+                size_t                        num_headers,
+                void*                         data,
+                uint64_t)
+{
+    auto* values = static_cast<std::vector<uint64_t>*>(data);
+    for(size_t i = 0; i < num_headers; ++i)
+        values->emplace_back(*static_cast<uint64_t*>(headers[i]->payload));
+}
+}  // namespace
+
+TEST(rocprofiler_lib, buffer_blocking_flush_after_busy_flush)
+{
+    namespace buffer = ::rocprofiler::buffer;
+    namespace common = ::rocprofiler::common;
+
+    auto buffer_id = buffer::allocate_buffer();
+    ASSERT_TRUE(buffer_id);
+    auto* buff = buffer::get_buffer(*buffer_id);
+    ASSERT_NE(buff, nullptr);
+    for(size_t i = 0; i < buff->buffers.size(); ++i)
+        ASSERT_TRUE(buff->get_internal_buffer(i).allocate(common::units::get_page_size()));
+    buff->watermark = common::units::get_page_size();
+
+    auto delivered      = std::vector<uint64_t>{};
+    buff->callback      = collect_records;
+    buff->callback_data = &delivered;
+
+    // record 1 lands in half 0
+    uint64_t first = 1;
+    buff->emplace(1, 1, first);
+
+    // a non-blocking (watermark) flush races a writer holding half 0: it returns BUSY after
+    // switching the active half to 1, without flushing half 0
+    buff->syncer.at(0).test_and_set();
+    EXPECT_EQ(buffer::flush(*buffer_id, false), ROCPROFILER_STATUS_ERROR_BUFFER_BUSY);
+    buff->syncer.at(0).clear();
+
+    // record 2 lands in the active half 1
+    uint64_t second = 2;
+    buff->emplace(1, 1, second);
+
+    // the tool's final blocking flush delivers both records, oldest first
+    EXPECT_EQ(buffer::flush(*buffer_id, true), ROCPROFILER_STATUS_SUCCESS);
+    EXPECT_EQ(delivered, (std::vector<uint64_t>{1, 2}));
+    for(size_t i = 0; i < buff->buffers.size(); ++i)
+        EXPECT_TRUE(buff->get_internal_buffer(i).is_empty()) << "records left in half " << i;
+
+    EXPECT_EQ(rocprofiler_destroy_buffer(*buffer_id), ROCPROFILER_STATUS_SUCCESS);
 }

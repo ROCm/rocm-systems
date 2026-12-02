@@ -167,6 +167,108 @@ flush(rocprofiler_buffer_id_t buffer_id, bool wait)
 
     if(wait) task_group->wait();
 
+    auto make_flush_task = [buffer_id, offset](uint32_t idx) {
+        return [buffer_id, idx, offset]() {
+            ROCP_ERROR_IF(registration::get_fini_status() > 0)
+                << "executing buffer (" << buffer_id.handle << ") flush task finalization!";
+
+            auto& buff_v          = CHECK_NOTNULL(get_buffers())->at(buffer_id.handle - offset);
+            auto& buff_internal_v = buff_v->get_internal_buffer(idx);
+
+            if(!buff_internal_v.is_empty())
+            {
+                // designates that buffer should be cleared after functor is invoked
+                constexpr auto clear_buffer_v = std::true_type{};
+
+                // invoke the callback within the scoped lock of process_record_headers.
+                auto num_processed = buff_internal_v.process_record_headers(
+                    clear_buffer_v, [&buffer_id, &idx, &offset, &buff_v](auto&& _headers) {
+                        // invoke buffer callback
+                        try
+                        {
+                            if(buff_v->callback)
+                            {
+                                ROCP_INFO << fmt::format("invoking buffer callback for {} records "
+                                                         "[buffer_id={}, idx={}, offset={}]",
+                                                         _headers.size(),
+                                                         buffer_id.handle,
+                                                         idx,
+                                                         offset);
+                                buff_v->callback(rocprofiler_context_id_t{buff_v->context_id},
+                                                 rocprofiler_buffer_id_t{buff_v->buffer_id},
+                                                 _headers.data(),
+                                                 _headers.size(),
+                                                 buff_v->callback_data,
+                                                 buff_v->drop_count);
+                            }
+                            else
+                            {
+                                ROCP_TRACE << fmt::format("no buffer callback for {} records "
+                                                          "[buffer_id={}, idx={}, offset={}]",
+                                                          _headers.size(),
+                                                          buffer_id.handle,
+                                                          idx,
+                                                          offset);
+                            }
+
+                        } catch(std::exception& e)
+                        {
+                            ROCP_CI_LOG(ERROR) << fmt::format(
+                                "buffer callback threw an exception: {} [buffer_id={}, idx={}, "
+                                "offset={}, context_id={}, callback={}, callback_data={}, "
+                                "records={}, "
+                                "first_record_ptr={}, drop_count={}]",
+                                e.what(),
+                                buffer_id.handle,
+                                idx,
+                                offset,
+                                buff_v->context_id,
+                                reinterpret_cast<const void*>(buff_v->callback),
+                                buff_v->callback_data,
+                                _headers.size(),
+                                (!_headers.empty() ? static_cast<const void*>(&_headers[0])
+                                                   : nullptr),
+                                buff_v->drop_count.load());
+                        }
+                    });
+
+                ROCP_INFO << fmt::format(
+                    "completed buffer callback for {} records [buffer_id={}, idx={}, offset={}]",
+                    num_processed,
+                    buffer_id.handle,
+                    idx,
+                    offset);
+            }
+            else
+            {
+                ROCP_INFO << "buffer at " << buffer_id.handle << " is empty...";
+            }
+
+            ROCP_INFO << fmt::format(
+                "completed buffer flush [id={}, index={}]...", buffer_id.handle, idx);
+            buff_v->syncer.at(idx).clear();
+        };
+    };
+
+    if(wait)
+    {
+        // A non-blocking flush that found the half it switched away from busy returned BUSY
+        // without flushing it, so its records stay in what is now the inactive half. They are
+        // older than the active half's records: deliver them first so a blocking flush (e.g. the
+        // tool's final flush) leaves nothing behind.
+        uint32_t inactive = (buff->buffer_idx.load() + 1) % buff->buffers.size();
+        if(!buff->get_internal_buffer(inactive).is_empty())
+        {
+            while(buff->syncer.at(inactive).test_and_set())
+            {
+                std::this_thread::yield();
+                std::this_thread::sleep_for(buff->sync_wait_usec);
+            }
+            task_group->exec(make_flush_task(inactive));
+            task_group->join();
+        }
+    }
+
     auto idx = buff->buffer_idx++;
     idx %= buff->buffers.size();
 
@@ -187,86 +289,7 @@ flush(rocprofiler_buffer_id_t buffer_id, bool wait)
         }
     }
 
-    auto _task = [buffer_id, idx, offset]() {
-        ROCP_ERROR_IF(registration::get_fini_status() > 0)
-            << "executing buffer (" << buffer_id.handle << ") flush task finalization!";
-
-        auto& buff_v          = CHECK_NOTNULL(get_buffers())->at(buffer_id.handle - offset);
-        auto& buff_internal_v = buff_v->get_internal_buffer(idx);
-
-        if(!buff_internal_v.is_empty())
-        {
-            // designates that buffer should be cleared after functor is invoked
-            constexpr auto clear_buffer_v = std::true_type{};
-
-            // invoke the callback within the scoped lock of process_record_headers.
-            auto num_processed = buff_internal_v.process_record_headers(
-                clear_buffer_v, [&buffer_id, &idx, &offset, &buff_v](auto&& _headers) {
-                    // invoke buffer callback
-                    try
-                    {
-                        if(buff_v->callback)
-                        {
-                            ROCP_INFO << fmt::format("invoking buffer callback for {} records "
-                                                     "[buffer_id={}, idx={}, offset={}]",
-                                                     _headers.size(),
-                                                     buffer_id.handle,
-                                                     idx,
-                                                     offset);
-                            buff_v->callback(rocprofiler_context_id_t{buff_v->context_id},
-                                             rocprofiler_buffer_id_t{buff_v->buffer_id},
-                                             _headers.data(),
-                                             _headers.size(),
-                                             buff_v->callback_data,
-                                             buff_v->drop_count);
-                        }
-                        else
-                        {
-                            ROCP_TRACE << fmt::format("no buffer callback for {} records "
-                                                      "[buffer_id={}, idx={}, offset={}]",
-                                                      _headers.size(),
-                                                      buffer_id.handle,
-                                                      idx,
-                                                      offset);
-                        }
-
-                    } catch(std::exception& e)
-                    {
-                        ROCP_CI_LOG(ERROR) << fmt::format(
-                            "buffer callback threw an exception: {} [buffer_id={}, idx={}, "
-                            "offset={}, context_id={}, callback={}, callback_data={}, records={}, "
-                            "first_record_ptr={}, drop_count={}]",
-                            e.what(),
-                            buffer_id.handle,
-                            idx,
-                            offset,
-                            buff_v->context_id,
-                            reinterpret_cast<const void*>(buff_v->callback),
-                            buff_v->callback_data,
-                            _headers.size(),
-                            (!_headers.empty() ? static_cast<const void*>(&_headers[0]) : nullptr),
-                            buff_v->drop_count.load());
-                    }
-                });
-
-            ROCP_INFO << fmt::format(
-                "completed buffer callback for {} records [buffer_id={}, idx={}, offset={}]",
-                num_processed,
-                buffer_id.handle,
-                idx,
-                offset);
-        }
-        else
-        {
-            ROCP_INFO << "buffer at " << buffer_id.handle << " is empty...";
-        }
-
-        ROCP_INFO << fmt::format(
-            "completed buffer flush [id={}, index={}]...", buffer_id.handle, idx);
-        buff_v->syncer.at(idx).clear();
-    };
-
-    task_group->exec(std::move(_task));
+    task_group->exec(make_flush_task(idx));
     if(wait)
     {
         task_group->join();
