@@ -43,6 +43,13 @@ class MemoryCopyEngineTest : public TestBase {
   /// @brief Copy between two GPUs with hsa_amd_memory_async_copy and on an
   /// engine. Skipped when fewer than two GPUs can access each other's memory.
   void PeerCopyTest();
+
+  /// @brief Drive a same-device device-to-device copy through the DEFAULT
+  /// hsa_amd_memory_async_copy (no explicit engine) at or above the force-SDMA
+  /// size, and check the data and the same-device engine queries. CopyOnEngineTest
+  /// only reaches same-device through hsa_amd_memory_async_copy_on_engine, which
+  /// bypasses the default DmaCopy engine selection this exercises (ROCM-34659).
+  void SameDeviceDefaultCopyTest();
 };
 
 #endif  // ROCRTST_SUITES_FUNCTIONAL_MEMORY_COPY_ENGINE_H_

@@ -1351,12 +1351,14 @@ hsa_status_t GpuAgent::DmaCopy(void* dst, core::Agent& dst_agent,
                       std::min(gang_factor, properties_.NumSdmaXgmiEngines);
   }
 
-  // For non-gang H2D/D2H copies, bypass the gang lock entirely.
-  // H2D uses BlitHostToDev, D2H uses BlitDevToHost. Since they use separate engines
-  // and separate blit objects, no serialization needed.
+  // For non-gang copies, bypass the gang lock entirely. Resolve the blit from the
+  // actual src/dst agents and size via GetBlitObject rather than by direction
+  // alone: a same-device copy at or above HSA_FORCE_SDMA_SIZE must use the D2D
+  // blit kernel (not the device-to-host SDMA engine), and HSA_ENABLE_PEER_SDMA=0
+  // must keep peer traffic off SDMA - exactly what the gang path below already
+  // does. GetBlitObject takes no gang lock, so the bypass stays lock-free.
   if (gang_factor == 1) {
-    const bool is_h2d = (src_agent.device_type() == core::Agent::kAmdCpuDevice);
-    lazy_ptr<core::Blit>& blit = GetBlitObject(is_h2d ? BlitHostToDev : BlitDevToHost);
+    lazy_ptr<core::Blit>& blit = GetBlitObject(dst_agent, src_agent, size);
     std::vector<core::Signal*> no_gang;
     return blit->SubmitLinearCopyCommand(dst, src, size, dep_signals, out_signal, no_gang);
   }
