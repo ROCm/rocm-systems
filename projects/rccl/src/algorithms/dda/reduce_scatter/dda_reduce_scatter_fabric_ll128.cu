@@ -84,11 +84,12 @@ static inline bool ddaLL128RsNarrow(const rcclArchThresholds* t, size_t shardByt
 }
 
 // Slices per batched block from rankScaledMinRanks ranks: a slice a warp, doubled up to a kDdaLL128RsMaxThreads
-// block's worth while the smaller grid takes no more passes through the slice loop than a slice a warp would.
+// block's worth while the smaller grid takes no more passes through the slice loop than a slice a warp would. Only a
+// table with rsDdaLL128PackSlices packs, and a valid DDA_LL128_RS_THREADS keeps a slice a warp.
 static inline size_t ddaLL128RsPackedSlicesPerBlock(const rcclArchThresholds* t, size_t slices, unsigned threads,
                                                      int nBlocksMax) {
   const size_t warps = threads / (unsigned)kDdaLL128Warp;
-  if (t == nullptr || slices == 0 || ddaLL128RsThreadsFit(rcclParamDdaLL128RSThreads())) {
+  if (t == nullptr || !t->rsDdaLL128PackSlices || slices == 0 || ddaLL128RsThreadsFit(rcclParamDdaLL128RSThreads())) {
     return warps;
   }
   // Passes each warp makes when blocks are sized at slicesPerBlock slices.
@@ -115,7 +116,8 @@ struct DdaLL128RsGeom {
 // A warp (batched) or a warp group (peer-parallel) carries one slice, so blocks = ceil(slices / slicesPerBlock),
 // capped by the grid budget. More slices than the grid holds just means more passes through the slice loop. From
 // rankScaledMinRanks ranks, small batched shards start at narrow blocks and widen to the batched block size once the
-// budget is full; larger ones pack more slices per block while that adds no pass through the slice loop.
+// budget is full; larger ones pack more slices per block while that adds no pass through the slice loop. Each is a
+// per-table opt-in (rsDdaLL128NarrowMaxPerRank, rsDdaLL128PackSlices); other tables keep a slice a warp.
 static inline DdaLL128RsGeom ddaReduceScatterFabricLL128Geom(ncclComm* comm, size_t shardBytes) {
   const size_t slices = ddaLL128Slices(shardBytes);
   int nBlocksMax = comm->ddaFabricMaxBlocks;

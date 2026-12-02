@@ -1797,6 +1797,7 @@ rcclArchThresholds MakeRankScaledTable() {
   t.rsSmallCommMaxRanks = 32;
   t.rsSmallCommRingLL128MaxPerRank = 32 * kMiB;
   t.rsDdaLL128NarrowMaxPerRank = 1 * kMiB;
+  t.rsDdaLL128PackSlices = true;
   t.symTdmMinR2[ncclFuncAllGather] = 64 * kMiB;
   t.symTdmMaxR2[ncclFuncAllGather] = 128 * kMiB;
   t.symTdmMaxR2Graph[ncclFuncAllGather] = 4096 * kMiB;
@@ -9558,12 +9559,17 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_Gfx1250SpxLL128Caps) {
         comm->nNodes = 1;
         comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
         ASSERT_NE(nullptr, comm->archThresholds);
-        // The LL128 launch shape: narrow blocks for the shards LL handed over on SPX only.
+        // The LL128 launch shape: narrow blocks for the shards LL handed over and slice packing, both on SPX only.
+        // DPX sets 256-thread batched blocks from 8 ranks and keeps a slice a warp.
         EXPECT_EQ(1 * kMiB, comm->archThresholds->rsDdaLL128NarrowMaxPerRank);
+        EXPECT_TRUE(comm->archThresholds->rsDdaLL128PackSlices);
         const rcclArchThresholds* dpx =
             real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX);
         ASSERT_NE(nullptr, dpx);
+        EXPECT_EQ(256, dpx->ddaRsLL128Threads);
+        EXPECT_EQ(8, dpx->rankScaledMinRanks);
         EXPECT_EQ(0u, dpx->rsDdaLL128NarrowMaxPerRank);
+        EXPECT_FALSE(dpx->rsDdaLL128PackSlices);
         auto algo = [&](size_t totalBytes) {
           rcclCollDecision decision{};
           EXPECT_EQ(ncclSuccess, rcclSelectReduceScatter(comm, nullptr, nullptr,

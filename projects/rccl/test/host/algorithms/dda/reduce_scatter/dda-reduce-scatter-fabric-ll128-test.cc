@@ -81,10 +81,12 @@ class DdaReduceScatterFabricLL128Microtest : public ::testing::Test {
     };
   }
 
-  // The launch-shape entries of the gfx1250 SPX table: 256-thread batched blocks, LL on at its 1 MiB cap.
+  // The launch-shape entries of the gfx1250 SPX table: 256-thread batched blocks, narrow start and packing on, LL on at
+  // its 1 MiB cap.
   void UseShapeTable() {
     table_.rankScaledMinRanks = 8;
     table_.rsDdaLL128NarrowMaxPerRank = size_t{1} << 20;
+    table_.rsDdaLL128PackSlices = true;
     comm().archThresholds = &table_;
     g_rcclDdaFabricRsLL128Threads = [](const ncclComm*) { return 256; };
     SetLLThreshold(size_t{1} << 20);
@@ -445,6 +447,35 @@ TEST_F(DdaReduceScatterFabricLL128Microtest, Launch_ShapeTablePackingBoundaries)
   comm().nRanks = 8;
   comm().archThresholds = nullptr;
   EXPECT_EQ(GridBlock(2185 * kSliceFloats), Shape(256u, 256u)) << "no table";
+}
+
+// A table that sets the batched block size from rankScaledMinRanks but opts into neither the narrow start nor the
+// packing, as the gfx1250 DPX table does (256 threads from 8 ranks), keeps a slice a warp: the shards SPX packs in the
+// 3.75 to 7.5 MiB band stay on the full grid.
+TEST_F(DdaReduceScatterFabricLL128Microtest, Launch_ShapeTableWithoutTheOptInsKeepsASliceAWarp) {
+  using Shape = std::pair<unsigned, unsigned>;
+  constexpr size_t kMiB = size_t{1} << 20;
+  UseShapeTable();
+  table_.rsDdaLL128NarrowMaxPerRank = 0;
+  table_.rsDdaLL128PackSlices = false;
+  ASSERT_EQ(comm().ddaFabricMaxBlocks, 256);
+  ASSERT_EQ(comm().ddaLLEpochLen, 256);
+  const std::pair<ncclDataType_t, size_t> types[] = {{ncclBfloat16, 2}, {ncclFloat32, 4}};
+  for (const int nRanks : {8, 16, 32, 64}) {
+    comm().nRanks = nRanks;
+    for (const auto& [type, size] : types) {
+      EXPECT_EQ(GridBlock(4 * kMiB / size, type), Shape(256u, 256u)) << nRanks << " ranks, 4 MiB, type " << type;
+      EXPECT_EQ(GridBlock(6 * kMiB / size, type), Shape(256u, 256u)) << nRanks << " ranks, 6 MiB, type " << type;
+      EXPECT_EQ(GridBlock(7 * kMiB / size, type), Shape(256u, 256u)) << nRanks << " ranks, 7 MiB, type " << type;
+    }
+  }
+  comm().nRanks = 8;
+  EXPECT_EQ(GridBlock(2049 * kSliceFloats), Shape(256u, 256u)) << "two passes, unpacked";
+  EXPECT_EQ(GridBlock(kMiB / sizeof(float)), Shape(69u, 256u)) << "no narrow start at 1 MiB";
+  EXPECT_EQ(GridBlock(4 * kSliceFloats), Shape(1u, 256u)) << "no narrow start for a small shard";
+  table_.rsDdaLL128PackSlices = true;
+  EXPECT_EQ(GridBlock(4 * kMiB / sizeof(float)), Shape(137u, 256u)) << "the packing opt-in alone packs";
+  EXPECT_EQ(GridBlock(4 * kSliceFloats), Shape(1u, 256u)) << "and leaves the narrow start off";
 }
 
 // The reported block count is the launch grid of either kernel, caps included.
