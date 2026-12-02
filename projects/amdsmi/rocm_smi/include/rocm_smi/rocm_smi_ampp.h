@@ -71,6 +71,20 @@ bool is_node_scoped_field(const std::string& name);
 std::vector<std::string> resolve_ampp_profile_display_names(
     const std::vector<std::string>& directory_names, const std::vector<std::string>& raw_names);
 
+// True if |err| is the errno the driver returns when reading a profile_N/
+// field value file whose slot has never actually had a recipe committed to
+// it (config/profile + a field + config/commit). Field *files* always
+// exist once a profile_N/ directory is published -- the driver does not
+// expose a dedicated "has this been committed" flag -- so this is the only
+// way to tell a writable slot that merely looks configured (its field
+// files exist) apart from one that has genuinely been committed and is
+// readable. Confirmed against real hardware: a committed slot's fields
+// stay readable regardless of whether it is the currently active profile;
+// an uncommitted slot's fields return -EIO regardless of active state
+// either. Pure predicate -- no filesystem I/O -- exposed the same way as
+// parse_ampp_writable_slot_mask above so it can be unit-tested directly.
+bool is_ampp_uncommitted_slot_errno(int err);
+
 }  // namespace amd::smi
 
 #endif  // ROCM_SMI_INCLUDE_ROCM_SMI_ROCM_SMI_AMPP_H_

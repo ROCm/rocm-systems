@@ -96,10 +96,17 @@ bool app_modes_supported(const std::string& root) {
 }
 
 // Reads a single line from a sysfs file. ENOENT is preserved so callers can
-// distinguish an optional file from a permission or I/O failure.
-rsmi_status_t read_sysfs_line(const std::string& path, std::string* out) {
+// distinguish an optional file from a permission or I/O failure. If
+// out_errno is non-null, it is filled with the raw errno whenever the
+// result is not RSMI_STATUS_SUCCESS, so callers that need to distinguish a
+// specific errno (e.g. EIO) from the rest of convert_ampp_errno()'s mapping
+// can do so without re-deriving it.
+rsmi_status_t read_sysfs_line(const std::string& path, std::string* out, int* out_errno = nullptr) {
   int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-  if (fd < 0) return errno == ENOENT ? RSMI_STATUS_NO_DATA : convert_ampp_errno(errno);
+  if (fd < 0) {
+    if (out_errno != nullptr) *out_errno = errno;
+    return errno == ENOENT ? RSMI_STATUS_NO_DATA : convert_ampp_errno(errno);
+  }
 
   char buffer[4096];
   ssize_t bytes_read;
@@ -108,8 +115,14 @@ rsmi_status_t read_sysfs_line(const std::string& path, std::string* out) {
   } while (bytes_read < 0 && errno == EINTR);
   int read_errno = errno;
   int close_result = close(fd);
-  if (bytes_read < 0) return convert_ampp_errno(read_errno);
-  if (close_result != 0) return convert_ampp_errno(errno);
+  if (bytes_read < 0) {
+    if (out_errno != nullptr) *out_errno = read_errno;
+    return convert_ampp_errno(read_errno);
+  }
+  if (close_result != 0) {
+    if (out_errno != nullptr) *out_errno = errno;
+    return convert_ampp_errno(errno);
+  }
   buffer[bytes_read] = '\0';
   *out = std::string(buffer);
   size_t newline = out->find('\n');
@@ -205,26 +218,16 @@ bool is_writable_slot(const std::vector<uint32_t>& writable_slots, uint32_t inde
   return false;
 }
 
-// A profile_N directory is "configured" if it contains at least one
-// regular field file. Empty custom slots (before first configure)
-// enumerate to zero entries.
-bool directory_has_entries(const std::string& dir_path, bool* has_entries) {
-  *has_entries = false;
-  std::error_code ec;
-  if (!fs::exists(dir_path, ec) || !fs::is_directory(dir_path, ec)) {
-    return !ec;
-  }
-  for (const auto& entry : fs::directory_iterator(dir_path, ec)) {
-    if (ec) return false;
-    std::error_code entry_ec;
-    if (entry.is_regular_file(entry_ec) && entry.path().filename() != kAmppNameFile) {
-      *has_entries = true;
-      break;
-    }
-    if (entry_ec) return false;
-  }
-  return !ec;
-}
+// Forward declaration: enumerate_profiles() (below) probes a profile's
+// field files via this function to determine whether the profile has ever
+// actually been committed -- field *files* always exist once a profile_N/
+// directory is published, regardless of commit state, so file presence
+// alone (which this codebase used to rely on) cannot tell "never
+// committed" apart from "committed." See
+// amd::smi::is_ampp_uncommitted_slot_errno() below for why -EIO is the
+// signal that distinguishes them.
+std::vector<std::string> enumerate_field_names(const std::string& profile_dir,
+                                               rsmi_status_t* status);
 
 // Resolves a profile_name (e.g. "profile_2") to its numeric slot index.
 // Returns false if the name doesn't parse as "profile_<N>".
@@ -303,10 +306,30 @@ std::vector<AmppProfileInternal> enumerate_profiles(const std::string& root,
     if (!parse_profile_index(dir_name, &idx)) {
       continue;
     }
+    // A profile_N directory's field *files* always exist once it is
+    // published, regardless of commit state, so "configured" can only be
+    // determined by actually probing whether a field's value is readable
+    // (see amd::smi::is_ampp_uncommitted_slot_errno() for why -EIO means
+    // "never committed").
     bool configured = false;
-    if (!directory_has_entries(entry.path().string(), &configured)) {
-      *status = RSMI_STATUS_FILE_ERROR;
+    rsmi_status_t field_names_status = RSMI_STATUS_SUCCESS;
+    std::vector<std::string> field_names =
+        enumerate_field_names(entry.path().string(), &field_names_status);
+    if (field_names_status != RSMI_STATUS_SUCCESS) {
+      *status = field_names_status;
       return {};
+    }
+    if (!field_names.empty()) {
+      std::string probe_content;
+      int probe_errno = 0;
+      rsmi_status_t probe_status = read_sysfs_line(entry.path().string() + "/" + field_names[0],
+                                                   &probe_content, &probe_errno);
+      if (probe_status == RSMI_STATUS_SUCCESS) {
+        configured = true;
+      } else if (!amd::smi::is_ampp_uncommitted_slot_errno(probe_errno)) {
+        *status = probe_status;
+        return {};
+      }
     }
     std::string raw_name;
     std::string name_line;
@@ -468,6 +491,8 @@ bool is_node_scoped_field(const std::string& name) {
   return name.rfind(kNodeScopedFieldPrefix, 0) == 0;
 }
 
+bool is_ampp_uncommitted_slot_errno(int err) { return err == EIO; }
+
 std::vector<std::string> resolve_ampp_profile_display_names(
     const std::vector<std::string>& directory_names, const std::vector<std::string>& raw_names) {
   std::unordered_map<std::string, uint32_t> occurrences;
@@ -604,21 +629,47 @@ rsmi_status_t rsmi_dev_ampp_fields_get(uint32_t dv_ind, const char* profile_name
         field_names.end());
   }
 
+  std::vector<uint32_t> writable_slots;
+  rsmi_status_t writable_slots_ret = read_writable_slots(root, &writable_slots);
+  if (writable_slots_ret != RSMI_STATUS_SUCCESS) {
+    return writable_slots_ret;
+  }
+  const bool writable = is_writable_slot(writable_slots, index);
+
   if (field_names.empty()) {
     // Distinguish "writable but unconfigured" (NO_DATA) from a profile
     // that is simply not writable and yet somehow has no fields (treat
     // as INVALID_ARGS, since a driver-authored / PMFW-default profile is
     // expected to always have its full field set).
-    std::vector<uint32_t> writable_slots;
-    rsmi_status_t writable_slots_ret = read_writable_slots(root, &writable_slots);
-    if (writable_slots_ret != RSMI_STATUS_SUCCESS) {
-      return writable_slots_ret;
-    }
-    if (is_writable_slot(writable_slots, index)) {
+    if (writable) {
       *num_fields = 0;
       return RSMI_STATUS_NO_DATA;
     }
     return RSMI_STATUS_INVALID_ARGS;
+  }
+
+  if (writable) {
+    // A writable slot's field files always exist once published (an
+    // uncommitted slot with zero files is already handled by the
+    // field_names.empty() case above), but reading them only succeeds once
+    // the slot has actually had a recipe committed. Probing the first
+    // field distinguishes "looks configured" (field files present) from
+    // "really committed" (readable) -- confirmed on real hardware to be
+    // independent of whether this slot is the currently active profile: a
+    // committed slot's fields stay readable after switching away from it,
+    // and an uncommitted slot's fields stay -EIO regardless of any other
+    // profile's active state.
+    std::string probe_content;
+    int probe_errno = 0;
+    rsmi_status_t probe_status =
+        read_sysfs_line(profile_dir + "/" + field_names[0], &probe_content, &probe_errno);
+    if (probe_status != RSMI_STATUS_SUCCESS) {
+      if (amd::smi::is_ampp_uncommitted_slot_errno(probe_errno)) {
+        *num_fields = 0;
+        return RSMI_STATUS_NO_DATA;
+      }
+      return probe_status;
+    }
   }
 
   const uint32_t required = static_cast<uint32_t>(field_names.size());

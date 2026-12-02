@@ -197,6 +197,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amd-smi set --ampp-configure=@<path>` lowercasing its file path**.  
   - The `=` form of `--ampp-configure` incorrectly lowercased its `@<path>` value, breaking case-sensitive paths. It now preserves case, matching the space-separated form.
 
+- **Fixed `amdsmi_get_ampp_profiles()`/`amdsmi_get_ampp_fields()` reporting a writable custom AMPP profile as configured when it had never actually been committed**.  
+  - A custom slot's field files (e.g. `PPT0_LIMIT`) always exist once its profile is published, even if no recipe was ever committed to it, so `is_configured` was being derived from file presence instead of real commit state. A query against such a slot now correctly reports `is_configured == false` and returns `AMDSMI_STATUS_NO_DATA` from `amdsmi_get_ampp_fields()`, instead of `is_configured == true` with a generic file error.
+
 - **Setting the current memory partition now cancels a pending memory partition change**.  
   - Previously, amd-smi did not send this request to the driver, so the next driver reload still applied a different partition requested earlier. Older amdgpu drivers ignore the request because of a driver bug and still apply the partition requested earlier; update to an amdgpu driver that has the fix. If a read-only `/sys` (for example, in a container) refuses the request, amd-smi now reports an error instead of success.
 
