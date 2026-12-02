@@ -232,8 +232,8 @@ protected:
     // so it can be re-run after a reconfigure at a different shape.
     void RoundTrip();
 
-    // One dispatch, every output row checked against host routing (payload, and fp8 scales);
-    // rows past nRecv must keep the sentinel.
+    // One dispatch, every output row's metadata and fp8 scales checked against host routing, and
+    // its payload sampled at per-(rank, token) tags; rows past nRecv must keep the sentinel.
     void CheckDispatchOutputs(int useFp8);
 };
 
@@ -414,9 +414,14 @@ void RcclEpDispatchCombineTest::CheckDispatchOutputs(int useFp8)
     }
     const std::vector<int32_t>& hTopk = allTopk[rank_];
 
-    // fp8 rows are opaque bytes to dispatch: tag the first and last 4 bytes with (rank, token).
-    // Scales are unique per (rank, token, block) and exact in float.
-    auto fp8Tag  = [](int s, int t) { return static_cast<uint32_t>(s * kTokens + t + 1); };
+    // Dispatch copies rows as opaque 16B vectors plus a scalar tail, so tag every row with its
+    // (rank, token) in raw bytes at the head, an interior offset off the 16B grid, and the tail.
+    // The rest of a bf16 row keeps TokenValue. Scales are unique per (rank, token, block) and exact in float.
+    const size_t rowBytes = kHidden * xBytes;
+    const size_t tagOffsets[] = {0, rowBytes / 2 + 4, rowBytes - sizeof(uint32_t)};
+    const char*  tagNames[]   = {"outX head", "outX interior", "outX tail"};
+    constexpr int kNumTags    = 3;
+    auto rowTag  = [](int s, int t) { return static_cast<uint32_t>(s * kTokens + t + 1); };
     auto scaleOf = [&](int s, int t, size_t j) {
         return static_cast<float>((static_cast<size_t>(s) * kTokens + t) * hiddenSf + j) + 0.25f;
     };
@@ -425,14 +430,12 @@ void RcclEpDispatchCombineTest::CheckDispatchOutputs(int useFp8)
     std::vector<float>   hXsf(static_cast<size_t>(kTokens) * hiddenSf);
     std::vector<float>   hTopkW(static_cast<size_t>(kTokens) * topk_);
     for (int t = 0; t < kTokens; ++t) {
-        uint8_t* row = hX.data() + static_cast<size_t>(t) * kHidden * xBytes;
-        if (useFp8) {
-            const uint32_t tag = fp8Tag(rank_, t);
-            std::memcpy(row, &tag, sizeof(tag));
-            std::memcpy(row + kHidden - sizeof(tag), &tag, sizeof(tag));
-        } else {
+        uint8_t* row = hX.data() + static_cast<size_t>(t) * rowBytes;
+        if (!useFp8) {
             std::fill_n(reinterpret_cast<__hip_bfloat16*>(row), kHidden, __float2bfloat16(TokenValue(rank_, t)));
         }
+        const uint32_t tag = rowTag(rank_, t);
+        for (size_t off : tagOffsets) std::memcpy(row + off, &tag, sizeof(tag));
         for (size_t j = 0; j < hiddenSf; ++j) {
             hXsf[static_cast<size_t>(t) * hiddenSf + j] = scaleOf(rank_, t, j);
         }
@@ -493,38 +496,30 @@ void RcclEpDispatchCombineTest::CheckDispatchOutputs(int useFp8)
     std::vector<int32_t> gotTopk(static_cast<size_t>(rows) * topk_);
     std::vector<float>   gotTw(static_cast<size_t>(rows) * topk_);
     std::vector<int32_t> gotSrc(static_cast<size_t>(rows));
-    // bf16: first element of each row (every element is identical). fp8: the head and tail tags.
-    std::vector<__hip_bfloat16> gotX0(static_cast<size_t>(rows));
-    std::vector<uint32_t>       gotHead(static_cast<size_t>(rows)), gotTail(static_cast<size_t>(rows));
-    std::vector<float>          gotSf(useFp8 ? static_cast<size_t>(rows) * hiddenSf : 0);
+    // The payload is sampled, not read in full: the three row tags.
+    std::vector<std::vector<uint32_t>> gotTag(kNumTags, std::vector<uint32_t>(static_cast<size_t>(rows)));
+    std::vector<float>                 gotSf(useFp8 ? static_cast<size_t>(rows) * hiddenSf : 0);
     ASSERT_MPI_EQ(hipSuccess,
                   hipMemcpy(gotTopk.data(), b.outTopk, gotTopk.size() * sizeof(int32_t), hipMemcpyDeviceToHost));
     ASSERT_MPI_EQ(hipSuccess, hipMemcpy(gotTw.data(), b.outTw, gotTw.size() * sizeof(float), hipMemcpyDeviceToHost));
     ASSERT_MPI_EQ(hipSuccess,
                   hipMemcpy(gotSrc.data(), b.outSrc, gotSrc.size() * sizeof(int32_t), hipMemcpyDeviceToHost));
+    for (int g = 0; g < kNumTags; ++g) {
+        ASSERT_MPI_EQ(hipSuccess, hipMemcpy2D(gotTag[g].data(), sizeof(uint32_t),
+                                              static_cast<const uint8_t*>(b.outX) + tagOffsets[g], rowBytes,
+                                              sizeof(uint32_t), static_cast<size_t>(rows), hipMemcpyDeviceToHost));
+    }
     if (useFp8) {
-        const uint8_t* outX = static_cast<const uint8_t*>(b.outX);
-        ASSERT_MPI_EQ(hipSuccess, hipMemcpy2D(gotHead.data(), sizeof(uint32_t), outX, kHidden, sizeof(uint32_t),
-                                              static_cast<size_t>(rows), hipMemcpyDeviceToHost));
-        ASSERT_MPI_EQ(hipSuccess, hipMemcpy2D(gotTail.data(), sizeof(uint32_t), outX + kHidden - sizeof(uint32_t),
-                                              kHidden, sizeof(uint32_t), static_cast<size_t>(rows),
-                                              hipMemcpyDeviceToHost));
         ASSERT_MPI_EQ(hipSuccess,
                       hipMemcpy(gotSf.data(), b.outSf, gotSf.size() * sizeof(float), hipMemcpyDeviceToHost));
-    } else {
-        ASSERT_MPI_EQ(hipSuccess, hipMemcpy2D(gotX0.data(), sizeof(__hip_bfloat16), b.outX,
-                                              kHidden * sizeof(__hip_bfloat16), sizeof(__hip_bfloat16),
-                                              static_cast<size_t>(rows), hipMemcpyDeviceToHost));
     }
 
     int32_t        poisonI;
     float          poisonF;
     uint32_t       poisonU;
-    __hip_bfloat16 poisonB;
     std::memset(&poisonI, kPoison, sizeof(poisonI));
     std::memset(&poisonF, kPoison, sizeof(poisonF));
     std::memset(&poisonU, kPoison, sizeof(poisonU));
-    std::memset(&poisonB, kPoison, sizeof(poisonB));
 
     int bad = 0;
     auto report = [&](int row, const char* what, double got, double expected) {
@@ -544,16 +539,14 @@ void RcclEpDispatchCombineTest::CheckDispatchOutputs(int useFp8)
             if (gotTopk[idx] != expTopk) report(i, "outTopk", gotTopk[idx], expTopk);
             if (gotTw[idx] != expTw) report(i, "outTw", gotTw[idx], expTw);
         }
+        for (int g = 0; g < kNumTags; ++g) {
+            if (gotTag[g][i] != rowTag(s, t)) report(i, tagNames[g], gotTag[g][i], rowTag(s, t));
+        }
         if (useFp8) {
-            if (gotHead[i] != fp8Tag(s, t)) report(i, "outX head", gotHead[i], fp8Tag(s, t));
-            if (gotTail[i] != fp8Tag(s, t)) report(i, "outX tail", gotTail[i], fp8Tag(s, t));
             for (size_t j = 0; j < hiddenSf; ++j) {
                 const float got = gotSf[static_cast<size_t>(i) * hiddenSf + j];
                 if (got != scaleOf(s, t, j)) report(i, "outSf", got, scaleOf(s, t, j));
             }
-        } else {
-            const float expX = __bfloat162float(__float2bfloat16(TokenValue(s, t)));
-            if (__bfloat162float(gotX0[i]) != expX) report(i, "outX", __bfloat162float(gotX0[i]), expX);
         }
     }
     for (int i = nRecv; i < rows; ++i) {
@@ -565,14 +558,14 @@ void RcclEpDispatchCombineTest::CheckDispatchOutputs(int useFp8)
                 report(i, "outTw past nRecv", gotTw[idx], poisonF);
             }
         }
+        for (int g = 0; g < kNumTags; ++g) {
+            if (gotTag[g][i] != poisonU) report(i, "outX past nRecv", gotTag[g][i], poisonU);
+        }
         if (useFp8) {
-            if (gotHead[i] != poisonU) report(i, "outX past nRecv", gotHead[i], poisonU);
             for (size_t j = 0; j < hiddenSf; ++j) {
                 const float* got = &gotSf[static_cast<size_t>(i) * hiddenSf + j];
                 if (std::memcmp(got, &poisonF, sizeof(float)) != 0) report(i, "outSf past nRecv", *got, poisonF);
             }
-        } else if (std::memcmp(&gotX0[i], &poisonB, sizeof(poisonB)) != 0) {
-            report(i, "outX past nRecv", __bfloat162float(gotX0[i]), __bfloat162float(poisonB));
         }
     }
     ASSERT_MPI_EQ(0, bad);
