@@ -1410,6 +1410,11 @@
           "test_filter": "RcclAllReduceDdaDecision.*"
         },
         {
+          "name": "RcclAlltoAllDdaDecision",
+          "description": "DDA-vs-CE AlltoAll decision unit tests, including the RCCL_DDA_NRANKS_RELAX minRanks floor",
+          "test_filter": "RcclAlltoAllDdaDecision.*"
+        },
+        {
           "name": "DdaAllReduceIpcTreeEligibleTest",
           "description": "ncclAllReduceDdaIpcTreeEligible() divisibility/16-byte-alignment predicate, shared by AllReduce IPC eligibility and launch dispatch",
           "test_filter": "DdaAllReduceIpcTreeEligibleTest.*"
@@ -1438,6 +1443,11 @@
           "name": "DdaNranksRelaxTest",
           "description": "Low-rank (2..8) DDA IPC AllReduce eligibility tests (RCCL_DDA_NRANKS_RELAX)",
           "test_filter": "DdaNranksRelaxTest.*:DdaNranksRelaxIsolatedTest.*"
+        },
+        {
+          "name": "DdaCollectivesNranksRelaxTest",
+          "description": "Low-rank (2..8) DDA IPC AllGather/ReduceScatter/AllToAll eligibility tests (RCCL_DDA_NRANKS_RELAX)",
+          "test_filter": "DdaCollectivesNranksRelaxTest.*:DdaCollectivesNranksRelaxIsolatedTest.*"
         },
         {
           "name": "DdaNranksRelaxConsensusTest",

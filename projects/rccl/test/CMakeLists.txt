@@ -878,6 +878,7 @@ if(BUILD_TESTS)
       DdaAlltoAllThresholdTests.cpp
       DdaIpcEligibilityTests.cpp
       DdaNranksRelax_test.cpp
+      DdaNranksRelaxCollectives_test.cpp
       DdaNranksRelaxConsensusTests.cpp
       DdaFabricEligibilityTests.cpp
       CeAllReduceEligibilityTests.cpp

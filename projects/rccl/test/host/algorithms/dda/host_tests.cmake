@@ -74,7 +74,9 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllGatherFabricLl128 all_gather/
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllGatherIpc all_gather/dda-all-gather-ipc-test.cc
   KERNELS
-  SOURCES ${_MICRO_DDA_COLL_SOURCES})
+  SOURCES
+    ${_MICRO_DDA_COLL_SOURCES}
+    fakes/dda_ipc_nranks_fakes.cc)
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllReduceFabric all_reduce/dda-all-reduce-fabric-test.cc
   KERNELS
@@ -112,7 +114,9 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAlltoallFabricLl128 alltoall/dda
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAlltoallIpc alltoall/dda-alltoall-ipc-test.cc
   KERNELS
-  SOURCES ${_MICRO_DDA_COLL_SOURCES})
+  SOURCES
+    ${_MICRO_DDA_COLL_SOURCES}
+    fakes/dda_ipc_nranks_fakes.cc)
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaBroadcastFabricLl broadcast/dda-broadcast-fabric-ll-test.cc
   KERNELS
@@ -140,7 +144,9 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaReduceScatterFabricLl128
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaReduceScatterIpc reduce_scatter/dda-reduce-scatter-ipc-test.cc
   KERNELS
-  SOURCES ${_MICRO_DDA_COLL_SOURCES})
+  SOURCES
+    ${_MICRO_DDA_COLL_SOURCES}
+    fakes/dda_ipc_nranks_fakes.cc)
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaFabricGpuBarrier fabric/fabric-gpu-barrier-test.cc
   SOURCES

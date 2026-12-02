@@ -11,6 +11,8 @@
 #include "nccl.h"
 #include "rccl_decision.h"
 
+#include "algorithms/dda/ipc/ipc_init.h"
+
 #include <cstdint>
 
 struct ncclComm;

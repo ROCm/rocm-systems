@@ -1370,21 +1370,23 @@ intended for debugging and development purposes.
           ``NCCL_NO_CACHE``.
 
     * - | ``RCCL_DDA_NRANKS_RELAX``
-        | Relaxes the DDA (direct data access) IPC AllReduce eligibility so that
-          any single-node communicator of 2 to 8 ranks can use the low-latency DDA
+        | Relaxes the DDA (direct data access) IPC eligibility so that any
+          single-node communicator of 2 to 8 ranks can use the low-latency DDA
           IPC path, which is otherwise restricted to the full 8-rank clique.
-          Only affects ``gfx942``/``gfx950``; with the default (``0``)
+          Only affects ``gfx942``/``gfx950``, and only the IPC AllReduce,
+          AllGather, ReduceScatter and AllToAll paths; with the default (``0``)
           collective selection and results are unchanged from prior behavior.
-          Benefits latency-bound low-rank AllReduce (largest gains at
+          Benefits latency-bound low-rank collectives (largest gains at
           odd/non-power-of-two rank counts, where the ring is least efficient)
           and is neutral at 8 ranks.
-        | Enabling this at 2 to 7 ranks also has a side effect beyond AllReduce:
-          the DDA IPC scratch buffer it allocates is reused by ``RCCL_FORCE_CE``'s
-          generic CE-collective fast path (default on) for AllGather, AlltoAll,
-          AlltoAllv, Scatter, and Gather, which previously did not engage below
-          the full 8-rank clique on ``gfx942``/``gfx950`` because that buffer did
-          not exist yet at those counts on this path (the separate DDA fabric
-          path can populate it at low rank counts on other architectures).
+        | Enabling this at 2 to 7 ranks also has a side effect beyond the four
+          collectives above: the DDA IPC scratch buffer it allocates is reused
+          by ``RCCL_FORCE_CE``'s generic CE-collective fast path (default on)
+          for Scatter, Gather, and AlltoAllv too, which previously did not
+          engage below the full 8-rank clique on ``gfx942``/``gfx950`` because
+          that buffer did not exist yet at those counts on this path (the
+          separate DDA fabric path can populate it at low rank counts on other
+          architectures).
         | Must be set to the same value on every rank of a communicator. The
           variable is read per process, so RCCL checks agreement across ranks
           during communicator initialization and fails communicator creation
@@ -1401,16 +1403,20 @@ intended for debugging and development purposes.
         | With the knob enabled at 2 to 7 ranks, results are **not** bit-identical
           to the ring path: the DDA IPC kernels reduce in strict rank order rather
           than the ring's chunk-rotated order, and floating-point addition is not
-          associative, so low-order-bit differences are expected. Every
-          participating communicator also allocates the full DDA IPC scratch
-          buffer, which previously only 8-rank communicators did.
+          associative, so low-order-bit differences are expected. This applies to
+          AllReduce and ReduceScatter; AllGather and AllToAll move data without
+          reducing it and are unaffected. Every participating communicator also
+          allocates the full DDA IPC scratch buffer, which previously only
+          8-rank communicators did. A process that builds several small
+          communicators pays that allocation per communicator.
         | The message-size thresholds that decide when DDA is attempted are
           not rescaled for the rank count: on ``gfx942``/``gfx950`` a 2 to 7-rank
           communicator uses the same total-byte caps as the 8-rank clique, so
           each rank can handle a larger share than at 8 ranks. Check
           bandwidth-bound sizes for your rank count before enabling it.
       - | ``0``: 8-rank-only DDA (default).
-        | ``1``: allow 2..8-rank DDA IPC AllReduce.
+        | ``1``: allow 2..8-rank DDA IPC AllReduce, AllGather, ReduceScatter
+          and AllToAll.
 
 Graph capture
 =============

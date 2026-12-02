@@ -18,10 +18,11 @@
 // this binary with RCCL_DDA_NRANKS_RELAX=1 pre-set (the value must be in the
 // environment before any param read) and asserts every count in
 // [2, kDdaNranks] becomes eligible while counts outside that range do not.
-// No test_runner config currently sets RCCL_DDA_NRANKS_RELAX as an environment
-// variable, so end-to-end engagement via the rccl-tests AllReduce sweep is not
-// yet exercised in CI; the isolated-process test above is what actually covers
-// the relaxed dispatch today.
+// End-to-end engagement is covered too: the dda_nranks_relax_4rank suite in
+// mi355x_thor2_roce.json and mi300x_mellanox_ib.json runs the rccl-tests sweep
+// at 4 ranks with RCCL_DDA_NRANKS_RELAX=1 set in the environment. The isolated-process tests here
+// remain the tighter check -- they call the DDA entry points directly, so no
+// threshold or backend choice can route around the kernel under test.
 
 #include "common/DdaIpcTestHelpers.hpp"
 #include "common/ProcessIsolatedTestRunner.hpp"
@@ -43,11 +44,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "algorithms/dda/all_reduce/dda_all_reduce.h"
 #include "algorithms/dda/all_gather/dda_all_gather.h"
-#include "algorithms/dda/reduce_scatter/dda_reduce_scatter.h"
+#include "algorithms/dda/all_reduce/dda_all_reduce.h"
 #include "algorithms/dda/alltoall/dda_alltoall.h"
 #include "algorithms/dda/dda_init_detail.h"
+#include "algorithms/dda/reduce_scatter/dda_reduce_scatter.h"
 #include "gtest/gtest.h"
 
 namespace RcclUnitTesting
@@ -176,23 +177,10 @@ TEST(DdaNranksRelaxIsolatedTest, RelaxedPathAdmitsTwoThroughEightRanks)
                     << "nRanks=" << nRanks << " should be eligible with relax on";
             }
 
-            // This PR relaxes only the AllReduce DDA IPC floor: the
-            // AllGather/ReduceScatter/AllToAll DDA IPC *eligibility* functions
-            // below must stay 8-rank-only even with the knob on, without
-            // relying on inspecting rcclDdaEnabled()'s minRanks argument at
-            // each call site. This does not mean those collectives are
-            // unaffected by the knob at low rank counts: RCCL_FORCE_CE's
-            // separate CE-scratch fast path (enqueue.cc) also keys off
-            // comm->ddaScratch, which this knob now populates below 8 ranks
-            // too -- see RCCL_DDA_NRANKS_RELAX in env-variables.rst.
-            mockComm.comm.nRanks = 4;
-            EXPECT_FALSE(ncclAllGatherDdaIpcEligible(mockComm.get(), sendbuff, recvbuff, count, ncclFloat32))
-                << "AllGather must stay 8-rank-only even with relax on";
-            EXPECT_FALSE(
-                ncclReduceScatterDdaIpcEligible(mockComm.get(), sendbuff, recvbuff, count, ncclFloat32, ncclSum))
-                << "ReduceScatter must stay 8-rank-only even with relax on";
-            EXPECT_FALSE(ncclAllToAllDdaIpcEligible(mockComm.get(), sendbuff, recvbuff, count, ncclFloat32))
-                << "AllToAll must stay 8-rank-only even with relax on";
+            // AllGather, ReduceScatter and AllToAll are also relaxed by this
+            // branch (DdaNranksRelaxCollectives_test.cpp verifies that
+            // directly for all four counts); the 8-rank-only invariant that
+            // held for them on the AllReduce-only PR does not apply here.
 
             // Counts outside [2, kDdaNranks] stay ineligible.
             for (int nRanks : {1, 9, 16})
@@ -549,6 +537,229 @@ int ddaInitRunAllReduceCheck(int rank, int nranks, ncclComm* comm)
     return kDdaInitChildOk;
 }
 
+// The three non-AllReduce DDA IPC collectives, on the same live communicator.
+//
+// Each has its own <T, 0> runtime-rank instantiation, and each is dispatched by
+// the same NRANKS == 0 fallback the AllReduce check above covers -- but they are
+// separate kernels, so covering AllReduce alone leaves these three free to
+// regress. Like that check these call the ncclXxxDdaIpc() entry points directly
+// rather than the public collectives, so no size threshold or backend choice can
+// route around the kernel under test.
+//
+// Every payload below encodes the contributing rank, not a constant: a kernel
+// that folds in the wrong participant set (peer slots 4..7 are null/zeroed at 4
+// ranks) produces a wrong value rather than a crash, and only a checked result
+// catches that.
+//
+// sendcount is a multiple of 4 so sendcount * sizeof(float) is 16-byte aligned,
+// which the AllGather and AllToAll eligibility predicates both require.
+constexpr size_t kDdaInitCollectiveCount = 65536;
+
+// AllGather: rank r contributes r+1, so chunk j of the gathered result must hold
+// j+1. A wrong peer set leaves some chunk at its memset zero instead.
+int ddaInitRunAllGatherCheck(int rank, int nranks, ncclComm* comm)
+{
+    hipStream_t stream = nullptr;
+    DDA_INIT_CHILD_HC(hipStreamCreate(&stream));
+
+    const size_t sendcount = kDdaInitCollectiveCount;
+    const size_t sendBytes = sendcount * sizeof(float);
+    const size_t recvBytes = sendBytes * static_cast<size_t>(nranks);
+
+    void* sendbuff = nullptr;
+    void* recvbuff = nullptr;
+    DDA_INIT_CHILD_HC(hipMalloc(&sendbuff, sendBytes));
+    DDA_INIT_CHILD_HC(hipMalloc(&recvbuff, recvBytes));
+
+    std::vector<float> host(sendcount, static_cast<float>(rank + 1));
+    DDA_INIT_CHILD_HC(hipMemcpy(sendbuff, host.data(), sendBytes, hipMemcpyHostToDevice));
+    DDA_INIT_CHILD_HC(hipMemset(recvbuff, 0, recvBytes));
+
+    const ncclResult_t ag =
+        ncclAllGatherDdaIpc(sendbuff, recvbuff, sendcount, ncclFloat32, comm, stream);
+    if (ag != ncclSuccess)
+    {
+        printf("[rank %d] ncclAllGatherDdaIpc(sendcount=%zu) failed: %d (%s)\n", rank, sendcount, ag,
+               ncclGetErrorString(ag));
+        return kDdaInitChildFail;
+    }
+    DDA_INIT_CHILD_HC(hipStreamSynchronize(stream));
+
+    std::vector<float> out(sendcount * static_cast<size_t>(nranks), 0.0f);
+    DDA_INIT_CHILD_HC(hipMemcpy(out.data(), recvbuff, recvBytes, hipMemcpyDeviceToHost));
+
+    for (int j = 0; j < nranks; ++j)
+    {
+        const float expected = static_cast<float>(j + 1);
+        for (size_t k = 0; k < sendcount; ++k)
+        {
+            const size_t i = static_cast<size_t>(j) * sendcount + k;
+            if (out[i] != expected)
+            {
+                printf("[rank %d] allgather chunk %d element %zu: expected %.1f, got %.1f\n", rank, j,
+                       k, expected, out[i]);
+                return kDdaInitChildFail;
+            }
+        }
+    }
+
+    DDA_INIT_CHILD_HC(hipFree(sendbuff));
+    DDA_INIT_CHILD_HC(hipFree(recvbuff));
+    DDA_INIT_CHILD_HC(hipStreamDestroy(stream));
+    return kDdaInitChildOk;
+}
+
+
+
+// ReduceScatter: rank r fills chunk j with (r+1)*(j+1), so the shard rank r keeps
+// is sum over sources s of (s+1)*(r+1) = (r+1) * nranks*(nranks+1)/2. Scaling by
+// the chunk index makes the expected value differ per rank, so this also catches a
+// kernel that reduces the right peers into the wrong shard -- which a payload
+// constant across chunks would hide.
+//
+// Two shard sizes, one either side of kDdaRsIpcKernelCopyMaxBytes (1 MiB): the
+// launcher stages the send buffer into scratch in-kernel for the small shard and
+// with a host cudaMemcpyAsync for the large one. Those are separate kernel
+// instantiations, and only the in-kernel one loops over the shards itself, so a
+// single size would leave the other free to regress at a non-8 rank count.
+int ddaInitRunReduceScatterCheck(int rank, int nranks, ncclComm* comm)
+{
+    hipStream_t stream = nullptr;
+    DDA_INIT_CHILD_HC(hipStreamCreate(&stream));
+
+    // 256 KiB shard (in-kernel staging) and 2 MiB shard (host pre-copy).
+    const size_t recvcounts[] = {kDdaInitCollectiveCount, 8 * kDdaInitCollectiveCount};
+
+    for (size_t ci = 0; ci < sizeof(recvcounts) / sizeof(recvcounts[0]); ++ci)
+    {
+        const size_t recvcount = recvcounts[ci];
+        const size_t recvBytes = recvcount * sizeof(float);
+        const size_t sendBytes = recvBytes * static_cast<size_t>(nranks);
+
+        void* sendbuff = nullptr;
+        void* recvbuff = nullptr;
+        DDA_INIT_CHILD_HC(hipMalloc(&sendbuff, sendBytes));
+        DDA_INIT_CHILD_HC(hipMalloc(&recvbuff, recvBytes));
+
+        std::vector<float> host(recvcount * static_cast<size_t>(nranks), 0.0f);
+        for (int j = 0; j < nranks; ++j)
+        {
+            const float v = static_cast<float>((rank + 1) * (j + 1));
+            for (size_t k = 0; k < recvcount; ++k)
+            {
+                host[static_cast<size_t>(j) * recvcount + k] = v;
+            }
+        }
+        DDA_INIT_CHILD_HC(hipMemcpy(sendbuff, host.data(), sendBytes, hipMemcpyHostToDevice));
+        DDA_INIT_CHILD_HC(hipMemset(recvbuff, 0, recvBytes));
+
+        const ncclResult_t rs = ncclReduceScatterDdaIpc(sendbuff, recvbuff, recvcount, ncclFloat32,
+                                                        ncclSum, comm, stream);
+        if (rs != ncclSuccess)
+        {
+            printf("[rank %d] ncclReduceScatterDdaIpc(recvcount=%zu) failed: %d (%s)\n", rank,
+                   recvcount, rs, ncclGetErrorString(rs));
+            return kDdaInitChildFail;
+        }
+        DDA_INIT_CHILD_HC(hipStreamSynchronize(stream));
+
+        std::vector<float> out(recvcount, 0.0f);
+        DDA_INIT_CHILD_HC(hipMemcpy(out.data(), recvbuff, recvBytes, hipMemcpyDeviceToHost));
+
+        const float expected = static_cast<float>((rank + 1) * (nranks * (nranks + 1) / 2));
+        for (size_t k = 0; k < recvcount; ++k)
+        {
+            if (out[k] != expected)
+            {
+                printf("[rank %d] reducescatter recvcount=%zu element %zu: expected %.1f, got %.1f\n",
+                       rank, recvcount, k, expected, out[k]);
+                return kDdaInitChildFail;
+            }
+        }
+
+        DDA_INIT_CHILD_HC(hipFree(sendbuff));
+        DDA_INIT_CHILD_HC(hipFree(recvbuff));
+    }
+
+    DDA_INIT_CHILD_HC(hipStreamDestroy(stream));
+    return kDdaInitChildOk;
+}
+// AllToAll: rank r sends (r+1)*10 + (d+1) to destination d, so the chunk rank r
+// receives from source s must hold (s+1)*10 + (r+1). Encoding both endpoints is
+// what makes this catch a transposed exchange -- a payload keyed on the sender
+// alone would look identical whether the kernel read row r or column r. At 4
+// ranks the largest value is 44, exactly representable in float.
+//
+// Two per-pair sizes, one either side of the single-block cutoff
+// (ddaAlltoAllSingleBlockGrid, 8 KiB per pair): below it the kernel stages the
+// whole send buffer into scratch itself, sized by the rank count; above it the
+// host copies first. Those are separate instantiations, so one size alone would
+// leave the other unexercised at a non-8 rank count.
+int ddaInitRunAllToAllCheck(int rank, int nranks, ncclComm* comm)
+{
+    hipStream_t stream = nullptr;
+    DDA_INIT_CHILD_HC(hipStreamCreate(&stream));
+
+    // 4 KiB per pair (in-kernel staging) and 256 KiB per pair (host pre-copy).
+    const size_t counts[] = {1024, kDdaInitCollectiveCount};
+
+    for (size_t ci = 0; ci < sizeof(counts) / sizeof(counts[0]); ++ci)
+    {
+        const size_t count = counts[ci];  // elements per rank pair
+        const size_t bytes = count * sizeof(float) * static_cast<size_t>(nranks);
+
+        void* sendbuff = nullptr;
+        void* recvbuff = nullptr;
+        DDA_INIT_CHILD_HC(hipMalloc(&sendbuff, bytes));
+        DDA_INIT_CHILD_HC(hipMalloc(&recvbuff, bytes));
+
+        std::vector<float> host(count * static_cast<size_t>(nranks), 0.0f);
+        for (int d = 0; d < nranks; ++d)
+        {
+            const float v = static_cast<float>((rank + 1) * 10 + (d + 1));
+            for (size_t k = 0; k < count; ++k)
+            {
+                host[static_cast<size_t>(d) * count + k] = v;
+            }
+        }
+        DDA_INIT_CHILD_HC(hipMemcpy(sendbuff, host.data(), bytes, hipMemcpyHostToDevice));
+        DDA_INIT_CHILD_HC(hipMemset(recvbuff, 0, bytes));
+
+        const ncclResult_t a2a =
+            ncclAllToAllDdaIpc(sendbuff, recvbuff, count, ncclFloat32, comm, stream);
+        if (a2a != ncclSuccess)
+        {
+            printf("[rank %d] ncclAllToAllDdaIpc(count=%zu) failed: %d (%s)\n", rank, count, a2a,
+                   ncclGetErrorString(a2a));
+            return kDdaInitChildFail;
+        }
+        DDA_INIT_CHILD_HC(hipStreamSynchronize(stream));
+
+        std::vector<float> out(count * static_cast<size_t>(nranks), 0.0f);
+        DDA_INIT_CHILD_HC(hipMemcpy(out.data(), recvbuff, bytes, hipMemcpyDeviceToHost));
+
+        for (int src = 0; src < nranks; ++src)
+        {
+            const float expected = static_cast<float>((src + 1) * 10 + (rank + 1));
+            for (size_t k = 0; k < count; ++k)
+            {
+                const size_t i = static_cast<size_t>(src) * count + k;
+                if (out[i] != expected)
+                {
+                    printf("[rank %d] alltoall count=%zu chunk-from-%d element %zu: expected %.1f, got %.1f\n",
+                           rank, count, src, k, expected, out[i]);
+                    return kDdaInitChildFail;
+                }
+            }
+        }
+
+        DDA_INIT_CHILD_HC(hipFree(sendbuff));
+        DDA_INIT_CHILD_HC(hipFree(recvbuff));
+    }
+
+    DDA_INIT_CHILD_HC(hipStreamDestroy(stream));
+    return kDdaInitChildOk;
+}
 // Runs entirely inside a forked child: the first HIP/RCCL call happens here.
 int ddaInitRunRank(int rank, int nranks, DdaInitShared* shared, bool expectResources)
 {
@@ -616,6 +827,18 @@ int ddaInitRunRank(int rank, int nranks, DdaInitShared* shared, bool expectResou
     if (rc == kDdaInitChildOk && expectResources)
     {
         rc = ddaInitRunAllReduceCheck(rank, nranks, c);
+    }
+    if (rc == kDdaInitChildOk && expectResources)
+    {
+        rc = ddaInitRunAllGatherCheck(rank, nranks, c);
+    }
+    if (rc == kDdaInitChildOk && expectResources)
+    {
+        rc = ddaInitRunReduceScatterCheck(rank, nranks, c);
+    }
+    if (rc == kDdaInitChildOk && expectResources)
+    {
+        rc = ddaInitRunAllToAllCheck(rank, nranks, c);
     }
 
     // A failed check must not end in ncclCommDestroy(): it waits in an

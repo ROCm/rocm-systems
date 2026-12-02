@@ -14,13 +14,22 @@
 
 namespace dda::common {
 
+// NRANKS semantics match the CollCommon helpers:
+//   - NRANKS  > 0 : compile-time clique size; the peer loop is fully unrolled and
+//                   nRanksRuntime is ignored.
+//   - NRANKS == 0 : runtime fallback; the clique size comes from nRanksRuntime and
+//                   the peer loop is partially unrolled 8-wide, so one instantiation
+//                   covers every supported clique size.
 template <typename T, int NRANKS, bool hasAcc, bool kCopyInKernel = false>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
   __global__ void ddaReduceScatterIpc(T* const* __restrict__ ipcbuffs, T* __restrict__ recvbuff, size_t count,
-                                      const T* __restrict__ sendbuff, int selfRank, const IpcGpuBarrier barrier) {
+                                      const T* __restrict__ sendbuff, int selfRank, int nRanksRuntime,
+                                      const IpcGpuBarrier barrier) {
+  const int nRanks = (NRANKS > 0) ? NRANKS : nRanksRuntime;
   bool barrierAborted = false; // sticky abort state, see IpcGpuBarrier::syncOnSameBlockIdx
+  constexpr int kUnroll = (NRANKS > 0) ? NRANKS : 8;
   constexpr auto countPerThread = sizeof(uint4) / sizeof(T);
   const auto gtIdx = blockDim.x * blockIdx.x + threadIdx.x;
 
@@ -32,20 +41,20 @@ __launch_bounds__(512)
   // The per-shard loop is the same for a one-block message and a multi-block one,
   // so there is no fused whole-buffer copy and no second size cutoff in here.
   if constexpr (kCopyInKernel) {
-#pragma unroll NRANKS
-    for (int s = 0; s < NRANKS; ++s) {
+#pragma unroll kUnroll
+    for (int s = 0; s < nRanks; ++s) {
       const size_t off = static_cast<size_t>(s) * count;
       copyFromSrcToDest<T>(sendbuff + off, ipcbuffs[selfRank] + off, idxStart, idxEnd, idxStride);
     }
-    barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, NRANKS>(barrierAborted);
+    barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, NRANKS>(barrierAborted, nRanks);
   } else {
     // Host enqueued cudaMemcpyAsync into ddaScratch before launch.
-    barrier.syncOnSameBlockIdx<false /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, NRANKS>(barrierAborted);
+    barrier.syncOnSameBlockIdx<false /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, NRANKS>(barrierAborted, nRanks);
   }
 
-  reduceScatter<T, NRANKS, hasAcc>(ipcbuffs, recvbuff, nullptr, selfRank, NRANKS, idxStart, idxEnd, idxStride, 0);
+  reduceScatter<T, NRANKS, hasAcc>(ipcbuffs, recvbuff, nullptr, selfRank, nRanks, idxStart, idxEnd, idxStride, 0);
 
-  barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, false /* hasSubsequentMemAccess */, NRANKS>(barrierAborted);
+  barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, false /* hasSubsequentMemAccess */, NRANKS>(barrierAborted, nRanks);
 }
 
 } // namespace dda::common
