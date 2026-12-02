@@ -2,9 +2,10 @@
 
 ## System Context
 
-- rocprofiler-compute provides an ML API trace pipeline under `--trace-ml-api`.
-  JAX tracing is behind `--experimental` (`--experimental --trace-ml-api jax`).
-  Bare `--trace-ml-api` also includes `jax`.
+- rocprofiler-compute provides an ML API trace pipeline under `--experimental
+  --trace-ml-api`.
+  - `--trace-ml-api jax` selects JAX. Bare `--trace-ml-api` traces `torch`,
+    `triton`, and `jax`.
   - It wraps each framework call in a ROCTX range, so the kernels launched
     share `Correlation_ID` and `GUID` with the marker.
   - This is used to group the kernels under the operation that launched them.
@@ -20,11 +21,11 @@
     - Operators inside the jit function code have no Python call and no marker.
     - The only identity available at the call, which is where a marker can be
       placed, is the compiled function.
-  - Without an outer `jit`, each op is compiled and executed on its own when
-    Python reaches it. That is eager dispatch. On JAX 0.11.0 many `jax.numpy`
-    helpers are themselves jitted: `x @ x` marks `jax.jit.matmul` and
-    `jnp.sum` marks `jax.jit._reduce_sum`. `jax.lax.dot_general` marks
-    `jax.dot_general`.
+  - Without a user `jit`, Python still hits whatever JAX implemented for
+    that call. On JAX 0.11.0 many `jax.numpy` helpers are themselves
+    jitted: `x @ x` marks `jax.jit.matmul` and `jnp.sum` marks
+    `jax.jit._reduce_sum`. A primitive that is not inside a jit, such as
+    `jax.lax.dot_general`, is eager dispatch and marks `jax.dot_general`.
 - Assumptions:
   - The HLD was planned by considering JAX 0.11.0, where `jax.jit` can be
     wrapped by intercepting `jaxlib._jax.PjitFunction`.
@@ -68,10 +69,10 @@
   `inject_roctx`.
 - `jax.jit` / `jax.pmap` / `jax.shard_map` open a range around each compiled
   call.
-- Eager ops (no outer `jit`) open a range at the call that actually runs.
-  When that call is a jitted helper, the marker is `jax.jit.<helper>` rather
-  than `jax.{primitive}`. There is no `jax.eager`. `jax.lax.dot_general`
-  marks `jax.dot_general`.
+- When no jit range is open, the marker is the call that actually runs.
+  A jitted helper marks `jax.jit.<helper>` rather than `jax.{primitive}`.
+  A primitive bind marks `jax.{name}`. There is no `jax.eager`.
+  `jax.lax.dot_general` marks `jax.dot_general`.
 - A nested or inner call does not open a second range; its kernels stay under
   the outer marker.
   - JAX compiles nested `jit` into the outer module, so the outer call is one
