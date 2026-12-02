@@ -84,13 +84,18 @@ def find_hipcxx(rocm: str | None = None) -> str | None:
 
 
 def rocm_version(rocm: str) -> tuple[int, int, int] | None:
-    """(major, minor, patch) from <rocm>/.info/version, as CMakeLists.txt reads it."""
-    try:
-        with open(os.path.join(rocm, ".info", "version")) as f:
-            m = re.match(r"(\d+)\.(\d+)\.(\d+)", f.read())
-    except OSError:
-        return None
-    return tuple(int(x) for x in m.groups()) if m else None
+    """(major, minor, patch) from <rocm>/.info/version or <rocm>/core/.info/version, as CMakeLists.txt reads it."""
+    for path in (
+        os.path.join(rocm, ".info", "version"),
+        os.path.join(rocm, "core", ".info", "version"),
+    ):
+        try:
+            with open(path) as f:
+                m = re.match(r"(\d+)\.(\d+)\.(\d+)", f.read())
+        except OSError:
+            continue
+        return tuple(int(x) for x in m.groups()) if m else None
+    return None
 
 
 class Toolchain:
@@ -342,6 +347,15 @@ class Runner:
         ]
         return " ".join(words)
 
+    def _generate(self, out: str, targets: str) -> None:
+        """Writes the symmetric kernel TUs for `targets` into `out`; a failure shows generate.py's output."""
+        gen = [sys.executable, self.tree.symk_generate, out, targets]
+        proc = subprocess.run(gen, capture_output=True, text=True)
+        if proc.returncode:
+            raise RuntimeError(
+                f"{shlex.join(gen)} failed ({proc.returncode}):\n{proc.stderr or proc.stdout}"
+            )
+
     def _blocked(self, entry, tc):
         """(status, reason) if `entry` cannot be compiled here, else None."""
         missing = self.tree.missing()
@@ -427,8 +441,7 @@ class Runner:
                     symk[self._symk_dir(entry)] = params(entry)["symk_gpu_targets"]
                 plans.append((result, work))
         for out, targets in sorted(symk.items()):
-            gen = [sys.executable, self.tree.symk_generate, out, targets]
-            subprocess.run(gen, check=True, capture_output=True)
+            self._generate(out, targets)
         with ThreadPoolExecutor(self.jobs) as pool:
             jobs = dict(zip(jobs, pool.map(self._compile, jobs)))
         for result, work in plans:

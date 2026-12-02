@@ -584,6 +584,33 @@ class GoldenLogicTest(unittest.TestCase):
         )
         return result, entry
 
+    def test_rocm_version_reads_the_core_layout(self):
+        tmp = self.tmpdir()
+        self.assertIsNone(isa_counts.rocm_version(tmp))
+        os.makedirs(os.path.join(tmp, "core", ".info"))
+        with open(os.path.join(tmp, "core", ".info", "version"), "w") as f:
+            f.write("10.3.0-20261103\n")
+        self.assertEqual(isa_counts.rocm_version(tmp), (10, 3, 0))
+        # The top-level file wins when both exist, as in CMakeLists.txt.
+        os.makedirs(os.path.join(tmp, ".info"))
+        with open(os.path.join(tmp, ".info", "version"), "w") as f:
+            f.write("7.2.4\n")
+        self.assertEqual(isa_counts.rocm_version(tmp), (7, 2, 4))
+
+    def test_generate_failure_shows_its_output(self):
+        tmp = self.tmpdir()
+        tree = isa_counts.Tree(tmp)
+        tree.symk_generate = os.path.join(tmp, "generate.py")
+        with open(tree.symk_generate, "w") as f:
+            f.write(
+                "import sys\nsys.stderr.write('no such arch gfx999\\n')\nsys.exit(3)\n"
+            )
+        runner = isa_counts.Runner(tree, tmp, 1, (None, None))
+        with self.assertRaisesRegex(
+            RuntimeError, r"failed \(3\):\nno such arch gfx999"
+        ):
+            runner._generate(os.path.join(tmp, "out"), "gfx999")
+
     def test_policies(self):
         self.assertEqual(
             isa_counts.check("exact", 3, 3), (True, "== 3 (exact, golden)")
