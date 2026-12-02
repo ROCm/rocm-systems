@@ -60,6 +60,17 @@ add_test(NAME pipe_copy_ilp_test COMMAND pipe_copy_ilp_test)
 add_executable(staging_memcpy_test staging_memcpy_test.cc)
 target_include_directories(staging_memcpy_test PRIVATE "${NCCL_M2N_SOURCE_DIR}/src")
 set_target_properties(staging_memcpy_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+# The test relies on ASan to catch reads past the source buffer; skip it where the toolchain lacks the runtime.
+include(CheckCXXSourceCompiles)
+set(CMAKE_REQUIRED_FLAGS -fsanitize=address)
+set(CMAKE_REQUIRED_LINK_OPTIONS -fsanitize=address)
+check_cxx_source_compiles("int main() { return 0; }" NCCL_M2N_HAVE_ASAN)
+unset(CMAKE_REQUIRED_FLAGS)
+unset(CMAKE_REQUIRED_LINK_OPTIONS)
+if(NCCL_M2N_HAVE_ASAN)
+  target_compile_options(staging_memcpy_test PRIVATE -fsanitize=address)
+  target_link_options(staging_memcpy_test PRIVATE -fsanitize=address)
+endif()
 add_test(NAME staging_memcpy_test COMMAND staging_memcpy_test)
 
 # ─── GTest ────────────────────────────────────────────────────────────────────

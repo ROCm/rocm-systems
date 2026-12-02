@@ -17,8 +17,17 @@
 
 /* Independent loads each thread issues before its stores; ilp=false keeps one load in flight. */
 /* A native vector keeps the unrolled 16-byte loads ahead of the stores; the
- * HIP uint4 struct copy lets the compiler interleave them again. */
+ * HIP uint4 struct copy lets the compiler interleave them again. nvcc has no
+ * vector_size, so it gets an aligned indexable struct. */
+#if defined(__CUDACC__) && !defined(__HIP__)
+struct alignas(16) StagingVec16 {
+  uint32_t w[4];
+  __host__ __device__ __forceinline__ uint32_t& operator[](int i) { return w[i]; }
+  __host__ __device__ __forceinline__ uint32_t operator[](int i) const { return w[i]; }
+};
+#else
 typedef uint32_t StagingVec16 __attribute__((vector_size(16)));
+#endif
 
 #ifndef STAGING_MEMCPY_UNROLL
 #define STAGING_MEMCPY_UNROLL 4
@@ -78,8 +87,9 @@ __host__ __device__ __forceinline__ void staging_copy_vec16_shifted(StagingVec16
 // Alignment-aware memcpy: peels a head so dst is 16-byte aligned, then copies
 // the body in 16-byte stores.  When src is not 16-byte aligned as well, each
 // dst granule is built from two aligned src granules, so the body never falls
-// back to narrower copies.  Reads may touch the rest of the last aligned
-// 16-byte src granule, never beyond it.  dst and src must not overlap.
+// back to narrower copies.  Reads never go past src + nbytes; the shifted body
+// starts at the aligned granule holding src, so they may start up to 15 bytes
+// before src.  dst and src must not overlap.
 __host__ __device__ __forceinline__ void staging_memcpy(char* dst, const char* src, size_t nbytes,
                                                         int warp_group_threads, int thread_in_group, bool ilp = true) {
   const size_t T = (size_t)warp_group_threads;
@@ -93,10 +103,12 @@ __host__ __device__ __forceinline__ void staging_memcpy(char* dst, const char* s
   src += head;
   nbytes -= head;
 
-  const size_t n16 = nbytes / 16;
+  size_t n16 = nbytes / 16;
   StagingVec16* d = (StagingVec16*)dst;
   const unsigned k = (unsigned)((uintptr_t)src & 15);
   const StagingVec16* s = (const StagingVec16*)(src - k);
+  /* Granule p of the shifted body reads s[p + 1]; keep that inside the source. */
+  if (k != 0 && n16 > 0 && 16 * (n16 + 1) > k + nbytes) n16--;
   const unsigned shift = 8u * (k & 3u);
   switch (k >> 2) {
     case 0:

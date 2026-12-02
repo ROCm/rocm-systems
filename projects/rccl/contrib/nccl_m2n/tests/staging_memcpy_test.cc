@@ -8,7 +8,7 @@
  * directly with
  * c++ -std=c++17 -fsanitize=address -I../src staging_memcpy_test.cc -o /tmp/staging_memcpy_test
  * or use the Make/CMake target staging_memcpy_test. Every thread of the group
- * is run in turn; source buffers end at the last allowed read granule, so an
+ * is run in turn; source buffers end exactly at the last copied byte, so an
  * over-read shows up under ASan. */
 #include <cstdint>
 #include <cstdio>
@@ -23,8 +23,6 @@
 #pragma GCC diagnostic ignored "-Wunknown-pragmas"
 #include "staging_memcpy.h"
 
-/* staging_memcpy may read the rest of the aligned src granule holding its last byte. */
-static constexpr size_t kReadGranule = 16;
 static constexpr size_t kGuard = 32;
 
 static unsigned char pattern(size_t i) {
@@ -32,7 +30,7 @@ static unsigned char pattern(size_t i) {
 }
 
 static bool runCase(int threads, size_t srcOff, size_t dstOff, size_t n, bool ilp) {
-  const size_t srcAlloc = (srcOff + n + kReadGranule - 1) / kReadGranule * kReadGranule;
+  const size_t srcAlloc = srcOff + n;
   unsigned char* src = static_cast<unsigned char*>(::operator new(srcAlloc > 0 ? srcAlloc : 1, std::align_val_t(16)));
   for (size_t i = 0; i < srcAlloc; i++) src[i] = pattern(i);
 

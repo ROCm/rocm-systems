@@ -105,9 +105,12 @@ tests: pipe_copy_ilp_test
 staging_memcpy_test: $(BINDIR)/staging_memcpy_test
 	$<
 
+# The test relies on ASan to catch reads past the source buffer; skip it where the toolchain lacks the runtime.
+STAGING_MEMCPY_ASAN := $(shell echo 'int main(){return 0;}' | $(CXX) -x c++ -fsanitize=address - -o /dev/null >/dev/null 2>&1 && echo -fsanitize=address)
+
 $(BINDIR)/staging_memcpy_test: $(TESTSDIR)/staging_memcpy_test.cc $(SRCDIR)/staging_memcpy.h
 	@mkdir -p $(BINDIR)
-	$(CXX) -std=c++17 -Wall -Wextra -I$(SRCDIR) $< -o $@
+	$(CXX) -std=c++17 -Wall -Wextra $(STAGING_MEMCPY_ASAN) -I$(SRCDIR) $< -o $@
 
 tests: staging_memcpy_test
 
