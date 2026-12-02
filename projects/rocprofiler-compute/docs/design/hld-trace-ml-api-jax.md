@@ -178,10 +178,8 @@ rocprofv3 kernel trace :  gemm_fusion_dot_general_0   Correlation_Id = C
   executable with no per-op Python call, so one marker names the function and
   several kernels sit directly under it. Eager JAX is one primitive per
   `Execute`, closer to Triton's one-launch marker.
-- Torch publishes a launcher thread id (`ltid`) on worker-thread markers.
-  Analyze attaches those marker trees to the launcher, so kernels joined
-  to the worker markers land under the originating region. JAX markers
-  leave `ltid` unset (`n/a`). That attach path is a gap for JAX.
+- Torch tracing attaches worker-thread markers to the launcher. JAX
+  tracing does not attach kernels launched on another thread.
 
 ### Analyze display
 
@@ -261,11 +259,12 @@ Limitations:
   launch. Other JAX or XLA paths may still enqueue kernels without a
   `jax.*` marker; those cases need to be confirmed on real traces.
 - JAX kernels launched on a worker thread are not attributed to the
-  originating region. Torch attaches worker-thread markers, and thereby
-  their kernels, using `ltid`. JAX does not publish `ltid`, so that
-  attach is a gap.
-- Auto-tuning and non-deterministic workloads cause pass-marker mismatches
-  in multi-pass collection.
+  originating region.
+- XLA GPU autotuning can launch extra candidate kernels on the first
+  compile, then later runs use the chosen kernel. Multi-pass analyze
+  requires the same kernel-name set on each matched marker, so those
+  extra first-pass kernels cause a pass-marker mismatch. Non-deterministic
+  workloads can disagree the same way.
 - AOT `jit(f).lower(...).compile()` is `jax._src.stages.Compiled`, not a
   `PjitFunction`. That call is not wrapped.
 - Host callbacks, HIP-graph (command buffer) launches, and multi-process
