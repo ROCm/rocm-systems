@@ -158,7 +158,8 @@ typedef struct rocprofiler_callback_tracing_range_replay_data_t
     /// counting the application's own execution as pass 0. The tool sets this during CONFIG
     /// @ref ROCPROFILER_CALLBACK_PHASE_ENTER; the SDK then calls it (if non-null) to size the loop:
     ///  - left NULL     => the range is observed but never re-executed (per-range opt-out)
-    ///  - returns N > 1 => the recorded range is re-executed N-1 times after the live run
+    ///  - returns N > 1 => host replay re-enters the range N-1 times. Without host replay the
+    ///                     range runs once and closes PACKET_REPLAY_UNSUPPORTED
     ///  - returns 0     => open-ended re-execution (requires @c replay_continue_cb)
     ///  - returns 1     => opt-out, same as NULL
     ///

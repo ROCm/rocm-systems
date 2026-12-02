@@ -360,6 +360,7 @@ struct DispatchEntry {
   uint32_t wfs_per_workgroup = 1;
   uint32_t sgprs_per_wf = 104;
   uint32_t vgprs_per_wf = 256;
+  uint32_t shared_vgpr_count = 0; ///< Included in vgprs_per_wf on GFX10.
   uint32_t accum_vgpr_base = 0;
   uint64_t kernarg_addr = 0;
   uint32_t kernarg_size = 0;
@@ -373,7 +374,7 @@ struct DispatchEntry {
   std::shared_ptr<Pm4FailureState>
       pm4_failure{};                     ///< Shared with all waves and the owning submission.
   std::array<uint32_t, 16> user_sgprs{}; ///< PM4 COMPUTE_USER_DATA register values.
-  uint32_t pm4_scratch_waves_per_se = 0; ///< COMPUTE_TMPRING_SIZE wave capacity per SE.
+  uint32_t pm4_scratch_slots = 0;        ///< Device-wide COMPUTE_TMPRING_SIZE wave capacity.
   std::shared_ptr<Pm4ScratchPool> pm4_scratch_pool{}; ///< Resident-wave slot allocator.
   uint32_t num_named_barriers = 0;
   /// Architectural wave size selected by the kernel descriptor and used by
@@ -407,6 +408,10 @@ struct DispatchEntry {
   bool enable_wg_id_y = false;
   bool enable_wg_id_z = false;
   bool enable_wg_info = false;
+  enum class OrderedAppend { Disabled, PerWave, PerWorkgroup };
+  OrderedAppend ordered_append = OrderedAppend::Disabled;
+  /// Number of distinct compute IDs in the ring's GDS_COMPUTE_MAX_WAVE_ID range.
+  uint32_t ordered_id_count = 4096;
   /// Enable the private-segment wave-offset SGPR at dispatch.
   bool enable_private_segment = false;
   uint8_t enable_vgpr_workitem_id = 0;
@@ -497,8 +502,9 @@ struct DispatchEntry {
   /// packet has completed", which for a fanned-out dispatch is a property of the
   /// whole grid: this XCD finishing its share says nothing about the others.
   [[nodiscard]] bool grid_fully_completed() const {
-    if (grid_completion)
+    if (grid_completion) {
       return grid_completion->grid_retired();
+    }
     return fully_completed();
   }
 
@@ -557,10 +563,12 @@ struct DispatchEntry {
     // A complete grid makes the highest active axis period a multiple of all
     // lower-axis periods, so one alignment check preserves the full rank.
     uint64_t period = cluster_size_x;
-    if (cluster_size_y > 1 || cluster_size_z > 1)
+    if (cluster_size_y > 1 || cluster_size_z > 1) {
       period = static_cast<uint64_t>(grid_wgs_x) * cluster_size_y;
-    if (cluster_size_z > 1)
+    }
+    if (cluster_size_z > 1) {
       period = static_cast<uint64_t>(grid_wgs_x) * grid_wgs_y * cluster_size_z;
+    }
     return period;
   }
 
@@ -668,10 +676,12 @@ inline constexpr uint32_t kPackedTidZShift = 20;
 [[nodiscard]] inline constexpr uint32_t pack_workitem_id(WorkitemCoord id,
                                                          uint32_t component_count) {
   uint32_t packed = id.x & kPackedTidMask;
-  if (component_count >= 1)
+  if (component_count >= 1) {
     packed |= (id.y & kPackedTidMask) << kPackedTidYShift;
-  if (component_count >= 2)
+  }
+  if (component_count >= 2) {
     packed |= (id.z & kPackedTidMask) << kPackedTidZShift;
+  }
   return packed;
 }
 
@@ -708,14 +718,16 @@ inline constexpr uint32_t kPackedTidZShift = 20;
   const uint32_t lanes = wave_size > 64 ? 64 : wave_size;
   for (uint32_t lane = 0; lane < lanes; ++lane) {
     const WorkitemCoord id = workitem_local_coord(entry, wf_index_in_wg, lane, wave_size);
-    if (id.z >= workgroup_size_z)
+    if (id.z >= workgroup_size_z) {
       continue;
+    }
     const uint64_t global_x = static_cast<uint64_t>(wg_x) * workgroup_size_x + id.x;
     const uint64_t global_y = static_cast<uint64_t>(wg_y) * workgroup_size_y + id.y;
     const uint64_t global_z = static_cast<uint64_t>(wg_z) * workgroup_size_z + id.z;
     if (global_x < entry.grid_size_x && global_y < entry.grid_size_y &&
-        global_z < entry.grid_size_z)
+        global_z < entry.grid_size_z) {
       mask |= 1ULL << lane;
+    }
   }
   return mask;
 }
@@ -832,12 +844,15 @@ struct ComputeQueueRecord : ComputeQueueConfig {
   /// of pushed entries. Callers already hold the CP's queue mutex.
   void push_entry(DispatchEntry entry) {
     ++activity_generation;
-    if (activity_generation == 0)
+    if (activity_generation == 0) {
       ++activity_generation;
-    if (accepted_entries < first_accepted_entry_kinds.size())
+    }
+    if (accepted_entries < first_accepted_entry_kinds.size()) {
       first_accepted_entry_kinds[accepted_entries] = entry.kind;
-    if (accepted_entries == 0)
+    }
+    if (accepted_entries == 0) {
       first_accepted_address_space = entry.address_space;
+    }
     entries.push_back(std::move(entry));
     ++accepted_entries;
   }
