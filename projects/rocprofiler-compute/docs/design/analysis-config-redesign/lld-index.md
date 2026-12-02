@@ -102,9 +102,9 @@ flowchart LR
     SA["show_all()<br/>(unchanged)"]
 
     L2 --> LML
-    LML -->|MetricLibrary| LV
     L3 --> LV
-    LV -->|"list[ViewDefinition]"| V2P
+    LV -->|views| V2P
+    LML -->|metrics, collectables| V2P
     V2P -->|"OrderedDict[int, dict]"| BD
     BD --> AC
     AC --> EM
@@ -209,9 +209,10 @@ breakages through typos or missed propagation.
    mega-kernel validation test on at least one architecture (preferably gfx942 as
    the most widely deployed). Output must match expected values within tolerance.
 
-3. **Golden-file comparison:** Capture the full `analyze` text output for all
-   architectures before the migration begins. After each stage, compare the new
-   output to the golden file. Any difference must be explained and approved.
+3. **Output comparison:** For every architecture, capture `analyze` text output, the
+   listings and `detect_counters()` output at each PR's base and at its branch, and
+   compare them. Any difference must be explained and approved. The captures are local;
+   no golden files are committed.
 
 
 ## Cutover timeline
@@ -225,6 +226,7 @@ flowchart LR
 ```
 
 Until the Phase B views, numeric ids are positions in the analysis configs, as today;
-string ids need the row links that the views add. After Stage 8, a hardcoded final
-mapping handles the numeric-id deprecation window. The cutover is specified in
-[Stage 8](lld-phase-b-display-view.md#stage-8----cutover).
+string ids need the row links that the views add. During the deprecation window, a
+numeric id selects the row at its position in the views
+([Transition mechanism](#transition-mechanism-positional-ids)). The cutover is specified
+in [Stage 8](lld-phase-b-display-view.md#stage-8----cutover).

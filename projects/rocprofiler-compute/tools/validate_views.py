@@ -11,7 +11,7 @@ For every arch in METRIC_LIBRARY_PARENT_ARCH, check that:
   views tree holds only metric library arch directories;
 - every metric a view shows is in the arch's metric library, with a measured peak where
   the row asks for one, and a row whose table shows Min, Max or Std Dev reads no
-  summed collectable without its per-dispatch partner;
+  summed collectable without its <name>_per_dispatch collectable;
 - the views show every metric of the arch's library, and each measured peak in a row
   that asks for it.
 
