@@ -269,9 +269,10 @@ protected:
         constexpr int    nRanks       = 8;
         constexpr size_t elemsPerCell = 1024 / sizeof(float);
         // Four channels split 13,440 cells at exact and partial task boundaries.
-        const std::array<size_t, 2> cellCounts[] = {{6720, 6720}, {2240, 11200}, {11200, 2240}};
+        // The last pair shares a size bin, preserving its order through task sorting.
+        const std::array<size_t, 2> cellCounts[] = {{6720, 6720}, {2240, 11200}, {7000, 6440}};
         auto value = [](int peer, size_t op, size_t index) {
-            return static_cast<float>(1 + peer * 512 + op * 128 + index % 251);
+            return static_cast<float>(1 + peer * 512 + op * 128 + index % kAgStPatternPeriod);
         };
 
         for(const auto& cells : cellCounts)
