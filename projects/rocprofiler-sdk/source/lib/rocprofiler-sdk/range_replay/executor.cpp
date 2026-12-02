@@ -273,6 +273,7 @@ ensure_entry_snapshot(range_context_t&                      ctx,
                       const hsa::Queue&                     queue,
                       hsa_amd_queue_intercept_packet_writer writer)
 {
+    if(ctx.host.enabled) return;
     if(ctx.snapshot_taken || !ctx.record.eligible() || ctx.queue == nullptr) return;
     if(!ctx.plan.replay_requested) return;
 
