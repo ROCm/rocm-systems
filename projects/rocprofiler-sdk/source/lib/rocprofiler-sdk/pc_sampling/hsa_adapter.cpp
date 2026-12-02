@@ -257,6 +257,19 @@ generate_marker_packet_for_kernel(
 }
 
 void
+notify_inline_dispatch(const hsa_queue_t*                            queue,
+                       uint64_t                                      write_index,
+                       context::correlation_id*                      correlation_id,
+                       const tracing::external_correlation_id_map_t& external_correlation_ids,
+                       rocprofiler_dispatch_id_t                     dispatch_id)
+{
+    auto marker =
+        generate_marker_packet_for_kernel(correlation_id, external_correlation_ids, dispatch_id);
+    amd_intercept_marker_handler_callback(
+        &marker.marker, const_cast<hsa_queue_t*>(queue), write_index);
+}
+
+void
 pc_sampling_service_start(context::pc_sampling_service* service)
 {
     auto* pc_sampling_table_ = rocprofiler::hsa::get_table().pc_sampling_ext_;
