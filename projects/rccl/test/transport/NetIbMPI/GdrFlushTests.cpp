@@ -140,6 +140,9 @@ protected:
 
             if (rank == 0) {
                 EXPECT_EQ(hipMemset(buffer, 0, bufferSize), hipSuccess);
+                // hipMemset is asynchronous to the host; a clear landing after the
+                // RDMA write would zero the received data.
+                EXPECT_EQ(hipStreamSynchronize(nullptr), hipSuccess);
                 void*  rb[1] = {buffer};
                 size_t rs[1] = {bufferSize};
                 int    rt[1] = {tag};
