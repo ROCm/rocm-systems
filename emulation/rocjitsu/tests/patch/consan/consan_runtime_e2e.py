@@ -94,6 +94,10 @@ CASES = (
         for prefix in ('direct_lds', 'async_to_lds', 'async_from_lds')
         for case in ('correct', 'racy', 'overlap', 'adjacent')
     ),
+    *(
+        f'tensor_pipeline_{case}'
+        for case in ('full', 'partial', 'zero', 'no_a', 'no_b', 'loop')
+    ),
     'tensor_load_b8_overlap',
     'tensor_load_b16_overlap',
     'tensor_load_b32_overlap',
@@ -705,7 +709,24 @@ class Driver:
                 issue = struct.pack('<III', *words)
                 assert guest_image.count(issue + wait) == 1
                 assert prepared_image.count(issue) == 1
-        if fixture_name.startswith('tensor_'):
+        if fixture_name.startswith('tensor_pipeline_'):
+            guest = original.read_bytes()
+            prepared = (artifact / 'prepared.hsaco').read_bytes()
+            wait = struct.pack('<I', 0xBFCB0000)
+            successor = wait + struct.pack('<I', 0x9807806A)
+            assert guest.count(wait) == prepared.count(wait) == 2
+            targets = []
+            for opcode in (0xD0710001, 0xD0714001):
+                issue = struct.pack('<III', opcode, 0x7C000000, 0x7C7C0800)
+                assert guest.count(issue + successor) == prepared.count(issue) == 1
+                branch = prepared.index(issue) + len(issue)
+                displacement, opcode = struct.unpack_from('<hH', prepared, branch)
+                assert opcode == 0xBFA0
+                target = branch + 4 + 4 * displacement
+                assert prepared[target : target + len(successor)] == successor
+                targets.append(target)
+            assert targets[0] < targets[1]
+        elif fixture_name.startswith('tensor_'):
             store = fixture_name.startswith('tensor_store_')
             groups = 0x7C7C0800  # null D2 and D3
             if fixture_name.endswith(('_gather', '_scatter', '_iterate')):
@@ -1291,6 +1312,45 @@ class Driver:
         ] == expected_peer
 
     def assert_observations(self, decoded, fixture):
+        if fixture.startswith('tensor_pipeline_'):
+            no_a, no_b = fixture.endswith('_no_a'), fixture.endswith('_no_b')
+            loop = fixture.endswith('_loop')
+            phases = 2 - no_a - no_b
+            sites = [(2, 0), (2 if loop else 1, 4), (1 if loop else 2, 4), (1, 0)]
+            assert [(s['access'], s['width']) for s in decoded['sites']] == sites
+            (execution,) = decoded['executions']
+            assert len(execution['rows']) == 3
+            full = 0xFFFFFFFF
+            records = [
+                [(0, 32, full, 0)],
+                (
+                    [(1, 64, 1, 0), (2, 32, 1, 2)]
+                    if loop
+                    else [(1, 32, 1, int(not no_a)), (2, 64, 1, int(not no_a))]
+                ),
+                [(3, 64, full, phases)],
+            ]
+            for wave, row in enumerate(execution['rows']):
+                assert row['wave'] == wave and row['status'] == ROW_ENTERED | ROW_EXITED
+                assert row['loss'] == 0 and row['final_phase'] == phases
+                assert [
+                    (r['site'], r['offset'], r['mask'], r['phase'])
+                    for r in row['records']
+                ] == records[wave]
+                assert all(r['width'] == 4 for r in row['records'])
+                for completion in row['completions']:
+                    assert completion['commit'] == 0x43534243
+                    assert completion['sequence'] == sum(
+                        phase < completion['phase'] for _, _, _, phase in records[wave]
+                    )
+                assert [
+                    (c['group'], c['occurrence'], c['phase'], c['participants'])
+                    for c in row['completions']
+                ] == [
+                    (0 if loop else i, i + 1 if loop else 1, i + 1, 3)
+                    for i in range(phases)
+                ]
+            return
         if fixture.startswith('tensor_'):
             self.assert_tensor_observations(decoded, fixture)
             return
@@ -1907,9 +1967,15 @@ def parse_target_arguments(parser, argv=None):
             'direct_lds_',
             'async_to_lds_',
             'async_from_lds_',
-            'tensor_',
+            'tensor_load_',
+            'tensor_store_',
         )
     )
+    if args.case.startswith('tensor_pipeline_'):
+        if args.threads is None:
+            args.threads = 3 * args.wave_size
+        if args.threads != 3 * args.wave_size or args.workgroups != 1:
+            parser.error(f'{args.case} requires one workgroup of three full waves')
     if args.threads is None:
         args.threads = 2 * args.wave_size if two_waves else 64
     if two_waves and (args.threads != 2 * args.wave_size or args.workgroups != 1):
