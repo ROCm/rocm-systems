@@ -953,3 +953,12 @@ def test_find_summary_reads_only_this_attempt_when_asked(monkeypatch):
     assert publish.find_summary(REPO, "77")[0] == {"id": 12}
     assert publish.find_summary(REPO, "77", attempt="1")[0] == {"id": 11}
     assert publish.find_summary(REPO, "77", attempt="3") == (None, None)
+
+
+def test_a_pr_closes_the_issue_only_when_it_tracks_no_other_set():
+    a = c.issue_marker(["GPU_A"], "develop", "held", "2026-12-01")
+    b = c.issue_marker(["GPU_B"], "develop", "gates_failed", "2026-11-20")
+    assert publish.closes_issue({"body": a}, ["GPU_A"])
+    assert not publish.closes_issue({"body": a + "\n" + b}, ["GPU_A"])
+    assert not publish.closes_issue({"body": b}, ["GPU_A"])
+    assert not publish.closes_issue(None, ["GPU_A"])
