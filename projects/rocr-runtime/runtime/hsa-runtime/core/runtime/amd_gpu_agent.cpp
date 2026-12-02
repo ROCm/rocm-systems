@@ -2293,6 +2293,10 @@ hsa_status_t GpuAgent::DmaCopyBatchFallback(
     // it once, so pre-add (n - 1) to make the n decrements net to the single op
     // completion.
     auto& blit = blits_[BlitDevToDev];
+    // Force blocking creation of the blit (its queue and shaders) now, before the
+    // pre-add below, so a failure here throws - leaving out_signal untouched -
+    // rather than after AddRelaxed has already inflated it.
+    (void)*blit;
     const uint32_t n = (op.num_entries > 0) ? op.num_entries : 1u;
     std::vector<core::Signal*> no_gang;
     if (n > 1) out_signal.AddRelaxed(n - 1);
