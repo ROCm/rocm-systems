@@ -196,6 +196,9 @@ stream:
   Unit_hipStreamWriteValue_Default:
     <<: *level_default
     tags: [synchronization, P0]
+  Unit_hipStreamWriteValue_AfterDeviceToHostCopy:
+    <<: *level_default
+    tags: [synchronization, transfer]
   Unit_hipStreamWaitValue_Default:
     <<: *level_default
     disabled:

@@ -5,6 +5,10 @@
  */
 
 #include <hip_test_common.hh>
+#include <utils.hh>
+
+#include <algorithm>
+#include <chrono>
 #include <memory>
 #include <type_traits>
 
@@ -657,6 +661,90 @@ HIP_TEMPLATE_TEST_CASE(Unit_hipStreamWriteValue_Default, uint32_t, uint64_t) {
 
   // Cleanup
   HIP_CHECK(hipHostUnregister(hostPtr.get()));
+  HIP_CHECK(hipStreamDestroy(stream));
+}
+
+/**
+ * Test Description
+ * ------------------------
+ * - A small device-to-host copy, followed on the same stream by hipStreamWriteValue32 to mapped
+ *   host memory: once the host sees the written value, it must also see the copied data. Each
+ *   iteration fills the device buffer with the iteration number, copies it to pinned host memory
+ *   (hipMemcpyDtoHAsync or a one-op hipMemcpyBatchAsync), writes the flag and checks the host
+ *   buffer as soon as the flag is set. Copies of up to 16 KiB use a shader copy.
+ * Test source
+ * ------------------------
+ * - catch/unit/stream/hipStreamValue.cc
+ */
+HIP_TEST_CASE(Unit_hipStreamWriteValue_AfterDeviceToHostCopy) {
+  if (!streamWaitValueSupported()) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kStreamWaitValueUnsupported);
+  }
+  constexpr int kIterations = 1000;
+  const size_t size = GENERATE(512, 4096, 16384);
+#if HT_AMD
+  const bool batch = GENERATE(false, true);
+#else
+  const bool batch = false;
+#endif
+  INFO("size " << size << (batch ? ", hipMemcpyBatchAsync" : ", hipMemcpyDtoHAsync"));
+  const size_t count = size / sizeof(uint32_t);
+  // The negative tests earlier in this file leave an error for hipGetLastError to return.
+  static_cast<void>(hipGetLastError());
+
+  hipStream_t stream{nullptr};
+  HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+  uint32_t* device_buffer{nullptr};
+  uint32_t* host_buffer{nullptr};
+  uint32_t* flag{nullptr};
+  HIP_CHECK(hipMalloc(&device_buffer, size));
+  HIP_CHECK(hipHostMalloc(&host_buffer, size, hipHostMallocDefault));
+  HIP_CHECK(hipHostMalloc(&flag, sizeof(uint32_t), hipHostMallocMapped));
+  void* device_flag{nullptr};
+  HIP_CHECK(hipHostGetDevicePointer(&device_flag, flag, 0));
+
+  int stale = 0;
+  for (int iteration = 1; iteration <= kIterations; ++iteration) {
+    const uint32_t value = static_cast<uint32_t>(iteration);
+    __atomic_store_n(flag, 0u, __ATOMIC_RELEASE);
+    std::fill_n(host_buffer, count, 0u);
+    VectorSet<<<(count + 255) / 256, 256, 0, stream>>>(device_buffer, value, count);
+    HIP_CHECK(hipGetLastError());
+    if (batch) {
+#if HT_AMD
+      void* dsts[] = {host_buffer};
+      void* srcs[] = {device_buffer};
+      size_t sizes[] = {size};
+      hipMemcpyAttributes attributes{};
+      attributes.srcAccessOrder = hipMemcpySrcAccessOrderStream;
+      size_t attributes_index = 0;
+      size_t fail_index = 0;
+      HIP_CHECK(hipMemcpyBatchAsync(dsts, srcs, sizes, 1, &attributes, &attributes_index, 1,
+                                    &fail_index, stream));
+#endif
+    } else {
+      HIP_CHECK(hipMemcpyDtoHAsync(host_buffer, reinterpret_cast<hipDeviceptr_t>(device_buffer),
+                                   size, stream));
+    }
+    HIP_CHECK(hipStreamWriteValue32(stream, device_flag, value, 0));
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (__atomic_load_n(flag, __ATOMIC_ACQUIRE) != value) {
+      if (std::chrono::steady_clock::now() > deadline) {
+        FAIL("hipStreamWriteValue32 did not reach the host within 10 s");
+      }
+    }
+    if (!std::all_of(host_buffer, host_buffer + count,
+                     [value](uint32_t x) { return x == value; })) {
+      ++stale;
+    }
+    HIP_CHECK(hipStreamSynchronize(stream));
+  }
+  REQUIRE(stale == 0);
+
+  HIP_CHECK(hipHostFree(flag));
+  HIP_CHECK(hipHostFree(host_buffer));
+  HIP_CHECK(hipFree(device_buffer));
   HIP_CHECK(hipStreamDestroy(stream));
 }
 

@@ -3080,8 +3080,11 @@ bool KernelBlitManager::ShaderCopyBufferBatch(
         destination_device_memory->virtualAddress() + copy_operation.dstOffset);
     const bool source_svm_atomics =
         (source_device_memory->owner()->getMemFlags() & CL_MEM_SVM_ATOMICS) != 0;
+    // A copy into host memory also needs system scope, so that its data has left L2 when the copy
+    // completes, as in KernelBlitManager::copyBuffer.
     const bool needs_system_scope =
-        !source_svm_atomics && source_device_memory->isHostMemDirectAccess();
+        (!source_svm_atomics && source_device_memory->isHostMemDirectAccess()) ||
+        destination_device_memory->isHostMemDirectAccess();
 
     raw_copy_operations.push_back({source_address, destination_address, copy_operation.size,
                                    copy_operation.metadata, needs_system_scope, false});
@@ -3617,13 +3620,16 @@ bool KernelBlitManager::copyBuffer(device::Memory& srcMemory, device::Memory& ds
       // Check CL_MEM_SVM_ATOMICS flag to see if we used system_coarse_segment_
       auto memFlags = srcMemory.owner()->getMemFlags();
       bool srcSvmAtomics = (memFlags & CL_MEM_SVM_ATOMICS) != 0;
-      if ((!srcSvmAtomics && srcMemory.isHostMemDirectAccess()) || (!copyMetadata.isAsync_)) {
+      if ((!srcSvmAtomics && srcMemory.isHostMemDirectAccess()) || (!copyMetadata.isAsync_) ||
+          dstMemory.isHostMemDirectAccess()) {
         // Flush caches for coherency as the MTYPE of the src buffer is
         // non-coherent(ie read it again from memory).
         // For device to device copy(intra device), we dont need a flush.
         // If the source is host memory and the copy is blocking(aka memory need
-        // to be coherent), then add system scope. For non blocking rely on the release
-        // scope issued by synchronization packet.
+        // to be coherent), then add system scope.
+        // If the destination is host memory, the copied data must have left L2 when the copy
+        // completes: later work on the stream (a kernel, or hipStreamWriteValue storing to mapped
+        // memory) can signal the host before any synchronization packet runs.
         gpu().addSystemScope();
       }
       const uint64_t localAgent = dev().getBackendDevice().handle;
