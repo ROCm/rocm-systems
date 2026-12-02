@@ -1546,6 +1546,162 @@
           "test_filter": "AllReduce.ManagedMemGraph"
         },
         {
+          "name": "Fp8Verifiable.PreMultScalarDevice_E4M3",
+          "description": "FP8 E4M3 device scalar with a Simple tail",
+          "test_filter": "Fp8Verifiable.PreMultScalarDevice_E4M3",
+          "num_gpus": 8,
+          "timeout": 300,
+          "env_variables": {
+            "UT_MIN_GPUS": "8",
+            "UT_MAX_GPUS": "8",
+            "UT_PROCESS_MASK": "2"
+          }
+        },
+        {
+          "name": "Fp8Verifiable.PreMultScalarDevice_E5M2",
+          "description": "FP8 E5M2 device scalar with a Simple tail",
+          "test_filter": "Fp8Verifiable.PreMultScalarDevice_E5M2",
+          "num_gpus": 8,
+          "timeout": 300,
+          "env_variables": {
+            "UT_MIN_GPUS": "8",
+            "UT_MAX_GPUS": "8",
+            "UT_PROCESS_MASK": "2"
+          }
+        },
+        {
+          "name": "Fp8Verifiable.SumSimpleByteTail",
+          "description": "FP8 Simple sum with three trailing bytes",
+          "test_filter": "Fp8Verifiable.SumSimpleByteTail",
+          "num_gpus": 8,
+          "timeout": 300,
+          "env_variables": {
+            "UT_MIN_GPUS": "8",
+            "UT_MAX_GPUS": "8",
+            "UT_PROCESS_MASK": "2"
+          }
+        },
+        {
+          "name": "Fp8Verifiable.AllReduce",
+          "description": "FP8 AllReduce with an independent reference",
+          "test_filter": "Fp8Verifiable.AllReduce",
+          "num_gpus": 8,
+          "timeout": 300,
+          "env_variables": {
+            "UT_MIN_GPUS": "8",
+            "UT_MAX_GPUS": "8",
+            "UT_PROCESS_MASK": "2"
+          }
+        },
+        {
+          "name": "Fp8Verifiable.Reduce",
+          "description": "FP8 Reduce with an independent reference",
+          "test_filter": "Fp8Verifiable.Reduce",
+          "num_gpus": 8,
+          "timeout": 300,
+          "env_variables": {
+            "UT_MIN_GPUS": "8",
+            "UT_MAX_GPUS": "8",
+            "UT_PROCESS_MASK": "2"
+          }
+        },
+        {
+          "name": "Fp8Verifiable.ReduceScatter",
+          "description": "FP8 ReduceScatter with an independent reference",
+          "test_filter": "Fp8Verifiable.ReduceScatter",
+          "num_gpus": 8,
+          "timeout": 300,
+          "env_variables": {
+            "UT_MIN_GPUS": "8",
+            "UT_MAX_GPUS": "8",
+            "UT_PROCESS_MASK": "2"
+          }
+        },
+        {
+          "name": "Fp8Verifiable.AllReduceSymmetric",
+          "description": "FP8 AllReduceSymmetric with an independent reference",
+          "test_filter": "Fp8Verifiable.AllReduceSymmetric",
+          "num_gpus": 8,
+          "timeout": 300,
+          "env_variables": {
+            "UT_MIN_GPUS": "8",
+            "UT_MAX_GPUS": "8",
+            "UT_PROCESS_MASK": "2"
+          }
+        },
+        {
+          "name": "Fp8Verifiable.ReduceScatterSymmetric",
+          "description": "FP8 ReduceScatterSymmetric with an independent reference",
+          "test_filter": "Fp8Verifiable.ReduceScatterSymmetric",
+          "num_gpus": 8,
+          "timeout": 300,
+          "env_variables": {
+            "UT_MIN_GPUS": "8",
+            "UT_MAX_GPUS": "8",
+            "UT_PROCESS_MASK": "2"
+          }
+        },
+        {
+          "name": "Fp8Verifiable.AvgAllReduce",
+          "description": "FP8 AvgAllReduce with an independent reference",
+          "test_filter": "Fp8Verifiable.AvgAllReduce",
+          "num_gpus": 8,
+          "timeout": 300,
+          "env_variables": {
+            "UT_MIN_GPUS": "8",
+            "UT_MAX_GPUS": "8",
+            "UT_PROCESS_MASK": "2"
+          }
+        },
+        {
+          "name": "Fp8Verifiable.AvgReduce",
+          "description": "FP8 AvgReduce with an independent reference",
+          "test_filter": "Fp8Verifiable.AvgReduce",
+          "num_gpus": 8,
+          "timeout": 300,
+          "env_variables": {
+            "UT_MIN_GPUS": "8",
+            "UT_MAX_GPUS": "8",
+            "UT_PROCESS_MASK": "2"
+          }
+        },
+        {
+          "name": "Fp8Verifiable.AvgReduceScatter",
+          "description": "FP8 AvgReduceScatter with an independent reference",
+          "test_filter": "Fp8Verifiable.AvgReduceScatter",
+          "num_gpus": 8,
+          "timeout": 300,
+          "env_variables": {
+            "UT_MIN_GPUS": "8",
+            "UT_MAX_GPUS": "8",
+            "UT_PROCESS_MASK": "2"
+          }
+        },
+        {
+          "name": "Fp8Verifiable.AvgAllReduceSymmetric",
+          "description": "FP8 AvgAllReduceSymmetric with an independent reference",
+          "test_filter": "Fp8Verifiable.AvgAllReduceSymmetric",
+          "num_gpus": 8,
+          "timeout": 300,
+          "env_variables": {
+            "UT_MIN_GPUS": "8",
+            "UT_MAX_GPUS": "8",
+            "UT_PROCESS_MASK": "2"
+          }
+        },
+        {
+          "name": "Fp8Verifiable.AvgReduceScatterSymmetric",
+          "description": "FP8 AvgReduceScatterSymmetric with an independent reference",
+          "test_filter": "Fp8Verifiable.AvgReduceScatterSymmetric",
+          "num_gpus": 8,
+          "timeout": 300,
+          "env_variables": {
+            "UT_MIN_GPUS": "8",
+            "UT_MAX_GPUS": "8",
+            "UT_PROCESS_MASK": "2"
+          }
+        },
+        {
           "name": "AllReduce.PreMultScalar",
           "description": "AllReduce pre-mult scalar",
           "test_filter": "AllReduce.PreMultScalar"
