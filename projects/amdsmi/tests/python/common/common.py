@@ -1928,6 +1928,10 @@ class Common:
                     self._cpu_state.append((entry, label, handle, entry.read(handle)))
                 except amdsmi.AmdSmiException as e:
                     skipped.append(f"{entry.name} {label} ({self.get_error_code(e)[1]})")
+                except Exception as e:
+                    self._cpu_restore_failures.append(
+                        f"SAVE FAILED: {entry.name} {label} ({self._describe_cpu_error(e)})"
+                    )
         if skipped and self.verbose == VERBOSITY_VERBOSE:
             self.print("\tCPU state not saved: " + ", ".join(skipped))
 
@@ -1973,7 +1977,8 @@ class Common:
             return
         if late:
             failures.insert(0, "restore_cpu_state() did not run in tearDown; restored from cleanup")
-        failures.append("Put these CPU settings back by hand before running more tests.")
+        if any(f.startswith("RESTORE FAILED") for f in failures):
+            failures.append("Put these CPU settings back by hand before running more tests.")
         raise AssertionError("\n".join(failures))
 
     def Test_API(self, **kwargs):

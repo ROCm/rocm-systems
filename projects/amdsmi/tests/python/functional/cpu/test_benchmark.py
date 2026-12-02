@@ -83,7 +83,9 @@ class TestCpuBenchmark(unittest.TestCase):
         # machines without a CPU/ESMI driver.
         try:
             self.common.amdsmi_smart_init()
-            self.common.save_cpu_state(self)
+            # This test shuts the library down, so nothing could be restored after it.
+            if self._testMethodName != "test_performance_shutdown":
+                self.common.save_cpu_state(self)
             self.processors = (
                 amdsmi.amdsmi_get_processor_handles()
                 if hasattr(amdsmi, "amdsmi_get_processor_handles")

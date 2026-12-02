@@ -24,6 +24,10 @@ def _fail(*_args):
     raise amdsmi.AmdSmiLibraryException(amdsmi.AmdSmiStatus.NO_HSMP_MSG_SUP.value)
 
 
+def _type_error(*_args):
+    raise TypeError("boom")
+
+
 class FakeTest:
     """Collects addCleanup() callbacks and runs them as unittest does after tearDown."""
 
@@ -153,9 +157,6 @@ class TestCpuStateRestore(unittest.TestCase):
         self.assertEqual(self.cpu.boost, {"c0": 3700, "c1": 3600})
 
     def test_errors_while_restoring_are_reported(self):
-        def type_error(*_args):
-            raise TypeError("boom")
-
         def raise_after_write(error):
             written = set()
 
@@ -178,9 +179,9 @@ class TestCpuStateRestore(unittest.TestCase):
                 {"amdsmi_set_cpu_socket_power_cap": _fail},
                 "write failed (AMDSMI_STATUS_NO_HSMP_MSG_SUP)",
             ),
-            ({"amdsmi_set_cpu_socket_power_cap": type_error}, "write failed (TypeError: boom)"),
+            ({"amdsmi_set_cpu_socket_power_cap": _type_error}, "write failed (TypeError: boom)"),
             (raise_after_write(_fail), "read-back failed (AMDSMI_STATUS_NO_HSMP_MSG_SUP)"),
-            (raise_after_write(type_error), "read-back failed (TypeError: boom)"),
+            (raise_after_write(_type_error), "read-back failed (TypeError: boom)"),
         )
         for overrides, reason in cases:
             with self.subTest(reason=reason):
@@ -247,15 +248,25 @@ class TestCpuStateRestore(unittest.TestCase):
         )
 
     def test_unreadable_items_are_not_saved(self):
-        self.cpu.overrides["amdsmi_get_cpucore_handles"] = _fail
-        self.cpu.overrides["amdsmi_get_cpu_socket_power_cap"] = lambda h: (
-            _fail() if h == "s1" else self.cpu.power_cap[h]
+        cases = (
+            (_fail, []),
+            (_type_error, ["SAVE FAILED: socket_power_cap socket 0 (TypeError: boom)"]),
         )
-        self._run(self.cpu.clobber)
-        written = {(name, h) for name, h, _ in self.cpu.calls}
-        self.assertIn(("socket_power_cap", "s0"), written)
-        self.assertNotIn(("socket_power_cap", "s1"), written)
-        self.assertNotIn("core_boostlimit", {name for name, _ in written})
+        for error, failures in cases:
+            with self.subTest(error=error.__name__):
+                self.cpu = FakeCpu()
+                self.cpu.overrides["amdsmi_get_cpucore_handles"] = _fail
+                self.cpu.overrides["amdsmi_get_cpu_socket_power_cap"] = lambda h: (
+                    error() if h == "s0" else self.cpu.power_cap[h]
+                )
+                if failures:
+                    self.assertEqual(self._failure_lines(self.cpu.clobber), failures)
+                else:
+                    self._run(self.cpu.clobber)
+                written = {(name, h) for name, h, _ in self.cpu.calls}
+                self.assertNotIn(("socket_power_cap", "s0"), written)
+                self.assertIn(("socket_power_cap", "s1"), written)
+                self.assertNotIn("core_boostlimit", {name for name, _ in written})
 
     def test_no_cpu_sockets_touches_nothing(self):
         for handles in (lambda: {"processor_handles": []}, _fail):
@@ -268,7 +279,13 @@ class TestCpuStateRestore(unittest.TestCase):
                 self.assertEqual(self.cpu.calls, [])
 
     def test_pwr_efficiency_mode_only_on_family_1ah_model_50h_5fh(self):
-        cases = {(0x1A, 0x50): True, (0x1A, 0x5F): True, (0x1A, 0x60): False, (0x19, 0x50): False}
+        cases = {
+            (0x1A, 0x4F): False,
+            (0x1A, 0x50): True,
+            (0x1A, 0x5F): True,
+            (0x1A, 0x60): False,
+            (0x19, 0x50): False,
+        }
         for (family, model), supported in cases.items():
             with self.subTest(family=hex(family), model=hex(model)):
                 self.cpu = FakeCpu(family, model)
@@ -283,5 +300,9 @@ class TestCpuStateRestore(unittest.TestCase):
     def test_pwr_efficiency_mode_compares_util_and_ppt_only_in_modes_4_and_5(self):
         self.assertTrue(_same_pwr_efficiency_mode((2, 55, 130000), (2, 0, 0)))
         self.assertFalse(_same_pwr_efficiency_mode((2, 55, 130000), (3, 55, 130000)))
+        self.assertTrue(_same_pwr_efficiency_mode((3, 55, 130000), (3, 0, 0)))
+        self.assertTrue(_same_pwr_efficiency_mode((6, 55, 130000), (6, 0, 0)))
+        self.assertFalse(_same_pwr_efficiency_mode((4, 55, 130000), (4, 55, 0)))
+        self.assertFalse(_same_pwr_efficiency_mode((4, 55, 130000), (4, 0, 130000)))
         self.assertTrue(_same_pwr_efficiency_mode((5, 30, 100000), (5, 30, 100000)))
         self.assertFalse(_same_pwr_efficiency_mode((5, 30, 100000), (5, 7, 999)))

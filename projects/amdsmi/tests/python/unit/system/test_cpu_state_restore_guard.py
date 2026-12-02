@@ -102,8 +102,7 @@ class TestCpuStateRestoreGuard(unittest.TestCase):
         files = [
             p for d in SCANNED_DIRS for p in sorted((PYTHON_TESTS_ROOT / d).rglob("test_*.py"))
         ]
-        if not files:
-            self.skipTest(f"no functional/ or cli/ tests under {PYTHON_TESTS_ROOT}")
+        self.assertTrue(files, f"no functional/ or cli/ tests under {PYTHON_TESTS_ROOT}")
         violations = []
         for path in files:
             rel = path.relative_to(PYTHON_TESTS_ROOT).as_posix()
