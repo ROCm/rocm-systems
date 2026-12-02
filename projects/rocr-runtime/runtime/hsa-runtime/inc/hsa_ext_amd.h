@@ -2796,16 +2796,18 @@ typedef struct hsa_amd_memory_copy_op_s {
  * @retval ::HSA_STATUS_SUCCESS The batch copy was submitted successfully.
  *
  * @retval ::HSA_STATUS_ERROR_INVALID_ARGUMENT copy_ops is NULL, num_copy_ops
- * is 0, any src/dst pointers are NULL, completion_signal is invalid, an op
- * with a wait or a signal-after-copy would run on a shader blit (which
- * cannot poll or signal user memory), a single linear copy with a wait or
+ * is 0, any src/dst pointers are NULL, a SWAP op's src_size and dst_size
+ * differ, completion_signal is invalid, an op with a wait or a
+ * signal-after-copy would run on a shader blit (which cannot poll or
+ * signal user memory), a single linear copy with a wait or
  * a signal-after-copy would run on a non-SDMA engine, or a wait
  * value/mask does not fit the copy agent's SDMA poll encoding (except on
  * GFX12.5, the same 32-bit half of both value and mask must be zero). In a
  * call with dependent signals or waits, these per-op causes are refused
  * before any op is submitted; in any other call, and for every other
  * HSA_STATUS_ERROR_INVALID_ARGUMENT cause, the error may follow partial
- * submission (see below).
+ * submission (see below). The exception is a SWAP op whose src_size and
+ * dst_size differ: it is refused before any op is submitted, in every call.
  *
  * @retval ::HSA_STATUS_ERROR_OUT_OF_RESOURCES A call with dependent signals or
  * waits needs more shader-blit queue packets on one queue than one queue
