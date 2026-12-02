@@ -12,7 +12,7 @@ import importlib.util
 import inspect
 from functools import partial, partialmethod
 from pathlib import Path
-from typing import Any, Callable, List
+from typing import Any, Callable, List, Optional, Tuple
 
 from ml_api_tracing.inject_roctx import marker_ranges
 from ml_api_tracing.inject_roctx.backend_contract import register
@@ -150,6 +150,46 @@ def _triton_operand_names(instance: object, is_compiled: bool) -> List[str]:
     return _collect_named_operands(instance)
 
 
+def _align_triton_positionals(
+    instance: object,
+    is_compiled: bool,
+    call_args: object,
+    operand_count: int,
+) -> Tuple[Any, ...]:
+    """Drop bound self. A compiled launch also drops the launcher prefix."""
+    positionals = tuple(call_args)
+    if positionals and positionals[0] is instance:
+        positionals = positionals[1:]
+    if is_compiled and len(positionals) > operand_count:
+        positionals = positionals[-operand_count:]
+    return positionals
+
+
+def _lookup_operand(
+    name: str,
+    index: int,
+    positionals: Tuple[Any, ...],
+    call_kwargs: object,
+) -> Optional[object]:
+    """Return the positional or the keyword. A missing value is None."""
+    if index < len(positionals):
+        return positionals[index]
+    if name in call_kwargs:
+        return call_kwargs[name]
+    return None
+
+
+def _render_operand(value: object) -> Optional[str]:
+    """Return dtype[shape], or repr of a scalar or constexpr value."""
+    rendered = render_dtype_shape(value)
+    if rendered is not None:
+        return rendered
+    constexpr_value = getattr(value, "value", value)
+    if isinstance(constexpr_value, (int, float, bool, str)):
+        return repr(constexpr_value)
+    return None
+
+
 def _format_triton_args(
     instance: object,
     is_compiled: bool,
@@ -164,26 +204,16 @@ def _format_triton_args(
         names = _triton_operand_names(instance, is_compiled)
         if not names:
             return "n/a"
-
-        positionals = tuple(call_args)
-        if positionals and positionals[0] is instance:
-            positionals = positionals[1:]
-        if is_compiled and len(positionals) > len(names):
-            positionals = positionals[-len(names) :]
-
+        positionals = _align_triton_positionals(
+            instance, is_compiled, call_args, len(names)
+        )
         parts = []
         for index, name in enumerate(names):
             if len(parts) >= MAX_TENSOR_ARGUMENT_ITEMS:
                 break
-            if index < len(positionals):
-                value = positionals[index]
-            elif name in call_kwargs:
-                value = call_kwargs[name]
-            else:
-                continue
-            rendered = render_dtype_shape(value)
-            if rendered is None and isinstance(value, (int, float, bool, str)):
-                rendered = repr(value)
+            rendered = _render_operand(
+                _lookup_operand(name, index, positionals, call_kwargs)
+            )
             if rendered is None:
                 continue
             parts.append(f"{name}={rendered}")
