@@ -163,11 +163,14 @@ Kernel dispatch timestamp source
 
     * - ``ROCPROFILER_KFD_DISPATCH_LOG_CLOSE_DRAIN_MS``
       - ``250``
-      - Internal/advanced. Per-queue close-drain budget in milliseconds: how long
-        ``destroy_queue`` waits for the hardware to finish a signal-less queue's
-        in-flight dispatches before it stops draining and closes the queue. A
-        negative value is clamped to ``0``. This is a per-queue budget only; there
-        is no aggregate teardown ceiling. Most tools should leave this at the
+      - Internal/advanced. Close-drain threshold in milliseconds. During
+        per-queue destruction, this is a bounded budget: ``destroy_queue`` stops
+        waiting for in-flight dispatches when it expires and closes the queue.
+        During finalization, it is instead a shared diagnostic threshold: expiry
+        emits an informational message, then finalization continues waiting for
+        the submitted-packet snapshot to retire before stream teardown. Work
+        that never retires can therefore block finalization indefinitely. A
+        negative value is clamped to ``0``. Most tools should leave this at the
         default.
 
     * - ``ROCPROFILER_KFD_DISPATCH_LOG_SIGNAL_LESS``
