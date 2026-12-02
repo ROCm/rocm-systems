@@ -30,7 +30,7 @@ struct rcclIbSegWalkState {
   uintptr_t* vas;
 };
 
-// One segment's export. fd is the owner's published fd (borrowed) or one exported here (exported == true).
+// One segment's export. fd is owned: a dup of the owner's published fd, or one exported here (exported == true).
 struct rcclIbSegExport {
   uintptr_t ptr;
   size_t len;
@@ -40,7 +40,7 @@ struct rcclIbSegExport {
 };
 
 static inline void rcclIbSegExportClose(struct rcclIbSegExport* e) {
-  if (e->exported && e->fd >= 0) (void)close(e->fd);
+  if (e->fd >= 0) (void)close(e->fd);
   e->fd = -1;
   e->exported = false;
 }

@@ -216,10 +216,12 @@ TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_TwoSegments_UsesPublishedOwnerFd) {
   ScopedHook exportFd(g_hipMemGetHandleForAddressRange, ExportsDevNull());
   int ownerFd = open("/dev/null", O_RDONLY);
   ASSERT_GE(ownerFd, 0);
-  ScopedHook lookup(g_hostSegmentFdLookup, [ownerFd](uintptr_t base, size_t, uint64_t* offset) {
+  int lookedUpFd = -1;
+  ScopedHook lookup(g_hostSegmentFdLookup, [ownerFd, &lookedUpFd](uintptr_t base, size_t, uint64_t* offset) {
     if (base != GinTwoSegmentScene::kSegBase + GinTwoSegmentScene::kSegBytes) return -1;
     *offset = kOwnerOffset;
-    return ownerFd;
+    lookedUpFd = dup(ownerFd);
+    return lookedUpFd;
   });
   struct Reg {
     uintptr_t data;
@@ -255,7 +257,9 @@ TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_TwoSegments_UsesPublishedOwnerFd) {
   EXPECT_EQ(regs[1].size, GinTwoSegmentScene::kSegBytes);
   EXPECT_EQ(regs[1].offset, kOwnerOffset);
   EXPECT_TRUE(regs[1].fdValid);
-  EXPECT_NE(fcntl(ownerFd, F_GETFD), -1) << "the published owner fd is borrowed, not closed";
+  ASSERT_GE(lookedUpFd, 0);
+  EXPECT_EQ(fcntl(lookedUpFd, F_GETFD), -1) << "the looked-up dup is closed once its MR is registered";
+  EXPECT_NE(fcntl(ownerFd, F_GETFD), -1) << "the published owner fd stays with the registry";
   ASSERT_EQ(rcclRmaIbProxyDeregMrSym(&scene.coll, handle), ncclSuccess);
   EXPECT_EQ(deregMr.calls, 2);
   close(ownerFd);
@@ -368,7 +372,7 @@ TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_OwnerFdSegmentFirst_FlushesTheExpor
   ScopedHook lookup(g_hostSegmentFdLookup, [ownerFd](uintptr_t base, size_t, uint64_t* offset) {
     if (base != GinTwoSegmentScene::kSegBase) return -1;
     *offset = 0;
-    return ownerFd;
+    return dup(ownerFd);
   });
   GinRegCapture regs(2);
   ScopedHook gather(g_ginCollAllGather, CopyGather);
