@@ -417,7 +417,7 @@ static StagingBufferPoolEntry* findStagingPoolEntry(ncclComm_t comm, uint64_t po
 }
 
 ncclResult_t ensureStagingBufferPool(ncclComm_t comm, uint64_t poolKey, cudaStream_t stream, int activeChannels,
-                                     int capacityChannels, int controlSlotCount,
+                                     int capacityChannels, int controlSlotCount, bool checkControlSlotsAgree,
                                      StagingBufferState** outState) {
   NCCL_M2N_CHECK_ARG(outState != nullptr, -1, "ensureStagingBufferPool called with null outState");
   *outState = nullptr;
@@ -461,6 +461,11 @@ ncclResult_t ensureStagingBufferPool(ncclComm_t comm, uint64_t poolKey, cudaStre
     NCCL_M2N_FAIL(ncclSystemError, -1,
                   "Staging buffer pool full (%d entries across GPUs); increase MAX_STAGING_BUFFER_GPUS",
                   MAX_STAGING_BUFFER_ENTRIES);
+  }
+
+  if (checkControlSlotsAgree) {
+    NCCL_M2N_CHECK(
+      reshardCheckRankUniformInt(comm, stream, controlSlotCount, -1, "NCCL_RESHARD_PIPE_CONTROL_SLOTS"));
   }
 
   cudaEvent_t event = nullptr;

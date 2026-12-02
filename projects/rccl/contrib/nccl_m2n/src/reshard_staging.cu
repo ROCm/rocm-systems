@@ -2925,7 +2925,8 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
   {
     StagingProfileScope profileScope(profile.get(), STAGING_PROFILE_ENSURE_BUFFER);
     NCCL_M2N_CHECK(ensureStagingBufferPool(comm, stagingPoolKey, workStream, requestedStagingNumCtas,
-                                           stagingPoolCapacityChannels, stagingControlSlotCount, &staging));
+                                           stagingPoolCapacityChannels, stagingControlSlotCount,
+                                           copyAlgo == RESHARD_COPY_ALGO_PIPE, &staging));
   }
   const int staging_num_ctas = staging->numChannels;
   StagingBufferEventGuard stagingEvent(comm, stagingPoolKey, workStream);
