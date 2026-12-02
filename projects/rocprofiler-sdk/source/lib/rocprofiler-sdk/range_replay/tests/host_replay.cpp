@@ -452,7 +452,8 @@ TEST(range_replay_host, a_jump_re_executes_the_range_over_restored_host_state)
     jump_sums   = {};
     jump_passes = 0;
 
-    auto regions = std::vector<range_replay::host_region_t>{};
+    static auto regions = std::vector<range_replay::host_region_t>{};
+    regions.clear();
     regions.emplace_back(range_replay::host::capture_region(jump_state.data(), sizeof(jump_state)));
 
     if(sigsetjmp(*static_cast<sigjmp_buf*>(range_replay::host_jmp_target()), 1) != 0)
@@ -474,6 +475,7 @@ TEST(range_replay_host, a_jump_re_executes_the_range_over_restored_host_state)
 
     EXPECT_EQ(jump_passes, 3);
     EXPECT_EQ(jump_sums, (std::array<int, 3>{20, 20, 20}));
+    regions.clear();
 }
 
 TEST(range_replay_host, pending_region_capture_failures_decline_without_throwing)
@@ -568,7 +570,14 @@ TEST(range_replay_host, allocation_change_after_initial_checks_declines_before_a
             map[item.first] = mt::alloc_info_t{sizeof(int), state.hsa_agent, 1};
         });
         state.tracked = mt::snap_allocation_identity(state.hsa_agent);
-        state.snapshot.blocks.push_back({item.first, std::vector<char>(sizeof(int), 0), true});
+        // A complete snapshot with no storage behind it: a restore that started would fail its
+        // copy.
+        namespace ms          = ::rocprofiler::kernel_replay::memory_snapshot;
+        state.snapshot.status = ms::capture_status::complete;
+        state.snapshot.regions.push_back(
+            ms::snapshot_region_t{sizeof(int), item.first, ms::liveness_kind::tracked_allocation});
+        state.snapshot.segments.emplace_back();
+        state.snapshot.extents.push_back(ms::snapshot_extent_t{sizeof(int), 0, 0, 0, 0});
         ctx.host.agents.emplace_back(std::move(state));
         ctx.host.regions.emplace_back(range_replay::host::capture_region(item.first, sizeof(int)));
     }

@@ -22,7 +22,6 @@
 
 #include "lib/rocprofiler-sdk/range_replay/queue_hooks.hpp"
 #include "lib/common/logging.hpp"
-#include "lib/rocprofiler-sdk/range_replay/executor.hpp"
 #include "lib/rocprofiler-sdk/range_replay/range_state.hpp"
 
 namespace rocprofiler
@@ -36,8 +35,10 @@ submission_hook(const hsa::Queue*                     queue,
                 bool                                  graph_launch_active,
                 hsa_amd_queue_intercept_packet_writer writer)
 {
-    // Re-submitted packets are the recording, not new work. No open range means this submit cannot
-    // affect one.
+    // The writer was how packet replay injected an entry-snapshot barrier. This line does not
+    // re-submit packets, so a non-host range is not snapshotted on the submit path.
+    (void) writer;
+    // No open range means this submit cannot affect one.
     if(!any_range_open() || this_thread_replaying()) return;
 
     const auto& _queue = *CHECK_NOTNULL(queue);
@@ -51,13 +52,7 @@ submission_hook(const hsa::Queue*                     queue,
     }
 
     if(auto* open_range = current_range(); open_range != nullptr)
-    {
-        // Record first, then snapshot. The packets have to be kept, and the snapshot has to be the
-        // memory those packets are about to read, so it is taken before this submit reaches the
-        // GPU.
         note_submission(_queue, packets, pkt_count, graph_launch_active);
-        ensure_entry_snapshot(*open_range, _queue, writer);
-    }
 }
 }  // namespace range_replay
 }  // namespace rocprofiler

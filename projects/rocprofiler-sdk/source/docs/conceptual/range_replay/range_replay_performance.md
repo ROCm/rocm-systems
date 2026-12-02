@@ -40,12 +40,12 @@ Two differences from kernel replay matter when changing the shared snapshot code
 
 - Range replay holds two snapshots of the agent at once: the entry snapshot for the whole range,
   and the exit snapshot from the close until the exit restore, plus a third while the divergence
-  check runs. Host staging recycled from one snapshot to the next of the same agent serves the
-  entry snapshot. It serves the exit snapshot only if the staging the previous range released is
-  still held when the exit snapshot is taken, which a policy that frees every buffer a snapshot did
-  not take, as soon as that snapshot finishes, does not do.
-- The divergence check hashes the snapshots' host copies. A snapshot backed by device memory would
-  have to be read back, or hashed on the device, before the check could compare it.
+  check runs. Each is captured with `snap(hsa_agent_t)`, which stores it in one arena of pinned
+  host memory and frees that arena when the snapshot is destroyed. A range keeps no snapshot memory
+  once it closes, so every range allocates its arenas again.
+- The divergence check reads the snapshots' copies from the host, which is why range replay stores
+  them in pinned host memory. A snapshot stored in device memory would have to be read back, or
+  hashed on the device, before the check could compare it.
 
 ### The kernarg block is kept between ranges
 
