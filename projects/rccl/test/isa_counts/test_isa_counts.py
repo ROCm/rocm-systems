@@ -711,9 +711,10 @@ class ToolchainTest(unittest.TestCase):
         )
 
     @unittest.skipIf(TREE.missing(), "no hipified tree")
+    @unittest.skipIf(DEFAULT.hipcxx is None, "no HIP compiler")
     def test_tdm_compiler_is_not_hipcxx(self):
-        """A bad RCCL_ISA_TDM_ROCM_PATH fails the TDM entries even with no HIPCXX."""
-        env = dict(os.environ, HIPCXX="/no", RCCL_ISA_TDM_ROCM_PATH="/no")
+        """A bad RCCL_ISA_TDM_ROCM_PATH fails the TDM entries even with a working HIPCXX."""
+        env = dict(os.environ, HIPCXX=DEFAULT.hipcxx, RCCL_ISA_TDM_ROCM_PATH="/no")
         cmd = [sys.executable, __file__, "GuardTest.test_tdm_deep_loop_lds_overlap"]
         out = subprocess.run(cmd, env=env, capture_output=True, text=True).stderr
         self.assertRegex(out, r"(?s)no HIP compiler under /no\).*\nFAILED")

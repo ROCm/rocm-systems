@@ -58,6 +58,94 @@
             "ncclSymkDevKernel_ReduceScatter_LD_sum_f32": {"occupancy": 7},
             "ncclSymkDevKernel_ReduceScatter_LD_sum_f8e4m3": {"occupancy": 5}
           }
+        },
+        "10.2": {
+          "gfx1250": {
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_bf16": {"occupancy": 10},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f16": {"occupancy": 12},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f32": {"occupancy": 16},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f8e4m3": {"occupancy": 9},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_bf16": {"occupancy": 10},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f16": {"occupancy": 12},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f32": {"occupancy": 16},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f8e4m3": {"occupancy": 8},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_bf16": {"occupancy": 10},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f16": {"occupancy": 12},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f32": {"occupancy": 12},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f8e4m3": {"occupancy": 8}
+          },
+          "gfx942": {
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_bf16": {"occupancy": 5},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f16": {"occupancy": 6},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f32": {"occupancy": 6},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f8e4m3": {"occupancy": 4},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_bf16": {"occupancy": 5},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f16": {"occupancy": 6},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f32": {"occupancy": 6},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f8e4m3": {"occupancy": 4},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_bf16": {"occupancy": 5},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f16": {"occupancy": 6},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f32": {"occupancy": 6},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f8e4m3": {"occupancy": 4}
+          },
+          "gfx950": {
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_bf16": {"occupancy": 6},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f16": {"occupancy": 6},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f32": {"occupancy": 6},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f8e4m3": {"occupancy": 5},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_bf16": {"occupancy": 6},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f16": {"occupancy": 6},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f32": {"occupancy": 6},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f8e4m3": {"occupancy": 5},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_bf16": {"occupancy": 6},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f16": {"occupancy": 6},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f32": {"occupancy": 6},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f8e4m3": {"occupancy": 5}
+          }
+        },
+        "10.3": {
+          "gfx1250": {
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_bf16": {"occupancy": 10},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f16": {"occupancy": 12},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f32": {"occupancy": 16},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f8e4m3": {"occupancy": 8},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_bf16": {"occupancy": 10},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f16": {"occupancy": 10},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f32": {"occupancy": 12},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f8e4m3": {"occupancy": 8},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_bf16": {"occupancy": 10},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f16": {"occupancy": 12},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f32": {"occupancy": 12},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f8e4m3": {"occupancy": 8}
+          },
+          "gfx942": {
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_bf16": {"occupancy": 5},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f16": {"occupancy": 6},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f32": {"occupancy": 6},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f8e4m3": {"occupancy": 4},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_bf16": {"occupancy": 5},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f16": {"occupancy": 6},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f32": {"occupancy": 6},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f8e4m3": {"occupancy": 4},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_bf16": {"occupancy": 5},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f16": {"occupancy": 5},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f32": {"occupancy": 6},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f8e4m3": {"occupancy": 4}
+          },
+          "gfx950": {
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_bf16": {"occupancy": 6},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f16": {"occupancy": 6},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f32": {"occupancy": 6},
+            "ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f8e4m3": {"occupancy": 4},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_bf16": {"occupancy": 6},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f16": {"occupancy": 6},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f32": {"occupancy": 6},
+            "ncclSymkDevKernel_ReduceScatter_LD_avg_f8e4m3": {"occupancy": 4},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_bf16": {"occupancy": 6},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f16": {"occupancy": 6},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f32": {"occupancy": 6},
+            "ncclSymkDevKernel_ReduceScatter_LD_sum_f8e4m3": {"occupancy": 5}
+          }
         }
       }
     },
