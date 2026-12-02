@@ -5913,7 +5913,11 @@
         {
           "name": "GIN_ReduceScatter_Symmetric",
           "description": "Symmetric-memory ReduceScatter (RailA2A_LsaLD) sum + avg; requires >=2 ranks/node across >=2 nodes",
-          "test_filter": "GinMPIDeviceTests.ReduceScatter_Symmetric*"
+          "test_filter": "GinMPIDeviceTests.ReduceScatter_Symmetric*",
+          "env_variables": {
+            "RCCL_SYM_K_MIN_BYTES": "0",
+            "RCCL_SYM_K_MAX_BYTES": "9223372036854775807"
+          }
         }
       ]
     },

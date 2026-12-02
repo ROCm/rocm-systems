@@ -8199,6 +8199,17 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_Symmetric) {
   // 1 (alignment/tail edges), 1024 (medium), 65536 (saturating).
   const std::vector<size_t> counts = {1, 1024, size_t{1} << 16};
 
+  // gfx1250's arch table withdraws symmetric RS at every size here (SPX symMaxR2 = 0, symMinR2 = 2 MiB),
+  // so it runs only with the window lifted; the mi455 suites set both vars.
+  const int64_t maxBytes = static_cast<int64_t>(counts.back() * nRanks * sizeof(float));
+  const bool    gfx1250  = comm->archName != nullptr && std::strstr(comm->archName, "gfx1250") != nullptr;
+  const std::string withdrawn = mpiCoordinatedSkipReason(
+      gfx1250 && (rcclParamSymKMinBytes() != 0 || rcclParamSymKMaxBytes() < maxBytes),
+      "Symmetric ReduceScatter is withdrawn on gfx1250 at these sizes; set RCCL_SYM_K_MIN_BYTES=0 and "
+      "RCCL_SYM_K_MAX_BYTES >= 1 MiB in the launch environment");
+  if (!withdrawn.empty())
+    GTEST_SKIP() << withdrawn;
+
   for (const RsSymDtype& dt : kRsSymDtypes) {
     const size_t eltSize = ncclTypeSize(dt.type);
     // float: j + rank (< 2^24, exact). Narrow types: (j + rank) % period, so no sum exceeds maxExactSum.
@@ -8240,7 +8251,7 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_Symmetric) {
       int algo = -1, proto = -1, nCh = -1;
       ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncReduceScatter, count, dt.type, ncclSum, dSend,
                                                      dRecv, /*graphCapturing=*/0, &algo, &proto, &nCh));
-      ASSERT_MPI_EQ(static_cast<int>(RCCL_SYMMETRIC), algo);
+      ASSERT_MPI_TRUE(algo == static_cast<int>(RCCL_SYMMETRIC) || algo == static_cast<int>(RCCL_SYMMETRIC_TDM));
 
       std::vector<uint8_t> hostSend(sendBytes);
       for (size_t j = 0; j < sendElems; j++)
