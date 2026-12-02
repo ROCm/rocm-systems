@@ -9,15 +9,20 @@
 #include <gtest/gtest.h>
 #include <rccl/rccl.h>
 #include <hip/hip_runtime.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdio>
+#include <functional>
 #include <numeric>
+#include <string>
 #include <thread>
 #include <vector>
 
+#include "common/IsolatedChildSkip.hpp"
 #include "common/ProcessIsolatedTestRunner.hpp"
 #include "common/ResourceGuards.hpp"
 
@@ -201,20 +206,39 @@ int gpuCount() {
   return hipGetDeviceCount(&n) == hipSuccess ? n : 0;
 }
 
+// The parent scores a GTEST_SKIP in its isolated child as a pass, so the child hands its skip back through this file.
+constexpr char kSkipFileEnv[] = "RCCL_UT_LAUNCH_EVENT_SKIP_FILE";
+
+// In the child: whether n GPUs are visible; if not, the skip goes to the parent.
+bool hasGpus(int n) {
+  if (gpuCount() >= n) return true;
+  SkipOrHandToParent(kSkipFileEnv, n == 1 ? "requires at least one GPU" : "requires at least two GPUs");
+  return false;
+}
+
+// Runs body in an isolated child and raises here a skip the child handed back.
+void runIsolated(const std::string& name, const std::function<void()>& body) {
+  const std::string skipFile = "/tmp/rccl_ut_launch_event_skip_" + std::to_string(getpid());
+  std::remove(skipFile.c_str());
+  RUN_ISOLATED_TEST_WITH_ENV(name, body, {{kSkipFileEnv, skipFile}});
+  const std::string reason = TakeHandedSkip(skipFile);
+  if (!reason.empty()) GTEST_SKIP() << reason;
+}
+
 } // namespace
 
 // One rank takes ncclLaunchOneRank; two ranks take ncclLaunchKernel with one stream, then with two streams per comm.
 TEST(LaunchCompletionEvent, RecordedOnCollectiveStream) {
-  RUN_ISOLATED_TEST("LaunchCompletionEvent.RecordedOnCollectiveStream", []() {
-    if (gpuCount() < 1) GTEST_SKIP() << "requires at least one GPU";
+  runIsolated("LaunchCompletionEvent.RecordedOnCollectiveStream", []() {
+    if (!hasGpus(1)) return;
     for (int n = 1; n <= std::min(gpuCount(), 2); ++n) ASSERT_NO_FATAL_FAILURE(runHeldAllReduce(n, 1, true));
     if (gpuCount() >= 2) ASSERT_NO_FATAL_FAILURE(runHeldAllReduce(2, 2, true));
   });
 }
 
 TEST(LaunchCompletionEvent, RecordedBeforeKernel) {
-  RUN_ISOLATED_TEST("LaunchCompletionEvent.RecordedBeforeKernel", []() {
-    if (gpuCount() < 2) GTEST_SKIP() << "requires at least two GPUs";
+  runIsolated("LaunchCompletionEvent.RecordedBeforeKernel", []() {
+    if (!hasGpus(2)) return;
     for (int nStreams = 1; nStreams <= kMaxCalls; ++nStreams) {
       ASSERT_NO_FATAL_FAILURE(runPeerHeldAllReduce(nStreams));
     }
@@ -222,8 +246,8 @@ TEST(LaunchCompletionEvent, RecordedBeforeKernel) {
 }
 
 TEST(LaunchCompletionEvent, SecondEventInGroupIsInvalidUsage) {
-  RUN_ISOLATED_TEST("LaunchCompletionEvent.SecondEventInGroupIsInvalidUsage", []() {
-    if (gpuCount() < 1) GTEST_SKIP() << "requires at least one GPU";
+  runIsolated("LaunchCompletionEvent.SecondEventInGroupIsInvalidUsage", []() {
+    if (!hasGpus(1)) return;
     for (int n = 1; n <= std::min(gpuCount(), 2); ++n) {
       std::vector<Rank> ranks;
       ASSERT_NO_FATAL_FAILURE(setUpRanks(ranks, n));
@@ -239,8 +263,8 @@ TEST(LaunchCompletionEvent, SecondEventInGroupIsInvalidUsage) {
 
 // One rank with ncclSum launches no kernel (a no-op in place, a copy out of place), and only kernel launches record.
 TEST(LaunchCompletionEvent, OneRankCopyRecordsNoEvent) {
-  RUN_ISOLATED_TEST("LaunchCompletionEvent.OneRankCopyRecordsNoEvent", []() {
-    if (gpuCount() < 1) GTEST_SKIP() << "requires at least one GPU";
+  runIsolated("LaunchCompletionEvent.OneRankCopyRecordsNoEvent", []() {
+    if (!hasGpus(1)) return;
     std::vector<Rank> ranks;
     ASSERT_NO_FATAL_FAILURE(setUpRanks(ranks, 1));
     Rank& k = ranks[0];
@@ -261,8 +285,8 @@ TEST(LaunchCompletionEvent, OneRankCopyRecordsNoEvent) {
 
 // The held-stream flow with no event in the config: an event the test records after the collective also stays pending.
 TEST(LaunchCompletionEvent, ControlTestRecordedEvent) {
-  RUN_ISOLATED_TEST("LaunchCompletionEvent.ControlTestRecordedEvent", []() {
-    if (gpuCount() < 1) GTEST_SKIP() << "requires at least one GPU";
+  runIsolated("LaunchCompletionEvent.ControlTestRecordedEvent", []() {
+    if (!hasGpus(1)) return;
     for (int n = 1; n <= std::min(gpuCount(), 2); ++n) ASSERT_NO_FATAL_FAILURE(runHeldAllReduce(n, 1, false));
   });
 }
