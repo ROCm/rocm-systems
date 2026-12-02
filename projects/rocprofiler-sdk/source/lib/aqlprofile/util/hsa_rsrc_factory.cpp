@@ -362,13 +362,11 @@ HsaRsrcFactory::AddAgentInfo(const hsa_agent_t agent)
                 agent, FindStandardPool, &agent_info->gpu_pool);
         CHECK_ITER_STATUS("hsa_amd_agent_iterate_memory_pools(gpu pool)", status);
 
-        // TODO: Temporary patch for gfx1250's asymmetric CU design, will remove
-        //       after CU mask support is added to agent_info
-        // TODO: gfx1250 defines 1WGP = 1CU, different from other RDNA products.
-        //       Patch it to be WGP = 2CU to reuse profiler logic
+        // GFX1250 has one CU per WGP; pad to nine WGP slots with two CUs per profiler slot.
         if(!strncmp(agent_info->name, "gfx1250", 7))
         {
-            agent_info->cu_num      = agent_info->se_num * agent_info->shader_arrays_per_se * 9 * 2;
+            agent_info->cu_num = agent_info->se_num * agent_info->shader_arrays_per_se *
+                                 GFX1250_WGP_SLOTS_PER_SA * 2;
             agent_info->xcc_per_aid = 4;
         }
         else if(!strncmp(agent_info->name, "gfx94", 5) || !strncmp(agent_info->name, "gfx95", 5))

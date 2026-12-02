@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 #include <vector>
 
 // Include order matters and mirrors what the gfx11 factory gets through
@@ -30,6 +31,7 @@
 //      select_value macro, which then only affects the gfx11 block table).
 #include "lib/aqlprofile/pm4/cmd_builder.h"
 #include "lib/aqlprofile/pm4/pmc_builder.h"
+#include "counter_copy.hpp"
 
 #include "lib/aqlprofile/def/gfx11_def.h"
 #include "lib/aqlprofile/pm4/cmd_config.h"
@@ -63,7 +65,7 @@ make_gfx11_agent(uint32_t    se_num,
     info.shader_arrays_per_se = sarrays_per_se;
     info.cu_num               = cu_num;
 
-    // Uniformly seed the DRM cu_bitmap window covered by this topology.
+    // Seed every bitmap entry, including columns used by folded topologies.
     constexpr uint32_t kSeLim = std::extent_v<decltype(aqlprofile_cu_bitmap_t::bits), 0>;
     constexpr uint32_t kSaLim = std::extent_v<decltype(aqlprofile_cu_bitmap_t::bits), 1>;
     for(uint32_t se = 0; se < kSeLim; ++se)
@@ -89,7 +91,7 @@ make_sq_counter()
     return vec;
 }
 
-constexpr uint32_t kSentinel = 0xDEADBEEFu;
+using pm4_builder::test::COUNTER_SENTINEL;
 
 // Per-SA active-CU bitmap for a harvested gfx1151 (Strix Halo) SA - the exact
 // pattern from the field investigation: active WGPs {0,1,2,4}, WGP 3 fused off.
@@ -113,21 +115,29 @@ constexpr uint32_t kHarvestMask = 0x33Fu;
 std::vector<uint32_t>
 read_active_wgp_masks(Gfx11PmcBuilder& builder, uint32_t se_num, uint32_t sa_per_se)
 {
-    const uint32_t        wgp_count = static_cast<uint32_t>(builder.GetNumWGPs());
-    const uint32_t        sa_count  = se_num * sa_per_se;
-    auto                  counters  = make_sq_counter();
-    std::vector<uint32_t> buf(sa_count * wgp_count * 2, kSentinel);
-
-    pm4_builder::CmdBuffer cmd_buffer;
-    builder.Read(&cmd_buffer, counters, buf.data());
-
-    std::vector<uint32_t> active(sa_count, 0u);
-    for(uint32_t block = 0; block < sa_count; ++block)
-        for(uint32_t wgp = 0; wgp < wgp_count; ++wgp)
-            if(buf[(block * wgp_count + wgp) * 2] != 0u) active[block] |= (1u << wgp);
-    return active;
+    return pm4_builder::test::read_active_wgp_masks(builder, make_sq_counter(), se_num, sa_per_se);
 }
 }  // namespace
+
+TEST(PmcBuilderHarvestTest, InactiveShaderArrayStaysZero)
+{
+    auto info                 = make_gfx11_agent(1, 2, 8, 0xffu);
+    info.cu_bitmap.bits[0][1] = 0u;
+    Gfx11PmcBuilder builder(&info);
+    ASSERT_EQ(builder.GetNumWGPs(), 4);
+    EXPECT_EQ(read_active_wgp_masks(builder, 1, 2), (std::vector<uint32_t>{0xfu, 0u}));
+}
+
+TEST(PmcBuilderHarvestTest, SyntheticOutOfWindowBitmapPreservesFallback)
+{
+    auto info                 = make_gfx11_agent(9, 2, 36, 3u);
+    info.cu_bitmap.bits[0][0] = 0xcu;
+    Gfx11PmcBuilder builder(&info);
+    ASSERT_EQ(builder.GetNumWGPs(), 2);
+    auto expected = std::vector<uint32_t>(18, 1u);
+    expected[0]   = 2u;
+    EXPECT_EQ(read_active_wgp_masks(builder, 9, 2), expected);
+}
 
 // The emitter multiplies its per-SA sample count by GetNumWGPs() (pm4_factory);
 // the reader emits exactly wgp_per_sa_ slots per SA. This is the #6940 guard:
@@ -148,7 +158,7 @@ TEST(PmcBuilderHarvestTest, EmitterReaderInvariant)
 
     const uint32_t        sa_count   = se_num * sa_per_se;
     const uint32_t        slot_count = sa_count * builder.GetNumWGPs();
-    std::vector<uint32_t> buf(slot_count * 2, kSentinel);
+    std::vector<uint32_t> buf(slot_count * 2, COUNTER_SENTINEL);
 
     pm4_builder::CmdBuffer cmd_buffer;
     const uint32_t         bytes = builder.Read(&cmd_buffer, counters, buf.data());
@@ -190,7 +200,7 @@ TEST(PmcBuilderHarvestTest, ZeroFillPlacement)
     auto                  counters  = make_sq_counter();
     const uint32_t        wgp_count = builder.GetNumWGPs();
     const uint32_t        sa_count  = se_num * sa_per_se;
-    std::vector<uint32_t> buf(sa_count * wgp_count * 2, kSentinel);
+    std::vector<uint32_t> buf(sa_count * wgp_count * 2, COUNTER_SENTINEL);
 
     pm4_builder::CmdBuffer cmd_buffer;
     builder.Read(&cmd_buffer, counters, buf.data());
@@ -207,7 +217,7 @@ TEST(PmcBuilderHarvestTest, ZeroFillPlacement)
                 EXPECT_EQ(lo, 0u) << "harvested WGP " << wgp << " (SA " << sa
                                   << ") not zero-filled";
             else
-                EXPECT_EQ(lo, kSentinel)
+                EXPECT_EQ(lo, COUNTER_SENTINEL)
                     << "active WGP " << wgp << " (SA " << sa << ") was overwritten";
         }
     }
@@ -254,8 +264,20 @@ TEST(PmcBuilderHarvestTest, FoldingNavi31)
     EXPECT_EQ(at(5, 1), 0x8u);  // WGP3
 }
 
-// UB / boundary guards in build_sa_cu_mask(): no clz(0), no (1u << 32), and no
-// crash on degenerate topologies. Observed through the emitted read layout.
+TEST(PmcBuilderHarvestTest, SingleShaderArrayUsesFixedKernelFold)
+{
+    auto info                 = make_gfx11_agent(6, 1, 12, 3u);
+    info.cu_bitmap.bits[0][1] = 0x30u;
+    info.cu_bitmap.bits[1][1] = 0x30u;
+    info.cu_bitmap.bits[0][2] = 0xcu;
+    info.cu_bitmap.bits[1][2] = 0xcu;
+    Gfx11PmcBuilder builder(&info);
+    ASSERT_EQ(builder.GetNumWGPs(), 2);
+    EXPECT_EQ(read_active_wgp_masks(builder, 6, 1),
+              (std::vector<uint32_t>{1u, 1u, 1u, 1u, 2u, 2u}));
+}
+
+// Observe mask-width and empty-CU boundaries through the emitted read layout.
 TEST(PmcBuilderHarvestTest, UBGuards)
 {
     const uint32_t se_num = 2, sa_per_se = 2, sa_count = se_num * sa_per_se;
@@ -277,20 +299,20 @@ TEST(PmcBuilderHarvestTest, UBGuards)
     {
         AgentInfo       info = make_gfx11_agent(se_num, sa_per_se, /*cu_num=*/128, /*value=*/0u);
         Gfx11PmcBuilder builder(&info);
-        ASSERT_GE(builder.GetNumWGPs(), 16);
-        const auto     active = read_active_wgp_masks(builder, se_num, sa_per_se);
-        const uint32_t all_wgps =
-            (builder.GetNumWGPs() >= 32) ? ~0u : ((1u << builder.GetNumWGPs()) - 1u);
+        ASSERT_EQ(builder.GetNumWGPs(), 16);
+        const auto     active   = read_active_wgp_masks(builder, se_num, sa_per_se);
+        const uint32_t all_wgps = (1u << builder.GetNumWGPs()) - 1u;
         for(uint32_t block = 0; block < sa_count; ++block)
             EXPECT_EQ(active[block], all_wgps) << "block " << block;
     }
 
-    // (c) cu_num == 0 -> no clz(0), no crash; empty mask means every emitted slot
+    // (c) cu_num == 0 -> no crash; empty mask means every emitted slot
     //     is zero-filled (no active WGP).
     {
         AgentInfo       info = make_gfx11_agent(se_num, sa_per_se, /*cu_num=*/0, /*value=*/0u);
         Gfx11PmcBuilder builder(&info);
-        const auto      active = read_active_wgp_masks(builder, se_num, sa_per_se);
+        ASSERT_EQ(builder.GetNumWGPs(), 0);
+        const auto active = read_active_wgp_masks(builder, se_num, sa_per_se);
         for(uint32_t block = 0; block < sa_count; ++block)
             EXPECT_EQ(active[block], 0u) << "block " << block;
     }

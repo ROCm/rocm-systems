@@ -542,7 +542,7 @@ public:
         {
             BuildCopyRegDataPacket(cmdbuf,
                                    src_reg_addr_lo,
-                                   dst_addr + read_counter,
+                                   counter_destination(dst_addr, read_counter),
                                    PACKET3_COPY_DATA__COUNT_SEL__32_BITS_OF_DATA,
                                    false);
             ++read_counter;
@@ -551,7 +551,7 @@ public:
         {
             BuildCopyRegDataPacket(cmdbuf,
                                    src_reg_addr_hi,
-                                   dst_addr + read_counter,
+                                   counter_destination(dst_addr, read_counter),
                                    PACKET3_COPY_DATA__COUNT_SEL__32_BITS_OF_DATA,
                                    false);
             ++read_counter;
@@ -570,24 +570,26 @@ public:
         uint32_t read_counter = 0;
         if(dw_mask & 0x1)
         {
-            BuildCopyRegDataPacketImpl(cmdbuf,
-                                       get_addr(reg_lo),
-                                       (uint32_t*) dst_addr + read_counter,
-                                       PACKET3_COPY_DATA__COUNT_SEL__32_BITS_OF_DATA,
-                                       false,
-                                       chiplet,
-                                       copy_from_aid);
+            BuildCopyRegDataPacketImpl(
+                cmdbuf,
+                get_addr(reg_lo),
+                counter_destination(static_cast<const uint32_t*>(dst_addr), read_counter),
+                PACKET3_COPY_DATA__COUNT_SEL__32_BITS_OF_DATA,
+                false,
+                chiplet,
+                copy_from_aid);
             ++read_counter;
         }
         if(dw_mask & 0x2)
         {
-            BuildCopyRegDataPacketImpl(cmdbuf,
-                                       get_addr(reg_hi),
-                                       (uint32_t*) dst_addr + read_counter,
-                                       PACKET3_COPY_DATA__COUNT_SEL__32_BITS_OF_DATA,
-                                       false,
-                                       chiplet,
-                                       copy_from_aid);
+            BuildCopyRegDataPacketImpl(
+                cmdbuf,
+                get_addr(reg_hi),
+                counter_destination(static_cast<const uint32_t*>(dst_addr), read_counter),
+                PACKET3_COPY_DATA__COUNT_SEL__32_BITS_OF_DATA,
+                false,
+                chiplet,
+                copy_from_aid);
             ++read_counter;
         }
         return read_counter;

@@ -47,6 +47,15 @@
 
 namespace pm4_builder
 {
+// Null preserves the size-query sentinel; offset counts T elements.
+template <typename T>
+[[nodiscard]] constexpr T*
+counter_destination(T* buffer, size_t offset) noexcept
+{
+    static_assert(!std::is_void_v<T>, "Counter destinations require an element type");
+    return buffer ? buffer + offset : nullptr;
+}
+
 namespace
 {
 #if AQLPROFILE_DEBUG_LEVEL > 0

@@ -23,14 +23,6 @@
 #ifndef SRC_UTIL_HSA_RSRC_FACTORY_H_
 #define SRC_UTIL_HSA_RSRC_FACTORY_H_
 
-// Deliberate include cycle: aqlprofile.hpp -> hsa_rsrc_factory.h (when
-// ROCPROFILER_EXTERNAL_AQLPROFILE == 0) -> aqlprofile.hpp. The cycle is safe
-// because aqlprofile.hpp drives the ROCPROFILER_INTERNAL_AQLPROFILE_INCLUDE
-// gate and includes aql_profile_v2.h *before* including this header, and our
-// own include guard (SRC_UTIL_HSA_RSRC_FACTORY_H_) short-circuits the
-// re-entry. Do not reorder the includes in aqlprofile.hpp, or this cycle
-// will produce an incomplete aqlprofile_cu_bitmap_t at AgentInfo's point of
-// use below.
 #include "lib/aqlprofile/aqlprofile.hpp"  // aqlprofile_cu_bitmap_t (gated aql_profile_v2.h)
 #include "lib/aqlprofile/hsa_includes.h"
 
@@ -42,6 +34,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #define HSA_ARGUMENT_ALIGN_BYTES 16
@@ -92,6 +85,8 @@ const ::AmdExtTable*
 get_amd_ext_table();
 }  // namespace aqlprofile
 }  // namespace rocprofiler
+
+constexpr uint32_t GFX1250_WGP_SLOTS_PER_SA = 9;
 
 // Encapsulates information about a Hsa Agent such as its
 // handle, name, max queue size, max wavefront size, etc.
@@ -160,7 +155,7 @@ struct AgentInfo
     // means the bitmap is unavailable, in which case GFX11+ WGP iteration
     // falls back to the legacy sequential formula based on cu_num. Uses the
     // shared aqlprofile_cu_bitmap_t so this internal cache cannot drift
-    // from the public V2 ABI layout.
+    // from the public V2 ABI layout. GFX1250 ignores the bitmap and keeps its padded layout.
     aqlprofile_cu_bitmap_t cu_bitmap{};
 
     // Number of XCC per AID
@@ -168,6 +163,28 @@ struct AgentInfo
 
     uint32_t se_per_xcc() const { return se_num / xcc_num; }
 };
+
+/** Compare the device identity and topology that determine a PM4 factory's register layout. */
+inline bool
+factory_key_less(const AgentInfo& a, const AgentInfo& b) noexcept
+{
+    // Legacy callers identify the architecture through name rather than gfxip.
+    const int name_order = std::strcmp(a.name, b.name);
+    if(name_order != 0) return name_order < 0;
+    const auto topology_key = [](const AgentInfo& info) {
+        return std::tie(info.domain,
+                        info.bdf_id,
+                        info.cu_num,
+                        info.se_num,
+                        info.shader_arrays_per_se,
+                        info.xcc_num,
+                        info.xcc_per_aid);
+    };
+    const auto a_topology = topology_key(a);
+    const auto b_topology = topology_key(b);
+    if(a_topology != b_topology) return a_topology < b_topology;
+    return std::memcmp(a.cu_bitmap.bits, b.cu_bitmap.bits, sizeof(a.cu_bitmap.bits)) < 0;
+}
 
 // HSA timer class
 // Provides current HSA timestampa and system-clock/ns conversion API

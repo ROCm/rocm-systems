@@ -241,11 +241,11 @@ typedef struct
  * uAPI struct drm_amdgpu_info_device.cu_bitmap. These are fixed by the kernel
  * ABI and are the same on every platform (mainline Linux, ROCm DKMS, distro
  * kernels), so this struct cannot widen them from userspace. For chips with
- * se_num > AQLPROFILE_DRM_CU_BITMAP_NUM_SE or shader_arrays_per_se >
- * AQLPROFILE_DRM_CU_BITMAP_NUM_SA_PER_SE (e.g. Navi31's 6 SE), the kernel
- * only populates the first slice of the bitmap; consumers iterating beyond
- * that slice MUST bounds-check before indexing and fall back to a sequential
- * (non-harvest-aware) WGP iteration for the remaining SE/SA coordinates.
+ * larger shader-engine counts, the kernel folds upper SEs into additional
+ * columns. GFX11 and GFX12 use bitmap[se % 4][sa + (se / 4) * 2]. GFX11 retains
+ * sequential WGP iteration for coordinates outside its bitmap window.
+ * GFX12 rejects populated topologies that exceed the four-row, four-column
+ * bitmap or have more than two shader arrays per shader engine.
  */
 #define AQLPROFILE_DRM_CU_BITMAP_NUM_SE        4
 #define AQLPROFILE_DRM_CU_BITMAP_NUM_SA_PER_SE 4
@@ -280,11 +280,13 @@ static_assert(sizeof(aqlprofile_cu_bitmap_t) == AQLPROFILE_DRM_CU_BITMAP_NUM_SE 
 /**
  * @brief Extended agent info with physical CU topology for WGP harvesting support.
  *
- * cu_bitmap allows aqlprofile to iterate only over active (non-harvested) WGP
- * indices when reading per-WGP counters on GFX11+ GPUs. The bitmap alone is
- * sufficient: the highest set bit determines the maximum WGP coordinate to
- * iterate, and harvested WGPs (no CU bits set in their pair-window) are
- * skipped automatically. Values are obtainable from the DRM driver
+ * Per-WGP counters retain physical output slots on GFX11 and GFX12. The span
+ * starts with the CU-count-derived size and extends to the highest active WGP
+ * when necessary. Only active WGPs are read; harvested slots are zero-filled.
+ * An entirely zero bitmap means unavailable and uses the count-derived span.
+ * Zero entries in a populated bitmap describe inactive shader arrays.
+ * GFX1250 ignores the bitmap and retains its padded nine-slot layout and
+ * asymmetric read workaround. Values come from the DRM driver
  * (AMDGPU_INFO_DEV_INFO). Dimensions mirror the kernel uAPI; see the
  * AQLPROFILE_DRM_CU_BITMAP_NUM_* documentation above for the implication
  * for chips with more than 4 SEs.
@@ -352,6 +354,9 @@ aqlprofile_get_version(aqlprofile_version_t* version);
  * @param[in] agent_info Info to register a new agent with AQL Profiler
  * @retval HSA_STATUS_SUCCESS registration ok
  * @retval HSA_STATUS_ERROR registration failed
+ * @note GFX11/GFX12 registration attempts a DRM bitmap lookup using a unique readable
+ * topology match. Lookup failure logs a warning and retains count-derived WGP slots.
+ * GFX1250 keeps its existing padded layout without a lookup.
  */
 hsa_status_t
 aqlprofile_register_agent(aqlprofile_agent_handle_t*     agent_id,
@@ -364,6 +369,9 @@ aqlprofile_register_agent(aqlprofile_agent_handle_t*     agent_id,
  * @param[in] version Version of the agent info structure
  * @retval HSA_STATUS_SUCCESS registration ok
  * @retval HSA_STATUS_ERROR registration failed
+ * @note GFX11/GFX12 V0 registration attempts a unique readable DRM topology match; V1
+ * uses the supplied PCI identity. Lookup failure logs a warning and retains count-derived
+ * WGP slots. V2 uses the supplied bitmap. GFX1250 keeps its existing padded layout.
  */
 hsa_status_t
 aqlprofile_register_agent_info(aqlprofile_agent_handle_t* agent_id,
@@ -395,6 +403,15 @@ typedef enum
                                               // counters disable command buffer
 } aqlprofile_pmc_info_type_t;
 
+/**
+ * Query a counter block's ID, instance count or counter capacity.
+ * @param[in] profile Registered agent and events.
+ * @param[in] attribute Information to retrieve.
+ * @param[out] value Storage for the selected attribute.
+ * @retval HSA_STATUS_SUCCESS if the attribute was retrieved.
+ * @retval HSA_STATUS_ERROR_INVALID_ARGUMENT for an unsupported attribute.
+ * @retval HSA_STATUS_ERROR for missing profile, unknown block or rejected topology.
+ */
 hsa_status_t
 aqlprofile_get_pmc_info(const aqlprofile_pmc_profile_t* profile,
                         aqlprofile_pmc_info_type_t      attribute,
@@ -498,7 +515,7 @@ typedef hsa_status_t (*aqlprofile_memory_copy_t)(void*       dst,
  * @param[in] event The event to validate.
  * @param[out] result True if the event is valid for the agent, false otherwise.
  * @retval HSA_STATUS_SUCCESS if the event was validated.
- * @retval HSA_STATUS_ERROR if the event was not validated.
+ * @retval HSA_STATUS_ERROR if validation fails, including rejected agent topology.
  */
 hsa_status_t
 aqlprofile_validate_pmc_event(aqlprofile_agent_handle_t     agent,
@@ -536,7 +553,14 @@ typedef struct
  * @param[in] profile Agent and events information
  * @param[in] alloc_cb Memory allocation, which may request cpu or gpu memory for internal use
  * @param[in] dealloc_cb Function to free memory allocated by alloc_cb
+ * @param[in] memcpy_cb Function to copy packet commands into their allocated buffer
  * @param[in] userdata Data passed back to user via memory alloc callback
+ * @retval HSA_STATUS_SUCCESS if packets and their handle were created.
+ * @retval HSA_STATUS_ERROR_OUT_OF_RESOURCES for insufficient output capacity.
+ * @retval HSA_STATUS_ERROR for rejected topology, zero output size or sizing/emission mismatch.
+ * @note Topology is checked on first factory use, rather than during agent registration.
+ * Thrown hsa_status_t values, including allocation callback failures, are returned unchanged.
+ * Other exceptions return HSA_STATUS_ERROR. Failure leaves handle unpublished.
  */
 hsa_status_t
 aqlprofile_pmc_create_packets(aqlprofile_handle_t*                 handle,

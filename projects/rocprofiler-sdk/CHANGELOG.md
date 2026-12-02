@@ -31,6 +31,8 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 
 ### Changed
 
+- Reject invalid SE/XCC/SA counts, gfx11/gfx12 WGP spans wider than the 32-bit CU mask, and unsupported populated gfx12 CU-mask layouts before reading counters. The width limit also applies when no bitmap is available. Affected APIs log the topology failure and return an error.
+
 - Profiling a child that continues after `fork()` without `exec()` is unsupported. Use
   `fork()` followed by `exec()` or a spawn operation to profile a new child process.
 - `rocprof-attach` and `rocprofv3 --attach` now profile the target process with the tool library of the rocprofiler-sdk installation that the target is running, located through `/proc/<pid>/maps`. When that library cannot be found, they fall back to the tool library of the attaching installation and print a warning. With `--attach-children`, every process in the tree uses the selection made for the target PID.
@@ -49,6 +51,10 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 
 ### Resolved issues
 
+- Correct harvested gfx11/gfx12 per-WGP totals when a CU bitmap is available. Disabled WGP slots remain zero, removing extra SQ_WAVES and SQ_ITEMS counts observed on Navi 48. Physical output spans retain high active WGPs and inactive shader arrays.
+- Resolve legacy CU masks by exact PCI identity, or by unique readable topology for V0 callers. Foreign DRM drivers are ignored; ambiguous matches or any unreadable render node leave V0 masks unavailable.
+- Check legacy and V2 PMC output capacity before writing counter slots, support null-buffer sizing, and release allocations when packet creation fails. Undersized legacy output returns INVALID_ARGUMENT with the required size; undersized V2 output returns OUT_OF_RESOURCES.
+
 - Fixed `rocprofiler_configure_buffer_tracing_service` and `rocprofiler_configure_callback_tracing_service` throwing an exception for an out-of-range tracing kind. They now return `ROCPROFILER_STATUS_ERROR_KIND_NOT_FOUND`.
 - Fixed the rocprofv3 tool library aborting when it runs with an older rocprofiler-sdk, for example after attaching to a process from a different installation. Tracing kinds that the running rocprofiler-sdk does not support, including those enabled internally (external correlation requests and HIP graph tracing), are skipped with a warning.
 - Thread trace is disabled with a warning when the rocprofv3 tool library runs with a rocprofiler-sdk older than 1.5.0, instead of running with a mismatched thread trace ABI.
@@ -66,6 +72,8 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 - Fixed `rocpd` summary never producing the marker summary (marker_summary), including with --region-categories MARKER.
 
 ### Known issues
+
+- gfx1250 keeps its nine-slot layout and skips SA1/WGP8 to avoid a soft hang; this workaround does not use the CU bitmap.
 
 ### Removed
 

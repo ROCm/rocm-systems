@@ -322,7 +322,7 @@ public:
         {
             BuildCopyRegDataPacket(cmdbuf,
                                    src_reg_addr_lo,
-                                   dst_addr + read_counter,
+                                   counter_destination(dst_addr, read_counter),
                                    PACKET3_COPY_DATA__COUNT_SEL__32_BITS_OF_DATA,
                                    false);
             ++read_counter;
@@ -331,7 +331,7 @@ public:
         {
             BuildCopyRegDataPacket(cmdbuf,
                                    src_reg_addr_hi,
-                                   dst_addr + read_counter,
+                                   counter_destination(dst_addr, read_counter),
                                    PACKET3_COPY_DATA__COUNT_SEL__32_BITS_OF_DATA,
                                    false);
             ++read_counter;

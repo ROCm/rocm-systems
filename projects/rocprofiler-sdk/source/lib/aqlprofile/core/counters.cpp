@@ -305,8 +305,8 @@ _internal_aqlprofile_pmc_create_packets(aqlprofile_handle_t*                 han
                                         aqlprofile_memory_copy_t             memcpy_cb,
                                         void*                                userdata)
 {
-    pm4_builder::CmdBuffer commands;
-    auto                   memorymgr =
+    auto* pm4_factory = aql_profile::Pm4Factory::Create(profile.agent);
+    auto  memorymgr =
         std::make_shared<CounterMemoryManager>(profile.agent, alloc_cb, dealloc_cb, userdata);
     memorymgr->CopyEvents(profile.events, profile.event_count);
 
@@ -314,7 +314,6 @@ _internal_aqlprofile_pmc_create_packets(aqlprofile_handle_t*                 han
     pm4_builder::CmdBuffer start_cmd;
     pm4_builder::CmdBuffer stop_cmd;
 
-    aql_profile::Pm4Factory*           pm4_factory = aql_profile::Pm4Factory::Create(profile.agent);
     const pm4_builder::counters_vector countersVec =
         CountersVec(memorymgr->GetEvents(), pm4_factory);
 
@@ -326,14 +325,19 @@ _internal_aqlprofile_pmc_create_packets(aqlprofile_handle_t*                 han
         output_bytes += pm4_factory->GetBytesNeeded(event.block_name);
     memorymgr->CreateOutputBuf(output_bytes);
     // Generate read commands
+    const auto required_size = pmc_builder->Read(&read_cmd, countersVec, nullptr);
+    ERR_CHECK(required_size == 0, HSA_STATUS_ERROR, "PMC Builder Read(): data size set to zero");
+    if(memorymgr->GetOutputBufSize() < required_size) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    read_cmd.Clear();
     size_t data_size = pmc_builder->Read(&read_cmd, countersVec, memorymgr->GetOutputBuf());
     // Generate start commands
     pmc_builder->Start(&start_cmd, countersVec);
     // Generate stop commands
     pmc_builder->Stop(&stop_cmd, countersVec);
 
-    ERR_CHECK(data_size == 0, HSA_STATUS_ERROR, "PMC Builder Stop(): data size set to zero");
-    if(memorymgr->GetOutputBufSize() < data_size) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    ERR_CHECK(data_size != required_size,
+              HSA_STATUS_ERROR,
+              "PMC Builder Read(): sizing and emission data sizes differ");
 
     // Copy generated commands
     size_t start_size = aql_profile::CommandBufferMgr::Align(start_cmd.Size());
@@ -492,6 +496,10 @@ aqlprofile_iterate_event_coord(aqlprofile_agent_handle_t        agent,
     {
         ERR_LOGGING("hsa_status_t: {}", static_cast<int>(err));
         return err;
+    } catch(std::exception& error)
+    {
+        ERR_LOGGING("{}", error.what());
+        return HSA_STATUS_ERROR;
     } catch(...)
     {
         return HSA_STATUS_ERROR;
@@ -529,7 +537,8 @@ aqlprofile_register_agent_info(aqlprofile_agent_handle_t* agent_id,
                     .domain               = 0,
                     .location_id          = 0,
                 };
-                *agent_id = aql_profile::RegisterAgent(&info_v1);
+                *agent_id =
+                    aql_profile::RegisterAgent(&info_v1, aql_profile::pci_identity::unknown);
             }
             break;
             case AQLPROFILE_AGENT_VERSION_V1:
@@ -551,6 +560,10 @@ aqlprofile_register_agent_info(aqlprofile_agent_handle_t* agent_id,
     {
         ERR_LOGGING("hsa_status_t: {}", static_cast<int>(err));
         return err;
+    } catch(std::exception& error)
+    {
+        ERR_LOGGING("{}", error.what());
+        return HSA_STATUS_ERROR;
     } catch(...)
     {
         return HSA_STATUS_ERROR;
@@ -576,6 +589,10 @@ aqlprofile_validate_pmc_event(aqlprofile_agent_handle_t     agent,
     {
         ERR_LOGGING("hsa_status_t: {}", static_cast<int>(err));
         return err;
+    } catch(std::exception& error)
+    {
+        ERR_LOGGING("{}", error.what());
+        return HSA_STATUS_ERROR;
     } catch(...)
     {
         return HSA_STATUS_ERROR;
@@ -626,6 +643,10 @@ aqlprofile_get_pmc_info(const aqlprofile_pmc_profile_t* profile,
     {
         ERR_LOGGING("hsa_status_t: {}", static_cast<int>(err));
         return err;
+    } catch(std::exception& error)
+    {
+        ERR_LOGGING("{}", error.what());
+        return HSA_STATUS_ERROR;
     } catch(...)
     {
         return HSA_STATUS_ERROR;

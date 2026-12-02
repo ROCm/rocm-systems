@@ -15,9 +15,12 @@ set(AQLPROFILE_CORE_TEST_SOURCES
     command_buffer_tests.cpp
     counter_dimensions_tests.cpp
     counter_tests.cpp
+    drm_cu_bitmap.cpp
     logger_tests.cpp
     memorymanager_tests.cpp
     pm4_factory_tests.cpp
+    pmc_read.cpp
+    pmc_registration.cpp
     aql_profile_v2_c_test.c)
 
 add_executable(aqlprofile-core-tests)

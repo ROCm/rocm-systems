@@ -27,6 +27,7 @@
 
 #include "lib/aqlprofile/core/logger.hpp"
 #include "lib/aqlprofile/core/pm4_factory.h"
+#include "lib/aqlprofile/core/pmc_read.hpp"
 #include "lib/common/environment.hpp"
 #include "lib/aqlprofile/pm4/cmd_builder.h"
 #include "lib/aqlprofile/pm4/pmc_builder.h"
@@ -269,7 +270,9 @@ hsa_ven_amd_aqlprofile_start(hsa_ven_amd_aqlprofile_profile_t* profile,
             pm4_builder::PmcBuilder* pmc_builder = pm4_factory->GetPmcBuilder();
 
             // Generate read commands
-            auto data_size = pmc_builder->Read(&commands, countersVec, profile->output_buffer.ptr);
+            const auto read_status = aql_profile::build_pmc_read_commands(
+                *pmc_builder, commands, countersVec, profile->output_buffer);
+            if(read_status != HSA_STATUS_SUCCESS) return read_status;
             if(!aql_profile::is_read_api_enabled()) commands.Clear();
             cmd_buffer_mgr.SetRdSize(commands.Size());
 
@@ -289,12 +292,6 @@ hsa_ven_amd_aqlprofile_start(hsa_ven_amd_aqlprofile_profile_t* profile,
             if(!aql_profile::is_read_api_enabled())
                 pmc_builder->Read(&commands, countersVec, profile->output_buffer.ptr);
             pmc_builder->Stop(&commands, countersVec);
-
-            if(profile->output_buffer.size < data_size)
-            {
-                profile->output_buffer.size = data_size;
-                if(profile->output_buffer.ptr != nullptr) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-            }
         }
         else if(profile->type == HSA_VEN_AMD_AQLPROFILE_EVENT_TYPE_TRACE)
         {
@@ -676,6 +673,10 @@ hsa_ven_amd_aqlprofile_iterate_event_coord(hsa_agent_t                          
             EventDimension dim = attrib.get_dim(i);
             callback(i, dim.id, dim.extent, coord[i], dim.name.data(), userdata);
         }
+    } catch(std::exception& error)
+    {
+        ERR_LOGGING("{}", error.what());
+        return HSA_STATUS_ERROR;
     } catch(...)
     {
         return HSA_STATUS_ERROR;
@@ -989,27 +990,41 @@ hsa_ven_amd_aqlprofile_att_marker(hsa_ven_amd_aqlprofile_profile_t*           pr
         << "ATT Marker can be used only with HSA_VEN_AMD_AQLPROFILE_EVENT_TYPE_TRACE profiling "
            "type";
 
-    aql_profile::Pm4Factory*  pm4_factory  = aql_profile::Pm4Factory::Create(profile);
-    pm4_builder::SqttBuilder* sqtt_builder = pm4_factory->GetSqttBuilder();
-    pm4_builder::CmdBuilder*  cmd_writer   = pm4_factory->GetCmdBuilder();
-    pm4_builder::CmdBuffer    commands;
+    try
+    {
+        aql_profile::Pm4Factory*  pm4_factory  = aql_profile::Pm4Factory::Create(profile);
+        pm4_builder::SqttBuilder* sqtt_builder = pm4_factory->GetSqttBuilder();
+        pm4_builder::CmdBuilder*  cmd_writer   = pm4_factory->GetCmdBuilder();
+        pm4_builder::CmdBuffer    commands;
 
-    // Generate start commands
-    auto status = sqtt_builder->InsertCodeobjMarker(&commands, data, channel);
-    if(status != HSA_STATUS_SUCCESS) return status;
-    aql_profile::descriptor_t& cmdbuffer = profile->command_buffer;
+        // Generate start commands
+        auto status = sqtt_builder->InsertCodeobjMarker(&commands, data, channel);
+        if(status != HSA_STATUS_SUCCESS) return status;
+        aql_profile::descriptor_t& cmdbuffer = profile->command_buffer;
 
-    size_t cmd_size = cmdbuffer.size;
-    cmdbuffer.size  = commands.Size();
+        size_t cmd_size = cmdbuffer.size;
+        cmdbuffer.size  = commands.Size();
 
-    if(cmdbuffer.ptr == nullptr) return HSA_STATUS_SUCCESS;
-    if(cmd_size < commands.Size()) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+        if(cmdbuffer.ptr == nullptr) return HSA_STATUS_SUCCESS;
+        if(cmd_size < commands.Size()) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
-    // Populate stop aql packet
-    memcpy(cmdbuffer.ptr, commands.Data(), commands.Size());
-    aql_profile::PopulateAql(cmdbuffer.ptr, commands.Size(), cmd_writer, aql_marker_packet);
+        // Populate stop aql packet
+        memcpy(cmdbuffer.ptr, commands.Data(), commands.Size());
+        aql_profile::PopulateAql(cmdbuffer.ptr, commands.Size(), cmd_writer, aql_marker_packet);
 
-    return HSA_STATUS_SUCCESS;
+        return HSA_STATUS_SUCCESS;
+    } catch(hsa_status_t error)
+    {
+        ERR_LOGGING("hsa_status_t: {}", static_cast<int>(error));
+        return error;
+    } catch(const std::exception& e)
+    {
+        ERR_LOGGING("{}", e.what());
+        return HSA_STATUS_ERROR;
+    } catch(...)
+    {
+        return HSA_STATUS_ERROR;
+    }
 }
 
 }  // extern "C"

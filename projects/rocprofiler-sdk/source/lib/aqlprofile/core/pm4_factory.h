@@ -59,10 +59,33 @@ struct pm4_agent_info
 const AgentInfo*
 GetAgentInfo(aqlprofile_agent_handle_t agent_id);
 
-aqlprofile_agent_handle_t
-RegisterAgent(const aqlprofile_agent_info_v1_t* agent_info);
+/** Select exact PCI lookup for V1, or unique-topology recovery for V0 without PCI fields. */
+enum class pci_identity
+{
+    known,
+    unknown
+};
 
-aqlprofile_agent_handle_t
+/**
+ * Register a legacy agent and recover its physical CU bitmap when available.
+ * @param agent_info V1 topology and PCI identity.
+ * @param identity Use unknown for V0 inputs, which have no PCI identity. Ambiguous render nodes
+ *                 leave the bitmap unavailable instead of selecting the first matching board.
+ * @return Registered agent handle. Topology is checked when a factory is first requested.
+ * @note Bitmap lookup failures log a warning and retain count-derived WGP slots.
+ * @throws std::exception on allocation failure.
+ */
+[[nodiscard]] aqlprofile_agent_handle_t
+RegisterAgent(const aqlprofile_agent_info_v1_t* agent_info,
+              pci_identity                      identity = pci_identity::known);
+
+/**
+ * Register an agent with its supplied kernel CU bitmap.
+ * @param agent_info Topology, PCI identity and bitmap; gfx1250 retains its padded layout.
+ * @return Registered agent handle. Topology is checked when a factory is first requested.
+ * @throws std::exception on allocation failure.
+ */
+[[nodiscard]] aqlprofile_agent_handle_t
 RegisterAgent(const aqlprofile_agent_info_v2_t* agent_info);
 
 // GPU enumeration
@@ -253,7 +276,8 @@ public:
     // Return block id for a given block name string
     uint32_t FindBlock(const char* name) const { return block_map_.Find(name); }
 
-    /// Workaround for GFX11. PMC Builder overrides this.
+    /// Per-SA output/read stride, including harvested gfx11/12 slots and gfx1250 padding.
+    /// Pre-gfx11 returns one.
     virtual int GetNumWGPs() const
     {
         if(pmc_builder_) return pmc_builder_->GetNumWGPs();
@@ -264,12 +288,7 @@ public:
     virtual int GetAccumHiID() const { throw HSA_STATUS_ERROR_INVALID_ARGUMENT; };
     virtual int GetSQGAccumID() const { throw HSA_STATUS_ERROR_INVALID_ARGUMENT; };
 
-    // Return GPU id for a given gfxip string. Pure mapping function; the
-    // instance-side GetGpuId() above returns the cached value resolved by
-    // this lookup at factory-construction time. Exposed for callers that
-    // need chip-family dispatch before a Pm4Factory exists -- e.g.
-    // populate_cu_bitmap_from_drm() gating the GFX11+ DRM bitmap fetch in
-    // pm4_factory.cpp without re-implementing the gfxip -> gpu_id_t table.
+    // Pure gfxip -> gpu_id mapping.
     static gpu_id_t GetGpuId(std::string_view);
 
 protected:
@@ -310,14 +329,7 @@ private:
     {
         bool operator()(const AgentInfo& a, const AgentInfo& b) const
         {
-            // using name instead of gfxip due to backward compatibility with rocprofv2,
-            // as in newer api which rocprofv3 uses both name and gfxip strings are same for a
-            // agent.
-            int cmp = strcmp(a.name, b.name);
-            if(cmp < 0) return true;
-            if(cmp > 0) return false;
-            // If gfxip strings are equal, compare cu_num
-            return a.cu_num < b.cu_num;
+            return factory_key_less(a, b);
         }
     };
     typedef std::map<AgentInfo, Pm4Factory*, instances_fncomp_t> instances_t;
@@ -392,30 +404,38 @@ Pm4Factory::Create(const AgentInfo* agent_info, gpu_id_t gpu_id, bool concurrent
     // Create a factory implementation for the GPU id
     if(ret.second)
     {
-        switch(gpu_id)
+        try
         {
-            // Create Gfx9 generic factory
-            case GFX9_GPU_ID: it->second = Gfx9Create(agent_info); break;
-            // Create Gfx10 generic factory
-            case GFX10_GPU_ID: it->second = Gfx10Create(agent_info); break;
-            // Create Gfx11 generic factory
-            case GFX11_GPU_ID: it->second = Gfx11Create(agent_info); break;
-            // Create Gfx11.5 factory
-            case GFX115X_GPU_ID: it->second = Gfx115xCreate(agent_info); break;
-            // Create Gfx11.7 factory
-            case GFX117X_GPU_ID: it->second = Gfx117xCreate(agent_info); break;
-            case GFX12_GPU_ID: it->second = Gfx12Create(agent_info); break;
-            // Create MI100 generic factory
-            case MI100_GPU_ID: it->second = Mi100Create(agent_info); break;
-            case MI200_GPU_ID: it->second = Mi200Create(agent_info); break;
-            case MI300_GPU_ID: it->second = Mi300Create(agent_info); break;
-            case MI350_GPU_ID: it->second = Mi350Create(agent_info); break;
-            case MI450_GPU_ID: it->second = Mi450Create(agent_info); break;
-            default: throw aql_profile_exc_val<gpu_id_t>("GPU id error", gpu_id);
+            switch(gpu_id)
+            {
+                // Create Gfx9 generic factory
+                case GFX9_GPU_ID: it->second = Gfx9Create(agent_info); break;
+                // Create Gfx10 generic factory
+                case GFX10_GPU_ID: it->second = Gfx10Create(agent_info); break;
+                // Create Gfx11 generic factory
+                case GFX11_GPU_ID: it->second = Gfx11Create(agent_info); break;
+                // Create Gfx11.5 factory
+                case GFX115X_GPU_ID: it->second = Gfx115xCreate(agent_info); break;
+                // Create Gfx11.7 factory
+                case GFX117X_GPU_ID: it->second = Gfx117xCreate(agent_info); break;
+                case GFX12_GPU_ID: it->second = Gfx12Create(agent_info); break;
+                // Create MI100 generic factory
+                case MI100_GPU_ID: it->second = Mi100Create(agent_info); break;
+                case MI200_GPU_ID: it->second = Mi200Create(agent_info); break;
+                case MI300_GPU_ID: it->second = Mi300Create(agent_info); break;
+                case MI350_GPU_ID: it->second = Mi350Create(agent_info); break;
+                case MI450_GPU_ID: it->second = Mi450Create(agent_info); break;
+                default: throw aql_profile_exc_val<gpu_id_t>("GPU id error", gpu_id);
+            }
+            if(it->second == nullptr) throw aql_profile_exc_msg("PM4 factory Create() failed");
+        } catch(...)
+        {
+            // A retry must not reuse a failed construction's null placeholder.
+            instances_->erase(it);
+            throw;
         }
     }
 
-    if(it->second == nullptr) throw aql_profile_exc_msg("Pm4Factory::Create() failed");
     it->second->gpu_id_ = gpu_id;
     it->second->InitSpmSqPolicy();
 
@@ -426,7 +446,7 @@ Pm4Factory::Create(const AgentInfo* agent_info, gpu_id_t gpu_id, bool concurrent
 inline Pm4Factory*
 Pm4Factory::Create(const hsa_agent_t agent, bool concurrent)
 {
-    // Note: locking is handled by Create(const AgentInfo*, gpu_id_t, bool) below, which is
+    // Note: locking is handled by Create(const AgentInfo*, gpu_id_t, bool) above, which is
     // the single chokepoint that mutates the shared instance map.
     const AgentInfo* agent_info = HsaRsrcFactory::Instance().GetAgentInfo(agent);
     // Get GPU id for a given agent

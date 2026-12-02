@@ -29,77 +29,56 @@
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <cstring>
+#include <filesystem>
 #include <libdrm/amdgpu_drm.h>
+
+#include "lib/aqlprofile/core/drm_cu_bitmap.hpp"
+#include "lib/aqlprofile/core/logger.hpp"
 
 namespace aql_profile
 {
 namespace
 {
-// DRM fallback: query physical CU topology from the kernel driver when the
-// caller uses V0/V1 registration (which lacks cu_bitmap). The preferred path
-// is V2 registration with cu_bitmap supplied by the caller (see
-// rocprofiler-sdk/agent.cpp::try_register_agent_v2), which bypasses this
-// fallback entirely.
-//
-// The cu_bitmap is only consumed by the SQ-counter WGP iteration path in
-// pm4/pmc_builder.h (bIsWGPcounter11), which only runs on GFX11+. On GFX9
-// (MI100/200/300) and GFX10 the bitmap is unused, so the 64-entry DRM scan
-// here would be pure overhead serializing on the kernel DRM mutex under
-// parallel ctest -- skip it. GetGpuId() is the same chip-family resolver
-// used elsewhere in aqlprofile (>= GFX10_GPU_ID for sa_number selection,
-// >= GFX12_GPU_ID for trace status2, etc.); the gpu_id_t enum is ordered
-// so >= GFX11_GPU_ID covers GFX11 / GFX115X / GFX117X / GFX12 / MI450 and excludes
-// the GFX9 family (which sits at enum values 1..5) and GFX10 (=6).
-//
-// Heuristic match: we iterate render nodes /dev/dri/renderD128..renderD191
-// and pick the first one whose (cu_active_number, num_shader_engines,
-// num_shader_arrays_per_engine) matches this AgentInfo. That is unambiguous
-// on single-GPU systems and on multi-GPU systems with distinct SKUs. It is
-// AMBIGUOUS on the pathological multi-GPU case of two identical SKUs whose
-// only difference is the per-die harvest mask -- there the first matching
-// render node wins, and one agent may receive the other GPU's bitmap. The
-// worst-case effect is incorrect harvest-aware WGP iteration on one agent;
-// there is no memory-safety impact. Prefer V2 registration end-to-end to
-// avoid this entirely.
-void
-populate_cu_bitmap_from_drm(AgentInfo& agent_info)
+struct render_descriptor
 {
-    if(Pm4Factory::GetGpuId(agent_info.name) < GFX11_GPU_ID) return;
-
-    for(int minor = 128; minor < 192; ++minor)
+    int fd;
+    ~render_descriptor()
     {
-        char path[64];
-        snprintf(path, sizeof(path), "/dev/dri/renderD%d", minor);
-        int fd = open(path, O_RDWR | O_CLOEXEC);
-        if(fd < 0) continue;
-
-        struct drm_amdgpu_info_device dev_info = {};
-        struct drm_amdgpu_info        request  = {};
-        request.return_pointer                 = reinterpret_cast<uintptr_t>(&dev_info);
-        request.return_size                    = sizeof(dev_info);
-        request.query                          = AMDGPU_INFO_DEV_INFO;
-
-        int ret = ioctl(fd, DRM_IOCTL_AMDGPU_INFO, &request);
-        close(fd);
-        if(ret != 0) continue;
-
-        // Match DRM device to agent by active CU count and SE/SA topology
-        if(dev_info.cu_active_number == agent_info.cu_num &&
-           dev_info.num_shader_engines == agent_info.se_num &&
-           dev_info.num_shader_arrays_per_engine == agent_info.shader_arrays_per_se)
-        {
-            // Size from the (smaller, fixed) kernel uAPI side so this cannot
-            // over-read dev_info if the internal cu_bitmap layout ever grows.
-            static_assert(sizeof(agent_info.cu_bitmap.bits) >= sizeof(dev_info.cu_bitmap),
-                          "drm_amdgpu_info_device.cu_bitmap larger than "
-                          "aqlprofile_cu_bitmap_t::bits; bump "
-                          "AQLPROFILE_DRM_CU_BITMAP_NUM_SE / "
-                          "AQLPROFILE_DRM_CU_BITMAP_NUM_SA_PER_SE in aql_profile_v2.h to "
-                          "match the kernel uAPI and bump the V2 ABI version");
-            memcpy(agent_info.cu_bitmap.bits, dev_info.cu_bitmap, sizeof(dev_info.cu_bitmap));
-            return;
-        }
+        if(fd >= 0) close(fd);
     }
+    render_descriptor(const render_descriptor&) = delete;
+    render_descriptor& operator=(const render_descriptor&) = delete;
+    render_descriptor(render_descriptor&&)                 = delete;
+    render_descriptor& operator=(render_descriptor&&) = delete;
+    explicit render_descriptor(int value)
+    : fd(value)
+    {}
+};
+
+render_query_result<drm_amdgpu_info_device>
+query_render_device(const std::filesystem::path& path)
+{
+    auto descriptor = render_descriptor{open(path.c_str(), O_RDWR | O_CLOEXEC)};
+    if(descriptor.fd < 0) return {};
+    return query_render_device_info(
+        descriptor.fd,
+        [](int fd, unsigned long request, void* argument) { return ioctl(fd, request, argument); });
+}
+
+void
+populate_cu_bitmap_from_drm(AgentInfo& agent_info, pci_identity identity)
+{
+    const auto family = Pm4Factory::GetGpuId(agent_info.name);
+    if(populate_legacy_cu_bitmap(
+           agent_info, family, identity, "/sys/bus/pci/devices", "/dev/dri", query_render_device))
+        return;
+    if(identity == pci_identity::unknown)
+        AQL_WARNING << "CU bitmap unavailable or ambiguous without PCI identity; "
+                       "using count-derived WGP slots";
+    else
+        AQL_WARNING << "CU bitmap unavailable for PCI "
+                    << pci_address_string(agent_info.domain, agent_info.bdf_id)
+                    << "; using count-derived WGP slots";
 }
 
 struct locked_agent_cache
@@ -148,13 +127,10 @@ populate_agent_name(AgentInfo& info, const char* agent_gfxip)
 static void
 populate_arch_specific_info(AgentInfo& info)
 {
-    // TODO: Temporary patch for gfx1250's asymmetric CU design, will remove
-    //       after CU mask support is added to agent_info
-    // TODO: gfx1250 defines 1WGP = 1CU, different from other RDNA products.
-    //       Patch it to be WGP = 2CU to reuse profiler logic
+    // Pad gfx1250 to nine WGP slots per SA, using two CUs per slot for the profiler layout.
     if(!strncmp(info.name, "gfx1250", 7))
     {
-        info.cu_num      = info.se_num * info.shader_arrays_per_se * 9 * 2;
+        info.cu_num      = info.se_num * info.shader_arrays_per_se * GFX1250_WGP_SLOTS_PER_SA * 2;
         info.xcc_per_aid = 4;
     }
     else if(!strncmp(info.name, "gfx94", 5) || !strncmp(info.name, "gfx95", 5))
@@ -168,10 +144,10 @@ populate_arch_specific_info(AgentInfo& info)
 }
 
 aqlprofile_agent_handle_t
-RegisterAgent(const aqlprofile_agent_info_v1_t* agent_info)
+RegisterAgent(const aqlprofile_agent_info_v1_t* agent_info, pci_identity identity)
 {
     aqlprofile_agent_handle_t agent_id;
-    AgentInfo                 int_agent_info;
+    AgentInfo                 int_agent_info{};
     int_agent_info.cu_num               = agent_info->cu_num;
     int_agent_info.se_num               = agent_info->se_num;
     int_agent_info.xcc_num              = agent_info->xcc_num;
@@ -181,7 +157,7 @@ RegisterAgent(const aqlprofile_agent_info_v1_t* agent_info)
     populate_agent_name(int_agent_info, agent_info->agent_gfxip);
     populate_arch_specific_info(int_agent_info);
 
-    populate_cu_bitmap_from_drm(int_agent_info);
+    populate_cu_bitmap_from_drm(int_agent_info, identity);
     get_cache().add(agent_id.handle, int_agent_info);
     return agent_id;
 }
@@ -190,7 +166,7 @@ aqlprofile_agent_handle_t
 RegisterAgent(const aqlprofile_agent_info_v2_t* agent_info)
 {
     aqlprofile_agent_handle_t agent_id;
-    AgentInfo                 int_agent_info;
+    AgentInfo                 int_agent_info{};
     int_agent_info.cu_num               = agent_info->cu_num;
     int_agent_info.se_num               = agent_info->se_num;
     int_agent_info.xcc_num              = agent_info->xcc_num;
