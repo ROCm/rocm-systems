@@ -1505,9 +1505,7 @@
       "timeout": 300,
       "env_variables": {
         "UT_MIN_GPUS": "8",
-        "UT_MAX_GPUS": "8",
-        "NCCL_ALGO": "Ring",
-        "NCCL_PROTO": "Simple"
+        "UT_MAX_GPUS": "8"
       },
       "tests": [
         {

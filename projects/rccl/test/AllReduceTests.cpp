@@ -501,8 +501,7 @@ namespace RcclUnitTesting
   {
       ScopedEnv algo("NCCL_ALGO", "Ring");
       ScopedEnv proto("NCCL_PROTO", "Simple");
-      RunBiasTest(ncclInt8, ncclSum, BiasTestConstants::SIMPLE_TAIL_ELEM_COUNTS,
-                  BiasTestConstants::BIAS_CONSTANT_ONE);
+      RunBiasTest(ncclInt8, ncclSum, BiasTestConstants::SIMPLE_TAIL_ELEM_COUNTS);
   }
 
   TEST(AllReduce, BiasSimpleTail_Float64)
