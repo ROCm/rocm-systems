@@ -2125,6 +2125,16 @@ target_link_libraries(
 rj_configure_target(waitcheck_target_test WARNINGS)
 rj_add_gtest_tests(waitcheck_target_test)
 
+# log_test.cpp pins its own RJ_LOG_GROUPS, so util::Logger must not share a
+# binary with code built under the configured mask.
+add_executable(rj_log_test log_test.cpp)
+target_link_libraries(
+    rj_log_test
+    PRIVATE util Threads::Threads GTest::gmock GTest::gtest_main
+)
+rj_configure_target(rj_log_test WARNINGS)
+rj_add_gtest_tests(rj_log_test)
+
 add_executable(waitcheck_stream_test analysis/waitcheck_stream_test.cpp)
 target_link_libraries(
     waitcheck_stream_test
