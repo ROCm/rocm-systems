@@ -548,6 +548,44 @@ TEST_F(Gfx950RegisterCapacityTest, LoadAdvancesVmcnt) {
   EXPECT_FALSE(vgpr_read(0));
 }
 
+TEST(RegisterHazardPluginTest, Gfx950GlobalLoadCountsTowardDirectToLdsPartialWait) {
+  for (uint16_t vmcnt : {1, 2}) {
+    SCOPED_TRACE(vmcnt);
+    Program program;
+    program.setup();
+    // Lane 2 writes byte 8 when M0 is zero. A younger global load takes the next VMCNT slot.
+    program.emit(cdna4::build_sop1(cdna4::kSMovB32Sop1, {.ssrc0 = 128, .sdst = kLegacyM0Selector}));
+    const uint64_t producer = program.emit(
+        cdna4::build_flat(cdna4::kGlobalLoadLdsDwordFlat, {.seg = 2, .addr = 0, .saddr = 0x7f}));
+    program.global_load();
+    program.emit(
+        cdna4::build_sopp(cdna4::kSWaitcntSopp, {.simm16 = static_cast<uint16_t>(0x0f70 | vmcnt)}));
+    // v1 is the zero high word of the global address in v[0:1].
+    const uint64_t consumer =
+        program.emit(cdna4::build_ds(cdna4::kDsReadB32Ds, {.offset0 = 8, .addr = 1, .vdst = 8}));
+    program.end();
+
+    DiagnosticHarness harness;
+    ASSERT_NO_FATAL_FAILURE(harness.initialize("cdna4"));
+    ASSERT_NO_FATAL_FAILURE(harness.run(program.words, 64, 64, /*lds_bytes=*/256));
+    const auto output = reports(harness.sink->str());
+    ASSERT_EQ(output.size(), vmcnt == 1 ? 0u : 1u) << harness.sink->str();
+    if (vmcnt == 2) {
+      const auto &report = output.front();
+      EXPECT_EQ(report.fields.at("type"), "LDS");
+      EXPECT_EQ(report.fields.at("access"), "read");
+      EXPECT_EQ(report.fields.at("reg"), "8");
+      EXPECT_EQ(report.fields.at("lane"), "2");
+      EXPECT_NE(report.trace.find(std::format("Current access: read at PC {:#x}.", consumer)),
+                std::string::npos)
+          << report.trace;
+      EXPECT_NE(report.trace.find(std::format("Conflict: load into LDS at PC {:#x},", producer)),
+                std::string::npos)
+          << report.trace;
+    }
+  }
+}
+
 TEST(RegisterHazardPluginTest, IssuerReportsExactFieldsAndWaitControls) {
   enum class Producer { Global, Lds, Sgpr, Ttmp };
   for (const auto producer : {Producer::Global, Producer::Lds, Producer::Sgpr, Producer::Ttmp})
