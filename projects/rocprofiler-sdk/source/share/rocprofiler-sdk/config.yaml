@@ -2,9 +2,11 @@ rocprofiler-sdk:
   counters-schema-version: 1
   counters:
     - name: ALUStalledByLDS
-      description: 'The percentage of GPUTime ALU units are stalled by the LDS input queue being full
-        or the output queue being not ready. If there are LDS bank conflicts, reduce them. Otherwise,
-        try reducing the number of LDS accesses if possible. Value range: 0% (optimal) to 100% (bad).'
+      description: 'gfx1100: mean wave LDS issue-wait percent over the recorded GUI-active interval, using
+        full-cycle SQ/29. Other architectures: The percentage of GPUTime ALU units are stalled by the LDS
+        input queue being full or the output queue being not ready. If there are LDS bank conflicts, reduce
+        them. Otherwise, try reducing the number of LDS accesses if possible. Value range: 0% (optimal)
+        to 100% (bad).'
       properties: []
       definitions:
         - architectures:
@@ -14,7 +16,6 @@ rocprofiler-sdk:
             - gfx1031
             - gfx1032
             - gfx11
-            - gfx1100
             - gfx1101
             - gfx1102
             - gfx1103
@@ -30,6 +31,9 @@ rocprofiler-sdk:
             - gfx1171
           expression:
             400*reduce(SQ_WAIT_INST_LDS,sum)/reduce(SQ_WAVES,sum)/reduce(GRBM_GUI_ACTIVE,max)
+        - architectures:
+            - gfx1100
+          expression: 100*reduce(SQ_WAIT_INST_LDS,sum)/reduce(SQ_WAVES,sum)/reduce(GRBM_GUI_ACTIVE,max)
     - name: AggSysCycles
       description: 'Unit: cycles'
       properties: []
@@ -6841,8 +6845,9 @@ rocprofiler-sdk:
           block: SQ
           event: 34
     - name: SQ_WAIT_INST_LDS
-      description: Number of wave-cycles spent waiting for LDS instruction issue. In units of 4
-        cycles. (per-simd, nondeterministic)
+      description: 'gfx1100: wave LDS issue-wait in full cycles (SQ/29), not complete LDS access latency.
+        Other architectures: Number of wave-cycles spent waiting for LDS instruction issue. In units of
+        4 cycles. (per-simd, nondeterministic)'
       properties: []
       definitions:
         - architectures:
@@ -7674,8 +7679,9 @@ rocprofiler-sdk:
           block: SQ
           event: 12
     - name: SQ_INST_CYCLES_VALU
-      description: Number of cycles needed to execute VALU operations (SIMD cycles), where there is
-        overlapping V_OP32_1 and V_OP32_T instruction, count them separately.
+      description: 'gfx1100: SIMD execution-cycle demand (SQ/103); a VOPD pair is one paired issue, not
+        a FLOP count or busy-time union. Other architectures: Number of cycles needed to execute VALU operations
+        (SIMD cycles), where there is overlapping V_OP32_1 and V_OP32_T instruction, count them separately.'
       properties: []
       definitions:
         - architectures:
@@ -13506,8 +13512,9 @@ rocprofiler-sdk:
             - gfx90a
           expression: 100*reduce(GRBM_TC_BUSY,max)/reduce(GRBM_GUI_ACTIVE,max)
     - name: VALUBusy
-      description: 'The percentage of GPUTime vector ALU instructions are processed. Value range: 0% (bad)
-        to 100% (optimal).'
+      description: 'gfx1100: SIMD execution-cycle demand density over the recorded GUI-active interval,
+        not elapsed ALU busy time or FLOP utilization. Other architectures: The percentage of GPUTime vector
+        ALU instructions are processed. Value range: 0% (bad) to 100% (optimal).'
       properties: []
       definitions:
         - architectures:
@@ -13523,13 +13530,15 @@ rocprofiler-sdk:
           expression: 100*reduce(SQ_ACTIVE_INST_VALU,sum)/CU_NUM/reduce(GRBM_GUI_ACTIVE,max)
         - architectures:
             - gfx11
-            - gfx1100
             - gfx1101
             - gfx1102
             - gfx12
             - gfx1200
             - gfx1201
           expression: 100*reduce(SQ_INST_CYCLES_VALU,sum)/(SIMD_NUM/4)/reduce(GRBM_GUI_ACTIVE,max)
+        - architectures:
+            - gfx1100
+          expression: 100*reduce(SQ_INST_CYCLES_VALU,sum)/SIMD_NUM/reduce(GRBM_GUI_ACTIVE,max)
     - name: VALUInsts
       description: The average number of vector ALU instructions executed per work-item (affected by
         flow control).
@@ -13647,7 +13656,8 @@ rocprofiler-sdk:
             - gfx90a
           expression: (SQ_INSTS_VALU_INT32+SQ_INSTS_VALU_INT64)*64
     - name: ValuPipeIssueUtil
-      description: 'Unit: percent'
+      description: 'gfx1100: compatibility alias of VALUBusy execution-cycle demand density; normalize full-cycle
+        SQ/103 by the full SIMD count. Other architectures: Unit: percent'
       properties: []
       definitions:
         - architectures:
@@ -13660,13 +13670,15 @@ rocprofiler-sdk:
           expression: 100*reduce(SQ_ACTIVE_INST_VALU,sum)/(reduce(GRBM_GUI_ACTIVE,max)*CU_NUM)
         - architectures:
             - gfx11
-            - gfx1100
             - gfx1101
             - gfx1102
             - gfx12
             - gfx1200
             - gfx1201
           expression: 100*reduce(SQ_INST_CYCLES_VALU,sum)/(reduce(GRBM_GUI_ACTIVE,max)*(SIMD_NUM/4))
+        - architectures:
+            - gfx1100
+          expression: 100*reduce(SQ_INST_CYCLES_VALU,sum)/SIMD_NUM/reduce(GRBM_GUI_ACTIVE,max)
     - name: VmemLatency
       description: 'Unit: cycles'
       properties: []

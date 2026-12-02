@@ -1,0 +1,4 @@
+data/native/** -text
+results/*.log -text
+*.py text eol=lf
+Dockerfile text eol=lf
