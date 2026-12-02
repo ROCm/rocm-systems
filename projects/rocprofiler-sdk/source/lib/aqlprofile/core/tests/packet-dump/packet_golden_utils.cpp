@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -16,6 +17,7 @@
 #include <new>
 #include <optional>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -840,9 +842,35 @@ packet_agent_info(const std::string& gfx)
     return agent_info;
 }
 
+namespace
+{
+// aqlprofile reads these for SQ counters on gfx11 and later, ignoring empty values and treating a
+// leading '0' as off. gfx12 turns both off by default to work around a hardware issue; gfx11
+// leaves them on.
+void
+warn_on_spm_sq_overrides(const std::string& gfx)
+{
+    const bool is_gfx12 = gfx.rfind("gfx12", 0) == 0;
+    if(!is_gfx12 && gfx.rfind("gfx11", 0) != 0) return;
+
+    const bool                   default_on = !is_gfx12;
+    static std::set<std::string> warned{};
+    for(const char* name : {"AQLPROFILE_SPM_ENABLE_SQ_32BIT", "AQLPROFILE_SPM_ENABLE_SQ_EVEN_LANE"})
+    {
+        const char* value = std::getenv(name);
+        if(value == nullptr || *value == '\0' || (*value != '0') == default_on) continue;
+        if(!warned.insert(gfx + ' ' + name).second) continue;
+        std::cerr << "warning: " << name << '=' << value << " overrides the " << gfx << " default ("
+                  << (default_on ? "on" : "off")
+                  << "); its SPM packet dumps reflect the override\n";
+    }
+}
+}  // namespace
+
 aqlprofile_agent_handle_t
 register_packet_agent(const std::string& gfx)
 {
+    warn_on_spm_sq_overrides(gfx);
     const auto                agent_info = packet_agent_info(gfx);
     aqlprofile_agent_handle_t agent{};
     const hsa_status_t        status =
