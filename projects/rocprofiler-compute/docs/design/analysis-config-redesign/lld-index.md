@@ -99,7 +99,7 @@ flowchart LR
     BD["build_dfs()<br/>(parser.py, unchanged)"]
     AC["ArchConfig"]
     EM["eval_metric()<br/>(unchanged)"]
-    SA["show_all()<br/>(unchanged)"]
+    SA["show_all()<br/>(tty.py)"]
 
     L2 --> LML
     L3 --> LV
@@ -111,9 +111,9 @@ flowchart LR
     EM --> SA
 ```
 
-Everything below `OrderedDict[int, dict]` is unchanged. `build_dfs()`, `eval_metric()`,
-and `show_all()` require zero modifications during the entire migration. The interface
-contract is the `OrderedDict[int, dict]` shape that `build_dfs()` expects.
+The interface contract is the `OrderedDict[int, dict]` shape that `build_dfs()` expects.
+`build_dfs()`, `eval_metric()` and `show_all()` keep that structure; `show_all()` changes
+only to scale the library's GB/s rows, where the panel files showed Bytes/s.
 
 ### Profile mode
 
