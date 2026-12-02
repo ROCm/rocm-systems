@@ -141,6 +141,7 @@ static inline DpxLaunchGeom ddaBroadcastFabricLL128DpxGeom(ncclComm* comm, size_
   const unsigned threads = envSet ? ddaLL128BcThreads()
                          : (archThreads > 0 ? archThreads : kDdaLL128BcDefaultThreads);
   const int nwarps   = (int)(threads / (unsigned)kDdaLL128Warp);
+  const int nNonRoot = comm->nRanks - 2;
   const int budget   = (int)ncclBroadcastDdaBlockBudget(comm);
 
   int wpp = (int)rcclParamDdaDpxWarpsPerPeer();
@@ -150,8 +151,7 @@ static inline DpxLaunchGeom ddaBroadcastFabricLL128DpxGeom(ncclComm* comm, size_
   if (pct < 1) pct = 1;
   if (pct > 99) pct = 99;
 
-  // v2: root SU peers = same-parity non-roots (N/2-1 for even root)
-  const int nSameParityPeers = comm->nRanks / 2 - 1;
+  const int nSameParityPeers = (nNonRoot + 1) / 2;
 
   DpxWsGeom ws = ddaDpxWsGeom(nwarps, wpp, pct, nSameParityPeers, budget);
   dim3 grid((unsigned)ws.gridWidth, (unsigned)ws.bpp);
