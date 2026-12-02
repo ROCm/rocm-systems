@@ -403,7 +403,9 @@ following lifecycle:
    store still conflicts with a later, overlapping transfer in the other
    direction from the same wave (see Tensor DMA races above). An active async
    store's LDS source likewise conflicts with any later, overlapping LDS write
-   from the same wave (see Async copy races above).
+   from the same wave (see Async copy races above). With `lds_waw` enabled,
+   the detector also reports two tensor loads or two async loads from the same
+   wave that write overlapping LDS bytes while the first load is pending.
 1. **WAVE_COMPLETE** — waits have satisfied every counter obligation for the
    event. This means the event is no longer in flight from the perspective of
    the wave that issued the operation, but is still in flight from the

@@ -896,6 +896,18 @@ TEST_F(TensorDmaRaceTest, EveryRangeOfATransferIsTracked) {
   EXPECT_TRUE(ds_read(1, 16));
 }
 
+TEST_F(TensorDmaRaceTest, SameWaveTensorLoadsReportWawAtTheSecondOverlappingWrite) {
+  ASSERT_FALSE(tensor_load(0, {{.address = 0, .bytes = 16}}));
+  wait_tensorcnt(0, 0);
+  ASSERT_FALSE(tensor_load(0, {{.address = 0, .bytes = 16}}));
+
+  const size_t previous = sink->str().size();
+  ASSERT_TRUE(tensor_load(0, {{.address = 4, .bytes = 8}}));
+  const std::string report = sink->str().substr(previous);
+  EXPECT_NE(report.find("type=LDS access=write reg=4"), std::string::npos) << report;
+  EXPECT_NE(report.find("write-after-write (WAW)"), std::string::npos) << report;
+}
+
 TEST_F(TensorDmaRaceTest, SameWaveLoadOverwritingAPendingStoreSourceRaces) {
   // Transfers from one wave complete in order; the detector conservatively
   // treats their LDS accesses as unordered.
