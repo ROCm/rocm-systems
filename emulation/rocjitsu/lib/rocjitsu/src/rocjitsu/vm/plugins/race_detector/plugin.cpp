@@ -683,16 +683,28 @@ util::Result RaceDetectorPlugin::initialize(const char *config_json,
     return diagnostic.emit() << "Race plugin configuration must be an object";
   }
   const flexbuffers::Reference context = root.AsMap()["trace_context"];
-  if (context.IsNull()) {
-    return util::Result::success();
+  if (!context.IsNull()) {
+    if (!context.IsIntOrUint() || (context.IsInt() && context.AsInt64() < 2) ||
+        context.AsUInt64() < 2 || context.AsUInt64() > kTraceHistorySize) {
+      initialization_failed_ = true;
+      return diagnostic.emit() << "Race plugin 'trace_context' must be an integer between 2 and "
+                               << kTraceHistorySize;
+    }
+    trace_context_ = static_cast<size_t>(context.AsUInt64());
   }
-  if (!context.IsIntOrUint() || (context.IsInt() && context.AsInt64() < 2) ||
-      context.AsUInt64() < 2 || context.AsUInt64() > kTraceHistorySize) {
-    initialization_failed_ = true;
-    return diagnostic.emit() << "Race plugin 'trace_context' must be an integer between 2 and "
-                             << kTraceHistorySize;
+  const flexbuffers::Reference deduplicate = root.AsMap()["deduplicate"];
+  if (!deduplicate.IsNull()) {
+    const std::string mode = deduplicate.IsString() ? deduplicate.AsString().str() : std::string();
+    if (mode == "access_or_conflict") {
+      deduplication_ = Deduplication::AccessOrConflict;
+    } else if (mode == "access") {
+      deduplication_ = Deduplication::Access;
+    } else {
+      initialization_failed_ = true;
+      return diagnostic.emit()
+             << "Race plugin 'deduplicate' must be \"access_or_conflict\" or \"access\"";
+    }
   }
-  trace_context_ = static_cast<size_t>(context.AsUInt64());
   return util::Result::success();
 }
 
@@ -804,12 +816,16 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
 
     {
       std::lock_guard<std::mutex> lock(report_mutex_);
-      bool is_new = !observed_races_.count({dispatch_id, pc}) &&
-                    !observed_races_.count({dispatch_id, conflict.instruction.pc()});
+      const bool by_conflict = deduplication_ == Deduplication::AccessOrConflict;
+      bool is_new =
+          !observed_races_.count({dispatch_id, pc}) &&
+          !(by_conflict && observed_races_.count({dispatch_id, conflict.instruction.pc()}));
       observed_races_.emplace(dispatch_id, pc);
       if (is_new) {
         ++reports_emitted_;
-        observed_races_.emplace(dispatch_id, conflict.instruction.pc());
+        if (by_conflict) {
+          observed_races_.emplace(dispatch_id, conflict.instruction.pc());
+        }
         const char *space = v.space == RaceViolation::Space::VGPR   ? "VGPR"
                             : v.space == RaceViolation::Space::SGPR ? "SGPR"
                             : v.space == RaceViolation::Space::EXEC ? "EXEC"

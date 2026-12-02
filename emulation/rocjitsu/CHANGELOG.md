@@ -6,6 +6,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- Race detector plugin option `deduplicate`. `"access"` reports every racing
+  instruction once per dispatch, including accesses whose conflicting
+  instruction was already reported, such as an overwrite of a pending load's
+  destination after a read of it. The default `"access_or_conflict"` keeps the
+  existing deduplication.
+
 ### Changed
 - Restoring an active CDNA1–5, RDNA3, RDNA3.5 or RDNA4 wave now requires its
   saved LDS window and the compute unit's LDS contents. Older checkpoints

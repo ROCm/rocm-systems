@@ -157,7 +157,8 @@ class RaceDetectorPlugin : public ExecutionPlugin,
 public:
   RaceDetectorPlugin();
   /// @param config_json Plugin JSON with an optional integer trace_context in
-  ///        [2, kTraceHistorySize]. Null or empty uses the default context.
+  ///        [2, kTraceHistorySize] and an optional deduplicate string,
+  ///        "access_or_conflict" (default) or "access". Null or empty uses the defaults.
   /// Returns failure with a diagnostic for malformed configuration.
   util::Result initialize(const char *config_json, util::DiagnosticEmitter diagnostic = {});
   ~RaceDetectorPlugin() override;
@@ -227,7 +228,16 @@ public:
   std::string getSummary() const;
 
 private:
+  /// Which reported PCs suppress a later observation in the same dispatch.
+  enum class Deduplication {
+    /// The access PC or the conflicting instruction's PC of an earlier report.
+    AccessOrConflict,
+    /// Only the access PC of an earlier report.
+    Access,
+  };
+
   size_t trace_context_ = kDefaultTraceContext;
+  Deduplication deduplication_ = Deduplication::AccessOrConflict;
   bool initialization_failed_ = false;
 
   struct KernelNames {

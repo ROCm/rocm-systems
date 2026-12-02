@@ -252,6 +252,27 @@ TEST(RaceReportConfigTest, ValidatesTraceContextAtInitialization) {
   }
 }
 
+TEST(RaceReportConfigTest, ValidatesDeduplicateAtInitialization) {
+  for (const char *config :
+       {R"({"deduplicate":"access_or_conflict"})", R"({"deduplicate":"access"})",
+        R"({"trace_context":2,"deduplicate":"access"})"}) {
+    SCOPED_TRACE(config);
+    RaceDetectorPlugin plugin;
+    EXPECT_TRUE(plugin.initialize(config).succeeded());
+  }
+  for (const char *config :
+       {R"({"deduplicate":""})", R"({"deduplicate":"conflict"})", R"({"deduplicate":"ACCESS"})",
+        R"({"deduplicate":true})", R"({"deduplicate":1})", R"({"deduplicate":["access"]})",
+        R"({"trace_context":2,"deduplicate":"none"})"}) {
+    SCOPED_TRACE(config);
+    RaceDetectorPlugin plugin;
+    util::StringDiagnostic diagnostic;
+    EXPECT_TRUE(plugin.initialize(config, diagnostic.emitter()).failed());
+    EXPECT_NE(diagnostic.message().find("'deduplicate' must be"), std::string::npos)
+        << diagnostic.message();
+  }
+}
+
 TEST(RaceReportConfigTest, FactoryRejectsInvalidConfiguration) {
   struct RejectionCase {
     const char *config;
@@ -261,7 +282,8 @@ TEST(RaceReportConfigTest, FactoryRejectsInvalidConfiguration) {
       {"{", "configuration is not valid JSON"},
       {"[]", "configuration must be an object"},
       {R"({"trace_context":1})", "'trace_context' must be an integer between 2 and 256"},
-      {R"({"trace_context":257})", "'trace_context' must be an integer between 2 and 256"}};
+      {R"({"trace_context":257})", "'trace_context' must be an integer between 2 and 256"},
+      {R"({"deduplicate":"none"})", "'deduplicate' must be \"access_or_conflict\" or \"access\""}};
   for (const RejectionCase &test : cases) {
     SCOPED_TRACE(test.config);
     testing::internal::CaptureStderr();

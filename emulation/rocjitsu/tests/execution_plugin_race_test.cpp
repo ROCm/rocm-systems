@@ -14401,6 +14401,59 @@ TEST(RaceDetectorPluginOutputTest, CountsReportsInsteadOfTheirTwoPcsAndCountsSup
   EXPECT_EQ(report.find("END_RACE\n", first + 1), std::string::npos);
 }
 
+// An overwrite of a pending load's destination after the load already raced with a read must
+// still be reported when deduplication is by access PC only.
+TEST(RaceDetectorPluginOutputTest, AccessDeduplicationReportsEachAccessOfOneProducer) {
+  PluginFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize(1));
+  PluginSinkConfig sink_config;
+  StringSink &sink = sink_config.emplace<StringSink>();
+  f.plugin_group_ = std::make_shared<ExecutionPluginGroup>(std::move(sink_config));
+  auto plugin = std::make_unique<RaceDetectorPlugin>();
+  ASSERT_TRUE(plugin->initialize(R"({"deduplicate":"access"})").succeeded());
+  RaceDetectorPlugin *reporter = plugin.get();
+  ASSERT_TRUE(f.plugin_group_->add(std::move(plugin)));
+  f.soc->set_plugin_group(f.plugin_group_);
+  f.plugin_group_->onInit();
+  Wavefront *wave = f.cu()->dispatch_wf(0, 0x200, 104, 256);
+  ASSERT_NE(wave, nullptr);
+  wave->set_exec(1);
+  std::array waves{wave};
+  f.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 256, 104, waves);
+  auto *state = static_cast<RaceWavefrontState *>(wave->plugin_state(reporter->slot_index()));
+  ASSERT_NE(state, nullptr);
+  register_pending_event(*state->race_state, 0x100, MemoryEventType::GLOBAL_TO_VGPR, {2},
+                         WaitCounterType::VMCNT, MemoryOrderClass::VMEM);
+  record_register_probe(*f.plugin_group_, *wave);
+  for (unsigned i = 0; i < 3; ++i) {
+    state->race_state->checkVgprReadLanes(2, 1, 0xf);
+  }
+  EXPECT_NE(reporter->getSummary().find("1 race report(s) emitted; 2 observation(s) suppressed"),
+            std::string::npos);
+  wave->pc += 4;
+  record_register_probe(*f.plugin_group_, *wave);
+  for (unsigned i = 0; i < 2; ++i) {
+    state->race_state->checkVgprReadLanes(2, 1, 0xf);
+  }
+  EXPECT_NE(reporter->getSummary().find("2 race report(s) emitted; 3 observation(s) suppressed"),
+            std::string::npos);
+  wave->pc += 4;
+  record_register_probe(*f.plugin_group_, *wave);
+  state->race_state->checkVgprWriteLanes(2, 1, 0xf);
+  EXPECT_NE(reporter->getSummary().find("3 race report(s) emitted; 3 observation(s) suppressed"),
+            std::string::npos);
+  const std::string report = sink.str();
+  size_t reports = 0;
+  for (size_t at = report.find("END_RACE\n"); at != std::string::npos;
+       at = report.find("END_RACE\n", at + 1)) {
+    ++reports;
+  }
+  EXPECT_EQ(reports, 3u) << report;
+  EXPECT_NE(report.find("RACE kernel=? symbol=? dispatch=1 type=VGPR access=write reg=2"),
+            std::string::npos)
+      << report;
+}
+
 TEST(RaceDetectorPluginOutputTest, CapturesWaitBarrierControlFlowAndNopMetadata) {
   PluginFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize(1, "cdna5", 32, 104));
