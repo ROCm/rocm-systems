@@ -11,6 +11,8 @@
 #include "rocjitsu/code/patch/code_object_patcher.h"
 #include "rocjitsu/code/patch/consan/local_helper.h"
 #include "rocjitsu/code/patch/instrumentor.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/opcodes.h"
@@ -96,6 +98,50 @@ TEST(ConSanInput, DirectToLdsRequiresBoundedAnchorAndOriginalCompletion) {
            InputErrorCode::UnsupportedSynchronization); // vmcnt(1)
   mutation(b32.original_completion_wait, 0xbf8cc07f,
            InputErrorCode::UnsupportedSynchronization); // lgkmcnt(0)
+}
+
+TEST(ConSanInput, Gfx942DirectToLdsMasksM0To16BitsAndAdmitsOnlyDword) {
+  const auto path = test::target_fixture_path({"gfx942", 64}, "direct_lds_correct");
+  if (path.empty())
+    GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+  const auto image = test::read_fixture(path);
+  const TargetProfile &target = *target_profile(942);
+  InputError error;
+  const auto input = build_input_program(image, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(input.succeeded()) << error.message;
+  ASSERT_EQ(input.value().accesses.size(), 2u);
+  const auto &site = input.value().accesses.front();
+  ASSERT_EQ(site.origin, AccessOrigin::DirectToLds);
+  EXPECT_EQ(site.width, 4u);
+  EXPECT_EQ(site.immediate_bytes, 0); // The fixture writes M0 bit 16.
+  const auto prepared = prepare(image, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(prepared.succeeded()) << error.message;
+  auto manifest = prepared.value().manifest;
+  manifest.sites.front().width = 16;
+  EXPECT_TRUE(validate_manifest(manifest).failed());
+
+  // CDNA3 limits buffer loads to LDS to one dword of payload per lane.
+  // Exercise raw DWORDX4 bytes independently of assembler validation.
+  const uint64_t pc = input.value().text_file_offset + site.original_offset;
+  std::vector<uint8_t> wide = image;
+  constexpr auto words =
+      cdna3::build_mubuf(cdna3::kBufferLoadDwordx4Mubuf,
+                         {.offen = 1, .lds = 1, .vaddr = 2, .srsrc = 1, .soffset = 128});
+  ASSERT_LE(pc + sizeof(words), wide.size());
+  std::memcpy(wide.data() + pc, words.data(), sizeof(words));
+  EXPECT_TRUE(build_input_program(wide, target, "lds_producer_consumer", error).failed());
+  EXPECT_EQ(error.code, InputErrorCode::DecodeFailure);
+  EXPECT_NE(error.message.find("buffer_load_dwordx4 does not support LDS"), std::string::npos);
+
+  // Keeping the same high bit but adding four bytes pushes lane 63 past
+  // the fixed 256-byte allocation, despite the first 63 lanes fitting.
+  std::vector<uint8_t> overrun = image;
+  constexpr uint32_t past_end = 0x10004;
+  ASSERT_GE(site.original_offset, 8u);
+  std::memcpy(overrun.data() + pc - 8, &past_end, sizeof(past_end));
+  EXPECT_TRUE(build_input_program(overrun, target, "lds_producer_consumer", error).failed());
+  EXPECT_EQ(error.code, InputErrorCode::UnsupportedAccess);
+  EXPECT_EQ(error.text_offset, site.original_offset);
 }
 
 TEST(ConSanInput, UniformStoreProofRequiresTwoLocalBroadcastsCoveringActiveLanes) {
