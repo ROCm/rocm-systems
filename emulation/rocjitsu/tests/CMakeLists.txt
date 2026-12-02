@@ -3384,6 +3384,11 @@ target_link_libraries(
         GTest::gtest_main
 )
 rj_configure_target(hsa_hooks_unit_test TEST)
+if(RJ_ENABLE_ASAN AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # Clang's ASan global metadata reports duplicate internal constants before
+    # this hook-linked test can reach GoogleTest discovery.
+    target_compile_options(hsa_hooks_unit_test PRIVATE -mllvm -asan-globals=0)
+endif()
 gtest_discover_tests(hsa_hooks_unit_test)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

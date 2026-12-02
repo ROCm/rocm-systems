@@ -47,6 +47,7 @@ target_compile_definitions(
 add_library(
     rocjitsu_hooks_objects
     OBJECT
+    ${ROCJITSU_SRC_DIR}/rocjitsu/config/json_fields.cpp
     rj_hsa_dbt_hooks.cpp
     sidecar_registry.cpp
     virtual_lds.cpp

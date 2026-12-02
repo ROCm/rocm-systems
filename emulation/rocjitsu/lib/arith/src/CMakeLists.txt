@@ -170,6 +170,13 @@ endif()
 rj_configure_target(rj_arith WARNINGS)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(rj_arith PRIVATE -ffp-contract=off)
+    if(RJ_ENABLE_ASAN AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        # The generated arithmetic archive is embedded in both test executables
+        # and hook DSOs. Clang's ASan global metadata reports false ODR
+        # violations for its compiler-created vector constants before hook tests
+        # can start.
+        target_compile_options(rj_arith PRIVATE -mllvm -asan-globals=0)
+    endif()
     # Only scalar-result native math needs this errno-free sqrt optimization.
     set_property(
         SOURCE scalar/pseudo_scalar.cpp
