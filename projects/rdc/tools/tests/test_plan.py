@@ -103,7 +103,10 @@ def compute(inputs_kw=None, rep=None, state=None, dme=None, rows=None):
 
 
 def test_truth_table_agent_path():
+    # Unset is held mode: auto-publish is opt-in.
     p = compute()
+    assert (p["run_agent"], p["publish"], p["pr_allowed"], p["held"]) == (True, True, False, True)
+    p = compute({"AUTO_PUBLISH": "true"})
     assert (p["run_agent"], p["publish"], p["pr_allowed"], p["held"], p["tidy"]) == (
         True,
         True,
@@ -118,13 +121,19 @@ def test_truth_table_agent_path():
     # Another branch's tools against develop: held. A sandbox run against itself: not held.
     p = compute({"GITHUB_REF_NAME": "users/a.b/feature"})
     assert (p["run_agent"], p["publish"], p["pr_allowed"], p["held"]) == (True, True, False, True)
-    p = compute({"INPUT_BASE": "run-ref", "GITHUB_REF_NAME": "users/a.b/rdc-dme-sync-sandbox-jpeg"})
+    p = compute(
+        {
+            "INPUT_BASE": "run-ref",
+            "GITHUB_REF_NAME": "users/a.b/rdc-dme-sync-sandbox-jpeg",
+            "AUTO_PUBLISH": "true",
+        }
+    )
     assert (p["pr_allowed"], p["held"]) == (True, False)
     # Nor does such a run close develop's tracking issue.
     assert compute({"GITHUB_REF_NAME": "users/a.b/feature"}, rep=report())["tidy"] is False
     assert compute(rep=report())["tidy"] is True
-    # A typo in the variable holds, as `false` does.
-    for value, held in (("", False), ("TRUE", False), ("false", True), ("no", True)):
+    # Only `true` opens PRs; unset or a typo holds, as `false` does.
+    for value, held in (("", True), ("TRUE", False), ("false", True), ("no", True), ("yes", True)):
         assert compute({"AUTO_PUBLISH": value})["held"] is held, value
     p = compute(rep=report())
     assert (p["run_agent"], p["publish"], p["tidy"], p["drift"]) == (False, False, True, False)
