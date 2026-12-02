@@ -30,6 +30,13 @@
 # on the host, and a passwordless sudo rule for the runner user, so that
 # `sudo -n ipmitool mc info` fails at once, with a clear message, without it.
 # Run the script by hand with --bmc on the host before enabling it.
+#
+# CPU check (host level, like the BMC check): add a row to the cpu job for each host
+# whose CPU should be checked, with its socket count and a minimum of online CPUs. It
+# fails on a missing socket, offline CPUs, or a frequency clamp (a ceiling under half
+# of the CPU's own maximum, or a current frequency of 0). Run the script by hand with
+# --cpu-only on the host first. --hsmp also requires /dev/hsmp; leave it out until it
+# has been checked by hand on that host.
 name: LSTT hardware health
 
 on:
@@ -161,4 +168,46 @@ jobs:
         shell: bash
         env:
           ID: ${{ matrix.id }}
-        run: python3 "$RUNNER_TEMP/lstt_hw_health.py" --id "$ID" --gfx unused --bmc-only
+        run: python3 "$RUNNER_TEMP/lstt_hw_health.py" --id "$ID" --bmc-only
+
+  # Host level, no container: the CPU's /sys and /dev nodes are the host's. One row
+  # per machine whose CPU should be checked; the row's runner needs the host label.
+  cpu:
+    name: ${{ matrix.id }} CPU
+    if: ${{ github.ref == 'refs/heads/develop' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Two sockets, 32 cores in all: min_cpus is the core count, so it also
+          # holds with SMT off.
+          - id: gfx90a-03
+            label: lstt-gfx90a
+            host_label: gfx90a-03
+            sockets: 2
+            min_cpus: 32
+    runs-on:
+      - ${{ matrix.label }}
+      - ${{ matrix.host_label }}
+    timeout-minutes: 10
+    steps:
+      # Fetched, not checked out, for the same reason as the BMC job.
+      - name: Fetch the check script
+        shell: bash
+        env:
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          curl -fsSL --retry 3 \
+            "https://raw.githubusercontent.com/${REPO}/${SHA}/.github/scripts/lstt_hw_health.py" \
+            -o "$RUNNER_TEMP/lstt_hw_health.py"
+
+      - name: CPU health
+        shell: bash
+        env:
+          ID: ${{ matrix.id }}
+          SOCKETS: ${{ matrix.sockets }}
+          MIN_CPUS: ${{ matrix.min_cpus }}
+        run: >
+          python3 "$RUNNER_TEMP/lstt_hw_health.py" --id "$ID" --cpu-only
+          --cpu-sockets "$SOCKETS" --min-cpus "$MIN_CPUS"

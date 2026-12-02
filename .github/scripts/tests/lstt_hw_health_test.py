@@ -1,0 +1,238 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+"""Tests for the CPU checks in lstt_hw_health.py.
+
+The checks read /proc/cpuinfo, /sys/devices/system/cpu and /dev/hsmp. These tests
+point them at fake trees, so a clamped, offline or missing CPU can be tested without
+that hardware.
+
+Run with:  python3 -m unittest discover -s .github/scripts/tests -p "lstt_hw_health_test.py"
+"""
+
+import contextlib
+import io
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
+import lstt_hw_health as hw
+
+TWO_SOCKETS = "processor : 0\nphysical id : 0\n\nprocessor : 1\nphysical id : 1\n"
+KHZ = 1000
+
+
+class CpuTreeTestCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.cpu_dir = self.root / "cpu"
+        self.cpu_dir.mkdir()
+        self.cpuinfo = self.root / "cpuinfo"
+        self.cpuinfo.write_text(TWO_SOCKETS)
+        self.hsmp = self.root / "hsmp"
+
+    def lists(self, online, present):
+        (self.cpu_dir / "online").write_text(online + "\n")
+        (self.cpu_dir / "present").write_text(present + "\n")
+
+    def add_cpu(self, number, max_mhz, ceiling_mhz, cur_mhz):
+        freq = self.cpu_dir / f"cpu{number}" / "cpufreq"
+        freq.mkdir(parents=True)
+        (freq / "cpuinfo_max_freq").write_text(f"{max_mhz * KHZ}\n")
+        (freq / "scaling_max_freq").write_text(f"{ceiling_mhz * KHZ}\n")
+        (freq / "scaling_cur_freq").write_text(f"{cur_mhz * KHZ}\n")
+
+    def run_check(self, **kwargs):
+        """Run check_cpu on the fake tree; return the report and its printed lines."""
+        report = hw.Report()
+        out = io.StringIO()
+        with patch.dict(os.environ, {}, clear=False), contextlib.redirect_stdout(out):
+            hw.check_cpu(
+                report,
+                cpuinfo=os.fspath(self.cpuinfo),
+                cpu_dir=os.fspath(self.cpu_dir),
+                hsmp_device=os.fspath(self.hsmp),
+                **kwargs,
+            )
+        return report, out.getvalue()
+
+
+class HelperTests(unittest.TestCase):
+    def test_cpu_list_counts_ranges_and_singles(self):
+        self.assertEqual(hw.count_cpu_list("0-31"), 32)
+        self.assertEqual(hw.count_cpu_list("0-3,8,10-11"), 7)
+        self.assertEqual(hw.count_cpu_list("0"), 1)
+        self.assertEqual(hw.count_cpu_list("\n"), 0)
+
+    def test_sockets_are_the_distinct_physical_ids(self):
+        self.assertEqual(hw.count_sockets(TWO_SOCKETS), 2)
+        self.assertEqual(hw.count_sockets("physical id : 0\nphysical id : 0\n"), 1)
+        self.assertIsNone(hw.count_sockets("processor : 0\n"))
+
+
+class SocketAndCountTests(CpuTreeTestCase):
+    def test_a_matching_host_passes(self):
+        self.lists("0-63", "0-63")
+        report, out = self.run_check(sockets=2, min_cpus=32)
+        self.assertFalse(report.failed)
+        self.assertIn("CPU sockets: 2", out)
+        self.assertIn("CPUs online: 64 of 64", out)
+
+    def test_a_missing_socket_fails(self):
+        self.cpuinfo.write_text("processor : 0\nphysical id : 0\n")
+        self.lists("0-31", "0-31")
+        report, out = self.run_check(sockets=2)
+        self.assertTrue(report.failed)
+        self.assertIn("found 1 socket(s), expected 2", out)
+
+    def test_an_unreadable_cpuinfo_fails_instead_of_passing(self):
+        self.cpuinfo.unlink()
+        self.lists("0-31", "0-31")
+        report, _ = self.run_check(sockets=2)
+        self.assertTrue(report.failed)
+
+    def test_offline_cpus_fail_even_above_the_minimum(self):
+        self.lists("0-39", "0-63")
+        report, out = self.run_check(min_cpus=32)
+        self.assertTrue(report.failed)
+        self.assertIn("only 40 of 64 CPUs are online", out)
+
+    def test_too_few_cpus_fail(self):
+        self.lists("0-15", "0-15")
+        report, out = self.run_check(min_cpus=32)
+        self.assertTrue(report.failed)
+        self.assertIn("expected at least 32", out)
+
+    def test_expectations_are_optional(self):
+        self.lists("0-3", "0-3")
+        report, _ = self.run_check()
+        self.assertFalse(report.failed)
+
+    def test_missing_cpu_lists_fail(self):
+        report, _ = self.run_check()
+        self.assertTrue(report.failed)
+
+
+class FrequencyTests(CpuTreeTestCase):
+    def setUp(self):
+        super().setUp()
+        self.lists("0-1", "0-1")
+
+    def test_a_healthy_ceiling_passes(self):
+        self.add_cpu(0, 3700, 3700, 1500)
+        self.add_cpu(1, 3700, 3700, 2200)
+        report, out = self.run_check()
+        self.assertFalse(report.failed)
+        self.assertIn("no clamp on 2 CPUs", out)
+
+    def test_a_ceiling_far_below_the_maximum_is_a_clamp(self):
+        self.add_cpu(0, 3700, 3700, 1500)
+        self.add_cpu(1, 3700, 1000, 1000)
+        report, out = self.run_check()
+        self.assertTrue(report.failed)
+        self.assertIn("1 of 2 CPUs are clamped", out)
+
+    def test_a_current_frequency_of_zero_is_a_clamp(self):
+        self.add_cpu(0, 3700, 3700, 0)
+        report, _ = self.run_check()
+        self.assertTrue(report.failed)
+
+    def test_a_ceiling_at_the_limit_is_not_a_clamp(self):
+        self.add_cpu(0, 3700, 1850, 1850)
+        report, _ = self.run_check()
+        self.assertFalse(report.failed)
+
+    def test_a_system_without_cpufreq_is_skipped_not_failed(self):
+        report, out = self.run_check()
+        self.assertFalse(report.failed)
+        self.assertIn("not reported by this system, skipped", out)
+
+    def test_an_unreadable_cpu_is_left_out_not_counted_as_clamped(self):
+        self.add_cpu(0, 3700, 3700, 1500)
+        (self.cpu_dir / "cpu1" / "cpufreq").mkdir(parents=True)
+        report, out = self.run_check()
+        self.assertFalse(report.failed)
+        self.assertIn("no clamp on 1 CPUs", out)
+
+
+class HsmpTests(CpuTreeTestCase):
+    def setUp(self):
+        super().setUp()
+        self.lists("0-1", "0-1")
+
+    def test_hsmp_is_not_checked_by_default(self):
+        report, out = self.run_check()
+        self.assertFalse(report.failed)
+        self.assertNotIn("HSMP", out)
+
+    def test_a_missing_hsmp_device_fails_when_required(self):
+        report, out = self.run_check(hsmp=True)
+        self.assertTrue(report.failed)
+        self.assertIn("is missing", out)
+
+    def test_a_present_hsmp_device_passes_when_required(self):
+        self.hsmp.write_text("")
+        report, out = self.run_check(hsmp=True)
+        self.assertFalse(report.failed)
+        self.assertIn("CPU HSMP: device present", out)
+
+
+class ArgumentTests(unittest.TestCase):
+    def run_main(self, *argv):
+        err = io.StringIO()
+        with patch.object(sys, "argv", ["lstt_hw_health.py", *argv]), patch.object(
+            hw, "check_cpu"
+        ) as cpu, patch.object(hw, "check_bmc") as bmc, contextlib.redirect_stdout(
+            io.StringIO()
+        ), contextlib.redirect_stderr(
+            err
+        ):
+            try:
+                rc = hw.main()
+            except SystemExit as exit_:
+                rc = exit_.code
+        return rc, cpu, bmc, err.getvalue()
+
+    def test_cpu_only_needs_no_gpu_target(self):
+        rc, cpu, bmc, _ = self.run_main(
+            "--id", "x", "--cpu-only", "--cpu-sockets", "2", "--min-cpus", "32"
+        )
+        self.assertEqual(rc, 0)
+        cpu.assert_called_once()
+        self.assertEqual(cpu.call_args.args[1:], (2, 32, False))
+        bmc.assert_not_called()
+
+    def test_bmc_only_needs_no_gpu_target(self):
+        rc, cpu, bmc, _ = self.run_main("--id", "x", "--bmc-only")
+        self.assertEqual(rc, 0)
+        bmc.assert_called_once()
+        cpu.assert_not_called()
+
+    def test_the_gpu_target_is_still_required_for_a_full_check(self):
+        rc, _, _, err = self.run_main("--id", "x")
+        self.assertEqual(rc, 2)
+        self.assertIn("--gfx is required", err)
+
+    def test_the_two_host_only_modes_cannot_be_combined(self):
+        rc, _, _, err = self.run_main("--id", "x", "--cpu-only", "--bmc-only")
+        self.assertEqual(rc, 2)
+        self.assertIn("cannot be combined", err)
+
+    def test_a_failed_cpu_check_gives_a_failing_exit_code(self):
+        def failing(report, *args):
+            report.fail("- CPU: broken", "broken")
+
+        with patch.object(sys, "argv", ["x", "--id", "i", "--cpu-only"]), patch.object(
+            hw, "check_cpu", failing
+        ), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(hw.main(), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
