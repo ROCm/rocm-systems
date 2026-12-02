@@ -136,6 +136,7 @@ static inline ncclResult_t RecordCudaFree(T* ptr, struct ncclMemManager* manager
 #include <initializer_list>
 #include <memory>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -1783,10 +1784,24 @@ TEST_F(SymMemoryMapLsaTest, OwnPosixSegmentForPeerOnAnotherHost_EveryRankRefuses
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
   ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
 
-  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclInvalidUsage);
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess) << "the refusal is left for symMemoryObtain to share";
+  EXPECT_EQ(mem.hostOwnerFdStatus, ncclInvalidUsage);
   EXPECT_EQ(import.calls, 0);
   EXPECT_EQ(proxy.calls, 0);
   EXPECT_EQ(barrier.calls, 0);
+}
+
+// The lookup hands out a close-on-exec dup of the published fd. True when it does so for `published`; the dup is
+// closed here.
+static bool LookupReturnsDupOf(uintptr_t addr, size_t len, uint64_t* off, int published) {
+  int fd = rcclHostSegmentFdLookup(addr, len, off);
+  if (fd < 0) return false;
+  struct stat got, want;
+  bool same = fd != published && fstat(fd, &got) == 0 && fstat(published, &want) == 0 &&
+              got.st_dev == want.st_dev && got.st_ino == want.st_ino;
+  bool cloexec = (fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0;
+  close(fd);
+  return same && cloexec;
 }
 
 // Publish walks this rank's segment sizes from primaryAddr. A lookup has to
@@ -1809,9 +1824,9 @@ TEST_F(SymMemoryMapLsaTest, Publish_IndexesOwnerFdsBySegmentVa) {
 
   uint64_t off = 7;
   EXPECT_EQ(rcclHostSegmentFdLookup(0x200000, 4096, &off), -1);
-  EXPECT_EQ(rcclHostSegmentFdLookup(0x200000 + 4096, 8192, &off), fds[1]);
+  EXPECT_TRUE(LookupReturnsDupOf(0x200000 + 4096, 8192, &off, fds[1]));
   EXPECT_EQ(off, 0u);
-  EXPECT_EQ(rcclHostSegmentFdLookup(0x200000 + 4096 + 100, 50, &off), fds[1]);
+  EXPECT_TRUE(LookupReturnsDupOf(0x200000 + 4096 + 100, 50, &off, fds[1]));
   EXPECT_EQ(off, 100u);
   EXPECT_EQ(rcclHostSegmentFdLookup(0x200000 + 4096 - 16, 32, &off), -1);
 
@@ -1972,7 +1987,7 @@ TEST_F(SymMemoryMapLsaTest, ImportedHostSegment_PublishesOwnerFd) {
   mem.primaryAddr = reinterpret_cast<void*>(0x200000);
   symMemoryPublishHostOwnerFds(&mem);
   uint64_t off = 1;
-  EXPECT_EQ(rcclHostSegmentFdLookup(0x200000, mem.segmentSizes[0], &off), mem.hostOwnerFds[0]);
+  EXPECT_TRUE(LookupReturnsDupOf(0x200000, mem.segmentSizes[0], &off, mem.hostOwnerFds[0]));
   EXPECT_EQ(off, 0u);
 
   int owned = mem.hostOwnerFds[0];
@@ -2023,7 +2038,8 @@ TEST_F(SymMemoryMapLsaTest, HostSegmentOnAnotherHostWithoutReuse_Refused) {
   ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, -1}}));
   ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
 
-  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclInvalidUsage);
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(mem.hostOwnerFdStatus, ncclInvalidUsage);
   EXPECT_EQ(barrier.calls, 0);
 }
 
@@ -2223,6 +2239,30 @@ TEST_F(SymMemoryMapLsaTest, GinOnlyHybrid_CreatorKeepsOwnFd) {
   ASSERT_NE(mem.hostOwnerFds, nullptr);
   EXPECT_EQ(mem.hostOwnerFds[0], exported);
   EXPECT_GE(exported, 0);
+}
+
+// A creating rank whose fd table cannot be allocated offers no fd. It must not borrow the one peer exporter's fd,
+// which may be a different allocation; the window fails instead, and symMemoryObtain agrees on that status.
+TEST_F(SymMemoryMapLsaTest, LocalFdTableAllocFails_CreatorFailsTheWindowInsteadOfBorrowing) {
+  mem.globalHasSysmemSegment = true;
+  ASSERT_EQ(pipe(pipeFds), 0);
+  int exported = -1;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportsDupOf(&pipeFds[1], &exported));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, 1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FetchReturnsPipeFd());
+  ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
+
+  {
+    ScopedCallocFailure failFdTable(/*skip=*/1); // the messages buffer, then the fd table
+    EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  }
+  EXPECT_EQ(gather.calls, 1) << "the allgather still runs so peers do not hang";
+  EXPECT_EQ(exported, -1) << "no table, so nothing is exported";
+  EXPECT_EQ(proxy.calls, 0) << "the peer's fd is not borrowed";
+  EXPECT_EQ(mem.hostOwnerFdStatus, ncclSystemError);
+  EXPECT_EQ(mem.hostOwnerFds, nullptr);
 }
 
 // Without a host segment, or with SYM_REUSE_SYSMEM_HANDLES off, nothing consumes owner fds, so a GIN-only window
@@ -3902,6 +3942,35 @@ TEST_F(SymMemoryObtainRegisterTest, HybridReuseOff_SkipsOwnerFdGather) {
   EXPECT_EQ(gather.calls, 1);
 }
 
+// With MNNVL an LSA domain is a fabric clique, and a cross-host refusal is agreed only inside it. Even a device-only
+// window re-gathers the status, so a refusal in another clique fails this rank too instead of leaving it to hang.
+TEST_F(SymMemoryObtainRegisterTest, MnnvlOrCrossClique_PeerDomainRefusalFailsThisRank) {
+  for (const bool crossClique : {false, true}) {
+    SCOPED_TRACE(crossClique ? "p2pCrossClique" : "MNNVL");
+    comm->MNNVL = crossClique ? 0 : 1;
+    comm->p2pCrossClique = crossClique;
+    auto deviceOnly = GatherReporting({{1, false, 4096}, {1, false, 4096}});
+    int gathers = 0;
+    ScopedHook gather(g_devrBootstrapAllGather, [&](void* state, void* buf, int size) {
+      if (gathers++ == 0) return deviceOnly(state, buf, size);
+      static_cast<GatheredSegmentInfo*>(buf)[1].ownerFdStatus = ncclInvalidUsage;
+      return ncclSuccess;
+    });
+
+    EXPECT_EQ(Obtain(), ncclInvalidUsage);
+    EXPECT_EQ(gathers, 2);
+    EXPECT_EQ(comm->devrState.memHead, nullptr);
+  }
+}
+
+// Without MNNVL or cross-clique P2P the LSA domain is the node, so a device-only window adds no gather.
+TEST_F(SymMemoryObtainRegisterTest, NodeLocalLsa_DeviceOnlyWindowSkipsStatusGather) {
+  ScopedHook gather(g_devrBootstrapAllGather, GatherReporting({{1, false, 4096}, {1, false, 4096}}));
+
+  ASSERT_EQ(Obtain(), ncclSuccess);
+  EXPECT_EQ(gather.calls, 1);
+}
+
 #if defined(__HIP_PLATFORM_AMD__) && NCCL_CUMEM_HOST_GATE
 // symMemoryObtain publishes the owner fd at the window VA, and symMemoryDestroy unpublishes and closes it.
 TEST_F(SymMemoryObtainRegisterTest, OwnerFd_PublishedByObtainAndClosedByDestroy) {
@@ -3922,7 +3991,7 @@ TEST_F(SymMemoryObtainRegisterTest, OwnerFd_PublishedByObtainAndClosedByDestroy)
   ASSERT_GE(exported, 0);
   const uintptr_t va = (uintptr_t)obtained->primaryAddr;
   uint64_t off = 1;
-  EXPECT_EQ(rcclHostSegmentFdLookup(va, 4096, &off), exported);
+  EXPECT_TRUE(LookupReturnsDupOf(va, 4096, &off, exported));
   EXPECT_EQ(off, 0u);
 
   symMemoryDestroy(comm, obtained);

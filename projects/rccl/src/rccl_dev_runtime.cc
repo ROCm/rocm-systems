@@ -181,13 +181,22 @@ void rcclHostSegmentFdDeregister(int fd) {
   }
 }
 
-// Returns the published fd, valid until its window is torn down; the caller must not close it.
+// Returns a close-on-exec dup taken under the lock, so another window's teardown cannot close it; the caller closes it.
 int rcclHostSegmentFdLookup(uintptr_t addr, size_t len, uint64_t* offset) {
   std::lock_guard<std::mutex> lock(rcclHostSegmentFdsMutex);
   for (const rcclHostSegmentFd& e : rcclHostSegmentFds) {
     if (addr >= e.base && addr + len <= e.base + e.size) {
+#if defined(NCCL_OS_WINDOWS)
+      return -1;
+#else
+      int fd = fcntl(e.fd, F_DUPFD_CLOEXEC, 0);
+      if (fd < 0) {
+        WARN("Could not duplicate the host owner fd for %p: %s", (void*)addr, strerror(errno));
+        return -1;
+      }
       *offset = addr - e.base;
-      return e.fd;
+      return fd;
+#endif
     }
   }
   return -1;

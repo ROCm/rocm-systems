@@ -16,6 +16,7 @@
 #include "dev_runtime.h"
 #include "compiler.h"
 #include <cmath>
+#include <unistd.h>
 
 NCCL_PARAM(GinEnable, "GIN_ENABLE", 1);
 
@@ -729,8 +730,15 @@ static ncclResult_t ginRegister(struct ncclComm* comm, void* address, size_t siz
   struct ncclGinState* ginState = &comm->ginState;
   int mrFlags = (winFlags & NCCL_WIN_STRICT_ORDERING) ? NCCL_NET_MR_FLAG_FORCE_SO : 0;
   // RCCL: a host segment registers with its owner's fd published by VA; an imported handle cannot export one here.
+  // The lookup returns a dup, closed on every return below.
   uint64_t hostFdOffset = 0;
   int hostFd = rcclHostSegmentFdLookup((uintptr_t)address, size, &hostFdOffset);
+  struct HostFdCloser {
+    int fd;
+    ~HostFdCloser() {
+      if (fd >= 0) (void)close(fd);
+    }
+  } hostFdCloser{hostFd};
   for (int backendIdx = 0; backendIdx < ginState->numActiveBackends; backendIdx++) {
     struct ncclGinBackendState* backend = &ginState->backends[backendIdx];
     if (backend->closed) continue;

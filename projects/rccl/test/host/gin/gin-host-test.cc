@@ -16,7 +16,9 @@
 #include <gtest/gtest.h>
 #include <gtest/gtest-spi.h>
 
+#include <fcntl.h>
 #include <sched.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
@@ -2113,17 +2115,30 @@ class GinHostRegisterMicrotest : public GinHostFixture {
 
   void TearDown() override {
     g_hostSegmentFdLookup = [](uintptr_t, size_t, uint64_t*) { return -1; };
+    for (int& fd : ownerPipe_) {
+      if (fd >= 0) close(fd);
+      fd = -1;
+    }
     GinHostFixture::TearDown();
   }
 
-  // Publishes an owner fd for buffer_, as the dev runtime does for a host segment.
-  void publishOwnerFd(int fd, uint64_t offset) {
-    g_hostSegmentFdLookup = [this, fd, offset](uintptr_t addr, size_t len, uint64_t* off) {
+  // Publishes an owner fd for buffer_, as the dev runtime does for a host segment. Like the real lookup, each
+  // call hands out a dup that the caller owns; lookedUpFds_ records them.
+  void publishOwnerFd(uint64_t offset) {
+    ASSERT_EQ(0, pipe(ownerPipe_));
+    g_hostSegmentFdLookup = [this, offset](uintptr_t addr, size_t len, uint64_t* off) {
       if (addr != reinterpret_cast<uintptr_t>(buffer_) || len != sizeof(buffer_)) return -1;
       *off = offset;
+      int fd = dup(ownerPipe_[0]);
+      lookedUpFds_.push_back(fd);
       return fd;
     };
   }
+
+  static bool fdIsOpen(int fd) { return fcntl(fd, F_GETFD) != -1; }
+
+  int ownerPipe_[2] = {-1, -1};
+  std::vector<int> lookedUpFds_;
 
   // One backend with `ginCommCount` connections, each with its own collComm so a
   // test can tell which connection a registration landed on.
@@ -2225,16 +2240,37 @@ TEST_F(GinHostRegisterMicrotest, Register_MultiSegmentWithDmabufEverywhere_Regis
 // A published owner fd goes to regMrSymDmaBuf on every connection, at its offset.
 TEST_F(GinHostRegisterMicrotest, Register_OwnerFdPublished_RegistersEveryConnectionThroughRegMrSymDmaBuf) {
   vtable_.regMrSymDmaBuf = &FakeGin::RegMrSymDmaBuf;
-  publishOwnerFd(/*fd=*/7, /*offset=*/4096);
+  publishOwnerFd(/*offset=*/4096);
 
   ASSERT_EQ(ncclSuccess, registerWindow(/*winFlags=*/0, /*multiSegment=*/false, NCCL_PTR_HOST));
+  ASSERT_EQ(1u, lookedUpFds_.size());
+  ASSERT_GE(lookedUpFds_[0], 0);
   ASSERT_EQ(2u, fake_.regMrDmaBufCalls.size());
   for (int i = 0; i < 2; i++) {
     EXPECT_EQ(collCommFor(0, i), fake_.regMrDmaBufCalls[i].collComm);
-    EXPECT_EQ(7, fake_.regMrDmaBufCalls[i].fd);
+    EXPECT_EQ(lookedUpFds_[0], fake_.regMrDmaBufCalls[i].fd);
     EXPECT_EQ(4096u, fake_.regMrDmaBufCalls[i].offset);
     EXPECT_EQ(NCCL_PTR_HOST, fake_.regMrCalls[i].memType);
     EXPECT_NE(nullptr, hostWins_[i]);
+  }
+  EXPECT_FALSE(fdIsOpen(lookedUpFds_[0])) << "the looked-up dup is closed once every connection registered";
+}
+
+// The looked-up dup is closed on the failure paths too: a missing window and a multi-segment window without
+// DMA-BUF everywhere.
+TEST_F(GinHostRegisterMicrotest, Register_OwnerFdPublished_ClosesTheLookedUpFdWhenRegistrationFails) {
+  vtable_.regMrSymDmaBuf = &FakeGin::RegMrSymDmaBuf;
+  publishOwnerFd(/*offset=*/0);
+
+  fake_.regMrSymReturnsNullWindow = true;
+  EXPECT_EQ(ncclSystemError, registerWindow(/*winFlags=*/0, /*multiSegment=*/false, NCCL_PTR_HOST));
+  fake_.regMrSymReturnsNullWindow = false;
+  EXPECT_EQ(ncclInvalidArgument, registerWindow(/*winFlags=*/0, /*multiSegment=*/true, NCCL_PTR_HOST));
+
+  ASSERT_EQ(2u, lookedUpFds_.size());
+  for (int fd : lookedUpFds_) {
+    ASSERT_GE(fd, 0);
+    EXPECT_FALSE(fdIsOpen(fd));
   }
 }
 
@@ -2247,10 +2283,12 @@ TEST_F(GinHostRegisterMicrotest, Register_NoOwnerFdOrNoDmaBufEntryPoint_Register
   ASSERT_EQ(ncclSuccess, deregisterWindow());
 
   vtable_.regMrSymDmaBuf = nullptr;
-  publishOwnerFd(/*fd=*/7, /*offset=*/0);
+  publishOwnerFd(/*offset=*/0);
   ASSERT_EQ(ncclSuccess, registerWindow(/*winFlags=*/0, /*multiSegment=*/false, NCCL_PTR_HOST));
   EXPECT_EQ(4u, fake_.regMrCalls.size());
   EXPECT_TRUE(fake_.regMrDmaBufCalls.empty());
+  ASSERT_EQ(1u, lookedUpFds_.size());
+  EXPECT_FALSE(fdIsOpen(lookedUpFds_[0]));
 }
 
 // With comm->rcclMultiSegRma a GIN proxy gets fd -1 (offset 0, the export flags) on every

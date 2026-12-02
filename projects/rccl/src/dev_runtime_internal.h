@@ -95,7 +95,7 @@ struct ncclDevrMemory {
   size_t allocTrackedBytes;
   // RCCL: owner's DMA-BUF fd per host segment, kept from this rank's export or fetched (-1 otherwise); closed on destroy.
   int* hostOwnerFds;
-  ncclResult_t hostOwnerFdStatus; // RCCL: rank-local owner-fd result; symMemoryObtain agrees on it before GIN/RMA
+  ncclResult_t hostOwnerFdStatus; // RCCL: owner-fd result or LSA refusal; symMemoryObtain agrees on it before GIN/RMA
 };
 
 ncclResult_t ncclDevrPopulateSegmentSizes(struct ncclDevrMemory* mem, int numSegments);

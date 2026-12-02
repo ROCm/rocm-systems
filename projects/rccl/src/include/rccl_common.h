@@ -565,7 +565,7 @@ uint32_t rcclRmaProxyMaxInflightRequests(bool multiSeg, uint32_t maxRequests);
 // owner fds for host segments, keyed by local VA: the creating rank's own, or the one host owner's for an import.
 void rcclHostSegmentFdRegister(void* base, size_t size, int fd);
 void rcclHostSegmentFdDeregister(int fd);
-int rcclHostSegmentFdLookup(uintptr_t addr, size_t len, uint64_t* offset);
+int rcclHostSegmentFdLookup(uintptr_t addr, size_t len, uint64_t* offset); // returns a dup the caller closes
 #ifdef ENABLE_WARP_SPEED
 RCCL_PARAM_DECLARE(WarpSpeedARThreshold);
 RCCL_PARAM_DECLARE(WarpSpeedAutoMode);

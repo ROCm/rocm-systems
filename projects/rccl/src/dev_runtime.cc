@@ -694,10 +694,16 @@ static ncclResult_t symMemoryMapLsa(struct ncclComm* comm, struct ncclDevrMemory
   mem->hostOwnerFdStatus = ncclSuccess;
 
   NCCLCHECKGOTO(ncclCalloc(&messages, (size_t)devr->lsaDomainSize * maxSegments), ret, fail);
-  // RCCL: without this table the rank only skips offering its own fd, so the allgather still runs.
+  // RCCL: without this table the allgather still runs, but the window fails on every rank rather than let a
+  // creating rank borrow a peer's fd.
   if (ncclCalloc(&localHostFds, numSegments) == ncclSuccess) {
     for (int segment = 0; segment < numSegments; segment++) localHostFds[segment] = -1;
   }
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+  else if (ncclParamSymReuseSysmemHandles() && mem->globalHasSysmemSegment) {
+    mem->hostOwnerFdStatus = ncclSystemError;
+  }
+#endif
 
   for (int segment = 0; segment < numSegments; segment++) {
     symLsaMessage* msg = messages + devr->lsaDomainSelf * maxSegments + segment;
@@ -785,7 +791,17 @@ static ncclResult_t symMemoryMapLsa(struct ncclComm* comm, struct ncclDevrMemory
 #endif
 
   if (registerLsa) {
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+    // RCCL: the whole LSA domain refuses together and maps nothing; symMemoryObtain shares the refusal with other
+    // domains, which would otherwise go on into the next communicator-wide step and hang.
+    ncclResult_t refused = symLsaRefusePosixAcrossHosts(comm, messages, maxSegments, segmentCounts);
+    if (refused != ncclSuccess) {
+      mem->hostOwnerFdStatus = refused;
+      goto leave;
+    }
+#else
     NCCLCHECKGOTO(symLsaRefusePosixAcrossHosts(comm, messages, maxSegments, segmentCounts), ret, fail);
+#endif
   }
 
   if (devr->lsaFlatBase == nullptr) {
@@ -1363,15 +1379,15 @@ static ncclResult_t symMemoryObtain(struct ncclComm* comm, CUmemGenericAllocatio
   // Map LSA-accessible unicast addresses into flat VA space.
   NCCLCHECKGOTO(symMemoryMapLsa(comm, mem), ret, fail_mem_space);
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
-  // RCCL: an owner-fd failure is rank-local, so all ranks agree on it even without GIN/RMA; else peers hang in the
-  // next collective (team setup, the next window, or GIN enable).
-  if (globalHasSysmemSegment && ncclParamSymReuseSysmemHandles()) {
+  // RCCL: an owner-fd failure is rank-local and a cross-host refusal is per LSA domain, so all ranks agree on them
+  // even without GIN/RMA; else peers hang in the next collective (team setup, the next window, or GIN enable).
+  if ((globalHasSysmemSegment && ncclParamSymReuseSysmemHandles()) || comm->MNNVL || comm->p2pCrossClique) {
     globalSegmentInfo[comm->rank].ownerFdStatus = mem->hostOwnerFdStatus;
     NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, globalSegmentInfo, sizeof(*globalSegmentInfo)), ret,
                   fail_mem_space);
     for (int r = 0; r < comm->nRanks && mem->hostOwnerFdStatus == ncclSuccess; r++) {
       if (globalSegmentInfo[r].ownerFdStatus != ncclSuccess) {
-        WARN("Symmetric window: rank %d could not obtain a host owner fd", r);
+        WARN("Symmetric window: rank %d could not set up its host segments", r);
         mem->hostOwnerFdStatus = globalSegmentInfo[r].ownerFdStatus;
       }
     }
