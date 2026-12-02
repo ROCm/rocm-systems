@@ -247,7 +247,7 @@ Panel Config:
       RAM.
     vL1D Cache BW: The number of bytes per second moved between the CU and the
       vL1D cache by VMEM instructions. Each cache lookup counts as 64 bytes, so
-      unaligned or partial accesses overstate the bandwidth.
+      unaligned or partial accesses might overstate the bandwidth.
     L2 Cache Hit Rate: The ratio of the number of L2 cache line requests that hit
       in the L2 cache over the total number of incoming cache line requests to the
       L2 cache.
