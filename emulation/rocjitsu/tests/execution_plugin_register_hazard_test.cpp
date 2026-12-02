@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "execution_plugin_test_util.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna2/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/vm/amdgpu/register_access.h"
 
@@ -32,22 +34,23 @@ public:
   }
 };
 
+class HazardProbe final : public ExecutionPlugin, public AmdgpuRegisterHazardObserver {
+public:
+  HazardProbe() : ExecutionPlugin("probe") {}
+  void onAmdgpuRegisterHazard(const RegisterHazardObservation &finding,
+                              const Wavefront &) override {
+    findings.push_back(finding);
+  }
+  std::vector<RegisterHazardObservation> findings;
+};
+
 TEST(RegisterHazardPluginTest, RetainsEvidenceForEachConsumerUntilWait) {
-  class Probe final : public ExecutionPlugin, public AmdgpuRegisterHazardObserver {
-  public:
-    Probe() : ExecutionPlugin("probe") {}
-    void onAmdgpuRegisterHazard(const RegisterHazardObservation &finding,
-                                const Wavefront &) override {
-      findings.push_back(finding);
-    }
-    std::vector<RegisterHazardObservation> findings;
-  };
   for (bool waited : {false, true}) {
     SCOPED_TRACE(waited);
     PluginFixture fixture;
     ASSERT_NO_FATAL_FAILURE(fixture.initialize(1));
     fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
-    auto plugin = std::make_unique<Probe>();
+    auto plugin = std::make_unique<HazardProbe>();
     auto *probe = plugin.get();
     ASSERT_TRUE(fixture.plugin_group_->add(std::move(plugin)));
     fixture.soc->set_plugin_group(fixture.plugin_group_);
@@ -93,6 +96,51 @@ TEST(RegisterHazardPluginTest, RetainsEvidenceForEachConsumerUntilWait) {
       EXPECT_TRUE(std::ranges::equal(hazard.producer_instruction->encoding(), load));
       EXPECT_TRUE(std::ranges::equal(hazard.consumer_instruction->encoding(), use));
     }
+  }
+}
+
+TEST(RegisterHazardPluginTest, Gfx10SplitLoadKeepsProducerForPrivateAndSharedVgprs) {
+  PluginFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize(1, "rdna2", 64, 106, 32));
+  fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto plugin = std::make_unique<HazardProbe>();
+  auto *probe = plugin.get();
+  ASSERT_TRUE(fixture.plugin_group_->add(std::move(plugin)));
+  fixture.soc->set_plugin_group(fixture.plugin_group_);
+  auto *cu = fixture.cu();
+  cu->set_functional_quantum(1);
+  auto *wave = cu->dispatch_wf(0, Program::kEntry, 106, 32, 64);
+  ASSERT_NE(wave, nullptr);
+  wave->set_shared_vgpr_count(16);
+  wave->set_lds_size(256);
+
+  // v15 is private. In v16 the upper and lower halves of the wave share storage.
+  Program program;
+  const auto load = rdna2::build_ds(rdna2::kDsReadB64Ds, {.addr = 6, .vdst = 15});
+  const auto producer_pc = program.emit(load);
+  const std::array consumers{
+      program.emit(rdna2::build_vop1(rdna2::kVMovB32Vop1, {.src0 = 256 + 15, .vdst = 3})),
+      program.emit(rdna2::build_vop1(rdna2::kVMovB32Vop1, {.src0 = 256 + 16, .vdst = 3}))};
+  program.emit(rdna2::build_sopp(rdna2::kSEndpgmSopp));
+  fixture.mem->load_image(reinterpret_cast<const uint8_t *>(program.words.data()),
+                          program.words.size() * sizeof(uint32_t), wave->pc);
+  constexpr uint64_t issuer = uint64_t{1} << 2;
+  constexpr uint64_t readers = issuer | (issuer << 32);
+  wave->set_exec(issuer);
+  ASSERT_TRUE(cu->step());
+  wave->set_exec(readers);
+  fixture.run_until_idle();
+
+  ASSERT_EQ(probe->findings.size(), consumers.size());
+  for (size_t i = 0; i < consumers.size(); ++i) {
+    const auto &hazard = probe->findings[i];
+    EXPECT_EQ(hazard.consumer_pc, consumers[i]);
+    EXPECT_EQ(hazard.reg.index, 15u + i);
+    EXPECT_EQ(hazard.reg.width, 1u);
+    EXPECT_EQ(hazard.lane_mask, i == 0 ? issuer : readers);
+    ASSERT_TRUE(hazard.producer_instruction);
+    EXPECT_EQ(hazard.producer_instruction->pc(), producer_pc);
+    EXPECT_TRUE(std::ranges::equal(hazard.producer_instruction->encoding(), load));
   }
 }
 
