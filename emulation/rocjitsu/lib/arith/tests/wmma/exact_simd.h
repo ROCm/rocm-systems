@@ -99,15 +99,19 @@ void expect_wmma_exact_simd(Call call) {
     if (kind == 5) {
       // Isolated special columns alongside ordinary finite columns, with both
       // signaling and quiet NaNs, infinity, and diagnostic payloads.
-      input.v[8][sample % 16] = infinity | (infinity << 16);
-      input.v[9][(sample + 3) % 16] = (infinity + 1) | ((infinity + fraction) << 16);
-      input.v[16][(sample + 5) % 16] = Packed ? infinity : 0x7f800001U;
+      int group_lane = Rdna3 ? 16 * ((sample / 8) % (Lanes / 16)) : 0;
+      input.v[8][group_lane + sample % 16] = infinity | (infinity << 16);
+      input.v[9][group_lane + (sample + 3) % 16] = (infinity + 1) | ((infinity + fraction) << 16);
+      input.v[16][group_lane + (sample + 5) % 16] = Packed ? infinity : 0x7f800001U;
     }
-    // gfx11 requires replicated source fragments; enforce that layout before comparing backends.
+    // Most gfx11 samples leave each 16-lane factor group independent; replicate
+    // a subset so both replicated and non-replicated waves are checked.
     if constexpr (Rdna3) {
-      for (int reg = 0; reg < 16; ++reg) {
-        for (int lane = 16; lane < Lanes; ++lane) {
-          input.v[reg][lane] = input.v[reg][lane % 16];
+      if (sample % 4 == 0) {
+        for (int reg = 0; reg < 16; ++reg) {
+          for (int lane = 16; lane < Lanes; ++lane) {
+            input.v[reg][lane] = input.v[reg][lane % 16];
+          }
         }
       }
     }

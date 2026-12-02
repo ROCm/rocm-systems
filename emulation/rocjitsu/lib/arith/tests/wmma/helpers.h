@@ -104,16 +104,23 @@ void expect_matrix_guest_controls(Call call, const Registers<RegistersCount, Lan
   }
 }
 
-// Write an A/B element in the gfx11 dense WMMA layout. Coordinate is the
-// A row or B column; each 16-lane group repeats the complete K vector.
+// Write an A/B element into one 16-lane factor group of a gfx11 dense WMMA
+// operand. Coordinate is the A row or B column.
 template <int Bits, int Lanes>
-void set_wmma_gfx11(uint32_t *const *v, int coordinate, int k, uint32_t bits) {
+void set_wmma_gfx11(uint32_t *const *v, int coordinate, int k, uint32_t bits, int group) {
   static_assert(Bits == 4 || Bits == 8 || Bits == 16);
   static_assert(Lanes == 32 || Lanes == 64);
+  uint32_t &word = v[k * Bits / 32][coordinate + 16 * group];
+  int shift = k * Bits % 32;
+  word = (word & ~(((1U << Bits) - 1) << shift)) | (bits << shift);
+}
+
+// Replicate an A/B element across every 16-lane factor group of a gfx11 dense
+// WMMA operand. Use when a test intentionally supplies identical halves.
+template <int Bits, int Lanes>
+void set_wmma_gfx11_replicated(uint32_t *const *v, int coordinate, int k, uint32_t bits) {
   for (int group = 0; group < Lanes / 16; ++group) {
-    auto &word = v[k * Bits / 32][coordinate + 16 * group];
-    int shift = k * Bits % 32;
-    word = (word & ~(((1U << Bits) - 1) << shift)) | (bits << shift);
+    set_wmma_gfx11<Bits, Lanes>(v, coordinate, k, bits, group);
   }
 }
 
@@ -583,8 +590,8 @@ void expect_wmma_fixed_controls(Call call) {
           for (int k = 0; k < 16; ++k) {
             uint16_t a = repeat || k == 0 ? a0 : k == 1 ? a1 : 0;
             if constexpr (Gfx11) {
-              set_wmma_gfx11<16, Lanes>(r.v, coordinate, k, a);
-              set_wmma_gfx11<16, Lanes>(r.v + 8, coordinate, k, b);
+              set_wmma_gfx11_replicated<16, Lanes>(r.v, coordinate, k, a);
+              set_wmma_gfx11_replicated<16, Lanes>(r.v + 8, coordinate, k, b);
             } else {
               set_wmma_gfx12_half<Lanes>(r.v, coordinate, k, a);
               set_wmma_gfx12_half<Lanes>(r.v + 8, coordinate, k, b);
@@ -676,8 +683,8 @@ void expect_packed_wmma_capture(Call call) {
     for (int coordinate = 0; coordinate < 16; ++coordinate) {
       for (int k = 0; k < 16; ++k) {
         if constexpr (Gfx11) {
-          set_wmma_gfx11<16, Lanes>(r.v, coordinate, k, sample.a[k]);
-          set_wmma_gfx11<16, Lanes>(r.v + 8, coordinate, k, sample.b[k]);
+          set_wmma_gfx11_replicated<16, Lanes>(r.v, coordinate, k, sample.a[k]);
+          set_wmma_gfx11_replicated<16, Lanes>(r.v + 8, coordinate, k, sample.b[k]);
         } else {
           set_wmma_gfx12_half<Lanes>(r.v, coordinate, k, sample.a[k]);
           set_wmma_gfx12_half<Lanes>(r.v + 8, coordinate, k, sample.b[k]);
@@ -755,8 +762,8 @@ template <int Lanes, bool Gfx11, typename Call> void expect_bf16_loose_subnormal
     }
     for (int coordinate = 0; coordinate < 16; ++coordinate) {
       if constexpr (Gfx11) {
-        set_wmma_gfx11<16, Lanes>(r.v, coordinate, 0, 0x0001);
-        set_wmma_gfx11<16, Lanes>(r.v + factors, coordinate, 0, 0x7f00);
+        set_wmma_gfx11_replicated<16, Lanes>(r.v, coordinate, 0, 0x0001);
+        set_wmma_gfx11_replicated<16, Lanes>(r.v + factors, coordinate, 0, 0x7f00);
       } else {
         set_wmma_gfx12_half<Lanes>(r.v, coordinate, 0, 0x0001);
         set_wmma_gfx12_half<Lanes>(r.v + factors, coordinate, 0, 0x7f00);
@@ -797,8 +804,8 @@ template <int Lanes, typename Call> void expect_gfx11_bf16_denormal(Call call) {
           std::fill_n(reg, Lanes, 0U);
         }
         for (int coordinate = 0; coordinate < 16; ++coordinate) {
-          set_wmma_gfx11<16, Lanes>(r.v, coordinate, sample.k, sample.a);
-          set_wmma_gfx11<16, Lanes>(r.v + 8, coordinate, sample.k, sample.b);
+          set_wmma_gfx11_replicated<16, Lanes>(r.v, coordinate, sample.k, sample.a);
+          set_wmma_gfx11_replicated<16, Lanes>(r.v + 8, coordinate, sample.k, sample.b);
           for (int col = 0; col < 16; ++col) {
             wmma_gfx11_acc<Lanes>(r.v + 16, coordinate, col) = sample.c;
           }
@@ -845,6 +852,432 @@ void expect_wmma_f32_arithmetic(Call call, const Registers<RegistersCount, Lanes
             }
           }
           r.expect_preserved(input, aliasing_offset, 256 / Lanes);
+        }
+      }
+    }
+  }
+}
+
+// Verify that each gfx11 floating-point WMMA factor group reads its own A and B
+// lanes across every CPU tier and semantics mode: lane provenance (separately
+// for A and B, with NaN poison in unread A lanes), cyclic group swap, and
+// bidirectional group independence.
+template <bool Bf16, int Lanes, bool Packed, typename Call>
+void expect_gfx11_wmma_group_operands_float(Call call) {
+  static_assert(Lanes == 32 || Lanes == 64);
+  constexpr int Groups = Lanes / 16, Outputs = 256 / Lanes;
+  constexpr uint16_t kOne = Bf16 ? 0x3f80 : 0x3c00;
+  constexpr uint16_t kNan = Bf16 ? kBF16QuietNaNBits : kF16QuietNaNBits;
+  auto encode_half_int = [](int n) -> uint16_t {
+    uint32_t f32 = std::bit_cast<uint32_t>(float(n));
+    if constexpr (Bf16) {
+      return uint16_t(f32 >> 16);
+    }
+    if (n == 0) {
+      return 0;
+    }
+    int exp = int((f32 >> 23) & 0xff) - 127 + 15;
+    return uint16_t((exp << 10) | ((f32 >> 13) & 0x3ff));
+  };
+  auto expected_bits = [&](int n) -> uint32_t {
+    return Packed ? uint32_t(encode_half_int(n)) : std::bit_cast<uint32_t>(float(n));
+  };
+
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t semantics : semantics_modes()) {
+      for (int half = 0; half < (Packed ? 2 : 1); ++half) {
+        const uint64_t high = half ? RJ_ARITH_WMMA_HIGH_C_D : 0;
+        const int shift = half ? 16 : 0;
+        SCOPED_TRACE(testing::Message() << cpu << '/' << semantics << '/' << half);
+
+        auto read_out = [&](const Registers<32, Lanes> &r, int row, int col) -> uint32_t {
+          uint32_t word = r.v[24 + row / Groups][16 * (row % Groups) + col];
+          return Packed ? ((word >> shift) & 0xffffU) : word;
+        };
+
+        // A-provenance: B is identity in every group; each row's own A lanes encode
+        // (group, k), while unread A lanes hold NaN.
+        {
+          Registers<32, Lanes> r;
+          for (uint32_t *reg : r.v) {
+            std::fill_n(reg, Lanes, 0U);
+          }
+          if constexpr (Packed) {
+            for (int reg = 24; reg < 24 + Outputs; ++reg) {
+              std::fill_n(r.v[reg], Lanes, 0xdeadbeefU);
+            }
+          }
+          for (int g = 0; g < Groups; ++g) {
+            for (int row = 0; row < 16; ++row) {
+              for (int k = 0; k < 16; ++k) {
+                uint16_t val = (row % Groups == g) ? encode_half_int(16 * (g + 1) + k) : kNan;
+                set_wmma_gfx11<16, Lanes>(r.v, row, k, val, g);
+              }
+            }
+            for (int col = 0; col < 16; ++col) {
+              set_wmma_gfx11<16, Lanes>(r.v + 8, col, col, kOne, g);
+            }
+          }
+          ASSERT_EQ(call(cpu | semantics, high, r.v + 24, r.v, r.v + 8, r.v + 16),
+                    RJ_ARITH_SUCCESS);
+          for (int row = 0; row < 16; ++row) {
+            int g = row % Groups;
+            for (int col = 0; col < 16; ++col) {
+              EXPECT_EQ(read_out(r, row, col), expected_bits(16 * (g + 1) + col))
+                  << "A-provenance row=" << row << " group=" << g << " col=" << col;
+              if constexpr (Packed) {
+                uint32_t word = r.v[24 + row / Groups][16 * g + col];
+                EXPECT_EQ((word >> (16 - shift)) & 0xffffU,
+                          (0xdeadbeefU >> (16 - shift)) & 0xffffU);
+              }
+            }
+          }
+        }
+
+        // B-provenance: A is identity in every group; each group's B encodes (group, k, col).
+        {
+          Registers<32, Lanes> r;
+          for (uint32_t *reg : r.v) {
+            std::fill_n(reg, Lanes, 0U);
+          }
+          for (int g = 0; g < Groups; ++g) {
+            for (int row = 0; row < 16; ++row) {
+              set_wmma_gfx11<16, Lanes>(r.v, row, row, kOne, g);
+            }
+            for (int k = 0; k < 16; ++k) {
+              for (int col = 0; col < 16; ++col) {
+                set_wmma_gfx11<16, Lanes>(r.v + 8, col, k,
+                                          encode_half_int(16 * (g + 1) + ((k + col) & 15)), g);
+              }
+            }
+          }
+          ASSERT_EQ(call(cpu | semantics, high, r.v + 24, r.v, r.v + 8, r.v + 16),
+                    RJ_ARITH_SUCCESS);
+          for (int row = 0; row < 16; ++row) {
+            int g = row % Groups;
+            for (int col = 0; col < 16; ++col) {
+              EXPECT_EQ(read_out(r, row, col), expected_bits(16 * (g + 1) + ((row + col) & 15)))
+                  << "B-provenance row=" << row << " group=" << g << " col=" << col;
+            }
+          }
+        }
+
+        // Swap and independence: A depends only on (group, row / Groups, k), so rotating
+        // 16-lane windows across groups must rotate D bit-for-bit, and zeroing any group's
+        // factors must not affect other groups' output windows.
+        {
+          Registers<32, Lanes> base;
+          for (uint32_t *reg : base.v) {
+            std::fill_n(reg, Lanes, 0U);
+          }
+          for (int g = 0; g < Groups; ++g) {
+            for (int row = 0; row < 16; ++row) {
+              for (int k = 0; k < 16; ++k) {
+                set_wmma_gfx11<16, Lanes>(base.v, row, k,
+                                          encode_half_int(1 + g + (row / Groups) + (k & 3)), g);
+              }
+            }
+            for (int k = 0; k < 16; ++k) {
+              for (int col = 0; col < 16; ++col) {
+                set_wmma_gfx11<16, Lanes>(base.v + 8, col, k,
+                                          encode_half_int(1 + 2 * g + ((k + col) & 3)), g);
+              }
+            }
+            for (int reg = 0; reg < Outputs; ++reg) {
+              for (int col = 0; col < 16; ++col) {
+                int c = 1 + g + reg + (col & 3);
+                base.v[16 + reg][16 * g + col] = Packed ? uint32_t(encode_half_int(c)) * 0x10001U
+                                                        : std::bit_cast<uint32_t>(float(c));
+                base.v[24 + reg][16 * g + col] =
+                    0x10000000U * uint32_t(g + 1) + uint32_t(reg * 32 + col);
+              }
+            }
+          }
+
+          Registers<32, Lanes> out_base = base;
+          ASSERT_EQ(call(cpu | semantics, high, out_base.v + 24, out_base.v, out_base.v + 8,
+                         out_base.v + 16),
+                    RJ_ARITH_SUCCESS);
+
+          Registers<32, Lanes> swapped = base;
+          for (int reg = 0; reg < 24 + Outputs; ++reg) {
+            for (int g = 0; g < Groups; ++g) {
+              int dst_g = (g + 1) % Groups;
+              for (int col = 0; col < 16; ++col) {
+                swapped.v[reg][16 * dst_g + col] = base.v[reg][16 * g + col];
+              }
+            }
+          }
+          ASSERT_EQ(
+              call(cpu | semantics, high, swapped.v + 24, swapped.v, swapped.v + 8, swapped.v + 16),
+              RJ_ARITH_SUCCESS);
+          for (int reg = 0; reg < Outputs; ++reg) {
+            for (int g = 0; g < Groups; ++g) {
+              int dst_g = (g + 1) % Groups;
+              for (int col = 0; col < 16; ++col) {
+                EXPECT_EQ(swapped.v[24 + reg][16 * dst_g + col],
+                          out_base.v[24 + reg][16 * g + col]);
+              }
+            }
+          }
+
+          // Zero group 0's A/B and verify upper groups are unaffected.
+          Registers<32, Lanes> zero_g0 = base;
+          for (int reg = 0; reg < 16; ++reg) {
+            std::fill_n(zero_g0.v[reg], 16, 0U);
+          }
+          ASSERT_EQ(
+              call(cpu | semantics, high, zero_g0.v + 24, zero_g0.v, zero_g0.v + 8, zero_g0.v + 16),
+              RJ_ARITH_SUCCESS);
+          for (int reg = 0; reg < Outputs; ++reg) {
+            for (int g = 1; g < Groups; ++g) {
+              for (int col = 0; col < 16; ++col) {
+                EXPECT_EQ(zero_g0.v[24 + reg][16 * g + col], out_base.v[24 + reg][16 * g + col]);
+              }
+            }
+          }
+
+          // Zero upper groups' A/B and verify group 0 is unaffected.
+          Registers<32, Lanes> zero_hi = base;
+          for (int reg = 0; reg < 16; ++reg) {
+            std::fill_n(zero_hi.v[reg] + 16, Lanes - 16, 0U);
+          }
+          ASSERT_EQ(
+              call(cpu | semantics, high, zero_hi.v + 24, zero_hi.v, zero_hi.v + 8, zero_hi.v + 16),
+              RJ_ARITH_SUCCESS);
+          for (int reg = 0; reg < Outputs; ++reg) {
+            for (int col = 0; col < 16; ++col) {
+              EXPECT_EQ(zero_hi.v[24 + reg][col], out_base.v[24 + reg][col]);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// Verify per-group operand reads for gfx11 integer WMMA across every CPU tier,
+// semantics mode, and signed/clamp modifier combination: lane provenance, cyclic
+// group swap, bidirectional independence, non-replicated scalar/SIMD differential,
+// and ascending destination-register write order.
+template <int Bits, int Lanes, typename Call> void expect_gfx11_wmma_group_operands_int(Call call) {
+  static_assert(Bits == 4 || Bits == 8);
+  static_assert(Lanes == 32 || Lanes == 64);
+  constexpr int Groups = Lanes / 16, Outputs = 256 / Lanes, FactorRegs = 16 * Bits / 32;
+  constexpr int kB = FactorRegs, kC = 2 * FactorRegs, kD = 16;
+  const uint64_t modes[] = {0,
+                            RJ_ARITH_WMMA_SIGNED_A,
+                            RJ_ARITH_WMMA_SIGNED_B,
+                            RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B,
+                            RJ_ARITH_WMMA_CLAMP,
+                            RJ_ARITH_WMMA_CLAMP | RJ_ARITH_WMMA_SIGNED_A,
+                            RJ_ARITH_WMMA_CLAMP | RJ_ARITH_WMMA_SIGNED_B,
+                            RJ_ARITH_WMMA_CLAMP | RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B};
+
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t semantics : semantics_modes()) {
+      for (uint64_t mode : modes) {
+        SCOPED_TRACE(testing::Message() << cpu << '/' << semantics << '/' << mode);
+
+        // A-provenance: B is identity; values in [1, 7] are positive under both signedness modes.
+        {
+          Registers<32, Lanes> r;
+          for (uint32_t *reg : r.v) {
+            std::fill_n(reg, Lanes, 0U);
+          }
+          for (int g = 0; g < Groups; ++g) {
+            for (int row = 0; row < 16; ++row) {
+              for (int k = 0; k < 16; ++k) {
+                uint32_t val = (row % Groups == g) ? uint32_t(1 + g + ((row + k) & 3)) : 7U;
+                set_wmma_gfx11<Bits, Lanes>(r.v, row, k, val, g);
+              }
+            }
+            for (int col = 0; col < 16; ++col) {
+              set_wmma_gfx11<Bits, Lanes>(r.v + kB, col, col, 1U, g);
+            }
+          }
+          ASSERT_EQ(call(cpu | semantics, mode, r.v + kD, r.v, r.v + kB, r.v + kC),
+                    RJ_ARITH_SUCCESS);
+          for (int row = 0; row < 16; ++row) {
+            int g = row % Groups;
+            for (int col = 0; col < 16; ++col) {
+              EXPECT_EQ(r.v[kD + row / Groups][16 * g + col], uint32_t(1 + g + ((row + col) & 3)))
+                  << "A-provenance row=" << row << " group=" << g << " col=" << col;
+            }
+          }
+        }
+
+        // B-provenance: A is identity; each group's B encodes (group, k, col).
+        {
+          Registers<32, Lanes> r;
+          for (uint32_t *reg : r.v) {
+            std::fill_n(reg, Lanes, 0U);
+          }
+          for (int g = 0; g < Groups; ++g) {
+            for (int row = 0; row < 16; ++row) {
+              set_wmma_gfx11<Bits, Lanes>(r.v, row, row, 1U, g);
+            }
+            for (int k = 0; k < 16; ++k) {
+              for (int col = 0; col < 16; ++col) {
+                set_wmma_gfx11<Bits, Lanes>(r.v + kB, col, k, uint32_t(1 + g + ((k + col) & 3)), g);
+              }
+            }
+          }
+          ASSERT_EQ(call(cpu | semantics, mode, r.v + kD, r.v, r.v + kB, r.v + kC),
+                    RJ_ARITH_SUCCESS);
+          for (int row = 0; row < 16; ++row) {
+            int g = row % Groups;
+            for (int col = 0; col < 16; ++col) {
+              EXPECT_EQ(r.v[kD + row / Groups][16 * g + col], uint32_t(1 + g + ((row + col) & 3)))
+                  << "B-provenance row=" << row << " group=" << g << " col=" << col;
+            }
+          }
+        }
+
+        // Swap and independence with varied signed/unsigned patterns and near-limit C.
+        {
+          Registers<32, Lanes> base;
+          for (uint32_t *reg : base.v) {
+            std::fill_n(reg, Lanes, 0U);
+          }
+          constexpr uint32_t mask = (1U << Bits) - 1;
+          for (int g = 0; g < Groups; ++g) {
+            for (int row = 0; row < 16; ++row) {
+              for (int k = 0; k < 16; ++k) {
+                uint32_t a = uint32_t(1 + g * 3 + (row / Groups) + k) & mask;
+                set_wmma_gfx11<Bits, Lanes>(base.v, row, k, a, g);
+              }
+            }
+            for (int k = 0; k < 16; ++k) {
+              for (int col = 0; col < 16; ++col) {
+                uint32_t b = uint32_t(2 + g * 5 + k + col) & mask;
+                set_wmma_gfx11<Bits, Lanes>(base.v + kB, col, k, b, g);
+              }
+            }
+            for (int reg = 0; reg < Outputs; ++reg) {
+              for (int col = 0; col < 16; ++col) {
+                base.v[kC + reg][16 * g + col] =
+                    uint32_t((g + reg + col) % 2 ? (2147483647LL - (g * 7 + col))
+                                                 : (-2147483648LL + (g * 7 + col)));
+              }
+            }
+          }
+
+          Registers<32, Lanes> out_base = base;
+          ASSERT_EQ(call(cpu | semantics, mode, out_base.v + kD, out_base.v, out_base.v + kB,
+                         out_base.v + kC),
+                    RJ_ARITH_SUCCESS);
+
+          Registers<32, Lanes> swapped = base;
+          for (int reg = 0; reg < kC + Outputs; ++reg) {
+            for (int g = 0; g < Groups; ++g) {
+              int dst_g = (g + 1) % Groups;
+              for (int col = 0; col < 16; ++col) {
+                swapped.v[reg][16 * dst_g + col] = base.v[reg][16 * g + col];
+              }
+            }
+          }
+          ASSERT_EQ(call(cpu | semantics, mode, swapped.v + kD, swapped.v, swapped.v + kB,
+                         swapped.v + kC),
+                    RJ_ARITH_SUCCESS);
+          for (int reg = 0; reg < Outputs; ++reg) {
+            for (int g = 0; g < Groups; ++g) {
+              int dst_g = (g + 1) % Groups;
+              for (int col = 0; col < 16; ++col) {
+                EXPECT_EQ(swapped.v[kD + reg][16 * dst_g + col],
+                          out_base.v[kD + reg][16 * g + col]);
+              }
+            }
+          }
+
+          Registers<32, Lanes> zero_g0 = base;
+          for (int reg = 0; reg < 2 * FactorRegs; ++reg) {
+            std::fill_n(zero_g0.v[reg], 16, 0U);
+          }
+          ASSERT_EQ(call(cpu | semantics, mode, zero_g0.v + kD, zero_g0.v, zero_g0.v + kB,
+                         zero_g0.v + kC),
+                    RJ_ARITH_SUCCESS);
+          for (int reg = 0; reg < Outputs; ++reg) {
+            for (int g = 1; g < Groups; ++g) {
+              for (int col = 0; col < 16; ++col) {
+                EXPECT_EQ(zero_g0.v[kD + reg][16 * g + col], out_base.v[kD + reg][16 * g + col]);
+              }
+            }
+          }
+
+          Registers<32, Lanes> zero_hi = base;
+          for (int reg = 0; reg < 2 * FactorRegs; ++reg) {
+            std::fill_n(zero_hi.v[reg] + 16, Lanes - 16, 0U);
+          }
+          ASSERT_EQ(call(cpu | semantics, mode, zero_hi.v + kD, zero_hi.v, zero_hi.v + kB,
+                         zero_hi.v + kC),
+                    RJ_ARITH_SUCCESS);
+          for (int reg = 0; reg < Outputs; ++reg) {
+            for (int col = 0; col < 16; ++col) {
+              EXPECT_EQ(zero_hi.v[kD + reg][col], out_base.v[kD + reg][col]);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Differential check against baseline scalar with independent random factor groups,
+  // then with D aliased onto a whole factor register as the public contract permits.
+  std::minstd_rand random;
+  Registers<32, Lanes> input;
+  for (int reg = 0; reg < 2 * FactorRegs; ++reg) {
+    for (int lane = 0; lane < Lanes; ++lane) {
+      input.v[reg][lane] = (uint32_t(random()) >> 15) | ((uint32_t(random()) >> 15) << 16);
+    }
+  }
+  for (int reg = 0; reg < Outputs; ++reg) {
+    for (int lane = 0; lane < Lanes; ++lane) {
+      int64_t dist = (random() >> 16) % 128;
+      input.v[kC + reg][lane] =
+          uint32_t((reg + lane) % 2 ? 2147483647LL - dist : -2147483648LL + dist);
+    }
+  }
+  for (uint64_t mode : modes) {
+    Registers<32, Lanes> reference = input;
+    ASSERT_EQ(call(RJ_ARITH_CPU_BASELINE | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, mode,
+                   reference.v + kD, reference.v, reference.v + kB, reference.v + kC),
+              RJ_ARITH_SUCCESS);
+    for (uint64_t cpu : supported_cpu_levels()) {
+      SCOPED_TRACE(testing::Message() << "diff/" << cpu << '/' << mode);
+      Registers<32, Lanes> actual = input;
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, mode, actual.v + kD, actual.v,
+                     actual.v + kB, actual.v + kC),
+                RJ_ARITH_SUCCESS);
+      for (int reg = 0; reg < Outputs; ++reg) {
+        for (int lane = 0; lane < Lanes; ++lane) {
+          EXPECT_EQ(actual.v[kD + reg][lane], reference.v[kD + reg][lane]);
+        }
+      }
+
+      // D aliased onto A and then onto B. Early stores must not overwrite factor
+      // lanes that a later factor group still has to read, so every tier has to
+      // agree with the scalar reference under the same aliasing.
+      for (int source = 0; source < 2; ++source) {
+        const int base = source ? kB : 0;
+        Registers<32, Lanes> aliased_reference = input;
+        Registers<32, Lanes> aliased = input;
+        for (int reg = 0; reg < Outputs; ++reg) {
+          aliased_reference.v[kD + reg] = aliased_reference.v[base + reg % FactorRegs];
+          aliased.v[kD + reg] = aliased.v[base + reg % FactorRegs];
+        }
+        ASSERT_EQ(call(RJ_ARITH_CPU_BASELINE | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, mode,
+                       aliased_reference.v + kD, aliased_reference.v, aliased_reference.v + kB,
+                       aliased_reference.v + kC),
+                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, mode, aliased.v + kD,
+                       aliased.v, aliased.v + kB, aliased.v + kC),
+                  RJ_ARITH_SUCCESS);
+        SCOPED_TRACE(testing::Message() << "alias/" << (source ? "b" : "a"));
+        for (int reg = 0; reg < FactorRegs; ++reg) {
+          for (int lane = 0; lane < Lanes; ++lane) {
+            EXPECT_EQ(aliased.v[base + reg][lane], aliased_reference.v[base + reg][lane]);
+          }
         }
       }
     }
