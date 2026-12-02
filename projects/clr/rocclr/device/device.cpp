@@ -73,6 +73,22 @@ static_assert(static_cast<uint32_t>(device::Memory::MemAccess::kMemAccessReadWri
 
 namespace amd {
 
+bool IsGridDimSupported(const Device& device, const NDRange32& global, const NDRange16& local) {
+  // Gfx12 has 16 bits for the workgroup id in Y/Z. The hardware does not reject a larger grid,
+  // the workgroups beyond the limit just never run.
+  if (device.isa().versionMajor() < 12) {
+    return true;
+  }
+  constexpr uint64_t kMaxWorkGroupsYZ = std::numeric_limits<uint16_t>::max() + 1;
+  for (size_t dim : {1, 2}) {
+    if (local[dim] != 0 &&
+        (static_cast<uint64_t>(global[dim]) + local[dim] - 1) / local[dim] > kMaxWorkGroupsYZ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 std::recursive_mutex Device::lockP2P_;
 std::pair<const Isa*, const Isa*> Isa::supportedIsas() {
   constexpr amd::Isa::Feature NONE = amd::Isa::Feature::Unsupported;

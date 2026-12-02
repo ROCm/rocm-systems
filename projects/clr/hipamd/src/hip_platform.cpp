@@ -707,13 +707,7 @@ hipError_t ihipLaunchKernel(const void* hostFunction, dim3 gridDim, dim3 blockDi
     return hip_error;
   }
 
-  constexpr auto gridDimYZmax = static_cast<uint64_t>(std::numeric_limits<uint16_t>::max()) + 1;
   const amd::Device* device = g_devices[deviceId]->devices()[0];
-  if (device->isa().versionMajor() >= 12 &&
-      (gridDim.y > gridDimYZmax || gridDim.z > gridDimYZmax)) {
-    return hipErrorInvalidConfiguration;
-  }
-
   amd::HIPLaunchParams launch_params(gridDim.x, gridDim.y, gridDim.z, blockDim.x, blockDim.y,
                                      blockDim.z, sharedMemBytes, *device, 0, 0, 0, clusterDim.x,
                                      clusterDim.y, clusterDim.z, clusterDimsSpecified);
