@@ -496,7 +496,7 @@ TEST_F(ConSanPrepareImage, NativePartiallyZeroRequiredShapesCannotPublishPrepare
     const FailureOr<PreparedImageArtifact> artifact =
         prepare_image(image, *target_profile("gfx1250"), selected, error_);
     EXPECT_TRUE(artifact.failed());
-    EXPECT_EQ(error_.code, InputErrorCode::UnsupportedEntry);
+    EXPECT_EQ(error_.code, InputErrorCode::ResourceLimit);
     EXPECT_NE(error_.message.find("metadata"), std::string::npos);
   }
 }
