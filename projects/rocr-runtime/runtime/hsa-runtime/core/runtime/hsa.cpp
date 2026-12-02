@@ -1980,12 +1980,24 @@ hsa_status_t hsa_executable_symbol_get_info(hsa_executable_symbol_t executable_s
   CATCH;
 }
 
-/* deprecated */
-hsa_status_t hsa_executable_iterate_symbols(
-    hsa_executable_t,
-    hsa_status_t (*)(hsa_executable_t executable, hsa_executable_symbol_t symbol, void* data),
-    void*) {
-  return DeprecatedApiStatus();
+/* deprecated: still implemented, rocprofiler v1 binds this entry point (see the rocprofiler
+ * note in the PR description). */
+hsa_status_t hsa_executable_iterate_symbols(hsa_executable_t executable,
+                                            hsa_status_t (*callback)(hsa_executable_t executable,
+                                                                     hsa_executable_symbol_t symbol,
+                                                                     void* data),
+                                            void* data) {
+  TRY;
+  IS_OPEN();
+  IS_BAD_PTR(callback);
+
+  Executable* exec = Executable::Object(executable);
+  if (!exec) {
+    return HSA_STATUS_ERROR_INVALID_EXECUTABLE;
+  }
+
+  return exec->IterateSymbols(callback, data);
+  CATCH;
 }
 
 hsa_status_t hsa_executable_iterate_agent_symbols(
