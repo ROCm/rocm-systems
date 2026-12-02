@@ -1639,3 +1639,18 @@ message(STATUS "  CPack Generator: ${CPACK_GENERATOR}")
 configure_pkg(${PACKAGE_NAME} ${COMP_TYPE} ${CPACK_PACKAGE_VERSION} ${PKG_MAINTAINER_NM} ${PKG_MAINTAINER_EMAIL})
 
 include(CPack)
+
+# Capture provenance and original-value preservation.
+add_test(
+    NAME test_metric_contracts
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_metric_contracts.xml
+        ${COV_OPTION} tests/unit/utils/test_metric_contracts.py ${WORKING_DIR_OPTION}
+)
+add_test(
+    NAME test_gfx1100_capture_exports
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_gfx1100_capture_exports.xml
+        ${COV_OPTION} tests/integration/test_gfx1100_capture_exports.py
+        ${WORKING_DIR_OPTION}
+)

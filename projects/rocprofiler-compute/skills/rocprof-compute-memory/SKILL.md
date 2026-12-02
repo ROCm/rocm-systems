@@ -169,3 +169,15 @@ On any other architecture, use the Memory Chart path above.
 For a bandwidth question, `-n per_second` is meaningful and `per_cycle` is not.
 `-n` applies to the entire report, so switch it only when the user is asking
 about bandwidth alone. Leave it at `per_kernel` for a mixed report.
+
+
+## gfx1100 capture provenance
+
+The local correction records the configured collection backend in
+`metric_capture.json`. Unknown and agent windows cannot claim kernel scope.
+Original counter data remains unchanged; kernel analysis keeps unwindowed TA
+values in `Capture_*` columns and reports the kernel quantity as unavailable.
+Read `Metric_Labels` and capture provenance before interpreting CU/SIMD names.
+Unpatched ROCm 10 and the two previous releases may lack this metadata; do not
+invent provenance for legacy files. See
+[gfx1100 capture scope](../../docs/reference/gfx1100_capture_scope.rst).

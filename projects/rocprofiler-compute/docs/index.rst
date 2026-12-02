@@ -113,6 +113,8 @@ in practice.
 
       * :doc:`reference/faq`
 
+      * :doc:`reference/gfx1100_capture_scope`
+
       * :doc:`reference/gfx1100_counter_reference`
       * :doc:`reference/gfx1100_cycle_metrics`
 

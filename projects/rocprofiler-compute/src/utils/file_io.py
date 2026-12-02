@@ -12,7 +12,7 @@ import pandas as pd
 import yaml
 
 import config
-from utils import csv_compression, utils_analysis
+from utils import csv_compression, metric_contracts, metric_views, utils_analysis
 from utils.logger import (
     console_debug,
     console_error,
@@ -386,7 +386,7 @@ def create_df_pmc_with_slot_ids(
 ) -> tuple[pd.DataFrame, dict[tuple, int], dict[str, pd.DataFrame]]:
     """Read pmc counters like create_df_pmc. Also return the map from
     process_rocpd_csv group keys to the 1..N dispatch ids."""
-    counter_rows = _read_counter_rows(Path(raw_data_dir))
+    counter_rows = metric_views.analysis_rows(_read_counter_rows(Path(raw_data_dir)))
     if counter_rows.empty:
         return pd.DataFrame(), {}, {}
 
@@ -408,9 +408,12 @@ def _read_counter_rows(workload_dir: Path) -> pd.DataFrame:
     Older workloads and attach mode have no native artifacts, so they fall back
     to the rocpd result artifacts.
     """
+    context = metric_contracts.read_context(workload_dir)
     artifacts = utils_analysis.find_native_artifacts(workload_dir)
     if artifacts:
-        return _read_native_counter_rows(workload_dir, artifacts)
+        rows = _read_native_counter_rows(workload_dir, artifacts)
+        rows.attrs["metric_capture"] = context
+        return rows
 
     result_suffix = f".csv{csv_compression.GZIP_SUFFIX}"
     result_files = sorted(
@@ -428,6 +431,7 @@ def _read_counter_rows(workload_dir: Path) -> pd.DataFrame:
     counter_rows = pd.concat(frames, ignore_index=True)
     # rocpd lists no agents, so number the GPUs that ran dispatches from 0.
     counter_rows["GPU_ID"] = counter_rows["GPU_ID"].rank(method="dense").astype(int) - 1
+    counter_rows.attrs["metric_capture"] = context
     return counter_rows
 
 
