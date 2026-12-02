@@ -92,32 +92,39 @@ Hip::hipDeviceGetStreamPriorityRange() const
     return range;
 }
 
+int
+Hip::hipStreamGetPriority(hipStream_t stream) const
+{
+    int priority{};
+    (void)throwOnHipError<Hip::RuntimeError>(::hipStreamGetPriority(stream, &priority));
+    return priority;
+}
+
 void
 Hip::hipStreamDestroy(hipStream_t stream) const
 {
     (void)throwOnHipError<Hip::RuntimeError>(::hipStreamDestroy(stream));
 }
 
-void *
-Hip::hipHostMalloc(size_t size, unsigned int flags) const
+void
+Hip::hipStreamWaitValue64(hipStream_t stream, uint64_t *ptr, uint64_t value, unsigned int flags,
+                          uint64_t mask) const
 {
-    void *host_ptr;
-    (void)throwOnHipError<Hip::RuntimeError>(::hipHostMalloc(&host_ptr, size, flags));
-    return host_ptr;
+    (void)throwOnHipError<Hip::RuntimeError>(::hipStreamWaitValue64(stream, ptr, value, flags, mask));
+}
+
+void *
+Hip::hipExtMallocWithFlags(size_t size, unsigned int flags) const
+{
+    void *dev_ptr;
+    (void)throwOnHipError<Hip::RuntimeError>(::hipExtMallocWithFlags(&dev_ptr, size, flags));
+    return dev_ptr;
 }
 
 void
-Hip::hipHostFree(void *ptr) const
+Hip::hipFree(void *ptr) const
 {
-    (void)throwOnHipError<Hip::RuntimeError>(::hipHostFree(ptr));
-}
-
-void *
-Hip::hipHostGetDevicePointer(void *hstPtr, unsigned int flags) const
-{
-    void *dev_ptr;
-    (void)throwOnHipError<Hip::RuntimeError>(::hipHostGetDevicePointer(&dev_ptr, hstPtr, flags));
-    return dev_ptr;
+    (void)throwOnHipError<Hip::RuntimeError>(::hipFree(ptr));
 }
 
 HipMemAddressRange
@@ -196,14 +203,6 @@ void
 Hip::hipLaunchHostFunc(hipStream_t stream, hipHostFn_t fn, void *user_data) const
 {
     (void)throwOnHipError<Hip::RuntimeError>(::hipLaunchHostFunc(stream, fn, user_data));
-}
-
-void
-Hip::hipLaunchKernel(const void *function_address, dim3 numBlocks, dim3 dimBlocks, void **args,
-                     size_t sharedMemBytes, hipStream_t stream) const
-{
-    (void)throwOnHipError<Hip::RuntimeError>(
-        ::hipLaunchKernel(function_address, numBlocks, dimBlocks, args, sharedMemBytes, stream));
 }
 
 int

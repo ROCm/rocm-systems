@@ -31,7 +31,7 @@
 
 #include "fakes/init_fakes.h"
 #include "fakes/amdsmi_fakes.h"                      // g_amdSmiFabricTelemetry{Acquire,Release}
-#include "fakes/sym_kernels_fakes.h"                 // g_symkFinalize, g_symkAgHierAvailable
+#include "fakes/sym_kernels_fakes.h"                 // g_symkFinalize, g_symkHierAvailable
 #include "fakes/rccl_wrap_fakes.h"                   // g_rcclScaleCollLl128BuffSize{Calls,Factor}
 #include "fakes/mgmt_task_enq_fakes.h"               // g_ncclMgmtTaskEnqueue
 #include "../common/LogCapture.hpp"                 // CaptureLog: assert on WARN/INFO text
@@ -4486,13 +4486,15 @@ TEST_F(InitMicrotest, InitTransportsRank_Gfx1151_OverridesRingChannelsWithParam)
 }
 
 TEST_F(InitMicrotest, InitTransportsRank_Gfx1151_UnsetParamFallsBackToSixChannels) {
-  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
-  ncclTopoSystem* topo = c.installTopo();
-  std::snprintf(topo->nodes[GPU].nodes[0].gpu.gcn, sizeof(topo->nodes[GPU].nodes[0].gpu.gcn), "gfx1151");
-  InstallTopoComputeSuccess(/*nChannels=*/5);  // INIT_CHANNELS defaults to -1, so the literal 6 wins
-  InstallPeerInfoAllGather(c, std::vector<PeerSpec>(4));
-  EXPECT_EQ(ncclTimeout, initTransportsRank(c.get(), nullptr, c.timers()));
-  EXPECT_EQ(6, c.get()->graphs[NCCL_ALGO_RING].nChannels);
+  for (const char* gcn : {"gfx1151", "gfx1170", "gfx1171"}) {
+    TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+    ncclTopoSystem* topo = c.installTopo();
+    std::snprintf(topo->nodes[GPU].nodes[0].gpu.gcn, sizeof(topo->nodes[GPU].nodes[0].gpu.gcn), "%s", gcn);
+    InstallTopoComputeSuccess(/*nChannels=*/5);  // INIT_CHANNELS defaults to -1, so the literal 6 wins
+    InstallPeerInfoAllGather(c, std::vector<PeerSpec>(4));
+    EXPECT_EQ(ncclTimeout, initTransportsRank(c.get(), nullptr, c.timers())) << gcn;
+    EXPECT_EQ(6, c.get()->graphs[NCCL_ALGO_RING].nChannels) << gcn;
+  }
 }
 
 // Zero is the boundary the `> 0` test exists for: it means "not set", so the literal 6 still wins.
@@ -6174,6 +6176,36 @@ void FillInfo_FillFabricInfo(struct amdsmiFabricDeviceInfo* info) {
   }
 }
 
+void FillInfo_ReadUuidHalves(const struct amdsmiFabricDeviceInfo& info, uint64_t* lo, uint64_t* hi) {
+  std::memcpy(lo, info.clusterUuid, sizeof(*lo));
+  std::memcpy(hi, info.clusterUuid + sizeof(*lo), sizeof(*hi));
+}
+
+ncclResult_t FillInfo_RunWithAmdFabricHooks(FillInfoComm* c, ncclPeerInfo* info, bool fabricHandleSupport) {
+  ScopedHook attr(g_hipDeviceGetAttribute, [fabricHandleSupport](int* pi, hipDeviceAttribute_t, int) {
+    if (pi) *pi = fabricHandleSupport ? 1 : 0;
+    return hipSuccess;
+  });
+  ScopedHook index(g_amdSmiGetDeviceIndexByPciBusId, [](const char*, uint32_t* out) {
+    *out = FillInfo_kFabricDeviceIndex;
+    return ncclSuccess;
+  });
+  ScopedHook fabric(g_amdSmiGetFabricDeviceInfo,
+                    [](uint32_t, struct amdsmiFabricDeviceInfo* out) {
+                      FillInfo_FillFabricInfo(out);
+                      return ncclSuccess;
+                    });
+  return fillInfo(c->get(), info, 0);
+}
+
+void FillInfo_ExpectBaseFabricValues(const ncclPeerInfo& info) {
+  EXPECT_EQ(5u, info.fabricInfo.cliqueId);
+  uint64_t uuid0 = 0, uuid1 = 0;
+  FillInfo_ReadUuidHalves(info.fabricInfo, &uuid0, &uuid1);
+  EXPECT_EQ(0x0807060504030201ull, uuid0);
+  EXPECT_EQ(0x100f0e0d0c0b0a09ull, uuid1);
+}
+
 std::string FillInfo_RunCapturingInfo(FillInfoComm* c, ncclPeerInfo* info, ncclResult_t* result) {
   ScopedDebugLogging dbg(NCCL_LOG_INFO, NCCL_ALL);
   return RcclUnitTesting::CaptureLog([&] { *result = fillInfo(c->get(), info, 0); });
@@ -6250,6 +6282,73 @@ TEST_F(InitMicrotest, FillInfo_FabricSupported_LogsTopologyWithBothUuidHalves) {
   EXPECT_TRUE(LogHas(log, "acceleratorId 11 bandwidth 400000 Mb/s latency 250 ns")) << "actual log:\n" << log;
   EXPECT_TRUE(LogHas(log, "UUID 807060504030201.100f0e0d0c0b0a09")) << "actual log:\n" << log;
   EXPECT_TRUE(LogHas(log, "ppodSize 8 cliqueId 5 clique size 4")) << "actual log:\n" << log;
+}
+
+TEST_F(InitMicrotest, FillInfo_AmdMnnvlCliqueOverride_AppliesForEligibleRank) {
+  FillInfoComm c;
+  c.get()->busId = kPhysGpuBusId;
+  SetParams({{"MNNVL_ENABLE", 2}, {"MNNVL_CLIQUE_ID", 101}});
+  g_cuMemEnable = [] { return 1; };
+  ncclPeerInfo info{};
+  EXPECT_EQ(ncclSuccess, FillInfo_RunWithAmdFabricHooks(&c, &info, /*fabricHandleSupport=*/true));
+  EXPECT_EQ(101u, info.fabricInfo.cliqueId);
+}
+
+TEST_F(InitMicrotest, FillInfo_AmdMnnvlUuidOverride_AppliesForEligibleRank) {
+  FillInfoComm c;
+  c.get()->busId = kPhysGpuBusId;
+  constexpr uint64_t kUuidOverride = 0x12345678u;
+  SetParams({{"MNNVL_ENABLE", 2}, {"MNNVL_UUID", static_cast<int64_t>(kUuidOverride)}});
+  g_cuMemEnable = [] { return 1; };
+  ncclPeerInfo info{};
+  EXPECT_EQ(ncclSuccess, FillInfo_RunWithAmdFabricHooks(&c, &info, /*fabricHandleSupport=*/true));
+  uint64_t uuid0 = 0, uuid1 = 0;
+  FillInfo_ReadUuidHalves(info.fabricInfo, &uuid0, &uuid1);
+  EXPECT_EQ(kUuidOverride, uuid0);
+  EXPECT_EQ(kUuidOverride, uuid1);
+}
+
+TEST_F(InitMicrotest, FillInfo_AmdMnnvlEnvOverride_DisabledMnnvlKeepsFabricValues) {
+  FillInfoComm c;
+  c.get()->busId = kPhysGpuBusId;
+  constexpr uint64_t kUuidOverride = 0xabcdefu;
+  SetParams({{"MNNVL_ENABLE", 0}, {"MNNVL_CLIQUE_ID", 101}, {"MNNVL_UUID", static_cast<int64_t>(kUuidOverride)}});
+  g_cuMemEnable = [] { return 1; };
+  ncclPeerInfo info{};
+  EXPECT_EQ(ncclSuccess, FillInfo_RunWithAmdFabricHooks(&c, &info, /*fabricHandleSupport=*/true));
+  FillInfo_ExpectBaseFabricValues(info);
+}
+
+TEST_F(InitMicrotest, FillInfo_AmdMnnvlEnvOverride_CuMemDisabledKeepsFabricValues) {
+  FillInfoComm c;
+  c.get()->busId = kPhysGpuBusId;
+  constexpr uint64_t kUuidOverride = 0xabcdefu;
+  SetParams({{"MNNVL_ENABLE", 2}, {"MNNVL_CLIQUE_ID", 101}, {"MNNVL_UUID", static_cast<int64_t>(kUuidOverride)}});
+  g_cuMemEnable = [] { return 0; };
+  ncclPeerInfo info{};
+  EXPECT_EQ(ncclSuccess, FillInfo_RunWithAmdFabricHooks(&c, &info, /*fabricHandleSupport=*/true));
+  FillInfo_ExpectBaseFabricValues(info);
+}
+
+TEST_F(InitMicrotest, FillInfo_AmdMnnvlEnvOverride_NoFabricHandleSupportKeepsFabricValues) {
+  FillInfoComm c;
+  c.get()->busId = kPhysGpuBusId;
+  constexpr uint64_t kUuidOverride = 0xabcdefu;
+  SetParams({{"MNNVL_ENABLE", 2}, {"MNNVL_CLIQUE_ID", 101}, {"MNNVL_UUID", static_cast<int64_t>(kUuidOverride)}});
+  g_cuMemEnable = [] { return 1; };
+  ncclPeerInfo info{};
+  EXPECT_EQ(ncclSuccess, FillInfo_RunWithAmdFabricHooks(&c, &info, /*fabricHandleSupport=*/false));
+  FillInfo_ExpectBaseFabricValues(info);
+}
+
+TEST_F(InitMicrotest, FillInfo_AmdMnnvlCliqueOverride_NegativeTwoKeepsFabricValues) {
+  FillInfoComm c;
+  c.get()->busId = kPhysGpuBusId;
+  SetParams({{"MNNVL_ENABLE", 2}, {"MNNVL_CLIQUE_ID", -2}});
+  g_cuMemEnable = [] { return 1; };
+  ncclPeerInfo info{};
+  EXPECT_EQ(ncclSuccess, FillInfo_RunWithAmdFabricHooks(&c, &info, /*fabricHandleSupport=*/true));
+  EXPECT_EQ(5u, info.fabricInfo.cliqueId);
 }
 
 // Comm teardown / lifecycle (init.cc:453-4100): commFree, setCommAbortFlags, destroy/finalize/revoke/abort.
@@ -6656,6 +6755,34 @@ TEST_F(InitMicrotest, CommDestroySync_StreamSyncFails_WarnsAndStillStopsProxy) {
   EXPECT_TRUE(LogHas(log, "commDestroySync: comm")) << "actual log:\n" << log;
   EXPECT_TRUE(LogHas(log, "sync hostStream error")) << "actual log:\n" << log;
   EXPECT_TRUE(LogHas(log, "sync deviceStream error")) << "actual log:\n" << log;
+  EXPECT_EQ(1, proxyStop.calls);
+}
+
+TEST_F(InitMicrotest, CommDestroySync_AddonDoneEventOrderingOff_DeviceSyncsBeforeCloseMappings) {
+  Teardown_LifecycleComm c(/*cudaDev=*/3);
+  Teardown_AllowStreamCaptureExchange();
+  ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deft) -> int64_t {
+    if (env && std::strcmp(env, "RCCL_ADDON_DONE_EVENT_ORDERING") == 0) return 0;
+    return deft;
+  });
+  std::vector<std::string> callOrder;
+  ScopedHook deviceSync(g_hipDeviceSynchronize, [&]() {
+    callOrder.push_back("deviceSync");
+    return hipSuccess;
+  });
+  ScopedHook closeMappings(g_ncclDdaIpcCommClosePeerMappings, [&](ncclComm*) {
+    callOrder.push_back("closeMappings");
+    return ncclSuccess;
+  });
+  ScopedHook collTrace(g_collTraceDestroy, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
+
+  EXPECT_EQ(ncclSuccess, Teardown_RunDestroySync(c.get()));
+  auto syncIt = std::find(callOrder.begin(), callOrder.end(), "deviceSync");
+  auto closeIt = std::find(callOrder.begin(), callOrder.end(), "closeMappings");
+  ASSERT_NE(syncIt, callOrder.end());
+  ASSERT_NE(closeIt, callOrder.end());
+  EXPECT_LT(syncIt, closeIt);
   EXPECT_EQ(1, proxyStop.calls);
 }
 
@@ -10836,6 +10963,10 @@ struct Tr_AllGatherInfo {
   int nc;
   int romeTopoModelIdx;
   int treeCompact;
+  // CE ReduceScatter per-chunk mode and resolved staging-slot count. Ranks that
+  // disagree size peer windows differently and can SDMA past them.
+  int ceReducePerChunk;
+  int ceReduceNumStagingSlots;
   bool blocking;
   bool pivotA2AEnabled;
   bool ll128Enabled;
@@ -10843,6 +10974,7 @@ struct Tr_AllGatherInfo {
   int p2pnChannelsPerPeer;
   int p2pMaxPeers;
   float minNetBw;
+  int maxDevsPerNic;
   int localNetDeviceCount;
   int localNetCountByBw;
   float localNetBw;
@@ -11568,7 +11700,7 @@ TEST_F(InitMicrotest, InitTransportsRank_HierAllGatherSizingMismatch_FailsOnlyWh
     ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deft) {
       return std::string(env) == "SYM_CTAS" ? 7 : deft;
     });
-    ScopedHook available(g_symkAgHierAvailable, [=](ncclComm*) { return hierAvailable; });
+    ScopedHook available(g_symkHierAvailable, [=](ncclComm*) { return hierAvailable; });
     std::vector<PeerSpec> specs(4);
     for (auto& s : specs) s.mloPart = 1;
     const auto gathers = Tr_InstallGathers(c, specs, [&](int r, Tr_AllGatherInfo& row) {
@@ -11597,6 +11729,73 @@ TEST_F(InitMicrotest, InitTransportsRank_HierAllGatherSizingMismatch_FailsOnlyWh
     EXPECT_TRUE(reachesPostset(/*hierAvailable=*/false, patches[i])) << "hier unavailable, field " << i;
     EXPECT_FALSE(reachesPostset(/*hierAvailable=*/true, patches[i])) << "field " << i;
   }
+}
+
+// RCCL_CE_REDUCE_PER_CHUNK{,_SLOTS} size the CE staging and signal windows only
+// when CE ReduceScatter can stage on this comm: enabled and comm->nNodes == 1, as
+// ncclCeInit decides. There a peer that disagrees must fail init; elsewhere a stray
+// per-rank env difference must not. comm->nNodes counts ring roots, not hosts, so
+// an MNNVL comm spread over two hosts still stages and must still be checked.
+TEST_F(InitMicrotest, InitTransportsRank_CeReducePerChunkMismatch_FailsOnlyWhereCeReduceScatterStages) {
+  using Patch = std::function<void(Tr_AllGatherInfo&)>;
+  struct Scene {
+    int64_t ceReduceScatter;
+    bool twoHosts;
+    bool twoCommNodes;
+    int expectPerChunk;
+    int expectSlots;
+  };
+  const int64_t savedCeRs = g_rcclParamCeReduceScatter;
+  // The mismatch and kTrPostsetReached share a code, so the Postset call count tells them apart.
+  auto reachesPostset = [](const Scene& s, const Patch& patch) {
+    TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+    Tr_ReachAllGather3(c, "gfx900");
+    g_rcclParamCeReduceScatter = s.ceReduceScatter;
+    ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deft) -> int64_t {
+      const std::string name(env);
+      if (name == "RCCL_CE_REDUCE_PER_CHUNK") return 1;
+      if (name == "RCCL_CE_REDUCE_PER_CHUNK_SLOTS") return 4;
+      return deft;
+    });
+    std::vector<PeerSpec> specs(4);
+    if (s.twoHosts) specs[2].node = specs[3].node = 1;
+    const auto gathers = Tr_InstallGathers(c, specs, [&](int r, Tr_AllGatherInfo& row) {
+      row.topoRanks.ringRecv[0] = (s.twoCommNodes && r >= 2) ? 102 : 100;
+      if (r == 0) {
+        EXPECT_EQ(row.ceReducePerChunk, s.expectPerChunk);
+        EXPECT_EQ(row.ceReduceNumStagingSlots, s.expectSlots);
+      }
+      if (r == 2 && patch) patch(row);
+    });
+    const int before = g_ncclTopoPostsetCalls;
+    EXPECT_EQ(ncclInvalidUsage, initTransportsRank(c.get(), nullptr, c.timers()));
+    return g_ncclTopoPostsetCalls > before;
+  };
+  // A peer that left the per-chunk env unset reports the default layout.
+  const Patch defaultPeer = [](Tr_AllGatherInfo& row) {
+    row.ceReducePerChunk = 0;
+    row.ceReduceNumStagingSlots = NCCL_CE_NUM_SLOTS;
+  };
+  const Scene staging{/*ceReduceScatter=*/1, /*twoHosts=*/false, /*twoCommNodes=*/false,
+                      /*expectPerChunk=*/1, /*expectSlots=*/4};
+  const Scene ceRsOff{/*ceReduceScatter=*/0, /*twoHosts=*/false, /*twoCommNodes=*/false,
+                      /*expectPerChunk=*/0, /*expectSlots=*/NCCL_CE_NUM_SLOTS};
+  const Scene multiNode{/*ceReduceScatter=*/1, /*twoHosts=*/true, /*twoCommNodes=*/true,
+                        /*expectPerChunk=*/1, /*expectSlots=*/4};
+  const Scene mnnvl{/*ceReduceScatter=*/1, /*twoHosts=*/true, /*twoCommNodes=*/false,
+                    /*expectPerChunk=*/1, /*expectSlots=*/4};
+
+  EXPECT_TRUE(reachesPostset(staging, nullptr)) << "matching values";
+  EXPECT_FALSE(reachesPostset(staging, defaultPeer)) << "peer on the default layout";
+  EXPECT_FALSE(reachesPostset(staging, [](Tr_AllGatherInfo& row) { row.ceReduceNumStagingSlots = 8; }))
+      << "peer with a different slot count";
+  EXPECT_FALSE(reachesPostset(staging, [](Tr_AllGatherInfo& row) { row.ceReducePerChunk = 0; }))
+      << "peer with per-chunk off and the same slot count";
+  EXPECT_TRUE(reachesPostset(ceRsOff, defaultPeer)) << "CE ReduceScatter off";
+  EXPECT_TRUE(reachesPostset(multiNode, defaultPeer)) << "multi-node comm";
+  EXPECT_TRUE(reachesPostset(mnnvl, nullptr)) << "MNNVL comm, matching values";
+  EXPECT_FALSE(reachesPostset(mnnvl, defaultPeer)) << "MNNVL comm across two hosts";
+  g_rcclParamCeReduceScatter = savedCeRs;
 }
 
 TEST_F(InitMicrotest, InitTransportsRank_TopoPresetFails_PropagatesBeforeTheSecondAllGather) {

@@ -355,7 +355,7 @@ typedef enum {
   RDC_FI_PROF_ELAPSED_CYCLES,
   RDC_FI_PROF_TENSOR_ACTIVE_PERCENT,
   RDC_FI_PROF_GPU_UTIL_PERCENT,
-  // metrics with EVAL are divided by time passed
+  // metrics with EVAL are divided by time passed, except the EVAL_FLOPS_*_PERCENT ones
   RDC_FI_PROF_EVAL_MEM_R_BW,
   RDC_FI_PROF_EVAL_MEM_W_BW,
   RDC_FI_PROF_EVAL_FLOPS_16,
@@ -364,10 +364,12 @@ typedef enum {
   RDC_FI_PROF_VALU_PIPE_ISSUE_UTIL,
   RDC_FI_PROF_SM_ACTIVE,
   RDC_FI_PROF_OCC_PER_ACTIVE_CU,
-  RDC_FI_PROF_OCC_ELAPSED,
-  RDC_FI_PROF_EVAL_FLOPS_16_PERCENT,
-  RDC_FI_PROF_EVAL_FLOPS_32_PERCENT,
-  RDC_FI_PROF_EVAL_FLOPS_64_PERCENT,
+  RDC_FI_PROF_OCC_ELAPSED,  //!< OCC_PER_ACTIVE_CU * ACTIVE_CYCLES / ELAPSED_CYCLES
+  // On gfx950 (MI350 series) the fp16 and fp64 percents are ratios to the MI300 peaks, not to
+  // its own: CDNA 4 changed those rates.
+  RDC_FI_PROF_EVAL_FLOPS_16_PERCENT,  //!< fp16 ops/cycle over the MI200 or MI300 peak (1.0 = peak)
+  RDC_FI_PROF_EVAL_FLOPS_32_PERCENT,  //!< fp32 ops/cycle over the MI200 or MI300 peak (1.0 = peak)
+  RDC_FI_PROF_EVAL_FLOPS_64_PERCENT,  //!< fp64 ops/cycle over the MI200 or MI300 peak (1.0 = peak)
   // CPC
   RDC_FI_PROF_CPC_CPC_STAT_BUSY,
   RDC_FI_PROF_CPC_CPC_STAT_IDLE,
@@ -481,7 +483,7 @@ typedef enum {
   RDC_HEALTH_RETIRED_PAGE_NUM,       //!< Retired page number
   RDC_HEALTH_PENDING_PAGE_NUM,       //!< Pending page number
   RDC_HEALTH_RETIRED_PAGE_LIMIT,     //!< the threshold of retired page number
-  RDC_HEALTH_EEPROM_CONFIG_VALID,    //!< Reads the EEPROM and verifies the checksums
+  RDC_HEALTH_EEPROM_CONFIG_VALID,    //!< Verifies the EEPROM checksums: 1 if valid, 0 if corrupted
   RDC_HEALTH_POWER_THROTTLE_TIME,    //!< Power throttle status counter
   RDC_HEALTH_THERMAL_THROTTLE_TIME,  //!< Total time in thermal throttle status (microseconds)
   RDC_HEALTH_VIOLATION_COUNTER,      //!< Accumulated violation counter
@@ -1087,6 +1089,22 @@ rdc_status_t rdc_disconnect(rdc_handle_t p_rdc_handle);
  *  In RDC_OPERATION_MODE_MANUAL, user must call rdc_field_update_all(1)
  *  at least once, before call rdc_job_get_stats()
  *
+ *  RDC watches the job fields of a group for one job at a time. RDC keeps
+ *  at most 256 jobs, running or stopped. A start of a new job ID that
+ *  succeeds when RDC keeps 256 removes the job that stopped first, whose
+ *  stats are then lost; a start that fails removes no other job. When RDC
+ *  keeps 256 jobs and none has stopped, a start on a group whose job fields
+ *  are not watched first stops the running job, started first, whose group
+ *  was destroyed while the job ran (rdc_group_gpu_destroy() does not stop a
+ *  job) or runs a later job (one that started after rdc_field_unwatch() of
+ *  the group's job fields), even if the start then fails; if there is no
+ *  such job, the start fails. Remove the jobs you no longer need with
+ *  rdc_job_remove(). Starting a stopped job again replaces its stats. A
+ *  start that fails because, when it begins, the job runs or its group does
+ *  not exist, has no GPU, has more than ::RDC_MAX_NUM_GPUS_PER_JOB GPUs or
+ *  has its job fields watched changes nothing; a start that fails later does
+ *  not keep the job, even one that ran before.
+ *
  *  @param[in] p_rdc_handle The RDC handler.
  *
  *  @param[in] group_id The group of GPUs to be watched.
@@ -1096,8 +1114,14 @@ rdc_status_t rdc_disconnect(rdc_handle_t p_rdc_handle);
  *  @param[in] update_freq  How often to update this field in usec.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_ALREADY_EXIST is returned if the job is running.
+ *  @retval ::RDC_ST_GROUP_NOT_FOUND is returned if the group does not exist.
+ *  @retval ::RDC_ST_NOT_FOUND is returned if the group has no GPU.
+ *  @retval ::RDC_ST_CONFLICT is returned if the job fields of the group are
+ *  watched already, for example by another job.
  *  @retval ::RDC_ST_MAX_LIMIT is returned if the group has more than
- *  ::RDC_MAX_NUM_GPUS_PER_JOB GPUs.
+ *  ::RDC_MAX_NUM_GPUS_PER_JOB GPUs, or if 256 jobs run, none of them on a
+ *  destroyed group or on a group that runs a later job.
  */
 rdc_status_t rdc_job_start_stats(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                                  const char job_id[64], uint64_t update_freq);
@@ -1116,6 +1140,9 @@ rdc_status_t rdc_job_start_stats(rdc_handle_t p_rdc_handle, rdc_gpu_group_t grou
  *  successful call, the value will contain the stats of the job.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_NOT_FOUND is returned if RDC has no such job: it never
+ *  started, was removed, or made room for another job (see
+ *  rdc_job_start_stats()).
  *  @retval ::RDC_ST_MAX_LIMIT is returned if the job has more than
  *  ::RDC_MAX_NUM_GPUS_PER_JOB GPUs.
  */
@@ -1134,6 +1161,8 @@ rdc_status_t rdc_job_get_stats(rdc_handle_t p_rdc_handle, const char job_id[64],
  *  @param[in] job_id The name of the job.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_NOT_FOUND is returned if the job is not running, or if
+ *  its job fields are no longer watched; rdc_job_remove() removes such a job.
  */
 rdc_status_t rdc_job_stop_stats(rdc_handle_t p_rdc_handle, const char job_id[64]);
 
@@ -1142,7 +1171,8 @@ rdc_status_t rdc_job_stop_stats(rdc_handle_t p_rdc_handle, const char job_id[64]
  *
  *  @details After this call, you will no longer be able to call
  *  rdc_job_get_stats() on this job_id. But you will be able to reuse
- *  the job_id after this call.
+ *  the job_id after this call. A running job is stopped first. Removing
+ *  a job makes room for another (see rdc_job_start_stats()).
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *
@@ -1534,7 +1564,11 @@ rdc_status_t rdc_field_unwatch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_
 /**
  *  @brief Run the diagnostic test cases
  *
- *  @details Run the diagnostic test cases at different levels.
+ *  @details Run the diagnostic test cases at different levels. On a handle
+ *  from rdc_connect(), rdcd runs at most two diagnostics at a time,
+ *  rdc_diagnostic_run() and rdc_test_case_run() together, for all of its
+ *  clients. A run keeps its place until it ends, also after its client has
+ *  gone away.
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *
@@ -1544,7 +1578,8 @@ rdc_status_t rdc_field_unwatch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_
  *  The RDC_DIAG_LVL_SHORT only take a few seconds, and the
  *  the RDC_DIAG_LVL_LONG may take up to 15 minutes.
  *
- *  @param[in] config  Implementation specific configuration.
+ *  @param[in] config  Implementation specific configuration. On a handle from
+ *  rdc_connect(), NULL is the same as an empty configuration.
  *
  *  @param[in] config_size  Length of the configuration.
  *
@@ -1553,6 +1588,14 @@ rdc_status_t rdc_field_unwatch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_
  *  @param[inout] callback  Callback for realtime communication
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_GROUP_NOT_FOUND The GPU group does not exist.
+ *  @retval ::RDC_ST_MAX_LIMIT On a handle from rdc_connect(): rdcd already
+ *  runs two diagnostics.
+ *  @retval ::RDC_ST_CLIENT_ERROR On a handle from rdc_connect(): rdcd cannot
+ *  be reached, or the connection failed during the run.
+ *  @retval ::RDC_ST_BAD_PARAMETER response is NULL, or, on a handle from
+ *  rdc_connect(), the run reported more test cases or GPU results than
+ *  rdc_diag_response_t holds.
  */
 rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                                 rdc_diag_level_t level, const char* config, size_t config_size,
@@ -1561,7 +1604,9 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
 /**
  *  @brief Run one diagnostic test case
  *
- *  @details Run a specific diagnostic test case.
+ *  @details Run a specific diagnostic test case. On a handle from
+ *  rdc_connect(), it counts as one of the two diagnostics that rdcd runs at a
+ *  time (see rdc_diagnostic_run()).
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *
@@ -1569,7 +1614,8 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
  *
  *  @param[in] test_case  The test case to run.
  *
- *  @param[in] config  Implementation specific configuration.
+ *  @param[in] config  Implementation specific configuration. On a handle from
+ *  rdc_connect(), NULL is the same as an empty configuration.
  *
  *  @param[in] config_size  Length of the configuration.
  *
@@ -1578,6 +1624,14 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
  *  @param[inout] callback  Callback for realtime communication
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_GROUP_NOT_FOUND The GPU group does not exist.
+ *  @retval ::RDC_ST_MAX_LIMIT On a handle from rdc_connect(): rdcd already
+ *  runs two diagnostics.
+ *  @retval ::RDC_ST_CLIENT_ERROR On a handle from rdc_connect(): rdcd cannot
+ *  be reached, or the connection failed during the run.
+ *  @retval ::RDC_ST_BAD_PARAMETER result is NULL, or, on a handle from
+ *  rdc_connect(), the run reported more GPU results than rdc_diag_test_result_t
+ *  holds.
  */
 rdc_status_t rdc_test_case_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                                rdc_diag_test_cases_t test_case, const char* config,
