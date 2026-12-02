@@ -295,8 +295,11 @@ def cmd_publish(args) -> int:
         raise c.StepError("base_sha is not on the base branch")
     publish_from = args.publish_from
     agent_path = not publish_from
+    # An agent job that did not succeed in this attempt leaves an earlier attempt's artifact
+    # behind: only one it reused (success) may be read from an earlier attempt.
+    attempt_only = attempt if agent_path and env.get("AGENT_RESULT") != "success" else ""
     summary, patch = publish.find_summary(
-        repo, publish_from or run_id, args.artifact_id if publish_from else ""
+        repo, publish_from or run_id, args.artifact_id if publish_from else "", attempt_only
     )
     outcome = publish.effective_outcome(
         summary, agent_path, args.pr_allowed, c.auto_publish(env.get("AUTO_PUBLISH"))

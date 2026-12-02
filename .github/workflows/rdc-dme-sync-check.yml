@@ -470,6 +470,7 @@ jobs:
           PUBLISH_FROM: ${{ needs.check.outputs.publish_from }}
           ARTIFACT_ID: ${{ needs.check.outputs.publish_from_artifact_id }}
           PR_ALLOWED: ${{ needs.check.outputs.pr_allowed }}
+          AGENT_RESULT: ${{ needs.agent.result }}
         run: |
           python3 tools/projects/rdc/tools/dme_rdc_sync_agent.py publish --target target \
             --work "$RUNNER_TEMP/publish" --plan "$RUNNER_TEMP/plan/plan.json" \

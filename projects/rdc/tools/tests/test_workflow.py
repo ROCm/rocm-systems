@@ -60,6 +60,11 @@ def test_the_target_is_checked_out_only_from_fixed_refs():
             assert "steps." not in str(step.get("with", {}).get("ref", "")), job
 
 
+def test_publish_knows_whether_the_agent_job_succeeded_in_this_attempt():
+    prep = [s for s in JOBS["publish"]["steps"] if s.get("id") == "prep"]
+    assert [s["env"].get("AGENT_RESULT") for s in prep] == ["${{ needs.agent.result }}"]
+
+
 def test_the_publish_job_keeps_no_token_in_its_checkouts():
     for step in JOBS["publish"]["steps"]:
         if step.get("uses", "").startswith("actions/checkout@"):
