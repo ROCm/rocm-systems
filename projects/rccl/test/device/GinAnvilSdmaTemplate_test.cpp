@@ -2221,6 +2221,12 @@ struct SplitEnv {
     resetThreadfenceCount();
   }
 
+  // Rank 1 without a queue, so slots {0, 2, 3} name queues 10, 11 and 12.
+  void useNonIdentitySlots() {
+    row.copyFrom(std::vector<sdma_anvil::SdmaQueueDeviceHandle*>{q.ptr, nullptr, q.ptr + 1, q.ptr + 2});
+    slots.copyFrom(std::vector<int>{0, 2, 3});
+  }
+
   unsigned long long polls(int index) {
     sdma_anvil::SdmaQueueDeviceHandle handle{};
     HIP_EXPECT(hipMemcpy(&handle, q.ptr + index, sizeof(handle), hipMemcpyDeviceToHost));
@@ -2521,6 +2527,38 @@ TEST_F(GinAnvilSdmaTemplateTest, FlushAsync_SplitPoolRequestDrainsEveryPooledQue
   EXPECT_EQ(req.peer, nccl::gin::anvil::detail::kSdmaPoolPeer);
   EXPECT_NE(req.channelMask, 0u);
   EXPECT_EQ(req.target, nccl::gin::anvil::detail::kSdmaLiveTarget);
+  kernelWait<<<1, 1>>>(env.h.ptr, d_req.ptr, nullptr);
+  syncAndCheck();
+  for (int i = 0; i < 3; ++i) EXPECT_EQ(env.polls(i), 1ULL) << "queue " << 10 + i;
+}
+
+// A rank without a queue moves the pool off the identity (ginAnvilPlanSplitPut). Pieces post to
+// handles[slot] and mark bit slot, and each pool drain reaches every queue through its slot.
+TEST_F(GinAnvilSdmaTemplateTest, Put_SplitPostsAndDrainsThroughEachQueuesSlot) {
+  for (const SplitSignal signal : {SplitSignal::kNone, SplitSignal::kStrong}) {
+    SCOPED_TRACE(::testing::Message() << (signal == SplitSignal::kStrong ? "strong signal" : "no signal"));
+    SplitEnv env;
+    env.useNonIdentitySlots();
+    const sdma_anvil::SdmaStubLog log = recordSplitPut(env, 3, kSplitBytes, signal);
+    const bool strong = signal == SplitSignal::kStrong;
+    ASSERT_EQ(log.count, strong ? 6U : 3U);
+    const int tags[3] = {12, 10, 11};
+    for (unsigned i = 0; i < 3; ++i) expectPiece(log, i, env, tags[i]);
+    EXPECT_EQ(env.dirty.download(), 0b1101ULL);
+    for (unsigned i = 3; i < log.count; ++i) {
+      EXPECT_EQ(log.calls[i].op, sdma_anvil::kSdmaStubQuiet) << i;
+      EXPECT_EQ(log.calls[i].tag, 10 + static_cast<int>(i - 3)) << i;
+    }
+  }
+
+  SplitEnv env;
+  env.useNonIdentitySlots();
+  env.dirty.upload(1ULL << 3);
+  DeviceBuffer<ncclGinRequest_t> d_req(1);
+  d_req.zero();
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/2);
+  syncAndCheck();
+  EXPECT_EQ(readRequest(d_req).peer, nccl::gin::anvil::detail::kSdmaPoolPeer);
   kernelWait<<<1, 1>>>(env.h.ptr, d_req.ptr, nullptr);
   syncAndCheck();
   for (int i = 0; i < 3; ++i) EXPECT_EQ(env.polls(i), 1ULL) << "queue " << 10 + i;

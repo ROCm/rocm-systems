@@ -67,13 +67,9 @@ inline int ginAnvilPlanRemoteQueues(std::vector<uint64_t> remoteGpus, int localQ
 // each put into 6 or 12 pieces over those same 3 queues measured slower.
 constexpr int kGinAnvilMaxSplitSegments = 4;
 
-// How the device splits large puts once ranks share SDMA queues. handles is the factory's
-// [rank * numChannels + ch] table (nullptr where a rank has no queue). slots gets, for each distinct
-// queue in table order, the first index that names it: the device posts to handles[slot] and marks
-// dirty bit slot. Returns the queues one put spans, Q / gcd(nRanks, Q) for Q distinct queues, capped
-// at kGinAnvilMaxSplitSegments; with nRanks * that over Q pieces each, every queue carries the same
-// bytes in an all-to-all. Returns 1 with slots empty when Q divides nRanks, with more than one
-// channel (the dirty bit would no longer be the slot), or when a slot falls past the dirty mask.
+// Queues one large put spans: Q / gcd(nRanks, Q) for the Q distinct queues in handles, capped at
+// kGinAnvilMaxSplitSegments. slots gets each queue's first index in handles, which is also its dirty bit.
+// Returns 1 with slots empty when Q divides nRanks, numChannels != 1, or a slot falls past dirtyBits.
 inline int ginAnvilPlanSplitPut(const std::vector<const void*>& handles, int nRanks, int numChannels, int dirtyBits,
                                 std::vector<int>& slots) {
   slots.clear();

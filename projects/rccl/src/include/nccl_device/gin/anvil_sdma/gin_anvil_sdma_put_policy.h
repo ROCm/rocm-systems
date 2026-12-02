@@ -128,23 +128,15 @@ GIN_SDMA_HD inline PutSegment ginSplitPartAt(size_t bytes, size_t parts, size_t 
   return s;
 }
 
-// Pool index of piece `part` of a put from `rank` to `peer` over `queues` pooled
-// queues. Counting peers from the sender (rel = peer - rank mod nRanks) and
-// stepping pieces by nRanks keeps the queues of one round on distinct
-// receivers: indexing by peer instead sends every rank's piece s to the same few
-// GPUs at once, which measured at a third of the bandwidth on 4P16G.
+// Pool index of piece `part` of a put from `rank` to `peer`. Counting peers from the sender, not by
+// absolute peer, keeps the queues of one round on distinct receivers.
 GIN_SDMA_HD inline int ginSplitQueueIndex(int peer, int rank, int nRanks, int queues, int part) {
   const int rel = ((peer - rank) % nRanks + nRanks) % nRanks;
   return static_cast<int>((static_cast<long long>(part) * nRanks + rel) % queues);
 }
 
-// Puts issued together by the lanes of one wave reach the same queue with piece s when their
-// peers are a multiple of `queues` apart (rel and rel + queues), and the lane that reserves ring
-// space first goes first. Lanes usually map to absolute peers, so that order differs per sender
-// and receivers load unevenly over time. Each piece is therefore posted in ginSplitPostRounds
-// sub-rounds, the put to the peer rel ranks ahead in sub-round rel / queues. The rels of one
-// sub-round are at most `queues` consecutive values, so they land on distinct queues, and every
-// sender fills each queue in the same rel order.
+// Each piece posts in ceil(nRanks / queues) sub-rounds, the put rel ranks ahead in sub-round rel / queues,
+// so the lanes of one wave fill each queue in the same rel order on every sender.
 GIN_SDMA_HD inline int ginSplitPostRounds(int nRanks, int queues) {
   return (nRanks + queues - 1) / queues;
 }
@@ -154,12 +146,8 @@ GIN_SDMA_HD inline int ginSplitPostRound(int peer, int rank, int nRanks, int que
   return rel / queues;
 }
 
-// Queue rel opens with piece 0 of the put to the peer rel ranks ahead (sub-round 0), and a sender's
-// pieces are equal, so without a shift all its queues cross piece boundaries together. Their next
-// copies then start at once, and the sender's egress dips at every crossing. That opening piece
-// therefore leaves its last rel / queues share, rounded down to kGinSplitAlignBytes, to one more
-// copy posted after everything else on the queue: each queue keeps its bytes, and queue rel crosses
-// its boundaries that share of a piece early. Returns the share's size, 0 for later sub-rounds.
+// Tail of piece 0 that the put rel < queues ranks ahead posts last on the same queue (rel / queues of the
+// piece, page-aligned), so a sender's queues don't cross piece boundaries together. 0 for rel >= queues.
 GIN_SDMA_HD inline size_t ginSplitStaggerBytes(int peer, int rank, int nRanks, int queues, size_t pieceBytes) {
   const int rel = ((peer - rank) % nRanks + nRanks) % nRanks;
   if (queues <= 0 || rel >= queues) return 0;

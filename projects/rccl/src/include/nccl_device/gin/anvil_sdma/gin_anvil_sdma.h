@@ -152,10 +152,8 @@ NCCL_DEVICE_INLINE ::sdma_anvil::SdmaQueueDeviceHandle* queueHandle(ncclGinAnvil
   return loadConst(handles + peer * numCh + effCh);
 }
 
-// Puts are split across the pooled queues only once ranks share queues (the
-// factory leaves splitSegments at 1 otherwise) and splitMinBytes is nonzero.
-// While that holds, a put to one peer can sit on any pooled queue, so every
-// "queues to this peer" drain covers the whole pool.
+// While puts are split (ranks share queues and splitMinBytes != 0), a put to one peer can sit on any
+// pooled queue, so every "queues to this peer" drain covers the whole pool.
 NCCL_DEVICE_INLINE bool splitPoolActive(ncclGinAnvilSdmaGPUContext* rsCtx) {
   return loadConst(&rsCtx->splitSegments) > 1 && loadConst(&rsCtx->splitMinBytes) != 0 &&
          loadConst(&rsCtx->splitSlots) != nullptr && loadConst(&rsCtx->queueHandles) != nullptr;
@@ -191,13 +189,8 @@ NCCL_DEVICE_INLINE void putSegmented(::sdma_anvil::SdmaQueueDeviceHandle* h, cha
   }
 }
 
-// Posts one put as `parts` pieces on distinct pooled queues (gin_sdma::ginSplitQueueIndex),
-// each segmented to kGinPutSegBytes, and marks each queue's own dirty bit after its doorbell
-// so Flush drains it. Each piece goes out in its sub-round (gin_sdma::ginSplitPostRound), so
-// lanes of one wave putting at once fill each queue in sender-relative order, and the tail of
-// piece 0 (gin_sdma::ginSplitStaggerBytes) goes out last. With quietAfter the call also drains
-// those queues, which is what a weak signal or counter after a one-queue put gets from
-// fenceBeforeSignal.
+// Posts one put as `parts` pieces on distinct pooled queues, each in its sub-round and piece 0's tail last,
+// marking each queue's slot dirty after its doorbell. quietAfter drains them, as fenceBeforeSignal would.
 NCCL_DEVICE_INLINE void splitPut(ncclGinAnvilSdmaGPUContext* rsCtx, int peer, char* dst, char* src, size_t bytes,
                                  int parts, bool quietAfter) {
   const int nRanks = loadConst(&rsCtx->nRanks);
