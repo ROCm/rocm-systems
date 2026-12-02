@@ -1,4 +1,4 @@
-# Rocjitsu CLI and Transport Layer Design
+# rocjitsu CLI and Transport Layer Design
 
 ## Overview
 
@@ -10,7 +10,12 @@ the simulated GPU. It operates in four modes:
 - **Daemon mode**: Spawns a daemon child process that hosts the simulation
   engine, then `LD_PRELOAD` + `execve`s the target. Client processes
   communicate with the daemon via RPC over a Unix domain socket. GPU memory
-  is shared using backing descriptors passed via SCM_RIGHTS.
+  is shared using backing descriptors passed via SCM_RIGHTS. After a
+  successful KFD open, losing this connection terminates the client process,
+  even if its GPU work has finished. An orderly daemon stop or restart also
+  terminates attached clients that are idle or doing only host work. The
+  interposer calls `_Exit(EXIT_FAILURE)`, which skips `atexit` handlers and
+  stdio flushing.
 - **Attach mode**: Launches an application against an already-running daemon.
 - **VFIO-user mode**: Serves each configured local GPU as a PCI function to an
   external VMM through its own AF_UNIX socket. This mode is available only in
@@ -19,11 +24,10 @@ the simulated GPU. It operates in four modes:
 Daemon mode supports vLLM's multiprocessing spawn, torchrun, torch.distributed,
 and NCCL --- workloads where multiple processes share a single simulated GPU.
 
-Daemon mode currently rejects dma-buf export with `EOPNOTSUPP`; its RPC protocol
-does not transfer exported descriptors. HIP VMM allocation (`hipMemCreate`)
-depends on that export even with `hipMemHandleTypeNone`, so ROCr may report it
-as out of memory. Use local mode for VMM allocation and its shareable-handle APIs.
-Ordinary daemon `hipMalloc`, copies, and kernel dispatch remain supported.
+Daemon mode transfers KFD dma-buf exports to clients. HIP VMM allocation,
+shareable-handle import and export, mapping, and access use remote DRM render
+files. GEM_VA sends the backing descriptor to the daemon, which maps it in the
+client's simulated GPU page table and retains it until unmap or client close.
 
 For HIP IPC between daemon clients (`hipIpcGetMemHandle` and
 `hipIpcOpenMemHandle`), set `HSA_ENABLE_IPC_MODE_LEGACY=1` before launching the
@@ -31,16 +35,41 @@ clients to select the supported legacy KFD IPC path. The current runtime's
 default dma-buf IPC path fails at handle creation in both local and daemon
 mode; switching to local mode does not resolve that limitation.
 
+### Fatal instruction failures
+
+In native KFD/AQL execution, an instruction that the simulator cannot decode or
+execute terminates the simulation engine with a failure result. The affected
+queue cancels its outstanding dispatches without publishing successful kernel
+or barrier completion. When available, the queue owner also receives an
+illegal-instruction exception for a decode failure, or a queue-abort exception
+for a decoded instruction the simulator cannot execute. Runtime acceptance of
+that notification does not recover the simulator. A debugger-owned
+illegal-instruction stop is different: the debugger may repair the instruction
+and resume the wave without terminating the engine.
+
+The daemon hosts one shared simulation engine, not an isolated engine per
+client. A fatal instruction therefore shuts down the daemon and disconnects
+**every connected client**, including clients whose kernels are valid. Each
+interposer diagnoses the lost daemon connection and exits with failure; the
+faulting client's HIP queue-error callback may abort it first. Disconnect
+monitoring also interrupts clients waiting on shared-memory completion signals,
+which cannot complete successfully after engine shutdown.
+
+This policy prevents native clients from hanging or observing success after
+unsupported execution. Queue-error publication alone does not establish that
+the shared engine can safely continue. Recovering one client while preserving
+the others requires a separate queue/process recovery mechanism.
+
 ### The fork boundary
 
 A child created with `fork()` before the parent has started a GPU backend can
-initialize its own rocJITsu context. This supports Python forkserver workers.
+initialize its own rocjitsu context. This supports Python forkserver workers.
 The child handler replaces unused interposer bookkeeping and the host mapping
 lock, while preserving the invocation metadata used to find the configuration
 and daemon. It does not acquire or destroy inherited locks.
 
 **After the parent starts a backend, forked children must `exec` before using
-rocJITsu.** The child may inherit locks held by threads that no longer exist, so
+rocjitsu.** The child may inherit locks held by threads that no longer exist, so
 GPU endpoint opens fail with `ENODEV` until `exec` initializes a fresh context.
 This restriction applies to local and daemon clients, including after their GPU
 descriptors have been closed. Inheriting real GPU descriptors also prevents
@@ -59,36 +88,57 @@ receiving real GPU descriptors over a Unix socket.
 ## Command-Line Options
 
 ```
-Usage: rocjitsu --config <config.json> [--daemon|--attach] -- <app> [args...]
-       rocjitsu --config <config.json> [--node <id>] --vfio-socket <path> [--vfio-socket <path> ...]
+Usage: rocjitsu [options] -- <app> [args...]
+       rocjitsu [options] --daemon
+       rocjitsu --attach <id_or_path> [options] -- <app> [args...]
+       rocjitsu paths [--json]
+       rocjitsu [options] --vfio-socket <path> [--vfio-socket <path> ...]
 ```
 
 | Option | Description |
 |--------|-------------|
-| `--config <path>` | Path to simulation config JSON (required) |
-| `--node <id>` | Select a local node from a multi-node system manifest. Legacy `vm.gpu.num_gpus` configs need no node selector. |
+| `--config <path>` | Path to simulation config JSON. Cannot be combined with `--profile`. |
+| `--profile <name>` | Bundled profile config to run. Defaults to `mi350x` when neither `--config` nor `--profile` is supplied outside attach mode. |
+| `--node <id>` | Select a local node from a multi-node system manifest. Legacy `vm.gpu.num_gpus` configs need no node selector. Not available with `--attach`. |
+| `--cpu-thread-budget <n>`, `--cpu-thread-budget=<n>` | Replace `cpu_thread_budget` for this launch only; the source JSON is left unchanged. Zero selects automatic sizing. Not available with `--attach`. |
+| `--wait-checking <mode>`, `--wait-checking=<mode>` | Override wait checking for this launch only. `on` enables ordinary checks, `off` disables them, and `all` also enables gfx1250 XCNT checks. The source JSON is left unchanged. Not available with `--attach`. |
+| `--thread-budget-table` | Print engine and dispatch allocations without running a VM. |
 | `--daemon` | Run in daemon mode: fork a daemon process hosting the simulation engine, then launch the application with the interposer. Without `-- <app>`, runs the daemon server only. |
-| `--attach` | Attach to a running daemon. The socket path is resolved as `$ROCJITSU_RUNTIME_DIR/daemon.sock`, then `$XDG_RUNTIME_DIR/rocjitsu/daemon.sock`, falling back to `/tmp/rocjitsu-<uid>/daemon.sock`. |
+| `--attach <id_or_path>` | Attach to a running daemon. Use `default` for the current runtime directory, a daemon ID under that runtime directory, a runtime directory path, or a `daemon.sock` path. |
 | `--vfio-socket <path>` | Serve a local GPU as a PCI function over VFIO-user. Repeat once per local GPU in ordinal order for a multi-GPU node. The number of sockets must match the selected node's local GPU count, and paths must be distinct. The VMM must share guest RAM through mmap-able file descriptors. |
 | `--check-vfio-user` | Exit successfully only when this binary was built with VFIO-user support. |
-| `--help`, `-h` | Print usage and exit |
-| `--version`, `-v` | Print version, Git revision, commit date, and commit title, then exit |
-| `--` | Separator between rocjitsu options and the target application command line |
+| `--help`, `-h` | Print usage and exit. |
+| `--version`, `-v` | Print version, Git revision, commit date, and commit title, then exit. |
+| `paths [--json]` | Print config/runtime search paths, the daemon socket, and `config_handoff_path`, the process-independent fallback config handoff opened by the interposer when no invocation directory is set. A launch writes its own handoff under `$ROCJITSU_INVOCATION_DIR/config_path` inside the exec'd app. `--json` must follow `paths`, as in `rocjitsu paths --json`. |
+| `--` | Separator between rocjitsu options and the target application command line. |
 
 ### Usage Examples
 
 ```bash
-# Local mode: in-process simulation
-rocjitsu --config configs/gfx950_mi355x_kmd.json -- ./app
+# Local mode with a bundled profile
+rocjitsu --profile mi350x -- ./app
+
+# Local mode with an explicit config
+rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./app
+
+# Inspect runtime and config locations
+rocjitsu paths --json
+
+# Show launch-time CPU thread allocation without starting a VM
+rocjitsu --profile mi350x --cpu-thread-budget 8 --thread-budget-table
 
 # Daemon mode: fork daemon + launch app
-rocjitsu --daemon --config configs/gfx950_mi355x_kmd.json -- ./app args...
+rocjitsu --daemon --config configs/gfx950_mi350x_kmd.json -- ./app args...
 
 # Daemon-only: run server (no app launched)
-rocjitsu --daemon --config configs/gfx950_mi355x_kmd.json
+rocjitsu --daemon --config configs/gfx950_mi350x_kmd.json
 
-# Attach to running daemon
-rocjitsu --attach --config configs/gfx950_mi355x_kmd.json -- ./app
+# Attach to the daemon in the current runtime directory
+rocjitsu --attach default -- ./app
+
+# Attach to a running daemon while validating an explicit config. The client
+# still uses the daemon's already-running machine.
+rocjitsu --attach /run/user/$UID/rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./app
 
 # Serve the gfx1250 PCI function to a VMM
 rocjitsu --config configs/gfx1250_mi455x.json \
@@ -102,6 +152,78 @@ rocjitsu --config tests/fixtures/fabric_node_projection.json --node tray7 \
 
 See [QEMU VFIO-user compute](qemu-vfio.md) for the supported guest contract and
 launcher.
+
+### Daemon lifecycle and process cleanup
+
+Daemon-only mode (`rocjitsu --daemon --config ...`) runs the daemon in the
+foreground process. It owns the simulation engine directly, handles `SIGINT` and
+`SIGTERM`, stops the daemon object, and exits. A service manager or test harness
+that starts this form should wait for that foreground process like any other
+server.
+
+Daemon launch mode (`rocjitsu --daemon --config ... -- ./app`) forks one daemon
+child, waits until the child reports that the socket is ready, and then `exec`s
+the application in the original process. If the daemon fails before it is ready,
+the launcher kills and `waitpid`s the child before returning an error. Once the
+application has been exec'd, the daemon child has `PR_SET_PDEATHSIG` set to
+`SIGTERM`, so the kernel terminates the daemon when the application process
+exits. The daemon's exit status is then collected by whichever process adopts
+it, usually PID 1 or a supervising child subreaper. A supervisor that runs
+repeated launches and adopts rocJITsu daemon children must reap them with
+`waitpid`; otherwise an exited daemon can remain visible as a zombie until that
+supervisor collects it. If the daemon exits first, daemon-client disconnect
+handling terminates the interposed client process. In either direction,
+rocJITsu does not leave a live launcher-owned daemon behind.
+
+The runtime files are separate from process lifetime. Launches that `exec` an
+application cannot run C++ cleanup after a successful `exec`, so rocJITsu writes
+per-invocation files under a reserved `invocations/<pid>` runtime directory and
+later reclaims stale invocation directories opportunistically. The reaper removes
+only numeric directories under `invocations/` whose PID no longer exists and
+does not follow symlinks; named daemon directories directly under the runtime
+root are left alone.
+
+### Attach mode and runtime state
+
+`rocjitsu --attach <id_or_path>` does not create or reconfigure a daemon. It
+starts the application with the interposer and points it at one existing daemon
+socket. `default` selects the current runtime directory, resolved from
+`ROCJITSU_RUNTIME_DIR`, then `$XDG_RUNTIME_DIR/rocjitsu`, then
+`/tmp/rocjitsu-<uid>`. Any other identifier selects a subdirectory under that
+runtime directory. A path selects that runtime directory directly; for example,
+`--attach ./daemon.sock` selects a socket in the current directory while bare
+`--attach daemon.sock` is treated as a daemon ID. A path ending in `daemon.sock`
+selects its parent directory. Use `rocjitsu paths` or `rocjitsu paths --json` to
+inspect the default paths.
+
+The daemon has already built its machine from the config it was started with.
+For that reason, attach rejects launch-only settings that would otherwise mutate
+the machine being built, including `--profile`, `--node`,
+`--cpu-thread-budget`, and `--wait-checking`. `--attach <target> --config <path>`
+validates the named config, but it does not write a per-PID config handoff and
+does not change the running daemon's config. The attached client gets its active
+machine state from the daemon it connects to.
+
+The only shared state selected by attach is the runtime directory and its
+well-known daemon socket. The default runtime directory is selected from
+`ROCJITSU_RUNTIME_DIR`, then `$XDG_RUNTIME_DIR/rocjitsu`, then
+`/tmp/rocjitsu-<uid>`. `--attach` selects `default`, an ID under that default,
+or an explicit runtime/socket path. To attach a second client to a daemon
+started by `rocjitsu --daemon -- ./app`, pass the full path to that launch's
+invocation directory, for example `<runtime>/invocations/4242` for an app with
+PID 4242. A bare `--attach 4242` looks for a named daemon at
+`<runtime>/4242/daemon.sock`, and `--attach invocations/4242` resolves relative
+to the client's working directory. To run independent daemons for the same user,
+give each session its own runtime directory and pass that path to `--attach`.
+Daemon launch mode passes the exact daemon PID to the exec'd client for ptrace
+authorization. Plain attach mode cannot know a launcher-owned daemon PID, so
+after the daemon handshake it trusts the same-user socket peer in the selected
+runtime directory. A nested `rocjitsu` command still chooses its own launch
+mode: without `--attach`, it starts a new independent simulation instead of
+joining the parent daemon.
+
+A future `rocjitsu ps` command will list discoverable daemon targets; see
+ROCm/rocm-systems#16298.
 
 ## Architecture
 
@@ -145,7 +267,7 @@ destroys the topology root (VirtualMachine), which destroys the driver.
 | Local | `rocjitsu -- ./app` | SimulatedDriver (in-process) | Background thread |
 | Daemon (server) | `rocjitsu --daemon -- ./app` | SimulatedDriver (in-process) | Background thread |
 | Daemon (client) | LD_PRELOAD interposer | RemoteDriver (RPC stub) | In daemon process |
-| VFIO-user server | `rocjitsu --config ... --vfio-socket ...` (repeat per local GPU) | Guest AMDGPU driver through PCI/VFIO | rocJITsu process |
+| VFIO-user server | `rocjitsu --config ... --vfio-socket ...` (repeat per local GPU) | Guest AMDGPU driver through PCI/VFIO | rocjitsu process |
 
 ## RPC Protocol
 
@@ -174,6 +296,7 @@ All messages use a fixed 16-byte header followed by an opcode-specific payload:
 | `RPC_MMAP` | C->D->C | `RpcMmapRequest` / `RpcMmapResponse` | Optional |
 | `RPC_MUNMAP` | C->D->C | `RpcMunmapRequest` | No |
 | `RPC_IOCTL` | C->D->C | `RpcIoctlRequest` + raw args + inlined arrays | Optional |
+| `RPC_GEM_VA` | C->D->C | `RpcGemVaRequest` | On MAP |
 
 ### Embedded Pointer Serialization
 
@@ -198,6 +321,12 @@ Two RPC response forms carry backing descriptors with different lifetimes:
   backing. `RemoteDriver::mmap` closes the received alias on every exit, including
   size-check and mapping failures. If the reply has no descriptor, it borrows
   the stored allocation or import descriptor and leaves that descriptor open.
+- `RPC_GEM_VA` MAP requests: the client sends the PRIME-imported backing to the
+  daemon. The daemon retains its mapping until UNMAP or process close, after its
+  GPU page-table entries have been removed.
+- Successful KFD dma-buf export replies include the allocation's mapping flags
+  after the ioctl arguments, so a later PRIME import preserves the GPU cache
+  policy even if the KFD allocation is freed first.
 
 ### Thread Safety
 

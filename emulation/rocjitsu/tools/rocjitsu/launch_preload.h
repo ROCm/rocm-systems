@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace rocjitsu::cli {
+namespace rocjitsu::launcher {
 
 class LaunchEnvironment {
 public:
@@ -16,6 +16,7 @@ public:
 
   const char *get(const std::string &name) const;
   void set(const std::string &name, const std::string &value);
+  void unset(const std::string &name);
   void prepend_path(const std::string &name, const std::string &value);
   char *const *envp();
 
@@ -36,4 +37,4 @@ void configure_dbt_guest_tool_environment(LaunchEnvironment &environment,
 
 int execvp_with_environment(const char *file, char *const argv[], LaunchEnvironment &environment);
 
-} // namespace rocjitsu::cli
+} // namespace rocjitsu::launcher
