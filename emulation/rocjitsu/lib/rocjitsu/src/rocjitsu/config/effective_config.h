@@ -56,6 +56,15 @@ json_with_cpu_thread_budget(std::string_view json, uint32_t budget,
 json_with_launch_overrides(std::string_view json, const LaunchOverrides &overrides,
                            const util::DiagnosticEmitter &emit_error = {});
 
+/// @brief Return whether @p json requires any execution plugin to load.
+///
+/// @details This is true when required_plugins is nonempty, or when
+/// require_all_plugins is true and the config has at least one configured
+/// plugin. Failure means the plugin policy fields are malformed.
+[[nodiscard]] FailureOr<bool>
+json_requires_execution_plugins(std::string_view json,
+                                const util::DiagnosticEmitter &emit_error = {});
+
 /// @brief Return @p json with a validated per-launch local node selector.
 /// @details Escapes arbitrary node IDs as JSON strings and rejects an unknown
 /// node or a selector that disagrees with the source config before launch.

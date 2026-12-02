@@ -3487,6 +3487,23 @@ TEST(EffectiveConfigTest, CombinesWaitCheckingAndBudgetWithoutChangingOtherField
           .failed());
 }
 
+TEST(EffectiveConfigTest, DetectsRequiredExecutionPlugins) {
+  util::StringDiagnostic diagnostic;
+  auto none = config::json_requires_execution_plugins("{}", diagnostic.emitter());
+  ASSERT_TRUE(none.succeeded()) << diagnostic.message();
+  EXPECT_FALSE(none.value());
+
+  auto required = config::json_requires_execution_plugins(R"({"required_plugins":["race"]})",
+                                                          diagnostic.emitter());
+  ASSERT_TRUE(required.succeeded()) << diagnostic.message();
+  EXPECT_TRUE(required.value());
+
+  auto require_all = config::json_requires_execution_plugins(
+      R"({"require_all_plugins":true,"plugins":{"race":{}}})", diagnostic.emitter());
+  ASSERT_TRUE(require_all.succeeded()) << diagnostic.message();
+  EXPECT_TRUE(require_all.value());
+}
+
 TEST(EffectiveConfigTest, AddsLaunchPluginsAndPreservesExistingRequirements) {
   const std::string json =
       R"({"require_all_plugins": false, "required_plugins": ["site-tracer"], "plugins": {"site-tracer": {"mode": "best_effort"}}})";

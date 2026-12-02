@@ -874,6 +874,15 @@ dbt_execution_gpu_ordinals(const std::string &dbt_config_path,
   return rocjitsu::launcher::enumerate_kfd_gpus(gpus);
 }
 
+rocjitsu::FailureOr<bool> config_requires_execution_plugins(const std::string &config_path,
+                                                            util::DiagnosticEmitter emit_error) {
+  rocjitsu::FailureOr<std::string> json =
+      rocjitsu::config::read_config_file(config_path, emit_error);
+  if (json.failed())
+    return util::Result::failure();
+  return rocjitsu::config::json_requires_execution_plugins(json.value(), emit_error);
+}
+
 rocjitsu::FailureOr<uint32_t> selected_gpu_count_from_config(const std::string &config_path,
                                                              util::DiagnosticEmitter emit_error) {
   rocjitsu::FailureOr<std::string> json =
@@ -1436,21 +1445,33 @@ int main(int argc, char *argv[]) {
   if (!write_config_for_this_launch())
     return 1;
 
-  if (!overrides.plugins.empty() && !abs_config.empty()) {
-    rocjitsu::FailureOr<uint32_t> selected_gpu_count =
-        selected_gpu_count_from_config(abs_config, launch_config_diagnostic.emitter());
-    if (selected_gpu_count.failed()) {
+  if (!abs_config.empty()) {
+    rocjitsu::FailureOr<bool> plugins_required =
+        config_requires_execution_plugins(abs_config, launch_config_diagnostic.emitter());
+    if (plugins_required.failed()) {
       std::cerr << std::format("rocjitsu: failed to parse config: {}\n",
                                launch_config_diagnostic.message());
       cleanup_runtime_files(invocation_runtime_dir);
       return 1;
     }
-    if (selected_gpu_count.value() > 1) {
-      std::cerr << std::format("rocjitsu: --plugin currently supports only one selected GPU; "
-                               "selected node has {} GPUs\n",
-                               selected_gpu_count.value());
-      cleanup_runtime_files(invocation_runtime_dir);
-      return 1;
+    if (plugins_required.value()) {
+      rocjitsu::FailureOr<uint32_t> selected_gpu_count =
+          selected_gpu_count_from_config(abs_config, launch_config_diagnostic.emitter());
+      if (selected_gpu_count.failed()) {
+        std::cerr << std::format("rocjitsu: failed to parse config: {}\n",
+                                 launch_config_diagnostic.message());
+        cleanup_runtime_files(invocation_runtime_dir);
+        return 1;
+      }
+      if (selected_gpu_count.value() > 1) {
+        const bool cli_plugin = !overrides.plugins.empty();
+        std::cerr << std::format(
+            "rocjitsu: {} currently support{} only one selected GPU; selected node has {} GPUs\n",
+            cli_plugin ? "--plugin" : "execution plugins", cli_plugin ? "s" : "",
+            selected_gpu_count.value());
+        cleanup_runtime_files(invocation_runtime_dir);
+        return 1;
+      }
     }
   }
 

@@ -354,6 +354,51 @@ FailureOr<std::string> json_with_launch_overrides(std::string_view json,
   return rewritten;
 }
 
+FailureOr<bool> json_requires_execution_plugins(std::string_view json,
+                                                const util::DiagnosticEmitter &emit_error) {
+  auto required = required_plugins_from_json(json, emit_error);
+  if (required.failed())
+    return Result::failure();
+  if (!required.value().empty())
+    return true;
+
+  auto require_all = json_top_level_field(json, "require_all_plugins", emit_error);
+  if (require_all.failed())
+    return Result::failure();
+  if (require_all.value().empty())
+    return false;
+
+  flatbuffers::Parser parser;
+  flexbuffers::Builder require_all_builder;
+  const std::string require_all_value(require_all.value());
+  if (!parser.ParseFlexBuffer(require_all_value.c_str(), nullptr, &require_all_builder))
+    return emit_error.emit() << "top-level 'require_all_plugins' must be a boolean";
+  const flexbuffers::Reference require_all_root =
+      flexbuffers::GetRoot(require_all_builder.GetBuffer());
+  if (!require_all_root.IsBool())
+    return emit_error.emit() << "top-level 'require_all_plugins' must be a boolean";
+  if (!require_all_root.AsBool())
+    return false;
+
+  auto plugins = json_top_level_field(json, "plugins", emit_error);
+  if (plugins.failed())
+    return Result::failure();
+  if (plugins.value().empty())
+    return false;
+
+  flatbuffers::Parser plugins_parser;
+  flexbuffers::Builder plugins_builder;
+  const std::string plugins_value(plugins.value());
+  if (!plugins_parser.ParseFlexBuffer(plugins_value.c_str(), nullptr, &plugins_builder))
+    return emit_error.emit()
+           << "top-level 'plugins' must be an object when 'require_all_plugins' is true";
+  const flexbuffers::Reference plugins_root = flexbuffers::GetRoot(plugins_builder.GetBuffer());
+  if (!plugins_root.IsMap())
+    return emit_error.emit()
+           << "top-level 'plugins' must be an object when 'require_all_plugins' is true";
+  return plugins_root.AsMap().size() != 0;
+}
+
 FailureOr<std::string> json_with_local_node(std::string_view json, std::string_view node_id,
                                             const util::DiagnosticEmitter &emit_error) {
   if (node_id.empty()) {
