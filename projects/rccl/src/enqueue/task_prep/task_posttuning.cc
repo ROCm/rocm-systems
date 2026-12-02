@@ -751,6 +751,22 @@ static ncclResult_t postTuneLegacyRecordAlgoNeedConnect(struct ncclComm* comm, i
   return ncclSuccess;
 }
 
+// Preconnect is not meant to be captured; run it in relaxed capture mode so HIP graph capture works, as group.cc does.
+// A failed restore must not hide the preconnect's own error.
+static ncclResult_t postTunePreconnectRelaxed(struct ncclComm* comm, bool* algoNeedConnect) {
+  cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+  CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
+  ncclResult_t ret = ncclCollPreconnect(comm, algoNeedConnect);
+  if (mode != cudaStreamCaptureModeRelaxed) {
+    if (ret != ncclSuccess) {
+      CUDACHECKIGNORE(cudaThreadExchangeStreamCaptureMode(&mode));
+    } else {
+      CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
+    }
+  }
+  return ret;
+}
+
 static ncclResult_t postTuneLegacyTasks(
   struct ncclComm* comm, struct ncclIntruQueue<struct ncclTaskTuningInfo, &ncclTaskTuningInfo::next>* legacyTaskQueue) {
   bool needConnect = false;
@@ -782,13 +798,7 @@ static ncclResult_t postTuneLegacyTasks(
   }
 
   if (needConnect) {
-    // Preconnect is not meant to be captured; swap to relaxed mode so HIP graph capture works correctly, as the
-    // legacy path does in group.cc. PAT can now reach this on the first collective with runtimeConn off.
-    cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
-    CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
-    ncclResult_t preconnectRet = ncclCollPreconnect(comm, algoNeedConnect);
-    if (mode != cudaStreamCaptureModeRelaxed) CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
-    NCCLCHECK(preconnectRet);
+    NCCLCHECK(postTunePreconnectRelaxed(comm, algoNeedConnect));
   }
 
   for (struct ncclTaskTuningInfo* tInfo = ncclIntruQueueHead(legacyTaskQueue); tInfo != nullptr; tInfo = tInfo->next) {
@@ -823,7 +833,7 @@ static ncclResult_t postTuneAllGatherVEnsureRingConnected(struct ncclComm* comm)
   memset(algoNeedConnect, 0, sizeof(algoNeedConnect));
   comm->initAlgoChannels[NCCL_ALGO_RING] = true;
   algoNeedConnect[NCCL_ALGO_RING] = true;
-  NCCLCHECK(ncclCollPreconnect(comm, algoNeedConnect));
+  NCCLCHECK(postTunePreconnectRelaxed(comm, algoNeedConnect));
   return ncclSuccess;
 }
 
