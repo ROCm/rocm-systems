@@ -119,6 +119,14 @@ foreach(
                 tensor_load_b64_adjacent
                 tensor_load_multi
                 tensor_load_b32_rank2
+                tensor_store_b32_rank2
+                tensor_load_b32_padding
+                tensor_load_b32_gather
+                tensor_store_b32_scatter
+                tensor_load_b32_iterate
+                tensor_store_b32_iterate
+                tensor_load_b32_iterate_alias
+                tensor_load_b32_extent
                 tensor_store_b8_readread
                 tensor_store_b16_overlap
                 tensor_store_b32_mixed
@@ -198,9 +206,21 @@ foreach(
                         -DCONSAN_TENSOR_PEER=32
                     )
                     set(_exec 0)
-                elseif(_case STREQUAL "tensor_load_b32_rank2")
+                elseif(
+                    _case
+                        MATCHES
+                        "^tensor_(load|store)_b32_(rank2|padding|gather|scatter|iterate|iterate_alias)$"
+                )
+                    string(TOUPPER "${CMAKE_MATCH_2}" _layout)
                     set(_layout_options
-                        -DCONSAN_TENSOR_UNSUPPORTED=1
+                        -DCONSAN_DESCRIPTOR_LAYOUT=1
+                        -DCONSAN_TENSOR_${_layout}=1
+                        -DCONSAN_TENSOR_PEER=32
+                    )
+                    set(_exec 0x81000009)
+                elseif(_case STREQUAL "tensor_load_b32_extent")
+                    set(_layout_options
+                        -DCONSAN_TENSOR_EXTENT=1
                         -DCONSAN_TENSOR_PEER=4
                     )
                     set(_exec 0x81000009)

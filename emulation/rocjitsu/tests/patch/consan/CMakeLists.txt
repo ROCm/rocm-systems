@@ -718,6 +718,12 @@ if(TARGET consan_hsa_runner)
                 endif()
                 if(_gpu STREQUAL "gfx1250")
                     foreach(_scenario IN LISTS _tensor_cases)
+                        if(
+                            _scenario STREQUAL "tensor_load_b32_extent"
+                            AND _environment STREQUAL "Physical"
+                        )
+                            continue()
+                        endif()
                         consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
                             ${_scenario} ${_threads} production analysis
                         )

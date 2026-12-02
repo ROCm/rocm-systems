@@ -9,8 +9,10 @@
 #include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/code/consan/encoding.h"
 #include "rocjitsu/code/consan/image/artifact.h"
+#include "rocjitsu/code/consan/transfer_wait.h"
 #include "rocjitsu/code/patch/code_object_patcher.h"
 #include "rocjitsu/code/patch/consan/local_helper.h"
+#include "rocjitsu/code/patch/consan/tensor_layout.h"
 #include "rocjitsu/code/patch/instrumentor.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
@@ -248,6 +250,23 @@ void check_tensor_transfer(bool store) {
   EXPECT_EQ(transfer.width, 0u);
   EXPECT_EQ(transfer.guest_size, 12u);
   const uint64_t text = input.value().text_file_offset;
+  // A group must fit in both the guest's declared allocation and the ISA's
+  // ordinary SGPR file. The optional groups must both be present or both NULL.
+  for (const std::array<uint8_t, 4> groups : {std::array<uint8_t, 4>{124, 8, 124, 124},
+                                              {0, 124, 124, 124},
+                                              {0, 8, 0, 124},
+                                              {0, 8, 124, 0},
+                                              {0, 8, 16, 0},
+                                              {0, 8, 0, 105}}) {
+    const std::array<uint32_t, 3> malformed =
+        tensor_issue(origin, groups[0], groups[1], groups[2], groups[3]);
+    std::vector<uint8_t> changed = original;
+    std::memcpy(changed.data() + text + transfer.original_offset, malformed.data(), 12);
+    EXPECT_TRUE(build_input_program(changed, target, "lds_producer_consumer", error).failed());
+    EXPECT_TRUE(error.message.find("invalid operand selector") != std::string::npos ||
+                error.message.find("valid descriptor register groups") != std::string::npos)
+        << error.message;
+  }
   if (store) {
     // A prepared probe also drains DS. Check producer readiness in the original
     // image so its successful output cannot be attributed to instrumentation.
@@ -315,6 +334,26 @@ void check_tensor_transfer(bool store) {
   EXPECT_EQ(std::memcmp(prepared_text.data() + site.original_completion_wait,
                         original.data() + text + site.original_completion_wait, 4),
             0);
+  // Even matching guest and relocated bytes cannot qualify a singly NULL
+  // encoding. Update the image identities so replay reaches the ISA check.
+  for (const bool null_d2 : {false, true}) {
+    const std::array<uint32_t, 3> issue =
+        tensor_issue(origin, 0, 8, null_d2 ? 124 : 0, null_d2 ? 0 : 124);
+    std::vector<uint8_t> guest = original;
+    std::vector<uint8_t> relocated = artifact.value().image;
+    std::memcpy(guest.data() + text + site.original_offset, issue.data(), sizeof(issue));
+    std::memcpy(relocated.data() + prepared_text.sectionOffset() + site.prepared_guest_offset,
+                issue.data(), sizeof(issue));
+    Manifest manifest = artifact.value().manifest;
+    manifest.original.sha256 = digest(guest);
+    manifest.prepared.sha256 = digest(relocated);
+    util::StringDiagnostic invalid_groups;
+    EXPECT_TRUE(
+        verify_artifact_images(manifest, guest, relocated, invalid_groups.emitter()).failed());
+    EXPECT_NE(invalid_groups.message().find("invalid descriptor register groups"),
+              std::string::npos)
+        << invalid_groups.message();
+  }
   const uint64_t next = site.prepared_guest_offset + site.prepared_guest_size;
   const int64_t displacement =
       static_cast<int64_t>(site.original_offset + 12) - static_cast<int64_t>(next + 4);
@@ -346,6 +385,108 @@ void check_tensor_transfer(bool store) {
   EXPECT_TRUE(
       verify_artifact_images(malformed, original, artifact.value().image, diagnostic.emitter())
           .failed());
+}
+
+TEST(ConSanInput, TensorDescriptorRankFiveMasksInteriorAxesAndTracksExactExtent) {
+  TensorFields fields{};
+  fields.descriptor = 1;
+  fields.base = 16;
+  fields.control = 2u << 16; // B32
+  fields.bounds_low = 2u << 16;
+  fields.bounds_middle = 6u << 16;
+  fields.bounds_tile = 3u << 16;
+  fields.tile = 2u << 16; // The second axis has a positive bound and a zero tile.
+  fields.d2[0] = 1;
+  fields.d2[1] = 2;
+  fields.d2[3] = 2u << 16;
+  fields.d3[1] = 2u << 16;
+  fields.d3[2] = 2u << 16;
+  fields.store = true;
+  const TensorLayout layout = tensor_layout(fields, 96);
+  EXPECT_EQ(layout.status, wire::kTensorSampled);
+  ASSERT_EQ(layout.elements, 24u);
+  // Enumerate the guest's four active axes in descriptor order. Addresses
+  // 96..111 belong to masked coordinates at the end of this store tile.
+  unsigned linear = 0;
+  for (unsigned outer = 0; outer < 2; ++outer)
+    for (unsigned plane = 0; plane < 2; ++plane)
+      for (unsigned row = 0; row < 2; ++row)
+        for (unsigned column = 0; column < 3; ++column, ++linear) {
+          EXPECT_EQ(tensor_store_sample(fields, layout, linear), row < 1 && column < 2);
+          EXPECT_EQ(tensor_byte(layout, linear, 0), 4u * linear);
+        }
+  EXPECT_EQ(tensor_layout(fields, 95).status, wire::kTensorOutOfBounds);
+  fields.store = false;
+  EXPECT_EQ(tensor_layout(fields, 96).status, wire::kTensorOutOfBounds);
+  EXPECT_EQ(tensor_layout(fields, 112).status, wire::kTensorSampled);
+  fields.bounds_middle = 0;
+  EXPECT_EQ(tensor_layout(fields, 0).status, 0u);
+}
+
+TEST(ConSanInput, TensorGatherAndScatterDecodeBothIndexGroupsAtBothWidths) {
+  for (const bool wide : {false, true}) {
+    TensorFields fields{};
+    fields.descriptor = wide ? 0xc0000001u : 0x80000001u;
+    fields.bounds_low = 1u << 16;
+    fields.bounds_middle = 2u << 16;
+    fields.bounds_tile = 2u << 16;
+    fields.tile = wide ? 8 : 16;
+    fields.store = true;
+    for (unsigned row = 0; row < fields.tile; ++row) {
+      const unsigned index = row % 3 == 0 ? (wide ? 0x10001u : 5u) : 1u;
+      const unsigned word = wide ? row : row / 2;
+      unsigned *group = word < 4 ? fields.d2 : fields.d3;
+      group[word % 4] |= index << (wide ? 0 : (row % 2) * 16);
+    }
+    const TensorLayout layout = tensor_layout(fields, 32);
+    ASSERT_EQ(layout.status, wire::kTensorSampled);
+    for (unsigned row = 0; row < fields.tile; ++row) {
+      EXPECT_EQ(tensor_store_sample(fields, layout, 2 * row), row % 3 != 0);
+      EXPECT_FALSE(tensor_store_sample(fields, layout, 2 * row + 1));
+    }
+    fields.store = false;
+    EXPECT_EQ(tensor_layout(fields, 2 * fields.tile).status, wire::kTensorSampled);
+  }
+}
+
+TEST(ConSanInput, TensorDescriptorEmptyInvalidOverflowAndIterationAlias) {
+  TensorFields fields{};
+  fields.descriptor = 1;
+  fields.control = 1u << 19;
+  fields.bounds_low = 3u << 16;
+  fields.bounds_middle = 2u << 16;
+  fields.bounds_tile = 3u << 16;
+  fields.tile = 2;
+  fields.d2[3] = 1u << 16;
+  fields.d3[2] = 0xffff0000;
+  fields.alias = true;
+  TensorLayout layout = tensor_layout(fields, 6);
+  EXPECT_EQ(layout.status, wire::kTensorSampled);
+  EXPECT_EQ(layout.iterations, 2u);
+  EXPECT_EQ(tensor_byte(layout, 5, 1), 5u);
+  fields.d2[1] = ~0u;
+  EXPECT_EQ(tensor_layout(fields, ~0u).status, wire::kTensorOutOfBounds);
+  fields.d2[1] = 0;
+  fields.alias = false;
+  EXPECT_EQ(tensor_layout(fields, ~0u).status, wire::kTensorUnsupportedLayout);
+  fields.descriptor = 0;
+  EXPECT_EQ(tensor_layout(fields, 0).status, 0u);
+  fields.descriptor = 3;
+  EXPECT_EQ(tensor_layout(fields, 0).status, wire::kTensorUnsupportedLayout);
+  fields.descriptor = 1;
+  fields.control = 0;
+  fields.bounds_tile = 0xffff0000;
+  fields.tile = ~0u;
+  fields.d2[3] = 0xffff0000;
+  EXPECT_EQ(tensor_layout(fields, ~0u).status, wire::kTensorUnsupportedLayout);
+  fields.bounds_tile = 0;
+  EXPECT_EQ(tensor_layout(fields, 0).status, 0u);
+  fields.descriptor = 0xc0000001u;
+  fields.tile = 9;
+  EXPECT_EQ(tensor_layout(fields, 0).status, wire::kTensorUnsupportedLayout);
+  fields.descriptor = 0x80000001u;
+  fields.tile = 17;
+  EXPECT_EQ(tensor_layout(fields, 0).status, wire::kTensorUnsupportedLayout);
 }
 
 TEST(ConSanInput, TensorLoadRequiresOriginalTensorDrainAndOrdinaryCompletionBeforeSampling) {
