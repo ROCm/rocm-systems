@@ -1409,3 +1409,30 @@ TEST(kernel_replay_snapshot, rerecording_the_same_address_gets_a_new_allocation_
     EXPECT_FALSE(mt::allocations_match(agent, before));
     EXPECT_EQ(hipFree(ptr), hipSuccess);
 }
+
+TEST(kernel_replay_snapshot, restore_with_locked_inventory_copies_without_relocking_tracker)
+{
+    if(!ensure_live_tracking()) GTEST_SKIP() << "could not activate rocprofiler / no HIP GPU";
+
+    const auto agent = gpu_agent();
+    ASSERT_NE(agent.handle, 0U);
+    void* ptr = nullptr;
+    ASSERT_EQ(hipMalloc(&ptr, sizeof(int)), hipSuccess);
+    ASSERT_EQ(hipMemset(ptr, 0, sizeof(int)), hipSuccess);
+    sync_ok();
+    const auto identity = mt::snap_allocation_identity(agent);
+    const auto snapshot = msnp::snap(agent);
+    ASSERT_TRUE(snapshot.complete());
+    ASSERT_EQ(hipMemset(ptr, 0xFF, sizeof(int)), hipSuccess);
+    sync_ok();
+
+    const auto restored = mt::inventory().rlock([&](const auto& inventory) {
+        return mt::allocations_match(agent, identity, inventory) &&
+               msnp::restore(snapshot, inventory);
+    });
+    EXPECT_TRUE(restored);
+    auto value = -1;
+    EXPECT_EQ(hipMemcpy(&value, ptr, sizeof(value), hipMemcpyDeviceToHost), hipSuccess);
+    EXPECT_EQ(value, 0);
+    EXPECT_EQ(hipFree(ptr), hipSuccess);
+}

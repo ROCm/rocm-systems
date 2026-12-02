@@ -218,6 +218,12 @@ release_kept_arena(hsa_amd_memory_pool_t pool, hsa_agent_t agent) noexcept;
 bool
 restore(const snapshot_t& snapshot);
 
+// Restore without reacquiring the tracker lock. The caller must hold inventory()'s read lock
+// and validate all allocation identities before copying anything, keeping that lock through
+// restore.
+bool
+restore(const snapshot_t& snapshot, const memory_tracker::tracked_map_t& locked_inventory);
+
 // A snapshot captured through a batch callback restores every extent through this one. Otherwise
 // pinned-host extents restore synchronously first and the callback gets only the GPU-local ones,
 // possibly none, so the caller still submits the target.
