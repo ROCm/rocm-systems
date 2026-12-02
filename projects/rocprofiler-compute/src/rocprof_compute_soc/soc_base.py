@@ -6,7 +6,6 @@ import argparse
 import os
 import shutil
 from abc import abstractmethod
-from collections import OrderedDict
 from pathlib import Path
 from typing import (
     Any,
@@ -58,22 +57,7 @@ from utils.utils_common import (
     validate_roofline_csv,
     view_table_render,
 )
-from utils.utils_counter_defs import (
-    metric_expressions,
-)
 from vendored import yaml
-
-
-class PanelConfigMetric(NamedTuple):
-    """One metric of a panel config metric_table."""
-
-    panel_id: int  # e.g. 200 for System Speed-of-Light
-    table_id: int
-    metric_idx: int  # zero-based position of the metric in its table
-    metric_name: str
-    expressions: List[str]  # metric_expressions of the metric
-    table: Dict[str, Any]
-    metric: Dict[str, Any]
 
 
 class ProfileMetric(NamedTuple):
@@ -601,28 +585,3 @@ class OmniSoC_Base:
                 f"{self.get_args().output_directory}' "
                 "for charts",
             )
-
-
-def iter_panel_config_metrics(
-    panel_configs: "OrderedDict[int, Dict[str, Any]]", exclude_panel_ids: Set[int]
-) -> Iterator[PanelConfigMetric]:
-    """Iterate the metrics of panel_configs, skipping the panels in
-    exclude_panel_ids."""
-    for panel_id, panel_config in panel_configs.items():
-        if panel_id in exclude_panel_ids:
-            continue
-        for section in panel_config["data source"]:
-            table = section.get("metric_table")
-            if table is None:
-                continue
-            metrics = table["metric"] or {}
-            for idx, (metric_name, metric) in enumerate(metrics.items()):
-                yield PanelConfigMetric(
-                    panel_id,
-                    table["id"],
-                    idx,
-                    metric_name,
-                    metric_expressions(table, metric),
-                    table,
-                    metric,
-                )

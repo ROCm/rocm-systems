@@ -24,7 +24,7 @@ pre-commit hook can import it without other packages.
 import ast
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Union
+from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Set, Union
 
 from rocprof_compute_soc.metric_library import loader
 from utils.logger import console_error
@@ -49,6 +49,7 @@ from utils.utils_common import (
 )
 from utils.utils_counter_defs import (
     PER_DISPATCH_SUFFIX,
+    metric_expressions,
     per_dispatch_collectable,
     summed_collectables,
 )
@@ -89,6 +90,18 @@ NO_VALUE = "None"
 EMPIRICAL_PEAK = "empirical"
 
 
+class PanelConfigMetric(NamedTuple):
+    """One metric of a panel config metric_table."""
+
+    panel_id: int  # e.g. 200 for System Speed-of-Light
+    table_id: int
+    metric_idx: int  # zero-based position of the metric in its table
+    metric_name: str
+    expressions: List[str]  # metric_expressions of the metric
+    table: Dict[str, Any]
+    metric: Dict[str, Any]
+
+
 def views_to_panel_configs(
     views: Dict[int, Dict[str, Any]],
     metrics: Dict[str, Dict[str, Any]],
@@ -117,6 +130,31 @@ def arch_panel_configs(arch: str) -> "OrderedDict[int, Dict[str, Any]]":
     return views_to_panel_configs(
         load_views(arch), library.metrics, library.collectable_formulas()
     )
+
+
+def iter_panel_config_metrics(
+    panel_configs: "OrderedDict[int, Dict[str, Any]]", exclude_panel_ids: Set[int]
+) -> Iterator[PanelConfigMetric]:
+    """Iterate the metrics of panel_configs, skipping the panels in
+    exclude_panel_ids."""
+    for panel_id, panel_config in panel_configs.items():
+        if panel_id in exclude_panel_ids:
+            continue
+        for section in panel_config["data source"]:
+            table = section.get("metric_table")
+            if table is None:
+                continue
+            metrics = table["metric"] or {}
+            for idx, (metric_name, metric) in enumerate(metrics.items()):
+                yield PanelConfigMetric(
+                    panel_id,
+                    table["id"],
+                    idx,
+                    metric_name,
+                    metric_expressions(table, metric),
+                    table,
+                    metric,
+                )
 
 
 def row_label(row: Dict[str, Any], metrics: Dict[str, Dict[str, Any]]) -> str:
