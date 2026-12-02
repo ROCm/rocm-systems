@@ -57,6 +57,8 @@ void write_participant(std::ostream &out, const LdsRaceParticipant &value) {
     write_flat_confidence(out, value.assumption);
   } else if (value.origin == AccessOrigin::DirectToLds) {
     out << ",\"origin\":\"direct_to_lds\"";
+  } else if (value.origin == AccessOrigin::AsyncToLds) {
+    out << ",\"origin\":\"async_to_lds\"";
   }
   if (value.transpose_exec)
     out << ",\"mask_role\":\"transpose_source_lanes\",\"anchor_exec\":" << *value.transpose_exec;

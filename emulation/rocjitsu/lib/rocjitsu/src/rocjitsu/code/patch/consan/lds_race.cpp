@@ -8,9 +8,12 @@
 
 #include "rocjitsu/code/basic_block.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
+#include "rocjitsu/code/consan/transfer_wait.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/machine_insts.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/ds2_addressing.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/instruction.h"
 
@@ -121,6 +124,21 @@ uint32_t direct_lds_width(const Instruction &inst, IsaFamily arch) {
     return 4;
   case amdgpu::Operation::BUFFER_LOAD_DWORDX4:
     return arch == IsaFamily::Cdna4 ? 16 : 0;
+  default:
+    return 0;
+  }
+}
+
+uint32_t async_to_lds_width(const Instruction &instruction) {
+  switch (instruction.amdgpu_operation()) {
+  case amdgpu::Operation::GLOBAL_LOAD_ASYNC_TO_LDS_B8:
+    return 1;
+  case amdgpu::Operation::GLOBAL_LOAD_ASYNC_TO_LDS_B32:
+    return 4;
+  case amdgpu::Operation::GLOBAL_LOAD_ASYNC_TO_LDS_B64:
+    return 8;
+  case amdgpu::Operation::GLOBAL_LOAD_ASYNC_TO_LDS_B128:
+    return 16;
   default:
     return 0;
   }
@@ -399,6 +417,34 @@ Result classify_lds_race_instruction(const Instruction &instruction, rocjitsu::I
                         .address_vgpr = *address,
                         .width = width,
                         .origin = AccessOrigin::DirectToLds});
+    return Result::success();
+  }
+  if (arch == IsaFamily::Cdna5 && operation == amdgpu::Operation::S_WAIT_ASYNCCNT)
+    return Result::success();
+  if (const uint32_t width = async_to_lds_width(instruction)) {
+    cdna5::VglobalMachineInst form{};
+    if (arch != IsaFamily::Cdna5 || instruction.size() != sizeof(form))
+      return reject_instruction(error, InputErrorCode::UnsupportedAccess,
+                                "async-to-LDS requires gfx1250 VGLOBAL", offset);
+    std::memcpy(&form, instruction.raw_encoding(), sizeof(form));
+    // VDST is a 32-bit LDS address input for every width. VADDR and the
+    // optional SGPR pair address global memory and must survive relocation.
+    const std::optional<RegisterRef> lds =
+        allocated_vgpr_tuple(instruction.src_operand(0), 1, allocated_vgprs);
+    const bool scalar_base = form.saddr != amdgpu::kModernNullSelector;
+    if (!lds || form.ioffset || form.nv || form.sve || form.vsrc || form.pad_8_13 ||
+        form.pad_22_23 || form.pad_40_47 || form.pad_63 ||
+        (scalar_base && ((form.saddr & 1u) || form.saddr + 2u > allocated_sgprs)) ||
+        !allocated_vgpr_tuple(instruction.src_operand(1), scalar_base ? 1 : 2, allocated_vgprs))
+      return reject_instruction(error, InputErrorCode::UnsupportedAccess,
+                                "unsupported async-to-LDS VGLOBAL operands or offset", offset);
+    accesses.push_back({.site = static_cast<uint32_t>(accesses.size()),
+                        .original_offset = offset,
+                        .kind = AccessKind::Write,
+                        .address_vgpr = lds->index,
+                        .guest_size = static_cast<uint32_t>(instruction.size()),
+                        .width = width,
+                        .origin = AccessOrigin::AsyncToLds});
     return Result::success();
   }
   if (const uint32_t flat_width = group_flat_width(instruction)) {
@@ -762,7 +808,7 @@ FailureOr<uint32_t> lds_race_row_stride(size_t sites, InputError &error, bool ha
 Result validate_lds_race_accesses(const InputProgram &program, const Manifest &manifest,
                                   std::span<BasicBlock *const> blocks,
                                   std::span<const uint8_t> prepared_text, InputError &error) {
-  std::set<uint64_t> vm_drains;
+  std::set<uint64_t> transfer_drains;
   std::set<uint64_t> barrier_offsets;
   std::unordered_map<uint64_t, size_t> access_offsets;
   for (BasicBlock *block : blocks) {
@@ -773,13 +819,12 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
           operation == amdgpu::Operation::S_BARRIER_WAIT) {
         barrier_offsets.insert(instruction.src_loc());
       }
-      if (operation == amdgpu::Operation::S_WAITCNT &&
-          amdgpu::decode_legacy_waitcnt(instruction.raw_encoding()[0] & 0xffff,
-                                        program.target->arch)
-                  .vmcnt == 0)
-        vm_drains.insert(instruction.src_loc());
+      if (instruction.size() == 4 &&
+          is_transfer_drain(program.target->arch, instruction.raw_encoding()[0]))
+        transfer_drains.insert(instruction.src_loc());
       if (native_lds_form(instruction).width != 0 || group_flat_width(instruction) != 0 ||
-          direct_lds_width(instruction, program.target->arch) != 0) {
+          direct_lds_width(instruction, program.target->arch) != 0 ||
+          async_to_lds_width(instruction) != 0) {
         access_offsets.emplace(instruction.src_loc(), instruction.size());
       }
     }
@@ -803,14 +848,14 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
     return reject(error, "final reachable guest access multiplicity differs from original");
   }
   for (const SiteFacts &site : manifest.sites) {
-    // The VM drain is never an insertion anchor. It must still be reachable at
+    // The transfer drain is never an insertion anchor. It must still be reachable at
     // the original PC, even though the issue itself moved into a trampoline.
-    if (site.origin == AccessOrigin::DirectToLds &&
-        (!vm_drains.contains(site.original_completion_wait) ||
+    if (requires_transfer_wait(site.origin) &&
+        (!transfer_drains.contains(site.original_completion_wait) ||
          std::memcmp(program.image.data() + program.text_file_offset +
                          site.original_completion_wait,
                      prepared_text.data() + site.original_completion_wait, 4) != 0))
-      return reject(error, "original direct-to-LDS completion wait missing from final text");
+      return reject(error, "original transfer completion wait missing from final text");
     if (access_offsets.erase(site.prepared_guest_offset) != 1 ||
         std::memcmp(program.image.data() + program.text_file_offset + site.original_offset,
                     prepared_text.data() + site.prepared_guest_offset, site.original_size) != 0) {

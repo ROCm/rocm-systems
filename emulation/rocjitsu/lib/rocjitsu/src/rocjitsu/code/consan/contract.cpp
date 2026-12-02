@@ -99,7 +99,7 @@ void encode_site(wire::Encoder &encoder, const SiteFacts &site) {
   encoder.u64(site.probe_offset);
   encoder.u32(site.probe_size);
   encoder.u32(site.first_slot);
-  if (site.origin == AccessOrigin::DirectToLds)
+  if (requires_transfer_wait(site.origin))
     encoder.u64(site.original_completion_wait);
 }
 
@@ -118,7 +118,7 @@ bool decode_site(wire::Decoder &decoder, SiteFacts &site) {
   }
   site.uniform_store_proof = static_cast<UniformStoreProof>(ranges >> 28);
   site.origin = static_cast<AccessOrigin>((ranges >> 24) & 0xf);
-  if (site.origin == AccessOrigin::DirectToLds && !decoder.u64(site.original_completion_wait))
+  if (requires_transfer_wait(site.origin) && !decoder.u64(site.original_completion_wait))
     return false;
   site.assumption = static_cast<FlatAssumption>((ranges >> 20) & 0xf);
   site.lds_ranges = {.shape = static_cast<LdsRangeShape>((ranges >> 16) & 0xf),
@@ -233,7 +233,7 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
   }
 
   const auto transfers =
-      std::ranges::count(manifest.sites, AccessOrigin::DirectToLds, &SiteFacts::origin);
+      std::ranges::count_if(manifest.sites, requires_transfer_wait, &SiteFacts::origin);
   const uint64_t encoded_bytes = transfers * sizeof(uint64_t) + kEnvelopeBytes +
                                  kFixedPayloadBytes + manifest.entry.name.size() +
                                  uint64_t{manifest.sites.size()} * kSiteWireBytes +
@@ -366,10 +366,9 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
     }
     previous_barrier_end = barrier.original_wait + 4;
     for (const SiteFacts &site : manifest.sites) {
-      if (site.origin == AccessOrigin::DirectToLds &&
-          site.original_offset < barrier.original_drain &&
+      if (requires_transfer_wait(site.origin) && site.original_offset < barrier.original_drain &&
           site.original_completion_wait > barrier.original_drain)
-        return diagnostic.emit() << "direct-to-LDS completion crosses a workgroup barrier";
+        return diagnostic.emit() << "LDS transfer completion crosses a workgroup barrier";
       if (site.original_offset + site.original_size > barrier.original_drain &&
           site.original_offset < barrier.original_wait + 4) {
         return diagnostic.emit() << "access overlaps original barrier group";
@@ -435,12 +434,17 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
         site.access == AccessKind::Read || site.access == AccessKind::Write ||
         (site.access == AccessKind::Atomic && admits_atomics &&
          ranges.shape == LdsRangeShape::Single && (site.width == 4 || site.width == 8));
+    const bool direct_write =
+        site.origin == AccessOrigin::DirectToLds && manifest.wave_size == 64 &&
+        ((target->arch == IsaFamily::Cdna3 && site.width == 4) ||
+         (target->arch == IsaFamily::Cdna4 && (site.width == 4 || site.width == 16)));
+    const bool async_write =
+        site.origin == AccessOrigin::AsyncToLds && target->arch == IsaFamily::Cdna5 &&
+        manifest.wave_size == 32 &&
+        (site.width == 1 || site.width == 4 || site.width == 8 || site.width == 16);
     const bool valid_origin =
         (site.origin == AccessOrigin::Native && !site.original_completion_wait) ||
-        (site.origin == AccessOrigin::DirectToLds && manifest.wave_size == 64 &&
-         site.access == AccessKind::Write &&
-         ((target->arch == IsaFamily::Cdna3 && site.width == 4) ||
-          (target->arch == IsaFamily::Cdna4 && (site.width == 4 || site.width == 16))) &&
+        ((direct_write || async_write) && site.access == AccessKind::Write &&
          ranges.shape == LdsRangeShape::Single && site.original_completion_wait % 4 == 0 &&
          site.original_completion_wait > site.original_offset &&
          site.original_completion_wait - site.original_offset >= site.original_size &&
@@ -464,7 +468,7 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
     }
     const bool wide_flat = site.origin == AccessOrigin::GroupFlat &&
                            (target->arch == IsaFamily::Rdna4 || target->arch == IsaFamily::Cdna5);
-    const uint32_t guest_size = wide_flat ? 12 : 8;
+    const uint32_t guest_size = wide_flat || async_write ? 12 : 8;
     if (site.id != index || site.owner_entry != entry.id ||
         site.analysis != AnalysisKind::LdsRaceDetection || site.record != RecordKind::Access ||
         !valid_ranges || !valid_access || !valid_origin ||

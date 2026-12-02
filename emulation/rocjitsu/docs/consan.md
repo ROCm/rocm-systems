@@ -534,6 +534,17 @@ runtime EXEC is sparse. The recorder computes
 `base + lane * width` before cell selection. A zero EXEC produces no range.
 The original issuing block must drain VM to zero before other memory,
 synchronization or control flow. Disjoint transfers may share a drain.
+
+
+On gfx1250 wave32, `global_load_async_to_lds_b8/b32/b64/b128` with
+a zero encoded offset record an LDS Write at each active lane's explicit
+destination. An original `s_wait_asynccnt 0` must follow each transfer in
+the issuing block before further memory, synchronization or control flow.
+This profile does not infer non-aliasing between pending transfers.
+The unchanged guest wait completes the transfer. An independently
+qualified workgroup barrier supplies the cross-wave ordering evidence.
+Replay rejects a recorded range outside the dispatch's LDS allocation
+and marks coverage incomplete.
 The saved site facts identify the original drain PC. Cross-wave ordering
 still requires a qualified workgroup barrier and the peer completion records.
 
