@@ -263,14 +263,21 @@ def test_publish_from_path():
 
 
 def test_mapping_errors_name_no_metric():
-    assert plan.mapping_errors('{"mappings": [{"dme": "GPU_A", "status": "mapped"}]}') == []
+    ok = '{"mappings": [{"dme": "GPU_A", "status": "mapped", "rdc": "RDC_FI_A"}]}'
+    assert plan.mapping_errors(ok) == []
+    for rdc in ("", None, 7):
+        row = {"dme": "GPU_A", "status": "mapped", "rdc": rdc}
+        assert plan.mapping_errors(json.dumps({"mappings": [row]})) == [
+            "mapping row 0 is mapped to no RDC field"
+        ]
+    assert plan.mapping_errors(json.dumps({"mappings": [{"dme": "GPU_A", "status": "mapped"}]}))
     assert plan.mapping_errors("{") and "not JSON" in plan.mapping_errors("{")[0]
     errs = plan.mapping_errors(
         json.dumps(
             {
                 "mappings": [
                     {"dme": "GPU_A", "status": "maybe"},
-                    {"dme": "GPU_A", "status": "mapped"},
+                    {"dme": "GPU_A", "status": "mapped", "rdc": "RDC_FI_A"},
                     {},
                 ]
             }
