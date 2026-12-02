@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 // The owned payload the hub carries for each pending dispatch, plus the
 // process-wide hub instance. Flag and eligibility live in signal_less_gate.hpp.
@@ -64,6 +65,8 @@ struct pending_payload
 };
 
 using signal_less_hub_t = DispatchHub<pending_payload>;
+// One processor run's proven completions, completed in order by one emitter task.
+using signal_less_batch_t = std::vector<signal_less_hub_t::proven>;
 
 // Process-wide hub. Backed by common::static_object for ordered teardown.
 signal_less_hub_t&
@@ -107,11 +110,12 @@ close_drain_budget_ns();
 // Everything in this file is linked into the same object library, so these are
 // direct calls rather than installed function pointers.
 
-// Hand a proven completion to the async task group. Moves out of `p` ONLY on
-// true; false means the task group is gone, which only happens once
-// finalization has begun.
+// Hand a batch of proven completions to the async task group as ONE task that
+// completes them in order. Moves out of `batch` ONLY on true; false means the task
+// group is gone, which only happens once finalization has begun. An empty batch
+// is a successful no-op.
 bool
-submit_complete_signal_less_dispatch(signal_less_hub_t::proven& p);
+submit_complete_signal_less_dispatch(signal_less_batch_t& batch);
 
 // Run the finalizer on the CALLING thread. Only the deferred flush uses this,
 // and only from the teardown thread -- never the reader or processor.
@@ -131,11 +135,11 @@ drain_signal_less_queues_hw(uint64_t deadline_ns);
 void
 join_signal_less_tasks();
 
-// Processor-side handoff for a proven completion. Submits to the task group;
-// if it is gone, defers the entry for the teardown thread. Never runs a client
-// callback on the caller's thread.
+// Processor-side handoff for one run's proven completions: one gate acquisition
+// and one emitter task per batch. If the task group is gone, defers the entries
+// for the teardown thread. Never runs a client callback on the caller's thread.
 void
-hand_off_proven(signal_less_hub_t::proven&& p);
+hand_off_proven(signal_less_batch_t&& batch);
 
 // Finalize every deferred completion on the CALLING thread. Returns how many.
 size_t

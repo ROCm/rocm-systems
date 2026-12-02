@@ -983,3 +983,307 @@ TEST(EnvBoolOptIn, only_explicit_true_enables)
 
     ::unsetenv(var);
 }
+
+// ---------------------------------------------------------------------------
+// AIPROFSDK-1315: per-run hub resolution, lock-free admission hint and the
+// per-window GC index.
+// ---------------------------------------------------------------------------
+namespace
+{
+// Registers the same four dispatches on two independent hubs so one can resolve
+// record by record and the other as a run.
+void
+register_run_fixture(hub_t& hub, const window_ptr& w0, const window_ptr& w1)
+{
+    auto batch = std::vector<hub_t::registration>{};
+    for(uint32_t i = 1; i <= 3; ++i)
+        batch.emplace_back(reg_of(key_of(8, i), w0, /*corr_id=*/80 + i));
+    auto evicted = std::vector<hub_t::leaked>{};
+    ASSERT_TRUE(hub.register_batch(std::move(batch), evicted));
+    ASSERT_TRUE(register_win(hub, key_of(8, 1, /*gpu=*/1), w1, /*corr_id=*/91));
+}
+
+std::vector<hub_t::kernel_end>
+run_fixture_ends()
+{
+    return {
+        {key_of(8, 3), uint64_t{150}, 400, /*region=*/3},
+        {key_of(8, 9), uint64_t{150}, 400, 1},    // no such dispatch
+        {key_of(8, 1), uint64_t{50}, 400, 2},     // START precedes the window: rejected
+        {key_of(8, 2), uint64_t{150}, 140, 2},    // end < start sanity check: rejected
+        {key_of(8, 1, 1), std::nullopt, 400, 7},  // sole candidate, first owner, GPU 1
+        {key_of(8, 2), std::nullopt, 90, 5},      // ends before the window opened: rejected
+        {key_of(8, 2), std::nullopt, 400, 4},     // sole candidate, first owner
+        {key_of(8, 3), uint64_t{150}, 400, 3},    // already proven: a miss
+    };
+}
+}  // namespace
+
+// record_kernel_ends resolves a run under one lock with exactly the
+// record_kernel_end rule: same winners in input order, same region, and a
+// rejected record consumes nothing.
+TEST(DispatchHub, record_kernel_ends_matches_the_single_record_rule)
+{
+    reset_disable();
+    const int live_before = tracked_payload::live.load();
+    {
+        auto single = hub_t{};
+        auto run    = hub_t{};
+        register_run_fixture(single, mk_window(8, 100), mk_window(8, 100));
+        register_run_fixture(run, mk_window(8, 100), mk_window(8, 100));
+
+        const auto ends     = run_fixture_ends();
+        auto       expected = std::vector<hub_t::proven>{};
+        for(const auto& e : ends)
+            if(auto p = single.record_kernel_end(e.key, e.start_ticks, e.end_ticks, e.region))
+                expected.emplace_back(std::move(*p));
+
+        auto out = std::vector<hub_t::proven>{};
+        out.reserve(ends.size());
+        EXPECT_EQ(run.record_kernel_ends(ends, out), expected.size());
+        ASSERT_EQ(out.size(), 3u);
+        ASSERT_EQ(expected.size(), out.size());
+        for(size_t i = 0; i < out.size(); ++i)
+        {
+            EXPECT_EQ(out[i].key, expected[i].key) << i;
+            EXPECT_EQ(out[i].correlation_id, expected[i].correlation_id) << i;
+            EXPECT_EQ(out[i].start_ticks, expected[i].start_ticks) << i;
+            EXPECT_EQ(out[i].end_ticks, expected[i].end_ticks) << i;
+            EXPECT_EQ(out[i].region, expected[i].region) << i;
+            EXPECT_EQ(out[i].payload.id, expected[i].payload.id) << i;
+            EXPECT_TRUE(out[i].payload.armed) << i;
+        }
+        EXPECT_EQ(out[0].correlation_id, 83u);
+        EXPECT_EQ(out[0].region, 3u);
+        EXPECT_EQ(out[1].correlation_id, 91u);
+        EXPECT_EQ(out[1].region, 7u);
+        EXPECT_EQ(out[2].correlation_id, 82u);
+        EXPECT_EQ(out[2].region, 4u);
+        EXPECT_FALSE(out[2].start_ticks.has_value());
+
+        EXPECT_EQ(run.pending_count(), single.pending_count());
+        EXPECT_EQ(run.pending_count(), 1u) << "the rejected record left its entry pending";
+        EXPECT_TRUE(end_start(run, key_of(8, 1), 150, 500).has_value());
+
+        auto none = std::vector<hub_t::proven>{};
+        EXPECT_EQ(run.record_kernel_ends({}, none), 0u);
+        EXPECT_TRUE(none.empty());
+    }
+    EXPECT_EQ(tracked_payload::live.load(), live_before) << "every payload had one owner";
+}
+
+// A forked child's hub resolves nothing and touches neither the map nor `out`.
+TEST(DispatchHub, record_kernel_ends_in_abandoned_child_is_inert)
+{
+    reset_disable();
+    auto hub = hub_t{};
+    ASSERT_TRUE(register_win(hub, key_of(8, 1), mk_window(8, 100)));
+    hub.abandon_in_child();
+    auto out = std::vector<hub_t::proven>{};
+    EXPECT_EQ(hub.record_kernel_ends({{key_of(8, 1), uint64_t{150}, 400, 0}}, out), 0u);
+    EXPECT_TRUE(out.empty());
+}
+
+// The processor buffers drained EOPs and resolves them in runs of exactly
+// kernel_end_run::kLength under one hub lock: 300 EOPs are one full run of 256
+// at the 256th add, then the 44-record tail at the end-of-batch flush. Every
+// miss is counted as resolved-but-unproven and input order is preserved.
+TEST(DispatchHub, kernel_end_run_hands_off_full_runs_and_flushes_the_tail)
+{
+    reset_disable();
+    static_assert(kernel_end_run<hub_t>::kLength == 256);
+    auto hub = hub_t{};
+    auto w0  = mk_window(8, 100);
+    auto w1  = mk_window(9, 100);
+    for(uint32_t i = 0; i < 300; ++i)
+    {
+        if(i % 10 == 9) continue;  // 30 EOPs have no registered dispatch
+        const uint32_t gpu = i % 2;
+        ASSERT_TRUE(
+            register_win(hub, key_of(gpu == 0 ? 8 : 9, i, gpu), gpu == 0 ? w0 : w1, 1000 + i));
+    }
+
+    struct run_seen
+    {
+        size_t                ends = 0;
+        std::vector<uint64_t> ids  = {};
+    };
+    auto runs   = std::vector<run_seen>{};
+    auto on_run = [&runs](std::vector<hub_t::proven>&& proven, size_t ends) {
+        auto r = run_seen{ends, {}};
+        for(auto& p : proven)
+            r.ids.push_back(p.correlation_id);
+        runs.emplace_back(std::move(r));
+    };
+
+    auto pending = kernel_end_run<hub_t>{};
+    for(uint32_t i = 0; i < 300; ++i)
+    {
+        const uint32_t gpu = i % 2;
+        pending.add(hub,
+                    hub_t::kernel_end{key_of(gpu == 0 ? 8 : 9, i, gpu), uint64_t{150}, 400, gpu},
+                    on_run);
+        if(i < 255)
+        {
+            EXPECT_TRUE(runs.empty()) << "no hub call before the run fills, i=" << i;
+        }
+        else
+        {
+            ASSERT_EQ(runs.size(), 1u) << "exactly one run at the 256th EOP, i=" << i;
+        }
+    }
+    EXPECT_EQ(pending.size(), 44u);
+    pending.flush(hub, on_run);
+    EXPECT_EQ(pending.size(), 0u);
+    pending.flush(hub, on_run);  // empty: no hand-off
+    ASSERT_EQ(runs.size(), 2u);
+
+    EXPECT_EQ(runs[0].ends, 256u);
+    EXPECT_EQ(runs[1].ends, 44u);
+    auto all = runs[0].ids;
+    all.insert(all.end(), runs[1].ids.begin(), runs[1].ids.end());
+    EXPECT_EQ(runs[0].ids.size(), 256u - 25u) << "25 misses in the first 256";
+    EXPECT_EQ(runs[1].ids.size(), 44u - 5u);
+    auto want = std::vector<uint64_t>{};
+    for(uint32_t i = 0; i < 300; ++i)
+        if(i % 10 != 9) want.push_back(1000 + i);
+    EXPECT_EQ(all, want) << "input order preserved across runs";
+    EXPECT_EQ(hub.pending_count(), 0u);
+}
+
+// The per-(gpu, slot) admission hint answers without the hub lock while no slot
+// is quarantined, and exactly (per GPU) once one is. Every lifecycle state here is
+// set BEFORE the call, so these cover the entry gates only; the recheck under m_mu
+// (a transition while waiting for the lock) has no deterministic test without a
+// test-only hook in the hub, and remains a coverage gap.
+TEST(DispatchHub, slot_admission_hint_entry_gates)
+{
+    reset_disable();
+    {
+        auto hub = hub_t{};
+        EXPECT_TRUE(hub.can_register_batch(/*gpu=*/0, /*slot=*/6));
+        hub.quarantine_slot(0, 6);
+        EXPECT_FALSE(hub.can_register_batch(0, 6)) << "quarantined slot";
+        EXPECT_TRUE(hub.can_register_batch(1, 6)) << "same slot on another GPU is independent";
+        EXPECT_TRUE(hub.can_register_batch(0, 7)) << "another slot on the same GPU";
+        EXPECT_FALSE(register_win(hub, key_of(6, 1, 0), mk_window(6, 100)));
+        EXPECT_TRUE(register_win(hub, key_of(6, 1, 1), mk_window(6, 100)));
+    }
+    {
+        auto hub = hub_t{};
+        signal_less_disable_latch().store(true);
+        EXPECT_FALSE(hub.can_register_batch(0, 6)) << "disable latch";
+        reset_disable();
+        EXPECT_TRUE(hub.can_register_batch(0, 6));
+        hub.set_mode(session_mode::stopping);
+        EXPECT_FALSE(hub.can_register_batch(0, 6)) << "stopping";
+        EXPECT_EQ(hub.mode(), session_mode::stopping);
+    }
+    {  // quarantine-present (locked-path) hub, state already set at entry.
+        auto hub = hub_t{};
+        hub.quarantine_slot(0, 9);
+        EXPECT_TRUE(hub.can_register_batch(0, 6));
+        signal_less_disable_latch().store(true);
+        EXPECT_FALSE(hub.can_register_batch(0, 6)) << "disable latch set before the call";
+        reset_disable();
+        hub.set_mode(session_mode::stopping);
+        EXPECT_FALSE(hub.can_register_batch(0, 6)) << "stopping set before the call";
+    }
+    {
+        auto hub = hub_t{};
+        hub.drain_for_teardown();
+        EXPECT_FALSE(hub.can_register_batch(0, 6)) << "teardown drain stops admission";
+    }
+    {
+        auto hub = hub_t{};
+        hub.abandon_in_child();
+        EXPECT_FALSE(hub.can_register_batch(0, 6)) << "forked child";
+    }
+}
+
+// Duplicate keys are rejected before the hub lock for both small (pairwise) and
+// large (hashed) batches, all or none.
+TEST(DispatchHub, duplicate_keys_rejected_for_small_and_large_batches)
+{
+    reset_disable();
+    for(uint32_t n : {2u, 3u, 32u, 33u, 300u, 301u})
+    {
+        auto hub   = hub_t{};
+        auto w     = mk_window(4, 100);
+        auto batch = std::vector<hub_t::registration>{};
+        auto keys  = std::vector<correlation_key>{};
+        for(uint32_t i = 0; i < n; ++i)
+        {
+            const auto k = key_of(4, i == n - 1 ? 0 : i, i % 2);
+            batch.emplace_back(reg_of(k, w));
+            keys.push_back(k);
+        }
+        // keys[n-1] duplicates keys[0] only when they land on the same GPU.
+        const bool dup     = ((n - 1) % 2) == 0;
+        auto       evicted = std::vector<hub_t::leaked>{};
+        EXPECT_EQ(hub.can_register_batch(keys), !dup) << n;
+        EXPECT_EQ(hub.register_batch(std::move(batch), evicted), !dup) << n;
+        EXPECT_EQ(hub.pending_count(), dup ? 0u : n) << n;
+    }
+}
+
+// The per-window index tracks every insert/erase path, so closed-window GC can
+// skip the entry walk when no window is due, reaps only due windows, and never
+// touches another GPU's or an open window's entries.
+TEST(DispatchHub, gc_window_index_tracks_every_erase_path)
+{
+    reset_disable();
+    auto hub    = hub_t{};
+    auto open0  = mk_window(5, 100);
+    auto open1  = mk_window(5, 100);
+    auto closed = mk_window(6, 100);
+    auto later  = mk_window(7, 100);
+    ASSERT_TRUE(register_win(hub, key_of(5, 1, 0), open0, 1));
+    ASSERT_TRUE(register_win(hub, key_of(5, 2, 0), open0, 2));
+    ASSERT_TRUE(register_win(hub, key_of(5, 1, 1), open1, 3));
+    ASSERT_TRUE(register_win(hub, key_of(6, 1, 1), closed, 4));
+    ASSERT_TRUE(register_win(hub, key_of(6, 2, 1), closed, 5));
+    ASSERT_TRUE(register_win(hub, key_of(7, 1, 0), later, 6));
+    EXPECT_EQ(hub.pending_window_count(), 4u);
+
+    EXPECT_TRUE(hub.gc_closed_windows(UINT64_MAX).first.empty()) << "every window open";
+    EXPECT_EQ(hub.pending_count(), 6u);
+
+    closed->gc_deadline_ns = 1000;
+    closed->t_close.store(200, std::memory_order_release);
+    later->gc_deadline_ns = 5000;
+    later->t_close.store(200, std::memory_order_release);
+    EXPECT_TRUE(hub.gc_closed_windows(999).first.empty()) << "closed but in grace";
+    EXPECT_EQ(hub.pending_count(), 6u);
+
+    auto [leaked, stats] = hub.gc_closed_windows(1000);
+    EXPECT_EQ(stats.dispatches, 2u);
+    EXPECT_EQ(leaked.size(), 2u);
+    for(const auto& l : leaked)
+        EXPECT_EQ(l.key.doorbell_slot, 6u) << "only the due window is reaped";
+    EXPECT_EQ(hub.pending_count(), 4u);
+    EXPECT_EQ(hub.pending_window_count(), 3u);
+    EXPECT_TRUE(hub.is_ledgered(4));
+    EXPECT_FALSE(hub.is_ledgered(6)) << "a closed-but-in-grace window is not reaped";
+
+    // Proving the last entry of a window drops it from the index.
+    ASSERT_TRUE(end_start(hub, key_of(5, 1, 1), 150, 200).has_value());
+    EXPECT_EQ(hub.pending_window_count(), 2u);
+    auto out = std::vector<hub_t::proven>{};
+    EXPECT_EQ(hub.record_kernel_ends({{key_of(5, 1, 0), uint64_t{150}, 200, 0},
+                                      {key_of(5, 2, 0), uint64_t{150}, 200, 0}},
+                                     out),
+              2u);
+    EXPECT_EQ(hub.pending_window_count(), 1u);
+
+    // Quarantine erases through the same path.
+    EXPECT_EQ(hub.quarantine_slot(0, 7).size(), 1u);
+    EXPECT_EQ(hub.pending_window_count(), 0u);
+    EXPECT_EQ(hub.pending_count(), 0u);
+
+    // Teardown drain clears it too.
+    ASSERT_TRUE(register_win(hub, key_of(5, 9, 0), open0, 9));
+    EXPECT_EQ(hub.pending_window_count(), 1u);
+    EXPECT_EQ(hub.drain_for_teardown().second.dispatches, 1u);
+    EXPECT_EQ(hub.pending_window_count(), 0u);
+}

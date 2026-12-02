@@ -837,7 +837,7 @@ complete_signal_less_dispatch(kfd::signal_less_hub_t::proven&& proven)
 }
 
 bool
-submit_to_task_group(kfd::signal_less_hub_t::proven& proven)
+submit_to_task_group(kfd::signal_less_batch_t& batch)
 {
     if(registration::get_fini_status() != 0) return false;
 
@@ -848,8 +848,8 @@ submit_to_task_group(kfd::signal_less_hub_t::proven& proven)
     if(!mon.record_emitter) return false;
 
     // task_group_t::async takes a std::function, which must be copy-constructible;
-    // the payload is move-only, so it travels in a shared_ptr.
-    auto _held = std::make_shared<kfd::signal_less_hub_t::proven>(std::move(proven));
+    // the payloads are move-only, so the batch travels in a shared_ptr.
+    auto _held = std::make_shared<kfd::signal_less_batch_t>(std::move(batch));
 
     // Counted before the submit, not inside the task: `inflight` is what every drain polls, so
     // work that is queued but not yet counted is work a drain reports as absent.
@@ -858,7 +858,8 @@ submit_to_task_group(kfd::signal_less_hub_t::proven& proven)
         // Armed first: a throwing tool callback must not strand the counter every drain polls.
         auto _dtor = common::scope_destructor{
             [&mon]() { mon.inflight.fetch_sub(1, std::memory_order_release); }};
-        complete_signal_less_dispatch(std::move(*_held));
+        // One task per batch on the single-threaded emitter keeps retirement order.
+        kfd::run_complete_signal_less_batch(*_held, complete_signal_less_dispatch);
     });
     return true;
 }
@@ -882,14 +883,14 @@ is_dispatch_packet(const rocprofiler_packet& pkt)
 }
 
 // Per-BATCH signal-less eligibility, decided ONCE before any packet is touched.
-// It must be final up front: a batch that has skipped its completion signals
-// cannot be moved back onto the signal path, so even "will the hub accept these
-// keys" is answered here. If ANY packet fails, the WHOLE batch keeps the signal
-// path.
+// If ANY packet fails, the WHOLE batch keeps the signal path. The hub check here
+// is the per-(gpu, slot) hint, lock-free in the common case; register_batch()
+// validates the keys and cap under the hub lock before publication and its
+// refusal replays the signal path.
 //
-// keys_out is indexed BY PACKET INDEX, so registration uses the exact keys the
-// hub validated here rather than re-deriving them from a second doorbell lookup
-// that could observe a different generation.
+// keys_out is indexed BY PACKET INDEX, so registration uses the exact keys built
+// here rather than re-deriving them from a second doorbell lookup that could
+// observe a different generation.
 bool
 signal_less_batch_eligible(Queue*                                            queue,
                            const rocprofiler_packet*                         packets,
@@ -916,16 +917,15 @@ signal_less_batch_eligible(Queue*                                            que
     const uint32_t _slot = (*_w)->slot;
 
     keys_out->assign(num_packets, std::nullopt);
-    auto _flat = std::vector<kfd::correlation_key>{};
+    size_t _dispatch_count = 0;
     for(uint64_t i = 0; i < num_packets; ++i)
     {
         if(!is_dispatch_packet(packets[i])) continue;
-        auto _key = kfd::correlation_key{
+        (*keys_out)[i] = kfd::correlation_key{
             _slot, static_cast<uint32_t>((base_pkt_index + i) & 0xFFFFFFFFULL), _gpu};
-        (*keys_out)[i] = _key;
-        _flat.emplace_back(_key);
+        ++_dispatch_count;
     }
-    if(_flat.empty())
+    if(_dispatch_count == 0)
     {
         keys_out->clear();
         return false;
@@ -936,7 +936,7 @@ signal_less_batch_eligible(Queue*                                            que
     // doorbell_tls handoff process_doorbell_impl set before calling the interceptor.
     auto*      _st       = get_doorbell_tls().state;
     const bool _eligible = kfd::owner_registry().slot_uniquely_owned(_gpu, _slot) &&
-                           kfd::signal_less_hub().can_register_batch(_flat) &&
+                           kfd::signal_less_hub().can_register_batch(_gpu, _slot) &&
                            !(_st != nullptr && _st->admission_closed);
 
     if(_eligible)
@@ -1564,8 +1564,9 @@ write_interceptor(Queue*                                queue,
         if(_signal_less_batch &&
            !kfd::signal_less_hub().register_batch(std::move(_signal_less_regs), _evicted))
         {
-            // Reachable on a slot quarantined between eligibility and here, or the
-            // per-GPU cap exceeded with no eligible victim. The batch skipped its
+            // Reachable on a slot quarantined between eligibility and here, a key
+            // still pending on an open window (low-32 wrap), or the per-GPU cap
+            // exceeded with no eligible victim. The batch skipped its
             // signal instrumentation, so replay exactly the !_signal_less_batch signal
             // path per dispatch and fall through to the normal signal-path completion.
             // No id retirement here: register_batch did not consume _signal_less_regs on
@@ -2518,9 +2519,10 @@ interposition_fini()
 namespace kfd
 {
 bool
-submit_complete_signal_less_dispatch(signal_less_hub_t::proven& p)
+submit_complete_signal_less_dispatch(signal_less_batch_t& batch)
 {
-    return hsa::queue_interposition::submit_to_task_group(p);
+    if(batch.empty()) return true;
+    return hsa::queue_interposition::submit_to_task_group(batch);
 }
 
 void
