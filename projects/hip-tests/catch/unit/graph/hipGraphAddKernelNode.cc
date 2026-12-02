@@ -198,6 +198,74 @@ static void kernelFnChange(int* A_d, int* A_h, int* B_d, int* B_h, int* C_d, int
   HIP_CHECK(hipGraphDestroy(graph));
   HIPCHECK(hipModuleUnload(Module));
 }
+#if HT_AMD
+static __global__ void markLastBlock(int* flag) {
+  if (blockIdx.x == gridDim.x - 1 && blockIdx.y == gridDim.y - 1 && blockIdx.z == gridDim.z - 1) {
+    *flag = 1;
+  }
+}
+
+/**
+ * Test Description
+ * ------------------------
+ * - gfx12 has 16 bits for the workgroup id in Y/Z. A kernel node with 65536 workgroups in Y or Z
+ *   must run all of them, one with 65537 must be rejected instead of launching truncated.
+ * Test source
+ * ------------------------
+ * - catch/unit/graph/hipGraphAddKernelNode.cc
+ * Test requirements
+ * ------------------------
+ * - gfx12
+ */
+HIP_TEST_CASE(Unit_hipGraphAddKernelNode_gfx12_GridDimYZ) {
+  if (!IsGfx12()) {
+    HIP_SKIP_TEST("gfx12 only");
+  }
+  int* flag_d;
+  HIP_CHECK(hipMalloc(&flag_d, sizeof(int)));
+  hipGraph_t graph;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+  hipGraphNode_t kNode;
+  hipKernelNodeParams kNodeParams{};
+  void* kernelArgs[] = {&flag_d};
+  kNodeParams.func = reinterpret_cast<void*>(markLastBlock);
+  kNodeParams.blockDim = dim3(1);
+  kNodeParams.kernelParams = kernelArgs;
+
+  auto runAndCheckLastBlock = [&](dim3 grid) {
+    kNodeParams.gridDim = grid;
+    HIP_CHECK(hipMemset(flag_d, 0, sizeof(int)));
+    HIP_CHECK(hipGraphAddKernelNode(&kNode, graph, nullptr, 0, &kNodeParams));
+    hipGraphExec_t graphExec;
+    HIP_CHECK(hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
+    HIP_CHECK(hipGraphLaunch(graphExec, nullptr));
+    HIP_CHECK(hipStreamSynchronize(nullptr));
+    int flag = 0;
+    HIP_CHECK(hipMemcpy(&flag, flag_d, sizeof(int), hipMemcpyDeviceToHost));
+    REQUIRE(flag == 1);
+    HIP_CHECK(hipGraphExecDestroy(graphExec));
+  };
+
+  SECTION("gridDim.y == 65536") { runAndCheckLastBlock(dim3(1, 65536, 1)); }
+  SECTION("gridDim.z == 65536") { runAndCheckLastBlock(dim3(1, 1, 65536)); }
+  SECTION("gridDim.y == 65537") {
+    kNodeParams.gridDim = dim3(1, 65537, 1);
+    HIP_CHECK_ERROR(hipGraphAddKernelNode(&kNode, graph, nullptr, 0, &kNodeParams),
+                    hipErrorInvalidConfiguration);
+    (void)hipGetLastError();
+  }
+  SECTION("gridDim.z == 65537") {
+    kNodeParams.gridDim = dim3(1, 1, 65537);
+    HIP_CHECK_ERROR(hipGraphAddKernelNode(&kNode, graph, nullptr, 0, &kNodeParams),
+                    hipErrorInvalidConfiguration);
+    (void)hipGetLastError();
+  }
+
+  HIP_CHECK(hipGraphDestroy(graph));
+  HIP_CHECK(hipFree(flag_d));
+}
+#endif
+
 /**
  * Test Description
  * ------------------------

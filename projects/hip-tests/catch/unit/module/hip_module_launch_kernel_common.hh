@@ -171,11 +171,13 @@ template <ExtModuleLaunchKernelSig* func> void ModuleLaunchKernelNegativeParamet
       HIP_CHECK_ERROR(
           func(f, 1, 65537, 1, 1, 1, 1, 0, nullptr, nullptr, nullptr, nullptr, nullptr, 0u),
           expectedErrorLaunchParam);
+      (void)hipGetLastError();
     }
     SECTION("gfx12: gridDimZ == 65537") {
       HIP_CHECK_ERROR(
           func(f, 1, 1, 65537, 1, 1, 1, 0, nullptr, nullptr, nullptr, nullptr, nullptr, 0u),
           expectedErrorLaunchParam);
+      (void)hipGetLastError();
     }
   }
 
