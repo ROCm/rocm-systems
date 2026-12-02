@@ -110,7 +110,8 @@ class OmniSoC_Base:
 
     def set_arch(self, arch: str) -> None:
         self.__arch = arch
-        self.__panel_configs = None
+        self.__views = None
+        self.__library = None
 
     def get_arch(self) -> Optional[str]:
         return self.__arch
@@ -600,15 +601,6 @@ class OmniSoC_Base:
                 f"{self.get_args().output_directory}' "
                 "for charts",
             )
-
-
-def _table_expressions(table: Dict[str, Any]) -> List[str]:
-    """Expressions of every metric in one metric_table."""
-    return [
-        expression
-        for metric in (table["metric"] or {}).values()
-        for expression in metric_expressions(table, metric)
-    ]
 
 
 def iter_panel_config_metrics(
