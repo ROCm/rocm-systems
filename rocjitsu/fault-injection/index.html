@@ -2437,7 +2437,7 @@ will not renumber the global atomic.</p>
 <p>For a <code>gfx1250</code> Drop mutant that meets ConSan's native LDS admission, fresh
 preparation consumes <code>mutant.hsaco</code> as its new original image:</p>
 <div class="highlight"><pre><span></span><code>emulation/rocjitsu/build/tools/rj_consan_prepare<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>mutant.hsaco<span class="w"> </span>gfx1250<span class="w"> </span>my_kernel<span class="w"> </span>mutant-artifact
+<span class="w">  </span>mutant.hsaco<span class="w"> </span>gfx1250<span class="w"> </span>my_kernel<span class="w"> </span>mutant-artifact<span class="w"> </span>--sampling-preset<span class="o">=</span>max
 </code></pre></div>
 <p>Preparation requires <code>RJ_BUILD_CONSAN_COMPILER=ON</code>. Use the new artifact when
 executing the workload with <code>mutant.hsaco</code>, then capture and analyze normally.

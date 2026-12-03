@@ -783,6 +783,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#sampling-presets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sampling presets
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#bounded-recording-and-coverage" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2065,6 +2076,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#sampling-presets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sampling presets
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#bounded-recording-and-coverage" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2796,15 +2818,15 @@ could not retain at runtime.</p>
 <p>Each workgroup has its own LDS and barrier ordering evidence. Workgroup
 sampling skips access recording and barrier journaling together for groups
 outside the sample. Site sampling independently controls which access
-instructions have probes. With all three selectors at their defaults
-<code>(1, 0)</code>, ConSan applies no sampling filter. The usual qualification and
-bounded recording rules still apply. These sampling controls apply to the
-LDS analysis profile. The execution-trace profile records all its admitted
-workgroups.</p>
+instructions have probes. The dense workgroup setting <code>(1, 0)</code> records
+every admitted workgroup. See <a href="#sampling-presets">sampling presets</a> for
+the LDS prepare defaults. The execution-trace profile records all its
+admitted workgroups.</p>
 <p>Set <code>--workgroup-stride=N</code> and <code>--workgroup-offset=R</code> at prepare time. <code>N</code>
 must be a power of two from 1 through 16777216, with <code>0 &lt;= R &lt; N</code>.
-Preparation stores the selector with each selected entry. Non-default settings
-are encoded in the entry facts and included in the image selection profile.
+Preparation stores the selector with each selected entry. A setting other
+than <code>(1, 0)</code> is encoded in the entry facts and included in the image
+selection profile.
 For an admitted 1-D grid, let <code>H</code> be the XOR of workgroup X and both 32-bit
 halves of the dispatch serial. A workgroup is selected when
 <code>((H ^ (H &gt;&gt; 16)) * 0x85ebca6b) &amp; (N - 1)</code> equals <code>R</code>, using unsigned 32-bit
@@ -2838,16 +2860,19 @@ and checks that excluded rows have no access or barrier evidence. Excluding
 any workgroup makes that execution's <code>coverage_complete</code> false without
 adding recorder loss.</p>
 <h3 id="lds-cell-sampling">LDS cell sampling<a class="headerlink" href="#lds-cell-sampling" title="Permanent link">&para;</a></h3>
-<p>In the LDS analysis profile, use <code>--cell-stride=N</code> and <code>--cell-offset=R</code>
-to sample LDS addresses independently of the site and workgroup selectors.
-The same bounds and dense default <code>(1, 0)</code> apply. All waves select effective
-starting byte addresses for which <code>((address &gt;&gt; 2) &amp; (N - 1)) == R</code>. The
-recorder filters lanes before grouping their addresses. For example, among
-starts 0, 4, 8, 12 and 16, (8, 4) retains byte 16 in the first slot. A fully
-excluded access consumes neither a sequence number nor a group reservation.
-A dual instruction uses one base reservation if either element qualifies,
-and replay expands only the selected elements. A sampled transpose also
-saves the selected physical request mask, independently of guest EXEC.</p>
+<p>Use <code>--cell-stride=N</code> and <code>--cell-offset=R</code> to sample LDS addresses
+independently of the site and workgroup selectors. The same bounds and
+dense setting <code>(1, 0)</code> apply. All waves select effective starting byte
+addresses for which <code>((address &gt;&gt; 2) &amp; (N - 1)) == R</code>. The recorder filters
+lanes before grouping their addresses. In a selected workgroup with starts
+0, 4, 8, 12 and 16, (8, 4) retains byte 16 in the first slot. To reproduce
+this on a single-workgroup grid, use
+<code>--sampling-preset=max --cell-stride=8 --cell-offset=4</code>. The preset keeps
+the workgroup selected while the explicit cell options filter its accesses.</p>
+<p>A fully excluded access consumes neither a sequence number nor a group
+reservation. A dual instruction uses one base reservation if either element
+qualifies, and replay expands only the selected elements. A sampled transpose
+also saves the selected physical request mask, independently of guest EXEC.</p>
 <p>Replay reports the resolved cell selector per selected entry and the LDS
 extent, addressable starting cells, and selected starting cells per
 workgroup for each execution. These counts describe the address space. A sparse
@@ -2859,6 +2884,64 @@ selects both starting cells. With stride 4, their starting cells select
 different offsets (0 and 2), so sweeping all offsets can still miss the
 pair even with zero recorder loss. Barrier journaling follows workgroup selection
 for every wave, including those with no selected access.</p>
+<h3 id="sampling-presets">Sampling presets<a class="headerlink" href="#sampling-presets" title="Permanent link">&para;</a></h3>
+<p>For the LDS analysis profile, both prepare command forms accept
+<code>--sampling-preset=NAME</code> to set the workgroup and cell strides together.
+Names are case-insensitive, and all preset offsets are zero. Omitting the
+preset applies <code>default</code>, which uses stride 256 for both selectors and can
+select no workgroups in a small grid.
+Use <code>--sampling-preset=max</code> to record all admitted workgroups and starting
+cells within the recorder limits.</p>
+<table>
+<thead>
+<tr>
+<th>Preset</th>
+<th style="text-align: right;">Workgroup stride</th>
+<th style="text-align: right;">Cell stride</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>low</code></td>
+<td style="text-align: right;">1024</td>
+<td style="text-align: right;">1024</td>
+</tr>
+<tr>
+<td><code>default</code></td>
+<td style="text-align: right;">256</td>
+<td style="text-align: right;">256</td>
+</tr>
+<tr>
+<td><code>high</code></td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">16</td>
+</tr>
+<tr>
+<td><code>higher</code></td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">4</td>
+</tr>
+<tr>
+<td><code>max</code></td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+</tr>
+</tbody>
+</table>
+<p>Individual workgroup and cell flags override only the specified fields,
+in any order. For example, <code>--cell-offset=3 --sampling-preset=higher</code>
+selects every workgroup and starting cells 3, 7, 11, and so on. For the
+prototype's coupled runtime override, use <code>--runtime-stride=N</code> or
+<code>--runtime-offset=R</code>. Either option applies one stride and offset to
+both selectors. An omitted coupled stride inherits the effective preset's
+workgroup stride, and an omitted offset is zero. Prepare
+rejects mixing any coupled and individual runtime flags, even when their
+values agree. Static site selection is independent of both forms.
+Preset and override flags replace the prototype's environment settings
+at prepare time. Artifacts identify the effective policy, so equivalent
+settings produce the same probes and facts. Recorder quotas still apply
+at every density. The execution-trace profile rejects explicit sampling
+controls and does not apply these presets.</p>
 <h3 id="bounded-recording-and-coverage">Bounded recording and coverage<a class="headerlink" href="#bounded-recording-and-coverage" title="Permanent link">&para;</a></h3>
 <p>Recording retains representatives within fixed storage. In repeated profiles,
 each wave and site has four immutable access banks. An address group selects
@@ -2994,13 +3077,16 @@ the launcher passes the plugin settings to the runner.</p>
 </code></pre></div>
 <h3 id="1-offline-preparation">1. Offline preparation<a class="headerlink" href="#1-offline-preparation" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><span class="nv">consan_preparation</span><span class="o">=</span><span class="k">$(</span><span class="s2">"</span><span class="nv">$consan_prepare</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span><span class="s2">"</span><span class="nv">$consan_original</span><span class="s2">"</span><span class="w"> </span>gfx1250<span class="w"> </span><span class="s2">"</span><span class="nv">$RJ_CONSAN_ARTIFACT_DIR</span><span class="s2">"</span><span class="w"> </span>--entry<span class="w"> </span>lds_producer_consumer<span class="k">)</span>
+<span class="w">  </span><span class="s2">"</span><span class="nv">$consan_original</span><span class="s2">"</span><span class="w"> </span>gfx1250<span class="w"> </span><span class="s2">"</span><span class="nv">$RJ_CONSAN_ARTIFACT_DIR</span><span class="s2">"</span><span class="w"> </span>--entry<span class="w"> </span>lds_producer_consumer<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--sampling-preset<span class="o">=</span>max<span class="k">)</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">RJ_CONSAN_SELECTION_PROFILE</span><span class="o">=</span><span class="k">$(</span><span class="nb">printf</span><span class="w"> </span><span class="s1">'%s\n'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$consan_preparation</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>sed<span class="w"> </span>-n<span class="w"> </span><span class="s1">'s/^selection_profile=//p'</span><span class="k">)</span>
 </code></pre></div>
-<p>For a sampled run, add <a href="#static-site-sampling">site</a>,
-<a href="#workgroup-sampling">workgroup</a>, or <a href="#lds-cell-sampling">LDS cell</a> selection
-controls to the prepare command and use the <code>selection_profile</code> it prints.</p>
+<p>This example uses <code>max</code> so the fixture's workgroup and LDS cell are selected.
+For a sampled run, choose a <a href="#sampling-presets">preset</a> or set
+<a href="#static-site-sampling">site</a>, <a href="#workgroup-sampling">workgroup</a>, and
+<a href="#lds-cell-sampling">LDS cell</a> selectors as needed. Use the
+<code>selection_profile</code> printed by that preparation.</p>
 <p>The artifact destination must be new. The runtime verifies that this artifact
 matches the exact original image and the independently configured selection
 profile. <code>RJ_CONSAN_SELECTION_PROFILE</code> must be the 64 hexadecimal digits printed
@@ -3062,7 +3148,8 @@ capture retains the original name bytes. ASCII and valid UTF-8 names keep their
 original spelling.</p>
 <h2 id="multiple-disjoint-entries">Multiple disjoint entries<a class="headerlink" href="#multiple-disjoint-entries" title="Permanent link">&para;</a></h2>
 <p>Use repeated <code>--entry</code> options to select entries in one whole image:</p>
-<div class="highlight"><pre><span></span><code><span class="s2">"</span><span class="nv">$consan_prepare</span><span class="s2">"</span><span class="w"> </span>original.hsaco<span class="w"> </span>gfx1250<span class="w"> </span>new-artifact-directory<span class="w"> </span>--entry<span class="w"> </span>mk_a<span class="w"> </span>--entry<span class="w"> </span>mk_b
+<div class="highlight"><pre><span></span><code><span class="s2">"</span><span class="nv">$consan_prepare</span><span class="s2">"</span><span class="w"> </span>original.hsaco<span class="w"> </span>gfx1250<span class="w"> </span>new-artifact-directory<span class="w"> </span>--entry<span class="w"> </span>mk_a<span class="w"> </span>--entry<span class="w"> </span>mk_b<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--sampling-preset<span class="o">=</span>max
 </code></pre></div>
 <p>A/B share one prepared ELF and one image table; an unselected C retains its native
 ABI/resources. Keep the printed selection profile with the exact original and
@@ -3236,7 +3323,7 @@ complete barrier:</p>
 <span class="nb">export</span><span class="w"> </span><span class="nv">RJ_CONSAN_ARTIFACT_DIR</span><span class="o">=</span><span class="s2">"</span><span class="nv">$consan_example</span><span class="s2">/mutant-artifact"</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">RJ_CONSAN_CAPTURE_PATH</span><span class="o">=</span><span class="s2">"</span><span class="nv">$consan_example</span><span class="s2">/mutant-capture.bin"</span>
 <span class="s2">"</span><span class="nv">$consan_prepare</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span><span class="s2">"</span><span class="nv">$consan_mutant</span><span class="s2">"</span><span class="w"> </span>gfx1250<span class="w"> </span>my_kernel<span class="w"> </span><span class="s2">"</span><span class="nv">$RJ_CONSAN_ARTIFACT_DIR</span><span class="s2">"</span>
+<span class="w">  </span><span class="s2">"</span><span class="nv">$consan_mutant</span><span class="s2">"</span><span class="w"> </span>gfx1250<span class="w"> </span>my_kernel<span class="w"> </span><span class="s2">"</span><span class="nv">$RJ_CONSAN_ARTIFACT_DIR</span><span class="s2">"</span><span class="w"> </span>--sampling-preset<span class="o">=</span>max
 </code></pre></div>
 <p>If preparation admits the mutant, continue with <a href="#2-execution-and-capture">execution and capture</a>
 using the workload's launch code to load <code>consan_mutant</code> and its matching entry.
