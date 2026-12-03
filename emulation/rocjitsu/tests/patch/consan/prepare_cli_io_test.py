@@ -53,6 +53,7 @@ def check_sampling_presets(prepare, fixture, directory):
         (['--sampling-preset=high', '--runtime-offset=7'], 16, 7, 16, 7),
         (['--runtime-stride=8', '--sampling-preset=high'], 8, 0, 8, 0),
         (['--runtime-offset=2', '--runtime-stride=4', '--site-stride=2'], 4, 2, 4, 2),
+        (['--sampling-preset=higher', '--address-groups-per-site=8'], 1, 0, 4, 0),
     ]
     for i, (options, wg, wg_offset, cell, cell_offset) in enumerate(cases):
         named = directory / f'named-{i}'
@@ -69,7 +70,11 @@ def check_sampling_presets(prepare, fixture, directory):
             f'--workgroup-offset={wg_offset}',
             f'--cell-stride={cell}',
             f'--cell-offset={cell_offset}',
-            *(flag for flag in options if flag.startswith('--site-')),
+            *(
+                flag
+                for flag in options
+                if flag.startswith(('--site-', '--address-groups-per-site='))
+            ),
         ]
         explicit_result = subprocess.run(
             [*base, entry, explicit, *selectors],
@@ -90,6 +95,18 @@ def main():
     directory = Path(tempfile.mkdtemp(prefix='prepare-io-', dir=root))
     print(f'evidence: {directory}', flush=True)
     check_sampling_presets(prepare, fixture, directory)
+    for quota in (1, 2):
+        destination = directory / f'quota-{quota}'
+        command = [
+            prepare,
+            fixture,
+            'gfx1100',
+            'lds_producer_consumer',
+            destination,
+            f'--address-groups-per-site={quota}',
+        ]
+        subprocess.run(command, check=True, capture_output=True, timeout=60)
+        assert (destination / 'ready').exists(), command
     for name in ('distant-entry', 'dense-sites'):
         original = fixture.parent / 'targets/gfx1100/wave32' / f'native-{name}.hsaco'
         destination = directory / name
@@ -202,6 +219,11 @@ def main():
             ['--profile', 'execution-trace', '--site-stride=1'],
             ['--profile', 'execution-trace', '--workgroup-stride=2'],
             ['--profile', 'execution-trace', '--workgroup-offset=0'],
+            *[
+                [f'--address-groups-per-site={value}']
+                for value in ('0', '5', '64', '128', '-8', '8x', '', '4294967296')
+            ],
+            ['--address-groups-per-site=4', '--address-groups-per-site=8'],
         )
     ):
         destination = directory / f'invalid-selection-{i}'
@@ -233,12 +255,15 @@ def main():
     preset_diagnostic = (
         'Sampling presets and runtime selection apply only to the LDS profile'
     )
+    quota_diagnostic = 'Address groups per site apply only to the LDS profile'
     for option, diagnostic in (
         ('--cell-stride=1', cell_diagnostic),
         ('--cell-offset=0', cell_diagnostic),
         ('--sampling-preset=max', preset_diagnostic),
         ('--runtime-stride=1', preset_diagnostic),
         ('--runtime-offset=0', preset_diagnostic),
+        ('--address-groups-per-site=4', quota_diagnostic),
+        ('--address-groups-per-site=8', quota_diagnostic),
     ):
         destination = directory / f'trace-{option[2:]}'
         command = [*trace_prepare, destination, *trace_profile, option]

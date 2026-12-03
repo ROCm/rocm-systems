@@ -77,9 +77,9 @@ inline void refresh_image(CaptureHeader &header) {
     entry.binding = entry.selected->entry;
     keys.push_back(entry.key);
   }
-  header.image.selection_profile =
-      selection_profile_digest(keys, first.scope, first.options, first.site_selection,
-                               first.workgroup_selection, first.cell_selection);
+  header.image.selection_profile = selection_profile_digest(
+      keys, first.scope, first.options, first.site_selection, first.workgroup_selection,
+      first.cell_selection, first.address_groups_per_site);
 }
 
 inline CaptureHeader trace_capture_header() {

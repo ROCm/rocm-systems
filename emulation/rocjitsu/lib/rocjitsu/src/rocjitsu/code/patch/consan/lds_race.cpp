@@ -697,11 +697,14 @@ Result qualify_lds_race_barrier(InputProgram &program, std::span<BasicBlock *con
   return Result::success();
 }
 
-FailureOr<uint32_t> lds_race_row_stride(size_t sites, InputError &error, bool has_barriers) {
+FailureOr<uint32_t> lds_race_row_stride(size_t sites, InputError &error, bool has_barriers,
+                                        uint32_t quota) {
+  if (!supported_address_quota(quota, kMaxAddressGroupsPerSite))
+    return reject(error, "address groups per site must be a power of two in 1..64");
   if (sites > ContractLimits{}.sites) {
     return reject(error, "no bounded LDS report-row layout");
   }
-  const uint64_t stride = report_row_bytes(sites, has_barriers);
+  const uint64_t stride = report_row_bytes(sites, has_barriers, quota);
   if (stride > ContractLimits{}.report_bytes - kReportHeaderBytes) {
     return reject(error, "no bounded LDS report-row layout");
   }

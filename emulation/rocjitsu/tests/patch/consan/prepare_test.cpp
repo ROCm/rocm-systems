@@ -13,7 +13,9 @@
 #include "rocjitsu/code/consan/image/metadata.h"
 #include "rocjitsu/code/patch/code_object_patcher.h"
 #include "rocjitsu/code/patch/consan/prepare.h"
+#include "rocjitsu/code/patch/consan/probes.h"
 #include "rocjitsu/code/patch/fault_injection/drop_barrier.h"
+#include "rocjitsu/code/patch/probe_symbol.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/register_set.h"
@@ -453,7 +455,7 @@ TEST_F(ConSanPrepareImage, WorkgroupSelectionSharesOneProfileAcrossSelectedEntri
   const WorkgroupSelection groups = {.stride = 1u << 24, .offset = (1u << 24) - 1};
   const FailureOr<PreparedImageArtifact> sampled =
       prepare_image(original_, *target_profile("gfx1250"), entries, error_, FlatPolicy::Likely,
-                    ScopeKind::NativeLdsNoSynchronization, sites, groups);
+                    ScopeKind::NativeLdsNoSynchronization, sites, groups, {}, 8);
   ASSERT_TRUE(sampled.succeeded()) << error_.message;
   const FailureOr<std::vector<uint8_t>> bytes = encode_image_facts(sampled.value().facts);
   ASSERT_TRUE(bytes.succeeded());
@@ -461,6 +463,7 @@ TEST_F(ConSanPrepareImage, WorkgroupSelectionSharesOneProfileAcrossSelectedEntri
   ASSERT_TRUE(decoded.succeeded());
   for (const ImageEntryFacts &entry : decoded.value().entries) {
     if (entry.selected) {
+      EXPECT_EQ(entry.selected->address_groups_per_site, 8u);
       EXPECT_EQ(entry.selected->site_selection, sites);
       EXPECT_EQ(entry.selected->workgroup_selection, groups);
     }
@@ -475,7 +478,7 @@ TEST_F(ConSanPrepareImage, CellAndWorkgroupSelectionComposeAcrossSelectedEntries
   const FailureOr<PreparedImageArtifact> sampled =
       prepare_image(original_, *target_profile("gfx1250"), entries, error_, FlatPolicy::Likely,
                     ScopeKind::NativeLdsNoSynchronization, {.stride = 2, .offset = 1},
-                    {.stride = 4, .offset = 2}, cells);
+                    {.stride = 4, .offset = 2}, cells, 8);
   ASSERT_TRUE(sampled.succeeded()) << error_.message;
   const FailureOr<std::vector<uint8_t>> bytes = encode_image_facts(sampled.value().facts);
   ASSERT_TRUE(bytes.succeeded());
@@ -485,6 +488,7 @@ TEST_F(ConSanPrepareImage, CellAndWorkgroupSelectionComposeAcrossSelectedEntries
   for (const ImageEntryFacts &entry : decoded.value().entries) {
     if (entry.selected) {
       EXPECT_EQ(entry.selected->cell_selection, cells);
+      EXPECT_EQ(entry.selected->address_groups_per_site, 8u);
     }
   }
   decoded.value().entries.front().selected->cell_selection = {};
@@ -507,6 +511,72 @@ TEST_F(ConSanPrepareImage, ExecutionTraceRejectsCellSelection) {
   Manifest manifest = *trace.value().facts.entries.front().selected;
   manifest.cell_selection = cells;
   EXPECT_TRUE(validate_manifest(manifest).failed());
+}
+
+TEST_F(ConSanPrepareImage, ExecutionTraceRejectsAddressQuota) {
+  const std::array<std::string_view, 1> selected = {"mk_a"};
+  const TargetProfile &target = *target_profile("gfx1250");
+  EXPECT_TRUE(prepare_image(original_, target, selected, error_, FlatPolicy::Likely,
+                            ScopeKind::ExecutionTrace, {}, {}, {}, 8)
+                  .failed());
+  EXPECT_EQ(error_.message, "address groups per site apply only to the LDS profile");
+}
+
+TEST_F(ConSanPrepareImage, AddressQuotaBindsEverySelectedEntryAndPreparedImage) {
+  const std::array<std::string_view, 2> entries = {"mk_b", "mk_a"};
+  const TargetProfile &target = *target_profile("gfx1250");
+  const FailureOr<PreparedImageArtifact> baseline =
+      prepare_image(original_, target, entries, error_);
+  ASSERT_TRUE(baseline.succeeded()) << error_.message;
+  for (uint32_t quota : {0u, 5u, 64u, UINT32_MAX}) {
+    EXPECT_TRUE(prepare_image(original_, target, entries, error_, FlatPolicy::Likely,
+                              ScopeKind::NativeLdsNoSynchronization, {}, {}, {}, quota)
+                    .failed());
+    EXPECT_EQ(error_.message, "address groups per site must be a power of two up to the wave size");
+  }
+  const std::span<const uint8_t> probes = lds_probe_image(target.id, 32);
+  const AmdGpuCodeObject catalog(probes.data(), probes.size());
+  const std::optional<ResolvedProbeSymbol> access =
+      resolve_probe_symbol(catalog, "rj_consan_access");
+  ASSERT_TRUE(access);
+  const std::span<const uint8_t> access_body =
+      probes.subspan(access->body_file_offset, access->body_size);
+  for (uint32_t quota : {1u, 2u, 4u, 8u, 16u, 32u}) {
+    const FailureOr<PreparedImageArtifact> artifact =
+        prepare_image(original_, target, entries, error_, FlatPolicy::Likely,
+                      ScopeKind::NativeLdsNoSynchronization, {}, {}, {}, quota);
+    ASSERT_TRUE(artifact.succeeded()) << error_.message;
+    // Every quota must embed the same compiled access function.
+    const AmdGpuCodeObject prepared(artifact.value().image.data(), artifact.value().image.size());
+    ASSERT_EQ(prepared.text_sections().size(), 1u);
+    const Section &text = *prepared.text_sections().front();
+    const std::span<const uint8_t> code =
+        std::span(artifact.value().image).subspan(text.sectionOffset(), text.size());
+    EXPECT_FALSE(std::ranges::search(code, access_body).empty());
+    const ImageFacts &facts = artifact.value().facts;
+    EXPECT_EQ(facts == baseline.value().facts, quota == 4);
+    EXPECT_EQ(facts.selection_profile == baseline.value().facts.selection_profile, quota == 4);
+    EXPECT_EQ(artifact.value().image == baseline.value().image, quota == 4);
+    const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(facts);
+    ASSERT_TRUE(encoded.succeeded());
+    const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value());
+    ASSERT_TRUE(decoded.succeeded());
+    EXPECT_EQ(decoded.value(), facts);
+    for (size_t index = 0; index < entries.size(); ++index) {
+      const Manifest &manifest = *facts.entries[index].selected;
+      EXPECT_EQ(manifest.address_groups_per_site, quota);
+      ASSERT_EQ(manifest.sites.size(), 2u);
+      EXPECT_EQ(manifest.sites[1].first_slot, quota);
+    }
+    EXPECT_FALSE(facts.entries.back().selected);
+    ImageFacts stale = facts;
+    stale.selection_profile = baseline.value().facts.selection_profile;
+    EXPECT_EQ(validate_image_facts(stale).succeeded(), quota == 4);
+    EXPECT_EQ(match_image_facts(facts, original_, baseline.value().image,
+                                baseline.value().facts.selection_profile)
+                  .succeeded(),
+              quota == 4);
+  }
 }
 
 TEST_F(ConSanPrepareImage, SelectedCodeCanBranchPastNativeEntries) {
@@ -1798,6 +1868,20 @@ TEST_F(ConSanPrepare, EntryNamesMustBeUsableByTheShippedJsonAnalyzer) {
       EXPECT_EQ(error_.message, "entry name is not valid UTF-8 for JSON output");
     }
   }
+}
+
+TEST_F(ConSanPrepare, CanonicalReloweringRejectsAnotherQuotaAfterSlotsAreAdjusted) {
+  FailureOr<PreparedArtifact> artifact =
+      prepare(original_, *target_profile("gfx1100"), "lds_producer_consumer", error_,
+              FlatPolicy::Strict, {}, {}, {}, 8);
+  ASSERT_TRUE(artifact.succeeded()) << error_.message;
+  Manifest &manifest = artifact.value().manifest;
+  manifest.address_groups_per_site = 4;
+  for (SiteFacts &site : manifest.sites)
+    site.first_slot = 4 * site.id;
+  ASSERT_TRUE(validate_manifest(manifest).succeeded());
+  EXPECT_TRUE(validate_prepared(original_, artifact.value(), error_).failed());
+  EXPECT_NE(error_.message.find("canonical preservation plan"), std::string::npos);
 }
 
 TEST_F(ConSanPrepare, ModifiedPreparedIsaAndMappingsFailAfterRecomputingTheirImageDigest) {
