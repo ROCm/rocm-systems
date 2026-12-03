@@ -10,6 +10,8 @@
 #include <gtest/gtest.h>
 
 #include <cstdlib>
+#include <cstring>
+#include <vector>
 
 #include "fakes/ibvwrap_fakes.h"
 #include "transport/net_ib_multiseg/seg_wr_mseg.h"
@@ -431,6 +433,85 @@ TEST_F(NetIbMsegP2pMicrotest, LayoutCacheFree_DeregistersEachReadLayoutAndClears
   EXPECT_EQ(e.mr, nullptr);
   EXPECT_EQ(e.addr, 0u);
   EXPECT_EQ(e.state, RCCL_IB_LAYOUT_EMPTY);
+}
+
+// A referenced layout fills an empty entry: a failed MR leaves it empty with no buffer to read into, the retry
+// allocates and reads, and a later read on another device re-registers the buffer in that device's PD.
+TEST_F(NetIbMsegP2pMicrotest, LayoutsReady_RefillRetriesAFailedMrAndReRegistersOnADeviceChange) {
+  struct Pick {
+    IbVerbsScene verbs;
+    ibv_pd pds[2]{};
+    int dev = 0;
+  } pick;
+  rcclIbLayoutCache cache{};
+  IbMsegSegLayout side{};
+  side.byRef = 1;
+  side.ref.addr = 0x9000;
+  side.ref.gen = 1;
+  side.ref.nSegments = RCCL_IB_CTS_INLINE_SEGS + 1;
+  side.ref.ndevs = 2;
+  side.ref.rkeys[0] = 0x31;
+  side.ref.rkeys[1] = 0x32;
+  const volatile IbMsegSegLayout* sides[] = {&side};
+  rcclIbLayoutReadQpFn pickQp = [](void* arg, struct rcclIbLayoutReadQp* q) {
+    auto* p = static_cast<Pick*>(arg);
+    q->qp = &p->verbs.qps[p->dev];
+    q->pd = &p->pds[p->dev];
+    q->devIndex = p->dev;
+    q->remDevIdx = p->dev;
+    return ncclSuccess;
+  };
+  ibv_mr mrs[2]{};
+  mrs[0].lkey = 0x40;
+  mrs[1].lkey = 0x41;
+  std::vector<ibv_pd*> regPds;
+  ScopedHook reg(g_ibvRegMr, [&](ibv_mr** ret, ibv_pd* pd, void*, size_t, int) {
+    if (regPds.empty()) {
+      regPds.push_back(pd);
+      return ncclSystemError;
+    }
+    *ret = &mrs[regPds.size() - 1];
+    regPds.push_back(pd);
+    return ncclSuccess;
+  });
+  ScopedHook dereg(g_ibvDeregMr, [](ibv_mr*) { return ncclSuccess; });
+  rcclIbLayoutCacheEntry& e = cache.e[0];
+  bool ready = true;
+
+  EXPECT_EQ(rcclIbLayoutsReady(&cache, sides, 1, pickQp, &pick, &ready), ncclSystemError);
+  EXPECT_EQ(e.state, RCCL_IB_LAYOUT_EMPTY);
+  EXPECT_EQ(e.mr, nullptr);
+  EXPECT_EQ(e.cap, 0u);
+  EXPECT_TRUE(pick.verbs.sends.empty());
+
+  ASSERT_EQ(rcclIbLayoutsReady(&cache, sides, 1, pickQp, &pick, &ready), ncclSuccess);
+  EXPECT_FALSE(ready);
+  EXPECT_EQ(e.state, RCCL_IB_LAYOUT_READING);
+  EXPECT_EQ(e.dev, 0);
+  EXPECT_EQ(e.mr, &mrs[0]);
+  ASSERT_EQ(pick.verbs.sends.size(), 1u);
+  EXPECT_EQ(pick.verbs.sends[0].chain[0].wr.opcode, IBV_WR_RDMA_READ);
+  EXPECT_EQ(pick.verbs.sends[0].chain[0].wr.wr.rdma.rkey, 0x31u);
+
+  // A zeroed blob is invalid, so the completion rejects it and frees the entry but keeps its buffer.
+  std::memset(e.buf, 0, e.cap);
+  EXPECT_EQ(rcclIbLayoutReadDone(&cache, 0), ncclInternalError);
+  ASSERT_EQ(e.state, RCCL_IB_LAYOUT_EMPTY);
+  const size_t cap = e.cap;
+  pick.dev = 1;
+
+  ASSERT_EQ(rcclIbLayoutsReady(&cache, sides, 1, pickQp, &pick, &ready), ncclSuccess);
+  EXPECT_EQ(dereg.calls, 1);
+  EXPECT_EQ(e.dev, 1);
+  EXPECT_EQ(e.mr, &mrs[1]);
+  EXPECT_EQ(e.cap, cap);
+  ASSERT_EQ(regPds.size(), 3u);
+  EXPECT_EQ(regPds[1], &pick.pds[0]);
+  EXPECT_EQ(regPds[2], &pick.pds[1]);
+  ASSERT_EQ(pick.verbs.sends.size(), 2u);
+  EXPECT_EQ(pick.verbs.sends[1].chain[0].wr.wr.rdma.rkey, 0x32u);
+
+  EXPECT_EQ(rcclIbLayoutCacheFree(&cache), ncclSuccess);
 }
 
 // The comm accumulates the counters the segmented builder adds, and the stats getter returns them.

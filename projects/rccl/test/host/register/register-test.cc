@@ -371,6 +371,23 @@ TEST_F(RegisterSysmemMicrotest, LegacyIpcQueryFails_ReturnsCudaErrorWithoutCachi
   EXPECT_EQ(Population(), 0);
 }
 
+// Host VMM can report base 0, so the legacy-IPC query must use the buffer address, not address 0.
+TEST_F(RegisterSysmemMicrotest, ZeroBase_QueriesLegacyIpcAtTheBuffer) {
+  g_hipMemGetAddressRange = [](hipDeviceptr_t* base, size_t* size, hipDeviceptr_t) {
+    *base = 0;
+    *size = kPage;
+    return hipSuccess;
+  };
+  auto deviceMemory = ForceLegacyIpcCapable();
+  g_hipPointerGetAttribute = [deviceMemory](void* data, hipPointer_attribute attr, hipDeviceptr_t ptr) {
+    if (attr == HIP_POINTER_ATTRIBUTE_IS_LEGACY_HIP_IPC_CAPABLE && ptr == 0) return hipErrorInvalidValue;
+    return deviceMemory(data, attr, ptr);
+  };
+  void* handle = nullptr;
+  EXPECT_EQ(ncclRegister(comm_.get(), Ptr(0x10000), kPage, false, &handle), ncclSuccess);
+  EXPECT_EQ(Population(), 1);
+}
+
 class RegisterSegmentWalkMicrotest : public RegisterSysmemMicrotest {
  protected:
   hipMemLocationType segmentLocation_ = hipMemLocationTypeDevice;
