@@ -267,7 +267,7 @@ NCCL_PARAM(SymGinKernelsEnable, "SYM_GIN_KERNELS_ENABLE", 1)
 NCCL_PARAM(SymkLLScratchSize, "SYMK_LL_SCRATCH_SIZE", 256 << 10)
 NCCL_PARAM(SymRsGinChunkSize, "SYM_RS_GIN_CHUNK_SIZE", -1)
 NCCL_PARAM(SymGinBuffMaxSize, "SYM_GINBUFF_MAX_SIZE", 0)
-// Pipelining in the hierarchical kernels. -1 = tuned, 0 or 1 = forced.
+// Pipelining in the hierarchical AllReduce. -1 = tuned, 0 or 1 = forced.
 NCCL_PARAM(SymHierPipeline, "SYM_HIER_PIPELINE", -1)
 // Blocks and chunk bytes of the hierarchical kernels. 0 = tuned.
 NCCL_PARAM(SymHierCtas, "SYM_HIER_CTAS", 0)
@@ -550,7 +550,7 @@ bool ncclSymkHierLaunchTuning(struct ncclComm* comm, enum ncclSymkKernelId kerne
     if (!ncclSymkHierAvailable(comm)) return false;
     bool big = nBytes > (size_t(64) << 20);
     tuning->blocks = big ? 88 : 64;
-    tuning->threads = big ? 512 : 256;
+    tuning->threads = big ? ncclSymkHierArMaxThreads : ncclSymkMaxThreads;
     tuning->pipeline = big;
     size_t chunkBytes = big ? 32 << 10 : 128 << 10;
     tuning->chunkBytes = ncclSymkHierFitChunk(comm, chunkOverride > 0 ? chunkOverride : chunkBytes);

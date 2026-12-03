@@ -6450,27 +6450,41 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_RegisteredRerouteLeavesOtherCallsUnc
       });
 }
 
-// Multi-host comms (topo->nHosts > 1) take symk from symMinR2MultiNode where the table sets it.
-TEST(WrapMicrotestIsolated, SelectAllReduce_MultiHostSymkMinimum) {
+// The hierarchical AllReduce window applies only where the hierarchical kernel runs.
+TEST(WrapMicrotestIsolated, SelectAllReduce_HierWindowOnlyWhereHierRuns) {
   RUN_ISOLATED_TEST(
-      "Wrap_SelectAllReduce_MultiHostSymkMinimum",
+      "Wrap_SelectAllReduce_HierWindowOnlyWhereHierRuns",
       []() {
         const int symk = (int)rcclAddonAlgos_t::RCCL_SYMMETRIC;
         RegisteredAr ar(8);
-        ar.table_.symMaxR2[ncclFuncAllReduce] = kThreshUnlimited;
-        ar.table_.symMaxR2Graph[ncclFuncAllReduce] = kThreshUnlimited;
-        ar.table_.symMinR2MultiNode[ncclFuncAllReduce] = 2 * kMiB;
-        EXPECT_NE(symk, ar.Select(4 * kMiB, /*capturing=*/false).algo) << "single host";
-        ar.comm_->topo->nHosts = 2;
-        EXPECT_NE(symk, ar.Select(2 * kMiB - 64, /*capturing=*/false).algo) << "multi-host";
-        EXPECT_EQ(symk, ar.Select(2 * kMiB, /*capturing=*/false).algo) << "multi-host";
-        EXPECT_EQ(symk, ar.Select(2 * kMiB, /*capturing=*/true).algo) << "multi-host, under capture";
+        ar.table_.arHierSymMinR2 = 8 * kMiB;
+        ar.table_.arHierSymMinR2MultiNode = 2 * kMiB;
+        ar.table_.arHierSymMaxR2 = kThreshUnlimited;
+        auto picksSymk = [&ar](size_t bytes, bool capturing = false, ncclDataType_t dtype = ncclFloat32) {
+          return ar.Select(bytes, capturing, /*query=*/true, ncclSum, dtype).algo == symk;
+        };
+        EXPECT_FALSE(picksSymk(64 * kMiB)) << "no hierarchical kernel: symMaxR2 withdraws symk";
 
-        ar.table_.symMinR2MultiNode[ncclFuncAllReduce] = 0;
-        EXPECT_NE(symk, ar.Select(4 * kMiB, /*capturing=*/false).algo) << "unset keeps symMinR2";
-        ar.table_.symMinR2MultiNode[ncclFuncAllReduce] = 2 * kMiB;
+        ScopedHook hier(g_symkHierGroups, [](struct ncclComm*) { return 4; });
+        EXPECT_FALSE(picksSymk(8 * kMiB - 64)) << "below the single-host floor";
+        EXPECT_TRUE(picksSymk(8 * kMiB));
+        EXPECT_TRUE(picksSymk(1024 * kMiB));
+        EXPECT_TRUE(picksSymk(1024 * kMiB, /*capturing=*/true)) << "under capture";
+        EXPECT_TRUE(picksSymk(64 * kMiB, false, ncclBfloat16));
+        EXPECT_FALSE(picksSymk(64 * kMiB, false, ncclFloat16)) << "a type the hierarchical kernel lacks";
+
+        ar.comm_->topo->nHosts = 2;
+        EXPECT_FALSE(picksSymk(2 * kMiB - 64)) << "below the multi-host floor";
+        EXPECT_TRUE(picksSymk(2 * kMiB)) << "multi-host";
+        EXPECT_TRUE(picksSymk(2 * kMiB, /*capturing=*/true)) << "multi-host, under capture";
+        ar.table_.arHierSymMinR2MultiNode = 0;
+        EXPECT_FALSE(picksSymk(4 * kMiB)) << "unset keeps arHierSymMinR2";
+        ar.table_.arHierSymMinR2MultiNode = 2 * kMiB;
+
         g_loadParam = ForceParam("RCCL_SYM_K_MIN_BYTES", 16 * kMiB);
-        EXPECT_NE(symk, ar.Select(8 * kMiB, /*capturing=*/false).algo) << "RCCL_SYM_K_MIN_BYTES wins";
+        EXPECT_FALSE(picksSymk(8 * kMiB)) << "RCCL_SYM_K_MIN_BYTES wins";
+        g_loadParam = ForceParam("RCCL_SYM_K_MAX_BYTES", 32 * kMiB);
+        EXPECT_FALSE(picksSymk(64 * kMiB)) << "RCCL_SYM_K_MAX_BYTES wins";
       });
 }
 

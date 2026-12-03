@@ -1109,16 +1109,10 @@ inline size_t rcclSymMaxR2CapTab(const rcclArchThresholds* table, ncclFunc_t fun
 
 // R2 symmetric-kernel lower-bound per collective.  Below this size DDA is
 // faster than symk; symk is suppressed so DDA can win.  0 = no suppression.
-// multiNode selects symMinR2MultiNode where the table sets it. Pass comm->topo->nHosts > 1: under MNNVL a
-// multi-host comm is one LSA clique and comm->nNodes stays 1.
-inline size_t rcclSymMinR2CapTab(const rcclArchThresholds* table, ncclFunc_t func, bool multiNode = false) {
+inline size_t rcclSymMinR2CapTab(const rcclArchThresholds* table, ncclFunc_t func) {
   const int64_t param = rcclParamSymKMinBytes();
   if (param >= 0) return (size_t)param;
   if (table == nullptr) return 0;
-  if (multiNode) {
-    const size_t multiNodeMin = funcThresholdFromTable(table->symMinR2MultiNode, func);
-    if (multiNodeMin != 0) return multiNodeMin;
-  }
   return funcThresholdFromTable(table->symMinR2, func);
 }
 
@@ -1134,6 +1128,25 @@ inline size_t rcclAgSymMaxR2Cap(struct ncclComm* comm, const rcclArchThresholds*
 inline size_t rcclAgSymMinR2Cap(struct ncclComm* comm, const rcclArchThresholds* table) {
   if (rcclParamSymKMinBytes() < 0 && rcclAgHierSymWindow(comm, table)) return table->agHierSymMinR2;
   return rcclSymMinR2CapTab(table, ncclFuncAllGather);
+}
+
+// The same for the hierarchical AllReduce, which is built for fp32 and bf16 only.
+inline bool rcclArHierSymWindow(struct ncclComm* comm, const rcclArchThresholds* table, ncclDataType_t datatype) {
+  return table != nullptr && table->arHierSymMinR2 != 0 && ncclSymkHierGroups(comm) > 0 &&
+         (datatype == ncclFloat32 || datatype == ncclBfloat16);
+}
+inline size_t rcclArSymMaxR2Cap(struct ncclComm* comm, const rcclArchThresholds* table, ncclDataType_t datatype,
+                                bool graphMode) {
+  if (rcclParamSymKMaxBytes() < 0 && rcclArHierSymWindow(comm, table, datatype)) return table->arHierSymMaxR2;
+  return rcclSymMaxR2CapTab(table, ncclFuncAllReduce, graphMode);
+}
+// topo->nHosts, not nNodes: under MNNVL a multi-host comm has nNodes == 1.
+inline size_t rcclArSymMinR2Cap(struct ncclComm* comm, const rcclArchThresholds* table, ncclDataType_t datatype) {
+  if (rcclParamSymKMinBytes() < 0 && rcclArHierSymWindow(comm, table, datatype)) {
+    if (comm->topo->nHosts > 1 && table->arHierSymMinR2MultiNode != 0) return table->arHierSymMinR2MultiNode;
+    return table->arHierSymMinR2;
+  }
+  return rcclSymMinR2CapTab(table, ncclFuncAllReduce);
 }
 
 // True when totalBytes is in the TDM window. RCCL_SYM_K_MIN_BYTES / RCCL_SYM_K_MAX_BYTES narrow it.
@@ -2101,8 +2114,8 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
     // recvRegistered is not needed here: isSymmetricKernelRequestedWin requires
     // both windows to carry NCCL_WIN_COLL_SYMMETRIC, so symkRequested=true already
     // implies recv is registered; when symkRequested=false suppression is moot.
-    const size_t symMaxR2 = rcclSymMaxR2CapTab(archTable, ncclFuncAllReduce, ceCapturing);
-    const size_t symMinR2 = rcclSymMinR2CapTab(archTable, ncclFuncAllReduce, comm->topo->nHosts > 1);
+    const size_t symMaxR2 = rcclArSymMaxR2Cap(comm, archTable, datatype, ceCapturing);
+    const size_t symMinR2 = rcclArSymMinR2Cap(comm, archTable, datatype);
     const bool symSuppressedByMax = msgBytes > symMaxR2;
     const bool symSuppressedByMin = symMinR2 > 0 && msgBytes < symMinR2;
     const bool symkRequested =

@@ -132,7 +132,7 @@ static bool rcclSymkAllReduceYieldsInPartitionMode(struct ncclTuningInput_t* con
   constexpr int hier = ncclSymkKernelId_AllReduce_HierLsaLDST;
   struct ncclComm* comm = inputs->comm;
   if (inputs->func != ncclFuncAllReduce || !ncclSymkIsGfx1250(comm) || !comm->hasMloPart ||
-      comm->tuningContext.forced[inputs->func]) {
+      comm->tuningContext.forced[inputs->func] || inputs->winRegType != ncclSymSendRegRecvReg) {
     return false;
   }
   return (valid_kmask >> hier & 1) && inputs->tuningMask.test(NCCL_TUNING_SYM_KERNEL_ID_OFFSET + hier) &&

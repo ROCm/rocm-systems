@@ -90,8 +90,6 @@ struct rcclArchThresholds {
   // can win in that sub-range while symk still wins above it.
   // 0 means no suppression (symk may win at any size for that collective).
   size_t symMinR2[RCCL_DDA_FUNC_COUNT];
-  // symMinR2 on multi-node comms. 0 = same as symMinR2.
-  size_t symMinR2MultiNode[RCCL_DDA_FUNC_COUNT];
   // AllGather only. R2 sizes, total bytes, where symk runs if the cost model picks a TDM kernel,
   // whatever symMinR2 / symMaxR2 say. symTdmMaxR2Graph applies under graph capture. 0 = no window, and no
   // cross-tray AllGather rules.
@@ -104,6 +102,10 @@ struct rcclArchThresholds {
   // these replace symMinR2 / symMaxR2 / symMaxR2Graph for AllGather. 0 = no hierarchical window.
   size_t agHierSymMinR2;
   size_t agHierSymMaxR2;
+  // The same for the hierarchical AllReduce. MultiNode applies when nHosts > 1; 0 = same as arHierSymMinR2.
+  size_t arHierSymMinR2;
+  size_t arHierSymMinR2MultiNode;
+  size_t arHierSymMaxR2;
 
   // Rank-scaled tier caps, bytes per rank. On a comm of at least
   // rankScaledMinRanks ranks, a non-zero entry replaces the matching

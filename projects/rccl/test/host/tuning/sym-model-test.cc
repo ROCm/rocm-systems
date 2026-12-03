@@ -558,6 +558,15 @@ TEST_F(SymModelTdmTest, Gfx1250PartitionMode_AllReduceYieldsOnlyWhereHierRuns) {
                        ~rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET + ncclSymkKernelId_AllReduce_HierLsaLDST);
   EXPECT_TRUE(Evaluate(notHier, vec).valid) << "selection without the hierarchical kernel";
 
+  constexpr ncclSymkKernelId ll = ncclSymkKernelId_AllReduce_AGxLL_R;
+  ncclTuningInput_t small = Input(ncclFuncAllReduce, size_t(64) << 10);
+  EXPECT_FALSE(Evaluate(small, ll).valid) << "both registered";
+  for (ncclSymRegType_t reg : {ncclSymSendRegRecvNonreg, ncclSymSendNonregRecvReg}) {
+    small.winRegType = reg;
+    EXPECT_FALSE(Evaluate(small, ncclSymkKernelId_AllReduce_HierLsaLDST).valid) << "winRegType " << reg;
+    EXPECT_TRUE(Evaluate(small, ll).valid) << "winRegType " << reg;
+  }
+
   comm_->symkState.kcomm.hierScaleInSize = 4;
   EXPECT_TRUE(Evaluate(in, vec).valid) << "one package";
 }

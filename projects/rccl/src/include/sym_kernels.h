@@ -257,11 +257,11 @@ constexpr int ncclSymkAgHierBlocksForSize(int nRanks, size_t nBytes) {
 // Max blocks for the hierarchical TDM AllGather kernel.
 constexpr int ncclSymkAgHierTmaMaxBlocks = 48;
 
-// Max blocks for the hierarchical LSA ReduceScatter kernel.
+// Max blocks for the hierarchical LSA ReduceScatter and AllReduce kernels.
 constexpr int ncclSymkHierMaxBlocks = 96;
 
-// Widest block the hierarchical kernels are compiled for.
-constexpr int ncclSymkHierMaxThreads = 1024;
+// Widest hierarchical AllReduce launch; also its __launch_bounds__.
+constexpr int ncclSymkHierArMaxThreads = 512;
 
 // How the hierarchical LSA AllGather kernel splits nBlocks over nGroups packages. Group 0 copies with
 // whole blocks where a pushing group forwards with half of each, so it gets about half as many blocks

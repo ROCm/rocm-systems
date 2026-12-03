@@ -629,6 +629,14 @@ TEST_F(SymKernelMicrotest, HierLaunch_BlocksAndChunkSize) {
   EXPECT_EQ(rsTuning(ncclSymkHierChunkSwitchBlockBytes, 1).chunkBytes, ncclSymkHierMaxChunkBytes);
   comm_->symkState.kcomm.hierChunkSize = 16 << 10;  // slots shrunk to fit many packages
   EXPECT_EQ(rsTuning(0, 1).chunkBytes, 16u << 10);
+
+  comm_->symkState.kcomm.hierChunkSize = ncclSymkHierMaxChunkBytes;
+  g_loadParam = ParamOverride({{"SYM_HIER_CHUNK_BYTES", (32 << 10) + 100}});
+  EXPECT_EQ(rsTuning(ncclSymkHierChunkSwitchBlockBytes, 1).chunkBytes, 32u << 10);
+  g_loadParam = ParamOverride({{"SYM_HIER_CHUNK_BYTES", 100}});
+  EXPECT_EQ(rsTuning(0, 1).chunkBytes, ncclSymkHierSlotsAlign);
+  g_loadParam = ParamOverride({{"SYM_HIER_CHUNK_BYTES", int64_t(1) << 30}});
+  EXPECT_EQ(rsTuning(0, 1).chunkBytes, ncclSymkHierMaxChunkBytes);
 }
 
 // Every setting switches above 64 MiB. The chunk, overridden or not, never exceeds what the slots were sized for.
