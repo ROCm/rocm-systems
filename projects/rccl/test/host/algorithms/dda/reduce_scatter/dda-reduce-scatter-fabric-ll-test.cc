@@ -370,6 +370,13 @@ TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_IpcWideWindowSetsTheGrid) {
     EXPECT_EQ(seenTotal, shard * 8) << "shard " << shard;
     EXPECT_EQ(ncclReduceScatterDdaFabricLLBlocks(mock_.get(), shard / 4, ncclFloat32), blocks) << "shard " << shard;
   }
+  // Past the window (an env-raised RCCL_DDA_IPC_LL_THRESHOLD keeps RS on LL) the grid drops back to the IPC Simple one.
+  const size_t pastShard = (64u << 10) + 16;
+  const unsigned ipcGrid = nccl_dda_detail::ddaIpcSimpleGeom(pastShard, 1).first.x;
+  EXPECT_LT(ipcGrid, 16u);
+  EXPECT_EQ(RunOne(pastShard / 4).grid.x, ipcGrid);
+  EXPECT_EQ(seenTotal, pastShard * 8);
+  EXPECT_EQ(ncclReduceScatterDdaFabricLLBlocks(mock_.get(), pastShard / 4, ncclFloat32), ipcGrid);
   comm().ddaLLEpochLen = 10;
   EXPECT_EQ(RunOne((64u << 10) / 4).grid.x, 10u);
 }

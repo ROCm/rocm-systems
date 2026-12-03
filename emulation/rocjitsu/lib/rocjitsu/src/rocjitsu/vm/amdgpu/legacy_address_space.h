@@ -812,32 +812,24 @@ public:
   /// faults on its first store, and a refused read leaves its destination intact.
   bool try_copy_contiguous(uint64_t addr, void *bytes, size_t size, uint32_t vmid,
                            bool into_memory) const {
-    constexpr size_t kMaxBytes = 256;
-    if (size == 0 || size > kMaxBytes || size > PAGE_SIZE - (addr & PAGE_MASK)) {
+    if (size == 0 || size > GpuVmAccess::kMaxContiguousBytes ||
+        size > PAGE_SIZE - (addr & PAGE_MASK)) {
       return false;
     }
     return with_page_mapping(addr, vmid, [&](const LegacyPageTableEntry *pte, IdentityPage) {
       if (!pte) {
         return false;
       }
-      const size_t offset = addr & PAGE_MASK;
-      const LegacyHostExtent *extent = host_extent_at(*pte, offset);
-      if (!extent || !extent->host_ptr ||
-          size > extent->host_backed_bytes - (offset - extent->gpu_page_offset)) {
-        return false;
-      }
-      uint8_t *host = extent->host_ptr + (offset - extent->gpu_page_offset);
-      const auto first = reinterpret_cast<uintptr_t>(host);
-      if (size > PAGE_SIZE - (first & PAGE_MASK)) {
-        return false;
-      }
       const auto mapping_lease = rocjitsu::host_mapping_lock().lock_shared();
-      if (addressable_prefix(host, size) != size) {
+      const LegacyHostExtent *extent = contiguous_extent(*pte, addr, size);
+      if (!extent) {
         return false;
       }
-      std::array<uint8_t, kMaxBytes> staging;
+      uint8_t *host = extent->host_ptr + ((addr & PAGE_MASK) - extent->gpu_page_offset);
+      std::array<uint8_t, GpuVmAccess::kMaxContiguousBytes> staging;
 #if defined(RJ_GPU_MEMORY_WITH_TSAN)
-      void *host_page = reinterpret_cast<void *>(first & ~static_cast<uintptr_t>(PAGE_MASK));
+      void *host_page = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(host) &
+                                                 ~static_cast<uintptr_t>(PAGE_MASK));
       __tsan_acquire(host_page);
 #endif
       const bool copied = extent->owner == LegacyHostExtentOwner::DriverSealedRam
@@ -853,6 +845,15 @@ public:
       return copied;
     });
   }
+
+  // Keep the page table and backing mappings live across the bounded row run.
+  // Only complete in-page rows are published. A declined row goes back through
+  // ordinary translation, including scalar fault reporting and deferred access.
+  size_t try_read_rows(uint64_t address, uint64_t stride, size_t row_bytes,
+                       std::span<std::byte> dst, uint32_t vmid,
+                       const std::shared_ptr<util::DistributedSharedMutex> &expected,
+                       const VmLocalGrantView &grant) const;
+
   /// Ordered private stores with one live admission and no effects on refusal.
   /// The binding must retain expected beyond its enclosing VM-state lock.
   bool
@@ -1343,7 +1344,13 @@ public:
     }
     // Same split the control paths already make: a fault is permanent and must
     // halt the queue, while an address that simply is not mapped yet is what a
-    // wait exists to wait for.
+    // wait exists to wait for. Under passthrough, the null page and addresses
+    // outside user space cannot become mapped by waiting.
+    if (!faults.observed() && passthrough_for_vmid(vmid) &&
+        (addr < PAGE_SIZE || addr >= kUserSpaceLimit || size > kUserSpaceLimit - addr)) {
+      note_rejected_identity_access(addr, vmid);
+      return CopyOutcome::Faulted;
+    }
     return faults.observed() ? CopyOutcome::Faulted : CopyOutcome::Unavailable;
   }
 
@@ -2053,45 +2060,52 @@ private:
     return copy_backing_bulk<Guarded>(address, host, local, size, into_memory);
   }
 
+  // Lock owners outlive a recovered host fault on the guarded copy path.
+  void copy_backing_transactions(uint64_t address, uint8_t *host, void *local, size_t size,
+                                 bool into_memory, std::unique_lock<BackingStripeLock> &first_lock,
+                                 std::unique_lock<BackingStripeLock> &last_lock) const {
+    // The caller's mapping lease keeps each identity range valid throughout
+    // the copy. Apply its mask at each address so the fallback wraps at
+    // host-page boundaries.
+    const auto &mapping = rocjitsu::host_mapping_lock();
+    const bool observed = mapping.mapping_changes_observed();
+    const auto generation = mapping.generation();
+    BackingKeyRange range{.end = observed ? 0 : UINTPTR_MAX, .mask = PAGE_MASK};
+    const auto backing_key = [&](uintptr_t target) {
+      if (target >= range.end && observed) {
+        range = observed_backing_key_range(target, generation);
+      }
+      return (target & range.mask) + range.delta;
+    };
+
+    size_t copied = 0;
+    while (copied < size) {
+      const size_t chunk = transactions_.chunk_size(address + copied, size - copied);
+      auto *target = host + copied;
+      auto *value = static_cast<uint8_t *>(local) + copied;
+      const auto [first, last] = backing_copy_stripes(target, chunk, backing_key);
+      first_lock = std::unique_lock(backing_atomic_mutex_at(first));
+      if (last != first) {
+        last_lock = std::unique_lock(backing_atomic_mutex_at(last));
+      }
+      if (into_memory) {
+        std::memcpy(target, value, chunk);
+      } else {
+        std::memcpy(value, target, chunk);
+      }
+      last_lock = {};
+      first_lock.unlock();
+      copied += chunk;
+    }
+  }
+
   template <bool Guarded>
   RJ_NOINLINE bool copy_backing_bulk(uint64_t address, uint8_t *host, void *local, size_t size,
                                      bool into_memory) const {
     std::unique_lock<BackingStripeLock> first_lock;
     std::unique_lock<BackingStripeLock> last_lock;
     const auto copy = [&] {
-      // The caller's mapping lease keeps each identity range valid throughout
-      // the copy. Apply its mask at each address so the fallback wraps at
-      // host-page boundaries.
-      const auto &mapping = rocjitsu::host_mapping_lock();
-      const bool observed = mapping.mapping_changes_observed();
-      const auto generation = mapping.generation();
-      BackingKeyRange range{.end = observed ? 0 : UINTPTR_MAX, .mask = PAGE_MASK};
-      const auto backing_key = [&](uintptr_t target) {
-        if (target >= range.end && observed) {
-          range = observed_backing_key_range(target, generation);
-        }
-        return (target & range.mask) + range.delta;
-      };
-
-      size_t copied = 0;
-      while (copied < size) {
-        const size_t chunk = transactions_.chunk_size(address + copied, size - copied);
-        auto *target = host + copied;
-        auto *value = static_cast<uint8_t *>(local) + copied;
-        const auto [first, last] = backing_copy_stripes(target, chunk, backing_key);
-        first_lock = std::unique_lock(backing_atomic_mutex_at(first));
-        if (last != first) {
-          last_lock = std::unique_lock(backing_atomic_mutex_at(last));
-        }
-        if (into_memory) {
-          std::memcpy(target, value, chunk);
-        } else {
-          std::memcpy(value, target, chunk);
-        }
-        last_lock = {};
-        first_lock.unlock();
-        copied += chunk;
-      }
+      copy_backing_transactions(address, host, local, size, into_memory, first_lock, last_lock);
     };
     if constexpr (Guarded) {
       return rocjitsu::with_host_access_guard(copy);
@@ -2411,13 +2425,14 @@ private:
     }
 
     auto apply_identity = [&](bool passthrough) -> CopyOutcome {
-      if (!passthrough || addr >= kUserSpaceLimit || size > kUserSpaceLimit - addr) {
+      if (!passthrough) {
         return CopyOutcome::Unavailable;
+      }
+      if (addr == 0 || addr >= kUserSpaceLimit || size > kUserSpaceLimit - addr) {
+        note_rejected_identity_access(addr, vmid);
+        return CopyOutcome::Faulted;
       }
       auto *target = reinterpret_cast<uint8_t *>(addr);
-      if (target == nullptr) {
-        return CopyOutcome::Unavailable;
-      }
 
       auto mapping_lock = rocjitsu::host_mapping_lock().lock_shared();
       if (addressable_prefix(target, size) != size) {
@@ -2821,6 +2836,83 @@ private:
   static PageWritability host_page_writability(const uint8_t *page, uintptr_t *vma_end = nullptr);
 
   inline static std::atomic<bool> proc_maps_open_failure_for_test_{false};
+
+  // The extent whose host storage backs the whole in-page GPU span within one
+  // host page, or nullptr.
+  static const LegacyHostExtent *contiguous_extent(const LegacyPageTableEntry &pte, uint64_t addr,
+                                                   size_t size) {
+    const size_t offset = addr & PAGE_MASK;
+    const LegacyHostExtent *extent = host_extent_at(pte, offset);
+    if (!extent || !extent->host_ptr ||
+        size > extent->host_backed_bytes - (offset - extent->gpu_page_offset)) {
+      return nullptr;
+    }
+    const uint8_t *host = extent->host_ptr + (offset - extent->gpu_page_offset);
+    if (size > PAGE_SIZE - (reinterpret_cast<uintptr_t>(host) & PAGE_MASK) ||
+        addressable_prefix(host, size) != size) {
+      return nullptr;
+    }
+    return extent;
+  }
+
+  // Read one resolved driver-sealed row under its transactions' backing locks.
+  void copy_sealed_row(uint64_t address, uint8_t *host, void *local, size_t size) const {
+#if defined(RJ_GPU_MEMORY_WITH_TSAN)
+    void *host_page = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(host) &
+                                               ~static_cast<uintptr_t>(PAGE_MASK));
+    __tsan_acquire(host_page);
+#endif
+    std::unique_lock<BackingStripeLock> first_lock;
+    std::unique_lock<BackingStripeLock> last_lock;
+    copy_backing_transactions(address, host, local, size, false, first_lock, last_lock);
+#if defined(RJ_GPU_MEMORY_WITH_TSAN)
+    __tsan_release(host_page);
+#endif
+  }
+
+  // A single fault guard covers a run of application-owned rows. Keep the
+  // lock owners and the completed prefix outside the guard so a fault releases
+  // the current stripes and leaves the incomplete row out of the destination.
+  size_t copy_guarded_rows(const VmLocalGrantView &grant, uint64_t address, uint64_t stride,
+                           size_t row_bytes, std::span<uint8_t *const> hosts,
+                           std::span<std::byte> dst) const {
+    volatile size_t completed = 0;
+    std::unique_lock<BackingStripeLock> first_lock;
+    std::unique_lock<BackingStripeLock> last_lock;
+#if defined(RJ_GPU_MEMORY_WITH_TSAN)
+    // The page acquired for the row in flight, kept in memory so that a
+    // recovered fault can still release it.
+    void *volatile acquired_page = nullptr;
+#endif
+    static_cast<void>(rocjitsu::with_host_access_guard([&] {
+      std::array<uint8_t, GpuVmAccess::kMaxContiguousBytes> staging;
+      for (size_t row = 0; row < hosts.size(); ++row) {
+        if (!grant.covers(address + row * stride, row_bytes)) {
+          return;
+        }
+#if defined(RJ_GPU_MEMORY_WITH_TSAN)
+        void *host_page = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(hosts[row]) &
+                                                   ~static_cast<uintptr_t>(PAGE_MASK));
+        acquired_page = host_page;
+        __tsan_acquire(host_page);
+#endif
+        copy_backing_transactions(address + row * stride, hosts[row], staging.data(), row_bytes,
+                                  false, first_lock, last_lock);
+#if defined(RJ_GPU_MEMORY_WITH_TSAN)
+        __tsan_release(host_page);
+        acquired_page = nullptr;
+#endif
+        std::memcpy(dst.data() + row * row_bytes, staging.data(), row_bytes);
+        completed = row + 1;
+      }
+    }));
+#if defined(RJ_GPU_MEMORY_WITH_TSAN)
+    if (void *page = acquired_page) {
+      __tsan_release(page);
+    }
+#endif
+    return completed;
+  }
 
   static size_t addressable_prefix(const uint8_t *ptr, size_t len) {
     if (ptr == nullptr) {
@@ -3557,6 +3649,11 @@ private:
     }
     if (has_page_mapping(addr, vmid)) {
       note_clipped_mapped_access(into_memory ? "write" : "read", addr, size, vmid);
+      note_rejected_identity_access(addr, vmid);
+      return CopyOutcome::Faulted;
+    }
+    if (passthrough_for_vmid(vmid) &&
+        (addr == 0 || addr >= kUserSpaceLimit || size > kUserSpaceLimit - addr)) {
       note_rejected_identity_access(addr, vmid);
       return CopyOutcome::Faulted;
     }

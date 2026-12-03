@@ -4,7 +4,7 @@
  * DenseLL AllReduce two-phase of the single-node IPC DDA path (CollCommon_densell.h), in one kernel. Reduce-scatter
  * phase: every rank pushes shard p of its input to rank p's copies slots, folds its own shard with the peers' copies,
  * then pushes the reduced shard to every peer's reduced slots and writes it out. All-gather phase: it takes the peers'
- * reduced shards. No barrier, no staging copy. The kernel works on dwords, so it takes bytes, not a typed count.
+ * reduced shards. No inter-GPU barrier or staging copy. The kernel works on dwords, so it takes bytes, not a typed count.
  *
  * See LICENSE.txt for license information.
  ************************************************************************/

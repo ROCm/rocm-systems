@@ -34,7 +34,7 @@ using dda::common::kDdaLLMaxBytes;
 using nccl_dda_detail::kDdaLLAgMaxBlocksPerPeer;
 
 // Single source of the launch geometry: grid.x = peer (nRanks), grid.y = the
-// per-peer packet split; 256 threads/block, so 256 pkts/block is one packet per thread.
+// per-peer packet split; 256 threads/block on fabric, 512 on IPC.
 // IPC: kDdaSimpleThreads-wide blocks, rows within the wide window's blocks (nccl_dda_detail::ddaIpcLLPeerRows).
 static inline std::pair<dim3, dim3> ddaAllToAllFabricLLGeom(ncclComm* comm, size_t perChunkBytes) {
   if (nccl_dda_detail::ddaLLOnIpc(comm)) {

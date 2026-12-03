@@ -186,19 +186,6 @@ static bool ddaArLL128StagedWireOk(const ncclComm* comm) {
   return comm->archName != nullptr && IsArchMatch(comm->archName, "gfx1250") && comm->WarpSize == kDdaLL128Warp;
 }
 
-// Calls pick(std::integral_constant<int, N>{}): NRANKS_CT 4/8 unroll the peer loops, 0 is the runtime fallback.
-template <typename Pick>
-static auto ddaArPickRanksCt(int nRanks, Pick pick) {
-  switch (nRanks) {
-  case 4:
-    return pick(std::integral_constant<int, 4>{});
-  case 8:
-    return pick(std::integral_constant<int, 8>{});
-  default:
-    return pick(std::integral_constant<int, 0>{});
-  }
-}
-
 template <typename T>
 static ncclResult_t ncclAllReduceDdaFabricLLTyped(const void* sendbuff, void* recvbuff, size_t count, ncclComm* comm,
                                                   cudaStream_t stream, rcclDdaLaunchCap cap) {
@@ -259,7 +246,7 @@ static ncclResult_t ncclAllReduceDdaFabricLLTyped(const void* sendbuff, void* re
   // In place, the kInPlace instance reads its input through recvbuff (all_reduce_dda_ll.h).
   const bool inPlace = sendbuff == recvbuff;
   // NRANKS_CT 4/8: unrolled reduce loop; 0: runtime fallback (up to kDdaMaxNranks).
-  ddaArPickRanksCt(nRanks, [&](auto n) {
+  nccl_dda_detail::ddaLLPickRanksCt(nRanks, [&](auto n) {
     constexpr int kN = decltype(n)::value;
     if (inPlace) {
       launch(dda::common::ddaAllReduceFlatLL<T, kN, true>);
@@ -324,7 +311,7 @@ static std::pair<dim3, dim3> ddaArLL128Geom(const ncclComm* comm, size_t bytes, 
 
 template <typename T>
 static DdaArLL128Kernel<T> ddaArLL128OneShotKernel(int nRanks) {
-  return ddaArPickRanksCt(nRanks, [](auto n) -> DdaArLL128Kernel<T> {
+  return nccl_dda_detail::ddaLLPickRanksCt(nRanks, [](auto n) -> DdaArLL128Kernel<T> {
     constexpr int kN = decltype(n)::value;
     return &dda::common::ddaAllReduceFlatLL128<T, kN>;
   });
@@ -332,7 +319,7 @@ static DdaArLL128Kernel<T> ddaArLL128OneShotKernel(int nRanks) {
 
 template <typename T>
 static DdaArLL128Kernel<T> ddaArLL128OneShotPeerParKernel(int nRanks) {
-  return ddaArPickRanksCt(nRanks, [](auto n) -> DdaArLL128Kernel<T> {
+  return nccl_dda_detail::ddaLLPickRanksCt(nRanks, [](auto n) -> DdaArLL128Kernel<T> {
     constexpr int kN = decltype(n)::value;
     return &dda::common::ddaAllReduceFlatLL128PeerPar<T, kN>;
   });
@@ -340,7 +327,7 @@ static DdaArLL128Kernel<T> ddaArLL128OneShotPeerParKernel(int nRanks) {
 
 template <typename T>
 static DdaArLL128Kernel<T> ddaArLL128TwoShotKernel(int nRanks, int wire, bool peerPar) {
-  return ddaArPickRanksCt(nRanks, [wire, peerPar](auto n) -> DdaArLL128Kernel<T> {
+  return nccl_dda_detail::ddaLLPickRanksCt(nRanks, [wire, peerPar](auto n) -> DdaArLL128Kernel<T> {
     constexpr int kN = decltype(n)::value;
     if (peerPar) {
       return &dda::common::ddaAllReduceTwoShotLL128PeerPar<T, kN>;

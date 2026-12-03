@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /// @file mfma_register_paths_test.cpp
-/// @brief Wave64 MFMA register-snapshot paths against the forced-scalar reference.
+/// @brief Wave64 MFMA layouts, aliases and chunk boundaries against scalar execution.
 
+#include "mfma_f32_test_dispatch.h"
 #include "mfma_f64_test_dispatch.h"
 #include "mfma_f8_test_dispatch.h"
 #include "mfma_half_test_dispatch.h"
@@ -94,25 +95,8 @@ void expect_matches_scalar(
   expect_bit_exact(label, Mode::RandomInt, fixture, reseed, run, destination, shape.d_regs);
 }
 
-// Every wave64 shape that the generated MFMA executors route through exec_f32_mixed,
-// integer and FP64 rj-arith paths and that has at most 16 result registers.
-TEST(MfmaRegisterPathsTest, RoutedShapesFitTheSnapshotPath) {
-  SKIP_IF_NO_SIMD();
-  struct Mfma {
-    uint32_t m, n, k, batch, bits;
-  };
-  for (const Mfma s : {Mfma{16, 16, 64, 1, 8}, Mfma{32, 32, 32, 1, 8}, Mfma{32, 32, 16, 1, 8},
-                       Mfma{16, 16, 32, 1, 8}, Mfma{16, 16, 16, 1, 8}, Mfma{32, 32, 8, 1, 8},
-                       Mfma{16, 16, 4, 4, 8}, Mfma{4, 4, 4, 16, 8}}) {
-    EXPECT_TRUE(amdgpu::mfma_snapshot_shape_fits<int32_t>(s.m, s.n, s.k, s.batch, 8, 8))
-        << s.m << "x" << s.n << "x" << s.k << "x" << s.batch;
-  }
-  // 32 result registers exceed the snapshot; this shape keeps the generic path.
-  EXPECT_FALSE(amdgpu::mfma_snapshot_shape_fits<int32_t>(32, 32, 4, 2, 8, 8));
-}
-
-// The snapshot path copies and publishes whole registers, so its layout predicates may only
-// accept shapes whose elements use every lane of exactly the registers the snapshot copies.
+// Dense-layout predicates accept only shapes whose elements fill every reported
+// register; register-observation and alias fixtures depend on that bound.
 TEST(MfmaRegisterPathsTest, LayoutPredicatesAcceptOnlyDenseLayouts) {
   constexpr uint32_t kDims[] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64};
   constexpr uint32_t kBatches[] = {1, 2, 3, 4, 8, 16, 32, 64};
@@ -185,7 +169,6 @@ TEST(MfmaRegisterPathsTest, LayoutPredicatesAcceptOnlyDenseLayouts) {
 // An operand or destination that runs past the end of the wave's VGPR allocation reads zero
 // from, and skips writes to, only the registers outside it.
 TEST(MfmaRegisterPathsTest, OperandsCrossingTheAllocationEndMatchScalar) {
-  SKIP_IF_NO_SIMD();
   ForceScalarGuard guard;
   ExactFixture fx(rocjitsu::IsaFamily::Cdna4, WF_SIZE);
   ASSERT_NE(fx.wf, nullptr);
@@ -220,7 +203,6 @@ TEST(MfmaRegisterPathsTest, OperandsCrossingTheAllocationEndMatchScalar) {
 // Integer accumulation wraps. On a host with eight int32 lanes the four-column shape also runs
 // the matmul's scalar tail.
 TEST(MfmaRegisterPathsTest, I8AccumulationWrapsOnBothPaths) {
-  SKIP_IF_NO_SIMD();
   ForceScalarGuard guard;
   for (bool force_scalar : {true, false}) {
     SCOPED_TRACE(force_scalar);
@@ -244,7 +226,6 @@ TEST(MfmaRegisterPathsTest, I8AccumulationWrapsOnBothPaths) {
 }
 
 TEST(MfmaRegisterPathsTest, F64MatchesScalarForSeparateAndOverlappingDestinations) {
-  SKIP_IF_NO_SIMD();
   struct Mfma {
     uint32_t m, n, k, batch, d_regs;
   };
@@ -272,7 +253,6 @@ TEST(MfmaRegisterPathsTest, F64MatchesScalarForSeparateAndOverlappingDestination
 }
 
 TEST(MfmaRegisterPathsTest, I8MatchesScalarForBothShapesAndLanePermutations) {
-  SKIP_IF_NO_SIMD();
   struct Mfma {
     uint32_t m, n, k, d_regs;
   };
@@ -303,7 +283,6 @@ TEST(MfmaRegisterPathsTest, I8MatchesScalarForBothShapesAndLanePermutations) {
 }
 
 TEST(MfmaRegisterPathsTest, F8F6F4SelectedFormatsMatchScalar) {
-  SKIP_IF_NO_SIMD();
   // cbsz and blgp select the A and B formats: FP8, BF8, FP6, BF6, FP4.
   constexpr Fmt kFormats[] = {Fmt::FP8, Fmt::BF8, Fmt::RAW6, Fmt::RAW6, Fmt::RAW4};
   constexpr uint32_t kBits[] = {8, 8, 6, 6, 4};
@@ -344,7 +323,6 @@ TEST(MfmaRegisterPathsTest, F8F6F4SelectedFormatsMatchScalar) {
 }
 
 TEST(MfmaRegisterPathsTest, Bf16FourByFourMatchesScalarWithLanePermutations) {
-  SKIP_IF_NO_SIMD();
   struct Permutation {
     uint32_t cbsz, abid, blgp;
   };
@@ -369,7 +347,6 @@ TEST(MfmaRegisterPathsTest, Bf16FourByFourMatchesScalarWithLanePermutations) {
 }
 
 TEST(MfmaRegisterPathsTest, I8SingleRegisterShapesMatchScalarWithLanePermutations) {
-  SKIP_IF_NO_SIMD();
   struct Case {
     uint32_t m, n, k, batch, d_regs, cbsz, abid, blgp;
   };
@@ -396,6 +373,72 @@ TEST(MfmaRegisterPathsTest, I8SingleRegisterShapesMatchScalarWithLanePermutation
       }
     }
   }
+}
+
+template <uint32_t M> void expect_batched_broadcast_paths() {
+  constexpr uint32_t cbsz = M == 4 ? 2 : 1;
+  ForceScalarGuard guard;
+  for (auto arch : {IsaFamily::Cdna2, IsaFamily::Cdna3, IsaFamily::Cdna4}) {
+    ExactFixture fixture(arch, WF_SIZE);
+    ASSERT_NE(fixture.wf, nullptr);
+    for (bool scalar : {false, true}) {
+      util::set_force_scalar_for_testing(scalar);
+      for (Fmt format : {Fmt::F32, Fmt::F16, Fmt::BF16, Fmt::I8}) {
+        SCOPED_TRACE(
+            std::format("M={} arch={} scalar={} format={}", M, int(arch), scalar, int(format)));
+        const uint32_t k = format == Fmt::F32 ? 1 : 4;
+        const auto encode = [=](uint32_t value) {
+          if (format == Fmt::F32)
+            return std::bit_cast<uint32_t>(float(value));
+          if (format == Fmt::F16)
+            return uint32_t(std::bit_cast<uint16_t>(_Float16(value))) * 0x10001u;
+          if (format == Fmt::BF16)
+            return (std::bit_cast<uint32_t>(float(value)) >> 16) * 0x10001u;
+          return value * 0x01010101u;
+        };
+        for (uint32_t lane = 0; lane < 64; ++lane) {
+          for (uint32_t reg = 0; reg < k * fmt_bits(format) / 32; ++reg) {
+            fixture.cu->write_vgpr(fixture.vbase + kSourceA + reg, lane, encode(lane + 1));
+            fixture.cu->write_vgpr(fixture.vbase + kSourceB + reg, lane, encode(1));
+          }
+          for (uint32_t reg = 0; reg < M; ++reg)
+            fixture.cu->write_vgpr(fixture.vbase + kDestination + reg, lane, 0xdeadbeef);
+        }
+        auto &cu = *fixture.cu;
+        const uint32_t dst = fixture.vbase + kDestination;
+        const uint32_t a = fixture.vbase + kSourceA, b = fixture.vbase + kSourceB;
+        if (format == Fmt::F32)
+          rocjitsu::test::execute_mfma_f32_shape<M, M, 1, 64 / M>(cu, dst, a, b, 0, 0, cbsz, 1, 0);
+        else if (format == Fmt::F16)
+          rocjitsu::test::execute_mfma_half_shape<false, M, M, 4, 64 / M>(cu, dst, a, b, 0, 0, cbsz,
+                                                                          1, 0);
+        else if (format == Fmt::BF16)
+          rocjitsu::test::execute_mfma_half_shape<true, M, M, 4, 64 / M>(cu, dst, a, b, 0, 0, cbsz,
+                                                                         1, 0);
+        else
+          rocjitsu::test::execute_mfma_i8(cu, M, M, 4, 64 / M, dst, a, b, 0, 0, cbsz, 1, 0);
+        const auto result = fixture.snapshot(kDestination, M);
+        for (uint32_t lane = 0; lane < 64; ++lane) {
+          for (uint32_t reg = 0; reg < M; ++reg) {
+            const uint32_t batch = M == 4 ? lane / 4 : reg / (M * M / 64);
+            const uint32_t row =
+                M == 4 ? reg : (reg % (M * M / 64) / 4) * (256 / M) + 4 * (lane / M) + reg % 4;
+            const uint32_t source = ((batch >> cbsz << cbsz) + 1) * M + row;
+            const uint32_t value = k * (source + 1);
+            ASSERT_EQ(result[reg * 64 + lane],
+                      format == Fmt::I8 ? value : std::bit_cast<uint32_t>(float(value)))
+                << "reg=" << reg << " lane=" << lane;
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST(MfmaRegisterPathsTest, BatchedBroadcastPathsMatchHardware) {
+  expect_batched_broadcast_paths<4>();
+  expect_batched_broadcast_paths<16>();
+  expect_batched_broadcast_paths<32>();
 }
 
 } // namespace
