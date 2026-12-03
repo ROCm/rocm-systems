@@ -648,7 +648,7 @@ TEST_F(SchedulerMicrotest, ScheduleBcastTasksToPlan_AllPeersEmpty_SkipsEachAndRe
   EXPECT_EQ(g_testBudgetCalls, 0);  // never reached: every peer was skipped
 }
 
-TEST_F(SchedulerMicrotest, ScheduleBcastTasksToPlan_BudgetDeniesFirstPeer_StopsBeforeAccumulating) {
+TEST_F(SchedulerMicrotest, ScheduleBcastTasksToPlan_BudgetDeniesFirstPeer_ReturnsErrorInsteadOfSuccess) {
   ScheduleBcastTasksToPlan_Scene scene(/*numPeers=*/1);
   ncclTaskBcast task{};
   task.count = 100;
@@ -662,7 +662,13 @@ TEST_F(SchedulerMicrotest, ScheduleBcastTasksToPlan_BudgetDeniesFirstPeer_StopsB
     return false;
   });
 
-  EXPECT_EQ(ncclScheduleBcastTasksToPlan(scene.comm.get(), scene.plan.get(), nullptr), ncclSuccess);
+  // The plan is empty, so the bcast would never fit: an error, not a retry.
+  ncclResult_t rc = ncclSuccess;
+  const std::string log = RcclUnitTesting::CaptureLog(
+      [&] { rc = ncclScheduleBcastTasksToPlan(scene.comm.get(), scene.plan.get(), nullptr); });
+  EXPECT_EQ(rc, ncclInvalidUsage);
+  EXPECT_TRUE(RcclUnitTesting::LogHas(log, "does not fit an empty kernel plan")) << log;
+  EXPECT_EQ(scene.comm->planner.nTasksBcast, 1);
   EXPECT_EQ(budgetHook.calls, 1);
   EXPECT_EQ(recordedNWorkBatches, 1);
   EXPECT_EQ(recordedNWorkBytes, static_cast<ssize_t>(sizeof(ncclDevWorkBcast)));
