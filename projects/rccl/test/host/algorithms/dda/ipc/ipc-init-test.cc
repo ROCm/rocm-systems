@@ -221,18 +221,20 @@ class IpcInitMicrotest : public ::testing::Test {
   }
 
   // Sorted by start, the Simple scratch, the LL region and the DenseLL region when reserved abut and cover the scratch.
-  void ExpectRegionsTileTheScratch(bool denseLL) {
+  void ExpectRegionsTileTheScratch(bool denseLL, bool llReady = true) {
     EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
     ASSERT_NE(nullptr, comm_->ddaPeerPtrsDev);
     char* const base = static_cast<char*>(comm_->ddaScratch);
     char* const llBase = static_cast<char* const*>(comm_->ddaPeerPtrsDev)[kNRanks + kRank];
-    std::vector<std::pair<char*, char*>> regions = {{base, base + comm_->ddaScratchBytes},
-                                                    {llBase, llBase + dda::common::kDdaIpcLLRegionBytes}};
+    std::vector<std::pair<char*, char*>> regions = {{base, base + comm_->ddaScratchBytes}};
+    if (llReady || denseLL) {
+      regions.push_back({llBase, llBase + dda::common::kDdaIpcLLRegionBytes});
+    }
     if (comm_->ddaIpcDenseLLBytes != 0) {
       char* const dense = dda::common::ddaDenseLLRegion(llBase);
       regions.push_back({dense, dense + comm_->ddaIpcDenseLLBytes});
     }
-    ASSERT_EQ(denseLL ? 3u : 2u, regions.size());
+    ASSERT_EQ(denseLL ? 3u : (llReady ? 2u : 1u), regions.size());
     std::sort(regions.begin(), regions.end());
     EXPECT_EQ(base, regions.front().first);
     EXPECT_EQ(base + DDA_IPC_BUFFER_SIZE, regions.back().second);
@@ -346,7 +348,47 @@ TEST_F(IpcInitMicrotest, CommInit_DenseLLWantedOnEveryRank_ReservesItsRegion) {
   EXPECT_NE(nullptr, comm_->ddaLLEpochDev);
 }
 
-// One peer without DenseLL keeps every rank's Simple scratch whole, with the LL tiers and epoch cells still on.
+TEST_F(IpcInitMicrotest, CommInit_RegularLLDisabledDenseLLWanted_KeepsEpochsAndAnchor) {
+  ScopedHook wanted(g_rcclDdaIpcLLWanted, [](const ncclComm*) { return false; });
+  WantDenseLL();
+
+  ExpectRegionsTileTheScratch(true, false);
+
+  EXPECT_EQ(std::vector<int>{3}, published_);
+  ASSERT_EQ(1u, epochAllocs_.size());
+  EXPECT_EQ(epochAllocs_.front(), comm_->ddaLLEpochDev);
+  EXPECT_EQ(size_t{236} << 20, comm_->ddaScratchBytes);
+  EXPECT_EQ(dda::common::kDdaIpcDenseLLRegionBytes, comm_->ddaIpcDenseLLBytes);
+  EXPECT_TRUE(closedPublished_.empty());
+}
+
+TEST_F(IpcInitMicrotest, CommInit_BothLLTiersDisabled_ReclaimsAllReservedRegions) {
+  ScopedHook wanted(g_rcclDdaIpcLLWanted, [](const ncclComm*) { return false; });
+
+  ExpectRegionsTileTheScratch(false, false);
+
+  EXPECT_EQ(std::vector<int>{1}, published_);
+  EXPECT_TRUE(epochAllocs_.empty());
+  EXPECT_EQ(0u, comm_->ddaIpcDenseLLBytes);
+  EXPECT_EQ(static_cast<size_t>(DDA_IPC_BUFFER_SIZE), comm_->ddaScratchBytes);
+  ExpectDdaWithoutEpochCells();
+  EXPECT_TRUE(closedPublished_.empty());
+}
+
+TEST_F(IpcInitMicrotest, CommFini_BothLLTiersDisabled_UntracksTheWholeScratch) {
+  ScopedHook wanted(g_rcclDdaIpcLLWanted, [](const ncclComm*) { return false; });
+  ExpectFiniUntracksTheWholeScratch();
+}
+
+TEST(IpcDenseLLLayoutMicrotest, PayloadReservesOnlyActiveRegionsAndDenseAnchor) {
+  const size_t scratchBytes = size_t{256} << 20;
+  EXPECT_EQ(size_t{256} << 20, nccl_dda_detail::ddaIpcPayloadBytes(scratchBytes, false, false));
+  EXPECT_EQ(size_t{248} << 20, nccl_dda_detail::ddaIpcPayloadBytes(scratchBytes, false, true));
+  EXPECT_EQ(size_t{236} << 20, nccl_dda_detail::ddaIpcPayloadBytes(scratchBytes, true, false));
+  EXPECT_EQ(size_t{236} << 20, nccl_dda_detail::ddaIpcPayloadBytes(scratchBytes, true, true));
+}
+
+// One peer without DenseLL leaves only regular LL space reserved, with epoch cells still on.
 TEST_F(IpcInitMicrotest, CommInit_DenseLLUnwantedOnAPeer_ReservesNoRegion) {
   WantDenseLL();
   peerReady_ = 2;
@@ -365,7 +407,7 @@ TEST_F(IpcInitMicrotest, CommInit_DenseLLWantedButAPeerHasNoEpochCells_ReservesN
   EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
 
   EXPECT_EQ(0u, comm_->ddaIpcDenseLLBytes);
-  EXPECT_EQ(static_cast<size_t>(DDA_IPC_BUFFER_SIZE) - dda::common::kDdaIpcLLRegionBytes, comm_->ddaScratchBytes);
+  EXPECT_EQ(static_cast<size_t>(DDA_IPC_BUFFER_SIZE), comm_->ddaScratchBytes);
   ExpectDdaWithoutEpochCells();
 }
 

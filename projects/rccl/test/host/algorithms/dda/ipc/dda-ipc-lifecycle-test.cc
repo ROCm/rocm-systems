@@ -42,6 +42,7 @@ constexpr int kRanks = nccl_dda_detail::kDdaNranks;
 constexpr auto kRendezvousTimeout = std::chrono::seconds(3);
 
 int64_t g_ddaEnable = 1;
+unsigned g_regularLLWantedRanks = (1u << kRanks) - 1;
 unsigned g_denseLLWantedRanks = 0;  // bit r: rcclDdaIpcDenseLLWanted is true on simulated rank r
 thread_local int t_rank = -1;
 int64_t g_addonDoneEventOrdering = 1;
@@ -149,6 +150,7 @@ class DdaIpcLifecycleMicrotest : public ::testing::Test {
 protected:
   void SetUp() override {
     g_ddaEnable = 1;
+    g_regularLLWantedRanks = (1u << kRanks) - 1;
     g_denseLLWantedRanks = 0;
     g_addonDoneEventOrdering = 1;
     std::memset(allocTracker, 0, sizeof(allocTracker));
@@ -534,6 +536,35 @@ TEST_F(DdaIpcLifecycleMicrotest, DenseLLRegionOnlyWhenEveryRankWantsIt) {
   }
 }
 
+TEST_F(DdaIpcLifecycleMicrotest, RegularLLOffDenseAgreementPreservesEpochsOrReclaimsAllRegions) {
+  constexpr unsigned kAllRanks = (1u << kRanks) - 1;
+  g_regularLLWantedRanks = 0;
+  for (unsigned wanted : {kAllRanks, kAllRanks & ~(1u << 5), 0u}) {
+    SCOPED_TRACE(wanted);
+    g_denseLLWantedRanks = wanted;
+    const bool denseLL = wanted == kAllRanks;
+
+    initializeDdaIpcForAllRanks();
+
+    EXPECT_EQ(0, bootstrap_.timeouts);
+    EXPECT_EQ(0, bootstrap_.desyncs);
+    for (int rank = 0; rank < kRanks; ++rank) {
+      ASSERT_EQ(ncclSuccess, initResults_[rank]) << "rank " << rank;
+      EXPECT_EQ(denseLL, comms_[rank]->ddaLLEpochDev != nullptr) << "rank " << rank;
+      EXPECT_EQ(nccl_dda_detail::ddaIpcDenseLLReserveBytes(denseLL), comms_[rank]->ddaIpcDenseLLBytes);
+      EXPECT_EQ((denseLL ? size_t{236} : size_t{256}) << 20, comms_[rank]->ddaScratchBytes);
+      EXPECT_EQ(static_cast<uint64_t>(DDA_IPC_BUFFER_SIZE), allocTracker[rank].totalAllocSize);
+    }
+    closeDdaIpcPeerMappingsForAllRanks();
+    finalizeDdaIpcSerially();
+    for (int rank = 0; rank < kRanks; ++rank) {
+      EXPECT_EQ(0u, allocTracker[rank].totalAllocSize);
+      EXPECT_EQ(0u, comms_[rank]->ddaIpcDenseLLBytes);
+    }
+    EXPECT_TRUE(liveAllocations_.empty());
+  }
+}
+
 // A failure after the scratch is allocated frees it and takes its count back.
 TEST_F(DdaIpcLifecycleMicrotest, InitFailureAfterScratchAllocReleasesTheCount) {
   // The device peer table is the only plain hipMalloc in init; fail it on every rank.
@@ -849,8 +880,8 @@ bool rcclDdaIpcDenseLLWanted(const ncclComm* comm) {
   return ((g_denseLLWantedRanks >> comm->rank) & 1u) != 0;
 }
 
-bool rcclDdaIpcLLWanted(const ncclComm*) {
-  return g_ddaEnable != 0;
+bool rcclDdaIpcLLWanted(const ncclComm* comm) {
+  return g_ddaEnable != 0 && ((g_regularLLWantedRanks >> comm->rank) & 1u) != 0;
 }
 
 int64_t rcclParamAddonDoneEventOrdering() {

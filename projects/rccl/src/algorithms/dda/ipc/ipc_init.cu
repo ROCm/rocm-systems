@@ -167,7 +167,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   const size_t epochLen = nccl_dda_detail::ddaLLEpochCount(
     kDdaNranks, nccl_dda_detail::ddaFabricMaxNBlocksForScratch(comm->cuCount, nullptr));
   uint32_t* epochDev = nullptr;
-  const bool wantLL = rcclDdaIpcLLWanted(comm);
+  const bool wantLL = rcclDdaIpcLLWanted(comm) || rcclDdaIpcDenseLLWanted(comm);
   const bool epochOk = wantLL && zeroed && barrierState != nullptr &&
                        cudaOk(cudaMalloc(&epochDev, epochLen * sizeof(uint32_t)), "LL epoch alloc") &&
                        cudaOk(cudaMemsetAsync(epochDev, 0, epochLen * sizeof(uint32_t), zeroStream), "LL epoch memset");
@@ -240,7 +240,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   // The LL region, and the DenseLL region below it when reserved, stay free of Simple staging (ddaIpcPayloadBytes).
   const bool denseLL = ready == 3;
   comm->ddaIpcDenseLLBytes = ddaIpcDenseLLReserveBytes(denseLL);
-  comm->ddaScratchBytes = ddaIpcPayloadBytes(bytes, denseLL);
+  comm->ddaScratchBytes = ddaIpcPayloadBytes(bytes, denseLL, ready >= 2);
   comm->ddaPeerPtrsDev = peerDev;
   comm->ddaIpcBarrierState = barrierState;
   comm->ddaLLEpochDev = epochDev;
