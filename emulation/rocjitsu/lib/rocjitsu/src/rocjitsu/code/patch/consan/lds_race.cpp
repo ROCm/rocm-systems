@@ -8,6 +8,7 @@
 
 #include "rocjitsu/code/basic_block.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/ds2_addressing.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
@@ -110,18 +111,33 @@ struct NativeLdsForm {
   LdsRangeShape shape = LdsRangeShape::Single;
 };
 
-// Only zero-offset MUBUF loads with the LDS bit set have this endpoint.
+// MI300 ISA §9.1.9 admits BUFFER_LOAD_DWORD to LDS. DWORDX4 is a CDNA4 form.
 uint32_t direct_lds_width(const Instruction &inst, IsaFamily arch) {
-  if (arch != IsaFamily::Cdna4 || inst.size() != 8 || !(inst.flags() & MEMORY_TO_LDS))
+  if ((arch != IsaFamily::Cdna3 && arch != IsaFamily::Cdna4) || inst.size() != 8 ||
+      !(inst.flags() & MEMORY_TO_LDS))
     return 0;
   switch (inst.amdgpu_operation()) {
   case amdgpu::Operation::BUFFER_LOAD_DWORD:
     return 4;
   case amdgpu::Operation::BUFFER_LOAD_DWORDX4:
-    return 16;
+    return arch == IsaFamily::Cdna4 ? 16 : 0;
   default:
     return 0;
   }
+}
+
+template <typename Mubuf>
+std::optional<uint16_t> direct_lds_vaddr(const Instruction &instruction, uint32_t allocated_vgprs,
+                                         uint32_t allocated_sgprs) {
+  Mubuf form{};
+  std::memcpy(&form, instruction.raw_encoding(), sizeof(form));
+  // The source descriptor occupies four SGPRs. Only the VGPR offset and
+  // an inline zero scalar offset are admitted by this profile.
+  if (!form.offen || form.idxen || form.offset || form.acc || form.vdata || form.sc0 || form.sc1 ||
+      form.nt || form.pad_25 || form.pad_53_54 || form.soffset != 128 ||
+      form.vaddr >= allocated_vgprs || form.srsrc * 4u + 4u > allocated_sgprs)
+    return std::nullopt;
+  return static_cast<uint16_t>(form.vaddr);
 }
 
 NativeLdsForm native_lds_form(const Instruction &instruction) {
@@ -369,19 +385,18 @@ Result classify_lds_race_instruction(const Instruction &instruction, rocjitsu::I
     return Result::success(); // The complete original group/CFG is qualified below.
   }
   if (const uint32_t width = direct_lds_width(instruction, arch)) {
-    cdna4::MubufMachineInst form{};
-    std::memcpy(&form, instruction.raw_encoding(), sizeof(form));
-    // The source descriptor occupies four SGPRs. Only the VGPR offset and
-    // an inline zero scalar offset are admitted by this profile.
-    if (!form.offen || form.idxen || form.offset || form.acc || form.vdata || form.sc0 ||
-        form.sc1 || form.nt || form.pad_25 || form.pad_53_54 || form.soffset != 128 ||
-        form.vaddr >= allocated_vgprs || form.srsrc * 4u + 4u > allocated_sgprs)
+    const auto address = arch == IsaFamily::Cdna3
+                             ? direct_lds_vaddr<cdna3::MubufMachineInst>(
+                                   instruction, allocated_vgprs, allocated_sgprs)
+                             : direct_lds_vaddr<cdna4::MubufMachineInst>(
+                                   instruction, allocated_vgprs, allocated_sgprs);
+    if (!address)
       return reject_instruction(error, InputErrorCode::UnsupportedAccess,
                                 "unsupported direct-to-LDS MUBUF operands", offset);
     accesses.push_back({.site = static_cast<uint32_t>(accesses.size()),
                         .original_offset = offset,
                         .kind = AccessKind::Write,
-                        .address_vgpr = static_cast<uint16_t>(form.vaddr),
+                        .address_vgpr = *address,
                         .width = width,
                         .origin = AccessOrigin::DirectToLds});
     return Result::success();

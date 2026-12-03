@@ -716,7 +716,7 @@ if(TARGET consan_hsa_runner)
                         endforeach()
                     endforeach()
                 endif()
-                if(_gpu STREQUAL "gfx950")
+                if(_gpu STREQUAL "gfx942" OR _gpu STREQUAL "gfx950")
                     foreach(_scenario IN ITEMS correct racy overlap adjacent)
                         set(_variant production)
                         if(

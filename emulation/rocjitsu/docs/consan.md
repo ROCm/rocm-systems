@@ -514,13 +514,23 @@ instructions can overwrite it.
 Barrier qualification recognizes an original LDS drain followed by a
 full-workgroup barrier: `s_barrier` on gfx942/gfx950/gfx1100, or a matching
 signal/wait pair on gfx1201/gfx1250. It requires at least two waves per workgroup.
-On gfx950 wave64, zero-offset `buffer_load_dword` and `buffer_load_dwordx4`
-with `offen lds` and a zero scalar offset record a Write for each retained
-active physical lane. Preparation requires a same-block `s_mov_b32 m0, constant`
+
+On gfx942 and gfx950 wave64, `buffer_load_dword` with `offen lds` records a
+4-byte Write for each retained active physical lane. Gfx950 also admits
+`buffer_load_dwordx4` for a 16-byte Write. [MI300 ISA, §9.1.9](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-mi300-cdna3-instruction-set-architecture.pdf#page=80)
+
+Both forms require `offen lds` with `idxen` clear, a zero instruction offset,
+and inline `0` for `soffset`. The vector offset register and all four resource
+descriptor registers must be within the kernel's VGPR and SGPR allocations,
+respectively. The `sc0`, `sc1`, and `nt` modifiers must be clear. In particular,
+preparation rejects `buffer_load_dword` with `offen sc0 sc1 lds` on gfx942.
+
+Preparation requires a same-block `s_mov_b32 m0, constant`
 followed only by one or more `s_nop` instructions before the transfer. The
-NOPs provide the required M0-to-LDS-DMA wait state on gfx950. The low 18 bits of that constant
-must be width-aligned, and the fixed group allocation must cover all 64 lanes
-at that base, even when the runtime EXEC is sparse. The recorder computes
+NOPs provide the M0-to-LDS-DMA wait state. The LDS base uses M0 bits 15:0
+on gfx942 and bits 17:0 on gfx950. The base must be width-aligned, and the
+fixed group allocation must cover all 64 lanes at that base, even when the
+runtime EXEC is sparse. The recorder computes
 `base + lane * width` before cell selection. A zero EXEC produces no range.
 The original issuing block must drain VM to zero before other memory,
 synchronization or control flow. Disjoint transfers may share a drain.

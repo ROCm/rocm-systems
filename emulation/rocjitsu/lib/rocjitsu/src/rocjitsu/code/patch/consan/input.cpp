@@ -4,6 +4,7 @@
 #include "rocjitsu/code/patch/consan/input.h"
 #include "rocjitsu/code/consan/image/metadata.h"
 #include "rocjitsu/code/patch/consan/local_helper.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/operand_types.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/operand_types.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -475,9 +476,11 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
       const bool direct = program.accesses.size() != previous_accesses &&
                           program.accesses.back().origin == AccessOrigin::DirectToLds;
       if (direct) {
-        // CDNA4 requires a wait state between the M0 write and LDS DMA.
+        // These CDNA targets require a wait state between the M0 write and LDS DMA.
         // A gap after the last non-NOP in this same block consists only of
         // scalar NOPs. A branch into the gap starts a new block and loses proof.
+        static_assert(static_cast<unsigned>(cdna3::OPR_SDST_M0) ==
+                      static_cast<unsigned>(cdna4::OPR_SDST_M0));
         NativeLdsAccess &site = program.accesses.back();
         if (!last_non_nop || last_non_nop->src_loc() + last_non_nop->size() == offset ||
             last_non_nop->amdgpu_operation() != amdgpu::Operation::S_MOV_B32 ||
@@ -488,7 +491,8 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
               error, InputErrorCode::UnsupportedAccess,
               "direct-to-LDS requires a same-block constant M0 write followed by a scalar NOP",
               offset);
-        const uint32_t base = *last_non_nop->src_operand(0)->const_value() & 0x3ffffu;
+        const uint32_t m0_mask = program.target->arch == IsaFamily::Cdna3 ? 0xffffu : 0x3ffffu;
+        const uint32_t base = *last_non_nop->src_operand(0)->const_value() & m0_mask;
         if (base % site.width || base + program.wave_size * site.width >
                                      program.kernel.descriptor.group_segment_fixed_size)
           return reject(error, InputErrorCode::UnsupportedAccess,

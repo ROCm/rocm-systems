@@ -103,7 +103,7 @@ foreach(
             list(APPEND _target_recording_cases recording_full_wave)
         endif()
         set(_direct_cases)
-        if(_gpu STREQUAL "gfx950")
+        if(_legacy)
             set(_direct_cases
                 direct_lds_correct
                 direct_lds_racy
@@ -164,7 +164,13 @@ foreach(
                 set(_source fixtures/direct_lds.s)
                 set(_includes fixtures/lds_fixture_macros.s)
                 set(_fixture_name ${_case})
-                set(_group_options -DCONSAN_DIRECT_LDS_BYTES=1280)
+                set(_group_options -DCONSAN_DIRECT_LDS_BYTES=256)
+                if(_gpu STREQUAL "gfx950")
+                    set(_group_options
+                        -DCONSAN_DIRECT_LDS_BYTES=1280
+                        -DCONSAN_DIRECT_B128=1
+                    )
+                endif()
                 if(_case STREQUAL "direct_lds_correct")
                     set(_layout_options -DCONSAN_ORDERED=1)
                 elseif(_case MATCHES "_(overlap|adjacent)$")

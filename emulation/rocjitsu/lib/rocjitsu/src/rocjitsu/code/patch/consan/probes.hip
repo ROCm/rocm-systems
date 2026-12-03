@@ -99,7 +99,7 @@ record_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, 
   const u64 anchor_exec = u64{uniform(mask_low)} | (u64{uniform(mask_high)} << 32);
   u64 remaining = anchor_exec;
   u32 flags = uniform(access_flags);
-#if defined(__gfx950__)
+#if defined(__gfx942__) || defined(__gfx950__)
   if constexpr (!Transpose && !ScalarBase) {
     // The callback executes with full EXEC. Number every physical lane before
     // applying the saved guest mask or selecting the sampled cells.

@@ -437,10 +437,11 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
          ranges.shape == LdsRangeShape::Single && (site.width == 4 || site.width == 8));
     const bool valid_origin =
         (site.origin == AccessOrigin::Native && !site.original_completion_wait) ||
-        (site.origin == AccessOrigin::DirectToLds && target->arch == IsaFamily::Cdna4 &&
-         manifest.wave_size == 64 && site.access == AccessKind::Write &&
-         (site.width == 4 || site.width == 16) && ranges.shape == LdsRangeShape::Single &&
-         site.original_completion_wait % 4 == 0 &&
+        (site.origin == AccessOrigin::DirectToLds && manifest.wave_size == 64 &&
+         site.access == AccessKind::Write &&
+         ((target->arch == IsaFamily::Cdna3 && site.width == 4) ||
+          (target->arch == IsaFamily::Cdna4 && (site.width == 4 || site.width == 16))) &&
+         ranges.shape == LdsRangeShape::Single && site.original_completion_wait % 4 == 0 &&
          site.original_completion_wait > site.original_offset &&
          site.original_completion_wait - site.original_offset >= site.original_size &&
          util::is_range_in_bounds(site.original_completion_wait, 4, manifest.original_text_bytes) &&
