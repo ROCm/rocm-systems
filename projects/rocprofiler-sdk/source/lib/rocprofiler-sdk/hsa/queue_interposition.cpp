@@ -433,9 +433,9 @@ get_doorbell_tls()
 // session whose completion bookkeeping runs when it does.
 struct pending_completion
 {
-    hsa_signal_t                          completion_signal = {};
-    hsa_signal_value_t                    starting_value    = 0;
-    std::shared_ptr<queue_info_session_t> session           = {};
+    hsa_signal_t                          completion_signal  = {};
+    hsa_signal_value_t                    starting_value     = 0;
+    std::shared_ptr<queue_info_session_t> session            = {};
     hsa_signal_t                          application_signal = {};
 };
 
@@ -977,14 +977,15 @@ struct dispatch_forward
 };
 
 void
-complete_dispatch(completion_monitor& mon, const std::shared_ptr<queue_info_session_t>& session,
-                  hsa_signal_t application_signal)
+complete_dispatch(completion_monitor&                          mon,
+                  const std::shared_ptr<queue_info_session_t>& session,
+                  hsa_signal_t                                 application_signal)
 {
     if(application_signal.handle != 0)
     {
-        auto signal  = session->packet_data.front().completion_signal;
-        auto* source = reinterpret_cast<amd_signal_t*>(signal.handle);
-        auto* target = reinterpret_cast<amd_signal_t*>(application_signal.handle);
+        auto  signal     = session->packet_data.front().completion_signal;
+        auto* source     = reinterpret_cast<amd_signal_t*>(signal.handle);
+        auto* target     = reinterpret_cast<amd_signal_t*>(application_signal.handle);
         target->start_ts = source->start_ts;
         target->end_ts   = source->end_ts;
         get_core_table()->hsa_signal_subtract_screlease_fn(application_signal, 1);
@@ -996,7 +997,7 @@ bool
 forward_dispatch(hsa_signal_value_t, void* data)
 {
     auto forward = std::unique_ptr<dispatch_forward>{static_cast<dispatch_forward*>(data)};
-    complete_dispatch(get_completion_monitor(),forward->session,forward->application_signal);
+    complete_dispatch(get_completion_monitor(), forward->session, forward->application_signal);
     return false;
 }
 
@@ -1007,9 +1008,11 @@ hand_off_forward(const pending_completion& pending)
 {
     auto forward = std::make_unique<dispatch_forward>(
         dispatch_forward{pending.session, pending.application_signal});
-    auto status = get_amd_ext_table()->hsa_amd_signal_async_handler_fn(
-        pending.completion_signal, HSA_SIGNAL_CONDITION_LT, pending.starting_value,
-        forward_dispatch, forward.get());
+    auto status = get_amd_ext_table()->hsa_amd_signal_async_handler_fn(pending.completion_signal,
+                                                                       HSA_SIGNAL_CONDITION_LT,
+                                                                       pending.starting_value,
+                                                                       forward_dispatch,
+                                                                       forward.get());
     ROCP_FATAL_IF(status != HSA_STATUS_SUCCESS) << "failed to register dispatch completion";
     forward.release();
 }
@@ -1114,7 +1117,8 @@ completion_monitor_loop(completion_monitor& mon)
         // A stopped buffered context may immediately flush. Sample only signals
         // that are already complete, then order the flush after their record tasks.
         auto fences = mon.incoming.wlock([&mon](auto& inbox) {
-            for(auto& pending : inbox) mon.active.emplace_back(std::move(pending));
+            for(auto& pending : inbox)
+                mon.active.emplace_back(std::move(pending));
             inbox.clear();
             return std::exchange(mon.ready_fences, {});
         });
@@ -1122,7 +1126,8 @@ completion_monitor_loop(completion_monitor& mon)
         {
             retire_completed(mon, scratch);
             mon.record_emitter->async([fences = std::move(fences)]() {
-                for(auto& fence : fences) fence->set_value();
+                for(auto& fence : fences)
+                    fence->set_value();
             });
         }
 
@@ -1380,8 +1385,8 @@ write_interceptor(Queue*                                queue,
         // both to write the replayed signal into the right submitted packet field.
         struct dispatch_pkt_ref
         {
-            size_t transformed_index = 0;
-            bool   is_ext            = false;
+            size_t       transformed_index  = 0;
+            bool         is_ext             = false;
             hsa_signal_t application_signal = {};
         };
         auto _dispatch_pkt_index = std::vector<dispatch_pkt_ref>{};
@@ -1590,8 +1595,8 @@ write_interceptor(Queue*                                queue,
 
             // emplace the kernel packet; record its submitted index (and ext-ness) so
             // the refusal fallback can write a replayed signal into the right submitted slot.
-            _dispatch_pkt_index.push_back(
-                dispatch_pkt_ref{transformed_packets.size(), is_ext_kernel_dispatch, pkt_info.completion_signal});
+            _dispatch_pkt_index.push_back(dispatch_pkt_ref{
+                transformed_packets.size(), is_ext_kernel_dispatch, pkt_info.completion_signal});
             transformed_packets.emplace_back(kernel_packet);
 
             ROCP_FATAL_IF(!is_kernel_dispatch && !is_ext_kernel_dispatch)
@@ -1676,18 +1681,20 @@ write_interceptor(Queue*                                queue,
             size_t keep = 0;
             for(size_t i = 0; i < _info_session.packet_data.size(); ++i)
             {
-                auto& packet = _info_session.packet_data[i];
-                auto original = _dispatch_pkt_index[i].application_signal;
+                auto& packet   = _info_session.packet_data[i];
+                auto  original = _dispatch_pkt_index[i].application_signal;
                 if(original.handle == 0)
                 {
                     if(keep != i) _info_session.packet_data[keep] = std::move(packet);
                     ++keep;
                     continue;
                 }
-                auto session = std::make_shared<queue_info_session_t>(queue_info_session_t{
-                    .queue = _info_session.queue, .tid = _info_session.tid,
-                    .enqueue_ts = _info_session.enqueue_ts, .correlation_id = _info_session.correlation_id,
-                    .packet_data = {}});
+                auto session = std::make_shared<queue_info_session_t>(
+                    queue_info_session_t{.queue          = _info_session.queue,
+                                         .tid            = _info_session.tid,
+                                         .enqueue_ts     = _info_session.enqueue_ts,
+                                         .correlation_id = _info_session.correlation_id,
+                                         .packet_data    = {}});
                 auto signal = packet.completion_signal;
                 session->packet_data.emplace_back(std::move(packet));
                 deferred_completions.emplace_back(
@@ -2407,8 +2414,8 @@ notify_queue_interposition_consumer_context_stopped(const context::context* ctx)
                     {
                         auto& mon = get_completion_monitor();
                         if(mon.inflight.load(std::memory_order_acquire) == 0) return;
-                        auto fence = std::make_shared<std::promise<void>>();
-                        auto done  = fence->get_future();
+                        auto fence  = std::make_shared<std::promise<void>>();
+                        auto done   = fence->get_future();
                         auto queued = mon.incoming.wlock([&](auto&) {
                             if(mon.state.load(std::memory_order_acquire) != monitor_state::active)
                                 return false;
@@ -2418,7 +2425,8 @@ notify_queue_interposition_consumer_context_stopped(const context::context* ctx)
                         });
                         // A tool can stop a context from a callback needed by the emitter.
                         // Bound that case; outstanding records retain their normal ownership.
-                        if(queued && done.wait_for(std::chrono::seconds{1}) == std::future_status::timeout)
+                        if(queued &&
+                           done.wait_for(std::chrono::seconds{1}) == std::future_status::timeout)
                             ROCP_WARNING << "ready dispatch records still pending at context stop";
                     }
                     return;
