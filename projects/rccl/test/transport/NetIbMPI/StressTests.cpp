@@ -2030,9 +2030,8 @@ TEST_F(NetIbMPITest, GpuMemoryTransferStress) {
                     // same seed every cycle for this worker: an untouched receive
                     // buffer that already holds a prior transfer's bytes would verify
                     // clean without this transfer ever landing. Clear it first, as the
-                    // other GPU receive tests do. hipMemset on device memory is
-                    // asynchronous to the host, so wait for it: a clear still queued
-                    // when the RDMA write lands would zero the received data.
+                    // other GPU receive tests do.
+                    // hipMemset is asynchronous to the host; a clear landing after the write zeroes the data.
                     if (rank == 0
                         && (hipMemset(devBuf, 0, sz) != hipSuccess
                             || hipStreamSynchronize(nullptr) != hipSuccess)) {
