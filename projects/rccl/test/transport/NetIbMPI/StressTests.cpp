@@ -2031,10 +2031,7 @@ TEST_F(NetIbMPITest, GpuMemoryTransferStress) {
                     // buffer that already holds a prior transfer's bytes would verify
                     // clean without this transfer ever landing. Clear it first, as the
                     // other GPU receive tests do.
-                    // hipMemset is asynchronous to the host; a clear landing after the write zeroes the data.
-                    if (rank == 0
-                        && (hipMemset(devBuf, 0, sz) != hipSuccess
-                            || hipStreamSynchronize(nullptr) != hipSuccess)) {
+                    if (rank == 0 && fillBufferAndWait(devBuf, 0, sz) != hipSuccess) {
                         result.ok = false;
                         result.msg = "GPU buffer clear failed";
                         return result;
