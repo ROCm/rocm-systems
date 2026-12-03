@@ -258,8 +258,8 @@ public:
           if ((lane_mask & (uint64_t{1} << lane)) == 0) {
             continue;
           }
-          uint32_t &destination = storage_[lane_base + static_cast<uint32_t>(lane)];
-          destination = (destination & ~bit_mask) | (values[lane] & bit_mask);
+          const auto index = lane_base + static_cast<uint32_t>(lane);
+          storage_.set_lane(index, (storage_[index] & ~bit_mask) | (values[lane] & bit_mask));
         }
         return Result::success();
       }
@@ -400,8 +400,8 @@ public:
           if ((lane_mask & (uint64_t{1} << lane)) == 0) {
             continue;
           }
-          uint32_t &destination = storage_[lane_base + static_cast<uint32_t>(lane)];
-          destination = (destination & ~bit_mask) | (values[lane] & bit_mask);
+          const auto index = lane_base + static_cast<uint32_t>(lane);
+          storage_.set_lane(index, (storage_[index] & ~bit_mask) | (values[lane] & bit_mask));
         }
         return Result::success();
       }
@@ -887,9 +887,13 @@ public:
       if (!cu_ || (lane_mask_ & (uint64_t{1} << lane)) == 0) {
         return;
       }
-      uint32_t &destination = reg_data(relative_reg)[lane];
+      auto *data = reg_data(relative_reg);
+      uint32_t &destination = data[lane];
       const uint32_t bit_mask = RegisterAccess::byte_bit_mask(byte_mask_);
       destination = (destination & ~bit_mask) | (value & bit_mask);
+      if (shared_.contains(base_ + relative_reg)) {
+        data[lane ^ 32] = destination;
+      }
     }
 
     void set_lane64(uint32_t relative_reg, uint32_t lane, uint64_t value) const {
@@ -911,7 +915,8 @@ public:
       if (!cu_) {
         return;
       }
-      if (lane_mask_ == util::mask<uint64_t>(static_cast<int>(wf_size_)) &&
+      if (!shared_.contains(base_ + relative_reg) &&
+          lane_mask_ == util::mask<uint64_t>(static_cast<int>(wf_size_)) &&
           byte_mask_ == rocjitsu::ExecutionPlugin::kFullByteMask) {
         std::memmove(reg_data(relative_reg), values.data(), values.size_bytes());
         return;
@@ -927,9 +932,9 @@ public:
     friend class RegisterAccess;
 
     VgprWriteRegion(ComputeUnitCore &cu, uint32_t base, uint32_t reg_count, uint32_t wave_size,
-                    uint64_t lane_mask, uint8_t byte_mask, bool valid = true)
-        : cu_(valid ? &cu : nullptr), base_(base), reg_count_(reg_count), wf_size_(wave_size),
-          lane_mask_(lane_mask), byte_mask_(byte_mask) {}
+                    uint64_t lane_mask, uint8_t byte_mask, RegAllocation shared)
+        : cu_(&cu), base_(base), reg_count_(reg_count), wf_size_(wave_size), lane_mask_(lane_mask),
+          byte_mask_(byte_mask), shared_(shared) {}
 
     VgprWriteRegion(uint32_t base, uint32_t reg_count, uint32_t wave_size, uint64_t lane_mask,
                     uint8_t byte_mask)
@@ -953,6 +958,7 @@ public:
     uint32_t wf_size_ = 0;
     uint64_t lane_mask_ = 0;
     uint8_t byte_mask_ = rocjitsu::ExecutionPlugin::kFullByteMask;
+    RegAllocation shared_;
   };
 
   class VgprReadWriteRegion {
@@ -1453,7 +1459,7 @@ public:
     VgprStorage storage = op.simd_vgpr_storage_mut(wf);
     assert(storage && "scalar lane write requires VGPR storage");
     mutable_cu().notify_scalar_lane_vgpr_write(&wf, *physical_reg, uint64_t{1} << lane);
-    storage[lane] = value;
+    storage.set_lane(lane, value);
   }
   /// @brief Write selected destination bytes in one VGPR lane.
   /// @pre The caller has selected a VGPR destination (SDWA admission).
@@ -1475,7 +1481,7 @@ public:
     }
     mutable_cu().notify_vgpr_write(&wf, *physical_reg, uint64_t{1} << lane, byte_mask);
     const uint32_t bit_mask = byte_bit_mask(byte_mask);
-    storage[lane] = (storage[lane] & ~bit_mask) | (value & bit_mask);
+    storage.set_lane(lane, (storage[lane] & ~bit_mask) | (value & bit_mask));
   }
 
   void write_lane64(const Operand &op, uint32_t lane, uint64_t value) const {
@@ -2019,11 +2025,11 @@ public:
     const uint32_t wave_size = vgpr_region_wave_size(physical_base, reg_count);
     const Wavefront *owner = vgpr_owner_for_range(physical_base, reg_count);
     if (!owner || lane_mask == 0 || byte_mask == 0) {
-      return VgprWriteRegion(mutable_cu(), physical_base, reg_count, wave_size, lane_mask,
-                             byte_mask, false);
+      return VgprWriteRegion(physical_base, reg_count, wave_size, lane_mask, byte_mask);
     }
     observe_vgpr_write_region(*owner, physical_base, reg_count, lane_mask, byte_mask);
-    return VgprWriteRegion(mutable_cu(), physical_base, reg_count, wave_size, lane_mask, byte_mask);
+    return VgprWriteRegion(mutable_cu(), physical_base, reg_count, wave_size, lane_mask, byte_mask,
+                           owner->shared_vgprs());
   }
 
   /// Borrow one VGPR's lane storage from the bound wave without a read event when
@@ -2202,6 +2208,7 @@ private:
   std::optional<std::array<uint32_t *, MaxRegisters>>
   bulk_write_pointers(uint32_t physical_base, uint32_t reg_count) const {
     if (cu_->observes_register_access() || reg_count == 0 || reg_count > MaxRegisters ||
+        mutable_wavefront().overlaps_shared_vgprs(physical_base, reg_count) ||
         !cu_->owns_vgpr_range(mutable_wavefront(), physical_base, reg_count)) {
       return std::nullopt;
     }

@@ -4,9 +4,35 @@
  */
 
 #include "include_internal/hipfile-stats.h"
-#include <iostream>
-#include <unistd.h>
+
+#include <charconv>
 #include <cstring>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <string_view>
+#include <sys/types.h>
+#include <system_error>
+#include <unistd.h>
+
+/// @internal
+/// @brief Parse a process ID
+///
+/// @param text The text to parse
+/// @return The process ID, or nullopt if text isn't entirely a positive
+/// decimal integer that fits in a pid_t
+static std::optional<pid_t>
+parsePid(std::string_view text)
+{
+    const char *first{std::to_address(text.begin())};
+    const char *last{std::to_address(text.end())};
+    pid_t       pid{};
+    auto [ptr, ec]{std::from_chars(first, last, pid)};
+    if (ec != std::errc{} || ptr != last || pid <= 0) {
+        return std::nullopt;
+    }
+    return pid;
+}
 
 static void
 printUsage()
@@ -32,7 +58,12 @@ main(int argc, char *argv[])
             printUsage();
             return 1;
         }
-        pid = std::atoi(argv[2]);
+        std::optional<pid_t> parsed{parsePid(argv[2])};
+        if (!parsed) {
+            std::cerr << "Invalid PID: " << argv[2] << '\n';
+            return 1;
+        }
+        pid = *parsed;
         imm = argc == 4 && std::strcmp(argv[3], "-i") == 0;
     }
     else {
@@ -47,11 +78,14 @@ main(int argc, char *argv[])
             // NOLINTNEXTLINE(clang-analyzer-optin.taint.GenericTaint)
             execvp(argv[1], &argv[1]);
             std::cerr << "Failed to launch " << argv[1] << '\n';
-            return 1;
+            // The child is a copy of this process, so skip the exit handlers
+            // and the flushing of stdio buffers that belong to the parent.
+            // 127 is the shell's exit status for a command that can't be run.
+            _exit(127);
         }
     }
 
-    hipFileStatsContext_t *context;
+    hipFileStatsContext_t *context{};
     if (hipFileStatsCreateContext(&context, pid) != hipFileStatsSuccess) {
         std::cerr << "Failed to create context for target process.\n";
         return 1;
