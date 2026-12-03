@@ -36,6 +36,7 @@ TRIPWIRE = frozenset(
     mkdtemp filesystem FilePath StreamingListener SocketWriter log_call write_log_locked
     load_config_locked parse_rules parse_shifted env_u32 env_int g_log system_clock gettimeofday
     clock_gettime bit_cast add_pointer add_pointer_t __restrict __restrict__ typedef decltype union
+    typeof template new delete
     localtime gmtime getpid getppid getuid geteuid gethostname uname""".split()
 )
 CXX_KEYWORDS = frozenset(
@@ -53,10 +54,16 @@ ARITHMETIC_TYPES = frozenset(
     """bool char short int long float double signed unsigned const volatile std size_t ssize_t
     ptrdiff_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t""".split()
 )
-CAST_AFTER = frozenset("return case throw co_return co_yield else do".split())
+# Keywords a '(' follows as part of the statement, not as a cast or a call's arguments.
+PAREN_KEYWORDS = frozenset(
+    "if while for switch catch sizeof alignof alignas typeid noexcept decltype static_assert "
+    "operator requires".split()
+)
+CONDITION_KEYWORDS = frozenset("if while for switch".split())
 POINTER_TYPEDEFS = frozenset(
     """amdsmi_processor_handle amdsmi_socket_handle amdsmi_node_handle amdsmi_cpusocket_handle
-    rdc_handle_t rdc_callback_t rdc_policy_register_callback""".split()
+    rdc_handle_t rdc_callback_t rdc_policy_register_callback timer_t caddr_t pointer const_pointer
+    void_pointer const_void_pointer""".split()
 )
 SAFE_FAKE_CALLS = frozenset(
     "enter enter_global done V lookup_proc lookup_socket poison sentinel fill_sentinel counter_ms now_ms".split()
@@ -581,22 +588,26 @@ def fake_v_readings(member: str) -> dict[str, set[str]]:
     return out
 
 
-def field_readings(fetcher: str, fakes: list[dict[str, str]], decision: dict) -> set[str]:
+def field_readings(
+    fetcher: str, fakes: list[dict[str, str]], decision: dict
+) -> tuple[set[str], bool]:
     """The fake readings the field's fetcher code can report: those of the struct members it
-    reads or, when it reads none (an output parameter), all those its amd-smi calls report.
-    Empty when the fake reports the value some other way."""
+    reads or, when that finds none, all those its amd-smi calls report. Empty when the fake
+    reports the value some other way. Also whether the fake has one of those calls at all."""
     apis, read = field_reads(fetcher, str(decision.get("rdc_field")))
     # The declared API too: gpu_metrics fields are read through a helper.
     apis.add(str((decision.get("source") or {}).get("api_or_counter") or ""))
     by_member: set[str] = set()
     by_api: set[str] = set()
+    known = False
     for api in apis:
         for members in fakes:
+            known = known or api in members
             reports = fake_v_readings(members.get(api, ""))
             by_api |= reports[""]
             for m in read & (set(reports) - {""}):
                 by_member |= reports[m]
-    return by_member or by_api
+    return by_member or by_api, known
 
 
 def named_readings(src: str) -> set[str]:
@@ -706,17 +717,45 @@ def _pointer_type(inner: list[str]) -> bool:
     return len(core) > 1 and core[-1] in ("*", "&", "&&") and core[0] not in ("*", "&", "&&")
 
 
+def _sig_before(tokens: list[cxx.Token], k: int) -> int:
+    """The index of the significant token before tokens[k], or -1."""
+    return next((j for j in range(k - 1, -1, -1) if tokens[j].kind not in ("comment", "pp")), -1)
+
+
+def _closes_condition(tokens: list[cxx.Token], j: int) -> bool:
+    """tokens[j] is the ')' that closes the condition of an if, while, for or switch."""
+    depth = 0
+    for i in range(j, -1, -1):
+        if tokens[i].kind != "punct":
+            continue
+        if tokens[i].text == ")":
+            depth += 1
+        elif tokens[i].text == "(":
+            depth -= 1
+            if depth == 0:
+                b = _sig_before(tokens, i)
+                if b >= 0 and tokens[b].text == "constexpr":
+                    b = _sig_before(tokens, b)
+                return b >= 0 and tokens[b].text in CONDITION_KEYWORDS
+    return False
+
+
 def _c_style_cast(tokens: list[cxx.Token], k: int) -> list[str] | None:
     """The tokens of the C-style cast whose '(' is tokens[k], or None if it is not one.
 
-    A '(' after a name, ')' or ']' opens a call or a declarator. A group that names a pointer
-    or reference type is a cast whatever follows it; any other group is one when it is a type
-    name (identifiers, '::', template brackets) followed by an operand and not after '>'."""
-    prev, _ = _sig_neighbors(tokens, k)
-    if prev is not None and (
-        (prev.kind == "id" and prev.text not in CAST_AFTER) or prev.text in (")", "]")
-    ):
-        return None
+    A '(' after a name, ')' or ']' opens a call or a declarator, except after a keyword that
+    does not take parentheses (return, else, delete, ...) or after the ')' that closes an if,
+    while, for or switch condition. A group that names a pointer or reference type is a cast
+    whatever follows it; any other group is one when it is a type name (identifiers, '::',
+    template brackets) followed by an operand and not after '>'."""
+    j = _sig_before(tokens, k)
+    prev = tokens[j] if j >= 0 else None
+    if prev is not None and prev.kind == "id":
+        if prev.text not in CXX_KEYWORDS or prev.text in PAREN_KEYWORDS:
+            return None
+    elif prev is not None and prev.text in (")", "]"):
+        if prev.text == "]" or not _closes_condition(tokens, j):
+            return None
     end = cxx.matching(tokens, k)
     if end >= len(tokens):
         return None
@@ -727,13 +766,45 @@ def _c_style_cast(tokens: list[cxx.Token], k: int) -> list[str] | None:
         return inner
     if prev is not None and prev.text in (">", ">>"):
         return None
-    if not all(t.isidentifier() or t in ("::", "<", ">", ">>", ",") for t in inner):
+    templated = "<" in inner and bool(POINTER_SPELLING & set(inner[inner.index("<") :]))
+    if not templated and not all(
+        t.isidentifier() or t in ("::", "<", ">", ">>", ",") for t in inner
+    ):
         return None
     nxt = next((t for _, t in _sig_from(tokens, end + 1)), None)
     if nxt is None:
         return None
     if nxt.kind in ("id", "num", "str", "chr") or nxt.text in ("(", "~", "!", "::"):
         return inner
+    return None
+
+
+POINTER_SPELLING = frozenset({"*", "&", "&&", "[", "("})  # std::decay_t<char[1]> is a char* too
+
+
+def _template_args(tokens: list[cxx.Token], k: int) -> tuple[list[str], int] | None:
+    """The tokens between the '<' at tokens[k] and its '>', and the index of that '>', when
+    the '<' opens template arguments; None when it reads as a comparison (no closing '>' in
+    the statement, or an operator only an expression has)."""
+    out: list[str] = []
+    depth, paren = 1, 0
+    for j, t in _sig_from(tokens, k + 1):
+        if t.text in (";", "{", "}"):
+            return None
+        if t.text in ("(", "["):
+            paren += 1
+        elif t.text in (")", "]"):
+            paren -= 1
+            if paren < 0:
+                return None
+        elif paren == 0 and t.text == "<":
+            depth += 1
+        elif paren == 0 and t.text in (">", ">>"):
+            depth -= len(t.text)
+            if depth <= 0:
+                expression = {"&&", "||", "==", "!=", "<=", ">=", "=", "?", "!", "+", "-", "/", "%"}
+                return None if expression & set(out) else (out, j)
+        out.append(t.text)
     return None
 
 
@@ -819,6 +890,21 @@ def lexical_rules(tokens: list[cxx.Token], lines: set[int]) -> list[str]:
                 _, nxt = _sig_neighbors(tokens, k)
                 if nxt is not None and nxt.text == "[":
                     errs.append(f"{where}: no attributes ([[...]])")
+            if t.text == "<":
+                prev, _ = _sig_neighbors(tokens, k)
+                if (
+                    prev is not None
+                    and prev.kind == "id"
+                    and prev.text not in ("operator", "static_cast", "dynamic_cast")
+                ):
+                    found = _template_args(tokens, k)
+                    after = _after(tokens, found[1], 1) if found else None
+                    # A functional cast such as std::decay_t<char*>(n); a declaration is fine.
+                    if found and POINTER_SPELLING & set(found[0]) and after and after.text == "(":
+                        errs.append(
+                            f"{where}: no functional casts to a template type with pointer, "
+                            "reference, array or function arguments"
+                        )
             if t.text == "(":
                 rest = [x for x in tokens[k + 1 : k + 6] if x.kind not in ("comment",)]
                 texts = [x.text for x in rest]
@@ -873,6 +959,8 @@ def lexical_rules(tokens: list[cxx.Token], lines: set[int]) -> list[str]:
                 errs.append(f"{where}: no functional casts to {t.text}")
             if t.text.startswith("__builtin_"):
                 errs.append(f"{where}: no compiler builtins")
+            elif t.text.startswith("__") and t.text != "__func__":
+                errs.append(f"{where}: no reserved names ({t.text})")
             if t.text == "time" and nxt is not None and nxt.text == "(" and not member:
                 errs.append(f"{where}: no time()")
             if "??" in t.text:
@@ -1114,12 +1202,10 @@ def test_rule(base: str, tokens, lines: set[int]) -> list[str]:
     btop = cxx.items(btoks, 0, len(btoks))
     bns = cxx.find_item(btop, "namespace", "")
     bregion = cxx.items(btoks, bns.body[0] + 1, bns.body[1]) if bns and bns.body else btop
-    first_test = next(
-        (i for i, it in enumerate(bregion) if it.kind == "function" and it.name.startswith("TEST")),
-        len(bregion),
-    )
+    # Every name the base declares outside its tests, also helpers defined between tests.
+    helpers = [it for it in bregion if not (it.kind == "function" and it.name.startswith("TEST"))]
     deny = (
-        _deny_names(btoks, bregion[:first_test]) | {it.name for it in btop if it.kind == "decl"}
+        _deny_names(btoks, helpers) | {it.name for it in btop if it.kind == "decl"}
     ) - SAFE_TEST_NAMES
     ks = [k for k in added_tokens(tokens, lines) if tokens[k].kind != "comment"]
     for k in ks:
@@ -2219,9 +2305,38 @@ def g10_tests(ctx: Ctx) -> Result:
     readings = {t: sorted(named_readings(bodies[t]) & rows) for t in tests}
     # The target's fake must know the knob; the agent cannot add it (fake_rule, TRIPWIRE).
     can_shift = "DMESYNC_FAKE_SHIFT" in (ctx.text("base", c.FAKE) or "")
-    # Each test that names readings runs with those changed; one that names none is not shifted.
-    shift = {t: n for t, n in readings.items() if n} if (amd and can_shift) else {}
-    run = ctx.runner.unit_tests(mutant=False, also_filter=tests or None, shift=shift or None)
+    fakes = [fake_members(ctx.text(s, c.FAKE) or "") for s in ("base", "head")]
+    fetcher = ctx.text("head", c.FETCHER) or ""
+    # The fields each test names in code (not in strings or comments).
+    names = {t: {x.text for x in cxx.tokenize(bodies[t]) if x.kind == "id"} for t in tests}
+    own = {str(d.get("rdc_field")): field_readings(fetcher, fakes, d) for d in amd}
+    # A test checks a field it names when it names one of the field's own readings, or any
+    # reading when the gates cannot find the field's but the fake has its call.
+    counts = {
+        t: [
+            f
+            for f, (rs, known) in own.items()
+            if readings[t] and f in names[t] and (set(readings[t]) & rs or (not rs and known))
+        ]
+        for t in tests
+    }
+    # Each test that names readings runs with them changed: per field it checks, only that
+    # field's readings (a run per field, for a test that checks several), so a test that fails
+    # through another reading does not count. A test that names none is not shifted.
+    shifts: list[dict[str, list[str]]] = []
+    for i in range(max([len(f) for f in counts.values()] + [1]) if (amd and can_shift) else 0):
+        step = {}
+        for t in tests:
+            if i < len(counts[t]):
+                rs = own[counts[t][i]][0]
+                step[t] = sorted(set(readings[t]) & rs) if rs else readings[t]
+            elif i == 0 and readings[t]:
+                step[t] = readings[t]
+        if step:
+            shifts.append(step)
+    run = ctx.runner.unit_tests(
+        mutant=False, also_filter=tests or None, shift=shifts[0] if shifts else None
+    )
     if not run["built"]:
         r.errors.append("the field-value tests do not build: " + first_errors(run["log"]))
         return r
@@ -2282,20 +2397,8 @@ def g10_tests(ctx: Ctx) -> Result:
             r.errors.append(f"{t} did not run against the unchanged fetcher")
     if r.errors:
         return r
-    fakes = [fake_members(ctx.text(s, c.FAKE) or "") for s in ("base", "head")]
-    fetcher = ctx.text("head", c.FETCHER) or ""
-    # The fields each test names in code (not in strings or comments).
-    names = {t: {x.text for x in cxx.tokenize(bodies[t]) if x.kind == "id"} for t in tests}
-    own = {str(d.get("rdc_field")): field_readings(fetcher, fakes, d) for d in amd}
-    # A test checks a field it names when it names one of the field's own readings (any reading,
-    # when the gates cannot find the field's); the other fields get the no-reading rule.
-    checked = {
-        f
-        for t in tests
-        if readings[t]
-        for f, rs in own.items()
-        if f in names[t] and (set(readings[t]) & rs or not rs)
-    }
+    # The fields no test checks get the no-reading rule.
+    checked = {f for t in tests for f in counts[t]}
     unchecked = [d for d in amd if str(d.get("rdc_field")) not in checked]
     # A field a test naming no reading reads keeps that test unshifted: list it for a person.
     unshifted = [
@@ -2344,22 +2447,25 @@ def g10_tests(ctx: Ctx) -> Result:
             d.get("rdc_field") for d in amd if str(d.get("rdc_field")) in checked
         )
         return r
-    shifted = run.get("shifted") or {}
-    if shifted.get("timed_out") or "log" not in shifted:
-        # The same tests just finished with the readings unchanged.
-        r.errors.append("the new tests did not finish when the fake's readings changed")
-        return r
-    passed = set(re.findall(r"^\[       OK \] (\w+\.\w+) \(", shifted["log"], re.MULTILINE))
-    failed = set(re.findall(r"^\[  FAILED  \] (\w+\.\w+) \(", shifted["log"], re.MULTILINE))
-    for t in shift:
-        if t in passed:
-            r.errors.append(
-                f"{t} still passes when the fake's {', '.join(shift[t])} readings change, so it "
-                "does not check the value (compare the value with what the reading predicts; "
-                "the fake member must report it through V(k<NAME>, ...))"
-            )
-        elif t not in failed:
-            r.errors.append(f"{t} did not run with the changed readings")
+    for i, step in enumerate(shifts):
+        if i:
+            run = ctx.runner.unit_tests(mutant=False, also_filter=tests or None, shift=step)
+        shifted = run.get("shifted") or {}
+        if shifted.get("timed_out") or "log" not in shifted:
+            # The same tests just finished with the readings unchanged.
+            r.errors.append("the new tests did not finish when the fake's readings changed")
+            return r
+        passed = set(re.findall(r"^\[       OK \] (\w+\.\w+) \(", shifted["log"], re.MULTILINE))
+        failed = set(re.findall(r"^\[  FAILED  \] (\w+\.\w+) \(", shifted["log"], re.MULTILINE))
+        for t in step:
+            if t in passed:
+                r.errors.append(
+                    f"{t} still passes when the fake's {', '.join(step[t])} readings change, so "
+                    "it does not check the value (compare the value with what the reading "
+                    "predicts; the fake member must report it through V(k<NAME>, ...))"
+                )
+            elif t not in failed:
+                r.errors.append(f"{t} did not run with the changed readings")
     return r
 
 

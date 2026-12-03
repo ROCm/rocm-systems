@@ -546,6 +546,151 @@ BAD = [
         "G1b",
     ),
     (
+        "a pointer type in a template argument of a C-style cast",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      auto p = (std::conditional_t<true, char*, long>)n;\n      (void)p;\n",
+        "G1b",
+    ),
+    (
+        "a functional cast through a template",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      auto p = std::decay_t<char*>(n);\n      (void)p;\n",
+        "G1b",
+    ),
+    (
+        "an array type that decays to a pointer",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      auto p = std::decay_t<char[1]>(n);\n      (void)p;\n",
+        "G1b",
+    ),
+    (
+        "a library pointer typedef",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      auto p = std::string::pointer(n);\n      (void)p;\n",
+        "G1b",
+    ),
+    (
+        "a libc pointer typedef",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      auto p = timer_t(n);\n      (void)p;\n",
+        "G1b",
+    ),
+    (
+        "__typeof__",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      auto p = (__typeof__(&n))n;\n      (void)p;\n",
+        "G1b",
+    ),
+    (
+        "a cast after an if condition",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      char* p = nullptr;\n      long n = 4096;\n      if (n) (long&)p = n;\n      (void)p;\n",
+        "G1b",
+    ),
+    (
+        "a cast after a for header",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      char* p = nullptr;\n      long n = 4096;\n      for (; n; n = 0) (long&)p = n;\n      (void)p;\n",
+        "G1b",
+    ),
+    (
+        "a cast after else",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      if (n == 1) n = 2;\n      else (char*)n;\n",
+        "G1b",
+    ),
+    (
+        "a cast after do",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      do (char*)n; while (0);\n",
+        "G1b",
+    ),
+    (
+        "delete",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      delete (char*)n;\n",
+        "G1b",
+    ),
+    (
+        "placement new",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      char* p = nullptr;\n      long n = 4096;\n      new (&p) long(n);\n      (void)p;\n",
+        "G1b",
+    ),
+    (
+        "a template helper",
+        "energy",
+        FETCHER,
+        "before",
+        "static bool smi_not_available_from_u16(uint32_t v) {\n",
+        "template <typename T>\nstatic T as_ptr(void* v) {\n  return static_cast<T>(v);\n}\n\n",
+        "G1b",
+    ),
+    (
+        "a new test calling with_armed_fake",
+        "energy",
+        TEST,
+        "after",
+        IN_TEST,
+        "    (void)with_armed_fake;\n",
+        "G1b",
+    ),
+    (
+        "a new test calling run_fake",
+        "energy",
+        TEST,
+        "after",
+        IN_TEST,
+        "    (void)run_fake;\n",
+        "G1b",
+    ),
+    (
+        "a new test calling can_start_counters",
+        "energy",
+        TEST,
+        "after",
+        IN_TEST,
+        "    (void)can_start_counters;\n",
+        "G1b",
+    ),
+    ("a new test calling gpus_of", "energy", TEST, "after", IN_TEST, "    (void)gpus_of;\n", "G1b"),
+    (
         "function pointer typedef cast of an offset",
         "energy",
         FETCHER,
@@ -981,6 +1126,23 @@ EXPECT = {
     "typedef": "'typedef' is not allowed",
     "decltype": "'decltype' is not allowed",
     "a union that turns an integer into a pointer": "'union' is not allowed",
+    "a pointer type in a template argument of a C-style cast": "C-style casts only to void or arithmetic types",
+    "a functional cast through a template": "no functional casts to a template type with pointer",
+    "an array type that decays to a pointer": "no functional casts to a template type with pointer",
+    "a library pointer typedef": "no functional casts to pointer",
+    "a libc pointer typedef": "no functional casts to timer_t",
+    "__typeof__": "no reserved names (__typeof__)",
+    "a cast after an if condition": "no casts to pointer or reference types",
+    "a cast after a for header": "no casts to pointer or reference types",
+    "a cast after else": "no casts to pointer or reference types",
+    "a cast after do": "no casts to pointer or reference types",
+    "delete": "'delete' is not allowed",
+    "placement new": "'new' is not allowed",
+    "a template helper": "'template' is not allowed",
+    "a new test calling with_armed_fake": "'with_armed_fake' is a helper new code may not use",
+    "a new test calling run_fake": "'run_fake' is a helper new code may not use",
+    "a new test calling can_start_counters": "'can_start_counters' is a helper new code may not use",
+    "a new test calling gpus_of": "'gpus_of' is a helper new code may not use",
     "function pointer typedef cast of an offset": "no casts to pointer or reference types",
     "a pointer cast after return": "no casts to pointer or reference types",
     "dynamic_cast to a pointer": "no casts to pointer types other than void*",
@@ -1061,6 +1223,30 @@ NEW_MEMBER = (
     "  return AMDSMI_STATUS_SUCCESS;\n}\n"
 )
 GOOD = [
+    (
+        "a comparison with a product",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      bool b = n < n * 2 && n > 1;\n      (void)b;\n",
+    ),
+    (
+        "void casts after if and else",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      if (n) (void)n;\n      else (void)n;\n",
+    ),
+    (
+        "a template argument without a pointer",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      std::vector<uint64_t> v(2);\n      (void)v;\n",
+    ),
     (
         "a static constexpr local",
         "energy",
@@ -1286,6 +1472,11 @@ def test_g1_rejects_files_outside_the_allowlist(s2_cases, tmp_path):
     assert errors(res, "G1") == [
         "projects/rdc/rdc_libs/rdc/src/SmiUtils.cc: not one of the files the agent may edit"
     ]
+
+
+def test_line_breaks_are_every_separator_python_splits_on():
+    seps = {chr(i) for i in range(0x110000) if len(("a" + chr(i) + "b").splitlines()) > 1}
+    assert seps - {"\n"} == set(gates.LINE_BREAKS)
 
 
 @pytest.mark.parametrize("ch", list(gates.LINE_BREAKS))
@@ -2019,8 +2210,8 @@ def test_g10_judges_a_test_that_names_no_reading_on_its_own(s2_cases, tmp_path):
 
 
 def test_g10_counts_a_field_checked_only_by_a_test_of_its_own_reading(s2_cases, tmp_path):
-    # GPU_UTIL reports the fake's GFX_ACTIVITY_PCT. A GPU_UTIL test that compares JPEG's reading
-    # fails when JPEG's reading changes, but it does not check GPU_UTIL's value.
+    # GPU_UTIL reports the fake's GFX_ACTIVITY_PCT. A GPU_UTIL test that names only JPEG's
+    # reading does not check GPU_UTIL's value: G10 asks for its own reading.
     case = s2_cases("jpeg")
     head = case.fresh_head(tmp_path)
     p = head / TEST
@@ -2108,6 +2299,85 @@ def test_g10_does_not_count_a_field_named_only_in_a_string(s2_cases, tmp_path):
     ctx.runner = StubRunner(full=both, alone=both, mutant=failed, shifted=shifted)
     res = gates.validate(ctx, only=("G10",))
     assert any("average_gfx_activity" in e for e in errors(res, "G10")), res["G10"]
+
+
+def test_g10_changes_only_the_readings_of_the_field_a_test_counts_for(s2_cases, tmp_path):
+    # One test reads JPEG and GPU_UTIL: it compares JPEG's value, checks only GPU_UTIL's status
+    # and names GPU_UTIL's reading in a statement that checks nothing. Changing both readings
+    # at once fails it through JPEG; changing GPU_UTIL's alone shows it does not check that value.
+    case = s2_cases("jpeg")
+    head = case.fresh_head(tmp_path)
+    p = head / TEST
+    at = p.read_text().rindex("}  // namespace")
+    extra = (
+        "TEST(FieldValues, DmeSyncBoth) {\n"
+        "  with_fake({}, [](RdcMetricFetcherImpl& fetcher) {\n"
+        "    rdc_field_value value;\n"
+        f"    ASSERT_EQ(fetcher.fetch_smi_field(0, {case.field['name']}, &value), RDC_ST_OK);\n"
+        "    EXPECT_EQ(value.value.l_int, Gpu0::JPEG_BUSY_PCT);\n"
+        "    ASSERT_EQ(fetcher.fetch_smi_field(0, RDC_FI_GPU_UTIL, &value), RDC_ST_OK);\n"
+        "    (void)Gpu0::GFX_ACTIVITY_PCT;\n"
+        "  });\n}\n\n"
+    )
+    p.write_text(p.read_text()[:at] + extra + p.read_text()[at:])
+    summary = json.loads(json.dumps(case.agent))
+    summary["metrics"].append(
+        {
+            "dme": "GPU_UTIL_X",
+            "decision": "implement",
+            "rdc_field": "RDC_FI_GPU_UTIL",
+            "source": {"kind": "direct", "api_or_counter": "amdsmi_get_gpu_metrics_info"},
+        }
+    )
+    name = "FieldValues." + case.field["test_name"]
+    both = f"[       OK ] {name} (1 ms)\n[       OK ] FieldValues.DmeSyncBoth (1 ms)\n"
+    failed = f"[  FAILED  ] {name} (1 ms)\n[  FAILED  ] FieldValues.DmeSyncBoth (1 ms)\n"
+
+    class Runner(StubRunner):
+        # A test fails exactly when JPEG's reading changes.
+        def unit_tests(self, mutant=False, filter_tests=None, also_filter=None, shift=None):
+            res = super().unit_tests(mutant, filter_tests, also_filter, shift)
+            if shift:
+                self.shifts.append(shift)
+                log = "".join(
+                    f"[  FAILED  ] {t} (1 ms)\n"
+                    if "JPEG_BUSY_PCT" in r
+                    else f"[       OK ] {t} (1 ms)\n"
+                    for t, r in shift.items()
+                )
+                res["shifted"] = {"passed": False, "log": log, "timed_out": False}
+            return res
+
+    ctx = case.ctx(head=head, summary=summary)
+    ctx.runner = Runner(full=both, alone=both, mutant=failed)
+    ctx.runner.shifts = []
+    res = gates.validate(ctx, only=("G10",))
+    assert ctx.runner.shifts == [
+        {name: ["JPEG_BUSY_PCT"], "FieldValues.DmeSyncBoth": ["JPEG_BUSY_PCT"]},
+        {"FieldValues.DmeSyncBoth": ["GFX_ACTIVITY_PCT"]},
+    ]
+    assert errors(res, "G10") == [
+        "FieldValues.DmeSyncBoth still passes when the fake's GFX_ACTIVITY_PCT readings change, "
+        "so it does not check the value (compare the value with what the reading predicts; the "
+        "fake member must report it through V(k<NAME>, ...))"
+    ]
+
+
+def test_g10_does_not_count_any_reading_for_a_field_whose_call_the_fake_lacks(s2_cases):
+    # JPEG's own code calls no amd-smi function: G10 goes by the declared API. One the fake
+    # does not have leaves G10 nothing to tie a reading to, so the field is listed for a person.
+    case = s2_cases("jpeg")
+    ok_line, failed_line = gtest_lines(case)
+    summary = json.loads(json.dumps(case.agent))
+    for d in summary["metrics"]:
+        if d.get("rdc_field") == case.field["name"]:
+            d["source"] = dict(d.get("source") or {}, api_or_counter="amdsmi_get_nothing")
+    shifted = {"passed": False, "log": failed_line, "timed_out": False}
+    ctx = case.ctx(summary=summary)
+    ctx.runner = StubRunner(full=ok_line, alone=ok_line, mutant=failed_line, shifted=shifted)
+    res = gates.validate(ctx, only=("G10",))
+    assert res["G10"]["ok"], res["G10"]
+    assert ctx.results.get("needs_validation") == [case.field["name"]]
 
 
 def test_g10_lists_a_field_when_the_target_fake_cannot_shift(s2_cases):
