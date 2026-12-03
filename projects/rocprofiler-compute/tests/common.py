@@ -18,6 +18,8 @@ from threading import Thread
 from typing import Dict, Set
 from unittest.mock import Mock
 
+import pandas as pd
+
 import config
 from membw_analysis.models import BottleneckNode, MemBwAnalysisResult, SupportingMetric
 from memory_chart.loader import Layouts, PanelConfigs
@@ -33,6 +35,28 @@ if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
 MEMORY_CHART_TITLE = "3. Memory Chart (Normalization: per_kernel)"
+
+# Representative metric values for a UTCL1-stall + HBM-BW-bound workload
+UTCL1_HBM_WORKLOAD = {
+    "L1 Cache - TA stalled by TCP (aggregated)": 22.4,
+    "L1 Cache - TCP stalled by UTCL1": 18.7,
+    "L1 Cache - TCP stalled by UTCL2": 1.2,
+    "L1 Cache - TCP stalled by TD": 0.5,
+    "L1 Cache - TCP stalled by L2": 2.1,
+    "L1 Cache - VMEM stalled by L1 Cache": 3.0,
+    "L2 Back Pressure Indicator": 5.0,
+    "L2 Memory BW Bound - Combined Credit Pressure": 15.0,
+    "L2 Memory BW Bound - Read Credit Pressure": 12.0,
+    "L2 Memory BW Bound - Write Credit Pressure": 3.0,
+    "L2 Internal Resource Pressure - Latency FIFO": 2.0,
+    "L2 Internal Resource Pressure - Source FIFO": 1.0,
+    "L2 Cache Efficiency": 80.0,
+    "L2 Remote Access Pressure (GMI)": 0.5,
+    "EA IO BW Bound - Combined": 0.0,
+    "EA Write Backpressure": 1.0,
+    "EA HBM Atomic Pressure": 0.5,
+}
+
 SINGLE_PASS_SET = "launch_stats"
 
 
@@ -93,6 +117,27 @@ def memory_chart_text(arch, values=None, membw=None) -> str:
             membw=membw,
         )
     )
+
+
+def membw_panel_dfs(metric_values):
+    """Build panel 3000 DataFrames from a flat metric dict."""
+    table_3001_keys = [k for k in metric_values if k.startswith("L1")]
+    table_3002_keys = [k for k in metric_values if k.startswith("L2")]
+    table_3003_keys = [k for k in metric_values if k.startswith("EA")]
+
+    dfs = {}
+    for table_id, keys in [
+        (3001, table_3001_keys),
+        (3002, table_3002_keys),
+        (3003, table_3003_keys),
+    ]:
+        if keys:
+            dfs[table_id] = pd.DataFrame({
+                "Metric": keys,
+                "Avg": [metric_values[k] for k in keys],
+                "Unit": ["Percent"] * len(keys),
+            })
+    return dfs
 
 
 def bottleneck(

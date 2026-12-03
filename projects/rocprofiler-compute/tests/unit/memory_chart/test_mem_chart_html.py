@@ -4,17 +4,31 @@
 """The HTML memory chart page and the values it shows."""
 
 import common
+import pandas as pd
 import pytest
 
+from membw_analysis.tree_spec import load_tree_spec
 from memory_chart.loader import Layouts, PanelConfigs
-from memory_chart.mem_chart_html import MODEL_ID, chart_view, mem_chart_document
+from memory_chart.mem_chart_html import (
+    MODEL_ID,
+    KernelView,
+    chart_view,
+    kernel_views,
+    mem_chart_document,
+)
 from memory_chart.render import LEGEND_ENTRIES
 from memory_chart.units import panel_units
 from utils.html_report.report_shell import truncate_kernel_name
+from utils.parser import KernelTables
 
 MEMORY_CHART_ARCHS = common.memory_chart_archs()
 # Longer than the kernel list shows
 LONG_KERNEL_NAME = "kernel_b" * 40
+
+
+def metric_table(values):
+    """An evaluated memory chart table holding these metric values."""
+    return pd.DataFrame({"Value": pd.Series(values)}).rename_axis("Metric_ID")
 
 
 @pytest.mark.parametrize("arch", MEMORY_CHART_ARCHS)
@@ -85,6 +99,42 @@ def test_each_stall_links_to_its_guidance_block():
     ]
 
 
+def test_kernel_views_read_each_kernel_from_its_own_tables():
+    """Each kernel's view has its own values and its own memory bandwidth
+    analysis, in the given order; without a membw spec no kernel has one."""
+    values = common.memory_chart_values("gfx950")
+    units = panel_units(PanelConfigs.for_arch("gfx950"))
+    quiet = {metric: 1.0 for metric in common.UTCL1_HBM_WORKLOAD}
+    quiet["L2 Cache Efficiency"] = 95.0
+    stalled = {301: metric_table(values)}
+    stalled.update(common.membw_panel_dfs(common.UTCL1_HBM_WORKLOAD))
+    idle = {301: metric_table({metric: 0.0 for metric in values})}
+    idle.update(common.membw_panel_dfs(quiet))
+    kernel_tables = {
+        5: KernelTables("kernel_b", idle),
+        3: KernelTables("kernel_a", stalled),
+    }
+
+    views = kernel_views(
+        "gfx950", [301], units, kernel_tables, load_tree_spec("gfx950")
+    )
+    without_spec = kernel_views("gfx950", [301], units, kernel_tables, None)
+
+    assert [(view.kernel_id, view.name) for view in views] == [
+        (5, "kernel_b"),
+        (3, "kernel_a"),
+    ]
+    idle_view, stalled_view = (view.view for view in views)
+    assert stalled_view["values"] == chart_view("gfx950", values, units, None)["values"]
+    assert idle_view["values"] != stalled_view["values"]
+    assert any(stalled_view["stalls"].values())
+    assert stalled_view["guidance"]
+    assert not any(idle_view["stalls"].values())
+    assert idle_view["status"].startswith("Memory Bandwidth Analysis: No ")
+    for view in without_spec:
+        assert (view.view["status"], view.view["guidance"]) == (None, [])
+
+
 def test_document_describes_each_value_and_groups_the_arrows():
     """Each value carries its panel config name and description, and the edges
     between columns hold every arrow between main-row blocks."""
@@ -101,7 +151,7 @@ def test_document_describes_each_value_and_groups_the_arrows():
             common.MEMORY_CHART_TITLE,
             PanelConfigs.for_arch("gfx950"),
             view,
-            [("kernel_a", view), (LONG_KERNEL_NAME, view)],
+            [KernelView(0, "kernel_a", view), KernelView(3, LONG_KERNEL_NAME, view)],
         ),
         MODEL_ID,
     )
