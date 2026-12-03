@@ -135,6 +135,7 @@ TEST(SystemUnit, UPSTREAM_DRIFT__FetchUsesTheLocalFileWithoutDownloading) {
   EXPECT_TRUE(fetched.unable_reason.empty()) << fetched.unable_reason;
   EXPECT_EQ(fetched.text, "#define SAMPLE 1\n");
   EXPECT_EQ(fetched.source, "file " + file.path());
+  EXPECT_EQ(fetched.upstream_commit, "not looked up (local file)");
   EXPECT_EQ(&fetched, &FetchUpstream(source)) << "a second call should reuse the first result";
 }
 

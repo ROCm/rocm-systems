@@ -210,7 +210,7 @@ FetchResult Fetch(const UpstreamSource& source) {
     if (text.empty()) {
       return {"", std::string(source.local_file_env) + "=" + local + " is missing or empty", ""};
     }
-    return {text, "", std::string("file ") + local};
+    return {text, "", std::string("file ") + local, "not looked up (local file)"};
   }
   FetchResult result = FetchUrl(source.url);
   if (result.unable_reason.empty()) {
