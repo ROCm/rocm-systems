@@ -200,7 +200,8 @@ TEST(OlderPackedInteger, Arithmetic) {
               EXPECT_EQ(cu->read_vgpr(base + 2, lane), test.c);
             }
           }
-          if (family.arch == rocjitsu::IsaFamily::Rdna2) {
+          if (family.arch == rocjitsu::IsaFamily::Rdna1 ||
+              family.arch == rocjitsu::IsaFamily::Rdna2) {
             // Native binary OPSEL chooses A/B independently and preserves the other destination
             // half.
             for (uint8_t opsel : {0, 1, 2, 3, 8, 9, 10, 11}) {
@@ -209,8 +210,12 @@ TEST(OlderPackedInteger, Arithmetic) {
                 cu->write_vgpr(base + 1, lane, 0x00040002);
                 cu->write_vgpr(base + 4, lane, 0xdeadbeef);
               }
-              const auto words = rdna2::build_vop3(
-                  rdna2::kVAddNcU16Vop3, {.vdst = 4, .op_sel = opsel, .src0 = 256, .src1 = 257});
+              const auto words =
+                  family.arch == rocjitsu::IsaFamily::Rdna1
+                      ? rdna1::build_vop3(rdna1::kVAddNcU16Vop3,
+                                          {.vdst = 4, .op_sel = opsel, .src0 = 256, .src1 = 257})
+                      : rdna2::build_vop3(rdna2::kVAddNcU16Vop3,
+                                          {.vdst = 4, .op_sel = opsel, .src0 = 256, .src1 = 257});
               auto decoded = decoder->decode_window(words);
               ASSERT_TRUE(decoded.succeeded());
               ASSERT_TRUE(cu->execute_instruction(decoded.value().get(), *wave).succeeded());
@@ -230,12 +235,7 @@ TEST(OlderPackedInteger, Arithmetic) {
           const uint16_t high[] = {0x8000, 4, 4, 0xffff, 0xffff, 0x8000};
           for (int operation = 0; operation < 6; ++operation) {
             for (uint8_t opsel : {0, 15}) {
-              // gfx1010's legacy executor does not yet honor these selectors;
-              // do not turn that known omission into a required numeric result.
-              if (opsel && family.arch == rocjitsu::IsaFamily::Rdna1) {
-                continue;
-              }
-              const bool high_half = opsel && family.arch != rocjitsu::IsaFamily::Rdna1;
+              const bool high_half = opsel != 0;
               const uint32_t value = high_half ? high[operation] : low[operation];
               const uint32_t expected =
                   high_half ? (value << 16) | 9U : (cdna ? 0U : 0xffff0000U) | value;

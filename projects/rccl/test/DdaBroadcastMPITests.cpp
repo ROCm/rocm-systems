@@ -15,7 +15,7 @@
  * receive allocation: the payload and the guard bytes around it. Before each
  * call rcclGetCollImplInfo must report the DDA tier the case targets.
  *
- * Broadcast DDA is opt-in and its caps come from RCCL_PARAM, which caches on
+ * Broadcast DDA caps and overrides come from RCCL_PARAM, which caches on
  * first read, so the settings below must be in the environment before the first
  * communicator. The standard_env_dda_bc category in test_categories_mpi.yaml does
  * that; a process whose cached settings differ skips on every rank.

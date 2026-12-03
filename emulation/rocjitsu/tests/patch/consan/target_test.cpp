@@ -81,6 +81,50 @@ TEST_P(ConSanTargetStatic, CallableArtifactsPreserveStaticSitesAndPrivateFrameAd
   }
 }
 
+TEST_P(ConSanTargetStatic, DualAccessesOwnOneBaseAndTwoStaticElementIndices) {
+  const test::TargetMode mode = GetParam();
+  const TargetProfile &target = *target_profile(mode.target);
+  for (const uint32_t width : {4u, 8u}) {
+    for (const std::string_view spacing : {"normal", "stride64"}) {
+      const std::string name =
+          "width-dual-b" + std::to_string(width * 8) + "-" + std::string(spacing) + "-values";
+      SCOPED_TRACE(name);
+      const std::vector<uint8_t> original =
+          test::read_fixture(test::target_fixture_path(mode, name));
+      ASSERT_FALSE(original.empty());
+      InputError error;
+      const FailureOr<InputProgram> input =
+          build_input_program(original, target, "lds_producer_consumer", error);
+      ASSERT_TRUE(input.succeeded()) << error.message;
+      ASSERT_EQ(input.value().accesses.size(), 2u);
+      EXPECT_EQ(input.value().accesses[0].kind, AccessKind::Write);
+      EXPECT_EQ(input.value().accesses[1].kind, AccessKind::Read);
+      for (const NativeLdsAccess &access : input.value().accesses) {
+        EXPECT_EQ(access.width, width);
+        EXPECT_EQ(access.immediate_bytes, 0u);
+        EXPECT_EQ(access.lds_ranges.shape,
+                  spacing == "normal" ? LdsRangeShape::Dual : LdsRangeShape::DualStride64);
+        EXPECT_EQ(access.lds_ranges.offset0, 3u);
+        EXPECT_EQ(access.lds_ranges.offset1, 5u);
+      }
+      const FailureOr<PreparedArtifact> artifact =
+          prepare(original, target, "lds_producer_consumer", error);
+      ASSERT_TRUE(artifact.succeeded()) << error.message;
+      ASSERT_EQ(artifact.value().manifest.sites.size(), 2u);
+      for (size_t index = 0; index < input.value().accesses.size(); ++index) {
+        const SiteFacts &site = artifact.value().manifest.sites[index];
+        EXPECT_EQ(site.lds_ranges, input.value().accesses[index].lds_ranges);
+        EXPECT_EQ(site.width, width);
+        EXPECT_EQ(site.original_offset, input.value().accesses[index].original_offset);
+      }
+      PreparedArtifact changed = artifact.value();
+      ++changed.manifest.sites[0].lds_ranges.offset1;
+      EXPECT_TRUE(validate_prepared(original, changed, error).failed());
+      EXPECT_EQ(error.message, "prepared bytes/facts do not match the canonical preservation plan");
+    }
+  }
+}
+
 TEST(ConSanNativeWidthsStatic, AdmitGfx1250B64WithExactWidths) {
   const std::vector<uint8_t> original =
       test::read_fixture(test::target_fixture_path({"gfx1250", 32}, "native-9"));
@@ -519,6 +563,70 @@ TEST_P(ConSanTargetStatic, LoopLaneSelectorsAvoidScalarReadModifyReadHazards) {
     }
     EXPECT_EQ(vector_selectors, 2u);
   }
+}
+
+TEST(ConSanInputImage, SingleKernelLocalCallsUseTheQualifiedManifestUnderBothPolicies) {
+  constexpr std::array<std::string_view, 1> selected = {"lds_producer_consumer"};
+  const TargetProfile &target = *target_profile("gfx950");
+  for (const char *name : {"width-flat-load-helper", "width-flat-load-helperlookalike"}) {
+    SCOPED_TRACE(name);
+    const std::vector<uint8_t> original =
+        test::read_fixture(test::target_fixture_path({"gfx950", 64}, name));
+    ASSERT_FALSE(original.empty());
+    for (FlatPolicy policy : {FlatPolicy::Likely, FlatPolicy::Strict}) {
+      SCOPED_TRACE(static_cast<unsigned>(policy));
+      InputError error;
+      const FailureOr<PreparedArtifact> single =
+          prepare(original, target, selected[0], error, policy);
+      ASSERT_TRUE(single.succeeded()) << error.message;
+      const FailureOr<PreparedImageArtifact> image =
+          prepare_image(original, target, selected, error, policy);
+      ASSERT_TRUE(image.succeeded()) << error.message;
+      EXPECT_EQ(image.value().image, single.value().image);
+      EXPECT_EQ(image.value().facts, single_entry_image_facts(single.value().manifest, 16, 16));
+    }
+  }
+}
+
+TEST(ConSanInput, GroupFlatRechecksTheApertureOnABarrierLoopBackedge) {
+  std::vector<uint8_t> image =
+      test::read_fixture(test::target_fixture_path({"gfx950", 64}, "width-flat-load-overlap"));
+  const TargetProfile &target = *target_profile(950);
+  InputError error;
+  const FailureOr<InputProgram> baseline =
+      build_input_program(image, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(baseline.succeeded()) << error.message;
+  const uint64_t entry = baseline.value().kernel.entry_text_offset;
+  const size_t start = baseline.value().text_file_offset + entry;
+  constexpr std::array<uint32_t, 13> loop = {
+      0xbe8a0082,             // s_mov_b32 s10, 2
+      0x7e040280,             // v_mov_b32_e32 v2, 0
+      0xbe8401eb,             // setup: s_mov_b64 s[4:5], src_shared_base
+      0x7e060205,             // v_mov_b32_e32 v3, s5
+      0xdc500000, 0x04000002, // load: flat_load_dword v4, v[2:3]
+      0x7e060201,             // v_mov_b32_e32 v3, s1 (kernarg high word for next iteration)
+      0xbf8c0000,             // s_waitcnt 0
+      0xbf8a0000,             // s_barrier
+      0x808a810a,             // s_sub_u32 s10, s10, 1
+      0xbf06800a,             // s_cmp_eq_u32 s10, 0
+      0xbf84fff6,             // s_cbranch_scc0 setup
+      0xbf810000};            // s_endpgm
+  ASSERT_LE(start + sizeof(loop), image.size());
+  std::memcpy(image.data() + start, loop.data(), sizeof(loop));
+
+  const FailureOr<PreparedArtifact> repeated =
+      prepare(image, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(repeated.succeeded()) << error.message;
+  EXPECT_EQ(repeated.value().manifest.scope, ScopeKind::NativeLdsWorkgroupBarrierLoop);
+  ASSERT_EQ(repeated.value().manifest.sites.size(), 1u);
+  EXPECT_EQ(repeated.value().manifest.sites[0].origin, AccessOrigin::GroupFlat);
+  EXPECT_EQ(repeated.value().manifest.sites[0].original_offset, entry + 16);
+
+  // Branch straight to the load on the second iteration. Only the first
+  // iteration reaches it with a shared pointer.
+  wire::write_u32(image, start + 44, 0xbf84fff8); // s_cbranch_scc0 load
+  EXPECT_TRUE(prepare(image, target, "lds_producer_consumer", error).failed());
+  EXPECT_EQ(error.code, InputErrorCode::UnsupportedAccess) << error.message;
 }
 
 TEST_P(ConSanTargetStatic, PreserveRealLoopBackedgesAndRejectMultipleBlockCycles) {

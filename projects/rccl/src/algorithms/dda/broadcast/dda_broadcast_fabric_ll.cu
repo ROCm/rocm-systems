@@ -66,7 +66,7 @@ dim3 ddaLLBcGrid(const ncclComm* comm, bool isRoot, size_t bytes) {
 }
 
 // Where this comm's LL banks live: [base, base + 2 * bank) of every rank's scratch. Fabric uses the whole scratch;
-// IPC the region past ddaScratchBytes that ncclDdaIpcCommInit keeps free of Simple staging.
+// IPC uses the separate kDdaIpcLLRegionBytes region.
 struct DdaLLBcRegion {
   size_t base;
   size_t bank;

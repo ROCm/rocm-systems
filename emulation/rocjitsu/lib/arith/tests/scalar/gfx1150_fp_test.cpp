@@ -173,6 +173,33 @@ TEST(Gfx1150ScalarFp, Fma) {
       EXPECT_EQ(result, snan | (ieee ? (test.half ? 0x200U : 0x400000U) : 0));
       EXPECT_EQ(status, kInitialFpStatus | RJ_ARITH_EXCEPTION_INVALID);
     }
+    if (test.half) {
+      for (uint64_t semantics :
+           {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
+            RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+        for (uint64_t ieee : {uint64_t(0), RJ_ARITH_FP_IEEE_MODE}) {
+          uint32_t result = snan, status = kInitialFpStatus;
+          ASSERT_EQ(test.call(semantics | ieee, 0, &result, one, one, snan, &status),
+                    RJ_ARITH_SUCCESS);
+          EXPECT_EQ(result, snan | (ieee ? 0x200U : 0));
+          // Invalid multiplication overrides the accumulator's signaling NaN.
+          for (uint32_t zero : {0U, 1U}) {
+            const uint64_t flush = zero ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0;
+            for (bool swap : {false, true}) {
+              result = snan;
+              status = kInitialFpStatus;
+              ASSERT_EQ(test.call(semantics | ieee | flush, 0, &result, swap ? 0x7c00U : zero,
+                                  swap ? zero : 0x7c00U, snan, &status),
+                        RJ_ARITH_SUCCESS);
+              EXPECT_EQ(result, 0xfe00U);
+              EXPECT_EQ(status, kInitialFpStatus | (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY
+                                                        ? RJ_ARITH_EXCEPTION_INVALID
+                                                        : 0));
+            }
+          }
+        }
+      }
+    }
     check_rejections([&](auto flags, auto result, auto status) {
       return test.call(flags, 0, result, one, one, one, status);
     });

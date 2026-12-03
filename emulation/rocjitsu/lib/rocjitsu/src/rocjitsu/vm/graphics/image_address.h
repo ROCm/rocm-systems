@@ -117,6 +117,12 @@ inline std::optional<uint64_t> gfx12_image_offset(uint32_t x, uint32_t y, uint32
 }
 
 /// Tiled bases include pipe/bank XOR bits in their low, block-relative address.
+inline uint64_t gfx12_image_address_from_offset(uint64_t base, uint64_t offset,
+                                                uint32_t block_log2) {
+  const uint64_t block_mask = (uint64_t{1} << block_log2) - 1;
+  return (base & ~block_mask) + (offset ^ (base & block_mask));
+}
+
 inline std::optional<uint64_t> gfx12_image_address(uint64_t base, uint32_t x, uint32_t y,
                                                    uint32_t width, uint32_t bytes,
                                                    uint32_t swizzle) {
@@ -124,12 +130,7 @@ inline std::optional<uint64_t> gfx12_image_address(uint64_t base, uint32_t x, ui
   if (!offset) {
     return std::nullopt;
   }
-  if (!swizzle) {
-    return base + *offset;
-  }
-  const uint32_t block_log2 = image_block_log2(true, swizzle);
-  const uint64_t block_mask = (uint64_t{1} << block_log2) - 1;
-  return (base & ~block_mask) + (*offset ^ (base & block_mask));
+  return gfx12_image_address_from_offset(base, *offset, image_block_log2(true, swizzle));
 }
 
 /// Within-block XY equation for 64/256 KiB GFX11 display and render tiling on GB_ADDR_CONFIG=0x545.

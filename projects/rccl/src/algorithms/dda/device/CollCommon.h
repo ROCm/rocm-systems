@@ -241,8 +241,9 @@ static inline __device__ void allGather(T* const* __restrict__ ipcbuffs, T* __re
   }
 }
 
-inline uint32_t divRoundUp(size_t a, size_t b) {
-  uint32_t y = static_cast<uint32_t>((a + b - 1) / b);
+// Returns size_t: at >= 64 GiB the thread and warp counts exceed uint32, so narrow only after clamping.
+inline size_t divRoundUp(size_t a, size_t b) {
+  size_t y = (a + b - 1) / b;
   if (y == 0) {
     y = 1;
   }
@@ -283,6 +284,12 @@ inline DdaRsIpcStaging ddaReduceScatterIpcStaging(size_t recvcount, int typeSize
   return DdaRsIpcStaging::HostPreCopy;
 }
 
+// True when the DDA IPC AllReduce tree kernel copies sendbuff itself.
+// 0 keeps every tree on the host copy.
+inline bool ddaAllReduceTreeIpcStagesInKernel(size_t bytes, size_t kernelCopyMaxBytes) {
+  return bytes <= kernelCopyMaxBytes;
+}
+
 constexpr uint32_t calcBlockCount(size_t numThreads, size_t threadsPerBlock, size_t maxBlocks) {
   const auto uNumThreads = static_cast<uint64_t>(numThreads);
   const auto uThreadsPerBlock = static_cast<uint64_t>(threadsPerBlock);
@@ -321,14 +328,13 @@ inline std::pair<dim3, dim3> getGridAndBlockDims(size_t count, int typeSize, siz
   dim3 threads(0, 1, 1);
   dim3 blocks(0, 1, 1);
   if (ddaAlltoAllSingleBlockGrid(count, typeSize)) {
-    threads.x = divRoundUp(count, elementsPerWarp) * kDdaThreadGranule;
+    threads.x = static_cast<uint32_t>(divRoundUp(count, elementsPerWarp) * kDdaThreadGranule);
     blocks.x = 1;
   } else {
     auto warpsRequired = divRoundUp(count, elementsPerWarp);
     blocks.x = calcBlockCount(divRoundUp(count, elementsPerThread), kThreadsPerBlock, maxBlocks);
     auto warpsPerBlock = divRoundUp(warpsRequired, blocks.x);
-    auto threadsPerBlock = std::min<uint32_t>(kThreadsPerBlock, warpsPerBlock * kDdaThreadGranule);
-    threads.x = threadsPerBlock;
+    threads.x = static_cast<uint32_t>(std::min<size_t>(kThreadsPerBlock, warpsPerBlock * kDdaThreadGranule));
   }
 
   return std::make_pair(blocks, threads);
@@ -345,8 +351,8 @@ constexpr size_t kDdaLLMaxBytes = (size_t)(32) * 1024 * 1024;
 // it, floored to 128B so LL128 lines in bank 1 stay 128B-aligned. Every LL/LL128
 // tier that derives its slot stride from the bank rather than a fixed constant
 // puts bank 1 at the same byte offset, which is what stops one tier landing on
-// flag words another is still polling. Exception: IPC Broadcast LL keeps its banks
-// in the kDdaIpcLLRegionBytes region past ddaScratchBytes, which no other tier uses.
+// flag words another is still polling. IPC Broadcast LL uses separate banks;
+// see kDdaIpcLLRegionBytes below.
 constexpr size_t ddaBankSize(size_t bytes) {
   return (bytes / 2) / 128 * 128;
 }
