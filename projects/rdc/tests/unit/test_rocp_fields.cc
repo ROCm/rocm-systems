@@ -463,14 +463,13 @@ TEST_F(RocpFieldsTest, OccElapsedWithItsInputsInTheBatch) {
   }
 }
 
-// rocp_lookup() reads each counter in its own sample, and must derive the same values. It looks
-// the GPU up before it starts the profiler, so a bulk read starts the profiler first.
+// rocp_lookup() reads each counter in its own sample, and must derive the same values, also as
+// the first read, which starts the profiler.
 TEST_F(RocpFieldsTest, SingleLookupDerivesTheSameValues) {
   g_gpus[kMi300].counters = {{"RDC_OPS_32_PER_SIMDCYCLE", 48.0},
                              {"MeanOccupancyPerActiveCU", 40.0},
                              {"GRBM_GUI_ACTIVE", 3.0e8},
                              {"GRBM_COUNT", 6.0e8}};
-  ASSERT_EQ(bulk(kMi300, RDC_FI_PROF_ACTIVE_CYCLES).field_status, RDC_ST_OK);
 
   const Read percent = single(kMi300, RDC_FI_PROF_EVAL_FLOPS_32_PERCENT);
   const Read occupancy = single(kMi300, RDC_FI_PROF_OCC_ELAPSED);
