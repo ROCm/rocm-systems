@@ -143,7 +143,7 @@ void ResetGinHostGlobals() {
 
 }  // namespace
 
-// The one external with no owning fakes file: NCCL_PARAM(GinType) in
+// An external with no owning fakes file (rcclGinProxySetMultiSeg below is another): NCCL_PARAM(GinType) in
 // src/transport/net_ib/gin.cc, whose only fakes file today (transport_net_ib_fakes.cc)
 // is named for a different TU in that directory. The production declaration IS visible
 // -- gin/gin_host.h:63, included above -- so a signature change upstream makes this

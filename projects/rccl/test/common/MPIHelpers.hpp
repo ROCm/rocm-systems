@@ -57,6 +57,13 @@ inline bool anyRankTrue(bool localValue, MPI_Comm comm = MPI_COMM_WORLD)
     return value != 0;
 }
 
+inline bool allRanksEqual(int localValue, MPI_Comm comm = MPI_COMM_WORLD)
+{
+    long long minMax[2] = {localValue, -static_cast<long long>(localValue)};
+    MPI_Allreduce(MPI_IN_PLACE, minMax, 2, MPI_LONG_LONG, MPI_MIN, comm);
+    return minMax[0] == -minMax[1];
+}
+
 // Find a rank on another node with the requested shared-memory local rank.
 // Returns -1 when the topology has no such peer.
 inline int findRemotePeerForLocalRank(int wantedLocalRank,

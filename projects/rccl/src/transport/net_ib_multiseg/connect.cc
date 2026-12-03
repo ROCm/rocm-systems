@@ -34,6 +34,15 @@ static ncclResult_t IbMsegCheckPeerUseMultiSeg(int local, int remote, const char
   return ncclInvalidUsage;
 }
 
+// RCCL: the peer sends devIndex, and it indexes remDevs and the RMA rkey tables, filled up to its ndevs.
+static ncclResult_t rcclIbCheckPeerDevIndex(const struct IbMsegConnectionMetadata* remMeta, int qpIndex) {
+  const int devIndex = remMeta->qpInfo[qpIndex].devIndex;
+  const int nRemDevs = std::min(remMeta->ndevs, NCCL_IB_MAX_DEVS_PER_NIC);
+  if (devIndex >= 0 && devIndex < nRemDevs) return ncclSuccess;
+  WARN("NET/IB: peer QP %d reports device index %d, expected [0, %d)", qpIndex, devIndex, nRemDevs);
+  return ncclInternalError;
+}
+
 // RCCL: one page-aligned block. Multi-segment comms use combined slots, the send cursor and the layout cache;
 // otherwise the legacy FIFO.
 static ncclResult_t IbMsegSendCommAllocCts(struct IbMsegSendComm* comm, bool combinedSlots) {
@@ -964,12 +973,7 @@ static ncclResult_t IbMsegSenderQpsToRts(IbMsegSendComm* comm, struct IbMsegConn
     IbMsegSendCommDev* commDev = &comm->devs[localQp->devIndex];
     IbMsegDev* ibDev = &IbMsegDevs[commDev->base.ibDevN];
     IbMsegQpInfo* remQpInfo = &remMeta->qpInfo[qpIndex];
-    // RCCL: the peer sends devIndex, and it indexes remDevs and the RMA rkey tables, filled up to its ndevs.
-    const int nRemDevs = std::min(remMeta->ndevs, NCCL_IB_MAX_DEVS_PER_NIC);
-    if (remQpInfo->devIndex < 0 || remQpInfo->devIndex >= nRemDevs) {
-      WARN("NET/IB: peer QP %d reports device index %d, expected [0, %d)", qpIndex, remQpInfo->devIndex, nRemDevs);
-      return ncclInternalError;
-    }
+    NCCLCHECK(rcclIbCheckPeerDevIndex(remMeta, qpIndex));
     IbMsegDevInfo* remDevInfo = &remMeta->devs[remQpInfo->devIndex];
 
     localQp->remDevIdx = remQpInfo->devIndex;
@@ -1123,8 +1127,7 @@ ib_recv_dev_list:
   isP2p = handle->isP2p;
   INFO(NCCL_NET, "NET/IB: IbMsegConnect isP2p=%d", isP2p);
   comm->base.nqps = rcclIbSelectNqps(nQpsPerDev, isP2p, comm->base.vProps.ndevs, remoteVProps.ndevs, __func__);
-  // RCCL: only GIN/RMA connects pass nQpsPerDev. GIN connects that never post multi-segment chains (the collComm
-  // ring, GDAKI) also get the deeper send queue; that costs memory only.
+  // RCCL: only GIN/RMA connects pass nQpsPerDev; those without chains (collComm ring, GDAKI) pay only SQ memory.
   comm->base.isRma = nQpsPerDev > 0;
 
   comm->base.nDataQps = std::max(comm->base.vProps.ndevs, remoteVProps.ndevs);
@@ -1138,8 +1141,7 @@ ib_recv_dev_list:
   // Sender's CQ size needs to accomodate the upper bound of number of send
   // requests multiplied by the number of QPs used per request.
   int cqSize;
-  // RCCL: the deeper RMA send queue keeps this CQ size, since a request has at most one signaled WR (its round's
-  // tail) outstanding. Signaling more WRs per request would need a deeper CQ.
+  // RCCL: the deeper RMA send queue keeps this CQ size: a request has at most one signaled WR outstanding.
   cqSize = NET_IB_MAX_REQUESTS * rcclIbCqQpsPerDev(nQpsPerDev);
   for (int i = 0; i < comm->base.vProps.ndevs; i++) {
     int ibDevN = comm->base.vProps.devs[i];
@@ -1445,12 +1447,7 @@ static ncclResult_t IbMsegReceiverQpsCreateToRts(IbMsegRecvComm* rComm, struct I
     IbMsegQpInfo* remQpInfo = &remMeta->qpInfo[qpIndex];
     IbMsegQpInfo* localQpInfo = &meta->qpInfo[qpIndex];
     int remDevIndex = remQpInfo->devIndex;
-    // RCCL: the peer sends devIndex, and it indexes remDevs and the RMA rkey tables, filled up to its ndevs.
-    const int nRemDevs = std::min(remMeta->ndevs, NCCL_IB_MAX_DEVS_PER_NIC);
-    if (remDevIndex < 0 || remDevIndex >= nRemDevs) {
-      WARN("NET/IB: peer QP %d reports device index %d, expected [0, %d)", qpIndex, remDevIndex, nRemDevs);
-      return ncclInternalError;
-    }
+    NCCLCHECK(rcclIbCheckPeerDevIndex(remMeta, qpIndex));
     IbMsegDevInfo* remDevInfo = &remMeta->devs[remDevIndex];
     IbMsegQp* localQp = &rComm->base.qps[qpIndex];
 
