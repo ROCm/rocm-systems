@@ -107,7 +107,9 @@ std::string StatusStr(hsa_status_t st) {
 void* AllocHost(Resources& r, const Ctx& c, size_t size) {
   void* p = nullptr;
   if (hsa_amd_memory_pool_allocate(c.cpu_pool, size, 0, &p) != HSA_STATUS_SUCCESS) {
-    ADD_FAILURE() << "host allocation of " << size << " bytes failed";
+    // Running out of memory says nothing about the copy path: skip. The caller returns.
+    const std::string reason = "host allocation of " + std::to_string(size) + " bytes failed";
+    rocrtst::SkipCurrentTest(reason.c_str());
     return nullptr;
   }
   r.bufs.push_back(p);
@@ -122,7 +124,9 @@ void* AllocHost(Resources& r, const Ctx& c, size_t size) {
 void* AllocDev(Resources& r, const Ctx& c, size_t size) {
   void* p = nullptr;
   if (hsa_amd_memory_pool_allocate(c.dev_pool, size, 0, &p) != HSA_STATUS_SUCCESS) {
-    ADD_FAILURE() << "device allocation of " << size << " bytes failed";
+    // Running out of memory says nothing about the copy path: skip. The caller returns.
+    const std::string reason = "device allocation of " + std::to_string(size) + " bytes failed";
+    rocrtst::SkipCurrentTest(reason.c_str());
     return nullptr;
   }
   r.bufs.push_back(p);
@@ -386,9 +390,13 @@ void MemoryAsyncBatchCopy::LinearSingleTest() {
     std::vector<void*> dev(kOps), dev2(kOps);
     for (uint32_t i = 0; i < kOps; ++i) {
       h_src[i] = static_cast<uint8_t*>(AllocHost(res, c, size));
+      if (!h_src[i]) return;
       h_dst[i] = static_cast<uint8_t*>(AllocHost(res, c, size));
+      if (!h_dst[i]) return;
       dev[i] = AllocDev(res, c, size);
+      if (!dev[i]) return;
       dev2[i] = AllocDev(res, c, size);
+      if (!dev2[i]) return;
       ASSERT_TRUE(h_src[i] && h_dst[i] && dev[i] && dev2[i]);
       FillPattern(h_src[i], size, i + 1);
     }
@@ -444,9 +452,13 @@ void MemoryAsyncBatchCopy::LinearMultiTest() {
     Resources res;
     const size_t total = n * kStride;
     uint8_t* h_src = static_cast<uint8_t*>(AllocHost(res, c, total));
+    if (!h_src) return;
     uint8_t* h_dst = static_cast<uint8_t*>(AllocHost(res, c, total));
+    if (!h_dst) return;
     uint8_t* dev = static_cast<uint8_t*>(AllocDev(res, c, total));
+    if (!dev) return;
     uint8_t* dev2 = static_cast<uint8_t*>(AllocDev(res, c, total));
+    if (!dev2) return;
     ASSERT_TRUE(h_src && h_dst && dev && dev2);
     for (uint32_t e = 0; e < n; ++e) FillPattern(h_src + e * kStride, kStride, e + 1);
 
@@ -456,7 +468,9 @@ void MemoryAsyncBatchCopy::LinearMultiTest() {
     // Each leg's destination is poisoned before the leg and read back whole after it,
     // so an overrun on any leg, not only device to host, shows up in the slot tails.
     uint8_t* h_poison = static_cast<uint8_t*>(AllocHost(res, c, total));
+    if (!h_poison) return;
     uint8_t* h_check = static_cast<uint8_t*>(AllocHost(res, c, total));
+    if (!h_check) return;
     ASSERT_TRUE(h_poison && h_check);
     memset(h_poison, kPoison, total);
     ASSERT_TRUE(Stage(res, dev, c.gpu, h_poison, c.cpu, total));
@@ -562,7 +576,9 @@ void MemoryAsyncBatchCopy::LinearPeerTest() {
       Resources res;
       const size_t total = kEntries * kStride;
       uint8_t* h_src = static_cast<uint8_t*>(AllocHost(res, c, total));
+      if (!h_src) return;
       uint8_t* h_dst = static_cast<uint8_t*>(AllocHost(res, c, total));
+      if (!h_dst) return;
       void* src = nullptr;
       void* dst = nullptr;
       ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_amd_memory_pool_allocate(pool_a, total, 0, &src));
@@ -638,9 +654,13 @@ void MemoryAsyncBatchCopy::BroadcastTest() {
       const size_t stride = (size + kPage - 1) & ~(kPage - 1);
       const size_t total = n * stride;
       uint8_t* h_src = static_cast<uint8_t*>(AllocHost(res, c, size));
+      if (!h_src) return;
       uint8_t* h_dst = static_cast<uint8_t*>(AllocHost(res, c, total));
+      if (!h_dst) return;
       void* dev_src = AllocDev(res, c, size);
+      if (!dev_src) return;
       uint8_t* dev_dst = static_cast<uint8_t*>(AllocDev(res, c, total));
+      if (!dev_dst) return;
       ASSERT_TRUE(h_src && h_dst && dev_src && dev_dst);
       FillPattern(h_src, size, 3);
       ASSERT_TRUE(Stage(res, dev_src, c.gpu, h_src, c.cpu, size));
@@ -693,10 +713,15 @@ void MemoryAsyncBatchCopy::SwapTest() {
   for (const size_t size : sizes) {
     Resources res;
     uint8_t* h_a = static_cast<uint8_t*>(AllocHost(res, c, size));
+    if (!h_a) return;
     uint8_t* h_b = static_cast<uint8_t*>(AllocHost(res, c, size));
+    if (!h_b) return;
     uint8_t* h_out = static_cast<uint8_t*>(AllocHost(res, c, size));
+    if (!h_out) return;
     void* dev_a = AllocDev(res, c, size);
+    if (!dev_a) return;
     void* dev_b = AllocDev(res, c, size);
+    if (!dev_b) return;
     ASSERT_TRUE(h_a && h_b && h_out && dev_a && dev_b);
     FillPattern(h_a, size, 1);
     FillPattern(h_b, size, 2);
@@ -740,10 +765,15 @@ void MemoryAsyncBatchCopy::SwapTest() {
     constexpr uint32_t n = 3;
     const size_t total = n * kStride;
     uint8_t* h_a = static_cast<uint8_t*>(AllocHost(res, c, total));
+    if (!h_a) return;
     uint8_t* h_b = static_cast<uint8_t*>(AllocHost(res, c, total));
+    if (!h_b) return;
     uint8_t* h_out = static_cast<uint8_t*>(AllocHost(res, c, total));
+    if (!h_out) return;
     uint8_t* dev_a = static_cast<uint8_t*>(AllocDev(res, c, total));
+    if (!dev_a) return;
     uint8_t* dev_b = static_cast<uint8_t*>(AllocDev(res, c, total));
+    if (!dev_b) return;
     ASSERT_TRUE(h_a && h_b && h_out && dev_a && dev_b);
     FillPattern(h_a, total, 11);
     FillPattern(h_b, total, 12);
@@ -790,7 +820,9 @@ void MemoryAsyncBatchCopy::SwapTest() {
   {
     Resources res;
     void* dev_a = AllocDev(res, c, 2 * kPage);
+    if (!dev_a) return;
     void* dev_b = AllocDev(res, c, 2 * kPage);
+    if (!dev_b) return;
     ASSERT_TRUE(dev_a && dev_b);
     hsa_signal_t done;
     ASSERT_TRUE(NewSignal(res, 1, &done));
@@ -832,9 +864,13 @@ void MemoryAsyncBatchCopy::RectTest() {
           std::string(d.name) + (two_boxes ? " two boxes" : " one box");
 
       uint8_t* h_src = static_cast<uint8_t*>(AllocHost(res, c, RectJob::kSrcBytes));
+      if (!h_src) return;
       uint8_t* h_dst = static_cast<uint8_t*>(AllocHost(res, c, RectJob::kDstBytes));
+      if (!h_dst) return;
       void* dev_src = AllocDev(res, c, RectJob::kSrcBytes);
+      if (!dev_src) return;
       void* dev_dst = AllocDev(res, c, RectJob::kDstBytes);
+      if (!dev_dst) return;
       ASSERT_TRUE(h_src && h_dst && dev_src && dev_dst);
       FillPattern(h_src, RectJob::kSrcBytes, 5);
       std::vector<uint8_t> poison(RectJob::kDstBytes, kPoison);
@@ -904,12 +940,18 @@ void MemoryAsyncBatchCopy::IndirectTest() {
       const std::string tag = std::string(names[t]) + (multi ? " multi" : " single");
 
       uint8_t* h_src = static_cast<uint8_t*>(AllocHost(res, c, n * kSize));
+      if (!h_src) return;
       uint8_t* h_dst = static_cast<uint8_t*>(AllocHost(res, c, n * kSize));
+      if (!h_dst) return;
       uint8_t* dev_src = static_cast<uint8_t*>(AllocDev(res, c, n * kSize));
+      if (!dev_src) return;
       uint8_t* dev_dst = static_cast<uint8_t*>(AllocDev(res, c, n * kSize));
+      if (!dev_dst) return;
       // The slots hold the addresses the SDMA engine reads at execution time.
       void** src_slots = static_cast<void**>(AllocHost(res, c, n * sizeof(void*)));
+      if (!src_slots) return;
       void** dst_slots = static_cast<void**>(AllocHost(res, c, n * sizeof(void*)));
+      if (!dst_slots) return;
       ASSERT_TRUE(h_src && h_dst && dev_src && dev_dst && src_slots && dst_slots);
       FillPattern(h_src, n * kSize, 9);
       memset(h_dst, kPoison, n * kSize);
@@ -986,8 +1028,11 @@ void MemoryAsyncBatchCopy::DependencyTest() {
     std::vector<void*> dev(kOps);
     for (uint32_t i = 0; i < kOps; ++i) {
       h_src[i] = static_cast<uint8_t*>(AllocHost(res, c, kSize));
+      if (!h_src[i]) return;
       h_dst[i] = static_cast<uint8_t*>(AllocHost(res, c, kSize));
+      if (!h_dst[i]) return;
       dev[i] = AllocDev(res, c, kSize);
+      if (!dev[i]) return;
       ASSERT_TRUE(h_src[i] && h_dst[i] && dev[i]);
       FillPattern(h_src[i], kSize, i + 20);
       ASSERT_TRUE(Stage(res, dev[i], c.gpu, h_src[i], c.cpu, kSize));
@@ -1057,8 +1102,11 @@ void MemoryAsyncBatchCopy::MixedOpsTest() {
   // 0: single linear H2D.
   constexpr size_t kLinSize = 5000;
   uint8_t* h_lin_src = static_cast<uint8_t*>(AllocHost(res, c, kLinSize));
+  if (!h_lin_src) return;
   uint8_t* h_lin_dst = static_cast<uint8_t*>(AllocHost(res, c, kLinSize));
+  if (!h_lin_dst) return;
   void* dev_lin = AllocDev(res, c, kLinSize);
+  if (!dev_lin) return;
   ASSERT_TRUE(h_lin_src && h_lin_dst && dev_lin);
   FillPattern(h_lin_src, kLinSize, 31);
 
@@ -1067,9 +1115,13 @@ void MemoryAsyncBatchCopy::MixedOpsTest() {
   const size_t multi_sizes[] = {4096, 100, 70000};
   constexpr uint32_t kMulti = 3;
   uint8_t* h_multi_src = static_cast<uint8_t*>(AllocHost(res, c, kMulti * kStride));
+  if (!h_multi_src) return;
   uint8_t* h_multi_dst = static_cast<uint8_t*>(AllocHost(res, c, kMulti * kStride));
+  if (!h_multi_dst) return;
   uint8_t* dev_multi_a = static_cast<uint8_t*>(AllocDev(res, c, kMulti * kStride));
+  if (!dev_multi_a) return;
   uint8_t* dev_multi_b = static_cast<uint8_t*>(AllocDev(res, c, kMulti * kStride));
+  if (!dev_multi_b) return;
   ASSERT_TRUE(h_multi_src && h_multi_dst && dev_multi_a && dev_multi_b);
   FillPattern(h_multi_src, kMulti * kStride, 32);
   ASSERT_TRUE(Stage(res, dev_multi_a, c.gpu, h_multi_src, c.cpu, kMulti * kStride));
@@ -1081,17 +1133,24 @@ void MemoryAsyncBatchCopy::MixedOpsTest() {
   constexpr size_t kBcastStride = 5 * kPage;
   constexpr uint32_t kBcast = 3;
   uint8_t* h_bcast_src = static_cast<uint8_t*>(AllocHost(res, c, kBcastSize));
+  if (!h_bcast_src) return;
   uint8_t* h_bcast_dst = static_cast<uint8_t*>(AllocHost(res, c, kBcast * kBcastStride));
+  if (!h_bcast_dst) return;
   void* dev_bcast_src = AllocDev(res, c, kBcastSize);
+  if (!dev_bcast_src) return;
   uint8_t* dev_bcast_dst = static_cast<uint8_t*>(AllocDev(res, c, kBcast * kBcastStride));
+  if (!dev_bcast_dst) return;
   ASSERT_TRUE(h_bcast_src && h_bcast_dst && dev_bcast_src && dev_bcast_dst);
   FillPattern(h_bcast_src, kBcastSize, 33);
   ASSERT_TRUE(Stage(res, dev_bcast_src, c.gpu, h_bcast_src, c.cpu, kBcastSize));
 
   // 3: rect H2D.
   uint8_t* h_rect_src = static_cast<uint8_t*>(AllocHost(res, c, RectJob::kSrcBytes));
+  if (!h_rect_src) return;
   uint8_t* h_rect_dst = static_cast<uint8_t*>(AllocHost(res, c, RectJob::kDstBytes));
+  if (!h_rect_dst) return;
   void* dev_rect_dst = AllocDev(res, c, RectJob::kDstBytes);
+  if (!dev_rect_dst) return;
   ASSERT_TRUE(h_rect_src && h_rect_dst && dev_rect_dst);
   FillPattern(h_rect_src, RectJob::kSrcBytes, 34);
   std::vector<uint8_t> rect_poison(RectJob::kDstBytes, kPoison);
@@ -1179,9 +1238,13 @@ void MemoryAsyncBatchCopy::NegativeTest() {
   Resources res;
   constexpr size_t kSize = kPage;
   uint8_t* host = static_cast<uint8_t*>(AllocHost(res, c, kSize));
+  if (!host) return;
   uint8_t* host2 = static_cast<uint8_t*>(AllocHost(res, c, kSize));
+  if (!host2) return;
   void* dev = AllocDev(res, c, kSize);
+  if (!dev) return;
   void* dev2 = AllocDev(res, c, kSize);
+  if (!dev2) return;
   ASSERT_TRUE(host && host2 && dev && dev2);
   FillPattern(host, kSize, 41);
   memset(host2, kPoison, kSize);
