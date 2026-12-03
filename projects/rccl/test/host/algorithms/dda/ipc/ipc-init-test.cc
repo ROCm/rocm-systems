@@ -18,6 +18,7 @@
 #include "ScopedHook.h"
 #include "fakes/bootstrap_stubs.h"
 #include "fakes/hip_fakes.h"
+#include "fakes/rccl_wrap_fakes.h"
 
 #include "algorithms/dda/dda_init_detail.h"
 #include "algorithms/dda/ipc/ipc_gpu_barrier.h"
@@ -203,6 +204,7 @@ class IpcInitMicrotest : public ::testing::Test {
     EXPECT_NE(nullptr, comm_->ddaScratch);
     EXPECT_EQ(nullptr, comm_->ddaLLEpochDev);
     EXPECT_EQ(0, comm_->ddaLLEpochLen);
+    EXPECT_EQ(static_cast<size_t>(DDA_IPC_BUFFER_SIZE), comm_->ddaScratchBytes);
   }
 
   void ExpectNoDda() const {
@@ -246,6 +248,14 @@ class IpcInitMicrotest : public ::testing::Test {
   std::vector<ncclPeerInfo> peerInfo_;
   std::unique_ptr<ncclComm> comm_;
 };
+
+TEST_F(IpcInitMicrotest, CommInit_LLNotWantedRetainsFullPayloadWithoutEpochAllocation) {
+  ScopedHook wanted(g_rcclDdaIpcLLWanted, [](const ncclComm*) { return false; });
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+  EXPECT_EQ(std::vector<int>{1}, published_);
+  EXPECT_TRUE(epochAllocs_.empty());
+  ExpectDdaWithoutEpochCells();
+}
 
 TEST_F(IpcInitMicrotest, CommInit_AllRanksReady_KeepsEpochCells) {
   EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
