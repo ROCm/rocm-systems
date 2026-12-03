@@ -175,7 +175,9 @@ ThreadTracerAgent::initialize_resources()
 
     std::shared_ptr<kfd_memory_pool_t> memory;
 #ifndef _WIN32
-    if(!common::get_env("ROCPROFILER_SQTT_FORCE_HSA", false))
+    // gfx1250 can defer publishing the direct AQL queue read index past teardown.
+    // Use ROCr-managed queue retirement on this architecture.
+    if(agent->gfx_target_version != 120500 && !common::get_env("ROCPROFILER_SQTT_FORCE_HSA", false))
     {
         const auto& gpu = *CHECK_NOTNULL(agent::get_agent(agent_id));
         if(kfd_copy_queue_t::is_supported(gpu.gfx_target_version) &&
