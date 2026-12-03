@@ -37,11 +37,13 @@ def stalls_at(
     """Each active leaf bottleneck at the given level, with its measured value."""
     if membw_result is None or level is None:
         return []
-    return [
-        (node, node.supporting[0].value if node.supporting else None)
-        for node in active_leaves(membw_result.nodes)
-        if node.level == level
-    ]
+    stalls = []
+    for node in active_leaves(membw_result.nodes):
+        if node.level != level:
+            continue
+        value = node.supporting[0].value if node.supporting else None
+        stalls.append((node, value))
+    return stalls
 
 
 def status_line(membw_result: MemBwAnalysisResult) -> Optional[str]:
