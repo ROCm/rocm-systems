@@ -29,6 +29,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -92,6 +93,7 @@ main(int argc, char** argv)
     bool retry_failed_attach         = false;
     bool send_signal                 = false;
     bool poison_register_library_env = false;
+    bool concurrent_detach           = false;
     for(int i = 3; i < argc; ++i)
     {
         std::string arg{argv[i]};
@@ -110,6 +112,10 @@ main(int argc, char** argv)
         else if(arg == "--retry-failed-attach")
         {
             retry_failed_attach = true;
+        }
+        else if(arg == "--concurrent-detach")
+        {
+            concurrent_detach = true;
         }
         else
         {
@@ -266,7 +272,27 @@ main(int argc, char** argv)
         // Wait for child processes to continue executing
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
-        if(!detach_process(pid1) || !detach_process(pid2))
+        if(concurrent_detach)
+        {
+            auto statuses = std::array<rocattach_status_t, 2>{};
+            auto first    = std::thread{[&]() { statuses[0] = rocattach_detach(pid1); }};
+            auto second   = std::thread{[&]() { statuses[1] = rocattach_detach(pid1); }};
+            first.join();
+            second.join();
+            auto successes = static_cast<int>(statuses[0] == ROCATTACH_STATUS_SUCCESS) +
+                             static_cast<int>(statuses[1] == ROCATTACH_STATUS_SUCCESS);
+            auto rejected =
+                static_cast<int>(statuses[0] == ROCATTACH_STATUS_ERROR_INVALID_ARGUMENT) +
+                static_cast<int>(statuses[1] == ROCATTACH_STATUS_ERROR_INVALID_ARGUMENT);
+            if(successes != 1 || rejected != 1 || !detach_process(pid2))
+            {
+                std::cout << "error: concurrent detach did not serialize ownership\n";
+                kill_children();
+                return 1;
+            }
+            std::cout << "Concurrent detach test PASSED\n";
+        }
+        else if(!detach_process(pid1) || !detach_process(pid2))
         {
             kill_children();
             return 1;
