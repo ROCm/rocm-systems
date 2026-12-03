@@ -671,7 +671,9 @@ selector limits coverage even in a run with zero recorder loss. The
 capture does not count all executed accesses to excluded cells. Detection
 compares the original byte widths of retained accesses. For example,
 a 12-byte write at byte 16 overlaps a 4-byte write at byte 24, and (2, 0)
-selects both starting cells. Barrier journaling follows workgroup selection
+selects both starting cells. With stride 4, their starting cells select
+different offsets (0 and 2), so sweeping all offsets can still miss the
+pair even with zero recorder loss. Barrier journaling follows workgroup selection
 for every wave, including those with no selected access.
 
 ### Bounded recording and coverage

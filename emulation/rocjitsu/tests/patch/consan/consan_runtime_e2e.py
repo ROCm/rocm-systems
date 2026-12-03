@@ -265,6 +265,8 @@ class Driver:
                 '--workgroups',
                 str(self.args.workgroups),
             ]
+            if self.args.case == 'cell_even':
+                argv += ['--dynamic-group-bytes', '4']
             if self.args.amd_signals:
                 argv.append('--amd-signals')
             if self.args.case.startswith('wide_') and self.args.case.endswith('_high'):

@@ -605,7 +605,11 @@ if(TARGET consan_hsa_runner)
                         ${_case} ${_threads} production analysis
                     )
                 endforeach()
-                foreach(_case IN ITEMS cell_overlap cell_dual)
+                foreach(
+                    _case
+                    IN
+                    ITEMS cell_overlap cell_dual cell_dual_both cell_loop
+                )
                     consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
                         ${_case} ${_threads} production analysis
                     )
@@ -622,6 +626,9 @@ if(TARGET consan_hsa_runner)
                     )
                 endif()
                 if(_gpu STREQUAL "gfx1250")
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                        cell_transpose_empty ${_wave_size} production analysis
+                    )
                     foreach(_case IN ITEMS cell_flat_signed cell_flat_scalar)
                         consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
                             ${_case} ${_threads} production analysis
