@@ -222,7 +222,9 @@ def test_policy_clear_of_a_group_with_one_condition(rdcd):
     gid = _all_gpus_group(rdcd, "pol")
     rdcd.ok("policy", "-g", gid, "-T", "95")
     assert f"Policy is cleared on GPU group {gid}" in rdcd.ok("policy", "-g", gid, "--clear")
-    assert "Temperature Limit" not in rdcd.ok("policy", "-g", gid, "--get")
+    r = rdcd.rdci("policy", "-g", gid, "--get")
+    assert r.returncode == RDC_ST_NOT_FOUND, r.stdout + r.stderr
+    assert f"No policy is set on GPU group {gid}" in r.stdout, r.stdout
 
 
 # ---------------------------------------------------------------------------
