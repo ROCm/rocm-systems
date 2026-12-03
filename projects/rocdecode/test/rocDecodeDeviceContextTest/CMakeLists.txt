@@ -66,14 +66,14 @@ if(NOT WIN32)
     find_package(rocprofiler-register QUIET)
 endif()
 
-if(HIP_FOUND AND rocdecode_FOUND AND (WIN32 OR rocprofiler-register_FOUND))
+if(HIP_FOUND AND rocdecode_FOUND)
     # HIP
     set(LINK_LIBRARY_LIST ${LINK_LIBRARY_LIST} hip::host)
     # rocdecode and utils
     include_directories (${rocdecode_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
     set(LINK_LIBRARY_LIST ${LINK_LIBRARY_LIST} rocdecode::rocdecode Threads::Threads)
-    # rocprofiler-register (Linux only)
-    if(NOT WIN32)
+    # rocprofiler-register (optional, Linux only): the test makes no profiling calls
+    if(NOT WIN32 AND rocprofiler-register_FOUND)
         set(LINK_LIBRARY_LIST ${LINK_LIBRARY_LIST} rocprofiler-register::rocprofiler-register)
     endif()
     # sample app exe
@@ -87,8 +87,5 @@ else()
     endif()
     if (NOT rocdecode_FOUND)
         message(FATAL_ERROR "-- ERROR!: rocdecode Not Found!")
-    endif()
-    if (NOT rocprofiler-register_FOUND)
-        message(FATAL_ERROR "-- ERROR!: rocprofiler-register Not Found!")
     endif()
 endif()
