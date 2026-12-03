@@ -66,6 +66,7 @@ struct LdsRaceExecutionResult {
   uint32_t lds_extent_bytes = 0;
   uint32_t addressable_cells = 0;
   uint32_t selected_addressable_cells = 0;
+  bool tensor_element_sampling = false;
   uint64_t valid_observations = 0;
   uint64_t rejected_records = 0;
   // Legacy access-loss total: dropped representatives plus occurrences that
