@@ -3183,16 +3183,16 @@ bool rcclUseHierarchicalReduceScatter(struct ncclComm* comm, size_t msgSize) {
 }
 
 // Reads a comm-level knob from the XTP profile. Returns false, leaving the
-// built-in in charge, if the env var is set, the profile has no value, or the
-// value is out of range. Called where each knob is read, since PXN is read
+// built-in in charge, if the env var is set (envValue), the profile has no value,
+// or the value is out of range. Called where each knob is read, since PXN is read
 // before the topology is fully known.
-static bool rcclTuningFromXtp(struct ncclComm* comm, const char* envName, const char* key, int64_t lo, int64_t hi,
+static bool rcclTuningFromXtp(struct ncclComm* comm, const char* envValue, const char* key, int64_t lo, int64_t hi,
                               int* out) {
-  if (getenv(envName) != nullptr) return false;
+  if (envValue != nullptr) return false;
   int64_t value = 0;
   if (!rcclXtpClassAInt(comm, key, &value)) return false;
   if (value < lo || value > hi) {
-    WARN("XTP: %s is %ld, expected %ld..%ld; using built-in value", key, (long)value, (long)lo, (long)hi);
+    ATTN("XTP: %s is %ld, expected %ld..%ld; using built-in value", key, (long)value, (long)lo, (long)hi);
     return false;
   }
   INFO(NCCL_INIT, "RCCL %s set to %ld by XTP (nRanks=%d)", key, (long)value, comm->nRanks);
@@ -3213,7 +3213,7 @@ void rcclSetPxn(struct ncclComm* comm, int& rcclPxnDisable) {
 
   // The XTP profile wins over the built-in, but not over NCCL_PXN_DISABLE.
   int pxnProfile = 0;
-  if (rcclTuningFromXtp(comm, "NCCL_PXN_DISABLE", "PXN_DISABLE", 0, 1, &pxnProfile)) {
+  if (rcclTuningFromXtp(comm, inputStr, "PXN_DISABLE", 0, 1, &pxnProfile)) {
     comm->enableCustColl = !pxnProfile;
     rcclPxnDisable = comm->pxnDisable = pxnProfile;
     return;
@@ -3249,7 +3249,8 @@ void rcclSetP2pNetChunkSize(struct ncclComm* comm, int& rcclP2pNetChunkSize) {
 
   // The XTP profile wins over the built-in, but not over NCCL_P2P_NET_CHUNKSIZE.
   int chunkProfile = 0;
-  if (rcclTuningFromXtp(comm, "NCCL_P2P_NET_CHUNKSIZE", "P2P_NET_CHUNKSIZE", 1, INT_MAX, &chunkProfile)) {
+  // Capped so p2pChunkSize * NCCL_STEPS cannot overflow an int at init.
+  if (rcclTuningFromXtp(comm, inputStr, "P2P_NET_CHUNKSIZE", 1, INT_MAX / NCCL_STEPS, &chunkProfile)) {
     rcclP2pNetChunkSize = comm->p2pNetChunkSize = chunkProfile;
     return;
   }

@@ -1980,6 +1980,8 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     int nc;
     int romeTopoModelIdx;
     int treeCompact;
+    // Whether the XTP reader loaded on this rank; ranks that disagree could pick different p2p chunk sizes.
+    int xtpActive;
     // CE ReduceScatter per-chunk mode and resolved staging-slot count. Ranks that
     // disagree size peer windows differently and can SDMA past them.
     int ceReducePerChunk;
@@ -2591,6 +2593,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   allGather3Data[rank].cpuVendor = comm->cpuVendor;
   allGather3Data[rank].romeTopoModelIdx = comm->topo->romeTopoModelIdx;
   allGather3Data[rank].treeCompact = ncclParamTreeCompact() ? 1 : 0;
+  allGather3Data[rank].xtpActive = rcclXtpActive() ? 1 : 0;
   {
     // The layout ncclCeInit would pick if this comm resolves to one node; the
     // comparison below runs only once comm->nNodes is known. With CE ReduceScatter
@@ -2647,6 +2650,14 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
       WARN("NCCL_TREE_COMPACT mismatch: rank %d (%s) has %d, rank %d (%s) has %d; all ranks must set the same value",
            rank, allGather3Data[rank].hostname, allGather3Data[rank].treeCompact, r, allGather3Data[r].hostname,
            allGather3Data[r].treeCompact);
+      ret = ncclInvalidUsage;
+      goto fail;
+    }
+    // A rank without the profile would size p2p steps differently from one with it.
+    if (allGather3Data[r].xtpActive != allGather3Data[rank].xtpActive) {
+      WARN("RCCL_XTP mismatch: rank %d (%s) has the profile %s, rank %d (%s) has it %s; all ranks must set the same RCCL_XTP",
+           rank, allGather3Data[rank].hostname, allGather3Data[rank].xtpActive ? "loaded" : "not loaded", r,
+           allGather3Data[r].hostname, allGather3Data[r].xtpActive ? "loaded" : "not loaded");
       ret = ncclInvalidUsage;
       goto fail;
     }

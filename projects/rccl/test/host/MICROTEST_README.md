@@ -214,6 +214,7 @@ symbol.
 | `src/misc/amdsmi_wrap.cc` | `fakes/amdsmi_fakes.cc` |
 | `src/misc/api_trace.cc` (`NCCL_API` dispatch) | `fakes/api_trace_fakes.cc` |
 | `src/misc/argcheck.cc` | `fakes/argcheck_fakes.cc` |
+| `src/misc/xtp_wrap.cc` (`rcclXtpClassAInt`, `rcclXtpActive`, `rcclXtpCommFree`) | `fakes/xtp_fakes.cc` |
 | `src/misc/gdr_peermem.cc` | `fakes/gdr_peermem_fakes.cc` |
 | `src/misc/gdr_probe.cc` (targets that do not compile the real file) | `fakes/gdr_probe_fakes.cc` |
 | file-static RMA helpers in `src/include/gdrwrap.h` | `fakes/gdrwrap_fakes.{h,cc}` via `fakes/gdrwrap_seam.h` / `fakes/gdrwrap_seam_undef.h` |
