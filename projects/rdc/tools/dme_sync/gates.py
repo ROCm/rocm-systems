@@ -62,8 +62,12 @@ PAREN_KEYWORDS = frozenset(
 CONDITION_KEYWORDS = frozenset("if while for switch".split())
 POINTER_TYPEDEFS = frozenset(
     """amdsmi_processor_handle amdsmi_socket_handle amdsmi_node_handle amdsmi_cpusocket_handle
-    rdc_handle_t rdc_callback_t rdc_policy_register_callback timer_t caddr_t pointer const_pointer
-    void_pointer const_void_pointer""".split()
+    rdc_handle_t rdc_callback_t rdc_policy_register_callback timer_t caddr_t sighandler_t locale_t
+    pointer const_pointer void_pointer const_void_pointer""".split()
+)
+# Member typedefs that name a pointer type (std::string::pointer, std::decay<char*>::type).
+MEMBER_POINTER_TYPEDEFS = frozenset(
+    "type pointer const_pointer void_pointer const_void_pointer".split()
 )
 SAFE_FAKE_CALLS = frozenset(
     "enter enter_global done V lookup_proc lookup_socket poison sentinel fill_sentinel counter_ms now_ms".split()
@@ -74,7 +78,7 @@ SAFE_FAKE_NAMES = SAFE_FAKE_CALLS | frozenset(
 G_CFG_READS = frozenset({"gpus", "parts", "gfxclks"})
 SAFE_TEST_CALLS = frozenset("with_fake dirty_value handle_of partition".split())
 SAFE_TEST_NAMES = SAFE_TEST_CALLS | frozenset(
-    "Knobs Gpu0 kHzPerMHz RdcMetricFetcherImpl amd rdc".split()
+    "Knobs Gpu0 kHzPerMHz RdcMetricFetcherImpl amd rdc Unfilled".split()
 )
 ASSIGN_OPS = frozenset("= += -= *= /= %= &= |= ^= <<= >>= ++ -- and_eq or_eq xor_eq".split())
 FILE_KNOBS = ("RDC_FAKE_LOG", "RDC_FAKE_ARM")
@@ -588,26 +592,22 @@ def fake_v_readings(member: str) -> dict[str, set[str]]:
     return out
 
 
-def field_readings(
-    fetcher: str, fakes: list[dict[str, str]], decision: dict
-) -> tuple[set[str], bool]:
+def field_readings(fetcher: str, fakes: list[dict[str, str]], decision: dict) -> set[str]:
     """The fake readings the field's fetcher code can report: those of the struct members it
     reads or, when that finds none, all those its amd-smi calls report. Empty when the fake
-    reports the value some other way. Also whether the fake has one of those calls at all."""
+    reports the value some other way."""
     apis, read = field_reads(fetcher, str(decision.get("rdc_field")))
     # The declared API too: gpu_metrics fields are read through a helper.
     apis.add(str((decision.get("source") or {}).get("api_or_counter") or ""))
     by_member: set[str] = set()
     by_api: set[str] = set()
-    known = False
     for api in apis:
         for members in fakes:
-            known = known or api in members
             reports = fake_v_readings(members.get(api, ""))
             by_api |= reports[""]
             for m in read & (set(reports) - {""}):
                 by_member |= reports[m]
-    return by_member or by_api, known
+    return by_member or by_api
 
 
 def named_readings(src: str) -> set[str]:
@@ -776,6 +776,10 @@ def _c_style_cast(tokens: list[cxx.Token], k: int) -> list[str] | None:
         return None
     if nxt.kind in ("id", "num", "str", "chr") or nxt.text in ("(", "~", "!", "::"):
         return inner
+    # (std::conditional_t<true, char*, long>)-n: a comparison in parentheses is not followed by
+    # a unary operator.
+    if templated and nxt.text in ("+", "-", "*", "&"):
+        return inner
     return None
 
 
@@ -783,9 +787,10 @@ POINTER_SPELLING = frozenset({"*", "&", "&&", "[", "("})  # std::decay_t<char[1]
 
 
 def _template_args(tokens: list[cxx.Token], k: int) -> tuple[list[str], int] | None:
-    """The tokens between the '<' at tokens[k] and its '>', and the index of that '>', when
-    the '<' opens template arguments; None when it reads as a comparison (no closing '>' in
-    the statement, or an operator only an expression has)."""
+    """The tokens between the '<' at tokens[k] and the '>' that closes it, and the index of
+    that '>'; None when no '>' closes it in the statement (a comparison). A comparison such
+    as a < b * c && d > (e) reads as template arguments too: the rule that uses this errs on
+    the safe side."""
     out: list[str] = []
     depth, paren = 1, 0
     for j, t in _sig_from(tokens, k + 1):
@@ -802,8 +807,7 @@ def _template_args(tokens: list[cxx.Token], k: int) -> tuple[list[str], int] | N
         elif paren == 0 and t.text in (">", ">>"):
             depth -= len(t.text)
             if depth <= 0:
-                expression = {"&&", "||", "==", "!=", "<=", ">=", "=", "?", "!", "+", "-", "/", "%"}
-                return None if expression & set(out) else (out, j)
+                return out, j
         out.append(t.text)
     return None
 
@@ -908,10 +912,15 @@ def lexical_rules(tokens: list[cxx.Token], lines: set[int]) -> list[str]:
             if t.text == "(":
                 rest = [x for x in tokens[k + 1 : k + 6] if x.kind not in ("comment",)]
                 texts = [x.text for x in rest]
-                abstract = (
-                    texts[:1] in (["*"], ["&"])
-                    and next((x for x in texts[1:] if x not in ("const", "volatile")), None) == ")"
-                )
+                # (*), (**), (*&), (* const): the declarator of a pointer to a function or array.
+                pointers, closing = 0, None
+                for _, x in _sig_from(tokens, k + 1):
+                    if x.text in ("*", "&", "&&"):
+                        pointers += 1
+                    elif x.text not in ("const", "volatile"):
+                        closing = x
+                        break
+                abstract = pointers > 0 and closing is not None and closing.text == ")"
                 if abstract or (
                     len(texts) >= 4
                     and texts[0] == "*"
@@ -957,6 +966,10 @@ def lexical_rules(tokens: list[cxx.Token], lines: set[int]) -> list[str]:
                     errs.append(f"{where}: no casts to pointer types other than void*")
             if t.text in POINTER_TYPEDEFS and nxt is not None and nxt.text in ("(", "{"):
                 errs.append(f"{where}: no functional casts to {t.text}")
+            if t.text in MEMBER_POINTER_TYPEDEFS and prev is not None and prev.text == "::":
+                errs.append(
+                    f"{where}: no member typedefs that can name a pointer type (::{t.text})"
+                )
             if t.text.startswith("__builtin_"):
                 errs.append(f"{where}: no compiler builtins")
             elif t.text.startswith("__") and t.text != "__func__":
@@ -1785,7 +1798,11 @@ def g4_enum(ctx: Ctx, base_values: dict[str, int]) -> Result:
 
 
 def first_errors(out: str, limit: int = 600) -> str:
-    keep = [ln for ln in out.splitlines() if "error" in ln]
+    keep = [
+        ln
+        for ln in out.splitlines()
+        if "error" in ln or "undefined reference" in ln or "multiple definition" in ln
+    ]
     return c.sanitize(" | ".join(keep[:4]) or out[-limit:], limit)
 
 
@@ -2310,15 +2327,10 @@ def g10_tests(ctx: Ctx) -> Result:
     # The fields each test names in code (not in strings or comments).
     names = {t: {x.text for x in cxx.tokenize(bodies[t]) if x.kind == "id"} for t in tests}
     own = {str(d.get("rdc_field")): field_readings(fetcher, fakes, d) for d in amd}
-    # A test checks a field it names when it names one of the field's own readings, or any
-    # reading when the gates cannot find the field's but the fake has its call.
+    # A test checks a field it names when it names one of the field's own readings. A field
+    # whose readings the gates cannot find is listed for a person.
     counts = {
-        t: [
-            f
-            for f, (rs, known) in own.items()
-            if readings[t] and f in names[t] and (set(readings[t]) & rs or (not rs and known))
-        ]
-        for t in tests
+        t: [f for f, rs in own.items() if f in names[t] and set(readings[t]) & rs] for t in tests
     }
     # Each test that names readings runs with them changed: per field it checks, only that
     # field's readings (a run per field, for a test that checks several), so a test that fails
@@ -2328,14 +2340,16 @@ def g10_tests(ctx: Ctx) -> Result:
         step = {}
         for t in tests:
             if i < len(counts[t]):
-                rs = own[counts[t][i]][0]
-                step[t] = sorted(set(readings[t]) & rs) if rs else readings[t]
+                step[t] = sorted(set(readings[t]) & own[counts[t][i]])
             elif i == 0 and readings[t]:
                 step[t] = readings[t]
         if step:
             shifts.append(step)
     run = ctx.runner.unit_tests(
-        mutant=False, also_filter=tests or None, shift=shifts[0] if shifts else None
+        mutant=False,
+        also_filter=tests or None,
+        shift=shifts[0] if shifts else None,
+        more_shifts=shifts[1:] or None,
     )
     if not run["built"]:
         r.errors.append("the field-value tests do not build: " + first_errors(run["log"]))
@@ -2432,8 +2446,8 @@ def g10_tests(ctx: Ctx) -> Result:
             )
             return r
         r.notes.append(
-            "the new tests compare no fake reading (Gpu0::NAME), so G10 cannot check that they "
-            "test the value: listed under Needs validation"
+            "no new test compares a fake reading (Gpu0::NAME) that G10 can tie to these fields, "
+            "so it cannot check that the tests check their values: listed under Needs validation"
         )
         ctx.results.setdefault("needs_validation", []).extend(d.get("rdc_field") for d in unchecked)
     if not checked:
@@ -2447,10 +2461,9 @@ def g10_tests(ctx: Ctx) -> Result:
             d.get("rdc_field") for d in amd if str(d.get("rdc_field")) in checked
         )
         return r
+    results = [run.get("shifted")] + list(run.get("more_shifted") or [])
     for i, step in enumerate(shifts):
-        if i:
-            run = ctx.runner.unit_tests(mutant=False, also_filter=tests or None, shift=step)
-        shifted = run.get("shifted") or {}
+        shifted = (results[i] if i < len(results) else None) or {}
         if shifted.get("timed_out") or "log" not in shifted:
             # The same tests just finished with the readings unchanged.
             r.errors.append("the new tests did not finish when the fake's readings changed")

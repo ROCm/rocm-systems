@@ -62,15 +62,16 @@ def test_s2_restoration_passes_the_compile_and_test_gates(s2_cases, slug):
     res = gates.validate(ctx, only=("G4", "G7", "G10", "G11"))
     assert set(res) == {"G4", "G7", "G10", "G11"}
     assert {k: v["errors"] for k, v in res.items() if not v["ok"]} == {}
-    # The fake's energy counter grows with time, so that test checks no Gpu0 reading and G10
-    # cannot change one: it says so. No gate skipped any other part of its work.
+    # The fake's energy counter grows with time, so that test names no Gpu0 reading, and the
+    # fake reports the junction temperature through a table G10 cannot read: G10 says it
+    # cannot tie a reading to them. No gate skipped any other part of its work.
     notes = {k: v["notes"] for k, v in res.items()}
-    if slug == "energy":
+    if slug in ("energy", "junction"):
         assert notes.pop("G10") == [
-            "the new tests compare no fake reading (Gpu0::NAME), so G10 cannot check that they "
-            "test the value: listed under Needs validation"
+            "no new test compares a fake reading (Gpu0::NAME) that G10 can tie to these fields, "
+            "so it cannot check that the tests check their values: listed under Needs validation"
         ]
-        assert ctx.results.get("needs_validation") == ["RDC_FI_GPU_ENERGY"]
+        assert ctx.results.get("needs_validation") == [case.field["name"]]
     else:
         assert not ctx.results.get("needs_validation")
     assert notes == {k: [] for k in notes}
@@ -691,6 +692,87 @@ BAD = [
     ),
     ("a new test calling gpus_of", "energy", TEST, "after", IN_TEST, "    (void)gpus_of;\n", "G1b"),
     (
+        "a cast through a pointer-to-array declarator",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      auto p = (char(**)[1])n;\n      (void)p;\n",
+        "G1b",
+    ),
+    (
+        "a reference to a pointer-to-array declarator",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      auto& p = (char(*&)[1])n;\n      (void)p;\n",
+        "G1b",
+    ),
+    (
+        "a member pointer typedef before a unary plus",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      auto p = (std::string::pointer)+n;\n      (void)p;\n",
+        "G1b",
+    ),
+    (
+        "a template cast before a unary minus",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      auto p = (std::conditional_t<true, char*, long>)-n;\n      (void)p;\n",
+        "G1b",
+    ),
+    (
+        "a functional cast through an array bound expression",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      auto p = std::decay_t<char[2 - 1]>(n);\n      (void)p;\n",
+        "G1b",
+    ),
+    (
+        "a functional cast through a comparison argument",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      auto p = std::conditional_t<1 == 1, char*, long>(n);\n      (void)p;\n",
+        "G1b",
+    ),
+    (
+        "a functional cast through ::type",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      auto p = std::decay<char*>::type(n);\n      (void)p;\n",
+        "G1b",
+    ),
+    (
+        "a cast after not",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      bool b = not (char*)n;\n      (void)b;\n",
+        "G1b",
+    ),
+    (
+        "sighandler_t",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      auto p = sighandler_t(n);\n      (void)p;\n",
+        "G1b",
+    ),
+    (
         "function pointer typedef cast of an offset",
         "energy",
         FETCHER,
@@ -1143,6 +1225,15 @@ EXPECT = {
     "a new test calling run_fake": "'run_fake' is a helper new code may not use",
     "a new test calling can_start_counters": "'can_start_counters' is a helper new code may not use",
     "a new test calling gpus_of": "'gpus_of' is a helper new code may not use",
+    "a cast through a pointer-to-array declarator": "no function pointers",
+    "a reference to a pointer-to-array declarator": "no function pointers",
+    "a member pointer typedef before a unary plus": "no member typedefs that can name a pointer type (::pointer)",
+    "a template cast before a unary minus": "C-style casts only to void or arithmetic types",
+    "a functional cast through an array bound expression": "no functional casts to a template type with pointer",
+    "a functional cast through a comparison argument": "no functional casts to a template type with pointer",
+    "a functional cast through ::type": "no member typedefs that can name a pointer type (::type)",
+    "a cast after not": "no casts to pointer or reference types",
+    "sighandler_t": "no functional casts to sighandler_t",
     "function pointer typedef cast of an offset": "no casts to pointer or reference types",
     "a pointer cast after return": "no casts to pointer or reference types",
     "dynamic_cast to a pointer": "no casts to pointer types other than void*",
@@ -1223,6 +1314,23 @@ NEW_MEMBER = (
     "  return AMDSMI_STATUS_SUCCESS;\n}\n"
 )
 GOOD = [
+    (
+        "a parenthesized comparison with a product",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      long n = 4096;\n      bool b = (n < n * 2);\n      if (n < n * 2) n = 1;\n"
+        "      (void)b;\n",
+    ),
+    (
+        "a new entry of an existing parametrized suite",
+        "energy",
+        TEST,
+        "after",
+        '    ::testing::Values(Unfilled{RDC_FI_ECC_SDMA_CE, "amdsmi_get_gpu_ecc_count"},\n',
+        '                      Unfilled{RDC_FI_GPU_ENERGY, "amdsmi_get_energy_count"},\n',
+    ),
     (
         "a comparison with a product",
         "energy",
@@ -1472,6 +1580,14 @@ def test_g1_rejects_files_outside_the_allowlist(s2_cases, tmp_path):
     assert errors(res, "G1") == [
         "projects/rdc/rdc_libs/rdc/src/SmiUtils.cc: not one of the files the agent may edit"
     ]
+
+
+def test_first_errors_keeps_compiler_and_linker_errors():
+    log = "cc -o x\nx.cc:1: error: no\nx.o: undefined reference to `f'\nnote: here\n"
+    out = gates.first_errors(log)  # sanitized: one line, no markup
+    assert "error: no" in out and "undefined reference to f" in out
+    assert "note" not in out and "cc -o" not in out
+    assert gates.first_errors("all quiet\n") == "all quiet"
 
 
 def test_line_breaks_are_every_separator_python_splits_on():
@@ -2069,7 +2185,9 @@ class StubRunner:
         self.full, self.alone, self.mutant, self.shifted = full, alone, mutant, shifted
         self.shift = None
 
-    def unit_tests(self, mutant=False, filter_tests=None, also_filter=None, shift=None):
+    def unit_tests(
+        self, mutant=False, filter_tests=None, also_filter=None, shift=None, more_shifts=None
+    ):
         if shift is not None:
             self.shift = shift
         if mutant:
@@ -2083,6 +2201,7 @@ class StubRunner:
         }
         if shift and self.shifted is not None:
             res["shifted"] = self.shifted
+            res["more_shifted"] = [self.shifted for _ in more_shifts or []]
         return res
 
     def distinct_readings(self):
@@ -2338,17 +2457,24 @@ def test_g10_changes_only_the_readings_of_the_field_a_test_counts_for(s2_cases, 
 
     class Runner(StubRunner):
         # A test fails exactly when JPEG's reading changes.
-        def unit_tests(self, mutant=False, filter_tests=None, also_filter=None, shift=None):
-            res = super().unit_tests(mutant, filter_tests, also_filter, shift)
-            if shift:
-                self.shifts.append(shift)
+        def unit_tests(
+            self, mutant=False, filter_tests=None, also_filter=None, shift=None, more_shifts=None
+        ):
+            res = super().unit_tests(mutant, filter_tests, also_filter, shift, more_shifts)
+
+            def outcome(step):
                 log = "".join(
                     f"[  FAILED  ] {t} (1 ms)\n"
                     if "JPEG_BUSY_PCT" in r
                     else f"[       OK ] {t} (1 ms)\n"
-                    for t, r in shift.items()
+                    for t, r in step.items()
                 )
-                res["shifted"] = {"passed": False, "log": log, "timed_out": False}
+                return {"passed": False, "log": log, "timed_out": False}
+
+            if shift:
+                self.shifts += [shift, *(more_shifts or [])]
+                res["shifted"] = outcome(shift)
+                res["more_shifted"] = [outcome(m) for m in more_shifts or []]
             return res
 
     ctx = case.ctx(head=head, summary=summary)
@@ -2366,9 +2492,10 @@ def test_g10_changes_only_the_readings_of_the_field_a_test_counts_for(s2_cases, 
     ]
 
 
-def test_g10_does_not_count_any_reading_for_a_field_whose_call_the_fake_lacks(s2_cases):
-    # JPEG's own code calls no amd-smi function: G10 goes by the declared API. One the fake
-    # does not have leaves G10 nothing to tie a reading to, so the field is listed for a person.
+def test_g10_lists_a_field_whose_readings_it_cannot_find(s2_cases):
+    # JPEG's own code calls no amd-smi function: G10 goes by the declared API. With one the
+    # fake does not have, G10 finds no reading of the field, so the test naming JPEG's reading
+    # does not count for it, and the field is listed for a person.
     case = s2_cases("jpeg")
     ok_line, failed_line = gtest_lines(case)
     summary = json.loads(json.dumps(case.agent))

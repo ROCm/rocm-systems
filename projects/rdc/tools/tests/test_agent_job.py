@@ -299,12 +299,16 @@ def test_each_new_test_runs_with_only_its_readings_shifted(tmp_path, monkeypatch
     res = r.unit_tests(
         also_filter=["FieldValues.A", "FieldValues.B"],
         shift={"FieldValues.A": ["X"], "FieldValues.B": ["Y", "Z"]},
+        more_shifts=[{"FieldValues.B": ["W"]}],
     )
-    assert calls[-2:] == [
+    # The same build runs each test with its readings changed, then the next set of readings.
+    assert calls[-3:] == [
         (["--gtest_filter=FieldValues.A"], "X"),
         (["--gtest_filter=FieldValues.B"], "Y,Z"),
+        (["--gtest_filter=FieldValues.B"], "W"),
     ]
     assert res["shifted"]["passed"] and "FieldValues.B" in res["shifted"]["log"]
+    assert [m["log"] for m in res["more_shifted"]] == ["[       OK ] FieldValues.B (1 ms)\n"]
 
 
 def test_answered_counts_successful_gateway_answers():
@@ -499,7 +503,12 @@ def test_a_symbol_named_like_a_response_file_is_not_read_as_one(tmp_path):
     # c++filt reads @name as a file of more names, even after "--" (binutils 2.38 does).
     (tmp_path / "names").write_text("_ZN1c1dEv\n")
     seen = subprocess.run(
-        ["c++filt", "--", "@names"], cwd=tmp_path, capture_output=True, text=True, check=False
+        ["c++filt", "--", "@names"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": "/usr/bin:/bin"},
     )
     if seen.stdout.strip() != "c::d()":
         pytest.skip("this c++filt does not read @file arguments")
@@ -522,6 +531,10 @@ def test_a_symbol_named_like_a_response_file_is_not_read_as_one(tmp_path):
 def test_only_a_round_the_gateway_answered_counts_against_the_change(requests, unanswered, want):
     state = driver.State(rounds=len(requests), requests=requests, unanswered=unanswered)
     assert driver.failed_outcome(state)[0] == want
+    one = driver.State(rounds=1, requests=[0])
+    assert driver.failed_outcome(one)[1] == [
+        "no round got an answer: no request reached the gateway in 1 of 1 round"
+    ]
 
 
 def test_rounds_that_reach_no_gateway_end_agent_failed(tmp_path, monkeypatch):

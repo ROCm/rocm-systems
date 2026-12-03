@@ -261,6 +261,7 @@ class Runner:
         filter_tests: list[str] | None = None,
         also_filter: list[str] | None = None,
         shift: dict[str, list[str]] | None = None,
+        more_shifts: list[dict[str, list[str]]] | None = None,
     ) -> dict:
         d = self._step_dir(("base", "head") if mutant else ("head",))
         try:
@@ -292,27 +293,36 @@ class Runner:
                         break
                 res["alone"] = alone
             if shift and also_filter and not res["timed_out"]:
-                # Each new test with the readings it names changed in the fake (G10's value
-                # check): another test's readings could make it fail for the wrong field.
-                shifted = {"passed": True, "log": "", "timed_out": False}
-                for t in also_filter:
-                    if not shift.get(t):
-                        continue
-                    rc, out, timed_out = self.exec(
-                        [args[0], "--gtest_filter=" + t],
-                        cwd=rdc,
-                        timeout=180,
-                        env={**env, "DMESYNC_FAKE_SHIFT": ",".join(shift[t])},
-                    )
-                    shifted["passed"] = shifted["passed"] and rc == 0
-                    shifted["log"] += out
-                    if timed_out:
-                        shifted["timed_out"] = True
-                        break
-                res["shifted"] = shifted
+                res["shifted"] = self._shifted(args[0], rdc, env, also_filter, shift)
+                # The same build, with other readings changed (a test that checks several
+                # fields gets a run per field).
+                res["more_shifted"] = [
+                    self._shifted(args[0], rdc, env, also_filter, more)
+                    for more in more_shifts or []
+                ]
             return res
         finally:
             self._done(d)
+
+    def _shifted(self, exe: str, rdc: Path, env: dict, tests: list[str], shift: dict) -> dict:
+        """Each new test with the readings it names changed in the fake (G10's value check):
+        another test's readings could make it fail for the wrong field."""
+        shifted = {"passed": True, "log": "", "timed_out": False}
+        for t in tests:
+            if not shift.get(t):
+                continue
+            rc, out, timed_out = self.exec(
+                [exe, "--gtest_filter=" + t],
+                cwd=rdc,
+                timeout=180,
+                env={**env, "DMESYNC_FAKE_SHIFT": ",".join(shift[t])},
+            )
+            shifted["passed"] = shifted["passed"] and rc == 0
+            shifted["log"] += out
+            if timed_out:
+                shifted["timed_out"] = True
+                break
+        return shifted
 
     # -- G11 --------------------------------------------------------------
     def field_probe(self, probe: str) -> dict:
