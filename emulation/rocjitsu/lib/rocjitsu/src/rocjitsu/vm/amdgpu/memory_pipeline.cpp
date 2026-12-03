@@ -12,7 +12,6 @@
 #include "rocjitsu/vm/amdgpu/buffer_format.h"
 #include "rocjitsu/vm/amdgpu/cluster_lds_multicast.h"
 #include "rocjitsu/vm/amdgpu/coalesced_lane_runs.h"
-#include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
@@ -158,7 +157,10 @@ VmAccessOutcome MemoryPipeline::complete_entry(PipelineEntry entry,
                                                counters = entry.counters,
                                                wave_generation = entry.wave_generation]() {
       std::unique_ptr<Instruction> completed(inst);
-      finish_completed_access(completed, *wf, counters, wave_generation);
+      // The backend can complete after step() returns. Releasing the last
+      // counter can retire the wave, so flush at the outermost guard exit.
+      wf->raw_cu().with_wave_state_locked(
+          [&] { finish_completed_access(completed, *wf, counters, wave_generation); });
     };
     writeback_owner.release();
     return callback;
@@ -524,8 +526,8 @@ std::vector<ClusterLdsTarget> resolve_lds_write_targets(VectorMemState &d, Wavef
                                                         ComputeUnitCore &cu) {
   std::vector<ClusterLdsTarget> targets;
   if (d.cluster_multicast && d.cluster_mcast_mask != 0) {
-    if (auto *cp = cu.command_processor()) {
-      targets = cp->cluster_lds_targets(wf.dispatch_id(), wf.wg_id(), d.cluster_mcast_mask);
+    if (auto *cluster = cu.cluster_operations()) {
+      targets = cluster->lds_targets(wf.dispatch_id(), wf.wg_id(), d.cluster_mcast_mask);
     }
   }
 
