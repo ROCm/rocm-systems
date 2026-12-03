@@ -156,19 +156,6 @@ peak of the library.
 
 ## Stage 8 -- Cutover
 
-Stage 8 lands in two steps:
-
-1. The cutover ([#15060](https://github.com/ROCm/rocm-systems/pull/15060),
-   [#16268](https://github.com/ROCm/rocm-systems/pull/16268),
-   [#15923](https://github.com/ROCm/rocm-systems/pull/15923),
-   [#15924](https://github.com/ROCm/rocm-systems/pull/15924)): analyze, profile and the
-   tools read the views and the metric library, and the panel files and their tooling
-   are removed. `-b` and `--set` keep their numeric ids, which select view rows by
-   position.
-2. String metric ids in `-b`, with a deprecation warning for numeric ids
-   ([#15265](https://github.com/ROCm/rocm-systems/pull/15265)), and `--set` from the
-   library sets ([#15266](https://github.com/ROCm/rocm-systems/pull/15266)).
-
 ### Modifications
 
 Analyze, its listings, the memory chart, the `-b` panel aliases and profile's counter
@@ -180,7 +167,7 @@ selection read the views, with each metric from the metric library:
 | `--list-metrics` | `_build_arch_metric_details()`, `rocprof_compute_base.py` | `arch_panel_configs()` |
 | Memory chart | `PanelConfigs.for_arch()`, `memory_chart/loader.py` | `arch_panel_configs()` |
 | `-b` panel aliases (analyze, profile, `--list-metrics`, `--list-blocks`) | `get_arch_panel_id_to_alias()`, `utils/utils_common.py` | The `alias` of each view |
-| Profile counters (no filter, `-b`, `--set`) and metric-aware counter grouping | `detect_counters()` and `_iter_profile_metrics()`, `rocprof_compute_soc/soc_base.py` | The metric ids of the selected view rows (`load_views()` and `iter_view_rows()`, `utils/utils_common.py`), with their counters from `MetricLibrary.get_counters_for_metrics()` |
+| Profile counters (no filter, `-b`, `--set`) and metric-aware counter grouping | `detect_counters()` and `_iter_profile_metrics()`, `rocprof_compute_soc/soc_base.py` | The metric ids of the selected view rows (`ViewRowIndex`, `utils/utils_common.py`), with their counters from `MetricLibrary.get_counters_for_metrics()` |
 | Collectables and built-in variables | `Collectables.of_arch()`, `rocprof_compute_soc/metric_library/loader.py` | `MetricLibrary.collectable_formulas()` |
 | Counter grouping inspector, metric health report, membw tree spec check | `tools/` | `arch_panel_configs()` |
 
@@ -209,9 +196,9 @@ only profile's listings (`--list-metrics`) do.
 **`Collectables.of_arch()` in the metric library loader** -- returns
 `MetricLibrary.collectable_formulas()`; `analysis_configs/collectables/` is removed.
 
-**`-b` / `--filter-blocks`** (step 2) -- string metric IDs are the primary format. A
-numeric ID still selects the row at its position and prints a deprecation warning that
-names the row's string IDs:
+**`-b` / `--filter-blocks`** -- string metric IDs are the primary format. A numeric ID
+still selects the row at its position and prints a deprecation warning that names the
+row's string IDs:
 
 ```
 WARNING Numeric metric id '11.2.2' is deprecated. Use 'compute.salu_util' instead.
@@ -257,7 +244,7 @@ set's results are shown:
 
 - **Which rows analyze shows after `profile --set`.** The set's metric ids are saved as
   `filter_blocks`, and analyze filters rows by them as `-b` does with metric ids: each id
-  selects every view row that shows it (`metric_placements()`), so `compute.salu_util`
+  selects every view row that shows it (`ViewRowIndex.rows_of()`), so `compute.salu_util`
   shows in both panels 2 and 11. A flat set view is HLD OQ2.
 - **What `--list-sets` prints.** Each set's option and title, and the name and metric id
   of each of its metrics.

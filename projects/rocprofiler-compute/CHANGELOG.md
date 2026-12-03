@@ -12,7 +12,10 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Added GPU metrics, the Memory Chart and the roofline for gfx1200.
   * gfx1200 support is experimental and requires the `--experimental` option.
 
-* `--block` and `--list-metrics` accept metric IDs, which `--list-metrics` shows, and select every row that shows the metric. Numeric metric IDs still work but print a deprecation warning.
+* `--block` and `--list-metrics` accept metric IDs, such as `compute.salu_util`, and select the metric in each table that shows it. Numeric metric IDs still work but print a deprecation warning.
+  * `--list-metrics` shows each row's metric ID in the `Metric_ID` column and its numeric ID in `Numeric_ID`.
+
+* The analysis database gives each metric value its metric ID, in the `metric_library_id` column of the kernel and workload metric views and of `kernel_metric.csv` and `workload_metric.csv` (schema version 2.6.0).
 
 ### Changed
 
@@ -34,7 +37,7 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * `--set` selects metric IDs, which `--list-sets` lists, and analyze then shows only the set's metrics.
 
-* The System Speed-of-Light block shows three tables on every architecture: GPU Speed-of-Light, Compute Throughput, and Memory Throughput. Its metric IDs change, percentages show no peak, and some rows are shown only in their own blocks.
+* The System Speed-of-Light block shows three tables on every architecture: GPU Speed-of-Light, Compute Throughput, and Memory Throughput. Its numeric metric IDs, such as `2.1.7`, now select different rows, percentages show no peak, and some rows are shown only in their own blocks.
 
 ### Removed
 
@@ -73,6 +76,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 ### Upcoming changes
 
 * Numeric metric IDs in `--block` will be removed in a future release. Use metric IDs instead.
+
+* The numeric `metric_id` of the analysis database will be removed in a future release. Use `metric_library_id` instead.
 
 ### Known issues
 

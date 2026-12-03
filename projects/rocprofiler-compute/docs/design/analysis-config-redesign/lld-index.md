@@ -114,8 +114,10 @@ flowchart LR
 ```
 
 The interface contract is the `OrderedDict[int, dict]` shape that `build_dfs()` expects.
-`build_dfs()`, `eval_metric()` and `show_all()` keep that structure; `show_all()` changes
-only to scale the library's GB/s rows, where the panel files showed Bytes/s.
+`build_dfs()`, `eval_metric()` and `show_all()` keep that structure. `build_dfs()`
+filters rows by the metric ids in `-b` or a saved selection and keeps the panels of the
+saved selection for `show_all()`, which also scales the library's GB/s rows, where the
+panel files showed Bytes/s, and reads the memory chart values by metric id.
 
 ### Profile mode
 
@@ -124,7 +126,7 @@ flowchart LR
     L2["Layer 2 YAML<br/>(base arch + {arch}/ overrides)"]
     L3["Layer 3 YAML<br/>(views/)"]
     LML["MetricLibrary.load()<br/>(metric_library/loader.py)"]
-    LV["load_views()<br/>(utils_common.py)"]
+    LV["ViewRowIndex.for_arch()<br/>(utils_common.py)"]
     GCM["get_counters_for_metrics()"]
     PC["perfmon_coalesce()<br/>(soc_base.py, unchanged)"]
     PMC["pmc_perf_*.yaml<br/>(one per hardware pass)"]
@@ -138,9 +140,9 @@ flowchart LR
 ```
 
 `detect_counters()` takes the metric ids of the view rows that the selection shows
-(`load_views()`, `iter_view_rows()`) and calls `MetricLibrary.get_counters_for_metrics()`
-on them, instead of reading the panel YAMLs' expressions. The counter set reaches the same `perfmon_coalesce()`
-path.
+(`ViewRowIndex`, the row ids and metric ids of the arch's views, read once per run) and
+calls `MetricLibrary.get_counters_for_metrics()` on them, instead of reading the panel
+YAMLs' expressions. The counter set reaches the same `perfmon_coalesce()` path.
 
 
 ## Transition mechanism: positional ids

@@ -107,14 +107,15 @@ To list the blocks and metrics of a profiled workload, use analyze mode:
    $ rocprof-compute analyze -p <workload_path> --list-metrics
 
 The block table shows each block's ID and alias.
-Each metric table shows the metric's ID, unit, and description.
-For example, on an MI300 system:
+Each metric table shows the metric's ID, its deprecated numeric ID, name, unit, and
+description.
+For example, on an MI350 system:
 
 .. code-block:: shell-session
 
    $ rocprof-compute --list-metrics
 
-   Platform: gfx942 (MI300)
+   Platform: gfx950 (MI350)
 
    +----------+----------------+------------------------------------------------------+
    | Block_ID | Alias          | Block                                                |
@@ -129,22 +130,22 @@ For example, on an MI300 system:
 
    $ rocprof-compute --list-metrics spi
 
-   Platform: gfx942 (MI300)
+   Platform: gfx950 (MI350)
 
    6. Workgroup Manager (SPI) (alias: spi)
    6.1 Workgroup manager utilizations
-   +-----------+-------------------------------+-------------+------------------------------------------+
-   | Metric_ID | Metric                        | Unit        | Description                              |
-   +-----------+-------------------------------+-------------+------------------------------------------+
-   | 6.1.0     | Accelerator Utilization       | Percent     | Percentage of cycles in the kernel where |
-   |           |                               |             | the accelerator was actively doing any   |
-   |           |                               |             | work.                                    |
-   +-----------+-------------------------------+-------------+------------------------------------------+
-   | 6.1.1     | Scheduler-Pipe Utilization    | Percent     | Percentage of total scheduler-pipe       |
-   |           |                               |             | cycles in the kernel where the           |
-   |           |                               |             | scheduler-pipes were actively doing any  |
-   |           |                               |             | work.                                    |
-   +-----------+-------------------------------+-------------+------------------------------------------+
+   +----------------------------------+------------+---------------------------------+----------------------+------------------------------------------+
+   | Metric_ID                        | Numeric_ID | Metric                          | Unit                 | Description                              |
+   +----------------------------------+------------+---------------------------------+----------------------+------------------------------------------+
+   | spi.schedule_pipe_wave_occupancy | 6.1.0      | Schedule-Pipe Wave Occupancy    | Wavefronts           | Total number of wavefronts occupying all |
+   |                                  |            |                                 |                      | scheduler-pipe queues. The SPI has 4     |
+   |                                  |            |                                 |                      | scheduler-pipes, each with 8 hardware    |
+   |                                  |            |                                 |                      | queues.                                  |
+   +----------------------------------+------------+---------------------------------+----------------------+------------------------------------------+
+   | spi.accelerator_util             | 6.1.1      | Accelerator Utilization         | Percent              | Percentage of cycles in the kernel where |
+   |                                  |            |                                 |                      | the accelerator was actively doing any   |
+   |                                  |            |                                 |                      | work.                                    |
+   +----------------------------------+------------+---------------------------------+----------------------+------------------------------------------+
    ...
 
 .. note::
