@@ -244,7 +244,7 @@ void ncclSymkLsaBaseEstimate(const struct ncclSymkLsaBaseParams* p, int nBlocks,
 
 ncclResult_t ncclSymkLsaBaseModel(struct ncclTuningInput_t* input, enum ncclSymkKernelId kernelId, size_t nBytes,
                                   int nBlocks, struct ncclSymkLsaEstimate* estimate, bool* modeled) {
-  struct ncclSymkLsaBaseParams params;
+  struct ncclSymkLsaBaseParams params = {};
   ncclSymkLsaBaseParamsFor(input, kernelId, nBytes, &params);
   ncclSymkLsaBaseEstimate(&params, nBlocks, estimate, modeled);
   return ncclSuccess;

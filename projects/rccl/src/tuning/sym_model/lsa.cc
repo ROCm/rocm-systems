@@ -51,7 +51,9 @@ static ncclResult_t evaluateLsaEstimate(struct ncclTuningInput_t* input, enum nc
                                         const struct ncclSymkLsaBaseParams* base) {
   float selectionCostPercent = 0.0250f;
 #if defined(__HIP_PLATFORM_AMD__)
-  // [RCCL] The A2A model has no AMD tables, so every candidate uses the base model.
+  // [RCCL] lsaA2AArchTuningForComm() in lsa_a2a.cc has no AMD tables, so the A2A model never applies and every
+  // candidate uses the base model. If AMD tables are added there, call ncclSymkLsaA2AModel here again, with
+  // vrReduction false on AMD: AMD compCap values (e.g. gfx1150 = 115) overlap RUBIN_AND_LATER.
   (void)input, (void)kernelId, (void)nBytes;
   ncclSymkLsaBaseEstimate(base, nBlocks, estimate, modeled);
   if (!*modeled) return ncclSuccess;
@@ -60,13 +62,8 @@ static ncclResult_t evaluateLsaEstimate(struct ncclTuningInput_t* input, enum nc
   NCCLCHECK(ncclSymkLsaA2AModel(input, kernelId, nBlocks, &estimate->timeUs, modeled));
   if (*modeled) {
     estimate->ctaSelectionTimeUs = estimate->timeUs;
-#if defined(__HIP_PLATFORM_AMD__)
-    // [RCCL] No NVLink VR reduction on AMD; AMD compCap values (e.g. gfx1150 = 115) overlap RUBIN_AND_LATER.
-    bool vrReduction = false;
-#else
     bool vrReduction = RUBIN_AND_LATER(input->comm->minCompCap) &&
                        (input->func == ncclFuncReduceScatter || input->func == ncclFuncAllReduce);
-#endif
     selectionCostPercent = vrReduction ? 0.0100f : 0.0200f;
   } else {
     NCCLCHECK(ncclSymkLsaBaseModel(input, kernelId, nBytes, nBlocks, estimate, modeled));
@@ -131,7 +128,7 @@ ncclResult_t ncclSymkLsaModel(struct ncclTuningInput_t* input, enum ncclSymkKern
   struct ncclSymkLsaEstimate candidates[MAXCHANNELS + 1];
   const struct ncclSymkLsaBaseParams* base = nullptr;
 #if defined(__HIP_PLATFORM_AMD__)
-  struct ncclSymkLsaBaseParams baseParams;
+  struct ncclSymkLsaBaseParams baseParams = {};
   ncclSymkLsaBaseParamsFor(input, kernelId, nBytes, &baseParams);
   base = &baseParams;
 #endif
