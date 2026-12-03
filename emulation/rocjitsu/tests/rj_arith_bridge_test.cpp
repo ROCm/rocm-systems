@@ -13950,7 +13950,7 @@ TEST(ArithBridgeTest, CdnaBitPacking) {
               } else {
                 const int shift = (lane & 3) * 8;
                 const uint32_t byte = op == 2     ? ((arch == rocjitsu::IsaFamily::Cdna3 ||
-                                                      arch == rocjitsu::IsaFamily::Cdna4)
+                                                  arch == rocjitsu::IsaFamily::Cdna4)
                                                          ? 2
                                                          : 1)
                                       : modifiers ? 0
@@ -21525,6 +21525,34 @@ TEST(ArithBridgeTest, Cdna4SdwaAndDpp16Wave3bExact) {
               cdna4::build_vop1(cdna4::kVCvtF32Bf16Vop1, {.src0 = SRC_DPP, .vdst = 2})[0]}) {
           const std::array<uint32_t, 2> cvt_newbcast{op0, dpp_newbcast_w1};
           check_mode2_rejected(cvt_newbcast, 0x2f0U, 0x2ULL, 1U);
+        }
+      }
+
+      // With EXEC=0x3, lane 0 is an active source for row_newbcast:0; in strict modes the
+      // pre-staging _dpp_preamble guard must reject before recording any source VGPR read.
+      f.cu->write_vgpr(f.base(), 1, 0x00004000U);
+      for (uint32_t op0 :
+           {cdna4::build_vop1(cdna4::kVCvtF32F16Vop1, {.src0 = SRC_DPP, .vdst = 2})[0],
+            cdna4::build_vop1(cdna4::kVCvtF16F32Vop1, {.src0 = SRC_DPP, .vdst = 2})[0],
+            cdna4::build_vop1(cdna4::kVCvtF32Bf16Vop1, {.src0 = SRC_DPP, .vdst = 2})[0]}) {
+        f.wave->clear_instruction_execution_error();
+        f.wave->set_exec(0x3ULL);
+        f.wave->set_mode_raw(0x2f0U);
+        f.cu->write_vgpr(f.base() + 2, 0, 0xdeadbeefU);
+        f.cu->write_vgpr(f.base() + 2, 1, 0xdeadbeefU);
+        const std::array<uint32_t, 2> active_newbcast{op0, 0xff000000U |
+                                                               (amdgpu::dpp::ROW_SHARE_BASE << 8)};
+        auto bad = f.decoder->decode_window(active_newbcast);
+        ASSERT_TRUE(bad.succeeded());
+        f.recorder->reads.clear();
+        const bool ok = f.cu->execute_instruction(bad.value().get(), *f.wave).succeeded();
+        EXPECT_EQ(ok, !mode2 && !mode3);
+        if (mode2 || mode3) {
+          EXPECT_TRUE(f.recorder->reads.empty());
+          EXPECT_EQ(f.wave->instruction_execution_error(),
+                    InstructionExecutionError::UnsupportedOperandValue);
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0xdeadbeefU);
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 1), 0xdeadbeefU);
         }
       }
     }
