@@ -4,11 +4,7 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-/*
- * The generated nccl4py bindings record the NCCL version they were generated for, both in
- * each file's header and in nccl.pyx's _version_span (which becomes nccl.__version__).
- * That has to match ncclGetVersion() of the librccl built from makefiles/version.mk.
- */
+// The generated nccl4py bindings must record the version ncclGetVersion() reports.
 
 #include <gtest/gtest.h>
 #include <rccl/rccl.h>
