@@ -255,12 +255,20 @@ Floating-point DOT2 forms migrate as described below.
 
 ## Older host-model floating dots
 
-gfx908, gfx90a and gfx1030 FP16-input FP32-output DOT2/DOT2C use the same
+gfx908 and gfx90a FP16-input FP32-output DOT2/DOT2C use the same
 pair-sum-then-accumulate model as gfx942, including packed source selectors,
 modifiers, destination overlap and partial EXEC. Compatibility and Loose use
 the existing scalar, AVX2 and AVX-512-v4 implementations; strict bit-exact modes
 remain unsupported. This transfers the inherited software model without new
-empirical qualification. gfx1150 uses the distinct model described below.
+empirical qualification. gfx1030 `v_dot2_f32_f16` and `v_dot2c_f32_f16`
+(`_gfx1030`, Wave32/Wave64) retain the pair-sum host model in Loose and use the
+RX 6800 XT empirical exact model in Compatibility and exact modes without FP
+status (infinite-precision single-rounded IEEE-754 RNE with full sticky bit,
+FP16 subnormals preserved, subnormal FP32 `C` flushed to zero, exact zero `+0.0`,
+NaN priority `a0 > b0 > a1 > b1 > c` widening/quieting payloads ahead of `0*Inf`
+and `Inf - Inf` -> `0xffc00000`, independent of guest `MODE` and `CLAMP`, across
+scalar; dedicated SIMD is a stacked follow-up); mode 3 returns `UNSUPPORTED_FP_STATUS`. gfx1150
+uses the distinct model described below.
 The superseded HostF32 packed-dot and accumulating emitters have no remaining
 production users and are removed.
 

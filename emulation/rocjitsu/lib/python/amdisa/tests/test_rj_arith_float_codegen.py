@@ -3070,8 +3070,21 @@ def test_host_model_float_dot_bindings(arch):
                 if arch != 'cdna4' and fmt == 'BF16':
                     assert body is None
                     continue
-                suffix = 'gfx950' if arch == 'cdna4' else 'gfx942'
-                assert f'rj_arith_v_dot2_f32_{fmt.lower()}_w64_{suffix},' in body
+                suffix = (
+                    'gfx950'
+                    if arch == 'cdna4'
+                    else 'gfx1030' if arch == 'rdna2' else 'gfx942'
+                )
+                assert re.search(
+                    rf'\brj_arith_v_dot2_f32_{fmt.lower()}_w32_{suffix}\b', body
+                )
+                assert re.search(
+                    rf'\brj_arith_v_dot2_f32_{fmt.lower()}_w64_{suffix}\b', body
+                )
+                if arch == 'rdna2':
+                    assert not re.search(
+                        r'\brj_arith_v_dot2_f32_f16_w(?:32|64)_gfx942\b', body
+                    )
                 assert 'const unsigned replicate_sources = 0;' in body
                 if accumulate:
                     assert 'const unsigned narrow_sources = 0;' in body
@@ -3089,6 +3102,7 @@ def test_older_float_dot_generated_routes(arch):
         / arch
     )
     checked = 0
+    suffix = 'gfx1030' if arch == 'rdna2' else 'gfx942'
     for source in root.glob('*_exec.cpp'):
         text = source.read_text()
         for match in re.finditer(
@@ -3100,7 +3114,16 @@ def test_older_float_dot_generated_routes(arch):
                 depth += (text[end] == '{') - (text[end] == '}')
                 end += 1
             body = text[match.end() : end - 1]
-            assert 'rj_arith_v_dot2_f32_f16_w64_gfx942' in body, match[1]
+            assert re.search(rf'\brj_arith_v_dot2_f32_f16_w32_{suffix}\b', body), match[
+                1
+            ]
+            assert re.search(rf'\brj_arith_v_dot2_f32_f16_w64_{suffix}\b', body), match[
+                1
+            ]
+            if arch == 'rdna2':
+                assert not re.search(
+                    r'\brj_arith_v_dot2_f32_f16_w(?:32|64)_gfx942\b', body
+                ), match[1]
             assert 'arith::execute_dot2_f32' in body, match[1]
             assert 'ROCJITSU_TRY_SIMD' not in body, match[1]
             assert 'amdgpu::execute_v_dot' not in body, match[1]
