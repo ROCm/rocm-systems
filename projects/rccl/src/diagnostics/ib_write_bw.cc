@@ -56,7 +56,8 @@ namespace {
 struct LocalInfo {
   int deviceCount; // distinct devices this rank's channels use; only `device` is measured
   int port; // physical port of `device`, from the plugin's properties
-  bool cuda;
+  bool cuda; // GPU-direct capable, regardless of whether the local tool spells it --use_cuda or --use_rocm
+  bool rocm; // local tool is a ROCm build (spells the flags --use_rocm[_dmabuf]); only meaningful when cuda is set
   bool dmabuf;
   bool setupFailed;
   char hostname[IB_BW_HOSTNAME_SIZE];
@@ -208,8 +209,9 @@ static int segmentCount(const char* name) {
 static int probeCapabilities(LocalInfo* local) {
   char output[IB_BW_TOOL_OUTPUT_BYTES];
   int exitCode = ncclDiagChildRun("ib_write_bw --help", IB_BW_TIMEOUT_SEC, output, IB_BW_TOOL_OUTPUT_BYTES);
-  local->cuda = strstr(output, "--use_cuda") != nullptr;
-  local->dmabuf = local->cuda && strstr(output, "--use_cuda_dmabuf") != nullptr;
+  local->rocm = strstr(output, "--use_rocm") != nullptr; // ROCm perftest fork spells the flags --use_rocm[_dmabuf]
+  local->cuda = local->rocm || strstr(output, "--use_cuda") != nullptr;
+  local->dmabuf = local->cuda && strstr(output, local->rocm ? "--use_rocm_dmabuf" : "--use_cuda_dmabuf") != nullptr;
   return exitCode;
 }
 
@@ -306,7 +308,10 @@ static bool buildCommand(char* out, int outSize, bool server, const LocalInfo& l
     return false;
   char cuda[80] = "";
   if (cudaEnabled) {
-    snprintf(cuda, sizeof(cuda), " --use_cuda=%d%s", cudaDev, dmabufEnabled ? " --use_cuda_dmabuf" : "");
+    // Each endpoint execs its own local tool, so the flag spelling follows this rank's own probe.
+    const char* flag = local.rocm ? "--use_rocm" : "--use_cuda";
+    const char* dmabufFlag = local.rocm ? " --use_rocm_dmabuf" : " --use_cuda_dmabuf";
+    snprintf(cuda, sizeof(cuda), " %s=%d%s", flag, cudaDev, dmabufEnabled ? dmabufFlag : "");
   }
   int n = snprintf(out, outSize, "ib_write_bw -d %s -i %d -s %d --report_gbits -q %d -p %d -n %d%s", local.device,
                    local.port, IB_BW_PAYLOAD_BYTES, qps, port, IB_BW_ITERS, cuda);
@@ -480,8 +485,10 @@ static double runPair(ncclComm* comm, const LocalInfo* rankInfo, int serverRank,
                  "memory=%s %s in comm 0x%lx",
                  cross ? "cross" : "same", serverRank, serverInfo.hostname, serverInfo.device, clientRank,
                  clientInfo.hostname, clientInfo.device,
-                 cudaEnabled ? (dmabufEnabled ? "cuda+dmabuf" : "cuda") : "host", detail,
-                 (unsigned long)comm->commHash);
+                 cudaEnabled ? (local.rocm ? (dmabufEnabled ? "rocm+dmabuf" : "rocm") :
+                                              (dmabufEnabled ? "cuda+dmabuf" : "cuda")) :
+                               "host",
+                 detail, (unsigned long)comm->commHash);
     }
   }
   if (!syncPair(comm, isServer, peer, sample)) {

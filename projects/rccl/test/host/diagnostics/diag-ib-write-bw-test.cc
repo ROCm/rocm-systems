@@ -732,28 +732,38 @@ TEST_F(DiagIbWriteBwMicrotest, ProbeCapabilities_ReadsCudaAndDmabufFlagsFromHelp
   scene_.probeExit = 3;
   EXPECT_EQ(probeCapabilities(&local), 3);
   EXPECT_TRUE(local.cuda);
+  EXPECT_FALSE(local.rocm);
   EXPECT_TRUE(local.dmabuf);
   help_ = "  --use_cuda=<id>\n";
   EXPECT_EQ(probeCapabilities(&local), 3);
   EXPECT_TRUE(local.cuda);
+  EXPECT_FALSE(local.rocm);
   EXPECT_FALSE(local.dmabuf);
   help_ = "  --use_cuda_dmabuf\n";
   EXPECT_EQ(probeCapabilities(&local), 3);
   EXPECT_TRUE(local.cuda);
+  EXPECT_FALSE(local.rocm);
   EXPECT_TRUE(local.dmabuf);
   help_ = "  --use_dmabuf --use_cud\n";
   EXPECT_EQ(probeCapabilities(&local), 3);
   EXPECT_FALSE(local.cuda);
+  EXPECT_FALSE(local.rocm);
   EXPECT_FALSE(local.dmabuf);
 }
 
-TEST_F(DiagIbWriteBwMicrotest, ProbeCapabilities_RocmBuildHelpFallsBackToHostMemory) {
+TEST_F(DiagIbWriteBwMicrotest, ProbeCapabilities_RocmBuildHelpDetectsRocmAndDmabufFlags) {
   LocalInfo local{};
+  help_ = "  --use_rocm=<rocm device id>\n";
+  EXPECT_EQ(probeCapabilities(&local), 0);
+  EXPECT_TRUE(local.cuda);
+  EXPECT_TRUE(local.rocm);
+  EXPECT_FALSE(local.dmabuf);
   help_ = "  --use_rocm=<rocm device id>\n  --use_rocm_dmabuf\n";
   EXPECT_EQ(probeCapabilities(&local), 0);
-  // ROCm perftest spells it --use_rocm, so GPU memory is never measured on AMD; a fix flips this pin.
-  EXPECT_FALSE(local.cuda);
-  EXPECT_FALSE(local.dmabuf);
+  // ROCm perftest spells the flags --use_rocm[_dmabuf]; probing only --use_cuda missed them on AMD.
+  EXPECT_TRUE(local.cuda);
+  EXPECT_TRUE(local.rocm);
+  EXPECT_TRUE(local.dmabuf);
 }
 
 TEST_F(DiagIbWriteBwMicrotest, DiscoverLocal_RecordsHostChannelZeroDeviceAndCapabilities) {
@@ -856,6 +866,18 @@ TEST_F(DiagIbWriteBwMicrotest, BuildCommand_ServerOmitsHostClientAppendsItAndTru
   EXPECT_FALSE(buildCommand(out, static_cast<int>(fits.size()) + 4, false, local, server, false, false, 5, 12345, 4));
   EXPECT_TRUE(buildCommand(out, static_cast<int>(fits.size()) + 5, false, local, server, false, false, 5, 12345, 4));
   EXPECT_FALSE(buildCommand(out, static_cast<int>(fits.size()), false, local, server, false, false, 5, 12345, 4));
+}
+
+TEST_F(DiagIbWriteBwMicrotest, BuildCommand_UsesRocmFlagsWhenLocalToolIsRocm) {
+  LocalInfo local = Info("me", "mlx5_1");
+  local.rocm = true;
+  const LocalInfo server = Info("srv", "mlx5_0");
+  char out[IB_BW_COMMAND_BYTES];
+  const std::string fits = "ib_write_bw -d mlx5_1 -i 1 -s 65536 --report_gbits -q 4 -p 12345 -n 1000";
+  ASSERT_TRUE(buildCommand(out, sizeof(out), true, local, server, true, false, 5, 12345, 4));
+  EXPECT_EQ(out, fits + " --use_rocm=5");
+  ASSERT_TRUE(buildCommand(out, sizeof(out), true, local, server, true, true, 5, 12345, 4));
+  EXPECT_EQ(out, fits + " --use_rocm=5 --use_rocm_dmabuf");
 }
 
 TEST_F(DiagIbWriteBwMicrotest, ParseBandwidth_TakesAverageOfFirstFiniteResultRow) {
@@ -1165,6 +1187,24 @@ TEST_F(DiagIbWriteBwMicrotest, RunPair_ClientFailuresReportWithMemoryKind) {
     EXPECT_EQ(log_.back(), (IbMsg{'R', 0, kSync, Bytes(-1.0)}));
     EXPECT_EQ(out, PairLine("same", 0, 2, cases[i].line));
   }
+}
+
+TEST_F(DiagIbWriteBwMicrotest, RunPair_RocmLocalToolUsesRocmFlagsAndMemoryTag) {
+  ResetPairScene(2);
+  info_[0].rocm = true;
+  info_[2].rocm = true;
+  inbox_[kReady] = {Bytes(true)};
+  inbox_[kSync] = {Bytes(55.5)};
+  std::string out;
+  EXPECT_DOUBLE_EQ(RunPair(0, 2, false, &out), 55.5);
+  EXPECT_EQ(out, "");
+  EXPECT_EQ(clientCommands_,
+            (std::vector<std::string>{Command("mlx5_0", Port(0), " --use_rocm=3 --use_rocm_dmabuf", kSelfHost)}));
+  clientExit_ = 1;
+  inbox_[kReady] = {Bytes(true)};
+  inbox_[kSync] = {Bytes(-1.0)};
+  EXPECT_DOUBLE_EQ(RunPair(0, 2, false, &out), -1);
+  EXPECT_EQ(out, PairLine("same", 0, 2, "memory=rocm+dmabuf tool run failed"));
 }
 
 TEST_F(DiagIbWriteBwMicrotest, RunPair_FailedExchangeReportsPeer) {
