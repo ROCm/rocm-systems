@@ -2222,8 +2222,11 @@ VmAccessOutcome GlobalMemPipeline::initiate_access(Instruction &inst, Wavefront 
   if (outcome == VmAccessOutcome::Complete && d.has_feedback_result()) {
     if (d.feedback_wait) {
       wf.ensure_memory_wait_scoreboard().complete_deferred_write(*d.feedback_wait,
-                                                                 d.feedback_write_lanes());
+                                                                 d.feedback_write_lanes(), wf);
       d.feedback_wait.reset();
+      if (wf.instruction_execution_failed()) {
+        return VmAccessOutcome::Malformed;
+      }
     }
     wf.raw_cu().plugin_group().onAmdgpuImageFeedbackQualified(inst, wf);
     if (wf.instruction_execution_failed()) {

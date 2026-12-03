@@ -1100,6 +1100,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         rj_configure_target(plugin_loader_fixture_${name} TEST)
     endfunction()
 
+    rj_add_plugin_loader_fixture(hazards PLUGIN_FIXTURE_HAZARDS=1)
     rj_add_plugin_loader_fixture(good)
     rj_add_plugin_loader_fixture(missing PLUGIN_FIXTURE_MISSING_DESTROY=1)
     rj_add_plugin_loader_fixture(duplicate)
@@ -1425,6 +1426,7 @@ add_executable(
     simd_correctness/vop3p_mov_b32_simd_correctness_test.cpp
     simd_correctness/vop3p_dot_simd_correctness_test.cpp
     execution_plugin_test.cpp
+    execution_plugin_register_hazard_test.cpp
     execution_plugin_register_test.cpp
     execution_plugin_memory_test.cpp
     execution_plugin_race_test.cpp
@@ -1537,6 +1539,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     rj_add_test_path(rocjitsu_tests PLUGIN_LOADER_RACE_DIR "$<TARGET_FILE_DIR:rocjitsu_plugin_race_so>")
     add_dependencies(
         rocjitsu_tests
+        plugin_loader_fixture_hazards
         plugin_loader_fixture_good
         plugin_loader_fixture_missing
         plugin_loader_fixture_duplicate
@@ -1920,13 +1923,16 @@ if(RJ_BUILD_CONSAN_COMPILER)
     add_subdirectory(patch/consan)
 endif()
 
-if(RJ_BUILD_CONSAN_RUNTIME)
+if(RJ_BUILD_CONSAN_RUNTIME OR RJ_BUILD_CONSAN_ANALYZER)
     add_executable(consan_capture_inspect code/consan/capture_inspect.cpp)
     target_link_libraries(
         consan_capture_inspect
         PRIVATE rocjitsu_consan_contract
     )
     rj_configure_target(consan_capture_inspect WARNINGS)
+endif()
+
+if(RJ_BUILD_CONSAN_RUNTIME)
     add_executable(consan_runtime_core_test code/consan/runtime_core_test.cpp)
     target_link_libraries(
         consan_runtime_core_test
@@ -1949,10 +1955,19 @@ if(RJ_BUILD_CONSAN_RUNTIME)
 endif()
 
 if(RJ_BUILD_CONSAN_ANALYZER)
-    add_executable(consan_analysis_test code/consan/analyze_test.cpp)
+    add_executable(
+        consan_analysis_test
+        code/consan/analyze_test.cpp
+        code/consan/execution_trace_test.cpp
+    )
     target_link_libraries(
         consan_analysis_test
         PRIVATE rocjitsu_consan_analysis GTest::gtest_main
+    )
+    add_dependencies(consan_analysis_test rj_consan_analyze)
+    target_compile_definitions(
+        consan_analysis_test
+        PRIVATE CONSAN_ANALYZER_FIXTURE="$<TARGET_FILE:rj_consan_analyze>"
     )
     rj_configure_target(consan_analysis_test WARNINGS)
     rj_add_gtest_tests(consan_analysis_test)
