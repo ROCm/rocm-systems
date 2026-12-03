@@ -120,7 +120,7 @@ Reusable test infrastructure (not RAS-specific) lives in
   directory (removed on exit), so files written under the card path resolve through
   either name.
 - `FakeGpu`: a synthetic GPU registered with amd-smi (rocm_smi device, `AMDSmiDrm`,
-  `AMDSmiGPUDevice` and the registration), used by the RAS and KFD event tests.
+  `AMDSmiGPUDevice` and the registration), used by the KFD event tests.
 - `ScopedFakeIoctl`: fakes the `ioctl()` calls product code issues, per request
   code (`fake.RegisterHandler<ArgStruct>(REQ, [](auto& args) { ...; return 0; })`). See
   "Faking ioctl and libdrm" below.
