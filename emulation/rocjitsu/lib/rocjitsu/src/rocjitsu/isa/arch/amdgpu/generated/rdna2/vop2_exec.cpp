@@ -2561,8 +2561,7 @@ void VPkFmacF16Vop2::execute_impl(amdgpu::Wavefront &wf) {
   const uint64_t modifiers = 0;
   const unsigned narrow_sources =
       (amdgpu::pk16_src_needs_narrowing(inst_.src0, src0.size_bits()) ? 1u : 0u);
-  const unsigned replicate_sources =
-      (amdgpu::dot2_src_needs_half_replication(inst_.src0) ? 1u : 0u);
+  const unsigned replicate_sources = 0;
   amdgpu::arith::execute_packed_fma16<true>(
       wf, rj_arith_v_pk_fmac_f16_w32, rj_arith_v_pk_fmac_f16_w64, wf.cu().arithmetic_flags(),
       modifiers, vdst, src0, vsrc1, vdst, true, narrow_sources, replicate_sources);
@@ -2603,8 +2602,7 @@ RJ_NOINLINE void VPkFmacF16Vop2::execute_modifier_impl(amdgpu::Wavefront &wf) {
   const uint64_t modifiers = 0;
   const unsigned narrow_sources =
       (amdgpu::pk16_src_needs_narrowing(inst_.src0, src0.size_bits()) ? 1u : 0u);
-  const unsigned replicate_sources =
-      (amdgpu::dot2_src_needs_half_replication(inst_.src0) ? 1u : 0u);
+  const unsigned replicate_sources = 0;
   amdgpu::arith::execute_packed_fma16<true>(
       wf, rj_arith_v_pk_fmac_f16_w32, rj_arith_v_pk_fmac_f16_w64, wf.cu().arithmetic_flags(),
       modifiers, vdst, src0, vsrc1, vdst, true, narrow_sources, replicate_sources);

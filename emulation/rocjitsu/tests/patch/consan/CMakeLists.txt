@@ -117,7 +117,8 @@ add_test(
     COMMAND
         ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/code/consan/test_configure.py --build
-        ${PROJECT_BINARY_DIR} --rocm ${ROCM_PATH}
+        ${PROJECT_BINARY_DIR} --cache "${CMAKE_BINARY_DIR}/CMakeCache.txt"
+        --rocm ${ROCM_PATH}
 )
 
 set(RJ_CONSAN_TEST_ARTIFACT_ROOT
@@ -212,6 +213,58 @@ if(TARGET consan_original_fixtures)
         consan_multi_artifact_fixture
         DEPENDS ${_multi_artifact}/facts.bin
     )
+    set(_native_shape_artifact
+        ${CMAKE_CURRENT_BINARY_DIR}/prepared/native-required-shape
+    )
+    add_custom_command(
+        OUTPUT ${_native_shape_artifact}/facts.bin
+        BYPRODUCTS
+            ${_native_shape_artifact}/prepared.hsaco
+            ${_native_shape_artifact}/ready
+        COMMAND ${CMAKE_COMMAND} -E rm -rf ${_native_shape_artifact}
+        COMMAND
+            $<TARGET_FILE:rj_consan_prepare>
+            ${_fixture_dir}/multi-entry-abi.hsaco gfx1250
+            ${_native_shape_artifact} --entry mk_b
+        DEPENDS rj_consan_prepare ${_fixture_dir}/multi-entry-abi.hsaco
+        VERBATIM
+    )
+    add_custom_target(
+        consan_native_shape_artifact_fixture
+        DEPENDS ${_native_shape_artifact}/facts.bin
+    )
+    foreach(_alignment_disposition IN ITEMS selected native)
+        set(_alignment_artifact
+            ${CMAKE_CURRENT_BINARY_DIR}/prepared/kernarg-alignment-${_alignment_disposition}
+        )
+        set(_alignment_${_alignment_disposition}_artifact
+            ${_alignment_artifact}
+        )
+        if(_alignment_disposition STREQUAL "selected")
+            set(_alignment_entry mk_a)
+        else()
+            set(_alignment_entry mk_b)
+        endif()
+        add_custom_command(
+            OUTPUT ${_alignment_artifact}/facts.bin
+            BYPRODUCTS
+                ${_alignment_artifact}/prepared.hsaco
+                ${_alignment_artifact}/ready
+            COMMAND ${CMAKE_COMMAND} -E rm -rf ${_alignment_artifact}
+            COMMAND
+                $<TARGET_FILE:rj_consan_prepare>
+                ${_fixture_dir}/multi-entry-alignment.hsaco gfx1250
+                ${_alignment_artifact} --entry ${_alignment_entry}
+            DEPENDS
+                rj_consan_prepare
+                ${_fixture_dir}/multi-entry-alignment.hsaco
+            VERBATIM
+        )
+        add_custom_target(
+            consan_${_alignment_disposition}_alignment_artifact_fixture
+            DEPENDS ${_alignment_artifact}/facts.bin
+        )
+    endforeach()
     add_executable(
         consan_image_test
         ${PROJECT_SOURCE_DIR}/tests/code/consan/artifact_test.cpp
@@ -259,6 +312,9 @@ if(RJ_BUILD_CONSAN_RUNTIME AND TARGET consan_original_fixtures)
         hsa_consan_testable
         consan_artifact_fixture
         consan_multi_artifact_fixture
+        consan_native_shape_artifact_fixture
+        consan_selected_alignment_artifact_fixture
+        consan_native_alignment_artifact_fixture
     )
     target_compile_definitions(
         consan_hsa_plugin_test
@@ -268,6 +324,11 @@ if(RJ_BUILD_CONSAN_RUNTIME AND TARGET consan_original_fixtures)
             CONSAN_ARTIFACT_FIXTURE="${_artifact}"
             CONSAN_MULTI_ORIGINAL_FIXTURE="${_fixture_dir}/multi-entry.hsaco"
             CONSAN_MULTI_ARTIFACT_FIXTURE="${_multi_artifact}"
+            CONSAN_NATIVE_SHAPE_ORIGINAL_FIXTURE="${_fixture_dir}/multi-entry-abi.hsaco"
+            CONSAN_NATIVE_SHAPE_ARTIFACT_FIXTURE="${_native_shape_artifact}"
+            CONSAN_ALIGNMENT_ORIGINAL_FIXTURE="${_fixture_dir}/multi-entry-alignment.hsaco"
+            CONSAN_SELECTED_ALIGNMENT_ARTIFACT_FIXTURE="${_alignment_selected_artifact}"
+            CONSAN_NATIVE_ALIGNMENT_ARTIFACT_FIXTURE="${_alignment_native_artifact}"
     )
     rj_add_gtest_tests(consan_hsa_plugin_test)
 endif()
@@ -384,7 +445,7 @@ if(TARGET consan_hsa_runner)
             if(gpu STREQUAL "gfx942")
                 set(_config gfx942_cdna3_kmd)
             elseif(gpu STREQUAL "gfx950")
-                set(_config gfx950_mi355x_kmd)
+                set(_config gfx950_mi350x_kmd)
             elseif(gpu STREQUAL "gfx1100")
                 set(_config gfx1100_w7900)
             elseif(gpu STREQUAL "gfx1201")
@@ -517,6 +578,11 @@ if(TARGET consan_hsa_runner)
                         endforeach()
                     endforeach()
                 endif()
+                foreach(_scenario IN LISTS _uniform_store_cases)
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                        ${_scenario} ${_threads} production analysis
+                    )
+                endforeach()
                 foreach(
                     _fixture
                     IN
@@ -580,6 +646,9 @@ if(TARGET consan_hsa_runner)
                         endforeach()
                     endforeach()
                 endforeach()
+                consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                    wide_dual_b32_normal_collision ${_wave_size} production analysis
+                )
                 foreach(_peer IN ITEMS overlap adjacent disjoint)
                     consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
                         wide_b8_${_peer} ${_threads} production analysis

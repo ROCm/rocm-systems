@@ -85,6 +85,12 @@ jobs:
             label: lstt-gfx90a
             host_label: gfx90a-02
             gfx: gfx90a
+          # The third machine with an MI210. All four of its runners carry
+          # lstt-gfx90a, so the host label gfx90a-03 goes on one of them only.
+          - id: gfx90a-03
+            label: lstt-gfx90a
+            host_label: gfx90a-03
+            gfx: gfx90a
     runs-on:
       - ${{ matrix.label }}
       - ${{ matrix.host_label || matrix.label }}
