@@ -70,6 +70,7 @@ struct xtp_descriptor {
   int32_t ranks_per_domain;
   const char* nic_type;
   int32_t nic_count;
+  // Optional manifest-staleness check. RCCL does not set it, so it stays NULL.
   const char* hash;
 };
 
