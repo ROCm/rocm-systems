@@ -14,6 +14,16 @@ namespace {
 using render_detail::hex_bytes;
 using render_detail::write_json_string;
 
+template <typename T> void write_numbers(std::ostream &out, const std::vector<T> &values) {
+  out << '[';
+  for (size_t i = 0; i < values.size(); ++i) {
+    if (i)
+      out << ',';
+    out << values[i];
+  }
+  out << ']';
+}
+
 std::string_view access_name(AccessKind access) {
   switch (access) {
   case AccessKind::Read:
@@ -160,19 +170,10 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
       out << ",\"site_selection\":{\"stride\":" << entry.site_selection.stride
           << ",\"offset\":" << entry.site_selection.offset << ",\"eligible_sites\":"
           << entry.selected_offsets.size() + entry.excluded_offsets.size();
-      const auto write_offsets = [&](const std::vector<uint64_t> &offsets) {
-        out << '[';
-        for (size_t i = 0; i < offsets.size(); ++i) {
-          if (i)
-            out << ',';
-          out << offsets[i];
-        }
-        out << ']';
-      };
       out << ",\"selected_offsets\":";
-      write_offsets(entry.selected_offsets);
+      write_numbers(out, entry.selected_offsets);
       out << ",\"excluded_offsets\":";
-      write_offsets(entry.excluded_offsets);
+      write_numbers(out, entry.excluded_offsets);
       out << '}';
       out << ",\"uniform_store_proofs\":[";
       bool first_proof = true;
@@ -221,6 +222,12 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     out << "{\"serial\":" << execution.serial << ",\"entry_key\":" << execution.entry_key
         << ",\"entry\":";
     write_json_string(out, execution.entry);
+    out << ",\"workgroup_selection\":{\"stride\":" << execution.workgroup_selection.stride
+        << ",\"offset\":" << execution.workgroup_selection.offset << ",\"selected_x\":";
+    write_numbers(out, execution.selected_workgroups);
+    out << ",\"observed_x\":";
+    write_numbers(out, execution.observed_workgroups);
+    out << '}';
     out << ",\"workgroup_count\":" << execution.workgroup_count
         << ",\"waves_per_workgroup\":" << execution.waves_per_workgroup
         << ",\"valid_observations\":" << execution.valid_observations

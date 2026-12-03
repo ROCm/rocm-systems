@@ -59,8 +59,11 @@ Result validate_execution(const Manifest &manifest, const CapturedExecution &exe
   const std::optional<uint64_t> address = wire::read_u64(context, wire::kContextReportPointer);
   if (wire::read_u64(context, wire::kContextSerial) != execution.serial ||
       wire::read_u32(context, wire::kContextEntry) != manifest.entry.id ||
-      !all_zero(std::span(context).subspan(12, 4)) || !address || *address == 0 ||
-      (*address % 64) != 0 || execution.report.size() > UINT64_MAX - *address ||
+      wire::read_u32(context, wire::kContextExcludedWorkgroups) !=
+          manifest.workgroup_selection.excluded_mask(execution.serial,
+                                                     layout.value().workgroup_count) ||
+      !address || *address == 0 || (*address % 64) != 0 ||
+      execution.report.size() > UINT64_MAX - *address ||
       wire::read_u64(context, wire::kContextReportBytes) != execution.report.size() ||
       wire::read_u32(context, wire::kContextGroupBytes) != execution.group_bytes ||
       wire::read_u32(context, wire::kContextPrivateBytes) != execution.private_bytes) {

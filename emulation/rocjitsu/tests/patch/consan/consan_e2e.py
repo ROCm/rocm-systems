@@ -19,6 +19,7 @@ from consan_runtime_e2e import (
     Driver,
     HardwareUnavailable,
     SITE_SELECTION,
+    WORKGROUP_SELECTION,
     build_root,
     identity,
     parse_target_arguments,
@@ -315,6 +316,7 @@ class AnalysisDriver(Driver):
             ]
         assert result['coverage_complete'] == (
             (case not in SITE_SELECTION or case == 'site_dense')
+            and case not in WORKGROUP_SELECTION
             and not transpose_loss
             and not rejected
             and case
@@ -717,7 +719,29 @@ class AnalysisDriver(Driver):
                             and finding['second']['wave'] == 1
                         )
                         assert finding['ordering'] == 'unordered'
-                if case in ('grouped_barrier', 'grouped_empty', 'grouped_repeat'):
+                selected = sorted(
+                    {row['workgroup_x'] for row in observed['rows'] if row['records']}
+                )
+                if case in WORKGROUP_SELECTION:
+                    stride, offset = WORKGROUP_SELECTION[case]
+                    assert analyzed['workgroup_selection'] == {
+                        'stride': stride,
+                        'offset': offset,
+                        'selected_x': selected,
+                        'observed_x': selected,
+                    }
+                    assert (
+                        analyzed['integrity_events']
+                        == analyzed['synchronization_loss']
+                        == 0
+                    )
+                    groups = len(selected)
+                if case in (
+                    'grouped_barrier',
+                    'grouped_empty',
+                    'grouped_repeat',
+                    *WORKGROUP_SELECTION,
+                ):
                     assert analyzed['ordered_pairs'] == groups * (waves - 1)
                     assert (
                         analyzed['required_barrier_waves']
@@ -727,7 +751,7 @@ class AnalysisDriver(Driver):
                     examples = analyzed['ordered_examples']
                     assert {
                         finding['first']['workgroup_x'] for finding in examples
-                    } == set(range(groups))
+                    } == set(selected)
                     for finding in examples:
                         assert (
                             finding['first']['workgroup_x']

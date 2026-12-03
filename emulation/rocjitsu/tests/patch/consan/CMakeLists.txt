@@ -772,6 +772,18 @@ if(TARGET consan_hsa_runner)
                         mixed_barrier ${_width_threads} production analysis
                     )
                 endif()
+                foreach(
+                    _case
+                    IN
+                    ITEMS
+                        grouped_sample_even
+                        grouped_sample_odd
+                        grouped_sample_empty
+                )
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                        ${_case} ${_threads} production analysis 2
+                    )
+                endforeach()
                 foreach(_groups IN ITEMS 1 4 16)
                     foreach(_scenario IN ITEMS grouped_barrier grouped_empty)
                         consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly

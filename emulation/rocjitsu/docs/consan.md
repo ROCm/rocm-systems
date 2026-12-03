@@ -572,8 +572,9 @@ The prepare CLI controls site selection with `--site-stride=N` and
 `--site-offset=R`. It selects an instruction when `ordinal % N == R`. Both
 values are unsigned 32-bit integers with `N > 0` and `0 <= R < N`. The offset
 `R` is a remainder in the ordinal sequence. Every selected entry in the
-image uses the same settings. The defaults `(1, 0)` select every eligible
-site and preserve the existing dense artifact encoding and selection profile.
+image uses the same settings. The default site selector `(1, 0)` selects
+every eligible site and adds no site-selection metadata. The artifact and
+selection profile still reflect the effective workgroup selector.
 
 For example, with three eligible sites, `--site-stride=4 --site-offset=1`
 selects only ordinal 1. That instruction gets a probe and becomes site ID 0
@@ -597,6 +598,59 @@ For a captured execution of an entry with any sampled-out sites,
 exclusions describe which eligible instructions received no access probe.
 Recording loss describes observations or barrier completions that probes
 could not retain at runtime.
+
+### Workgroup sampling
+
+Each workgroup has its own LDS and barrier ordering evidence. Workgroup
+sampling skips access recording and barrier journaling together for groups
+outside the sample. Site sampling independently controls which access
+instructions have probes. With both selectors at their defaults `(1, 0)`,
+ConSan applies no sampling filter: it instruments all eligible access sites
+and enables recording in every admitted workgroup. The usual qualification
+and bounded recording rules still apply. Workgroup sampling is available for
+the LDS analysis profile. The execution-trace profile records all its
+admitted workgroups.
+
+Set `--workgroup-stride=N` and `--workgroup-offset=R` at prepare time. `N`
+must be a power of two from 1 through 16777216, with `0 <= R < N`.
+Preparation stores the selector with each selected entry. Non-default settings
+are encoded in the entry facts and included in the image selection profile.
+For an admitted 1-D grid, let `H` be the XOR of workgroup X and both 32-bit
+halves of the dispatch serial. A workgroup is selected when
+`((H ^ (H >> 16)) * 0x85ebca6b) & (N - 1)` equals `R`, using unsigned 32-bit
+arithmetic.
+
+The serial lets a fixed selector visit different X coordinates on successive
+dispatches. For example, with two workgroups and `(2, 0)`, serial 1 selects
+X=1 and serial 2 selects X=0. The rule adapts the mix used by the prototype's
+in-probe workgroup selector to a 1-D grid. Its shift and multiply match the
+opening steps of MurmurHash3's `fmix32`.
+The fixed integer formula lets replay recompute and verify the same mask
+across processes and builds. A change to the mapping must preserve the
+ability to replay captures written with the current rule.
+
+To sample a particular workgroup on the first recorded dispatch, compute
+its residue using serial 1 and pass that value as the offset. For example,
+with stride 2048 and at least two workgroups, offset 0 selects X=1 on that
+dispatch. A valid offset can be unreachable: offset 2 selects no workgroup
+for serials 1 through 1024 (the capture limit) and X coordinates 0 through
+15 (the grid limit). A fresh capture starts again at serial 1, so rerunning
+the same capture repeats the selection for the same dispatches and grids.
+
+The host computes the mask once per launch. Access and barrier probes read
+their workgroup's bit before updating records. All workgroups execute the
+original accesses and barriers, and entry and exit still identify every wave.
+The report allocates and saves rows for the full grid. Workgroup sampling can
+reduce the number of probe writes while leaving the per-dispatch report size
+the same for a given grid and site layout.
+
+The analyzer reports `executions[].workgroup_selection` with `stride`,
+`offset`, `selected_x` (the X coordinates chosen by the rule), and
+`observed_x` (those with valid access observations). A dispatch may select
+zero workgroups. Replay expects barrier evidence only from selected groups
+and checks that excluded rows have no access or barrier evidence. Excluding
+any workgroup makes that execution's `coverage_complete` false without
+adding recorder loss.
 
 ### Bounded recording and coverage
 
@@ -764,8 +818,9 @@ export RJ_CONSAN_SELECTION_PROFILE=$(printf '%s\n' "$consan_preparation" | \
   sed -n 's/^selection_profile=//p')
 ```
 
-For a sampled run, add the [site selection controls](#static-site-sampling)
-to the prepare command and use the `selection_profile` it prints.
+For a sampled run, add the [site selection controls](#static-site-sampling),
+the [workgroup selection controls](#workgroup-sampling), or both to the prepare
+command and use the `selection_profile` it prints.
 
 The artifact destination must be new. The runtime verifies that this artifact
 matches the exact original image and the independently configured selection

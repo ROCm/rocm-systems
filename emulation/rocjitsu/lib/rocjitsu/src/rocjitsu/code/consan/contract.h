@@ -101,6 +101,7 @@ enum class BoundaryKind : uint32_t { Entry = 1, Exit = 2 };
 namespace wire {
 inline constexpr uint32_t kContextSerial = 0;
 inline constexpr uint32_t kContextEntry = 8;
+inline constexpr uint32_t kContextExcludedWorkgroups = 12;
 inline constexpr uint32_t kContextReportPointer = 16;
 inline constexpr uint32_t kContextReportBytes = 24;
 inline constexpr uint32_t kContextGrid = 32;
@@ -323,6 +324,25 @@ struct SiteSelection {
   bool operator==(const SiteSelection &) const = default;
 };
 
+/// Dispatch-rotating sampling of complete 1-D workgroups.
+struct WorkgroupSelection {
+  uint32_t stride = 1;
+  uint32_t offset = 0;
+  bool operator==(const WorkgroupSelection &) const = default;
+  constexpr bool valid() const {
+    return stride && stride <= (1u << 24) && !(stride & (stride - 1)) && offset < stride;
+  }
+  constexpr bool selects(uint64_t serial, uint32_t group) const {
+    // Adapt the prototype's in-probe workgroup mix to a 1-D grid. The serial
+    // rotates the sample, and the shift and multiply match the start of
+    // MurmurHash3's fmix32. Replay recomputes the mask, so keep this mapping stable.
+    uint32_t hash = static_cast<uint32_t>(serial) ^ static_cast<uint32_t>(serial >> 32) ^ group;
+    hash ^= hash >> 16;
+    return ((hash * 0x85ebca6bu) & (stride - 1)) == offset;
+  }
+  uint32_t excluded_mask(uint64_t serial, uint32_t workgroups) const;
+};
+
 struct ExcludedAccessSite {
   uint64_t original_offset = 0;
   uint32_t original_size = 0;
@@ -351,6 +371,7 @@ public:
   std::vector<BarrierFacts> barriers;
   std::vector<BoundaryFacts> boundaries;
   SiteSelection site_selection{};
+  WorkgroupSelection workgroup_selection{};
   std::vector<ExcludedAccessSite> excluded_sites{};
   bool operator==(const Manifest &) const = default;
 };

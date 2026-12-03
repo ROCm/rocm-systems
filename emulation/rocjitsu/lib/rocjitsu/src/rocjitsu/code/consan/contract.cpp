@@ -233,7 +233,7 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
                                  (4 + manifest.barriers.size() * kBarrierWireBytes) +
                                  uint64_t{manifest.boundaries.size()} * kBoundaryWireBytes +
                                  wire::flat_exclusion_table_bytes(manifest.flat_exclusions.size()) +
-                                 wire::site_selection_bytes(manifest);
+                                 wire::selection_bytes(manifest);
   if (encoded_bytes > limits.metadata_bytes) {
     return diagnostic.emit() << "static facts exceed metadata budget";
   }
@@ -494,6 +494,10 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
       if (pc < barrier.original_wait + 4 && previous_excluded_end > barrier.original_drain)
         return diagnostic.emit() << "FLAT exclusion overlaps a barrier";
   }
+  if (!manifest.workgroup_selection.valid() ||
+      (manifest.workgroup_selection != WorkgroupSelection{} &&
+       !uniform_store_profile(manifest.options)))
+    return diagnostic.emit() << "invalid workgroup selection";
   const SiteSelection selection = manifest.site_selection;
   if (!selection.stride || selection.offset >= selection.stride ||
       (selection != SiteSelection{} && !uniform_store_profile(manifest.options)))
@@ -594,6 +598,11 @@ FailureOr<std::vector<uint8_t>> encode_manifest(const Manifest &manifest,
   payload.u32(static_cast<uint32_t>(manifest.boundaries.size()));
   for (const BoundaryFacts &boundary : manifest.boundaries) {
     encode_boundary(payload, boundary);
+  }
+  if (manifest.workgroup_selection != WorkgroupSelection{}) {
+    payload.u32(UINT32_MAX - 1);
+    payload.u32(manifest.workgroup_selection.stride);
+    payload.u32(manifest.workgroup_selection.offset);
   }
   if (manifest.site_selection != SiteSelection{}) {
     // Reserved count distinguishes sampled facts from legacy FLAT exclusions.
@@ -703,6 +712,15 @@ FailureOr<Manifest> decode_manifest(std::span<const uint8_t> bytes,
     uint32_t excluded = 0;
     if (!saved_flat_policy(manifest.options) || !decoder.u32(excluded) || !excluded)
       return diagnostic.emit() << "invalid FLAT exclusion table";
+    if (excluded == UINT32_MAX - 1) {
+      if (!decoder.u32(manifest.workgroup_selection.stride) ||
+          !decoder.u32(manifest.workgroup_selection.offset) ||
+          manifest.workgroup_selection == WorkgroupSelection{})
+        return diagnostic.emit() << "invalid workgroup selection extension";
+      excluded = 0;
+      if (decoder.remaining() && (!decoder.u32(excluded) || !excluded))
+        return diagnostic.emit() << "invalid FLAT exclusion count";
+    }
     if (excluded == UINT32_MAX) {
       uint32_t sampled = 0;
       if (!decoder.u32(manifest.site_selection.stride) ||
@@ -805,6 +823,15 @@ FailureOr<LaunchLayout> plan_launch(const Manifest &manifest, const LaunchDimens
                       .waves_per_workgroup = waves_per_group};
 }
 
+uint32_t WorkgroupSelection::excluded_mask(uint64_t serial, uint32_t workgroups) const {
+  static_assert(kWorkgroupCapacity <= 32);
+  uint32_t mask = 0;
+  for (uint32_t x = 0; x < workgroups; ++x)
+    if (!selects(serial, x))
+      mask |= 1u << x;
+  return mask;
+}
+
 FailureOr<TransportImage> initialize_transport(const Manifest &manifest,
                                                const LaunchDimensions &dimensions,
                                                uint32_t group_bytes, uint32_t private_bytes,
@@ -823,6 +850,9 @@ FailureOr<TransportImage> initialize_transport(const Manifest &manifest,
   image.report.resize(layout.value().report_bytes);
   wire::write_u64(image.context, wire::kContextSerial, serial);
   wire::write_u32(image.context, wire::kContextEntry, manifest.entry.id);
+  wire::write_u32(
+      image.context, wire::kContextExcludedWorkgroups,
+      manifest.workgroup_selection.excluded_mask(serial, layout.value().workgroup_count));
   wire::write_u64(image.context, wire::kContextReportPointer, report_address);
   wire::write_u64(image.context, wire::kContextReportBytes, image.report.size());
   for (size_t dimension = 0; dimension < 3; ++dimension) {

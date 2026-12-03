@@ -149,6 +149,14 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
     return;
   }
   const uint32_t final_phase = *wire::read_u32(row, wire::kRowFinalPhase);
+  if (!facts.workgroup_selection.selects(execution.serial, workgroup)) {
+    // Entry and exit still publish actual wave identities. No access or
+    // completion may advance counters or occupy a slot in this workgroup.
+    if (loss || final || final_phase || sync_loss || address_loss || exhausted ||
+        !all_zero(row.subspan(kRowHeaderBytes)))
+      issue(result, wave, UINT32_MAX, "unexpected_unselected_workgroup_evidence", workgroup);
+    return;
+  }
   WaveEvidence &evidence = completions[row_index];
   evidence.final_phase = final_phase;
   // Without counter exhaustion a loop must finish a whole barrier cycle and
@@ -621,6 +629,7 @@ LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
                                                   uint32_t examples,
                                                   bool suppress_uniform_store_collisions) {
   LdsRaceExecutionResult result = {.serial = execution.serial,
+                                   .workgroup_selection = facts.workgroup_selection,
                                    .issues = {},
                                    .cross_wave_examples = {},
                                    .collision_examples = {},
@@ -646,9 +655,13 @@ LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
   }
   std::vector<Observation> observations;
   std::vector<WaveEvidence> completions(layout.value().wave_count);
-  if (!facts.barriers.empty()) {
-    result.required_barrier_waves = layout.value().wave_count;
-  }
+  for (uint32_t x = 0; x < layout.value().workgroup_count; ++x)
+    if (facts.workgroup_selection.selects(execution.serial, x))
+      result.selected_workgroups.push_back(x);
+  result.coverage_complete = result.selected_workgroups.size() == layout.value().workgroup_count;
+  if (!facts.barriers.empty())
+    result.required_barrier_waves =
+        result.selected_workgroups.size() * layout.value().waves_per_workgroup;
   for (uint32_t wave = 0; wave < layout.value().wave_count; ++wave) {
     read_wave(facts, execution, layout.value(), wave, examples, result, observations, completions);
   }
@@ -689,8 +702,10 @@ LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
     }
   }
   // LDS identities and certificates are local to each workgroup.
-  for (uint32_t workgroup = 0; workgroup < layout.value().workgroup_count; ++workgroup) {
+  for (uint32_t workgroup : result.selected_workgroups) {
     const RangeBuckets &ranges = domains[workgroup];
+    if (!ranges.empty())
+      result.observed_workgroups.push_back(workgroup);
     const std::span<const WaveEvidence> domain_completions =
         std::span(completions)
             .subspan(workgroup * layout.value().waves_per_workgroup,
