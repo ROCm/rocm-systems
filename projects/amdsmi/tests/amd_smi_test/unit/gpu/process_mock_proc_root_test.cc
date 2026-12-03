@@ -6,15 +6,21 @@
 // containers without the host PID namespace, a real process's fdinfo cannot be
 // read, so the functional tests skip that comparison there.
 
+#include <fcntl.h>
 #include <gtest/gtest.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <limits>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -702,6 +708,104 @@ TEST(GpuUnit, ProcessListLeavesOutAProcessWhoseGpusTheCallerMayNotRead) {
   std::filesystem::permissions(roots.proc().root() + "/4260/fdinfo",
                                std::filesystem::perms::owner_all);
   EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS);
+}
+
+// A process that exits while the library reads its KFD files: `file` of its
+// mock KFD directory is a FIFO, and when a read opens it, the directory is
+// removed, as KFD removes an exiting process's, before the read gets a value.
+// The files read after it are then missing (ENOENT), like the files an ASIC
+// does not provide.
+class ExitDuringKfdRead {
+ public:
+  ExitDuringKfdRead(const std::string& kfd_root, const std::string& pid, const std::string& file)
+      : dir_(kfd_root + "/" + pid),
+        removed_(kfd_root + "/removed-" + pid),
+        fifo_(dir_ + "/" + file) {
+    std::filesystem::remove(fifo_);
+    if (mkfifo(fifo_.c_str(), 0644) != 0) {
+      ADD_FAILURE() << "mkfifo(" << fifo_ << ") failed: " << strerror(errno);
+      return;
+    }
+    remover_ = std::thread([this] { RemoveOnceOpened(); });
+  }
+  ~ExitDuringKfdRead() {
+    if (remover_.joinable()) remover_.join();
+    std::filesystem::remove_all(removed_);
+  }
+
+  ExitDuringKfdRead(const ExitDuringKfdRead&) = delete;
+  ExitDuringKfdRead& operator=(const ExitDuringKfdRead&) = delete;
+
+  // Whether a read opened the FIFO, and so ran into the exit.
+  bool ReadRanIntoTheExit() {
+    if (remover_.joinable()) remover_.join();
+    return opened_;
+  }
+
+ private:
+  void RemoveOnceOpened() {
+    // Opening the FIFO to write succeeds once a read has opened it, which waits
+    // for this writer.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    int fd = -1;
+    while ((fd = open(fifo_.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC)) < 0 && errno == ENXIO &&
+           std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (fd < 0) return;
+    opened_ = true;
+    std::filesystem::rename(dir_, removed_);
+    constexpr char kValue[] = "5\n";
+    const ssize_t written = write(fd, kValue, sizeof(kValue) - 1);
+    static_cast<void>(written);
+    close(fd);
+  }
+
+  std::string dir_;
+  std::string removed_;
+  std::string fifo_;
+  bool opened_ = false;  // Written by remover_ before it ends.
+  std::thread remover_;
+};
+
+// Writes a process that KFD places on this test GPU through a queue.
+void AddKfdProcessOnTestGpu(MockProcessRoots* roots, uint32_t pid) {
+  const std::string dir = std::to_string(pid);
+  roots->kfd().WriteFile(dir + "/queues/0/gpuid", std::to_string(kKfdGpuId) + "\n");
+  AddKfdFilesForEveryGpu(&roots->kfd(), dir);
+  AddProcess(&roots->proc(), pid, kBdfText);
+}
+
+TEST(GpuUnit, ProcessInfoOfAProcessThatExitsDuringTheReadIsNotFound) {
+  ScopedAmdsmiInit smi_init;
+  MockProcessRoots roots;
+  constexpr uint32_t kPid = 4290;
+  AddKfdProcessOnTestGpu(&roots, kPid);
+  TestGpu gpu;
+  ScopedKfdNode kfd_node(kKfdGpuId, gpu.index());
+  // Its SDMA usage is read after its VRAM, the file that places it is not.
+  ExitDuringKfdRead exit(roots.kfd().root(), std::to_string(kPid),
+                         "sdma_" + std::to_string(kKfdGpuId));
+  amdsmi_process_info_t info{};
+  EXPECT_EQ(amdsmi_get_gpu_compute_process_info_by_pid(kPid, &info), AMDSMI_STATUS_NOT_FOUND);
+  EXPECT_TRUE(exit.ReadRanIntoTheExit());
+}
+
+TEST(GpuUnit, ProcessListLeavesOutAProcessThatExitsDuringTheRead) {
+  ScopedAmdsmiInit smi_init;
+  MockProcessRoots roots;
+  constexpr uint32_t kPid = 4291;
+  AddKfdProcessOnTestGpu(&roots, kPid);
+  TestGpu gpu;
+  ScopedKfdNode kfd_node(kKfdGpuId, gpu.index());
+  WaitOutProcessListCache();
+  ExitDuringKfdRead exit(roots.kfd().root(), std::to_string(kPid),
+                         "sdma_" + std::to_string(kKfdGpuId));
+  uint32_t num_processes = 4;
+  amdsmi_proc_info_t list[4] = {};
+  EXPECT_EQ(amdsmi_get_gpu_process_list(gpu.handle(), &num_processes, list), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(num_processes, 0U);
+  EXPECT_TRUE(exit.ReadRanIntoTheExit());
 }
 
 // Lists KFD processes as KFD does, except that the first listing after

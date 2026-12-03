@@ -1145,28 +1145,28 @@ static int CheckValidProcessInfoData(const std::string& s, int sysfs_ret) {
   return sysfs_ret;
 }
 
-static int GetProcessKFDStats(std::string path, uint32_t& val) {
+// Reads a KFD statistic of a process into `val`. A missing file, as some GFX
+// revisions do not provide one, sets it to KFD_STATS_INVALID and returns
+// ENOENT, so the caller can tell whether the process exited meanwhile.
+static int GetProcessKFDStats(const std::string& path, uint32_t& val) {
   std::string tmp;
   int err = ReadKfdProcessFile(path, &tmp);
   auto sysfs_data_errcode = CheckValidProcessInfoData(tmp, err);
 
-  if (!(sysfs_data_errcode == 0 || sysfs_data_errcode == ENOENT)) {
-    return sysfs_data_errcode;
-  } else if (sysfs_data_errcode == 0) {
-    // Update KFD stat by the process
-    uint64_t stat = 0;
-    if (!ParseU64(tmp, &stat)) {
-      return ENXIO;
-    }
-    // evicted_ms is 64-bit. KFD_STATS_INVALID means "not available", so a
-    // larger value saturates one below it.
-    val = static_cast<uint32_t>(std::min<uint64_t>(stat, KFD_STATS_INVALID - 1));
-  } else {
-    // Some GFX revisions do not provide KFD stats debugfs method
-    // which may cause ENOENT
+  if (sysfs_data_errcode == ENOENT) {
     val = KFD_STATS_INVALID;
+    return ENOENT;
   }
-
+  if (sysfs_data_errcode != 0) {
+    return sysfs_data_errcode;
+  }
+  uint64_t stat = 0;
+  if (!ParseU64(tmp, &stat)) {
+    return ENXIO;
+  }
+  // evicted_ms is 64-bit. KFD_STATS_INVALID means "not available", so a
+  // larger value saturates one below it.
+  val = static_cast<uint32_t>(std::min<uint64_t>(stat, KFD_STATS_INVALID - 1));
   return 0;
 }
 
@@ -1223,6 +1223,7 @@ int GetProcessInfoForPID(uint32_t pid, rsmi_process_info_t* proc,
   // Default to invalid to display N/A if cu_occupancy file is unavailable
   proc->cu_occupancy = KFD_STATS_INVALID;
   proc->evicted_time = 0;
+  bool primary_file_missing = false;
 
   // Collect all paths to read metrics from: primary process + secondary contexts
   std::vector<std::string> metric_paths;
@@ -1260,6 +1261,7 @@ int GetProcessInfoForPID(uint32_t pid, rsmi_process_info_t* proc,
       err = ReadKfdProcessFile(vram_str_path, &tmp);
       auto sysfs_data_errcode = CheckValidProcessInfoData(tmp, err);
       if (!is_primary && sysfs_data_errcode == ENODEV) continue;
+      primary_file_missing |= is_primary && sysfs_data_errcode == ENOENT;
 
       // Report all errors, except ENOENT (2), which should be ignored
       // and the proc->vram_usage should be unmodified
@@ -1280,6 +1282,7 @@ int GetProcessInfoForPID(uint32_t pid, rsmi_process_info_t* proc,
       err = ReadKfdProcessFile(sdma_str_path, &tmp);
       sysfs_data_errcode = CheckValidProcessInfoData(tmp, err);
       if (!is_primary && sysfs_data_errcode == ENODEV) continue;
+      primary_file_missing |= is_primary && sysfs_data_errcode == ENOENT;
 
       if (!(sysfs_data_errcode == 0 || sysfs_data_errcode == ENOENT)) {
         return sysfs_data_errcode;
@@ -1297,7 +1300,8 @@ int GetProcessInfoForPID(uint32_t pid, rsmi_process_info_t* proc,
           metric_base_path + "/stats_" + std::to_string(gpu_id) + "/cu_occupancy";
 
       err = GetProcessKFDStats(cu_occupancy_path, kfd_stat);
-      if (err != 0) {
+      primary_file_missing |= is_primary && err == ENOENT;
+      if (err != 0 && err != ENOENT) {
         if (!is_primary && err == ENODEV) continue;
         return err;
       } else {
@@ -1312,7 +1316,8 @@ int GetProcessInfoForPID(uint32_t pid, rsmi_process_info_t* proc,
           metric_base_path + "/stats_" + std::to_string(gpu_id) + "/evicted_ms";
 
       err = GetProcessKFDStats(evicted_time_path, kfd_stat);
-      if (err != 0) {
+      primary_file_missing |= is_primary && err == ENOENT;
+      if (err != 0 && err != ENOENT) {
         if (!is_primary && err == ENODEV) continue;
         return err;
       } else {
@@ -1328,6 +1333,12 @@ int GetProcessInfoForPID(uint32_t pid, rsmi_process_info_t* proc,
     }  // End of metric_paths loop
   }
 
+  // A file of the process's own directory can be missing because its GPU's KFD
+  // has no such statistic, or because the process exited during the read, when
+  // KFD removes the whole directory. Only the second leaves no directory.
+  if (primary_file_missing && !FileExists(proc_str_path.c_str())) {
+    return ESRCH;
+  }
   return 0;
 }
 
