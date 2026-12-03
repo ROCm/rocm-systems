@@ -36,6 +36,7 @@ TEST(GinAnvilQueuePlan, RemoteQueueSets) {
       {3, 9, 1, 12, 9},    // 4P12G fits
       {4, 8, 1, 12, 8},    // 3P12G fits
       {4, 12, 1, 12, 8},   // 4P16G: 12 engines less 4 local sets
+      {4, 68, 1, 12, 8},   // 18P72G: still 8, local sets are not shared
       {1, 15, 1, 12, 11},  // the factory test's layout
       {1, 15, 1, 16, 15},  // fits on a GPU with 16 engines
       {4, 12, 2, 12, 2},   // two channels: 6 sets of engines less 4 local
@@ -87,6 +88,18 @@ TEST(GinAnvilQueuePlan, EveryGpuOwnsASetWhenTheyFit) {
 
   std::unordered_map<uint64_t, uint64_t> unknown;
   EXPECT_EQ(ginAnvilPlanRemoteQueues(gpuKeys(15), 1, 1, 0, unknown), 15);
+}
+
+// 18P72G: 4 local and 68 remote GPUs on 12 engines. Local GPUs keep a set each, so the 68 remote
+// GPUs fill 8 sets rather than 6 GPUs per engine: the 4 smallest keys' sets carry 9, the rest 8.
+TEST(GinAnvilQueuePlan, SeventyTwoGpusSpreadOverEightRemoteSets) {
+  const std::vector<uint64_t> keys = gpuKeys(68);
+  std::unordered_map<uint64_t, uint64_t> shareOf;
+  EXPECT_EQ(ginAnvilPlanRemoteQueues(keys, 4, 1, 12, shareOf), 8);
+  ASSERT_EQ(shareOf.size(), 68u);
+  const std::map<uint64_t, int> count = gpusPerSet(shareOf);
+  ASSERT_EQ(count.size(), 8u);
+  for (int i = 0; i < 8; ++i) EXPECT_EQ(count.at(keys[i]), i < 4 ? 9 : 8) << "set " << i;
 }
 
 // A later communicator over some of the same GPUs, listed in another order, keeps their sets,

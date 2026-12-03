@@ -41,14 +41,18 @@ typedef struct {
  * rank r's device ordinal and host id.
  *
  * With remote_hosts_ok set, each peer on another host (a different host_id)
- * gets SDMA queues of its own on this GPU, keyed by its host and ordinal and
- * reused by later creates, and no peer access; without it, such a peer fails
- * creation. When the local and remote queues together would outnumber this
- * GPU's SDMA engines, remote GPUs share queues instead, as evenly as the
- * engines allow, counting the local and remote queues earlier creates still
- * hold. A remote GPU keeps the queues it was given in later creates, so sets an
- * earlier create made stay even when a later one's local queues would have
- * left room for fewer.
+ * gets SDMA queues on this GPU, keyed by its host and ordinal, and no peer
+ * access; without it, such a peer fails creation.
+ *
+ * Each local GPU, this one included, gets a queue set of its own. Remote GPUs
+ * get one set each while every queue still has an SDMA engine to itself.
+ * Queues this GPU still holds from earlier creates, local or remote, count
+ * against the engines too. Past that, each further remote GPU shares the set
+ * carrying the fewest GPUs, and at least one remote set is always made.
+ *
+ * Placements persist: a remote GPU uses the same queues in every later create
+ * while they are held, even if that create on its own would have made fewer
+ * sets.
  *
  * @param my_device_id  HIP ordinal for this rank (typically hipGetDevice).
  * @param my_host_id    Host identity for this rank; 0 makes every peer local.
