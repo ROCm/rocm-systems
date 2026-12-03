@@ -39,7 +39,7 @@ from pathlib import Path
 
 try:
     from skillgauge import sources
-except ImportError:  # the harness before it was renamed from skillscope
+except ImportError:  # the harness before 0.2.0, when it was named skillscope
     from skillscope import sources
 
 SKILL = Path(__file__).resolve().parents[1].name
