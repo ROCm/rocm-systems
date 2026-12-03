@@ -164,9 +164,7 @@ std::string mixedBackendTwoNodeSkipReason() {
   return mpiCoordinatedSkipReason(!local.empty(), local.empty() ? nullptr : local.c_str());
 }
 
-// Unlike anvilSingleNodeReason() above, this applies on every backend: the
-// fence-visibility tests pair each rank with one peer and read back the peer's
-// write, so they are only meaningful with all ranks on one node.
+// Unlike anvilSingleNodeReason(), this requires one node on every backend.
 std::string singleNodeReason() {
   int worldSize = 0;
   MPI_Comm_size(MPI_COMM_WORLD, &worldSize);
@@ -730,7 +728,8 @@ class GinMPIDeviceTests : public MPITestBase {
   void runWaitCounterAndSignal(int nContexts);
   void runVASignalPut(int nContexts);
   void runBarrierFenceVisibility(BarrierFenceOperation operation, bool allContexts, bool defaultFence,
-                                 bool coopAny = false);
+                                 int nodes = 1, bool coopAny = false);
+  void runBarrierSessionVisibility(ncclGinConnectionType_t connectionType);
 
   // Set by the GIN_PROXY_NTHREADS tests. runPutWaitRoundTrip asserts the
   // connected value after its own ncclDevCommCreate, which is the call that
@@ -2394,7 +2393,7 @@ __global__ void barrierFenceIpcSignalIncKernel(
   }
 }
 
-// Shared alloc, window register, and devComm setup for the single-node GIN
+// Shared alloc, window register, and devComm setup for the GIN
 // visibility tests. Destruction runs on every exit, including a failing assert.
 struct GinSymmetricSetupStatus {
   const char* step = "";
@@ -2465,19 +2464,25 @@ GinSymmetricSetupStatus prepareGinSymmetricBuffers(GinSymmetricBuffers* b, ncclC
   } while (0)
 
 void GinMPIDeviceTests::runBarrierFenceVisibility(
-    BarrierFenceOperation operation, bool allContexts, bool defaultFence, bool coopAny) {
-  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
+    BarrierFenceOperation operation, bool allContexts, bool defaultFence, int nodes, bool coopAny) {
+  // Agree on local prerequisites before calling helpers that split MPI_COMM_WORLD.
+  std::string local;
+  for (auto check : {ginEnvDisabledReason, ginTypeReason, cuMemReason,
+                     barrierFenceBackendSkipReason, sdmaBarrierFenceEnvSkipReason}) {
+    if (local.empty()) local = check();
+  }
+  if (auto reason = mpiCoordinatedSkipReason(!local.empty(), local.c_str()); !reason.empty())
     GTEST_SKIP() << reason;
-  if (auto reason = barrierFenceBackendSkipReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-  if (auto reason = sdmaBarrierFenceEnvSkipReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-  if (auto reason = singleNodeReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2))
-    GTEST_SKIP() << "Requires exactly 2 ranks";
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2,
+                                 /*require_power_of_two=*/false, nodes, nodes))
+    GTEST_SKIP() << "Requires exactly 2 ranks on " << nodes << " node(s)";
+  for (auto check : {intranetReason, anvilSingleNodeReason}) {
+    local = check();
+    if (auto reason = mpiCoordinatedSkipReason(!local.empty(), local.c_str()); !reason.empty())
+      GTEST_SKIP() << reason;
+  }
 
-  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
   SKIP_IF_GIN_UNSUPPORTED();
   ncclComm_t comm = getActiveCommunicator();
   hipStream_t stream = getActiveStream();
@@ -2499,14 +2504,16 @@ void GinMPIDeviceTests::runBarrierFenceVisibility(
   GinSymmetricBuffers buf;
   auto setup = prepareGinSymmetricBuffers(&buf, comm, kBytes, hostSrc.data(), reqs);
   ASSERT_GIN_SYMMETRIC_SETUP(setup);
-  if (allContexts && buf.devComm.ginContextCount < 2)
-    GTEST_SKIP() << "Backend granted only " << static_cast<int>(buf.devComm.ginContextCount)
-                 << " GIN context(s); AllContexts test requires 2";
+  if (auto reason = mpiCoordinatedSkipReason(
+          allContexts && buf.devComm.ginContextCount < 2, "AllContexts test requires 2 GIN contexts");
+      !reason.empty())
+    GTEST_SKIP() << reason;
 
   MPI_Barrier(MPI_COMM_WORLD);
   barrierFenceVisibilityKernel<<<1, kGinKernelThreads, 0, stream>>>(
     buf.srcWin, buf.dstWin, static_cast<uint8_t*>(buf.dDst), kBytes, operation, allContexts, defaultFence, coopAny,
     buf.dError, buf.devComm);
+  ASSERT_MPI_EQ(hipSuccess, hipGetLastError());
   ASSERT_MPI_EQ(hipSuccess, syncStreamWithinTimeout(stream, /*seconds=*/30));
 
   int error = 0;
@@ -2519,9 +2526,8 @@ void GinMPIDeviceTests::runBarrierFenceVisibility(
 // that drains the peer queue used by the payload. These tests assert the
 // documented visibility outcomes; the self-put case below is the one that
 // directly distinguishes Put from None because None omits the self slot.
-// BarrierFence_AllContextsGet_SingleNode is the only case here that reaches
-// the new FlushAsync/Wait path (AllContexts Get fence); single-context Get
-// still uses ncclGinApi_Flush.
+// The AllContexts Get cases reach FlushAsync/Wait; single-context Get
+// uses ncclGinApi_Flush.
 TEST_F(GinMPIDeviceTests, BarrierFence_PutMakesInboundPutVisible_SingleNode) {
   runBarrierFenceVisibility(BarrierFenceOperation::Put, /*allContexts=*/false, /*defaultFence=*/false);
 }
@@ -2552,7 +2558,42 @@ TEST_F(GinMPIDeviceTests, BarrierFence_AllContextsGet_SingleNode) {
 
 TEST_F(GinMPIDeviceTests, BarrierFence_CoopAnyFlushMakesPutVisible_SingleNode) {
   runBarrierFenceVisibility(BarrierFenceOperation::Put, /*allContexts=*/false, /*defaultFence=*/false,
-                            /*coopAny=*/true);
+                            /*nodes=*/1, /*coopAny=*/true);
+}
+
+TEST_F(GinMPIDeviceTests, BarrierFence_PutMakesInboundPutVisible_TwoNode) {
+  runBarrierFenceVisibility(BarrierFenceOperation::Put, /*allContexts=*/false,
+                            /*defaultFence=*/false, /*nodes=*/2);
+}
+
+TEST_F(GinMPIDeviceTests, BarrierFence_PutIncludesSelfPut_TwoNode) {
+  runBarrierFenceVisibility(BarrierFenceOperation::SelfPut, /*allContexts=*/false,
+                            /*defaultFence=*/false, /*nodes=*/2);
+}
+
+TEST_F(GinMPIDeviceTests, BarrierFence_GetMakesLocalGetVisible_TwoNode) {
+  runBarrierFenceVisibility(BarrierFenceOperation::Get, /*allContexts=*/false,
+                            /*defaultFence=*/false, /*nodes=*/2);
+}
+
+TEST_F(GinMPIDeviceTests, BarrierFence_DefaultIncludesGet_TwoNode) {
+  runBarrierFenceVisibility(BarrierFenceOperation::Get, /*allContexts=*/false,
+                            /*defaultFence=*/true, /*nodes=*/2);
+}
+
+TEST_F(GinMPIDeviceTests, BarrierFence_DefaultIncludesPut_TwoNode) {
+  runBarrierFenceVisibility(BarrierFenceOperation::Put, /*allContexts=*/false,
+                            /*defaultFence=*/true, /*nodes=*/2);
+}
+
+TEST_F(GinMPIDeviceTests, BarrierFence_AllContextsPut_TwoNode) {
+  runBarrierFenceVisibility(BarrierFenceOperation::Put, /*allContexts=*/true,
+                            /*defaultFence=*/false, /*nodes=*/2);
+}
+
+TEST_F(GinMPIDeviceTests, BarrierFence_AllContextsGet_TwoNode) {
+  runBarrierFenceVisibility(BarrierFenceOperation::Get, /*allContexts=*/true,
+                            /*defaultFence=*/false, /*nodes=*/2);
 }
 
 TEST_F(GinMPIDeviceTests, BarrierFence_IpcSignalIncMakesPutVisible_SingleNode) {
@@ -3712,6 +3753,103 @@ TEST_F(GinMPIDeviceTests, BarrierSession_Hybrid) {
   ASSERT_MPI_EQ(hipSuccess, syncStreamWithinTimeout(stream, /*seconds=*/30));
 
   MPI_Barrier(MPI_COMM_WORLD);
+}
+
+// The payload crosses nodes in every layout. Dense and partial-stride cases
+// also send to a different local rank on the remote node.
+template <typename TeamTag>
+__global__ void barrierSessionVisibilityKernel(
+    ncclWindow_t srcWin, ncclWindow_t dstWin, const uint8_t* dst, size_t bytes,
+    int peerOffset, int* error, struct ncclDevComm devComm) {
+  ncclGin gin{devComm, /*ginContext=*/0};
+  const int remoteBase = (1 - devComm.rank / devComm.lsaSize) * devComm.lsaSize;
+  const int peer = remoteBase + (devComm.lsaRank + peerOffset) % devComm.lsaSize;
+  const int source = remoteBase + (devComm.lsaRank + devComm.lsaSize - peerOffset) % devComm.lsaSize;
+  if (threadIdx.x == 0) {
+    gin.put(ncclTeamWorld(devComm), peer, dstWin, /*dstOffset=*/0,
+            srcWin, /*srcOffset=*/0, bytes);
+  }
+  ncclBarrierSession<ncclCoopCta> barrier{ncclCoopCta(), TeamTag{}, gin, /*index=*/0};
+  barrier.sync(ncclCoopCta(), cuda::memory_order_acq_rel, ncclGinFenceLevel::Put);
+  for (size_t i = threadIdx.x; i < bytes; i += blockDim.x) {
+    if (dst[i] != barrierFencePattern(source, i)) atomicCAS(error, 0, static_cast<int>(i + 1));
+  }
+}
+
+void GinMPIDeviceTests::runBarrierSessionVisibility(ncclGinConnectionType_t connectionType) {
+  std::string local = ginEnvDisabledReason();
+  if (local.empty()) local = cuMemReason();
+  if (local.empty() && requestedGinType() != NCCL_NET_DEVICE_GIN_PROXY)
+    local = "Requires the GIN proxy backend (NCCL_GIN_TYPE=2)";
+  if (auto reason = mpiCoordinatedSkipReason(!local.empty(), local.c_str()); !reason.empty())
+    GTEST_SKIP() << reason;
+
+  const bool railOnly = connectionType == NCCL_GIN_CONNECTION_RAIL;
+  const bool customStride = connectionType == NCCL_GIN_CONNECTION_CUSTOM_STRIDE;
+  ASSERT_MPI_TRUE(railOnly || customStride || connectionType == NCCL_GIN_CONNECTION_FULL);
+  const int ranksPerNode = customStride ? 4 : 2;
+  const int nRanks = 2 * ranksPerNode;
+  if (!validateTestPrerequisites(nRanks, nRanks, /*require_power_of_two=*/false,
+                                 /*min_nodes=*/2, /*max_nodes=*/2))
+    GTEST_SKIP() << "Requires two nodes with " << ranksPerNode << " ranks each";
+  int localRanks = 0;
+  if (!uniformNodeLocalRanks(&localRanks) || localRanks != ranksPerNode)
+    GTEST_SKIP() << "Requires a uniform rank placement";
+
+  ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
+  SKIP_IF_GIN_UNSUPPORTED();
+  ncclComm_t comm = getActiveCommunicator();
+  hipStream_t stream = getActiveStream();
+  int rank = -1;
+  ASSERT_MPI_EQ(ncclSuccess, ncclCommUserRank(comm, &rank));
+  constexpr size_t kBytes = 4096;
+  std::vector<uint8_t> hostSrc(kBytes);
+  for (size_t i = 0; i < kBytes; ++i) hostSrc[i] = barrierFencePattern(rank, i);
+
+  ncclDevCommRequirements reqs = defaultGinReqs();
+  reqs.barrierCount = 1;
+  reqs.ginConnectionType = connectionType;
+  reqs.ginCustomStride = customStride ? 2 : 0;
+  GinSymmetricBuffers buf;
+  auto setup = prepareGinSymmetricBuffers(&buf, comm, kBytes, hostSrc.data(), reqs);
+  ASSERT_GIN_SYMMETRIC_SETUP(setup);
+  ASSERT_MPI_EQ(nRanks, buf.devComm.nRanks);
+  ASSERT_MPI_EQ(ranksPerNode, buf.devComm.lsaSize);
+  ASSERT_MPI_EQ(rank % ranksPerNode, buf.devComm.lsaRank);
+  ASSERT_MPI_EQ(railOnly ? ranksPerNode : (customStride ? 2 : 1), buf.devComm.ginContextStride);
+  ASSERT_MPI_EQ(1, buf.devComm.hybridLsaBarrier.nBarriers);
+  ASSERT_MPI_TRUE(buf.devComm.ginConnectionCount > 0);
+  for (int i = 0; i < buf.devComm.ginConnectionCount; ++i)
+    ASSERT_MPI_EQ(NCCL_NET_DEVICE_GIN_PROXY, buf.devComm.ginNetDeviceTypes[i]);
+
+  MPI_Barrier(MPI_COMM_WORLD);
+  if (railOnly) {
+    barrierSessionVisibilityKernel<ncclTeamTagRail><<<1, kGinKernelThreads, 0, stream>>>(
+        buf.srcWin, buf.dstWin, static_cast<const uint8_t*>(buf.dDst), kBytes,
+        /*peerOffset=*/0, buf.dError, buf.devComm);
+  } else {
+    barrierSessionVisibilityKernel<ncclTeamTagWorld><<<1, kGinKernelThreads, 0, stream>>>(
+        buf.srcWin, buf.dstWin, static_cast<const uint8_t*>(buf.dDst), kBytes,
+        buf.devComm.ginContextStride, buf.dError, buf.devComm);
+  }
+  ASSERT_MPI_EQ(hipSuccess, hipGetLastError());
+  ASSERT_MPI_EQ(hipSuccess, syncStreamWithinTimeout(stream, /*seconds=*/30));
+  int error = 0;
+  ASSERT_MPI_EQ(hipSuccess, hipMemcpy(&error, buf.dError, sizeof(error), hipMemcpyDeviceToHost));
+  EXPECT_EQ(0, error) << "Barrier visibility mismatch at byte " << (error == 0 ? 0 : error - 1);
+  MPI_Barrier(MPI_COMM_WORLD);
+}
+
+TEST_F(GinMPIDeviceTests, BarrierSession_RailPutVisibility) {
+  runBarrierSessionVisibility(NCCL_GIN_CONNECTION_RAIL);
+}
+
+TEST_F(GinMPIDeviceTests, BarrierSession_DensePutVisibility) {
+  runBarrierSessionVisibility(NCCL_GIN_CONNECTION_FULL);
+}
+
+TEST_F(GinMPIDeviceTests, BarrierSession_CustomStridePutVisibility) {
+  runBarrierSessionVisibility(NCCL_GIN_CONNECTION_CUSTOM_STRIDE);
 }
 
 struct BarrierSelectionObservation {
