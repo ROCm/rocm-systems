@@ -34,6 +34,7 @@ class L1VectorCache;
 class L2Cache;
 class Lds;
 class OperandExecutionAccess;
+struct PendingDebugStop;
 class RegisterAccess;
 struct LdsBarrierArrivalObservation;
 struct TensorDmaIssueObservation;
@@ -128,6 +129,8 @@ public:
                               QueueExceptionDeliveryPolicy delivery_policy =
                                   QueueExceptionDeliveryPolicy::WaitForAcknowledgment,
                               bool retain_wave = true);
+  /// Queue a debugger stop for publication after the wave-state lock drops.
+  void defer_debug_stop(const PendingDebugStop &stop);
   bool observes_tensor_dma_memory_access() const;
   void report_tensor_dma_memory_access(const TensorDmaMemoryAccessObservation &access);
   bool observes_tensor_dma_issue() const;

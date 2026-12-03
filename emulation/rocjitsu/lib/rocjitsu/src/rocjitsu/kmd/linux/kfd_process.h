@@ -1732,6 +1732,14 @@ public:
   /// @details Their op_mutex_ instances differ in daemon mode. Taken before alloc_mutex_
   /// and CU locks; engine callbacks never acquire this ioctl coordination lock.
   std::mutex queue_context_mutex_;
+  /// @brief Orders CWSR image writes against debugger ownership of the image.
+  /// @details Held across reading debugger_owns_cwsr and writing the image, by
+  /// debugger stop publication, SUSPEND_QUEUES, GET_QUEUE_WAVE_STATE and detach.
+  /// Taken after queue_context_mutex_ and before alloc_mutex_ and CU locks, never
+  /// under a CU wave-state lock. Recursive because suspend and the wave-state
+  /// query retry paused memory while holding it, and a fault that retry raises
+  /// publishes its stop on the same thread.
+  std::recursive_mutex cwsr_publication_mutex_;
   /// @brief Canonical retirements queued for or holding the publication writer.
   /// @details Mmap and munmap can reject this process's own in-flight close
   /// without making unrelated processes fail on the global publication gate.

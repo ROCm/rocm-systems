@@ -55,6 +55,7 @@
 #include <cstdint>
 #include <format>
 #include <ios>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -790,68 +791,118 @@ void ComputeUnitCore::flush_execution_notifications() {
   // notification behind it; draining to empty keeps that from waiting for whatever
   // takes the wave-state lock next.
   for (;;) {
-    bool capacity_changed = false;
-    std::vector<PendingExecutionFailure> execution_failures;
-    std::vector<PendingDispatchFailure> failures;
-    std::vector<PendingQueueException> exceptions;
-    std::vector<RetiredWorkgroup> ready;
+    ExecutionNotifications batch;
     {
       std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
       if (!has_pending_execution_notifications()) {
         return;
       }
-      failures.swap(pending_dispatch_failures_);
-      execution_failures.swap(pending_execution_failures_);
-      exceptions.swap(pending_queue_exceptions_);
-      ready.swap(pending_wg_completions_);
-      capacity_changed = std::exchange(pending_capacity_change_, false);
+      take_execution_notifications(batch);
     }
-    // The lock is released here, so taking hw_queue_mutex_ below cannot invert
-    // against the CP's dispatch path.
-    if (queue_fault_sink_) {
-      for (const auto &failure : execution_failures)
-        queue_fault_sink_->execution_failure(failure.queue_id, failure.process_id, failure.reason);
-      for (const auto &failure : failures)
-        queue_fault_sink_->dispatch_failure(failure.queue_id, failure.process_id,
-                                            failure.dispatch_id, failure.vm_outcome);
-    }
-    for (const auto &exception : exceptions) {
-      const bool delivered =
-          queue_exception_handler_
-              ? queue_exception_handler_(exception.queue_id, exception.process_id, exception.status,
-                                         exception.retain_failure_for_debugger,
-                                         exception.delivery_policy)
-              : queue_fault_sink_ && queue_fault_sink_->deliver_exception(
-                                         exception.queue_id, exception.process_id, exception.status,
-                                         exception.delivery_policy ==
-                                             QueueExceptionDeliveryPolicy::WaitForAcknowledgment);
-      if (!delivered && exception.delivery_policy == QueueExceptionDeliveryPolicy::PublishOrFail) {
-        if (auto *sim_engine = engine()) {
-          sim_engine->request_exit(
-              std::format("Failed to deliver queue exception {:#x} for process {} queue {}",
-                          exception.status, exception.process_id, exception.queue_id),
-              /*code=*/1);
-        }
-      }
-      if (delivered && exception.wave != nullptr) {
-        std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
-        // Queue teardown can reclaim this slot while the external handler is
-        // waiting for acknowledgement. Only commit ownership to the wave that
-        // originally queued the exception.
-        if (exception.wave->process_id() == exception.process_id &&
-            exception.wave->queue_id() == exception.queue_id) {
-          exception.wave->add_trap_runtime_exception_status(exception.status);
-          if (exception.clear_debug_stop_on_success) {
-            exception.wave->set_debug_halted(false);
-            exception.wave->set_status_halt(false);
-          }
-        }
+    deliver_execution_notifications(batch);
+  }
+}
+
+void ComputeUnitCore::take_execution_notifications(ExecutionNotifications &out) {
+  out.failures.swap(pending_dispatch_failures_);
+  out.execution_failures.swap(pending_execution_failures_);
+  out.exceptions.swap(pending_queue_exceptions_);
+  out.ready.swap(pending_wg_completions_);
+  out.capacity_changed = std::exchange(pending_capacity_change_, false);
+}
+
+void ComputeUnitCore::deliver_execution_notifications(ExecutionNotifications &batch) {
+  auto &[execution_failures, failures, exceptions, ready, capacity_changed] = batch;
+  // Called with the lock released, so taking hw_queue_mutex_ below cannot
+  // invert against the CP's dispatch path.
+  if (queue_fault_sink_) {
+    for (const auto &failure : execution_failures)
+      queue_fault_sink_->execution_failure(failure.queue_id, failure.process_id, failure.reason);
+    for (const auto &failure : failures)
+      queue_fault_sink_->dispatch_failure(failure.queue_id, failure.process_id, failure.dispatch_id,
+                                          failure.vm_outcome);
+  }
+  for (const auto &exception : exceptions) {
+    const bool delivered =
+        queue_exception_handler_
+            ? queue_exception_handler_(exception.queue_id, exception.process_id, exception.status,
+                                       exception.retain_failure_for_debugger,
+                                       exception.delivery_policy)
+            : queue_fault_sink_ && queue_fault_sink_->deliver_exception(
+                                       exception.queue_id, exception.process_id, exception.status,
+                                       exception.delivery_policy ==
+                                           QueueExceptionDeliveryPolicy::WaitForAcknowledgment);
+    if (!delivered && exception.delivery_policy == QueueExceptionDeliveryPolicy::PublishOrFail) {
+      if (auto *sim_engine = engine()) {
+        sim_engine->request_exit(
+            std::format("Failed to deliver queue exception {:#x} for process {} queue {}",
+                        exception.status, exception.process_id, exception.queue_id),
+            /*code=*/1);
       }
     }
-    if (!ready.empty() && retire_)
-      retire_(ready);
-    if (capacity_changed && capacity_event_ && engine())
-      engine()->schedule_event_now(capacity_event_);
+    if (delivered && exception.wave != nullptr) {
+      std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
+      // Queue teardown can reclaim this slot while the external handler is
+      // waiting for acknowledgement. Only commit ownership to the wave that
+      // originally queued the exception.
+      if (exception.wave->process_id() == exception.process_id &&
+          exception.wave->queue_id() == exception.queue_id) {
+        exception.wave->add_trap_runtime_exception_status(exception.status);
+        if (exception.clear_debug_stop_on_success) {
+          exception.wave->set_debug_halted(false);
+          exception.wave->set_status_halt(false);
+        }
+      }
+    }
+  }
+  if (!ready.empty() && retire_)
+    retire_(ready);
+  if (capacity_changed && capacity_event_ && engine())
+    engine()->schedule_event_now(capacity_event_);
+}
+
+void ComputeUnitCore::publish_debug_stops(std::span<const PendingDebugStop> stops,
+                                          ExecutionNotifications &behind_stops) {
+  // Publishing takes every CU's wave-state lock of the queue.
+  for (const PendingDebugStop &stop : stops) {
+    assert(debug_stop_handler_ && "debug stops are only claimed with a handler bound");
+    bool runtime_failure_debuggable = false;
+    if (debug_stop_handler_->publish(*this, stop, runtime_failure_debuggable)) {
+      continue;
+    }
+    std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
+    // Queue teardown can reclaim the slot while the stop is published unlocked.
+    // A debugger can also resume the wave if it saw it stopped in a CWSR image
+    // it took for a peer's stop. Roll back only a stop the claiming wave still
+    // holds. A detach does not release a wave with a pending stop, so a stop
+    // it made fail is rolled back and reaches the runtime.
+    Wavefront *wave = stop.wave;
+    const bool same_dispatch = stop.claimed_by_same_dispatch();
+    if (same_dispatch) {
+      wave->end_debug_stop_publication();
+    }
+    const bool claimed = same_dispatch && wave->debug_stopped();
+    debug_stop_handler_->reject(claimed ? wave : nullptr, stop, runtime_failure_debuggable);
+    // With another stop of this wave still queued, the step is that stop's to
+    // report or roll back.
+    if (claimed && stop.step_completion_suppressed && !wave->debug_stop_publication_pending()) {
+      complete_suppressed_single_step(*wave);
+    }
+    // A rollback hands the exception to the runtime. Deliver it ahead of the
+    // completions queued with the stops, as it was when the stop was rejected
+    // inline.
+    std::ranges::move(pending_queue_exceptions_, std::back_inserter(behind_stops.exceptions));
+    pending_queue_exceptions_.clear();
+  }
+}
+
+void ComputeUnitCore::complete_suppressed_single_step(Wavefront &wave) {
+  // The step loop's own test, applied to the rolled-back state.
+  const bool unmaskable_trap_pending =
+      wave.pending_memory_trap_ == Wavefront::MemoryTrapDelivery::Unmaskable;
+  if (wave.debug_single_step() && !unmaskable_trap_pending && !wave.in_trap_handler() &&
+      !wave.debug_halted() && single_step_handler_) {
+    single_step_handler_(wave);
   }
 }
 
@@ -4264,9 +4315,18 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
         *issued |= slot_bit;
       }
       // A skipped instruction can advance PC without issuing an operation.
-      if (single_step && !unmaskable_trap_pending() && (retired || wf->pc != step_pc) &&
-          !wf->in_trap_handler() && !wf->debug_halted() && single_step_handler_) {
-        single_step_handler_(*wf);
+      if (single_step && (retired || wf->pc != step_pc) && single_step_handler_) {
+        if (!unmaskable_trap_pending() && !wf->in_trap_handler() && !wf->debug_halted()) {
+          single_step_handler_(*wf);
+        } else if (wf->debug_halted()) {
+          // A stop this instruction claimed can still be rolled back once the
+          // lock drops. The rollback then reports this step.
+          for (PendingDebugStop &stop : pending_debug_stops_) {
+            if (stop.wave == wf.get()) {
+              stop.step_completion_suppressed = true;
+            }
+          }
+        }
       }
       // A graphics grant comes from the frontend between quanta.
       if (wf->state() == WfState::EXPORT_WAIT || wf->state() == WfState::PARAM_WAIT) {

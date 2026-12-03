@@ -29543,9 +29543,12 @@ rocjitsu::amdgpu::Wavefront *fault_a_wave_on_an_unmapped_pc(rocjitsu::SoC *soc,
 // fault leaves this wave running -- the access is re-issued at its own PC and
 // retires -- which is what makes it able to tell a stop that was rolled back
 // from one that was never attempted. gfx9 encodings, so CDNA fixtures only.
-rocjitsu::amdgpu::Wavefront *fault_a_wave_on_a_scalar_load(
-    rocjitsu::SoC *soc, rocjitsu::SimulatedKfd *driver, uint64_t kernel_pc, uint32_t queue_id,
-    rocjitsu::amdgpu::ComputeUnitCore *cu = nullptr, uint64_t data_va = 0) {
+// @p single_step steps the load under the debugger's single-step mode.
+rocjitsu::amdgpu::Wavefront *
+fault_a_wave_on_a_scalar_load(rocjitsu::SoC *soc, rocjitsu::SimulatedKfd *driver,
+                              uint64_t kernel_pc, uint32_t queue_id,
+                              rocjitsu::amdgpu::ComputeUnitCore *cu = nullptr, uint64_t data_va = 0,
+                              bool single_step = false) {
   const uint32_t pid = driver->local_process_id();
   const std::optional<rocjitsu::amdgpu::GpuVmAccess> memory = soc->gpu_vm().snapshot_vmid(pid);
   if (!memory) {
@@ -29573,6 +29576,7 @@ rocjitsu::amdgpu::Wavefront *fault_a_wave_on_a_scalar_load(
   wave->set_dispatch_id(7);
   cu->write_sgpr(wave->sgpr_alloc().base, static_cast<uint32_t>(data_va));
   cu->write_sgpr(wave->sgpr_alloc().base + 1, static_cast<uint32_t>(data_va >> 32));
+  wave->set_debug_single_step(single_step);
   cu->step();
   return wave;
 }
@@ -30495,8 +30499,7 @@ TEST_P(KfdMemoryFaultPcTest, RuntimeReceivesEveryFaultWithoutRepeatedAcknowledgm
       EXPECT_EQ(publications.load(), 0u);
       // Keep both faults pending before either runtime publication. Inject the
       // second wave under the same CU guard so its nested dispatch/step cannot
-      // flush the first notification prematurely. Cross-CU debugger stop
-      // serialization has a separate, pre-existing lock-order limitation.
+      // flush the first notification prematurely.
       cus[0]->with_wave_state_locked([&] {
         waves[1] = fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create.queue_id, cus[0]);
         EXPECT_EQ(publications.load(), 0u);
@@ -31177,6 +31180,565 @@ TEST_F(KfdIoctlTest, DbgTrapUnpublishableStopRollsBackInsteadOfStrandingTheWave)
   uint64_t notifications = 0;
   EXPECT_EQ(::read(notifier, &notifications, sizeof(notifications)), -1);
   EXPECT_EQ(errno, EAGAIN);
+}
+
+// A debugged gfx950 queue whose waves stop on a fault or watchpoint, for tests
+// of when and under which locks those stops reach the debugger.
+class KfdDebugStopTest : public KfdIoctlTest {
+protected:
+  static constexpr uint64_t kKernel = 0x600000000ULL;
+  static constexpr uint64_t kCwsr = 0x600100000ULL;
+  static constexpr uint64_t kData = 0x600900000ULL;
+  static constexpr uint32_t kCwsrSize = 0x40000;
+  static constexpr uint64_t kQueueMemViol = KFD_EC_MASK(EC_QUEUE_WAVE_MEMORY_VIOLATION);
+  static constexpr uint64_t kQueueTrap = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP);
+
+  void SetUp() override {
+    KfdIoctlTest::SetUp();
+    if (HasFatalFailure()) {
+      return;
+    }
+    process_ = driver_->find_process(driver_->local_process_id());
+    ASSERT_NE(process_, nullptr);
+    cwsr_.resize(static_cast<size_t>(kCwsrSize) * soc_->num_xcds());
+    process_->map_pages(kKernel, code_.data(), code_.size());
+    process_->map_pages(kCwsr, cwsr_.data(), cwsr_.size());
+    process_->map_pages(kData, data_.data(), data_.size());
+    kfd_ioctl_runtime_enable_args runtime{};
+    runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+  }
+
+  void TearDown() override {
+    if (driver_) {
+      driver_->set_debug_notification_result_hook_for_testing({});
+      driver_->set_debug_stop_publication_hook_for_testing({});
+      driver_->set_cwsr_publication_wait_hook_for_testing({});
+      driver_->set_debug_notification_write_hook_for_testing({});
+      driver_->set_runtime_exception_result_hook_for_testing({});
+      driver_->set_interrupt_callback_for_testing(nullptr);
+    }
+    KfdIoctlTest::TearDown();
+  }
+
+  void enable_debugger(uint64_t exception_mask) {
+    notifier_ = make_debug_fd();
+    ASSERT_GE(notifier_, 0);
+    kfd_ioctl_dbg_trap_args enable{};
+    enable.pid = static_cast<uint32_t>(getpid());
+    enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+    enable.enable.dbg_fd = notifier_;
+    enable.enable.exception_mask = exception_mask;
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+  }
+
+  void create_queue() {
+    create_.gpu_id = kGpuId;
+    create_.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+    create_.queue_percentage = 100;
+    create_.ring_base_address = reinterpret_cast<uint64_t>(ring_.data());
+    create_.ring_size = static_cast<uint32_t>(ring_.size());
+    create_.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer_);
+    create_.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer_);
+    create_.ctx_save_restore_address = kCwsr;
+    create_.ctx_save_restore_size = kCwsrSize;
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create_), 0);
+  }
+
+  void watch(uint64_t address) {
+    kfd_ioctl_dbg_trap_args watch{};
+    watch.pid = static_cast<uint32_t>(getpid());
+    watch.op = KFD_IOC_DBG_TRAP_SET_NODE_ADDRESS_WATCH;
+    watch.set_node_address_watch.gpu_id = kGpuId;
+    watch.set_node_address_watch.address = address;
+    watch.set_node_address_watch.mask = ~0xFFu;
+    watch.set_node_address_watch.mode = KFD_DBG_TRAP_ADDRESS_WATCH_MODE_ALL;
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &watch), 0);
+  }
+
+  uint64_t read_notifications() {
+    pollfd ready{notifier_, POLLIN, 0};
+    if (::poll(&ready, 1, 1000) != 1) {
+      return 0;
+    }
+    uint64_t count = 0;
+    EXPECT_EQ(::read(notifier_, &count, sizeof(count)), static_cast<ssize_t>(sizeof(count)));
+    return count;
+  }
+
+  /// SUSPEND_QUEUES or RESUME_QUEUES on the fixture's queue, as the debugger.
+  int control_queue(uint32_t op) {
+    uint32_t queue_id = create_.queue_id;
+    kfd_ioctl_dbg_trap_args control{};
+    control.pid = static_cast<uint32_t>(getpid());
+    control.op = op;
+    if (op == KFD_IOC_DBG_TRAP_SUSPEND_QUEUES) {
+      control.suspend_queues.queue_array_ptr = reinterpret_cast<uint64_t>(&queue_id);
+      control.suspend_queues.num_queues = 1;
+    } else {
+      control.resume_queues.queue_array_ptr = reinterpret_cast<uint64_t>(&queue_id);
+      control.resume_queues.num_queues = 1;
+    }
+    return driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &control);
+  }
+
+  /// The waves of @p cu a debugger holds stopped, in slot order.
+  std::vector<rocjitsu::amdgpu::Wavefront *>
+  debug_stopped_waves(rocjitsu::amdgpu::ComputeUnitCore *cu) const {
+    std::vector<rocjitsu::amdgpu::Wavefront *> waves;
+    cu->with_wave_state_locked([&] {
+      for (uint32_t slot = 0; slot < cu->num_wf_slots(); ++slot) {
+        if (auto *wave = cu->wf(slot); wave && wave->debug_stopped()) {
+          waves.push_back(wave);
+        }
+      }
+    });
+    return waves;
+  }
+
+  /// Edit the saved state of @p waves in the first CWSR area, as a debugger
+  /// does through the inferior's memory. The fault helper puts them in one
+  /// workgroup with one register geometry, so record order does not matter.
+  void edit_saved_waves(const std::vector<rocjitsu::amdgpu::Wavefront *> &waves,
+                        const std::function<void(rocjitsu::kmd::CwsrWaveState &)> &edit) {
+    const uint32_t pid = driver_->local_process_id();
+    std::vector<rocjitsu::kmd::CwsrWaveState> states(waves.size());
+    for (size_t i = 0; i < states.size(); ++i) {
+      states[i].num_sgprs = waves[i]->num_sgprs();
+      states[i].num_vgprs = waves[i]->num_vgprs();
+      states[i].is_first_in_group = i == 0;
+      states[i].is_last_in_group = i + 1 == states.size();
+    }
+    const auto read32 = [&](uint64_t address) { return vm_read32(address, pid); };
+    const auto write32 = [&](uint64_t address, uint32_t value) {
+      (void)vm_write32(address, value, pid);
+    };
+    ASSERT_TRUE(
+        rocjitsu::kmd::deserialize_queue_cwsr(kCwsr, kCwsrSize, states, read32, soc_->arch()));
+    for (auto &state : states) {
+      edit(state);
+    }
+    // The runtime-owned debug fields follow the four wave-state header words.
+    const rocjitsu::kmd::CwsrDebugRegion debug_region{read32(kCwsr + 16), read32(kCwsr + 20)};
+    ASSERT_TRUE(rocjitsu::kmd::serialize_queue_cwsr(kCwsr, kCwsrSize, states, write32, soc_->arch(),
+                                                    /*control_stack_capacity=*/0, debug_region)
+                    .ok);
+  }
+
+  std::vector<rocjitsu::amdgpu::ComputeUnitCore *> all_cus() const {
+    std::vector<rocjitsu::amdgpu::ComputeUnitCore *> cus;
+    soc_->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
+      cus.insert(cus.end(), cp->compute_units().begin(), cp->compute_units().end());
+    });
+    return cus;
+  }
+
+  /// Step a wave to its stop on @p cu while checking, from inside the stop's
+  /// publication, that a peer thread can take every CU's wave-state lock.
+  /// Publication serializes the queue through all of them, so a CU still
+  /// holding its own lock there deadlocks against a peer CU doing the same.
+  /// The probe outlives the hook: a regression fails after the timeout instead
+  /// of hanging, because the step returns and drops the lock it leaked.
+  void expect_published_without_wave_state_locks(
+      const std::function<rocjitsu::amdgpu::Wavefront *()> &stop_a_wave) {
+    const auto cus = all_cus();
+    const uint32_t pid = driver_->local_process_id();
+    const auto stepping_thread = std::this_thread::get_id();
+    std::future<void> probe;
+    std::atomic<bool> published = false;
+    std::atomic<bool> unlocked = false;
+    // The session reaper also retries notifications through this hook; only
+    // the publication on the stepping thread is under test.
+    driver_->set_debug_notification_result_hook_for_testing([&](bool delivered) {
+      if (!delivered || std::this_thread::get_id() != stepping_thread || published.exchange(true)) {
+        return;
+      }
+      probe = std::async(std::launch::async, [&] {
+        for (auto *cu : cus) {
+          (void)cu->has_active_wfs_for_process(pid);
+        }
+      });
+      unlocked = probe.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    });
+    auto *wave = stop_a_wave();
+    driver_->set_debug_notification_result_hook_for_testing({});
+    ASSERT_NE(wave, nullptr);
+    ASSERT_TRUE(published.load()) << "the stop never reached the debugger";
+    probe.wait();
+    EXPECT_TRUE(unlocked.load()) << "debugger publication ran under a CU wave-state lock";
+    EXPECT_TRUE(wave->debug_stopped());
+    EXPECT_GE(read_notifications(), 1u);
+  }
+
+  std::shared_ptr<rocjitsu::KfdProcess> process_;
+  alignas(4096) std::array<uint8_t, 4096> code_{};
+  alignas(4096) std::array<uint8_t, 4096> data_{};
+  std::vector<uint8_t> cwsr_;
+  alignas(rocjitsu::amdgpu::kAqlPacketBytes) std::array<uint8_t, 4096> ring_{};
+  uint64_t read_pointer_ = 0;
+  uint64_t write_pointer_ = 0;
+  kfd_ioctl_create_queue_args create_{};
+  int notifier_ = -1;
+};
+
+TEST_F(KfdDebugStopTest, MemoryViolationStopIsPublishedAfterTheWaveStateLockDrops) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kQueueMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  expect_published_without_wave_state_locks([&] {
+    return fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id,
+                                         all_cus().front());
+  });
+}
+
+TEST_F(KfdDebugStopTest, WatchpointStopIsPublishedAfterTheWaveStateLockDrops) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kQueueTrap));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  ASSERT_NO_FATAL_FAILURE(watch(kData));
+  expect_published_without_wave_state_locks([&] {
+    // A mapped load, so the access completes and only the watchpoint stops it.
+    return fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id,
+                                         all_cus().front(), kData);
+  });
+}
+
+// A stop is claimed under the wave-state lock and published after it drops.
+// If no debugger takes it, the rollback must touch only the wave that claimed
+// it: queue teardown can hand the slot to another wave in between.
+TEST_F(KfdDebugStopTest, RejectedStopDoesNotRollBackAReclaimedSlot) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kQueueMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  auto *cu = all_cus().front();
+  rocjitsu::amdgpu::Wavefront *claimed = nullptr;
+  constexpr uint32_t kOtherQueue = 77;
+  // Runs after the claim drops the lock and before the stop is published.
+  cu->set_notification_flush_hook_for_testing([&] {
+    cu->with_wave_state_locked([&] {
+      for (uint32_t slot = 0; slot < cu->num_wf_slots(); ++slot) {
+        if (auto *wave = cu->wf(slot); wave && wave->debug_stopped()) {
+          claimed = wave;
+          wave->set_queue_id(kOtherQueue);
+        }
+      }
+    });
+    driver_->set_debug_event_claim_mask_for_testing(0);
+  });
+  auto *wave = fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id, cu);
+  ASSERT_NE(wave, nullptr);
+  ASSERT_EQ(claimed, wave);
+  EXPECT_EQ(read_notifications(), 0u) << "the stop was published, so nothing was rolled back";
+  // The rejection found another queue in the slot and left that wave alone.
+  EXPECT_TRUE(wave->debug_stopped());
+  EXPECT_FALSE(wave->fatal_exception_pending());
+  std::lock_guard lock(process_->alloc_mutex_);
+  EXPECT_EQ(process_->queue_snapshot_map_.at(create_.queue_id).runtime_exception_pending_status,
+            0u);
+}
+
+// The deadlock rocr-debug-agent hit: waves on two CUs of one debugged queue
+// stop at once. The main thread holds CU1's lock, as CU1's worker does while
+// stepping, and stops its own wave there only once CU0's worker has claimed
+// its stop. Publishing while still holding the claiming CU's lock made each
+// CU wait for the other's. The alarm turns a regression into a failure.
+TEST_F(KfdDebugStopTest, ConcurrentMemoryViolationStopsOnTwoCusDoNotDeadlock) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  ASSERT_EXIT(
+      {
+        alarm(10);
+        enable_debugger(kQueueMemViol);
+        create_queue();
+        if (HasFatalFailure()) {
+          _exit(1);
+        }
+        const auto &cus = soc_->xcd(0)->command_processor()->compute_units();
+        if (cus.size() < 2) {
+          _exit(2);
+        }
+        // Only the stop is read here: the fault helper sets the wave's identity
+        // without the wave-state lock, while this probe runs concurrently.
+        const auto stopped_on = [&](rocjitsu::amdgpu::ComputeUnitCore *cu) {
+          return cu->with_wave_state_locked([&] {
+            for (uint32_t slot = 0; slot < cu->num_wf_slots(); ++slot) {
+              const auto *wave = cu->wf(slot);
+              if (wave && wave->debug_stopped()) {
+                return true;
+              }
+            }
+            return false;
+          });
+        };
+        std::future<rocjitsu::amdgpu::Wavefront *> first;
+        rocjitsu::amdgpu::Wavefront *second = nullptr;
+        cus[1]->with_wave_state_locked([&] {
+          first = std::async(std::launch::async, [&] {
+            return fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id, cus[0]);
+          });
+          // CU0's claim is observable only once it has dropped its lock.
+          auto claimed = std::async(std::launch::async, [&] {
+            while (!stopped_on(cus[0])) {
+              std::this_thread::yield();
+            }
+          });
+          (void)claimed.wait_for(std::chrono::seconds(2));
+          second = fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id, cus[1]);
+        });
+        if (first.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+          _exit(3);
+        }
+        auto *wave = first.get();
+        if (wave == nullptr || second == nullptr) {
+          _exit(4);
+        }
+        _exit(wave->debug_stopped() && second->debug_stopped() ? 0 : 5);
+      },
+      ::testing::ExitedWithCode(0), "");
+}
+
+// A claimed stop keeps a single-stepped wave from reporting its step, because
+// the claim halts it. If the stop is then rejected, the rollback reports the
+// step on the instruction that completed it, as the inline rejection did,
+// instead of leaving it armed for the next one. With traps masked that step
+// report is rejected too and consumes the step, as a failed notification does.
+TEST_F(KfdDebugStopTest, RejectedWatchpointStopStillCompletesTheSingleStep) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kQueueTrap));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  ASSERT_NO_FATAL_FAILURE(watch(kData));
+  driver_->set_debug_event_claim_mask_for_testing(0);
+  auto *wave = fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id,
+                                             all_cus().front(), kData, /*single_step=*/true);
+  ASSERT_NE(wave, nullptr);
+  EXPECT_EQ(wave->pc, kKernel + 8);
+  EXPECT_FALSE(wave->debug_halted());
+  EXPECT_FALSE(wave->debug_single_step())
+      << "the rejected watchpoint left the step armed for the next instruction";
+}
+
+// As above, but only the watchpoint's notification fails, as with a debugger
+// whose notifier is full while the watched load runs and drained before the
+// step is reported. The step stops the wave after the watched load.
+TEST_F(KfdDebugStopTest, RejectedWatchpointStopReportsTheStepOnTheWatchedInstruction) {
+  constexpr uint32_t kTrapAfterInst = 1u << 25;
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kQueueTrap));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  ASSERT_NO_FATAL_FAILURE(watch(kData));
+  // An eventfd one short of its limit refuses the next eight-byte write.
+  constexpr uint64_t kFull = 0xFFFFFFFFFFFFFFFEull;
+  ASSERT_EQ(::write(notifier_, &kFull, sizeof(kFull)), static_cast<ssize_t>(sizeof(kFull)));
+  const auto stepping_thread = std::this_thread::get_id();
+  uint32_t writes = 0;
+  driver_->set_debug_notification_write_hook_for_testing([&] {
+    // The session reaper may retry notifications; only this thread's count.
+    if (std::this_thread::get_id() != stepping_thread || ++writes != 2) {
+      return;
+    }
+    uint64_t drained = 0;
+    EXPECT_EQ(::read(notifier_, &drained, sizeof(drained)), static_cast<ssize_t>(sizeof(drained)));
+  });
+  auto *wave = fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id,
+                                             all_cus().front(), kData, /*single_step=*/true);
+  driver_->set_debug_notification_write_hook_for_testing({});
+  ASSERT_NE(wave, nullptr);
+  EXPECT_EQ(writes, 2u) << "the step was not reported after the rejected watchpoint";
+  EXPECT_EQ(wave->pc, kKernel + 8);
+  EXPECT_TRUE(wave->debug_halted());
+  EXPECT_FALSE(wave->debug_single_step());
+  EXPECT_NE(wave->trapsts() & kTrapAfterInst, 0u);
+  EXPECT_EQ(read_notifications(), 1u);
+}
+
+// A debugger that detaches while a memory fault is being published never
+// accepts it. The detach waits for the publication, which then fails, and the
+// fault must reach the runtime, as it does when the debugger never subscribed
+// to it, rather than the detach releasing the wave past the faulting load.
+TEST_F(KfdDebugStopTest, DetachDuringMemoryViolationPublicationHandsTheFaultToTheRuntime) {
+  constexpr uint64_t kStatusAddress = kData + 0x800;
+  constexpr uint32_t kEventId = 73;
+  const uint32_t pid = driver_->local_process_id();
+  // The runtime's exception status word and event, as libhsakmt records them
+  // in the CWSR header before creating the queue.
+  ASSERT_EQ(vm_write64(kCwsr + 6 * sizeof(uint32_t), kStatusAddress, pid),
+            rocjitsu::amdgpu::VmAccessOutcome::Complete);
+  ASSERT_EQ(vm_write64(kCwsr + 6 * sizeof(uint32_t) + sizeof(uint64_t), kEventId, pid),
+            rocjitsu::amdgpu::VmAccessOutcome::Complete);
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kQueueMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  auto *cu = all_cus().front();
+  std::atomic<uint64_t> runtime_status = 0;
+  driver_->set_interrupt_callback_for_testing([&](uint32_t, uint32_t event_id) {
+    if (event_id != kEventId) {
+      return;
+    }
+    runtime_status = vm_read64(kStatusAddress, pid);
+    // ROCr's acknowledgement.
+    (void)vm_write64(kStatusAddress, 0, pid);
+  });
+  std::atomic<uint32_t> delivered = 0;
+  std::atomic<uint32_t> failed = 0;
+  driver_->set_runtime_exception_result_hook_for_testing(
+      [&](bool ok) { ++(ok ? delivered : failed); });
+  // From inside the notification write: the detach erases the session, then
+  // waits for this publication before it releases any wave.
+  const auto stepping_thread = std::this_thread::get_id();
+  std::promise<void> detach_waiting;
+  std::atomic<bool> detach_waiting_set = false;
+  driver_->set_cwsr_publication_wait_hook_for_testing([&] {
+    if (!detach_waiting_set.exchange(true)) {
+      detach_waiting.set_value();
+    }
+  });
+  std::future<int> detach;
+  driver_->set_debug_notification_write_hook_for_testing([&] {
+    if (std::this_thread::get_id() != stepping_thread || detach.valid()) {
+      return;
+    }
+    detach = std::async(std::launch::async, [&] {
+      kfd_ioctl_dbg_trap_args disable{};
+      disable.pid = static_cast<uint32_t>(getpid());
+      disable.op = KFD_IOC_DBG_TRAP_DISABLE;
+      return driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &disable);
+    });
+    EXPECT_EQ(detach_waiting.get_future().wait_for(std::chrono::seconds(5)),
+              std::future_status::ready)
+        << "the detach did not reach the publication lock";
+  });
+  auto *wave = fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id, cu);
+  driver_->set_debug_notification_write_hook_for_testing({});
+  ASSERT_NE(wave, nullptr);
+  ASSERT_TRUE(detach.valid()) << "the stop never reached the debugger";
+  EXPECT_EQ(detach.get(), 0);
+  driver_->set_cwsr_publication_wait_hook_for_testing({});
+  EXPECT_GE(delivered.load(), 1u) << "the fault never reached the runtime";
+  EXPECT_EQ(failed.load(), 0u);
+  EXPECT_NE(runtime_status.load() & kQueueMemViol, 0u);
+  EXPECT_TRUE(wave->debug_stopped()) << "the detach released the faulting wave";
+  EXPECT_TRUE(wave->fatal_exception_pending());
+  const uint64_t fault_pc = wave->pc;
+  cu->step();
+  EXPECT_EQ(wave->pc, fault_pc) << "the wave ran past the fault";
+}
+
+// Once the debugger has the stop, a detach releases the wave as before.
+TEST_F(KfdDebugStopTest, DetachAfterTheDebuggerTookAStopReleasesTheWave) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kQueueMemViol));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  auto *wave =
+      fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id, all_cus().front());
+  ASSERT_NE(wave, nullptr);
+  ASSERT_TRUE(wave->debug_stopped());
+  EXPECT_GE(read_notifications(), 1u);
+  kfd_ioctl_dbg_trap_args disable{};
+  disable.pid = static_cast<uint32_t>(getpid());
+  disable.op = KFD_IOC_DBG_TRAP_DISABLE;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &disable), 0);
+  EXPECT_FALSE(wave->debug_stopped());
+}
+
+// The debugger suspends the queue, and edits the image it got, while a stop
+// that was claimed earlier is still being published. That image already holds
+// the stopped wave, so publication must keep it rather than write it again.
+TEST_F(KfdDebugStopTest, LateStopPublicationKeepsTheDebuggersCwsrEdits) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kQueueTrap));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  ASSERT_NO_FATAL_FAILURE(watch(kData));
+  auto *cu = all_cus().front();
+  driver_->set_debug_stop_publication_hook_for_testing([&] {
+    ASSERT_EQ(control_queue(KFD_IOC_DBG_TRAP_SUSPEND_QUEUES), 1);
+    edit_saved_waves(debug_stopped_waves(cu), [](rocjitsu::kmd::CwsrWaveState &state) {
+      state.pc = kKernel + 64;
+      state.wave_stopped = false;
+    });
+  });
+  auto *wave = fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id, cu, kData);
+  ASSERT_NE(wave, nullptr);
+  EXPECT_GE(read_notifications(), 1u);
+  ASSERT_EQ(control_queue(KFD_IOC_DBG_TRAP_RESUME_QUEUES), 1);
+  EXPECT_EQ(wave->pc, kKernel + 64);
+  EXPECT_FALSE(wave->debug_halted());
+}
+
+// Two stops claimed on one CU are published one after the other. Between
+// them, the debugger suspends the queue and edits the image. The second
+// publication must not write the image again, or resume restores the waves
+// halted at the PCs the debugger moved them from.
+TEST_F(KfdDebugStopTest, SecondStopReportKeepsTheDebuggersCwsrEdits) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kQueueTrap));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  ASSERT_NO_FATAL_FAILURE(watch(kData));
+  auto *cu = all_cus().front();
+  driver_->set_debug_stop_publication_hook_for_testing([&] {
+    // Runs before the first publication; arm the second.
+    driver_->set_debug_stop_publication_hook_for_testing([&] {
+      ASSERT_EQ(control_queue(KFD_IOC_DBG_TRAP_SUSPEND_QUEUES), 1);
+      edit_saved_waves(debug_stopped_waves(cu), [](rocjitsu::kmd::CwsrWaveState &state) {
+        state.pc = kKernel + 64;
+        state.wave_stopped = false;
+      });
+    });
+  });
+  std::vector<rocjitsu::amdgpu::Wavefront *> waves;
+  // Both stops are claimed under one outer guard and published when it drops.
+  cu->with_wave_state_locked([&] {
+    waves.push_back(
+        fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id, cu, kData));
+    waves.push_back(
+        fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id, cu, kData));
+  });
+  ASSERT_NE(waves[0], nullptr);
+  ASSERT_NE(waves[1], nullptr);
+  ASSERT_NE(waves[0], waves[1]);
+  EXPECT_GE(read_notifications(), 1u);
+  ASSERT_EQ(control_queue(KFD_IOC_DBG_TRAP_RESUME_QUEUES), 1);
+  for (auto *wave : waves) {
+    EXPECT_EQ(wave->pc, kKernel + 64);
+    EXPECT_FALSE(wave->debug_halted());
+  }
+}
+
+// SUSPEND_QUEUES hands the image to the debugger. It has to wait for a stop
+// publication already in flight, or that publication's write lands after the
+// handoff and overwrites what the debugger edits next.
+TEST_F(KfdDebugStopTest, SuspendWaitsForAnInFlightStopPublication) {
+  ASSERT_NO_FATAL_FAILURE(enable_debugger(kQueueTrap));
+  ASSERT_NO_FATAL_FAILURE(create_queue());
+  ASSERT_NO_FATAL_FAILURE(watch(kData));
+  std::promise<void> suspension_waiting;
+  std::atomic<bool> suspension_waiting_set = false;
+  driver_->set_cwsr_publication_wait_hook_for_testing([&] {
+    if (!suspension_waiting_set.exchange(true)) {
+      suspension_waiting.set_value();
+    }
+  });
+  const auto stepping_thread = std::this_thread::get_id();
+  std::future<int> suspension;
+  bool reached_lock = false;
+  bool held_off = false;
+  // The session reaper also retries notifications through this hook; only
+  // the publication on the stepping thread is under test.
+  driver_->set_debug_notification_result_hook_for_testing([&](bool delivered) {
+    if (!delivered || std::this_thread::get_id() != stepping_thread || suspension.valid()) {
+      return;
+    }
+    suspension = std::async(std::launch::async,
+                            [&] { return control_queue(KFD_IOC_DBG_TRAP_SUSPEND_QUEUES); });
+    // Once the suspension is at the lock, it can only complete by taking it.
+    reached_lock = suspension_waiting.get_future().wait_for(std::chrono::seconds(5)) ==
+                   std::future_status::ready;
+    held_off = suspension.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout;
+  });
+  auto *wave = fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create_.queue_id,
+                                             all_cus().front(), kData);
+  driver_->set_debug_notification_result_hook_for_testing({});
+  ASSERT_NE(wave, nullptr);
+  ASSERT_TRUE(suspension.valid()) << "the stop never reached the debugger";
+  EXPECT_TRUE(reached_lock) << "SUSPEND_QUEUES never reached the publication lock";
+  EXPECT_TRUE(held_off) << "SUSPEND_QUEUES ran while the stop was being published";
+  ASSERT_EQ(suspension.get(), 1);
+  driver_->set_cwsr_publication_wait_hook_for_testing({});
+  edit_saved_waves({wave}, [](rocjitsu::kmd::CwsrWaveState &state) {
+    state.pc = kKernel + 64;
+    state.wave_stopped = false;
+  });
+  ASSERT_EQ(control_queue(KFD_IOC_DBG_TRAP_RESUME_QUEUES), 1);
+  EXPECT_EQ(wave->pc, kKernel + 64);
 }
 
 // Between MSG_INTERRUPT and s_rfe, ROCr runs with the handler's EXEC while

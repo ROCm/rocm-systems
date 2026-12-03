@@ -332,6 +332,23 @@ public:
     queue_wave_state_hook_for_testing_ = std::move(hook);
   }
 
+  /// @brief Run once at the start of the next debugger stop publication.
+  /// @details Invoked unlocked on the publishing thread, before the stop takes
+  /// the target's cwsr_publication_mutex_.
+  void set_debug_stop_publication_hook_for_testing(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(cwsr_publication_hooks_mutex_);
+    debug_stop_publication_hook_for_testing_ = std::move(hook);
+  }
+
+  /// @brief Run on SUSPEND_QUEUES, GET_QUEUE_WAVE_STATE and detach just before
+  /// they take a process's cwsr_publication_mutex_.
+  /// @details Invoked on the ioctl thread with queue_context_mutex_ held. Tests
+  /// install it before starting those requests and clear it after joining them.
+  void set_cwsr_publication_wait_hook_for_testing(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(cwsr_publication_hooks_mutex_);
+    cwsr_publication_wait_hook_for_testing_ = std::move(hook);
+  }
+
   /// @brief Pause after ROCr decides queue-exception delivery and before ownership resolves.
   void set_runtime_exception_result_hook_for_testing(std::function<void(bool)> hook) {
     runtime_exception_result_hook_for_testing_ = std::move(hook);
@@ -1155,6 +1172,21 @@ private:
                                          uint64_t exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP),
                                          bool retain_on_rejection = true,
                                          bool *runtime_failure_debuggable = nullptr);
+  /// @brief Publish a stop a CU queued under its wave-state lock
+  /// (ComputeUnitCore::DebugStopHandler).
+  /// @details Runs with no wave-state lock held, so serializing the queue can
+  /// take every CU's lock without closing an AB-BA cycle with a peer CU whose
+  /// wave stops at the same time. Reads the queue context afresh: the queue can
+  /// be destroyed, and its id reused, after the claim. Holds the target's
+  /// cwsr_publication_mutex_ from the ownership check through the notification,
+  /// and leaves an image the debugger already owns untouched.
+  bool publish_debug_stop(amdgpu::ComputeUnitCore &cu, const amdgpu::PendingDebugStop &stop,
+                          bool &runtime_failure_debuggable);
+  /// @brief Undo a stop no debugger accepted, under the claiming CU's wave-state lock.
+  /// @param wave Null if queue teardown or a debugger resume took the wave
+  ///        after the claim; only the runtime reservation is released then.
+  void reject_debug_stop(amdgpu::Wavefront *wave, const amdgpu::PendingDebugStop &stop,
+                         bool runtime_failure_debuggable);
 
   /// @brief Whether a wave stop on @p gpu_id could be published to a debugger.
   /// @details Checked *before* a handler claims a stop. The CWSR codec models
@@ -1287,6 +1319,9 @@ private:
   ///   op_mutex_ < process_mutex_
   ///   op_mutex_ (caller) < queue_context_mutex_ (target) < alloc_mutex_
   ///   queue_context_mutex_ < hw_queue_mutex_ < wave_state_mutex_ (context ioctls)
+  ///   queue_context_mutex_ < cwsr_publication_mutex_ < {alloc_mutex_, hw_queue_mutex_,
+  ///                            wave_state_mutex_, debug_sessions_mutex_}
+  ///                                (CWSR image ownership; never under wave_state_mutex_)
   ///   op_mutex_ < alloc_mutex_ < {ipc_mutex_, page_table_request_mutex_, owned_fds_mutex_}
   ///   page_table_request_mutex_ < page_table_mutex_
   ///   page_table_request_mutex_ < vmid_mutex_       (GpuMemory binding validation)
@@ -1369,6 +1404,18 @@ private:
     uint64_t mask = 0;
     std::vector<uint64_t> events;
   };
+  /// Installed on every CU; publishes debugger stops after the wave-state lock drops.
+  const amdgpu::ComputeUnitCore::DebugStopHandler debug_stop_handler_{
+      .publish =
+          [this](amdgpu::ComputeUnitCore &cu, const amdgpu::PendingDebugStop &stop,
+                 bool &runtime_failure_debuggable) {
+            return publish_debug_stop(cu, stop, runtime_failure_debuggable);
+          },
+      .reject =
+          [this](amdgpu::Wavefront *wave, const amdgpu::PendingDebugStop &stop,
+                 bool runtime_failure_debuggable) {
+            reject_debug_stop(wave, stop, runtime_failure_debuggable);
+          }};
   mutable std::mutex debug_process_events_mutex_;
   std::unordered_map<pid_t, std::unordered_map<uint32_t, DebugProcessException>>
       debug_process_events_;
@@ -1404,6 +1451,11 @@ private:
   amdgpu::InterruptSubscription interrupt_override_for_testing_;
   std::function<void(bool)> runtime_exception_result_hook_for_testing_;
   std::function<void()> queue_wave_state_hook_for_testing_;
+  std::mutex cwsr_publication_hooks_mutex_;
+  std::function<void()> debug_stop_publication_hook_for_testing_;
+  std::function<void()> cwsr_publication_wait_hook_for_testing_;
+  /// @brief Run cwsr_publication_wait_hook_for_testing_, if one is installed.
+  void run_cwsr_publication_wait_hook_for_testing();
   std::optional<int> debug_notifier_dup_error_for_testing_;
   std::unordered_map<uint32_t, EventState *> event_dispatch_;
 
