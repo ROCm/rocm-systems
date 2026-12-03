@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "common/DeviceBufferHelpers.hpp"
+#include "common/IsolatedChildSkip.hpp"
 #include "common/ProcessIsolatedTestRunner.hpp"
 #include "common/TestChecks.hpp"
 
@@ -34,8 +35,10 @@ constexpr int    kMinGpus = 4;  // enough rounds to spread one peer per channel 
 constexpr size_t kCount   = 256 * 1024;  // floats per peer
 constexpr int    kNoCap   = 1 << 30;
 constexpr int    kTimeoutSeconds = 180;
+// The parent scores a GTEST_SKIP in its isolated child as a pass, so the child hands its skip back through this file.
+constexpr char kSkipFileEnv[] = "RCCL_UT_P2P_MAXCTAS_SKIP_FILE";
 
-enum class P2pMode { Exchange, ScatterGather };
+enum class P2pMode { Exchange, ScatterGather, AlltoAll };
 
 struct P2pLaunch { int grid; int p2pnChannels; };
 
@@ -67,8 +70,13 @@ void RunAndCheckGrids(const char* log, P2pMode mode, int commMaxCTAs, int callMa
   int devCount = 0;
   HIP_CHECK(hipGetDeviceCount(&devCount));
   int const n = std::min(devCount, kMaxGpus);
-  if (n < kMinGpus) GTEST_SKIP() << "Requires >= " << kMinGpus << " GPUs; found " << devCount;
-  bool const exchange = mode == P2pMode::Exchange;
+  if (n < kMinGpus)
+  {
+    SkipOrHandToParent(kSkipFileEnv,
+                       "Requires >= " + std::to_string(kMinGpus) + " GPUs; found " + std::to_string(devCount));
+    return;
+  }
+  bool const perPeer = mode != P2pMode::ScatterGather;  // every rank sends slot p to rank p
 
   std::vector<ncclComm_t>  comms(n);
   std::vector<hipStream_t> streams(n);
@@ -99,20 +107,23 @@ void RunAndCheckGrids(const char* log, P2pMode mode, int commMaxCTAs, int callMa
 
   ncclCollConfig_t callConfig = NCCL_COLLCONFIG_INITIALIZER;
   if (callMaxCTAs > 0) callConfig.maxCTAs = callMaxCTAs;
-  // Exchange: every rank sends slot p to rank p. Otherwise root 0 scatters slot r to rank r's recvbuf slot 0,
-  // then gathers every rank's sendbuf slot 0 into its recvbuf slots 1..n.
-  for (int op = 0; op < (exchange ? 1 : 2); op++)
+  // Exchange (Send/Recv) and AlltoAll: every rank sends slot p to rank p. ScatterGather: root 0 scatters slot r to
+  // rank r's recvbuf slot 0, then gathers every rank's sendbuf slot 0 into its recvbuf slots 1..n.
+  for (int op = 0; op < (perPeer ? 1 : 2); op++)
   {
     ASSERT_EQ(ncclSuccess, ncclGroupStart());
     for (int r = 0; r < n; r++)
     {
-      if (!exchange && op == 0)
+      if (mode == P2pMode::ScatterGather && op == 0)
         ASSERT_EQ(ncclSuccess, ncclScatterConfig(sendbuf[r], recvbuf[r], kCount, ncclFloat, 0, comms[r], streams[r],
                                                  &callConfig));
-      if (!exchange && op == 1)
+      if (mode == P2pMode::ScatterGather && op == 1)
         ASSERT_EQ(ncclSuccess, ncclGatherConfig(sendbuf[r], recvbuf[r] + kCount, kCount, ncclFloat, 0, comms[r],
                                                 streams[r], &callConfig));
-      for (int p = 0; exchange && p < n; p++)
+      if (mode == P2pMode::AlltoAll)
+        ASSERT_EQ(ncclSuccess,
+                  ncclAlltoAllConfig(sendbuf[r], recvbuf[r], kCount, ncclFloat, comms[r], streams[r], &callConfig));
+      for (int p = 0; mode == P2pMode::Exchange && p < n; p++)
       {
         ASSERT_EQ(ncclSuccess, ncclSend(sendbuf[r] + p * kCount, kCount, ncclFloat, p, comms[r], streams[r]));
         ASSERT_EQ(ncclSuccess, ncclRecv(recvbuf[r] + p * kCount, kCount, ncclFloat, p, comms[r], streams[r]));
@@ -124,10 +135,10 @@ void RunAndCheckGrids(const char* log, P2pMode mode, int commMaxCTAs, int callMa
   {
     HIP_CHECK(hipSetDevice(r));
     HIP_CHECK(hipStreamSynchronize(streams[r]));
-    size_t const checked = exchange ? n * kCount : (r == 0 ? (n + 1) * kCount : kCount);
-    EXPECT_TRUE(RCCLTestHelpers::verifyBufferData<float>(recvbuf[r], checked, [r, n, exchange](size_t i) {
+    size_t const checked = perPeer ? n * kCount : (r == 0 ? (n + 1) * kCount : kCount);
+    EXPECT_TRUE(RCCLTestHelpers::verifyBufferData<float>(recvbuf[r], checked, [r, n, perPeer](size_t i) {
       int const slot = static_cast<int>(i / kCount);
-      return static_cast<float>(exchange ? slot * n + r : (slot == 0 ? r : (slot - 1) * n));
+      return static_cast<float>(perPeer ? slot * n + r : (slot == 0 ? r : (slot - 1) * n));
     }, 0, 0.0)) << "rank " << r << " received wrong data";
   }
   for (int r = 0; r < n; r++)
@@ -147,24 +158,40 @@ void RunAndCheckGrids(const char* log, P2pMode mode, int commMaxCTAs, int callMa
   }
 }
 
+// An empty file under a unique name from prefix, created here so no other local user can plant it first.
+std::string UniqueTempFile(std::string const& prefix)
+{
+  std::string path = prefix + "XXXXXX";
+  int const fd     = mkstemp(&path[0]);
+  if (fd < 0) return "";
+  close(fd);
+  return path;
+}
+
 // Runs RunAndCheckGrids in a fresh process whose NCCL log goes to its own file.
 void RunIsolated(const char* name, P2pMode mode, int commMaxCTAs, int callMaxCTAs, int gridCap)
 {
-  std::string const log = std::string("/tmp/rccl_p2p_maxctas_") + name + "_" + std::to_string(getpid()) + ".log";
+  std::string const log      = UniqueTempFile(std::string("/tmp/rccl_p2p_maxctas_") + name + "_");
+  std::string const skipFile = UniqueTempFile("/tmp/rccl_ut_p2p_maxctas_skip_");
+  ASSERT_FALSE(log.empty() || skipFile.empty()) << "mkstemp failed";
   ProcessIsolatedTestRunner::ExecutionOptions options;
   options.verboseLogging = true;
-  RUN_ISOLATED_TESTS_WITH_OPTIONS(
-    options,
+  auto config =
     ProcessIsolatedTestRunner::TestConfig(
       name,
       // The child re-runs this body under its own pid, so it takes the log path from its environment.
       [=]() { RunAndCheckGrids(std::getenv("NCCL_DEBUG_FILE"), mode, commMaxCTAs, callMaxCTAs, gridCap); })
       .withNumGpus(kMaxGpus)
-      // RCCL_FORCE_CE=0 keeps Scatter/Gather on the P2P kernel instead of the copy engine.
+      // RCCL_FORCE_CE=0 keeps Scatter/Gather/AlltoAll on the P2P kernel instead of the copy engine.
       .withEnvironment({{"NCCL_DEBUG", "INFO"}, {"NCCL_DEBUG_SUBSYS", "COLL"}, {"NCCL_DEBUG_FILE", log},
-                        {"RCCL_FORCE_CE", "0"}})
-      .withTimeout(std::chrono::seconds(kTimeoutSeconds)));
+                        {"RCCL_FORCE_CE", "0"}, {kSkipFileEnv, skipFile}})
+      .withTimeout(std::chrono::seconds(kTimeoutSeconds));
+  // DDA would take AlltoAll off the P2P kernel too.
+  if (mode == P2pMode::AlltoAll) config.setVariable("RCCL_DDA_ENABLE", "0");
+  RUN_ISOLATED_TESTS_WITH_OPTIONS(options, config);
   std::remove(log.c_str());
+  std::string const reason = TakeHandedSkip(skipFile);
+  if (!reason.empty()) GTEST_SKIP() << reason;
 }
 }  // namespace
 
@@ -184,6 +211,12 @@ TEST(P2pMaxCtas, NonPow2CommCapBoundsSendRecvGrid)
 TEST(P2pMaxCtas, PerCallCapBoundsScatterGatherGrid)
 {
   RunIsolated("PerCallCapBoundsScatterGatherGrid", P2pMode::ScatterGather, 0, 1, 1);
+}
+
+// The same for AlltoAll, which is lowered to P2P tasks too.
+TEST(P2pMaxCtas, PerCallCapBoundsAlltoAllGrid)
+{
+  RunIsolated("PerCallCapBoundsAlltoAllGrid", P2pMode::AlltoAll, 0, 1, 1);
 }
 
 }  // namespace RcclUnitTesting

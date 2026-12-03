@@ -839,6 +839,9 @@ static void testCommRegisterNullHandlePtr() {
     NCCLCHECK(ncclCommDestroy(comm));
 }
 
+// Names the file a skipping child of Register.CommRegisterHandleOutput writes its reason to.
+static constexpr const char* kHandleOutputSkipFileEnv = "RCCL_UT_HANDLE_OUTPUT_SKIP_FILE";
+
 /**
  * @brief ncclCommRegister of a CPU-backed buffer must return a NULL handle (NCCL v2.32.6-1, PR #2433)
  *
@@ -864,8 +867,11 @@ static void testCommRegisterHostBufferNullHandle() {
         if (res == ncclSuccess) NCCLCHECK(ncclCommDeregister(comm, regHandle));
         HIPCALL(hipHostFree(hostBuffer));
         NCCLCHECK(ncclCommDestroy(comm));
-        GTEST_SKIP() << "Host buffer was not skipped as CPU-backed (result " << ncclGetErrorString(res)
-                     << "); the sysmem-skip path is not reached here.";
+        // A skip in this isolated child scores as a pass, so hand it to the parent instead.
+        SkipOrHandToParent(kHandleOutputSkipFileEnv, std::string("Host buffer was not skipped as CPU-backed (result ") +
+                                                         ncclGetErrorString(res) +
+                                                         "); the sysmem-skip path is not reached here.");
+        return;
     }
     EXPECT_EQ(regHandle, nullptr) << "Skipped registration left the caller's handle unwritten";
     if (regHandle == nullptr) EXPECT_EQ(ncclCommDeregister(comm, regHandle), ncclSuccess);
@@ -986,11 +992,18 @@ TEST(Register, WindowRegisterGinOnly)
  */
 TEST(Register, CommRegisterHandleOutput)
 {
+    const std::string skipFile = "/tmp/rccl_ut_handle_output_skip_" + std::to_string(getpid());
+    std::remove(skipFile.c_str());
     RUN_ISOLATED_TESTS(
         makeDisabledConfig("CommRegisterNullHandlePtr_Disabled", testCommRegisterNullHandlePtr),
         makeEnabledConfig("CommRegisterNullHandlePtr_Enabled", testCommRegisterNullHandlePtr),
         makeEnabledConfig("CommRegisterHostBufferNullHandle", testCommRegisterHostBufferNullHandle)
-            .setVariable("NCCL_CUMEM_ENABLE", "1"));
+            .setVariable("NCCL_CUMEM_ENABLE", "1")
+            .setVariable(kHandleOutputSkipFileEnv, skipFile));
+    const std::string reason = TakeHandedSkip(skipFile);
+    if (!reason.empty()) {
+        GTEST_SKIP() << reason;
+    }
 }
 
 } // namespace RcclUnitTesting

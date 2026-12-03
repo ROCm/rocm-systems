@@ -2792,9 +2792,7 @@ TEST_F(NetSendProxyConnectMicrotest, RemoteProxy_ZeroesShmControlWords) {
   EXPECT_EQ(r->recvMem->tail, 0u);
 }
 
-// NCCL 2.32.6 (rn-a00d56c784): a PXN proxy that asks for a device pointer to its legacy SHM bank makes
-// ncclShmOpen hipHostRegister it, which can block on a driver lock held by a thread waiting on that
-// proxy. The proxy touches the bank from the CPU only, so it must not ask for the device mapping.
+// NCCL 2.32.6: a PXN proxy touches its legacy SHM bank from the CPU only, so it must not hipHostRegister it.
 TEST_F(NetSendProxyConnectMicrotest, RemoteProxy_ShmBankNotRegisteredWithGpu) {
   AddConn();
   conns_[0].sameProcess = 0;
@@ -5785,6 +5783,7 @@ TEST_F(NetRecvProgressMicrotest, Receive_LateLlCompletion_KeepsNextRegisteredOps
   ASSERT_EQ(recvProxyProgress(&proxyState_, reg.get()), ncclSuccess);
   ASSERT_EQ(net_.irecvs.size(), 2u) << "the registered op never posts its receive: the ring hangs";
   EXPECT_EQ(net_.irecvs[1].data[0], user.data());
+  EXPECT_EQ(Fifo(regSub.base).size, -1) << "the reg gate left the kernel's flag set after posting";
 }
 
 TEST_F(NetRecvProgressMicrotest, TestFails_ReturnsError) {

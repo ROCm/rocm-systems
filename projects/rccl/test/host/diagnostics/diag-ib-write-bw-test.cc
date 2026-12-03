@@ -1345,6 +1345,7 @@ TEST_F(DiagIbWriteBwMicrotest, Run_UnsafePeerNameRunsNoCommand) {
     const LocalInfo server = Info(name, "mlx5_0");
     char out[IB_BW_COMMAND_BYTES];
     EXPECT_FALSE(buildCommand(out, sizeof(out), false, local, server, false, false, 5, 12345, 1)) << out;
+    EXPECT_FALSE(buildCommand(out, sizeof(out), true, Info("me", name), server, false, false, 5, 12345, 1)) << out;
   }
 }
 

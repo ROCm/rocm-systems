@@ -135,6 +135,14 @@ namespace RcclUnitTesting
       res = ncclCommFinalize(comm);
       ASSERT_TRUE(res == ncclSuccess || res == ncclInProgress) << ncclGetErrorString(res);
       ASSERT_EQ(waitForComm(comm), ncclSuccess);
+      if (rejectOneCall) {
+        // A rejected double finalize must stay out of the async state too.
+        EXPECT_EQ(ncclCommFinalize(comm), ncclInvalidArgument);
+        ncclResult_t state = ncclInProgress;
+        ASSERT_EQ(ncclCommGetAsyncError(comm, &state), ncclSuccess);
+        EXPECT_EQ(state, ncclSuccess) << "the double finalize was stored as the async error: "
+                                      << ncclGetErrorString(state);
+      }
       EXPECT_EQ(ncclCommDestroy(comm), ncclSuccess);
       HIP_EXPECT(hipFree(send));
       HIP_EXPECT(hipFree(recv));

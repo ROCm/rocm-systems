@@ -79,10 +79,7 @@ TEST_F(CryptTlsMicrotest, Control_ContextsAreTls13Only) {
   }
 }
 
-// NCCL 2.32.6 "unread TLS session tickets": OpenSSL's TLS 1.3 server sends 2 session tickets after
-// each handshake by default. A write-only bootstrap client never reads them, so its close() finds
-// unread data and Linux sends RST, dropping the payload bytes still queued. The server context must
-// issue none (SSL_OP_NO_TICKET alone does not do that: it only makes the tickets stateful).
+// NCCL 2.32.6: the server context issues no TLS 1.3 session tickets, which write-only bootstrap clients never read.
 TEST_F(CryptTlsMicrotest, ServerIssuesNoSessionTickets) {
   using GetNumTicketsFn = size_t (*)(const SSL_CTX*);
   auto getNumTickets = (GetNumTicketsFn)ncclOsDlsym(ncclCryptSslHandle, "SSL_CTX_get_num_tickets");

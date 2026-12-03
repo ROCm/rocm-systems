@@ -877,14 +877,14 @@ TEST_F(RasPeersMicrotest, HandlePeersUpdateEchoesLocalStateWhenHashesStillDiffer
   EXPECT_EQ(0, ncclSocketsCompare(&g_enqueuedMsgs[0].msg->peersUpdate.peers[0].addr, &self));
 }
 
-// NCCL v2.32.6-1 (PR #2406): a peer can list itself among the dead peers.  rasDeadPeersUpdate() then
-// disconnects -- in the real code frees -- the very connection and socket the message arrived on, so
-// the handler must not touch either afterwards: no echo through it and no lastSent* writes into it.
+// NCCL v2.32.6-1 (PR #2406): a peer listing itself as dead loses its connection, which the handler must not touch.
 TEST_F(RasPeersMicrotest, HandlePeersUpdateFromSelfDeclaredDeadPeerLeavesItsConnectionAlone) {
   const ncclSocketAddress self = MakeIpv4("10.0.0.1", 1);
   const ncclSocketAddress sender = MakeIpv4("10.0.0.2", 2);
   SetPeers({MakePeer(self, 1)}, 0);
   rasConnection* conn = AddConnection(sender);
+  rasConnection* next = AddConnection(MakeIpv4("10.0.0.3", 3));
+  AddLinkConn(&rasNextLink, next);
   // A stale deadPeersHash makes the pre-merge path prepare an echo back to the sender.
   auto msg = MakePeersUpdate({}, {sender}, rasPeersHash, 1234);
 
@@ -897,6 +897,11 @@ TEST_F(RasPeersMicrotest, HandlePeersUpdateFromSelfDeclaredDeadPeerLeavesItsConn
   }
   EXPECT_EQ(0u, conn->lastSentPeersHash) << "write into the terminated connection";
   EXPECT_EQ(0u, conn->lastSentDeadPeersHash) << "write into the terminated connection";
+  // The newly dead sender still goes on to the remaining RAS links.
+  ASSERT_EQ(1u, g_enqueuedMsgs.size());
+  EXPECT_EQ(next, g_enqueuedMsgs[0].conn);
+  ASSERT_EQ(1, g_enqueuedMsgs[0].msg->peersUpdate.nDeadPeers);
+  EXPECT_EQ(0, ncclSocketsCompare(DeadPeersInMsg(g_enqueuedMsgs[0].msg), &sender));
 }
 
 TEST_F(RasPeersMicrotest, LinkCalculatePeerMovesByDirectionAndSkipsDeadPeers) {

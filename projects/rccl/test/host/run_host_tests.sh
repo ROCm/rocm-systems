@@ -254,10 +254,12 @@ do_makefile_depflags() {
   python3 "$RCCL_ROOT/test/test_makefile_depflags.py" -v
 }
 
-# Example-tuner optimizer guard (test/test_tuner_optimize_config.py, NCCL PR #2453).
+# Example-tuner optimizer guards: ours (test/test_tuner_optimize_config.py, NCCL PR #2453) and the example's own.
 do_tuner_optimize_guards() {
   echo "==> Tuner optimizer guards (unittest: test/test_tuner_optimize_config.py)"
-  python3 "$RCCL_ROOT/test/test_tuner_optimize_config.py" -v
+  python3 "$RCCL_ROOT/test/test_tuner_optimize_config.py" -v || return
+  echo "==> Tuner optimizer guards (unittest: plugins/tuner/example/scripts/test_optimize_config.py)"
+  python3 "$RCCL_ROOT/plugins/tuner/example/scripts/test_optimize_config.py" -v
 }
 
 # Run the device-table generator guard. It is plain unittest and needs only

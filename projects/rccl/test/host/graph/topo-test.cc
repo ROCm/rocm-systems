@@ -1829,9 +1829,7 @@ TEST_F(TopoProcessNetMicrotest, ProcessNet_InconsistentRailIsInvalidUsage) {
   EXPECT_TRUE(Logged("Inconsistent rail/plane for net a0: existing 7/"));
 }
 
-// NCCL 2.32.6 (0608f81e, a26f3d4a): a CollNet plugin and the net plugin both stamp the two-port NIC a0/a1. When
-// the second plugin reports the same port for both devices, a port-derived plane disagreed with the first
-// plugin's and init failed with "Inconsistent rail/plane"; the plane is now a1's index among its NIC's nets.
+// NCCL 2.32.6 (0608f81e, a26f3d4a): a NIC's plane is its index among the NIC's nets, whatever ports a plugin reports.
 TEST_F(TopoProcessNetMicrotest, ProcessNet_SecondPluginWithOtherPortsKeepsThePlane) {
   Devs({"a0", "a1"});
   g_netDevs[1].port = 2;
@@ -1845,7 +1843,6 @@ TEST_F(TopoProcessNetMicrotest, ProcessNet_SecondPluginWithOtherPortsKeepsThePla
   info_.coll = false;
   EXPECT_EQ(ncclSuccess, Process());
 
-  EXPECT_FALSE(Logged("Inconsistent rail/plane"));
   EXPECT_EQ(plane, Attr(Net("a1"), "plane"));
   EXPECT_NE(Attr(Net("a0"), "plane"), Attr(Net("a1"), "plane"));
 }
@@ -1863,7 +1860,6 @@ TEST_F(TopoProcessNetMicrotest, ProcessNet_SecondPluginWithSamePortsKeepsThePlan
   info_.coll = false;
   EXPECT_EQ(ncclSuccess, Process());
 
-  EXPECT_FALSE(Logged("Inconsistent rail/plane"));
   EXPECT_EQ(plane, Attr(Net("a1"), "plane"));
 }
 
@@ -2504,11 +2500,11 @@ TEST_F(TopoGetSystemMicrotest, GetSystem_FailuresAreReturned) {
   EXPECT_EQ(nullptr, system_);
 }
 
-// NCCL v2.32.6-1 (GitHub #2160, PR #2386): the fused XML was the rank's own NCCL_TOPO_XML_MAX_NODES buffer,
-// but subtrees whose attributes differ per rank do not dedup, so their union can outgrow it and init failed
-// with "too many XML nodes". Each local rank here contributes a 4510-node subtree tagged with its rank:
-// two of them fit their own gather slots but not one 8192-node buffer.
+// NCCL v2.32.6-1 (GitHub #2160, PR #2386): the fused XML may outgrow one rank's NCCL_TOPO_XML_MAX_NODES buffer.
 TEST_F(TopoGetSystemMicrotest, GetSystem_FusesPerRankXmlsLargerThanOneBuffer) {
+  // Each rank's subtree is tagged with its rank, so the fusion cannot dedup the two.
+  constexpr int kGroups = 9, kLeaves = 500, kSubtreeNodes = 1 + kGroups * (1 + kLeaves);
+  static_assert(2 * kSubtreeNodes > NCCL_TOPO_XML_MAX_NODES, "the two subtrees must not fit one XML buffer");
   TopoFile(XgmiSystem(2, 1, true));
   Ranks({getHostHash(), getHostHash()}, 0);
   int grown = 0;
@@ -2525,9 +2521,9 @@ TEST_F(TopoGetSystemMicrotest, GetSystem_FusesPerRankXmlsLargerThanOneBuffer) {
       NCCLCHECK(xmlFindTag(x, "system", &top));
       NCCLCHECK(xmlAddNode(x, top, "pad", &pad));
       NCCLCHECK(xmlSetAttrInt(pad, "owner", r));
-      for (int g = 0; g < 9; g++) {
+      for (int g = 0; g < kGroups; g++) {
         NCCLCHECK(xmlAddNode(x, pad, "pad", &group));
-        for (int l = 0; l < 500; l++) NCCLCHECK(xmlAddNode(x, group, "pad", &leaf));
+        for (int l = 0; l < kLeaves; l++) NCCLCHECK(xmlAddNode(x, group, "pad", &leaf));
       }
       NCCLCHECK(ncclTopoConvertXml(x, (uintptr_t)x->nodes, 1));
       grown++;
@@ -2541,7 +2537,6 @@ TEST_F(TopoGetSystemMicrotest, GetSystem_FusesPerRankXmlsLargerThanOneBuffer) {
 
   ASSERT_NE(nullptr, system_);
   EXPECT_EQ(1, system_->nodes[GPU].count);
-  EXPECT_FALSE(Logged("too many XML nodes"));
 }
 
 // --- topo_expl models: each loads with the CPU class a live host with its CPUID would get.

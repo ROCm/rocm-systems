@@ -347,6 +347,15 @@ TEST_F(XmlMicrotest, FuseXml_MergesEqualNodesAndAppendsTheRest) {
   EXPECT_EQ(5, xml_->maxIndex);
 }
 
+// NCCL v2.32.6-1: fusing into an empty XML too small for the source returns the overflow instead of success.
+TEST_F(XmlMicrotest, FuseXml_IntoEmptyXmlTooSmallFails) {
+  XmlPtr src = MustParseXml(XgmiSystem(2));
+  XmlPtr small = NewXml(3);
+
+  EXPECT_EQ(ncclInternalError, ncclTopoFuseXml(small.get(), src.get()));
+  EXPECT_TRUE(Logged("too many XML nodes (max 3)"));
+}
+
 TEST_F(XmlMicrotest, FindNode_NeedsTheSameNameTypeAndEveryAttribute) {
   ASSERT_EQ(ncclSuccess, Parse("<system version=\"2\"><cpu numaid=\"0\" arch=\"x\"/><cpu numaid=\"1\"/></system>"));
   XmlPtr src = MustParseXml("<system version=\"2\"><cpu numaid=\"0\" arch=\"y\"/><cpu numaid=\"1\"></cpu>"

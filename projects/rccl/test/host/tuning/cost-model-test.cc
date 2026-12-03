@@ -554,10 +554,7 @@ TEST_F(CostModelMicrotest, SymKernelEnvNarrowsSelectionToTheNamedKernel) {
 }
 
 TEST_F(CostModelMicrotest, EmptyEnvEntryIsRejectedNotDereferenced) {
-  // NVIDIA/nccl#2455: strtok_r() returns NULL for an entry made only of ':', and parseList()
-  // used that NULL as the element list, so NCCL_ALGO=":" killed init with SIGSEGV. Every
-  // variable and every separator-only shape goes through the same branch; each must come back
-  // as ncclInvalidUsage like any other malformed value.
+  // NVIDIA/nccl#2455: a separator-only entry is ncclInvalidUsage, not a NULL element list that crashed init.
   const char* const vars[] = {"NCCL_ALGO", "NCCL_PROTO", "NCCL_SYM_KERNEL"};
   const char* const values[] = {":", "::", ":;"};
   for (const char* var : vars) {
