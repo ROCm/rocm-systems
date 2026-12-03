@@ -5071,16 +5071,17 @@ TEST(ValuFpModeHelpers, Gfx1150VectorExceptionsAreStickyAndMaskAware) {
     uint32_t lhs, rhs, causes;
   };
   // LLVM gfx1150 encodings, operands v1/v2. VOPD pairs a MUL with MOV.
-  // All vector/VOPD FP ops now share RDNA 3's numeric-only Compatibility contract.
   const Witness cases[] = {
-      {{0x10000501}, 0, 0x7f800000, 0},                         // 0 * infinity (RDNA3 contract)
-      {{0x06000501}, 0x7f7fffff, 0x7f7fffff, 0},                // ADD overflow
-      {{0x08000501}, 0x7f800000, 0x7f800000, 0},                // SUB invalid
-      {{0x0a000501}, 0x7f800000, 0x7f800000, 0},                // SUBREV invalid
-      {{0x08000501}, 0x7f7fffff, 0xff7fffff, 0},                // SUB overflow
-      {{0xd5040000, 0x02020501}, 0x7f800000, 0x7f800000, 0},    // E64 SUB invalid
-      {{0xd6130000, 0x02020501}, 0, 0x7f800000, 0},             // FMA 0 * infinity + 0
-      {{0xc8d00501, 0x00020104}, 0x7f7fffff, 0x40000000, 0},    // dual MUL overflow
+      {{0x10000501}, 0x7f7fffff, 0x40000000, 0x28},             // MUL overflow
+      {{0xc9100501, 0x00020104}, 0x7f7fffff, 0x7f7fffff, 0x28}, // dual ADD overflow
+      {{0x10000501}, 0, 0x7f800000, 0x01},                      // 0 * infinity
+      {{0x06000501}, 0x7f7fffff, 0x7f7fffff, 0x28},             // ADD overflow
+      {{0x08000501}, 0x7f800000, 0x7f800000, 0x01},             // SUB invalid
+      {{0x0a000501}, 0x7f800000, 0x7f800000, 0x01},             // SUBREV invalid
+      {{0x08000501}, 0x7f7fffff, 0xff7fffff, 0x28},             // SUB overflow
+      {{0xd5040000, 0x02020501}, 0x7f800000, 0x7f800000, 0x01}, // E64 SUB invalid
+      {{0xd6130000, 0x02020501}, 0, 0x7f800000, 0x01},          // FMA 0 * infinity + 0
+      {{0xc8d00501, 0x00020104}, 0x7f7fffff, 0x40000000, 0x28}, // dual MUL overflow
       {{0xd412806a, 0x02020501}, 0x7fc00000, 0x3f800000, 0x01}, // signaling CMP
       {{0xd412006a, 0x02020501}, 0x7fc00000, 0x3f800000, 0},    // quiet CMP
       {{0xd400806a, 0x02020501}, 0x7e00, 0x3c00, 0x01},         // Signaling CMP_F_F16
@@ -5121,8 +5122,10 @@ TEST(ValuFpModeHelpers, Gfx1150VectorExceptionsAreStickyAndMaskAware) {
         for (uint32_t exec : {1u, 3u}) {
           wave->set_exec(exec);
           wave->set_trapsts(0x40);
+          wave->clear_pending_alu_causes();
           ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wave).succeeded());
           EXPECT_EQ(wave->trapsts(), 0x40u | (exec == 3 && !dx10_clamp ? test.causes : 0));
+          EXPECT_EQ(wave->pending_alu_causes(), exec == 3 && !dx10_clamp ? test.causes : 0);
         }
       }
     }

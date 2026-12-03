@@ -963,7 +963,9 @@ TEST(ExecutionPluginTest, Gfx115ValuReadsAndWaitsUseTheSameAllocatedSource) {
               if (input == 0x3f800000u) {
                 EXPECT_EQ(result, 0x40000000u);
               }
-              EXPECT_EQ(status, 0u);
+              if (dx10 == 0) {
+                EXPECT_EQ(status & 1u, uint32_t(input == 0x7fa00000u));
+              }
             } else {
               EXPECT_EQ(wave->vcc(), uint64_t(pair || input == 0x3f800000u));
             }

@@ -145,7 +145,7 @@ TEST(Gfx1150Dual, ArithmeticAndPairReads) {
   }
 }
 
-// Dual arithmetic shares RDNA 3's numeric-only Compatibility and mode-2 exact kernels.
+// Status follows EXEC even when destination stores are suppressed; DX10 disables causes.
 TEST(Gfx1150Dual, StatusWithSuppressedWrites) {
   ScopedIsaExecutionBackend backend(&rdna3_5::execution_backend());
   for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose,
@@ -169,8 +169,12 @@ TEST(Gfx1150Dual, StatusWithSuppressedWrites) {
               m.wave->set_trapsts(0x100);
               m.wave->clear_pending_alu_causes();
               ASSERT_NO_FATAL_FAILURE(m.execute(pair(opcode, 8, 4)));
-              EXPECT_EQ(m.wave->trapsts(), 0x100U);
-              EXPECT_EQ(m.wave->pending_alu_causes(), 0U);
+              const uint32_t causes = semantics == ArithmeticSemantics::Compatibility && !dx10 &&
+                                              (exec_mask & (1U << 31))
+                                          ? 32
+                                          : 0;
+              EXPECT_EQ(m.wave->trapsts(), 0x100U | causes);
+              EXPECT_EQ(m.wave->pending_alu_causes(), causes);
               const uint32_t expected =
                   (rounding == 0 || rounding == 1) ? 0x3f800001U : 0x3f800000U;
               if (semantics == ArithmeticSemantics::Loose && !suppress &&

@@ -4078,7 +4078,17 @@ def test_gfx1150_native_fp32_method_routes(name):
         for body in methods:
             api = 'v_fma_f32' if fused else name.lower()
             assert_routes_to(body, f'rj_arith_{api}', '')
-            assert '_gfx1150' not in body
+            if not fused or name == 'V_FMA_F32':
+                assert_routes_to(body, f'rj_arith_{api}', '_gfx1150')
+                for width in (32, 64):
+                    assert re.search(
+                        rf'RJ_ARITH_SEMANTICS_COMPATIBILITY\s*\?\s*'
+                        rf'rj_arith_{api}_w{width}_gfx1150\s*:\s*'
+                        rf'rj_arith_{api}_w{width}\b',
+                        body,
+                    )
+            else:
+                assert '_gfx1150' not in body
             assert 'wf.cu().arithmetic_flags()' in body
             if fused:
                 invoke = body.split('amdgpu::arith::execute_float_fma32<', 1)[1]
@@ -4087,7 +4097,7 @@ def test_gfx1150_native_fp32_method_routes(name):
             assert 'try_execute_' not in body
             assert 'arithmetic_flags<' not in body
             if name == 'V_MUL_F32':
-                assert 'compatibility_mul=*/true' in body
+                assert 'compatibility_mul=*/false' in body
 
 
 @pytest.mark.parametrize('arch,count', [('cdna1', 6), ('cdna2', 6), ('rdna1', 8)])
@@ -4493,5 +4503,19 @@ def test_rdna35_root_mode3_refuses_before_operand_staging(arch, name, vop3):
     body = gen_float_unary32(context(arch, name, ['dst'], ['src'], is_vop3=vop3))
     assert_routes_to(body, 'rj_arith_' + name.lower(), '')
     assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS' not in body
-    assert 'if (wf.exec() &&' in body
-    assert body.index('UnsupportedOperandValue') < body.index('amdgpu::arith::execute_')
+    # Admission belongs to execute_impl, before modifier staging, not this inner body.
+    assert 'UnsupportedOperandValue' not in body
+    encoding = 'vop3' if vop3 else 'vop1'
+    root = (
+        Path(__file__).resolve().parents[3]
+        / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
+    )
+    source = (root / arch / f'{encoding}_exec.cpp').read_text()
+    cls = ''.join(word.title() for word in (name + '_' + encoding).split('_'))
+    execute = source.split(f'void {cls}::execute_impl', 1)[1].split('\n}', 1)[0]
+    assert execute.index('UnsupportedOperandValue') < execute.index(
+        'execute_modifier_impl'
+    )
+    assert execute.index('UnsupportedOperandValue') < execute.index(
+        'amdgpu::arith::execute_'
+    )

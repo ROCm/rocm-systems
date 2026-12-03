@@ -31,6 +31,16 @@ def gen_vopd_execution(
             'v_dual_min_num_f32',
             'v_dual_max_num_f32',
         )
+        inherited_arithmetic = arch == 'rdna3_5' and name in {
+            'v_dual_fmac_f32',
+            'v_dual_fmaak_f32',
+            'v_dual_fmamk_f32',
+            'v_dual_mul_f32',
+            'v_dual_add_f32',
+            'v_dual_sub_f32',
+            'v_dual_subrev_f32',
+            'v_dual_mul_dx9_zero_f32',
+        }
         api = 'rj_arith_' + name
         if arch == 'cdna5' and (not integer or cnd):
             api += '_gfx12' if literal_fma else '_gfx1250'
@@ -44,8 +54,9 @@ def gen_vopd_execution(
             expression = (
                 f'amdgpu::arith::{"float16_f64_flags" if wide else "float32_flags"}'
                 f'(wf, flags, {str(arch in ("rdna3", "rdna3_5")).lower()})'
-                ' & ~RJ_ARITH_FP_DX10_CLAMP_OFF'
             )
+            if not inherited_arithmetic or name == 'v_dual_mul_dx9_zero_f32':
+                expression += ' & ~RJ_ARITH_FP_DX10_CLAMP_OFF'
             lines.append(f'  flags = {expression};')
         if dot:
             lines += [
@@ -108,6 +119,12 @@ def gen_vopd_execution(
             args += ', condition'
         if not integer:
             args += ', state'
+        if inherited_arithmetic:
+            lines += [
+                '  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY) {',
+                f'    return {wave_api(api + "_gfx1150", 32)}({args});',
+                '  }',
+            ]
         lines += [f'  return {wave_api(api, 32)}({args});', '}']
         cases.append('\n'.join(lines))
     return (

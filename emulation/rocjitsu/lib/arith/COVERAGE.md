@@ -65,9 +65,10 @@ packed FP16 binary operations, DX9 multiply/FMA, MULLIT, and VOPD dual FP32 slot
 share RDNA3's unsuffixed exact entry points (mode 2). Comparison, conversion,
 VINTERP, mixed/native-half/packed FMA, DOT, and SALU qualification are a separate
 change; this reroute alone does not qualify every RDNA3.5 FP instruction.
-Vector/VOPD FP32 arithmetic therefore also adopts the shared RDNA3 status contract,
-bypassing the additional gfx1150 FP-status wrappers. Those wrappers remain in the
-library for now. The old emitters' 42 unreachable RDNA3.5 SDWA branches disappear
+Compatibility FP32 and VOPD arithmetic retains the gfx1150 status wrappers,
+including DX10_CLAMP suppression. Mode 2 uses the shared numeric path. This
+assumes gfx1150/gfx1151 match gfx1100; replay against gfx1100 captures does not
+constitute native RDNA3.5 hardware qualification. The old emitters' 42 unreachable RDNA3.5 SDWA branches disappear
 as a consequence of selecting the shared emitters; no separate SDWA cleanup is
 included beyond that routing consequence.
 
@@ -347,7 +348,8 @@ operations. Those calls require a valid status pointer; Loose leaves it unused.
 All these migrations include VOP2/VOP3, DPP/SDWA, selected halves, destination
 preservation and aliases where supported. Scalar, AVX2 and AVX-512 numeric
 paths are shared. Loose keeps its established arithmetic freedoms. Strict modes
-remain unsupported: model reuse adds no empirical qualification. Operand staging
+remain unsupported for the older CDNA and RDNA1/2 models in this section;
+gfx1150 mode 2 uses the RDNA3 model under the equivalence assumption above. Operand staging
 and destination-byte placement remain in the VM; retired VM classifiers and
 SDWA arithmetic adapters are removed, while helpers with remaining users stay.
 

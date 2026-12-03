@@ -613,16 +613,6 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         else wave_api(api, 64)
     )
     lines = cdna_qualification_guard(arch) if mnemonic == 'V_FREXP_EXP_I32_F32' else []
-    # Numeric captures qualify these routes, but the shared status classifiers
-    # miss subnormal RCP_IFLAG and SQRT causes and modifier suppression.
-    if arch in ('rdna3_5',) and mnemonic in {'V_RCP_IFLAG_F32', 'V_SQRT_F32'}:
-        lines += [
-            '  if (wf.exec() && (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==',
-            '      RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {',
-            '    wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
-            '    return;',
-            '  }',
-        ]
     if arch == 'cdna4' and not is_vop3 and mnemonic in CDNA_MATH_F32:
         lines += [
             '  if ((inst_.src0 == amdgpu::SRC_SDWA || inst_.src0 == amdgpu::SRC_DPP) && wf.exec()) {',
@@ -2491,6 +2481,15 @@ def gen_older_ldexp32(ctx: ExecuteContext) -> str | None:
     )
 
 
+def gfx1150_compatibility_api(api: str, width: int) -> str:
+    """Select the status wrapper only for Compatibility; retain shared exact numerics."""
+    return (
+        '((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) == '
+        'RJ_ARITH_SEMANTICS_COMPATIBILITY ? '
+        f'{wave_api(api + "_gfx1150", width)} : {wave_api(api, width)})'
+    )
+
+
 def gen_float_binary32(ctx: ExecuteContext) -> str | None:
     arch = ctx.arch_name
     mnemonic = ctx.inst.name
@@ -2599,7 +2598,10 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
                 f'      wf.cu().arithmetic_flags(), {modifiers}, {dst[0]}, {src[0]}, {src[1]});',
             ]
         )
-    controls = f'/*rdna3=*/{str(arch in ("rdna3", "rdna3_5", "cdna1", "cdna3", "cdna4", *OLDER_BINARY_F32)).lower()}, /*compatibility_mul=*/{str(mnemonic == "V_MUL_F32" and not gfx908).lower()}'
+    gfx1150_status = arch == "rdna3_5" and mnemonic in ordinary
+    wave32 = gfx1150_compatibility_api(api, 32) if gfx1150_status else wave_api(api, 32)
+    wave64 = gfx1150_compatibility_api(api, 64) if gfx1150_status else wave_api(api, 64)
+    controls = f'/*rdna3=*/{str(arch in ("rdna3", "rdna3_5", "cdna1", "cdna3", "cdna4", *OLDER_BINARY_F32)).lower()}, /*compatibility_mul=*/{str(mnemonic == "V_MUL_F32" and not (gfx908 or gfx1150_status)).lower()}'
     helper, receiver = 'execute_float_binary32', 'wf'
     if arch in ('cdna3', 'cdna4') and not is_vop3:
         helper, receiver = 'execute_cdna_binary32', '*this, wf'
@@ -2618,7 +2620,7 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
     ):
         helper, receiver = 'execute_sdwa_binary32', '*this, wf'
     lines += [
-        f'  amdgpu::arith::{helper}({receiver}, {wave_api(api, 32)}, {wave_api(api, 64)},',
+        f'  amdgpu::arith::{helper}({receiver}, {wave32}, {wave64},',
         f'      wf.cu().arithmetic_flags(), {modifiers},',
         f'      {dst[0]}, {src[0]}, {src[1]},',
         f'      {controls});',
@@ -2750,10 +2752,13 @@ def gen_float_fma32(ctx: ExecuteContext) -> str | None:
             '      (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);',
         ]
         modifiers = 'modifiers'
+    gfx1150_status = arch == "rdna3_5" and mnemonic == "V_FMA_F32"
+    wave32 = gfx1150_compatibility_api(api, 32) if gfx1150_status else wave_api(api, 32)
+    wave64 = gfx1150_compatibility_api(api, 64) if gfx1150_status else wave_api(api, 64)
     lines += [
         f'  amdgpu::arith::execute_float_fma32<{str(dx9).lower()}>(wf,',
-        f'      {wave_api(api, 32)},',
-        f'      {wave_api(api, 64)},',
+        f'      {wave32},',
+        f'      {wave64},',
         f'      wf.cu().arithmetic_flags(), {modifiers},',
         f'      {dst[0]}, {", ".join(inputs)},',
         f'      {str(arch in OLDER_NATIVE_FMA or arch in ("rdna2", "rdna3", "rdna3_5", "cdna3", "cdna4")).lower()});',
