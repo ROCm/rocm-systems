@@ -21,7 +21,7 @@ from membw_analysis.summary import (
     has_active_nodes,
     status_text,
 )
-from memory_chart.loader import Layouts
+from memory_chart.loader import Layouts, by_metric_id
 from memory_chart.render import format_mem_chart_heading, plot_mem_chart
 from memory_chart.units import panel_units
 from utils import parser, schema
@@ -33,11 +33,7 @@ from utils.utils_analysis import (
 from utils.utils_common import (
     MEMORY_CHART_PANEL_ID,
     ROOFLINE_PANEL_ID,
-    convert_filter_blocks_to_panel_ids,
     format_table_id,
-    is_gfx115x,
-    is_gfx120x,
-    panel_id_of,
     selects_roofline,
     strip_ansi,
 )
@@ -202,11 +198,12 @@ def show_roofline(
     args: argparse.Namespace,
     runs: dict[str, Any],
     output: Optional[TextIO],
+    gpu_arch: Optional[str],
 ) -> None:
     """Print the roofline section: its heading, the HTML path, and the per-kernel
     4.1 and 4.2 tables. Print nothing if the filter skips roofline or no run has
     roofline data."""
-    if not selects_roofline(args.filter_metrics):
+    if not selects_roofline(args.filter_metrics, gpu_arch):
         return
 
     # Check if any run has valid roofline data (already validated in analysis_base.py)
@@ -444,18 +441,6 @@ def format_table_output(
     return content
 
 
-def _scales_bandwidth(gpu_arch: Optional[str], table_id: int) -> bool:
-    """Return whether a table's GB/s rows are shown in readable units: every table
-    on gfx115x and gfx120x, and the memory chart tables on every arch. These are the
-    tables whose rows showed Bytes/s in the panel configs; a unit-based rule for
-    every table replaces this arch and panel list."""
-    return (
-        is_gfx115x(gpu_arch)
-        or is_gfx120x(gpu_arch)
-        or panel_id_of(table_id) == MEMORY_CHART_PANEL_ID
-    )
-
-
 def _max_line_width(rendered: str) -> int:
     """Return the longest line width after stripping ANSI codes."""
     stripped = strip_ansi(rendered)
@@ -546,7 +531,6 @@ def show_all(
     runs: dict[str, Any],
     arch_configs: schema.ArchConfig,
     output: Optional[TextIO],
-    profiling_config: dict[str, Any],
 ) -> None:
     """
     Show all panels with their data in plain text mode.
@@ -559,9 +543,7 @@ def show_all(
         if hasattr(first_run, "sys_info") and not first_run.sys_info.empty
         else None
     )
-    filter_panel_ids = convert_filter_blocks_to_panel_ids(
-        profiling_config.get("filter_blocks", []), gpu_arch
-    )
+    filter_panel_ids = arch_configs.saved_panel_ids
 
     # Check for valid roofline data once (used to skip roofline tables in the loop)
     has_valid_roofline = any(
@@ -573,7 +555,7 @@ def show_all(
     # True if roofline (block 4) is in the active filter
     # or no filter is applied
     roofline_in_filter = (
-        selects_roofline(args.filter_metrics)
+        selects_roofline(args.filter_metrics, gpu_arch)
         if args.filter_metrics
         else (not filter_panel_ids or ROOFLINE_PANEL_ID in filter_panel_ids)
     )
@@ -582,7 +564,7 @@ def show_all(
         # The roofline panel has its own per-kernel layout.
         # With --debug-table-view, tables 401/402 render as normal tables.
         if panel_id == ROOFLINE_PANEL_ID and not args.debug_table_view:
-            show_roofline(args, runs, output)
+            show_roofline(args, runs, output, gpu_arch)
 
         panel_content = ""  # store content of all data_source from one panel
         # Metric id -> value from every table in this panel, drawn as one chart
@@ -686,8 +668,7 @@ def show_all(
                     table_config,
                     table_type,
                     comparable_columns,
-                    scale_bandwidth=len(runs) == 1
-                    and _scales_bandwidth(gpu_arch, table_config["id"]),
+                    scale_bandwidth=len(runs) == 1,
                 )
 
                 if processed_df.empty:
@@ -706,10 +687,10 @@ def show_all(
             heading = format_mem_chart_heading(args.normal_unit, panel_id=panel_id)
             membw_result = getattr(first_run, "membw_result", None)
             chart_output = plot_mem_chart(
-                mem_chart_data,
+                by_metric_id(mem_chart_data, gpu_arch),
                 chart_title=heading,
                 gpu_arch=gpu_arch,
-                units=panel_units(panel),
+                units=panel_units(panel, gpu_arch),
                 membw=membw_result,
             )
             panel_content += chart_output + "\n"

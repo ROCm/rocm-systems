@@ -44,7 +44,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     panel = PanelConfigs.for_arch(layout.archs[0])
     if panel is None:
         print(f"warning: no memory chart panel for {layout.archs[0]}; showing no units")
-    units = panel_units(panel) if panel else {}
+    units = panel_units(panel, layout.archs[0]) if panel else {}
 
     values = placeholder_values(layout.metrics(), units)
     title = f"{layout.path.name} ({', '.join(layout.archs)}): {layout.description}"

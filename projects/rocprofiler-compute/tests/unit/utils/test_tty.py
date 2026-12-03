@@ -9,13 +9,14 @@ from io import StringIO
 from types import SimpleNamespace
 from typing import Optional
 
+import common
 import pandas as pd
 import pytest
 
 from membw_analysis.models import BottleneckNode, MemBwAnalysisResult
+from utils import schema
 from utils.tty import (
     _render_membw_guidance,
-    _scales_bandwidth,
     convert_time_columns,
     format_table_output,
     has_time_data,
@@ -60,7 +61,7 @@ def make_membw_panel(*, include_panel: bool = True) -> SimpleNamespace:
         if include_panel
         else {}
     )
-    arch_configs = SimpleNamespace(panel_configs=panel_configs)
+    arch_configs = schema.ArchConfig(panel_configs=panel_configs)
     runs = {
         "fixture": SimpleNamespace(
             dfs={3013: metric_dataframe},
@@ -80,7 +81,7 @@ def make_roofline_panel(*, html_path: Optional[str] = None) -> SimpleNamespace:
         "title": "Roofline Performance Rates",
         "header": {"metric": "Metric", "value": "Value"},
     }
-    arch_configs = SimpleNamespace(
+    arch_configs = schema.ArchConfig(
         panel_configs={
             400: {
                 "id": 400,
@@ -116,7 +117,6 @@ def render_roofline_panel(panel: SimpleNamespace, debug_table_view: bool) -> str
         panel.runs,
         panel.arch_configs,
         rendered_output,
-        profiling_config={"filter_blocks": []},
     )
     return rendered_output.getvalue()
 
@@ -193,22 +193,6 @@ def test_process_table_data_scales_bandwidth_before_rounding() -> None:
         "MB/s",
         2866176.0,
     ]
-
-
-@pytest.mark.parametrize(
-    ("gpu_arch", "table_id", "scaled"),
-    [
-        ("gfx1151", 1301, True),
-        ("gfx1200", 201, True),
-        ("gfx1201", 201, True),
-        ("gfx942", 301, True),
-        ("gfx942", 1701, False),
-    ],
-)
-def test_bandwidth_is_scaled_on_gfx115x_and_gfx120x_and_in_the_memory_chart(
-    gpu_arch, table_id, scaled
-) -> None:
-    assert _scales_bandwidth(gpu_arch, table_id) == scaled
 
 
 def test_has_time_data_detection() -> None:
@@ -426,7 +410,7 @@ def test_show_all_membw_analysis_panel_gate(
         "title": "EA Interface",
         "header": {"metric": "Metric", "value": "Avg", "unit": "Unit"},
     }
-    arch_configs = SimpleNamespace(
+    arch_configs = schema.ArchConfig(
         panel_configs={
             3000: {
                 "id": 3000,
@@ -460,7 +444,6 @@ def test_show_all_membw_analysis_panel_gate(
         runs,
         arch_configs,
         rendered_output,
-        profiling_config={"filter_blocks": []},
     )
 
     output_lines = rendered_output.getvalue().splitlines()
@@ -480,7 +463,9 @@ def test_show_all_membw_analysis_panel_gate(
 def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The chart gets the evaluated values, not the table values rounded for display."""
+    """The chart gets the evaluated values, not the table values rounded for display,
+    and the values and units by metric library id."""
+    common.use_toy_memory_chart_view(monkeypatch, "gfx1250", "toy.rd_bw", "toy.hit")
     args = argparse.Namespace(
         debug_table_decimal=2,
         filter_metrics=None,
@@ -493,19 +478,19 @@ def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
     metric_dataframe = pd.DataFrame({
         "Metric_ID": ["3.1.0", "3.1.1"],
         "Metric": ["DRAM Read Bandwidth", "L2 Hit"],
-        "Value": [512e9, 34.2468],
-        "Unit": ["Bytes/s", "Percent"],
+        "Value": [512.0, 34.2468],
+        "Unit": ["GB/s", "Percent"],
     }).set_index("Metric_ID")
     table_config = {
         "id": 301,
         "title": "Instruction Cache",
         "header": {"metric": "Metric", "value": "Value", "unit": "Unit"},
         "metric": {
-            "DRAM Read Bandwidth": {"value": "X", "unit": "Bytes/s"},
+            "DRAM Read Bandwidth": {"value": "X", "unit": "GB/s"},
             "L2 Hit": {"value": "Y", "unit": "Percent"},
         },
     }
-    arch_configs = SimpleNamespace(
+    arch_configs = schema.ArchConfig(
         panel_configs={
             300: {
                 "id": 300,
@@ -536,16 +521,15 @@ def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
         runs,
         arch_configs,
         rendered_output,
-        profiling_config={"filter_blocks": []},
     )
 
     # Values are unscaled and unrounded; units are the config's, not the display's
     assert calls == [
         (
-            {"3.1.0": 512e9, "3.1.1": 34.2468},
+            {"toy.rd_bw": 512.0, "toy.hit": 34.2468},
             "3. Memory Chart (Normalization: per_wave)",
             "gfx1250",
-            {"3.1.0": "Bytes/s", "3.1.1": "Percent"},
+            {"toy.rd_bw": "GB/s", "toy.hit": "Percent"},
         )
     ]
     assert "rendered gfx1250 memory chart" in rendered_output.getvalue()
@@ -573,7 +557,6 @@ def test_show_all_renders_identically_to_file_and_stdout(
             panel.runs,
             panel.arch_configs,
             report_file,
-            profiling_config={"filter_blocks": []},
         )
 
     capsys.readouterr()
@@ -582,7 +565,6 @@ def test_show_all_renders_identically_to_file_and_stdout(
         panel.runs,
         panel.arch_configs,
         sys.stdout,
-        profiling_config={"filter_blocks": []},
     )
 
     file_report = report_path.read_text(encoding="utf-8")
@@ -642,7 +624,7 @@ def test_show_all_debug_table_view_replaces_memory_chart_panel(
     )
     rendered_output = StringIO()
 
-    arch_configs = SimpleNamespace(
+    arch_configs = schema.ArchConfig(
         panel_configs={
             300: {
                 "id": 300,
@@ -677,7 +659,6 @@ def test_show_all_debug_table_view_replaces_memory_chart_panel(
         runs,
         arch_configs,
         rendered_output,
-        profiling_config={"filter_blocks": []},
     )
 
     output = rendered_output.getvalue()

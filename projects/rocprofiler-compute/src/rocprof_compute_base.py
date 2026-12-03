@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import config
 from argparser import build_parser
@@ -38,6 +38,8 @@ from utils.specs import (
     generate_machine_specs,
 )
 from utils.utils_common import (
+    METRIC_LIBRARY_ID_RE,
+    ViewRowIndex,
     build_metric_details,
     detect_rocprof,
     format_block_table,
@@ -49,9 +51,11 @@ from utils.utils_common import (
     get_version_display,
     parse_sets_yaml,
     reconfigure_stdio_utf8,
+    reject_unknown_metric_ids,
     replace_env,
     replace_rank,
     select_listed_ids,
+    table_id_of_row,
     validate_roofline_csv,
 )
 from utils.utils_exceptions import WorkloadCommandError
@@ -330,7 +334,21 @@ class RocProfCompute:
     ) -> None:
         """Print the --list-metrics output for arch and exit."""
         metric_details = self._build_arch_metric_details(arch, sys_info=None)
-        selection = self.__args.list_metrics
+        selection: List[str] = []
+        reject_unknown_metric_ids(self.__args.list_metrics, arch)
+        index = ViewRowIndex.for_arch(arch)
+        for token in self.__args.list_metrics:
+            if not METRIC_LIBRARY_ID_RE.match(token):
+                selection.append(token)
+                continue
+            # A metric id lists its rows. Per-channel rows exist only with a
+            # workload's channel count, so such a row lists as its table.
+            selection.extend(
+                dict.fromkeys(
+                    row if row in metric_details else table_id_of_row(row)
+                    for row in index.rows_of(token)
+                )
+            )
         listed_ids = select_listed_ids(
             list(metric_details),
             selection,
@@ -349,6 +367,7 @@ class RocProfCompute:
                     metric_details,
                     listed_ids,
                     block_aliases,
+                    index.metric_ids_of,
                     shutil.get_terminal_size().columns,
                 )
             )

@@ -1,7 +1,8 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""Checks every memory chart layout against the format rules and the panel configs."""
+"""Checks every memory chart layout against the format rules and the memory chart
+views."""
 
 import copy
 import json
@@ -17,10 +18,10 @@ from memory_chart.loader import (
     Layouts,
     PanelConfigs,
     layout_files,
+    layout_view_errors,
     load_layout,
 )
 from memory_chart.units import display_unit, panel_units
-from utils.utils_common import metric_ids_by_name
 
 MEMORY_CHART_ARCHS = common.memory_chart_archs()
 
@@ -34,7 +35,7 @@ READ_ARROW = {
     "from": "cu",
     "to": "vl1d",
     "direction": "backward",
-    "metric_id": "3.1.6",
+    "metric_id": "ta.global_rd_insts",
     "title": "Read",
     "category": "read",
     "style": "inline",
@@ -49,24 +50,6 @@ NESTED = {
 }
 # A second block above the grid, next to xGMI
 ABOVE = {"id": "outer", "title": "Outer", "column": 4, "row": -1, "style": "panel"}
-
-
-def panel_tables(arch):
-    """The memory chart table configs of an arch."""
-    return [
-        table
-        for source in PanelConfigs.for_arch(arch)["data source"]
-        for table in source.values()
-    ]
-
-
-def panel_metric_ids(arch):
-    """Memory chart metric ids of an arch."""
-    return {
-        metric_id
-        for table in panel_tables(arch)
-        for metric_id in metric_ids_by_name(table).values()
-    }
 
 
 def gfx950_data():
@@ -108,7 +91,7 @@ def with_metric_change(metric, **fields):
 
 
 # ---------------------------------------------------------------------------
-# Layouts against the panel configs
+# Layouts against the memory chart views
 # ---------------------------------------------------------------------------
 
 
@@ -120,17 +103,14 @@ def test_every_config_arch_has_one_layout(arch):
 
 @pytest.mark.parametrize(("path", "arch"), LAYOUT_ARCHS, ids=LAYOUT_ARCH_IDS)
 def test_layout_shows_every_panel_metric_and_no_other(path, arch):
-    shown = load_layout(path).metrics()
-    panel = panel_metric_ids(arch)
-    assert not shown - panel, (
-        f"not in the {arch} memory chart panel: {sorted(shown - panel)}"
-    )
-    assert not panel - shown, f"missing from {path.name}: {sorted(panel - shown)}"
+    """The layout and the arch's memory chart view show the same metrics, each in one
+    row of the view."""
+    assert layout_view_errors(load_layout(path), arch) == []
 
 
 @pytest.mark.parametrize(("path", "arch"), LAYOUT_ARCHS, ids=LAYOUT_ARCH_IDS)
 def test_every_shown_unit_has_a_display_rule(path, arch):
-    units = panel_units(PanelConfigs.for_arch(arch))
+    units = panel_units(PanelConfigs.for_arch(arch), arch)
     shown = load_layout(path).metrics()
     unknown = {m: units.get(m) for m in shown if display_unit(units.get(m)) is None}
     assert not unknown
@@ -139,7 +119,7 @@ def test_every_shown_unit_has_a_display_rule(path, arch):
 @pytest.mark.parametrize(("path", "arch"), LAYOUT_ARCHS, ids=LAYOUT_ARCH_IDS)
 def test_arrow_style_fits_the_metric_unit(path, arch):
     # A count reads best as one "title : value" line; a rate as title, value, arrow
-    units = panel_units(PanelConfigs.for_arch(arch))
+    units = panel_units(PanelConfigs.for_arch(arch), arch)
     layout = load_layout(path)
     grid = {b.id for b in layout.blocks() if b.row == 0}
     wrong = [
@@ -154,7 +134,7 @@ def test_arrow_style_fits_the_metric_unit(path, arch):
 
 @pytest.mark.parametrize(("path", "arch"), LAYOUT_ARCHS, ids=LAYOUT_ARCH_IDS)
 def test_bars_are_only_on_percent_metrics(path, arch):
-    units = panel_units(PanelConfigs.for_arch(arch))
+    units = panel_units(PanelConfigs.for_arch(arch), arch)
     wrong = [
         item.metric_id
         for block in load_layout(path).blocks()
@@ -232,12 +212,12 @@ def test_block_list_order_does_not_matter(tmp_path):
         (with_blocks({**NESTED, "column": 2}), "the column of 'mall'"),
         (with_blocks({**NESTED, "parent": "inner"}), "nest inside each other"),
         (with_blocks({**NESTED, "parent": "vl1d", "column": 1}), "nested blocks"),
-        (with_metric_change("3.1.28", category="x"), "category"),
-        (with_metric_change("3.1.28", bar=1), "bar of '3.1.28'"),
-        (with_metric_change("3.1.28", metric_id=None), "metric_id of None"),
+        (with_metric_change("l2.hit_rate", category="x"), "category"),
+        (with_metric_change("l2.hit_rate", bar=1), "bar of 'l2.hit_rate'"),
+        (with_metric_change("l2.hit_rate", metric_id=None), "metric_id of None"),
         (changed(arrows=[{**READ_ARROW, "metric_id": ""}]), "metric_id of arrow ''"),
-        (with_metric_change("3.1.6", category="hit"), "category"),
-        (with_metric_change("3.1.6", direction="up"), "direction"),
+        (with_metric_change("ta.global_rd_insts", category="hit"), "category"),
+        (with_metric_change("ta.global_rd_insts", direction="up"), "direction"),
         (changed(arrows=[{**READ_ARROW, "to": "nowhere"}]), "unknown block"),
         (changed(arrows=[{**READ_ARROW, "to": "l2"}]), "next column"),
         (
@@ -249,7 +229,7 @@ def test_block_list_order_does_not_matter(tmp_path):
             "must start at 'data_fabric'",
         ),
         (with_blocks(NESTED), "nested in 'mall'"),
-        (with_metric_change("3.1.35", style="stacked"), "must be inline"),
+        (with_metric_change("fabric.xgmi_rd_bw", style="stacked"), "must be inline"),
     ],
     ids=[
         "unknown-top-level-key",

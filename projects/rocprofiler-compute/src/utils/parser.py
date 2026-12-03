@@ -26,12 +26,17 @@ from utils.utils_common import (
     MEMBW_ANALYSIS_PANEL_ID,
     METRIC_ID_RE,
     SUPPORTED_FIELD,
+    canonical_config_arch,
     convert_filter_blocks_to_panel_ids,
     convert_metric_id_to_panel_info,
+    expand_metric_ids,
     expand_placeholder_ranges,
     format_table_id,
     metric_ids_by_name,
     normalize_filter_to_str_list,
+    reject_unknown_metric_ids,
+    shown_saved_blocks,
+    warn_numeric_metric_ids,
 )
 from utils.utils_counter_defs import (
     is_simple_box_table,
@@ -66,7 +71,8 @@ def build_dfs(
     """Build a dataframe template for each table in each panel. Analyze-mode
     filter_metrics overrides profile-mode filter_blocks; tables that fail the
     active filter are omitted from arch_configs.dfs. Alias tokens (e.g. "lds",
-    "roofline") in either filter are resolved against arch's panel aliases.
+    "roofline") in either filter are resolved against arch's panel aliases, and a
+    metric library id (e.g. "compute.salu_util") selects every row that shows it.
     """
 
     simple_box = {
@@ -81,6 +87,10 @@ def build_dfs(
     dfs_type: dict[int, str] = {}
     dfs_expressions: dict[int, list[str]] = {}
 
+    if filter_metrics and arch:
+        reject_unknown_metric_ids(filter_metrics, arch)
+        warn_numeric_metric_ids(filter_metrics, arch)
+        filter_metrics = expand_metric_ids(filter_metrics, arch)
     if filter_metrics:
         numeric_tokens = [t for t in filter_metrics if METRIC_ID_RE.match(str(t))]
         alias_tokens = [t for t in filter_metrics if not METRIC_ID_RE.match(str(t))]
@@ -89,10 +99,19 @@ def build_dfs(
             alias_tokens, arch
         )
     else:
-        user_metric_filter = None
-        profile_panel_filter = convert_filter_blocks_to_panel_ids(
-            profiling_config.get("filter_blocks", []), arch
-        )
+        saved_blocks = profiling_config.get("filter_blocks", [])
+        shown_blocks = shown_saved_blocks(saved_blocks, arch)
+        for token in map(str, saved_blocks):
+            if token not in shown_blocks:
+                console_warning(
+                    f"Skipping metric id {token!r} saved in the workload: "
+                    f"{canonical_config_arch(arch)} no longer shows it."
+                )
+        # A saved selection whose ids the views all dropped selects no rows, so
+        # analyze shows only the panels every workload shows.
+        user_metric_filter = [] if saved_blocks and not shown_blocks else None
+        profile_panel_filter = convert_filter_blocks_to_panel_ids(shown_blocks, arch)
+        arch_configs.saved_panel_ids = profile_panel_filter
 
     arch_configs.panel_configs = expand_placeholder_ranges(
         arch_configs.panel_configs, sys_info

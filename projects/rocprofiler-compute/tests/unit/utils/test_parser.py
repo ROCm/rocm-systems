@@ -7,7 +7,7 @@ utils_common.expand_placeholder_ranges."""
 
 from collections import OrderedDict
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, List
 
 import common
 import pandas as pd
@@ -15,6 +15,7 @@ import pytest
 
 from pc_sampling.pc_sampling_analysis import load_pc_sample_records
 from utils import schema
+from utils.analysis_views import arch_panel_configs
 from utils.parser import (
     apply_filters,
     apply_kernel_filter,
@@ -24,7 +25,9 @@ from utils.parser import (
 )
 from utils.specs import MachineSpecsCDNA
 from utils.utils_common import (
+    ViewRowIndex,
     convert_filter_blocks_to_panel_ids,
+    convert_metric_id_to_panel_info,
     expand_placeholder_ranges,
 )
 
@@ -68,6 +71,11 @@ def _make_arch_config(panels: list[tuple[int, dict[str, Any]]]) -> schema.ArchCo
     ac = schema.ArchConfig()
     ac.panel_configs = OrderedDict(panels)
     return ac
+
+
+def _tables_of_rows(row_ids: List[str]) -> List[int]:
+    """Return the table config ids of numeric row ids, e.g. [202] for ["2.2.7"]."""
+    return sorted({convert_metric_id_to_panel_info(row_id)[1] for row_id in row_ids})
 
 
 def _sys_info() -> dict[str, Any]:
@@ -196,6 +204,31 @@ class TestBuildDfs:
         # System panel always present; block 1100 in filter; block 200 dropped.
         assert set(ac.dfs.keys()) == {1, 101, 1101}
 
+    @pytest.mark.parametrize(
+        ("filter_blocks", "table_ids"),
+        [
+            (["11", "compute.dropped_metric"], {1, 101, 1101}),
+            (["compute.dropped_metric"], {1, 101}),
+        ],
+    )
+    def test_saved_metric_id_the_views_dropped_is_skipped(
+        self, caplog, filter_blocks, table_ids
+    ):
+        """A workload saved with a metric id that gfx942's views no longer show still
+        analyzes its other saved blocks, with a warning naming the id; with nothing
+        left, only the panels every workload shows."""
+        ac = _two_block_config()
+        build_dfs(
+            ac,
+            filter_metrics=None,
+            sys_info=_sys_info(),
+            profiling_config={"filter_blocks": filter_blocks},
+            arch="gfx942",
+        )
+
+        assert set(ac.dfs.keys()) == table_ids
+        assert "'compute.dropped_metric'" in caplog.text
+
     def test_system_panels_and_data_source_zero_always_present(self):
         ac = _two_block_config()
         build_dfs(
@@ -235,6 +268,29 @@ class TestBuildDfs:
         assert list(df.columns) == ["Metric", "Avg"]
         # Only the matching metric remains
         assert list(df["Metric"]) == ["M1"]
+
+    def test_metric_id_filter_keeps_every_row_that_shows_it(self, monkeypatch):
+        """On the shipped gfx942 views, -b compute.salu_util keeps each row that shows
+        it, as typing those row ids does; only the row ids warn."""
+        warning = common.patch_console(monkeypatch, "utils.utils_common", "warning")
+        rows = ViewRowIndex.for_arch("gfx942").rows_of("compute.salu_util")
+        tables = _tables_of_rows(rows)
+        by_id, by_rows = schema.ArchConfig(), schema.ArchConfig()
+        for ac, tokens in ((by_id, ["compute.salu_util"]), (by_rows, rows)):
+            ac.panel_configs = arch_panel_configs("gfx942")
+            build_dfs(
+                ac,
+                filter_metrics=tokens,
+                sys_info=_sys_info(),
+                profiling_config={},
+                arch="gfx942",
+            )
+        assert len(rows) > 1 and set(tables) <= set(by_id.dfs)
+        assert [len(by_id.dfs[table]) for table in tables] == [1] * len(tables)
+        assert {table: df.to_dict() for table, df in by_id.dfs.items()} == {
+            table: df.to_dict() for table, df in by_rows.dfs.items()
+        }
+        assert warning["warning"].call_count == len(rows)
 
     def test_whole_block_filter_keeps_every_metric_in_block(self):
         ac = _two_block_config()
