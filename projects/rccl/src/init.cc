@@ -354,7 +354,7 @@ static void initOnceFunc() {
   initEnv();
   // [RCCL] setCpuStackSize() is RCCL's wrapper around upstream's ncclOsInitialize().
   NCCLCHECKGOTO(setCpuStackSize(), initResult, exit);
-  // bootstrapRoot() raises this only in the process that hosts the root thread. Best effort.
+  // [RCCL] bootstrapRoot() raises this only in the process that hosts the root thread. Best effort.
   (void)ncclOsSetFilesLimit();
   NCCLCHECKGOTO(initGdrCopy(), initResult, exit);
   // Always initialize bootstrap network
