@@ -3596,7 +3596,8 @@ hipError_t Graph::RunOneNode(Node node) {
     // Create the execution commands on the assigned stream
     auto status = node->CreateCommand(node->GetQueue());
     if (status != hipSuccess) {
-      LogPrintfError("Command creation for node id(%d) failed!", current_id_ + 1);
+      LogPrintfError("Command creation for node id(%d) type(%d) failed!", current_id_ + 1,
+                     static_cast<int>(node->GetType()));
       releaseWaitOrderCommands();
       return status;
     }

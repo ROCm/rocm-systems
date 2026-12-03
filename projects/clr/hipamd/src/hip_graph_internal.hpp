@@ -2374,8 +2374,19 @@ class GraphMemcpyNode : public GraphNode {
       return hipSuccess;
     }
     commands_.reserve(1);
-    amd::Command* command;
+    amd::Command* command = nullptr;
+    // Serialize with VirtualMemAllocNode::submit() so getMemoryObjectPairs sees the mapped
+    // sub-object after RemoveMemObj→AddMemObj completes. Matches GraphMemcpyNode1D behavior.
+    if (!AMD_DIRECT_DISPATCH) {
+      WorkerThreadLock_.lock();
+    }
     status = ihipMemcpy3DCommand(command, &copyParams_, stream);
+    if (!AMD_DIRECT_DISPATCH) {
+      WorkerThreadLock_.unlock();
+    }
+    if (status != hipSuccess || command == nullptr) {
+      return (status != hipSuccess) ? status : hipErrorOutOfMemory;
+    }
     commands_.emplace_back(command);
 
     return status;
@@ -2634,6 +2645,23 @@ class GraphMemcpyNode1D : public GraphMemcpyNode {
     size_t dOffset, sOffset;
     amd::Memory* dstMemory = getMemoryObjectForCurrentDevice(dst_, dOffset);
     amd::Memory* srcMemory = getMemoryObjectForCurrentDevice(src_, sOffset);
+    // If a pointer is a graph-managed VA allocation, it may be transiently absent from MemObjMap
+    // while VirtualMemAllocNode::submit() removes the old entry before adding the mapped sub-object.
+    // VirtualMemObjMap_ is stable for the allocation's lifetime, so use it as a fallback.
+    if (srcMemory == nullptr) {
+      srcMemory = amd::MemObjMap::FindVirtualMemObj(src_);
+      if (srcMemory != nullptr) {
+        sOffset = reinterpret_cast<uintptr_t>(src_) -
+                  reinterpret_cast<uintptr_t>(srcMemory->getSvmPtr());
+      }
+    }
+    if (dstMemory == nullptr) {
+      dstMemory = amd::MemObjMap::FindVirtualMemObj(dst_);
+      if (dstMemory != nullptr) {
+        dOffset = reinterpret_cast<uintptr_t>(dst_) -
+                  reinterpret_cast<uintptr_t>(dstMemory->getSvmPtr());
+      }
+    }
 
     if (dstMemory != nullptr && srcMemory != nullptr) {
       status = ihipMemcpyCommand(command, dstMemory, srcMemory, count_, kind_, *stream, dOffset,
@@ -3260,6 +3288,16 @@ class GraphMemsetNode : public GraphNode {
       size_t offset = 0;
       amd::Memory* memObj = getMemoryObjectForCurrentDevice(memsetParams_.dst, offset);
       if (memObj == nullptr) {
+        // VA ptr may be transiently absent from MemObjMap due to async
+        // VirtualMemAllocNode::submit() removing the old entry before adding the mapped sub-object.
+        // VirtualMemObjMap_ is stable for the graph allocation's lifetime, so use it as fallback.
+        memObj = amd::MemObjMap::FindVirtualMemObj(memsetParams_.dst);
+        if (memObj != nullptr) {
+          offset = reinterpret_cast<uintptr_t>(memsetParams_.dst) -
+                   reinterpret_cast<uintptr_t>(memObj->getSvmPtr());
+        }
+      }
+      if (memObj == nullptr) {
         return hipErrorInvalidValue;
       }
       status = ihipMemsetCommand(commands_, memObj, memsetParams_.value, memsetParams_.elementSize,
@@ -3267,6 +3305,13 @@ class GraphMemsetNode : public GraphNode {
     } else {
       size_t offset = 0;
       amd::Memory* memObj = getMemoryObjectForCurrentDevice(memsetParams_.dst, offset);
+      if (memObj == nullptr) {
+        memObj = amd::MemObjMap::FindVirtualMemObj(memsetParams_.dst);
+        if (memObj != nullptr) {
+          offset = reinterpret_cast<uintptr_t>(memsetParams_.dst) -
+                   reinterpret_cast<uintptr_t>(memObj->getSvmPtr());
+        }
+      }
       if (memObj == nullptr) {
         return hipErrorInvalidValue;
       }
