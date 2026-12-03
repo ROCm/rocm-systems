@@ -278,7 +278,7 @@ def generate_bucket_metrics(
 
     collectables = Collectables.of_arch(arch)
     config_arch = canonical_config_arch(arch)
-    for metric in iter_panel_config_metrics(arch_panel_configs(arch), set()):
+    for metric in iter_panel_config_metrics(arch_panel_configs(arch)):
         total_metrics += 1
         metric_sets = metric_counter_sets(
             [metric.expressions], collectables, plan_counters

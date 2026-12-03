@@ -703,7 +703,7 @@ def render_zero_sub_bucket_lines(summary: Dict[str, int]) -> str:
 
 def count_view_metric_entries(config_arch: str) -> Tuple[int, int]:
     """Return (metric table entries, unique metric names) of the arch's views."""
-    metrics = list(iter_panel_config_metrics(arch_panel_configs(config_arch), set()))
+    metrics = list(iter_panel_config_metrics(arch_panel_configs(config_arch)))
     return len(metrics), len({metric.metric_name for metric in metrics})
 
 
