@@ -810,10 +810,15 @@ For attachment profiling of running processes:
             "'kernel' collects all counter groups within a single application run via in-process "
             "kernel replay: each dispatch is replayed once per counter group, with device-memory "
             "snapshot/restore between passes, instead of re-running the whole application per "
-            "group. Requires --pmc and --kernel-replay-beta-enabled. "
+            "group. "
+            "'range' does the same for each marked phase: an outermost roctx range, or a pair of "
+            "rocprofiler_range_replay_begin and rocprofiler_range_replay_end calls. "
+            "'range-host' re-runs the application's own code between those calls and requires "
+            "ROCPROFILER_RANGE_REPLAY_HOST_BEGIN. "
+            "kernel, range, and range-host require --pmc and --kernel-replay-beta-enabled. "
             "'application' (default) re-runs the whole application once per counter group."
         ),
-        choices=("kernel", "application"),
+        choices=("kernel", "range", "range-host", "application"),
         default=None,
     )
 
@@ -821,10 +826,11 @@ For attachment profiling of running processes:
         kernel_replay_options,
         "--kernel-replay-beta-enabled",
         help=(
-            "Acknowledge that kernel replay (--replay-mode kernel) is a beta feature and its "
-            "behaviour may change in a future release. Required when --replay-mode kernel is "
-            "specified. This does not select kernel replay on its own: pass --replay-mode kernel "
-            "as well, otherwise the acknowledgement is rejected rather than silently ignored."
+            "Acknowledge that in-process replay (--replay-mode kernel, range, or range-host) is a "
+            "beta feature and its behaviour may change in a future release. Required when one of "
+            "those modes is specified. This does not select a replay mode on its own: pass "
+            "--replay-mode kernel, range, or range-host as well, otherwise the acknowledgement is "
+            "rejected rather than silently ignored."
         ),
     )
 
@@ -1493,6 +1499,11 @@ def has_set_attr(obj, key):
         return False
 
 
+def in_process_replay_mode(mode):
+    """True when one run collects every counter group, instead of relaunching the application."""
+    return mode in ("kernel", "range", "range-host")
+
+
 def services_conflicting_with_kernel_replay(args, environ=None):
     """Services that kernel replay cannot collect correctly in the same run.
 
@@ -1532,26 +1543,26 @@ def validate_kernel_replay_configuration(args):
     if pmc and pmc_groups:
         fatal_error("Cannot specify both --pmc and (input file) pmc_groups")
 
-    kernel_replay_mode = getattr(args, "replay_mode", None) == "kernel"
+    replay_mode = getattr(args, "replay_mode", None)
     beta_acknowledged = getattr(args, "kernel_replay_beta_enabled", None)
 
-    if kernel_replay_mode:
+    if in_process_replay_mode(replay_mode):
         if not beta_acknowledged:
             fatal_error(
-                "--replay-mode kernel requires acknowledgement that kernel replay is a beta "
-                "feature via --kernel-replay-beta-enabled"
+                f"--replay-mode {replay_mode} requires acknowledgement that in-process replay "
+                "is a beta feature via --kernel-replay-beta-enabled"
             )
         if not pmc and not pmc_groups:
             fatal_error(
-                "--replay-mode kernel requires counter collection "
+                f"--replay-mode {replay_mode} requires counter collection "
                 "(--pmc or pmc_groups)"
             )
         replay_conflicts = services_conflicting_with_kernel_replay(args)
         if replay_conflicts:
             fatal_error(
-                "--replay-mode kernel cannot be combined with "
+                f"--replay-mode {replay_mode} cannot be combined with "
                 + " or ".join(replay_conflicts)
-                + ". Kernel replay only varies counter groups from one pass to the next; "
+                + ". In-process replay only varies counter groups from one pass to the next; "
                 "every other service stays on for all of the passes and would report each "
                 "kernel once per pass. Collect them in a separate run."
             )
@@ -2335,13 +2346,18 @@ def run(app_args, args, **kwargs):
                 warning("Extra counter file '{}' was empty.", args.extra_counters)
             update_env("ROCPROF_EXTRA_COUNTERS_CONTENTS", e_file_contents, overwrite=True)
 
-    kernel_replay_mode = getattr(args, "replay_mode", None) == "kernel"
+    replay_mode = getattr(args, "replay_mode", None)
 
-    if kernel_replay_mode:
-        # Route counter collection through the in-process kernel-replay service. The SDK derives
-        # the pass count from the number of counter groups via the tool's pass-count callback, so
-        # there is nothing else to communicate.
-        update_env("ROCPROF_KERNEL_REPLAY", True, overwrite_if_true=True)
+    if in_process_replay_mode(replay_mode):
+        # Route counter collection through the in-process replay service the mode names. The SDK
+        # derives the pass count from the number of counter groups via the tool's pass-count
+        # callback, so there is nothing else to communicate.
+        if replay_mode == "kernel":
+            update_env("ROCPROF_KERNEL_REPLAY", True, overwrite_if_true=True)
+        else:
+            update_env("ROCPROF_RANGE_REPLAY", True, overwrite_if_true=True)
+            if replay_mode == "range-host":
+                update_env("ROCPROF_RANGE_REPLAY_HOST", True, overwrite_if_true=True)
 
     if args.pmc:
         update_env("ROCPROF_COUNTER_COLLECTION", True, overwrite=True)
@@ -2751,7 +2767,7 @@ def main(argv=None):
     cli_has_pmc = hasattr(cmd_args, "pmc") and cmd_args.pmc is not None
     input_has_pmc = len(inp_args) > 0 and has_set_attr(inp_args[0], "pmc")
 
-    replay_enabled = getattr(cmd_args, "replay_mode", None) == "kernel"
+    replay_enabled = in_process_replay_mode(getattr(cmd_args, "replay_mode", None))
 
     # Kernel replay replays each dispatch once per counter group within one application run, so
     # the groups given on the command line are passes of a single run rather than the per-group
@@ -2772,7 +2788,7 @@ def main(argv=None):
         if (
             cli_pmc is not None
             and len(cli_pmc) > 1
-            and getattr(cmd_args, "replay_mode", None) != "kernel"
+            and not in_process_replay_mode(getattr(cmd_args, "replay_mode", None))
         ):
             return "multiple --pmc flags"
         if len(input_pmc_jobs) > 1:
