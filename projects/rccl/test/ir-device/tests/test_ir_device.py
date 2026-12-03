@@ -60,7 +60,8 @@ def test_coop_sync(run_gtest, summarize_gtest):
 @pytest.mark.ir_device
 @pytest.mark.lsa_barrier
 def test_lsa_barrier_session(run_gtest, summarize_gtest):
-    """[B7] ncclLsaBarrierSession structural check (+ runtime cases skipped)."""
+    """[B7] ncclLsaBarrierSession structural check, Init/Sync/Destroy on a
+    one-rank stand-in communicator (+ multi-rank runtime cases skipped)."""
     proc, log = run_gtest("IRDeviceTest.B7*", "ir_lsa_barrier.log")
     summarize_gtest(proc, log, "ncclLsaBarrierSession")
 
@@ -94,6 +95,45 @@ def test_composite_barrier_session(run_gtest, summarize_gtest):
     """[C2] composite ncclBarrierSession structural check (+ runtime skipped)."""
     proc, log = run_gtest("IRDeviceTest.C2*", "ir_composite_barrier.log")
     summarize_gtest(proc, log, "ncclBarrierSession")
+
+
+@pytest.mark.ir_device
+@pytest.mark.lsa_barrier
+@pytest.mark.gin_barrier
+@pytest.mark.composite_barrier
+def test_barrier_session_exports(ir_bitcode, paths):
+    """[B7/C] librccl_device.bc exports every barrier-session thunk the wrapper declares.
+
+    A thunk reaches consumers only through NCCL_IR_EXPORT: without it the
+    bitcode build internalizes the definition, and the consumer-side
+    declaration has C++ linkage. The names are read from
+    nccl_device_wrapper.h, so an entry point a sync adds is covered too. They
+    are checked against the non-internal definitions llvm-dis finds in the
+    Makefile-built bitcode and against the public-API list
+    bindings/ir/CMakeLists.txt builds for -DNCCL_EMIT_LLVM_IR=ON.
+    """
+    ir_dir = os.path.join(paths.RCCL_DIR, "bindings", "ir")
+    with open(os.path.join(ir_dir, "nccl_device_wrapper.h")) as fh:
+        header = re.sub(r"/\*.*?\*/|//[^\n]*", "", fh.read(), flags=re.S)
+    declared = set(re.findall(
+        r"\b(nccl\w*BarrierSession(?:Init|Arrive|Wait|Sync|Destroy)\w*)\s*\(", header))
+    assert {"ncclLsaBarrierSessionInit", "ncclBarrierSessionSync"} <= declared, (
+        f"could not read the barrier-session declarations: {sorted(declared)}")
+
+    ir = subprocess.run([os.path.join(paths.LLVM_BIN, "llvm-dis"), ir_bitcode, "-o", "-"],
+                        stdout=subprocess.PIPE, universal_newlines=True, check=True).stdout
+    exported = set(re.findall(r"^define (?!internal |private )[^@\n]*@(\w+)\(", ir, re.M))
+
+    with open(os.path.join(ir_dir, "CMakeLists.txt")) as fh:
+        public_api = re.search(r"^set\(RCCL_DEVICE_BC_PUBLIC_API\b(.*?)\)", fh.read(), re.M | re.S)
+    assert public_api, "could not read set(RCCL_DEVICE_BC_PUBLIC_API ...) in bindings/ir/CMakeLists.txt"
+    listed = set(re.sub(r"#[^\n]*", "", public_api.group(1)).split())
+
+    problems = [f"{where}: missing {', '.join(sorted(declared - have))}"
+                for where, have in ((f"exported from {ir_bitcode}", exported),
+                                    ("bindings/ir/CMakeLists.txt public API", listed))
+                if declared - have]
+    assert not problems, "barrier-session thunks: " + "; ".join(problems)
 
 
 @pytest.mark.ir_device
