@@ -1813,6 +1813,7 @@ bool KernelBlitManager::copyImageToBufferKernel(
 
   // Execute the blit
   address parameters = captureArguments(kernels_[blitType]);
+  AddSystemScopeForHostDestination(dstMemory);
   result = gpu().submitKernelInternal(ndrange, *kernels_[blitType], parameters, nullptr);
   releaseArguments(parameters);
 
@@ -2262,6 +2263,7 @@ bool KernelBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory
 
   // Execute the blit
   address parameters = captureArguments(kernels_[blitType]);
+  AddSystemScopeForHostDestination(dstMemory);
   result = gpu().submitKernelInternal(ndrange, *kernels_[blitType], parameters, nullptr);
   releaseArguments(parameters);
 
@@ -2798,6 +2800,7 @@ bool KernelBlitManager::fillBuffer1D(device::Memory& memory, const void* pattern
   size_t globalWorkOffset[3] = {0, 0, 0};
   amd::NDRangeContainer ndrange(1, globalWorkOffset, &globalWorkSize, &localWorkSize);
   address parameters = captureArguments(kernels_[kFillType]);
+  AddSystemScopeForHostDestination(memory);
   result = gpu().submitKernelInternal(ndrange, *kernels_[kFillType], parameters, nullptr);
   releaseArguments(parameters);
   synchronize();
@@ -2889,6 +2892,7 @@ bool KernelBlitManager::fillBuffer2D(device::Memory& memory, const void* pattern
 
     // Execute the blit
     address parameters = captureArguments(kernels_[fillType]);
+    AddSystemScopeForHostDestination(memory);
     result = gpu().submitKernelInternal(ndrange, *kernels_[fillType], parameters, nullptr);
     releaseArguments(parameters);
   }
@@ -2923,6 +2927,7 @@ bool KernelBlitManager::fillBufferRect(device::Memory& memory, const void* patte
 
   amd::NDRangeContainer ndrange(3, globalWorkOffset, globalWorkSize, localWorkSize);
   address parameters = captureArguments(kernels_[kFillType]);
+  AddSystemScopeForHostDestination(memory);
   const bool result =
       gpu().submitKernelInternal(ndrange, *kernels_[kFillType], parameters, nullptr);
   releaseArguments(parameters);
@@ -3080,8 +3085,7 @@ bool KernelBlitManager::ShaderCopyBufferBatch(
         destination_device_memory->virtualAddress() + copy_operation.dstOffset);
     const bool source_svm_atomics =
         (source_device_memory->owner()->getMemFlags() & CL_MEM_SVM_ATOMICS) != 0;
-    // A copy into host memory also needs system scope, so that its data has left L2 when the copy
-    // completes, as in KernelBlitManager::copyBuffer.
+    // A copy into host memory also needs system scope, see AddSystemScopeForHostDestination().
     const bool needs_system_scope =
         (!source_svm_atomics && source_device_memory->isHostMemDirectAccess()) ||
         destination_device_memory->isHostMemDirectAccess();
@@ -3620,18 +3624,15 @@ bool KernelBlitManager::copyBuffer(device::Memory& srcMemory, device::Memory& ds
       // Check CL_MEM_SVM_ATOMICS flag to see if we used system_coarse_segment_
       auto memFlags = srcMemory.owner()->getMemFlags();
       bool srcSvmAtomics = (memFlags & CL_MEM_SVM_ATOMICS) != 0;
-      if ((!srcSvmAtomics && srcMemory.isHostMemDirectAccess()) || (!copyMetadata.isAsync_) ||
-          dstMemory.isHostMemDirectAccess()) {
+      if ((!srcSvmAtomics && srcMemory.isHostMemDirectAccess()) || (!copyMetadata.isAsync_)) {
         // Flush caches for coherency as the MTYPE of the src buffer is
         // non-coherent(ie read it again from memory).
         // For device to device copy(intra device), we dont need a flush.
         // If the source is host memory and the copy is blocking(aka memory need
         // to be coherent), then add system scope.
-        // If the destination is host memory, the copied data must have left L2 when the copy
-        // completes: later work on the stream (a kernel, or hipStreamWriteValue storing to mapped
-        // memory) can signal the host before any synchronization packet runs.
         gpu().addSystemScope();
       }
+      AddSystemScopeForHostDestination(dstMemory);
       const uint64_t localAgent = dev().getBackendDevice().handle;
       const bool localCopy = !srcMemory.isHostMemDirectAccess() &&
                              !dstMemory.isHostMemDirectAccess() &&
