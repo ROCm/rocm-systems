@@ -56,8 +56,9 @@ void ReportUnableToVerify(const UpstreamSource& source, const std::string& what,
 std::string UpstreamRefreshSteps(const UpstreamSource& source, const std::string& what_to_copy,
                                  const std::string& follow_up);
 
-// Reading C headers. Comments are dropped, and line breaks and runs of whitespace are collapsed to
-// one space, so reformatting does not read as a change.
+// Reading C headers. Comments are dropped, and line breaks and runs of whitespace outside string
+// literals are collapsed to one space, so reformatting does not read as a change. Spaces inside a
+// "..." literal are kept, as they are part of what a format string prints.
 
 // An enum as {entry name -> value}, e.g. {"KFD_SMI_EVENT_VMFAULT", 1}.
 using EnumValues = std::map<std::string, long>;
