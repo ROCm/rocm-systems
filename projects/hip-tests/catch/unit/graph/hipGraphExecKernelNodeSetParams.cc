@@ -21,6 +21,8 @@ Functional -
 3) Disable the head of a cross-stream batch so its fallback dependency barrier occupies
    the first filtered slot, update a later enabled kernel in that batch, and check the
    new params and the dependency wait.
+4) Instantiate a graph whose only kernel takes no arguments, update the node to a kernel
+   that takes arguments, and check the new kernel ran with them.
 */
 
 #include <hip_test_common.hh>
@@ -33,6 +35,8 @@ Functional -
 #include <thread>
 
 __global__ void ExecKernelNodeSetParamsStore(int* output, int value) { output[0] = value; }
+
+__global__ void ExecKernelNodeSetParamsNoArgs() {}
 
 __global__ void ExecKernelNodeSetParamsDelayStore(int* output, int value, unsigned long long ticks) {
 #if HT_AMD
@@ -407,6 +411,65 @@ HIP_TEST_CASE(Unit_hipGraphExecKernelNodeSetParams_DisabledBatchHead) {
   HIP_CHECK(hipGraphNodeSetEnabled(exec, head, 1));
   HIP_CHECK(hipGraphNodeSetEnabled(exec, middle, 1));
   check(kProducer, kLastUpdated, kHead, kMiddle);
+
+  HIP_CHECK(hipGraphExecDestroy(exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+}
+
+/**
+ * Functional Test: a graph whose only kernel takes no arguments needs no kernel argument
+ * memory at instantiate. Updating that node to a kernel that takes arguments has to provide
+ * the memory before the new arguments are captured.
+ */
+HIP_TEST_CASE(Unit_hipGraphExecKernelNodeSetParams_NoArgsToArgs) {
+  constexpr int kValue = 7;
+  LinearAllocGuard<int> output(LinearAllocs::hipMalloc, sizeof(int));
+  HIP_CHECK(hipMemset(output.ptr(), 0, sizeof(int)));
+  int* output_ptr = output.ptr();
+  int value = kValue;
+  void* args[] = {&output_ptr, &value};
+
+  hipKernelNodeParams no_args{};
+  no_args.func = reinterpret_cast<void*>(ExecKernelNodeSetParamsNoArgs);
+  no_args.gridDim = dim3(1);
+  no_args.blockDim = dim3(1);
+  hipKernelNodeParams store = no_args;
+  store.func = reinterpret_cast<void*>(ExecKernelNodeSetParamsStore);
+  store.kernelParams = args;
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+  hipGraphNode_t node = nullptr;
+  HIP_CHECK(hipGraphAddKernelNode(&node, graph, nullptr, 0, &no_args));
+
+  hipGraphExec_t exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+  StreamGuard stream_guard(Streams::created);
+  const hipStream_t stream = stream_guard.stream();
+  HIP_CHECK(hipGraphLaunch(exec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  SECTION("hipGraphExecKernelNodeSetParams") {
+    HIP_CHECK(hipGraphExecKernelNodeSetParams(exec, node, &store));
+  }
+
+  SECTION("hipGraphExecUpdate") {
+    hipGraph_t updated = nullptr;
+    HIP_CHECK(hipGraphCreate(&updated, 0));
+    hipGraphNode_t updated_node = nullptr;
+    HIP_CHECK(hipGraphAddKernelNode(&updated_node, updated, nullptr, 0, &store));
+    hipGraphNode_t error_node = nullptr;
+    hipGraphExecUpdateResult result = hipGraphExecUpdateError;
+    HIP_CHECK(hipGraphExecUpdate(exec, updated, &error_node, &result));
+    REQUIRE(result == hipGraphExecUpdateSuccess);
+    HIP_CHECK(hipGraphDestroy(updated));
+  }
+
+  HIP_CHECK(hipGraphLaunch(exec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+  int actual = 0;
+  HIP_CHECK(hipMemcpy(&actual, output.ptr(), sizeof(actual), hipMemcpyDeviceToHost));
+  REQUIRE(actual == kValue);
 
   HIP_CHECK(hipGraphExecDestroy(exec));
   HIP_CHECK(hipGraphDestroy(graph));
