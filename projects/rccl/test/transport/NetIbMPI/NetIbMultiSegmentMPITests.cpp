@@ -654,9 +654,12 @@ TEST_F(NetIbMultiSegmentMPITest, MultiRecvFlushTouchesEveryHandle) {
     MultiSegmentVmmBuffer* buf1 = AllocSym(kNumSegments);
     if (MissingPrereq(buf1 == nullptr)) GTEST_SKIP() << "second multi-segment VMM allocation unavailable";
     void* mh1 = nullptr;
-    ASSERT_EQ(RegisterMultiSegmentMr(net_, comm, *buf1, &mh1), ncclSuccess);
-    ASSERT_NE(mh1, nullptr);
+    EXPECT_EQ(RegisterMultiSegmentMr(net_, comm, *buf1, &mh1), ncclSuccess);
     NetMHandleGuard mhGuard1(mh1, NetMHandleDeleter(net_, comm));
+    if (!MPIHelpers::allRanksTrue(mh1 != nullptr)) {
+        if (mh1 != nullptr) ADD_FAILURE() << "second multi-segment registration failed on a peer rank";
+        return;
+    }
 
     const size_t chunk = 64 * 1024;
     void* bufs[2] = {
@@ -670,19 +673,23 @@ TEST_F(NetIbMultiSegmentMPITest, MultiRecvFlushTouchesEveryHandle) {
 
     if (rank == 0) {
         void* req = nullptr;
-        ASSERT_EQ(PostRecv(pair.recvComm, 2, bufs, recvSizes, tags, handles, &req), ncclSuccess);
-        int completedSizes[2] = {};
-        EXPECT_EQ(WaitForCompletion(req, completedSizes, kLargeTransferTimeoutMs), ncclSuccess);
+        // A failed post still reaches the barrier below, so the peer is not left waiting there.
+        const ncclResult_t posted = PostRecv(pair.recvComm, 2, bufs, recvSizes, tags, handles, &req);
+        EXPECT_EQ(posted, ncclSuccess);
+        if (posted == ncclSuccess) {
+            int completedSizes[2] = {};
+            EXPECT_EQ(WaitForCompletion(req, completedSizes, kLargeTransferTimeoutMs), ncclSuccess);
 
-        int flushSizes[2] = {static_cast<int>(chunk), static_cast<int>(chunk)};
-        void* flushReq = nullptr;
-        EXPECT_EQ(FlushRecv(pair.recvComm, 2, bufs, flushSizes, handles, &flushReq), ncclSuccess);
-        if (flushReq != nullptr) {
-            int flushSize = 0;
-            EXPECT_EQ(WaitForCompletion(flushReq, &flushSize, kDefaultTimeoutMs), ncclSuccess);
+            int flushSizes[2] = {static_cast<int>(chunk), static_cast<int>(chunk)};
+            void* flushReq = nullptr;
+            EXPECT_EQ(FlushRecv(pair.recvComm, 2, bufs, flushSizes, handles, &flushReq), ncclSuccess);
+            if (flushReq != nullptr) {
+                int flushSize = 0;
+                EXPECT_EQ(WaitForCompletion(flushReq, &flushSize, kDefaultTimeoutMs), ncclSuccess);
+            }
+            EXPECT_TRUE(VerifyDevice(bufs[0], chunk, 0x62));
+            EXPECT_TRUE(VerifyDevice(bufs[1], chunk, 0x63));
         }
-        EXPECT_TRUE(VerifyDevice(bufs[0], chunk, 0x62));
-        EXPECT_TRUE(VerifyDevice(bufs[1], chunk, 0x63));
     } else {
         void* reqs[2] = {};
         FillDevice(bufs[0], chunk, 0x62);
@@ -710,9 +717,12 @@ TEST_F(NetIbMultiSegmentMPITest, MultiRecvMixesSingleAndMultiSegmentHandles) {
     MultiSegmentVmmBuffer* single = AllocSym(1);
     if (MissingPrereq(single == nullptr)) GTEST_SKIP() << "single-segment VMM allocation unavailable";
     void* mhSingle = nullptr;
-    ASSERT_EQ(RegisterMultiSegmentMr(net_, comm, *single, &mhSingle), ncclSuccess);
-    ASSERT_NE(mhSingle, nullptr);
+    EXPECT_EQ(RegisterMultiSegmentMr(net_, comm, *single, &mhSingle), ncclSuccess);
     NetMHandleGuard mhGuardSingle(mhSingle, NetMHandleDeleter(net_, comm));
+    if (!MPIHelpers::allRanksTrue(mhSingle != nullptr)) {
+        if (mhSingle != nullptr) ADD_FAILURE() << "single-segment registration failed on a peer rank";
+        return;
+    }
 
     const size_t chunk = 64 * 1024;
     void* singleBuf = static_cast<uint8_t*>(single->ptr) + chunk;
@@ -730,21 +740,25 @@ TEST_F(NetIbMultiSegmentMPITest, MultiRecvMixesSingleAndMultiSegmentHandles) {
 
         if (rank == 0) {
             void* req = nullptr;
-            ASSERT_EQ(PostRecv(pair.recvComm, 2, bufs, sizes, tags, handles, &req), ncclSuccess);
-            int completedSizes[2] = {};
-            EXPECT_EQ(WaitForCompletion(req, completedSizes, kLargeTransferTimeoutMs), ncclSuccess);
+            const ncclResult_t posted = PostRecv(pair.recvComm, 2, bufs, sizes, tags, handles, &req);
+            EXPECT_EQ(posted, ncclSuccess) << "order " << order;
+            if (posted == ncclSuccess) {
+                int completedSizes[2] = {};
+                EXPECT_EQ(WaitForCompletion(req, completedSizes, kLargeTransferTimeoutMs), ncclSuccess);
 
-            int flushSizes[2] = {static_cast<int>(chunk), static_cast<int>(chunk)};
-            void* flushReq = nullptr;
-            EXPECT_EQ(FlushRecv(pair.recvComm, 2, bufs, flushSizes, handles, &flushReq), ncclSuccess);
-            if (directGdrFlushEnabled())
-                EXPECT_NE(flushReq, nullptr) << "GDR flush is enabled; iflush must return a request";
-            if (flushReq != nullptr) {
-                int flushSize = 0;
-                EXPECT_EQ(WaitForCompletion(flushReq, &flushSize, kDefaultTimeoutMs), ncclSuccess) << "order " << order;
+                int flushSizes[2] = {static_cast<int>(chunk), static_cast<int>(chunk)};
+                void* flushReq = nullptr;
+                EXPECT_EQ(FlushRecv(pair.recvComm, 2, bufs, flushSizes, handles, &flushReq), ncclSuccess);
+                if (directGdrFlushEnabled())
+                    EXPECT_NE(flushReq, nullptr) << "GDR flush is enabled; iflush must return a request";
+                if (flushReq != nullptr) {
+                    int flushSize = 0;
+                    EXPECT_EQ(WaitForCompletion(flushReq, &flushSize, kDefaultTimeoutMs), ncclSuccess)
+                        << "order " << order;
+                }
+                for (int i = 0; i < 2; i++)
+                    EXPECT_TRUE(VerifyDevice(bufs[i], chunk, seeds[i])) << "order " << order << " entry " << i;
             }
-            for (int i = 0; i < 2; i++)
-                EXPECT_TRUE(VerifyDevice(bufs[i], chunk, seeds[i])) << "order " << order << " entry " << i;
         } else {
             void* reqs[2] = {};
             for (int i = 0; i < 2; i++) FillDevice(bufs[i], chunk, seeds[i]);
@@ -775,9 +789,12 @@ TEST_F(NetIbMultiSegmentMPITest, HostAndDeviceSingleSegmentRegression) {
     {
         std::vector<uint8_t> host(size, 0);
         void* mh = nullptr;
-        ASSERT_EQ(RegisterMemory(comm, host.data(), size, NCCL_PTR_HOST, &mh), ncclSuccess);
-        ASSERT_NE(mh, nullptr);
+        EXPECT_EQ(RegisterMemory(comm, host.data(), size, NCCL_PTR_HOST, &mh), ncclSuccess);
         NetMHandleGuard g(mh, NetMHandleDeleter(net_, comm));
+        if (!MPIHelpers::allRanksTrue(mh != nullptr)) {
+            if (mh != nullptr) ADD_FAILURE() << "host registration failed on a peer rank";
+            return;
+        }
 
         const int tag = 700; void* req = nullptr;
         if (rank == 0) {
@@ -862,12 +879,14 @@ TEST_F(NetIbMultiSegmentMPITest, SendQueueFatChainOversubscribe) {
     void* sendReqs[kGroups * kRecvs] = {};
 
     if (rank == 0) {
+        // Stop at the first failed group but still reach the barrier; unmatched sends give up on their own.
         for (int g = 0; g < kGroups; g++) {
             for (int r = 0; r < kRecvs; r++) recvTags[r] = 9000 + g * kRecvs + r;
-            ASSERT_EQ(PostRecv(pair.recvComm, kRecvs, recvPtrs, recvSizes, recvTags, recvMhs,
-                               &recvReqs[g]),
-                      ncclSuccess);
-            ASSERT_NE(recvReqs[g], nullptr);
+            const ncclResult_t posted =
+                PostRecv(pair.recvComm, kRecvs, recvPtrs, recvSizes, recvTags, recvMhs, &recvReqs[g]);
+            EXPECT_EQ(posted, ncclSuccess) << "group " << g;
+            EXPECT_NE(recvReqs[g], nullptr) << "group " << g;
+            if (posted != ncclSuccess || recvReqs[g] == nullptr) break;
         }
     }
     MPI_Barrier(MPI_COMM_WORLD);
@@ -903,7 +922,7 @@ TEST_F(NetIbMultiSegmentMPITest, SendQueueFatChainOversubscribe) {
                 << "send " << i << " did not complete (SQ oversubscribe)";
         }
     } else {
-        for (int g = 0; g < kGroups; g++) {
+        for (int g = 0; g < kGroups && recvReqs[g] != nullptr; g++) {
             int completed[kRecvs] = {};
             EXPECT_EQ(WaitForCompletion(recvReqs[g], completed, kWaitMs), ncclSuccess)
                 << "recv group " << g << " did not complete (SQ oversubscribe)";
