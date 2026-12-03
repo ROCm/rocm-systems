@@ -349,7 +349,7 @@ TEST_F(NetIbMPITest, RegisterGpuMemory) {
     // regMr takes a GPU VA only with peermem; a DMA-BUF-only NIC (bng_re) is covered by the DMA-BUF tests.
     ncclNetProperties_t props;
     ASSERT_EQ(GetDeviceProperties(0, &props), ncclSuccess);
-    if (!(props.ptrSupport & NCCL_PTR_CUDA)) {
+    if (SkipAgreedAcrossRanks(!(props.ptrSupport & NCCL_PTR_CUDA))) {
         GTEST_SKIP() << "GDR via peermem not supported on this NIC, skipping GPU regMr test";
     }
 
@@ -693,7 +693,7 @@ TEST_F(NetIbMPITest, FlushAfterRecv) {
     ncclNetProperties_t props;
     ASSERT_EQ(GetDeviceProperties(0, &props), ncclSuccess);
 
-    if (!(props.ptrSupport & NCCL_PTR_CUDA)) {
+    if (SkipAgreedAcrossRanks(!(props.ptrSupport & NCCL_PTR_CUDA))) {
         GTEST_SKIP() << "GDR not supported, skipping flush test";
     }
 

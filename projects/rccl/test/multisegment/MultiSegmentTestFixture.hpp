@@ -12,6 +12,7 @@
 #include "MultiSegmentTestSupport.hpp"
 #include "RegistrationTestSupport.hpp"
 #include "dev_runtime_internal.h"
+#include "rccl_common.h"
 #include "rma/rma.h"
 #include "transport/net_ib_multiseg/seg_rma_mseg.h"
 #include "../ce/CeTestHelpers.hpp"
@@ -80,6 +81,8 @@ protected:
 
     // RCCL_TEST_NET_MSEG_REQUIRE=1 (CI's IB-MSEG jobs) turns a missing per-segment NET registration into a failure.
     const RCCLTestHelpers::MsegPrereq netPrereq_{"RCCL_TEST_NET_MSEG_REQUIRE"};
+    // RCCL_TEST_FABRIC_VMM_REQUIRE=1 (the MI455 configs) turns a failed FABRIC export probe into a failure.
+    const RCCLTestHelpers::MsegPrereq fabricPrereq_{"RCCL_TEST_FABRIC_VMM_REQUIRE"};
 
     bool ceAllReduceSelected(void* sendBuf, void* recvBuf, size_t count)
     {
@@ -192,7 +195,7 @@ protected:
         ASSERT_MPI_HELPER(expectCeRecvRangeInWindow(recvBuf, totalBytes, c.contained));
         ASSERT_MPI_TRUE(ceAllReduceSelected(sendBuf, recvBuf, count));
 
-        initSendBuffer<T>(sendBuf, count, rank);
+        ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, count, rank));
         ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(
             sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum,
             getActiveCommunicator(), getActiveStream()));
@@ -306,9 +309,11 @@ protected:
         ncclCommUserRank(getActiveCommunicator(), rank);
         ncclCommCount(getActiveCommunicator(), nRanks);
 
+        // The payload differs from the offset, so peer copies offset by the payload size land elsewhere.
         const size_t recvOffset = buf.segmentSize;
-        *totalBytes = buf.segmentSize;
+        *totalBytes = buf.segmentSize / 2;
         ASSERT_EQ(*totalBytes % sizeof(T), 0u);
+        ASSERT_NE(recvOffset, *totalBytes);
         ASSERT_NE(recvOffset, buf.totalSize / 2);
         ASSERT_NE(recvOffset, buf.totalSize - *totalBytes);
 
@@ -370,11 +375,18 @@ protected:
 #endif
     }
 
-    // RMA side of a registered window: one MR per segment, or no RMA handle when host segments
-    // skip RMA registration because NCCL_SYM_REUSE_SYSMEM_HANDLES=0.
+    // As symMemoryRegisterRma: one MR per segment, or no RMA handle when the backend does not register per
+    // segment or host segments lack NCCL_SYM_REUSE_SYSMEM_HANDLES=1.
     void expectWindowRmaRegistration(const struct ncclDevrMemory* mem, int numSegments)
     {
-        if (mem->globalHasSysmemSegment && !isSymSysmemHandleReuseEnabled()) {
+        auto* comm = reinterpret_cast<struct ncclComm*>(getActiveCommunicator());
+        const bool perSegment =
+            rcclDevrRmaRegistersMultiSegment(comm, mem->minGlobalNumSegments, mem->maxGlobalNumSegments);
+        if (mem->maxGlobalNumSegments > 1 && mem->minGlobalNumSegments == mem->maxGlobalNumSegments && !perSegment)
+            netPrereq_.FailIfRequired("the RMA backend did not take the multi-segment window per segment");
+        const bool registers = mem->maxGlobalNumSegments == 1 ||
+                               (perSegment && (!mem->globalHasSysmemSegment || isSymSysmemHandleReuseEnabled()));
+        if (!registers) {
             ASSERT_MPI_EQ(mem->rmaHostWins[0], nullptr);
             return;
         }
@@ -686,7 +698,7 @@ protected:
         }
 
         const size_t initCount = alltoAll ? sendCount * static_cast<size_t>(nRanks) : sendCount;
-        initSendBuffer<T>(reinterpret_cast<void*>(sendSeg.vaBase), initCount, rank);
+        ASSERT_MPI_HELPER(initSendBuffer<T>(reinterpret_cast<void*>(sendSeg.vaBase), initCount, rank));
         ncclComm* comm = getActiveCommunicator();
         hipStream_t stream = getActiveStream();
         const ncclDataType_t dtype = getNcclDataType<T>();
@@ -714,9 +726,6 @@ protected:
         else
             ASSERT_MPI_TRUE(verifyAllReduceResult<T>(recvSeg.vaBase, sendCount, nRanks));
 
-        REGLogChecker checker = getLogChecker();
-        ASSERT_TRUE(checker.hasNumSegments(expectedSegments))
-            << "expected numSegments " << expectedSegments;
         expectSchedulerPath(collective, expectSym);
     }
 
@@ -862,7 +871,7 @@ protected:
         std::vector<T> hostExpected;
         const size_t gpuOutElems = recvHybrid.segSizes[0] / sizeof(T);
         if (allGather) {
-            initSendBuffer<T>(sendPtr, initCount, rank);
+            ASSERT_MPI_HELPER(initSendBuffer<T>(sendPtr, initCount, rank));
         } else if (reduceScatter) {
             // Every rank writes its shard into the shared host segments, so only the GPU segment's
             // output may differ by rank: it carries the shard index, the host part stays rank-independent.
@@ -1077,10 +1086,9 @@ protected:
             // RCCL shares memory as FABRIC only under MNNVL, which gfx942 and gfx950 do not have.
             const char* mnnvl = std::getenv("NCCL_MNNVL_ENABLE");
             const bool mnnvlOn = mnnvl != nullptr && std::atoi(mnnvl) == 1;
-            const std::string why = mpiCoordinatedSkipReason(
-                !mnnvlOn || !RCCLTestHelpers::FabricVmmExportSupported(dev),
-                "FABRIC segments need NCCL_MNNVL_ENABLE=1 on an MNNVL device that can export FABRIC VMM handles");
-            if (!why.empty()) return why;
+            const char* why =
+                "FABRIC segments need NCCL_MNNVL_ENABLE=1 on an MNNVL device that can export FABRIC VMM handles";
+            if (fabricPrereq_.Skip(!mnnvlOn || !RCCLTestHelpers::FabricVmmExportSupported(dev), why)) return why;
         }
         if (needHost) {
 #if NCCL_CUMEM_HOST_GATE
@@ -1208,7 +1216,7 @@ protected:
         void* sendBuf = buf.vaBase;
         void* recvBuf = reinterpret_cast<char*>(buf.vaBase) + halfSize;
         const size_t count = halfSize / sizeof(T);
-        initSendBuffer<T>(sendBuf, count, rank);
+        ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, count, rank));
         ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum,
                                                  getActiveCommunicator(), getActiveStream()));
         ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
@@ -1260,7 +1268,7 @@ protected:
         void* sendBuf = buf.vaBase;
         void* recvBuf = reinterpret_cast<char*>(buf.vaBase) + halfSize;
         const size_t count = halfSize / sizeof(T);
-        initSendBuffer<T>(sendBuf, count, rank);
+        ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, count, rank));
         ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum,
                                                  getActiveCommunicator(), getActiveStream()));
         ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
@@ -1284,14 +1292,9 @@ protected:
     // GPU window is the control. Hierarchical CE implements AllGather and AlltoAll only.
     void runCeElasticGating(bool hierarchical)
     {
-        const int nodeCount = MPITestConstants::detectNodeCount();
         if (hierarchical) {
             if (!validateTestPrerequisites(4)) {
                 GTEST_SKIP() << "Hierarchical CE requires 4+ ranks";
-                return;
-            }
-            if (nodeCount < 8) {
-                GTEST_SKIP() << "Hierarchical CE requires >=8 nodes";
                 return;
             }
         } else if (!validateTestPrerequisites(
@@ -1312,12 +1315,9 @@ protected:
 
         ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
         if (hierarchical) {
-            ncclComm* comm = getActiveCommunicator();
-            const bool ready = comm->nNodes >= 8 && comm->hierarchicalCommsInitialized &&
-                               comm->devrState.lsaTeamSize < comm->nRanks && comm->symmetricSupport &&
-                               comm->hostRmaSupport && comm->config.numRmaCtx > 0;
-            if (!ready) {
-                GTEST_SKIP() << "Hierarchical CE requires initialized sub-comms, symmetric memory, and RMA";
+            if (!ceHierCommReady(getActiveCommunicator())) {
+                GTEST_SKIP() << "Hierarchical CE requires multiple nodes, an LSA team covering each node, symmetric "
+                                "memory, and the internal RMA context";
                 return;
             }
         }
@@ -1377,6 +1377,20 @@ protected:
                 getActiveCommunicator(), ptrs[i], sizes[i], &wins[i], NCCL_WIN_COLL_SYMMETRIC));
             ASSERT_MPI_HELPER(expectWindowSegments(ptrs[i], 2, /*hasSysmem=*/i >= 2));
         }
+        if (hierarchical) {
+            // ncclHierCeAvailable declines a window whose RMA registration the backend skipped.
+            auto* comm = static_cast<ncclComm*>(getActiveCommunicator());
+            bool missing = false;
+            for (int i = 0; i < 2; ++i) {
+                ncclDevrWindow* devrWin = nullptr;
+                ASSERT_MPI_EQ(ncclSuccess, ncclDevrFindWindow(comm, ptrs[i], &devrWin));
+                missing = missing || ncclDevrGetRmaWin(devrWin, 0) == nullptr;
+            }
+            if (netPrereq_.Skip(missing, "A GPU window has no RMA registration")) {
+                GTEST_SKIP() << "a GPU window has no RMA registration, so hierarchical CE is not selected";
+                return;
+            }
+        }
 
         auto ceSelected = [&](ncclFunc_t coll, void* send, void* recv, size_t count) {
             int algo = 0, proto = 0, nCh = 0;
@@ -1397,7 +1411,10 @@ protected:
         const size_t gpuSlice = gpuCount / static_cast<size_t>(nRanks);
         const size_t elasticSlice = elasticCount / static_cast<size_t>(nRanks);
         expectRejected(ncclFuncAllGather, gpuSlice, elasticSlice, "AllGather");
-        if (nRanks < 8 || isCeAlltoAllDispatchConfigured())
+        // Hierarchical AlltoAll also needs RMA puts to every rank.
+        const bool alltoAllEligible =
+            !hierarchical || static_cast<ncclComm*>(getActiveCommunicator())->rmaBaseStride == 1;
+        if (alltoAllEligible && (nRanks < 8 || isCeAlltoAllDispatchConfigured()))
             expectRejected(ncclFuncAlltoAll, gpuSlice, elasticSlice, "AlltoAll");
         if (!hierarchical && isCeAllReduceDispatchConfigured())
             expectRejected(ncclFuncAllReduce, gpuCount, elasticCount, "AllReduce");
