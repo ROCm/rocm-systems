@@ -142,7 +142,8 @@ hip_probe = $(shell printf '%s\n' '$(_hash)include <hip/hip_runtime_api.h>' 'int
   $(HIPCC) -x hip --cuda-host-only -nogpulib -D__HIP_PLATFORM_AMD__ -I$(ROCM_PATH)/include -fsyntax-only - \
   >/dev/null 2>&1 && echo -D$(1)=1)
 HIPCUFLAGS += $(call hip_probe,RCCL_TESTS_HIP_MEM_LOCATION_HOST,hipMemLocationType t = hipMemLocationTypeHost; (void)t;)
-HIPCUFLAGS += $(call hip_probe,RCCL_TESTS_HIP_VMM_UNCACHED,hipMemAllocationType t = hipMemAllocationTypeUncached; (void)t;)
+HIPCUFLAGS += $(call hip_probe,RCCL_TESTS_HIP_VMM_UNCACHED, \
+  hipMemAllocationType t = hipMemAllocationTypeUncached; (void)t;)
 HIPCUFLAGS += $(call hip_probe,RCCL_TESTS_HIP_FABRIC_HANDLE,hipMemFabricHandle_t h; (void)h; \
   hipMemAllocationHandleType t = hipMemHandleTypeFabric; (void)t; (void)hipDeviceAttributeHandleTypeFabricSupported;)
 LDFLAGS    += -L$(ROCM_PATH)/lib -lhsa-runtime64 -lrt
