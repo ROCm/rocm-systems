@@ -69,7 +69,7 @@ System Speed-of-Light:
     unit: Percent
   vL1D Cache BW:
     plain: The number of bytes per second moved between the CU and the vL1D cache by VMEM instructions. Each cache lookup counts as 64 bytes, so unaligned or partial accesses might overstate the bandwidth.
-    rst: The number of bytes looked up in the vL1D cache as a result of :ref:`VMEM <desc-vmem>` instructions per unit time. The number of bytes is calculated as the number of cache lines requested multiplied by the cache line size. This value does not consider partial requests, so e.g., if only a single value is requested in a cache line, the data movement will still be counted as a full cache line. This is also presented as a percent of the peak theoretical bandwidth achievable on the specific accelerator.
+    rst: The number of bytes per second moved between the CU and the vL1D cache by :ref:`VMEM <desc-vmem>` instructions. Each cache lookup counts as 64 bytes, so unaligned or partial accesses might overstate the bandwidth.
     unit: GB/s
   L2 Cache Hit Rate:
     plain: The ratio of the number of L2 cache line requests that hit in the L2 cache over the total number of incoming cache line requests to the L2 cache.
@@ -821,7 +821,7 @@ vL1D Speed-of-Light:
     unit: Percent
   Bandwidth Utilization:
     plain: Percentage of the peak vL1D cache bandwidth used by VMEM instructions. Each cache lookup counts as 64 bytes, so unaligned or partial accesses might overstate the bandwidth.
-    rst: The number of bytes looked up in the vL1D cache as a result of :ref:`VMEM <desc-vmem>` instructions, as a percent of the peak theoretical bandwidth achievable on the specific accelerator. The number of bytes is calculated as the number of cache lines requested multiplied by the cache line size. This value does not consider partial requests, so for instance, if only a single value is requested in a cache line, the data movement will still be counted as a full cache line.
+    rst: Percentage of the peak vL1D cache bandwidth used by :ref:`VMEM <desc-vmem>` instructions. Each cache lookup counts as 64 bytes, so unaligned or partial accesses might overstate the bandwidth.
     unit: Percent
   Utilization:
     plain: Indicates how busy the vL1D Cache RAM was during the kernel execution. The number of cycles where the vL1D Cache RAM is actively processing any request divided by the number of cycles where the vL1D is active.
@@ -866,7 +866,7 @@ vL1D cache access metrics:
     unit: Requests per Normalization Unit
   Cache BW:
     plain: The number of bytes per second moved between the CU and the vL1D cache by VMEM instructions. Each cache lookup counts as 64 bytes, so unaligned or partial accesses might overstate the bandwidth.
-    rst: The number of bytes looked up in the vL1D cache as a result of :ref:`VMEM <desc-vmem>` instructions divided by total duration. The number of bytes is calculated as the number of cache lines requested multiplied by the cache line size. This value does not consider partial requests, so for instance, if only a single value is requested in a cache line, the data movement will still be counted as a full cache line.
+    rst: The number of bytes per second moved between the CU and the vL1D cache by :ref:`VMEM <desc-vmem>` instructions. Each cache lookup counts as 64 bytes, so unaligned or partial accesses might overstate the bandwidth.
     unit: Gbps
   Cache Hit Rate:
     plain: The ratio of the number of vL1D cache line requests that hit in vL1D cache over the total number of cache line requests to the vL1D Cache RAM.
