@@ -76,8 +76,9 @@ Rules:
 - `rdc_bootstrap.py`: add `RDC_FI_NAME = <value>` to `class rdc_field_t` (the value is the previous
   enumerator's + 1), and an `_rdc_metric_type_lookup` entry only if the reference has one.
 - Never add an `#include` or any other preprocessor line. No `::` inside string literals, no casts to
-  or from pointers (`reinterpret_cast`, `uintptr_t`), no function pointers, no `__builtin_*`, no
-  attributes, no raw strings. Files, environment variables, processes, sockets and time functions
+  or from pointers (`reinterpret_cast`, `uintptr_t`), no function pointers, no type aliases
+  (`typedef`, `using X =`), `decltype` or `union`, no `__builtin_*`, no attributes, no raw
+  strings. Files, environment variables, processes, sockets and time functions
   are off limits (the gates reject them). The token `remove` is rejected too: use a loop.
 - Edits only add: never delete, move or comment out existing code (comments do not count as
   code).
