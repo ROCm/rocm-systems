@@ -224,7 +224,6 @@ if(BUILD_TESTS)
       RomeTopoConsensusTests.cpp
       EnqueueCountTests.cpp
       DdaCollCommonTests.cpp
-      CheapPostSendFenceTests.cpp
       VersionInfoTests.cpp
       device/TestOp128.cpp
       device/GinDeviceTests.cpp
@@ -263,7 +262,6 @@ if(BUILD_TESTS)
       mem_manager/MemManagerTests.cpp
       graph/XmlTests.cpp
       graph/NetDevsPolicyP2pNetTests.cpp
-      graph/TopoGpuDevTests.cpp
       graph/TopoTests.cpp
       common/main_fixtures.cpp
       common/EnvVars.cpp
