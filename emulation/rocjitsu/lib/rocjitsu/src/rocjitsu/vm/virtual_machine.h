@@ -72,6 +72,13 @@ public:
   SimulatedKfd *driver() { return driver_.get(); }
   PeerMemoryFabric *peer_memory_fabric() { return peer_memory_fabric_; }
   const PeerMemoryFabric *peer_memory_fabric() const { return peer_memory_fabric_; }
+  const StatisticsSessionHandle &statistics() const { return statistics_; }
+  util::Result initialize_statistics(const StatisticsConfig &config, std::string node,
+                                     simdojo::ExecMode mode,
+                                     util::DiagnosticEmitter emit_error = {});
+  /// @brief Export statistics once after frontend, engine, and device producers stop.
+  /// @details Allows process-exit export while runtime-held driver references remain.
+  void finish_statistics();
   const config::SystemPeerRouteProjection &peer_routes() const { return peer_routes_; }
 
   /// Copy the selected node's executable route projection before LoadedConfig
@@ -86,6 +93,8 @@ private:
   VirtualMachine();
 
   Config config_;
+  StatisticsSessionHandle statistics_;
+  bool statistics_finished_ = false;
   SoC *soc_ = nullptr;
   std::vector<SoC *> socs_;
   std::unique_ptr<SimulatedKfd> driver_;

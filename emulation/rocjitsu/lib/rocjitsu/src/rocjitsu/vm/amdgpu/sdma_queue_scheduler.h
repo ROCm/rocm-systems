@@ -140,6 +140,12 @@ public:
 
   /// @brief Return the number of queues currently owned by this scheduler.
   [[nodiscard]] std::size_t active_queues() const;
+  /// @brief Whether submitted SDMA work would be lost by reset or teardown.
+  /// @details Includes disabled queues, unpublished retirement, and host
+  /// doorbells not yet scanned by the worker. Inspect before cancelling queues.
+  [[nodiscard]] bool
+  has_pending_statistics_work(std::optional<uint32_t> process_id = std::nullopt,
+                              std::optional<uint32_t> queue_id = std::nullopt) const;
   /// @brief Return whether @p handle still names an attached queue.
   [[nodiscard]] bool contains(Handle handle) const;
   /// @brief Return the packet dialect used for newly attached queues.

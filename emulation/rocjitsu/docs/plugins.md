@@ -17,6 +17,23 @@ wavefront dispatches, memory instructions, register reads, barriers, etc.
 The race detector plugin contains both the core detection algorithm
 (`race_detector/core/`) and the rocjitsu adapter (`race_detector/plugin.h`).
 
+### Observing register wait hazards
+
+An execution plugin can also implement `AmdgpuRegisterHazardObserver`. Set
+top-level `wait_checking` to `"on"` when loading such a plugin. The VM checks
+that every compute unit enables ordinary wait diagnostics and disables XCNT
+replay diagnostics before installing the group.
+
+For each subscribed wave, `onAmdgpuRegisterHazard` receives the producing and
+consuming PCs, overlapping registers, lane and byte masks, access direction,
+counter and required wait threshold. It identifies a pending memory result or
+a source held by GDS or export. Instruction snapshots own the available
+encodings. Conditional image feedback is reported when the pipeline knows
+which lanes wrote the result, using the original instruction PC. An outstanding
+dependency can produce findings at successive accesses until retired, including
+after the core reaches its stderr warning limit. The bundled race plugin
+continues to use its existing register and LDS checks.
+
 ### Throughput Plugin
 
 The throughput plugin counts one instruction whenever a wavefront reaches the

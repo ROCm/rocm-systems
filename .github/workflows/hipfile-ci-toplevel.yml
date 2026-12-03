@@ -334,6 +334,25 @@ jobs:
     with:
       ci_image: ${{ needs.Precheck.outputs.default_ci_image }}
 
+  # Builds the API documentation with Doxygen, which fails on any Doxygen
+  # warning, and checks that the PDF builds. Compiler- and
+  # standard-independent, so run once against a single fixed image.
+  doxygen:
+    if: >-
+      ${{
+        !cancelled() && (
+          needs.build_CI_image.result == 'success' ||
+          needs.build_CI_image.result == 'skipped'
+        )
+      }}
+    needs: [Precheck, build_CI_image]
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/hipfile-doxygen.yml
+    with:
+      ci_image: ${{ needs.Precheck.outputs.default_ci_image }}
+
   # Compile-only check that hipFile's dispatch-table ABI still satisfies the
   # rocprofiler-sdk profiler's static_asserts. Guards against the profiler build
   # breaking post-merge when a hipFile ABI change lands without a matching

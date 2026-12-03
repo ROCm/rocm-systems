@@ -20,7 +20,7 @@ For example, the |roundtrip_verify|_  example first calls ``open_file()`` from |
 
       [...]
 
-      nbytes = hipFileWrite(handle, devbuf, alloc_size, /*file_offset=*/0, /*buf_offset=*/0);
+      nbytes = hipFileWrite(handle, devbuf, alloc_size, /*file_offset=*/0, /*buffer_offset=*/0);
 
 ``open_file()`` calls ``hipFileHandleRegister()``:
 
