@@ -2985,7 +2985,11 @@ ncclResult_t rcclSelectAlltoAll(struct ncclComm* comm, const void* sendbuff, voi
 
   // (3b) DDA VMM (gfx1250 fabric) / DDA IPC (other archs).
   // Symmetric-registered buffers defer to the symmetric kernel; DDA gated on !a2aSymEligible.
-  const size_t a2aDdaMax    = rcclDdaVmmThresholdTab(archTable, ncclFuncAlltoAll, comm->nRanks);
+  size_t a2aDdaMax = rcclDdaVmmThresholdTab(archTable, ncclFuncAlltoAll, comm->nRanks);
+  if ((comm->config.CTAPolicy & NCCL_CTA_POLICY_ZERO) && archTable != nullptr &&
+      archTable->ddaA2aIpcZeroCtaMaxBytes != 0 && rcclParamDdaThreshold() == kDdaThresholdUnset) {
+    a2aDdaMax = std::min(a2aDdaMax, archTable->ddaA2aIpcZeroCtaMaxBytes);
+  }
   const size_t a2aDdaEntryMax = rcclDdaEntryThresholdTab(archTable, ncclFuncAlltoAll, comm->nRanks);
   if (!a2aSymEligible && rcclDdaEnabled(comm, totalBytes, a2aDdaEntryMax, query, "A2A")) {
     if (a2aFabricArch) {

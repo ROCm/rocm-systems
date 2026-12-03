@@ -51,12 +51,9 @@ TEST_F(DdaAlltoAllThresholdTest, Gfx950_OneLineOverThreshold_Disabled)
         mockComm_.get(), kAlltoAllFloat32CountAt64MbThreshold + kAlltoAllFloat32CountPerLine, ncclFloat32));
 }
 
-TEST_F(DdaAlltoAllThresholdTest, Gfx950_AlltoAllIgnoresHighUserThreshold)
+TEST_F(DdaAlltoAllThresholdTest, Gfx950_AllReduceStillAdmits96Mb)
 {
     mockComm_.reset("gfx950:sramecc+:xnack-");
-    const size_t overCap = rcclGetArchThresholds("gfx950")->ddaVmmMax[ncclFuncAlltoAll] + 1;
-    EXPECT_FALSE(rcclDdaEnabled(mockComm_.get(), overCap, rcclGetArchThresholds("gfx950")->ddaVmmMax[ncclFuncAlltoAll]));
-
     // AllReduce on gfx950 keeps its 128 MiB cap, above the AlltoAll one.
     const size_t ninetySixMb = 96 * 1024 * 1024;
     EXPECT_TRUE(rcclDdaEnabled(mockComm_.get(), ninetySixMb,

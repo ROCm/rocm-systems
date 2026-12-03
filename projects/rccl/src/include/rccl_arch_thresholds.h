@@ -39,6 +39,7 @@ struct rcclArchThresholds {
   size_t ddaLLMax[RCCL_DDA_FUNC_COUNT];     // DDA LL tier:    0 .. ddaLLMax[func]
   size_t ddaLL128Max[RCCL_DDA_FUNC_COUNT];  // DDA LL128 tier: ddaLLMax[func]+1 .. ddaLL128Max[func]
   size_t ddaVmmMax[RCCL_DDA_FUNC_COUNT];    // DDA VMM/IPC cap: ddaLL128Max[func]+1 .. ddaVmmMax[func]
+  size_t ddaA2aIpcZeroCtaMaxBytes;
 
   // R2 variant: DDA VMM cap when recv buffer is registered (winRegType !=
   // ncclSymSendNonregRecvNonreg). Selectors still require !symEligible (AR:

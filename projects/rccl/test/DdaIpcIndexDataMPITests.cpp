@@ -75,9 +75,6 @@ constexpr size_t kA2aPerPeerBytes[] = {
   (8ULL << 20) + 16,    // just over 64 MiB total
 };
 
-// Three sizes are within every arch's DDA IPC AlltoAll cap, so they always run.
-constexpr size_t kA2aCasesUpTo4Mb = 3;
-
 // fp32 AllReduce run after each AlltoAll: above the flat/tree threshold, so it also stages through the scratch.
 constexpr size_t kA2aInterleavedArCount = 1u << 20;
 
@@ -291,7 +288,13 @@ protected:
   // AllReduce with no synchronous copy in between, syncs once and checks all. lateRank waits before it enqueues.
   void runAlltoAllOnce(const std::vector<size_t>& perPeerBytes, bool inPlace, int lateRank) {
     ncclComm* comm = getActiveCommunicator();
-    const size_t ddaMax = rcclDdaEntryThreshold(comm, ncclFuncAlltoAll);
+    size_t ddaMax = rcclDdaVmmThreshold(comm, ncclFuncAlltoAll);
+    const bool zeroCta = (comm->config.CTAPolicy & NCCL_CTA_POLICY_ZERO) != 0;
+    if (zeroCta && comm->archThresholds->ddaA2aIpcZeroCtaMaxBytes != 0) {
+      ddaMax = std::min(ddaMax, comm->archThresholds->ddaA2aIpcZeroCtaMaxBytes);
+    }
+    const bool wideCap = IsArchMatch(comm->archName, "gfx950") && !zeroCta;
+    ASSERT_MPI_EQ((wideCap ? 64ULL : 4ULL) << 20, ddaMax);
     std::vector<size_t> offsets;
     size_t arenaBytes = 0;
     for (size_t perPeer : perPeerBytes) {
@@ -356,7 +359,7 @@ protected:
                                                                    [=](size_t) { return arValue; }));
       launched.push_back({offsets[i], perPeer, call});
     }
-    EXPECT_GE(launched.size(), kA2aCasesUpTo4Mb) << "Rank " << rank_ << ": DDA cap " << ddaMax;
+    ASSERT_MPI_EQ(wideCap ? size_t(8) : size_t(3), launched.size());
 
     // The fills above are synchronous; every launch below is queued without a sync or copy in between.
     if (rank_ == lateRank) {

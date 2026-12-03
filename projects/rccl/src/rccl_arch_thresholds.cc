@@ -590,6 +590,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
     0,                    // [7] Recv            -- not used
     64ULL*1024*1024,      // [8] AlltoAll        -- beats Direct p2p to 64M on the default grid; Direct above
   },
+  .ddaA2aIpcZeroCtaMaxBytes = 4ULL*1024*1024,
   // ddaVmmMaxR2: not used on gfx950 (no R2 DDA path).
   .ddaVmmMaxR2 = {
     0,                    // [0] Broadcast      -- not used
