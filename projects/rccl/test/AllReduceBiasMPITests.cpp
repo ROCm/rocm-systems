@@ -22,8 +22,9 @@ using namespace RCCLTestHelpers;
 namespace {
 
 float inputValue(int rank, size_t index, int call) {
-  // Rotate the unique maximum through all ranks, including both nodes.
-  return 1.0f + static_cast<float>((rank + index + 5 * call) % MPIEnvironment::world_size);
+  // Vary the total by position and give each index one winning rank.
+  const float position = static_cast<float>((index + call) % 5);
+  return 1.0f + position + static_cast<float>((rank + index + 5 * call) % MPIEnvironment::world_size);
 }
 
 float biasValue(int rank, size_t index, int call) {
