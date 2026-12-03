@@ -235,9 +235,7 @@ def test_sanitize_trace_ml_api_torch(tmp_path, remaining, expected_exception, se
     """Unit test: sanitize() behavior with --trace-ml-api torch enabled."""
     remaining = _setup_test_files(tmp_path, remaining, setup)
     args = _make_sanitize_args(remaining, trace_ml_api=["torch"])
-    profiler = RocProfCompute_Base(
-        args, profiler_mode="rocprofiler-sdk", soc=GFX942_SOC
-    )
+    profiler = RocProfCompute_Base(args, profiler_mode="rocprofiler-sdk", soc=None)
     if expected_exception:
         with pytest.raises(expected_exception):
             profiler.sanitize()
@@ -372,9 +370,7 @@ def test_sanitize_without_trace_ml_api(tmp_path, remaining, expected_exception, 
     """Unit test: sanitize() behavior without --trace-ml-api."""
     remaining = _setup_test_files(tmp_path, remaining, setup)
     args = _make_sanitize_args(remaining)
-    profiler = RocProfCompute_Base(
-        args, profiler_mode="rocprofiler-sdk", soc=GFX942_SOC
-    )
+    profiler = RocProfCompute_Base(args, profiler_mode="rocprofiler-sdk", soc=None)
     if expected_exception:
         with pytest.raises(expected_exception):
             profiler.sanitize()
@@ -886,12 +882,21 @@ def test_sanitize_block_experimental_gating(
             ["30.13"],
             id="membw_analysis_with_block_30_sub_no_duplicate",
         ),
+        pytest.param(
+            _make_rpc_args(
+                filter_blocks=["toy.stall"], membw_analysis=True, experimental=True
+            ),
+            ["toy.stall"],
+            id="membw_analysis_with_block_30_metric_no_duplicate",
+        ),
     ],
 )
 def test_sanitize_membw_analysis_injects_block_30(
     args, expected_filter_blocks, monkeypatch
 ):
-    """Block 30 is injected into filter_blocks when --membw-analysis is set."""
+    """Block 30 is injected into filter_blocks when --membw-analysis is set and the
+    selection doesn't reach it already."""
+    common.use_toy_views(monkeypatch)
     # sanitize() resolves the workload binary; the injection runs before that.
     monkeypatch.setattr(shutil, "which", lambda cmd: f"/usr/bin/{cmd}")
     instance = _make_profiler_with_args(args)
@@ -1402,9 +1407,7 @@ def test_sanitize_trace_ml_api_injects_torch_and_triton(tmp_path, trace_ml_api):
     """Inject both frameworks for a bare selection."""
     remaining = _setup_test_files(tmp_path, [sys.executable, "{script}"], "script")
     args = _make_sanitize_args(remaining, trace_ml_api=list(trace_ml_api))
-    profiler = RocProfCompute_Base(
-        args, profiler_mode="rocprofiler-sdk", soc=GFX942_SOC
-    )
+    profiler = RocProfCompute_Base(args, profiler_mode="rocprofiler-sdk", soc=None)
     profiler.sanitize()
     assert "--frameworks torch triton --" in args.remaining
 
@@ -1420,9 +1423,7 @@ def test_sanitize_trace_ml_api_injects_torch_and_triton(tmp_path, trace_ml_api):
 def test_sanitize_rejects_ml_api_trace_with_attach_pid(tmp_path, raw_selection):
     remaining = _setup_test_files(tmp_path, [sys.executable, "{script}"], "script")
     args = _make_sanitize_args(remaining, attach_pid=12345, trace_ml_api=raw_selection)
-    profiler = RocProfCompute_Base(
-        args, profiler_mode="rocprofiler-sdk", soc=GFX942_SOC
-    )
+    profiler = RocProfCompute_Base(args, profiler_mode="rocprofiler-sdk", soc=None)
     with pytest.raises(SystemExit):
         profiler.sanitize()
 

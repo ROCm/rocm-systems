@@ -600,14 +600,19 @@ def names_roofline_block(filter_blocks: List[str], arch: str) -> bool:
     )
 
 
+def reached_panel_ids(filter_blocks: List[str], arch: str) -> Set[int]:
+    """Return the panel ids that -b tokens reach on arch, counting a typed row id as
+    the metric ids profile saves for it."""
+    return convert_filter_blocks_to_panel_ids(
+        row_ids_as_metric_ids(filter_blocks, arch), arch
+    )
+
+
 def selects_only_membw_analysis(token: str, arch: str) -> bool:
     """Return True if a -b token selects only Memory Bandwidth Analysis (block 30)
     rows on arch: the block, a table or row of it, its alias, or a metric no other
-    panel shows. A typed row id counts as the metric ids profile saves for it."""
-    panels = convert_filter_blocks_to_panel_ids(
-        row_ids_as_metric_ids([token], arch), arch
-    )
-    return panels == {MEMBW_ANALYSIS_PANEL_ID}
+    panel shows."""
+    return reached_panel_ids([token], arch) == {MEMBW_ANALYSIS_PANEL_ID}
 
 
 def is_only_pc_sampling(filter_blocks: List[str]) -> bool:
