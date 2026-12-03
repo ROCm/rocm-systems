@@ -264,6 +264,18 @@ static bool rcclCommHasPartitionRank(const struct ncclComm* comm) {
   return false;
 }
 
+static bool rcclCommHasSharedGpuRank(const struct ncclComm* comm) {
+  for (int rank = 1; rank < comm->nRanks; ++rank) {
+    for (int peer = 0; peer < rank; ++peer) {
+      if (comm->peerInfo[rank].hostHash == comm->peerInfo[peer].hostHash &&
+          comm->peerInfo[rank].busId == comm->peerInfo[peer].busId) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // The LL and LL128 ceilings' shared rule, in total bytes; 0 = tuning model. Contract on rcclBcSingleNodeRingLLMaxBytes.
 static size_t rcclBcSingleNodeRingCeiling(const struct ncclComm* comm, int64_t env, size_t base, unsigned int chHalves,
                                           int rankTerm, unsigned int rankHalves, size_t cap) {
@@ -273,7 +285,7 @@ static size_t rcclBcSingleNodeRingCeiling(const struct ncclComm* comm, int64_t e
   if (env >= 0) {
     return (size_t)env;
   }
-  if (comm->nRanks > kBcSingleNodeRingMaxRanks || comm->isMultiRankGpu ||
+  if (comm->nRanks > kBcSingleNodeRingMaxRanks || comm->isMultiRankGpu || rcclCommHasSharedGpuRank(comm) ||
       !(comm->topo->type & RCCL_TOPO_XGMI_ALL) ||
       ncclParamP2pDisable() || rcclCommHasPartitionRank(comm)) {
     return 0;
