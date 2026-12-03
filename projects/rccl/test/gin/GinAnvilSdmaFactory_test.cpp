@@ -173,6 +173,10 @@ class GinAnvilSdmaFactoryTest : public ::testing::Test {
     if (err == hipErrorNoDevice || ndev < 1) return;
     ASSERT_EQ(err, hipSuccess);
     ASSERT_EQ(hipSetDevice(0), hipSuccess);
+    // Queues outlive each case in the process-global singleton. Past the engine count remote GPUs
+    // share queues, so on a GPU with few engines (6 per MI450 DPX partition) queues left by earlier
+    // cases would decide whether a new remote GPU gets a queue of its own.
+    sdma_anvil::anvil.disconnect();
   }
 };
 
