@@ -110,6 +110,7 @@ public:
   EntryKey key = 0;
   std::string name;
   EntryDisposition disposition = EntryDisposition::Native;
+  std::optional<NoProbesNeededProof> no_probes_needed = {};
   uint32_t observed_sites = 0;
   SiteSelection site_selection{};
   CellSelection cell_selection{};
@@ -147,6 +148,8 @@ struct LdsRaceResult {
   uint64_t collision_lane_pairs = 0;
   bool suppress_uniform_store_collisions = false;
   bool coverage_complete = false;
+  // Adds original entry inventory to selected-execution observation coverage.
+  bool provided_entry_coverage_complete = false;
   std::vector<LdsRaceExecutionResult> executions;
   bool operator==(const LdsRaceResult &) const = default;
 };
