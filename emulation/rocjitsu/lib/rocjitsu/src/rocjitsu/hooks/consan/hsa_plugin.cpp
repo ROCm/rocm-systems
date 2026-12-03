@@ -1174,6 +1174,10 @@ private:
     // Bind execution identity and original arguments to an empty report
     // envelope. Lifecycle admission does not itself submit the HSA packet.
     CapturedExecution envelope;
+    const char *isolation =
+        facts.publication ? std::getenv("RJ_CONSAN_PUBLICATION_ISOLATION") : nullptr;
+    if (isolation && std::string_view(isolation) == "exclusive-unaliased-dispatch")
+      envelope.publication_isolation = kPublicationExclusiveDispatch;
     envelope.serial = serial;
     envelope.entry_key = binding->key;
     envelope.dimensions = dimensions;

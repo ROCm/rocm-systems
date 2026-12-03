@@ -376,10 +376,33 @@ the original release writeback, LDS drain, return-ready wait and acquire
 invalidate sequence. A single 64-thread workgroup runs in one dispatch. Each
 wave has one outcome slot independent of LDS sampling. Replay reports the
 lane-zero address, old and new value, wave-local sequence and possible global
-store sites. A missing, malformed or repeated observation leaves a coverage
-gap. A conflict across the atomic's position remains ordering-unresolved.
-Conflicts on the same side retain the usual verdict. The capture does not
-establish host or foreign writer exclusion.
+store sites. For a lane-zero write and peer lane-zero read, replay checks their
+original program order and observed sequences against the two returning
+operations. An aligned four-byte token with unique transitions 0→1 and 1→2
+can order the pair when every possible modifier is accounted for. An
+acquire-only control replaces the three-dword device writeback and one-dword
+LDS drain with four NOPs. Its load, store and XNACK waits remain in place.
+With complete evidence the overlapping pair remains a confirmed conflict.
+A second control uses two distinct four-byte tokens initialized to 0 and 1.
+It reaches the same consumer branch and retains the peer conflict.
+
+For this profile, preparation can bound B32 global stores whose scalar base
+comes from a completed B64 load of a naturally aligned kernarg pointer slot. The vector byte offset is either
+zero or the initial workitem X shifted right by three under lane-zero EXEC.
+Replay checks the aggregate byte range against both observed token addresses
+using the saved pointer argument. An unknown or overlapping range leaves
+the affected cross-phase pair unresolved.
+
+The controlled caller can set
+`RJ_CONSAN_PUBLICATION_ISOLATION=exclusive-unaliased-dispatch` before
+dispatch only when it owns the storage and guarantees that the original
+pointer arguments and their address bindings stay immutable, allocations
+have no alias mappings, and no CPU, other kernel, DMA or foreign agent
+modifies guest memory during execution. The runtime saves this assertion
+with the dispatch. Its default is unknown. Older captures, missing outcomes,
+uncovered lanes and absent isolation leave dependent pairs unresolved.
+Independent same-side conflicts and instruction collisions retain their
+usual verdicts.
 
 Entries in one image must have disjoint, closed scopes and the same target/wave
 mode. Shared code, cross-entry control flow, calls and unknown ownership reject

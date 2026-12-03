@@ -213,7 +213,8 @@ int run(int argc, char **argv) {
       mode == "tensor_load_b32_padding" || mode == "tensor_load_b32_gather" ||
       mode == "tensor_store_b32_scatter" || mode == "tensor_load_b32_iterate" ||
       mode == "tensor_store_b32_iterate" || mode == "tensor_load_b32_iterate_alias";
-  const bool publication = mode == "publication";
+  const bool wrong_token = mode == "publication_wrong_token";
+  const bool publication = mode == "publication" || mode == "publication_no_release" || wrong_token;
   const bool pipeline = mode.starts_with("tensor_pipeline_");
   const bool tensor_extent = mode == "tensor_load_b32_extent";
   const bool tensor_multi = mode == "tensor_load_multi";
@@ -454,7 +455,8 @@ int run(int argc, char **argv) {
     }
   }
   if (result == 0 && publication &&
-      (!require(hsa_amd_memory_pool_allocate(pool, 4, 0, &counter), "counter allocation") ||
+      (!require(hsa_amd_memory_pool_allocate(pool, wrong_token ? 8 : 4, 0, &counter),
+                "counter allocation") ||
        !require(hsa_amd_agents_allow_access(1, &hardware.gpu, nullptr, counter), "counter access")))
     result = 20;
   if (result == 0 && profiling) {
@@ -492,7 +494,20 @@ int run(int argc, char **argv) {
     std::memcpy(static_cast<uint8_t *>(arguments) + 8, &output, 8);
     std::memset(output, 0, output_bytes);
     if (publication) {
+      // Only this launch accesses the private allocations, from initialization
+      // through the completion wait. Each allocation has one virtual mapping.
+      if (setenv("RJ_CONSAN_PUBLICATION_ISOLATION", "exclusive-unaliased-dispatch", 1) != 0) {
+        result = 20;
+        break;
+      }
       *static_cast<uint32_t *>(counter) = 0;
+      if (wrong_token) {
+        if (reinterpret_cast<uintptr_t>(counter) % 8) {
+          result = 20;
+          break;
+        }
+        static_cast<uint32_t *>(counter)[1] = 1;
+      }
       std::memcpy(arguments, &counter, sizeof(counter));
       std::memset(output, 0xff, output_bytes);
     }
@@ -612,9 +627,13 @@ int run(int argc, char **argv) {
       const uint32_t total = *static_cast<uint32_t *>(counter);
       std::cout << "counter_address=" << reinterpret_cast<uintptr_t>(counter)
                 << " counter=" << total << " sum=" << last_output[2] << '\n';
-      if (total != 2 || last_output[0] > 1 || last_output[1] != 1 - last_output[0] ||
-          last_output[2] != 52 || last_output[3] != 0x12500001 || last_output[4] != 0x12500001 ||
-          last_output[5] != 1 || last_output[6] != 1)
+      const bool valid_counter =
+          wrong_token
+              ? total == 1 && static_cast<uint32_t *>(counter)[1] == 2 && last_output[0] == 0
+              : total == 2;
+      if (!valid_counter || last_output[0] > 1 || last_output[1] != 1 - last_output[0] ||
+          (mode == "publication" && last_output[2] != 52) || last_output[3] != 0x12500001 ||
+          last_output[4] != 0x12500001 || last_output[5] != 1 || last_output[6] != 1)
         result = 23;
     }
     if (pipeline) {

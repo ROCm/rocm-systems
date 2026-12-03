@@ -43,6 +43,35 @@ TEST(ConSanPublication, RequiresPristineReadyWaitReleaseScopeAndLiveAddressPair)
   const auto &program = original.value();
   ASSERT_TRUE(program.publication);
   ASSERT_EQ(program.publication->possible_stores.size(), 4u);
+  EXPECT_EQ(program.publication->store_base_argument, 8u);
+  EXPECT_EQ(program.publication->store_extent, 31u);
+  // Replace just the first output store's scalar base with s[4:5], the
+  // counter's own pointer. The store PCs still match but the bound is lost.
+  std::vector<uint8_t> alias = bytes;
+  const size_t store = program.text_file_offset + program.publication->possible_stores.front();
+  const uint32_t first_word = *wire::read_u32(alias, store);
+  wire::write_u32(alias, store, (first_word & ~uint32_t{0x7f}) | 4);
+  const FailureOr<InputProgram> ambiguous =
+      build_input_program(alias, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(ambiguous.succeeded()) << error.message;
+  EXPECT_EQ(ambiguous.value().publication->possible_stores, program.publication->possible_stores);
+  EXPECT_EQ(ambiguous.value().publication->store_extent, 0u);
+  // Static qualification only. The second B64 load supplies the output
+  // pointer. Neither a dword-only offset nor low bits discarded by SMEM
+  // identify a naturally aligned pointer slot in the saved argument block.
+  const size_t pointer_offset_word =
+      program.text_file_offset + program.kernel.entry_text_offset + 12;
+  const uint32_t offset_word = *wire::read_u32(bytes, pointer_offset_word);
+  ASSERT_EQ(offset_word & 0xffffffu, 8u);
+  for (uint32_t offset : {4u, 7u}) {
+    std::vector<uint8_t> unaligned = bytes;
+    wire::write_u32(unaligned, pointer_offset_word, (offset_word & 0xff000000u) | offset);
+    const FailureOr<InputProgram> unbounded =
+        build_input_program(unaligned, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(unbounded.succeeded()) << error.message;
+    EXPECT_EQ(unbounded.value().publication->possible_stores, program.publication->possible_stores);
+    EXPECT_EQ(unbounded.value().publication->store_extent, 0u);
+  }
   const size_t rmw = program.text_file_offset + program.publication->atomic_offset;
   // The native source uses device scope, separate v5 result / v[2:3] address,
   // an original ready wait and a release-side device writeback.

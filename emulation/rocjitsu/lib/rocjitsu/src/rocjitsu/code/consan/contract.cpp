@@ -251,7 +251,13 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
         return diagnostic.emit() << "invalid possible token modifier";
       previous = store;
     }
-    publication_bytes = 12 + pub.possible_stores.size() * 8;
+    if (pub.version > 1 || (!pub.version && (!pub.release || pub.store_extent)) ||
+        (!pub.store_extent && pub.store_base_argument) ||
+        (pub.store_extent && (pub.possible_stores.empty() || pub.store_base_argument % 8 ||
+                              !util::is_range_in_bounds(pub.store_base_argument, 8,
+                                                        manifest.entry.original_kernarg_bytes))))
+      return diagnostic.emit() << "invalid publication store bounds";
+    publication_bytes = (pub.version ? 24 : 12) + pub.possible_stores.size() * 8;
   }
   const auto transfers =
       std::ranges::count_if(manifest.sites, requires_transfer_wait, &SiteFacts::origin);
@@ -674,7 +680,13 @@ FailureOr<std::vector<uint8_t>> encode_manifest(const Manifest &manifest,
   }
   if (manifest.publication) {
     payload.u64(manifest.publication->atomic_offset);
-    payload.u32(static_cast<uint32_t>(manifest.publication->possible_stores.size()));
+    const PublicationFacts &pub = *manifest.publication;
+    payload.u32(static_cast<uint32_t>(pub.possible_stores.size()) | (pub.version << 31));
+    if (pub.version) {
+      payload.u32(pub.release);
+      payload.u32(pub.store_base_argument);
+      payload.u32(pub.store_extent);
+    }
     for (uint64_t pc : manifest.publication->possible_stores)
       payload.u64(pc);
   }
@@ -796,8 +808,18 @@ FailureOr<Manifest> decode_manifest(std::span<const uint8_t> bytes,
   if (manifest.scope == ScopeKind::DevicePublication) {
     auto &publication = manifest.publication.emplace();
     uint32_t stores = 0;
-    if (!decoder.u64(publication.atomic_offset) || !decoder.u32(stores) || stores > limits.sites ||
-        stores > decoder.remaining() / 8)
+    if (!decoder.u64(publication.atomic_offset) || !decoder.u32(stores))
+      return diagnostic.emit() << "truncated publication table";
+    publication.version = stores >> 31;
+    stores &= 0x7fffffff;
+    if (publication.version) {
+      uint32_t release = 0;
+      if (!decoder.u32(release) || release > 1 || !decoder.u32(publication.store_base_argument) ||
+          !decoder.u32(publication.store_extent))
+        return diagnostic.emit() << "invalid publication proof profile";
+      publication.release = release;
+    }
+    if (stores > limits.sites || stores > decoder.remaining() / 8)
       return diagnostic.emit() << "invalid publication table";
     publication.possible_stores.resize(stores);
     for (uint64_t &pc : publication.possible_stores)

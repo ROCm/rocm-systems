@@ -194,17 +194,31 @@ class AnalysisDriver(Driver):
         assert not (self.directory / 'artifact').exists()
         assert not (self.directory / 'original.hsaco').exists()
         case = self.args.case
-        if case == 'publication':
+        if case.startswith('publication'):
+            weakened = case != 'publication'
+            wrong_token = case == 'publication_wrong_token'
             command = [self.args.analyze, capture]
-            first = self.run('analyze', command)
-            assert first == self.run('analyze-replay', command)
+            first = self.run('analyze', command, expected=int(weakened))
+            assert first == self.run('analyze-replay', command, expected=int(weakened))
             (execution,) = json.loads(first)['executions']
-            assert execution['cross_wave_pairs'] == execution['ordered_pairs'] == 0
-            assert execution['ordering_unresolved_pairs'] == 1
+            assert (
+                execution['publication_modifiers_closed']
+                and execution['publication_isolated']
+            )
+            assert execution['cross_wave_pairs'] == int(weakened)
+            assert execution['ordered_pairs'] == int(not weakened)
+            assert execution['ordering_unresolved_pairs'] == 0
             assert len(execution['possible_token_stores']) == 4
             outcomes = execution['publication_outcomes']
             assert sorted((e['old'], e['new']) for e in outcomes) == [(0, 1), (1, 2)]
-            assert outcomes[0]['address'] == outcomes[1]['address']
+            assert outcomes[1]['address'] == outcomes[0]['address'] + (
+                4 if wrong_token else 0
+            )
+            assert all(
+                e['order']
+                == ('acquire' if case == 'publication_no_release' else 'acq_rel')
+                for e in outcomes
+            )
             assert {e['wave'] for e in outcomes} == {0, 1}
             return
         quota = self.args.address_groups_per_site or 4

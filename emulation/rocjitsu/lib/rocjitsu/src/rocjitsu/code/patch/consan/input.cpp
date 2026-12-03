@@ -29,6 +29,7 @@
 #include <array>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <unordered_map>
 #include <utility>
 
@@ -386,6 +387,111 @@ Result collect_trace_code(const std::vector<std::unique_ptr<BasicBlock>> &blocks
   return Result::success();
 }
 
+template <size_t N>
+bool exact_encoding(const Instruction &inst, const std::array<uint32_t, N> &words) {
+  return inst.size() == sizeof(words) &&
+         !std::memcmp(inst.raw_encoding(), words.data(), sizeof(words));
+}
+
+// Follow just the kernarg pointer, completed scalar B64 loads, lane-zero EXEC
+// and two nonnegative vector offset definitions. Joins discard all provenance.
+class PublicationStoreState {
+public:
+  bool kernarg = false;
+  bool lane_zero = false;
+  bool initial_x = false;
+  // Reusing a destination can race an earlier outstanding memory load. Only
+  // first definitions establish pointer and vector bounds in this profile.
+  RegisterSet defined;
+  std::map<unsigned, uint32_t> pending, pointers, offsets;
+
+  void advance(const Instruction &inst) {
+    using namespace cdna5;
+    using Op = amdgpu::Operation;
+    const InstDefUse effects(inst, 32, nullptr, UnknownVgprDefPolicy::ExpandAll);
+    const auto writes = [&](RegClass cls, unsigned reg) {
+      const RegisterRef ref{cls, static_cast<uint16_t>(reg), 1};
+      return effects.defs.contains(ref) ||
+             (effects.conditional_vgpr_def && effects.conditional_vgpr_def->cls == cls &&
+              reg >= effects.conditional_vgpr_def->index &&
+              reg - effects.conditional_vgpr_def->index < effects.conditional_vgpr_def->width);
+    };
+    const auto kills_pointer = [&](const auto &entry) {
+      return writes(RegClass::SGPR, entry.first) || writes(RegClass::SGPR, entry.first + 1);
+    };
+    std::erase_if(pointers, kills_pointer);
+    std::erase_if(pending, kills_pointer);
+    std::erase_if(offsets, [&](const auto &entry) { return writes(RegClass::VGPR, entry.first); });
+    if (kernarg && inst.amdgpu_operation() == Op::S_LOAD_B64 &&
+        inst.size() == sizeof(SmemMachineInst)) {
+      SmemMachineInst load;
+      std::memcpy(&load, inst.raw_encoding(), sizeof(load));
+      // SMEM rounds its byte offset down to a dword. Restrict the proof to
+      // natural B64 pointer slots so the saved argument names the same bytes.
+      if (load.ioffset % 8 == 0 && !defined.contains({RegClass::SGPR, uint16_t(load.sdata), 1}) &&
+          !defined.contains({RegClass::SGPR, uint16_t(load.sdata + 1), 1}) &&
+          exact_encoding(inst, build_smem(kSLoadB64Smem, {.sdata = uint8_t(load.sdata),
+                                                          .ioffset = load.ioffset,
+                                                          .soffset = OPR_SMEM_OFFSET_NULL})))
+        pending[load.sdata] = load.ioffset;
+    }
+    if (exact_encoding(inst, build_sopp(kSWaitKmcntSopp))) {
+      pointers.insert(pending.begin(), pending.end());
+      pending.clear();
+    }
+    kernarg &= !writes(RegClass::SGPR, 0) && !writes(RegClass::SGPR, 1);
+    if (inst.num_dst_operands()) {
+      const auto dst = inst.dst_operand(0)->to_register_ref();
+      if (dst && dst->cls == RegClass::VGPR && dst->index <= UINT8_MAX && lane_zero &&
+          !defined.contains(*dst)) {
+        const uint8_t reg = static_cast<uint8_t>(dst->index);
+        if (exact_encoding(inst,
+                           build_vop1(kVMovB32Vop1, {.src0 = OPR_SSRC_POS_INT_MIN, .vdst = reg})))
+          offsets[reg] = 0;
+        if (initial_x &&
+            exact_encoding(inst,
+                           build_vop2(kVLshrrevB32Vop2,
+                                      {.src0 = OPR_SSRC_POS_INT_MIN + 3, .vsrc1 = 0, .vdst = reg})))
+          offsets[reg] = 63 >> 3;
+      }
+    }
+    defined |= effects.defs;
+    if (effects.conditional_vgpr_def)
+      defined.expand(*effects.conditional_vgpr_def);
+    initial_x &= !writes(RegClass::VGPR, 0);
+    bool changes_exec = (inst.flags() & WRITES_EXEC) || writes(RegClass::EXEC, 0);
+    for (int i = 0; i < inst.num_dst_operands(); ++i) {
+      const auto dst = inst.dst_operand(i)->to_register_ref();
+      changes_exec |= dst && dst->cls == RegClass::EXEC;
+    }
+    if (changes_exec) {
+      offsets.clear();
+      lane_zero = exact_encoding(inst, build_sop1(kSMovB32Sop1, {.ssrc0 = OPR_SSRC_POS_INT_MIN + 1,
+                                                                 .sdst = OPR_SDST_EXEC_LO}));
+    }
+  }
+
+  bool bound(const Instruction &inst, uint32_t &argument, uint32_t &extent) const {
+    using namespace cdna5;
+    if (!lane_zero || inst.size() != sizeof(VglobalMachineInst))
+      return false;
+    VglobalMachineInst store;
+    std::memcpy(&store, inst.raw_encoding(), sizeof(store));
+    const auto base = pointers.find(store.saddr), index = offsets.find(store.vaddr);
+    if (base == pointers.end() || index == offsets.end() || store.ioffset >= (1u << 23) ||
+        !exact_encoding(inst, build_vglobal(kGlobalStoreB32Vglobal, {.saddr = uint8_t(store.saddr),
+                                                                     .vsrc = uint8_t(store.vsrc),
+                                                                     .vaddr = uint8_t(store.vaddr),
+                                                                     .ioffset = store.ioffset})))
+      return false;
+    if (extent && argument != base->second)
+      return false;
+    argument = base->second;
+    extent = std::max(extent, store.ioffset + index->second + 4);
+    return true;
+  }
+};
+
 // Match pristine instructions within the entry block. Branches cannot enter midway,
 // and no instruction between the addend definition, issuing RMW and ready wait
 // can overwrite the address, EXEC, or returning destination.
@@ -399,7 +505,7 @@ Result qualify_publication(const BasicBlock &block, InputProgram &program, Input
     const auto fail = [&] {
       return reject(
           error, InputErrorCode::UnsupportedSynchronization,
-          "requires one returning device-scope add-one with original release/acquire waits",
+          "requires a qualified original device-scope add-one, readiness waits and acquire",
           inst.src_loc());
     };
     if (program.publication || program.target->id != 1250 || program.wave_size != 32 ||
@@ -427,13 +533,20 @@ Result qualify_publication(const BasicBlock &block, InputProgram &program, Input
     constexpr auto load = build_sopp(kSWaitLoadcntSopp);
     constexpr auto store = build_sopp(kSWaitStorecntSopp);
     constexpr auto ds = build_sopp(kSWaitDscntSopp);
+    // Removing the device writeback and LDS drain leaves three NOPs in the
+    // writeback slot and one in the drain slot. Keep all readiness waits.
+    constexpr auto nop = build_sopp(kSNopSopp);
+    const bool release = matches(-5, build_vglobal(kGlobalWbVglobal, cache)) && matches(-2, ds);
+    const bool weakened =
+        index >= 10 && matches(-7, nop) && matches(-6, nop) && matches(-5, nop) && matches(-2, nop);
+    const int start = release ? -8 : -10;
     // TODO: Qualify statically proven or safely observed U32 addends. Use the captured
     // old/new transitions to prove a unique handoff in replay.
-    if (!matches(-8,
+    if ((!release && !weakened) ||
+        !matches(start,
                  build_vop1(kVMovB32Vop1, {.src0 = OPR_SSRC_POS_INT_MIN + 1, .vdst = addend})) ||
-        !matches(-7, load) || !matches(-6, store) ||
-        !matches(-5, build_vglobal(kGlobalWbVglobal, cache)) || !matches(-4, store) ||
-        !matches(-3, load) || !matches(-2, ds) || !matches(-1, build_sopp(kSWaitXcntSopp)) ||
+        !matches(start + 1, load) || !matches(start + 2, store) || !matches(-4, store) ||
+        !matches(-3, load) || !matches(-1, build_sopp(kSWaitXcntSopp)) ||
         !matches(0, build_vglobal(kGlobalAtomicAddU32Vglobal, {.saddr = OPR_SREG_NULL,
                                                                .vdst = result,
                                                                .scope = 2,
@@ -444,6 +557,8 @@ Result qualify_publication(const BasicBlock &block, InputProgram &program, Input
         !matches(3, load) || !matches(4, ds))
       return fail();
     program.publication.emplace().atomic_offset = inst.src_loc();
+    program.publication->version = 1;
+    program.publication->release = release;
     program.publication_address = address;
     program.publication_result = result;
   }
@@ -911,12 +1026,31 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
                             [](const auto &site) { return site.origin != AccessOrigin::Native; }))
       return reject(error, InputErrorCode::UnsupportedSynchronization,
                     "device publication needs one acyclic entry");
-    for (const auto &block : blocks.value()) {
+    std::vector<const BasicBlock *> ordered;
+    for (const auto &block : blocks.value())
+      ordered.push_back(block.get());
+    std::ranges::sort(ordered, {}, &BasicBlock::start_offset);
+    std::map<const BasicBlock *, PublicationStoreState> outgoing;
+    bool bounded = true;
+    uint32_t argument = 0, extent = 0;
+    for (const BasicBlock *block : ordered) {
+      PublicationStoreState state;
+      if (block->start_offset() == program.kernel.entry_text_offset) {
+        state.kernarg = true;
+        state.initial_x = true;
+      } else if (block->predecessors().size() == 1) {
+        const auto prior = outgoing.find(block->predecessors().front());
+        if (prior != outgoing.end())
+          state = prior->second;
+      }
       for (const auto *successor : block->successors())
         if (successor->start_offset() <= block->start_offset())
           return reject(error, InputErrorCode::UnsupportedFlow,
                         "publication needs forward local order");
       for (const Instruction &instruction : block->instructions()) {
+        if (instruction.amdgpu_operation() == amdgpu::Operation::GLOBAL_STORE_B32)
+          bounded &= state.bound(instruction, argument, extent);
+        state.advance(instruction);
         const auto kind = instruction.amdgpu_memory_kind();
         if (kind != amdgpu::MemoryKind::Store && kind != amdgpu::MemoryKind::Atomic)
           continue;
@@ -928,6 +1062,12 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
                         "unknown possible token modifier", instruction.src_loc());
         program.publication->possible_stores.push_back(instruction.src_loc());
       }
+      outgoing.emplace(block, std::move(state));
+    }
+    if (bounded && extent &&
+        util::is_range_in_bounds(argument, 8, program.kernel.descriptor.kernarg_size)) {
+      program.publication->store_base_argument = argument;
+      program.publication->store_extent = extent;
     }
     std::ranges::sort(program.publication->possible_stores);
   }
