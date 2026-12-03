@@ -70,12 +70,11 @@ jobs:
       # hipify compiles no device code, so any gfx9xx works identically.
       GPU_TARGETS: gfx942
       # ccache is installed by `run_host_tests.sh deps` and picked up by the
-      # host-test CMake (HOST_TEST_CCACHE). The cache dir lives in the workspace
-      # so actions/cache can reach it from inside the container.
-      CCACHE_BASEDIR: ${{ github.workspace }}
+      # host-test CMake (HOST_TEST_CCACHE). CCACHE_DIR/CCACHE_BASEDIR are set in
+      # the "Configure ccache paths" step: github.workspace is the *host* path,
+      # which differs from the in-container path (/__w/...).
       CCACHE_COMPILERCHECK: '/opt/rocm/bin/hipcc --version'
       CCACHE_COMPRESS: '1'
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 2G
     steps:
       - name: Checkout rccl
@@ -83,6 +82,11 @@ jobs:
         with:
           # rocm-systems is a large monorepo; only fetch what the host tests need.
           sparse-checkout: projects/rccl
+
+      - name: Configure ccache paths
+        run: |
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache" >> "$GITHUB_ENV"
 
       - name: Restore ccache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
