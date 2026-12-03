@@ -3,6 +3,10 @@
 
 #pragma once
 
+#include "rocjitsu/isa/arch/amdgpu/shared/image_address.h"
+
+#include "rj_arith/detail/rj_arith_graphics.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -37,6 +41,13 @@ inline bool image_depth_comparison(uint32_t function, float reference, float dep
     return false;
   }
 }
+
+/// @brief Ray inputs and resource controls captured before a BVH memory request.
+struct BvhIntersectionAccess {
+  using Ray = rj_arith_bvh_ray;
+  std::array<Ray, 64> rays{};
+  rj_arith_bvh_controls controls{};
+};
 
 /// A partially resident texture records the requested mip and fetch outcome per lane.
 /// A resident access leaves the shader-initialized feedback register untouched.

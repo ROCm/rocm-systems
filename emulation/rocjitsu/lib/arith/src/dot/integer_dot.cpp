@@ -7,6 +7,7 @@
 
 #include "common/simd.h"
 #include "common/validation.h"
+#include "common/wave_alignment.h"
 #include "dot/operand_halves.h"
 #include "rj_arith/detail/rj_arith_dot.h"
 
@@ -21,15 +22,18 @@ int dot(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_t
   if (exec_mask == 0) {
     return RJ_ARITH_SUCCESS;
   }
+  [[maybe_unused]] const auto level = rocjitsu::arith::wave_cpu_level(
+      flags, Bits != 16 || Unsigned || (instruction_flags & RJ_ARITH_DOT_CLAMP) ||
+                 rocjitsu::arith::aligned_for_512(a[0]));
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (level >= RJ_ARITH_CPU_X86_64_V4) {
     rocjitsu::arith::integer_dot_x86_64_v4(Bits, Unsigned, exec_mask, instruction_flags, d[0], a[0],
                                            b[0], c[0]);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (level >= RJ_ARITH_CPU_X86_64_V3) {
     rocjitsu::arith::integer_dot_x86_64_v3(Bits, Unsigned, exec_mask, instruction_flags, d[0], a[0],
                                            b[0], c[0]);
     return RJ_ARITH_SUCCESS;
@@ -94,6 +98,15 @@ int run(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *co
   if constexpr (IgnoreClamp) {
     instruction_flags &= ~uint64_t(RJ_ARITH_DOT_CLAMP);
   }
+#if defined(RJ_ARITH_HAVE_AVX512VNNI)
+  if constexpr (Bits == 4 || Bits == 8) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4)) {
+      rocjitsu::arith::integer_dot_avx512vnni<int(sizeof(Mask) * 8), Bits, Unsigned>(
+          exec_mask, uint32_t(instruction_flags), d[0], a[0], b[0], Accumulate ? d[0] : c[0]);
+      return RJ_ARITH_SUCCESS;
+    }
+  }
+#endif
   for (int offset = 0; offset < int(sizeof(Mask) * 8); offset += 32) {
     uint32_t *dest = d[0] + offset;
     const uint32_t *source_a = a[0] + offset, *source_b = b[0] + offset;

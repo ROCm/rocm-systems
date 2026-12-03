@@ -39,6 +39,7 @@ rdc_status_t RdcPartitionImpl::rdc_instance_profile_get_impl(
   if (profile == nullptr) {
     return RDC_ST_BAD_PARAMETER;
   }
+  profile->resource_type = resource_type;
   profile->partition_resource = 0;
   profile->num_partitions_share_resource = 0;
 
@@ -48,6 +49,9 @@ rdc_status_t RdcPartitionImpl::rdc_instance_profile_get_impl(
   // Pass the full entity index (not info.device_index) to keep the flat/socket dispatch
   // correct for partition instances in CPX.
   amdsmi_status_t ret = get_processor_handle_from_id(entity_index, &proc_handle);
+  if (ret == AMDSMI_STATUS_NOT_FOUND) {
+    return RDC_ST_NOT_FOUND;  // a GPU that AMD SMI cannot identify, or a partition instance of one
+  }
   if (ret != AMDSMI_STATUS_SUCCESS) {
     return RDC_ST_UNKNOWN_ERROR;
   }
@@ -108,7 +112,11 @@ rdc_status_t RdcPartitionImpl::rdc_instance_profile_get_impl(
 }
 
 rdc_status_t RdcPartitionImpl::rdc_get_num_partition_impl(uint32_t index, uint16_t* num_partition) {
-  if (get_num_partition(index, num_partition) != AMDSMI_STATUS_SUCCESS) {
+  amdsmi_status_t ret = get_num_partition(index, num_partition);
+  if (ret == AMDSMI_STATUS_NOT_FOUND) {
+    return RDC_ST_NOT_FOUND;  // a GPU AMD SMI cannot identify
+  }
+  if (ret != AMDSMI_STATUS_SUCCESS) {
     return RDC_ST_UNKNOWN_ERROR;
   }
   return RDC_ST_OK;

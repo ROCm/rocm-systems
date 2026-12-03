@@ -58,6 +58,16 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/HipFileDeprecatedAISOptions.cmake")
 set(HIPFILE_CXX_STANDARD "20" CACHE STRING "C++ standard to build with")
 set_property(CACHE HIPFILE_CXX_STANDARD PROPERTY STRINGS "20" "23" "26")
 
+# The cxx_std_26 compile feature, which the hipfile_add_* helpers ask for,
+# only works from CMake 3.30 on, with both GCC and Clang. Older versions
+# fail with an error about the feature that doesn't mention
+# HIPFILE_CXX_STANDARD, so check here and say what's needed.
+if(HIPFILE_CXX_STANDARD STREQUAL "26" AND CMAKE_VERSION VERSION_LESS 3.30)
+    message(FATAL_ERROR
+        "HIPFILE_CXX_STANDARD=26 needs CMake 3.30 or later, but this is "
+        "CMake ${CMAKE_VERSION}")
+endif()
+
 # Set the list of build types for ccmake/CMake GUI
 #
 # This turns the build type box into a multi-select so you don't have to
@@ -216,22 +226,19 @@ include(HipFileAddLibraries)
 #-----------------------------------------------------------------------------
 # Code coverage (via llvm-cov)
 #
-# To use with the hipFile library:
-#   - Build with HIPFILE_USE_CODE_COVERAGE set to ON
-#   - Run `ctest .`
-#
-#   This should create a default.profraw file in each test directory
-#
-# In each test directory:
-#   - Run `llvm-profdata merge -output=<hipfile, etc.>.profdata default.profraw`
-#
-# The show command gives line-by-line coverage, report gives a summary
-#   - Run `llvm-cov <show|report> -instr-profile=<hipfile, etc.>.profdata`
-#
-# You can export the data to lcov or json
-#   - Run `llvm-cov export -instr-profile=ais.profdata -format=<json|lcov> > coverage.<lcov|json>`
+# Configure with Clang and HIPFILE_USE_CODE_COVERAGE set to ON, and run the
+# tests. Each test writes its own .profraw file under the build directory.
+# Then run `util/llvm-coverage.sh -b <build dir>`, with ROCm's llvm-profdata
+# and llvm-cov (in /opt/rocm/llvm/bin) on PATH. It merges the .profraw files
+# and writes coverage-report.txt (per file) and coverage-lines.txt (per
+# line) in the build directory.
 #-----------------------------------------------------------------------------
 option(HIPFILE_USE_CODE_COVERAGE "Build with code coverage flags (llvm C++ only)" OFF)
+
+if(HIPFILE_USE_CODE_COVERAGE AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR
+        "HIPFILE_USE_CODE_COVERAGE requires Clang as the C++ compiler (CMAKE_CXX_COMPILER)")
+endif()
 
 #----------------------------------------------
 # Clang "safe buffer" warnings and suggestions

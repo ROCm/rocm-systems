@@ -77,7 +77,7 @@ namespace rocjitsu {
 
 class VfioTargetGrants;
 class VfioQuiesceWake;
-class FabricEndpoint;
+class PeerMemoryFabric;
 
 /// @brief Serves one @ref simdojo::PciDevice to a VMM over a vfio-user socket.
 class VfioDeviceHost final : public simdojo::IrqSink,
@@ -135,7 +135,7 @@ public:
   /// Bind this function to the server-local peer BAR address domain before
   /// build. A standalone host has no peer BAR mappings.
   [[nodiscard]] bool enable_target_grants(VfioTargetGrants &grants, uint32_t ordinal,
-                                          uint32_t gpu_id = 0, FabricEndpoint *fabric = nullptr);
+                                          uint32_t gpu_id = 0, PeerMemoryFabric *fabric = nullptr);
 
   /// Check the installed fabric route before admitting a descriptorless peer map.
   [[nodiscard]] bool can_route_peer(uint32_t owner_gpu_id) const;
@@ -205,9 +205,7 @@ public:
   ///   drains before it waits. It is not immediate, and there is no wake-up: a
   ///   caller needing promptness needs a different mechanism.
   /// - **@p work must not throw.** It runs on the serving thread, so an escaping
-  ///   exception would terminate the process; this catches and reports instead,
-  ///   which keeps a faulty request from taking the device down but does NOT
-  ///   make throwing a supported way to report failure.
+  ///   exception terminates the process.
   /// - **It may never run.** If serving stops first the request is discarded.
   /// - **State referenced by @p work must stay alive until the request has
   ///   finished or the serving thread has stopped.** The request is one-shot
@@ -262,7 +260,7 @@ private:
                                                              bool to_guest) const;
   [[nodiscard]] bool
   finish_session_reset(simdojo::ResetKind kind,
-                       std::shared_ptr<simdojo::PciTransportSession> closing_session) noexcept;
+                       std::shared_ptr<simdojo::PciTransportSession> closing_session);
   [[nodiscard]] bool target_quiesce_drained() const noexcept;
   void end_target_quiesce() noexcept;
 
@@ -304,7 +302,7 @@ private:
   VfioTargetGrants *target_grants_ = nullptr;
   uint32_t target_ordinal_ = 0;
   uint32_t target_gpu_id_ = 0;
-  FabricEndpoint *fabric_ = nullptr;
+  PeerMemoryFabric *fabric_ = nullptr;
   std::shared_ptr<VfioQuiesceWake> quiesce_wake_;
   bool quiescing_ = false;
   bool quiesce_pending_ = false;
