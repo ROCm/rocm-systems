@@ -6,8 +6,8 @@
 
 #pragma once
 
+#include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
-#include "rocjitsu/vm/canonical_line_freshness.h"
 #include "simdojo/sim/simulation.h"
 
 #include <algorithm>
@@ -51,9 +51,6 @@ public:
   std::atomic<uint32_t> write_effects{0};
   std::atomic<uint32_t> cancellations{0};
   std::function<void()> submit_probe;
-  // Optional synthetic stamp for serialized cache-probe tests. Tests using
-  // concurrent writers must provide their own writer authority.
-  std::shared_ptr<CanonicalLineFreshness> read_freshness;
   uint64_t read_backing_id = 0;
 };
 
@@ -67,7 +64,8 @@ struct AsyncVmRequest {
   std::vector<std::byte> response;
   std::atomic<Phase> phase{Phase::Queued};
   VmAccessOutcome outcome = VmAccessOutcome::Unavailable;
-  std::optional<CanonicalLineFreshness::ReadStamp> read_stamp;
+  bool request_fill = false;
+  std::shared_ptr<const amdgpu::PendingCacheFill> pending_fill;
   std::atomic<bool> cancelled{false};
 };
 
@@ -118,8 +116,8 @@ private:
           } else {
             std::ranges::copy_n(at, size, request->response.begin());
             ++request->backing->read_effects;
-            if (request->backing->read_freshness) {
-              request->read_stamp = request->backing->read_freshness->try_capture_read(
+            if (request->request_fill && request->backing->read_backing_id) {
+              request->pending_fill = std::make_shared<const amdgpu::PendingCacheFill>(
                   request->backing->read_backing_id, request->address, size);
             }
           }
@@ -140,12 +138,13 @@ public:
   AsyncVmOperation(AsyncVmOwner &owner, std::shared_ptr<AsyncVmRequest> request)
       : owner_(owner), request_(std::move(request)) {}
 
-  void submit() override {
+  void submit(CacheAllocation allocation) override {
+    request_->request_fill = allocation == CacheAllocation::RequestFill;
     ++request_->backing->posts;
+    owner_.enqueue(request_);
     if (request_->backing->submit_probe) {
       request_->backing->submit_probe();
     }
-    owner_.enqueue(request_);
   }
 
   VmAccessOutcome poll(std::span<std::byte> result) override {
@@ -184,9 +183,12 @@ public:
     return request_->outcome;
   }
 
-  [[nodiscard]] std::optional<CanonicalLineFreshness::ReadStamp>
-  completed_read_stamp() const override {
-    return request_->read_stamp;
+  [[nodiscard]] std::shared_ptr<const amdgpu::PendingCacheFill>
+  pending_cache_fill() const override {
+    if (request_->phase.load(std::memory_order_acquire) != AsyncVmRequest::Phase::Done) {
+      return {};
+    }
+    return request_->pending_fill;
   }
 
   void cancel() noexcept override {

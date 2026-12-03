@@ -107,8 +107,8 @@ public:
                                           uint64_t admission_generation, uint64_t cache_identity);
 
   /// Optionally fill one K$ line fragment from a canonical peer read.
-  /// The caller must hold exact ingress, current-VM, and canonical-line
-  /// freshness authority through this call. The span must be nonempty and
+  /// The caller holds ingress, the current VM namespace and the requester
+  /// cache fill guard through this call. The span must be nonempty and
   /// contained in one line. A dirty-line refusal leaves tags and replacement
   /// order unchanged; normal epoch reconciliation may discard stale lines.
   /// This method never invokes VM admission or backing traffic.

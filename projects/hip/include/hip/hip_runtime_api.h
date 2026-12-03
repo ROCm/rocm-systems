@@ -2539,8 +2539,8 @@ hipError_t hipSetDevice(int deviceId);
  *
  * @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
  *
- * @see #hipGetDevice, #hipGetDeviceCount. #hipSetDevice. #hipGetDeviceProperties.
- * #hipSetDeviceFlags. #hipChooseDevice
+ * @see #hipGetDevice, #hipGetDeviceCount, #hipSetDevice, hipGetDeviceProperties,
+ * #hipSetDeviceFlags, hipChooseDevice
  *
  * */
 hipError_t hipSetValidDevices(int* device_arr, int len);
@@ -5755,8 +5755,10 @@ hipError_t hipMemcpyFromSymbolAsync(void* dst, const void* symbol, size_t sizeBy
  * src/dest as the peerDevice argument. If enabling device peer access is not done, the memory copy
  * will still work, but will perform the copy using a staging buffer on the host.
  *
- *  @note If host or dst are not pinned, the memory copy will be performed synchronously. For
- * best performance, use hipHostMalloc to allocate host memory that is transferred asynchronously.
+ *  @note For transfers between device memory and pageable (not pinned) host memory, the function
+ * might be synchronous with respect to the host. If pageable memory must first be staged to pinned
+ * memory, the runtime may synchronize with the stream and stage the copy into pinned memory. For
+ * asynchronous transfers, use hipHostMalloc to allocate the host memory.
  *
  *  @param[out] dst Data being copy to
  *  @param[in]  src Data being copy from
@@ -6682,6 +6684,33 @@ hipError_t hipMipmappedArrayGetMemoryRequirements(hipArrayMemoryRequirements* me
  */
 hipError_t hipArrayGetSparseProperties(hipArraySparseProperties* sparseProperties,
                                        hipArray_t array);
+
+/**
+ * @brief Returns the memory requirements of a HIP array.
+ *
+ * @param[out] memoryRequirements Pointer to hipArrayMemoryRequirements
+ * @param[in] array HIP array to get the memory requirements of
+ * @param[in] device Device to get the memory requirements for
+ *
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidHandle, #hipErrorInvalidDevice,
+ * #hipErrorNotSupported
+ *
+ * Returns the memory requirements of a HIP array in memoryRequirements.
+ *
+ * The returned value in hipArrayMemoryRequirements::size represents the total size of the HIP
+ * array. The returned value in hipArrayMemoryRequirements::alignment represents the alignment
+ * necessary for mapping the HIP array.
+ *
+ * A mipmap level array obtained with hipMipmappedArrayGetLevel or hipGetMipmappedArrayLevel owns
+ * no memory of its own, so #hipErrorInvalidValue is returned for it. Use
+ * hipMipmappedArrayGetMemoryRequirements on the mipmapped array it belongs to instead.
+ *
+ * @note Unlike CUDA, HIP has no deferred-mapping array flag, so this query is accepted for any
+ * other HIP array. The values describe the memory backing the array on the device it was created
+ * on.
+ */
+hipError_t hipArrayGetMemoryRequirements(hipArrayMemoryRequirements* memoryRequirements,
+                                         hipArray_t array, hipDevice_t device);
 // doxygen end Memory
 /**
  * @}

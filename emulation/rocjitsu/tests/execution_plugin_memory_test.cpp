@@ -2180,7 +2180,8 @@ TEST(RoutedMemoryObservationTest, AnUnroutableAccessIsReportedRatherThanDropped)
 TEST(ExecutionPluginTest, MemoryPipelineFlatCountersFollowTargetIssuePolicy) {
   enum class Operation { Load, Store, ReturningAtomic, Atomic };
   enum class Space { Global, Lds, Scratch, GlobalAndScratch };
-  for (const std::string_view arch : {"cdna2", "cdna4", "rdna1", "rdna2", "rdna4", "cdna5"}) {
+  for (const std::string_view arch :
+       {"cdna1", "cdna2", "cdna3", "cdna4", "rdna1", "rdna2", "rdna4", "cdna5"}) {
     const bool gfx10 = arch == "rdna1" || arch == "rdna2";
     for (const auto operation :
          {Operation::Load, Operation::Store, Operation::ReturningAtomic, Operation::Atomic}) {
@@ -2194,7 +2195,7 @@ TEST(ExecutionPluginTest, MemoryPipelineFlatCountersFollowTargetIssuePolicy) {
           SCOPED_TRACE(static_cast<int>(operation));
           SCOPED_TRACE(static_cast<int>(space));
           SCOPED_TRACE(exec);
-          const bool cdna_legacy = arch == "cdna2" || arch == "cdna4";
+          const bool cdna_legacy = arch.starts_with("cdna") && arch != "cdna5";
           const bool split = arch == "rdna4" || arch == "cdna5";
           const uint32_t wave_size = cdna_legacy ? 64 : 32;
           PluginFixture f;
@@ -2239,7 +2240,8 @@ TEST(ExecutionPluginTest, MemoryPipelineFlatCountersFollowTargetIssuePolicy) {
           const auto decode = [&](const auto &words) {
             inst.reset(decode_valid(*decoder, words.data()));
           };
-          if (arch == "cdna2") {
+          if (cdna_legacy && arch != "cdna4") {
+            // CDNA1–3 share these generic FLAT encodings.
             decode(cdna2::build_flat(
                 load    ? cdna2::kFlatLoadDwordFlat
                 : store ? cdna2::kFlatStoreDwordFlat
@@ -2293,10 +2295,8 @@ TEST(ExecutionPluginTest, MemoryPipelineFlatCountersFollowTargetIssuePolicy) {
               : gfx10 && !result ? WaitCounterType::VSCNT
                                  : WaitCounterType::VMCNT;
           const auto ds_counter = split ? WaitCounterType::DSCNT : WaitCounterType::LGKMCNT;
-          EXPECT_EQ(std::ranges::count(counters, vm_counter),
-                    !cdna_legacy || (exec && space != Space::Lds) ? 1 : 0);
-          EXPECT_EQ(std::ranges::count(counters, ds_counter),
-                    !cdna_legacy || (exec && space == Space::Lds) ? 1 : 0);
+          EXPECT_EQ(std::ranges::count(counters, vm_counter), !cdna_legacy || exec ? 1 : 0);
+          EXPECT_EQ(std::ranges::count(counters, ds_counter), !cdna_legacy || exec ? 1 : 0);
           EXPECT_EQ(std::ranges::count(counters, WaitCounterType::EXPCNT), exports);
         }
       }
