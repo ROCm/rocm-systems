@@ -520,8 +520,8 @@ static ncclResult_t ncclGinProxyRegMrSym(void* ginCtx, void* addr, size_t size, 
   return ncclSuccess;
 }
 
-// RCCL: registers with a caller-supplied DMA-BUF fd, e.g. the owner's fd for an imported host segment, or fd -1
-// for a per-segment backend to walk the segments (never replaced by a whole-range export).
+// RCCL: registers with a caller-supplied DMA-BUF fd, e.g. an imported host segment's owner fd, or fd -1 for a
+// per-segment backend (see transport/rccl_mseg.h); never replaced by a whole-range export.
 static ncclResult_t ncclGinProxyRegMrSymDmaBuf(void* ginCtx, void* addr, size_t size, int type, uint64_t offset,
                                                int fd, uint64_t mrFlags, void** mhandle, void** ginHandle) {
   struct ncclGinProxyCollComm* cComm = (struct ncclGinProxyCollComm*)ginCtx;

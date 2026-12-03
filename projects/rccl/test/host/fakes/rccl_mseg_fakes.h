@@ -15,7 +15,7 @@
 
 // rcclRmaProxyMaxInflightRequests: defaults to no multi-segment cap.
 extern std::function<uint32_t(bool /*multiSeg*/, uint32_t /*maxRequests*/)> g_rmaMaxInflightRequests;
-// rcclHostSegmentFdLookup: defaults to no published owner fd (-1).
+// rcclHostSegmentFdLookup: -1 by default; a non-negative return is owned and closed by the caller, so return a dup.
 extern std::function<int(uintptr_t /*base*/, size_t /*len*/, uint64_t* /*offset*/)> g_hostSegmentFdLookup;
 
 #endif // RCCL_TEST_HOST_RCCL_MSEG_FAKES_H_

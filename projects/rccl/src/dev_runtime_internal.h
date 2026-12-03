@@ -93,9 +93,10 @@ struct ncclDevrMemory {
   // allocTracker bytes owned by this registration: nonzero only for the devComm resource
   // window, whose handle RCCL creates. User windows retain an existing allocation.
   size_t allocTrackedBytes;
-  // RCCL: owner's DMA-BUF fd per host segment, kept from this rank's export or fetched (-1 otherwise); closed on destroy.
+  // RCCL: owner's DMA-BUF fd per host segment, this rank's export or fetched (-1 otherwise); closed on destroy.
   int* hostOwnerFds;
-  ncclResult_t hostOwnerFdStatus; // RCCL: owner-fd result or LSA refusal; symMemoryObtain agrees on it before GIN/RMA
+  // RCCL: owner-fd result, mixed-owner reject or LSA refusal; symMemoryObtain agrees on it before GIN/RMA.
+  ncclResult_t hostOwnerFdStatus;
 };
 
 ncclResult_t ncclDevrPopulateSegmentSizes(struct ncclDevrMemory* mem, int numSegments);

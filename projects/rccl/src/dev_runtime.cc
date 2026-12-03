@@ -536,17 +536,25 @@ static ncclResult_t symMemorySetAccessForVASegment(struct ncclComm* comm, symLsa
   return ncclSuccess;
 }
 
-static ncclResult_t symMemoryExportSegmentHandle(struct ncclComm* comm, symLsaMessage* msg,
-                                                 CUmemGenericAllocationHandle memHandle, size_t segmentSize) {
+// RCCL: fills type, size and handle type, plus the handle a peer's proxy exports for a POSIX segment; exports nothing.
+static ncclResult_t symMemoryDescribeSegmentHandle(symLsaMessage* msg, CUmemGenericAllocationHandle memHandle,
+                                                   size_t segmentSize) {
   ncclResult_t ret = ncclSuccess;
   CUmemAllocationProp prop;
   CUCHECKGOTO(cuMemGetAllocationPropertiesFromHandle(&prop, memHandle), ret, fail);
   msg->type = prop.location.type;
   msg->segmentSize = segmentSize;
   msg->handleType = rcclShareableHandleType(prop);
-  if (msg->handleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
-    msg->memHandle = memHandle;
-  } else {
+  if (msg->handleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) msg->memHandle = memHandle;
+fail:
+  return ret;
+}
+
+static ncclResult_t symMemoryExportSegmentHandle(struct ncclComm* comm, symLsaMessage* msg,
+                                                 CUmemGenericAllocationHandle memHandle, size_t segmentSize) {
+  ncclResult_t ret = ncclSuccess;
+  NCCLCHECKGOTO(symMemoryDescribeSegmentHandle(msg, memHandle, segmentSize), ret, fail); // RCCL: shared with GIN-only.
+  if (msg->handleType != CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
     CUCHECKGOTO(cuMemExportToShareableHandle(&msg->fabricHandle, memHandle, msg->handleType, 0), ret, fail);
   }
 fail:
@@ -700,7 +708,7 @@ static ncclResult_t symMemoryMapLsa(struct ncclComm* comm, struct ncclDevrMemory
     for (int segment = 0; segment < numSegments; segment++) localHostFds[segment] = -1;
   }
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
-  else if (ncclParamSymReuseSysmemHandles() && mem->globalHasSysmemSegment) {
+  if (localHostFds == nullptr && ncclParamSymReuseSysmemHandles() && mem->globalHasSysmemSegment) {
     mem->hostOwnerFdStatus = ncclSystemError;
   }
 #endif
@@ -711,8 +719,12 @@ static ncclResult_t symMemoryMapLsa(struct ncclComm* comm, struct ncclDevrMemory
       // The local handle is reused directly, so only its segment size is needed.
       msg->segmentSize = segmentSizes[segment];
     } else {
-      NCCLCHECKGOTO(symMemoryExportSegmentHandle(comm, msg, mem->memHandles[segment], segmentSizes[segment]), ret,
-                    fail);
+      if (registerLsa) {
+        NCCLCHECKGOTO(symMemoryExportSegmentHandle(comm, msg, mem->memHandles[segment], segmentSizes[segment]), ret,
+                      fail);
+      } else { // RCCL: a GIN-only window only fetches host owner fds, so nothing is exported for peers to import.
+        NCCLCHECKGOTO(symMemoryDescribeSegmentHandle(msg, mem->memHandles[segment], segmentSizes[segment]), ret, fail);
+      }
       INFO(NCCL_REG, "[%d] Segment %d, Type : %d, numSegments : %d, Segment size : %ld, memHandle : %lld",
            devr->lsaDomainSelf, segment, msg->type, numSegments, msg->segmentSize, msg->memHandle);
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
@@ -756,8 +768,9 @@ static ncclResult_t symMemoryMapLsa(struct ncclComm* comm, struct ncclDevrMemory
       }
       if (nHost > 1 && nDevice > 0) {
         WARN("Symmetric LSA segment %d mixes host and device owners", segment);
-        ret = ncclInvalidUsage;
-        goto fail;
+        // RCCL: decided from gathered messages, so symMemoryObtain can share it with other LSA domains.
+        mem->hostOwnerFdStatus = ncclInvalidUsage;
+        goto leave;
       }
       if (nHost == 1) {
         for (int r = 0; r < devr->lsaDomainSize; r++) {
@@ -765,11 +778,12 @@ static ncclResult_t symMemoryMapLsa(struct ncclComm* comm, struct ncclDevrMemory
           messages[r * maxSegments + segment].type = hostType;
         }
       }
-      // RCCL: a rank that exported its own fd registers that fd. With one exporter, other ranks import its fd
-      // (an imported handle cannot export, and may read as host); with several an import could be a peer's pages.
+      // RCCL: a rank that exported its own fd registers it. With one same-host exporter (fds cannot cross hosts),
+      // other ranks import its fd, as an imported handle cannot export; with several it could be a peer's pages.
       int exporter = -1, nExporters = 0;
       for (int r = 0; r < devr->lsaDomainSize; r++) {
         if (segment >= segmentCounts[r] || !messages[r * maxSegments + segment].hostExportable) continue;
+        if (r != devr->lsaDomainSelf && !symPeerSharesHost(comm, r)) continue;
         if (nExporters++ == 0) exporter = r;
       }
       if (segment < numSegments && localHostFds != nullptr && localHostFds[segment] >= 0) {
@@ -1379,15 +1393,16 @@ static ncclResult_t symMemoryObtain(struct ncclComm* comm, CUmemGenericAllocatio
   // Map LSA-accessible unicast addresses into flat VA space.
   NCCLCHECKGOTO(symMemoryMapLsa(comm, mem), ret, fail_mem_space);
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
-  // RCCL: an owner-fd failure is rank-local and a cross-host refusal is per LSA domain, so all ranks agree on them
-  // even without GIN/RMA; else peers hang in the next collective (team setup, the next window, or GIN enable).
-  if ((globalHasSysmemSegment && ncclParamSymReuseSysmemHandles()) || comm->MNNVL || comm->p2pCrossClique) {
+  // RCCL: owner-fd failures are rank-local and mixed-owner rejects or MNNVL LSA refusals per domain (cross-clique
+  // implies MNNVL), so all ranks agree on them; else peers hang in the next collective (team setup, window, GIN).
+  if ((globalHasSysmemSegment && ncclParamSymReuseSysmemHandles()) ||
+      (comm->MNNVL && ncclDevrWinRegEnabled(winFlags, ncclDevrRegisterLsa))) {
     globalSegmentInfo[comm->rank].ownerFdStatus = mem->hostOwnerFdStatus;
     NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, globalSegmentInfo, sizeof(*globalSegmentInfo)), ret,
                   fail_mem_space);
     for (int r = 0; r < comm->nRanks && mem->hostOwnerFdStatus == ncclSuccess; r++) {
       if (globalSegmentInfo[r].ownerFdStatus != ncclSuccess) {
-        WARN("Symmetric window: rank %d could not set up its host segments", r);
+        WARN("Symmetric window: rank %d could not set up its symmetric segments", r);
         mem->hostOwnerFdStatus = globalSegmentInfo[r].ownerFdStatus;
       }
     }

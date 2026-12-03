@@ -118,6 +118,7 @@ static inline ncclResult_t RecordCudaFree(T* ptr, struct ncclMemManager* manager
 
 #include <gtest/gtest.h>
 
+#include "ScopeExit.h"
 #include "ScopedHook.h"
 #include "StickyHipLastError.h"
 #include "../common/LogCapture.hpp"  // CaptureLog: assert on WARN text
@@ -136,6 +137,7 @@ static inline ncclResult_t RecordCudaFree(T* ptr, struct ncclMemManager* manager
 #include <initializer_list>
 #include <memory>
 #include <string>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
@@ -922,10 +924,10 @@ TEST_F(SymMemorySetAccessTest, SetAccessFails_ReturnsError) {
 
 
 // ---------------------------------------------------------------------------
-// symMemoryExportSegmentHandle records a segment's location type and size in
-// the outgoing message, then publishes the handle one of two ways: POSIX-FD
-// handles are passed through as-is, anything else is exported to a shareable
-// handle. Both CUCHECKGOTOs jump to the same trailing label.
+// symMemoryDescribeSegmentHandle records a segment's location type, size and
+// handle type in the outgoing message, passing POSIX-FD handles through as-is.
+// symMemoryExportSegmentHandle adds the export of any other handle type to a
+// shareable handle.
 //
 // ncclCuMemHandleType is a stub global fixed to POSIX-FD; the fixture saves and
 // restores it so the export branch can be reached without leaking the change.
@@ -984,6 +986,30 @@ TEST_F(SymMemoryExportSegmentHandleTest, NonPosixHandle_ExportsShareableHandle) 
   EXPECT_EQ(symMemoryExportSegmentHandle(comm, &msg, {}, 4096), ncclSuccess);
   EXPECT_EQ(exportHandle.calls, 1);
   EXPECT_EQ(msg.segmentSize, 4096u);
+}
+
+// Describing a segment (the GIN-only exchange) never exports a shareable handle, so an export that would fail
+// cannot fail it; the message still carries what the owner-fd logic reads.
+TEST_F(SymMemoryExportSegmentHandleTest, Describe_NonPosixHandle_NeverExports) {
+  ncclCuMemHandleType = kMemHandleTypeNonPosix;
+  ScopedHook exportHandle(g_hipMemExportToShareableHandle,
+                          [](void*, hipMemGenericAllocationHandle_t, hipMemAllocationHandleType,
+                             unsigned long long) { return hipErrorInvalidValue; });
+
+  EXPECT_EQ(symMemoryDescribeSegmentHandle(&msg, {}, 4096), ncclSuccess);
+  EXPECT_EQ(exportHandle.calls, 0) << "no handle leaves this rank";
+  EXPECT_EQ(msg.segmentSize, 4096u);
+  EXPECT_EQ(msg.handleType, kMemHandleTypeNonPosix);
+}
+
+// A POSIX segment's description carries the handle a peer's proxy exports when it fetches the owner fd.
+TEST_F(SymMemoryExportSegmentHandleTest, Describe_PosixHandle_CarriesTheHandleForTheProxy) {
+  ncclCuMemHandleType = hipMemHandleTypePosixFileDescriptor;
+  const hipMemGenericAllocationHandle_t handle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1234);
+
+  EXPECT_EQ(symMemoryDescribeSegmentHandle(&msg, handle, 4096), ncclSuccess);
+  EXPECT_EQ(msg.handleType, hipMemHandleTypePosixFileDescriptor);
+  EXPECT_EQ(msg.memHandle, handle);
 }
 
 // Branch: an allocation created without the comm's type (host VMM under MNNVL) is shared with the POSIX type it
@@ -1819,8 +1845,10 @@ TEST_F(SymMemoryMapLsaTest, Publish_IndexesOwnerFdsBySegmentVa) {
   mem.primaryAddr = reinterpret_cast<void*>(0x200000);
   mem.hostOwnerFds = fds;
   ASSERT_GE(fds[1], 0);
+  ASSERT_EQ(fcntl(fds[1], F_GETFD) & FD_CLOEXEC, 0) << "dup() starts without FD_CLOEXEC";
 
   symMemoryPublishHostOwnerFds(&mem);
+  EXPECT_NE(fcntl(fds[1], F_GETFD) & FD_CLOEXEC, 0) << "the registered owner fd stays out of exec'd children";
 
   uint64_t off = 7;
   EXPECT_EQ(rcclHostSegmentFdLookup(0x200000, 4096, &off), -1);
@@ -1835,6 +1863,49 @@ TEST_F(SymMemoryMapLsaTest, Publish_IndexesOwnerFdsBySegmentVa) {
   EXPECT_EQ(mem.hostOwnerFds, nullptr);
   EXPECT_EQ(rcclHostSegmentFdLookup(0x200000 + 4096, 8192, &off), -1);
   EXPECT_EQ(fcntl(owned, F_GETFD), -1);
+}
+
+// A covered range whose dup fails is reported apart from "no owner fd", so GIN registration fails instead of
+// falling back to the plain path.
+TEST_F(SymMemoryMapLsaTest, Lookup_DupFailureIsNotReportedAsMissing) {
+  ASSERT_EQ(pipe(pipeFds), 0);
+  const int fd = dup(pipeFds[1]);
+  ASSERT_GE(fd, 0);
+  rcclHostSegmentFdRegister(reinterpret_cast<void*>(0x300000), 4096, fd);
+  ScopeExit unpublish([fd] {
+    rcclHostSegmentFdDeregister(fd);
+    close(fd);
+  });
+  struct rlimit old;
+  ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &old), 0);
+  struct rlimit none = {0, old.rlim_max};
+  ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &none), 0);
+  uint64_t off = 7;
+  const int got = rcclHostSegmentFdLookup(0x300000, 4096, &off);
+  ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &old), 0);
+  if (got >= 0) close(got);
+  EXPECT_EQ(got, RCCL_HOST_SEGMENT_FD_DUP_FAILED);
+  EXPECT_EQ(rcclHostSegmentFdLookup(0x400000, 4096, &off), -1);
+}
+
+// Without a host segment, or with SYM_REUSE_SYSMEM_HANDLES off, nothing consumes owner fds, so a GIN-only window
+// keeps skipping the exchange.
+TEST_F(SymMemoryMapLsaTest, GinOnlyWindow_NoHostSegmentOrReuseOff_SkipsExchange) {
+  mem.winFlags = NCCL_WIN_GIN_ONLY;
+  for (const bool hasSysmem : {true, false}) {
+    SCOPED_TRACE(hasSysmem ? "host segment, reuse off" : "no host segment, reuse on");
+    mem.globalHasSysmemSegment = hasSysmem;
+    ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", hasSysmem ? 0 : 1));
+    ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+    ScopedHook gather(g_devrBootstrapIntraNodeAllGather, [](void*, int*, int, int, void*, int) { return ncclSuccess; });
+    ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
+
+    EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+    EXPECT_EQ(props.calls, 0);
+    EXPECT_EQ(gather.calls, 0);
+    EXPECT_EQ(proxy.calls, 0);
+    EXPECT_EQ(mem.hostOwnerFds, nullptr);
+  }
 }
 
 #if defined(__HIP_PLATFORM_AMD__) && NCCL_CUMEM_HOST_GATE
@@ -1870,8 +1941,9 @@ TEST_F(SymMemoryMapLsaTest, SingleHostOwnerBesideImportedDevice_Succeeds) {
 
 // Two host owners beside a device owner is a genuine mix. The reject must fire on
 // a segment index this rank does not own, otherwise the wider ranks fail while
-// this one waits at the closing barrier.
-TEST_F(SymMemoryMapLsaTest, MixedOwnersOnPeerOnlySegment_ReturnsInvalidUsage) {
+// this one waits at the closing barrier. It is recorded as the window status so
+// symMemoryObtain shares it with other LSA domains.
+TEST_F(SymMemoryMapLsaTest, MixedOwnersOnPeerOnlySegment_RecordsInvalidUsage) {
   lsaRankList.assign({0, 1, 2, 3});
   comm->devrState.lsaDomainRankList = lsaRankList.data();
   comm->devrState.lsaDomainSize = 4;
@@ -1896,7 +1968,8 @@ TEST_F(SymMemoryMapLsaTest, MixedOwnersOnPeerOnlySegment_ReturnsInvalidUsage) {
                     });
   ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
 
-  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclInvalidUsage);
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(mem.hostOwnerFdStatus, ncclInvalidUsage);
   EXPECT_EQ(barrier.calls, 0);
 }
 
@@ -2241,6 +2314,70 @@ TEST_F(SymMemoryMapLsaTest, GinOnlyHybrid_CreatorKeepsOwnFd) {
   EXPECT_GE(exported, 0);
 }
 
+// A GIN-only window only fetches host owner fds, so its device segment's non-POSIX (e.g. MNNVL FABRIC) handle is
+// never exported; a failing export would otherwise drop this rank out of the exchange.
+TEST_F(SymMemoryMapLsaTest, GinOnlyHybrid_DoesNotExportNonPosixHandle) {
+  mem.winFlags = NCCL_WIN_GIN_ONLY;
+  mem.globalHasSysmemSegment = true;
+  const hipMemAllocationHandleType saved = ncclCuMemHandleType;
+  ncclCuMemHandleType = kMemHandleTypeNonPosix;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
+  ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportReturns(hipErrorInvalidValue));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, 1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
+  ScopedHook map(g_hipMemMap, [](void*, size_t, size_t, hipMemGenericAllocationHandle_t, unsigned long long) {
+    return hipSuccess;
+  });
+
+  const ncclResult_t ret = symMemoryMapLsa(comm, &mem);
+  ncclCuMemHandleType = saved;
+  EXPECT_EQ(ret, ncclSuccess);
+  EXPECT_EQ(exportFd.calls, 0);
+  EXPECT_EQ(gather.calls, 1);
+  EXPECT_EQ(mem.hostOwnerFdStatus, ncclSuccess);
+}
+
+// An LSA peer imports the same hybrid window's device segment, so its handle must be exported; a failed export fails
+// the window rather than publishing a handle no peer can import.
+TEST_F(SymMemoryMapLsaTest, LsaHybrid_FailedNonPosixExportFailsTheWindow) {
+  mem.globalHasSysmemSegment = true;
+  const hipMemAllocationHandleType saved = ncclCuMemHandleType;
+  ncclCuMemHandleType = kMemHandleTypeNonPosix;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
+  ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportReturns(hipErrorInvalidValue));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, 1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
+
+  const ncclResult_t ret = symMemoryMapLsa(comm, &mem);
+  ncclCuMemHandleType = saved;
+  EXPECT_NE(ret, ncclSuccess);
+  EXPECT_EQ(exportFd.calls, 1);
+}
+
+// An MNNVL LSA domain can span hosts with one host owner per host. Only the same-host exporter counts, since a
+// POSIX fd cannot be fetched from another host, so this importer still fetches its own host owner's fd.
+TEST_F(SymMemoryMapLsaTest, ExportFails_OtherHostExporterDoesNotBlockTheSameHostOne) {
+  const int ranks[] = {5, 6, 7};
+  SetTeam(ranks, 3, /*self=*/2);
+  peers[5].hostHash = 1;
+  ASSERT_EQ(pipe(pipeFds), 0);
+  int asked = -1;
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportReturns(hipErrorInvalidValue));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{0, kLocHost, 1}, {1, kLocHost, 1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FetchReturnsPipeFd(&asked));
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(proxy.calls, 1);
+  EXPECT_EQ(asked, 6) << "the fd comes from the same-host exporter";
+  ASSERT_NE(mem.hostOwnerFds, nullptr);
+  EXPECT_GE(mem.hostOwnerFds[0], 0);
+  symMemoryCloseHostOwnerFds(&mem);
+}
+
 // A creating rank whose fd table cannot be allocated offers no fd. It must not borrow the one peer exporter's fd,
 // which may be a different allocation; the window fails instead, and symMemoryObtain agrees on that status.
 TEST_F(SymMemoryMapLsaTest, LocalFdTableAllocFails_CreatorFailsTheWindowInsteadOfBorrowing) {
@@ -2265,25 +2402,6 @@ TEST_F(SymMemoryMapLsaTest, LocalFdTableAllocFails_CreatorFailsTheWindowInsteadO
   EXPECT_EQ(mem.hostOwnerFds, nullptr);
 }
 
-// Without a host segment, or with SYM_REUSE_SYSMEM_HANDLES off, nothing consumes owner fds, so a GIN-only window
-// keeps skipping the exchange.
-TEST_F(SymMemoryMapLsaTest, GinOnlyWindow_NoHostSegmentOrReuseOff_SkipsExchange) {
-  mem.winFlags = NCCL_WIN_GIN_ONLY;
-  for (const bool hasSysmem : {true, false}) {
-    SCOPED_TRACE(hasSysmem ? "host segment, reuse off" : "no host segment, reuse on");
-    mem.globalHasSysmemSegment = hasSysmem;
-    ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", hasSysmem ? 0 : 1));
-    ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
-    ScopedHook gather(g_devrBootstrapIntraNodeAllGather, [](void*, int*, int, int, void*, int) { return ncclSuccess; });
-    ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
-
-    EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
-    EXPECT_EQ(props.calls, 0);
-    EXPECT_EQ(gather.calls, 0);
-    EXPECT_EQ(proxy.calls, 0);
-    EXPECT_EQ(mem.hostOwnerFds, nullptr);
-  }
-}
 #endif
 
 
@@ -3906,8 +4024,8 @@ TEST_F(SymMemoryObtainRegisterTest, PeerOwnerFdFailure_FailsBeforeGinRegistratio
     static_cast<GatheredSegmentInfo*>(buf)[1].ownerFdStatus = ncclSystemError;
     return ncclSuccess;
   });
-  ScopedHook reg(g_devrGinRegister,
-                 [](ncclComm*, void*, size_t, void*[], ncclGinWindow_t[], uint32_t[], int, bool, int) { return ncclSuccess; });
+  ScopedHook reg(g_devrGinRegister, [](ncclComm*, void*, size_t, void*[], ncclGinWindow_t[], uint32_t[], int, bool,
+                                       int) { return ncclSuccess; });
 
   EXPECT_EQ(Obtain(/*numSegments=*/1, /*size=*/4096, /*hasSysmem=*/true), ncclSystemError);
   EXPECT_EQ(gathers, 2);
@@ -3942,25 +4060,31 @@ TEST_F(SymMemoryObtainRegisterTest, HybridReuseOff_SkipsOwnerFdGather) {
   EXPECT_EQ(gather.calls, 1);
 }
 
-// With MNNVL an LSA domain is a fabric clique, and a cross-host refusal is agreed only inside it. Even a device-only
-// window re-gathers the status, so a refusal in another clique fails this rank too instead of leaving it to hang.
-TEST_F(SymMemoryObtainRegisterTest, MnnvlOrCrossClique_PeerDomainRefusalFailsThisRank) {
-  for (const bool crossClique : {false, true}) {
-    SCOPED_TRACE(crossClique ? "p2pCrossClique" : "MNNVL");
-    comm->MNNVL = crossClique ? 0 : 1;
-    comm->p2pCrossClique = crossClique;
-    auto deviceOnly = GatherReporting({{1, false, 4096}, {1, false, 4096}});
-    int gathers = 0;
-    ScopedHook gather(g_devrBootstrapAllGather, [&](void* state, void* buf, int size) {
-      if (gathers++ == 0) return deviceOnly(state, buf, size);
-      static_cast<GatheredSegmentInfo*>(buf)[1].ownerFdStatus = ncclInvalidUsage;
-      return ncclSuccess;
-    });
+// With MNNVL (which cross-clique P2P implies) an LSA domain is a fabric clique, and a cross-host refusal is agreed only
+// inside it. Even a device-only LSA window re-gathers the status, so a refusal in another clique fails this rank too.
+TEST_F(SymMemoryObtainRegisterTest, Mnnvl_PeerDomainRefusalFailsThisRank) {
+  comm->MNNVL = 1;
+  auto deviceOnly = GatherReporting({{1, false, 4096}, {1, false, 4096}});
+  int gathers = 0;
+  ScopedHook gather(g_devrBootstrapAllGather, [&](void* state, void* buf, int size) {
+    if (gathers++ == 0) return deviceOnly(state, buf, size);
+    static_cast<GatheredSegmentInfo*>(buf)[1].ownerFdStatus = ncclInvalidUsage;
+    return ncclSuccess;
+  });
 
-    EXPECT_EQ(Obtain(), ncclInvalidUsage);
-    EXPECT_EQ(gathers, 2);
-    EXPECT_EQ(comm->devrState.memHead, nullptr);
-  }
+  EXPECT_EQ(Obtain(), ncclInvalidUsage);
+  EXPECT_EQ(gathers, 2);
+  EXPECT_EQ(comm->devrState.memHead, nullptr);
+}
+
+// A window without LSA registration maps nothing and cannot refuse, so MNNVL alone adds no status gather.
+TEST_F(SymMemoryObtainRegisterTest, Mnnvl_GinOnlyDeviceWindowSkipsStatusGather) {
+  comm->MNNVL = 1;
+  ScopedHook gather(g_devrBootstrapAllGather,
+                    GatherReporting({{1, false, 4096}, {1, false, 4096}}, {NCCL_WIN_GIN_ONLY, NCCL_WIN_GIN_ONLY}));
+
+  ASSERT_EQ(Obtain(/*numSegments=*/1, /*size=*/4096, /*hasSysmem=*/false, NCCL_WIN_GIN_ONLY), ncclSuccess);
+  EXPECT_EQ(gather.calls, 1);
 }
 
 // Without MNNVL or cross-clique P2P the LSA domain is the node, so a device-only window adds no gather.

@@ -2237,6 +2237,17 @@ TEST_F(GinHostRegisterMicrotest, Register_MultiSegmentWithDmabufEverywhere_Regis
   EXPECT_EQ(2u, fake_.regMrCalls.size());
 }
 
+// An owner fd that is published but cannot be duplicated fails the registration with a clear error, instead of
+// taking the plain path, which cannot register an imported host handle.
+TEST_F(GinHostRegisterMicrotest, Register_OwnerFdDupFails_ReturnsSystemErrorWithoutRegistering) {
+  vtable_.regMrSymDmaBuf = &FakeGin::RegMrSymDmaBuf;
+  g_hostSegmentFdLookup = [](uintptr_t, size_t, uint64_t*) { return RCCL_HOST_SEGMENT_FD_DUP_FAILED; };
+
+  EXPECT_EQ(ncclSystemError, registerWindow(/*winFlags=*/0, /*multiSegment=*/false, NCCL_PTR_HOST));
+  EXPECT_TRUE(fake_.regMrCalls.empty());
+  EXPECT_TRUE(fake_.regMrDmaBufCalls.empty());
+}
+
 // A published owner fd goes to regMrSymDmaBuf on every connection, at its offset.
 TEST_F(GinHostRegisterMicrotest, Register_OwnerFdPublished_RegistersEveryConnectionThroughRegMrSymDmaBuf) {
   vtable_.regMrSymDmaBuf = &FakeGin::RegMrSymDmaBuf;

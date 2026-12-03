@@ -733,6 +733,8 @@ static ncclResult_t ginRegister(struct ncclComm* comm, void* address, size_t siz
   // The lookup returns a dup, closed on every return below.
   uint64_t hostFdOffset = 0;
   int hostFd = rcclHostSegmentFdLookup((uintptr_t)address, size, &hostFdOffset);
+  // RCCL: an imported host segment cannot register by VA, so a failed dup is an error rather than "no owner fd".
+  if (hostFd == RCCL_HOST_SEGMENT_FD_DUP_FAILED) return ncclSystemError;
   struct HostFdCloser {
     int fd;
     ~HostFdCloser() {
@@ -787,11 +789,11 @@ ncclResult_t ncclGinRegister(struct ncclComm* comm, void* address, size_t size,
                      false);
 }
 
-ncclResult_t rcclGinRegisterMultiSeg(struct ncclComm* comm, void* address, size_t size,
-                                     void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
-                                     ncclGinWindow_t ginDevWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
-                                     uint32_t ginWinGenerations[NCCL_GIN_MAX_ACTIVE_BACKENDS], int winFlags,
-                                     int memType) {
+ncclResult_t rcclGinRegisterMultiSeg(
+  struct ncclComm* comm, void* address, size_t size,
+  void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+  ncclGinWindow_t ginDevWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+  uint32_t ginWinGenerations[NCCL_GIN_MAX_ACTIVE_BACKENDS], int winFlags, int memType) {
   return ginRegister(comm, address, size, ginHostWins, ginDevWins, ginWinGenerations, winFlags, true, memType,
                      comm->rcclMultiSegRma);
 }

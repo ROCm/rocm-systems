@@ -133,9 +133,9 @@ bool rcclMultiSegOn(bool pluginRegistersPerSegment) {
 }
 
 bool rcclDevrRmaRegistersMultiSegment(struct ncclComm* comm, int minGlobalNumSegments, int maxGlobalNumSegments) {
-  // only an RMA backend that registers one DMA-BUF MR per physical segment, walking them itself when the proxy
-  // passes fd -1, takes a multi-segment window; it needs one count on every rank and a table that fits.
-  return comm->rcclMultiSegRma && minGlobalNumSegments == maxGlobalNumSegments &&
+  // only an RMA backend that registers one DMA-BUF MR per physical segment (fd -1, see transport/rccl_mseg.h) takes
+  // a multi-segment window; it needs one count on every rank and a table that fits.
+  return comm->rcclMultiSegRma && (minGlobalNumSegments == maxGlobalNumSegments) &&
          rcclRmaSegTableFits(comm->nRanks, maxGlobalNumSegments);
 }
 
@@ -192,7 +192,7 @@ int rcclHostSegmentFdLookup(uintptr_t addr, size_t len, uint64_t* offset) {
       int fd = fcntl(e.fd, F_DUPFD_CLOEXEC, 0);
       if (fd < 0) {
         WARN("Could not duplicate the host owner fd for %p: %s", (void*)addr, strerror(errno));
-        return -1;
+        return RCCL_HOST_SEGMENT_FD_DUP_FAILED;
       }
       *offset = addr - e.base;
       return fd;
