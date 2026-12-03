@@ -1,5 +1,8 @@
 # LLD: One calculation and one output directory for analyze
 
+**JIRA:** AIPROFCOMP-874 (epic AIPROFCOMP-867), with one sub-task per phase, listed in the
+[PR plan](#pr-plan)
+
 ## Motivation
 
 This LLD builds the design of [HLD: One calculation and one output directory for
@@ -9,8 +12,10 @@ per phase.
 The work starts after two stacks merge into `rocprofiler-compute-develop`:
 
 - Phase B of the analysis config redesign (#16821, #16822). Analyze then reads the metric library
-  and the views, and the panel config files are gone. Phase B also removes positional metric ids
-  from every output, including the memory chart layout in the analysis DB.
+  and the views, and the panel config files are gone. Phase B's #15265 adds
+  `compute_metric_value_definition` with the metric library id of each stored value, as schema
+  2.6.0 and memory chart layout 2.0.0. AIPROFCOMP-1079 then removes positional metric ids from
+  every option and output.
 - The memory chart HTML (#16283). It adds `parser.evaluate_kernel_tables`, `write_report` in
   `utils/html_report/report_shell.py`, and the memory chart page.
 
@@ -148,7 +153,8 @@ def filter_workload(workload: Workload, selection: Selection) -> FilteredWorkloa
 - `-k` ids are ranks in `kernel_ranking`, which is built before `-k` applies, as today.
 - `extra_dispatches` is the entry point for features that select dispatches.
   `ml_api_tracing.analyze.orchestrator.select_operator_dispatches` returns this set instead of
-  rewriting `Workload.filter_dispatch_ids`.
+  rewriting `Workload.filter_dispatch_ids`. Analyze `-k` by kernel name (AIPROFCOMP-906) would
+  fill `Selection` the same way.
 - The idle-GPU guard runs here, on the counter rows of the selected dispatches, as
   `evaluation_pipeline.eval_metric` checks them today.
 - The top-kernel table's selection marker comes from `dispatches["selected"]`. The filter no
@@ -177,7 +183,8 @@ def eval_metric(
   aggregation functions in `utils/metrics/aggregation.py` then reduce per code with numpy. They
   repeat each group's value on the group's rows, so row-level and aggregated values still
   combine. Their rules for NaN stay as today.
-- `MetricEvaluator` compiles each formula once per run.
+- `MetricEvaluator` compiles each formula once per run. No evaluation state carries from one
+  group to another.
 - Two-argument `MIN` and `MAX` become elementwise.
 - `TO_INT` truncates each value, as `int()` does today for one kernel, also when it receives a
   group's value repeated on the group's rows.
@@ -202,9 +209,9 @@ The derived results run once, after the values, in the evaluation stage:
 - the membw guidance of the workload and of each kernel (`membw_analysis.engine`);
 - the dual-issue check.
 
-### Analysis DB, schema 2.6.0
+### Analysis DB, schema 2.7.0
 
-PR 7 adds every change of this section in one schema version.
+PR 7 adds every change of this section in one schema version, on top of Phase B's 2.6.0.
 
 #### Principles
 
@@ -233,19 +240,20 @@ PR 7 adds every change of this section in one schema version.
 
 #### New tables
 
-```sql
--- One row per value column of a metric definition: what the stored value is.
-CREATE TABLE compute_metric_value_definition (
-    metric_value_definition_uuid INTEGER PRIMARY KEY,
-    metric_uuid   INTEGER NOT NULL REFERENCES compute_metric_definition,
-    value_name    VARCHAR NOT NULL,  -- as in the value tables, for example "Avg"
-    stat          VARCHAR NOT NULL,  -- value, avg, min, max, std, q1, median, q3,
-                                     -- peak, peak_empirical, pct_of_peak
-    library_id    VARCHAR,           -- for example "l2.hit_rate"; NULL for text cells
-    collected     BOOLEAN NOT NULL,
-    UNIQUE (metric_uuid, value_name)
-);
+Phase B's `compute_metric_value_definition` has one row per value column of a metric definition,
+with `metric_uuid`, `value_name` and `metric_library_id`. PR 7 adds two columns to it:
 
+```sql
+ALTER TABLE compute_metric_value_definition ADD COLUMN
+    stat      VARCHAR;  -- value, avg, min, max, std, q1, median, q3,
+                        -- peak, peak_empirical, pct_of_peak
+ALTER TABLE compute_metric_value_definition ADD COLUMN
+    collected BOOLEAN;  -- false when profile mode collected none of its counters
+```
+
+It also adds one new table:
+
+```sql
 -- The validated roofline ceilings of a workload.
 CREATE TABLE compute_roofline_ceiling (
     roofline_ceiling_uuid INTEGER PRIMARY KEY,
@@ -254,7 +262,7 @@ CREATE TABLE compute_roofline_ceiling (
     memory_level  VARCHAR,           -- for a bandwidth ceiling: "HBM", "L2", "vL1D", "LDS", ...
     data_type     VARCHAR,           -- for a compute ceiling: "FP32", "F16", ...
     pipe          VARCHAR,           -- "VALU" or "MFMA"
-    ai_library_id VARCHAR,           -- the arithmetic-intensity metric this ceiling pairs with
+    ai_metric_library_id VARCHAR,    -- the arithmetic-intensity metric this ceiling pairs with
     source_column VARCHAR NOT NULL,  -- the roofline.csv column, for example "HBMBw"
     value         FLOAT NOT NULL,
     unit          VARCHAR NOT NULL,  -- "bytes/s" or "FLOP/s"
@@ -299,7 +307,7 @@ CREATE TABLE compute_roofline_ceiling (
 | View | Change |
 |---|---|
 | `compute_kernel_view` | Adds `WHERE selected` to its query and to its median sub-query, so its rows stay as today |
-| `compute_kernel_metric_view`, `compute_workload_metric_view` | Gain `library_id` and `stat` |
+| `compute_kernel_metric_view`, `compute_workload_metric_view` | Gain `stat`, next to the `metric_library_id` that Phase B adds |
 | `compute_top_kernel_view` (new) | Rank, dispatch count, duration sum, mean and median, percentage, and whether `-k` selected the kernel |
 | `compute_dispatch_view` (new) | The dispatch list: dispatch id, kernel name, GPU id, PID, and whether it was selected |
 | `compute_metric_value_view` (new) | Values joined with their library id and statistic |
@@ -342,7 +350,7 @@ Anything that a renderer reads is a column.
 - A snapshot test compares the ORM and the view columns with a committed snapshot. It fails when
   types, nullability, constraints, indexes, view columns or a JSON `version` change without a new
   `SCHEMA_VERSION`.
-- A compatibility test runs the queries of schema 2.5.0 on existing tables and views against a new
+- A compatibility test runs the queries of schema 2.6.0 on existing tables and views against a new
   analysis DB.
 - A test fixture DB, built from a committed workload, checks row counts per statistic and per
   `collected` and `selected`.
@@ -470,7 +478,7 @@ No changes.
   - division by zero in a row-level and in an aggregated position;
   - `filter_workload` with valid and unknown ids, `-b` tokens, and the same kept kernels for the
     counter rows and the PC samples;
-  - the new tables, columns, views and JSON versions, the schema snapshot, the 2.5.0 queries, and
+  - the new tables, columns, views and JSON versions, the schema snapshot, the 2.6.0 queries, and
     `PRAGMA foreign_key_check`;
   - the read layer returns the same dataframes that the evaluation stage built.
 - **Integration tests**, on every architecture under `tests/workloads/`:
@@ -492,7 +500,7 @@ There are three stacks on `rocprofiler-compute-develop`, one per phase of the HL
 its own and leaves analyze working. A PR that changes what users see updates its docs, skills and
 CHANGELOG entry in its last commit.
 
-### Phase 1: one linear pipeline, same output
+### Phase 1 (AIPROFCOMP-1094): one linear pipeline, same output
 
 1. test(rocprofiler-compute): Add an analyze benchmark and output comparison
     - Changes:
@@ -523,7 +531,7 @@ CHANGELOG entry in its last commit.
       without an aggregate per architecture; output comparison identical; benchmark shows the
       `stdout` run faster.
 
-### Phase 2: one calculation fills the analysis DB
+### Phase 2 (AIPROFCOMP-1095): one calculation fills the analysis DB
 
 4. fix(rocprofiler-compute): Fill the analysis DB from the evaluation stage
     - Changes: the analysis DB backend uses the evaluation stage and writes in bulk. Its own
@@ -551,11 +559,11 @@ CHANGELOG entry in its last commit.
     - Depends on: PR 5
     - Tests: integration tests with `-b 2`, `-b 16`, unknown ids and several `-k`.
 
-### Phase 3: every output from the analysis DB, in one directory
+### Phase 3 (AIPROFCOMP-1096): every output from the analysis DB, in one directory
 
 7. feat(rocprofiler-compute): Store every result in the analysis DB and read it back
     - Changes:
-      - schema 2.6.0 as listed above, with the report layout, the version policy, the snapshot
+      - schema 2.7.0 as listed above, with the report layout, the version policy, the snapshot
         test and the schema diagrams (D6, D7, D9);
       - the read layer with its grouping registry;
       - the CHANGELOG entry for the contents that change.
@@ -574,7 +582,8 @@ CHANGELOG entry in its last commit.
     - Changes:
       - the output directory, with Abhinab Paul Choudhury as co-author for the resolution from
         #14648;
-      - every run writes every output there, and nothing into the workload directory;
+      - every run writes every output there, and nothing into the workload directory, which
+        delivers the analyze half of AIPROFCOMP-787;
       - `--output-format` is deprecated;
       - docs, skills, and the CHANGELOG with the HLD's migration table.
     - Depends on: PR 8
@@ -582,5 +591,5 @@ CHANGELOG entry in its last commit.
 
 ## Open questions
 
-- **Row key:** Phase B removes positional metric ids. The text of `row_key` follows Phase B's
+- **Row key:** AIPROFCOMP-1079 removes positional metric ids. The text of `row_key` follows its
   decision on how a report row is named once those ids are gone.

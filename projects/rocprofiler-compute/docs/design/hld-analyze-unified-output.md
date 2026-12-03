@@ -1,5 +1,7 @@
 # HLD: One calculation and one output directory for analyze
 
+**JIRA:** AIPROFCOMP-874 (epic AIPROFCOMP-867)
+
 ## System Context
 
 Profile mode runs an application and records hardware counter values for every kernel
@@ -349,11 +351,12 @@ which doesn't change between versions the way positional ids do.
 
 ### Analysis DB changes
 
-All changes are additive (NFR-1), so the schema version moves from 2.5.0 to 2.6.0.
+All changes are additive (NFR-1). Phase B already moves the schema to 2.6.0, and adds the metric
+library id of each stored value. These changes move it to 2.7.0.
 
 | Change | Requirement |
 |---|---|
-| The metric library id and the statistic of each stored value | FR-3 |
+| The statistic of each stored value, next to the metric library id that Phase B adds | FR-3 |
 | Report layout column with its format version | FR-3, NFR-2 |
 | Every dispatch that passes the GPU and dispatch filters, with its PID and whether `-k` selected it. The top-kernel rank and percentage are derived from these rows, in a view that the CSV writer exports | FR-3 |
 | Roofline ceiling table, and each kernel's limiter | FR-2, FR-3 |
@@ -443,7 +446,7 @@ changes how both backends read metrics.
 | Divergence rulings | One test per ruling, for example Percent of Peak present for every metric with a peak | unit |
 | Output directory | Default name, path names, missing parent directories, an error for an existing non-empty directory, no directory for print-only runs | unit + CLI |
 | Workload untouched | A read-only workload analyzes successfully, and its files are unchanged afterwards | integration |
-| Schema and layout versions | Schema 2.6.0; 2.5.0 queries on existing tables and views still work; layout version stored; schema diagrams regenerated | unit |
+| Schema and layout versions | Schema 2.7.0; 2.6.0 queries on existing tables and views still work; layout version stored; schema diagrams regenerated | unit |
 | Deprecation | `--output-format` warns and has no effect | CLI |
 | Evaluation time | On the benchmark workloads, each PR is no slower than the PR before it, and each phase meets NFR-6 | benchmark |
 
