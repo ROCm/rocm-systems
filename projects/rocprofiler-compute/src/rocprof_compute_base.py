@@ -17,6 +17,7 @@ from pc_sampling.pc_sampling_profile import (
     PC_SAMPLING_DEFAULT_INTERVALS,
     pc_sampling_interval_limits,
 )
+from rocprof_compute_soc.metric_library import loader
 from rocprof_compute_soc.soc_base import OmniSoC_Base
 from roofline.run_benchmark import BENCHMARKING_SUPPORTED, run_roofline_benchmark
 from utils.analysis_views import arch_panel_configs
@@ -44,12 +45,12 @@ from utils.utils_common import (
     detect_rocprof,
     format_block_table,
     format_metric_tables,
+    format_table_ascii,
     get_arch_alias_to_panel_id,
     get_arch_panel_id_to_alias,
     get_job_rank_and_size,
     get_version,
     get_version_display,
-    parse_sets_yaml,
     reconfigure_stdio_utf8,
     reject_unknown_metric_ids,
     replace_env,
@@ -417,43 +418,35 @@ class RocProfCompute:
 
     @demarcate
     def list_sets(self) -> None:
-        sets_info = parse_sets_yaml(self.__mspec.gpu_arch)
+        arch = self.__mspec.gpu_arch
+        if not loader.has_metric_library(arch):
+            console_error("Unsupported arch")
+        library = loader.MetricLibrary.load(loader.default_metric_library_dir(), arch)
+        sets_info = library.sets
 
         if not sets_info:
             console_error("No sets configuration found.")
 
+        # Each set's option and title on its first row only
+        rows = [
+            {
+                "Set Option": set_option if index == 0 else "",
+                "Set Title": set_data.get("title", set_option) if index == 0 else "",
+                "Metric Name": library.metrics[metric_id]["name"],
+                "Metric ID": metric_id,
+            }
+            for set_option, set_data in sets_info.items()
+            for index, metric_id in enumerate(set_data["metrics"])
+        ]
         print("\nAvailable Sets:")
-        print("=" * 115)
-
-        # Print header
         print(
-            f"{'Set Option':<35} {'Set Title':<35}"
-            f" {'Metric Name':<30} {'Metric ID':<10}"
+            format_table_ascii(
+                rows,
+                ["Set Option", "Set Title", "Metric Name", "Metric ID"],
+                show_index=False,
+            )
         )
-        print("-" * 115)
-
-        # Print data grouped by set
-        for set_option, set_data in sets_info.items():
-            title = set_data.get("title", set_option)
-            metrics = set_data.get("metric", [])
-
-            first_row = True
-            for metric in metrics:
-                if isinstance(metric, dict) and metric:
-                    metric_id = next(iter(metric.keys()))
-                    metric_name = next(iter(metric.values()))
-
-                    # Only show set info on first row of each set
-                    set_display = set_option if first_row else ""
-                    title_display = title if first_row else ""
-
-                    print(
-                        f"{set_display:<35} {title_display:<35}"
-                        f" {metric_name:<30} {metric_id:<10}"
-                    )
-                    first_row = False
-            # Empty line between sets
-            print()
+        print()
 
         print("Usage Examples:")
         if sets_info:

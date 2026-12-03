@@ -21,7 +21,6 @@ test_categories:
       - test_metric_lock
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
       - test_validate_views
       - test_analysis_views
       - test_parser
@@ -109,7 +108,6 @@ test_categories:
       - test_metric_lock
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
       - test_validate_views
     rocprofiler_compute_ci_exclude:
       - test_profile_live_attach_detach
@@ -123,7 +121,6 @@ test_categories:
       - test_metric_lock
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
       - test_validate_views
     labels:
       - "quick"
@@ -158,7 +155,6 @@ test_categories:
       - test_metric_lock
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
       - test_validate_views
       - test_analysis_views
       - test_parser
@@ -262,7 +258,6 @@ test_categories:
       - test_metric_lock
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
       - test_validate_views
     rocprofiler_compute_ci_exclude:
       - test_profile_live_attach_detach
@@ -276,7 +271,6 @@ test_categories:
       - test_metric_lock
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
       - test_validate_views
     labels:
       - "standard"
@@ -319,7 +313,6 @@ test_categories:
       - test_metric_lock
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
       - test_validate_views
       - test_analysis_views
       - test_parser
@@ -423,7 +416,6 @@ test_categories:
       - test_metric_lock
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
       - test_validate_views
     rocprofiler_compute_ci_exclude:
       - test_profile_live_attach_detach
@@ -437,7 +429,6 @@ test_categories:
       - test_metric_lock
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
       - test_validate_views
     labels:
       - "comprehensive"
@@ -480,7 +471,6 @@ test_categories:
       - test_metric_lock
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
       - test_validate_views
       - test_analysis_views
       - test_parser
@@ -584,7 +574,6 @@ test_categories:
       - test_metric_lock
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
       - test_validate_views
     rocprofiler_compute_ci_exclude:
       - test_profile_live_attach_detach
@@ -598,7 +587,6 @@ test_categories:
       - test_metric_lock
       - test_schema_visualizer
       - test_validate_metric_library
-      - test_validate_sets_metric_ids
       - test_validate_views
     labels:
       - "full"
