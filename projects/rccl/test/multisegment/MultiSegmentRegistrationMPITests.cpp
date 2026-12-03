@@ -107,16 +107,12 @@ TEST_F(UBR_MultiSegment, Generic_Reuse_BeforeCePlanBypassesRegistrationCache)
     if (!validateTestPrerequisites(/*min_processes=*/2)) {
         GTEST_SKIP() << "Requires 2+ ranks";
     }
-    const char* ceAllReduce = std::getenv("RCCL_CE_ALLREDUCE");
-    if (ceAllReduce == nullptr || std::atoi(ceAllReduce) != 1) {
-        GTEST_SKIP() << "BEFORE control requires RCCL_CE_ALLREDUCE=1";
+    if (const char* why = ceRecvOffsetEnvSkipReason()) {
+        GTEST_SKIP() << why;
     }
     const char* forceCeAllReduce = std::getenv("RCCL_FORCE_CE_ALLREDUCE");
     if (forceCeAllReduce == nullptr || std::atoi(forceCeAllReduce) != 1) {
         GTEST_SKIP() << "BEFORE control requires RCCL_FORCE_CE_ALLREDUCE=1";
-    }
-    if (!envCtaPolicyIsZero()) {
-        GTEST_SKIP() << "BEFORE control requires NCCL_CTA_POLICY=2 or ZERO";
     }
     ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
 
