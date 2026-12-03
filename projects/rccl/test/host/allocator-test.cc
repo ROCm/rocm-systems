@@ -892,7 +892,3 @@ TEST_F(AllocatorShadowPoolMicrotest, Destruct_EmptiedPoolStillFreesPages) {
 }
 
 }  // namespace
-
-// TEMPORARY: ccache verification probe. Remove before merge.
-#include <cstdio>
-static const int kCcacheProbe = (std::fputs("ccache-probe: allocator-test rebuilt v2\n", stderr), 0);
