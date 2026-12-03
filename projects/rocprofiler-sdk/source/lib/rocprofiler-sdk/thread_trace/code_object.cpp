@@ -222,6 +222,26 @@ finalize()
     get_registries().wlock([](set_type_t& t) { t.clear(); });
 }
 
+void
+notify_load(rocprofiler_agent_id_t agent, uint64_t codeobj_id, uint64_t addr, uint64_t size)
+{
+    get_registries().wlock([&](set_type_t& t) {
+        for(auto* reg : t)
+        {
+            reg->ld_fn(agent, codeobj_id, addr, size);
+        }
+    });
+}
+
+void
+notify_unload(uint64_t codeobj_id)
+{
+    get_registries().wlock([&](set_type_t& t) {
+        for(auto* reg : t)
+            reg->unld_fn(codeobj_id);
+    });
+}
+
 }  // namespace code_object
 }  // namespace thread_trace
 }  // namespace rocprofiler
