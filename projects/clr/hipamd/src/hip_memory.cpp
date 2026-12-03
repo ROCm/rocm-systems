@@ -4530,9 +4530,9 @@ hipError_t ihipPointerGetAttributes(void* data, hipPointer_attribute attribute,
     }
     case HIP_POINTER_ATTRIBUTE_RANGE_SIZE: {
       if (memObj) {
-        *reinterpret_cast<uint32_t*>(data) = memObj->getSize();
+        *reinterpret_cast<size_t*>(data) = memObj->getSize();
       } else {
-        *reinterpret_cast<uint32_t*>(data) = 0;
+        *reinterpret_cast<size_t*>(data) = 0;
         status = hipErrorInvalidValue;
       }
       break;

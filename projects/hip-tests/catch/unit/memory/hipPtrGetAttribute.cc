@@ -120,9 +120,10 @@ HIP_TEST_CASE(Unit_hipPtrGetAttribute_Simple) {
   REQUIRE(ptr3 == A_d);
 
   // HIP_POINTER_ATTRIBUTE_RANGE_SIZE
-  HIP_CHECK(hipPointerGetAttribute(&datatype, HIP_POINTER_ATTRIBUTE_RANGE_SIZE,
+  size_t range_size = ~size_t{0};
+  HIP_CHECK(hipPointerGetAttribute(&range_size, HIP_POINTER_ATTRIBUTE_RANGE_SIZE,
                                    reinterpret_cast<hipDeviceptr_t>(A_d)));
-  REQUIRE(datatype == Nbytes);
+  REQUIRE(range_size == Nbytes);
 
   unsigned int bufId1, bufId2;
   // HIP_POINTER_ATTRIBUTE_BUFFER_ID

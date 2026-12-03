@@ -2252,6 +2252,9 @@ memory:
   Unit_hipPointerGetAttribute_ipc_capable_Array:
     <<: *level_default
     tags: [query, image]
+  Unit_hipPointerGetAttribute_Positive_RangeSizeOver4GiB:
+    <<: *level_default
+    tags: [query, P1]
   Unit_hipDrvPtrGetAttributes_Negative:
     <<: *level_default
     tags: [query, P1]
