@@ -494,16 +494,19 @@ if(BUILD_RUNTIME)
 endif()
 
 # rdc_rocp_field_tests: the profiler fields RdcRocpBase derives from its counters (the FLOPS
-# percents and OCC_ELAPSED). Compiles RdcRocpBase.cc into the test, which defines the counter
-# sampler and the HSA, rocprofiler-sdk and AMD SMI calls that file makes, so it links none of
-# them and runs on GPU-less CI; librdc_bootstrap provides the logger and the entity codec. It
-# needs the profiler's headers, so it is built with the profiler module.
+# percents and OCC_ELAPSED), and the time the telemetry library stamps on them. Compiles
+# RdcRocpBase.cc and RdcTelemetryLib.cc into the test, which defines the counter sampler and the
+# HSA, rocprofiler-sdk and AMD SMI calls those files make, so it links none of them and runs on
+# GPU-less CI; librdc_bootstrap provides the logger and the entity codec, and libdl the dlsym
+# that RdcTelemetryLib.cc calls. It needs the profiler's headers, so it is built with the
+# profiler module.
 if(BUILD_PROFILER)
     find_package(rocprofiler-sdk 1.1.0 HINTS ${ROCM_DIR}/lib/cmake CONFIG REQUIRED)
     add_executable(
         rdc_rocp_field_tests
         ${SRC_DIR}/test_rocp_fields.cc
         ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc_modules/rdc_rocp/RdcTelemetryLib.cc
     )
     target_include_directories(
         rdc_rocp_field_tests
@@ -517,6 +520,7 @@ if(BUILD_PROFILER)
             rdc_bootstrap
             GTest::gtest_main
             pthread
+            ${CMAKE_DL_LIBS}
     )
     set_target_properties(
         rdc_rocp_field_tests
