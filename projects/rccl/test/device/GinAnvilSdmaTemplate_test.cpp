@@ -2302,6 +2302,20 @@ __global__ void kernelSplitPutTwoLanes(TemplateHarness* h, int peer0, int peer1,
       cuda::thread_scope_system, cuda::thread_scope_system);
 }
 
+// Records two lanes' puts of `bytes` at once, peer 0's landing in dstPeer0 and the others' in env.dst.
+static sdma_anvil::SdmaStubLog recordSplitPutTwoLanes(SplitEnv& env, DeviceBuffer<uint8_t>& dstPeer0, int peer0,
+                                                      int peer1, size_t bytes) {
+  std::vector<uintptr_t> vas(kSplitRanks, reinterpret_cast<uintptr_t>(env.dst.ptr));
+  vas[0] = reinterpret_cast<uintptr_t>(dstPeer0.ptr);
+  env.remoteVas.copyFrom(vas);
+  StubRecordOnlyScope recordOnly;
+  EXPECT_TRUE(readStubLog().recordOnly);
+  kernelSplitPutTwoLanes<<<1, 2>>>(env.h.ptr, peer0, peer1, bytes);
+  HIP_EXPECT(hipGetLastError());
+  HIP_EXPECT(hipDeviceSynchronize());
+  return readStubLog();
+}
+
 // From rank 1, peer 1 is 0 ranks ahead and peer 0 is 3: every piece of both puts lands on the same
 // queue ((rel + 4s) mod 3), and the put to rel 0 posts first on each one, whichever lane carries it.
 TEST_F(GinAnvilSdmaTemplateTest, Put_SplitPostsInSenderRelativeOrder) {
@@ -2313,18 +2327,7 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_SplitPostsInSenderRelativeOrder) {
     SCOPED_TRACE(::testing::Message() << "lane 0 -> peer " << l.peer0 << ", lane 1 -> peer " << l.peer1);
     SplitEnv env;
     DeviceBuffer<uint8_t> dstPeer0{kSplitBytes};
-    std::vector<uintptr_t> vas(kSplitRanks, reinterpret_cast<uintptr_t>(env.dst.ptr));
-    vas[0] = reinterpret_cast<uintptr_t>(dstPeer0.ptr);
-    env.remoteVas.copyFrom(vas);
-    sdma_anvil::SdmaStubLog log{};
-    {
-      StubRecordOnlyScope recordOnly;
-      ASSERT_TRUE(readStubLog().recordOnly);
-      kernelSplitPutTwoLanes<<<1, 2>>>(env.h.ptr, l.peer0, l.peer1, kSplitBytes);
-      HIP_EXPECT(hipGetLastError());
-      HIP_EXPECT(hipDeviceSynchronize());
-      log = readStubLog();
-    }
+    const sdma_anvil::SdmaStubLog log = recordSplitPutTwoLanes(env, dstPeer0, l.peer0, l.peer1, kSplitBytes);
     ASSERT_EQ(log.count, 6U);
     for (unsigned i = 0; i < 6; ++i) {
       const unsigned piece = i / 2;
@@ -2463,18 +2466,7 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_SplitStaggerTailFollowsOtherLanesPieces) {
     SCOPED_TRACE(::testing::Message() << "lane 0 -> peer " << l.peer0 << ", lane 1 -> peer " << l.peer1);
     SplitEnv env(kStaggerBytes);
     DeviceBuffer<uint8_t> dstPeer0{kStaggerBytes};
-    std::vector<uintptr_t> vas(kSplitRanks, reinterpret_cast<uintptr_t>(env.dst.ptr));
-    vas[0] = reinterpret_cast<uintptr_t>(dstPeer0.ptr);
-    env.remoteVas.copyFrom(vas);
-    sdma_anvil::SdmaStubLog log{};
-    {
-      StubRecordOnlyScope recordOnly;
-      ASSERT_TRUE(readStubLog().recordOnly);
-      kernelSplitPutTwoLanes<<<1, 2>>>(env.h.ptr, l.peer0, l.peer1, kStaggerBytes);
-      HIP_EXPECT(hipGetLastError());
-      HIP_EXPECT(hipDeviceSynchronize());
-      log = readStubLog();
-    }
+    const sdma_anvil::SdmaStubLog log = recordSplitPutTwoLanes(env, dstPeer0, l.peer0, l.peer1, kStaggerBytes);
     ASSERT_EQ(log.count, 7U);
     for (unsigned i = 0; i < 7; ++i) {
       expectCall(log, i, want[i], toPeer0[i] ? dstPeer0.ptr : env.dst.ptr, env.src.ptr);

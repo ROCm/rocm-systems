@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <map>
+#include <numeric>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -80,13 +81,7 @@ inline int ginAnvilPlanSplitPut(const std::vector<const void*>& handles, int nRa
     if (h != nullptr && seen.insert(h).second) slots.push_back(slot);
   }
   const int queues = static_cast<int>(slots.size());
-  int a = nRanks, b = queues;
-  while (b != 0) {
-    const int t = a % b;
-    a = b;
-    b = t;
-  }
-  const int segments = queues > 0 ? std::min(queues / a, kGinAnvilMaxSplitSegments) : 1;
+  const int segments = queues > 0 ? std::min(queues / std::gcd(nRanks, queues), kGinAnvilMaxSplitSegments) : 1;
   if (segments < 2 || slots.back() >= dirtyBits) {
     slots.clear();
     return 1;

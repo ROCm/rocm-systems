@@ -128,10 +128,15 @@ GIN_SDMA_HD inline PutSegment ginSplitPartAt(size_t bytes, size_t parts, size_t 
   return s;
 }
 
+// How many ranks `peer` is ahead of `rank`, in [0, nRanks).
+GIN_SDMA_HD inline int ginSplitRel(int peer, int rank, int nRanks) {
+  return ((peer - rank) % nRanks + nRanks) % nRanks;
+}
+
 // Pool index of piece `part` of a put from `rank` to `peer`. Counting peers from the sender, not by
 // absolute peer, keeps the queues of one round on distinct receivers.
 GIN_SDMA_HD inline int ginSplitQueueIndex(int peer, int rank, int nRanks, int queues, int part) {
-  const int rel = ((peer - rank) % nRanks + nRanks) % nRanks;
+  const int rel = ginSplitRel(peer, rank, nRanks);
   return static_cast<int>((static_cast<long long>(part) * nRanks + rel) % queues);
 }
 
@@ -142,14 +147,13 @@ GIN_SDMA_HD inline int ginSplitPostRounds(int nRanks, int queues) {
 }
 
 GIN_SDMA_HD inline int ginSplitPostRound(int peer, int rank, int nRanks, int queues) {
-  const int rel = ((peer - rank) % nRanks + nRanks) % nRanks;
-  return rel / queues;
+  return ginSplitRel(peer, rank, nRanks) / queues;
 }
 
 // Tail of piece 0 that the put rel < queues ranks ahead posts last on the same queue (rel / queues of the
 // piece, page-aligned), so a sender's queues don't cross piece boundaries together. 0 for rel >= queues.
 GIN_SDMA_HD inline size_t ginSplitStaggerBytes(int peer, int rank, int nRanks, int queues, size_t pieceBytes) {
-  const int rel = ((peer - rank) % nRanks + nRanks) % nRanks;
+  const int rel = ginSplitRel(peer, rank, nRanks);
   if (queues <= 0 || rel >= queues) return 0;
   return pieceBytes / static_cast<size_t>(queues) * static_cast<size_t>(rel) / kGinSplitAlignBytes *
          kGinSplitAlignBytes;

@@ -421,28 +421,15 @@ static int ginAnvilEnvInt(const char* name, int defaultVal) {
   return defaultVal;
 }
 
-// Backend gin.put inline-vs-copy-engine threshold. Parsed as 64-bit so a value
-// >= 2 GiB does not wrap through int (atoi) and silently fall back to the
-// compiled default. Explicit 0 is honored. The GPU context field is uint32_t, so
-// values above UINT32_MAX saturate rather than wrapping.
-static size_t ginAnvilSdmaThresholdFromEnv() {
-  const char* e = getenv("NCCL_GIN_ANVIL_SDMA_THRESHOLD");
+// A decimal byte count for a uint32_t GPU context field. Parsed as 64-bit so a
+// value >= 2 GiB does not wrap through int (atoi) and silently fall back to the
+// default. Explicit 0 is honored, and values above UINT32_MAX saturate rather
+// than wrapping.
+static uint32_t ginAnvilEnvBytesU32(const char* name, uint32_t defaultVal) {
+  const char* e = getenv(name);
   // strtoull skips leading whitespace before it sees a sign, so " -1" would
   // pass a bare *e != '-' check and come back as ULLONG_MAX. An overflowing
   // value does the same when errno is ignored. Both fall back to the default.
-  if (e && e[0] && !std::isspace(static_cast<unsigned char>(e[0])) && *e != '-') {
-    errno = 0;
-    char* end = nullptr;
-    unsigned long long v = strtoull(e, &end, 10);
-    if (end != e && *end == '\0' && errno != ERANGE) return (size_t)v;
-  }
-  return (size_t)NCCL_GIN_ANVIL_SDMA_THRESHOLD_DEFAULT;
-}
-
-// Smallest put the device splits across shared SDMA queues. Parsed like the SDMA
-// threshold; 0 turns splitting off, and values past UINT32_MAX saturate.
-static uint32_t ginAnvilSplitMinBytesFromEnv() {
-  const char* e = getenv("NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES");
   if (e && e[0] && !std::isspace(static_cast<unsigned char>(e[0])) && *e != '-') {
     errno = 0;
     char* end = nullptr;
@@ -451,7 +438,17 @@ static uint32_t ginAnvilSplitMinBytesFromEnv() {
       return v > std::numeric_limits<uint32_t>::max() ? std::numeric_limits<uint32_t>::max() : (uint32_t)v;
     }
   }
-  return NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES_DEFAULT;
+  return defaultVal;
+}
+
+// Backend gin.put inline-vs-copy-engine threshold.
+static uint32_t ginAnvilSdmaThresholdFromEnv() {
+  return ginAnvilEnvBytesU32("NCCL_GIN_ANVIL_SDMA_THRESHOLD", NCCL_GIN_ANVIL_SDMA_THRESHOLD_DEFAULT);
+}
+
+// Smallest put the device splits across shared SDMA queues; 0 turns splitting off.
+static uint32_t ginAnvilSplitMinBytesFromEnv() {
+  return ginAnvilEnvBytesU32("NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES", NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES_DEFAULT);
 }
 
 static int ginAnvilSdmaNumChannels() {
@@ -1459,7 +1456,7 @@ static ncclResult_t ginAnvilCreateContext(void* collComm, ncclGinConfig_t* confi
   ginAnvilCollCtx* cctx = (ginAnvilCollCtx*)collComm;
   ncclResult_t ret = ncclSuccess;
   auto* ctx = new ginAnvilGinCtx{};
-  size_t threshold = 0;
+  uint32_t threshold = 0;
   uint32_t splitMinBytes = 0;
   ctx->signalSpanLsaSelf = nullptr;
   ctx->nRanks = cctx->nranks;
@@ -1526,9 +1523,7 @@ static ncclResult_t ginAnvilCreateContext(void* collComm, ncclGinConfig_t* confi
     gpuCtx->sdmaChannelStride = ctx->sdmaChannelStride;
     gpuCtx->queueHandles = ctx->gpu_queue_handles;
     gpuCtx->sdmaDirty = ctx->sdma_dirty_d;
-    gpuCtx->sdmaThreshold = (threshold > (size_t)std::numeric_limits<uint32_t>::max())
-                              ? std::numeric_limits<uint32_t>::max()
-                              : (uint32_t)threshold;
+    gpuCtx->sdmaThreshold = threshold;
     gpuCtx->fusedSdmaSignal = ginAnvilFusedSignalFromEnv();
     gpuCtx->ipcSignalPeer = ginAnvilIpcSignalPeerFromEnv();
     gpuCtx->splitSlots = ctx->splitSlots;

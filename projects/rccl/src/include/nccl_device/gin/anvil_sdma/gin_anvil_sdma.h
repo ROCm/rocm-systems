@@ -180,12 +180,21 @@ NCCL_DEVICE_INLINE void quietPool(ncclGinAnvilSdmaGPUContext* rsCtx) {
   }
 }
 
-NCCL_DEVICE_INLINE void putSegmented(::sdma_anvil::SdmaQueueDeviceHandle* h, char* dst, char* src, size_t bytes) {
+// The SDMA linear-copy count field is 30 bits (max 1 GiB), and a single fused copy+signal >=256 MiB
+// stalls the engine on MI355X, so a put goes out in <= kGinPutSegBytes (128 MiB) segments on one
+// in-order queue. A fused signal (finalSignal) rides the final segment, so it still means the whole
+// put landed. See gin_anvil_sdma_put_policy.h.
+NCCL_DEVICE_INLINE void putSegmented(::sdma_anvil::SdmaQueueDeviceHandle* h, char* dst, char* src, size_t bytes,
+                                     uint64_t* finalSignal = nullptr) {
   const size_t segMax = gin_sdma::kGinPutSegBytes;
   const size_t nSeg = gin_sdma::ginPutSegmentCount(bytes, segMax);
   for (size_t si = 0; si < nSeg; ++si) {
     const gin_sdma::PutSegment seg = gin_sdma::ginPutSegmentAt(bytes, segMax, si);
-    ::sdma_anvil::put(*h, dst + seg.offset, src + seg.offset, seg.bytes);
+    if (seg.isFinal && finalSignal != nullptr) {
+      ::sdma_anvil::putSignal(*h, dst + seg.offset, src + seg.offset, seg.bytes, finalSignal);
+    } else {
+      ::sdma_anvil::put(*h, dst + seg.offset, src + seg.offset, seg.bytes);
+    }
   }
 }
 
@@ -495,6 +504,7 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
     using nccl::gin::anvil::detail::useSdmaFusedSignal;
     using nccl::gin::anvil::detail::markSdmaDirty;
     using nccl::gin::anvil::detail::maybeFenceBeforeSignal;
+    using nccl::gin::anvil::detail::putSegmented;
     using nccl::gin::anvil::detail::queueHandle;
     using nccl::gin::anvil::detail::resolveRemotePeerVa;
     using nccl::gin::anvil::detail::signalPeer;
@@ -564,26 +574,10 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
                      (hasSignal || hasCounter) && !strongSignal);
           } else {
             issuedSdmaThisCall = true;
-            // The SDMA linear-copy count field is 30 bits (max 1 GiB), and a single
-            // fused copy+signal >=256 MiB stalls the engine on MI355X, so split any
-            // large put into <= kGinPutSegBytes (128 MiB) segments. The backend runs
-            // a single in-order SDMA queue per peer (numChannels forced to 1), so the
-            // fused signal on the FINAL segment (or the explicit SignalInc emitted
-            // below when the copy is not fused) still means the whole message landed.
-            // See gin_anvil_sdma_put_policy.h. A <=128 MiB put is one segment, so the
-            // common path is unchanged.
-            const size_t segMax = gin_sdma::kGinPutSegBytes;
-            const size_t nSeg = gin_sdma::ginPutSegmentCount(bytes, segMax);
-            for (size_t si = 0; si < nSeg; ++si) {
-              const gin_sdma::PutSegment seg = gin_sdma::ginPutSegmentAt(bytes, segMax, si);
-              void* segDst = static_cast<void*>(static_cast<char*>(dstAddr) + seg.offset);
-              void* segSrc = static_cast<void*>(static_cast<char*>(srcAddr) + seg.offset);
-              if (seg.isFinal && sdmaFusedSignal) {
-                ::sdma_anvil::putSignal(*handle, segDst, segSrc, seg.bytes, remoteSig);
-              } else {
-                ::sdma_anvil::put(*handle, segDst, segSrc, seg.bytes);
-              }
-            }
+            // numChannels is forced to 1, so the peer's queue is in order and the explicit
+            // SignalInc below (when the copy is not fused) also follows the whole put.
+            putSegmented(handle, static_cast<char*>(dstAddr), static_cast<char*>(srcAddr), bytes,
+                         sdmaFusedSignal ? remoteSig : nullptr);
             markSdmaDirty(rsCtx, peer, loadConst(&rsCtx->numChannels), effectiveChannel(rsCtx, blockId));
           }
         }

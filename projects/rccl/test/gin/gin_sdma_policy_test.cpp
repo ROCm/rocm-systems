@@ -218,6 +218,14 @@ TEST(GinSplitPut, OneRoundSpreadsOverReceivers) {
 
 // Within one sub-round, the pieces s of a sender's puts land on distinct queues, so lanes posting
 // together never race for a ring, and every peer is posted in exactly one sub-round.
+TEST(GinSplitPut, RelCountsRanksAheadOfTheSender) {
+  EXPECT_EQ(ginSplitRel(5, 5, 16), 0);
+  EXPECT_EQ(ginSplitRel(6, 5, 16), 1);
+  EXPECT_EQ(ginSplitRel(4, 5, 16), 15) << "wraps past the last rank";
+  EXPECT_EQ(ginSplitRel(0, 15, 16), 1);
+  EXPECT_EQ(ginSplitRel(0, 1, 4), 3);
+}
+
 TEST(GinSplitPut, OneSubRoundPostsToDistinctQueues) {
   const struct {
     int nRanks;
