@@ -27,6 +27,7 @@ from utils.utils_common import (
     METRIC_ID_RE,
     METRIC_LIBRARY_ID_RE,
     SUPPORTED_FIELD,
+    canonical_config_arch,
     convert_filter_blocks_to_panel_ids,
     convert_metric_id_to_panel_info,
     expand_metric_ids,
@@ -34,6 +35,7 @@ from utils.utils_common import (
     format_table_id,
     metric_ids_by_name,
     normalize_filter_to_str_list,
+    reject_unknown_metric_ids,
     shown_saved_blocks,
     warn_numeric_metric_ids,
 )
@@ -87,12 +89,23 @@ def build_dfs(
     dfs_expressions: dict[int, list[str]] = {}
 
     if filter_metrics and arch:
+        reject_unknown_metric_ids(filter_metrics, arch)
         warn_numeric_metric_ids(filter_metrics, arch)
     saved_blocks = profiling_config.get("filter_blocks", [])
     shown_blocks = shown_saved_blocks(saved_blocks, arch)
-    if not filter_metrics and any(METRIC_LIBRARY_ID_RE.match(t) for t in shown_blocks):
-        # Saved metric ids (--set, or -b with metric ids) filter rows, as -b does.
-        filter_metrics = shown_blocks
+    if not filter_metrics:
+        for token in map(str, saved_blocks):
+            if token not in shown_blocks:
+                console_warning(
+                    f"Skipping metric id {token!r} saved in the workload: "
+                    f"{canonical_config_arch(arch)} no longer shows it."
+                )
+        arch_configs.saved_panel_ids = convert_filter_blocks_to_panel_ids(
+            shown_blocks, arch
+        )
+        if any(METRIC_LIBRARY_ID_RE.match(t) for t in shown_blocks):
+            # Saved metric ids (--set, or -b with metric ids) filter rows, as -b does.
+            filter_metrics = shown_blocks
     if filter_metrics and arch:
         filter_metrics = expand_metric_ids(filter_metrics, arch)
     if filter_metrics:
@@ -106,7 +119,7 @@ def build_dfs(
         # A saved selection whose ids the views all dropped selects no rows, so
         # analyze shows only the panels every workload shows.
         user_metric_filter = [] if saved_blocks and not shown_blocks else None
-        profile_panel_filter = convert_filter_blocks_to_panel_ids(shown_blocks, arch)
+        profile_panel_filter = arch_configs.saved_panel_ids
 
     arch_configs.panel_configs = expand_placeholder_ranges(
         arch_configs.panel_configs, sys_info

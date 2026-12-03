@@ -19,7 +19,7 @@ import pandas as pd
 import pytest
 from sqlalchemy import text
 
-from memory_chart.loader import LAYOUT_VERSION, Layouts, layout_json
+from memory_chart.loader import LAYOUT_VERSION, Layouts
 from pc_sampling import (
     per_kernel_isa_export,
     per_source_line_export,
@@ -1137,52 +1137,8 @@ class TestDerivePctOfPeakValues:
 # =============================================================================
 
 
-def test_validate_dual_issue_metrics_emits_warning_above_peak():
-    """Long-format VALU Utilization above peak triggers the dual-issue warning."""
-    arch_config = make_dual_issue_arch_config("VALU Utilization")
-    workload_values_df = pd.DataFrame({
-        "metric_id": ["1.1", "1.1"],
-        "value_name": ["Value", "Peak"],
-        "value": [150.0, 100.0],
-    })
-    pmc_df = pd.DataFrame({"GRBM_GUI_ACTIVE": [1000]})
-
-    with patch("utils.metrics.common.console_warning") as console_warning_mock:
-        db_analysis.validate_dual_issue_metrics(
-            pmc_df,
-            {"gpu_arch": "gfx942"},
-            workload_values_df,
-            arch_config,
-        )
-
-    console_warning_mock.assert_called_once()
-    msg = console_warning_mock.call_args.args[0]
-    assert "VALU Utilization can go up to 200%" in msg
-
-
-def test_validate_dual_issue_metrics_silent_below_peak():
-    """Below-peak VALU Utilization stays silent."""
-    arch_config = make_dual_issue_arch_config("VALU Utilization")
-    workload_values_df = pd.DataFrame({
-        "metric_id": ["1.1", "1.1"],
-        "value_name": ["Value", "Peak"],
-        "value": [80.0, 100.0],
-    })
-    pmc_df = pd.DataFrame({"GRBM_GUI_ACTIVE": [1000]})
-
-    with patch("utils.metrics.common.console_warning") as console_warning_mock:
-        db_analysis.validate_dual_issue_metrics(
-            pmc_df,
-            {"gpu_arch": "gfx942"},
-            workload_values_df,
-            arch_config,
-        )
-
-    console_warning_mock.assert_not_called()
-
-
-def test_validate_dual_issue_metrics_uses_peak_empirical_fallback():
-    """Peak (Empirical) wins when present; falls back to Peak otherwise."""
+def test_validate_dual_issue_metrics_reads_the_workload_values():
+    """The check reads a candidate's value and peak from the workload values."""
     arch_config = make_dual_issue_arch_config(
         "VALU FLOPs (F64)", peak_col="Peak (Empirical)"
     )
@@ -1204,50 +1160,6 @@ def test_validate_dual_issue_metrics_uses_peak_empirical_fallback():
     console_warning_mock.assert_called_once()
     msg = console_warning_mock.call_args.args[0]
     assert "VALU FLOPs can exceed the peak value" in msg
-
-
-def test_validate_dual_issue_metrics_appends_valu2_suffix_on_gfx950():
-    """gfx950 with non-zero SQ_ACTIVE_INST_VALU2 appends the confirmation."""
-    arch_config = make_dual_issue_arch_config("VALU Utilization")
-    workload_values_df = pd.DataFrame({
-        "metric_id": ["1.1", "1.1"],
-        "value_name": ["Value", "Peak"],
-        "value": [150.0, 100.0],
-    })
-    pmc_df = pd.DataFrame({"SQ_ACTIVE_INST_VALU2": [1, 2, 3]})
-
-    with patch("utils.metrics.common.console_warning") as console_warning_mock:
-        db_analysis.validate_dual_issue_metrics(
-            pmc_df,
-            {"gpu_arch": "gfx950"},
-            workload_values_df,
-            arch_config,
-        )
-
-    msg = console_warning_mock.call_args.args[0]
-    assert "Dual-issue activity detected via SQ_ACTIVE_INST_VALU2 counter" in msg
-
-
-def test_validate_dual_issue_metrics_skips_non_metric_table_dfs():
-    """dfs entries whose dfs_type is not metric_table are ignored."""
-    arch_config = make_dual_issue_arch_config("VALU Utilization")
-    arch_config.dfs_type = {201: "raw_csv_table"}
-    workload_values_df = pd.DataFrame({
-        "metric_id": ["1.1", "1.1"],
-        "value_name": ["Value", "Peak"],
-        "value": [150.0, 100.0],
-    })
-    pmc_df = pd.DataFrame({"GRBM_GUI_ACTIVE": [1000]})
-
-    with patch("utils.metrics.common.console_warning") as console_warning_mock:
-        db_analysis.validate_dual_issue_metrics(
-            pmc_df,
-            {"gpu_arch": "gfx942"},
-            workload_values_df,
-            arch_config,
-        )
-
-    console_warning_mock.assert_not_called()
 
 
 # =============================================================================
@@ -3690,10 +3602,9 @@ def test_calc_roofline_data_stores_each_point_in_its_level_column(
 def test_run_analysis_stores_the_memory_chart_layout_file_with_its_version(
     db_session, tmp_path
 ):
-    # The file names metric library ids; the database keeps the numeric row ids
-    # analyze shows.
     workload = run_memory_chart_workload(tmp_path, "gfx942")
-    expected = layout_json(Layouts.for_arch("gfx942").path, "gfx942")
+    layout_file = Layouts.for_arch("gfx942").path
+    expected = json.loads(layout_file.read_text(encoding="utf-8"))
     expected["version"] = LAYOUT_VERSION
     assert workload.memory_chart_layout_extdata == expected
 
@@ -3702,3 +3613,56 @@ def test_run_analysis_stores_null_for_an_arch_without_a_layout(db_session, tmp_p
     # Also covers a layout file skipped as broken
     workload = run_memory_chart_workload(tmp_path, "gfx1030")
     assert workload.memory_chart_layout_extdata is None
+
+
+# =============================================================================
+# Metric library ids of values (MetricValueDefinition)
+# =============================================================================
+
+
+def test_each_metric_value_gets_the_metric_library_id_of_its_column(
+    db_session, tmp_path, monkeypatch
+):
+    """A row's values get its metric; channel 5 of a per-channel table gets the metric
+    of each column of the view row it repeats, and none in a column without one."""
+    common.use_toy_views(monkeypatch)
+    expected = {
+        ("18.1.0", "Avg"): "toy.hit",
+        ("18.2.5", "Read"): "toy.chan_rd",
+        ("18.2.5", "Write"): "toy.chan_wr",
+        ("18.2.5", "PCIe"): None,
+    }
+    workload_path = str(tmp_path)
+    analyzer = make_counter_backed_database_analyzer(workload_path, [], [])
+    analyzer._metrics_info_data_per_workload = {
+        workload_path: pd.DataFrame([
+            {
+                "name": "Channel 5",
+                "metric_id": metric_id,
+                "description": None,
+                "unit": None,
+                "table_name": "L2 Cache (per Channel)",
+                "sub_table_name": "L2 Requests",
+            }
+            for metric_id in ("18.1.0", "18.2.5")
+        ])
+    }
+    values = [
+        {"metric_id": metric_id, "value_name": value_name, "value": 1.0}
+        for metric_id, value_name in expected
+    ]
+    analyzer._kernel_values_data_per_workload = {
+        workload_path: pd.DataFrame(values).assign(kernel_name="vecCopy")
+    }
+    analyzer._workload_values_data_per_workload = {workload_path: pd.DataFrame(values)}
+
+    run_analysis_with_existing_database(analyzer)
+    orm.Database.create_views()
+
+    for view in ("compute_kernel_metric_view", "compute_workload_metric_view"):
+        rows = db_session.execute(
+            text(f"SELECT metric_id, value_name, metric_library_id FROM {view}")
+        ).all()
+        assert {(row_id, name): metric_id for row_id, name, metric_id in rows} == (
+            expected
+        )

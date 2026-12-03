@@ -3,7 +3,7 @@
 
 from collections import ChainMap, OrderedDict
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 import pandas as pd
 
@@ -32,6 +32,9 @@ class ArchConfig:
 
     # [Index: Metric name] pairs
     metric_list: dict[str, str] = field(default_factory=dict)
+
+    # Panels the workload's saved -b selection reaches; empty without one
+    saved_panel_ids: Set[int] = field(default_factory=set)
 
 
 @dataclass

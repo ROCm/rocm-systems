@@ -46,7 +46,7 @@ Row fields:
 Schema checks: the file name, known fields at each level, render types, one of `metric`
 and `columns` per row. Every referenced metric id exists in the arch's `MetricLibrary`,
 a row asking for the measured peak has one, and a row whose table shows Min, Max or Std
-Dev reads no summed collectable without a `<name>_per_dispatch` partner.
+Dev reads no summed collectable without a `<name>_per_dispatch` collectable.
 
 
 ## Stage 6 -- Layer 3 reader
@@ -62,7 +62,7 @@ Dev reads no summed collectable without a `<name>_per_dispatch` partner.
 - Main column: the metric's `formula`, wrapped in `ROUND()` when the row asks; `min`,
   `max` and `std dev`: `MIN`/`MAX`/`STD` of the formula per kernel (each `SUM(x)` and
   `AVG(x)` becomes `(x)`, and each summed collectable becomes its
-  [per-dispatch partner](../../../src/rocprof_compute_soc/metric_library/README.md#collectables)).
+  [`<name>_per_dispatch` collectable](../../../src/rocprof_compute_soc/metric_library/README.md#collectables)).
 - `unit`, `peak` (or `peak_empirical`) and the panel's descriptions from the metric.
 
 
@@ -149,11 +149,25 @@ name differs from the metric's name, and keeps the display fields above.
 
 `tools/validate_views.py` (pre-commit) checks the view files: their names, fields and render
 types, that every metric they show is in the arch's metric library, that the rows of
-their Min, Max and Std Dev tables read no summed collectable without its per-dispatch
-partner, and that they show every metric and every measured peak of the library.
+their Min, Max and Std Dev tables read no summed collectable without its
+`<name>_per_dispatch` collectable, and that they show every metric and every measured
+peak of the library.
 
 
 ## Stage 8 -- Cutover
+
+Stage 8 lands in two steps:
+
+1. The cutover ([#15060](https://github.com/ROCm/rocm-systems/pull/15060),
+   [#16268](https://github.com/ROCm/rocm-systems/pull/16268),
+   [#15923](https://github.com/ROCm/rocm-systems/pull/15923),
+   [#15924](https://github.com/ROCm/rocm-systems/pull/15924)): analyze, profile and the
+   tools read the views and the metric library, and the panel files and their tooling
+   are removed. `-b` and `--set` keep their numeric ids, which select view rows by
+   position.
+2. String metric ids in `-b`, with a deprecation warning for numeric ids
+   ([#15265](https://github.com/ROCm/rocm-systems/pull/15265)), and `--set` from the
+   library sets ([#15266](https://github.com/ROCm/rocm-systems/pull/15266)).
 
 ### Modifications
 
@@ -189,18 +203,18 @@ views_to_panel_configs(load_views(arch), library.metrics, library.collectable_fo
 
 **`detect_counters()` in `soc_base.py`** -- turns the selection into the metric ids of
 the view rows it selects and collects their counters from the metric library, so a
-row's counters are its library metric's. Profile builds no panel configs and does not
-import `analysis_views.py`.
+row's counters are its library metric's. `detect_counters()` builds no panel configs;
+only profile's listings (`--list-metrics`) do.
 
 **`Collectables.of_arch()` in the metric library loader** -- returns
 `MetricLibrary.collectable_formulas()`; `analysis_configs/collectables/` is removed.
 
-**`-b` / `--filter-blocks`** -- string metric IDs are the primary format. Numeric
-IDs produce a deprecation warning with the equivalent string ID:
+**`-b` / `--filter-blocks`** (step 2) -- string metric IDs are the primary format. A
+numeric ID still selects the row at its position and prints a deprecation warning that
+names the row's string IDs:
 
 ```
-WARNING: Numeric metric ID '11.2.3' is deprecated.
-         Use 'compute.salu_util' instead.
+WARNING Numeric metric id '11.2.2' is deprecated. Use 'compute.salu_util' instead.
 ```
 
 `convert_metric_id_to_panel_info()` remains during the deprecation window for
@@ -214,20 +228,26 @@ backward compatibility.
 | `verify_against_config_template.py`, `parse_config_template.py` | Deleted with the config templates. `tools/validate_views.py` checks the views and `tools/validate_metric_library.py` the library. |
 | `metric_description_manager.py` | Reads the views and the library, and writes one description file per arch, `docs/data/metrics/<arch>_metrics.yaml`, with a section per view table named after its title. |
 | `hash_manager.py`, `hash_checker.py`, `master_config_workflow_script.py` | Replaced by the metric lock: `check_metric_config.py` (the `metric-config-check` pre-commit hook) runs the checks and regenerates `metric_lock/<arch>.yaml` and the description files. |
-| `format_yaml.py` | Checks the metric library's formulas only. |
+| `format_yaml.py` | Checks the metric library's equations (`formula`, `peak`, `peak_empirical`) only. |
 
 ### Validation
 
 - Full regression: entire test suite (`ctest` + Python tests) with the new path as
   the default. Zero failures.
-- Columns: the views reproduce every column of every analysis config table, not only the
-  main one, before any panel file is deleted.
-- Golden files: for every architecture, analyze text output and `detect_counters()`
-  output match the pre-migration capture
-  ([Risk mitigation](lld-index.md#risk-mitigation-metric-value-validation)).
+- Columns: until the cutover deletes it with the panel files,
+  `tools/test_metric_library_sync.py` checks that the views show every formula, unit and
+  peak of the analysis config tables, and that `detect_counters()` collects the same
+  counters. Min, Max and Std Dev come from the main formula per kernel (Stage 6), so
+  they can differ from the panel files' own equations.
+- Output comparison (local captures, not committed): for every architecture, analyze
+  text output, the listings and `detect_counters()` output of each PR are compared with
+  its base ([Risk mitigation](lld-index.md#risk-mitigation-metric-value-validation)).
+  Every difference is an intended change of the views or the library, reviewed in the
+  PR.
 - Pre-commit hooks: all pass with the new file structure.
-- Documentation pipeline: Sphinx-generated metric reference is identical to
-  pre-migration version.
+- Documentation pipeline: the Sphinx build passes. The metric reference follows the
+  views and the library: one section per view table, with the library's names and
+  descriptions.
 
 
 ## Set display

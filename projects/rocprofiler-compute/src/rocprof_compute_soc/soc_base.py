@@ -6,7 +6,6 @@ import argparse
 import os
 import shutil
 from abc import abstractmethod
-from collections import OrderedDict
 from pathlib import Path
 from typing import (
     Any,
@@ -43,40 +42,19 @@ from utils.utils_common import (
     MEMBW_ANALYSIS_PANEL_ID,
     METRIC_ID_RE,
     METRIC_LIBRARY_ID_RE,
-    METRIC_TABLE,
+    ViewRowIndex,
     add_counter_extra_config_input_yaml,
-    convert_metric_id_to_panel_info,
     create_temp_rocprofiler_metrics_path,
-    get_arch_alias_to_panel_id,
+    format_block_id,
     is_only_pc_sampling,
     is_tcc_channel_counter,
-    iter_view_rows,
-    load_views,
-    metric_placements,
-    numbered_view_tables,
+    reject_unknown_metric_ids,
     row_ids_as_metric_ids,
-    row_metric_ids,
     selects_roofline,
     validate_roofline_csv,
-    view_table_render,
     warn_numeric_metric_ids,
 )
-from utils.utils_counter_defs import (
-    metric_expressions,
-)
 from vendored import yaml
-
-
-class PanelConfigMetric(NamedTuple):
-    """One metric of a panel config metric_table."""
-
-    panel_id: int  # e.g. 200 for System Speed-of-Light
-    table_id: int
-    metric_idx: int  # zero-based position of the metric in its table
-    metric_name: str
-    expressions: List[str]  # metric_expressions of the metric
-    table: Dict[str, Any]
-    metric: Dict[str, Any]
 
 
 class ProfileMetric(NamedTuple):
@@ -92,12 +70,8 @@ class OmniSoC_Base:
         console_debug("[omnisoc init]")
         self.__args = args
         self.__arch: Optional[str] = None
-        # The arch's views and metric library, read on first use
-        self.__views: Optional[Dict[int, Dict[str, Any]]] = None
+        # The arch's metric library, read on first use
         self.__library: Optional[loader.MetricLibrary] = None
-        # The -b tokens as typed, before detect_counters() turns row ids into metric
-        # ids; they decide whether the roofline benchmark runs.
-        self.__typed_filter_blocks: Optional[List[str]] = None
         self._mspec = mspec
         # Per IP block, max number of simultaneous counters. GFX IP Blocks.
         self.__perfmon_config: Dict[str, int] = {}
@@ -116,7 +90,7 @@ class OmniSoC_Base:
 
     def set_arch(self, arch: str) -> None:
         self.__arch = arch
-        self.__panel_configs = None
+        self.__library = None
 
     def get_arch(self) -> Optional[str]:
         return self.__arch
@@ -252,71 +226,37 @@ class OmniSoC_Base:
         return gpu_model
 
     def _filter_token_metric_ids(self, raw_token: str) -> List[str]:
-        """Return the metric ids that a -b token selects: a metric library id
-        itself, or the metric ids of the view rows of a block, table or row id, or
-        of a block alias."""
+        """Return the metric library ids that one -b argument selects. A metric library
+        id selects itself. A block, table or numeric row id, or a block alias, selects
+        the metric library ids of its rows."""
+        if METRIC_LIBRARY_ID_RE.match(raw_token):
+            return [raw_token]
+        index = ViewRowIndex.for_arch(self.__arch)
         block_id = raw_token
-        if METRIC_LIBRARY_ID_RE.match(block_id):
-            # An id the arch's views don't show is an error, as in analyze.
-            metric_placements(block_id, self._mspec.gpu_arch)
-            return [block_id]
-        if METRIC_ID_RE.match(block_id):
-            pass
-        else:
-            alias = block_id
-            panel_alias_dict = get_arch_alias_to_panel_id(self._mspec.gpu_arch)
-            if alias not in panel_alias_dict:
-                console_error(f"Invalid --block value {alias!r}.{INVALID_BLOCK_HINT}")
-            block_id = str(panel_alias_dict[alias])
-            console_log(f"alias: {alias}, block id: {block_id}")
-
-        file_id, panel_id, metric_id = convert_metric_id_to_panel_info(block_id)
-        views = self._profile_views()
-        if int(file_id) not in views:
-            console_warning(f"Skipping {block_id}: panel {file_id} not found")
+        if not METRIC_ID_RE.match(block_id):
+            if block_id not in index.alias_panels:
+                console_error(
+                    f"Invalid --block value {block_id!r}.{INVALID_BLOCK_HINT}"
+                )
+            block_id = index.alias_panels[block_id]
+            console_log(f"alias: {raw_token}, block id: {block_id}")
+        if not index.has_numeric_id(block_id):
+            console_warning(f"Skipping {block_id}: not in the {self.__arch} views")
             return []
-        if panel_id is None:
-            return [
-                selected
-                for _, row in iter_view_rows({int(file_id): views[int(file_id)]})
-                for selected in row_metric_ids(row)
-            ]
-
-        tables = {
-            table_id: table
-            for table_id, table in numbered_view_tables(
-                int(file_id), views[int(file_id)]
-            )
-            if view_table_render(table) == METRIC_TABLE
-        }
-        if panel_id not in tables:
-            console_warning(
-                f"Skipping {block_id}: metric table {panel_id} not found in "
-                f"panel {file_id}"
-            )
-            return []
-        rows = tables[panel_id]["metrics"]
-        if metric_id is None:
-            return [selected for row in rows for selected in row_metric_ids(row)]
-        if metric_id >= len(rows):
-            console_warning(
-                f"Skipping {block_id}: metric id {metric_id} not found in "
-                f"panel id {panel_id}"
-            )
-            return []
-        return row_metric_ids(rows[metric_id])
+        return index.metric_ids_under(block_id)
 
     def roofline_selected(self) -> bool:
-        """Return whether the profile runs the roofline benchmark: a full profile, or
-        -b with block 4 (4, 4.x or roof) as typed; --set never does. Row ids typed in
-        -b become metric ids, so the typed tokens decide, not the saved ones."""
+        """Return whether the profile runs the roofline benchmark: a full profile, or a
+        -b selection that reaches the roofline panel; --set never does. A typed row id
+        counts as the metric ids profile saves for it, so the answer is the same before
+        and after detect_counters()."""
         args = self.get_args()
-        typed = (
-            self.__typed_filter_blocks
-            if self.__typed_filter_blocks is not None
-            else args.filter_blocks
+        filter_blocks = row_ids_as_metric_ids(
+            list(args.filter_blocks or []), self.__arch
         )
-        return not getattr(args, "set_selected", None) and selects_roofline(typed)
+        return not getattr(args, "set_selected", None) and selects_roofline(
+            filter_blocks, self.__arch
+        )
 
     @demarcate
     def detect_counters(self) -> Tuple[Set[str], List[str]]:
@@ -325,8 +265,8 @@ class OmniSoC_Base:
         args = self.get_args()
 
         filter_blocks = args.filter_blocks
-        self.__typed_filter_blocks = list(filter_blocks or [])
         if filter_blocks and self.__arch:
+            reject_unknown_metric_ids(filter_blocks, self.__arch)
             warn_numeric_metric_ids(filter_blocks, self.__arch)
             filter_blocks = row_ids_as_metric_ids(filter_blocks, self.__arch)
         if args.set_selected and self.__arch:
@@ -408,13 +348,6 @@ class OmniSoC_Base:
             gpu_arch,
         )
 
-    def _profile_views(self) -> Dict[int, Dict[str, Any]]:
-        """Return the arch's analysis views, whose rows name the metrics profile
-        collects counters for."""
-        if self.__views is None:
-            self.__views = load_views(self.__arch)
-        return self.__views
-
     def _profile_library(self) -> loader.MetricLibrary:
         """Return the arch's metric library, which gives each metric's counters."""
         if self.__library is None:
@@ -429,17 +362,17 @@ class OmniSoC_Base:
 
         Block 30 is skipped unless --membw-analysis is set.
         """
-        views = self._profile_views()
-        if not self.get_args().membw_analysis:
-            views = {
-                panel_id: view
-                for panel_id, view in views.items()
-                if panel_id != MEMBW_ANALYSIS_PANEL_ID
-            }
+        index = ViewRowIndex.for_arch(self.__arch)
+        skipped = (
+            None
+            if self.get_args().membw_analysis
+            else format_block_id(MEMBW_ANALYSIS_PANEL_ID)
+        )
         metric_ids = [
             metric_id
-            for _, row in iter_view_rows(views)
-            for metric_id in row_metric_ids(row)
+            for block_id in index.panel_aliases
+            if block_id != skipped
+            for metric_id in index.metric_ids_under(block_id)
         ]
         for metric_id in dict.fromkeys(metric_ids):
             yield ProfileMetric(
@@ -576,7 +509,7 @@ class OmniSoC_Base:
         console_debug("profiling", f"perform SoC post processing for {self.__arch}")
         # Roofline can be skipped via the deprecated --no-roof
         # Roofline not supported on MI 100
-        # If -b or --set selected blocks, roofline (block 4) must be one of them
+        # -b must reach the roofline panel, and --set never runs it
         if (
             self.get_args().no_roof
             or self.__arch not in BENCHMARKING_SUPPORTED
@@ -624,37 +557,3 @@ class OmniSoC_Base:
                 f"{self.get_args().output_directory}' "
                 "for charts",
             )
-
-
-def _table_expressions(table: Dict[str, Any]) -> List[str]:
-    """Expressions of every metric in one metric_table."""
-    return [
-        expression
-        for metric in (table["metric"] or {}).values()
-        for expression in metric_expressions(table, metric)
-    ]
-
-
-def iter_panel_config_metrics(
-    panel_configs: "OrderedDict[int, Dict[str, Any]]", exclude_panel_ids: Set[int]
-) -> Iterator[PanelConfigMetric]:
-    """Iterate the metrics of panel_configs, skipping the panels in
-    exclude_panel_ids."""
-    for panel_id, panel_config in panel_configs.items():
-        if panel_id in exclude_panel_ids:
-            continue
-        for section in panel_config["data source"]:
-            table = section.get("metric_table")
-            if table is None:
-                continue
-            metrics = table["metric"] or {}
-            for idx, (metric_name, metric) in enumerate(metrics.items()):
-                yield PanelConfigMetric(
-                    panel_id,
-                    table["id"],
-                    idx,
-                    metric_name,
-                    metric_expressions(table, metric),
-                    table,
-                    metric,
-                )

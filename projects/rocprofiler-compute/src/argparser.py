@@ -85,8 +85,8 @@ def add_general_group(
             "Add block or metric [ids] or aliases to list their metrics with units\n"
             'and descriptions, or "all" to list every metric. Each id or alias adds\n'
             "to the list: --list-metrics sol 12.1 lists all of block 2 (sol) and\n"
-            "table 12.1. A metric id such as compute.salu_util lists every row\n"
-            "that shows the metric.\n"
+            "table 12.1. A metric id such as compute.salu_util lists the metric\n"
+            "in each table that shows it.\n"
             "With analyze -p <workload>, list the workload's blocks and metrics."
         ),
     )
@@ -408,8 +408,8 @@ Examples:
         action=DeprecatedAction,
         base_action="store_true",
         advice=(
-            "To skip roofline, select blocks with -b or --set that do not include "
-            "block 4."
+            "To skip roofline, select blocks or metrics with -b that the roofline "
+            "panel does not show, or use --set."
         ),
         help="Profile without collecting roofline data.",
     )

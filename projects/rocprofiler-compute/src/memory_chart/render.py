@@ -80,8 +80,8 @@ def plot_mem_chart(
 ) -> str:
     """The memory chart of *gpu_arch* as text.
 
-    *units* maps metric names to their config units. Active stalls in *membw*
-    are listed in blocks with a stall_level.
+    *metric_dict* and *units* map metric library ids to the values and their config
+    units. Active stalls in *membw* are listed in blocks with a stall_level.
     """
     layout = Layouts.for_arch(gpu_arch)
     if layout is None:

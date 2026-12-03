@@ -29,11 +29,14 @@ from utils.mi_gpu_spec import MIGPUSpecs
 from utils.native_tool_finder import NativeToolFinder
 from utils.specs import MachineSpecs
 from utils.utils_common import (
+    MEMBW_ANALYSIS_PANEL_ID,
     PROFILE_OUTPUT_FORMAT,
     format_time,
     get_job_rank_and_size,
     is_only_pc_sampling,
     print_status,
+    reached_panel_ids,
+    selects_only_membw_analysis,
 )
 from utils.utils_exceptions import (
     ExecutableNotFoundError,
@@ -123,9 +126,7 @@ class RocProfCompute_Base:
 
         # Block 30 and block 21 require their respective experimental flags.
         for block_input in args.filter_blocks or []:
-            if block_input.startswith("30") and (
-                len(block_input) == 2 or block_input[2] == "."
-            ):
+            if selects_only_membw_analysis(block_input, self._soc.get_arch()):
                 if not getattr(args, "membw_analysis", False) or not getattr(
                     args, "experimental", False
                 ):
@@ -160,8 +161,8 @@ class RocProfCompute_Base:
         # Collect block 30 alongside explicitly requested blocks.
         if getattr(args, "membw_analysis", False):
             current = list(args.filter_blocks or [])
-            has_block_30 = any(
-                block == "30" or block.startswith("30.") for block in current
+            has_block_30 = MEMBW_ANALYSIS_PANEL_ID in reached_panel_ids(
+                current, self._soc.get_arch()
             )
             if current and not has_block_30:
                 current.append("30")

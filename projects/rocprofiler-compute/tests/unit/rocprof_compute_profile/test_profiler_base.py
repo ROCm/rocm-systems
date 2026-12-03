@@ -29,6 +29,9 @@ from utils.utils_exceptions import (
     PythonScriptNotFoundError,
 )
 
+# The soc sanitize() asks for the arch whose views map the -b tokens
+GFX942_SOC = SimpleNamespace(get_arch=lambda: "gfx942")
+
 
 class ConsoleErrorRecorder:
     """Stand in for console_error: keep the message and exit with status 1."""
@@ -276,7 +279,9 @@ def test_sanitize_pc_sampling_only_rejects_ml_api_tracing(
         pc_sampling=True,
         experimental=True,
     )
-    profiler = RocProfCompute_Base(args, profiler_mode="rocprofiler-sdk", soc=None)
+    profiler = RocProfCompute_Base(
+        args, profiler_mode="rocprofiler-sdk", soc=GFX942_SOC
+    )
     if expect_error:
         with pytest.raises(SystemExit) as error:
             profiler.sanitize()
@@ -756,6 +761,7 @@ def _make_profiler_with_args(args: argparse.Namespace) -> RocProfCompute_Base:
     instance = RocProfCompute_Base.__new__(RocProfCompute_Base)
     # Name-mangled private attribute consumed by sanitize().
     instance._RocProfCompute_Base__args = args
+    instance._soc = GFX942_SOC
     return instance
 
 
@@ -876,12 +882,21 @@ def test_sanitize_block_experimental_gating(
             ["30.13"],
             id="membw_analysis_with_block_30_sub_no_duplicate",
         ),
+        pytest.param(
+            _make_rpc_args(
+                filter_blocks=["toy.stall"], membw_analysis=True, experimental=True
+            ),
+            ["toy.stall"],
+            id="membw_analysis_with_block_30_metric_no_duplicate",
+        ),
     ],
 )
 def test_sanitize_membw_analysis_injects_block_30(
     args, expected_filter_blocks, monkeypatch
 ):
-    """Block 30 is injected into filter_blocks when --membw-analysis is set."""
+    """Block 30 is injected into filter_blocks when --membw-analysis is set and the
+    selection doesn't reach it already."""
+    common.use_toy_views(monkeypatch)
     # sanitize() resolves the workload binary; the injection runs before that.
     monkeypatch.setattr(shutil, "which", lambda cmd: f"/usr/bin/{cmd}")
     instance = _make_profiler_with_args(args)

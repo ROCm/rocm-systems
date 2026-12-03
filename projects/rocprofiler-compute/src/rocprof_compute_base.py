@@ -39,9 +39,10 @@ from utils.specs import (
     generate_machine_specs,
 )
 from utils.utils_common import (
+    METRIC_LIBRARY_ID_RE,
+    ViewRowIndex,
     build_metric_details,
     detect_rocprof,
-    expand_metric_ids,
     format_block_table,
     format_metric_tables,
     format_table_ascii,
@@ -51,9 +52,11 @@ from utils.utils_common import (
     get_version,
     get_version_display,
     reconfigure_stdio_utf8,
+    reject_unknown_metric_ids,
     replace_env,
     replace_rank,
     select_listed_ids,
+    table_id_of_row,
     validate_roofline_csv,
 )
 from utils.utils_exceptions import WorkloadCommandError
@@ -333,18 +336,20 @@ class RocProfCompute:
         """Print the --list-metrics output for arch and exit."""
         metric_details = self._build_arch_metric_details(arch, sys_info=None)
         selection: List[str] = []
+        reject_unknown_metric_ids(self.__args.list_metrics, arch)
+        index = ViewRowIndex.for_arch(arch)
         for token in self.__args.list_metrics:
-            listed = expand_metric_ids([token], arch)
-            if listed != [token]:
-                # A metric id lists its rows. Per-channel rows exist only with a
-                # workload's channel count, so such a row lists as its table.
-                listed = list(
-                    dict.fromkeys(
-                        row if row in metric_details else row.rsplit(".", 1)[0]
-                        for row in listed
-                    )
+            if not METRIC_LIBRARY_ID_RE.match(token):
+                selection.append(token)
+                continue
+            # A metric id lists its rows. Per-channel rows exist only with a
+            # workload's channel count, so such a row lists as its table.
+            selection.extend(
+                dict.fromkeys(
+                    row if row in metric_details else table_id_of_row(row)
+                    for row in index.rows_of(token)
                 )
-            selection.extend(listed)
+            )
         listed_ids = select_listed_ids(
             list(metric_details),
             selection,
@@ -363,6 +368,7 @@ class RocProfCompute:
                     metric_details,
                     listed_ids,
                     block_aliases,
+                    index.metric_ids_of,
                     shutil.get_terminal_size().columns,
                 )
             )

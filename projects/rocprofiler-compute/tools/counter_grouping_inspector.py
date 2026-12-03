@@ -44,12 +44,8 @@ if str(_SRC_DIR) not in sys.path:
 # Import from existing modules to maintain single source of truth
 import config
 from rocprof_compute_soc.metric_library.loader import Collectables, has_metric_library
-from rocprof_compute_soc.soc_base import (
-    OmniSoC_Base,
-    is_tcc_channel_counter,
-    iter_panel_config_metrics,
-)
-from utils.analysis_views import arch_panel_configs
+from rocprof_compute_soc.soc_base import OmniSoC_Base, is_tcc_channel_counter
+from utils.analysis_views import arch_panel_configs, iter_panel_config_metrics
 from utils.counters.allocator import metric_counter_sets, reads_one_pass
 from utils.counters.counter_file import (
     CounterFile,
@@ -282,7 +278,7 @@ def generate_bucket_metrics(
 
     collectables = Collectables.of_arch(arch)
     config_arch = canonical_config_arch(arch)
-    for metric in iter_panel_config_metrics(arch_panel_configs(arch), set()):
+    for metric in iter_panel_config_metrics(arch_panel_configs(arch)):
         total_metrics += 1
         metric_sets = metric_counter_sets(
             [metric.expressions], collectables, plan_counters

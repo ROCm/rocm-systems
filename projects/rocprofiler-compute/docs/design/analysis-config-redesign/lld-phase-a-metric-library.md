@@ -107,7 +107,7 @@ Each arch's `collectables.yaml`, inherited like the metric files, holds the coll
 named formulas that metric formulas use as `$name`. They include the per-XCD GRBM
 counts, `hbmBandwidth`, `kernelBusyCycles` and `numActiveCUs`, and the parts of metrics
 whose counters do not fit one pass. How to write them, including the
-`<name>_per_dispatch` partner of a summed ratio, is in the
+`<name>_per_dispatch` collectable of a summed ratio, is in the
 [metric library README](../../../src/rocprof_compute_soc/metric_library/README.md#collectables).
 
 Collectable fields:
@@ -205,8 +205,9 @@ remove:
 ```
 
 **Errors:** the loader raises `MetricLibraryError` and does not log. The validator
-collects the error of every file; at the cutover, the CLI reports one with
-`console_error()`. `arch_chain()` raises `ValueError` for an arch without a library and
+collects the error of every file. Production does not catch it: the pre-commit validator
+keeps the shipped files loadable, and an arch without a library stops earlier with
+"Unsupported arch" (`arch_panel_configs()`). `arch_chain()` raises `ValueError` for an arch without a library and
 for a cycle in `METRIC_LIBRARY_PARENT_ARCH`.
 
 **No runtime switch in Phase A.** Production does not read Layer 2 before the cutover
@@ -292,7 +293,9 @@ class MetricLibrary:
 ```
 
 Each `load()` reads the files again; a caller loads an arch once and passes the
-library on. Caching comes with the first production caller, at the cutover (Stage 8).
+library on. Production keeps no library cache across callers: the SoC loads its arch's
+library once for profile, analyze loads it to build the panel configs, and
+`Collectables.of_arch()` keeps each arch's collectables.
 
 `get_counters_for_metrics()` extracts HW counters from the requested metrics (an id that
 is not a metric of the arch raises `ValueError` naming the ids and the arch):
@@ -390,8 +393,8 @@ the arch's library holds none of the metrics only that panel lists:
   by the kernel time in seconds shows the GB/s formula scaled by 1e9, its peak too.
   Display variants, listed by positional id and label, write a formula differently; the
   test checks each one's equation against its metric. On gfx942, row 16.3.5 wraps the
-  vL1D hit count in `NOISE_CLAMP` and the library formula does not. The metric owners
-  decide on the clamp before Stage 8.
+  vL1D hit count in `NOISE_CLAMP` and the library formula does not. The views show the
+  library formula, without the clamp.
 - **Units:** every row's unit is its metric's unit, after unit aliases, except the rows
   listed as unit variants. A row that shows a GB/s metric in seconds says Bytes/s.
 - **Counters:** the counters the whole library selects equal the counters
