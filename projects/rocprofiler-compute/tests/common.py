@@ -31,7 +31,6 @@ SRC = src_candidate if os.path.isdir(src_candidate) else ROOT
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
-
 SINGLE_PASS_SET = "launch_stats"
 
 # Made-up metric views of one arch for the -b tests. toy.flops is in Speed of Light
