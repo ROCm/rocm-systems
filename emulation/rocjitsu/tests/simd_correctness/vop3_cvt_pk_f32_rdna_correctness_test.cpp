@@ -17,8 +17,8 @@
 /// with src0 -> low half, src1 -> high half of the dst.
 ///
 /// This file also pins the normalized packed signed i16 behavior:
-/// v_cvt_pk_norm_i16_f32 scales by 32767, clamps to [-32768, 32767], rounds to nearest-even,
-/// and packs the signed 16-bit results. The no-underscore signed spelling
+/// v_cvt_pk_norm_i16_f32 scales by 32767 without intermediate rounding, clamps to [-32767, 32767],
+/// rounds to nearest-even, and packs the signed 16-bit results. The no-underscore signed spelling
 /// (v_cvt_pknorm_i16_f32) is CDNA-only and not decodable here.
 ///
 /// Each case is executed twice in the same process (force-scalar and force-SIMD
@@ -26,7 +26,9 @@
 /// any future re-introduction of a mismatched SIMD functor is caught. The CU and
 /// decoder are built for RDNA3; VOP3 encoding marker is 0x35<<26.
 
+#include "compute_unit_test_util.h"
 #include "decode_test_util.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "util/simd_test_hooks.h"
 
 #include "rocjitsu/code/rj_code.h"
@@ -93,13 +95,18 @@ const std::array<float, 16> kInputs = {{
     255.5f,
     1000.0f,
     -1.0f,
-    60000.0f,
+    std::numeric_limits<float>::quiet_NaN(),
 }};
 
 uint16_t cvt_i16(float f) {
+  if (std::isnan(f)) {
+    return 0;
+  }
   return static_cast<uint16_t>(static_cast<int16_t>(std::clamp(f, -32768.0f, 32767.0f)));
 }
-uint16_t cvt_u16(float f) { return static_cast<uint16_t>(std::clamp(f, 0.0f, 65535.0f)); }
+uint16_t cvt_u16(float f) {
+  return std::isnan(f) ? 0 : static_cast<uint16_t>(std::clamp(f, 0.0f, 65535.0f));
+}
 
 // Golden: src0 (f0) -> low 16, src1 (f1) -> high 16.
 uint32_t golden(bool is_u16, float f0, float f1) {
@@ -111,18 +118,20 @@ uint32_t golden(bool is_u16, float f0, float f1) {
 // --- Normalized pack-convert ------------------------------------------------
 // Both arch-generated lambdas scale by K, clamp, map NaN->0, then round to
 // nearest-even (mirrors execute_shared.h / util::cvt_pknorm_*_f32_simd).
-float round_nearest_even_golden(float value) {
-  float lower = std::floor(value);
-  float fraction = value - lower;
-  if (fraction > 0.5f || (fraction == 0.5f && (static_cast<int32_t>(lower) & int32_t{1}) != 0))
-    lower += 1.0f;
+double round_nearest_even_golden(double value) {
+  double lower = std::floor(value);
+  double fraction = value - lower;
+  if (fraction > 0.5 || (fraction == 0.5 && (static_cast<int32_t>(lower) & int32_t{1}) != 0)) {
+    lower += 1.0;
+  }
   return lower;
 }
 uint16_t cvt_norm_i16(float f) {
-  if (std::isnan(f))
+  if (std::isnan(f)) {
     return 0;
+  }
   return static_cast<uint16_t>(static_cast<int16_t>(
-      round_nearest_even_golden(std::clamp(f * 32767.0f, -32768.0f, 32767.0f))));
+      round_nearest_even_golden(std::clamp(static_cast<double>(f) * 32767.0, -32767.0, 32767.0))));
 }
 uint32_t golden_norm_i16(float f0, float f1) {
   return (static_cast<uint32_t>(cvt_norm_i16(f1)) << 16) | static_cast<uint32_t>(cvt_norm_i16(f0));
@@ -130,15 +139,10 @@ uint32_t golden_norm_i16(float f0, float f1) {
 
 // Normalized-domain inputs: in-range, fractional/truncation, the i16/u16
 // divergence points (±1.0), out-of-range (clamped), and NaN (-> 0).
-const std::array<float, 8> kNormInputs = {{
-    0.0f,
-    1.0f,
-    0.5f,
-    -1.0f,
-    -0.5f,
-    2.0f,
-    0.25f,
-    std::numeric_limits<float>::quiet_NaN(),
+const std::array<float, 10> kNormInputs = {{
+    0.0f, 1.0f, 0.5f, -1.0f, -0.5f, 2.0f, 0.25f, std::numeric_limits<float>::quiet_NaN(),
+    std::bit_cast<float>(0xbf800080u), // Below -1: symmetric saturation.
+    std::bit_cast<float>(0x3f002000u), // FP32 scaling creates a false midpoint.
 }};
 float norm_f0_for(uint32_t lane) { return kNormInputs[lane % kNormInputs.size()]; }
 float norm_f1_for(uint32_t lane) { return kNormInputs[(lane + 3) % kNormInputs.size()]; }
@@ -152,13 +156,16 @@ struct Fixture {
 
   Fixture() : gpu_mem("cvt_pk_f32_mem"), l2("cvt_pk_f32_l2") {
     amdgpu::ComputeUnitCore::Config cfg{};
-    cfg.arch = ROCJITSU_CODE_ARCH_RDNA3;
+    cfg.arch = rocjitsu::IsaFamily::Rdna3;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = SGPRS_PER_WF;
     cfg.vgprs_per_wf = VGPRS_PER_WF;
     cfg.lds_size_kb = 64;
-    cu = amdgpu::ComputeUnitCore::create("cu_cvt_pk_f32", cfg, &gpu_mem, &l2);
-    decoder = Decoder::create(ROCJITSU_CODE_ARCH_RDNA3);
+    rocjitsu::test::initialize_compute_unit(cu, "cu_cvt_pk_f32", cfg, &gpu_mem, &l2);
+    if (!cu) {
+      return;
+    }
+    decoder = Decoder::create(rocjitsu::IsaFamily::Rdna3);
     wf = cu->dispatch_wf(0, 0, SGPRS_PER_WF, VGPRS_PER_WF);
   }
 
@@ -180,8 +187,9 @@ struct Fixture {
     EXPECT_TRUE(cu->execute_instruction(inst, *wf).succeeded());
     std::array<uint32_t, WF_SIZE> out{};
     uint32_t vb = wf->vgpr_alloc().base;
-    for (uint32_t lane = 0; lane < WF_SIZE; ++lane)
+    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
       out[lane] = cu->read_vgpr(vb + kDstVgpr, lane);
+    }
     return out;
   }
 };
@@ -200,6 +208,9 @@ void check_op(uint32_t opcode, bool is_u16, uint64_t exec) {
   auto run_mode = [&](bool force_scalar) -> std::array<uint32_t, WF_SIZE> {
     util::set_force_scalar_for_testing(force_scalar);
     Fixture fx;
+    if (::testing::Test::HasFatalFailure()) {
+      return {};
+    }
     EXPECT_NE(fx.cu, nullptr);
     EXPECT_NE(fx.wf, nullptr);
     uint32_t words[4] = {0u, 0u, 0u, 0u};
@@ -214,7 +225,8 @@ void check_op(uint32_t opcode, bool is_u16, uint64_t exec) {
   const auto scalar_out = run_mode(/*force_scalar=*/true);
   const auto simd_out = run_mode(/*force_scalar=*/false);
 
-  Fixture ref; // only used for the per-lane input mapping
+  Fixture ref;
+  ASSERT_FALSE(::testing::Test::HasFatalFailure()); // only used for the per-lane input mapping
   for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
     const bool active = (exec >> lane) & 1ULL;
     if (!active) {
@@ -289,6 +301,9 @@ void check_cvt_pk_norm_i16(uint64_t exec) {
   auto run_mode = [&](bool force_scalar) -> std::array<uint32_t, WF_SIZE> {
     util::set_force_scalar_for_testing(force_scalar);
     Fixture fx;
+    if (::testing::Test::HasFatalFailure()) {
+      return {};
+    }
     EXPECT_NE(fx.cu, nullptr);
     EXPECT_NE(fx.wf, nullptr);
     uint32_t vb = fx.wf->vgpr_alloc().base;
@@ -304,8 +319,9 @@ void check_cvt_pk_norm_i16(uint64_t exec) {
     EXPECT_NE(inst, nullptr) << name << " decode failed";
     EXPECT_TRUE(fx.cu->execute_instruction(inst, *fx.wf).succeeded());
     std::array<uint32_t, WF_SIZE> out{};
-    for (uint32_t lane = 0; lane < WF_SIZE; ++lane)
+    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
       out[lane] = fx.cu->read_vgpr(vb + kDstVgpr, lane);
+    }
     delete inst;
     return out;
   };

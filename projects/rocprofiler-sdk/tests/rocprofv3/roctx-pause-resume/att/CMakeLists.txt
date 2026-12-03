@@ -38,19 +38,7 @@ string(REPLACE "LD_PRELOAD=" "ROCPROF_PRELOAD=" PRELOAD_ENV
 
 set(roctx-pause-resume-att-env "${PRELOAD_ENV}")
 
-find_library(
-    attdecoder_LIBRARY
-    NAMES rocprof-trace-decoder
-    HINTS ${ROCM_PATH}
-    PATHS ${ROCM_PATH}
-    PATH_SUFFIXES lib)
-
-if(attdecoder_LIBRARY)
-    cmake_path(GET attdecoder_LIBRARY PARENT_PATH attdecoder_LIB_DIR)
-endif()
-
-find_package_handle_standard_args(attdecoder REQUIRED_VARS attdecoder_LIB_DIR
-                                                           attdecoder_LIBRARY)
+rocprofiler_sdk_find_trace_decoder()
 
 set(IS_DISABLED ON)
 if(attdecoder_FOUND)
@@ -61,9 +49,9 @@ endif()
 rocprofiler_add_integration_execute_test(
     rocprofv3-test-roctx-pause-resume-att
     COMMAND
-        $<TARGET_FILE:rocprofiler-sdk::rocprofv3> ${ATT_LIB} --att --marker-trace -d
-        ${CMAKE_CURRENT_BINARY_DIR}/%tag%-att -o out --output-format json --log-level env
-        -- $<TARGET_FILE:roctx-pause-resume> 8 1
+        $<TARGET_FILE:rocprofiler-sdk::rocprofv3> ${ATT_LIB} --att --att-target-cu -1
+        --marker-trace -d ${CMAKE_CURRENT_BINARY_DIR}/%tag%-att -o out --output-format
+        json --log-level env -- $<TARGET_FILE:roctx-pause-resume> 8 1
     DEPENDS roctx-pause-resume
     TIMEOUT 45
     LABELS "integration-tests;thread-trace;pause-resume"

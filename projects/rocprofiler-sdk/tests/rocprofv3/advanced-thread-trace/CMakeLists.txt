@@ -42,19 +42,7 @@ rocprofiler_configure_pytest_files(CONFIG pytest.ini COPY validate.py conftest.p
 
 find_package(rocprofiler-sdk REQUIRED)
 
-find_library(
-    attdecoder_LIBRARY
-    NAMES rocprof-trace-decoder
-    HINTS ${ROCM_PATH}
-    PATHS ${ROCM_PATH}
-    PATH_SUFFIXES lib)
-
-if(attdecoder_LIBRARY)
-    cmake_path(GET attdecoder_LIBRARY PARENT_PATH attdecoder_LIB_DIR)
-endif()
-
-find_package_handle_standard_args(attdecoder REQUIRED_VARS attdecoder_LIB_DIR
-                                                           attdecoder_LIBRARY)
+rocprofiler_sdk_find_trace_decoder()
 
 set(COMMON_PARAMS_NO_LIB ${PRELOAD_ARGS} --att --output-format json --log-level env -d
                          ${CMAKE_CURRENT_BINARY_DIR}/%argt%-trace/)
@@ -70,7 +58,7 @@ rocprofiler_add_integration_execute_test(
     rocprofv3-test-att-hsa-multiqueue-cmd-env-att-lib-path
     COMMAND
         $<TARGET_FILE:rocprofiler-sdk::rocprofv3> ${COMMON_PARAMS}/cmd_input
-        --att-target-cu 1 --att-shader-engine-mask 0x11 --kernel-include-regex copyD
+        --att-target-cu -1 --att-shader-engine-mask 0x11 --kernel-include-regex copyD
         --att-buffer-size 0x6000000 --att-simd-select 0x3 --att-serialize-all 1 -o out --
         $<TARGET_FILE:hsa_code_object_testapp>
     DEPENDS hsa_code_object_testapp
@@ -125,6 +113,16 @@ rocprofiler_add_integration_validate_test(
          ${CMAKE_CURRENT_BINARY_DIR}
          --output-path
          ${CMAKE_CURRENT_BINARY_DIR}/hsa_code_object_testapp-trace/json_input
+    FAIL_REGULAR_EXPRESSION "AssertionError")
+
+# GPU-free unit test for test_code_object_memory candidate ordering and failure behavior.
+rocprofiler_add_integration_validate_test(
+    rocprofv3-test-att-code-object-memory-unit
+    TEST_PATHS test_code_object_memory.py
+    COPY conftest.py
+    CONFIG pytest.ini
+    TIMEOUT 45
+    LABELS "unit-tests"
     FAIL_REGULAR_EXPRESSION "AssertionError")
 
 function(configure_att_input _FILENAME)
@@ -184,8 +182,8 @@ rocprofiler_add_integration_execute_test(
 
 rocprofiler_add_integration_execute_test(
     rocprofv3-test-att-env-var
-    COMMAND $<TARGET_FILE:rocprofiler-sdk::rocprofv3> ${COMMON_PARAMS_NO_LIB}/envvar --
-            $<TARGET_FILE:hsa_code_object_testapp>
+    COMMAND $<TARGET_FILE:rocprofiler-sdk::rocprofv3> ${COMMON_PARAMS_NO_LIB}/envvar
+            --att-target-cu -1 -- $<TARGET_FILE:hsa_code_object_testapp>
     DEPENDS hsa_code_object_testapp
     TIMEOUT 45
     LABELS "integration-tests"
@@ -197,7 +195,7 @@ rocprofiler_add_integration_execute_test(
 rocprofiler_add_integration_execute_test(
     rocprofv3-test-att-hsa-multiqueue-plus-pmc
     COMMAND $<TARGET_FILE:rocprofiler-sdk::rocprofv3> ${COMMON_PARAMS}/cmd_input --pmc
-            SQ_WAVES -o pmc -- $<TARGET_FILE:vector-ops>
+            SQ_WAVES --att-target-cu -1 -o pmc -- $<TARGET_FILE:vector-ops>
     DEPENDS vector-ops
     TIMEOUT 45
     LABELS "integration-tests"
@@ -257,7 +255,7 @@ set(PCS_ARGS --pc-sampling-beta-enabled 1 --pc-sampling-unit cycles
 rocprofiler_add_integration_execute_test(
     rocprofv3-test-att-plus-pc-sampling
     COMMAND $<TARGET_FILE:rocprofiler-sdk::rocprofv3> ${COMMON_PARAMS}/cmd_input
-            ${PCS_ARGS} -o out -- $<TARGET_FILE:vector-ops>
+            ${PCS_ARGS} --att-target-cu -1 -o out -- $<TARGET_FILE:vector-ops>
     DEPENDS vector-ops
     TIMEOUT 90
     LABELS "integration-tests;thread-trace;pc-sampling"
@@ -266,9 +264,9 @@ rocprofiler_add_integration_execute_test(
 rocprofiler_add_integration_execute_test(
     rocprofv3-test-att-gpu-index-two-gpus
     COMMAND
-        $<TARGET_FILE:rocprofiler-sdk::rocprofv3> -d att-multi-gpu --att --att-gpu-index
-        0,1 --att-consecutive-kernels 1 --kernel-trace --output-format csv --
-        $<TARGET_FILE:vector-ops>
+        $<TARGET_FILE:rocprofiler-sdk::rocprofv3> -d att-multi-gpu --att --att-target-cu
+        -1 --att-gpu-index 0,1 --att-consecutive-kernels 1 --kernel-trace --output-format
+        csv -- $<TARGET_FILE:vector-ops>
     DEPENDS vector-ops
     TIMEOUT 45
     LABELS "integration-tests"
@@ -344,7 +342,8 @@ if(attdecoder_FOUND
         rocprofv3-test-att-event-tracing
         COMMAND
             $<TARGET_FILE:rocprofiler-sdk::rocprofv3> ${COMMON_PARAMS}/event_tracing -o
-            out --kernel-include-regex matrixTranspose -- $<TARGET_FILE:simple-transpose>
+            out --att-target-cu -1 --kernel-include-regex matrixTranspose --
+            $<TARGET_FILE:simple-transpose>
         DEPENDS simple-transpose
         TIMEOUT 45
         LABELS "integration-tests"
@@ -366,8 +365,8 @@ endif()
 
 # Other SIMD file tests. Requires both a supported arch (gfx11/12) AND the
 # rocprof-trace-decoder library: the test sets ROCPROF_ATT_LIBRARY_PATH and aborts with
-# "rocprof-trace-decoder library path not found" when the decoder is absent (e.g. WSL, or
-# any environment without the decoder installed). Gate on IS_DISABLED (which is ON when
+# "rocprof-trace-decoder library path not found" when the decoder is absent (any
+# environment without the decoder installed). Gate on IS_DISABLED (which is ON when
 # attdecoder is not found) like the other ATT tests, so it is skipped rather than failing
 # when the decoder is unavailable.
 set(ATT_NO_DETAIL_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/att-no-detail")
@@ -376,8 +375,8 @@ rocprofiler_add_integration_execute_test(
     rocprofv3-test-att-no-detail
     COMMAND
         $<TARGET_FILE:rocprofiler-sdk::rocprofv3> -d ${ATT_NO_DETAIL_OUT_DIR} --att
-        --att-no-detail --output-format json --kernel-include-regex matrixTranspose --
-        $<TARGET_FILE:simple-transpose>
+        --att-target-cu -1 --att-no-detail --output-format json --kernel-include-regex
+        matrixTranspose -- $<TARGET_FILE:simple-transpose>
     DEPENDS simple-transpose
     TIMEOUT 45
     LABELS "integration-tests;thread-trace"
@@ -410,8 +409,8 @@ set(OTHER_SIMD_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/att-other-simd")
 
 rocprofiler_add_integration_execute_test(
     rocprofv3-test-att-other-simd
-    COMMAND $<TARGET_FILE:rocprofiler-sdk::rocprofv3> -d ${OTHER_SIMD_OUT_DIR} --att --
-            $<TARGET_FILE:vector-ops>
+    COMMAND $<TARGET_FILE:rocprofiler-sdk::rocprofv3> -d ${OTHER_SIMD_OUT_DIR} --att
+            --att-target-cu -1 -- $<TARGET_FILE:vector-ops>
     DEPENDS vector-ops
     TIMEOUT 45
     LABELS "integration-tests"
@@ -440,8 +439,8 @@ rocprofiler_add_integration_execute_test(
     rocprofv3-test-att-marker-trace
     COMMAND
         $<TARGET_FILE:rocprofiler-sdk::rocprofv3> -d ${ATT_MARKER_TRACE_OUT_DIR} --att
-        --selected-regions --att-shader-engine-mask 0xF --output-format json --log-level
-        env -o out -- $<TARGET_FILE:att-marker-trace>
+        --att-target-cu -1 --selected-regions --att-shader-engine-mask 0xF --output-format
+        json --log-level env -o out -- $<TARGET_FILE:att-marker-trace>
     DEPENDS att-marker-trace
     LABELS "integration-tests;thread-trace"
     TIMEOUT 45
@@ -476,20 +475,34 @@ rocprofiler_add_integration_execute_test(
     DISABLED ${IS_DISABLED}
     FAIL_REGULAR_EXPRESSION "att-consecutive-kernels options are mutually exclusive")
 
+# --att-no-intercept needs multi-buffer thread trace, which only MI3xx and gfx12 support
+rocprofiler_sdk_sqtt_triple_buffer_disabled(IS_TRIPLE_BUFFER_DISABLED)
+
+set(ATT_NO_INTERCEPT_DISABLE ${IS_DISABLED})
+if(${IS_TRIPLE_BUFFER_DISABLED})
+    set(ATT_NO_INTERCEPT_DISABLE ON)
+endif()
+
+# rocprofv3 rejects --att-no-intercept on a host CPU without AVX-512.
+set(ATT_NO_INTERCEPT_SKIP_REGEX
+    "--att-no-intercept requires a host CPU with AVX-512 support")
+
 set(ATT_NO_INTERCEPT_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/att-no-intercept-out")
 
 rocprofiler_add_integration_execute_test(
     rocprofv3-test-att-no-intercept
     COMMAND
         $<TARGET_FILE:rocprofiler-sdk::rocprofv3> -d ${ATT_NO_INTERCEPT_OUT_DIR}
-        --att-no-intercept --kernel-include-regex looping_lds_kernel --output-format json
-        --log-level env -o out -- $<TARGET_FILE:thread-trace-test-app>
+        --att-target-cu -1 --att-no-intercept --kernel-include-regex looping_lds_kernel
+        --output-format json --log-level env -o out --
+        $<TARGET_FILE:thread-trace-test-app>
     DEPENDS thread-trace-test-app
     LABELS "integration-tests;thread-trace"
     TIMEOUT 45
-    DISABLED ${IS_DISABLED}
+    DISABLED ${ATT_NO_INTERCEPT_DISABLE}
     ENVIRONMENT "ROCPROF_ATT_LIBRARY_PATH=${attdecoder_LIB_DIR}"
     FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}"
+    SKIP_REGULAR_EXPRESSION "${ATT_NO_INTERCEPT_SKIP_REGEX}"
     FIXTURES_SETUP rocprofv3-test-att-no-intercept)
 
 rocprofiler_add_integration_validate_test(
@@ -500,9 +513,39 @@ rocprofiler_add_integration_validate_test(
     DISCOVERY_ARGS -k test_att_no_intercept_target_kernel
     TIMEOUT 45
     LABELS "integration-tests;thread-trace"
-    DISABLED ${IS_DISABLED}
+    DISABLED ${ATT_NO_INTERCEPT_DISABLE}
     FIXTURES_REQUIRED rocprofv3-test-att-no-intercept
     ARGS --att-no-intercept-out-dir ${ATT_NO_INTERCEPT_OUT_DIR}
+    FAIL_REGULAR_EXPRESSION "AssertionError"
+    SKIP_REGULAR_EXPRESSION "${ATT_NO_INTERCEPT_SKIP_REGEX}")
+
+set(ATT_CODE_OBJECT_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/att-code-object-out")
+
+rocprofiler_add_integration_execute_test(
+    rocprofv3-test-att-code-object-resources
+    COMMAND
+        $<TARGET_FILE:rocprofiler-sdk::rocprofv3> -d ${ATT_CODE_OBJECT_OUT_DIR} --att
+        --att-target-cu -1 --att-resource-mode code-object --output-format json -o out --
+        $<TARGET_FILE:thread-trace-test-app>
+    DEPENDS thread-trace-test-app
+    TIMEOUT 45
+    LABELS "integration-tests;thread-trace"
+    DISABLED ${IS_DISABLED}
+    ENVIRONMENT "ROCPROF_ATT_LIBRARY_PATH=${attdecoder_LIB_DIR}"
+    FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}"
+    FIXTURES_SETUP rocprofv3-test-att-code-object-resources)
+
+rocprofiler_add_integration_validate_test(
+    rocprofv3-test-att-code-object-resources
+    TEST_PATHS validate.py
+    COPY conftest.py
+    CONFIG pytest.ini
+    DISCOVERY_ARGS -k test_shaderdata
+    TIMEOUT 45
+    LABELS "integration-tests;thread-trace"
+    DISABLED ${IS_DISABLED}
+    FIXTURES_REQUIRED rocprofv3-test-att-code-object-resources
+    ARGS --att-shaderdata-out-dir ${ATT_CODE_OBJECT_OUT_DIR}
     FAIL_REGULAR_EXPRESSION "AssertionError")
 
 set(ATT_HSA_FALLBACK_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/att-hsa-fallback-out")
@@ -510,8 +553,10 @@ set(ATT_HSA_FALLBACK_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/att-hsa-fallback-out")
 # End-to-end rocprofv3 run on the HSA queue/signal backend instead of KFD.
 rocprofiler_add_integration_execute_test(
     rocprofv3-test-att-hsa-fallback
-    COMMAND $<TARGET_FILE:rocprofiler-sdk::rocprofv3> -d ${ATT_HSA_FALLBACK_OUT_DIR} --att
-            --output-format json -o out -- $<TARGET_FILE:thread-trace-test-app>
+    COMMAND
+        $<TARGET_FILE:rocprofiler-sdk::rocprofv3> -d ${ATT_HSA_FALLBACK_OUT_DIR} --att
+        --att-target-cu -1 --output-format json -o out --
+        $<TARGET_FILE:thread-trace-test-app>
     DEPENDS thread-trace-test-app
     TIMEOUT 45
     LABELS "integration-tests;thread-trace"
@@ -538,8 +583,8 @@ set(SHADERDATA_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/att-rocprofv3-shaderdata")
 
 rocprofiler_add_integration_execute_test(
     rocprofv3-test-att-shaderdata
-    COMMAND $<TARGET_FILE:rocprofiler-sdk::rocprofv3> -d ${SHADERDATA_OUT_DIR} --att --
-            $<TARGET_FILE:thread-trace-test-app>
+    COMMAND $<TARGET_FILE:rocprofiler-sdk::rocprofv3> -d ${SHADERDATA_OUT_DIR} --att
+            --att-target-cu -1 -- $<TARGET_FILE:thread-trace-test-app>
     DEPENDS thread-trace-test-app
     TIMEOUT 45
     LABELS "integration-tests"

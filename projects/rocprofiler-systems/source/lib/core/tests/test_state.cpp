@@ -5,8 +5,12 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <atomic>
+#include <barrier>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 namespace
 {
@@ -37,7 +41,7 @@ TEST_F(ProcessStateTest, default_state_is_pre_init)
 
 TEST_F(ProcessStateTest, set_advances_state_and_returns_previous)
 {
-    auto _prior = process_state::set(process_state_value::init);
+    auto const _prior = process_state::set(process_state_value::init);
     EXPECT_EQ(_prior, process_state_value::pre_init);
     EXPECT_EQ(process_state::get(), process_state_value::init);
 }
@@ -54,9 +58,55 @@ TEST_F(ProcessStateTest, reset_bypasses_validation_and_returns_to_pre_init)
 {
     process_state::set(process_state_value::finalized);
 
-    auto _prior = process_state::reset();
+    auto const _prior = process_state::reset();
     EXPECT_EQ(_prior, process_state_value::finalized);
     EXPECT_EQ(process_state::get(), process_state_value::pre_init);
+}
+
+TEST_F(ProcessStateTest, racing_setters_never_lower_the_state)
+{
+    constexpr size_t k_iterations = 20'000;
+    constexpr size_t k_parties    = 3;
+
+    std::barrier        sync{ k_parties };
+    std::atomic<size_t> rejected{ 0 };
+
+    auto setter = [&](process_state_value value) {
+        for(size_t i = 0; i < k_iterations; ++i)
+        {
+            sync.arrive_and_wait();
+            try
+            {
+                process_state::set(value);
+            } catch(const std::runtime_error&)
+            {
+                rejected.fetch_add(1);
+            }
+            sync.arrive_and_wait();
+        }
+    };
+
+    std::thread activator(setter, process_state_value::active);
+    std::thread finalizer(setter, process_state_value::finalized);
+
+    size_t lowered = 0;
+    for(size_t i = 0; i < k_iterations; ++i)
+    {
+        process_state::reset();
+        sync.arrive_and_wait();
+        sync.arrive_and_wait();
+        if(process_state::get() != process_state_value::finalized)
+        {
+            ++lowered;
+        }
+    }
+    activator.join();
+    finalizer.join();
+
+    EXPECT_EQ(lowered, 0U)
+        << "set(finalized) always runs, so the final state must be "
+           "finalized; active means set(active) lowered it (rejected sets: "
+        << rejected.load() << ")";
 }
 
 TEST_F(ThreadStateTest, default_state_is_enabled)
@@ -66,7 +116,7 @@ TEST_F(ThreadStateTest, default_state_is_enabled)
 
 TEST_F(ThreadStateTest, set_returns_previous_value)
 {
-    auto _prior = thread_state::set(thread_state_value::internal);
+    auto const _prior = thread_state::set(thread_state_value::internal);
     EXPECT_EQ(_prior, thread_state_value::enabled);
     EXPECT_EQ(thread_state::get(), thread_state_value::internal);
 }
@@ -84,7 +134,7 @@ TEST_F(ThreadStateTest, pop_on_empty_history_is_a_no_op)
 {
     thread_state::set(thread_state_value::internal);
 
-    auto _v = thread_state::pop();
+    auto const _v = thread_state::pop();
     EXPECT_EQ(_v, thread_state_value::internal);
     EXPECT_EQ(thread_state::get(), thread_state_value::internal);
 }
@@ -93,18 +143,48 @@ TEST_F(ThreadStateTest, push_and_pop_are_no_ops_once_completed)
 {
     thread_state::set(thread_state_value::completed);
 
-    auto _pushed = thread_state::push(thread_state_value::internal);
+    auto const _pushed = thread_state::push(thread_state_value::internal);
     EXPECT_EQ(_pushed, thread_state_value::completed);
     EXPECT_EQ(thread_state::get(), thread_state_value::completed);
 
-    auto _popped = thread_state::pop();
+    auto const _popped = thread_state::pop();
     EXPECT_EQ(_popped, thread_state_value::completed);
+}
+
+TEST_F(ThreadStateTest, nesting_beyond_reserved_depth_unwinds_in_lifo_order)
+{
+    constexpr size_t k_depth = 64;
+
+    std::vector<thread_state_value> observed_on_unwind;
+
+    std::thread worker([&]() {
+        std::vector<thread_state_value> expected_on_unwind;
+        auto                            current = thread_state::get();
+        for(size_t i = 0; i < k_depth; ++i)
+        {
+            expected_on_unwind.push_back(current);
+            current =
+                (i % 2 == 0) ? thread_state_value::internal : thread_state_value::enabled;
+            thread_state::push(current);
+        }
+        for(size_t i = 0; i < k_depth; ++i)
+        {
+            observed_on_unwind.push_back(thread_state::pop());
+        }
+
+        std::ranges::reverse(expected_on_unwind);
+        EXPECT_EQ(observed_on_unwind, expected_on_unwind);
+    });
+    worker.join();
+
+    ASSERT_EQ(observed_on_unwind.size(), k_depth);
+    EXPECT_EQ(observed_on_unwind.back(), thread_state_value::enabled);
 }
 
 TEST_F(ThreadStateTest, scoped_guard_restores_state_on_destruction)
 {
     {
-        auto _guard = thread_state::scoped(thread_state_value::internal);
+        auto const _guard = thread_state::scoped(thread_state_value::internal);
         EXPECT_EQ(thread_state::get(), thread_state_value::internal);
     }
     EXPECT_EQ(thread_state::get(), thread_state_value::enabled);
@@ -112,10 +192,10 @@ TEST_F(ThreadStateTest, scoped_guard_restores_state_on_destruction)
 
 TEST_F(ThreadStateTest, nested_scoped_guards_restore_in_lifo_order)
 {
-    auto _outer = thread_state::scoped(thread_state_value::internal);
+    auto const _outer = thread_state::scoped(thread_state_value::internal);
     EXPECT_EQ(thread_state::get(), thread_state_value::internal);
     {
-        auto _inner = thread_state::scoped(thread_state_value::enabled);
+        auto const _inner = thread_state::scoped(thread_state_value::enabled);
         EXPECT_EQ(thread_state::get(), thread_state_value::enabled);
     }
     EXPECT_EQ(thread_state::get(), thread_state_value::internal);
@@ -142,7 +222,6 @@ TEST(StateFormatterTest, process_lifecycle_state)
     EXPECT_EQ(fmt::format("{}", process_state_value::init), "Init");
     EXPECT_EQ(fmt::format("{}", process_state_value::active), "Active");
     EXPECT_EQ(fmt::format("{}", process_state_value::finalized), "Finalized");
-    EXPECT_EQ(fmt::format("{}", process_state_value::disabled), "Disabled");
 }
 
 TEST(StateFormatterTest, thread_lifecycle_state)

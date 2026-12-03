@@ -13,7 +13,6 @@
 #include <timemory/tpls/cereal/archives.hpp>
 #include <timemory/tpls/cereal/cereal.hpp>
 #include <timemory/utility/argparse.hpp>
-#include <timemory/utility/popen.hpp>
 #include <timemory/variadic/macros.hpp>
 
 #include <BPatch.h>
@@ -219,12 +218,12 @@ extern CodeCoverageMode coverage_mode;
 //
 struct symtab_data_s
 {
-    std::vector<symtab_module_t*>                           modules              = {};
-    std::map<symtab_module_t*, std::vector<symtab_func_t*>> functions            = {};
-    std::map<symtab_func_t*, std::vector<symtab_symbol_t*>> symbols              = {};
-    std::unordered_map<std::string, symtab_symbol_t*>       mangled_symbol_names = {};
-    std::unordered_map<std::string, symtab_func_t*>         typed_func_names     = {};
-    std::unordered_map<std::string, symtab_symbol_t*>       typed_symbol_names   = {};
+    std::vector<symtab_module_t*>                           modules;
+    std::map<symtab_module_t*, std::vector<symtab_func_t*>> functions;
+    std::map<symtab_func_t*, std::vector<symtab_symbol_t*>> symbols;
+    std::unordered_map<std::string, symtab_symbol_t*>       mangled_symbol_names;
+    std::unordered_map<std::string, symtab_func_t*>         typed_func_names;
+    std::unordered_map<std::string, symtab_symbol_t*>       typed_symbol_names;
 };
 
 extern symtab_data_s                 symtab_data;
@@ -251,11 +250,8 @@ extern std::unique_ptr<std::ofstream> log_ofs;
                      "[rocprof-sys][exe] Error! " __VA_ARGS__);                          \
             throw std::runtime_error(std::string{ _buff.data() });                       \
         }                                                                                \
-        else                                                                             \
-        {                                                                                \
-            if(debug_print || verbose_level >= LEVEL)                                    \
-                fprintf(stderr, "[rocprof-sys][exe] Warning! " __VA_ARGS__);             \
-        }                                                                                \
+        if(debug_print || verbose_level >= LEVEL)                                        \
+            fprintf(stderr, "[rocprof-sys][exe] Warning! " __VA_ARGS__);                 \
         fflush(stderr);                                                                  \
     }
 
@@ -297,9 +293,6 @@ get_loop_file_line_info(module_t* mutatee_module, procedure_t* f, flow_graph_t* 
 std::map<basic_block_t*, basic_block_signature>
 get_basic_block_file_line_info(module_t* module, procedure_t* func);
 
-std::vector<statement_t>
-get_source_code(module_t* module, procedure_t* func);
-
 std::tuple<size_t, size_t>
 query_instr(procedure_t* funcToInstr, procedure_loc_t traceLoc,
             flow_graph_t* cfGraph = nullptr, basic_loop_t* loopToInstrument = nullptr);
@@ -339,9 +332,6 @@ find_undefined_function_symbol(const std::unordered_set<object_t*>& objects,
 void
 error_func_real(error_level_t level, int num, const char* const* params);
 
-void
-error_func_fake(error_level_t level, int num, const char* const* params);
-
 std::string_view
 get_name(procedure_t*);
 
@@ -352,19 +342,19 @@ symtab_func_t*
 get_symtab_function(procedure_t*);
 
 size_t
-get_object_procedure_count_lb(object_t*);
+get_object_procedure_count_lb(object_t const*);
 
 std::vector<object_t*>
-filter_objects(std::vector<object_t*>* app_objects);
+filter_objects(std::vector<object_t*> const* app_objects);
 
 std::vector<module_t*>
-filter_modules(std::vector<module_t*>* app_modules);
+filter_modules(std::vector<module_t*> const* app_modules);
 
 std::unique_ptr<std::vector<module_t*>>
-get_modules(std::vector<object_t*>* app_objects);
+get_modules(std::vector<object_t*> const* app_objects);
 
 std::unique_ptr<std::vector<procedure_t*>>
-get_procedures(std::vector<module_t*>* app_modules, bool include_uninstrumentable);
+get_procedures(std::vector<module_t*> const* app_modules, bool include_uninstrumentable);
 
 namespace std
 {

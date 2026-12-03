@@ -3,12 +3,18 @@
 
 #include <array>
 #include <cstdint>
+#include <fmt/format.h>
 #include <fmt/ranges.h>
 #include <timemory/log/color.hpp>
+#include <timemory/tpls/cereal/cereal/cereal.hpp>
+#include <vector>
 //
 //  above should always be included first
 //
 #include "api.hpp"
+#include "backends/rocprofiler_sdk/backend.hpp"
+#include "backends/rocprofiler_sdk/wrapper.hpp"
+#include "common/clocks.hpp"
 #include "common/defines.h"
 #include "common/delimit.hpp"
 #include "common/env_vars.hpp"
@@ -22,16 +28,16 @@
 #include "core/concepts.hpp"
 #include "core/config.hpp"
 #include "core/config/trace_period_config.hpp"
-#include "core/control/clocks/posix.hpp"
-#include "core/control/clocks/steady.hpp"
 #include "core/control/session.hpp"
 #include "core/control/triggers/time_window.hpp"
+#include "core/control/waitable_clocks/posix.hpp"
+#include "core/control/waitable_clocks/steady.hpp"
 #include "core/cpu.hpp"
 #include "core/gpu.hpp"
-#include "core/locking.hpp"
+#include "core/library_checker.hpp"
 #include "core/node_info.hpp"
-#include "core/output_file_registry.hpp"
-#include "core/perfetto_fwd.hpp"
+#include "core/output/output_summary.hpp"
+#include "core/process_environment_info.hpp"
 #include "core/progress/bar.hpp"
 #include "core/progress/callback.hpp"
 #include "core/timemory.hpp"
@@ -58,7 +64,6 @@
 #include "library/kokkosp.hpp"
 #include "library/process_sampler.hpp"
 #include "library/rocprofiler-sdk.hpp"
-#include "library/rocprofiler-sdk/roctx_client.hpp"
 #include "library/runtime.hpp"
 #include "library/sampling.hpp"
 #include "library/thread_data.hpp"
@@ -93,6 +98,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <functional>
+#include <iostream>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -129,18 +135,18 @@ get_control_session()
 }
 
 void
-set_metadata_process_start_timestamp(std::int64_t _ts)
+set_metadata_process_start_timestamp(std::uint64_t timestamp)
 {
     auto process_info  = trace_cache::get_metadata_registry().get_process_info();
-    process_info.start = _ts;
+    process_info.start = timestamp;
     trace_cache::get_metadata_registry().set_process(process_info);
 }
 
 void
-set_metadata_process_end_timestamp(std::int64_t _ts)
+set_metadata_process_end_timestamp(std::uint64_t timestamp)
 {
     auto process_info = trace_cache::get_metadata_registry().get_process_info();
-    process_info.end  = _ts;
+    process_info.end  = timestamp;
     trace_cache::get_metadata_registry().set_process(process_info);
 }
 
@@ -152,23 +158,14 @@ set_metadata_environment_json(const std::string& _environment_json)
     trace_cache::get_metadata_registry().set_process(process_info);
 }
 
-std::string
-escape_quotes(std::string str)
-{
-    std::string::size_type pos = 0;
-    while((pos = str.find('"', pos)) != std::string::npos)
-    {
-        str.replace(pos, 1, "\"\"");
-        pos += 2;
-    }
-    return str;
-}
-
 bool
 ensure_initialization(bool _offset, std::int64_t _glob_n, std::int64_t _offset_n)
 {
-    auto _exit_info = component::exit_gotcha::get_exit_info();
-    if(_exit_info.is_known && _exit_info.exit_code != EXIT_SUCCESS) return _offset;
+    auto const _exit_info = component::exit_gotcha::get_exit_info();
+    if(_exit_info.is_known && _exit_info.exit_code != EXIT_SUCCESS)
+    {
+        return _offset;
+    }
 
     auto _tid              = utility::get_thread_index();
     auto _peak_num_threads = grow_data(_tid + 1);
@@ -188,30 +185,38 @@ ensure_initialization(bool _offset, std::int64_t _glob_n, std::int64_t _offset_n
 void
 finalization_handler()
 {
-    if(state::process::get() == state::process::Active) rocprofsys_finalize();
+    if(state::process::get() == state::process::Active)
+    {
+        rocprofsys_finalize();
+    }
 }
 
 auto
 ensure_finalization(bool _static_init = false)
 {
     if(config::set_signal_handler(nullptr) == nullptr)
+    {
         config::set_signal_handler(&finalization_handler);
+    }
 
     if(_static_init)
     {
-        auto _idx = threading::add_callback(&ensure_initialization);
+        auto const _idx = threading::add_callback(&ensure_initialization);
         if(_idx < 0)
-            throw exception<std::runtime_error>("failure adding threading callback");
+        {
+            throw std::runtime_error("failure adding threading callback");
+        }
     }
 
     if(config::set_signal_handler(nullptr) != &finalization_handler)
-
+    {
         throw std::runtime_error(fmt::format(
             "Assignment of signal handler failed. signal handler is {}, expected "
             "{}",
             fmt::format("0x{:X}",
                         reinterpret_cast<uintptr_t>(config::set_signal_handler(nullptr))),
             fmt::format("0x{:X}", reinterpret_cast<uintptr_t>(&finalization_handler))));
+    }
 
     const auto& _info = thread_info::init();
     const auto& _tid  = _info->index_data;
@@ -231,7 +236,10 @@ ensure_finalization(bool _static_init = false)
         }
     }
 
-    if(common::get_env(env_vars::MONOCHROME, false)) tim::log::monochrome() = true;
+    if(common::get_env(env_vars::MONOCHROME, false))
+    {
+        tim::log::monochrome() = true;
+    }
 
     timeout::setup();
 
@@ -242,15 +250,18 @@ ensure_finalization(bool _static_init = false)
     {
         tim::get_shared_ptr_pair_callback() =
             new tim::shared_ptr_pair_callback_t{ [](std::int64_t _n) {
-                if(_n == 0) rocprofsys_finalize_hidden();
+                if(_n == 0)
+                {
+                    rocprofsys_finalize_hidden();
+                }
             } };
     }
 
     if(_static_init)
     {
-        auto _verbose =
+        auto const _verbose =
             get_verbose_env() + ((get_debug_env() || get_debug_init()) ? 16 : 0);
-        auto _search_paths = fmt::format(
+        auto const _search_paths = fmt::format(
             "{}:{}:{}:{}:{}", rocprofsys::get_env<std::string>(env_vars::PATH, ""),
             rocprofsys::get_env<std::string>("PWD"), ".",
             rocprofsys::get_env<std::string>("LD_LIBRARY_PATH", ""),
@@ -259,7 +270,10 @@ ensure_finalization(bool _static_init = false)
         common::setup_environ(_verbose, _search_paths);
     }
 
-    if(_timemory_manager) _timemory_manager->set_write_metadata(-1);
+    if(_timemory_manager)
+    {
+        _timemory_manager->set_write_metadata(-1);
+    }
 
     return scope::destructor{ []() { rocprofsys_finalize_hidden(); } };
 }
@@ -282,29 +296,31 @@ struct fini_bundle
     template <typename... Args>
     void start(Args&&... _args)
     {
-        ((tim::operation::start<Tp>{}(std::get<Tp>(m_data),
-                                      std::forward<Args>(_args)...)),
+        (tim::operation::start<Tp>{}(std::get<Tp>(m_data), std::forward<Args>(_args)...),
          ...);
     }
 
     template <typename... Args>
     void stop(Args&&... _args)
     {
-        ((tim::operation::stop<Tp>{}(std::get<Tp>(m_data), std::forward<Args>(_args)...)),
+        (tim::operation::stop<Tp>{}(std::get<Tp>(m_data), std::forward<Args>(_args)...),
          ...);
     }
 
     std::string as_string(bool _print_prefix = true) const
     {
         std::stringstream _ss;
-        if(_print_prefix && m_label.length() > 0) _ss << m_label << " : ";
+        if(_print_prefix && !m_label.empty())
+        {
+            _ss << m_label << " : ";
+        }
         size_t _idx = 0;
         ((_ss << (_idx++ > 0 ? ", " : "") << std::get<Tp>(m_data)), ...);
         return _ss.str();
     }
 
-    std::string_view m_label = {};
-    data_type        m_data  = {};
+    std::string_view m_label;
+    data_type        m_data = {};
 };
 
 template <typename... Tp>
@@ -314,6 +330,24 @@ struct fini_bundle<tim::lightweight_tuple<Tp...>>
 };
 
 using fini_bundle_t = fini_bundle<main_bundle_t>::base_type;
+
+// The wall_clock report is generated from the trace cache, so timemory must not record
+// the same data again. A requested wall_clock component is still honoured by that report.
+void
+drop_wall_clock_from_timemory_components()
+{
+    auto       kept    = rocprofsys::delimit(tim::settings::global_components());
+    auto const removed = std::erase_if(kept, [](const std::string& name) {
+        return tim::runtime::enumerate(name) == TIMEMORY_WALL_CLOCK;
+    });
+    if(removed == 0)
+    {
+        return;
+    }
+    auto const remaining               = fmt::format("{}", fmt::join(kept, ","));
+    tim::settings::global_components() = remaining;
+    config::set_setting_value(std::string{ env_vars::TIMEMORY_COMPONENTS }, remaining);
+}
 }  // namespace
 
 //======================================================================================//
@@ -396,14 +430,13 @@ rocprofsys_preinit_cache()
     config::print_settings_json(_extdata_stream);
 
     trace_cache::get_metadata_registry().set_process(
-        { getpid(), getppid(), _command, "", escape_quotes(_extdata_stream.str()), 0,
-          0 });
-}
-
-void
-rocprofsys_preinit_cpu_agents()
-{
-    cpu::query_cpu_agents();
+        { .pid         = getpid(),
+          .ppid        = getppid(),
+          .command     = _command,
+          .environment = dump_environment(capture_process_environment()),
+          .extdata     = _extdata_stream.str(),
+          .start       = 0,
+          .end         = 0 });
 }
 
 void
@@ -424,7 +457,9 @@ invoke_external_pause_callbacks()
 {
     const std::lock_guard<std::mutex> lock{ external_pause_resume_callbacks_mutex };
     for(auto* _fn : external_pause_callbacks)
+    {
         _fn();
+    }
 }
 
 void
@@ -432,13 +467,15 @@ invoke_external_resume_callbacks()
 {
     const std::lock_guard<std::mutex> lock{ external_pause_resume_callbacks_mutex };
     for(auto* _fn : external_resume_callbacks)
+    {
         _fn();
+    }
 }
 
-using trace_window_t =
-    rocprofsys::control::triggers::time_window<rocprofsys::control::clocks::steady>;
-using posix_trace_window_t =
-    rocprofsys::control::triggers::time_window<rocprofsys::control::clocks::posix>;
+using trace_window_t = rocprofsys::control::triggers::time_window<
+    rocprofsys::control::waitable_clocks::steady>;
+using posix_trace_window_t = rocprofsys::control::triggers::time_window<
+    rocprofsys::control::waitable_clocks::posix>;
 using trace_config_t =
     rocprofsys::config::trace_config<rocprofsys::config::default_trace_config_externals>;
 
@@ -459,12 +496,12 @@ make_time_window(
     return std::make_unique<window_t>(std::move(session), clock, specs, event_scope);
 }
 
-rocprofsys::control::clocks::steady               g_trace_window_clock;
-rocprofsys::control::clocks::steady               g_sampling_dur_window_clock;
-std::optional<rocprofsys::control::clocks::posix> g_posix_window_clock;
-std::unique_ptr<trace_window_t>                   g_trace_window;
-std::unique_ptr<posix_trace_window_t>             g_posix_trace_window;
-std::unique_ptr<trace_window_t>                   g_sampling_dur_window;
+rocprofsys::control::waitable_clocks::steady               g_trace_window_clock;
+rocprofsys::control::waitable_clocks::steady               g_sampling_dur_window_clock;
+std::optional<rocprofsys::control::waitable_clocks::posix> g_posix_window_clock;
+std::unique_ptr<trace_window_t>                            g_trace_window;
+std::unique_ptr<posix_trace_window_t>                      g_posix_trace_window;
+std::unique_ptr<trace_window_t>                            g_sampling_dur_window;
 
 void
 stop_time_windows()
@@ -506,7 +543,10 @@ rocprofsys_set_mpi_hidden(bool use)
 
     // this function may be called multiple times if multiple libraries are instrumented
     // we want to guard against multiple calls which with different arguments
-    if(_once && _arg == use) return;
+    if(_once && _arg == use)
+    {
+        return;
+    }
     _once = true;
 
     // just search env to avoid initializing the settings
@@ -543,15 +583,18 @@ rocprofsys_set_mpi_hidden(bool use)
 extern "C" void
 rocprofsys_init_library_hidden()
 {
-    auto _tid = threading::get_id();
+    auto const _tid = threading::get_id();
     (void) _tid;
 
-    auto _debug_init = get_debug_init();
+    auto const _debug_init = get_debug_init();
 
     int _selinux_mode = 0;
     {
         std::ifstream _fenforcing{ "/sys/fs/selinux/enforce" };
-        if(!(_fenforcing >> _selinux_mode)) _selinux_mode = 0;
+        if(!(_fenforcing >> _selinux_mode))
+        {
+            _selinux_mode = 0;
+        }
         _fenforcing.close();
     }
 
@@ -562,6 +605,10 @@ rocprofsys_init_library_hidden()
                      "or configure permissive mode with 'sudo setenforce 0'. Aborting.");
         std::exit(EXIT_FAILURE);
     }
+
+    library_checker::check_profiler_hub_version_mismatch();
+    library_checker::check_rocprofiler_sdk_version_mismatch<
+        backends::rocprofiler_sdk::backend<rocprofiler_sdk::wrapper>>();
 
     if(_debug_init)
     {
@@ -574,10 +621,19 @@ rocprofsys_init_library_hidden()
             fmt::format("State is not PreInit :: {}", state::process::get()));
     }
 
-    if(state::process::get() != state::process::PreInit) return;
-    if(rocprofsys_init_library_done.exchange(true)) return;
+    if(state::process::get() != state::process::PreInit)
+    {
+        return;
+    }
+    if(rocprofsys_init_library_done.exchange(true))
+    {
+        return;
+    }
 
-    auto _thread_state_guard = state::thread::scoped(state::thread::Internal);
+    // Runs again on re-attach, so each attach session gets its own run clock.
+    output::registry::instance().start_new_session();
+
+    auto const _thread_state_guard = state::thread::scoped(state::thread::Internal);
 
     if(_debug_init)
     {
@@ -614,7 +670,7 @@ rocprofsys_init_library_hidden()
     // Disable Timemory console output for specified ranks
     if(!config::output_filtering::is_log_output_enabled_for_current_mpi_rank())
     {
-        auto* _settings = tim::settings::instance();
+        auto const* _settings = tim::settings::instance();
         if(_settings)
         {
             _settings->cout_output() = false;
@@ -623,11 +679,16 @@ rocprofsys_init_library_hidden()
         }
     }
 
-    auto _debug_value = get_debug();
-    if(_debug_init) config::set_setting_value(std::string{ env_vars::DEBUG_MODE }, true);
+    auto const _debug_value = get_debug();
+    if(_debug_init)
+    {
+        config::set_setting_value(std::string{ env_vars::DEBUG_MODE }, true);
+    }
     const scope::destructor _debug_dtor{ [_debug_value, _debug_init]() {
         if(_debug_init)
+        {
             config::set_setting_value(std::string{ env_vars::DEBUG_MODE }, _debug_value);
+        }
     } };
 }
 
@@ -636,7 +697,10 @@ rocprofsys_init_library_hidden()
 extern "C" bool
 rocprofsys_init_tooling_hidden(void)
 {
-    if(get_env(env_vars::MONOCHROME, false)) tim::log::monochrome() = true;
+    if(get_env(env_vars::MONOCHROME, false))
+    {
+        tim::log::monochrome() = true;
+    }
 
     if(!rocprofsys::get_env(env_vars::INIT_TOOLING, true))
     {
@@ -644,20 +708,25 @@ rocprofsys_init_tooling_hidden(void)
         return false;
     }
 
-    auto _debug_init = get_debug_init();
+    auto const _debug_init = get_debug_init();
 
     if(_debug_init)
     {
         LOG_DEBUG("State is {}...", state::process::get());
     }
 
-    if(state::process::get() != state::process::PreInit) return false;
+    if(state::process::get() != state::process::PreInit)
+    {
+        return false;
+    }
 
     pid_t expected = 0;
     if(!rocprofsys_init_tooling_done.compare_exchange_strong(expected, getpid()))
+    {
         return false;
+    }
 
-    auto _thread_state_guard = state::thread::scoped(state::thread::Internal);
+    auto const _thread_state_guard = state::thread::scoped(state::thread::Internal);
 
     if(state::process::get() == state::process::Init)
     {
@@ -682,9 +751,12 @@ rocprofsys_init_tooling_hidden(void)
 
     print_banner();
 
-    auto _dtor = scope::destructor{ []() {
+    auto const _dtor = scope::destructor{ []() {
         // if set to finalized, don't continue
-        if(state::process::get() > state::process::Active) return;
+        if(state::process::get() > state::process::Active)
+        {
+            return;
+        }
 
         rocprofsys_preinit_cache();
 
@@ -692,11 +764,13 @@ rocprofsys_init_tooling_hidden(void)
     (defined(ROCPROFSYS_USE_MPI) && ROCPROFSYS_USE_MPI > 0)
 
         component::mpi_gotcha::subscribe_to_init_event([](int rank, int size) {
-            nlohmann::json _environment_json;
-            _environment_json["MPI_COMM_WORLD_SIZE"] = size;
-            _environment_json["MPI_COMM_WORLD_RANK"] = rank;
+            // Captured again rather than reusing the preinit snapshot: it is a cheap walk
+            // of environ, and MPI_Init replaces the stored environment as a whole.
+            auto environment                   = capture_process_environment();
+            environment["MPI_COMM_WORLD_RANK"] = rank;
+            environment["MPI_COMM_WORLD_SIZE"] = size;
 
-            set_metadata_environment_json(escape_quotes(_environment_json.dump()));
+            set_metadata_environment_json(dump_environment(environment));
         });
 #endif
 
@@ -771,7 +845,7 @@ rocprofsys_init_tooling_hidden(void)
                     std::chrono::duration<double>{ spec.duration });
 
                 // Safety-net subscriber for category-traited recording paths
-                // (timemory storage, perfetto trace_events from callbacks not
+                // (timemory storage, trace-cache events from callbacks not
                 // covered by a subsystem pause subscriber).
                 get_control_session()->subscribe(
                     { .on_pause =
@@ -812,7 +886,15 @@ rocprofsys_init_tooling_hidden(void)
                     control::scope::sampling);
             }
 
-            rocprofiler_sdk::create_roctx_client();
+            rocprofiler_sdk::create_roctx_trigger();
+        }
+
+        // For a host-only workload the OpenMP runtime discovers tools after this
+        // returns, so the SDK must come up now. Re-entry here is expected and stops
+        // at the rocprofsys_init_tooling_done guard above.
+        if(get_use_ompt())
+        {
+            rocprofiler_sdk::setup();
         }
 
         state::process::set(
@@ -838,7 +920,10 @@ rocprofsys_init_tooling_hidden(void)
     rocprofsys_preinit_hidden();
 
     // start these gotchas once settings have been initialized
-    if(get_init_bundle()) get_init_bundle()->start();
+    if(get_init_bundle())
+    {
+        get_init_bundle()->start();
+    }
 
     if(get_use_ucx())
     {
@@ -858,58 +943,33 @@ rocprofsys_init_tooling_hidden(void)
         component::vaapi_gotcha::start();
     }
 
-    if(get_use_sampling()) sampling::block_signals();
-
-    // perfetto initialization
-    if(get_use_perfetto())
+    if(get_use_sampling())
     {
-        LOG_DEBUG("Setting up Perfetto...");
-        rocprofsys::perfetto::setup();
+        sampling::block_signals();
     }
 
-    if(get_use_causal()) causal::start_experimenting();
+    if(get_use_causal())
+    {
+        causal::start_experimenting();
+    }
 
     if(get_use_timemory())
     {
+        drop_wall_clock_from_timemory_components();
         comp::user_global_bundle::global_init();
-        std::set<int> _comps{};
-        // convert string into set of enumerations
-        for(auto&& itr : rocprofsys::delimit(tim::settings::global_components()))
-            _comps.emplace(tim::runtime::enumerate(itr));
-        if(_comps.size() == 1 && _comps.find(TIMEMORY_WALL_CLOCK) != _comps.end())
+        if(!rocprofsys::delimit(tim::settings::global_components()).empty())
         {
-            // using wall_clock directly is lower overhead than using it via user_bundle
-            instrumentation_bundle_t::get_initializer() =
-                [](instrumentation_bundle_t& _bundle) {
-                    _bundle.initialize<comp::wall_clock>();
-                };
-        }
-        else if(!_comps.empty())
-        {
-            // use user_bundle for other than wall-clock
             instrumentation_bundle_t::get_initializer() =
                 [](instrumentation_bundle_t& _bundle) {
                     _bundle.initialize<comp::user_global_bundle>();
                 };
+            tracing::enable_timemory_components();
         }
-        else
-        {
-            tim::trait::runtime_enabled<project::rocprofsys>::set(false);
-        }
-    }
-
-    if(get_use_perfetto())
-    {
-        LOG_DEBUG("Starting Perfetto...");
-        rocprofsys::perfetto::start();
     }
 
     categories::setup();
 
-    // if static objects are destroyed in the inverse order of when they are
-    // created this should ensure that finalization is called before perfetto
-    // ends the tracing session
-    static auto _ensure_finalization = ensure_finalization();
+    static auto const _ensure_finalization = ensure_finalization();
 
     return true;
 }
@@ -922,14 +982,16 @@ rocprofsys_init_hidden(const char* _mode, bool _is_binary_rewrite, const char* _
     static int  _total_count = 0;
     static auto _args = std::make_pair(std::string_view{ _mode }, _is_binary_rewrite);
 
-    auto _count   = _total_count++;
-    auto _mode_sv = std::string_view{ _mode };
-    auto _argv0   = (_argv0_c) ? std::string{ _argv0_c } : config::get_exe_name();
+    auto const _count   = _total_count++;
+    auto       _mode_sv = std::string_view{ _mode };
+    auto       _argv0   = _argv0_c ? std::string{ _argv0_c } : config::get_exe_name();
     // this function may be called multiple times if multiple libraries are instrumented
     // we want to guard against multiple calls which with different arguments
     if(_count > 0 &&
        std::tie(_args.first, _args.second) == std::tie(_mode_sv, _is_binary_rewrite))
+    {
         return;
+    }
 
     if(_count > 0 &&
        std::tie(_args.first, _args.second) != std::tie(_mode_sv, _is_binary_rewrite))
@@ -971,7 +1033,7 @@ rocprofsys_init_hidden(const char* _mode, bool _is_binary_rewrite, const char* _
         }
         if(state::process::get() == state::process::Active)
         {
-            auto _name = (_argv0_c) ? std::string{ _argv0_c } : config::get_exe_name();
+            auto _name = _argv0_c ? std::string{ _argv0_c } : config::get_exe_name();
             // if main hasn't been popped yet, pop it
             LOG_DEBUG("Running rocprofsys_pop_trace({})...", _name);
             rocprofsys_pop_trace_hidden(_name.c_str());
@@ -980,10 +1042,13 @@ rocprofsys_init_hidden(const char* _mode, bool _is_binary_rewrite, const char* _
 
     std::atexit([]() {
         // if active (not already finalized) then we should finalize
-        if(state::process::get() == state::process::Active) rocprofsys_finalize_hidden();
+        if(state::process::get() == state::process::Active)
+        {
+            rocprofsys_finalize_hidden();
+        }
     });
 
-    set_metadata_process_start_timestamp(comp::wall_clock::record());
+    set_metadata_process_start_timestamp(clocks::timeline::now_ns());
 
     if(get_debug_env() || get_verbose_env() > 2)
     {
@@ -1012,7 +1077,10 @@ rocprofsys_reset_preload_hidden(void)
         auto _modified_preload = std::string{};
         for(const auto& itr : delimit(_preload_libs, ":"))
         {
-            if(itr.find("librocprof-sys") != std::string::npos) continue;
+            if(itr.find("librocprof-sys") != std::string::npos)
+            {
+                continue;
+            }
             _modified_preload += fmt::format(":{}", itr);
         }
         if(!_modified_preload.empty() && _modified_preload.starts_with(':'))
@@ -1026,8 +1094,10 @@ rocprofsys_reset_preload_hidden(void)
 
 //======================================================================================//
 
-extern "C" void
-rocprofsys_finalize_hidden(void)
+namespace
+{
+void
+finalize_session(rocprofiler_sdk::client_registration registration)
 {
     // Prevent multiple finalization calls (e.g., from atexit handlers after reset_state)
     if(rocprofsys_finalization_done.exchange(true))
@@ -1041,7 +1111,8 @@ rocprofsys_finalize_hidden(void)
     // disable initialization callback
     threading::remove_callback(&ensure_initialization);
 
-    const bool _is_child = is_child_process();
+    const bool  is_child = is_child_process();
+    const pid_t pid      = getpid();
     state::thread::set(state::thread::Completed);
 
     // return if not active
@@ -1051,9 +1122,9 @@ rocprofsys_finalize_hidden(void)
         return;
     }
 
-    set_metadata_process_end_timestamp(comp::wall_clock::record());
+    set_metadata_process_end_timestamp(clocks::timeline::now_ns());
 
-    if(_is_child)
+    if(is_child)
     {
         state::process::set(state::process::Finalized);
 
@@ -1063,13 +1134,13 @@ rocprofsys_finalize_hidden(void)
         get_control_session()->shutdown();
 
         LOG_DEBUG("Shutting down ROCm...");
-        rocprofiler_sdk::shutdown();
+        rocprofiler_sdk::shutdown(registration);
 
         auto&      _manager = rocprofsys::trace_cache::cache_manager::get_instance();
         const auto _agents  = get_agent_manager_instance().get_agents();
         _manager.shutdown();
         const auto metadata_filepath =
-            trace_cache::utility::get_metadata_filepath(get_root_process_id(), getpid());
+            trace_cache::utility::get_metadata_filepath(get_root_process_id(), pid);
         _manager.get_metadata_registry().save_to_file(metadata_filepath, _agents);
 
         std::quick_exit(EXIT_SUCCESS);
@@ -1082,7 +1153,7 @@ rocprofsys_finalize_hidden(void)
 
     sampling::block_samples();
 
-    thread_info::set_stop(comp::wall_clock::record());
+    thread_info::set_stop(clocks::timeline::now_ns());
 
     tim::signals::block_signals(get_sampling_signals(),
                                 tim::signals::sigmask_scope::process);
@@ -1097,7 +1168,7 @@ rocprofsys_finalize_hidden(void)
     // e.g. rocprofsys_pop_trace("main");
     if(_push_count > _pop_count)
     {
-        for(auto& itr : tracing::get_finalization_functions())
+        for(auto const& itr : tracing::get_finalization_functions())
         {
             itr();
             ++_pop_count;
@@ -1113,16 +1184,24 @@ rocprofsys_finalize_hidden(void)
     // in category
     categories::enable_categories();
 
-    auto _debug_init  = get_debug_finalize();
-    auto _debug_value = get_debug();
-    if(_debug_init) config::set_setting_value(std::string{ env_vars::DEBUG_MODE }, true);
+    auto const _debug_init  = get_debug_finalize();
+    auto const _debug_value = get_debug();
+    if(_debug_init)
+    {
+        config::set_setting_value(std::string{ env_vars::DEBUG_MODE }, true);
+    }
     const scope::destructor _debug_dtor{ [_debug_value, _debug_init]() {
         if(_debug_init)
+        {
             config::set_setting_value(std::string{ env_vars::DEBUG_MODE }, _debug_value);
+        }
     } };
 
     auto& _thread_bundle = thread_data<thread_bundle_t>::instance();
-    if(_thread_bundle) _thread_bundle->stop();
+    if(_thread_bundle)
+    {
+        _thread_bundle->stop();
+    }
 
     if(get_verbose() >= 1 || get_debug())
     {
@@ -1210,13 +1289,16 @@ rocprofsys_finalize_hidden(void)
     }
 
     LOG_DEBUG("Shutting down ROCm...");
-    rocprofiler_sdk::shutdown();
+    rocprofiler_sdk::shutdown(registration);
 
     LOG_DEBUG("Stopping and destroying instrumentation bundles...");
     auto* _bundles = instrumentation_bundles::get();
     for(size_t i = 0; _bundles && i < thread_info::get_peak_num_threads(); ++i)
     {
-        if(i >= _bundles->size()) continue;
+        if(i >= _bundles->size())
+        {
+            continue;
+        }
         const auto& _info = thread_info::get(i, SequentTID);
         auto&       itr   = _bundles->at(i);
         while(itr != nullptr && !itr->empty())
@@ -1270,8 +1352,11 @@ rocprofsys_finalize_hidden(void)
     if(get_main_bundle())
     {
         std::string _msg = get_main_bundle()->as_string();
-        auto        _pos = _msg.find(">>>  ");
-        if(_pos != std::string::npos) _msg = _msg.substr(_pos + 5);
+        auto const  _pos = _msg.find(">>>  ");
+        if(_pos != std::string::npos)
+        {
+            _msg = _msg.substr(_pos + 5);
+        }
         LOG_INFO("{}", _msg);
         LOG_DEBUG("Resetting main bundle...");
         get_main_bundle()->reset();
@@ -1290,8 +1375,11 @@ rocprofsys_finalize_hidden(void)
                !itr->get<comp::wall_clock>()->get_is_running())
             {
                 std::string _msg = itr->as_string();
-                auto        _pos = _msg.find(">>>  ");
-                if(_pos != std::string::npos) _msg = _msg.substr(_pos + 5);
+                auto const  _pos = _msg.find(">>>  ");
+                if(_pos != std::string::npos)
+                {
+                    _msg = _msg.substr(_pos + 5);
+                }
                 if(_thr_verbose)
                 {
                     LOG_INFO("{}", _msg);
@@ -1307,16 +1395,12 @@ rocprofsys_finalize_hidden(void)
         sampling::post_process();
     }
 
-    auto _output_registry = output_file_registry{};
-
     if(get_use_causal())
     {
         LOG_DEBUG("Registering causal output files...");
         auto _base = config::get_causal_output_filename();
-        _output_registry.register_file(fmt::format("{}.json", _base),
-                                       output_format::causal_json);
-        _output_registry.register_file(fmt::format("{}.txt", _base),
-                                       output_format::causal_text);
+        output::registry::instance().register_file(fmt::format("{}.json", _base), pid);
+        output::registry::instance().register_file(fmt::format("{}.txt", _base), pid);
     }
 
     if(get_use_process_sampling())
@@ -1338,14 +1422,6 @@ rocprofsys_finalize_hidden(void)
     LOG_DEBUG("Flushing pending region cache entries...");
     rocprofsys_flush_pending_region_cache_hidden();
 
-    bool _perfetto_output_error = false;
-    if(get_use_perfetto())
-    {
-        LOG_DEBUG("Finalizing perfetto...");
-        rocprofsys::perfetto::post_process(_timemory_manager.get(),
-                                           _perfetto_output_error, _output_registry);
-    }
-
     {
         auto& _manager = rocprofsys::trace_cache::cache_manager::get_instance();
         _manager.shutdown();
@@ -1355,41 +1431,46 @@ rocprofsys_finalize_hidden(void)
 
         rocprofsys::progress::tracker _tracker{ [_bar_opts](std::string   _label,
                                                             std::uint64_t _total) {
-            auto                      _bar = std::make_shared<rocprofsys::progress::bar>(std::move(_label),
-                                                                                         _total, _bar_opts);
+            auto const                _bar = std::make_shared<rocprofsys::progress::bar>(
+                std::move(_label), _total, _bar_opts);
             return rocprofsys::progress::progress_callback{ [_bar](std::uint64_t _delta) {
                 _bar->on_advance(_delta);
             } };
         } };
 
-        _manager.post_process_bulk(_output_registry, _tracker);
+        _manager.post_process_bulk(_tracker);
     }
 
     if(_timemory_manager && _timemory_manager != nullptr)
     {
-        _timemory_manager->add_metadata([](auto& ar) {
-            auto _maps = tim::procfs::read_maps(process::get_id());
+        _timemory_manager->add_metadata([pid](auto& archive) {
+            auto maps  = tim::procfs::read_maps(pid);
             auto _libs = std::set<std::string>{};
-            for(auto& itr : _maps)
+            for(auto& itr : maps)
             {
                 auto&& _path = itr.pathname;
                 if(!_path.empty() && _path.at(0) != '[' && path::is_regular_file(_path))
+                {
                     _libs.emplace(_path);
+                }
             }
-            ar(tim::cereal::make_nvp("memory_maps_files", _libs),
-               tim::cereal::make_nvp("memory_maps", _maps));
+            archive(tim::cereal::make_nvp("memory_maps_files", _libs),
+                    tim::cereal::make_nvp("memory_maps", maps));
         });
 
-        static auto* attach_add_session_id = getenv(env_vars::REATTACH_ADD_SESSION_ID);
-        static auto  session_id            = 0;
+        static auto const* attach_add_session_id =
+            getenv(env_vars::REATTACH_ADD_SESSION_ID);
+        static auto session_id = 0;
 
         if(attach_add_session_id)
+        {
             settings::default_process_suffix() = fmt::format("%pid%-{}", session_id++);
+        }
 
         // Disable Timemory file output for disabled ranks
         if(!config::output_filtering::is_file_output_enabled_for_current_mpi_rank())
         {
-            auto* _settings = tim::settings::instance();
+            auto const* _settings = tim::settings::instance();
             if(_settings)
             {
                 _settings->file_output() = false;
@@ -1409,38 +1490,36 @@ rocprofsys_finalize_hidden(void)
 
         if(config::get_use_timemory())
         {
-            auto _components = config::get_setting_value<std::string>(
-                                   std::string{ env_vars::TIMEMORY_COMPONENTS })
-                                   .value_or("wall_clock");
+            auto const _components = config::get_setting_value<std::string>(
+                                         std::string{ env_vars::TIMEMORY_COMPONENTS })
+                                         .value_or("");
 
             for(auto&& _comp_name : rocprofsys::delimit(_components, ",; "))
             {
-                if(_comp_name.empty()) continue;
+                if(_comp_name.empty())
+                {
+                    continue;
+                }
 
-                _output_registry.register_file(
-                    settings::compose_output_filename(_comp_name, "txt", _cfg),
-                    output_format::text, _comp_name);
-                _output_registry.register_file(
-                    settings::compose_output_filename(_comp_name, "json", _cfg),
-                    output_format::json, _comp_name);
+                output::registry::instance().register_file(
+                    settings::compose_output_filename(_comp_name, "txt", _cfg), pid);
+                output::registry::instance().register_file(
+                    settings::compose_output_filename(_comp_name, "json", _cfg), pid);
             }
         }
     }
 
     if(config::output_filtering::is_log_output_enabled_for_current_mpi_rank())
     {
-        _output_registry.print_summary();
+        output::registry::instance().record_process(output::process_metadata{
+            .pid = pid, .ppid = getppid(), .command = config::get_exe_name() });
+
+        std::cout << output::registry::instance().format_summary();
     }
 
     categories::shutdown();
 
     _finalization.stop();
-
-    if(_perfetto_output_error)
-    {
-        throw std::runtime_error(fmt::format("Error opening perfetto output file: {}",
-                                             get_perfetto_output_filename()));
-    }
 
     if(_push_count > _pop_count)
     {
@@ -1467,6 +1546,19 @@ rocprofsys_finalize_hidden(void)
     // explicitly preparing for a new session. Resetting them during normal exit
     // can cause crashes if cleanup code triggers reinitialization.
 }
+}  // namespace
+
+extern "C" void
+rocprofsys_finalize_hidden(void)
+{
+    finalize_session(rocprofiler_sdk::client_registration::release);
+}
+
+extern "C" void
+rocprofsys_finalize_attach_session_hidden(void)
+{
+    finalize_session(rocprofiler_sdk::client_registration::keep);
+}
 
 extern "C" void
 rocprofsys_set_finalization_done_hidden(void)
@@ -1481,6 +1573,7 @@ rocprofsys_reset_for_reattach_hidden(void)
     rocprofsys_init_library_done.store(false);
     rocprofsys_init_tooling_done.store(0);
     ::rocprofsys::reset_database_path_memo();
+    ::rocprofsys::refresh_output_format_settings();
     ::rocprofsys::state::process::reset();
 }
 
@@ -1488,9 +1581,6 @@ rocprofsys_reset_for_reattach_hidden(void)
 
 namespace
 {
-// if static objects are destroyed randomly (relatively uncommon behavior)
-// this might call finalization before perfetto ends the tracing session
-// but static variable in rocprofsys_init_tooling_hidden is more likely
 auto _ensure_finalization = ensure_finalization(true);
 auto _manager             = tim::manager::instance();
 auto _settings            = tim::settings::shared_instance();

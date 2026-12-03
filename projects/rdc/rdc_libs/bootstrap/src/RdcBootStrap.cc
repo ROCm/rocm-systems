@@ -24,6 +24,9 @@ THE SOFTWARE.
 
 #include <fstream>
 #include <map>
+#include <mutex>
+#include <set>
+#include <string>
 
 #include "common/rdc_fields_supported.h"
 #include "rdc/rdc.h"
@@ -33,11 +36,18 @@ THE SOFTWARE.
 #include "rdc_lib/RdcLogger.h"
 #include "rdc_lib/rdc_common.h"
 
-static amd::rdc::RdcLibraryLoader rdc_lib_loader;
+// One loader per library, so that rdc_connect() never unloads the library behind an embedded
+// handle and rdc_start_embedded() never unloads the client library.
+static amd::rdc::RdcLibraryLoader rdc_client_loader;
+static amd::rdc::RdcLibraryLoader rdc_embedded_loader;
 
 rdc_status_t rdc_init(uint64_t) { return RDC_ST_OK; }
 
-rdc_status_t rdc_shutdown() { return rdc_lib_loader.unload(); }
+rdc_status_t rdc_shutdown() {
+  rdc_status_t client_status = rdc_client_loader.unload();
+  rdc_status_t embedded_status = rdc_embedded_loader.unload();
+  return client_status != RDC_ST_OK ? client_status : embedded_status;
+}
 
 rdc_status_t rdc_connect(const char* ipAddress, rdc_handle_t* p_rdc_handle, const char* root_ca,
                          const char* client_cert, const char* client_key) {
@@ -48,7 +58,10 @@ rdc_status_t rdc_connect(const char* ipAddress, rdc_handle_t* p_rdc_handle, cons
     return RDC_ST_FAIL_LOAD_MODULE;
   }
 
-  rdc_status_t status = rdc_lib_loader.load("librdc_client.so", &func_make_handler);
+  // gRPC worker threads in librdc_client.so keep running after the channel is
+  // destroyed, so rdc_shutdown() must not unmap the code they execute.
+  rdc_status_t status =
+      rdc_client_loader.load("librdc_client.so", &func_make_handler, RTLD_LAZY | RTLD_NODELETE);
   if (status != RDC_ST_OK) {
     *p_rdc_handle = nullptr;
     return status;
@@ -74,13 +87,19 @@ rdc_status_t rdc_start_embedded(rdc_operation_mode_t op_mode, rdc_handle_t* p_rd
     return RDC_ST_FAIL_LOAD_MODULE;
   }
 
-  rdc_status_t status = rdc_lib_loader.load("librdc.so", &func_make_handler);
+  rdc_status_t status = rdc_embedded_loader.load("librdc.so", &func_make_handler);
   if (status != RDC_ST_OK) {
     *p_rdc_handle = nullptr;
     return status;
   }
 
-  *p_rdc_handle = static_cast<rdc_handle_t>(func_make_handler(op_mode));
+  // nullptr when the handler cannot start, for example when AMD SMI fails to initialize.
+  amd::rdc::RdcHandler* handler = func_make_handler(op_mode);
+  if (handler == nullptr) {
+    *p_rdc_handle = nullptr;
+    return RDC_ST_FAIL_LOAD_MODULE;
+  }
+  *p_rdc_handle = static_cast<rdc_handle_t>(handler);
 
   return RDC_ST_OK;
 }
@@ -177,7 +196,11 @@ rdc_status_t rdc_device_get_all(rdc_handle_t p_rdc_handle,
 
 rdc_status_t rdc_device_get_attributes(rdc_handle_t p_rdc_handle, uint32_t gpu_index,
                                        rdc_device_attributes_t* p_rdc_attr) {
-  if (!p_rdc_handle || !p_rdc_attr) {
+  if (!p_rdc_attr) {
+    return RDC_ST_INVALID_HANDLER;
+  }
+  *p_rdc_attr = {};  // fields the handler does not fill read as 0, as rdc.h documents
+  if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
 
@@ -383,6 +406,8 @@ const char* rdc_status_string(rdc_status_t result) {
       return "Insufficient permission to complete operation";
     case RDC_ST_CORRUPTED_EEPROM:
       return "EEPROM is corrupted";
+    case RDC_ST_DISABLED_MODULE:
+      return "Attempted to load a disabled module";
     case RDC_ST_GROUP_NOT_FOUND:
       return "Group not found";
     case RDC_ST_FLDGROUP_NOT_FOUND:
@@ -437,7 +462,11 @@ rdc_status_t rdc_config_clear(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_i
 
 const char* field_id_string(rdc_field_t field_id) {
   amd::rdc::fld_id2name_map_t& field_id_to_descript = amd::rdc::get_field_id_description_from_id();
-  return field_id_to_descript.find(field_id)->second.label.c_str();
+  auto found = field_id_to_descript.find(field_id);
+  if (found == field_id_to_descript.end()) {
+    return "INVALID";  // the label of RDC_FI_INVALID
+  }
+  return found->second.label.c_str();
 }
 
 rdc_field_t get_field_id_from_name(const char* name) {
@@ -568,19 +597,31 @@ rdc_status_t rdc_instance_profile_get(rdc_handle_t p_rdc_handle, uint32_t entity
       ->rdc_instance_profile_get(entity_index, resource_type, profile);
 }
 
+// Keeps every path that get_rocm_path() returns, so that each returned pointer keeps its
+// value whatever later calls, from any thread, return.
+static const char* intern_rocm_path(const std::string& path) {
+  static std::mutex mutex;
+  static std::set<std::string> paths;
+  std::lock_guard<std::mutex> lock(mutex);
+  return paths.insert(path).first->c_str();
+}
+
 const char* get_rocm_path(const char* search_string) {
   // set default rocm path in case lookup fails
-  static std::string rocm_path("/opt/rocm");
+  std::string rocm_path("/opt/rocm");
   const char* rocm_path_env = getenv("ROCM_PATH");
   if (rocm_path_env != nullptr) {
     rocm_path = rocm_path_env;
+  }
+  if (search_string == nullptr || search_string[0] == '\0') {
+    return intern_rocm_path(rocm_path);
   }
 
   std::ifstream file("/proc/self/maps");
 
   if (!file.is_open()) {
     RDC_LOG(RDC_DEBUG, "CANT OPEN FILE");
-    return rocm_path.c_str();
+    return intern_rocm_path(rocm_path);
   }
 
   std::string line;
@@ -600,8 +641,8 @@ const char* get_rocm_path(const char* search_string) {
     // appending "../" should result in "/opt/rocm/lib/.." or similar
     rocm_path += "..";
     RDC_LOG(RDC_DEBUG, "FOUND SOMETHING!");
-    return rocm_path.c_str();
+    return intern_rocm_path(rocm_path);
   }
 
-  return rocm_path.c_str();
+  return intern_rocm_path(rocm_path);
 }

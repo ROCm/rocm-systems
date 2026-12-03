@@ -16,7 +16,7 @@
 #       ROCRTST_BLD_BITS=32 or ROCRTST_BLD_BITS=64
 #
 #   4) Set TARGET_DEVICES to indicate gpu types for kernel
-#      builds (e.g., "gfx803;gfx900; ...")
+#      builds (e.g., "gfx900;gfx942; ...")
 #
 #   Building rocrtst Suite
 #
@@ -109,10 +109,10 @@ else()
   set (CPACK_RPM_PACKAGE_REQUIRES "rocm-core,hsa-rocr-static-devel")
 endif()
 
-set(DEFAULT_TARGETS "gfx700;gfx701;gfx702;gfx801;gfx802;gfx803;gfx805;gfx810"
-                    "gfx900;gfx902;gfx904;gfx906;gfx908;gfx909;gfx90a;gfx90c;gfx942;gfx950"
+set(DEFAULT_TARGETS "gfx900;gfx902;gfx904;gfx906;gfx908;gfx909;gfx90a;gfx90c;gfx942;gfx950"
                     "gfx1010;gfx1011;gfx1012;gfx1013;gfx1030;gfx1031;gfx1032;gfx1033;gfx1034;gfx1035;gfx1036"
-                    "gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1152;gfx1200;gfx1201;gfx1250;gfx1251")
+                    "gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1152;gfx1170;gfx1171;gfx1200;gfx1201;gfx1250;gfx1251"
+                    "gfx1310")
 
 #
 # Currently support for Windows platform is not present
@@ -330,7 +330,7 @@ if(NOT DEFINED TARGET_DEVICES OR TARGET_DEVICES STREQUAL "")
     set(TARGET_DEVICES ${AMDGPU_TARGETS})
   else()
     message("No target devices provided on command line")
-    message("  e.g., cmake -DTARGET_DEVICES=\"gfx803;gfx900;gfx...\" ..")
+    message("  e.g., cmake -DTARGET_DEVICES=\"gfx900;gfx942;gfx...\" ..")
     message("  Using default target of ${DEFAULT_TARGETS}")
     list(APPEND TARGET_DEVICES ${DEFAULT_TARGETS})
   endif()
@@ -408,6 +408,25 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-unused")
 # set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -pedantic")
 
+# ThreadSanitizer flags
+# Check both CMake variables and environment variables
+if(THREAD_SANITIZER OR THEROCK_SANITIZER STREQUAL "TSAN" OR
+   DEFINED ENV{THREAD_SANITIZER} OR "$ENV{THEROCK_SANITIZER}" STREQUAL "TSAN")
+  # -Wno-tsan is only needed for GCC, as clang has no -Wtsan warning
+  if(CMAKE_COMPILER_IS_GNUCXX)
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=thread -g -O1 -Wno-tsan")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=thread -g -O1 -Wno-tsan")
+  else()
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=thread -g -O1")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=thread -g -O1")
+  endif()
+  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=thread")
+  message(STATUS "ThreadSanitizer (TSAN) enabled for rocrtst")
+
+  # TSAN options at runtime can be set via TSAN_OPTIONS environment variable
+  # Example: export TSAN_OPTIONS="halt_on_error=0:history_size=7:second_deadlock_stack=1"
+endif()
+
 #
 # Add compiler flags to include symbol information for debug builds
 #
@@ -456,18 +475,19 @@ aux_source_directory(${ROCRTST_ROOT}/suites/test_common testCommonSources)
 set(ENABLE_COPY_NUMA OFF CACHE BOOL "Build Memory_Async_Copy_NUMA test" FORCE)
 list(FILTER performanceSources EXCLUDE REGEX ".*memory_async_copy_numa\\.cc$")
 
-# Optional: enable hwloc membind nodeset call in NUMA test
-set(ENABLE_COPY_NUMA_MEMBIND_NODESET OFF CACHE BOOL "Enable hwloc membind nodeset in NUMA test")
+# Optional: enable libnuma membind call in NUMA test
+set(ENABLE_COPY_NUMA_MEMBIND_NODESET OFF CACHE BOOL "Enable libnuma membind in NUMA test")
 
 # Header file include path
 
 include_directories(${ROCRTST_ROOT})
 include_directories(${ROCRTST_ROOT}/gtest/include)
-# NOTE: ${ROCRTST_ROOT}/thirdparty/include holds a bundled hwloc 1.x header only.
-# It must NOT be on the global include path when we link a system/TheRock hwloc
-# 2.x library, otherwise the stale 1.x header shadows the 2.x one and enum/flag
-# values (e.g. HWLOC_TOPOLOGY_FLAG_IO_DEVICES) silently mismatch the runtime lib.
-# It is added below only in the bundled-hwloc fallback branch.
+
+# kfd_ioctl.h bundled with libhsakmt, matching the KFD ABI ROCr is built against
+if (CMAKE_SYSTEM_NAME MATCHES "Linux")
+  include_directories(${ROCRTST_ROOT}/../libhsakmt/include
+                      ${ROCRTST_ROOT}/../libhsakmt/include/hsakmt/linux)
+endif()
 
 # Custom command set for code objects.
 set (HSACO_TARG_LIST "")
@@ -702,93 +722,22 @@ if(COMPILER_HAS_ASAN AND (CMAKE_CXX_FLAGS MATCHES "-fsanitize=address" OR CMAKE_
   message(STATUS "AddressSanitizer detected - defining ROCRTST_ASAN")
 endif()
 
-# Find hwloc library
-set(HAVE_HWLOC FALSE)
-set(HWLOC_TARGET "")
-
-# First priority: Try to find hwloc via CMake package (from TheRock sysdeps)
-find_package(hwloc QUIET CONFIG)
-if(hwloc_FOUND AND TARGET hwloc::hwloc)
-  set(HWLOC_TARGET hwloc::hwloc)
-  set(HAVE_HWLOC TRUE)
-  message(STATUS "Found hwloc via CMake package (TheRock sysdeps)")
+# Detect ThreadSanitizer and define ROCRTST_TSAN
+# Note: CMAKE_REQUIRED_LINK_OPTIONS must be set because check_cxx_compiler_flag
+# only adds the flag during compilation, not linking. Without this, the test
+# fails with "undefined reference to __tsan_init"
+set(CMAKE_REQUIRED_LINK_OPTIONS "-fsanitize=thread")
+check_cxx_compiler_flag("-fsanitize=thread" COMPILER_HAS_TSAN)
+unset(CMAKE_REQUIRED_LINK_OPTIONS)
+if(COMPILER_HAS_TSAN AND (CMAKE_CXX_FLAGS MATCHES "-fsanitize=thread" OR CMAKE_C_FLAGS MATCHES "-fsanitize=thread"))
+  target_compile_definitions(${ROCRTST} PRIVATE ROCRTST_TSAN=1)
+  message(STATUS "ThreadSanitizer detected - defining ROCRTST_TSAN")
 endif()
-
-# Second priority: Try pkg-config
-if(NOT HAVE_HWLOC AND PKG_CONFIG_FOUND)
-  pkg_check_modules(HWLOC_PC hwloc)
-  if(HWLOC_PC_FOUND)
-    # Try to find the actual library file for SHARED IMPORTED target
-    find_library(HWLOC_LIBRARY_FILE
-      NAMES hwloc
-      HINTS ${HWLOC_PC_LIBRARY_DIRS}
-      NO_DEFAULT_PATH
-    )
-
-    if(HWLOC_LIBRARY_FILE)
-      # Create SHARED IMPORTED target for proper RPATH handling
-      add_library(hwloc_imported SHARED IMPORTED)
-      set_target_properties(hwloc_imported PROPERTIES
-        IMPORTED_LOCATION "${HWLOC_LIBRARY_FILE}"
-        INTERFACE_INCLUDE_DIRECTORIES "${HWLOC_PC_INCLUDE_DIRS}"
-      )
-      set(HWLOC_TARGET hwloc_imported)
-      set(HAVE_HWLOC TRUE)
-      message(STATUS "Found hwloc via pkg-config (SHARED): ${HWLOC_LIBRARY_FILE}")
-      message(STATUS "  Include dirs: ${HWLOC_PC_INCLUDE_DIRS}")
-      message(STATUS "  Library dirs: ${HWLOC_PC_LIBRARY_DIRS}")
-    endif()
-  endif()
-endif()
-
-if(NOT HAVE_HWLOC)
-  # Fallback: Search in thirdparty (may have symbol version incompatibilities with TheRock's numa)
-  find_library(HWLOC_LIBRARY
-    NAMES hwloc
-    HINTS ${ROCRTST_ROOT}/thirdparty/lib
-    PATH_SUFFIXES lib lib64
-    NO_DEFAULT_PATH
-  )
-
-  # If not found, try versioned library directly (e.g., libhwloc.so.5)
-  if(NOT HWLOC_LIBRARY)
-    find_file(HWLOC_LIBRARY
-      NAMES libhwloc.so.5 libhwloc.so.15
-      HINTS ${ROCRTST_ROOT}/thirdparty/lib
-      PATH_SUFFIXES lib lib64
-      NO_DEFAULT_PATH
-    )
-  endif()
-
-  if(HWLOC_LIBRARY)
-    add_library(hwloc_imported SHARED IMPORTED)
-    # The bundled thirdparty hwloc is 1.x; expose its matching header through the
-    # imported target's usage requirements so it propagates via
-    # target_link_libraries(${ROCRTST} ${HWLOC_TARGET}) below, independent of
-    # directory/target ordering (and without a global include_directories()).
-    set_target_properties(hwloc_imported PROPERTIES
-      IMPORTED_LOCATION "${HWLOC_LIBRARY}"
-      INTERFACE_INCLUDE_DIRECTORIES "${ROCRTST_ROOT}/thirdparty/include"
-    )
-    set(HWLOC_TARGET hwloc_imported)
-    set(HAVE_HWLOC TRUE)
-    message(STATUS "Found hwloc library (fallback): ${HWLOC_LIBRARY}")
-    message(WARNING "Using pre-built hwloc from thirdparty/lib - may have symbol version incompatibilities with TheRock's numa")
-  else()
-    message(FATAL_ERROR "hwloc library not found. Install libhwloc-dev (Debian/Ubuntu) or hwloc-devel (RHEL/CentOS) or add hwloc as a TheRock dependency")
-  endif()
-endif()
-
-# Add HAVE_HWLOC compile definition
-target_compile_definitions(${ROCRTST} PRIVATE HAVE_HWLOC=$<BOOL:${HAVE_HWLOC}>)
 
 # Link libraries - CMake will automatically handle RPATH for imported targets
 target_link_libraries(${ROCRTST} ${ROCRTST_LIBS} ${YAML_CPP_TARGET} c stdc++ dl pthread rt)
 if(HAVE_NUMA)
   target_link_libraries(${ROCRTST} ${NUMA_TARGET})
-endif()
-if(HAVE_HWLOC)
-  target_link_libraries(${ROCRTST} ${HWLOC_TARGET})
 endif()
 
 enable_testing()
@@ -818,7 +767,7 @@ add_custom_target(rocrtst_kernels ALL DEPENDS ${HSACO_TARG_LIST})
 add_custom_target(rocrtst_links ALL DEPENDS ${ROCRTST_LINKS_LIST} )
 
 # CMake automatically sets RPATH for linked libraries when CMAKE_INSTALL_RPATH_USE_LINK_PATH is TRUE
-# This works for SHARED IMPORTED targets (numa, hwloc) found via pkg-config
+# This works for SHARED IMPORTED targets (numa) found via pkg-config
 set_target_properties(${ROCRTST} PROPERTIES
   LINK_FLAGS "-Wl,--enable-new-dtags"
   INSTALL_RPATH "$ORIGIN/../lib/rocrtst/lib;$ORIGIN/../lib/rocm_sysdeps/lib"
@@ -836,8 +785,6 @@ install(TARGETS intercept_queue_logic_test
 # Install platform configuration file
 install(FILES ${ROCRTST_ROOT}/config/platform_config.yaml
         DESTINATION share/rocrtst)
-
-install ( DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../../thirdparty/lib DESTINATION lib/rocrtst )
 
 # ROCm Systems root (for shared/ctest and other shared resources)
 if(NOT ROCM_SYSTEMS_ROOT)

@@ -4,8 +4,6 @@
 
 """KFD process-to-GPU attribution unit tests (hardware-free)."""
 
-from __future__ import annotations
-
 import os
 import shutil
 import tempfile
@@ -114,7 +112,3 @@ class TestKfdProcessGpuResolution(unittest.TestCase):
         os.remove(target)
         os.makedirs(target)
         self.assertEqual(_resolve_process_gpus(proc_dir), set())
-
-
-if __name__ == "__main__":
-    unittest.main()

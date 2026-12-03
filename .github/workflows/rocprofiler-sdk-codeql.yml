@@ -7,6 +7,7 @@ on:
       - '.github/workflows/rocprofiler-sdk-codeql.yml'
       - '.github/actions/rocprofiler-sdk-util/action.yml'
       - 'projects/rocprofiler-sdk/**'
+      - 'shared/sha256/**'
       - '!**/*.md'
       - '!**/*.rtf'
       - '!**/*.rst'
@@ -24,6 +25,7 @@ on:
       - '.github/workflows/rocprofiler-sdk-codeql.yml'
       - '.github/actions/rocprofiler-sdk-util/action.yml'
       - 'projects/rocprofiler-sdk/**'
+      - 'shared/sha256/**'
       - '!**/*.md'
       - '!**/*.rtf'
       - '!**/*.rst'
@@ -101,13 +103,6 @@ jobs:
 
     - uses: actions/checkout@v6
       with:
-        sparse-checkout: |
-          .github/actions/rocprofiler-sdk-util
-          projects/rocprofiler-sdk
-          projects/clr
-          projects/hip
-          .github/workflows/rocprofiler-sdk-codeql.yml
-          .github/workflows/rocprofiler-sdk-formatting.yml
         submodules: 'false'
 
     - name: Init/Update submodules

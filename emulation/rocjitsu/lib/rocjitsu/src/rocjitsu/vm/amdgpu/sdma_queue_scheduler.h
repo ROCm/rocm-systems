@@ -19,7 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <thread>
+#include <pthread.h>
 #include <vector>
 
 namespace rocjitsu::amdgpu {
@@ -59,7 +59,7 @@ struct SdmaQueueProgress {
 /// @brief Frontend observer for queue progress, separate from packet semantics.
 /// @details Invoked without the scheduler mutex while the queue remains in an
 /// active service turn. Detach therefore waits for an admitted observer to
-/// return, and observers must not synchronously detach their own queue.
+/// return. Observers must not throw or synchronously detach their own queue.
 using SdmaQueueProgressObserver = std::function<void(const SdmaQueueProgress &)>;
 
 /// @brief Independently schedules and executes all SDMA queues for one SoC.
@@ -114,18 +114,20 @@ public:
   void set_process_doorbell_base(uint32_t process_id, void *base);
   /// @brief Service one host-polled queue through a captured doorbell for tests.
   /// @details Scans the doorbell immediately, wakes the scheduler, and blocks on
-  /// the scheduler condition until the captured producer cursor is consumed or
-  /// the queue can no longer make progress. This gives tests a deterministic
-  /// completion boundary without imposing a host-time timeout on SDMA work.
-  [[nodiscard]] bool synchronize_host_queue_for_test(uint32_t process_id, uint32_t queue_id);
+  /// the scheduler condition until the captured producer cursor is consumed,
+  /// the queue becomes invalid, or @p timeout expires.
+  [[nodiscard]] bool
+  synchronize_host_queue_for_test(uint32_t process_id, uint32_t queue_id,
+                                  std::chrono::milliseconds timeout = std::chrono::seconds(5));
   /// @brief Drive one explicitly notified queue to its captured producer cursor.
   /// @details Runs @p service_dependencies between scheduler turns so a
   /// topology-free frontend test can apply callbacks that the worker marshals
-  /// onto its owner thread. The queue must describe work expected to complete;
-  /// a deliberately unsatisfied packet has no completion boundary.
+  /// onto its owner thread. Returns false if the captured cursor does not
+  /// complete within @p timeout, so a broken packet fails the calling test.
   [[nodiscard]] bool
   synchronize_queue_for_test(uint32_t process_id, uint32_t queue_id,
-                             const std::function<void()> &service_dependencies = {});
+                             const std::function<void()> &service_dependencies = {},
+                             std::chrono::milliseconds timeout = std::chrono::seconds(5));
   /// @brief Wait until a queue retains a packet that cannot yet retire.
   /// @details Samples scheduler-owned state only between service turns, giving
   /// tests a race-free boundary for exercising management of a busy queue.
@@ -138,6 +140,12 @@ public:
 
   /// @brief Return the number of queues currently owned by this scheduler.
   [[nodiscard]] std::size_t active_queues() const;
+  /// @brief Whether submitted SDMA work would be lost by reset or teardown.
+  /// @details Includes disabled queues, unpublished retirement, and host
+  /// doorbells not yet scanned by the worker. Inspect before cancelling queues.
+  [[nodiscard]] bool
+  has_pending_statistics_work(std::optional<uint32_t> process_id = std::nullopt,
+                              std::optional<uint32_t> queue_id = std::nullopt) const;
   /// @brief Return whether @p handle still names an attached queue.
   [[nodiscard]] bool contains(Handle handle) const;
   /// @brief Return the packet dialect used for newly attached queues.
@@ -146,6 +154,7 @@ public:
   const std::shared_ptr<DeviceCacheCoherence> &cache_coherence() const { return coherence_; }
 
 private:
+  friend class SdmaQueueSchedulerTestAccess;
   class QueueRecord;
 
   class Slot {
@@ -159,8 +168,8 @@ private:
                                                          uint32_t queue_id) const;
   [[nodiscard]] Handle allocate_locked(std::shared_ptr<QueueRecord> queue);
   [[nodiscard]] QueuePrepareCloseStatus detach(Handle handle, bool force) noexcept;
-  void ensure_worker_locked();
-  void worker_loop(std::stop_token stop_token);
+  void ensure_worker_locked(decltype(&pthread_create) create_thread = &pthread_create);
+  void worker_loop();
   void scan_host_doorbells_locked();
   [[nodiscard]] std::shared_ptr<QueueRecord> select_queue_locked();
   [[nodiscard]] std::optional<std::chrono::steady_clock::time_point>
@@ -174,7 +183,8 @@ private:
   std::condition_variable condition_;
   std::vector<Slot> slots_;
   std::vector<uint32_t> free_slots_;
-  std::jthread worker_;
+  pthread_t worker_{};
+  bool worker_started_ = false;
   SdmaPacketDialect dialect_;
   std::size_t next_slot_ = 0;
   bool shutting_down_ = false;

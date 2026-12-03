@@ -65,6 +65,7 @@
 # - Atomics: Atomic operation tests (may not work on all platforms)
 # - Performance: Performance measurement tests (may be slow or unstable)
 # - Experimental: New/unstable tests under development
+# - WslDxg: Tests of the WSL/DXG backend
 #
 groups:
   Core:
@@ -73,6 +74,13 @@ groups:
     - rocrtstFunc.GroupMemoryAllocationTest
     - rocrtstFunc.MemoryAllocateAndFreeTest
     - rocrtstFunc.MemoryAllocateContiguousTest
+    - rocrtstFunc.Memory_Fragment_Overlap_Test
+    - rocrtstFunc.Memory_Fragment_ZeroInit_Test
+    - rocrtstFunc.Memory_Fragment_Coherence_Test
+    - rocrtstFunc.Memory_Fragment_Device_Kernarg_Test
+    - rocrtstFunc.Device_Mem_No_Host_Access_Default_Test
+    - rocrtstFunc.Device_Mem_No_Host_Access_Enabled_Test
+    - rocrtstFunc.Loader_ReservedAddress_Test
     - rocrtstFunc.Concurrent_Init_Test
     - rocrtstFunc.Concurrent_Init_Shutdown_Test
     - rocrtstFunc.Concurrent_Shutdown
@@ -90,6 +98,7 @@ groups:
     - rocrtstNeg.Queue_Validation_InvalidGroupMemory
     - rocrtstNeg.Queue_Validation_InvalidKernelObject
     - rocrtstNeg.Queue_Validation_InvalidPacket
+    - rocrtstNeg.System_Error_Handler_Signal_Exhaustion
 
   Atomics:
     - rocrtstFunc.Memory_Atomic_Add_Test
@@ -103,6 +112,23 @@ groups:
     - rocrtstFunc.Memory_Atomic_Dec_Test
     - rocrtstFunc.Memory_Atomic_Xchg_Test
 
+  GL2Cache:
+    - rocrtstFunc.GL2_PersistingCache_QueryMax
+    - rocrtstFunc.GL2_PersistingCache_QueryRequest
+    - rocrtstFunc.GL2_PersistingCache_Set
+    - rocrtstFunc.GL2_PersistingCache_SetAndReadBack
+    - rocrtstFunc.GL2_PersistingCache_NegativeInvalidSize
+    - rocrtstFunc.GL2_PersistingCache_NegativeCPUAgent
+
+  SignalBatch:
+    - rocrtstFunc.Signal_Batch_Host_Pool
+    - rocrtstFunc.Signal_Batch_Device_Pools
+    - rocrtstFunc.Signal_Batch_Async_Copy_Completion
+    - rocrtstFunc.Signal_Batch_Negative
+    - rocrtstFunc.Signal_Batch_Negative_InterruptDisabled
+    - rocrtstFunc.Signal_Batch_Agent_Queries
+    - rocrtstFunc.Signal_Handle_Hints
+
   Performance:
     - rocrtstPerf.Memory_Async_Copy_On_Engine
     - rocrtstPerf.ENQUEUE_LATENCY
@@ -111,6 +137,9 @@ groups:
     - rocrtstPerf.AQL_Dispatch_Time_Multi_SpinWait
     - rocrtstPerf.AQL_Dispatch_Time_Multi_Interrupt
     - rocrtstPerf.Agent_Preload_Latency
+
+  WslDxg:
+    - rocrtstFunc.Heap_Reservation
 
 # ==============================================================================
 # PLATFORM-SPECIFIC TEST CONFIGURATIONS
@@ -173,18 +202,32 @@ platforms:
       - rocrtstFunc.GpuCoreDump_InvalidPath
       - rocrtstFunc.GpuCoreDump_ContentIntegrity
       - rocrtstFunc.GpuCoreDump_PipePattern
+      - rocrtstFunc.GL2_PersistingCache_QueryMax
+      - rocrtstFunc.GL2_PersistingCache_QueryRequest
+      - rocrtstFunc.GL2_PersistingCache_Set
+      - rocrtstFunc.GL2_PersistingCache_SetAndReadBack
+      - rocrtstFunc.GL2_PersistingCache_NegativeInvalidSize
+      - rocrtstFunc.GL2_PersistingCache_NegativeCPUAgent
       - rocrtstPerf.Memory_Async_Copy_On_Engine
       - rocrtstNeg.Memory_Negative_Tests
       - rocrtstNeg.Queue_Validation_InvalidDimension
       - rocrtstNeg.Queue_Validation_InvalidGroupMemory
       - rocrtstNeg.Queue_Validation_InvalidKernelObject
       - rocrtstNeg.Queue_Validation_InvalidPacket
+      - rocrtstNeg.System_Error_Handler_Signal_Exhaustion
       - rocrtstStress.Memory_Concurrent_Allocate_Test
       - rocrtstStress.Memory_Concurrent_Free_Test
       - rocrtstStress.Memory_Concurrent_Pool_Info_Test
       - rocrtstStress.Queue_Add_Write_Index_ConcurrentTest
       - rocrtstStress.Queue_CAS_Write_Index_ConcurrentTest
       - rocrtstStress.Queue_LoadStore_Write_Index_ConcurrentTest
+      # Multi-megabyte copies and scratch allocations sized to every CU of
+      # the device, which is too slow on an emulator.
+      - rocrtstFunc.MemoryCopyEngine_*
+      - rocrtstFunc.Scratch_*
+      # Exercises the WSL/DXG thunk's heap VA reservations; that backend does
+      # not exist here, so the test would only ever report itself skipped.
+      - rocrtstFunc.Heap_Reservation
 
   # FFM Simulator - only Core and Extended groups allowed
   FFM_SIMULATOR:
@@ -192,10 +235,15 @@ platforms:
     blocked_tests:
       - rocrtstFunc.Memory_Max_Mem
       - rocrtstFunc.Memory_Available  # Uses max & available mem; not accurate
-      - rocrtstPerf.Memory_Async_Copy # Requires hwloc support
+      - rocrtstPerf.Memory_Async_Copy # NUMA topology test; may be skipped on single-node systems
       # These negative tests require device exceptions to call
       # error callback. It doesn't currently do this.
       - rocrtstNeg.*
       - rocrtstFunc.TrapHandler_Abort
       - rocrtstFunc.TrapHandler_Generic
+      # Reads host KFD sysfs directly; under FFM model mode (HSA_MODEL_TOPOLOGY)
+      # that path is absent and the model exposes only DoorbellType 2 GPUs, so
+      # there is nothing deprecated to skip. DoorbellTypeValidation.* (pure
+      # logic) still runs on FFM.
+      - rocrtstFunc.GpuDiscoveryDeprecatedDoorbellTest
 

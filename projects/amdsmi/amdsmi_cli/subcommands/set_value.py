@@ -5,9 +5,15 @@
 import json
 import logging
 import math
+import os
+import stat
 import sys
 
+from amdsmi_cli_exceptions import AmdSmiInvalidFilePathException
 from amdsmi_cli_exceptions import AmdSmiRequiredCommandException
+from amdsmi_cli_exceptions import AmdSmiInvalidParameterException
+from amdsmi_cli_exceptions import AmdSmiExitCode
+from amdsmi_helpers import AMDSMIHelpers
 
 from amdsmi import amdsmi_exception, amdsmi_interface
 from amdsmi.amdsmi_interface import AMDSMI_MAX_PPT_LIMIT, AMDSMI_MAX_UTIL
@@ -34,8 +40,8 @@ class SetValueCommands:
             core_msr_floor_limit (list, optional): Value override for args.core_msr_floor_limit. Defaults to None.
 
         Raises:
-            ValueError: Value error if no core value is provided
-            IndexError: Index error if core list is empty
+            AmdSmiRequiredCommandException: If no core target or subcommand argument is provided
+            PermissionError: If a set operation requires elevation (AMDSMI_STATUS_NO_PERM)
 
         Return:
             Nothing
@@ -50,7 +56,8 @@ class SetValueCommands:
             args.core_msr_floor_limit = core_msr_floor_limit
 
         if args.core == None:
-            raise ValueError("No Core provided, specific Core targets(S) are needed")
+            command = " ".join(sys.argv[1:])
+            raise AmdSmiRequiredCommandException(command, self.logger.format)
 
         # Handle multiple cores
         handled_multiple_cores, device_handle = self.helpers.handle_cores(
@@ -98,8 +105,8 @@ class SetValueCommands:
                 else:
                     static_dict["set_core_boost_limit"]["Response"] = f"{boost_limit} MHz"
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["set_core_boost_limit"]["Response"] = (
-                    f"Error occurred for Core {core_id} - {e.get_error_info()}"
+                static_dict["set_core_boost_limit"]["Response"] = self.helpers.record_or_raise(
+                    e, f"Core {core_id}"
                 )
                 logging.debug(
                     "Failed to set core boost limit for core %s | %s", core_id, e.get_error_info()
@@ -139,8 +146,8 @@ class SetValueCommands:
                 else:
                     static_dict["floor_limit"]["Response"] = f"Set, VALUE: {flimit} MHz, successful"
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["floor_limit"]["Response"] = (
-                    f"Error occurred for Core {core_id} - {e.get_error_info()}"
+                static_dict["floor_limit"]["Response"] = self.helpers.record_or_raise(
+                    e, f"Core {core_id}"
                 )
                 logging.debug(
                     "Failed to set core floor limit for core %s | %s", core_id, e.get_error_info()
@@ -185,8 +192,8 @@ class SetValueCommands:
                         f"Set, VALUE: {effflimit} MHz, successful"
                     )
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["msr_floor_limit"]["Response"] = (
-                    f"Error occurred for Core {core_id} - {e.get_error_info()}"
+                static_dict["msr_floor_limit"]["Response"] = self.helpers.record_or_raise(
+                    e, f"Core {core_id}"
                 )
                 logging.debug(
                     "Failed to set core MSR floor limit for core %s | %s",
@@ -253,8 +260,8 @@ class SetValueCommands:
             cpu_sdps_limit (int, optional): Value override for args.cpu_sdps_limit. Defaults to None.
 
         Raises:
-            ValueError: Value error if no cpu value is provided
-            IndexError: Index error if cpu list is empty
+            AmdSmiRequiredCommandException: If no cpu target or subcommand argument is provided
+            PermissionError: If a set operation requires elevation (AMDSMI_STATUS_NO_PERM)
 
         Return:
             Nothing
@@ -301,7 +308,8 @@ class SetValueCommands:
             args.cpu_sdps_limit = cpu_sdps_limit
 
         if args.cpu == None:
-            raise ValueError("No CPU provided, specific CPU targets(S) are needed")
+            command = " ".join(sys.argv[1:])
+            raise AmdSmiRequiredCommandException(command, self.logger.format)
 
         # Handle multiple CPU's
         handled_multiple_cpus, device_handle = self.helpers.handle_cpus(
@@ -362,8 +370,8 @@ class SetValueCommands:
                     f"{args.cpu_pwr_limit[0][0] / 1000:.3f} W"
                 )
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["set_pwr_limit"]["Response"] = (
-                    f"Error occurred for CPU {cpu_id} - {e.get_error_info()}"
+                static_dict["set_pwr_limit"]["Response"] = self.helpers.record_or_raise(
+                    e, f"CPU {cpu_id}"
                 )
                 logging.debug(
                     "Failed to set power limit for cpu %s | %s", cpu_id, e.get_error_info()
@@ -379,8 +387,8 @@ class SetValueCommands:
                     f"{args.cpu_xgmi_link_width[0][0]} - {args.cpu_xgmi_link_width[0][1]}"
                 )
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["set_xgmi_link_width"]["Response"] = (
-                    f"Error occurred for CPU {cpu_id} - {e.get_error_info()}"
+                static_dict["set_xgmi_link_width"]["Response"] = self.helpers.record_or_raise(
+                    e, f"CPU {cpu_id}"
                 )
                 logging.debug(
                     "Failed to set xgmi link width for cpu %s | %s", cpu_id, e.get_error_info()
@@ -399,8 +407,8 @@ class SetValueCommands:
                     f"NBIO[{args.cpu_lclk_dpm_level[0][0]}]"
                 )
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["set_lclk_dpm_level"]["Response"] = (
-                    f"Error occurred for CPU {cpu_id} - {e.get_error_info()}"
+                static_dict["set_lclk_dpm_level"]["Response"] = self.helpers.record_or_raise(
+                    e, f"CPU {cpu_id}"
                 )
                 logging.debug(
                     "Failed to set lclk dpm level for cpu %s | %s", cpu_id, e.get_error_info()
@@ -441,8 +449,8 @@ class SetValueCommands:
                     "Set power efficiency mode operation successful"
                 )
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["pwr_eff_mode"]["response"] = (
-                    f"Error occurred for CPU {cpu_id} - {e.get_error_info()}"
+                static_dict["pwr_eff_mode"]["response"] = self.helpers.record_or_raise(
+                    e, f"CPU {cpu_id}"
                 )
                 logging.debug(
                     "Failed to set power efficiency mode for cpu %s | %s",
@@ -460,8 +468,8 @@ class SetValueCommands:
                     f"{args.cpu_gmi3_link_width[0][0]} - {args.cpu_gmi3_link_width[0][1]}"
                 )
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["set_gmi3_link_width"]["response"] = (
-                    f"Error occurred for CPU {cpu_id} - {e.get_error_info()}"
+                static_dict["set_gmi3_link_width"]["response"] = self.helpers.record_or_raise(
+                    e, f"CPU {cpu_id}"
                 )
                 logging.debug(
                     "Failed to set gmi3 link width for cpu %s | %s", cpu_id, e.get_error_info()
@@ -475,8 +483,8 @@ class SetValueCommands:
                 )
                 static_dict["set_pcie_link_rate"]["prev_mode"] = resp
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["set_pcie_link_rate"]["prev_mode"] = (
-                    f"Error occurred for CPU {cpu_id} - {e.get_error_info()}"
+                static_dict["set_pcie_link_rate"]["prev_mode"] = self.helpers.record_or_raise(
+                    e, f"CPU {cpu_id}"
                 )
                 logging.debug(
                     "Failed to set pcie link rate for cpu %s | %s", cpu_id, e.get_error_info()
@@ -490,8 +498,8 @@ class SetValueCommands:
                 )
                 static_dict["set_df_pstate_range"]["response"] = "Set Operation successful"
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["set_df_pstate_range"]["response"] = (
-                    f"Error occurred for CPU {cpu_id} - {e.get_error_info()}"
+                static_dict["set_df_pstate_range"]["response"] = self.helpers.record_or_raise(
+                    e, f"CPU {cpu_id}"
                 )
                 logging.debug(
                     "Failed to set df pstate range for cpu %s | %s", cpu_id, e.get_error_info()
@@ -505,9 +513,7 @@ class SetValueCommands:
                     "Enabled DF - Pstate performance boost algorithm"
                 )
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["apbenable"]["state"] = (
-                    f"Error occurred for CPU {cpu_id} - {e.get_error_info()}"
-                )
+                static_dict["apbenable"]["state"] = self.helpers.record_or_raise(e, f"CPU {cpu_id}")
                 logging.debug("Failed to enable APB for cpu %s | %s", cpu_id, e.get_error_info())
 
         if args.cpu_disable_apb:
@@ -518,8 +524,8 @@ class SetValueCommands:
                     "Disabled DF - Pstate performance boost algorithm"
                 )
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["apbdisable"]["state"] = (
-                    f"Error occurred for CPU {cpu_id} - {e.get_error_info()}"
+                static_dict["apbdisable"]["state"] = self.helpers.record_or_raise(
+                    e, f"CPU {cpu_id}"
                 )
                 logging.debug("Failed to enable APB for cpu %s | %s", cpu_id, e.get_error_info())
 
@@ -531,9 +537,8 @@ class SetValueCommands:
                 )
                 static_dict["set_soc_boost_limit"]["Response"] = "Set Operation successful"
             except amdsmi_exception.AmdSmiLibraryException as e:
-                # static_dict["set_soc_boost_limit"]["Response"] = "N/A"
-                static_dict["set_soc_boost_limit"]["Response"] = (
-                    f"Error occurred for CPU {cpu_id} - {e.get_error_info()}"
+                static_dict["set_soc_boost_limit"]["Response"] = self.helpers.record_or_raise(
+                    e, f"CPU {cpu_id}"
                 )
                 logging.debug(
                     "Failed to set socket boost limit for cpu %s | %s", cpu_id, e.get_error_info()
@@ -549,8 +554,8 @@ class SetValueCommands:
                     f"Set, MIN_PSTATE: {args.cpu_xgmi_pstate_range[0][0]}, MAX_PSTATE: {args.cpu_xgmi_pstate_range[0][1]}, successful"
                 )
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["xgmi_pstate_range"]["response"] = (
-                    f"Error occurred for CPU {cpu_id} - {e.get_error_info()}"
+                static_dict["xgmi_pstate_range"]["response"] = self.helpers.record_or_raise(
+                    e, f"CPU {cpu_id}"
                 )
                 logging.debug(
                     "Failed to set xgmi pstate range for cpu %s | %s", cpu_id, e.get_error_info()
@@ -564,8 +569,8 @@ class SetValueCommands:
                 )
                 static_dict["railisofreq_policy"]["response"] = f"Set, VALUE: {resp}, successful"
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["railisofreq_policy"]["response"] = (
-                    f"Error occurred for CPU {cpu_id} - {e.get_error_info()}"
+                static_dict["railisofreq_policy"]["response"] = self.helpers.record_or_raise(
+                    e, f"CPU {cpu_id}"
                 )
                 logging.debug(
                     "Failed to set ISO frequency policy for cpu %s | %s", cpu_id, e.get_error_info()
@@ -579,8 +584,8 @@ class SetValueCommands:
                 )
                 static_dict["dfcstate_ctrl"]["response"] = f"Set, VALUE: {resp}, successful"
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["dfcstate_ctrl"]["response"] = (
-                    f"Error occurred for CPU {cpu_id} - {e.get_error_info()}"
+                static_dict["dfcstate_ctrl"]["response"] = self.helpers.record_or_raise(
+                    e, f"CPU {cpu_id}"
                 )
                 logging.debug(
                     "Failed to set dfcstate control for cpu %s | %s", cpu_id, e.get_error_info()
@@ -594,8 +599,8 @@ class SetValueCommands:
                     f"Set, VALUE: {args.cpu_pc6_enable[0][0]}, successful"
                 )
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["pc6_enable"]["response"] = (
-                    f"Error occurred for CPU {cpu_id} - {e.get_error_info()}"
+                static_dict["pc6_enable"]["response"] = self.helpers.record_or_raise(
+                    e, f"CPU {cpu_id}"
                 )
                 logging.debug(
                     "Failed to set PC6 enable for cpu %s | %s", cpu_id, e.get_error_info()
@@ -609,8 +614,8 @@ class SetValueCommands:
                     f"Set, VALUE: {args.cpu_cc6_enable[0][0]}, successful"
                 )
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["cc6_enable"]["response"] = (
-                    f"Error occurred for CPU {cpu_id} - {e.get_error_info()}"
+                static_dict["cc6_enable"]["response"] = self.helpers.record_or_raise(
+                    e, f"CPU {cpu_id}"
                 )
                 logging.debug(
                     "Failed to set CC6 enable for cpu %s | %s", cpu_id, e.get_error_info()
@@ -649,8 +654,8 @@ class SetValueCommands:
                 else:
                     static_dict["floor_limit"]["Response"] = f"Set, VALUE: {flimit} MHz, successful"
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["floor_limit"]["Response"] = (
-                    f"Error occurred for CPU {cpu_id} - {e.get_error_info()}"
+                static_dict["floor_limit"]["Response"] = self.helpers.record_or_raise(
+                    e, f"CPU {cpu_id}"
                 )
                 logging.debug(
                     "Failed to set socket floor limit for cpu %s | %s", cpu_id, e.get_error_info()
@@ -693,8 +698,8 @@ class SetValueCommands:
                         f"Set, VALUE: {effflimit} MHz, successful"
                     )
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["msr_floor_limit"]["Response"] = (
-                    f"Error occurred for CPU {cpu_id} - {e.get_error_info()}"
+                static_dict["msr_floor_limit"]["Response"] = self.helpers.record_or_raise(
+                    e, f"CPU {cpu_id}"
                 )
                 logging.debug(
                     "Failed to set CPU MSR floor limit for cpu %s | %s", cpu_id, e.get_error_info()
@@ -720,8 +725,8 @@ class SetValueCommands:
                     "Set DIMM sideband register write operation successful"
                 )
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["dimm_sb_reg"]["Response"] = (
-                    f"Error occurred for CPU {cpu_id} - {e.get_error_info()}"
+                static_dict["dimm_sb_reg"]["Response"] = self.helpers.record_or_raise(
+                    e, f"CPU {cpu_id}"
                 )
                 logging.debug(
                     "Failed to write DIMM sideband register for cpu %s | %s",
@@ -738,8 +743,8 @@ class SetValueCommands:
                     f"Set, VALUE: {sdps_limit_watts:.3f} W, successful"
                 )
             except amdsmi_exception.AmdSmiLibraryException as e:
-                static_dict["sdps_limit"]["Response"] = (
-                    f"Error occurred for CPU {cpu_id} - {e.get_error_info()}"
+                static_dict["sdps_limit"]["Response"] = self.helpers.record_or_raise(
+                    e, f"CPU {cpu_id}"
                 )
                 logging.debug(
                     "Failed to set socket SDPS limit for cpu %s | %s", cpu_id, e.get_error_info()
@@ -828,6 +833,416 @@ class SetValueCommands:
             return None
         return eligible[-1]
 
+    @staticmethod
+    def _is_valid_ampp_field(field):
+        # amdsmi_configure_ampp_profile() does field["name"].encode()/int(field["value"])
+        # and assigns straight into ctypes struct fields, which raise a bare
+        # TypeError/ValueError/OverflowError (not AmdSmiLibraryException) for a
+        # non-string name or an out-of-range value -- reject those here so one bad
+        # field can't abort the whole file-restore loop with an unhandled traceback.
+        # Shares its name/value checks with the --ampp-configure argv parser
+        # (amdsmi_parser.py) via AMDSMIHelpers so the two can't drift apart.
+        if not isinstance(field, dict) or "name" not in field or "value" not in field:
+            return False
+        if not AMDSMIHelpers.is_valid_ampp_field_name(field["name"]):
+            return False
+        return AMDSMIHelpers.parse_ampp_field_value(field["value"]) is not None
+
+    # Max size accepted for an `@<path>` replay file (AMPP / Power
+    # Stabilization configure): generous for a multi-GPU `gpu_data` dump,
+    # small enough to reject a pathological/hostile input before json.loads.
+    _JSON_REPLAY_MAX_BYTES = 1024 * 1024
+
+    def _load_gpu_section_from_json_file(
+        self, file_path, gpu_id, gpu_bdf, section_key, label, *, allow_not_applicable=False
+    ):
+        """Load+validate an `amd-smi static --<flag> --json`-shaped `@<path>`
+        replay file, then look up this GPU's `section_key` entry. Shared by
+        the AMPP and Power Stabilization `@<path>` configure handlers so the
+        open/parse/shape-check logic can't drift between the two.
+
+        The file is opened with O_NOFOLLOW (reject a symlink) and
+        O_NONBLOCK (reject blocking on a FIFO), and read with an explicit
+        MAX+1-byte cap enforced against the bytes actually read rather than
+        an earlier fstat() snapshot, before being parsed. The whole-file
+        parse is cached per `file_path` on this instance: `set_gpu()` calls
+        the per-GPU configure handler once per device in a `--gpu all` run,
+        and without this cache a malformed file would only be discovered
+        after earlier GPUs in that run were already mutated.
+
+        If `allow_not_applicable` is set and this GPU's `section_key` entry
+        is the literal string "N/A" (the read-path dump's marker for "not
+        supported on this device"), returns None instead of raising -- lets
+        a `--gpu all` replay of a mixed-node dump skip unsupported GPUs
+        instead of aborting the whole run.
+        """
+        command = " ".join(sys.argv[1:])
+        cli_flag = label.lower().replace(" ", "-")
+        cache = getattr(self, "_json_replay_file_cache", None)
+        if cache is None:
+            cache = self._json_replay_file_cache = {}
+
+        file_data = cache.get(file_path)
+        if file_data is None:
+            try:
+                fd = os.open(file_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except OSError as e:
+                raise AmdSmiInvalidFilePathException(
+                    command, self.logger.format, f"Unable to read '{file_path}': {e}"
+                ) from e
+            try:
+                file_stat = os.fstat(fd)
+                if not stat.S_ISREG(file_stat.st_mode):
+                    raise AmdSmiInvalidFilePathException(
+                        command, self.logger.format, f"'{file_path}' is not a regular file."
+                    )
+                read_limit = self._JSON_REPLAY_MAX_BYTES + 1
+                chunks = []
+                total = 0
+                while total < read_limit:
+                    chunk = os.read(fd, read_limit - total)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+                raw_bytes = b"".join(chunks)
+            except OSError as e:
+                raise AmdSmiInvalidFilePathException(
+                    command, self.logger.format, f"Unable to read '{file_path}': {e}"
+                ) from e
+            finally:
+                os.close(fd)
+
+            if len(raw_bytes) > self._JSON_REPLAY_MAX_BYTES:
+                raise AmdSmiInvalidFilePathException(
+                    command,
+                    self.logger.format,
+                    f"'{file_path}' exceeds the {self._JSON_REPLAY_MAX_BYTES}-byte limit "
+                    "for a replay file.",
+                )
+
+            try:
+                raw = raw_bytes.decode("utf-8")
+            except UnicodeDecodeError as e:
+                raise AmdSmiInvalidFilePathException(
+                    command, self.logger.format, f"'{file_path}' is not valid UTF-8: {e}"
+                ) from e
+
+            try:
+                file_data = json.loads(raw)
+            except (json.JSONDecodeError, RecursionError, ValueError) as e:
+                raise AmdSmiInvalidFilePathException(
+                    command, self.logger.format, f"'{file_path}' is not valid JSON: {e}"
+                ) from e
+
+            if not isinstance(file_data, dict) or not isinstance(file_data.get("gpu_data"), list):
+                raise AmdSmiInvalidFilePathException(
+                    command,
+                    self.logger.format,
+                    f"'{file_path}' is not an 'amd-smi static --{cli_flag} --json' shaped file "
+                    "(expected a top-level 'gpu_data' list).",
+                )
+            cache[file_path] = file_data
+
+        gpu_entry = next(
+            (
+                entry
+                for entry in file_data["gpu_data"]
+                if isinstance(entry, dict) and entry.get("gpu") == gpu_id
+            ),
+            None,
+        )
+        if gpu_entry is None:
+            found_ids = [
+                entry.get("gpu") for entry in file_data["gpu_data"] if isinstance(entry, dict)
+            ]
+            raise AmdSmiInvalidFilePathException(
+                command,
+                self.logger.format,
+                f"'{file_path}' has no entry for GPU {gpu_id} (BDF:{gpu_bdf}). Found gpu ids: "
+                f"{', '.join(str(i) for i in found_ids) or 'none'}",
+            )
+
+        section_entry = gpu_entry.get(section_key)
+        if allow_not_applicable and section_entry == "N/A":
+            return None
+        if not isinstance(section_entry, dict):
+            raise AmdSmiInvalidFilePathException(
+                command,
+                self.logger.format,
+                f"'{file_path}' has no {label} data for GPU {gpu_id} (BDF:{gpu_bdf}).",
+            )
+        return section_entry
+
+    def _configure_ampp_from_file(self, args, file_path, gpu_bdf, gpu_id):
+        # Restores every writable profile for this GPU's entry from a
+        # `amd-smi static --ampp --json`-shaped file (--ampp-configure @<path>).
+        # That file's top level is `{"gpu_data": [{"gpu": <int>, "ampp": {...}}, ...]}`
+        # (see AMDSMILogger.combine_arrays_to_json), so entries are matched by
+        # the integer "gpu" index, not by BDF.
+        ampp_entry = self._load_gpu_section_from_json_file(
+            file_path, gpu_id, gpu_bdf, "ampp", "AMPP"
+        )
+
+        profiles = ampp_entry.get("profiles")
+        if not isinstance(profiles, list):
+            profiles = []
+        writable_profiles = [
+            p
+            for p in profiles
+            if isinstance(p, dict)
+            and isinstance(p.get("name"), str)
+            and p.get("name")
+            and p.get("is_writable")
+            and isinstance(p.get("fields"), list)
+            and p.get("fields")
+        ]
+
+        if not writable_profiles:
+            self.logger.store_output(
+                args.gpu,
+                "ampp_configure",
+                f"No writable AMPP profiles with staged fields found in '{file_path}'.",
+            )
+            self.logger.print_output()
+            self.logger.clear_multiple_devices_output()
+            return
+
+        results = []
+        for profile_entry in writable_profiles:
+            profile_name = profile_entry["name"]
+            fields = profile_entry["fields"]
+            # amdsmi_activate/configure_ampp_profile() encodes the name to
+            # UTF-8, which raises for a lone surrogate; reject it here so one
+            # bad entry can't abort the restore part-way through.
+            if not AMDSMIHelpers.is_valid_ampp_field_name(profile_name):
+                results.append(f"{ascii(profile_name)}: Malformed profile 'name', skipping")
+                continue
+            if not all(self._is_valid_ampp_field(f) for f in fields):
+                results.append(f"{profile_name}: Malformed 'fields' entry, skipping")
+                continue
+            try:
+                amdsmi_interface.amdsmi_configure_ampp_profile(args.gpu, profile_name, fields)
+                field_str = ", ".join(f"{f['name']}={f['value']}" for f in fields)
+                results.append(f"{profile_name}: Successfully configured ({field_str})")
+            except amdsmi_exception.AmdSmiLibraryException as e:
+                if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
+                    raise PermissionError("Command requires elevation") from e
+                results.append(
+                    f"{profile_name}: [{e.get_error_info(detailed=False)}] Unable to configure"
+                )
+                self.helpers.error_collector.record_library_error(e.get_error_code())
+
+        self.logger.store_output(args.gpu, "ampp_configure", results)
+        self.logger.print_output()
+        self.logger.clear_multiple_devices_output()
+
+    def _power_stabilization_npm_note(self, args, attempted):
+        """Returns a one-line note (as a list) about NPM's node-wide effect on
+        this write, or None if NPM isn't active. [INFO] when args.gpu is the
+        primary GPU (the write genuinely is node-wide); [WARNING] + the
+        equivalent primary-GPU command otherwise (the write only affects this
+        GPU's own node state, not the actual node-wide value)."""
+        if not self.helpers.is_npm_enabled(getattr(self, "node_handle", None)):
+            return None
+        if self.primary_gpu_handle is not None and args.gpu.value == self.primary_gpu_handle.value:
+            return ["[INFO] NPM is enabled; this setting applies node-wide, not just to this GPU."]
+        if self.primary_gpu_handle is None:
+            return None
+        primary_gpu_id = self.helpers.get_gpu_id_from_device_handle(self.primary_gpu_handle)
+        return [
+            "[WARNING] power_stabilization is node-wide while NPM is enabled; "
+            "this write only reflects this GPU's own node state. To configure "
+            f"the node, use its primary GPU instead: 'amd-smi set --gpu "
+            f"{primary_gpu_id} --power-stabilization-configure {attempted}'"
+        ]
+
+    def _apply_power_stabilization_params(
+        self, args, parsed, source_file=None, prefix_messages=None
+    ):
+        # Apply one parameter per call, in order; the core API performs no
+        # rollback, so stop at the first failure (matches its own semantics).
+        # Accumulate into a single "power_stabilization_configure" document,
+        # same as _configure_ampp_from_file's `results` list, instead of one
+        # store_output() key per field, so a `--gpu all` run can't carry a
+        # prior GPU's leftover keys into the next GPU's document.
+        # When applying a `@<path>` replay (source_file set), an aggregate
+        # "applied N/N" line is appended so an automated caller can tell a
+        # partial restore from a complete one without counting the per-field
+        # lines itself.
+        total = len(parsed)
+        applied = 0
+        results = list(prefix_messages) if prefix_messages else []
+
+        for param_id, value in parsed:
+            field_name = param_id.name.lower()
+            try:
+                amdsmi_interface.amdsmi_set_power_stabilization_param(args.gpu, param_id, value)
+            except amdsmi_exception.AmdSmiLibraryException as e:
+                error_code = e.get_error_code()
+                if error_code == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
+                    raise PermissionError("Command requires elevation") from e
+                if error_code == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED:
+                    # NOT_SUPPORTED covers both "unsupported on this
+                    # device/platform" and a driver-enforced parameter
+                    # dependency (e.g. ramp-down requires PS already enabled);
+                    # the CLI does not special-case which one failed.
+                    out = (
+                        f"[AMDSMI_STATUS_NOT_SUPPORTED] Unable to set {field_name} to "
+                        f"{value}: not supported on this device or platform, a "
+                        "dependent setting may be unmet"
+                    )
+                elif error_code == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_INVAL:
+                    out = (
+                        f"[AMDSMI_STATUS_INVAL] Unable to set {field_name} to {value}: "
+                        "invalid value"
+                    )
+                else:
+                    out = (
+                        f"[{e.get_error_info(detailed=False)}] Unable to set "
+                        f"{field_name} to {value}"
+                    )
+                results.append(out)
+                self.helpers.error_collector.record_library_error(error_code)
+                break
+            else:
+                applied += 1
+                results.append(f"Successfully set {field_name} to {value}")
+
+        if source_file is not None:
+            results.append(f"Applied {applied}/{total} parameters from '{source_file}'")
+
+        self.logger.store_output(args.gpu, "power_stabilization_configure", results)
+        self.logger.print_output()
+        self.logger.clear_multiple_devices_output()
+        return results
+
+    def _parse_power_stabilization_file_tokens(
+        self, file_path, gpu_bdf, gpu_id, *, allow_not_applicable=False
+    ):
+        # Resolves this GPU's entry from a `--power-stabilization-configure
+        # @<path>` file into (param_id, value) tokens, without applying them.
+        # Shared by the real apply path and by the `--gpu all` pre-validation
+        # pass, so a malformed file or a GPU missing from it is discovered
+        # identically by both -- see _prevalidate_power_stabilization_file().
+        #
+        # Returns None (instead of raising) when `allow_not_applicable` is
+        # set and this GPU's entry is "N/A" -- a mixed-node dump (some GPUs
+        # support Power Stabilization, some don't) can then be replayed with
+        # `--gpu all` by skipping the unsupported GPUs rather than aborting
+        # the whole run.
+        ps_entry = self._load_gpu_section_from_json_file(
+            file_path,
+            gpu_id,
+            gpu_bdf,
+            "power_stabilization",
+            "Power Stabilization",
+            allow_not_applicable=allow_not_applicable,
+        )
+        if ps_entry is None:
+            return None
+
+        # The read-path dict reports state with stative names
+        # (host_control_enabled/enabled/ramp_enabled); the KEY=VALUE setter
+        # keys are the param_id operation names (host_control/enable/
+        # ramp_enable). Translate before building tokens so a `static --json`
+        # dump can be replayed as-is.
+        read_to_write_key = {
+            "host_control_enabled": "host_control",
+            "enabled": "enable",
+            "ramp_enabled": "ramp_enable",
+        }
+
+        # JSON booleans (from the `--json` read-path dump) must become 0/1,
+        # not the strings "True"/"False". Unit-bearing fields read back as
+        # unit_format()'s {"value": ..., "unit": ...} shape; unwrap to the
+        # bare value before building the KEY=VALUE token.
+        def _token_value(value):
+            if isinstance(value, dict) and "value" in value:
+                value = value["value"]
+            return int(value) if isinstance(value, bool) else value
+
+        tokens = [
+            f"{read_to_write_key.get(key, key)}={_token_value(value)}"
+            for key, value in ps_entry.items()
+        ]
+
+        command = " ".join(sys.argv[1:])
+        parsed = []
+        for token in tokens:
+            try:
+                result = AMDSMIHelpers.parse_power_stabilization_token(token, ignore_read_only=True)
+            except ValueError as e:
+                raise AmdSmiInvalidFilePathException(
+                    command, self.logger.format, f"'{file_path}': {e}"
+                ) from e
+            if result is not None:
+                parsed.append(result)
+        return parsed
+
+    def _prevalidate_power_stabilization_file(self, args, file_path):
+        # `--gpu all --power-stabilization-configure @<path>` applies one GPU
+        # at a time (see handle_gpus()), so a file missing a later GPU's
+        # entry would otherwise only surface after earlier GPUs were already
+        # written. Resolve every target GPU's tokens up front -- without
+        # applying them -- so a bad file aborts before any GPU is touched.
+        # `allow_not_applicable=True`: a GPU that doesn't support Power
+        # Stabilization reads back as "N/A" in the dump (not a malformed
+        # entry), so it's skipped here rather than failing the whole
+        # pre-validation pass -- the per-GPU apply step skips it the same way.
+        for device_handle in args.gpu:
+            try:
+                gpu_bdf = amdsmi_interface.amdsmi_get_gpu_device_bdf(device_handle)
+            except amdsmi_exception.AmdSmiLibraryException:
+                gpu_bdf = f"BDF Unavailable for {device_handle}"
+            try:
+                gpu_id = self.helpers.get_gpu_id_from_device_handle(device_handle)
+            except IndexError:
+                gpu_id = f"ID Unavailable for {device_handle}"
+            self._parse_power_stabilization_file_tokens(
+                file_path, gpu_bdf, gpu_id, allow_not_applicable=True
+            )
+
+    def _configure_power_stabilization_from_file(self, args, file_path, gpu_bdf, gpu_id):
+        # Restores Power Stabilization settings for this GPU's entry from a
+        # `amd-smi static --power-stabilization --json`-shaped file
+        # (--power-stabilization-configure @<path>). That file's top level is
+        # `{"gpu_data": [{"gpu": <int>, "power_stabilization": {...}}, ...]}`
+        # (see AMDSMILogger.combine_arrays_to_json), so entries are matched by
+        # the integer "gpu" index, not by BDF.
+        parsed = self._parse_power_stabilization_file_tokens(
+            file_path, gpu_bdf, gpu_id, allow_not_applicable=True
+        )
+
+        if parsed is None:
+            # This GPU's entry is "N/A" (Power Stabilization not supported on
+            # it) -- skip it instead of failing, so a mixed-node dump can
+            # still be replayed with `--gpu all`.
+            self.logger.store_output(
+                args.gpu,
+                "power_stabilization_configure",
+                f"Power Stabilization is 'N/A' (not supported) for GPU {gpu_id} in "
+                f"'{file_path}'; skipping.",
+            )
+            self.logger.print_output()
+            self.logger.clear_multiple_devices_output()
+            return
+
+        if not parsed:
+            self.logger.store_output(
+                args.gpu,
+                "power_stabilization_configure",
+                f"No settable Power Stabilization fields found in '{file_path}' for GPU {gpu_id}.",
+            )
+            self.logger.print_output()
+            self.logger.clear_multiple_devices_output()
+            return
+
+        note = self._power_stabilization_npm_note(args, f"@{file_path}")
+        self._apply_power_stabilization_params(
+            args, parsed, source_file=file_path, prefix_messages=note
+        )
+
     def set_gpu(
         self,
         args,
@@ -849,6 +1264,9 @@ class SetValueCommands:
         ptl_format=None,
         mem_carveout=None,
         compute_partition_mem_alloc_mode=None,
+        power_stabilization_configure=None,
+        ampp_activate=None,
+        ampp_configure=None,
     ):
         """Issue reset commands to target gpu(s)
 
@@ -869,9 +1287,11 @@ class SetValueCommands:
             ptl_status (int, optional): Value override for args.ptl_status. Defaults to None.
             ptl_format(string, optional): Value override for args.ptl_format. Defaults to None.
             compute_partition_mem_alloc_mode (str, optional): Value override for args.compute_partition_mem_alloc_mode. Defaults to None.
+            power_stabilization_configure (namedtuple, optional): Value override for args.power_stabilization_configure as power_stabilization_configure_args(tokens, file_path), where tokens is a list of (AmdSmiPowerStabilizationParamId, value) tuples (mutually exclusive with file_path). Defaults to None.
         Raises:
-            ValueError: Value error if no gpu value is provided
-            IndexError: Index error if gpu list is empty
+            AmdSmiRequiredCommandException: If no gpu subcommand argument is provided
+            AmdSmiInvalidParameterException: If mutually exclusive/invalid parameters are supplied
+            PermissionError: If a set operation requires elevation (AMDSMI_STATUS_NO_PERM)
 
         Return:
             Nothing
@@ -911,6 +1331,12 @@ class SetValueCommands:
             args.mem_carveout = mem_carveout
         if compute_partition_mem_alloc_mode is not None:
             args.compute_partition_mem_alloc_mode = compute_partition_mem_alloc_mode
+        if power_stabilization_configure is not None:
+            args.power_stabilization_configure = power_stabilization_configure
+        if ampp_activate is not None:
+            args.ampp_activate = ampp_activate
+        if ampp_configure is not None:
+            args.ampp_configure = ampp_configure
 
         # Handle No GPU passed
         if args.gpu == None:
@@ -919,6 +1345,16 @@ class SetValueCommands:
         if not self.group_check_printed:
             self.helpers.check_required_groups()
             self.group_check_printed = True
+
+        if (
+            isinstance(args.gpu, list)
+            and len(args.gpu) > 1
+            and getattr(args, "power_stabilization_configure", None) is not None
+            and args.power_stabilization_configure.file_path is not None
+        ):
+            self._prevalidate_power_stabilization_file(
+                args, args.power_stabilization_configure.file_path
+            )
 
         # Handle multiple GPUs
         handled_multiple_gpus, device_handle = self.helpers.handle_gpus(
@@ -949,6 +1385,9 @@ class SetValueCommands:
                     getattr(args, "process_isolation", None) is not None,
                     getattr(args, "mem_carveout", None) is not None,
                     getattr(args, "compute_partition_mem_alloc_mode", None) is not None,
+                    getattr(args, "power_stabilization_configure", None) is not None,
+                    getattr(args, "ampp_activate", None) is not None,
+                    getattr(args, "ampp_configure", None) is not None,
                 ]
             ):
                 command = " ".join(sys.argv[1:])
@@ -1007,7 +1446,16 @@ class SetValueCommands:
                             f"Unable to read gpu_od OD_RANGE from {gpu_od_path}. Cannot set fan speed.",
                             include_driver_note=True,
                         )
-                        self.logger.store_output(args.gpu, "fan", result)
+                        # No library status to fold: parse_gpu_od_fan_range() reads sysfs
+                        # directly because no API reports the OD_RANGE minimum. Switch to
+                        # record_library_error() when amdsmi_get_gpu_fan_speed_range() lands.
+                        self.helpers.store_device_error(
+                            self.logger,
+                            args.gpu,
+                            "fan",
+                            result,
+                            code=AmdSmiExitCode.DEVICE_INTERFACE_UNAVAILABLE,
+                        )
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
@@ -1031,7 +1479,13 @@ class SetValueCommands:
                                 f"Invalid fan speed value {input_value} for gpu_od interface. Valid range: {od_min}-{od_max} or use percentage (0-100%)",
                                 include_driver_note=True,
                             )
-                            self.logger.store_output(args.gpu, "fan", result)
+                            self.helpers.store_device_error(
+                                self.logger,
+                                args.gpu,
+                                "fan",
+                                result,
+                                code=AmdSmiExitCode.INVALID_PARAMETER_VALUE,
+                            )
                             self.logger.print_output()
                             self.logger.clear_multiple_devices_output()
                             return
@@ -1050,7 +1504,13 @@ class SetValueCommands:
                             )  # round down (aka floor) to nearest whole number
                         else:
                             result = f"Invalid fan speed value {input_value}. Valid range: 0-255 or use percentage (0-100%)"
-                            self.logger.store_output(args.gpu, "fan", result)
+                            self.helpers.store_device_error(
+                                self.logger,
+                                args.gpu,
+                                "fan",
+                                result,
+                                code=AmdSmiExitCode.INVALID_PARAMETER_VALUE,
+                            )
                             self.logger.print_output()
                             self.logger.clear_multiple_devices_output()
                             return
@@ -1065,6 +1525,7 @@ class SetValueCommands:
                         include_driver_note=has_gpu_od,
                     )
                     self.logger.store_output(args.gpu, "fan", result)
+                    self.helpers.error_collector.record_library_error(e.get_error_code())
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
@@ -1089,6 +1550,7 @@ class SetValueCommands:
                         "perflevel",
                         f"[{e.get_error_info(detailed=False)}] Unable to set performance level to {args.perf_level}",
                     )
+                    self.helpers.error_collector.record_library_error(e.get_error_code())
                     perf_options = (
                         str(self.helpers.get_perf_levels()[0][0:-1])
                         .replace("[", "")
@@ -1131,10 +1593,12 @@ class SetValueCommands:
                                 f"Failed to fetch available profiles: {e.get_error_info()}"
                             )
 
-                        self.logger.store_output(
+                        self.helpers.store_device_error(
+                            self.logger,
                             args.gpu,
                             "profile",
                             f"Invalid profile: {args.profile}\n\nAvailable profiles: {available_str}",
+                            code=int(AmdSmiExitCode.INVALID_PARAMETER_VALUE),
                         )
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
@@ -1166,7 +1630,9 @@ class SetValueCommands:
                         )
 
                     error_msg = f"[{e.get_error_info(detailed=False)}] Unable to set power profile to {args.profile}"
-                    self.logger.store_output(args.gpu, "profile", error_msg)
+                    self.helpers.store_device_error(
+                        self.logger, args.gpu, "profile", error_msg, exception=e
+                    )
                     print(f"\nAvailable Power Profiles:\n\t{available_str}\n")
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
@@ -1183,10 +1649,12 @@ class SetValueCommands:
                 except amdsmi_exception.AmdSmiLibraryException as e:
                     if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
                         raise PermissionError("Command requires elevation") from e
-                    self.logger.store_output(
+                    self.helpers.store_device_error(
+                        self.logger,
                         args.gpu,
                         "perfdeterminism",
                         f"[{e.get_error_info(detailed=False)}] Unable to enable performance determinism and set GFX clock frequency to {args.perf_determinism} MHz",
+                        exception=e,
                     )
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
@@ -1201,10 +1669,8 @@ class SetValueCommands:
                 self.logger.clear_multiple_devices_output()
                 return
             if args.compute_partition:
-                current_set_count = self.helpers.get_set_count()
-                future_set_count = 0
-                attempted_to_set = "N/A"
                 user_requested_partition_args = "N/A"
+                accelerator_set_choices = []
                 try:
                     (accelerator_set_choices, accelerator_profiles) = (
                         self.helpers.get_accelerator_choices_types_indices()
@@ -1216,7 +1682,6 @@ class SetValueCommands:
                     )
                     if args.compute_partition in accelerator_profiles["profile_types"]:
                         index = accelerator_profiles["profile_types"].index(args.compute_partition)
-                        attempted_to_set = f"Attempted to set accelerator partition to {args.compute_partition} (profile #{accelerator_profiles['profile_indices'][int(index)]}) on {gpu_string}"
                         user_requested_partition_args = f"{args.compute_partition} (profile #{accelerator_profiles['profile_indices'][int(index)]})"
                         amdsmi_interface.amdsmi_set_gpu_accelerator_partition_profile(
                             args.gpu, int(accelerator_profiles["profile_indices"][index])
@@ -1226,23 +1691,43 @@ class SetValueCommands:
                         index = accelerator_profiles["profile_indices"].index(
                             args.compute_partition
                         )
-                        attempted_to_set = f"Attempted to set accelerator partition to {accelerator_profiles['profile_types'][int(index)]} (profile #{args.compute_partition}) on {gpu_string}"
                         user_requested_partition_args = f"{accelerator_profiles['profile_types'][int(index)]} (profile #{args.compute_partition})"
                         amdsmi_interface.amdsmi_set_gpu_accelerator_partition_profile(
                             args.gpu, accelerator_partition
                         )
-                    else:
-                        raise ValueError(
-                            f"Invalid accelerator configuration {args.compute_partition} on {gpu_string}"
+                    elif (
+                        args.compute_partition
+                        in amdsmi_interface.AmdSmiComputePartitionType.__members__
+                    ):
+                        # Profiles couldn't be enumerated (device without accelerator
+                        # partitions); attempt the set anyway so the driver reports
+                        # this device's real status.
+                        compute_partition = amdsmi_interface.AmdSmiComputePartitionType[
+                            args.compute_partition
+                        ]
+                        user_requested_partition_args = args.compute_partition
+                        amdsmi_interface.amdsmi_set_gpu_compute_partition(
+                            args.gpu, compute_partition
                         )
-                    self.helpers.increment_set_count()
-                    future_set_count = self.helpers.get_set_count()
-                    if current_set_count == future_set_count - 1:
-                        self.logger.store_output(
+                    else:
+                        # Not a valid accelerator type or profile index -- a CLI
+                        # parameter error. Record and keep going.
+                        self.helpers.store_device_error(
+                            self.logger,
                             args.gpu,
                             "accelerator_partition",
-                            f"Successfully set accelerator partition to {user_requested_partition_args}",
+                            f"Invalid accelerator configuration {args.compute_partition}",
+                            code=int(AmdSmiExitCode.INVALID_PARAMETER_VALUE),
                         )
+                        self.logger.print_output()
+                        self.logger.clear_multiple_devices_output()
+                        return
+
+                    self.logger.store_output(
+                        args.gpu,
+                        "accelerator_partition",
+                        f"Successfully set accelerator partition to {user_requested_partition_args}",
+                    )
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
@@ -1250,31 +1735,24 @@ class SetValueCommands:
                 except amdsmi_exception.AmdSmiLibraryException as e:
                     if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
                         raise PermissionError("Command requires elevation") from e
-                    elif (
-                        e.get_error_code()
-                        == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED
-                    ):
-                        self.helpers.increment_set_count()
-                        future_set_count = self.helpers.get_set_count()
-                        if current_set_count == future_set_count - 1:
-                            out = f"[AMDSMI_STATUS_NOT_SUPPORTED] Unable to set compute partition to {user_requested_partition_args}"
-                            self.logger.store_output(args.gpu, "accelerator_partition", out)
-                    elif (
+                    out = (
+                        f"[{e.get_error_info(detailed=False)}] Unable to set accelerator partition "
+                        f"to {user_requested_partition_args}"
+                    )
+                    # SETTING_UNAVAILABLE means the value is valid but not allowed
+                    # in the current state (e.g. wrong memory partition mode), so
+                    # provide hint on how to resolve the issue.
+                    if (
                         e.get_error_code()
                         == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_SETTING_UNAVAILABLE
                     ):
-                        print(
-                            f"\n{attempted_to_set}\n"
-                            f"\n[AMDSMI_STATUS_SETTING_UNAVAILABLE] Please check amd-smi partition --memory --accelerator for available profiles.\n"
-                            "Users may need to switch memory partition to another mode in order to enable the desired accelerator partition.\n"
+                        out += (
+                            ".\nPlease check `sudo amd-smi partition -am` for available profiles.\n"
                         )
-                        raise ValueError(
-                            f"[AMDSMI_STATUS_SETTING_UNAVAILABLE] Unable to set accelerator partition to {args.compute_partition} on {gpu_string}"
-                        ) from e
-                    else:
-                        raise ValueError(
-                            f"Unable to set accelerator partition to {args.compute_partition} on {gpu_string}"
-                        ) from e
+                        out += "Some modes may require a memory partition change to enable."
+                    self.helpers.store_device_error(
+                        self.logger, args.gpu, "accelerator_partition", out, exception=e
+                    )
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
@@ -1313,7 +1791,14 @@ class SetValueCommands:
                     amdsmi_interface.amdsmi_set_gpu_memory_partition_mode(
                         args.gpu, memory_partition
                     )
-                    out = f"Successfully set memory partition to {args.memory_partition}, use `sudo modprobe -r amdgpu && sudo modprobe amdgpu` to reload driver"
+                    if memory_dict["current"] == args.memory_partition:
+                        # Requesting the current mode cancels a pending change: nothing to reload.
+                        out = (
+                            f"Memory partition is already {args.memory_partition}; "
+                            "this request cancels any pending memory partition change."
+                        )
+                    else:
+                        out = f"Successfully set memory partition to {args.memory_partition}, use `sudo modprobe -r amdgpu && sudo modprobe amdgpu` to reload driver"
                 except amdsmi_exception.AmdSmiLibraryException as e:
                     out = f"[{e.get_error_info(detailed=False)}] Unable to set memory partition to {args.memory_partition}"
                     if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
@@ -1324,12 +1809,16 @@ class SetValueCommands:
                         raise PermissionError("Command requires elevation") from e
                     elif e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_INVAL:
                         print(f"Valid Memory partition Modes: {memory_dict['caps']}\n")
-                        self.logger.store_output(args.gpu, "memory_partition", out)
+                        self.helpers.store_device_error(
+                            self.logger, args.gpu, "memory_partition", out, exception=e
+                        )
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
                     else:
-                        self.logger.store_output(args.gpu, "memory_partition", out)
+                        self.helpers.store_device_error(
+                            self.logger, args.gpu, "memory_partition", out, exception=e
+                        )
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
@@ -1357,10 +1846,12 @@ class SetValueCommands:
                                 ", "
                             )  # Remove trailing comma and space
                         print(f"Valid SOC P-State Policies: [{policy_string}]\n")
-                    self.logger.store_output(
+                    self.helpers.store_device_error(
+                        self.logger,
                         args.gpu,
                         "socpstate",
                         f"[{e.get_error_info(detailed=False)}] Unable to set soc pstate dpm policy to {args.soc_pstate}",
+                        exception=e,
                     )
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
@@ -1393,10 +1884,12 @@ class SetValueCommands:
                                 ", "
                             )  # Remove trailing comma and space
                         print(f"Valid XGMI PLPD Policies: [{policy_string}]\n")
-                    self.logger.store_output(
+                    self.helpers.store_device_error(
+                        self.logger,
                         args.gpu,
                         "xgmiplpd",
                         f"[{e.get_error_info(detailed=False)}] Unable to set XGMI per-link power down policy to {args.xgmi_plpd}",
+                        exception=e,
                     )
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
@@ -1425,10 +1918,6 @@ class SetValueCommands:
                     "get_clock_freq": f"Unable to retrieve {clk_type} frequency levels",
                     "set_clock": f"Unable to set {clk_type} perf level(s) to {perf_levels_str}",
                 }
-                if clk_type not in smi_clk_type_mapping:
-                    raise ValueError(
-                        f"Invalid clock type {clk_type}. Valid options are: {', '.join(smi_clk_type_mapping.keys())}"
-                    )
 
                 # Set perf level to manual if not already set
                 try:
@@ -1442,7 +1931,9 @@ class SetValueCommands:
                     results_clk_lvl["perf_level"] = (
                         f"[{e.get_error_info(detailed=False)}] Unable to set performance level to MANUAL"
                     )
-                    self.logger.store_output(args.gpu, "clk_level", results_clk_lvl)
+                    self.helpers.store_device_error(
+                        self.logger, args.gpu, "clk_level", results_clk_lvl, exception=e
+                    )
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
@@ -1461,7 +1952,9 @@ class SetValueCommands:
                         results_clk_lvl["get_clock_freq"] = (
                             f"[{e.get_error_info(detailed=False)}] Unable to retrieve {clk_type} frequency levels"
                         )
-                        self.logger.store_output(args.gpu, "clk_level", results_clk_lvl)
+                        self.helpers.store_device_error(
+                            self.logger, args.gpu, "clk_level", results_clk_lvl, exception=e
+                        )
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
@@ -1479,7 +1972,9 @@ class SetValueCommands:
                         results_clk_lvl["get_clock_freq"] = (
                             f"[{e.get_error_info(detailed=False)}] Unable to retrieve {clk_type} frequency levels"
                         )
-                        self.logger.store_output(args.gpu, "clk_level", results_clk_lvl)
+                        self.helpers.store_device_error(
+                            self.logger, args.gpu, "clk_level", results_clk_lvl, exception=e
+                        )
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
@@ -1503,7 +1998,13 @@ class SetValueCommands:
                     results_clk_lvl["set_clock"] = (
                         f"Invalid level(s) {invalid_levels_str} are not within the range of supported levels for {clk_type}"
                     )
-                    self.logger.store_output(args.gpu, "clk_level", results_clk_lvl)
+                    self.helpers.store_device_error(
+                        self.logger,
+                        args.gpu,
+                        "clk_level",
+                        results_clk_lvl,
+                        code=int(AmdSmiExitCode.INVALID_PARAMETER_VALUE),
+                    )
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
@@ -1527,7 +2028,9 @@ class SetValueCommands:
                         results_clk_lvl["set_clock"] = (
                             f"[{e.get_error_info(detailed=False)}] Unable to set {clk_type} perf level(s) to {perf_levels_str}"
                         )
-                        self.logger.store_output(args.gpu, "clk_level", results_clk_lvl)
+                        self.helpers.store_device_error(
+                            self.logger, args.gpu, "clk_level", results_clk_lvl, exception=e
+                        )
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
@@ -1552,7 +2055,9 @@ class SetValueCommands:
                         results_clk_lvl["set_clock"] = (
                             f"[{e.get_error_info(detailed=False)}] Unable to set {clk_type} perf level(s) to {perf_levels_str}"
                         )
-                        self.logger.store_output(args.gpu, "clk_level", results_clk_lvl)
+                        self.helpers.store_device_error(
+                            self.logger, args.gpu, "clk_level", results_clk_lvl, exception=e
+                        )
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
@@ -1569,10 +2074,12 @@ class SetValueCommands:
                 except amdsmi_exception.AmdSmiLibraryException as e:
                     if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
                         raise PermissionError("Command requires elevation") from e
-                    self.logger.store_output(
+                    self.helpers.store_device_error(
+                        self.logger,
                         args.gpu,
                         "ptlstatus",
                         f"[{e.get_error_info(detailed=False)}] Unable to set ptl status to {args.ptl_status}",
+                        exception=e,
                     )
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
@@ -1602,10 +2109,12 @@ class SetValueCommands:
                 except amdsmi_exception.AmdSmiLibraryException as e:
                     if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
                         raise PermissionError("Command requires elevation") from e
-                    self.logger.store_output(
+                    self.helpers.store_device_error(
+                        self.logger,
                         args.gpu,
                         "ptlformat",
                         f"[{e.get_error_info(detailed=False)}] Unable to set PTL format to {requested_str}",
+                        exception=e,
                     )
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
@@ -1656,8 +2165,12 @@ class SetValueCommands:
                     amdsmi_clk_type = amdsmi_interface.AmdSmiClkType.DF
                 else:
                     print("Valid clock types are: sclk, mclk, fclk\n")
-                    self.logger.store_output(
-                        args.gpu, "clk_limit", f"Invalid clock type {args.clk_limit.clk_type}"
+                    self.helpers.store_device_error(
+                        self.logger,
+                        args.gpu,
+                        "clk_limit",
+                        f"Invalid clock type {args.clk_limit.clk_type}",
+                        code=int(AmdSmiExitCode.INVALID_PARAMETER_VALUE),
                     )
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
@@ -1670,7 +2183,13 @@ class SetValueCommands:
                 # stays settable.
                 bound_error = self._check_opposing_bound(clk_tuple, lim_type, clk_type, val)
                 if bound_error is not None:
-                    self.logger.store_output(args.gpu, "clk_limit", bound_error)
+                    self.helpers.store_device_error(
+                        self.logger,
+                        args.gpu,
+                        "clk_limit",
+                        bound_error,
+                        code=int(AmdSmiExitCode.INVALID_PARAMETER_VALUE),
+                    )
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
@@ -1715,8 +2234,12 @@ class SetValueCommands:
                     and clk_type == "mclk"
                 ):
                     logging.debug("Setting mclk min is not supported")
-                    self.logger.store_output(
-                        args.gpu, "clk_limit", "Setting mclk min is not supported"
+                    self.helpers.store_device_error(
+                        self.logger,
+                        args.gpu,
+                        "clk_limit",
+                        f"[{e.get_error_info(detailed=False)}] Unable to change {args.clk_limit.lim_type} of {args.clk_limit.clk_type} to {args.clk_limit.val}MHz",
+                        exception=e,
                     )
                 else:
                     logging.debug(
@@ -1724,10 +2247,12 @@ class SetValueCommands:
                         gpu_id,
                         e.get_error_info(),
                     )
-                    self.logger.store_output(
+                    self.helpers.store_device_error(
+                        self.logger,
                         args.gpu,
                         "clk_limit",
                         f"[{e.get_error_info(detailed=False)}] Unable to change {args.clk_limit.lim_type} of {args.clk_limit.clk_type} to {args.clk_limit.val}MHz",
+                        exception=e,
                     )
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
@@ -1747,14 +2272,20 @@ class SetValueCommands:
                     and clk_type == "mclk"
                 ):
                     logging.debug("Setting mclk min is not supported")
-                    self.logger.store_output(
-                        args.gpu, "clk_limit", "Setting mclk min is not supported"
+                    self.helpers.store_device_error(
+                        self.logger,
+                        args.gpu,
+                        "clk_limit",
+                        f"[{e.get_error_info(detailed=False)}] Unable to change {args.clk_limit.lim_type} of {args.clk_limit.clk_type} to {args.clk_limit.val}MHz",
+                        exception=e,
                     )
                 else:
-                    self.logger.store_output(
+                    self.helpers.store_device_error(
+                        self.logger,
                         args.gpu,
                         "clk_limit",
                         f"[{e.get_error_info(detailed=False)}] Unable to set {args.clk_limit.lim_type} of {args.clk_limit.clk_type} to {args.clk_limit.val}MHz",
+                        exception=e,
                     )
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
@@ -1797,10 +2328,12 @@ class SetValueCommands:
             except amdsmi_exception.AmdSmiLibraryException as e:
                 if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
                     raise PermissionError("Command requires elevation") from e
-                self.logger.store_output(
+                self.helpers.store_device_error(
+                    self.logger,
                     args.gpu,
                     "process_isolation",
                     f"[{e.get_error_info(detailed=False)}] Unable to set process isolation to {status_string}",
+                    exception=e,
                 )
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
@@ -1814,8 +2347,11 @@ class SetValueCommands:
         if args.mem_carveout is not None:
             # Validate single GPU (VRAM is per-GPU)
             if isinstance(args.gpu, list) and len(args.gpu) > 1:
-                raise ValueError(
-                    "VRAM carveout can only be set for a single GPU. Please specify --gpu <id>"
+                raise AmdSmiInvalidParameterException(
+                    "set",
+                    "--mem-carveout",
+                    self.logger.format,
+                    "VRAM carveout can only be set for a single GPU. Please specify --gpu <id>",
                 )
 
             try:
@@ -1825,10 +2361,12 @@ class SetValueCommands:
 
                 # Validate index
                 if args.mem_carveout >= len(options):
-                    self.logger.store_output(
+                    self.helpers.store_device_error(
+                        self.logger,
                         args.gpu,
                         "mem_carveout",
                         f"Invalid index {args.mem_carveout}. Valid range: 0-{len(options) - 1}",
+                        code=int(AmdSmiExitCode.INVALID_PARAMETER_VALUE),
                     )
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
@@ -1869,22 +2407,108 @@ class SetValueCommands:
                     # Surface an actionable message instead of a raw error code.
                     # Avoid naming specific products here so the message does not
                     # age as new ASICs add or drop UMA carveout support.
-                    self.logger.store_output(
+                    self.helpers.store_device_error(
+                        self.logger,
                         args.gpu,
                         "mem_carveout",
                         "Not supported: UMA carveout is only available on APUs whose"
                         ' VBIOS exposes the ATCS "Set UMA Allocation Size" function.',
+                        exception=e,
                     )
                 else:
-                    self.logger.store_output(
+                    self.helpers.store_device_error(
+                        self.logger,
                         args.gpu,
                         "mem_carveout",
                         f"[{e.get_error_info(detailed=False)}] Unable to set VRAM carveout to index {args.mem_carveout}",
+                        exception=e,
                     )
                 self.logger.print_output()
 
             self.logger.clear_multiple_devices_output()
             return
+
+        if getattr(args, "ampp_activate", None):
+            try:
+                amdsmi_interface.amdsmi_activate_ampp_profile(args.gpu, args.ampp_activate)
+                self.logger.store_output(
+                    args.gpu,
+                    "ampp_activate",
+                    f"Successfully activated AMPP profile {args.ampp_activate}",
+                )
+                self.logger.print_output()
+                self.logger.clear_multiple_devices_output()
+                return
+            except amdsmi_exception.AmdSmiLibraryException as e:
+                if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
+                    raise PermissionError("Command requires elevation") from e
+
+                # Get available profiles for error message
+                try:
+                    _, ampp_profiles = amdsmi_interface.amdsmi_get_ampp_profiles(args.gpu)
+                    available_str = ", ".join(p["name"] for p in ampp_profiles)
+                except amdsmi_exception.AmdSmiLibraryException as get_error:
+                    available_str = "Unable to fetch available AMPP profiles"
+                    logging.debug(
+                        f"Failed to fetch available AMPP profiles: {get_error.get_error_info()}"
+                    )
+
+                error_msg = (
+                    f"[{e.get_error_info(detailed=False)}] Unable to activate AMPP profile "
+                    f"{args.ampp_activate}"
+                )
+                self.helpers.store_device_error(
+                    self.logger, args.gpu, "ampp_activate", error_msg, exception=e
+                )
+                print(f"\nValid AMPP Profiles: [{available_str}]\n")
+                self.logger.print_output()
+                self.logger.clear_multiple_devices_output()
+                return
+
+        if getattr(args, "ampp_configure", None):
+            if args.ampp_configure.file_path is not None:
+                self._configure_ampp_from_file(args, args.ampp_configure.file_path, gpu_bdf, gpu_id)
+                return
+
+            profile_name = args.ampp_configure.profile_name
+            fields = args.ampp_configure.fields
+            try:
+                amdsmi_interface.amdsmi_configure_ampp_profile(args.gpu, profile_name, fields)
+                field_str = ", ".join(f"{f['name']}={f['value']}" for f in fields)
+                self.logger.store_output(
+                    args.gpu,
+                    "ampp_configure",
+                    f"Successfully configured AMPP profile {profile_name}"
+                    + (f" ({field_str})" if field_str else " (no fields staged)"),
+                )
+                self.logger.print_output()
+                self.logger.clear_multiple_devices_output()
+                return
+            except amdsmi_exception.AmdSmiLibraryException as e:
+                if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
+                    raise PermissionError("Command requires elevation") from e
+
+                # Get available profiles/fields for error message
+                try:
+                    _, ampp_profiles = amdsmi_interface.amdsmi_get_ampp_profiles(args.gpu)
+                    available_str = ", ".join(p["name"] for p in ampp_profiles if p["is_writable"])
+                except amdsmi_exception.AmdSmiLibraryException as get_error:
+                    available_str = "Unable to fetch available AMPP profiles"
+                    logging.debug(
+                        f"Failed to fetch available AMPP profiles: {get_error.get_error_info()}"
+                    )
+
+                error_msg = (
+                    f"[{e.get_error_info(detailed=False)}] Unable to configure AMPP profile "
+                    f"{profile_name}"
+                )
+                self.helpers.store_device_error(
+                    self.logger, args.gpu, "ampp_configure", error_msg, exception=e
+                )
+                print(f"\nWritable AMPP Profiles: [{available_str}]\n")
+                self.logger.print_output()
+                self.logger.clear_multiple_devices_output()
+                return
 
         if getattr(args, "compute_partition_mem_alloc_mode", None):
             try:
@@ -1898,7 +2522,13 @@ class SetValueCommands:
                     "Invalid accelerator partition memory allocation mode "
                     f"{args.compute_partition_mem_alloc_mode}"
                 )
-                self.logger.store_output(args.gpu, "accelerator_partition_mem_alloc_mode", out)
+                self.helpers.store_device_error(
+                    self.logger,
+                    args.gpu,
+                    "accelerator_partition_mem_alloc_mode",
+                    out,
+                    code=int(AmdSmiExitCode.INVALID_PARAMETER_VALUE),
+                )
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -1911,13 +2541,35 @@ class SetValueCommands:
                     self.logger.clear_multiple_devices_output()
                     raise PermissionError("Command requires elevation") from e
                 else:
-                    self.logger.store_output(args.gpu, "accelerator_partition_mem_alloc_mode", out)
+                    self.helpers.store_device_error(
+                        self.logger,
+                        args.gpu,
+                        "accelerator_partition_mem_alloc_mode",
+                        out,
+                        exception=e,
+                    )
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
             self.logger.store_output(args.gpu, "accelerator_partition_mem_alloc_mode", out)
             self.logger.print_output()
             self.logger.clear_multiple_devices_output()
+            return
+
+        if getattr(args, "power_stabilization_configure", None) is not None:
+            if args.power_stabilization_configure.file_path is not None:
+                self._configure_power_stabilization_from_file(
+                    args, args.power_stabilization_configure.file_path, gpu_bdf, gpu_id
+                )
+                return
+            attempted = " ".join(
+                f"{param_id.name.lower()}={value}"
+                for param_id, value in args.power_stabilization_configure.tokens
+            )
+            note = self._power_stabilization_npm_note(args, attempted)
+            self._apply_power_stabilization_params(
+                args, args.power_stabilization_configure.tokens, prefix_messages=note
+            )
             return
 
     def set_value(
@@ -1965,6 +2617,10 @@ class SetValueCommands:
         core_msr_floor_limit=None,
         mem_carveout=None,
         gtt=None,
+        power_stabilization_configure=None,
+        ampp_activate=None,
+        ampp_configure=None,
+        node_balancing_mode=None,
     ):
         """Issue reset commands to target gpu(s)
 
@@ -1979,6 +2635,9 @@ class SetValueCommands:
             compute_partition (amdsmi_interface.AmdSmiComputePartitionType, optional): Value override for args.compute_partition. Defaults to None.
             memory_partition (amdsmi_interface.AmdSmiMemoryPartitionType, optional): Value override for args.memory_partition. Defaults to None.
             power_cap (int, optional): Value override for args.power_cap. Defaults to None.
+            ampp_activate (str, optional): Value override for args.ampp_activate (profile name to ACTIVATE). Defaults to None.
+            ampp_configure (namedtuple, optional): Value override for args.ampp_configure
+                (profile_name, fields) to CONFIGURE. Defaults to None.
 
             cpu (cpu_handle, optional): device_handle for target device. Defaults to None.
             cpu_pwr_limit (int, optional): Value override for args.cpu_pwr_limit. Defaults to None.
@@ -2009,8 +2668,10 @@ class SetValueCommands:
             xgmi_plpd (int, optional): Value override for args.xgmi_plpd. Defaults to None.
             process_isolation (int, optional): Value override for args.process_isolation. Defaults to None.
         Raises:
-            ValueError: Value error if no gpu value is provided
-            IndexError: Index error if gpu list is empty
+            AmdSmiRequiredCommandException: If no device target or argument is provided
+            AmdSmiInvalidParameterException: If GPU/CPU/CORE arguments are combined, or
+                --gtt or --node-balancing-mode is misused
+            PermissionError: If a set operation requires elevation (AMDSMI_STATUS_NO_PERM)
 
         Return:
             Nothing
@@ -2023,16 +2684,19 @@ class SetValueCommands:
             args.cpu = cpu
         if core:
             args.core = core
+        if node_balancing_mode:
+            args.node_balancing_mode = node_balancing_mode
 
         # Special GTT handling (system-wide, not per-GPU) — handle before device dispatch
         if hasattr(args, "gtt") and args.gtt is not None:
             if hasattr(args, "gpu") and args.gpu is not None:
-                print(
+                msg = (
                     "amd-smi set: error: argument --gtt/-G: not allowed with argument --gpu/-g "
-                    "(--gtt is a system-wide setting, not per-GPU)",
-                    file=sys.stderr,
+                    "(--gtt is a system-wide setting, not per-GPU)"
                 )
-                sys.exit(2)
+                raise AmdSmiInvalidParameterException(
+                    "set", "--gtt", self.helpers.get_output_format(), msg
+                )
             gb_value = args.gtt
             pages = self.helpers.gb_to_pages(gb_value)
             try:
@@ -2051,8 +2715,52 @@ class SetValueCommands:
                 self.logger.output["set_gtt"] = (
                     f"[{e.get_error_info(detailed=False)}] Unable to set GTT to {gb_value:.2f} GB"
                 )
+                # record-then-finalize: GTT is system-wide, so record the library
+                # error (not per-device) so the exit code reflects the failure.
+                self.helpers.error_collector.record_library_error(e.get_error_code())
                 self.logger.print_output()
                 return
+
+        # Special node balancing mode handling (system-wide, not per-GPU) — handle before device dispatch
+        if hasattr(args, "node_balancing_mode") and args.node_balancing_mode is not None:
+            if hasattr(args, "gpu") and args.gpu is not None:
+                msg = (
+                    "amd-smi set: error: argument --node-balancing-mode: not allowed with argument "
+                    "--gpu/-g (--node-balancing-mode is a system-wide setting, not per-GPU)"
+                )
+                raise AmdSmiInvalidParameterException(
+                    "set", "--node-balancing-mode", self.helpers.get_output_format(), msg
+                )
+            result = self.helpers.validate_and_set_node_balancing_mode(
+                self.node_handle, args.node_balancing_mode, self.logger
+            )
+            self.logger.output["set_node_balancing_mode"] = result
+            self.logger.print_output()
+            return
+
+        # Special node power limit handling (node-wide, not per-GPU) — handle before device dispatch
+        if hasattr(args, "node_power_limit") and args.node_power_limit is not None:
+            if hasattr(args, "gpu") and args.gpu is not None:
+                print(
+                    "amd-smi set: error: argument --node-power-limit/-n: not allowed with "
+                    "argument --gpu/-g (--node-power-limit is a node-wide setting, not per-GPU)",
+                    file=sys.stderr,
+                )
+                sys.exit(2)
+            requested_limit = args.node_power_limit
+            if self.node_handle is None:
+                self.logger.output["set_node_power_limit"] = (
+                    "[AMDSMI_STATUS_NOT_SUPPORTED - Feature not supported] "
+                    "Unable to set node power limit: no NPM-capable node found"
+                )
+                self.logger.print_output()
+                return
+            result = self.helpers.validate_and_set_node_power_limit(
+                self.node_handle, requested_limit, self.logger
+            )
+            self.logger.output["set_node_power_limit"] = result
+            self.logger.print_output()
+            return
 
         # Check if a GPU argument has been set
         gpu_args_enabled = False
@@ -2073,6 +2781,9 @@ class SetValueCommands:
             "ptl_format",
             "mem_carveout",
             "compute_partition_mem_alloc_mode",
+            "power_stabilization_configure",
+            "ampp_activate",
+            "ampp_configure",
         ]
         for attr in gpu_attributes:
             if hasattr(args, attr):
@@ -2142,6 +2853,8 @@ class SetValueCommands:
                         args.process_isolation is not None,
                         args.mem_carveout is not None,
                         args.compute_partition_mem_alloc_mode is not None,
+                        args.ampp_activate is not None,
+                        args.ampp_configure is not None,
                     ]
                 )
             except AttributeError:
@@ -2203,14 +2916,23 @@ class SetValueCommands:
                 raise AmdSmiRequiredCommandException(command, self.logger.format)
 
         # Only allow one device's arguments to be set at a time
+        command = " ".join(sys.argv[1:])
         if not any([gpu_args_enabled, cpu_args_enabled, core_args_enabled]):
-            raise ValueError(
-                "No GPU, CPU, or CORE arguments provided, specific arguments are needed"
-            )
+            raise AmdSmiRequiredCommandException(command, self.logger.format)
         elif all([gpu_args_enabled, cpu_args_enabled, core_args_enabled]):
-            raise ValueError("Cannot set GPU, CPU, and CORE arguments at the same time")
+            raise AmdSmiInvalidParameterException(
+                "set",
+                "--gpu/--cpu/--core",
+                self.logger.format,
+                "Cannot set GPU, CPU, and CORE arguments at the same time",
+            )
         elif not (gpu_args_enabled ^ cpu_args_enabled ^ core_args_enabled):
-            raise ValueError("Cannot set GPU, CPU, or CORE arguments at the same time")
+            raise AmdSmiInvalidParameterException(
+                "set",
+                "--gpu/--cpu/--core",
+                self.logger.format,
+                "Cannot set GPU, CPU, or CORE arguments at the same time",
+            )
 
         if self.helpers.is_amdgpu_initialized() and gpu_args_enabled:
             if args.gpu == None:
@@ -2229,7 +2951,8 @@ class SetValueCommands:
             # Print out all CPU and all GPU static info only if no device was specified.
             # If a GPU or CPU argument is provided only print out the specified device.
             if args.cpu == None and args.gpu == None and args.core == None:
-                raise ValueError("No GPU, CPU, or CORE provided, specific target(s) are needed")
+                command = " ".join(sys.argv[1:])
+                raise AmdSmiRequiredCommandException(command, self.logger.format)
 
             if args.cpu:
                 self.set_cpu(
@@ -2289,10 +3012,14 @@ class SetValueCommands:
                     ptl_status,
                     ptl_format,
                     mem_carveout,
+                    power_stabilization_configure=power_stabilization_configure,
+                    ampp_activate=ampp_activate,
+                    ampp_configure=ampp_configure,
                 )
         elif self.helpers.is_amd_hsmp_initialized():  # Only CPU is initialized
             if args.cpu == None and args.core == None:
-                raise ValueError("No CPU or CORE provided, specific target(s) are needed")
+                command = " ".join(sys.argv[1:])
+                raise AmdSmiRequiredCommandException(command, self.logger.format)
             if args.cpu:
                 self.set_cpu(
                     args,
@@ -2352,4 +3079,7 @@ class SetValueCommands:
                 ptl_status,
                 ptl_format,
                 mem_carveout,
+                power_stabilization_configure=power_stabilization_configure,
+                ampp_activate=ampp_activate,
+                ampp_configure=ampp_configure,
             )

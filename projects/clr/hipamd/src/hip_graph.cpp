@@ -36,15 +36,17 @@ inline hipError_t ihipGraphUpload(hipGraphExec_t graphExec, hipStream_t stream) 
 }
 
 template <typename F>
-inline hipError_t ihipGraphExecNodeUpdate(GraphExecBase* graphExec, GraphNode* node,
+inline hipError_t ihipGraphExecNodeUpdate(GraphExecBase* graphExec,
+                                          const GraphExecBase::ResolvedExecNode& resolved,
                                           const F& setParams) {
   std::unique_lock<std::shared_mutex> updateLock(graphExec->execUpdateLock_);
   hipError_t status = setParams();
   if (status != hipSuccess) {
     return status;
   }
-  status = graphExec->UpdateAQLPacket(node);
-  node->SetNeedsRecapture(status != hipSuccess);
+  // Packet state lives in the object that owns the node, not necessarily in graphExec.
+  status = resolved.owner->UpdateAQLPacket(resolved.node);
+  resolved.node->SetNeedsRecapture(status != hipSuccess);
   return status;
 }
 
@@ -107,16 +109,12 @@ inline hipError_t ihipGraphAddNode(hip::GraphNode* graphNode, hip::Graph* graph,
   return hipSuccess;
 }
 
-hipError_t ihipGraphAddKernelNode(hip::GraphNode** pGraphNode, hip::Graph* graph,
-                                  hip::GraphNode* const* pDependencies, size_t numDependencies,
-                                  const hipKernelNodeParams* pNodeParams,
-                                  const ihipExtKernelEvents* pNodeEvents = nullptr,
-                                  bool capture = true, int coopKernel = 0, int devId = -1,
-                                  int globalWorkSizeX_remainder = 0,
-                                  int globalWorkSizeY_remainder = 0,
-                                  int globalWorkSizeZ_remainder = 0,
-                                  dim3 clusterDim = {1, 1, 1},
-                                  uint32_t launchFlags = 0) {
+hipError_t ihipGraphAddKernelNode(
+    hip::GraphNode** pGraphNode, hip::Graph* graph, hip::GraphNode* const* pDependencies,
+    size_t numDependencies, const hipKernelNodeParams* pNodeParams,
+    const ihipExtKernelEvents* pNodeEvents = nullptr, bool capture = true, int coopKernel = 0,
+    int devId = -1, int globalWorkSizeX_remainder = 0, int globalWorkSizeY_remainder = 0,
+    int globalWorkSizeZ_remainder = 0, dim3 clusterDim = {0, 0, 0}, uint32_t launchFlags = 0) {
   if (!hip::Graph::isGraphValid(graph)) {
     return hipErrorInvalidValue;
   }
@@ -128,6 +126,13 @@ hipError_t ihipGraphAddKernelNode(hip::GraphNode** pGraphNode, hip::Graph* graph
   }
 
   const amd::Device* device = g_devices[deviceId]->devices()[0];
+  const bool clusterDimsSpecified =
+      clusterDim.x != 0 || clusterDim.y != 0 || clusterDim.z != 0;
+  if (hipError_t status =
+          ihipResolveGraphClusterDimensions(func, deviceId, pNodeParams->gridDim, &clusterDim);
+      status != hipSuccess) {
+    return status;
+  }
   amd::HIPLaunchParams launch_params(pNodeParams->gridDim.x, pNodeParams->gridDim.y,
                                      pNodeParams->gridDim.z, pNodeParams->blockDim.x,
                                      pNodeParams->blockDim.y, pNodeParams->blockDim.z,
@@ -158,7 +163,7 @@ hipError_t ihipGraphAddKernelNode(hip::GraphNode** pGraphNode, hip::Graph* graph
   auto* kernelNode =
       new hip::GraphKernelNode(pNodeParams, pNodeEvents, coopKernel, globalWorkSizeX_remainder,
                                globalWorkSizeY_remainder, globalWorkSizeZ_remainder, clusterDim,
-                               launchFlags);
+                               clusterDimsSpecified, launchFlags);
   status = kernelNode->GetParamCopyStatus();
   if (status != hipSuccess) {
     delete kernelNode;
@@ -179,6 +184,11 @@ hipError_t ihipGraphAddMemcpyNode(hip::GraphNode** pGraphNode, hip::Graph* graph
     return hipErrorInvalidValue;
   }
   hipError_t status = ihipMemcpy3D_validate(pCopyParams);
+  if (status != hipSuccess) {
+    return status;
+  }
+  const HIP_MEMCPY3D desc = hip::getDrvMemcpy3DDesc(*pCopyParams);
+  status = ihipDrvMemcpy3D_validate(&desc);
   if (status != hipSuccess) {
     return status;
   }
@@ -277,14 +287,21 @@ hipError_t ihipGraphAddMemsetNode(hip::GraphNode** pGraphNode, hip::Graph* graph
   return status;
 }
 
-hipError_t capturehipLaunchKernel(hipStream_t& stream, const void*& hostFunction, dim3& gridDim,
-                                  dim3& blockDim, void**& args, size_t& sharedMemBytes) {
+hipError_t capturehipLaunchKernelCommon(hipStream_t& stream, const void*& hostFunction,
+                                        dim3& gridDim, dim3& blockDim, void**& args,
+                                        size_t& sharedMemBytes, dim3& clusterDim,
+                                        bool& clusterDimsSpecified) {
   ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_API,
-          "[hipGraph] Current capture node LaunchKernel on stream : %p", stream);
+          "[hipGraph] Current capture node LaunchKernel on stream : %p (cluster %u,%u,%u%s)",
+          stream, clusterDim.x, clusterDim.y, clusterDim.z,
+          clusterDimsSpecified ? "" : ", not specified");
 
   if (!hip::isValid(stream)) {
     return hipErrorContextIsDestroyed;
   }
+  // {0,0,0} tells the kernel node that no cluster dimensions were given, so it resolves the
+  // kernel's own requirement (__cluster_dims__ or a runtime cluster attribute) instead.
+  const dim3 nodeClusterDim = clusterDimsSpecified ? clusterDim : dim3(0, 0, 0);
   hip::Stream* s = reinterpret_cast<hip::Stream*>(stream);
   hipKernelNodeParams nodeParams;
   nodeParams.func = const_cast<void*>(hostFunction);
@@ -295,9 +312,10 @@ hipError_t capturehipLaunchKernel(hipStream_t& stream, const void*& hostFunction
   nodeParams.sharedMemBytes = sharedMemBytes;
 
   hip::GraphNode* pGraphNode;
-  hipError_t status = ihipGraphAddKernelNode(
-      &pGraphNode, s->GetCaptureGraph(), s->GetLastCapturedNodes().data(),
-      s->GetLastCapturedNodes().size(), &nodeParams, nullptr, true, 0, s->DeviceId());
+  hipError_t status =
+      ihipGraphAddKernelNode(&pGraphNode, s->GetCaptureGraph(), s->GetLastCapturedNodes().data(),
+                             s->GetLastCapturedNodes().size(), &nodeParams, nullptr, true, 0,
+                             s->DeviceId(), 0, 0, 0, nodeClusterDim);
   if (status != hipSuccess) {
     return status;
   }
@@ -347,11 +365,11 @@ hipError_t ihipExtLaunchKernel(hipStream_t stream, hipFunction_t f, uint32_t glo
   nodeParams.kernelParams = kernelParams;
   nodeParams.sharedMemBytes = sharedMemBytes;
 
-  status = ihipGraphAddKernelNode(
-      &pGraphNode, s->GetCaptureGraph(), s->GetLastCapturedNodes().data(),
-      s->GetLastCapturedNodes().size(), &nodeParams, &nodeEvents, true, 0, s->DeviceId(),
-      globalWorkSizeX_remainder, globalWorkSizeY_remainder, globalWorkSizeZ_remainder,
-      {1, 1, 1}, flags);
+  status =
+      ihipGraphAddKernelNode(&pGraphNode, s->GetCaptureGraph(), s->GetLastCapturedNodes().data(),
+                             s->GetLastCapturedNodes().size(), &nodeParams, &nodeEvents, true, 0,
+                             s->DeviceId(), globalWorkSizeX_remainder, globalWorkSizeY_remainder,
+                             globalWorkSizeZ_remainder, {0, 0, 0}, flags);
 
   if (status != hipSuccess) {
     return status;
@@ -434,7 +452,7 @@ hipError_t capturehipDrvLaunchKernelEx(hipStream_t& stream, const HIP_LAUNCH_CON
   }
 
   hip::Stream* s = reinterpret_cast<hip::Stream*>(stream);
-  dim3 clusterDim = {1, 1, 1};
+  dim3 clusterDim = {0, 0, 0};
   int coopKernel = 0;
 
   for (size_t attr_idx = 0; attr_idx < config->numAttrs; ++attr_idx) {
@@ -457,7 +475,7 @@ hipError_t capturehipDrvLaunchKernelEx(hipStream_t& stream, const HIP_LAUNCH_CON
         if (attr.value.dynDataPrefetch == nullptr) {
           return hipErrorInvalidValue;
         }
-        s->SetCaptureStatus(hipStreamCaptureStatusInvalidated);
+        s->InvalidateCapture();
         return hipErrorStreamCaptureUnsupported;
       default:
         LogPrintfError("Attribute %u not supported", attr.id);
@@ -1178,7 +1196,7 @@ hipError_t capturehipFreeAsync(hipStream_t stream, void* dev_ptr) {
   }
   // Execute the node without VM support, so runtime can release memory into cache
   if (!HIP_MEM_POOL_USE_VM) {
-    mem_free_node->Execute(s);
+    (void)mem_free_node->Execute(s);
   }
   s->SetLastCapturedNode(mem_free_node);
   return hipSuccess;
@@ -1240,18 +1258,16 @@ hipError_t hipStreamBeginCapture_common(hipStream_t stream, hipStreamCaptureMode
     return hipErrorInvalidValue;
   }
   hip::Stream* s = reinterpret_cast<hip::Stream*>(stream);
-  // It can be initiated if the stream is not already in capture mode
-  if (s->GetCaptureStatus() == hipStreamCaptureStatusActive) {
+  // A capture can only be started on a stream that is not already part of one. An
+  // invalidated capture still has to be ended on its origin before any of its streams can be
+  // reused, so an invalidated stream is not eligible either.
+  if (s->GetCaptureStatus() != hipStreamCaptureStatusNone) {
     return hipErrorIllegalState;
   }
-  if (graph == nullptr) {
-    s->SetCaptureGraph(new hip::Graph(s->GetDevice()));
-  } else {
-    s->SetCaptureGraph(reinterpret_cast<hip::Graph*>(graph));
-  }
-  s->SetCaptureID();
-  s->SetCaptureMode(mode);
-  s->SetOriginStream();
+  std::unique_ptr<hip::Graph> captureGraph(
+      (graph == nullptr) ? new hip::Graph(s->GetDevice()) : reinterpret_cast<hip::Graph*>(graph));
+  s->StartCapture(std::move(captureGraph), mode);
+
   if (mode != hipStreamCaptureModeRelaxed) {
     hip::tls.capture_streams_.push_back(s);
   }
@@ -1349,20 +1365,17 @@ hipError_t hipStreamEndCapture_common(hipStream_t stream, hip::Graph** pGraph) {
   }
   // If capture was invalidated, due to a violation of the rules of stream capture
   if (s->GetCaptureStatus() == hipStreamCaptureStatusInvalidated) {
-    *pGraph = nullptr;
-    // When capture is invalidated, graph should be deleted, otherwise it leaks
-    s->ReleaseCaptureGraph();
-    // Reset capture state to None so the stream is usable after a failed capture
-    (void)s->EndCapture();
+    // Reset capture state to None so the stream is usable after a failed capture. An
+    // invalidated capture yields no graph.
+    *pGraph = s->EndCapture();
     return hipErrorStreamCaptureInvalidated;
   }
 
   // Add temporary node to check if all parallel streams have joined
   hip::GraphNode* pGraphNode;
   pGraphNode = reinterpret_cast<hip::GraphNode*>(new hip::GraphEmptyNode());
-  hipError_t status =
-      ihipGraphAddNode(pGraphNode, s->GetCaptureGraph(), s->GetLastCapturedNodes().data(),
-                       s->GetLastCapturedNodes().size());
+  (void)ihipGraphAddNode(pGraphNode, s->GetCaptureGraph(), s->GetLastCapturedNodes().data(),
+                         s->GetLastCapturedNodes().size());
   if (s->GetCaptureGraph()->GetLeafNodeCount() > 1) {
     std::vector<hip::GraphNode*> leafNodes = s->GetCaptureGraph()->GetLeafNodes();
     // Manually added nodes doesnt result in hipErrorStreamCaptureUnjoined. Remove them from leaf
@@ -1389,8 +1402,11 @@ hipError_t hipStreamEndCapture_common(hipStream_t stream, hip::Graph** pGraph) {
     s->GetCaptureGraph()->RemoveNode(pGraphNode);
     s->GetCaptureGraph()->RemoveManualNodesDuringCapture();
     if (leafNodes.size() > 1 && foundInRemovedDep == false) {
-      // Release created graph as it can't be retrieved anymore
-      s->ReleaseCaptureGraph();
+      // The unjoined work leaves a graph that can no longer be retrieved. Marking the capture
+      // invalidated has EndCapture discard it and return every stream in it to the
+      // non-capturing state.
+      s->SetCaptureStatus(hipStreamCaptureStatusInvalidated);
+      (void)s->EndCapture();
       return hipErrorStreamCaptureUnjoined;
     }
   } else {
@@ -1398,14 +1414,15 @@ hipError_t hipStreamEndCapture_common(hipStream_t stream, hip::Graph** pGraph) {
     s->GetCaptureGraph()->RemoveNode(pGraphNode);
   }
 
-  *pGraph = s->GetCaptureGraph();
-  // end capture on all streams/events part of graph capture
-  return s->EndCapture();
+  // end capture on all streams/events part of graph capture, which yields the graph the caller
+  // now owns
+  *pGraph = s->EndCapture();
+  return hipSuccess;
 }
 
 hipError_t hipStreamEndCapture(hipStream_t stream, hipGraph_t* pGraph) {
   HIP_INIT_API(hipStreamEndCapture, stream, pGraph);
-  hip::Graph* graph;
+  hip::Graph* graph = nullptr;
   hipError_t status = hipStreamEndCapture_common(stream, &graph);
   if (pGraph != nullptr) {
     *pGraph = reinterpret_cast<hipGraph_t>(graph);
@@ -1416,7 +1433,7 @@ hipError_t hipStreamEndCapture(hipStream_t stream, hipGraph_t* pGraph) {
 hipError_t hipStreamEndCapture_spt(hipStream_t stream, hipGraph_t* pGraph) {
   HIP_INIT_API(hipStreamEndCapture, stream, pGraph);
   PER_THREAD_DEFAULT_STREAM(stream);
-  hip::Graph* graph;
+  hip::Graph* graph = nullptr;
   hipError_t status = hipStreamEndCapture_common(stream, &graph);
   if (pGraph != nullptr) {
     *pGraph = reinterpret_cast<hipGraph_t>(graph);
@@ -1439,9 +1456,8 @@ hipError_t hipGraphDestroy(hipGraph_t graph) {
     HIP_RETURN(hipErrorInvalidValue);
   }
   hip::Graph* g = reinterpret_cast<hip::Graph*>(graph);
-  // if graph is not valid its destroyed already
   if (!hip::Graph::isGraphValid(g)) {
-    HIP_RETURN(hipErrorIllegalState);
+    HIP_RETURN(hipErrorInvalidValue);
   }
   delete g;
   HIP_RETURN(hipSuccess);
@@ -1547,17 +1563,17 @@ hipError_t hipGraphExecMemcpyNodeSetParams1D(hipGraphExec_t hGraphExec, hipGraph
       !hip::IsMemcpy1DFamily(n->GetMemcpyNodeKind())) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  hip::GraphNode* clonedNode = reinterpret_cast<hip::GraphNode*>(
-      reinterpret_cast<hip::GraphExecBase*>(hGraphExec)->GetClonedNode(n));
-  if (clonedNode == nullptr) {
+  auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
+  auto resolved = graphExec->ResolveClonedNode(n);
+  if (!resolved) {
     HIP_RETURN(hipErrorInvalidValue);
   }
+  hip::GraphNode* clonedNode = resolved.node;
   hipMemcpyKind oldkind = reinterpret_cast<hip::GraphMemcpyNode1D*>(clonedNode)->GetMemcpyKind();
   if (oldkind != kind) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
-  hipError_t status = ihipGraphExecNodeUpdate(graphExec, clonedNode, [&]() {
+  hipError_t status = ihipGraphExecNodeUpdate(graphExec, resolved, [&]() {
     return reinterpret_cast<hip::GraphMemcpyNode1D*>(clonedNode)->SetParams(dst, src, count, kind);
   });
   HIP_RETURN(status);
@@ -1673,6 +1689,8 @@ hipError_t ihipGraphInstantiate(hip::GraphExecBase** pGraphExec, hip::Graph* gra
   // DEBUG_HIP_GRAPH_CLASSIC_PATH=1 forces this path on Linux for testing without
   // enabling the full PAL backend.
   if (GPU_ENABLE_PAL != 0 || DEBUG_HIP_GRAPH_CLASSIC_PATH) {
+    // hipGraphInstantiateFlagUseNodePriority is a scheduling hint; CUDA never
+    // fails instantiation for it, so accept and ignore it here too.
     auto* classicExec = new hip::GraphExecClassic(flags);
     graph->clone(classicExec, true);
     hipError_t initStatus = validateClonedKernelNodes(static_cast<const hip::Graph*>(classicExec));
@@ -1727,6 +1745,13 @@ hipError_t hipGraphInstantiate(hipGraphExec_t* pGraphExec, hipGraph_t graph,
   HIP_RETURN(status, ReturnPtrValue(pGraphExec));
 }
 
+// Accepted flag bitmasks per entry point; intentionally narrower than all declared flags.
+static constexpr unsigned long long kValidInstantiateFlags =
+    hipGraphInstantiateFlagAutoFreeOnLaunch | hipGraphInstantiateFlagUseNodePriority;
+static constexpr unsigned long long kValidInstantiateParamsFlags =
+    hipGraphInstantiateFlagAutoFreeOnLaunch | hipGraphInstantiateFlagUpload |
+    hipGraphInstantiateFlagDeviceLaunch | hipGraphInstantiateFlagUseNodePriority;
+
 hipError_t hipGraphInstantiateWithFlags(hipGraphExec_t* pGraphExec, hipGraph_t graph,
                                         unsigned long long flags = 0) {
   HIP_INIT_API(hipGraphInstantiateWithFlags, pGraphExec, graph, flags);
@@ -1734,9 +1759,7 @@ hipError_t hipGraphInstantiateWithFlags(hipGraphExec_t* pGraphExec, hipGraph_t g
     HIP_RETURN(hipErrorInvalidValue);
   }
 
-  // invalid flag check
-  if (flags != 0 && flags != hipGraphInstantiateFlagAutoFreeOnLaunch &&
-      flags != hipGraphInstantiateFlagUseNodePriority) {
+  if ((flags & ~kValidInstantiateFlags) != 0) {
     HIP_RETURN(hipErrorInvalidValue);
   }
 
@@ -1755,9 +1778,7 @@ hipError_t hipGraphInstantiateWithParams(hipGraphExec_t* pGraphExec, hipGraph_t 
 
   unsigned long long flags = instantiateParams->flags;
 
-  if (flags != 0 && flags != hipGraphInstantiateFlagAutoFreeOnLaunch &&
-      flags != hipGraphInstantiateFlagUpload && flags != hipGraphInstantiateFlagDeviceLaunch &&
-      flags != hipGraphInstantiateFlagUseNodePriority) {
+  if ((flags & ~kValidInstantiateParamsFlags) != 0) {
     instantiateParams->result_out = hipGraphInstantiateError;
     HIP_RETURN(hipErrorInvalidValue);
   }
@@ -1773,7 +1794,7 @@ hipError_t hipGraphInstantiateWithParams(hipGraphExec_t* pGraphExec, hipGraph_t 
   instantiateParams->result_out = hipGraphInstantiateSuccess;
   instantiateParams->errNode_out = nullptr;
 
-  if (flags == hipGraphInstantiateFlagUpload) {
+  if ((flags & hipGraphInstantiateFlagUpload) != 0) {
     hipError_t status = ihipGraphUpload(*pGraphExec, instantiateParams->uploadStream);
     HIP_RETURN(status);
   }
@@ -1841,14 +1862,14 @@ hipError_t hipGraphGetNodes(hipGraph_t graph, hipGraphNode_t* nodes, size_t* num
     *numNodes = graphNodes.size();
     HIP_RETURN(hipSuccess);
   } else if (*numNodes <= graphNodes.size()) {
-    for (int i = 0; i < *numNodes; i++) {
+    for (size_t i = 0; i < *numNodes; i++) {
       nodes[i] = reinterpret_cast<hipGraphNode_t>(graphNodes[i]);
     }
   } else {
-    for (int i = 0; i < graphNodes.size(); i++) {
+    for (size_t i = 0; i < graphNodes.size(); i++) {
       nodes[i] = reinterpret_cast<hipGraphNode_t>(graphNodes[i]);
     }
-    for (int i = graphNodes.size(); i < *numNodes; i++) {
+    for (size_t i = graphNodes.size(); i < *numNodes; i++) {
       nodes[i] = nullptr;
     }
     *numNodes = graphNodes.size();
@@ -1868,14 +1889,14 @@ hipError_t hipGraphGetRootNodes(hipGraph_t graph, hipGraphNode_t* pRootNodes,
     *pNumRootNodes = nodes.size();
     HIP_RETURN(hipSuccess);
   } else if (*pNumRootNodes <= nodes.size()) {
-    for (int i = 0; i < *pNumRootNodes; i++) {
+    for (size_t i = 0; i < *pNumRootNodes; i++) {
       pRootNodes[i] = reinterpret_cast<hipGraphNode_t>(nodes[i]);
     }
   } else {
-    for (int i = 0; i < nodes.size(); i++) {
+    for (size_t i = 0; i < nodes.size(); i++) {
       pRootNodes[i] = reinterpret_cast<hipGraphNode_t>(nodes[i]);
     }
-    for (int i = nodes.size(); i < *pNumRootNodes; i++) {
+    for (size_t i = nodes.size(); i < *pNumRootNodes; i++) {
       pRootNodes[i] = nullptr;
     }
     *pNumRootNodes = nodes.size();
@@ -2003,18 +2024,19 @@ hipError_t hipGraphExecMemcpyNodeSetParams(hipGraphExec_t hGraphExec, hipGraphNo
       ((pNodeParams->dstArray == 0) && (pNodeParams->dstPtr.ptr == nullptr))) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  hip::GraphNode* clonedNode = reinterpret_cast<hip::GraphExecBase*>(hGraphExec)->GetClonedNode(n);
-  if (clonedNode == nullptr) {
+  auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
+  auto resolved = graphExec->ResolveClonedNode(n);
+  if (!resolved) {
     HIP_RETURN(hipErrorInvalidValue);
   }
 
+  hip::GraphNode* clonedNode = resolved.node;
   hipMemcpyKind oldkind = reinterpret_cast<hip::GraphMemcpyNode*>(clonedNode)->GetMemcpyKind();
   hipMemcpyKind newkind = pNodeParams->kind;
   if (oldkind != newkind) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
-  hipError_t status = ihipGraphExecNodeUpdate(graphExec, clonedNode, [&]() {
+  hipError_t status = ihipGraphExecNodeUpdate(graphExec, resolved, [&]() {
     if (linearOn1D) {
       return reinterpret_cast<hip::GraphMemcpyNode1D*>(clonedNode)
           ->SetParams(linearDst, linearSrc, linearCount, pNodeParams->kind);
@@ -2026,8 +2048,9 @@ hipError_t hipGraphExecMemcpyNodeSetParams(hipGraphExec_t hGraphExec, hipGraphNo
 
 hipError_t hipGraphMemsetNodeGetParams(hipGraphNode_t node, hipMemsetParams* pNodeParams) {
   HIP_INIT_API(hipGraphMemsetNodeGetParams, node, pNodeParams);
-  if (!hip::GraphNode::isNodeValid(reinterpret_cast<hip::GraphNode*>(node)) ||
-      pNodeParams == nullptr) {
+  hip::GraphNode* n = reinterpret_cast<hip::GraphNode*>(node);
+  if (!hip::GraphNode::isNodeValid(n) || pNodeParams == nullptr ||
+      n->GetType() != hipGraphNodeTypeMemset) {
     HIP_RETURN(hipErrorInvalidValue);
   }
   reinterpret_cast<hip::GraphMemsetNode*>(node)->GetParams(pNodeParams);
@@ -2036,8 +2059,9 @@ hipError_t hipGraphMemsetNodeGetParams(hipGraphNode_t node, hipMemsetParams* pNo
 
 hipError_t hipGraphMemsetNodeSetParams(hipGraphNode_t node, const hipMemsetParams* pNodeParams) {
   HIP_INIT_API(hipGraphMemsetNodeSetParams, node, pNodeParams);
-  if (!hip::GraphNode::isNodeValid(reinterpret_cast<hip::GraphNode*>(node)) ||
-      pNodeParams == nullptr) {
+  hip::GraphNode* n = reinterpret_cast<hip::GraphNode*>(node);
+  if (!hip::GraphNode::isNodeValid(n) || pNodeParams == nullptr ||
+      n->GetType() != hipGraphNodeTypeMemset) {
     HIP_RETURN(hipErrorInvalidValue);
   }
   if (pNodeParams->height > 1 &&
@@ -2059,12 +2083,13 @@ hipError_t hipGraphExecMemsetNodeSetParams(hipGraphExec_t hGraphExec, hipGraphNo
   if (ihipGraphMemsetParams_validate(pNodeParams) != hipSuccess) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  hip::GraphNode* clonedNode = reinterpret_cast<hip::GraphExecBase*>(hGraphExec)->GetClonedNode(n);
-  if (clonedNode == nullptr) {
+  auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
+  auto resolved = graphExec->ResolveClonedNode(n);
+  if (!resolved) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
-  hipError_t status = ihipGraphExecNodeUpdate(graphExec, clonedNode, [&]() {
+  hip::GraphNode* clonedNode = resolved.node;
+  hipError_t status = ihipGraphExecNodeUpdate(graphExec, resolved, [&]() {
     return reinterpret_cast<hip::GraphMemsetNode*>(clonedNode)->SetParams(pNodeParams, true);
   });
   HIP_RETURN(status);
@@ -2115,12 +2140,13 @@ hipError_t hipGraphExecKernelNodeSetParams(hipGraphExec_t hGraphExec, hipGraphNo
       pNodeParams->func == nullptr || n->GetType() != hipGraphNodeTypeKernel) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  hip::GraphNode* clonedNode = reinterpret_cast<hip::GraphExecBase*>(hGraphExec)->GetClonedNode(n);
-  if (clonedNode == nullptr) {
+  auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
+  auto resolved = graphExec->ResolveClonedNode(n);
+  if (!resolved) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
-  hipError_t status = ihipGraphExecNodeUpdate(graphExec, clonedNode, [&]() {
+  hip::GraphNode* clonedNode = resolved.node;
+  hipError_t status = ihipGraphExecNodeUpdate(graphExec, resolved, [&]() {
     return reinterpret_cast<hip::GraphKernelNode*>(clonedNode)->SetParams(pNodeParams);
   });
   HIP_RETURN(status);
@@ -2188,13 +2214,13 @@ hipError_t hipGraphExecChildGraphNodeSetParams(hipGraphExec_t hGraphExec, hipGra
     HIP_RETURN(status);
   }
 
-  hip::GraphNode* clonedNode = reinterpret_cast<hip::GraphExecBase*>(hGraphExec)->GetClonedNode(n);
-  if (clonedNode == nullptr) {
+  auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
+  auto resolved = graphExec->ResolveClonedNode(n);
+  if (!resolved) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  hip::ChildGraphNode* childNode = reinterpret_cast<hip::ChildGraphNode*>(clonedNode);
-  auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
-  status = ihipGraphExecNodeUpdate(graphExec, childNode,
+  hip::ChildGraphNode* childNode = reinterpret_cast<hip::ChildGraphNode*>(resolved.node);
+  status = ihipGraphExecNodeUpdate(graphExec, resolved,
                                    [&]() { return childNode->SetParams(cg); });
   HIP_RETURN(status);
 }
@@ -2306,6 +2332,9 @@ hipError_t ihipStreamUpdateCaptureDependencies(hipStream_t stream, hipGraphNode_
   if (s->GetCaptureStatus() == hipStreamCaptureStatusNone) {
     HIP_RETURN(hipErrorIllegalState);
   }
+  if (s->GetCaptureStatus() == hipStreamCaptureStatusInvalidated) {
+    HIP_RETURN(hipErrorStreamCaptureInvalidated);
+  }
   if ((s->GetCaptureGraph()->GetNodeCount() < numDependencies) ||
       (numDependencies > 0 && deps == nullptr) ||
       (flags != 0 && flags != hipStreamAddCaptureDependencies &&
@@ -2314,20 +2343,21 @@ hipError_t ihipStreamUpdateCaptureDependencies(hipStream_t stream, hipGraphNode_
   }
   std::vector<hip::GraphNode*> depNodes;
   const std::vector<hip::GraphNode*>& graphNodes = s->GetCaptureGraph()->GetNodes();
-  for (int i = 0; i < numDependencies; i++) {
+  for (size_t i = 0; i < numDependencies; i++) {
     if ((deps[i] == nullptr) ||
         std::find(std::begin(graphNodes), std::end(graphNodes), deps[i]) == std::end(graphNodes)) {
       HIP_RETURN(hipErrorInvalidValue);
     }
     depNodes.push_back(deps[i]);
   }
+  hipError_t status = hipSuccess;
   if (flags == hipStreamAddCaptureDependencies) {
-    s->AddCrossCapturedNode(depNodes);
+    status = s->AddCrossCapturedNode(depNodes);
   } else if (flags == hipStreamSetCaptureDependencies) {
     bool replace = true;
-    s->AddCrossCapturedNode(depNodes, replace);
+    status = s->AddCrossCapturedNode(depNodes, replace);
   }
-  HIP_RETURN(hipSuccess);
+  HIP_RETURN(status);
 }
 
 hipError_t hipStreamUpdateCaptureDependencies(hipStream_t stream, hipGraphNode_t* dependencies,
@@ -2368,18 +2398,18 @@ hipError_t hipGraphGetEdges(hipGraph_t graph, hipGraphNode_t* from, hipGraphNode
     *numEdges = edges.size();
     HIP_RETURN(hipSuccess);
   } else if (*numEdges <= edges.size()) {
-    for (int i = 0; i < *numEdges; i++) {
+    for (size_t i = 0; i < *numEdges; i++) {
       from[i] = reinterpret_cast<hipGraphNode_t>(edges[i].first);
       to[i] = reinterpret_cast<hipGraphNode_t>(edges[i].second);
     }
   } else {
-    for (int i = 0; i < edges.size(); i++) {
+    for (size_t i = 0; i < edges.size(); i++) {
       from[i] = reinterpret_cast<hipGraphNode_t>(edges[i].first);
       to[i] = reinterpret_cast<hipGraphNode_t>(edges[i].second);
     }
     // If numEdges > actual number of edges, the remaining entries in from and to will be set to
     // NULL
-    for (int i = edges.size(); i < *numEdges; i++) {
+    for (size_t i = edges.size(); i < *numEdges; i++) {
       from[i] = nullptr;
       to[i] = nullptr;
     }
@@ -2401,16 +2431,16 @@ hipError_t hipGraphNodeGetDependencies(hipGraphNode_t node, hipGraphNode_t* pDep
     *pNumDependencies = dependencies.size();
     HIP_RETURN(hipSuccess);
   } else if (*pNumDependencies <= dependencies.size()) {
-    for (int i = 0; i < *pNumDependencies; i++) {
+    for (size_t i = 0; i < *pNumDependencies; i++) {
       pDependencies[i] = reinterpret_cast<hipGraphNode_t>(dependencies[i]);
     }
   } else {
-    for (int i = 0; i < dependencies.size(); i++) {
+    for (size_t i = 0; i < dependencies.size(); i++) {
       pDependencies[i] = reinterpret_cast<hipGraphNode_t>(dependencies[i]);
     }
     // pNumDependencies > actual number of dependencies, the remaining entries in pDependencies
     // will be set to NULL
-    for (int i = dependencies.size(); i < *pNumDependencies; i++) {
+    for (size_t i = dependencies.size(); i < *pNumDependencies; i++) {
       pDependencies[i] = nullptr;
     }
     *pNumDependencies = dependencies.size();
@@ -2430,16 +2460,16 @@ hipError_t hipGraphNodeGetDependentNodes(hipGraphNode_t node, hipGraphNode_t* pD
     *pNumDependentNodes = dependents.size();
     HIP_RETURN(hipSuccess);
   } else if (*pNumDependentNodes <= dependents.size()) {
-    for (int i = 0; i < *pNumDependentNodes; i++) {
+    for (size_t i = 0; i < *pNumDependentNodes; i++) {
       pDependentNodes[i] = reinterpret_cast<hipGraphNode_t>(dependents[i]);
     }
   } else {
-    for (int i = 0; i < dependents.size(); i++) {
+    for (size_t i = 0; i < dependents.size(); i++) {
       pDependentNodes[i] = reinterpret_cast<hipGraphNode_t>(dependents[i]);
     }
     // pNumDependentNodes > actual number of dependents, the remaining entries in pDependentNodes
     // will be set to NULL
-    for (int i = dependents.size(); i < *pNumDependentNodes; i++) {
+    for (size_t i = dependents.size(); i < *pNumDependentNodes; i++) {
       pDependentNodes[i] = nullptr;
     }
     *pNumDependentNodes = dependents.size();
@@ -2455,6 +2485,49 @@ hipError_t hipGraphNodeGetType(hipGraphNode_t node, hipGraphNodeType* pType) {
     HIP_RETURN(hipErrorInvalidValue);
   }
   *pType = n->GetType();
+  HIP_RETURN(hipSuccess);
+}
+
+hipError_t hipGraphNodeGetLocalId(hipGraphNode_t node, unsigned int* nodeId) {
+  HIP_INIT_API(hipGraphNodeGetLocalId, node, nodeId);
+  auto* graphNode = reinterpret_cast<hip::GraphNode*>(node);
+  if (nodeId == nullptr || !hip::GraphNode::isNodeValid(graphNode)) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+  *nodeId = static_cast<unsigned int>(graphNode->GetID());
+  HIP_RETURN(hipSuccess);
+}
+
+hipError_t hipGraphNodeGetToolsId(hipGraphNode_t node, unsigned long long* toolsId) {
+  HIP_INIT_API(hipGraphNodeGetToolsId, node, toolsId);
+  auto* graphNode = reinterpret_cast<hip::GraphNode*>(node);
+  if (toolsId == nullptr || !hip::GraphNode::isNodeValid(graphNode)) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+  constexpr unsigned int kGraphIdShift = 32;
+  const auto graphId = static_cast<unsigned int>(graphNode->GetParentGraph()->GetID());
+  const auto nodeId = static_cast<unsigned int>(graphNode->GetID());
+  *toolsId = (static_cast<unsigned long long>(graphId) << kGraphIdShift) | nodeId;
+  HIP_RETURN(hipSuccess);
+}
+
+hipError_t hipGraphGetId(hipGraph_t graph, unsigned int* graphId) {
+  HIP_INIT_API(hipGraphGetId, graph, graphId);
+  auto* hipGraph = reinterpret_cast<hip::Graph*>(graph);
+  if (graphId == nullptr || !hip::Graph::isGraphValid(hipGraph)) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+  *graphId = static_cast<unsigned int>(hipGraph->GetID());
+  HIP_RETURN(hipSuccess);
+}
+
+hipError_t hipGraphExecGetId(hipGraphExec_t graphExec, unsigned int* graphId) {
+  HIP_INIT_API(hipGraphExecGetId, graphExec, graphId);
+  auto* hipGraphExec = reinterpret_cast<hip::GraphExecBase*>(graphExec);
+  if (graphId == nullptr || !hip::GraphExecBase::isGraphExecValid(hipGraphExec)) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+  *graphId = static_cast<unsigned int>(hipGraphExec->GetID());
   HIP_RETURN(hipSuccess);
 }
 
@@ -2509,7 +2582,7 @@ hipError_t hipGraphNodeFindInClone(hipGraphNode_t* pNode, hipGraphNode_t origina
   }
 
   for (auto node : iClonedGraph->GetNodes()) {
-    if (node->GetID() == iGraphnode->GetID()) {
+    if (node->GetOriginalNode() == iGraphnode) {
       *pNode = reinterpret_cast<hipGraphNode_t>(node);
       HIP_RETURN(hipSuccess);
     }
@@ -2574,11 +2647,12 @@ hipError_t hipGraphExecMemcpyNodeSetParamsFromSymbol(hipGraphExec_t hGraphExec, 
     HIP_RETURN(hipErrorInvalidValue);
   }
 
-  hip::GraphNode* clonedNode = reinterpret_cast<hip::GraphExecBase*>(hGraphExec)->GetClonedNode(n);
-  if (clonedNode == nullptr) {
+  auto resolved = reinterpret_cast<hip::GraphExecBase*>(hGraphExec)->ResolveClonedNode(n);
+  if (!resolved) {
     HIP_RETURN(hipErrorInvalidValue);
   }
 
+  hip::GraphNode* clonedNode = resolved.node;
   hipMemcpyKind oldkind =
       reinterpret_cast<hip::GraphMemcpyNodeFromSymbol*>(clonedNode)->GetMemcpyKind();
   if (oldkind != kind) {
@@ -2586,7 +2660,7 @@ hipError_t hipGraphExecMemcpyNodeSetParamsFromSymbol(hipGraphExec_t hGraphExec, 
   }
   constexpr bool kCheckDeviceIsSame = true;
   auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
-  hipError_t status = ihipGraphExecNodeUpdate(graphExec, clonedNode, [&]() {
+  hipError_t status = ihipGraphExecNodeUpdate(graphExec, resolved, [&]() {
     return reinterpret_cast<hip::GraphMemcpyNodeFromSymbol*>(clonedNode)
         ->SetParams(dst, symbol, count, offset, kind, kCheckDeviceIsSame);
   });
@@ -2652,10 +2726,11 @@ hipError_t hipGraphExecMemcpyNodeSetParamsToSymbol(hipGraphExec_t hGraphExec, hi
     HIP_RETURN(hipErrorInvalidValue);
   }
 
-  hip::GraphNode* clonedNode = reinterpret_cast<hip::GraphExecBase*>(hGraphExec)->GetClonedNode(n);
-  if (clonedNode == nullptr) {
+  auto resolved = reinterpret_cast<hip::GraphExecBase*>(hGraphExec)->ResolveClonedNode(n);
+  if (!resolved) {
     HIP_RETURN(hipErrorInvalidValue);
   }
+  hip::GraphNode* clonedNode = resolved.node;
   hipMemcpyKind oldkind =
       reinterpret_cast<hip::GraphMemcpyNodeToSymbol*>(clonedNode)->GetMemcpyKind();
   if (oldkind != kind) {
@@ -2663,7 +2738,7 @@ hipError_t hipGraphExecMemcpyNodeSetParamsToSymbol(hipGraphExec_t hGraphExec, hi
   }
   constexpr bool kCheckDeviceIsSame = true;
   auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
-  hipError_t status = ihipGraphExecNodeUpdate(graphExec, clonedNode, [&]() {
+  hipError_t status = ihipGraphExecNodeUpdate(graphExec, resolved, [&]() {
     return reinterpret_cast<hip::GraphMemcpyNodeToSymbol*>(clonedNode)
         ->SetParams(symbol, src, count, offset, kind, kCheckDeviceIsSame);
   });
@@ -2717,12 +2792,13 @@ hipError_t hipGraphExecEventRecordNodeSetEvent(hipGraphExec_t hGraphExec, hipGra
       n->GetType() != hipGraphNodeTypeEventRecord) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  hip::GraphNode* clonedNode = reinterpret_cast<hip::GraphExecBase*>(hGraphExec)->GetClonedNode(n);
-  if (clonedNode == nullptr) {
+  auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
+  auto resolved = graphExec->ResolveClonedNode(n);
+  if (!resolved) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
-  HIP_RETURN(ihipGraphExecNodeUpdate(graphExec, clonedNode, [&]() {
+  hip::GraphNode* clonedNode = resolved.node;
+  HIP_RETURN(ihipGraphExecNodeUpdate(graphExec, resolved, [&]() {
     return reinterpret_cast<hip::GraphEventRecordNode*>(clonedNode)->SetParams(event);
   }));
 }
@@ -2775,12 +2851,13 @@ hipError_t hipGraphExecEventWaitNodeSetEvent(hipGraphExec_t hGraphExec, hipGraph
       (n->GetType() != hipGraphNodeTypeWaitEvent)) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  hip::GraphNode* clonedNode = reinterpret_cast<hip::GraphExecBase*>(hGraphExec)->GetClonedNode(n);
-  if (clonedNode == nullptr) {
+  auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
+  auto resolved = graphExec->ResolveClonedNode(n);
+  if (!resolved) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
-  HIP_RETURN(ihipGraphExecNodeUpdate(graphExec, clonedNode, [&]() {
+  hip::GraphNode* clonedNode = resolved.node;
+  HIP_RETURN(ihipGraphExecNodeUpdate(graphExec, resolved, [&]() {
     return reinterpret_cast<hip::GraphEventWaitNode*>(clonedNode)->SetParams(event);
   }));
 }
@@ -2829,12 +2906,13 @@ hipError_t hipGraphExecHostNodeSetParams(hipGraphExec_t hGraphExec, hipGraphNode
       !hip::GraphNode::isNodeValid(n) || n->GetType() != hipGraphNodeTypeHost) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  hip::GraphNode* clonedNode = reinterpret_cast<hip::GraphExecBase*>(hGraphExec)->GetClonedNode(n);
-  if (clonedNode == nullptr) {
+  auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
+  auto resolved = graphExec->ResolveClonedNode(n);
+  if (!resolved) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
-  HIP_RETURN(ihipGraphExecNodeUpdate(graphExec, clonedNode, [&]() {
+  hip::GraphNode* clonedNode = resolved.node;
+  HIP_RETURN(ihipGraphExecNodeUpdate(graphExec, resolved, [&]() {
     return reinterpret_cast<hip::GraphHostNode*>(clonedNode)->SetParams(pNodeParams);
   }));
 }
@@ -2851,7 +2929,7 @@ hipError_t hipGraphExecUpdate(hipGraphExec_t hGraphExec, hipGraph_t hGraph,
 
   auto graph = reinterpret_cast<hip::Graph*>(hGraph);
   auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
-  std::vector<hip::GraphNode*>& oldGraphExecNodes = graphExec->GetNodes();
+  const std::vector<hip::GraphNode*>& oldGraphExecNodes = graphExec->GetNodes();
   const bool originalTopologyUnchanged = graphExec->getOriginalGraph() == graph &&
       graphExec->GetOriginalGraphID() == graph->GetID() &&
       graphExec->GetOriginalTopologyVersion() == graph->GetTopologyVersion();
@@ -2985,7 +3063,7 @@ hipError_t hipGraphAddMemAllocNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,
   }
   if (pNodeParams->poolProps.location.type == hipMemLocationTypeDevice) {
     if (pNodeParams->poolProps.location.id < 0 ||
-        pNodeParams->poolProps.location.id >= g_devices.size()) {
+        static_cast<size_t>(pNodeParams->poolProps.location.id) >= g_devices.size()) {
       HIP_RETURN(hipErrorInvalidValue);
     }
   }
@@ -3202,7 +3280,7 @@ hipError_t hipUserObjectCreate(hipUserObject_t* object_out, void* ptr, hipHostFn
     HIP_RETURN(hipErrorInvalidValue);
   }
 
-  hip::UserObject* object = new hip::UserObject(destroy, ptr, flags);
+  hip::UserObject* object = new hip::UserObject(destroy, ptr);
   //! Creating object adds one reference.
   if (initialRefcount > 1) {
     object->increaseRefCount(static_cast<const unsigned int>(initialRefcount - 1));
@@ -3296,7 +3374,10 @@ hipError_t hipGraphReleaseUserObject(hipGraph_t graph, hipUserObject_t object, u
 
 hipError_t hipGraphKernelNodeCopyAttributes(hipGraphNode_t hSrc, hipGraphNode_t hDst) {
   HIP_INIT_API(hipGraphKernelNodeCopyAttributes, hSrc, hDst);
-  if (hSrc == nullptr || hDst == nullptr) {
+  hip::GraphNode* src = reinterpret_cast<hip::GraphNode*>(hSrc);
+  hip::GraphNode* dst = reinterpret_cast<hip::GraphNode*>(hDst);
+  if (!hip::GraphNode::isNodeValid(src) || !hip::GraphNode::isNodeValid(dst) ||
+      src->GetType() != hipGraphNodeTypeKernel || dst->GetType() != hipGraphNodeTypeKernel) {
     HIP_RETURN(hipErrorInvalidValue);
   }
   HIP_RETURN(reinterpret_cast<hip::GraphKernelNode*>(hDst)->CopyAttr(
@@ -3336,8 +3417,8 @@ hipError_t hipGraphNodeSetEnabled(hipGraphExec_t hGraphExec, hipGraphNode_t hNod
       !hip::GraphNode::isNodeValid(node)) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  hip::GraphNode* clonedNode = graphExec->GetClonedNode(node);
-  if (clonedNode == nullptr) {
+  auto resolved = graphExec->ResolveClonedNode(node);
+  if (!resolved) {
     HIP_RETURN(hipErrorInvalidValue);
   }
   if (!(node->GetType() == hipGraphNodeTypeKernel || node->GetType() == hipGraphNodeTypeMemcpy ||
@@ -3345,10 +3426,10 @@ hipError_t hipGraphNodeSetEnabled(hipGraphExec_t hGraphExec, hipGraphNode_t hNod
     HIP_RETURN(hipErrorInvalidValue);
   }
   std::unique_lock<std::shared_mutex> updateLock(graphExec->execUpdateLock_);
-  clonedNode->SetEnabled(isEnabled);
+  resolved.node->SetEnabled(isEnabled);
 
   // Update packet batches when node is enabled/disabled
-  hipError_t status = graphExec->UpdatePacketBatchesForNodeEnableDisable(clonedNode, isEnabled != 0);
+  hipError_t status = resolved.owner->UpdatePacketBatchesForNodeEnableDisable(resolved.node, isEnabled != 0);
   HIP_RETURN(status);
 }
 
@@ -3362,8 +3443,8 @@ hipError_t hipGraphNodeGetEnabled(hipGraphExec_t hGraphExec, hipGraphNode_t hNod
       !hip::GraphExecBase::isGraphExecValid(graphExec) || !hip::GraphNode::isNodeValid(node)) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  hip::GraphNode* clonedNode = graphExec->GetClonedNode(node);
-  if (clonedNode == nullptr) {
+  auto resolved = graphExec->ResolveClonedNode(node);
+  if (!resolved) {
     HIP_RETURN(hipErrorInvalidValue);
   }
   if (!(node->GetType() == hipGraphNodeTypeKernel || node->GetType() == hipGraphNodeTypeMemcpy ||
@@ -3371,7 +3452,7 @@ hipError_t hipGraphNodeGetEnabled(hipGraphExec_t hGraphExec, hipGraphNode_t hNod
     HIP_RETURN(hipErrorInvalidValue);
   }
   std::shared_lock<std::shared_mutex> updateLock(graphExec->execUpdateLock_);
-  *isEnabled = clonedNode->GetEnabled();
+  *isEnabled = resolved.node->GetEnabled();
   HIP_RETURN(hipSuccess);
 }
 
@@ -3392,7 +3473,7 @@ hipError_t hipGraphAddNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,
     HIP_RETURN(hipErrorInvalidValue);
   }
   hipGraphNodeType nodeType = nodeParams->type;
-  hip::GraphNode* node;
+  hip::GraphNode* node = nullptr;
   hipError_t status = hipSuccess;
   hip::GraphMemAllocNode* mem_alloc_node;
   amd::Memory* memory;
@@ -3467,7 +3548,8 @@ hipError_t hipGraphAddNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,
         HIP_RETURN(hipErrorInvalidValue);
       }
       if (params.poolProps.location.type == hipMemLocationTypeDevice) {
-        if (params.poolProps.location.id < 0 || params.poolProps.location.id >= g_devices.size()) {
+        if (params.poolProps.location.id < 0 ||
+            static_cast<size_t>(params.poolProps.location.id) >= g_devices.size()) {
           HIP_RETURN(hipErrorInvalidValue);
         }
       }
@@ -3516,6 +3598,10 @@ hipError_t hipGraphAddExternalSemaphoresSignalNode(
     size_t numDependencies, const hipExternalSemaphoreSignalNodeParams* nodeParams) {
   HIP_INIT_API(hipGraphAddExternalSemaphoresSignalNode, pGraphNode, graph, pDependencies,
                numDependencies, nodeParams);
+  if (pGraphNode == nullptr || graph == nullptr ||
+      (numDependencies > 0 && pDependencies == nullptr) || nodeParams == nullptr) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
   hip::GraphNode* node = new hip::hipGraphExternalSemSignalNode(nodeParams);
   hipError_t status =
       ihipGraphAddNode(node, reinterpret_cast<hip::Graph*>(graph),
@@ -3594,11 +3680,12 @@ hipError_t hipGraphExecExternalSemaphoresSignalNodeSetParams(
       n->GetType() != hipGraphNodeTypeExtSemaphoreSignal) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  hip::GraphNode* clonedNode = graphExec->GetClonedNode(n);
-  if (clonedNode == nullptr) {
+  auto resolved = graphExec->ResolveClonedNode(n);
+  if (!resolved) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  HIP_RETURN(ihipGraphExecNodeUpdate(graphExec, clonedNode, [&]() {
+  hip::GraphNode* clonedNode = resolved.node;
+  HIP_RETURN(ihipGraphExecNodeUpdate(graphExec, resolved, [&]() {
     return reinterpret_cast<hip::hipGraphExternalSemSignalNode*>(clonedNode)->SetParams(nodeParams);
   }));
 }
@@ -3614,11 +3701,12 @@ hipError_t hipGraphExecExternalSemaphoresWaitNodeSetParams(
       n->GetType() != hipGraphNodeTypeExtSemaphoreWait) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  hip::GraphNode* clonedNode = graphExec->GetClonedNode(n);
-  if (clonedNode == nullptr) {
+  auto resolved = graphExec->ResolveClonedNode(n);
+  if (!resolved) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  HIP_RETURN(ihipGraphExecNodeUpdate(graphExec, clonedNode, [&]() {
+  hip::GraphNode* clonedNode = resolved.node;
+  HIP_RETURN(ihipGraphExecNodeUpdate(graphExec, resolved, [&]() {
     return reinterpret_cast<hip::hipGraphExternalSemWaitNode*>(clonedNode)->SetParams(nodeParams);
   }));
 }
@@ -3671,12 +3759,13 @@ hipError_t hipDrvGraphExecMemcpyNodeSetParams(hipGraphExec_t hGraphExec, hipGrap
        (copyParams->dstDevice == nullptr))) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  hip::GraphNode* clonedNode = reinterpret_cast<hip::GraphExecBase*>(hGraphExec)->GetClonedNode(n);
-  if (clonedNode == nullptr) {
+  auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
+  auto resolved = graphExec->ResolveClonedNode(n);
+  if (!resolved) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
-  HIP_RETURN(ihipGraphExecNodeUpdate(graphExec, clonedNode, [&]() {
+  hip::GraphNode* clonedNode = resolved.node;
+  HIP_RETURN(ihipGraphExecNodeUpdate(graphExec, resolved, [&]() {
     return reinterpret_cast<hip::GraphDrvMemcpyNode*>(clonedNode)->SetParams(copyParams);
   }));
 }
@@ -3700,12 +3789,13 @@ hipError_t hipDrvGraphExecMemsetNodeSetParams(hipGraphExec_t hGraphExec, hipGrap
   if (ihipGraphMemsetParams_validate(&pmemsetParams) != hipSuccess) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  hip::GraphNode* clonedNode = reinterpret_cast<hip::GraphExecBase*>(hGraphExec)->GetClonedNode(n);
-  if (clonedNode == nullptr) {
+  auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
+  auto resolved = graphExec->ResolveClonedNode(n);
+  if (!resolved) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  auto graphExec = reinterpret_cast<hip::GraphExecBase*>(hGraphExec);
-  hipError_t status = ihipGraphExecNodeUpdate(graphExec, clonedNode, [&]() {
+  hip::GraphNode* clonedNode = resolved.node;
+  hipError_t status = ihipGraphExecNodeUpdate(graphExec, resolved, [&]() {
     return reinterpret_cast<hip::GraphMemsetNode*>(clonedNode)->SetParams(memsetParams, true);
   });
   HIP_RETURN(status);
@@ -3835,14 +3925,14 @@ hipError_t hipGraphExecNodeSetParams(hipGraphExec_t graphExec, hipGraphNode_t no
       !hip::GraphNode::isNodeValid(n)) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  hip::GraphNode* clonedNode = reinterpret_cast<hip::GraphNode*>(
-      reinterpret_cast<hip::GraphExecBase*>(graphExec)->GetClonedNode(n));
-  if (clonedNode == nullptr) {
+  auto resolved = reinterpret_cast<hip::GraphExecBase*>(graphExec)->ResolveClonedNode(n);
+  if (!resolved) {
     HIP_RETURN(hipErrorInvalidValue);
   }
 
   auto graphExecPtr = reinterpret_cast<hip::GraphExecBase*>(graphExec);
-  hipError_t status = ihipGraphExecNodeUpdate(graphExecPtr, clonedNode, [&]() {
+  hip::GraphNode* clonedNode = resolved.node;
+  hipError_t status = ihipGraphExecNodeUpdate(graphExecPtr, resolved, [&]() {
     return ihipGraphNodeSetParams(clonedNode, nodeParams, true);
   });
   HIP_RETURN(status);
@@ -3935,11 +4025,12 @@ hipError_t hipGraphExecBatchMemOpNodeSetParams(hipGraphExec_t hGraphExec, hipGra
       nodeParams->flags != 0 || nodeParams->ctx == nullptr) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  hip::GraphNode* clonedNode = reinterpret_cast<hip::GraphExecBase*>(graphExec)->GetClonedNode(n);
-  if (clonedNode == nullptr) {
+  auto resolved = graphExec->ResolveClonedNode(n);
+  if (!resolved) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  HIP_RETURN(ihipGraphExecNodeUpdate(graphExec, clonedNode, [&]() {
+  hip::GraphNode* clonedNode = resolved.node;
+  HIP_RETURN(ihipGraphExecNodeUpdate(graphExec, resolved, [&]() {
     return reinterpret_cast<hip::hipGraphBatchMemOpNode*>(clonedNode)->SetParams(nodeParams);
   }));
 }

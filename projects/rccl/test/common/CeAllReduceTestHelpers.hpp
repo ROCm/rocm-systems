@@ -42,12 +42,21 @@ inline size_t ceAllReduceMaxChunkBytes(int nRanks,
 struct CeAllReduceMockComm
 {
     ncclComm comm{};
+    char archNameBuf[64]{};
+
+    CeAllReduceMockComm(const CeAllReduceMockComm&)            = delete;
+    CeAllReduceMockComm& operator=(const CeAllReduceMockComm&) = delete;
 
     CeAllReduceMockComm() { reset(); }
 
-    void reset()
+    void reset(const char* archName = nullptr)
     {
         std::memset(&comm, 0, sizeof(comm));
+        std::memset(archNameBuf, 0, sizeof(archNameBuf));
+        if (archName && *archName) {
+            std::strncpy(archNameBuf, archName, sizeof(archNameBuf) - 1);
+        }
+        comm.archName         = archNameBuf[0] ? archNameBuf : nullptr;
         comm.nNodes           = 1;
         comm.nRanks           = 4;
         comm.rank             = 0;
@@ -55,8 +64,11 @@ struct CeAllReduceMockComm
         comm.config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
         // Keep mock LSA state initialized so eligibility does not inspect absent topology.
         comm.devrState.bigSize = 1;
-        comm.devrState.lsaSize = comm.nRanks;
-        comm.devrState.lsaSelf = comm.rank;
+        comm.devrState.lsaTeamSize = comm.nRanks;
+        comm.devrState.lsaTeamSelf = comm.rank;
+        // The mock has no bootstrap or CFT state: keep ncclSymkInitOnce from building a real
+        // dev comm when the selector probes symk (it divides by cftMcSize, then barriers).
+        comm.symkState.initialized = true;
         comm.ceColl.ceArMaxBytes  = kCeArMaxMsgBytesDefault;
     }
 

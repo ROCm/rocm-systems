@@ -37,6 +37,12 @@ int GetGcnArchName(int deviceId, char* out);
 double GetDeviceWallClockRateInKhz(int deviceId);
 bool IsArchMatch(char const* arch, char const* target);
 
+/* Host Code: gfx117x, like gfx1151, is an APU deployed one GPU per node; it has no host
+ * policies of its own yet and takes gfx1151's. */
+inline bool rcclIsGfx1151Gfx117x(char const* arch) {
+  return IsArchMatch(arch, "gfx1151") || IsArchMatch(arch, "gfx117");
+}
+
 /* Host Code: Must match NCCL_LL128_LINESIZE / NCCL_LL128_LINEELEMS in device
  * code for the same arch. */
 inline int rcclLL128LineElemsFromArch(char const* arch) {
@@ -54,6 +60,21 @@ inline int rcclLL128DataElemsFromArch(char const* arch) {
 inline int rcclLL128ElemsPerThreadFromArch(char const* arch) {
   int linesPerThread = IsArchMatch(arch, "gfx1250") ? 8 : 4;
   return linesPerThread * rcclLL128DataElemsFromArch(arch);
+}
+
+/* Host Code: Must match NCCL_LL128_SHMEM_ELEMS_PER_THREAD in device code for the same arch. */
+inline int rcclLL128ShmemElemsPerThreadFromArch(char const* arch) {
+  return IsArchMatch(arch, "gfx1250") ? 32 : 8;
+}
+
+/* Host Code: Must match the rccl_float8 / rccl_bfloat8 typedef selection in rccl_float8.h
+ * for HIP 6.3 and newer. Device code takes the OCP types only on the arches below. gfx942
+ * takes the FNUZ types, and every other arch falls back to the software implementation,
+ * which is FNUZ as well. Below HIP 6.3 every arch takes that fallback, whose
+ * rcclFp8ToFloat ignores this answer. */
+inline bool rcclFp8DeviceIsFnuz(char const* arch) {
+  return !(IsArchMatch(arch, "gfx950") || IsArchMatch(arch, "gfx117") || IsArchMatch(arch, "gfx1200") ||
+           IsArchMatch(arch, "gfx1201") || IsArchMatch(arch, "gfx1250"));
 }
 
 #endif // ARCHINFO_H

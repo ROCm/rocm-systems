@@ -5,6 +5,7 @@
 // See lib/python/amdisa/README.md for regeneration instructions.
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/vop3p.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/decode_factories.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_encoding.h"
 #include <memory>
@@ -59,14 +60,16 @@ VPkMadI16Vop3p::VPkMadI16Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_MAD_I16);
 }
 
 namespace detail {
 DecodeResult decodeVPkMadI16Vop3p(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_mad_i16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkMadI16Vop3p>(opcode);
 }
 } // namespace detail
@@ -85,6 +88,7 @@ VPkMulLoU16Vop3p::VPkMulLoU16Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_MUL_LO_U16);
 }
 
 namespace detail {
@@ -92,8 +96,9 @@ DecodeResult decodeVPkMulLoU16Vop3p(const MachineInst *opcode,
                                     const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_mul_lo_u16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkMulLoU16Vop3p>(opcode);
 }
 } // namespace detail
@@ -112,14 +117,16 @@ VPkAddI16Vop3p::VPkAddI16Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_ADD_I16);
 }
 
 namespace detail {
 DecodeResult decodeVPkAddI16Vop3p(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_add_i16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkAddI16Vop3p>(opcode);
 }
 } // namespace detail
@@ -138,14 +145,16 @@ VPkSubI16Vop3p::VPkSubI16Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_SUB_I16);
 }
 
 namespace detail {
 DecodeResult decodeVPkSubI16Vop3p(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_sub_i16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkSubI16Vop3p>(opcode);
 }
 } // namespace detail
@@ -164,6 +173,7 @@ VPkLshlrevB16Vop3p::VPkLshlrevB16Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_LSHLREV_B16);
 }
 
 namespace detail {
@@ -171,8 +181,9 @@ DecodeResult decodeVPkLshlrevB16Vop3p(const MachineInst *opcode,
                                       const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_lshlrev_b16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkLshlrevB16Vop3p>(opcode);
 }
 } // namespace detail
@@ -191,6 +202,7 @@ VPkLshrrevB16Vop3p::VPkLshrrevB16Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_LSHRREV_B16);
 }
 
 namespace detail {
@@ -198,8 +210,9 @@ DecodeResult decodeVPkLshrrevB16Vop3p(const MachineInst *opcode,
                                       const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_lshrrev_b16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkLshrrevB16Vop3p>(opcode);
 }
 } // namespace detail
@@ -218,6 +231,7 @@ VPkAshrrevI16Vop3p::VPkAshrrevI16Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_ASHRREV_I16);
 }
 
 namespace detail {
@@ -225,8 +239,9 @@ DecodeResult decodeVPkAshrrevI16Vop3p(const MachineInst *opcode,
                                       const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_ashrrev_i16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkAshrrevI16Vop3p>(opcode);
 }
 } // namespace detail
@@ -245,14 +260,16 @@ VPkMaxI16Vop3p::VPkMaxI16Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_MAX_I16);
 }
 
 namespace detail {
 DecodeResult decodeVPkMaxI16Vop3p(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_max_i16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkMaxI16Vop3p>(opcode);
 }
 } // namespace detail
@@ -271,14 +288,16 @@ VPkMinI16Vop3p::VPkMinI16Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_MIN_I16);
 }
 
 namespace detail {
 DecodeResult decodeVPkMinI16Vop3p(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_min_i16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkMinI16Vop3p>(opcode);
 }
 } // namespace detail
@@ -300,14 +319,16 @@ VPkMadU16Vop3p::VPkMadU16Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_MAD_U16);
 }
 
 namespace detail {
 DecodeResult decodeVPkMadU16Vop3p(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_mad_u16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkMadU16Vop3p>(opcode);
 }
 } // namespace detail
@@ -326,14 +347,16 @@ VPkAddU16Vop3p::VPkAddU16Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_ADD_U16);
 }
 
 namespace detail {
 DecodeResult decodeVPkAddU16Vop3p(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_add_u16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkAddU16Vop3p>(opcode);
 }
 } // namespace detail
@@ -352,14 +375,16 @@ VPkSubU16Vop3p::VPkSubU16Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_SUB_U16);
 }
 
 namespace detail {
 DecodeResult decodeVPkSubU16Vop3p(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_sub_u16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkSubU16Vop3p>(opcode);
 }
 } // namespace detail
@@ -378,14 +403,16 @@ VPkMaxU16Vop3p::VPkMaxU16Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_MAX_U16);
 }
 
 namespace detail {
 DecodeResult decodeVPkMaxU16Vop3p(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_max_u16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkMaxU16Vop3p>(opcode);
 }
 } // namespace detail
@@ -404,14 +431,16 @@ VPkMinU16Vop3p::VPkMinU16Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_MIN_U16);
 }
 
 namespace detail {
 DecodeResult decodeVPkMinU16Vop3p(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_min_u16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkMinU16Vop3p>(opcode);
 }
 } // namespace detail
@@ -433,14 +462,16 @@ VPkFmaF16Vop3p::VPkFmaF16Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_FMA_F16);
 }
 
 namespace detail {
 DecodeResult decodeVPkFmaF16Vop3p(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_fma_f16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkFmaF16Vop3p>(opcode);
 }
 } // namespace detail
@@ -459,14 +490,16 @@ VPkAddF16Vop3p::VPkAddF16Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_ADD_F16);
 }
 
 namespace detail {
 DecodeResult decodeVPkAddF16Vop3p(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_add_f16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkAddF16Vop3p>(opcode);
 }
 } // namespace detail
@@ -485,14 +518,16 @@ VPkMulF16Vop3p::VPkMulF16Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_MUL_F16);
 }
 
 namespace detail {
 DecodeResult decodeVPkMulF16Vop3p(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_mul_f16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkMulF16Vop3p>(opcode);
 }
 } // namespace detail
@@ -511,14 +546,16 @@ VPkMinF16Vop3p::VPkMinF16Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_MIN_F16);
 }
 
 namespace detail {
 DecodeResult decodeVPkMinF16Vop3p(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_min_f16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkMinF16Vop3p>(opcode);
 }
 } // namespace detail
@@ -537,14 +574,16 @@ VPkMaxF16Vop3p::VPkMaxF16Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_MAX_F16);
 }
 
 namespace detail {
 DecodeResult decodeVPkMaxF16Vop3p(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_max_f16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkMaxF16Vop3p>(opcode);
 }
 } // namespace detail
@@ -566,6 +605,7 @@ VDot2F32Bf16Vop3p::VDot2F32Bf16Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  set_amdgpu_operation(amdgpu::Operation::V_DOT2_F32_BF16);
 }
 
 namespace detail {
@@ -573,8 +613,9 @@ DecodeResult decodeVDot2F32Bf16Vop3p(const MachineInst *opcode,
                                      const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_dot2_f32_bf16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VDot2F32Bf16Vop3p>(opcode);
 }
 } // namespace detail
@@ -596,6 +637,7 @@ VPkMinimum3F16Vop3p::VPkMinimum3F16Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_MINIMUM3_F16);
 }
 
 namespace detail {
@@ -603,8 +645,9 @@ DecodeResult decodeVPkMinimum3F16Vop3p(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_minimum3_f16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkMinimum3F16Vop3p>(opcode);
 }
 } // namespace detail
@@ -626,6 +669,7 @@ VPkMaximum3F16Vop3p::VPkMaximum3F16Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_MAXIMUM3_F16);
 }
 
 namespace detail {
@@ -633,8 +677,9 @@ DecodeResult decodeVPkMaximum3F16Vop3p(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_maximum3_f16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkMaximum3F16Vop3p>(opcode);
 }
 } // namespace detail
@@ -656,6 +701,13 @@ VMadMixF32Vop3p::VMadMixF32Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_register_byte_mask(
+      src0.decoded_vgpr() && (inst_.op_sel_hi & 1) ? ((inst_.op_sel & 1) ? 0xc : 0x3) : 0xf);
+  src1.set_register_byte_mask(
+      src1.decoded_vgpr() && (inst_.op_sel_hi & 2) ? ((inst_.op_sel & 2) ? 0xc : 0x3) : 0xf);
+  src2.set_register_byte_mask(
+      src2.decoded_vgpr() && (inst_.op_sel_hi_2) ? ((inst_.op_sel & 4) ? 0xc : 0x3) : 0xf);
+  set_amdgpu_operation(amdgpu::Operation::V_MAD_MIX_F32);
 }
 
 namespace detail {
@@ -663,8 +715,9 @@ DecodeResult decodeVMadMixF32Vop3p(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_mad_mix_f32", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMadMixF32Vop3p>(opcode);
 }
 } // namespace detail
@@ -687,6 +740,14 @@ VMadMixloF16Vop3p::VMadMixloF16Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_register_byte_mask(
+      src0.decoded_vgpr() && (inst_.op_sel_hi & 1) ? ((inst_.op_sel & 1) ? 0xc : 0x3) : 0xf);
+  src1.set_register_byte_mask(
+      src1.decoded_vgpr() && (inst_.op_sel_hi & 2) ? ((inst_.op_sel & 2) ? 0xc : 0x3) : 0xf);
+  src2.set_register_byte_mask(
+      src2.decoded_vgpr() && (inst_.op_sel_hi_2) ? ((inst_.op_sel & 4) ? 0xc : 0x3) : 0xf);
+  vdst.set_register_byte_mask(0x3);
+  set_amdgpu_operation(amdgpu::Operation::V_MAD_MIXLO_F16);
 }
 
 namespace detail {
@@ -694,16 +755,18 @@ DecodeResult decodeVMadMixloF16Vop3p(const MachineInst *opcode,
                                      const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_mad_mixlo_f16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMadMixloF16Vop3p>(opcode);
 }
 } // namespace detail
 
 void VMadMixloF16Vop3p::implicit_uses(RegisterSet &uses) const {
   Vop3p::implicit_uses(uses);
-  if (auto r = vdst.to_register_ref())
+  if (auto r = vdst.to_register_ref()) {
     uses.expand(*r);
+  }
 }
 
 VMadMixhiF16Vop3p::VMadMixhiF16Vop3p(const MachineInst *inst)
@@ -724,6 +787,14 @@ VMadMixhiF16Vop3p::VMadMixhiF16Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  src0.set_register_byte_mask(
+      src0.decoded_vgpr() && (inst_.op_sel_hi & 1) ? ((inst_.op_sel & 1) ? 0xc : 0x3) : 0xf);
+  src1.set_register_byte_mask(
+      src1.decoded_vgpr() && (inst_.op_sel_hi & 2) ? ((inst_.op_sel & 2) ? 0xc : 0x3) : 0xf);
+  src2.set_register_byte_mask(
+      src2.decoded_vgpr() && (inst_.op_sel_hi_2) ? ((inst_.op_sel & 4) ? 0xc : 0x3) : 0xf);
+  vdst.set_register_byte_mask(0xc);
+  set_amdgpu_operation(amdgpu::Operation::V_MAD_MIXHI_F16);
 }
 
 namespace detail {
@@ -731,16 +802,18 @@ DecodeResult decodeVMadMixhiF16Vop3p(const MachineInst *opcode,
                                      const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_mad_mixhi_f16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMadMixhiF16Vop3p>(opcode);
 }
 } // namespace detail
 
 void VMadMixhiF16Vop3p::implicit_uses(RegisterSet &uses) const {
   Vop3p::implicit_uses(uses);
-  if (auto r = vdst.to_register_ref())
+  if (auto r = vdst.to_register_ref()) {
     uses.expand(*r);
+  }
 }
 
 VDot2F32F16Vop3p::VDot2F32F16Vop3p(const MachineInst *inst)
@@ -760,6 +833,7 @@ VDot2F32F16Vop3p::VDot2F32F16Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  set_amdgpu_operation(amdgpu::Operation::V_DOT2_F32_F16);
 }
 
 namespace detail {
@@ -767,8 +841,9 @@ DecodeResult decodeVDot2F32F16Vop3p(const MachineInst *opcode,
                                     const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_dot2_f32_f16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VDot2F32F16Vop3p>(opcode);
 }
 } // namespace detail
@@ -790,6 +865,7 @@ VDot2I32I16Vop3p::VDot2I32I16Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  set_amdgpu_operation(amdgpu::Operation::V_DOT2_I32_I16);
 }
 
 namespace detail {
@@ -797,8 +873,9 @@ DecodeResult decodeVDot2I32I16Vop3p(const MachineInst *opcode,
                                     const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_dot2_i32_i16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VDot2I32I16Vop3p>(opcode);
 }
 } // namespace detail
@@ -820,6 +897,7 @@ VDot2U32U16Vop3p::VDot2U32U16Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  set_amdgpu_operation(amdgpu::Operation::V_DOT2_U32_U16);
 }
 
 namespace detail {
@@ -827,8 +905,9 @@ DecodeResult decodeVDot2U32U16Vop3p(const MachineInst *opcode,
                                     const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_dot2_u32_u16", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VDot2U32U16Vop3p>(opcode);
 }
 } // namespace detail
@@ -850,6 +929,7 @@ VDot4I32I8Vop3p::VDot4I32I8Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  set_amdgpu_operation(amdgpu::Operation::V_DOT4_I32_I8);
 }
 
 namespace detail {
@@ -857,8 +937,9 @@ DecodeResult decodeVDot4I32I8Vop3p(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_dot4_i32_i8", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VDot4I32I8Vop3p>(opcode);
 }
 } // namespace detail
@@ -880,6 +961,7 @@ VDot4U32U8Vop3p::VDot4U32U8Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  set_amdgpu_operation(amdgpu::Operation::V_DOT4_U32_U8);
 }
 
 namespace detail {
@@ -887,8 +969,9 @@ DecodeResult decodeVDot4U32U8Vop3p(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_dot4_u32_u8", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VDot4U32U8Vop3p>(opcode);
 }
 } // namespace detail
@@ -910,6 +993,7 @@ VDot8I32I4Vop3p::VDot8I32I4Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  set_amdgpu_operation(amdgpu::Operation::V_DOT8_I32_I4);
 }
 
 namespace detail {
@@ -917,8 +1001,9 @@ DecodeResult decodeVDot8I32I4Vop3p(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_dot8_i32_i4", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VDot8I32I4Vop3p>(opcode);
 }
 } // namespace detail
@@ -940,6 +1025,7 @@ VDot8U32U4Vop3p::VDot8U32U4Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  set_amdgpu_operation(amdgpu::Operation::V_DOT8_U32_U4);
 }
 
 namespace detail {
@@ -947,8 +1033,9 @@ DecodeResult decodeVDot8U32U4Vop3p(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_dot8_u32_u4", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VDot8U32U4Vop3p>(opcode);
 }
 } // namespace detail
@@ -970,14 +1057,16 @@ VPkFmaF32Vop3p::VPkFmaF32Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_FMA_F32);
 }
 
 namespace detail {
 DecodeResult decodeVPkFmaF32Vop3p(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_fma_f32", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkFmaF32Vop3p>(opcode);
 }
 } // namespace detail
@@ -996,14 +1085,16 @@ VPkMulF32Vop3p::VPkMulF32Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_MUL_F32);
 }
 
 namespace detail {
 DecodeResult decodeVPkMulF32Vop3p(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_mul_f32", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkMulF32Vop3p>(opcode);
 }
 } // namespace detail
@@ -1022,14 +1113,16 @@ VPkAddF32Vop3p::VPkAddF32Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_ADD_F32);
 }
 
 namespace detail {
 DecodeResult decodeVPkAddF32Vop3p(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_add_f32", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkAddF32Vop3p>(opcode);
 }
 } // namespace detail
@@ -1048,14 +1141,16 @@ VPkMovB32Vop3p::VPkMovB32Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  set_amdgpu_operation(amdgpu::Operation::V_PK_MOV_B32);
 }
 
 namespace detail {
 DecodeResult decodeVPkMovB32Vop3p(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_pk_mov_b32", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VPkMovB32Vop3p>(opcode);
 }
 } // namespace detail
@@ -1075,6 +1170,7 @@ VAccvgprReadVop3p::VAccvgprReadVop3p(const MachineInst *inst)
   num_dst_ = 1;
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
+  set_amdgpu_operation(amdgpu::Operation::V_ACCVGPR_READ);
 }
 
 namespace detail {
@@ -1082,8 +1178,9 @@ DecodeResult decodeVAccvgprReadVop3p(const MachineInst *opcode,
                                      const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_accvgpr_read", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VAccvgprReadVop3p>(opcode);
 }
 } // namespace detail
@@ -1100,6 +1197,7 @@ VAccvgprWriteVop3p::VAccvgprWriteVop3p(const MachineInst *inst)
   num_dst_ = 1;
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
+  set_amdgpu_operation(amdgpu::Operation::V_ACCVGPR_WRITE);
 }
 
 namespace detail {
@@ -1107,8 +1205,9 @@ DecodeResult decodeVAccvgprWriteVop3p(const MachineInst *opcode,
                                       const DecodeErrorEmitter &emit_error) {
   Result validation = Vop3p::validate_encoding(
       "v_accvgpr_write", reinterpret_cast<const Vop3p::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VAccvgprWriteVop3p>(opcode);
 }
 } // namespace detail
@@ -1150,7 +1249,11 @@ VMfmaF3216x16x128F8f6f4Vop3pMfma::VMfmaF3216x16x128F8f6f4Vop3pMfma(const Machine
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_16X16X128_F8F6F4);
+  flags_ |= MATRIX_OP;
 }
 
 VMfmaF3232x32x64F8f6f4Vop3pMfma::VMfmaF3232x32x64F8f6f4Vop3pMfma(const MachineInst *inst)
@@ -1190,7 +1293,11 @@ VMfmaF3232x32x64F8f6f4Vop3pMfma::VMfmaF3232x32x64F8f6f4Vop3pMfma(const MachineIn
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_32X32X64_F8F6F4);
+  flags_ |= MATRIX_OP;
 }
 
 VMfmaF3216x16x32Bf16Vop3pMfma::VMfmaF3216x16x32Bf16Vop3pMfma(const MachineInst *inst)
@@ -1226,7 +1333,14 @@ VMfmaF3216x16x32Bf16Vop3pMfma::VMfmaF3216x16x32Bf16Vop3pMfma(const MachineInst *
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_16X16X32_BF16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -1235,8 +1349,9 @@ DecodeResult decodeVMfmaF3216x16x32Bf16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_16x16x32_bf16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3216x16x32Bf16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -1274,7 +1389,14 @@ VMfmaI3216x16x64I8Vop3pMfma::VMfmaI3216x16x64I8Vop3pMfma(const MachineInst *inst
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_I32_16X16X64_I8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -1283,8 +1405,9 @@ DecodeResult decodeVMfmaI3216x16x64I8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_i32_16x16x64_i8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaI3216x16x64I8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -1322,7 +1445,14 @@ VMfmaF3232x32x16Bf16Vop3pMfma::VMfmaF3232x32x16Bf16Vop3pMfma(const MachineInst *
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_32X32X16_BF16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -1331,8 +1461,9 @@ DecodeResult decodeVMfmaF3232x32x16Bf16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_32x32x16_bf16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3232x32x16Bf16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -1370,7 +1501,14 @@ VMfmaI3232x32x32I8Vop3pMfma::VMfmaI3232x32x32I8Vop3pMfma(const MachineInst *inst
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_I32_32X32X32_I8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -1379,8 +1517,9 @@ DecodeResult decodeVMfmaI3232x32x32I8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_i32_32x32x32_i8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaI3232x32x32I8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -1417,7 +1556,11 @@ VSmfmacF3216x16x64Bf16Vop3pMfma::VSmfmacF3216x16x64Bf16Vop3pMfma(const MachineIn
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_16X16X64_BF16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -1426,8 +1569,9 @@ DecodeResult decodeVSmfmacF3216x16x64Bf16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_16x16x64_bf16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3216x16x64Bf16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -1464,7 +1608,11 @@ VSmfmacI3216x16x128I8Vop3pMfma::VSmfmacI3216x16x128I8Vop3pMfma(const MachineInst
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_I32_16X16X128_I8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -1473,8 +1621,9 @@ DecodeResult decodeVSmfmacI3216x16x128I8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_i32_16x16x128_i8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacI3216x16x128I8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -1511,7 +1660,11 @@ VSmfmacF3216x16x128Bf8Bf8Vop3pMfma::VSmfmacF3216x16x128Bf8Bf8Vop3pMfma(const Mac
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_16X16X128_BF8_BF8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -1520,8 +1673,9 @@ DecodeResult decodeVSmfmacF3216x16x128Bf8Bf8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_16x16x128_bf8_bf8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3216x16x128Bf8Bf8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -1558,7 +1712,11 @@ VSmfmacF3216x16x128Bf8Fp8Vop3pMfma::VSmfmacF3216x16x128Bf8Fp8Vop3pMfma(const Mac
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_16X16X128_BF8_FP8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -1567,8 +1725,9 @@ DecodeResult decodeVSmfmacF3216x16x128Bf8Fp8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_16x16x128_bf8_fp8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3216x16x128Bf8Fp8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -1605,7 +1764,11 @@ VSmfmacF3216x16x128Fp8Bf8Vop3pMfma::VSmfmacF3216x16x128Fp8Bf8Vop3pMfma(const Mac
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_16X16X128_FP8_BF8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -1614,8 +1777,9 @@ DecodeResult decodeVSmfmacF3216x16x128Fp8Bf8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_16x16x128_fp8_bf8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3216x16x128Fp8Bf8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -1653,7 +1817,14 @@ VMfmaF3232x32x12bF32Vop3pMfma::VMfmaF3232x32x12bF32Vop3pMfma(const MachineInst *
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 2u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_32X32X1_2B_F32);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -1662,8 +1833,9 @@ DecodeResult decodeVMfmaF3232x32x12bF32Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_32x32x1_2b_f32", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3232x32x12bF32Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -1701,7 +1873,14 @@ VMfmaF3216x16x14bF32Vop3pMfma::VMfmaF3216x16x14bF32Vop3pMfma(const MachineInst *
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 4u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_16X16X1_4B_F32);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -1710,8 +1889,9 @@ DecodeResult decodeVMfmaF3216x16x14bF32Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_16x16x1_4b_f32", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3216x16x14bF32Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -1749,7 +1929,14 @@ VMfmaF324x4x116bF32Vop3pMfma::VMfmaF324x4x116bF32Vop3pMfma(const MachineInst *in
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 16u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_4X4X1_16B_F32);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -1758,8 +1945,9 @@ DecodeResult decodeVMfmaF324x4x116bF32Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_4x4x1_16b_f32", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF324x4x116bF32Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -1796,7 +1984,11 @@ VSmfmacF3216x16x128Fp8Fp8Vop3pMfma::VSmfmacF3216x16x128Fp8Fp8Vop3pMfma(const Mac
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_16X16X128_FP8_FP8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -1805,8 +1997,9 @@ DecodeResult decodeVSmfmacF3216x16x128Fp8Fp8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_16x16x128_fp8_fp8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3216x16x128Fp8Fp8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -1844,7 +2037,14 @@ VMfmaF3232x32x2F32Vop3pMfma::VMfmaF3232x32x2F32Vop3pMfma(const MachineInst *inst
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_32X32X2_F32);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -1853,8 +2053,9 @@ DecodeResult decodeVMfmaF3232x32x2F32Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_32x32x2_f32", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3232x32x2F32Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -1892,7 +2093,14 @@ VMfmaF3216x16x4F32Vop3pMfma::VMfmaF3216x16x4F32Vop3pMfma(const MachineInst *inst
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_16X16X4_F32);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -1901,8 +2109,9 @@ DecodeResult decodeVMfmaF3216x16x4F32Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_16x16x4_f32", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3216x16x4F32Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -1939,7 +2148,11 @@ VSmfmacF3232x32x32Bf16Vop3pMfma::VSmfmacF3232x32x32Bf16Vop3pMfma(const MachineIn
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_32X32X32_BF16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -1948,8 +2161,9 @@ DecodeResult decodeVSmfmacF3232x32x32Bf16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_32x32x32_bf16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3232x32x32Bf16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -1986,7 +2200,11 @@ VSmfmacI3232x32x64I8Vop3pMfma::VSmfmacI3232x32x64I8Vop3pMfma(const MachineInst *
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_I32_32X32X64_I8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -1995,8 +2213,9 @@ DecodeResult decodeVSmfmacI3232x32x64I8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_i32_32x32x64_i8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacI3232x32x64I8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2034,7 +2253,14 @@ VMfmaF3232x32x42bF16Vop3pMfma::VMfmaF3232x32x42bF16Vop3pMfma(const MachineInst *
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 2u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_32X32X4_2B_F16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2043,8 +2269,9 @@ DecodeResult decodeVMfmaF3232x32x42bF16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_32x32x4_2b_f16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3232x32x42bF16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2082,7 +2309,14 @@ VMfmaF3216x16x44bF16Vop3pMfma::VMfmaF3216x16x44bF16Vop3pMfma(const MachineInst *
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 4u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_16X16X4_4B_F16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2091,8 +2325,9 @@ DecodeResult decodeVMfmaF3216x16x44bF16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_16x16x4_4b_f16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3216x16x44bF16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2130,7 +2365,14 @@ VMfmaF324x4x416bF16Vop3pMfma::VMfmaF324x4x416bF16Vop3pMfma(const MachineInst *in
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 16u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_4X4X4_16B_F16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2139,8 +2381,9 @@ DecodeResult decodeVMfmaF324x4x416bF16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_4x4x4_16b_f16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF324x4x416bF16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2177,7 +2420,11 @@ VSmfmacF3232x32x64Bf8Bf8Vop3pMfma::VSmfmacF3232x32x64Bf8Bf8Vop3pMfma(const Machi
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_32X32X64_BF8_BF8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2186,8 +2433,9 @@ DecodeResult decodeVSmfmacF3232x32x64Bf8Bf8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_32x32x64_bf8_bf8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3232x32x64Bf8Bf8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2225,7 +2473,14 @@ VMfmaF3232x32x8F16Vop3pMfma::VMfmaF3232x32x8F16Vop3pMfma(const MachineInst *inst
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_32X32X8_F16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2234,8 +2489,9 @@ DecodeResult decodeVMfmaF3232x32x8F16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_32x32x8_f16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3232x32x8F16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2273,7 +2529,14 @@ VMfmaF3216x16x16F16Vop3pMfma::VMfmaF3216x16x16F16Vop3pMfma(const MachineInst *in
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_16X16X16_F16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2282,8 +2545,9 @@ DecodeResult decodeVMfmaF3216x16x16F16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_16x16x16_f16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3216x16x16F16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2320,7 +2584,11 @@ VSmfmacF3232x32x64Bf8Fp8Vop3pMfma::VSmfmacF3232x32x64Bf8Fp8Vop3pMfma(const Machi
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_32X32X64_BF8_FP8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2329,8 +2597,9 @@ DecodeResult decodeVSmfmacF3232x32x64Bf8Fp8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_32x32x64_bf8_fp8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3232x32x64Bf8Fp8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2367,7 +2636,11 @@ VSmfmacF3232x32x64Fp8Bf8Vop3pMfma::VSmfmacF3232x32x64Fp8Bf8Vop3pMfma(const Machi
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_32X32X64_FP8_BF8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2376,8 +2649,9 @@ DecodeResult decodeVSmfmacF3232x32x64Fp8Bf8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_32x32x64_fp8_bf8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3232x32x64Fp8Bf8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2415,7 +2689,14 @@ VMfmaI3232x32x42bI8Vop3pMfma::VMfmaI3232x32x42bI8Vop3pMfma(const MachineInst *in
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 2u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_I32_32X32X4_2B_I8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2424,8 +2705,9 @@ DecodeResult decodeVMfmaI3232x32x42bI8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_i32_32x32x4_2b_i8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaI3232x32x42bI8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2463,7 +2745,14 @@ VMfmaI3216x16x44bI8Vop3pMfma::VMfmaI3216x16x44bI8Vop3pMfma(const MachineInst *in
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 4u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_I32_16X16X4_4B_I8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2472,8 +2761,9 @@ DecodeResult decodeVMfmaI3216x16x44bI8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_i32_16x16x4_4b_i8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaI3216x16x44bI8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2511,7 +2801,14 @@ VMfmaI324x4x416bI8Vop3pMfma::VMfmaI324x4x416bI8Vop3pMfma(const MachineInst *inst
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 16u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_I32_4X4X4_16B_I8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2520,8 +2817,9 @@ DecodeResult decodeVMfmaI324x4x416bI8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_i32_4x4x4_16b_i8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaI324x4x416bI8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2558,7 +2856,11 @@ VSmfmacF3232x32x64Fp8Fp8Vop3pMfma::VSmfmacF3232x32x64Fp8Fp8Vop3pMfma(const Machi
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_32X32X64_FP8_FP8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2567,8 +2869,9 @@ DecodeResult decodeVSmfmacF3232x32x64Fp8Fp8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_32x32x64_fp8_fp8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3232x32x64Fp8Fp8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2606,7 +2909,14 @@ VMfmaF3216x16x32F16Vop3pMfma::VMfmaF3216x16x32F16Vop3pMfma(const MachineInst *in
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_16X16X32_F16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2615,8 +2925,9 @@ DecodeResult decodeVMfmaF3216x16x32F16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_16x16x32_f16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3216x16x32F16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2654,7 +2965,14 @@ VMfmaF3232x32x16F16Vop3pMfma::VMfmaF3232x32x16F16Vop3pMfma(const MachineInst *in
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_32X32X16_F16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2663,8 +2981,9 @@ DecodeResult decodeVMfmaF3232x32x16F16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_32x32x16_f16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3232x32x16F16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2702,7 +3021,14 @@ VMfmaI3232x32x16I8Vop3pMfma::VMfmaI3232x32x16I8Vop3pMfma(const MachineInst *inst
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_I32_32X32X16_I8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2711,8 +3037,9 @@ DecodeResult decodeVMfmaI3232x32x16I8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_i32_32x32x16_i8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaI3232x32x16I8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2750,7 +3077,14 @@ VMfmaI3216x16x32I8Vop3pMfma::VMfmaI3216x16x32I8Vop3pMfma(const MachineInst *inst
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_I32_16X16X32_I8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2759,8 +3093,9 @@ DecodeResult decodeVMfmaI3216x16x32I8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_i32_16x16x32_i8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaI3216x16x32I8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2797,7 +3132,11 @@ VSmfmacF3216x16x64F16Vop3pMfma::VSmfmacF3216x16x64F16Vop3pMfma(const MachineInst
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_16X16X64_F16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2806,8 +3145,9 @@ DecodeResult decodeVSmfmacF3216x16x64F16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_16x16x64_f16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3216x16x64F16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2844,7 +3184,11 @@ VSmfmacF3232x32x32F16Vop3pMfma::VSmfmacF3232x32x32F16Vop3pMfma(const MachineInst
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_32X32X32_F16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2853,8 +3197,9 @@ DecodeResult decodeVSmfmacF3232x32x32F16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_32x32x32_f16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3232x32x32F16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2892,7 +3237,14 @@ VMfmaF3232x32x42bBf16Vop3pMfma::VMfmaF3232x32x42bBf16Vop3pMfma(const MachineInst
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 2u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_32X32X4_2B_BF16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2901,8 +3253,9 @@ DecodeResult decodeVMfmaF3232x32x42bBf16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_32x32x4_2b_bf16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3232x32x42bBf16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2940,7 +3293,14 @@ VMfmaF3216x16x44bBf16Vop3pMfma::VMfmaF3216x16x44bBf16Vop3pMfma(const MachineInst
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 4u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_16X16X4_4B_BF16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2949,8 +3309,9 @@ DecodeResult decodeVMfmaF3216x16x44bBf16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_16x16x4_4b_bf16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3216x16x44bBf16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -2988,7 +3349,14 @@ VMfmaF324x4x416bBf16Vop3pMfma::VMfmaF324x4x416bBf16Vop3pMfma(const MachineInst *
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 16u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_4X4X4_16B_BF16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -2997,8 +3365,9 @@ DecodeResult decodeVMfmaF324x4x416bBf16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_4x4x4_16b_bf16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF324x4x416bBf16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3036,7 +3405,14 @@ VMfmaF3232x32x8Bf16Vop3pMfma::VMfmaF3232x32x8Bf16Vop3pMfma(const MachineInst *in
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_32X32X8_BF16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3045,8 +3421,9 @@ DecodeResult decodeVMfmaF3232x32x8Bf16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_32x32x8_bf16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3232x32x8Bf16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3084,7 +3461,14 @@ VMfmaF3216x16x16Bf16Vop3pMfma::VMfmaF3216x16x16Bf16Vop3pMfma(const MachineInst *
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_16X16X16_BF16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3093,8 +3477,9 @@ DecodeResult decodeVMfmaF3216x16x16Bf16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_16x16x16_bf16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3216x16x16Bf16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3131,7 +3516,11 @@ VSmfmacF3216x16x32F16Vop3pMfma::VSmfmacF3216x16x32F16Vop3pMfma(const MachineInst
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_16X16X32_F16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3140,8 +3529,9 @@ DecodeResult decodeVSmfmacF3216x16x32F16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_16x16x32_f16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3216x16x32F16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3178,7 +3568,11 @@ VSmfmacF3232x32x16F16Vop3pMfma::VSmfmacF3232x32x16F16Vop3pMfma(const MachineInst
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_32X32X16_F16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3187,8 +3581,9 @@ DecodeResult decodeVSmfmacF3232x32x16F16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_32x32x16_f16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3232x32x16F16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3225,7 +3620,11 @@ VSmfmacF3216x16x32Bf16Vop3pMfma::VSmfmacF3216x16x32Bf16Vop3pMfma(const MachineIn
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_16X16X32_BF16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3234,8 +3633,9 @@ DecodeResult decodeVSmfmacF3216x16x32Bf16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_16x16x32_bf16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3216x16x32Bf16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3272,7 +3672,11 @@ VSmfmacF3232x32x16Bf16Vop3pMfma::VSmfmacF3232x32x16Bf16Vop3pMfma(const MachineIn
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_32X32X16_BF16);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3281,8 +3685,9 @@ DecodeResult decodeVSmfmacF3232x32x16Bf16Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_32x32x16_bf16", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3232x32x16Bf16Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3319,7 +3724,11 @@ VSmfmacI3216x16x64I8Vop3pMfma::VSmfmacI3216x16x64I8Vop3pMfma(const MachineInst *
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_I32_16X16X64_I8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3328,8 +3737,9 @@ DecodeResult decodeVSmfmacI3216x16x64I8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_i32_16x16x64_i8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacI3216x16x64I8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3366,7 +3776,11 @@ VSmfmacI3232x32x32I8Vop3pMfma::VSmfmacI3232x32x32I8Vop3pMfma(const MachineInst *
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_I32_32X32X32_I8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3375,8 +3789,9 @@ DecodeResult decodeVSmfmacI3232x32x32I8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_i32_32x32x32_i8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacI3232x32x32I8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3414,7 +3829,11 @@ VMfmaF6416x16x4F64Vop3pMfma::VMfmaF6416x16x4F64Vop3pMfma(const MachineInst *inst
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F64_16X16X4_F64);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3423,8 +3842,9 @@ DecodeResult decodeVMfmaF6416x16x4F64Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f64_16x16x4_f64", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF6416x16x4F64Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3462,7 +3882,11 @@ VMfmaF644x4x44bF64Vop3pMfma::VMfmaF644x4x44bF64Vop3pMfma(const MachineInst *inst
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F64_4X4X4_4B_F64);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3471,8 +3895,9 @@ DecodeResult decodeVMfmaF644x4x44bF64Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f64_4x4x4_4b_f64", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF644x4x44bF64Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3510,7 +3935,14 @@ VMfmaF3216x16x32Bf8Bf8Vop3pMfma::VMfmaF3216x16x32Bf8Bf8Vop3pMfma(const MachineIn
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_16X16X32_BF8_BF8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3519,8 +3951,9 @@ DecodeResult decodeVMfmaF3216x16x32Bf8Bf8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_16x16x32_bf8_bf8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3216x16x32Bf8Bf8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3558,7 +3991,14 @@ VMfmaF3216x16x32Bf8Fp8Vop3pMfma::VMfmaF3216x16x32Bf8Fp8Vop3pMfma(const MachineIn
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_16X16X32_BF8_FP8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3567,8 +4007,9 @@ DecodeResult decodeVMfmaF3216x16x32Bf8Fp8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_16x16x32_bf8_fp8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3216x16x32Bf8Fp8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3606,7 +4047,14 @@ VMfmaF3216x16x32Fp8Bf8Vop3pMfma::VMfmaF3216x16x32Fp8Bf8Vop3pMfma(const MachineIn
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_16X16X32_FP8_BF8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3615,8 +4063,9 @@ DecodeResult decodeVMfmaF3216x16x32Fp8Bf8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_16x16x32_fp8_bf8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3216x16x32Fp8Bf8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3654,7 +4103,14 @@ VMfmaF3216x16x32Fp8Fp8Vop3pMfma::VMfmaF3216x16x32Fp8Fp8Vop3pMfma(const MachineIn
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_16X16X32_FP8_FP8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3663,8 +4119,9 @@ DecodeResult decodeVMfmaF3216x16x32Fp8Fp8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_16x16x32_fp8_fp8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3216x16x32Fp8Fp8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3702,7 +4159,14 @@ VMfmaF3232x32x16Bf8Bf8Vop3pMfma::VMfmaF3232x32x16Bf8Bf8Vop3pMfma(const MachineIn
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_32X32X16_BF8_BF8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3711,8 +4175,9 @@ DecodeResult decodeVMfmaF3232x32x16Bf8Bf8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_32x32x16_bf8_bf8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3232x32x16Bf8Bf8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3750,7 +4215,14 @@ VMfmaF3232x32x16Bf8Fp8Vop3pMfma::VMfmaF3232x32x16Bf8Fp8Vop3pMfma(const MachineIn
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_32X32X16_BF8_FP8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3759,8 +4231,9 @@ DecodeResult decodeVMfmaF3232x32x16Bf8Fp8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_32x32x16_bf8_fp8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3232x32x16Bf8Fp8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3798,7 +4271,14 @@ VMfmaF3232x32x16Fp8Bf8Vop3pMfma::VMfmaF3232x32x16Fp8Bf8Vop3pMfma(const MachineIn
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_32X32X16_FP8_BF8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3807,8 +4287,9 @@ DecodeResult decodeVMfmaF3232x32x16Fp8Bf8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_32x32x16_fp8_bf8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3232x32x16Fp8Bf8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3846,7 +4327,14 @@ VMfmaF3232x32x16Fp8Fp8Vop3pMfma::VMfmaF3232x32x16Fp8Fp8Vop3pMfma(const MachineIn
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  if ((1u << inst_.cbsz) > 1u || (inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) {
+    flags_ |= INVALID_MFMA_BROADCAST;
+  }
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_F32_32X32X16_FP8_FP8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3855,8 +4343,9 @@ DecodeResult decodeVMfmaF3232x32x16Fp8Fp8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_mfma_f32_32x32x16_fp8_fp8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VMfmaF3232x32x16Fp8Fp8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3893,7 +4382,11 @@ VSmfmacF3216x16x64Bf8Bf8Vop3pMfma::VSmfmacF3216x16x64Bf8Bf8Vop3pMfma(const Machi
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_16X16X64_BF8_BF8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3902,8 +4395,9 @@ DecodeResult decodeVSmfmacF3216x16x64Bf8Bf8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_16x16x64_bf8_bf8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3216x16x64Bf8Bf8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3940,7 +4434,11 @@ VSmfmacF3216x16x64Bf8Fp8Vop3pMfma::VSmfmacF3216x16x64Bf8Fp8Vop3pMfma(const Machi
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_16X16X64_BF8_FP8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3949,8 +4447,9 @@ DecodeResult decodeVSmfmacF3216x16x64Bf8Fp8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_16x16x64_bf8_fp8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3216x16x64Bf8Fp8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -3987,7 +4486,11 @@ VSmfmacF3216x16x64Fp8Bf8Vop3pMfma::VSmfmacF3216x16x64Fp8Bf8Vop3pMfma(const Machi
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_16X16X64_FP8_BF8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -3996,8 +4499,9 @@ DecodeResult decodeVSmfmacF3216x16x64Fp8Bf8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_16x16x64_fp8_bf8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3216x16x64Fp8Bf8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -4034,7 +4538,11 @@ VSmfmacF3216x16x64Fp8Fp8Vop3pMfma::VSmfmacF3216x16x64Fp8Fp8Vop3pMfma(const Machi
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_16X16X64_FP8_FP8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -4043,8 +4551,9 @@ DecodeResult decodeVSmfmacF3216x16x64Fp8Fp8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_16x16x64_fp8_fp8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3216x16x64Fp8Fp8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -4081,7 +4590,11 @@ VSmfmacF3232x32x32Bf8Bf8Vop3pMfma::VSmfmacF3232x32x32Bf8Bf8Vop3pMfma(const Machi
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_32X32X32_BF8_BF8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -4090,8 +4603,9 @@ DecodeResult decodeVSmfmacF3232x32x32Bf8Bf8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_32x32x32_bf8_bf8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3232x32x32Bf8Bf8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -4128,7 +4642,11 @@ VSmfmacF3232x32x32Bf8Fp8Vop3pMfma::VSmfmacF3232x32x32Bf8Fp8Vop3pMfma(const Machi
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_32X32X32_BF8_FP8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -4137,8 +4655,9 @@ DecodeResult decodeVSmfmacF3232x32x32Bf8Fp8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_32x32x32_bf8_fp8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3232x32x32Bf8Fp8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -4175,7 +4694,11 @@ VSmfmacF3232x32x32Fp8Bf8Vop3pMfma::VSmfmacF3232x32x32Fp8Bf8Vop3pMfma(const Machi
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_32X32X32_FP8_BF8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -4184,8 +4707,9 @@ DecodeResult decodeVSmfmacF3232x32x32Fp8Bf8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_32x32x32_fp8_bf8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3232x32x32Fp8Bf8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -4222,7 +4746,11 @@ VSmfmacF3232x32x32Fp8Fp8Vop3pMfma::VSmfmacF3232x32x32Fp8Fp8Vop3pMfma(const Machi
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= MFMA;
+  set_amdgpu_operation(amdgpu::Operation::V_SMFMAC_F32_32X32X32_FP8_FP8);
+  flags_ |= MATRIX_OP;
 }
 
 namespace detail {
@@ -4231,8 +4759,9 @@ DecodeResult decodeVSmfmacF3232x32x32Fp8Fp8Vop3pMfma(const MachineInst *opcode,
   Result validation = Vop3pMfma::validate_encoding(
       "v_smfmac_f32_32x32x32_fp8_fp8", reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode),
       emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<VSmfmacF3232x32x32Fp8Fp8Vop3pMfma>(opcode);
 }
 } // namespace detail
@@ -4267,6 +4796,12 @@ VMfmaScaleF3216x16x128F8f6f4Vop3px2::VMfmaScaleF3216x16x128F8f6f4Vop3px2(const M
       scale_src0(32, OperandType::OPR_SRC_SIMPLE, reinterpret_cast<const OpEncoding *>(inst)->src0),
       scale_src1(32, OperandType::OPR_SRC_SIMPLE, reinterpret_cast<const OpEncoding *>(inst)->src1),
       raw_words_{inst[0], inst[1], inst[2], inst[3]} {
+  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
+  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  scale_src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
+  scale_src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   size_ = 16;
   raw_encoding_ = raw_words_.data();
   dst_operands_[0] = &vdst;
@@ -4278,6 +4813,9 @@ VMfmaScaleF3216x16x128F8f6f4Vop3px2::VMfmaScaleF3216x16x128F8f6f4Vop3px2(const M
   num_src_ = 5;
   num_dst_ = 1;
   flags_ |= MFMA;
+  flags_ |= MATRIX_OP;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_SCALE_F32_16X16X128_F8F6F4);
+  flags_ |= MATRIX_REGISTER_ACCESSES | DIRECT_REGISTER_ACCESSES;
 }
 
 VMfmaScaleF3232x32x64F8f6f4Vop3px2::VMfmaScaleF3232x32x64F8f6f4Vop3px2(const MachineInst *inst)
@@ -4310,6 +4848,12 @@ VMfmaScaleF3232x32x64F8f6f4Vop3px2::VMfmaScaleF3232x32x64F8f6f4Vop3px2(const Mac
       scale_src0(32, OperandType::OPR_SRC_SIMPLE, reinterpret_cast<const OpEncoding *>(inst)->src0),
       scale_src1(32, OperandType::OPR_SRC_SIMPLE, reinterpret_cast<const OpEncoding *>(inst)->src1),
       raw_words_{inst[0], inst[1], inst[2], inst[3]} {
+  vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
+  src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
+  src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
+  scale_src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
+  scale_src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   size_ = 16;
   raw_encoding_ = raw_words_.data();
   dst_operands_[0] = &vdst;
@@ -4321,6 +4865,9 @@ VMfmaScaleF3232x32x64F8f6f4Vop3px2::VMfmaScaleF3232x32x64F8f6f4Vop3px2(const Mac
   num_src_ = 5;
   num_dst_ = 1;
   flags_ |= MFMA;
+  flags_ |= MATRIX_OP;
+  set_amdgpu_operation(amdgpu::Operation::V_MFMA_SCALE_F32_32X32X64_F8F6F4);
+  flags_ |= MATRIX_REGISTER_ACCESSES | DIRECT_REGISTER_ACCESSES;
 }
 
 } // namespace cdna4

@@ -4,6 +4,8 @@
 #pragma once
 
 #include "rocjitsu/vm/plugins/execution_plugin.h"
+#include "rocjitsu/vm/plugins/instruction_family.h"
+#include "util/statistics.h"
 
 #include <array>
 #include <chrono>
@@ -14,20 +16,12 @@
 
 namespace rocjitsu::plugins::throughput {
 
-/// Exclusive instruction families used by the throughput report. The order is
-/// part of the JSONL schema and should remain stable.
-enum class InstructionFamily : size_t {
-  Scalar,
-  Vector,
-  Matrix,
-  Lds,
-  Global,
-  Control,
-  Other,
-  Count,
-};
+/// The throughput report shares its instruction families with the
+/// instruction-mix report so the two are joinable; see
+/// plugins/instruction_family.h.
+using InstructionFamily = plugins::InstructionFamily;
 
-inline constexpr size_t kInstructionFamilyCount = static_cast<size_t>(InstructionFamily::Count);
+inline constexpr size_t kInstructionFamilyCount = plugins::kInstructionFamilyCount;
 using InstructionCounts = std::array<uint64_t, kInstructionFamilyCount>;
 using UntimedInstructions = std::array<uint64_t, kInstructionFamilyCount>;
 using InstructionNanoseconds = std::array<uint64_t, kInstructionFamilyCount>;
@@ -101,7 +95,7 @@ private:
   UntimedInstructions aggregate_untimed_instructions_{};
   Clock::time_point first_begin_{};
   Clock::time_point last_end_{};
-  double dispatch_seconds_sum_ = 0.0;
+  stats::SampleSummary dispatch_durations_;
   uint64_t completed_dispatches_ = 0;
   bool have_active_window_ = false;
   bool summary_emitted_ = false;

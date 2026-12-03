@@ -37,10 +37,15 @@ namespace kfd
 // expose the stream-ABI dispatch-log contract (dispatch_log_stream_format).
 // Pure filesystem scan, parameterized on the root for testability. CPU-only
 // nodes (gpu_id == 0) and nodes exposing only the legacy GFX9 dispatch_log_format
-// are excluded -- the stream reader speaks stream ABI v3 and must not treat the
+// are excluded -- the stream reader speaks stream ABI v4 and must not treat the
 // retired per-record format selector as support.
 std::unordered_set<uint32_t>
 discover_stream_dispatch_log_gpus(const char* nodes_path);
+
+// Gate @profiler_abi_version (from the profiler VERSION ioctl), then discover
+// stream-capable GPUs under @nodes_path. Empty means fall back to HSA timestamps.
+std::unordered_set<uint32_t>
+discover_dispatch_log_gpus(uint32_t profiler_abi_version, const char* nodes_path);
 
 // Env opt-out, open /dev/kfd, profiler VERSION ioctl, ABI check, GPU discovery.
 // Idempotent, never throws. Starts no reader thread; it arms the ring eagerly only

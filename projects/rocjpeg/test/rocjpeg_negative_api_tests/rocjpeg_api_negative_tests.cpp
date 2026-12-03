@@ -23,16 +23,1078 @@ THE SOFTWARE.
 
 #include "rocjpeg_api_negative_tests.h"
 
+#include <hip/hip_runtime_api.h>
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <iomanip>
+#include <memory>
+#include <sstream>
+#include <thread>
+#include <utility>
+
+namespace {
+
+/**
+ * @brief A minimal 16x16 4:2:0 baseline JPEG used as a fuzzing seed.
+ *
+ * Mutating a well formed stream reaches far more of the parser than random
+ * bytes do, because most of the marker structure survives each mutation.
+ */
+const std::vector<uint8_t> &ColorSeedJpeg() {
+    static const std::vector<uint8_t> kSeed = {
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
+        0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43,
+        0x00, 0x28, 0x1C, 0x1E, 0x23, 0x1E, 0x19, 0x28, 0x23, 0x21, 0x23, 0x2D,
+        0x2B, 0x28, 0x30, 0x3C, 0x64, 0x41, 0x3C, 0x37, 0x37, 0x3C, 0x7B, 0x58,
+        0x5D, 0x49, 0x64, 0x91, 0x80, 0x99, 0x96, 0x8F, 0x80, 0x8C, 0x8A, 0xA0,
+        0xB4, 0xE6, 0xC3, 0xA0, 0xAA, 0xDA, 0xAD, 0x8A, 0x8C, 0xC8, 0xFF, 0xCB,
+        0xDA, 0xEE, 0xF5, 0xFF, 0xFF, 0xFF, 0x9B, 0xC1, 0xFF, 0xFF, 0xFF, 0xFA,
+        0xFF, 0xE6, 0xFD, 0xFF, 0xF8, 0xFF, 0xDB, 0x00, 0x43, 0x01, 0x2B, 0x2D,
+        0x2D, 0x3C, 0x35, 0x3C, 0x76, 0x41, 0x41, 0x76, 0xF8, 0xA5, 0x8C, 0xA5,
+        0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8,
+        0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8,
+        0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8,
+        0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8, 0xF8,
+        0xF8, 0xF8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x10, 0x00, 0x10, 0x03,
+        0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xFF, 0xC4, 0x00,
+        0x15, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0xFF, 0xC4, 0x00, 0x14,
+        0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xC4, 0x00, 0x14, 0x01, 0x01,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x03, 0xFF, 0xC4, 0x00, 0x14, 0x11, 0x01, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0xFF, 0xDA, 0x00, 0x0C, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03,
+        0x11, 0x00, 0x3F, 0x00, 0x94, 0x01, 0x1D, 0xFF, 0xD9
+    };
+    return kSeed;
+}
+
+/**
+ * @brief A minimal 8x8 grayscale (4:0:0) baseline JPEG used as a fuzzing seed.
+ *
+ * The single-component path takes different branches than the color path in
+ * both the SOF component loop and the chroma subsampling classifier.
+ */
+const std::vector<uint8_t> &GraySeedJpeg() {
+    static const std::vector<uint8_t> kSeed = {
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
+        0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43,
+        0x00, 0x28, 0x1C, 0x1E, 0x23, 0x1E, 0x19, 0x28, 0x23, 0x21, 0x23, 0x2D,
+        0x2B, 0x28, 0x30, 0x3C, 0x64, 0x41, 0x3C, 0x37, 0x37, 0x3C, 0x7B, 0x58,
+        0x5D, 0x49, 0x64, 0x91, 0x80, 0x99, 0x96, 0x8F, 0x80, 0x8C, 0x8A, 0xA0,
+        0xB4, 0xE6, 0xC3, 0xA0, 0xAA, 0xDA, 0xAD, 0x8A, 0x8C, 0xC8, 0xFF, 0xCB,
+        0xDA, 0xEE, 0xF5, 0xFF, 0xFF, 0xFF, 0x9B, 0xC1, 0xFF, 0xFF, 0xFF, 0xFA,
+        0xFF, 0xE6, 0xFD, 0xFF, 0xF8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x08,
+        0x00, 0x08, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xC4, 0x00, 0x14, 0x00, 0x01,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x03, 0xFF, 0xC4, 0x00, 0x14, 0x10, 0x01, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00,
+        0x17, 0xFF, 0xD9
+    };
+    return kSeed;
+}
+
+/**
+ * @brief A 64x64 4:2:0 baseline JPEG with a color gradient, decoded by
+ *        TestCrossDeviceDecode and TestCropMatchesFullDecode.
+ *
+ * 64x64 is the smallest image rocJPEG decodes, and the gradient keeps a correct
+ * decode from matching an output buffer that was never written. Red rises to
+ * the right, green rises downwards and blue falls along both, so U and V differ
+ * and change from one chroma sample to the next in both directions.
+ */
+const std::vector<uint8_t> &CrossDeviceJpeg() {
+    static const std::vector<uint8_t> kJpeg = {
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
+        0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43,
+        0x00, 0x08, 0x06, 0x06, 0x07, 0x06, 0x05, 0x08, 0x07, 0x07, 0x07, 0x09,
+        0x09, 0x08, 0x0A, 0x0C, 0x14, 0x0D, 0x0C, 0x0B, 0x0B, 0x0C, 0x19, 0x12,
+        0x13, 0x0F, 0x14, 0x1D, 0x1A, 0x1F, 0x1E, 0x1D, 0x1A, 0x1C, 0x1C, 0x20,
+        0x24, 0x2E, 0x27, 0x20, 0x22, 0x2C, 0x23, 0x1C, 0x1C, 0x28, 0x37, 0x29,
+        0x2C, 0x30, 0x31, 0x34, 0x34, 0x34, 0x1F, 0x27, 0x39, 0x3D, 0x38, 0x32,
+        0x3C, 0x2E, 0x33, 0x34, 0x32, 0xFF, 0xDB, 0x00, 0x43, 0x01, 0x09, 0x09,
+        0x09, 0x0C, 0x0B, 0x0C, 0x18, 0x0D, 0x0D, 0x18, 0x32, 0x21, 0x1C, 0x21,
+        0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+        0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+        0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+        0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+        0x32, 0x32, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x40, 0x00, 0x40, 0x03,
+        0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xFF, 0xC4, 0x00,
+        0x17, 0x00, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x03, 0x06, 0x07, 0xFF, 0xC4,
+        0x00, 0x17, 0x10, 0x00, 0x03, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x03, 0x61, 0xFF,
+        0xC4, 0x00, 0x17, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x07, 0x06, 0x04,
+        0xFF, 0xC4, 0x00, 0x16, 0x11, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x04,
+        0xFF, 0xDA, 0x00, 0x0C, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00,
+        0x3F, 0x00, 0xE4, 0xE9, 0x0C, 0x10, 0x91, 0xC1, 0x29, 0x0C, 0x10, 0x91,
+        0xC2, 0xAE, 0xFA, 0x4E, 0x19, 0x9C, 0x15, 0x23, 0x82, 0x12, 0x18, 0x25,
+        0x23, 0x82, 0x12, 0x00, 0xEF, 0xA4, 0x7E, 0x67, 0x06, 0x48, 0x60, 0x84,
+        0x8E, 0x09, 0x48, 0x60, 0x84, 0x8E, 0x03, 0xBE, 0x91, 0xE9, 0x9C, 0x15,
+        0x23, 0x82, 0x12, 0x02, 0x52, 0x38, 0x21, 0x20, 0x0E, 0xFA, 0x47, 0xE6,
+        0x71, 0x9A, 0x48, 0x60, 0x84, 0x8E, 0x09, 0x48, 0xE0, 0x84, 0x8E, 0x1A,
+        0x77, 0xD2, 0x43, 0x66, 0x70, 0x54, 0x8E, 0x08, 0x48, 0x09, 0x48, 0xE0,
+        0x84, 0x80, 0x3B, 0xE9, 0x1F, 0x99, 0xC1, 0x92, 0x18, 0x21, 0x23, 0x82,
+        0x52, 0x38, 0x5D, 0x23, 0x80, 0xEF, 0xA4, 0x7E, 0x67, 0x06, 0x48, 0xE0,
+        0x84, 0x80, 0x94, 0x86, 0x08, 0x48, 0x03, 0xBE, 0x91, 0xF9, 0x9C, 0x66,
+        0x92, 0x38, 0x5D, 0x23, 0x82, 0x92, 0x38, 0x5D, 0x23, 0x86, 0x99, 0xF4,
+        0x90, 0xD9, 0x9C, 0x19, 0x21, 0x82, 0x12, 0x02, 0x52, 0x18, 0x21, 0x20,
+        0x10, 0xFA, 0x47, 0xE6, 0x70, 0x64, 0x8E, 0x17, 0x48, 0xE0, 0xA4, 0x8E,
+        0x17, 0x48, 0xE0, 0x3B, 0xE9, 0x1E, 0x99, 0xC1, 0x92, 0x18, 0x21, 0x20,
+        0x25, 0x21, 0x82, 0x12, 0x18, 0x0E, 0xFA, 0x47, 0xE6, 0x71, 0x9A, 0x48,
+        0xE1, 0x74, 0x8E, 0x0A, 0x48, 0xE1, 0x74, 0x8E, 0x1A, 0x67, 0xD2, 0x43,
+        0x66, 0x70, 0x64, 0x86, 0x08, 0x48, 0x60, 0x94, 0x80, 0x84, 0x86, 0x04,
+        0x3E, 0x91, 0xF9, 0x9C, 0x19, 0x23, 0x85, 0xD2, 0x38, 0x29, 0x23, 0x85,
+        0xD2, 0x38, 0x0E, 0xFA, 0x47, 0xE6, 0x70, 0x64, 0x80, 0x84, 0x86, 0x09,
+        0x48, 0x08, 0x48, 0x60, 0x3B, 0xE9, 0x1F, 0x99, 0xC7, 0xFF, 0xD9
+    };
+    return kJpeg;
+}
+
+/**
+ * @brief The gradient of CrossDeviceJpeg as a 64x64 4:2:2 baseline JPEG, decoded
+ *        by TestCropMatchesFullDecode.
+ */
+const std::vector<uint8_t> &Gradient422Jpeg() {
+    static const std::vector<uint8_t> kJpeg = {
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
+        0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43,
+        0x00, 0x08, 0x06, 0x06, 0x07, 0x06, 0x05, 0x08, 0x07, 0x07, 0x07, 0x09,
+        0x09, 0x08, 0x0A, 0x0C, 0x14, 0x0D, 0x0C, 0x0B, 0x0B, 0x0C, 0x19, 0x12,
+        0x13, 0x0F, 0x14, 0x1D, 0x1A, 0x1F, 0x1E, 0x1D, 0x1A, 0x1C, 0x1C, 0x20,
+        0x24, 0x2E, 0x27, 0x20, 0x22, 0x2C, 0x23, 0x1C, 0x1C, 0x28, 0x37, 0x29,
+        0x2C, 0x30, 0x31, 0x34, 0x34, 0x34, 0x1F, 0x27, 0x39, 0x3D, 0x38, 0x32,
+        0x3C, 0x2E, 0x33, 0x34, 0x32, 0xFF, 0xDB, 0x00, 0x43, 0x01, 0x09, 0x09,
+        0x09, 0x0C, 0x0B, 0x0C, 0x18, 0x0D, 0x0D, 0x18, 0x32, 0x21, 0x1C, 0x21,
+        0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+        0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+        0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+        0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+        0x32, 0x32, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x40, 0x00, 0x40, 0x03,
+        0x01, 0x21, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xFF, 0xC4, 0x00,
+        0x17, 0x00, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x03, 0x06, 0x07, 0xFF, 0xC4,
+        0x00, 0x17, 0x10, 0x00, 0x03, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x03, 0x61, 0xFF,
+        0xC4, 0x00, 0x17, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x07, 0x06, 0x04,
+        0xFF, 0xC4, 0x00, 0x17, 0x11, 0x00, 0x03, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x03,
+        0x04, 0xFF, 0xDA, 0x00, 0x0C, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11,
+        0x00, 0x3F, 0x00, 0xE4, 0xE9, 0x0C, 0x10, 0x91, 0xC2, 0xBF, 0x7A, 0x9C,
+        0xD9, 0x9C, 0xBA, 0x47, 0x04, 0x24, 0x30, 0x1E, 0xF5, 0x1F, 0xCC, 0xE2,
+        0x12, 0x18, 0x21, 0x23, 0x80, 0xF7, 0xA8, 0xFE, 0x67, 0x2E, 0x91, 0xC1,
+        0x09, 0x00, 0x7B, 0xD4, 0x7F, 0x33, 0x99, 0xA4, 0x86, 0x08, 0x48, 0xE1,
+        0xB7, 0xBD, 0x48, 0xC6, 0x67, 0x2E, 0x91, 0xC1, 0x09, 0x00, 0x8B, 0xD4,
+        0x7B, 0x33, 0x88, 0x48, 0x60, 0x84, 0x8E, 0x03, 0xDE, 0xA3, 0xF9, 0x9C,
+        0xBA, 0x47, 0x04, 0x24, 0x01, 0xEF, 0x51, 0xFC, 0xCE, 0x66, 0x92, 0x18,
+        0x21, 0x23, 0x86, 0xDE, 0xF5, 0x23, 0x19, 0x9C, 0xBA, 0x47, 0x04, 0x24,
+        0x01, 0xEF, 0x51, 0xFC, 0xCE, 0x21, 0x21, 0x82, 0x12, 0x38, 0x0F, 0x7A,
+        0x8F, 0x66, 0x72, 0xE9, 0x1C, 0x10, 0x90, 0x07, 0xBD, 0x47, 0xF3, 0x39,
+        0x9A, 0x48, 0xE0, 0x84, 0x8E, 0x1B, 0x7B, 0xD4, 0x8C, 0x66, 0x72, 0xE9,
+        0x1C, 0x10, 0x90, 0x08, 0xBD, 0x47, 0xF3, 0x38, 0x84, 0x8E, 0x17, 0x48,
+        0xE0, 0x3D, 0xEA, 0x3F, 0x99, 0xC4, 0x24, 0x30, 0x42, 0x40, 0x1E, 0xF5,
+        0x1E, 0xCC, 0xE6, 0x69, 0x23, 0x85, 0xD2, 0x38, 0x6D, 0xEF, 0x52, 0x31,
+        0x99, 0xC4, 0x24, 0x30, 0x42, 0x40, 0x1E, 0xF5, 0x1F, 0xCC, 0xE2, 0x12,
+        0x38, 0x5D, 0x23, 0x80, 0xF7, 0xA8, 0xFE, 0x67, 0x10, 0x90, 0xC1, 0x09,
+        0x00, 0x7B, 0xD4, 0x7F, 0x33, 0x99, 0xA4, 0x8E, 0x17, 0x48, 0xE1, 0xB7,
+        0xBD, 0x48, 0xC6, 0x67, 0x10, 0x90, 0xC1, 0x09, 0x00, 0x7B, 0xD4, 0x7B,
+        0x33, 0x88, 0x48, 0xE1, 0x74, 0x8E, 0x04, 0x5E, 0xA3, 0xF9, 0x9C, 0x42,
+        0x43, 0x04, 0x24, 0x30, 0x1E, 0xF5, 0x1F, 0xCC, 0xE6, 0x69, 0x23, 0x85,
+        0xD2, 0x38, 0x6D, 0xEF, 0x52, 0x31, 0x99, 0xC4, 0x24, 0x30, 0x42, 0x43,
+        0x01, 0xEF, 0x51, 0xFC, 0xCE, 0x21, 0x23, 0x85, 0xD2, 0x38, 0x0F, 0x7A,
+        0x8F, 0x66, 0x71, 0x09, 0x01, 0x09, 0x0C, 0x07, 0xBD, 0x47, 0xF3, 0x39,
+        0x9A, 0x48, 0xE1, 0x74, 0x8E, 0x1B, 0x7B, 0xD4, 0x8C, 0x66, 0x71, 0x09,
+        0x01, 0x09, 0x0C, 0x07, 0xBD, 0x47, 0xF3, 0x38, 0x84, 0x8E, 0x17, 0x48,
+        0xE0, 0x45, 0xEA, 0x3F, 0x99, 0xC4, 0x24, 0x04, 0x24, 0x30, 0x1E, 0xF5,
+        0x1E, 0xCC, 0xE7, 0xFF, 0xD9
+    };
+    return kJpeg;
+}
+
+/**
+ * @brief The gradient of CrossDeviceJpeg as a 64x64 4:4:0 baseline JPEG, decoded
+ *        by TestCropMatchesFullDecode.
+ */
+const std::vector<uint8_t> &Gradient440Jpeg() {
+    static const std::vector<uint8_t> kJpeg = {
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
+        0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43,
+        0x00, 0x08, 0x06, 0x06, 0x07, 0x06, 0x05, 0x08, 0x07, 0x07, 0x07, 0x09,
+        0x09, 0x08, 0x0A, 0x0C, 0x14, 0x0D, 0x0C, 0x0B, 0x0B, 0x0C, 0x19, 0x12,
+        0x13, 0x0F, 0x14, 0x1D, 0x1A, 0x1F, 0x1E, 0x1D, 0x1A, 0x1C, 0x1C, 0x20,
+        0x24, 0x2E, 0x27, 0x20, 0x22, 0x2C, 0x23, 0x1C, 0x1C, 0x28, 0x37, 0x29,
+        0x2C, 0x30, 0x31, 0x34, 0x34, 0x34, 0x1F, 0x27, 0x39, 0x3D, 0x38, 0x32,
+        0x3C, 0x2E, 0x33, 0x34, 0x32, 0xFF, 0xDB, 0x00, 0x43, 0x01, 0x09, 0x09,
+        0x09, 0x0C, 0x0B, 0x0C, 0x18, 0x0D, 0x0D, 0x18, 0x32, 0x21, 0x1C, 0x21,
+        0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+        0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+        0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+        0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+        0x32, 0x32, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x40, 0x00, 0x40, 0x03,
+        0x01, 0x12, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xFF, 0xC4, 0x00,
+        0x17, 0x00, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x04, 0x06, 0x07, 0xFF, 0xC4,
+        0x00, 0x17, 0x10, 0x00, 0x03, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x03, 0x61, 0xFF,
+        0xC4, 0x00, 0x18, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x05, 0x06, 0x08,
+        0x07, 0xFF, 0xC4, 0x00, 0x17, 0x11, 0x00, 0x03, 0x01, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
+        0x03, 0x04, 0xFF, 0xDA, 0x00, 0x0C, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03,
+        0x11, 0x00, 0x3F, 0x00, 0xE4, 0xE9, 0x0C, 0x11, 0x48, 0x61, 0xEB, 0xAF,
+        0xA4, 0x93, 0x3B, 0x13, 0x24, 0x70, 0x45, 0x23, 0x80, 0xDF, 0x49, 0x42,
+        0x76, 0x25, 0x48, 0xE0, 0x8A, 0x47, 0x01, 0xBE, 0x91, 0xF3, 0xB1, 0x32,
+        0x43, 0x04, 0x52, 0x00, 0xDF, 0x49, 0x42, 0x76, 0x26, 0x48, 0x60, 0x8A,
+        0x43, 0x01, 0xBE, 0x91, 0xF3, 0xB1, 0x32, 0x47, 0x04, 0x52, 0x38, 0x0D,
+        0xF4, 0x8F, 0x9D, 0x89, 0x52, 0x38, 0x22, 0x91, 0xC0, 0x6F, 0xA4, 0xA1,
+        0x3B, 0x13, 0x24, 0x04, 0x52, 0x00, 0xDF, 0x48, 0xF9, 0xD8, 0xCD, 0x24,
+        0x30, 0x45, 0x23, 0x86, 0xCD, 0xF4, 0x9C, 0xFD, 0x3B, 0x13, 0x24, 0x70,
+        0x45, 0x23, 0x80, 0xDF, 0x48, 0xF9, 0xD8, 0x95, 0x23, 0x82, 0x29, 0x1C,
+        0x06, 0xFA, 0x4A, 0x13, 0xB1, 0x32, 0x40, 0x45, 0x20, 0x0D, 0xF4, 0x8F,
+        0x9D, 0x89, 0x92, 0x18, 0x22, 0x91, 0xC0, 0x6F, 0xA4, 0xA1, 0x3B, 0x13,
+        0x24, 0x70, 0x41, 0x23, 0x80, 0xDF, 0x48, 0xF9, 0xD8, 0x99, 0x23, 0x82,
+        0x29, 0x0C, 0x06, 0xFA, 0x47, 0xCE, 0xC4, 0xC9, 0x01, 0x14, 0x80, 0x37,
+        0xD2, 0x50, 0x9D, 0x8C, 0xD2, 0x47, 0x04, 0x52, 0x38, 0x6C, 0xDF, 0x49,
+        0xCF, 0xB3, 0xB1, 0x2A, 0x47, 0x04, 0x52, 0x38, 0x0D, 0xF4, 0x94, 0x27,
+        0x62, 0x64, 0x86, 0x08, 0xA4, 0x30, 0x1B, 0xE9, 0x1F, 0x3B, 0x13, 0x24,
+        0x04, 0x52, 0x00, 0xDF, 0x48, 0xF9, 0xD8, 0x99, 0x23, 0x82, 0x29, 0x1C,
+        0x06, 0xFA, 0x4A, 0x13, 0xB1, 0x2A, 0x47, 0x04, 0x52, 0x38, 0x0D, 0xF4,
+        0x8F, 0x9D, 0x89, 0x92, 0x18, 0x22, 0x90, 0xC0, 0x6F, 0xA4, 0xA1, 0x3B,
+        0x13, 0x24, 0x04, 0x52, 0x18, 0x0D, 0xF4, 0x8F, 0x9D, 0x8C, 0xD2, 0x47,
+        0x04, 0x52, 0x38, 0x6C, 0xDF, 0x49, 0xCF, 0xD3, 0xB1, 0x2A, 0x47, 0x04,
+        0x52, 0x38, 0x0D, 0xF4, 0x8F, 0x9D, 0x89, 0x92, 0x18, 0x22, 0x90, 0x06,
+        0xFA, 0x4A, 0x13, 0xB1, 0x32, 0x43, 0x04, 0x52, 0x18, 0x0D, 0xF4, 0x8F,
+        0x9D, 0x89, 0x92, 0x38, 0x22, 0x91, 0xC0, 0x6F, 0xA4, 0x7C, 0xEC, 0x4A,
+        0x91, 0xC1, 0x14, 0x8E, 0x03, 0x7D, 0x25, 0x09, 0xD8, 0x99, 0x20, 0x22,
+        0x90, 0x06, 0xFA, 0x47, 0xCE, 0xC4, 0xC9, 0x0C, 0x11, 0x48, 0x60, 0x37,
+        0xD2, 0x50, 0x9D, 0x8F, 0xFF, 0xD9
+    };
+    return kJpeg;
+}
+
+/**
+ * @brief A color of the TestOddDimensionChroma images, as RGB and as the Cb and Cr samples JPEG encodes it as
+ *        (ITU-T T.871).
+ */
+struct OddDimensionColor {
+    uint8_t rgb[3];
+    uint8_t cb;
+    uint8_t cr;
+};
+
+/** @brief The color of the TestOddDimensionChroma images, except for their last row or column. */
+constexpr OddDimensionColor kBodyColor = {{200, 30, 30}, 99, 213};
+/** @brief The color of the last row (odd height) or the last column (odd width) of the TestOddDimensionChroma images. */
+constexpr OddDimensionColor kEdgeColor = {{30, 30, 200}, 213, 114};
+
+/**
+ * @brief A 64x65 4:2:0 baseline JPEG, decoded by TestOddDimensionChroma.
+ *
+ * The TestOddDimensionChroma images are kBodyColor except for their last row (odd height) or last column (odd width),
+ * which is kEdgeColor. The last chroma row or column of such an image covers only that image row or column, so it
+ * has the chroma of kEdgeColor, and the one before it the chroma of kBodyColor. The images were encoded with
+ * libjpeg-turbo at quality 95 with optimized Huffman tables.
+ */
+const std::vector<uint8_t> &OddHeight420Jpeg() {
+    static const std::vector<uint8_t> kJpeg = {
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
+        0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43,
+        0x00, 0x02, 0x01, 0x01, 0x01, 0x01, 0x01, 0x02, 0x01, 0x01, 0x01, 0x02,
+        0x02, 0x02, 0x02, 0x02, 0x04, 0x03, 0x02, 0x02, 0x02, 0x02, 0x05, 0x04,
+        0x04, 0x03, 0x04, 0x06, 0x05, 0x06, 0x06, 0x06, 0x05, 0x06, 0x06, 0x06,
+        0x07, 0x09, 0x08, 0x06, 0x07, 0x09, 0x07, 0x06, 0x06, 0x08, 0x0B, 0x08,
+        0x09, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x06, 0x08, 0x0B, 0x0C, 0x0B, 0x0A,
+        0x0C, 0x09, 0x0A, 0x0A, 0x0A, 0xFF, 0xDB, 0x00, 0x43, 0x01, 0x02, 0x02,
+        0x02, 0x02, 0x02, 0x02, 0x05, 0x03, 0x03, 0x05, 0x0A, 0x07, 0x06, 0x07,
+        0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A,
+        0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A,
+        0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A,
+        0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A,
+        0x0A, 0x0A, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x41, 0x00, 0x40, 0x03,
+        0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xFF, 0xC4, 0x00,
+        0x15, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0xFF, 0xC4, 0x00, 0x14,
+        0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xC4, 0x00, 0x16, 0x01, 0x01,
+        0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x09, 0x07, 0xFF, 0xC4, 0x00, 0x14, 0x11, 0x01,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0xFF, 0xDA, 0x00, 0x0C, 0x03, 0x01, 0x00, 0x02,
+        0x11, 0x03, 0x11, 0x00, 0x3F, 0x00, 0x90, 0xC0, 0x61, 0x6A, 0xA8, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0xFC, 0x05,
+        0xC8, 0x47, 0x30, 0x00, 0x00, 0x00, 0x00, 0x7F, 0xFF, 0xD9
+    };
+    return kJpeg;
+}
+
+/** @brief A 64x65 4:4:0 baseline JPEG (luma sampled 1x2), decoded by TestOddDimensionChroma. */
+const std::vector<uint8_t> &OddHeight440Jpeg() {
+    static const std::vector<uint8_t> kJpeg = {
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
+        0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43,
+        0x00, 0x02, 0x01, 0x01, 0x01, 0x01, 0x01, 0x02, 0x01, 0x01, 0x01, 0x02,
+        0x02, 0x02, 0x02, 0x02, 0x04, 0x03, 0x02, 0x02, 0x02, 0x02, 0x05, 0x04,
+        0x04, 0x03, 0x04, 0x06, 0x05, 0x06, 0x06, 0x06, 0x05, 0x06, 0x06, 0x06,
+        0x07, 0x09, 0x08, 0x06, 0x07, 0x09, 0x07, 0x06, 0x06, 0x08, 0x0B, 0x08,
+        0x09, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x06, 0x08, 0x0B, 0x0C, 0x0B, 0x0A,
+        0x0C, 0x09, 0x0A, 0x0A, 0x0A, 0xFF, 0xDB, 0x00, 0x43, 0x01, 0x02, 0x02,
+        0x02, 0x02, 0x02, 0x02, 0x05, 0x03, 0x03, 0x05, 0x0A, 0x07, 0x06, 0x07,
+        0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A,
+        0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A,
+        0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A,
+        0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A,
+        0x0A, 0x0A, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x41, 0x00, 0x40, 0x03,
+        0x01, 0x12, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xFF, 0xC4, 0x00,
+        0x15, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0xFF, 0xC4, 0x00, 0x14,
+        0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xC4, 0x00, 0x16, 0x01, 0x01,
+        0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x09, 0x07, 0xFF, 0xC4, 0x00, 0x14, 0x11, 0x01,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0xFF, 0xDA, 0x00, 0x0C, 0x03, 0x01, 0x00, 0x02,
+        0x11, 0x03, 0x11, 0x00, 0x3F, 0x00, 0x90, 0xC6, 0x16, 0xAA, 0x80, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0xFC, 0x5C, 0x84, 0x73, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x7F, 0xFF, 0xD9
+    };
+    return kJpeg;
+}
+
+/** @brief A 65x64 4:2:0 baseline JPEG, decoded by TestOddDimensionChroma. */
+const std::vector<uint8_t> &OddWidth420Jpeg() {
+    static const std::vector<uint8_t> kJpeg = {
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
+        0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43,
+        0x00, 0x02, 0x01, 0x01, 0x01, 0x01, 0x01, 0x02, 0x01, 0x01, 0x01, 0x02,
+        0x02, 0x02, 0x02, 0x02, 0x04, 0x03, 0x02, 0x02, 0x02, 0x02, 0x05, 0x04,
+        0x04, 0x03, 0x04, 0x06, 0x05, 0x06, 0x06, 0x06, 0x05, 0x06, 0x06, 0x06,
+        0x07, 0x09, 0x08, 0x06, 0x07, 0x09, 0x07, 0x06, 0x06, 0x08, 0x0B, 0x08,
+        0x09, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x06, 0x08, 0x0B, 0x0C, 0x0B, 0x0A,
+        0x0C, 0x09, 0x0A, 0x0A, 0x0A, 0xFF, 0xDB, 0x00, 0x43, 0x01, 0x02, 0x02,
+        0x02, 0x02, 0x02, 0x02, 0x05, 0x03, 0x03, 0x05, 0x0A, 0x07, 0x06, 0x07,
+        0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A,
+        0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A,
+        0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A,
+        0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A,
+        0x0A, 0x0A, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x40, 0x00, 0x41, 0x03,
+        0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xFF, 0xC4, 0x00,
+        0x15, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0xFF, 0xC4, 0x00, 0x14,
+        0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xC4, 0x00, 0x16, 0x01, 0x01,
+        0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x09, 0x07, 0xFF, 0xC4, 0x00, 0x14, 0x11, 0x01,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0xFF, 0xDA, 0x00, 0x0C, 0x03, 0x01, 0x00, 0x02,
+        0x11, 0x03, 0x11, 0x00, 0x3F, 0x00, 0x90, 0xC0, 0x61, 0x6A, 0xA8, 0x00,
+        0x00, 0x00, 0x00, 0x09, 0xFC, 0x05, 0xC8, 0x47, 0x35, 0x00, 0x02, 0x1B,
+        0xAC, 0x60, 0x00, 0x00, 0x00, 0x00, 0x27, 0xF0, 0x17, 0x21, 0x1C, 0xD4,
+        0x00, 0x08, 0x6E, 0xB1, 0x80, 0x00, 0x00, 0x00, 0x00, 0x9F, 0xC0, 0x5C,
+        0x84, 0x73, 0x50, 0x00, 0x21, 0xBA, 0xC6, 0x00, 0x00, 0x00, 0x00, 0x02,
+        0x7F, 0x01, 0x72, 0x11, 0xCD, 0xFF, 0xD9
+    };
+    return kJpeg;
+}
+
+/** @brief A 65x64 4:2:2 baseline JPEG, decoded by TestOddDimensionChroma. */
+const std::vector<uint8_t> &OddWidth422Jpeg() {
+    static const std::vector<uint8_t> kJpeg = {
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
+        0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43,
+        0x00, 0x02, 0x01, 0x01, 0x01, 0x01, 0x01, 0x02, 0x01, 0x01, 0x01, 0x02,
+        0x02, 0x02, 0x02, 0x02, 0x04, 0x03, 0x02, 0x02, 0x02, 0x02, 0x05, 0x04,
+        0x04, 0x03, 0x04, 0x06, 0x05, 0x06, 0x06, 0x06, 0x05, 0x06, 0x06, 0x06,
+        0x07, 0x09, 0x08, 0x06, 0x07, 0x09, 0x07, 0x06, 0x06, 0x08, 0x0B, 0x08,
+        0x09, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x06, 0x08, 0x0B, 0x0C, 0x0B, 0x0A,
+        0x0C, 0x09, 0x0A, 0x0A, 0x0A, 0xFF, 0xDB, 0x00, 0x43, 0x01, 0x02, 0x02,
+        0x02, 0x02, 0x02, 0x02, 0x05, 0x03, 0x03, 0x05, 0x0A, 0x07, 0x06, 0x07,
+        0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A,
+        0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A,
+        0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A,
+        0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A,
+        0x0A, 0x0A, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x40, 0x00, 0x41, 0x03,
+        0x01, 0x21, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xFF, 0xC4, 0x00,
+        0x15, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0xFF, 0xC4, 0x00, 0x14,
+        0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xC4, 0x00, 0x16, 0x01, 0x01,
+        0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x09, 0x07, 0xFF, 0xC4, 0x00, 0x14, 0x11, 0x01,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0xFF, 0xDA, 0x00, 0x0C, 0x03, 0x01, 0x00, 0x02,
+        0x11, 0x03, 0x11, 0x00, 0x3F, 0x00, 0x90, 0xC6, 0x16, 0xAA, 0x80, 0x00,
+        0x00, 0x09, 0xFC, 0x5C, 0x84, 0x73, 0x50, 0x02, 0x1B, 0xAC, 0x60, 0x00,
+        0x00, 0x02, 0x7F, 0x17, 0x21, 0x1C, 0xD4, 0x00, 0x86, 0xEB, 0x18, 0x00,
+        0x00, 0x00, 0x9F, 0xC5, 0xC8, 0x47, 0x35, 0x00, 0x21, 0xBA, 0xC6, 0x00,
+        0x00, 0x00, 0x27, 0xF1, 0x72, 0x11, 0xCD, 0x40, 0x08, 0x6E, 0xB1, 0x80,
+        0x00, 0x00, 0x09, 0xFC, 0x5C, 0x84, 0x73, 0x50, 0x02, 0x1B, 0xAC, 0x60,
+        0x00, 0x00, 0x02, 0x7F, 0x17, 0x21, 0x1C, 0xD4, 0x00, 0x86, 0xEB, 0x18,
+        0x00, 0x00, 0x00, 0x9F, 0xC5, 0xC8, 0x47, 0x35, 0x00, 0x21, 0xBA, 0xC6,
+        0x00, 0x00, 0x00, 0x27, 0xF1, 0x72, 0x11, 0xCD, 0xFF, 0xD9
+    };
+    return kJpeg;
+}
+
+/** @brief Frees a HIP device buffer owned by a std::unique_ptr. */
+struct HipBufferDeleter {
+    void operator()(void *buffer) const { (void)hipFree(buffer); }
+};
+
+/** @brief Destroys a rocJPEG decoder handle owned by a std::unique_ptr. */
+struct RocJpegHandleDeleter {
+    void operator()(void *handle) const { (void)rocJpegDestroy(handle); }
+};
+
+/**
+ * @brief A reproducible pseudo random number generator (xorshift32).
+ *
+ * A fuzz failure is only actionable if it can be replayed, so the generator is
+ * seeded deterministically and the seed is printed with every run.
+ */
+class FuzzRandom {
+    public:
+        explicit FuzzRandom(uint32_t seed) : state_(seed == 0 ? 1u : seed) {}
+        uint32_t Next() {
+            state_ ^= state_ << 13;
+            state_ ^= state_ >> 17;
+            state_ ^= state_ << 5;
+            return state_;
+        }
+        /** @brief Returns a value in [0, bound), or 0 when bound is 0. */
+        uint32_t Below(uint32_t bound) { return bound == 0 ? 0 : Next() % bound; }
+    private:
+        uint32_t state_;
+};
+
+/**
+ * @brief Renders one byte as two uppercase hex digits, for naming a case after
+ *        the marker code it is built around.
+ */
+std::string ToHex(uint8_t value) {
+    std::ostringstream oss;
+    oss << std::uppercase << std::hex << std::setfill('0') << std::setw(2) << static_cast<int>(value);
+    return oss.str();
+}
+
+/**
+ * @brief Renders a stream as hex so a failing fuzz case can be pasted back in.
+ *
+ * Long streams are elided in the middle; the head holds the marker structure
+ * and the tail holds the truncation point, which is what a triage usually needs.
+ */
+std::string HexDump(const std::vector<uint8_t> &data) {
+    static constexpr size_t kHead = 48;
+    static constexpr size_t kTail = 16;
+    std::ostringstream oss;
+    oss << std::uppercase << std::hex << std::setfill('0');
+    oss << "size=" << std::dec << data.size() << " bytes:";
+    const bool elide = data.size() > kHead + kTail;
+    const size_t head_count = elide ? kHead : data.size();
+    for (size_t i = 0; i < head_count; i++) {
+        oss << (i % 16 == 0 ? "\n  " : " ") << std::hex << std::setw(2) << static_cast<int>(data[i]);
+    }
+    if (elide) {
+        oss << "\n  ... " << std::dec << (data.size() - kHead - kTail) << " bytes omitted ...";
+        for (size_t i = data.size() - kTail; i < data.size(); i++) {
+            oss << " " << std::hex << std::setw(2) << static_cast<int>(data[i]);
+        }
+    }
+    return oss.str();
+}
+
+/**
+ * @brief Reports whether a status is one of the documented RocJpegStatus values.
+ *
+ * A status outside the enum means the parser returned uninitialized or
+ * corrupted state rather than a decision about the stream.
+ */
+bool IsKnownStatus(RocJpegStatus status) {
+    return status <= ROCJPEG_STATUS_SUCCESS && status > ROCJPEG_STATUS_MAX_VALUE;
+}
+
+/**
+ * @brief Finds the offset of the first occurrence of a marker in a stream.
+ *
+ * @param data The stream to search.
+ * @param marker The marker code that follows the 0xFF prefix.
+ * @return The offset of the 0xFF byte, or data.size() when the marker is absent.
+ */
+size_t FindMarker(const std::vector<uint8_t> &data, uint8_t marker) {
+    for (size_t i = 0; i + 1 < data.size(); i++) {
+        if (data[i] == 0xFF && data[i + 1] == marker) {
+            return i;
+        }
+    }
+    return data.size();
+}
+
+/**
+ * @brief Finds a marker by walking the segment structure of a stream.
+ *
+ * Unlike FindMarker this does not match byte pairs inside segment payloads. It
+ * starts at SOI and steps from one marker to the next, skipping each
+ * length-bearing payload by its declared size, so a 0xFF marker_code planted in
+ * an APPn or DQT payload is never mistaken for a real marker. The walk gives up
+ * as soon as the structure stops making sense, which keeps callers from drawing
+ * conclusions from a stream whose layout could not be followed.
+ *
+ * @param data The stream to search.
+ * @param marker The marker code that follows the 0xFF prefix.
+ * @return The offset of the 0xFF byte, or data.size() when the marker was not
+ *         reached, including when the walk could not be completed.
+ */
+size_t FindStructuralMarker(const std::vector<uint8_t> &data, uint8_t marker) {
+    if (data.size() < 2 || data[0] != 0xFF || data[1] != 0xD8) {
+        return data.size();
+    }
+    size_t offset = 2;
+    while (offset + 1 < data.size()) {
+        if (data[offset] != 0xFF) {
+            return data.size();
+        }
+        // ISO/IEC 10918-1 B.1.1.2: any number of 0xFF fill bytes may precede a
+        // marker, so the code is the first byte after the run of 0xFF.
+        while (offset < data.size() && data[offset] == 0xFF) {
+            offset++;
+        }
+        if (offset >= data.size()) {
+            return data.size();
+        }
+        const uint8_t marker_code = data[offset++];
+        if (marker_code == marker) {
+            return offset - 2;
+        }
+        if (marker_code == 0x00 || marker_code == 0x01 || (marker_code >= 0xD0 && marker_code <= 0xD9)) {
+            // TEM, the restart markers and SOI/EOI carry no payload. A 0x00 here
+            // would be byte stuffing outside entropy-coded data, which is not a
+            // structure this walk can follow.
+            if (marker_code == 0x00 || marker_code == 0xD9) {
+                return data.size();
+            }
+            continue;
+        }
+        if (offset + 1 >= data.size()) {
+            return data.size();
+        }
+        const size_t segment_length = (static_cast<size_t>(data[offset]) << 8) | data[offset + 1];
+        if (segment_length < 2 || segment_length > data.size() - offset) {
+            return data.size();
+        }
+        offset += segment_length;
+    }
+    return data.size();
+}
+
+/**
+ * @brief Reports whether a scan body carries at least one byte of coded data.
+ *
+ * Not every byte between the scan header and the EOI is entropy-coded data, so
+ * a byte count cannot answer this. ISO/IEC 10918-1 B.1.1.2 and B.1.1.3 define
+ * what a 0xFF introduces inside a scan: a run of fill bytes before a marker, a
+ * stuffed 0x00 standing for one real 0xFF of coded data, or a restart marker
+ * that carries no bits of its own. Everything else is coded data. Walking those
+ * tokens is what separates a scan of "FF D0 FF D9", which holds nothing but a
+ * restart, from one that actually encodes a block.
+ *
+ * @param data The stream the scan belongs to.
+ * @param scan_start The offset of the first byte after the scan header.
+ * @param scan_end The offset one past the last byte of the scan.
+ * @return true when the scan contains at least one byte of coded data.
+ */
+bool ScanHasEntropyData(const std::vector<uint8_t> &data, size_t scan_start, size_t scan_end) {
+    size_t offset = scan_start;
+    while (offset < scan_end) {
+        if (data[offset] != 0xFF) {
+            return true;
+        }
+        // Any number of 0xFF fill bytes may precede a marker, so the code is
+        // the first byte after the run.
+        while (offset < scan_end && data[offset] == 0xFF) {
+            offset++;
+        }
+        if (offset >= scan_end) {
+            // A trailing 0xFF run is fill or a truncated marker, never data.
+            return false;
+        }
+        const uint8_t marker_code = data[offset];
+        if (marker_code == 0x00) {
+            // Byte stuffing: this pair stands for one 0xFF of coded data.
+            return true;
+        }
+        if (marker_code < 0xD0 || marker_code > 0xD7) {
+            // Any other marker terminates the scan, so nothing beyond it counts.
+            return false;
+        }
+        offset++;
+    }
+    return false;
+}
+
+/**
+ * @brief Reads an unsigned environment variable, falling back to a default.
+ *
+ * The whole string has to be a positive number that fits in a uint32_t. A
+ * value that is out of range, negative or only partly numeric is rejected
+ * rather than narrowed, because narrowing would quietly change how much
+ * fuzzing runs: 4294967296 would wrap to zero and skip the fuzz loops
+ * altogether, and "100junk" would be read as 100. A rejected value is
+ * reported so that a typo in the override does not look like a clean run.
+ */
+uint32_t EnvOrDefault(const char *name, uint32_t fallback) {
+    const char *value = std::getenv(name);
+    if (value == nullptr || *value == '\0') {
+        return fallback;
+    }
+    // strtoull negates a leading minus into the unsigned range, so "-18446744073709551615"
+    // would come back as 1. Reject the sign before parsing instead. That means
+    // skipping exactly the leading whitespace strtoull skips: looking at a
+    // narrower set would leave the sign behind a character the loop stops on but
+    // strtoull steps over, and "\n-18446744073709551615" would parse as 1 again.
+    const char *digits = value;
+    while (std::isspace(static_cast<unsigned char>(*digits))) {
+        digits++;
+    }
+    char *end = nullptr;
+    const unsigned long long parsed = std::strtoull(digits, &end, 0);
+    if (*digits != '-' && end != digits && *end == '\0' && parsed > 0 && parsed <= UINT32_MAX) {
+        return static_cast<uint32_t>(parsed);
+    }
+    std::cerr << "warning: ignoring " << name << "=" << value
+              << ", expected a number between 1 and " << UINT32_MAX
+              << "; using " << fallback << std::endl;
+    return fallback;
+}
+
+/**
+ * @brief A crop rectangle that the decode APIs must reject for the 16x16 ColorSeedJpeg.
+ */
+struct InvalidCropCase {
+    const char *name;
+    int16_t left;
+    int16_t top;
+    int16_t right;
+    int16_t bottom;
+};
+
+/**
+ * @brief Crop rectangles that do not lie within a 16x16 image.
+ *
+ * The offset case mirrors a crop sized to fit the image but positioned so that
+ * it runs past the right and bottom edges, which was previously accepted.
+ */
+const std::vector<InvalidCropCase> &InvalidCropCases() {
+    static const std::vector<InvalidCropCase> kCases = {
+        {"right past the image width", 0, 0, 32, 16},
+        {"bottom past the image height", 0, 0, 16, 32},
+        {"image-sized crop at an offset", 8, 8, 24, 24},
+        {"negative left", -2, 0, 8, 8},
+        {"negative top", 0, -2, 8, 8},
+        {"right before left", 8, 0, 4, 8},
+        {"bottom before top", 0, 8, 8, 4},
+        {"zero width", 4, 4, 4, 8},
+    };
+    return kCases;
+}
+
+/**
+ * @brief Builds decode parameters with the crop rectangle of the given case.
+ */
+RocJpegDecodeParams CropDecodeParams(const InvalidCropCase &crop_case) {
+    RocJpegDecodeParams decode_params = {};
+    decode_params.output_format = ROCJPEG_OUTPUT_NATIVE;
+    decode_params.crop_rectangle.left = crop_case.left;
+    decode_params.crop_rectangle.top = crop_case.top;
+    decode_params.crop_rectangle.right = crop_case.right;
+    decode_params.crop_rectangle.bottom = crop_case.bottom;
+    return decode_params;
+}
+
+/**
+ * @brief Builds a JPEG of the given size and sampling factors from the color seed, by default a flat 4:2:0 image.
+ *
+ * The 16x16 seed is below the minimum size the hardware decoder accepts, so tests that need a decode to be
+ * submitted build a larger image from it the same way as the restart marker fixture of TestStreamParseFuzz: the
+ * frame is widened to width x height, a DRI segment of one MCU is inserted ahead of the scan header, and the
+ * scan repeats an all-zero MCU once per 16x16 block with a restart marker between MCUs.
+ *
+ * Any sampling factors with 2x2 luma keep the MCU at 16x16. The MCU is coded for them with the seed's Huffman
+ * tables, in which an all-zero luma block is 1 bit of DC plus 1 bit of EOB, and a chroma block, whose only DC symbol
+ * is category 3, is 1 bit of code plus 3 additional bits plus 1 bit of EOB. That is 18 bits for 4:2:0 and 28 for
+ * 4:4:0 with Cb and Cr at 2x1, padded to a byte boundary with 1 bits. Category 3 codes differences of 4 to 7, so
+ * where a chroma component has two blocks per MCU their DC values differ and the chroma is not flat.
+ *
+ * @param width The image width; a multiple of 16.
+ * @param height The image height; a multiple of 16.
+ * @param sampling_factors The Y, Cb, and Cr sampling factor bytes of the frame header (horizontal factor in the high
+ *        nibble); the Y factors must be 2x2.
+ * @return The stream, or an empty vector if the Y sampling factors are not 2x2 or the seed no longer carries parsable
+ *         SOF and SOS segments.
+ */
+std::vector<uint8_t> FlatColorJpeg(uint16_t width, uint16_t height,
+                                   const std::array<uint8_t, 3> &sampling_factors = {0x22, 0x11, 0x11}) {
+    const std::vector<uint8_t> &seed = ColorSeedJpeg();
+    const size_t sof_offset = FindMarker(seed, 0xC0);
+    const size_t sos_offset = FindMarker(seed, 0xDA);
+    if (sampling_factors[0] != 0x22 || sof_offset + 18 > seed.size() || sos_offset + 4 > seed.size()) {
+        return {};
+    }
+    const size_t scan_start = sos_offset + 2 + ((static_cast<size_t>(seed[sos_offset + 2]) << 8) | seed[sos_offset + 3]);
+    if (scan_start > seed.size()) {
+        return {};
+    }
+    std::vector<uint8_t> jpeg(seed.begin(), seed.begin() + scan_start);
+    jpeg[sof_offset + 5] = static_cast<uint8_t>(height >> 8);
+    jpeg[sof_offset + 6] = static_cast<uint8_t>(height & 0xFF);
+    jpeg[sof_offset + 7] = static_cast<uint8_t>(width >> 8);
+    jpeg[sof_offset + 8] = static_cast<uint8_t>(width & 0xFF);
+    // The component descriptors follow the 8-byte segment header as (identifier, sampling factors, quantisation table)
+    // triplets.
+    uint32_t mcu_bits = 0;
+    for (size_t i = 0; i < sampling_factors.size(); i++) {
+        jpeg[sof_offset + 11 + 3 * i] = sampling_factors[i];
+        mcu_bits += (sampling_factors[i] >> 4) * (sampling_factors[i] & 0x0F) * (i == 0 ? 2u : 5u);
+    }
+    const std::vector<uint8_t> dri_segment = {0xFF, 0xDD, 0x00, 0x04, 0x00, 0x01};
+    jpeg.insert(jpeg.begin() + sos_offset, dri_segment.begin(), dri_segment.end());
+    std::vector<uint8_t> complete_mcu((mcu_bits + 7) / 8, 0x00);
+    if (mcu_bits % 8 != 0) {
+        complete_mcu.back() = static_cast<uint8_t>(0xFF >> (mcu_bits % 8));
+    }
+    const uint32_t num_mcus = (width / 16u) * (height / 16u);
+    for (uint32_t i = 0; i < num_mcus; i++) {
+        if (i > 0) {
+            jpeg.push_back(0xFF);
+            jpeg.push_back(static_cast<uint8_t>(0xD0 + (i - 1) % 8));
+        }
+        jpeg.insert(jpeg.end(), complete_mcu.begin(), complete_mcu.end());
+    }
+    jpeg.push_back(0xFF);
+    jpeg.push_back(0xD9);
+    return jpeg;
+}
+
+/**
+ * @brief How the samples of one output plane cover the image, for comparing a crop with the full decode.
+ *
+ * A sample takes bytes_per_sample bytes and covers x_subsampling x y_subsampling pixels. Sample (row, column) of a
+ * crop whose top left corner is (left, top) must equal sample (top / y_subsampling + row, left / x_subsampling + column)
+ * of the full decode: the chroma of the crop starts with the chroma sample covering its left column and top row. The
+ * samples of a packed YUYV plane are macropixels of two pixels, whose chroma follows that rule but whose two luma
+ * bytes come from the crop's own pixels.
+ */
+struct PlaneLayout {
+    uint32_t x_subsampling;
+    uint32_t y_subsampling;
+    uint32_t bytes_per_sample;
+    bool packed_yuyv;
+};
+
+/**
+ * @brief Describes the planes of an output format for the chroma subsamplings of TestCropMatchesFullDecode: 4:2:0,
+ *        4:2:2 and 4:4:0.
+ */
+std::vector<PlaneLayout> OutputPlaneLayouts(RocJpegOutputFormat output_format, RocJpegChromaSubsampling subsampling) {
+    const PlaneLayout pixel = {1, 1, 1, false};
+    const PlaneLayout chroma = {subsampling == ROCJPEG_CSS_440 ? 1u : 2u, subsampling == ROCJPEG_CSS_422 ? 1u : 2u, 1, false};
+    switch (output_format) {
+        case ROCJPEG_OUTPUT_NATIVE:
+            if (subsampling == ROCJPEG_CSS_420) {
+                // Luma, then interleaved U,V pairs.
+                return {pixel, {2, 2, 2, false}};
+            } else if (subsampling == ROCJPEG_CSS_422) {
+                // Y0, U, Y1, V macropixels.
+                return {{2, 1, 4, true}};
+            }
+            return {pixel, chroma, chroma};
+        case ROCJPEG_OUTPUT_YUV_PLANAR:
+            return {pixel, chroma, chroma};
+        case ROCJPEG_OUTPUT_Y:
+            return {pixel};
+        case ROCJPEG_OUTPUT_RGB:
+            return {{1, 1, 3, false}};
+        default:
+            return {pixel, pixel, pixel};
+    }
+}
+
+/**
+ * @brief Counts the bytes of one plane of a crop that differ from the full decode, as described by PlaneLayout.
+ *
+ * Only width / x_subsampling columns and height / y_subsampling rows of samples are compared, which every output holds
+ * whatever the parity of the crop size. Packed YUYV rows are compared over all width * 2 bytes instead: with an odd
+ * width they end with the Y and U of the last pixel, half a macropixel that whole-macropixel columns would leave out.
+ *
+ * @param layout The layout of the plane.
+ * @param crop The plane of the crop.
+ * @param full The same plane of the full decode.
+ * @param pitch The pitch of both planes.
+ * @param crop_params The decode parameters of the crop.
+ * @param first_mismatch Receives the position and the values of the first differing byte.
+ * @return The number of differing bytes.
+ */
+uint32_t CountCropMismatches(const PlaneLayout &layout, const std::vector<uint8_t> &crop, const std::vector<uint8_t> &full,
+                             uint32_t pitch, const RocJpegDecodeParams &crop_params, std::string &first_mismatch) {
+    const uint32_t left = crop_params.crop_rectangle.left;
+    const uint32_t top = crop_params.crop_rectangle.top;
+    const uint32_t num_rows = (crop_params.crop_rectangle.bottom - top) / layout.y_subsampling;
+    const uint32_t num_columns = (crop_params.crop_rectangle.right - left) / layout.x_subsampling;
+    const uint32_t num_row_bytes = layout.packed_yuyv ? (crop_params.crop_rectangle.right - left) * 2
+                                                      : num_columns * layout.bytes_per_sample;
+    uint32_t num_mismatches = 0;
+    for (uint32_t row = 0; row < num_rows; row++) {
+        const size_t crop_row = static_cast<size_t>(row) * pitch;
+        const size_t full_row = static_cast<size_t>(top / layout.y_subsampling + row) * pitch;
+        for (uint32_t byte = 0; byte < num_row_bytes; byte++) {
+            const uint32_t column = byte / layout.bytes_per_sample;
+            const uint32_t byte_in_sample = byte % layout.bytes_per_sample;
+            uint32_t full_byte = (left / layout.x_subsampling + column) * layout.bytes_per_sample + byte_in_sample;
+            if (layout.packed_yuyv && byte_in_sample % 2 == 0) {
+                // Y0 and Y1 of macropixel `column` are the luma of crop pixels 2 * column and 2 * column + 1.
+                full_byte = (left + 2 * column + byte_in_sample / 2) * 2;
+            }
+            if (crop[crop_row + byte] != full[full_row + full_byte]) {
+                if (num_mismatches == 0) {
+                    first_mismatch = "row " + std::to_string(row) + ", byte " + std::to_string(byte) + ": expected " +
+                                     std::to_string(full[full_row + full_byte]) + " but got " + std::to_string(crop[crop_row + byte]);
+                }
+                num_mismatches++;
+            }
+        }
+    }
+    return num_mismatches;
+}
+
+/**
+ * @brief An image decoded by TestOddDimensionChroma, with the chroma subsampling and the component sizes
+ *        rocJpegGetImageInfo must report for it.
+ */
+struct OddDimensionImage {
+    const char *name;
+    const std::vector<uint8_t> &(*jpeg)();
+    RocJpegChromaSubsampling subsampling;
+    uint32_t width;
+    uint32_t height;
+    uint32_t chroma_width;  // Rounded up, as ITU-T T.81 defines the dimensions of a subsampled component.
+    uint32_t chroma_height; // Rounded up.
+};
+
+/** @brief The images decoded by TestOddDimensionChroma. */
+const std::vector<OddDimensionImage> &OddDimensionImages() {
+    static const std::vector<OddDimensionImage> kImages = {
+        {"64x65 4:2:0", OddHeight420Jpeg, ROCJPEG_CSS_420, 64, 65, 32, 33},
+        {"64x65 4:4:0", OddHeight440Jpeg, ROCJPEG_CSS_440, 64, 65, 64, 33},
+        {"65x64 4:2:0", OddWidth420Jpeg, ROCJPEG_CSS_420, 65, 64, 33, 32},
+        {"65x64 4:2:2", OddWidth422Jpeg, ROCJPEG_CSS_422, 65, 64, 33, 64},
+    };
+    return kImages;
+}
+
+/** @brief The pitch and the number of rows of an output plane. */
+struct PlaneSize {
+    uint32_t pitch;
+    uint32_t rows;
+};
+
+/** @brief The number of bytes after each output plane of TestOddDimensionChroma that a decode must not change. */
+constexpr size_t kCanarySize = 64;
+/** @brief The fill of the TestOddDimensionChroma output buffers, which is far from every sample of its images. */
+constexpr uint8_t kOutputFill = 0xA5;
+/** @brief How far a decoded sample may be from the value of its color, for the JPEG compression and the RGB conversion. */
+constexpr int kSampleTolerance = 16;
+
+/**
+ * @brief Decodes into planes of exactly the given sizes, each followed by a canary, and reads the planes back.
+ *
+ * The planes share one allocation, each followed by kCanarySize bytes, so a decode that writes past the end of a
+ * plane changes the canary after it rather than memory the test cannot see. The whole allocation starts out filled
+ * with kOutputFill.
+ *
+ * @param handle The decoder handle.
+ * @param stream_handle The parsed stream to decode.
+ * @param decode_params The output format and crop rectangle of the decode.
+ * @param sizes The pitch and rows of each plane, in channel order.
+ * @param label Describes the decode in error messages.
+ * @param planes Receives the planes, pitch * rows bytes each.
+ * @return EXIT_SUCCESS if the decode succeeds and leaves every canary unchanged, EXIT_FAILURE otherwise.
+ */
+int DecodeIntoPlanes(RocJpegHandle handle, RocJpegStreamHandle stream_handle, const RocJpegDecodeParams &decode_params,
+                     const std::vector<PlaneSize> &sizes, const std::string &label, std::vector<std::vector<uint8_t>> &planes) {
+    planes.clear();
+    std::vector<size_t> offsets;
+    size_t total_size = 0;
+    for (const PlaneSize &size : sizes) {
+        offsets.push_back(total_size);
+        total_size += static_cast<size_t>(size.pitch) * size.rows + kCanarySize;
+    }
+    void *buffer = nullptr;
+    if (hipMalloc(&buffer, total_size) != hipSuccess) {
+        std::cerr << label << ": hipMalloc failed for the output" << std::endl;
+        return EXIT_FAILURE;
+    }
+    std::unique_ptr<void, HipBufferDeleter> buffer_owner(buffer);
+    if (hipMemset(buffer, kOutputFill, total_size) != hipSuccess) {
+        std::cerr << label << ": hipMemset failed for the output" << std::endl;
+        return EXIT_FAILURE;
+    }
+    RocJpegImage destination = {};
+    for (size_t c = 0; c < sizes.size(); c++) {
+        destination.channel[c] = static_cast<uint8_t *>(buffer) + offsets[c];
+        destination.pitch[c] = sizes[c].pitch;
+    }
+    RocJpegStatus rocjpeg_status = rocJpegDecode(handle, stream_handle, &decode_params, &destination);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << label << ": Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    std::vector<uint8_t> output(total_size);
+    if (hipMemcpy(output.data(), buffer, total_size, hipMemcpyDeviceToHost) != hipSuccess) {
+        std::cerr << label << ": Failed to copy the output to the host" << std::endl;
+        return EXIT_FAILURE;
+    }
+    int result = EXIT_SUCCESS;
+    for (size_t c = 0; c < sizes.size(); c++) {
+        const size_t plane_end = offsets[c] + static_cast<size_t>(sizes[c].pitch) * sizes[c].rows;
+        planes.emplace_back(output.begin() + offsets[c], output.begin() + plane_end);
+        if (std::any_of(output.begin() + plane_end, output.begin() + plane_end + kCanarySize,
+                        [](uint8_t value) { return value != kOutputFill; })) {
+            std::cerr << label << ": Expected nothing written past channel " << c << " (pitch " << sizes[c].pitch << ", "
+                      << sizes[c].rows << " rows) but the canary after it was overwritten" << std::endl;
+            result = EXIT_FAILURE;
+        }
+    }
+    return result;
+}
+
+/**
+ * @brief Checks that the last row or column of a decoded plane has the edge color of the TestOddDimensionChroma
+ *        images, and the row or column before it the body color.
+ *
+ * @param plane A plane read back by DecodeIntoPlanes.
+ * @param pitch The pitch of the plane.
+ * @param width The width of the plane in pixels.
+ * @param height The height of the plane in rows.
+ * @param bytes_per_pixel 1 for a Y, U, or V plane, 3 for interleaved RGB.
+ * @param last_rows True to check the last two rows, false to check the last two columns.
+ * @param edge The bytes_per_pixel expected bytes of every pixel of the last row or column.
+ * @param body The bytes_per_pixel expected bytes of every pixel of the row or column before it.
+ * @param label Describes the plane in error messages.
+ * @return EXIT_SUCCESS if every byte is within kSampleTolerance of its expected value, EXIT_FAILURE otherwise.
+ */
+int CheckLastTwoLines(const std::vector<uint8_t> &plane, uint32_t pitch, uint32_t width, uint32_t height, uint32_t bytes_per_pixel,
+                      bool last_rows, const uint8_t *edge, const uint8_t *body, const std::string &label) {
+    const uint32_t num_lines = last_rows ? height : width;
+    const uint32_t line_length = last_rows ? width : height;
+    for (uint32_t line = num_lines - 2; line < num_lines; line++) {
+        const uint8_t *expected = (line == num_lines - 1) ? edge : body;
+        for (uint32_t i = 0; i < line_length; i++) {
+            const size_t offset = last_rows ? static_cast<size_t>(line) * pitch + i * bytes_per_pixel
+                                            : static_cast<size_t>(i) * pitch + line * bytes_per_pixel;
+            for (uint32_t k = 0; k < bytes_per_pixel; k++) {
+                if (std::abs(static_cast<int>(plane[offset + k]) - static_cast<int>(expected[k])) > kSampleTolerance) {
+                    std::cerr << label << ": Expected " << static_cast<int>(expected[k]) << " but got " << static_cast<int>(plane[offset + k])
+                              << " in " << (last_rows ? "row " : "column ") << line << " (pixel " << i << ", byte " << k << ")" << std::endl;
+                    return EXIT_FAILURE;
+                }
+            }
+        }
+    }
+    return EXIT_SUCCESS;
+}
+
+/**
+ * @brief Builds a flat JPEG of the smallest size the decoder accepts and parses it into a stream handle.
+ *
+ * @param handle The decoder handle whose minimum image size is used.
+ * @param stream_handle The stream handle to parse the JPEG into.
+ * @param jpeg Receives the stream, which must stay alive while stream_handle is decoded.
+ * @param width Receives the image width.
+ * @param height Receives the image height.
+ * @return EXIT_SUCCESS if the stream was built and parsed, EXIT_FAILURE otherwise.
+ */
+int ParseMinimumSizeFlatJpeg(RocJpegHandle handle, RocJpegStreamHandle stream_handle, std::vector<uint8_t> &jpeg,
+                             uint16_t &width, uint16_t &height) {
+    RocJpegDecodeCaps decode_caps = {};
+    RocJpegStatus rocjpeg_status = rocJpegGetDecoderCaps(handle, &decode_caps);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "rocJpegGetDecoderCaps: Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    // Round the minimum size the decoder accepts up to whole 16x16 MCUs.
+    width = static_cast<uint16_t>((std::max(decode_caps.min_width, 16u) + 15u) & ~15u);
+    height = static_cast<uint16_t>((std::max(decode_caps.min_height, 16u) + 15u) & ~15u);
+    jpeg = FlatColorJpeg(width, height);
+    if (jpeg.empty()) {
+        std::cerr << "The color seed no longer carries parsable SOF and SOS segments." << std::endl;
+        return EXIT_FAILURE;
+    }
+    rocjpeg_status = rocJpegStreamParse(jpeg.data(), jpeg.size(), stream_handle);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "Expected ROCJPEG_STATUS_SUCCESS when parsing the " << width << "x" << height << " flat JPEG but got "
+                  << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}
+
+/**
+ * @brief Raw output format values that the decode APIs must reject.
+ *
+ * ROCJPEG_OUTPUT_FORMAT_MAX is the number of output formats, not an output format. The other values lie outside the
+ * enum, as a C caller or a language binding can pass them.
+ */
+const std::vector<int32_t> &InvalidOutputFormats() {
+    static const std::vector<int32_t> kValues = {ROCJPEG_OUTPUT_FORMAT_MAX, 99, -1};
+    return kValues;
+}
+
+/**
+ * @brief Builds decode parameters with the given raw output format value and no cropping.
+ *
+ * The value is copied into output_format as a C caller would store it, because converting a value outside the range
+ * of RocJpegOutputFormat to the enum is undefined in C++.
+ */
+RocJpegDecodeParams OutputFormatDecodeParams(int32_t output_format) {
+    RocJpegDecodeParams decode_params = {};
+    static_assert(sizeof(decode_params.output_format) == sizeof(output_format), "RocJpegOutputFormat is not 32 bits wide");
+    std::memcpy(&decode_params.output_format, &output_format, sizeof(output_format));
+    return decode_params;
+}
+
+}  // namespace
+
 RocJpegApiNegativeTests:: RocJpegApiNegativeTests() {};
 
 RocJpegApiNegativeTests::~RocJpegApiNegativeTests() {
-    RocJpegStatus rocjpeg_status = rocJpegDestroy(rocjpeg_handle_);
-    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
-        std::cerr << "Failed to destroy rocjpeg handle: " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+    // Either handle can still be null here, because a test that fails before
+    // creating one returns straight away. Destroying a null handle is the
+    // documented invalid-parameter case rather than an error worth reporting,
+    // so skip it instead of printing a failure the run did not actually have.
+    if (rocjpeg_handle_ != nullptr) {
+        RocJpegStatus rocjpeg_status = rocJpegDestroy(rocjpeg_handle_);
+        rocjpeg_handle_ = nullptr;
+        if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+            std::cerr << "Failed to destroy rocjpeg handle: " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        }
     }
-    rocjpeg_status = rocJpegStreamDestroy(rocjpeg_stream_handle_);
-    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
-        std::cerr << "Failed to destroy rocjpeg stream handle " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+    if (rocjpeg_stream_handle_ != nullptr) {
+        RocJpegStatus rocjpeg_status = rocJpegStreamDestroy(rocjpeg_stream_handle_);
+        rocjpeg_stream_handle_ = nullptr;
+        if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+            std::cerr << "Failed to destroy rocjpeg stream handle " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        }
     }
 }
 
@@ -172,28 +1234,64 @@ int RocJpegApiNegativeTests::TestInvalidStreamParse() {
         return EXIT_FAILURE;
     }
 
-    // Scenario 12: Invalid AC Huffman table selector in the SOS marker
-    std::vector<uint8_t> invalid_ac_huffman_sos_data = {
-        0xFF, 0xD8, // SOI
-        0xFF, 0xDA, 0x00, 0x07, // SOS with invalid number of AC Huffman table
-        0x01, 0x00, 0x04, 0x11, 0x00
-    };
-    rocjpeg_status = rocJpegStreamParse(invalid_ac_huffman_sos_data.data(), invalid_ac_huffman_sos_data.size(), rocjpeg_stream_handle_);
-    if (rocjpeg_status != ROCJPEG_STATUS_BAD_JPEG) {
-        std::cerr << "Expected ROCJPEG_STATUS_BAD_JPEG but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+    // Scenario 12: Invalid Huffman table selectors in the SOS marker. A baseline
+    // scan may only select DC and AC tables 0 and 1. Each invalid selector is
+    // patched into the color seed, which is otherwise valid, because a hand-built
+    // SOS segment without a frame header and tables in front of it is rejected
+    // for other reasons before its selectors are checked.
+    const std::vector<uint8_t> &selector_seed = ColorSeedJpeg();
+    const size_t selector_sos_offset = FindStructuralMarker(selector_seed, 0xDA);
+    // The scan header holds the marker, a 2-byte length and the scan component
+    // count (offset 4), then a component identifier and a table byte for each
+    // component, so the table byte of component c is at offset 6 + 2c.
+    if (selector_sos_offset + 5 > selector_seed.size() ||
+        selector_sos_offset + 5 + 2 * static_cast<size_t>(selector_seed[selector_sos_offset + 4]) > selector_seed.size()) {
+        std::cerr << "The color seed no longer carries a parsable SOS segment." << std::endl;
         return EXIT_FAILURE;
     }
-
-    // Scenario 13: Invalid DC Huffman table selector in the SOS marker
-    std::vector<uint8_t> invalid_dc_huffman_sos_data = {
-        0xFF, 0xD8, // SOI
-        0xFF, 0xDA, 0x00, 0x07, // SOS with invalid number of DC Huffman table
-        0x01, 0x00, 0x44, 0x11, 0x00
-    };
-    rocjpeg_status = rocJpegStreamParse(invalid_dc_huffman_sos_data.data(), invalid_dc_huffman_sos_data.size(), rocjpeg_stream_handle_);
-    if (rocjpeg_status != ROCJPEG_STATUS_BAD_JPEG) {
-        std::cerr << "Expected ROCJPEG_STATUS_BAD_JPEG but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+    rocjpeg_status = rocJpegStreamParse(selector_seed.data(), selector_seed.size(), rocjpeg_stream_handle_);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "Expected ROCJPEG_STATUS_SUCCESS for the unmodified color seed but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
         return EXIT_FAILURE;
+    }
+    // A table byte holds the DC selector in its high nibble and the AC selector
+    // in its low nibble. Tables 2 and 3 exist only in coding processes other
+    // than baseline, and tables 4 and up in none.
+    static const uint8_t kInvalidTableBytes[] = {0x02, 0x03, 0x20, 0x30, 0x22, 0x33, 0x04, 0x40, 0xFF};
+    const uint8_t selector_scan_components = selector_seed[selector_sos_offset + 4];
+    for (uint8_t component = 0; component < selector_scan_components; component++) {
+        const size_t table_byte_offset = selector_sos_offset + 6 + 2 * static_cast<size_t>(component);
+        for (const uint8_t table_byte : kInvalidTableBytes) {
+            std::vector<uint8_t> invalid_selector_data = selector_seed;
+            invalid_selector_data[table_byte_offset] = table_byte;
+            rocjpeg_status = rocJpegStreamParse(invalid_selector_data.data(), invalid_selector_data.size(), rocjpeg_stream_handle_);
+            if (rocjpeg_status != ROCJPEG_STATUS_BAD_JPEG) {
+                std::cerr << "Expected ROCJPEG_STATUS_BAD_JPEG for Huffman table selector byte 0x" << ToHex(table_byte)
+                          << " in SOS component " << static_cast<int>(component) << " but got "
+                          << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+                return EXIT_FAILURE;
+            }
+        }
+    }
+
+    // Scenario 13: Pass a length greater than UINT32_MAX with a valid JPEG. The length must be rejected without reading
+    // the buffer, so no 4 GiB buffer is needed. Previously only the low 32 bits of the length reached the parser, so
+    // 2^32 was parsed as an empty stream and reported as a bad JPEG, and 2^32 + size and SIZE_MAX parsed the JPEG and
+    // succeeded. The JPEG is parsed with its true size first, so that the rejections can only come from the length.
+    const std::vector<uint8_t> &seed = ColorSeedJpeg();
+    rocjpeg_status = rocJpegStreamParse(seed.data(), seed.size(), rocjpeg_stream_handle_);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "Expected ROCJPEG_STATUS_SUCCESS when parsing the 16x16 seed JPEG but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    const size_t oversized_lengths[] = {size_t{1} << 32, (size_t{1} << 32) + seed.size(), SIZE_MAX};
+    for (size_t oversized_length : oversized_lengths) {
+        rocjpeg_status = rocJpegStreamParse(seed.data(), oversized_length, rocjpeg_stream_handle_);
+        if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+            std::cerr << "rocJpegStreamParse with length " << oversized_length << ": Expected ROCJPEG_STATUS_INVALID_PARAMETER but got "
+                      << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            return EXIT_FAILURE;
+        }
     }
 
     return EXIT_SUCCESS;
@@ -205,6 +1303,18 @@ int RocJpegApiNegativeTests::TestInvalidStreamDestroy() {
     RocJpegStatus rocjpeg_status = rocJpegStreamDestroy(nullptr);
     if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
         std::cerr << "Expected ROCJPEG_STATUS_INVALID_PARAMETER but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}
+
+int RocJpegApiNegativeTests::DestroyHandle() {
+    RocJpegStatus rocjpeg_status = rocJpegDestroy(rocjpeg_handle_);
+    // Cleared whatever the status was: a failed destroy is reported below, but
+    // the handle must not be left behind for the destructor either way.
+    rocjpeg_handle_ = nullptr;
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
         return EXIT_FAILURE;
     }
     return EXIT_SUCCESS;
@@ -226,9 +1336,7 @@ int RocJpegApiNegativeTests::TestInvalidCreate() {
         std::cerr << "Expected ROCJPEG_STATUS_EXECUTION_FAILED but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
         return EXIT_FAILURE;
     }
-    rocjpeg_status = rocJpegDestroy(rocjpeg_handle_);
-    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
-        std::cerr << "Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+    if (DestroyHandle()) {
         return EXIT_FAILURE;
     }
 
@@ -239,9 +1347,7 @@ int RocJpegApiNegativeTests::TestInvalidCreate() {
         std::cerr << "Expected ROCJPEG_STATUS_INVALID_PARAMETER but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
         return EXIT_FAILURE;
     }
-    rocjpeg_status = rocJpegDestroy(rocjpeg_handle_);
-    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
-        std::cerr << "Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+    if (DestroyHandle()) {
         return EXIT_FAILURE;
     }
 
@@ -252,9 +1358,7 @@ int RocJpegApiNegativeTests::TestInvalidCreate() {
         std::cerr << "Expected ROCJPEG_STATUS_NOT_IMPLEMENTED but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
         return EXIT_FAILURE;
     }
-    rocjpeg_status = rocJpegDestroy(rocjpeg_handle_);
-    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
-        std::cerr << "Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+    if (DestroyHandle()) {
         return EXIT_FAILURE;
     }
 
@@ -265,9 +1369,7 @@ int RocJpegApiNegativeTests::TestInvalidCreate() {
         std::cerr << "Expected ROCJPEG_STATUS_INVALID_PARAMETER but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
         return EXIT_FAILURE;
     }
-    rocjpeg_status = rocJpegDestroy(rocjpeg_handle_);
-    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
-        std::cerr << "Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+    if (DestroyHandle()) {
         return EXIT_FAILURE;
     }
 
@@ -299,6 +1401,63 @@ int RocJpegApiNegativeTests::TestInvalidGetImageInfo() {
     if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
         std::cerr << "Expected ROCJPEG_STATUS_INVALID_PARAMETER but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
         return EXIT_FAILURE;
+    }
+
+    // Scenario 2: Parse the 16x16 color seed with the sampling factors of its frame header replaced by both layouts
+    // of 4:4:0 and of 4:2:2. Y 2x2 with Cb and Cr 2x1 gives the chroma full width and half height, so it is 4:4:0
+    // like Y 1x2 with Cb and Cr 1x1, not 4:2:2. The scan still codes the seed's 4:2:0 MCU, so these streams are
+    // only parsed, never decoded.
+    const std::vector<uint8_t> &seed = ColorSeedJpeg();
+    const size_t sof_offset = FindMarker(seed, 0xC0);
+    if (sof_offset + 18 > seed.size()) {
+        std::cerr << "The color seed no longer carries a parsable SOF segment." << std::endl;
+        return EXIT_FAILURE;
+    }
+    const struct {
+        const char *name;
+        std::array<uint8_t, 3> sampling_factors;
+        RocJpegChromaSubsampling subsampling;
+    } sampling_cases[] = {
+        {"Y 2x2, Cb and Cr 2x1", {0x22, 0x21, 0x21}, ROCJPEG_CSS_440},
+        {"Y 1x2, Cb and Cr 1x1", {0x12, 0x11, 0x11}, ROCJPEG_CSS_440},
+        {"Y 2x2, Cb and Cr 1x2", {0x22, 0x12, 0x12}, ROCJPEG_CSS_422},
+        {"Y 2x1, Cb and Cr 1x1", {0x21, 0x11, 0x11}, ROCJPEG_CSS_422},
+    };
+    for (const auto &sampling_case : sampling_cases) {
+        std::vector<uint8_t> jpeg = seed;
+        // The component descriptors follow the 8-byte segment header as (identifier, sampling factors, quantisation
+        // table) triplets.
+        jpeg[sof_offset + 11] = sampling_case.sampling_factors[0];
+        jpeg[sof_offset + 14] = sampling_case.sampling_factors[1];
+        jpeg[sof_offset + 17] = sampling_case.sampling_factors[2];
+        rocjpeg_status = rocJpegStreamParse(jpeg.data(), jpeg.size(), rocjpeg_stream_handle_);
+        if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+            std::cerr << "rocJpegStreamParse with " << sampling_case.name << ": Expected ROCJPEG_STATUS_SUCCESS but got "
+                      << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        uint8_t num_components = 0;
+        RocJpegChromaSubsampling subsampling = ROCJPEG_CSS_UNKNOWN;
+        uint32_t widths[ROCJPEG_MAX_COMPONENT] = {};
+        uint32_t heights[ROCJPEG_MAX_COMPONENT] = {};
+        rocjpeg_status = rocJpegGetImageInfo(rocjpeg_handle_, rocjpeg_stream_handle_, &num_components, &subsampling, widths, heights);
+        if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+            std::cerr << "rocJpegGetImageInfo with " << sampling_case.name << ": Expected ROCJPEG_STATUS_SUCCESS but got "
+                      << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        // 4:4:0 halves the chroma height of the 16x16 image, and 4:2:2 its chroma width.
+        const bool is_440 = sampling_case.subsampling == ROCJPEG_CSS_440;
+        const uint32_t chroma_width = is_440 ? 16 : 8;
+        const uint32_t chroma_height = is_440 ? 8 : 16;
+        if (subsampling != sampling_case.subsampling || num_components != 3 || widths[0] != 16 || heights[0] != 16 ||
+            widths[1] != chroma_width || heights[1] != chroma_height || widths[2] != chroma_width || heights[2] != chroma_height) {
+            std::cerr << "rocJpegGetImageInfo with " << sampling_case.name << ": Expected subsampling " << static_cast<int>(sampling_case.subsampling)
+                      << " with 3 components, 16x16 luma, and " << chroma_width << "x" << chroma_height << " chroma but got subsampling "
+                      << static_cast<int>(subsampling) << " with " << static_cast<int>(num_components) << " components, " << widths[0] << "x" << heights[0]
+                      << " luma, and " << widths[1] << "x" << heights[1] << " and " << widths[2] << "x" << heights[2] << " chroma" << std::endl;
+            return EXIT_FAILURE;
+        }
     }
 
     return EXIT_SUCCESS;
@@ -335,11 +1494,516 @@ int RocJpegApiNegativeTests::TestInvalidDecode() {
        return EXIT_FAILURE;
    }
 
+   // Scenario 5: Pass a crop rectangle that does not lie within the image, to rocJpegDecode and rocJpegDecodeAsync
+   const std::vector<uint8_t> &seed = ColorSeedJpeg();
+   rocjpeg_status = rocJpegStreamParse(seed.data(), seed.size(), rocjpeg_stream_handle_);
+   if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+       std::cerr << "Expected ROCJPEG_STATUS_SUCCESS when parsing the 16x16 seed JPEG but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+       return EXIT_FAILURE;
+   }
+   RocJpegImage destination = {};
+   for (const auto &crop_case : InvalidCropCases()) {
+       decode_params = CropDecodeParams(crop_case);
+       rocjpeg_status = rocJpegDecode(rocjpeg_handle_, rocjpeg_stream_handle_, &decode_params, &destination);
+       if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+           std::cerr << "rocJpegDecode with crop rectangle (" << crop_case.name << "): Expected ROCJPEG_STATUS_INVALID_PARAMETER but got "
+                     << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+           return EXIT_FAILURE;
+       }
+       rocjpeg_status = rocJpegDecodeAsync(rocjpeg_handle_, rocjpeg_stream_handle_, &decode_params, &destination);
+       if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+           std::cerr << "rocJpegDecodeAsync with crop rectangle (" << crop_case.name << "): Expected ROCJPEG_STATUS_INVALID_PARAMETER but got "
+                     << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+           return EXIT_FAILURE;
+       }
+       // A rejected submit must not leave a decode pending for the destination.
+       rocjpeg_status = rocJpegDecodeSync(rocjpeg_handle_, &destination);
+       if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+           std::cerr << "rocJpegDecodeSync after a rejected crop rectangle (" << crop_case.name << "): Expected ROCJPEG_STATUS_INVALID_PARAMETER but got "
+                     << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+           return EXIT_FAILURE;
+       }
+   }
+
+   // Scenario 6: Pass an output format that is not a RocJpegOutputFormat value below ROCJPEG_OUTPUT_FORMAT_MAX, to
+   // rocJpegDecode and rocJpegDecodeAsync. The image is large enough to decode, so the call must be rejected for its
+   // output format before it is submitted, instead of decoding and returning success without writing the output.
+   std::vector<uint8_t> flat_jpeg;
+   uint16_t width = 0;
+   uint16_t height = 0;
+   if (ParseMinimumSizeFlatJpeg(rocjpeg_handle_, rocjpeg_stream_handle_, flat_jpeg, width, height) != EXIT_SUCCESS) {
+       return EXIT_FAILURE;
+   }
+   for (int32_t output_format : InvalidOutputFormats()) {
+       decode_params = OutputFormatDecodeParams(output_format);
+       rocjpeg_status = rocJpegDecode(rocjpeg_handle_, rocjpeg_stream_handle_, &decode_params, &destination);
+       if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+           std::cerr << "rocJpegDecode with output format " << output_format << ": Expected ROCJPEG_STATUS_INVALID_PARAMETER but got "
+                     << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+           return EXIT_FAILURE;
+       }
+       rocjpeg_status = rocJpegDecodeAsync(rocjpeg_handle_, rocjpeg_stream_handle_, &decode_params, &destination);
+       if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+           std::cerr << "rocJpegDecodeAsync with output format " << output_format << ": Expected ROCJPEG_STATUS_INVALID_PARAMETER but got "
+                     << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+           return EXIT_FAILURE;
+       }
+       // A rejected submit must not leave a decode pending for the destination.
+       rocjpeg_status = rocJpegDecodeSync(rocjpeg_handle_, &destination);
+       if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+           std::cerr << "rocJpegDecodeSync after a rejected output format " << output_format << ": Expected ROCJPEG_STATUS_INVALID_PARAMETER but got "
+                     << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+           return EXIT_FAILURE;
+       }
+   }
+
    return EXIT_SUCCESS;
 }
 
 int RocJpegApiNegativeTests::TestInvalidDecodeBatched() {
     std::cout << "info: Executing negative test cases for the rocJpegDecodeBatched API" << std::endl;
+    // Scenario 1: Pass a batch whose second image has a crop rectangle that does not lie within the image, to
+    // rocJpegDecodeBatched and rocJpegDecodeBatchedAsync. The first image requests no cropping, and the whole batch
+    // must be rejected before it is submitted.
+    const std::vector<uint8_t> &seed = ColorSeedJpeg();
+    RocJpegStatus rocjpeg_status = rocJpegStreamParse(seed.data(), seed.size(), rocjpeg_stream_handle_);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "Expected ROCJPEG_STATUS_SUCCESS when parsing the 16x16 seed JPEG but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    RocJpegStreamHandle stream_handles[2] = {rocjpeg_stream_handle_, rocjpeg_stream_handle_};
+    RocJpegImage destinations[2] = {};
+    RocJpegDecodeParams decode_params[2] = {};
+    for (const auto &crop_case : InvalidCropCases()) {
+        decode_params[1] = CropDecodeParams(crop_case);
+        rocjpeg_status = rocJpegDecodeBatched(rocjpeg_handle_, stream_handles, 2, decode_params, destinations);
+        if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+            std::cerr << "rocJpegDecodeBatched with crop rectangle (" << crop_case.name << "): Expected ROCJPEG_STATUS_INVALID_PARAMETER but got "
+                      << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        rocjpeg_status = rocJpegDecodeBatchedAsync(rocjpeg_handle_, stream_handles, 2, decode_params, destinations);
+        if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+            std::cerr << "rocJpegDecodeBatchedAsync with crop rectangle (" << crop_case.name << "): Expected ROCJPEG_STATUS_INVALID_PARAMETER but got "
+                      << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        // A rejected submit must not leave decodes pending for any destination in the batch. Check each destination
+        // on its own first: rocJpegDecodeBatchedSync stops at the first destination with nothing pending, so on its
+        // own it would also pass if only some destinations of the batch were left pending.
+        for (int k = 0; k < 2; k++) {
+            rocjpeg_status = rocJpegDecodeSync(rocjpeg_handle_, &destinations[k]);
+            if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+                std::cerr << "rocJpegDecodeSync for destination " << k << " after a rejected crop rectangle (" << crop_case.name
+                          << "): Expected ROCJPEG_STATUS_INVALID_PARAMETER but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+                return EXIT_FAILURE;
+            }
+        }
+        rocjpeg_status = rocJpegDecodeBatchedSync(rocjpeg_handle_, destinations, 2);
+        if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+            std::cerr << "rocJpegDecodeBatchedSync after a rejected crop rectangle (" << crop_case.name << "): Expected ROCJPEG_STATUS_INVALID_PARAMETER but got "
+                      << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+    }
+
+    // Scenario 2: Pass a batch whose second, and then whose first, stream handle is null to rocJpegDecodeBatched and
+    // rocJpegDecodeBatchedAsync. The whole batch must be rejected before it is submitted. The crop rectangle Scenario 1
+    // left in decode_params[1] is cleared first, so the null stream handle is the only invalid input.
+    decode_params[1] = {};
+    for (int null_index : {1, 0}) {
+        RocJpegStreamHandle stream_handles_with_null[2] = {rocjpeg_stream_handle_, rocjpeg_stream_handle_};
+        stream_handles_with_null[null_index] = nullptr;
+        rocjpeg_status = rocJpegDecodeBatched(rocjpeg_handle_, stream_handles_with_null, 2, decode_params, destinations);
+        if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+            std::cerr << "rocJpegDecodeBatched with a null stream handle at index " << null_index << ": Expected ROCJPEG_STATUS_INVALID_PARAMETER but got "
+                      << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        rocjpeg_status = rocJpegDecodeBatchedAsync(rocjpeg_handle_, stream_handles_with_null, 2, decode_params, destinations);
+        if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+            std::cerr << "rocJpegDecodeBatchedAsync with a null stream handle at index " << null_index << ": Expected ROCJPEG_STATUS_INVALID_PARAMETER but got "
+                      << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        // A rejected submit must not leave a decode pending for any destination in the batch.
+        for (int k = 0; k < 2; k++) {
+            rocjpeg_status = rocJpegDecodeSync(rocjpeg_handle_, &destinations[k]);
+            if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+                std::cerr << "rocJpegDecodeSync for destination " << k << " after a rejected null stream handle at index " << null_index
+                          << ": Expected ROCJPEG_STATUS_INVALID_PARAMETER but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+                return EXIT_FAILURE;
+            }
+        }
+    }
+
+    // Scenario 3: Pass a batch size of 0 or -1 with a valid handle and destinations to rocJpegDecodeBatchedSync
+    for (int batch_size : {0, -1}) {
+        rocjpeg_status = rocJpegDecodeBatchedSync(rocjpeg_handle_, destinations, batch_size);
+        if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+            std::cerr << "rocJpegDecodeBatchedSync with batch_size " << batch_size << ": Expected ROCJPEG_STATUS_INVALID_PARAMETER but got "
+                      << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+    }
+
+    // Scenario 4: Submit two images with rocJpegDecodeBatchedAsync, then pass rocJpegDecodeBatchedSync a third
+    // destination that has nothing pending. The call must fail without taking the two pending decodes, so syncing
+    // the original two afterwards must still succeed.
+    std::vector<uint8_t> flat_jpeg;
+    uint16_t width = 0;
+    uint16_t height = 0;
+    if (ParseMinimumSizeFlatJpeg(rocjpeg_handle_, rocjpeg_stream_handle_, flat_jpeg, width, height) != EXIT_SUCCESS) {
+        return EXIT_FAILURE;
+    }
+    constexpr int kNumSubmitted = 2;
+    RocJpegImage sync_destinations[kNumSubmitted + 1] = {};
+    RocJpegDecodeParams rgb_decode_params[kNumSubmitted] = {};
+    int result = EXIT_SUCCESS;
+    for (int k = 0; k < kNumSubmitted; k++) {
+        rgb_decode_params[k].output_format = ROCJPEG_OUTPUT_RGB;
+        sync_destinations[k].pitch[0] = width * 3u;
+        if (hipMalloc(reinterpret_cast<void **>(&sync_destinations[k].channel[0]), width * 3u * height) != hipSuccess) {
+            std::cerr << "hipMalloc failed for the output of destination " << k << std::endl;
+            result = EXIT_FAILURE;
+        }
+    }
+    if (result == EXIT_SUCCESS) {
+        rocjpeg_status = rocJpegDecodeBatchedAsync(rocjpeg_handle_, stream_handles, kNumSubmitted, rgb_decode_params, sync_destinations);
+        if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+            std::cerr << "rocJpegDecodeBatchedAsync of the " << width << "x" << height << " flat JPEG: Expected ROCJPEG_STATUS_SUCCESS but got "
+                      << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            result = EXIT_FAILURE;
+        }
+    }
+    if (result == EXIT_SUCCESS) {
+        rocjpeg_status = rocJpegDecodeBatchedSync(rocjpeg_handle_, sync_destinations, kNumSubmitted + 1);
+        if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+            std::cerr << "rocJpegDecodeBatchedSync with a destination that has nothing pending: Expected ROCJPEG_STATUS_INVALID_PARAMETER but got "
+                      << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            result = EXIT_FAILURE;
+        }
+        // Sync the submitted batch even after a failure above, so its decodes do not stay pending.
+        rocjpeg_status = rocJpegDecodeBatchedSync(rocjpeg_handle_, sync_destinations, kNumSubmitted);
+        if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+            std::cerr << "rocJpegDecodeBatchedSync of the submitted batch after a rejected sync: Expected ROCJPEG_STATUS_SUCCESS but got "
+                      << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            result = EXIT_FAILURE;
+        }
+    }
+    for (int k = 0; k < kNumSubmitted; k++) {
+        if (sync_destinations[k].channel[0] != nullptr) {
+            (void)hipFree(sync_destinations[k].channel[0]);
+        }
+    }
+    if (result != EXIT_SUCCESS) {
+        return result;
+    }
+
+    // Scenario 4: Pass a batch whose first image requests native output and whose second image has an output format
+    // that is not a RocJpegOutputFormat value below ROCJPEG_OUTPUT_FORMAT_MAX, to rocJpegDecodeBatched and
+    // rocJpegDecodeBatchedAsync. The whole batch must be rejected before it is submitted, so the output of the first
+    // image must not be written and no decode may be left pending. A valid batch must still decode afterwards.
+    // Native output is copied image by image, so a decoder that rejected the second image only after decoding the
+    // batch would still write the first output whatever the number of JPEG cores, whereas an RGB conversion can be
+    // queued for several images and dropped with them. The destinations have a single channel, sized for the RGB
+    // output of the valid batch, so native output writes only the luma plane of the 4:2:0 image.
+    constexpr uint8_t kFill = 0xA5;
+    const size_t rgb_size = static_cast<size_t>(width) * 3u * height;
+    std::unique_ptr<void, HipBufferDeleter> rgb_buffers[2];
+    RocJpegImage rgb_destinations[2] = {};
+    for (int k = 0; k < 2; k++) {
+        void *buffer = nullptr;
+        if (hipMalloc(&buffer, rgb_size) != hipSuccess) {
+            std::cerr << "hipMalloc failed for the output of destination " << k << std::endl;
+            return EXIT_FAILURE;
+        }
+        rgb_buffers[k].reset(buffer);
+        rgb_destinations[k].channel[0] = static_cast<uint8_t *>(buffer);
+        rgb_destinations[k].pitch[0] = width * 3u;
+    }
+    if (hipMemset(rgb_destinations[0].channel[0], kFill, rgb_size) != hipSuccess) {
+        std::cerr << "hipMemset failed for the output of destination 0" << std::endl;
+        return EXIT_FAILURE;
+    }
+    // Returns the number of bytes of the first output that differ from the fill, or -1 if it cannot be read back.
+    auto num_bytes_written = [&]() -> int64_t {
+        std::vector<uint8_t> output(rgb_size);
+        if (hipMemcpy(output.data(), rgb_destinations[0].channel[0], rgb_size, hipMemcpyDeviceToHost) != hipSuccess) {
+            std::cerr << "Failed to copy the output of destination 0 to the host" << std::endl;
+            return -1;
+        }
+        return std::count_if(output.begin(), output.end(), [](uint8_t value) { return value != kFill; });
+    };
+    RocJpegDecodeParams mixed_decode_params[2] = {};
+    mixed_decode_params[0].output_format = ROCJPEG_OUTPUT_NATIVE;
+    for (int32_t output_format : InvalidOutputFormats()) {
+        mixed_decode_params[1] = OutputFormatDecodeParams(output_format);
+        rocjpeg_status = rocJpegDecodeBatched(rocjpeg_handle_, stream_handles, 2, mixed_decode_params, rgb_destinations);
+        if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+            std::cerr << "rocJpegDecodeBatched with output format " << output_format << " for the second image: Expected "
+                      << "ROCJPEG_STATUS_INVALID_PARAMETER but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (num_bytes_written() != 0) {
+            std::cerr << "rocJpegDecodeBatched with output format " << output_format << " for the second image: Expected the "
+                      << "output of the first image to be left unwritten" << std::endl;
+            return EXIT_FAILURE;
+        }
+        rocjpeg_status = rocJpegDecodeBatchedAsync(rocjpeg_handle_, stream_handles, 2, mixed_decode_params, rgb_destinations);
+        if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+            std::cerr << "rocJpegDecodeBatchedAsync with output format " << output_format << " for the second image: Expected "
+                      << "ROCJPEG_STATUS_INVALID_PARAMETER but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        // A rejected submit must not leave decodes pending for any destination in the batch.
+        for (int k = 0; k < 2; k++) {
+            rocjpeg_status = rocJpegDecodeSync(rocjpeg_handle_, &rgb_destinations[k]);
+            if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+                std::cerr << "rocJpegDecodeSync for destination " << k << " after a rejected output format " << output_format
+                          << ": Expected ROCJPEG_STATUS_INVALID_PARAMETER but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+                return EXIT_FAILURE;
+            }
+        }
+    }
+    rocjpeg_status = rocJpegDecodeBatched(rocjpeg_handle_, stream_handles, 2, rgb_decode_params, rgb_destinations);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "rocJpegDecodeBatched of a valid batch after the rejected output formats: Expected ROCJPEG_STATUS_SUCCESS but got "
+                  << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    if (num_bytes_written() <= 0) {
+        std::cerr << "rocJpegDecodeBatched of a valid batch after the rejected output formats: Expected the output of the first "
+                  << "image to be written" << std::endl;
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}
+
+int RocJpegApiNegativeTests::TestUnsupportedSamplingDecode() {
+    std::cout << "info: Executing negative test cases for decoding a 4:4:0 JPEG with 2x2 luma sampling" << std::endl;
+    // Scenario 1: Decode a valid 4:4:0 JPEG whose luma is sampled 2x2 and whose chroma is sampled 2x1 with every
+    // decode function. rocJpegGetImageInfo reports it as 4:4:0, but this sampling layout is not supported, so each
+    // decode function has to return ROCJPEG_STATUS_JPEG_NOT_SUPPORTED instead of returning success with an image that
+    // was never decoded. The batches put a 4:2:0 image ahead of it, which a decoder with a single JPEG core has
+    // already submitted when the 4:4:0 image is rejected. A 4:2:0 decode on the same handle afterwards has to succeed.
+    RocJpegDecodeCaps decode_caps = {};
+    RocJpegStatus rocjpeg_status = rocJpegGetDecoderCaps(rocjpeg_handle_, &decode_caps);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "rocJpegGetDecoderCaps: Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    // Round the minimum size the decoder accepts up to whole 16x16 MCUs, so that the 4:4:0 image is rejected for its
+    // sampling layout rather than for its size.
+    const uint16_t width = static_cast<uint16_t>((std::max(decode_caps.min_width, 16u) + 15u) & ~15u);
+    const uint16_t height = static_cast<uint16_t>((std::max(decode_caps.min_height, 16u) + 15u) & ~15u);
+    const std::vector<uint8_t> jpeg_420 = FlatColorJpeg(width, height);
+    const std::vector<uint8_t> jpeg_440 = FlatColorJpeg(width, height, {0x22, 0x21, 0x21});
+    if (jpeg_420.empty() || jpeg_440.empty()) {
+        std::cerr << "The color seed no longer carries parsable SOF and SOS segments." << std::endl;
+        return EXIT_FAILURE;
+    }
+    rocjpeg_status = rocJpegStreamParse(jpeg_420.data(), jpeg_420.size(), rocjpeg_stream_handle_);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "Expected ROCJPEG_STATUS_SUCCESS when parsing the " << width << "x" << height << " 4:2:0 JPEG but got "
+                  << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    RocJpegStreamHandle stream_handle_440 = nullptr;
+    rocjpeg_status = rocJpegStreamCreate(&stream_handle_440);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "rocJpegStreamCreate: Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    std::unique_ptr<void, decltype(&rocJpegStreamDestroy)> stream_owner(stream_handle_440, rocJpegStreamDestroy);
+    rocjpeg_status = rocJpegStreamParse(jpeg_440.data(), jpeg_440.size(), stream_handle_440);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "Expected ROCJPEG_STATUS_SUCCESS when parsing the " << width << "x" << height << " 4:4:0 JPEG but got "
+                  << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+
+    // Every destination holds a whole RGB image, so a decode that is wrongly accepted writes only to memory it owns.
+    // Index 0 is the 4:2:0 image and index 1 the 4:4:0 image.
+    RocJpegStreamHandle stream_handles[2] = {rocjpeg_stream_handle_, stream_handle_440};
+    RocJpegDecodeParams decode_params[2] = {};
+    RocJpegImage destinations[2] = {};
+    std::unique_ptr<void, HipBufferDeleter> buffers[2];
+    for (int k = 0; k < 2; k++) {
+        decode_params[k].output_format = ROCJPEG_OUTPUT_RGB;
+        void *buffer = nullptr;
+        if (hipMalloc(&buffer, width * 3u * height) != hipSuccess) {
+            std::cerr << "hipMalloc failed for the output of destination " << k << std::endl;
+            return EXIT_FAILURE;
+        }
+        buffers[k].reset(buffer);
+        destinations[k].channel[0] = static_cast<uint8_t *>(buffer);
+        destinations[k].pitch[0] = width * 3u;
+    }
+
+    rocjpeg_status = rocJpegDecode(rocjpeg_handle_, stream_handle_440, &decode_params[1], &destinations[1]);
+    if (rocjpeg_status != ROCJPEG_STATUS_JPEG_NOT_SUPPORTED) {
+        std::cerr << "rocJpegDecode of the 4:4:0 JPEG with 2x2 luma: Expected ROCJPEG_STATUS_JPEG_NOT_SUPPORTED but got "
+                  << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    rocjpeg_status = rocJpegDecodeAsync(rocjpeg_handle_, stream_handle_440, &decode_params[1], &destinations[1]);
+    if (rocjpeg_status != ROCJPEG_STATUS_JPEG_NOT_SUPPORTED) {
+        std::cerr << "rocJpegDecodeAsync of the 4:4:0 JPEG with 2x2 luma: Expected ROCJPEG_STATUS_JPEG_NOT_SUPPORTED but got "
+                  << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    // A rejected submit must not leave a decode pending for the destination.
+    rocjpeg_status = rocJpegDecodeSync(rocjpeg_handle_, &destinations[1]);
+    if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+        std::cerr << "rocJpegDecodeSync after a rejected 4:4:0 JPEG with 2x2 luma: Expected ROCJPEG_STATUS_INVALID_PARAMETER but got "
+                  << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    rocjpeg_status = rocJpegDecodeBatched(rocjpeg_handle_, stream_handles, 2, decode_params, destinations);
+    if (rocjpeg_status != ROCJPEG_STATUS_JPEG_NOT_SUPPORTED) {
+        std::cerr << "rocJpegDecodeBatched of a 4:2:0 JPEG and a 4:4:0 JPEG with 2x2 luma: Expected ROCJPEG_STATUS_JPEG_NOT_SUPPORTED but got "
+                  << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    rocjpeg_status = rocJpegDecodeBatchedAsync(rocjpeg_handle_, stream_handles, 2, decode_params, destinations);
+    if (rocjpeg_status != ROCJPEG_STATUS_JPEG_NOT_SUPPORTED) {
+        std::cerr << "rocJpegDecodeBatchedAsync of a 4:2:0 JPEG and a 4:4:0 JPEG with 2x2 luma: Expected ROCJPEG_STATUS_JPEG_NOT_SUPPORTED but got "
+                  << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    // A rejected submit must not leave decodes pending for any destination in the batch.
+    for (int k = 0; k < 2; k++) {
+        rocjpeg_status = rocJpegDecodeSync(rocjpeg_handle_, &destinations[k]);
+        if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+            std::cerr << "rocJpegDecodeSync for destination " << k << " after a rejected batch: Expected ROCJPEG_STATUS_INVALID_PARAMETER but got "
+                      << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+    }
+
+    rocjpeg_status = rocJpegDecode(rocjpeg_handle_, rocjpeg_stream_handle_, &decode_params[0], &destinations[0]);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "rocJpegDecode of the 4:2:0 JPEG after the rejected decodes: Expected ROCJPEG_STATUS_SUCCESS but got "
+                  << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}
+
+int RocJpegApiNegativeTests::TestInvalidGetDecoderCaps() {
+    std::cout << "info: Executing negative test cases for the rocJpegGetDecoderCaps API" << std::endl;
+    RocJpegDecodeCaps decode_caps = {};
+    // Scenario 1: Pass nullptr for all parameters
+    RocJpegStatus rocjpeg_status = rocJpegGetDecoderCaps(nullptr, nullptr);
+    if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+        std::cerr << "Expected ROCJPEG_STATUS_INVALID_PARAMETER but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+
+    // Scenario 2: Pass nullptr for handle
+    rocjpeg_status = rocJpegGetDecoderCaps(nullptr, &decode_caps);
+    if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+        std::cerr << "Expected ROCJPEG_STATUS_INVALID_PARAMETER but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+
+    // Scenario 3: Pass valid handle but nullptr for decode_caps
+    rocjpeg_status = rocJpegGetDecoderCaps(rocjpeg_handle_, nullptr);
+    if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+        std::cerr << "Expected ROCJPEG_STATUS_INVALID_PARAMETER but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+
+    // Scenario 4: Query handles whose rocJpegCreate failed (unsupported backend, invalid device_id);
+    // decode_caps must be fully zeroed.
+    const struct {
+        RocJpegBackend backend;
+        int device_id;
+    } failed_creates[] = {{ROCJPEG_BACKEND_HYBRID, 0}, {ROCJPEG_BACKEND_HARDWARE, 255}};
+    for (const auto &failed_create : failed_creates) {
+        RocJpegHandle handle = nullptr;
+        rocjpeg_status = rocJpegCreate(failed_create.backend, failed_create.device_id, &handle);
+        if (rocjpeg_status == ROCJPEG_STATUS_SUCCESS || handle == nullptr) {
+            std::cerr << "Expected rocJpegCreate to fail with a non-null handle for backend " << failed_create.backend
+                      << " and device_id " << failed_create.device_id << std::endl;
+            if (handle != nullptr) {
+                rocJpegDestroy(handle);
+            }
+            return EXIT_FAILURE;
+        }
+        memset(&decode_caps, 0xFF, sizeof(decode_caps));
+        rocjpeg_status = rocJpegGetDecoderCaps(handle, &decode_caps);
+        rocJpegDestroy(handle);
+        if (rocjpeg_status != ROCJPEG_STATUS_NOT_INITIALIZED) {
+            std::cerr << "Expected ROCJPEG_STATUS_NOT_INITIALIZED but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        const uint8_t *bytes = reinterpret_cast<const uint8_t *>(&decode_caps);
+        for (size_t i = 0; i < sizeof(decode_caps); i++) {
+            if (bytes[i] != 0) {
+                std::cerr << "Expected a zeroed RocJpegDecodeCaps for a failed rocJpegCreate" << std::endl;
+                return EXIT_FAILURE;
+            }
+        }
+    }
+
+    // Scenario 5: Pass a valid handle; the reported capabilities must be self-consistent.
+    memset(&decode_caps, 0xFF, sizeof(decode_caps));
+    rocjpeg_status = rocJpegGetDecoderCaps(rocjpeg_handle_, &decode_caps);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    const uint32_t rgb_output_formats = (1u << ROCJPEG_OUTPUT_RGB) | (1u << ROCJPEG_OUTPUT_RGB_PLANAR);
+    bool reserved_zero = true;
+    for (uint32_t value : decode_caps.reserved) {
+        reserved_zero = reserved_zero && (value == 0);
+    }
+    // These fields do not depend on which formats the VA-API driver advertises, so they are always reported.
+    if (decode_caps.is_supported > 1 || decode_caps.roi_decode > 1 || decode_caps.hw_roi_decode > 1 ||
+        decode_caps.max_components != 3 || decode_caps.num_jpeg_cores < 1 ||
+        decode_caps.min_width == 0 || decode_caps.min_width > decode_caps.max_width ||
+        decode_caps.min_height == 0 || decode_caps.min_height > decode_caps.max_height ||
+        !reserved_zero) {
+        std::cerr << "Inconsistent RocJpegDecodeCaps reported for a valid rocJPEG handle" << std::endl;
+        return EXIT_FAILURE;
+    }
+    if (decode_caps.is_supported) {
+        if (decode_caps.subsampling_mask == 0 || (decode_caps.subsampling_mask & (1u << ROCJPEG_CSS_411)) != 0 ||
+            decode_caps.output_format_mask != (1u << ROCJPEG_OUTPUT_FORMAT_MAX) - 1 ||
+            decode_caps.coding_process_mask != (1u << ROCJPEG_CODING_PROCESS_BASELINE) ||
+            (decode_caps.hw_rgb_subsampling_mask & ~decode_caps.subsampling_mask) != 0 ||
+            (decode_caps.hw_rgb_output_format_mask & ~rgb_output_formats) != 0 ||
+            (decode_caps.hw_rgb_subsampling_mask == 0) != (decode_caps.hw_rgb_output_format_mask == 0)) {
+            std::cerr << "Inconsistent RocJpegDecodeCaps reported for a supported rocJPEG handle" << std::endl;
+            return EXIT_FAILURE;
+        }
+    } else {
+        // rocJpegGetDecoderCaps returns success with is_supported == 0 when the VA-API driver advertises none of
+        // the surface formats the VCN JPEG decoder writes. Every format-dependent field must then be zero.
+        std::cout << "info: the decoder reports no supported chroma subsampling; checking the zeroed fields" << std::endl;
+        if (decode_caps.subsampling_mask != 0 || decode_caps.output_format_mask != 0 ||
+            decode_caps.coding_process_mask != 0 || decode_caps.hw_rgb_subsampling_mask != 0 ||
+            decode_caps.hw_rgb_output_format_mask != 0) {
+            std::cerr << "Expected zeroed format fields for an unsupported rocJPEG handle" << std::endl;
+            return EXIT_FAILURE;
+        }
+    }
+    // A subsampling is supported exactly when it reports its native surface format.
+    const uint32_t expected_native_formats[ROCJPEG_NUM_CHROMA_SUBSAMPLINGS] = {
+        ROCJPEG_SURFACE_FORMAT_YUV444P, ROCJPEG_SURFACE_FORMAT_YUV440P, ROCJPEG_SURFACE_FORMAT_YUYV,
+        ROCJPEG_SURFACE_FORMAT_NV12, ROCJPEG_SURFACE_FORMAT_NONE, ROCJPEG_SURFACE_FORMAT_Y8};
+    for (int css = 0; css < ROCJPEG_NUM_CHROMA_SUBSAMPLINGS; css++) {
+        bool css_supported = (decode_caps.subsampling_mask & (1u << css)) != 0;
+        uint32_t expected = css_supported ? expected_native_formats[css] : ROCJPEG_SURFACE_FORMAT_NONE;
+        if (decode_caps.native_surface_format[css] != expected) {
+            std::cerr << "Unexpected native_surface_format " << decode_caps.native_surface_format[css]
+                      << " for chroma subsampling " << css << std::endl;
+            return EXIT_FAILURE;
+        }
+    }
+
     return EXIT_SUCCESS;
 }
 
@@ -374,9 +2038,1398 @@ int RocJpegApiNegativeTests::TestInvalidGetErrorName() {
     return EXIT_SUCCESS;
 }
 
+RocJpegStatus RocJpegApiNegativeTests::ParseExactBuffer(const std::vector<uint8_t> &data) {
+    // std::vector may over-allocate, which would hide a one-byte overread behind
+    // its own spare capacity. An exactly sized allocation puts the sanitizer
+    // redzone directly after the last byte of the stream.
+    //
+    // Including when the stream is empty, which both the prefix and the noise
+    // loop below produce. Rounding that up to one byte would leave a readable
+    // byte at data[0] and let a parser that dereferences before checking the
+    // length go unnoticed; a zero-length new[] still returns a distinct
+    // non-null pointer, so the redzone starts at the pointer itself.
+    std::unique_ptr<uint8_t[]> buffer(new uint8_t[data.size()]);
+    if (!data.empty()) {
+        std::memcpy(buffer.get(), data.data(), data.size());
+    }
+    return rocJpegStreamParse(buffer.get(), data.size(), rocjpeg_stream_handle_);
+}
+
+int RocJpegApiNegativeTests::CheckParseInvariants(const std::vector<uint8_t> &data, const std::string &case_name) {
+    RocJpegStatus rocjpeg_status = ParseExactBuffer(data);
+
+    if (!IsKnownStatus(rocjpeg_status)) {
+        std::cerr << "[" << case_name << "] rocJpegStreamParse returned an undocumented status ("
+                  << static_cast<int>(rocjpeg_status) << ")\n  " << HexDump(data) << std::endl;
+        return EXIT_FAILURE;
+    }
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        // Rejecting a malformed stream is always an acceptable outcome.
+        return EXIT_SUCCESS;
+    }
+
+    // A baseline JPEG the parser reports as decodable must carry both a frame
+    // header and a scan, so the corresponding marker bytes have to be somewhere
+    // in the stream. The converse does not hold - a marker byte pair can occur
+    // inside payload data - so this only ever fails on a stream that truly has
+    // no such marker, which is what makes it safe to apply to every fuzz case.
+    // rocJpegGetImageInfo cannot report an empty scan, so without this check an
+    // accepted stream with no entropy-coded data would look perfectly healthy.
+    const size_t sos_offset = FindMarker(data, 0xDA);
+    if (sos_offset >= data.size()) {
+        std::cerr << "[" << case_name << "] a stream with no SOS marker was accepted as decodable\n  "
+                  << HexDump(data) << std::endl;
+        return EXIT_FAILURE;
+    }
+
+    // The presence of an SOS marker says nothing about the scan behind it. A
+    // stream that stops right after the scan header, or puts EOI directly after
+    // it, carries no entropy-coded data and so describes nothing to decode,
+    // while still satisfying every marker and image-description check. Inspect
+    // the scan instead: the segment length follows the marker, and the scan
+    // starts after it and runs to EOI or to the end of the buffer.
+    //
+    // This needs the structural SOS, not the first matching byte pair. The
+    // mutation strategies rewrite the byte after any 0xFF, so an accepted stream
+    // can carry an "FF DA" inside an APPn or DQT payload ahead of its real scan
+    // header; reading the two bytes behind that as a segment length would put
+    // scan_start anywhere and condemn a stream the parser handled correctly. The
+    // walk returns data.size() when the layout could not be followed, and then
+    // there is no offset to measure from and the check is skipped.
+    const size_t structural_sos_offset = FindStructuralMarker(data, 0xDA);
+    if (structural_sos_offset + 4 <= data.size()) {
+        const size_t segment_length =
+            (static_cast<size_t>(data[structural_sos_offset + 2]) << 8) | data[structural_sos_offset + 3];
+        const size_t scan_start = structural_sos_offset + 2 + segment_length;
+        if (scan_start <= data.size()) {
+            size_t scan_end = scan_start;
+            while (scan_end + 1 < data.size() && !(data[scan_end] == 0xFF && data[scan_end + 1] == 0xD9)) {
+                scan_end++;
+            }
+            if (scan_end + 1 >= data.size()) {
+                scan_end = data.size();
+            }
+            if (!ScanHasEntropyData(data, scan_start, scan_end)) {
+                std::cerr << "[" << case_name << "] a stream whose scan carries no entropy-coded data was "
+                             "accepted as decodable\n  " << HexDump(data) << std::endl;
+                return EXIT_FAILURE;
+            }
+        }
+    }
+    if (FindMarker(data, 0xC0) >= data.size()) {
+        std::cerr << "[" << case_name << "] a stream with no SOF marker was accepted as decodable\n  "
+                  << HexDump(data) << std::endl;
+        return EXIT_FAILURE;
+    }
+
+    if (!check_image_info_) {
+        // Without a decoder handle the parsed description cannot be read back,
+        // so the status is all there is to check.
+        return EXIT_SUCCESS;
+    }
+
+    // The stream was accepted, so the parsed description has to be one the
+    // decoder could actually act on. This is the check that catches
+    // over-acceptance: a stream with no scan, no frame header or nonsense
+    // dimensions reaches this point looking successful, and only the extracted
+    // image info shows that nothing decodable was found.
+    uint8_t num_components = 0;
+    RocJpegChromaSubsampling subsampling = ROCJPEG_CSS_UNKNOWN;
+    uint32_t widths[ROCJPEG_MAX_COMPONENT] = {};
+    uint32_t heights[ROCJPEG_MAX_COMPONENT] = {};
+    rocjpeg_status = rocJpegGetImageInfo(rocjpeg_handle_, rocjpeg_stream_handle_, &num_components,
+                                         &subsampling, widths, heights);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "[" << case_name << "] the stream parsed successfully but rocJpegGetImageInfo failed with "
+                  << rocJpegGetErrorName(rocjpeg_status) << "\n  " << HexDump(data) << std::endl;
+        return EXIT_FAILURE;
+    }
+    if (num_components < 1 || num_components > 3) {
+        std::cerr << "[" << case_name << "] an accepted stream reports " << static_cast<int>(num_components)
+                  << " components; only 1 to 3 are supported\n  " << HexDump(data) << std::endl;
+        return EXIT_FAILURE;
+    }
+    if (widths[0] == 0 || heights[0] == 0) {
+        std::cerr << "[" << case_name << "] an accepted stream reports zero-sized dimensions ("
+                  << widths[0] << "x" << heights[0] << ")\n  " << HexDump(data) << std::endl;
+        return EXIT_FAILURE;
+    }
+    if (subsampling == ROCJPEG_CSS_UNKNOWN || subsampling == ROCJPEG_CSS_411) {
+        std::cerr << "[" << case_name << "] an accepted stream reports an unsupported chroma subsampling ("
+                  << static_cast<int>(subsampling) << ")\n  " << HexDump(data) << std::endl;
+        return EXIT_FAILURE;
+    }
+    // 4:0:0 means there is no chroma at all, so it describes a single-component
+    // image and nothing else. Checking only one direction of that equivalence
+    // leaves the more interesting failure uncovered: a multi-component frame
+    // header whose chroma sampling factors are zero is classified as 4:0:0, and
+    // a one-way check would accept it because the component count looks fine on
+    // its own and the subsampling looks fine on its own.
+    if ((num_components == 1) != (subsampling == ROCJPEG_CSS_400)) {
+        std::cerr << "[" << case_name << "] an accepted stream reports " << static_cast<int>(num_components)
+                  << " components with subsampling " << static_cast<int>(subsampling)
+                  << "; 4:0:0 (" << static_cast<int>(ROCJPEG_CSS_400)
+                  << ") and a single component have to imply each other\n  " << HexDump(data) << std::endl;
+        return EXIT_FAILURE;
+    }
+
+    return EXIT_SUCCESS;
+}
+
+int RocJpegApiNegativeTests::TestStreamParseFuzz() {
+    std::cout << "info: Executing fuzz test cases for the rocJpegStreamParse API" << std::endl;
+
+    const uint32_t seed = EnvOrDefault("ROCJPEG_FUZZ_SEED", 0x5EEDBEEF);
+    const uint32_t iterations = EnvOrDefault("ROCJPEG_FUZZ_ITERATIONS", 20000);
+    std::cout << "info: fuzz seed = 0x" << std::hex << seed << std::dec
+              << ", iterations = " << iterations
+              << " (override with ROCJPEG_FUZZ_SEED / ROCJPEG_FUZZ_ITERATIONS)" << std::endl;
+
+    const std::vector<uint8_t> &color_seed = ColorSeedJpeg();
+    const std::vector<uint8_t> &gray_seed = GraySeedJpeg();
+
+    // The seeds have to be accepted, otherwise every mutation derived from them
+    // would be rejected for the wrong reason and the fuzzing would prove nothing.
+    if (ParseExactBuffer(color_seed) != ROCJPEG_STATUS_SUCCESS ||
+        ParseExactBuffer(gray_seed) != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "The embedded fuzzing seeds are no longer accepted by the parser; "
+                     "the fuzz corpus needs to be regenerated." << std::endl;
+        return EXIT_FAILURE;
+    }
+
+    // Reading back a parsed image description needs a decoder handle, which the
+    // preceding tests have already created. Probe it on a seed that is known to
+    // parse: if the probe works, every accepted stream from here on is held to
+    // the full set of postconditions.
+    {
+        uint8_t num_components = 0;
+        RocJpegChromaSubsampling subsampling = ROCJPEG_CSS_UNKNOWN;
+        uint32_t widths[ROCJPEG_MAX_COMPONENT] = {};
+        uint32_t heights[ROCJPEG_MAX_COMPONENT] = {};
+        check_image_info_ = rocJpegGetImageInfo(rocjpeg_handle_, rocjpeg_stream_handle_, &num_components,
+                                                &subsampling, widths, heights) == ROCJPEG_STATUS_SUCCESS;
+        if (!check_image_info_) {
+            std::cout << "info: no usable decoder handle, checking reported statuses only "
+                         "(parsed image descriptions will not be verified)" << std::endl;
+        }
+    }
+
+    if (CheckParseInvariants(color_seed, "seed/color") || CheckParseInvariants(gray_seed, "seed/gray")) {
+        return EXIT_FAILURE;
+    }
+
+    // ScanHasEntropyData decides every empty-scan verdict below, so exercise its
+    // token walk directly rather than only through whole streams. Driving these
+    // cases through the parser would need a stream for each, and the short ones
+    // could only be built by truncating a scan - which is exactly the shape that
+    // should not appear among the streams required to parse successfully.
+    {
+        struct ScanTokenCase {
+            const char *name;
+            std::vector<uint8_t> body;
+            bool has_data;
+        };
+        const std::vector<ScanTokenCase> scan_token_cases = {
+            {"empty body", {}, false},
+            {"a single coded byte", {0x42}, true},
+            {"a zero byte", {0x00}, true},
+            {"one fill byte", {0xFF}, false},
+            {"an all-0xFF run", {0xFF, 0xFF, 0xFF}, false},
+            {"fill before EOI", {0xFF, 0xFF, 0xD9}, false},
+            {"a stuffed 0xFF", {0xFF, 0x00}, true},
+            {"a stuffed 0xFF behind fill bytes", {0xFF, 0xFF, 0x00}, true},
+            {"one restart marker", {0xFF, 0xD0}, false},
+            {"the last restart marker", {0xFF, 0xD7}, false},
+            {"every restart marker",
+             {0xFF, 0xD0, 0xFF, 0xD1, 0xFF, 0xD2, 0xFF, 0xD3, 0xFF, 0xD4, 0xFF, 0xD5, 0xFF, 0xD6, 0xFF, 0xD7},
+             false},
+            {"restart markers behind fill bytes", {0xFF, 0xFF, 0xD0, 0xFF, 0xFF, 0xFF, 0xD1}, false},
+            {"a coded byte after a restart marker", {0xFF, 0xD0, 0x42}, true},
+            {"a stuffed 0xFF after a restart marker", {0xFF, 0xD0, 0xFF, 0x00}, true},
+            {"EOI before the coded data", {0xFF, 0xD9, 0x42}, false},
+            {"a scan header before the coded data", {0xFF, 0xDA, 0x42}, false},
+            {"a truncated marker after a restart", {0xFF, 0xD0, 0xFF}, false},
+        };
+        for (const ScanTokenCase &scan_token_case : scan_token_cases) {
+            if (ScanHasEntropyData(scan_token_case.body, 0, scan_token_case.body.size()) !=
+                scan_token_case.has_data) {
+                std::cerr << "[scan tokens/" << scan_token_case.name << "] expected a scan body of "
+                          << (scan_token_case.has_data ? "coded data" : "markers only")
+                          << " to be read as such\n  " << HexDump(scan_token_case.body) << std::endl;
+                return EXIT_FAILURE;
+            }
+        }
+    }
+
+    // Part 1: hand-written streams that reproduce previously fixed defects. Each
+    // one is expected to be rejected; an acceptance here is a regression.
+    struct RegressionCase {
+        // Owned rather than a pointer: some of the cases below name themselves
+        // after the marker code they are built around.
+        std::string name;
+        std::vector<uint8_t> data;
+    };
+    // Streams that have to stay accepted. Every check that rejects something has
+    // a matching case here, so that a check which over-rejects is caught by the
+    // same run rather than by a later corpus regression.
+    std::vector<RegressionCase> accepted_cases;
+    std::vector<RegressionCase> regressions = {
+        // The stream ends immediately after a marker code, so the two-byte
+        // segment length field is not present at all.
+        {"marker at end of stream", {0xFF, 0xD8, 0xFF, 0xC0}},
+        // Only one of the two segment length bytes is present.
+        {"one length byte remaining", {0xFF, 0xD8, 0xFF, 0xC0, 0x00}},
+        // A segment length below 2 cannot even cover the length field itself and
+        // used to leave the marker loop without making progress.
+        {"zero segment length", {0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x00, 0x08, 0x00}},
+        {"segment length of one", {0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x01, 0x08, 0x00}},
+        // A segment length that reaches past the buffer.
+        {"segment length past end", {0xFF, 0xD8, 0xFF, 0xC0, 0xFF, 0xFF, 0x08, 0x00}},
+        // A SOF segment whose declared length is too small for the fixed
+        // 8-byte frame header the parser reads from it.
+        {"SOF length 4 at end of stream", {0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x04}},
+        // A SOF segment large enough for the header but not for the component
+        // descriptors it declares.
+        {"SOF too small for its components",
+            {0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x08, 0x08, 0x00, 0x10, 0x00, 0x10, 0x03}},
+        // A scan that covers no component at all.
+        {"SOS with zero components",
+            {0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x06, 0x00, 0x00, 0x3F, 0x00}},
+        // A SOS segment that declares more components than it carries.
+        {"SOS too small for its components",
+            {0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x06, 0x03, 0x00, 0x3F, 0x00}},
+        // An unbroken run of 0xFF fill bytes with no marker code after it.
+        {"unterminated fill byte run", {0xFF, 0xD8, 0xFF, 0xFF, 0xFF, 0xFF}},
+        // A marker code that is not preceded by the mandatory 0xFF prefix, so
+        // the byte is payload data being read as if it started a segment.
+        {"marker without its 0xFF prefix",
+            {0xFF, 0xD8, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x08, 0x00, 0x08, 0x01, 0x01, 0x11, 0x00}},
+        // The 0xFF00 byte-stuffing sequence has no meaning outside of
+        // entropy-coded data and must not be read as a marker.
+        {"byte stuffing in the header sequence", {0xFF, 0xD8, 0xFF, 0x00, 0x00, 0x0B}},
+        // A DRI segment that declares four bytes but carries two.
+        {"truncated DRI segment", {0xFF, 0xD8, 0xFF, 0xDD, 0x00, 0x04}},
+        // Streams too short to hold even the SOI and EOI markers.
+        {"two byte stream", {0xFF, 0xD8}},
+        {"single byte stream", {0xFF}},
+        {"empty stream", {}},
+    };
+    // A scan header with nothing behind it. Both spellings are built from a seed
+    // that parses, so the only thing wrong with them is the empty scan: the
+    // stream either stops at the end of the SOS segment or puts EOI right after
+    // it. Every marker is present and the frame header is intact, which is what
+    // makes these reachable by truncation and invisible to a marker-only check.
+    {
+        const size_t sos_offset = FindMarker(color_seed, 0xDA);
+        if (sos_offset + 4 > color_seed.size()) {
+            std::cerr << "The color fuzzing seed no longer carries a parsable SOS segment." << std::endl;
+            return EXIT_FAILURE;
+        }
+        const size_t segment_length =
+            (static_cast<size_t>(color_seed[sos_offset + 2]) << 8) | color_seed[sos_offset + 3];
+        const size_t scan_start = sos_offset + 2 + segment_length;
+        if (scan_start > color_seed.size()) {
+            std::cerr << "The color fuzzing seed no longer carries a parsable SOS segment." << std::endl;
+            return EXIT_FAILURE;
+        }
+        std::vector<uint8_t> empty_scan(color_seed.begin(), color_seed.begin() + scan_start);
+        std::vector<uint8_t> empty_scan_eoi = empty_scan;
+        empty_scan_eoi.push_back(0xFF);
+        empty_scan_eoi.push_back(0xD9);
+        regressions.push_back({"scan header with no entropy-coded data", empty_scan});
+        regressions.push_back({"scan header immediately followed by EOI", empty_scan_eoi});
+
+        // The same empty scan padded with bodies made of nothing but fill bytes
+        // and restart markers, all of which are markers rather than coded bits.
+        // These are still empty scans, but a naive byte count sees one or more
+        // bytes between the scan header and the EOI and accepts them.
+        const std::vector<std::pair<const char *, std::vector<uint8_t>>> empty_bodies = {
+            {"empty scan with a fill byte before EOI", {0xFF, 0xFF, 0xD9}},
+            {"empty scan with several fill bytes before EOI", {0xFF, 0xFF, 0xFF, 0xD9}},
+            {"empty scan ending in a truncated marker", {0xFF}},
+            {"empty scan with an all-0xFF tail", {0xFF, 0xFF, 0xFF}},
+            {"scan containing only a restart marker", {0xFF, 0xD0, 0xFF, 0xD9}},
+            {"scan containing only a truncated restart marker", {0xFF, 0xD0}},
+            {"scan containing only two restart markers", {0xFF, 0xD0, 0xFF, 0xD1, 0xFF, 0xD9}},
+            {"scan containing only the eight restart markers",
+             {0xFF, 0xD0, 0xFF, 0xD1, 0xFF, 0xD2, 0xFF, 0xD3, 0xFF, 0xD4, 0xFF, 0xD5, 0xFF, 0xD6, 0xFF, 0xD7,
+              0xFF, 0xD9}},
+            {"scan of restart markers padded with fill bytes",
+             {0xFF, 0xFF, 0xD0, 0xFF, 0xFF, 0xFF, 0xD1, 0xFF, 0xFF, 0xD9}},
+        };
+        for (const auto &empty_body : empty_bodies) {
+            std::vector<uint8_t> padded = empty_scan;
+            padded.insert(padded.end(), empty_body.second.begin(), empty_body.second.end());
+            regressions.push_back({empty_body.first, padded});
+        }
+
+        // The mirror image of the cases above: the smallest scan that does carry
+        // data, so the token walk is not simply rejecting every short scan.
+        //
+        // This has to be a complete MCU rather than just a byte or two, or the
+        // fixture would contradict the very postcondition it is here to protect.
+        // The seed is 16x16 4:2:0, which is one interleaved MCU of six blocks,
+        // and with its embedded Huffman tables an all-zero MCU still costs 18
+        // bits: four luma blocks at 1 bit of DC plus 1 bit of EOB, and two
+        // chroma blocks whose only DC symbol is category 3, so 1 bit of code
+        // plus 3 additional bits plus 1 bit of EOB. That is the body below,
+        // padded to a byte boundary with 1 bits as F.1.2.3 requires. A stream
+        // carrying fewer bits is truncated, and a parser that grew to validate
+        // entropy completeness would be right to reject it.
+        // Both spellings below were checked against an independent decoder,
+        // which renders them as a 16x16 image rather than reporting a truncated
+        // file.
+        const std::vector<uint8_t> complete_mcu = {0x00, 0x00, 0x3F};
+        std::vector<uint8_t> minimal_scan = empty_scan;
+        minimal_scan.insert(minimal_scan.end(), complete_mcu.begin(), complete_mcu.end());
+        minimal_scan.push_back(0xFF);
+        minimal_scan.push_back(0xD9);
+
+        // The same MCU with a restart marker, so that the tokens a scan may
+        // legitimately contain are covered rather than just plain coded bytes.
+        //
+        // A restart marker is only meaningful at the boundary between restart
+        // intervals, and those intervals only exist once a DRI segment declares
+        // one, so the marker cannot simply be prepended to the single-MCU scan
+        // above: that stream has no DRI and only one MCU, which makes the marker
+        // corrupt data rather than a token, and requiring it to parse would lock
+        // in acceptance of malformed syntax. The fixture is built instead by
+        // widening the seed's frame to 32x16 so it covers two 16x16 4:2:0 MCUs,
+        // inserting a DRI of one MCU ahead of the scan header, and putting RST0
+        // between the two intervals. An independent decoder reads the result as
+        // a 32x16 image with no warnings, and reports corruption as soon as the
+        // DRI segment is taken back out.
+        const size_t restart_sof_offset = FindMarker(color_seed, 0xC0);
+        if (restart_sof_offset + 9 > color_seed.size()) {
+            std::cerr << "The color fuzzing seed no longer carries a parsable SOF segment." << std::endl;
+            return EXIT_FAILURE;
+        }
+        std::vector<uint8_t> restart_between_mcus(color_seed.begin(), color_seed.begin() + scan_start);
+        restart_between_mcus[restart_sof_offset + 7] = 0x00;
+        restart_between_mcus[restart_sof_offset + 8] = 0x20;
+        const std::vector<uint8_t> dri_segment = {0xFF, 0xDD, 0x00, 0x04, 0x00, 0x01};
+        restart_between_mcus.insert(restart_between_mcus.begin() + sos_offset, dri_segment.begin(),
+                                    dri_segment.end());
+        restart_between_mcus.insert(restart_between_mcus.end(), complete_mcu.begin(), complete_mcu.end());
+        restart_between_mcus.push_back(0xFF);
+        restart_between_mcus.push_back(0xD0);
+        restart_between_mcus.insert(restart_between_mcus.end(), complete_mcu.begin(), complete_mcu.end());
+        restart_between_mcus.push_back(0xFF);
+        restart_between_mcus.push_back(0xD9);
+
+        accepted_cases.push_back({"scan of one complete MCU", minimal_scan});
+        accepted_cases.push_back({"scan of two complete MCUs with a restart marker between them",
+                                  restart_between_mcus});
+    }
+
+    // A three-component frame header whose chroma sampling factors are zero.
+    // Sampling factors of zero are outside the range the format allows, and
+    // leaving them unchecked made the frame classify as 4:0:0, so a colour
+    // image was described as if it were grayscale.
+    {
+        const size_t sof_offset = FindMarker(color_seed, 0xC0);
+        if (sof_offset + 18 > color_seed.size()) {
+            std::cerr << "The color fuzzing seed no longer carries a parsable SOF segment." << std::endl;
+            return EXIT_FAILURE;
+        }
+        std::vector<uint8_t> zero_chroma = color_seed;
+        // The component descriptors follow the 8-byte segment header as
+        // (identifier, sampling factors, quantisation table) triplets.
+        zero_chroma[sof_offset + 11] = 0x11;
+        zero_chroma[sof_offset + 14] = 0x00;
+        zero_chroma[sof_offset + 17] = 0x00;
+        regressions.push_back({"SOF with zero chroma sampling factors", zero_chroma});
+
+        // Sampling factors that are each inside the 1 to 4 range the format
+        // allows, but whose products add up past the 10 blocks an interleaved
+        // MCU may hold. A per-component range check passes all of these, and
+        // the equal factors classify as 4:4:4, so the frame parameters reach
+        // the decoder describing an MCU it cannot hold. The pairs bracket the
+        // boundary from both sides.
+        const std::vector<std::pair<const char *, std::array<uint8_t, 3>>> mcu_cases = {
+            {"SOF whose MCU holds 48 blocks", {0x44, 0x44, 0x44}},
+            {"SOF whose MCU holds 12 blocks", {0x22, 0x22, 0x22}},
+            {"SOF whose MCU holds 11 blocks", {0x33, 0x11, 0x11}},
+        };
+        for (const auto &mcu_case : mcu_cases) {
+            std::vector<uint8_t> oversized_mcu = color_seed;
+            oversized_mcu[sof_offset + 11] = mcu_case.second[0];
+            oversized_mcu[sof_offset + 14] = mcu_case.second[1];
+            oversized_mcu[sof_offset + 17] = mcu_case.second[2];
+            regressions.push_back({mcu_case.first, oversized_mcu});
+        }
+
+        // The other side of the boundary. The limit is ten blocks, but the
+        // largest MCU that actually reaches the decoder is smaller than that,
+        // because a frame also has to classify as a subsampling
+        // GetChromaSubsampling recognises. Across every three-component layout
+        // it accepts, the largest sum that is not already over the limit is
+        // eight, from 2x2 luma with 1x2 (4:2:2) or 2x1 (4:4:0) chroma; 4:4:4 at
+        // 2x2 or 4x4 would sum to 12 and 48 and is rejected by the cases above.
+        //
+        // The eight-block layouts are the ones that matter here: a limit
+        // lowered to six, or applied to the largest product rather than the
+        // sum, would still pass a 4:2:0 fixture while rejecting supported
+        // 4:2:2 streams. Keep the 4:2:0 fixture here; the other layouts require
+        // separately encoded entropy payloads and are covered by the negative
+        // cases above rather than being asserted as accepted.
+        const std::vector<std::pair<const char *, std::array<uint8_t, 3>>> supported_mcu_cases = {
+            {"SOF whose MCU holds six blocks as 4:2:0", {0x22, 0x11, 0x11}},
+        };
+        for (const auto &supported_mcu_case : supported_mcu_cases) {
+            std::vector<uint8_t> largest_mcu = color_seed;
+            largest_mcu[sof_offset + 11] = supported_mcu_case.second[0];
+            largest_mcu[sof_offset + 14] = supported_mcu_case.second[1];
+            largest_mcu[sof_offset + 17] = supported_mcu_case.second[2];
+
+            accepted_cases.push_back({supported_mcu_case.first, largest_mcu});
+        }
+    }
+
+    // A single-component frame is not interleaved, so A.2.2 does not apply to it
+    // and its MCU is one data unit whatever the sampling factors say. 4x4 is one
+    // of the two layouts GetChromaSubsampling maps to 4:0:0, and summing the
+    // products there would read it as a 16-block MCU and reject a grayscale
+    // image the decoder supports.
+    {
+        const size_t gray_sof_offset = FindMarker(gray_seed, 0xC0);
+        if (gray_sof_offset + 12 > gray_seed.size()) {
+            std::cerr << "[seed/gray] the grayscale seed has no usable SOF0 segment" << std::endl;
+            return EXIT_FAILURE;
+        }
+        for (uint8_t factors : {static_cast<uint8_t>(0x11), static_cast<uint8_t>(0x44)}) {
+            std::vector<uint8_t> gray_frame = gray_seed;
+            gray_frame[gray_sof_offset + 11] = factors;
+            accepted_cases.push_back({factors == 0x11 ? "grayscale SOF sampling 1x1" : "grayscale SOF sampling 4x4",
+                                      gray_frame});
+        }
+
+        // The case above reads components 1 and 2 to decide 4:0:0, so it holds
+        // only while nothing can leave stale factors in them. A frame header is
+        // the one thing that writes those slots, and it writes only as many as
+        // it declares, so a one-component frame behind a three-component one
+        // inherits the earlier chroma factors and classifies as 4:2:0 while
+        // reporting a single component - the same stream shape the
+        // component-count invariant further down is meant to exclude.
+        const std::vector<uint8_t> three_component_sof = {0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x10, 0x00, 0x10, 0x03,
+                                                          0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01};
+        std::vector<uint8_t> two_frames;
+        two_frames.insert(two_frames.end(), gray_seed.begin(), gray_seed.begin() + gray_sof_offset);
+        two_frames.insert(two_frames.end(), three_component_sof.begin(), three_component_sof.end());
+        two_frames.insert(two_frames.end(), gray_seed.begin() + gray_sof_offset, gray_seed.end());
+        regressions.push_back({"a second frame header behind the first", two_frames});
+    }
+
+    // The same duplicate frame, spelled with each of the other frame markers.
+    //
+    // A frame header is a range of marker codes, not one code: B.1.1.3 gives the
+    // whole of 0xC0 to 0xCF to frame headers except for DHT, JPG and DAC. Only
+    // SOF0 is baseline sequential DCT, but the rest still have to be recognised
+    // as frames, because a marker the parser does not know is skipped as an
+    // unknown segment - so a stream pairing a valid SOF0 with an SOF1 would
+    // carry two frame headers past both the duplicate check and the
+    // unsupported-process check, which is the state the case above exists to
+    // exclude.
+    {
+        const size_t sof_offset = FindMarker(color_seed, 0xC0);
+        if (sof_offset + 4 > color_seed.size()) {
+            std::cerr << "The color fuzzing seed no longer carries a parsable SOF segment." << std::endl;
+            return EXIT_FAILURE;
+        }
+        const size_t sof_end =
+            sof_offset + 2 + ((static_cast<size_t>(color_seed[sof_offset + 2]) << 8) | color_seed[sof_offset + 3]);
+        if (sof_end > color_seed.size()) {
+            std::cerr << "The color fuzzing seed no longer carries a parsable SOF segment." << std::endl;
+            return EXIT_FAILURE;
+        }
+        // A one-component frame, which is the payload that makes the duplicate
+        // harmful: it leaves the colour frame's chroma factors in the slots it
+        // does not write.
+        std::vector<uint8_t> second_frame = {0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01,
+                                             0x01, 0x11, 0x00};
+        for (uint8_t frame_marker = 0xC0; frame_marker <= 0xCF; frame_marker++) {
+            // The three codes the standard reserves for other uses are not frame
+            // headers and are covered by their own cases elsewhere.
+            if (frame_marker == 0xC4 || frame_marker == 0xC8 || frame_marker == 0xCC) {
+                continue;
+            }
+            second_frame[1] = frame_marker;
+            const std::string name = "a second frame header spelled 0xFF" + ToHex(frame_marker);
+
+            std::vector<uint8_t> duplicate_frame(color_seed.begin(), color_seed.begin() + sof_end);
+            duplicate_frame.insert(duplicate_frame.end(), second_frame.begin(), second_frame.end());
+            duplicate_frame.insert(duplicate_frame.end(), color_seed.begin() + sof_end, color_seed.end());
+            regressions.push_back({name, duplicate_frame});
+
+            // The same marker as the stream's only frame header. Every code but
+            // SOF0 names a coding process this library does not decode, so these
+            // have to be rejected on the marker alone rather than only when a
+            // frame has already been seen.
+            if (frame_marker != 0xC0) {
+                std::vector<uint8_t> lone_frame = color_seed;
+                lone_frame[sof_offset + 1] = frame_marker;
+                regressions.push_back({"a lone frame header spelled 0xFF" + ToHex(frame_marker), lone_frame});
+            }
+        }
+    }
+
+    for (const RegressionCase &regression : regressions) {
+        RocJpegStatus rocjpeg_status = ParseExactBuffer(regression.data);
+        if (rocjpeg_status == ROCJPEG_STATUS_SUCCESS) {
+            std::cerr << "[" << regression.name << "] Expected the malformed stream to be rejected but it was accepted\n  "
+                      << HexDump(regression.data) << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (!IsKnownStatus(rocjpeg_status)) {
+            std::cerr << "[" << regression.name << "] rocJpegStreamParse returned an undocumented status ("
+                      << static_cast<int>(rocjpeg_status) << ")\n  " << HexDump(regression.data) << std::endl;
+            return EXIT_FAILURE;
+        }
+    }
+
+    for (const RegressionCase &accepted_case : accepted_cases) {
+        RocJpegStatus rocjpeg_status = ParseExactBuffer(accepted_case.data);
+        if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+            std::cerr << "[" << accepted_case.name << "] Expected a well-formed stream to be accepted but it was "
+                         "rejected with " << rocJpegGetErrorName(rocjpeg_status) << "\n  "
+                      << HexDump(accepted_case.data) << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (CheckParseInvariants(accepted_case.data, accepted_case.name)) {
+            return EXIT_FAILURE;
+        }
+    }
+
+    // Part 2: streams that carry tables and an end-of-image marker but never
+    // start a scan. They have to be rejected rather than reported as parsed with
+    // no entropy-coded data behind them.
+    {
+        const size_t sos_offset = FindMarker(color_seed, 0xDA);
+        if (sos_offset >= color_seed.size()) {
+            std::cerr << "The embedded color seed no longer contains an SOS marker." << std::endl;
+            return EXIT_FAILURE;
+        }
+        std::vector<uint8_t> headers_only(color_seed.begin(), color_seed.begin() + sos_offset);
+
+        std::vector<uint8_t> eoi_before_sos = headers_only;
+        eoi_before_sos.push_back(0xFF);
+        eoi_before_sos.push_back(0xD9);
+
+        const std::vector<RegressionCase> scanless = {
+            {"headers followed by EOI, no scan", eoi_before_sos},
+            {"headers with no scan and no EOI", headers_only},
+        };
+        for (const RegressionCase &scanless_case : scanless) {
+            if (ParseExactBuffer(scanless_case.data) == ROCJPEG_STATUS_SUCCESS) {
+                std::cerr << "[" << scanless_case.name << "] Expected a stream without a scan to be rejected but it was accepted\n  "
+                          << HexDump(scanless_case.data) << std::endl;
+                return EXIT_FAILURE;
+            }
+        }
+    }
+
+    // Part 3: a complete stream whose trailing EOI marker was cut off. The
+    // entropy-coded data simply runs to the end of the buffer, so this one is
+    // expected to be accepted - it exercises the end-of-image search on a stream
+    // that never matches.
+    {
+        std::vector<uint8_t> no_eoi(color_seed.begin(), color_seed.end() - 2);
+        if (ParseExactBuffer(no_eoi) != ROCJPEG_STATUS_SUCCESS) {
+            std::cerr << "[scan without a trailing EOI] Expected the stream to be accepted but it was rejected\n  "
+                      << HexDump(no_eoi) << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (CheckParseInvariants(no_eoi, "scan without a trailing EOI")) {
+            return EXIT_FAILURE;
+        }
+    }
+
+    // Part 4: every prefix of both seeds. This walks the truncation boundary
+    // through each marker segment in turn, which is where fixed-offset reads
+    // past the end of the buffer show up.
+    for (const std::vector<uint8_t> *stream_seed : {&color_seed, &gray_seed}) {
+        for (size_t length = 0; length <= stream_seed->size(); length++) {
+            std::vector<uint8_t> truncated(stream_seed->begin(), stream_seed->begin() + length);
+            if (CheckParseInvariants(truncated, "truncation at " + std::to_string(length) + " bytes")) {
+                return EXIT_FAILURE;
+            }
+        }
+    }
+
+    // Part 5: randomized mutation of the seeds. The mutations deliberately
+    // favour the fields the parser trusts - segment lengths, component counts
+    // and marker codes - rather than spreading uniformly over the payload bytes.
+    FuzzRandom random(seed);
+    uint32_t accepted = 0;
+    for (uint32_t iteration = 0; iteration < iterations; iteration++) {
+        const std::vector<uint8_t> &base = (random.Next() & 1u) ? color_seed : gray_seed;
+        std::vector<uint8_t> mutated = base;
+
+        switch (random.Below(7)) {
+            case 0: {
+                // Flip a handful of individual bytes anywhere in the stream.
+                const uint32_t flips = 1 + random.Below(4);
+                for (uint32_t i = 0; i < flips; i++) {
+                    mutated[random.Below(static_cast<uint32_t>(mutated.size()))] =
+                        static_cast<uint8_t>(random.Below(256));
+                }
+                break;
+            }
+            case 1: {
+                // Truncate at a random point.
+                mutated.resize(random.Below(static_cast<uint32_t>(mutated.size()) + 1));
+                break;
+            }
+            case 2: {
+                // Rewrite the length field of a random marker segment to an
+                // extreme value, which is what drives the parser off the end.
+                static const uint16_t kLengths[] = {0x0000, 0x0001, 0x0002, 0x0003, 0x0004,
+                                                    0x0007, 0x00FF, 0x7FFF, 0xFFFE, 0xFFFF};
+                std::vector<size_t> segment_offsets;
+                for (size_t i = 0; i + 3 < mutated.size(); i++) {
+                    // Length-bearing markers are 0xFF followed by a code that is
+                    // neither a standalone marker nor a stuffed zero byte.
+                    const uint8_t code = mutated[i + 1];
+                    if (mutated[i] == 0xFF && code != 0x00 && code != 0xFF &&
+                        code != 0x01 && !(code >= 0xD0 && code <= 0xD9)) {
+                        segment_offsets.push_back(i);
+                    }
+                }
+                if (!segment_offsets.empty()) {
+                    const size_t offset = segment_offsets[random.Below(static_cast<uint32_t>(segment_offsets.size()))];
+                    const uint16_t length = kLengths[random.Below(sizeof(kLengths) / sizeof(kLengths[0]))];
+                    mutated[offset + 2] = static_cast<uint8_t>(length >> 8);
+                    mutated[offset + 3] = static_cast<uint8_t>(length & 0xFF);
+                }
+                break;
+            }
+            case 3: {
+                // Replace a marker code with another one, so segments are parsed
+                // by a handler that expects a different layout.
+                static const uint8_t kMarkers[] = {0xC0, 0xC2, 0xC4, 0xD8, 0xD9, 0xDA, 0xDB, 0xDD,
+                                                   0xD0, 0xD7, 0x01, 0xE0, 0xFE, 0x00};
+                std::vector<size_t> marker_offsets;
+                for (size_t i = 0; i + 1 < mutated.size(); i++) {
+                    if (mutated[i] == 0xFF) {
+                        marker_offsets.push_back(i + 1);
+                    }
+                }
+                if (!marker_offsets.empty()) {
+                    mutated[marker_offsets[random.Below(static_cast<uint32_t>(marker_offsets.size()))]] =
+                        kMarkers[random.Below(sizeof(kMarkers) / sizeof(kMarkers[0]))];
+                }
+                break;
+            }
+            case 4: {
+                // Replace the scan body with a short sequence of markers and
+                // stuffing. The other strategies edit bytes in place or cut the
+                // stream down, so none of them can produce a stream that keeps
+                // every header intact while emptying the scan of coded data -
+                // which is exactly the shape the empty-scan postcondition is
+                // about. Building it directly keeps that case reachable.
+                static const uint8_t kScanTokens[] = {0xFF, 0xD0, 0xD7, 0x00, 0xD9, 0x42};
+                const size_t scan_sos = FindStructuralMarker(mutated, 0xDA);
+                if (scan_sos + 4 <= mutated.size()) {
+                    const size_t scan_segment_length =
+                        (static_cast<size_t>(mutated[scan_sos + 2]) << 8) | mutated[scan_sos + 3];
+                    const size_t scan_body = scan_sos + 2 + scan_segment_length;
+                    if (scan_body <= mutated.size()) {
+                        mutated.resize(scan_body);
+                        const uint32_t tokens = random.Below(9);
+                        for (uint32_t i = 0; i < tokens; i++) {
+                            mutated.push_back(kScanTokens[random.Below(sizeof(kScanTokens) / sizeof(kScanTokens[0]))]);
+                        }
+                        if (random.Below(4) != 0) {
+                            mutated.push_back(0xFF);
+                            mutated.push_back(0xD9);
+                        }
+                    }
+                }
+                break;
+            }
+            case 5: {
+                // Splice a run of 0xFF fill bytes in, optionally leaving the
+                // stream ending inside that run.
+                const size_t offset = random.Below(static_cast<uint32_t>(mutated.size()) + 1);
+                const uint32_t run = 1 + random.Below(8);
+                mutated.insert(mutated.begin() + offset, run, 0xFF);
+                if (random.Below(4) == 0) {
+                    mutated.resize(offset + run);
+                }
+                break;
+            }
+            default: {
+                // Erase a random span, shifting every later field out of place.
+                if (mutated.size() > 4) {
+                    const size_t offset = random.Below(static_cast<uint32_t>(mutated.size()) - 1);
+                    const size_t count = 1 + random.Below(static_cast<uint32_t>(mutated.size() - offset));
+                    mutated.erase(mutated.begin() + offset, mutated.begin() + offset + count);
+                }
+                break;
+            }
+        }
+
+        if (CheckParseInvariants(mutated, "mutation " + std::to_string(iteration))) {
+            std::cerr << "info: replay with ROCJPEG_FUZZ_SEED=0x" << std::hex << seed << std::dec
+                      << " ROCJPEG_FUZZ_ITERATIONS=" << iterations << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (ParseExactBuffer(mutated) == ROCJPEG_STATUS_SUCCESS) {
+            accepted++;
+        }
+    }
+
+    // Part 6: buffers of pure noise, half of them carrying a valid SOI so the
+    // parser gets past the initial signature check.
+    for (uint32_t iteration = 0; iteration < iterations; iteration++) {
+        std::vector<uint8_t> noise(random.Below(64));
+        for (uint8_t &byte : noise) {
+            byte = static_cast<uint8_t>(random.Below(256));
+        }
+        if (noise.size() >= 2 && (random.Next() & 1u)) {
+            noise[0] = 0xFF;
+            noise[1] = 0xD8;
+        }
+        if (CheckParseInvariants(noise, "random buffer " + std::to_string(iteration))) {
+            std::cerr << "info: replay with ROCJPEG_FUZZ_SEED=0x" << std::hex << seed << std::dec
+                      << " ROCJPEG_FUZZ_ITERATIONS=" << iterations << std::endl;
+            return EXIT_FAILURE;
+        }
+    }
+
+    std::cout << "info: fuzzing completed, " << accepted << " of " << iterations
+              << " mutated streams were accepted and satisfied every postcondition" << std::endl;
+
+    return EXIT_SUCCESS;
+}
+
+int RocJpegApiNegativeTests::TestCropMatchesFullDecode() {
+    std::cout << "info: Executing crop tests that compare cropped decodes with the full decode" << std::endl;
+    RocJpegDecodeCaps decode_caps = {};
+    RocJpegStatus rocjpeg_status = rocJpegGetDecoderCaps(rocjpeg_handle_, &decode_caps);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "rocJpegGetDecoderCaps: Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    if (decode_caps.hw_roi_decode) {
+        std::cout << "info: Skipping, the decoder crops while decoding (hw_roi_decode is 1) and these tests cover cropping after decoding" << std::endl;
+        return EXIT_SUCCESS;
+    }
+
+    // Every plane of every output is large enough for any output format of a 64x64 image. outputs[0] receives the full
+    // decode and outputs[1 + k] crop k.
+    constexpr uint32_t kPitch = 64 * 3;
+    constexpr size_t kPlaneSize = static_cast<size_t>(kPitch) * 64;
+    constexpr int kNumPlanes = 3;
+    constexpr int kNumCrops = 10;
+    constexpr int kNumOutputs = 1 + kNumCrops;
+    std::unique_ptr<void, HipBufferDeleter> buffers[kNumOutputs][kNumPlanes];
+    RocJpegImage outputs[kNumOutputs] = {};
+    for (int k = 0; k < kNumOutputs; k++) {
+        for (int plane = 0; plane < kNumPlanes; plane++) {
+            void *buffer = nullptr;
+            if (hipMalloc(&buffer, kPlaneSize) != hipSuccess) {
+                std::cerr << "hipMalloc failed for plane " << plane << " of output " << k << std::endl;
+                return EXIT_FAILURE;
+            }
+            buffers[k][plane].reset(buffer);
+            outputs[k].channel[plane] = static_cast<uint8_t *>(buffer);
+            outputs[k].pitch[plane] = kPitch;
+        }
+    }
+    // Fills every plane of an output with 0xA5, so that bytes a decode leaves unwritten never hold the result of an
+    // earlier decode and an unwritten plane is blank.
+    auto fill_output = [&](const RocJpegImage &output) {
+        for (int plane = 0; plane < kNumPlanes; plane++) {
+            if (hipMemset(output.channel[plane], 0xA5, kPlaneSize) != hipSuccess) {
+                std::cerr << "Failed to fill an output buffer" << std::endl;
+                return false;
+            }
+        }
+        return true;
+    };
+    auto read_output = [&](const RocJpegImage &output, std::vector<uint8_t> (&planes)[kNumPlanes]) {
+        for (int plane = 0; plane < kNumPlanes; plane++) {
+            planes[plane].resize(kPlaneSize);
+            if (hipMemcpy(planes[plane].data(), output.channel[plane], kPlaneSize, hipMemcpyDeviceToHost) != hipSuccess) {
+                std::cerr << "Failed to copy an output buffer to the host" << std::endl;
+                return false;
+            }
+        }
+        return true;
+    };
+    // Decodes the parsed stream with rocJpegDecode into a filled output and reads the output back to the host. `name`
+    // completes "rocJpegDecode" in the error messages.
+    auto decode = [&](const RocJpegDecodeParams &decode_params, RocJpegImage &output, std::vector<uint8_t> (&planes)[kNumPlanes],
+                      const std::string &name) {
+        if (!fill_output(output)) {
+            return false;
+        }
+        RocJpegStatus status = rocJpegDecode(rocjpeg_handle_, rocjpeg_stream_handle_, &decode_params, &output);
+        if (status != ROCJPEG_STATUS_SUCCESS) {
+            std::cerr << "rocJpegDecode" << name << ": Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(status) << std::endl;
+            return false;
+        }
+        return read_output(output, planes);
+    };
+
+    struct TestImage {
+        const char *name;
+        const std::vector<uint8_t> &jpeg;
+        RocJpegChromaSubsampling subsampling;
+    };
+    const TestImage images[] = {{"4:2:0", CrossDeviceJpeg(), ROCJPEG_CSS_420},
+                                {"4:2:2", Gradient422Jpeg(), ROCJPEG_CSS_422},
+                                {"4:4:0", Gradient440Jpeg(), ROCJPEG_CSS_440}};
+    std::vector<uint8_t> full[kNumPlanes];
+
+    // rocJPEG cannot convert colors on a GPU it has no kernels for, such as an integrated GPU, and leaves the output
+    // unwritten there. The gradient never decodes to a single value, so a blank full decode means the comparisons
+    // below would test nothing.
+    rocjpeg_status = rocJpegStreamParse(images[0].jpeg.data(), images[0].jpeg.size(), rocjpeg_stream_handle_);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "Expected ROCJPEG_STATUS_SUCCESS when parsing the 64x64 4:2:0 JPEG but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    RocJpegDecodeParams rgb_decode_params = {};
+    rgb_decode_params.output_format = ROCJPEG_OUTPUT_RGB;
+    if (!decode(rgb_decode_params, outputs[0], full, " of the 4:2:0 image to ROCJPEG_OUTPUT_RGB")) {
+        return EXIT_FAILURE;
+    }
+    if (full[0] == std::vector<uint8_t>(kPlaneSize, full[0][0])) {
+        std::cout << "info: Skipping, the full RGB decode on device 0 produced a blank image" << std::endl;
+        return EXIT_SUCCESS;
+    }
+
+    const struct {
+        RocJpegOutputFormat format;
+        const char *name;
+    } output_formats[] = {{ROCJPEG_OUTPUT_NATIVE, "ROCJPEG_OUTPUT_NATIVE"}, {ROCJPEG_OUTPUT_YUV_PLANAR, "ROCJPEG_OUTPUT_YUV_PLANAR"},
+                          {ROCJPEG_OUTPUT_Y, "ROCJPEG_OUTPUT_Y"}, {ROCJPEG_OUTPUT_RGB, "ROCJPEG_OUTPUT_RGB"},
+                          {ROCJPEG_OUTPUT_RGB_PLANAR, "ROCJPEG_OUTPUT_RGB_PLANAR"}};
+    // (left, top, right, bottom). An odd left or top edge falls inside a chroma sample of the subsampled planes. The
+    // output kernels work on blocks of 8 pixels, and the narrow crops end 2, 4, 5 or 6 pixels into their last block.
+    // The last crop reaches the right and bottom edges of the image with an odd width and height.
+    const int16_t crop_rectangles[kNumCrops][4] = {{2, 2, 34, 34}, {1, 0, 33, 32}, {0, 1, 32, 33},
+                                                   {1, 1, 33, 33}, {3, 5, 35, 37}, {1, 0, 5, 2},
+                                                   {0, 1, 5, 4}, {1, 1, 7, 4}, {3, 5, 13, 9},
+                                                   {1, 1, 64, 64}};
+    std::vector<uint8_t> crops[kNumCrops][kNumPlanes];
+    std::vector<uint8_t> batched[kNumPlanes];
+    int result = EXIT_SUCCESS;
+    int num_compared = 0;
+    for (const TestImage &image : images) {
+        if ((decode_caps.subsampling_mask & (1u << image.subsampling)) == 0) {
+            std::cout << "info: Skipping the " << image.name << " image, whose chroma subsampling the decoder does not support" << std::endl;
+            continue;
+        }
+        rocjpeg_status = rocJpegStreamParse(image.jpeg.data(), image.jpeg.size(), rocjpeg_stream_handle_);
+        if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+            std::cerr << "Expected ROCJPEG_STATUS_SUCCESS when parsing the 64x64 " << image.name << " JPEG but got "
+                      << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        for (const auto &output_format : output_formats) {
+            // decode_params[0] decodes the full image and decode_params[1 + k] crop k; names[k] describes the decode.
+            RocJpegDecodeParams decode_params[kNumOutputs] = {};
+            std::string names[kNumOutputs];
+            for (int k = 0; k < kNumOutputs; k++) {
+                decode_params[k].output_format = output_format.format;
+                names[k] = std::string(" of the ") + image.name + " image to " + output_format.name;
+                if (k > 0) {
+                    const int16_t *rectangle = crop_rectangles[k - 1];
+                    decode_params[k].crop_rectangle.left = rectangle[0];
+                    decode_params[k].crop_rectangle.top = rectangle[1];
+                    decode_params[k].crop_rectangle.right = rectangle[2];
+                    decode_params[k].crop_rectangle.bottom = rectangle[3];
+                    names[k] += " with crop rectangle (" + std::to_string(rectangle[0]) + ", " + std::to_string(rectangle[1]) + ", " +
+                                std::to_string(rectangle[2]) + ", " + std::to_string(rectangle[3]) + ")";
+                }
+            }
+            // Decode the full image and every crop on its own, and compare each crop with the full decode.
+            if (!decode(decode_params[0], outputs[0], full, names[0])) {
+                return EXIT_FAILURE;
+            }
+            const std::vector<PlaneLayout> layouts = OutputPlaneLayouts(output_format.format, image.subsampling);
+            for (int k = 0; k < kNumCrops; k++) {
+                if (!decode(decode_params[1 + k], outputs[1 + k], crops[k], names[1 + k])) {
+                    return EXIT_FAILURE;
+                }
+                for (size_t plane = 0; plane < layouts.size(); plane++) {
+                    std::string first_mismatch;
+                    uint32_t num_mismatches = CountCropMismatches(layouts[plane], crops[k][plane], full[plane], kPitch,
+                                                                  decode_params[1 + k], first_mismatch);
+                    if (num_mismatches > 0) {
+                        std::cerr << "rocJpegDecode" << names[1 + k] << ": plane " << plane << " differs from the full decode in "
+                                  << num_mismatches << " bytes, first at " << first_mismatch << std::endl;
+                        result = EXIT_FAILURE;
+                    }
+                }
+                num_compared++;
+            }
+            // Decode all crops again with one rocJpegDecodeBatched call, which converts the images decoded together in
+            // one batch, mixing crops with odd and even edges. Each output must match the decode of its crop on its own.
+            for (int k = 1; k < kNumOutputs; k++) {
+                if (!fill_output(outputs[k])) {
+                    return EXIT_FAILURE;
+                }
+            }
+            std::vector<RocJpegStreamHandle> stream_handles(kNumCrops, rocjpeg_stream_handle_);
+            rocjpeg_status = rocJpegDecodeBatched(rocjpeg_handle_, stream_handles.data(), kNumCrops, &decode_params[1], &outputs[1]);
+            if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+                std::cerr << "rocJpegDecodeBatched" << names[0] << " with every crop rectangle: Expected ROCJPEG_STATUS_SUCCESS but got "
+                          << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+                return EXIT_FAILURE;
+            }
+            for (int k = 0; k < kNumCrops; k++) {
+                if (!read_output(outputs[1 + k], batched)) {
+                    return EXIT_FAILURE;
+                }
+                for (int plane = 0; plane < kNumPlanes; plane++) {
+                    if (batched[plane] != crops[k][plane]) {
+                        std::cerr << "rocJpegDecodeBatched" << names[1 + k] << ": plane " << plane << " differs from the output of rocJpegDecode" << std::endl;
+                        result = EXIT_FAILURE;
+                    }
+                }
+            }
+        }
+    }
+    std::cout << "info: Compared " << num_compared << " cropped decodes with the full decode" << std::endl;
+    return result;
+}
+
+int RocJpegApiNegativeTests::TestCreateKeepsCurrentDevice() {
+    std::cout << "info: Executing current-device tests for the rocJpegCreate API" << std::endl;
+    int num_devices = 0;
+    if (hipGetDeviceCount(&num_devices) != hipSuccess || num_devices < 2) {
+        std::cout << "info: Skipping the current-device tests, which need at least two GPUs" << std::endl;
+        return EXIT_SUCCESS;
+    }
+    const int last_device = num_devices - 1;
+    // rocJpegCreate must leave the calling thread's current device unchanged whatever it returns: it succeeds with
+    // ROCJPEG_BACKEND_HARDWARE on a device that can decode, and fails with ROCJPEG_BACKEND_HYBRID, which is not
+    // implemented, or an invalid backend only after the handle's device has been set up. Each backend is tried with the
+    // handle on the last device from device 0, and with the handle on device 0 from the last device.
+    const struct {
+        RocJpegBackend backend;
+        const char *name;
+    } backends[] = {{ROCJPEG_BACKEND_HARDWARE, "ROCJPEG_BACKEND_HARDWARE"},
+                    {ROCJPEG_BACKEND_HYBRID, "ROCJPEG_BACKEND_HYBRID"},
+                    {static_cast<RocJpegBackend>(-1), "an invalid backend"}};
+    const struct {
+        int handle_device;
+        int caller_device;
+    } directions[] = {{last_device, 0}, {0, last_device}};
+    for (const auto &[handle_device, caller_device] : directions) {
+        for (const auto &[backend, backend_name] : backends) {
+            if (hipSetDevice(caller_device) != hipSuccess) {
+                std::cerr << "Failed to make device " << caller_device << " current" << std::endl;
+                return EXIT_FAILURE;
+            }
+            RocJpegHandle handle = nullptr;
+            RocJpegStatus rocjpeg_status = rocJpegCreate(backend, handle_device, &handle);
+            // rocJpegCreate returns the handle even if initializing it fails, so it is destroyed whatever the status.
+            std::unique_ptr<void, RocJpegHandleDeleter> handle_owner(handle);
+            int device_after = -1;
+            if (hipGetDevice(&device_after) != hipSuccess || device_after != caller_device) {
+                std::cerr << "rocJpegCreate with " << backend_name << " on device " << handle_device << " returned "
+                          << rocJpegGetErrorName(rocjpeg_status) << ": Expected the calling thread to stay on device "
+                          << caller_device << " but got device " << device_after << std::endl;
+                return EXIT_FAILURE;
+            }
+        }
+    }
+    // A new thread starts on device 0 without calling hipSetDevice, like an application thread that never selects a
+    // device, and must still be on device 0 after creating a handle on the last device.
+    RocJpegStatus thread_status = ROCJPEG_STATUS_EXECUTION_FAILED;
+    int thread_device_after = -1;
+    std::thread caller([&]() {
+        RocJpegHandle handle = nullptr;
+        thread_status = rocJpegCreate(ROCJPEG_BACKEND_HARDWARE, last_device, &handle);
+        std::unique_ptr<void, RocJpegHandleDeleter> handle_owner(handle);
+        if (hipGetDevice(&thread_device_after) != hipSuccess) {
+            thread_device_after = -1;
+        }
+    });
+    caller.join();
+    if (thread_device_after != 0) {
+        std::cerr << "rocJpegCreate on device " << last_device << " from a new thread returned "
+                  << rocJpegGetErrorName(thread_status) << ": Expected the thread to stay on device 0 but got device "
+                  << thread_device_after << std::endl;
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}
+
+int RocJpegApiNegativeTests::CheckCrossDeviceDecode(int handle_device, int caller_device) {
+    std::cout << "info: Decoding with a handle on device " << handle_device << " from threads on device " << caller_device << std::endl;
+    // Everything up to and including the reference decode, except creating the handles under test, is done with
+    // handle_device current and only checks that rocJPEG can decode on handle_device at all. A failure there skips this
+    // direction instead of failing the test, because on a GPU that rocJPEG cannot use, such as an integrated GPU it has
+    // no kernels for, the comparisons below would test nothing. Every rocJpegCreate, the reference handle's included,
+    // must still leave the calling thread's current device unchanged, whatever it returns, or the test fails.
+    if (hipSetDevice(caller_device) != hipSuccess || hipSetDevice(handle_device) != hipSuccess) {
+        std::cout << "info: Skipping, devices " << caller_device << " and " << handle_device << " cannot both be made current" << std::endl;
+        return EXIT_SUCCESS;
+    }
+    RocJpegStreamHandle stream_handle = nullptr;
+    RocJpegStatus rocjpeg_status = rocJpegStreamCreate(&stream_handle);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "rocJpegStreamCreate: Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    std::unique_ptr<void, decltype(&rocJpegStreamDestroy)> stream_owner(stream_handle, rocJpegStreamDestroy);
+    const std::vector<uint8_t> &jpeg = CrossDeviceJpeg();
+    rocjpeg_status = rocJpegStreamParse(jpeg.data(), jpeg.size(), stream_handle);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "Expected ROCJPEG_STATUS_SUCCESS when parsing the 64x64 JPEG but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+
+    // A handle imports each decode surface into HIP and allocates its kernel parameter buffers on the current device
+    // of the thread that finishes its first decode, and reuses them for later decodes. Every output therefore gets a
+    // handle of its own, so that the reference decode cannot set these up on handle_device for the decodes under test.
+    // RGB output is used because its conversion kernel also has to run on the handle's device. outputs[0] receives the
+    // reference, and every buffer starts out with a fill that no correct decode produces.
+    RocJpegDecodeParams decode_params = {};
+    decode_params.output_format = ROCJPEG_OUTPUT_RGB;
+    const uint32_t pitch = 64 * 3;
+    const size_t output_size = static_cast<size_t>(pitch) * 64;
+    constexpr int kNumOutputs = 5;
+    const char *const output_names[kNumOutputs] = {"The reference rocJpegDecode", "rocJpegDecode", "rocJpegDecodeBatched",
+                                                   "rocJpegDecodeAsync followed by rocJpegDecodeSync",
+                                                   "rocJpegDecodeBatchedAsync followed by rocJpegDecodeBatchedSync"};
+    std::unique_ptr<void, RocJpegHandleDeleter> handles[kNumOutputs];
+    std::unique_ptr<void, HipBufferDeleter> buffers[kNumOutputs];
+    RocJpegImage outputs[kNumOutputs] = {};
+    for (int k = 0; k < kNumOutputs; k++) {
+        // The reference handle is created with handle_device current, and the handles under test with caller_device
+        // current, which rocJpegCreate must leave current whatever it returns. Their decodes then match the reference
+        // only if rocJpegCreate set them up on handle_device all the same.
+        const int create_device = (k == 0) ? handle_device : caller_device;
+        if (hipSetDevice(create_device) != hipSuccess) {
+            std::cerr << "Failed to make device " << create_device << " current" << std::endl;
+            return EXIT_FAILURE;
+        }
+        RocJpegHandle handle = nullptr;
+        rocjpeg_status = rocJpegCreate(ROCJPEG_BACKEND_HARDWARE, handle_device, &handle);
+        // rocJpegCreate returns the handle even if initializing it fails, so it is owned before the status is checked.
+        handles[k].reset(handle);
+        int device_after = -1;
+        if (hipGetDevice(&device_after) != hipSuccess || device_after != create_device) {
+            std::cerr << "rocJpegCreate on device " << handle_device << " returned " << rocJpegGetErrorName(rocjpeg_status)
+                      << ": Expected the calling thread to stay on device " << create_device << " but got device "
+                      << device_after << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+            if (k == 0) {
+                std::cout << "info: Skipping, rocJpegCreate on device " << handle_device << " returned " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+                return EXIT_SUCCESS;
+            }
+            // The reference handle was created on handle_device, so failing to create one there with caller_device
+            // current is a regression, not a device rocJPEG cannot use.
+            std::cerr << "rocJpegCreate on device " << handle_device << " with device " << caller_device
+                      << " current: Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        // The output buffers are allocated on handle_device.
+        if (hipSetDevice(handle_device) != hipSuccess) {
+            std::cerr << "Failed to make device " << handle_device << " current" << std::endl;
+            return EXIT_FAILURE;
+        }
+        void *buffer = nullptr;
+        if (hipMalloc(&buffer, output_size) != hipSuccess) {
+            std::cout << "info: Skipping, an output buffer cannot be allocated on device " << handle_device << std::endl;
+            return EXIT_SUCCESS;
+        }
+        buffers[k].reset(buffer);
+        if (hipMemset(buffer, 0xA5, output_size) != hipSuccess) {
+            std::cout << "info: Skipping, an output buffer cannot be filled on device " << handle_device << std::endl;
+            return EXIT_SUCCESS;
+        }
+        outputs[k].channel[0] = static_cast<uint8_t *>(buffer);
+        outputs[k].pitch[0] = pitch;
+    }
+    std::vector<uint8_t> reference(output_size);
+    rocjpeg_status = rocJpegDecode(handles[0].get(), stream_handle, &decode_params, &outputs[0]);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS ||
+        hipMemcpy(reference.data(), outputs[0].channel[0], output_size, hipMemcpyDeviceToHost) != hipSuccess) {
+        std::cout << "info: Skipping, the reference decode on device " << handle_device << " failed" << std::endl;
+        return EXIT_SUCCESS;
+    }
+    // The gradient never decodes to a single value, so a blank reference means handle_device did not decode the image.
+    if (reference == std::vector<uint8_t>(output_size, reference[0])) {
+        std::cout << "info: Skipping, the reference decode on device " << handle_device << " produced a blank image" << std::endl;
+        return EXIT_SUCCESS;
+    }
+
+    // Runs work on a new thread whose current device is caller_device, and records whether it ran, its status and the
+    // thread's current device once it returns. A new thread starts on device 0, so with caller_device 0 the thread
+    // never calls hipSetDevice, like an application thread that never selects a device.
+    struct CallerResult {
+        bool ran = false;
+        RocJpegStatus status = ROCJPEG_STATUS_EXECUTION_FAILED;
+        int device_after = -1;
+    };
+    auto run_on_caller_thread = [caller_device](auto work) {
+        CallerResult result;
+        std::thread caller([&]() {
+            if (caller_device != 0 && hipSetDevice(caller_device) != hipSuccess) {
+                return;
+            }
+            result.ran = true;
+            result.status = work();
+            if (hipGetDevice(&result.device_after) != hipSuccess) {
+                result.device_after = -1;
+            }
+        });
+        caller.join();
+        return result;
+    };
+    CallerResult results[kNumOutputs];
+    results[1] = run_on_caller_thread([&]() { return rocJpegDecode(handles[1].get(), stream_handle, &decode_params, &outputs[1]); });
+    results[2] = run_on_caller_thread([&]() { return rocJpegDecodeBatched(handles[2].get(), &stream_handle, 1, &decode_params, &outputs[2]); });
+    // The async decodes are submitted from this thread and synchronized from another, as in a pipeline with a separate
+    // sync thread.
+    rocjpeg_status = rocJpegDecodeAsync(handles[3].get(), stream_handle, &decode_params, &outputs[3]);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "rocJpegDecodeAsync with device " << handle_device << " current: Expected ROCJPEG_STATUS_SUCCESS but got "
+                  << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    rocjpeg_status = rocJpegDecodeBatchedAsync(handles[4].get(), &stream_handle, 1, &decode_params, &outputs[4]);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "rocJpegDecodeBatchedAsync with device " << handle_device << " current: Expected ROCJPEG_STATUS_SUCCESS but got "
+                  << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    results[3] = run_on_caller_thread([&]() { return rocJpegDecodeSync(handles[3].get(), &outputs[3]); });
+    results[4] = run_on_caller_thread([&]() { return rocJpegDecodeBatchedSync(handles[4].get(), &outputs[4], 1); });
+
+    std::vector<uint8_t> output(output_size);
+    for (int k = 1; k < kNumOutputs; k++) {
+        if (!results[k].ran) {
+            std::cerr << "Failed to make device " << caller_device << " current on a new thread for " << output_names[k] << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (results[k].status != ROCJPEG_STATUS_SUCCESS) {
+            std::cerr << output_names[k] << " from a thread on device " << caller_device << ": Expected ROCJPEG_STATUS_SUCCESS but got "
+                      << rocJpegGetErrorName(results[k].status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (results[k].device_after != caller_device) {
+            std::cerr << output_names[k] << " left the calling thread on device " << results[k].device_after << " instead of device "
+                      << caller_device << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (hipMemcpy(output.data(), outputs[k].channel[0], output_size, hipMemcpyDeviceToHost) != hipSuccess) {
+            std::cerr << "Failed to copy the output of " << output_names[k] << " to the host" << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (output != reference) {
+            std::cerr << output_names[k] << " from a thread on device " << caller_device << " does not match the reference decoded with device "
+                      << handle_device << " current" << std::endl;
+            return EXIT_FAILURE;
+        }
+    }
+    return EXIT_SUCCESS;
+}
+
+int RocJpegApiNegativeTests::TestCrossDeviceDecode() {
+    std::cout << "info: Executing cross-device decode tests" << std::endl;
+    int num_devices = 0;
+    if (hipGetDeviceCount(&num_devices) != hipSuccess || num_devices < 2) {
+        std::cout << "info: Skipping the cross-device decode tests, which need at least two GPUs" << std::endl;
+        return EXIT_SUCCESS;
+    }
+    const int last_device = num_devices - 1;
+    if (CheckCrossDeviceDecode(last_device, 0) || CheckCrossDeviceDecode(0, last_device)) {
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}
+
+int RocJpegApiNegativeTests::TestOddDimensionChroma() {
+    std::cout << "info: Executing chroma tests for images with an odd width or height" << std::endl;
+    RocJpegDecodeCaps decode_caps = {};
+    RocJpegStatus rocjpeg_status = rocJpegGetDecoderCaps(rocjpeg_handle_, &decode_caps);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "rocJpegGetDecoderCaps: Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    // The crops below check how rocJPEG crops a decoded image. A decoder that crops in hardware decodes only the crop
+    // rectangle instead, so they are skipped there.
+    if (decode_caps.hw_roi_decode != 0) {
+        std::cout << "info: Skipping the crops, which this decoder does in hardware" << std::endl;
+    }
+    int result = EXIT_SUCCESS;
+    std::vector<std::vector<uint8_t>> planes;
+    for (const OddDimensionImage &image : OddDimensionImages()) {
+        if ((decode_caps.subsampling_mask & (1u << image.subsampling)) == 0 ||
+            image.width < decode_caps.min_width || image.height < decode_caps.min_height) {
+            std::cout << "info: Skipping the " << image.name << " image, which the decoder does not support" << std::endl;
+            continue;
+        }
+        const std::vector<uint8_t> &jpeg = image.jpeg();
+        rocjpeg_status = rocJpegStreamParse(jpeg.data(), jpeg.size(), rocjpeg_stream_handle_);
+        if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+            std::cerr << "Expected ROCJPEG_STATUS_SUCCESS when parsing the " << image.name << " JPEG but got "
+                      << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        const std::string of_image = std::string(" of the ") + image.name + " image";
+        // The edge color is in the last row of an odd-height image and in the last column of an odd-width one.
+        const bool odd_height = (image.height % 2) != 0;
+
+        // Scenario 1: rocJpegGetImageInfo reports the chroma widths and heights rounded up.
+        uint8_t num_components = 0;
+        RocJpegChromaSubsampling subsampling = ROCJPEG_CSS_UNKNOWN;
+        uint32_t widths[ROCJPEG_MAX_COMPONENT] = {};
+        uint32_t heights[ROCJPEG_MAX_COMPONENT] = {};
+        rocjpeg_status = rocJpegGetImageInfo(rocjpeg_handle_, rocjpeg_stream_handle_, &num_components, &subsampling, widths, heights);
+        if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+            std::cerr << "rocJpegGetImageInfo" << of_image << ": Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (subsampling != image.subsampling || widths[0] != image.width || heights[0] != image.height ||
+            widths[1] != image.chroma_width || heights[1] != image.chroma_height ||
+            widths[2] != image.chroma_width || heights[2] != image.chroma_height) {
+            std::cerr << "rocJpegGetImageInfo" << of_image << ": Expected chroma subsampling " << image.subsampling << " and component sizes "
+                      << image.width << "x" << image.height << ", " << image.chroma_width << "x" << image.chroma_height << ", "
+                      << image.chroma_width << "x" << image.chroma_height << " but got " << subsampling << " and " << widths[0] << "x"
+                      << heights[0] << ", " << widths[1] << "x" << heights[1] << ", " << widths[2] << "x" << heights[2] << std::endl;
+            result = EXIT_FAILURE;
+        }
+
+        // Scenario 2: ROCJPEG_OUTPUT_YUV_PLANAR fills planes of exactly these sizes without writing past them, so the last
+        // chroma row or column has the chroma of the last image row or column.
+        RocJpegDecodeParams decode_params = {};
+        decode_params.output_format = ROCJPEG_OUTPUT_YUV_PLANAR;
+        std::string label = "ROCJPEG_OUTPUT_YUV_PLANAR" + of_image;
+        const PlaneSize luma_size = {image.width, image.height};
+        const PlaneSize chroma_size = {image.chroma_width, image.chroma_height};
+        if (DecodeIntoPlanes(rocjpeg_handle_, rocjpeg_stream_handle_, decode_params, {luma_size, chroma_size, chroma_size}, label, planes) ||
+            CheckLastTwoLines(planes[1], chroma_size.pitch, image.chroma_width, image.chroma_height, 1, odd_height,
+                              &kEdgeColor.cb, &kBodyColor.cb, label + ", channel 1") ||
+            CheckLastTwoLines(planes[2], chroma_size.pitch, image.chroma_width, image.chroma_height, 1, odd_height,
+                              &kEdgeColor.cr, &kBodyColor.cr, label + ", channel 2")) {
+            result = EXIT_FAILURE;
+        }
+
+        // Scenario 3: with an odd width, ROCJPEG_OUTPUT_YUV_PLANAR into chroma planes only (width >> 1) wide, the chroma
+        // width rounded down, leaves out the last chroma column instead of writing past the planes.
+        if (!odd_height) {
+            const PlaneSize narrow_chroma_size = {image.width >> 1, image.chroma_height};
+            if (DecodeIntoPlanes(rocjpeg_handle_, rocjpeg_stream_handle_, decode_params, {luma_size, narrow_chroma_size, narrow_chroma_size},
+                                 label + " with a chroma pitch of " + std::to_string(narrow_chroma_size.pitch), planes)) {
+                result = EXIT_FAILURE;
+            }
+        }
+
+        // Scenario 4: ROCJPEG_OUTPUT_YUV_PLANAR of a crop that leaves out the first two rows of an odd-height image, or the
+        // first two columns of an odd-width one, so that its height or width is odd too. Its chroma planes are the crop
+        // size, halved and rounded up where the chroma is subsampled, and their last row or column has the chroma of the
+        // last image row or column.
+        if (decode_caps.hw_roi_decode == 0) {
+            RocJpegDecodeParams crop_params = decode_params;
+            crop_params.crop_rectangle.left = odd_height ? 0 : 2;
+            crop_params.crop_rectangle.top = odd_height ? 2 : 0;
+            crop_params.crop_rectangle.right = static_cast<int16_t>(image.width);
+            crop_params.crop_rectangle.bottom = static_cast<int16_t>(image.height);
+            const uint32_t crop_width = image.width - crop_params.crop_rectangle.left;
+            const uint32_t crop_height = image.height - crop_params.crop_rectangle.top;
+            const PlaneSize crop_chroma_size = {image.chroma_width == image.width ? crop_width : (crop_width + 1) / 2,
+                                                image.chroma_height == image.height ? crop_height : (crop_height + 1) / 2};
+            const std::string crop_label = "ROCJPEG_OUTPUT_YUV_PLANAR of the crop (" + std::to_string(crop_params.crop_rectangle.left) + ", " +
+                                           std::to_string(crop_params.crop_rectangle.top) + ", " + std::to_string(image.width) + ", " +
+                                           std::to_string(image.height) + ")" + of_image;
+            if (DecodeIntoPlanes(rocjpeg_handle_, rocjpeg_stream_handle_, crop_params, {{crop_width, crop_height}, crop_chroma_size, crop_chroma_size},
+                                 crop_label, planes) ||
+                CheckLastTwoLines(planes[1], crop_chroma_size.pitch, crop_chroma_size.pitch, crop_chroma_size.rows, 1, odd_height,
+                                  &kEdgeColor.cb, &kBodyColor.cb, crop_label + ", channel 1") ||
+                CheckLastTwoLines(planes[2], crop_chroma_size.pitch, crop_chroma_size.pitch, crop_chroma_size.rows, 1, odd_height,
+                                  &kEdgeColor.cr, &kBodyColor.cr, crop_label + ", channel 2")) {
+                result = EXIT_FAILURE;
+            }
+        }
+
+        // Scenario 5: ROCJPEG_OUTPUT_NATIVE writes nothing past the documented sizes, which round the chroma height down:
+        // packed YUYV for 4:2:2, Y and interleaved UV for 4:2:0, and Y, U, and V for 4:4:0.
+        std::vector<PlaneSize> native_sizes;
+        if (image.subsampling == ROCJPEG_CSS_422) {
+            native_sizes = {{image.width * 2, image.height}};
+        } else if (image.subsampling == ROCJPEG_CSS_420) {
+            native_sizes = {luma_size, {image.width, image.height >> 1}};
+        } else {
+            native_sizes = {luma_size, {image.width, image.height / 2}, {image.width, image.height / 2}};
+        }
+        decode_params.output_format = ROCJPEG_OUTPUT_NATIVE;
+        if (DecodeIntoPlanes(rocjpeg_handle_, rocjpeg_stream_handle_, decode_params, native_sizes, "ROCJPEG_OUTPUT_NATIVE" + of_image, planes)) {
+            result = EXIT_FAILURE;
+        }
+
+        // Scenario 6: ROCJPEG_OUTPUT_RGB gives the last row or column the edge color and the one before it the body color.
+        // The expected colors assume that each chroma sample is repeated for the pixels it covers, as in the color
+        // conversion after decoding. A decoder that converts to RGB in hardware may interpolate the chroma instead, so
+        // the check is skipped there.
+        if ((decode_caps.hw_rgb_output_format_mask & (1u << ROCJPEG_OUTPUT_RGB)) != 0 &&
+            (decode_caps.hw_rgb_subsampling_mask & (1u << image.subsampling)) != 0) {
+            std::cout << "info: Skipping the ROCJPEG_OUTPUT_RGB check" << of_image << ", which this decoder converts in hardware" << std::endl;
+        } else {
+            decode_params.output_format = ROCJPEG_OUTPUT_RGB;
+            label = "ROCJPEG_OUTPUT_RGB" + of_image;
+            if (DecodeIntoPlanes(rocjpeg_handle_, rocjpeg_stream_handle_, decode_params, {{image.width * 3, image.height}}, label, planes) ||
+                CheckLastTwoLines(planes[0], image.width * 3, image.width, image.height, 3, odd_height, kEdgeColor.rgb, kBodyColor.rgb, label)) {
+                result = EXIT_FAILURE;
+            }
+        }
+
+        // Scenario 7: ROCJPEG_OUTPUT_YUV_PLANAR into chroma planes of different pitches, channel 2 with the smaller one,
+        // writes past neither of them. The conversion writes channel 2 with the pitch of channel 1, which overruns such a
+        // channel 2 from the second chroma row it writes, so these crops of the first rows have a single chroma row apart
+        // from the last one of an odd height. With an odd width, the crop is one row of 4:2:2 or two of 4:2:0, and channel
+        // 1 has room for the last chroma column but channel 2 has not, so the column is left out of both. With an odd
+        // 4:2:0 height, the crop is three rows, and the last chroma row covers only the third. The first chroma row has
+        // the body color.
+        if (decode_caps.hw_roi_decode == 0 && (!odd_height || image.subsampling == ROCJPEG_CSS_420)) {
+            RocJpegDecodeParams pitch_params = {};
+            pitch_params.output_format = ROCJPEG_OUTPUT_YUV_PLANAR;
+            pitch_params.crop_rectangle.right = static_cast<int16_t>(image.width);
+            pitch_params.crop_rectangle.bottom = odd_height ? 3 : (image.subsampling == ROCJPEG_CSS_420 ? 2 : 1);
+            const uint32_t crop_height = pitch_params.crop_rectangle.bottom;
+            const uint32_t chroma_rows = image.chroma_height == image.height ? crop_height : (crop_height + 1) / 2;
+            const PlaneSize v_size = {image.width >> 1, chroma_rows};
+            const PlaneSize u_size = {v_size.pitch + 1, chroma_rows};
+            const std::string pitch_label = "ROCJPEG_OUTPUT_YUV_PLANAR of the crop (0, 0, " + std::to_string(image.width) + ", " +
+                                            std::to_string(crop_height) + ")" + of_image + " with chroma pitches of " +
+                                            std::to_string(u_size.pitch) + " and " + std::to_string(v_size.pitch);
+            int pitch_result = DecodeIntoPlanes(rocjpeg_handle_, rocjpeg_stream_handle_, pitch_params, {{image.width, crop_height}, u_size, v_size},
+                                                pitch_label, planes);
+            for (uint32_t i = 0; pitch_result == EXIT_SUCCESS && i < v_size.pitch; i++) {
+                if (std::abs(planes[1][i] - kBodyColor.cb) > kSampleTolerance || std::abs(planes[2][i] - kBodyColor.cr) > kSampleTolerance) {
+                    std::cerr << pitch_label << ": Expected the body color in chroma column " << i << " of the first row but got "
+                              << static_cast<int>(planes[1][i]) << ", " << static_cast<int>(planes[2][i]) << std::endl;
+                    pitch_result = EXIT_FAILURE;
+                }
+            }
+            if (pitch_result == EXIT_SUCCESS && planes[1][v_size.pitch] != kOutputFill) {
+                std::cerr << pitch_label << ": Expected chroma column " << v_size.pitch << " of channel 1 to be left out but it was written" << std::endl;
+                pitch_result = EXIT_FAILURE;
+            }
+            if (pitch_result != EXIT_SUCCESS) {
+                result = EXIT_FAILURE;
+            }
+        }
+    }
+    return result;
+}
+
 int RocJpegApiNegativeTests::RunTests() {
     if (TestInvalidStreamCreate() || TestInvalidStreamParse () || TestInvalidStreamDestroy() || TestInvalidCreate() || TestInvalidDestroy() ||
-        TestInvalidGetImageInfo() || TestInvalidDecode() || TestInvalidDecodeBatched() || TestInvalidGetErrorName()) {
+        TestInvalidGetImageInfo() || TestInvalidDecode() || TestInvalidDecodeBatched() || TestUnsupportedSamplingDecode() ||
+        TestInvalidGetErrorName() || TestInvalidGetDecoderCaps() || TestStreamParseFuzz() || TestCropMatchesFullDecode() ||
+        TestOddDimensionChroma() || TestCreateKeepsCurrentDevice() || TestCrossDeviceDecode()) {
         std::cerr << "One or more negative tests failed." << std::endl;
         return EXIT_FAILURE;
     } else {

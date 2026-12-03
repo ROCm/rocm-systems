@@ -4,32 +4,36 @@
 """
 Per-kernel ISA export.
 
-A CSV analysis result carries the PC sampling counts of every kernel in one
-`pc_sampling_summary.csv`, which is hard to read against a kernel's own
-disassembly. This module writes one file per kernel per code object per
-process, holding that kernel's instruction lines in offset order with the
-counts collected on them.
+A CSV analysis result carries each kernel's PC sampling totals in
+`pc_sampling_summary.csv`. This module writes the per-instruction counts: one
+file per kernel per code object per process, holding that kernel's instruction
+lines in offset order with the counts collected on them.
 """
 
-import csv
 from collections.abc import Iterable, Iterator
+from functools import partial
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
+from pc_sampling.pc_sampling_csv_export import (
+    IsaLineLocation,
+    Row,
+    build_header,
+    resolve_isa_relative_path,
+    write_grouped_csv_files,
+)
+from utils.analysis_orm import per_kernel_isa_file_key_columns
 from utils.logger import console_debug, console_warning
 
 PER_KERNEL_DIRECTORY_NAME = "per_kernel_pc_sampling"
-STALL_COLUMN_PREFIX = "Stall "
-
-# The row columns naming the file, ahead of the columns written into it.
-FILE_KEY_COLUMN_COUNT = 5
 
 BASE_COLUMNS = (
     "Instruction line number",
     "Code object offset",
     "Instruction line",
+    "Instruction type",
     "Total count",
-    "Active count",
+    "Issue count",
     "Stall count",
     "Wave occupancy percent",
     "Active thread percent",
@@ -40,8 +44,9 @@ TRAILING_COLUMNS = (
     "Pid",
 )
 
-# (workload name, workload sub-name, kernel uuid, code object id, pid)
-FileKey = tuple[str, str, int, int, int]
+# The leading row columns, in the order analysis_orm selects them:
+# (workload name, workload sub-name, kernel uuid, short name, code object id, pid)
+FileKey = Tuple[str, str, int, Optional[str], int, int]
 
 
 class WorkloadIsaExport(NamedTuple):
@@ -52,26 +57,33 @@ class WorkloadIsaExport(NamedTuple):
     """
 
     workload_id: int
-    stall_reasons: list[str]
-    isa_rows: Iterator[tuple[Any, ...]]
+    stall_reasons: List[str]
+    isa_rows: Iterator[Tuple[Any, ...]]
+
+
+class PerKernelIsaFiles(NamedTuple):
+    """The per-kernel ISA files that were written, and where each instruction is."""
+
+    # The folder of the files, which is also where their source is exported
+    directory: Path
+    # The location of each instruction line, keyed by its instruction uuid
+    isa_line_locations: Dict[int, IsaLineLocation]
 
 
 def export_per_kernel_isa_files(
     csv_result_directory: Path,
     workload_isa_exports: Iterable[WorkloadIsaExport],
-) -> Path:
-    """Export every workload's per-kernel ISA beneath a CSV result folder.
-
-    Returns the folder the files were written to, which is also where the
-    source they point at is exported.
-    """
+) -> PerKernelIsaFiles:
+    """Export every workload's per-kernel ISA beneath a CSV result folder."""
     per_kernel_directory = csv_result_directory / PER_KERNEL_DIRECTORY_NAME
+    isa_line_locations: Dict[int, IsaLineLocation] = {}
 
     for workload_isa_export in workload_isa_exports:
         file_count = _write_per_kernel_isa_files(
             per_kernel_directory,
             workload_isa_export.isa_rows,
             workload_isa_export.stall_reasons,
+            isa_line_locations,
         )
         console_debug(
             f"Exported {file_count} per-kernel ISA files for workload "
@@ -80,82 +92,53 @@ def export_per_kernel_isa_files(
 
     if per_kernel_directory.is_dir():
         console_warning(f"Created directory: {per_kernel_directory}")
-    return per_kernel_directory
-
-
-def _build_isa_header(stall_reasons: Iterable[str]) -> list[str]:
-    """Return the column names of one workload's ISA files.
-
-    A workload's stall reasons vary with how it was sampled, so the columns
-    are the ones its samples carry. The prefix keeps a reason such as NONE
-    from reading as an unrelated column next to the counts.
-    """
-    return [
-        *BASE_COLUMNS,
-        *(f"{STALL_COLUMN_PREFIX}{stall_reason}" for stall_reason in stall_reasons),
-        *TRAILING_COLUMNS,
-    ]
+    return PerKernelIsaFiles(per_kernel_directory, isa_line_locations)
 
 
 def _resolve_isa_export_path(per_kernel_directory: Path, file_key: FileKey) -> Path:
-    """Return the file one kernel's ISA is written to.
-
-    The folder is named by kernel uuid because a kernel name is a C++
-    signature, which cannot be a path. ``kernel.csv`` maps the uuid back.
-    """
-    workload_name, workload_sub_name, kernel_uuid, code_object_id, pid = file_key
+    """Return the file one kernel's ISA is written to."""
+    workload_name, workload_sub_name, *kernel_key = file_key
     return (
         per_kernel_directory
         / workload_name
         / workload_sub_name
-        / f"kernel_{kernel_uuid}"
-        / f"isa_code_object_id_{code_object_id}_pid_{pid}.csv"
+        / resolve_isa_relative_path(*kernel_key)
     )
 
 
 def _write_per_kernel_isa_files(
     per_kernel_directory: Path,
-    isa_rows: Iterator[tuple[Any, ...]],
-    stall_reasons: list[str],
+    isa_rows: Iterator[Row],
+    stall_reasons: List[str],
+    isa_line_locations: Dict[int, IsaLineLocation],
 ) -> int:
-    """Write one workload's grouped ISA rows, returning the file count.
+    """Write one workload's grouped ISA rows, and return the number of files."""
+    return write_grouped_csv_files(
+        isa_rows,
+        len(per_kernel_isa_file_key_columns()),
+        build_header(BASE_COLUMNS, stall_reasons, TRAILING_COLUMNS),
+        partial(_resolve_isa_export_path, per_kernel_directory),
+        partial(_number_and_locate_instruction_lines, isa_line_locations),
+    )
 
-    The rows arrive grouped and ordered, so a file is opened when the key
-    changes and closed when the next one starts.
+
+def _number_and_locate_instruction_lines(
+    isa_line_locations: Dict[int, IsaLineLocation],
+    file_key: FileKey,
+    file_rows: List[Row],
+) -> Iterator[List[Any]]:
+    """Prefix each instruction row of one ISA file with its instruction line number.
+
+    The instruction line numbers count from 1. Records the location of each
+    instruction in isa_line_locations. Each row starts with its instruction
+    uuid, which is not written.
     """
-    header = _build_isa_header(stall_reasons)
-    file_count = 0
-    for file_key, file_rows in _group_rows_by_file(isa_rows):
-        export_path = _resolve_isa_export_path(per_kernel_directory, file_key)
-        export_path.parent.mkdir(parents=True, exist_ok=True)
-        with export_path.open("w", newline="", encoding="utf-8") as export_file:
-            writer = csv.writer(export_file)
-            writer.writerow(header)
-            writer.writerows(
-                [line_number, *row]
-                for line_number, row in enumerate(file_rows, start=1)
-            )
-        file_count += 1
-    return file_count
-
-
-def _group_rows_by_file(
-    isa_rows: Iterator[tuple[Any, ...]],
-) -> Iterator[tuple[FileKey, list[tuple[Any, ...]]]]:
-    """Split the ordered row stream into the rows of one file at a time.
-
-    Only the file being written is held, so the whole result set never is.
-    """
-    current_key = None
-    current_rows: list[tuple[Any, ...]] = []
-    for row in isa_rows:
-        file_key: FileKey = row[:FILE_KEY_COLUMN_COUNT]
-        if file_key != current_key:
-            if current_key is not None:
-                yield current_key, current_rows
-            current_key = file_key
-            current_rows = []
-        current_rows.append(row[FILE_KEY_COLUMN_COUNT:])
-
-    if current_key is not None:
-        yield current_key, current_rows
+    _, _, *kernel_key = file_key
+    isa_file = resolve_isa_relative_path(*kernel_key)
+    for instruction_line_number, (instruction_uuid, *cells) in enumerate(
+        file_rows, start=1
+    ):
+        isa_line_locations[instruction_uuid] = IsaLineLocation(
+            isa_file, instruction_line_number
+        )
+        yield [instruction_line_number, *cells]

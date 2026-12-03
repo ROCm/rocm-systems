@@ -30,8 +30,8 @@
 #include <hip/hip_common.h>
 #include <hip/linker_types.h>
 
-#if HIP_FORCE_API_VERSION > HIP_API_VERSION
-#  error "HIP_FORCE_API_VERSION is newer than the installed HIP headers"
+#if HIP_TARGET_API_VERSION > HIP_API_VERSION
+#  error "HIP_TARGET_API_VERSION is newer than the installed HIP headers"
 #endif
 
 enum {
@@ -130,7 +130,7 @@ typedef enum __HIP_NODISCARD hipError_t UINT32_BASE {
   hipErrorInvalidDevicePointer = 17,    ///< Invalid Device Pointer
   hipErrorInvalidMemcpyDirection = 21,  ///< Invalid memory copy direction
   hipErrorInsufficientDriver = 35,
-  hipErrorMissingConfiguration = 52,
+  hipErrorMissingConfiguration = 52,   ///< Produced when a kernel launch configuration is missing.
   hipErrorPriorLaunchFailure = 53,
   hipErrorInvalidDeviceFunction = 98,  ///< Invalid device function
   hipErrorNoDevice = 100,              ///< Call to hipGetDeviceCount returned 0 devices
@@ -138,7 +138,7 @@ typedef enum __HIP_NODISCARD hipError_t UINT32_BASE {
   hipErrorInvalidImage = 200,          ///< Invalid image
   hipErrorInvalidContext = 201,        ///< Produced when input context is invalid.
   hipErrorContextAlreadyCurrent = 202,
-  hipErrorMapFailed = 205,
+  hipErrorMapFailed = 205,   ///< Produced when a memory mapping operation failed.
   // Deprecated
   hipErrorMapBufferObjectFailed = 205,  ///< Produced when the IPC memory attach failed from ROCr.
   hipErrorUnmapFailed = 206,
@@ -187,6 +187,9 @@ typedef enum __HIP_NODISCARD hipError_t UINT32_BASE {
                                             ///< launched per grid for a kernel that was launched
                                             ///< via cooperative launch APIs exceeds the maximum
                                             ///< number of allowed blocks for the current device.
+  hipErrorNotPermitted = 800,  ///< The attempted operation is not permitted, typically because the
+                               ///< resource is owned by another object that is responsible for
+                               ///< releasing it.
   hipErrorNotSupported = 801,  ///< Produced when the hip API is not supported/implemented
   hipErrorStreamCaptureUnsupported = 900,  ///< The operation is not permitted when the stream
                                            ///< is capturing.
@@ -240,7 +243,7 @@ typedef enum __HIP_NODISCARD hipError_t UINT32_BASE {
  ensure ABI compatibility, we must typedef the actual struct name here.
 */
 
-#if HIP_FORCE_API_VERSION < 600
+#if HIP_TARGET_API_VERSION < 600
 
 #include <hip/hip_deprecated.h>
 // Legacy version, HIP_ABI_IMPL is on the latest version, so it must not see this.
@@ -250,7 +253,7 @@ typedef struct hipDeviceProp_tR0600 {} hipDeviceProp_tR0600;
 
 #endif
 
-#if HIP_FORCE_API_VERSION >= 600
+#if HIP_TARGET_API_VERSION >= 600
 // Latest version.
 
 /**
@@ -327,7 +330,10 @@ typedef struct hipDeviceProp_t {
   int memoryClockRate;              ///< Max global memory clock frequency in khz.
   int memoryBusWidth;               ///< Global memory bus width in bits.
   int l2CacheSize;                  ///< L2 cache size.
-  int persistingL2CacheMaxSize;     ///< Device's max L2 persisting lines in bytes
+  int persistingL2CacheMaxSize;     ///< Maximum L2 cache size in bytes available for persisting
+                                    ///< accesses. 0 when the device does not support L2 persistence.
+                                    ///< Applications should check this value before calling
+                                    ///< hipDeviceSetLimit with hipLimitPersistingL2CacheSize.
   int maxThreadsPerMultiProcessor;  ///< Maximum resident threads per multi-processor.
   int streamPrioritiesSupported;    ///< Device supports stream priority
   int globalL1CacheSupported;       ///< Indicates globals are cached in L1
@@ -585,6 +591,17 @@ typedef enum hipDeviceAttribute_t {
                                                        ///< management)
   hipDeviceAttributeHandleTypeFabricSupported,   ///< Device supports exporting memory to a fabric handle
   hipDeviceAttributeHostAllocDmaBufSupported,  ///< Device supports host-allocated DMABuf buffer sharing
+  hipDeviceAttributeGPUDirectRDMASupported,  ///< Device supports GPUDirect RDMA APIs. When set,
+                                             ///< the device also reports native write ordering
+                                             ///< or at least one flush option
+  hipDeviceAttributeGPUDirectRDMAFlushWritesOptions,  ///< Bitmask of
+                                                      ///< hipFlushGPUDirectRDMAWritesOptions
+                                                      ///< describing the flush paths the device
+                                                      ///< supports
+  hipDeviceAttributeGPUDirectRDMAWritesOrdering,  ///< A hipGPUDirectRDMAWritesOrdering value
+                                                  ///< giving the scope at which GPUDirect RDMA
+                                                  ///< writes are naturally ordered, i.e. visible
+                                                  ///< without an explicit flush
 
   hipDeviceAttributeCudaCompatibleEnd = 9999,
   hipDeviceAttributeAmdSpecificBegin = 10000,
@@ -640,6 +657,16 @@ typedef enum hipDeviceAttribute_t {
   // Extended attributes for vendors
 } hipDeviceAttribute_t;
 
+/**
+ * @brief Execution affinity types, mirroring CUDA's CUexecAffinityType.
+ */
+typedef enum hipExecAffinityType {
+  hipExecAffinityTypeCUCount = 0,     ///< Compute-unit count affinity (== CU_EXEC_AFFINITY_TYPE_SM_COUNT); always supported
+  hipExecAffinityTypeMax,             ///< Sentinel (== CU_EXEC_AFFINITY_TYPE_MAX)
+  hipExtExecAffinityTypeGranularityCU = 0x1000,   ///< Per-CU CU-mask granularity. Valid only on Rocm device.
+  hipExtExecAffinityTypeGranularityWGP = 0x1001,  ///< Per-WGP CU-mask granularity. Valid only on Rocm device.
+} hipExecAffinityType;
+
 // Flags that can be used with hipGetProcAddress.
 /** Default flag. Equivalent to HIP_GET_PROC_ADDRESS_PER_THREAD_DEFAULT_STREAM if compiled with
  *  -fgpu-default-stream=per-thread flag or HIP_API_PER_THREAD_DEFAULT_STREAM macro is
@@ -666,15 +693,42 @@ enum hipComputeMode {
   hipComputeModeExclusiveProcess = 3
 };
 
+/**
+ * The ways a device supports flushing of outstanding GPUDirect RDMA writes.
+ *
+ * The supported options are reported as a bitmask by
+ * hipDeviceAttributeGPUDirectRDMAFlushWritesOptions.
+ */
 enum hipFlushGPUDirectRDMAWritesOptions {
-  hipFlushGPUDirectRDMAWritesOptionHost = 1 << 0,
-  hipFlushGPUDirectRDMAWritesOptionMemOps = 1 << 1
+  hipFlushGPUDirectRDMAWritesOptionHost = 1 << 0,   ///< hipDeviceFlushGPUDirectRDMAWrites() is
+                                                    ///< supported
+  hipFlushGPUDirectRDMAWritesOptionMemOps = 1 << 1  ///< The memory operations API supports
+                                                    ///< remote write ordering
 };
 
 enum hipGPUDirectRDMAWritesOrdering {
   hipGPUDirectRDMAWritesOrderingNone = 0,
   hipGPUDirectRDMAWritesOrderingOwner = 100,
   hipGPUDirectRDMAWritesOrderingAllDevices = 200
+};
+
+/**
+ * The target of a hipDeviceFlushGPUDirectRDMAWrites operation.
+ */
+enum hipFlushGPUDirectRDMAWritesTarget {
+  hipFlushGPUDirectRDMAWritesTargetCurrentDevice = 0  ///< Memory of the current HIP device
+};
+
+/**
+ * The scope at which hipDeviceFlushGPUDirectRDMAWrites makes pending remote writes visible.
+ *
+ * The enumerator values match hipGPUDirectRDMAWritesOrdering, so a device whose
+ * hipDeviceAttributeGPUDirectRDMAWritesOrdering is greater than or equal to the requested
+ * scope already orders those writes and needs no explicit flush.
+ */
+enum hipFlushGPUDirectRDMAWritesScope {
+  hipFlushGPUDirectRDMAWritesToOwner = 100,      ///< Visible to the device owning the memory
+  hipFlushGPUDirectRDMAWritesToAllDevices = 200  ///< Visible to all HIP devices
 };
 
 #if defined(__HIP_PLATFORM_AMD__) && !defined(__HIP_PLATFORM_NVIDIA__)
@@ -846,6 +900,9 @@ enum hipLimit_t {
                                    ///< device. Currently not supported
   hipLimitMallocHeapSize = 0x02,   ///< Limit of heap size in bytes on the current device, should
                                    ///< be less than the global memory size on the device
+  hipLimitPersistingL2CacheSize = 0x03, ///< Requested persisting L2 cache size in bytes for the
+                                        ///< current device. This size can be set to a value up to
+                                        ///< persistingL2CacheMaxSize reported in hipDeviceProp_t.
   hipExtLimitScratchMin = 0x1000,  ///< Minimum allowed value in bytes for scratch limit on this
                                    ///< device. Valid only on Rocm device. This is read only.
   hipExtLimitScratchMax = 0x1001,  ///< Maximum allowed value in bytes for scratch limit on this
@@ -970,7 +1027,7 @@ enum hipLimit_t {
  * @note  This allocation flag is applicable on AMD devices, except for Navi4X, in Linux only.
  */
 #define hipHostMallocUncached 0x10000000
-#define hipHostAllocUncached hipHostMallocUncached
+#define hipHostAllocUncached hipHostMallocUncached  ///< Alias of #hipHostMallocUncached.
 
 /**
  * Host memory allocation will follow numa policy set by user.
@@ -993,7 +1050,7 @@ enum hipLimit_t {
 /** Memory can only be accessed by a single stream on the associated device.*/
 #define hipMemAttachSingle 0x04
 
-#define hipDeviceMallocDefault 0x0
+#define hipDeviceMallocDefault 0x0  ///< Default device memory allocation flag.
 
 /** Memory is allocated in fine grained region of device.*/
 #define hipDeviceMallocFinegrained 0x1
@@ -1045,10 +1102,10 @@ enum hipLimit_t {
 /** Yield the CPU to the operating system when waiting. May increase latency, but lowers power
  * and is friendlier to other threads in the system.*/
 #define hipDeviceScheduleYield 0x2
-#define hipDeviceScheduleBlockingSync 0x4
+#define hipDeviceScheduleBlockingSync 0x4  ///< Use blocking synchronization when waiting on the device.
 #define hipDeviceScheduleMask 0x7
-#define hipDeviceMapHost 0x8
-#define hipDeviceLmemResizeToMax 0x10
+#define hipDeviceMapHost 0x8  ///< Support mapping host memory into the device address space.
+#define hipDeviceLmemResizeToMax 0x10  ///< Resize the per-thread local memory to the maximum size.
 /** Indicates that the deviceFlags passed to hipInitDevice() are valid and should be applied.*/
 #define hipInitDeviceFlagsAreValid 0x1
 /** Default HIP array allocation flag.*/
@@ -1062,15 +1119,15 @@ enum hipLimit_t {
 #define hipCooperativeLaunchMultiDeviceNoPreSync 0x01
 #define hipCooperativeLaunchMultiDeviceNoPostSync 0x02
 #define hipCpuDeviceId ((int)-1)
-#define hipInvalidDeviceId ((int)-2)
+#define hipInvalidDeviceId ((int)-2)  ///< Sentinel value representing an invalid device ordinal.
 // Flags that can be used with hipExtLaunch Set of APIs.
 /** AnyOrderLaunch of kernels.*/
 #define hipExtAnyOrderLaunch 0x01
 // Flags to be used with hipStreamWaitValue32 and hipStreamWaitValue64.
-#define hipStreamWaitValueGte 0x0
-#define hipStreamWaitValueEq 0x1
-#define hipStreamWaitValueAnd 0x2
-#define hipStreamWaitValueNor 0x3
+#define hipStreamWaitValueGte 0x0  ///< Wait until *ptr & mask >= value.
+#define hipStreamWaitValueEq 0x1  ///< Wait until *ptr & mask == value.
+#define hipStreamWaitValueAnd 0x2  ///< Wait until ((*ptr & mask) & value) != 0.
+#define hipStreamWaitValueNor 0x3  ///< Wait until ~((*ptr & mask) | (value & mask)) != 0.
 // Flags to be used with hipStreamWriteValue32 and hipStreamWriteValue64.
 #define hipStreamWriteValueDefault 0x0
 #define hipExtStreamWriteValueIncrement 0x1000
@@ -1335,7 +1392,7 @@ typedef enum hipMemAllocationType {
    */
   hipMemAllocationTypePinned = 0x1,
   hipMemAllocationTypeManaged = 0x2,
-  hipMemAllocationTypeUncached = 0x40000000,
+  hipMemAllocationTypeUncached = 0x40000000,   ///< Allocation is uncached memory.
   hipMemAllocationTypeMax = 0x7FFFFFFF
 } hipMemAllocationType;
 /**
@@ -1547,13 +1604,11 @@ typedef struct hipExternalSemaphoreWaitParams_st {
   unsigned int reserved[16];
 } hipExternalSemaphoreWaitParams;
 
-#if __HIP_HAS_GET_PCH
 /**
  * Internal use only. This API may change in the future
  * Pre-Compiled header for online compilation
  */
 void __hipGetPCH(const char** pch, unsigned int* size);
-#endif
 
 /**
  * HIP Access falgs for Interop resources.
@@ -2218,6 +2273,27 @@ typedef struct hipArrayMemoryRequirements {
 } hipArrayMemoryRequirements;
 
 /**
+ * Indicates that the layered sparse HIP array or HIP mipmapped array has a single mip tail region
+ * for all layers.
+ */
+#define hipArraySparsePropertiesSingleMipTail 0x1
+
+/**
+ * Sparse HIP array and HIP mipmapped array properties.
+ */
+typedef struct hipArraySparseProperties {
+  struct {
+    unsigned int width;   ///< Width of sparse tile in elements
+    unsigned int height;  ///< Height of sparse tile in elements
+    unsigned int depth;   ///< Depth of sparse tile in elements
+  } tileExtent;
+  unsigned int miptailFirstLevel;  ///< First mip level at which the mip tail begins
+  unsigned long long miptailSize;  ///< Total size of the mip tail
+  unsigned int flags;  ///< Zero or ::hipArraySparsePropertiesSingleMipTail
+  unsigned int reserved[4];  ///< Reserved for future use, must be zero now
+} hipArraySparseProperties;
+
+/**
  * Requested handle type for address range.
  */
 typedef enum hipMemRangeHandleType {
@@ -2463,8 +2539,8 @@ hipError_t hipSetDevice(int deviceId);
  *
  * @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
  *
- * @see #hipGetDevice, #hipGetDeviceCount. #hipSetDevice. #hipGetDeviceProperties.
- * #hipSetDeviceFlags. #hipChooseDevice
+ * @see #hipGetDevice, #hipGetDeviceCount, #hipSetDevice, hipGetDeviceProperties,
+ * #hipSetDeviceFlags, hipChooseDevice
  *
  * */
 hipError_t hipSetValidDevices(int* device_arr, int len);
@@ -2505,6 +2581,51 @@ hipError_t hipGetDeviceCount(int* count);
  * @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
  */
 hipError_t hipDeviceGetAttribute(int* pi, hipDeviceAttribute_t attr, int deviceId);
+/**
+ * @brief Blocks until remote writes are visible to the specified scope
+ *
+ * Blocks until GPUDirect RDMA writes to the target device, issued by a third-party device
+ * such as an RDMA-capable NIC, are visible to the specified scope. This is a host-ordered
+ * visibility barrier on inbound remote writes; it does not synchronize with any stream or
+ * kernel.
+ *
+ * If @p scope is at or within the scope reported by
+ * #hipDeviceAttributeGPUDirectRDMAWritesOrdering, the writes are already ordered by the
+ * hardware and the call is a no-op.
+ *
+ * Support is reported by #hipDeviceAttributeGPUDirectRDMAFlushWritesOptions. The call
+ * returns #hipErrorNotSupported when that bitmask does not contain
+ * #hipFlushGPUDirectRDMAWritesOptionHost.
+ *
+ * @param [in] target The target of the operation, see #hipFlushGPUDirectRDMAWritesTarget
+ * @param [in] scope  The scope of the operation, see #hipFlushGPUDirectRDMAWritesScope
+ *
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
+ */
+hipError_t hipDeviceFlushGPUDirectRDMAWrites(enum hipFlushGPUDirectRDMAWritesTarget target,
+                                             enum hipFlushGPUDirectRDMAWritesScope scope);
+/**
+ * @brief Returns whether the device supports an execution affinity type, and the
+ * device's CU-masking granularity.
+ *
+ * For #hipExecAffinityTypeCUCount, @p pi is always set to 1.
+ *
+ * For #hipExtExecAffinityTypeGranularityCU and #hipExtExecAffinityTypeGranularityWGP,
+ * @p pi reports the granularity the runtime will actually apply to a CU mask on this
+ * device, so exactly one of the two is reported as supported and the other as
+ * unsupported. This is an effective runtime property rather than a fixed hardware one:
+ * WGP granularity is used on gfx10 through gfx12.4 and is controlled by the
+ * GPU_ENABLE_WGP_MODE environment variable, which defaults to 1. Setting
+ * GPU_ENABLE_WGP_MODE=0 makes those devices report CU granularity instead. gfx9 and
+ * gfx12.5 and later always report CU granularity, regardless of that variable.
+ *
+ * @param [out] pi   Set to 1 if @p type is supported, 0 otherwise.
+ * @param [in]  type The ::hipExecAffinityType to query.
+ * @param [in]  dev  The device ordinal to query.
+ *
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidDevice
+ */
+hipError_t hipDeviceGetExecAffinitySupport(int* pi, hipExecAffinityType type, hipDevice_t dev);
 /**
  * @brief Returns the default memory pool of the specified device
  *
@@ -2564,9 +2685,9 @@ hipError_t hipDeviceSetMemPool(int device, hipMemPool_t mem_pool);
 hipError_t hipDeviceGetMemPool(hipMemPool_t* mem_pool, int device);
 
 // hipDeviceProp_t and hipGetDeviceProperties/hipChooseDevice are versioned.
-// See HIP_FORCE_API_VERSION in hip_common.h.
+// See HIP_TARGET_API_VERSION in hip_common.h.
 
-#if HIP_FORCE_API_VERSION >= 600
+#if HIP_TARGET_API_VERSION >= 600
 
 hipError_t hipGetDevicePropertiesR0600(hipDeviceProp_tR0600* prop, int deviceId);
 
@@ -2613,10 +2734,10 @@ hipError_t hipDeviceGetTexture1DLinearMaxWidth(size_t* max_width, const hipChann
  *
  * @param [in] cacheConfig Cache configuration
  *
- * @returns #hipSuccess, #hipErrorNotInitialized, #hipErrorNotSupported
+ * @returns #hipSuccess, #hipErrorNotInitialized, #hipErrorInvalidValue
  *
- * Note: AMD devices do not support reconfigurable cache. This API is not implemented
- * on AMD platform. If the function is called, it will return hipErrorNotSupported.
+ * Note: On AMD devices with a configurable LDS carveout, this is a hint used for kernels without a
+ * per-function preference. It is ignored on devices whose carveout is fixed.
  *
  */
 hipError_t hipDeviceSetCacheConfig(hipFuncCache_t cacheConfig);
@@ -2625,9 +2746,9 @@ hipError_t hipDeviceSetCacheConfig(hipFuncCache_t cacheConfig);
  *
  * @param [out] cacheConfig Pointer of cache configuration
  *
- * @returns #hipSuccess, #hipErrorNotInitialized
- * Note: AMD devices do not support reconfigurable cache. This hint is ignored
- * on these architectures.
+ * @returns #hipSuccess, #hipErrorNotInitialized, #hipErrorInvalidValue
+ * Note: Returns the value set by hipDeviceSetCacheConfig() on AMD devices with a configurable LDS
+ * carveout, and hipFuncCachePreferNone on devices whose carveout is fixed.
  *
  */
 hipError_t hipDeviceGetCacheConfig(hipFuncCache_t* cacheConfig);
@@ -2635,8 +2756,9 @@ hipError_t hipDeviceGetCacheConfig(hipFuncCache_t* cacheConfig);
  * @brief Gets resource limits of current device
  *
  * The function queries the size of limit value, as required by the input enum value hipLimit_t,
- * which can be either #hipLimitStackSize, or #hipLimitMallocHeapSize. Any other input as
- * default, the function will return #hipErrorUnsupportedLimit.
+ * which can be either #hipLimitStackSize, #hipLimitMallocHeapSize, or
+ * #hipLimitPersistingL2CacheSize. Any other input as default, the function will return
+ * #hipErrorUnsupportedLimit.
  *
  * @param [out] pValue Returns the size of the limit in bytes
  * @param [in]  limit The limit to query
@@ -2655,6 +2777,10 @@ hipError_t hipDeviceGetLimit(size_t* pValue, enum hipLimit_t limit);
  *
  * #hipLimitMallocHeapSize sets the limit value of the heap used by the malloc()/free()
  * calls. For limit size, use the #hipDeviceGetLimit API.
+ *
+ * #hipLimitPersistingL2CacheSize sets the persisting L2 cache size in bytes for the current device.
+ * The value must not exceed hipDeviceProp_t::persistingL2CacheMaxSize. Applications should verify
+ * that persistingL2CacheMaxSize is greater than 0 before using this limit.
  *
  * Any other input as default, the funtion will return hipErrorUnsupportedLimit.
  *
@@ -2730,7 +2856,7 @@ hipError_t hipDeviceSetSharedMemConfig(hipSharedMemConfig config);
  */
 hipError_t hipSetDeviceFlags(unsigned flags);
 
-#if HIP_FORCE_API_VERSION >= 600
+#if HIP_TARGET_API_VERSION >= 600
 hipError_t hipChooseDeviceR0600(int* device, const hipDeviceProp_tR0600* prop);
 
 /**
@@ -2950,6 +3076,35 @@ hipError_t hipFuncSetAttribute(const void* func, hipFuncAttribute attr, int valu
 hipError_t hipKernelSetAttribute(hipFunction_attribute attrib, int value, hipKernel_t kernel, hipDevice_t dev);
 
 /**
+ * @brief Set a device-wide attribute for a kernel on a specific device.
+ *
+ * Sets @p attr for @p kernel on @p device without requiring @p device to be
+ * current. Supported attributes are #hipFuncAttributeMaxDynamicSharedMemorySize,
+ * #hipFuncAttributePreferredSharedMemoryCarveout,
+ * #hipFuncAttributeRequiredClusterWidth,
+ * #hipFuncAttributeRequiredClusterHeight,
+ * #hipFuncAttributeRequiredClusterDepth,
+ * #hipFuncAttributeNonPortableClusterSizeAllowed, and
+ * #hipFuncAttributeClusterSchedulingPolicyPreference.
+ *
+ * Attributes set with #hipFuncSetAttribute override values set by this function
+ * for the corresponding device, regardless of call order.
+ *
+ * @note On AMD devices, non-portable cluster size and cluster scheduling policy
+ * are stored for readback but may not affect dispatch.
+ *
+ * @param [in] kernel Kernel to set the attribute for
+ * @param [in] attr Attribute to set
+ * @param [in] value Value to set
+ * @param [in] device Device ordinal on which to set the attribute
+ *
+ * @returns #hipSuccess, #hipErrorInvalidResourceHandle, #hipErrorInvalidValue,
+ * #hipErrorInvalidDevice, #hipErrorInvalidDeviceFunction
+ */
+hipError_t hipKernelSetAttributeForDevice(hipKernel_t kernel, hipFuncAttribute attr, int value,
+                                          int device);
+
+/**
  * @brief Function will be extracted for specific kernel
  *
  * @param [out] pFunc  Pointer to function handle for the kernel
@@ -2958,6 +3113,40 @@ hipError_t hipKernelSetAttribute(hipFunction_attribute attrib, int value, hipKer
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotFound
  */
 hipError_t hipKernelGetFunction(hipFunction_t* pFunc, hipKernel_t kernel);
+
+/**
+ * @brief Sets the preferred carveout setting for the specific kernel on a device
+ *
+ * On devices that allow setting a L1/shared memory split, this function allows to specify a
+ * preference:
+ * - hipFuncCachePreferNone no preference for shared memory or L1 (default)
+ * - hipFuncCachePreferShared prefer larger shared memory and smaller L1 cache
+ * - hipFuncCachePreferL1 prefer larger L1 cache and smaller shared memory
+ * - hipFuncCachePreferEqual prefer equal size L1 cache and shared memory
+ * This is only a hint and the underlying driver might not honor the setting. Additionally,
+ * a call to hipFuncSetCacheConfig(), referring to the same symbol and device, would override the
+ * value passed here, regardless of the relative execution order between the calls.
+ *
+ * hipKernelSetAttributeForDevice() can also be used to set a L1/shared memory split preference,
+ * in a more fine grained fashion. All AMD devices that support setting the carveout support this
+ * function too.
+ *
+ * As not all Nvidia devices allow setting a fine grained (numeric percentage) carveout
+ * value, when having a mixture of devices, where some support and others do not support numeric
+ * carveouts, hipKernelSetCacheConfig could be use to establish a baseline.
+ *
+ * The call does nothing on devices whose carveout is fixed.
+ *
+ * @param [in] kernel  The kernel whose carveout will be specified
+ * @param [in] config  The enumeration specifying the L1/shared memory split
+ * @param [in] device  The device where change the carveout for the specific kernel
+ *
+ * @returns #hipErrorInvalidResourceHandle, #hipErrorInvalidDevice, #hipErrorInvalidDeviceFunction,
+ * #hipErrorMissingConfiguration, #hipErrorInvalidValue
+ *
+ * @see hipKernelSetAttributeForDevice
+ */
+hipError_t hipKernelSetCacheConfig(hipKernel_t kernel, hipFuncCache_t config, hipDevice_t device);
 
 /**
  * @brief Set Cache configuration for a specific function
@@ -3132,6 +3321,7 @@ hipError_t hipStreamCreateWithFlags(hipStream_t* stream, unsigned int flags);
  * @param[out] stream  Pointer to new stream
  * @param[in] flags  Parameters to control stream creation
  * @param[in] priority  Priority of the stream. Lower numbers represent higher priorities.
+ * Stream priority is disabled at this time.
  * @returns #hipSuccess, #hipErrorInvalidValue
  *
  * Creates a new asynchronous stream with the specified priority, with its associated current
@@ -3144,6 +3334,9 @@ hipError_t hipStreamCreateWithFlags(hipStream_t* stream, unsigned int flags);
  * The @p flags parameter controls behavior of the stream. The valid values are #hipStreamDefault
  * and #hipStreamNonBlocking.
  *
+ * @warning Stream priority is currently disabled to avoid queue-priority-related
+ * issues in KFD.
+ *
  * @see hipStreamCreate, hipStreamSynchronize, hipStreamWaitEvent, hipStreamDestroy
  *
  */
@@ -3153,8 +3346,8 @@ hipError_t hipStreamCreateWithPriority(hipStream_t* stream, unsigned int flags, 
  *
  * @param[in, out] leastPriority  Pointer in which a value corresponding to least priority
  * is returned.
- * @param[in, out] greatestPriority  Pointer in which a value corresponding to greatest priority
- * is returned.
+ * @param[in, out] greatestPriority  Pointer in which a value corresponding to
+ * greatest priority. Stream priority is disabled at this time.
  * @returns #hipSuccess
  *
  * Returns in *leastPriority and *greatestPriority the numerical values that correspond to the
@@ -3164,7 +3357,8 @@ hipError_t hipStreamCreateWithPriority(hipStream_t* stream, unsigned int flags, 
  * value that is outside the meaningful range as specified by this API, the priority is
  * automatically clamped to within the valid range.
  *
- * @warning This API is under development on AMD GPUs and simply returns #hipSuccess.
+ * @warning Stream priority is currently disabled to avoid queue-priority-related
+ * issues in KFD.
  */
 hipError_t hipDeviceGetStreamPriorityRange(int* leastPriority, int* greatestPriority);
 /**
@@ -3231,20 +3425,33 @@ hipError_t hipStreamSynchronize(hipStream_t stream);
  * @param[in] flags  Parameters to control the operation
  *
  * @returns #hipSuccess, #hipErrorInvalidHandle, #hipErrorInvalidValue,
+ * #hipErrorStreamCaptureInvalidated, #hipErrorStreamCaptureMerge,
  * #hipErrorStreamCaptureIsolation
  *
  * This function inserts a wait operation into the specified stream.
  * All future work submitted to @p stream will wait until @p event reports completion before
  * beginning execution.
  *
+ * The wait captures the state of @p event at the time of this call. A subsequent
+ * hipEventRecord() on the same event does not modify or extend a wait already enqueued:
+ * the pending wait still completes when the work of the earlier record completes.
+ *
+ * @p event may have been recorded on a different device than @p stream. The synchronization
+ * is enforced on the GPU without blocking the host.
+ *
+ * This function uses standard default stream semantics. When @p stream is the legacy default
+ * stream (@p hipStreamLegacy, or NULL when the per-thread default stream is not enabled), the
+ * wait is inserted after all prior work on every blocking stream of the same device has been
+ * observed, and all subsequent work on those blocking streams waits for the wait to complete.
+ * When @p stream is the per-thread default stream (@p hipStreamPerThread, or NULL or
+ * @p hipStreamLegacy when the per-thread default stream is enabled), the wait applies only
+ * to that per-thread stream. It still synchronizes bidirectionally with the legacy default
+ * stream, but does not synchronize with other user-created blocking streams on the device.
+ *
  * Flags include:
  *   hipEventWaitDefault: Default event creation flag.
  *   hipEventWaitExternal: Wait is captured in the graph as an external event node when
  *                           performing stream capture
- *
- * This function only waits for commands in the current stream to complete.  Notably, this function
- * does not implicitly wait for commands in the default stream to complete, even if the specified
- * stream is created with hipStreamNonBlocking = 0.
  *
  * @see hipStreamCreate, hipStreamCreateWithFlags, hipStreamCreateWithPriority,
  * hipStreamSynchronize, hipStreamDestroy
@@ -3264,7 +3471,7 @@ hipError_t hipStreamGetFlags(hipStream_t stream, unsigned int* flags);
  * @brief Queries the Id of a stream.
  *
  * @param[in] stream  Stream to be queried
- * @param[in,out] flags  Pointer to an unsigned long long in which the stream's id is returned
+ * @param[in,out] streamId  Pointer to an unsigned long long in which the stream's id is returned
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidHandle.
  *
  * @see hipStreamCreateWithFlags, hipStreamGetFlags, hipStreamCreateWithPriority, hipStreamGetPriority
@@ -3276,6 +3483,9 @@ hipError_t hipStreamGetId(hipStream_t stream, unsigned long long* streamId);
  * @param[in] stream  Stream to be queried
  * @param[in,out] priority  Pointer to an unsigned integer in which the stream's priority is
  * returned
+ *
+ * @warning Stream priority is currently disabled by default to avoid queue-priority-related
+ * issues in KFD.
  *
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidHandle.
  *
@@ -3360,9 +3570,9 @@ hipError_t hipStreamSetAttribute(hipStream_t stream, hipStreamAttrID attr,
 
 /**
  *@brief queries stream attribute.
- * @param[in] stream - Stream to geet attributes from
+ * @param[in] stream - Stream to get attributes from
  * @param[in] attr   - Attribute ID for the attribute to query
- * @param[out] value  - Attribute value output
+ * @param[out] value_out  - Attribute value output
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidResourceHandle
  */
 hipError_t hipStreamGetAttribute(hipStream_t stream, hipStreamAttrID attr,
@@ -3689,11 +3899,15 @@ hipError_t hipEventCreate(hipEvent_t* event);
  *   hipEventRecordExternal: Event is captured in the graph as an external event node when
  *                           performing stream capture
  *
- * If hipEventRecord() has been previously called on this event, then this call will overwrite any
- * existing state in event.
+ * This function can be called multiple times on the same event and will overwrite the previously
+ * captured state. The event then refers to the new record. Any hipStreamWaitEvent() calls
+ * enqueued after this call will wait on the new record. Calls to hipStreamWaitEvent() that were
+ * already enqueued before this call are not affected and will complete when the earlier record
+ * completes.
  *
- * If this function is called on an event that is currently being recorded, results are undefined
- * - either outstanding recording may save state into the event, and the order is not guaranteed.
+ * If this function is called on an event whose previous record has not yet completed, the new
+ * record replaces the previous one. Timing data from hipEventElapsedTime() may be undefined if
+ * the previous record has not completed when this function is called.
  *
  * @note: If this function is not called before use hipEventQuery() or hipEventSynchronize(),
  * #hipSuccess is returned, meaning no pending event in the stream.
@@ -3721,11 +3935,15 @@ hipError_t hipEventRecordWithFlags(hipEvent_t event, hipStream_t stream __dparm(
  * the specified stream, after all previous
  * commands in that stream have completed executing.
  *
- * If hipEventRecord() has been previously called on this event, then this call will overwrite any
- * existing state in event.
+ * This function can be called multiple times on the same event and will overwrite the previously
+ * captured state. The event then refers to the new record. Any hipStreamWaitEvent() calls
+ * enqueued after this call will wait on the new record. Calls to hipStreamWaitEvent() that were
+ * already enqueued before this call are not affected and will complete when the earlier record
+ * completes.
  *
- * If this function is called on an event that is currently being recorded, results are undefined
- * - either outstanding recording may save state into the event, and the order is not guaranteed.
+ * If this function is called on an event whose previous record has not yet completed, the new
+ * record replaces the previous one. Timing data from hipEventElapsedTime() may be undefined if
+ * the previous record has not completed when this function is called.
  *
  * @note If this function is not called before use hipEventQuery() or hipEventSynchronize(),
  * #hipSuccess is returned, meaning no pending event in the stream.
@@ -3746,12 +3964,15 @@ hipError_t hipEventRecord(hipEvent_t event, hipStream_t stream);
  *  @returns #hipSuccess, #hipErrorNotInitialized, #hipErrorInvalidValue,
  * #hipErrorLaunchFailure
  *
- *  Releases memory associated with the event.  If the event is recording but has not completed
- * recording when hipEventDestroy() is called, the function will return immediately and the
- * completion_future resources will be released later, when the hipDevice is synchronized.
+ *  @p hipEventDestroy returns immediately. An event may be destroyed before it is complete
+ * (i.e., before all work preceding the last hipEventRecord() has finished). Associated resources
+ * are automatically released asynchronously at completion. Any hipStreamWaitEvent() waits that
+ * were already enqueued on other streams or devices before the event is destroyed will still
+ * complete correctly when the recorded work finishes; destroying the event does not break or
+ * cancel those pending waits.
  *
- * @see hipEventCreate, hipEventCreateWithFlags, hipEventQuery, hipEventSynchronize, hipEventRecord,
- * hipEventElapsedTime
+ * @see hipEventCreate, hipEventCreateWithFlags, hipEventQuery, hipEventSynchronize,
+ * hipEventRecord, hipEventElapsedTime
  *
  * @returns #hipSuccess
  */
@@ -3799,6 +4020,16 @@ hipError_t hipEventSynchronize(hipEvent_t event);
  * returned. If hipEventRecord() has been called on both events, but the timestamp has not yet been
  * recorded on one or both events (that is, hipEventQuery() would return #hipErrorNotReady on at
  * least one of the events), then #hipErrorNotReady is returned.
+ *
+ * @note On the AMD ROCm backend, event timestamps are obtained from GPU
+ * hardware profiling counters via the HSA runtime
+ * (@c hsa_amd_profiling_get_dispatch_time). As a result, the elapsed time
+ * reported by @ref hipEventElapsedTime reflects the actual GPU execution
+ * interval between the two recorded events, regardless of when
+ * @ref hipEventSynchronize or @ref hipEventElapsedTime is called on the host.
+ * Delaying synchronization until after GPU execution has completed does not
+ * increase the reported elapsed time. For more detailed per-dispatch kernel
+ * timing analysis, consider using rocprofv3 kernel traces.
  *
  * @see hipEventCreate, hipEventCreateWithFlags, hipEventQuery, hipEventDestroy, hipEventRecord,
  * hipEventSynchronize
@@ -3927,8 +4158,6 @@ hipError_t hipDrvPointerGetAttributes(unsigned int numAttributes, hipPointer_att
  *
  *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
  *
- *  @see
- *
  *  @note  This API is currently not supported on Linux.
  *
  */
@@ -3943,8 +4172,6 @@ hipError_t hipImportExternalSemaphore(hipExternalSemaphore_t* extSem_out,
  *  @param[in] stream Stream to enqueue the wait operations in
  *
  *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
- *
- *  @see
  *
  *  @note  This API is currently not supported on Linux.
  *
@@ -3962,8 +4189,6 @@ hipError_t hipSignalExternalSemaphoresAsync(const hipExternalSemaphore_t* extSem
  *
  *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
  *
- *  @see
- *
  *  @note  This API is currently not supported on Linux.
  *
  */
@@ -3978,8 +4203,6 @@ hipError_t hipWaitExternalSemaphoresAsync(const hipExternalSemaphore_t* extSemAr
  *
  *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
  *
- *  @see
- *
  *  @note  This API is currently not supported on Linux.
  *
  */
@@ -3993,8 +4216,6 @@ hipError_t hipDestroyExternalSemaphore(hipExternalSemaphore_t extSem);
  *
  *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
  *
- *  @see
- *
  */
 hipError_t hipImportExternalMemory(hipExternalMemory_t* extMem_out,
                                    const hipExternalMemoryHandleDesc* memHandleDesc);
@@ -4007,7 +4228,6 @@ hipError_t hipImportExternalMemory(hipExternalMemory_t* extMem_out,
  *
  *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
  *
- *  @see
  */
 hipError_t hipExternalMemoryGetMappedBuffer(void** devPtr, hipExternalMemory_t extMem,
                                             const hipExternalMemoryBufferDesc* bufferDesc);
@@ -4018,7 +4238,6 @@ hipError_t hipExternalMemoryGetMappedBuffer(void** devPtr, hipExternalMemory_t e
  *
  *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
  *
- *  @see
  */
 hipError_t hipDestroyExternalMemory(hipExternalMemory_t extMem);
 /**
@@ -4347,7 +4566,7 @@ hipError_t hipDrvMemDiscardAndPrefetchBatchAsync(hipDeviceptr_t* dptrs, size_t* 
                                                  unsigned long long flags, hipStream_t stream);
 
 // Deprecated since 800. Introduced in 700.
-#if (HIP_FORCE_API_VERSION >= 700 && HIP_FORCE_API_VERSION < 800) || defined(HIP_ABI_IMPL)
+#if (HIP_TARGET_API_VERSION >= 700 && HIP_TARGET_API_VERSION < 800) || defined(HIP_ABI_IMPL)
 
 /**
  * @brief Advise about the usage of a given memory range to HIP.
@@ -4374,7 +4593,7 @@ hipError_t hipMemAdvise_v2(const void* dev_ptr, size_t count, hipMemoryAdvise ad
 #endif
 
 // Deprecated since 800.
-#if HIP_FORCE_API_VERSION < 800 || defined(HIP_ABI_IMPL)
+#if HIP_TARGET_API_VERSION < 800 || defined(HIP_ABI_IMPL)
 
 /**
  * @brief Advise about the usage of a given memory range to HIP.
@@ -4400,7 +4619,7 @@ hipError_t hipMemAdvise(const void* dev_ptr, size_t count, hipMemoryAdvise advic
 #endif
 
 // Latest
-#if HIP_FORCE_API_VERSION >= 800 && !defined(HIP_ABI_IMPL)
+#if HIP_TARGET_API_VERSION >= 800 && !defined(HIP_ABI_IMPL)
 
 hipError_t hipMemAdvise_v2(const void* dev_ptr, size_t count, hipMemoryAdvise advice,
                            hipMemLocation location);
@@ -4542,7 +4761,6 @@ hipError_t hipStreamAttachMemAsync(hipStream_t stream, void* dev_ptr, size_t len
  * @warning This API is marked as Beta. While this feature is complete, it can
  *          change and might have outstanding issues.
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMallocAsync(void** dev_ptr, size_t size, hipStream_t stream);
 /**
@@ -4567,7 +4785,6 @@ hipError_t hipMallocAsync(void** dev_ptr, size_t size, hipStream_t stream);
  * @warning This API is marked as Beta. While this feature is complete, it can
  *          change and might have outstanding issues.
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipFreeAsync(void* dev_ptr, hipStream_t stream);
 /**
@@ -4595,7 +4812,6 @@ hipError_t hipFreeAsync(void* dev_ptr, hipStream_t stream);
  * @warning This API is marked as Beta. While this feature is complete, it can
  *          change and might have outstanding issues.
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemPoolTrimTo(hipMemPool_t mem_pool, size_t min_bytes_to_hold);
 /**
@@ -4634,7 +4850,6 @@ hipError_t hipMemPoolTrimTo(hipMemPool_t mem_pool, size_t min_bytes_to_hold);
  * @warning This API is marked as Beta. While this feature is complete, it can
  *          change and might have outstanding issues.
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemPoolSetAttribute(hipMemPool_t mem_pool, hipMemPoolAttr attr, void* value);
 /**
@@ -4674,7 +4889,6 @@ hipError_t hipMemPoolSetAttribute(hipMemPool_t mem_pool, hipMemPoolAttr attr, vo
  * @warning This API is marked as Beta. While this feature is complete, it can
  *          change and might have outstanding issues.
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemPoolGetAttribute(hipMemPool_t mem_pool, hipMemPoolAttr attr, void* value);
 /**
@@ -4693,7 +4907,6 @@ hipError_t hipMemPoolGetAttribute(hipMemPool_t mem_pool, hipMemPoolAttr attr, vo
  * @warning This API is marked as Beta. While this feature is complete, it can
  *          change and might have outstanding issues.
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemPoolSetAccess(hipMemPool_t mem_pool, const hipMemAccessDesc* desc_list,
                                size_t count);
@@ -4714,7 +4927,6 @@ hipError_t hipMemPoolSetAccess(hipMemPool_t mem_pool, const hipMemAccessDesc* de
  * @warning This API is marked as Beta. While this feature is complete, it can
  *          change and might have outstanding issues.
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemPoolGetAccess(hipMemAccessFlags* flags, hipMemPool_t mem_pool,
                                hipMemLocation* location);
@@ -4740,7 +4952,6 @@ hipError_t hipMemPoolGetAccess(hipMemAccessFlags* flags, hipMemPool_t mem_pool,
  * @warning This API is marked as Beta. While this feature is complete, it can
  *          change and might have outstanding issues.
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemPoolCreate(hipMemPool_t* mem_pool, const hipMemPoolProps* pool_props);
 /**
@@ -4768,7 +4979,6 @@ hipError_t hipMemPoolCreate(hipMemPool_t* mem_pool, const hipMemPoolProps* pool_
  * @warning This API is marked as Beta. While this feature is complete, it can
  *          change and might have outstanding issues.
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemPoolDestroy(hipMemPool_t mem_pool);
 /**
@@ -4804,7 +5014,6 @@ hipError_t hipMemPoolDestroy(hipMemPool_t mem_pool);
  * @warning This API is marked as Beta. While this feature is complete, it can
  *          change and might have outstanding issues.
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMallocFromPoolAsync(void** dev_ptr, size_t size, hipMemPool_t mem_pool,
                                   hipStream_t stream);
@@ -4832,7 +5041,6 @@ hipError_t hipMallocFromPoolAsync(void** dev_ptr, size_t size, hipMemPool_t mem_
  * @warning This API is marked as Beta. While this feature is complete, it can
  *          change and might have outstanding issues.
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemPoolExportToShareableHandle(void* shared_handle, hipMemPool_t mem_pool,
                                              hipMemAllocationHandleType handle_type,
@@ -4858,7 +5066,6 @@ hipError_t hipMemPoolExportToShareableHandle(void* shared_handle, hipMemPool_t m
  * @warning This API is marked as Beta. While this feature is complete, it can
  *          change and might have outstanding issues.
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemPoolImportFromShareableHandle(hipMemPool_t* mem_pool, void* shared_handle,
                                                hipMemAllocationHandleType handle_type,
@@ -4880,7 +5087,6 @@ hipError_t hipMemPoolImportFromShareableHandle(hipMemPool_t* mem_pool, void* sha
  * @warning This API is marked as Beta. While this feature is complete, it can
  *          change and might have outstanding issues.
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemPoolExportPointer(hipMemPoolPtrExportData* export_data, void* dev_ptr);
 /**
@@ -4909,19 +5115,29 @@ hipError_t hipMemPoolExportPointer(hipMemPoolPtrExportData* export_data, void* d
  * @warning This API is marked as Beta. While this feature is complete, it can
  *          change and might have outstanding issues.
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemPoolImportPointer(void** dev_ptr, hipMemPool_t mem_pool,
                                    hipMemPoolPtrExportData* export_data);
 /**
  * @brief Sets memory pool for memory location and allocation type.
+ * @param [in] location location type to set the memory pool, currently only
+ * hipMemLocationTypeDevice is supported
+ * @param [in] type allocation type for which to set the default memory pool,
+ * currently only hipMemAllocationTypePinned & hipMemAllocationTypeManaged are supported
+ * @param [in] pool memory pool to set
  *
- *
+ * @returns #hipSuccess, #hipErrorInvalidValue
  */
 hipError_t hipMemSetMemPool(hipMemLocation* location, hipMemAllocationType type, hipMemPool_t pool);
 /**
- * @brief Retrieves memory pool for memory location and allocation type.
+ * @brief Retrieves memory pool for a given memory location and allocation type.
+ * @param [out] pool returns memory pool to retrieve.
+ * @param [in] location location type to get the memory pool, currently only
+ * hipMemLocationTypeDevice is supported
+ * @param [in] type allocation type for which to get the default memory pool,
+ * currently only hipMemAllocationTypePinned & hipMemAllocationTypeManaged are supported
  *
+ * @returns #hipSuccess, #hipErrorInvalidValue
  *
  */
 hipError_t hipMemGetMemPool(hipMemPool_t* pool, hipMemLocation* location,
@@ -5404,8 +5620,10 @@ hipError_t hipMemcpyHtoAAsync(hipArray_t dstArray, size_t dstOffset, const void*
  *  @ingroup Module
  *
  *  Returns in *dptr and *bytes the pointer and size of the global of name name located in module
- * hmod. If no variable of that name exists, it returns hipErrorNotFound. Both parameters dptr and
- * bytes are optional. If one of them is NULL, it is ignored and hipSuccess is returned.
+ * hmod. If no variable of that name exists, it returns hipErrorNotFound. A registered
+ * `__device__` global that the compiler dropped from the loaded code object is also reported as
+ * hipErrorNotFound (the runtime no longer aborts). Both parameters dptr and bytes are optional.
+ * If one of them is NULL, it is ignored and hipSuccess is returned.
  *
  *  @param[out]  dptr  Returns global device pointer
  *  @param[out]  bytes Returns global size in bytes
@@ -5424,7 +5642,7 @@ hipError_t hipModuleGetGlobal(hipDeviceptr_t* dptr, size_t* bytes, hipModule_t h
  *  @param[out]  devPtr  pointer to the device associated the symbole
  *  @param[in]   symbol  pointer to the symbole of the device
  *
- *  @returns #hipSuccess, #hipErrorInvalidValue
+ *  @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidSymbol
  *
  */
 hipError_t hipGetSymbolAddress(void** devPtr, const void* symbol);
@@ -5547,8 +5765,10 @@ hipError_t hipMemcpyFromSymbolAsync(void* dst, const void* symbol, size_t sizeBy
  * src/dest as the peerDevice argument. If enabling device peer access is not done, the memory copy
  * will still work, but will perform the copy using a staging buffer on the host.
  *
- *  @note If host or dst are not pinned, the memory copy will be performed synchronously. For
- * best performance, use hipHostMalloc to allocate host memory that is transferred asynchronously.
+ *  @note For transfers between device memory and pageable (not pinned) host memory, the function
+ * might be synchronous with respect to the host. If pageable memory must first be staged to pinned
+ * memory, the runtime may synchronize with the stream and stage the copy into pinned memory. For
+ * asynchronous transfers, use hipHostMalloc to allocate the host memory.
  *
  *  @param[out] dst Data being copy to
  *  @param[in]  src Data being copy from
@@ -5960,6 +6180,26 @@ hipError_t hipArrayGetDescriptor(HIP_ARRAY_DESCRIPTOR* pArrayDescriptor, hipArra
  */
 hipError_t hipArray3DGetDescriptor(HIP_ARRAY3D_DESCRIPTOR* pArrayDescriptor, hipArray_t array);
 /**
+ * @brief Gets a HIP array plane from a multiplanar HIP array.
+ *
+ * @note HIP does not implement multiplanar arrays. On AMD devices no array a caller can create
+ * has planes, so well-formed calls always report #hipErrorNotSupported. On NVIDIA devices the
+ * call forwards to cuArrayGetPlane, which succeeds for an array created as multiplanar through
+ * the CUDA driver API.
+ *
+ * @param[out] pPlaneArray - pointer to the returned HIP array that represents a single format
+ * plane of the input HIP array hArray
+ * @param[in] hArray - multiplanar HIP array
+ * @param[in] planeIdx - index of the array plane
+ *
+ * @returns #hipErrorInvalidValue if @p pPlaneArray is nullptr, #hipErrorInvalidHandle if
+ * @p hArray is not a valid array. Otherwise #hipErrorNotSupported on AMD devices, or on NVIDIA
+ * devices #hipSuccess and the requested plane for a multiplanar array.
+ *
+ * @see hipArrayCreate, hipArray3DCreate, hipArrayDestroy
+ */
+hipError_t hipArrayGetPlane(hipArray_t* pPlaneArray, hipArray_t hArray, unsigned int planeIdx);
+/**
  *  @brief Copies data between host and device.
  *
  * hipMemcpy2D supports memory matrix copy from the pointed area src to the pointed area dst.
@@ -5985,7 +6225,7 @@ hipError_t hipArray3DGetDescriptor(HIP_ARRAY3D_DESCRIPTOR* pArrayDescriptor, hip
  *  @param[in]   src    Source memory address
  *  @param[in]   spitch Pitch size in bytes of source memory
  *  @param[in]   width  Width size in bytes of matrix transfer (columns)
- *  @param[in]   height Height size in bytes of matrix transfer (rows)
+ *  @param[in]   height Height of matrix transfer (rows)
  *  @param[in]   kind   Type of transfer
  *  @returns     #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidPitchValue,
  * #hipErrorInvalidDevicePointer, #hipErrorInvalidMemcpyDirection
@@ -6309,6 +6549,40 @@ hipError_t hipMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes, size_t c
                                size_t* failIdx, hipStream_t stream __dparm(0));
 
 /**
+ * @brief Perform Batch of 1D copies with extended operation support.[BETA]
+ *
+ * Extended hipMemcpyBatchAsync. The operation and hints for each copy are selected
+ * through attrs[i].flags (hipMemcpyFlags). Not supported during stream capture.
+ *
+ * @param [in] dsts        - Array of destination pointers.
+ * @param [in] srcs        - Array of source pointers.
+ * @param [in] sizes       - Bytes copied from srcs[i] to dsts[i].
+ * @param [in] sizesDst    - Swap entries: bytes copied from dsts[i] to srcs[i],
+ *                            0 < sizesDst[i] <= sizes[i]. Must be 0 for non-swap entries.
+ *                            NULL = symmetric.
+ * @param [in] waits       - Reserved for future use. Must be NULL.
+ * @param [in] signals     - Reserved for future use. Must be NULL.
+ * @param [in] count       - Number of copy operations.
+ * @param [in] attrs       - Array of hipExtMemcpyAttributes.
+ * @param [in] attrsIdxs   - Array mapping attributes to copy index ranges.
+ * @param [in] numAttrs    - Number of entries in attrs/attrsIdxs.
+ * @param [in] stream      - Stream to execute on.
+ *
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported,
+ *          #hipErrorInvalidResourceHandle, #hipErrorStreamCaptureUnsupported
+ *
+ * @warning This API is marked as Beta. While this feature is complete, it can
+ *          change and might have outstanding issues.
+ */
+hipError_t hipExtMemcpyBatchAsync(void** dsts, void** srcs,
+                                  size_t* sizes, size_t* sizesDst,
+                                  hipExtMemcpyWait* waits,
+                                  hipExtMemcpySignal* signals,
+                                  size_t count,
+                                  hipExtMemcpyAttributes* attrs, size_t* attrsIdxs, size_t numAttrs,
+                                  hipStream_t stream __dparm(0));
+
+/**
  * @brief Perform Batch of 3D copies
  *
  * @param [in] numOps  - Total number of memcpy operations.
@@ -6322,6 +6596,52 @@ hipError_t hipMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes, size_t c
  */
 hipError_t hipMemcpy3DBatchAsync(size_t numOps, struct hipMemcpy3DBatchOp* opList, size_t* failIdx,
                                  unsigned long long flags, hipStream_t stream __dparm(0));
+
+/**
+ * @brief Performs asynchronous memory copy operation with the specified attributes.
+ *
+ * Performs asynchronous memory copy operation where @p dst and @p src are the destination
+ * and source pointers respectively. @p size specifies the number of bytes to copy. @p attr
+ * specifies the attributes for the copy and @p stream specifies the stream to enqueue the
+ * operation in.
+ *
+ * The @p srcLocHint and @p dstLocHint members of @p attr are ignored when the pointers are not
+ * managed memory or memory allocated outside HIP.
+ *
+ * @param [out] dst   - Destination memory address. Must not be NULL.
+ * @param [in] src    - Source memory address. Must not be NULL.
+ * @param [in] size   - Number of bytes to copy. Must be nonzero.
+ * @param [in] attr   - Pointer to hipMemcpyAttributes structure. Must not be NULL.
+ * @param [in] stream - Stream for the asynchronous operation
+ *
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidResourceHandle,
+ * #hipErrorNotSupported
+ *
+ * @see hipMemcpy, hipMemcpyAsync, hipMemcpyBatchAsync, hipMemcpy3DWithAttributesAsync
+ */
+hipError_t hipMemcpyWithAttributesAsync(void* dst, const void* src, size_t size,
+                                        hipMemcpyAttributes* attr,
+                                        hipStream_t stream __dparm(0));
+
+/**
+ * @brief Performs 3D memory copy with attributes asynchronously.
+ *
+ * Performs the copy operation specified in @p op. @p flags specifies the flags for the copy
+ * and @p stream specifies the stream to enqueue the operation in.
+ *
+ * @param [in] op     - Pointer to hipMemcpy3DBatchOp structure containing copy parameters.
+ *                      Must not be NULL. The width, height and depth components of
+ *                      @p op->extent must not be 0.
+ * @param [in] flags  - Operation flags. Reserved for future use, must be zero now.
+ * @param [in] stream - Stream for asynchronous execution
+ *
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidResourceHandle,
+ * #hipErrorNotSupported
+ *
+ * @see hipMemcpy3DBatchAsync, hipMemcpyWithAttributesAsync
+ */
+hipError_t hipMemcpy3DWithAttributesAsync(struct hipMemcpy3DBatchOp* op, unsigned long long flags,
+                                          hipStream_t stream __dparm(0));
 
 /**
  * @brief Performs 3D memory copies between devices
@@ -6360,6 +6680,47 @@ hipError_t hipMemcpy3DPeerAsync(hipMemcpy3DPeerParms* p, hipStream_t stream __dp
  */
 hipError_t hipMipmappedArrayGetMemoryRequirements(hipArrayMemoryRequirements* memoryRequirements,
                                                   hipMipmappedArray_t mipmap, hipDevice_t device);
+
+/**
+ * @brief Returns the layout properties of a sparse HIP array.
+ *
+ * @param [out] sparseProperties - Pointer to hipArraySparseProperties
+ * @param [in] array - HIP array to get the sparse properties of
+ *
+ * @returns #hipErrorInvalidValue, #hipErrorInvalidHandle, #hipErrorNotSupported
+ *
+ * @note Sparse HIP arrays are not currently supported on AMD devices;
+ * This function always reports #hipErrorNotSupported for well-formed arguments.
+ */
+hipError_t hipArrayGetSparseProperties(hipArraySparseProperties* sparseProperties,
+                                       hipArray_t array);
+
+/**
+ * @brief Returns the memory requirements of a HIP array.
+ *
+ * @param[out] memoryRequirements Pointer to hipArrayMemoryRequirements
+ * @param[in] array HIP array to get the memory requirements of
+ * @param[in] device Device to get the memory requirements for
+ *
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidHandle, #hipErrorInvalidDevice,
+ * #hipErrorNotSupported
+ *
+ * Returns the memory requirements of a HIP array in memoryRequirements.
+ *
+ * The returned value in hipArrayMemoryRequirements::size represents the total size of the HIP
+ * array. The returned value in hipArrayMemoryRequirements::alignment represents the alignment
+ * necessary for mapping the HIP array.
+ *
+ * A mipmap level array obtained with hipMipmappedArrayGetLevel or hipGetMipmappedArrayLevel owns
+ * no memory of its own, so #hipErrorInvalidValue is returned for it. Use
+ * hipMipmappedArrayGetMemoryRequirements on the mipmapped array it belongs to instead.
+ *
+ * @note Unlike CUDA, HIP has no deferred-mapping array flag, so this query is accepted for any
+ * other HIP array. The values describe the memory backing the array on the device it was created
+ * on.
+ */
+hipError_t hipArrayGetMemoryRequirements(hipArrayMemoryRequirements* memoryRequirements,
+                                         hipArray_t array, hipDevice_t device);
 // doxygen end Memory
 /**
  * @}
@@ -6424,7 +6785,7 @@ hipError_t hipDeviceEnablePeerAccess(int peerDeviceId, unsigned int flags);
 hipError_t hipDeviceDisablePeerAccess(int peerDeviceId);
 
 /**
- * @brief Copies memory between two peer accessible devices.
+ * @brief Copies memory between two devices.
  *
  * @param [out] dst - Destination device pointer
  * @param [in] dstDeviceId - Destination device
@@ -6437,7 +6798,7 @@ hipError_t hipDeviceDisablePeerAccess(int peerDeviceId);
 hipError_t hipMemcpyPeer(void* dst, int dstDeviceId, const void* src, int srcDeviceId,
                          size_t sizeBytes);
 /**
- * @brief Copies memory between two peer accessible devices asynchronously.
+ * @brief Copies memory between two devices asynchronously.
  *
  * @param [out] dst - Destination device pointer
  * @param [in] dstDeviceId - Destination device
@@ -6694,10 +7055,12 @@ hipError_t hipCtxCreate(hipCtx_t* ctx, unsigned int flags, hipDevice_t device);
  *
  * @param [in] ctx Context to destroy
  *
- * @returns #hipSuccess, #hipErrorInvalidValue
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidContext
  *
  * @see hipCtxCreate, hipCtxGetFlags, hipCtxPopCurrent, hipCtxGetCurrent,hipCtxSetCurrent,
  * hipCtxPushCurrent, hipCtxSetCacheConfig, hipCtxSynchronize , hipCtxGetDevice
+ * @warning Returns #hipErrorInvalidContext when the context was not created by a prior
+ * hipCtxCreate.
  *
  * @warning  This API is deprecated on the AMD platform, only for equivalent cuCtx driver API on the
  * NVIDIA platform.
@@ -7075,9 +7438,16 @@ hipError_t hipModuleLoad(hipModule_t* module, const char* fname);
  *
  * @param [in] module  Module to free
  *
- * @returns #hipSuccess, #hipErrorInvalidResourceHandle
+ * @returns #hipSuccess, #hipErrorInvalidResourceHandle, #hipErrorNotFound,
+ *          #hipErrorNotPermitted
  *
  * The module is freed, and the code objects associated with it are destroyed.
+ *
+ * @note Returns #hipErrorNotPermitted if @p module was obtained from
+ * hipLibraryGetModule(). Such a module is owned by its library and should be released with
+ * hipLibraryUnload() instead.
+ *
+ * @see hipLibraryGetModule, hipLibraryUnload
  */
 hipError_t hipModuleUnload(hipModule_t module);
 /**
@@ -7221,7 +7591,7 @@ hipError_t hipLibraryGetKernelCount(unsigned int *count, hipLibrary_t library);
  * @param [in]  library Input hip library handle.
  * @param [in]  name   Name of the global symbol to look up.
  * @return #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidResourceHandle,
- *         #hipErrorNotFound
+ *         #hipErrorNotFound, #hipErrorInvalidSymbol
  */
 hipError_t hipLibraryGetGlobal(void** dptr, size_t* bytes, hipLibrary_t library,
                                const char* name);
@@ -7246,11 +7616,31 @@ hipError_t hipLibraryGetManaged(void** dptr, size_t* bytes, hipLibrary_t library
                                 const char* name);
 
 /**
+ * @brief Get the module handle backing a library.
+ *
+ * Returns the hipModule_t that @p library was loaded into, so a library can be
+ * consumed by the module-based APIs
+ *
+ * @param [out] pMod    Pointer to receive the module handle.
+ * @param [in]  library Input hip library handle to retrieve module from.
+ * @return #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidResourceHandle,
+ *         #hipErrorNotFound
+ *
+ * @note The returned module is owned by @p library and stays valid until
+ * hipLibraryUnload(). Do not release it with hipModuleUnload(), which returns
+ * #hipErrorNotPermitted for such a handle.
+ *
+ * @see hipLibraryLoadData, hipLibraryLoadFromFile, hipLibraryUnload,
+ * hipModuleGetFunction, hipModuleUnload
+ */
+hipError_t hipLibraryGetModule(hipModule_t* pMod, hipLibrary_t library);
+
+/**
  * @brief Retrieve kernel handles within a library
  *
  * @param [out] kernels Buffer for kernel handles
  * @param [in] numKernels Maximum number of kernel handles to return to buffer
- * @oaram [in] library Library handle to query from
+ * @param [in] library Library handle to query from
  * @return #hipSuccess, #hipErrorInvalidValue
 */
 hipError_t hipLibraryEnumerateKernels(hipKernel_t* kernels, unsigned int numKernels,
@@ -8769,6 +9159,9 @@ int hipGetStreamDeviceId(hipStream_t stream);
  *  @defgroup Graph Graph Management
  *  @{
  *  This section describes the graph management types & functions of HIP runtime API.
+ *
+ *  @note hipGraph_t objects are not thread-safe. It is the user's responsibility to ensure that
+ *  multiple threads do not concurrently access the same hipGraph_t.
  */
 
 /**
@@ -8811,9 +9204,10 @@ hipError_t hipStreamBeginCaptureToGraph(hipStream_t stream, hipGraph_t graph,
  * @brief Ends capture on a stream, returning the captured graph.
  *
  * @param [in] stream - Stream to end capture.
- * @param [out] pGraph - Captured graph.
+ * @param [out] pGraph - Captured graph. Set to NULL on every error.
  *
- * @returns #hipSuccess, #hipErrorInvalidValue
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorStreamCaptureInvalidated,
+ * #hipErrorStreamCaptureUnjoined
  *
  */
 hipError_t hipStreamEndCapture(hipStream_t stream, hipGraph_t* pGraph);
@@ -8870,7 +9264,8 @@ hipError_t hipStreamIsCapturing(hipStream_t stream, hipStreamCaptureStatus* pCap
  * @param [in] numDependencies  Size of the dependencies array.
  * @param [in] flags  Flag to update dependency set. Should be one of the values
  * in enum #hipStreamUpdateCaptureDependenciesFlags.
- * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorIllegalState
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorIllegalState,
+ * #hipErrorStreamCaptureInvalidated
  *
  */
 hipError_t hipStreamUpdateCaptureDependencies(hipStream_t stream, hipGraphNode_t* dependencies,
@@ -9028,6 +9423,54 @@ hipError_t hipGraphNodeGetDependentNodes(hipGraphNode_t node, hipGraphNode_t* pD
  *
  */
 hipError_t hipGraphNodeGetType(hipGraphNode_t node, hipGraphNodeType* pType);
+
+/**
+ * @brief Returns the local node ID of a graph node.
+ *
+ * @param [in] node - Node to query.
+ * @param [out] nodeId - Returns the node ID.
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
+ *
+ * Returns the node ID of @p node in @p nodeId. The value matches the node ID reported by
+ * #hipGraphDebugDotPrint. The local node ID and graph ID together uniquely identify the node.
+ *
+ */
+hipError_t hipGraphNodeGetLocalId(hipGraphNode_t node, unsigned int* nodeId);
+
+/**
+ * @brief Returns an ID used by tools to identify a graph node.
+ *
+ * @param [in] node - Node to query.
+ * @param [out] toolsId - Returns the ID used by tools.
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
+ *
+ */
+hipError_t hipGraphNodeGetToolsId(hipGraphNode_t node, unsigned long long* toolsId);
+
+/**
+ * @brief Returns the ID of a graph.
+ *
+ * @param [in] graph - Graph to query.
+ * @param [out] graphId - Returns the graph ID.
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
+ *
+ * Returns the ID of @p graph in @p graphId. The value matches the graph ID reported by
+ * #hipGraphDebugDotPrint.
+ *
+ */
+hipError_t hipGraphGetId(hipGraph_t graph, unsigned int* graphId);
+
+/**
+ * @brief Returns the ID of an executable graph.
+ *
+ * @param [in] graphExec - Executable graph to query.
+ * @param [out] graphId - Returns the executable graph ID.
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
+ *
+ * Returns the ID of @p graphExec in @p graphId.
+ *
+ */
+hipError_t hipGraphExecGetId(hipGraphExec_t graphExec, unsigned int* graphId);
 
 /**
  * @brief Remove a node from the graph.
@@ -10132,7 +10575,6 @@ hipError_t hipDrvGraphExecMemsetNodeSetParams(hipGraphExec_t hGraphExec, hipGrap
  * @param [in] size - size of the range.
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemAddressFree(void* devPtr, size_t size);
 
@@ -10146,7 +10588,6 @@ hipError_t hipMemAddressFree(void* devPtr, size_t size);
  * @param [in] flags - currently unused, must be zero.
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemAddressReserve(void** ptr, size_t size, size_t alignment, void* addr,
                                 unsigned long long flags);
@@ -10166,7 +10607,6 @@ hipError_t hipMemAddressReserve(void** ptr, size_t size, size_t alignment, void*
  * The prop location type must be specified as #hipMemLocationTypeDevice or #hipMemLocationTypeHost.
  * Any other value results in #hipErrorInvalidValue.
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemCreate(hipMemGenericAllocationHandle_t* handle, size_t size,
                         const hipMemAllocationProp* prop, unsigned long long flags);
@@ -10195,7 +10635,6 @@ hipError_t hipMemExportToShareableHandle(void* shareableHandle,
  * @param [in] ptr - address to check the access flags.
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemGetAccess(unsigned long long* flags, const hipMemLocation* location, void* ptr);
 
@@ -10206,8 +10645,6 @@ hipError_t hipMemGetAccess(unsigned long long* flags, const hipMemLocation* loca
  * @param [in] prop - location properties.
  * @param [in] option - determines which granularity to return.
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
- *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  *
  */
 hipError_t hipMemGetAllocationGranularity(size_t* granularity, const hipMemAllocationProp* prop,
@@ -10220,7 +10657,6 @@ hipError_t hipMemGetAllocationGranularity(size_t* granularity, const hipMemAlloc
  * @param [in] handle - handle to perform the query on.
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemGetAllocationPropertiesFromHandle(hipMemAllocationProp* prop,
                                                    hipMemGenericAllocationHandle_t handle);
@@ -10248,7 +10684,6 @@ hipError_t hipMemImportFromShareableHandle(hipMemGenericAllocationHandle_t* hand
  * @param [in] flags - currently unused, must be zero.
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemMap(void* ptr, size_t size, size_t offset, hipMemGenericAllocationHandle_t handle,
                      unsigned long long flags);
@@ -10271,7 +10706,6 @@ hipError_t hipMemMapArrayAsync(hipArrayMapInfo* mapInfoList, unsigned int count,
  * @param [in] handle - handle of the memory allocation.
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemRelease(hipMemGenericAllocationHandle_t handle);
 
@@ -10282,7 +10716,6 @@ hipError_t hipMemRelease(hipMemGenericAllocationHandle_t handle);
  * @param [in] addr - address to look up.
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemRetainAllocationHandle(hipMemGenericAllocationHandle_t* handle, void* addr);
 
@@ -10296,7 +10729,6 @@ hipError_t hipMemRetainAllocationHandle(hipMemGenericAllocationHandle_t* handle,
  * @param [in] count - number of hipMemAccessDesc in desc.
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemSetAccess(void* ptr, size_t size, const hipMemAccessDesc* desc, size_t count);
 
@@ -10307,7 +10739,6 @@ hipError_t hipMemSetAccess(void* ptr, size_t size, const hipMemAccessDesc* desc,
  * @param [in] size - size of the virtual address range.
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
  *
- * @note  This API is implemented on Linux and is under development on Microsoft Windows.
  */
 hipError_t hipMemUnmap(void* ptr, size_t size);
 

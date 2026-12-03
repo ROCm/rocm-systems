@@ -1,117 +1,39 @@
-// Copyright (c) Advanced Micro Devices, Inc.
-// SPDX-License-Identifier: MIT
+/*************************************************************************
+ * Copyright (c) 2026, Advanced Micro Devices, Inc. All rights reserved.
+ *
+ * See LICENSE.txt for license information
+ ************************************************************************/
 
-#ifndef LIBRARY_SRC_LOG_HPP_
-#define LIBRARY_SRC_LOG_HPP_
+// GIN device log shim (installed). Device macros only — no host dependencies.
+// Inside librccl.so, src/gin/log.hpp shadows this with RCCL native logging.
 
-#include <cstdlib>
+#ifndef RCCL_GIN_LOG_DEVICE_HPP
+#define RCCL_GIN_LOG_DEVICE_HPP
 
-#include <hip/hip_runtime.h>
+#include "nccl_device/gin/rocshmem_gda/gda_config.h"
 
-namespace rocshmem {
-  // __attribute__((error(...))) causes a compile error at the call site
-  // (not at the definition), so it is safe to declare in a header.
-  // __HIP_DEVICE_COMPILE__ is defined only during the device compilation
-  // pass, giving true host-vs-device enforcement regardless of whether the
-  // call site is __host__, __device__, or __host__ __device__.
-#ifdef __HIP_DEVICE_COMPILE__
-  __attribute__((error("host-only macro used in device code")))
-  void static_assert_host_only();
-  __device__ inline void static_assert_device_only() {}
+// Host-side: no-ops (device headers should not emit host log calls).
+#define LOG_ERROR(...)             ((void)0)
+#define LOG_ERROR_EXIT(...)        ((void)0)
+#define LOG_ERROR_ABORT(...)       ((void)0)
+#define LOG_WARN(...)              ((void)0)
+#define LOG_INFO(...)              ((void)0)
+#define LOG_TRACE(...)             ((void)0)
+
+// Device-side. Unlike rocSHMEM's LOGD (which reads __constant__ logd_constants
+// for the PE/flags), the GIN build carries no device globals, so these emit a
+// plain constmem-free device printf gated at compile time on BUILD_DEBUG_DEVICE.
+#define LOGD_ERROR_ABORT(fmt, ...) do { LOGD_ERROR(fmt, ##__VA_ARGS__); __builtin_trap(); } while (0)
+#if defined(BUILD_DEBUG_DEVICE)
+#define LOGD_ERROR(fmt, ...)       printf("GIN-GDA ERROR: " fmt " (" __FILE__ ":%d)\n", ##__VA_ARGS__, __LINE__)
+#define LOGD_WARN(fmt, ...)        printf("GIN-GDA WARN: "  fmt " (" __FILE__ ":%d)\n", ##__VA_ARGS__, __LINE__)
+#define LOGD_INFO(fmt, ...)        printf("GIN-GDA INFO: "  fmt " (" __FILE__ ":%d)\n", ##__VA_ARGS__, __LINE__)
+#define LOGD_TRACE(fmt, ...)       printf("GIN-GDA TRACE: " fmt " (" __FILE__ ":%d)\n", ##__VA_ARGS__, __LINE__)
 #else
-  __host__ inline void static_assert_host_only() {}
-  __attribute__((error("device-only macro used in host code")))
-  void static_assert_device_only();
+#define LOGD_ERROR(fmt, ...)       ((void)0)
+#define LOGD_WARN(fmt, ...)        ((void)0)
+#define LOGD_INFO(fmt, ...)        ((void)0)
+#define LOGD_TRACE(...)            ((void)0)
 #endif
 
-  template <typename... T>
-  __host__ __device__ constexpr void unused_args([[maybe_unused]] T&& ...) { }
-}  // namespace rocshmem
-
-
-
-/*****************************************************************************
- * Host-side logging macros
- *
- * TODO: implement using RCCL logging
- *****************************************************************************/
-
-#define LOG_ERROR(fmt, ...) do {                                              \
-  rocshmem::static_assert_host_only();                                        \
-  rocshmem::unused_args(fmt __VA_OPT__(,) __VA_ARGS__);                       \
-} while (0)
-
-#define LOG_ERROR_EXIT(fmt, ...) do {                                         \
-  rocshmem::static_assert_host_only();                                        \
-  rocshmem::unused_args(fmt __VA_OPT__(,) __VA_ARGS__);                       \
-  exit(EXIT_FAILURE);                                                         \
-} while (0)
-
-#define LOG_ERROR_ABORT(fmt, ...) do {                                        \
-  rocshmem::static_assert_host_only();                                        \
-  rocshmem::unused_args(fmt __VA_OPT__(,) __VA_ARGS__);                       \
-  abort();                                                                    \
-} while (0)
-
-#define LOG_WARN(fmt, ...) do {                                               \
-  rocshmem::static_assert_host_only();                                        \
-  rocshmem::unused_args(fmt __VA_OPT__(,) __VA_ARGS__);                       \
-} while (0)
-
-#define LOG_INFO(fmt, ...) do {                                               \
-  rocshmem::static_assert_host_only();                                        \
-  rocshmem::unused_args(fmt __VA_OPT__(,) __VA_ARGS__);                       \
-} while (0)
-
-#define LOG_API(fmt, ...) do {                                                \
-  rocshmem::static_assert_host_only();                                        \
-  rocshmem::unused_args(fmt __VA_OPT__(,) __VA_ARGS__);                       \
-} while (0)
-
-#define LOG_TRACE(fmt, ...) do {                                              \
-  rocshmem::static_assert_host_only();                                        \
-  rocshmem::unused_args(fmt __VA_OPT__(,) __VA_ARGS__);                       \
-} while (0)
-
-
-
-/*****************************************************************************
- * Device-side logging macros
- *
- * TODO: implement using RCCL logging
- *****************************************************************************/
-
-#define LOGD_ERROR(fmt, ...) do {                                             \
-  rocshmem::static_assert_device_only();                                      \
-  rocshmem::unused_args(fmt __VA_OPT__(,) __VA_ARGS__);                       \
-} while (0)
-
-#define LOGD_ERROR_ABORT(fmt, ...) do {                                       \
-  rocshmem::static_assert_device_only();                                      \
-  rocshmem::unused_args(fmt __VA_OPT__(,) __VA_ARGS__);                       \
-  abort();                                                                    \
-} while (0)
-
-#define LOGD_WARN(fmt, ...) do {                                              \
-  rocshmem::static_assert_device_only();                                      \
-  rocshmem::unused_args(fmt __VA_OPT__(,) __VA_ARGS__);                       \
-} while (0)
-
-#define LOGD_INFO(fmt, ...) do {                                              \
-  rocshmem::static_assert_device_only();                                      \
-  rocshmem::unused_args(fmt __VA_OPT__(,) __VA_ARGS__);                       \
-} while (0)
-
-#define LOGD_API(fmt, ...) do {                                               \
-  rocshmem::static_assert_device_only();                                      \
-  rocshmem::unused_args(fmt __VA_OPT__(,) __VA_ARGS__);                       \
-} while (0)
-
-#define LOGD_TRACE(fmt, ...) do {                                             \
-  rocshmem::static_assert_device_only();                                      \
-  rocshmem::unused_args(fmt __VA_OPT__(,) __VA_ARGS__);                       \
-} while (0)
-
-
-
-#endif  // LIBRARY_SRC_LOG_HPP_
+#endif // RCCL_GIN_LOG_DEVICE_HPP

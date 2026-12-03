@@ -36,6 +36,7 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <cstring>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
@@ -616,6 +617,7 @@ struct HipFileIoParam : public TestWithParam<IoType> {
     const void                      *unreg_bufptr{reinterpret_cast<void *>(0xFACEFEED)};
     shared_ptr<StrictMock<MBackend>> mbackend{make_shared<StrictMock<MBackend>>()};
     vector<shared_ptr<Backend>>      mbackends{mbackend};
+    vector<hipMemoryType>            unsupported_memory_types;
 
     HipFileIoParam()
     {
@@ -631,6 +633,9 @@ struct HipFileIoParam : public TestWithParam<IoType> {
             expect_buffer_registration(mhip, hipMemoryTypeDevice);
             Context<DriverState>::get()->registerBuffer(bufptr, buflen, 0);
         }
+
+        vector supported_memory_types = set_union(SupportedFastpathMemoryTypes, SupportedHostMemoryTypes);
+        unsupported_memory_types      = set_difference(KnownHipMemoryTypes, supported_memory_types);
     }
 };
 
@@ -638,12 +643,12 @@ TEST_P(HipFileIoParam, HipFileIoHandlesHipPointerGetAttributesError)
 {
     StrictMock<MHip> mhip;
     EXPECT_CALL(mhip, hipPointerGetAttributes).WillOnce(testing::Throw(Hip::RuntimeError(hipErrorUnknown)));
-    ASSERT_EQ(hipFileIo(GetParam(), file_handle, unreg_bufptr, 0, 0, 0, mbackends), -hipErrorUnknown);
+    ASSERT_EQ(hipFileIo(GetParam(), file_handle, unreg_bufptr, 0, 0, 0, mbackends), -hipFileHipDriverError);
 }
 
 TEST_P(HipFileIoParam, HipFileIoHandlesUnsupportedHipMemoryType)
 {
-    for (const auto memoryType : UnsupportedHipMemoryTypes) {
+    for (const auto memoryType : unsupported_memory_types) {
         StrictMock<MHip>      mhip;
         hipPointerAttribute_t attrs{};
         attrs.type = memoryType;
@@ -672,7 +677,7 @@ TEST_P(HipFileIoParam, HipFileIoHandlesHipRuntimeError)
 {
     EXPECT_CALL(*mbackend, score).WillOnce(Return(1));
     EXPECT_CALL(*mbackend, io).WillOnce(Throw(Hip::RuntimeError(hipErrorUnknown)));
-    ASSERT_EQ(hipFileIo(GetParam(), file_handle, bufptr, buflen, 0, 0, mbackends), -hipErrorUnknown);
+    ASSERT_EQ(hipFileIo(GetParam(), file_handle, bufptr, buflen, 0, 0, mbackends), -hipFileHipDriverError);
 }
 
 TEST_P(HipFileIoParam, HipFileIoHandlesInvalidArgumentError)
@@ -919,16 +924,19 @@ TEST_F(HipFileGetStatsL1, DerivesAverageLatency)
     EXPECT_EQ(out.write_lat_avg_us, 0u);
 }
 
-TEST_F(HipFileGetStatsL1, DerivesBandwidth)
+TEST_F(HipFileGetStatsL1, DerivesBandwidthFromBusyTimeNotLatency)
 {
-    // 1e6 bytes over 1e6 us -> 1e6 bytes/sec
+    // 1e6 bytes over 1e6 us of wall-clock busy time -> 1e6 bytes/sec. The summed
+    // latency is deliberately half the busy time (as if two IOs overlapped); using
+    // it would wrongly report 2e6 bytes/sec. Bandwidth must use the busy time.
     stats.getPerGpuStats(0, StatsBackend::Fastpath)
         ->ioSizeBytes[static_cast<size_t>(IoType::Read)]
         .buckets[0] = 1000000;
     stats.getPerGpuStats(0, StatsBackend::Fastpath)->ioCount[static_cast<size_t>(IoType::Read)].buckets[0] =
-        1;
+        2;
     stats.getPerGpuStats(0, StatsBackend::Fastpath)->ioTimeUs[static_cast<size_t>(IoType::Read)].buckets[0] =
-        1000000;
+        2000000;
+    stats.busyByType(IoType::Read)->busyUs = 1000000;
 
     hipFileStatsLevel1_t out{};
     ASSERT_EQ(hipFileGetStatsL1(&out), HIPFILE_SUCCESS);
@@ -1006,10 +1014,12 @@ TEST_F(HipFileGetStatsL2, SizeHistogramsAreZeroFilled)
 struct HipFileGetStatsL3 : public HipFileUnopened {
     Stats                    stats{};
     StrictMock<MStatsServer> mstats{};
+    StrictMock<MHip>         mhip{};
 
     void SetUp() override
     {
         EXPECT_CALL(mstats, getStats).WillRepeatedly(testing::Return(&stats));
+        EXPECT_CALL(mhip, hipDeviceGetUuid).WillRepeatedly(testing::Return(hipUUID{}));
         stats.setLevel(StatsLevel::Basic);
     }
 };
@@ -1089,6 +1099,33 @@ TEST_F(HipFileGetStatsL3, FastpathMapsToNvfsAndFallbackMapsToPosix)
     EXPECT_EQ(out.per_gpu_stats[0].n_total_reads, 10u);
 }
 
+TEST_F(HipFileGetStatsL3, PerGpuUuidPopulated)
+{
+    hipUUID uuid{};
+    for (int i{}; i < HIPFILE_GPU_UUID_LEN; ++i) {
+        uuid.bytes[i] = static_cast<char>(i + 1);
+    }
+    EXPECT_CALL(mhip, hipDeviceGetUuid(2)).WillOnce(testing::Return(uuid));
+
+    stats.getPerGpuStats(2, StatsBackend::Fastpath)->inUse = 1;
+
+    hipFileStatsLevel3_t out{};
+    ASSERT_EQ(hipFileGetStatsL3(&out), HIPFILE_SUCCESS);
+    EXPECT_EQ(std::memcmp(out.per_gpu_stats[2].uuid, uuid.bytes, HIPFILE_GPU_UUID_LEN), 0);
+}
+
+TEST_F(HipFileGetStatsL3, PerGpuUuidZeroFilledOnHipError)
+{
+    EXPECT_CALL(mhip, hipDeviceGetUuid(0)).WillOnce(testing::Throw(Hip::RuntimeError{hipErrorInvalidDevice}));
+
+    stats.getPerGpuStats(0, StatsBackend::Fastpath)->inUse = 1;
+
+    hipFileStatsLevel3_t out{};
+    ASSERT_EQ(hipFileGetStatsL3(&out), HIPFILE_SUCCESS);
+    const char zero[HIPFILE_GPU_UUID_LEN]{};
+    EXPECT_EQ(std::memcmp(out.per_gpu_stats[0].uuid, zero, HIPFILE_GPU_UUID_LEN), 0);
+}
+
 TEST_F(HipFileGetStatsL3, PerGpuUnalignedCountsPopulated)
 {
     stats.getPerGpuStats(0, StatsBackend::Fastpath)->unalignedCount[static_cast<size_t>(IoType::Read)]  = 4;
@@ -1117,19 +1154,24 @@ TEST_F(HipFileGetStatsL3, PerGpuErrorCountsPopulated)
     EXPECT_EQ(out.per_gpu_stats[0].n_writes_err, 9u);
 }
 
-TEST_F(HipFileGetStatsL3, PerGpuBandwidthDerived)
+TEST_F(HipFileGetStatsL3, PerGpuBandwidthDerivedFromBusyTime)
 {
-    // 1e6 bytes over 1e6 us -> 1e6 bytes/sec
+    // 1e6 bytes over 1e6 us of this GPU's wall-clock busy time -> 1e6 bytes/sec.
+    // The summed latency is twice the busy time (overlapping IO); bandwidth must
+    // use the busy time, not the latency.
     stats.getPerGpuStats(0, StatsBackend::Fastpath)
         ->ioSizeBytes[static_cast<size_t>(IoType::Read)]
         .buckets[0] = 1000000;
     stats.getPerGpuStats(0, StatsBackend::Fastpath)->ioTimeUs[static_cast<size_t>(IoType::Read)].buckets[0] =
-        1000000;
+        2000000;
     stats.getPerGpuStats(0, StatsBackend::Fastpath)->inUse = 1;
+    stats.busyByGpuType(0, IoType::Read)->busyUs           = 1000000;
 
     hipFileStatsLevel3_t out{};
     ASSERT_EQ(hipFileGetStatsL3(&out), HIPFILE_SUCCESS);
     EXPECT_EQ(out.per_gpu_stats[0].read_bw_bytes_per_sec, 1000000u);
+    // The duration field keeps carrying the summed latency.
+    EXPECT_EQ(out.per_gpu_stats[0].read_duration_us, 2000000u);
 }
 
 TEST_F(HipFileGetStatsL3, InactiveGpuSlotIsZero)

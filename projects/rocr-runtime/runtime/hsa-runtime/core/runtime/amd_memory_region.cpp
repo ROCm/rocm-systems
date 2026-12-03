@@ -97,7 +97,19 @@ MemoryRegion::MemoryRegion(bool fine_grain, bool kernarg, bool full_profile,
     mem_flag_.ui32.NoSubstitute = 1;
     mem_flag_.ui32.HostAccess =
         (mem_props_.HeapType == HSA_HEAPTYPE_FRAME_BUFFER_PRIVATE) ? 0 : 1;
+    // HSA_DEVICE_MEM_NO_HOST_ACCESS: map device memory PROT_NONE on the CPU so CPU access faults.
+    if (core::Runtime::runtime_singleton_->flag().device_mem_no_host_access())
+      mem_flag_.ui32.HostAccess = 0;
     mem_flag_.ui32.NonPaged = 1;
+
+    // Kernel argument buffers are mapped executable because the CP enforces
+    // execute permission on them on newer hardware (SWDEV-543723); CLR
+    // requests it for both host and device kernargs. KfdDriver::AllocateMemory
+    // suballocates only requests with no flag other than AllocateRestrict, so
+    // asking for AllocateExecutable per request gives each buffer its own
+    // 2 MiB buffer object. Carrying the permission on the region keeps kernarg
+    // requests on the fragment allocator, where they share 2 MiB blocks.
+    if (kernarg) mem_flag_.ui32.ExecuteAccess = 1;
 
     virtual_size_ = kGpuVmSize;
 
@@ -152,7 +164,9 @@ hsa_status_t MemoryRegion::AllocateImpl(size_t& size, AllocateFlags alloc_flags,
   // Skip the per-region cap on Windows/DXG so over-commit requests can
   // reach WDDM; system memory still enforces the cap.
   const bool is_windxg = core::Runtime::runtime_singleton_->thunkLoader()->IsWinDxg();
-  if (IsSystem() && (size > max_sysmem_alloc_size_)) {
+  const size_t max_alloc_size =
+      IsDeviceSVM() ? max_single_alloc_size_ : max_sysmem_alloc_size_;
+  if (IsSystem() && (size > max_alloc_size)) {
     return HSA_STATUS_ERROR_INVALID_ALLOCATION;
   }
   if (!IsSystem() && !is_windxg && (size > max_single_alloc_size_)) {
@@ -210,6 +224,16 @@ hsa_status_t MemoryRegion::GetInfo(hsa_region_info_t attribute,
         case HSA_HEAPTYPE_DEVICE_SVM:
         case HSA_HEAPTYPE_FRAME_BUFFER_PUBLIC:
         case HSA_HEAPTYPE_FRAME_BUFFER_PRIVATE: {
+          // The device kernarg region is coarse grained but reports no grain
+          // flag. hsa.h requires a KERNARG region to be fine grained, and
+          // callers that keep a coarse-grained pool as their device pool must
+          // not pick it up. Its memory pool reports only
+          // HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_KERNARG_INIT.
+          if (kernarg() && IsLocalMemory()) {
+            *((uint32_t*)value) = 0;
+            break;
+          }
+
           uint32_t ret = 0;
 
           ret = fine_grain()                ? HSA_REGION_GLOBAL_FLAG_FINE_GRAINED
@@ -231,9 +255,9 @@ hsa_status_t MemoryRegion::GetInfo(hsa_region_info_t attribute,
     case HSA_REGION_INFO_ALLOC_MAX_SIZE:
       switch (mem_props_.HeapType) {
         case HSA_HEAPTYPE_SYSTEM:
-        case HSA_HEAPTYPE_DEVICE_SVM:
           *((size_t*)value) = max_sysmem_alloc_size_;
           break;
+        case HSA_HEAPTYPE_DEVICE_SVM:
         case HSA_HEAPTYPE_FRAME_BUFFER_PRIVATE:
         case HSA_HEAPTYPE_FRAME_BUFFER_PUBLIC:
         case HSA_HEAPTYPE_GPU_SCRATCH:
@@ -306,11 +330,39 @@ hsa_status_t MemoryRegion::GetInfo(hsa_region_info_t attribute,
   return HSA_STATUS_SUCCESS;
 }
 
+bool MemoryRegion::SignalCapable() const {
+  switch (owner()->device_type()) {
+    case core::Agent::DeviceType::kAmdCpuDevice:
+      return fine_grain();
+    case core::Agent::DeviceType::kAmdGpuDevice: {
+      if (!IsPublic()) return false;
+      // Device memory is not host accessible; keep signals in host memory.
+      if (core::Runtime::runtime_singleton_->flag().device_mem_no_host_access()) return false;
+      // The uncached (extended-scope fine-grained) pool on gfx94x/gfx95x, where the other pools
+      // are MTYPE RW and a binary completion store is not seen by another queue's CP; the
+      // coarse-grained pool on gfx12+, whose CP writes completions at system scope.
+      const core::Isa* isa = owner()->supported_isas()[0];
+      const int32_t major = isa->GetMajorVersion();
+      const int32_t minor = isa->GetMinorVersion();
+      if ((major == 9) && ((minor == 4) || (minor == 5))) return extended_scope_fine_grain();
+      if (major >= 12) return IsGeneralCoarseLocal();
+      return false;
+    }
+    default:
+      return false;
+  }
+}
+
 hsa_status_t MemoryRegion::GetPoolInfo(hsa_amd_memory_pool_info_t attribute,
                                        void* value) const {
   switch (attribute) {
+    case HSA_AMD_MEMORY_POOL_INFO_GLOBAL_FLAGS: {
+      hsa_status_t status = GetInfo(HSA_REGION_INFO_GLOBAL_FLAGS, value);
+      if (status == HSA_STATUS_SUCCESS && kernarg())
+        *((uint32_t*)value) |= HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_KERNARG_INIT;
+      return status;
+    }
     case HSA_AMD_MEMORY_POOL_INFO_SEGMENT:
-    case HSA_AMD_MEMORY_POOL_INFO_GLOBAL_FLAGS:
     case HSA_AMD_MEMORY_POOL_INFO_SIZE:
     case HSA_AMD_MEMORY_POOL_INFO_RUNTIME_ALLOC_ALLOWED:
     case HSA_AMD_MEMORY_POOL_INFO_RUNTIME_ALLOC_GRANULE:
@@ -345,6 +397,9 @@ hsa_status_t MemoryRegion::GetPoolInfo(hsa_amd_memory_pool_info_t attribute,
           break;
       }
       break;
+    case HSA_AMD_MEMORY_POOL_INFO_SIGNAL_CAPABLE:
+      *((bool*)value) = SignalCapable();
+      break;
     default:
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
@@ -378,6 +433,12 @@ hsa_amd_memory_pool_access_t MemoryRegion::GetAccessInfo(
   // guaranteed to be HSA_HEAPTYPE_FRAME_BUFFER_PUBLIC
 
   if (IsLocalMemory()) {
+    // HSA_DEVICE_MEM_NO_HOST_ACCESS: CPU can never access device-local memory.
+    if (core::Runtime::runtime_singleton_->flag().device_mem_no_host_access() &&
+        agent.device_type() == core::Agent::kAmdCpuDevice) {
+      return HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED;
+    }
+
     // Return disallowed by default if memory is coarse
     // grained or extended scope fine grained without regard to link type
     if (fine_grain() == false) {
@@ -626,6 +687,16 @@ hsa_status_t MemoryRegion::Unlock(void* host_ptr) const {
     return HSA_STATUS_SUCCESS;
   }
 
+  // Lock leaves a userptr registration or an SVM registration (no thunk
+  // object). Any other object at host_ptr reserved this VA after the lock's
+  // registration was retired as stale; unmapping would tear down its mapping.
+  // The registration is already gone, so there is nothing left to unlock.
+  HsaPointerInfo info = {};
+  if (HSAKMT_CALL(hsaKmtQueryPointerInfo(host_ptr, &info)) == HSAKMT_STATUS_SUCCESS &&
+      info.Type != HSA_POINTER_REGISTERED_USER && info.Type != HSA_POINTER_UNKNOWN) {
+    return HSA_STATUS_SUCCESS;
+  }
+
   if (owner()->driver().MakeMemoryUnresident(host_ptr) != HSA_STATUS_SUCCESS) {
     assert(false && "Failed to unmap host pointer");
   }
@@ -650,8 +721,10 @@ void* MemoryRegion::BlockAllocator::alloc(size_t request_size, size_t& allocated
   // The block's driver identity is reconstructed from base address and length
   // on free (see BlockAllocator::free), so the handle is not retained here.
   core::DriverMemoryHandle handle{};
-  hsa_status_t err = region_.AllocateImpl(
-      bsize, core::MemoryRegion::AllocateRestrict | core::MemoryRegion::AllocateDirect, 0, &handle);
+  core::MemoryRegion::AllocateFlags flags = core::MemoryRegion::AllocateDirect;
+  if (region_.IsLocalMemory()) flags |= core::MemoryRegion::AllocateRestrict;
+
+  hsa_status_t err = region_.AllocateImpl(bsize, flags, 0, &handle);
   if (err != HSA_STATUS_SUCCESS)
     throw AMD::hsa_exception(err, "MemoryRegion::BlockAllocator::alloc failed.");
   assert(handle.vaddr != nullptr && "Region returned nullptr on success.");

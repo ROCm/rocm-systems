@@ -96,17 +96,29 @@ set_setting_value(const std::string& _name, Tp&& _v,
                   settings::update_type _upd = settings::update_type::user)
 {
     auto* _instance = tim::settings::instance();
-    if(!_instance) return false;
+    if(!_instance)
+    {
+        return false;
+    }
 
-    auto _setting = _instance->find(_name);
-    if(_setting == _instance->end()) return false;
-    if(!_setting->second) return false;
+    auto const _setting = _instance->find(_name);
+    if(_setting == _instance->end())
+    {
+        return false;
+    }
+    if(!_setting->second)
+    {
+        return false;
+    }
 
-    auto& itr      = _setting->second;
-    auto  _old_upd = itr->get_updated_type();
+    auto const& itr      = _setting->second;
+    auto const  _old_upd = itr->get_updated_type();
 
-    auto _success = itr->set(std::forward<Tp>(_v), _upd);
-    if(!_success) itr->set_updated(_old_upd);
+    auto const _success = itr->set(std::forward<Tp>(_v), _upd);
+    if(!_success)
+    {
+        itr->set_updated(_old_upd);
+    }
 
     return _success;
 }
@@ -116,14 +128,25 @@ bool
 set_default_setting_value(const std::string& _name, Tp&& _v)
 {
     auto* _instance = tim::settings::instance();
-    if(!_instance) return false;
+    if(!_instance)
+    {
+        return false;
+    }
 
-    auto _setting = _instance->find(_name);
-    if(_setting == _instance->end()) return false;
-    if(!_setting->second) return false;
+    auto const _setting = _instance->find(_name);
+    if(_setting == _instance->end())
+    {
+        return false;
+    }
+    if(!_setting->second)
+    {
+        return false;
+    }
 
     if(_setting->second->get_config_updated() || _setting->second->get_environ_updated())
+    {
         return false;
+    }
     return _setting->second->set(std::forward<Tp>(_v));
 }
 
@@ -132,21 +155,24 @@ std::optional<Tp>
 get_setting_value(const std::string& _name)
 {
     auto* _instance = tim::settings::instance();
-    if(!_instance) return std::nullopt;
+    if(!_instance)
+    {
+        return std::nullopt;
+    }
 
-    auto _setting = _instance->find(_name);
-    if(_setting == _instance->end() || !_setting->second) return std::optional<Tp>{};
+    auto const _setting = _instance->find(_name);
+    if(_setting == _instance->end() || !_setting->second)
+    {
+        return std::optional<Tp>{};
+    }
 
     auto&& _ret = _setting->second->get<Tp>();
-    return (_ret.first) ? std::optional<Tp>{ _ret.second } : std::optional<Tp>{};
+    return _ret.first ? std::optional<Tp>{ _ret.second } : std::optional<Tp>{};
 }
 
 //
 //      User-configurable settings
 //
-std::string
-get_config_file();
-
 state::process::Mode
 get_mode();
 
@@ -168,20 +194,11 @@ get_debug() ROCPROFSYS_HOT;
 bool
 get_debug_sampling() ROCPROFSYS_HOT;
 
-bool
-get_debug_tid() ROCPROFSYS_HOT;
-
-bool
-get_debug_pid() ROCPROFSYS_HOT;
-
 int
 get_verbose_env() ROCPROFSYS_HOT;
 
 int
 get_verbose() ROCPROFSYS_HOT;
-
-bool&
-get_use_perfetto() ROCPROFSYS_HOT;
 
 bool&
 get_use_timemory() ROCPROFSYS_HOT;
@@ -192,14 +209,14 @@ get_use_causal() ROCPROFSYS_HOT;
 bool
 get_use_amd_smi() ROCPROFSYS_HOT;
 
+bool
+get_use_hipfile() ROCPROFSYS_HOT;
+
 bool&
 get_use_sampling() ROCPROFSYS_HOT;
 
 bool&
 get_use_process_sampling() ROCPROFSYS_HOT;
-
-bool&
-get_cpu_freq_enabled();
 
 bool&
 get_use_pid();
@@ -212,9 +229,6 @@ get_use_ucx();
 
 bool&
 get_use_shmem();
-
-bool
-get_use_kokkosp();
 
 bool
 get_use_kokkosp_kernel_logger();
@@ -252,17 +266,8 @@ get_perfetto_combined_traces();
 std::string
 get_perfetto_fill_policy();
 
-std::set<std::string>
-get_enabled_categories();
-
-std::set<std::string>
-get_disabled_categories();
-
 bool
 get_perfetto_annotations() ROCPROFSYS_HOT;
-
-std::uint64_t
-get_thread_pool_size();
 
 std::string&
 get_perfetto_backend();
@@ -337,12 +342,6 @@ get_gpu_perf_counters();
 std::vector<std::string>
 get_rocm_counter_events();
 
-std::string
-get_sampling_ainics();
-
-bool
-get_ainic_supported();
-
 bool
 get_trace_thread_locks();
 
@@ -363,6 +362,15 @@ get_use_tmp_files();
 
 int
 get_kill_delay();
+
+[[nodiscard]] std::optional<std::uint64_t>
+get_mpi_rank_from_env();
+
+[[nodiscard]] std::optional<std::uint64_t>
+get_mpi_world_size_from_env();
+
+[[nodiscard]] std::string
+get_output_process_suffix();
 
 namespace output_filtering
 {
@@ -391,6 +399,9 @@ get_database_absolute_path(std::string_view database_name, std::string_view tag)
 void
 reset_database_path_memo();
 
+void
+refresh_output_format_settings();
+
 std::string
 get_output_absolute_path(std::string_view basename, std::string_view extension,
                          std::string_view tag, std::string_view dir);
@@ -407,11 +418,8 @@ get_use_rocpd() ROCPROFSYS_HOT;
 bool&
 get_use_unified_memory_profiling() ROCPROFSYS_HOT;
 
-bool&
-get_caching_perfetto() ROCPROFSYS_HOT;
-
 bool
-get_merge_perfetto_files();
+get_use_perfetto() ROCPROFSYS_HOT;
 
 struct tmp_file
 {
@@ -426,9 +434,9 @@ struct tmp_file
 
     explicit operator bool() const;
 
-    std::string  filename = {};
-    std::fstream stream   = {};
-    int          fd       = -1;
+    std::string  filename;
+    std::fstream stream;
+    int          fd = -1;
 
 private:
     void touch() const;
@@ -454,9 +462,6 @@ get_causal_fixed_speedup();
 
 std::string
 get_causal_output_filename();
-
-void
-print_output_summary();
 
 std::vector<std::string>
 get_causal_binary_scope();

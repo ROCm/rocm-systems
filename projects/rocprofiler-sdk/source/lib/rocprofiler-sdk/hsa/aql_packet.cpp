@@ -288,7 +288,9 @@ SQTTBufferingPackets::query_buffer_status()
     ROCP_CI_LOG_IF(ERROR, (current_buffer++) != ret.num_swaps)
         << "Mismatch of AQL and SDK buffer states!";
 
-    auto query     = sqtt_buffer_status_t{};
+    auto query             = sqtt_buffer_status_t{};
+    query.shader_engine_id = shader_engine_id;
+
     query.data     = ret.data;
     query.size     = ret.read_size;
     query.gpu_full = ret.is_too_late;
@@ -299,6 +301,21 @@ SQTTBufferingPackets::query_buffer_status()
     if(ret._size >= read_offset_size) query.read_offset = ret.read_offset;
 
     return query;
+}
+
+aqlprofile_att_gpu_clock_t
+get_gpu_clock(aqlprofile_handle_t handle, int shader_engine_id)
+{
+    auto  clock = aqlprofile_att_gpu_clock_t{};
+    auto* dl    = rocprofiler::thread_trace::get_aqlprofile_dl();
+    if(dl && dl->get_gpu_clock_fn) dl->get_gpu_clock_fn(&clock, handle, shader_engine_id);
+    return clock;
+}
+
+aqlprofile_att_gpu_clock_t
+SQTTBufferingPackets::get_gpu_clock() const
+{
+    return hsa::get_gpu_clock(handle, shader_engine_id);
 }
 
 CodeobjMarkerAQLPacket::CodeobjMarkerAQLPacket(const TraceMemoryPool& _tracepool,

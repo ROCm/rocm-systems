@@ -1,4 +1,4 @@
-# rccl-UnitTestsMicro — shared/ctest schema.
+# Root binaries without their own yaml — shared/ctest schema.
 # Host-only micro-tests (no GPU, no librccl/HIP runtime); build in Release and Debug.
 # RCCL does not support Windows: exclude_windows matches all tests so generated suites are empty on Windows.
 #
@@ -12,46 +12,40 @@ test_categories:
   quick: &micro_quick
     description: "Smoke — host-only micro-tests, sub-second."
     # A trailing '.*' anchors the end of the suite name. Dropping the dot widens instead
-    # ("Devcomm*" matches all five Devcomm suites).
+    # ("Group*" matches all eight Group* suites).
     test_patterns:
-      - "P2pMicrotest.*"
-      - "P2pMicrotestIsolated.*"
-      - "P2pCanConnectMicrotest.*"
-      - "P2pCanConnectMicrotestIsolated.*"
-      - "P2pSetupMicrotest.*"
-      - "P2pFreeMicrotest.*"
-      - "P2pShareableBufferMicrotest.*"
-      - "P2pRegisterFamilyMicrotest.*"
-      - "P2pMultiSegmentMicrotest.*"
-      - "P2pProxyRegisterMicrotest.*"
-      - "P2pProxyDeregisterMicrotest.*"
-      - "P2pProxyLifecycleMicrotest.*"
-      - "P2pProxyCeMicrotestIsolated.*"
-      - "GuardOperands/P2pAllocateSkipMarkExport.*"
-      - "MappingStages/P2pImportMapStageFails.*"
-      - "FreshRegistrationMicrotest.*"
-      - "FreshRegistrationLegacyIpcSucceedsFixture.*"
-      - "RasMicrotest.*"
-      - "RasClientMicrotest.*"
-      - "RmaProxyProgressTest.*"
-      - "RmaCeLaunchTest.*"
-      - "RmaCeInitTest.*"
-      - "RmaCeFinalizeTest.*"
-      - "RmaCePutLaunchTest.*"
-      - "RmaCeNonPersistTest.*"
-      - "RmaCePersistTest.*"
-      - "RmaCeWaitLaunchTest.*"
-      - "RmaWaitSignalTest.*"
-      - "RmaPutTest.*"
-      - "RmaLaunchTest.*"
-      - "RmaScheduleTest.*"
-      - "RmaDebugLoggingTest.*"
-      - "RmaProxyGatingTest.*"
-      - "RmaProxyReadyTest.*"
-      - "TuningGeneralMicrotest.*"
+      # commDump.cc
+      - "CommDumpMicrotest.*"
+      # include/timer.h
+      - "TimerMicrotest.*"
+      # include/param/utils.h, include/param/parser_common.h
+      - "ParamUtilsMicrotest.*"
+      # include/param/parser_{default,enum,bitset,list}.h
+      - "ParamParsersMicrotest.*"
+      # group.cc
       - "GroupEndInternalTest.*"
+      - "GroupCommHeadChainTest.*"
+      - "ReclaimPlannerStateTest.*"
+      - "AsyncLaunchTest.*"
+      - "GroupJobAbortTest.*"
+      - "GroupApiWrapperTest.*"
+      - "ArgsGlobalCheckTest.*"
+      - "GroupJobUnlinkCommsTest.*"
+      - "JobFreeCallbacksTest.*"
+      - "MgmtTaskJobFuncTest.*"
+      - "GroupRegisterSymmetricCeInitTest.*"
+      - "GroupRegisterSymmetricTest.*"
+      - "GroupRegisterSymmetricDevCommTest.*"
+      - "GroupCleanupTest.*"
+      - "AsyncJobLaunchDirectTest.*"
+      # rccl_wrap.cc
       - "WrapMicrotest.*"
       - "WrapMicrotestIsolated.*"
+      # ce_coll.cc (rccl-UnitTestsMicroCeColl)
+      - "CeColl*"
+      - "CeInit*"
+      - "LaunchPaths/CeAlltoAllvSyncMicrotest.*"
+      # dev_runtime.cc
       - "Alloc*"
       - "Comm*"
       - "Compute*"
@@ -61,6 +55,10 @@ test_categories:
       - "Nccl*"
       - "Sym*"
       - "Win*"
+      # test/common/ProcessIsolatedTestRunner.cpp
+      - "ProcessIsolatedRunnerMicrotest.*"
+      # test/host/host_test_dispatch.cc (rccl-UnitTestsMicroHostTestDispatch)
+      - "HostDispatch*"
     exclude_windows:
       - "*"
     labels:

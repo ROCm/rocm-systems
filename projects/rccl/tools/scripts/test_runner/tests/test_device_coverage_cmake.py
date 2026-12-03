@@ -1,4 +1,5 @@
 import os
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -12,6 +13,7 @@ DEVICE_COVERAGE_MODULE = RCCL_ROOT / "cmake" / "DeviceCoverage.cmake"
 # The amdgcn profile-runtime candidates probed by DeviceCoverage.cmake, in the
 # same priority order as RCCL_DEVICE_PROFILE_RUNTIME_RELPATHS.
 PRIMARY_RUNTIME_RELPATH = "lib/amdgcn-amd-amdhsa/libclang_rt.profile.a"
+AMDGPU_RUNTIME_RELPATH = "lib/amdgpu-amd-amdhsa/libclang_rt.profile.a"
 FALLBACK_RUNTIME_RELPATH = "lib/linux/libclang_rt.profile-amdgcn.a"
 
 
@@ -54,17 +56,27 @@ class DeviceCoverageCMakeTest(unittest.TestCase):
             argv = argv_file.read_text() if argv_file.exists() else ""
             return root, result, argv, completed
 
-    def run_host_probe(self, create_runtime):
+    def run_host_probe(self, create_runtime,
+                       runtime_name="libclang_rt.profile_rocm.a",
+                       fake_compiler_reply=None):
+        """Run the host probe against a fake compiler.
+
+        By default the fake echoes the runtime path for every query;
+        fake_compiler_reply(runtime) supplies a different shell body.
+        """
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            runtime = root / "libclang_rt.profile_rocm.a"
+            runtime = root / runtime_name
             printed = str(runtime) if create_runtime else runtime.name
             if create_runtime:
                 runtime.touch()
 
+            reply = (
+                fake_compiler_reply(runtime) if fake_compiler_reply
+                else f"printf '%s\\n' '{printed}'\n"
+            )
             compiler_body = (
-                'printf "%s\\n" "$@" >> "${ARGV_FILE:-/dev/null}"\n'
-                f"printf '%s\\n' '{printed}'\n"
+                'printf "%s\\n" "$@" >> "${ARGV_FILE:-/dev/null}"\n' + reply
             )
             probe_call = (
                 "rccl_find_host_rocm_profile_runtime("
@@ -76,13 +88,19 @@ class DeviceCoverageCMakeTest(unittest.TestCase):
             )
             return runtime, result, argv
 
-    def test_probe_finds_selected_compiler_profile_runtime(self):
+    def run_device_probe(self, runtime_relpaths):
+        """Run the device probe against a fake compiler whose resource dir
+        holds an archive at each of runtime_relpaths.
+
+        Returns the resource dir, the "<runtime>\\n<reason>" result and argv.
+        """
         with tempfile.TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            resource_dir = root / "resource"
-            runtime = resource_dir / PRIMARY_RUNTIME_RELPATH
-            runtime.parent.mkdir(parents=True)
-            runtime.touch()
+            resource_dir = Path(temp_dir) / "resource"
+            resource_dir.mkdir()
+            for relpath in runtime_relpaths:
+                runtime = resource_dir / relpath
+                runtime.parent.mkdir(parents=True, exist_ok=True)
+                runtime.touch()
             compiler_body = (
                 'printf "%s\\n" "$@" >> "${ARGV_FILE:-/dev/null}"\n'
                 f"printf '%s\\n' '{resource_dir}'\n"
@@ -92,57 +110,50 @@ class DeviceCoverageCMakeTest(unittest.TestCase):
                 '"${COMPILER}" runtime reason)\n'
                 'file(WRITE "${RESULT_FILE}" "${runtime}\\n${reason}")\n'
             )
-            _probe_root, result, argv, _ = self._run_cmake_probe(
+            _root, result, argv, _ = self._run_cmake_probe(
                 compiler_body, probe_call
             )
+            return resource_dir, result, argv
 
-        self.assertEqual(result, f"{runtime}\n")
+    def test_probe_finds_selected_compiler_profile_runtime(self):
+        resource_dir, result, argv = self.run_device_probe(
+            [PRIMARY_RUNTIME_RELPATH]
+        )
+
+        self.assertEqual(result, f"{resource_dir / PRIMARY_RUNTIME_RELPATH}\n")
         self.assertIn("--target=amdgcn-amd-amdhsa", argv)
         self.assertIn("-fprofile-instr-generate", argv)
         self.assertIn("-fcoverage-mapping", argv)
         self.assertIn("-print-resource-dir", argv)
 
-    def test_probe_finds_linux_fallback_profile_runtime(self):
-        # Only the second candidate (lib/linux/...-amdgcn.a) exists, exercising
-        # the second loop iteration in rccl_find_device_profile_runtime.
-        with tempfile.TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            resource_dir = root / "resource"
-            runtime = resource_dir / FALLBACK_RUNTIME_RELPATH
-            runtime.parent.mkdir(parents=True)
-            runtime.touch()
-            compiler_body = (
-                'printf "%s\\n" "$@" >> "${ARGV_FILE:-/dev/null}"\n'
-                f"printf '%s\\n' '{resource_dir}'\n"
-            )
-            probe_call = (
-                "rccl_find_device_profile_runtime("
-                '"${COMPILER}" runtime reason)\n'
-                'file(WRITE "${RESULT_FILE}" "${runtime}\\n${reason}")\n'
-            )
-            _probe_root, result, argv, _ = self._run_cmake_probe(
-                compiler_body, probe_call
-            )
+    def test_probe_finds_amdgpu_triple_profile_runtime(self):
+        # Newer ROCm compilers install the device runtime only under lib/amdgpu-amd-amdhsa/.
+        resource_dir, result, _argv = self.run_device_probe(
+            [AMDGPU_RUNTIME_RELPATH]
+        )
 
-        self.assertEqual(result, f"{runtime}\n")
+        self.assertEqual(result, f"{resource_dir / AMDGPU_RUNTIME_RELPATH}\n")
+
+    def test_probe_prefers_amdgcn_triple_when_both_exist(self):
+        # A toolchain that already resolved the amdgcn archive must keep it.
+        resource_dir, result, _argv = self.run_device_probe(
+            [AMDGPU_RUNTIME_RELPATH, PRIMARY_RUNTIME_RELPATH]
+        )
+
+        self.assertEqual(result, f"{resource_dir / PRIMARY_RUNTIME_RELPATH}\n")
+
+    def test_probe_finds_linux_fallback_profile_runtime(self):
+        # Only the last candidate (lib/linux/...-amdgcn.a) exists, exercising
+        # the final loop iteration in rccl_find_device_profile_runtime.
+        resource_dir, result, argv = self.run_device_probe(
+            [FALLBACK_RUNTIME_RELPATH]
+        )
+
+        self.assertEqual(result, f"{resource_dir / FALLBACK_RUNTIME_RELPATH}\n")
         self.assertIn("-print-resource-dir", argv)
 
     def test_probe_explains_missing_profile_runtime(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            resource_dir = Path(temp_dir) / "resource"
-            resource_dir.mkdir()
-            compiler_body = (
-                'printf "%s\\n" "$@" >> "${ARGV_FILE:-/dev/null}"\n'
-                f"printf '%s\\n' '{resource_dir}'\n"
-            )
-            probe_call = (
-                "rccl_find_device_profile_runtime("
-                '"${COMPILER}" runtime reason)\n'
-                'file(WRITE "${RESULT_FILE}" "${runtime}\\n${reason}")\n'
-            )
-            _root, result, _argv, _ = self._run_cmake_probe(
-                compiler_body, probe_call
-            )
+        _resource_dir, result, _argv = self.run_device_probe([])
 
         self.assertTrue(result.startswith("\nthe selected compiler"))
         self.assertIn("libclang_rt.profile.a", result)
@@ -169,14 +180,41 @@ class DeviceCoverageCMakeTest(unittest.TestCase):
         runtime, result, argv = self.run_host_probe(create_runtime=True)
 
         self.assertEqual(result, str(runtime))
-        self.assertIn(
-            f"-print-file-name={Path(runtime).name}", argv.replace("\n", " ")
-        )
+        flat_argv = argv.replace("\n", " ")
+        self.assertIn(f"-print-file-name={Path(runtime).name}", flat_argv)
+        self.assertNotIn("-print-file-name=libclang_rt.profile_rocm-", flat_argv)
 
     def test_host_probe_ignores_unresolved_runtime_name(self):
-        _, result, _argv = self.run_host_probe(create_runtime=False)
+        _, result, argv = self.run_host_probe(create_runtime=False)
 
         self.assertEqual(result, "")
+        flat_argv = argv.replace("\n", " ")
+        self.assertIn("-print-file-name=libclang_rt.profile_rocm.a", flat_argv)
+        self.assertIn("-print-file-name=libclang_rt.profile_rocm-", flat_argv)
+
+    def test_host_probe_finds_legacy_arch_suffixed_runtime(self):
+        # Compilers built without a per-target runtime dir ship only
+        # lib/linux/libclang_rt.profile_rocm-<arch>.a. Missing it links the
+        # generic profile runtime's ROCm collector without its interception
+        # objects, and the instrumented librccl.so fails to load.
+        def reply_only_to_legacy_name(runtime):
+            return (
+                'case "$1" in\n'
+                f"  -print-file-name={runtime.name}) printf '%s\\n' '{runtime}' ;;\n"
+                '  *) printf "%s\\n" "${1#-print-file-name=}" ;;\n'
+                "esac\n"
+            )
+
+        runtime, result, argv = self.run_host_probe(
+            create_runtime=True,
+            runtime_name=f"libclang_rt.profile_rocm-{platform.machine()}.a",
+            fake_compiler_reply=reply_only_to_legacy_name,
+        )
+
+        self.assertEqual(result, str(runtime))
+        flat_argv = argv.replace("\n", " ")
+        self.assertIn("-print-file-name=libclang_rt.profile_rocm.a", flat_argv)
+        self.assertIn(f"-print-file-name={runtime.name}", flat_argv)
 
     def _resolve(self, request, linker, rocm_ok, rocm_version, pretty,
                  cap_error, check=True):

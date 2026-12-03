@@ -325,10 +325,13 @@ class GpuAgent : public GpuAgentInt {
                             std::vector<core::Signal*>& dep_signals) override;
 
   // @brief Override from core::Agent.
-  hsa_status_t DmaCopyRect(const hsa_pitched_ptr_t* dst, const hsa_dim3_t* dst_offset,
-                           const hsa_pitched_ptr_t* src, const hsa_dim3_t* src_offset,
-                           const hsa_dim3_t* range, hsa_amd_copy_direction_t dir,
-                           std::vector<core::Signal*>& dep_signals, core::Signal& out_signal);
+  // @p peer_agent, if not null, is the GPU every rect is copied to; a copy with a peer in the
+  // same hive runs on the SDMA engine recommended for that peer, as DmaCopy does.
+  hsa_status_t DmaCopyRect(const hsa_amd_memory_copy_rect_ptr_t* srcs,
+                           const hsa_amd_memory_copy_rect_ptr_t* dsts, const hsa_dim3_t* ranges,
+                           uint16_t num_rects, hsa_amd_copy_direction_t dir,
+                           std::vector<core::Signal*>& dep_signals, core::Signal& out_signal,
+                           core::Agent* peer_agent = nullptr);
 
   // @brief Override from core::Agent.
   hsa_status_t DmaFill(void* ptr, uint32_t value, size_t count) override;
@@ -342,6 +345,7 @@ class GpuAgent : public GpuAgentInt {
                            uint32_t private_segment_size, uint32_t group_segment_size,
                            bool metadata_queue, core::Queue** queue) override;
 
+  hsa_status_t SetAgentAttribute(hsa_agent_info_t attribute, void* value);
   // @brief Decrement GWS ref count.
   void GWSRelease();
 
@@ -402,6 +406,9 @@ class GpuAgent : public GpuAgentInt {
     return properties_;
   }
 
+  // @brief True when this node supports the native SDMA user queue AND it is enabled.
+  __forceinline bool sdma_native() const { return sdma_native_; }
+
   // @brief set rec_sdma_eng_override_
   __forceinline void SetRecSdmaEngOverride(bool flag) override { rec_sdma_eng_override_ = flag; }
 
@@ -461,6 +468,16 @@ class GpuAgent : public GpuAgentInt {
 
   /// @brief Override from AMD::GpuAgentInt.
   __forceinline bool is_xgmi_cpu_gpu() const { return xgmi_cpu_gpu_; }
+  /// @brief This GPU's memory is reached over PCIe, so stores to it pass through HDP and need
+  /// a flush.
+  __forceinline bool PcieStoresNeedFlush() const { return !xgmi_cpu_gpu_; }
+  /// @brief Host atomics on this GPU's memory are atomic with respect to the GPU.
+  __forceinline bool HostAtomicsSupported() const { return xgmi_cpu_gpu_; }
+  /// @brief The CP firmware consumes completion signal handle hints.
+  bool SignalHintsSupported() const;
+  /// @brief The agent executes hsa_amd_ext_kernel_dispatch_packet_t: natively (gfx12.5), or
+  /// with CP firmware that reports AMD_QUEUE_CAPS_CP_EXT_KERNEL_DISPATCH.
+  bool ExtendedAqlDispatchSupported() const;
   /// @brief Is large BAR support enabled for this GPU.
   __forceinline bool LargeBarEnabled() const { return large_bar_enabled_; }
 
@@ -479,9 +496,9 @@ class GpuAgent : public GpuAgentInt {
   /// @brief Force a WC flush on PCIe devices by doing a write and then read-back
   __forceinline void PcieWcFlush(void *ptr, size_t size) const {
     if (!xgmi_cpu_gpu_) {
-      _mm_sfence();
+      store_fence();
       *((uint8_t*)ptr + size - 1) = *((uint8_t*)ptr + size - 1);
-      _mm_mfence();
+      memory_fence();
       auto readback = *(reinterpret_cast<volatile uint8_t*>(ptr) + size - 1);
       UNUSED(readback);
     }
@@ -512,9 +529,11 @@ class GpuAgent : public GpuAgentInt {
       case 9:
         switch (supported_isas()[0]->GetMinorVersion()) {
           case 4:
-            return (properties_.EngineId.ui32.uCode >= GFX94X_MIN_CP_FW_VERSION_REQUIRED);
+            return (properties_.uCodeEngineVersions.uCodeCompute >=
+                    GFX94X_MIN_CP_FW_VERSION_REQUIRED);
           case 5:
-            return (properties_.EngineId.ui32.uCode >= GFX95X_MIN_CP_FW_VERSION_REQUIRED);
+            return (properties_.uCodeEngineVersions.uCodeCompute >=
+                    GFX95X_MIN_CP_FW_VERSION_REQUIRED);
           default:
             break;
         }
@@ -578,6 +597,10 @@ class GpuAgent : public GpuAgentInt {
   /// @brief Remove a destroyed AQL queue from agent-owned tracking.
   void UnregisterAqlQueue(core::Queue* queue);
 
+  /// @brief Warn once per agent that no second-level trap handler is bound.
+  /// Called from queue creation, not from agent init.
+  void WarnIfNoSecondLevelTrapHandler();
+
   /// @brief Check if the accelerator is ready to be used.
   /// @return HSA_STATUS_SUCCESS if the accelerator is ready, HSA_STATUS_ERROR_RESOURCE_NOT_READY otherwise.
   hsa_status_t CheckAcceleratorReadiness();
@@ -622,6 +645,19 @@ class GpuAgent : public GpuAgentInt {
 
   // @brief Update ::t1_ tick count.
   void SyncClocks();
+
+  // @brief True if a packet's raw start/end ticks are set and do not predate t0_,
+  // after removing any packet-clock epoch offset.
+  bool RawTsValid(uint64_t start, uint64_t end);
+
+  // @brief Return the packet-clock epoch offset, asking the driver to establish it
+  // from @p raw_tick if not yet latched.  Acquires t1_lock_.
+  int64_t ClockEpochOffset(uint64_t raw_tick);
+
+  // @brief Body of ClockEpochOffset; the caller must already hold t1_lock_.  Also
+  // called from the scalar TranslateTime path (which holds the lock) so scalar
+  // conversions establish the offset too.
+  int64_t ClockEpochOffsetLocked(uint64_t raw_tick);
 
   // @brief Binds the second-level trap handler to this node.
   void BindTrapHandler();
@@ -701,6 +737,12 @@ class GpuAgent : public GpuAgentInt {
 
   lazy_ptr<core::Queue> queues_[QueueCount];
 
+  // @brief The CP firmware's capabilities, read from the utility queue's caps once, on first
+  // query.
+  uint32_t CpFirmwareCaps() const;
+  mutable std::once_flag cp_caps_once_;
+  mutable uint32_t cp_caps_ = 0;
+
   // @brief Mutex to protect the update to coherency type.
   std::mutex coherency_lock_;
 
@@ -710,23 +752,25 @@ class GpuAgent : public GpuAgentInt {
   // @brief Mutex to protect access to ::t1_.
   std::mutex t1_lock_;
 
-  // @brief Mutex to protect access to blit objects.
-  std::mutex blit_lock_;
-
   // @brief Mutex to protect sdma gang submissions.
   std::mutex sdma_gang_lock_;
 
-  // @brief GPU tick on initialization.
+  // @brief GPU tick on initialization.  Set once at construction and never
+  // modified afterwards, so lock-free reads (e.g. in RawTsValid) are safe.
   HsaClockCounters t0_;
 
   HsaClockCounters t1_;
 
   double historical_clock_ratio_;
 
-  // @brief Offset (in GPU ticks) between AQL dispatch timestamp clock and
-  // D3DKMTQueryClockCalibration GPU clock.  Non-zero on Windows where the two
-  // GPU clock domains share frequency but differ in epoch.  Computed on first
-  // TranslateTime call; zero on Linux (clocks match).
+  // @brief Offset (in GPU ticks) between the packet timestamp clock and the
+  // GPUClockCounter from GetClockCounters.  Non-zero on Windows and WSL (DXG),
+  // where the two GPU clock domains share frequency but differ in epoch (AQL
+  // ahead of the calibration on Windows, behind it on WSL).  Detected from the
+  // first translated timestamp that proves a mismatch (on Linux builds, by
+  // Driver::GetTimestampEpochOffset); zero on native Linux / KFD (clocks match).
+  // Sign follows the mismatch direction: positive on Windows (AQL leads the
+  // calibration), negative on WSL/DXG (AQL lags it).
   int64_t gpu_clock_offset_;
 
   // @brief s_memrealtime nominal clock frequency
@@ -754,6 +798,13 @@ class GpuAgent : public GpuAgentInt {
 
   size_t trap_code_buf_size_;
 
+  // @brief Set by BindTrapHandler when no trap handler could be bound because the
+  // driver does not report support for exception debugging.
+  bool trap_handler_unavailable_ = false;
+
+  // @brief Limits WarnIfNoSecondLevelTrapHandler to one message per agent.
+  std::atomic<bool> queue_exception_warned_{false};
+
   // @brief Mappings from doorbell index to queue, for trap handler.
   // Correlates with output of s_sendmsg(MSG_GET_DOORBELL) for queue identification.
   amd_queue_v2_t** doorbell_queue_map_;
@@ -780,6 +831,10 @@ class GpuAgent : public GpuAgentInt {
 
   // @brief Query the driver to get the cache properties.
   void InitCacheList();
+
+  // @brief Get the maximum persisting L2 cache size supported by this GPU.
+  // @return Maximum size in bytes, or 0 if not supported.
+  size_t GetMaxPersistingL2CacheSize() const;
 
   // @brief Create internal queues and blits.
   void InitDma();
@@ -811,6 +866,14 @@ class GpuAgent : public GpuAgentInt {
   // @brief Releases scratch back to the driver.
   // caller must hold scratch_lock_.
   void ReleaseScratch(void* base, size_t size, bool large);
+
+  // Whether blit creation would place this agent's copies on an SDMA engine.
+  // Extracted from the blit-creation lambda so a capability query can answer
+  // the same question without instantiating a blit.
+  bool PrefersSdmaBlit() const;
+
+  // Destination ceiling reported by HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS.
+  uint32_t MaxBroadcastDestinations() const;
 
   // Broadcast copy: copies op.src to each destination in op.dst_list.
   // Uses HW broadcast for transfers < 1 MB when supported; otherwise falls
@@ -869,7 +932,9 @@ class GpuAgent : public GpuAgentInt {
       const hsa_agent_t* dst_agent_list,
       const size_t* size_list,
       uint32_t coord_engine = 0,
-      uint32_t max_engines = 0);
+      uint32_t max_engines = 0,
+      // Optional per-entry dst-side swap sizes (null = symmetric).
+      const size_t* dst_size_list = nullptr);
 
   // Bind index of peer device that is connected via xGMI links
   lazy_ptr<core::Blit>& GetXgmiBlit(const core::Agent& peer_agent);
@@ -907,12 +972,6 @@ class GpuAgent : public GpuAgentInt {
 
   // @brief Protects aql_queues_ from concurrent modification/iteration.
   mutable std::mutex aql_queues_lock_;
-
-  // Sets and Tracks pending SDMA status check or request counts
-  void SetCopyRequestRefCount(bool set);
-  void SetCopyStatusCheckRefCount(bool set);
-  std::atomic<int> pending_copy_req_ref_;
-  std::atomic<int> pending_copy_stat_check_ref_;
 
   // Tracks what SDMA blits have been used since initialization.
   std::atomic<uint32_t> sdma_blit_used_mask_;
@@ -1081,6 +1140,9 @@ class GpuAgent : public GpuAgentInt {
   bool uses_rec_sdma_eng_id_mask_;
   bool rec_sdma_eng_override_;
 
+  //!< True when SDMA copies go through the native WDDM SDMA user queue.
+  bool sdma_native_;
+
   // Round-robin index for assigning engines to user-created SDMA queues
   // (hsa_amd_queue_create) that request automatic engine selection.
   std::atomic<uint32_t> sdma_user_queue_rr_index_{0};
@@ -1104,6 +1166,8 @@ class GpuAgent : public GpuAgentInt {
   /// @brief Is PCIe large BAR enabled.
   bool large_bar_enabled_;
 
+  // Native support (gfx12.5), set at construction and never written later. CP firmware support
+  // comes from CpFirmwareCaps(); ExtendedAqlDispatchSupported() combines the two.
   bool extended_aql_dispatch_supported_;
 
   /* Workgroup Cluster Parameters */
@@ -1112,6 +1176,8 @@ class GpuAgent : public GpuAgentInt {
   hsa_amd_dim3_t cluster_max_dim_;
 
   size_t max_wave_scratch_;
+
+  size_t persisting_l2_cache_size_;
 
   std::atomic<bool> accelerator_ready_{false};
 

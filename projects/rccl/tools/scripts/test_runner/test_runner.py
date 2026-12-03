@@ -11,7 +11,7 @@ import logging
 
 from lib.test_parser import ArgumentParserInterface
 from lib.test_config import TestConfigProcessor
-from lib.test_executor import TestExecutor, glob_filter_matches
+from lib.test_executor import TestExecutor, suite_disposition
 
 # Configure logging
 logging.basicConfig(
@@ -97,26 +97,27 @@ def main():
             print()
             for suite in test_suites:
                 suite_name = suite["suite_details"]["name"]
-                enabled = suite["suite_details"].get("enabled", True)
-                is_smoke = suite["suite_details"].get("smoke", False)
-                if not enabled:
-                    print(f"SKIP: Test suite '{suite_name}' is disabled")
-                elif smoke_only and not is_smoke:
+                disposition = suite_disposition(
+                    suite, smoke_only, args.suite_name
+                )
+                if disposition == "disabled":
+                    print(f"DISABLED: Test suite '{suite_name}' is disabled")
+                elif disposition == "skip_scope":
                     print(f"SKIP: Test suite '{suite_name}' (not in --scope smoke)")
-                elif args.suite_name and not glob_filter_matches(suite_name, args.suite_name):
+                elif disposition == "skip_name":
                     print(f"SKIP: Test suite '{suite_name}' (does not match --suite-name '{args.suite_name}')")
 
-            # Run only enabled (scope- and name-matched) test suites
+            # Run enabled (scope- and name-matched) suites; record disabled ones
+            # in the summary so Config entries / Total / Unique include them.
             # Note: Reruns happen immediately within run_test_suite() if --rerun-failed is set
             for suite in test_suites:
-                suite_name = suite["suite_details"]["name"]
-                enabled = suite["suite_details"].get("enabled", True)
-                is_smoke = suite["suite_details"].get("smoke", False)
-                if not enabled:
+                disposition = suite_disposition(
+                    suite, smoke_only, args.suite_name
+                )
+                if disposition in ("skip_scope", "skip_name"):
                     continue
-                if smoke_only and not is_smoke:
-                    continue
-                if args.suite_name and not glob_filter_matches(suite_name, args.suite_name):
+                if disposition == "disabled":
+                    executor.record_disabled_suite(suite)
                     continue
                 executor.run_test_suite(suite)
 
@@ -137,6 +138,25 @@ def main():
         # --emit-results / --db-push was passed). Coverage is emitted too when a
         # report was generated above.
         executor.emit_results()
+
+        # Generate HTML report when --report was requested.
+        if args.report:
+            if not (args.emit_results or args.db_push):
+                print("WARNING: --report requires --emit-results; skipping HTML report generation")
+            else:
+                run_dir = executor.get_emit_run_dir()
+                if run_dir:
+                    from generate_report import main as _report_main
+                    report_argv = [run_dir, args.report,
+                                   "--mode", args.report_mode]
+                    if args.report_bkc:
+                        report_argv += ["--bkc", args.report_bkc]
+                    try:
+                        _report_main(report_argv)
+                    except Exception as e:
+                        print(f"WARNING: HTML report generation failed: {e}")
+                else:
+                    print("WARNING: Could not determine emit run directory; skipping HTML report")
 
         # Determine whether the test run itself failed.
         tests_failed = False

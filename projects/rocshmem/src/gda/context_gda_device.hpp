@@ -32,6 +32,8 @@
 
 namespace rocshmem {
 
+struct TileView;
+
 class GDAContext : public Context {
  public:
   __host__ GDAContext(Backend *b, unsigned int ctx_id);
@@ -291,8 +293,8 @@ class GDAContext : public Context {
  private:
 
   //internal functions used by collective operations
-  __device__ void internal_broadcastmem_wg(void *dest, const void *source, int nelems,
-      int pe_root, int pe_start, int stride, int pe_size, long *p_sync);  // NOLINT(runtime/int)
+  __device__ void internal_broadcastmem_wg(rocshmem_team_t team, void *dest,
+      const void *source, int nelems, int pe_root);
 
   __device__ void internal_put_broadcastmem_wg(void *dst, const void *src, int nelems,
       int pe_root, int PE_start, int logPE_stride, int PE_size,
@@ -301,22 +303,8 @@ class GDAContext : public Context {
   __device__ void internal_get_broadcastmem_wg(void *dst, const void *src, int nelems,
       int pe_root, ActiveWFInfo &wf_info);  // NOLINT(runtime/int)
 
-  template <typename T>
-  __device__ void internal_broadcast_wave(T *dest, const T *source, int nelems,
-      int pe_root, int pe_start, int stride, int pe_size, long *p_sync);  // NOLINT(runtime/int)
-
-  template <typename T>
-  __device__ void internal_put_broadcast_wave(T *dst, const T *src, int nelems,
-      int pe_root, int PE_start, int logPE_stride, int PE_size,
-      ActiveWFInfo &wf_info);  // NOLINT(runtime/int)
-
-  template <typename T>
-  __device__ void internal_get_broadcast_wave(T *dst, const T *src, int nelems,
-      int pe_root, ActiveWFInfo &wf_info);  // NOLINT(runtime/int)
-
-  __device__ void internal_broadcastmem_wave(void *dst, const void *src,
-    int nelems, int pe_root, int pe_start, int stride, int pe_size,
-    long *p_sync);
+  __device__ void internal_broadcastmem_wave(rocshmem_team_t team, void *dst,
+      const void *src, int nelems, int pe_root);
 
   __device__ void internal_get_broadcastmem_wave(void *dst, const void *src,
     int nelems, int pe_root, ActiveWFInfo &wf_info);
@@ -324,6 +312,12 @@ class GDAContext : public Context {
   __device__ void internal_put_broadcastmem_wave(void *dst, const void *src,
     int nelems, int pe_root, int pe_start, int stride, int pe_size,
     ActiveWFInfo &wf_info);
+
+  __device__ void broadcastmem_linear_thread_puts_wave(rocshmem_team_t team,
+      void *dst, const void *src, int nelems, int PE_root);
+
+  __device__ void broadcastmem_linear_thread_puts_wg(rocshmem_team_t team,
+      void *dst, const void *src, int nelems, int PE_root);
 
   template <typename T>
   __device__ void fcollect_linear_wg(rocshmem_team_t team, T *dest,
@@ -334,6 +328,12 @@ class GDAContext : public Context {
 
   __device__ void fcollectmem_linear_wave(rocshmem_team_t team, void *dest,
       const void *source, int nelems);
+
+  __device__ void fcollectmem_linear_thread_puts_wave(rocshmem_team_t team,
+      void *dest, const void *source, int nelems);
+
+  __device__ void fcollectmem_linear_thread_puts_wg(rocshmem_team_t team,
+      void *dest, const void *source, int nelems);
 
   template <typename T>
   __device__ void alltoall_linear_wg(rocshmem_team_t team, T *dest,
@@ -451,20 +451,24 @@ class GDAContext : public Context {
                                           int worker_count);
   __device__ void tile_quiet_gda_workers(int pe, int worker_id, int worker_count,
                                          int wave_qp_index);
+  /**
+   * @brief Post one NBI put for a contiguous region.
+   *
+   * The leader posts the whole region as a single WQE. Per-worker slices
+   * share one QP, so splitting a contiguous transfer adds WQE and completion
+   * latency without extra link parallelism. Strided layouts stripe separately.
+   * Does not quiet.
+   */
   __device__ void tile_put_contig_slices_nbi(char *dst, const char *src,
                                              size_t bytes, int pe, int qp_index,
                                              int worker_id, int worker_count);
+  /** @brief Post one NBI get for a contiguous region. See tile_put_contig_slices_nbi. */
   __device__ void tile_get_contig_slices_nbi(char *dst, const char *src,
                                              size_t bytes, int pe, int qp_index,
                                              int worker_id, int worker_count);
 
   /**
    * @brief Post NBI puts for contiguous rows, striped across workers.
-   *
-   * Workers may diverge when num_rows is not a multiple of worker_count; each
-   * round posts as a collective over whichever lanes are still in the loop.
-   * Does not quiet; caller must quiet_single (or tile_finish_put) after a
-   * wave/block barrier.
    * Strides are in bytes between consecutive rows.
    */
   __device__ void tile_put_rows_nbi(char *dst_base, const char *src_base,
@@ -517,6 +521,19 @@ class GDAContext : public Context {
                                           size_t src_s0, size_t src_s1,
                                           size_t extent0, size_t extent1,
                                           size_t element_size, int pe,
+                                          int qp_index, int worker_id,
+                                          int worker_count);
+
+  /**
+   * @brief Post NBI puts for an N-D strided tile, striped across workers.
+   * A packed innermost dimension is posted as one transfer per run;
+   * otherwise one transfer is posted per element.
+   */
+  __device__ void tile_put_strided_nd_nbi(const TileView &view, int pe,
+                                          int qp_index, int worker_id,
+                                          int worker_count);
+  /** @brief Post NBI gets for an N-D strided tile. See tile_put_strided_nd_nbi. */
+  __device__ void tile_get_strided_nd_nbi(const TileView &view, int pe,
                                           int qp_index, int worker_id,
                                           int worker_count);
 

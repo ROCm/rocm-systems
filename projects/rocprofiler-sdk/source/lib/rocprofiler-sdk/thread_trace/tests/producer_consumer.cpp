@@ -87,27 +87,42 @@ copy_data_mock(att_queue_t&, void* dst, const void* src, size_t size)
 }
 
 att_queue_ptr_t
-make_mock_queue(rocprofiler_agent_id_t agent_id)
+make_mock_queue(rocprofiler_agent_id_t agent_id, size_t num_buffers = MOCK_NUM_BUFFERS)
 {
-    auto q       = make_att_queue(agent_id, MOCK_BUFFER_SIZE, MOCK_NUM_BUFFERS);
+    auto q       = make_att_queue(agent_id, MOCK_BUFFER_SIZE, num_buffers);
     q->submit_fn = mock_submit;
     return q;
 }
 
 using query_status_t = std::function<std::optional<hsa::sqtt_buffer_status_t>(void)>;
+using query_clock_t  = std::function<aqlprofile_att_gpu_clock_t(void)>;
 using drain_t        = std::function<hsa_status_t(aqlprofile_att_data_callback_t, void*)>;
 
 class MockPackets : public hsa::SQTTBufferingPackets
 {
 public:
-    MockPackets(aqlprofile_handle_t _handle, query_status_t _query)
-    : hsa::SQTTBufferingPackets(_handle, 0)
-    , query_fn(std::move(_query)){};
+    MockPackets(aqlprofile_handle_t _handle,
+                query_status_t      _query,
+                query_clock_t       _clock,
+                int                 _shader_engine_id = 0)
+    : hsa::SQTTBufferingPackets(_handle, _shader_engine_id)
+    , query_fn(std::move(_query))
+    , clock_fn(std::move(_clock)){};
 
-    std::optional<hsa::sqtt_buffer_status_t> query_buffer_status() override { return query_fn(); };
-    query_status_t                           query_fn;
-    drain_t                                  drain_fn{};
-    hsa_status_t iterate_data(aqlprofile_att_data_callback_t callback, void* data) override
+    std::optional<hsa::sqtt_buffer_status_t> query_buffer_status() override
+    {
+        auto status = query_fn();
+        if(status) status->shader_engine_id = shader_engine_id;
+        return status;
+    };
+    aqlprofile_att_gpu_clock_t get_gpu_clock() const override
+    {
+        return clock_fn ? clock_fn() : aqlprofile_att_gpu_clock_t{};
+    }
+    query_status_t query_fn;
+    query_clock_t  clock_fn;
+    drain_t        drain_fn{};
+    hsa_status_t   iterate_data(aqlprofile_att_data_callback_t callback, void* data) override
     {
         return drain_fn ? drain_fn(callback, data)
                         : SQTTBufferingPackets::iterate_data(callback, data);
@@ -133,8 +148,11 @@ consumer_producer_t
 start_threads(rocprofiler_thread_trace_shader_data_callback_t cb_fn,
               const query_status_t&                           query_fn,
               rocprofiler_user_data_t                         userdata,
-              decltype(att_queue_t::submit_fn)                submit_fn = mock_submit,
-              drain_t                                         drain_fn  = {})
+              decltype(att_queue_t::submit_fn)                submit_fn           = mock_submit,
+              drain_t                                         drain_fn            = {},
+              query_clock_t                                   clock               = {},
+              size_t                                          shader_engine_count = 1,
+              size_t                                          num_buffers = MOCK_NUM_BUFFERS)
 {
     // Build a synthetic queue + packet stack that mimics the runtime so we can
     // exercise the producer/consumer pairing without a real GPU.
@@ -159,11 +177,12 @@ start_threads(rocprofiler_thread_trace_shader_data_callback_t cb_fn,
 
     auto running_flag = std::make_shared<std::atomic<int>>(WORKER_FLAG_RUNNING);
 
-    auto params              = thread_trace_parameter_pack{};
-    params.num_buffers       = MOCK_NUM_BUFFERS;
-    params.buffer_size       = MOCK_BUFFER_SIZE;
-    params.shader_cb_fn      = cb_fn;
-    params.callback_userdata = userdata;
+    auto params               = thread_trace_parameter_pack{};
+    params.num_buffers        = num_buffers;
+    params.buffer_size        = MOCK_BUFFER_SIZE;
+    params.shader_cb_fn       = cb_fn;
+    params.callback_userdata  = userdata;
+    params.shader_engine_mask = (uint64_t{1} << shader_engine_count) - 1;
 
     auto factory        = std::make_unique<aql::ThreadTraceAQLPacketFactory>(agent_id, params);
     auto control_packet = factory->construct_control_packet();
@@ -173,15 +192,21 @@ start_threads(rocprofiler_thread_trace_shader_data_callback_t cb_fn,
     // them here or the producer aborts with small_vector::at out_of_range.
     control_packet->populate_before();
     control_packet->populate_after();
-    auto buffer_packet      = std::make_unique<MockPackets>(control_packet->GetHandle(), query_fn);
-    buffer_packet->header   = 1;
-    buffer_packet->drain_fn = std::move(drain_fn);
+    std::vector<std::unique_ptr<hsa::SQTTBufferingPackets>> mock_buffer{};
+    for(size_t se = 0; se < shader_engine_count; ++se)
+    {
+        auto buffer_packet =
+            std::make_unique<MockPackets>(control_packet->GetHandle(), query_fn, clock, se);
+        buffer_packet->header   = 1;
+        buffer_packet->drain_fn = drain_fn;
+        mock_buffer.emplace_back(std::move(buffer_packet));
+    }
 
-    auto mock_queue          = make_mock_queue(agent_id);
+    auto mock_queue          = make_mock_queue(agent_id, num_buffers);
     mock_queue->submit_fn    = submit_fn;
     auto worker_data         = std::make_shared<triple_buffer_shared_data_t>();
     worker_data->queue       = mock_queue.get();
-    worker_data->num_buffers = MOCK_NUM_BUFFERS;
+    worker_data->num_buffers = num_buffers;
 
     // Initialize buffer memory pointers from the queue's CPU staging buffers.
     // Slots default to FREE.
@@ -194,7 +219,7 @@ start_threads(rocprofiler_thread_trace_shader_data_callback_t cb_fn,
     producer_data.control_packet   = std::move(control_packet);
     producer_data.copy_data_fn     = copy_data_mock;
     producer_data.shared           = worker_data;
-    producer_data.buffer_packet    = std::move(buffer_packet);
+    producer_data.buffer_packets   = std::move(mock_buffer);
     producer_data.restart_trace    = [queue = mock_queue.get()](auto& packet) {
         return att_queue_submit_packets(*queue, packet->before_krn_pkt);
     };
@@ -203,8 +228,8 @@ start_threads(rocprofiler_thread_trace_shader_data_callback_t cb_fn,
     ret.mock_queue = std::move(mock_queue);
     ret.producer   = std::thread{producer_loop, std::move(producer_data)};
     // One consumer thread per slot.
-    ret.consumers.reserve(MOCK_NUM_BUFFERS);
-    for(size_t i = 0; i < MOCK_NUM_BUFFERS; i++)
+    ret.consumers.reserve(num_buffers);
+    for(size_t i = 0; i < num_buffers; i++)
     {
         auto consumer_data        = triple_buffer_consumer_data_t{};
         consumer_data.callback_fn = params.shader_cb_fn;
@@ -315,6 +340,167 @@ TEST(thread_trace, final_drain_preserves_data_and_end)
                                ? ROCPROFILER_THREAD_TRACE_SHADER_DATA_FLAGS_GPU_BUFFER_FULL
                                : 0));
         }
+    }
+}
+
+TEST(thread_trace, multi_se_final_drain_preserves_data_and_end)
+{
+    using namespace rocprofiler::thread_trace;
+    test_init();
+    const auto& agents = rocprofiler::hsa::get_queue_controller()->get_supported_agents();
+    if(agents.empty() || agents.begin()->second.get_rocp_agent()->num_shader_banks < 2)
+        GTEST_SKIP() << "Requires at least two shader engines";
+
+    struct state_t
+    {
+        std::mutex                                mut;
+        std::array<std::map<uint64_t, size_t>, 2> chunks{};
+        std::array<int, 2>                        end_flags{};
+        std::atomic<size_t>                       drains{0};
+    };
+    for(auto status : {HSA_STATUS_SUCCESS, HSA_STATUS_ERROR_OUT_OF_RESOURCES})
+    {
+        auto state = state_t{};
+        auto bytes = std::array<std::vector<unsigned char>, 2>{
+            std::vector<unsigned char>(64, 0x5A), std::vector<unsigned char>(128, 0x5B)};
+        auto drain = [&](aqlprofile_att_data_callback_t callback, void* data) {
+            ++state.drains;
+            for(uint32_t se = 0; se < bytes.size(); ++se)
+                callback(se, bytes[se].data(), bytes[se].size(), data);
+            return status;
+        };
+        auto callback = [](rocprofiler_thread_trace_shader_data_t data,
+                           rocprofiler_user_data_t                userdata) {
+            auto& callback_state = *static_cast<state_t*>(userdata.ptr);
+            auto  lock           = std::lock_guard{callback_state.mut};
+            ASSERT_LT(data.shader_engine_id, callback_state.chunks.size());
+            EXPECT_TRUE(callback_state.chunks[data.shader_engine_id]
+                            .emplace(data.chunk_index, data.data_size)
+                            .second);
+            if(data.flags & ROCPROFILER_THREAD_TRACE_SHADER_DATA_FLAGS_END)
+            {
+                callback_state.end_flags[data.shader_engine_id] = data.flags;
+                for(size_t i = 0; i < data.data_size; ++i)
+                    EXPECT_EQ(static_cast<const unsigned char*>(data.data)[i],
+                              0x5A + data.shader_engine_id);
+                EXPECT_EQ(data.start_timestamp.gpu_clock, 100u);
+                EXPECT_EQ(data.end_timestamp.gpu_clock, 200u);
+            }
+        };
+        auto threads = start_threads(
+            callback,
+            [] { return std::nullopt; },
+            {.ptr = &state},
+            mock_submit,
+            drain,
+            [] {
+                return aqlprofile_att_gpu_clock_t{100, 200};
+            },
+            2);
+        threads.flag->store(WORKER_FLAG_STOP);
+        threads.join_all();
+
+        EXPECT_EQ(state.drains.load(), 1u);
+        for(size_t se = 0; se < state.chunks.size(); ++se)
+        {
+            ASSERT_EQ(state.chunks[se].size(), 2u);
+            EXPECT_EQ(state.chunks[se].at(0), 4 * sizeof(uint64_t));
+            EXPECT_EQ(state.chunks[se].at(1), status == HSA_STATUS_SUCCESS ? bytes[se].size() : 0);
+            EXPECT_EQ(state.end_flags[se],
+                      ROCPROFILER_THREAD_TRACE_SHADER_DATA_FLAGS_END |
+                          (status == HSA_STATUS_ERROR_OUT_OF_RESOURCES
+                               ? ROCPROFILER_THREAD_TRACE_SHADER_DATA_FLAGS_GPU_BUFFER_FULL
+                               : 0));
+        }
+    }
+}
+
+TEST(thread_trace, timestamps_follow_buffer_boundaries)
+{
+    using timestamp_t = rocprofiler_thread_trace_timestamp_t;
+    struct state_t
+    {
+        std::atomic<size_t>                                     data_callbacks{0};
+        std::mutex                                              mut;
+        std::map<uint64_t, std::pair<timestamp_t, timestamp_t>> timestamps;
+    } state;
+
+    rocprofiler::thread_trace::test_init();
+
+    auto* ext_table           = rocprofiler::hsa::get_amd_ext_table();
+    auto  original_convert_fn = ext_table->hsa_amd_profiling_convert_tick_to_system_domain_fn;
+    ext_table->hsa_amd_profiling_convert_tick_to_system_domain_fn =
+        [](hsa_agent_t, uint64_t gpu_clock, uint64_t* system_clock) {
+            *system_clock = gpu_clock * 10;
+            return HSA_STATUS_SUCCESS;
+        };
+
+    auto fetch_cb = [](rocprofiler_thread_trace_shader_data_t shader_data,
+                       rocprofiler_user_data_t                userdata) {
+        auto* callback_state = static_cast<state_t*>(userdata.ptr);
+        {
+            auto lock = std::lock_guard{callback_state->mut};
+            callback_state->timestamps.emplace(
+                shader_data.chunk_index,
+                std::make_pair(shader_data.start_timestamp, shader_data.end_timestamp));
+        }
+        callback_state->data_callbacks.fetch_add(1);
+    };
+
+    auto input_buffer =
+        std::vector<size_t>(rocprofiler::thread_trace::MOCK_BUFFER_SIZE / sizeof(size_t));
+    auto status_calls = std::atomic<size_t>{0};
+    auto query_status = [&]() -> std::optional<rocprofiler::hsa::sqtt_buffer_status_t> {
+        auto called = status_calls.load();
+        if(called >= 2 || called > state.data_callbacks.load()) return std::nullopt;
+        status_calls.fetch_add(1);
+        auto status = rocprofiler::hsa::sqtt_buffer_status_t{};
+        status.data = input_buffer.data();
+        status.size = rocprofiler::thread_trace::MOCK_BUFFER_SIZE;
+        return status;
+    };
+
+    auto clock_calls = std::atomic<uint64_t>{0};
+    auto query_clock = [&]() {
+        auto call = clock_calls.fetch_add(1);
+        return aqlprofile_att_gpu_clock_t{100, 100 * (call + 1)};
+    };
+    auto userdata = rocprofiler_user_data_t{.ptr = &state};
+    auto threads  = rocprofiler::thread_trace::start_threads(
+        fetch_cb, query_status, userdata, rocprofiler::thread_trace::mock_submit, {}, query_clock);
+
+    while(state.data_callbacks.load() < 3)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    threads.flag->store(rocprofiler::thread_trace::WORKER_FLAG_STOP);
+    threads.join_all();
+    ext_table->hsa_amd_profiling_convert_tick_to_system_domain_fn = original_convert_fn;
+
+    auto lock = std::lock_guard{state.mut};
+    ASSERT_GE(state.timestamps.size(), 4u);
+    const auto& header = state.timestamps.at(0);
+    const auto& first  = state.timestamps.at(1);
+    const auto& second = state.timestamps.at(2);
+    const auto& final  = state.timestamps.at(3);
+
+    EXPECT_EQ(header.first.gpu_clock, 0u);
+    EXPECT_EQ(header.first.system_clock, 0u);
+    EXPECT_EQ(header.second.gpu_clock, 0u);
+    EXPECT_EQ(header.second.system_clock, 0u);
+
+    EXPECT_EQ(first.first.gpu_clock, 100u);
+    EXPECT_EQ(first.second.gpu_clock, 200u);
+    EXPECT_EQ(second.first.gpu_clock, first.second.gpu_clock);
+    EXPECT_EQ(second.second.gpu_clock, 300u);
+    EXPECT_EQ(final.first.gpu_clock, second.second.gpu_clock);
+    EXPECT_EQ(final.second.gpu_clock, 400u);
+
+    for(const auto& [chunk, timestamps] : state.timestamps)
+    {
+        if(chunk == 0) continue;
+        EXPECT_LT(timestamps.first.gpu_clock, timestamps.second.gpu_clock);
+        EXPECT_LT(timestamps.first.system_clock, timestamps.second.system_clock);
+        EXPECT_EQ(timestamps.first.system_clock, timestamps.first.gpu_clock * 10);
+        EXPECT_EQ(timestamps.second.system_clock, timestamps.second.gpu_clock * 10);
     }
 }
 
@@ -617,6 +803,87 @@ TEST(thread_trace, stop_during_cpu_backpressure)
     EXPECT_EQ(drains, 2);
     EXPECT_EQ(state.headers, drains);
     EXPECT_EQ(state.ends, drains);
+}
+
+// An engine whose previous retired buffer is still uncopied must not be swapped while no CPU slot
+// is free: the producer would wait on consumers while the GPU keeps filling. It must stop instead.
+TEST(thread_trace, uncopied_retired_buffer_stops_without_waiting)
+{
+    using namespace rocprofiler::thread_trace;
+    test_init();
+    // More engines than COPIES_PER_POLL, so a retired buffer outlives its poll.
+    constexpr size_t engines     = 5;
+    constexpr size_t num_buffers = 4;
+    const auto&      agents      = rocprofiler::hsa::get_queue_controller()->get_supported_agents();
+    if(agents.empty() || agents.begin()->second.get_rocp_agent()->num_shader_banks < engines)
+        GTEST_SKIP() << "Requires at least " << engines << " shader engines";
+
+    static std::atomic<size_t> submissions{0};
+    submissions = 0;
+    auto submit = [](const att_queue_t&, hsa_ext_amd_aql_pm4_packet_t*, att_signal_t*) {
+        ++submissions;
+        return true;
+    };
+    struct callback_state
+    {
+        std::mutex              mutex;
+        std::condition_variable cv;
+        bool                    release{false};
+        std::atomic<size_t>     headers{0};
+        std::atomic<bool>       cpu_full{false};
+    } state;
+    auto callback = [](rocprofiler_thread_trace_shader_data_t data,
+                       rocprofiler_user_data_t                userdata) {
+        auto& cb_state = *static_cast<callback_state*>(userdata.ptr);
+        if(data.flags & ROCPROFILER_THREAD_TRACE_SHADER_DATA_FLAGS_CPU_BUFFER_FULL)
+            cb_state.cpu_full.store(true);
+        // Headers pass so every slot starts free; trace data blocks until released.
+        if(data.data_size == 4 * sizeof(uint64_t))
+        {
+            ++cb_state.headers;
+            return;
+        }
+        auto lock = std::unique_lock{cb_state.mutex};
+        cb_state.cv.wait(lock, [&] { return cb_state.release; });
+    };
+    std::vector<char>   input(MOCK_BUFFER_SIZE, 0);
+    std::atomic<size_t> queries{0};
+    auto                query = [&]() -> std::optional<rocprofiler::hsa::sqtt_buffer_status_t> {
+        if(queries++ == 0)
+        {
+            while(state.headers.load() < engines)
+                std::this_thread::yield();
+            // Let consumers mark their header slots free.
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        auto result = rocprofiler::hsa::sqtt_buffer_status_t{};
+        result.data = input.data();
+        result.size = input.size();
+        return result;
+    };
+    auto drain = [&](aqlprofile_att_data_callback_t cb, void* data) {
+        return cb(0, input.data(), 256, data);
+    };
+    auto threads =
+        start_threads(callback, query, {.ptr = &state}, submit, drain, {}, engines, num_buffers);
+
+    // Poll 1: query + 5 swaps; 4 copies fill every slot and SE 4's buffer stays retired.
+    // Poll 2: query + swaps for SEs 0-3; SE 4 is left unqueried and the trace stops.
+    constexpr size_t expected_submissions = (1 + engines) + (1 + engines - 1) + 1;
+    for(int i = 0; i < 5000 && submissions.load() < expected_submissions; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    EXPECT_EQ(submissions.load(), expected_submissions);
+    EXPECT_EQ(queries.load(), 2 * engines - 1);
+
+    threads.flag->store(WORKER_FLAG_STOP);
+    {
+        auto lock     = std::unique_lock{state.mutex};
+        state.release = true;
+    }
+    state.cv.notify_all();
+    threads.join_all();
+
+    EXPECT_TRUE(state.cpu_full.load());
 }
 
 TEST(thread_trace, gpu_full_disables_queue)

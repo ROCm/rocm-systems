@@ -7,7 +7,7 @@
 #ifndef ROCJITSU_ISA_ARCH_AMDGPU_GENERATED_SHARED_ISA_PROPERTIES_H_
 #define ROCJITSU_ISA_ARCH_AMDGPU_GENERATED_SHARED_ISA_PROPERTIES_H_
 
-#include "rocjitsu/base/api.h"
+#include "rocjitsu/isa/isa_family.h"
 
 #include <cstdint>
 #include <optional>
@@ -30,6 +30,7 @@ struct IsaProperties {
   bool supports_wgp_mode = false;
   bool mode_has_gpr_idx_en = false;
   bool descriptor_sgpr_count_encoded = true;
+  bool coincident_ds_ignores_data1 = false;
   bool uses_ttmp_workgroup_ids = false;
   bool uses_cluster_ttmp_workgroup_ids = false;
   FloatDotAccumulation float_dot_accumulation = FloatDotAccumulation::HostF32;
@@ -38,6 +39,8 @@ struct IsaProperties {
   uint32_t compute_tmpring_wavesize_bits = 0;
   uint32_t wave_size = 0;
   uint32_t wave_size_max = 0;
+  uint8_t vmcnt_capacity = 0;   ///< Zero when VMCNT is absent.
+  uint8_t lgkmcnt_capacity = 0; ///< Zero when LGKMCNT is absent.
   uint32_t max_addressable_vgprs_per_wf = 0;
   uint32_t descriptor_vgpr_count_granule_wave32 = 0;
   uint32_t descriptor_vgpr_count_granule_wave64 = 0;
@@ -45,13 +48,14 @@ struct IsaProperties {
 
 inline constexpr uint32_t MAX_SUPPORTED_ADDRESSABLE_VGPRS_PER_WF = 1024;
 
-[[nodiscard]] constexpr IsaProperties isa_properties(rj_code_arch_t arch) {
+[[nodiscard]] constexpr IsaProperties isa_properties(rocjitsu::IsaFamily arch) {
   switch (arch) {
-  case ROCJITSU_CODE_ARCH_CDNA1:
+  case rocjitsu::IsaFamily::Cdna1:
     return {
         .supports_wgp_mode = false,
         .mode_has_gpr_idx_en = true,
         .descriptor_sgpr_count_encoded = true,
+        .coincident_ds_ignores_data1 = true,
         .uses_ttmp_workgroup_ids = false,
         .uses_cluster_ttmp_workgroup_ids = false,
         .float_dot_accumulation = FloatDotAccumulation::HostF32,
@@ -60,15 +64,18 @@ inline constexpr uint32_t MAX_SUPPORTED_ADDRESSABLE_VGPRS_PER_WF = 1024;
         .compute_tmpring_wavesize_bits = 13,
         .wave_size = 64,
         .wave_size_max = 64,
+        .vmcnt_capacity = 63,
+        .lgkmcnt_capacity = 15,
         .max_addressable_vgprs_per_wf = 256,
         .descriptor_vgpr_count_granule_wave32 = 0,
         .descriptor_vgpr_count_granule_wave64 = 4,
     };
-  case ROCJITSU_CODE_ARCH_CDNA2:
+  case rocjitsu::IsaFamily::Cdna2:
     return {
         .supports_wgp_mode = false,
         .mode_has_gpr_idx_en = true,
         .descriptor_sgpr_count_encoded = true,
+        .coincident_ds_ignores_data1 = true,
         .uses_ttmp_workgroup_ids = false,
         .uses_cluster_ttmp_workgroup_ids = false,
         .float_dot_accumulation = FloatDotAccumulation::HostF32,
@@ -77,15 +84,18 @@ inline constexpr uint32_t MAX_SUPPORTED_ADDRESSABLE_VGPRS_PER_WF = 1024;
         .compute_tmpring_wavesize_bits = 13,
         .wave_size = 64,
         .wave_size_max = 64,
+        .vmcnt_capacity = 63,
+        .lgkmcnt_capacity = 15,
         .max_addressable_vgprs_per_wf = 256,
         .descriptor_vgpr_count_granule_wave32 = 0,
         .descriptor_vgpr_count_granule_wave64 = 8,
     };
-  case ROCJITSU_CODE_ARCH_CDNA3:
+  case rocjitsu::IsaFamily::Cdna3:
     return {
         .supports_wgp_mode = false,
         .mode_has_gpr_idx_en = true,
         .descriptor_sgpr_count_encoded = true,
+        .coincident_ds_ignores_data1 = true,
         .uses_ttmp_workgroup_ids = false,
         .uses_cluster_ttmp_workgroup_ids = false,
         .float_dot_accumulation = FloatDotAccumulation::HostF32,
@@ -94,15 +104,18 @@ inline constexpr uint32_t MAX_SUPPORTED_ADDRESSABLE_VGPRS_PER_WF = 1024;
         .compute_tmpring_wavesize_bits = 13,
         .wave_size = 64,
         .wave_size_max = 64,
+        .vmcnt_capacity = 63,
+        .lgkmcnt_capacity = 15,
         .max_addressable_vgprs_per_wf = 256,
         .descriptor_vgpr_count_granule_wave32 = 0,
         .descriptor_vgpr_count_granule_wave64 = 8,
     };
-  case ROCJITSU_CODE_ARCH_CDNA4:
+  case rocjitsu::IsaFamily::Cdna4:
     return {
         .supports_wgp_mode = false,
         .mode_has_gpr_idx_en = true,
         .descriptor_sgpr_count_encoded = true,
+        .coincident_ds_ignores_data1 = true,
         .uses_ttmp_workgroup_ids = false,
         .uses_cluster_ttmp_workgroup_ids = false,
         .float_dot_accumulation = FloatDotAccumulation::HostF32,
@@ -111,15 +124,18 @@ inline constexpr uint32_t MAX_SUPPORTED_ADDRESSABLE_VGPRS_PER_WF = 1024;
         .compute_tmpring_wavesize_bits = 13,
         .wave_size = 64,
         .wave_size_max = 64,
+        .vmcnt_capacity = 63,
+        .lgkmcnt_capacity = 15,
         .max_addressable_vgprs_per_wf = 256,
         .descriptor_vgpr_count_granule_wave32 = 0,
         .descriptor_vgpr_count_granule_wave64 = 8,
     };
-  case ROCJITSU_CODE_ARCH_RDNA1:
+  case rocjitsu::IsaFamily::Rdna1:
     return {
         .supports_wgp_mode = true,
         .mode_has_gpr_idx_en = false,
         .descriptor_sgpr_count_encoded = false,
+        .coincident_ds_ignores_data1 = true,
         .uses_ttmp_workgroup_ids = false,
         .uses_cluster_ttmp_workgroup_ids = false,
         .float_dot_accumulation = FloatDotAccumulation::HostF32,
@@ -128,15 +144,18 @@ inline constexpr uint32_t MAX_SUPPORTED_ADDRESSABLE_VGPRS_PER_WF = 1024;
         .compute_tmpring_wavesize_bits = 13,
         .wave_size = 32,
         .wave_size_max = 64,
+        .vmcnt_capacity = 63,
+        .lgkmcnt_capacity = 63,
         .max_addressable_vgprs_per_wf = 256,
         .descriptor_vgpr_count_granule_wave32 = 8,
         .descriptor_vgpr_count_granule_wave64 = 4,
     };
-  case ROCJITSU_CODE_ARCH_RDNA2:
+  case rocjitsu::IsaFamily::Rdna2:
     return {
         .supports_wgp_mode = true,
         .mode_has_gpr_idx_en = false,
         .descriptor_sgpr_count_encoded = false,
+        .coincident_ds_ignores_data1 = true,
         .uses_ttmp_workgroup_ids = false,
         .uses_cluster_ttmp_workgroup_ids = false,
         .float_dot_accumulation = FloatDotAccumulation::HostF32,
@@ -145,15 +164,18 @@ inline constexpr uint32_t MAX_SUPPORTED_ADDRESSABLE_VGPRS_PER_WF = 1024;
         .compute_tmpring_wavesize_bits = 13,
         .wave_size = 32,
         .wave_size_max = 64,
+        .vmcnt_capacity = 63,
+        .lgkmcnt_capacity = 63,
         .max_addressable_vgprs_per_wf = 256,
         .descriptor_vgpr_count_granule_wave32 = 8,
         .descriptor_vgpr_count_granule_wave64 = 4,
     };
-  case ROCJITSU_CODE_ARCH_RDNA3:
+  case rocjitsu::IsaFamily::Rdna3:
     return {
         .supports_wgp_mode = true,
         .mode_has_gpr_idx_en = false,
         .descriptor_sgpr_count_encoded = false,
+        .coincident_ds_ignores_data1 = false,
         .uses_ttmp_workgroup_ids = false,
         .uses_cluster_ttmp_workgroup_ids = false,
         .float_dot_accumulation = FloatDotAccumulation::Gfx11,
@@ -162,15 +184,18 @@ inline constexpr uint32_t MAX_SUPPORTED_ADDRESSABLE_VGPRS_PER_WF = 1024;
         .compute_tmpring_wavesize_bits = 15,
         .wave_size = 32,
         .wave_size_max = 64,
+        .vmcnt_capacity = 63,
+        .lgkmcnt_capacity = 63,
         .max_addressable_vgprs_per_wf = 256,
         .descriptor_vgpr_count_granule_wave32 = 8,
         .descriptor_vgpr_count_granule_wave64 = 4,
     };
-  case ROCJITSU_CODE_ARCH_RDNA3_5:
+  case rocjitsu::IsaFamily::Rdna3_5:
     return {
         .supports_wgp_mode = true,
         .mode_has_gpr_idx_en = false,
         .descriptor_sgpr_count_encoded = false,
+        .coincident_ds_ignores_data1 = false,
         .uses_ttmp_workgroup_ids = false,
         .uses_cluster_ttmp_workgroup_ids = false,
         .float_dot_accumulation = FloatDotAccumulation::Gfx11,
@@ -179,15 +204,18 @@ inline constexpr uint32_t MAX_SUPPORTED_ADDRESSABLE_VGPRS_PER_WF = 1024;
         .compute_tmpring_wavesize_bits = 15,
         .wave_size = 32,
         .wave_size_max = 64,
+        .vmcnt_capacity = 63,
+        .lgkmcnt_capacity = 63,
         .max_addressable_vgprs_per_wf = 256,
         .descriptor_vgpr_count_granule_wave32 = 8,
         .descriptor_vgpr_count_granule_wave64 = 4,
     };
-  case ROCJITSU_CODE_ARCH_RDNA4:
+  case rocjitsu::IsaFamily::Rdna4:
     return {
         .supports_wgp_mode = true,
         .mode_has_gpr_idx_en = false,
         .descriptor_sgpr_count_encoded = false,
+        .coincident_ds_ignores_data1 = false,
         .uses_ttmp_workgroup_ids = true,
         .uses_cluster_ttmp_workgroup_ids = false,
         .float_dot_accumulation = FloatDotAccumulation::Gfx12,
@@ -196,15 +224,18 @@ inline constexpr uint32_t MAX_SUPPORTED_ADDRESSABLE_VGPRS_PER_WF = 1024;
         .compute_tmpring_wavesize_bits = 18,
         .wave_size = 32,
         .wave_size_max = 64,
+        .vmcnt_capacity = 0,
+        .lgkmcnt_capacity = 0,
         .max_addressable_vgprs_per_wf = 256,
         .descriptor_vgpr_count_granule_wave32 = 8,
         .descriptor_vgpr_count_granule_wave64 = 4,
     };
-  case ROCJITSU_CODE_ARCH_CDNA5:
+  case rocjitsu::IsaFamily::Cdna5:
     return {
         .supports_wgp_mode = false,
         .mode_has_gpr_idx_en = false,
         .descriptor_sgpr_count_encoded = false,
+        .coincident_ds_ignores_data1 = false,
         .uses_ttmp_workgroup_ids = true,
         .uses_cluster_ttmp_workgroup_ids = true,
         .float_dot_accumulation = FloatDotAccumulation::HostF32,
@@ -213,6 +244,8 @@ inline constexpr uint32_t MAX_SUPPORTED_ADDRESSABLE_VGPRS_PER_WF = 1024;
         .compute_tmpring_wavesize_bits = 18,
         .wave_size = 32,
         .wave_size_max = 32,
+        .vmcnt_capacity = 0,
+        .lgkmcnt_capacity = 0,
         .max_addressable_vgprs_per_wf = 1024,
         .descriptor_vgpr_count_granule_wave32 = 16,
         .descriptor_vgpr_count_granule_wave64 = 0,
@@ -223,12 +256,14 @@ inline constexpr uint32_t MAX_SUPPORTED_ADDRESSABLE_VGPRS_PER_WF = 1024;
 }
 
 [[nodiscard]] constexpr std::optional<uint32_t>
-descriptor_vgpr_count_granule_for_wavefront(rj_code_arch_t arch, uint32_t wavefront_size) {
+descriptor_vgpr_count_granule_for_wavefront(rocjitsu::IsaFamily arch, uint32_t wavefront_size) {
   const auto properties = isa_properties(arch);
-  if (wavefront_size == 32 && properties.descriptor_vgpr_count_granule_wave32 != 0)
+  if (wavefront_size == 32 && properties.descriptor_vgpr_count_granule_wave32 != 0) {
     return properties.descriptor_vgpr_count_granule_wave32;
-  if (wavefront_size == 64 && properties.descriptor_vgpr_count_granule_wave64 != 0)
+  }
+  if (wavefront_size == 64 && properties.descriptor_vgpr_count_granule_wave64 != 0) {
     return properties.descriptor_vgpr_count_granule_wave64;
+  }
   return std::nullopt;
 }
 

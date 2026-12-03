@@ -30,6 +30,7 @@ extern "C" {
 #include <vector>
 
 #include "amd_smi/impl/amd_smi_common.h"
+#include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "amd_smi/impl/amd_smi_utils.h"
 #include "amd_smi/impl/fdinfo.h"
 #include "rocm_smi/rocm_smi_kfd.h"
@@ -174,7 +175,10 @@ struct ComputeProcessCache {
 };
 
 std::unordered_map<uint32_t, amdsmi_proc_info_t> process_info_cache_map;
-std::unordered_map<uint32_t, ComputeProcessCache*> compute_process_cache_map;
+// Never destroyed: a thread can still be inside get_compute_process_list_impl()
+// while the library's static destructors run at exit.
+auto& compute_process_cache_map =
+    *new std::unordered_map<uint32_t, std::unique_ptr<ComputeProcessCache>>();
 std::mutex compute_process_list_mutex;
 static const std::chrono::milliseconds kComputeProcessCacheDuration =
     std::chrono::milliseconds(read_env_ms("AMDSMI_PROCESS_INFO_CACHE_MS", 1));
@@ -187,9 +191,9 @@ int32_t AMDSmiGPUDevice::get_compute_process_list_impl(
   {
     std::lock_guard<std::mutex> lock(compute_process_list_mutex);
     if (compute_process_cache_map.find(gpu_id_) == compute_process_cache_map.end()) {
-      compute_process_cache_map[gpu_id_] = new ComputeProcessCache();
+      compute_process_cache_map[gpu_id_] = std::make_unique<ComputeProcessCache>();
     }
-    cache_ptr = compute_process_cache_map[gpu_id_];
+    cache_ptr = compute_process_cache_map[gpu_id_].get();
   }
 
   /**
@@ -521,7 +525,8 @@ std::vector<uint64_t> AMDSmiGPUDevice::get_bitmask_from_local_cpulist(uint32_t d
     return bitmask;
   }
 
-  std::string path = "/sys/class/drm/card" + std::to_string(drm_card) + "/device/local_cpulist";
+  std::string path = amd::smi::test_hooks::SysfsDrmRoot() + "/card" + std::to_string(drm_card) +
+                     "/device/local_cpulist";
   std::ifstream file(path);
 
   if (file.is_open()) {
@@ -1014,8 +1019,8 @@ bool AMDSmiGPUDevice::device_has_ualink() const {
   }
 
   // Use the same ualink path logic as get_fabric_info_from_ualoe()
-  const auto ualink_directory =
-      (std::string(kUALOE_BASE_PATH) + get_gpu_path() + std::string(kUALOE_UALINK_DIRECTORY));
+  const auto ualink_directory = (amd::smi::test_hooks::SysfsDrmRoot() + "/" + get_gpu_path() +
+                                 std::string(kUALOE_UALINK_DIRECTORY));
   const auto ualink_directory_path = std::filesystem::path(ualink_directory);
 
   return std::filesystem::is_directory(ualink_directory_path);
@@ -1103,8 +1108,8 @@ auto AMDSmiGPUDevice::get_fabric_info_from_ualoe(amdsmi_fabric_info_t& fabric_in
    * is the AMDSMI processor index and is not guaranteed to equal the DRM card index when devices
    * are gapped or filtered.
    */
-  const auto ualink_directory =
-      (std::string(kUALOE_BASE_PATH) + get_gpu_path() + std::string(kUALOE_UALINK_DIRECTORY));
+  const auto ualink_directory = (amd::smi::test_hooks::SysfsDrmRoot() + "/" + get_gpu_path() +
+                                 std::string(kUALOE_UALINK_DIRECTORY));
   const auto ualink_directory_path = std::filesystem::path(ualink_directory);
 
   outstream << __PRETTY_FUNCTION__ << " | gpu_path: " << get_gpu_path()

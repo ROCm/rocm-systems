@@ -65,10 +65,9 @@ class BlitSdmaBase : public core::Blit {
   virtual bool isSDMA() const override { return true; }
   virtual hsa_status_t Initialize(const core::Agent& agent, bool use_xgmi,
                                   size_t linear_copy_size_override, int rec_engine) = 0;
-  virtual hsa_status_t SubmitCopyRectCommand(const hsa_pitched_ptr_t* dst,
-                                             const hsa_dim3_t* dst_offset,
-                                             const hsa_pitched_ptr_t* src,
-                                             const hsa_dim3_t* src_offset, const hsa_dim3_t* range,
+  virtual hsa_status_t SubmitCopyRectCommand(const hsa_amd_memory_copy_rect_ptr_t* srcs,
+                                             const hsa_amd_memory_copy_rect_ptr_t* dsts,
+                                             const hsa_dim3_t* ranges, uint16_t num_rects,
                                              std::vector<core::Signal*>& dep_signals,
                                              core::Signal& out_signal) = 0;
 
@@ -101,6 +100,14 @@ class BlitSdmaBase : public core::Blit {
   virtual bool PlatformAtomicSupport() const = 0;
   virtual bool IsGfx125Plus() const = 0;
 
+  /// @brief Largest destination count the multicast packet can describe.  Its
+  /// num_of_destination field is 10 bits holding (count - 1), so 1024 is the
+  /// most that encodes without truncating the field and corrupting the packet.
+  /// This is a property of the packet, not of the agent: a broadcast with more
+  /// destinations is routed to fan-out instead, so it does not lower what
+  /// HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS reports.
+  static constexpr size_t kMaxMulticastDsts = 1u << 10;  // 1024
+
   /// @brief Maximum byte count a single linear copy packet can describe
   /// (the 30-bit count field, ~1 GiB).  Larger copies are split into multiple
   /// chunked packets; both the plain (BuildCopyCommand) and fused WaitSignal
@@ -112,9 +119,13 @@ class BlitSdmaBase : public core::Blit {
   /// @brief Single-doorbell WaitSignal copy for gfx125+ single copies.
   /// Emits GCR invalidate + dep polls + N WaitSignal copy packets +
   /// GCR writeback + mailbox/trap — all in one ring reservation.
-  /// Only the first packet waits and only the final packet signals.
-  /// When profiling is enabled, start/end SDMA timestamp commands are emitted
-  /// around the copy packets (after dep polls and after copies respectively).
+  /// On the unprofiled path every copy packet waits on the first dependency
+  /// and signals, so out_signal is pre-incremented by num_copy_command - 1.
+  /// When profiling is enabled, every dependency is polled before the start
+  /// SDMA timestamp, the end timestamp follows the copy packets, the packets
+  /// carry no inline WAIT or SIGNAL, and out_signal completes after the end
+  /// timestamp via an atomic decrement, or a 64-bit fence write when platform
+  /// atomics are unavailable.
   virtual hsa_status_t SubmitLinearCopyBodyWaitSignal(
       void* dst, const void* src, size_t size,
       const std::vector<core::Signal*>& dep_signals,
@@ -135,21 +146,41 @@ class BlitSdmaBase : public core::Blit {
       bool fused_bodies) = 0;
 
   /// @brief Unified epilogue: drain bodies, GCR writeback, end timestamp (if
-  /// profiling), final out_signal write to 0, mailbox + trap interrupt.
-  /// When platform atomics are available (body_signals empty): polls out_signal
-  /// for 1 (bodies decremented it from N+1 to 1).
-  /// When platform atomics are absent (body_signals non-empty): polls each
-  /// body_signal for 0 (bodies fenced them), then fences out_signal to 0.
+  /// profiling), final out_signal update, mailbox + trap interrupt.
+  /// Polls each body_signal for 0, then completes out_signal: an atomic
+  /// decrement with platform atomics, otherwise a fence to 0.
+  /// With platform atomics body_signals holds one group counter that every
+  /// engine group's body decrements; without them, one signal per group that
+  /// the body fences to 0. out_signal is never polled because other ops of
+  /// the same batch may share it.
+  /// Without platform atomics the final fence writes an absolute value, which
+  /// is only correct while this op is the last user of out_signal (as in the
+  /// other SDMA completion paths without platform atomics).
+  /// @return HSA_STATUS_ERROR_INVALID_ARGUMENT if body_signals is empty.
   virtual hsa_status_t SubmitEpilogue(
       core::Signal& out_signal,
-      const std::vector<core::Signal*>& body_signals = {}) = 0;
+      const std::vector<core::Signal*>& body_signals) = 0;
+
+  /// @brief Whether SubmitFusedCoordinator must emit an epilogue for
+  /// @p out_signal: a GCR writeback, a profiling end timestamp, or a
+  /// completion interrupt. The caller must then pass a group signal.
+  virtual bool FusedEpilogueRequired(const core::Signal& out_signal) const = 0;
 
   /// @brief Single-doorbell fused submission for the coordinator engine: packs
   /// prologue (if needed) + body entries + epilogue into one ring reservation.
   /// Saves 1-2 doorbells vs separate Submit{Prologue,Bodies,Epilogue} calls when
   /// the coordinator engine also carries body entries.
+  /// @return HSA_STATUS_ERROR_INVALID_ARGUMENT without 64-bit platform atomics.
+  ///   The body packets signal with a 64-bit atomic sub, and the ops of a batch
+  ///   share out_signal, so a fence cannot complete it: it would overwrite the
+  ///   other ops' decrements.
   /// @param prologue_signal  If non-null, prologue logic fires this signal after
   ///   dep handling; other engines' bodies can poll on it.
+  /// @param group_signal  Non-null exactly when FusedEpilogueRequired() is true.
+  ///   Preset to the number of engine groups; the final body packet of every
+  ///   group decrements it, and the epilogue polls it for 0 before decrementing
+  ///   out_signal once. When null there is no epilogue and the coordinator's
+  ///   final body packet decrements out_signal directly.
   /// @param body_deps  Dependencies for the body WaitSignal packets on this ring.
   ///   When prologue is on the same ring, these are satisfied in-order (the wait
   ///   resolves immediately), but are still encoded for packet correctness.
@@ -157,6 +188,7 @@ class BlitSdmaBase : public core::Blit {
       const std::vector<core::Signal*>& dep_signals,
       core::Signal& out_signal,
       core::Signal* prologue_signal,
+      core::Signal* group_signal,
       hsa_amd_memory_copy_op_type_t op,
       const std::vector<void*>& dsts,
       const std::vector<const void*>& srcs,
@@ -182,6 +214,7 @@ class BlitSdmaBase : public core::Blit {
   /// @param body_signal  When non-null (!platform_atomic_support_ classic path),
   ///   the body fences this signal to 0 on completion instead of atomic-
   ///   decrementing out_signal.  Caller allocates one per engine group.
+  /// @param dst_size_list  Optional per-entry dst-side swap sizes (null = symmetric).
   virtual hsa_status_t SubmitBodies(
       hsa_amd_memory_copy_op_type_t op,
       void* const* dst_list,
@@ -191,9 +224,11 @@ class BlitSdmaBase : public core::Blit {
       bool indirect_src, bool indirect_dst,
       const std::vector<core::Signal*>& dep_signals,
       core::Signal& out_signal,
-      core::Signal* body_signal = nullptr) = 0;
+      core::Signal* body_signal = nullptr,
+      const size_t* dst_size_list = nullptr) = 0;
 
   virtual bool SwapSupported() const = 0;
+  virtual bool NativeAsymmetricSwapSupported() const = 0;
   virtual bool IndirectCopySupported() const = 0;
   virtual bool UsesGCR() const = 0;
 };
@@ -246,10 +281,9 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
       std::vector<core::Signal*>& dep_signals,
       core::Signal& out_signal, std::vector<core::Signal*>& gang_signals) override;
 
-  virtual hsa_status_t SubmitCopyRectCommand(const hsa_pitched_ptr_t* dst,
-                                             const hsa_dim3_t* dst_offset,
-                                             const hsa_pitched_ptr_t* src,
-                                             const hsa_dim3_t* src_offset, const hsa_dim3_t* range,
+  virtual hsa_status_t SubmitCopyRectCommand(const hsa_amd_memory_copy_rect_ptr_t* srcs,
+                                             const hsa_amd_memory_copy_rect_ptr_t* dsts,
+                                             const hsa_dim3_t* ranges, uint16_t num_rects,
                                              std::vector<core::Signal*>& dep_signals,
                                              core::Signal& out_signal) override;
 
@@ -309,12 +343,15 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
 
   hsa_status_t SubmitEpilogue(
       core::Signal& out_signal,
-      const std::vector<core::Signal*>& body_signals = {}) override;
+      const std::vector<core::Signal*>& body_signals) override;
+
+  bool FusedEpilogueRequired(const core::Signal& out_signal) const override;
 
   hsa_status_t SubmitFusedCoordinator(
       const std::vector<core::Signal*>& dep_signals,
       core::Signal& out_signal,
       core::Signal* prologue_signal,
+      core::Signal* group_signal,
       hsa_amd_memory_copy_op_type_t op,
       const std::vector<void*>& dsts,
       const std::vector<const void*>& srcs,
@@ -332,9 +369,11 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
       bool indirect_src, bool indirect_dst,
       const std::vector<core::Signal*>& dep_signals,
       core::Signal& out_signal,
-      core::Signal* body_signal = nullptr) override;
+      core::Signal* body_signal = nullptr,
+      const size_t* dst_size_list = nullptr) override;
 
   bool SwapSupported() const override { return swap_supported_; }
+  bool NativeAsymmetricSwapSupported() const override { return false; }
   bool IndirectCopySupported() const override { return indirect_copy_supported_; }
   bool UsesGCR() const override { return useGCR; }
 
@@ -496,9 +535,6 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
   uint64_t cached_reserve_index_;
   uint64_t cached_commit_index_;
 
-  static const uint32_t linear_copy_command_size_;
-
-  static const uint32_t broadcast_copy_command_size_;
 
   static const uint32_t swap_copy_command_size_;
 
@@ -521,6 +557,8 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
   static const uint32_t poll_64b_command_size_;
 
   uint32_t gcr_command_size();
+  uint32_t linear_copy_command_size();
+  uint32_t broadcast_copy_command_size();
 
   // Max copy size of a single linear copy command packet.
   size_t max_single_linear_copy_size_;
@@ -555,6 +593,12 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
   bool is_dxg_;
   bool enable_sdma_hdp_flush_;
   bool sw_poll_workaround_;
+
+  /// Bytes libhsakmt appends to the ring on every doorbell for its progress-fence
+  /// epilogue (Windows/DXG native SDMA user queue); every reservation must include them.
+  /// 0 on all other paths. See HsaNodeProperties::NativeSDMAEpilogueBytes.
+  uint32_t sdma_epilogue_bytes_;
+
   volatile uint64_t* queue_wptr_;
   volatile uint64_t* queue_rptr_;
   volatile uint64_t* queue_doorbell_;

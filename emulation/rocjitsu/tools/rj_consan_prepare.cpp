@@ -1,0 +1,163 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+#include "rocjitsu/code/patch/consan/prepare.h"
+
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <utility>
+
+namespace {
+
+bool write(const std::filesystem::path &path, std::span<const uint8_t> bytes) {
+  if (!std::in_range<std::streamsize>(bytes.size())) {
+    return false;
+  }
+  std::ofstream file(path, std::ios::binary | std::ios::trunc);
+  file.write(reinterpret_cast<const char *>(bytes.data()),
+             static_cast<std::streamsize>(bytes.size()));
+  file.close();
+  return !file.fail();
+}
+
+int run(int argc, char **argv) {
+  std::vector<std::string_view> entries;
+  std::filesystem::path destination;
+  if (argc < 5) {
+    std::cerr << "Usage: rj_consan_prepare ORIGINAL TARGET ENTRY NEW-DIRECTORY "
+                 "[--profile lds|execution-trace] [--flat-policy=likely|strict]\n"
+                 "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY "
+                 "[--profile lds|execution-trace] --entry NAME "
+                 "[--entry NAME] [--flat-policy=likely|strict]\n"
+                 "--flat-policy applies only to the LDS profile.\n";
+    return 2;
+  }
+  rocjitsu::consan::ScopeKind scope = rocjitsu::consan::ScopeKind::NativeLdsNoSynchronization;
+  rocjitsu::consan::FlatPolicy policy = rocjitsu::consan::FlatPolicy::Likely;
+  bool profile_seen = false;
+  bool policy_seen = false;
+  const bool explicit_entries = std::string_view(argv[4]).starts_with("--");
+  int index = 5;
+  if (!explicit_entries) {
+    entries.push_back(argv[3]);
+    destination = argv[4];
+  } else {
+    destination = argv[3];
+    index = 4;
+  }
+  while (index < argc) {
+    const std::string_view option(argv[index]);
+    if ((option == "--profile" || (option == "--entry" && explicit_entries)) && index + 1 < argc) {
+      const std::string_view value(argv[index + 1]);
+      if (option == "--profile" && !profile_seen &&
+          (value == "lds" || value == "execution-trace")) {
+        profile_seen = true;
+        scope = value == "execution-trace"
+                    ? rocjitsu::consan::ScopeKind::ExecutionTrace
+                    : rocjitsu::consan::ScopeKind::NativeLdsNoSynchronization;
+      } else if (option == "--entry") {
+        entries.push_back(value);
+      } else {
+        std::cerr << "Expected --entry NAME or one --profile lds|execution-trace\n";
+        return 2;
+      }
+      index += 2;
+    } else if (!policy_seen &&
+               (option == "--flat-policy=likely" || option == "--flat-policy=strict")) {
+      policy_seen = true;
+      policy = option == "--flat-policy=strict" ? rocjitsu::consan::FlatPolicy::Strict
+                                                : rocjitsu::consan::FlatPolicy::Likely;
+      ++index;
+    } else {
+      std::cerr << "Expected --entry NAME, one --profile lds|execution-trace or one "
+                   "--flat-policy=likely|strict\n";
+      return 2;
+    }
+  }
+  if (entries.empty()) {
+    std::cerr << "At least one --entry NAME is required\n";
+    return 2;
+  }
+  if (policy_seen && scope == rocjitsu::consan::ScopeKind::ExecutionTrace) {
+    std::cerr << "--flat-policy applies only to the LDS profile\n";
+    return 2;
+  }
+  const rocjitsu::consan::TargetProfile *target = rocjitsu::consan::target_profile(argv[2]);
+  if (target == nullptr) {
+    std::cerr << "Preparation rejected input: unsupported concrete native LDS target\n";
+    return 2;
+  }
+  std::ifstream file(argv[1], std::ios::binary | std::ios::ate);
+  const std::ifstream::pos_type position = file.tellg();
+  const std::streamoff size = position;
+  const rocjitsu::consan::InputLimits limits;
+  if (!file || size <= 0 || !std::in_range<size_t>(size) || !std::in_range<std::streamsize>(size) ||
+      std::cmp_greater(size, limits.image_bytes)) {
+    std::cerr << "Cannot read bounded original code object\n";
+    return 2;
+  }
+  std::vector<uint8_t> original(static_cast<size_t>(size));
+  file.seekg(0);
+  file.read(reinterpret_cast<char *>(original.data()), static_cast<std::streamsize>(size));
+  if (!file) {
+    std::cerr << "Short original code-object read\n";
+    return 2;
+  }
+  rocjitsu::consan::InputError error;
+  const rocjitsu::FailureOr<rocjitsu::consan::PreparedImageArtifact> artifact =
+      rocjitsu::consan::prepare_image(original, *target, entries, error, policy, scope);
+  if (artifact.failed()) {
+    std::cerr << "Preparation rejected input: " << error.message << '\n';
+    return 2;
+  }
+  const rocjitsu::FailureOr<std::vector<uint8_t>> facts =
+      rocjitsu::consan::encode_image_facts(artifact.value().facts);
+  if (facts.failed()) {
+    std::cerr << "Cannot encode validated static facts\n";
+    return 3;
+  }
+  std::error_code status;
+  if (!std::filesystem::create_directory(destination, status)) {
+    std::cerr << "Artifact directory must be new: "
+              << (status ? status.message() : "already exists") << '\n';
+    return 3;
+  }
+  // Incomplete writes never publish the ready marker. The runtime requires it
+  // and still validates both exact image identities and the facts checksum.
+  if (!write(destination / "prepared.hsaco", artifact.value().image) ||
+      !write(destination / "facts.bin", facts.value()) ||
+      !write(destination / "ready", rocjitsu::consan::kProducerContract)) {
+    std::cerr << "Artifact write/close failed\n";
+    return 3;
+  }
+  constexpr std::string_view kHex = "0123456789abcdef";
+  std::cout << "selection_profile=";
+  for (const uint8_t byte : artifact.value().facts.selection_profile) {
+    std::cout << kHex[byte >> 4] << kHex[byte & 15];
+  }
+  std::cout << '\n';
+  for (const rocjitsu::consan::ImageEntryFacts &entry : artifact.value().facts.entries) {
+    std::cout << "entry=" << entry.binding.name << " key=" << entry.key
+              << " disposition=" << (entry.selected ? "selected" : "native") << '\n';
+    if (!entry.selected) {
+      continue;
+    }
+    const rocjitsu::consan::Manifest &manifest = *entry.selected;
+    std::cout << "prepared_bytes=" << manifest.prepared.bytes << " sites=" << manifest.sites.size()
+              << " boundaries=" << manifest.boundaries.size()
+              << " entry_offset=" << manifest.entry.prepared_entry_offset
+              << " sgprs=" << manifest.entry.prepared_sgprs
+              << " vgprs=" << manifest.entry.prepared_vgprs << '\n';
+    for (const rocjitsu::consan::SiteFacts &site : manifest.sites) {
+      std::cout << "site=" << site.id << " original=" << site.original_offset
+                << " guest=" << site.prepared_guest_offset << " probe=" << site.probe_offset
+                << " probe_bytes=" << site.probe_size << '\n';
+    }
+  }
+  return 0;
+}
+
+} // namespace
+
+int main(int argc, char **argv) { return run(argc, argv); }

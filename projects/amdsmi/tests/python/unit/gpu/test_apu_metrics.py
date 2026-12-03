@@ -4,8 +4,6 @@
 
 """APU metrics helper unit tests (hardware-free)."""
 
-from __future__ import annotations
-
 import unittest
 
 from common.common import amdsmi
@@ -70,7 +68,3 @@ class TestAmdSmiApuMetrics(unittest.TestCase):
         }
         self.assertEqual(na_dict_keys, na_full_keys)
         self.assertEqual(na_dict_keys, live_keys)
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -13,7 +13,9 @@
 /// with EXPECT_EQ (util::set_force_scalar_for_testing flips the gate in-process).
 /// In-process inactive lanes must stay preserved under full and partial EXEC.
 
+#include "compute_unit_test_util.h"
 #include "decode_test_util.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "util/simd_test_hooks.h"
 
 #include "rocjitsu/code/rj_code.h"
@@ -25,14 +27,21 @@
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 
+#include "rocjitsu/vm/plugins/execution_plugin.h"
+#include "rocjitsu/vm/plugins/execution_plugin_group.h"
+#include "util/host_target.h"
 #include "util/simd.h"
 
 #include <array>
 #include <bit>
+#include <cfenv>
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -197,16 +206,24 @@ struct Fixture {
   std::unique_ptr<Decoder> decoder;
   amdgpu::Wavefront *wf = nullptr;
 
-  Fixture() : gpu_mem("vop3_bin_simd_mem"), l2("vop3_bin_simd_l2") {
+  explicit Fixture(rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna4, uint32_t wave_size = 0,
+                   std::shared_ptr<ExecutionPluginGroup> plugins = {})
+      : gpu_mem("vop3_bin_simd_mem"), l2("vop3_bin_simd_l2") {
     amdgpu::ComputeUnitCore::Config cfg{};
-    cfg.arch = ROCJITSU_CODE_ARCH_CDNA4;
+    cfg.arch = arch;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = SGPRS_PER_WF;
     cfg.vgprs_per_wf = VGPRS_PER_WF;
     cfg.lds_size_kb = 64;
-    cu = amdgpu::ComputeUnitCore::create("cu_vop3_bin_simd", cfg, &gpu_mem, &l2);
-    decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA4);
-    wf = cu->dispatch_wf(0, 0, SGPRS_PER_WF, VGPRS_PER_WF);
+    rocjitsu::test::initialize_compute_unit(cu, "cu_vop3_bin_simd", cfg, &gpu_mem, &l2);
+    if (!cu) {
+      return;
+    }
+    decoder = Decoder::create(arch);
+    if (plugins) {
+      cu->set_plugin_group(std::move(plugins));
+    }
+    wf = cu->dispatch_wf(0, 0, SGPRS_PER_WF, VGPRS_PER_WF, wave_size);
   }
 
   void seed_inputs(Kind k, uint64_t exec) {
@@ -232,8 +249,9 @@ struct Fixture {
     EXPECT_TRUE(cu->execute_instruction(inst, *wf).succeeded());
     uint32_t vb = wf->vgpr_alloc().base;
     std::array<uint32_t, WF_SIZE> out{};
-    for (uint32_t lane = 0; lane < WF_SIZE; ++lane)
+    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
       out[lane] = cu->read_vgpr(vb + kDstVgpr, lane);
+    }
     return out;
   }
 };
@@ -246,6 +264,161 @@ struct ForceScalarGuard {
   ~ForceScalarGuard() { util::set_force_scalar_for_testing(orig); }
 };
 
+// Every path assumes the default host controls and may raise sticky flags.
+struct SubtractionHostEnvironment {
+  static std::array<int, 3> snapshot() {
+    int control = 0;
+#if RJ_HOST_ARCH_X86
+    control = static_cast<int>(_mm_getcsr());
+#endif
+    return {std::fegetround(), std::fetestexcept(FE_ALL_EXCEPT), control};
+  }
+};
+
+class SubtractionObserver : public ExecutionPlugin {
+public:
+  SubtractionObserver() : ExecutionPlugin("subtraction_fp_state") {}
+  void onAmdgpuReadVgprLanes(const amdgpu::Wavefront *, uint32_t reg, uint64_t lanes,
+                             uint8_t bytes) override {
+    record(false, reg, lanes, bytes);
+  }
+  void onAmdgpuWriteVgprLanes(const amdgpu::Wavefront *, uint32_t reg, uint64_t lanes,
+                              uint8_t bytes) override {
+    record(true, reg, lanes, bytes);
+  }
+  void record(bool write, uint32_t reg, uint64_t lanes, uint8_t bytes) {
+    const auto state = SubtractionHostEnvironment::snapshot();
+    events.push_back({write, reg, lanes, bytes, static_cast<uint64_t>(state[0]),
+                      static_cast<uint64_t>(state[1]), static_cast<uint64_t>(state[2])});
+  }
+  std::vector<std::array<uint64_t, 7>> events;
+};
+
+// Lanes reported per (write, register, bytes, rounding, flags, control), merging
+// the per-lane events of scalar execution with SIMD's per-view events.
+std::map<std::array<uint64_t, 6>, uint64_t>
+observed_coverage(const std::vector<std::array<uint64_t, 7>> &events) {
+  std::map<std::array<uint64_t, 6>, uint64_t> coverage;
+  for (const auto &event : events) {
+    coverage[{event[0], event[1], event[3], event[4], 0, event[6] & ~uint64_t(0x3f)}] |= event[2];
+  }
+  return coverage;
+}
+
+TEST(Vop3BinarySimdCorrectness, SubtractionModesAndHostStateAcrossTargets) {
+  ForceScalarGuard gate_guard;
+  // Cancellation, signed zeros, rounding boundaries, overflow, and distinct
+  // signaling/quiet NaN payloads. Compare all bits; no exceptional-lane skips.
+  constexpr std::array<std::array<uint32_t, 2>, 16> inputs{{
+      {0x3f800000u, 0x33000000u},
+      {0xbf800000u, 0x33800000u},
+      {0x3f800000u, 0x3f800000u},
+      {0u, 0x80000000u},
+      {0x80000000u, 0u},
+      {0x7f7fffffu, 0xff7fffffu},
+      {0x00800000u, 1u},
+      {0x007fffffu, 0x80000001u},
+      {1u, 0x00800000u},
+      {0x7f800000u, 0x7f800000u},
+      {0xff800000u, 0x7f800000u},
+      {0x7fc01234u, 0xffc05678u},
+      {0x7f801234u, 0xffc05678u},
+      {0x7fc01234u, 0xff805678u},
+      {0x7f801234u, 0xff805678u},
+      {0x3f800000u, 0xff801234u},
+  }};
+  for (auto arch :
+       {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna4}) {
+    const bool rdna = arch != rocjitsu::IsaFamily::Cdna4;
+    for (unsigned form = 0; form < 4; ++form) {
+      const bool e64 = form & 2, reverse = form & 1;
+      // All 16 MODE combinations; rotate masks, aliases and modifiers rather
+      // than forming an additional Cartesian product. Finish with empty EXEC,
+      // register observers, and an attached debugger.
+      for (unsigned variant = 0; variant < 19; ++variant) {
+        const uint32_t mode = variant % 16;
+        SCOPED_TRACE(testing::Message()
+                     << "arch=" << arch << " form=" << form << " variant=" << variant);
+        auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+        auto observer_owner = std::make_unique<SubtractionObserver>();
+        auto *observer = observer_owner.get();
+        group->add(std::move(observer_owner));
+        Fixture fx(arch, rdna ? 32 : 64, variant == 17 ? group : nullptr);
+        ASSERT_NE(fx.wf, nullptr);
+        fx.cu->set_debug_active(variant == 18);
+        const uint32_t width = fx.wf->wf_size(), base = fx.wf->vgpr_alloc().base;
+        const uint64_t full = width == 64 ? ~uint64_t{0} : 0xffffffffu;
+        const uint64_t exec = variant == 16   ? 0
+                              : (variant & 1) ? full & 0xa55af00f87654321ULL
+                                              : full;
+        const uint32_t dst = std::array<uint32_t, 3>{4, 0, 1}[variant % 3];
+        uint32_t words[2]{};
+        const uint32_t op = (rdna ? 4u : 2u) + reverse;
+        if (e64) {
+          vop3_encode(256 + op, dst, 256, 257, variant % 4, (variant / 4) % 4, mode % 4,
+                      variant % 2, words);
+          if (rdna) {
+            words[0] |= 1u << 26;
+            words[1] |= 1u << 25;
+          }
+        } else {
+          words[0] = (op << 25) | (dst << 17) | (1u << 9) | 256u;
+        }
+        std::unique_ptr<Instruction> inst(decode_valid(*fx.decoder, words));
+        ASSERT_NE(inst, nullptr);
+        auto run = [&](bool scalar) {
+          util::set_force_scalar_for_testing(scalar);
+          fx.wf->set_exec(exec);
+          fx.wf->set_mode_raw((mode & 3u) | ((mode >> 2) << 4));
+          std::array<uint32_t, WF_SIZE> out{};
+          for (uint32_t lane = 0; lane < width; ++lane) {
+            fx.cu->write_vgpr(base + 4, lane, DST_SENTINEL);
+            fx.cu->write_vgpr(base, lane, inputs[lane % inputs.size()][0]);
+            fx.cu->write_vgpr(base + 1, lane, inputs[lane % inputs.size()][1]);
+          }
+          observer->events.clear();
+          {
+            const auto before = SubtractionHostEnvironment::snapshot();
+            const bool succeeded = fx.cu->execute_instruction(inst.get(), *fx.wf).succeeded();
+            const auto after = SubtractionHostEnvironment::snapshot();
+            EXPECT_TRUE(succeeded);
+            EXPECT_EQ(after[0], before[0]);
+            EXPECT_EQ(after[1] & before[1], before[1]);
+            EXPECT_EQ(after[2] & ~0x3f, before[2] & ~0x3f);
+          }
+          // Snapshotting storage must not add events to the observed execution.
+          const auto events = observer->events;
+          for (uint32_t lane = 0; lane < width; ++lane) {
+            out[lane] = fx.cu->read_vgpr(base + dst, lane);
+            if (!(exec & (uint64_t{1} << lane))) {
+              EXPECT_EQ(out[lane], dst == 4 ? DST_SENTINEL : inputs[lane % inputs.size()][dst]);
+            }
+          }
+          return std::pair{out, events};
+        };
+        const auto reference = run(true), actual = run(false);
+        EXPECT_EQ(actual.first, reference.first);
+        // Scalar execution reports each lane, SIMD each register view. Both must
+        // cover the same registers and lanes, and every callback must see the
+        // caller's FP environment.
+        EXPECT_EQ(observed_coverage(actual.second), observed_coverage(reference.second));
+        if (!e64 && (exec & 1u)) {
+          // 1 - 2^-25 is exactly halfway below 1. This independent rounding
+          // witness also catches GCC moving the SIMD subtraction across MODE.
+          const uint32_t round = mode & 3u;
+          const uint32_t expected = reverse
+                                        ? ((round == 0 || round == 2) ? 0xbf800000u : 0xbf7fffffu)
+                                        : (round < 2 ? 0x3f800000u : 0x3f7fffffu);
+          EXPECT_EQ(actual.first[0], expected);
+        }
+        if (variant == 17) {
+          EXPECT_FALSE(actual.second.empty());
+        }
+      }
+    }
+  }
+}
+
 void check(const Case &c, uint32_t abs, uint32_t neg, uint32_t omod, uint32_t clamp,
            uint64_t exec) {
   ForceScalarGuard gate_guard;
@@ -255,6 +428,9 @@ void check(const Case &c, uint32_t abs, uint32_t neg, uint32_t omod, uint32_t cl
   auto run_mode = [&](bool force_scalar) -> std::array<uint32_t, WF_SIZE> {
     util::set_force_scalar_for_testing(force_scalar);
     Fixture fx;
+    if (::testing::Test::HasFatalFailure()) {
+      return {};
+    }
     EXPECT_NE(fx.cu, nullptr);
     EXPECT_NE(fx.wf, nullptr);
     uint32_t words[4] = {0u, 0u, 0u, 0u};
@@ -291,31 +467,31 @@ void check(const Case &c, uint32_t abs, uint32_t neg, uint32_t omod, uint32_t cl
 
 // f32 ops: sweep every abs/neg/omod/clamp combination.
 void check_f32_all_mods(const Case &c, uint64_t exec) {
-  for (uint32_t abs = 0; abs < 4; ++abs)   // bits 0,1 = src0,src1
-    for (uint32_t neg = 0; neg < 4; ++neg) // bits 0,1 = src0,src1
-      for (uint32_t omod = 0; omod < 4; ++omod)
-        for (uint32_t clamp = 0; clamp < 2; ++clamp)
+  for (uint32_t abs = 0; abs < 4; ++abs) {   // bits 0,1 = src0,src1
+    for (uint32_t neg = 0; neg < 4; ++neg) { // bits 0,1 = src0,src1
+      for (uint32_t omod = 0; omod < 4; ++omod) {
+        for (uint32_t clamp = 0; clamp < 2; ++clamp) {
           check(c, abs, neg, omod, clamp, exec);
+        }
+      }
+    }
+  }
 }
 
 TEST(Vop3BinarySimdCorrectness, F32_AllModifiers_FullExec) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable — scalar fallback in use";
-    return;
-  }
-  for (const auto &c : kCases)
-    if (c.kind == Kind::F32)
+  for (const auto &c : kCases) {
+    if (c.kind == Kind::F32) {
       check_f32_all_mods(c, /*exec=*/~0ULL);
+    }
+  }
 }
 
 TEST(Vop3BinarySimdCorrectness, F32_AllModifiers_PartialExec) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable — scalar fallback in use";
-    return;
-  }
-  for (const auto &c : kCases)
-    if (c.kind == Kind::F32)
+  for (const auto &c : kCases) {
+    if (c.kind == Kind::F32) {
       check_f32_all_mods(c, /*exec=*/0xA5A5'F0F0'1234'8001ULL);
+    }
+  }
 }
 
 TEST(Vop3BinarySimdCorrectness, F32OmodHonorsOutputDenormAndIeeeMode) {
@@ -352,13 +528,10 @@ TEST(Vop3BinarySimdCorrectness, F32OmodHonorsOutputDenormAndIeeeMode) {
 }
 
 TEST(Vop3BinarySimdCorrectness, Int_FullAndPartialExec) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable — scalar fallback in use";
-    return;
-  }
   for (const auto &c : kCases) {
-    if (c.kind != Kind::INT)
+    if (c.kind != Kind::INT) {
       continue;
+    }
     check(c, 0, 0, 0, 0, /*exec=*/~0ULL);
     check(c, 0, 0, 0, 0, /*exec=*/0xA5A5'F0F0'1234'8001ULL);
   }
@@ -376,6 +549,9 @@ void check_f16(const Case &c, uint32_t abs, uint32_t neg, uint32_t omod, uint32_
   auto run_mode = [&](bool force_scalar) -> std::array<uint32_t, WF_SIZE> {
     util::set_force_scalar_for_testing(force_scalar);
     Fixture fx;
+    if (::testing::Test::HasFatalFailure()) {
+      return {};
+    }
     EXPECT_NE(fx.cu, nullptr);
     EXPECT_NE(fx.wf, nullptr);
     uint32_t words[4] = {0u, 0u, 0u, 0u};
@@ -401,10 +577,12 @@ void check_f16(const Case &c, uint32_t abs, uint32_t neg, uint32_t omod, uint32_
     const uint16_t a_lo = s0 & 0xFFFFu, a_hi = static_cast<uint16_t>(s0 >> 16);
     const uint16_t b_lo = s1 & 0xFFFFu, b_hi = static_cast<uint16_t>(s1 >> 16);
     bool skip = is_f16_nan(a_lo) || is_f16_nan(a_hi) || is_f16_nan(b_lo) || is_f16_nan(b_hi);
-    if (!skip && c.minmax)
+    if (!skip && c.minmax) {
       skip = (is_f16_zero(a_lo) && is_f16_zero(b_lo)) || (is_f16_zero(a_hi) && is_f16_zero(b_hi));
-    if (skip)
+    }
+    if (skip) {
       continue;
+    }
     EXPECT_EQ(scalar_out[lane], simd_out[lane])
         << c.name << " abs=" << abs << " neg=" << neg << " omod=" << omod << " clamp=" << clamp
         << " (exec=0x" << std::hex << exec << "): SIMD path diverged from scalar body, lane "
@@ -413,31 +591,31 @@ void check_f16(const Case &c, uint32_t abs, uint32_t neg, uint32_t omod, uint32_
 }
 
 void check_f16_all_mods(const Case &c, uint64_t exec) {
-  for (uint32_t abs = 0; abs < 4; ++abs)
-    for (uint32_t neg = 0; neg < 4; ++neg)
-      for (uint32_t omod = 0; omod < 4; ++omod)
-        for (uint32_t clamp = 0; clamp < 2; ++clamp)
+  for (uint32_t abs = 0; abs < 4; ++abs) {
+    for (uint32_t neg = 0; neg < 4; ++neg) {
+      for (uint32_t omod = 0; omod < 4; ++omod) {
+        for (uint32_t clamp = 0; clamp < 2; ++clamp) {
           check_f16(c, abs, neg, omod, clamp, exec);
+        }
+      }
+    }
+  }
 }
 
 TEST(Vop3BinarySimdCorrectness, F16_AllModifiers_FullExec) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable — scalar fallback in use";
-    return;
-  }
-  for (const auto &c : kCases)
-    if (c.kind == Kind::F16)
+  for (const auto &c : kCases) {
+    if (c.kind == Kind::F16) {
       check_f16_all_mods(c, /*exec=*/~0ULL);
+    }
+  }
 }
 
 TEST(Vop3BinarySimdCorrectness, F16_AllModifiers_PartialExec) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable — scalar fallback in use";
-    return;
-  }
-  for (const auto &c : kCases)
-    if (c.kind == Kind::F16)
+  for (const auto &c : kCases) {
+    if (c.kind == Kind::F16) {
       check_f16_all_mods(c, /*exec=*/0xA5A5'F0F0'1234'8001ULL);
+    }
+  }
 }
 
 } // namespace

@@ -3,6 +3,8 @@
 
 #include "library/pmc/collectors/gpu/device.hpp"
 #include "mock_gpu_backend.hpp"
+
+#include <array>
 #include <cstdint>
 
 #include <gmock/gmock.h>
@@ -10,6 +12,7 @@
 
 #include <memory>
 #include <stdexcept>
+#include <string>
 
 using namespace rocprofsys::pmc::collectors::gpu;
 using ::testing::_;
@@ -44,7 +47,8 @@ protected:
 
         EXPECT_CALL(*mock_backend, get_gpu_asic_info())
             .Times(AnyNumber())
-            .WillRepeatedly(Return(asic_info{ "Test GPU", "AMD" }));
+            .WillRepeatedly(
+                Return(asic_info{ .product_name = "Test GPU", .vendor_name = "AMD" }));
 
         EXPECT_CALL(*mock_backend, get_hotspot_temperature())
             .Times(AnyNumber())
@@ -285,7 +289,7 @@ TEST_F(DeviceTest, valid_device_construction_full_support)
 
     EXPECT_TRUE(dev.is_supported());
 
-    auto supported = dev.get_supported_metrics();
+    auto const supported = dev.get_supported_metrics();
     EXPECT_NE(supported.value, 0U);
 
     EXPECT_EQ(dev.get_index(), test_index);
@@ -304,7 +308,7 @@ TEST_F(DeviceTest, device_construction_no_support)
 
     EXPECT_FALSE(dev.is_supported());
 
-    auto supported = dev.get_supported_metrics();
+    auto const supported = dev.get_supported_metrics();
     EXPECT_EQ(supported.value, 0U);
 
     auto met = dev.get_metrics(enabled_metrics{ .value = 0xFFFFFFFF }, 1000000000ULL);
@@ -326,7 +330,7 @@ TEST_F(DeviceTest, device_construction_partial_support)
 
     EXPECT_TRUE(dev.is_supported());
 
-    auto supported = dev.get_supported_metrics();
+    auto const supported = dev.get_supported_metrics();
 
     EXPECT_TRUE(supported.bits.current_socket_power);
     EXPECT_TRUE(supported.bits.hotspot_temperature);
@@ -445,7 +449,7 @@ TEST_F(DeviceTest, power_metrics_not_collected_when_unsupported)
 
     device<MockBackend> dev(mock_backend, test_index);
 
-    auto supported = dev.get_supported_metrics();
+    auto const supported = dev.get_supported_metrics();
     EXPECT_FALSE(supported.bits.current_socket_power);
     EXPECT_FALSE(supported.bits.average_socket_power);
 
@@ -537,7 +541,7 @@ TEST_F(DeviceTest, temperature_metrics_not_collected_when_unsupported)
 
     device<MockBackend> dev(mock_backend, test_index);
 
-    auto supported = dev.get_supported_metrics();
+    auto const supported = dev.get_supported_metrics();
     EXPECT_FALSE(supported.bits.hotspot_temperature);
     EXPECT_FALSE(supported.bits.edge_temperature);
 
@@ -646,7 +650,7 @@ TEST_F(DeviceTest, all_activity_metrics_collection)
 
     device<MockBackend> dev(mock_backend, test_index);
 
-    auto supported = dev.get_supported_metrics();
+    auto const supported = dev.get_supported_metrics();
     EXPECT_TRUE(supported.bits.gfx_activity);
     EXPECT_TRUE(supported.bits.umc_activity);
     EXPECT_TRUE(supported.bits.mm_activity);
@@ -816,7 +820,7 @@ TEST_F(DeviceTest, xcp_metrics_not_collected_when_unsupported)
 
     device<MockBackend> dev(mock_backend, test_index);
 
-    auto supported = dev.get_supported_metrics();
+    auto const supported = dev.get_supported_metrics();
     EXPECT_FALSE(supported.bits.vcn_busy);
     EXPECT_FALSE(supported.bits.jpeg_busy);
     EXPECT_FALSE(supported.bits.vcn_activity);
@@ -862,7 +866,7 @@ TEST_F(DeviceTest, mixed_vcn_jpeg_support)
 
     device<MockBackend> dev(mock_backend, test_index);
 
-    auto supported = dev.get_supported_metrics();
+    auto const supported = dev.get_supported_metrics();
     EXPECT_TRUE(supported.bits.vcn_busy);
     EXPECT_FALSE(supported.bits.jpeg_busy);
     EXPECT_FALSE(supported.bits.vcn_activity);
@@ -1191,7 +1195,7 @@ TEST_F(DeviceTest, all_metrics_supported_detection)
 
     const device<MockBackend> dev(mock_backend, test_index);
 
-    auto supported = dev.get_supported_metrics();
+    auto const supported = dev.get_supported_metrics();
     EXPECT_TRUE(supported.bits.current_socket_power);
     EXPECT_TRUE(supported.bits.average_socket_power);
     EXPECT_TRUE(supported.bits.memory_usage);
@@ -1526,7 +1530,7 @@ TEST_F(DeviceTest, get_metrics_info_failure_during_init)
 
     EXPECT_TRUE(dev.is_supported());
 
-    auto supported = dev.get_supported_metrics();
+    auto const supported = dev.get_supported_metrics();
     EXPECT_TRUE(supported.bits.memory_usage);
     EXPECT_FALSE(supported.bits.current_socket_power);
 }
@@ -1671,7 +1675,8 @@ TEST_F(DeviceTest, concurrent_device_objects)
 
     EXPECT_CALL(*mock_backend1, get_gpu_asic_info())
         .Times(AnyNumber())
-        .WillRepeatedly(Return(asic_info{ "GPU1", "AMD" }));
+        .WillRepeatedly(
+            Return(asic_info{ .product_name = "GPU1", .vendor_name = "AMD" }));
 
     SetupTemperatureExpectationsUnsupported(mock_backend1);
 
@@ -1690,7 +1695,8 @@ TEST_F(DeviceTest, concurrent_device_objects)
 
     EXPECT_CALL(*mock_backend2, get_gpu_asic_info())
         .Times(AnyNumber())
-        .WillRepeatedly(Return(asic_info{ "GPU2", "AMD" }));
+        .WillRepeatedly(
+            Return(asic_info{ .product_name = "GPU2", .vendor_name = "AMD" }));
 
     SetupTemperatureExpectationsUnsupported(mock_backend2);
 
@@ -1771,7 +1777,8 @@ TEST_F(DeviceTest, full_lifecycle_with_realistic_data)
 
     EXPECT_CALL(*mock, get_gpu_asic_info())
         .Times(AnyNumber())
-        .WillRepeatedly(Return(asic_info{ "Test GPU", "AMD" }));
+        .WillRepeatedly(
+            Return(asic_info{ .product_name = "Test GPU", .vendor_name = "AMD" }));
 
     EXPECT_CALL(*mock, get_hotspot_temperature())
         .WillOnce(Return(std::int64_t{ 70 }))
@@ -1888,7 +1895,7 @@ TEST_F(DeviceTest, clock_metrics_not_collected_when_unsupported)
 
     device<MockBackend> dev(mock_backend, test_index);
 
-    auto supported = dev.get_supported_metrics();
+    auto const supported = dev.get_supported_metrics();
     EXPECT_FALSE(supported.bits.gfx_clock);
     EXPECT_FALSE(supported.bits.mem_clock);
 
@@ -2015,6 +2022,260 @@ TEST_F(DeviceTest, memory_usage_unsupported_sentinel_value)
     const device<MockBackend> dev(mock_backend, test_index);
 
     EXPECT_FALSE(dev.get_supported_metrics().bits.memory_usage);
+}
+
+namespace
+{
+template <typename T, size_t N>
+void
+expect_array_eq(const std::array<T, N>& got, const std::array<T, N>& expected)
+{
+    for(size_t i = 0; i < N; ++i)
+    {
+        EXPECT_EQ(got[i], expected[i]) << "index " << i;
+    }
+}
+
+// The expect_*_equal helpers compare one group of fields each, with a separate
+// EXPECT_EQ per field so a failure names the field that differs. They are split to
+// keep each function within the clang-tidy size and complexity limits.
+void
+expect_power_memory_temperature_equal(const metrics& got, const metrics& expected)
+{
+    EXPECT_EQ(got.current_socket_power, expected.current_socket_power);
+    EXPECT_EQ(got.average_socket_power, expected.average_socket_power);
+    EXPECT_EQ(got.memory_usage, expected.memory_usage);
+    EXPECT_EQ(got.hotspot_temperature, expected.hotspot_temperature);
+    EXPECT_EQ(got.edge_temperature, expected.edge_temperature);
+}
+
+void
+expect_activity_equal(const metrics& got, const metrics& expected)
+{
+    EXPECT_EQ(got.gfx_activity, expected.gfx_activity);
+    EXPECT_EQ(got.umc_activity, expected.umc_activity);
+    EXPECT_EQ(got.mm_activity, expected.mm_activity);
+    EXPECT_EQ(got.sdma_usage, expected.sdma_usage);
+}
+
+void
+expect_clock_equal(const metrics& got, const metrics& expected)
+{
+    EXPECT_EQ(got.gfx_clock_mhz, expected.gfx_clock_mhz);
+    EXPECT_EQ(got.mem_clock_mhz, expected.mem_clock_mhz);
+}
+
+void
+expect_codec_equal(const metrics& got, const metrics& expected)
+{
+    for(size_t xcp = 0; xcp < got.xcp_stats.size(); ++xcp)
+    {
+        SCOPED_TRACE("xcp " + std::to_string(xcp));
+        expect_array_eq(got.xcp_stats[xcp].vcn_busy, expected.xcp_stats[xcp].vcn_busy);
+        expect_array_eq(got.xcp_stats[xcp].jpeg_busy, expected.xcp_stats[xcp].jpeg_busy);
+    }
+
+    expect_array_eq(got.vcn_activity, expected.vcn_activity);
+    expect_array_eq(got.jpeg_activity, expected.jpeg_activity);
+}
+
+void
+expect_xgmi_equal(const metrics& got, const metrics& expected)
+{
+    EXPECT_EQ(got.xgmi.link.width, expected.xgmi.link.width);
+    EXPECT_EQ(got.xgmi.link.speed, expected.xgmi.link.speed);
+    expect_array_eq(got.xgmi.data_acc.read, expected.xgmi.data_acc.read);
+    expect_array_eq(got.xgmi.data_acc.write, expected.xgmi.data_acc.write);
+}
+
+void
+expect_pcie_equal(const metrics& got, const metrics& expected)
+{
+    EXPECT_EQ(got.pcie.link.width, expected.pcie.link.width);
+    EXPECT_EQ(got.pcie.link.speed, expected.pcie.link.speed);
+    EXPECT_EQ(got.pcie.bandwidth.acc, expected.pcie.bandwidth.acc);
+    EXPECT_EQ(got.pcie.bandwidth.inst, expected.pcie.bandwidth.inst);
+}
+
+// enabled_bit names the requested metric, so a failure also shows which case ran.
+void
+expect_metrics_equal(const metrics& got, const metrics& expected,
+                     const std::string& enabled_bit)
+{
+    SCOPED_TRACE("enabled bit: " + enabled_bit);
+    expect_power_memory_temperature_equal(got, expected);
+    expect_activity_equal(got, expected);
+    expect_clock_equal(got, expected);
+    expect_codec_equal(got, expected);
+    expect_xgmi_equal(got, expected);
+    expect_pcie_equal(got, expected);
+}
+}  // namespace
+
+// get_metrics copies a field only when that bit is enabled. Compare every field
+// so one that was not requested cannot pass unnoticed.
+TEST_F(DeviceTest, enabled_bit_copies_only_power_activity_or_clock)
+{
+    metrics raw      = CreateValidMetrics();
+    raw.memory_usage = raw.xgmi.data_acc.read[0];
+
+    EXPECT_CALL(*mock_backend, get_metrics()).WillRepeatedly([&raw] { return raw; });
+    EXPECT_CALL(*mock_backend, get_memory_usage()).WillRepeatedly([&raw] {
+        return raw.memory_usage;
+    });
+    EXPECT_CALL(*mock_backend, get_hotspot_temperature()).WillRepeatedly([&raw] {
+        return raw.hotspot_temperature;
+    });
+    EXPECT_CALL(*mock_backend, get_edge_temperature()).WillRepeatedly([&raw] {
+        return raw.edge_temperature;
+    });
+    SetupSDMAExpectations(mock_backend);
+
+    device<MockBackend> dev(mock_backend, test_index);
+    expect_metrics_equal(dev.get_metrics({}, 0), metrics{}, "none");
+
+    enabled_metrics mask{};
+    metrics         expected{};
+
+    mask.bits.current_socket_power = 1;
+    expected.current_socket_power  = raw.current_socket_power;
+    expect_metrics_equal(dev.get_metrics(mask, 0), expected, "current_socket_power");
+
+    mask                           = {};
+    expected                       = {};
+    mask.bits.average_socket_power = 1;
+    expected.average_socket_power  = raw.average_socket_power;
+    expect_metrics_equal(dev.get_metrics(mask, 0), expected, "average_socket_power");
+
+    mask                   = {};
+    expected               = {};
+    mask.bits.gfx_activity = 1;
+    expected.gfx_activity  = raw.gfx_activity;
+    expect_metrics_equal(dev.get_metrics(mask, 0), expected, "gfx_activity");
+
+    mask                   = {};
+    expected               = {};
+    mask.bits.umc_activity = 1;
+    expected.umc_activity  = raw.umc_activity;
+    expect_metrics_equal(dev.get_metrics(mask, 0), expected, "umc_activity");
+
+    mask                  = {};
+    expected              = {};
+    mask.bits.mm_activity = 1;
+    expected.mm_activity  = raw.mm_activity;
+    expect_metrics_equal(dev.get_metrics(mask, 0), expected, "mm_activity");
+
+    mask                   = {};
+    expected               = {};
+    mask.bits.gfx_clock    = 1;
+    expected.gfx_clock_mhz = raw.gfx_clock_mhz;
+    expect_metrics_equal(dev.get_metrics(mask, 0), expected, "gfx_clock");
+
+    mask                   = {};
+    expected               = {};
+    mask.bits.mem_clock    = 1;
+    expected.mem_clock_mhz = raw.mem_clock_mhz;
+    expect_metrics_equal(dev.get_metrics(mask, 0), expected, "mem_clock");
+}
+
+TEST_F(DeviceTest, enabled_bit_copies_only_codec_link_memory_or_temperature)
+{
+    metrics raw      = CreateValidMetrics();
+    raw.memory_usage = raw.xgmi.data_acc.read[0];
+
+    EXPECT_CALL(*mock_backend, get_metrics()).WillRepeatedly([&raw] { return raw; });
+    EXPECT_CALL(*mock_backend, get_memory_usage()).WillRepeatedly([&raw] {
+        return raw.memory_usage;
+    });
+    EXPECT_CALL(*mock_backend, get_hotspot_temperature()).WillRepeatedly([&raw] {
+        return raw.hotspot_temperature;
+    });
+    EXPECT_CALL(*mock_backend, get_edge_temperature()).WillRepeatedly([&raw] {
+        return raw.edge_temperature;
+    });
+    SetupSDMAExpectations(mock_backend);
+
+    device<MockBackend> dev(mock_backend, test_index);
+    enabled_metrics     mask{};
+    metrics             expected{};
+
+    mask.bits.vcn_busy = 1;
+    for(size_t xcp = 0; xcp < MAX_NUM_XCP; ++xcp)
+    {
+        expected.xcp_stats[xcp].vcn_busy = raw.xcp_stats[xcp].vcn_busy;
+    }
+    expect_metrics_equal(dev.get_metrics(mask, 0), expected, "vcn_busy");
+
+    mask                = {};
+    expected            = {};
+    mask.bits.jpeg_busy = 1;
+    for(size_t xcp = 0; xcp < MAX_NUM_XCP; ++xcp)
+    {
+        expected.xcp_stats[xcp].jpeg_busy = raw.xcp_stats[xcp].jpeg_busy;
+    }
+    expect_metrics_equal(dev.get_metrics(mask, 0), expected, "jpeg_busy");
+
+    mask           = {};
+    expected       = {};
+    mask.bits.xgmi = 1;
+    expected.xgmi  = raw.xgmi;
+    expect_metrics_equal(dev.get_metrics(mask, 0), expected, "xgmi");
+
+    mask           = {};
+    expected       = {};
+    mask.bits.pcie = 1;
+    expected.pcie  = raw.pcie;
+    expect_metrics_equal(dev.get_metrics(mask, 0), expected, "pcie");
+
+    mask                   = {};
+    expected               = {};
+    mask.bits.memory_usage = 1;
+    expected.memory_usage  = raw.memory_usage;
+    expect_metrics_equal(dev.get_metrics(mask, 0), expected, "memory_usage");
+
+    mask                          = {};
+    expected                      = {};
+    mask.bits.hotspot_temperature = 1;
+    expected.hotspot_temperature  = raw.hotspot_temperature;
+    expect_metrics_equal(dev.get_metrics(mask, 0), expected, "hotspot_temperature");
+
+    mask                       = {};
+    expected                   = {};
+    mask.bits.edge_temperature = 1;
+    expected.edge_temperature  = raw.edge_temperature;
+    expect_metrics_equal(dev.get_metrics(mask, 0), expected, "edge_temperature");
+}
+
+// Device-level activity stays unsupported while the per-XCP busy counters are
+// valid, so this uses a second device built from sentinel busy values.
+TEST_F(DeviceTest, enabled_bit_copies_only_device_codec_activity)
+{
+    metrics    raw         = CreateValidMetrics();
+    const auto vcn_sample  = static_cast<std::uint16_t>(raw.gfx_activity);
+    const auto jpeg_sample = static_cast<std::uint16_t>(raw.mm_activity);
+    raw                    = CreateSentinelMetrics();
+    raw.vcn_activity[0]    = vcn_sample;
+    raw.jpeg_activity[0]   = jpeg_sample;
+
+    EXPECT_CALL(*mock_backend, get_metrics()).WillRepeatedly([&raw] { return raw; });
+    EXPECT_CALL(*mock_backend, get_memory_usage())
+        .Times(AnyNumber())
+        .WillRepeatedly(Throw(std::runtime_error("not supported")));
+    SetupSDMAExpectations(mock_backend);
+
+    device<MockBackend> dev(mock_backend, test_index);
+    enabled_metrics     mask{};
+    metrics             expected{};
+
+    mask.bits.vcn_activity = 1;
+    expected.vcn_activity  = raw.vcn_activity;
+    expect_metrics_equal(dev.get_metrics(mask, 0), expected, "vcn_activity");
+
+    mask                    = {};
+    expected                = {};
+    mask.bits.jpeg_activity = 1;
+    expected.jpeg_activity  = raw.jpeg_activity;
+    expect_metrics_equal(dev.get_metrics(mask, 0), expected, "jpeg_activity");
 }
 
 }  // namespace rocprofsys::pmc::collectors::gpu::testing

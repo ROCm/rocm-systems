@@ -3,20 +3,18 @@
 
 import argparse
 import copy
-import csv
 import re
 import sys
 from abc import abstractmethod
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Optional, TextIO
+from typing import Any, Optional, Set, TextIO
 
 import pandas as pd
 
 import config
 from rocprof_compute_soc.soc_base import OmniSoC_Base
-from utils import csv_compression, file_io, parser, schema
-from utils.inject_roctx.constants import KNOWN_ML_API_BACKENDS
+from utils import file_io, parser, schema
 from utils.logger import (
     console_debug,
     console_error,
@@ -25,12 +23,10 @@ from utils.logger import (
     demarcate,
 )
 from utils.metrics.expression import build_metric_value_string
-from utils.utils_analysis import (
-    impute_counters_iteration_multiplex,
-    validate_workload,
-)
+from utils.utils_analysis import validate_workload
 from utils.utils_common import (
     PC_SAMPLING_BLOCK_IDS,
+    ROOFLINE_PANEL_ID,
     canonical_config_arch,
     get_uuid,
     is_only_pc_sampling,
@@ -87,6 +83,26 @@ class OmniAnalyze_Base:
             block in PC_SAMPLING_BLOCK_IDS for block in config.get("filter_blocks", [])
         )
 
+    def listable_block_ids(
+        self, arch: str, sys_info: pd.Series, workload_dir: str
+    ) -> Set[str]:
+        """Return the ids of the blocks analyze shows for this workload."""
+        arch_configs = self.generate_configs(
+            arch, False, None, sys_info, self.get_profiling_config()
+        )
+        # Metric tables that define no metrics have empty frames even in blocks
+        # the workload didn't profile, so only tables with rows count.
+        block_ids = {
+            str(table_id // 100)
+            for table_id, table in arch_configs[arch].dfs.items()
+            if not table.empty
+        }
+        if not validate_roofline_csv(workload_dir)[0]:
+            block_ids.discard(str(ROOFLINE_PANEL_ID // 100))
+        if not self.pc_sampling_collected():
+            block_ids.discard(PC_SAMPLING_BLOCK_IDS[0])
+        return block_ids
+
     def pc_sampling_only(self) -> bool:
         """True when every collected block is PC sampling."""
         config = getattr(self, "_profiling_config", {})
@@ -124,6 +140,11 @@ class OmniAnalyze_Base:
         )
         parser.nullify_unevaluated_metric_values(workload)
 
+    def membw_analysis_collected(self) -> bool:
+        """True when block 30 data was collected during profiling."""
+        config = getattr(self, "_profiling_config", {})
+        return config.get("membw_analysis", False)
+
     def set_soc(self, omni_socs: dict[str, OmniSoC_Base]) -> None:
         self.__socs = omni_socs
 
@@ -131,46 +152,22 @@ class OmniAnalyze_Base:
         return self.__socs
 
     @demarcate
-    def iteration_multiplex_impute_counters(
-        self, df: pd.DataFrame, policy: str, workload_dir: Path
-    ) -> pd.DataFrame:
-        return impute_counters_iteration_multiplex(df, policy, workload_dir)
-
-    @demarcate
     def generate_configs(
         self,
         arch: str,
-        config_dir: str,
         list_stats: bool,
         filter_metrics: Optional[list[str]],
         sys_info: pd.Series,
         profiling_config: dict[str, Any],
     ) -> dict[str, schema.ArchConfig]:
-        single_panel_config = file_io.is_single_panel_config(
-            config_dir, self.__supported_archs
-        )
-
         ac = schema.ArchConfig()
         if list_stats:
             ac.panel_configs = TOP_STATS_BUILD_IN_CONFIG
         else:
             config_arch = canonical_config_arch(arch) or arch
-            arch_panel_config = [
-                config_dir
-                if single_panel_config
-                else str(Path(config_dir) / config_arch)
-            ]
-            # Use restructured perf metrics in TUI analyze mode
-            if self.get_args().tui and arch in ["gfx942", "gfx950"]:
-                arch_panel_config.append(
-                    str(
-                        config.rocprof_compute_home
-                        / "rocprof_compute_tui"
-                        / "utils"
-                        / arch
-                    )
-                )
-            ac.panel_configs = load_panel_configs(arch_panel_config)
+            ac.panel_configs = load_panel_configs([
+                str(config.analysis_configs_dir / config_arch)
+            ])
 
         parser.build_dfs(
             arch_configs=ac,
@@ -178,21 +175,19 @@ class OmniAnalyze_Base:
             sys_info=sys_info,
             profiling_config=profiling_config,
             arch=arch,
-            membw_analysis=getattr(self.get_args(), "membw_analysis", False),
         )
         self._arch_configs[arch] = ac
         return self._arch_configs
 
     @demarcate
-    def load_options(self, normalization_filter: Optional[str]) -> None:
+    def load_options(self) -> None:
         args = self.get_args()
-        target_filter = normalization_filter or args.normal_unit
 
         for arch_config in self._arch_configs.values():
             build_metric_value_string(
                 arch_config.dfs,
                 arch_config.dfs_type,
-                target_filter,
+                args.normal_unit,
             )
         # Error checking for multiple runs and multiple kernel filters
         if args.gpu_kernel and (len(args.path) != len(args.gpu_kernel)):
@@ -205,9 +200,7 @@ class OmniAnalyze_Base:
                 )
 
     @demarcate
-    def initalize_runs(
-        self, normalization_filter: Optional[str] = None
-    ) -> OrderedDict[str, schema.Workload]:
+    def initalize_runs(self) -> OrderedDict[str, schema.Workload]:
         args = self.get_args()
 
         # load required configs
@@ -218,14 +211,13 @@ class OmniAnalyze_Base:
                 arch = sys_info.iloc[0]["gpu_arch"]
                 self.generate_configs(
                     arch,
-                    args.config_dir,
                     args.list_stats,
                     args.filter_metrics,
                     sys_info.iloc[0],
                     getattr(self, "_profiling_config", {}),
                 )
 
-        self.load_options(normalization_filter)
+        self.load_options()
 
         for path_info in args.path:
             w = schema.Workload()
@@ -265,7 +257,6 @@ class OmniAnalyze_Base:
                         w.sys_info = parser.correct_sys_info(
                             mspec, args.specs_correction
                         )
-                w.avail_ips = w.sys_info["ip_blocks"].item().split("|")
                 w.dfs = copy.deepcopy(self._arch_configs[arch].dfs)
                 w.dfs_type = self._arch_configs[arch].dfs_type
                 self._runs[path_info[0]] = w
@@ -276,9 +267,6 @@ class OmniAnalyze_Base:
     def sanitize(self) -> None:
         """Perform sanitization of inputs"""
         args = self.get_args()
-
-        if args.tui:
-            return
 
         if not args.path:
             console_error("The following arguments are required: -p/--path")
@@ -321,23 +309,13 @@ class OmniAnalyze_Base:
             args.path[0][0]
         )
         profiling_config = self.get_profiling_config()
-
-        # --ml-api-trace enables every backend.
-        ml_api_trace = profiling_config.get("ml_api_trace", False)
-        for backend in KNOWN_ML_API_BACKENDS:
-            needs_trace = getattr(
-                args, f"{backend}_operator", None
-            ) is not None or getattr(args, f"list_{backend}_operators", False)
-            if needs_trace and not (
-                profiling_config.get(f"{backend}_trace", False) or ml_api_trace
-            ):
-                console_error(
-                    "ml api trace",
-                    f'Workload was not profiled with "--{backend}-trace" or '
-                    '"--ml-api-trace". '
-                    f"Cannot use --{backend}-operator or "
-                    f"--list-{backend}-operators.",
-                )
+        if profiling_config.get("iteration_multiplexing") == "kernel":
+            console_error(
+                "analysis",
+                'This workload was profiled with "--iteration-multiplexing kernel", '
+                "which is no longer supported. Profile it again with "
+                '"--iteration-multiplexing".',
+            )
 
         for dir_info in args.path:
             if not any([
@@ -366,99 +344,13 @@ class OmniAnalyze_Base:
                     "Please choose a different name."
                 )
 
-        if profiling_config.get("iteration_multiplexing") is not None:
+        if profiling_config.get("iteration_multiplexing"):
             console_log(
                 "analysis",
                 (
                     "Profiling data was collected using iteration multiplexing.\n\t"
                     "Metrics are calculated based on partially available counter data."
                 ),
-            )
-
-    @demarcate
-    def concat_result_csvs(self, result_files: list[Path], output_file: Path) -> None:
-        """Vertically concatenate rocpd ``results_*.csv.gz`` files into one CSV.
-
-        Every file shares the long-form header rocpd writes, so the header is
-        taken from the first non-empty file and the remaining rows are appended.
-
-        Args:
-            result_files: The results_*.csv.gz files to concatenate
-            output_file: Destination gzip CSV
-        """
-        console_warning(
-            "Reading intermediate results_*.csv.gz files is deprecated and "
-            "will be removed in a future release."
-        )
-
-        rows_written = 0
-        with csv_compression.open_gzip_csv_write(output_file) as outfile:
-            writer = None
-            for file in result_files:
-                # Corruption comes from the source read, not the gzip write.
-                try:
-                    with csv_compression.open_gzip_csv_read(file) as infile:
-                        reader = csv.reader(infile)
-                        header = next(reader, None)
-                        if header is None:
-                            console_warning(f"Skipping empty {file}")
-                            continue
-                        if "Counter_Name" not in header:
-                            output_file.unlink(missing_ok=True)
-                            console_error(
-                                f"{file} is not in the supported rocpd format. "
-                                "Please re-profile this workload with a current "
-                                "release."
-                            )
-                        if writer is None:
-                            writer = csv.writer(outfile)
-                            writer.writerow(header)
-                        for row in reader:
-                            writer.writerow(row)
-                            rows_written += 1
-                except csv_compression.CORRUPT_CSV_ERRORS as e:
-                    # Drop the partial output built from earlier files.
-                    output_file.unlink(missing_ok=True)
-                    console_error(
-                        f"{file} is truncated or corrupt: {e}\n"
-                        "A profile run killed mid-write leaves this behind; "
-                        "re-run 'rocprof-compute profile' to regenerate the "
-                        "workload."
-                    )
-
-        # A header-only output would be reused by later analyze runs.
-        if rows_written == 0:
-            output_file.unlink(missing_ok=True)
-            console_error(
-                f"No counter data in results_*.csv.gz under {output_file.parent}.\n"
-                f"Please re-run 'rocprof-compute profile'."
-            )
-
-        console_debug(f"Created file: {output_file} ({rows_written} counter rows)")
-
-    def join_workload_csvs(self, workload_dir: Path) -> None:
-        """Concatenate results_*.csv.gz source files into pmc_perf.csv.gz if needed.
-
-        Args:
-            workload_dir: Path to the workload directory
-        """
-        pmc_perf = csv_compression.compressed_name(
-            workload_dir / f"{schema.PMC_PERF_FILE_PREFIX}.csv"
-        )
-        results_glob = f"results_*.csv{csv_compression.GZIP_SUFFIX}"
-        result_files = sorted(workload_dir.glob(results_glob))
-
-        if pmc_perf.exists() and pmc_perf.stat().st_size > 0:
-            console_debug(f"Using existing {pmc_perf}")
-        elif result_files:
-            console_log(f"Joining {results_glob} for {workload_dir}...")
-            self.concat_result_csvs(result_files, pmc_perf)
-            console_log(f"Created {pmc_perf}")
-        else:
-            console_error(
-                f"No profiling data found in {workload_dir}.\n"
-                f"Expected: {pmc_perf.name} or {results_glob}\n"
-                f"Please run 'rocprof-compute profile' first."
             )
 
     # ----------------------------------------------------
@@ -501,12 +393,6 @@ class OmniAnalyze_Base:
             # Apply filters to workloads
             for path_info, filter_value in zip(args.path, filter_list):
                 setattr(self._runs[path_info[0]], attr_name, filter_value)
-
-        if not self.pc_sampling_only():
-            # Join results_*.csv.gz source files into pmc_perf.csv.gz if needed
-            for path_info in args.path:
-                workload_dir = Path(path_info[0])
-                self.join_workload_csvs(workload_dir)
 
     @abstractmethod
     def run_analysis(self) -> None:

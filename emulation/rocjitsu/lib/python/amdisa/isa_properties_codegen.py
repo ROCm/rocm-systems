@@ -34,11 +34,14 @@ def emit_isa_properties(output_dir: str, specs) -> Path:
         profile = profiles.get(name)
         if profile is None:
             continue
-        enum_name = name.upper()
+        enum_name = name.capitalize()
         supports_wgp_mode = 'true' if profile.supports_wgp_mode else 'false'
         mode_has_gpr_idx_en = 'true' if profile.supports_gpr_idx else 'false'
         descriptor_sgpr_count_encoded = (
             'true' if profile.descriptor_sgpr_count_encoded else 'false'
+        )
+        coincident_ds_ignores_data1 = (
+            'true' if profile.coincident_ds_ignores_data1 else 'false'
         )
         uses_ttmp_workgroup_ids = 'true' if profile.uses_ttmp_workgroup_ids else 'false'
         uses_cluster_ttmp_workgroup_ids = (
@@ -52,6 +55,8 @@ def emit_isa_properties(output_dir: str, specs) -> Path:
         compute_tmpring_wavesize_bits = profile.compute_tmpring_wavesize_bits
         wave_size = profile.wave_size
         wave_size_max = profile.wave_size_max
+        vmcnt_capacity = profile.vmcnt_capacity
+        lgkmcnt_capacity = profile.lgkmcnt_capacity
         addressable_vgprs = profile.max_addressable_vgprs_per_wf
         vgpr_count_granule_wave32 = profile.descriptor_vgpr_count_granule_wave32
         vgpr_count_granule_wave64 = profile.descriptor_vgpr_count_granule_wave64
@@ -59,11 +64,12 @@ def emit_isa_properties(output_dir: str, specs) -> Path:
             max_addressable_vgprs_per_wf, addressable_vgprs
         )
         cases += [
-            f'  case ROCJITSU_CODE_ARCH_{enum_name}:',
+            f'  case rocjitsu::IsaFamily::{enum_name}:',
             '    return {',
             f'        .supports_wgp_mode = {supports_wgp_mode},',
             f'        .mode_has_gpr_idx_en = {mode_has_gpr_idx_en},',
             f'        .descriptor_sgpr_count_encoded = {descriptor_sgpr_count_encoded},',
+            f'        .coincident_ds_ignores_data1 = {coincident_ds_ignores_data1},',
             f'        .uses_ttmp_workgroup_ids = {uses_ttmp_workgroup_ids},',
             f'        .uses_cluster_ttmp_workgroup_ids = {uses_cluster_ttmp_workgroup_ids},',
             f'        .float_dot_accumulation = {float_dot_accumulation},',
@@ -72,6 +78,8 @@ def emit_isa_properties(output_dir: str, specs) -> Path:
             f'        .compute_tmpring_wavesize_bits = {compute_tmpring_wavesize_bits},',
             f'        .wave_size = {wave_size},',
             f'        .wave_size_max = {wave_size_max},',
+            f'        .vmcnt_capacity = {vmcnt_capacity},',
+            f'        .lgkmcnt_capacity = {lgkmcnt_capacity},',
             f'        .max_addressable_vgprs_per_wf = {addressable_vgprs},',
             f'        .descriptor_vgpr_count_granule_wave32 = {vgpr_count_granule_wave32},',
             f'        .descriptor_vgpr_count_granule_wave64 = {vgpr_count_granule_wave64},',
@@ -88,7 +96,7 @@ def emit_isa_properties(output_dir: str, specs) -> Path:
         '#ifndef ROCJITSU_ISA_ARCH_AMDGPU_GENERATED_SHARED_ISA_PROPERTIES_H_',
         '#define ROCJITSU_ISA_ARCH_AMDGPU_GENERATED_SHARED_ISA_PROPERTIES_H_',
         '',
-        '#include "rocjitsu/base/api.h"',
+        '#include "rocjitsu/isa/isa_family.h"',
         '',
         '#include <cstdint>',
         '#include <optional>',
@@ -111,6 +119,7 @@ def emit_isa_properties(output_dir: str, specs) -> Path:
         '  bool supports_wgp_mode = false;',
         '  bool mode_has_gpr_idx_en = false;',
         '  bool descriptor_sgpr_count_encoded = true;',
+        '  bool coincident_ds_ignores_data1 = false;',
         '  bool uses_ttmp_workgroup_ids = false;',
         '  bool uses_cluster_ttmp_workgroup_ids = false;',
         '  FloatDotAccumulation float_dot_accumulation = FloatDotAccumulation::HostF32;',
@@ -119,6 +128,8 @@ def emit_isa_properties(output_dir: str, specs) -> Path:
         '  uint32_t compute_tmpring_wavesize_bits = 0;',
         '  uint32_t wave_size = 0;',
         '  uint32_t wave_size_max = 0;',
+        '  uint8_t vmcnt_capacity = 0;   ///< Zero when VMCNT is absent.',
+        '  uint8_t lgkmcnt_capacity = 0; ///< Zero when LGKMCNT is absent.',
         '  uint32_t max_addressable_vgprs_per_wf = 0;',
         '  uint32_t descriptor_vgpr_count_granule_wave32 = 0;',
         '  uint32_t descriptor_vgpr_count_granule_wave64 = 0;',
@@ -127,7 +138,7 @@ def emit_isa_properties(output_dir: str, specs) -> Path:
         'inline constexpr uint32_t MAX_SUPPORTED_ADDRESSABLE_VGPRS_PER_WF = '
         f'{max_addressable_vgprs_per_wf};',
         '',
-        '[[nodiscard]] constexpr IsaProperties isa_properties(rj_code_arch_t arch) {',
+        '[[nodiscard]] constexpr IsaProperties isa_properties(rocjitsu::IsaFamily arch) {',
         '  switch (arch) {',
         *cases,
         '  default:',
@@ -136,12 +147,14 @@ def emit_isa_properties(output_dir: str, specs) -> Path:
         '}',
         '',
         '[[nodiscard]] constexpr std::optional<uint32_t>',
-        'descriptor_vgpr_count_granule_for_wavefront(rj_code_arch_t arch, uint32_t wavefront_size) {',
+        'descriptor_vgpr_count_granule_for_wavefront(rocjitsu::IsaFamily arch, uint32_t wavefront_size) {',
         '  const auto properties = isa_properties(arch);',
-        '  if (wavefront_size == 32 && properties.descriptor_vgpr_count_granule_wave32 != 0)',
+        '  if (wavefront_size == 32 && properties.descriptor_vgpr_count_granule_wave32 != 0) {',
         '    return properties.descriptor_vgpr_count_granule_wave32;',
-        '  if (wavefront_size == 64 && properties.descriptor_vgpr_count_granule_wave64 != 0)',
+        '  }',
+        '  if (wavefront_size == 64 && properties.descriptor_vgpr_count_granule_wave64 != 0) {',
         '    return properties.descriptor_vgpr_count_granule_wave64;',
+        '  }',
         '  return std::nullopt;',
         '}',
         '',
