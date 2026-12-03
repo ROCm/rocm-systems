@@ -229,9 +229,9 @@ TEST(ConSanInput, AsyncToLdsUsesVdstAndRequiresOriginalAsyncDrain) {
   check_async_transfer("async_to_lds_correct", 0, AccessOrigin::AsyncToLds, AccessKind::Write);
 }
 
-TEST(ConSanInput, TensorLoadRequiresOriginalTensorDrainAndOrdinaryCompletionBeforeSampling) {
-  const std::filesystem::path path =
-      test::target_fixture_path({"gfx1250", 32}, "tensor_load_b8_overlap");
+void check_tensor_transfer(bool store) {
+  const std::filesystem::path path = test::target_fixture_path(
+      {"gfx1250", 32}, store ? "tensor_store_b16_overlap" : "tensor_load_b8_overlap");
   if (path.empty())
     GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
   const std::vector<uint8_t> original = test::read_fixture(path);
@@ -240,18 +240,35 @@ TEST(ConSanInput, TensorLoadRequiresOriginalTensorDrainAndOrdinaryCompletionBefo
   const FailureOr<InputProgram> input =
       build_input_program(original, target, "lds_producer_consumer", error);
   ASSERT_TRUE(input.succeeded()) << error.message;
-  ASSERT_FALSE(input.value().accesses.empty());
-  const NativeLdsAccess &load = input.value().accesses.front();
-  ASSERT_EQ(load.origin, AccessOrigin::TensorToLds);
-  EXPECT_EQ(load.width, 0u);
-  EXPECT_EQ(load.guest_size, 12u);
+  const AccessOrigin origin = store ? AccessOrigin::TensorFromLds : AccessOrigin::TensorToLds;
+  const auto found = std::ranges::find(input.value().accesses, origin, &NativeLdsAccess::origin);
+  ASSERT_NE(found, input.value().accesses.end());
+  const NativeLdsAccess &transfer = *found;
+  EXPECT_EQ(transfer.kind, store ? AccessKind::Read : AccessKind::Write);
+  EXPECT_EQ(transfer.width, 0u);
+  EXPECT_EQ(transfer.guest_size, 12u);
   const uint64_t text = input.value().text_file_offset;
+  if (store) {
+    // A prepared probe also drains DS. Check producer readiness in the original
+    // image so its successful output cannot be attributed to instrumentation.
+    ASSERT_NE(found, input.value().accesses.begin());
+    const NativeLdsAccess &producer = *std::prev(found);
+    ASSERT_EQ(producer.origin, AccessOrigin::Native);
+    ASSERT_EQ(producer.kind, AccessKind::Write);
+    const uint64_t drain = producer.original_offset + producer.guest_size;
+    ASSERT_LT(drain, transfer.original_offset);
+    uint32_t word;
+    std::memcpy(&word, original.data() + text + drain, sizeof(word));
+    ASSERT_EQ(word, cdna5::build_sopp(cdna5::kSWaitDscntSopp)[0]);
+  }
   const auto reject = [&](uint64_t offset, uint32_t word, std::string_view reason) {
+    SCOPED_TRACE(::testing::Message() << "patch " << std::hex << word << " at " << offset);
     std::vector<uint8_t> changed = original;
     std::memcpy(changed.data() + text + offset, &word, sizeof(word));
-    // The site-selection policy excludes the tensor site (index zero).
+    // The site selector omits this transfer. Completion still requires proof.
     const FailureOr<PreparedArtifact> out =
-        prepare(changed, target, "lds_producer_consumer", error, FlatPolicy::Likely, {2, 1});
+        prepare(changed, target, "lds_producer_consumer", error, FlatPolicy::Likely,
+                {2, (transfer.site + 1) % 2});
     EXPECT_TRUE(out.failed());
     EXPECT_EQ(error.code, InputErrorCode::UnsupportedSynchronization) << error.message;
     EXPECT_NE(error.message.find(reason), std::string::npos) << error.message;
@@ -259,32 +276,38 @@ TEST(ConSanInput, TensorLoadRequiresOriginalTensorDrainAndOrdinaryCompletionBefo
   for (const uint32_t wait :
        {cdna5::build_sopp(cdna5::kSNopSopp)[0], cdna5::build_sopp(cdna5::kSWaitAsynccntSopp)[0],
         cdna5::build_sopp(cdna5::kSWaitTensorcntSopp, {.simm16 = 1})[0]})
-    reject(load.original_completion_wait, wait, "original zero counter wait");
+    reject(transfer.original_completion_wait, wait, "original zero counter wait");
 
-  // The fixture defines D1[0] with s_and_b32 s8, s6, 0x30000. Allowing
-  // either the atomic-barrier bit or a remote workgroup invalidates admission.
+  // Stores ignore the multicast bits. Both directions require bit 18 clear.
   std::optional<uint64_t> mask_pc;
-  for (uint64_t pc = input.value().kernel.entry_text_offset; pc < load.original_offset; pc += 4) {
+  std::optional<uint64_t> pair_move_pc;
+  for (uint64_t pc = input.value().kernel.entry_text_offset; pc < transfer.original_offset;
+       pc += 4) {
     uint32_t word;
     std::memcpy(&word, original.data() + text + pc, 4);
-    if (word == 0x30000u) {
+    if (word == (store ? 0x30001u : 0x30000u)) {
       ASSERT_FALSE(mask_pc);
       mask_pc = pc;
     }
+    if (word == cdna5::build_sop1(cdna5::kSMovB64Sop1, {.ssrc0 = 128, .sdst = 14})[0])
+      pair_move_pc = pc;
   }
   ASSERT_TRUE(mask_pc);
   reject(*mask_pc, 0x70000, "atomic-barrier");
-  reject(*mask_pc, 0x30001, "multicast");
+  if (!store)
+    reject(*mask_pc, 0x30001, "multicast");
   // A pair move after that proof overwrites both s8 (D1[0]) and s9.
-  reject(load.original_offset - 4,
-         cdna5::build_sop1(cdna5::kSMovB64Sop1, {.ssrc0 = 6, .sdst = 8})[0], "atomic-barrier");
+  ASSERT_TRUE(pair_move_pc);
+  ASSERT_GT(*pair_move_pc, *mask_pc);
+  reject(*pair_move_pc, cdna5::build_sop1(cdna5::kSMovB64Sop1, {.ssrc0 = 6, .sdst = 8})[0],
+         "atomic-barrier");
 
   const FailureOr<PreparedArtifact> artifact =
       prepare(original, target, "lds_producer_consumer", error);
   ASSERT_TRUE(artifact.succeeded()) << error.message;
   const AmdGpuCodeObject object(artifact.value().image.data(), artifact.value().image.size());
   ASSERT_TRUE(object.is_valid());
-  const SiteFacts &site = artifact.value().manifest.sites.front();
+  const SiteFacts &site = artifact.value().manifest.sites[transfer.site];
   const Section &prepared_text = *object.text_sections().front();
   EXPECT_EQ(std::memcmp(prepared_text.data() + site.prepared_guest_offset,
                         original.data() + text + site.original_offset, 12),
@@ -306,14 +329,30 @@ TEST(ConSanInput, TensorLoadRequiresOriginalTensorDrainAndOrdinaryCompletionBefo
   EXPECT_EQ(actual, continuation.value());
   // A plausible ASYNC site cannot certify itself with the saved tensor drain.
   Manifest malformed = artifact.value().manifest;
-  malformed.sites.front().origin = AccessOrigin::AsyncToLds;
-  malformed.sites.front().width = 4;
+  malformed.sites[transfer.site].origin =
+      store ? AccessOrigin::AsyncFromLds : AccessOrigin::AsyncToLds;
+  malformed.sites[transfer.site].width = 4;
   ASSERT_TRUE(validate_manifest(malformed).succeeded());
   util::StringDiagnostic diagnostic;
   EXPECT_TRUE(
       verify_artifact_images(malformed, original, artifact.value().image, diagnostic.emitter())
           .failed());
+  // Load and store use the same TENSORcnt but encode opposite LDS accesses.
+  malformed = artifact.value().manifest;
+  malformed.sites[transfer.site].origin =
+      store ? AccessOrigin::TensorToLds : AccessOrigin::TensorFromLds;
+  malformed.sites[transfer.site].access = store ? AccessKind::Write : AccessKind::Read;
+  ASSERT_TRUE(validate_manifest(malformed).succeeded());
+  EXPECT_TRUE(
+      verify_artifact_images(malformed, original, artifact.value().image, diagnostic.emitter())
+          .failed());
 }
+
+TEST(ConSanInput, TensorLoadRequiresOriginalTensorDrainAndOrdinaryCompletionBeforeSampling) {
+  check_tensor_transfer(false);
+}
+
+TEST(ConSanInput, TensorStoreUsesOriginalProducerAndTensorDrains) { check_tensor_transfer(true); }
 
 TEST(ConSanInput, AsyncFromLdsUsesVsrcAndRequiresOriginalAsyncDrain) {
   check_async_transfer("async_from_lds_correct", 4, AccessOrigin::AsyncFromLds, AccessKind::Read);

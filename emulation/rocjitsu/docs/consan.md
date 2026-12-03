@@ -489,7 +489,7 @@ address-group retention limit with ordinary operations. [CDNA5 ISA, section 11.2
 Access widths are measured in bytes. For a fixed-width site, the producer sets
 `NativeLdsAccess::width` and `SiteFacts::width` to the decoded width of 1, 2,
 4, 8, 12, or 16 bytes. A committed record must match that site width.
-`TensorToLds` uses zero in both static fields to indicate that the descriptor
+Both tensor DMA directions use zero in both static fields to indicate that the descriptor
 supplies the width at issue. Each committed tensor record carries the sampled
 element's width of 1, 2, 4, or 8 bytes. A committed record with width zero is
 invalid for every site. An all-zero uncommitted report slot represents vacant
@@ -551,23 +551,31 @@ allocation and reports an invalid range as incomplete coverage.
 The saved site facts identify the original drain PC. Cross-wave ordering
 still requires a qualified workgroup barrier and the peer completion records.
 
-On gfx1250/w32, `tensor_load_to_lds` records sampled LDS Writes for ordinary
-rank-one dense transfers with D0/D1 in SGPRs and null D2/D3. A same-block
-scalar move or AND with a constant must prove D1's atomic-barrier enable and
-multicast mask clear before site selection. The original kernel must drain
-`s_wait_tensorcnt 0` in the issuing block before its next memory operation,
-synchronization or block exit. The callback runs at issue even with empty
-guest EXEC. It reads the element width (1, 2, 4 or 8 bytes), tile length and
-LDS base from the guest descriptor. Global out-of-bounds elements still
-write zeros to LDS. Null tensors and empty supported tiles record no writes.
+On gfx1250/w32, `tensor_load_to_lds` records sampled LDS Writes and
+`tensor_store_from_lds` records sampled LDS Reads for ordinary rank-one
+dense transfers with D0/D1 in SGPRs and null D2/D3. A same-block scalar move
+or AND with a constant must prove D1's atomic-barrier enable clear before
+site selection. Loads also require a clear multicast mask. Stores ignore
+that mask. The original kernel must drain `s_wait_tensorcnt 0` in the issuing
+block before its next memory operation, synchronization or block exit.
+That wait completes the DMA. A kernel that prepares store input with a DS
+producer must separately ensure the input is ready at issue, for example
+with a guest DS drain after a same-wave write.
+
+The callback runs at issue even with empty guest EXEC. It reads the element
+width (1, 2, 4 or 8 bytes), tile length and LDS base from the guest descriptor.
+A load writes zero for elements outside the global tensor. A store skips
+those elements, so only the prefix inside the descriptor's global dimension
+can contribute LDS Reads. Null tensors, empty supported tiles and fully
+masked stores record no accesses.
 
 Thirty-two deterministic samples select elements of the issuing wave's tile.
 The cell policy filters their starting addresses before the address-group
 quota is applied. The report labels the participant mask `tensor_samples`.
 Several sample bits at one address represent one wave operation. A supported
-nonempty tile sets `tensor_element_sampling` and leaves overall coverage
+tile with at least one LDS access sets `tensor_element_sampling` and leaves overall coverage
 incomplete. Recorder loss is reported separately. An unsupported layout or
-tile crossing the dispatch's LDS allocation also leaves coverage incomplete.
+transfer whose accessed bytes exceed the dispatch's LDS allocation also leaves coverage incomplete.
 
 Legacy barriers require an original `s_waitcnt` with a zero LGKM threshold
 immediately before `s_barrier`. Preparation rejects sequences with an intervening

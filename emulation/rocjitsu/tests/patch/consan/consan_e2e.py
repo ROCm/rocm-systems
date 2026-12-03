@@ -256,7 +256,7 @@ class AnalysisDriver(Driver):
             pairs = transfer_count * {'racy': self.args.wave_size, 'overlap': 1}.get(
                 scenario, 0
             )
-        tensor = case.startswith('tensor_load_')
+        tensor = case.startswith('tensor_')
         if tensor:
             pairs = int(case.endswith('_overlap'))
         if case.startswith('uniform_'):
@@ -358,7 +358,7 @@ class AnalysisDriver(Driver):
         assert result['coverage_complete'] == (
             (case not in SITE_SELECTION or case == 'site_dense')
             and case not in WORKGROUP_SELECTION
-            and not tensor
+            and (not tensor or case == 'tensor_store_b32_masked')
             and not recording_loss
             and not transpose_loss
             and not rejected
@@ -444,6 +444,8 @@ class AnalysisDriver(Driver):
                     assert [i['reason'] for i in analyzed['issues']] == [
                         'tensor_unsupported_descriptor_layout'
                     ]
+                elif case == 'tensor_store_b32_masked':
+                    assert not analyzed.get('tensor_element_sampling')
                 else:
                     assert analyzed['tensor_element_sampling']
                 assert (
@@ -458,27 +460,33 @@ class AnalysisDriver(Driver):
                 )
                 if pairs:
                     (finding,) = analyzed['cross_wave_examples']
-                    writer, reader = sorted(
+                    dma, peer = sorted(
                         (finding['first'], finding['second']), key=lambda p: p['wave']
                     )
-                    assert writer['origin'] == 'tensor_to_lds'
-                    assert writer['mask_role'] == 'tensor_samples'
-                    assert (writer['offset'], writer['access'], writer['mask']) == (
-                        128,
-                        'write',
+                    store = case.startswith('tensor_store_')
+                    base = 136 if store else 128
+                    assert dma['origin'] == (
+                        'tensor_from_lds' if store else 'tensor_to_lds'
+                    )
+                    assert dma['mask_role'] == 'tensor_samples'
+                    assert (dma['offset'], dma['access'], dma['mask']) == (
+                        base,
+                        'read' if store else 'write',
                         0xFFFFFFFF,
                     )
                     width = int(case.split('_')[2][1:]) // 8
                     assert (
-                        writer['width'],
-                        reader['width'],
-                        reader['offset'],
-                        reader['access'],
+                        dma['width'],
+                        peer['width'],
+                        peer['offset'],
+                        peer['access'],
+                        peer['mask'],
                     ) == (
                         width,
                         1,
-                        128 + width - 1,
-                        'read',
+                        base + width - 1,
+                        'write' if store else 'read',
+                        1 << 29,
                     )
                     assert finding['lane_pairs'] == 1
             if transfer_case:

@@ -76,6 +76,11 @@ CASES = (
     'tensor_load_multi',
     'tensor_load_cell',
     'tensor_load_b32_rank2',
+    'tensor_store_b8_readread',
+    'tensor_store_b16_overlap',
+    'tensor_store_b32_mixed',
+    'tensor_store_b32_masked',
+    'tensor_store_b64_adjacent',
     'async_to_lds_bounds',
     'async_from_lds_readread',
     *CELL_CASES,
@@ -489,7 +494,7 @@ class Driver:
         )
         mode = 'synchronized' if synchronized else ('defined' if defined else 'observe')
         wide = fixture_name.startswith('wide_')
-        if fixture_name.startswith(('transpose_', 'tensor_load_')):
+        if fixture_name.startswith(('transpose_', 'tensor_')):
             mode = fixture_name
         if fixture_name.startswith('uniform_b'):
             mode = (
@@ -553,7 +558,7 @@ class Driver:
             or fixture_name.startswith(
                 (
                     'transpose_',
-                    'tensor_load_',
+                    'tensor_',
                     'atomic_',
                     'flat_',
                     'uniform_',
@@ -626,6 +631,10 @@ class Driver:
             )
         elif args.case == 'tensor_load_b32_rank2':
             command.extend(['--cell-stride=4', '--cell-offset=2'])
+        elif args.case in ('tensor_store_b8_readread', 'tensor_store_b16_overlap'):
+            # Keep the DMA and its peer (136/137) while excluding the wider
+            # initialization store starting at 128 from the pair count.
+            command.extend(['--cell-stride=4', '--cell-offset=2'])
         elif args.case == 'tensor_load_cell':
             command.extend(['--cell-stride=2', '--cell-offset=1'])
         elif args.case in CELL_CASES:
@@ -669,12 +678,21 @@ class Driver:
                 issue = struct.pack('<III', *words)
                 assert guest_image.count(issue + wait) == 1
                 assert prepared_image.count(issue) == 1
-        if fixture_name.startswith('tensor_load_'):
-            issue = struct.pack('<III', 0xD0710001, 0x7C000000, 0x7C7C0800)
+        if fixture_name.startswith('tensor_'):
+            store = fixture_name.startswith('tensor_store_')
+            issue = struct.pack(
+                '<III', 0xD0714001 if store else 0xD0710001, 0x7C000000, 0x7C7C0800
+            )
             wait = struct.pack('<I', 0xBFCB0000)
             guest = original.read_bytes()
             prepared = (artifact / 'prepared.hsaco').read_bytes()
             continuation = struct.pack('<I', 0x9807806A)  # s_cselect_b32 s7, vcc_lo, 0
+            if store:
+                # Check pristine guest bytes: callable spills can add their own DS drains.
+                producer = struct.pack('<II', 0xDB7C0000, 0x00000802)  # ds_store_b128
+                ready = struct.pack('<I', 0xBFC60000)  # s_wait_dscnt 0
+                assert guest.count(producer + ready) == 1
+                assert guest.index(producer + ready) < guest.index(issue)
             assert guest.count(issue + continuation + wait) == 1
             assert prepared.count(issue) == prepared.count(wait) == 1
             # The trampoline resumes the scalar instruction before the original wait.
@@ -1135,10 +1153,14 @@ class Driver:
         writer, peer = execution['rows']
         multi = fixture == 'tensor_load_multi'
         width = 4 if multi else int(fixture.split('_')[2][1:]) // 8
-        # The multi-element case first initializes its OOB destination.
-        site = int(multi)
+        store = fixture.startswith('tensor_store_')
+        mixed = fixture.endswith('_mixed')
+        masked = fixture.endswith('_masked')
+        base = 136 if store else 128
+        # The store fixtures and the multi-element load initialize LDS first.
+        site = int(multi or store)
         assert (decoded['sites'][site]['access'], decoded['sites'][site]['width']) == (
-            2,
+            1 if store else 2,
             0,
         )
         if fixture == 'tensor_load_b32_rank2':
@@ -1155,8 +1177,11 @@ class Driver:
             value = (
                 (0x9E3779B9 ^ (site * 0x85EBCA6B) ^ lane) * 0x9E3779B9
             ) & 0xFFFFFFFF
-            index = ((value ^ (value >> 16)) * (8 if multi else 1)) >> 32
-            address = 128 + width * index
+            tile = 8 if multi else 2 if mixed else 1
+            index = ((value ^ (value >> 16)) * tile) >> 32
+            if masked or (mixed and index != 0):
+                continue
+            address = base + width * index
             if self.args.case == 'tensor_load_cell' and (address // 4) % 2 != 1:
                 continue
             selected[address] = selected.get(address, 0) | (1 << lane)
@@ -1168,9 +1193,27 @@ class Driver:
         assert all(r['width'] == width and r['flags'] == 8 for r in records)
         assert writer['loss'] == int(len(selected) > quota)
         assert not any(r['site'] == site for r in peer['records'])
-        peer_address = 128 + (
-            32 if multi else width - int(fixture.endswith('_overlap'))
-        )
+        if store:
+            peer_site = site + 1
+            assert decoded['sites'][peer_site]['access'] == (
+                1 if fixture.endswith('_readread') else 2
+            )
+            assert all(r['site'] == peer_site for r in peer['records'])
+            filtered = fixture.endswith(('_readread', '_overlap'))
+            assert [
+                (r['offset'], r['width'], r['mask'])
+                for r in writer['records']
+                if r['site'] != site
+            ] == ([] if filtered else [(128, 16, 1)])
+            peer_address = base + (
+                0
+                if fixture.endswith('_readread')
+                else 1 if fixture.endswith('_overlap') else 8
+            )
+        else:
+            peer_address = base + (
+                32 if multi else width - int(fixture.endswith('_overlap'))
+            )
         expected_peer = (
             [] if self.args.case == 'tensor_load_cell' else [(peer_address, 1, 1 << 29)]
         )
@@ -1179,7 +1222,7 @@ class Driver:
         ] == expected_peer
 
     def assert_observations(self, decoded, fixture):
-        if fixture.startswith('tensor_load_'):
+        if fixture.startswith('tensor_'):
             self.assert_tensor_observations(decoded, fixture)
             return
         if fixture.startswith(('direct_lds_', 'async_to_lds_', 'async_from_lds_')):
@@ -1795,7 +1838,7 @@ def parse_target_arguments(parser, argv=None):
             'direct_lds_',
             'async_to_lds_',
             'async_from_lds_',
-            'tensor_load_',
+            'tensor_',
         )
     )
     if args.threads is None:

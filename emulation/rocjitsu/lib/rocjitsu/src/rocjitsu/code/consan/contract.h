@@ -98,14 +98,18 @@ enum class AccessOrigin : uint32_t {
   DirectToLds = 2,
   AsyncToLds = 3,
   AsyncFromLds = 4,
-  TensorToLds = 5
+  TensorToLds = 5,
+  TensorFromLds = 6
 };
 constexpr bool is_async_transfer(AccessOrigin origin) {
   return origin == AccessOrigin::AsyncToLds || origin == AccessOrigin::AsyncFromLds;
 }
+constexpr bool is_tensor_transfer(AccessOrigin origin) {
+  return origin == AccessOrigin::TensorToLds || origin == AccessOrigin::TensorFromLds;
+}
 constexpr bool requires_transfer_wait(AccessOrigin origin) {
   return origin == AccessOrigin::DirectToLds || is_async_transfer(origin) ||
-         origin == AccessOrigin::TensorToLds;
+         is_tensor_transfer(origin);
 }
 enum class AccessKind : uint32_t { Read = 1, Write = 2, Atomic = 3 };
 enum class ScopeKind : uint32_t {
@@ -268,7 +272,7 @@ public:
   AnalysisKind analysis = AnalysisKind::Invalid;
   RecordKind record = RecordKind::Access;
   AccessKind access = AccessKind::Read;
-  // Fixed width in bytes. TensorToLds uses zero for descriptor-derived record widths.
+  // Fixed width in bytes. Tensor DMA uses zero for descriptor-derived record widths.
   uint32_t width = 0;
   LdsRangeRecipe lds_ranges{};
   AccessOrigin origin = AccessOrigin::Native;
