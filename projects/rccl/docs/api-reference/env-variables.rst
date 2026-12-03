@@ -1637,8 +1637,10 @@ threshold table introduced for gfx1250.
         | ``0``: Disable the DDA VMM tier for all collectives, and the two-phase
           IPC ``ncclBroadcast`` (see ``RCCL_DDA_BC_IPC_MAX_BYTES``).
         | ``N`` (bytes): Use ``N`` as the VMM tier ceiling for all collectives,
-          overriding the table, and as the top of the two-phase IPC ``ncclBroadcast``
-          window. Pre-table default: ``134217728`` (128 MiB).
+          overriding the table, and cap the top of the two-phase IPC
+          ``ncclBroadcast`` window. This does not raise that window above its
+          table or ``RCCL_DDA_BC_IPC_MAX_BYTES`` limit. A cap below the window's
+          minimum disables the two-phase path. Pre-table default: ``134217728`` (128 MiB).
 
     * - | ``RCCL_DDA_LL_THRESHOLD``
         | Upper bound in bytes for the DDA LL (low-latency) tier. Messages at or

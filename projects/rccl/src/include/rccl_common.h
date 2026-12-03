@@ -235,7 +235,7 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
 ncclResult_t rcclSelectAlltoAll(struct ncclComm* comm, const void* sendbuff, void* recvbuff, size_t count,
                                 ncclDataType_t datatype, cudaStream_t stream, bool query, bool graphCapturingHint,
                                 struct rcclCollDecision* decision);
-// Broadcast selection: DDA LL -> LL128 (fabric; LL only on the single-node IPC path),
+// Broadcast selection: DDA LL -> LL128 on fabric; two-phase IPC or LL on the single-node IPC path,
 // else a native-algo placeholder (enqueue unchanged).
 // root is checked only when query=false.
 ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataType_t datatype, int root, bool query,

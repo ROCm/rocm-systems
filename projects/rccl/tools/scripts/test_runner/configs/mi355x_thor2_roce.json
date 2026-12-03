@@ -3589,6 +3589,11 @@
           "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcAlltoAll"
         },
         {
+          "name": "IncompleteCollective_DdaIpcBroadcast",
+          "description": "Rank 7 skips a 512 KiB two-phase DDA-IPC Broadcast; revoke must drain the waiting ranks, then the shrunken communicator must complete",
+          "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcBroadcast"
+        },
+        {
           "name": "ShrinkAbort_DisablesDdaOnParent",
           "description": "NCCL_SHRINK_ABORT on an 8-rank DDA-IPC parent: the parent stops selecting DDA and the 7-rank child AllReduce succeeds",
           "test_filter": "RevokeDdaIpcMPITest.ShrinkAbort_DisablesDdaOnParent"
@@ -4115,6 +4120,7 @@
           "description": "DDA IPC two-phase Broadcast (scatter + all-gather) across its window, with roots, in-place, unaligned and back-to-back calls; the caps are cached per process",
           "test_filter": "DdaMPI_BroadcastIpc2Phase.*",
           "env_variables": {
+            "UT_DDA_FABRIC_REQUIRE_INIT": "1",
             "RCCL_DDA_BC": "1",
             "RCCL_DDA_LL_THRESHOLD": "262144",
             "RCCL_DDA_LL128_THRESHOLD": "4194304",

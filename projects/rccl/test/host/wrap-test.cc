@@ -11126,6 +11126,39 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_TwoPhaseWindowEnvOverrides) {
   });
 }
 
+TEST(WrapMicrotestIsolated, SelectBroadcast_GlobalCapBelowTwoPhaseMinimumDisablesItsWindow) {
+  RUN_ISOLATED_TEST("Wrap_SelectBroadcast_GlobalCapBelowTwoPhaseMinimumDisablesItsWindow", []() {
+    for (const char* arch : {"gfx942", "gfx950"}) {
+      ncclComm* comm = MakeIpcBroadcastComm(arch);
+      const size_t tableMinimum = comm->archThresholds->ddaBcIpcMinBytes;
+      const size_t tableMaximum = comm->archThresholds->ddaBcIpcMaxBytes;
+      for (size_t cap : {size_t(64 * kKiB), tableMinimum - 1, tableMinimum,
+                         tableMinimum + kDdaBcIpcGranuleBytes, size_t(16 * kMiB)}) {
+        g_loadParam = Bc2PhaseParams(-1, -1, static_cast<int64_t>(cap));
+        size_t minimum = 0;
+        size_t maximum = 0;
+        rcclDdaBcIpcWindow(comm, &minimum, &maximum);
+        EXPECT_EQ(tableMinimum, minimum);
+        EXPECT_EQ(cap < tableMinimum ? 0 : std::min(cap, tableMaximum), maximum);
+        if (cap < tableMinimum) {
+          const std::string log = RcclUnitTesting::CaptureLog([&]() {
+            EXPECT_FALSE(rcclWindowFits(cap, minimum, maximum));
+          });
+          EXPECT_TRUE(log.empty()) << log;
+        }
+      }
+      g_loadParam = Bc2PhaseParams(2 * kMiB, kMiB, 16 * kMiB);
+      size_t minimum = 0;
+      size_t maximum = 0;
+      rcclDdaBcIpcWindow(comm, &minimum, &maximum);
+      EXPECT_EQ(2 * kMiB, minimum);
+      EXPECT_EQ(kMiB, maximum);
+      comm->ddaIpcMemHandler = nullptr;
+      DeleteCommWithArch(comm);
+    }
+  });
+}
+
 TEST(WrapMicrotestIsolated, SelectBroadcast_DdaDisabled_ReturnsRingPlaceholder) {
   RUN_ISOLATED_TEST("Wrap_SelectBroadcast_DdaDisabled_ReturnsRingPlaceholder", []() {
     g_loadParam = BroadcastDdaParams(INT64_MAX, INT64_MAX, /*ddaEnable=*/0);
