@@ -1155,13 +1155,19 @@ code_object_tracing_callback(rocprofiler_callback_tracing_record_t record,
                 }
                 else
                 {
-                    // memory_base/memory_size alias storage_file here, and the URI is not a plain
-                    // path, so copy the code object through the loader's file descriptor.
-                    auto code_object_file = std::ifstream{
-                        fmt::format("/proc/self/fd/{}", obj_data->storage_file), std::ios::binary};
-                    ROCP_ERROR_IF(!code_object_file)
-                        << "Failed to read code object " << obj_data->code_object_id;
-                    if(code_object_file) *output_stream.stream << code_object_file.rdbuf();
+                    // memory_base/memory_size alias storage_file here. The URI carries the code
+                    // object's offset and size within the file.
+                    try
+                    {
+                        if(obj_data->uri == nullptr) throw std::runtime_error("empty URI");
+                        auto binary =
+                            rocprofiler::sdk::codeobj::disassembly::CodeObjectBinary{obj_data->uri};
+                        output_stream.stream->write(binary.buffer.data(), binary.buffer.size());
+                    } catch(std::exception& e)
+                    {
+                        ROCP_ERROR << "Failed to read code object " << obj_data->code_object_id
+                                   << ": " << e.what();
+                    }
                 }
                 tool_metadata->code_object_load.wlock(
                     [](auto&                                 data_vec,
@@ -3630,8 +3636,8 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
         }
 
         // Quick-scan orders and stitches chunks as one sequence per agent, but chunk indices are
-        // numbered per shader engine.
-        ROCP_FATAL_IF(att_no_intercept && __builtin_popcountll(shader_mask) > 1)
+        // numbered per shader engine. Clearing the lowest set bit leaves the other engines.
+        ROCP_FATAL_IF(att_no_intercept && (shader_mask & (shader_mask - 1)) != 0)
             << "--att-no-intercept supports a single shader engine; got --att-shader-engine-mask 0x"
             << std::hex << shader_mask;
 

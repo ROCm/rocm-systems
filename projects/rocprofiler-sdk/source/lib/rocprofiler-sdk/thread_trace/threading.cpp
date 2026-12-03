@@ -353,7 +353,9 @@ producer_loop(
 
     auto finish = common::scope_destructor{[&] {
         if(!segment_ended)
+        {
             for(auto& packet : buffer_packets)
+            {
                 send_to_consumer(nullptr,
                                  0,
                                  exit_flags,
@@ -362,6 +364,8 @@ producer_loop(
                                  false,
                                  0,
                                  current_timestamps.at(packet->shader_engine_id));
+            }
+        }
 
         // Wake consumers on every exit; they drain filled slots before returning.
         parameters.shared->stopping.store(true);

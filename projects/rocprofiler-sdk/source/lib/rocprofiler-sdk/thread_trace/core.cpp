@@ -844,10 +844,13 @@ finalize()
         // services do (see internal_threading::fork_stale()).
         if(internal_threading::fork_stale())
         {
-            auto* mctx = context::get_mutable_registered_context(
-                rocprofiler_context_id_t{.handle = ctx->context_idx});
-            if(mctx) (void) mctx->device_thread_trace.release();
-            if(mctx) (void) mctx->dispatch_thread_trace.release();
+            auto* mctx =
+                context::get_mutable_registered_context(rocprofiler_context_id_t{ctx->context_idx});
+            if(mctx)
+            {
+                (void) mctx->device_thread_trace.release();
+                (void) mctx->dispatch_thread_trace.release();
+            }
             continue;
         }
 

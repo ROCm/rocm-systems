@@ -177,7 +177,7 @@ std::pair<size_t, barrier_list_t> Stitcher::stitchWave(class WaveDataInternal& w
                     auto type = 0;
                     auto lookahead = next;
                     // Apply ahead and if we dont match, then we should not exclude this
-                    for (size_t idx = inst_index; idx < wave.instructions.size() && addEntry && lookahead; idx++)
+                    for (size_t idx = inst_index; idx < wave.instructions.size() && addEntry && lookahead;)
                     {
                         auto line2cat = lookahead->cat;
                         auto inst2cat = wave.instructions.at(idx).category;

@@ -1842,7 +1842,13 @@ TEST(BuildStandaloneApiTest, ReplaysDispatchContextFromOddNibbleCutGfx12Trace)
     uint64_t standalone_size = standalone.size();
     ASSERT_EQ(
         rocprof_trace_decoder_build_standalone(
-            builder_handle.value, 0, data.data(), data.size(), cut_offset, data.size(), standalone.data(),
+            builder_handle.value,
+            0,
+            data.data(),
+            data.size(),
+            cut_offset,
+            data.size(),
+            standalone.data(),
             &standalone_size
         ),
         ROCPROFILER_THREAD_TRACE_DECODER_STATUS_SUCCESS
