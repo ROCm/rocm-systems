@@ -1201,34 +1201,38 @@ endif()
 # ---------------------------------------------------------------------------
 # rccl-UnitTestsMicroCollectives -- src/collectives.cc
 # ---------------------------------------------------------------------------
-rccl_add_unit_micro_binary(rccl-UnitTestsMicroCollectives collectives-test.cc
-  OBJECT_PREFIX rccl-root-obj
-  SOURCES
-    fakes/bootstrap_stubs.cc
-    fakes/ce_fakes.cc
-    fakes/collconfig_fakes.cc
-    fakes/comm_fakes.cc
-    fakes/dda_fakes.cc
-    fakes/dev_runtime_fakes.cc
-    fakes/enqueue_fakes.cc
-    fakes/gin_sdma_fakes.cc
-    fakes/group_fakes.cc
-    fakes/hip_fakes.cc
-    fakes/nccl_fakes.cc
-    fakes/nccl_stubs.cc
-    fakes/profiler_fakes.cc
-    fakes/rccl_wrap_fakes.cc
-    fakes/recorder_fakes.cc
-    fakes/strongstream_stubs.cc
-    fakes/sym_kernels_fakes.cc
-    ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
-target_compile_definitions(rccl-UnitTestsMicroCollectives PRIVATE
-  COLLECTIVES_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/collectives.cc")
 # collectives.cc defines a kernel. An empty embedded device binary stands in for the device pass, so the
 # host-only object registers it without referencing a fatbin symbol nothing provides.
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/empty_gpubinary" "")
-target_compile_options(rccl-UnitTestsMicroCollectives PRIVATE
-  "SHELL:-Xclang -fcuda-include-gpubinary -Xclang ${CMAKE_CURRENT_BINARY_DIR}/empty_gpubinary")
+macro(rccl_add_collectives_micro_binary _name)
+  rccl_add_unit_micro_binary(${_name} collectives-test.cc ${ARGN}
+    OBJECT_PREFIX rccl-root-obj
+    SOURCES
+      fakes/bootstrap_stubs.cc
+      fakes/ce_fakes.cc
+      fakes/collconfig_fakes.cc
+      fakes/comm_fakes.cc
+      fakes/dda_fakes.cc
+      fakes/dev_runtime_fakes.cc
+      fakes/enqueue_fakes.cc
+      fakes/gin_sdma_fakes.cc
+      fakes/group_fakes.cc
+      fakes/hip_fakes.cc
+      fakes/nccl_fakes.cc
+      fakes/nccl_stubs.cc
+      fakes/profiler_fakes.cc
+      fakes/rccl_wrap_fakes.cc
+      fakes/recorder_fakes.cc
+      fakes/strongstream_stubs.cc
+      fakes/sym_kernels_fakes.cc
+      ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
+  target_compile_definitions(${_name} PRIVATE
+    COLLECTIVES_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/collectives.cc")
+  target_compile_options(${_name} PRIVATE
+    "SHELL:-Xclang -fcuda-include-gpubinary -Xclang ${CMAKE_CURRENT_BINARY_DIR}/empty_gpubinary")
+endmacro()
+rccl_add_collectives_micro_binary(rccl-UnitTestsMicroCollectives)
+rccl_add_collectives_micro_binary(rccl-UnitTestsMicroCollectives-gin EXTRA_DEFS ENABLE_ROCSHMEM_GIN)
 
 include("${CMAKE_CURRENT_LIST_DIR}/device/host_tests.cmake")
 
