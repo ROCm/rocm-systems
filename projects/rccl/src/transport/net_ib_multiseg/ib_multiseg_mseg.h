@@ -37,8 +37,6 @@ ncclResult_t rcclRmaIbProxyIPutSignal(void* rmaCtx, int context, uint64_t srcOff
 ncclResult_t rcclRmaIbProxyIFlush(void* rmaCtx, int context, void* mhandle, uint32_t rank, void** request);
 ncclResult_t rcclRmaIbProxyTestFailed(struct IbMsegRequest* req, int* done);
 
-int rcclRmaIbProxyMrSegmentCount(void* mhandle);
-
 // RCCL: segmented-builder counters per send comm, for tests. laterSegPosts counts posts that addressed a segment
 // past the first on either side, which only a working segment walk can do.
 struct rcclIbSegStats {

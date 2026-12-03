@@ -17,6 +17,7 @@
 #include "nccl.h"
 #include "os.h"
 #include "rccl_common.h"
+#include "seg_p2p_mseg.h"
 
 // RCCL: backend-neutral walk of a VA range one physical segment at a time. Each step exports that segment alone,
 // because a HIP DMA-BUF export covers only the first physical allocation of a range.
@@ -53,8 +54,7 @@ static inline ncclResult_t rcclIbSegExportNext(const struct rcclIbSegWalkState* 
   e->fd = -1;
   e->exported = false;
   CUCHECK(cuMemGetAddressRange(&segBase, &segSize, (CUdeviceptr)w->ptr));
-  // Host VMM can report segBase==0; subtracting then wraps the length.
-  size_t inSeg = (segBase == 0) ? segSize : segSize - (w->ptr - (uintptr_t)segBase);
+  size_t inSeg = IbMsegBytesRemainingInSegment(w->ptr, (uintptr_t)segBase, segSize);
   e->ptr = w->ptr;
   e->len = w->remaining < inSeg ? w->remaining : inSeg;
   static size_t hostPageSize = ncclOsGetPageSize();
@@ -64,6 +64,7 @@ static inline ncclResult_t rcclIbSegExportNext(const struct rcclIbSegWalkState* 
   // Imported host segments cannot be exported here; use the owner's fd published by the test or window.
   e->fdOffset = 0;
   int fd = rcclHostSegmentFdLookup(exportBase, exportLen, &e->fdOffset);
+  if (fd == RCCL_HOST_SEGMENT_FD_DUP_FAILED) return ncclSystemError;
   if (fd < 0) {
     CUCHECK(cuMemGetHandleForAddressRange((void*)&fd, (CUdeviceptr)exportBase, exportLen,
                                           CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD, 0));
