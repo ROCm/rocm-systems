@@ -14,7 +14,8 @@ constexpr uint64_t flat_exclusion_table_bytes(uint64_t count) {
 }
 
 inline uint64_t selection_bytes(const Manifest &manifest) {
-  return (manifest.workgroup_selection == WorkgroupSelection{} ? 0 : 12) +
+  return (manifest.cell_selection == CellSelection{} ? 0 : 12) +
+         (manifest.workgroup_selection == WorkgroupSelection{} ? 0 : 12) +
          (manifest.site_selection == SiteSelection{}
               ? 0
               : 16 + 12 * uint64_t{manifest.excluded_sites.size()});

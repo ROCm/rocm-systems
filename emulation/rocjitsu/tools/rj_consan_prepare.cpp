@@ -28,12 +28,14 @@ int run(int argc, char **argv) {
   if (argc < 5) {
     std::cerr << "Usage: rj_consan_prepare ORIGINAL TARGET ENTRY NEW-DIRECTORY "
                  "[--profile lds|execution-trace] [--flat-policy=likely|strict] [--site-stride=N] "
-                 "[--site-offset=N] [--workgroup-stride=N] [--workgroup-offset=N]\n"
+                 "[--site-offset=N] [--workgroup-stride=N] [--workgroup-offset=N] "
+                 "[--cell-stride=N] [--cell-offset=N]\n"
                  "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY "
                  "[--profile lds|execution-trace] --entry NAME "
                  "[--entry NAME] [--flat-policy=likely|strict] [--site-stride=N] [--site-offset=N] "
-                 "[--workgroup-stride=N] [--workgroup-offset=N]\n"
-                 "--flat-policy, site selection, and workgroup selection apply only to the LDS "
+                 "[--workgroup-stride=N] [--workgroup-offset=N] "
+                 "[--cell-stride=N] [--cell-offset=N]\n"
+                 "--flat-policy and site, workgroup, and cell selection apply only to the LDS "
                  "profile.\n";
     return 2;
   }
@@ -45,6 +47,8 @@ int run(int argc, char **argv) {
   bool stride_seen = false, offset_seen = false;
   rocjitsu::consan::WorkgroupSelection workgroups;
   bool workgroup_stride_seen = false, workgroup_offset_seen = false;
+  rocjitsu::consan::CellSelection cells;
+  bool cell_stride_seen = false, cell_offset_seen = false;
   const bool explicit_entries = std::string_view(argv[4]).starts_with("--");
   int index = 5;
   if (!explicit_entries) {
@@ -96,6 +100,14 @@ int run(int argc, char **argv) {
         number.remove_prefix(std::string_view("--workgroup-offset=").size());
         workgroup_offset_seen = true;
         value = &workgroups.offset;
+      } else if (!cell_stride_seen && number.starts_with("--cell-stride=")) {
+        number.remove_prefix(std::string_view("--cell-stride=").size());
+        cell_stride_seen = true;
+        value = &cells.stride;
+      } else if (!cell_offset_seen && number.starts_with("--cell-offset=")) {
+        number.remove_prefix(std::string_view("--cell-offset=").size());
+        cell_offset_seen = true;
+        value = &cells.offset;
       }
       if (!value) {
         std::cerr << "Unknown or repeated prepare option: " << option << '\n';
@@ -117,6 +129,11 @@ int run(int argc, char **argv) {
   if ((workgroup_stride_seen || workgroup_offset_seen) &&
       scope == rocjitsu::consan::ScopeKind::ExecutionTrace) {
     std::cerr << "Workgroup selection applies only to the LDS profile\n";
+    return 2;
+  }
+  if ((cell_stride_seen || cell_offset_seen) &&
+      scope == rocjitsu::consan::ScopeKind::ExecutionTrace) {
+    std::cerr << "Cell selection applies only to the LDS profile\n";
     return 2;
   }
   if (entries.empty()) {
@@ -151,7 +168,7 @@ int run(int argc, char **argv) {
   rocjitsu::consan::InputError error;
   const rocjitsu::FailureOr<rocjitsu::consan::PreparedImageArtifact> artifact =
       rocjitsu::consan::prepare_image(original, *target, entries, error, policy, scope, selection,
-                                      workgroups);
+                                      workgroups, cells);
   if (artifact.failed()) {
     std::cerr << "Preparation rejected input: " << error.message << '\n';
     return 2;

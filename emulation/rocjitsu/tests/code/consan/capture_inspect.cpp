@@ -189,6 +189,10 @@ int main(int argc, char **argv) {
               << ",\"mask\":" << *wire::read_u64(execution.report, record + wire::kRecordGuestMask)
               << ",\"flags\":" << *wire::read_u32(execution.report, record + wire::kRecordFlags);
           if (is_transpose(site.lds_ranges.shape)) {
+            if (manifest->cell_selection != CellSelection{})
+              std::cout << ",\"selected_request_mask\":"
+                        << *wire::read_u64(execution.report,
+                                           record + wire::kRecordSelectedRequestMask);
             std::cout << ",\"anchor_exec\":"
                       << *wire::read_u64(execution.report, record + wire::kRecordAnchorExec);
           }

@@ -167,6 +167,7 @@ inline constexpr uint32_t kRecordPhase = 44;
 inline constexpr uint32_t kRecordReservedBegin = 48;
 // Transpose records use the first two reserved words for the pre-instruction EXEC.
 inline constexpr uint32_t kRecordAnchorExec = kRecordReservedBegin;
+inline constexpr uint32_t kRecordSelectedRequestMask = kRecordAnchorExec + 8;
 inline constexpr uint32_t kAccessCommitted = 0x43534143;
 inline constexpr uint32_t kExactGuestMask = 1;
 inline constexpr uint32_t kExactTransposeRequestMask = 4;
@@ -324,14 +325,27 @@ struct SiteSelection {
   bool operator==(const SiteSelection &) const = default;
 };
 
+/// Independent runtime selectors use bounded power-of-two strides.
+constexpr bool valid_sampling_residue(uint32_t stride, uint32_t offset) {
+  return stride && stride <= (1u << 24) && !(stride & (stride - 1)) && offset < stride;
+}
+
+struct CellSelection {
+  uint32_t stride = 1;
+  uint32_t offset = 0;
+  bool operator==(const CellSelection &) const = default;
+  constexpr bool valid() const { return valid_sampling_residue(stride, offset); }
+  constexpr bool selects(uint64_t byte_address) const {
+    return ((byte_address >> 2) & (stride - 1)) == offset;
+  }
+};
+
 /// Dispatch-rotating sampling of complete 1-D workgroups.
 struct WorkgroupSelection {
   uint32_t stride = 1;
   uint32_t offset = 0;
   bool operator==(const WorkgroupSelection &) const = default;
-  constexpr bool valid() const {
-    return stride && stride <= (1u << 24) && !(stride & (stride - 1)) && offset < stride;
-  }
+  constexpr bool valid() const { return valid_sampling_residue(stride, offset); }
   constexpr bool selects(uint64_t serial, uint32_t group) const {
     // Adapt the prototype's in-probe workgroup mix to a 1-D grid. The serial
     // rotates the sample, and the shift and multiply match the start of
@@ -372,6 +386,7 @@ public:
   std::vector<BoundaryFacts> boundaries;
   SiteSelection site_selection{};
   WorkgroupSelection workgroup_selection{};
+  CellSelection cell_selection{};
   std::vector<ExcludedAccessSite> excluded_sites{};
   bool operator==(const Manifest &) const = default;
 };
