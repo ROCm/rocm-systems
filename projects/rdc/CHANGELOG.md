@@ -69,8 +69,6 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `rdcd` no longer crashes at its first read of a profiling field when the profiler finds no GPU, and a profiler that fails to start fails each profiling field instead of stopping the updates of every field.
 
-- Profiling fields of a GPU that the profiler cannot read are read again at their update interval, not at every update.
-
 - The profiler module, `librdc_rocp.so`, exports only its module functions, and RDC binds all of its symbols when it loads it and keeps it loaded. Its own copy of RDC's GPU table functions could take the place of `librdc`'s in later calls.
 
 - `rdci health -s` on a GPU group that does not exist no longer leaves an unused field group in rdcd. Repeated failures filled the field group table, and commands that need a new field group, such as `rdci dmon`, then failed until rdcd was restarted.

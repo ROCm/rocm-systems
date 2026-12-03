@@ -211,9 +211,8 @@ TEST(Rocp, FlopsPercentNeedsSimdsPerCu) {
     RdcRocpBase rocp;
     const Read r = bulk(rocp, 0, RDC_FI_PROF_EVAL_FLOPS_32_PERCENT);
     ASSERT_EQ(r.field_status, RDC_ST_OK);
-    // The counter per millisecond of the 100 ms window, over 256 / 4 operations per SIMD cycle.
-    EXPECT_DOUBLE_EQ(r.value,
-                     rdc_fake_rocp::value_of(0, "RDC_OPS_32_PER_SIMDCYCLE") / 100.0 / 64.0);
+    // The counter is already per SIMD cycle: over 256 / 4 operations per SIMD cycle.
+    EXPECT_DOUBLE_EQ(r.value, rdc_fake_rocp::value_of(0, "RDC_OPS_32_PER_SIMDCYCLE") / 64.0);
   });
 }
 
