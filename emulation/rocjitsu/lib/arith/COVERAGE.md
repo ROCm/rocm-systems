@@ -578,3 +578,14 @@ active `OMOD` regardless of guest `MODE.FP_DENORM_F32`, and `CLAMP` /
 `DX10_CLAMP_OFF`. Mode 3 returns `UNSUPPORTED_FP_STATUS`, Loose retains the
 existing approximate path, and CDNA1/CDNA2 unsuffixed MAD entries remain
 unqualified for strict modes.
+
+The 2026-12-03 RX 5700 XT probe (`probe4_rdna1_mad_interp.hip`, Probe 4A)
+additionally distinguishes final-add flushing (`00800000 * 3f800000 + 80800001`
+produces negative zero) and product rounding before the tininess decision
+(`3f7ffffe * 00800001` produces `00800000` under RNE/RU and zero under RD/RTZ).
+These witnesses run in Compatibility and mode 2 on both wave sizes and CPU paths.
+
+Follow-up: Loose still suppresses OMOD when guest output denormals are preserved,
+even with IEEE clear. For example, `0.5 * 1 + 0` with `mul:2` returns `0.5`
+in Loose, while the hardware and qualified model return `1.0`. This pre-existing
+Loose discrepancy is retained here for a separate numerical correction.

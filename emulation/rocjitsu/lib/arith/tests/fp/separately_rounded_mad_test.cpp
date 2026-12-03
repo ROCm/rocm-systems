@@ -224,6 +224,9 @@ template <int Lanes, bool Legacy, typename Call> void check_gfx1010(Call call) {
        Legacy ? 0x00000000U : 0x80000000U},
       // Unconditional input and output subnormal flush (even when MODE requests preserve).
       {0x00800000U, 0x3f000000U, 0x00000001U, 0x00000000U, 0x00000000U},
+      // RX 5700 XT, 2026-12-03 probe4_rdna1_mad_interp.hip, Probe 4A:
+      // normal operands cancel to a subnormal final sum, which flushes to -0.
+      {0x00800000U, 0x3f800000U, 0x80800001U, 0x80000000U, 0x80000000U},
       // Ordinary finite arithmetic with distinct values across lanes.
       {0x40490fdbU, 0x3fc00000U, 0xbf000000U, 0x4086cbe4U, 0x4086cbe4U},
   };
@@ -304,6 +307,35 @@ template <int Lanes, bool Legacy, typename Call> void check_gfx1010(Call call) {
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(r.v[3][0], 0x40490fdbU);
         EXPECT_EQ(r.v[3][Lanes - 1], 0x40490fdbU);
+      }
+    }
+
+    // RX 5700 XT, 2026-12-03 probe4_rdna1_mad_interp.hip / out4_gfx1010.txt,
+    // Probe 4A: 24-bit unbounded-exponent rounding rescues this tiny product
+    // under RNE/RU, but not RD/RTZ. Guest denormals are preserved here.
+    for (uint64_t semantics :
+         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+      for (int rounding = 0; rounding < 4; ++rounding) {
+        for (bool ieee : {false, true}) {
+          auto r = input;
+          r.v[0][0] = 0x3f7ffffeU;
+          r.v[1][0] = 0x00800001U;
+          r.v[2][0] = 0;
+          r.v[0][Lanes - 1] = 0x3f7ffffeU;
+          r.v[1][Lanes - 1] = 0x00800001U;
+          r.v[2][Lanes - 1] = 0x40490fdbU;
+          const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
+          const Mask mask = Mask(1) | (Mask(1) << (Lanes - 1));
+          ASSERT_EQ(call(cpu | semantics | (uint64_t(rounding) << 24) |
+                             (ieee ? RJ_ARITH_FP_IEEE_MODE : 0),
+                         mask, 0, r.v + 3, &a, &b, &c, nullptr),
+                    RJ_ARITH_SUCCESS);
+          EXPECT_EQ(r.v[3][0], rounding < 2 ? 0x00800000U : 0U);
+          EXPECT_EQ(r.v[3][Lanes - 1], rounding == 1 ? 0x40490fdcU : 0x40490fdbU);
+          for (int lane = 1; lane < Lanes - 1; ++lane) {
+            EXPECT_EQ(r.v[3][lane], input.v[3][lane]);
+          }
+        }
       }
     }
 

@@ -40,13 +40,14 @@ int rj_arith_v_pk_max_num_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t i
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t *excp_flag_user);
 
-// gfx908/gfx90a/gfx1010 MAD: round A*B to FP32, then add C and round again.
+// gfx908/gfx90a MAD: round A*B to FP32, then add C and round again.
 // Inputs and both intermediate/output results flush subnormals regardless of
 // the denormal flags. ABS/NEG, guest rounding and CLAMP are supported. OMOD is
 // disabled under IEEE mode or when guest output denormals are preserved.
 // LEGACY makes a product +0 if either flushed multiplier is zero. All operands
 // occupy one VGPR. Inactive lanes and aliased sources are preserved correctly.
 // Compatibility inherits rocjitsu's two-step model; FP status is unsupported.
+// RDNA1 callers must use the _gfx1010 entries below.
 int rj_arith_v_mad_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                            const uint32_t *const *c, uint32_t *excp_flag_user);
