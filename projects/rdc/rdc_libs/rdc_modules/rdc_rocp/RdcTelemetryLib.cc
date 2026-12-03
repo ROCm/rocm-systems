@@ -189,10 +189,6 @@ rdc_status_t rdc_telemetry_fields_value_get(rdc_gpu_field_t* fields, const uint3
     return RDC_ST_FAIL_LOAD_MODULE;
   }
 
-  struct timeval tv{};
-  gettimeofday(&tv, nullptr);
-  const uint64_t curTime = static_cast<uint64_t>(tv.tv_sec) * 1000 + tv.tv_usec / 1000;
-
   // Group fields by GPU index for bulk sampling
   std::map<uint32_t, std::vector<uint32_t>> gpu_to_field_indices;
   for (uint32_t i = 0; i < fields_count; i++) {
@@ -232,6 +228,13 @@ rdc_status_t rdc_telemetry_fields_value_get(rdc_gpu_field_t* fields, const uint3
       bulk_statuses.assign(gpu_fields.size(), status);
     }
 
+    // Stamp this GPU's values with the time its sampling ended. The GPUs are sampled one after
+    // another, each for a window per counter profile, so one time for all of them would make a
+    // later GPU's values look seconds older than they are, and the cache would drop them early.
+    struct timeval tv{};
+    gettimeofday(&tv, nullptr);
+    const uint64_t sampled_at = static_cast<uint64_t>(tv.tv_sec) * 1000 + tv.tv_usec / 1000;
+
     // Distribute results to callback buffer
     for (size_t j = 0; j < gpu_fields.size(); j++) {
       if (bulk_count >= BULK_FIELDS_MAX) {
@@ -245,7 +248,7 @@ rdc_status_t rdc_telemetry_fields_value_get(rdc_gpu_field_t* fields, const uint3
       const uint32_t original_idx = field_indices[j];
       values[bulk_count].gpu_index = fields[original_idx].gpu_index;
       values[bulk_count].field_value.status = bulk_statuses[j];
-      values[bulk_count].field_value.ts = curTime;
+      values[bulk_count].field_value.ts = sampled_at;
       values[bulk_count].field_value.type = bulk_types[j];
       values[bulk_count].field_value.field_id = fields[original_idx].field_id;
 

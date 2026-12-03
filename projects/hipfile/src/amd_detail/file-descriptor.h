@@ -36,6 +36,12 @@ public:
 private:
     FileDescriptor(int fd, bool managed);
 
+    /// @brief Close the file descriptor if it's managed, and leave this instance empty
+    ///
+    /// A failure to close is logged, not thrown, so this is safe to call from a
+    /// destructor or a noexcept function.
+    void close_managed() noexcept;
+
     bool m_managed;
     int  m_fd;
 };

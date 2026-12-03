@@ -639,7 +639,7 @@ jobs:
         for t in "${SANITIZE_PREFIX}"/share/rdc/rdctst_tests/rdc_*_tests; do
           name="$(basename "$t")"
           case "${name}" in
-            rdc_unit_tests) continue ;;         # needs a GPU
+            rdc_unit_tests) continue ;;  # needs a GPU
             rdc_rocr_diag_tests) rocr_ran=1 ;;
             rdc_diag_kernel_tests) kernels_ran=1 ;;
           esac
@@ -998,7 +998,7 @@ jobs:
         for t in "${CLANG_PREFIX}"/share/rdc/rdctst_tests/rdc_*_tests; do
           name="$(basename "$t")"
           case "${name}" in
-            rdc_unit_tests) continue ;;         # needs a GPU
+            rdc_unit_tests) continue ;;  # needs a GPU
             rdc_rocr_diag_tests) rocr_ran=1 ;;
             rdc_diag_kernel_tests) kernels_ran=1 ;;
           esac
