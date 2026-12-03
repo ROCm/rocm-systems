@@ -621,6 +621,156 @@ TEST(ConSanTraceMatrix, KnownProducerUsesSpacedBoundariesAndUnknownMatrixIsRejec
   }
 }
 
+TEST(ConSanTraceMatrix, Fp32WmmaAndCompatibleOperandReuseUseSpacedTraceBoundaries) {
+  const test::TargetMode mode = {.target = "gfx1250", .wave_size = 32};
+  const TargetProfile &target = *target_profile(mode.target);
+  const std::array<std::string_view, 1> entries = {"lds_producer_consumer"};
+  const std::vector<uint8_t> fixture =
+      test::read_fixture(test::target_fixture_path(mode, "native-49"));
+  ASSERT_FALSE(fixture.empty());
+  InputError error;
+  const FailureOr<InputProgram> input = build_image_entry_program(
+      fixture, target, entries.front(), error, {}, FlatPolicy::Likely, ScopeKind::ExecutionTrace);
+  ASSERT_TRUE(input.succeeded()) << error.message;
+  ASSERT_EQ(input.value().code_object_abi, 5u);
+  ASSERT_EQ(input.value().text_bytes % sizeof(uint32_t), 0u);
+  std::vector<uint32_t> original_words(input.value().text_bytes / sizeof(uint32_t));
+  std::memcpy(original_words.data(), fixture.data() + input.value().text_file_offset,
+              input.value().text_bytes);
+  const std::unique_ptr<Decoder> decoder = Decoder::create(target.arch);
+  ASSERT_NE(decoder, nullptr);
+  size_t producer_word = input.value().kernel.entry_text_offset / sizeof(uint32_t);
+  for (; producer_word < original_words.size();) {
+    const DecodeResult decoded =
+        decoder->decode_window(std::span(original_words).subspan(producer_word));
+    ASSERT_TRUE(decoded.succeeded());
+    if (decoded.value()->amdgpu_operation() == amdgpu::Operation::V_WMMA_F32_16X16X32_F16) {
+      break;
+    }
+    ASSERT_EQ(decoded.value()->flags() & PROGRAM_TERMINATOR, 0u);
+    producer_word += decoded.value()->size() / sizeof(uint32_t);
+  }
+  ASSERT_LT(producer_word, original_words.size());
+  const uint64_t producer_offset = producer_word * sizeof(uint32_t);
+  const uint64_t producer_file_offset = input.value().text_file_offset + producer_offset;
+  const uint32_t vector_nop = cdna5::build_vop1(cdna5::kVNopVop1)[0];
+  const std::array<uint32_t, 2> first =
+      cdna5::build_vop3p(cdna5::kVWmmaF3216x16x4F32Vop3p,
+                         {.vdst = 8, .src0 = 272, .src1 = 280, .src2 = 264, .opsel_hi = 3});
+  const DecodeResult decoded_first = decoder->decode_window(first);
+  ASSERT_TRUE(decoded_first.succeeded());
+  ASSERT_EQ(decoded_first.value()->amdgpu_operation(), amdgpu::Operation::V_WMMA_F32_16X16X4_F32);
+
+  struct Case {
+    std::string_view name;
+    bool pair;
+    uint8_t reuse;
+  };
+  const std::array<Case, 5> cases = {{{.name = "ordinary", .pair = false, .reuse = 0},
+                                      {.name = "pair-no-reuse", .pair = true, .reuse = 0},
+                                      {.name = "pair-a-reuse", .pair = true, .reuse = 1},
+                                      {.name = "pair-b-reuse", .pair = true, .reuse = 2},
+                                      {.name = "pair-ab-reuse", .pair = true, .reuse = 3}}};
+  for (const Case &test_case : cases) {
+    SCOPED_TRACE(test_case.name);
+    std::vector<uint32_t> body(first.begin(), first.end());
+    if (test_case.pair) {
+      // The first WMMA seeds the reuse state with these same A/B operands.
+      // native-49 initializes every register in v[8:31] before this point.
+      const std::array<uint32_t, 2> second =
+          cdna5::build_vop3p(cdna5::kVWmmaF3216x16x4F32Vop3p,
+                             {.vdst = 8,
+                              .opsel = static_cast<uint8_t>((test_case.reuse & 1u) << 2),
+                              .opsel_hi_2 = static_cast<uint8_t>((test_case.reuse >> 1) & 1u),
+                              .src0 = 272,
+                              .src1 = 280,
+                              .src2 = 264,
+                              .opsel_hi = 3});
+      const DecodeResult decoded_second = decoder->decode_window(second);
+      ASSERT_TRUE(decoded_second.succeeded());
+      ASSERT_EQ(decoded_second.value()->amdgpu_operation(),
+                amdgpu::Operation::V_WMMA_F32_16X16X4_F32);
+      body.insert(body.end(), second.begin(), second.end());
+    }
+    const size_t producer_bytes = body.size() * sizeof(uint32_t);
+    // End the guest after independent VALUs instead of retaining unrelated LDS work.
+    body.insert(body.end(), 8, vector_nop);
+    body.push_back(cdna5::build_sopp(cdna5::kSEndpgmSopp)[0]);
+    ASSERT_EQ(input.value().exit_offsets.size(), 1u);
+    ASSERT_LE(producer_offset + body.size() * sizeof(uint32_t),
+              input.value().exit_offsets.front() + sizeof(uint32_t));
+    std::vector<uint8_t> original = fixture;
+    std::memcpy(original.data() + producer_file_offset, body.data(),
+                body.size() * sizeof(uint32_t));
+    const std::vector<uint8_t> expected = original;
+    const FailureOr<InputProgram> qualified =
+        build_image_entry_program(original, target, entries.front(), error, {}, FlatPolicy::Likely,
+                                  ScopeKind::ExecutionTrace);
+    ASSERT_TRUE(qualified.succeeded()) << error.message;
+    EXPECT_EQ(qualified.value().scope, ScopeKind::ExecutionTrace);
+    const FailureOr<PreparedImageArtifact> artifact = prepare_image(
+        original, target, entries, error, FlatPolicy::Likely, ScopeKind::ExecutionTrace);
+    ASSERT_TRUE(artifact.succeeded()) << error.message;
+    EXPECT_EQ(original, expected);
+    EXPECT_EQ(artifact.value().facts.original.sha256, digest(expected));
+    ASSERT_EQ(artifact.value().facts.entries.size(), 1u);
+    const ImageEntryFacts &entry = artifact.value().facts.entries.front();
+    EXPECT_EQ(entry.disposition, EntryDisposition::Selected);
+    ASSERT_TRUE(entry.selected.has_value());
+    const Manifest &manifest = *entry.selected;
+    EXPECT_EQ(manifest.scope, ScopeKind::ExecutionTrace);
+    ASSERT_EQ(manifest.boundaries.size(), 2u);
+    EXPECT_EQ(manifest.boundaries.front().kind, BoundaryKind::Entry);
+    EXPECT_EQ(manifest.boundaries.back().kind, BoundaryKind::Exit);
+    EXPECT_TRUE(manifest.sites.empty());
+    const AmdGpuCodeObject prepared(artifact.value().image.data(), artifact.value().image.size());
+    ASSERT_TRUE(prepared.is_valid());
+    ASSERT_EQ(prepared.text_sections().size(), 1u);
+    const Section &text = *prepared.text_sections().front();
+    ASSERT_LE(producer_offset + producer_bytes, text.size());
+    EXPECT_EQ(std::memcmp(text.data() + producer_offset, body.data(), producer_bytes), 0);
+    EXPECT_TRUE(verify_artifact_images(artifact.value().facts, original, artifact.value().image)
+                    .succeeded());
+
+    for (const BoundaryFacts &boundary : manifest.boundaries) {
+      SCOPED_TRACE(static_cast<uint32_t>(boundary.kind));
+      ASSERT_LE(boundary.probe_offset + boundary.probe_size, text.size());
+      ASSERT_EQ(boundary.probe_size % sizeof(uint32_t), 0u);
+      std::vector<uint32_t> envelope(boundary.probe_size / sizeof(uint32_t));
+      std::memcpy(envelope.data(), text.data() + boundary.probe_offset, boundary.probe_size);
+      size_t nops = 0;
+      bool saw_vgpr_access = false;
+      for (size_t cursor = 0; cursor < envelope.size();) {
+        const DecodeResult decoded = decoder->decode_window(std::span(envelope).subspan(cursor));
+        ASSERT_TRUE(decoded.succeeded());
+        const Instruction &instruction = *decoded.value();
+        if (instruction.size() == 4 && envelope[cursor] == vector_nop) {
+          ++nops;
+        }
+        bool accesses_vgpr = false;
+        for (int index = 0; index < instruction.num_src_operands(); ++index) {
+          accesses_vgpr |= instruction.src_operand(index)->is_vgpr();
+        }
+        for (int index = 0; index < instruction.num_dst_operands(); ++index) {
+          accesses_vgpr |= instruction.dst_operand(index)->is_vgpr();
+        }
+        RegisterSet implicit;
+        instruction.implicit_uses(implicit);
+        instruction.implicit_defs(implicit);
+        implicit.for_each_ordinary(
+            [&](RegisterRef reg) { accesses_vgpr |= reg.cls == RegClass::VGPR; });
+        if (accesses_vgpr) {
+          EXPECT_EQ(nops, 8u);
+          saw_vgpr_access = true;
+        }
+        cursor += instruction.size() / sizeof(uint32_t);
+      }
+      EXPECT_TRUE(saw_vgpr_access);
+      EXPECT_EQ(nops, 8u);
+    }
+  }
+}
+
 TEST_P(ConSanTargetStatic, OriginalDrainMustWaitForAllPriorLds) {
   const test::TargetMode mode = GetParam();
   const TargetProfile &target = *target_profile(mode.target);
