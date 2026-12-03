@@ -238,7 +238,8 @@ def sync_report(layout: Layout, tree: Path) -> dict:
 
 
 def base_enum_values(base: Path, scratch: Path) -> dict[str, int]:
-    """Values of the BASE header's enumerators, from a probe built from it (trusted, as root)."""
+    """Values of the BASE header's enumerators, from a probe built from it. The base is
+    trusted: the agent job runs this as root, a local `validate` as its user."""
     names = [n for n, _ in gates.enum_entries((base / c.HEADER).read_text())]
     src = ["#include <cstdio>", '#include "rdc/rdc.h"', "int main() {"]
     src += [f'  std::printf("%s=%lld\\n", "{n}", static_cast<long long>({n}));' for n in names]
@@ -544,15 +545,8 @@ def run(
     )
     passed = passed_all(results)
     if not passed:
-        if not state.rounds:
-            # No change was made, so none failed: a later run may try again.
-            summary["outcome"] = "agent_failed"
-        elif state.unanswered == state.rounds:
-            # The preflight passed, then the gateway failed: not the change's fault.
-            summary["outcome"] = "gateway_error"
-            summary["notes"] = state.notes + ["no round got an answer from the gateway"]
-        else:
-            summary["outcome"] = "gates_failed"
+        summary["outcome"], notes = failed_outcome(state)
+        summary["notes"] = state.notes + notes
         return summary
     decisions = [d.get("decision") for d in summary["decisions"]]
     if decisions and all(d == "missing" for d in decisions):
@@ -561,6 +555,24 @@ def run(
         return summary
     summary["outcome"] = "held" if state.held else "pr"
     return summary
+
+
+def failed_outcome(state: State) -> tuple[str, list[str]]:
+    """The outcome of a run whose change did not pass, and the notes it adds. Only a round in
+    which the gateway answered the agent counts against the change (gates_failed)."""
+    if not state.rounds:
+        # No change was made, so none failed: a later run may try again.
+        return "agent_failed", []
+    if state.unanswered == state.rounds:
+        # The preflight passed, then the gateway failed: not the change's fault.
+        return "gateway_error", ["no round got an answer from the gateway"]
+    silent = sum(1 for n in state.requests if n == 0)
+    if state.unanswered + silent == state.rounds:
+        # The CLI failed or stopped before it asked anything.
+        return "agent_failed", [
+            f"no round got an answer: the CLI sent no request in {silent} of {state.rounds} rounds"
+        ]
+    return "gates_failed", []
 
 
 def answered(before: dict, after: dict) -> int:

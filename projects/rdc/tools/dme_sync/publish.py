@@ -20,6 +20,8 @@ from . import common as c
 from . import gates, plan
 
 TITLE_MAX = 72
+MAX_CARRIED = 50  # markers of other drift sets the tracking issue keeps
+MAX_SETS = 20  # drift sets the tracking issue lists
 
 
 def git_env(extra: dict | None = None) -> dict:
@@ -443,6 +445,20 @@ def issue_body(
     deferred = plan_data.get("deferred") or []
     if other or deferred:
         lines += ["", f"Other drift: {len(other)}; deferred: {len(deferred)}."]
+    names = [n for n in plan_data.get("drift_names") or [] if c.METRIC_RE.fullmatch(str(n))]
+    sets = [names[i : i + c.MAX_METRICS] for i in range(0, len(names), c.MAX_METRICS)]
+    if len(sets) > 1:
+        lines += [
+            "",
+            "## Drift sets",
+            "",
+            "A run takes the first set that no failed or closed-PR rule holds back. To run "
+            "another with `force`, pass its names in `metrics`:",
+            "",
+            *[f"{k}. `{','.join(s)}`" for k, s in enumerate(sets[:MAX_SETS], 1)],
+        ]
+        if len(sets) > MAX_SETS:
+            lines += ["", f"Not shown: {len(sets) - MAX_SETS} more."]
     lines += ["", c.issue_marker(handled, base, outcome, today)]
     return "\n".join(lines) + "\n"
 
@@ -476,7 +492,8 @@ def carry_markers(old_body: str | None, body: str) -> str:
         }.get(m.get("outcome") or "", 0)
         if 0 <= age < window and m["text"] not in kept:
             kept.append(m["text"])
-    return body + "".join(f"{t}\n" for t in kept)
+    # Each body has its own marker first, so the first ones kept are the newest.
+    return body + "".join(f"{t}\n" for t in kept[:MAX_CARRIED])
 
 
 def upsert_issue(repo: str, base: str, outcome: str, body: str) -> int:
