@@ -5488,8 +5488,8 @@ TEST_F(InitMicrotestIsolated, NcclInit_RaisesTheFilesLimitOncePerProcess) {
       });
 }
 
-// A refused setrlimit does not fail ncclInit().
-TEST_F(InitMicrotestIsolated, NcclInit_FilesLimitRefused_StillSucceeds) {
+// A refused setrlimit does not fail ncclInit(), and init goes on: the error returned is the later step's.
+TEST_F(InitMicrotestIsolated, NcclInit_FilesLimitRefused_InitGoesOn) {
   RUN_ISOLATED_TEST(
       "Init_NcclInit_FilesLimitRefused",
       []() {
@@ -5497,8 +5497,9 @@ TEST_F(InitMicrotestIsolated, NcclInit_FilesLimitRefused_StillSucceeds) {
                            [](const char*, const char* file, char* out, int maxLen) {
                              return SysFileText(file, "0", out, maxLen);
                            });
-        g_ncclOsSetFilesLimitResult = ncclSystemError;
-        ASSERT_EQ(ncclSuccess, ncclInit());
+        g_ncclOsSetFilesLimitResult = ncclInternalError;
+        g_bootstrapNetInitFail = true;
+        ASSERT_EQ(ncclSystemError, ncclInit());
         ASSERT_EQ(1, g_ncclOsSetFilesLimitCalls);
       });
 }
