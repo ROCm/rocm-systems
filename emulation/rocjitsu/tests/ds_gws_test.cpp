@@ -884,7 +884,30 @@ TEST_P(DsGwsTest, CrossWorkgroupBarrierReleasesBothParticipants) {
   wf1->halt();
 }
 
+TEST_P(DsGwsTest, DirectEndpgmDeliversRetirementBeforeReturning) {
+  std::unique_ptr<amdgpu::ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(make_cu(cu));
+  std::array<amdgpu::Wavefront *, 1> waves;
+  ASSERT_NO_FATAL_FAILURE(setup_workgroup(*cu, waves));
+  bool retired = false;
+  cu->set_retirement_handler([&](auto groups) {
+    ASSERT_EQ(groups.size(), 1u);
+    EXPECT_EQ(groups.front().dispatch_id, WorkgroupConfig{}.dispatch_id);
+    EXPECT_EQ(groups.front().workgroup_id, WorkgroupConfig{}.wg_id);
+    retired = true;
+  });
+  const uint32_t word = gws_s_endpgm_word(arch);
+  std::unique_ptr<Instruction> inst(decode_valid(*decoder, &word));
+  ASSERT_NE(inst, nullptr);
+  ASSERT_TRUE(cu->execute_instruction(inst.get(), *waves.front()).succeeded());
+  EXPECT_TRUE(retired);
+}
+
 TEST_P(DsGwsTest, UnsatisfiedBarrierFailsAtWaitLimit) {
+  std::string failure;
+  amdgpu::ComputeUnitCore::QueueFaultSink sink;
+  sink.execution_failure = [&](uint32_t, uint32_t, std::string reason) { failure = reason; };
+  sink.deliver_exception = [](uint32_t, uint32_t, uint64_t, bool) { return true; };
   std::unique_ptr<amdgpu::ComputeUnitCore> cu;
   ASSERT_NO_FATAL_FAILURE(make_cu(cu));
   constexpr uint64_t kPc = 0x200000;
@@ -901,6 +924,7 @@ TEST_P(DsGwsTest, UnsatisfiedBarrierFailsAtWaitLimit) {
   EXPECT_EQ(wf1->state(), amdgpu::WfState::GWS_WAIT);
   wf2->halt();
 
+  cu->set_queue_fault_sink(&sink);
   cu->set_gws_wait_limit(8);
   for (int i = 0; i < 7; ++i) {
     cu->step();
@@ -908,6 +932,7 @@ TEST_P(DsGwsTest, UnsatisfiedBarrierFailsAtWaitLimit) {
   }
   cu->step();
   EXPECT_EQ(wf0->instruction_execution_error(), amdgpu::InstructionExecutionError::GwsFailure);
+  EXPECT_EQ(failure, "GWS inactivity limit exceeded");
   EXPECT_STREQ(wf0->instruction_execution_error_detail(), "GWS inactivity limit exceeded");
   EXPECT_FALSE(cu->has_active_wfs());
   EXPECT_FALSE(cu->gws_device().any_parked());

@@ -34,6 +34,8 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 * Fixed HEVC picture parameter sets being validated against the most recently parsed sequence parameter set instead of the one they reference. The slice header now derives its coding tree block geometry from the active sequence parameter set.
 * Fixed a rejected H.264 sequence parameter set discarding the valid one already stored under the same id, which stopped the stream decoding until a later sequence parameter set arrived.
 * Fixed `rocDecGetVideoFrame`, `rocDecReconfigureDecoder` and `rocDecDestroyDecoder` importing and freeing a frame's HIP memory on the calling thread's current device rather than the decoder's device, which broke apps that use a decoder from another thread or switch between GPUs. A new `rocDecode_Device_Context_Test` CTest covers it on systems with two or more GPUs.
+* Fixed AVC streams losing every picture after a memory management control operation 5, an end of stream, a sequence re-activation or a decoded picture buffer resize. Emptying the decoded picture buffer left its occupancy count unchanged, so once the count reached the buffer's size no later picture could be bumped out of it.
+* Fixed the VP9 loop filter level table being rebuilt based on `loop_filter_delta_update` instead of `loop_filter_delta_enabled`, so a frame that disables the deltas could pass the previous frame's levels to the decoder.
 
 ## rocDecode 1.12.0 for ROCm 10.2.0
 

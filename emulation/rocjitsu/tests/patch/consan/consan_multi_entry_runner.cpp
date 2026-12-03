@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "aql_packet.h"
+
 #include "rocjitsu/code/consan/target.h"
 #include "rocjitsu/hooks/consan/api.h"
 #include "rocjitsu/hooks/consan/testing.h"
@@ -23,6 +25,8 @@
 #include <vector>
 
 namespace {
+
+namespace aql = rocjitsu::consan::test;
 
 struct Agents {
   hsa_agent_t cpu = {};
@@ -113,14 +117,16 @@ int run(int argc, char **argv) {
   }
   const bool instrumented = std::string_view(argv[2]) == "instrumented";
   const bool native_application = std::string_view(argv[2]) == "native-application";
-  const bool trace = argc >= 4;
-  if (native_application && trace)
+  const bool application_completion = argc >= 4;
+  if (native_application && application_completion)
     return 3;
   uint32_t cluster_size = 0;
   uint32_t workgroups = 1;
-  if (trace) {
+  if (application_completion) {
     const std::string_view option(argv[3]);
-    constexpr std::string_view prefix = "--trace-workgroups=";
+    const std::string_view prefix = option.starts_with("--application-workgroups=")
+                                        ? "--application-workgroups="
+                                        : "--trace-workgroups=";
     if (!option.starts_with(prefix))
       return 3;
     const std::string_view count = option.substr(prefix.size());
@@ -332,7 +338,7 @@ int run(int argc, char **argv) {
     const uint64_t write_index = hsa_queue_add_write_index_relaxed(queue, 1);
     auto *packet = static_cast<hsa_kernel_dispatch_packet_t *>(queue->base_address) +
                    (write_index & (queue->size - 1));
-    std::memset(packet, 0, sizeof(*packet));
+    aql::clear_packet_body(*packet);
     packet->setup = 1;
     packet->workgroup_size_x = 64;
     packet->grid_size_x = 64 * workgroups;
@@ -341,7 +347,7 @@ int run(int argc, char **argv) {
     packet->group_segment_size = entry.group_bytes;
     packet->kernel_object = entry.kernel;
     packet->kernarg_address = arguments;
-    packet->completion_signal = trace ? hsa_signal_t{} : signal;
+    packet->completion_signal = application_completion ? hsa_signal_t{} : signal;
     uint16_t header = (HSA_PACKET_TYPE_KERNEL_DISPATCH << HSA_PACKET_HEADER_TYPE) |
                       (1u << HSA_PACKET_HEADER_BARRIER) |
                       (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
@@ -360,21 +366,21 @@ int run(int argc, char **argv) {
       extended.kernel_object = packet->kernel_object;
       extended.kernarg_address = packet->kernarg_address;
       extended.completion_signal = packet->completion_signal;
-      std::memcpy(packet, &extended, sizeof(extended));
+      aql::copy_packet_body(*packet, extended);
       header = (header & ~uint16_t{0xff}) | HSA_PACKET_TYPE_VENDOR_SPECIFIC;
     }
-    __atomic_store_n(&packet->header, header, __ATOMIC_RELEASE);
+    aql::publish_packet_header(packet->header, header);
     uint64_t published_index = write_index;
-    if (trace) {
+    if (application_completion) {
       // The fixture application waits through its own following barrier. ConSan
       // sees the original null-completion dispatch and adds no dependency packet.
       published_index = hsa_queue_add_write_index_relaxed(queue, 1);
       auto *barrier = static_cast<hsa_barrier_and_packet_t *>(queue->base_address) +
                       (published_index & (queue->size - 1));
-      std::memset(barrier, 0, sizeof(*barrier));
+      aql::clear_packet_body(*barrier);
       barrier->completion_signal = signal;
       const uint16_t barrier_header = (header & ~uint16_t{0xff}) | HSA_PACKET_TYPE_BARRIER_AND;
-      __atomic_store_n(&barrier->header, barrier_header, __ATOMIC_RELEASE);
+      aql::publish_packet_header(barrier->header, barrier_header);
     }
     hsa_signal_store_screlease(queue->doorbell_signal, published_index);
     hsa_signal_value_t value = native_application ? 0 : 1;
