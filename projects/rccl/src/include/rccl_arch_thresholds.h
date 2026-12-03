@@ -214,6 +214,10 @@ struct rcclArchThresholds {
   int rsSmallCommMaxRanks;
   size_t rsSmallCommRingLL128MaxPerRank;
 
+  // Multi-node (nNodes > 1) AllReduce with 8 ranks per node runs Tree instead of Ring up to nRanks x this;
+  // rcclUpdateCollectiveProtocol then picks the Tree protocol. 0 = keep the cost model's choice.
+  size_t arTreeMaxPerRankMultiNode;
+
   // Force CE-Scratch for unregistered AllGather / AlltoAll / Gather / Scatter
   // whenever the receive fits ddaScratch, on top of the ceNonRegMin/Max window.
   // NCCL_CTA_POLICY_ZERO forces it on every arch (it is the one zero-CU path for
@@ -237,8 +241,7 @@ struct rcclArchThresholds {
   // Base or cap 0 = tuning model. Fitted on 2 to 8 ranks (SPX, one rank per GPU, all-pairs XGMI, P2P on); other
   // comms keep the model.
   // Tables with bcRingLL128MaxBytes != 0 (gfx1250 DPX) use those ceilings instead.
-  // RCCL_BC_SINGLE_NODE_RING_LL_MAX_BYTES > 0 replaces the computed ceiling on a single-node comm of at least 2 ranks
-  // whose table has no total-byte Broadcast ceilings (not gfx1250 DPX); 0 turns it off.
+  // NCCL_PROTO overrides the protocol for explicit LL or Simple measurement sweeps.
   size_t bcSingleNodeRingLLBaseBytes;
   unsigned int bcSingleNodeRingLLChannelPowHalves;
   unsigned int bcSingleNodeRingLLHopPowHalves;
@@ -249,6 +252,9 @@ struct rcclArchThresholds {
   unsigned int bcSingleNodeRingLL128ChannelPowHalves;
   unsigned int bcSingleNodeRingLL128RelayPowHalves;
   size_t bcSingleNodeRingLL128CapBytes;
+  // DDA IPC AllReduce tree: largest message whose kernel copies sendbuff into scratch.
+  // 0 always copies before the launch.
+  size_t ddaArTreeKernelCopyMaxBytes;
 };
 
 // Compute-partition mode a gfx1250 comm is tuned for (RCCL_TUNING_PARTITION_MODE). It picks

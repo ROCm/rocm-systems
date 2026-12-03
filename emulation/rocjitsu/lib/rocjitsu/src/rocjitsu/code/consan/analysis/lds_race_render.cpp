@@ -3,35 +3,25 @@
 
 #include "rocjitsu/code/consan/analysis/lds_race.h"
 
+#include "rocjitsu/code/consan/analysis/render_helpers.h"
+
 #include <locale>
 #include <sstream>
 
 namespace rocjitsu::consan {
 namespace {
 
-std::string hex_bytes(std::span<const uint8_t> bytes) {
-  constexpr char digits[] = "0123456789abcdef";
-  std::string result;
-  for (const uint8_t byte : bytes) {
-    result += digits[byte >> 4];
-    result += digits[byte & 15];
-  }
-  return result;
-}
+using render_detail::hex_bytes;
+using render_detail::write_json_string;
 
-void write_json_string(std::ostream &out, std::string_view value) {
-  constexpr char digits[] = "0123456789abcdef";
-  out << '"';
-  for (const unsigned char ch : value) {
-    if (ch == '"' || ch == '\\') {
-      out << '\\' << ch;
-    } else if (ch < 32) {
-      out << "\\u00" << digits[ch >> 4] << digits[ch & 15];
-    } else {
-      out << ch;
-    }
+template <typename T> void write_numbers(std::ostream &out, const std::vector<T> &values) {
+  out << '[';
+  for (size_t i = 0; i < values.size(); ++i) {
+    if (i)
+      out << ',';
+    out << values[i];
   }
-  out << '"';
+  out << ']';
 }
 
 std::string_view access_name(AccessKind access) {
@@ -137,6 +127,17 @@ void write_flat_sites(std::ostream &out, const LdsRaceImageEntry &entry) {
   }
 }
 
+// The legacy collision counters count findings remaining under the selected policy.
+void write_collision_counts(std::ostream &out, uint64_t groups, uint64_t pairs,
+                            uint64_t suppressed_groups, uint64_t suppressed_pairs) {
+  out << ",\"raw_collision_groups\":" << groups + suppressed_groups
+      << ",\"suppressed_collision_groups\":" << suppressed_groups
+      << ",\"collision_groups\":" << groups
+      << ",\"raw_collision_lane_pairs\":" << pairs + suppressed_pairs
+      << ",\"suppressed_collision_lane_pairs\":" << suppressed_pairs
+      << ",\"collision_lane_pairs\":" << pairs;
+}
+
 } // namespace
 
 std::string render_lds_race_analysis(const LdsRaceResult &result) {
@@ -150,10 +151,10 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
       << (result.has_transpose ? "transpose_" : "")
       << (result.scope != ScopeKind::NativeLdsNoSynchronization ? "epoch_workgroup_barriers"
                                                                 : "no_sync_bounded_1d")
-      << "\"" << ",\"run_identity\":\"" << hex_bytes(result.run_identity)
-      << "\",\"original_sha256\":\"" << hex_bytes(result.original.sha256)
-      << "\",\"original_bytes\":" << result.original.bytes << ",\"selection_profile\":\""
-      << hex_bytes(result.selection_profile) << "\",\"entries\":[";
+      << "\",\"lds_analysis\":\"" << (result.executions.empty() ? "not_performed" : "performed")
+      << "\",\"run_identity\":\"" << hex_bytes(result.run_identity) << "\",\"original_sha256\":\""
+      << hex_bytes(result.original.sha256) << "\",\"original_bytes\":" << result.original.bytes
+      << ",\"selection_profile\":\"" << hex_bytes(result.selection_profile) << "\",\"entries\":[";
   bool first_entry = true;
   for (const LdsRaceImageEntry &entry : result.entries) {
     if (!first_entry) {
@@ -163,8 +164,39 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     out << "{\"entry_key\":" << entry.key << ",\"entry\":";
     write_json_string(out, entry.name);
     out << ",\"disposition\":\""
-        << (entry.disposition == EntryDisposition::Selected ? "selected" : "native_uncovered")
+        << (entry.disposition == EntryDisposition::Selected ? "selected"
+            : entry.no_probes_needed                        ? "no_probes_needed"
+                                                            : "native_uncovered")
         << '"';
+    if (entry.no_probes_needed) {
+      const NoProbesNeededProof &proof = *entry.no_probes_needed;
+      out << ",\"no_probes_needed\":{\"version\":" << proof.version
+          << ",\"scope\":\"lds\",\"instruction_count\":" << proof.instruction_count
+          << ",\"code_bytes\":" << proof.code_bytes << ",\"code_sha256\":\""
+          << hex_bytes(proof.code_sha256) << "\"}";
+    }
+    if (entry.disposition == EntryDisposition::Selected) {
+      out << ",\"cell_selection\":{\"stride\":" << entry.cell_selection.stride
+          << ",\"offset\":" << entry.cell_selection.offset << '}';
+      out << ",\"site_selection\":{\"stride\":" << entry.site_selection.stride
+          << ",\"offset\":" << entry.site_selection.offset << ",\"eligible_sites\":"
+          << entry.selected_offsets.size() + entry.excluded_offsets.size();
+      out << ",\"selected_offsets\":";
+      write_numbers(out, entry.selected_offsets);
+      out << ",\"excluded_offsets\":";
+      write_numbers(out, entry.excluded_offsets);
+      out << '}';
+      out << ",\"uniform_store_proofs\":[";
+      bool first_proof = true;
+      for (const SiteFacts &site : entry.uniform_store_sites) {
+        if (!first_proof)
+          out << ',';
+        first_proof = false;
+        out << "{\"site\":" << site.id << ",\"original_offset\":" << site.original_offset
+            << ",\"source\":\"block_local_broadcast\"}";
+      }
+      out << ']';
+    }
     if (result.flat_policy && result.entries.size() > 1) {
       write_flat_sites(out, entry);
     }
@@ -182,10 +214,15 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
   out << ",\"target\":" << result.target << ",\"wave_size\":" << result.wave_size
       << ",\"execution_conditions\":" << result.execution_conditions
       << ",\"coverage_complete\":" << result.coverage_complete
+      << ",\"provided_entry_coverage_complete\":" << result.provided_entry_coverage_complete
       << ",\"ordering_unresolved_pairs\":" << result.ordering_unresolved_pairs
       << ",\"ordered_pairs\":" << result.ordered_pairs
       << ",\"cross_wave_pairs\":" << result.cross_wave_pairs
-      << ",\"collision_groups\":" << result.collision_groups << ",\"executions\":[";
+      << ",\"suppress_uniform_store_collisions\":" << result.suppress_uniform_store_collisions;
+  write_collision_counts(out, result.collision_groups, result.collision_lane_pairs,
+                         result.suppressed_collision_groups,
+                         result.suppressed_collision_lane_pairs);
+  out << ",\"executions\":[";
   bool first = true;
   for (const LdsRaceExecutionResult &execution : result.executions) {
     if (!first) {
@@ -197,8 +234,17 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     out << "{\"serial\":" << execution.serial << ",\"entry_key\":" << execution.entry_key
         << ",\"entry\":";
     write_json_string(out, execution.entry);
+    out << ",\"workgroup_selection\":{\"stride\":" << execution.workgroup_selection.stride
+        << ",\"offset\":" << execution.workgroup_selection.offset << ",\"selected_x\":";
+    write_numbers(out, execution.selected_workgroups);
+    out << ",\"observed_x\":";
+    write_numbers(out, execution.observed_workgroups);
+    out << '}';
     out << ",\"workgroup_count\":" << execution.workgroup_count
         << ",\"waves_per_workgroup\":" << execution.waves_per_workgroup
+        << ",\"lds_extent_bytes\":" << execution.lds_extent_bytes
+        << ",\"addressable_cells_per_workgroup\":" << execution.addressable_cells
+        << ",\"selected_addressable_cells_per_workgroup\":" << execution.selected_addressable_cells
         << ",\"valid_observations\":" << execution.valid_observations
         << ",\"rejected_records\":" << execution.rejected_records
         << ",\"lost_occurrences\":" << execution.lost_occurrences << ",\"dropped_representatives\":"
@@ -215,9 +261,11 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
         << ",\"required_barrier_waves\":" << execution.required_barrier_waves
         << ",\"completed_barrier_waves\":" << execution.completed_barrier_waves
         << ",\"cross_wave_pairs\":" << execution.cross_wave_pairs
-        << ",\"cross_wave_lane_pairs\":" << execution.cross_wave_lane_pairs
-        << ",\"collision_groups\":" << execution.collision_groups
-        << ",\"collision_lane_pairs\":" << execution.collision_lane_pairs << ",\"issues\":[";
+        << ",\"cross_wave_lane_pairs\":" << execution.cross_wave_lane_pairs;
+    write_collision_counts(out, execution.collision_groups, execution.collision_lane_pairs,
+                           execution.suppressed_collision_groups,
+                           execution.suppressed_collision_lane_pairs);
+    out << ",\"issues\":[";
     bool first_issue = true;
     for (const LdsRaceIntegrityIssue &issue : execution.issues) {
       if (!first_issue) {

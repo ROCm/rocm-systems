@@ -47,12 +47,12 @@ set(_MICRO_PLUGIN_DEFS
 macro(rccl_add_plugin_micro_binary _name _test)
   rccl_add_unit_micro_binary(${_name} plugin/${_test} ${ARGN}
     OBJECT_PREFIX rccl-plugin-obj
-    COMMON_DEFS ${_MICRO_PLUGIN_DEFS}
-    CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/../test_categories_micro_plugin.yaml")
+    COMMON_DEFS ${_MICRO_PLUGIN_DEFS})
 endmacro()
 
 rccl_add_plugin_micro_binary(rccl-UnitTestsMicroPluginGinPluginInit gin-plugin-init-test.cc
   SOURCES
+    fakes/bootstrap_stubs.cc            # bootstrapAllGather, for the Anvil SDMA pod vote
     fakes/env_fakes.cc
     fakes/nccl_fakes.cc)
 

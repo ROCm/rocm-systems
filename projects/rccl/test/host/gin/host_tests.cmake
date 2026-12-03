@@ -16,8 +16,7 @@ macro(rccl_add_gin_micro_binary _name _test)
     COMMON_INCLUDES
       ${RCCL_HOST_HIPIFY_DIR}/src/include/plugin
       ${RCCL_HOST_HIPIFY_DIR}/src/include/nccl_device
-    COMMON_DEFS ${_MICRO_GIN_DEFS}
-    CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/../test_categories_micro_gin.yaml")
+    COMMON_DEFS ${_MICRO_GIN_DEFS})
 endmacro()
 
 rccl_add_gin_micro_binary(rccl-UnitTestsMicroGinHost gin-host-test.cc
@@ -33,6 +32,15 @@ rccl_add_gin_micro_binary(rccl-UnitTestsMicroGinHost gin-host-test.cc
 rccl_add_gin_micro_binary(rccl-UnitTestsMicroGinHostFinalize gin-host-finalize-test.cc
   SOURCES
     fakes/os_fakes.cc)
+
+# archinfo.cc: the real IsArchMatch, which gates fabric memory on gfx1250.
+rccl_add_gin_micro_binary(rccl-UnitTestsMicroGinAnvilReach gin-anvil-reach-test.cc
+  SOURCES
+    ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc
+    fakes/nccl_fakes.cc
+    fakes/search_fakes.cc
+  EXTRA_DEFS
+    GIN_ANVIL_REACH_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/gin/gin_anvil_reach.cc")
 
 # The test redirects rocmwrap.cc's DmaBufEnable param; keep the name and default in step.
 foreach(_f "${CMAKE_CURRENT_LIST_DIR}/../../../src/misc/rocmwrap.cc"
