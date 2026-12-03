@@ -605,12 +605,11 @@ protected:
                     usleep(options.delay);
                     // These short dispatches can retire without waking a blocked host waiter.
                     // Check the signal itself and report a genuinely unfinished barrier.
-                    ASSERT_EQ(hsa_signal_wait_scacquire(barrier_signal,
+                    return hsa_signal_wait_scacquire(barrier_signal,
                                                         HSA_SIGNAL_CONDITION_EQ,
                                                         0,
                                                         barrier_timeout_seconds * ticks_per_second,
-                                                        HSA_WAIT_STATE_ACTIVE),
-                              0) << metric.name();
+                                                        HSA_WAIT_STATE_ACTIVE) == 0;
                 };
 
                 uint64_t last_sample_user_data = 0;
@@ -661,12 +660,18 @@ protected:
                 }
                 while(sample_idx < options.sample_count)
                 {
-                    ASSERT_NO_FATAL_FAILURE(submit_work());
+                    if(!submit_work())
+                    {
+                        ADD_FAILURE() << "Barrier timed out for " << metric.name();
+                        abort_focused_test = true;
+                        break;
+                    }
                     sample_once(++sample_idx);
                 }
 
                 ROCPROFILER_CALL(rocprofiler_stop_context(ctx), "Could not stop context");
                 ROCPROFILER_CALL(rocprofiler_flush_buffer(opt_buff_id), "Could not flush buffer");
+                if(abort_focused_test) break;
 
                 if(options.sample_count > 0 &&
                    hsa_signal_wait_relaxed(found_data,
@@ -733,10 +738,10 @@ protected:
                     }
                 }
             }
+            hsa_queue_destroy(queue);
             hsa_signal_destroy(profiler_signal);
             hsa_signal_destroy(barrier_signal);
             hsa_signal_destroy(found_data);
-            hsa_queue_destroy(queue);
             if(abort_focused_test) break;
         }
         if(abort_focused_test) return;

@@ -192,10 +192,11 @@ main(int argc, char** argv)
     }
     d2h_mask &= ~h2d;
     auto d2h = d2h_mask & -d2h_mask;
-    if(!h2d || !d2h)
+    const bool can_overlap = h2d && d2h;
+    if(!can_overlap)
     {
-        fprintf(stderr, "Overlap requires two independent SDMA engines\n");
-        return EXIT_FAILURE;
+        fprintf(stderr, "Skipping overlap: two independent SDMA engines required\n");
+        fprintf(output, "overlap-skipped,,,,\n");
     }
 
     for(int i = 0; i < iterations; ++i)
@@ -208,7 +209,7 @@ main(int argc, char** argv)
 
         // The gate separates completion order from submission order. Opposite directions
         // use independent copy engines and separate buffers.
-        for(int mode = 0; mode < 3; ++mode)
+        for(int mode = 0; can_overlap && mode < 3; ++mode)
         {
             hsa_signal_store_screlease(signal, 2);
             hsa_signal_store_screlease(gate, 1);
