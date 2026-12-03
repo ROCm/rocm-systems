@@ -1198,6 +1198,18 @@ public:
   void set_fatal_exception_pending(bool pending) { fatal_exception_pending_ = pending; }
   bool fatal_exception_cwsr_valid() const { return fatal_exception_cwsr_valid_; }
   void set_fatal_exception_cwsr_valid(bool valid) { fatal_exception_cwsr_valid_ = valid; }
+  /// @brief Whether this wave holds a debugger stop that is claimed but not yet
+  /// accepted or rolled back.
+  /// @details Counted per PendingDebugStop queued or being published. A detach
+  /// keeps such a wave stopped, so a stop no debugger accepted still reaches the
+  /// runtime through the rollback.
+  bool debug_stop_publication_pending() const { return debug_stop_publications_pending_ != 0; }
+  void begin_debug_stop_publication() { ++debug_stop_publications_pending_; }
+  void end_debug_stop_publication() {
+    if (debug_stop_publications_pending_ != 0) {
+      --debug_stop_publications_pending_;
+    }
+  }
 
   /// @brief Why a memory pipeline rejected this wave's access before any VM
   /// fault reporter saw it.
@@ -1465,6 +1477,7 @@ public:
     runtime_suspended_ = false;
     fatal_exception_pending_ = false;
     fatal_exception_cwsr_valid_ = false;
+    debug_stop_publications_pending_ = 0;
     memory_rejection_ = {};
     single_step_ = false;
     trap_id_ = 0;
@@ -1637,6 +1650,8 @@ private:
   bool runtime_suspended_ = false; ///< Queue-suspended by the runtime (queue_percentage 0).
   bool fatal_exception_pending_ = false;
   bool fatal_exception_cwsr_valid_ = false;
+  /// See debug_stop_publication_pending().
+  uint32_t debug_stop_publications_pending_ = 0;
   MemoryRejection memory_rejection_; ///< See take_memory_rejection().
   bool single_step_ = false;         ///< Execute one instruction on resume, then re-stop.
   uint32_t trap_id_ = 0;             ///< Trap id from the last s_trap (breakpoint = 1).
